@@ -40,6 +40,14 @@ type Group struct {
 	MarketTier bool `json:"market_tier,omitempty"`
 	// MarketPlan holds the value of the "market_plan" field.
 	MarketPlan *string `json:"market_plan,omitempty"`
+	// MarketPricing holds the value of the "market_pricing" field.
+	MarketPricing string `json:"market_pricing,omitempty"`
+	// MarketAskMin holds the value of the "market_ask_min" field.
+	MarketAskMin *string `json:"market_ask_min,omitempty"`
+	// MarketAskMax holds the value of the "market_ask_max" field.
+	MarketAskMax *string `json:"market_ask_max,omitempty"`
+	// MarketAskStep holds the value of the "market_ask_step" field.
+	MarketAskStep *string `json:"market_ask_step,omitempty"`
 	// 允许专属分组用户查看账号额度快照
 	ShowAccountQuota bool `json:"show_account_quota,omitempty"`
 	// 使用该分组所需的最低用户等级；为空时保留原公开/专属规则
@@ -265,7 +273,7 @@ func (*Group) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullFloat64)
 		case group.FieldID, group.FieldRequiredLevelID, group.FieldDefaultValidityDays, group.FieldSoraStorageQuotaBytes, group.FieldFallbackGroupID, group.FieldFallbackGroupIDOnInvalidRequest, group.FieldSortOrder, group.FieldInputModerationCooldownMinutes, group.FieldInputModerationDisableAfterHits, group.FieldInputModerationStrikeWindowHours, group.FieldInputModerationMinConfidence, group.FieldInputModerationDedupeMinutes, group.FieldClaudeDeviceBaseLimit:
 			values[i] = new(sql.NullInt64)
-		case group.FieldName, group.FieldDescription, group.FieldMarketPlan, group.FieldStatus, group.FieldPlatform, group.FieldSubscriptionType, group.FieldInputModerationActionMode, group.FieldCodexClientPolicy, group.FieldCodexTimezoneAction, group.FieldClientAttestationPolicy, group.FieldClaudeDeviceLimitMode, group.FieldClaudeEntrypointPolicy:
+		case group.FieldName, group.FieldDescription, group.FieldMarketPlan, group.FieldMarketPricing, group.FieldMarketAskMin, group.FieldMarketAskMax, group.FieldMarketAskStep, group.FieldStatus, group.FieldPlatform, group.FieldSubscriptionType, group.FieldInputModerationActionMode, group.FieldCodexClientPolicy, group.FieldCodexTimezoneAction, group.FieldClientAttestationPolicy, group.FieldClaudeDeviceLimitMode, group.FieldClaudeEntrypointPolicy:
 			values[i] = new(sql.NullString)
 		case group.FieldCreatedAt, group.FieldUpdatedAt, group.FieldDeletedAt:
 			values[i] = new(sql.NullTime)
@@ -352,6 +360,33 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.MarketPlan = new(string)
 				*_m.MarketPlan = value.String
+			}
+		case group.FieldMarketPricing:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field market_pricing", values[i])
+			} else if value.Valid {
+				_m.MarketPricing = value.String
+			}
+		case group.FieldMarketAskMin:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field market_ask_min", values[i])
+			} else if value.Valid {
+				_m.MarketAskMin = new(string)
+				*_m.MarketAskMin = value.String
+			}
+		case group.FieldMarketAskMax:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field market_ask_max", values[i])
+			} else if value.Valid {
+				_m.MarketAskMax = new(string)
+				*_m.MarketAskMax = value.String
+			}
+		case group.FieldMarketAskStep:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field market_ask_step", values[i])
+			} else if value.Valid {
+				_m.MarketAskStep = new(string)
+				*_m.MarketAskStep = value.String
 			}
 		case group.FieldShowAccountQuota:
 			if value, ok := values[i].(*sql.NullBool); !ok {
@@ -790,6 +825,24 @@ func (_m *Group) String() string {
 	builder.WriteString(", ")
 	if v := _m.MarketPlan; v != nil {
 		builder.WriteString("market_plan=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	builder.WriteString("market_pricing=")
+	builder.WriteString(_m.MarketPricing)
+	builder.WriteString(", ")
+	if v := _m.MarketAskMin; v != nil {
+		builder.WriteString("market_ask_min=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.MarketAskMax; v != nil {
+		builder.WriteString("market_ask_max=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.MarketAskStep; v != nil {
+		builder.WriteString("market_ask_step=")
 		builder.WriteString(*v)
 	}
 	builder.WriteString(", ")

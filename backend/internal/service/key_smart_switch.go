@@ -34,6 +34,12 @@ func (s *APIKeyService) validateSmartSwitch(ctx context.Context, user *User, gro
 		}
 		seen[id] = true
 	}
+	// Free pricing: an ask tier is never a smart switching base or
+	// candidate, also for a disabled policy that still lists groups (checked
+	// before the early return below).
+	if err := s.rejectMarketAskSmartSwitch(ctx, groupID, policy); err != nil {
+		return err
+	}
 	if !policy.Enabled {
 		return nil
 	}
@@ -69,6 +75,44 @@ func (s *APIKeyService) validateSmartSwitch(ctx context.Context, user *User, gro
 			if !policy.PaygConfirmed {
 				return ErrSmartSwitchInvalid
 			}
+		}
+	}
+	return nil
+}
+
+// rejectMarketAskSmartSwitch refuses a present policy (enabled, or naming
+// groups) whose base group or any candidate is an ask tier (one lookup,
+// deleted groups included). Without the lookup (test doubles) each group is
+// read; one that cannot be found is left to the checks of an enabled policy.
+func (s *APIKeyService) rejectMarketAskSmartSwitch(ctx context.Context, groupID *int64, policy *domain.KeySmartSwitchPolicy) error {
+	if !marketSmartSwitchPolicyPresent(policy) {
+		return nil
+	}
+	ids := append([]int64(nil), policy.GroupIDs...)
+	if groupID != nil {
+		ids = append(ids, *groupID)
+	}
+	if lookup, ok := s.groupRepo.(MarketAskTierLookup); ok {
+		// One query; deleted groups count too (pricing never changes).
+		askTiers, err := lookup.ListMarketAskTierIDs(ctx, ids)
+		if err != nil {
+			return err
+		}
+		if len(askTiers) > 0 {
+			return ErrMarketAskSmartSwitchForbidden
+		}
+		return nil
+	}
+	for _, id := range ids {
+		group, err := s.groupRepo.GetByID(ctx, id)
+		if errors.Is(err, ErrGroupNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if group.IsMarketAsk() {
+			return ErrMarketAskSmartSwitchForbidden
 		}
 	}
 	return nil
@@ -135,16 +179,18 @@ func (s *APIKeyService) SelectSmartSwitchGroup(ctx context.Context, key *APIKey,
 	if !user.IsActive() {
 		return nil, ErrInsufficientPerms
 	}
-	baseID := key.GroupID
-	if key.SmartSwitchOriginalGroupID != nil {
-		baseID = key.SmartSwitchOriginalGroupID
+	// The base is the key's binding as stored now (not the snapshot): a key
+	// moved meanwhile is judged on its real group.
+	baseID := fresh.GroupID
+	if baseID == nil {
+		return nil, ErrSmartSwitchInvalid
 	}
 	// Per-request selection does not use account counts; skip their queries.
 	base, err := s.groupRepo.GetByIDLite(ctx, *baseID)
 	if err != nil {
 		return nil, err
 	}
-	if !smartSwitchPlatform(base) {
+	if !smartSwitchPlatform(base) || base.IsMarketAsk() {
 		return nil, ErrSmartSwitchInvalid
 	}
 	if len(key.SmartSwitch.GroupIDs) == 0 || len(key.SmartSwitch.GroupIDs) > 10 {
@@ -174,7 +220,9 @@ func (s *APIKeyService) SelectSmartSwitchGroup(ctx context.Context, key *APIKey,
 			skipped = append(skipped, "group_inactive")
 			continue
 		}
-		if !smartSwitchPlatform(group) || group.Platform != base.Platform {
+		if !smartSwitchPlatform(group) || group.Platform != base.Platform || group.IsMarketAsk() {
+			// An ask tier is never a candidate (saved policies are checked
+			// too; this covers older rows).
 			skipped = append(skipped, "incompatible_group")
 			continue
 		}

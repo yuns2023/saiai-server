@@ -30,7 +30,9 @@ The feature is generic and **off by default** (`market_enabled` = false).
 The pilot site is ccyou.dev: the owner UI is on frontend-aog `/hosted`; the
 classic console has the admin pages (tier switch, 共享设置, 共享收益,
 settings section 共享市场). OpenAI accounts, saiai.top user pages and free
-pricing (P3b) are not part of P3a.
+pricing (P3b) are not part of P3a; free pricing (B) has its schema and
+rules since migration 139 but sells nothing until BE2 (see
+[Free pricing](#free-pricing-b--schema-and-adminownerkey-rules-be1)).
 
 Code: Server #230 (schema, listing lifecycle, migration 134), #232
 (selection, reservations, final admission), #233 (atomic settlement, earnings
@@ -354,6 +356,8 @@ reads as its default; an explicit 0 is kept wherever 0 is in range.
 | `market_earning_freeze_days` | 7 | 0–90 | Frozen period; snapshotted per sale as `earning_available_at` (changing it does not move existing entries) |
 | `market_min_convert_usd` | 1 | 0.01–10000, ≤ 2 decimals | Smallest conversion; checked at conversion time |
 | `market_mode_switch_cooldown_hours` | 24 | 0–168 | Minimum time between two effective owner switches 共享 ↔ 自用 (0 = none) |
+| `market_free_pricing_enabled` | `false` | boolean | Free pricing (B): owners may list into ask tiers and change their ask. Keep off until BE2 ships (see [Free pricing](#free-pricing-b--schema-and-adminownerkey-rules-be1)) |
+| `market_ask_change_min_interval_minutes` | 60 | 0–1440 | Minimum time between two ask changes of a listing, from the event that set the current ask (0 = none) |
 
 The reservation defaults `market_default_reserved_concurrency`,
 `market_default_reserved_devices` and `market_default_reserved_admissions`
@@ -432,6 +436,18 @@ purged by retention; the event columns are always present.
 | `MARKET_EARNING_UNAVAILABLE` | 503 | Earnings service not available |
 | `MARKET_EARNING_RECORD_IMMUTABLE` | 400 | Admin tried to delete or expire a `market_earning` balance record |
 | `MARKET_ADMISSION_NOT_FOUND` | 404 | Sale audit for an unknown admission id |
+| `MARKET_PRICING_IMMUTABLE` | 400 | Group update changes `market_pricing`, demotes an ask tier or clears its plan |
+| `MARKET_ASK_RANGE_INVALID` | 400 | Group ask config: not a tier with a plan, a bound missing / not a decimal string / > 4 decimals / ≤ 0, min > max; a range on a fixed group; unknown `market_pricing` |
+| `MARKET_ASK_ROUTING_FORBIDDEN` | 400 | Model routing on an ask tier |
+| `MARKET_ASK_OVERRIDE_FORBIDDEN` | 400 | Any user rate override (0 included, batch too) on an ask tier |
+| `MARKET_ASK_ADMIN_MEMBER_FORBIDDEN` | 400 | Admin binding (account create/update/bulk, copy accounts, group bind) into an ask tier |
+| `MARKET_ASK_INVALID` | 400 | Owner ask outside `[min, max]` or off the grid (`metadata.min/max/step`, decimal strings); an ask sent for a fixed tier (no metadata) |
+| `MARKET_ASK_CHANGE_TOO_SOON` | 429 | Ask change inside the interval; `Retry-After`, `metadata.next_ask_change_at` (RFC3339) |
+| `MARKET_FREE_PRICING_DISABLED` | 400 | Listing into an ask tier or changing the ask while `market_free_pricing_enabled` is off |
+| `MARKET_CAP_REQUIRED` | 400 | Key finally bound to an ask tier without `market_max_rate` (user create/update, admin key group change, `ReplaceUserGroup`) |
+| `MARKET_CAP_BELOW_MIN` | 400 | Cap below the tier's minimum ask (`metadata.min`) |
+| `MARKET_CAP_INVALID` | 400 | `market_max_rate` not a positive decimal string with ≤ 4 decimals |
+| `MARKET_ASK_SMART_SWITCH_FORBIDDEN` | 400 | Smart switching policy (enabled, or disabled but naming groups) with an ask tier as base or candidate |
 
 ## Money semantics
 
@@ -533,6 +549,9 @@ earnings on one account. Each accrue can be reversed once.
   CONSTRAINT (lock_timeout 5 s, scan of a small table), ROW EXCLUSIVE on the
   listings for the UPDATE. The previous binary runs against it unchanged (it
   never reads the new columns; its reservation reads see 0).
+- `139_market_free_pricing.sql` (free pricing, BE1): see
+  [Free pricing](#free-pricing-b--schema-and-adminownerkey-rules-be1) for
+  the columns, CHECKs, triggers, pre-check and locks.
 - A site still on 131 (ccyou.dev at the time of writing) also applies
   `132_redeem_code_purchases.sql` and `133_hosted_self_onboard.sql` in the
   same upgrade; 133 aborts on duplicate upstream UUIDs, run its pre-check
@@ -627,6 +646,163 @@ accounts).**
   a user with a 0 override on the tier is served by a platform account
   only; settlement to the original owner after the owner is cleared; convert/reverse across the maturity instant; count_tokens
   200/404/503 with the pilot's Claude Code version.
+
+## Free pricing (B) — schema and admin/owner/key rules (BE1)
+
+**Trading in ask tiers is disabled until BE2.** BE1 ships the schema, the
+admin, owner and key rules; it sells nothing in an ask tier:
+`market_free_pricing_enabled` defaults to false (owners cannot list into ask
+tiers or change asks), and the authoritative final admission refuses every
+admission into an ask tier, buyer and platform branch alike, judged on the
+group row of its database snapshot (reason `ask_pricing_pending`, a
+market invalidation: the account is excluded for the request, no
+cache-read billing). count_tokens on an ask tier answers 404 right after
+the group is resolved. Do not turn `market_free_pricing_enabled` on before
+BE2 (ask selection, locked-price admission, billing, sticky baseline): with
+it on, owners could list, but every buyer request would still end with "no
+available accounts". Design: `zippy-popping-dolphin-b-design.md` (D0, then
+D1, then D2), contract `zippy-popping-dolphin-b-contract.md`.
+
+Prices (ask, cap, range bounds) are multipliers of the standard price,
+fixed-point `NUMERIC(10,4)`, exchanged as **decimal strings** with at most
+4 decimals (`"0.35"`), never floats. Over-precision is refused, never
+rounded; a JSON number is refused as malformed.
+
+**Groups.** `market_pricing` is `fixed` (every existing group, the tier's
+rate) or `ask`, chosen on create only (`POST /api/v1/admin/groups`
+`{"market_pricing":"ask","market_ask_min":"0.3","market_ask_max":"0.6",
+"market_ask_step":"0.05", "market_tier":true, "market_plan":"pro"}`). An
+ask group is a market tier with a plan and a complete range (min > 0, step
+> 0, min ≤ max); a fixed group has no range. The width need not be a
+multiple of the step; the allowed asks are min, min + step, … up to max
+(max itself only when it lies on that grid). An ask tier cannot be demoted,
+lose its plan, change its pricing (delete it and create a new one
+instead), use model routing (the internal Claude environment marker in
+`model_routing` is not routing), take user rate overrides (any value, 0
+and batch writes included; deleting an existing one is allowed) or have
+admin-bound accounts (`source = 'admin'`; copy-accounts on create/update is
+refused). All of these are database rules (CHECK / triggers) and are
+checked by the server first for clear errors. The group DTO (admin and the
+base DTO of `/groups/available` and the key's embedded group) carries
+`market_pricing` and `market_ask_min/max/step`.
+
+**Range update.** A group update may change any bound; a bound absent from
+the request keeps the stored value (a stale form never reverts another
+admin's change; the CHECK validates the combination on the locked row).
+In the same transaction, with the group row locked, exactly the listings
+listed in the tier whose ask is no longer allowed under the full new
+predicate (in range and on the grid; a missing ask counts as not allowed)
+are unlisted: selection and ask cleared, only their `source='market'`
+membership removed, version + 1, event `group_ask_range_changed`, scheduler
+outbox. Listings still on the grid keep their version. The demotion
+function (which removes every market member) is never used for this.
+
+**Owner.** `PUT /api/v1/hosted/owned-accounts/:id/market`
+`{"listed":true,"group_id":3,"ask_rate":"0.35"}`:
+- Into an ask tier: needs free pricing on (`MARKET_FREE_PRICING_DISABLED`)
+  and a valid ask (`MARKET_ASK_INVALID` with the range). An ask for a fixed
+  tier is refused; `"ask_rate": null` or `""` means "no ask". Without
+  `group_id`, ask tiers do not count as listable while free pricing is off
+  (only ask tiers → `MARKET_FREE_PRICING_DISABLED`).
+- Same tier and same ask, or no ask: idempotent 200, answered before any
+  limit or switch check.
+- Same tier, another ask: an **ask change** — event `owner_set_ask`,
+  version + 1, scheduler outbox; membership and devices untouched; it does
+  not count toward the 共享/自用 cooldown. At most one per
+  `market_ask_change_min_interval_minutes`, measured in database time from
+  the event that set the current ask (the listing into the tier, a switch
+  into it, or the last ask change): 429 `MARKET_ASK_CHANGE_TOO_SOON`.
+- fixed ↔ ask tier: an ordinary switch (`owner_switch`, cooldown applies).
+- Taking the account back from an ask tier is always allowed while free
+  pricing is off (no cooldown), like a take-back while the market is off.
+- Lock order everywhere: account row, then the tier group `FOR SHARE`
+  (its range is read under that lock), then the listing row `FOR UPDATE`;
+  the range update holds the group `FOR UPDATE`, so an ask change waits for
+  it and is judged on the new range.
+- The ask is cleared whenever a listing leaves its tier (unlist, revoke,
+  tier deleted / demoted / re-planned / re-ranged).
+
+The owner view adds per tier `pricing`, `ask_min`, `ask_max`, `ask_step`
+(strings, null for fixed tiers) and `ask_rate` (string, the current ask while
+listed in an ask tier), `next_ask_change_at` (database time rounded up, null
+= may change now) and `free_pricing_enabled`. Ask tiers stay in
+`allowed_tiers` while free pricing is off but do not count as listable
+(`no_allowed_tier` when nothing else is). The admin listing view adds
+`listing.ask_rate`.
+
+**Keys.** `market_max_rate` (the cap) on user key create / update
+(absent = keep, null or `""` = clear, a value = set) is validated against
+the group the key is finally bound to: an ask tier needs a cap
+(`MARKET_CAP_REQUIRED`) ≥ the tier's minimum (`MARKET_CAP_BELOW_MIN`); the
+cap need not lie on the grid; other groups may store a cap (ignored).
+Every save of a key on an ask tier is checked (a raised minimum makes a
+stale cap fail with `MARKET_CAP_BELOW_MIN`). Promise: the check uses the
+group as read at save time; `ReplaceUserGroup` share-locks the target group
+for the move. A range change racing a single key save may leave a cap
+below the new minimum, which only means no seller qualifies for that key
+(the ask ≤ cap rule of the final admission is the hard guarantee). The
+admin key group change (`PUT /api/v1/admin/api-keys/:id`, no cap input)
+and `ReplaceUserGroup` check the stored cap and the smart switching policy
+against the new group. `ReplaceUserGroup` locks exactly the keys to move,
+checks that set, moves that set and bumps each moved key's smart switching
+version, in one transaction; one invalid key rolls the whole replacement
+back. Smart switching never uses an ask tier: at save (also for a disabled
+policy that still names groups; a disabled empty policy passes) and at
+runtime (candidates skipped as `incompatible_group`; the base is the key's
+binding read fresh from the database, an ask base refuses the policy). The
+cap is in the auth projection and the auth snapshot (schema version 9, so
+older snapshots are rebuilt); key and group saves invalidate the auth
+caches as before.
+
+**Schema (migration 139).** `groups.market_pricing` (`NOT NULL DEFAULT
+'fixed'`) + `market_ask_min/max/step` with CHECK
+`groups_market_pricing_check` and trigger `groups_market_pricing_guard`
+(immutable pricing, no demotion, no routing); `account_market_listings.ask_rate`
+and `account_market_listing_events.ask_rate` (> 0, not NaN);
+`api_keys.market_max_rate` (> 0, not NaN, `NOT VALID`); on
+`market_admissions` `pricing_mode` (`fixed`/`ask`, default fixed),
+`ask_rate`, `cap_rate` with CHECK (ask ⇒ both set, > 0, not NaN, ask ≤
+cap; fixed ⇒ both NULL) and the INSERT trigger
+`market_admissions_pricing_guard`: an admission into an ask tier without a
+complete ask quote is refused (a previous binary inserts without the new
+columns, i.e. `fixed` with NULLs, and fails there; its fixed-tier inserts
+pass), as is an ask quote into a fixed tier; `account_groups` trigger
+`account_groups_market_ask_member_guard` (no admin member in an ask tier,
+on insert and on a source/group change); the override guards of 136
+extended (any override on an ask tier refused, checked before the
+non-negative early return, no new lock); `usage_logs.market_pricing_mode`
+(`fixed`/`ask`/NULL, catalog-only, CHECK `NOT VALID`; BE2 writes it).
+
+Pre-check (read-only): `SELECT count(*) FROM groups; SELECT count(*) FROM
+account_market_listings; SELECT count(*) FROM account_market_listing_events;
+SELECT count(*) FROM market_admissions;` (tens to hundreds; the CHECKs scan
+these once) plus the long-transaction query above. Locks: ACCESS EXCLUSIVE
+briefly on `groups`, `account_market_listings`, the listing events,
+`market_admissions`, `api_keys` and `usage_logs` (ADD COLUMN catalog-only;
+the CHECKs scan only the small tables, `api_keys` and `usage_logs` are not
+scanned), SHARE ROW EXCLUSIVE on `groups`, `market_admissions` and
+`account_groups` for the CREATE TRIGGER; `user_group_rate_multipliers` only
+gets new function bodies. `lock_timeout` 5 s: a blocked lock rolls the
+whole file back and the server does not start (clear the blocker, start
+again). The previous binary runs against the 139 schema for fixed groups
+unchanged; it cannot sell in an ask tier (INSERT trigger), serve platform
+accounts there (none can exist) or demote one (trigger).
+
+**Rollback past 139.** Before deploying a binary older than 139: set
+`market_free_pricing_enabled` = false, unlist every ask listing (owners
+switch back, or an admin revokes) and set every ask tier inactive (or
+delete it): the old binary does not know ask tiers and would let owners
+list into an active one of their plan without an ask (no sale happens —
+the admission trigger refuses it — but the owner loses self-use). Keys
+bound to ask tiers keep their cap column (the old binary ignores it); move
+them if their users must keep working. The old binary cannot demote an ask
+tier (trigger).
+
+Production verification signal (after deploy): `SELECT market_pricing,
+count(*) FROM groups GROUP BY 1` shows only `fixed` until an admin creates an
+ask tier; `SELECT tgenabled FROM pg_trigger WHERE tgname =
+'market_admissions_pricing_guard'` is `O`; no `market_admissions` row
+references an ask tier before BE2.
 
 ## Known limitations (accepted)
 

@@ -5,6 +5,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/shopspring/decimal"
 )
 
 // API Key status constants
@@ -40,9 +41,13 @@ type APIKey struct {
 	Key                        string
 	Name                       string
 	GroupID                    *int64
-	Status                     string
-	IPWhitelist                []string
-	IPBlacklist                []string
+	// MarketMaxRate: the buyer's cap for a free pricing (ask) tier, a
+	// multiplier of the standard price (nil = none). Required on ask tiers,
+	// stored but ignored elsewhere.
+	MarketMaxRate *decimal.Decimal
+	Status        string
+	IPWhitelist   []string
+	IPBlacklist   []string
 	// 预编译的 IP 规则，用于认证热路径避免重复 ParseIP/ParseCIDR。
 	CompiledIPWhitelist *ip.CompiledIPRules `json:"-"`
 	CompiledIPBlacklist *ip.CompiledIPRules `json:"-"`

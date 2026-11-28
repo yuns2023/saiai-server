@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -40,10 +41,24 @@ type Group struct {
 	// MarketPlan only when set, so a save that did not carry the plan never
 	// writes back a value read before another admin changed it.
 	MarketPlanWrite bool `json:"-"`
-	Status          string
-	Hydrated        bool // indicates the group was loaded from a trusted repository source
-	RequiredLevelID *int64
-	RequiredLevel   *AccessLevel
+	// MarketPricing: "fixed" (default, the tier rate) or "ask" (free
+	// pricing; set on create only). MarketAskMin/Max/Step: the ask range of
+	// an ask tier (nil on fixed groups).
+	MarketPricing string
+	MarketAskMin  *decimal.Decimal
+	MarketAskMax  *decimal.Decimal
+	MarketAskStep *decimal.Decimal
+	// MarketAskMinWrite / MaxWrite / StepWrite (transient): Update writes a
+	// bound only when the save carried it, so a stale form never reverts
+	// another admin's change of another bound (the CHECK validates the
+	// combination on the locked row).
+	MarketAskMinWrite  bool `json:"-"`
+	MarketAskMaxWrite  bool `json:"-"`
+	MarketAskStepWrite bool `json:"-"`
+	Status             string
+	Hydrated           bool // indicates the group was loaded from a trusted repository source
+	RequiredLevelID    *int64
+	RequiredLevel      *AccessLevel
 
 	SubscriptionType    string
 	FiveHourLimitUSD    *float64

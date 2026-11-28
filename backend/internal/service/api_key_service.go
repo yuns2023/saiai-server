@@ -80,8 +80,13 @@ type APIKeyRepository interface {
 	ListByGroupID(ctx context.Context, groupID int64, params pagination.PaginationParams) ([]APIKey, *pagination.PaginationResult, error)
 	SearchAPIKeys(ctx context.Context, userID int64, keyword string, limit int) ([]APIKey, error)
 	ClearGroupIDByGroupID(ctx context.Context, groupID int64) (int64, error)
-	// UpdateGroupIDByUserAndGroup 将用户下绑定 oldGroupID 的所有 Key 迁移到 newGroupID
-	UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64) (int64, error)
+	// UpdateGroupIDByUserAndGroup 将用户下绑定 oldGroupID 的所有 Key 迁移到 newGroupID:
+	// share-locks the target group and reads its pricing / ask range, locks
+	// exactly those keys (FOR UPDATE, caller's transaction from the
+	// context), runs validate on them (an error aborts, nothing written),
+	// moves exactly that set and bumps each moved key's smart switching
+	// version. validate may be nil.
+	UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64, validate func(target *Group, keys []APIKey) error) (int64, error)
 	CountByGroupID(ctx context.Context, groupID int64) (int64, error)
 	ListKeysByUserID(ctx context.Context, userID int64) ([]string, error)
 	ListKeysByGroupID(ctx context.Context, groupID int64) ([]string, error)
@@ -191,6 +196,10 @@ type CreateAPIKeyRequest struct {
 
 	// MaxConcurrency (nil = DefaultAPIKeyMaxConcurrency)
 	MaxConcurrency *int `json:"max_concurrency"`
+
+	// MarketMaxRate: the cap for a free pricing tier (absent / null = none;
+	// required when GroupID is an ask tier).
+	MarketMaxRate MarketRateInput `json:"-"`
 }
 
 // UpdateAPIKeyRequest 更新API Key请求
@@ -215,6 +224,10 @@ type UpdateAPIKeyRequest struct {
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // Reset all usage counters to 0
 
 	MaxConcurrency *int `json:"max_concurrency"` // nil = no change
+
+	// MarketMaxRate: absent keeps the stored cap, null / "" clears it, a
+	// value replaces it; validated against the finally persisted group.
+	MarketMaxRate MarketRateInput `json:"-"`
 }
 
 // APIKeyService API Key服务
@@ -386,6 +399,10 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		}
 	}
 
+	marketMaxRate, ok := req.MarketMaxRate.parse()
+	if !ok {
+		return nil, ErrMarketCapInvalid
+	}
 	// 验证分组权限（如果指定了分组）
 	if req.GroupID != nil {
 		group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
@@ -396,6 +413,9 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		// 检查用户是否可以绑定该分组
 		if !s.canUserBindGroup(ctx, user, group) {
 			return nil, ErrGroupNotAllowed
+		}
+		if err := validateMarketKeyCap(group, marketMaxRate); err != nil {
+			return nil, err
 		}
 	}
 
@@ -457,6 +477,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		SmartSwitch: req.SmartSwitch.Clone(),
 
 		MaxConcurrency: DefaultAPIKeyMaxConcurrency,
+		MarketMaxRate:  marketMaxRate,
 	}
 	if req.MaxConcurrency != nil {
 		apiKey.MaxConcurrency = *req.MaxConcurrency
@@ -622,7 +643,34 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		apiKey.Name = *req.Name
 	}
 
-	if req.GroupID != nil && (apiKey.GroupID == nil || *req.GroupID != *apiKey.GroupID) {
+	capChanged := req.MarketMaxRate.Set || req.MarketMaxRate.Malformed
+	if capChanged {
+		v, ok := req.MarketMaxRate.parse()
+		if !ok {
+			return nil, ErrMarketCapInvalid
+		}
+		apiKey.MarketMaxRate = v
+	}
+	groupChanged := req.GroupID != nil && (apiKey.GroupID == nil || *req.GroupID != *apiKey.GroupID)
+	if !groupChanged && apiKey.GroupID != nil {
+		// Every save is checked against the group the key stays bound to (a
+		// raised tier minimum makes a stale cap fail here, whatever else
+		// the save changes). The group comes with the key row; it is read
+		// only when the row did not carry it.
+		group := original.Group
+		if group == nil || group.ID != *apiKey.GroupID {
+			g, err := s.groupRepo.GetByID(ctx, *apiKey.GroupID)
+			if err != nil {
+				return nil, fmt.Errorf("get group: %w", err)
+			}
+			group = g
+		}
+		if err := validateMarketKeyCap(group, apiKey.MarketMaxRate); err != nil {
+			return nil, err
+		}
+	}
+
+	if groupChanged {
 		// 验证分组权限
 		user, err := s.userRepo.GetByID(ctx, userID)
 		if err != nil {
@@ -637,8 +685,14 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		if !s.canUserBindGroup(ctx, user, group) {
 			return nil, ErrGroupNotAllowed
 		}
+		if err := validateMarketKeyCap(group, apiKey.MarketMaxRate); err != nil {
+			return nil, err
+		}
 
 		apiKey.GroupID = req.GroupID
+		// The response carries the new group (not the one loaded with the
+		// key before the change).
+		apiKey.Group = group
 	}
 
 	if req.Status != nil {

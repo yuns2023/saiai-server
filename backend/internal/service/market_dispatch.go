@@ -109,7 +109,8 @@ const (
 func marketRefusalInvalidatesListing(reason string) bool {
 	switch reason {
 	case marketRefusalShared, marketRefusalPending, "not_listed", "not_market_member", "listing_changed",
-		"plan_mismatch", "owner_changed", "owner_version", "market_disabled", "not_priced", "group_inactive":
+		"plan_mismatch", "owner_changed", "owner_version", "market_disabled", "not_priced", "group_inactive",
+		marketRefusalAskPending:
 		return true
 	}
 	return false
@@ -209,7 +210,10 @@ type MarketAuthoritativeFacts struct {
 	GroupFound       bool
 	GroupMarketTier  bool
 	// GroupMarketPlan: the tier's plan (buyer path; nil = none).
-	GroupMarketPlan       *string
+	GroupMarketPlan *string
+	// GroupMarketPricing: groups.market_pricing in the same snapshot ("ask"
+	// = free pricing tier; BE1 admits nothing there).
+	GroupMarketPricing    string
 	GroupActive           bool
 	GroupPlatform         string
 	GroupHosted           bool
@@ -1637,6 +1641,12 @@ func EvaluateMarketAdmission(sel *MarketSelection, req *MarketAdmissionRequest, 
 	if !f.GroupFound || !f.GroupActive || f.GroupPlatform != acc.Platform {
 		return "group_inactive"
 	}
+	// Free pricing, BE1: no sale and no platform service in an ask tier
+	// (judged on the group row of the database snapshot, never on what the
+	// request assumed) until the ask quote admission of BE2 exists.
+	if f.GroupMarketPricing == MarketPricingAsk && (sel.Class == MarketClassBuyer || sel.Class == MarketClassPlatform) {
+		return marketRefusalAskPending
+	}
 	listed := f.Listing != nil && f.Listing.Status == MarketListingStatusListed
 	switch sel.Class {
 	case MarketClassPlatform:
@@ -1848,6 +1858,19 @@ func marketCountTokensSelection(ctx context.Context) bool {
 }
 
 func (s *GatewayService) SelectMarketTierCountTokensAccount(ctx context.Context, groupID *int64, model string) (*Account, error) {
+	// A free pricing tier has no platform accounts (database rule) and BE1
+	// has no ask-tier buyer path: 404 at once, no member count, no slot.
+	if groupID != nil && *groupID > 0 {
+		group := s.groupFromContext(ctx, *groupID)
+		if group == nil && s.groupRepo != nil {
+			// A read error falls through: no platform account can exist in an
+			// ask tier, so the selection below finds none and answers 404.
+			group, _ = s.groupRepo.GetByIDLite(ctx, *groupID)
+		}
+		if group.IsMarketAsk() {
+			return nil, ErrMarketCountTokensUnsupported
+		}
+	}
 	ctx = context.WithValue(ctx, marketDispatchKey{}, (*MarketDispatch)(nil))
 	ctx = context.WithValue(ctx, marketCountTokensKey{}, true)
 	excluded := map[int64]struct{}{}

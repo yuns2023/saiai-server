@@ -105,6 +105,26 @@ func MarketPlan(v string) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldMarketPlan, v))
 }
 
+// MarketPricing applies equality check predicate on the "market_pricing" field. It's identical to MarketPricingEQ.
+func MarketPricing(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldMarketPricing, v))
+}
+
+// MarketAskMin applies equality check predicate on the "market_ask_min" field. It's identical to MarketAskMinEQ.
+func MarketAskMin(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldMarketAskMin, v))
+}
+
+// MarketAskMax applies equality check predicate on the "market_ask_max" field. It's identical to MarketAskMaxEQ.
+func MarketAskMax(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldMarketAskMax, v))
+}
+
+// MarketAskStep applies equality check predicate on the "market_ask_step" field. It's identical to MarketAskStepEQ.
+func MarketAskStep(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldMarketAskStep, v))
+}
+
 // ShowAccountQuota applies equality check predicate on the "show_account_quota" field. It's identical to ShowAccountQuotaEQ.
 func ShowAccountQuota(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldShowAccountQuota, v))
@@ -728,6 +748,296 @@ func MarketPlanEqualFold(v string) predicate.Group {
 // MarketPlanContainsFold applies the ContainsFold predicate on the "market_plan" field.
 func MarketPlanContainsFold(v string) predicate.Group {
 	return predicate.Group(sql.FieldContainsFold(FieldMarketPlan, v))
+}
+
+// MarketPricingEQ applies the EQ predicate on the "market_pricing" field.
+func MarketPricingEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldMarketPricing, v))
+}
+
+// MarketPricingNEQ applies the NEQ predicate on the "market_pricing" field.
+func MarketPricingNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldMarketPricing, v))
+}
+
+// MarketPricingIn applies the In predicate on the "market_pricing" field.
+func MarketPricingIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldMarketPricing, vs...))
+}
+
+// MarketPricingNotIn applies the NotIn predicate on the "market_pricing" field.
+func MarketPricingNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldMarketPricing, vs...))
+}
+
+// MarketPricingGT applies the GT predicate on the "market_pricing" field.
+func MarketPricingGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldMarketPricing, v))
+}
+
+// MarketPricingGTE applies the GTE predicate on the "market_pricing" field.
+func MarketPricingGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldMarketPricing, v))
+}
+
+// MarketPricingLT applies the LT predicate on the "market_pricing" field.
+func MarketPricingLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldMarketPricing, v))
+}
+
+// MarketPricingLTE applies the LTE predicate on the "market_pricing" field.
+func MarketPricingLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldMarketPricing, v))
+}
+
+// MarketPricingContains applies the Contains predicate on the "market_pricing" field.
+func MarketPricingContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldMarketPricing, v))
+}
+
+// MarketPricingHasPrefix applies the HasPrefix predicate on the "market_pricing" field.
+func MarketPricingHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldMarketPricing, v))
+}
+
+// MarketPricingHasSuffix applies the HasSuffix predicate on the "market_pricing" field.
+func MarketPricingHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldMarketPricing, v))
+}
+
+// MarketPricingEqualFold applies the EqualFold predicate on the "market_pricing" field.
+func MarketPricingEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldMarketPricing, v))
+}
+
+// MarketPricingContainsFold applies the ContainsFold predicate on the "market_pricing" field.
+func MarketPricingContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldMarketPricing, v))
+}
+
+// MarketAskMinEQ applies the EQ predicate on the "market_ask_min" field.
+func MarketAskMinEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldMarketAskMin, v))
+}
+
+// MarketAskMinNEQ applies the NEQ predicate on the "market_ask_min" field.
+func MarketAskMinNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldMarketAskMin, v))
+}
+
+// MarketAskMinIn applies the In predicate on the "market_ask_min" field.
+func MarketAskMinIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldMarketAskMin, vs...))
+}
+
+// MarketAskMinNotIn applies the NotIn predicate on the "market_ask_min" field.
+func MarketAskMinNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldMarketAskMin, vs...))
+}
+
+// MarketAskMinGT applies the GT predicate on the "market_ask_min" field.
+func MarketAskMinGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldMarketAskMin, v))
+}
+
+// MarketAskMinGTE applies the GTE predicate on the "market_ask_min" field.
+func MarketAskMinGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldMarketAskMin, v))
+}
+
+// MarketAskMinLT applies the LT predicate on the "market_ask_min" field.
+func MarketAskMinLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldMarketAskMin, v))
+}
+
+// MarketAskMinLTE applies the LTE predicate on the "market_ask_min" field.
+func MarketAskMinLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldMarketAskMin, v))
+}
+
+// MarketAskMinContains applies the Contains predicate on the "market_ask_min" field.
+func MarketAskMinContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldMarketAskMin, v))
+}
+
+// MarketAskMinHasPrefix applies the HasPrefix predicate on the "market_ask_min" field.
+func MarketAskMinHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldMarketAskMin, v))
+}
+
+// MarketAskMinHasSuffix applies the HasSuffix predicate on the "market_ask_min" field.
+func MarketAskMinHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldMarketAskMin, v))
+}
+
+// MarketAskMinIsNil applies the IsNil predicate on the "market_ask_min" field.
+func MarketAskMinIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldMarketAskMin))
+}
+
+// MarketAskMinNotNil applies the NotNil predicate on the "market_ask_min" field.
+func MarketAskMinNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldMarketAskMin))
+}
+
+// MarketAskMinEqualFold applies the EqualFold predicate on the "market_ask_min" field.
+func MarketAskMinEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldMarketAskMin, v))
+}
+
+// MarketAskMinContainsFold applies the ContainsFold predicate on the "market_ask_min" field.
+func MarketAskMinContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldMarketAskMin, v))
+}
+
+// MarketAskMaxEQ applies the EQ predicate on the "market_ask_max" field.
+func MarketAskMaxEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldMarketAskMax, v))
+}
+
+// MarketAskMaxNEQ applies the NEQ predicate on the "market_ask_max" field.
+func MarketAskMaxNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldMarketAskMax, v))
+}
+
+// MarketAskMaxIn applies the In predicate on the "market_ask_max" field.
+func MarketAskMaxIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldMarketAskMax, vs...))
+}
+
+// MarketAskMaxNotIn applies the NotIn predicate on the "market_ask_max" field.
+func MarketAskMaxNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldMarketAskMax, vs...))
+}
+
+// MarketAskMaxGT applies the GT predicate on the "market_ask_max" field.
+func MarketAskMaxGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldMarketAskMax, v))
+}
+
+// MarketAskMaxGTE applies the GTE predicate on the "market_ask_max" field.
+func MarketAskMaxGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldMarketAskMax, v))
+}
+
+// MarketAskMaxLT applies the LT predicate on the "market_ask_max" field.
+func MarketAskMaxLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldMarketAskMax, v))
+}
+
+// MarketAskMaxLTE applies the LTE predicate on the "market_ask_max" field.
+func MarketAskMaxLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldMarketAskMax, v))
+}
+
+// MarketAskMaxContains applies the Contains predicate on the "market_ask_max" field.
+func MarketAskMaxContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldMarketAskMax, v))
+}
+
+// MarketAskMaxHasPrefix applies the HasPrefix predicate on the "market_ask_max" field.
+func MarketAskMaxHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldMarketAskMax, v))
+}
+
+// MarketAskMaxHasSuffix applies the HasSuffix predicate on the "market_ask_max" field.
+func MarketAskMaxHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldMarketAskMax, v))
+}
+
+// MarketAskMaxIsNil applies the IsNil predicate on the "market_ask_max" field.
+func MarketAskMaxIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldMarketAskMax))
+}
+
+// MarketAskMaxNotNil applies the NotNil predicate on the "market_ask_max" field.
+func MarketAskMaxNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldMarketAskMax))
+}
+
+// MarketAskMaxEqualFold applies the EqualFold predicate on the "market_ask_max" field.
+func MarketAskMaxEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldMarketAskMax, v))
+}
+
+// MarketAskMaxContainsFold applies the ContainsFold predicate on the "market_ask_max" field.
+func MarketAskMaxContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldMarketAskMax, v))
+}
+
+// MarketAskStepEQ applies the EQ predicate on the "market_ask_step" field.
+func MarketAskStepEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldMarketAskStep, v))
+}
+
+// MarketAskStepNEQ applies the NEQ predicate on the "market_ask_step" field.
+func MarketAskStepNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldMarketAskStep, v))
+}
+
+// MarketAskStepIn applies the In predicate on the "market_ask_step" field.
+func MarketAskStepIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldMarketAskStep, vs...))
+}
+
+// MarketAskStepNotIn applies the NotIn predicate on the "market_ask_step" field.
+func MarketAskStepNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldMarketAskStep, vs...))
+}
+
+// MarketAskStepGT applies the GT predicate on the "market_ask_step" field.
+func MarketAskStepGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldMarketAskStep, v))
+}
+
+// MarketAskStepGTE applies the GTE predicate on the "market_ask_step" field.
+func MarketAskStepGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldMarketAskStep, v))
+}
+
+// MarketAskStepLT applies the LT predicate on the "market_ask_step" field.
+func MarketAskStepLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldMarketAskStep, v))
+}
+
+// MarketAskStepLTE applies the LTE predicate on the "market_ask_step" field.
+func MarketAskStepLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldMarketAskStep, v))
+}
+
+// MarketAskStepContains applies the Contains predicate on the "market_ask_step" field.
+func MarketAskStepContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldMarketAskStep, v))
+}
+
+// MarketAskStepHasPrefix applies the HasPrefix predicate on the "market_ask_step" field.
+func MarketAskStepHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldMarketAskStep, v))
+}
+
+// MarketAskStepHasSuffix applies the HasSuffix predicate on the "market_ask_step" field.
+func MarketAskStepHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldMarketAskStep, v))
+}
+
+// MarketAskStepIsNil applies the IsNil predicate on the "market_ask_step" field.
+func MarketAskStepIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldMarketAskStep))
+}
+
+// MarketAskStepNotNil applies the NotNil predicate on the "market_ask_step" field.
+func MarketAskStepNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldMarketAskStep))
+}
+
+// MarketAskStepEqualFold applies the EqualFold predicate on the "market_ask_step" field.
+func MarketAskStepEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldMarketAskStep, v))
+}
+
+// MarketAskStepContainsFold applies the ContainsFold predicate on the "market_ask_step" field.
+func MarketAskStepContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldMarketAskStep, v))
 }
 
 // ShowAccountQuotaEQ applies the EQ predicate on the "show_account_quota" field.

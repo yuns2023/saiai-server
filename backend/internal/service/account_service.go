@@ -343,6 +343,10 @@ func (s *AccountService) validateGroupIDsExist(ctx context.Context, groupIDs []i
 	if s.groupRepo == nil {
 		return fmt.Errorf("group repository not configured")
 	}
+	// The account becomes an admin member of these groups: never of an ask tier.
+	if err := rejectMarketAskAdminMembers(ctx, s.groupRepo, groupIDs); err != nil {
+		return err
+	}
 
 	if batchChecker, ok := s.groupRepo.(groupExistenceBatchChecker); ok {
 		existsByID, err := batchChecker.ExistsByIDs(ctx, groupIDs)

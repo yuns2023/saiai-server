@@ -2641,8 +2641,13 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	var account *service.Account
 	if apiKey.Group != nil && apiKey.Group.MarketTier {
 		// Market tier: platform accounts only, never the Messages sticky
-		// binding, never another tier.
-		account, err = h.gatewayService.SelectMarketTierCountTokensAccount(c.Request.Context(), apiKey.GroupID, parsedReq.Model)
+		// binding, never another tier. A free pricing tier has neither
+		// platform accounts nor (before BE2) a buyer path: 404 at once.
+		if apiKey.Group.IsMarketAsk() {
+			err = service.ErrMarketCountTokensUnsupported
+		} else {
+			account, err = h.gatewayService.SelectMarketTierCountTokensAccount(c.Request.Context(), apiKey.GroupID, parsedReq.Model)
+		}
 		if errors.Is(err, service.ErrMarketCountTokensUnsupported) {
 			h.errorResponse(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this group")
 			return

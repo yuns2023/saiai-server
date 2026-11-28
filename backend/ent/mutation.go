@@ -109,6 +109,7 @@ type APIKeyMutation struct {
 	deleted_at                *time.Time
 	key                       *string
 	name                      *string
+	market_max_rate           *string
 	smart_switch              **domain.KeySmartSwitchPolicy
 	smart_switch_version      *int64
 	addsmart_switch_version   *int64
@@ -532,6 +533,55 @@ func (m *APIKeyMutation) GroupIDCleared() bool {
 func (m *APIKeyMutation) ResetGroupID() {
 	m.group = nil
 	delete(m.clearedFields, apikey.FieldGroupID)
+}
+
+// SetMarketMaxRate sets the "market_max_rate" field.
+func (m *APIKeyMutation) SetMarketMaxRate(s string) {
+	m.market_max_rate = &s
+}
+
+// MarketMaxRate returns the value of the "market_max_rate" field in the mutation.
+func (m *APIKeyMutation) MarketMaxRate() (r string, exists bool) {
+	v := m.market_max_rate
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMarketMaxRate returns the old "market_max_rate" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldMarketMaxRate(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMarketMaxRate is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMarketMaxRate requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMarketMaxRate: %w", err)
+	}
+	return oldValue.MarketMaxRate, nil
+}
+
+// ClearMarketMaxRate clears the value of the "market_max_rate" field.
+func (m *APIKeyMutation) ClearMarketMaxRate() {
+	m.market_max_rate = nil
+	m.clearedFields[apikey.FieldMarketMaxRate] = struct{}{}
+}
+
+// MarketMaxRateCleared returns if the "market_max_rate" field was cleared in this mutation.
+func (m *APIKeyMutation) MarketMaxRateCleared() bool {
+	_, ok := m.clearedFields[apikey.FieldMarketMaxRate]
+	return ok
+}
+
+// ResetMarketMaxRate resets all changes to the "market_max_rate" field.
+func (m *APIKeyMutation) ResetMarketMaxRate() {
+	m.market_max_rate = nil
+	delete(m.clearedFields, apikey.FieldMarketMaxRate)
 }
 
 // SetSmartSwitch sets the "smart_switch" field.
@@ -1806,7 +1856,7 @@ func (m *APIKeyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *APIKeyMutation) Fields() []string {
-	fields := make([]string, 0, 27)
+	fields := make([]string, 0, 28)
 	if m.created_at != nil {
 		fields = append(fields, apikey.FieldCreatedAt)
 	}
@@ -1827,6 +1877,9 @@ func (m *APIKeyMutation) Fields() []string {
 	}
 	if m.group != nil {
 		fields = append(fields, apikey.FieldGroupID)
+	}
+	if m.market_max_rate != nil {
+		fields = append(fields, apikey.FieldMarketMaxRate)
 	}
 	if m.smart_switch != nil {
 		fields = append(fields, apikey.FieldSmartSwitch)
@@ -1910,6 +1963,8 @@ func (m *APIKeyMutation) Field(name string) (ent.Value, bool) {
 		return m.Name()
 	case apikey.FieldGroupID:
 		return m.GroupID()
+	case apikey.FieldMarketMaxRate:
+		return m.MarketMaxRate()
 	case apikey.FieldSmartSwitch:
 		return m.SmartSwitch()
 	case apikey.FieldSmartSwitchVersion:
@@ -1973,6 +2028,8 @@ func (m *APIKeyMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldName(ctx)
 	case apikey.FieldGroupID:
 		return m.OldGroupID(ctx)
+	case apikey.FieldMarketMaxRate:
+		return m.OldMarketMaxRate(ctx)
 	case apikey.FieldSmartSwitch:
 		return m.OldSmartSwitch(ctx)
 	case apikey.FieldSmartSwitchVersion:
@@ -2070,6 +2127,13 @@ func (m *APIKeyMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetGroupID(v)
+		return nil
+	case apikey.FieldMarketMaxRate:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMarketMaxRate(v)
 		return nil
 	case apikey.FieldSmartSwitch:
 		v, ok := value.(*domain.KeySmartSwitchPolicy)
@@ -2382,6 +2446,9 @@ func (m *APIKeyMutation) ClearedFields() []string {
 	if m.FieldCleared(apikey.FieldGroupID) {
 		fields = append(fields, apikey.FieldGroupID)
 	}
+	if m.FieldCleared(apikey.FieldMarketMaxRate) {
+		fields = append(fields, apikey.FieldMarketMaxRate)
+	}
 	if m.FieldCleared(apikey.FieldSmartSwitch) {
 		fields = append(fields, apikey.FieldSmartSwitch)
 	}
@@ -2425,6 +2492,9 @@ func (m *APIKeyMutation) ClearField(name string) error {
 		return nil
 	case apikey.FieldGroupID:
 		m.ClearGroupID()
+		return nil
+	case apikey.FieldMarketMaxRate:
+		m.ClearMarketMaxRate()
 		return nil
 	case apikey.FieldSmartSwitch:
 		m.ClearSmartSwitch()
@@ -2478,6 +2548,9 @@ func (m *APIKeyMutation) ResetField(name string) error {
 		return nil
 	case apikey.FieldGroupID:
 		m.ResetGroupID()
+		return nil
+	case apikey.FieldMarketMaxRate:
+		m.ResetMarketMaxRate()
 		return nil
 	case apikey.FieldSmartSwitch:
 		m.ResetSmartSwitch()
@@ -18069,6 +18142,10 @@ type GroupMutation struct {
 	hosted_usage_enabled                    *bool
 	market_tier                             *bool
 	market_plan                             *string
+	market_pricing                          *string
+	market_ask_min                          *string
+	market_ask_max                          *string
+	market_ask_step                         *string
 	show_account_quota                      *bool
 	status                                  *string
 	platform                                *string
@@ -18685,6 +18762,189 @@ func (m *GroupMutation) MarketPlanCleared() bool {
 func (m *GroupMutation) ResetMarketPlan() {
 	m.market_plan = nil
 	delete(m.clearedFields, group.FieldMarketPlan)
+}
+
+// SetMarketPricing sets the "market_pricing" field.
+func (m *GroupMutation) SetMarketPricing(s string) {
+	m.market_pricing = &s
+}
+
+// MarketPricing returns the value of the "market_pricing" field in the mutation.
+func (m *GroupMutation) MarketPricing() (r string, exists bool) {
+	v := m.market_pricing
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMarketPricing returns the old "market_pricing" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldMarketPricing(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMarketPricing is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMarketPricing requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMarketPricing: %w", err)
+	}
+	return oldValue.MarketPricing, nil
+}
+
+// ResetMarketPricing resets all changes to the "market_pricing" field.
+func (m *GroupMutation) ResetMarketPricing() {
+	m.market_pricing = nil
+}
+
+// SetMarketAskMin sets the "market_ask_min" field.
+func (m *GroupMutation) SetMarketAskMin(s string) {
+	m.market_ask_min = &s
+}
+
+// MarketAskMin returns the value of the "market_ask_min" field in the mutation.
+func (m *GroupMutation) MarketAskMin() (r string, exists bool) {
+	v := m.market_ask_min
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMarketAskMin returns the old "market_ask_min" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldMarketAskMin(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMarketAskMin is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMarketAskMin requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMarketAskMin: %w", err)
+	}
+	return oldValue.MarketAskMin, nil
+}
+
+// ClearMarketAskMin clears the value of the "market_ask_min" field.
+func (m *GroupMutation) ClearMarketAskMin() {
+	m.market_ask_min = nil
+	m.clearedFields[group.FieldMarketAskMin] = struct{}{}
+}
+
+// MarketAskMinCleared returns if the "market_ask_min" field was cleared in this mutation.
+func (m *GroupMutation) MarketAskMinCleared() bool {
+	_, ok := m.clearedFields[group.FieldMarketAskMin]
+	return ok
+}
+
+// ResetMarketAskMin resets all changes to the "market_ask_min" field.
+func (m *GroupMutation) ResetMarketAskMin() {
+	m.market_ask_min = nil
+	delete(m.clearedFields, group.FieldMarketAskMin)
+}
+
+// SetMarketAskMax sets the "market_ask_max" field.
+func (m *GroupMutation) SetMarketAskMax(s string) {
+	m.market_ask_max = &s
+}
+
+// MarketAskMax returns the value of the "market_ask_max" field in the mutation.
+func (m *GroupMutation) MarketAskMax() (r string, exists bool) {
+	v := m.market_ask_max
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMarketAskMax returns the old "market_ask_max" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldMarketAskMax(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMarketAskMax is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMarketAskMax requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMarketAskMax: %w", err)
+	}
+	return oldValue.MarketAskMax, nil
+}
+
+// ClearMarketAskMax clears the value of the "market_ask_max" field.
+func (m *GroupMutation) ClearMarketAskMax() {
+	m.market_ask_max = nil
+	m.clearedFields[group.FieldMarketAskMax] = struct{}{}
+}
+
+// MarketAskMaxCleared returns if the "market_ask_max" field was cleared in this mutation.
+func (m *GroupMutation) MarketAskMaxCleared() bool {
+	_, ok := m.clearedFields[group.FieldMarketAskMax]
+	return ok
+}
+
+// ResetMarketAskMax resets all changes to the "market_ask_max" field.
+func (m *GroupMutation) ResetMarketAskMax() {
+	m.market_ask_max = nil
+	delete(m.clearedFields, group.FieldMarketAskMax)
+}
+
+// SetMarketAskStep sets the "market_ask_step" field.
+func (m *GroupMutation) SetMarketAskStep(s string) {
+	m.market_ask_step = &s
+}
+
+// MarketAskStep returns the value of the "market_ask_step" field in the mutation.
+func (m *GroupMutation) MarketAskStep() (r string, exists bool) {
+	v := m.market_ask_step
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMarketAskStep returns the old "market_ask_step" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldMarketAskStep(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMarketAskStep is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMarketAskStep requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMarketAskStep: %w", err)
+	}
+	return oldValue.MarketAskStep, nil
+}
+
+// ClearMarketAskStep clears the value of the "market_ask_step" field.
+func (m *GroupMutation) ClearMarketAskStep() {
+	m.market_ask_step = nil
+	m.clearedFields[group.FieldMarketAskStep] = struct{}{}
+}
+
+// MarketAskStepCleared returns if the "market_ask_step" field was cleared in this mutation.
+func (m *GroupMutation) MarketAskStepCleared() bool {
+	_, ok := m.clearedFields[group.FieldMarketAskStep]
+	return ok
+}
+
+// ResetMarketAskStep resets all changes to the "market_ask_step" field.
+func (m *GroupMutation) ResetMarketAskStep() {
+	m.market_ask_step = nil
+	delete(m.clearedFields, group.FieldMarketAskStep)
 }
 
 // SetShowAccountQuota sets the "show_account_quota" field.
@@ -21591,7 +21851,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 59)
+	fields := make([]string, 0, 63)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -21621,6 +21881,18 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.market_plan != nil {
 		fields = append(fields, group.FieldMarketPlan)
+	}
+	if m.market_pricing != nil {
+		fields = append(fields, group.FieldMarketPricing)
+	}
+	if m.market_ask_min != nil {
+		fields = append(fields, group.FieldMarketAskMin)
+	}
+	if m.market_ask_max != nil {
+		fields = append(fields, group.FieldMarketAskMax)
+	}
+	if m.market_ask_step != nil {
+		fields = append(fields, group.FieldMarketAskStep)
 	}
 	if m.show_account_quota != nil {
 		fields = append(fields, group.FieldShowAccountQuota)
@@ -21797,6 +22069,14 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.MarketTier()
 	case group.FieldMarketPlan:
 		return m.MarketPlan()
+	case group.FieldMarketPricing:
+		return m.MarketPricing()
+	case group.FieldMarketAskMin:
+		return m.MarketAskMin()
+	case group.FieldMarketAskMax:
+		return m.MarketAskMax()
+	case group.FieldMarketAskStep:
+		return m.MarketAskStep()
 	case group.FieldShowAccountQuota:
 		return m.ShowAccountQuota()
 	case group.FieldRequiredLevelID:
@@ -21924,6 +22204,14 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldMarketTier(ctx)
 	case group.FieldMarketPlan:
 		return m.OldMarketPlan(ctx)
+	case group.FieldMarketPricing:
+		return m.OldMarketPricing(ctx)
+	case group.FieldMarketAskMin:
+		return m.OldMarketAskMin(ctx)
+	case group.FieldMarketAskMax:
+		return m.OldMarketAskMax(ctx)
+	case group.FieldMarketAskStep:
+		return m.OldMarketAskStep(ctx)
 	case group.FieldShowAccountQuota:
 		return m.OldShowAccountQuota(ctx)
 	case group.FieldRequiredLevelID:
@@ -22100,6 +22388,34 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetMarketPlan(v)
+		return nil
+	case group.FieldMarketPricing:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMarketPricing(v)
+		return nil
+	case group.FieldMarketAskMin:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMarketAskMin(v)
+		return nil
+	case group.FieldMarketAskMax:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMarketAskMax(v)
+		return nil
+	case group.FieldMarketAskStep:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMarketAskStep(v)
 		return nil
 	case group.FieldShowAccountQuota:
 		v, ok := value.(bool)
@@ -22774,6 +23090,15 @@ func (m *GroupMutation) ClearedFields() []string {
 	if m.FieldCleared(group.FieldMarketPlan) {
 		fields = append(fields, group.FieldMarketPlan)
 	}
+	if m.FieldCleared(group.FieldMarketAskMin) {
+		fields = append(fields, group.FieldMarketAskMin)
+	}
+	if m.FieldCleared(group.FieldMarketAskMax) {
+		fields = append(fields, group.FieldMarketAskMax)
+	}
+	if m.FieldCleared(group.FieldMarketAskStep) {
+		fields = append(fields, group.FieldMarketAskStep)
+	}
 	if m.FieldCleared(group.FieldRequiredLevelID) {
 		fields = append(fields, group.FieldRequiredLevelID)
 	}
@@ -22847,6 +23172,15 @@ func (m *GroupMutation) ClearField(name string) error {
 		return nil
 	case group.FieldMarketPlan:
 		m.ClearMarketPlan()
+		return nil
+	case group.FieldMarketAskMin:
+		m.ClearMarketAskMin()
+		return nil
+	case group.FieldMarketAskMax:
+		m.ClearMarketAskMax()
+		return nil
+	case group.FieldMarketAskStep:
+		m.ClearMarketAskStep()
 		return nil
 	case group.FieldRequiredLevelID:
 		m.ClearRequiredLevelID()
@@ -22936,6 +23270,18 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldMarketPlan:
 		m.ResetMarketPlan()
+		return nil
+	case group.FieldMarketPricing:
+		m.ResetMarketPricing()
+		return nil
+	case group.FieldMarketAskMin:
+		m.ResetMarketAskMin()
+		return nil
+	case group.FieldMarketAskMax:
+		m.ResetMarketAskMax()
+		return nil
+	case group.FieldMarketAskStep:
+		m.ResetMarketAskStep()
 		return nil
 	case group.FieldShowAccountQuota:
 		m.ResetShowAccountQuota()

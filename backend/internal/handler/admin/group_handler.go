@@ -166,7 +166,14 @@ type CreateGroupRequest struct {
 	HostedUsageEnabled bool    `json:"hosted_usage_enabled"`
 	MarketTier         bool    `json:"market_tier"`
 	// MarketPlan: plan slug of a market tier (only with market_tier).
-	MarketPlan       *string            `json:"market_plan"`
+	MarketPlan *string `json:"market_plan"`
+	// MarketPricing: "fixed" (default) or "ask" (free pricing; needs
+	// market_tier, market_plan and the range). Set on create only.
+	MarketPricing string `json:"market_pricing"`
+	// MarketAskMin/Max/Step: decimal strings (≤ 4 decimals), ask tiers only.
+	MarketAskMin     json.RawMessage    `json:"market_ask_min"`
+	MarketAskMax     json.RawMessage    `json:"market_ask_max"`
+	MarketAskStep    json.RawMessage    `json:"market_ask_step"`
 	RequiredLevelID  *int64             `json:"required_level_id"`
 	SubscriptionType string             `json:"subscription_type" binding:"omitempty,oneof=standard subscription"`
 	FiveHourLimitUSD optionalLimitField `json:"five_hour_limit_usd"`
@@ -233,7 +240,15 @@ type UpdateGroupRequest struct {
 	HostedUsageEnabled *bool    `json:"hosted_usage_enabled"`
 	MarketTier         *bool    `json:"market_tier"`
 	// MarketPlan: absent = keep, null/"" = clear, string = set.
-	MarketPlan       optionalPlanField  `json:"market_plan"`
+	MarketPlan optionalPlanField `json:"market_plan"`
+	// MarketPricing: immutable; a different value → MARKET_PRICING_IMMUTABLE.
+	MarketPricing *string `json:"market_pricing"`
+	// MarketAskMin/Max/Step: absent = keep; a sent bound replaces the stored
+	// one (ask tiers only; listings whose ask leaves the new range or grid
+	// are unlisted).
+	MarketAskMin     json.RawMessage    `json:"market_ask_min"`
+	MarketAskMax     json.RawMessage    `json:"market_ask_max"`
+	MarketAskStep    json.RawMessage    `json:"market_ask_step"`
 	RequiredLevelID  *int64             `json:"required_level_id"`
 	Status           string             `json:"status" binding:"omitempty,oneof=active inactive"`
 	SubscriptionType string             `json:"subscription_type" binding:"omitempty,oneof=standard subscription"`
@@ -386,6 +401,10 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		HostedUsageEnabled:               req.HostedUsageEnabled,
 		MarketTier:                       req.MarketTier,
 		MarketPlan:                       req.MarketPlan,
+		MarketPricing:                    req.MarketPricing,
+		MarketAskMin:                     service.MarketRateInputFromJSON(req.MarketAskMin),
+		MarketAskMax:                     service.MarketRateInputFromJSON(req.MarketAskMax),
+		MarketAskStep:                    service.MarketRateInputFromJSON(req.MarketAskStep),
 		RequiredLevelID:                  req.RequiredLevelID,
 		SubscriptionType:                 req.SubscriptionType,
 		FiveHourLimitUSD:                 req.FiveHourLimitUSD.ToServiceInput(),
@@ -469,6 +488,10 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		MarketTier:                       req.MarketTier,
 		MarketPlan:                       req.MarketPlan.value,
 		MarketPlanSet:                    req.MarketPlan.set,
+		MarketPricing:                    req.MarketPricing,
+		MarketAskMin:                     service.MarketRateInputFromJSON(req.MarketAskMin),
+		MarketAskMax:                     service.MarketRateInputFromJSON(req.MarketAskMax),
+		MarketAskStep:                    service.MarketRateInputFromJSON(req.MarketAskStep),
 		RequiredLevelID:                  req.RequiredLevelID,
 		Status:                           req.Status,
 		SubscriptionType:                 req.SubscriptionType,

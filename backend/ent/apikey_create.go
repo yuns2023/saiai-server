@@ -101,6 +101,20 @@ func (_c *APIKeyCreate) SetNillableGroupID(v *int64) *APIKeyCreate {
 	return _c
 }
 
+// SetMarketMaxRate sets the "market_max_rate" field.
+func (_c *APIKeyCreate) SetMarketMaxRate(v string) *APIKeyCreate {
+	_c.mutation.SetMarketMaxRate(v)
+	return _c
+}
+
+// SetNillableMarketMaxRate sets the "market_max_rate" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableMarketMaxRate(v *string) *APIKeyCreate {
+	if v != nil {
+		_c.SetMarketMaxRate(*v)
+	}
+	return _c
+}
+
 // SetSmartSwitch sets the "smart_switch" field.
 func (_c *APIKeyCreate) SetSmartSwitch(v *domain.KeySmartSwitchPolicy) *APIKeyCreate {
 	_c.mutation.SetSmartSwitch(v)
@@ -617,6 +631,10 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
 		_node.Name = value
 	}
+	if value, ok := _c.mutation.MarketMaxRate(); ok {
+		_spec.SetField(apikey.FieldMarketMaxRate, field.TypeString, value)
+		_node.MarketMaxRate = &value
+	}
 	if value, ok := _c.mutation.SmartSwitch(); ok {
 		_spec.SetField(apikey.FieldSmartSwitch, field.TypeJSON, value)
 		_node.SmartSwitch = value
@@ -896,6 +914,24 @@ func (u *APIKeyUpsert) UpdateGroupID() *APIKeyUpsert {
 // ClearGroupID clears the value of the "group_id" field.
 func (u *APIKeyUpsert) ClearGroupID() *APIKeyUpsert {
 	u.SetNull(apikey.FieldGroupID)
+	return u
+}
+
+// SetMarketMaxRate sets the "market_max_rate" field.
+func (u *APIKeyUpsert) SetMarketMaxRate(v string) *APIKeyUpsert {
+	u.Set(apikey.FieldMarketMaxRate, v)
+	return u
+}
+
+// UpdateMarketMaxRate sets the "market_max_rate" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateMarketMaxRate() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldMarketMaxRate)
+	return u
+}
+
+// ClearMarketMaxRate clears the value of the "market_max_rate" field.
+func (u *APIKeyUpsert) ClearMarketMaxRate() *APIKeyUpsert {
+	u.SetNull(apikey.FieldMarketMaxRate)
 	return u
 }
 
@@ -1393,6 +1429,27 @@ func (u *APIKeyUpsertOne) UpdateGroupID() *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) ClearGroupID() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearGroupID()
+	})
+}
+
+// SetMarketMaxRate sets the "market_max_rate" field.
+func (u *APIKeyUpsertOne) SetMarketMaxRate(v string) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetMarketMaxRate(v)
+	})
+}
+
+// UpdateMarketMaxRate sets the "market_max_rate" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateMarketMaxRate() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateMarketMaxRate()
+	})
+}
+
+// ClearMarketMaxRate clears the value of the "market_max_rate" field.
+func (u *APIKeyUpsertOne) ClearMarketMaxRate() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearMarketMaxRate()
 	})
 }
 
@@ -2115,6 +2172,27 @@ func (u *APIKeyUpsertBulk) UpdateGroupID() *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) ClearGroupID() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearGroupID()
+	})
+}
+
+// SetMarketMaxRate sets the "market_max_rate" field.
+func (u *APIKeyUpsertBulk) SetMarketMaxRate(v string) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetMarketMaxRate(v)
+	})
+}
+
+// UpdateMarketMaxRate sets the "market_max_rate" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateMarketMaxRate() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateMarketMaxRate()
+	})
+}
+
+// ClearMarketMaxRate clears the value of the "market_max_rate" field.
+func (u *APIKeyUpsertBulk) ClearMarketMaxRate() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearMarketMaxRate()
 	})
 }
 

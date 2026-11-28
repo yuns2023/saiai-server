@@ -959,7 +959,8 @@ func (r *accountRepository) AddToGroup(ctx context.Context, accountID, groupID i
 				return service.ErrMarketMembershipConflict
 			}
 		}
-		return err
+		// An ask tier refuses admin members (migration 139 trigger).
+		return translateMarketTierGuardError(err)
 	}
 	payload := buildSchedulerGroupPayload([]int64{groupID})
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountGroupsChanged, &accountID, nil, payload); err != nil {
@@ -1067,7 +1068,8 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 			)
 		}
 		if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
-			return err
+			// An ask tier refuses admin members (migration 139 trigger).
+			return translateMarketTierGuardError(err)
 		}
 	}
 

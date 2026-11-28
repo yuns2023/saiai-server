@@ -87,6 +87,23 @@ func (s *adminServiceImpl) validateMarketTierRateOverrides(ctx context.Context, 
 	if s.groupRepo == nil {
 		return nil
 	}
+	// Free pricing: no override of any value (0 included) on an ask tier.
+	// Checked before the "valid everywhere" shortcut below (every group of
+	// the write is looked up once).
+	var groupIDs []int64
+	for _, item := range rates {
+		if !slices.Contains(groupIDs, item.groupID) {
+			groupIDs = append(groupIDs, item.groupID)
+		}
+	}
+	askTiers, err := marketAskTierIDs(ctx, s.groupRepo, groupIDs)
+	if err != nil {
+		return err
+	}
+	if len(askTiers) > 0 {
+		sort.Slice(askTiers, func(i, j int) bool { return askTiers[i] < askTiers[j] })
+		return ErrMarketAskOverrideForbidden.WithMetadata(map[string]string{"group_id": fmt.Sprint(askTiers[0])})
+	}
 	var suspect []int64
 	for _, item := range rates {
 		if !MarketTierOverrideStoredAllowed(item.rate) && !slices.Contains(suspect, item.groupID) {

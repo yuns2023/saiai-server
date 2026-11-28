@@ -57,6 +57,26 @@ func (Group) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			SchemaType(map[string]string{dialect.Postgres: "text"}),
+		// market_pricing: "fixed" (the tier's rate) or "ask" (free pricing:
+		// sellers set an ask inside [market_ask_min, market_ask_max] on the
+		// grid market_ask_min + k*market_ask_step). Set on create only
+		// (migration 139 trigger); the three range columns are NULL on fixed
+		// groups (CHECK). Decimal strings in Go, NUMERIC(10,4) in the database.
+		field.String("market_pricing").
+			Default("fixed").
+			SchemaType(map[string]string{dialect.Postgres: "text"}),
+		field.String("market_ask_min").
+			Optional().
+			Nillable().
+			SchemaType(map[string]string{dialect.Postgres: "numeric(10,4)"}),
+		field.String("market_ask_max").
+			Optional().
+			Nillable().
+			SchemaType(map[string]string{dialect.Postgres: "numeric(10,4)"}),
+		field.String("market_ask_step").
+			Optional().
+			Nillable().
+			SchemaType(map[string]string{dialect.Postgres: "numeric(10,4)"}),
 		field.Bool("show_account_quota").
 			Default(false).
 			Comment("允许专属分组用户查看账号额度快照"),

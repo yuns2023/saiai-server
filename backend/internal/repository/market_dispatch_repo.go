@@ -152,6 +152,7 @@ func marketFactsFromState(state *service.MarketAdmissionState) *service.MarketAu
 		GroupFound:         state.GroupFound,
 		GroupMarketTier:    state.GroupMarketTier,
 		GroupMarketPlan:    state.GroupMarketPlan,
+		GroupMarketPricing: state.GroupMarketPricing,
 		GroupActive:        state.GroupStatus == service.StatusActive,
 		GroupPlatform:      state.GroupPlatform,
 		OwnerUserStatus:    state.OwnerUserStatus,
@@ -249,9 +250,9 @@ func (r *marketListingRepository) checkMarketCandidate(ctx context.Context, req 
 	}
 	var membership, groupStatus, ownerStatus sql.NullString
 	err = scanSingleRow(ctx, tx, `
-		SELECT g.market_tier, g.status, g.platform, g.hosted_usage_enabled, g.is_exclusive
+		SELECT g.market_tier, g.status, g.platform, g.hosted_usage_enabled, g.is_exclusive, g.market_pricing
 		FROM groups g WHERE g.id = $1 AND g.deleted_at IS NULL`, []any{req.GroupID},
-		&f.GroupMarketTier, &groupStatus, &f.GroupPlatform, &f.GroupHosted, &f.GroupExclusive)
+		&f.GroupMarketTier, &groupStatus, &f.GroupPlatform, &f.GroupHosted, &f.GroupExclusive, &f.GroupMarketPricing)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:

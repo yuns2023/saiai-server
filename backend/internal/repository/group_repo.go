@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
+	"github.com/shopspring/decimal"
 )
 
 type sqlExecutor interface {
@@ -89,6 +90,10 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 		SetHostedUsageEnabled(groupIn.HostedUsageEnabled).
 		SetMarketTier(groupIn.MarketTier).
 		SetNillableMarketPlan(groupIn.MarketPlan).
+		SetMarketPricing(service.NormalizeMarketPricing(groupIn.MarketPricing)).
+		SetNillableMarketAskMin(service.MarketRateString(groupIn.MarketAskMin)).
+		SetNillableMarketAskMax(service.MarketRateString(groupIn.MarketAskMax)).
+		SetNillableMarketAskStep(service.MarketRateString(groupIn.MarketAskStep)).
 		SetNillableRequiredLevelID(groupIn.RequiredLevelID).
 		SetStatus(groupIn.Status).
 		SetSubscriptionType(groupIn.SubscriptionType).
@@ -218,11 +223,15 @@ func (r *groupRepository) updateOnce(ctx context.Context, groupIn *service.Group
 		client = tx.Client()
 	}
 	var (
-		wasMarketTier bool
-		oldPlan       sql.NullString
+		wasMarketTier                bool
+		oldPlan                      sql.NullString
+		oldPricing                   string
+		oldAskMin, oldAskMax, oldAsk sql.NullString
 	)
-	if err := scanSingleRow(ctx, client, "SELECT market_tier, market_plan FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
-		[]any{groupIn.ID}, &wasMarketTier, &oldPlan); err != nil {
+	if err := scanSingleRow(ctx, client, `SELECT market_tier, market_plan, market_pricing,
+			market_ask_min::text, market_ask_max::text, market_ask_step::text
+		FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		[]any{groupIn.ID}, &wasMarketTier, &oldPlan, &oldPricing, &oldAskMin, &oldAskMax, &oldAsk); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ownTx, service.ErrGroupNotFound
 		}
@@ -343,6 +352,25 @@ func (r *groupRepository) updateOnce(ctx context.Context, groupIn *service.Group
 		}
 	}
 
+	// Free pricing: market_pricing is never written by an update (migration
+	// 139 trigger); each ask bound only when the save carried it. The final
+	// range is the locked row's other bounds plus these (CHECK validated).
+	if oldPricing == service.MarketPricingAsk {
+		for _, f := range []struct {
+			write bool
+			v     *decimal.Decimal
+			set   func(string) *dbent.GroupUpdateOne
+		}{
+			{groupIn.MarketAskMinWrite, groupIn.MarketAskMin, builder.SetMarketAskMin},
+			{groupIn.MarketAskMaxWrite, groupIn.MarketAskMax, builder.SetMarketAskMax},
+			{groupIn.MarketAskStepWrite, groupIn.MarketAskStep, builder.SetMarketAskStep},
+		} {
+			if f.write && f.v != nil {
+				builder = f.set(f.v.String())
+			}
+		}
+	}
+
 	// 处理 FallbackGroupID：nil 时清除，否则设置
 	if groupIn.FallbackGroupID != nil {
 		builder = builder.SetFallbackGroupID(*groupIn.FallbackGroupID)
@@ -389,6 +417,22 @@ func (r *groupRepository) updateOnce(ctx context.Context, groupIn *service.Group
 		}
 	}
 	groupIn.MarketPlan = newPlan
+	groupIn.MarketPricing = service.NormalizeMarketPricing(updated.MarketPricing)
+	groupIn.MarketAskMin = service.ParseStoredMarketRate(updated.MarketAskMin)
+	groupIn.MarketAskMax = service.ParseStoredMarketRate(updated.MarketAskMax)
+	groupIn.MarketAskStep = service.ParseStoredMarketRate(updated.MarketAskStep)
+	if oldPricing == service.MarketPricingAsk && groupIn.MarketTier {
+		// A changed range unlists exactly the listings of this tier whose
+		// ask is no longer allowed (range and grid), with the group row
+		// still locked (lock order group → listings).
+		changed := !equalStoredRate(oldAskMin, groupIn.MarketAskMin) || !equalStoredRate(oldAskMax, groupIn.MarketAskMax) ||
+			!equalStoredRate(oldAsk, groupIn.MarketAskStep)
+		if r := groupIn.AskRange(); changed && r != nil {
+			if err := marketRerangeGroupTx(ctx, client, groupIn.ID, r); err != nil {
+				return ownTx, err
+			}
+		}
+	}
 	if tx != nil {
 		if err := tx.Commit(); err != nil {
 			return ownTx, err
@@ -852,7 +896,8 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 		groupID,
 	)
 	if err != nil {
-		return err
+		// An ask tier refuses admin members (migration 139 trigger).
+		return translateMarketTierGuardError(err)
 	}
 
 	// 发送调度器事件
@@ -1004,6 +1049,38 @@ func (r *groupRepository) ListMarketTierIDs(ctx context.Context, groupIDs []int6
 	}
 	rows, err := r.sql.QueryContext(ctx,
 		"SELECT id FROM groups WHERE id = ANY($1) AND deleted_at IS NULL AND market_tier ORDER BY id", pq.Array(groupIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// equalStoredRate compares a NUMERIC column read as text with a decimal.
+func equalStoredRate(stored sql.NullString, v *decimal.Decimal) bool {
+	old := marketRateFromNull(stored)
+	if old == nil || v == nil {
+		return old == nil && v == nil
+	}
+	return old.Equal(*v)
+}
+
+// ListMarketAskTierIDs: which of groupIDs are ask tiers (deleted groups
+// included: market_pricing never changes).
+func (r *groupRepository) ListMarketAskTierIDs(ctx context.Context, groupIDs []int64) ([]int64, error) {
+	if len(groupIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := r.sql.QueryContext(ctx,
+		"SELECT id FROM groups WHERE id = ANY($1) AND market_pricing = 'ask' ORDER BY id", pq.Array(groupIDs))
 	if err != nil {
 		return nil, err
 	}

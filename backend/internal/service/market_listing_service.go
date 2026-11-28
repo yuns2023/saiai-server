@@ -83,6 +83,15 @@ type OwnerMarketView struct {
 	CanList bool `json:"can_list"`
 	// CanUnlist: may switch back to 自用 now.
 	CanUnlist bool `json:"can_unlist"`
+	// AskRate: the current ask while listed in a free pricing tier (decimal
+	// string; null otherwise).
+	AskRate *string `json:"ask_rate"`
+	// NextAskChangeAt: when the ask may change again (database time, rounded
+	// up to the second); null = now, or not listed in a free pricing tier.
+	NextAskChangeAt *time.Time `json:"next_ask_change_at"`
+	// FreePricingEnabled: market_free_pricing_enabled (ask tiers are listed
+	// in allowed_tiers but not listable while it is off).
+	FreePricingEnabled bool `json:"free_pricing_enabled"`
 }
 
 func (s *MarketListingService) settings(ctx context.Context) (MarketSettings, error) {
@@ -154,6 +163,7 @@ func (s *MarketListingService) planTierOptions(ctx context.Context, account *Acc
 		return nil, err
 	}
 	for i := range tiers {
+		tiers[i].Pricing = NormalizeMarketPricing(tiers[i].Pricing)
 		tiers[i].AdminMember = slices.Contains(members, tiers[i].GroupID)
 		if tiers[i].Available {
 			listing.AllowedGroupIDs = append(listing.AllowedGroupIDs, tiers[i].GroupID)
@@ -222,6 +232,15 @@ func (s *MarketListingService) OwnerGet(ctx context.Context, ownerUserID, accoun
 // while the market is off is always allowed; a request for the current
 // state is an idempotent no-op.
 func (s *MarketListingService) OwnerSet(ctx context.Context, ownerUserID, accountID, groupID int64, listed bool) (*OwnerMarketView, error) {
+	return s.OwnerSetWithAsk(ctx, ownerUserID, accountID, groupID, listed, MarketRateInput{})
+}
+
+// OwnerSetWithAsk is OwnerSet with the ask of a free pricing tier: listing
+// into an ask tier needs a valid ask (range and grid); the same tier with a
+// different ask is an ask change (own interval, no switch cooldown); the
+// same tier and ask (or no ask) is idempotent.
+func (s *MarketListingService) OwnerSetWithAsk(ctx context.Context, ownerUserID, accountID, groupID int64, listed bool, ask MarketRateInput) (*OwnerMarketView, error) {
+	askRate, askOK := ask.parse()
 	var beforeWrite, rolledBack, ended func()
 	if listed && s.listings != nil {
 		// Marked locally only once every check passed (inside the locked
@@ -254,6 +273,9 @@ func (s *MarketListingService) OwnerSet(ctx context.Context, ownerUserID, accoun
 		AccountID:         accountID,
 		GroupID:           groupID,
 		Listed:            listed,
+		AskRate:           askRate,
+		AskSent:           listed && ask.sentValue(),
+		AskMalformed:      listed && !askOK,
 		Validate: func(account *Account) error {
 			if reason := marketListBlockedReason(account); reason != "" {
 				return NewMarketAccountNotEligibleError(reason)
@@ -301,7 +323,9 @@ func (s *MarketListingService) ownerView(ctx context.Context, account *Account) 
 		CooldownHours:      cfg.ModeSwitchCooldownHours,
 		UpstreamWindows:    windows,
 		UnavailableReasons: []string{},
+		FreePricingEnabled: cfg.FreePricingEnabled,
 	}
+	listedInAsk := false
 	if listing != nil {
 		view.Status = listing.Status
 		view.Plan = listing.Plan
@@ -309,6 +333,10 @@ func (s *MarketListingService) ownerView(ctx context.Context, account *Account) 
 		view.Version = listing.Version
 		if listing.Status == MarketListingStatusListed {
 			view.Mode = MarketModeShared
+			if listing.AskRate != nil {
+				listedInAsk = true
+				view.AskRate = MarketRateString(listing.AskRate)
+			}
 		}
 		if listing.Status != MarketListingStatusRevoked {
 			tiers, err := s.planTierOptions(ctx, account, listing)
@@ -327,6 +355,16 @@ func (s *MarketListingService) ownerView(ctx context.Context, account *Account) 
 			at := ceilToSecond(*next)
 			view.NextSwitchAt = &at
 		}
+		if listedInAsk {
+			nextAsk, err := s.repo.NextAskChangeAt(ctx, account.ID, cfg.AskChangeMinIntervalMinutes)
+			if err != nil {
+				return nil, err
+			}
+			if nextAsk != nil {
+				at := ceilToSecond(*nextAsk)
+				view.NextAskChangeAt = &at
+			}
+		}
 	}
 	reasons := view.UnavailableReasons
 	if !cfg.Enabled {
@@ -340,7 +378,9 @@ func (s *MarketListingService) ownerView(ctx context.Context, account *Account) 
 	default:
 		available := false
 		for _, tier := range view.AllowedTiers {
-			if tier.Available && !tier.AdminMember {
+			// Ask tiers stay visible but are not listable while free
+			// pricing is off.
+			if tier.Available && !tier.AdminMember && (tier.Pricing != MarketPricingAsk || cfg.FreePricingEnabled) {
 				available = true
 				break
 			}
@@ -360,7 +400,10 @@ func (s *MarketListingService) ownerView(ctx context.Context, account *Account) 
 	}
 	view.UnavailableReasons = reasons
 	view.CanList = len(reasons) == 0
-	view.CanUnlist = view.Mode == MarketModeShared && (view.NextSwitchAt == nil || !cfg.Enabled)
+	// A take-back is free while the market is off, or from a free pricing
+	// tier while free pricing is off.
+	view.CanUnlist = view.Mode == MarketModeShared &&
+		(view.NextSwitchAt == nil || !cfg.Enabled || (listedInAsk && !cfg.FreePricingEnabled))
 	return view, nil
 }
 

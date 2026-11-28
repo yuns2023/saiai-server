@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/shopspring/decimal"
 )
 
 // apiKeyAuthSnapshotSchemaVersion is bumped whenever a field that gates
@@ -17,7 +18,9 @@ import (
 // v7: groups.market_tier (market selection / fallback guards).
 // v8: groups.market_tier is now loaded by GetByKeyForAuth; v7 snapshots
 // were written with it always false (tier buyers got 503) and are rebuilt.
-const apiKeyAuthSnapshotSchemaVersion = 8
+// v9: api_keys.market_max_rate and groups.market_pricing /
+// market_ask_min/max/step (free pricing).
+const apiKeyAuthSnapshotSchemaVersion = 9
 
 // APIKeyAuthSnapshot API Key 认证缓存快照（仅包含认证所需字段）
 type APIKeyAuthSnapshot struct {
@@ -47,6 +50,9 @@ type APIKeyAuthSnapshot struct {
 	RateLimit7d float64 `json:"rate_limit_7d"`
 
 	MaxConcurrency int `json:"max_concurrency"`
+
+	// MarketMaxRate: the key's cap for a free pricing tier (nil = none).
+	MarketMaxRate *decimal.Decimal `json:"market_max_rate,omitempty"`
 }
 
 // APIKeyAuthUserSnapshot 用户快照
@@ -74,6 +80,10 @@ type APIKeyAuthGroupSnapshot struct {
 	SubscriptionType                string             `json:"subscription_type"`
 	HostedUsageEnabled              bool               `json:"hosted_usage_enabled,omitempty"`
 	MarketTier                      bool               `json:"market_tier,omitempty"`
+	MarketPricing                   string             `json:"market_pricing,omitempty"`
+	MarketAskMin                    *decimal.Decimal   `json:"market_ask_min,omitempty"`
+	MarketAskMax                    *decimal.Decimal   `json:"market_ask_max,omitempty"`
+	MarketAskStep                   *decimal.Decimal   `json:"market_ask_step,omitempty"`
 	IsExclusive                     bool               `json:"is_exclusive,omitempty"`
 	RateMultiplier                  float64            `json:"rate_multiplier"`
 	RequiredLevel                   *AccessLevel       `json:"required_level,omitempty"`

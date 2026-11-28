@@ -3,6 +3,9 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -10,7 +13,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
@@ -48,7 +53,8 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		SetRateLimit1d(key.RateLimit1d).
 		SetRateLimit7d(key.RateLimit7d).
 		SetSmartSwitch(key.SmartSwitch).
-		SetSmartSwitchVersion(key.SmartSwitchVersion)
+		SetSmartSwitchVersion(key.SmartSwitchVersion).
+		SetNillableMarketMaxRate(service.MarketRateString(key.MarketMaxRate))
 	if key.MaxConcurrency > 0 {
 		builder.SetMaxConcurrency(key.MaxConcurrency)
 	}
@@ -137,6 +143,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 			apikey.FieldRateLimit1d,
 			apikey.FieldRateLimit7d,
 			apikey.FieldMaxConcurrency,
+			apikey.FieldMarketMaxRate,
 			apikey.FieldSmartSwitch,
 			apikey.FieldSmartSwitchVersion,
 		).
@@ -168,6 +175,10 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldRateMultiplier,
 				group.FieldHostedUsageEnabled,
 				group.FieldMarketTier,
+				group.FieldMarketPricing,
+				group.FieldMarketAskMin,
+				group.FieldMarketAskMax,
+				group.FieldMarketAskStep,
 				group.FieldIsExclusive,
 				group.FieldRequiredLevelID,
 				group.FieldModelRateMultipliers,
@@ -253,6 +264,12 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey) erro
 		builder.SetGroupID(*key.GroupID)
 	} else {
 		builder.ClearGroupID()
+	}
+	// The cap is part of the version-guarded save (a stale form fails).
+	if rate := service.MarketRateString(key.MarketMaxRate); rate != nil {
+		builder.SetMarketMaxRate(*rate)
+	} else {
+		builder.ClearMarketMaxRate()
 	}
 
 	// Expiration time
@@ -457,14 +474,89 @@ func (r *apiKeyRepository) ClearGroupIDByGroupID(ctx context.Context, groupID in
 	return int64(n), err
 }
 
-// UpdateGroupIDByUserAndGroup 将用户下绑定 oldGroupID 的所有 Key 迁移到 newGroupID
-func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64) (int64, error) {
+// UpdateGroupIDByUserAndGroup 将用户下绑定 oldGroupID 的所有 Key 迁移到 newGroupID.
+// In the caller's transaction (context) it locks exactly the keys to move,
+// passes them to validate with the target group's pricing read under its
+// share lock (cap and smart switching policy; an error aborts before any
+// write), moves exactly that set and bumps
+// each moved key's smart_switch_version (a save from an older form then
+// conflicts instead of writing the old group back).
+func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64, validate func(target *service.Group, keys []service.APIKey) error) (int64, error) {
 	client := clientFromContext(ctx, r.client)
-	n, err := client.APIKey.Update().
-		Where(apikey.UserIDEQ(userID), apikey.GroupIDEQ(oldGroupID), apikey.DeletedAtIsNil()).
-		SetGroupID(newGroupID).
-		Save(ctx)
-	return int64(n), err
+	// The target's pricing and ask range, share-locked (lock order: group
+	// row, then key rows), so a concurrent range change cannot slip between
+	// the check and the move.
+	var (
+		pricing           string
+		minV, maxV, stepV sql.NullString
+	)
+	if err := scanSingleRow(ctx, client, `SELECT market_pricing, market_ask_min::text, market_ask_max::text, market_ask_step::text
+		FROM groups WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, []any{newGroupID}, &pricing, &minV, &maxV, &stepV); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, service.ErrGroupNotFound
+		}
+		return 0, err
+	}
+	target := &service.Group{ID: newGroupID, MarketPricing: service.NormalizeMarketPricing(pricing),
+		MarketAskMin: marketRateFromNull(minV), MarketAskMax: marketRateFromNull(maxV), MarketAskStep: marketRateFromNull(stepV)}
+	rows, err := client.QueryContext(ctx, `
+		SELECT id, market_max_rate::text, smart_switch, smart_switch_version
+		FROM api_keys
+		WHERE user_id = $1 AND group_id = $2 AND deleted_at IS NULL
+		ORDER BY id FOR UPDATE`, userID, oldGroupID)
+	if err != nil {
+		return 0, err
+	}
+	var (
+		keys []service.APIKey
+		ids  []int64
+	)
+	for rows.Next() {
+		var (
+			k      service.APIKey
+			rate   sql.NullString
+			policy []byte
+		)
+		if err := rows.Scan(&k.ID, &rate, &policy, &k.SmartSwitchVersion); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		k.UserID = userID
+		gid := oldGroupID
+		k.GroupID = &gid
+		k.MarketMaxRate = marketRateFromNull(rate)
+		if len(policy) > 0 && string(policy) != "null" {
+			var p domain.KeySmartSwitchPolicy
+			if err := json.Unmarshal(policy, &p); err != nil {
+				_ = rows.Close()
+				return 0, fmt.Errorf("decode smart_switch of api key %d: %w", k.ID, err)
+			}
+			k.SmartSwitch = &p
+		}
+		keys = append(keys, k)
+		ids = append(ids, k.ID)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if validate != nil {
+		if err := validate(target, keys); err != nil {
+			return 0, err
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res, err := client.ExecContext(ctx, `
+		UPDATE api_keys SET group_id = $1, smart_switch_version = smart_switch_version + 1, updated_at = NOW()
+		WHERE id = ANY($2)`, newGroupID, pq.Array(ids))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // CountByGroupID 获取分组的 API Key 数量
@@ -625,6 +717,7 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		CreatedAt:           m.CreatedAt,
 		UpdatedAt:           m.UpdatedAt,
 		GroupID:             m.GroupID,
+		MarketMaxRate:       service.ParseStoredMarketRate(m.MarketMaxRate),
 		Quota:               m.Quota,
 		QuotaUsed:           m.QuotaUsed,
 		ExpiresAt:           m.ExpiresAt,
@@ -703,6 +796,10 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		HostedUsageEnabled:               g.HostedUsageEnabled,
 		MarketTier:                       g.MarketTier,
 		MarketPlan:                       g.MarketPlan,
+		MarketPricing:                    service.NormalizeMarketPricing(g.MarketPricing),
+		MarketAskMin:                     service.ParseStoredMarketRate(g.MarketAskMin),
+		MarketAskMax:                     service.ParseStoredMarketRate(g.MarketAskMax),
+		MarketAskStep:                    service.ParseStoredMarketRate(g.MarketAskStep),
 		Status:                           g.Status,
 		Hydrated:                         true,
 		RequiredLevelID:                  g.RequiredLevelID,

@@ -142,7 +142,13 @@ type CreateGroupInput struct {
 	HostedUsageEnabled   bool
 	MarketTier           bool
 	// MarketPlan: plan slug of a market tier ("" or nil = none).
-	MarketPlan       *string
+	MarketPlan *string
+	// MarketPricing: "" / "fixed" or "ask" (free pricing tier, needs
+	// MarketTier, a plan and the range MarketAskMin/Max/Step).
+	MarketPricing    string
+	MarketAskMin     MarketRateInput
+	MarketAskMax     MarketRateInput
+	MarketAskStep    MarketRateInput
 	IsExclusive      bool
 	RequiredLevelID  *int64
 	SubscriptionType string   // standard/subscription
@@ -215,8 +221,15 @@ type UpdateGroupInput struct {
 	// MarketPlan / MarketPlanSet: set = the request carried market_plan
 	// (nil or "" clears it); not set keeps the stored plan, which is cleared
 	// when the group stops being a tier.
-	MarketPlan       *string
-	MarketPlanSet    bool
+	MarketPlan    *string
+	MarketPlanSet bool
+	// MarketPricing: nil = absent; any value other than the stored one is
+	// refused (MARKET_PRICING_IMMUTABLE). MarketAskMin/Max/Step: absent keeps
+	// the stored bound (ask tiers only).
+	MarketPricing    *string
+	MarketAskMin     MarketRateInput
+	MarketAskMax     MarketRateInput
+	MarketAskStep    MarketRateInput
 	IsExclusive      *bool
 	RequiredLevelID  *int64
 	Status           string
@@ -1070,6 +1083,10 @@ func normalizeRevenueRate(rate *float64) *float64 {
 }
 
 func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error) {
+	if input.MarketPricing == MarketPricingAsk && len(input.CopyAccountsFromGroupIDs) > 0 {
+		// Owners list their accounts; an ask tier has no admin members.
+		return nil, ErrMarketAskAdminMemberForbidden
+	}
 	if err := validateGroupRateMultiplier(input.RateMultiplier); err != nil {
 		return nil, err
 	}
@@ -1255,6 +1272,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		ClaudeDeviceBaseLimit:            normalizePositiveInt(input.ClaudeDeviceBaseLimit, 1, 1, 100),
 		ClaudeEntrypointPolicy:           claudeEntrypointPolicy,
 		ClaudeEntrypointAllowlist:        claudeEntrypointAllowlist,
+	}
+	if err := applyMarketPricingCreate(group, input.MarketPricing, input.MarketAskMin, input.MarketAskMax, input.MarketAskStep); err != nil {
+		return nil, err
 	}
 	if err := group.ValidateHostedUsage(); err != nil {
 		return nil, err
@@ -1460,6 +1480,11 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if IsRetiredPlatform(group.Platform) || IsRetiredPlatform(input.Platform) {
 		return nil, ErrPlatformRetired
+	}
+	// Free pricing: immutable mode, no demotion / plan removal of an ask
+	// tier, range bounds as sent (checked again on the locked row).
+	if err := applyMarketPricingUpdate(group, input); err != nil {
+		return nil, err
 	}
 
 	if input.Name != "" {
@@ -1901,6 +1926,12 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 		if group.Status != StatusActive {
 			return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
 		}
+		// Free pricing: the key's stored cap and smart switching policy must
+		// fit the target (the version-guarded update below refuses a key
+		// changed meanwhile).
+		if err := validateMarketKeyMove(group, apiKey); err != nil {
+			return nil, err
+		}
 		// 订阅类型分组：用户须持有该分组的有效订阅才可绑定
 		if group.IsSubscriptionType() {
 			if s.userSubRepo == nil {
@@ -2011,9 +2042,22 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 		return nil, fmt.Errorf("add new group to allowed groups: %w", err)
 	}
 
-	// 2. 迁移绑定旧分组的 Key 到新分组
-	migrated, err := s.apiKeyRepo.UpdateGroupIDByUserAndGroup(opCtx, userID, oldGroupID, newGroupID)
+	// 2. 迁移绑定旧分组的 Key 到新分组: the moved keys are locked, checked
+	// (free pricing: cap and smart switching policy against the new group)
+	// and updated as one set; any refusal rolls the whole replacement back.
+	// Every moved key's smart switching version is bumped, so a save from a
+	// form loaded before the move cannot write the old group back.
+	migrated, err := s.apiKeyRepo.UpdateGroupIDByUserAndGroup(opCtx, userID, oldGroupID, newGroupID, func(target *Group, keys []APIKey) error {
+		// target: the new group's pricing and range under its share lock.
+		for i := range keys {
+			if err := validateMarketKeyMove(target, &keys[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
+		// Wrapped: the reason of a refusal (MARKET_CAP_REQUIRED, ...) is kept.
 		return nil, fmt.Errorf("migrate api keys: %w", err)
 	}
 
@@ -2095,6 +2139,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		}
 	}
 
+	// An ask tier has no admin members (checked before the account exists).
+	if err := rejectMarketAskAdminMembers(ctx, s.groupRepo, groupIDs); err != nil {
+		return nil, err
+	}
 	// 检查混合渠道风险（除非用户已确认）
 	if len(groupIDs) > 0 && !input.SkipMixedChannelCheck {
 		if err := s.checkMixedChannelRisk(ctx, 0, input.Platform, groupIDs); err != nil {
@@ -3487,6 +3535,11 @@ func (s *adminServiceImpl) validateGroupIDsExist(ctx context.Context, groupIDs [
 	}
 	if s.groupRepo == nil {
 		return errors.New("group repository not configured")
+	}
+	// Every caller binds the account as an admin member of these groups:
+	// never into an ask tier.
+	if err := rejectMarketAskAdminMembers(ctx, s.groupRepo, groupIDs); err != nil {
+		return err
 	}
 
 	if batchReader, ok := s.groupRepo.(groupExistenceBatchReader); ok {
