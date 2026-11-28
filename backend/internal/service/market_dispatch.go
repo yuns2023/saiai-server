@@ -175,8 +175,9 @@ type MarketDispatchState struct {
 	// while it is on; re-read in every ask admission snapshot).
 	FreePricingEnabled bool
 	// EnabledReadFailed / FreePricingReadFailed: that switch could not be
-	// read in this poll (the runtime keeps its last successfully read value;
-	// never read = unknown).
+	// read in this poll. Fixed tiers treat a failed market_enabled read as
+	// off (as before); the ask tiers keep the last successfully read value
+	// of both switches (never read = unknown).
 	EnabledReadFailed     bool
 	FreePricingReadFailed bool
 	ListedAccountIDs      []int64
@@ -315,8 +316,11 @@ type MarketRuntime struct {
 	mu          sync.RWMutex
 	enabled     bool
 	freePricing bool
-	// enabledKnown / freePricingKnown: the switch was read successfully at
-	// least once (a failed read keeps the last value).
+	// enabled keeps the previous rule for fixed tiers (a failed read of
+	// market_enabled is "off" for that poll). The ask tiers use the last
+	// successfully read values instead (askEnabled, freePricing), and
+	// enabledKnown / freePricingKnown say whether a read ever succeeded.
+	askEnabled       bool
 	enabledKnown     bool
 	freePricingKnown bool
 	listed           map[int64]struct{}
@@ -464,8 +468,9 @@ func (r *MarketRuntime) setState(state *MarketDispatchState, readStarted time.Ti
 		tierQuotes[q.GroupID][q.AccountID] = ask
 	}
 	r.mu.Lock()
+	r.enabled = state.Enabled && !state.EnabledReadFailed
 	if !state.EnabledReadFailed {
-		r.enabled, r.enabledKnown = state.Enabled, true
+		r.askEnabled, r.enabledKnown = state.Enabled, true
 	}
 	if !state.FreePricingReadFailed {
 		r.freePricing, r.freePricingKnown = state.FreePricingEnabled, true
@@ -541,13 +546,15 @@ func (r *MarketRuntime) freePricingState() (on, known bool) {
 	return r.freePricing, r.freePricingKnown
 }
 
+// enabledState is market_enabled for the ask tiers: the last successfully
+// read value (fixed tiers use Enabled, "off" after a failed read).
 func (r *MarketRuntime) enabledState() (on, known bool) {
 	if r == nil {
 		return false, false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.enabled, r.enabledKnown
+	return r.askEnabled, r.enabledKnown
 }
 
 // askTierHasSellerAtOrBelow reports whether the last registry poll saw a
@@ -576,6 +583,17 @@ func (r *MarketRuntime) askTierHasSellerAtOrBelow(groupID int64, capRate decimal
 		}
 	}
 	return false
+}
+
+// marketEnabledFor is market_enabled as the selection of group sees it:
+// fixed tiers "off" after a failed read (as before), ask tiers the last
+// successfully read value.
+func (s *GatewayService) marketEnabledFor(group *Group) bool {
+	if group.IsMarketAsk() {
+		on, known := s.market.enabledState()
+		return on && known
+	}
+	return s.market.Enabled()
 }
 
 // IsListed reports a listed account per the registry.
@@ -998,7 +1016,7 @@ func (s *GatewayService) marketBuyerSelection(ctx context.Context, account *Acco
 	if dispatch == nil {
 		return nil, "no_final_admission"
 	}
-	if !s.market.Enabled() {
+	if !s.marketEnabledFor(group) {
 		return nil, "market_disabled"
 	}
 	listing := account.MarketListing
@@ -1247,7 +1265,9 @@ func MarketFinalAdmissionReason(ctx context.Context, sel *MarketSelection, req *
 	if reason := EvaluateMarketAdmission(sel, req, f); reason != "" {
 		return reason
 	}
-	if sel.Class == MarketClassBuyer && !marketSnapshotGroupPriced(f, priceModel) {
+	// Fixed tiers: the effective group rate and the model rate (an ask tier
+	// judged its model rate above; the ask replaces the group rate).
+	if sel.Class == MarketClassBuyer && f.GroupMarketPricing != MarketPricingAsk && !marketSnapshotGroupPriced(f, priceModel) {
 		return marketRefusalNotPriced
 	}
 	// Trusted-only / user / Key allowlists as stored now (tightened while
@@ -1287,6 +1307,9 @@ func marketSnapshotGroupPriced(f *MarketAuthoritativeFacts, model string) bool {
 // admission snapshot is positive and finite (ask tiers: the ask replaces the
 // group rate, user rate overrides are forbidden).
 func marketAskModelPriced(f *MarketAuthoritativeFacts, model string) bool {
+	if marketModelRateConfiguredInvalid(f.GroupModelRates, model) {
+		return false
+	}
 	v := (&Group{ModelRateMultipliers: f.GroupModelRates}).ModelRateFor(model)
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
 }

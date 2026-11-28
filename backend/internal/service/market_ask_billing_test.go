@@ -52,10 +52,16 @@ func askSampleProof() *MarketSettlementProof {
 		BuyerUserID: mktBuyer, APIKeyID: askKeyID}
 }
 
-func askSampleInput(quote *MarketQuote) *RecordUsageInput {
+// askSampleGroup is the priced ask tier of the sample (model rate 2).
+func askSampleGroup() *Group {
 	group := askTierGroup()
 	group.RateMultiplier = 1.7 // never used for an ask sale
 	group.ModelRateMultipliers = map[string]float64{askSampleModel: 2}
+	return group
+}
+
+func askSampleInput(quote *MarketQuote) *RecordUsageInput {
+	group := askSampleGroup()
 	gid := askTierID
 	discount := 0.8
 	return &RecordUsageInput{
@@ -171,8 +177,11 @@ func TestMarketAskQuoteRecoveryBeforeClaim(t *testing.T) {
 		GroupID: askTierID, OwnerUserID: mktOwner, BuyerUserID: mktBuyer, APIKeyID: askKeyID,
 		PricingMode: MarketPricingAsk, AskRate: fpDec("0.3"), CapRate: fpDec("0.35")}}}
 	svc.market = NewMarketRuntime(store)
+	groups := &mockGroupRepoForGateway{groups: map[int64]*Group{askTierID: askSampleGroup()}}
+	svc.groupRepo = groups
 	require.NoError(t, svc.RecordUsage(context.Background(), askSampleInput(nil)))
 	require.Equal(t, 1, store.byIDReads)
+	require.Zero(t, groups.getByIDLiteCalls, "the copy carries the priced group: no reload")
 	require.InDelta(t, 4.8, billingRepo.lastCmd.BalanceCost, 1e-9)
 	require.Equal(t, "0.35", billingRepo.lastCmd.Settlement.MarketQuote.Cap.String())
 	require.Equal(t, "0.35", billingRepo.lastCmd.Settlement.MarketPrice.CapRate.String(),
@@ -197,12 +206,24 @@ func TestMarketAskQuoteRecoveryBeforeClaim(t *testing.T) {
 	incomplete := askSampleInput(&MarketQuote{Mode: MarketPricingAsk, Ask: fpDec("0.3")})
 	require.NoError(t, svc.RecordUsage(context.Background(), incomplete))
 	require.Equal(t, reads+2, store.byIDReads, "an incomplete ask quote is unknown")
+	// A copy without the priced group (or with another one) reloads the
+	// proof's group before any amount: the same 4.80 and the same amount
+	// fingerprint as the complete copy.
 	noGroup := askSampleInput(nil)
 	noGroup.APIKey.Group = nil
 	require.NoError(t, svc.RecordUsage(context.Background(), noGroup))
 	require.Equal(t, reads+3, store.byIDReads, "nil quote + unknown group: recovered")
+	require.Equal(t, 1, groups.getByIDLiteCalls)
 	require.True(t, billingRepo.lastCmd.Settlement.MarketQuote.IsAsk())
-	require.InDelta(t, 10*0.3*1*0.8, billingRepo.lastCmd.BalanceCost, 1e-9, "the recovered ask (no group model rate)")
+	require.InDelta(t, 4.8, billingRepo.lastCmd.BalanceCost, 1e-9, "the priced group's model rate 2 applies")
+	require.Equal(t, recovered, billingRepo.lastCmd.RequestFingerprint)
+	otherGroup := askSampleInput(&MarketQuote{Mode: MarketPricingAsk, Ask: fpDec("0.3"), Cap: fpDec("0.35")})
+	otherGroup.APIKey.Group = &Group{ID: 41, Platform: PlatformAnthropic, RateMultiplier: 9, Hydrated: true}
+	require.NoError(t, svc.RecordUsage(context.Background(), otherGroup))
+	require.Equal(t, 2, groups.getByIDLiteCalls)
+	require.InDelta(t, 4.8, billingRepo.lastCmd.BalanceCost, 1e-9)
+	require.Equal(t, recovered, billingRepo.lastCmd.RequestFingerprint)
+	require.Equal(t, askTierID, *billingRepo.lastCmd.Settlement.GroupID, "priced in the proof's group")
 	unknownPricing := askSampleInput(nil)
 	unknownPricing.APIKey.Group.MarketPricing = ""
 	require.NoError(t, svc.RecordUsage(context.Background(), unknownPricing))
@@ -244,6 +265,16 @@ func TestMarketAskQuoteRecoveryBeforeClaim(t *testing.T) {
 	}
 	require.Equal(t, before+4, marketQuoteRecoveryFailures.Load(), "counted at the lookup")
 	require.Equal(t, before+4, GetUsageSettlementMetricsSnapshot().MarketQuoteRecoveryFailed)
+
+	// The priced group cannot be reloaded: a failed recovery, nothing billed.
+	svc.groupRepo = &mockGroupRepoForGateway{groups: map[int64]*Group{}}
+	calls, logs := billingRepo.calls, usageRepo.calls
+	lost := askSampleInput(&MarketQuote{Mode: MarketPricingAsk, Ask: fpDec("0.3"), Cap: fpDec("0.35")})
+	lost.APIKey.Group = nil
+	require.ErrorIs(t, svc.RecordUsage(context.Background(), lost), errMarketQuoteRecovery)
+	require.Equal(t, calls, billingRepo.calls)
+	require.Equal(t, logs, usageRepo.calls)
+	require.Equal(t, before+5, marketQuoteRecoveryFailures.Load())
 }
 
 // The baseline is written only after the settlement applied, for ask sales

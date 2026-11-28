@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -847,13 +848,21 @@ func TestMarketAskStaleCacheNeverConfirmsNoSeller(t *testing.T) {
 // A switch read failure keeps the last successfully read value; a switch
 // never read is unknown (a retryable generic answer, never "off").
 func TestMarketAskSwitchReadFailures(t *testing.T) {
-	env := newAskEnv(t, []Account{askListed(1, "0.3", 2)})
-	env.rt.SetState(&MarketDispatchState{Enabled: true, FreePricingReadFailed: true, EnabledReadFailed: true, ListedAccountIDs: []int64{1},
-		ListedQuotes: []MarketListedQuote{{AccountID: 1, GroupID: askTierID, AskRate: fpDec("0.3")}}})
+	fixedSeller := mktListedAccount(2) // listed in the fixed tier mktTier
+	env := newAskEnv(t, []Account{askListed(1, "0.3", 2), fixedSeller})
+	env.svc.groupRepo = &mockGroupRepoForGateway{groups: askGroups()}
+	env.rt.SetState(&MarketDispatchState{Enabled: true, FreePricingReadFailed: true, EnabledReadFailed: true, ListedAccountIDs: []int64{1, 2},
+		ListedQuotes: []MarketListedQuote{{AccountID: 1, GroupID: askTierID, AskRate: fpDec("0.3")}, {AccountID: 2, GroupID: mktTier}}})
 	require.True(t, env.rt.FreePricingEnabled(), "the last successful read is kept")
-	require.True(t, env.rt.Enabled())
+	require.False(t, env.rt.Enabled(), "fixed tiers: a failed market_enabled read is off for that poll (as before)")
+	// The same poll: the fixed-tier seller is excluded, the ask tier keeps
+	// the last successfully read value.
+	fixedCtx := withMarketRequestedModel(withMarketSelectionGroup(context.WithValue(buyerCtx(mktTier), ctxkey.Group, mktGroups()[mktTier]), ptr64(mktTier)), askModel)
+	class, _ := env.svc.classifyMarketCandidate(fixedCtx, &fixedSeller)
+	require.Equal(t, MarketClassExcluded, class)
 	res, err := env.selectAsk(t, askBuyerCtx("0.4"), nil)
 	require.NoError(t, err)
+	require.Equal(t, int64(1), res.Account.ID)
 	res.ReleaseFunc()
 
 	for _, st := range []*MarketDispatchState{{EnabledReadFailed: true}, {Enabled: true, FreePricingReadFailed: true}} {
@@ -897,6 +906,25 @@ func TestMarketAskReasonAnswers(t *testing.T) {
 	var unavailable *MarketAskUnavailableError
 	require.ErrorAs(t, err, &unavailable)
 	require.Equal(t, marketRefusalPriceUnavailable, unavailable.Reason, "no price entry is not a confirmed zero rate")
+
+	// A configured model rate ≤ 0 or non-finite is a confirmed refusal.
+	for _, rate := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		g := askTierGroup()
+		g.ModelRateMultipliers = map[string]float64{askModel: rate}
+		key := askKey("0.4")
+		key.Group = g
+		ctx := WithMarketDispatch(context.WithValue(WithAccountUserID(context.Background(), mktBuyer), ctxkey.Group, g), key)
+		require.True(t, marketAskModelRateZero(marketDispatchFromContext(ctx), g, askModel), "%v", rate)
+		f := askFacts("0.35", "0.4")
+		f.GroupModelRates = map[string]float64{askModel: rate}
+		req := &MarketAdmissionRequest{Class: MarketClassBuyer, AccountID: 1, GroupID: askTierID, AuthUserID: mktBuyer, APIKeyID: askKeyID}
+		require.Equal(t, marketRefusalNotPriced, MarketFinalAdmissionReason(context.Background(), askSelection("0.35"), req, f, askModel), "%v", rate)
+	}
+	// The tier's own group rate never prices an ask sale (the ask replaces it).
+	f := askFacts("0.35", "0.4")
+	f.GroupRate = 0
+	req := &MarketAdmissionRequest{Class: MarketClassBuyer, AccountID: 1, GroupID: askTierID, AuthUserID: mktBuyer, APIKeyID: askKeyID}
+	require.Equal(t, "", MarketFinalAdmissionReason(context.Background(), askSelection("0.35"), req, f, askModel))
 }
 
 // A forced platform without a group context: the billed key's group is
@@ -939,4 +967,43 @@ func TestMarketAskKeyMissingCap(t *testing.T) {
 	fixed.GroupID = &gid
 	require.False(t, MarketAskKeyMissingCap(fixed), "a fixed tier ignores the cap")
 	require.False(t, MarketAskKeyMissingCap(nil))
+}
+
+// The model's price entry disappeared while the request waited and the wait
+// already flushed an SSE ping: an ask-tier request ends with an SSE error
+// event (headers are committed); a fixed tier keeps its previous answer.
+func TestMarketAskMissingPriceAfterPingIsSSE(t *testing.T) {
+	for _, askTier := range []bool{true, false} {
+		var (
+			env      *marketEnv
+			upstream *queuedClaudeCodeUpstream
+			acc      *Account
+		)
+		if askTier {
+			env, upstream, acc = askForwardEnv(t, "0.35")
+		} else {
+			env, upstream, acc = marketForwardEnv(t)
+		}
+		c, rec, parsed := claudeCodeCacheSafeRetryContext(t)
+		parsed.Model = "not-a-model-TEST-ONLY"
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = c.Writer.WriteString("data: {\"type\": \"ping\"}\n\n")
+		c.Writer.Flush()
+		var ctx context.Context
+		if askTier {
+			ctx, _ = askForwardCtx(t, c.Request.Context(), "0.4", "0.35")
+		} else {
+			ctx, _ = buyerForwardCtx(t, c.Request.Context())
+		}
+		_, err := env.svc.Forward(ctx, c, acc, parsed)
+		require.Error(t, err)
+		require.Zero(t, upstream.calls)
+		body := rec.Body.String()
+		if askTier {
+			require.Contains(t, body, `data: {"type":"error","error":{"type":"invalid_request_error","message":`)
+			require.NotContains(t, body, `{"error":{"message"`, "never a plain JSON body after the ping")
+		} else {
+			require.Contains(t, body, `{"error":{"message"`, "fixed tiers: the previous answer, unchanged")
+		}
+	}
 }

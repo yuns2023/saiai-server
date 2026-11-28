@@ -5850,7 +5850,13 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	body = s.rewriteClaudeEnvironmentIfEnabled(ctx, body, oauthIdentity)
 
 	if reqModel != "" && !s.HasModelPricing(reqModel) {
-		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", unavailableModelPricingMessage(originalModel))
+		if marketAttempt.askTier() && c != nil && c.Writer.Written() {
+			// Free pricing: a wait already flushed an SSE ping (status and
+			// headers are committed): end with an SSE error event.
+			writeAnthropicSSEError(c, "invalid_request_error", unavailableModelPricingMessage(originalModel))
+		} else {
+			writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", unavailableModelPricingMessage(originalModel))
+		}
 		return nil, fmt.Errorf("billing pricing not found for resolved model %s (requested %s)", reqModel, originalModel)
 	}
 	if marketAttempt != nil {
@@ -10131,6 +10137,19 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 	// charge, no baseline).
 	var marketQuote *MarketQuote
 	if input.MarketPath {
+		// The priced group is the proof's: a worker copy without it (or with
+		// another one) reloads it before any amount, so the model rate and
+		// every other group factor are the ones the sale was admitted in.
+		if input.Market != nil && (apiKey.Group == nil || apiKey.Group.ID != input.Market.GroupID) {
+			group, err := s.reloadMarketPricedGroup(ctx, input.Market)
+			if err != nil {
+				return err
+			}
+			copied := *apiKey
+			gid := input.Market.GroupID
+			copied.GroupID, copied.Group = &gid, group
+			apiKey = &copied
+		}
 		quote, err := s.resolveMarketUsageQuote(ctx, input.Market, input.MarketQuote, apiKey.Group)
 		if err != nil {
 			return err

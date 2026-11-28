@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 )
@@ -544,7 +546,7 @@ func (s *GatewayService) resolveMarketUsageQuote(ctx context.Context, proof *Mar
 	if quote, known := normalizeFrozenMarketQuote(frozen); known {
 		return quote, nil
 	}
-	if frozen == nil && group != nil && group.MarketPricing == MarketPricingFixed {
+	if frozen == nil && group != nil && proof != nil && group.ID == proof.GroupID && group.MarketPricing == MarketPricingFixed {
 		return &MarketQuote{Mode: MarketPricingFixed}, nil
 	}
 	if proof == nil {
@@ -577,6 +579,24 @@ func (s *GatewayService) resolveMarketUsageQuote(ctx context.Context, proof *Mar
 	return quote, nil
 }
 
+// reloadMarketPricedGroup reads the group named by a market proof (the
+// priced tier) for a worker copy without it. Not found or a read error is a
+// failed quote recovery (ERROR + counter, nothing billed).
+func (s *GatewayService) reloadMarketPricedGroup(ctx context.Context, proof *MarketSettlementProof) (*Group, error) {
+	if s == nil || s.groupRepo == nil {
+		recordMarketQuoteRecoveryFailure(proof, "group_unavailable", nil)
+		return nil, errMarketQuoteRecovery
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), marketAdmissionConfirmWindow)
+	group, err := s.groupRepo.GetByIDLite(readCtx, proof.GroupID)
+	cancel()
+	if err != nil || group == nil || group.ID != proof.GroupID {
+		recordMarketQuoteRecoveryFailure(proof, "group_reload", err)
+		return nil, fmt.Errorf("%w: priced group %d: %v", errMarketQuoteRecovery, proof.GroupID, err)
+	}
+	return group, nil
+}
+
 // normalizeFrozenMarketQuote classifies a frozen quote: an explicit fixed
 // quote or a complete ask quote is known (returned normalized); nil, an
 // empty or unknown mode and an incomplete quote are unknown.
@@ -595,6 +615,22 @@ func normalizeFrozenMarketQuote(q *MarketQuote) (*MarketQuote, bool) {
 		}
 	}
 	return nil, false
+}
+
+// askTier: the attempt is a buyer selection of a free pricing tier.
+func (a *MarketAttempt) askTier() bool {
+	return a != nil && a.Selection != nil && a.Selection.PricingMode == MarketPricingAsk
+}
+
+// writeAnthropicSSEError ends a response whose SSE headers were already
+// committed (a ping was flushed) with an Anthropic SSE error event.
+func writeAnthropicSSEError(c *gin.Context, errType, message string) {
+	if c == nil {
+		return
+	}
+	event := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + `,"message":` + strconv.Quote(message) + `}}` + "\n\n"
+	_, _ = c.Writer.WriteString(event)
+	c.Writer.Flush()
 }
 
 // marketPricingModeForUsage is usage_logs.market_pricing_mode: "ask" /

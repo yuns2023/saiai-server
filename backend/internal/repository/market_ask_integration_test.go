@@ -270,7 +270,11 @@ func TestMarketAskSettlementReconciliationSample(t *testing.T) {
 	t.Cleanup(cache.Stop)
 	usage := newUsageLogRepositoryWithSQL(integrationEntClient, integrationDB)
 	usage.db = nil // synchronous log insert
-	svc := service.NewGatewayService(nil, nil, usage, NewUsageBillingRepository(integrationEntClient, integrationDB), nil, nil, nil, nil, cfg,
+	// The stored tier carries the sample's model rate (a worker copy without
+	// its group reloads it from here).
+	_, err := integrationDB.ExecContext(ctx, `UPDATE groups SET model_rate_multipliers = '{"`+model+`": 2}'::jsonb WHERE id = $1`, tier)
+	require.NoError(t, err)
+	svc := service.NewGatewayService(nil, newGroupRepositoryWithSQL(integrationEntClient, integrationDB), usage, NewUsageBillingRepository(integrationEntClient, integrationDB), nil, nil, nil, nil, cfg,
 		nil, nil, service.NewBillingService(cfg, pricing), nil, cache, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil)
 	svc.SetMarketRuntime(service.NewMarketRuntime(NewMarketDispatchStore(integrationDB)))
 
@@ -289,7 +293,10 @@ func TestMarketAskSettlementReconciliationSample(t *testing.T) {
 	// recordQuote bills one usage of admission a with the worker copy quote
 	// (nil = none) in group g.
 	recordQuote := func(a *service.MarketAdmission, buyerID, keyID int64, quote *service.MarketQuote, g *service.Group) error {
-		gid := g.ID
+		gid := a.GroupID
+		if g != nil {
+			gid = g.ID
+		}
 		in := &service.RecordUsageInput{
 			Result: &service.ForwardResult{RequestID: "upstream-" + uuid.NewString(), Model: model, Duration: time.Second,
 				Usage: service.ClaudeUsage{InputTokens: 1_000_000, OutputTokens: 2_000_000, CacheReadInputTokens: 10_000_000}},
@@ -369,6 +376,21 @@ func TestMarketAskSettlementReconciliationSample(t *testing.T) {
 	got, err = newEarningRepo().SaleAudit(ctx, b.ID)
 	require.NoError(t, err)
 	require.True(t, dec(t, got.Settlement.ChargedAmount).Equal(dec(t, "4.8")))
+
+	// A worker copy without its group: the proof's group is reloaded before
+	// any amount — the same 4.80 and the same amount fingerprint as the
+	// complete copy of sale a.
+	ng := admitAsk(buyer, key)
+	beforeNoGroup := loadMktState(t, buyer, key, owner)
+	require.NoError(t, recordQuote(ng, buyer, key, nil, nil))
+	require.True(t, dec(t, beforeNoGroup.Balance).Sub(dec(t, loadMktState(t, buyer, key, owner).Balance)).Equal(dec(t, "4.8")))
+	fingerprint := func(adm *service.MarketAdmission) string {
+		var fp string
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT request_fingerprint FROM usage_billing_dedup WHERE request_id = $1 AND api_key_id = $2",
+			service.MarketBillingRequestID(adm.RequestRef), adm.APIKeyID).Scan(&fp))
+		return fp
+	}
+	require.Equal(t, fingerprint(a), fingerprint(ng), "the amount fingerprint does not depend on the copy")
 
 	// An unknown worker copy (an empty quote object) on an ask row is
 	// recovered from the row: charged 4.80 at the locked ask.

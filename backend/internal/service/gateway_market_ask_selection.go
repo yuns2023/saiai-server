@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"math"
 	mathrand "math/rand"
 	"slices"
 	"sort"
@@ -101,7 +102,8 @@ func (s *GatewayService) marketAskGates(ctx context.Context, group *Group, reque
 	}
 	if _, ok := s.marketPrice(ctx, dispatch, group, requestedModel); !ok {
 		if marketAskModelRateZero(dispatch, group, requestedModel) {
-			// Confirmed: the tier's model rate is 0 for this model.
+			// Confirmed: the tier configures a model rate ≤ 0 (or a
+			// non-finite one) for this model.
 			return nil, &MarketAskUnavailableError{Reason: marketRefusalNotPriced}
 		}
 		// Any other price failure (no price entry, a lookup failure) is not
@@ -111,8 +113,9 @@ func (s *GatewayService) marketAskGates(ctx context.Context, group *Group, reque
 	return capRate, nil
 }
 
-// marketAskModelRateZero: the billed key's tier configures a model rate of 0
-// for the model (the only confirmed "not priced" of an ask tier).
+// marketAskModelRateZero: the billed key's tier configures a model rate
+// ≤ 0 or a non-finite one for the model (the only confirmed "not priced" of
+// an ask tier; a price that cannot be evaluated is not).
 func marketAskModelRateZero(dispatch *MarketDispatch, group *Group, model string) bool {
 	g := group
 	if dispatch != nil && dispatch.APIKey.Group != nil && group != nil && dispatch.APIKey.Group.ID == group.ID {
@@ -121,8 +124,21 @@ func marketAskModelRateZero(dispatch *MarketDispatch, group *Group, model string
 	if g == nil {
 		return false
 	}
-	v := g.ModelRateFor(claude.NormalizeModelID(strings.TrimSpace(model)))
-	return !(v > 0)
+	return marketModelRateConfiguredInvalid(g.ModelRateMultipliers, claude.NormalizeModelID(strings.TrimSpace(model)))
+}
+
+// marketModelRateConfiguredInvalid: the configured model rate factor (as
+// stored, before Group.ModelRateFor's sanitizing) is ≤ 0 or non-finite.
+func marketModelRateConfiguredInvalid(rates map[string]float64, model string) bool {
+	name := strings.ToLower(strings.TrimSpace(model))
+	if name == "" {
+		return false
+	}
+	v, ok := rates[name]
+	if !ok {
+		return false
+	}
+	return math.IsNaN(v) || math.IsInf(v, 0) || v <= 0
 }
 
 func (s *GatewayService) selectMarketAskAccount(ctx context.Context, in marketAskSelectInput) (*AccountSelectionResult, error) {

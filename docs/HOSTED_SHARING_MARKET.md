@@ -905,12 +905,14 @@ tier)`. The mode follows the database group row, never the request.
 
 **Billing.** The immutable admission row is the only quote source. The
 handler freezes the quote of the served attempt with its proof. Before any
-amount, fingerprint or dedupe claim the worker classifies its copy: an
+amount, fingerprint or dedupe claim the worker reloads the priced group by
+the proof's group id when its copy lacks it (or carries another one; a
+failed reload is a failed recovery), and classifies its quote copy: an
 explicit fixed quote or a complete ask quote is used (normalized); anything
 else (nil, an empty mode, an incomplete quote) is recovered from the
-admission row by proof — except a nil copy on a group confirmed fixed
-(`market_pricing = 'fixed'`, immutable), which is billed as before without a
-read (the settlement still requires its row to be fixed). For an ask sale the group rate factor
+admission row by proof — except a nil copy on the proof's group confirmed
+fixed (`market_pricing = 'fixed'`, immutable), which is billed as before
+without a read (the settlement still requires its row to be fixed). For an ask sale the group rate factor
 is the locked ask; token classes, long context, model rate, user discount
 and the account cost (`TotalCost`) are unchanged, and the same ask drives
 the balance charge, the key quota, the rate-limit counters,
@@ -973,15 +975,20 @@ price above the cap.
   is unknown (a snapshot without an ask) never confirms "no seller".
 - Confirmed, deterministic refusals (selection gate or final admission):
   503 with their own type — `MARKET_DISABLED`, `MARKET_FREE_PRICING_DISABLED`,
-  `MARKET_MODEL_NOT_PRICED` (the tier's model rate is 0), `MARKET_KEY_INACTIVE`
+  `MARKET_MODEL_NOT_PRICED` (the tier configures a model rate ≤ 0 or a
+  non-finite one; a lookup failure is never this), `MARKET_KEY_INACTIVE`
   — and `x-should-retry: false`; `MARKET_KEY_MOVED` the same without the
   header (a retry uses the key's new group). Never
   `MARKET_NO_SELLER_UNDER_CAP` (raising the cap would not help).
-- Unconfirmed: a switch the registry never read successfully (a failed read
-  keeps the last value read; each switch is read on its own and never fails
-  the poll) or a price that could not be evaluated (no price entry, a lookup
-  failure; not a configured zero rate): the generic retryable 503
-  (`api_error`).
+- Unconfirmed: a switch the registry never read successfully (each switch
+  is read on its own and never fails the poll; for the ask tiers a failed
+  read keeps the last value read, while fixed tiers keep treating a failed
+  `market_enabled` read as off for that poll, as before) or a price that
+  could not be evaluated (no price entry, a lookup failure): the generic
+  retryable 503 (`api_error`).
+- The model's price entry disappears while the request waits (pre-existing
+  rule): HTTP 400 before the send; if a wait already flushed an SSE ping, an
+  ask-tier request ends with the same error as an SSE `error` event.
 - Sellers ≤ cap exist but none can be used (device full, every queue full,
   Redis or database error, rate limits): each keeps its existing answer
   (429 `Too many pending requests` only when every such seller's queue is

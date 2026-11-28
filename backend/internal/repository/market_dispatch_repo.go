@@ -60,9 +60,10 @@ func (r *marketListingRepository) LoadMarketDispatchState(ctx context.Context) (
 	// The switch only gates new buyer admissions (re-read in the admission
 	// snapshot); a failed read must not drop the listed set: treat as off.
 	// Each switch is read on its own: a failed read never fails the poll
-	// (the listed set still refreshes) and is reported, so the runtime keeps
-	// the last value it read successfully instead of "off" (the admission
-	// re-reads both in its snapshot).
+	// (the listed set still refreshes) and is reported. Fixed tiers treat a
+	// failed market_enabled read as off, as before; the ask tiers keep the
+	// last value read successfully (the admission re-reads both switches in
+	// its snapshot; free pricing only for an ask tier).
 	if enabled, err := r.marketEnabled(ctx, r.db); err == nil {
 		state.Enabled = enabled
 	} else {
