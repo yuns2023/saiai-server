@@ -495,6 +495,10 @@ type UsageLog struct {
 	ModelRateMultiplier           *float64 `json:"model_rate_multiplier,omitempty"`
 	AccountPaygDiscountMultiplier *float64 `json:"account_payg_discount_multiplier,omitempty"`
 	UserPaygDiscountMultiplier    *float64 `json:"user_payg_discount_multiplier,omitempty"`
+	// MarketPricingMode: "ask" | "fixed" for a sale through the sharing
+	// market, null otherwise. On an "ask" row rate_multiplier is the locked
+	// ask (成交价).
+	MarketPricingMode *string `json:"market_pricing_mode"`
 
 	BillingType  int8   `json:"billing_type"`
 	RequestType  string `json:"request_type"`

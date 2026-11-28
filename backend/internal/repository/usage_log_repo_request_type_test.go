@@ -82,17 +82,18 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			sqlmock.AnyArg(), // upstream_endpoint
 			log.CacheTTLOverridden,
 			createdAt,
-			1.0, // default model rate
-			1.0, // legacy account payg discount
-			1.0, // default user payg discount
-			nil, // historical pricing snapshot
-			nil, // no moderation correlation
-			nil, // historical metering snapshot
-			nil, // no smart switch trace
-			nil, // no upstream stop_reason
-			nil, // client attestation not collected
-			nil, // no client entrypoint warning
-			nil, // request body size unknown
+			1.0,              // default model rate
+			1.0,              // legacy account payg discount
+			1.0,              // default user payg discount
+			nil,              // historical pricing snapshot
+			nil,              // no moderation correlation
+			nil,              // historical metering snapshot
+			nil,              // no smart switch trace
+			nil,              // no upstream stop_reason
+			nil,              // client attestation not collected
+			nil,              // no client entrypoint warning
+			nil,              // request body size unknown
+			sql.NullString{}, // not a market sale
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
 
@@ -167,17 +168,18 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			sqlmock.AnyArg(),
 			log.CacheTTLOverridden,
 			createdAt,
-			1.0, // default model rate
-			1.0, // legacy account payg discount
-			1.0, // default user payg discount
-			nil, // historical pricing snapshot
-			nil, // no moderation correlation
-			nil, // historical metering snapshot
-			nil, // no smart switch trace
-			nil, // no upstream stop_reason
-			nil, // client attestation not collected
-			nil, // no client entrypoint warning
-			nil, // request body size unknown
+			1.0,              // default model rate
+			1.0,              // legacy account payg discount
+			1.0,              // default user payg discount
+			nil,              // historical pricing snapshot
+			nil,              // no moderation correlation
+			nil,              // historical metering snapshot
+			nil,              // no smart switch trace
+			nil,              // no upstream stop_reason
+			nil,              // client attestation not collected
+			nil,              // no client entrypoint warning
+			nil,              // request body size unknown
+			sql.NullString{}, // not a market sale
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
 
@@ -605,6 +607,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			[]byte(nil),       // client_entrypoint
 			sql.NullInt64{},   // request_body_bytes
 			sql.NullInt64{},   // account_owner_user_id
+			sql.NullString{},  // market_pricing_mode
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -660,6 +663,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			[]byte(nil),       // client_entrypoint
 			sql.NullInt64{},   // request_body_bytes
 			sql.NullInt64{},   // account_owner_user_id
+			sql.NullString{},  // market_pricing_mode
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -712,8 +716,9 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{Valid: true, String: "refusal"}, // stop_reason
 			sql.NullInt16{Valid: true, Int16: 5},           // client_attestation
 			[]byte(`{"ua":"t3-code","body":"t3-code","body_status":"valid","reason":"ua_not_allowed","group_id":3,"policy":"observe"}`), // client_entrypoint
-			sql.NullInt64{Valid: true, Int64: 0}, // request_body_bytes: genuinely empty body, not NULL
-			sql.NullInt64{},                      // account_owner_user_id
+			sql.NullInt64{Valid: true, Int64: 0},       // request_body_bytes: genuinely empty body, not NULL
+			sql.NullInt64{},                            // account_owner_user_id
+			sql.NullString{Valid: true, String: "ask"}, // market_pricing_mode
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -727,6 +732,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 		require.Equal(t, int64(3), log.ClientEntrypoint.GroupID)
 		require.NotNil(t, log.RequestBodyBytes)
 		require.Equal(t, int64(0), *log.RequestBodyBytes)
+		require.NotNil(t, log.MarketPricingMode)
+		require.Equal(t, "ask", *log.MarketPricingMode)
 	})
 
 }

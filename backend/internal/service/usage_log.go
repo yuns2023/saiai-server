@@ -124,6 +124,10 @@ type UsageLog struct {
 	// struct: inserts ignore any value set here. Nil = platform account or a
 	// row written before migration 128.
 	AccountOwnerUserID *int64
+	// MarketPricingMode is usage_logs.market_pricing_mode: "ask" / "fixed"
+	// for a market (shared_sale) row, nil otherwise. On an ask row
+	// RateMultiplier is the locked ask.
+	MarketPricingMode *string
 	// ClientAttestation is the SAIAI client proof status (clientproof.Status).
 	// Nil means not collected: the final group's policy is off.
 	ClientAttestation *int16

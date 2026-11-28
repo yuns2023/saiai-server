@@ -29,10 +29,13 @@ withdrawal.
 The feature is generic and **off by default** (`market_enabled` = false).
 The pilot site is ccyou.dev: the owner UI is on frontend-aog `/hosted`; the
 classic console has the admin pages (tier switch, 共享设置, 共享收益,
-settings section 共享市场). OpenAI accounts, saiai.top user pages and free
-pricing (P3b) are not part of P3a; free pricing (B) has its schema and
-rules since migration 139 but sells nothing until BE2 (see
-[Free pricing](#free-pricing-b--schema-and-adminownerkey-rules-be1)).
+settings section 共享市场). OpenAI accounts and saiai.top user pages are not
+part of P3a. Free pricing (B, ask tiers: owners set their ask, buyers set a
+cap) has its schema and rules since migration 139
+([BE1](#free-pricing-b--schema-and-adminownerkey-rules-be1)) and its
+selection, locked-price admission and billing since BE2
+([BE2](#free-pricing-b--selection-locked-quote-and-billing-be2)); it sells
+only while `market_free_pricing_enabled` is on.
 
 Code: Server #230 (schema, listing lifecycle, migration 134), #232
 (selection, reservations, final admission), #233 (atomic settlement, earnings
@@ -58,8 +61,8 @@ and the P2b settlement events (migration 131).
   upstream send. Settlement pays the owner named by that row, even if the
   owner was cleared or the account was deleted afterwards.
 - **No buyer identity reaches the owner.** The owner ledger shows amount,
-  status, account and model, never the buyer, key, request id or charged
-  amount.
+  status, account, model and (ask tiers) the sale's locked ask, never the
+  buyer, key, request id, the buyer's cap or the charged amount.
 - **Self purchase earns nothing.** An owner buying from their own listing is
   charged normally; the event records `earning_zero_reason = self_purchase`.
 - **Shared and self-use are exclusive.** A listed account never serves its
@@ -356,7 +359,7 @@ reads as its default; an explicit 0 is kept wherever 0 is in range.
 | `market_earning_freeze_days` | 7 | 0–90 | Frozen period; snapshotted per sale as `earning_available_at` (changing it does not move existing entries) |
 | `market_min_convert_usd` | 1 | 0.01–10000, ≤ 2 decimals | Smallest conversion; checked at conversion time |
 | `market_mode_switch_cooldown_hours` | 24 | 0–168 | Minimum time between two effective owner switches 共享 ↔ 自用 (0 = none) |
-| `market_free_pricing_enabled` | `false` | boolean | Free pricing (B): owners may list into ask tiers and change their ask. Keep off until BE2 ships (see [Free pricing](#free-pricing-b--schema-and-adminownerkey-rules-be1)) |
+| `market_free_pricing_enabled` | `false` | boolean | Free pricing (B): owners may list into ask tiers and change their ask, and new ask-tier admissions pass (re-read in every admission snapshot). Turn on only after the go-live checks of [BE2](#free-pricing-b--selection-locked-quote-and-billing-be2) |
 | `market_ask_change_min_interval_minutes` | 60 | 0–1440 | Minimum time between two ask changes of a listing, from the event that set the current ask (0 = none) |
 
 The reservation defaults `market_default_reserved_concurrency`,
@@ -391,9 +394,11 @@ an admin.
 | GET | `/api/v1/admin/settlement/reconcile` | admin | Now includes a `market` section |
 | GET / PUT | `/api/v1/admin/settings` | admin | `market_*` settings |
 
-The **sale audit** returns the admission row, the admission-time price
-snapshot (`admission_price`: model, price version, group rate, model rate,
-user discount, unit prices; null if the admission was never billed) and the
+The **sale audit** returns the admission row (with `pricing_mode`,
+`ask_rate`, `cap_rate`: the locked quote, admins only), the admission-time
+price snapshot (`admission_price`: model, price version, group rate, model
+rate, user discount, unit prices and, for ask tiers, `pricing_mode`,
+`ask_rate`, `cap_rate`; null if the admission was never billed) and the
 settlement (`charged_amount`, `owner_earning`, `platform_amount`,
 `platform_cut_rate`, `earning_zero_reason`, `earning_available_at`,
 `split_conserved`, and from the usage log `model`, `billing_model`,
@@ -445,6 +450,8 @@ purged by retention; the event columns are always present.
 | `MARKET_ASK_CHANGE_TOO_SOON` | 429 | Ask change inside the interval; `Retry-After`, `metadata.next_ask_change_at` (RFC3339) |
 | `MARKET_FREE_PRICING_DISABLED` | 400 | Listing into an ask tier or changing the ask while `market_free_pricing_enabled` is off |
 | `MARKET_CAP_REQUIRED` | 400 | Key finally bound to an ask tier without `market_max_rate` (user create/update, admin key group change, `ReplaceUserGroup`) |
+| `MARKET_CAP_REQUIRED` | 403 | Gateway (Anthropic error `type`): the key is on an ask tier without a cap; before any queue, `x-should-retry: false` |
+| `MARKET_NO_SELLER_UNDER_CAP` | 503 | Gateway (Anthropic error `type`): no seller of the ask tier quotes at or below the key's cap; `x-should-retry: false`, no `Retry-After` |
 | `MARKET_CAP_BELOW_MIN` | 400 | Cap below the tier's minimum ask (`metadata.min`) |
 | `MARKET_CAP_INVALID` | 400 | `market_max_rate` not a positive decimal string with ≤ 4 decimals |
 | `MARKET_ASK_SMART_SWITCH_FORBIDDEN` | 400 | Smart switching policy (enabled, or disabled but naming groups) with an ask tier as base or candidate |
@@ -471,9 +478,11 @@ deadlock. Zero-earning reasons: `self_purchase`, `zero_charge`,
 Overdraft: earnings use the full charged amount, so the platform bears the
 bad debt of concurrent requests the same balance admitted.
 
-**Pricing promise (accepted pilot limitation).** The admission-time price
-snapshot decides only whether the account is sellable and is stored for
-audit in `usage_settlement_events.admission_price`. It is not a buyer quote.
+**Pricing promise (accepted pilot limitation, fixed tiers).** In a fixed
+tier the admission-time price snapshot decides only whether the account is
+sellable and is stored for audit in `usage_settlement_events.admission_price`.
+It is not a buyer quote (ask tiers lock their quote, see
+[BE2](#free-pricing-b--selection-locked-quote-and-billing-be2)).
 The charge follows ordinary pricing at billing time, so a price change
 between admission and billing (long streams, worker queue) applies; a change
 to 0 settles as `zero_charge`. The split is always conserved on
@@ -649,19 +658,15 @@ accounts).**
 
 ## Free pricing (B) — schema and admin/owner/key rules (BE1)
 
-**Trading in ask tiers is disabled until BE2.** BE1 ships the schema, the
-admin, owner and key rules; it sells nothing in an ask tier:
-`market_free_pricing_enabled` defaults to false (owners cannot list into ask
-tiers or change asks), and the authoritative final admission refuses every
-admission into an ask tier, buyer and platform branch alike, judged on the
-group row of its database snapshot (reason `ask_pricing_pending`, a
-market invalidation: the account is excluded for the request, no
-cache-read billing). count_tokens on an ask tier answers 404 right after
-the group is resolved. Do not turn `market_free_pricing_enabled` on before
-BE2 (ask selection, locked-price admission, billing, sticky baseline): with
-it on, owners could list, but every buyer request would still end with "no
-available accounts". Design: `zippy-popping-dolphin-b-design.md` (D0, then
-D1, then D2), contract `zippy-popping-dolphin-b-contract.md`.
+BE1 ships the schema, the admin, owner and key rules; BE2 (next section)
+the trading. `market_free_pricing_enabled` defaults to false: owners cannot
+list into ask tiers or change asks and no ask-tier admission passes. The
+authoritative final admission admits only the buyer class in an ask tier,
+judged on the group row of its database snapshot (a platform candidate is
+refused with `ask_buyer_only`; none can exist, see below). count_tokens on
+an ask tier answers 404 right after the group is resolved. Design:
+`zippy-popping-dolphin-b-design.md` (D0, then D1, then D2), contract
+`zippy-popping-dolphin-b-contract.md`.
 
 Prices (ask, cap, range bounds) are multipliers of the standard price,
 fixed-point `NUMERIC(10,4)`, exchanged as **decimal strings** with at most
@@ -811,7 +816,247 @@ Production verification signal (after deploy): `SELECT market_pricing,
 count(*) FROM groups GROUP BY 1` shows only `fixed` until an admin creates an
 ask tier; `SELECT tgenabled FROM pg_trigger WHERE tgname =
 'market_admissions_pricing_guard'` is `O`; no `market_admissions` row
-references an ask tier before BE2.
+references an ask tier before `market_free_pricing_enabled` is first turned on
+(afterwards admitted rows stay, and a request admitted on an earlier snapshot
+may still commit after the switch goes off).
+
+## Free pricing (B) — selection, locked quote and billing (BE2)
+
+An ask tier sells only owner-listed setup-token accounts (no platform
+accounts), to keys that carry a cap. The buyer pays the **locked ask** of
+the seller that served the request; the cap is the hard guarantee: no
+request is ever admitted, sent or billed above the cap read in its final
+admission snapshot. No migration (139 has every column).
+
+**Selection order (ask tiers only).** The load-aware selection branches to
+the ask selection once the real group is resolved, the market context set
+and the selection's market bookkeeping registered, before the batch /
+non-batch split: `LoadBatchEnabled=false`, a failed load read and the
+legacy order never bring an ask tier back to the generic layers (model
+routing, sticky layer, load layer, fallback queue). A trading caller of the
+account-only entry (`SelectAccountForModelWithExclusions` with a market
+dispatch) is refused; read-only callers (count_tokens, Ops retries, other
+handlers) take no slot and see no listed account.
+1. Gates, each with its own reason, decided before any candidate is judged:
+   a final-admission path (Messages), market on, free pricing on, the billed
+   key on this tier with a cap (otherwise 403, see errors), a priced model
+   with a model rate > 0.
+2. Candidates: buyer class only, a listing snapshot with an ask (a copy
+   without one drops only that candidate), ask ≤ cap (the latest cap the
+   request read in the database, else the key's cap at request start), and
+   every eligibility check of the generic layers (schedulable, platform,
+   model support and model rate limit, allowlists, quota, window cost, RPM;
+   the new-session 5h gate on the fresh copy).
+3. One comparator: ask ascending; priority, device affinity (a registered
+   carpool device), load and a random draw only order sellers of the same
+   ask.
+4. Sticky: when the session's baseline (below) belongs to this buyer key,
+   the current ownership generation and the bound account, and the bound
+   account's current ask is ≤ the baseline and ≤ cap, its slot is tried
+   first. Otherwise (no slot, a raised ask, no / expired / other-generation
+   baseline, read error) the bound account is an ordinary candidate priced
+   like a new session; its wait plan is never returned directly.
+5. An immediate slot (both slot sets) is tried on **every** candidate in that
+   order before any wait plan; an old `LoadRate ≥ 100` never skips a try.
+   Example: seller A at 0.30 is full, seller B at 0.40 is free → B serves at
+   once.
+6. Wait plan: by (ask, queue length); a full queue is skipped, so a pricier
+   queue with room is used. An enqueue race (the queue filled after the
+   read) removes that account from the wait plans of the request and selects
+   again (never a direct 429). The wait plan and the result share one
+   market selection, so the lease taken when the wait ends (dequeue,
+   initial-serial re-acquire) is the one the final admission checks.
+7. After a wait: the fresh copy must still be a buyer of the same listing
+   version and ask, and the ask ≤ the latest cap (the key row read by id);
+   otherwise the lease is released and the selection runs again without the
+   account (a cleared cap or a moved key ends the request).
+
+Device registration stays in Forward (after the request identity); the
+final admission requires the buyer device admission and renews the lease in
+both slot sets right before the first send.
+
+**Locked quote (final admission).** In the same REPEATABLE READ transaction
+as the A checks, an ask tier also reads the listing's ask and version, the
+tier's range, `market_free_pricing_enabled` and the billed key row by
+`api_key_id` (not deleted, active, not expired, `user_id` = the
+authenticated user, real `group_id` = the tier, its cap). It admits only
+when the ask is in the range and on the grid, ask ≤ cap, the switches are
+on and the final billing model's model rate > 0, and inserts
+`market_admissions(pricing_mode='ask', ask_rate, cap_rate, group_id = the
+tier)`. The mode follows the database group row, never the request.
+- Terminal (the request ends, no seller is excluded), judged before any
+  seller-specific check: key moved, inactive or expired, cap missing (403),
+  market or free pricing off, model rate 0. The request-time re-pricing
+  just before the transaction is request-wide too (every seller shares the
+  price inputs): a configured model rate ≤ 0 ends it as
+  `MARKET_MODEL_NOT_PRICED`, any other failure (no price entry, a lookup
+  failure, the buyer's discount) as the retryable `price_unavailable` —
+  never by trying the next seller.
+- Reselect (`market_quote_invalid`, a market invalidation: the account is
+  excluded for the request, no cache-read billing, the exclusion set is not
+  cleared): ask above the cap — also a cap lowered while the listing version
+  stayed the same; the snapshot's cap is used by every later selection of
+  the request, so a cheaper seller is still found — ask off the range or
+  grid, ask changed since the selection. A changed listing version keeps its
+  own reason (`listing_changed`, reselect).
+- The first insert (`INSERT … RETURNING` mode/ask/cap), the 40001 rerun and
+  the unknown-commit lookup by attempt id all build the attempt's quote from
+  the committed row through one decoder with an identity check; the quote
+  must be complete before the first upstream send.
+- Promise: the conditions hold at the snapshot of the finally successful
+  admission transaction. A cap lowered, a key moved or a switch turned off
+  after that snapshot is in flight: the request settles normally at its
+  locked quote. Nothing locks the key or the settings rows.
+
+**Billing.** The immutable admission row is the only quote source. The
+handler freezes the quote of the served attempt with its proof. Before any
+amount, fingerprint or dedupe claim the worker reloads the priced group by
+the proof's group id when its copy lacks it (or carries another one; a
+failed reload is a failed recovery), and classifies its quote copy: an
+explicit fixed quote or a complete ask quote is used (normalized); anything
+else (nil, an empty mode, an incomplete quote) is recovered from the
+admission row by proof — except a nil copy on the proof's group confirmed
+fixed (`market_pricing = 'fixed'`, immutable), which is billed as before
+without a read (the settlement still requires its row to be fixed). For an ask sale the group rate factor
+is the locked ask; token classes, long context, model rate, user discount
+and the account cost (`TotalCost`) are unchanged, and the same ask drives
+the balance charge, the key quota, the rate-limit counters,
+`usage_logs.rate_multiplier` (the ask, 4 decimals) and the split:
+
+```text
+charged_amount = standard_cost × ask × model_rate × user_discount
+owner_earning  = trunc(charged_amount × (1 − market_platform_cut_rate), 10)
+platform_amount = charged_amount − owner_earning
+```
+
+Reconciliation sample (a unit and an integration test): standard cost 10
+(cache tokens and the long-context unit price included), ask = cap = 0.30,
+model rate 2, discount 0.80 → charged 4.80 = the balance delta; cut 0.20 →
+owner 3.84, platform 0.96; a self purchase → owner 0, platform 4.80;
+`rate_multiplier` 0.3 with the model rate (2) and the discount (0.8) in
+their own columns. The settlement transaction compares the billed quote
+with the admission row (same decoder): another quote, or an ask admission
+billed without one, is an integrity error and rolls the whole charge back.
+A replay is deduplicated as before. `usage_logs.market_pricing_mode` is
+`ask` / `fixed` for market rows and NULL otherwise; the request-level price
+cache never holds an ask (it is per account and listing version); the
+`admission_price` audit carries `pricing_mode`, `ask_rate`, `cap_rate`.
+Gemini's long-context recording entry and OpenAI WebSocket are not ask
+entries (an ask sale reaching them fails the quote check). If the worker
+cannot recover the quote (database read failed, admission missing, proof
+identity mismatch) the sale is treated like a failed billing write: ERROR
+log `market usage quote recovery failed`, counter
+`market_quote_recovery_failed` (settlement reconcile `process_metrics`),
+no usage row, no charge, no baseline; there is no persistent retry.
+
+**Sticky baseline (best effort).** After the settlement committed, one
+Redis Lua writes `market_ask_baseline:{group}:{session}:{api_key_id}` =
+{account, ownership token, admission id, ask} only when the frozen
+ownership token is non-empty and still the session owner, the confirmed
+binding points to the served account and its `PTTL > 0` (−1 / −2 or a
+pending-only binding skip the write), and — only against a stored baseline
+of the same account and token — the admission id is newer. The TTL is the
+confirmed binding's remaining `PTTL` (Redis time only); every key expires;
+no in-process state (replicas share Redis). Requests without a sticky
+ownership (non–Claude Code clients) write none and are priced like new
+sessions. The cap is the only hard guarantee: a late callback may write an
+older price within one token (one extra re-pricing, or one missed), never a
+price above the cap.
+
+**Gateway answers.**
+- Key on an ask tier without a cap: 403, type `MARKET_CAP_REQUIRED`,
+  `x-should-retry: false`, decided before any user or key queue (whose wait
+  could flush an SSE ping); also when a later check finds the cap cleared.
+- No seller at or below the cap: 503, type `MARKET_NO_SELLER_UNDER_CAP`,
+  「当前没有不高于你最高价的号可用，可稍后重试或提高最高价」, `x-should-retry:
+  false`, no `Retry-After`, at the first selection and after a reselection
+  whose failures were all market invalidations. Only "confirmed": every gate
+  passed, no candidate copy and no listing in a fresh registry poll (which
+  also sees sellers the scheduler does not list right now: rate limited,
+  paused) quotes ≤ cap; an account whose ask this request read in the
+  database (the final admission snapshot) counts by that ask; a scheduler
+  cache copy read after a wait never overrides the database or the
+  registry, it can only keep "no seller" from being confirmed; a quote that
+  is unknown (a snapshot without an ask) never confirms "no seller".
+- Confirmed, deterministic refusals (selection gate or final admission):
+  503 with their own type — `MARKET_DISABLED`, `MARKET_FREE_PRICING_DISABLED`,
+  `MARKET_MODEL_NOT_PRICED` (the tier configures a model rate ≤ 0 or a
+  non-finite one; a lookup failure is never this), `MARKET_KEY_INACTIVE`
+  — and `x-should-retry: false`; `MARKET_KEY_MOVED` the same without the
+  header (a retry uses the key's new group). Never
+  `MARKET_NO_SELLER_UNDER_CAP` (raising the cap would not help).
+- Unconfirmed: a switch the registry never read successfully (each switch
+  is read on its own and never fails the poll; for the ask tiers a failed
+  read keeps the last value read, while fixed tiers keep treating a failed
+  `market_enabled` read as off for that poll, as before) or a price that
+  could not be evaluated (no price entry, a lookup failure): the generic
+  retryable 503 (`api_error`).
+- The model's price entry disappears while the request waits (pre-existing
+  rule): HTTP 400 before the send; if a wait already flushed an SSE ping, an
+  ask-tier request ends with the same error as an SSE `error` event.
+- Sellers ≤ cap exist but none can be used (device full, every queue full,
+  Redis or database error, rate limits): each keeps its existing answer
+  (429 `Too many pending requests` only when every such seller's queue is
+  full); a real upstream failure keeps its own error.
+- After an SSE ping the same error arrives as an SSE `error` event.
+Ops records the 403 and the 503 as the buyer's own business limit.
+
+**Usage and earnings DTOs.** Usage log items of the user and admin usage
+APIs (list and single record) carry `market_pricing_mode` (`"ask"` |
+`"fixed"` | null); on an ask row `rate_multiplier` is the locked ask. The
+key's own `GET /v1/usage` records (recent usage and the records view) add
+`market_pricing_mode: "ask"` and `rate_multiplier` (the locked ask) on ask
+rows only; every other row keeps its previous shape. Owner
+(and admin) earnings ledger rows carry `ask_rate` (decimal string | null).
+The cap and the audit JSON are never shown to owners.
+
+**Switch semantics.** `market_free_pricing_enabled` is checked at listing
+(BE1), polled by the selection and re-read in every ask admission snapshot:
+turning it off stops new admissions at once (terminal), requests already
+admitted settle at their locked quote. count_tokens on ask tiers stays 404.
+
+**Unchanged on purpose.** Fixed tiers (T1/T2/T3) and every non-market group
+keep their selection, admission and billing exactly (a fixed market sale is
+billed at the ordinary price and its rows get `market_pricing_mode =
+'fixed'`); Ops client and pinned retries have no buyer path.
+
+**Accepted limitations (BE2).**
+- Baseline best effort (above); the cap is the only hard guarantee.
+- In-flight boundary: the snapshot promise above.
+- Quote recovery failure = failed billing write (no persistent retry).
+- An account whose listing changed (version) during the request is excluded
+  for the rest of that request, even if its new ask is still ≤ cap (the
+  answer is then the generic one, not `MARKET_NO_SELLER_UNDER_CAP`).
+- A stale scheduler bucket whose copies all fail against their fresh
+  snapshots (before the bucket is rebuilt) gives the generic answer instead
+  of `MARKET_NO_SELLER_UNDER_CAP` (conservative; the rebuilt bucket restores
+  it).
+- The baseline Lua compares admission ids with `tonumber` (exact below
+  2^53).
+- The "no seller" confirmation uses the registry poll (about 2 s old); a
+  listing created within that window may not be counted yet. Without a
+  successful poll in the last 10 s "no seller" is never confirmed (the
+  generic answer instead).
+
+**Production verification signal (after the switch is on).**
+`SELECT count(*) FROM market_admissions WHERE pricing_mode = 'ask' AND
+ask_rate > cap_rate` is 0 (also guaranteed by the CHECK); every ask row of
+`usage_logs` (`market_pricing_mode = 'ask'`) has `rate_multiplier` equal to
+its admission's `ask_rate` (join through the settlement event's
+`admission_id`); `GET /api/v1/admin/settlement/reconcile` reports 0 market
+issues and `market_quote_recovery_failed` = 0; 403 `MARKET_CAP_REQUIRED` and
+503 `MARKET_NO_SELLER_UNDER_CAP` counts are visible in Ops errors.
+
+**Go-live gate (E2E on the test stack, two sellers and one buyer, before
+turning `market_free_pricing_enabled` on in production).**
+1. Seller A ask 0.3 full (no slot), seller B ask 0.4 free → a new session is
+   served by B immediately (no waiting on A).
+2. While queued, the buyer lowers the cap or the seller raises the ask →
+   never sent above the cap.
+3. The upstream completes, then the seller unlists → billed exactly once at
+   the original locked ask.
+4. Per request: balance delta = `charged_amount` = `owner_earning` +
+   `platform_amount`; a replay does not charge twice; reconcile 0 issues.
 
 ## Known limitations (accepted)
 
@@ -902,8 +1147,9 @@ Dispatch
   command; the market is not offered there.
 
 Money
-- Price lock downgraded: the charge follows the price at billing time, not
-  the admission snapshot (see [Money semantics](#money-semantics)).
+- Price lock downgraded (fixed tiers): the charge follows the price at
+  billing time, not the admission snapshot (see
+  [Money semantics](#money-semantics)); ask tiers bill the locked ask.
 - A reverse retry re-scopes; it is not idempotent.
 - Overdraft bad debt of concurrent requests is borne by the platform.
 - No Web Locks on old browsers: the conversion steps then run unlocked, and
@@ -916,5 +1162,7 @@ Money
   18-digit entry ids.
 
 Not implemented
-- P3b free pricing (owner minimum rate, buyer maximum rate, session price
-  lock) is not implemented.
+- Free pricing (B): no cross matching (fixed-tier keys ↔ ask-tier accounts),
+  no platform-owned accounts in ask tiers, no price comparison across tiers
+  for smart switching, no OpenAI; the session price is not locked beyond the
+  best-effort baseline.

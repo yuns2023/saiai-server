@@ -1594,6 +1594,7 @@ func TestMarketRecordUsageChargesCurrentPriceKeepsSnapshot(t *testing.T) {
 			MarketPath:       true,
 			Market:           &service.MarketSettlementProof{AdmissionID: a.ID, AttemptID: a.AttemptID, RequestRef: a.RequestRef, AccountID: a.AccountID, GroupID: a.GroupID, BuyerUserID: a.BuyerUserID, APIKeyID: a.APIKeyID},
 			MarketPrice:      snapshot,
+			MarketQuote:      &service.MarketQuote{Mode: service.MarketPricingFixed}, // frozen by the handler
 			BillingRequestID: service.ResolveUsageBillingRequestID(context.WithValue(ctx, ctxkey.ClientRequestID, a.RequestRef), ""),
 		})
 		require.NoError(t, err)

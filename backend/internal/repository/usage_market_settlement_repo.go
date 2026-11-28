@@ -87,6 +87,12 @@ func (r *usageBillingRepository) applyMarket(ctx context.Context, cmd *service.U
 		service.RecordMarketSettlementIntegrityError(cmd, err)
 		return nil, err
 	}
+	// Free pricing: the charge must have been computed with the admission's
+	// locked quote (same decoder as the dispatch side).
+	if err := service.CheckMarketQuote(cmd, adm); err != nil {
+		service.RecordMarketSettlementIntegrityError(cmd, err)
+		return nil, err
+	}
 	if !applied {
 		// Same identity and fingerprint: only the original admission may
 		// replay (nothing new is written).
@@ -149,18 +155,19 @@ func checkMarketReplayTx(ctx context.Context, tx *sql.Tx, cmd *service.UsageBill
 
 func loadMarketAdmissionTx(ctx context.Context, tx *sql.Tx, id int64) (*service.MarketAdmission, error) {
 	a := &service.MarketAdmission{}
+	var askText, capText sql.NullString
 	err := tx.QueryRowContext(ctx, `
-		SELECT id, attempt_id, request_ref, account_id, group_id, owner_user_id, owner_event_id,
-			listing_version, buyer_user_id, api_key_id, admitted_at, created_at
+		SELECT `+marketAdmissionColumns+`
 		FROM market_admissions WHERE id = $1
 	`, id).Scan(&a.ID, &a.AttemptID, &a.RequestRef, &a.AccountID, &a.GroupID, &a.OwnerUserID, &a.OwnerEventID,
-		&a.ListingVersion, &a.BuyerUserID, &a.APIKeyID, &a.AdmittedAt, &a.CreatedAt)
+		&a.ListingVersion, &a.BuyerUserID, &a.APIKeyID, &a.AdmittedAt, &a.CreatedAt, &a.PricingMode, &askText, &capText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	a.AskRate, a.CapRate = marketRateFromNull(askText), marketRateFromNull(capText)
 	return a, nil
 }
 

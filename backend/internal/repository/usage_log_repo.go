@@ -29,7 +29,7 @@ import (
 	gocache "github.com/patrickmn/go-cache"
 )
 
-const usageLogSelectColumns = "id, user_id, api_key_id, account_id, request_id, session_id, model, upstream_model, group_id, subscription_id, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens, input_cost, output_cost, cache_creation_cost, cache_creation_5m_cost, cache_creation_1h_cost, cache_read_cost, total_cost, actual_cost, rate_multiplier, account_rate_multiplier, billing_type, request_type, stream, openai_ws_mode, duration_ms, first_token_ms, user_agent, ip_address, image_count, image_size, media_type, service_tier, reasoning_effort, inbound_endpoint, upstream_endpoint, cache_ttl_overridden, created_at, model_rate_multiplier, account_payg_discount_multiplier, user_payg_discount_multiplier, pricing_snapshot, metered_cost, smart_switch, stop_reason, client_attestation, client_entrypoint, request_body_bytes, account_owner_user_id"
+const usageLogSelectColumns = "id, user_id, api_key_id, account_id, request_id, session_id, model, upstream_model, group_id, subscription_id, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens, input_cost, output_cost, cache_creation_cost, cache_creation_5m_cost, cache_creation_1h_cost, cache_read_cost, total_cost, actual_cost, rate_multiplier, account_rate_multiplier, billing_type, request_type, stream, openai_ws_mode, duration_ms, first_token_ms, user_agent, ip_address, image_count, image_size, media_type, service_tier, reasoning_effort, inbound_endpoint, upstream_endpoint, cache_ttl_overridden, created_at, model_rate_multiplier, account_payg_discount_multiplier, user_payg_discount_multiplier, pricing_snapshot, metered_cost, smart_switch, stop_reason, client_attestation, client_entrypoint, request_body_bytes, account_owner_user_id, market_pricing_mode"
 
 const usageLogReasoningEffortInheritanceWindow = 15 * time.Minute
 
@@ -87,6 +87,7 @@ var usageLogInsertArgTypes = [...]string{
 	"smallint",
 	"jsonb",
 	"bigint",
+	"text",
 }
 
 // dateFormatWhitelist 将 granularity 参数映射为 PostgreSQL TO_CHAR 格式字符串，防止外部输入直接拼入 SQL
@@ -356,6 +357,7 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 			client_attestation,
 			client_entrypoint,
 			request_body_bytes,
+			market_pricing_mode,
 			account_owner_user_id
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
@@ -363,7 +365,7 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 			$10, $11, $12, $13,
 			$14, $15,
 			$16, $17, $18, $19, $20, $21, $22, $23,
-			$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
+			$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 			(SELECT a.owner_user_id FROM accounts a WHERE a.id = $3)
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
@@ -802,7 +804,8 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 			stop_reason,
 			client_attestation,
 			client_entrypoint,
-			request_body_bytes
+			request_body_bytes,
+			market_pricing_mode
 		) AS (VALUES `)
 
 	args := make([]any, 0, len(keys)*(len(usageLogInsertArgTypes)+1))
@@ -887,6 +890,7 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 				client_attestation,
 				client_entrypoint,
 				request_body_bytes,
+				market_pricing_mode,
 				account_owner_user_id
 			)
 			SELECT
@@ -943,6 +947,7 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 				client_attestation,
 				client_entrypoint,
 				request_body_bytes,
+				market_pricing_mode,
 				(SELECT a.owner_user_id FROM accounts a WHERE a.id = input.account_id)
 			FROM input
 			ON CONFLICT (request_id, api_key_id) DO NOTHING
@@ -1038,7 +1043,8 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			stop_reason,
 			client_attestation,
 			client_entrypoint,
-			request_body_bytes
+			request_body_bytes,
+			market_pricing_mode
 		) AS (VALUES `)
 
 	args := make([]any, 0, len(preparedList)*len(usageLogInsertArgTypes))
@@ -1120,6 +1126,7 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			client_attestation,
 			client_entrypoint,
 			request_body_bytes,
+			market_pricing_mode,
 			account_owner_user_id
 		)
 		SELECT
@@ -1176,6 +1183,7 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			client_attestation,
 			client_entrypoint,
 			request_body_bytes,
+			market_pricing_mode,
 			(SELECT a.owner_user_id FROM accounts a WHERE a.id = input.account_id)
 		FROM input
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
@@ -1240,6 +1248,7 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			client_attestation,
 			client_entrypoint,
 			request_body_bytes,
+			market_pricing_mode,
 			account_owner_user_id
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
@@ -1247,7 +1256,7 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			$10, $11, $12, $13,
 			$14, $15,
 			$16, $17, $18, $19, $20, $21, $22, $23,
-			$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
+			$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 			(SELECT a.owner_user_id FROM accounts a WHERE a.id = $3)
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
@@ -1348,6 +1357,7 @@ func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {
 			nullInt16(log.ClientAttestation),
 			clientEntrypointJSON(log.ClientEntrypoint),
 			nullInt64(log.RequestBodyBytes),
+			nullString(log.MarketPricingMode),
 		},
 	}
 }
@@ -5134,6 +5144,7 @@ func scanUsageLog(scanner interface{ Scan(...any) error }) (*service.UsageLog, e
 		clientEntrypoint              []byte
 		requestBodyBytes              sql.NullInt64
 		accountOwnerUserID            sql.NullInt64
+		marketPricingMode             sql.NullString
 	)
 
 	if err := scanner.Scan(
@@ -5191,6 +5202,7 @@ func scanUsageLog(scanner interface{ Scan(...any) error }) (*service.UsageLog, e
 		&clientEntrypoint,
 		&requestBodyBytes,
 		&accountOwnerUserID,
+		&marketPricingMode,
 	); err != nil {
 		return nil, err
 	}
@@ -5312,6 +5324,10 @@ func scanUsageLog(scanner interface{ Scan(...any) error }) (*service.UsageLog, e
 	if requestBodyBytes.Valid {
 		value := requestBodyBytes.Int64
 		log.RequestBodyBytes = &value
+	}
+	if marketPricingMode.Valid {
+		value := marketPricingMode.String
+		log.MarketPricingMode = &value
 	}
 
 	return log, nil

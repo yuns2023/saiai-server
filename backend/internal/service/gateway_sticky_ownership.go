@@ -65,6 +65,9 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		// Ignore the handler's earlier prefetch: another request may have migrated.
 		selectionCtx := WithPrefetchedStickySession(ctx, ownerID, derefGroupID(groupID), false)
 		selectionCtx = context.WithValue(selectionCtx, stickyOwnershipSelectionKey{}, true)
+		// Free pricing: a session's ask baseline is valid only within this
+		// ownership generation.
+		selectionCtx = withStickyOwnershipCurrent(selectionCtx, previous)
 		result, err := s.selectAccountWithMarketRetry(selectionCtx, groupID, sessionHash, model, excluded, metadata)
 		if err != nil {
 			return nil, err

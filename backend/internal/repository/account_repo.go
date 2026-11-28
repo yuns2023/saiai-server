@@ -2127,7 +2127,7 @@ func (r *accountRepository) loadMarketListingSnapshots(ctx context.Context, mark
 		ids = append(ids, id)
 	}
 	rows, err := r.sql.QueryContext(ctx, `
-		SELECT account_id, owner_user_id, selected_group_id, version
+		SELECT account_id, owner_user_id, selected_group_id, version, ask_rate::text
 		FROM account_market_listings
 		WHERE account_id = ANY($1) AND status = 'listed' AND selected_group_id IS NOT NULL`, pq.Array(ids))
 	if err != nil {
@@ -2138,11 +2138,15 @@ func (r *accountRepository) loadMarketListingSnapshots(ctx context.Context, mark
 		var (
 			accountID int64
 			l         service.AccountMarketListing
+			ask       sql.NullString
 		)
 		// reserved_* are never read (no reservations).
-		if err := rows.Scan(&accountID, &l.OwnerUserID, &l.GroupID, &l.Version); err != nil {
+		if err := rows.Scan(&accountID, &l.OwnerUserID, &l.GroupID, &l.Version, &ask); err != nil {
 			return nil, err
 		}
+		// Free pricing: the ask is part of the listing snapshot (an ask
+		// change bumps the version and rewrites the snapshot).
+		l.AskRate = marketRateFromNull(ask)
 		out[accountID] = &l
 	}
 	return out, rows.Err()

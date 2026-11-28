@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 )
 
@@ -65,7 +66,10 @@ const (
 	MarketDeviceClassOwner = "owner"
 	MarketDeviceClassBuyer = "buyer"
 
-	marketRegistryPollInterval   = 2 * time.Second
+	marketRegistryPollInterval = 2 * time.Second
+	// marketAskRegistryMaxAge: the oldest successful registry poll that may
+	// confirm "no seller at or below the cap" (MARKET_NO_SELLER_UNDER_CAP).
+	marketAskRegistryMaxAge      = 5 * marketRegistryPollInterval
 	marketAdmissionTimeout       = 3 * time.Second
 	marketAdmissionConfirmWindow = 2 * time.Second
 )
@@ -110,7 +114,7 @@ func marketRefusalInvalidatesListing(reason string) bool {
 	switch reason {
 	case marketRefusalShared, marketRefusalPending, "not_listed", "not_market_member", "listing_changed",
 		"plan_mismatch", "owner_changed", "owner_version", "market_disabled", "not_priced", "group_inactive",
-		marketRefusalAskPending:
+		marketRefusalQuoteInvalid, marketRefusalAskBuyerOnly:
 		return true
 	}
 	return false
@@ -124,6 +128,10 @@ type AccountMarketListing struct {
 	GroupID     int64 `json:"group_id"`
 	OwnerUserID int64 `json:"owner_user_id"`
 	Version     int64 `json:"version"`
+	// AskRate: the listing's ask in a free pricing tier (nil in fixed tiers
+	// and in snapshots written before BE2: such a copy is never a candidate
+	// of an ask tier until its snapshot is rebuilt).
+	AskRate *decimal.Decimal `json:"ask_rate,omitempty"`
 }
 
 // MarketSelection is the admission expectation of one selected candidate,
@@ -150,6 +158,11 @@ type MarketSelection struct {
 	CycleBudget     bool
 	CycleAdmissions int
 	CycleGeneration string
+	// PricingMode / Ask (buyer in a free pricing tier): "ask" and the
+	// listing snapshot's ask the candidate was selected with; the final
+	// admission requires the database ask to equal it.
+	PricingMode string
+	Ask         *decimal.Decimal
 }
 
 // IsBuyer reports a buyer-path selection.
@@ -157,12 +170,33 @@ func (m *MarketSelection) IsBuyer() bool { return m != nil && m.Class == MarketC
 
 // MarketDispatchState is the polled registry content.
 type MarketDispatchState struct {
-	Enabled          bool
-	ListedAccountIDs []int64
+	Enabled bool
+	// FreePricingEnabled: market_free_pricing_enabled (ask tiers sell only
+	// while it is on; re-read in every ask admission snapshot).
+	FreePricingEnabled bool
+	// EnabledReadFailed / FreePricingReadFailed: that switch could not be
+	// read in this poll. Fixed tiers treat a failed market_enabled read as
+	// off (as before); the ask tiers keep the last successfully read value
+	// of both switches (never read = unknown).
+	EnabledReadFailed     bool
+	FreePricingReadFailed bool
+	ListedAccountIDs      []int64
+	// ListedQuotes: every listed account's tier and ask (nil = no ask), from
+	// the same read as ListedAccountIDs. The ask selection uses it to
+	// confirm that no seller of a tier quotes at or below a cap, also
+	// sellers the scheduler does not list right now (rate limited, paused).
+	ListedQuotes []MarketListedQuote
 	// FullySharedGroups: admin groups whose every live admin member is
 	// listed and owned by one user (group → that user), per this poll: the
 	// local evidence for the early HOSTED_ACCOUNT_SHARED check.
 	FullySharedGroups map[int64]int64
+}
+
+// MarketListedQuote is one listed account's tier and ask.
+type MarketListedQuote struct {
+	AccountID int64
+	GroupID   int64
+	AskRate   *decimal.Decimal
 }
 
 // MarketSlotCache is the dual slot set (total + buyer) of listed accounts.
@@ -240,6 +274,12 @@ type MarketAuthoritativeFacts struct {
 	// BuyerRateOverride: the buyer's user rate override on the group in the
 	// same snapshot (nil = none); it replaces GroupRate when present.
 	BuyerRateOverride *float64
+	// Free pricing (read only when the snapshot's group is an ask tier):
+	// the tier's range, market_free_pricing_enabled and the billed key row
+	// (by api_key_id).
+	GroupAskRange      *MarketAskRange
+	FreePricingEnabled bool
+	Key                *MarketAdmissionKey
 }
 
 type MarketAdmissionVerdict struct {
@@ -257,6 +297,12 @@ type MarketDispatchStore interface {
 	// transaction.
 	AdmitMarketCandidate(ctx context.Context, req *MarketAdmissionRequest, evaluate func(*MarketAuthoritativeFacts) string) (*MarketAdmissionVerdict, error)
 	GetMarketAdmissionByAttempt(ctx context.Context, attemptID string) (*MarketAdmission, error)
+	// GetMarketAdmission reads one admission by id (the usage worker's quote
+	// recovery by proof); ErrMarketAdmissionNotFound when missing.
+	GetMarketAdmission(ctx context.Context, id int64) (*MarketAdmission, error)
+	// GetMarketAskKey reads the billed key row by id (the dequeue check of an
+	// ask-tier wait: the latest cap and binding).
+	GetMarketAskKey(ctx context.Context, apiKeyID int64) (*MarketAdmissionKey, error)
 	CountMarketTierPlatformMembers(ctx context.Context, groupID int64) (int, error)
 	// HostedGroupSharedAccounts: the live admin member accounts of groupID
 	// (total) and the ids of those that are listed and owned by userID.
@@ -267,9 +313,21 @@ type MarketDispatchStore interface {
 type MarketRuntime struct {
 	store MarketDispatchStore
 
-	mu      sync.RWMutex
-	enabled bool
-	listed  map[int64]struct{}
+	mu          sync.RWMutex
+	enabled     bool
+	freePricing bool
+	// enabled keeps the previous rule for fixed tiers (a failed read of
+	// market_enabled is "off" for that poll). The ask tiers use the last
+	// successfully read values instead (askEnabled, freePricing), and
+	// enabledKnown / freePricingKnown say whether a read ever succeeded.
+	askEnabled       bool
+	enabledKnown     bool
+	freePricingKnown bool
+	listed           map[int64]struct{}
+	// tierQuotes: tier → listed account → ask (nil = none) of the last
+	// successful poll; loadedAt: when that poll's read started.
+	tierQuotes map[int64]map[int64]*decimal.Decimal
+	loadedAt   time.Time
 	// fullyShared: FullySharedGroups of the last poll.
 	fullyShared map[int64]int64
 	loaded      bool
@@ -397,9 +455,29 @@ func (r *MarketRuntime) setState(state *MarketDispatchState, readStarted time.Ti
 	for groupID, owner := range state.FullySharedGroups {
 		fullyShared[groupID] = owner
 	}
+	tierQuotes := make(map[int64]map[int64]*decimal.Decimal)
+	for _, q := range state.ListedQuotes {
+		if tierQuotes[q.GroupID] == nil {
+			tierQuotes[q.GroupID] = map[int64]*decimal.Decimal{}
+		}
+		var ask *decimal.Decimal
+		if q.AskRate != nil {
+			v := *q.AskRate
+			ask = &v
+		}
+		tierQuotes[q.GroupID][q.AccountID] = ask
+	}
 	r.mu.Lock()
-	r.enabled = state.Enabled
+	r.enabled = state.Enabled && !state.EnabledReadFailed
+	if !state.EnabledReadFailed {
+		r.askEnabled, r.enabledKnown = state.Enabled, true
+	}
+	if !state.FreePricingReadFailed {
+		r.freePricing, r.freePricingKnown = state.FreePricingEnabled, true
+	}
 	r.listed = listed
+	r.tierQuotes = tierQuotes
+	r.loadedAt = readStarted
 	r.fullyShared = fullyShared
 	r.loaded = true
 	for id, entries := range r.pending {
@@ -448,6 +526,74 @@ func (r *MarketRuntime) Enabled() bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.enabled
+}
+
+// FreePricingEnabled is the polled market_free_pricing_enabled switch (new
+// ask-tier admissions only; the admission snapshot decides).
+func (r *MarketRuntime) FreePricingEnabled() bool {
+	on, _ := r.freePricingState()
+	return on
+}
+
+// freePricingState / enabledState: the polled switch and whether it was
+// ever read successfully (unknown = no confirmed "off").
+func (r *MarketRuntime) freePricingState() (on, known bool) {
+	if r == nil {
+		return false, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.freePricing, r.freePricingKnown
+}
+
+// enabledState is market_enabled for the ask tiers: the last successfully
+// read value (fixed tiers use Enabled, "off" after a failed read).
+func (r *MarketRuntime) enabledState() (on, known bool) {
+	if r == nil {
+		return false, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.askEnabled, r.enabledKnown
+}
+
+// askTierHasSellerAtOrBelow reports whether the last registry poll saw a
+// seller listed in groupID whose ask (overridden by latestAsk when this
+// request read a fresher one) is at or below capRate; a listing without an
+// ask counts (unknown quote, never "no seller").
+func (r *MarketRuntime) askTierHasSellerAtOrBelow(groupID int64, capRate decimal.Decimal, latestAsk func(accountID int64) (decimal.Decimal, bool)) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if !r.loaded || time.Since(r.loadedAt) > marketAskRegistryMaxAge {
+		// No fresh successful poll: "no seller" cannot be confirmed.
+		return true
+	}
+	for accountID, ask := range r.tierQuotes[groupID] {
+		if latest, ok := latestAsk(accountID); ok {
+			if !latest.GreaterThan(capRate) {
+				return true
+			}
+			continue
+		}
+		if ask == nil || !ask.GreaterThan(capRate) {
+			return true // a listing without an ask: unknown quote
+		}
+	}
+	return false
+}
+
+// marketEnabledFor is market_enabled as the selection of group sees it:
+// fixed tiers "off" after a failed read (as before), ask tiers the last
+// successfully read value.
+func (s *GatewayService) marketEnabledFor(group *Group) bool {
+	if group.IsMarketAsk() {
+		on, known := s.market.enabledState()
+		return on && known
+	}
+	return s.market.Enabled()
 }
 
 // IsListed reports a listed account per the registry.
@@ -566,6 +712,21 @@ func WithMarketDispatch(ctx context.Context, apiKey *APIKey) context.Context {
 type marketRequestEvidence struct {
 	mu     sync.Mutex
 	shared bool
+	// Free pricing (ask tiers), for the rest of the request:
+	// askCap: the key's cap as last read in the database (final admission
+	// or dequeue check); later selections price against it.
+	askCap *decimal.Decimal
+	// askSeen: accounts whose ask this request read in the database (the
+	// final admission snapshot), so an excluded account still counts as a
+	// seller at or below the cap only when its current ask is.
+	askSeen map[int64]decimal.Decimal
+	// askCached: asks of scheduler cache copies read after a wait. Cache
+	// copies never override the database or the registry; they can only
+	// keep "no seller" from being confirmed.
+	askCached map[int64]decimal.Decimal
+	// askWaitRace: accounts whose wait queue filled between the selection's
+	// read and the enqueue; never offered as a wait plan again.
+	askWaitRace map[int64]struct{}
 }
 
 func markMarketSharedEvidence(ctx context.Context) {
@@ -633,12 +794,21 @@ type MarketAttempt struct {
 	Proof      *MarketSettlementProof
 	MarketPath bool
 	Price      *MarketPriceSnapshot
+	// Quote: the locked quote decoded from the committed admission row
+	// (buyer path), frozen before the first upstream send.
+	Quote *MarketQuote
 	// deviceAdmitted: the class-aware device admission of this attempt
 	// succeeded (required before a buyer admission).
 	deviceAdmitted bool
 }
 
 // MarketPriceSnapshot is the price the buyer admission was evaluated with.
+// The request-level cache (MarketDispatch, key model|groupID) holds the
+// model's public price and the group factors only (GroupRate, ModelRate,
+// UserDiscount and the unit prices, each separately); the ask of an
+// ask-tier sale is per account and listing version and is never cached
+// there: PricingMode / AskRate / CapRate are set on the attempt's own copy
+// from the committed admission row (audit only).
 type MarketPriceSnapshot struct {
 	Model          string
 	PriceVersion   string
@@ -647,6 +817,9 @@ type MarketPriceSnapshot struct {
 	UserDiscount   float64
 	InputPerToken  float64
 	OutputPerToken float64
+	PricingMode    string
+	AskRate        *decimal.Decimal
+	CapRate        *decimal.Decimal
 }
 
 // WithMarketAttempt attaches a fresh attempt for one Forward call.
@@ -671,6 +844,15 @@ func (a *MarketAttempt) PriceSnapshot() *MarketPriceSnapshot {
 	}
 	p := *a.Price
 	return &p
+}
+
+// FrozenQuote is the locked quote of the served buyer admission (nil for
+// every other attempt), copied for the usage worker.
+func (a *MarketAttempt) FrozenQuote() *MarketQuote {
+	if a == nil || a.Proof == nil || a.Quote == nil {
+		return nil
+	}
+	return a.Quote.clone()
 }
 
 // SettlementFields returns what RecordUsage must carry for this attempt.
@@ -834,7 +1016,7 @@ func (s *GatewayService) marketBuyerSelection(ctx context.Context, account *Acco
 	if dispatch == nil {
 		return nil, "no_final_admission"
 	}
-	if !s.market.Enabled() {
+	if !s.marketEnabledFor(group) {
 		return nil, "market_disabled"
 	}
 	listing := account.MarketListing
@@ -860,6 +1042,15 @@ func (s *GatewayService) marketBuyerSelection(ctx context.Context, account *Acco
 		SelfPurchase:        dispatch.APIKey.UserID == listing.OwnerUserID,
 	}
 	sel.DeviceLimit, sel.CycleBudget, sel.CycleAdmissions, sel.CycleGeneration = marketDevicePolicy(account)
+	if group.IsMarketAsk() {
+		// The snapshot's ask (a copy without one is not a candidate: it only
+		// drops this account until its snapshot is rebuilt).
+		if listing.AskRate == nil {
+			return nil, "no_ask"
+		}
+		ask := *listing.AskRate
+		sel.PricingMode, sel.Ask = MarketPricingAsk, &ask
+	}
 	if !sellable {
 		return sel, ""
 	}
@@ -958,7 +1149,8 @@ func (s *GatewayService) marketSelectionChanged(ctx context.Context, selected, f
 	if a != b {
 		return true
 	}
-	if a == MarketClassBuyer && (selA.ListingVersion != selB.ListingVersion || selA.Concurrency != selB.Concurrency) {
+	if a == MarketClassBuyer && (selA.ListingVersion != selB.ListingVersion || selA.Concurrency != selB.Concurrency ||
+		!equalMarketRate(selA.Ask, selB.Ask)) {
 		return true
 	}
 	return false
@@ -1054,11 +1246,29 @@ func (s *GatewayService) computeMarketPrice(ctx context.Context, d *MarketDispat
 // the authoritative snapshot (inside the admission transaction): "" admits.
 // priceModel is the model the buyer is priced with (buyer class only).
 func MarketFinalAdmissionReason(ctx context.Context, sel *MarketSelection, req *MarketAdmissionRequest, f *MarketAuthoritativeFacts, priceModel string) string {
+	if sel != nil && req != nil && f != nil && sel.Class == MarketClassBuyer && f.GroupFound && f.GroupMarketPricing == MarketPricingAsk {
+		// Free pricing: the request-wide (terminal) conditions are judged
+		// before any seller-specific check, so a seller that changed at the
+		// same time never hides them: market and free pricing on, the billed
+		// key still valid with a cap, a positive model rate of the final
+		// billing model (the ask replaces the group rate).
+		if !f.MarketEnabled {
+			return marketRefusalMarketDisabled
+		}
+		if reason := evaluateMarketAskTerminal(req, f); reason != "" {
+			return reason
+		}
+		if !marketAskModelPriced(f, priceModel) {
+			return marketRefusalNotPriced
+		}
+	}
 	if reason := EvaluateMarketAdmission(sel, req, f); reason != "" {
 		return reason
 	}
-	if sel.Class == MarketClassBuyer && !marketSnapshotGroupPriced(f, priceModel) {
-		return "not_priced"
+	// Fixed tiers: the effective group rate and the model rate (an ask tier
+	// judged its model rate above; the ask replaces the group rate).
+	if sel.Class == MarketClassBuyer && f.GroupMarketPricing != MarketPricingAsk && !marketSnapshotGroupPriced(f, priceModel) {
+		return marketRefusalNotPriced
 	}
 	// Trusted-only / user / Key allowlists as stored now (tightened while
 	// the request waited).
@@ -1091,6 +1301,17 @@ func marketSnapshotGroupPriced(f *MarketAuthoritativeFacts, model string) bool {
 		}
 	}
 	return true
+}
+
+// marketAskModelPriced: the final billing model's rate factor in the
+// admission snapshot is positive and finite (ask tiers: the ask replaces the
+// group rate, user rate overrides are forbidden).
+func marketAskModelPriced(f *MarketAuthoritativeFacts, model string) bool {
+	if marketModelRateConfiguredInvalid(f.GroupModelRates, model) {
+		return false
+	}
+	v := (&Group{ModelRateMultipliers: f.GroupModelRates}).ModelRateFor(model)
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
 }
 
 // ---------------------------------------------------------------------------
@@ -1484,6 +1705,20 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 			price, ok = s.computeMarketPrice(ctx, dispatch, group, priceModel)
 		}
 		if !ok {
+			if sel.PricingMode == MarketPricingAsk && group != nil {
+				// Free pricing: every seller of the tier shares the price
+				// inputs, so a failure is request-wide — end the request (no
+				// seller excluded, no second seller tried). A configured model
+				// rate ≤ 0 is a confirmed refusal; anything else (no price
+				// entry, a lookup failure, the buyer's discount) is the
+				// retryable price_unavailable.
+				reason := marketRefusalPriceUnavailable
+				if marketAskModelRateZero(dispatch, group, priceModel) {
+					reason = marketRefusalNotPriced
+				}
+				logMarketAdmission(ctx, sel, reason, nil)
+				return &MarketAskTerminalError{Reason: reason}
+			}
 			logMarketAdmission(ctx, sel, "not_priced", nil)
 			return ErrMarketListingInvalidated
 		}
@@ -1522,8 +1757,7 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 		confirmCtx, confirmCancel := context.WithTimeout(context.WithoutCancel(ctx), marketAdmissionConfirmWindow)
 		row, confirmErr := s.market.store.GetMarketAdmissionByAttempt(confirmCtx, req.AttemptID)
 		confirmCancel()
-		if confirmErr != nil || row == nil || row.AccountID != req.AccountID || row.GroupID != req.GroupID ||
-			row.BuyerUserID != req.AuthUserID || row.APIKeyID != req.APIKeyID || row.RequestRef != req.RequestRef {
+		if confirmErr != nil || !marketAdmissionMatchesRequest(row, req) {
 			logMarketAdmission(ctx, sel, "unknown_commit", err)
 			return ErrMarketAdmissionRejected
 		}
@@ -1537,6 +1771,15 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 		logMarketAdmission(ctx, sel, reason, nil)
 		if reason == marketRefusalShared {
 			markMarketSharedEvidence(ctx)
+		}
+		if verdict != nil && verdict.Facts != nil && verdict.Facts.GroupMarketPricing == MarketPricingAsk && sel.Class == MarketClassBuyer {
+			// Free pricing: the snapshot's latest cap and this seller's
+			// current ask drive the reselection; a refusal no other seller
+			// can resolve ends the request.
+			marketAskObserve(ctx, account.ID, verdict.Facts)
+			if MarketAskTerminalReason(reason) {
+				return &MarketAskTerminalError{Reason: reason}
+			}
 		}
 		if verdict != nil && marketRefusalInvalidatesListing(reason) {
 			return ErrMarketListingInvalidated
@@ -1558,7 +1801,19 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 	}
 	if sel.Class == MarketClassBuyer {
 		a := verdict.Admission
-		if a == nil {
+		if a == nil || !marketAdmissionMatchesRequest(a, req) {
+			logMarketAdmission(ctx, sel, "admission_identity", nil)
+			return ErrMarketAdmissionRejected
+		}
+		// The committed row is the only quote source (first insert, the
+		// 40001 rerun and the unknown-commit lookup alike); it must be
+		// complete, and an ask tier's sale carries an ask quote, before the
+		// first send.
+		quote, quoteErr := DecodeMarketQuote(a)
+		askExpected := sel.PricingMode == MarketPricingAsk ||
+			(verdict.Facts != nil && verdict.Facts.GroupMarketPricing == MarketPricingAsk)
+		if quoteErr != nil || quote.IsAsk() != askExpected || (quote.IsAsk() && !equalMarketRate(quote.Ask, sel.Ask)) {
+			logMarketAdmission(ctx, sel, "quote_incomplete", quoteErr)
 			return ErrMarketAdmissionRejected
 		}
 		// Right before the first send: the buyer lease must still be a live
@@ -1570,6 +1825,11 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 			return ErrMarketAdmissionRejected
 		}
 		attempt.MarketPath = true
+		attempt.Quote = quote
+		if attempt.Price != nil && quote.IsAsk() {
+			attempt.Price.PricingMode = MarketPricingAsk
+			attempt.Price.AskRate, attempt.Price.CapRate = quote.clone().Ask, quote.clone().Cap
+		}
 		attempt.Proof = &MarketSettlementProof{
 			AdmissionID: a.ID,
 			AttemptID:   a.AttemptID,
@@ -1641,11 +1901,12 @@ func EvaluateMarketAdmission(sel *MarketSelection, req *MarketAdmissionRequest, 
 	if !f.GroupFound || !f.GroupActive || f.GroupPlatform != acc.Platform {
 		return "group_inactive"
 	}
-	// Free pricing, BE1: no sale and no platform service in an ask tier
-	// (judged on the group row of the database snapshot, never on what the
-	// request assumed) until the ask quote admission of BE2 exists.
-	if f.GroupMarketPricing == MarketPricingAsk && (sel.Class == MarketClassBuyer || sel.Class == MarketClassPlatform) {
-		return marketRefusalAskPending
+	// Free pricing: an ask tier sells to the buyer class only, judged on the
+	// group row of the database snapshot (never on a mode the request
+	// assumed); platform accounts never serve it.
+	askTier := f.GroupMarketPricing == MarketPricingAsk
+	if askTier && sel.Class != MarketClassBuyer {
+		return marketRefusalAskBuyerOnly
 	}
 	listed := f.Listing != nil && f.Listing.Status == MarketListingStatusListed
 	switch sel.Class {
@@ -1682,7 +1943,12 @@ func EvaluateMarketAdmission(sel *MarketSelection, req *MarketAdmissionRequest, 
 		return ""
 	case MarketClassBuyer:
 		if !f.MarketEnabled {
-			return "market_disabled"
+			return marketRefusalMarketDisabled
+		}
+		if askTier {
+			if reason := evaluateMarketAskTerminal(req, f); reason != "" {
+				return reason
+			}
 		}
 		if !f.GroupMarketTier || f.MembershipSource != AccountGroupSourceMarket {
 			return "not_market_member"
@@ -1718,6 +1984,9 @@ func EvaluateMarketAdmission(sel *MarketSelection, req *MarketAdmissionRequest, 
 		if limit != sel.DeviceLimit || budget != sel.CycleBudget || admissions != sel.CycleAdmissions || generation != sel.CycleGeneration {
 			return "device_policy_changed"
 		}
+		if askTier {
+			return evaluateMarketAskQuote(sel, f)
+		}
 		return ""
 	}
 	return "class"
@@ -1739,6 +2008,11 @@ func marketDispatchCancelled(ctx context.Context) error {
 func marketAdmissionError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	var terminal *MarketAskTerminalError
+	if errors.As(err, &terminal) {
+		// Free pricing: no other seller can help (the handler answers it).
+		return terminal
 	}
 	if errors.Is(err, ErrMarketListingInvalidated) {
 		return marketInvalidatedFailoverError(err)

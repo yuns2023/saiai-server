@@ -13,11 +13,11 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// Free pricing (B), BE1: schema, admin / owner / key rules. No sale happens
-// in an ask tier yet: market_free_pricing_enabled defaults to false, owners
-// cannot list into ask tiers while it is off, and the final admission
-// refuses every admission into an ask tier (EvaluateMarketAdmission) until
-// BE2 adds the ask selection, the locked quote and its billing.
+// Free pricing (B), BE1: schema, admin / owner / key rules
+// (market_free_pricing_enabled defaults to false; owners cannot list into
+// ask tiers while it is off). BE2 (market_ask_dispatch.go,
+// gateway_market_ask_selection.go) adds the ask selection, the locked-quote
+// final admission, its billing and the sticky baseline.
 //
 // Prices (ask, cap, range bounds) are multipliers of the standard price,
 // fixed-point decimals with at most 4 decimals (NUMERIC(10,4)), exchanged as
@@ -35,10 +35,6 @@ const (
 	// and the listing's ask is no longer allowed (unlisted like a demotion,
 	// only that listing).
 	MarketListingActionGroupAskRangeChanged = "group_ask_range_changed"
-
-	// marketRefusalAskPending: BE1 refuses every admission into an ask tier
-	// (buyer and platform classes), judged on the group row in the database.
-	marketRefusalAskPending = "ask_pricing_pending"
 
 	marketRateDecimals = 4
 	// DefaultMarketAskChangeMinIntervalMinutes / MaxMarketAskChangeMinIntervalMinutes

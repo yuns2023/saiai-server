@@ -104,7 +104,7 @@ func TestAdminMarketEarningsHandlerJSON(t *testing.T) {
 		Items []json.RawMessage `json:"items"`
 	}
 	require.NoError(t, json.Unmarshal(data, &entries))
-	require.Equal(t, []string{"account_id", "admin_user_id", "amount", "available_at", "convert_request_id", "created_at", "id", "kind",
+	require.Equal(t, []string{"account_id", "admin_user_id", "amount", "ask_rate", "available_at", "convert_request_id", "created_at", "id", "kind",
 		"model", "note", "owner_user_id", "reverses_entry_id", "settlement_event_id", "status"}, adminKeys(t, entries.Items[0]))
 	require.Equal(t, []int64{7}, repo.listed)
 
@@ -147,8 +147,8 @@ func TestAdminMarketSaleAuditJSON(t *testing.T) {
 		Settlement     json.RawMessage `json:"settlement"`
 	}
 	require.NoError(t, json.Unmarshal(data, &body))
-	require.Equal(t, []string{"account_id", "admitted_at", "api_key_id", "attempt_id", "buyer_user_id", "group_id", "id", "listing_version",
-		"owner_event_id", "owner_user_id", "request_ref"}, adminKeys(t, body.Admission))
+	require.Equal(t, []string{"account_id", "admitted_at", "api_key_id", "ask_rate", "attempt_id", "buyer_user_id", "cap_rate", "group_id", "id", "listing_version",
+		"owner_event_id", "owner_user_id", "pricing_mode", "request_ref"}, adminKeys(t, body.Admission))
 	require.Equal(t, []string{"group_rate", "input_per_token", "model", "model_rate", "output_per_token", "price_version", "user_discount"}, adminKeys(t, body.AdmissionPrice))
 	require.Equal(t, []string{"billing_model", "charge_input", "charged_amount", "created_at", "earning_available_at", "earning_zero_reason", "event_id",
 		"final_price", "model", "owner_earning", "platform_amount", "platform_cut_rate", "request_id", "split_conserved", "standard_cost"}, adminKeys(t, body.Settlement))

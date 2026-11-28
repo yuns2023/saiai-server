@@ -686,6 +686,7 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		ModelRateMultiplier:           l.ModelRateMultiplier,
 		AccountPaygDiscountMultiplier: l.AccountPaygDiscountMultiplier,
 		UserPaygDiscountMultiplier:    l.UserPaygDiscountMultiplier,
+		MarketPricingMode:             marketPricingModeDTO(l.MarketPricingMode),
 		BillingType:                   l.BillingType,
 		RequestType:                   requestType.String(),
 		Stream:                        stream,
@@ -734,6 +735,16 @@ func userPricingSnapshotFromService(s *service.PricingSnapshot) *UserPricingSnap
 		}
 	}
 	return out
+}
+
+// marketPricingModeDTO copies usage_logs.market_pricing_mode ("ask" /
+// "fixed"; anything else, including NULL, is null).
+func marketPricingModeDTO(mode *string) *string {
+	if mode == nil || (*mode != service.MarketPricingAsk && *mode != service.MarketPricingFixed) {
+		return nil
+	}
+	v := *mode
+	return &v
 }
 
 // UsageLogFromService converts a service UsageLog to DTO for regular users.
