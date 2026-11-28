@@ -122,6 +122,26 @@ func (_u *APIKeyUpdate) ClearGroupID() *APIKeyUpdate {
 	return _u
 }
 
+// SetMarketMaxRate sets the "market_max_rate" field.
+func (_u *APIKeyUpdate) SetMarketMaxRate(v string) *APIKeyUpdate {
+	_u.mutation.SetMarketMaxRate(v)
+	return _u
+}
+
+// SetNillableMarketMaxRate sets the "market_max_rate" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableMarketMaxRate(v *string) *APIKeyUpdate {
+	if v != nil {
+		_u.SetMarketMaxRate(*v)
+	}
+	return _u
+}
+
+// ClearMarketMaxRate clears the value of the "market_max_rate" field.
+func (_u *APIKeyUpdate) ClearMarketMaxRate() *APIKeyUpdate {
+	_u.mutation.ClearMarketMaxRate()
+	return _u
+}
+
 // SetSmartSwitch sets the "smart_switch" field.
 func (_u *APIKeyUpdate) SetSmartSwitch(v *domain.KeySmartSwitchPolicy) *APIKeyUpdate {
 	_u.mutation.SetSmartSwitch(v)
@@ -706,6 +726,12 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.MarketMaxRate(); ok {
+		_spec.SetField(apikey.FieldMarketMaxRate, field.TypeString, value)
+	}
+	if _u.mutation.MarketMaxRateCleared() {
+		_spec.ClearField(apikey.FieldMarketMaxRate, field.TypeString)
+	}
 	if value, ok := _u.mutation.SmartSwitch(); ok {
 		_spec.SetField(apikey.FieldSmartSwitch, field.TypeJSON, value)
 	}
@@ -1086,6 +1112,26 @@ func (_u *APIKeyUpdateOne) SetNillableGroupID(v *int64) *APIKeyUpdateOne {
 // ClearGroupID clears the value of the "group_id" field.
 func (_u *APIKeyUpdateOne) ClearGroupID() *APIKeyUpdateOne {
 	_u.mutation.ClearGroupID()
+	return _u
+}
+
+// SetMarketMaxRate sets the "market_max_rate" field.
+func (_u *APIKeyUpdateOne) SetMarketMaxRate(v string) *APIKeyUpdateOne {
+	_u.mutation.SetMarketMaxRate(v)
+	return _u
+}
+
+// SetNillableMarketMaxRate sets the "market_max_rate" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableMarketMaxRate(v *string) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetMarketMaxRate(*v)
+	}
+	return _u
+}
+
+// ClearMarketMaxRate clears the value of the "market_max_rate" field.
+func (_u *APIKeyUpdateOne) ClearMarketMaxRate() *APIKeyUpdateOne {
+	_u.mutation.ClearMarketMaxRate()
 	return _u
 }
 
@@ -1702,6 +1748,12 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(apikey.FieldName, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.MarketMaxRate(); ok {
+		_spec.SetField(apikey.FieldMarketMaxRate, field.TypeString, value)
+	}
+	if _u.mutation.MarketMaxRateCleared() {
+		_spec.ClearField(apikey.FieldMarketMaxRate, field.TypeString)
 	}
 	if value, ok := _u.mutation.SmartSwitch(); ok {
 		_spec.SetField(apikey.FieldSmartSwitch, field.TypeJSON, value)

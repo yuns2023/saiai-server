@@ -80,6 +80,7 @@ func TestAPIContracts(t *testing.T) {
 					"key": "sk_custom_1234567890",
 					"name": "Key One",
 					"group_id": null,
+					"market_max_rate": null,
 					"status": "active",
 					"ip_whitelist": null,
 					"ip_blacklist": null,
@@ -139,6 +140,7 @@ func TestAPIContracts(t *testing.T) {
 							"key": "sk_custom_1234567890",
 							"name": "Key One",
 							"group_id": null,
+							"market_max_rate": null,
 							"status": "active",
 							"ip_whitelist": null,
 							"ip_blacklist": null,
@@ -214,6 +216,10 @@ func TestAPIContracts(t *testing.T) {
 						"show_account_quota": false,
 						"hosted_usage_enabled": false,
 						"market_tier": false,
+						"market_pricing": "fixed",
+						"market_ask_min": null,
+						"market_ask_max": null,
+						"market_ask_step": null,
 						"description": "desc",
 						"platform": "anthropic",
 						"rate_multiplier": 1.5,
@@ -613,6 +619,8 @@ func TestAPIContracts(t *testing.T) {
 					"market_earning_freeze_days": 7,
 					"market_min_convert_usd": 1,
 					"market_mode_switch_cooldown_hours": 24,
+					"market_free_pricing_enabled": false,
+					"market_ask_change_min_interval_minutes": 60,
 					"client_brand_name": "",
 					"client_setup_command": "",
 					"aitp_install_code_enabled": false,
@@ -1611,7 +1619,7 @@ func (r *stubApiKeyRepo) ClearGroupIDByGroupID(ctx context.Context, groupID int6
 	return 0, errors.New("not implemented")
 }
 
-func (r *stubApiKeyRepo) UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64) (int64, error) {
+func (r *stubApiKeyRepo) UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64, validate func(*service.Group, []service.APIKey) error) (int64, error) {
 	var updated int64
 	for id, key := range r.byID {
 		if key.UserID != userID || key.GroupID == nil || *key.GroupID != oldGroupID {

@@ -130,8 +130,9 @@ func TestOwnerMarketHandlerJSONAndAuth(t *testing.T) {
 		Data json.RawMessage `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	require.Equal(t, []string{"account_id", "allowed_tiers", "can_list", "can_unlist", "cooldown_hours", "market_enabled", "mode",
-		"next_switch_at", "plan", "selected_group_id", "status", "unavailable_reasons", "upstream_windows", "version"}, jsonKeys(t, body.Data))
+	require.Equal(t, []string{"account_id", "allowed_tiers", "ask_rate", "can_list", "can_unlist", "cooldown_hours", "free_pricing_enabled",
+		"market_enabled", "mode", "next_ask_change_at", "next_switch_at", "plan", "selected_group_id", "status", "unavailable_reasons",
+		"upstream_windows", "version"}, jsonKeys(t, body.Data))
 	var view struct {
 		AllowedTiers    []json.RawMessage `json:"allowed_tiers"`
 		UpstreamWindows []json.RawMessage `json:"upstream_windows"`
@@ -149,7 +150,8 @@ func TestOwnerMarketHandlerJSONAndAuth(t *testing.T) {
 	require.Equal(t, "max", *view.Plan)
 	require.Equal(t, 24, view.CooldownHours)
 	require.Nil(t, view.NextSwitchAt)
-	require.Equal(t, []string{"admin_member", "available", "group_id", "name", "plan", "rate_multiplier"}, jsonKeys(t, view.AllowedTiers[0]))
+	require.Equal(t, []string{"admin_member", "ask_max", "ask_min", "ask_step", "available", "group_id", "name", "plan", "pricing",
+		"rate_multiplier"}, jsonKeys(t, view.AllowedTiers[0]))
 	require.Len(t, view.UpstreamWindows, 1)
 	require.Equal(t, []string{"estimate_sampled_at", "estimated_capacity_usd", "expired", "key", "resets_at", "used_cost_usd", "utilization"},
 		jsonKeys(t, view.UpstreamWindows[0]), "the owned-accounts window objects")

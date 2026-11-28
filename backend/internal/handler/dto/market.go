@@ -11,6 +11,9 @@ type MarketSettings struct {
 	MarketEarningFreezeDays       int     `json:"market_earning_freeze_days"`
 	MarketMinConvertUSD           float64 `json:"market_min_convert_usd"`
 	MarketModeSwitchCooldownHours int     `json:"market_mode_switch_cooldown_hours"`
+	// Free pricing (B).
+	MarketFreePricingEnabled          bool `json:"market_free_pricing_enabled"`
+	MarketAskChangeMinIntervalMinutes int  `json:"market_ask_change_min_interval_minutes"`
 }
 
 // MarketSettingsFromService converts the parsed block (defaults when the
@@ -22,10 +25,12 @@ func MarketSettingsFromService(s *service.SystemSettings) MarketSettings {
 		in = *s.Market
 	}
 	return MarketSettings{
-		MarketEnabled:                 in.Enabled,
-		MarketPlatformCutRate:         in.PlatformCutRate.InexactFloat64(),
-		MarketEarningFreezeDays:       in.EarningFreezeDays,
-		MarketMinConvertUSD:           in.MinConvertUSD.InexactFloat64(),
-		MarketModeSwitchCooldownHours: in.ModeSwitchCooldownHours,
+		MarketEnabled:                     in.Enabled,
+		MarketPlatformCutRate:             in.PlatformCutRate.InexactFloat64(),
+		MarketEarningFreezeDays:           in.EarningFreezeDays,
+		MarketMinConvertUSD:               in.MinConvertUSD.InexactFloat64(),
+		MarketModeSwitchCooldownHours:     in.ModeSwitchCooldownHours,
+		MarketFreePricingEnabled:          in.FreePricingEnabled,
+		MarketAskChangeMinIntervalMinutes: in.AskChangeMinIntervalMinutes,
 	}
 }

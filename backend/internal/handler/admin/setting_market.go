@@ -13,6 +13,9 @@ type marketSettingsRequest struct {
 	MarketEarningFreezeDays       *int     `json:"market_earning_freeze_days"`
 	MarketMinConvertUSD           *float64 `json:"market_min_convert_usd"`
 	MarketModeSwitchCooldownHours *int     `json:"market_mode_switch_cooldown_hours"`
+	// Free pricing (B): switch and minimum minutes between ask changes.
+	MarketFreePricingEnabled          *bool `json:"market_free_pricing_enabled"`
+	MarketAskChangeMinIntervalMinutes *int  `json:"market_ask_change_min_interval_minutes"`
 	// The removed market_default_reserved_* keys are not fields: a request
 	// that still sends them is not an error, they are simply ignored.
 }
@@ -34,6 +37,8 @@ func (r *marketSettingsRequest) providedKeys() []string {
 	add(r.MarketEarningFreezeDays != nil, service.SettingKeyMarketEarningFreezeDays)
 	add(r.MarketMinConvertUSD != nil, service.SettingKeyMarketMinConvertUSD)
 	add(r.MarketModeSwitchCooldownHours != nil, service.SettingKeyMarketModeSwitchCooldownHours)
+	add(r.MarketFreePricingEnabled != nil, service.SettingKeyMarketFreePricingEnabled)
+	add(r.MarketAskChangeMinIntervalMinutes != nil, service.SettingKeyMarketAskChangeMinIntervalMinutes)
 	return keys
 }
 
@@ -47,6 +52,9 @@ func resolveMarketSettings(req *marketSettingsRequest, prev *service.SystemSetti
 	}
 	if req.MarketEnabled != nil {
 		v.Enabled = *req.MarketEnabled
+	}
+	if req.MarketFreePricingEnabled != nil {
+		v.FreePricingEnabled = *req.MarketFreePricingEnabled
 	}
 	if req.MarketPlatformCutRate != nil {
 		rate, ok := service.MarketDecimalFromFloat(*req.MarketPlatformCutRate)
@@ -71,6 +79,7 @@ func resolveMarketSettings(req *marketSettingsRequest, prev *service.SystemSetti
 	}{
 		{"market_earning_freeze_days", req.MarketEarningFreezeDays, &v.EarningFreezeDays, 0, service.MaxMarketEarningFreezeDays},
 		{"market_mode_switch_cooldown_hours", req.MarketModeSwitchCooldownHours, &v.ModeSwitchCooldownHours, 0, service.MaxMarketModeSwitchCooldownHours},
+		{"market_ask_change_min_interval_minutes", req.MarketAskChangeMinIntervalMinutes, &v.AskChangeMinIntervalMinutes, 0, service.MaxMarketAskChangeMinIntervalMinutes},
 	}
 	for _, f := range ints {
 		if f.in == nil {
@@ -105,6 +114,12 @@ func diffMarketSettings(before, after *service.SystemSettings) []string {
 	}
 	if b.ModeSwitchCooldownHours != a.ModeSwitchCooldownHours {
 		changed = append(changed, "market_mode_switch_cooldown_hours")
+	}
+	if b.FreePricingEnabled != a.FreePricingEnabled {
+		changed = append(changed, "market_free_pricing_enabled")
+	}
+	if b.AskChangeMinIntervalMinutes != a.AskChangeMinIntervalMinutes {
+		changed = append(changed, "market_ask_change_min_interval_minutes")
 	}
 	return changed
 }

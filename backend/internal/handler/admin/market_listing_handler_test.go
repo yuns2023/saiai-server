@@ -143,7 +143,7 @@ func TestAdminMarketListingHandlerJSON(t *testing.T) {
 		AllowedTiers []json.RawMessage `json:"allowed_tiers"`
 	}
 	require.NoError(t, json.Unmarshal(data, &view))
-	require.Equal(t, []string{"account_id", "allowed_group_ids", "created_at", "listed_at", "owner_user_id", "plan",
+	require.Equal(t, []string{"account_id", "allowed_group_ids", "ask_rate", "created_at", "listed_at", "owner_user_id", "plan",
 		"selected_group_id", "status", "updated_at", "version"}, marketJSONKeys(t, view.Listing))
 	require.Contains(t, string(view.Listing), `"plan":"max"`)
 	require.Contains(t, string(view.Listing), `"allowed_group_ids":[3]`, "derived from the plan")

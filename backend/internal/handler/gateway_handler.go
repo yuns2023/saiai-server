@@ -2589,6 +2589,13 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
+	// A free pricing tier has no platform accounts and (before BE2) no
+	// buyer path: 404 before the model block, the request shape, billing
+	// and device checks.
+	if apiKey.Group != nil && apiKey.Group.MarketTier && apiKey.Group.IsMarketAsk() {
+		h.errorResponse(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this group")
+		return
+	}
 	if apiKey.Group != nil && apiKey.Group.IsModelBlocked(parsedReq.Model) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", fmt.Sprintf("Model %s is not allowed for this group", parsedReq.Model))
 		return
@@ -2641,8 +2648,13 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	var account *service.Account
 	if apiKey.Group != nil && apiKey.Group.MarketTier {
 		// Market tier: platform accounts only, never the Messages sticky
-		// binding, never another tier.
-		account, err = h.gatewayService.SelectMarketTierCountTokensAccount(c.Request.Context(), apiKey.GroupID, parsedReq.Model)
+		// binding, never another tier. A free pricing tier has neither
+		// platform accounts nor (before BE2) a buyer path: 404 at once.
+		if apiKey.Group.IsMarketAsk() {
+			err = service.ErrMarketCountTokensUnsupported
+		} else {
+			account, err = h.gatewayService.SelectMarketTierCountTokensAccount(c.Request.Context(), apiKey.GroupID, parsedReq.Model)
+		}
 		if errors.Is(err, service.ErrMarketCountTokensUnsupported) {
 			h.errorResponse(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this group")
 			return

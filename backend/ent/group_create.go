@@ -162,6 +162,62 @@ func (_c *GroupCreate) SetNillableMarketPlan(v *string) *GroupCreate {
 	return _c
 }
 
+// SetMarketPricing sets the "market_pricing" field.
+func (_c *GroupCreate) SetMarketPricing(v string) *GroupCreate {
+	_c.mutation.SetMarketPricing(v)
+	return _c
+}
+
+// SetNillableMarketPricing sets the "market_pricing" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableMarketPricing(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetMarketPricing(*v)
+	}
+	return _c
+}
+
+// SetMarketAskMin sets the "market_ask_min" field.
+func (_c *GroupCreate) SetMarketAskMin(v string) *GroupCreate {
+	_c.mutation.SetMarketAskMin(v)
+	return _c
+}
+
+// SetNillableMarketAskMin sets the "market_ask_min" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableMarketAskMin(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetMarketAskMin(*v)
+	}
+	return _c
+}
+
+// SetMarketAskMax sets the "market_ask_max" field.
+func (_c *GroupCreate) SetMarketAskMax(v string) *GroupCreate {
+	_c.mutation.SetMarketAskMax(v)
+	return _c
+}
+
+// SetNillableMarketAskMax sets the "market_ask_max" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableMarketAskMax(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetMarketAskMax(*v)
+	}
+	return _c
+}
+
+// SetMarketAskStep sets the "market_ask_step" field.
+func (_c *GroupCreate) SetMarketAskStep(v string) *GroupCreate {
+	_c.mutation.SetMarketAskStep(v)
+	return _c
+}
+
+// SetNillableMarketAskStep sets the "market_ask_step" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableMarketAskStep(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetMarketAskStep(*v)
+	}
+	return _c
+}
+
 // SetShowAccountQuota sets the "show_account_quota" field.
 func (_c *GroupCreate) SetShowAccountQuota(v bool) *GroupCreate {
 	_c.mutation.SetShowAccountQuota(v)
@@ -954,6 +1010,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultMarketTier
 		_c.mutation.SetMarketTier(v)
 	}
+	if _, ok := _c.mutation.MarketPricing(); !ok {
+		v := group.DefaultMarketPricing
+		_c.mutation.SetMarketPricing(v)
+	}
 	if _, ok := _c.mutation.ShowAccountQuota(); !ok {
 		v := group.DefaultShowAccountQuota
 		_c.mutation.SetShowAccountQuota(v)
@@ -1112,6 +1172,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.MarketTier(); !ok {
 		return &ValidationError{Name: "market_tier", err: errors.New(`ent: missing required field "Group.market_tier"`)}
+	}
+	if _, ok := _c.mutation.MarketPricing(); !ok {
+		return &ValidationError{Name: "market_pricing", err: errors.New(`ent: missing required field "Group.market_pricing"`)}
 	}
 	if _, ok := _c.mutation.ShowAccountQuota(); !ok {
 		return &ValidationError{Name: "show_account_quota", err: errors.New(`ent: missing required field "Group.show_account_quota"`)}
@@ -1320,6 +1383,22 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.MarketPlan(); ok {
 		_spec.SetField(group.FieldMarketPlan, field.TypeString, value)
 		_node.MarketPlan = &value
+	}
+	if value, ok := _c.mutation.MarketPricing(); ok {
+		_spec.SetField(group.FieldMarketPricing, field.TypeString, value)
+		_node.MarketPricing = value
+	}
+	if value, ok := _c.mutation.MarketAskMin(); ok {
+		_spec.SetField(group.FieldMarketAskMin, field.TypeString, value)
+		_node.MarketAskMin = &value
+	}
+	if value, ok := _c.mutation.MarketAskMax(); ok {
+		_spec.SetField(group.FieldMarketAskMax, field.TypeString, value)
+		_node.MarketAskMax = &value
+	}
+	if value, ok := _c.mutation.MarketAskStep(); ok {
+		_spec.SetField(group.FieldMarketAskStep, field.TypeString, value)
+		_node.MarketAskStep = &value
 	}
 	if value, ok := _c.mutation.ShowAccountQuota(); ok {
 		_spec.SetField(group.FieldShowAccountQuota, field.TypeBool, value)
@@ -1815,6 +1894,72 @@ func (u *GroupUpsert) UpdateMarketPlan() *GroupUpsert {
 // ClearMarketPlan clears the value of the "market_plan" field.
 func (u *GroupUpsert) ClearMarketPlan() *GroupUpsert {
 	u.SetNull(group.FieldMarketPlan)
+	return u
+}
+
+// SetMarketPricing sets the "market_pricing" field.
+func (u *GroupUpsert) SetMarketPricing(v string) *GroupUpsert {
+	u.Set(group.FieldMarketPricing, v)
+	return u
+}
+
+// UpdateMarketPricing sets the "market_pricing" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateMarketPricing() *GroupUpsert {
+	u.SetExcluded(group.FieldMarketPricing)
+	return u
+}
+
+// SetMarketAskMin sets the "market_ask_min" field.
+func (u *GroupUpsert) SetMarketAskMin(v string) *GroupUpsert {
+	u.Set(group.FieldMarketAskMin, v)
+	return u
+}
+
+// UpdateMarketAskMin sets the "market_ask_min" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateMarketAskMin() *GroupUpsert {
+	u.SetExcluded(group.FieldMarketAskMin)
+	return u
+}
+
+// ClearMarketAskMin clears the value of the "market_ask_min" field.
+func (u *GroupUpsert) ClearMarketAskMin() *GroupUpsert {
+	u.SetNull(group.FieldMarketAskMin)
+	return u
+}
+
+// SetMarketAskMax sets the "market_ask_max" field.
+func (u *GroupUpsert) SetMarketAskMax(v string) *GroupUpsert {
+	u.Set(group.FieldMarketAskMax, v)
+	return u
+}
+
+// UpdateMarketAskMax sets the "market_ask_max" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateMarketAskMax() *GroupUpsert {
+	u.SetExcluded(group.FieldMarketAskMax)
+	return u
+}
+
+// ClearMarketAskMax clears the value of the "market_ask_max" field.
+func (u *GroupUpsert) ClearMarketAskMax() *GroupUpsert {
+	u.SetNull(group.FieldMarketAskMax)
+	return u
+}
+
+// SetMarketAskStep sets the "market_ask_step" field.
+func (u *GroupUpsert) SetMarketAskStep(v string) *GroupUpsert {
+	u.Set(group.FieldMarketAskStep, v)
+	return u
+}
+
+// UpdateMarketAskStep sets the "market_ask_step" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateMarketAskStep() *GroupUpsert {
+	u.SetExcluded(group.FieldMarketAskStep)
+	return u
+}
+
+// ClearMarketAskStep clears the value of the "market_ask_step" field.
+func (u *GroupUpsert) ClearMarketAskStep() *GroupUpsert {
+	u.SetNull(group.FieldMarketAskStep)
 	return u
 }
 
@@ -2842,6 +2987,83 @@ func (u *GroupUpsertOne) UpdateMarketPlan() *GroupUpsertOne {
 func (u *GroupUpsertOne) ClearMarketPlan() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearMarketPlan()
+	})
+}
+
+// SetMarketPricing sets the "market_pricing" field.
+func (u *GroupUpsertOne) SetMarketPricing(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetMarketPricing(v)
+	})
+}
+
+// UpdateMarketPricing sets the "market_pricing" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateMarketPricing() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateMarketPricing()
+	})
+}
+
+// SetMarketAskMin sets the "market_ask_min" field.
+func (u *GroupUpsertOne) SetMarketAskMin(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetMarketAskMin(v)
+	})
+}
+
+// UpdateMarketAskMin sets the "market_ask_min" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateMarketAskMin() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateMarketAskMin()
+	})
+}
+
+// ClearMarketAskMin clears the value of the "market_ask_min" field.
+func (u *GroupUpsertOne) ClearMarketAskMin() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearMarketAskMin()
+	})
+}
+
+// SetMarketAskMax sets the "market_ask_max" field.
+func (u *GroupUpsertOne) SetMarketAskMax(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetMarketAskMax(v)
+	})
+}
+
+// UpdateMarketAskMax sets the "market_ask_max" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateMarketAskMax() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateMarketAskMax()
+	})
+}
+
+// ClearMarketAskMax clears the value of the "market_ask_max" field.
+func (u *GroupUpsertOne) ClearMarketAskMax() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearMarketAskMax()
+	})
+}
+
+// SetMarketAskStep sets the "market_ask_step" field.
+func (u *GroupUpsertOne) SetMarketAskStep(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetMarketAskStep(v)
+	})
+}
+
+// UpdateMarketAskStep sets the "market_ask_step" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateMarketAskStep() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateMarketAskStep()
+	})
+}
+
+// ClearMarketAskStep clears the value of the "market_ask_step" field.
+func (u *GroupUpsertOne) ClearMarketAskStep() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearMarketAskStep()
 	})
 }
 
@@ -4173,6 +4395,83 @@ func (u *GroupUpsertBulk) UpdateMarketPlan() *GroupUpsertBulk {
 func (u *GroupUpsertBulk) ClearMarketPlan() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearMarketPlan()
+	})
+}
+
+// SetMarketPricing sets the "market_pricing" field.
+func (u *GroupUpsertBulk) SetMarketPricing(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetMarketPricing(v)
+	})
+}
+
+// UpdateMarketPricing sets the "market_pricing" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateMarketPricing() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateMarketPricing()
+	})
+}
+
+// SetMarketAskMin sets the "market_ask_min" field.
+func (u *GroupUpsertBulk) SetMarketAskMin(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetMarketAskMin(v)
+	})
+}
+
+// UpdateMarketAskMin sets the "market_ask_min" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateMarketAskMin() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateMarketAskMin()
+	})
+}
+
+// ClearMarketAskMin clears the value of the "market_ask_min" field.
+func (u *GroupUpsertBulk) ClearMarketAskMin() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearMarketAskMin()
+	})
+}
+
+// SetMarketAskMax sets the "market_ask_max" field.
+func (u *GroupUpsertBulk) SetMarketAskMax(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetMarketAskMax(v)
+	})
+}
+
+// UpdateMarketAskMax sets the "market_ask_max" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateMarketAskMax() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateMarketAskMax()
+	})
+}
+
+// ClearMarketAskMax clears the value of the "market_ask_max" field.
+func (u *GroupUpsertBulk) ClearMarketAskMax() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearMarketAskMax()
+	})
+}
+
+// SetMarketAskStep sets the "market_ask_step" field.
+func (u *GroupUpsertBulk) SetMarketAskStep(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetMarketAskStep(v)
+	})
+}
+
+// UpdateMarketAskStep sets the "market_ask_step" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateMarketAskStep() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateMarketAskStep()
+	})
+}
+
+// ClearMarketAskStep clears the value of the "market_ask_step" field.
+func (u *GroupUpsertBulk) ClearMarketAskStep() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearMarketAskStep()
 	})
 }
 

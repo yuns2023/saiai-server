@@ -3,6 +3,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +47,10 @@ type CreateAPIKeyRequest struct {
 	RateLimit7d *float64 `json:"rate_limit_7d"`
 
 	MaxConcurrency *int `json:"max_concurrency"` // nil = default
+
+	// MarketMaxRate: the cap for a free pricing tier, a decimal string with
+	// at most 4 decimals (null = none; required on ask tiers).
+	MarketMaxRate json.RawMessage `json:"market_max_rate"`
 }
 
 // UpdateAPIKeyRequest represents the update API key request payload
@@ -67,6 +72,9 @@ type UpdateAPIKeyRequest struct {
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // 重置限速用量
 
 	MaxConcurrency *int `json:"max_concurrency"` // nil = no change
+
+	// MarketMaxRate: absent = keep, null or "" = clear, value = set.
+	MarketMaxRate json.RawMessage `json:"market_max_rate"`
 }
 
 // List handles listing user's API keys with pagination
@@ -164,6 +172,7 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		IPBlacklist:    req.IPBlacklist,
 		ExpiresInDays:  req.ExpiresInDays,
 		MaxConcurrency: req.MaxConcurrency,
+		MarketMaxRate:  service.MarketRateInputFromJSON(req.MarketMaxRate),
 	}
 	if req.Quota != nil {
 		svcReq.Quota = *req.Quota
@@ -219,6 +228,7 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		RateLimit7d:         req.RateLimit7d,
 		ResetRateLimitUsage: req.ResetRateLimitUsage,
 		MaxConcurrency:      req.MaxConcurrency,
+		MarketMaxRate:       service.MarketRateInputFromJSON(req.MarketMaxRate),
 	}
 	if req.Name != "" {
 		svcReq.Name = &req.Name

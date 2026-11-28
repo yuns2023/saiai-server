@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"strconv"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -24,6 +25,9 @@ func NewMarketListingHandler(s *service.MarketListingService) *MarketListingHand
 type ownerMarketRequest struct {
 	GroupID int64 `json:"group_id"`
 	Listed  *bool `json:"listed"`
+	// AskRate: the ask of a free pricing tier, a decimal string with at
+	// most 4 decimals (ignored when unlisting).
+	AskRate json.RawMessage `json:"ask_rate"`
 }
 
 func (h *MarketListingHandler) ownerAndAccount(c *gin.Context) (int64, int64, bool) {
@@ -56,7 +60,10 @@ func (h *MarketListingHandler) Get(c *gin.Context) {
 }
 
 // Put handles PUT /api/v1/hosted/owned-accounts/:id/market with
-// {"listed": true|false, "group_id"?: <tier>}: 共享 (listed) or 自用.
+// {"listed": true|false, "group_id"?: <tier>, "ask_rate"?: "0.35"}: 共享
+// (listed) or 自用. A free pricing tier needs ask_rate; the same tier with
+// another ask is an ask change (429 MARKET_ASK_CHANGE_TOO_SOON with
+// Retry-After and metadata.next_ask_change_at inside the interval).
 // group_id is optional when the plan has exactly one tier (more than one →
 // 400 MARKET_TIER_REQUIRED); unlisting ignores it. A switch inside the
 // cooldown → 429 MARKET_SWITCH_COOLDOWN with Retry-After and
@@ -75,9 +82,10 @@ func (h *MarketListingHandler) Put(c *gin.Context) {
 	if !*req.Listed {
 		groupID = 0
 	}
-	view, err := h.service.OwnerSet(c.Request.Context(), userID, accountID, groupID, *req.Listed)
+	view, err := h.service.OwnerSetWithAsk(c.Request.Context(), userID, accountID, groupID, *req.Listed,
+		service.MarketRateInputFromJSON(req.AskRate))
 	if err != nil {
-		if app := infraerrors.FromError(err); app != nil && app.Reason == "MARKET_SWITCH_COOLDOWN" {
+		if app := infraerrors.FromError(err); app != nil && (app.Reason == "MARKET_SWITCH_COOLDOWN" || app.Reason == "MARKET_ASK_CHANGE_TOO_SOON") {
 			if seconds := app.Metadata["retry_after_seconds"]; seconds != "" {
 				c.Header("Retry-After", seconds)
 			}

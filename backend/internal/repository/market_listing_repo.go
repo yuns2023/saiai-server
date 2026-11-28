@@ -14,6 +14,7 @@ import (
 	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
+	"github.com/shopspring/decimal"
 )
 
 // dispatchableAccountGroupPredicate selects admin bindings. Admin views and
@@ -42,6 +43,17 @@ func translateMarketTierGuardError(err error) error {
 		return service.ErrMarketTierRateOverride
 	case "groups_market_tier_check":
 		return service.ErrMarketTierInvalid
+	// Free pricing guards (migration 139).
+	case "market_pricing_immutable":
+		return service.ErrMarketPricingImmutable
+	case "groups_market_pricing_check":
+		return service.ErrMarketAskRangeInvalid
+	case "market_ask_routing":
+		return service.ErrMarketAskRoutingForbidden
+	case "market_ask_rate_override":
+		return service.ErrMarketAskOverrideForbidden
+	case "market_ask_admin_member":
+		return service.ErrMarketAskAdminMemberForbidden
 	}
 	return err
 }
@@ -76,7 +88,7 @@ func newMarketListingRepository(client *dbent.Client, sqlDB *sql.DB, schedulerCa
 // marketListingColumns: allowed_group_ids and reserved_* are not read (the
 // plan is the only permission, reservations are always 0).
 const marketListingColumns = `account_id, owner_user_id, plan, selected_group_id, status, version,
-	listed_at, created_at, updated_at`
+	listed_at, created_at, updated_at, ask_rate::text`
 
 func scanMarketListing(rows *sql.Rows) (*service.MarketListing, error) {
 	var (
@@ -84,11 +96,13 @@ func scanMarketListing(rows *sql.Rows) (*service.MarketListing, error) {
 		plan     sql.NullString
 		selected sql.NullInt64
 		listedAt sql.NullTime
+		askRate  sql.NullString
 	)
 	if err := rows.Scan(&l.AccountID, &l.OwnerUserID, &plan, &selected, &l.Status, &l.Version,
-		&listedAt, &l.CreatedAt, &l.UpdatedAt); err != nil {
+		&listedAt, &l.CreatedAt, &l.UpdatedAt, &askRate); err != nil {
 		return nil, err
 	}
+	l.AskRate = marketRateFromNull(askRate)
 	l.AllowedGroupIDs = []int64{}
 	if plan.Valid {
 		v := plan.String
@@ -242,7 +256,8 @@ func (r *marketListingRepository) ListPlanTierOptions(ctx context.Context, plan,
 	}
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, name, rate_multiplier::float8, market_plan,
-		       COALESCE(status = 'active' AND $1 <> '' AND market_plan = $1, FALSE)
+		       COALESCE(status = 'active' AND $1 <> '' AND market_plan = $1, FALSE),
+		       market_pricing, market_ask_min::text, market_ask_max::text, market_ask_step::text
 		FROM groups
 		WHERE deleted_at IS NULL AND market_tier AND platform = $2
 		  AND ((market_plan = $1 AND $1 <> '') OR id = $3)
@@ -253,12 +268,18 @@ func (r *marketListingRepository) ListPlanTierOptions(ctx context.Context, plan,
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var (
-			o         service.MarketTierOption
-			groupPlan sql.NullString
+			o                     service.MarketTierOption
+			groupPlan             sql.NullString
+			askMin, askMax, askSt sql.NullString
 		)
-		if err := rows.Scan(&o.GroupID, &o.Name, &o.RateMultiplier, &groupPlan, &o.Available); err != nil {
+		if err := rows.Scan(&o.GroupID, &o.Name, &o.RateMultiplier, &groupPlan, &o.Available,
+			&o.Pricing, &askMin, &askMax, &askSt); err != nil {
 			return nil, err
 		}
+		o.Pricing = service.NormalizeMarketPricing(o.Pricing)
+		o.AskMin = service.MarketRateString(marketRateFromNull(askMin))
+		o.AskMax = service.MarketRateString(marketRateFromNull(askMax))
+		o.AskStep = service.MarketRateString(marketRateFromNull(askSt))
 		if groupPlan.Valid {
 			v := groupPlan.String
 			o.Plan = &v
@@ -275,6 +296,43 @@ func (r *marketListingRepository) ListPlanTierOptions(ctx context.Context, plan,
 func (r *marketListingRepository) NextOwnerSwitchAt(ctx context.Context, accountID int64, cooldownHours int) (*time.Time, error) {
 	next, _, err := marketOwnerSwitchCooldownTx(ctx, r.db, accountID, cooldownHours)
 	return next, err
+}
+
+// NextAskChangeAt: the interval of market_ask_change_min_interval_minutes
+// runs from the latest owner event that set the current ask (listing or
+// switching into an ask tier, or an ask change); nil = may change now.
+func (r *marketListingRepository) NextAskChangeAt(ctx context.Context, accountID int64, intervalMinutes int) (*time.Time, error) {
+	next, _, err := marketAskChangeIntervalTx(ctx, r.db, accountID, intervalMinutes)
+	return next, err
+}
+
+// marketAskChangeIntervalTx returns (next ask change time, database now)
+// while the interval runs, else (nil, now). Database time only; reaching
+// the boundary exactly is allowed.
+func marketAskChangeIntervalTx(ctx context.Context, q sqlQueryer, accountID int64, intervalMinutes int) (*time.Time, time.Time, error) {
+	var (
+		next sql.NullTime
+		now  time.Time
+	)
+	if intervalMinutes <= 0 {
+		err := scanSingleRow(ctx, q, "SELECT clock_timestamp()", nil, &now)
+		return nil, now, err
+	}
+	err := scanSingleRow(ctx, q, `
+		SELECT (SELECT e.created_at + make_interval(mins => $2)
+		        FROM account_market_listing_events e
+		        WHERE e.account_id = $1 AND e.action = ANY($3) AND e.ask_rate IS NOT NULL
+		        ORDER BY e.created_at DESC, e.id DESC LIMIT 1),
+		       clock_timestamp()`,
+		[]any{accountID, intervalMinutes, pq.Array(service.MarketAskPriceActions)}, &next, &now)
+	if err != nil {
+		return nil, now, err
+	}
+	if !next.Valid || !now.Before(next.Time) {
+		return nil, now, nil
+	}
+	v := next.Time
+	return &v, now, nil
 }
 
 // marketOwnerSwitchCooldownTx returns (next switch time, database now) when
@@ -362,10 +420,10 @@ func insertMarketListingEventTx(ctx context.Context, exec sqlExecutor, accountID
 		INSERT INTO account_market_listing_events (
 			account_id, version, action, actor_role, actor_user_id, owner_user_id, status,
 			allowed_group_ids, selected_group_id, reserved_concurrency, reserved_devices,
-			reserved_admissions, cap_5h_pct, cap_7d_pct, sample_max_age_minutes, plan, created_at)
+			reserved_admissions, cap_5h_pct, cap_7d_pct, sample_max_age_minutes, plan, ask_rate, created_at)
 		SELECT account_id, version, $2, $3, $4, owner_user_id, status,
 			allowed_group_ids, selected_group_id, reserved_concurrency, reserved_devices,
-			reserved_admissions, cap_5h_pct, cap_7d_pct, sample_max_age_minutes, plan, clock_timestamp()
+			reserved_admissions, cap_5h_pct, cap_7d_pct, sample_max_age_minutes, plan, ask_rate, clock_timestamp()
 		FROM account_market_listings WHERE account_id = $1`,
 		accountID, action, actorRole, actor)
 	return err
@@ -425,10 +483,10 @@ func enqueueMarketMembershipOutboxTx(ctx context.Context, exec sqlExecutor, acco
 func marketUnlistAccountTx(ctx context.Context, exec sqlExecutor, accountID int64, action string, revoke bool, actorRole string, actorUserID int64) error {
 	var set, cond string
 	if revoke {
-		set = "status = 'revoked', plan = NULL, allowed_group_ids = '{}', selected_group_id = NULL"
+		set = "status = 'revoked', plan = NULL, allowed_group_ids = '{}', selected_group_id = NULL, ask_rate = NULL"
 		cond = "status <> 'revoked'"
 	} else {
-		set = "status = 'unlisted'"
+		set = "status = 'unlisted', ask_rate = NULL"
 		cond = "status = 'listed'"
 	}
 	res, err := exec.ExecContext(ctx, `
@@ -476,6 +534,7 @@ func marketRemoveGroupTx(ctx context.Context, exec sqlExecutor, groupID int64, a
 		SET allowed_group_ids = array_remove(allowed_group_ids, $1::bigint),
 		    selected_group_id = CASE WHEN selected_group_id = $1 THEN NULL ELSE selected_group_id END,
 		    status = CASE WHEN status = 'listed' AND selected_group_id = $1 THEN 'unlisted' ELSE status END,
+		    ask_rate = CASE WHEN selected_group_id = $1 THEN NULL ELSE ask_rate END,
 		    version = version + 1, updated_at = NOW()
 		WHERE $1 = ANY (allowed_group_ids) OR selected_group_id = $1
 		RETURNING account_id`, groupID)
@@ -549,7 +608,7 @@ func marketReplanGroupTx(ctx context.Context, exec sqlExecutor, groupID int64, p
 	}
 	rows, err := exec.QueryContext(ctx, `
 		UPDATE account_market_listings
-		SET selected_group_id = NULL, allowed_group_ids = '{}',
+		SET selected_group_id = NULL, allowed_group_ids = '{}', ask_rate = NULL,
 		    status = CASE WHEN status = 'listed' THEN 'unlisted' ELSE status END,
 		    version = version + 1, updated_at = NOW()
 		WHERE selected_group_id = $1 AND plan IS DISTINCT FROM $2::text
@@ -582,6 +641,67 @@ func marketReplanGroupTx(ctx context.Context, exec sqlExecutor, groupID int64, p
 	}
 	for _, id := range accountIDs {
 		if err := insertMarketListingEventTx(ctx, exec, id, service.MarketListingActionGroupReplanned, service.MarketListingActorSystem, 0); err != nil {
+			return err
+		}
+		if err := enqueueMarketMembershipOutboxTx(ctx, exec, id, []int64{groupID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// marketRerangeGroupTx runs when an ask tier's range changes: exactly the
+// listings listed in the tier whose ask is no longer allowed under the full
+// new predicate (min <= ask <= max and (ask - min) a multiple of step; a
+// missing ask counts as not allowed) are unlisted with the demotion
+// semantics (selection and ask cleared, only their market row removed,
+// history and outbox written). Listings still on the grid keep selling. It
+// never calls marketRemoveGroupTx (that removes every market member).
+// Caller holds the group row lock (FOR UPDATE); lock order group → listings.
+func marketRerangeGroupTx(ctx context.Context, exec sqlExecutor, groupID int64, r *service.MarketAskRange) error {
+	const offGrid = `selected_group_id = $1 AND status = 'listed'
+		AND (ask_rate IS NULL OR ask_rate < $2::numeric OR ask_rate > $3::numeric
+		     OR mod(ask_rate - $2::numeric, $4::numeric) <> 0)`
+	args := []any{groupID, r.Min.String(), r.Max.String(), r.Step.String()}
+	if _, err := exec.ExecContext(ctx, `
+		SELECT account_id FROM account_market_listings WHERE `+offGrid+`
+		ORDER BY account_id FOR UPDATE`, args...); err != nil {
+		return err
+	}
+	rows, err := exec.QueryContext(ctx, `
+		UPDATE account_market_listings
+		SET status = 'unlisted', selected_group_id = NULL, allowed_group_ids = '{}', ask_rate = NULL,
+		    version = version + 1, updated_at = NOW()
+		WHERE `+offGrid+`
+		RETURNING account_id`, args...)
+	if err != nil {
+		return err
+	}
+	var accountIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		accountIDs = append(accountIDs, id)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(accountIDs) == 0 {
+		return nil
+	}
+	if _, err := exec.ExecContext(ctx,
+		"DELETE FROM account_groups WHERE group_id = $1 AND source = 'market' AND account_id = ANY($2)",
+		groupID, pq.Array(accountIDs)); err != nil {
+		return err
+	}
+	for _, id := range accountIDs {
+		if err := insertMarketListingEventTx(ctx, exec, id, service.MarketListingActionGroupAskRangeChanged, service.MarketListingActorSystem, 0); err != nil {
 			return err
 		}
 		if err := enqueueMarketMembershipOutboxTx(ctx, exec, id, []int64{groupID}); err != nil {
@@ -754,6 +874,7 @@ func (r *marketListingRepository) AdminConfigure(ctx context.Context, p service.
 			UPDATE account_market_listings SET
 				owner_user_id = $2, plan = $3, selected_group_id = $4, status = $5,
 				allowed_group_ids = CASE WHEN $4::bigint IS NULL THEN '{}'::bigint[] ELSE ARRAY[$4::bigint] END,
+				ask_rate = CASE WHEN $4::bigint IS NULL THEN NULL ELSE ask_rate END,
 				reserved_concurrency = 0, reserved_devices = 0, reserved_admissions = 0,
 				version = version + 1, updated_at = NOW()
 			WHERE account_id = $1`,
@@ -845,11 +966,18 @@ func (r *marketListingRepository) AdminRevoke(ctx context.Context, accountID, ad
 // OwnerSet is the owner's 共享/自用 switch, one transaction under the account
 // row lock:
 //  1. a request for the state the listing is already in (same tier when
-//     listing) is an idempotent no-op (no event, no cooldown use);
-//  2. the last effective owner switch (owner_list / owner_unlist /
+//     listing, and the same ask or no ask in a free pricing tier) is an
+//     idempotent no-op (no event, no cooldown use);
+//  2. the same tier with a different ask is an ask change (ownerSetAskTx:
+//     own interval, never the switch cooldown);
+//  3. the last effective owner switch (owner_list / owner_unlist /
 //     owner_switch, database time) must be at least CooldownHours old, except
-//     a take-back to self-use while market_enabled is off;
-//  3. state, event (clock_timestamp()) and outbox are written.
+//     a take-back to self-use while market_enabled is off, or from a free
+//     pricing tier while market_free_pricing_enabled is off;
+//  4. state, event (clock_timestamp()) and outbox are written.
+//
+// Lock order everywhere: account row, then the tier group (FOR SHARE, read
+// its pricing and range), then the listing row (FOR UPDATE).
 func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.MarketOwnerSetParams) (*service.MarketListing, error) {
 	if p.OwnerUserID <= 0 || p.AccountID <= 0 {
 		return nil, service.ErrHostedOwnedAccountNotFound
@@ -871,9 +999,9 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 		return nil, err
 	}
 	// Read without a row lock: the account lock serializes every listing
-	// writer except group removal / re-plan, which lock the group first (see
-	// marketRemoveGroupTx); the tier group is share-locked below before the
-	// listing row is written.
+	// writer except group removal / re-plan / re-range, which lock the group
+	// first (see marketRemoveGroupTx); the tier group is share-locked below
+	// before the listing row is written.
 	current, err := queryMarketListing(ctx, tx,
 		"SELECT "+marketListingColumns+" FROM account_market_listings WHERE account_id = $1", p.AccountID)
 	if err != nil {
@@ -892,7 +1020,24 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 		if err != nil {
 			return nil, err
 		}
-		if enabled {
+		cooldown := enabled
+		if cooldown && current.SelectedGroupID != nil {
+			// Taking an account back from a free pricing tier while free
+			// pricing is off is always allowed (it can neither sell nor
+			// change its ask there).
+			askTier, err := marketGroupIsAskTx(ctx, tx, *current.SelectedGroupID)
+			if err != nil {
+				return nil, err
+			}
+			if askTier {
+				free, err := marketSettingTrueTx(ctx, tx, service.SettingKeyMarketFreePricingEnabled, false)
+				if err != nil {
+					return nil, err
+				}
+				cooldown = free
+			}
+		}
+		if cooldown {
 			// With the market off a take-back is always allowed (the account
 			// could neither sell nor be used otherwise).
 			if err := checkOwnerSwitchCooldownTx(ctx, tx, p.AccountID); err != nil {
@@ -907,22 +1052,26 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 
 	if current != nil && current.Status == service.MarketListingStatusListed &&
 		(p.GroupID <= 0 || equalOptionalInt64(current.SelectedGroupID, &p.GroupID)) {
-		// Already shared (in this tier): idempotent, whatever the switch,
-		// the tier status or the account state say now.
-		if err := tx.Commit(); err != nil {
-			return nil, err
+		if marketSameAsk(current, p) {
+			// Already shared (in this tier, at this ask): idempotent,
+			// whatever the switches, the tier status or the account state
+			// say now (answered before any rate limit).
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			return current, nil
 		}
-		return current, nil
+		// Same tier, another ask: an ask change.
+		return r.ownerSetAskTx(ctx, tx, p, *current.SelectedGroupID)
 	}
 
-	var enabled string
 	// Share lock, like P2c: a concurrent "switch off" save waits for this
 	// listing instead of racing it.
-	if err := scanSingleRow(ctx, tx, "SELECT value FROM settings WHERE key = $1 FOR SHARE",
-		[]any{service.SettingKeyMarketEnabled}, &enabled); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	enabled, err := marketSettingTrueTx(ctx, tx, service.SettingKeyMarketEnabled, true)
+	if err != nil {
 		return nil, err
 	}
-	if enabled != "true" {
+	if !enabled {
 		return nil, service.ErrMarketDisabled
 	}
 	if current == nil {
@@ -950,6 +1099,28 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 		if err != nil {
 			return nil, err
 		}
+		// While free pricing is off an ask tier is not listable (the view
+		// says the same), so it does not make the choice ambiguous.
+		free, err := marketSettingTrueTx(ctx, tx, service.SettingKeyMarketFreePricingEnabled, true)
+		if err != nil {
+			return nil, err
+		}
+		if !free && len(listable) > 0 {
+			fixedOnly := make([]int64, 0, len(listable))
+			for _, id := range listable {
+				askTier, err := marketGroupIsAskTx(ctx, tx, id)
+				if err != nil {
+					return nil, err
+				}
+				if !askTier {
+					fixedOnly = append(fixedOnly, id)
+				}
+			}
+			if len(fixedOnly) == 0 {
+				return nil, service.ErrMarketFreePricingDisabled
+			}
+			listable = fixedOnly
+		}
 		switch len(listable) {
 		case 0:
 			return nil, service.ErrMarketAdminMembershipConflict
@@ -958,6 +1129,13 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 		default:
 			return nil, service.ErrMarketTierRequired
 		}
+	}
+	// Free pricing rules of the target tier, read under its share lock
+	// (taken above, before the listing row), so the range cannot change
+	// before the commit.
+	tier, err := readMarketTierPricingTx(ctx, tx, groupID)
+	if err != nil {
+		return nil, err
 	}
 	// Re-read after the group lock: a concurrent re-plan or removal of the
 	// selected tier may have changed the row.
@@ -970,11 +1148,30 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 		return nil, service.ErrMarketGroupNotAllowed
 	}
 	if current.Status == service.MarketListingStatusListed && equalOptionalInt64(current.SelectedGroupID, &groupID) {
-		// Already shared in this tier: idempotent (also while paused).
-		if err := tx.Commit(); err != nil {
+		if marketSameAsk(current, p) {
+			// Already shared in this tier: idempotent (also while paused).
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			return current, nil
+		}
+		return r.ownerSetAskTx(ctx, tx, p, groupID)
+	}
+	var ask *decimal.Decimal
+	if tier.ask() {
+		free, err := marketSettingTrueTx(ctx, tx, service.SettingKeyMarketFreePricingEnabled, true)
+		if err != nil {
 			return nil, err
 		}
-		return current, nil
+		if !free {
+			return nil, service.ErrMarketFreePricingDisabled
+		}
+		if p.AskMalformed || p.AskRate == nil || !tier.askRange.Allows(*p.AskRate) {
+			return nil, service.NewMarketAskInvalidError(tier.askRange)
+		}
+		ask = p.AskRate
+	} else if p.AskSent || p.AskMalformed {
+		return nil, service.NewMarketAskInvalidError(nil)
 	}
 	if p.Validate != nil {
 		if err := p.Validate(account); err != nil {
@@ -995,6 +1192,7 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 		return nil, service.ErrMarketAdminMembershipConflict
 	}
 	p.GroupID = groupID
+	p.AskRate = ask
 	if p.BeforeListWrite != nil {
 		p.BeforeListWrite()
 		reachedCommit := false
@@ -1013,6 +1211,168 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 	return r.ownerListWrite(ctx, tx, p, current, func() (*service.MarketListing, error) {
 		return r.commitListing(ctx, tx, p.AccountID)
 	})
+}
+
+// marketSameAsk: the request names the listing's current state (no ask
+// sent, or the same ask). A malformed ask never matches.
+func marketSameAsk(current *service.MarketListing, p service.MarketOwnerSetParams) bool {
+	if p.AskMalformed {
+		return false
+	}
+	if !p.AskSent {
+		return true
+	}
+	return current.AskRate != nil && p.AskRate != nil && current.AskRate.Equal(*p.AskRate)
+}
+
+// ownerSetAskTx is an ask change of a listing in the same tier: the market
+// and free pricing switches (share-locked, like a listing), the tier's
+// range under its share lock, the listing row re-read under FOR UPDATE, the
+// same-ask idempotency, then the interval (429 MARKET_ASK_CHANGE_TOO_SOON).
+// Writes ask_rate, version + 1, an owner_set_ask event and the outbox; the
+// membership, devices and the 共享/自用 cooldown are untouched.
+func (r *marketListingRepository) ownerSetAskTx(ctx context.Context, tx *sql.Tx, p service.MarketOwnerSetParams, groupID int64) (*service.MarketListing, error) {
+	enabled, err := marketSettingTrueTx(ctx, tx, service.SettingKeyMarketEnabled, true)
+	if err != nil {
+		return nil, err
+	}
+	if !enabled {
+		return nil, service.ErrMarketDisabled
+	}
+	var exists bool
+	if err := scanSingleRow(ctx, tx, `SELECT TRUE FROM groups
+		WHERE id = $1 AND deleted_at IS NULL AND market_tier FOR SHARE`, []any{groupID}, &exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrMarketGroupNotAllowed
+		}
+		return nil, err
+	}
+	tier, err := readMarketTierPricingTx(ctx, tx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if !tier.ask() {
+		return nil, service.NewMarketAskInvalidError(nil)
+	}
+	free, err := marketSettingTrueTx(ctx, tx, service.SettingKeyMarketFreePricingEnabled, true)
+	if err != nil {
+		return nil, err
+	}
+	if !free {
+		return nil, service.ErrMarketFreePricingDisabled
+	}
+	current, err := queryMarketListing(ctx, tx,
+		"SELECT "+marketListingColumns+" FROM account_market_listings WHERE account_id = $1 FOR UPDATE", p.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil || current.Status != service.MarketListingStatusListed || !equalOptionalInt64(current.SelectedGroupID, &groupID) {
+		// The listing moved while this request waited for the locks.
+		return nil, service.ErrMarketGroupNotAllowed
+	}
+	if p.AskMalformed || p.AskRate == nil || !tier.askRange.Allows(*p.AskRate) {
+		return nil, service.NewMarketAskInvalidError(tier.askRange)
+	}
+	if current.AskRate != nil && current.AskRate.Equal(*p.AskRate) {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return current, nil
+	}
+	if err := checkOwnerAskChangeIntervalTx(ctx, tx, p.AccountID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE account_market_listings SET ask_rate = $2::numeric, version = version + 1, updated_at = NOW()
+		WHERE account_id = $1`, p.AccountID, p.AskRate.String()); err != nil {
+		return nil, err
+	}
+	if err := insertMarketListingEventTx(ctx, tx, p.AccountID, service.MarketListingActionOwnerSetAsk, service.MarketListingActorOwner, p.OwnerUserID); err != nil {
+		return nil, err
+	}
+	// The scheduler snapshot carries the listing version.
+	if err := enqueueMarketMembershipOutboxTx(ctx, tx, p.AccountID, []int64{groupID}); err != nil {
+		return nil, err
+	}
+	return r.commitListing(ctx, tx, p.AccountID)
+}
+
+// checkOwnerAskChangeIntervalTx refuses an ask change inside
+// market_ask_change_min_interval_minutes (read here, after the locks, so a
+// change saved while the request waited applies).
+func checkOwnerAskChangeIntervalTx(ctx context.Context, q sqlQueryer, accountID int64) error {
+	var raw sql.NullString
+	if err := scanSingleRow(ctx, q, "SELECT value FROM settings WHERE key = $1",
+		[]any{service.SettingKeyMarketAskChangeMinIntervalMinutes}, &raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	minutes := service.ParseMarketSettings(map[string]string{service.SettingKeyMarketAskChangeMinIntervalMinutes: raw.String}).AskChangeMinIntervalMinutes
+	next, now, err := marketAskChangeIntervalTx(ctx, q, accountID, minutes)
+	if err != nil {
+		return err
+	}
+	if next == nil {
+		return nil
+	}
+	wait := next.Sub(now)
+	return service.NewMarketAskChangeTooSoonError(*next, int64((wait+time.Second-1)/time.Second))
+}
+
+// marketSettingTrueTx reads a boolean market setting ("true" = on; missing
+// = off), share-locking the row when lock is set (a concurrent "switch off"
+// save waits for this transaction).
+func marketSettingTrueTx(ctx context.Context, q sqlQueryer, key string, lock bool) (bool, error) {
+	query := "SELECT value FROM settings WHERE key = $1"
+	if lock {
+		query += " FOR SHARE"
+	}
+	var value sql.NullString
+	if err := scanSingleRow(ctx, q, query, []any{key}, &value); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	return value.Valid && value.String == "true", nil
+}
+
+// marketTierPricing is the pricing of a tier group as stored.
+type marketTierPricing struct {
+	pricing  string
+	askRange *service.MarketAskRange
+}
+
+func (t marketTierPricing) ask() bool { return t.pricing == service.MarketPricingAsk }
+
+// readMarketTierPricingTx reads a group's pricing and range (the caller
+// holds its share lock when the range matters). A missing group reads as
+// fixed.
+func readMarketTierPricingTx(ctx context.Context, q sqlQueryer, groupID int64) (marketTierPricing, error) {
+	var (
+		pricing           string
+		minV, maxV, stepV sql.NullString
+	)
+	err := scanSingleRow(ctx, q, `SELECT market_pricing, market_ask_min::text, market_ask_max::text, market_ask_step::text
+		FROM groups WHERE id = $1`, []any{groupID}, &pricing, &minV, &maxV, &stepV)
+	if errors.Is(err, sql.ErrNoRows) {
+		return marketTierPricing{pricing: service.MarketPricingFixed}, nil
+	}
+	if err != nil {
+		return marketTierPricing{}, err
+	}
+	out := marketTierPricing{pricing: service.NormalizeMarketPricing(pricing)}
+	if out.ask() {
+		minR, maxR, stepR := marketRateFromNull(minV), marketRateFromNull(maxV), marketRateFromNull(stepV)
+		if minR == nil || maxR == nil || stepR == nil {
+			return marketTierPricing{}, fmt.Errorf("ask tier %d has an incomplete range", groupID)
+		}
+		out.askRange = &service.MarketAskRange{Min: *minR, Max: *maxR, Step: *stepR}
+	}
+	return out, nil
+}
+
+// marketGroupIsAskTx reports an ask tier (market_pricing never changes: no
+// lock needed).
+func marketGroupIsAskTx(ctx context.Context, q sqlQueryer, groupID int64) (bool, error) {
+	t, err := readMarketTierPricingTx(ctx, q, groupID)
+	return t.ask(), err
 }
 
 // marketListableTiersTx: the given tiers minus those the account is an
@@ -1102,14 +1462,15 @@ func (r *marketListingRepository) ownerListWrite(ctx context.Context, tx *sql.Tx
 			return nil, service.ErrMarketAdminMembershipConflict
 		}
 	}
-	// allowed_group_ids mirrors the selection (listed CHECK); reservations 0.
+	// allowed_group_ids mirrors the selection (listed CHECK); reservations 0;
+	// ask_rate is the checked ask of a free pricing tier, NULL otherwise.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE account_market_listings SET
 			status = 'listed', selected_group_id = $2, allowed_group_ids = ARRAY[$2::bigint],
-			owner_user_id = $3, listed_at = NOW(),
+			owner_user_id = $3, listed_at = NOW(), ask_rate = $4::numeric,
 			reserved_concurrency = 0, reserved_devices = 0, reserved_admissions = 0,
 			version = version + 1, updated_at = NOW()
-		WHERE account_id = $1`, p.AccountID, p.GroupID, p.OwnerUserID); err != nil {
+		WHERE account_id = $1`, p.AccountID, p.GroupID, p.OwnerUserID, nullableMarketRate(p.AskRate)); err != nil {
 		return nil, err
 	}
 	if err := insertMarketListingEventTx(ctx, tx, p.AccountID, action, service.MarketListingActorOwner, p.OwnerUserID); err != nil {
@@ -1142,6 +1503,22 @@ func (r *marketListingRepository) commitListingMarked(ctx context.Context, tx *s
 	return out, nil
 }
 
+// nullableMarketRate is a NUMERIC(10,4) parameter (nil = NULL).
+func nullableMarketRate(v *decimal.Decimal) any {
+	if v == nil {
+		return nil
+	}
+	return v.String()
+}
+
+// marketRateFromNull reads a NUMERIC(10,4) column selected as text.
+func marketRateFromNull(v sql.NullString) *decimal.Decimal {
+	if !v.Valid {
+		return nil
+	}
+	return service.ParseStoredMarketRate(&v.String)
+}
+
 func equalOptionalInt64(a, b *int64) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -1152,7 +1529,7 @@ func equalOptionalInt64(a, b *int64) bool {
 // --- market admissions (contract for the selection part) ---
 
 const marketAdmissionColumns = `id, attempt_id, request_ref, account_id, group_id, owner_user_id, owner_event_id,
-	listing_version, buyer_user_id, api_key_id, admitted_at, created_at`
+	listing_version, buyer_user_id, api_key_id, admitted_at, created_at, pricing_mode, ask_rate::text, cap_rate::text`
 
 // insertMarketAdmissionTx inserts one admission (caller's transaction or the
 // pool). The database sets id, admitted_at (clock_timestamp()) and created_at.
@@ -1161,14 +1538,20 @@ func insertMarketAdmissionTx(ctx context.Context, q sqlQueryer, in *service.Mark
 		return nil, errors.New("nil market admission")
 	}
 	out := *in
+	mode := in.PricingMode
+	if mode == "" {
+		mode = service.MarketPricingFixed
+	}
+	var askText, capText sql.NullString
 	err := scanSingleRow(ctx, q, `
 		INSERT INTO market_admissions (attempt_id, request_ref, account_id, group_id, owner_user_id, owner_event_id,
-			listing_version, buyer_user_id, api_key_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		RETURNING id, admitted_at, created_at`,
+			listing_version, buyer_user_id, api_key_id, pricing_mode, ask_rate, cap_rate)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric, $12::numeric)
+		RETURNING id, admitted_at, created_at, pricing_mode, ask_rate::text, cap_rate::text`,
 		[]any{in.AttemptID, in.RequestRef, in.AccountID, in.GroupID, in.OwnerUserID, in.OwnerEventID,
-			in.ListingVersion, in.BuyerUserID, in.APIKeyID},
-		&out.ID, &out.AdmittedAt, &out.CreatedAt)
+			in.ListingVersion, in.BuyerUserID, in.APIKeyID, mode, nullableMarketRate(in.AskRate), nullableMarketRate(in.CapRate)},
+		&out.ID, &out.AdmittedAt, &out.CreatedAt, &out.PricingMode, &askText, &capText)
+	out.AskRate, out.CapRate = marketRateFromNull(askText), marketRateFromNull(capText)
 	if err != nil {
 		var pqErr *pq.Error
 		if errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "market_admissions_attempt_key" {
@@ -1262,9 +1645,10 @@ func (r *marketListingRepository) admitMarketOnce(ctx context.Context, in *servi
 		modelRates []byte
 		groupPlan  sql.NullString
 	)
-	if err := scanSingleRow(ctx, tx, `SELECT market_tier, status, platform, rate_multiplier, model_rate_multipliers, market_plan
+	if err := scanSingleRow(ctx, tx, `SELECT market_tier, status, platform, rate_multiplier, model_rate_multipliers, market_plan, market_pricing
 		FROM groups WHERE id = $1 AND deleted_at IS NULL`, []any{in.GroupID},
-		&state.GroupMarketTier, &state.GroupStatus, &state.GroupPlatform, &state.GroupRateMultiplier, &modelRates, &groupPlan); err != nil {
+		&state.GroupMarketTier, &state.GroupStatus, &state.GroupPlatform, &state.GroupRateMultiplier, &modelRates, &groupPlan,
+		&state.GroupMarketPricing); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -1329,9 +1713,11 @@ func (r *marketListingRepository) GetMarketAdmissionByAttempt(ctx context.Contex
 func (r *marketListingRepository) getMarketAdmission(ctx context.Context, where string, arg any) (*service.MarketAdmission, error) {
 	var a service.MarketAdmission
 	var admittedAt, createdAt time.Time
+	var askText, capText sql.NullString
 	err := scanSingleRow(ctx, r.db, "SELECT "+marketAdmissionColumns+" FROM market_admissions WHERE "+where, []any{arg},
 		&a.ID, &a.AttemptID, &a.RequestRef, &a.AccountID, &a.GroupID, &a.OwnerUserID, &a.OwnerEventID,
-		&a.ListingVersion, &a.BuyerUserID, &a.APIKeyID, &admittedAt, &createdAt)
+		&a.ListingVersion, &a.BuyerUserID, &a.APIKeyID, &admittedAt, &createdAt, &a.PricingMode, &askText, &capText)
+	a.AskRate, a.CapRate = marketRateFromNull(askText), marketRateFromNull(capText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrMarketAdmissionNotFound
 	}

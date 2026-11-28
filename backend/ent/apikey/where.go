@@ -90,6 +90,11 @@ func GroupID(v int64) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldGroupID, v))
 }
 
+// MarketMaxRate applies equality check predicate on the "market_max_rate" field. It's identical to MarketMaxRateEQ.
+func MarketMaxRate(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldMarketMaxRate, v))
+}
+
 // SmartSwitchVersion applies equality check predicate on the "smart_switch_version" field. It's identical to SmartSwitchVersionEQ.
 func SmartSwitchVersion(v int64) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldSmartSwitchVersion, v))
@@ -483,6 +488,81 @@ func GroupIDIsNil() predicate.APIKey {
 // GroupIDNotNil applies the NotNil predicate on the "group_id" field.
 func GroupIDNotNil() predicate.APIKey {
 	return predicate.APIKey(sql.FieldNotNull(FieldGroupID))
+}
+
+// MarketMaxRateEQ applies the EQ predicate on the "market_max_rate" field.
+func MarketMaxRateEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldMarketMaxRate, v))
+}
+
+// MarketMaxRateNEQ applies the NEQ predicate on the "market_max_rate" field.
+func MarketMaxRateNEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldMarketMaxRate, v))
+}
+
+// MarketMaxRateIn applies the In predicate on the "market_max_rate" field.
+func MarketMaxRateIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldIn(FieldMarketMaxRate, vs...))
+}
+
+// MarketMaxRateNotIn applies the NotIn predicate on the "market_max_rate" field.
+func MarketMaxRateNotIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotIn(FieldMarketMaxRate, vs...))
+}
+
+// MarketMaxRateGT applies the GT predicate on the "market_max_rate" field.
+func MarketMaxRateGT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGT(FieldMarketMaxRate, v))
+}
+
+// MarketMaxRateGTE applies the GTE predicate on the "market_max_rate" field.
+func MarketMaxRateGTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGTE(FieldMarketMaxRate, v))
+}
+
+// MarketMaxRateLT applies the LT predicate on the "market_max_rate" field.
+func MarketMaxRateLT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLT(FieldMarketMaxRate, v))
+}
+
+// MarketMaxRateLTE applies the LTE predicate on the "market_max_rate" field.
+func MarketMaxRateLTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLTE(FieldMarketMaxRate, v))
+}
+
+// MarketMaxRateContains applies the Contains predicate on the "market_max_rate" field.
+func MarketMaxRateContains(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContains(FieldMarketMaxRate, v))
+}
+
+// MarketMaxRateHasPrefix applies the HasPrefix predicate on the "market_max_rate" field.
+func MarketMaxRateHasPrefix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasPrefix(FieldMarketMaxRate, v))
+}
+
+// MarketMaxRateHasSuffix applies the HasSuffix predicate on the "market_max_rate" field.
+func MarketMaxRateHasSuffix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasSuffix(FieldMarketMaxRate, v))
+}
+
+// MarketMaxRateIsNil applies the IsNil predicate on the "market_max_rate" field.
+func MarketMaxRateIsNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldIsNull(FieldMarketMaxRate))
+}
+
+// MarketMaxRateNotNil applies the NotNil predicate on the "market_max_rate" field.
+func MarketMaxRateNotNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotNull(FieldMarketMaxRate))
+}
+
+// MarketMaxRateEqualFold applies the EqualFold predicate on the "market_max_rate" field.
+func MarketMaxRateEqualFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEqualFold(FieldMarketMaxRate, v))
+}
+
+// MarketMaxRateContainsFold applies the ContainsFold predicate on the "market_max_rate" field.
+func MarketMaxRateContainsFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContainsFold(FieldMarketMaxRate, v))
 }
 
 // SmartSwitchIsNil applies the IsNil predicate on the "smart_switch" field.

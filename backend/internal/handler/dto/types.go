@@ -64,16 +64,18 @@ type APIKey struct {
 	Key                 string                       `json:"key"`
 	Name                string                       `json:"name"`
 	GroupID             *int64                       `json:"group_id"`
-	Status              string                       `json:"status"`
-	IPWhitelist         []string                     `json:"ip_whitelist"`
-	IPBlacklist         []string                     `json:"ip_blacklist"`
-	LastUsedAt          *time.Time                   `json:"last_used_at"`
-	Quota               float64                      `json:"quota"`      // Quota limit in USD (0 = unlimited)
-	QuotaUsed           float64                      `json:"quota_used"` // Used quota amount in USD
-	ExpiresAt           *time.Time                   `json:"expires_at"` // Expiration time (nil = never expires)
-	MaxConcurrency      int                          `json:"max_concurrency"`
-	CreatedAt           time.Time                    `json:"created_at"`
-	UpdatedAt           time.Time                    `json:"updated_at"`
+	// MarketMaxRate: the cap for a free pricing tier (decimal string, null = none).
+	MarketMaxRate  *string    `json:"market_max_rate"`
+	Status         string     `json:"status"`
+	IPWhitelist    []string   `json:"ip_whitelist"`
+	IPBlacklist    []string   `json:"ip_blacklist"`
+	LastUsedAt     *time.Time `json:"last_used_at"`
+	Quota          float64    `json:"quota"`      // Quota limit in USD (0 = unlimited)
+	QuotaUsed      float64    `json:"quota_used"` // Used quota amount in USD
+	ExpiresAt      *time.Time `json:"expires_at"` // Expiration time (nil = never expires)
+	MaxConcurrency int        `json:"max_concurrency"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 
 	// Rate limit fields
 	RateLimit5h   float64    `json:"rate_limit_5h"`
@@ -94,18 +96,24 @@ type APIKey struct {
 }
 
 type Group struct {
-	ID                 int64        `json:"id"`
-	Name               string       `json:"name"`
-	Description        string       `json:"description"`
-	Platform           string       `json:"platform"`
-	RateMultiplier     float64      `json:"rate_multiplier"`
-	IsExclusive        bool         `json:"is_exclusive"`
-	ShowAccountQuota   bool         `json:"show_account_quota"`
-	HostedUsageEnabled bool         `json:"hosted_usage_enabled"`
-	MarketTier         bool         `json:"market_tier"`
-	Status             string       `json:"status"`
-	RequiredLevelID    *int64       `json:"required_level_id"`
-	RequiredLevel      *AccessLevel `json:"required_level,omitempty"`
+	ID                 int64   `json:"id"`
+	Name               string  `json:"name"`
+	Description        string  `json:"description"`
+	Platform           string  `json:"platform"`
+	RateMultiplier     float64 `json:"rate_multiplier"`
+	IsExclusive        bool    `json:"is_exclusive"`
+	ShowAccountQuota   bool    `json:"show_account_quota"`
+	HostedUsageEnabled bool    `json:"hosted_usage_enabled"`
+	MarketTier         bool    `json:"market_tier"`
+	// MarketPricing: "fixed" | "ask" (free pricing tier); MarketAskMin/Max/
+	// Step: the ask range as decimal strings (null on fixed groups).
+	MarketPricing   string       `json:"market_pricing"`
+	MarketAskMin    *string      `json:"market_ask_min"`
+	MarketAskMax    *string      `json:"market_ask_max"`
+	MarketAskStep   *string      `json:"market_ask_step"`
+	Status          string       `json:"status"`
+	RequiredLevelID *int64       `json:"required_level_id"`
+	RequiredLevel   *AccessLevel `json:"required_level,omitempty"`
 
 	SubscriptionType string   `json:"subscription_type"`
 	FiveHourLimitUSD *float64 `json:"five_hour_limit_usd"`

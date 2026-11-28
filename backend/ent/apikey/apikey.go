@@ -29,6 +29,8 @@ const (
 	FieldName = "name"
 	// FieldGroupID holds the string denoting the group_id field in the database.
 	FieldGroupID = "group_id"
+	// FieldMarketMaxRate holds the string denoting the market_max_rate field in the database.
+	FieldMarketMaxRate = "market_max_rate"
 	// FieldSmartSwitch holds the string denoting the smart_switch field in the database.
 	FieldSmartSwitch = "smart_switch"
 	// FieldSmartSwitchVersion holds the string denoting the smart_switch_version field in the database.
@@ -117,6 +119,7 @@ var Columns = []string{
 	FieldKey,
 	FieldName,
 	FieldGroupID,
+	FieldMarketMaxRate,
 	FieldSmartSwitch,
 	FieldSmartSwitchVersion,
 	FieldSmartSwitchPaygUsed,
@@ -242,6 +245,11 @@ func ByName(opts ...sql.OrderTermOption) OrderOption {
 // ByGroupID orders the results by the group_id field.
 func ByGroupID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldGroupID, opts...).ToFunc()
+}
+
+// ByMarketMaxRate orders the results by the market_max_rate field.
+func ByMarketMaxRate(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldMarketMaxRate, opts...).ToFunc()
 }
 
 // BySmartSwitchVersion orders the results by the smart_switch_version field.

@@ -35,6 +35,14 @@ const (
 	FieldMarketTier = "market_tier"
 	// FieldMarketPlan holds the string denoting the market_plan field in the database.
 	FieldMarketPlan = "market_plan"
+	// FieldMarketPricing holds the string denoting the market_pricing field in the database.
+	FieldMarketPricing = "market_pricing"
+	// FieldMarketAskMin holds the string denoting the market_ask_min field in the database.
+	FieldMarketAskMin = "market_ask_min"
+	// FieldMarketAskMax holds the string denoting the market_ask_max field in the database.
+	FieldMarketAskMax = "market_ask_max"
+	// FieldMarketAskStep holds the string denoting the market_ask_step field in the database.
+	FieldMarketAskStep = "market_ask_step"
 	// FieldShowAccountQuota holds the string denoting the show_account_quota field in the database.
 	FieldShowAccountQuota = "show_account_quota"
 	// FieldRequiredLevelID holds the string denoting the required_level_id field in the database.
@@ -227,6 +235,10 @@ var Columns = []string{
 	FieldHostedUsageEnabled,
 	FieldMarketTier,
 	FieldMarketPlan,
+	FieldMarketPricing,
+	FieldMarketAskMin,
+	FieldMarketAskMax,
+	FieldMarketAskStep,
 	FieldShowAccountQuota,
 	FieldRequiredLevelID,
 	FieldStatus,
@@ -321,6 +333,8 @@ var (
 	DefaultHostedUsageEnabled bool
 	// DefaultMarketTier holds the default value on creation for the "market_tier" field.
 	DefaultMarketTier bool
+	// DefaultMarketPricing holds the default value on creation for the "market_pricing" field.
+	DefaultMarketPricing string
 	// DefaultShowAccountQuota holds the default value on creation for the "show_account_quota" field.
 	DefaultShowAccountQuota bool
 	// DefaultStatus holds the default value on creation for the "status" field.
@@ -461,6 +475,26 @@ func ByMarketTier(opts ...sql.OrderTermOption) OrderOption {
 // ByMarketPlan orders the results by the market_plan field.
 func ByMarketPlan(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldMarketPlan, opts...).ToFunc()
+}
+
+// ByMarketPricing orders the results by the market_pricing field.
+func ByMarketPricing(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldMarketPricing, opts...).ToFunc()
+}
+
+// ByMarketAskMin orders the results by the market_ask_min field.
+func ByMarketAskMin(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldMarketAskMin, opts...).ToFunc()
+}
+
+// ByMarketAskMax orders the results by the market_ask_max field.
+func ByMarketAskMax(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldMarketAskMax, opts...).ToFunc()
+}
+
+// ByMarketAskStep orders the results by the market_ask_step field.
+func ByMarketAskStep(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldMarketAskStep, opts...).ToFunc()
 }
 
 // ByShowAccountQuota orders the results by the show_account_quota field.

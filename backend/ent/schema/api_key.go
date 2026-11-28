@@ -44,6 +44,13 @@ func (APIKey) Fields() []ent.Field {
 		field.Int64("group_id").
 			Optional().
 			Nillable(),
+		// market_max_rate: the buyer's highest acceptable ask (a multiplier
+		// of the standard price, NUMERIC(10,4), migration 139) for a free
+		// pricing tier; stored but ignored on other groups.
+		field.String("market_max_rate").
+			Optional().
+			Nillable().
+			SchemaType(map[string]string{dialect.Postgres: "numeric(10,4)"}),
 		field.JSON("smart_switch", &domain.KeySmartSwitchPolicy{}).Optional(),
 		field.Int64("smart_switch_version").Default(0),
 		field.Float("smart_switch_payg_used").SchemaType(map[string]string{dialect.Postgres: "decimal(20,8)"}).Default(0),

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/shopspring/decimal"
 )
 
 // Contracts for the market selection (BE2) and settlement (BE3) parts. Only
@@ -34,6 +35,13 @@ type MarketAdmission struct {
 	ListingVersion int64
 	BuyerUserID    int64
 	APIKeyID       int64
+	// PricingMode / AskRate / CapRate: the locked quote of a free pricing
+	// admission (migration 139; "" is stored as fixed, then both rates are
+	// nil). The database refuses an admission into an ask tier without a
+	// complete ask quote. BE1 never writes an ask quote.
+	PricingMode string
+	AskRate     *decimal.Decimal
+	CapRate     *decimal.Decimal
 	// AdmittedAt is the database clock_timestamp() of the insert.
 	AdmittedAt time.Time
 	CreatedAt  time.Time
@@ -70,6 +78,8 @@ type MarketAdmissionState struct {
 	// GroupMarketPlan: the tier's plan (nil = none); a sale needs it to equal
 	// the listing's plan.
 	GroupMarketPlan *string
+	// GroupMarketPricing: groups.market_pricing ("fixed" | "ask").
+	GroupMarketPricing string
 	// GroupRateMultiplier / GroupModelRateMultipliers: rate_multiplier and
 	// model_rate_multipliers of the group in the same snapshot (the final
 	// price positivity check).

@@ -180,6 +180,80 @@ func (_u *GroupUpdate) ClearMarketPlan() *GroupUpdate {
 	return _u
 }
 
+// SetMarketPricing sets the "market_pricing" field.
+func (_u *GroupUpdate) SetMarketPricing(v string) *GroupUpdate {
+	_u.mutation.SetMarketPricing(v)
+	return _u
+}
+
+// SetNillableMarketPricing sets the "market_pricing" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableMarketPricing(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetMarketPricing(*v)
+	}
+	return _u
+}
+
+// SetMarketAskMin sets the "market_ask_min" field.
+func (_u *GroupUpdate) SetMarketAskMin(v string) *GroupUpdate {
+	_u.mutation.SetMarketAskMin(v)
+	return _u
+}
+
+// SetNillableMarketAskMin sets the "market_ask_min" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableMarketAskMin(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetMarketAskMin(*v)
+	}
+	return _u
+}
+
+// ClearMarketAskMin clears the value of the "market_ask_min" field.
+func (_u *GroupUpdate) ClearMarketAskMin() *GroupUpdate {
+	_u.mutation.ClearMarketAskMin()
+	return _u
+}
+
+// SetMarketAskMax sets the "market_ask_max" field.
+func (_u *GroupUpdate) SetMarketAskMax(v string) *GroupUpdate {
+	_u.mutation.SetMarketAskMax(v)
+	return _u
+}
+
+// SetNillableMarketAskMax sets the "market_ask_max" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableMarketAskMax(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetMarketAskMax(*v)
+	}
+	return _u
+}
+
+// ClearMarketAskMax clears the value of the "market_ask_max" field.
+func (_u *GroupUpdate) ClearMarketAskMax() *GroupUpdate {
+	_u.mutation.ClearMarketAskMax()
+	return _u
+}
+
+// SetMarketAskStep sets the "market_ask_step" field.
+func (_u *GroupUpdate) SetMarketAskStep(v string) *GroupUpdate {
+	_u.mutation.SetMarketAskStep(v)
+	return _u
+}
+
+// SetNillableMarketAskStep sets the "market_ask_step" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableMarketAskStep(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetMarketAskStep(*v)
+	}
+	return _u
+}
+
+// ClearMarketAskStep clears the value of the "market_ask_step" field.
+func (_u *GroupUpdate) ClearMarketAskStep() *GroupUpdate {
+	_u.mutation.ClearMarketAskStep()
+	return _u
+}
+
 // SetShowAccountQuota sets the "show_account_quota" field.
 func (_u *GroupUpdate) SetShowAccountQuota(v bool) *GroupUpdate {
 	_u.mutation.SetShowAccountQuota(v)
@@ -1477,6 +1551,27 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.MarketPlanCleared() {
 		_spec.ClearField(group.FieldMarketPlan, field.TypeString)
 	}
+	if value, ok := _u.mutation.MarketPricing(); ok {
+		_spec.SetField(group.FieldMarketPricing, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.MarketAskMin(); ok {
+		_spec.SetField(group.FieldMarketAskMin, field.TypeString, value)
+	}
+	if _u.mutation.MarketAskMinCleared() {
+		_spec.ClearField(group.FieldMarketAskMin, field.TypeString)
+	}
+	if value, ok := _u.mutation.MarketAskMax(); ok {
+		_spec.SetField(group.FieldMarketAskMax, field.TypeString, value)
+	}
+	if _u.mutation.MarketAskMaxCleared() {
+		_spec.ClearField(group.FieldMarketAskMax, field.TypeString)
+	}
+	if value, ok := _u.mutation.MarketAskStep(); ok {
+		_spec.SetField(group.FieldMarketAskStep, field.TypeString, value)
+	}
+	if _u.mutation.MarketAskStepCleared() {
+		_spec.ClearField(group.FieldMarketAskStep, field.TypeString)
+	}
 	if value, ok := _u.mutation.ShowAccountQuota(); ok {
 		_spec.SetField(group.FieldShowAccountQuota, field.TypeBool, value)
 	}
@@ -2241,6 +2336,80 @@ func (_u *GroupUpdateOne) SetNillableMarketPlan(v *string) *GroupUpdateOne {
 // ClearMarketPlan clears the value of the "market_plan" field.
 func (_u *GroupUpdateOne) ClearMarketPlan() *GroupUpdateOne {
 	_u.mutation.ClearMarketPlan()
+	return _u
+}
+
+// SetMarketPricing sets the "market_pricing" field.
+func (_u *GroupUpdateOne) SetMarketPricing(v string) *GroupUpdateOne {
+	_u.mutation.SetMarketPricing(v)
+	return _u
+}
+
+// SetNillableMarketPricing sets the "market_pricing" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableMarketPricing(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetMarketPricing(*v)
+	}
+	return _u
+}
+
+// SetMarketAskMin sets the "market_ask_min" field.
+func (_u *GroupUpdateOne) SetMarketAskMin(v string) *GroupUpdateOne {
+	_u.mutation.SetMarketAskMin(v)
+	return _u
+}
+
+// SetNillableMarketAskMin sets the "market_ask_min" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableMarketAskMin(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetMarketAskMin(*v)
+	}
+	return _u
+}
+
+// ClearMarketAskMin clears the value of the "market_ask_min" field.
+func (_u *GroupUpdateOne) ClearMarketAskMin() *GroupUpdateOne {
+	_u.mutation.ClearMarketAskMin()
+	return _u
+}
+
+// SetMarketAskMax sets the "market_ask_max" field.
+func (_u *GroupUpdateOne) SetMarketAskMax(v string) *GroupUpdateOne {
+	_u.mutation.SetMarketAskMax(v)
+	return _u
+}
+
+// SetNillableMarketAskMax sets the "market_ask_max" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableMarketAskMax(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetMarketAskMax(*v)
+	}
+	return _u
+}
+
+// ClearMarketAskMax clears the value of the "market_ask_max" field.
+func (_u *GroupUpdateOne) ClearMarketAskMax() *GroupUpdateOne {
+	_u.mutation.ClearMarketAskMax()
+	return _u
+}
+
+// SetMarketAskStep sets the "market_ask_step" field.
+func (_u *GroupUpdateOne) SetMarketAskStep(v string) *GroupUpdateOne {
+	_u.mutation.SetMarketAskStep(v)
+	return _u
+}
+
+// SetNillableMarketAskStep sets the "market_ask_step" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableMarketAskStep(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetMarketAskStep(*v)
+	}
+	return _u
+}
+
+// ClearMarketAskStep clears the value of the "market_ask_step" field.
+func (_u *GroupUpdateOne) ClearMarketAskStep() *GroupUpdateOne {
+	_u.mutation.ClearMarketAskStep()
 	return _u
 }
 
@@ -3570,6 +3739,27 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if _u.mutation.MarketPlanCleared() {
 		_spec.ClearField(group.FieldMarketPlan, field.TypeString)
+	}
+	if value, ok := _u.mutation.MarketPricing(); ok {
+		_spec.SetField(group.FieldMarketPricing, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.MarketAskMin(); ok {
+		_spec.SetField(group.FieldMarketAskMin, field.TypeString, value)
+	}
+	if _u.mutation.MarketAskMinCleared() {
+		_spec.ClearField(group.FieldMarketAskMin, field.TypeString)
+	}
+	if value, ok := _u.mutation.MarketAskMax(); ok {
+		_spec.SetField(group.FieldMarketAskMax, field.TypeString, value)
+	}
+	if _u.mutation.MarketAskMaxCleared() {
+		_spec.ClearField(group.FieldMarketAskMax, field.TypeString)
+	}
+	if value, ok := _u.mutation.MarketAskStep(); ok {
+		_spec.SetField(group.FieldMarketAskStep, field.TypeString, value)
+	}
+	if _u.mutation.MarketAskStepCleared() {
+		_spec.ClearField(group.FieldMarketAskStep, field.TypeString)
 	}
 	if value, ok := _u.mutation.ShowAccountQuota(); ok {
 		_spec.SetField(group.FieldShowAccountQuota, field.TypeBool, value)

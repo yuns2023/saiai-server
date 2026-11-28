@@ -172,16 +172,19 @@ func ValidMarketPlan(plan string) bool {
 // stored as a permission: views fill it with the tiers derived from Plan.
 // The reserved_* columns are never read (reservations are always 0).
 type MarketListing struct {
-	AccountID       int64      `json:"account_id"`
-	OwnerUserID     int64      `json:"owner_user_id"`
-	Plan            *string    `json:"plan"`
-	AllowedGroupIDs []int64    `json:"allowed_group_ids"`
-	SelectedGroupID *int64     `json:"selected_group_id"`
-	Status          string     `json:"status"`
-	Version         int64      `json:"version"`
-	ListedAt        *time.Time `json:"listed_at"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	AccountID       int64   `json:"account_id"`
+	OwnerUserID     int64   `json:"owner_user_id"`
+	Plan            *string `json:"plan"`
+	AllowedGroupIDs []int64 `json:"allowed_group_ids"`
+	SelectedGroupID *int64  `json:"selected_group_id"`
+	Status          string  `json:"status"`
+	Version         int64   `json:"version"`
+	// AskRate: the seller's ask while listed in a free pricing tier (nil
+	// otherwise).
+	AskRate   *decimal.Decimal `json:"ask_rate"`
+	ListedAt  *time.Time       `json:"listed_at"`
+	CreatedAt time.Time        `json:"created_at"`
+	UpdatedAt time.Time        `json:"updated_at"`
 }
 
 // MarketTierOption is a tier group as shown to admins and owners.
@@ -196,6 +199,12 @@ type MarketTierOption struct {
 	// AdminMember: the account is already an admin member of this tier, so
 	// it cannot be listed there (set in per-account views).
 	AdminMember bool `json:"admin_member"`
+	// Pricing: "fixed" | "ask"; AskMin/AskMax/AskStep: the ask range of an
+	// ask tier as decimal strings (null for fixed tiers).
+	Pricing string  `json:"pricing"`
+	AskMin  *string `json:"ask_min"`
+	AskMax  *string `json:"ask_max"`
+	AskStep *string `json:"ask_step"`
 }
 
 // MarketAdminConfigureParams is the admin PUT (set or change the plan),
@@ -215,6 +224,12 @@ type MarketOwnerSetParams struct {
 	// GroupID 0 = the only live, active tier of the plan.
 	GroupID int64
 	Listed  bool
+	// AskRate / AskSent / AskMalformed: the requested ask (free pricing
+	// tiers). AskSent = ask_rate was sent non-empty; AskMalformed = not a
+	// valid rate string (refused with the tier's range as MARKET_ASK_INVALID).
+	AskRate      *decimal.Decimal
+	AskSent      bool
+	AskMalformed bool
 	// Validate runs on the locked account before listing (not on unlist).
 	// The cooldown setting is read inside the transaction, after the lock
 	// and the idempotency check.
@@ -251,6 +266,9 @@ type MarketListingRepository interface {
 	// NextOwnerSwitchAt: when the owner may switch again (database time),
 	// nil when allowed now (no owner switch, cooldown 0 or elapsed).
 	NextOwnerSwitchAt(ctx context.Context, accountID int64, cooldownHours int) (*time.Time, error)
+	// NextAskChangeAt: when the listing's ask may change again (database
+	// time; interval from the event that set the current ask), nil = now.
+	NextAskChangeAt(ctx context.Context, accountID int64, intervalMinutes int) (*time.Time, error)
 	AdminConfigure(ctx context.Context, p MarketAdminConfigureParams) (*MarketListing, error)
 	// AdminRevoke returns ErrMarketListingNotFound when there is no listing.
 	AdminRevoke(ctx context.Context, accountID, adminUserID int64) (*MarketListing, error)
@@ -323,6 +341,10 @@ func marketCapacityReason(a *Account) string {
 func (g *Group) ValidateMarketTier() error {
 	if g == nil {
 		return nil
+	}
+	// Free pricing first: an ask configuration error names the ask rules.
+	if err := g.validateMarketPricing(); err != nil {
+		return err
 	}
 	if g.MarketPlan != nil {
 		if !ValidMarketPlan(*g.MarketPlan) {

@@ -19,7 +19,13 @@ const (
 	SettingKeyMarketMinConvertUSD     = "market_min_convert_usd"
 	// SettingKeyMarketModeSwitchCooldownHours: minimum hours between two
 	// effective owner switches 共享 ↔ 自用 (0..168, default 24, 0 = none).
-	SettingKeyMarketModeSwitchCooldownHours     = "market_mode_switch_cooldown_hours"
+	SettingKeyMarketModeSwitchCooldownHours = "market_mode_switch_cooldown_hours"
+	// SettingKeyMarketFreePricingEnabled: free pricing (ask tiers) switch,
+	// default false (owners cannot list into ask tiers or change asks).
+	SettingKeyMarketFreePricingEnabled = "market_free_pricing_enabled"
+	// SettingKeyMarketAskChangeMinIntervalMinutes: minimum minutes between
+	// two ask changes of a listing (0..1440, default 60, 0 = no limit).
+	SettingKeyMarketAskChangeMinIntervalMinutes = "market_ask_change_min_interval_minutes"
 	MaxMarketEarningFreezeDays                  = 90
 	DefaultMarketEarningFreezeDays              = 7
 	marketPlatformCutRateDecimals               = 4
@@ -50,6 +56,10 @@ type MarketSettings struct {
 	MinConvertUSD decimal.Decimal
 	// ModeSwitchCooldownHours: 0..168 (0 = no cooldown).
 	ModeSwitchCooldownHours int
+	// FreePricingEnabled: owners may list into ask tiers and change asks.
+	FreePricingEnabled bool
+	// AskChangeMinIntervalMinutes: 0..1440 (0 = no limit).
+	AskChangeMinIntervalMinutes int
 }
 
 // MarketSettingKeys are the settings rows of the feature.
@@ -60,6 +70,8 @@ func MarketSettingKeys() []string {
 		SettingKeyMarketEarningFreezeDays,
 		SettingKeyMarketMinConvertUSD,
 		SettingKeyMarketModeSwitchCooldownHours,
+		SettingKeyMarketFreePricingEnabled,
+		SettingKeyMarketAskChangeMinIntervalMinutes,
 	}
 }
 
@@ -93,6 +105,9 @@ func ParseMarketSettings(values map[string]string) MarketSettings {
 		MinConvertUSD:     DefaultMarketMinConvertUSD,
 		ModeSwitchCooldownHours: parseBoundedIntSetting(values[SettingKeyMarketModeSwitchCooldownHours], 0,
 			MaxMarketModeSwitchCooldownHours, DefaultMarketModeSwitchCooldownHours),
+		FreePricingEnabled: values[SettingKeyMarketFreePricingEnabled] == "true",
+		AskChangeMinIntervalMinutes: parseBoundedIntSetting(values[SettingKeyMarketAskChangeMinIntervalMinutes], 0,
+			MaxMarketAskChangeMinIntervalMinutes, DefaultMarketAskChangeMinIntervalMinutes),
 	}
 	if v, err := decimal.NewFromString(strings.TrimSpace(values[SettingKeyMarketPlatformCutRate])); err == nil && ValidMarketPlatformCutRate(v) {
 		out.PlatformCutRate = v
@@ -118,11 +133,13 @@ func marketSettingUpdates(settings *SystemSettings, updates map[string]string) {
 	defer restrictMarketUpdates(settings.MarketFields, updates)
 	in := *settings.Market
 	stored := map[string]string{
-		SettingKeyMarketEnabled:                 strconv.FormatBool(in.Enabled),
-		SettingKeyMarketPlatformCutRate:         in.PlatformCutRate.String(),
-		SettingKeyMarketEarningFreezeDays:       strconv.Itoa(in.EarningFreezeDays),
-		SettingKeyMarketMinConvertUSD:           in.MinConvertUSD.String(),
-		SettingKeyMarketModeSwitchCooldownHours: strconv.Itoa(in.ModeSwitchCooldownHours),
+		SettingKeyMarketEnabled:                     strconv.FormatBool(in.Enabled),
+		SettingKeyMarketPlatformCutRate:             in.PlatformCutRate.String(),
+		SettingKeyMarketEarningFreezeDays:           strconv.Itoa(in.EarningFreezeDays),
+		SettingKeyMarketMinConvertUSD:               in.MinConvertUSD.String(),
+		SettingKeyMarketModeSwitchCooldownHours:     strconv.Itoa(in.ModeSwitchCooldownHours),
+		SettingKeyMarketFreePricingEnabled:          strconv.FormatBool(in.FreePricingEnabled),
+		SettingKeyMarketAskChangeMinIntervalMinutes: strconv.Itoa(in.AskChangeMinIntervalMinutes),
 	}
 	parsed := ParseMarketSettings(stored)
 	updates[SettingKeyMarketEnabled] = strconv.FormatBool(parsed.Enabled)
@@ -130,6 +147,8 @@ func marketSettingUpdates(settings *SystemSettings, updates map[string]string) {
 	updates[SettingKeyMarketEarningFreezeDays] = strconv.Itoa(parsed.EarningFreezeDays)
 	updates[SettingKeyMarketMinConvertUSD] = parsed.MinConvertUSD.String()
 	updates[SettingKeyMarketModeSwitchCooldownHours] = strconv.Itoa(parsed.ModeSwitchCooldownHours)
+	updates[SettingKeyMarketFreePricingEnabled] = strconv.FormatBool(parsed.FreePricingEnabled)
+	updates[SettingKeyMarketAskChangeMinIntervalMinutes] = strconv.Itoa(parsed.AskChangeMinIntervalMinutes)
 }
 
 // restrictMarketUpdates keeps only the market keys the caller provided
