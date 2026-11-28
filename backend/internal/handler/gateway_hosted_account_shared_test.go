@@ -72,6 +72,14 @@ func (s *sharedMarketStore) GetMarketAdmissionByAttempt(context.Context, string)
 	return nil, service.ErrMarketAdmissionNotFound
 }
 
+func (s *sharedMarketStore) GetMarketAdmission(context.Context, int64) (*service.MarketAdmission, error) {
+	return nil, service.ErrMarketAdmissionNotFound
+}
+
+func (s *sharedMarketStore) GetMarketAskKey(context.Context, int64) (*service.MarketAdmissionKey, error) {
+	return &service.MarketAdmissionKey{}, nil
+}
+
 func (s *sharedMarketStore) CountMarketTierPlatformMembers(context.Context, int64) (int, error) {
 	return 0, nil
 }

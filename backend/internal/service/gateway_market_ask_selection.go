@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	mathrand "math/rand"
+	"slices"
 	"sort"
 	"time"
 
@@ -101,11 +102,19 @@ func (s *GatewayService) selectMarketAskAccount(ctx context.Context, in marketAs
 		// An ask tier sells anthropic setup-token accounts only.
 		return nil, ErrNoAvailableAccounts
 	}
+	if s.isRunModeSimple() {
+		// Simple mode never sells (listed accounts are excluded there).
+		return nil, ErrNoAvailableAccounts
+	}
 	capRate, err := s.marketAskGates(ctx, in.group, in.requestedModel)
 	if err != nil {
 		return nil, err
 	}
-	accounts, useMixed, err := s.listSchedulableAccounts(ctx, in.groupID, in.platform, in.hasForcePlatform)
+	// Unfiltered: the market classification runs below per candidate, and a
+	// seller that cannot serve right now (rate limited, paused, a stale
+	// snapshot) still counts when deciding whether any seller quotes at or
+	// below the cap.
+	accounts, useMixed, err := s.listSchedulableAccountsUnfiltered(ctx, in.groupID, in.platform, in.hasForcePlatform)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +123,13 @@ func (s *GatewayService) selectMarketAskAccount(ctx context.Context, in marketAs
 
 	cands, underCap := s.marketAskCandidates(ctx, in, accounts, useMixed, *capRate)
 	if len(cands) == 0 {
-		if !underCap {
+		// Confirmed only when neither the scheduler's copies nor the
+		// listing registry (which also sees sellers the scheduler does not
+		// list right now: rate limited, paused) know a seller at or below
+		// the cap.
+		if !underCap && !s.market.askTierHasSellerAtOrBelow(in.group.ID, *capRate, func(id int64) (decimal.Decimal, bool) {
+			return marketAskSeenAsk(ctx, id)
+		}) {
 			logger.FromContext(ctx).Info("gateway.market_no_seller_under_cap",
 				zap.Int64("group_id", derefGroupID(in.groupID)), zap.String("cap", capRate.String()))
 			return nil, ErrMarketNoSellerUnderCap
@@ -149,33 +164,43 @@ func (s *GatewayService) selectMarketAskAccount(ctx context.Context, in marketAs
 }
 
 // marketAskCandidates filters the listed buyer candidates of the tier. It
-// also reports whether any seller quotes an ask at or below the cap at all
-// (eligible or not, excluded accounts by their latest known ask): only
-// without one is the result MARKET_NO_SELLER_UNDER_CAP.
+// also reports whether any seller of the tier quotes an ask at or below the
+// cap at all — eligible or not, excluded for this request or not (by its
+// latest known ask), and a seller whose quote is unknown (a snapshot
+// without an ask, a registry listing the cached copy does not show yet)
+// counts as one: only when no seller can be at or below the cap is the
+// result MARKET_NO_SELLER_UNDER_CAP.
 func (s *GatewayService) marketAskCandidates(ctx context.Context, in marketAskSelectInput, accounts []Account, useMixed bool, capRate decimal.Decimal) ([]*marketAskCandidate, bool) {
 	underCap := false
 	out := make([]*marketAskCandidate, 0, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
-		class, sel := s.classifyMarketCandidateInGroup(ctx, acc, in.groupID, false)
-		if class != MarketClassBuyer || sel == nil || sel.Ask == nil {
+		snapshotAsk, listedHere := marketAskSellerQuote(acc, in.group.ID)
+		if listedHere || s.marketAccountListed(acc) {
+			switch {
+			case !listedHere || snapshotAsk == nil:
+				underCap = true // quote unknown: never "no seller"
+			default:
+				ask := *snapshotAsk
+				if seen, ok := marketAskSeenAsk(ctx, acc.ID); ok {
+					ask = seen
+				}
+				if !ask.GreaterThan(capRate) {
+					underCap = true
+				}
+			}
+		}
+		if _, excluded := in.excluded[acc.ID]; excluded {
+			continue
+		}
+		class, sel := s.classifyMarketCandidateInGroup(ctx, acc, in.groupID, true)
+		if class != MarketClassBuyer || sel == nil || sel.Ask == nil || sel.Ask.GreaterThan(capRate) {
 			// Buyer class only; a snapshot without an ask drops this one only.
 			continue
 		}
-		ask := *sel.Ask
-		if _, excluded := in.excluded[acc.ID]; excluded {
-			if seen, ok := marketAskSeenAsk(ctx, acc.ID); ok {
-				ask = seen
-			}
-			if !ask.GreaterThan(capRate) {
-				underCap = true
-			}
+		if seen, ok := marketAskSeenAsk(ctx, acc.ID); ok && seen.GreaterThan(capRate) {
 			continue
 		}
-		if ask.GreaterThan(capRate) {
-			continue
-		}
-		underCap = true
 		sticky := in.stickyAccountID > 0 && acc.ID == in.stickyAccountID
 		if sticky && shouldClearStickySession(acc, in.requestedModel) {
 			s.clearRejectedSticky(ctx, in.groupID, in.sessionHash, in.stickyFromPointer)
@@ -184,9 +209,18 @@ func (s *GatewayService) marketAskCandidates(ctx context.Context, in marketAskSe
 		if !s.marketAskEligible(ctx, in, acc, useMixed, sticky) {
 			continue
 		}
-		out = append(out, &marketAskCandidate{account: acc, ask: ask, sticky: sticky})
+		out = append(out, &marketAskCandidate{account: acc, ask: *sel.Ask, sticky: sticky})
 	}
 	return out, underCap
+}
+
+// marketAskSellerQuote: the snapshot's ask of an account listed in this
+// tier (listedHere=false for any other account).
+func marketAskSellerQuote(acc *Account, groupID int64) (*decimal.Decimal, bool) {
+	if acc == nil || acc.MarketListing == nil || acc.MarketListing.GroupID != groupID || !slices.Contains(acc.MarketGroupIDs, groupID) {
+		return nil, false
+	}
+	return marketListingAsk(acc), true
 }
 
 // marketAskEligible is the eligibility of the generic layers.

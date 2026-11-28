@@ -172,10 +172,22 @@ type MarketDispatchState struct {
 	// while it is on; re-read in every ask admission snapshot).
 	FreePricingEnabled bool
 	ListedAccountIDs   []int64
+	// ListedQuotes: every listed account's tier and ask (nil = no ask), from
+	// the same read as ListedAccountIDs. The ask selection uses it to
+	// confirm that no seller of a tier quotes at or below a cap, also
+	// sellers the scheduler does not list right now (rate limited, paused).
+	ListedQuotes []MarketListedQuote
 	// FullySharedGroups: admin groups whose every live admin member is
 	// listed and owned by one user (group → that user), per this poll: the
 	// local evidence for the early HOSTED_ACCOUNT_SHARED check.
 	FullySharedGroups map[int64]int64
+}
+
+// MarketListedQuote is one listed account's tier and ask.
+type MarketListedQuote struct {
+	AccountID int64
+	GroupID   int64
+	AskRate   *decimal.Decimal
 }
 
 // MarketSlotCache is the dual slot set (total + buyer) of listed accounts.
@@ -296,6 +308,8 @@ type MarketRuntime struct {
 	enabled     bool
 	freePricing bool
 	listed      map[int64]struct{}
+	// tierQuotes: tier → listed account → ask (nil = none) of the last poll.
+	tierQuotes map[int64]map[int64]*decimal.Decimal
 	// fullyShared: FullySharedGroups of the last poll.
 	fullyShared map[int64]int64
 	loaded      bool
@@ -423,10 +437,23 @@ func (r *MarketRuntime) setState(state *MarketDispatchState, readStarted time.Ti
 	for groupID, owner := range state.FullySharedGroups {
 		fullyShared[groupID] = owner
 	}
+	tierQuotes := make(map[int64]map[int64]*decimal.Decimal)
+	for _, q := range state.ListedQuotes {
+		if tierQuotes[q.GroupID] == nil {
+			tierQuotes[q.GroupID] = map[int64]*decimal.Decimal{}
+		}
+		var ask *decimal.Decimal
+		if q.AskRate != nil {
+			v := *q.AskRate
+			ask = &v
+		}
+		tierQuotes[q.GroupID][q.AccountID] = ask
+	}
 	r.mu.Lock()
 	r.enabled = state.Enabled
 	r.freePricing = state.FreePricingEnabled
 	r.listed = listed
+	r.tierQuotes = tierQuotes
 	r.fullyShared = fullyShared
 	r.loaded = true
 	for id, entries := range r.pending {
@@ -486,6 +513,31 @@ func (r *MarketRuntime) FreePricingEnabled() bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.freePricing
+}
+
+// askTierHasSellerAtOrBelow reports whether the last registry poll saw a
+// seller listed in groupID whose ask (overridden by latestAsk when this
+// request read a fresher one) is at or below capRate; a listing without an
+// ask counts (unknown quote, never "no seller").
+func (r *MarketRuntime) askTierHasSellerAtOrBelow(groupID int64, capRate decimal.Decimal, latestAsk func(accountID int64) (decimal.Decimal, bool)) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for accountID, ask := range r.tierQuotes[groupID] {
+		if ask == nil {
+			return true
+		}
+		v := *ask
+		if latest, ok := latestAsk(accountID); ok {
+			v = latest
+		}
+		if !v.GreaterThan(capRate) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsListed reports a listed account per the registry.

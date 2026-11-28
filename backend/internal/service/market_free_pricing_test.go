@@ -387,9 +387,10 @@ func TestAdminKeyMoveIntoAskTier(t *testing.T) {
 	require.Equal(t, 1, keys.updates)
 }
 
-// BE1: no admission into an ask tier on the buyer or the platform branch,
-// judged on the database facts; the refusal reselects without the account.
-func TestMarketAdmissionRefusesAskTiersBeforeBE2(t *testing.T) {
+// An ask tier admits the buyer class only, judged on the database facts
+// (BE2 replaced BE1's blanket ask_pricing_pending refusal; the full ask
+// rules are in market_ask_dispatch_test.go).
+func TestMarketAdmissionAskTierBuyerOnly(t *testing.T) {
 	owner := int64(7)
 	acc := &Account{ID: 11, Platform: PlatformAnthropic, Type: AccountTypeSetupToken, Concurrency: 3, Status: StatusActive, Schedulable: true,
 		OwnerUserID: &owner, Extra: map[string]any{"claude_oauth_mode": "carpool", "claude_oauth_carpool_device_limit": 5}}
@@ -407,15 +408,16 @@ func TestMarketAdmissionRefusesAskTiersBeforeBE2(t *testing.T) {
 		BuyerMaxConcurrency: 3, DeviceLimit: limit, CycleBudget: budget, CycleAdmissions: admissions, CycleGeneration: generation}
 	req := &MarketAdmissionRequest{Class: MarketClassBuyer, AccountID: 11, GroupID: 3, AuthUserID: 9}
 	require.Equal(t, "", EvaluateMarketAdmission(buyer, req, facts(MarketPricingFixed)), "the fixture admits in a fixed tier")
-	require.Equal(t, marketRefusalAskPending, EvaluateMarketAdmission(buyer, req, facts(MarketPricingAsk)))
-	require.True(t, marketRefusalInvalidatesListing(marketRefusalAskPending))
+	require.Equal(t, marketRefusalFreePricingDisabled, EvaluateMarketAdmission(buyer, req, facts(MarketPricingAsk)),
+		"an ask tier needs the ask facts of the snapshot (switch, key, quote)")
 
 	platform := &MarketSelection{Class: MarketClassPlatform, AccountID: 11, GroupID: 3}
 	acc.OwnerUserID = nil
 	f := facts(MarketPricingAsk)
 	f.MembershipSource = AccountGroupSourceAdmin
 	f.Listing = nil
-	require.Equal(t, marketRefusalAskPending, EvaluateMarketAdmission(platform, req, f))
+	require.Equal(t, marketRefusalAskBuyerOnly, EvaluateMarketAdmission(platform, req, f))
+	require.True(t, marketRefusalInvalidatesListing(marketRefusalAskBuyerOnly))
 	f.GroupMarketPricing = MarketPricingFixed
 	require.Equal(t, "", EvaluateMarketAdmission(platform, req, f))
 }

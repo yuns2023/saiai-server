@@ -26,6 +26,13 @@ type fakeMarketStore struct {
 	admitErr   error
 	confirm    *MarketAdmission
 	confirmErr error
+	// Free pricing: GetMarketAdmission / GetMarketAskKey answers.
+	byID       map[int64]*MarketAdmission
+	byIDErr    error
+	byIDReads  int
+	askKey     *MarketAdmissionKey
+	askKeyErr  error
+	askKeyRead int
 	requests   []*MarketAdmissionRequest
 	inserted   []*MarketAdmission
 	members    int
@@ -65,7 +72,12 @@ func (f *fakeMarketStore) AdmitMarketCandidate(_ context.Context, req *MarketAdm
 		a := &MarketAdmission{ID: int64(len(f.inserted) + 100), AttemptID: req.AttemptID, RequestRef: req.RequestRef,
 			AccountID: req.AccountID, GroupID: req.GroupID, OwnerUserID: *facts.Account.OwnerUserID,
 			OwnerEventID: facts.LatestOwnerEventID, ListingVersion: facts.Listing.Version,
-			BuyerUserID: req.AuthUserID, APIKeyID: req.APIKeyID, AdmittedAt: time.Now()}
+			BuyerUserID: req.AuthUserID, APIKeyID: req.APIKeyID, AdmittedAt: time.Now(), PricingMode: MarketPricingFixed}
+		if facts.GroupMarketPricing == MarketPricingAsk {
+			// What the repository inserts: the snapshot's listing ask and key cap.
+			ask, capRate := *facts.Listing.AskRate, *facts.Key.Cap
+			a.PricingMode, a.AskRate, a.CapRate = MarketPricingAsk, &ask, &capRate
+		}
 		f.inserted = append(f.inserted, a)
 		v.Admission = a
 	}
@@ -80,6 +92,40 @@ func (f *fakeMarketStore) GetMarketAdmissionByAttempt(_ context.Context, attempt
 		return f.confirm, nil
 	}
 	return nil, ErrMarketAdmissionNotFound
+}
+
+func (f *fakeMarketStore) GetMarketAdmission(_ context.Context, id int64) (*MarketAdmission, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byIDReads++
+	if f.byIDErr != nil {
+		return nil, f.byIDErr
+	}
+	if a, ok := f.byID[id]; ok {
+		copied := *a
+		return &copied, nil
+	}
+	for _, a := range f.inserted {
+		if a.ID == id {
+			copied := *a
+			return &copied, nil
+		}
+	}
+	return nil, ErrMarketAdmissionNotFound
+}
+
+func (f *fakeMarketStore) GetMarketAskKey(context.Context, int64) (*MarketAdmissionKey, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.askKeyRead++
+	if f.askKeyErr != nil {
+		return nil, f.askKeyErr
+	}
+	if f.askKey == nil {
+		return &MarketAdmissionKey{}, nil
+	}
+	copied := *f.askKey
+	return &copied, nil
 }
 
 func (f *fakeMarketStore) CountMarketTierPlatformMembers(context.Context, int64) (int, error) {
@@ -1182,6 +1228,7 @@ func TestMarketRecordUsageFreezesBillingRequestID(t *testing.T) {
 		}
 		if market {
 			in.MarketPath, in.Market, in.BillingRequestID = true, proof, frozen
+			in.MarketQuote = &MarketQuote{Mode: MarketPricingFixed}
 		}
 		return in
 	}

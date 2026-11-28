@@ -25,18 +25,27 @@ func NewMarketDispatchStore(sqlDB *sql.DB) service.MarketDispatchStore {
 // is small; status 'listed' ⇔ the account has a market membership), the
 // admin groups that are fully shared by one user, and the market switch.
 func (r *marketListingRepository) LoadMarketDispatchState(ctx context.Context) (*service.MarketDispatchState, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT account_id FROM account_market_listings WHERE status = 'listed'`)
+	rows, err := r.db.QueryContext(ctx, `SELECT account_id, selected_group_id, ask_rate::text FROM account_market_listings WHERE status = 'listed'`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	state := &service.MarketDispatchState{}
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var (
+			id    int64
+			group sql.NullInt64
+			ask   sql.NullString
+		)
+		if err := rows.Scan(&id, &group, &ask); err != nil {
 			return nil, err
 		}
 		state.ListedAccountIDs = append(state.ListedAccountIDs, id)
+		if group.Valid {
+			// Free pricing: each listing's tier and ask (the ask selection's
+			// "no seller at or below the cap" confirmation).
+			state.ListedQuotes = append(state.ListedQuotes, service.MarketListedQuote{AccountID: id, GroupID: group.Int64, AskRate: marketRateFromNull(ask)})
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
