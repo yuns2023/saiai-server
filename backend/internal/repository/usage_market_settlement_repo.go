@@ -104,7 +104,8 @@ func (r *usageBillingRepository) applyMarket(ctx context.Context, cmd *service.U
 
 	result := &service.UsageBillingApplyResult{Applied: true}
 	charge := &marketBuyerCharge{}
-	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result, charge); err != nil {
+	skips, err := r.applyUsageBillingEffects(ctx, tx, cmd, result, charge)
+	if err != nil {
 		return nil, err
 	}
 	if err := writeSharedSaleTx(ctx, tx, cmd, adm, charge.charged()); err != nil {
@@ -128,6 +129,7 @@ func (r *usageBillingRepository) applyMarket(ctx context.Context, cmd *service.U
 		return nil, classifyMarketCommitError(err)
 	}
 	tx = nil
+	reportDeletedCounterSkips(cmd, skips)
 	return result, nil
 }
 

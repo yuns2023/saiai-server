@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"go.uber.org/zap"
 )
 
 type usageBillingRepository struct {
@@ -57,7 +60,8 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	}
 
 	result := &service.UsageBillingApplyResult{Applied: true}
-	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result, nil); err != nil {
+	skips, err := r.applyUsageBillingEffects(ctx, tx, cmd, result, nil)
+	if err != nil {
 		return nil, err
 	}
 	if err := recordUsageSettlementEvent(ctx, tx, cmd); err != nil {
@@ -68,6 +72,7 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		return nil, err
 	}
 	tx = nil
+	reportDeletedCounterSkips(cmd, skips)
 	return result, nil
 }
 
@@ -114,12 +119,66 @@ func (r *usageBillingRepository) claimUsageBillingKey(ctx context.Context, tx *s
 	return true, nil
 }
 
+// deletedCounterSkip is a counter update skipped because its row (the API
+// key or the upstream account) was deleted after the request was
+// authenticated.
+type deletedCounterSkip struct {
+	counter  string
+	targetID int64
+}
+
+const (
+	deletedCounterAPIKeyQuota     = "api_key_quota"
+	deletedCounterAPIKeyRateLimit = "api_key_rate_limit"
+	deletedCounterAccountQuota    = "account_quota"
+)
+
+// deletedCounterWarnInterval rate-limits the skip WARN (per process); the
+// counter in the settlement metrics snapshot counts every skip.
+const deletedCounterWarnInterval = time.Hour
+
+var deletedCounterLastWarn atomic.Int64
+
+// deletedCounterWarnDue reports whether a skip WARN may be logged at now
+// (unix nanoseconds) and, if so, claims the interval.
+func deletedCounterWarnDue(now int64) bool {
+	last := deletedCounterLastWarn.Load()
+	return (last == 0 || now-last >= int64(deletedCounterWarnInterval)) && deletedCounterLastWarn.CompareAndSwap(last, now)
+}
+
+// reportDeletedCounterSkips counts and logs the skipped counter updates of a
+// committed charge.
+func reportDeletedCounterSkips(cmd *service.UsageBillingCommand, skips []deletedCounterSkip) {
+	for _, skip := range skips {
+		total := service.RecordUsageBillingDeletedCounterSkip()
+		if !deletedCounterWarnDue(time.Now().UnixNano()) {
+			continue
+		}
+		logger.L().Warn("usage billing counter skipped: no active row matched (deleted after authentication); charge committed",
+			zap.String("counter", skip.counter),
+			zap.Int64("target_id", skip.targetID),
+			zap.String("request_id", cmd.RequestID),
+			zap.Int64("api_key_id", cmd.APIKeyID),
+			zap.Int64("user_id", cmd.UserID),
+			zap.Uint64("skips_total", total),
+		)
+	}
+}
+
 // applyUsageBillingEffects applies the charge effects. charge != nil (market
 // commands) captures the buyer balance around the deduction.
-func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult, charge *marketBuyerCharge) error {
+//
+// A completed upstream request must never go unbilled because a row that
+// only carries a usage counter was deleted while it ran (the user deleted the
+// API key mid-stream, an admin deleted the upstream account): that counter
+// update is skipped and returned, and the charge, the dedup claim and the
+// settlement event commit as usual. The key quota / rate limit and account
+// quota counters are never written to a deleted row.
+func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult, charge *marketBuyerCharge) ([]deletedCounterSkip, error) {
+	var skips []deletedCounterSkip
 	if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
 		if err := incrementUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -132,37 +191,49 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 			levelChanged, err = deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		result.UserAccessLevelChanged = levelChanged
 	}
 
 	if cmd.SmartSwitchPaygCost > 0 {
 		if _, err := tx.ExecContext(ctx, `UPDATE api_keys SET smart_switch_payg_used = smart_switch_payg_used + $1 WHERE id = $2`, cmd.SmartSwitchPaygCost, cmd.APIKeyID); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if cmd.APIKeyQuotaCost > 0 {
 		exhausted, err := incrementUsageBillingAPIKeyQuota(ctx, tx, cmd.APIKeyID, cmd.APIKeyQuotaCost)
-		if err != nil {
-			return err
+		switch {
+		case errors.Is(err, service.ErrAPIKeyNotFound):
+			skips = append(skips, deletedCounterSkip{counter: deletedCounterAPIKeyQuota, targetID: cmd.APIKeyID})
+		case err != nil:
+			return nil, err
+		default:
+			result.APIKeyQuotaExhausted = exhausted
 		}
-		result.APIKeyQuotaExhausted = exhausted
 	}
 
 	if cmd.APIKeyRateLimitCost > 0 {
-		if err := incrementUsageBillingAPIKeyRateLimit(ctx, tx, cmd.APIKeyID, cmd.APIKeyRateLimitCost); err != nil {
-			return err
+		err := incrementUsageBillingAPIKeyRateLimit(ctx, tx, cmd.APIKeyID, cmd.APIKeyRateLimitCost)
+		switch {
+		case errors.Is(err, service.ErrAPIKeyNotFound):
+			skips = append(skips, deletedCounterSkip{counter: deletedCounterAPIKeyRateLimit, targetID: cmd.APIKeyID})
+		case err != nil:
+			return nil, err
 		}
 	}
 
 	if cmd.AccountQuotaCost > 0 && (strings.EqualFold(cmd.AccountType, service.AccountTypeAPIKey) || strings.EqualFold(cmd.AccountType, service.AccountTypeBedrock)) {
-		if err := incrementUsageBillingAccountQuota(ctx, tx, cmd.AccountID, cmd.AccountQuotaCost); err != nil {
-			return err
+		err := incrementUsageBillingAccountQuota(ctx, tx, cmd.AccountID, cmd.AccountQuotaCost)
+		switch {
+		case errors.Is(err, service.ErrAccountNotFound):
+			skips = append(skips, deletedCounterSkip{counter: deletedCounterAccountQuota, targetID: cmd.AccountID})
+		case err != nil:
+			return nil, err
 		}
 	}
 
-	return nil
+	return skips, nil
 }
 
 func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscriptionID int64, costUSD float64) error {
