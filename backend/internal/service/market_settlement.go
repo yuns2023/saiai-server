@@ -244,6 +244,11 @@ type MarketPriceAudit struct {
 	UserDiscount   float64 `json:"user_discount"`
 	InputPerToken  float64 `json:"input_per_token"`
 	OutputPerToken float64 `json:"output_per_token"`
+	// Free pricing: the locked quote (decimal strings; absent for fixed
+	// tiers). The ask replaces group_rate in the charge.
+	PricingMode string  `json:"pricing_mode,omitempty"`
+	AskRate     *string `json:"ask_rate,omitempty"`
+	CapRate     *string `json:"cap_rate,omitempty"`
 }
 
 // marketPriceAuditTextMax bounds the audit strings (runes).
@@ -272,11 +277,16 @@ func MarketPriceAuditFrom(p *MarketPriceSnapshot) *MarketPriceAudit {
 		}
 		return v
 	}
-	return &MarketPriceAudit{
+	out := &MarketPriceAudit{
 		Model: marketPriceAuditText(p.Model), PriceVersion: marketPriceAuditText(p.PriceVersion),
 		GroupRate: finite(p.GroupRate), ModelRate: finite(p.ModelRate), UserDiscount: finite(p.UserDiscount),
 		InputPerToken: finite(p.InputPerToken), OutputPerToken: finite(p.OutputPerToken),
 	}
+	if p.PricingMode == MarketPricingAsk {
+		out.PricingMode = MarketPricingAsk
+		out.AskRate, out.CapRate = MarketRateString(p.AskRate), MarketRateString(p.CapRate)
+	}
+	return out
 }
 
 // BuildSharedSaleEvent builds the event of a validated market command. The

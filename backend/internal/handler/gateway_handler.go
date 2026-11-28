@@ -664,6 +664,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	if h.writeHostedAccountShared(c, apiKey, streamStarted, false) {
 		return
 	}
+	// Free pricing: a key on an ask tier without a cap is refused before any
+	// wait can flush an SSE ping (403 MARKET_CAP_REQUIRED).
+	if h.writeMarketCapRequired(c, apiKey, streamStarted) {
+		return
+	}
 
 	// 0. 检查wait队列是否已满
 	maxWait := service.CalculateMaxWait(subject.Concurrency)
@@ -1009,6 +1014,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			c.Request = c.Request.WithContext(service.WithMarketDispatch(c.Request.Context(), currentAPIKey))
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID)
 			if err != nil {
+				// Free pricing tier outcomes with their own contract (cap
+				// required, no seller ≤ cap, queues full, gate reasons).
+				if h.writeMarketAskSelectionError(c, err, fs, streamStarted) {
+					return
+				}
 				if len(fs.FailedAccountIDs) == 0 && errors.Is(err, service.ErrNoAvailableAccounts) && advanceSmartSwitch(c, &currentAPIKey, &currentSubscription, smartSwitchExcluded, h.billingCacheService) {
 					if shapeErr := h.gatewayService.ValidateClaudeOAuthRequestShapeForGroup(c.Request.Context(), c, currentAPIKey.GroupID, platform, parsedReq, body, false); shapeErr != nil {
 						h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", shapeErr.Error(), streamStarted)
@@ -1157,6 +1167,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				if err != nil {
 					reqLog.Warn("gateway.account_wait_counter_increment_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				} else if !canWait {
+					if service.MarkMarketAskWaitRace(c.Request.Context(), selection) {
+						// Free pricing: the queue filled after the selection read
+						// it; reselect (another seller ≤ cap may have room) instead
+						// of answering 429.
+						reqLog.Info("gateway.market_ask_wait_race", zap.Int64("account_id", account.ID))
+						sessionSerialPermit.Release()
+						continue
+					}
 					reqLog.Info("gateway.account_wait_queue_full",
 						zap.Int64("account_id", account.ID),
 						zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
@@ -1188,6 +1206,28 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 				// Slot acquired: no longer waiting in queue.
 				releaseWait()
+				// Free pricing: after the wait the seller must still be a buyer
+				// of the same listing version and ask, at or below the latest
+				// cap; otherwise release the lease and reselect (never send
+				// above the cap).
+				if recheckErr := h.gatewayService.MarketAskRevalidateAfterWait(c.Request.Context(), selection); recheckErr != nil {
+					if accountReleaseFunc != nil {
+						accountReleaseFunc()
+					}
+					sessionSerialPermit.Release()
+					if h.writeMarketAskTerminal(c, recheckErr, streamStarted) {
+						return
+					}
+					var recheckFailover *service.UpstreamFailoverError
+					if errors.As(recheckErr, &recheckFailover) {
+						if fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, recheckFailover) == FailoverCanceled {
+							return
+						}
+						continue
+					}
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts", streamStarted)
+					return
+				}
 				if !useSuccessOnlySticky(isClaudeCodeClient, account) {
 					if err := h.gatewayService.BindStickySession(c.Request.Context(), currentAPIKey.GroupID, sessionKey, account.ID); err != nil {
 						reqLog.Warn("gateway.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
@@ -1302,6 +1342,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				h.clearSuccessOnlyStickyOnFailure(c.Request.Context(), currentAPIKey.GroupID, sessionKey, account, isClaudeCodeClient, reqLog)
+				// Free pricing: a terminal refusal of the final admission
+				// (nothing was sent; no other seller can help).
+				if h.writeMarketAskTerminal(c, err, streamStarted) {
+					return
+				}
 				var clientReqErr *service.ClientRequestError
 				if errors.As(err, &clientReqErr) {
 					h.handleClientRequestError(c, clientReqErr, streamStarted)
@@ -1432,6 +1477,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			clientEntrypoint := entrypointPolicy.clientEntrypointFlag()
 			marketPath, marketProof := marketAttempt.SettlementFields()
 			marketPrice := marketAttempt.PriceSnapshot()
+			// Free pricing: the locked quote of the served admission and the
+			// session's baseline target, frozen now (the worker bills at the
+			// quote and writes the baseline only after the charge commits).
+			marketQuote := marketAttempt.FrozenQuote()
+			var marketBaseline *service.MarketAskBaselineInput
+			if marketQuote.IsAsk() && selection.Market != nil {
+				marketBaseline = &service.MarketAskBaselineInput{GroupID: selection.Market.GroupID, SessionHash: sessionKey, OwnershipToken: selection.StickyOwnership}
+			}
 			var marketBillingRequestID string
 			if marketPath {
 				// Frozen now, from the original request (the worker's context
@@ -1444,6 +1497,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					MarketPath:         marketPath,
 					Market:             marketProof,
 					MarketPrice:        marketPrice,
+					MarketQuote:        marketQuote,
+					MarketBaseline:     marketBaseline,
 					BillingRequestID:   marketBillingRequestID,
 					ClientAttestation:  clientAttestation,
 					ClientEntrypoint:   clientEntrypoint,

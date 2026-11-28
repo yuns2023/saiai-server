@@ -38,7 +38,9 @@ type MarketAdmission struct {
 	// PricingMode / AskRate / CapRate: the locked quote of a free pricing
 	// admission (migration 139; "" is stored as fixed, then both rates are
 	// nil). The database refuses an admission into an ask tier without a
-	// complete ask quote. BE1 never writes an ask quote.
+	// complete ask quote. BE2 writes the ask quote of an ask-tier buyer
+	// admission from the snapshot (listing ask, key cap); see
+	// DecodeMarketQuote.
 	PricingMode string
 	AskRate     *decimal.Decimal
 	CapRate     *decimal.Decimal
@@ -96,6 +98,13 @@ type MarketAdmissionState struct {
 	DBNow time.Time
 	// MarketEnabled is the market_enabled setting in the same snapshot.
 	MarketEnabled bool
+	// Free pricing (read only when GroupMarketPricing is "ask"): the tier's
+	// range, market_free_pricing_enabled and the billed key row (by
+	// MarketAdmission.APIKeyID), all in the same snapshot, without locks on
+	// the key or the settings rows.
+	GroupAskRange      *MarketAskRange
+	FreePricingEnabled bool
+	Key                *MarketAdmissionKey
 }
 
 // MarketAdmissionRepository is the admission store.

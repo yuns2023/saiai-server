@@ -203,9 +203,11 @@ func (r *ownerEarningRepository) ListEntries(ctx context.Context, ownerUserID, b
 				ELSE 'available'
 			END,
 			ev.account_id, l.model, x.settlement_event_id, x.reverses_entry_id, x.convert_request_id,
-			x.admin_user_id, x.note
+			x.admin_user_id, x.note,
+			CASE WHEN ma.pricing_mode = 'ask' THEN ma.ask_rate::text END
 		FROM owner_earning_entries x
 		LEFT JOIN usage_settlement_events ev ON ev.id = x.settlement_event_id
+		LEFT JOIN market_admissions ma ON ma.id = ev.admission_id
 		LEFT JOIN LATERAL (
 			SELECT ul.model FROM usage_logs ul
 			WHERE ul.request_id = ev.request_id AND ul.api_key_id = ev.api_key_id
@@ -225,9 +227,9 @@ func (r *ownerEarningRepository) ListEntries(ctx context.Context, ownerUserID, b
 		var amount string
 		var availableAt sql.NullTime
 		var accountID, eventID, reversesID, adminID sql.NullInt64
-		var model, requestID, note sql.NullString
+		var model, requestID, note, askRate sql.NullString
 		if err := rows.Scan(&e.ID, &e.OwnerUserID, &e.Kind, &amount, &availableAt, &e.CreatedAt, &e.Status,
-			&accountID, &model, &eventID, &reversesID, &requestID, &adminID, &note); err != nil {
+			&accountID, &model, &eventID, &reversesID, &requestID, &adminID, &note, &askRate); err != nil {
 			return nil, err
 		}
 		if e.Amount, err = decimal.NewFromString(amount); err != nil {
@@ -244,6 +246,7 @@ func (r *ownerEarningRepository) ListEntries(ctx context.Context, ownerUserID, b
 		e.Model = nullStringPtr(model)
 		e.ConvertRequestID = nullStringPtr(requestID)
 		e.Note = nullStringPtr(note)
+		e.AskRate = marketRateFromNull(askRate)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -573,18 +576,21 @@ func (r *ownerEarningRepository) SaleAudit(ctx context.Context, admissionID int6
 	defer func() { _ = tx.Rollback() }()
 	out := &service.MarketSaleAudit{}
 	a := &out.Admission
+	var askText, capText sql.NullString
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, attempt_id, request_ref, account_id, group_id, owner_user_id, owner_event_id, listing_version,
-			buyer_user_id, api_key_id, admitted_at
+			buyer_user_id, api_key_id, admitted_at, pricing_mode, ask_rate::text, cap_rate::text
 		FROM market_admissions WHERE id = $1`, admissionID).
 		Scan(&a.ID, &a.AttemptID, &a.RequestRef, &a.AccountID, &a.GroupID, &a.OwnerUserID, &a.OwnerEventID, &a.ListingVersion,
-			&a.BuyerUserID, &a.APIKeyID, &a.AdmittedAt)
+			&a.BuyerUserID, &a.APIKeyID, &a.AdmittedAt, &a.PricingMode, &askText, &capText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrMarketAdmissionNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	a.AskRate = service.MarketRateString(marketRateFromNull(askText))
+	a.CapRate = service.MarketRateString(marketRateFromNull(capText))
 	st := &service.MarketSaleAuditSettlement{}
 	var price, logSnapshot []byte
 	var model, billingModel, reason, logRate, logModelRate, logDiscount, logTotal, logActual sql.NullString

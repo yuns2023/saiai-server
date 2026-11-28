@@ -1642,13 +1642,15 @@ func (r *marketListingRepository) admitMarketOnce(ctx context.Context, in *servi
 		}
 	}
 	var (
-		modelRates []byte
-		groupPlan  sql.NullString
+		modelRates                []byte
+		groupPlan                 sql.NullString
+		askMin, askMax, askStepTx sql.NullString
 	)
-	if err := scanSingleRow(ctx, tx, `SELECT market_tier, status, platform, rate_multiplier, model_rate_multipliers, market_plan, market_pricing
+	if err := scanSingleRow(ctx, tx, `SELECT market_tier, status, platform, rate_multiplier, model_rate_multipliers, market_plan, market_pricing,
+			market_ask_min::text, market_ask_max::text, market_ask_step::text
 		FROM groups WHERE id = $1 AND deleted_at IS NULL`, []any{in.GroupID},
 		&state.GroupMarketTier, &state.GroupStatus, &state.GroupPlatform, &state.GroupRateMultiplier, &modelRates, &groupPlan,
-		&state.GroupMarketPricing); err != nil {
+		&state.GroupMarketPricing, &askMin, &askMax, &askStepTx); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -1663,6 +1665,21 @@ func (r *marketListingRepository) admitMarketOnce(ctx context.Context, in *servi
 		if len(modelRates) > 0 {
 			if err := json.Unmarshal(modelRates, &state.GroupModelRateMultipliers); err != nil {
 				return nil, fmt.Errorf("market admission: decode model_rate_multipliers of group %d: %w", in.GroupID, err)
+			}
+		}
+		if state.GroupMarketPricing == service.MarketPricingAsk {
+			// Free pricing: the range, the switch and the billed key in the
+			// same snapshot (no lock on the key or the settings rows: a change
+			// committed after this snapshot counts as in flight).
+			lo, hi, step := marketRateFromNull(askMin), marketRateFromNull(askMax), marketRateFromNull(askStepTx)
+			if lo != nil && hi != nil && step != nil {
+				state.GroupAskRange = &service.MarketAskRange{Min: *lo, Max: *hi, Step: *step}
+			}
+			if state.FreePricingEnabled, err = marketSettingTrueTx(ctx, tx, service.SettingKeyMarketFreePricingEnabled, false); err != nil {
+				return nil, err
+			}
+			if state.Key, err = readMarketAskKeyTx(ctx, tx, in.APIKeyID); err != nil {
+				return nil, err
 			}
 		}
 	}

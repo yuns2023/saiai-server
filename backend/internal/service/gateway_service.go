@@ -2333,6 +2333,13 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 	}
 	ctx = withMarketSelectionGroup(ctx, groupID)
 	ctx = withMarketRequestedModel(ctx, requestedModel)
+	if marketDispatchFromContext(ctx) != nil && s.marketAskGroupFor(ctx, nil, groupID) != nil {
+		// A trading caller never picks an ask-tier account here (the ask
+		// selection owns that); read-only callers (no market dispatch) take
+		// no slot, and listed accounts are excluded without a final
+		// admission, so they see no ask-tier account at all.
+		return nil, errMarketAskGenericPath
+	}
 
 	// anthropic/gemini 分组支持混合调度（包含启用了 mixed_scheduling 的 antigravity 账户）
 	// 注意：强制平台模式不走混合调度
@@ -2414,6 +2421,17 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 		// Pinned scheduling is not supported in market tiers (pinned-mode
 		// accounts are excluded per candidate; never bind carpool buyers).
 		claudeOAuthMode = ""
+	}
+	if askGroup := s.marketAskGroupFor(ctx, group, groupID); askGroup != nil {
+		// Free pricing tier: the ask selection only. Everything below (model
+		// routing, the sticky layer, the load-aware layer, the fallback
+		// queue, LoadBatchEnabled=false, a failed load read, the legacy
+		// order) is unreachable for an ask tier.
+		return s.selectMarketAskAccount(ctx, marketAskSelectInput{
+			group: askGroup, groupID: groupID, sessionHash: sessionHash, requestedModel: requestedModel,
+			excluded: excludedIDs, stickyAccountID: stickyAccountID, stickyFromPointer: stickyFromPointer,
+			platform: platform, hasForcePlatform: hasForcePlatform, sessionKey: sessionKeyForAccount, cfg: cfg,
+		})
 	}
 
 	if s.concurrencyService == nil || !cfg.LoadBatchEnabled {
@@ -9677,6 +9695,14 @@ type RecordUsageInput struct {
 	MarketPath  bool
 	Market      *MarketSettlementProof
 	MarketPrice *MarketPriceSnapshot
+	// MarketQuote: the locked quote of the served admission, frozen before
+	// the first send (nil = recover it from the admission row by Market
+	// before any amount is computed). A free pricing sale is billed at its
+	// ask (the group rate factor); see market_ask_dispatch.go.
+	MarketQuote *MarketQuote
+	// MarketBaseline: where the session's ask baseline is written after the
+	// settlement commits (ask sales on a sticky ownership only).
+	MarketBaseline *MarketAskBaselineInput
 	// BillingRequestID is, for a market command (MarketPath) only, the
 	// billing identity of the usage log and the billing command, captured
 	// before the async enqueue (ResolveUsageBillingRequestID on the original
@@ -9723,6 +9749,7 @@ type postUsageBillingParams struct {
 	MarketPath  bool
 	Market      *MarketSettlementProof
 	MarketPrice *MarketPriceSnapshot
+	MarketQuote *MarketQuote
 }
 
 // postUsageBilling 统一处理使用量记录后的扣费逻辑：
@@ -9937,6 +9964,7 @@ func buildUsageSettlementInput(cmd *UsageBillingCommand, usageLog *UsageLog, p *
 		price := *p.MarketPrice
 		in.MarketPrice = &price
 	}
+	in.MarketQuote = p.MarketQuote.clone()
 	if usageLog != nil {
 		if usageLog.RateMultiplier == 0 {
 			in.FreeGroup = true
@@ -10084,6 +10112,20 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 	account := input.Account
 	subscription := input.Subscription
 
+	// Market sale: the locked quote of its admission, recovered from the
+	// admission row by proof when the worker copy lacks it — before any
+	// amount, fingerprint or dedupe claim. A failed recovery is a failed
+	// billing write (logged and counted at the lookup; no usage row, no
+	// charge, no baseline).
+	var marketQuote *MarketQuote
+	if input.MarketPath {
+		quote, err := s.resolveMarketUsageQuote(ctx, input.Market, input.MarketQuote)
+		if err != nil {
+			return err
+		}
+		marketQuote = quote
+	}
+
 	// 强制缓存计费：将 input_tokens 转为 cache_read_input_tokens
 	// 用于粘性会话切换时的特殊计费处理
 	if input.ForceCacheBilling && result.Usage.InputTokens > 0 {
@@ -10111,6 +10153,13 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 	}
 	if apiKey.Group.UsesHostedUsage() {
 		multiplier = apiKey.Group.HostedFeeRate()
+	}
+	if factor, ok := marketQuote.GroupRateFactor(); ok {
+		// Free pricing: the locked ask is the group rate factor (balance
+		// charge, key quota, rate-limit counters, usage_logs.rate_multiplier
+		// and the split all follow it); token classes, long context, model
+		// rate, user discount and the account cost are unchanged.
+		multiplier = factor
 	}
 
 	var cost *CostBreakdown
@@ -10235,6 +10284,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		ImageSize:                  imageSize,
 		MediaType:                  mediaType,
 		CacheTTLOverridden:         cacheTTLOverridden,
+		MarketPricingMode:          marketPricingModeForUsage(input.MarketPath, marketQuote),
 		CreatedAt:                  time.Now(),
 	}
 
@@ -10263,29 +10313,32 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		return nil
 	}
 
-	billingErr := func() error {
-		_, err := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
-			Cost:                  cost,
-			User:                  user,
-			APIKey:                apiKey,
-			Account:               account,
-			Subscription:          subscription,
-			BillingModel:          billingModel,
-			RequestPayloadHash:    resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
-			IsSubscriptionBill:    isSubscriptionBilling,
-			AccountRateMultiplier: account.BillingRateMultiplier(),
-			MeteredCost:           meteredCost,
-			APIKeyService:         input.APIKeyService,
-			PriceMissing:          priceMissing,
-			MarketPath:            input.MarketPath,
-			Market:                input.Market,
-			MarketPrice:           input.MarketPrice,
-		}, s.billingDeps(), s.usageBillingRepo)
-		return err
-	}()
+	applied, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+		Cost:                  cost,
+		User:                  user,
+		APIKey:                apiKey,
+		Account:               account,
+		Subscription:          subscription,
+		BillingModel:          billingModel,
+		RequestPayloadHash:    resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
+		IsSubscriptionBill:    isSubscriptionBilling,
+		AccountRateMultiplier: account.BillingRateMultiplier(),
+		MeteredCost:           meteredCost,
+		APIKeyService:         input.APIKeyService,
+		PriceMissing:          priceMissing,
+		MarketPath:            input.MarketPath,
+		Market:                input.Market,
+		MarketPrice:           input.MarketPrice,
+		MarketQuote:           marketQuote,
+	}, s.billingDeps(), s.usageBillingRepo)
 
 	if billingErr != nil {
 		return billingErr
+	}
+	if applied && marketQuote.IsAsk() {
+		// Free pricing: the session's settled ask (best effort; never fails
+		// the record).
+		s.writeMarketAskBaseline(ctx, input.MarketBaseline, input.Market, marketQuote)
 	}
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 

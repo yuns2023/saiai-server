@@ -106,6 +106,9 @@ type OwnerEarningEntry struct {
 	ConvertRequestID  *string
 	AdminUserID       *int64
 	Note              *string
+	// AskRate: the locked ask of the sale behind an accrue (free pricing;
+	// nil for fixed tiers and other entry kinds).
+	AskRate *decimal.Decimal
 }
 
 // OwnerEarningConvertInput is a validated conversion request.
@@ -208,6 +211,11 @@ type MarketSaleAuditAdmission struct {
 	BuyerUserID    int64     `json:"buyer_user_id"`
 	APIKeyID       int64     `json:"api_key_id"`
 	AdmittedAt     time.Time `json:"admitted_at"`
+	// PricingMode / AskRate / CapRate: the locked quote (admin only;
+	// rates are decimal strings, null for fixed tiers).
+	PricingMode string  `json:"pricing_mode"`
+	AskRate     *string `json:"ask_rate"`
+	CapRate     *string `json:"cap_rate"`
 }
 
 // MarketSaleAuditSettlement: the event's own columns are always present.
@@ -268,6 +276,9 @@ type OwnerEarningEntryView struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	AccountID   *int64     `json:"account_id"`
 	Model       *string    `json:"model"`
+	// AskRate: the locked ask of the sale (free pricing; decimal string,
+	// null otherwise). Never the buyer's cap.
+	AskRate *string `json:"ask_rate"`
 }
 
 type OwnerEarningEntriesPage struct {
@@ -406,6 +417,7 @@ func ownerEarningEntryView(e OwnerEarningEntry) OwnerEarningEntryView {
 		CreatedAt:   e.CreatedAt,
 		AccountID:   e.AccountID,
 		Model:       e.Model,
+		AskRate:     MarketRateString(e.AskRate),
 	}
 }
 

@@ -54,6 +54,11 @@ func (r *marketListingRepository) LoadMarketDispatchState(ctx context.Context) (
 	if err == nil {
 		state.Enabled = enabled
 	}
+	// Free pricing: same rule (a failed read is "off" until the next poll;
+	// the ask admission re-reads it in its snapshot).
+	if freePricing, err := marketSettingTrueTx(ctx, r.db, service.SettingKeyMarketFreePricingEnabled, false); err == nil {
+		state.FreePricingEnabled = freePricing
+	}
 	return state, nil
 }
 
@@ -132,6 +137,16 @@ func (r *marketListingRepository) AdmitMarketCandidate(ctx context.Context, req 
 		in.OwnerUserID = *state.Account.OwnerUserID
 		in.OwnerEventID = state.OwnerEventID
 		in.ListingVersion = state.Listing.Version
+		if state.GroupMarketPricing == service.MarketPricingAsk {
+			// The locked quote, from this snapshot only (the evaluation
+			// admitted it: ask in range and on the grid, ask ≤ cap). The
+			// mode follows the database group row, never the request.
+			if state.Listing.AskRate == nil || state.Key == nil || state.Key.Cap == nil {
+				return errMarketCandidateRefused
+			}
+			ask, capRate := *state.Listing.AskRate, *state.Key.Cap
+			in.PricingMode, in.AskRate, in.CapRate = service.MarketPricingAsk, &ask, &capRate
+		}
 		return nil
 	})
 	if errors.Is(err, errMarketCandidateRefused) {
@@ -162,6 +177,9 @@ func marketFactsFromState(state *service.MarketAdmissionState) *service.MarketAu
 		GroupRate:          state.GroupRateMultiplier,
 		GroupModelRates:    state.GroupModelRateMultipliers,
 		BuyerRateOverride:  state.BuyerRateOverride,
+		GroupAskRange:      state.GroupAskRange,
+		FreePricingEnabled: state.FreePricingEnabled,
+		Key:                state.Key,
 	}
 	if state.OwnerEventUserID != nil {
 		v := *state.OwnerEventUserID
@@ -286,6 +304,41 @@ func (r *marketListingRepository) checkMarketCandidate(ctx context.Context, req 
 	verdict := &service.MarketAdmissionVerdict{Facts: f, Reason: evaluate(f)}
 	verdict.Admitted = verdict.Reason == ""
 	return verdict, nil
+}
+
+// marketAskKeyQuery reads the billed key of an ask-tier admission by id:
+// active = not soft-deleted, status active, not expired (database time).
+const marketAskKeyQuery = `SELECT user_id, group_id, market_max_rate::text,
+		(deleted_at IS NULL AND status = 'active' AND (expires_at IS NULL OR expires_at > clock_timestamp()))
+	FROM api_keys WHERE id = $1`
+
+// readMarketAskKeyTx reads the key row (Found=false when it does not exist).
+func readMarketAskKeyTx(ctx context.Context, q sqlQueryer, apiKeyID int64) (*service.MarketAdmissionKey, error) {
+	var (
+		groupID sql.NullInt64
+		capText sql.NullString
+	)
+	k := &service.MarketAdmissionKey{}
+	err := scanSingleRow(ctx, q, marketAskKeyQuery, []any{apiKeyID}, &k.UserID, &groupID, &capText, &k.Active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return k, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	k.Found = true
+	if groupID.Valid {
+		v := groupID.Int64
+		k.GroupID = &v
+	}
+	k.Cap = marketRateFromNull(capText)
+	return k, nil
+}
+
+// GetMarketAskKey reads the billed key row (the dequeue check of an ask-tier
+// wait plan; the final admission reads it again in its own snapshot).
+func (r *marketListingRepository) GetMarketAskKey(ctx context.Context, apiKeyID int64) (*service.MarketAdmissionKey, error) {
+	return readMarketAskKeyTx(ctx, r.db, apiKeyID)
 }
 
 // CountMarketTierPlatformMembers counts the live admin members of a tier

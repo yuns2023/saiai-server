@@ -80,6 +80,11 @@ type UsageSettlementInput struct {
 	// MarketPrice: the price inputs/version the buyer admission was
 	// evaluated with before dispatch (audit; not part of the fingerprint).
 	MarketPrice *MarketPriceSnapshot
+	// MarketQuote: the locked quote the charge was computed with (market
+	// path; free pricing bills at its ask). The settlement transaction
+	// requires it to equal the admission row's quote. Not part of the
+	// fingerprint (the amounts it produced are).
+	MarketQuote *MarketQuote
 }
 
 // UsageSettlementEvent is one row of usage_settlement_events.
@@ -219,6 +224,9 @@ type UsageSettlementMetricsSnapshot struct {
 	MarketNotEnqueued     uint64 `json:"market_not_enqueued"`
 	MarketApplyRolledBack uint64 `json:"market_apply_rolled_back"`
 	MarketCommitUnknown   uint64 `json:"market_commit_unknown"`
+	// MarketQuoteRecoveryFailed: free pricing usage records whose locked
+	// quote could not be recovered by the worker (not billed).
+	MarketQuoteRecoveryFailed uint64 `json:"market_quote_recovery_failed"`
 }
 
 var (
@@ -242,5 +250,7 @@ func GetUsageSettlementMetricsSnapshot() UsageSettlementMetricsSnapshot {
 		MarketNotEnqueued:     marketUsageNotEnqueued.Load(),
 		MarketApplyRolledBack: marketUsageApplyRolledBack.Load(),
 		MarketCommitUnknown:   marketUsageCommitUnknown.Load(),
+
+		MarketQuoteRecoveryFailed: marketQuoteRecoveryFailures.Load(),
 	}
 }
