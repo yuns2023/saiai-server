@@ -176,8 +176,11 @@ func TestMarketAskAdmissionRefusals(t *testing.T) {
 
 	// The owner changed the ask while the request waited: the version moved
 	// on (reselect); the fresh quote is admitted at the new ask.
+	stale := s.selection(t, "0.35")
 	require.NoError(t, s.f.listAsk(s.acc, s.owner, s.tier, "0.4"))
-	refuse("ask changed", "listing_changed", s.selection(t, "0.35"))
+	refuse("ask changed", "listing_changed", stale)
+	sameVersion := s.selection(t, "0.35")
+	refuse("selected at another ask", "market_quote_invalid", sameVersion)
 	v = s.admit(t, s.selection(t, "0.4"), s.request())
 	require.True(t, v.Admitted, v.Reason)
 	require.Equal(t, "0.4", v.Admission.AskRate.String())
@@ -190,26 +193,45 @@ func TestMarketAskAdmissionRefusals(t *testing.T) {
 func TestMarketAskAdmissionRerunUsesCommittedQuote(t *testing.T) {
 	ctx := context.Background()
 	s := newAskSale(t)
-	once := false
-	s.f.market.afterAdmissionAccountRead = func() {
-		if once {
-			return
-		}
-		once = true
-		other, err := integrationDB.BeginTx(ctx, nil)
-		require.NoError(t, err)
-		_, err = other.ExecContext(ctx, "UPDATE account_market_listings SET updated_at = NOW() WHERE account_id = $1", s.acc)
-		require.NoError(t, err)
-		_, err = other.ExecContext(ctx, "UPDATE api_keys SET market_max_rate = '0.45' WHERE id = $1", s.key.ID)
-		require.NoError(t, err)
-		require.NoError(t, other.Commit())
+	// Another transaction holds an uncommitted write of the listing row and
+	// raises the cap; the admission's share lock waits for it and, once it
+	// commits after the admission's snapshot, fails with 40001.
+	other, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Rollback() })
+	_, err = other.ExecContext(ctx, "UPDATE account_market_listings SET updated_at = NOW() WHERE account_id = $1", s.acc)
+	require.NoError(t, err)
+	_, err = other.ExecContext(ctx, "UPDATE api_keys SET market_max_rate = '0.45' WHERE id = $1", s.key.ID)
+	require.NoError(t, err)
+
+	sel, req := s.selection(t, "0.35"), s.request()
+	type outcome struct {
+		v   *service.MarketAdmissionVerdict
+		err error
 	}
-	t.Cleanup(func() { s.f.market.afterAdmissionAccountRead = nil })
-	req := s.request()
-	v := s.admit(t, s.selection(t, "0.35"), req)
-	require.True(t, once, "the concurrent write ran")
-	require.True(t, v.Admitted, v.Reason)
-	require.Equal(t, "0.45", v.Admission.CapRate.String(), "the rerun's snapshot")
+	done := make(chan outcome, 1)
+	go func() {
+		v, err := s.f.market.AdmitMarketCandidate(ctx, req, func(facts *service.MarketAuthoritativeFacts) string {
+			return service.MarketFinalAdmissionReason(ctx, sel, req, facts, "claude-sonnet-4")
+		})
+		done <- outcome{v, err}
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND query LIKE '%account_market_listings%FOR SHARE%'`).Scan(&waiting)
+		return err == nil && waiting > 0
+	}, 10*time.Second, 20*time.Millisecond, "the admission waits for the listing row")
+	require.NoError(t, other.Commit())
+	var got outcome
+	select {
+	case got = <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("admission did not finish")
+	}
+	require.NoError(t, got.err)
+	require.True(t, got.v.Admitted, got.v.Reason)
+	require.Equal(t, "0.45", got.v.Admission.CapRate.String(), "the rerun's snapshot")
 	row, err := s.f.market.GetMarketAdmissionByAttempt(ctx, req.AttemptID)
 	require.NoError(t, err)
 	require.Equal(t, "0.45", row.CapRate.String())

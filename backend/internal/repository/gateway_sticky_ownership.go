@@ -110,26 +110,16 @@ func (c *gatewayCache) WriteMarketAskBaseline(ctx context.Context, group int64, 
 // a malformed value reads as absent: the selection prices like a new
 // session).
 func (c *gatewayCache) GetMarketAskBaseline(ctx context.Context, group int64, session string, apiKeyID int64) (*service.MarketAskBaseline, error) {
-	values, err := c.rdb.HMGet(ctx, marketAskBaselineKey(group, session, apiKeyID), "account", "token", "admission", "ask").Result()
+	values, err := c.rdb.HGetAll(ctx, marketAskBaselineKey(group, session, apiKeyID)).Result()
 	if err != nil {
 		return nil, err
 	}
-	if len(values) != 4 {
+	token := values["token"]
+	account, err1 := strconv.ParseInt(values["account"], 10, 64)
+	admission, err2 := strconv.ParseInt(values["admission"], 10, 64)
+	ask, err3 := decimal.NewFromString(values["ask"])
+	if token == "" || err1 != nil || err2 != nil || err3 != nil {
 		return nil, nil
 	}
-	text := make([]string, 4)
-	for i, v := range values {
-		s, ok := v.(string)
-		if !ok || s == "" {
-			return nil, nil
-		}
-		text[i] = s
-	}
-	account, err1 := strconv.ParseInt(text[0], 10, 64)
-	admission, err2 := strconv.ParseInt(text[2], 10, 64)
-	ask, err3 := decimal.NewFromString(text[3])
-	if err1 != nil || err2 != nil || err3 != nil {
-		return nil, nil
-	}
-	return &service.MarketAskBaseline{AccountID: account, OwnershipToken: text[1], AdmissionID: admission, Ask: ask}, nil
+	return &service.MarketAskBaseline{AccountID: account, OwnershipToken: token, AdmissionID: admission, Ask: ask}, nil
 }
