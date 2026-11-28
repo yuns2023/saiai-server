@@ -154,7 +154,7 @@ func reportDeletedCounterSkips(cmd *service.UsageBillingCommand, skips []deleted
 		if !deletedCounterWarnDue(time.Now().UnixNano()) {
 			continue
 		}
-		logger.L().Warn("usage billing counter skipped: row deleted after the request was authenticated; charge committed",
+		logger.L().Warn("usage billing counter skipped: no active row matched (deleted after authentication); charge committed",
 			zap.String("counter", skip.counter),
 			zap.Int64("target_id", skip.targetID),
 			zap.String("request_id", cmd.RequestID),
@@ -172,8 +172,8 @@ func reportDeletedCounterSkips(cmd *service.UsageBillingCommand, skips []deleted
 // only carries a usage counter was deleted while it ran (the user deleted the
 // API key mid-stream, an admin deleted the upstream account): that counter
 // update is skipped and returned, and the charge, the dedup claim and the
-// settlement event commit as usual. Counters are never written to a deleted
-// row.
+// settlement event commit as usual. The key quota / rate limit and account
+// quota counters are never written to a deleted row.
 func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult, charge *marketBuyerCharge) ([]deletedCounterSkip, error) {
 	var skips []deletedCounterSkip
 	if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {

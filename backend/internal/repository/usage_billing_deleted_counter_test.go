@@ -3,6 +3,8 @@
 package repository
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,4 +40,26 @@ func TestReportDeletedCounterSkipsCountsEverySkip(t *testing.T) {
 		{counter: deletedCounterAPIKeyRateLimit, targetID: 7},
 	})
 	require.Equal(t, before+2, service.GetUsageSettlementMetricsSnapshot().DeletedCounterSkips)
+}
+
+func TestDeletedCounterWarnDueConcurrentClaimsOnce(t *testing.T) {
+	previous := deletedCounterLastWarn.Load()
+	t.Cleanup(func() { deletedCounterLastWarn.Store(previous) })
+	deletedCounterLastWarn.Store(0)
+
+	const n = 32
+	var wg sync.WaitGroup
+	var granted atomic.Int32
+	now := time.Now().UnixNano()
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if deletedCounterWarnDue(now) {
+				granted.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, int32(1), granted.Load())
 }

@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -235,4 +236,131 @@ func TestRecordUsageDeletedKeyWritesUsageAndCharges(t *testing.T) {
 	require.True(t, counters.Deleted)
 	require.Zero(t, counters.QuotaUsed)
 	require.Zero(t, counters.Usage5h)
+}
+
+// The skip is reported only for a committed charge: a later failure rolls
+// back everything and leaves the metric and the WARN interval untouched.
+func TestUsageBillingDeletedKeySkipRolledBackIsNotReported(t *testing.T) {
+	previousWarn := deletedCounterLastWarn.Load()
+	t.Cleanup(func() { deletedCounterLastWarn.Store(previousWarn) })
+	deletedCounterLastWarn.Store(0)
+
+	t.Run("normal path", func(t *testing.T) {
+		ctx := context.Background()
+		f := newSettlementFixture(t, service.PlatformAnthropic)
+		f.setOwner(t, &f.user.ID)
+		_, err := integrationDB.ExecContext(ctx, "UPDATE api_keys SET rate_limit_5h = 10 WHERE id = $1", f.key.ID)
+		require.NoError(t, err)
+		softDeleteAPIKey(t, f.key.ID)
+		id := "deleted-key-orphan-" + uuid.NewString()
+		_, err = integrationDB.ExecContext(ctx, `INSERT INTO usage_settlement_events (request_id, api_key_id, category, rule_version, buyer_user_id, account_id, owner_source, self_purchase, standard_cost, charge_input, charge_source)
+			VALUES ($1, $2, 'hosted_self', 1, $3, $4, 'settlement', false, 1, 1, 'balance')`, id, f.key.ID, f.user.ID, f.account.ID)
+		require.NoError(t, err)
+		before := loadSettlementBillingState(t, f)
+		skipsBefore := deletedCounterSkips()
+
+		cmd := f.hostedCmd(id, 1, 1, 1)
+		cmd.APIKeyRateLimitCost = 1
+		_, err = NewUsageBillingRepository(nil, integrationDB).Apply(ctx, cmd)
+		require.ErrorIs(t, err, service.ErrUsageSettlementEventConflict)
+		require.Equal(t, before, loadSettlementBillingState(t, f), "balance and dedup rolled back")
+		require.Equal(t, skipsBefore, deletedCounterSkips())
+		require.Zero(t, deletedCounterLastWarn.Load(), "no WARN for a rolled-back charge")
+	})
+
+	t.Run("market path", func(t *testing.T) {
+		ctx := context.Background()
+		setMarketCut(t, "0.2", 7)
+		f := newMktFixture(t)
+		s := basicSale(f, 100)
+		fn := "mkt_deleted_key_fail_" + fmt.Sprint(s.owner)
+		_, err := integrationDB.ExecContext(ctx, fmt.Sprintf(`
+			CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				IF NEW.owner_user_id = %d THEN RAISE EXCEPTION 'injected entry failure'; END IF;
+				RETURN NEW;
+			END $$;
+			CREATE TRIGGER %s BEFORE INSERT ON owner_earning_entries FOR EACH ROW EXECUTE FUNCTION %s();`, fn, s.owner, fn, fn))
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, _ = integrationDB.ExecContext(context.Background(), fmt.Sprintf("DROP TRIGGER IF EXISTS %s ON owner_earning_entries; DROP FUNCTION IF EXISTS %s();", fn, fn))
+		})
+		a := f.admit(s)
+		softDeleteAPIKey(t, s.key)
+		before := loadMktState(t, s.buyer, s.key, s.owner)
+		skipsBefore := deletedCounterSkips()
+
+		_, err = NewUsageBillingRepository(nil, integrationDB).Apply(ctx, mktCommand(a, 1))
+		require.ErrorContains(t, err, "injected entry failure")
+		require.Equal(t, before, loadMktState(t, s.buyer, s.key, s.owner))
+		require.Equal(t, skipsBefore, deletedCounterSkips())
+		require.Zero(t, deletedCounterLastWarn.Load())
+	})
+}
+
+// Smart switch PAYG and subscription charges of a deleted key: the payer and
+// the amount are unchanged.
+func TestUsageBillingDeletedKeySmartSwitchAndSubscription(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	repo := NewUsageBillingRepository(client, integrationDB)
+
+	t.Run("smart switch payg", func(t *testing.T) {
+		f := newSettlementFixture(t, service.PlatformAnthropic)
+		_, err := integrationDB.ExecContext(ctx, "UPDATE api_keys SET rate_limit_5h = 10, rate_limit_1d = 10, rate_limit_7d = 10 WHERE id = $1", f.key.ID)
+		require.NoError(t, err)
+		softDeleteAPIKey(t, f.key.ID)
+		requestID := uuid.NewString()
+		cmd := &service.UsageBillingCommand{RequestID: requestID, APIKeyID: f.key.ID, UserID: f.user.ID, AccountID: f.account.ID,
+			AccountType: f.account.Type, BalanceCost: 0.75, SmartSwitchPaygCost: 0.75, APIKeyQuotaCost: 0.75, APIKeyRateLimitCost: 0.75}
+		res, err := repo.Apply(ctx, cmd)
+		require.NoError(t, err)
+		require.True(t, res.Applied)
+		res, err = repo.Apply(ctx, cmd)
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+
+		state := loadSettlementBillingState(t, f)
+		require.InDelta(t, 99.25, state.Balance, 1e-9, "same user, same amount, once")
+		require.Equal(t, 1, state.Dedup)
+		var payg float64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT smart_switch_payg_used FROM api_keys WHERE id = $1", f.key.ID).Scan(&payg))
+		require.InDelta(t, 0.75, payg, 1e-9, "pre-existing: payg counter has no deleted_at filter")
+		counters := loadDeletedKeyCounters(t, f.key.ID)
+		require.Zero(t, counters.QuotaUsed)
+		require.Zero(t, counters.Usage5h+counters.Usage1d+counters.Usage7d)
+		require.False(t, counters.Window5h.Valid || counters.Window1d.Valid || counters.Window7d.Valid)
+	})
+
+	t.Run("subscription", func(t *testing.T) {
+		user := mustCreateUser(t, client, &service.User{Email: "deleted-key-sub-" + uuid.NewString() + "@example.invalid", PasswordHash: "TEST_ONLY", Balance: 100})
+		group := mustCreateGroup(t, client, &service.Group{Name: "deleted-key-sub-" + uuid.NewString(), Platform: service.PlatformAnthropic,
+			SubscriptionType: service.SubscriptionTypeSubscription})
+		key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, GroupID: &group.ID, Key: "TEST_ONLY_" + uuid.NewString(), Name: "deleted-key-sub",
+			Quota: 10, RateLimit5h: 10})
+		sub := mustCreateSubscription(t, client, &service.UserSubscription{UserID: user.ID, GroupID: group.ID})
+		softDeleteAPIKey(t, key.ID)
+		requestID := uuid.NewString()
+		cmd := &service.UsageBillingCommand{RequestID: requestID, APIKeyID: key.ID, UserID: user.ID, SubscriptionID: &sub.ID,
+			SubscriptionCost: 2.5, APIKeyQuotaCost: 2.5, APIKeyRateLimitCost: 2.5}
+		res, err := repo.Apply(ctx, cmd)
+		require.NoError(t, err)
+		require.True(t, res.Applied)
+		require.False(t, res.APIKeyQuotaExhausted)
+		res, err = repo.Apply(ctx, cmd)
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+
+		var daily, balance float64
+		var dedup int
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT daily_usage_usd FROM user_subscriptions WHERE id = $1", sub.ID).Scan(&daily))
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT balance FROM users WHERE id = $1", user.ID).Scan(&balance))
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT count(*) FROM usage_billing_dedup WHERE request_id = $1 AND api_key_id = $2", requestID, key.ID).Scan(&dedup))
+		require.InDelta(t, 2.5, daily, 1e-9, "subscription usage counted once")
+		require.InDelta(t, 100, balance, 1e-9, "balance untouched")
+		require.Equal(t, 1, dedup)
+		counters := loadDeletedKeyCounters(t, key.ID)
+		require.Zero(t, counters.QuotaUsed)
+		require.Zero(t, counters.Usage5h)
+	})
 }
