@@ -1874,9 +1874,11 @@ type publicKeyUsageRecord struct {
 	ImageCount             int       `json:"image_count"`
 	ImageSize              *string   `json:"image_size,omitempty"`
 	MediaType              *string   `json:"media_type,omitempty"`
-	// MarketPricingMode: "ask" | "fixed" for a sharing-market sale, null
-	// otherwise (the key holder's own sale; no seller or cap data).
-	MarketPricingMode *string `json:"market_pricing_mode"`
+	// MarketPricingMode / RateMultiplier: only on a free pricing (ask) sale:
+	// "ask" and the locked ask the request was billed at (no seller or cap
+	// data). Every other row keeps the previous shape (both omitted).
+	MarketPricingMode *string  `json:"market_pricing_mode,omitempty"`
+	RateMultiplier    *float64 `json:"rate_multiplier,omitempty"`
 }
 
 func publicKeyUsageRecords(logs []service.UsageLog) []publicKeyUsageRecord {
@@ -1905,20 +1907,13 @@ func publicKeyUsageRecords(logs []service.UsageLog) []publicKeyUsageRecord {
 			ImageCount:          log.ImageCount,
 			ImageSize:           log.ImageSize,
 			MediaType:           log.MediaType,
-			MarketPricingMode:   publicMarketPricingMode(log.MarketPricingMode),
 		})
+		if log.MarketPricingMode != nil && *log.MarketPricingMode == service.MarketPricingAsk {
+			mode, rate := service.MarketPricingAsk, log.RateMultiplier
+			records[len(records)-1].MarketPricingMode, records[len(records)-1].RateMultiplier = &mode, &rate
+		}
 	}
 	return records
-}
-
-// publicMarketPricingMode copies usage_logs.market_pricing_mode ("ask" /
-// "fixed"; anything else, including NULL, is null).
-func publicMarketPricingMode(mode *string) *string {
-	if mode == nil || (*mode != service.MarketPricingAsk && *mode != service.MarketPricingFixed) {
-		return nil
-	}
-	v := *mode
-	return &v
 }
 
 func (h *GatewayHandler) buildRecentKeyUsage(ctx context.Context, c *gin.Context, apiKeyID int64, startTime, endTime time.Time) gin.H {

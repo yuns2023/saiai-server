@@ -174,7 +174,12 @@ type MarketDispatchState struct {
 	// FreePricingEnabled: market_free_pricing_enabled (ask tiers sell only
 	// while it is on; re-read in every ask admission snapshot).
 	FreePricingEnabled bool
-	ListedAccountIDs   []int64
+	// EnabledReadFailed / FreePricingReadFailed: that switch could not be
+	// read in this poll (the runtime keeps its last successfully read value;
+	// never read = unknown).
+	EnabledReadFailed     bool
+	FreePricingReadFailed bool
+	ListedAccountIDs      []int64
 	// ListedQuotes: every listed account's tier and ask (nil = no ask), from
 	// the same read as ListedAccountIDs. The ask selection uses it to
 	// confirm that no seller of a tier quotes at or below a cap, also
@@ -310,7 +315,11 @@ type MarketRuntime struct {
 	mu          sync.RWMutex
 	enabled     bool
 	freePricing bool
-	listed      map[int64]struct{}
+	// enabledKnown / freePricingKnown: the switch was read successfully at
+	// least once (a failed read keeps the last value).
+	enabledKnown     bool
+	freePricingKnown bool
+	listed           map[int64]struct{}
 	// tierQuotes: tier → listed account → ask (nil = none) of the last
 	// successful poll; loadedAt: when that poll's read started.
 	tierQuotes map[int64]map[int64]*decimal.Decimal
@@ -455,8 +464,12 @@ func (r *MarketRuntime) setState(state *MarketDispatchState, readStarted time.Ti
 		tierQuotes[q.GroupID][q.AccountID] = ask
 	}
 	r.mu.Lock()
-	r.enabled = state.Enabled
-	r.freePricing = state.FreePricingEnabled
+	if !state.EnabledReadFailed {
+		r.enabled, r.enabledKnown = state.Enabled, true
+	}
+	if !state.FreePricingReadFailed {
+		r.freePricing, r.freePricingKnown = state.FreePricingEnabled, true
+	}
 	r.listed = listed
 	r.tierQuotes = tierQuotes
 	r.loadedAt = readStarted
@@ -513,12 +526,28 @@ func (r *MarketRuntime) Enabled() bool {
 // FreePricingEnabled is the polled market_free_pricing_enabled switch (new
 // ask-tier admissions only; the admission snapshot decides).
 func (r *MarketRuntime) FreePricingEnabled() bool {
+	on, _ := r.freePricingState()
+	return on
+}
+
+// freePricingState / enabledState: the polled switch and whether it was
+// ever read successfully (unknown = no confirmed "off").
+func (r *MarketRuntime) freePricingState() (on, known bool) {
 	if r == nil {
-		return false
+		return false, false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.freePricing
+	return r.freePricing, r.freePricingKnown
+}
+
+func (r *MarketRuntime) enabledState() (on, known bool) {
+	if r == nil {
+		return false, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.enabled, r.enabledKnown
 }
 
 // askTierHasSellerAtOrBelow reports whether the last registry poll saw a
@@ -669,10 +698,14 @@ type marketRequestEvidence struct {
 	// askCap: the key's cap as last read in the database (final admission
 	// or dequeue check); later selections price against it.
 	askCap *decimal.Decimal
-	// askSeen: accounts whose ask this request read in the database (a
-	// refused or re-checked candidate), so an excluded account still counts
-	// as a seller at or below the cap only when its current ask is.
+	// askSeen: accounts whose ask this request read in the database (the
+	// final admission snapshot), so an excluded account still counts as a
+	// seller at or below the cap only when its current ask is.
 	askSeen map[int64]decimal.Decimal
+	// askCached: asks of scheduler cache copies read after a wait. Cache
+	// copies never override the database or the registry; they can only
+	// keep "no seller" from being confirmed.
+	askCached map[int64]decimal.Decimal
 	// askWaitRace: accounts whose wait queue filled between the selection's
 	// read and the enqueue; never offered as a wait plan again.
 	askWaitRace map[int64]struct{}
@@ -1650,9 +1683,9 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 		}
 		if !ok {
 			logMarketAdmission(ctx, sel, "not_priced", nil)
-			if sel.PricingMode == MarketPricingAsk && group != nil {
-				// Every seller of the tier shares the model's price and rate:
-				// no other seller can make the sale priced.
+			if sel.PricingMode == MarketPricingAsk && group != nil && marketAskModelRateZero(dispatch, group, priceModel) {
+				// The tier's model rate is 0 (confirmed in its configuration):
+				// every seller shares it, no other seller can price the sale.
 				return &MarketAskTerminalError{Reason: marketRefusalNotPriced}
 			}
 			return ErrMarketListingInvalidated

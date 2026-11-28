@@ -18,9 +18,12 @@ import (
 //     market, free pricing and price gates): 503 MARKET_NO_SELLER_UNDER_CAP
 //     with x-should-retry: false and no Retry-After, at the first selection
 //     and after a reselection whose failures were all market invalidations.
-//   - Market off / free pricing off / unpriced model keep the generic 503
-//     with their own reason; sellers ≤ cap whose queues are all full keep the
-//     existing 429; any real upstream failure keeps its own error.
+//   - Market off / free pricing off / a zero model rate / an inactive key:
+//     503 with their own type (MARKET_DISABLED, …) and x-should-retry: false;
+//     a moved key the same without the header; unconfirmed reasons (a switch
+//     never read, a failed price lookup) the generic retryable 503. Sellers
+//     ≤ cap whose queues are all full keep the existing 429; any real
+//     upstream failure keeps its own error.
 //
 // After an SSE ping the status and headers are committed: the same error is
 // an SSE error event.
@@ -84,11 +87,25 @@ func (h *GatewayHandler) writeMarketAskSelectionError(c *gin.Context, err error,
 			return false
 		}
 		// Its own reason, never NO_SELLER_UNDER_CAP (raising the cap would
-		// not help): the generic answer.
-		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts: "+unavailable.Reason, streamStarted)
+		// not help).
+		h.writeMarketAskReason(c, unavailable.Reason, streamStarted)
 		return true
 	}
 	return false
+}
+
+// writeMarketAskReason answers a free pricing refusal with its own
+// machine-readable type; a confirmed, deterministic refusal (market or free
+// pricing off, a zero model rate, an inactive key) also tells the client not
+// to retry. Unconfirmed reasons (a switch never read, a price lookup that
+// failed) and a moved key keep the client's retries.
+func (h *GatewayHandler) writeMarketAskReason(c *gin.Context, reason string, streamStarted bool) {
+	errType, message, noRetry := service.MarketAskReasonAnswer(reason)
+	if noRetry && !streamStarted {
+		c.Writer.Header().Del("Retry-After")
+		c.Header("x-should-retry", "false")
+	}
+	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, errType, message, streamStarted)
 }
 
 // writeMarketAskTerminal answers a terminal refusal of an ask-tier final
@@ -104,6 +121,6 @@ func (h *GatewayHandler) writeMarketAskTerminal(c *gin.Context, err error, strea
 		h.writeMarketCapRequiredResponse(c, streamStarted)
 		return true
 	}
-	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts: "+terminal.Reason, streamStarted)
+	h.writeMarketAskReason(c, terminal.Reason, streamStarted)
 	return true
 }

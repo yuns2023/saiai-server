@@ -904,11 +904,13 @@ tier)`. The mode follows the database group row, never the request.
   locked quote. Nothing locks the key or the settings rows.
 
 **Billing.** The immutable admission row is the only quote source. The
-handler freezes the quote of the served attempt with its proof; a worker
-copy of an ask-tier sale without it recovers it from the admission row by
-proof before any amount, fingerprint or dedupe claim (a fixed-tier copy
-without one is billed as before; the settlement still requires its row to
-be fixed). For an ask sale the group rate factor
+handler freezes the quote of the served attempt with its proof. Before any
+amount, fingerprint or dedupe claim the worker classifies its copy: an
+explicit fixed quote or a complete ask quote is used (normalized); anything
+else (nil, an empty mode, an incomplete quote) is recovered from the
+admission row by proof — except a nil copy on a group confirmed fixed
+(`market_pricing = 'fixed'`, immutable), which is billed as before without a
+read (the settlement still requires its row to be fixed). For an ask sale the group rate factor
 is the locked ask; token classes, long context, model rate, user discount
 and the account cost (`TotalCost`) are unchanged, and the same ask drives
 the balance charge, the key quota, the rate-limit counters,
@@ -965,11 +967,21 @@ price above the cap.
   passed, no candidate copy and no listing in a fresh registry poll (which
   also sees sellers the scheduler does not list right now: rate limited,
   paused) quotes ≤ cap; an account whose ask this request read in the
-  database (final admission or after a wait) counts by that ask; a quote
-  that is unknown (a snapshot without an ask) never confirms "no seller".
-- Market off, free pricing off, model rate 0: the generic 503 with their own
-  reason (`No available accounts: market_disabled` …), never
+  database (the final admission snapshot) counts by that ask; a scheduler
+  cache copy read after a wait never overrides the database or the
+  registry, it can only keep "no seller" from being confirmed; a quote that
+  is unknown (a snapshot without an ask) never confirms "no seller".
+- Confirmed, deterministic refusals (selection gate or final admission):
+  503 with their own type — `MARKET_DISABLED`, `MARKET_FREE_PRICING_DISABLED`,
+  `MARKET_MODEL_NOT_PRICED` (the tier's model rate is 0), `MARKET_KEY_INACTIVE`
+  — and `x-should-retry: false`; `MARKET_KEY_MOVED` the same without the
+  header (a retry uses the key's new group). Never
   `MARKET_NO_SELLER_UNDER_CAP` (raising the cap would not help).
+- Unconfirmed: a switch the registry never read successfully (a failed read
+  keeps the last value read; each switch is read on its own and never fails
+  the poll) or a price that could not be evaluated (no price entry, a lookup
+  failure; not a configured zero rate): the generic retryable 503
+  (`api_error`).
 - Sellers ≤ cap exist but none can be used (device full, every queue full,
   Redis or database error, rate limits): each keeps its existing answer
   (429 `Too many pending requests` only when every such seller's queue is
@@ -978,9 +990,11 @@ price above the cap.
 Ops records the 403 and the 503 as the buyer's own business limit.
 
 **Usage and earnings DTOs.** Usage log items of the user and admin usage
-APIs (list and single record) and the key's own `GET /v1/usage` records
-carry `market_pricing_mode` (`"ask"` | `"fixed"` | null); on an ask row
-`rate_multiplier` is the locked ask. Owner
+APIs (list and single record) carry `market_pricing_mode` (`"ask"` |
+`"fixed"` | null); on an ask row `rate_multiplier` is the locked ask. The
+key's own `GET /v1/usage` records (recent usage and the records view) add
+`market_pricing_mode: "ask"` and `rate_multiplier` (the locked ask) on ask
+rows only; every other row keeps its previous shape. Owner
 (and admin) earnings ledger rows carry `ask_rate` (decimal string | null).
 The cap and the audit JSON are never shown to owners.
 
@@ -1001,6 +1015,12 @@ billed at the ordinary price and its rows get `market_pricing_mode =
 - An account whose listing changed (version) during the request is excluded
   for the rest of that request, even if its new ask is still ≤ cap (the
   answer is then the generic one, not `MARKET_NO_SELLER_UNDER_CAP`).
+- A stale scheduler bucket whose copies all fail against their fresh
+  snapshots (before the bucket is rebuilt) gives the generic answer instead
+  of `MARKET_NO_SELLER_UNDER_CAP` (conservative; the rebuilt bucket restores
+  it).
+- The baseline Lua compares admission ids with `tonumber` (exact below
+  2^53).
 - The "no seller" confirmation uses the registry poll (about 2 s old); a
   listing created within that window may not be counted yet. Without a
   successful poll in the last 10 s "no seller" is never confirmed (the

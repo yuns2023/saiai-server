@@ -286,6 +286,24 @@ func TestMarketAskSettlementReconciliationSample(t *testing.T) {
 	group := &service.Group{ID: tier, Platform: service.PlatformAnthropic, RateMultiplier: 1.7, Status: service.StatusActive,
 		SubscriptionType: service.SubscriptionTypeStandard, MarketTier: true, MarketPricing: service.MarketPricingAsk,
 		ModelRateMultipliers: map[string]float64{model: 2}}
+	// recordQuote bills one usage of admission a with the worker copy quote
+	// (nil = none) in group g.
+	recordQuote := func(a *service.MarketAdmission, buyerID, keyID int64, quote *service.MarketQuote, g *service.Group) error {
+		gid := g.ID
+		in := &service.RecordUsageInput{
+			Result: &service.ForwardResult{RequestID: "upstream-" + uuid.NewString(), Model: model, Duration: time.Second,
+				Usage: service.ClaudeUsage{InputTokens: 1_000_000, OutputTokens: 2_000_000, CacheReadInputTokens: 10_000_000}},
+			APIKey:     &service.APIKey{ID: keyID, UserID: buyerID, GroupID: &gid, Group: g},
+			User:       &service.User{ID: buyerID, PaygDiscountMultiplier: &discount, PaygDiscountOverrideEnabled: true},
+			Account:    &service.Account{ID: account, Platform: service.PlatformAnthropic, Type: service.AccountTypeSetupToken},
+			MarketPath: true,
+			Market: &service.MarketSettlementProof{AdmissionID: a.ID, AttemptID: a.AttemptID, RequestRef: a.RequestRef, AccountID: a.AccountID,
+				GroupID: a.GroupID, BuyerUserID: a.BuyerUserID, APIKeyID: a.APIKeyID},
+			MarketQuote:      quote,
+			BillingRequestID: service.ResolveUsageBillingRequestID(context.WithValue(ctx, ctxkey.ClientRequestID, a.RequestRef), ""),
+		}
+		return svc.RecordUsage(ctx, in)
+	}
 	record := func(a *service.MarketAdmission, buyerID, keyID int64, frozen bool) error {
 		gid := tier
 		in := &service.RecordUsageInput{
@@ -351,6 +369,34 @@ func TestMarketAskSettlementReconciliationSample(t *testing.T) {
 	got, err = newEarningRepo().SaleAudit(ctx, b.ID)
 	require.NoError(t, err)
 	require.True(t, dec(t, got.Settlement.ChargedAmount).Equal(dec(t, "4.8")))
+
+	// An unknown worker copy (an empty quote object) on an ask row is
+	// recovered from the row: charged 4.80 at the locked ask.
+	e := admitAsk(buyer, key)
+	beforeEmpty := loadMktState(t, buyer, key, owner)
+	require.NoError(t, recordQuote(e, buyer, key, &service.MarketQuote{}, group))
+	got, err = newEarningRepo().SaleAudit(ctx, e.ID)
+	require.NoError(t, err)
+	require.True(t, dec(t, got.Settlement.ChargedAmount).Equal(dec(t, "4.8")))
+	require.True(t, dec(t, beforeEmpty.Balance).Sub(dec(t, loadMktState(t, buyer, key, owner).Balance)).Equal(dec(t, "4.8")))
+
+	// The same empty object on a fixed admission row (a fixed tier): billed
+	// once at the ordinary price, a replay charges nothing more.
+	fixedGroup := &service.Group{ID: 900000 + account, Platform: service.PlatformAnthropic, RateMultiplier: 1.5, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, MarketTier: true, MarketPricing: service.MarketPricingFixed}
+	fixedRow, err := insertMarketAdmissionTx(ctx, integrationDB, &service.MarketAdmission{AttemptID: "att-" + uuid.NewString(), RequestRef: uuid.NewString(),
+		AccountID: account, GroupID: fixedGroup.ID, OwnerUserID: owner, OwnerEventID: ownerEvent, ListingVersion: 1, BuyerUserID: buyer, APIKeyID: key})
+	require.NoError(t, err)
+	beforeFixed := loadMktState(t, buyer, key, owner)
+	require.NoError(t, recordQuote(fixedRow, buyer, key, &service.MarketQuote{}, fixedGroup))
+	afterFixed := loadMktState(t, buyer, key, owner)
+	require.NoError(t, recordQuote(fixedRow, buyer, key, &service.MarketQuote{}, fixedGroup))
+	require.Equal(t, afterFixed.Balance, loadMktState(t, buyer, key, owner).Balance, "replay: no second charge")
+	got, err = newEarningRepo().SaleAudit(ctx, fixedRow.ID)
+	require.NoError(t, err)
+	fixedCharged := dec(t, got.Settlement.ChargedAmount)
+	require.True(t, dec(t, beforeFixed.Balance).Sub(dec(t, afterFixed.Balance)).Equal(fixedCharged))
+	require.True(t, fixedCharged.Equal(dec(t, "12")), "10 × 1.5 × 0.8 (no model rate on this group): %s", fixedCharged)
 
 	// Self purchase: charged normally, the owner earns nothing.
 	ownerKey := f.key(owner)

@@ -184,6 +184,44 @@ func TestMarketAskQuoteRecoveryBeforeClaim(t *testing.T) {
 	require.Equal(t, recovered, billingRepo.lastCmd.RequestFingerprint, "the amount fingerprint follows the locked ask either way")
 	require.Equal(t, 1, store.byIDReads, "a frozen quote needs no read")
 
+	// An unknown copy (empty quote object, or nil on a group whose pricing
+	// is not confirmed) is recovered from the row and the normalized quote
+	// is billed, never the caller's object.
+	reads := store.byIDReads
+	empty := askSampleInput(&MarketQuote{})
+	require.NoError(t, svc.RecordUsage(context.Background(), empty))
+	require.Equal(t, reads+1, store.byIDReads)
+	require.InDelta(t, 4.8, billingRepo.lastCmd.BalanceCost, 1e-9)
+	require.True(t, billingRepo.lastCmd.Settlement.MarketQuote.IsAsk())
+	require.Equal(t, "0.35", billingRepo.lastCmd.Settlement.MarketQuote.Cap.String())
+	incomplete := askSampleInput(&MarketQuote{Mode: MarketPricingAsk, Ask: fpDec("0.3")})
+	require.NoError(t, svc.RecordUsage(context.Background(), incomplete))
+	require.Equal(t, reads+2, store.byIDReads, "an incomplete ask quote is unknown")
+	noGroup := askSampleInput(nil)
+	noGroup.APIKey.Group = nil
+	require.NoError(t, svc.RecordUsage(context.Background(), noGroup))
+	require.Equal(t, reads+3, store.byIDReads, "nil quote + unknown group: recovered")
+	require.True(t, billingRepo.lastCmd.Settlement.MarketQuote.IsAsk())
+	require.InDelta(t, 10*0.3*1*0.8, billingRepo.lastCmd.BalanceCost, 1e-9, "the recovered ask (no group model rate)")
+	unknownPricing := askSampleInput(nil)
+	unknownPricing.APIKey.Group.MarketPricing = ""
+	require.NoError(t, svc.RecordUsage(context.Background(), unknownPricing))
+	require.Equal(t, reads+4, store.byIDReads, "a group without a confirmed pricing is not assumed fixed")
+
+	// The same empty object on a fixed admission row: billed once at the
+	// ordinary price (recovered as fixed).
+	store.byID[78] = &MarketAdmission{ID: 78, AttemptID: "att-78", RequestRef: "client-req-ask", AccountID: 1, GroupID: askTierID,
+		OwnerUserID: mktOwner, BuyerUserID: mktBuyer, APIKeyID: askKeyID, PricingMode: MarketPricingFixed}
+	fixedRow := askSampleInput(&MarketQuote{})
+	fixedRow.Market.AdmissionID, fixedRow.Market.AttemptID = 78, "att-78"
+	fixedRow.APIKey.Group.MarketPricing = MarketPricingFixed
+	fixedRow.MarketPrice = nil
+	calls := billingRepo.calls
+	require.NoError(t, svc.RecordUsage(context.Background(), fixedRow))
+	require.Equal(t, calls+1, billingRepo.calls)
+	require.False(t, billingRepo.lastCmd.Settlement.MarketQuote.IsAsk())
+	require.InDelta(t, 10*1.7*2*0.8, billingRepo.lastCmd.BalanceCost, 1e-9)
+
 	before := marketQuoteRecoveryFailures.Load()
 	for name, setup := range map[string]func(){
 		"db error":          func() { store.byIDErr = errors.New("db down") },

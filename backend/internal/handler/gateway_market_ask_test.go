@@ -176,16 +176,16 @@ func TestMessagesMarketNoSellerUnderCap(t *testing.T) {
 	// NO_SELLER_UNDER_CAP, even though no seller is at or below the cap.
 	for _, c := range []struct {
 		market, free bool
-		reason       string
-	}{{false, true, "market_disabled"}, {true, false, "free_pricing_disabled"}} {
+		errType      string
+	}{{false, true, "MARKET_DISABLED"}, {true, false, "MARKET_FREE_PRICING_DISABLED"}} {
 		h = newAskHarness(t, "0.5", c.market, c.free)
 		rec = serveAskBuyer(t, h, askHandlerKey(h, "0.4"), entrypointBody("cli"), nil)
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 		require.NotContains(t, rec.Body.String(), service.MarketNoSellerUnderCapType)
-		require.Empty(t, rec.Header().Get("x-should-retry"), "the generic 503 keeps the client's retries")
+		require.Equal(t, "false", rec.Header().Get("x-should-retry"), "a confirmed switch-off: retrying cannot help")
+		require.Empty(t, rec.Header().Get("Retry-After"))
 		got = decodeGatewayError(t, rec)
-		require.Equal(t, "api_error", got.Error.Type)
-		require.Contains(t, got.Error.Message, c.reason)
+		require.Equal(t, c.errType, got.Error.Type, "machine-readable reason")
 	}
 }
 
@@ -234,16 +234,37 @@ func TestMarketAskSelectionErrorAnswers(t *testing.T) {
 	require.False(t, h.writeMarketAskSelectionError(c, service.ErrNoAvailableAccounts, nil, false))
 	require.False(t, h.writeMarketAskSelectionError(c, errors.New("x"), nil, false))
 
-	// Terminal admission refusals: cap cleared → 403; others → generic 503.
+	// Terminal admission refusals: cap cleared → 403; the deterministic ones
+	// → 503 with their own type and x-should-retry: false; a moved key keeps
+	// the client's retries (the retry uses the new group).
 	c, rec = newCtx()
 	require.True(t, h.writeMarketAskTerminal(c, &service.MarketAskTerminalError{Reason: "cap_missing"}, false))
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Equal(t, "false", rec.Header().Get("x-should-retry"))
+	for reason, errType := range map[string]string{"key_inactive": "MARKET_KEY_INACTIVE", "market_disabled": "MARKET_DISABLED",
+		"free_pricing_disabled": "MARKET_FREE_PRICING_DISABLED", "not_priced": "MARKET_MODEL_NOT_PRICED"} {
+		c, rec = newCtx()
+		require.True(t, h.writeMarketAskTerminal(c, &service.MarketAskTerminalError{Reason: reason}, false))
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, reason)
+		require.Equal(t, "false", rec.Header().Get("x-should-retry"), reason)
+		require.Equal(t, errType, decodeGatewayError(t, rec).Error.Type, reason)
+	}
 	c, rec = newCtx()
 	require.True(t, h.writeMarketAskTerminal(c, &service.MarketAskTerminalError{Reason: "key_moved"}, false))
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Empty(t, rec.Header().Get("x-should-retry"), "a moved key: a retry may succeed")
+	require.Equal(t, "MARKET_KEY_MOVED", decodeGatewayError(t, rec).Error.Type)
 	require.NotContains(t, rec.Body.String(), service.MarketNoSellerUnderCapType)
-	require.Contains(t, rec.Body.String(), "key_moved")
+	// Unconfirmed gate reasons keep the generic retryable answer.
+	c, rec = newCtx()
+	require.True(t, h.writeMarketAskSelectionError(c, &service.MarketAskUnavailableError{Reason: "market_state_unknown"}, nil, false))
+	require.Empty(t, rec.Header().Get("x-should-retry"))
+	require.Equal(t, "api_error", decodeGatewayError(t, rec).Error.Type)
+	// After a ping: only the SSE error event (with the type).
+	c, rec = newCtx()
+	require.True(t, h.writeMarketAskTerminal(c, &service.MarketAskTerminalError{Reason: "market_disabled"}, true))
+	require.Contains(t, rec.Body.String(), `"type":"MARKET_DISABLED"`)
+	require.Empty(t, rec.Header().Get("x-should-retry"))
 	c, _ = newCtx()
 	require.False(t, h.writeMarketAskTerminal(c, service.ErrMarketAdmissionRejected, false))
 }

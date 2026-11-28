@@ -2423,6 +2423,9 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 		claudeOAuthMode = ""
 	}
 	if askGroup := s.marketAskGroupFor(ctx, group, groupID); askGroup != nil {
+		// The tier is the classification's group (also when it came from the
+		// billed key because the request carried no group context).
+		ctx = s.withGroupContext(ctx, askGroup)
 		// Free pricing tier: the ask selection only. Everything below (model
 		// routing, the sticky layer, the load-aware layer, the fallback
 		// queue, LoadBatchEnabled=false, a failed load read, the legacy
@@ -10128,18 +10131,11 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 	// charge, no baseline).
 	var marketQuote *MarketQuote
 	if input.MarketPath {
-		if input.MarketQuote == nil && !apiKey.Group.IsMarketAsk() {
-			// A fixed tier (market_pricing never changes) bills at the
-			// ordinary price as before, without a read; the settlement
-			// transaction still requires its admission row to be fixed.
-			marketQuote = &MarketQuote{Mode: MarketPricingFixed}
-		} else {
-			quote, err := s.resolveMarketUsageQuote(ctx, input.Market, input.MarketQuote)
-			if err != nil {
-				return err
-			}
-			marketQuote = quote
+		quote, err := s.resolveMarketUsageQuote(ctx, input.Market, input.MarketQuote, apiKey.Group)
+		if err != nil {
+			return err
 		}
+		marketQuote = quote
 	}
 
 	// 强制缓存计费：将 input_tokens 转为 cache_read_input_tokens

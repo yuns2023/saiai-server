@@ -783,17 +783,22 @@ func TestMarketAskRevalidateAfterWait(t *testing.T) {
 	err = env.svc.MarketAskRevalidateAfterWait(ctx, selection("0.3", 2))
 	require.ErrorAs(t, err, &failover)
 
-	// The fresh copy cannot serve (rate limited / paused): its current ask
-	// still counts for the rest of the request's "no seller" decision.
+	// The fresh copy cannot serve (rate limited / paused): its cache ask
+	// (0.3 ≤ cap) keeps "no seller" from being confirmed, but as a cache
+	// copy it is never recorded as a database fact.
 	repo := env.svc.accountRepo.(*mockAccountRepoForPlatform)
 	repo.accounts[0].Schedulable = false
 	repo.accounts[0].MarketListing.AskRate = fpDec("0.3")
 	ctx = askBuyerCtx("0.4")
 	err = env.svc.MarketAskRevalidateAfterWait(ctx, selection("0.35", 3))
 	require.ErrorAs(t, err, &failover)
-	seen, ok := marketAskSeenAsk(ctx, 1)
-	require.True(t, ok)
-	require.Equal(t, "0.3", seen.String())
+	_, seenOK := marketAskSeenAsk(ctx, 1)
+	require.False(t, seenOK)
+	require.True(t, marketAskCachedAtOrBelow(ctx, decimal.RequireFromString("0.4")))
+	env.rt.SetState(askState(true, true, []Account{askListed(1, "0.45", 2)}))
+	_, err = env.selectAsk(t, ctx, map[int64]struct{}{1: {}})
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	require.NotErrorIs(t, err, ErrMarketNoSellerUnderCap, "the registry says 0.45, the cache 0.3: not confirmed")
 	repo.accounts[0].Schedulable = true
 	repo.accounts[0].MarketListing.AskRate = fpDec("0.35")
 
@@ -811,6 +816,118 @@ func TestMarketAskRevalidateAfterWait(t *testing.T) {
 	// Fixed tiers and plain selections: untouched.
 	require.NoError(t, env.svc.MarketAskRevalidateAfterWait(ctx, &AccountSelectionResult{Account: &Account{ID: 9}, Market: &MarketSelection{Class: MarketClassBuyer}}))
 	require.NoError(t, env.svc.MarketAskRevalidateAfterWait(ctx, &AccountSelectionResult{Account: &Account{ID: 9}}))
+}
+
+// The cap was lowered to 0.40 and the seller lowered its ask to 0.35 while
+// the request waited, but the scheduler's cache copy still says 0.45: the
+// cache copy must not override the registry (0.35 ≤ 0.40), so "no seller"
+// is not confirmed.
+func TestMarketAskStaleCacheNeverConfirmsNoSeller(t *testing.T) {
+	acc := askListed(1, "0.45", 2)
+	env := newAskEnv(t, []Account{acc})
+	fresh := askListed(1, "0.35", 2)
+	fresh.MarketListing.Version = 4
+	env.rt.SetState(askState(true, true, []Account{fresh}))
+	gid := askTierID
+	env.store.askKey = &MarketAdmissionKey{Found: true, Active: true, UserID: mktBuyer, GroupID: &gid, Cap: fpDec("0.40")}
+	ctx := askBuyerCtx("0.5")
+	sel := askSelection("0.45")
+	copied := acc
+	err := env.svc.MarketAskRevalidateAfterWait(ctx, &AccountSelectionResult{Account: &copied, Market: sel})
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover, "0.45 > the lowered cap 0.40")
+	require.Equal(t, "0.4", marketAskCap(ctx).String())
+	_, seenOK := marketAskSeenAsk(ctx, 1)
+	require.False(t, seenOK, "a cache copy is not a database fact")
+	_, err = env.selectAsk(t, ctx, map[int64]struct{}{1: {}})
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	require.NotErrorIs(t, err, ErrMarketNoSellerUnderCap)
+}
+
+// A switch read failure keeps the last successfully read value; a switch
+// never read is unknown (a retryable generic answer, never "off").
+func TestMarketAskSwitchReadFailures(t *testing.T) {
+	env := newAskEnv(t, []Account{askListed(1, "0.3", 2)})
+	env.rt.SetState(&MarketDispatchState{Enabled: true, FreePricingReadFailed: true, EnabledReadFailed: true, ListedAccountIDs: []int64{1},
+		ListedQuotes: []MarketListedQuote{{AccountID: 1, GroupID: askTierID, AskRate: fpDec("0.3")}}})
+	require.True(t, env.rt.FreePricingEnabled(), "the last successful read is kept")
+	require.True(t, env.rt.Enabled())
+	res, err := env.selectAsk(t, askBuyerCtx("0.4"), nil)
+	require.NoError(t, err)
+	res.ReleaseFunc()
+
+	for _, st := range []*MarketDispatchState{{EnabledReadFailed: true}, {Enabled: true, FreePricingReadFailed: true}} {
+		rt := NewMarketRuntime(env.store)
+		st.ListedAccountIDs = []int64{1}
+		rt.SetState(st)
+		env.svc.market = rt
+		_, err = env.selectAsk(t, askBuyerCtx("0.4"), nil)
+		var unavailable *MarketAskUnavailableError
+		require.ErrorAs(t, err, &unavailable)
+		require.Equal(t, marketRefusalStateUnknown, unavailable.Reason, "never read: unknown, not off")
+		_, _, noRetry := MarketAskReasonAnswer(unavailable.Reason)
+		require.False(t, noRetry)
+	}
+}
+
+// Confirmed, deterministic refusals tell the client not to retry; a moved
+// key and unconfirmed reasons do not. A price that could not be evaluated
+// is not a confirmed zero model rate.
+func TestMarketAskReasonAnswers(t *testing.T) {
+	for reason, want := range map[string]struct {
+		errType string
+		noRetry bool
+	}{
+		marketRefusalMarketDisabled:      {"MARKET_DISABLED", true},
+		marketRefusalFreePricingDisabled: {"MARKET_FREE_PRICING_DISABLED", true},
+		marketRefusalNotPriced:           {"MARKET_MODEL_NOT_PRICED", true},
+		marketRefusalKeyInactive:         {"MARKET_KEY_INACTIVE", true},
+		marketRefusalKeyMoved:            {"MARKET_KEY_MOVED", false},
+		marketRefusalStateUnknown:        {"api_error", false},
+		marketRefusalPriceUnavailable:    {"api_error", false},
+	} {
+		errType, message, noRetry := MarketAskReasonAnswer(reason)
+		require.Equal(t, want.errType, errType, reason)
+		require.Equal(t, want.noRetry, noRetry, reason)
+		require.NotEmpty(t, message)
+	}
+	env := newAskEnv(t, []Account{askListed(1, "0.3", 2)})
+	gid := askTierID
+	_, err := env.svc.SelectAccountWithLoadAwareness(askBuyerCtx("0.4"), &gid, "", "not-a-model-TEST-ONLY", nil, "")
+	var unavailable *MarketAskUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+	require.Equal(t, marketRefusalPriceUnavailable, unavailable.Reason, "no price entry is not a confirmed zero rate")
+}
+
+// A forced platform without a group context: the billed key's group is
+// used (same id as the key's group_id and the scheduled group), so an ask
+// tier never reaches the generic layers.
+func TestMarketAskForcedPlatformUsesTheKeyGroup(t *testing.T) {
+	env := newAskEnv(t, []Account{askListed(1, "0.3", 2)})
+	gid := askTierID
+	ctx := WithAccountUserID(context.Background(), mktBuyer)
+	ctx = context.WithValue(ctx, ctxkey.ForcePlatform, PlatformAnthropic)
+	ctx = WithMarketDispatch(ctx, askKey("0.4"))
+	res, err := env.svc.SelectAccountWithLoadAwareness(ctx, &gid, "", askModel, nil, "")
+	require.NoError(t, err)
+	require.Equal(t, MarketPricingAsk, res.Market.PricingMode, "the ask selection served it")
+	res.ReleaseFunc()
+	_, err = env.svc.SelectAccountForModelWithExclusions(ctx, &gid, "", askModel, nil)
+	require.ErrorIs(t, err, errMarketAskGenericPath)
+
+	// The key's group must be the scheduled group with the key's group_id.
+	other := int64(41)
+	mismatch := askKey("0.4")
+	mismatch.GroupID = &other
+	ctx = context.WithValue(WithAccountUserID(context.Background(), mktBuyer), ctxkey.ForcePlatform, PlatformAnthropic)
+	ctx = WithMarketDispatch(ctx, mismatch)
+	require.Nil(t, env.svc.marketAskGroupFor(ctx, nil, &gid))
+	// Forced to another platform: never an ask-tier account.
+	ctx = context.WithValue(WithAccountUserID(context.Background(), mktBuyer), ctxkey.ForcePlatform, PlatformAntigravity)
+	ctx = WithMarketDispatch(ctx, askKey("0.4"))
+	_, err = env.svc.SelectAccountWithLoadAwareness(ctx, &gid, "", askModel, nil, "")
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	require.NotErrorIs(t, err, ErrMarketNoSellerUnderCap)
 }
 
 func TestMarketAskKeyMissingCap(t *testing.T) {

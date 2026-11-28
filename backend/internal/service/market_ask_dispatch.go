@@ -62,7 +62,34 @@ const (
 	marketRefusalCapMissing          = "cap_missing"
 	marketRefusalMarketDisabled      = "market_disabled"
 	marketRefusalNotPriced           = "not_priced"
+
+	// Retryable, unconfirmed: a switch never read successfully, a model
+	// price that could not be evaluated (not a configured zero rate).
+	marketRefusalStateUnknown     = "market_state_unknown"
+	marketRefusalPriceUnavailable = "price_unavailable"
 )
+
+// MarketAskReasonAnswer is the gateway answer of an ask-tier refusal reason
+// (selection gate or terminal admission refusal): the machine-readable
+// error type, the message, and whether retrying cannot help (the handler
+// then sends x-should-retry: false). Confirmed, deterministic refusals get
+// their own type; anything unconfirmed keeps the generic retryable answer.
+func MarketAskReasonAnswer(reason string) (errType, message string, noRetry bool) {
+	switch reason {
+	case marketRefusalMarketDisabled:
+		return "MARKET_DISABLED", "共享市场当前未开放，暂时无法使用该档位。", true
+	case marketRefusalFreePricingDisabled:
+		return "MARKET_FREE_PRICING_DISABLED", "自由价档位当前未开放，暂时无法使用。", true
+	case marketRefusalNotPriced:
+		return "MARKET_MODEL_NOT_PRICED", "该档位不提供这个模型。", true
+	case marketRefusalKeyInactive:
+		return "MARKET_KEY_INACTIVE", "该 Key 已停用或已过期。", true
+	case marketRefusalKeyMoved:
+		// The key moved to another group: a retry uses the new group.
+		return "MARKET_KEY_MOVED", "该 Key 的分组已变更，请重试。", false
+	}
+	return "api_error", "No available accounts: " + reason, false
+}
 
 var (
 	// ErrMarketNoSellerUnderCap: after every gate of the ask selection passed
@@ -289,18 +316,38 @@ func marketAskObserveCap(ctx context.Context, capRate *decimal.Decimal) {
 	d.evidence.mu.Unlock()
 }
 
-// marketAskObserveAsk records an account's current ask seen after a wait.
-func marketAskObserveAsk(ctx context.Context, accountID int64, ask *decimal.Decimal) {
+// marketAskObserveCachedAsk records the ask of a scheduler cache copy read
+// after a wait (evidence that a seller may be at or below the cap; never a
+// database fact).
+func marketAskObserveCachedAsk(ctx context.Context, accountID int64, ask *decimal.Decimal) {
 	d := marketDispatchFromContext(ctx)
 	if d == nil || d.evidence == nil || ask == nil {
 		return
 	}
 	d.evidence.mu.Lock()
-	if d.evidence.askSeen == nil {
-		d.evidence.askSeen = map[int64]decimal.Decimal{}
+	if d.evidence.askCached == nil {
+		d.evidence.askCached = map[int64]decimal.Decimal{}
 	}
-	d.evidence.askSeen[accountID] = *ask
+	d.evidence.askCached[accountID] = *ask
 	d.evidence.mu.Unlock()
+}
+
+// marketAskCachedAtOrBelow: a cache copy read after a wait showed an ask at
+// or below capRate (the database / registry may say otherwise: then "no
+// seller" is not confirmed).
+func marketAskCachedAtOrBelow(ctx context.Context, capRate decimal.Decimal) bool {
+	d := marketDispatchFromContext(ctx)
+	if d == nil || d.evidence == nil {
+		return false
+	}
+	d.evidence.mu.Lock()
+	defer d.evidence.mu.Unlock()
+	for _, ask := range d.evidence.askCached {
+		if !ask.GreaterThan(capRate) {
+			return true
+		}
+	}
+	return false
 }
 
 // marketAskCap is the cap the request prices against: the latest one a
@@ -485,11 +532,20 @@ var errMarketQuoteRecovery = errors.New("market usage quote recovery failed")
 // its fingerprint and the dedupe claim all follow the locked ask). nil, nil
 // for a market command without a proof (the settlement shape check refuses
 // it as an integrity error, as before).
-func (s *GatewayService) resolveMarketUsageQuote(ctx context.Context, proof *MarketSettlementProof, frozen *MarketQuote) (*MarketQuote, error) {
-	if frozen != nil {
-		if err := validMarketQuote(frozen); err == nil {
-			return frozen.clone(), nil
-		}
+//
+// The worker's copy is one of three: an explicit fixed quote (Mode
+// "fixed", no rates), a complete ask quote, or unknown (nil, an empty mode,
+// an incomplete or invalid quote). Only an unknown copy is recovered; the
+// one shortcut without a read is a nil copy on a group confirmed fixed
+// (market_pricing never changes), which bills at the ordinary price exactly
+// as before (the settlement still requires its admission row to be fixed).
+// The result is always the normalized quote, never the caller's object.
+func (s *GatewayService) resolveMarketUsageQuote(ctx context.Context, proof *MarketSettlementProof, frozen *MarketQuote, group *Group) (*MarketQuote, error) {
+	if quote, known := normalizeFrozenMarketQuote(frozen); known {
+		return quote, nil
+	}
+	if frozen == nil && group != nil && group.MarketPricing == MarketPricingFixed {
+		return &MarketQuote{Mode: MarketPricingFixed}, nil
 	}
 	if proof == nil {
 		return nil, nil
@@ -521,13 +577,24 @@ func (s *GatewayService) resolveMarketUsageQuote(ctx context.Context, proof *Mar
 	return quote, nil
 }
 
-// validMarketQuote checks a frozen quote with the decoder's rules.
-func validMarketQuote(q *MarketQuote) error {
+// normalizeFrozenMarketQuote classifies a frozen quote: an explicit fixed
+// quote or a complete ask quote is known (returned normalized); nil, an
+// empty or unknown mode and an incomplete quote are unknown.
+func normalizeFrozenMarketQuote(q *MarketQuote) (*MarketQuote, bool) {
 	if q == nil {
-		return ErrMarketQuoteInvalid
+		return nil, false
 	}
-	_, err := DecodeMarketQuote(&MarketAdmission{PricingMode: q.Mode, AskRate: q.Ask, CapRate: q.Cap})
-	return err
+	switch q.Mode {
+	case MarketPricingFixed:
+		if q.Ask == nil && q.Cap == nil {
+			return &MarketQuote{Mode: MarketPricingFixed}, true
+		}
+	case MarketPricingAsk:
+		if quote, err := DecodeMarketQuote(&MarketAdmission{PricingMode: MarketPricingAsk, AskRate: q.Ask, CapRate: q.Cap}); err == nil {
+			return quote, true
+		}
+	}
+	return nil, false
 }
 
 // marketPricingModeForUsage is usage_logs.market_pricing_mode: "ask" /

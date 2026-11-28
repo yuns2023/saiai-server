@@ -261,15 +261,23 @@ func TestPublicKeyUsageRecordsExcludeInternalIdentifiers(t *testing.T) {
 	require.NotContains(t, records[0], "account_id")
 	require.NotContains(t, records[0], "session_id")
 	require.NotContains(t, records[0], "ip_address")
-	mode, present := records[0]["market_pricing_mode"]
-	require.True(t, present, "always present (null for a non-market sale)")
-	require.Nil(t, mode)
+	// Non-ask rows (plain and fixed-tier market sales) keep the old shape.
+	require.NotContains(t, records[0], "market_pricing_mode")
+	require.NotContains(t, records[0], "rate_multiplier")
+	fixed := service.MarketPricingFixed
+	logs[0].MarketPricingMode, logs[0].RateMultiplier = &fixed, 0.3
+	encoded, err = json.Marshal(publicKeyUsageRecords(logs))
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "market_pricing_mode")
+	require.NotContains(t, string(encoded), "rate_multiplier")
 
+	// An ask sale adds its mode and the locked ask it was billed at.
 	ask := service.MarketPricingAsk
-	logs[0].MarketPricingMode = &ask
+	logs[0].MarketPricingMode, logs[0].RateMultiplier = &ask, 0.35
 	encoded, err = json.Marshal(publicKeyUsageRecords(logs))
 	require.NoError(t, err)
 	require.Contains(t, string(encoded), `"market_pricing_mode":"ask"`)
+	require.Contains(t, string(encoded), `"rate_multiplier":0.35`)
 	require.NotContains(t, string(encoded), "cap")
 }
 

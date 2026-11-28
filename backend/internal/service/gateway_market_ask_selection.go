@@ -5,9 +5,11 @@ import (
 	mathrand "math/rand"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
@@ -78,10 +80,16 @@ func (s *GatewayService) marketAskGates(ctx context.Context, group *Group, reque
 		// handlers): a listed account is never used.
 		return nil, ErrNoAvailableAccounts
 	}
-	if !s.market.Enabled() {
+	// A switch never read successfully is unknown, not "off" (a retryable
+	// generic answer, never a confirmed refusal).
+	if on, known := s.market.enabledState(); !known {
+		return nil, &MarketAskUnavailableError{Reason: marketRefusalStateUnknown}
+	} else if !on {
 		return nil, &MarketAskUnavailableError{Reason: marketRefusalMarketDisabled}
 	}
-	if !s.market.FreePricingEnabled() {
+	if on, known := s.market.freePricingState(); !known {
+		return nil, &MarketAskUnavailableError{Reason: marketRefusalStateUnknown}
+	} else if !on {
 		return nil, &MarketAskUnavailableError{Reason: marketRefusalFreePricingDisabled}
 	}
 	if !marketKeyBilledTo(dispatch, authUserIDFromContext(ctx), group.ID) {
@@ -92,9 +100,29 @@ func (s *GatewayService) marketAskGates(ctx context.Context, group *Group, reque
 		return nil, ErrMarketAskCapMissing
 	}
 	if _, ok := s.marketPrice(ctx, dispatch, group, requestedModel); !ok {
-		return nil, &MarketAskUnavailableError{Reason: marketRefusalNotPriced}
+		if marketAskModelRateZero(dispatch, group, requestedModel) {
+			// Confirmed: the tier's model rate is 0 for this model.
+			return nil, &MarketAskUnavailableError{Reason: marketRefusalNotPriced}
+		}
+		// Any other price failure (no price entry, a lookup failure) is not
+		// a confirmed refusal: the retryable generic answer.
+		return nil, &MarketAskUnavailableError{Reason: marketRefusalPriceUnavailable}
 	}
 	return capRate, nil
+}
+
+// marketAskModelRateZero: the billed key's tier configures a model rate of 0
+// for the model (the only confirmed "not priced" of an ask tier).
+func marketAskModelRateZero(dispatch *MarketDispatch, group *Group, model string) bool {
+	g := group
+	if dispatch != nil && dispatch.APIKey.Group != nil && group != nil && dispatch.APIKey.Group.ID == group.ID {
+		g = dispatch.APIKey.Group
+	}
+	if g == nil {
+		return false
+	}
+	v := g.ModelRateFor(claude.NormalizeModelID(strings.TrimSpace(model)))
+	return !(v > 0)
 }
 
 func (s *GatewayService) selectMarketAskAccount(ctx context.Context, in marketAskSelectInput) (*AccountSelectionResult, error) {
@@ -127,9 +155,10 @@ func (s *GatewayService) selectMarketAskAccount(ctx context.Context, in marketAs
 		// listing registry (which also sees sellers the scheduler does not
 		// list right now: rate limited, paused) know a seller at or below
 		// the cap.
-		if !underCap && !s.market.askTierHasSellerAtOrBelow(in.group.ID, *capRate, func(id int64) (decimal.Decimal, bool) {
-			return marketAskSeenAsk(ctx, id)
-		}) {
+		if !underCap && !marketAskCachedAtOrBelow(ctx, *capRate) &&
+			!s.market.askTierHasSellerAtOrBelow(in.group.ID, *capRate, func(id int64) (decimal.Decimal, bool) {
+				return marketAskSeenAsk(ctx, id)
+			}) {
 			logger.FromContext(ctx).Info("gateway.market_no_seller_under_cap",
 				zap.Int64("group_id", derefGroupID(in.groupID)), zap.String("cap", capRate.String()))
 			return nil, ErrMarketNoSellerUnderCap
@@ -446,11 +475,12 @@ func (s *GatewayService) MarketAskRevalidateAfterWait(ctx context.Context, selec
 		fresh = current
 	}
 	groupID := sel.GroupID
-	// The fresh copy's ask counts for the "no seller" decision of the rest
-	// of the request even when the copy cannot serve now (rate limited,
-	// paused): record it before the classification.
+	// The fresh cache copy's ask (also of a copy that cannot serve now:
+	// rate limited, paused) keeps a later "no seller" from being confirmed
+	// when it is at or below the cap; being a cache copy, it never overrides
+	// the database or the registry.
 	if ask, listedHere := marketAskSellerQuote(fresh, groupID); listedHere && ask != nil {
-		marketAskObserveAsk(ctx, fresh.ID, ask)
+		marketAskObserveCachedAsk(ctx, fresh.ID, ask)
 	}
 	class, freshSel := s.classifyMarketCandidateInGroup(ctx, fresh, &groupID, false)
 	if class != MarketClassBuyer || freshSel == nil || freshSel.ListingVersion != sel.ListingVersion ||
@@ -476,6 +506,13 @@ func (s *GatewayService) marketAskGroupFor(ctx context.Context, group *Group, gr
 	}
 	if g := s.groupForMarket(ctx, groupID); g.IsMarketAsk() {
 		return g
+	}
+	// No group context (a forced platform without it): the billed key's own
+	// group, only when its id, the key's group_id and the scheduled group
+	// are the same group.
+	if d := marketDispatchFromContext(ctx); d != nil && groupID != nil && d.APIKey.GroupID != nil && d.APIKey.Group != nil &&
+		d.APIKey.Group.ID == *groupID && *d.APIKey.GroupID == *groupID && d.APIKey.Group.IsMarketAsk() {
+		return d.APIKey.Group
 	}
 	return nil
 }
