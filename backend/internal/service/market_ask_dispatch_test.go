@@ -1007,3 +1007,68 @@ func TestMarketAskMissingPriceAfterPingIsSSE(t *testing.T) {
 		}
 	}
 }
+
+// The re-pricing of the final admission fails while the tier's model rate
+// is fine (here the buyer's discount became 0 while the request waited):
+// request-wide for an ask tier — the request ends with the retryable
+// price_unavailable, no seller is excluded and no admission is attempted; a
+// fixed tier keeps its previous behaviour (the candidate is invalidated and
+// the request reselects).
+func TestMarketAskFinalRepricingFailureIsRequestWide(t *testing.T) {
+	zero := 0.0
+	env, upstream, acc := askForwardEnv(t, "0.35")
+	c, _, parsed := claudeCodeCacheSafeRetryContext(t)
+	ctx := WithAccountUserID(c.Request.Context(), mktBuyer)
+	ctx = context.WithValue(ctx, ctxkey.ClientRequestID, "client-req-ask")
+	ctx = context.WithValue(ctx, ctxkey.Group, askTierGroup())
+	key := askKey("0.4")
+	key.User.PaygDiscountMultiplier, key.User.PaygDiscountOverrideEnabled = &zero, true
+	ctx = WithMarketDispatch(ctx, key)
+	ctx, attempt := WithMarketAttempt(ctx, askSelection("0.35"))
+	_, err := env.svc.Forward(ctx, c, acc, parsed)
+	var terminal *MarketAskTerminalError
+	require.ErrorAs(t, err, &terminal)
+	require.Equal(t, marketRefusalPriceUnavailable, terminal.Reason)
+	var failover *UpstreamFailoverError
+	require.False(t, errors.As(err, &failover), "no per-seller exclusion, no second seller")
+	require.Empty(t, env.store.requests, "no admission attempted")
+	require.Zero(t, upstream.calls)
+	require.Nil(t, attempt.FrozenQuote())
+	_, _, noRetry := MarketAskReasonAnswer(terminal.Reason)
+	require.False(t, noRetry, "retryable: no x-should-retry: false")
+
+	// A configured zero model rate in the same place stays the confirmed
+	// MARKET_MODEL_NOT_PRICED.
+	env, _, acc = askForwardEnv(t, "0.35")
+	c, _, parsed = claudeCodeCacheSafeRetryContext(t)
+	g := askTierGroup()
+	g.ModelRateMultipliers = map[string]float64{"claude-fable-5": 0}
+	ctx = WithAccountUserID(c.Request.Context(), mktBuyer)
+	ctx = context.WithValue(ctx, ctxkey.ClientRequestID, "client-req-ask")
+	ctx = context.WithValue(ctx, ctxkey.Group, g)
+	zeroRateKey := askKey("0.4")
+	zeroRateKey.Group = g
+	ctx = WithMarketDispatch(ctx, zeroRateKey)
+	ctx, _ = WithMarketAttempt(ctx, askSelection("0.35"))
+	_, err = env.svc.Forward(ctx, c, acc, parsed)
+	require.ErrorAs(t, err, &terminal)
+	require.Equal(t, marketRefusalNotPriced, terminal.Reason)
+
+	// Fixed tier, same failure: unchanged (invalidated, reselect).
+	env, upstream, acc = marketForwardEnv(t)
+	c, _, parsed = claudeCodeCacheSafeRetryContext(t)
+	gid := mktTier
+	fixedKey := &APIKey{ID: mktKey, UserID: mktBuyer, GroupID: &gid, Group: mktGroups()[mktTier],
+		User: &User{ID: mktBuyer, Status: StatusActive, PaygDiscountMultiplier: &zero, PaygDiscountOverrideEnabled: true}}
+	ctx = WithAccountUserID(c.Request.Context(), mktBuyer)
+	ctx = context.WithValue(ctx, ctxkey.ClientRequestID, "client-req-1")
+	ctx = context.WithValue(ctx, ctxkey.Group, &Group{ID: mktTier, Platform: PlatformAnthropic, Status: StatusActive, RateMultiplier: 1.2, MarketTier: true, Hydrated: true})
+	ctx = WithMarketDispatch(ctx, fixedKey)
+	ctx, _ = WithMarketAttempt(ctx, &MarketSelection{Class: MarketClassBuyer, AccountID: 1, GroupID: mktTier, OwnerUserID: mktOwner,
+		ListingVersion: 3, Concurrency: 4, BuyerMaxConcurrency: 4, DeviceLimit: 5, LeaseID: "lease-1"})
+	_, err = env.svc.Forward(ctx, c, acc, parsed)
+	require.ErrorAs(t, err, &failover)
+	require.True(t, failover.MarketInvalidated)
+	require.False(t, errors.As(err, &terminal))
+	require.Zero(t, upstream.calls)
+}

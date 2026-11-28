@@ -255,6 +255,16 @@ func TestMarketAskSelectionErrorAnswers(t *testing.T) {
 	require.Empty(t, rec.Header().Get("x-should-retry"), "a moved key: a retry may succeed")
 	require.Equal(t, "MARKET_KEY_MOVED", decodeGatewayError(t, rec).Error.Type)
 	require.NotContains(t, rec.Body.String(), service.MarketNoSellerUnderCapType)
+	// A request-wide re-pricing failure of the final admission: the generic
+	// retryable 503 (no header), SSE after a ping.
+	c, rec = newCtx()
+	require.True(t, h.writeMarketAskTerminal(c, &service.MarketAskTerminalError{Reason: "price_unavailable"}, false))
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Empty(t, rec.Header().Get("x-should-retry"))
+	require.Equal(t, "api_error", decodeGatewayError(t, rec).Error.Type)
+	c, rec = newCtx()
+	require.True(t, h.writeMarketAskTerminal(c, &service.MarketAskTerminalError{Reason: "price_unavailable"}, true))
+	require.Contains(t, rec.Body.String(), `data: {"type":"error","error":{"type":"api_error"`)
 	// Unconfirmed gate reasons keep the generic retryable answer.
 	c, rec = newCtx()
 	require.True(t, h.writeMarketAskSelectionError(c, &service.MarketAskUnavailableError{Reason: "market_state_unknown"}, nil, false))

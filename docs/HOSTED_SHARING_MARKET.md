@@ -886,7 +886,12 @@ on and the final billing model's model rate > 0, and inserts
 tier)`. The mode follows the database group row, never the request.
 - Terminal (the request ends, no seller is excluded), judged before any
   seller-specific check: key moved, inactive or expired, cap missing (403),
-  market or free pricing off, model rate 0.
+  market or free pricing off, model rate 0. The request-time re-pricing
+  just before the transaction is request-wide too (every seller shares the
+  price inputs): a configured model rate ≤ 0 ends it as
+  `MARKET_MODEL_NOT_PRICED`, any other failure (no price entry, a lookup
+  failure, the buyer's discount) as the retryable `price_unavailable` —
+  never by trying the next seller.
 - Reselect (`market_quote_invalid`, a market invalidation: the account is
   excluded for the request, no cache-read billing, the exclusion set is not
   cleared): ask above the cap — also a cap lowered while the listing version

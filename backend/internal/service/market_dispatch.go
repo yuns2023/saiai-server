@@ -1705,12 +1705,21 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 			price, ok = s.computeMarketPrice(ctx, dispatch, group, priceModel)
 		}
 		if !ok {
-			logMarketAdmission(ctx, sel, "not_priced", nil)
-			if sel.PricingMode == MarketPricingAsk && group != nil && marketAskModelRateZero(dispatch, group, priceModel) {
-				// The tier's model rate is 0 (confirmed in its configuration):
-				// every seller shares it, no other seller can price the sale.
-				return &MarketAskTerminalError{Reason: marketRefusalNotPriced}
+			if sel.PricingMode == MarketPricingAsk && group != nil {
+				// Free pricing: every seller of the tier shares the price
+				// inputs, so a failure is request-wide — end the request (no
+				// seller excluded, no second seller tried). A configured model
+				// rate ≤ 0 is a confirmed refusal; anything else (no price
+				// entry, a lookup failure, the buyer's discount) is the
+				// retryable price_unavailable.
+				reason := marketRefusalPriceUnavailable
+				if marketAskModelRateZero(dispatch, group, priceModel) {
+					reason = marketRefusalNotPriced
+				}
+				logMarketAdmission(ctx, sel, reason, nil)
+				return &MarketAskTerminalError{Reason: reason}
 			}
+			logMarketAdmission(ctx, sel, "not_priced", nil)
 			return ErrMarketListingInvalidated
 		}
 		attempt.Price = price
