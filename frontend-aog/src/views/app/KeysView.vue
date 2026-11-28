@@ -13,6 +13,7 @@ import { errorMessage } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { dateOnly, maskKey, money, shortTime } from '@/lib/format'
 import { groupRateText } from '@/lib/hosted'
+import { capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText, priceText } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 import { useAppStore } from '@/stores/app'
 import type { ApiKey, CreateApiKeyRequest, Group, UpdateApiKeyRequest } from '@/types'
@@ -54,6 +55,29 @@ function keySupported(k: ApiKey): boolean {
 function keyRateText(g: Group): string {
   const hosted = g.hosted_usage_enabled ?? groupById.value.get(g.id)?.hosted_usage_enabled
   return groupRateText({ ...g, hosted_usage_enabled: hosted }, rates.value, t)
+}
+
+function keyGroup(k: ApiKey): Group | undefined {
+  return k.group ?? groupById.value.get(k.group_id ?? -1)
+}
+
+/** A key on a free-price (ask) tier shows its 最高价. */
+function keyOnAsk(k: ApiKey): boolean {
+  return isAskGroup(keyGroup(k))
+}
+
+/** What the key list says about the 最高价: missing and too low (tier minimum raised) are flagged. */
+function capText(k: ApiKey): { text: string; bad: boolean } {
+  if (!k.market_max_rate) return { text: t('keys.market.capMissing'), bad: true }
+  if (capBelowMin(k.market_max_rate, keyGroup(k))) {
+    return { text: t('keys.market.capTooLow', { cap: priceText(k.market_max_rate), min: priceText(groupAskRange(keyGroup(k))?.min) }), bad: true }
+  }
+  return { text: t('keys.market.capShown', { cap: priceText(k.market_max_rate) }), bad: false }
+}
+
+/** A refused save: the plain text of a free-pricing code, else the server message. */
+function saveError(e: unknown, fallback: string): string {
+  return keyMarketErrorText(e, t) || errorMessage(e, fallback)
 }
 
 let listSeq = 0
@@ -108,6 +132,7 @@ async function create(v: KeyFormValue): Promise<void> {
     if (v.rate_limit_7d) req.rate_limit_7d = v.rate_limit_7d
     if (lines(v.ip_whitelist).length) req.ip_whitelist = lines(v.ip_whitelist)
     if (lines(v.ip_blacklist).length) req.ip_blacklist = lines(v.ip_blacklist)
+    if (v.market_max_rate) req.market_max_rate = v.market_max_rate
     const key = await keysApi.create(req)
     // Newest first: show page 1 so the new key is the row we open below.
     await loadKeys(1).catch(() => (keys.value = [key, ...keys.value]))
@@ -119,7 +144,7 @@ async function create(v: KeyFormValue): Promise<void> {
     if (route.query.new) router.replace({ query: {} })
     app.notify('ok', t('keys.created'))
   } catch (e) {
-    app.notify('error', errorMessage(e, t('keys.createFailed')))
+    app.notify('error', saveError(e, t('keys.createFailed')))
   } finally {
     busy.value = false
   }
@@ -139,12 +164,14 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
       ip_blacklist: lines(v.ip_blacklist)
     }
     if (v.max_concurrency) req.max_concurrency = v.max_concurrency
+    // 最高价 only when changed in the form (compared with what it opened with): omitted keeps the stored one.
+    if (v.market_max_rate !== null) req.market_max_rate = v.market_max_rate
     const updated = await keysApi.update(k.id, req)
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
     editing.value = null
     app.notify('ok', t('common.saved'))
   } catch (e) {
-    app.notify('error', errorMessage(e, t('common.saveFailed')))
+    app.notify('error', saveError(e, t('common.saveFailed')))
   } finally {
     busy.value = false
   }
@@ -158,7 +185,8 @@ async function toggle(k: ApiKey): Promise<void> {
     const updated = await keysApi.update(k.id, { status, ip_whitelist: k.ip_whitelist ?? [], ip_blacklist: k.ip_blacklist ?? [] })
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
   } catch (e) {
-    app.notify('error', errorMessage(e, t('common.saveFailed')))
+    // A key on an ask tier whose 最高价 is below the tier minimum is refused even for a status change.
+    app.notify('error', saveError(e, t('common.saveFailed')))
   }
 }
 
@@ -251,6 +279,9 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
               <div class="mt-0.5 text-xs text-ink-3">
                 {{ keySupported(k) ? k.group?.name ?? groupById.get(k.group_id ?? -1)?.name ?? '—' : t('keys.otherGroup') }}
                 <template v-if="k.group"> · <span data-testid="key-group-rate">{{ keyRateText(k.group) }}</span></template>
+                <template v-if="keySupported(k) && keyOnAsk(k)">
+                  · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>
+                </template>
               </div>
             </div>
 

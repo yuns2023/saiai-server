@@ -29,9 +29,15 @@ export interface MarketListing {
 export interface MarketTierOption {
   group_id: number
   name: string
+  /** The price of a fixed tier; not used for an ask tier. */
   rate_multiplier: number
   available: boolean
   admin_member: boolean
+  /** fixed (absent on older servers) or ask: a free-price tier with the sell price range below. */
+  pricing?: 'fixed' | 'ask' | string
+  ask_min?: string | null
+  ask_max?: string | null
+  ask_step?: string | null
 }
 
 export interface AdminMarketListingView {

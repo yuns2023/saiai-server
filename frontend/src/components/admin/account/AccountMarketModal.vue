@@ -107,10 +107,10 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { adminAPI } from '@/api/admin'
-import type { AdminMarketListingView } from '@/api/admin/market'
+import type { AdminMarketListingView, MarketTierOption } from '@/api/admin/market'
 import { useAppStore } from '@/stores/app'
 import type { Account, AdminGroup } from '@/types'
-import { marketErrorText, marketPlanOptions, planTiers, validMarketPlan } from '@/utils/market'
+import { groupAskRange, isAskGroup, marketErrorText, marketPlanOptions, planTiers, priceText, validMarketPlan } from '@/utils/market'
 
 const props = defineProps<{ show: boolean; account: Account | null }>()
 const emit = defineEmits<{ close: []; updated: [view: AdminMarketListingView] }>()
@@ -153,8 +153,19 @@ const selectedTierName = computed(() => {
   const id = view.value?.listing?.selected_group_id
   if (id == null) return ''
   const tier = view.value?.allowed_tiers.find((x) => x.group_id === id)
-  return tier ? `${tier.name} ×${tier.rate_multiplier}` : `#${id}`
+  return tier ? optionLabel(tier) : `#${id}`
 })
+
+/** A tier with its price: 「T2 ×1.6」, or the sellers' range of a free-price tier. */
+function tierLabel(name: string, rate: number, priced: { market_pricing?: string | null; market_ask_min?: string | null; market_ask_max?: string | null; market_ask_step?: string | null }): string {
+  if (!isAskGroup(priced)) return `${name} ×${rate}`
+  const r = groupAskRange(priced)
+  return `${name} ${r ? t('market.groupTier.askBadge', { min: priceText(r.min), max: priceText(r.max) }) : t('market.groupTier.askBadgeNoRange')}`
+}
+
+function optionLabel(x: MarketTierOption): string {
+  return tierLabel(x.name, x.rate_multiplier, { market_pricing: x.pricing, market_ask_min: x.ask_min, market_ask_max: x.ask_max, market_ask_step: x.ask_step })
+}
 
 /** The plan stored on the listing ('' when none). */
 const savedPlan = computed(() => view.value?.listing?.plan ?? '')
@@ -179,13 +190,13 @@ const derivedTiers = computed(() => {
   if (plan.value === savedPlan.value && view.value) {
     return view.value.allowed_tiers.map((x) => ({
       id: x.group_id,
-      label: `${x.name} ×${x.rate_multiplier}`,
+      label: optionLabel(x),
       note: !x.available ? t('market.account.tierInactive') : x.admin_member ? t('market.account.tierAdminMember') : ''
     }))
   }
   return planTiers(groups.value, platform.value)
     .filter((g) => g.market_plan === plan.value)
-    .map((g) => ({ id: g.id, label: `${g.name} ×${g.rate_multiplier}`, note: '' }))
+    .map((g) => ({ id: g.id, label: tierLabel(g.name, g.rate_multiplier, g), note: '' }))
 })
 
 function reasonText(code: string): string {

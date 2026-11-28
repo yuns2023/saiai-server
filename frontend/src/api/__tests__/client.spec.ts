@@ -170,6 +170,36 @@ describe('API Client', () => {
       const error = await apiClient.get('/test').catch((value) => value)
       expect(Object.prototype.hasOwnProperty.call(error, 'reason')).toBe(false)
     })
+
+    it('保留信封 metadata 里的字符串值（如拒绝时给出的下限）；没有时不加该属性', async () => {
+      apiClient.defaults.adapter = vi.fn().mockRejectedValue({
+        response: {
+          status: 400,
+          data: { code: 400, message: 'cap below min', reason: 'MARKET_CAP_BELOW_MIN', metadata: { min: '0.2000', n: 3, nested: { a: 'b' } } },
+        },
+        config: { url: '/keys/1' },
+        code: 'ERR_BAD_REQUEST',
+      })
+      const httpError = await apiClient.put('/keys/1', {}).catch((value) => value)
+      expect(httpError).toEqual(expect.objectContaining({ status: 400, reason: 'MARKET_CAP_BELOW_MIN', metadata: { min: '0.2000' } }))
+
+      apiClient.defaults.adapter = vi.fn().mockResolvedValue({
+        status: 200,
+        data: { code: 400, message: 'bad', reason: 'MARKET_CAP_BELOW_MIN', metadata: { min: '0.3' }, data: null },
+        headers: {},
+        config: {},
+        statusText: 'OK',
+      })
+      await expect(apiClient.get('/test')).rejects.toEqual(expect.objectContaining({ metadata: { min: '0.3' } }))
+
+      apiClient.defaults.adapter = vi.fn().mockRejectedValue({
+        response: { status: 400, data: { code: 400, message: 'bad', metadata: { n: 1 } } },
+        config: { url: '/test' },
+        code: 'ERR_BAD_REQUEST',
+      })
+      const bare = await apiClient.get('/test').catch((value) => value)
+      expect(Object.prototype.hasOwnProperty.call(bare, 'metadata')).toBe(false)
+    })
   })
 
   // --- 401 Token 刷新 ---

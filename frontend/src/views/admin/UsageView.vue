@@ -138,6 +138,7 @@
 
 <script setup lang="ts">
 import { usageBillingLabel } from '@/utils/usageBilling'
+import { askRateCsv, usagePricingCsv } from '@/utils/market'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import InputRiskAlerts from '@/components/admin/usage/InputRiskAlerts.vue'
 const riskRefreshKey = ref(0)
@@ -565,7 +566,8 @@ const exportToCsv = async () => {
       t('admin.usage.cacheReadCost'), t('admin.usage.cacheCreationCost'),
       t('usage.rate'), t('usage.groupModelMultiplier'), t('usage.paygUserDiscount'), t('usage.legacyPaygAccountDiscount'), t('usage.accountMultiplier'), t('usage.original'), t('usage.billingSource'), t('usage.userBilled'), t('usage.accountBilled'),
       t('usage.firstToken'), t('usage.duration'),
-      t('admin.usage.requestId'), t('usage.userAgent'), t('admin.usage.ipAddress')
+      t('admin.usage.requestId'), t('usage.userAgent'), t('admin.usage.ipAddress'),
+      t('usage.pricingMode')
     ]
     const csvParts: string[] = ['\uFEFF', headers.map(escapeCsvCell).join(','), '\r\n']
     while (true) {
@@ -580,10 +582,11 @@ const exportToCsv = async () => {
         log.input_tokens, log.output_tokens, log.cache_read_tokens, log.cache_creation_tokens, log.stop_reason || '', requestBodyBytesCsvValue(log.request_body_bytes),
         log.input_cost?.toFixed(6) || '0.000000', log.output_cost?.toFixed(6) || '0.000000',
         log.cache_read_cost?.toFixed(6) || '0.000000', log.cache_creation_cost?.toFixed(6) || '0.000000',
-        log.rate_multiplier?.toFixed(2) || '1.00', (log.model_rate_multiplier ?? 1).toFixed(4), (log.user_payg_discount_multiplier ?? 1).toFixed(4), (log.account_payg_discount_multiplier ?? 1).toFixed(4), (log.account_rate_multiplier ?? 1).toFixed(2),
+        askRateCsv(log) ?? (log.rate_multiplier?.toFixed(2) || '1.00'), (log.model_rate_multiplier ?? 1).toFixed(4), (log.user_payg_discount_multiplier ?? 1).toFixed(4), (log.account_payg_discount_multiplier ?? 1).toFixed(4), (log.account_rate_multiplier ?? 1).toFixed(2),
         log.total_cost?.toFixed(6) || '0.000000', t(usageBillingLabel(log.billing_type)), log.actual_cost?.toFixed(6) || '0.000000',
         (log.total_cost * (log.account_rate_multiplier ?? 1)).toFixed(6), log.first_token_ms ?? '', log.duration_ms,
-        log.request_id || '', log.user_agent || '', log.ip_address || ''
+        log.request_id || '', log.user_agent || '', log.ip_address || '',
+        usagePricingCsv(log, t)
       ])
       if (rows.length) {
         csvParts.push(rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n'), '\r\n')

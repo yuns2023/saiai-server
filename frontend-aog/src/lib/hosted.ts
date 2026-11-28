@@ -1,4 +1,5 @@
 import { rate } from './format'
+import { groupAskRange, isAskGroup, priceText } from './market'
 
 /**
  * Date range for the hosted-account usage API: local calendar days in the UI,
@@ -55,6 +56,10 @@ interface RatedGroup {
   id: number
   rate_multiplier: number
   hosted_usage_enabled?: boolean
+  market_pricing?: string | null
+  market_ask_min?: string | null
+  market_ask_max?: string | null
+  market_ask_step?: string | null
 }
 
 export function isHostedGroup(g: { hosted_usage_enabled?: boolean } | null | undefined): boolean {
@@ -76,8 +81,16 @@ export function feeRate(value: number): string {
 
 type Translate = (key: string, named: Record<string, unknown>) => string
 
-/** What a group costs, for key lists and pickers: "×0.8", or the hosting fee / "not charged" for hosted groups. */
+/**
+ * What a group costs, for key lists and pickers: "×0.8", the hosting fee / "not charged" for hosted
+ * groups, or the sellers' price range of a free-price (ask) tier: there the price is the seller's, so
+ * neither the group rate nor a user override applies.
+ */
 export function groupRateText(g: RatedGroup, overrides: Record<number, number>, t: Translate): string {
+  if (isAskGroup(g)) {
+    const r = groupAskRange(g)
+    return r ? t('keys.market.askGroupRate', { min: priceText(r.min), max: priceText(r.max) }) : t('keys.market.askGroupRateNoRange', {})
+  }
   const r = groupRate(g, overrides)
   if (!isHostedGroup(g)) return rate(r)
   return r > 0 ? t('keys.hostedFee', { rate: feeRate(r) }) : t('keys.hostedFree', {})

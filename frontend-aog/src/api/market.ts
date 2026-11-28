@@ -6,6 +6,12 @@
  * share that is frozen for a while, then can be converted into ordinary
  * balance. Nothing here ever names a buyer.
  *
+ * Free pricing (自由价): an ask tier has no fixed price. Listing there needs
+ * my sell price (ask_rate, a multiple of the standard price on the tier's
+ * grid); buyers pay the sell price of the account that served them. Changing
+ * the price while listed is not a 共享 / 自用 switch, but has its own minimum
+ * interval (next_ask_change_at).
+ *
  * Field names follow the server DTOs exactly:
  * - /hosted/owned-accounts/:id/market → service.OwnerMarketView
  * - /hosted/earnings[/entries|/convert] → service.OwnerEarningsView,
@@ -17,14 +23,24 @@ import type { HostedWindow } from './hosted'
 
 export type MarketListingStatus = 'not_configured' | 'unlisted' | 'listed' | 'revoked'
 
+/** fixed: the tier's own rate; ask (自由价): the owner sets a sell price within the tier's range. */
+export type MarketPricing = 'fixed' | 'ask'
+
 export interface MarketTierOption {
   group_id: number
   name: string
+  /** The fixed price of a fixed tier; not used for an ask tier. */
   rate_multiplier: number
   /** Still a live, active tier. */
   available: boolean
   /** The account is already in this tier through the administrator: it cannot be listed there. */
   admin_member: boolean
+  /** Absent on older servers = fixed. */
+  pricing?: MarketPricing | string
+  /** Ask tiers: the allowed sell price range and grid (decimal strings, multiples of the standard price); null for fixed. */
+  ask_min?: string | null
+  ask_max?: string | null
+  ask_step?: string | null
 }
 
 /** shared ⇔ status "listed". */
@@ -53,10 +69,19 @@ export interface OwnerMarketView {
   can_unlist: boolean
   /** Upstream limit windows, same shape as the owned-accounts list (five_hour / seven_day); missing = unknown. */
   upstream_windows: HostedWindow[]
+  /** My sell price (decimal string) while listed in an ask tier; null otherwise. */
+  ask_rate?: string | null
+  /** RFC3339: the sell price may not change before this; null = may change now. */
+  next_ask_change_at?: string | null
+  /** The site lets owners list in ask tiers and change their sell price (unlisting is always possible). */
+  free_pricing_enabled?: boolean
 }
 
-/** group_id only when the 套餐 has more than one tier (else the server picks the only one). */
-export type OwnerMarketUpdate = { listed: true; group_id?: number } | { listed: false }
+/**
+ * group_id only when the 套餐 has more than one tier (else the server picks the only one); an ask
+ * tier always names its group and carries the sell price (also for a price change while listed).
+ */
+export type OwnerMarketUpdate = { listed: true; group_id?: number; ask_rate?: string } | { listed: false }
 
 export interface OwnerEarnings {
   frozen: string
@@ -79,6 +104,8 @@ export interface OwnerEarningEntry {
   created_at: string
   account_id: number | null
   model: string | null
+  /** The sell price this sale was made at (ask tiers); null / absent for fixed tiers. */
+  ask_rate?: string | null
 }
 
 export interface OwnerEarningEntriesPage {
@@ -112,7 +139,10 @@ function normaliseView(v: OwnerMarketView): OwnerMarketView {
     unavailable_reasons: v.unavailable_reasons ?? [],
     can_list: v.can_list === true,
     can_unlist: v.can_unlist === true,
-    upstream_windows: Array.isArray(v.upstream_windows) ? v.upstream_windows : []
+    upstream_windows: Array.isArray(v.upstream_windows) ? v.upstream_windows : [],
+    ask_rate: typeof v.ask_rate === 'string' && v.ask_rate ? v.ask_rate : null,
+    next_ask_change_at: v.next_ask_change_at ?? null,
+    free_pricing_enabled: v.free_pricing_enabled === true
   }
 }
 

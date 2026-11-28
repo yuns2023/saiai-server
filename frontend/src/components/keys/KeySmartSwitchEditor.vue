@@ -5,7 +5,9 @@
       {{ t('keys.smartSwitch.title') }}
     </label>
     <p class="input-hint">{{ t('keys.smartSwitch.hint') }}</p>
-    <p v-if="!supported" class="input-hint">{{ t('keys.smartSwitch.unsupported') }}</p>
+    <p v-if="askBase" class="input-hint" data-testid="smart-switch-ask-base">{{ t('keys.smartSwitch.askBase') }}</p>
+    <p v-else-if="!supported" class="input-hint">{{ t('keys.smartSwitch.unsupported') }}</p>
+    <p v-else-if="modelValue.enabled && askHidden" class="input-hint" data-testid="smart-switch-ask-excluded">{{ t('keys.smartSwitch.askExcluded') }}</p>
     <template v-if="modelValue.enabled">
       <div v-for="group in available" :key="group.id" class="flex items-center gap-2">
         <input :id="`smart-group-${group.id}`" type="checkbox" :checked="modelValue.group_ids.includes(group.id)" @change="toggle(group.id)" />
@@ -16,7 +18,7 @@
       </div>
       <ol class="space-y-2">
         <li v-for="(id, index) in modelValue.group_ids" :key="id" class="flex items-center gap-2">
-          <span class="flex-1">{{ index + 1 }}. {{ groups.find(group => group.id === id)?.name ?? `${id} (${t('keys.smartSwitch.unavailable')})` }}</span>
+          <span class="flex-1">{{ index + 1 }}. {{ orderedName(id) }}</span>
           <button type="button" class="btn btn-secondary" :disabled="index === 0" :aria-label="t('keys.smartSwitch.up')" @click="move(index, -1)">↑</button>
           <button type="button" class="btn btn-secondary" :disabled="index === modelValue.group_ids.length - 1" :aria-label="t('keys.smartSwitch.down')" @click="move(index, 1)">↓</button>
           <button type="button" class="btn btn-secondary" :aria-label="t('keys.smartSwitch.remove')" @click="toggle(id)">×</button>
@@ -39,12 +41,24 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Group, KeySmartSwitchPolicy } from '@/types'
+import { isAskGroup } from '@/utils/market'
 const props = defineProps<{ modelValue: KeySmartSwitchPolicy; groups: Group[]; groupId: number | null; used?: number }>()
 const emit = defineEmits<{ 'update:modelValue': [value: KeySmartSwitchPolicy] }>()
 const { t } = useI18n()
 const base = computed(() => props.groups.find(group => group.id === props.groupId))
-const supported = computed(() => !!base.value && ['anthropic', 'openai'].includes(base.value.platform) && !base.value.hosted_usage_enabled)
-const available = computed(() => props.groups.filter(group => supported.value && group.platform === base.value?.platform && !group.hosted_usage_enabled))
+/** Free-price (ask) tiers never take part in smart switching: neither as the key's base group nor as a candidate. */
+const askBase = computed(() => isAskGroup(base.value))
+const supported = computed(() => !!base.value && ['anthropic', 'openai'].includes(base.value.platform) && !base.value.hosted_usage_enabled && !askBase.value)
+const candidates = computed(() => props.groups.filter(group => supported.value && group.platform === base.value?.platform && !group.hosted_usage_enabled))
+const available = computed(() => candidates.value.filter(group => !isAskGroup(group)))
+/** Some groups of this platform are not offered because they are free-price tiers. */
+const askHidden = computed(() => candidates.value.some(group => isAskGroup(group)))
+/** A chosen group that is gone, or (saved earlier) a free-price tier, is marked unavailable. */
+function orderedName(id: number): string {
+  const group = props.groups.find(g => g.id === id)
+  if (!group) return `${id} (${t('keys.smartSwitch.unavailable')})`
+  return isAskGroup(group) ? `${group.name} (${t('keys.smartSwitch.unavailable')})` : group.name
+}
 function setEnabled(event: Event) {
   emit('update:modelValue', { ...props.modelValue, enabled: (event.target as HTMLInputElement).checked })
 }

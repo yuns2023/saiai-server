@@ -20,6 +20,13 @@ describe('account write errors', () => {
     await expect(update(3, {} as never)).rejects.toMatchObject({ message: 'T:admin.accounts.errors.selfOnboardedTypeLocked' })
   })
 
+  it('says plainly that a free-price tier takes no administrator-bound accounts', async () => {
+    http.put.mockRejectedValue({ status: 400, reason: 'MARKET_ASK_ADMIN_MEMBER_FORBIDDEN', message: 'x' })
+    await expect(update(3, {} as never)).rejects.toMatchObject({ reason: 'MARKET_ASK_ADMIN_MEMBER_FORBIDDEN', message: 'T:market.errors.MARKET_ASK_ADMIN_MEMBER_FORBIDDEN' })
+    http.post.mockRejectedValue({ status: 400, reason: 'MARKET_ASK_ADMIN_MEMBER_FORBIDDEN', message: 'x' })
+    await expect(create({} as never)).rejects.toMatchObject({ message: 'T:market.errors.MARKET_ASK_ADMIN_MEMBER_FORBIDDEN' })
+  })
+
   it('passes other errors through unchanged', async () => {
     const err = { status: 500, message: 'boom' }
     http.put.mockRejectedValue(err)

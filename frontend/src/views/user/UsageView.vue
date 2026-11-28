@@ -476,9 +476,9 @@
             <span class="font-semibold text-cyan-300">{{ getUsageServiceTierLabel(tooltipData?.service_tier, t) }}</span>
           </div>
           <div class="flex items-center justify-between gap-6">
-            <span class="text-gray-400">{{ t('usage.rate') }}</span>
-            <span class="font-semibold text-blue-400"
-              >{{ (tooltipData?.rate_multiplier ?? 1).toFixed(2) }}x</span
+            <span class="text-gray-400" data-testid="usage-rate-label">{{ usageRateText(tooltipData).ask ? t('usage.dealPrice') : t('usage.rate') }}</span>
+            <span class="font-semibold text-blue-400" data-testid="usage-rate-value"
+              >{{ usageRateText(tooltipData).text }}</span
             >
           </div>
           <div class="flex items-center justify-between gap-6">
@@ -554,6 +554,7 @@ import { usageLongContext } from '@/utils/usageLongContext'
 import LongContextIndicator from '@/components/common/LongContextIndicator.vue'
 import InputContextIndicator from '@/components/common/InputContextIndicator.vue'
 import { resolveUsageRequestType } from '@/utils/usageRequestType'
+import { askRateCsv, usagePricingCsv, usageRateText } from '@/utils/market'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -914,7 +915,8 @@ const exportToCSV = async () => {
       'Original Cost',
       t('hostedUsage.reference'),
       'First Token (ms)',
-      'Duration (ms)'
+      'Duration (ms)',
+      t('usage.pricingMode')
     ]
     const rows = allLogs.map((log) =>
       [
@@ -929,7 +931,7 @@ const exportToCSV = async () => {
         log.output_tokens,
         log.cache_read_tokens,
         log.cache_creation_tokens,
-        log.rate_multiplier,
+        askRateCsv(log) ?? log.rate_multiplier,
         log.model_rate_multiplier ?? 1,
         log.user_payg_discount_multiplier ?? 1,
         log.account_payg_discount_multiplier ?? 1,
@@ -938,7 +940,8 @@ const exportToCSV = async () => {
         log.total_cost.toFixed(8),
         log.metered_cost?.toFixed(8) ?? '',
         log.first_token_ms ?? '',
-        log.duration_ms
+        log.duration_ms,
+        usagePricingCsv(log, t)
       ].map(escapeCsvCell)
     )
 

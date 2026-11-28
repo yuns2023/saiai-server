@@ -134,13 +134,16 @@ export async function getById(id: number): Promise<Account> {
  * @returns Created account
  */
 /**
- * Account write errors from hosted self-onboarding rules, in the admin's
- * language: callers show `message`, so it is replaced; `reason` stays.
+ * Account write errors from hosted self-onboarding (and free-price tier
+ * binding) rules, in the admin's language: callers show `message`, so it is
+ * replaced; `reason` stays.
  */
 const LOCALIZED_ACCOUNT_REASONS: Record<string, string> = {
   UPSTREAM_ACCOUNT_ALREADY_EXISTS: 'admin.accounts.errors.upstreamAccountAlreadyExists',
   SELF_ONBOARDED_ACCOUNT_REQUIRES_PROXY: 'admin.accounts.errors.selfOnboardedRequiresProxy',
-  SELF_ONBOARDED_ACCOUNT_TYPE_LOCKED: 'admin.accounts.errors.selfOnboardedTypeLocked'
+  SELF_ONBOARDED_ACCOUNT_TYPE_LOCKED: 'admin.accounts.errors.selfOnboardedTypeLocked',
+  // Binding an account to a free-price (ask) tier: only owner-shared accounts belong there.
+  MARKET_ASK_ADMIN_MEMBER_FORBIDDEN: 'market.errors.MARKET_ASK_ADMIN_MEMBER_FORBIDDEN'
 }
 
 export function localizeAccountWriteError(err: unknown): unknown {

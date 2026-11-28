@@ -3,7 +3,7 @@
  * exact decimal arithmetic for earnings (the ledger keeps 10 decimals, more
  * than lib/decimal handles).
  */
-import type { OwnerEarnings, OwnerMarketView } from '@/api/market'
+import type { MarketTierOption, OwnerEarnings, OwnerMarketView } from '@/api/market'
 
 /* ---------- Status and reasons ---------- */
 
@@ -73,9 +73,162 @@ export function visibleReasons(v: OwnerMarketView): string[] {
   return out
 }
 
-/** Tiers the owner can pick: live and not already an admin binding. */
+/** Tiers the owner can pick: live, not already an admin binding, and (an ask tier) while free pricing is open. */
 export function pickableTiers(v: OwnerMarketView) {
-  return v.allowed_tiers.filter((t) => t.available && !t.admin_member)
+  return v.allowed_tiers.filter((t) => t.available && !t.admin_member && (!isAskTier(t) || v.free_pricing_enabled === true))
+}
+
+/* ---------- Free pricing (自由价) ---------- */
+
+/** An ask tier: the owner sets the sell price (older servers send no pricing: fixed). */
+export function isAskTier(t: Pick<MarketTierOption, 'pricing'> | null | undefined): boolean {
+  return t?.pricing === 'ask'
+}
+
+/** The plan offers both fixed and ask tiers (moving between them is a 共享 / 自用 switch). */
+export function mixedPricing(v: OwnerMarketView): boolean {
+  return v.allowed_tiers.some(isAskTier) && v.allowed_tiers.some((t) => !isAskTier(t))
+}
+
+/** The ask range of a tier, when all three bounds are readable. */
+export interface AskRange {
+  min: string
+  max: string
+  step: string
+}
+
+export function tierAskRange(t: Pick<MarketTierOption, 'ask_min' | 'ask_max' | 'ask_step'> | null | undefined): AskRange | null {
+  if (!t) return null
+  const r = { min: t.ask_min ?? '', max: t.ask_max ?? '', step: t.ask_step ?? '' }
+  return rateUnits(r.min) !== null && rateUnits(r.max) !== null && rateUnits(r.step) !== null ? r : null
+}
+
+/** Prices are multiples of the standard price with at most 4 decimals, counted here in units of 0.0001. */
+const RATE_SCALE = 4
+const RATE_RE = /^(\d{1,6})(?:\.(\d{1,4}))?$/
+
+/** 0.0001 units of a plain non-negative decimal string with at most 4 decimals; null otherwise. */
+export function rateUnits(s: string | null | undefined): number | null {
+  if (typeof s !== 'string') return null
+  const m = RATE_RE.exec(s.trim())
+  if (!m) return null
+  return Number(m[1]) * 10 ** RATE_SCALE + Number((m[2] ?? '').padEnd(RATE_SCALE, '0'))
+}
+
+function unitsText(u: number, minDigits: number): string {
+  const int = Math.floor(u / 10 ** RATE_SCALE)
+  const frac = String(u % 10 ** RATE_SCALE).padStart(RATE_SCALE, '0').replace(/0+$/, '').padEnd(minDigits, '0')
+  return frac ? `${int}.${frac}` : String(int)
+}
+
+/**
+ * A price for display: trailing zeros trimmed down to 2 places ("0.2000" → "0.20", "0.125" → "0.125",
+ * "1" → "1.00"); unreadable text is shown as it came, empty as "—".
+ */
+export function priceText(s: string | null | undefined): string {
+  const u = rateUnits(s)
+  if (u === null) return typeof s === 'string' && s.trim() ? s.trim() : '—'
+  return unitsText(u, 2)
+}
+
+export type AskProblem = 'empty' | 'invalid' | 'decimals' | 'range' | 'grid'
+
+function readPrice(input: string): { units: number } | { problem: 'empty' | 'invalid' | 'decimals' } {
+  const s = input.trim()
+  if (!s) return { problem: 'empty' }
+  if (/^\d+\.\d{5,}$/.test(s)) return { problem: 'decimals' }
+  const u = rateUnits(s)
+  if (u === null || u <= 0) return { problem: 'invalid' }
+  return { units: u }
+}
+
+/**
+ * Checks a typed sell price against the tier's range: > 0, at most 4 decimals, min ≤ ask ≤ max and
+ * on the grid counted from min ((ask − min) a multiple of step). Returns the normalised price ("0.35")
+ * or the problem. Without a readable range only the number itself is checked (the server decides).
+ */
+export function checkAsk(input: string, range: AskRange | null): { ask: string } | { problem: AskProblem } {
+  const read = readPrice(input)
+  if ('problem' in read) return read
+  if (range) {
+    const min = rateUnits(range.min) as number
+    const max = rateUnits(range.max) as number
+    const step = rateUnits(range.step) as number
+    if (read.units < min || read.units > max) return { problem: 'range' }
+    if (step > 0 && (read.units - min) % step !== 0) return { problem: 'grid' }
+  }
+  return { ask: unitsText(read.units, 0) }
+}
+
+/** Same price, compared exactly ("0.35" = "0.3500"); false when either is unreadable. */
+export function samePrice(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = rateUnits(a)
+  return x !== null && x === rateUnits(b)
+}
+
+/* ---------- Buyer side: the 最高价 of a key on an ask tier ---------- */
+
+interface PricedGroup {
+  market_pricing?: string | null
+  market_ask_min?: string | null
+  market_ask_max?: string | null
+  market_ask_step?: string | null
+}
+
+/** A group (as offered to buyers) that is an ask tier: keys bound to it need a 最高价. */
+export function isAskGroup(g: PricedGroup | null | undefined): boolean {
+  return g?.market_pricing === 'ask'
+}
+
+/** The sell price range of an ask tier group, when readable. */
+export function groupAskRange(g: PricedGroup | null | undefined): AskRange | null {
+  if (!isAskGroup(g)) return null
+  return tierAskRange({ ask_min: g?.market_ask_min, ask_max: g?.market_ask_max, ask_step: g?.market_ask_step })
+}
+
+export type CapProblem = 'empty' | 'invalid' | 'decimals' | 'belowMin'
+
+/**
+ * Checks a typed 最高价: > 0, at most 4 decimals and not below the tier's lowest sell price (it may be
+ * above the highest one, and need not be on the grid). Returns the normalised price or the problem.
+ */
+export function checkCap(input: string, min: string | null | undefined): { cap: string } | { problem: CapProblem } {
+  const read = readPrice(input)
+  if ('problem' in read) return read
+  const lo = rateUnits(min)
+  if (lo !== null && read.units < lo) return { problem: 'belowMin' }
+  return { cap: unitsText(read.units, 0) }
+}
+
+/** The key error codes of free pricing with their own text (under keys.market.errors). */
+export const KEY_MARKET_ERROR_CODES = ['MARKET_CAP_REQUIRED', 'MARKET_CAP_BELOW_MIN', 'MARKET_CAP_INVALID', 'MARKET_ASK_SMART_SWITCH_FORBIDDEN'] as const
+
+/** A stored 最高价 below the tier's lowest sell price (the tier minimum was raised): every save of the key is refused until it is raised. */
+export function capBelowMin(cap: string | null | undefined, g: PricedGroup | null | undefined): boolean {
+  const c = rateUnits(cap)
+  const lo = rateUnits(groupAskRange(g)?.min)
+  return isAskGroup(g) && c !== null && lo !== null && c < lo
+}
+
+/** Plain text for a refused key save on an ask tier, or '' when the error is not one of those. */
+export function keyMarketErrorText(err: unknown, t: (key: string, values?: Record<string, unknown>) => string): string {
+  const code = errorCode(err)
+  if (!(KEY_MARKET_ERROR_CODES as readonly string[]).includes(code)) return ''
+  const min = ((err ?? {}) as ErrLike).metadata?.min
+  if (code === 'MARKET_CAP_BELOW_MIN' && rateUnits(min) !== null) return t('keys.market.errors.MARKET_CAP_BELOW_MIN', { min: priceText(min) })
+  return t(code === 'MARKET_CAP_BELOW_MIN' ? 'keys.market.errors.MARKET_CAP_BELOW_MIN_NO_MIN' : `keys.market.errors.${code}`)
+}
+
+/** metadata.next_ask_change_at of MARKET_ASK_CHANGE_TOO_SOON, when it is a readable time. */
+export function errorNextAskChangeAt(err: unknown): string | null {
+  const at = ((err ?? {}) as ErrLike).metadata?.next_ask_change_at
+  return typeof at === 'string' && at && !Number.isNaN(Date.parse(at)) ? at : null
+}
+
+/** The valid range a MARKET_ASK_INVALID refusal names (metadata min / max / step), when readable. */
+export function errorAskRange(err: unknown): AskRange | null {
+  const m = ((err ?? {}) as ErrLike).metadata
+  return m ? tierAskRange({ ask_min: m.min, ask_max: m.max, ask_step: m.step }) : null
 }
 
 /** Upstream 5h / 7d utilization in percent; null = unknown (no sample). */
@@ -98,6 +251,9 @@ export const MARKET_ERROR_CODES = [
   'MARKET_LISTING_REVOKED',
   'MARKET_ACCOUNT_NOT_ELIGIBLE',
   'MARKET_INVALID_PARAMS',
+  'MARKET_ASK_INVALID',
+  'MARKET_ASK_CHANGE_TOO_SOON',
+  'MARKET_FREE_PRICING_DISABLED',
   'HOSTED_ACCOUNT_NOT_FOUND',
   'MARKET_EARNING_INVALID_AMOUNT',
   'MARKET_EARNING_INVALID_REQUEST_ID',
@@ -142,6 +298,16 @@ function errorCode(err: unknown): string {
 /** A switch refused by the cooldown (429 MARKET_SWITCH_COOLDOWN; a bare 429 from elsewhere is not one). */
 export function isCooldownError(err: unknown): boolean {
   return errorCode(err) === 'MARKET_SWITCH_COOLDOWN'
+}
+
+/** 429 MARKET_ASK_CHANGE_TOO_SOON: the sell price was changed too recently (not a 共享 / 自用 cooldown). */
+export function isAskChangeTooSoonError(err: unknown): boolean {
+  return errorCode(err) === 'MARKET_ASK_CHANGE_TOO_SOON'
+}
+
+/** 400 MARKET_ASK_INVALID: the sell price is outside the tier's range or off its grid. */
+export function isAskInvalidError(err: unknown): boolean {
+  return errorCode(err) === 'MARKET_ASK_INVALID'
 }
 
 /** 400 MARKET_TIER_REQUIRED: the 套餐 has several tiers, one must be picked. */

@@ -188,12 +188,62 @@ describe('admin settings: sharing market', () => {
     expect(marketKeys(settingsApi.updateSettings.mock.calls[0][0])).toEqual({})
   })
 
+  it('free pricing: the switch and the price-change interval load, 0 minutes is a value, only edits are sent', async () => {
+    const free = { market_free_pricing_enabled: false, market_ask_change_min_interval_minutes: 90 }
+    settingsApi.getSettings.mockResolvedValue(stored(free))
+    settingsApi.updateSettings.mockImplementation(async (payload) => ({ ...stored(free), ...payload }))
+    const w = await mountView()
+    const toggle = w.get('[data-testid=market-free-pricing]')
+    const minutes = w.get('[data-testid=market-ask-change-interval]')
+    expect((toggle.element as HTMLInputElement).checked).toBe(false)
+    expect((minutes.element as HTMLInputElement).value).toBe('90')
+    expect(minutes.attributes('max')).toBe('1440')
+    await save(w)
+    expect(marketKeys(settingsApi.updateSettings.mock.calls[0][0])).toEqual({})
+
+    await toggle.setValue(true)
+    await minutes.setValue('0')
+    await save(w)
+    expect(marketKeys(settingsApi.updateSettings.mock.calls[1][0])).toEqual({ market_free_pricing_enabled: true, market_ask_change_min_interval_minutes: 0 })
+
+    // The saved values are what the form now compares against: nothing is re-sent.
+    await save(w)
+    expect(marketKeys(settingsApi.updateSettings.mock.calls[2][0])).toEqual({})
+  })
+
+  it('price-change interval out of 0..1440 blocks the save while the market is on', async () => {
+    settingsApi.getSettings.mockResolvedValue(stored({ market_ask_change_min_interval_minutes: 60 }))
+    const w = await mountView()
+    for (const value of ['1441', '-1', '2.5', '']) {
+      await w.get('[data-testid=market-ask-change-interval]').setValue(value)
+      await save(w)
+    }
+    expect(settingsApi.updateSettings).not.toHaveBeenCalled()
+    expect(appStore.showError).toHaveBeenCalledWith('market.settings.invalidField')
+    await w.get('[data-testid=market-ask-change-interval]').setValue('1440')
+    settingsApi.updateSettings.mockImplementation(async (payload) => ({ ...stored(), ...payload }))
+    await save(w)
+    expect(marketKeys(settingsApi.updateSettings.mock.calls[0][0])).toEqual({ market_ask_change_min_interval_minutes: 1440 })
+  })
+
+  it('a server without the free pricing keys: defaults (off, 60) show and are never written back by an unrelated save', async () => {
+    settingsApi.getSettings.mockResolvedValue(stored())
+    settingsApi.updateSettings.mockImplementation(async (payload) => ({ ...stored(), ...payload }))
+    const w = await mountView()
+    expect((w.get('[data-testid=market-free-pricing]').element as HTMLInputElement).checked).toBe(false)
+    expect((w.get('[data-testid=market-ask-change-interval]').element as HTMLInputElement).value).toBe('60')
+    await save(w)
+    expect(marketKeys(settingsApi.updateSettings.mock.calls[0][0])).toEqual({})
+  })
+
   it('a failed settings read blocks saving: market values are never written from defaults', async () => {
     settingsApi.getSettings.mockRejectedValue({ status: 500, message: 'boom' })
     const w = await mountView()
     expect((w.get('[data-testid=settings-save]').element as HTMLButtonElement).disabled).toBe(true)
     await w.get('[data-testid=market-cut-rate]').setValue('0')
     await w.get('[data-testid=market-switch-cooldown]').setValue('0')
+    await w.get('[data-testid=market-free-pricing]').setValue(true)
+    await w.get('[data-testid=market-ask-change-interval]').setValue('0')
     await save(w)
     expect(settingsApi.updateSettings).not.toHaveBeenCalled()
   })

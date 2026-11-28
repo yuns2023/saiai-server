@@ -3,6 +3,8 @@
  * Statement lines for usage records. Each line unfolds into its own receipt:
  * tokens × unit price per part, the standard total, every multiplier applied,
  * and the amount actually charged. This is the product's transparency promise.
+ * A line sold on a free-price tier shows its group factor as the 成交价 (the
+ * seller's locked price, 4 decimals) instead of the group rate.
  */
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -30,11 +32,23 @@ function billedLabel(type: number | undefined): string {
   return t('charge.billedOther')
 }
 
-function multipliers(row: UsageLog): Array<{ label: string; value: number }> {
-  const list = [{ label: t('charge.groupRate'), value: row.rate_multiplier ?? 1 }]
-  if (row.model_rate_multiplier != null && row.model_rate_multiplier !== 1) list.push({ label: t('charge.modelRate'), value: row.model_rate_multiplier })
-  if (row.user_payg_discount_multiplier != null && row.user_payg_discount_multiplier !== 1) list.push({ label: t('charge.userDiscount'), value: row.user_payg_discount_multiplier })
-  if (row.account_payg_discount_multiplier != null && row.account_payg_discount_multiplier !== 1) list.push({ label: t('charge.accountDiscount'), value: row.account_payg_discount_multiplier })
+/** Sold on a free-price tier: rate_multiplier is the locked sell price (成交价). */
+function isAsk(row: UsageLog): boolean {
+  return row.market_pricing_mode === 'ask'
+}
+
+/** The group factor of a line: the 成交价 with exactly 4 decimals on ask lines, the usual rate otherwise. */
+function groupFactor(row: UsageLog): string {
+  if (!isAsk(row)) return rate(row.rate_multiplier)
+  const v = row.rate_multiplier
+  return v == null || !Number.isFinite(v) ? '—' : `×${v.toFixed(4)}`
+}
+
+function multipliers(row: UsageLog): Array<{ label: string; text: string }> {
+  const list = [{ label: isAsk(row) ? t('charge.askRate') : t('charge.groupRate'), text: isAsk(row) ? groupFactor(row) : rate(row.rate_multiplier ?? 1) }]
+  if (row.model_rate_multiplier != null && row.model_rate_multiplier !== 1) list.push({ label: t('charge.modelRate'), text: rate(row.model_rate_multiplier) })
+  if (row.user_payg_discount_multiplier != null && row.user_payg_discount_multiplier !== 1) list.push({ label: t('charge.userDiscount'), text: rate(row.user_payg_discount_multiplier) })
+  if (row.account_payg_discount_multiplier != null && row.account_payg_discount_multiplier !== 1) list.push({ label: t('charge.accountDiscount'), text: rate(row.account_payg_discount_multiplier) })
   return list
 }
 
@@ -95,7 +109,9 @@ const totalTokens = (r: UsageLog) => r.input_tokens + r.output_tokens + r.cache_
             <td class="amount num hidden text-ink-2 sm:table-cell" :title="row.token_usage_source === 'unknown' ? t('charge.tokensUnknown') : undefined">
               {{ row.token_usage_source === 'unknown' ? '—' : compact(totalTokens(row), intlLocale()) }}
             </td>
-            <td class="amount num hidden text-ink-2 sm:table-cell">{{ rate(row.rate_multiplier) }}</td>
+            <td class="amount num hidden whitespace-nowrap text-ink-2 sm:table-cell" data-testid="charge-rate">
+              <span v-if="isAsk(row)" class="mr-1 text-xs text-ink-3">{{ t('charge.askRate') }}</span>{{ groupFactor(row) }}
+            </td>
             <td class="amount num font-medium">{{ cost(row.actual_cost) }}</td>
             <td class="text-right">
               <button
@@ -137,7 +153,7 @@ const totalTokens = (r: UsageLog) => r.input_tokens + r.output_tokens + r.cache_
                 <dl class="space-y-1.5 text-sm">
                   <div v-for="m in multipliers(row)" :key="m.label" class="flex justify-between gap-4">
                     <dt class="text-ink-2">{{ m.label }}</dt>
-                    <dd class="num">{{ rate(m.value) }}</dd>
+                    <dd class="num">{{ m.text }}</dd>
                   </div>
                   <div class="rule-double -mx-0 pt-0" />
                   <div class="flex items-baseline justify-between gap-4 pt-0.5">

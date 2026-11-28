@@ -49,6 +49,8 @@ export async function getById(id: number): Promise<ApiKey> {
  * @param quota - Optional quota limit in USD (0 = unlimited)
  * @param expiresInDays - Optional days until expiry (undefined = never expires)
  * @param rateLimitData - Optional rate limit fields and max concurrency
+ * @param smartSwitch - Optional smart switching policy
+ * @param marketMaxRate - 最高价 (decimal string) when the group is a free-price tier
  * @returns Created API key
  */
 export async function create(
@@ -60,9 +62,14 @@ export async function create(
   quota?: number,
   expiresInDays?: number,
   rateLimitData?: { rate_limit_5h?: number; rate_limit_1d?: number; rate_limit_7d?: number; max_concurrency?: number },
-  smartSwitch?: KeySmartSwitchPolicy
+  smartSwitch?: KeySmartSwitchPolicy,
+  marketMaxRate?: string
 ): Promise<ApiKey> {
   const payload: CreateApiKeyRequest = { name, smart_switch: smartSwitch }
+  // 最高价 of a key on a free-price tier (decimal string); omitted otherwise.
+  if (marketMaxRate) {
+    payload.market_max_rate = marketMaxRate
+  }
   if (groupId !== undefined) {
     payload.group_id = groupId
   }

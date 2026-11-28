@@ -2,7 +2,8 @@
 /**
  * 共享收益: what my shared accounts earned (frozen / available / converted),
  * the conversion of available earnings into ordinary balance, and the ledger.
- * The ledger names only my own account and model — never a buyer.
+ * The ledger names only my own account, model and (free-price tiers) the
+ * sell price of the sale — never a buyer.
  *
  * Conversion is idempotent on the server by (me, request_id). A conversion
  * (request id + amount) is recorded before it is sent — in the hosted store
@@ -19,7 +20,7 @@ import { marketApi, type OwnerEarningEntry, type OwnerEarnings } from '@/api/mar
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import { dateTime, shortTime } from '@/lib/format'
-import { canConvert, checkConvertAmount, floorToCents, marketErrorKey, newRequestId, usdExact } from '@/lib/market'
+import { canConvert, checkConvertAmount, floorToCents, marketErrorKey, newRequestId, priceText, usdExact } from '@/lib/market'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
@@ -333,7 +334,10 @@ onMounted(() => {
             <tbody v-else>
               <tr v-for="r in rows" :key="r.id" data-testid="earnings-row">
                 <td class="num whitespace-nowrap text-ink-2" :title="dateTime(r.created_at, intlLocale())">{{ shortTime(r.created_at, intlLocale()) }}</td>
-                <td class="whitespace-nowrap">{{ kindLabel(r.kind) }}</td>
+                <td class="whitespace-nowrap">
+                  {{ kindLabel(r.kind) }}
+                  <span v-if="r.ask_rate" class="num block text-xs text-ink-3" data-testid="earnings-ask-rate">{{ t('earnings.askRate', { ask: priceText(r.ask_rate) }) }}</span>
+                </td>
                 <td class="hidden whitespace-nowrap text-ink-2 sm:table-cell">{{ r.account_id != null ? t('earnings.accountRef', { id: r.account_id }) : '—' }}</td>
                 <td class="hidden max-w-[12rem] truncate font-mono text-xs leading-5 sm:table-cell" :title="r.model ?? ''">{{ r.model || '—' }}</td>
                 <td class="amount num font-medium">{{ usdExact(r.amount) }}</td>
