@@ -16,7 +16,8 @@ func TestUsageLogRequestBodyBytesInAllInsertPaths(t *testing.T) {
 	log := &service.UsageLog{RequestID: "body-bytes", APIKeyID: 2, RequestBodyBytes: &size}
 	prepared := prepareUsageLogInsert(log)
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
-	last := len(usageLogInsertArgTypes) - 1
+	// request_body_bytes is followed by market_pricing_mode.
+	last := len(usageLogInsertArgTypes) - 2
 	require.Equal(t, "bigint", usageLogInsertArgTypes[last])
 	want := sql.NullInt64{Int64: 12345, Valid: true}
 	require.Equal(t, want, prepared.args[last])
@@ -31,12 +32,12 @@ func TestUsageLogRequestBodyBytesInAllInsertPaths(t *testing.T) {
 	// input CTE column list, INSERT column list and SELECT ... FROM input.
 	require.Equal(t, 3, strings.Count(batchQuery, "request_body_bytes"))
 	require.Contains(t, batchQuery, "::bigint")
-	require.Equal(t, want, batchArgs[len(batchArgs)-1])
+	require.Equal(t, want, batchArgs[len(batchArgs)-2])
 
 	bestEffortQuery, bestEffortArgs := buildUsageLogBestEffortInsertQuery([]usageLogInsertPrepared{prepared})
 	require.Equal(t, 3, strings.Count(bestEffortQuery, "request_body_bytes"))
-	require.Equal(t, want, bestEffortArgs[len(bestEffortArgs)-1])
+	require.Equal(t, want, bestEffortArgs[len(bestEffortArgs)-2])
 
 	require.Equal(t, 1, strings.Count(usageLogSelectColumns, "request_body_bytes"))
-	require.True(t, strings.HasSuffix(usageLogSelectColumns, ", request_body_bytes, account_owner_user_id"))
+	require.True(t, strings.HasSuffix(usageLogSelectColumns, ", request_body_bytes, account_owner_user_id, market_pricing_mode"))
 }

@@ -499,7 +499,7 @@ func TestMarketAskFinalAdmissionReasons(t *testing.T) {
 		mutate(f)
 		got := reason(askSelection("0.35"), f)
 		require.Equal(t, want, got)
-		require.True(t, marketAskTerminalReason(got), got)
+		require.True(t, MarketAskTerminalReason(got), got)
 	}
 	for _, mutate := range []func(*MarketAuthoritativeFacts){moved, otherUser} {
 		f := askFacts("0.35", "0.4")
@@ -530,7 +530,7 @@ func TestMarketAskFinalAdmissionReasons(t *testing.T) {
 		got := reason(c.sel, c.f)
 		require.Equal(t, marketRefusalQuoteInvalid, got, name)
 		require.True(t, marketRefusalInvalidatesListing(got), name)
-		require.False(t, marketAskTerminalReason(got), name)
+		require.False(t, MarketAskTerminalReason(got), name)
 	}
 	f = askFacts("0.35", "0.4")
 	f.Listing.Version = 4

@@ -1694,7 +1694,7 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 			// current ask drive the reselection; a refusal no other seller
 			// can resolve ends the request.
 			marketAskObserve(ctx, account.ID, verdict.Facts)
-			if marketAskTerminalReason(reason) {
+			if MarketAskTerminalReason(reason) {
 				return &MarketAskTerminalError{Reason: reason}
 			}
 		}

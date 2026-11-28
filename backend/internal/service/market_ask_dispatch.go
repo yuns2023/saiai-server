@@ -105,9 +105,9 @@ func (e *MarketAskTerminalError) CapRequired() bool {
 	return e != nil && e.Reason == marketRefusalCapMissing
 }
 
-// marketAskTerminalReason: the refusals of an ask-tier admission that no
+// MarketAskTerminalReason: the refusals of an ask-tier admission that no
 // other seller can resolve.
-func marketAskTerminalReason(reason string) bool {
+func MarketAskTerminalReason(reason string) bool {
 	switch reason {
 	case marketRefusalFreePricingDisabled, marketRefusalKeyInactive, marketRefusalKeyMoved, marketRefusalCapMissing,
 		marketRefusalMarketDisabled, marketRefusalNotPriced:
