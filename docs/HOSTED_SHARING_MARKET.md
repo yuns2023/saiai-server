@@ -669,9 +669,18 @@ fixed-point `NUMERIC(10,4)`, exchanged as **decimal strings** with at most
 rounded; a JSON number is refused as malformed.
 
 **Groups.** `market_pricing` is `fixed` (every existing group, the tier's
-rate) or `ask`, chosen on create only (`POST /api/v1/admin/groups`
-`{"market_pricing":"ask","market_ask_min":"0.3","market_ask_max":"0.6",
-"market_ask_step":"0.05", "market_tier":true, "market_plan":"pro"}`). An
+rate) or `ask`, chosen on create only, for example:
+
+```json
+POST /api/v1/admin/groups
+{"name": "T1-Pro-Ask", "platform": "anthropic", "rate_multiplier": 1,
+ "subscription_type": "standard", "market_tier": true, "market_plan": "pro",
+ "market_pricing": "ask", "market_ask_min": "0.3", "market_ask_max": "0.6",
+ "market_ask_step": "0.05"}
+```
+
+(`rate_multiplier` must be > 0 like on every tier; it is not the price of
+an ask tier.) An
 ask group is a market tier with a plan and a complete range (min > 0, step
 > 0, min ≤ max); a fixed group has no range. The width need not be a
 multiple of the step; the allowed asks are min, min + step, … up to max

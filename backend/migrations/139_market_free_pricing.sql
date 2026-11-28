@@ -37,7 +37,7 @@
 --
 -- usage_logs.market_pricing_mode: 'fixed' | 'ask' | NULL (written by BE2).
 -- Catalog-only: nullable without a default, CHECK NOT VALID (usage_logs is
--- large on saiai.top; existing rows are NULL).
+-- large; existing rows are NULL).
 --
 -- Sizes and locks: groups, account_market_listings, the listing events and
 -- market_admissions hold tens to hundreds of rows (CHECK scans are trivial);

@@ -538,3 +538,25 @@ func requireMarketReasonApp(t *testing.T, err error, reason string) *infraerrors
 	requireMarketReason(t, err, reason)
 	return infraerrors.FromError(err)
 }
+
+type rejectingAskRateRepo struct {
+	marketTierRateRepo
+}
+
+func (r *rejectingAskRateRepo) SyncUserGroupRates(context.Context, int64, map[int64]*float64) error {
+	return ErrMarketAskOverrideForbidden
+}
+
+// A database refusal of an override on an ask tier (the precheck missed it,
+// e.g. no lookup) is reported, not swallowed as a 200.
+func TestUpdateUserReportsAskOverrideRefusal(t *testing.T) {
+	groups, _ := newMarketTierRepos()
+	users := &marketUserRepo{userRepoStub: userRepoStub{user: &User{ID: 5, Role: RoleUser, Status: StatusActive}}}
+	invalidator := &authCacheInvalidatorStub{}
+	svc := &adminServiceImpl{groupRepo: groups, userGroupRateRepo: &rejectingAskRateRepo{}, userRepo: users, authCacheInvalidator: invalidator}
+	rate := 0.0
+	_, err := svc.UpdateUser(context.Background(), 5, &UpdateUserInput{Status: StatusDisabled, GroupRates: map[int64]*float64{2: &rate}})
+	requireMarketReason(t, err, "MARKET_ASK_OVERRIDE_FORBIDDEN")
+	require.Equal(t, 1, users.updates, "the user change was committed")
+	require.Equal(t, []int64{5}, invalidator.userIDs, "and its cache invalidation still ran")
+}

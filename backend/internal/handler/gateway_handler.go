@@ -2589,6 +2589,13 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
+	// A free pricing tier has no platform accounts and (before BE2) no
+	// buyer path: 404 before the model block, the request shape, billing
+	// and device checks.
+	if apiKey.Group != nil && apiKey.Group.MarketTier && apiKey.Group.IsMarketAsk() {
+		h.errorResponse(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this group")
+		return
+	}
 	if apiKey.Group != nil && apiKey.Group.IsModelBlocked(parsedReq.Model) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", fmt.Sprintf("Model %s is not allowed for this group", parsedReq.Model))
 		return

@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/util/soraerror"
+	"go.uber.org/zap"
 )
 
 // AdminService interface defines admin management operations
@@ -854,7 +855,7 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 			// above) is reported after the committed user change is finished
 			// (cache invalidation, concurrency record); other failures keep
 			// the old log-only path.
-			if errors.Is(err, ErrMarketTierRateOverride) {
+			if errors.Is(err, ErrMarketTierRateOverride) || errors.Is(err, ErrMarketAskOverrideForbidden) {
 				rateErr = err
 			} else {
 				logger.LegacyPrintf("service.admin", "failed to sync user group rates: user_id=%d err=%v", user.ID, err)
@@ -2077,6 +2078,10 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 			for _, k := range keys {
 				s.authCacheInvalidator.InvalidateAuthCacheByKey(ctx, k)
 			}
+		} else {
+			// Committed move, stale auth snapshots until their TTL.
+			logger.FromContext(ctx).Warn("admin.replace_user_group_cache_invalidation_failed",
+				zap.Int64("user_id", userID), zap.Int64("old_group_id", oldGroupID), zap.Int64("new_group_id", newGroupID), zap.Error(keyErr))
 		}
 	}
 
