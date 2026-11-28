@@ -213,7 +213,8 @@ func settlementZeroReason(in *UsageSettlementInput, chargeOK bool) string {
 }
 
 // UsageSettlementMetricsSnapshot are process-local settlement counters:
-// shadow event failures/skips and the market (shared_sale) usage outcomes.
+// shadow event failures/skips, the market (shared_sale) usage outcomes and
+// billing counter updates skipped for a deleted row.
 type UsageSettlementMetricsSnapshot struct {
 	WriteFailures    uint64 `json:"write_failures"`
 	SkippedLowBudget uint64 `json:"skipped_low_budget"`
@@ -227,12 +228,24 @@ type UsageSettlementMetricsSnapshot struct {
 	// MarketQuoteRecoveryFailed: free pricing usage records whose locked
 	// quote could not be recovered by the worker (not billed).
 	MarketQuoteRecoveryFailed uint64 `json:"market_quote_recovery_failed"`
+	// DeletedCounterSkips: API key quota / rate limit and account quota
+	// updates skipped in committed charges because the key or the account
+	// was deleted after the request was authenticated (the charge itself
+	// committed; one charge can skip several).
+	DeletedCounterSkips uint64 `json:"deleted_counter_skips"`
 }
 
 var (
 	usageSettlementWriteFailures    atomic.Uint64
 	usageSettlementSkippedLowBudget atomic.Uint64
+	usageBillingDeletedCounterSkips atomic.Uint64
 )
+
+// RecordUsageBillingDeletedCounterSkip counts one counter update skipped in a
+// committed charge because its row was deleted, and returns the new total.
+func RecordUsageBillingDeletedCounterSkip() uint64 {
+	return usageBillingDeletedCounterSkips.Add(1)
+}
 
 // RecordUsageSettlementWriteFailure counts a shadow event write that was
 // rolled back to its savepoint while billing committed.
@@ -252,5 +265,6 @@ func GetUsageSettlementMetricsSnapshot() UsageSettlementMetricsSnapshot {
 		MarketCommitUnknown:   marketUsageCommitUnknown.Load(),
 
 		MarketQuoteRecoveryFailed: marketQuoteRecoveryFailures.Load(),
+		DeletedCounterSkips:       usageBillingDeletedCounterSkips.Load(),
 	}
 }
