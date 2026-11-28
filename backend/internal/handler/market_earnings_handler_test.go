@@ -35,8 +35,10 @@ func (r *earningsRepo) ListEntries(_ context.Context, owner, before int64, limit
 	r.owners = append(r.owners, owner)
 	account, event, model := int64(11), int64(5), "claude-test"
 	at := time.Unix(1_800_000_000, 0).UTC()
+	ask := decimal.RequireFromString("0.35")
 	return []service.OwnerEarningEntry{{ID: 9, OwnerUserID: owner, Kind: service.OwnerEarningEntryAccrue, Amount: decimal.RequireFromString("0.8"),
-		AvailableAt: &at, CreatedAt: at, Status: service.OwnerEarningStatusFrozen, AccountID: &account, Model: &model, SettlementEventID: &event}}, nil
+		AvailableAt: &at, CreatedAt: at, Status: service.OwnerEarningStatusFrozen, AccountID: &account, Model: &model, SettlementEventID: &event,
+		AskRate: &ask}}, nil
 }
 
 func (r *earningsRepo) Convert(_ context.Context, in service.OwnerEarningConvertInput) (*service.OwnerEarningConvertRecord, error) {
@@ -94,8 +96,11 @@ func TestMarketEarningsHandlerJSONAndOwnerScope(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &page))
 	require.Len(t, page.Items, 1)
 	require.Equal(t, int64(9), *page.NextCursor)
-	// No buyer, key, request, charged amount or ledger references for owners.
-	require.Equal(t, []string{"account_id", "amount", "available_at", "created_at", "id", "kind", "model", "status"}, jsonKeys(t, page.Items[0]))
+	// No buyer, key, request, charged amount, cap or ledger references for
+	// owners; the sale's locked ask (free pricing) is a decimal string.
+	require.Equal(t, []string{"account_id", "amount", "ask_rate", "available_at", "created_at", "id", "kind", "model", "status"}, jsonKeys(t, page.Items[0]))
+	require.Contains(t, string(page.Items[0]), `"ask_rate":"0.35"`)
+	require.NotContains(t, string(page.Items[0]), "cap")
 
 	w = httptest.NewRecorder()
 	newEarningsRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/hosted/earnings/convert",

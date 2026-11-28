@@ -85,7 +85,7 @@ func (h *GatewayHandler) writeMarketAskSelectionError(c *gin.Context, err error,
 		}
 		// Its own reason, never NO_SELLER_UNDER_CAP (raising the cap would
 		// not help): the generic answer.
-		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts: "+err.Error(), streamStarted)
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts: "+unavailable.Reason, streamStarted)
 		return true
 	}
 	return false
@@ -104,6 +104,6 @@ func (h *GatewayHandler) writeMarketAskTerminal(c *gin.Context, err error, strea
 		h.writeMarketCapRequiredResponse(c, streamStarted)
 		return true
 	}
-	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", terminal.Error(), streamStarted)
+	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts: "+terminal.Reason, streamStarted)
 	return true
 }
