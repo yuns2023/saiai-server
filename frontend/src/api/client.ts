@@ -82,6 +82,14 @@ apiClient.interceptors.request.use(
 
 // ==================== Response Interceptor ====================
 
+/** String-valued entries of an envelope `metadata` object (e.g. the bound a refusal names); undefined when none. */
+function stringMetadata(v: unknown): Record<string, string> | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (typeof x === 'string') out[k] = x
+  return Object.keys(out).length ? out : undefined
+}
+
 apiClient.interceptors.response.use(
   (response: AxiosResponse) => {
     // Unwrap standard API response format { code, message, data }
@@ -93,10 +101,12 @@ apiClient.interceptors.response.use(
       } else {
         // API error
         const reason = (apiResponse as { reason?: unknown }).reason
+        const metadata = stringMetadata((apiResponse as { metadata?: unknown }).metadata)
         return Promise.reject({
           status: response.status,
           code: apiResponse.code,
           ...(typeof reason === 'string' ? { reason } : {}),
+          ...(metadata ? { metadata } : {}),
           message: apiResponse.message || 'Unknown error'
         })
       }
@@ -265,12 +275,15 @@ apiClient.interceptors.response.use(
         }
       }
 
-      // Return structured error (reason: machine-readable code from the backend envelope, when set)
+      // Return structured error (reason: machine-readable code from the backend envelope, when set;
+      // metadata: its string details, e.g. the bound a refusal names)
+      const metadata = stringMetadata(apiData.metadata)
       return Promise.reject({
         status,
         code: apiData.code,
         error: apiData.error,
         ...(typeof apiData.reason === 'string' ? { reason: apiData.reason } : {}),
+        ...(metadata ? { metadata } : {}),
         message: apiData.message || apiData.detail || error.message
       })
     }

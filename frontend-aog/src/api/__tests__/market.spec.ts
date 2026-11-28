@@ -49,6 +49,24 @@ describe('marketApi (owner side)', () => {
     expect(http.put).toHaveBeenLastCalledWith('/hosted/owned-accounts/11/market', { listed: false })
   })
 
+  it('free pricing fields: ask_rate / next_ask_change_at default to null, free_pricing_enabled to false; PUT carries ask_rate', async () => {
+    http.get.mockResolvedValue({ data: { account_id: 11, market_enabled: true, status: 'unlisted', version: 1, allowed_tiers: [], unavailable_reasons: [], can_list: true } })
+    const old = await marketApi.getListing(11)
+    expect(old.ask_rate).toBeNull()
+    expect(old.next_ask_change_at).toBeNull()
+    expect(old.free_pricing_enabled).toBe(false)
+    http.get.mockResolvedValue({
+      data: { account_id: 11, market_enabled: true, status: 'listed', version: 4, allowed_tiers: [], unavailable_reasons: [], can_list: false, ask_rate: '0.3500', next_ask_change_at: '2026-11-28T10:00:00Z', free_pricing_enabled: true }
+    })
+    const v = await marketApi.getListing(11)
+    expect(v.ask_rate).toBe('0.3500')
+    expect(v.next_ask_change_at).toBe('2026-11-28T10:00:00Z')
+    expect(v.free_pricing_enabled).toBe(true)
+    http.put.mockResolvedValue({ data: { account_id: 11, status: 'listed', allowed_tiers: [], unavailable_reasons: [], can_list: false } })
+    await marketApi.setListing(11, { listed: true, group_id: 7, ask_rate: '0.35' })
+    expect(http.put).toHaveBeenLastCalledWith('/hosted/owned-accounts/11/market', { listed: true, group_id: 7, ask_rate: '0.35' })
+  })
+
   it('earnings, entries (keyset) and convert use the documented shapes', async () => {
     http.get.mockResolvedValueOnce({ data: { frozen: '1.2', available: '3.5', converted_total: '2', min_convert: '1', as_of: 'x' } })
     expect((await marketApi.earnings()).available).toBe('3.5')

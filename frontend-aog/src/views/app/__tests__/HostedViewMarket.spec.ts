@@ -238,13 +238,13 @@ describe('HostedView sharing market', () => {
     expect(block.find('[data-testid=market-next-switch]').exists()).toBe(false)
     // One tier: no picker, but the tier and its rate show before sharing; no reservation wording anywhere.
     expect(block.find('[data-testid=market-tier-4]').exists()).toBe(false)
-    expect(block.get('[data-testid=market-sell-tier]').text()).toBe('出售档位：T2-Max ×1.6')
+    expect(block.get('[data-testid=market-sell-tier]').text()).toBe('出售档位：T2-Max · 固定价 ×1.6')
     expect(block.text()).not.toContain('预留')
 
     await block.get('[data-testid=market-share]').trigger('click')
     expect(dialogOpen()).toBe(true)
     expect(block.get('dialog').text()).toContain('共享期间你的托管 Key 不能使用这个号；切换后 24 小时内不能切回。')
-    expect(block.get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售档位：T2-Max ×1.6')
+    expect(block.get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售档位：T2-Max · 固定价 ×1.6')
     // Cancel: nothing is sent.
     await block.get('dialog .btn-line').trigger('click')
     expect(dialogOpen()).toBe(false)
@@ -403,12 +403,12 @@ describe('HostedView sharing market', () => {
   it('the single tier is swapped while the confirmation is open (same version): nothing is sent, "档位已变化"', async () => {
     const w = await mountView({ views: { 11: view() } })
     await card(w).get('[data-testid=market-share]').trigger('click')
-    expect(card(w).get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售档位：T2-Max ×1.6')
+    expect(card(w).get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售档位：T2-Max · 固定价 ×1.6')
     market.getListing.mockResolvedValueOnce(view({ allowed_tiers: [{ group_id: 5, name: 'T2-Max-B', rate_multiplier: 1.9, available: true, admin_member: false }] }))
     useHostedStore().notifyListingChanged(11)
     await flushPromises()
     // The dialog still names what the owner was shown.
-    expect(card(w).get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售档位：T2-Max ×1.6')
+    expect(card(w).get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售档位：T2-Max · 固定价 ×1.6')
     await card(w).get('dialog .btn-primary').trigger('click')
     await flushPromises()
     expect(market.setListing).not.toHaveBeenCalled()

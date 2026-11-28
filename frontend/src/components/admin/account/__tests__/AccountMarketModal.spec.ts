@@ -57,6 +57,30 @@ beforeEach(() => {
 })
 
 describe('AccountMarketModal', () => {
+  it('free-price tiers show the sellers range instead of a rate (server list and preview)', async () => {
+    groups.getAll.mockResolvedValue([
+      ...tierGroups,
+      { id: 9, name: 'T3-Free', platform: 'anthropic', rate_multiplier: 1, status: 'active', market_tier: true, market_plan: 'max', market_pricing: 'ask', market_ask_min: '0.2000', market_ask_max: '0.6000', market_ask_step: '0.0500' }
+    ])
+    market.getListing.mockResolvedValue(view())
+    const preview = await mountModal()
+    await preview.get('[data-testid=market-plan]').setValue('max')
+    expect(preview.get('[data-testid=market-tier-9]').text()).toContain('T3-Free market.groupTier.askBadge:{"min":"0.20","max":"0.60"}')
+    expect(preview.get('[data-testid=market-tier-4]').text()).toContain('T2-Max ×1.6')
+    preview.unmount()
+
+    market.getListing.mockResolvedValue(
+      view({
+        listing: listing({ status: 'listed', selected_group_id: 9 }),
+        allowed_tiers: [{ group_id: 9, name: 'T3-Free', rate_multiplier: 1, available: true, admin_member: false, pricing: 'ask', ask_min: '0.3', ask_max: '0.5', ask_step: '0.1' }]
+      })
+    )
+    const stored = await mountModal()
+    expect(stored.get('[data-testid=market-tier-9]').text()).toContain('T3-Free market.groupTier.askBadge:{"min":"0.30","max":"0.50"}')
+    expect(stored.text()).toContain('market.account.sellingIn:{"tier":"T3-Free market.groupTier.askBadge:{\\"min\\":\\"0.30\\",\\"max\\":\\"0.50\\"}"}')
+    stored.unmount()
+  })
+
   it('new config: one 套餐 select with this platform\'s live plans, no tier checkboxes or reservations; saves PUT {plan}', async () => {
     market.getListing.mockResolvedValue(view())
     const w = await mountModal()

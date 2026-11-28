@@ -380,8 +380,8 @@
             <span class="font-semibold text-cyan-300">{{ getUsageServiceTierLabel(tooltipData?.service_tier, t) }}</span>
           </div>
           <div class="flex items-center justify-between gap-6">
-            <span class="text-gray-400">{{ t('usage.rate') }}</span>
-            <span class="font-semibold text-blue-400">{{ (tooltipData?.rate_multiplier ?? 1).toFixed(2) }}x</span>
+            <span class="text-gray-400" data-testid="usage-rate-label">{{ usageRateText(tooltipData).ask ? t('usage.dealPrice') : t('usage.rate') }}</span>
+            <span class="font-semibold text-blue-400" data-testid="usage-rate-value">{{ usageRateText(tooltipData).text }}</span>
           </div>
           <div class="flex items-center justify-between gap-6">
             <span class="text-gray-400">{{ t('usage.groupModelMultiplier') }}</span>
@@ -441,6 +441,7 @@ import { placeSidePanel } from '@/utils/sidePanelPlacement'
 import { useI18n } from 'vue-i18n'
 import { formatDateTime, formatReasoningEffort, getEffectiveReasoningEffort } from '@/utils/format'
 import { formatTokenPricePerMillion } from '@/utils/usagePricing'
+import { usageRateText } from '@/utils/market'
 import { usageLongContext } from '@/utils/usageLongContext'
 import InputContextIndicator from '@/components/common/InputContextIndicator.vue'
 import LongContextIndicator from '@/components/common/LongContextIndicator.vue'

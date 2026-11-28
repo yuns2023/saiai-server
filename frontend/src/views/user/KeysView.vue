@@ -102,11 +102,16 @@
                   :subscription-type="row.group.subscription_type"
                   :rate-multiplier="row.group.rate_multiplier"
                   :user-rate-multiplier="row.group.hosted_usage_enabled ? null : userGroupRates[row.group.id]"
+                  :show-rate="!isAskGroup(row.group)"
                 />
                 <span v-else class="text-sm text-gray-400 dark:text-dark-500">{{
                   t('keys.noGroup')
                 }}</span>
                 <span v-if="row.group?.hosted_usage_enabled" class="text-xs text-emerald-600" :title="t('hostedUsage.hint')" data-testid="hosted-fee-badge">{{ hostedFeeBadge(t, row.group.rate_multiplier) }}</span>
+                <span v-if="isAskGroup(row.group)" class="text-xs text-gray-600 dark:text-gray-300" data-testid="key-ask-badge">
+                  {{ askGroupText(row.group) }} ·
+                  <span :class="capText(row).bad && 'text-red-600 dark:text-red-400'" data-testid="key-cap-shown">{{ capText(row).text }}</span>
+                </span>
                 <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.selectGroup') }}</span>
                 <svg
                   class="h-3.5 w-3.5 text-gray-400 opacity-60 transition-opacity group-hover/dropdown:opacity-100"
@@ -424,6 +429,23 @@
               />
             </template>
           </Select>
+        </div>
+
+        <div v-if="formAskGroup" data-testid="key-cap">
+          <label class="input-label" for="key-market-max-rate">{{ t('keys.market.capLabel') }} <span class="text-red-500">*</span></label>
+          <input
+            id="key-market-max-rate"
+            v-model="formData.market_max_rate"
+            type="text"
+            inputmode="decimal"
+            autocomplete="off"
+            :class="['input w-40', capError && 'input-error']"
+            data-testid="key-cap-input"
+            @input="capTouched = true"
+          />
+          <p class="input-hint">{{ t('keys.market.capHint') }}</p>
+          <p v-if="formAskRange" class="input-hint" data-testid="key-cap-range">{{ t('keys.market.capRange', { min: priceText(formAskRange.min), max: priceText(formAskRange.max) }) }}</p>
+          <p v-if="capError" class="mt-1 text-xs text-red-600 dark:text-red-400" data-testid="key-cap-error">{{ capError }}</p>
         </div>
 
         <KeySmartSwitchEditor v-model="formData.smart_switch" :groups="groups" :group-id="formData.group_id" :used="selectedKey?.smart_switch_payg_used" />
@@ -1040,6 +1062,7 @@ import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
 import { hostedFeeBadge } from '@/utils/hostedUsage'
+import { capBelowMin, checkCap, groupAskRange, isAskGroup, keyMarketErrorText, policyBlocksAsk, priceText, samePrice } from '@/utils/market'
 
 // Helper to format date for datetime-local input
 const formatDateTimeLocal = (isoDate: string): string => {
@@ -1052,7 +1075,8 @@ interface GroupOption {
   value: number
   label: string
   description: string | null
-  rate: number
+  /** undefined on a free-price (ask) tier: its price is the seller's, shown in the description instead. */
+  rate: number | undefined
   userRate: number | null
   subscriptionType: SubscriptionType
   platform: GroupPlatform
@@ -1162,6 +1186,8 @@ const formData = ref({
   rate_limit_1d: null as number | null,
   rate_limit_7d: null as number | null,
   max_concurrency: DEFAULT_KEY_MAX_CONCURRENCY as number | string,
+  /** 最高价 as typed (only used while the group is a free-price tier). */
+  market_max_rate: '',
   enable_expiration: false,
   expiration_preset: '30' as '7' | '30' | '90' | 'custom',
   expiration_date: ''
@@ -1223,14 +1249,53 @@ const groupOptions = computed(() =>
   groups.value.map((group) => ({
     value: group.id,
     label: group.name,
-    description: group.description,
-    rate: group.rate_multiplier,
+    // A free-price tier shows its sellers' range instead of a rate (neither the rate nor an override applies).
+    description: isAskGroup(group) ? [askGroupText(group), group.description].filter(Boolean).join(' · ') : group.description,
+    rate: isAskGroup(group) ? undefined : group.rate_multiplier,
     // Hosted groups charge the group rate as a service fee; user overrides never apply.
-    userRate: group.hosted_usage_enabled ? null : userGroupRates.value[group.id] ?? null,
+    userRate: group.hosted_usage_enabled || isAskGroup(group) ? null : userGroupRates.value[group.id] ?? null,
     subscriptionType: group.subscription_type,
     platform: group.platform
   }))
 )
+
+/* ---------- 最高价 (free-price tiers) ---------- */
+
+function askGroupText(g: Group | null | undefined): string {
+  const r = groupAskRange(g)
+  return r ? t('keys.market.askGroupRate', { min: priceText(r.min), max: priceText(r.max) }) : t('keys.market.askGroupRateNoRange')
+}
+
+/** What the key list says about the 最高价: missing and too low (tier minimum raised) are flagged. */
+function capText(k: ApiKey): { text: string; bad: boolean } {
+  if (!k.market_max_rate) return { text: t('keys.market.capMissing'), bad: true }
+  if (capBelowMin(k.market_max_rate, k.group)) {
+    return { text: t('keys.market.capTooLow', { cap: priceText(k.market_max_rate), min: priceText(groupAskRange(k.group)?.min) }), bad: true }
+  }
+  return { text: t('keys.market.capShown', { cap: priceText(k.market_max_rate) }), bad: false }
+}
+
+/** The stored 最高价 as an editable text ("0.4000" → "0.4"). */
+function storedCap(v: string | null | undefined): string {
+  if (!v) return ''
+  const c = checkCap(v, null)
+  return 'cap' in c ? c.cap : v
+}
+
+/** The group picked in the form: one offered here, else the edited key's own. */
+const formGroup = computed<Group | null>(() =>
+  groups.value.find((g) => g.id === formData.value.group_id) ??
+  (selectedKey.value?.group && selectedKey.value.group.id === formData.value.group_id ? selectedKey.value.group : null)
+)
+const formAskGroup = computed(() => isAskGroup(formGroup.value))
+const formAskRange = computed(() => groupAskRange(formGroup.value))
+const capTouched = ref(false)
+const capCheck = computed(() => (formAskGroup.value ? checkCap(formData.value.market_max_rate, formAskRange.value?.min) : null))
+const capError = computed(() => {
+  const c = capCheck.value
+  if (!c || !('problem' in c) || !capTouched.value) return ''
+  return t(`keys.market.cap_${c.problem}`, { min: priceText(formAskRange.value?.min) })
+})
 
 // Group dropdown search
 const groupSearchQuery = ref('')
@@ -1375,11 +1440,14 @@ const editKey = (key: ApiKey) => {
     rate_limit_1d: key.rate_limit_1d || null,
     rate_limit_7d: key.rate_limit_7d || null,
     max_concurrency: key.max_concurrency || DEFAULT_KEY_MAX_CONCURRENCY,
+    market_max_rate: storedCap(key.market_max_rate),
     enable_expiration: hasExpiration,
     expiration_preset: 'custom',
     expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
   }
   loadedSmartSwitch.value = JSON.stringify(formData.value.smart_switch)
+  // A stored 最高价 is checked at once: one below a raised tier minimum blocks every save until it is raised.
+  capTouched.value = !!key.market_max_rate
   showEditModal.value = true
 }
 
@@ -1392,7 +1460,8 @@ const toggleKeyStatus = async (key: ApiKey) => {
     )
     loadApiKeys()
   } catch (error) {
-    appStore.showError(t('keys.failedToUpdateStatus'))
+    // A key on an ask tier whose 最高价 is below the tier minimum is refused even for a status change.
+    appStore.showError(keyMarketErrorText(error, t) || t('keys.failedToUpdateStatus'))
   }
 }
 
@@ -1432,12 +1501,24 @@ const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
   dropdownPosition.value = null
   if (key.group_id === newGroupId) return
 
+  // A free-price tier needs a 最高价 the key does not have (or one below the tier's lowest price):
+  // finish the move in the edit dialog, with that group picked, instead of a request that must fail.
+  // A smart switching policy (enabled, or disabled but listing groups) is refused there too.
+  const target = groups.value.find((g) => g.id === newGroupId)
+  if (target && isAskGroup(target) && (!('cap' in checkCap(key.market_max_rate, groupAskRange(target)?.min)) || policyBlocksAsk(key.smart_switch))) {
+    editKey(key)
+    formData.value.group_id = newGroupId
+    capTouched.value = true
+    appStore.showInfo(t('keys.market.quickSwitchNeedsCap'))
+    return
+  }
+
   try {
     await keysAPI.update(key.id, { group_id: newGroupId })
     appStore.showSuccess(t('keys.groupChangedSuccess'))
     loadApiKeys()
   } catch (error) {
-    appStore.showError(t('keys.failedToChangeGroup'))
+    appStore.showError(keyMarketErrorText(error, t) || t('keys.failedToChangeGroup'))
   }
 }
 
@@ -1482,6 +1563,15 @@ const handleSubmit = async () => {
     return
   }
 
+  // A free-price tier needs a valid 最高价; other groups never send one (the stored value is kept).
+  capTouched.value = true
+  const cap = capCheck.value
+  if (cap && 'problem' in cap) {
+    appStore.showError(capError.value)
+    return
+  }
+  const marketMaxRate = cap && 'cap' in cap ? cap.cap : undefined
+
   // Parse IP lists only if IP restriction is enabled
   const parseIPList = (text: string): string[] =>
     text.split('\n').map(ip => ip.trim()).filter(ip => ip.length > 0)
@@ -1521,9 +1611,32 @@ const handleSubmit = async () => {
   // (create). The API returns a disabled placeholder for Keys without a stored
   // policy, so an ordinary save must omit it to keep the stored policy as is.
   const editing = showEditModal.value && !!selectedKey.value
-  const smartSwitch = (editing ? JSON.stringify(formData.value.smart_switch) !== loadedSmartSwitch.value : formData.value.smart_switch.enabled)
+  let smartSwitch = (editing ? JSON.stringify(formData.value.smart_switch) !== loadedSmartSwitch.value : formData.value.smart_switch.enabled)
     ? formData.value.smart_switch
     : undefined
+  // On a free-price tier the server refuses any policy that is enabled or still lists groups (also a
+  // disabled one): an enabled policy must be turned off here first; a disabled one is sent empty.
+  if (formAskGroup.value) {
+    if (formData.value.smart_switch.enabled) {
+      appStore.showError(t('keys.market.smartSwitchOff'))
+      return
+    }
+    if (policyBlocksAsk(formData.value.smart_switch) || (editing && policyBlocksAsk(selectedKey.value?.smart_switch))) {
+      smartSwitch = { ...formData.value.smart_switch, enabled: false, group_ids: [] }
+    }
+  } else {
+    // An ask tier among the candidates is refused too (also in a disabled policy): an enabled policy
+    // must drop it here (× in the list); a disabled one is sent without it.
+    const finalPolicy = smartSwitch ?? (editing ? selectedKey.value?.smart_switch : undefined)
+    const askIds = (finalPolicy?.group_ids ?? []).filter((id) => isAskGroup(groups.value.find((g) => g.id === id)))
+    if (finalPolicy && askIds.length) {
+      if (finalPolicy.enabled) {
+        appStore.showError(t('keys.market.errors.MARKET_ASK_SMART_SWITCH_FORBIDDEN'))
+        return
+      }
+      smartSwitch = { ...finalPolicy, group_ids: finalPolicy.group_ids.filter((id) => !askIds.includes(id)) }
+    }
+  }
 
   submitting.value = true
   try {
@@ -1542,6 +1655,8 @@ const handleSubmit = async () => {
         rate_limit_1d: rateLimitData.rate_limit_1d,
         rate_limit_7d: rateLimitData.rate_limit_7d,
         max_concurrency: maxConcurrency,
+        // Omitted = keep: sent only when changed on a free-price tier.
+        ...(marketMaxRate !== undefined && !samePrice(marketMaxRate, selectedKey.value.market_max_rate) ? { market_max_rate: marketMaxRate } : {})
       })
       appStore.showSuccess(t('keys.keyUpdatedSuccess'))
     } else {
@@ -1555,7 +1670,8 @@ const handleSubmit = async () => {
         quota,
         expiresInDays,
         { ...rateLimitData, max_concurrency: maxConcurrency },
-        smartSwitch
+        smartSwitch,
+        marketMaxRate
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
@@ -1567,7 +1683,7 @@ const handleSubmit = async () => {
     if (createdKey) openUseKeyModal(createdKey, true)
     loadApiKeys()
   } catch (error: any) {
-    const errorMsg = error.response?.data?.detail || t('keys.failedToSave')
+    const errorMsg = keyMarketErrorText(error, t) || error.response?.data?.detail || t('keys.failedToSave')
     appStore.showError(errorMsg)
     // Don't advance tour on error
   } finally {
@@ -1616,6 +1732,7 @@ const closeModals = () => {
     rate_limit_1d: null,
     rate_limit_7d: null,
     max_concurrency: DEFAULT_KEY_MAX_CONCURRENCY,
+    market_max_rate: '',
     enable_expiration: false,
     expiration_preset: '30',
     expiration_date: ''
@@ -1647,7 +1764,7 @@ const resetQuotaUsed = async () => {
       selectedKey.value.quota_used = 0
     }
   } catch (error: any) {
-    const errorMsg = error.response?.data?.detail || t('keys.failedToResetQuota')
+    const errorMsg = keyMarketErrorText(error, t) || error.response?.data?.detail || t('keys.failedToResetQuota')
     appStore.showError(errorMsg)
   }
 }
@@ -1678,7 +1795,7 @@ const resetRateLimitUsage = async () => {
       selectedKey.value = refreshedKey
     }
   } catch (error: any) {
-    const errorMsg = error.response?.data?.detail || t('keys.failedToResetRateLimit')
+    const errorMsg = keyMarketErrorText(error, t) || error.response?.data?.detail || t('keys.failedToResetRateLimit')
     appStore.showError(errorMsg)
   }
 }

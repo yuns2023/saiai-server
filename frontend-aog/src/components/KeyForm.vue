@@ -1,9 +1,14 @@
 <script setup lang="ts">
-/** Create or edit a key. Limits are tucked behind "More limits". */
+/**
+ * Create or edit a key. Limits are tucked behind "More limits". On a
+ * free-price (ask) tier the key needs a 最高价: only accounts selling at or
+ * below it serve the key, and it pays the actual sell price.
+ */
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey, Group } from '@/types'
 import { groupRateText } from '@/lib/hosted'
+import { checkCap, groupAskRange, isAskGroup, priceText } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 
 export interface KeyFormValue {
@@ -17,6 +22,8 @@ export interface KeyFormValue {
   rate_limit_7d: number | null
   ip_whitelist: string
   ip_blacklist: string
+  /** The checked 最高价 when the group is an ask tier; null otherwise (then it is not sent). */
+  market_max_rate: string | null
 }
 
 const props = defineProps<{ groups: Group[]; rates: Record<number, number>; initial?: ApiKey | null; busy?: boolean }>()
@@ -34,7 +41,8 @@ const form = reactive<KeyFormValue>({
   rate_limit_1d: k?.rate_limit_1d || null,
   rate_limit_7d: k?.rate_limit_7d || null,
   ip_whitelist: (k?.ip_whitelist ?? []).join('\n'),
-  ip_blacklist: (k?.ip_blacklist ?? []).join('\n')
+  ip_blacklist: (k?.ip_blacklist ?? []).join('\n'),
+  market_max_rate: null
 })
 const more = ref(!!(k && (k.rate_limit_5h || k.rate_limit_1d || k.rate_limit_7d || k.ip_whitelist?.length || k.ip_blacklist?.length)))
 
@@ -71,7 +79,31 @@ const rules: Record<'quota' | 'expires_in_days' | 'max_concurrency' | 'rate_limi
   rate_limit_7d: { min: 0 }
 }
 const badFields = computed(() => (Object.keys(rules) as Array<keyof typeof rules>).filter((k) => !readNum(form[k], rules[k]).ok))
-const valid = computed(() => form.name.trim().length > 0 && form.name.trim().length <= 100 && badFields.value.length === 0)
+
+/* ---------- 最高价 (ask tiers) ---------- */
+/** The picked group: one this UI offers, else the key's own (kept as a neutral option). */
+const pickedGroup = computed<Partial<Group> | null>(() => props.groups.find((g) => g.id === form.group_id) ?? (k?.group && k.group.id === form.group_id ? k.group : null))
+const askGroup = computed(() => isAskGroup(pickedGroup.value))
+const askRange = computed(() => groupAskRange(pickedGroup.value))
+/** The stored 最高价 as an editable text ("0.4000" → "0.4"). */
+function storedCap(v: string | null | undefined): string {
+  if (!v) return ''
+  const c = checkCap(v, null)
+  return 'cap' in c ? c.cap : v
+}
+const capInput = ref(storedCap(k?.market_max_rate))
+/** A stored 最高价 is checked at once: one below a raised tier minimum blocks every save until it is raised. */
+const capTouched = ref(!!k?.market_max_rate)
+const capCheck = computed(() => (askGroup.value ? checkCap(capInput.value, askRange.value?.min) : null))
+const capError = computed(() => {
+  const c = capCheck.value
+  if (!c || !('problem' in c) || !capTouched.value) return ''
+  return t(`keys.market.cap_${c.problem}`, { min: priceText(askRange.value?.min) })
+})
+
+const valid = computed(
+  () => form.name.trim().length > 0 && form.name.trim().length <= 100 && badFields.value.length === 0 && (!capCheck.value || 'cap' in capCheck.value)
+)
 
 const formEl = ref<HTMLFormElement | null>(null)
 const badInput = ref(false)
@@ -79,8 +111,10 @@ const badInput = ref(false)
 function submit(): void {
   // A half-typed number ("1e") reports value "" with validity.badInput; treat it as invalid, not as cleared.
   badInput.value = !!formEl.value && Array.from(formEl.value.querySelectorAll<HTMLInputElement>('input[type=number]')).some((i) => i.validity.badInput)
+  capTouched.value = true
   if (badInput.value || !valid.value || props.busy) return
-  const out: KeyFormValue = { ...form, name: form.name.trim() }
+  const cap = capCheck.value
+  const out: KeyFormValue = { ...form, name: form.name.trim(), market_max_rate: cap && 'cap' in cap ? cap.cap : null }
   for (const k of Object.keys(rules) as Array<keyof typeof rules>) out[k] = readNum(form[k], rules[k]).value
   emit('submit', out)
 }
@@ -100,6 +134,25 @@ function submit(): void {
           <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }} · {{ groupRateText(g, rates, t) }}</option>
         </select>
       </label>
+      <div v-if="askGroup" class="sm:col-span-2" data-testid="key-cap">
+        <label class="block">
+          <span class="label">{{ t('keys.market.capLabel') }} <span class="text-seal">*</span></span>
+          <input
+            v-model="capInput"
+            class="field num mt-1 w-40"
+            type="text"
+            inputmode="decimal"
+            autocomplete="off"
+            required
+            :aria-invalid="capError ? 'true' : undefined"
+            data-testid="key-cap-input"
+            @input="capTouched = true"
+          />
+        </label>
+        <p class="mt-1 text-xs text-ink-2">{{ t('keys.market.capHint') }}</p>
+        <p v-if="askRange" class="mt-0.5 text-xs text-ink-3" data-testid="key-cap-range">{{ t('keys.market.capRange', { min: priceText(askRange.min), max: priceText(askRange.max) }) }}</p>
+        <p v-if="capError" class="mt-1 text-xs text-seal" role="alert" data-testid="key-cap-error">{{ capError }}</p>
+      </div>
       <label class="block">
         <span class="label">{{ t('keys.quota') }} <span class="text-ink-3">· {{ t('keys.quotaHint') }}</span></span>
         <input v-model.number="form.quota" :aria-invalid="badFields.includes('quota') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" />

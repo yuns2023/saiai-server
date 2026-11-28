@@ -147,6 +147,10 @@ export interface SystemSettings {
   market_min_convert_usd: number
   /** Hours between two 自用 / 共享 switches of an owner (0..168, 0 = no limit). */
   market_mode_switch_cooldown_hours: number
+  /** Owners may list in free-price (ask) tiers and change their sell price (default off; unlisting always works). */
+  market_free_pricing_enabled: boolean
+  /** Minutes between two sell price changes of one listing (0..1440, default 60, 0 = no limit). */
+  market_ask_change_min_interval_minutes: number
 }
 
 export interface UpdateSettingsRequest {
@@ -239,6 +243,8 @@ export interface UpdateSettingsRequest {
   market_earning_freeze_days?: number
   market_min_convert_usd?: number
   market_mode_switch_cooldown_hours?: number
+  market_free_pricing_enabled?: boolean
+  market_ask_change_min_interval_minutes?: number
 }
 
 /**

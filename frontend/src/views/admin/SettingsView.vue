@@ -971,6 +971,13 @@
               </div>
               <Toggle v-model="form.market_enabled" data-testid="market-enabled" />
             </div>
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <label class="font-medium text-gray-900 dark:text-white">{{ t('market.settings.freePricing') }}</label>
+                <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('market.settings.freePricingHint') }}</p>
+              </div>
+              <Toggle v-model="form.market_free_pricing_enabled" data-testid="market-free-pricing" />
+            </div>
             <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
               <div>
                 <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('market.settings.cutRate') }}</label>
@@ -999,6 +1006,19 @@
                   data-testid="market-switch-cooldown"
                 />
                 <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">{{ t('market.settings.switchCooldownHint', { max: MARKET_SWITCH_COOLDOWN_MAX }) }}</p>
+              </div>
+              <div>
+                <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('market.settings.askChangeInterval') }}</label>
+                <input
+                  v-model.number="form.market_ask_change_min_interval_minutes"
+                  type="number"
+                  min="0"
+                  :max="MARKET_ASK_CHANGE_INTERVAL_MAX"
+                  step="1"
+                  class="input"
+                  data-testid="market-ask-change-interval"
+                />
+                <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">{{ t('market.settings.askChangeIntervalHint', { max: MARKET_ASK_CHANGE_INTERVAL_MAX }) }}</p>
               </div>
             </div>
           </div>
@@ -1807,7 +1827,7 @@ import type {
 } from '@/api/admin/settings'
 import type { AdminGroup, Proxy } from '@/types'
 import { APPROVE_LIMITS, HOSTED_FEE_RATE_MAX, validHostedFeeRate } from '@/api/admin/hostedApplications'
-import { MARKET_FREEZE_DAYS_MAX, MARKET_SWITCH_COOLDOWN_MAX, validCutRate, validIntIn, validMinConvert } from '@/utils/market'
+import { MARKET_ASK_CHANGE_INTERVAL_MAX, MARKET_FREEZE_DAYS_MAX, MARKET_SWITCH_COOLDOWN_MAX, validCutRate, validIntIn, validMinConvert } from '@/utils/market'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import Select from '@/components/common/Select.vue'
@@ -2003,7 +2023,9 @@ const form = reactive<SettingsForm>({
   market_platform_cut_rate: 0.2,
   market_earning_freeze_days: 7,
   market_min_convert_usd: 1,
-  market_mode_switch_cooldown_hours: 24
+  market_mode_switch_cooldown_hours: 24,
+  market_free_pricing_enabled: false,
+  market_ask_change_min_interval_minutes: 60
 })
 
 /* ---------- Sharing market ---------- */
@@ -2011,21 +2033,25 @@ const MARKET_NUMBER_KEYS = [
   'market_platform_cut_rate',
   'market_earning_freeze_days',
   'market_min_convert_usd',
-  'market_mode_switch_cooldown_hours'
+  'market_mode_switch_cooldown_hours',
+  'market_ask_change_min_interval_minutes'
 ] as const
 type MarketNumberKey = (typeof MARKET_NUMBER_KEYS)[number]
 /** Market values as last read from (or saved to) the server. */
 const marketLastRead = reactive({} as Record<MarketNumberKey, number>)
 const marketEnabledLastRead = ref(false)
+const marketFreePricingLastRead = ref(false)
 function rememberMarketNumbers() {
   for (const key of MARKET_NUMBER_KEYS) marketLastRead[key] = form[key]
   marketEnabledLastRead.value = form.market_enabled
+  marketFreePricingLastRead.value = form.market_free_pricing_enabled
 }
 
 /** The market keys whose value differs from what the server last returned (0 is a value, compared exactly). */
-function marketChanges(): Partial<Pick<SettingsForm, MarketNumberKey | 'market_enabled'>> {
-  const out: Partial<Pick<SettingsForm, MarketNumberKey | 'market_enabled'>> = {}
+function marketChanges(): Partial<Pick<SettingsForm, MarketNumberKey | 'market_enabled' | 'market_free_pricing_enabled'>> {
+  const out: Partial<Pick<SettingsForm, MarketNumberKey | 'market_enabled' | 'market_free_pricing_enabled'>> = {}
   if (form.market_enabled !== marketEnabledLastRead.value) out.market_enabled = form.market_enabled
+  if (form.market_free_pricing_enabled !== marketFreePricingLastRead.value) out.market_free_pricing_enabled = form.market_free_pricing_enabled
   for (const key of MARKET_NUMBER_KEYS) if (form[key] !== marketLastRead[key]) out[key] = form[key]
   return out
 }
@@ -2041,6 +2067,11 @@ function marketFieldChecks(): Array<{ key: MarketNumberKey; label: string; ok: b
       key: 'market_mode_switch_cooldown_hours',
       label: t('market.settings.switchCooldown'),
       ok: validIntIn(form.market_mode_switch_cooldown_hours, 0, MARKET_SWITCH_COOLDOWN_MAX)
+    },
+    {
+      key: 'market_ask_change_min_interval_minutes',
+      label: t('market.settings.askChangeInterval'),
+      ok: validIntIn(form.market_ask_change_min_interval_minutes, 0, MARKET_ASK_CHANGE_INTERVAL_MAX)
     }
   ]
 }

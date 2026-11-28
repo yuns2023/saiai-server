@@ -1,5 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { isMarketTierEligible, marketErrorCode, marketErrorText, marketPlanOptions, planTiers, validCutRate, validIntIn, validMarketPlan, validMinConvert } from '../market'
+import {
+  capBelowMin,
+  policyBlocksAsk,
+  checkAskRange,
+  checkCap,
+  groupAskRange,
+  isAskGroup,
+  isMarketTierEligible,
+  keyMarketErrorText,
+  marketErrorCode,
+  marketErrorText,
+  marketPlanOptions,
+  normalisePrice,
+  planTiers,
+  priceText,
+  samePrice,
+  usageRateText,
+  validCutRate,
+  validIntIn,
+  validMarketPlan,
+  validMinConvert
+} from '../market'
 
 const t = (key: string) => key
 
@@ -77,5 +98,84 @@ describe('market utils', () => {
     expect(marketErrorText({ reason: 'MARKET_PLAN_REQUIRES_TIER', message: 'x' }, t, 'f')).toBe('market.errors.MARKET_PLAN_REQUIRES_TIER')
     expect(marketErrorText({ reason: 'MARKET_PLAN_UNKNOWN', message: 'x' }, t, 'f')).toBe('market.errors.MARKET_PLAN_UNKNOWN')
     expect(marketErrorText({ reason: 'MARKET_PLAN_INVALID', message: 'x' }, t, 'f')).toBe('market.errors.MARKET_PLAN_INVALID')
+  })
+})
+
+describe('free pricing utils', () => {
+  it('ask range: each bound > 0 with ≤ 4 decimals, min ≤ max (width need not fit the step); normalised', () => {
+    expect(checkAskRange('0.2000', '0.6', '0.050')).toEqual({ range: { min: '0.2', max: '0.6', step: '0.05' } })
+    expect(checkAskRange('0.3', '0.3', '0.1')).toEqual({ range: { min: '0.3', max: '0.3', step: '0.1' } })
+    expect(checkAskRange('0.2', '0.5', '0.2')).toEqual({ range: { min: '0.2', max: '0.5', step: '0.2' } })
+    expect(checkAskRange('', '0.6', '0.05')).toEqual({ problem: 'empty', field: 'min' })
+    expect(checkAskRange('0', '0.6', '0.05')).toEqual({ problem: 'invalid', field: 'min' })
+    expect(checkAskRange('0.2', '0.60001', '0.05')).toEqual({ problem: 'decimals', field: 'max' })
+    expect(checkAskRange('0.2', '0.6', '0')).toEqual({ problem: 'invalid', field: 'step' })
+    expect(checkAskRange('0.7', '0.6', '0.05')).toEqual({ problem: 'order', field: 'max' })
+    expect(checkAskRange('1e-2', '0.6', '0.05')).toEqual({ problem: 'invalid', field: 'min' })
+  })
+
+  it('prices: display, normalisation, exact comparison', () => {
+    expect(priceText('0.2000')).toBe('0.20')
+    expect(priceText('0.125')).toBe('0.125')
+    expect(priceText(null)).toBe('—')
+    expect(normalisePrice('0.3500')).toBe('0.35')
+    expect(normalisePrice('abc')).toBeNull()
+    expect(samePrice('0.35', '0.3500')).toBe(true)
+    expect(samePrice(null, null)).toBe(false)
+  })
+
+  it('groups and caps', () => {
+    const ask = { market_pricing: 'ask', market_ask_min: '0.2000', market_ask_max: '0.6000', market_ask_step: '0.0500' }
+    expect(isAskGroup(ask)).toBe(true)
+    expect(isAskGroup({ market_pricing: 'fixed' })).toBe(false)
+    expect(isAskGroup(undefined)).toBe(false)
+    expect(groupAskRange(ask)).toEqual({ min: '0.2000', max: '0.6000', step: '0.0500' })
+    expect(checkCap('0.2', '0.2000')).toEqual({ cap: '0.2' })
+    expect(checkCap('0.99', '0.2000')).toEqual({ cap: '0.99' })
+    expect(checkCap('0.19', '0.2000')).toEqual({ problem: 'belowMin' })
+    expect(checkCap('', '0.2')).toEqual({ problem: 'empty' })
+    expect(checkCap(null, '0.2')).toEqual({ problem: 'empty' })
+  })
+
+  it('cap below a raised minimum; smart switching policies refused on an ask tier', () => {
+    const ask = { market_pricing: 'ask', market_ask_min: '0.2000', market_ask_max: '0.6000', market_ask_step: '0.0500' }
+    expect(capBelowMin('0.15', ask)).toBe(true)
+    expect(capBelowMin('0.2', ask)).toBe(false)
+    expect(capBelowMin(null, ask)).toBe(false)
+    expect(capBelowMin('0.15', { market_pricing: 'fixed' })).toBe(false)
+    expect(policyBlocksAsk({ enabled: true, group_ids: [] })).toBe(true)
+    expect(policyBlocksAsk({ enabled: false, group_ids: [3] })).toBe(true)
+    expect(policyBlocksAsk({ enabled: false, group_ids: [] })).toBe(false)
+    expect(policyBlocksAsk(undefined)).toBe(false)
+  })
+
+  it('usage lines: an ask line shows 4 decimals, others 2', () => {
+    expect(usageRateText({ rate_multiplier: 0.125, market_pricing_mode: 'ask' })).toEqual({ ask: true, text: '0.1250x' })
+    expect(usageRateText({ rate_multiplier: 1.6, market_pricing_mode: 'fixed' })).toEqual({ ask: false, text: '1.60x' })
+    expect(usageRateText({ rate_multiplier: 1.6 })).toEqual({ ask: false, text: '1.60x' })
+    expect(usageRateText(null)).toEqual({ ask: false, text: '1.00x' })
+    expect(usageRateText({ rate_multiplier: null, market_pricing_mode: 'ask' })).toEqual({ ask: true, text: '—' })
+  })
+
+  it('error texts: key refusals for users, and the same codes in admin calls', () => {
+    const tp = (key: string, p?: Record<string, unknown>) => (p ? `${key}:${JSON.stringify(p)}` : key)
+    expect(keyMarketErrorText({ reason: 'MARKET_CAP_BELOW_MIN', metadata: { min: '0.2500' } }, tp)).toBe('keys.market.errors.MARKET_CAP_BELOW_MIN:{"min":"0.25"}')
+    expect(keyMarketErrorText({ reason: 'MARKET_CAP_BELOW_MIN', metadata: { min: 'x' } }, tp)).toBe('keys.market.errors.MARKET_CAP_BELOW_MIN_NO_MIN')
+    expect(keyMarketErrorText({ reason: 'MARKET_ASK_SMART_SWITCH_FORBIDDEN' }, tp)).toBe('keys.market.errors.MARKET_ASK_SMART_SWITCH_FORBIDDEN')
+    expect(keyMarketErrorText({ reason: 'OTHER' }, tp)).toBe('')
+    for (const code of [
+      'MARKET_PRICING_IMMUTABLE',
+      'MARKET_ASK_RANGE_INVALID',
+      'MARKET_ASK_ROUTING_FORBIDDEN',
+      'MARKET_ASK_OVERRIDE_FORBIDDEN',
+      'MARKET_ASK_ADMIN_MEMBER_FORBIDDEN',
+      'MARKET_CAP_REQUIRED',
+      'MARKET_CAP_BELOW_MIN',
+      'MARKET_CAP_INVALID',
+      'MARKET_ASK_SMART_SWITCH_FORBIDDEN'
+    ]) {
+      expect(marketErrorCode({ reason: code })).toBe(code)
+      expect(marketErrorText({ reason: code, message: 'server words' }, t, 'fallback')).toBe(`market.errors.${code}`)
+    }
   })
 })

@@ -81,6 +81,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import type { AdminUser, AdminGroup } from '@/types'
+import { marketErrorCode, marketErrorText } from '@/utils/market'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -122,8 +123,10 @@ const handleReplace = async () => {
     appStore.showSuccess(t('admin.users.replaceGroupSuccess', { count: result.migrated_keys }))
     emit('success')
     emit('close')
-  } catch (error) {
+  } catch (error: any) {
     console.error('Failed to replace group:', error)
+    // A free-price target refuses the whole move when a key lacks a valid 最高价 (or uses smart switching).
+    appStore.showError(marketErrorCode(error) ? marketErrorText(error, t, t('admin.users.replaceGroupFailed')) : error?.message || t('admin.users.replaceGroupFailed'))
   } finally {
     submitting.value = false
   }

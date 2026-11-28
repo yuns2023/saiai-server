@@ -21,9 +21,17 @@
       >
         {{ t('admin.groups.hostedOverridesIgnored') }}
       </p>
+      <!-- A free-price tier takes no user rate overrides at all (buyers pay the owner's sell price): nothing to add. -->
+      <p
+        v-if="askTier"
+        class="rounded-lg bg-amber-50 px-4 py-2 text-sm text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
+        data-testid="ask-override-disabled"
+      >
+        {{ t('market.groupTier.askOverrideDisabled') }}
+      </p>
 
       <!-- 操作区 -->
-      <div class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+      <div v-if="!askTier" class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
         <!-- 添加用户 -->
         <h4 class="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
           {{ t('admin.groups.addUserRate') }}
@@ -249,7 +257,7 @@
 
 <script setup lang="ts">
 import UserIdentityTooltip from '@/components/admin/user/UserIdentityTooltip.vue'
-import { marketErrorCode, marketErrorText } from '@/utils/market'
+import { isAskGroup, marketErrorCode, marketErrorText } from '@/utils/market'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -275,6 +283,8 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const appStore = useAppStore()
+/** A free-price (ask) tier: the server refuses every override on it (also 0 and batch writes). */
+const askTier = computed(() => isAskGroup(props.group))
 
 const loading = ref(false)
 const saving = ref(false)

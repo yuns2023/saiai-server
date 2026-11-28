@@ -79,6 +79,7 @@
             <span v-if="row.market_tier" class="badge badge-success ml-2" data-testid="market-tier-badge">{{ t('market.groupTier.badge') }}</span>
             <span v-if="row.market_tier && row.market_plan" class="badge badge-primary ml-1" data-testid="market-plan-badge">{{ t('market.groupTier.planBadge', { plan: row.market_plan }) }}</span>
             <span v-else-if="row.market_tier" class="badge badge-warning ml-1" data-testid="market-no-plan-badge">{{ t('market.groupTier.noPlanBadge') }}</span>
+            <span v-if="row.market_tier && isAskGroup(row)" class="badge badge-gray ml-1" data-testid="market-ask-badge">{{ askBadgeText(row) }}</span>
           </template>
 
           <template #cell-platform="{ value }">
@@ -159,8 +160,10 @@
             </div>
           </template>
 
-          <template #cell-rate_multiplier="{ value }">
-            <span class="text-sm text-gray-700 dark:text-gray-300">{{ value }}x</span>
+          <template #cell-rate_multiplier="{ value, row }">
+            <!-- A free-price tier bills the sell price: its configured rate is not a price. -->
+            <span v-if="isAskGroup(row)" class="text-sm text-gray-500 dark:text-gray-400" :title="t('market.groupTier.askRateIgnored')" data-testid="group-rate-ask">—</span>
+            <span v-else class="text-sm text-gray-700 dark:text-gray-300">{{ value }}x</span>
           </template>
 
           <template #cell-is_exclusive="{ value }">
@@ -235,7 +238,10 @@
               <button
                 v-if="!isRetiredPlatform(row.platform)"
                 @click="handleRateMultipliers(row)"
-                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-purple-600 dark:hover:bg-dark-700 dark:hover:text-purple-400"
+                :disabled="isAskGroup(row)"
+                :title="isAskGroup(row) ? t('market.groupTier.askOverrideDisabled') : undefined"
+                data-testid="group-rate-overrides"
+                class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-purple-600 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-gray-500 dark:hover:bg-dark-700 dark:hover:text-purple-400"
               >
                 <Icon name="dollar" size="sm" />
                 <span class="text-xs">{{ t('admin.groups.rateMultipliers') }}</span>
@@ -312,7 +318,8 @@
           <p class="input-hint">{{ t('admin.groups.platformHint') }}</p>
         </div>
         <!-- 从分组复制账号 -->
-        <div v-if="copyAccountsGroupOptions.length > 0">
+        <p v-if="createAsk && copyAccountsGroupOptions.length > 0" class="input-hint" data-testid="copy-accounts-ask-disabled">{{ t('market.groupTier.askCopyAccountsDisabled') }}</p>
+        <div v-else-if="copyAccountsGroupOptions.length > 0">
           <div class="mb-1.5 flex items-center gap-1">
             <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
               {{ t('admin.groups.copyAccounts.title') }}
@@ -504,6 +511,33 @@
             >
               {{ t('market.groupTier.planInvalid') }}
             </p>
+          </div>
+          <div v-if="createForm.market_tier" class="mt-3" data-testid="market-pricing-section">
+            <span class="input-label">{{ t('market.groupTier.pricing') }} <span class="text-xs font-normal text-gray-500 dark:text-gray-400">· {{ t('market.groupTier.pricingImmutable') }}</span></span>
+            <div class="mt-1 flex flex-wrap gap-x-5 gap-y-1 text-sm text-gray-700 dark:text-gray-300" role="radiogroup" :aria-label="t('market.groupTier.pricing')">
+              <label class="flex items-center gap-2"><input v-model="createForm.market_pricing" type="radio" value="fixed" data-testid="market-pricing-fixed" />{{ t('market.groupTier.pricingFixed') }}</label>
+              <label class="flex items-center gap-2"><input v-model="createForm.market_pricing" type="radio" value="ask" data-testid="market-pricing-ask" />{{ t('market.groupTier.pricingAsk') }}</label>
+            </div>
+            <p class="input-hint">{{ t('market.groupTier.pricingHint') }}</p>
+            <template v-if="createForm.market_pricing === 'ask'">
+              <div class="mt-2 grid grid-cols-3 gap-3">
+                <label v-for="f in ASK_FIELDS" :key="f" class="block">
+                  <span class="input-label">{{ t(`market.groupTier.${ASK_LABELS[f]}`) }}</span>
+                  <input
+                    v-model.trim="createForm[`market_ask_${f}`]"
+                    type="text"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    :class="['input', createAskProblem && createAskProblem.field === f && 'input-error']"
+                    :data-testid="`market-ask-${f}`"
+                  />
+                </label>
+              </div>
+              <p class="input-hint">{{ t('market.groupTier.askRangeHint') }}</p>
+              <p v-if="createAskProblem" class="mt-1 text-xs text-red-600 dark:text-red-400" data-testid="market-ask-range-invalid">{{ askProblemText(createAskProblem) }}</p>
+              <p v-if="!formMarketPlan(createForm)" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="market-ask-needs-plan">{{ t('market.groupTier.askNeedsPlan') }}</p>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('market.groupTier.askRateIgnored') }}</p>
+            </template>
           </div>
         </div>
         <div class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
@@ -979,8 +1013,11 @@
           <div class="flex items-center gap-3 mb-3">
             <button
               type="button"
+              :disabled="createAsk"
+              data-testid="model-routing-toggle"
               @click="createForm.model_routing_enabled = !createForm.model_routing_enabled"
               :class="[
+                'disabled:cursor-not-allowed disabled:opacity-50',
                 'relative inline-flex h-6 w-11 items-center rounded-full transition-colors',
                 createForm.model_routing_enabled ? 'bg-primary-500' : 'bg-gray-300 dark:bg-dark-600'
               ]"
@@ -996,7 +1033,10 @@
               {{ createForm.model_routing_enabled ? t('admin.groups.modelRouting.enabled') : t('admin.groups.modelRouting.disabled') }}
             </span>
           </div>
-          <p v-if="!createForm.model_routing_enabled" class="text-xs text-gray-500 dark:text-gray-400 mb-3">
+          <p v-if="createAsk" class="mb-3 text-xs text-amber-600 dark:text-amber-400" data-testid="model-routing-ask-disabled">
+            {{ t('market.groupTier.askRoutingDisabled') }}
+          </p>
+          <p v-else-if="!createForm.model_routing_enabled" class="text-xs text-gray-500 dark:text-gray-400 mb-3">
             {{ t('admin.groups.modelRouting.disabledHint') }}
           </p>
           <p v-else class="text-xs text-gray-500 dark:text-gray-400 mb-3">
@@ -1172,7 +1212,8 @@
           <p class="input-hint">{{ t('admin.groups.platformNotEditable') }}</p>
         </div>
         <!-- 从分组复制账号（编辑时） -->
-        <div v-if="copyAccountsGroupOptionsForEdit.length > 0">
+        <p v-if="editAsk && copyAccountsGroupOptionsForEdit.length > 0" class="input-hint" data-testid="copy-accounts-ask-disabled">{{ t('market.groupTier.askCopyAccountsDisabled') }}</p>
+        <div v-else-if="copyAccountsGroupOptionsForEdit.length > 0">
           <div class="mb-1.5 flex items-center gap-1">
             <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
               {{ t('admin.groups.copyAccounts.title') }}
@@ -1334,7 +1375,7 @@
             <input
               v-model="editForm.market_tier"
               type="checkbox"
-              :disabled="!editForm.market_tier && !isMarketTierEligible(editForm)"
+              :disabled="(!editForm.market_tier && !isMarketTierEligible(editForm)) || editAsk"
               data-testid="market-tier-checkbox"
             />
             <span>{{ t('market.groupTier.label') }}</span>
@@ -1368,6 +1409,35 @@
             >
               {{ t('market.groupTier.planInvalid') }}
             </p>
+          </div>
+          <p v-if="editAsk" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="market-ask-demote-disabled">{{ t('market.groupTier.askDemoteDisabled') }}</p>
+          <p v-if="editAsk && !formMarketPlan(editForm)" class="mt-1 text-xs text-red-600 dark:text-red-400" data-testid="market-ask-needs-plan">{{ t('market.groupTier.askNeedsPlan') }}</p>
+          <div v-if="editForm.market_tier" class="mt-3" data-testid="market-pricing-section">
+            <label class="input-label" for="editForm-market-pricing">{{ t('market.groupTier.pricing') }}</label>
+            <select id="editForm-market-pricing" class="input" :value="editAsk ? 'ask' : 'fixed'" disabled data-testid="market-pricing-readonly">
+              <option value="fixed">{{ t('market.groupTier.pricingFixed') }}</option>
+              <option value="ask">{{ t('market.groupTier.pricingAsk') }}</option>
+            </select>
+            <p class="input-hint" data-testid="market-pricing-immutable">{{ t('market.groupTier.pricingImmutable') }}</p>
+            <template v-if="editAsk">
+              <div class="mt-2 grid grid-cols-3 gap-3">
+                <label v-for="f in ASK_FIELDS" :key="f" class="block">
+                  <span class="input-label">{{ t(`market.groupTier.${ASK_LABELS[f]}`) }}</span>
+                  <input
+                    v-model.trim="editForm[`market_ask_${f}`]"
+                    type="text"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    :class="['input', editAskProblem && editAskProblem.field === f && 'input-error']"
+                    :data-testid="`market-ask-${f}`"
+                  />
+                </label>
+              </div>
+              <p class="input-hint">{{ t('market.groupTier.askRangeHint') }}</p>
+              <p class="mt-1 text-xs text-amber-600 dark:text-amber-400">{{ t('market.groupTier.askRangeEditHint') }}</p>
+              <p v-if="editAskProblem" class="mt-1 text-xs text-red-600 dark:text-red-400" data-testid="market-ask-range-invalid">{{ askProblemText(editAskProblem) }}</p>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('market.groupTier.askRateIgnored') }}</p>
+            </template>
           </div>
         </div>
         <div class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
@@ -1847,8 +1917,11 @@
           <div class="flex items-center gap-3 mb-3">
             <button
               type="button"
+              :disabled="editAsk"
+              data-testid="model-routing-toggle"
               @click="editForm.model_routing_enabled = !editForm.model_routing_enabled"
               :class="[
+                'disabled:cursor-not-allowed disabled:opacity-50',
                 'relative inline-flex h-6 w-11 items-center rounded-full transition-colors',
                 editForm.model_routing_enabled ? 'bg-primary-500' : 'bg-gray-300 dark:bg-dark-600'
               ]"
@@ -1864,7 +1937,10 @@
               {{ editForm.model_routing_enabled ? t('admin.groups.modelRouting.enabled') : t('admin.groups.modelRouting.disabled') }}
             </span>
           </div>
-          <p v-if="!editForm.model_routing_enabled" class="text-xs text-gray-500 dark:text-gray-400 mb-3">
+          <p v-if="editAsk" class="mb-3 text-xs text-amber-600 dark:text-amber-400" data-testid="model-routing-ask-disabled">
+            {{ t('market.groupTier.askRoutingDisabled') }}
+          </p>
+          <p v-else-if="!editForm.model_routing_enabled" class="text-xs text-gray-500 dark:text-gray-400 mb-3">
             {{ t('admin.groups.modelRouting.disabledHint') }}
           </p>
           <p v-else class="text-xs text-gray-500 dark:text-gray-400 mb-3">
@@ -2135,7 +2211,20 @@ import GroupCapacityBadge from '@/components/common/GroupCapacityBadge.vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { isHostedUsageEligible, supportsHostedUsage } from '@/utils/hostedUsage'
-import { isMarketTierEligible, marketErrorCode, marketErrorText, validMarketPlan } from '@/utils/market'
+import {
+  checkAskRange,
+  groupAskRange,
+  isAskGroup,
+  isMarketTierEligible,
+  marketErrorCode,
+  marketErrorText,
+  priceText,
+  rateUnits,
+  samePrice,
+  validMarketPlan,
+  type AskRange,
+  type RangeProblem
+} from '@/utils/market'
 import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 
@@ -2346,6 +2435,11 @@ const createForm = reactive({
   market_tier: false,
   /** 套餐 as typed ('' = none); sent only for a tier. */
   market_plan: '',
+  /** Chosen here only (immutable afterwards); 'ask' = free price, with the range below. */
+  market_pricing: 'fixed' as 'fixed' | 'ask',
+  market_ask_min: '',
+  market_ask_max: '',
+  market_ask_step: '',
   subscription_type: 'standard' as SubscriptionType,
   five_hour_limit_usd: null as number | null,
   daily_limit_usd: null as number | null,
@@ -2617,6 +2711,10 @@ const editForm = reactive({
   market_tier: false,
   /** 套餐 as typed ('' = none). */
   market_plan: '',
+  /** Range bounds of an ask (free-price) tier as typed; sent only when changed. */
+  market_ask_min: '',
+  market_ask_max: '',
+  market_ask_step: '',
   status: 'active' as 'active' | 'inactive',
   subscription_type: 'standard' as SubscriptionType,
   five_hour_limit_usd: null as number | null,
@@ -2785,6 +2883,10 @@ const closeCreateModal = () => {
   createForm.hosted_usage_enabled = false
   createForm.market_tier = false
   createForm.market_plan = ''
+  createForm.market_pricing = 'fixed'
+  createForm.market_ask_min = ''
+  createForm.market_ask_max = ''
+  createForm.market_ask_step = ''
   createForm.show_account_quota = false
   createForm.subscription_type = 'standard'
   createForm.five_hour_limit_usd = null
@@ -2855,28 +2957,101 @@ function marketPlanBlocked(form: { market_tier: boolean; market_plan: string }):
   return true
 }
 
+/* ---------- Free pricing (自由价) ---------- */
+const ASK_FIELDS = ['min', 'max', 'step'] as const
+const ASK_LABELS: Record<(typeof ASK_FIELDS)[number], string> = { min: 'askMin', max: 'askMax', step: 'askStep' }
+
+/** The create form makes an ask tier (a market tier with free pricing). */
+const createAsk = computed(() => createForm.market_tier && createForm.market_pricing === 'ask')
+/** The edited group is an ask tier (its pricing never changes). */
+const editAsk = computed(() => !!editingGroup.value && isAskGroup(editingGroup.value))
+/** Range bounds as loaded into the edit form (sent back only when changed). */
+let editAskLoaded: AskRange = { min: '', max: '', step: '' }
+
+function formRange(form: { market_ask_min: string; market_ask_max: string; market_ask_step: string }) {
+  return checkAskRange(form.market_ask_min, form.market_ask_max, form.market_ask_step)
+}
+
+/** The range problem to show: none while nothing is typed yet (create), else the first one. */
+function shownRangeProblem(form: { market_ask_min: string; market_ask_max: string; market_ask_step: string }): { problem: RangeProblem; field: keyof AskRange } | null {
+  if (!form.market_ask_min && !form.market_ask_max && !form.market_ask_step) return null
+  const r = formRange(form)
+  return 'problem' in r ? r : null
+}
+const createAskProblem = computed(() => (createAsk.value ? shownRangeProblem(createForm) : null))
+const editAskProblem = computed(() => (editAsk.value ? shownRangeProblem(editForm) : null))
+
+function askProblemText(p: { problem: RangeProblem; field: keyof AskRange }): string {
+  if (p.problem === 'order') return t('market.groupTier.askRangeOrder')
+  return t('market.groupTier.askRangeInvalid', { field: t(`market.groupTier.${ASK_LABELS[p.field]}`) })
+}
+
+/** A stored bound as an editable text ("0.2000" → "0.20"); unreadable text as it came. */
+function boundText(v: string): string {
+  return rateUnits(v) !== null ? priceText(v) : v
+}
+
+function askBadgeText(g: AdminGroup): string {
+  const r = groupAskRange(g)
+  return r ? t('market.groupTier.askBadge', { min: priceText(r.min), max: priceText(r.max) }) : t('market.groupTier.askBadgeNoRange')
+}
+
+// An ask tier has no model routing and copies no accounts in (admin bindings are refused there).
+watch(createAsk, (ask) => {
+  if (!ask) return
+  createForm.model_routing_enabled = false
+  createForm.copy_accounts_from_group_ids = []
+})
+
 const handleCreateGroup = async () => {
   if (!createForm.name.trim()) {
     appStore.showError(t('admin.groups.nameRequired'))
     return
   }
   if (marketPlanBlocked(createForm)) return
+  // An ask tier needs a 套餐 and a valid range (checked here; the server decides).
+  let askRange: AskRange | null = null
+  if (createAsk.value) {
+    if (!formMarketPlan(createForm)) {
+      appStore.showError(t('market.groupTier.askNeedsPlan'))
+      return
+    }
+    const r = formRange(createForm)
+    if ('problem' in r) {
+      appStore.showError(askProblemText(r))
+      return
+    }
+    askRange = r.range
+  }
   submitting.value = true
   try {
     // 构建请求数据，包含模型路由配置
-    const { blocked_model_patterns_text, model_rate_multipliers_text, market_plan: _plan, ...createRest } = createForm
+    const {
+      blocked_model_patterns_text,
+      model_rate_multipliers_text,
+      market_plan: _plan,
+      market_pricing: _pricing,
+      market_ask_min: _askMin,
+      market_ask_max: _askMax,
+      market_ask_step: _askStep,
+      ...createRest
+    } = createForm
     const createPlan = formMarketPlan(createForm)
     const requestData = {
       ...createRest,
       // 套餐 only on a tier that has one: the server refuses a plan on a non-tier group.
       ...(createPlan ? { market_plan: createPlan } : {}),
+      // Free pricing only on a tier (omitted = fixed); an ask tier has no routing and copies no accounts.
+      ...(askRange
+        ? { market_pricing: 'ask' as const, market_ask_min: askRange.min, market_ask_max: askRange.max, market_ask_step: askRange.step, model_routing_enabled: false, copy_accounts_from_group_ids: [] }
+        : {}),
       hosted_usage_enabled: createForm.hosted_usage_enabled,
       show_account_quota: createForm.is_exclusive && createForm.show_account_quota,
       five_hour_limit_usd: normalizeOptionalLimit(createForm.five_hour_limit_usd as number | string | null),
       daily_limit_usd: normalizeOptionalLimit(createForm.daily_limit_usd as number | string | null),
       weekly_limit_usd: normalizeOptionalLimit(createForm.weekly_limit_usd as number | string | null),
       monthly_limit_usd: normalizeOptionalLimit(createForm.monthly_limit_usd as number | string | null),
-      model_routing: convertRoutingRulesToApiFormat(createModelRoutingRules.value),
+      model_routing: askRange ? null : convertRoutingRulesToApiFormat(createModelRoutingRules.value),
       blocked_model_patterns: parseBlockedModelPatterns(blocked_model_patterns_text),
       model_rate_multipliers: parseModelRateMultipliers(model_rate_multipliers_text)
     }
@@ -2917,6 +3092,10 @@ const handleEdit = async (group: AdminGroup) => {
   editMarketTierLoaded = editForm.market_tier
   editForm.market_plan = group.market_plan || ''
   editMarketPlanLoaded = group.market_plan || null
+  editAskLoaded = { min: group.market_ask_min ?? '', max: group.market_ask_max ?? '', step: group.market_ask_step ?? '' }
+  editForm.market_ask_min = isAskGroup(group) ? boundText(editAskLoaded.min) : ''
+  editForm.market_ask_max = isAskGroup(group) ? boundText(editAskLoaded.max) : ''
+  editForm.market_ask_step = isAskGroup(group) ? boundText(editAskLoaded.step) : ''
   editForm.show_account_quota = group.show_account_quota || false
   editForm.status = group.status
   editForm.subscription_type = group.subscription_type || 'standard'
@@ -2988,11 +3167,35 @@ const handleUpdateGroup = async () => {
     return
   }
   if (marketPlanBlocked(editForm)) return
+  // An ask tier: only the range bounds the admin changed are sent (omitted = keep); the pricing never is.
+  const askChanges: { market_ask_min?: string; market_ask_max?: string; market_ask_step?: string } = {}
+  const editingAsk = editAsk.value
+  if (editingAsk) {
+    // An ask tier keeps a 套餐 (it may change to another one, never to none).
+    if (!formMarketPlan(editForm)) {
+      appStore.showError(t('market.groupTier.askNeedsPlan'))
+      return
+    }
+    const r = formRange(editForm)
+    if ('problem' in r) {
+      appStore.showError(askProblemText(r))
+      return
+    }
+    for (const f of ASK_FIELDS) if (!samePrice(r.range[f], editAskLoaded[f])) askChanges[`market_ask_${f}`] = r.range[f]
+  }
 
   submitting.value = true
   try {
     // 转换 fallback_group_id: null -> 0 (后端使用 0 表示清除)
-    const { blocked_model_patterns_text, model_rate_multipliers_text, market_plan: _plan, ...editRest } = editForm
+    const {
+      blocked_model_patterns_text,
+      model_rate_multipliers_text,
+      market_plan: _plan,
+      market_ask_min: _askMin,
+      market_ask_max: _askMax,
+      market_ask_step: _askStep,
+      ...editRest
+    } = editForm
     const payload = {
       ...editRest,
       hosted_usage_enabled: editForm.hosted_usage_enabled,
@@ -3007,9 +3210,11 @@ const handleUpdateGroup = async () => {
         editForm.fallback_group_id_on_invalid_request === null
           ? 0
           : editForm.fallback_group_id_on_invalid_request,
-      model_routing: convertRoutingRulesToApiFormat(editModelRoutingRules.value),
+      model_routing: editingAsk ? null : convertRoutingRulesToApiFormat(editModelRoutingRules.value),
       blocked_model_patterns: parseBlockedModelPatterns(blocked_model_patterns_text),
-      model_rate_multipliers: parseModelRateMultipliers(model_rate_multipliers_text)
+      model_rate_multipliers: parseModelRateMultipliers(model_rate_multipliers_text),
+      // An ask tier has no routing and copies no accounts in.
+      ...(editingAsk ? { model_routing_enabled: false, copy_accounts_from_group_ids: [] } : {})
     }
     // v-model.number 清空输入框时产生 ""，转为 null 让后端设为无限制
     const emptyToNull = (v: any) => v === '' ? null : v
@@ -3025,7 +3230,7 @@ const handleUpdateGroup = async () => {
     const editPlan = formMarketPlan(editForm)
     const demoted = editMarketTierLoaded && !editForm.market_tier
     const planChange = demoted || editPlan !== editMarketPlanLoaded ? { market_plan: editPlan } : {}
-    await adminAPI.groups.update(editingGroup.value.id, { ...(marketTier === editMarketTierLoaded ? withoutTier : payload), ...planChange })
+    await adminAPI.groups.update(editingGroup.value.id, { ...(marketTier === editMarketTierLoaded ? withoutTier : payload), ...planChange, ...askChanges })
     appStore.showSuccess(t('admin.groups.groupUpdated'))
     closeEditModal()
     loadGroups()

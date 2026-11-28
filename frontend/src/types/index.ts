@@ -462,6 +462,12 @@ export interface Group {
   market_tier?: boolean
   /** 套餐 slug of a market tier (e.g. "pro", "max"); only meaningful with market_tier. null = none (not sellable). */
   market_plan?: string | null
+  /** fixed (default; absent on older servers) or ask: a free-price tier (set at creation only), keys bound to it need a 最高价. */
+  market_pricing?: 'fixed' | 'ask' | string | null
+  /** Ask tiers: the sellers' price range and grid (decimal strings, multiples of the standard price); null otherwise. */
+  market_ask_min?: string | null
+  market_ask_max?: string | null
+  market_ask_step?: string | null
   show_account_quota?: boolean
   status: 'active' | 'inactive'
   required_level_id: number | null
@@ -566,6 +572,8 @@ export interface ApiKey {
   quota_used: number // Used quota amount in USD
   expires_at: string | null // Expiration time (null = never expires)
   max_concurrency: number // Max concurrent requests of this key (account concurrency still applies)
+  /** 最高价 for an ask tier (decimal string, a multiple of the standard price); null = none. Stored but unused on other groups. */
+  market_max_rate?: string | null
   created_at: string
   updated_at: string
   group?: Group
@@ -596,6 +604,8 @@ export interface CreateApiKeyRequest {
   rate_limit_1d?: number
   rate_limit_7d?: number
   max_concurrency?: number // Omitted = 5
+  /** 最高价 (decimal string); required when the group is an ask tier. */
+  market_max_rate?: string
 }
 
 export interface UpdateApiKeyRequest {
@@ -613,6 +623,8 @@ export interface UpdateApiKeyRequest {
   rate_limit_7d?: number
   reset_rate_limit_usage?: boolean
   max_concurrency?: number // Omitted = no change
+  /** 最高价: omitted = keep, null or "" = clear, a decimal string = set (required while bound to an ask tier). */
+  market_max_rate?: string | null
 }
 
 export interface CreateGroupRequest {
@@ -626,6 +638,11 @@ export interface CreateGroupRequest {
   market_tier?: boolean
   /** 套餐 slug of a market tier (e.g. "pro", "max"); only meaningful with market_tier. null = none (not sellable). */
   market_plan?: string | null
+  /** Set only here (immutable afterwards); "ask" needs market_tier, a 套餐 and the three bounds. Omitted = fixed. */
+  market_pricing?: 'fixed' | 'ask'
+  market_ask_min?: string
+  market_ask_max?: string
+  market_ask_step?: string
   show_account_quota?: boolean
   required_level_id?: number | null
   subscription_type?: SubscriptionType
@@ -687,6 +704,10 @@ export interface UpdateGroupRequest {
   market_tier?: boolean
   /** 套餐 slug of a market tier (e.g. "pro", "max"); only meaningful with market_tier. null = none (not sellable). */
   market_plan?: string | null
+  /** Ask tiers only: a new range bound (decimal string); omitted = keep. The pricing itself cannot change. */
+  market_ask_min?: string
+  market_ask_max?: string
+  market_ask_step?: string
   show_account_quota?: boolean
   required_level_id?: number | null
   status?: 'active' | 'inactive'
@@ -1314,7 +1335,10 @@ export interface UsageLog {
   cache_read_cost: number
   total_cost: number
   actual_cost: number
+  /** Locked sell price of an ask (free-price) tier when market_pricing_mode is "ask" (4 decimals). */
   rate_multiplier: number
+  /** "ask": sold on a free-price tier, rate_multiplier is the 成交价; "fixed" / null / absent: as before. */
+  market_pricing_mode?: 'ask' | 'fixed' | string | null
   model_rate_multiplier?: number | null
   account_payg_discount_multiplier?: number | null
   user_payg_discount_multiplier?: number | null
