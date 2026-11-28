@@ -337,6 +337,23 @@ func TestMarketAskExcludedAccountsAndLatestCap(t *testing.T) {
 	_, err = env.selectAsk(t, ctx, excluded)
 	require.ErrorIs(t, err, ErrMarketNoSellerUnderCap)
 
+	// Without a fresh successful registry poll "no seller" is never
+	// confirmed (a failing poll keeps an old state).
+	env.rt.setState(askState(true, true, []Account{askListed(1, "0.3", 2)}), time.Now().Add(-time.Minute))
+	_, err = env.selectAsk(t, ctx, excluded)
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	require.NotErrorIs(t, err, ErrMarketNoSellerUnderCap)
+	env.rt.SetState(askState(true, true, []Account{askListed(1, "0.3", 2)}))
+
+	// A fresher ask read in the database also wins over a copy without one.
+	stale := askListed(1, "0.3", 2)
+	stale.MarketListing.AskRate = nil
+	env = newAskEnv(t, []Account{stale})
+	ctx = askBuyerCtx("0.4")
+	marketAskObserve(ctx, 1, &MarketAuthoritativeFacts{Listing: &MarketListing{AskRate: fpDec("0.45")}})
+	_, err = env.selectAsk(t, ctx, excluded)
+	require.ErrorIs(t, err, ErrMarketNoSellerUnderCap)
+
 	// A lowered cap read in an admission snapshot drives every later
 	// selection of the request: the cheaper seller is still found.
 	env = newAskEnv(t, []Account{askListed(1, "0.4", 2), askListed(2, "0.35", 2), askListed(3, "0.3", 2)})
@@ -509,11 +526,22 @@ func TestMarketAskFinalAdmissionReasons(t *testing.T) {
 	f := askFacts("0.35", "0.4")
 	missing(f)
 	require.Equal(t, marketRefusalKeyInactive, reason(askSelection("0.35"), f))
-	// A zero model rate is terminal even when the seller itself would be
-	// refused (judged first).
+	// Request-wide refusals are judged before any seller state, so a seller
+	// that changed at the same time (paused, ask raised) never hides them.
 	f = askFacts("0.45", "0.4")
 	f.GroupModelRates = map[string]float64{askModel: 0}
 	require.Equal(t, marketRefusalNotPriced, reason(askSelection("0.45"), f))
+	f = askFacts("0.35", "0.4")
+	f.Account.Schedulable, f.Key.Cap = false, nil
+	require.Equal(t, marketRefusalCapMissing, reason(askSelection("0.35"), f))
+	f = askFacts("0.35", "0.4")
+	f.Account.Schedulable, f.MarketEnabled = false, false
+	require.Equal(t, marketRefusalMarketDisabled, reason(askSelection("0.35"), f))
+	f = askFacts("0.35", "0.4")
+	f.AccountFound, f.Account = false, nil
+	other := int64(41)
+	f.Key.GroupID = &other
+	require.Equal(t, marketRefusalKeyMoved, reason(askSelection("0.35"), f))
 
 	reselect := map[string]struct {
 		sel *MarketSelection
@@ -754,6 +782,20 @@ func TestMarketAskRevalidateAfterWait(t *testing.T) {
 	ctx = askBuyerCtx("0.4")
 	err = env.svc.MarketAskRevalidateAfterWait(ctx, selection("0.3", 2))
 	require.ErrorAs(t, err, &failover)
+
+	// The fresh copy cannot serve (rate limited / paused): its current ask
+	// still counts for the rest of the request's "no seller" decision.
+	repo := env.svc.accountRepo.(*mockAccountRepoForPlatform)
+	repo.accounts[0].Schedulable = false
+	repo.accounts[0].MarketListing.AskRate = fpDec("0.3")
+	ctx = askBuyerCtx("0.4")
+	err = env.svc.MarketAskRevalidateAfterWait(ctx, selection("0.35", 3))
+	require.ErrorAs(t, err, &failover)
+	seen, ok := marketAskSeenAsk(ctx, 1)
+	require.True(t, ok)
+	require.Equal(t, "0.3", seen.String())
+	repo.accounts[0].Schedulable = true
+	repo.accounts[0].MarketListing.AskRate = fpDec("0.35")
 
 	// The cap was cleared: terminal (403).
 	env.store.askKey.Cap = nil

@@ -141,6 +141,18 @@ func TestMarketAskBillingLeavesOtherSalesUnchanged(t *testing.T) {
 	require.InDelta(t, 10*1.7*2*0.8, billingRepo.lastCmd.BalanceCost, 1e-9)
 	require.Equal(t, MarketPricingFixed, *usageRepo.lastLog.MarketPricingMode)
 
+	// A fixed-tier market copy without a frozen quote: billed exactly as
+	// before, without any read (the settlement still requires a fixed row).
+	store := &fakeMarketStore{byIDErr: errors.New("db down")}
+	svc.market = NewMarketRuntime(store)
+	noQuote := askSampleInput(nil)
+	noQuote.APIKey.Group.MarketPricing = MarketPricingFixed
+	noQuote.MarketPrice = nil
+	require.NoError(t, svc.RecordUsage(context.Background(), noQuote))
+	require.Zero(t, store.byIDReads)
+	require.InDelta(t, 10*1.7*2*0.8, billingRepo.lastCmd.BalanceCost, 1e-9)
+	require.False(t, billingRepo.lastCmd.Settlement.MarketQuote.IsAsk())
+
 	plain := askSampleInput(nil)
 	plain.MarketPath, plain.Market, plain.BillingRequestID, plain.MarketPrice = false, nil, "", nil
 	plain.APIKey.Group.MarketPricing = MarketPricingFixed
@@ -163,6 +175,8 @@ func TestMarketAskQuoteRecoveryBeforeClaim(t *testing.T) {
 	require.Equal(t, 1, store.byIDReads)
 	require.InDelta(t, 4.8, billingRepo.lastCmd.BalanceCost, 1e-9)
 	require.Equal(t, "0.35", billingRepo.lastCmd.Settlement.MarketQuote.Cap.String())
+	require.Equal(t, "0.35", billingRepo.lastCmd.Settlement.MarketPrice.CapRate.String(),
+		"the audit carries the quote the charge used, not a separate copy")
 	recovered := billingRepo.lastCmd.RequestFingerprint
 
 	// Same request with the frozen copy: identical command (replays dedupe).

@@ -261,6 +261,16 @@ func TestPublicKeyUsageRecordsExcludeInternalIdentifiers(t *testing.T) {
 	require.NotContains(t, records[0], "account_id")
 	require.NotContains(t, records[0], "session_id")
 	require.NotContains(t, records[0], "ip_address")
+	mode, present := records[0]["market_pricing_mode"]
+	require.True(t, present, "always present (null for a non-market sale)")
+	require.Nil(t, mode)
+
+	ask := service.MarketPricingAsk
+	logs[0].MarketPricingMode = &ask
+	encoded, err = json.Marshal(publicKeyUsageRecords(logs))
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"market_pricing_mode":"ask"`)
+	require.NotContains(t, string(encoded), "cap")
 }
 
 func TestBuildSubscriptionUsageDetailsTreatsExpiredWindowsAsReset(t *testing.T) {

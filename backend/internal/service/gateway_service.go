@@ -9965,6 +9965,15 @@ func buildUsageSettlementInput(cmd *UsageBillingCommand, usageLog *UsageLog, p *
 		in.MarketPrice = &price
 	}
 	in.MarketQuote = p.MarketQuote.clone()
+	if in.MarketQuote.IsAsk() {
+		// The audit's quote is the one the charge used (and the settlement
+		// checks against the admission row), never a separate copy.
+		if in.MarketPrice == nil {
+			in.MarketPrice = &MarketPriceSnapshot{}
+		}
+		q := in.MarketQuote.clone()
+		in.MarketPrice.PricingMode, in.MarketPrice.AskRate, in.MarketPrice.CapRate = MarketPricingAsk, q.Ask, q.Cap
+	}
 	if usageLog != nil {
 		if usageLog.RateMultiplier == 0 {
 			in.FreeGroup = true
@@ -10119,11 +10128,18 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 	// charge, no baseline).
 	var marketQuote *MarketQuote
 	if input.MarketPath {
-		quote, err := s.resolveMarketUsageQuote(ctx, input.Market, input.MarketQuote)
-		if err != nil {
-			return err
+		if input.MarketQuote == nil && !apiKey.Group.IsMarketAsk() {
+			// A fixed tier (market_pricing never changes) bills at the
+			// ordinary price as before, without a read; the settlement
+			// transaction still requires its admission row to be fixed.
+			marketQuote = &MarketQuote{Mode: MarketPricingFixed}
+		} else {
+			quote, err := s.resolveMarketUsageQuote(ctx, input.Market, input.MarketQuote)
+			if err != nil {
+				return err
+			}
+			marketQuote = quote
 		}
-		marketQuote = quote
 	}
 
 	// 强制缓存计费：将 input_tokens 转为 cache_read_input_tokens

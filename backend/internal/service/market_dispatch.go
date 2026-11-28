@@ -66,7 +66,10 @@ const (
 	MarketDeviceClassOwner = "owner"
 	MarketDeviceClassBuyer = "buyer"
 
-	marketRegistryPollInterval   = 2 * time.Second
+	marketRegistryPollInterval = 2 * time.Second
+	// marketAskRegistryMaxAge: the oldest successful registry poll that may
+	// confirm "no seller at or below the cap" (MARKET_NO_SELLER_UNDER_CAP).
+	marketAskRegistryMaxAge      = 5 * marketRegistryPollInterval
 	marketAdmissionTimeout       = 3 * time.Second
 	marketAdmissionConfirmWindow = 2 * time.Second
 )
@@ -308,8 +311,10 @@ type MarketRuntime struct {
 	enabled     bool
 	freePricing bool
 	listed      map[int64]struct{}
-	// tierQuotes: tier → listed account → ask (nil = none) of the last poll.
+	// tierQuotes: tier → listed account → ask (nil = none) of the last
+	// successful poll; loadedAt: when that poll's read started.
 	tierQuotes map[int64]map[int64]*decimal.Decimal
+	loadedAt   time.Time
 	// fullyShared: FullySharedGroups of the last poll.
 	fullyShared map[int64]int64
 	loaded      bool
@@ -454,6 +459,7 @@ func (r *MarketRuntime) setState(state *MarketDispatchState, readStarted time.Ti
 	r.freePricing = state.FreePricingEnabled
 	r.listed = listed
 	r.tierQuotes = tierQuotes
+	r.loadedAt = readStarted
 	r.fullyShared = fullyShared
 	r.loaded = true
 	for id, entries := range r.pending {
@@ -525,16 +531,19 @@ func (r *MarketRuntime) askTierHasSellerAtOrBelow(groupID int64, capRate decimal
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if !r.loaded || time.Since(r.loadedAt) > marketAskRegistryMaxAge {
+		// No fresh successful poll: "no seller" cannot be confirmed.
+		return true
+	}
 	for accountID, ask := range r.tierQuotes[groupID] {
-		if ask == nil {
-			return true
-		}
-		v := *ask
 		if latest, ok := latestAsk(accountID); ok {
-			v = latest
+			if !latest.GreaterThan(capRate) {
+				return true
+			}
+			continue
 		}
-		if !v.GreaterThan(capRate) {
-			return true
+		if ask == nil || !ask.GreaterThan(capRate) {
+			return true // a listing without an ask: unknown quote
 		}
 	}
 	return false
@@ -1186,12 +1195,21 @@ func (s *GatewayService) computeMarketPrice(ctx context.Context, d *MarketDispat
 // the authoritative snapshot (inside the admission transaction): "" admits.
 // priceModel is the model the buyer is priced with (buyer class only).
 func MarketFinalAdmissionReason(ctx context.Context, sel *MarketSelection, req *MarketAdmissionRequest, f *MarketAuthoritativeFacts, priceModel string) string {
-	if sel != nil && f != nil && sel.Class == MarketClassBuyer && f.GroupMarketPricing == MarketPricingAsk && f.MarketEnabled &&
-		!marketAskModelPriced(f, priceModel) {
-		// Free pricing: the ask replaces the group rate; a zero model rate of
-		// the final billing model is terminal (every seller shares it), so it
-		// is judged before any seller-specific check.
-		return marketRefusalNotPriced
+	if sel != nil && req != nil && f != nil && sel.Class == MarketClassBuyer && f.GroupFound && f.GroupMarketPricing == MarketPricingAsk {
+		// Free pricing: the request-wide (terminal) conditions are judged
+		// before any seller-specific check, so a seller that changed at the
+		// same time never hides them: market and free pricing on, the billed
+		// key still valid with a cap, a positive model rate of the final
+		// billing model (the ask replaces the group rate).
+		if !f.MarketEnabled {
+			return marketRefusalMarketDisabled
+		}
+		if reason := evaluateMarketAskTerminal(req, f); reason != "" {
+			return reason
+		}
+		if !marketAskModelPriced(f, priceModel) {
+			return marketRefusalNotPriced
+		}
 	}
 	if reason := EvaluateMarketAdmission(sel, req, f); reason != "" {
 		return reason

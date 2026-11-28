@@ -100,7 +100,7 @@ func TestSettlementReconcileJSONFieldNames(t *testing.T) {
 	require.Equal(t, []string{"count", "kind", "status"}, sortedKeys(count))
 	metrics, ok := body.Data["process_metrics"].(map[string]any)
 	require.True(t, ok)
-	require.Equal(t, []string{"market_apply_rolled_back", "market_commit_unknown", "market_integrity_errors", "market_not_enqueued", "skipped_low_budget", "write_failures"}, sortedKeys(metrics))
+	require.Equal(t, []string{"market_apply_rolled_back", "market_commit_unknown", "market_integrity_errors", "market_not_enqueued", "market_quote_recovery_failed", "skipped_low_budget", "write_failures"}, sortedKeys(metrics))
 	require.Equal(t, 2, repo.lastQ.Page)
 	require.Equal(t, 50, repo.lastQ.PageSize)
 	require.False(t, repo.lastQ.Now.IsZero())

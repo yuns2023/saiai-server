@@ -177,17 +177,17 @@ func (s *GatewayService) marketAskCandidates(ctx context.Context, in marketAskSe
 		acc := &accounts[i]
 		snapshotAsk, listedHere := marketAskSellerQuote(acc, in.group.ID)
 		if listedHere || s.marketAccountListed(acc) {
+			// The ask this request read in the database wins over the copy.
+			seen, seenOK := marketAskSeenAsk(ctx, acc.ID)
 			switch {
-			case !listedHere || snapshotAsk == nil:
-				underCap = true // quote unknown: never "no seller"
-			default:
-				ask := *snapshotAsk
-				if seen, ok := marketAskSeenAsk(ctx, acc.ID); ok {
-					ask = seen
-				}
-				if !ask.GreaterThan(capRate) {
+			case seenOK:
+				if !seen.GreaterThan(capRate) {
 					underCap = true
 				}
+			case !listedHere || snapshotAsk == nil:
+				underCap = true // quote unknown: never "no seller"
+			case !snapshotAsk.GreaterThan(capRate):
+				underCap = true
 			}
 		}
 		if _, excluded := in.excluded[acc.ID]; excluded {
@@ -388,7 +388,8 @@ func (s *GatewayService) marketAskWaitPlan(ctx context.Context, in marketAskSele
 			},
 		}, nil
 	}
-	if queueFull {
+	if queueFull && len(plans) == 0 {
+		// Every candidate's queue is full (or raced): the existing 429.
 		return nil, ErrMarketAskQueueFull
 	}
 	return nil, s.marketAskSelectionFailure(ctx, in, accounts, useMixed)
@@ -445,10 +446,13 @@ func (s *GatewayService) MarketAskRevalidateAfterWait(ctx context.Context, selec
 		fresh = current
 	}
 	groupID := sel.GroupID
-	class, freshSel := s.classifyMarketCandidateInGroup(ctx, fresh, &groupID, false)
-	if freshSel != nil && freshSel.Ask != nil {
-		marketAskObserveAsk(ctx, fresh.ID, freshSel.Ask)
+	// The fresh copy's ask counts for the "no seller" decision of the rest
+	// of the request even when the copy cannot serve now (rate limited,
+	// paused): record it before the classification.
+	if ask, listedHere := marketAskSellerQuote(fresh, groupID); listedHere && ask != nil {
+		marketAskObserveAsk(ctx, fresh.ID, ask)
 	}
+	class, freshSel := s.classifyMarketCandidateInGroup(ctx, fresh, &groupID, false)
 	if class != MarketClassBuyer || freshSel == nil || freshSel.ListingVersion != sel.ListingVersion ||
 		!equalMarketRate(freshSel.Ask, sel.Ask) || capRate == nil || sel.Ask == nil || sel.Ask.GreaterThan(*capRate) {
 		logMarketAdmission(ctx, sel, "dequeue_"+marketRefusalQuoteInvalid, nil)

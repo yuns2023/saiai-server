@@ -407,7 +407,9 @@ func TestMarketAskBaselineLua(t *testing.T) {
 	const group, key = int64(40), int64(78)
 	session := "sess-" + uuid.NewString()
 	token := "11:" + uuid.NewString()
-	setOwner := func(tok string) { require.NoError(t, rdb.Set(ctx, stickyOwnershipKey(group, session), tok, time.Minute).Err()) }
+	setOwner := func(tok string) {
+		require.NoError(t, rdb.Set(ctx, stickyOwnershipKey(group, session), tok, time.Minute).Err())
+	}
 	setConfirmed := func(account int64, ttl time.Duration) {
 		require.NoError(t, rdb.Set(ctx, buildSessionKey(group, session), account, ttl).Err())
 	}

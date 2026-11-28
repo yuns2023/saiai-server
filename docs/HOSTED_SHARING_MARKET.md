@@ -816,7 +816,9 @@ Production verification signal (after deploy): `SELECT market_pricing,
 count(*) FROM groups GROUP BY 1` shows only `fixed` until an admin creates an
 ask tier; `SELECT tgenabled FROM pg_trigger WHERE tgname =
 'market_admissions_pricing_guard'` is `O`; no `market_admissions` row
-references an ask tier while `market_free_pricing_enabled` is off.
+references an ask tier before `market_free_pricing_enabled` is first turned on
+(afterwards admitted rows stay, and a request admitted on an earlier snapshot
+may still commit after the switch goes off).
 
 ## Free pricing (B) — selection, locked quote and billing (BE2)
 
@@ -882,8 +884,9 @@ when the ask is in the range and on the grid, ask ≤ cap, the switches are
 on and the final billing model's model rate > 0, and inserts
 `market_admissions(pricing_mode='ask', ask_rate, cap_rate, group_id = the
 tier)`. The mode follows the database group row, never the request.
-- Terminal (the request ends, no seller is excluded): key moved, inactive
-  or expired, cap missing (403), market or free pricing off, model rate 0.
+- Terminal (the request ends, no seller is excluded), judged before any
+  seller-specific check: key moved, inactive or expired, cap missing (403),
+  market or free pricing off, model rate 0.
 - Reselect (`market_quote_invalid`, a market invalidation: the account is
   excluded for the request, no cache-read billing, the exclusion set is not
   cleared): ask above the cap — also a cap lowered while the listing version
@@ -902,8 +905,10 @@ tier)`. The mode follows the database group row, never the request.
 
 **Billing.** The immutable admission row is the only quote source. The
 handler freezes the quote of the served attempt with its proof; a worker
-copy without it recovers it from the admission row by proof before any
-amount, fingerprint or dedupe claim. For an ask sale the group rate factor
+copy of an ask-tier sale without it recovers it from the admission row by
+proof before any amount, fingerprint or dedupe claim (a fixed-tier copy
+without one is billed as before; the settlement still requires its row to
+be fixed). For an ask sale the group rate factor
 is the locked ask; token classes, long context, model rate, user discount
 and the account cost (`TotalCost`) are unchanged, and the same ask drives
 the balance charge, the key quota, the rate-limit counters,
@@ -957,24 +962,25 @@ price above the cap.
   「当前没有不高于你最高价的号可用，可稍后重试或提高最高价」, `x-should-retry:
   false`, no `Retry-After`, at the first selection and after a reselection
   whose failures were all market invalidations. Only "confirmed": every gate
-  passed, no candidate copy and no listing in the registry poll (which also
-  sees sellers the scheduler does not list right now: rate limited, paused)
-  quotes ≤ cap; an excluded account counts by its latest ask read in this
-  request; a quote that is unknown (a snapshot without an ask) never
-  confirms "no seller".
+  passed, no candidate copy and no listing in a fresh registry poll (which
+  also sees sellers the scheduler does not list right now: rate limited,
+  paused) quotes ≤ cap; an account whose ask this request read in the
+  database (final admission or after a wait) counts by that ask; a quote
+  that is unknown (a snapshot without an ask) never confirms "no seller".
 - Market off, free pricing off, model rate 0: the generic 503 with their own
   reason (`No available accounts: market_disabled` …), never
   `MARKET_NO_SELLER_UNDER_CAP` (raising the cap would not help).
 - Sellers ≤ cap exist but none can be used (device full, every queue full,
   Redis or database error, rate limits): each keeps its existing answer
-  (every queue full: 429 `Too many pending requests`); a real upstream
-  failure keeps its own error.
+  (429 `Too many pending requests` only when every such seller's queue is
+  full); a real upstream failure keeps its own error.
 - After an SSE ping the same error arrives as an SSE `error` event.
 Ops records the 403 and the 503 as the buyer's own business limit.
 
 **Usage and earnings DTOs.** Usage log items of the user and admin usage
-APIs (list and single record) carry `market_pricing_mode` (`"ask"` |
-`"fixed"` | null); on an ask row `rate_multiplier` is the locked ask. Owner
+APIs (list and single record) and the key's own `GET /v1/usage` records
+carry `market_pricing_mode` (`"ask"` | `"fixed"` | null); on an ask row
+`rate_multiplier` is the locked ask. Owner
 (and admin) earnings ledger rows carry `ask_rate` (decimal string | null).
 The cap and the audit JSON are never shown to owners.
 
@@ -996,7 +1002,9 @@ billed at the ordinary price and its rows get `market_pricing_mode =
   for the rest of that request, even if its new ask is still ≤ cap (the
   answer is then the generic one, not `MARKET_NO_SELLER_UNDER_CAP`).
 - The "no seller" confirmation uses the registry poll (about 2 s old); a
-  listing created within that window may not be counted yet.
+  listing created within that window may not be counted yet. Without a
+  successful poll in the last 10 s "no seller" is never confirmed (the
+  generic answer instead).
 
 **Production verification signal (after the switch is on).**
 `SELECT count(*) FROM market_admissions WHERE pricing_mode = 'ask' AND
