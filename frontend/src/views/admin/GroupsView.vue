@@ -392,7 +392,8 @@
             class="input"
             data-tour="group-form-multiplier"
           />
-          <p class="input-hint">{{ createForm.hosted_usage_enabled ? t('hostedUsage.feeRateHint') : t('admin.groups.rateMultiplierHint') }}</p>
+          <p v-if="createAsk" class="input-hint" data-testid="rate-ask-hint">{{ t('market.groupTier.askRateIgnored') }}</p>
+          <p v-else class="input-hint">{{ createForm.hosted_usage_enabled ? t('hostedUsage.feeRateHint') : t('admin.groups.rateMultiplierHint') }}</p>
         </div>
         <div>
           <label class="input-label">{{ t('admin.groups.requiredLevel') }}</label>
@@ -1286,7 +1287,8 @@
             class="input"
             data-tour="group-form-multiplier"
           />
-          <p v-if="editForm.hosted_usage_enabled" class="input-hint">{{ t('hostedUsage.feeRateHint') }}</p>
+          <p v-if="editAsk" class="input-hint" data-testid="rate-ask-hint">{{ t('market.groupTier.askRateIgnored') }}</p>
+          <p v-else-if="editForm.hosted_usage_enabled" class="input-hint">{{ t('hostedUsage.feeRateHint') }}</p>
         </div>
         <div>
           <label class="input-label">{{ t('admin.groups.requiredLevel') }}</label>

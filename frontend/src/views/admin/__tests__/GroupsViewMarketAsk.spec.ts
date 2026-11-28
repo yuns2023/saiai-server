@@ -146,6 +146,7 @@ describe('GroupsView: free-price (ask) tiers', () => {
     const w = await mountView()
     await openCreateAsk(w)
     expect(w.get('#create-group-form [data-testid=market-ask-needs-plan]').text()).toBe('market.groupTier.askNeedsPlan')
+    expect(w.get('#create-group-form [data-testid=rate-ask-hint]').text()).toBe('market.groupTier.askRateIgnored')
     expect(w.get('#create-group-form [data-testid=model-routing-ask-disabled]').text()).toBe('market.groupTier.askRoutingDisabled')
     expect((w.get('#create-group-form [data-testid=model-routing-toggle]').element as HTMLButtonElement).disabled).toBe(true)
 
@@ -195,6 +196,7 @@ describe('GroupsView: free-price (ask) tiers', () => {
     expect((pricing.element as HTMLSelectElement).disabled).toBe(true)
     expect((pricing.element as HTMLSelectElement).value).toBe('ask')
     expect(w.get('#edit-group-form [data-testid=market-pricing-immutable]').text()).toBe('market.groupTier.pricingImmutable')
+    expect(w.get('#edit-group-form [data-testid=rate-ask-hint]').text()).toBe('market.groupTier.askRateIgnored')
     expect((w.get('#edit-group-form [data-testid=market-tier-checkbox]').element as HTMLInputElement).disabled).toBe(true)
     expect(w.get('#edit-group-form [data-testid=market-ask-demote-disabled]').text()).toBe('market.groupTier.askDemoteDisabled')
     expect((w.get('#edit-group-form [data-testid=model-routing-toggle]').element as HTMLButtonElement).disabled).toBe(true)

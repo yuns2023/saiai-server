@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   capBelowMin,
   policyBlocksAsk,
+  askRateCsv,
+  usagePricingCsv,
   checkAskRange,
   checkCap,
   groupAskRange,
@@ -135,6 +137,17 @@ describe('free pricing utils', () => {
     expect(checkCap('0.19', '0.2000')).toEqual({ problem: 'belowMin' })
     expect(checkCap('', '0.2')).toEqual({ problem: 'empty' })
     expect(checkCap(null, '0.2')).toEqual({ problem: 'empty' })
+  })
+
+  it('usage CSV: ask rate with 4 decimals (empty when missing), others left to the caller; pricing label column', () => {
+    expect(askRateCsv({ rate_multiplier: 0.125, market_pricing_mode: 'ask' })).toBe('0.1250')
+    expect(askRateCsv({ rate_multiplier: null, market_pricing_mode: 'ask' })).toBe('')
+    expect(askRateCsv({ rate_multiplier: 1.6, market_pricing_mode: 'fixed' })).toBeNull()
+    expect(askRateCsv({ rate_multiplier: 1.6 })).toBeNull()
+    expect(usagePricingCsv({ market_pricing_mode: 'ask' }, t)).toBe('usage.pricingAsk')
+    expect(usagePricingCsv({ market_pricing_mode: 'fixed' }, t)).toBe('usage.pricingFixed')
+    expect(usagePricingCsv({ market_pricing_mode: null }, t)).toBe('')
+    expect(usagePricingCsv(undefined, t)).toBe('')
   })
 
   it('cap below a raised minimum; smart switching policies refused on an ask tier', () => {

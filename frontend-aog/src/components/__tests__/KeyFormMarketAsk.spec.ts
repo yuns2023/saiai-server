@@ -153,6 +153,22 @@ describe('KeysView 最高价 presence on save', () => {
     expect(notify).toHaveBeenLastCalledWith('error', '最高价不能低于本档位最低卖价 0.20。')
   })
 
+  it('a key object replaced while the form is open (status toggle) never makes an untouched 最高价 be written back', async () => {
+    const w = await mountKeys([key({ market_max_rate: '0.8000' })])
+    await w.findAll('button').find((b) => b.text() === '编辑')!.trigger('click')
+    // Another session lowered the cap to 0.30; the toggle answer brings that key object into the list.
+    api.update.mockResolvedValueOnce(key({ market_max_rate: '0.3000', status: 'inactive' }))
+    await w.findAll('button').find((b) => b.text() === '停用')!.trigger('click')
+    await flushPromises()
+    api.update.mockResolvedValueOnce(key({ market_max_rate: '0.3000', name: 'renamed' }))
+    await w.find('form input[maxlength="100"]').setValue('renamed')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const body = api.update.mock.calls[api.update.mock.calls.length - 1][1]
+    expect(body).toMatchObject({ name: 'renamed' })
+    expect(body).not.toHaveProperty('market_max_rate')
+  })
+
   it('maps MARKET_CAP_REQUIRED / MARKET_CAP_BELOW_MIN (with metadata.min) / MARKET_CAP_INVALID to plain texts', async () => {
     const w = await mountKeys([key()])
     const notify = vi.spyOn(useAppStore(), 'notify')

@@ -26,6 +26,7 @@ describe('GroupRateMultipliersModal on a free-price tier', () => {
   it('explains that overrides are refused there and offers no way to add one', async () => {
     const ask = await open({ market_tier: true, market_pricing: 'ask', market_ask_min: '0.2', market_ask_max: '0.6', market_ask_step: '0.05' })
     expect(ask.get('[data-testid=ask-override-disabled]').text()).toBe('market.groupTier.askOverrideDisabled')
+    expect(ask.get('[data-testid=group-rate]').text()).toContain('—')
     expect(ask.findAll('button').some((b) => b.text() === 'common.add')).toBe(false)
     ask.unmount()
 

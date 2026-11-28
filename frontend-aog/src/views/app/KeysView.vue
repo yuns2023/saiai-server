@@ -13,7 +13,7 @@ import { errorMessage } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { dateOnly, maskKey, money, shortTime } from '@/lib/format'
 import { groupRateText } from '@/lib/hosted'
-import { capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText, priceText, samePrice } from '@/lib/market'
+import { capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText, priceText } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 import { useAppStore } from '@/stores/app'
 import type { ApiKey, CreateApiKeyRequest, Group, UpdateApiKeyRequest } from '@/types'
@@ -164,8 +164,8 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
       ip_blacklist: lines(v.ip_blacklist)
     }
     if (v.max_concurrency) req.max_concurrency = v.max_concurrency
-    // 最高价 only when changed on an ask tier: omitted keeps the stored one (also when the group is not an ask tier).
-    if (v.market_max_rate !== null && !samePrice(v.market_max_rate, k.market_max_rate)) req.market_max_rate = v.market_max_rate
+    // 最高价 only when changed in the form (compared with what it opened with): omitted keeps the stored one.
+    if (v.market_max_rate !== null) req.market_max_rate = v.market_max_rate
     const updated = await keysApi.update(k.id, req)
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
     editing.value = null

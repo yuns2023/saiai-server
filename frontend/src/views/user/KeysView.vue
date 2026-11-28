@@ -1418,6 +1418,8 @@ const handlePageSizeChange = (pageSize: number) => {
 }
 
 const loadedSmartSwitch = ref('')
+/** The 最高价 the edit form opened with: the save compares with it, never with a key object refreshed meanwhile. */
+const loadedCap = ref<string | null>(null)
 
 const editKey = (key: ApiKey) => {
   selectedKey.value = key
@@ -1446,6 +1448,7 @@ const editKey = (key: ApiKey) => {
     expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
   }
   loadedSmartSwitch.value = JSON.stringify(formData.value.smart_switch)
+  loadedCap.value = key.market_max_rate ?? null
   // A stored 最高价 is checked at once: one below a raised tier minimum blocks every save until it is raised.
   capTouched.value = !!key.market_max_rate
   showEditModal.value = true
@@ -1656,7 +1659,7 @@ const handleSubmit = async () => {
         rate_limit_7d: rateLimitData.rate_limit_7d,
         max_concurrency: maxConcurrency,
         // Omitted = keep: sent only when changed on a free-price tier.
-        ...(marketMaxRate !== undefined && !samePrice(marketMaxRate, selectedKey.value.market_max_rate) ? { market_max_rate: marketMaxRate } : {})
+        ...(marketMaxRate !== undefined && !samePrice(marketMaxRate, loadedCap.value) ? { market_max_rate: marketMaxRate } : {})
       })
       appStore.showSuccess(t('keys.keyUpdatedSuccess'))
     } else {

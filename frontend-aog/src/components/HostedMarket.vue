@@ -179,6 +179,13 @@ const canShare = computed(
 )
 /** 切回自用 depends on can_unlist alone (never on next_switch_at or the reasons). */
 const canSelfUse = computed(() => props.view.can_unlist)
+/**
+ * An ask listing while free pricing is closed can go back to 自用 at any time: the rule then says the
+ * cooldown limits sharing again afterwards, not the open 切回自用.
+ */
+const cooldownRuleKey = computed(() =>
+  state.value === 'shared' && props.view.can_unlist && listedAsk.value && !freeOpen.value ? 'market.cooldownRuleReshare' : 'market.cooldownRule'
+)
 /** The next-switch time explains a wait; while shared with 切回自用 open there is none to explain. */
 const nextSwitchShown = computed(() => !!props.view.next_switch_at && !(state.value === 'shared' && props.view.can_unlist))
 /** The switch this card offers is open now. */
@@ -304,15 +311,21 @@ async function confirmReprice(): Promise<void> {
     }
     if (hosted.session() !== session || !mounted) return
     const freshTier = fresh.allowed_tiers.find((x) => x.group_id === fresh.selected_group_id) ?? null
-    if (
-      shareState(fresh) !== 'shared' ||
-      fresh.selected_group_id !== groupId ||
-      fresh.version !== pending.version ||
-      tierKey(freshTier) !== pending.tier ||
-      fresh.free_pricing_enabled !== true
-    ) {
+    if (shareState(fresh) !== 'shared' || fresh.selected_group_id !== groupId || fresh.version !== pending.version || tierKey(freshTier) !== pending.tier) {
       props.apply(fresh)
       error.value = t('market.changedReconfirm')
+      return
+    }
+    // The fresh view decides whether a price change may go now (the 共享/自用 cooldown never blocks it).
+    const freshNextAsk = fresh.next_ask_change_at && Date.parse(fresh.next_ask_change_at) > Date.now() ? fresh.next_ask_change_at : null
+    const freshBlock = marketClosed(fresh) ? 'market.repriceMarketClosed' : fresh.free_pricing_enabled !== true ? 'market.errors.MARKET_FREE_PRICING_DISABLED' : ''
+    if (freshBlock || freshNextAsk) {
+      props.apply(fresh)
+      error.value = freshBlock ? t(freshBlock) : ''
+      if (!freshBlock) {
+        askTooSoon.value = true
+        askTooSoonAt.value = freshNextAsk
+      }
       return
     }
     await send('ask', { listed: true, group_id: groupId, ask_rate: checked.ask })
@@ -710,7 +723,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     -->
     <p v-if="!closedCanLeave && (nextSwitchShown || cooldown > 0)" class="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-3">
       <span v-if="nextSwitchShown && view.next_switch_at" :title="view.next_switch_at" data-testid="market-next-switch">{{ t('market.nextSwitch', { time: when(view.next_switch_at) }) }}</span>
-      <span v-if="cooldown > 0" data-testid="market-cooldown-rule">{{ t('market.cooldownRule', { hours: cooldown }) }}</span>
+      <span v-if="cooldown > 0" data-testid="market-cooldown-rule">{{ t(cooldownRuleKey, { hours: cooldown }) }}</span>
     </p>
     <p v-if="errorText" class="mt-2 text-sm text-seal" role="alert" data-testid="market-error">{{ errorText }}</p>
 

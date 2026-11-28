@@ -191,6 +191,22 @@ export function policyBlocksAsk(policy: { enabled?: boolean; group_ids?: number[
   return !!policy && (policy.enabled === true || (policy.group_ids?.length ?? 0) > 0)
 }
 
+type PricedUsage = { rate_multiplier?: number | null; market_pricing_mode?: string | null } | null | undefined
+
+/** CSV rate cell of an ask line (4 decimals, empty when the 成交价 is missing); null for other lines (the caller keeps its own format). */
+export function askRateCsv(log: PricedUsage): string | null {
+  if (log?.market_pricing_mode !== 'ask') return null
+  const v = log.rate_multiplier
+  return v == null || !Number.isFinite(v) ? '' : v.toFixed(4)
+}
+
+/** CSV pricing cell: ask → the deal-price label, fixed → fixed price, missing → empty. */
+export function usagePricingCsv(log: PricedUsage, t: (key: string) => string): string {
+  if (log?.market_pricing_mode === 'ask') return t('usage.pricingAsk')
+  if (log?.market_pricing_mode === 'fixed') return t('usage.pricingFixed')
+  return ''
+}
+
 /** Key save refusals of free pricing with their own text under keys.market.errors. */
 export const KEY_MARKET_ERROR_CODES = ['MARKET_CAP_REQUIRED', 'MARKET_CAP_BELOW_MIN', 'MARKET_CAP_INVALID', 'MARKET_ASK_SMART_SWITCH_FORBIDDEN'] as const
 

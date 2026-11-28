@@ -8,7 +8,7 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey, Group } from '@/types'
 import { groupRateText } from '@/lib/hosted'
-import { checkCap, groupAskRange, isAskGroup, priceText } from '@/lib/market'
+import { checkCap, groupAskRange, isAskGroup, priceText, samePrice } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 
 export interface KeyFormValue {
@@ -22,7 +22,10 @@ export interface KeyFormValue {
   rate_limit_7d: number | null
   ip_whitelist: string
   ip_blacklist: string
-  /** The checked 最高价 when the group is an ask tier; null otherwise (then it is not sent). */
+  /**
+   * The 最高价 to send: a new key on an ask tier, or a value changed from the one the form opened with;
+   * null = omit it (the server keeps the stored one, also when another session changed it meanwhile).
+   */
   market_max_rate: string | null
 }
 
@@ -91,7 +94,9 @@ function storedCap(v: string | null | undefined): string {
   const c = checkCap(v, null)
   return 'cap' in c ? c.cap : v
 }
-const capInput = ref(storedCap(k?.market_max_rate))
+/** The 最高价 as the form opened (later replacements of the key object do not move it). */
+const openedCap = k?.market_max_rate ?? null
+const capInput = ref(storedCap(openedCap))
 /** A stored 最高价 is checked at once: one below a raised tier minimum blocks every save until it is raised. */
 const capTouched = ref(!!k?.market_max_rate)
 const capCheck = computed(() => (askGroup.value ? checkCap(capInput.value, askRange.value?.min) : null))
@@ -114,7 +119,8 @@ function submit(): void {
   capTouched.value = true
   if (badInput.value || !valid.value || props.busy) return
   const cap = capCheck.value
-  const out: KeyFormValue = { ...form, name: form.name.trim(), market_max_rate: cap && 'cap' in cap ? cap.cap : null }
+  const send = cap && 'cap' in cap && (!k || !samePrice(cap.cap, openedCap)) ? cap.cap : null
+  const out: KeyFormValue = { ...form, name: form.name.trim(), market_max_rate: send }
   for (const k of Object.keys(rules) as Array<keyof typeof rules>) out[k] = readNum(form[k], rules[k]).value
   emit('submit', out)
 }

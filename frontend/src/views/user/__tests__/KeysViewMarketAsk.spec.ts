@@ -78,7 +78,7 @@ const SelectStub = defineComponent({
 })
 
 const wrappers: VueWrapper[] = []
-async function mountView() {
+async function mountView(extraStubs: Record<string, unknown> = {}) {
   const wrapper = mount(KeysView, {
     global: {
       stubs: {
@@ -88,7 +88,8 @@ async function mountView() {
         DataTable: DataTableStub, Select: SelectStub, teleport: true,
         Icon: true, GroupBadge: { props: ['showRate', 'name'], template: '<span class="badge" :data-show-rate="String(showRate)">{{ name }}</span>' },
         GroupOptionItem: { props: ['name', 'rateMultiplier'], template: '<span class="opt" :data-rate="String(rateMultiplier)">{{ name }}</span>' },
-        Pagination: true, SearchInput: true, EmptyState: true, ConfirmDialog: true
+        Pagination: true, SearchInput: true, EmptyState: true, ConfirmDialog: true,
+        ...extraStubs
       }
     }
   })
@@ -329,6 +330,26 @@ describe('user KeysView: ask tier edge cases', () => {
     await wrapper.find('form').trigger('submit')
     await flushPromises()
     expect(mocks.update).toHaveBeenLastCalledWith(11, expect.objectContaining({ smart_switch: { enabled: true, group_ids: [3], payg_confirmed: true, version: 5 } }))
+  })
+
+  it('a key refreshed while the edit dialog is open (reset rate limit) never makes an untouched 最高价 be written back', async () => {
+    list([makeKey({ group_id: 7, group: ask, market_max_rate: '0.8000', rate_limit_5h: 5 })])
+    const wrapper = await mountView({
+      ConfirmDialog: { props: ['show'], emits: ['confirm', 'cancel'], template: '<div v-if="show"><button data-testid="confirm-yes" @click="$emit(\'confirm\')">ok</button></div>' }
+    })
+    await buttonWithText(wrapper, 'common.edit').trigger('click')
+    // Another session lowered the cap to 0.30; the refresh after the reset brings it in.
+    list([makeKey({ group_id: 7, group: ask, market_max_rate: '0.3000', rate_limit_5h: 5 })])
+    await buttonWithText(wrapper, 'keys.resetRateLimitUsage').trigger('click')
+    await wrapper.get('[data-testid=confirm-yes]').trigger('click')
+    await flushPromises()
+    expect(mocks.update).toHaveBeenLastCalledWith(10, { reset_rate_limit_usage: true })
+    await wrapper.find('[data-tour="key-form-name"]').setValue('renamed')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    const body = mocks.update.mock.calls[mocks.update.mock.calls.length - 1][1]
+    expect(body).toMatchObject({ name: 'renamed' })
+    expect(body).not.toHaveProperty('market_max_rate')
   })
 
   it('quick switch to an ask tier for a key with a smart switching policy also goes through the edit dialog', async () => {

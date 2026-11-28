@@ -269,6 +269,35 @@ describe('HostedView free pricing (自由价)', () => {
     expect(card(w).get('[data-testid=market-state]').text()).toBe('自用')
   })
 
+  it('改价 re-checks the fresh view: market closed, free pricing closed or a new change time send nothing (the 共享/自用 cooldown does not block)', async () => {
+    const at = '2099-03-03T00:00:00Z'
+    for (const [fresh, text] of [
+      [{ ...LISTED, market_enabled: false, unavailable_reasons: ['market_disabled'] }, '共享市场暂未开放，暂时不能改价；可以随时切回自用。'],
+      [{ ...LISTED, free_pricing_enabled: false }, '自由定价暂未开放；已共享的号可以随时切回自用。'],
+      [{ ...LISTED, next_ask_change_at: at }, `还不能改价，下次可改价：${dateTime(at, intlLocale())}`]
+    ] as const) {
+      market.setListing.mockReset()
+      const w = await mountView(LISTED)
+      await card(w).get('[data-testid=market-ask-change]').trigger('click')
+      await card(w).get('[data-testid=market-reprice-input]').setValue('0.45')
+      market.getListing.mockResolvedValueOnce(fresh)
+      await card(w).findAll('dialog')[1].get('.btn-primary').trigger('click')
+      await flushPromises()
+      expect(market.setListing).not.toHaveBeenCalled()
+      expect(card(w).get('[data-testid=market-error]').text()).toBe(text)
+      w.unmount()
+    }
+    // A pending 共享/自用 switch time does not stop a price change.
+    market.setListing.mockReset()
+    market.setListing.mockResolvedValue({ ...LISTED, version: 4, ask_rate: '0.4500' })
+    const w = await mountView({ ...LISTED, next_switch_at: '2099-01-01T00:00:00Z', can_unlist: false, unavailable_reasons: ['switch_cooldown'] })
+    await card(w).get('[data-testid=market-ask-change]').trigger('click')
+    await card(w).get('[data-testid=market-reprice-input]').setValue('0.45')
+    await card(w).findAll('dialog')[1].get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(market.setListing).toHaveBeenCalledWith(11, { listed: true, group_id: 7, ask_rate: '0.45' })
+  })
+
   it('改价 is off while the sharing market is closed (switching back stays open)', async () => {
     const w = await mountView({ ...LISTED, market_enabled: false, unavailable_reasons: ['market_disabled'] })
     expect((card(w).get('[data-testid=market-ask-change]').element as HTMLButtonElement).disabled).toBe(true)
@@ -312,6 +341,7 @@ describe('HostedView free pricing (自由价)', () => {
     const w = await mountView({ ...LISTED, free_pricing_enabled: false, next_switch_at: '2099-01-01T00:00:00Z', unavailable_reasons: ['switch_cooldown'] })
     expect(card(w).find('[data-testid=market-next-switch]').exists()).toBe(false)
     expect(card(w).find('[data-testid=market-reasons]').exists()).toBe(false)
+    expect(card(w).get('[data-testid=market-cooldown-rule]').text()).toBe('现在可以随时切回自用；之后重新共享仍受每 24 小时只能切换一次的限制')
     expect((card(w).get('[data-testid=market-ask-change]').element as HTMLButtonElement).disabled).toBe(true)
     expect(card(w).get('[data-testid=market-ask-closed]').text()).toBe('自由定价暂未开放，暂时不能改价；可以随时切回自用。')
     expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('共享中：当前不接单；共享期间你的托管 Key 不能使用这个号。')

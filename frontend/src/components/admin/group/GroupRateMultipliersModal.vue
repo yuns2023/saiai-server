@@ -10,8 +10,8 @@
         <span class="text-gray-400">|</span>
         <span class="font-medium text-gray-900 dark:text-white">{{ group.name }}</span>
         <span class="text-gray-400">|</span>
-        <span class="text-gray-600 dark:text-gray-400">
-          {{ t('admin.groups.columns.rateMultiplier') }}: {{ group.rate_multiplier }}x
+        <span class="text-gray-600 dark:text-gray-400" data-testid="group-rate">
+          {{ t('admin.groups.columns.rateMultiplier') }}: {{ askTier ? '—' : `${group.rate_multiplier}x` }}
         </span>
       </div>
       <p
