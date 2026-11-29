@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"strings"
 	"sync"
@@ -551,13 +552,26 @@ func TestHostedOwnerGroupNames(t *testing.T) {
 		{"  carol.x+tag@sub.example.com ", "托管 · carol.x+tag", "托管 · carol.x+tag #7"},
 		{"", "托管-7", ""},
 		{"@example.com", "托管-7", ""},
-		{"no-at-sign", "托管 · no-at-sign", "托管 · no-at-sign #7"},
+		{"no-at-sign", "托管-7", ""},
+		{"alice@", "托管-7", ""},
 		{"tab\tname@example.com", "托管-7", ""},
 	} {
 		name, alt, desc := hostedOwnerGroupNames(tc.email, 7)
 		require.Equal(t, tc.name, name, tc.email)
 		require.Equal(t, tc.alt, alt, tc.email)
 		require.NotEmpty(t, desc)
+	}
+
+	// A long local part is capped: the name, its alternative and the
+	// repository's "-<unix nanos>" fallback fit groups.name (100 bytes) and
+	// stay distinct, also for multi-byte local parts.
+	for _, local := range []string{strings.Repeat("a", 64), strings.Repeat("名", 40)} {
+		name, alt, _ := hostedOwnerGroupNames(local+"@example.com", math.MaxInt64)
+		require.True(t, utf8.ValidString(name) && utf8.ValidString(alt))
+		require.LessOrEqual(t, len(alt), 100)
+		require.LessOrEqual(t, len(name)+len("-")+19, 100)
+		require.NotEqual(t, name, alt)
+		require.True(t, strings.HasPrefix(alt, name+" #"))
 	}
 }
 

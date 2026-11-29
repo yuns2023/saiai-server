@@ -1096,19 +1096,31 @@ func buildHostedApprovedAccount(app *HostedApplicationSecrets, in HostedApproveI
 	}, nil
 }
 
+// hostedOwnerGroupNameLocalMaxBytes caps the e-mail local part in a hosting
+// group name, so the name, its " #<id>" alternative and the repository's
+// "-<unix nanos>" fallback all stay within groups.name (100 bytes) and differ.
+const hostedOwnerGroupNameLocalMaxBytes = 48
+
 // hostedOwnerGroupNames names an owner's hosting group for admins: "托管 ·
 // alice" from the applicant's e-mail local part, with "托管 · alice #9" as the
 // alternative when another live group already has that name. Owners never see
 // it (their UI shows a fixed label), so it only has to identify the owner in
-// the admin console. Without a usable e-mail it stays "托管-<user id>".
+// the admin console. Without a usable e-mail (no "local@domain") it stays
+// "托管-<user id>".
 func hostedOwnerGroupNames(email string, userID int64) (name, alt, description string) {
-	local := strings.TrimSpace(email)
-	if i := strings.LastIndex(local, "@"); i >= 0 {
-		local = strings.TrimSpace(local[:i])
-	}
-	if local == "" || !utf8.ValidString(local) || hasControlChars(local, false) {
+	fallback := func() (string, string, string) {
 		return fmt.Sprintf("托管-%d", userID), "", fmt.Sprintf("自助托管：用户 #%d 的专属托管组", userID)
 	}
+	email = strings.TrimSpace(email)
+	at := strings.LastIndex(email, "@")
+	if at <= 0 || at == len(email)-1 {
+		return fallback()
+	}
+	local := strings.TrimSpace(email[:at])
+	if local == "" || !utf8.ValidString(local) || hasControlChars(local, false) {
+		return fallback()
+	}
+	local = truncateUTF8Bytes(local, hostedOwnerGroupNameLocalMaxBytes)
 	return "托管 · " + local, fmt.Sprintf("托管 · %s #%d", local, userID),
 		fmt.Sprintf("自助托管：%s（用户 #%d）的专属托管组", local, userID)
 }
