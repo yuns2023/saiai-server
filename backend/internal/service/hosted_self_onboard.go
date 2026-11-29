@@ -189,7 +189,9 @@ type HostedApprovedAccountSpec struct {
 	Concurrency int
 	Priority    int
 	// GroupName/GroupDescription/FeeRate apply when the owner group is created.
+	// GroupNameAlt is tried when GroupName is taken by another live group.
 	GroupName        string
+	GroupNameAlt     string
 	GroupDescription string
 	FeeRate          float64
 }
@@ -1080,16 +1082,35 @@ func buildHostedApprovedAccount(app *HostedApplicationSecrets, in HostedApproveI
 	NormalizeCarpoolMaintenance(account, nil, now)
 
 	name := fmt.Sprintf("自助托管 #%d %s", app.ID, app.DisplayName)
+	groupName, groupNameAlt, groupDesc := hostedOwnerGroupNames(app.UserEmail, app.UserID)
 	return &HostedApprovedAccountSpec{
 		Name:             truncateUTF8Bytes(name, 100), // accounts.name: ent MaxLen counts bytes
 		Credentials:      account.Credentials,
 		Extra:            account.Extra,
 		Concurrency:      in.Concurrency,
 		Priority:         in.Priority,
-		GroupName:        fmt.Sprintf("托管-%d", app.UserID),
-		GroupDescription: fmt.Sprintf("自助托管：用户 #%d 的专属托管组", app.UserID),
+		GroupName:        groupName,
+		GroupNameAlt:     groupNameAlt,
+		GroupDescription: groupDesc,
 		FeeRate:          cfg.FeeRate,
 	}, nil
+}
+
+// hostedOwnerGroupNames names an owner's hosting group for admins: "托管 ·
+// alice" from the applicant's e-mail local part, with "托管 · alice #9" as the
+// alternative when another live group already has that name. Owners never see
+// it (their UI shows a fixed label), so it only has to identify the owner in
+// the admin console. Without a usable e-mail it stays "托管-<user id>".
+func hostedOwnerGroupNames(email string, userID int64) (name, alt, description string) {
+	local := strings.TrimSpace(email)
+	if i := strings.LastIndex(local, "@"); i >= 0 {
+		local = strings.TrimSpace(local[:i])
+	}
+	if local == "" || !utf8.ValidString(local) || hasControlChars(local, false) {
+		return fmt.Sprintf("托管-%d", userID), "", fmt.Sprintf("自助托管：用户 #%d 的专属托管组", userID)
+	}
+	return "托管 · " + local, fmt.Sprintf("托管 · %s #%d", local, userID),
+		fmt.Sprintf("自助托管：%s（用户 #%d）的专属托管组", local, userID)
 }
 
 func hostedCredentialUnix(v any) (int64, bool) {

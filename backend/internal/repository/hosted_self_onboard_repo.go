@@ -604,9 +604,12 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 
 // lockHostedApplication reads the application with its secrets under a row
 // lock (FOR UPDATE: approval, cancel, reject and expiry all serialize here).
+// The applicant's e-mail comes from a target-list sub-select, so FOR UPDATE
+// still locks only the application row (not the users row).
 func lockHostedApplication(ctx context.Context, q sqlQueryer, id int64) (*service.HostedApplicationSecrets, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT a.status, a.user_id, a.display_name, a.platform, a.upstream_account_uuid::text,
+		SELECT a.status, a.user_id, COALESCE((SELECT u.email FROM users u WHERE u.id = a.user_id), ''),
+		       a.display_name, a.platform, a.upstream_account_uuid::text,
 		       COALESCE(a.upstream_org_uuid, ''), COALESCE(a.upstream_email, ''), a.credentials,
 		       COALESCE(a.proxy_protocol, ''), COALESCE(a.proxy_host, ''), COALESCE(a.proxy_port, 0),
 		       COALESCE(a.proxy_username, ''), COALESCE(a.proxy_password, ''),
@@ -630,7 +633,7 @@ func lockHostedApplication(ctx context.Context, q sqlQueryer, id int64) (*servic
 		credentials        []byte
 		accountID, groupID sql.NullInt64
 	)
-	if err := rows.Scan(&app.Status, &app.UserID, &app.DisplayName, &app.Platform, &app.UpstreamAccountUUID,
+	if err := rows.Scan(&app.Status, &app.UserID, &app.UserEmail, &app.DisplayName, &app.Platform, &app.UpstreamAccountUUID,
 		&app.UpstreamOrgUUID, &app.UpstreamEmail, &credentials,
 		&app.ProxyProtocol, &app.ProxyHost, &app.ProxyPort, &app.ProxyUsername, &app.ProxyPassword,
 		&accountID, &groupID, &app.CreatedAt, &app.UpdatedAt); err != nil {
@@ -707,14 +710,26 @@ func ensureHostedOwnerGroup(ctx context.Context, txc *dbent.Client, userID int64
 		}
 	}
 
-	// Create the group. The name is unique among live groups; fall back to
-	// a suffixed name when an admin already uses the plain one.
+	// Create the group. The name is unique among live groups; when an admin
+	// (or another owner) already uses the plain one, try the alternative
+	// (with the user id), then a time-suffixed name.
+	nameTaken := func(name string) (bool, error) {
+		var taken bool
+		err := scanSingleRow(ctx, txc,
+			"SELECT EXISTS (SELECT 1 FROM groups WHERE name = $1 AND deleted_at IS NULL)",
+			[]any{name}, &taken)
+		return taken, err
+	}
 	name := truncateForColumn(spec.GroupName, 100)
-	var taken bool
-	if err := scanSingleRow(ctx, txc,
-		"SELECT EXISTS (SELECT 1 FROM groups WHERE name = $1 AND deleted_at IS NULL)",
-		[]any{name}, &taken); err != nil {
+	taken, err := nameTaken(name)
+	if err != nil {
 		return 0, err
+	}
+	if taken && spec.GroupNameAlt != "" {
+		name = truncateForColumn(spec.GroupNameAlt, 100)
+		if taken, err = nameTaken(name); err != nil {
+			return 0, err
+		}
 	}
 	if taken {
 		name = truncateForColumn(fmt.Sprintf("%s-%d", spec.GroupName, time.Now().UnixNano()), 100)

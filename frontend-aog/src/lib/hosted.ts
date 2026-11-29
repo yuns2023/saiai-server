@@ -82,6 +82,17 @@ export function feeRate(value: number): string {
 type Translate = (key: string, named: Record<string, unknown>) => string
 
 /**
+ * The name a signed-in user sees for a group. An owner's hosting group gets a
+ * fixed label ("我的托管号"): its real name has to be unique site-wide, so it is
+ * an admin identifier (it carries the owner's e-mail local part), not a name to
+ * show the owner.
+ */
+export function groupLabel(g: { name?: string; hosted_usage_enabled?: boolean } | null | undefined, t: Translate): string {
+  if (isHostedGroup(g)) return t('keys.myHosted', {})
+  return g?.name ?? ''
+}
+
+/**
  * What a group costs, for key lists and pickers: "×0.8", the hosting fee / "not charged" for hosted
  * groups, or the sellers' price range of a free-price (ask) tier: there the price is the seller's, so
  * neither the group rate nor a user override applies.

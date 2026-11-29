@@ -545,6 +545,22 @@ func TestHostedAuthURLRateLimit(t *testing.T) {
 	require.Equal(t, "SELF_ONBOARD_RATE_LIMITED", hostedReason(err))
 }
 
+func TestHostedOwnerGroupNames(t *testing.T) {
+	for _, tc := range []struct{ email, name, alt string }{
+		{"bob@example.com", "托管 · bob", "托管 · bob #7"},
+		{"  carol.x+tag@sub.example.com ", "托管 · carol.x+tag", "托管 · carol.x+tag #7"},
+		{"", "托管-7", ""},
+		{"@example.com", "托管-7", ""},
+		{"no-at-sign", "托管 · no-at-sign", "托管 · no-at-sign #7"},
+		{"tab\tname@example.com", "托管-7", ""},
+	} {
+		name, alt, desc := hostedOwnerGroupNames(tc.email, 7)
+		require.Equal(t, tc.name, name, tc.email)
+		require.Equal(t, tc.alt, alt, tc.email)
+		require.NotEmpty(t, desc)
+	}
+}
+
 func TestHostedApproveBuildsCarpoolTemplate(t *testing.T) {
 	now := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
 	app := &HostedApplicationSecrets{
@@ -566,7 +582,16 @@ func TestHostedApproveBuildsCarpoolTemplate(t *testing.T) {
 	require.NotEmpty(t, spec.Extra[CarpoolMaintenanceGenerationKey])
 	require.Equal(t, app.UpstreamAccountUUID, spec.Extra["account_uuid"])
 	require.Equal(t, 0.10, spec.FeeRate)
-	require.Equal(t, "托管-9", spec.GroupName)
+	require.Equal(t, "托管-9", spec.GroupName, "no applicant e-mail: the id-based name")
+	require.Empty(t, spec.GroupNameAlt)
+
+	withEmail := *app
+	withEmail.UserEmail = "amanda.lewis@example.com"
+	spec, err = buildHostedApprovedAccount(&withEmail, in, cfg, now)
+	require.NoError(t, err)
+	require.Equal(t, "托管 · amanda.lewis", spec.GroupName)
+	require.Equal(t, "托管 · amanda.lewis #9", spec.GroupNameAlt)
+	require.Equal(t, "自助托管：amanda.lewis（用户 #9）的专属托管组", spec.GroupDescription)
 
 	// A 64-character Chinese display name still yields a valid account name
 	// (accounts.name is limited to 100 bytes).

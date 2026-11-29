@@ -86,7 +86,9 @@ describe('KeyForm group picker', () => {
     const w = mount(KeyForm, { props: { groups, rates: { 2: 0.5, 3: 0.5, 4: 0.5 } }, global: { plugins: [i18n] } })
     const options = w.findAll('option').map((o) => o.text())
     expect(options).toContain('Claude · ×0.5')
-    expect(options).toContain('Mine · 托管服务费 1.2× 标准价')
-    expect(options).toContain('Mine free · 自有账号托管 · 不扣费')
+    // The hosting group's real name is an admin identifier; owners see 我的托管号.
+    expect(options).toContain('我的托管号 · 托管服务费 1.2× 标准价')
+    expect(options).toContain('我的托管号 · 自有账号托管 · 不扣费')
+    expect(options.some((o) => o.startsWith('Mine'))).toBe(false)
   })
 })

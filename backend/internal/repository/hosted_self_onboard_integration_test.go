@@ -357,6 +357,54 @@ func TestHostedApproveCreatesAccountAndReplays(t *testing.T) {
 	require.Equal(t, 1, hostedCountRows(t, "SELECT COUNT(*) FROM hosted_account_applications WHERE id=$1 AND proxy_password IS NULL AND proxy_username = 'u'", second.ID))
 }
 
+// The approval transaction hands the applicant's e-mail to the spec builder
+// (the owner group is named from it), and a taken owner group name falls back
+// to the alternative, then to a time-suffixed name.
+func TestHostedApproveOwnerGroupNameFallback(t *testing.T) {
+	ctx := context.Background()
+	f := newHostedFixture(t)
+	proxy := f.proxy(t, service.StatusActive)
+	plain := "托管 · fallback-" + uuid.NewString()[:8]
+	blocker := mustCreateGroup(t, integrationEntClient, &service.Group{Name: plain, RateMultiplier: 1})
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM groups WHERE id = $1", blocker.ID)
+	})
+	groupName := func(id int64) string {
+		var name string
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT name FROM groups WHERE id = $1", id).Scan(&name))
+		return name
+	}
+
+	owner := f.user(t)
+	app := f.submit(t, owner.ID, uuid.NewString(), nil)
+	var seenEmail string
+	alt := plain + " #alt"
+	res, err := f.repo.Approve(ctx, service.HostedApproveParams{ApplicationID: app.ID, AdminUserID: 1, ExistingProxyID: proxy.ID,
+		Build: func(a *service.HostedApplicationSecrets) (*service.HostedApprovedAccountSpec, error) {
+			seenEmail = a.UserEmail
+			spec, err := hostedTestSpec(a)
+			spec.GroupName, spec.GroupNameAlt = plain, alt
+			return spec, err
+		}})
+	require.NoError(t, err)
+	require.Equal(t, owner.Email, seenEmail, "the locked application carries the applicant's e-mail")
+	require.Equal(t, alt, groupName(res.GroupID), "plain name taken: the alternative is used")
+
+	// Plain and alternative both taken: time-suffixed plain name.
+	owner2 := f.user(t)
+	app2 := f.submit(t, owner2.ID, uuid.NewString(), nil)
+	res2, err := f.repo.Approve(ctx, service.HostedApproveParams{ApplicationID: app2.ID, AdminUserID: 1, ExistingProxyID: proxy.ID,
+		Build: func(a *service.HostedApplicationSecrets) (*service.HostedApprovedAccountSpec, error) {
+			spec, err := hostedTestSpec(a)
+			spec.GroupName, spec.GroupNameAlt = plain, alt
+			return spec, err
+		}})
+	require.NoError(t, err)
+	require.NotEqual(t, res.GroupID, res2.GroupID)
+	name2 := groupName(res2.GroupID)
+	require.True(t, strings.HasPrefix(name2, plain+"-"), name2)
+}
+
 func TestHostedApproveRollsBackAfterGroupCreation(t *testing.T) {
 	ctx := context.Background()
 	f := newHostedFixture(t)

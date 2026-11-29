@@ -298,6 +298,7 @@ const en: typeof zh = {
     deleteBody: 'Tools using this key stop working immediately. This cannot be undone.',
     hostedFee: 'Hosting fee {rate}× standard price',
     hostedFree: 'Own-account hosting · not charged',
+    myHosted: 'My hosted accounts',
     market: {
       askGroupRate: 'free price {min}–{max}',
       askGroupRateNoRange: 'free price',

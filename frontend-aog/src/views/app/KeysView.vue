@@ -12,7 +12,7 @@ import { groupsApi, keysApi } from '@/api'
 import { errorMessage } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { dateOnly, maskKey, money, shortTime } from '@/lib/format'
-import { groupRateText } from '@/lib/hosted'
+import { groupLabel, groupRateText } from '@/lib/hosted'
 import { capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText, priceText } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 import { useAppStore } from '@/stores/app'
@@ -59,6 +59,14 @@ function keyRateText(g: Group): string {
 
 function keyGroup(k: ApiKey): Group | undefined {
   return k.group ?? groupById.value.get(k.group_id ?? -1)
+}
+
+/** The group shown for a key: an owner's hosting group reads 我的托管号 (the key's group may omit the flag; the group list has it). */
+function keyGroupName(k: ApiKey): string {
+  const g = keyGroup(k)
+  if (!g) return '—'
+  const hosted = g.hosted_usage_enabled ?? groupById.value.get(g.id)?.hosted_usage_enabled
+  return groupLabel({ ...g, hosted_usage_enabled: hosted }, t) || '—'
 }
 
 /** A key on a free-price (ask) tier shows its 最高价. */
@@ -277,7 +285,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
                 <span class="tag" :class="statusTag(k).cls">{{ statusTag(k).text }}</span>
               </div>
               <div class="mt-0.5 text-xs text-ink-3">
-                {{ keySupported(k) ? k.group?.name ?? groupById.get(k.group_id ?? -1)?.name ?? '—' : t('keys.otherGroup') }}
+                <span data-testid="key-group-name">{{ keySupported(k) ? keyGroupName(k) : t('keys.otherGroup') }}</span>
                 <template v-if="k.group"> · <span data-testid="key-group-rate">{{ keyRateText(k.group) }}</span></template>
                 <template v-if="keySupported(k) && keyOnAsk(k)">
                   · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>
