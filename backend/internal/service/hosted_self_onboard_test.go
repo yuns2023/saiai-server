@@ -548,8 +548,8 @@ func TestHostedAuthURLRateLimit(t *testing.T) {
 
 func TestHostedOwnerGroupNames(t *testing.T) {
 	for _, tc := range []struct{ email, name, alt string }{
-		{"bob@example.com", "托管 · bob", "托管 · bob #7"},
-		{"  carol.x+tag@sub.example.com ", "托管 · carol.x+tag", "托管 · carol.x+tag #7"},
+		{"bob@example.com", "托管 · bob@example.com", "托管 · bob@example.com #7"},
+		{"  carol.x+tag@sub.example.com ", "托管 · carol.x+tag@sub.example.com", "托管 · carol.x+tag@sub.example.com #7"},
 		{"", "托管-7", ""},
 		{"@example.com", "托管-7", ""},
 		{"no-at-sign", "托管-7", ""},
@@ -566,7 +566,7 @@ func TestHostedOwnerGroupNames(t *testing.T) {
 		require.NotEmpty(t, desc)
 	}
 
-	// A long local part is capped: the name, its alternative and the
+	// A long address is capped: the name, its alternative and the
 	// repository's "-<unix nanos>" fallback fit groups.name (100 bytes) and
 	// stay distinct, also for multi-byte local parts.
 	for _, local := range []string{strings.Repeat("a", 64), strings.Repeat("名", 40)} {
@@ -607,9 +607,9 @@ func TestHostedApproveBuildsCarpoolTemplate(t *testing.T) {
 	withEmail.UserEmail = "amanda.lewis@example.com"
 	spec, err = buildHostedApprovedAccount(&withEmail, in, cfg, now)
 	require.NoError(t, err)
-	require.Equal(t, "托管 · amanda.lewis", spec.GroupName)
-	require.Equal(t, "托管 · amanda.lewis #9", spec.GroupNameAlt)
-	require.Equal(t, "自助托管：amanda.lewis（用户 #9）的专属托管组", spec.GroupDescription)
+	require.Equal(t, "托管 · amanda.lewis@example.com", spec.GroupName)
+	require.Equal(t, "托管 · amanda.lewis@example.com #9", spec.GroupNameAlt)
+	require.Equal(t, "自助托管：amanda.lewis@example.com（用户 #9）的专属托管组", spec.GroupDescription)
 
 	// A 64-character Chinese display name still yields a valid account name
 	// (accounts.name is limited to 100 bytes).
