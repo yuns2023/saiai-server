@@ -7,7 +7,7 @@
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey, Group } from '@/types'
-import { groupRateText } from '@/lib/hosted'
+import { groupLabel, groupRateText } from '@/lib/hosted'
 import { checkCap, groupAskRange, isAskGroup, priceText, samePrice } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 
@@ -59,7 +59,7 @@ const currentOther = computed(() => {
   // Off the list for another reason (disabled, subscription ended): a Claude group keeps its name.
   const platform = k?.group?.platform
   if (platform && !isAllowedPlatform(platform)) return { id, name: t('keys.otherGroup') }
-  return { id, name: k?.group?.name ?? `#${id}` }
+  return { id, name: (k?.group ? groupLabel(k.group, t) : '') || `#${id}` }
 })
 /**
  * v-model.number yields "" for a cleared input and the raw string for
@@ -137,7 +137,7 @@ function submit(): void {
         <span class="label">{{ t('keys.group') }}</span>
         <select v-model="form.group_id" class="field mt-1">
           <option v-if="currentOther" :value="currentOther.id">{{ currentOther.name }}</option>
-          <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }} · {{ groupRateText(g, rates, t) }}</option>
+          <option v-for="g in groups" :key="g.id" :value="g.id">{{ groupLabel(g, t) }} · {{ groupRateText(g, rates, t) }}</option>
         </select>
       </label>
       <div v-if="askGroup" class="sm:col-span-2" data-testid="key-cap">

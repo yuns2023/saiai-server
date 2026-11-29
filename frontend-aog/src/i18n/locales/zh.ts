@@ -296,6 +296,7 @@ export default {
     deleteBody: '删除后使用这个 Key 的工具会立刻无法调用，且无法恢复。',
     hostedFee: '托管服务费 {rate}× 标准价',
     hostedFree: '自有账号托管 · 不扣费',
+    myHosted: '我的托管号',
     market: {
       askGroupRate: '自由价 {min}–{max}',
       askGroupRateNoRange: '自由价',

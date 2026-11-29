@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { feeRate, groupRate, groupRateText, isHostedGroup, localMidnight, rangeProblem, rfc3339, utcWindow } from '../hosted'
+import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup, localMidnight, rangeProblem, rfc3339, utcWindow } from '../hosted'
 
 /** Runs the block with the process time zone switched (Node re-reads TZ on assignment). */
 function inZone(zone: string, fn: () => void): () => void {
@@ -94,5 +94,12 @@ describe('hosted group rate', () => {
     expect(groupRateText(free, overrides, t)).toBe('keys.hostedFree')
     expect(feeRate(1.23456)).toBe('1.2346')
     expect(feeRate(2)).toBe('2')
+  })
+
+  it('names an owner hosting group 我的托管号 and every other group by its name', () => {
+    expect(groupLabel({ ...charged, name: '托管 · alice' }, t)).toBe('keys.myHosted')
+    expect(groupLabel({ ...normal, name: 'Pro/Standard' }, t)).toBe('Pro/Standard')
+    expect(groupLabel({ name: 'Max', hosted_usage_enabled: false }, t)).toBe('Max')
+    expect(groupLabel(null, t)).toBe('')
   })
 })

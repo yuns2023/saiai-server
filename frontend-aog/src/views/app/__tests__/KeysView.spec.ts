@@ -43,5 +43,7 @@ describe('KeysView group rate', () => {
     await flushPromises()
     const rates = w.findAll('[data-testid=key-group-rate]').map((r) => r.text())
     expect(rates).toEqual(['×0.5', '托管服务费 1.2× 标准价', '自有账号托管 · 不扣费'])
+    // An owner's hosting group reads 我的托管号, also when only the group list carries the flag.
+    expect(w.findAll('[data-testid=key-group-name]').map((n) => n.text())).toEqual(['Claude', '我的托管号', '我的托管号'])
   })
 })

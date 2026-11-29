@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/mail"
 	"strconv"
 	"strings"
 	"time"
@@ -189,7 +190,9 @@ type HostedApprovedAccountSpec struct {
 	Concurrency int
 	Priority    int
 	// GroupName/GroupDescription/FeeRate apply when the owner group is created.
+	// GroupNameAlt is tried when GroupName is taken by another live group.
 	GroupName        string
+	GroupNameAlt     string
 	GroupDescription string
 	FeeRate          float64
 }
@@ -1080,16 +1083,42 @@ func buildHostedApprovedAccount(app *HostedApplicationSecrets, in HostedApproveI
 	NormalizeCarpoolMaintenance(account, nil, now)
 
 	name := fmt.Sprintf("自助托管 #%d %s", app.ID, app.DisplayName)
+	groupName, groupNameAlt, groupDesc := hostedOwnerGroupNames(app.UserEmail, app.UserID)
 	return &HostedApprovedAccountSpec{
 		Name:             truncateUTF8Bytes(name, 100), // accounts.name: ent MaxLen counts bytes
 		Credentials:      account.Credentials,
 		Extra:            account.Extra,
 		Concurrency:      in.Concurrency,
 		Priority:         in.Priority,
-		GroupName:        fmt.Sprintf("托管-%d", app.UserID),
-		GroupDescription: fmt.Sprintf("自助托管：用户 #%d 的专属托管组", app.UserID),
+		GroupName:        groupName,
+		GroupNameAlt:     groupNameAlt,
+		GroupDescription: groupDesc,
 		FeeRate:          cfg.FeeRate,
 	}, nil
+}
+
+// hostedOwnerGroupNameEmailMaxBytes caps the e-mail in a hosting group name,
+// so the name, its " #<id>" alternative and the repository's "-<unix nanos>"
+// fallback all stay within groups.name (100 bytes) and differ.
+const hostedOwnerGroupNameEmailMaxBytes = 64
+
+// hostedOwnerGroupNames names an owner's hosting group for admins after the
+// applicant's e-mail ("托管 · alice@example.com", unique like the e-mail),
+// with "托管 · alice@example.com #9" as the alternative when another live group
+// already has that name (an admin-made group, or a truncated long address).
+// Owners never see it (their UI shows a fixed label). Without a valid e-mail
+// it stays "托管-<user id>".
+func hostedOwnerGroupNames(email string, userID int64) (name, alt, description string) {
+	email = strings.TrimSpace(email)
+	// A bare RFC 5322 address with exactly one "@" (no display name, no
+	// spaces in the domain); anything else keeps the id-based name.
+	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email || strings.Count(email, "@") != 1 ||
+		!utf8.ValidString(email) || hasControlChars(email, false) {
+		return fmt.Sprintf("托管-%d", userID), "", fmt.Sprintf("自助托管：用户 #%d 的专属托管组", userID)
+	}
+	shown := truncateUTF8Bytes(email, hostedOwnerGroupNameEmailMaxBytes)
+	return "托管 · " + shown, fmt.Sprintf("托管 · %s #%d", shown, userID),
+		fmt.Sprintf("自助托管：%s（用户 #%d）的专属托管组", email, userID)
 }
 
 func hostedCredentialUnix(v any) (int64, bool) {
