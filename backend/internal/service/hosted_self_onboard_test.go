@@ -554,6 +554,10 @@ func TestHostedOwnerGroupNames(t *testing.T) {
 		{"@example.com", "托管-7", ""},
 		{"no-at-sign", "托管-7", ""},
 		{"alice@", "托管-7", ""},
+		{"@@example.com", "托管-7", ""},
+		{"a@b@example.com", "托管-7", ""},
+		{"alice@bad domain", "托管-7", ""},
+		{"Bob <bob@example.com>", "托管-7", ""},
 		{"tab\tname@example.com", "托管-7", ""},
 	} {
 		name, alt, desc := hostedOwnerGroupNames(tc.email, 7)
