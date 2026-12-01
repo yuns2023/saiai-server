@@ -28,6 +28,8 @@ const props = defineProps<{
   marketView: OwnerMarketView | null
   marketFailed: boolean
   applyMarket: (v: OwnerMarketView) => boolean
+  /** Another account's listing changed and this one's view has not been read since. */
+  rankStale?: boolean
 }>()
 const emit = defineEmits<{
   reloadMarket: []
@@ -109,12 +111,20 @@ function requests(n: number | null | undefined): string {
   return n == null ? '—' : t('hosted.requests', { n: count(n, intlLocale()) })
 }
 
-/** Earnings in full on this card (tapped: phones have no hover for the exact value). */
+/** Earnings in full on this card (tapped: phones have no hover for the exact value), or everything in full (the page's switch). */
 const exactEarning = ref(false)
+const exact = computed(() => exactEarning.value || hosted.showExact)
 
+/** "—" when the server did not send a readable earning (unknown, never shown as $0). */
 function earningText(s: HostedUsageSummary | null): string {
   const e = windowEarning(s)
-  return exactEarning.value ? moneyExact(e) : moneySmart(e)
+  if (e === null) return '—'
+  return exact.value ? moneyExact(e) : moneySmart(e)
+}
+
+/** A moment: short ("14:20", "12/03 16:00"), or in full with the page's switch (the title has it too). */
+function when(iso: string | null): string {
+  return hosted.showExact ? dateTime(iso, intlLocale()) : shortTime(iso, intlLocale())
 }
 
 function earningTitle(s: HostedUsageSummary | null): string {
@@ -153,7 +163,7 @@ function earningTitle(s: HostedUsageSummary | null): string {
                 v-if="showsEarning(a, p.s)"
                 type="button"
                 class="block text-left font-medium text-ink"
-                :title="earningTitle(p.s)"
+                :title="windowEarning(p.s) === null ? undefined : earningTitle(p.s)"
                 :aria-pressed="exactEarning"
                 data-testid="hosted-earning"
                 @click="exactEarning = !exactEarning"
@@ -188,14 +198,14 @@ function earningTitle(s: HostedUsageSummary | null): string {
           <div v-else class="mt-1 h-2 rounded-full bg-rule-soft" aria-hidden="true" />
           <p class="mt-0.5 text-xs text-ink-3">
             <template v-if="w.expired">{{ t('hosted.windowExpired') }}</template>
-            <span v-else-if="w.resets_at" :title="dateTime(w.resets_at, intlLocale())">{{ t('hosted.resetsAt', { time: shortTime(w.resets_at, intlLocale()) }) }}</span>
+            <span v-else-if="w.resets_at" :title="dateTime(w.resets_at, intlLocale())">{{ t('hosted.resetsAt', { time: when(w.resets_at) }) }}</span>
           </p>
         </div>
         <p v-if="!a.windows.length" class="text-sm text-ink-3">{{ t('hosted.noWindows') }}</p>
         <!-- An old sample is said quietly next to its time, not as a warning badge. -->
         <p v-if="a.updated_at || a.stale" class="text-xs text-ink-3" data-testid="hosted-sampled">
           <span v-if="a.updated_at" :title="dateTime(a.updated_at, intlLocale())">
-            {{ a.stale ? t('hosted.sampledAtOld', { time: shortTime(a.updated_at, intlLocale()) }) : t('hosted.sampledAt', { time: shortTime(a.updated_at, intlLocale()) }) }}
+            {{ a.stale ? t('hosted.sampledAtOld', { time: when(a.updated_at) }) : t('hosted.sampledAt', { time: when(a.updated_at) }) }}
           </span>
           <span v-else>{{ t('hosted.staleOnly') }}</span>
           <span v-if="a.stale" class="sr-only" data-testid="hosted-stale">{{ t('hosted.staleOnly') }}</span>
@@ -205,7 +215,7 @@ function earningTitle(s: HostedUsageSummary | null): string {
 
     <!-- Sharing: its own actions (改价, 开始共享 / 切回自用) live inside -->
     <template v-if="a.current">
-      <HostedMarket v-if="marketView" :view="marketView" :apply="applyMarket" @reload="emit('reloadMarket')" />
+      <HostedMarket v-if="marketView" :view="marketView" :apply="applyMarket" :rank-stale="rankStale" @reload="emit('reloadMarket')" />
       <p v-else-if="marketFailed" class="mt-3 text-sm text-seal" role="alert" :data-testid="`market-error-${a.account_id}`">
         {{ t('market.loadFailed') }}
         <button type="button" class="btn btn-quiet btn-sm" @click="emit('reloadMarket')">{{ t('common.retry') }}</button>

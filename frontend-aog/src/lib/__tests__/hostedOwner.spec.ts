@@ -103,9 +103,14 @@ describe('card earnings', () => {
     expect(showsEarning(account({ market_status: 'unlisted' }), summary('1.5'))).toBe(true)
     // A reversal-only window is negative: still shown.
     expect(showsEarning(account({ market_status: 'revoked' }), summary('-0.25'))).toBe(true)
-    // Older servers: no field, nothing shown.
-    expect(showsEarning(account(), summary())).toBe(false)
-    expect(showsEarning(account(), null)).toBe(false)
+    // Not sent for an account that is (or was) shared: shown as unknown ("—"), never hidden as if 0.
+    expect(showsEarning(account({ market_status: 'listed' }), summary())).toBe(true)
+    expect(showsEarning(account({ market_status: 'revoked' }), null)).toBe(true)
+    expect(showsEarning(account({ market_status: 'unlisted' }), summary())).toBe(true)
+    // Never given sharing, or an older server that says nothing about sharing: nothing to say.
+    expect(showsEarning(account({ market_status: null }), summary())).toBe(false)
+    const { market_status: _m, ...old } = account()
+    expect(showsEarning(old, summary())).toBe(false)
   })
 })
 

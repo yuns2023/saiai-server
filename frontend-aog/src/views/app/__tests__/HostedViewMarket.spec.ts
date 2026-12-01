@@ -218,7 +218,8 @@ describe('HostedView sharing market', () => {
     await flushPromises()
     expect(w.find('[data-testid=earnings-error]').exists()).toBe(false)
     expect(w.find('[data-testid=earnings-frozen]').exists()).toBe(false)
-    expect(w.find('[data-testid=hosted-tab-earnings]').exists()).toBe(false)
+    // Asked for explicitly: 收益 stays open and says there is nothing.
+    expect(w.get('[data-testid=earnings-none]').text()).toBe('还没有收益记录。')
   })
 
   it('all balances zero but ledger history (e.g. everything reversed): the section still shows', async () => {

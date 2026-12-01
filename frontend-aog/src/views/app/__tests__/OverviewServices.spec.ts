@@ -105,7 +105,9 @@ describe('OverviewView account service lines', () => {
   it('links current hosted accounts to /hosted', async () => {
     const w = await mountOverview({ inviteSetting: false, owned: [account(), account({ account_id: 13 })] })
     const row = w.find('[data-testid=overview-hosted]')
-    expect(row.text()).toContain('当前 2 个')
+    // An older server says nothing about sharing: no count at all (not even "当前 2 个").
+    expect(row.text()).not.toContain('当前')
+    expect(row.find('[data-testid=overview-hosted-counts]').exists()).toBe(false)
     expect(row.text()).toContain('查看额度与用量')
     expect(links(w, 'overview-hosted')).toEqual(['/hosted'])
   })
@@ -211,7 +213,7 @@ describe('OverviewView account service lines', () => {
   it('shows both lines together, in English too', async () => {
     const w = await mountOverview({ owned: [account()], locale: 'en' })
     const services = w.find('[data-testid=overview-services]')
-    expect(services.text()).toContain('1 current')
+    expect(services.text()).toContain('View quota and usage')
     expect(services.text()).toContain('3 more in the last 7 days')
     i18n.global.locale.value = 'zh'
   })
@@ -259,9 +261,9 @@ describe('OverviewView account service lines', () => {
       expect(f.get('[data-testid=overview-hosted-earning]').text()).not.toContain('$')
     })
 
-    it('an older server (no market_status, no earning): the old count, earnings —, no notice', async () => {
+    it('an older server (no market_status, no earning): no counts row, earnings —, no notice', async () => {
       const w = await mountOverview({ inviteSetting: false, owned: [account(), account({ account_id: 13 })] })
-      expect(w.get('[data-testid=overview-hosted]').text()).toContain('当前 2 个')
+      expect(w.get('[data-testid=overview-hosted]').text()).not.toContain('当前')
       expect(w.find('[data-testid=overview-hosted-counts]').exists()).toBe(false)
       expect(w.get('[data-testid=overview-hosted-earning]').text()).toBe('我的号近 7 天出售收益（含冲正） —')
       expect(w.find('[data-testid=overview-all-shared]').exists()).toBe(false)
@@ -274,14 +276,14 @@ describe('OverviewView account service lines', () => {
       expect(w.get('[data-testid=overview-hosted-earning]').text()).toContain('$2.50')
     })
 
-    it('a listing changed and not re-read yet, or a failed read: the plain count and no notice', async () => {
+    it('a listing write open or not re-read yet, or a failed read: no counts and no notice', async () => {
       const w = await mountOverview({ inviteSetting: false, owned: [shared(8), shared(9)] })
       expect(w.find('[data-testid=overview-all-shared]').exists()).toBe(true)
-      useHostedStore().markListingChanged()
+      useHostedStore().beginListingWrite()
       await flushPromises()
       expect(w.find('[data-testid=overview-all-shared]').exists()).toBe(false)
       expect(w.find('[data-testid=overview-hosted-counts]').exists()).toBe(false)
-      expect(w.get('[data-testid=overview-hosted]').text()).toContain('当前 2 个')
+      expect(w.get('[data-testid=overview-hosted]').text()).not.toContain('当前')
     })
   })
 })

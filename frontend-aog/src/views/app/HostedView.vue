@@ -30,6 +30,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import HostedAccountCard from '@/components/HostedAccountCard.vue'
 import HostedApplications from '@/components/HostedApplications.vue'
 import HostedEarnings from '@/components/HostedEarnings.vue'
+import HostedExactToggle from '@/components/HostedExactToggle.vue'
 import HostedOnboard from '@/components/HostedOnboard.vue'
 import HostedUsagePanel from '@/components/HostedUsagePanel.vue'
 import { hasEarnings, isAskTier, mixedPricing, shareState, sharesOrCanShare } from '@/lib/market'
@@ -91,6 +92,8 @@ async function ownerAction(a: OwnedAccount, action: OwnerAction): Promise<void> 
       // The sharing block shows these states too (paused, stopping requested). Through the store, so a
       // page re-entered before this answer (not this one) re-reads the account too.
       hosted.notifyListingChanged(a.account_id)
+      // A paused account is no rank candidate: the other accounts' tier ranks may move.
+      hosted.notifyMarketWritten(a.account_id)
     }
   } catch (e) {
     if (hosted.session() !== session) return
@@ -120,6 +123,13 @@ const earningsSettled = ref(false)
 const hasLedger = ref(false)
 /** Accounts whose sharing view has answered at least once (either way): until then the 收益 tab may still appear. */
 const marketAnswered = ref<Record<number, true>>({})
+/** Accounts whose tier rank may be stale: another account's listing changed and theirs was not read since (rank hidden). */
+const rankStale = ref<Record<number, true>>({})
+function clearRankStale(id: number): void {
+  if (!rankStale.value[id]) return
+  const { [id]: _done, ...rest } = rankStale.value
+  rankStale.value = rest
+}
 /** Latest read per account; older answers are dropped. */
 const marketSeq = new Map<number, number>()
 let earningsSeq = 0
@@ -137,12 +147,10 @@ const showEarnings = computed(
 /** A transfer to settle (or an unreadable record of one) on this device: 收益 stays reachable to finish it. */
 const hasPending = computed(() => hosted.pendingConvert !== null || hosted.pendingUnreadable)
 /**
- * A failed earnings read is reported to owners, whoever already saw earnings and whoever has a transfer to
- * settle (they need the retry), never to everyone else.
+ * A failed earnings read (summary or ledger probe) is said with a retry: whether there is history is then
+ * unknown, which is not "none" (the 收益 tab stays, and the page does not fall back to 添加新号).
  */
-const showEarningsError = computed(
-  () => earningsFailed.value && (showEarnings.value || earnings.value !== null || hosted.accounts.length > 0 || hasPending.value)
-)
+const showEarningsError = computed(() => earningsFailed.value)
 
 function isNotFound(e: unknown): boolean {
   return (e as Partial<ApiError> | undefined)?.status === 404
@@ -159,6 +167,7 @@ function setMarketView(v: OwnerMarketView): boolean {
   marketSeq.set(v.account_id, (marketSeq.get(v.account_id) ?? 0) + 1)
   marketViews.value = { ...marketViews.value, [v.account_id]: v }
   marketFailed.value = { ...marketFailed.value, [v.account_id]: false }
+  clearRankStale(v.account_id)
   return true
 }
 
@@ -175,16 +184,20 @@ async function loadMarketView(id: number, retried = false): Promise<void> {
     const shown = marketViews.value[id]
     if (shown && v.version < shown.version) {
       if (!retried) void loadMarketView(id, true)
+      // The view on screen is newer than this read (itself after the change): its rank stands.
+      else clearRankStale(id)
       return
     }
     marketViews.value = { ...marketViews.value, [id]: v }
     marketFailed.value = { ...marketFailed.value, [id]: false }
+    clearRankStale(id)
   } catch (e) {
     if (marketSeq.get(id) !== mine) return
     const { [id]: _gone, ...rest } = marketViews.value
     marketViews.value = rest
     // Not mine any more, or a server without the market: nothing to show.
     marketFailed.value = { ...marketFailed.value, [id]: !isNotFound(e) }
+    clearRankStale(id)
   } finally {
     if (!marketAnswered.value[id]) marketAnswered.value = { ...marketAnswered.value, [id]: true }
   }
@@ -226,6 +239,19 @@ watch(
   () => hosted.listingChanged,
   (c) => {
     if (c) void loadMarketView(c.accountId)
+  }
+)
+
+// One account's listing changed (a write of this page or of an earlier visit, or pause / resume / stop): the
+// other current accounts' tier ranks and totals may have moved. Hide them until each is read again.
+watch(
+  () => hosted.marketWritten,
+  (w) => {
+    if (!w) return
+    const others = hosted.accounts.filter((a) => a.current && a.account_id !== w.accountId).map((a) => a.account_id)
+    if (!others.length) return
+    rankStale.value = { ...rankStale.value, ...Object.fromEntries(others.map((id) => [id, true as const])) }
+    for (const id of others) void loadMarketView(id)
   }
 )
 
@@ -275,15 +301,15 @@ const pendingCount = computed(() =>
 /** Only the latest list answer is used; a local change bumps it too so an older read cannot undo it. */
 let appsSeq = 0
 
-async function loadApplications(): Promise<void> {
+/** `fresh`: after a change of mine (submit, cancel), a read started after it; otherwise shared with one in flight. */
+async function loadApplications(fresh = false): Promise<void> {
   const seq = ++appsSeq
   try {
-    const list = await hostedApi.listApplications()
+    const list = await hosted.fetchApplications(fresh)
     if (seq !== appsSeq) return
     applications.value = list
     appsFailed.value = false
     appsLoaded.value = true
-    hosted.hasApplications = list.length > 0
   } catch (e) {
     if (seq !== appsSeq) return
     // A server without self-onboarding has no such list.
@@ -305,13 +331,13 @@ function upsertApplication(a: HostedApplication): void {
 
 function onSubmitted(a: HostedApplication): void {
   upsertApplication(a)
-  void loadApplications()
+  void loadApplications(true)
 }
 
 /** `updated` is the server's answer for a cancel; null when it failed (state unknown). */
 function onApplicationChanged(updated: HostedApplication | null): void {
   if (updated) upsertApplication(updated)
-  void loadApplications()
+  void loadApplications(true)
 }
 
 /* ---------- Tabs ---------- */
@@ -319,8 +345,8 @@ function parseTab(v: unknown): Tab | null {
   return typeof v === 'string' && (TABS as readonly string[]).includes(v) ? (v as Tab) : null
 }
 function parseAccount(v: unknown): number | null {
-  const n = typeof v === 'string' && /^\d{1,12}$/.test(v) ? Number(v) : NaN
-  return Number.isInteger(n) && n > 0 ? n : null
+  const n = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : NaN
+  return Number.isSafeInteger(n) && n > 0 ? n : null
 }
 
 /** What the address (or a click here) asks for; followed whenever the query changes. */
@@ -341,7 +367,12 @@ const available = computed<Record<Tab, boolean>>(() => ({
   earnings: showEarningsError.value || (earnings.value !== null && (showEarnings.value || hasPending.value)),
   add: onboardEnabled.value || applications.value.length > 0 || appsFailed.value
 }))
-const tabs = computed(() => TABS.filter((x) => available.value[x]))
+/** The tabs shown: those with something to show, and the one on screen (an explicit 收益 always opens). */
+const tabs = computed(() => TABS.filter((x) => available.value[x] || x === activeTab.value))
+/** A tab bar when there is somewhere else to go (several tabs, or one that is not on screen, e.g. while the list failed). */
+const showTabBar = computed(() => tabs.value.length > 1 || (tabs.value.length === 1 && activeTab.value !== tabs.value[0]))
+/** The account list was read (an empty answer is "no accounts"; a failed read is unknown). */
+const accountsKnown = computed(() => !loading.value && !listFailed.value)
 /**
  * Everything that decides which tabs exist has answered once: the account list, the earnings summary (and
  * its ledger probe), the self-onboarding switch, my applications, and each current account's sharing view
@@ -358,19 +389,26 @@ const settled = computed(
 
 /**
  * No explicit tab: 我的号 as soon as I have any account. Otherwise wait until everything answered (an
- * unknown is not "none"), then 收益 with earnings history or a transfer to settle, else 添加新号.
+ * unknown is not "none"): 收益 with earnings history, a transfer to settle or a failed earnings read
+ * (shown with its retry); 添加新号 only when it is confirmed there are no accounts (the list was read)
+ * and no earnings history (the summary was read).
  */
 const defaultTab = computed<Tab | null>(() => {
   if (available.value.accounts) return 'accounts'
   if (!settled.value) return null
   if (available.value.earnings) return 'earnings'
+  if (!accountsKnown.value) return null
   if (available.value.add) return 'add'
   return null
 })
 
-/** An explicit tab wins (kept while the page is still finding out whether it exists); else the default. */
+/**
+ * An explicit tab wins: 收益 always opens (its summary, an empty state or a retryable error); another one
+ * while the page is still finding out whether it exists. Else the default.
+ */
 const activeTab = computed<Tab | null>(() => {
   const want = wantTab.value ?? (wantAccount.value !== null ? 'usage' : null)
+  if (want === 'earnings') return want
   if (want && (available.value[want] || !settled.value)) return want
   return defaultTab.value
 })
@@ -446,7 +484,7 @@ onMounted(() => {
     </p>
 
     <!-- Tabs (only when there is more than one place to go) -->
-    <div v-if="tabs.length > 1" role="tablist" :aria-label="t('hosted.tabsLabel')" class="mt-6 flex gap-1 overflow-x-auto border-b border-rule" data-testid="hosted-tabs">
+    <div v-if="showTabBar" role="tablist" :aria-label="t('hosted.tabsLabel')" class="mt-6 flex gap-1 overflow-x-auto border-b border-rule" data-testid="hosted-tabs">
       <button
         v-for="x in tabs"
         :id="`hosted-tab-${x}`"
@@ -465,7 +503,7 @@ onMounted(() => {
     </div>
 
     <!-- 我的号 -->
-    <div v-if="activeTab === 'accounts' && hosted.accounts.length" id="hosted-panel-accounts" :role="tabs.length > 1 ? 'tabpanel' : undefined" :aria-labelledby="tabs.length > 1 ? 'hosted-tab-accounts' : undefined" data-testid="hosted-panel-accounts">
+    <div v-if="activeTab === 'accounts' && hosted.accounts.length" id="hosted-panel-accounts" :role="showTabBar ? 'tabpanel' : undefined" :aria-labelledby="showTabBar ? 'hosted-tab-accounts' : undefined" data-testid="hosted-panel-accounts">
       <details v-if="showRules" class="group mt-5 border-y border-rule-soft py-2.5 text-sm" data-testid="hosted-rules">
         <summary class="cursor-pointer select-none text-ink-2 hover:text-ink">
           <span class="font-medium text-ink">{{ t('hosted.rulesTitle') }}</span>
@@ -493,7 +531,10 @@ onMounted(() => {
         :aria-labelledby="`hosted-${sec.id}-title`"
         :data-testid="`hosted-section-${sec.id}`"
       >
-        <h2 :id="`hosted-${sec.id}-title`" class="text-md font-semibold">{{ sec.title }}</h2>
+        <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h2 :id="`hosted-${sec.id}-title`" class="text-md font-semibold">{{ sec.title }}</h2>
+          <HostedExactToggle v-if="sec.id === sections[0]?.id" testid="accounts-exact" />
+        </div>
         <p v-if="sec.lead" class="mt-1 text-xs text-ink-3">{{ sec.lead }}</p>
         <ul class="mt-3 border-t border-rule-strong">
           <HostedAccountCard
@@ -503,6 +544,7 @@ onMounted(() => {
             :market-view="a.current ? marketViews[a.account_id] ?? null : null"
             :market-failed="a.current && marketFailed[a.account_id] === true"
             :apply-market="setMarketView"
+            :rank-stale="rankStale[a.account_id] === true"
             @reload-market="loadMarketView(a.account_id)"
             @view-usage="viewUsage(a)"
             @owner="(action) => ownerAction(a, action)"
@@ -513,7 +555,7 @@ onMounted(() => {
     </div>
 
     <!-- 收益 -->
-    <div v-else-if="activeTab === 'earnings'" id="hosted-panel-earnings" :role="tabs.length > 1 ? 'tabpanel' : undefined" :aria-labelledby="tabs.length > 1 ? 'hosted-tab-earnings' : undefined" data-testid="hosted-panel-earnings">
+    <div v-else-if="activeTab === 'earnings'" id="hosted-panel-earnings" :role="showTabBar ? 'tabpanel' : undefined" :aria-labelledby="showTabBar ? 'hosted-tab-earnings' : undefined" data-testid="hosted-panel-earnings">
       <p v-if="showEarningsError" class="mt-6 text-sm text-seal" role="alert" data-testid="earnings-error">
         {{ earnings ? t('earnings.refreshFailed') : t('earnings.loadFailed') }}
         <button type="button" class="btn btn-quiet btn-sm" @click="loadEarnings">{{ t('common.retry') }}</button>
@@ -522,17 +564,20 @@ onMounted(() => {
       <div v-else-if="!earningsSettled" class="mt-6 space-y-3" aria-hidden="true">
         <div class="skeleton h-16" />
       </div>
+      <p v-else-if="!earningsFailed" class="mt-6 border-t border-rule-strong py-10 text-center text-sm text-ink-2" data-testid="earnings-none">
+        {{ t('earnings.empty') }}
+      </p>
     </div>
 
     <!-- 调用记录 -->
-    <div v-else-if="activeTab === 'usage' && hosted.accounts.length" id="hosted-panel-usage" :role="tabs.length > 1 ? 'tabpanel' : undefined" :aria-labelledby="tabs.length > 1 ? 'hosted-tab-usage' : undefined" class="mt-6" data-testid="hosted-panel-usage">
+    <div v-else-if="activeTab === 'usage' && hosted.accounts.length" id="hosted-panel-usage" :role="showTabBar ? 'tabpanel' : undefined" :aria-labelledby="showTabBar ? 'hosted-tab-usage' : undefined" class="mt-6" data-testid="hosted-panel-usage">
       <HostedUsagePanel :accounts="hosted.accounts" :selected-id="selectedId" @select="selectAccount" />
     </div>
 
     <!-- 添加新号 -->
-    <div v-else-if="activeTab === 'add'" id="hosted-panel-add" :role="tabs.length > 1 ? 'tabpanel' : undefined" :aria-labelledby="tabs.length > 1 ? 'hosted-tab-add' : undefined" data-testid="hosted-panel-add">
+    <div v-else-if="activeTab === 'add'" id="hosted-panel-add" :role="showTabBar ? 'tabpanel' : undefined" :aria-labelledby="showTabBar ? 'hosted-tab-add' : undefined" data-testid="hosted-panel-add">
       <p v-if="appsFailed" class="mt-8 text-sm text-seal" role="alert" data-testid="apps-error">
-        {{ t('onboard.apps.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadApplications">{{ t('common.retry') }}</button>
+        {{ t('onboard.apps.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadApplications(true)">{{ t('common.retry') }}</button>
       </p>
       <HostedApplications v-if="applications.length" :items="applications" @changed="onApplicationChanged" />
       <HostedOnboard
@@ -541,7 +586,7 @@ onMounted(() => {
         :pending-count="pendingCount"
         :pending-loading="!appsLoaded && !appsFailed"
         @submitted="onSubmitted"
-        @pending-limit="loadApplications"
+        @pending-limit="loadApplications(true)"
       />
     </div>
 

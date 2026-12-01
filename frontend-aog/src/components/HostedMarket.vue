@@ -58,7 +58,12 @@ type Action = Direction | 'ask'
  * `apply` hands a PUT answer to the parent and says whether it was adopted (an answer older than
  * the view on screen is not: the parent reads again instead, and no success is announced).
  */
-const props = defineProps<{ view: OwnerMarketView; apply: (view: OwnerMarketView) => boolean }>()
+const props = defineProps<{
+  view: OwnerMarketView
+  apply: (view: OwnerMarketView) => boolean
+  /** Another account's listing changed and this view has not been read since: its tier rank may be stale (hidden). */
+  rankStale?: boolean
+}>()
 const emit = defineEmits<{ reload: [] }>()
 const hosted = useHostedStore()
 /**
@@ -270,9 +275,9 @@ const newAsk = ref('')
 const repriceError = ref('')
 /** The price change being confirmed: the listing version, tier and range it was opened for. */
 let repriceAsked: { version: number; tier: string } | null = null
-/** What the typed new price would pay me per $1 of standard usage (only for a readable price). */
+/** What the typed new price would pay me per $1 of standard usage (only for a price the confirm would accept). */
 const newPerDollar = computed(() => {
-  const c = checkAsk(newAsk.value, null)
+  const c = checkAsk(newAsk.value, currentRange.value)
   return 'ask' in c ? perDollar(c.ask) : ''
 })
 
@@ -495,8 +500,8 @@ const confirmBody = computed(() => {
 })
 
 const repriceBody = computed(() => (cooldown.value > 0 ? t('market.repriceBody', { hours: cooldown.value }) : t('market.repriceBodyNoCooldown')))
-/** 同档报价排名 of the current price, when the server reports one (listed at a free price). */
-const rankShown = computed(() => listedAsk.value && props.view.ask_rank != null && props.view.ask_rank_total != null)
+/** 同档报价排名 of the current price, when the server reports one (listed at a free price) and it is not stale. */
+const rankShown = computed(() => listedAsk.value && !props.rankStale && props.view.ask_rank != null && props.view.ask_rank_total != null)
 
 function tierLabel(tier: MarketTierOption): string {
   return `${tier.name} · ${pricingText(tier)}`
@@ -585,10 +590,13 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
   askTooSoonAt.value = null
   hosted.ownerBusy = props.view.account_id
   const session = hosted.session()
-  // Until the account list is read again, pages that judge from it claim nothing about sharing.
-  hosted.markListingChanged()
+  // Until the account list is read again after this write, pages that judge from it claim nothing about sharing.
+  hosted.beginListingWrite()
+  const accountId = props.view.account_id
   try {
-    const view = await marketApi.setListing(props.view.account_id, body)
+    const view = await marketApi.setListing(accountId, body)
+    // Accepted: other accounts' tier ranks may have moved (whether or not this page is still on screen).
+    if (hosted.session() === session) hosted.notifyMarketWritten(accountId)
     // Signed out / another user meanwhile: this answer is not theirs to see. Page left: the page on
     // screen re-reads the account instead (finally below); this card neither applies nor announces it.
     if (hosted.session() !== session || !mounted) return
@@ -625,10 +633,10 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       hosted.ownerBusy = null
       // Answered after this page was left: the page on screen now re-reads this account.
       if (!mounted) hosted.notifyListingChanged(props.view.account_id)
-      // Whatever the answer (also after this page was left): the account list, which API keys and the
-      // overview judge from, is read again.
-      hosted.reload().catch(() => undefined)
     }
+    // Whatever the answer (also after this page was left): the write is over and the account list, which
+    // API keys and the overview judge from, is read again (a new session's store was reset already).
+    if (hosted.session() === session) hosted.endListingWrite()
   }
 }
 </script>

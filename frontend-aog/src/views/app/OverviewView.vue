@@ -184,7 +184,8 @@ onMounted(load)
         <dt class="label">{{ t('nav.hosted') }}</dt>
         <dd class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <span v-if="countsText" data-testid="overview-hosted-counts">{{ countsText }}</span>
-          <span v-else>{{ hostedCurrent > 0 ? t('overview.hostedCount', { n: hostedCurrent }) : t('overview.hostedPast') }}</span>
+          <!-- Current accounts whose sharing state is unknown (older server, failed or outdated list): no count at all. -->
+          <span v-else-if="hostedCurrent === 0">{{ t('overview.hostedPast') }}</span>
           <span class="text-ink-2" data-testid="overview-hosted-earning">
             {{ t('overview.hostedEarning7d') }} <span class="num text-ink">{{ earning7d }}</span>
           </span>

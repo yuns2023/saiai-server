@@ -116,7 +116,7 @@ describe('KeysView hosted-key notice and amounts', () => {
   it('no notice while the list read failed or a listing changed since it was read', async () => {
     const w = await mountKeys([owned(8), owned(9)])
     expect(w.find('[data-testid=key-all-shared]').exists()).toBe(true)
-    useHostedStore().markListingChanged()
+    useHostedStore().beginListingWrite()
     await flushPromises()
     expect(w.find('[data-testid=key-all-shared]').exists()).toBe(false)
     w.unmount()

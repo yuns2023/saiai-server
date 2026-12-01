@@ -24,6 +24,7 @@ import { marketApi, type OwnerEarningEntry, type OwnerEarnings } from '@/api/mar
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import HostedEarningsDaily from '@/components/HostedEarningsDaily.vue'
+import HostedExactToggle from '@/components/HostedExactToggle.vue'
 import { dateTime, moneyCents, moneyExact, moneySmart, shortTime } from '@/lib/format'
 import { accountLabelById } from '@/lib/hosted'
 import { canConvert, checkConvertAmount, floorToCents, marketErrorKey, newRequestId, priceText, usdExact } from '@/lib/market'
@@ -39,8 +40,12 @@ const app = useAppStore()
 const auth = useAuthStore()
 const hosted = useHostedStore()
 
-/** Every amount on this tab in full (phones have no hover for the exact value). */
-const exact = ref(false)
+/** Every amount and time in full: the page's switch (phones have no hover for the title). */
+const exact = computed(() => hosted.showExact)
+/** A ledger moment: short, or in full with the switch. */
+function when(iso: string | null): string {
+  return exact.value ? dateTime(iso, intlLocale()) : shortTime(iso, intlLocale())
+}
 /** Summary figures: cents. */
 function cents(v: string | null | undefined): string {
   return exact.value ? moneyExact(v) : moneyCents(v)
@@ -358,12 +363,9 @@ onMounted(() => {
       </div>
     </div>
 
-    <label class="mt-3 inline-flex cursor-pointer items-center gap-2 text-xs text-ink-2">
-      <input v-model="exact" type="checkbox" class="accent-[var(--blue)]" data-testid="earnings-exact" />
-      {{ t('earnings.exact') }}
-    </label>
+    <div class="mt-3"><HostedExactToggle testid="earnings-exact" /></div>
 
-    <HostedEarningsDaily v-if="!dailyUnavailable" :exact="exact" @unavailable="onDailyUnavailable" />
+    <HostedEarningsDaily v-if="!dailyUnavailable" @unavailable="onDailyUnavailable" />
 
     <!-- Ledger (逐条明细) -->
     <div class="mt-8 flex flex-wrap items-baseline justify-between gap-3">
@@ -408,7 +410,7 @@ onMounted(() => {
             </tbody>
             <tbody v-else>
               <tr v-for="r in rows" :key="r.id" data-testid="earnings-row">
-                <td class="num whitespace-nowrap text-ink-2" :title="dateTime(r.created_at, intlLocale())">{{ shortTime(r.created_at, intlLocale()) }}</td>
+                <td class="num whitespace-nowrap text-ink-2" :title="dateTime(r.created_at, intlLocale())">{{ when(r.created_at) }}</td>
                 <td class="whitespace-nowrap">
                   {{ kindLabel(r.kind) }}
                   <span v-if="r.ask_rate" class="num block text-xs text-ink-3" data-testid="earnings-ask-rate">{{ t('earnings.askRate', { ask: priceText(r.ask_rate) }) }}</span>
@@ -419,9 +421,9 @@ onMounted(() => {
                 <td>
                   <span class="tag" :class="statusTag(r.status)">{{ statusLabel(r.status) }}</span>
                   <!-- Phones: when it becomes available (its column is hidden). -->
-                  <span v-if="r.available_at" class="num mt-0.5 block whitespace-nowrap text-xs text-ink-3 md:hidden">{{ shortTime(r.available_at, intlLocale()) }}</span>
+                  <span v-if="r.available_at" class="num mt-0.5 block whitespace-nowrap text-xs text-ink-3 md:hidden">{{ when(r.available_at) }}</span>
                 </td>
-                <td class="hidden num whitespace-nowrap text-ink-2 md:table-cell" :title="dateTime(r.available_at, intlLocale())">{{ r.available_at ? shortTime(r.available_at, intlLocale()) : '—' }}</td>
+                <td class="hidden num whitespace-nowrap text-ink-2 md:table-cell" :title="dateTime(r.available_at, intlLocale())">{{ r.available_at ? when(r.available_at) : '—' }}</td>
               </tr>
             </tbody>
           </table>

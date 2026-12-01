@@ -10,9 +10,11 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hostedApi, type OwnedAccount, type OwnedUsageItem } from '@/api'
 import type { ApiError } from '@/api/client'
+import HostedExactToggle from '@/components/HostedExactToggle.vue'
 import { intlLocale } from '@/i18n'
 import { cost, count, dateTime, daysAgo, shortTime, ymd } from '@/lib/format'
 import { accountTitle, localMidnight, MAX_SPAN_DAYS, rangeProblem, utcWindow } from '@/lib/hosted'
+import { useHostedStore } from '@/stores/hosted'
 
 type Range = 'today' | '7d' | '30d' | 'custom'
 type UsageError = 'notFound' | 'badRequest' | 'failed'
@@ -22,6 +24,12 @@ const PAGE_SIZE = 50
 const props = defineProps<{ accounts: OwnedAccount[]; selectedId: number | null }>()
 const emit = defineEmits<{ select: [id: number] }>()
 const { t } = useI18n()
+const hosted = useHostedStore()
+
+/** A call's time: short, or in full with the page's switch (phones have no hover for the title). */
+function when(iso: string): string {
+  return hosted.showExact ? dateTime(iso, intlLocale()) : shortTime(iso, intlLocale())
+}
 
 const selected = computed(() => props.accounts.find((a) => a.account_id === props.selectedId) ?? null)
 /** Current accounts first, then past ones (marked). */
@@ -185,7 +193,10 @@ onUnmounted(() => {
         </label>
       </div>
     </div>
-    <p class="mt-2 text-xs text-ink-3">{{ t('hosted.usageLead') }}</p>
+    <div class="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+      <p class="text-xs text-ink-3">{{ t('hosted.usageLead') }}</p>
+      <HostedExactToggle testid="usage-exact" />
+    </div>
     <p v-if="problemText" class="mt-2 text-sm text-seal" role="alert" data-testid="hosted-range-problem">{{ problemText }}</p>
 
     <div v-if="!problem" class="mt-4">
@@ -219,7 +230,7 @@ onUnmounted(() => {
             </tbody>
             <tbody v-else>
               <tr v-for="(r, i) in rows" :key="`${i}-${r.created_at}`" data-testid="hosted-usage-row">
-                <td class="num whitespace-nowrap text-ink-2" :title="dateTime(r.created_at, intlLocale())">{{ shortTime(r.created_at, intlLocale()) }}</td>
+                <td class="num whitespace-nowrap text-ink-2" :title="dateTime(r.created_at, intlLocale())">{{ when(r.created_at) }}</td>
                 <td class="max-w-[9rem] truncate font-mono text-xs leading-5 sm:max-w-[14rem]" :title="r.model">{{ r.model }}</td>
                 <td class="amount num text-ink-2">{{ count(r.input_tokens, intlLocale()) }}</td>
                 <td class="amount num text-ink-2">{{ count(r.output_tokens, intlLocale()) }}</td>

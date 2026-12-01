@@ -541,5 +541,144 @@ describe('HostedView tabs', () => {
       expect(total[3]).toContain('$1.50')
     })
   })
+
+  describe('independent review round', () => {
+    const signIn = () => {
+      setActivePinia(createPinia())
+      i18n.global.locale.value = 'zh'
+      useAuthStore().user = { id: OWNER_ID, username: 'o', email: 'o@example.com', role: 'user', balance: 0, concurrency: 1, status: 'active', allowed_groups: null, created_at: '', updated_at: '' }
+    }
+
+    it('another account reprices: the other card re-reads its view and hides its rank until then', async () => {
+      const b = account({ account_id: 9, display_name: '托管号 #9', upstream_email: 'b@example.com' })
+      const views: Record<number, OwnerMarketView> = { 8: view({ ask_rank: 1, ask_rank_total: 2 }), 9: view({ account_id: 9, ask_rate: '0.0500', ask_rank: 2, ask_rank_total: 2 }) }
+      const w = await mountView({ accounts: [account(), b], views })
+      expect(w.get('[data-testid=market-9] [data-testid=market-rank]').text()).toBe('同档报价排名 第 2 / 共 2')
+      // Reprice A above B.
+      await w.get('[data-testid=market-8] [data-testid=market-ask-change]').trigger('click')
+      await flushPromises()
+      await w.get('[data-testid=market-8] [data-testid=market-reprice-input]').setValue('0.06')
+      market.setListing.mockResolvedValueOnce(view({ version: 4, ask_rate: '0.0600', ask_rank: 2, ask_rank_total: 2 }))
+      let resolveB!: (v: OwnerMarketView) => void
+      market.getListing.mockImplementation(async (id: number) => {
+        if (id === 9) return new Promise<OwnerMarketView>((r) => (resolveB = r))
+        return views[id]
+      })
+      await w.get('[data-testid=market-8] [data-testid=market-reprice-form]').trigger('submit')
+      await flushPromises()
+      expect(market.setListing).toHaveBeenCalledWith(8, { listed: true, group_id: 7, ask_rate: '0.06' })
+      // B is being read again: no stale "2 / 2" meanwhile.
+      expect(w.find('[data-testid=market-9] [data-testid=market-rank]').exists()).toBe(false)
+      resolveB(view({ account_id: 9, ask_rate: '0.0500', ask_rank: 1, ask_rank_total: 2 }))
+      await flushPromises()
+      expect(w.get('[data-testid=market-9] [data-testid=market-rank]').text()).toBe('同档报价排名 第 1 / 共 2')
+    })
+
+    it('pausing one account re-reads the other accounts\' views (a paused account is no rank candidate)', async () => {
+      const b = account({ account_id: 9, display_name: '托管号 #9' })
+      const w = await mountView({ accounts: [account(), b], views: { 8: view(), 9: view({ account_id: 9 }) } })
+      const before = market.getListing.mock.calls.filter((c) => c[0] === 9).length
+      hosted.setOwnerState.mockResolvedValueOnce({ id: 8, owner_paused: true, withdraw_requested: false })
+      await w.get('[data-testid=hosted-account-8] [data-testid=hosted-pause]').trigger('click')
+      await flushPromises()
+      expect(market.getListing.mock.calls.filter((c) => c[0] === 9).length).toBeGreaterThan(before)
+    })
+
+    it('explicit 收益: a 5xx summary keeps the tab with its retry, also without accounts', async () => {
+      market.earnings.mockRejectedValueOnce({ status: 502, message: 'bad gateway' })
+      const w = await mountView({ accounts: [], query: { tab: 'earnings' }, onboard: true })
+      expect(selectedTab(w)).toBe('收益')
+      expect(w.get('[data-testid=earnings-error]').text()).toContain('共享收益读取失败')
+    })
+
+    it('no tab asked: a failed earnings read is unknown — 收益 with its retry, never a jump to 添加新号', async () => {
+      market.earnings.mockRejectedValueOnce({ status: 500, message: 'boom' })
+      const w = await mountView({ accounts: [], onboard: true })
+      expect(selectedTab(w)).toBe('收益')
+      expect(w.find('[data-testid=onboard]').exists()).toBe(false)
+      expect(w.get('[data-testid=earnings-error]').exists()).toBe(true)
+    })
+
+    it('a failed account list is not "no accounts": no default jump to 添加新号', async () => {
+      hosted.listOwnedAccounts.mockRejectedValue({ status: 500, message: 'boom' })
+      hosted.selfOnboardConfig.mockResolvedValue({ enabled: true, exchange_proxy_configured: true, max_pending: 3 })
+      market.earnings.mockResolvedValue(ZERO)
+      market.getListing.mockRejectedValue({ status: 404 })
+      signIn()
+      router = await hostedRouter()
+      const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(w.find('[data-testid=hosted-list-error]').exists()).toBe(true)
+      expect(w.find('[data-testid=onboard]').exists()).toBe(false)
+      // The owner can still go there on purpose.
+      await w.get('[data-testid=hosted-tab-add]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=onboard]').exists()).toBe(true)
+    })
+
+    it('a listed account without owner_earning shows "你的收益 —" (unknown, not hidden, not $0)', async () => {
+      const a = account({ last_24h: summary({ owner_earning: undefined }), last_7d: summary({ owner_earning: undefined }) })
+      delete (a.last_24h as Partial<HostedUsageSummary>).owner_earning
+      delete (a.last_7d as Partial<HostedUsageSummary>).owner_earning
+      const w = await mountView({ accounts: [a] })
+      expect(w.findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 —', '你的收益 —'])
+    })
+
+    it('table by day: a row without a count shows and totals "—"; an answer without items is an error, not "no sales"', async () => {
+      market.daily.mockResolvedValueOnce({ as_of: 'x', items: [day({ sales: null }), day({ date: '2026-11-29', sales: 2 })] })
+      const w = await mountView({ query: { tab: 'earnings' } })
+      const rows = w.findAll('[data-testid=earnings-daily-row]')
+      expect(rows[0].findAll('td')[2].text()).toContain('—')
+      expect(w.get('[data-testid=earnings-daily-total]').findAll('td')[1].text()).toContain('—')
+      w.unmount()
+      market.daily.mockRejectedValueOnce({ status: 0, code: 'MALFORMED', message: 'unreadable' })
+      const m = await mountView({ query: { tab: 'earnings' } })
+      expect(m.find('[data-testid=earnings-daily-empty]').exists()).toBe(false)
+      expect(m.get('[data-testid=earnings-daily-error]').exists()).toBe(true)
+    })
+
+    it('显示完整金额和时间: one switch on every tab shows full times (with seconds) and full dates without hover', async () => {
+      const a = account({ updated_at: '2026-12-01T03:04:05Z', windows: [{ key: 'five_hour', utilization: 10, resets_at: '2026-12-01T05:06:07Z', expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null }] })
+      hosted.listOwnedAccountUsage.mockResolvedValue({ items: [{ created_at: '2026-12-01T01:02:03Z', model: 'm', input_tokens: 1, output_tokens: 1, cache_creation_tokens: 0, cache_read_tokens: 0, standard_cost: 0.01, is_self: false, api_key_name: null, charged: null }], next_cursor: null })
+      market.daily.mockResolvedValue({ as_of: 'x', items: [day()] })
+      const w = await mountView({ accounts: [a] })
+      expect(w.get('[data-testid=hosted-window-five_hour]').text()).not.toContain(':07')
+      await w.get('[data-testid=accounts-exact]').setValue(true)
+      expect(w.get('[data-testid=hosted-window-five_hour]').text()).toMatch(/\d{2}:\d{2}:07/)
+      expect(w.get('[data-testid=hosted-sampled]').text()).toMatch(/\d{2}:\d{2}:05/)
+      // The same switch on the other tabs.
+      await w.get('[data-testid=hosted-tab-usage]').trigger('click')
+      await flushPromises()
+      expect((w.get('[data-testid=usage-exact]').element as HTMLInputElement).checked).toBe(true)
+      expect(w.get('[data-testid=hosted-usage-row]').text()).toMatch(/\d{2}:\d{2}:03/)
+      await w.get('[data-testid=hosted-tab-earnings]').trigger('click')
+      await flushPromises()
+      expect(w.get('[data-testid=earnings-daily-row]').text()).toContain('2026-11-30')
+    })
+
+    it('the 改价 preview only for a price the confirm would accept (on the tier grid)', async () => {
+      const w = await mountView()
+      await w.get('[data-testid=market-ask-change]').trigger('click')
+      await flushPromises()
+      await w.get('[data-testid=market-reprice-input]').setValue('0.035')
+      expect(w.find('[data-testid=market-reprice-per-dollar]').exists()).toBe(false)
+      await w.get('[data-testid=market-reprice-input]').setValue('0.31')
+      expect(w.find('[data-testid=market-reprice-per-dollar]').exists()).toBe(false)
+      await w.get('[data-testid=market-reprice-input]').setValue('0.05')
+      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('每 $1 标准用量你实得 $0.04')
+    })
+
+    it('applications are read once on mount (the store and the page share the request)', async () => {
+      await mountView({ onboard: true })
+      expect(hosted.listApplications).toHaveBeenCalledTimes(1)
+    })
+
+    it('?account= takes any positive whole id (no digit cap)', async () => {
+      const big = account({ account_id: 1234567890123, display_name: 'x', upstream_email: 'big@example.com' })
+      const w = await mountView({ accounts: [account(), big], views: { 8: view() }, query: { account: '1234567890123' } })
+      expect((w.get('[data-testid=hosted-usage-account]').element as HTMLSelectElement).value).toBe('1234567890123')
+      expect(hosted.listOwnedAccountUsage.mock.calls.at(-1)?.[0]).toBe(1234567890123)
+    })
+  })
 })
 

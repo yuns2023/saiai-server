@@ -22,7 +22,6 @@ import { useHostedStore } from '@/stores/hosted'
 /** Calendar days asked for (the server allows 1..31). */
 const DAYS = 30
 
-const props = defineProps<{ exact: boolean }>()
 const emit = defineEmits<{ unavailable: [] }>()
 const { t } = useI18n()
 const hosted = useHostedStore()
@@ -59,23 +58,32 @@ function sum(pick: (d: OwnerEarningDay) => string): string | null {
 }
 
 const totals = computed(() => ({
-  sales: items.value.reduce((n, d) => n + d.sales, 0),
+  // An unknown count anywhere makes the total unknown, never a smaller number.
+  sales: items.value.some((d) => d.sales === null) ? null : items.value.reduce((n, d) => n + (d.sales ?? 0), 0),
   standard: sum((d) => d.standard_cost),
   amount: sum((d) => d.amount),
   frozen: sum((d) => d.frozen_amount),
   available: sum((d) => d.available_amount)
 }))
 
+/** The page's switch: every amount and date in full. */
+const exact = computed(() => hosted.showExact)
+
 function money(v: string | null): string {
-  return props.exact ? moneyExact(v) : moneySmart(v)
+  return exact.value ? moneyExact(v) : moneySmart(v)
+}
+
+function sales(n: number | null): string {
+  return n === null ? '—' : count(n, intlLocale())
 }
 
 function exactTitle(v: string | null): string | undefined {
   return v === null ? undefined : t('earnings.exactTitle', { amount: moneyExact(v) })
 }
 
-/** "11/30" for a YYYY-MM-DD calendar date (no time zone conversion: it already is a local date). */
+/** "11/30" for a YYYY-MM-DD calendar date (no time zone conversion: it already is a local date); in full with the switch. */
 function dayText(date: string): string {
+  if (exact.value) return date
   const [y, m, d] = date.split('-').map(Number)
   return new Intl.DateTimeFormat(intlLocale(), { month: '2-digit', day: '2-digit', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, d)))
 }
@@ -122,7 +130,7 @@ onMounted(load)
               <td class="num whitespace-nowrap text-ink-2" :title="d.date">{{ dayText(d.date) }}</td>
               <td class="max-w-[6.5rem] truncate sm:max-w-[16rem]" :title="accountName(d.account_id)" data-testid="earnings-daily-account">{{ accountName(d.account_id) }}</td>
               <td class="amount num text-ink-2">
-                {{ count(d.sales, intlLocale()) }}
+                {{ sales(d.sales) }}
                 <!-- Phones: the standard value under the count (its column is hidden). -->
                 <span class="block text-xs text-ink-3 sm:hidden" data-testid="earnings-daily-standard-m">{{ money(d.standard_cost) }}</span>
               </td>
@@ -143,7 +151,7 @@ onMounted(load)
             <tr class="border-t border-rule-strong font-medium" data-testid="earnings-daily-total">
               <td colspan="2">{{ t('earnings.total') }}</td>
               <td class="amount num">
-                {{ count(totals.sales, intlLocale()) }}
+                {{ sales(totals.sales) }}
                 <span class="block text-xs font-normal text-ink-3 sm:hidden">{{ money(totals.standard) }}</span>
               </td>
               <td class="amount num hidden sm:table-cell" :title="exactTitle(totals.standard)">{{ money(totals.standard) }}</td>

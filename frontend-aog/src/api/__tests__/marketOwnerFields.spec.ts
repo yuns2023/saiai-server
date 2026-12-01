@@ -43,22 +43,30 @@ describe('marketApi owner fields (share rate, 同档报价排名, table by day)'
     }
   })
 
-  it('GET /hosted/earnings/daily sends days and the time zone; drops unreadable rows; empty is []', async () => {
+  it('GET /hosted/earnings/daily sends days and the time zone; [] is "no sales"; a missing count is unknown', async () => {
     http.get.mockResolvedValue({
       data: {
         as_of: '2026-12-01T02:00:00Z',
         items: [
           { date: '2026-11-30', account_id: 8, sales: 3, standard_cost: '1.5', amount: '-0.25', frozen_amount: '0', available_amount: '-0.25' },
-          { date: 'yesterday', account_id: 8, sales: 1, standard_cost: '1', amount: '1', frozen_amount: '1', available_amount: '0' },
-          null
+          { date: '2026-11-29', account_id: 8, standard_cost: '1', amount: '1', frozen_amount: '1', available_amount: '0' }
         ]
       }
     })
     const d = await marketApi.daily(30, 'Europe/Berlin')
     expect(http.get).toHaveBeenCalledWith('/hosted/earnings/daily', { params: { days: 30, timezone: 'Europe/Berlin' } })
     expect(d.as_of).toBe('2026-12-01T02:00:00Z')
-    expect(d.items).toEqual([{ date: '2026-11-30', account_id: 8, sales: 3, standard_cost: '1.5', amount: '-0.25', frozen_amount: '0', available_amount: '-0.25' }])
-    http.get.mockResolvedValue({ data: { as_of: 'x', items: null } })
+    expect(d.items[0]).toEqual({ date: '2026-11-30', account_id: 8, sales: 3, standard_cost: '1.5', amount: '-0.25', frozen_amount: '0', available_amount: '-0.25' })
+    // No count sent: unknown (null), never 0.
+    expect(d.items[1].sales).toBeNull()
+    http.get.mockResolvedValue({ data: { as_of: 'x', items: [] } })
     expect((await marketApi.daily(30, 'UTC')).items).toEqual([])
+  })
+
+  it('an answer without an items array, or with a row that cannot be placed, is unreadable (not "no sales")', async () => {
+    for (const data of [{ as_of: 'x' }, { as_of: 'x', items: null }, { as_of: 'x', items: [{ date: 'yesterday', account_id: 8 }] }, { as_of: 'x', items: [null] }]) {
+      http.get.mockResolvedValue({ data })
+      await expect(marketApi.daily(30, 'UTC')).rejects.toMatchObject({ code: 'MALFORMED' })
+    }
   })
 })
