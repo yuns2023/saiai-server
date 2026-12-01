@@ -26,11 +26,20 @@ var (
 		"ACCOUNT_OWNER_TRANSFER_FORBIDDEN",
 		"this account already belonged to another user; it can only be cleared or set back to that user (delete and re-import the account to give it to someone else)",
 	)
+	// ErrHostedGroupOwnerMismatch: a guarded owner assignment (expect_hosted_group_id)
+	// found the account's hosted group bindings no longer exactly that owner's group.
+	ErrHostedGroupOwnerMismatch = infraerrors.Conflict(
+		"HOSTED_GROUP_OWNER_MISMATCH",
+		"the account's hosted group bindings are no longer exactly this owner's hosted group; reload the account and its groups",
+	)
 	ErrHostedOwnedAccountNotFound = infraerrors.NotFound("HOSTED_ACCOUNT_NOT_FOUND", "hosted account not found")
 	ErrHostedOwnerUsageRange      = infraerrors.BadRequest("INVALID_USAGE_RANGE", "start and end must be RFC3339 times with start < end and a span of at most 31 days")
 	ErrHostedOwnerUsageLimit      = infraerrors.BadRequest("INVALID_USAGE_LIMIT", "limit must be between 1 and 100")
 	ErrHostedOwnerUsageCursor     = infraerrors.BadRequest("INVALID_CURSOR", "invalid cursor")
 	ErrHostedOwnerInvalidOwnerID  = infraerrors.BadRequest("INVALID_OWNER_USER_ID", "owner_user_id must be a positive integer or null")
+	// ErrHostedOwnerInvalidExpectGroup: expect_hosted_group_id must be a
+	// positive integer and comes with a non-null owner_user_id.
+	ErrHostedOwnerInvalidExpectGroup = infraerrors.BadRequest("INVALID_EXPECT_HOSTED_GROUP_ID", "expect_hosted_group_id must be a positive integer and needs a non-null owner_user_id")
 )
 
 const (
@@ -171,6 +180,12 @@ type HostedOwnerHistoricalAccount struct {
 	Platform  *string
 }
 
+// HostedGroupOwner is the user a hosted group belongs to (hosted_owner_groups).
+type HostedGroupOwner struct {
+	UserID int64
+	Email  string
+}
+
 // AccountOwnerChange is the result of an admin owner assignment.
 type AccountOwnerChange struct {
 	AccountID   int64   `json:"account_id"`
@@ -185,6 +200,11 @@ type HostedOwnerRepository interface {
 	// lock the account row, no-op on the same value, reject (409) a transfer
 	// to a user other than any previous owner, write the column + history.
 	SetAccountOwner(ctx context.Context, accountID int64, ownerUserID *int64, adminUserID int64) (changed bool, err error)
+	// SetAccountOwnerForHostedGroup is SetAccountOwner(ownerUserID) guarded,
+	// in the same transaction after the account row lock, by the account's
+	// admin bindings mapping (hosted_owner_groups) to exactly {(groupID,
+	// ownerUserID)}; otherwise ErrHostedGroupOwnerMismatch, nothing written.
+	SetAccountOwnerForHostedGroup(ctx context.Context, accountID, ownerUserID, groupID, adminUserID int64) (changed bool, err error)
 	// ListCurrentOwnedAccountIDs returns non-deleted accounts owned now.
 	ListCurrentOwnedAccountIDs(ctx context.Context, ownerUserID int64, limit int) ([]int64, error)
 	// ListCurrentOwnedAccounts returns the non-deleted accounts owned now
@@ -207,6 +227,9 @@ type HostedOwnerRepository interface {
 	ListOwnedUsage(ctx context.Context, q HostedOwnerUsageQuery) ([]HostedOwnerUsageRecord, error)
 	// GetUserEmails returns emails of the given users (admin display only).
 	GetUserEmails(ctx context.Context, userIDs []int64) (map[int64]string, error)
+	// ListHostedGroupOwners maps those of the groups that are a user's hosted
+	// group (hosted_owner_groups) to that user (admin display only).
+	ListHostedGroupOwners(ctx context.Context, groupIDs []int64) (map[int64]HostedGroupOwner, error)
 	// UserExists reports whether a non-deleted user exists.
 	UserExists(ctx context.Context, userID int64) (bool, error)
 }
@@ -383,6 +406,22 @@ func (s *HostedOwnerService) ListOwnedAccountUsage(ctx context.Context, userID, 
 
 // SetAccountOwner assigns or clears the owner of an account (admin action).
 func (s *HostedOwnerService) SetAccountOwner(ctx context.Context, accountID int64, ownerUserID *int64, adminUserID int64) (*AccountOwnerChange, error) {
+	return s.setAccountOwner(ctx, accountID, ownerUserID, adminUserID, 0)
+}
+
+// SetAccountOwnerForHostedGroup assigns the owner only while the account's
+// hosted group bindings are exactly the owner's hosted group groupID (the
+// admin's one-click "set the owner of this hosted group" after saving the
+// account's groups); otherwise ErrHostedGroupOwnerMismatch.
+func (s *HostedOwnerService) SetAccountOwnerForHostedGroup(ctx context.Context, accountID, ownerUserID, groupID, adminUserID int64) (*AccountOwnerChange, error) {
+	if groupID <= 0 {
+		return nil, ErrHostedOwnerInvalidExpectGroup
+	}
+	owner := ownerUserID
+	return s.setAccountOwner(ctx, accountID, &owner, adminUserID, groupID)
+}
+
+func (s *HostedOwnerService) setAccountOwner(ctx context.Context, accountID int64, ownerUserID *int64, adminUserID, expectHostedGroupID int64) (*AccountOwnerChange, error) {
 	if accountID <= 0 {
 		return nil, ErrAccountNotFound
 	}
@@ -398,7 +437,16 @@ func (s *HostedOwnerService) SetAccountOwner(ctx context.Context, accountID int6
 			return nil, ErrUserNotFound
 		}
 	}
-	if _, err := s.repo.SetAccountOwner(ctx, accountID, ownerUserID, adminUserID); err != nil {
+	var err error
+	if expectHostedGroupID > 0 {
+		if ownerUserID == nil {
+			return nil, ErrHostedOwnerInvalidExpectGroup
+		}
+		_, err = s.repo.SetAccountOwnerForHostedGroup(ctx, accountID, *ownerUserID, expectHostedGroupID, adminUserID)
+	} else {
+		_, err = s.repo.SetAccountOwner(ctx, accountID, ownerUserID, adminUserID)
+	}
+	if err != nil {
 		return nil, err
 	}
 	change := &AccountOwnerChange{AccountID: accountID}
@@ -414,6 +462,15 @@ func (s *HostedOwnerService) SetAccountOwner(ctx context.Context, accountID int6
 		}
 	}
 	return change, nil
+}
+
+// HostedGroupOwners returns, for those of the groups that are a user's
+// hosted group, that user (admin group views).
+func (s *HostedOwnerService) HostedGroupOwners(ctx context.Context, groupIDs []int64) (map[int64]HostedGroupOwner, error) {
+	if len(groupIDs) == 0 {
+		return map[int64]HostedGroupOwner{}, nil
+	}
+	return s.repo.ListHostedGroupOwners(ctx, groupIDs)
 }
 
 // OwnerEmails returns owner emails for admin account views.

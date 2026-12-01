@@ -1,0 +1,220 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent } from 'vue'
+import { flushPromises, mount, shallowMount } from '@vue/test-utils'
+
+const api = vi.hoisted(() => ({
+  create: vi.fn(),
+  update: vi.fn(),
+  exchangeCode: vi.fn(),
+  checkMixedChannelRisk: vi.fn(),
+  listClaudeCarpoolDevices: vi.fn()
+}))
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), showInfo: vi.fn(), showWarning: vi.fn() })
+}))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isSimpleMode: false }) }))
+vi.mock('@/api/admin', () => ({ adminAPI: { accounts: api } }))
+vi.mock('vue-i18n', async () => ({
+  ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
+  useI18n: () => ({ t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key) })
+}))
+
+import CreateAccountModal from '../CreateAccountModal.vue'
+import EditAccountModal from '../EditAccountModal.vue'
+import OAuthAuthorizationFlow from '../OAuthAuthorizationFlow.vue'
+import GroupSelector from '@/components/common/GroupSelector.vue'
+import HostedOwnerPromptDialog from '@/components/admin/account/HostedOwnerPromptDialog.vue'
+
+const groups = [
+  { id: 2, name: 'amanda 的托管组', platform: 'anthropic', hosted_owner_user_id: 7, hosted_owner_email: 'amanda@example.com' },
+  { id: 3, name: 'Claude 默认', platform: 'anthropic', hosted_owner_user_id: null, hosted_owner_email: null },
+  { id: 4, name: 'bob 的托管组', platform: 'anthropic', hosted_owner_user_id: 9, hosted_owner_email: 'bob@example.com' }
+] as any[]
+const offer = { groupId: 2, groupName: 'amanda 的托管组', ownerUserId: 7, ownerEmail: 'amanda@example.com' }
+
+const BaseDialogStub = defineComponent({ props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' })
+const FlowStub = defineComponent({ name: 'OAuthAuthorizationFlow', methods: { reset() {} }, template: '<div />' })
+
+function mountCreate() {
+  return shallowMount(CreateAccountModal, {
+    props: { show: true, proxies: [], groups },
+    global: { stubs: { OAuthAuthorizationFlow: FlowStub, BaseDialog: BaseDialogStub } }
+  })
+}
+type Wrapper = ReturnType<typeof mountCreate>
+const prompt = (w: Wrapper) => w.getComponent(HostedOwnerPromptDialog)
+
+// Step 1 with the given groups; resolves once the pre-save question is up (or not needed).
+async function submitStep1(w: Wrapper, groupIds: number[]) {
+  w.getComponent(GroupSelector).vm.$emit('update:modelValue', groupIds)
+  await w.get('[data-tour="account-form-name"]').setValue('Hosted account')
+  await w.get('#create-account-form').trigger('submit.prevent')
+  await flushPromises()
+}
+async function answer(w: Wrapper, choice: 'assign' | 'bind_only' | 'cancel') {
+  prompt(w).vm.$emit('choose', choice)
+  await flushPromises()
+}
+async function importSetupToken(w: Wrapper) {
+  w.getComponent(OAuthAuthorizationFlow).vm.$emit('import-claude-setup-token', 'sk-ant-test-placeholder')
+  await flushPromises()
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  api.checkMixedChannelRisk.mockResolvedValue({ has_risk: false })
+  api.create.mockImplementation(async (payload: { name: string }) => ({ id: 41, name: payload.name }))
+})
+
+describe('CreateAccountModal hosted group owner', () => {
+  it('asks before saving and hands the created account to the owner step', async () => {
+    const w = mountCreate()
+    await submitStep1(w, [3, 2])
+    expect(prompt(w).props('question')).toEqual({ kind: 'offer', ...offer })
+    expect(api.create).not.toHaveBeenCalled()
+    await answer(w, 'assign')
+    await importSetupToken(w)
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(api.create.mock.calls[0][0].group_ids).toEqual([3, 2])
+    expect(w.emitted('created')).toHaveLength(1)
+    expect(w.emitted('owner-assign')).toEqual([[{ ...offer, accounts: [{ id: 41, name: 'Hosted account' }] }]])
+  })
+
+  it('"only bind" saves without the owner step; going back saves nothing', async () => {
+    const w = mountCreate()
+    await submitStep1(w, [2])
+    await answer(w, 'bind_only')
+    await importSetupToken(w)
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(w.emitted('owner-assign')).toBeUndefined()
+
+    const back = mountCreate()
+    await submitStep1(back, [2])
+    await answer(back, 'cancel')
+    expect(back.findComponent(OAuthAuthorizationFlow).exists()).toBe(false)
+    expect(api.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('only warns for two owners and never offers the owner step', async () => {
+    const w = mountCreate()
+    await submitStep1(w, [2, 4])
+    expect(prompt(w).props('question')).toMatchObject({ kind: 'warn_multiple' })
+    await answer(w, 'bind_only')
+    await importSetupToken(w)
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(w.emitted('owner-assign')).toBeUndefined()
+  })
+
+  it('does not ask without a hosted group', async () => {
+    const w = mountCreate()
+    await submitStep1(w, [3])
+    expect(prompt(w).props('question')).toBeNull()
+    await importSetupToken(w)
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(w.emitted('owner-assign')).toBeUndefined()
+  })
+
+  it('batch create: hands over only the accounts actually created, once, and never replays creation', async () => {
+    api.exchangeCode.mockResolvedValue({ access_token: 'sk-ant-test-placeholder', refresh_token: 'sk-ant-test-placeholder', expires_at: 2000000000 })
+    let next = 50
+    api.create.mockImplementation(async (payload: { name: string }) => {
+      next += 1
+      if (next === 52) throw { status: 500, message: 'boom' }
+      return { id: next, name: payload.name }
+    })
+    const w = mountCreate()
+    await submitStep1(w, [2])
+    await answer(w, 'assign')
+    w.getComponent(OAuthAuthorizationFlow).vm.$emit('cookie-auth', 'k1\nk2\nk3')
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledTimes(3)
+    expect(w.emitted('owner-assign')).toEqual([[{
+      ...offer,
+      accounts: [{ id: 51, name: 'Hosted account #1' }, { id: 53, name: 'Hosted account #3' }]
+    }]])
+
+    // The admin retries the failed key: only the new account is handed over.
+    w.getComponent(OAuthAuthorizationFlow).vm.$emit('cookie-auth', 'k2')
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledTimes(4)
+    expect(w.emitted('owner-assign')?.[1]).toEqual([{ ...offer, accounts: [{ id: 54, name: 'Hosted account' }] }])
+  })
+})
+
+const account = (overrides: Record<string, unknown> = {}) => ({
+  id: 12, name: 'acc', notes: '', platform: 'anthropic', type: 'apikey',
+  credentials: { api_key: 'sk-ant-test', base_url: 'https://api.anthropic.com' }, extra: {},
+  proxy_id: null, concurrency: 1, priority: 1, rate_multiplier: 1, status: 'active',
+  group_ids: [3], owner_user_id: null, owner_email: null, expires_at: null, auto_pause_on_expired: false,
+  ...overrides
+}) as any
+
+function mountEdit(acc = account()) {
+  return mount(EditAccountModal, {
+    props: { show: true, account: acc, proxies: [], groups },
+    global: {
+      stubs: {
+        BaseDialog: BaseDialogStub, Select: true, Icon: true, ProxySelector: true, GroupSelector: true,
+        ModelWhitelistSelector: true, HostedOwnerPromptDialog: true
+      }
+    }
+  })
+}
+type EditWrapper = ReturnType<typeof mountEdit>
+async function save(w: EditWrapper, groupIds?: number[]) {
+  if (groupIds) w.getComponent(GroupSelector).vm.$emit('update:modelValue', groupIds)
+  await w.get('form#edit-account-form').trigger('submit.prevent')
+  await flushPromises()
+}
+
+describe('EditAccountModal hosted group owner', () => {
+  beforeEach(() => {
+    api.update.mockImplementation(async (id: number, payload: { name: string }) => ({ ...account(), id, name: payload.name }))
+  })
+
+  it('never asks when the bindings are unchanged', async () => {
+    const w = mountEdit(account({ group_ids: [3, 2] }))
+    await save(w)
+    expect(w.getComponent(HostedOwnerPromptDialog).props('question')).toBeNull()
+    expect(api.update).toHaveBeenCalledTimes(1)
+    expect(w.emitted('owner-assign')).toBeUndefined()
+  })
+
+  it('asks when a hosted group is added, and hands the saved account to the owner step', async () => {
+    const w = mountEdit()
+    await save(w, [3, 2])
+    expect(w.getComponent(HostedOwnerPromptDialog).props('question')).toEqual({ kind: 'offer', ...offer })
+    expect(api.update).not.toHaveBeenCalled()
+    w.getComponent(HostedOwnerPromptDialog).vm.$emit('choose', 'assign')
+    await flushPromises()
+    expect(api.update).toHaveBeenCalledTimes(1)
+    expect(api.update.mock.calls[0][1].group_ids).toEqual([3, 2])
+    expect(w.emitted('updated')).toHaveLength(1)
+    expect(w.emitted('owner-assign')).toEqual([[{ ...offer, accounts: [{ id: 12, name: 'acc' }] }]])
+  })
+
+  it('only warns when another user owns the account, and keeps the owner', async () => {
+    const w = mountEdit(account({ owner_user_id: 9, owner_email: 'bob@example.com' }))
+    await save(w, [2])
+    expect(w.getComponent(HostedOwnerPromptDialog).props('question')).toMatchObject({ kind: 'warn_other_owner', currentOwnerUserId: 9 })
+    w.getComponent(HostedOwnerPromptDialog).vm.$emit('choose', 'bind_only')
+    await flushPromises()
+    expect(api.update).toHaveBeenCalledTimes(1)
+    expect(w.emitted('owner-assign')).toBeUndefined()
+
+    const back = mountEdit(account({ owner_user_id: 9, owner_email: 'bob@example.com' }))
+    await save(back, [2])
+    back.getComponent(HostedOwnerPromptDialog).vm.$emit('choose', 'cancel')
+    await flushPromises()
+    expect(api.update).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed save hands nothing over', async () => {
+    api.update.mockRejectedValueOnce({ status: 500, message: 'boom' })
+    const w = mountEdit()
+    await save(w, [2])
+    w.getComponent(HostedOwnerPromptDialog).vm.$emit('choose', 'assign')
+    await flushPromises()
+    expect(w.emitted('owner-assign')).toBeUndefined()
+  })
+})

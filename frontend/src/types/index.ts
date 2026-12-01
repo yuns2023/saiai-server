@@ -504,6 +504,12 @@ export interface Group {
 }
 
 export interface AdminGroup extends Group {
+  /**
+   * The user whose hosted group this is (hosted_owner_groups); null for other groups.
+   * Absent on older servers: callers treat absent as "not loaded".
+   */
+  hosted_owner_user_id?: number | null
+  hosted_owner_email?: string | null
 	input_moderation_enabled: boolean
 	input_moderation_auto_disable_user: boolean
 	input_moderation_categories: string[]

@@ -2667,6 +2667,8 @@
     @confirm="handleMixedChannelConfirm"
     @cancel="handleMixedChannelCancel"
   />
+
+  <HostedOwnerPromptDialog :question="hostedOwnerQuestion" @choose="chooseHostedOwner" />
 </template>
 
 <script setup lang="ts">
@@ -2729,6 +2731,9 @@ import {
   type OpenAIUpstreamProtocol
 } from '@/utils/openaiUpstreamProtocol'
 import OAuthAuthorizationFlow from './OAuthAuthorizationFlow.vue'
+import HostedOwnerPromptDialog from '@/components/admin/account/HostedOwnerPromptDialog.vue'
+import { useHostedOwnerPrompt, type HostedOwnerOffer } from '@/composables/useHostedOwnerPrompt'
+import type { HostedOwnerAssignRequest } from '@/utils/hostedOwnerPrompt'
 
 // Type for exposed OAuthAuthorizationFlow component
 // Note: defineExpose automatically unwraps refs, so we use the unwrapped types
@@ -2777,9 +2782,46 @@ const props = defineProps<Props>()
 const emit = defineEmits<{
   close: []
   created: []
+  /** Accounts created with the hosted group the admin chose to make the owner's (set after the save). */
+  'owner-assign': [request: HostedOwnerAssignRequest]
 }>()
 
 const appStore = useAppStore()
+
+// Hosted group owner (托管组号主): asked once before saving; applied by the parent, after
+// the save, to the accounts actually created (each create response) with that group.
+const { question: hostedOwnerQuestion, choose: chooseHostedOwner, resolvePlan: resolveHostedOwnerPlan } = useHostedOwnerPrompt()
+const hostedOwnerPlan = ref<HostedOwnerOffer | null>(null)
+let hostedOwnerCreated: Array<{ id: number; name: string }> = []
+
+/** false = the admin went back: do not save. */
+const confirmHostedOwner = async (): Promise<boolean> => {
+  hostedOwnerPlan.value = null
+  const { proceed, plan } = await resolveHostedOwnerPlan({ groupIds: form.group_ids, groups: props.groups })
+  hostedOwnerPlan.value = plan
+  return proceed
+}
+
+const createAccountRecorded = async (payload: CreateAccountRequest) => {
+  const created = await adminAPI.accounts.create(payload)
+  const plan = hostedOwnerPlan.value
+  // A successful create has bound its groups (the server fails the request otherwise).
+  if (plan && created?.id && (payload.group_ids ?? []).includes(plan.groupId)) {
+    hostedOwnerCreated.push({ id: created.id, name: created.name || payload.name })
+  }
+  return created
+}
+
+const notifyCreated = () => {
+  emit('created')
+  const plan = hostedOwnerPlan.value
+  if (plan && hostedOwnerCreated.length > 0) {
+    const { groupId, groupName, ownerUserId, ownerEmail } = plan
+    emit('owner-assign', { groupId, groupName, ownerUserId, ownerEmail, accounts: hostedOwnerCreated })
+  }
+  // Never handed over twice: a later batch retry reports only its own accounts.
+  hostedOwnerCreated = []
+}
 
 // OAuth composables
 const oauth = useAccountOAuth() // For Anthropic OAuth
@@ -3471,9 +3513,9 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
     const normalizedPayload = payload.platform === 'openai'
       ? payload
       : { ...payload, extra: buildAccountBlockedModelsExtra(payload.extra as Record<string, unknown> | undefined) }
-    await adminAPI.accounts.create(withMixedChannelConfirmFlag({ ...normalizedPayload, carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id) }))
+    await createAccountRecorded(withMixedChannelConfirmFlag({ ...normalizedPayload, carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id) }))
     appStore.showSuccess(t('admin.accounts.accountCreated'))
-    emit('created')
+    notifyCreated()
     handleClose()
   } catch (error: any) {
     if (error.response?.status === 409 && error.response?.data?.error === 'mixed_channel_warning' && needsMixedChannelCheck(form.platform)) {
@@ -3495,6 +3537,8 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
 // Methods
 const resetForm = () => {
   step.value = 1
+  hostedOwnerPlan.value = null
+  hostedOwnerCreated = []
   form.name = ''
   form.notes = ''
   form.platform = 'anthropic'
@@ -3712,6 +3756,7 @@ const handleSubmit = async () => {
       appStore.showError(t('admin.accounts.pleaseEnterAccountName'))
       return
     }
+    if (!(await confirmHostedOwner())) return
     const canContinue = await ensureMixedChannelConfirmed(async () => {
       step.value = 2
     })
@@ -3776,6 +3821,7 @@ const handleSubmit = async () => {
 
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
 
+    if (!(await confirmHostedOwner())) return
     await createAccountAndFinish('anthropic', 'bedrock' as AccountType, credentials)
     return
   }
@@ -3840,6 +3886,7 @@ const handleSubmit = async () => {
   form.credentials = credentials
   const extra = buildAnthropicExtra(buildOpenAIExtra())
 
+  if (!(await confirmHostedOwner())) return
   await doCreateAccount({
     ...form,
     group_ids: form.group_ids,
@@ -3850,6 +3897,8 @@ const handleSubmit = async () => {
 
 const goBackToBasicInfo = () => {
   step.value = 1
+  // The groups may change: asked again on the next submit.
+  hostedOwnerPlan.value = null
   oauth.resetState()
   openaiOAuth.resetState()
   geminiOAuth.resetState()
@@ -3978,7 +4027,7 @@ const handleOpenAIExchange = async (authCode: string) => {
       return
     }
 
-    await adminAPI.accounts.create({
+    await createAccountRecorded({
           carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id),
       name: form.name,
       notes: form.notes,
@@ -3997,7 +4046,7 @@ const handleOpenAIExchange = async (authCode: string) => {
     })
     appStore.showSuccess(t('admin.accounts.accountCreated'))
 
-    emit('created')
+    notifyCreated()
     handleClose()
   } catch (error: any) {
     oauthClient.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
@@ -4059,7 +4108,7 @@ const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
         // Generate account name with index for batch
         const accountName = refreshTokens.length > 1 ? `${form.name} #${i + 1}` : form.name
 
-        await adminAPI.accounts.create({
+        await createAccountRecorded({
           carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id),
           name: accountName,
           notes: form.notes,
@@ -4092,14 +4141,14 @@ const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
           ? t('admin.accounts.oauth.batchSuccess', { count: successCount })
           : t('admin.accounts.accountCreated')
       )
-      emit('created')
+      notifyCreated()
       handleClose()
     } else if (successCount > 0 && failedCount > 0) {
       appStore.showWarning(
         t('admin.accounts.oauth.batchPartialSuccess', { success: successCount, failed: failedCount })
       )
       oauthClient.error.value = errors.join('\n')
-      emit('created')
+      notifyCreated()
     } else {
       oauthClient.error.value = errors.join('\n')
       appStore.showError(t('admin.accounts.oauth.batchFailed'))
@@ -4434,7 +4483,7 @@ const handleCookieAuth = async (sessionKey: string) => {
           credentials.temp_unschedulable_rules = tempUnschedPayload
         }
 
-        await adminAPI.accounts.create({
+        await createAccountRecorded({
           carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id),
           name: accountName,
           notes: form.notes,
@@ -4467,10 +4516,10 @@ const handleCookieAuth = async (sessionKey: string) => {
     if (successCount > 0) {
       appStore.showSuccess(t('admin.accounts.oauth.successCreated', { count: successCount }))
       if (failedCount === 0) {
-        emit('created')
+        notifyCreated()
         handleClose()
       } else {
-        emit('created')
+        notifyCreated()
       }
     }
 
