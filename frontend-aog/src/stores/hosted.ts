@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { hostedApi, type OwnedAccount, type OwnerState, type SelfOnboardConfig } from '@/api'
+import { hostedApi, type HostedApplication, type OwnedAccount, type OwnerState, type SelfOnboardConfig } from '@/api'
 
 export interface PendingConvert {
   requestId: string
@@ -132,6 +132,30 @@ export const useHostedStore = defineStore('hosted', () => {
    */
   const showEntry = computed(() => hasAny.value || onboard.value?.enabled === true || hasApplications.value === true)
 
+  /**
+   * A sharing listing is being changed, or was changed after the list on hand was read: its
+   * market_status may be stale. Pages that judge from it (API keys, overview) claim nothing until a
+   * list read that STARTED after every listing write finished (either way) has answered. Set by
+   * beginListingWrite(), cleared only by such a read.
+   */
+  const listingUnsure = ref(false)
+  /** Listing writes sent and not answered yet. */
+  let writesInFlight = 0
+  /** Bumped when a listing write finishes (either way). */
+  let writesDone = 0
+
+  /**
+   * Show every amount and time in full on the hosted pages (phones have no hover for the title):
+   * one switch for the page, shown on each tab.
+   */
+  const showExact = ref(false)
+
+  /** A listing of one account changed (an accepted write, or pause / resume / stop): the others' tier ranks may have moved. */
+  const marketWritten = ref<{ accountId: number; seq: number } | null>(null)
+  function notifyMarketWritten(accountId: number): void {
+    marketWritten.value = { accountId, seq: (marketWritten.value?.seq ?? 0) + 1 }
+  }
+
   /** Bumped by reset(); a list fetched for a previous account is discarded. */
   let generation = 0
   /** Owner actions applied so far (ordering against list reads). */
@@ -146,6 +170,9 @@ export const useHostedStore = defineStore('hosted', () => {
     if (inflight) return inflight
     const issuedIn = generation
     const issuedAfter = ownerSeq
+    // Only a read that starts with no listing write open can vouch for the listing state.
+    const issuedClean = writesInFlight === 0
+    const issuedDone = writesDone
     const request = hostedApi
       .listOwnedAccounts()
       .then((raw) => {
@@ -158,6 +185,8 @@ export const useHostedStore = defineStore('hosted', () => {
           accounts.value = list
           failed.value = false
           lastSuccessAt = Date.now()
+          // Started after every listing write finished, and none started or finished since: current again.
+          if (issuedClean && issuedDone === writesDone && writesInFlight === 0) listingUnsure.value = false
         }
         return list
       })
@@ -197,6 +226,89 @@ export const useHostedStore = defineStore('hosted', () => {
     return lastSuccessAt === null || now - lastSuccessAt >= HOSTED_TTL_MS
   }
 
+  /** A listing write is about to be sent: the list on hand may be stale from now on. Pair with endListingWrite(). */
+  function beginListingWrite(): void {
+    writesInFlight++
+    listingUnsure.value = true
+  }
+
+  /** That write was answered (either way, or it is abandoned): read the list again, after the write. */
+  function endListingWrite(): void {
+    writesInFlight = Math.max(0, writesInFlight - 1)
+    writesDone++
+    reload().catch(() => undefined)
+  }
+
+  /* ---------- My applications (one source: the latest answer drives the flag and the page) ---------- */
+  let appsInflight: Promise<HostedApplication[]> | null = null
+  /** The list as last read (or changed locally); [] until read. */
+  const applications = ref<HostedApplication[]>([])
+  /** The last read worked (a server without self-onboarding, 404, counts as an empty list). */
+  const appsLoaded = ref(false)
+  /** The last read failed (and nothing newer answered). */
+  const appsFailed = ref(false)
+  /** Some read answered, either way. */
+  const appsAnswered = ref(false)
+  /** Bumped by a local change: a read issued before it cannot undo it. */
+  let appsSeq = 0
+  /** Bumped whenever an applications read answers (either way). */
+  let appsAnswers = 0
+
+  /**
+   * Reads my self-onboarding applications into the store (list, loaded / failed, hasApplications). A call
+   * while one is in flight shares it, unless `fresh` (after a change of mine), which waits for it and reads
+   * again. Rejects like the read; the store state is set either way.
+   */
+  async function fetchApplications(fresh = false): Promise<HostedApplication[]> {
+    if (appsInflight && !fresh) return appsInflight
+    // Fresh: wait for any read in flight (it may have started before my change), then read again.
+    while (appsInflight) await appsInflight.catch(() => undefined)
+    const issuedIn = generation
+    const issuedSeq = appsSeq
+    const current = () => issuedIn === generation && issuedSeq === appsSeq
+    const request = Promise.resolve()
+      .then(() => hostedApi.listApplications())
+      .then(
+        (list) => {
+          if (current()) {
+            applications.value = list
+            appsLoaded.value = true
+            appsFailed.value = false
+            hasApplications.value = list.length > 0
+          }
+          return list
+        },
+        (e: unknown) => {
+          if (current()) {
+            if ((e as { status?: unknown } | null)?.status === 404) {
+              // No self-onboarding on this server: no applications.
+              applications.value = []
+              appsLoaded.value = true
+              appsFailed.value = false
+              hasApplications.value = false
+            } else appsFailed.value = true
+          }
+          throw e
+        }
+      )
+      .finally(() => {
+        if (issuedIn === generation) {
+          appsAnswered.value = true
+          appsAnswers++
+        }
+        if (appsInflight === request) appsInflight = null
+      })
+    appsInflight = request
+    return request
+  }
+
+  /** My own change (submitted / cancelled), shown at once; reads issued before it are not taken. */
+  function noteApplication(a: HostedApplication): void {
+    appsSeq++
+    applications.value = [a, ...applications.value.filter((x) => x.id !== a.id)]
+    hasApplications.value = true
+  }
+
   /** Background check: fetches only when due; never rejects. */
   function ensureLoaded(): void {
     if (due(Date.now())) load().catch(() => undefined)
@@ -211,6 +323,8 @@ export const useHostedStore = defineStore('hosted', () => {
   function loadConfig(): Promise<SelfOnboardConfig> {
     if (configInflight) return configInflight
     const issuedIn = generation
+    /** Applications answers so far: one arriving while this read is out (the page's own, either way) is not repeated. */
+    const answersAtStart = appsAnswers
     // Wrapped so a missing endpoint or a throwing stub also lands in catch.
     const request = Promise.resolve()
       .then(() => hostedApi.selfOnboardConfig())
@@ -219,13 +333,10 @@ export const useHostedStore = defineStore('hosted', () => {
           onboard.value = cfg
           configSuccessAt = Date.now()
           configFailureAt = null
-          // Best effort: whether there is anything to show on /hosted besides the form.
-          Promise.resolve()
-            .then(() => hostedApi.listApplications())
-            .then((list) => {
-              if (issuedIn === generation) hasApplications.value = list.length > 0
-            })
-            .catch(() => undefined)
+          // Best effort: whether there is anything to show on /hosted besides the form. A read in flight (the page's
+          // own) is shared. One that answered while this config read was out — success or failure — is not
+          // repeated: the next read is an explicit retry or a later refresh. Skipped once a read worked.
+          if (appsInflight || (appsAnswers === answersAtStart && !appsLoaded.value)) fetchApplications().catch(() => undefined)
         }
         return cfg
       })
@@ -389,6 +500,17 @@ export const useHostedStore = defineStore('hosted', () => {
     accounts.value = []
     loaded.value = false
     failed.value = false
+    listingUnsure.value = false
+    writesInFlight = 0
+    writesDone++
+    showExact.value = false
+    marketWritten.value = null
+    appsInflight = null
+    applications.value = []
+    appsLoaded.value = false
+    appsFailed.value = false
+    appsAnswered.value = false
+    appsSeq++
     configInflight = null
     configSuccessAt = null
     configFailureAt = null
@@ -403,5 +525,5 @@ export const useHostedStore = defineStore('hosted', () => {
     convertBusy.value = false
   }
 
-  return { accounts, loaded, failed, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

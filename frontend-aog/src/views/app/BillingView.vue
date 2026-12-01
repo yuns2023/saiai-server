@@ -78,16 +78,66 @@ function redeemSummary(type: string, value: number): string {
   return t('billing.creditedGeneric')
 }
 
-/** Purchase debit / refund records are history lines, not redeemable codes. */
+/**
+ * History lines that are not redeemable codes say what they are instead of showing a code: purchase
+ * debit / refund, an invitation code used to register, earnings moved into the balance, and records of
+ * administrator adjustments. Other types keep the code.
+ */
+const RECORD_LABELS: Record<string, string> = {
+  purchase_debit: 'purchase.recordDebit',
+  purchase_refund: 'purchase.recordRefund',
+  invitation: 'billing.recordInvitation',
+  market_earning: 'billing.recordMarketEarning',
+  admin_balance: 'billing.recordAdminBalance',
+  admin_concurrency: 'billing.recordAdminConcurrency',
+  admin_sub_adjust: 'billing.recordAdminSubAdjust',
+  admin_sub_revoke: 'billing.recordAdminSubRevoke',
+  admin_sub_reset: 'billing.recordAdminSubReset'
+}
+
 function historyRecordLabel(h: RedeemHistoryItem): string {
-  if (h.type === 'purchase_debit') return t('purchase.recordDebit')
-  if (h.type === 'purchase_refund') return t('purchase.recordRefund')
-  return ''
+  const key = RECORD_LABELS[h.type]
+  return key ? t(key) : ''
+}
+
+/** "+$1.00" / "−$1.00" (a true minus sign, like the purchase lines). */
+function signedMoney(v: number): string {
+  return `${v < 0 ? '−' : '+'}${money(Math.abs(v))}`
+}
+
+/** "+2" / "−1" / "+0.5": the sign from the value itself, at most 2 decimals. */
+function signedCount(v: number): string {
+  return `${v < 0 ? '−' : '+'}${Number(Math.abs(v).toFixed(2))}`
+}
+
+/** Days without a sign, at most 2 decimals (a revoke records minus the days that were left). */
+function dayCount(v: number): number {
+  return Number(Math.abs(v).toFixed(2))
+}
+
+/** Bits of an admin_sub_reset value (backend SubscriptionReset*). */
+const RESET_WINDOWS: Array<[number, string]> = [
+  [1, 'billing.resetFiveHour'],
+  [2, 'billing.resetDaily'],
+  [4, 'billing.resetWeekly'],
+  [8, 'billing.resetMonthly']
+]
+
+function resetText(mask: number): string {
+  const names = RESET_WINDOWS.filter(([bit]) => (Math.round(mask) & bit) !== 0).map(([, key]) => t(key))
+  return names.length ? t('billing.resetWindows', { windows: names.join(t('billing.resetWindowSep')) }) : '—'
 }
 
 function historyValue(h: RedeemHistoryItem): string {
   if (h.type === 'purchase_debit') return `−${money(Math.abs(h.value))}`
-  if (h.type === 'purchase_refund') return `+${money(Math.abs(h.value))}`
+  if (h.type === 'purchase_refund' || h.type === 'market_earning') return `+${money(Math.abs(h.value))}`
+  if (h.type === 'admin_balance') return signedMoney(h.value)
+  if (h.type === 'admin_concurrency') return t('billing.concurrencyDelta', { n: signedCount(h.value) })
+  if (h.type === 'admin_sub_adjust') return t('billing.days', { n: signedCount(h.value) })
+  if (h.type === 'admin_sub_revoke') return t('billing.revokedRemaining', { n: dayCount(h.value) })
+  if (h.type === 'admin_sub_reset') return resetText(h.value)
+  // An invitation carries no value.
+  if (h.type === 'invitation') return '—'
   if (h.type === 'balance') return money(h.value)
   if (h.type === 'concurrency') return `+${h.value}`
   if (h.type === 'subscription') return `${h.group?.name ?? ''} · ${t('billing.days', { n: h.validity_days ?? 0 })}`

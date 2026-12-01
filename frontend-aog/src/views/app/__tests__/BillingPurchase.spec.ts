@@ -330,4 +330,50 @@ describe('BillingView buy a redeem code', () => {
     await flushPromises()
     expect(w.find('[data-testid=purchase-form]').exists()).toBe(true)
   })
+
+  it('redeem history: an invitation, moved earnings and admin adjustments say what they are; unknown types keep the code', async () => {
+    purchaseApi.overview.mockResolvedValue(overview(false))
+    const at = '2026-11-28T06:23:29Z'
+    const row = (id: number, type: string, value: number, code = `${'c'.repeat(31)}${id}`) => ({ id, code, type, value, status: 'used', used_at: at, created_at: at })
+    history.mockResolvedValue([
+      row(1, 'invitation', 0, '569ca36bec65c67575b7badf60c00001'),
+      row(2, 'market_earning', 2.5),
+      row(3, 'admin_balance', -3),
+      row(4, 'admin_balance', 5),
+      row(5, 'admin_concurrency', 2),
+      row(6, 'admin_concurrency', -1),
+      row(7, 'something_new', 7, 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz')
+    ])
+    const w = await mountView()
+    const rows = w.findAll('table.ledger tbody tr').filter((r) => r.findAll('td').length === 3)
+    const cells = rows.map((r) => r.findAll('td').slice(1).map((c) => c.text()))
+    expect(cells).toEqual([
+      ['注册邀请码', '—'],
+      ['收益转入', '+$2.50'],
+      ['管理员调整余额', '−$3.00'],
+      ['管理员调整余额', '+$5.00'],
+      ['管理员调整并发', '+2 并发'],
+      ['管理员调整并发', '−1 并发'],
+      ['zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', '7']
+    ])
+    // The invitation's code is not shown as if it were a redeemable code.
+    expect(w.text()).not.toContain('569ca36bec65c67575b7badf60c00001')
+  })
+
+  it('redeem history: admin subscription records keep their sign, remaining days and reset windows', async () => {
+    purchaseApi.overview.mockResolvedValue(overview(false))
+    const at = '2026-11-28T06:23:29Z'
+    const row = (id: number, type: string, value: number) => ({ id, code: `${'s'.repeat(31)}${id}`, type, value, status: 'used', used_at: at, created_at: at })
+    history.mockResolvedValue([row(1, 'admin_sub_adjust', 30), row(2, 'admin_sub_adjust', -2.5), row(3, 'admin_sub_revoke', -0.5), row(4, 'admin_sub_reset', 5), row(5, 'admin_sub_reset', 0)])
+    const w = await mountView()
+    const rows = w.findAll('table.ledger tbody tr').filter((r) => r.findAll('td').length === 3)
+    expect(rows.map((r) => r.findAll('td').slice(1).map((c) => c.text()))).toEqual([
+      ['管理员调整订阅', '+30 天'],
+      ['管理员调整订阅', '−2.5 天'],
+      ['管理员撤销订阅', '剩余 0.5 天'],
+      ['管理员重置订阅额度', '重置 5 小时、周'],
+      ['管理员重置订阅额度', '—']
+    ])
+  })
 })
+

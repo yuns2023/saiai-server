@@ -14,8 +14,8 @@
  *
  * Field names follow the server DTOs exactly:
  * - /hosted/owned-accounts/:id/market → service.OwnerMarketView
- * - /hosted/earnings[/entries|/convert] → service.OwnerEarningsView,
- *   OwnerEarningEntriesPage, OwnerEarningConvertView
+ * - /hosted/earnings[/entries|/convert|/daily] → service.OwnerEarningsView,
+ *   OwnerEarningEntriesPage, OwnerEarningConvertView, the per-day table
  * Amounts are exact decimal strings; never parse them into floats for math.
  */
 import { api } from './client'
@@ -75,6 +75,17 @@ export interface OwnerMarketView {
   next_ask_change_at?: string | null
   /** The site lets owners list in ask tiers and change their sell price (unlisting is always possible). */
   free_pricing_enabled?: boolean
+  /**
+   * My share of what buyers pay at the current platform cut (1 − cut, "0.8000"): display only, the cut at
+   * settlement decides. Absent (older server) or unreadable: null.
+   */
+  owner_share_rate?: string | null
+  /**
+   * 同档报价排名: 1 + listed accounts in my tier with a strictly lower sell price (ties share a rank), out of
+   * ask_rank_total (me included). Both null unless I am listed at a free price; never anyone else's price.
+   */
+  ask_rank?: number | null
+  ask_rank_total?: number | null
 }
 
 /**
@@ -108,6 +119,27 @@ export interface OwnerEarningEntry {
   ask_rate?: string | null
 }
 
+/** One local day × one account of my sales (accrue + reverse; conversions are not per account). */
+export interface OwnerEarningDay {
+  /** Local date (the timezone sent), YYYY-MM-DD. */
+  date: string
+  account_id: number
+  /** Number of sales (positive accruals); null when the server sent none readable (unknown, never 0). */
+  sales: number | null
+  /** Standard price of those sales (decimal string). */
+  standard_cost: string
+  /** Signed: accruals + reversals = frozen_amount + available_amount. */
+  amount: string
+  frozen_amount: string
+  /** Past its freeze at as_of (not the same as convertible: the summary decides that). */
+  available_amount: string
+}
+
+export interface OwnerEarningsDaily {
+  as_of: string
+  items: OwnerEarningDay[]
+}
+
 export interface OwnerEarningEntriesPage {
   items: OwnerEarningEntry[]
   next_cursor: number | null
@@ -126,6 +158,14 @@ function accountPath(accountId: number): string {
   return `/hosted/owned-accounts/${encodeURIComponent(String(accountId))}/market`
 }
 
+/** A rank pair is shown only when both are whole numbers with 1 ≤ rank ≤ total; anything else is "no rank". */
+function rankPair(v: OwnerMarketView): { ask_rank: number | null; ask_rank_total: number | null } {
+  const r = v.ask_rank
+  const n = v.ask_rank_total
+  const whole = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 1
+  return whole(r) && whole(n) && r <= n ? { ask_rank: r, ask_rank_total: n } : { ask_rank: null, ask_rank_total: null }
+}
+
 function normaliseView(v: OwnerMarketView): OwnerMarketView {
   const hours = v.cooldown_hours
   return {
@@ -142,7 +182,24 @@ function normaliseView(v: OwnerMarketView): OwnerMarketView {
     upstream_windows: Array.isArray(v.upstream_windows) ? v.upstream_windows : [],
     ask_rate: typeof v.ask_rate === 'string' && v.ask_rate ? v.ask_rate : null,
     next_ask_change_at: v.next_ask_change_at ?? null,
-    free_pricing_enabled: v.free_pricing_enabled === true
+    free_pricing_enabled: v.free_pricing_enabled === true,
+    owner_share_rate: typeof v.owner_share_rate === 'string' && /^\d+(\.\d+)?$/.test(v.owner_share_rate.trim()) ? v.owner_share_rate.trim() : null,
+    ...rankPair(v)
+  }
+}
+
+/** A row is kept even with unreadable fields: they show (and total) as unknown "—", never as 0. */
+function normaliseDay(d: OwnerEarningDay): OwnerEarningDay | null {
+  if (!d || typeof d.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d.date) || typeof d.account_id !== 'number') return null
+  const str = (x: unknown) => (typeof x === 'string' ? x : '')
+  return {
+    date: d.date,
+    account_id: d.account_id,
+    sales: typeof d.sales === 'number' && Number.isInteger(d.sales) && d.sales >= 0 ? d.sales : null,
+    standard_cost: str(d.standard_cost),
+    amount: str(d.amount),
+    frozen_amount: str(d.frozen_amount),
+    available_amount: str(d.available_amount)
   }
 }
 
@@ -158,6 +215,16 @@ export const marketApi = {
   async earnings(): Promise<OwnerEarnings> {
     const { data } = await api.get<OwnerEarnings>('/hosted/earnings')
     return data
+  },
+  /** My sales per local day and account, the last `days` days (1..31) in `timezone` (IANA; the server falls back if invalid). */
+  async daily(days: number, timezone: string): Promise<OwnerEarningsDaily> {
+    const { data } = await api.get<OwnerEarningsDaily>('/hosted/earnings/daily', { params: { days, timezone } })
+    // The server always sends an array (possibly empty): anything else is not "no sales", it is an unreadable answer.
+    if (!Array.isArray(data?.items)) throw { status: 0, code: 'MALFORMED', message: 'unreadable daily earnings' }
+    const items = data.items.map(normaliseDay)
+    // A row that cannot be placed (no date or account) would silently drop out of the totals: unreadable too.
+    if (items.some((d) => d === null)) throw { status: 0, code: 'MALFORMED', message: 'unreadable daily earnings row' }
+    return { as_of: typeof data?.as_of === 'string' ? data.as_of : '', items: items as OwnerEarningDay[] }
   },
   async entries(cursor: number | null, limit = 20): Promise<OwnerEarningEntriesPage> {
     const params: Record<string, number> = { limit }

@@ -11,15 +11,17 @@ import Pager from '@/components/Pager.vue'
 import { groupsApi, keysApi } from '@/api'
 import { errorMessage } from '@/api/client'
 import { intlLocale } from '@/i18n'
-import { dateOnly, maskKey, money, shortTime } from '@/lib/format'
-import { groupLabel, groupRateText } from '@/lib/hosted'
+import { dateOnly, maskKey, money, moneySmart, shortTime } from '@/lib/format'
+import { allCurrentShared, groupLabel, groupRateText, isHostedGroup } from '@/lib/hosted'
 import { capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText, priceText } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 import { useAppStore } from '@/stores/app'
+import { useHostedStore } from '@/stores/hosted'
 import type { ApiKey, CreateApiKeyRequest, Group, UpdateApiKeyRequest } from '@/types'
 
 const { t } = useI18n()
 const app = useAppStore()
+const hosted = useHostedStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -67,6 +69,18 @@ function keyGroupName(k: ApiKey): string {
   if (!g) return '—'
   const hosted = g.hosted_usage_enabled ?? groupById.value.get(g.id)?.hosted_usage_enabled
   return groupLabel({ ...g, hosted_usage_enabled: hosted }, t) || '—'
+}
+
+/**
+ * 「你名下的 N 个托管号都在共享中」 on keys of my hosting group: a fact from the account list (kept fresh by
+ * the app shell), never a claim that the key cannot work. null when it does not hold or is unknown — also
+ * while the last list read failed or a listing changed since it was read.
+ */
+const allShared = computed(() => (hosted.failed || hosted.listingUnsure ? null : allCurrentShared(hosted.accounts)))
+
+function keyOnHosted(k: ApiKey): boolean {
+  const g = keyGroup(k)
+  return !!g && isHostedGroup({ hosted_usage_enabled: g.hosted_usage_enabled ?? groupById.value.get(g.id)?.hosted_usage_enabled })
 }
 
 /** A key on a free-price (ask) tier shows its 最高价. */
@@ -291,6 +305,10 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
                   · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>
                 </template>
               </div>
+              <p v-if="allShared !== null && keyOnHosted(k)" class="mt-1 text-xs text-warn" data-testid="key-all-shared">
+                {{ t('keys.allShared', { n: allShared }) }} ·
+                <RouterLink :to="{ path: '/hosted', query: { tab: 'accounts' } }" data-testid="key-all-shared-link">{{ t('keys.viewAccounts') }}</RouterLink>
+              </p>
             </div>
 
             <div class="flex min-w-0 items-center gap-2">
@@ -304,7 +322,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
             <dl class="grid grid-cols-2 gap-x-4 text-xs md:block md:space-y-0.5">
               <div class="flex gap-1.5">
                 <dt class="text-ink-3">{{ t('keys.used') }}</dt>
-                <dd class="num">{{ money(k.quota_used, 2) }}<template v-if="k.quota"> / {{ money(k.quota, 2) }}</template></dd>
+                <dd class="num" data-testid="key-used">{{ moneySmart(k.quota_used) }}<template v-if="k.quota"> / {{ money(k.quota, 2) }}</template></dd>
               </div>
               <div class="flex gap-1.5">
                 <dt class="text-ink-3">{{ t('keys.lastUsed') }}</dt>

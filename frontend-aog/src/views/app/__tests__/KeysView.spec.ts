@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
+import type { OwnedAccount } from '@/api'
 import type { ApiKey, Group } from '@/types'
 
 const api = vi.hoisted(() => ({ list: vi.fn(), available: vi.fn(), rates: vi.fn() }))
@@ -19,6 +20,7 @@ vi.mock('vue-router', async (importOriginal) => {
 })
 
 import KeysView from '../KeysView.vue'
+import { useHostedStore } from '@/stores/hosted'
 
 const normal = { id: 1, name: 'Claude', platform: 'anthropic', rate_multiplier: 1, hosted_usage_enabled: false } as Group
 const charged = { id: 2, name: 'Mine', platform: 'anthropic', rate_multiplier: 1.2, hosted_usage_enabled: true } as Group
@@ -45,5 +47,90 @@ describe('KeysView group rate', () => {
     expect(rates).toEqual(['×0.5', '托管服务费 1.2× 标准价', '自有账号托管 · 不扣费'])
     // An owner's hosting group reads 我的托管号, also when only the group list carries the flag.
     expect(w.findAll('[data-testid=key-group-name]').map((n) => n.text())).toEqual(['Claude', '我的托管号', '我的托管号'])
+  })
+})
+
+function owned(id: number, over: Partial<OwnedAccount> = {}): OwnedAccount {
+  return {
+    account_id: id,
+    current: true,
+    display_name: `托管号 #${id}`,
+    platform: 'anthropic',
+    type: 'setup-token',
+    status: 'available',
+    updated_at: null,
+    stale: false,
+    windows: [],
+    last_24h: null,
+    last_7d: null,
+    owner_paused: false,
+    withdraw_requested: false,
+    market_status: 'listed',
+    ...over
+  }
+}
+
+describe('KeysView hosted-key notice and amounts', () => {
+  async function mountKeys(accounts: OwnedAccount[], keys: ApiKey[] = [key(1, normal), key(2, charged)]) {
+    api.list.mockResolvedValue({ items: keys, page: 1, pages: 1, total: keys.length })
+    api.available.mockResolvedValue([normal, charged, free])
+    api.rates.mockResolvedValue({})
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    useHostedStore().accounts = accounts
+    const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' }, Pager: true, ConnectPanel: true } } })
+    await flushPromises()
+    return w
+  }
+
+  it('every current account shared (not paused / stopping): the hosting-group key says so and links to 我的号', async () => {
+    const w = await mountKeys([owned(8), owned(9), owned(10, { current: false, market_status: null })])
+    const notes = w.findAll('[data-testid=key-all-shared]')
+    // Only on the key bound to my hosting group, never a claim that the key cannot work.
+    expect(notes).toHaveLength(1)
+    expect(notes[0].text()).toContain('你名下的 2 个托管号都在共享中')
+    expect(notes[0].text()).not.toMatch(/用不了|不能使用|用不到/)
+    expect(JSON.parse(notes[0].get('[data-testid=key-all-shared-link]').attributes('data-to') ?? '{}')).toEqual({ path: '/hosted', query: { tab: 'accounts' } })
+  })
+
+  it('no notice when one is paused, stopping, self use, or the status is unknown (older server)', async () => {
+    for (const second of [
+      owned(9, { owner_paused: true }),
+      owned(9, { withdraw_requested: true }),
+      owned(9, { market_status: 'unlisted' }),
+      owned(9, { market_status: null }),
+      (() => {
+        const o = owned(9)
+        delete (o as Partial<OwnedAccount>).market_status
+        return o
+      })()
+    ]) {
+      const w = await mountKeys([owned(8), second])
+      expect(w.find('[data-testid=key-all-shared]').exists()).toBe(false)
+      w.unmount()
+    }
+    const none = await mountKeys([])
+    expect(none.find('[data-testid=key-all-shared]').exists()).toBe(false)
+  })
+
+  it('no notice while the list read failed or a listing changed since it was read', async () => {
+    const w = await mountKeys([owned(8), owned(9)])
+    expect(w.find('[data-testid=key-all-shared]').exists()).toBe(true)
+    useHostedStore().beginListingWrite()
+    await flushPromises()
+    expect(w.find('[data-testid=key-all-shared]').exists()).toBe(false)
+    w.unmount()
+    const f = await mountKeys([owned(8), owned(9)])
+    useHostedStore().failed = true
+    await flushPromises()
+    expect(f.find('[data-testid=key-all-shared]').exists()).toBe(false)
+  })
+
+  it('used amounts below a cent are not rounded to $0.00', async () => {
+    const k = { ...key(1, normal), quota_used: 0.002445 } as ApiKey
+    const zero = { ...key(2, normal), quota_used: 0 } as ApiKey
+    const big = { ...key(3, normal), quota_used: 12.345, quota: 50 } as ApiKey
+    const w = await mountKeys([], [k, zero, big])
+    expect(w.findAll('[data-testid=key-used]').map((d) => d.text())).toEqual(['$0.002445', '$0.00', '$12.35 / $50.00'])
   })
 })

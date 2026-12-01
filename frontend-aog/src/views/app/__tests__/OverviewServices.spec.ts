@@ -105,7 +105,9 @@ describe('OverviewView account service lines', () => {
   it('links current hosted accounts to /hosted', async () => {
     const w = await mountOverview({ inviteSetting: false, owned: [account(), account({ account_id: 13 })] })
     const row = w.find('[data-testid=overview-hosted]')
-    expect(row.text()).toContain('当前 2 个')
+    // An older server says nothing about sharing: no count at all (not even "当前 2 个").
+    expect(row.text()).not.toContain('当前')
+    expect(row.find('[data-testid=overview-hosted-counts]').exists()).toBe(false)
     expect(row.text()).toContain('查看额度与用量')
     expect(links(w, 'overview-hosted')).toEqual(['/hosted'])
   })
@@ -211,8 +213,77 @@ describe('OverviewView account service lines', () => {
   it('shows both lines together, in English too', async () => {
     const w = await mountOverview({ owned: [account()], locale: 'en' })
     const services = w.find('[data-testid=overview-services]')
-    expect(services.text()).toContain('1 current')
+    expect(services.text()).toContain('View quota and usage')
     expect(services.text()).toContain('3 more in the last 7 days')
     i18n.global.locale.value = 'zh'
+  })
+
+  describe('hosted line with sharing state (server sends market_status)', () => {
+    const sum = (owner_earning?: string) => ({ self_requests: 0, self_standard_cost: 0, others_requests: 0, others_standard_cost: 0, ...(owner_earning !== undefined ? { owner_earning } : {}) })
+    const shared = (id: number, over: Partial<OwnedAccount> = {}) =>
+      account({ account_id: id, market_status: 'listed', owner_paused: false, withdraw_requested: false, last_24h: sum('0'), last_7d: sum('1.25'), ...over })
+
+    it('counts by state, 7-day sale earnings of current and past accounts (reversals included), all-shared notice', async () => {
+      const w = await mountOverview({
+        inviteSetting: false,
+        owned: [shared(8), shared(9, { last_7d: sum('0.5') }), account({ account_id: 3, current: false, status: null, market_status: null, last_7d: sum('-0.25') })]
+      })
+      expect(w.get('[data-testid=overview-hosted-counts]').text()).toBe('共享中 2 · 自用 0')
+      expect(w.get('[data-testid=overview-hosted-earning]').text()).toBe('我的号近 7 天出售收益（含冲正） $1.50')
+      expect(w.get('[data-testid=overview-all-shared]').text()).toBe('你名下的 2 个托管号都在共享中')
+      expect(links(w, 'overview-hosted')).toEqual([{ path: '/hosted', query: { tab: 'accounts' } }])
+    })
+
+    it('paused and stopping are counted apart and break "all shared"; a negative total is shown as such', async () => {
+      const w = await mountOverview({
+        inviteSetting: false,
+        owned: [
+          shared(8, { last_7d: sum('-0.4') }),
+          shared(9, { owner_paused: true, last_7d: sum('0') }),
+          shared(10, { withdraw_requested: true, last_7d: sum('0') }),
+          shared(11, { market_status: null, last_7d: sum('0') })
+        ]
+      })
+      expect(w.get('[data-testid=overview-hosted-counts]').text()).toBe('共享中 1 · 自用 1 · 暂停 1 · 停止托管中 1')
+      expect(w.get('[data-testid=overview-hosted-earning]').text()).toContain('-$0.40')
+      expect(w.find('[data-testid=overview-all-shared]').exists()).toBe(false)
+      expect(links(w, 'overview-hosted')).toEqual(['/hosted'])
+    })
+
+    it('an account without the earning, or a failed list read, shows — (never $0.00)', async () => {
+      const w = await mountOverview({ inviteSetting: false, owned: [shared(8), shared(9, { last_7d: sum() })] })
+      expect(w.get('[data-testid=overview-hosted-earning]').text()).toBe('我的号近 7 天出售收益（含冲正） —')
+      w.unmount()
+      const f = await mountOverview({ inviteSetting: false, owned: [shared(8)] })
+      useHostedStore().failed = true
+      await flushPromises()
+      expect(f.get('[data-testid=overview-hosted-earning]').text()).toContain('—')
+      expect(f.get('[data-testid=overview-hosted-earning]').text()).not.toContain('$')
+    })
+
+    it('an older server (no market_status, no earning): no counts row, earnings —, no notice', async () => {
+      const w = await mountOverview({ inviteSetting: false, owned: [account(), account({ account_id: 13 })] })
+      expect(w.get('[data-testid=overview-hosted]').text()).not.toContain('当前')
+      expect(w.find('[data-testid=overview-hosted-counts]').exists()).toBe(false)
+      expect(w.get('[data-testid=overview-hosted-earning]').text()).toBe('我的号近 7 天出售收益（含冲正） —')
+      expect(w.find('[data-testid=overview-all-shared]').exists()).toBe(false)
+    })
+
+    it('owner flags missing: no counts and no "all shared" (nothing unproven is claimed)', async () => {
+      const w = await mountOverview({ inviteSetting: false, owned: [shared(8, { owner_paused: undefined }), shared(9)] })
+      expect(w.find('[data-testid=overview-hosted-counts]').exists()).toBe(false)
+      expect(w.find('[data-testid=overview-all-shared]').exists()).toBe(false)
+      expect(w.get('[data-testid=overview-hosted-earning]').text()).toContain('$2.50')
+    })
+
+    it('a listing write open or not re-read yet, or a failed read: no counts and no notice', async () => {
+      const w = await mountOverview({ inviteSetting: false, owned: [shared(8), shared(9)] })
+      expect(w.find('[data-testid=overview-all-shared]').exists()).toBe(true)
+      useHostedStore().beginListingWrite()
+      await flushPromises()
+      expect(w.find('[data-testid=overview-all-shared]').exists()).toBe(false)
+      expect(w.find('[data-testid=overview-hosted-counts]').exists()).toBe(false)
+      expect(w.get('[data-testid=overview-hosted]').text()).not.toContain('当前')
+    })
   })
 })

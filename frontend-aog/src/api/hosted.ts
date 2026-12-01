@@ -32,7 +32,16 @@ export interface HostedUsageSummary {
   self_service_fee?: number | null
   others_requests: number
   others_standard_cost: number
+  /**
+   * What sales on this account earned me in the window (accrue + reverse, by
+   * entry time): a decimal string, may be "0" or negative. Absent from older
+   * servers (unknown, never shown as $0).
+   */
+  owner_earning?: string
 }
+
+/** The account's sharing listing: null = never given sharing (no listing row) or a past account. */
+export type OwnedMarketStatus = 'listed' | 'unlisted' | 'revoked'
 
 export interface OwnedAccount {
   account_id: number
@@ -52,6 +61,12 @@ export interface OwnedAccount {
   owner_paused?: boolean
   /** I asked for it to be taken down; an administrator removes it. Not revocable. */
   withdraw_requested?: boolean
+  /** The name I gave it when I submitted it (self-onboarding); null for past accounts or other sources. Absent from older servers. */
+  application_name?: string | null
+  /** The upstream Claude login of this account; null for past accounts or when unknown. Absent from older servers. */
+  upstream_email?: string | null
+  /** Sharing listing status; null = no listing (never shared) or a past account. Absent (undefined) = older server: unknown. */
+  market_status?: OwnedMarketStatus | string | null
 }
 
 /** Self-onboarding: submit my own Claude account (setup-token) for hosting; an administrator approves. */

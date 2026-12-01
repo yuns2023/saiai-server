@@ -9,7 +9,8 @@ import { useHostedStore } from '@/stores/hosted'
 import { useNoticesStore } from '@/stores/notices'
 import { invitesApi, keysApi, usageApi, type DashboardStats } from '@/api'
 import { intlLocale } from '@/i18n'
-import { count, dateTime, money, ymd } from '@/lib/format'
+import { count, dateTime, money, moneySmart, ymd } from '@/lib/format'
+import { allCurrentShared, hostedCounts, sevenDayEarnings } from '@/lib/hosted'
 import type { UsageLog, UserInviteOverview } from '@/types'
 
 const { t } = useI18n()
@@ -31,6 +32,32 @@ const latestNotices = computed(() => notices.items.slice(0, 3))
 
 /** Hosted accounts in my name now; the shell keeps the store fresh, so this follows it. */
 const hostedCurrent = computed(() => hosted.accounts.filter((a) => a.current).length)
+/**
+ * The list on hand states sharing as it is: the last read worked and no listing changed since (a failed or
+ * outdated list keeps the plain count and makes no claim).
+ */
+const listCurrent = computed(() => !hosted.failed && !hosted.listingUnsure)
+/** 共享中 / 自用 / 暂停 / 停止托管中 among the current accounts; null (old wording) when the server does not say. */
+const counts = computed(() => (listCurrent.value && hostedCurrent.value > 0 ? hostedCounts(hosted.accounts) : null))
+/** "共享中 3 · 自用 1" (+ "· 暂停 n" / "· 停止托管中 n" when there are any). */
+const countsText = computed(() => {
+  const c = counts.value
+  if (!c) return ''
+  const parts = [t('overview.hostedShared', { n: c.shared }), t('overview.hostedSelf', { n: c.selfUse })]
+  if (c.paused) parts.push(t('overview.hostedPaused', { n: c.paused }))
+  if (c.stopping) parts.push(t('overview.hostedStopping', { n: c.stopping }))
+  return parts.join(' · ')
+})
+/** 「你名下的 N 个托管号都在共享中」, only when every current account is listed and neither paused nor stopping. */
+const allShared = computed(() => (listCurrent.value ? allCurrentShared(hosted.accounts) : null))
+/**
+ * Sale earnings of my accounts (current and past) over the last 7 days, reversals included, from the list
+ * already loaded (no extra request). "—" when any account lacks it or the last read failed — never "$0.00".
+ */
+const earning7d = computed(() => {
+  const sum = hosted.failed ? null : sevenDayEarnings(hosted.accounts)
+  return sum === null ? '—' : moneySmart(sum)
+})
 
 /** Invitation status; stays null (row hidden) when the site has invites off or the request fails. */
 const invites = ref<UserInviteOverview | null>(null)
@@ -155,9 +182,16 @@ onMounted(load)
     >
       <div v-if="hosted.hasAny" class="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-baseline sm:gap-x-3" data-testid="overview-hosted">
         <dt class="label">{{ t('nav.hosted') }}</dt>
-        <dd class="flex flex-wrap items-baseline gap-x-3">
-          <span>{{ hostedCurrent > 0 ? t('overview.hostedCount', { n: hostedCurrent }) : t('overview.hostedPast') }}</span>
-          <RouterLink to="/hosted">{{ hostedCurrent > 0 ? t('overview.hostedGo') : t('overview.hostedGoPast') }}</RouterLink>
+        <dd class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span v-if="countsText" data-testid="overview-hosted-counts">{{ countsText }}</span>
+          <!-- Current accounts whose sharing state is unknown (older server, failed or outdated list): no count at all. -->
+          <span v-else-if="hostedCurrent === 0">{{ t('overview.hostedPast') }}</span>
+          <span class="text-ink-2" data-testid="overview-hosted-earning">
+            {{ t('overview.hostedEarning7d') }} <span class="num text-ink">{{ earning7d }}</span>
+          </span>
+          <span v-if="allShared !== null" class="text-warn" data-testid="overview-all-shared">{{ t('overview.hostedAllShared', { n: allShared }) }}</span>
+          <RouterLink v-if="allShared !== null" :to="{ path: '/hosted', query: { tab: 'accounts' } }">{{ t('overview.hostedViewAccounts') }}</RouterLink>
+          <RouterLink v-else to="/hosted">{{ hostedCurrent > 0 ? t('overview.hostedGo') : t('overview.hostedGoPast') }}</RouterLink>
         </dd>
       </div>
       <div v-if="inviteLine || invitesPending" class="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-baseline sm:gap-x-3" data-testid="overview-invites">
