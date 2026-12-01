@@ -180,18 +180,32 @@ func setAccountOwnerTxExpecting(ctx context.Context, exec sqlExecutor, accountID
 // The caller holds the account row lock (FOR NO KEY UPDATE), and every writer
 // that inserts admin bindings of an existing account takes that lock first
 // (BindGroups, BindAccountsToGroup, AddToGroup), so no new hosted binding can
-// appear before the commit. FOR SHARE on the binding and mapping rows read blocks a
-// concurrent delete of them (BindGroups, group clear/delete) and a change of
-// the mapping (ensureHostedOwnerGroup's upsert) until the commit; in-flight
-// ones are waited for and their result is what this read sees.
+// appear before the commit. FOR SHARE on the binding, mapping and group rows
+// read blocks a concurrent delete of a binding (BindGroups, group clear/delete),
+// a change of the mapping (ensureHostedOwnerGroup's upsert) and a soft delete
+// of the group until the commit; in-flight ones are waited for and their
+// result is what this read sees.
 func requireOnlyHostedGroupTx(ctx context.Context, exec sqlExecutor, accountID, groupID, ownerUserID int64) error {
-	// Mapping rows first, then the bindings: the order approval
+	// Mapping rows, then group rows, then the bindings: the order approval
 	// (ensureHostedOwnerGroup: mapping, then group) and DeleteCascade (group,
 	// then bindings) imply, so no wait cycle forms with them.
 	if _, err := exec.ExecContext(ctx, `
 		SELECT 1 FROM hosted_owner_groups
 		WHERE group_id IN (SELECT group_id FROM account_groups WHERE account_id = $1 AND source = $2)
 		ORDER BY group_id
+		FOR SHARE`, accountID, service.AccountGroupSourceAdmin); err != nil {
+		return err
+	}
+	// The hosted groups' rows: a soft delete (an UPDATE of the row) in flight
+	// is waited for, and one cannot start before the commit, so the liveness
+	// read below holds until then.
+	if _, err := exec.ExecContext(ctx, `
+		SELECT 1 FROM groups
+		WHERE id IN (
+			SELECT ag.group_id FROM account_groups ag
+			JOIN hosted_owner_groups hog ON hog.group_id = ag.group_id
+			WHERE ag.account_id = $1 AND ag.source = $2)
+		ORDER BY id
 		FOR SHARE`, accountID, service.AccountGroupSourceAdmin); err != nil {
 		return err
 	}
@@ -203,7 +217,7 @@ func requireOnlyHostedGroupTx(ctx context.Context, exec sqlExecutor, accountID, 
 		JOIN hosted_owner_groups hog ON hog.group_id = ag.group_id
 		JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
 		WHERE ag.account_id = $1 AND ag.source = $2
-		FOR SHARE OF ag, hog`, accountID, service.AccountGroupSourceAdmin)
+		FOR SHARE OF ag, hog, g`, accountID, service.AccountGroupSourceAdmin)
 	if err != nil {
 		return err
 	}

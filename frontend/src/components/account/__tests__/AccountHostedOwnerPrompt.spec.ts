@@ -23,6 +23,7 @@ import EditAccountModal from '../EditAccountModal.vue'
 import OAuthAuthorizationFlow from '../OAuthAuthorizationFlow.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import HostedOwnerPromptDialog from '@/components/admin/account/HostedOwnerPromptDialog.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 
 const groups = [
   { id: 2, name: 'amanda 的托管组', platform: 'anthropic', hosted_owner_user_id: 7, hosted_owner_email: 'amanda@example.com', hosted_owner_loaded: true },
@@ -194,6 +195,76 @@ describe('CreateAccountModal hosted group owner', () => {
     await w.get('#create-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(prompt(w).props('question')).toEqual({ kind: 'offer', ...offer })
+  })
+
+  it('a stale channel check with risk is dropped unseen and confirms nothing for the next submit', async () => {
+    const check = deferred<{ has_risk: boolean }>()
+    api.checkMixedChannelRisk.mockImplementationOnce(() => check.promise)
+    const w = mountCreate()
+    const riskDialog = () => w.getComponent(ConfirmDialog)
+    await submitStep1(w, [3])
+    w.getComponent(GroupSelector).vm.$emit('update:modelValue', [2])
+    await flushPromises()
+    check.resolve({ has_risk: true })
+    await flushPromises()
+    // The G1 risk is never shown for the G2 form, and nothing advances.
+    expect(riskDialog().props('show')).toBe(false)
+    expect(w.findComponent(OAuthAuthorizationFlow).exists()).toBe(false)
+    // Submitting again: the new groups are judged and checked again (no carried-over confirmation).
+    await w.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    await answer(w, 'assign')
+    expect(api.checkMixedChannelRisk).toHaveBeenCalledTimes(2)
+    expect(api.checkMixedChannelRisk.mock.calls[1][0].group_ids).toEqual([2])
+    await importSetupToken(w)
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(api.create.mock.calls[0][0].group_ids).toEqual([2])
+    expect(api.create.mock.calls[0][0]).not.toHaveProperty('confirm_mixed_channel_risk')
+  })
+
+  it('accepting a risk shown for groups that changed since confirms nothing', async () => {
+    api.checkMixedChannelRisk.mockResolvedValueOnce({ has_risk: true })
+    const w = mountCreate()
+    const riskDialog = () => w.getComponent(ConfirmDialog)
+    await submitStep1(w, [3])
+    expect(riskDialog().props('show')).toBe(true)
+    // The admin changes the groups behind the risk dialog, then accepts it.
+    w.getComponent(GroupSelector).vm.$emit('update:modelValue', [2])
+    await flushPromises()
+    riskDialog().vm.$emit('confirm')
+    await flushPromises()
+    expect(w.findComponent(OAuthAuthorizationFlow).exists()).toBe(false)
+    expect(store.showInfo).toHaveBeenCalledWith('admin.accounts.hostedOwner.groupsChanged')
+    // The next submit checks again.
+    await w.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    await answer(w, 'bind_only')
+    expect(api.checkMixedChannelRisk).toHaveBeenCalledTimes(2)
+  })
+
+  it('a batch keeps the confirmed platform and type when the form switches platform during the exchange', async () => {
+    const firstExchange = deferred<Record<string, unknown>>()
+    const token = { access_token: 'sk-ant-test-placeholder', refresh_token: 'sk-ant-test-placeholder', expires_at: 2000000000 }
+    api.exchangeCode.mockImplementationOnce(() => firstExchange.promise).mockResolvedValue(token)
+    let next = 70
+    api.create.mockImplementation(async (payload: { name: string }) => ({ id: ++next, name: payload.name }))
+    const w = mountCreate()
+    await submitStep1(w, [])
+    expect(prompt(w).props('question')).toBeNull()
+    w.getComponent(OAuthAuthorizationFlow).vm.$emit('cookie-auth', 'k1\nk2')
+    await flushPromises()
+    // Back to step 1 during the exchange; the platform switches to OpenAI.
+    ;(w.vm as unknown as { goBackToBasicInfo: () => void }).goBackToBasicInfo()
+    await flushPromises()
+    ;(w.vm as unknown as { form: { platform: string } }).form.platform = 'openai'
+    await flushPromises()
+    firstExchange.resolve(token)
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledTimes(2)
+    for (const call of api.create.mock.calls) {
+      expect(call[0]).toMatchObject({ platform: 'anthropic', type: 'oauth', group_ids: [] })
+    }
+    expect(api.exchangeCode.mock.calls.map((c) => c[0])).toEqual(['/admin/accounts/cookie-auth', '/admin/accounts/cookie-auth'])
   })
 
   it('a batch keeps its own groups and choice after "返回" changes the form', async () => {

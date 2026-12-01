@@ -323,6 +323,22 @@ func TestSetAccountOwnerForHostedGroupSeesConcurrentBindingChanges(t *testing.T)
 		require.Zero(t, events)
 	})
 
+	t.Run("a soft delete of the group in flight is waited for", func(t *testing.T) {
+		f := newHostedGroupGuardFixture(t)
+		acc := f.account(t, f.gx)
+		h := beginHolder(t)
+		// A group soft delete (the row UPDATE) not committed yet.
+		h.exec(t, "UPDATE groups SET deleted_at = NOW() WHERE id = $1", f.gx)
+		done := make(chan error, 1)
+		go func() { _, err := f.owners.SetAccountOwnerForHostedGroup(ctx, acc, f.x, f.gx, 1); done <- err }()
+		waitBlockedBy(t, h, done)
+		require.NoError(t, h.tx.Commit())
+		require.ErrorIs(t, finish(t, done), service.ErrHostedGroupOwnerMismatch)
+		owner, events := f.state(t, acc)
+		require.False(t, owner.Valid)
+		require.Zero(t, events)
+	})
+
 	t.Run("a mapping change waits for the guarded assignment", func(t *testing.T) {
 		f := newHostedGroupGuardFixture(t)
 		acc := f.account(t, f.gx)

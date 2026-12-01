@@ -2808,9 +2808,13 @@ interface HostedOwnerSession {
 }
 interface CreateBinding {
   seq: number
-  platform: string
+  platform: AccountPlatform
+  /** The account type at confirmation (oauth / setup-token / apikey / bedrock). */
+  type: AccountType
   groupIds: number[]
   owner: HostedOwnerSession | null
+  /** The admin accepted the mixed-channel risk for exactly this snapshot. */
+  riskConfirmed: boolean
 }
 /** The binding confirmed in step 1, read only when a step-2 action starts. */
 let step2Binding: CreateBinding | null = null
@@ -2832,7 +2836,7 @@ const sameGroupIds = (a: readonly number[], b: readonly number[]) => {
 /** Still the latest confirmation, and the form still has the groups it was judged on. */
 const bindingUsable = (binding: CreateBinding): boolean => {
   if (binding.seq !== bindingSeq) return false
-  if (binding.platform !== form.platform || !sameGroupIds(binding.groupIds, form.group_ids)) {
+  if (binding.platform !== form.platform || binding.type !== form.type || !sameGroupIds(binding.groupIds, form.group_ids)) {
     appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
     return false
   }
@@ -2843,6 +2847,7 @@ const bindingUsable = (binding: CreateBinding): boolean => {
 const confirmCreateBinding = async (): Promise<CreateBinding | null> => {
   const seq = ++bindingSeq
   const platform = form.platform
+  const type = form.type
   const groupIds = [...form.group_ids]
   const defaults = groupIds.length > 0 ? [] : defaultCreateGroupIds(platform)
   const { proceed, plan } = await resolveHostedOwnerPlan({
@@ -2854,8 +2859,10 @@ const confirmCreateBinding = async (): Promise<CreateBinding | null> => {
   const binding: CreateBinding = {
     seq,
     platform,
+    type,
     groupIds,
-    owner: plan ? { offer: plan, platform, defaultGroupIds: defaults ?? [], created: [] } : null
+    owner: plan ? { offer: plan, platform, defaultGroupIds: defaults ?? [], created: [] } : null,
+    riskConfirmed: false
   }
   return bindingUsable(binding) ? binding : null
 }
@@ -2994,7 +3001,6 @@ const mixedChannelWarningDetails = ref<{ groupName: string; currentPlatform: str
 )
 const mixedChannelWarningRawMessage = ref('')
 const mixedChannelWarningAction = ref<(() => Promise<void>) | null>(null)
-const mixedChannelConfirmed = ref(false)
 const showAdvancedOAuth = ref(false)
 const showGeminiHelpDialog = ref(false)
 
@@ -3509,8 +3515,9 @@ const openMixedChannelDialog = (opts: {
   showMixedChannelWarning.value = true
 }
 
-const withMixedChannelConfirmFlag = (payload: CreateAccountRequest): CreateAccountRequest => {
-  if (needsMixedChannelCheck(payload.platform) && mixedChannelConfirmed.value) {
+// The risk confirmation belongs to one binding snapshot (never a component-wide flag).
+const withMixedChannelConfirmFlag = (payload: CreateAccountRequest, binding: CreateBinding): CreateAccountRequest => {
+  if (needsMixedChannelCheck(payload.platform) && binding.riskConfirmed) {
     return {
       ...payload,
       confirm_mixed_channel_risk: true
@@ -3521,17 +3528,17 @@ const withMixedChannelConfirmFlag = (payload: CreateAccountRequest): CreateAccou
   return cloned
 }
 
-const buildGroupCompatibilityCheckPayload = (groupIds: number[] = form.group_ids) => {
+const buildGroupCompatibilityCheckPayload = (binding: CreateBinding) => {
   const payload: CheckMixedChannelRequest = {
-    platform: form.platform,
-    type: form.type,
-    group_ids: groupIds
+    platform: binding.platform,
+    type: binding.type,
+    group_ids: binding.groupIds
   }
-  if (form.platform === 'anthropic' && (form.type === 'oauth' || form.type === 'setup-token')) {
+  if (binding.platform === 'anthropic' && (binding.type === 'oauth' || binding.type === 'setup-token')) {
     const extra: Record<string, unknown> = {
       claude_oauth_mode: claudeOAuthMode.value
     }
-    if (claudeOAuthMode.value === 'single_device' && form.type !== 'setup-token' && claudeOAuthFixedAccountUUID.value.trim()) {
+    if (claudeOAuthMode.value === 'single_device' && binding.type !== 'setup-token' && claudeOAuthFixedAccountUUID.value.trim()) {
       extra.account_uuid = claudeOAuthFixedAccountUUID.value.trim()
     }
     payload.extra = extra
@@ -3539,23 +3546,33 @@ const buildGroupCompatibilityCheckPayload = (groupIds: number[] = form.group_ids
   return payload
 }
 
-const ensureMixedChannelConfirmed = async (onConfirm: () => Promise<void>, groupIds?: number[]): Promise<boolean> => {
-  if (!needsMixedChannelCheck(form.platform)) {
+// stillValid (step-1 saves): the snapshot must still match the form when the check returns
+// (a stale result is dropped unseen) and again when the admin accepts the risk.
+const ensureMixedChannelConfirmed = async (
+  binding: CreateBinding,
+  onConfirm: () => Promise<void>,
+  stillValid?: () => boolean
+): Promise<boolean> => {
+  if (!needsMixedChannelCheck(binding.platform)) {
     return true
   }
-  if (mixedChannelConfirmed.value) {
+  if (binding.riskConfirmed) {
     return true
   }
 
   try {
-    const result = await adminAPI.accounts.checkMixedChannelRisk(buildGroupCompatibilityCheckPayload(groupIds))
+    const result = await adminAPI.accounts.checkMixedChannelRisk(buildGroupCompatibilityCheckPayload(binding))
+    if (stillValid && !stillValid()) {
+      return false
+    }
     if (!result.has_risk) {
       return true
     }
     openMixedChannelDialog({
       response: result,
       onConfirm: async () => {
-        mixedChannelConfirmed.value = true
+        if (stillValid && !stillValid()) return
+        binding.riskConfirmed = true
         await onConfirm()
       }
     })
@@ -3566,23 +3583,25 @@ const ensureMixedChannelConfirmed = async (onConfirm: () => Promise<void>, group
   }
 }
 
-const submitCreateAccount = async (payload: CreateAccountRequest, owner: HostedOwnerSession | null) => {
+const submitCreateAccount = async (payload: CreateAccountRequest, binding: CreateBinding, stillValid?: () => boolean) => {
+  const owner = binding.owner
   submitting.value = true
   try {
     const normalizedPayload = payload.platform === 'openai'
       ? payload
       : { ...payload, extra: buildAccountBlockedModelsExtra(payload.extra as Record<string, unknown> | undefined) }
-    await createAccountRecorded(withMixedChannelConfirmFlag({ ...normalizedPayload, carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id) }), owner)
+    await createAccountRecorded(withMixedChannelConfirmFlag({ ...normalizedPayload, carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id) }, binding), owner)
     appStore.showSuccess(t('admin.accounts.accountCreated'))
     notifyCreated(owner)
     handleClose()
   } catch (error: any) {
-    if (error.response?.status === 409 && error.response?.data?.error === 'mixed_channel_warning' && needsMixedChannelCheck(form.platform)) {
+    if (error.response?.status === 409 && error.response?.data?.error === 'mixed_channel_warning' && needsMixedChannelCheck(binding.platform)) {
       openMixedChannelDialog({
         message: error.response?.data?.message,
         onConfirm: async () => {
-          mixedChannelConfirmed.value = true
-          await submitCreateAccount(payload, owner)
+          if (stillValid && !stillValid()) return
+          binding.riskConfirmed = true
+          await submitCreateAccount(payload, binding, stillValid)
         }
       })
       return
@@ -3691,12 +3710,10 @@ const resetForm = () => {
   openaiOAuth.resetState()
   geminiOAuth.resetState()
   oauthFlowRef.value?.reset()
-  mixedChannelConfirmed.value = false
   clearMixedChannelDialog()
 }
 
 const handleClose = () => {
-  mixedChannelConfirmed.value = false
   clearMixedChannelDialog()
   emit('close')
 }
@@ -3766,12 +3783,12 @@ const buildAccountBlockedModelsExtra = (base?: Record<string, unknown>): Record<
 
 // Helper function to create account with mixed channel warning handling
 // stillValid: step-1 saves only — the snapshot must still match the form when the check returns.
-const doCreateAccount = async (payload: CreateAccountRequest, owner: HostedOwnerSession | null, stillValid?: () => boolean) => {
+const doCreateAccount = async (payload: CreateAccountRequest, binding: CreateBinding, stillValid?: () => boolean) => {
   const proceed = async () => {
     if (stillValid && !stillValid()) return
-    await submitCreateAccount(payload, owner)
+    await submitCreateAccount(payload, binding, stillValid)
   }
-  const canContinue = await ensureMixedChannelConfirmed(proceed, payload.group_ids)
+  const canContinue = await ensureMixedChannelConfirmed(binding, proceed, stillValid)
   if (!canContinue) {
     return
   }
@@ -3826,9 +3843,9 @@ const handleSubmit = async () => {
       step2Binding = binding
       step.value = 2
     }
-    const canContinue = await ensureMixedChannelConfirmed(async () => {
+    const canContinue = await ensureMixedChannelConfirmed(binding, async () => {
       advance()
-    }, binding.groupIds)
+    }, () => bindingUsable(binding))
     if (!canContinue) {
       return
     }
@@ -3963,7 +3980,7 @@ const handleSubmit = async () => {
     group_ids: binding.groupIds,
     extra,
     auto_pause_on_expired: autoPauseOnExpired.value
-  }, binding.owner, () => bindingUsable(binding))
+  }, binding, () => bindingUsable(binding))
 }
 
 const goBackToBasicInfo = () => {
@@ -4057,7 +4074,7 @@ const createAccountAndFinish = async (
     group_ids: binding.groupIds,
     expires_at: form.expires_at,
     auto_pause_on_expired: autoPauseOnExpired.value
-  }, binding.owner, stillValid)
+  }, binding, stillValid)
 }
 
 // OpenAI OAuth 授权码兑换
@@ -4477,7 +4494,7 @@ const handleAnthropicExchange = async (authCode: string) => {
   try {
     const proxyConfig = form.proxy_id ? { proxy_id: form.proxy_id } : {}
     const endpoint =
-      addMethod.value === 'oauth'
+      binding.type === 'oauth'
         ? '/admin/accounts/exchange-code'
         : '/admin/accounts/exchange-setup-token-code'
 
@@ -4501,7 +4518,7 @@ const handleAnthropicExchange = async (authCode: string) => {
     const credentials: Record<string, unknown> = { ...tokenInfo }
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
     try {
-      await createAccountAndFinish(form.platform, addMethod.value as AccountType, credentials, extra, binding)
+      await createAccountAndFinish(binding.platform, binding.type, credentials, extra, binding)
     } catch (error: any) {
       const detail = error.response?.data?.detail || error.message
       oauth.error.value = detail
@@ -4561,7 +4578,7 @@ const handleCookieAuth = async (sessionKey: string) => {
     }
 
     const endpoint =
-      addMethod.value === 'oauth'
+      binding.type === 'oauth'
         ? '/admin/accounts/cookie-auth'
         : '/admin/accounts/setup-token-cookie-auth'
 
@@ -4593,8 +4610,9 @@ const handleCookieAuth = async (sessionKey: string) => {
           carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id),
           name: accountName,
           notes: form.notes,
-          platform: form.platform,
-          type: addMethod.value, // Use addMethod as type: 'oauth' or 'setup-token'
+          // The confirmed snapshot, never the form as it is after the exchange.
+          platform: binding.platform,
+          type: binding.type, // 'oauth' or 'setup-token'
           credentials,
           extra,
           proxy_id: form.proxy_id,
