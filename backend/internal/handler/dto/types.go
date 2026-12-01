@@ -322,11 +322,25 @@ type Account struct {
 	QuotaDailyResetAt    *string `json:"quota_daily_reset_at,omitempty"`
 	QuotaWeeklyResetAt   *string `json:"quota_weekly_reset_at,omitempty"`
 
+	// MarketListing: the owner's listed market share (admin views only; null
+	// when not listed). Read-only here: managed in 共享设置, never part of
+	// group_ids/groups (those are the admin bindings).
+	MarketListing *AccountMarketListing `json:"market_listing"`
+
 	Proxy         *Proxy         `json:"proxy,omitempty"`
 	AccountGroups []AccountGroup `json:"account_groups,omitempty"`
 
 	GroupIDs []int64  `json:"group_ids,omitempty"`
 	Groups   []*Group `json:"groups,omitempty"`
+}
+
+// AccountMarketListing is the admin read-only projection of a listed market
+// share: status is always "listed"; ask_rate is null in fixed-price tiers.
+// It deliberately omits the listing's owner and version.
+type AccountMarketListing struct {
+	GroupID int64   `json:"group_id"`
+	Status  string  `json:"status"`
+	AskRate *string `json:"ask_rate"`
 }
 
 type AccountGroup struct {

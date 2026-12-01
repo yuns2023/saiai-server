@@ -3060,6 +3060,10 @@ export default {
       schedulableDisabled: '调度已关闭',
       failedToToggleSchedulable: '切换调度状态失败',
       groupCountTotal: '共 {count} 个分组',
+      marketListingTag: '{name} · 共享 {rate}',
+      marketListingTagFixed: '{name} · 共享',
+      marketListingHint: '号主挂出的共享，在「共享设置」里管理',
+      groupFallbackName: '分组 #{id}',
       columns: {
         name: '名称',
         platformType: '平台/类型',

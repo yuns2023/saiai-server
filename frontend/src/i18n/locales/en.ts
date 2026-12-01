@@ -2982,6 +2982,10 @@ export default {
       schedulableDisabled: 'Scheduling disabled',
       failedToToggleSchedulable: 'Failed to toggle scheduling status',
       groupCountTotal: '{count} groups total',
+      marketListingTag: '{name} · shared {rate}',
+      marketListingTagFixed: '{name} · shared',
+      marketListingHint: 'Listed for sharing by the owner; manage it in Sharing',
+      groupFallbackName: 'Group #{id}',
       platforms: {
         anthropic: 'Anthropic',
         claude: 'Claude',

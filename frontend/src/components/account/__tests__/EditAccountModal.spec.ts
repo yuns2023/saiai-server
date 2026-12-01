@@ -155,6 +155,27 @@ describe('EditAccountModal', () => {
     })
   })
 
+  it('saves only the admin bindings of a listed account, never its market listing group', async () => {
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    const account = {
+      ...buildAccount(),
+      group_ids: [3],
+      groups: [{ id: 3, name: 'admin group', platform: 'anthropic' }],
+      market_listing: { group_id: 7, status: 'listed', ask_rate: '0.04' }
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    expect(payload?.group_ids).toEqual([3])
+    expect(payload).not.toHaveProperty('market_listing')
+  })
+
   function buildOpenAIOAuthAccount(extra: Record<string, unknown>) {
     return {
       ...buildAccount(),

@@ -227,7 +227,7 @@
             />
           </template>
           <template #cell-groups="{ row }">
-            <AccountGroupsCell :groups="row.groups" show-all />
+            <AccountGroupsCell :groups="row.groups" :market-listing="row.market_listing" :group-catalog="groups" show-all />
           </template>
           <template #cell-usage="{ row }">
             <AccountUsageCell
