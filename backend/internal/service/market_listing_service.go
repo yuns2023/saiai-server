@@ -108,10 +108,12 @@ type OwnerMarketView struct {
 	AskRankTotal *int64 `json:"ask_rank_total"`
 }
 
-// MarketAskRank is an ask rank and the candidate count of the tier.
+// MarketAskRank is an ask rank and the candidate count of the tier;
+// Version is the listing version the rank was computed for.
 type MarketAskRank struct {
-	Rank  int64
-	Total int64
+	Rank    int64
+	Total   int64
+	Version int64
 }
 
 func (s *MarketListingService) settings(ctx context.Context) (MarketSettings, error) {
@@ -386,12 +388,14 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 				view.NextAskChangeAt = &at
 			}
 			// The statement re-checks the listing itself (owner, status,
-			// ask, account state); nil = not a candidate now.
+			// ask, account state); nil = not a candidate now. A rank of
+			// another listing version (changed between the two reads) is
+			// not shown next to this view's ask.
 			rank, err := s.repo.OwnerAskRank(ctx, ownerUserID, account.ID)
 			if err != nil {
 				return nil, err
 			}
-			if rank != nil {
+			if rank != nil && rank.Version == listing.Version {
 				position, total := rank.Rank, rank.Total
 				view.AskRank, view.AskRankTotal = &position, &total
 			}

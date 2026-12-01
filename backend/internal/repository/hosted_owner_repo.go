@@ -228,29 +228,29 @@ func (r *hostedOwnerRepository) SummarizeOwnedEarnings(ctx context.Context, owne
 	if ownerUserID <= 0 || !since7d.Before(until) {
 		return out, nil
 	}
-	rows, err := r.db.QueryContext(ctx, ownerCardEarningsSQL, ownerUserID, since7d, until, since24h)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
+	err := queryOwnerEarnings(ctx, r.db, func(rows *sql.Rows) error {
 		var (
 			accountID int64
 			day, week string
 			totals    service.HostedOwnerEarningTotals
+			err       error
 		)
 		if err := rows.Scan(&accountID, &day, &week); err != nil {
-			return nil, err
+			return err
 		}
 		if totals.Last24h, err = decimal.NewFromString(day); err != nil {
-			return nil, fmt.Errorf("parse owner earning: %w", err)
+			return fmt.Errorf("parse owner earning: %w", err)
 		}
 		if totals.Last7d, err = decimal.NewFromString(week); err != nil {
-			return nil, fmt.Errorf("parse owner earning: %w", err)
+			return fmt.Errorf("parse owner earning: %w", err)
 		}
 		out[accountID] = totals
+		return nil
+	}, ownerCardEarningsSQL, ownerUserID, since7d, until, since24h)
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (r *hostedOwnerRepository) ListEverOwnedAccounts(ctx context.Context, ownerUserID int64, limit int) ([]service.HostedOwnerHistoricalAccount, error) {

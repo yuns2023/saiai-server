@@ -96,29 +96,61 @@ func ParseOwnerEarningDailyDays(raw string) (int, error) {
 }
 
 // OwnerEarningDays returns the n local days ending with as_of's local day
-// (n = 1: today), oldest first. Boundaries are local midnights computed by
-// calendar arithmetic (never "minus 24h"), shared between neighbors, so
-// the ranges are contiguous.
+// (n = 1: today), oldest first. Each boundary is the first instant of a
+// calendar date in loc (localDayStart; never "minus 24h"), shared between
+// neighbors, so the ranges are contiguous.
 func OwnerEarningDays(asOf time.Time, loc *time.Location, n int) []OwnerEarningDay {
 	if loc == nil {
 		loc = time.UTC
 	}
-	local := asOf.In(loc)
-	y, m, d := local.Date()
+	y, m, d := asOf.In(loc).Date()
 	first := d - (n - 1)
-	midnight := func(day int) time.Time { return time.Date(y, m, day, 0, 0, 0, 0, loc).UTC() }
 	out := make([]OwnerEarningDay, 0, n)
+	start := localDayStart(y, m, first, loc)
 	for i := 0; i < n; i++ {
 		day := first + i
+		end := localDayStart(y, m, day+1, loc)
 		out = append(out, OwnerEarningDay{
-			// Calendar label without zone arithmetic (a skipped local
-			// midnight cannot move it).
+			// Calendar label without zone arithmetic.
 			Date:  time.Date(y, m, day, 12, 0, 0, 0, time.UTC).Format("2006-01-02"),
-			Start: midnight(day),
-			End:   midnight(day + 1),
+			Start: start,
+			End:   end,
 		})
+		start = end
 	}
 	return out
+}
+
+// localDayStart returns the first instant (UTC) whose calendar date in loc
+// is (y, m, d) or later; d may overflow the month (calendar
+// normalization). That is local midnight; where the zone skips midnight
+// (clocks jump 00:00 → 01:00) it is the first instant after the gap, and a
+// repeated midnight gives its first occurrence. time.Date alone may
+// normalize a skipped midnight back to 23:00 of the previous day, which
+// would move that hour into the wrong date.
+func localDayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
+	calendar := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	ty, tm, td := calendar.Date()
+	target := ty*10000 + int(tm)*100 + td
+	reached := func(t time.Time) bool {
+		ly, lm, ld := t.In(loc).Date()
+		return ly*10000+int(lm)*100+ld >= target
+	}
+	if guess := time.Date(ty, tm, td, 0, 0, 0, 0, loc); reached(guess) && !reached(guess.Add(-time.Nanosecond)) {
+		return guess.UTC()
+	}
+	// Local dates never run backwards across a date change in real zones;
+	// UTC offsets (plus one skipped day) stay well inside ±48h.
+	lo, hi := calendar.Add(-48*time.Hour), calendar.Add(48*time.Hour)
+	for hi.Sub(lo) > time.Nanosecond {
+		mid := lo.Add(hi.Sub(lo) / 2)
+		if reached(mid) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return hi.UTC()
 }
 
 // ValidateOwnerEarningDays checks the shape the daily query relies on: 1–31

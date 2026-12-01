@@ -166,7 +166,7 @@ func TestOwnerMarketHandlerShareRateAndAskRank(t *testing.T) {
 	group := int64(3)
 	ask := decimal.RequireFromString("0.0500")
 	repo := &ownerMarketRepo{owner: 7, listing: &service.MarketListing{AccountID: 11, OwnerUserID: 7, Plan: &plan, SelectedGroupID: &group,
-		Status: service.MarketListingStatusListed, Version: 3, AskRate: &ask}, askRank: &service.MarketAskRank{Rank: 2, Total: 5}}
+		Status: service.MarketListingStatusListed, Version: 3, AskRate: &ask}, askRank: &service.MarketAskRank{Rank: 2, Total: 5, Version: 3}}
 	get := func() json.RawMessage {
 		w := httptest.NewRecorder()
 		newOwnerMarketRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/hosted/owned-accounts/11/market", nil))
@@ -188,6 +188,12 @@ func TestOwnerMarketHandlerShareRateAndAskRank(t *testing.T) {
 	require.JSONEq(t, `2`, string(v.AskRank), "a JSON number")
 	require.JSONEq(t, `5`, string(v.AskRankTotal))
 
+	// A rank computed for another listing version is not shown.
+	repo.askRank = &service.MarketAskRank{Rank: 1, Total: 5, Version: 4}
+	v = decode(get())
+	require.Equal(t, "null", string(v.AskRank))
+	require.Equal(t, "null", string(v.AskRankTotal))
+
 	// Not a candidate: both null, keys still present.
 	repo.askRank = nil
 	data := get()
@@ -199,7 +205,7 @@ func TestOwnerMarketHandlerShareRateAndAskRank(t *testing.T) {
 
 	// Unlisted: null without asking the repository.
 	repo.listing.Status = service.MarketListingStatusUnlisted
-	repo.askRank = &service.MarketAskRank{Rank: 1, Total: 1}
+	repo.askRank = &service.MarketAskRank{Rank: 1, Total: 1, Version: 3}
 	v = decode(get())
 	require.Equal(t, "null", string(v.AskRank))
 	require.Equal(t, "null", string(v.AskRankTotal))

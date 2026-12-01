@@ -51,6 +51,27 @@ func TestOwnerEarningDaysLocalMidnights(t *testing.T) {
 	require.Equal(t, []OwnerEarningDay{{Date: "2026-03-09", Start: utc(t, "2026-03-09T04:00:00Z"), End: utc(t, "2026-03-10T04:00:00Z")}}, today)
 	require.Equal(t, "2026-03-08", OwnerEarningDays(utc(t, "2026-03-09T03:59:59.999999Z"), ny, 1)[0].Date)
 
+	// Skipped midnights (clocks jump 00:00 → 01:00): the day starts at the
+	// first instant after the gap, never at 23:00 of the previous day.
+	saoPaulo := OwnerEarningDays(utc(t, "2018-11-04T15:00:00Z"), mustLoadLocation(t, "America/Sao_Paulo"), 2)
+	require.Equal(t, []OwnerEarningDay{
+		{Date: "2018-11-03", Start: utc(t, "2018-11-03T03:00:00Z"), End: utc(t, "2018-11-04T03:00:00Z")},
+		{Date: "2018-11-04", Start: utc(t, "2018-11-04T03:00:00Z"), End: utc(t, "2018-11-05T02:00:00Z")},
+	}, saoPaulo)
+	require.Equal(t, "2018-11-03", OwnerEarningDays(utc(t, "2018-11-04T02:59:59.999999Z"), mustLoadLocation(t, "America/Sao_Paulo"), 1)[0].Date)
+	santiago := OwnerEarningDays(utc(t, "2026-09-06T12:00:00Z"), mustLoadLocation(t, "America/Santiago"), 2)
+	require.Equal(t, utc(t, "2026-09-06T04:00:00Z"), santiago[1].Start)
+	require.Equal(t, 24*time.Hour, santiago[0].End.Sub(santiago[0].Start))
+	// Repeated midnight (01:00 → 00:00): its first occurrence.
+	havana := OwnerEarningDays(utc(t, "2026-11-01T12:00:00Z"), mustLoadLocation(t, "America/Havana"), 1)
+	require.Equal(t, utc(t, "2026-11-01T04:00:00Z"), havana[0].Start)
+	// A skipped calendar day is an empty range.
+	apia := OwnerEarningDays(utc(t, "2011-12-30T12:00:00Z"), mustLoadLocation(t, "Pacific/Apia"), 3)
+	require.Equal(t, []string{"2011-12-29", "2011-12-30", "2011-12-31"}, []string{apia[0].Date, apia[1].Date, apia[2].Date})
+	require.Equal(t, apia[1].Start, apia[1].End)
+	require.Equal(t, 24*time.Hour, apia[2].End.Sub(apia[2].Start))
+	require.NoError(t, ValidateOwnerEarningDays(apia))
+
 	// 31 days across a month boundary, contiguous and accepted.
 	month := OwnerEarningDays(utc(t, "2026-12-01T10:00:00Z"), time.UTC, 31)
 	require.Len(t, month, 31)
@@ -65,6 +86,32 @@ func TestOwnerEarningDaysLocalMidnights(t *testing.T) {
 	require.Error(t, ValidateOwnerEarningDays(gap), "days must be contiguous")
 	backwards := []OwnerEarningDay{{Date: "x", Start: spring[0].End, End: spring[0].Start}}
 	require.Error(t, ValidateOwnerEarningDays(backwards))
+}
+
+// Every day of two years in zones with midnight, half-hour and day-skipping
+// transitions: Start is the first instant of the labelled local date (the
+// instant before it is an earlier date), and days chain without gaps.
+func TestOwnerEarningDaysStartAtFirstLocalInstant(t *testing.T) {
+	zones := []string{"UTC", "America/New_York", "Europe/London", "America/Sao_Paulo", "America/Santiago", "America/Havana",
+		"America/Asuncion", "Asia/Beirut", "Australia/Lord_Howe", "Pacific/Chatham", "Asia/Kolkata", "Pacific/Apia"}
+	for _, zone := range zones {
+		loc := mustLoadLocation(t, zone)
+		for _, year := range []int{2011, 2018, 2026} {
+			days := OwnerEarningDays(time.Date(year, 12, 31, 12, 0, 0, 0, loc), loc, 1)
+			for at := time.Date(year, 1, 31, 12, 0, 0, 0, loc); at.Year() == year; at = at.AddDate(0, 0, 31) {
+				days = append(days, OwnerEarningDays(at, loc, OwnerEarningDailyMaxDays)...)
+			}
+			for _, day := range days {
+				label := day.Date
+				require.False(t, day.End.Before(day.Start), "%s %s", zone, label)
+				require.Less(t, day.Start.Add(-time.Nanosecond).In(loc).Format("2006-01-02"), label, "%s %s: instant before the start", zone, label)
+				if day.End.After(day.Start) {
+					require.Equal(t, label, day.Start.In(loc).Format("2006-01-02"), "%s %s: start", zone, label)
+					require.Equal(t, label, day.End.Add(-time.Nanosecond).In(loc).Format("2006-01-02"), "%s %s: last instant", zone, label)
+				}
+			}
+		}
+	}
 }
 
 func TestParseOwnerEarningDailyDays(t *testing.T) {
@@ -241,12 +288,18 @@ func TestOwnerMarketViewShareRateAndAskRank(t *testing.T) {
 
 	// Listed with an ask: the repository decides (owner and account passed).
 	repo.listing.AskRate = fpDec("0.05")
-	repo.askRank = &MarketAskRank{Rank: 2, Total: 7}
+	repo.askRank = &MarketAskRank{Rank: 2, Total: 7, Version: 2}
 	view, err = svc.OwnerGet(ctx, 7, 11)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), *view.AskRank)
 	require.Equal(t, int64(7), *view.AskRankTotal)
 	require.Equal(t, [][2]int64{{7, 11}}, repo.rankQueries)
+	// The listing changed between the two reads: no rank next to this ask.
+	repo.askRank = &MarketAskRank{Rank: 1, Total: 7, Version: 3}
+	view, err = svc.OwnerGet(ctx, 7, 11)
+	require.NoError(t, err)
+	require.Nil(t, view.AskRank)
+	require.Nil(t, view.AskRankTotal)
 	repo.askRank = nil
 	view, err = svc.OwnerGet(ctx, 7, 11)
 	require.NoError(t, err)

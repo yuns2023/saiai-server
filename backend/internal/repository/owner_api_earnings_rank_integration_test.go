@@ -138,6 +138,14 @@ func TestOwnerCardEarningsFollowTheLedger(t *testing.T) {
 	aZeroEvent, _ := seedOwnerSale(t, a1, "0", "1", now.Add(-h), later)
 	foreign := rawAccrue(t, ownerB, "21", aZeroEvent, now.Add(-h), later)
 	seedReverse(t, ownerA, foreign, nil, "21", now.Add(-h), later)
+	// An accrue on ownerA's own event that is not a sale (P2b shadow row).
+	var shadowEvent int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+		INSERT INTO usage_settlement_events (request_id, api_key_id, category, rule_version, buyer_user_id, account_id, owner_user_id,
+			owner_source, self_purchase, standard_cost, charge_input, charge_source, created_at)
+		VALUES ($1, $2, 'owned_other', 1, $3, $4, $5, 'settlement', FALSE, 1, 1, 'balance', $6) RETURNING id`,
+		"seed-"+uuid.NewString(), key, buyer, a1.account, ownerA, now.Add(-h)).Scan(&shadowEvent))
+	rawAccrue(t, ownerA, "17", shadowEvent, now.Add(-h), later)
 
 	got, err := repo.SummarizeOwnedEarnings(ctx, ownerA, since7d, since24h, now)
 	require.NoError(t, err)
@@ -385,6 +393,20 @@ func TestOwnerEarningDailyAggregation(t *testing.T) {
 		{"2026-11-01", a2.account, 2, "2", "2", "0", "2"},
 	}, got)
 
+	// A skipped local midnight (America/Sao_Paulo, 2018-11-04 00:00 → 01:00):
+	// 02:30Z is still 23:30 on 11-03 locally.
+	saoPaulo, err := time.LoadLocation("America/Sao_Paulo")
+	require.NoError(t, err)
+	gapAsOf := mustUTC(t, "2018-11-04T15:00:00Z")
+	seedOwnerSale(t, a2, "1", "1", mustUTC(t, "2018-11-04T02:30:00Z"), frozen)
+	seedOwnerSale(t, a2, "2", "2", mustUTC(t, "2018-11-04T03:00:00Z"), frozen)
+	got, err = repo.DailyEarnings(ctx, service.OwnerEarningDailyQuery{OwnerUserID: ownerA, Days: service.OwnerEarningDays(gapAsOf, saoPaulo, 2), AsOf: gapAsOf})
+	require.NoError(t, err)
+	requireDaily(t, []dailyWant{
+		{"2018-11-04", a2.account, 1, "2", "2", "2", "0"},
+		{"2018-11-03", a2.account, 1, "1", "1", "1", "0"},
+	}, got)
+
 	// Nothing in range: an empty (non-nil) list.
 	empty, err := repo.DailyEarnings(ctx, service.OwnerEarningDailyQuery{OwnerUserID: ownerA,
 		Days: service.OwnerEarningDays(mustUTC(t, "2020-01-10T00:00:00Z"), ny, 3), AsOf: asOf})
@@ -431,6 +453,9 @@ func TestOwnerEarningDailyServiceTimezoneFallback(t *testing.T) {
 	}
 	view, err := svc.Daily(ctx, owner, "1", "UTC")
 	require.NoError(t, err)
+	if !time.Now().UTC().Truncate(24 * time.Hour).Equal(todayUTC) {
+		t.Skip("crossed UTC midnight during the test; the days=1 check needs one UTC day")
+	}
 	require.Len(t, view.Items, 1, "days=1 is the local today")
 	require.Equal(t, todayUTC.Format("2006-01-02"), view.Items[0].Date)
 	require.Equal(t, "1", view.Items[0].Amount)
@@ -482,10 +507,10 @@ func TestOwnerAskRankCandidates(t *testing.T) {
 		require.NoError(t, err)
 		return r
 	}
-	require.Equal(t, &service.MarketAskRank{Rank: 2, Total: 3}, rank(ownerA, me))
-	require.Equal(t, &service.MarketAskRank{Rank: 2, Total: 3}, rank(ownerB, c3), "equal asks share a place")
-	require.Equal(t, &service.MarketAskRank{Rank: 1, Total: 3}, rank(ownerB, c2))
-	require.Equal(t, &service.MarketAskRank{Rank: 1, Total: 1}, rank(ownerB, c8), "alone in its tier")
+	require.Equal(t, &service.MarketAskRank{Rank: 2, Total: 3, Version: 1}, rank(ownerA, me))
+	require.Equal(t, &service.MarketAskRank{Rank: 2, Total: 3, Version: 1}, rank(ownerB, c3), "equal asks share a place")
+	require.Equal(t, &service.MarketAskRank{Rank: 1, Total: 3, Version: 1}, rank(ownerB, c2))
+	require.Equal(t, &service.MarketAskRank{Rank: 1, Total: 1, Version: 1}, rank(ownerB, c8), "alone in its tier")
 
 	require.Nil(t, rank(ownerB, me), "another owner's account")
 	require.Nil(t, rank(ownerA, c2), "not the asker's account")
@@ -497,21 +522,25 @@ func TestOwnerAskRankCandidates(t *testing.T) {
 	// The ranked account paused / not listed / revoked / owner cleared.
 	exec("UPDATE accounts SET owner_paused_at = NOW() WHERE id = $1", me)
 	require.Nil(t, rank(ownerA, me), "paused")
-	require.Equal(t, &service.MarketAskRank{Rank: 2, Total: 2}, rank(ownerB, c3), "a paused account is no competitor")
+	require.Equal(t, &service.MarketAskRank{Rank: 2, Total: 2, Version: 1}, rank(ownerB, c3), "a paused account is no competitor")
 	exec("UPDATE accounts SET owner_paused_at = NULL WHERE id = $1", me)
 	seedListing(t, me, ownerA, service.MarketListingStatusUnlisted, &group, nil)
 	require.Nil(t, rank(ownerA, me), "unlisted")
 	seedListing(t, me, ownerA, service.MarketListingStatusRevoked, nil, nil)
 	require.Nil(t, rank(ownerA, me), "revoked")
 	seedListing(t, me, ownerA, service.MarketListingStatusListed, &group, ask("0.045"))
-	require.Equal(t, &service.MarketAskRank{Rank: 2, Total: 3}, rank(ownerA, me))
-	require.Equal(t, &service.MarketAskRank{Rank: 3, Total: 3}, rank(ownerB, c3))
+	require.Equal(t, &service.MarketAskRank{Rank: 2, Total: 3, Version: 1}, rank(ownerA, me))
+	require.Equal(t, &service.MarketAskRank{Rank: 3, Total: 3, Version: 1}, rank(ownerB, c3))
 	exec("UPDATE accounts SET owner_user_id = NULL WHERE id = $1", me)
 	require.Nil(t, rank(ownerA, me), "owner cleared")
 	exec("UPDATE accounts SET owner_user_id = $2 WHERE id = $1", me, ownerA)
 	seedListing(t, me, ownerB, service.MarketListingStatusListed, &group, ask("0.045"))
 	require.Nil(t, rank(ownerA, me), "the listing row is another owner's")
 	seedListing(t, me, ownerA, service.MarketListingStatusListed, &group, ask("0.045"))
+
+	// The rank names the listing version it was computed for.
+	exec("UPDATE account_market_listings SET version = version + 1 WHERE account_id = $1", me)
+	require.Equal(t, &service.MarketAskRank{Rank: 2, Total: 3, Version: 2}, rank(ownerA, me))
 
 	// The owner view through the real repository carries the rank.
 	svc := service.NewMarketListingService(repo, NewSettingRepository(testEntClient(t)))
