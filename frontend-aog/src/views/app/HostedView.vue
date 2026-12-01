@@ -118,6 +118,8 @@ const earningsFailed = ref(false)
 const earningsSettled = ref(false)
 /** All balances are zero but the ledger has entries (e.g. everything was reversed): still show the tab. */
 const hasLedger = ref(false)
+/** Accounts whose sharing view has answered at least once (either way): until then the 收益 tab may still appear. */
+const marketAnswered = ref<Record<number, true>>({})
 /** Latest read per account; older answers are dropped. */
 const marketSeq = new Map<number, number>()
 let earningsSeq = 0
@@ -132,8 +134,15 @@ const showEarnings = computed(
     hasEarnings(earnings.value) ||
     (earnings.value !== null && hasLedger.value)
 )
-/** A failed earnings read is reported to owners (and whoever already saw earnings), never to everyone else. */
-const showEarningsError = computed(() => earningsFailed.value && (showEarnings.value || earnings.value !== null || hosted.accounts.length > 0))
+/** A transfer to settle (or an unreadable record of one) on this device: 收益 stays reachable to finish it. */
+const hasPending = computed(() => hosted.pendingConvert !== null || hosted.pendingUnreadable)
+/**
+ * A failed earnings read is reported to owners, whoever already saw earnings and whoever has a transfer to
+ * settle (they need the retry), never to everyone else.
+ */
+const showEarningsError = computed(
+  () => earningsFailed.value && (showEarnings.value || earnings.value !== null || hosted.accounts.length > 0 || hasPending.value)
+)
 
 function isNotFound(e: unknown): boolean {
   return (e as Partial<ApiError> | undefined)?.status === 404
@@ -176,6 +185,8 @@ async function loadMarketView(id: number, retried = false): Promise<void> {
     marketViews.value = rest
     // Not mine any more, or a server without the market: nothing to show.
     marketFailed.value = { ...marketFailed.value, [id]: !isNotFound(e) }
+  } finally {
+    if (!marketAnswered.value[id]) marketAnswered.value = { ...marketAnswered.value, [id]: true }
   }
 }
 
@@ -327,16 +338,31 @@ const available = computed<Record<Tab, boolean>>(() => ({
   accounts: hosted.accounts.length > 0,
   usage: hosted.accounts.length > 0,
   // Something to show: a summary (with history, a shared account, or a transfer to settle), or its read failure.
-  earnings: showEarningsError.value || (earnings.value !== null && (showEarnings.value || hosted.pendingConvert !== null || hosted.pendingUnreadable)),
+  earnings: showEarningsError.value || (earnings.value !== null && (showEarnings.value || hasPending.value)),
   add: onboardEnabled.value || applications.value.length > 0 || appsFailed.value
 }))
 const tabs = computed(() => TABS.filter((x) => available.value[x]))
-/** Everything that decides which tabs exist has answered once. */
-const settled = computed(() => !loading.value && earningsSettled.value && configSettled.value && appsSettled.value)
+/**
+ * Everything that decides which tabs exist has answered once: the account list, the earnings summary (and
+ * its ledger probe), the self-onboarding switch, my applications, and each current account's sharing view
+ * (a shared account brings the 收益 tab).
+ */
+const settled = computed(
+  () =>
+    !loading.value &&
+    earningsSettled.value &&
+    configSettled.value &&
+    appsSettled.value &&
+    hosted.accounts.every((a) => !a.current || marketAnswered.value[a.account_id] === true)
+)
 
-/** No explicit tab: 我的号 when I have any account, else 收益 with earnings history, else 添加新号. */
+/**
+ * No explicit tab: 我的号 as soon as I have any account. Otherwise wait until everything answered (an
+ * unknown is not "none"), then 收益 with earnings history or a transfer to settle, else 添加新号.
+ */
 const defaultTab = computed<Tab | null>(() => {
   if (available.value.accounts) return 'accounts'
+  if (!settled.value) return null
   if (available.value.earnings) return 'earnings'
   if (available.value.add) return 'add'
   return null
@@ -439,7 +465,7 @@ onMounted(() => {
     </div>
 
     <!-- 我的号 -->
-    <div v-if="activeTab === 'accounts' && hosted.accounts.length" id="hosted-panel-accounts" role="tabpanel" aria-labelledby="hosted-tab-accounts" data-testid="hosted-panel-accounts">
+    <div v-if="activeTab === 'accounts' && hosted.accounts.length" id="hosted-panel-accounts" :role="tabs.length > 1 ? 'tabpanel' : undefined" :aria-labelledby="tabs.length > 1 ? 'hosted-tab-accounts' : undefined" data-testid="hosted-panel-accounts">
       <details v-if="showRules" class="group mt-5 border-y border-rule-soft py-2.5 text-sm" data-testid="hosted-rules">
         <summary class="cursor-pointer select-none text-ink-2 hover:text-ink">
           <span class="font-medium text-ink">{{ t('hosted.rulesTitle') }}</span>
@@ -487,7 +513,7 @@ onMounted(() => {
     </div>
 
     <!-- 收益 -->
-    <div v-else-if="activeTab === 'earnings'" id="hosted-panel-earnings" role="tabpanel" aria-labelledby="hosted-tab-earnings" data-testid="hosted-panel-earnings">
+    <div v-else-if="activeTab === 'earnings'" id="hosted-panel-earnings" :role="tabs.length > 1 ? 'tabpanel' : undefined" :aria-labelledby="tabs.length > 1 ? 'hosted-tab-earnings' : undefined" data-testid="hosted-panel-earnings">
       <p v-if="showEarningsError" class="mt-6 text-sm text-seal" role="alert" data-testid="earnings-error">
         {{ earnings ? t('earnings.refreshFailed') : t('earnings.loadFailed') }}
         <button type="button" class="btn btn-quiet btn-sm" @click="loadEarnings">{{ t('common.retry') }}</button>
@@ -499,12 +525,12 @@ onMounted(() => {
     </div>
 
     <!-- 调用记录 -->
-    <div v-else-if="activeTab === 'usage' && hosted.accounts.length" id="hosted-panel-usage" role="tabpanel" aria-labelledby="hosted-tab-usage" class="mt-6" data-testid="hosted-panel-usage">
+    <div v-else-if="activeTab === 'usage' && hosted.accounts.length" id="hosted-panel-usage" :role="tabs.length > 1 ? 'tabpanel' : undefined" :aria-labelledby="tabs.length > 1 ? 'hosted-tab-usage' : undefined" class="mt-6" data-testid="hosted-panel-usage">
       <HostedUsagePanel :accounts="hosted.accounts" :selected-id="selectedId" @select="selectAccount" />
     </div>
 
     <!-- 添加新号 -->
-    <div v-else-if="activeTab === 'add'" id="hosted-panel-add" role="tabpanel" aria-labelledby="hosted-tab-add" data-testid="hosted-panel-add">
+    <div v-else-if="activeTab === 'add'" id="hosted-panel-add" :role="tabs.length > 1 ? 'tabpanel' : undefined" :aria-labelledby="tabs.length > 1 ? 'hosted-tab-add' : undefined" data-testid="hosted-panel-add">
       <p v-if="appsFailed" class="mt-8 text-sm text-seal" role="alert" data-testid="apps-error">
         {{ t('onboard.apps.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadApplications">{{ t('common.retry') }}</button>
       </p>

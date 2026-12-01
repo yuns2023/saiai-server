@@ -15,9 +15,8 @@ import { useI18n } from 'vue-i18n'
 import type { ApiError } from '@/api/client'
 import { marketApi, type OwnerEarningDay } from '@/api/market'
 import { intlLocale } from '@/i18n'
-import { count, moneySmart, timezone } from '@/lib/format'
+import { count, moneyExact, moneySmart, sumDecimals, timezone } from '@/lib/format'
 import { accountLabelById } from '@/lib/hosted'
-import { fromUnits, units, usdExact } from '@/lib/market'
 import { useHostedStore } from '@/stores/hosted'
 
 /** Calendar days asked for (the server allows 1..31). */
@@ -54,10 +53,9 @@ const rows = computed(() =>
   [...items.value].sort((a, b) => (a.date === b.date ? a.account_id - b.account_id : a.date < b.date ? 1 : -1))
 )
 
-function sum(pick: (d: OwnerEarningDay) => string): string {
-  let total = BigInt(0)
-  for (const d of items.value) total += units(pick(d)) ?? BigInt(0)
-  return fromUnits(total)
+/** Exact sum of one column (any number of decimals); null when a value cannot be read — never counted as 0. */
+function sum(pick: (d: OwnerEarningDay) => string): string | null {
+  return sumDecimals(items.value.map(pick))
 }
 
 const totals = computed(() => ({
@@ -68,12 +66,12 @@ const totals = computed(() => ({
   available: sum((d) => d.available_amount)
 }))
 
-function money(v: string): string {
-  return props.exact ? usdExact(v) : moneySmart(v)
+function money(v: string | null): string {
+  return props.exact ? moneyExact(v) : moneySmart(v)
 }
 
-function exactTitle(v: string): string {
-  return t('earnings.exactTitle', { amount: usdExact(v) })
+function exactTitle(v: string | null): string | undefined {
+  return v === null ? undefined : t('earnings.exactTitle', { amount: moneyExact(v) })
 }
 
 /** "11/30" for a YYYY-MM-DD calendar date (no time zone conversion: it already is a local date). */
@@ -123,7 +121,11 @@ onMounted(load)
             <tr v-for="d in rows" :key="`${d.date}-${d.account_id}`" data-testid="earnings-daily-row">
               <td class="num whitespace-nowrap text-ink-2" :title="d.date">{{ dayText(d.date) }}</td>
               <td class="max-w-[6.5rem] truncate sm:max-w-[16rem]" :title="accountName(d.account_id)" data-testid="earnings-daily-account">{{ accountName(d.account_id) }}</td>
-              <td class="amount num text-ink-2">{{ count(d.sales, intlLocale()) }}</td>
+              <td class="amount num text-ink-2">
+                {{ count(d.sales, intlLocale()) }}
+                <!-- Phones: the standard value under the count (its column is hidden). -->
+                <span class="block text-xs text-ink-3 sm:hidden" data-testid="earnings-daily-standard-m">{{ money(d.standard_cost) }}</span>
+              </td>
               <td class="amount num hidden text-ink-2 sm:table-cell" :title="exactTitle(d.standard_cost)">{{ money(d.standard_cost) }}</td>
               <td class="amount num font-medium" :title="exactTitle(d.amount)" data-testid="earnings-daily-amount">
                 {{ money(d.amount) }}
@@ -140,7 +142,10 @@ onMounted(load)
           <tfoot>
             <tr class="border-t border-rule-strong font-medium" data-testid="earnings-daily-total">
               <td colspan="2">{{ t('earnings.total') }}</td>
-              <td class="amount num">{{ count(totals.sales, intlLocale()) }}</td>
+              <td class="amount num">
+                {{ count(totals.sales, intlLocale()) }}
+                <span class="block text-xs font-normal text-ink-3 sm:hidden">{{ money(totals.standard) }}</span>
+              </td>
               <td class="amount num hidden sm:table-cell" :title="exactTitle(totals.standard)">{{ money(totals.standard) }}</td>
               <td class="amount num" :title="exactTitle(totals.amount)" data-testid="earnings-daily-total-amount">
                 {{ money(totals.amount) }}

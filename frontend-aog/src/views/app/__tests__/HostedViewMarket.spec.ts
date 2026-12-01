@@ -833,8 +833,8 @@ describe('HostedView sharing market', () => {
     const w = await mountView({ views: { 11: view() }, earnings: SOME, query: EARNINGS_TAB })
     const rows = w.findAll('[data-testid=earnings-row]')
     expect(rows).toHaveLength(2)
-    // The account is named as on its card.
-    expect(rows[0].get('[data-testid=earnings-row-account]').text()).toBe('我的 Max 号')
+    // The account is named as on its card (no name, no login: 托管号 #id in the page's language).
+    expect(rows[0].get('[data-testid=earnings-row-account]').text()).toBe('托管号 #11')
     expect(rows[0].text()).toContain('出售收益')
     expect(rows[0].text()).toContain('冻结中')
     expect(rows[1].text()).toContain('-$2.00')

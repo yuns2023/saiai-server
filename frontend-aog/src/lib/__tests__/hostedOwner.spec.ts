@@ -49,7 +49,8 @@ describe('account labels', () => {
     // Older servers: the keys are absent.
     const { application_name: _a, upstream_email: _e, ...old } = account()
     expect(accountTitle(old, t)).toBe('托管号 #8')
-    expect(accountTitle({ ...old, display_name: '' }, t)).toBe('托管号 #8')
+    // The server's display_name is never the title (it is the same fixed label, in Chinese only).
+    expect(accountTitle({ ...old, display_name: 'Something else' } as OwnedAccount, t)).toBe('托管号 #8')
   })
 
   it('the e-mail line only when it is not already the title', () => {
@@ -122,6 +123,13 @@ describe('都在共享中 (all current accounts shared)', () => {
     expect(allCurrentShared([account(), account({ account_id: 9, market_status: 'revoked' })])).toBeNull()
   })
 
+  it('owner flags absent (cannot prove "not paused"): nothing is claimed, no counts', () => {
+    const noFlags = account({ account_id: 9 })
+    delete (noFlags as Partial<OwnedAccount>).owner_paused
+    expect(allCurrentShared([account(), noFlags])).toBeNull()
+    expect(hostedCounts([account(), noFlags])).toBeNull()
+  })
+
   it('unknown (older server, key absent) or no current account: nothing is claimed', () => {
     const { market_status: _m, ...old } = account({ account_id: 9 })
     expect(allCurrentShared([account(), old])).toBeNull()
@@ -153,6 +161,8 @@ describe('overview counts and 7-day earnings', () => {
   it('7-day earnings sum current and past accounts exactly, negative allowed; missing anywhere = unknown', () => {
     expect(sevenDayEarnings([account({ last_7d: summary('1.2345678901') }), account({ current: false, last_7d: summary('-0.2345678901') })])).toBe('1')
     expect(sevenDayEarnings([account({ last_7d: summary('-0.5') })])).toBe('-0.5')
+    // More than 10 decimals still adds up exactly.
+    expect(sevenDayEarnings([account({ last_7d: summary('1.00000000001') }), account({ last_7d: summary('0.5') })])).toBe('1.50000000001')
     expect(sevenDayEarnings([account({ last_7d: summary('0') })])).toBe('0')
     expect(sevenDayEarnings([account({ last_7d: summary('1') }), account({ last_7d: summary() })])).toBeNull()
     expect(sevenDayEarnings([account({ last_7d: null })])).toBeNull()

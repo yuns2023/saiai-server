@@ -20,20 +20,68 @@ export function cost(value: number | null | undefined): string {
 }
 
 const DECIMAL_RE = /^(-)?(\d+)(?:\.(\d+))?$/
+const EXP_RE = /^(-)?(\d+)(?:\.(\d+))?e([+-]?\d+)$/i
 const TEN = BigInt(10)
+const ZERO = BigInt(0)
 
-/** A number or decimal string as sign + integer digits at `scale` decimals; null when unreadable. */
-function decimalOf(value: number | string): { neg: boolean; digits: bigint; scale: number } | null {
+/** A plain decimal: sign + all digits as an integer at `scale` decimals (any number of decimals). */
+export interface Decimal {
+  neg: boolean
+  digits: bigint
+  scale: number
+}
+
+/** The shortest decimal text of a finite number, exponent spelled out (1e-13 → "0.0000000000001"). */
+function numberText(v: number): string {
+  const s = String(v)
+  const m = EXP_RE.exec(s)
+  if (!m) return s
+  const digits = m[2] + (m[3] ?? '')
+  const point = m[2].length + Number(m[4])
+  const body = point <= 0 ? `0.${'0'.repeat(-point)}${digits}` : point >= digits.length ? digits + '0'.repeat(point - digits.length) : `${digits.slice(0, point)}.${digits.slice(point)}`
+  return `${m[1] ?? ''}${body}`
+}
+
+/** A number or plain decimal string as a Decimal; null when unreadable (not finite, exponent strings, text). */
+export function parseDecimal(value: number | string | null | undefined): Decimal | null {
+  if (value == null) return null
   let text: string
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return null
-    // toFixed keeps tiny values out of exponent form (1e-7 → "0.000000100000").
-    text = value.toFixed(12)
+    text = numberText(value)
   } else text = value.trim()
   const m = DECIMAL_RE.exec(text)
   if (!m) return null
   const frac = m[3] ?? ''
   return { neg: m[1] === '-', digits: BigInt(m[2] + frac), scale: frac.length }
+}
+
+/** Exact sum of decimal strings of any scale, as a plain decimal string; null when any is unreadable. */
+export function sumDecimals(values: readonly (string | null | undefined)[]): string | null {
+  let scale = 0
+  const parsed: Decimal[] = []
+  for (const v of values) {
+    const d = parseDecimal(v)
+    if (!d) return null
+    parsed.push(d)
+    scale = Math.max(scale, d.scale)
+  }
+  let total = ZERO
+  for (const d of parsed) {
+    const at = d.digits * TEN ** BigInt(scale - d.scale)
+    total += d.neg ? -at : at
+  }
+  const neg = total < ZERO
+  const raw = (neg ? -total : total).toString().padStart(scale + 1, '0')
+  const int = raw.slice(0, raw.length - scale)
+  const frac = raw.slice(raw.length - scale).replace(/0+$/, '')
+  return `${neg ? '-' : ''}${int}${frac ? `.${frac}` : ''}`
+}
+
+/** Whether a readable decimal is exactly zero. */
+export function isZeroDecimal(value: string | null | undefined): boolean {
+  const d = parseDecimal(value)
+  return d !== null && d.digits === ZERO
 }
 
 /** digits / 10^drop rounded half away from zero (digits ≥ 0). */
@@ -44,30 +92,41 @@ function roundDrop(digits: bigint, drop: number): bigint {
   return (digits % div) * BigInt(2) >= div ? q + BigInt(1) : q
 }
 
-/**
- * Money with smart precision, by absolute value: at least $0.01 → 2 decimals; above 0 but below
- * $0.01 → 4 significant digits (trailing zeros trimmed); 0 → $0.00. The sign is put back after
- * rounding ("-$0.0012"). Decimal strings are rounded exactly; "—" when unreadable.
- */
-export function moneySmart(value: number | string | null | undefined): string {
-  if (value == null) return '—'
-  const d = decimalOf(value)
-  if (!d) return '—'
-  const { digits, scale } = d
-  if (digits === BigInt(0)) return '$0.00'
-  let places: number
-  if (digits * BigInt(100) >= TEN ** BigInt(scale)) places = 2
-  else {
-    // First significant digit at position (scale − number of digits + 1) after the point; keep 4.
-    places = scale - digits.toString().length + 4
-  }
-  const rounded = roundDrop(digits, scale - places)
-  const scaled = places > scale ? rounded * TEN ** BigInt(places - scale) : rounded
+/** "$int.frac" for a Decimal rounded to `places` (half away from zero); the sign only when the result is not zero. */
+function fixed(d: Decimal, places: number, trimTo: number | null): string {
+  const rounded = roundDrop(d.digits, d.scale - places)
+  const scaled = places > d.scale ? rounded * TEN ** BigInt(places - d.scale) : rounded
   const raw = scaled.toString().padStart(places + 1, '0')
   const int = raw.slice(0, raw.length - places)
   let frac = raw.slice(raw.length - places)
-  if (places > 2) frac = frac.replace(/0+$/, '').padEnd(2, '0')
-  return `${d.neg ? '-' : ''}$${int}.${frac}`
+  if (trimTo !== null) frac = frac.replace(/0+$/, '').padEnd(trimTo, '0')
+  return `${d.neg && scaled !== ZERO ? '-' : ''}$${int}${frac ? `.${frac}` : ''}`
+}
+
+/**
+ * Money with smart precision, by absolute value: at least $0.01 → 2 decimals; above 0 but below
+ * $0.01 → 4 significant digits (trailing zeros trimmed); 0 → $0.00. The sign is put back after
+ * rounding ("-$0.0012"). Decimals are rounded exactly; "—" when unreadable.
+ */
+export function moneySmart(value: number | string | null | undefined): string {
+  const d = parseDecimal(value)
+  if (!d) return '—'
+  if (d.digits === ZERO) return '$0.00'
+  // First significant digit at position (scale − number of digits + 1) after the point; keep 4.
+  const places = d.digits * BigInt(100) >= TEN ** BigInt(d.scale) ? 2 : d.scale - d.digits.toString().length + 4
+  return fixed(d, places, places > 2 ? 2 : null)
+}
+
+/** Money rounded to cents ("$2.82"; a tiny negative rounds to "$0.00"); "—" when unreadable. */
+export function moneyCents(value: number | string | null | undefined): string {
+  const d = parseDecimal(value)
+  return d ? fixed(d, 2, null) : '—'
+}
+
+/** Money in full, every significant digit, at least 2 decimals ("$1.00000000001", "-$0.25"); "—" when unreadable. */
+export function moneyExact(value: number | string | null | undefined): string {
+  const d = parseDecimal(value)
+  return d ? fixed(d, Math.max(d.scale, 2), 2) : '—'
 }
 
 /** Price per million tokens: at least 2 decimals, up to 4, no trailing zeros beyond 2. */

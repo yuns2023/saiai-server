@@ -281,24 +281,30 @@ function tierKey(tier: MarketTierOption | null): string {
 }
 
 /**
- * Reads the listing first, so the dialog shows the current rank and is confirmed against the
- * current version; a failed read opens it with the view on screen (the confirm reads again anyway).
+ * Reads the listing first, so the dialog shows the current rank and is confirmed against the current
+ * version. The read holds the page's action lock (no other confirmation can open meanwhile). The dialog
+ * opens only when that read was taken: a failed read says so, an older one is replaced by the page's
+ * own re-read (the owner then opens it again).
  */
 async function openReprice(): Promise<void> {
   if (busy.value || !canReprice.value || repriceOpening.value) return
   repriceOpening.value = true
+  hosted.ownerBusy = props.view.account_id
   const session = hosted.session()
+  let adopted = false
+  error.value = ''
   try {
     const fresh = await marketApi.getListing(props.view.account_id)
     if (hosted.session() !== session || !mounted) return
-    props.apply(fresh)
+    adopted = props.apply(fresh)
     await nextTick()
-  } catch {
-    // Opened with what is on screen.
+  } catch (e) {
+    if (hosted.session() === session && mounted) error.value = t(marketErrorKey(e))
   } finally {
     repriceOpening.value = false
+    if (hosted.session() === session) hosted.ownerBusy = null
   }
-  if (hosted.session() !== session || !mounted || busy.value || !canReprice.value) return
+  if (!adopted || hosted.session() !== session || !mounted || busy.value || !canReprice.value) return
   repriceAsked = { version: props.view.version, tier: tierKey(currentTier.value) }
   const current = checkAsk(props.view.ask_rate ?? '', null)
   newAsk.value = 'ask' in current ? current.ask : ''
@@ -579,6 +585,8 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
   askTooSoonAt.value = null
   hosted.ownerBusy = props.view.account_id
   const session = hosted.session()
+  // Until the account list is read again, pages that judge from it claim nothing about sharing.
+  hosted.markListingChanged()
   try {
     const view = await marketApi.setListing(props.view.account_id, body)
     // Signed out / another user meanwhile: this answer is not theirs to see. Page left: the page on
@@ -591,8 +599,6 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     }
     // Announced only when the page took this answer (an older one is replaced by a fresh read).
     if (props.apply(view)) app.notify('ok', doneText(action, body))
-    // Pages that judge from the account list (API keys, overview) follow the new listing state.
-    hosted.reload().catch(() => undefined)
   } catch (e) {
     if (hosted.session() !== session || !mounted) return
     if (isCooldownError(e)) {
@@ -619,6 +625,9 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       hosted.ownerBusy = null
       // Answered after this page was left: the page on screen now re-reads this account.
       if (!mounted) hosted.notifyListingChanged(props.view.account_id)
+      // Whatever the answer (also after this page was left): the account list, which API keys and the
+      // overview judge from, is read again.
+      hosted.reload().catch(() => undefined)
     }
   }
 }
@@ -782,7 +791,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       :title="t('market.repriceTitle')"
       :body="repriceBody"
       :confirm-label="t('market.repriceConfirm')"
-      :busy="busy"
+      :busy="busy || sending"
       @confirm="confirmReprice"
       @cancel="cancelReprice"
     >
@@ -796,7 +805,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
             autocomplete="off"
             class="field num mt-1 h-9 w-40"
             :aria-invalid="repriceError ? 'true' : undefined"
-            :disabled="busy"
+            :disabled="busy || sending"
             data-testid="market-reprice-input"
             @input="repriceError = ''"
           />

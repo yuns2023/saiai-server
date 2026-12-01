@@ -32,10 +32,13 @@ const latestNotices = computed(() => notices.items.slice(0, 3))
 
 /** Hosted accounts in my name now; the shell keeps the store fresh, so this follows it. */
 const hostedCurrent = computed(() => hosted.accounts.filter((a) => a.current).length)
-/** The server reports sharing state for every listed account (older servers send no market_status at all). */
-const knowsSharing = computed(() => hosted.accounts.length > 0 && hosted.accounts.every((a) => a.market_status !== undefined))
+/**
+ * The list on hand states sharing as it is: the last read worked and no listing changed since (a failed or
+ * outdated list keeps the plain count and makes no claim).
+ */
+const listCurrent = computed(() => !hosted.failed && !hosted.listingUnsure)
 /** 共享中 / 自用 / 暂停 / 停止托管中 among the current accounts; null (old wording) when the server does not say. */
-const counts = computed(() => (knowsSharing.value && hostedCurrent.value > 0 ? hostedCounts(hosted.accounts) : null))
+const counts = computed(() => (listCurrent.value && hostedCurrent.value > 0 ? hostedCounts(hosted.accounts) : null))
 /** "共享中 3 · 自用 1" (+ "· 暂停 n" / "· 停止托管中 n" when there are any). */
 const countsText = computed(() => {
   const c = counts.value
@@ -46,7 +49,7 @@ const countsText = computed(() => {
   return parts.join(' · ')
 })
 /** 「你名下的 N 个托管号都在共享中」, only when every current account is listed and neither paused nor stopping. */
-const allShared = computed(() => allCurrentShared(hosted.accounts))
+const allShared = computed(() => (listCurrent.value ? allCurrentShared(hosted.accounts) : null))
 /**
  * Sale earnings of my accounts (current and past) over the last 7 days, reversals included, from the list
  * already loaded (no extra request). "—" when any account lacks it or the last read failed — never "$0.00".
@@ -182,7 +185,7 @@ onMounted(load)
         <dd class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <span v-if="countsText" data-testid="overview-hosted-counts">{{ countsText }}</span>
           <span v-else>{{ hostedCurrent > 0 ? t('overview.hostedCount', { n: hostedCurrent }) : t('overview.hostedPast') }}</span>
-          <span v-if="knowsSharing" class="text-ink-2" data-testid="overview-hosted-earning">
+          <span class="text-ink-2" data-testid="overview-hosted-earning">
             {{ t('overview.hostedEarning7d') }} <span class="num text-ink">{{ earning7d }}</span>
           </span>
           <span v-if="allShared !== null" class="text-warn" data-testid="overview-all-shared">{{ t('overview.hostedAllShared', { n: allShared }) }}</span>

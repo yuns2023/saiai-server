@@ -99,7 +99,7 @@ describe('HostedView self-onboarding', () => {
 
   it('switch on, no accounts: explains the empty list and shows the form', async () => {
     const w = await mountView()
-    expect(w.get('[data-testid=hosted-empty]').text()).toContain('可以在下方提交自己的 Claude 号')
+    expect(w.get('[data-testid=hosted-empty]').text()).toContain('可以在「添加新号」提交自己的 Claude 号')
     expect(w.find('[data-testid=onboard]').exists()).toBe(true)
     expect(w.get('[data-testid=onboard-fee]').text()).toContain('站点设置')
     expect(w.find('[data-testid=apps]').exists()).toBe(false)

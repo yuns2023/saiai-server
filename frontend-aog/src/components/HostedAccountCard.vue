@@ -9,15 +9,14 @@
  * General rules (cooldown, what pause and stopping mean) are on top of the
  * page, once; the card keeps only this account's own state.
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { HostedUsageSummary, HostedWindow, OwnedAccount } from '@/api'
 import type { OwnerMarketView } from '@/api/market'
 import HostedMarket from '@/components/HostedMarket.vue'
 import { intlLocale } from '@/i18n'
-import { cost, count, dateTime, moneySmart, shortTime } from '@/lib/format'
+import { cost, count, dateTime, moneyExact, moneySmart, shortTime } from '@/lib/format'
 import { accountEmailLine, accountTitle, showsEarning, windowEarning } from '@/lib/hosted'
-import { usdExact } from '@/lib/market'
 import { useHostedStore } from '@/stores/hosted'
 
 /** At or above this utilization the bar turns amber. */
@@ -110,12 +109,16 @@ function requests(n: number | null | undefined): string {
   return n == null ? '—' : t('hosted.requests', { n: count(n, intlLocale()) })
 }
 
+/** Earnings in full on this card (tapped: phones have no hover for the exact value). */
+const exactEarning = ref(false)
+
 function earningText(s: HostedUsageSummary | null): string {
-  return moneySmart(windowEarning(s))
+  const e = windowEarning(s)
+  return exactEarning.value ? moneyExact(e) : moneySmart(e)
 }
 
 function earningTitle(s: HostedUsageSummary | null): string {
-  return t('hosted.earningTitle', { amount: usdExact(windowEarning(s)) })
+  return t('hosted.earningTitle', { amount: moneyExact(windowEarning(s)) })
 }
 </script>
 
@@ -146,9 +149,17 @@ function earningTitle(s: HostedUsageSummary | null): string {
             </span>
             <span class="num" data-testid="hosted-others">
               <span class="whitespace-nowrap">{{ requests(p.s?.others_requests) }}</span> <span class="whitespace-nowrap text-xs text-ink-3"><span aria-hidden="true">· </span><span data-testid="hosted-others-value">{{ t('hosted.othersValue', { amount: cost(p.s?.others_standard_cost) }) }}</span></span>
-              <span v-if="showsEarning(a, p.s)" class="block font-medium text-ink" :title="earningTitle(p.s)" data-testid="hosted-earning">
+              <button
+                v-if="showsEarning(a, p.s)"
+                type="button"
+                class="block text-left font-medium text-ink"
+                :title="earningTitle(p.s)"
+                :aria-pressed="exactEarning"
+                data-testid="hosted-earning"
+                @click="exactEarning = !exactEarning"
+              >
                 {{ t('hosted.earning', { amount: earningText(p.s) }) }}
-              </span>
+              </button>
             </span>
           </template>
         </div>

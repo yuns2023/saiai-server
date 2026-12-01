@@ -1,6 +1,6 @@
 import type { HostedUsageSummary, OwnedAccount } from '@/api/hosted'
-import { rate } from './format'
-import { fromUnits, groupAskRange, isAskGroup, priceText, rateUnits, units } from './market'
+import { isZeroDecimal, parseDecimal, rate, sumDecimals } from './format'
+import { fromUnits, groupAskRange, isAskGroup, priceText, rateUnits } from './market'
 
 /**
  * Date range for the hosted-account usage API: local calendar days in the UI,
@@ -110,15 +110,18 @@ export function groupRateText(g: RatedGroup, overrides: Record<number, number>, 
 
 /* ---------- Owned accounts (我的托管号) ---------- */
 
-type OwnedLabelFields = Pick<OwnedAccount, 'account_id' | 'display_name' | 'application_name' | 'upstream_email'>
+type OwnedLabelFields = Pick<OwnedAccount, 'account_id' | 'application_name' | 'upstream_email'>
 
 function clean(s: string | null | undefined): string {
   return typeof s === 'string' ? s.trim() : ''
 }
 
-/** What an account is called: the name I gave it when submitting it, else its upstream login, else 托管号 #id. */
+/**
+ * What an account is called: the name I gave it when submitting it, else its upstream login, else
+ * 托管号 #id in the page's language (the server's display_name is that same fixed label, in Chinese).
+ */
 export function accountTitle(a: OwnedLabelFields, t: Translate): string {
-  return clean(a.application_name) || clean(a.upstream_email) || clean(a.display_name) || t('hosted.accountRef', { id: a.account_id })
+  return clean(a.application_name) || clean(a.upstream_email) || t('hosted.accountRef', { id: a.account_id })
 }
 
 /** The upstream login when it is not already the title (shown under it). */
@@ -174,7 +177,7 @@ export function ownerPerDollar(ask: string | null | undefined, share: string | n
 /** A window's sale earning when the server sent a readable one (older servers: none). */
 export function windowEarning(s: HostedUsageSummary | null | undefined): string | null {
   const e = s?.owner_earning
-  return typeof e === 'string' && units(e) !== null ? e : null
+  return typeof e === 'string' && parseDecimal(e) !== null ? e : null
 }
 
 /**
@@ -184,14 +187,17 @@ export function windowEarning(s: HostedUsageSummary | null | undefined): string 
 export function showsEarning(a: Pick<OwnedAccount, 'market_status'>, s: HostedUsageSummary | null | undefined): boolean {
   const e = windowEarning(s)
   if (e === null) return false
-  return units(e) !== BigInt(0) || a.market_status === 'listed'
+  return !isZeroDecimal(e) || a.market_status === 'listed'
 }
 
 type OwnerFlags = Pick<OwnedAccount, 'current' | 'market_status' | 'owner_paused' | 'withdraw_requested'>
 
-/** Older servers send no market_status: then nothing is claimed about sharing. */
+/**
+ * Every state the rules need was sent: the listing status (older servers send none) and both owner
+ * flags. Without them nothing is claimed about sharing.
+ */
 function statusKnown(a: OwnerFlags): boolean {
-  return a.market_status !== undefined
+  return a.market_status !== undefined && typeof a.owner_paused === 'boolean' && typeof a.withdraw_requested === 'boolean'
 }
 
 /**
@@ -201,7 +207,7 @@ function statusKnown(a: OwnerFlags): boolean {
 export function allCurrentShared(list: readonly OwnerFlags[]): number | null {
   const current = list.filter((a) => a.current)
   if (!current.length || !current.every(statusKnown)) return null
-  const shared = current.every((a) => a.market_status === 'listed' && a.owner_paused !== true && a.withdraw_requested !== true)
+  const shared = current.every((a) => a.market_status === 'listed' && a.owner_paused === false && a.withdraw_requested === false)
   return shared ? current.length : null
 }
 
@@ -235,11 +241,6 @@ export function hostedCounts(list: readonly OwnerFlags[]): HostedCounts | null {
  */
 export function sevenDayEarnings(list: readonly Pick<OwnedAccount, 'last_7d'>[]): string | null {
   if (!list.length) return null
-  let sum = BigInt(0)
-  for (const a of list) {
-    const e = windowEarning(a.last_7d)
-    if (e === null) return null
-    sum += units(e) as bigint
-  }
-  return fromUnits(sum)
+  const values = list.map((a) => windowEarning(a.last_7d))
+  return values.includes(null) ? null : sumDecimals(values)
 }

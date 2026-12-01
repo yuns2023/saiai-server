@@ -105,9 +105,27 @@ function signedMoney(v: number): string {
   return `${v < 0 ? '−' : '+'}${money(Math.abs(v))}`
 }
 
-/** "+2" / "−1". */
+/** "+2" / "−1" / "+0.5": the sign from the value itself, at most 2 decimals. */
 function signedCount(v: number): string {
-  return `${v < 0 ? '−' : '+'}${Math.abs(v)}`
+  return `${v < 0 ? '−' : '+'}${Number(Math.abs(v).toFixed(2))}`
+}
+
+/** Days without a sign, at most 2 decimals (a revoke records minus the days that were left). */
+function dayCount(v: number): number {
+  return Number(Math.abs(v).toFixed(2))
+}
+
+/** Bits of an admin_sub_reset value (backend SubscriptionReset*). */
+const RESET_WINDOWS: Array<[number, string]> = [
+  [1, 'billing.resetFiveHour'],
+  [2, 'billing.resetDaily'],
+  [4, 'billing.resetWeekly'],
+  [8, 'billing.resetMonthly']
+]
+
+function resetText(mask: number): string {
+  const names = RESET_WINDOWS.filter(([bit]) => (Math.round(mask) & bit) !== 0).map(([, key]) => t(key))
+  return names.length ? t('billing.resetWindows', { windows: names.join(t('billing.resetWindowSep')) }) : '—'
 }
 
 function historyValue(h: RedeemHistoryItem): string {
@@ -115,13 +133,11 @@ function historyValue(h: RedeemHistoryItem): string {
   if (h.type === 'purchase_refund' || h.type === 'market_earning') return `+${money(Math.abs(h.value))}`
   if (h.type === 'admin_balance') return signedMoney(h.value)
   if (h.type === 'admin_concurrency') return t('billing.concurrencyDelta', { n: signedCount(h.value) })
-  if (h.type === 'admin_sub_adjust') {
-    const days = Number.isInteger(h.value) ? h.value : Number(h.value.toFixed(2))
-    return t('billing.days', { n: signedCount(days) })
-  }
-  if (h.type === 'admin_sub_revoke') return t('billing.revokedRemaining', { n: Math.abs(Math.round(h.value)) })
-  // An invitation carries no value; a reset is a set of windows, not an amount.
-  if (h.type === 'invitation' || h.type === 'admin_sub_reset') return '—'
+  if (h.type === 'admin_sub_adjust') return t('billing.days', { n: signedCount(h.value) })
+  if (h.type === 'admin_sub_revoke') return t('billing.revokedRemaining', { n: dayCount(h.value) })
+  if (h.type === 'admin_sub_reset') return resetText(h.value)
+  // An invitation carries no value.
+  if (h.type === 'invitation') return '—'
   if (h.type === 'balance') return money(h.value)
   if (h.type === 'concurrency') return `+${h.value}`
   if (h.type === 'subscription') return `${h.group?.name ?? ''} · ${t('billing.days', { n: h.validity_days ?? 0 })}`

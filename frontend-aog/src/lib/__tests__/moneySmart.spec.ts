@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { moneySmart, whenWithRelative } from '../format'
+import { moneyCents, moneyExact, moneySmart, sumDecimals, whenWithRelative } from '../format'
 
 describe('moneySmart', () => {
   it('2 decimals from one cent up, by absolute value, sign put back', () => {
@@ -63,5 +63,34 @@ describe('whenWithRelative', () => {
     expect(whenWithRelative('2027-01-02T03:04:00Z', 'zh-CN', t)).toContain('2027')
     expect(whenWithRelative(null, 'zh-CN', t)).toBe('—')
     expect(whenWithRelative('nope', 'zh-CN', t)).toBe('—')
+  })
+})
+
+describe('exact decimals of any scale', () => {
+  it('numbers keep their value through the exponent (no toFixed loss)', () => {
+    expect(moneySmart(1e-13)).toBe('$0.0000000000001')
+    expect(moneySmart(1e21)).toBe('$1000000000000000000000.00')
+    expect(moneySmart(0.1 + 0.2)).toBe('$0.30')
+    expect(moneySmart(-0)).toBe('$0.00')
+    expect(moneySmart('1e-7')).toBe('—')
+  })
+
+  it('cents for summaries; exact shows every digit; a tiny negative rounds to $0.00 without a sign', () => {
+    expect(moneyCents('2.81955552')).toBe('$2.82')
+    expect(moneyCents('0.0048')).toBe('$0.00')
+    expect(moneyCents('-0.001')).toBe('$0.00')
+    expect(moneyCents('-1.005')).toBe('-$1.01')
+    expect(moneyExact('1.00000000001')).toBe('$1.00000000001')
+    expect(moneyExact('-0.25')).toBe('-$0.25')
+    expect(moneyExact('3')).toBe('$3.00')
+    expect(moneyExact('x')).toBe('—')
+  })
+
+  it('sums align any number of decimals; an unreadable value makes the sum unknown (never counted as 0)', () => {
+    expect(sumDecimals(['1.00000000001', '-0.5', '0'])).toBe('0.50000000001')
+    expect(sumDecimals(['-0.25', '0.0048', '0'])).toBe('-0.2452')
+    expect(sumDecimals([])).toBe('0')
+    expect(sumDecimals(['1', ''])).toBeNull()
+    expect(sumDecimals(['1', null])).toBeNull()
   })
 })

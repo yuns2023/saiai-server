@@ -392,4 +392,154 @@ describe('HostedView tabs', () => {
       expect(amount.attributes('title')).toBe('完整金额 $0.000890176')
     })
   })
+
+  describe('no early answers taken for final ones', () => {
+    it('while the account list is still loading, 添加新号 is not shown first (unknown is not "none")', async () => {
+      let resolveList!: (v: OwnedAccount[]) => void
+      hosted.listOwnedAccounts.mockReturnValue(new Promise((r) => (resolveList = r)))
+      hosted.selfOnboardConfig.mockResolvedValue({ enabled: true, exchange_proxy_configured: true, max_pending: 3 })
+      market.getListing.mockResolvedValue(view())
+      market.earnings.mockResolvedValue(SOME)
+      setActivePinia(createPinia())
+      i18n.global.locale.value = 'zh'
+      useAuthStore().user = { id: OWNER_ID, username: 'o', email: 'o@example.com', role: 'user', balance: 0, concurrency: 1, status: 'active', allowed_groups: null, created_at: '', updated_at: '' }
+      router = await hostedRouter()
+      const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(w.find('[data-testid=onboard]').exists()).toBe(false)
+      expect(w.find('[data-testid=hosted-panel-add]').exists()).toBe(false)
+      resolveList([account()])
+      await flushPromises()
+      expect(selectedTab(w)).toBe('我的号')
+    })
+
+    it('no account, a transfer to settle, and the summary read fails: 收益 stays with its retry', async () => {
+      localStorage.setItem(`ccyou.market.pendingConvert.${OWNER_ID}`, JSON.stringify({ requestId: '0b0e9b5e-6a1f-4c55-9d43-3b8f0d7a9e11', amount: '2' }))
+      market.earnings.mockRejectedValueOnce({ status: 500, message: 'boom' })
+      hosted.listOwnedAccounts.mockResolvedValue([])
+      hosted.selfOnboardConfig.mockResolvedValue({ enabled: false, exchange_proxy_configured: true, max_pending: 3 })
+      market.getListing.mockRejectedValue({ status: 404 })
+      setActivePinia(createPinia())
+      i18n.global.locale.value = 'zh'
+      useAuthStore().user = { id: OWNER_ID, username: 'o', email: 'o@example.com', role: 'user', balance: 0, concurrency: 1, status: 'active', allowed_groups: null, created_at: '', updated_at: '' }
+      router = await hostedRouter()
+      const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(w.get('[data-testid=earnings-error]').text()).toContain('共享收益读取失败')
+      market.earnings.mockResolvedValueOnce(ZERO)
+      await w.get('[data-testid=earnings-error] button').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=earnings-convert]').exists()).toBe(true)
+    })
+
+    it('?tab=earnings waits for the sharing views: a shared account answering last still opens 收益', async () => {
+      let resolveView!: (v: OwnerMarketView) => void
+      market.getListing.mockReturnValue(new Promise((r) => (resolveView = r)))
+      hosted.listOwnedAccounts.mockResolvedValue([account()])
+      hosted.selfOnboardConfig.mockResolvedValue({ enabled: false, exchange_proxy_configured: true, max_pending: 3 })
+      market.earnings.mockResolvedValue(ZERO)
+      setActivePinia(createPinia())
+      i18n.global.locale.value = 'zh'
+      useAuthStore().user = { id: OWNER_ID, username: 'o', email: 'o@example.com', role: 'user', balance: 0, concurrency: 1, status: 'active', allowed_groups: null, created_at: '', updated_at: '' }
+      router = await hostedRouter({ tab: 'earnings' })
+      const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      // Everything else answered (zero earnings, no ledger); the one listing has not: still on 收益.
+      expect(w.find('[data-testid=hosted-account-8]').exists()).toBe(false)
+      resolveView(view())
+      await flushPromises()
+      expect(selectedTab(w)).toBe('收益')
+      expect(w.find('[data-testid=earnings]').exists()).toBe(true)
+    })
+  })
+
+  describe('after a listing change', () => {
+    it('answered after the page was left: the account list is still read again; until then nothing is claimed', async () => {
+      const w = await mountView()
+      const { useHostedStore } = await import('@/stores/hosted')
+      const store = useHostedStore()
+      let resolve!: (v: OwnerMarketView) => void
+      market.setListing.mockReturnValueOnce(new Promise((r) => (resolve = r)))
+      await w.get('[data-testid=market-self-use]').trigger('click')
+      await w.get('[data-testid=market-8] dialog .btn-primary').trigger('click')
+      expect(store.listingUnsure).toBe(true)
+      w.unmount()
+      const before = hosted.listOwnedAccounts.mock.calls.length
+      hosted.listOwnedAccounts.mockResolvedValue([account({ market_status: 'unlisted' })])
+      resolve(view({ status: 'unlisted', mode: 'self_use', version: 4, can_list: false, can_unlist: false, ask_rate: null, ask_rank: null, ask_rank_total: null }))
+      await flushPromises()
+      expect(hosted.listOwnedAccounts.mock.calls.length).toBeGreaterThan(before)
+      expect(store.listingUnsure).toBe(false)
+      expect(store.accounts[0].market_status).toBe('unlisted')
+    })
+
+    it('a failed PUT also re-reads the list (the server state may differ)', async () => {
+      const w = await mountView()
+      const before = hosted.listOwnedAccounts.mock.calls.length
+      market.setListing.mockRejectedValueOnce({ status: 409, reason: 'MARKET_LISTING_REVOKED', message: 'x' })
+      await w.get('[data-testid=market-self-use]').trigger('click')
+      await w.get('[data-testid=market-8] dialog .btn-primary').trigger('click')
+      await flushPromises()
+      expect(hosted.listOwnedAccounts.mock.calls.length).toBeGreaterThan(before)
+    })
+  })
+
+  describe('改价 opening', () => {
+    it('a failed read before the dialog: no dialog, the error is said; an older answer opens nothing either', async () => {
+      const w = await mountView()
+      market.getListing.mockRejectedValueOnce({ status: 0, message: 'network' })
+      await w.get('[data-testid=market-ask-change]').trigger('click')
+      await flushPromises()
+      expect(document.querySelector('[data-testid=market-8] dialog[open]')).toBeNull()
+      expect(w.get('[data-testid=market-8] [data-testid=market-error]').text()).toContain('网络连接失败')
+
+      market.getListing.mockResolvedValueOnce(view({ version: 2 }))
+      await w.get('[data-testid=market-ask-change]').trigger('click')
+      await flushPromises()
+      expect(document.querySelector('[data-testid=market-8] dialog[open]')).toBeNull()
+    })
+
+    it('while it reads, no other action can open (one at a time); the confirm read locks the input', async () => {
+      const w = await mountView()
+      let resolve!: (v: OwnerMarketView) => void
+      market.getListing.mockReturnValueOnce(new Promise((r) => (resolve = r)))
+      await w.get('[data-testid=market-ask-change]').trigger('click')
+      expect(w.get('[data-testid=market-self-use]').attributes('disabled')).toBeDefined()
+      expect(w.get('[data-testid=hosted-withdraw]').attributes('disabled')).toBeDefined()
+      resolve(view())
+      await flushPromises()
+      expect(w.get('[data-testid=market-self-use]').attributes('disabled')).toBeUndefined()
+      // Confirm: while the listing is read again before the PUT, the typed price cannot change.
+      await w.get('[data-testid=market-reprice-input]').setValue('0.05')
+      market.getListing.mockReturnValueOnce(new Promise(() => undefined))
+      await w.get('[data-testid=market-8] [data-testid=market-reprice-form]').trigger('submit')
+      expect(w.get('[data-testid=market-reprice-input]').attributes('disabled')).toBeDefined()
+    })
+  })
+
+  describe('exact amounts without hover', () => {
+    it('a card earning shows its exact value when tapped', async () => {
+      const w = await mountView()
+      const earned = w.get('[data-testid=hosted-account-8]').findAll('[data-testid=hosted-earning]')
+      expect(earned[0].text()).toBe('你的收益 $2.82')
+      await earned[0].trigger('click')
+      expect(w.get('[data-testid=hosted-account-8]').findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 $2.8195555', '你的收益 $3.10'])
+    })
+
+    it('table totals add up more than 10 decimals exactly; a column with an unreadable value totals —', async () => {
+      market.daily.mockResolvedValue({
+        as_of: 'x',
+        items: [day({ amount: '1.00000000001', frozen_amount: '1.00000000001', standard_cost: 'n/a' }), day({ date: '2026-11-29', amount: '0.5', frozen_amount: '0.5' })]
+      })
+      const w = await mountView({ query: { tab: 'earnings' } })
+      expect(w.get('[data-testid=earnings-daily-total-amount]').attributes('title')).toBe('完整金额 $1.50000000001')
+      const total = w.get('[data-testid=earnings-daily-total]').findAll('td').map((c) => c.text())
+      // 标准价值 cannot be read in one row: its total is unknown, not that row counted as 0.
+      // Cells: 合计 (2 columns), 成交 (+ phone 标准价值), 标准价值, 收益, …
+      expect(total[1]).toContain('—')
+      expect(total[2]).toBe('—')
+      expect(total[3]).toContain('$1.50')
+    })
+  })
 })
+

@@ -113,6 +113,19 @@ describe('KeysView hosted-key notice and amounts', () => {
     expect(none.find('[data-testid=key-all-shared]').exists()).toBe(false)
   })
 
+  it('no notice while the list read failed or a listing changed since it was read', async () => {
+    const w = await mountKeys([owned(8), owned(9)])
+    expect(w.find('[data-testid=key-all-shared]').exists()).toBe(true)
+    useHostedStore().markListingChanged()
+    await flushPromises()
+    expect(w.find('[data-testid=key-all-shared]').exists()).toBe(false)
+    w.unmount()
+    const f = await mountKeys([owned(8), owned(9)])
+    useHostedStore().failed = true
+    await flushPromises()
+    expect(f.find('[data-testid=key-all-shared]').exists()).toBe(false)
+  })
+
   it('used amounts below a cent are not rounded to $0.00', async () => {
     const k = { ...key(1, normal), quota_used: 0.002445 } as ApiKey
     const zero = { ...key(2, normal), quota_used: 0 } as ApiKey

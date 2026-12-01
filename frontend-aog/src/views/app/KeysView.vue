@@ -73,9 +73,10 @@ function keyGroupName(k: ApiKey): string {
 
 /**
  * 「你名下的 N 个托管号都在共享中」 on keys of my hosting group: a fact from the account list (kept fresh by
- * the app shell), never a claim that the key cannot work. null when it does not hold or is unknown.
+ * the app shell), never a claim that the key cannot work. null when it does not hold or is unknown — also
+ * while the last list read failed or a listing changed since it was read.
  */
-const allShared = computed(() => allCurrentShared(hosted.accounts))
+const allShared = computed(() => (hosted.failed || hosted.listingUnsure ? null : allCurrentShared(hosted.accounts)))
 
 function keyOnHosted(k: ApiKey): boolean {
   const g = keyGroup(k)

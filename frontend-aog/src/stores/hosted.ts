@@ -132,6 +132,14 @@ export const useHostedStore = defineStore('hosted', () => {
    */
   const showEntry = computed(() => hasAny.value || onboard.value?.enabled === true || hasApplications.value === true)
 
+  /**
+   * A sharing listing was (or may have been) changed after the list on hand was read: its market_status
+   * may be stale. Pages that judge from it (API keys, overview) claim nothing until a list read after
+   * the change succeeds. Set by markListingChanged(), cleared by such a read.
+   */
+  const listingUnsure = ref(false)
+  let listingMark = 0
+
   /** Bumped by reset(); a list fetched for a previous account is discarded. */
   let generation = 0
   /** Owner actions applied so far (ordering against list reads). */
@@ -146,6 +154,7 @@ export const useHostedStore = defineStore('hosted', () => {
     if (inflight) return inflight
     const issuedIn = generation
     const issuedAfter = ownerSeq
+    const issuedMark = listingMark
     const request = hostedApi
       .listOwnedAccounts()
       .then((raw) => {
@@ -158,6 +167,8 @@ export const useHostedStore = defineStore('hosted', () => {
           accounts.value = list
           failed.value = false
           lastSuccessAt = Date.now()
+          // Read after the last listing change: its sharing state is current again.
+          if (issuedMark === listingMark) listingUnsure.value = false
         }
         return list
       })
@@ -195,6 +206,12 @@ export const useHostedStore = defineStore('hosted', () => {
     if (inflight) return false
     if (failed.value) return lastFailureAt === null || now - lastFailureAt >= HOSTED_RETRY_MS
     return lastSuccessAt === null || now - lastSuccessAt >= HOSTED_TTL_MS
+  }
+
+  /** A listing change was sent (its outcome may be unknown): mark the list unsure and read it again. */
+  function markListingChanged(): void {
+    listingMark++
+    listingUnsure.value = true
   }
 
   /** Background check: fetches only when due; never rejects. */
@@ -389,6 +406,8 @@ export const useHostedStore = defineStore('hosted', () => {
     accounts.value = []
     loaded.value = false
     failed.value = false
+    listingUnsure.value = false
+    listingMark++
     configInflight = null
     configSuccessAt = null
     configFailureAt = null
@@ -403,5 +422,5 @@ export const useHostedStore = defineStore('hosted', () => {
     convertBusy.value = false
   }
 
-  return { accounts, loaded, failed, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, markListingChanged, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

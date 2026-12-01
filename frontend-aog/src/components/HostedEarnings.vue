@@ -4,9 +4,10 @@
  * the conversion of available earnings into ordinary balance, the table by
  * day and account, and (behind 逐条明细) the per-entry ledger. The ledger
  * names only my own account, model and (free-price tiers) the sell price of
- * the sale — never a buyer. Amounts use smart precision (2 decimals, 4
- * significant digits below a cent); the exact value is in the title and, for
- * phones, behind 显示完整金额. The ledger is read only while it is open.
+ * the sale — never a buyer. The summary is in cents, ledger amounts in smart
+ * precision (2 decimals, 4 significant digits below a cent); the exact value
+ * is in the title and, for phones, behind 显示完整金额. The ledger is read
+ * only while it is open.
  *
  * Conversion is idempotent on the server by (me, request_id). A conversion
  * (request id + amount) is recorded before it is sent — in the hosted store
@@ -23,7 +24,7 @@ import { marketApi, type OwnerEarningEntry, type OwnerEarnings } from '@/api/mar
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import HostedEarningsDaily from '@/components/HostedEarningsDaily.vue'
-import { dateTime, moneySmart, shortTime } from '@/lib/format'
+import { dateTime, moneyCents, moneyExact, moneySmart, shortTime } from '@/lib/format'
 import { accountLabelById } from '@/lib/hosted'
 import { canConvert, checkConvertAmount, floorToCents, marketErrorKey, newRequestId, priceText, usdExact } from '@/lib/market'
 import { useAppStore } from '@/stores/app'
@@ -40,11 +41,16 @@ const hosted = useHostedStore()
 
 /** Every amount on this tab in full (phones have no hover for the exact value). */
 const exact = ref(false)
+/** Summary figures: cents. */
+function cents(v: string | null | undefined): string {
+  return exact.value ? moneyExact(v) : moneyCents(v)
+}
+/** Ledger amounts: smart precision (sub-cent sales stay readable). */
 function money(v: string | null | undefined): string {
-  return exact.value ? usdExact(v) : moneySmart(v)
+  return exact.value ? moneyExact(v) : moneySmart(v)
 }
 function exactTitle(v: string | null | undefined): string {
-  return t('earnings.exactTitle', { amount: usdExact(v) })
+  return t('earnings.exactTitle', { amount: moneyExact(v) })
 }
 
 /* ---------- Conversion ---------- */
@@ -333,15 +339,15 @@ onMounted(() => {
       <dl class="grid grid-cols-3 gap-x-8 gap-y-2" data-testid="earnings-summary">
         <div>
           <dt class="label">{{ t('earnings.frozen') }}</dt>
-          <dd class="num mt-1 text-md" :title="exactTitle(earnings.frozen)" data-testid="earnings-frozen">{{ money(earnings.frozen) }}</dd>
+          <dd class="num mt-1 text-md" :title="exactTitle(earnings.frozen)" data-testid="earnings-frozen">{{ cents(earnings.frozen) }}</dd>
         </div>
         <div>
           <dt class="label">{{ t('earnings.available') }}</dt>
-          <dd class="num mt-1 text-md font-semibold" :title="exactTitle(earnings.available)" data-testid="earnings-available">{{ money(earnings.available) }}</dd>
+          <dd class="num mt-1 text-md font-semibold" :title="exactTitle(earnings.available)" data-testid="earnings-available">{{ cents(earnings.available) }}</dd>
         </div>
         <div>
           <dt class="label">{{ t('earnings.convertedTotal') }}</dt>
-          <dd class="num mt-1 text-md" :title="exactTitle(earnings.converted_total)" data-testid="earnings-converted">{{ money(earnings.converted_total) }}</dd>
+          <dd class="num mt-1 text-md" :title="exactTitle(earnings.converted_total)" data-testid="earnings-converted">{{ cents(earnings.converted_total) }}</dd>
         </div>
       </dl>
       <div class="flex flex-col items-start gap-1 sm:items-end">
