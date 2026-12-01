@@ -226,10 +226,15 @@ func TestOwnerMarketHandlerShareRateAndAskRank(t *testing.T) {
 type dailyRepo struct {
 	service.OwnerEarningRepository
 	queries []service.OwnerEarningDailyQuery
+	// empty: return no rows (a nil slice, the strictest case).
+	empty bool
 }
 
 func (r *dailyRepo) DailyEarnings(_ context.Context, q service.OwnerEarningDailyQuery) ([]service.OwnerEarningDailyRow, error) {
 	r.queries = append(r.queries, q)
+	if r.empty {
+		return nil, nil
+	}
 	last := q.Days[len(q.Days)-1].Date
 	return []service.OwnerEarningDailyRow{{Date: last, AccountID: 5, Sales: 3, StandardCost: decimal.RequireFromString("4.5000000000"),
 		Amount: decimal.RequireFromString("0.1000000000"), Frozen: decimal.RequireFromString("0.1500000000"),
@@ -299,6 +304,21 @@ func TestMarketEarningsDailyHandlerJSONAndValidation(t *testing.T) {
 		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 	}
 	require.Len(t, repo.queries, calls)
+
+	// No rows: items is exactly [] (never null), as_of still present.
+	emptyRepo := &dailyRepo{empty: true}
+	w = httptest.NewRecorder()
+	newDailyRouter(emptyRepo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/hosted/earnings/daily?days=7&timezone=UTC", nil))
+	data = responseData(t, w)
+	require.Len(t, emptyRepo.queries, 1)
+	require.Equal(t, []string{"as_of", "items"}, jsonKeys(t, data))
+	var emptyView map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &emptyView))
+	require.Equal(t, "[]", string(emptyView["items"]))
+	var asOf string
+	require.NoError(t, json.Unmarshal(emptyView["as_of"], &asOf))
+	_, err = time.Parse(time.RFC3339Nano, asOf)
+	require.NoError(t, err)
 
 	// Unauthenticated: 401 before any query.
 	gin.SetMode(gin.TestMode)

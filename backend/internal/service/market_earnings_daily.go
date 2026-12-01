@@ -98,7 +98,8 @@ func ParseOwnerEarningDailyDays(raw string) (int, error) {
 // OwnerEarningDays returns the n local days ending with as_of's local day
 // (n = 1: today), oldest first. Each boundary is the first instant of a
 // calendar date in loc (localDayStart; never "minus 24h"), shared between
-// neighbors, so the ranges are contiguous.
+// neighbors, so the ranges are contiguous. It is only used for the last
+// ≤ 31 days before as_of; see localDayStart for the transitions it assumes.
 func OwnerEarningDays(asOf time.Time, loc *time.Location, n int) []OwnerEarningDay {
 	if loc == nil {
 		loc = time.UTC
@@ -139,8 +140,13 @@ func localDayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
 	if guess := time.Date(ty, tm, td, 0, 0, 0, 0, loc); reached(guess) && !reached(guess.Add(-time.Nanosecond)) {
 		return guess.UTC()
 	}
-	// Local dates never run backwards across a date change in real zones;
-	// UTC offsets (plus one skipped day) stay well inside ±48h.
+	// The binary search assumes the local date does not run backwards
+	// across a date change inside the ±48h window, and that UTC offsets
+	// (plus one skipped day) stay well inside it. That holds for current
+	// IANA rules, but historical counterexamples exist: Antarctica/Casey at
+	// 2010-03-04T14:59:59Z went from local 03-05 01:59:59 back to 03-04
+	// 23:00, so for such a day the result is one valid boundary, not
+	// necessarily the first. Callers only ask for the last ≤ 31 days.
 	lo, hi := calendar.Add(-48*time.Hour), calendar.Add(48*time.Hour)
 	for hi.Sub(lo) > time.Nanosecond {
 		mid := lo.Add(hi.Sub(lo) / 2)
