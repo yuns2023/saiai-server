@@ -251,6 +251,8 @@ export const useHostedStore = defineStore('hosted', () => {
   const appsAnswered = ref(false)
   /** Bumped by a local change: a read issued before it cannot undo it. */
   let appsSeq = 0
+  /** Bumped whenever an applications read answers (either way). */
+  let appsAnswers = 0
 
   /**
    * Reads my self-onboarding applications into the store (list, loaded / failed, hasApplications). A call
@@ -290,7 +292,10 @@ export const useHostedStore = defineStore('hosted', () => {
         }
       )
       .finally(() => {
-        if (issuedIn === generation) appsAnswered.value = true
+        if (issuedIn === generation) {
+          appsAnswered.value = true
+          appsAnswers++
+        }
         if (appsInflight === request) appsInflight = null
       })
     appsInflight = request
@@ -318,6 +323,8 @@ export const useHostedStore = defineStore('hosted', () => {
   function loadConfig(): Promise<SelfOnboardConfig> {
     if (configInflight) return configInflight
     const issuedIn = generation
+    /** Applications answers so far: one arriving while this read is out (the page's own, either way) is not repeated. */
+    const answersAtStart = appsAnswers
     // Wrapped so a missing endpoint or a throwing stub also lands in catch.
     const request = Promise.resolve()
       .then(() => hostedApi.selfOnboardConfig())
@@ -326,10 +333,10 @@ export const useHostedStore = defineStore('hosted', () => {
           onboard.value = cfg
           configSuccessAt = Date.now()
           configFailureAt = null
-          // Best effort: whether there is anything to show on /hosted besides the form. Shared with a read in flight
-          // (the page's own) and skipped once a read worked; after a failed one it reads again, and that answer
-          // (success or error) is what the page shows too.
-          if (!appsLoaded.value) fetchApplications().catch(() => undefined)
+          // Best effort: whether there is anything to show on /hosted besides the form. A read in flight (the page's
+          // own) is shared. One that answered while this config read was out — success or failure — is not
+          // repeated: the next read is an explicit retry or a later refresh. Skipped once a read worked.
+          if (appsInflight || (appsAnswers === answersAtStart && !appsLoaded.value)) fetchApplications().catch(() => undefined)
         }
         return cfg
       })

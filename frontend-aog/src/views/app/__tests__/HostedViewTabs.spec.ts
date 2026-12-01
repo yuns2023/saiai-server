@@ -255,16 +255,31 @@ describe('HostedView tabs', () => {
       expect(earned[0].attributes('title')).toContain('$2.8195555')
     })
 
-    it('a zero on an account not shared is not shown; a negative one (reversals) is', async () => {
+    it('a zero is shown except on a current account never given sharing; a negative one (reversals) is shown', async () => {
+      const zero = { last_24h: summary({ owner_earning: '0' }), last_7d: summary({ owner_earning: '0' }) }
       const w = await mountView({
         accounts: [
           account({ account_id: 8, market_status: 'unlisted', last_24h: summary({ owner_earning: '0' }), last_7d: summary({ owner_earning: '-0.25' }) }),
-          account({ account_id: 9, display_name: '托管号 #9', last_24h: summary({ owner_earning: '0' }), last_7d: summary({ owner_earning: '0' }) })
+          account({ account_id: 9, display_name: '托管号 #9', ...zero }),
+          account({ account_id: 10, display_name: '托管号 #10', market_status: 'revoked', ...zero }),
+          account({ account_id: 11, display_name: '托管号 #11', market_status: null, ...zero }),
+          account({ account_id: 5, current: false, status: null, display_name: '托管号 #5', market_status: null, ...zero })
         ],
-        views: { 8: view({ status: 'unlisted', mode: 'self_use', can_list: true, can_unlist: false, ask_rate: null, ask_rank: null, ask_rank_total: null }), 9: view({ account_id: 9 }) }
+        views: {
+          8: view({ status: 'unlisted', mode: 'self_use', can_list: true, can_unlist: false, ask_rate: null, ask_rank: null, ask_rank_total: null }),
+          9: view({ account_id: 9 }),
+          10: view({ account_id: 10 }),
+          11: view({ account_id: 11 })
+        }
       })
-      expect(w.get('[data-testid=hosted-account-8]').findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 -$0.25'])
-      expect(w.get('[data-testid=hosted-account-9]').findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 $0.00', '你的收益 $0.00'])
+      const earned = (id: number) => w.get(`[data-testid=hosted-account-${id}]`).findAll('[data-testid=hosted-earning]').map((x) => x.text())
+      // Just switched back to self use: $0.00 is said.
+      expect(earned(8)).toEqual(['你的收益 $0.00', '你的收益 -$0.25'])
+      expect(earned(9)).toEqual(['你的收益 $0.00', '你的收益 $0.00'])
+      expect(earned(10)).toEqual(['你的收益 $0.00', '你的收益 $0.00'])
+      // Current and never configured: hidden. A past account with null: shown.
+      expect(earned(11)).toEqual([])
+      expect(earned(5)).toEqual(['你的收益 $0.00', '你的收益 $0.00'])
     })
 
     it('the price says its unit and my share; the rank of that price in its tier', async () => {
@@ -734,7 +749,7 @@ describe('HostedView tabs', () => {
       expect(w.get('[data-testid=hosted-charged]').text()).toBe('$0.00123456789')
     })
 
-    it('applications: a failed first read, then the store\'s read after the switch works — the page shows that list, not the old error', async () => {
+    it('applications: a first read that fails before the switch answers is not repeated by it; an explicit retry reads again', async () => {
       hosted.listApplications.mockRejectedValueOnce({ status: 500, message: 'boom' }).mockResolvedValueOnce([
         { id: 1, status: 'pending', display_name: 'A', upstream_email: 'a@example.com', proxy_display: '', reject_reason: '', account_id: null, created_at: '2026-11-18T01:00:00Z', reviewed_at: null }
       ])
@@ -751,6 +766,12 @@ describe('HostedView tabs', () => {
       await flushPromises()
       expect(w.find('[data-testid=apps-error]').exists()).toBe(true)
       resolveConfig({ enabled: true, exchange_proxy_configured: true, max_pending: 3 })
+      await flushPromises()
+      // That read answered (with an error) during this load: exactly one request, the error stays.
+      expect(hosted.listApplications).toHaveBeenCalledTimes(1)
+      expect(w.find('[data-testid=apps-error]').exists()).toBe(true)
+      // The owner retries: the answer drives the page (and the store flag).
+      await w.get('[data-testid=apps-error] button').trigger('click')
       await flushPromises()
       expect(hosted.listApplications).toHaveBeenCalledTimes(2)
       expect(w.find('[data-testid=apps-error]').exists()).toBe(false)

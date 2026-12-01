@@ -96,10 +96,15 @@ describe('plan, share and per-dollar', () => {
 })
 
 describe('card earnings', () => {
-  it('shown when the server sends it, except a zero on an account that is not shared', () => {
+  it('a known zero is hidden only on a current account never given sharing; otherwise shown', () => {
     expect(showsEarning(account({ market_status: 'listed' }), summary('0'))).toBe(true)
-    expect(showsEarning(account({ market_status: 'unlisted' }), summary('0'))).toBe(false)
-    expect(showsEarning(account({ market_status: null }), summary('0.0000'))).toBe(false)
+    // Back to self use or revoked: $0.00 is said, not hidden.
+    expect(showsEarning(account({ market_status: 'unlisted' }), summary('0'))).toBe(true)
+    expect(showsEarning(account({ market_status: 'revoked' }), summary('0'))).toBe(true)
+    // A past account: null cannot prove it never sold.
+    expect(showsEarning(account({ current: false, market_status: null }), summary('0'))).toBe(true)
+    // Current and never configured: nothing to say.
+    expect(showsEarning(account({ current: true, market_status: null }), summary('0.0000'))).toBe(false)
     expect(showsEarning(account({ market_status: 'unlisted' }), summary('1.5'))).toBe(true)
     // A reversal-only window is negative: still shown.
     expect(showsEarning(account({ market_status: 'revoked' }), summary('-0.25'))).toBe(true)

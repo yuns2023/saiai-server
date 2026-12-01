@@ -181,14 +181,15 @@ export function windowEarning(s: HostedUsageSummary | null | undefined): string 
 }
 
 /**
- * Whether a card shows its earning line. Only a known zero on an account that is not shared hides it.
- * No readable earning (an older server, or a field missing) always shows the line as unknown ("—"),
- * whatever the sharing state says or does not say — never hidden as if it were $0.
+ * Whether a card shows its earning line. Only a known zero on a current account that was never given
+ * sharing (market_status null) hides it. A zero on an account back to self use or revoked, or on a past
+ * account (null there cannot prove it never sold), shows as $0.00. No readable earning (an older server,
+ * or a field missing) always shows the line as unknown ("—") — never hidden as if it were $0.
  */
-export function showsEarning(a: Pick<OwnedAccount, 'market_status'>, s: HostedUsageSummary | null | undefined): boolean {
+export function showsEarning(a: Pick<OwnedAccount, 'current' | 'market_status'>, s: HostedUsageSummary | null | undefined): boolean {
   const e = windowEarning(s)
   if (e === null) return true
-  return !isZeroDecimal(e) || a.market_status === 'listed'
+  return !(isZeroDecimal(e) && a.current && a.market_status === null)
 }
 
 type OwnerFlags = Pick<OwnedAccount, 'current' | 'market_status' | 'owner_paused' | 'withdraw_requested'>
