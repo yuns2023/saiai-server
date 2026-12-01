@@ -290,6 +290,7 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 	out.OwnerWithdrawRequestedAt = a.OwnerWithdrawRequestedAt
 	out.SelfOnboarded = a.SelfOnboarded
 	out.IdentityUnknown = service.AccountIdentityUnknown(a)
+	out.MarketListing = accountMarketListingFromService(a.MarketListing)
 
 	// 提取 5h 窗口费用控制和会话数量控制配置（仅 Anthropic OAuth/SetupToken 账号有效）
 	if a.IsAnthropicOAuthOrSetupToken() {
@@ -444,6 +445,19 @@ func AccountFromService(a *service.Account) *Account {
 		}
 	}
 	return out
+}
+
+// accountMarketListingFromService projects the listed-row snapshot (the
+// repository loads listed rows only) without its owner and version.
+func accountMarketListingFromService(l *service.AccountMarketListing) *AccountMarketListing {
+	if l == nil || l.GroupID <= 0 {
+		return nil
+	}
+	return &AccountMarketListing{
+		GroupID: l.GroupID,
+		Status:  service.MarketListingStatusListed,
+		AskRate: service.MarketRateString(l.AskRate),
+	}
 }
 
 func timeToUnixSeconds(value *time.Time) *int64 {

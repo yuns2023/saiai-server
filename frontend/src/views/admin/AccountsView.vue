@@ -227,7 +227,7 @@
             />
           </template>
           <template #cell-groups="{ row }">
-            <AccountGroupsCell :groups="row.groups" show-all />
+            <AccountGroupsCell :groups="row.groups" :market-listing="row.market_listing" :group-catalog="groups" show-all />
           </template>
           <template #cell-usage="{ row }">
             <AccountUsageCell
@@ -303,7 +303,7 @@
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <AccountActionMenu :show="menu.show" :account="menu.acc" :position="menu.pos" @close="menu.show = false" @stats="handleViewStats" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @clear-quota-snapshot="handleClearQuotaSnapshot" @quota-window-restart="handleQuotaWindowRestart" @reset-quota="handleResetQuota" @codex-reset="handleCodexReset" @set-owner="handleSetOwner" @market="handleMarket" />
     <AccountOwnerModal :show="showOwner" :account="ownerAcc" @close="closeOwnerModal" @updated="handleOwnerUpdated" />
-    <AccountMarketModal :show="showMarket" :account="marketAcc" @close="closeMarketModal" />
+    <AccountMarketModal :show="showMarket" :account="marketAcc" @close="closeMarketModal" @updated="handleMarketUpdated" />
     <CodexResetModal :show="showCodexReset" :account="codexResetAcc" @close="showCodexReset = false" @updated="reload" />
     <QuotaWindowRestartModal :show="showQuotaWindowRestart" :account="quotaWindowRestartAcc" @close="showQuotaWindowRestart = false" @updated="usageManualRefreshToken += 1" />
     <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
@@ -364,6 +364,7 @@ import ErrorPassthroughRulesModal from '@/components/admin/ErrorPassthroughRules
 import { buildOpenAIUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import type { AccountOwnerResult } from '@/api/admin/accounts'
+import type { AdminMarketListingView } from '@/api/admin/market'
 import type { Account, AccountPlatform, AccountType, Proxy as AccountProxy, AdminGroup, WindowStats } from '@/types'
 
 const { t } = useI18n()
@@ -801,8 +802,15 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
     current.owner_withdraw_requested_at !== next.owner_withdraw_requested_at ||
     current.self_onboarded !== next.self_onboarded ||
     current.identity_unknown !== next.identity_unknown ||
+    marketListingKey(current) !== marketListingKey(next) ||
     buildOpenAIUsageRefreshKey(current) !== buildOpenAIUsageRefreshKey(next)
   )
+}
+
+// An owner listing, re-pricing or unlisting does not touch updated_at.
+const marketListingKey = (account: Account) => {
+  const l = account.market_listing
+  return l ? `${l.group_id}|${l.status}|${l.ask_rate ?? ''}` : ''
 }
 
 const formatAccountLastUsed = (account: Account) => {
@@ -1403,6 +1411,22 @@ const handleSetOwner = (account: Account) => { ownerAcc.value = account; showOwn
 const closeOwnerModal = () => { showOwner.value = false; ownerAcc.value = null }
 const handleMarket = (account: Account) => { marketAcc.value = account; showMarket.value = true }
 const closeMarketModal = () => { showMarket.value = false; marketAcc.value = null }
+// Saving a plan or revoking can end a listing: re-read so the groups tag follows.
+const handleMarketUpdated = async (view: AdminMarketListingView) => {
+  // A list poll already in flight may have read the row before the save: drop it.
+  resetAutoRefreshCache()
+  // The server's group filter counts market listings, so the listing may have been the
+  // row's only tie to the filtered group (or kept it out of "ungrouped"): reload the page.
+  if (params.group) {
+    await reload()
+    return
+  }
+  try {
+    patchAccountInList(await adminAPI.accounts.getById(view.account_id))
+  } catch (error) {
+    console.error('Failed to reload the account after a sharing change:', error)
+  }
+}
 // The owner endpoint returns only the owner fields, so patch them onto the current row.
 const handleOwnerUpdated = (result: AccountOwnerResult) => {
   const current = accounts.value.find(account => account.id === result.account_id)

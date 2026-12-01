@@ -905,6 +905,12 @@ export type AccountStatusSnapshot = Pick<
   }
 }
 
+export interface AccountMarketListing {
+  group_id: number
+  status: 'listed'
+  ask_rate: string | null
+}
+
 export interface Account {
   carpool_user_ids?: number[]
   carpool_api_keys?: CarpoolAPIKeyRef[]
@@ -936,6 +942,12 @@ export interface Account {
   proxy?: Proxy
   group_ids?: number[] // Groups this account belongs to
   groups?: Group[] // Preloaded group objects
+  /**
+   * The owner's listed market share (read-only; managed in 共享设置). Never part of
+   * group_ids/groups, which are the admin bindings. null when not listed; absent on
+   * older servers. ask_rate is null in fixed-price tiers.
+   */
+  market_listing?: AccountMarketListing | null
 
   // 号主：带来该上游账号的平台用户（null 表示未设置）
   owner_user_id: number | null
