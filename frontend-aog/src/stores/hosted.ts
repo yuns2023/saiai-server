@@ -239,29 +239,69 @@ export const useHostedStore = defineStore('hosted', () => {
     reload().catch(() => undefined)
   }
 
-  /* ---------- My applications (one request at a time, shared) ---------- */
+  /* ---------- My applications (one source: the latest answer drives the flag and the page) ---------- */
   let appsInflight: Promise<HostedApplication[]> | null = null
+  /** The list as last read (or changed locally); [] until read. */
+  const applications = ref<HostedApplication[]>([])
+  /** The last read worked (a server without self-onboarding, 404, counts as an empty list). */
+  const appsLoaded = ref(false)
+  /** The last read failed (and nothing newer answered). */
+  const appsFailed = ref(false)
+  /** Some read answered, either way. */
+  const appsAnswered = ref(false)
+  /** Bumped by a local change: a read issued before it cannot undo it. */
+  let appsSeq = 0
 
   /**
-   * My self-onboarding applications; also records whether I have any. A call while one is in flight
-   * shares it, unless `fresh` (after a change of mine), which waits for it and reads again.
+   * Reads my self-onboarding applications into the store (list, loaded / failed, hasApplications). A call
+   * while one is in flight shares it, unless `fresh` (after a change of mine), which waits for it and reads
+   * again. Rejects like the read; the store state is set either way.
    */
   async function fetchApplications(fresh = false): Promise<HostedApplication[]> {
     if (appsInflight && !fresh) return appsInflight
     // Fresh: wait for any read in flight (it may have started before my change), then read again.
     while (appsInflight) await appsInflight.catch(() => undefined)
     const issuedIn = generation
+    const issuedSeq = appsSeq
+    const current = () => issuedIn === generation && issuedSeq === appsSeq
     const request = Promise.resolve()
       .then(() => hostedApi.listApplications())
-      .then((list) => {
-        if (issuedIn === generation) hasApplications.value = list.length > 0
-        return list
-      })
+      .then(
+        (list) => {
+          if (current()) {
+            applications.value = list
+            appsLoaded.value = true
+            appsFailed.value = false
+            hasApplications.value = list.length > 0
+          }
+          return list
+        },
+        (e: unknown) => {
+          if (current()) {
+            if ((e as { status?: unknown } | null)?.status === 404) {
+              // No self-onboarding on this server: no applications.
+              applications.value = []
+              appsLoaded.value = true
+              appsFailed.value = false
+              hasApplications.value = false
+            } else appsFailed.value = true
+          }
+          throw e
+        }
+      )
       .finally(() => {
+        if (issuedIn === generation) appsAnswered.value = true
         if (appsInflight === request) appsInflight = null
       })
     appsInflight = request
     return request
+  }
+
+  /** My own change (submitted / cancelled), shown at once; reads issued before it are not taken. */
+  function noteApplication(a: HostedApplication): void {
+    appsSeq++
+    applications.value = [a, ...applications.value.filter((x) => x.id !== a.id)]
+    hasApplications.value = true
   }
 
   /** Background check: fetches only when due; never rejects. */
@@ -287,8 +327,9 @@ export const useHostedStore = defineStore('hosted', () => {
           configSuccessAt = Date.now()
           configFailureAt = null
           // Best effort: whether there is anything to show on /hosted besides the form. Shared with a read in flight
-          // (the page's own), and skipped once known (the page keeps its list current itself).
-          if (hasApplications.value === null) fetchApplications().catch(() => undefined)
+          // (the page's own) and skipped once a read worked; after a failed one it reads again, and that answer
+          // (success or error) is what the page shows too.
+          if (!appsLoaded.value) fetchApplications().catch(() => undefined)
         }
         return cfg
       })
@@ -458,6 +499,11 @@ export const useHostedStore = defineStore('hosted', () => {
     showExact.value = false
     marketWritten.value = null
     appsInflight = null
+    applications.value = []
+    appsLoaded.value = false
+    appsFailed.value = false
+    appsAnswered.value = false
+    appsSeq++
     configInflight = null
     configSuccessAt = null
     configFailureAt = null
@@ -472,5 +518,5 @@ export const useHostedStore = defineStore('hosted', () => {
     convertBusy.value = false
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

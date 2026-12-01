@@ -324,7 +324,7 @@ describe('HostedView tabs', () => {
       const w = await mountView({ accounts: [old], views: { 8: oldView as OwnerMarketView } })
       expect(w.get('[data-testid=hosted-title]').text()).toBe('托管号 #8')
       expect(w.get('[data-testid=hosted-subtitle]').text()).toBe('Claude · Setup Token')
-      expect(w.find('[data-testid=hosted-earning]').exists()).toBe(false)
+      expect(w.findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 —', '你的收益 —'])
       expect(w.get('[data-testid=market-ask-current]').text()).not.toContain('你实得')
       expect(w.find('[data-testid=market-rank]').exists()).toBe(false)
       market.getListing.mockResolvedValueOnce(oldView as OwnerMarketView)
@@ -678,6 +678,83 @@ describe('HostedView tabs', () => {
       const w = await mountView({ accounts: [account(), big], views: { 8: view() }, query: { account: '1234567890123' } })
       expect((w.get('[data-testid=hosted-usage-account]').element as HTMLSelectElement).value).toBe('1234567890123')
       expect(hosted.listOwnedAccountUsage.mock.calls.at(-1)?.[0]).toBe(1234567890123)
+    })
+  })
+
+  describe('final review round', () => {
+    it('a sibling whose re-reads are all older than its view keeps its rank hidden (no pre-change rank shown again)', async () => {
+      const b = account({ account_id: 9, display_name: '托管号 #9', upstream_email: 'b@example.com' })
+      const views: Record<number, OwnerMarketView> = { 8: view(), 9: view({ account_id: 9, version: 5, ask_rank: 2, ask_rank_total: 2 }) }
+      const w = await mountView({ accounts: [account(), b], views })
+      market.getListing.mockImplementation(async (id: number) => (id === 9 ? view({ account_id: 9, version: 4, ask_rank: 1, ask_rank_total: 2 }) : views[id]))
+      market.setListing.mockResolvedValueOnce(view({ status: 'unlisted', mode: 'self_use', version: 4, can_list: false, can_unlist: false, ask_rate: null, ask_rank: null, ask_rank_total: null }))
+      await w.get('[data-testid=market-8] [data-testid=market-self-use]').trigger('click')
+      await w.get('[data-testid=market-8] dialog .btn-primary').trigger('click')
+      await flushPromises()
+      expect(market.getListing.mock.calls.filter((c) => c[0] === 9).length).toBeGreaterThanOrEqual(3)
+      expect(w.find('[data-testid=market-9] [data-testid=market-rank]').exists()).toBe(false)
+    })
+
+    it('a failed or lost PUT reply still hides and re-reads the other accounts\' ranks (nothing re-sent)', async () => {
+      const b = account({ account_id: 9, display_name: '托管号 #9' })
+      const w = await mountView({ accounts: [account(), b], views: { 8: view(), 9: view({ account_id: 9 }) } })
+      const reads = () => market.getListing.mock.calls.filter((c) => c[0] === 9).length
+      const before = reads()
+      market.setListing.mockRejectedValueOnce({ status: 504, message: 'timeout' })
+      await w.get('[data-testid=market-8] [data-testid=market-self-use]').trigger('click')
+      await w.get('[data-testid=market-8] dialog .btn-primary').trigger('click')
+      await flushPromises()
+      expect(market.setListing).toHaveBeenCalledTimes(1)
+      expect(reads()).toBeGreaterThan(before)
+      // A failed pause too.
+      const mid = reads()
+      hosted.setOwnerState.mockRejectedValueOnce({ status: 502, message: 'bad gateway' })
+      await w.get('[data-testid=hosted-account-8] [data-testid=hosted-pause]').trigger('click')
+      await flushPromises()
+      expect(hosted.setOwnerState).toHaveBeenCalledTimes(1)
+      expect(reads()).toBeGreaterThan(mid)
+    })
+
+    it('the switch also shows the next-change times of a listing in full (with seconds)', async () => {
+      const at = new Date(Date.now() + 3 * 3600_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+      const w = await mountView({ views: { 8: view({ can_unlist: false, next_switch_at: at, next_ask_change_at: at, unavailable_reasons: ['switch_cooldown'] }) } })
+      const sec = at.slice(17, 19)
+      expect(w.get('[data-testid=market-next-switch]').text()).not.toMatch(new RegExp(`:\\d{2}:${sec}`))
+      await w.get('[data-testid=accounts-exact]').setValue(true)
+      expect(w.get('[data-testid=market-next-switch]').text()).toMatch(new RegExp(`\\d{2}:\\d{2}:${sec}`))
+      expect(w.get('[data-testid=market-next-ask]').text()).toMatch(new RegExp(`\\d{2}:\\d{2}:${sec}`))
+    })
+
+    it('calls tab: the switch shows standard and charged amounts exactly', async () => {
+      hosted.listOwnedAccountUsage.mockResolvedValue({ items: [{ created_at: '2026-12-01T01:02:03Z', model: 'm', input_tokens: 1, output_tokens: 1, cache_creation_tokens: 0, cache_read_tokens: 0, standard_cost: 0.0123456789, is_self: true, api_key_name: 'k', charged: 0.00123456789 }], next_cursor: null })
+      const w = await mountView({ query: { tab: 'usage' } })
+      expect(w.get('[data-testid=hosted-standard]').text()).toBe('$0.0123')
+      await w.get('[data-testid=usage-exact]').setValue(true)
+      expect(w.get('[data-testid=hosted-standard]').text()).toBe('$0.0123456789')
+      expect(w.get('[data-testid=hosted-charged]').text()).toBe('$0.00123456789')
+    })
+
+    it('applications: a failed first read, then the store\'s read after the switch works — the page shows that list, not the old error', async () => {
+      hosted.listApplications.mockRejectedValueOnce({ status: 500, message: 'boom' }).mockResolvedValueOnce([
+        { id: 1, status: 'pending', display_name: 'A', upstream_email: 'a@example.com', proxy_display: '', reject_reason: '', account_id: null, created_at: '2026-11-18T01:00:00Z', reviewed_at: null }
+      ])
+      let resolveConfig!: (v: { enabled: boolean; exchange_proxy_configured: boolean; max_pending: number }) => void
+      hosted.selfOnboardConfig.mockReturnValue(new Promise((r) => (resolveConfig = r)))
+      hosted.listOwnedAccounts.mockResolvedValue([])
+      market.earnings.mockResolvedValue(ZERO)
+      market.getListing.mockRejectedValue({ status: 404 })
+      setActivePinia(createPinia())
+      i18n.global.locale.value = 'zh'
+      useAuthStore().user = { id: OWNER_ID, username: 'o', email: 'o@example.com', role: 'user', balance: 0, concurrency: 1, status: 'active', allowed_groups: null, created_at: '', updated_at: '' }
+      router = await hostedRouter({ tab: 'add' })
+      const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(w.find('[data-testid=apps-error]').exists()).toBe(true)
+      resolveConfig({ enabled: true, exchange_proxy_configured: true, max_pending: 3 })
+      await flushPromises()
+      expect(hosted.listApplications).toHaveBeenCalledTimes(2)
+      expect(w.find('[data-testid=apps-error]').exists()).toBe(false)
+      expect(w.find('[data-testid=app-1]').exists()).toBe(true)
     })
   })
 })

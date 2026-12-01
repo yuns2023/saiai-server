@@ -107,10 +107,11 @@ describe('card earnings', () => {
     expect(showsEarning(account({ market_status: 'listed' }), summary())).toBe(true)
     expect(showsEarning(account({ market_status: 'revoked' }), null)).toBe(true)
     expect(showsEarning(account({ market_status: 'unlisted' }), summary())).toBe(true)
-    // Never given sharing, or an older server that says nothing about sharing: nothing to say.
-    expect(showsEarning(account({ market_status: null }), summary())).toBe(false)
+    // Not sent at all (an older server), whatever the sharing state says or does not say: unknown, shown as "—".
+    expect(showsEarning(account({ market_status: null }), summary())).toBe(true)
     const { market_status: _m, ...old } = account()
-    expect(showsEarning(old, summary())).toBe(false)
+    expect(showsEarning(old, summary())).toBe(true)
+    expect(showsEarning(old, null)).toBe(true)
   })
 })
 

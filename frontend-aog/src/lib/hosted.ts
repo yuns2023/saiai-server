@@ -180,20 +180,14 @@ export function windowEarning(s: HostedUsageSummary | null | undefined): string 
   return typeof e === 'string' && parseDecimal(e) !== null ? e : null
 }
 
-/** The account has (or had) a sharing listing: listed now, back to self use, or revoked. */
-function everShared(a: Pick<OwnedAccount, 'market_status'>): boolean {
-  return a.market_status === 'listed' || a.market_status === 'unlisted' || a.market_status === 'revoked'
-}
-
 /**
- * Whether a card shows its earning line. Hidden only for a known zero on an account that is not shared
- * now, and when there is nothing to say (no earning sent for an account never given sharing, or an
- * older server that says nothing about sharing). A listed or once-listed account without a readable
- * earning shows the line as unknown ("—"), never as $0.
+ * Whether a card shows its earning line. Only a known zero on an account that is not shared hides it.
+ * No readable earning (an older server, or a field missing) always shows the line as unknown ("—"),
+ * whatever the sharing state says or does not say — never hidden as if it were $0.
  */
 export function showsEarning(a: Pick<OwnedAccount, 'market_status'>, s: HostedUsageSummary | null | undefined): boolean {
   const e = windowEarning(s)
-  if (e === null) return everShared(a)
+  if (e === null) return true
   return !isZeroDecimal(e) || a.market_status === 'listed'
 }
 

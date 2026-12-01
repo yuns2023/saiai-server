@@ -12,7 +12,7 @@ import { hostedApi, type OwnedAccount, type OwnedUsageItem } from '@/api'
 import type { ApiError } from '@/api/client'
 import HostedExactToggle from '@/components/HostedExactToggle.vue'
 import { intlLocale } from '@/i18n'
-import { cost, count, dateTime, daysAgo, shortTime, ymd } from '@/lib/format'
+import { cost, count, dateTime, daysAgo, moneyExact, shortTime, ymd } from '@/lib/format'
 import { accountTitle, localMidnight, MAX_SPAN_DAYS, rangeProblem, utcWindow } from '@/lib/hosted'
 import { useHostedStore } from '@/stores/hosted'
 
@@ -29,6 +29,12 @@ const hosted = useHostedStore()
 /** A call's time: short, or in full with the page's switch (phones have no hover for the title). */
 function when(iso: string): string {
   return hosted.showExact ? dateTime(iso, intlLocale()) : shortTime(iso, intlLocale())
+}
+
+/** A call's amount: rounded for reading, or the exact decimal with the page's switch. */
+function amount(v: number | null | undefined): string {
+  if (v == null) return '—'
+  return hosted.showExact ? moneyExact(v) : cost(v)
 }
 
 const selected = computed(() => props.accounts.find((a) => a.account_id === props.selectedId) ?? null)
@@ -236,14 +242,14 @@ onUnmounted(() => {
                 <td class="amount num text-ink-2">{{ count(r.output_tokens, intlLocale()) }}</td>
                 <td class="amount num text-ink-2">{{ count(r.cache_read_tokens, intlLocale()) }}</td>
                 <td class="amount num text-ink-2">{{ count(r.cache_creation_tokens, intlLocale()) }}</td>
-                <td class="amount num" data-testid="hosted-standard">{{ cost(r.standard_cost) }}</td>
+                <td class="amount num" data-testid="hosted-standard">{{ amount(r.standard_cost) }}</td>
                 <td class="max-w-[12rem] truncate" data-testid="hosted-caller">
                   <template v-if="r.is_self">
                     {{ t('hosted.callerSelf') }}<span v-if="r.api_key_name" class="text-ink-3"> · {{ r.api_key_name }}</span>
                   </template>
                   <span v-else class="text-ink-2">{{ t('hosted.callerOthers') }}</span>
                 </td>
-                <td class="amount num font-medium" data-testid="hosted-charged">{{ r.is_self ? cost(r.charged) : '—' }}</td>
+                <td class="amount num font-medium" data-testid="hosted-charged">{{ r.is_self ? amount(r.charged) : '—' }}</td>
               </tr>
             </tbody>
           </table>

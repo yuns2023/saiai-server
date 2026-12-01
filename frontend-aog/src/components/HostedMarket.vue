@@ -439,8 +439,9 @@ watch(
   { immediate: true }
 )
 
+/** "12/02 09:16（约 23 小时后）"; with the page's 显示完整金额和时间 switch, the full moment with seconds. */
 function when(iso: string): string {
-  return whenWithRelative(iso, intlLocale(), t)
+  return whenWithRelative(iso, intlLocale(), t, Date.now(), hosted.showExact)
 }
 
 /** A price change refused as too soon: its time comes from the error, else from the view read again. */
@@ -595,8 +596,6 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
   const accountId = props.view.account_id
   try {
     const view = await marketApi.setListing(accountId, body)
-    // Accepted: other accounts' tier ranks may have moved (whether or not this page is still on screen).
-    if (hosted.session() === session) hosted.notifyMarketWritten(accountId)
     // Signed out / another user meanwhile: this answer is not theirs to see. Page left: the page on
     // screen re-reads the account instead (finally below); this card neither applies nor announces it.
     if (hosted.session() !== session || !mounted) return
@@ -634,9 +633,13 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       // Answered after this page was left: the page on screen now re-reads this account.
       if (!mounted) hosted.notifyListingChanged(props.view.account_id)
     }
-    // Whatever the answer (also after this page was left): the write is over and the account list, which
-    // API keys and the overview judge from, is read again (a new session's store was reset already).
-    if (hosted.session() === session) hosted.endListingWrite()
+    // Whatever the answer (also after this page was left; a failed or lost reply may follow a committed write):
+    // the write is over, the account list (API keys, overview) is read again and the other accounts' tier
+    // ranks are hidden and read again. Nothing is re-sent. A new session's store was reset already.
+    if (hosted.session() === session) {
+      hosted.endListingWrite()
+      hosted.notifyMarketWritten(accountId)
+    }
   }
 }
 </script>

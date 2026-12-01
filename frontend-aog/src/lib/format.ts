@@ -182,21 +182,24 @@ type Translate = (key: string, values?: Record<string, unknown>) => string
 /**
  * A moment shown without seconds, with how far away it is: "12/02 09:16（约 23 小时后）". The year is
  * added when it is not this year; a time already passed (or unreadable) has no relative part.
+ * `full`: the whole moment with year and seconds ("2026/12/02 09:16:38（约 23 小时后）").
  */
-export function whenWithRelative(iso: string | null | undefined, locale: string, t: Translate, now = Date.now()): string {
+export function whenWithRelative(iso: string | null | undefined, locale: string, t: Translate, now = Date.now(), full = false): string {
   if (!iso) return '—'
   const at = Date.parse(iso)
   if (Number.isNaN(at)) return '—'
   const d = new Date(at)
   const sameYear = d.getFullYear() === new Date(now).getFullYear()
-  const abs = new Intl.DateTimeFormat(locale, {
-    ...(sameYear ? {} : { year: 'numeric' }),
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).format(d)
+  const abs = full
+    ? dateTime(iso, locale)
+    : new Intl.DateTimeFormat(locale, {
+        ...(sameYear ? {} : { year: 'numeric' }),
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).format(d)
   const ms = at - now
   if (ms <= 0) return abs
   const minutes = Math.ceil(ms / 60_000)

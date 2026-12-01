@@ -92,8 +92,6 @@ async function ownerAction(a: OwnedAccount, action: OwnerAction): Promise<void> 
       // The sharing block shows these states too (paused, stopping requested). Through the store, so a
       // page re-entered before this answer (not this one) re-reads the account too.
       hosted.notifyListingChanged(a.account_id)
-      // A paused account is no rank candidate: the other accounts' tier ranks may move.
-      hosted.notifyMarketWritten(a.account_id)
     }
   } catch (e) {
     if (hosted.session() !== session) return
@@ -101,7 +99,12 @@ async function ownerAction(a: OwnedAccount, action: OwnerAction): Promise<void> 
     app.notify('error', key === 'generic' ? t('hosted.ownerActionFailed') : t(`onboard.errors.${key}`))
     void loadAccounts(true)
   } finally {
-    if (hosted.session() === session) hosted.ownerBusy = null
+    if (hosted.session() === session) {
+      hosted.ownerBusy = null
+      // Whatever the answer (it may have been applied even when the reply failed): a paused account is no rank
+      // candidate, so the other accounts' tier ranks are hidden and read again (the action is never re-sent).
+      hosted.notifyMarketWritten(a.account_id)
+    }
   }
 }
 
@@ -183,9 +186,8 @@ async function loadMarketView(id: number, retried = false): Promise<void> {
     if (marketSeq.get(id) !== mine) return
     const shown = marketViews.value[id]
     if (shown && v.version < shown.version) {
+      // Not taken: a rank hidden as stale stays hidden (a newer own version does not prove the tier rank still holds).
       if (!retried) void loadMarketView(id, true)
-      // The view on screen is newer than this read (itself after the change): its rank stands.
-      else clearRankStale(id)
       return
     }
     marketViews.value = { ...marketViews.value, [id]: v }
@@ -288,56 +290,34 @@ const showRules = computed(() => marketRules.value || ownerRules.value)
 const onboardEnabled = computed(() => hosted.onboard?.enabled === true)
 /** The switch was checked once (either way): until then a requested 添加新号 tab is kept. */
 const configSettled = ref(false)
-const applications = ref<HostedApplication[]>([])
-const appsFailed = ref(false)
-/** Applications loaded at least once and the last read worked; until then the pending count is unknown. */
-const appsLoaded = ref(false)
-const appsSettled = ref(false)
+/**
+ * My applications live in the hosted store: one read at a time (shared with the store's own check after the
+ * switch is read), and the latest answer — list or error — is what this page shows.
+ */
+const applications = computed(() => hosted.applications)
+const appsFailed = computed(() => hosted.appsFailed)
+/** The last read worked; until then the pending count is unknown. */
+const appsLoaded = computed(() => hosted.appsLoaded)
+const appsSettled = computed(() => hosted.appsAnswered)
 /** null = unknown (not loaded yet, or the last read failed): never treated as zero. */
 const pendingCount = computed(() =>
   appsLoaded.value && !appsFailed.value ? applications.value.filter((a) => a.status === 'pending').length : null
 )
 
-/** Only the latest list answer is used; a local change bumps it too so an older read cannot undo it. */
-let appsSeq = 0
-
 /** `fresh`: after a change of mine (submit, cancel), a read started after it; otherwise shared with one in flight. */
-async function loadApplications(fresh = false): Promise<void> {
-  const seq = ++appsSeq
-  try {
-    const list = await hosted.fetchApplications(fresh)
-    if (seq !== appsSeq) return
-    applications.value = list
-    appsFailed.value = false
-    appsLoaded.value = true
-  } catch (e) {
-    if (seq !== appsSeq) return
-    // A server without self-onboarding has no such list.
-    if ((e as Partial<ApiError> | undefined)?.status === 404) {
-      applications.value = []
-      appsFailed.value = false
-      appsLoaded.value = true
-    } else appsFailed.value = true
-  } finally {
-    if (seq === appsSeq) appsSettled.value = true
-  }
-}
-
-function upsertApplication(a: HostedApplication): void {
-  appsSeq++
-  const rest = applications.value.filter((x) => x.id !== a.id)
-  applications.value = [a, ...rest]
+function loadApplications(fresh = false): void {
+  hosted.fetchApplications(fresh).catch(() => undefined)
 }
 
 function onSubmitted(a: HostedApplication): void {
-  upsertApplication(a)
-  void loadApplications(true)
+  hosted.noteApplication(a)
+  loadApplications(true)
 }
 
 /** `updated` is the server's answer for a cancel; null when it failed (state unknown). */
 function onApplicationChanged(updated: HostedApplication | null): void {
-  if (updated) upsertApplication(updated)
-  void loadApplications(true)
+  if (updated) hosted.noteApplication(updated)
+  loadApplications(true)
 }
 
 /* ---------- Tabs ---------- */

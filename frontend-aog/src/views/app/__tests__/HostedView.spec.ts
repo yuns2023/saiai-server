@@ -153,9 +153,9 @@ describe('HostedView', () => {
     expect(stats).toContain('近 7 天')
     expect(stats).toContain('3 次 · $1.23')
     // Other users' use is a count and its standard value — not income.
-    expect(card.findAll('[data-testid=hosted-others]').map((x) => x.text())).toEqual(['2 次 · 标准价值 $0.7000', '2 次 · 标准价值 $0.7000'])
-    // An older server sends no earning: no earning line (never a made-up $0).
-    expect(card.find('[data-testid=hosted-earning]').exists()).toBe(false)
+    expect(card.findAll('[data-testid=hosted-others-value]').map((x) => x.text())).toEqual(['标准价值 $0.7000', '标准价值 $0.7000'])
+    // An older server sends no earning: unknown, "—" (never a made-up $0, never hidden).
+    expect(card.findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 —', '你的收益 —'])
   })
 
   it('shows my service fee next to my own usage, only when the server reports it', async () => {
