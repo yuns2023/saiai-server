@@ -345,6 +345,55 @@ owner. Measured with Claude Code 2.1.326: on 404 or 503 `/context` falls back
 to a local estimate with no error shown; 404 is not retried, 503 is retried
 once per call.
 
+### Admin account list and the hosted-group owner prompt
+
+Server #278 / #280 (12-01).
+
+- **Listing tag.** Admin account payloads carry `market_listing`:
+  `{group_id, status: "listed", ask_rate: string | null}` while the account
+  is listed, else null (no owner or version fields; admin projections
+  only). The classic 账号管理 groups column shows it as a read-only tag
+  (例 `Pro/Standard · 共享 0.04`; a fixed tier shows `· 共享`) next to the
+  admin bindings, which are still the only groups in `group_ids` and in the
+  edit / copy / bulk forms — a listing is managed in 共享设置 only. After a
+  共享设置 save the row is re-read (the whole page when a group filter is
+  set), and list polls issued before the save are dropped.
+- **Owner prompt.** When the final admin bindings of a saved account that
+  has no owner contain exactly one user's hosted group (the group projection
+  carries `hosted_owner_user_id` / `hosted_owner_email` from
+  `hosted_owner_groups`, `hosted_owner_loaded=false` when that lookup
+  failed), the create / edit form asks 设为号主 / 只绑定分组. Two owners'
+  groups, an existing other owner, an unloaded group list or mapping, or
+  unknown default bindings only warn. Each submit carries its own snapshot
+  (groups, platform, type, choice) through the channel check, OAuth step 2
+  and every create of a batch; a check whose snapshot no longer matches the
+  form is dropped. The account is saved first; then
+  `PUT /admin/accounts/:id/owner` with `expect_hosted_group_id` runs per
+  created id; a failure keeps the saved account and only the owner step can
+  be retried; a timeout / 408 / 5xx re-reads (already that owner =
+  success).
+- **Guard.** With `expect_hosted_group_id`, after the account row lock
+  (`FOR NO KEY UPDATE`) the mapping of ALL the account's live
+  (`groups.deleted_at IS NULL`) `source='admin'` bindings must be exactly
+  `{(G, X)}` (ordinary groups may coexist), locked `FOR SHARE` in the order
+  mapping → group → binding; otherwise 409 `HOSTED_GROUP_OWNER_MISMATCH`
+  with no owner change and no event. Then the usual ownership-history
+  rules apply. Without the parameter the endpoint behaves as before.
+- **Binding writers lock the account first.** `BindGroups`, `AddToGroup`
+  and `BindAccountsToGroup` (group copy; account rows in id order) take the
+  account row lock before writing `account_groups`, so the guard's verdict
+  cannot change before it commits.
+- **Release condition.** Old and new Server binaries must not serve admin
+  traffic at the same time (an old binary ignores `expect_hosted_group_id`
+  and does not take these locks). ccyou.dev swaps a single container; after
+  a rollback, reload open admin pages.
+- **Known limitations.** Group copy's id-ordered account locks can deadlock
+  with the existing multi-row `UPDATE … WHERE id = ANY(...)` writers
+  (last-used flush, bulk edit); Postgres aborts one side and the operation
+  can be retried. `AddToGroup`'s lock is a no-op for an id that does not
+  exist yet. With the owner filter set, the admin list matches the group
+  filter only against admin bindings (pre-existing).
+
 ## Settings (系统设置 → 共享市场)
 
 `GET/PUT /api/v1/admin/settings` (flat keys). A PUT writes only the market
@@ -394,6 +443,9 @@ an admin.
 | GET | `/api/v1/admin/market/admissions/:id` | admin | Sale audit by admission id |
 | GET | `/api/v1/admin/settlement/reconcile` | admin | Now includes a `market` section |
 | GET / PUT | `/api/v1/admin/settings` | admin | `market_*` settings |
+| GET | `/api/v1/admin/accounts` (list / detail) | admin | Each account adds `market_listing` (see [Admin account list and the hosted-group owner prompt](#admin-account-list-and-the-hosted-group-owner-prompt)) |
+| GET | `/api/v1/admin/groups` | admin | Each group adds `hosted_owner_user_id`, `hosted_owner_email`, `hosted_owner_loaded` |
+| PUT | `/api/v1/admin/accounts/:id/owner` | admin | `{owner_user_id, expect_hosted_group_id?}`; with `expect_hosted_group_id` the assignment is guarded (409 `HOSTED_GROUP_OWNER_MISMATCH`) |
 
 The **sale audit** returns the admission row (with `pricing_mode`,
 `ask_rate`, `cap_rate`: the locked quote, admins only), the admission-time
@@ -416,6 +468,8 @@ purged by retention; the event columns are always present.
 | `MARKET_GROUP_NOT_ALLOWED` | 400 | Owner picked a tier that is not a live, active tier of the account's plan |
 | `MARKET_TIER_REQUIRED` | 400 | Owner omitted `group_id` while several tiers match the plan |
 | `MARKET_SWITCH_COOLDOWN` | 429 | Owner switch inside the cooldown; `Retry-After`, `metadata.next_switch_at` |
+| `HOSTED_GROUP_OWNER_MISMATCH` | 409 | Guarded owner assignment: the account's live admin bindings no longer map to exactly that hosted group of that owner; nothing written |
+| `INVALID_EXPECT_HOSTED_GROUP_ID` | 400 | `expect_hosted_group_id` present but not a positive integer, or sent with `owner_user_id: null` |
 | `MARKET_PLAN_UNKNOWN` | 400 | Approval / admin sharing settings: a well-formed plan no live, active tier has |
 | `MARKET_PLAN_INVALID` | 400 | Group save, approval, admin sharing settings: the plan is not a slug (whitespace included) |
 | `MARKET_PLAN_REQUIRES_TIER` | 400 | Group save: a plan on a group that is not a tier |
@@ -906,7 +960,7 @@ tier)`. The mode follows the database group row, never the request.
   seller-specific check: key moved, inactive or expired, cap missing (403),
   market or free pricing off, model rate 0. The request-time re-pricing
   just before the transaction is request-wide too (every seller shares the
-  price inputs): a configured model rate ≤ 0 ends it as
+  price inputs): a configured model rate ≤ 0 or non-finite ends it as
   `MARKET_MODEL_NOT_PRICED`, any other failure (no price entry, a lookup
   failure, the buyer's discount) as the retryable `price_unavailable` —
   never by trying the next seller.

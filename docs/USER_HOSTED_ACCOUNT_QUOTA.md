@@ -151,6 +151,13 @@ repositories, and send `Cache-Control: no-store`.
   fields:
   - `account_id`, `current`, `display_name` (`托管号 #<id>`), `platform`,
     `type`, `status`, `updated_at`, `stale`, `windows`.
+  - `application_name`, `upstream_email`, `market_status` (current accounts
+    only, always null on past ones; read in the same statement that decides
+    the account is current): the name the owner gave in their own approved
+    self-onboard application, the upstream login e-mail
+    (`extra.email_address`), and the owner's sharing listing status
+    (`listed` / `unlisted` / `revoked`, null = never configured). See
+    [HOSTED_SHARING_MARKET.md](HOSTED_SHARING_MARKET.md#api).
   - For current accounts, status and windows follow the snapshot rules of the
     group-based view above; the window cost and estimate fields are always
     null here. Past accounts have null `type`, `status` and `updated_at` and
@@ -159,7 +166,10 @@ repositories, and send `Cache-Control: no-store`.
     `self_service_fee`, `others_requests`, `others_standard_cost`. Standard
     cost is `usage_logs.total_cost`, the site's standard price. The service fee
     is what the owner was charged for their own hosted-metered requests
-    (`actual_cost` of rows with `metered_cost` set).
+    (`actual_cost` of rows with `metered_cost` set). `owner_earning`
+    (decimal string, may be "0" or negative) is what sales on the account
+    earned the owner in the window: the owner's accrue and reverse ledger
+    entries, by entry time, never read from usage rows.
 - `GET /api/v1/hosted/owned-accounts/:id/usage?start=&end=&limit=&cursor=`
   returns one page of calls served by the account, newest first, as
   `{"items": [...], "next_cursor": …}`:
@@ -177,17 +187,43 @@ repositories, and send `Cache-Control: no-store`.
 
 ### Page
 
-- Current accounts first, then past accounts (history only). Each row shows
-  the display label and a 24 h / 7 d table of the owner's own calls (自用)
-  against other users' calls (其他用户): request count and standard cost, plus
-  服务费 for the owner's own calls. Current accounts also show a status tag
-  and the platform and account type; past accounts show the platform when it
-  is still known.
+- Tabs (since Server #279, 12-01): 我的号 / 收益 / 调用记录 / 添加新号,
+  deep-linkable with `?tab=` (and `?account=<id>` for 调用记录). An explicit
+  tab wins; otherwise 我的号 when there is any account, and 添加新号 only
+  when it is confirmed that there are no current or past accounts and no
+  earnings ledger. A load failure never jumps to 添加新号.
+- 我的号: current accounts first, then past accounts (history only). The
+  card title is `application_name`, else `upstream_email`, else
+  `托管号 #<id>` (the id is always shown in the subtitle). Each card has a
+  24 h / 7 d table of the owner's own calls (自用) against other users' calls
+  (其他用户): request count and standard cost, plus 服务费 for the owner's own
+  calls; for other users the standard cost is labelled 标准价值 and is
+  followed by 你的收益 (`owner_earning`; "—" when the server did not send
+  it; hidden only for a known zero on a current account that was never
+  given sharing). Current accounts also show a status tag and the platform
+  and account type; past accounts show the platform when it is still known.
+  Account actions (暂停 / 恢复, 申请停止托管) and the sharing panel (price as
+  "x × 标准价 · 你实得 N%（按当前费率预计）", 同档报价排名, 改价, 切回自用 /
+  共享) are separate groups; the sharing rules are shown once at the top of
+  the tab, each card keeps its own next-allowed times and reasons. After any
+  sharing write or pause/resume (whatever its outcome) the other cards
+  re-read their rank and hide it until then.
+- 收益: the summary (frozen / available / converted) and a table per local
+  day × account (`GET /api/v1/hosted/earnings/daily`), with the per-entry
+  ledger behind 显示逐条明细. 显示完整金额和时间 shows exact amounts and full
+  times (also on mobile, not only on hover).
+- The Keys page and the overview say 你名下的 N 个托管号都在共享中 only when
+  every current account is `listed` and neither paused nor withdrawing; they
+  never claim a key cannot be used (the hosted group may hold other
+  accounts). The overview line counts 共享中 / 自用 / 暂停 / 停止中 and shows
+  我的号近 7 天出售收益（含冲正）(sum of the cards' `last_7d.owner_earning`, "—"
+  if any is missing); it never calls the wallet summary.
 - Current accounts also show their limit windows: utilization bar, reset time,
   "awaiting new data" (已过重置时间，等待新数据) for an elapsed window, the
   sample time and a stale tag.
-- Selecting an account lists its calls for today, 7 days, 30 days or a custom
-  range of up to 31 days, 50 rows at a time. The caller column says 自己 plus
+- 调用记录 (or 查看调用记录 on a card) lists the selected account's calls for
+  today, 7 days, 30 days or a custom range of up to 31 days, 50 rows at a
+  time. The caller column says 自己 plus
   the key name, or 其他用户. 实扣 (amount charged) is shown only for the
   owner's own calls.
 - Known gaps: the page has labels for the windows `five_hour`, `seven_day`,
