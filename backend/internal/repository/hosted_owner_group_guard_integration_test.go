@@ -298,6 +298,42 @@ func TestSetAccountOwnerForHostedGroupSeesConcurrentBindingChanges(t *testing.T)
 	})
 }
 
+// The guard locks the mapping before the bindings, so it cannot close a wait
+// cycle with an approval (mapping, then group) and a group delete (group,
+// then its bindings) running at the same time.
+func TestSetAccountOwnerForHostedGroupNoDeadlockWithApprovalAndGroupDelete(t *testing.T) {
+	ctx := context.Background()
+	f := newHostedGroupGuardFixture(t)
+	acc := f.account(t, f.gx)
+
+	approval := beginHolder(t)
+	approval.exec(t, "SELECT group_id FROM hosted_owner_groups WHERE user_id = $1 FOR UPDATE", f.x)
+	groupDelete := beginHolder(t)
+	groupDelete.exec(t, "SELECT id FROM groups WHERE id = $1 FOR UPDATE", f.gx)
+
+	guard := make(chan error, 1)
+	go func() { _, err := f.owners.SetAccountOwnerForHostedGroup(ctx, acc, f.x, f.gx, 1); guard <- err }()
+	waitBlockedBy(t, approval, guard)
+
+	approvalNext := make(chan error, 1)
+	go func() {
+		_, err := approval.tx.ExecContext(ctx, "SELECT id FROM groups WHERE id = $1 FOR UPDATE", f.gx)
+		approvalNext <- err
+	}()
+	waitBlockedBy(t, groupDelete, approvalNext)
+
+	// The group delete removes the bindings: nothing of them is held by the guard.
+	_, err := groupDelete.tx.ExecContext(ctx, "DELETE FROM account_groups WHERE group_id = $1", f.gx)
+	require.NoError(t, err)
+	require.NoError(t, groupDelete.tx.Commit())
+	require.NoError(t, finish(t, approvalNext))
+	require.NoError(t, approval.tx.Commit())
+
+	require.ErrorIs(t, finish(t, guard), service.ErrHostedGroupOwnerMismatch)
+	_, events := f.state(t, acc)
+	require.Zero(t, events)
+}
+
 // Every writer that adds admin bindings of an existing account takes the
 // account row lock first, so it cannot slip a hosted binding in between the
 // guard's check and its commit.
@@ -309,6 +345,9 @@ func TestAdminBindingWritersTakeTheAccountRowLock(t *testing.T) {
 		},
 		"BindAccountsToGroup": func(f *hostedGroupGuardFixture, acc int64) error {
 			return f.groups.BindAccountsToGroup(ctx, f.gy, []int64{acc})
+		},
+		"AddToGroup": func(f *hostedGroupGuardFixture, acc int64) error {
+			return f.accounts.AddToGroup(ctx, acc, f.gy, 2)
 		},
 	}
 	for name, write := range writers {

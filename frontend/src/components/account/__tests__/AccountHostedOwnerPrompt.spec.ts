@@ -26,18 +26,24 @@ import GroupSelector from '@/components/common/GroupSelector.vue'
 import HostedOwnerPromptDialog from '@/components/admin/account/HostedOwnerPromptDialog.vue'
 
 const groups = [
-  { id: 2, name: 'amanda 的托管组', platform: 'anthropic', hosted_owner_user_id: 7, hosted_owner_email: 'amanda@example.com' },
-  { id: 3, name: 'Claude 默认', platform: 'anthropic', hosted_owner_user_id: null, hosted_owner_email: null },
-  { id: 4, name: 'bob 的托管组', platform: 'anthropic', hosted_owner_user_id: 9, hosted_owner_email: 'bob@example.com' }
+  { id: 2, name: 'amanda 的托管组', platform: 'anthropic', hosted_owner_user_id: 7, hosted_owner_email: 'amanda@example.com', hosted_owner_loaded: true },
+  { id: 3, name: 'Claude 默认', platform: 'anthropic', hosted_owner_user_id: null, hosted_owner_email: null, hosted_owner_loaded: true },
+  { id: 4, name: 'bob 的托管组', platform: 'anthropic', hosted_owner_user_id: 9, hosted_owner_email: 'bob@example.com', hosted_owner_loaded: true }
 ] as any[]
+
+const deferred = <T>() => {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => { resolve = r })
+  return { promise, resolve }
+}
 const offer = { groupId: 2, groupName: 'amanda 的托管组', ownerUserId: 7, ownerEmail: 'amanda@example.com' }
 
 const BaseDialogStub = defineComponent({ props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' })
 const FlowStub = defineComponent({ name: 'OAuthAuthorizationFlow', methods: { reset() {} }, template: '<div />' })
 
-function mountCreate() {
+function mountCreate(groupList: any[] = groups) {
   return shallowMount(CreateAccountModal, {
-    props: { show: true, proxies: [], groups },
+    props: { show: true, proxies: [], groups: groupList },
     global: { stubs: { OAuthAuthorizationFlow: FlowStub, BaseDialog: BaseDialogStub } }
   })
 }
@@ -112,6 +118,36 @@ describe('CreateAccountModal hosted group owner', () => {
     await importSetupToken(w)
     expect(api.create).toHaveBeenCalledTimes(1)
     expect(w.emitted('owner-assign')).toBeUndefined()
+  })
+
+  it('judges an empty selection on the default group the server will bind', async () => {
+    const withDefault = [...groups, { id: 8, name: 'anthropic-default', platform: 'anthropic', hosted_owner_user_id: 7, hosted_owner_email: 'amanda@example.com', hosted_owner_loaded: true }]
+    const w = mountCreate(withDefault)
+    await submitStep1(w, [])
+    expect(prompt(w).props('question')).toMatchObject({ kind: 'offer', groupId: 8 })
+    await answer(w, 'assign')
+    await importSetupToken(w)
+    expect(api.create.mock.calls[0][0].group_ids).toEqual([])
+    expect(w.emitted('owner-assign')?.[0]?.[0]).toMatchObject({ groupId: 8, accounts: [{ id: 41 }] })
+  })
+
+  it('a create in flight keeps its own choice when the dialog is closed and reopened', async () => {
+    const pending = deferred<{ id: number; name: string }>()
+    api.create.mockImplementationOnce(() => pending.promise)
+    const w = mountCreate()
+    await submitStep1(w, [2])
+    await answer(w, 'assign')
+    await importSetupToken(w)
+    await w.setProps({ show: false })
+    await w.setProps({ show: true })
+    // The reopened form chooses "only bind" for its own account.
+    await submitStep1(w, [2])
+    await answer(w, 'bind_only')
+    await importSetupToken(w)
+    expect(w.emitted('owner-assign')).toBeUndefined()
+    pending.resolve({ id: 77, name: 'Hosted account' })
+    await flushPromises()
+    expect(w.emitted('owner-assign')).toEqual([[{ ...offer, accounts: [{ id: 77, name: 'Hosted account' }] }]])
   })
 
   it('batch create: hands over only the accounts actually created, once, and never replays creation', async () => {
@@ -207,6 +243,22 @@ describe('EditAccountModal hosted group owner', () => {
     back.getComponent(HostedOwnerPromptDialog).vm.$emit('choose', 'cancel')
     await flushPromises()
     expect(api.update).toHaveBeenCalledTimes(1)
+  })
+
+  it('each save carries its own choice: a slow "only bind" save is never set by a later "set as owner"', async () => {
+    const slow = deferred<any>()
+    api.update.mockImplementationOnce(() => slow.promise)
+    const w = mountEdit(account({ id: 12 }))
+    await save(w, [3, 2])
+    w.getComponent(HostedOwnerPromptDialog).vm.$emit('choose', 'bind_only')
+    await flushPromises()
+    await w.setProps({ account: account({ id: 13, name: 'other' }) })
+    await save(w, [3, 2])
+    w.getComponent(HostedOwnerPromptDialog).vm.$emit('choose', 'assign')
+    await flushPromises()
+    slow.resolve({ ...account(), id: 12 })
+    await flushPromises()
+    expect(w.emitted('owner-assign')).toEqual([[{ ...offer, accounts: [{ id: 13, name: 'other' }] }]])
   })
 
   it('a failed save hands nothing over', async () => {

@@ -2788,39 +2788,56 @@ const emit = defineEmits<{
 
 const appStore = useAppStore()
 
-// Hosted group owner (托管组号主): asked once before saving; applied by the parent, after
-// the save, to the accounts actually created (each create response) with that group.
+// Hosted group owner (托管组号主): asked once before saving (step 1). Each create records
+// into the choice current when it started (a session object, so closing, going back or
+// reopening never re-labels a request already sent); the parent sets the owner, after
+// the save, for exactly the accounts actually created with that group.
 const { question: hostedOwnerQuestion, choose: chooseHostedOwner, resolvePlan: resolveHostedOwnerPlan } = useHostedOwnerPrompt()
-const hostedOwnerPlan = ref<HostedOwnerOffer | null>(null)
-let hostedOwnerCreated: Array<{ id: number; name: string }> = []
+interface HostedOwnerSession {
+  offer: HostedOwnerOffer
+  created: Array<{ id: number; name: string }>
+}
+let hostedOwnerSession: HostedOwnerSession | null = null
+const pendingHostedOwnerSessions = new Set<HostedOwnerSession>()
+
+// The bindings a create really gets: with no group the server binds `<platform>-default`.
+const effectiveCreateGroupIds = (groupIds: number[] | undefined, platform: string): number[] =>
+  groupIds && groupIds.length > 0
+    ? groupIds
+    : props.groups.filter(g => g.platform === platform && g.name === `${platform}-default`).map(g => g.id)
 
 /** false = the admin went back: do not save. */
 const confirmHostedOwner = async (): Promise<boolean> => {
-  hostedOwnerPlan.value = null
-  const { proceed, plan } = await resolveHostedOwnerPlan({ groupIds: form.group_ids, groups: props.groups })
-  hostedOwnerPlan.value = plan
+  hostedOwnerSession = null
+  const { proceed, plan } = await resolveHostedOwnerPlan({
+    groupIds: effectiveCreateGroupIds(form.group_ids, form.platform),
+    groups: props.groups
+  })
+  hostedOwnerSession = plan ? { offer: plan, created: [] } : null
   return proceed
 }
 
 const createAccountRecorded = async (payload: CreateAccountRequest) => {
+  const session = hostedOwnerSession
   const created = await adminAPI.accounts.create(payload)
-  const plan = hostedOwnerPlan.value
   // A successful create has bound its groups (the server fails the request otherwise).
-  if (plan && created?.id && (payload.group_ids ?? []).includes(plan.groupId)) {
-    hostedOwnerCreated.push({ id: created.id, name: created.name || payload.name })
+  if (session && created?.id && effectiveCreateGroupIds(payload.group_ids, payload.platform).includes(session.offer.groupId)) {
+    session.created.push({ id: created.id, name: created.name || payload.name })
+    pendingHostedOwnerSessions.add(session)
   }
   return created
 }
 
 const notifyCreated = () => {
   emit('created')
-  const plan = hostedOwnerPlan.value
-  if (plan && hostedOwnerCreated.length > 0) {
-    const { groupId, groupName, ownerUserId, ownerEmail } = plan
-    emit('owner-assign', { groupId, groupName, ownerUserId, ownerEmail, accounts: hostedOwnerCreated })
+  for (const session of pendingHostedOwnerSessions) {
+    // splice: never handed over twice (a later batch retry reports only its own accounts).
+    const accounts = session.created.splice(0)
+    if (accounts.length === 0) continue
+    const { groupId, groupName, ownerUserId, ownerEmail } = session.offer
+    emit('owner-assign', { groupId, groupName, ownerUserId, ownerEmail, accounts })
   }
-  // Never handed over twice: a later batch retry reports only its own accounts.
-  hostedOwnerCreated = []
+  pendingHostedOwnerSessions.clear()
 }
 
 // OAuth composables
@@ -3537,8 +3554,8 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
 // Methods
 const resetForm = () => {
   step.value = 1
-  hostedOwnerPlan.value = null
-  hostedOwnerCreated = []
+  // Requests already sent keep their own session (see createAccountRecorded).
+  hostedOwnerSession = null
   form.name = ''
   form.notes = ''
   form.platform = 'anthropic'
@@ -3898,7 +3915,7 @@ const handleSubmit = async () => {
 const goBackToBasicInfo = () => {
   step.value = 1
   // The groups may change: asked again on the next submit.
-  hostedOwnerPlan.value = null
+  hostedOwnerSession = null
   oauth.resetState()
   openaiOAuth.resetState()
   geminiOAuth.resetState()

@@ -20,4 +20,22 @@ describe('stacked request and error dialogs', () => {
     list.unmount()
     expect(document.body.classList.contains('modal-open')).toBe(false)
   })
+
+  it('lets only the topmost dialog answer Escape (a prompt over a form)', async () => {
+    const form = mount(BaseDialog, { props: { show: true, title: 'Form' } })
+    const prompt = mount(BaseDialog, { props: { show: true, title: 'Prompt' } })
+    await nextTick()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(prompt.emitted('close')).toHaveLength(1)
+    expect(form.emitted('close')).toBeUndefined()
+    // A busy top dialog that ignores Escape still shields the one underneath.
+    await prompt.setProps({ closeOnEscape: false })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(form.emitted('close')).toBeUndefined()
+    await prompt.setProps({ show: false })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(form.emitted('close')).toHaveLength(1)
+    prompt.unmount()
+    form.unmount()
+  })
 })

@@ -95,6 +95,15 @@ describe('HostedOwnerAssignDialog', () => {
     expect(row(wrapper, 62).text()).toContain('admin.accounts.hostedOwner.rereadFailed')
   })
 
+  it('re-reads after an HTTP 408 timeout like after no answer', async () => {
+    api.setAccountOwner.mockRejectedValueOnce({ status: 408, message: 'timeout' })
+    api.getById.mockResolvedValueOnce({ id: 65, owner_user_id: 7, owner_email: 'amanda@example.com' })
+    const wrapper = mountDialog([request([65])])
+    await flushPromises()
+    expect(api.getById).toHaveBeenCalledWith(65)
+    expect(row(wrapper, 65).attributes('data-status')).toBe('success')
+  })
+
   it('explains a transfer refusal and never re-reads a definite refusal', async () => {
     api.setAccountOwner.mockRejectedValueOnce({ status: 409, reason: 'ACCOUNT_OWNER_TRANSFER_FORBIDDEN', message: 'x' })
     const wrapper = mountDialog([request([71])])

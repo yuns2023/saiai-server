@@ -2065,9 +2065,8 @@ const emit = defineEmits<{
 }>()
 
 // Hosted group owner (托管组号主): asked before saving when the admin bindings change;
-// applied by the parent after a successful save.
+// the choice travels with that one submission and is applied by the parent after its save.
 const { question: hostedOwnerQuestion, choose: chooseHostedOwner, resolvePlan: resolveHostedOwnerPlan } = useHostedOwnerPrompt()
-let hostedOwnerPlan: HostedOwnerOffer | null = null
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -3247,16 +3246,14 @@ const handleClose = () => {
   emit('close')
 }
 
-const submitUpdateAccount = async (accountID: number, updatePayload: Record<string, unknown>) => {
+const submitUpdateAccount = async (accountID: number, updatePayload: Record<string, unknown>, ownerPlan: HostedOwnerOffer | null = null) => {
   submitting.value = true
   try {
     const updatedAccount = await adminAPI.accounts.update(accountID, withMixedChannelConfirmFlag(updatePayload))
     appStore.showSuccess(t('admin.accounts.accountUpdated'))
     emit('updated', updatedAccount)
-    const plan = hostedOwnerPlan
-    hostedOwnerPlan = null
-    if (plan && ((updatePayload.group_ids as number[] | undefined) ?? []).includes(plan.groupId)) {
-      const { groupId, groupName, ownerUserId, ownerEmail } = plan
+    if (ownerPlan && ((updatePayload.group_ids as number[] | undefined) ?? []).includes(ownerPlan.groupId)) {
+      const { groupId, groupName, ownerUserId, ownerEmail } = ownerPlan
       emit('owner-assign', { groupId, groupName, ownerUserId, ownerEmail, accounts: [{ id: accountID, name: updatedAccount?.name || String(updatePayload.name ?? '') }] })
     }
     handleClose()
@@ -3266,7 +3263,7 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
         message: error.message,
         onConfirm: async () => {
           mixedChannelConfirmed.value = true
-          await submitUpdateAccount(accountID, updatePayload)
+          await submitUpdateAccount(accountID, updatePayload, ownerPlan)
         }
       })
       return
@@ -3750,16 +3747,15 @@ const handleSubmit = async () => {
       currentOwnerEmail: props.account.owner_email
     })
     if (!proceed) return
-    hostedOwnerPlan = plan
 
     const canContinue = await ensureMixedChannelConfirmed(async () => {
-      await submitUpdateAccount(accountID, updatePayload)
+      await submitUpdateAccount(accountID, updatePayload, plan)
     })
     if (!canContinue) {
       return
     }
 
-    await submitUpdateAccount(accountID, updatePayload)
+    await submitUpdateAccount(accountID, updatePayload, plan)
   } catch (error: any) {
     appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
   }

@@ -68,8 +68,8 @@ func parseOwnerUserIDBody(c *gin.Context) (*int64, error) {
 }
 
 // parseOwnerBody reads owner_user_id (required: positive integer or null)
-// and the optional expect_hosted_group_id (0 = absent or null; else a
-// positive integer, only with a non-null owner).
+// and the optional expect_hosted_group_id (0 = key absent; when present it
+// must be a positive integer, with a non-null owner).
 func parseOwnerBody(c *gin.Context) (*int64, int64, error) {
 	var body map[string]json.RawMessage
 	decoder := json.NewDecoder(c.Request.Body)
@@ -95,8 +95,10 @@ func parseOwnerBody(c *gin.Context) (*int64, int64, error) {
 		}
 		owner = &id
 	}
+	// Present means guarded: an explicit null (or any non-positive value) is
+	// rejected, never read as "absent" (that would drop the guard).
 	var expect int64
-	if rawExpect, present := body["expect_hosted_group_id"]; present && !isJSONNull(rawExpect) {
+	if rawExpect, present := body["expect_hosted_group_id"]; present {
 		id, ok := parsePositiveJSONInt(rawExpect)
 		if !ok || owner == nil {
 			return nil, 0, service.ErrHostedOwnerInvalidExpectGroup

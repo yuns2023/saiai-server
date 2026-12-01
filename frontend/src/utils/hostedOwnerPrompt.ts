@@ -49,17 +49,18 @@ export function decideHostedOwner(input: HostedOwnerDecisionInput): HostedOwnerD
   const hosted: HostedGroupRef[] = []
   for (const id of groupIds) {
     const group = byId.get(id)
-    // Absent key = an older server or a group outside the loaded list: unknown.
-    if (!group || group.hosted_owner_user_id === undefined) {
+    // A group outside the loaded list, an older server, or a failed owner lookup: unknown.
+    if (!group || group.hosted_owner_loaded !== true) {
       notLoaded.push(id)
       continue
     }
-    if (group.hosted_owner_user_id !== null && group.hosted_owner_user_id > 0) {
+    const ownerUserId = group.hosted_owner_user_id
+    if (typeof ownerUserId === 'number' && ownerUserId > 0) {
       hosted.push({
         groupId: id,
         groupName: group.name,
-        ownerUserId: group.hosted_owner_user_id,
-        ownerEmail: group.hosted_owner_email || `#${group.hosted_owner_user_id}`
+        ownerUserId,
+        ownerEmail: group.hosted_owner_email || `#${ownerUserId}`
       })
     }
   }

@@ -299,7 +299,7 @@
     </TablePageLayout>
     <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="reload" @owner-assign="handleOwnerAssign" />
     <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" @owner-assign="handleOwnerAssign" />
-    <HostedOwnerAssignDialog :requests="ownerAssignRequests" @close="ownerAssignRequests = []" @updated="handleOwnerUpdated" />
+    <HostedOwnerAssignDialog :requests="ownerAssignRequests" @close="closeOwnerAssign" @updated="handleOwnerUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <AccountActionMenu :show="menu.show" :account="menu.acc" :position="menu.pos" @close="menu.show = false" @stats="handleViewStats" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @clear-quota-snapshot="handleClearQuotaSnapshot" @quota-window-restart="handleQuotaWindowRestart" @reset-quota="handleResetQuota" @codex-reset="handleCodexReset" @set-owner="handleSetOwner" @market="handleMarket" />
@@ -1416,6 +1416,12 @@ const handleSetOwner = (account: Account) => { ownerAcc.value = account; showOwn
 const ownerAssignRequests = ref<HostedOwnerAssignRequest[]>([])
 const handleOwnerAssign = (request: HostedOwnerAssignRequest) => {
   ownerAssignRequests.value = [...ownerAssignRequests.value, request]
+}
+// The list reload started by the save may have read the rows before the owner step:
+// reload once more after it (every write has finished when the dialog can close).
+const closeOwnerAssign = () => {
+  ownerAssignRequests.value = []
+  reload()
 }
 const closeOwnerModal = () => { showOwner.value = false; ownerAcc.value = null }
 const handleMarket = (account: Account) => { marketAcc.value = account; showMarket.value = true }

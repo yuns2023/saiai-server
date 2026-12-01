@@ -169,10 +169,12 @@ type AdminGroup struct {
 	// MarketPlan: the plan (套餐) slug of a market tier (null = none).
 	MarketPlan *string `json:"market_plan"`
 	// HostedOwnerUserID / HostedOwnerEmail: the user whose hosted group this
-	// is (hosted_owner_groups); null for other groups. Set by the admin group
-	// handlers only, never part of the public Group.
+	// is (hosted_owner_groups); null for other groups. HostedOwnerLoaded is
+	// false when that lookup failed (null then means "unknown", not "none").
+	// Set by the admin group handlers only, never part of the public Group.
 	HostedOwnerUserID *int64  `json:"hosted_owner_user_id"`
 	HostedOwnerEmail  *string `json:"hosted_owner_email"`
+	HostedOwnerLoaded bool    `json:"hosted_owner_loaded"`
 
 	InputModerationEnabled           bool                           `json:"input_moderation_enabled"`
 	InputModerationAutoDisableUser   bool                           `json:"input_moderation_auto_disable_user"`

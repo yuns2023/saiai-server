@@ -844,7 +844,8 @@ export async function setAccountOwner(
   options?: { expectHostedGroupId?: number }
 ): Promise<AccountOwnerResult> {
   const body: Record<string, number | null> = { owner_user_id: ownerUserId }
-  if (options?.expectHostedGroupId) body.expect_hosted_group_id = options.expectHostedGroupId
+  // Sent whenever given (an invalid value gets the server's 400, never a silent unguarded write).
+  if (options && options.expectHostedGroupId !== undefined) body.expect_hosted_group_id = options.expectHostedGroupId
   const { data } = await apiClient.put<AccountOwnerResult>(`/admin/accounts/${id}/owner`, body)
   return data
 }

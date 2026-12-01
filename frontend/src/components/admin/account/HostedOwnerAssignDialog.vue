@@ -126,7 +126,8 @@ async function assign(row: Row) {
     return
   } catch (value) {
     const status = (value as { status?: number } | null)?.status ?? 0
-    if (status >= 400 && status < 500) {
+    // 408 is a timeout like no answer at all: re-read below.
+    if (status >= 400 && status < 500 && status !== 408) {
       // A definite refusal: nothing was written.
       row.status = 'conflict'
       row.reason = errorReason(row, value)

@@ -34,8 +34,9 @@ func (h *GroupHandler) SetHostedOwnerService(s *service.HostedOwnerService) {
 
 // adminGroups maps groups to the admin DTO with their hosted group owner.
 // The owner lookup is best effort (display and the account dialogs' owner
-// prompt only; the guarded owner write re-checks the mapping): on failure
-// the groups go out with null owners, which only hides the prompt.
+// prompt; the guarded owner write re-checks the mapping): on failure the
+// groups still load, with hosted_owner_loaded=false so the dialogs treat
+// the owners as unknown (warning only), never as "no hosted group".
 func (h *GroupHandler) adminGroups(ctx context.Context, groups []service.Group) []dto.AdminGroup {
 	out := make([]dto.AdminGroup, 0, len(groups))
 	ids := make([]int64, 0, len(groups))
@@ -52,6 +53,7 @@ func (h *GroupHandler) adminGroups(ctx context.Context, groups []service.Group) 
 		return out
 	}
 	for i := range out {
+		out[i].HostedOwnerLoaded = true
 		if owner, ok := owners[out[i].ID]; ok {
 			userID, email := owner.UserID, owner.Email
 			out[i].HostedOwnerUserID = &userID

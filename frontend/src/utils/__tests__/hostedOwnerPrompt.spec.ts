@@ -6,7 +6,9 @@ const group = (id: number, name: string, owner?: { id: number; email: string } |
   ({
     id,
     name,
-    ...(owner === undefined ? {} : { hosted_owner_user_id: owner?.id ?? null, hosted_owner_email: owner?.email ?? null })
+    ...(owner === undefined
+      ? {}
+      : { hosted_owner_user_id: owner?.id ?? null, hosted_owner_email: owner?.email ?? null, hosted_owner_loaded: true })
   }) as unknown as AdminGroup
 
 const amanda = group(2, 'amanda 的托管组', { id: 7, email: 'amanda@example.com' })
@@ -55,6 +57,9 @@ describe('decideHostedOwner', () => {
     expect(decideHostedOwner({ groupIds: [2, 5], groups: [...groups, group(5, 'old')] })).toEqual({ kind: 'warn_not_loaded', groupIds: [5] })
     expect(decideHostedOwner({ groupIds: [2, 99], groups })).toEqual({ kind: 'warn_not_loaded', groupIds: [99] })
     expect(decideHostedOwner({ groupIds: [2], groups: [] })).toEqual({ kind: 'warn_not_loaded', groupIds: [2] })
+    // The server's owner lookup failed: null owners there mean "unknown", not "ordinary".
+    const failed = { ...ordinary, hosted_owner_loaded: false } as AdminGroup
+    expect(decideHostedOwner({ groupIds: [3], groups: [failed] })).toEqual({ kind: 'warn_not_loaded', groupIds: [3] })
   })
 
   it('falls back to the user id when the email is missing', () => {

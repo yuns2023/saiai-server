@@ -29,12 +29,10 @@ func TestParseOwnerBodyExpectHostedGroup(t *testing.T) {
 	require.Equal(t, int64(5), *owner)
 	require.Equal(t, int64(9), expect)
 
-	for _, body := range []string{`{"owner_user_id": 5}`, `{"owner_user_id": 5, "expect_hosted_group_id": null}`} {
-		owner, expect, err = parse(body)
-		require.NoError(t, err, body)
-		require.Equal(t, int64(5), *owner, body)
-		require.Zero(t, expect, body)
-	}
+	owner, expect, err = parse(`{"owner_user_id": 5}`)
+	require.NoError(t, err)
+	require.Equal(t, int64(5), *owner)
+	require.Zero(t, expect, "absent key: the manual assignment")
 	owner, expect, err = parse(`{"owner_user_id": null}`)
 	require.NoError(t, err)
 	require.Nil(t, owner)
@@ -49,6 +47,9 @@ func TestParseOwnerBodyExpectHostedGroup(t *testing.T) {
 		`{"owner_user_id": 5, "expect_hosted_group_id": true}`,
 		`{"owner_user_id": 5, "expect_hosted_group_id": [9]}`,
 		`{"owner_user_id": null, "expect_hosted_group_id": 9}`,
+		// An explicit null never drops the guard.
+		`{"owner_user_id": 5, "expect_hosted_group_id": null}`,
+		`{"owner_user_id": null, "expect_hosted_group_id": null}`,
 	} {
 		_, _, err := parse(body)
 		require.ErrorIs(t, err, service.ErrHostedOwnerInvalidExpectGroup, body)
@@ -130,11 +131,18 @@ func TestSetOwnerRoutesExpectHostedGroup(t *testing.T) {
 	require.Equal(t, int64(5), *repo.plainOwner)
 	require.Len(t, repo.guardCalls, 2)
 
-	rec = put(`{"owner_user_id": null, "expect_hosted_group_id": 9}`)
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-	require.Contains(t, rec.Body.String(), "INVALID_EXPECT_HOSTED_GROUP_ID")
+	for _, body := range []string{
+		`{"owner_user_id": null, "expect_hosted_group_id": 9}`,
+		`{"owner_user_id": 5, "expect_hosted_group_id": null}`,
+		`{"owner_user_id": null, "expect_hosted_group_id": null}`,
+		`{"owner_user_id": 5, "expect_hosted_group_id": 0}`,
+	} {
+		rec = put(body)
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+		require.Contains(t, rec.Body.String(), "INVALID_EXPECT_HOSTED_GROUP_ID", body)
+	}
 	require.Len(t, repo.guardCalls, 2)
-	require.Equal(t, 1, repo.plainCalls)
+	require.Equal(t, 1, repo.plainCalls, "an invalid precondition never falls back to the unguarded write")
 }
 
 func dataOf(t *testing.T, rec *httptest.ResponseRecorder) string {
@@ -177,6 +185,9 @@ func TestAdminGroupsCarryHostedOwner(t *testing.T) {
 		require.Len(t, items, 2)
 		require.JSONEq(t, `7`, string(items[0]["hosted_owner_user_id"]))
 		require.JSONEq(t, `"amanda@example.invalid"`, string(items[0]["hosted_owner_email"]))
+		for _, item := range items {
+			require.JSONEq(t, `true`, string(item["hosted_owner_loaded"]))
+		}
 		for _, key := range []string{"hosted_owner_user_id", "hosted_owner_email"} {
 			raw, ok := items[1][key]
 			require.True(t, ok, "%s must be present (null) on other groups", key)
@@ -194,10 +205,12 @@ func TestAdminGroupsCarryHostedOwner(t *testing.T) {
 	require.JSONEq(t, `7`, string(one["hosted_owner_user_id"]))
 	require.Equal(t, []int64{2, 3}, repo.groupLookups[0], "one lookup per list")
 
-	// A failed lookup leaves the owners null; the list itself still loads.
+	// A failed lookup: the list still loads, marked "owners unknown".
 	repo.groupErr = errors.New("db down")
 	items := owners(get("/api/v1/admin/groups/all"))
 	require.Equal(t, "null", string(items[0]["hosted_owner_user_id"]))
+	require.JSONEq(t, `false`, string(items[0]["hosted_owner_loaded"]))
+	require.JSONEq(t, `false`, string(items[1]["hosted_owner_loaded"]))
 
 	// Public projection: no owner keys.
 	raw, err := json.Marshal(dto.GroupFromService(&adminSvc.groups[0]))

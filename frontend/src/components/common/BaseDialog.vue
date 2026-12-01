@@ -108,8 +108,12 @@ const handleClose = () => {
   }
 }
 
+// Only the most recently opened dialog answers Escape: a stacked dialog (a prompt over a
+// form) must not close the one underneath with the same key press.
+const isTopmost = () => [...openDialogs].pop() === scrollLockID
+
 const handleEscape = (event: KeyboardEvent) => {
-  if (props.show && props.closeOnEscape && event.key === 'Escape') {
+  if (props.show && props.closeOnEscape && event.key === 'Escape' && isTopmost()) {
     emit('close')
   }
 }
