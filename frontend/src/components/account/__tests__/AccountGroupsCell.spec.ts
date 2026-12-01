@@ -71,17 +71,22 @@ describe('AccountGroupsCell', () => {
 
   it('keeps the listing visible when the admin groups collapse', () => {
     const wrapper = mount(AccountGroupsCell, { props: { groups, marketListing: askListing, groupCatalog: catalog } })
-    // maxDisplay 4 = listing tag + 2 groups + the "+N" button.
+    // The tag fills the first of the two visible lines; the second holds one
+    // group and the "+N" button, so nothing is clipped without being counted.
     expect(tag(wrapper).exists()).toBe(true)
-    expect(wrapper.findAllComponents(GroupBadge)).toHaveLength(2)
-    expect(wrapper.find('button').text()).toBe('+6')
+    expect(wrapper.findAllComponents(GroupBadge)).toHaveLength(1)
+    expect(wrapper.find('button').text()).toBe('+7')
     // The tag comes first so the two-line clamp never hides it.
     const row = wrapper.find('.max-h-14')
     expect(row.element.firstElementChild?.getAttribute('data-testid')).toBe('account-market-listing')
 
-    const few = mount(AccountGroupsCell, { props: { groups: groups.slice(0, 3), marketListing: askListing, groupCatalog: catalog } })
-    expect(few.findAllComponents(GroupBadge)).toHaveLength(3)
-    expect(few.find('button').exists()).toBe(false)
+    const two = mount(AccountGroupsCell, { props: { groups: groups.slice(0, 2), marketListing: askListing, groupCatalog: catalog } })
+    expect(two.findAllComponents(GroupBadge)).toHaveLength(2)
+    expect(two.find('button').exists()).toBe(false)
+
+    const three = mount(AccountGroupsCell, { props: { groups: groups.slice(0, 3), marketListing: askListing, groupCatalog: catalog } })
+    expect(three.findAllComponents(GroupBadge)).toHaveLength(1)
+    expect(three.find('button').text()).toBe('+2')
   })
 
   it('renders nothing for no groups and no listing (or a non-listed value)', () => {

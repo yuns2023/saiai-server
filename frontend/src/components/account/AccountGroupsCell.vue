@@ -137,8 +137,9 @@ const listingTag = computed(() => {
     : t('admin.accounts.marketListingTagFixed', { name })
 })
 
-// 折叠时可放管理员分组的位置（挂牌标签占一个）
-const groupSlots = computed(() => Math.max(1, props.maxDisplay - (listingTag.value ? 1 : 0)))
+// 折叠时可放管理员分组的位置：挂牌标签（max-w-40）在 max-w-56 的格子里独占一行，
+// 即占两个分组徽章（max-w-24）的位置，这样 +N 按钮始终留在可见的两行内
+const groupSlots = computed(() => Math.max(1, props.maxDisplay - (listingTag.value ? 2 : 0)))
 
 // 显示的分组（最多显示 maxDisplay 个）
 const displayGroups = computed(() => {
