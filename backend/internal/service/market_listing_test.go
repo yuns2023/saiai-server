@@ -304,6 +304,8 @@ type fakeMarketRepo struct {
 	cooldowns    []int
 	nextAsk      *time.Time
 	askIntervals []int
+	askRank      *MarketAskRank
+	rankQueries  [][2]int64
 }
 
 func (f *fakeMarketRepo) GetListing(context.Context, int64) (*MarketListing, error) {
@@ -341,6 +343,10 @@ func (f *fakeMarketRepo) NextOwnerSwitchAt(_ context.Context, _ int64, hours int
 func (f *fakeMarketRepo) NextAskChangeAt(_ context.Context, _ int64, minutes int) (*time.Time, error) {
 	f.askIntervals = append(f.askIntervals, minutes)
 	return f.nextAsk, nil
+}
+func (f *fakeMarketRepo) OwnerAskRank(_ context.Context, owner, accountID int64) (*MarketAskRank, error) {
+	f.rankQueries = append(f.rankQueries, [2]int64{owner, accountID})
+	return f.askRank, nil
 }
 func (f *fakeMarketRepo) AdminConfigure(_ context.Context, p MarketAdminConfigureParams) (*MarketListing, error) {
 	f.lastCfg = &p

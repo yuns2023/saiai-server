@@ -269,6 +269,10 @@ type MarketListingRepository interface {
 	// NextAskChangeAt: when the listing's ask may change again (database
 	// time; interval from the event that set the current ask), nil = now.
 	NextAskChangeAt(ctx context.Context, accountID int64, intervalMinutes int) (*time.Time, error)
+	// OwnerAskRank ranks the account by ask in its tier in one statement
+	// (see MarketAskRank / OwnerMarketView.AskRank); nil when ownerUserID's
+	// listing of the account is not a rank candidate.
+	OwnerAskRank(ctx context.Context, ownerUserID, accountID int64) (*MarketAskRank, error)
 	AdminConfigure(ctx context.Context, p MarketAdminConfigureParams) (*MarketListing, error)
 	// AdminRevoke returns ErrMarketListingNotFound when there is no listing.
 	AdminRevoke(ctx context.Context, accountID, adminUserID int64) (*MarketListing, error)

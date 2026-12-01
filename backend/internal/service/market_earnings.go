@@ -185,6 +185,10 @@ type OwnerEarningRepository interface {
 	// AdminSummaries lists owners with ledger rows (ownerUserID filters to
 	// one), ordered by owner id.
 	AdminSummaries(ctx context.Context, ownerUserID *int64, offset, limit int) ([]AdminOwnerEarningSummary, int64, time.Time, error)
+	// DailyEarnings aggregates one owner's (> 0) accrue and reverse entries
+	// per day of q.Days and account, newest day first (see
+	// market_earnings_daily.go).
+	DailyEarnings(ctx context.Context, q OwnerEarningDailyQuery) ([]OwnerEarningDailyRow, error)
 }
 
 // MarketSaleAudit is GET /api/v1/admin/market/admissions/:id: the
@@ -324,10 +328,12 @@ type OwnerEarningService struct {
 	settingRepo          SettingRepository
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 	billingCacheService  *BillingCacheService
+	// now is the as_of of the daily view (nil = time.Now).
+	now func() time.Time
 }
 
 func NewOwnerEarningService(repo OwnerEarningRepository, settingRepo SettingRepository, authCacheInvalidator APIKeyAuthCacheInvalidator, billingCacheService *BillingCacheService) *OwnerEarningService {
-	return &OwnerEarningService{repo: repo, settingRepo: settingRepo, authCacheInvalidator: authCacheInvalidator, billingCacheService: billingCacheService}
+	return &OwnerEarningService{repo: repo, settingRepo: settingRepo, authCacheInvalidator: authCacheInvalidator, billingCacheService: billingCacheService, now: time.Now}
 }
 
 // ParseOwnerEarningConvertAmount accepts a plain positive decimal with at

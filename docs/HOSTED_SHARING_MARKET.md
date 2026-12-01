@@ -381,6 +381,7 @@ an admin.
 | PUT | `/api/v1/hosted/owned-accounts/:id/market` | owner | `{listed:true, group_id?}` 共享; `{listed:false}` 自用 |
 | GET | `/api/v1/hosted/earnings` | owner | Frozen / available / converted, `min_convert`, `as_of` |
 | GET | `/api/v1/hosted/earnings/entries?cursor=&limit=` | owner | Own ledger, keyset by entry id, limit 1–100 (default 20) |
+| GET | `/api/v1/hosted/earnings/daily?days=&timezone=` | owner | Own accrue + reverse per local day × account (`days` 1–31, default 30; unknown timezone → server's) |
 | POST | `/api/v1/hosted/earnings/convert` | owner | `{amount, request_id (UUID)}` → balance |
 | POST / PUT | `/api/v1/admin/groups`, `/api/v1/admin/groups/:id` | admin | `market_tier`, `market_plan` on group create / update |
 | POST | `/api/v1/admin/hosted-applications/:id/approve` | admin | optional `market_plan`: the approval creates the listing (自用) |
@@ -743,6 +744,23 @@ listed in an ask tier), `next_ask_change_at` (database time rounded up, null
 `allowed_tiers` while free pricing is off but do not count as listable
 (`no_allowed_tier` when nothing else is). The admin listing view adds
 `listing.ask_rate`.
+
+The owner view also carries `owner_share_rate` (1 − the current
+`market_platform_cut_rate`, 4 decimals; display only, a sale splits with the
+rate read when it settles) and `ask_rank` / `ask_rank_total`: 1 + the
+candidates of the same tier with a strictly lower ask (equal asks share a
+place) and the candidate count including itself. A candidate is listed with
+an ask on a live, active, schedulable account its owner has not paused; both
+fields are null unless the owner's own listing is one. No other seller's
+price, account or owner is returned, and the rank is not a dispatch order.
+
+The owned-accounts list (`GET /api/v1/hosted/owned-accounts`) labels
+current accounts with `application_name` (the owner's own approved
+application), `upstream_email` (`extra.email_address`) and `market_status`
+(the owner's listing status; null = never configured) — always null on past
+accounts — and gives every card `last_24h.owner_earning` /
+`last_7d.owner_earning`: the owner's accrue + reverse ledger entries of the
+account created in the window (decimal string, may be negative).
 
 **Keys.** `market_max_rate` (the cap) on user key create / update
 (absent = keep, null or `""` = clear, a value = set) is validated against

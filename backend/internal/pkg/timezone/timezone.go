@@ -135,6 +135,18 @@ func ParseInUserLocation(layout, value, userTZ string) (time.Time, error) {
 	return time.ParseInLocation(layout, value, loc)
 }
 
+// UserLocation returns the user's timezone location.
+// If userTZ is empty or invalid, falls back to the configured server timezone
+// (the same rule as the *InUserLocation helpers).
+func UserLocation(userTZ string) *time.Location {
+	if userTZ != "" {
+		if userLoc, err := time.LoadLocation(userTZ); err == nil {
+			return userLoc
+		}
+	}
+	return Location()
+}
+
 // NowInUserLocation returns the current time in the user's timezone.
 // If userTZ is empty or invalid, falls back to the configured server timezone.
 func NowInUserLocation(userTZ string) time.Time {

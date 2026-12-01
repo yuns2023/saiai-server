@@ -306,6 +306,56 @@ func (r *marketListingRepository) NextAskChangeAt(ctx context.Context, accountID
 	return next, err
 }
 
+// marketAskRankCandidate is the rank candidate predicate for listing alias
+// l and account alias a: listed with an ask in a tier, on a live, active,
+// schedulable account whose owner has not paused it (a paused account
+// serves nobody). Used for the ranked listing and its competitors alike.
+func marketAskRankCandidate(l, a string) string {
+	return fmt.Sprintf(`%[1]s.status = 'listed'
+		AND %[1]s.ask_rate IS NOT NULL
+		AND %[1]s.selected_group_id IS NOT NULL
+		AND %[2]s.deleted_at IS NULL
+		AND %[2]s.status = 'active'
+		AND %[2]s.schedulable
+		AND %[2]s.owner_paused_at IS NULL`, l, a)
+}
+
+// OwnerAskRank: one statement. "me" pins the tier and ask from the owner's
+// own listing of the account (listing owner and account owner both =
+// ownerUserID, and a rank candidate itself); without it there is no row.
+// rank = 1 + candidates of the same tier with a strictly lower ask (equal
+// asks share a place); total counts every candidate, itself included.
+func (r *marketListingRepository) OwnerAskRank(ctx context.Context, ownerUserID, accountID int64) (*service.MarketAskRank, error) {
+	if ownerUserID <= 0 || accountID <= 0 {
+		return nil, nil
+	}
+	var out service.MarketAskRank
+	err := scanSingleRow(ctx, r.db, `
+		WITH me AS (
+			SELECT l.selected_group_id, l.ask_rate
+			FROM account_market_listings l
+			JOIN accounts a ON a.id = l.account_id
+			WHERE l.account_id = $1
+			  AND l.owner_user_id = $2
+			  AND a.owner_user_id = $2
+			  AND `+marketAskRankCandidate("l", "a")+`
+		)
+		SELECT 1 + COUNT(*) FILTER (WHERE c.ask_rate < me.ask_rate), COUNT(*)
+		FROM me
+		JOIN account_market_listings c ON c.selected_group_id = me.selected_group_id
+		JOIN accounts ca ON ca.id = c.account_id
+		WHERE `+marketAskRankCandidate("c", "ca")+`
+		GROUP BY me.selected_group_id, me.ask_rate`,
+		[]any{accountID, ownerUserID}, &out.Rank, &out.Total)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // marketAskChangeIntervalTx returns (next ask change time, database now)
 // while the interval runs, else (nil, now). Database time only; reaching
 // the boundary exactly is allowed.
