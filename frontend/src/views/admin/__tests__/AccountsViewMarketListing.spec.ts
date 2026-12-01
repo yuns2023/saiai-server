@@ -56,6 +56,7 @@ const page = (items: unknown[]) => ({ items, total: items.length, page: 1, page_
 type VM = {
   refreshAccountsIncrementally: () => Promise<void>
   accounts: Array<{ id: number; market_listing: unknown }>
+  params: Record<string, unknown>
 }
 
 let wrapper: VueWrapper | undefined
@@ -109,5 +110,41 @@ describe('AccountsView market listing tag freshness', () => {
 
     expect(mocks.getById).toHaveBeenCalledWith(1)
     expect(vm.accounts[0].market_listing).toBeNull()
+  })
+
+  it('a list poll in flight before the save never brings the old tag back', async () => {
+    const w = await render()
+    const vm = w.vm as unknown as VM
+    let resolveStale!: (value: unknown) => void
+    mocks.listWithEtag.mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve }))
+    const polling = vm.refreshAccountsIncrementally()
+
+    mocks.getById.mockResolvedValueOnce(row(null))
+    w.findComponent(AccountMarketModal).vm.$emit('updated', { account_id: 1 })
+    await flushPromises()
+    expect(vm.accounts[0].market_listing).toBeNull()
+
+    // The poll read the row before the save and answers after it.
+    resolveStale({ notModified: false, etag: '"stale"', data: page([row({ group_id: 21, status: 'listed', ask_rate: '0.04' })]) })
+    await polling
+    await flushPromises()
+    expect(vm.accounts[0].market_listing).toBeNull()
+  })
+
+  it('with a group filter, reloads the filtered page instead of patching the row', async () => {
+    const w = await render()
+    const vm = w.vm as unknown as VM
+    vm.params.group = '21'
+    mocks.list.mockClear()
+    // Unlisted: the account was in group 21 only through its listing, so it leaves the page.
+    mocks.list.mockResolvedValueOnce(page([]))
+
+    w.findComponent(AccountMarketModal).vm.$emit('updated', { account_id: 1 })
+    await flushPromises()
+
+    expect(mocks.list).toHaveBeenCalledTimes(1)
+    expect(mocks.list.mock.calls[0]?.[2]).toMatchObject({ group: '21' })
+    expect(mocks.getById).not.toHaveBeenCalled()
+    expect(vm.accounts).toEqual([])
   })
 })

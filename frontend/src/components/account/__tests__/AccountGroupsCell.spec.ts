@@ -43,7 +43,8 @@ describe('AccountGroupsCell', () => {
     })
     expect(wrapper.findAllComponents(GroupBadge)).toHaveLength(2)
     expect(tag(wrapper).text()).toBe('Pro/Standard · 共享 0.04')
-    expect(tag(wrapper).attributes('title')).toBe('号主挂出的共享，在「共享设置」里管理')
+    // The full label (the cell may truncate it) plus where to manage it.
+    expect(tag(wrapper).attributes('title')).toBe('Pro/Standard · 共享 0.04\n号主挂出的共享，在「共享设置」里管理')
     // Distinct from the admin group badges and not interactive.
     expect(tag(wrapper).classes()).toContain('border-dashed')
     expect(tag(wrapper).element.tagName).toBe('SPAN')

@@ -1411,8 +1411,16 @@ const handleSetOwner = (account: Account) => { ownerAcc.value = account; showOwn
 const closeOwnerModal = () => { showOwner.value = false; ownerAcc.value = null }
 const handleMarket = (account: Account) => { marketAcc.value = account; showMarket.value = true }
 const closeMarketModal = () => { showMarket.value = false; marketAcc.value = null }
-// Saving a plan or revoking can end a listing: re-read the row so its groups tag follows.
+// Saving a plan or revoking can end a listing: re-read so the groups tag follows.
 const handleMarketUpdated = async (view: AdminMarketListingView) => {
+  // A list poll already in flight may have read the row before the save: drop it.
+  resetAutoRefreshCache()
+  // The server's group filter counts market listings, so the listing may have been the
+  // row's only tie to the filtered group (or kept it out of "ungrouped"): reload the page.
+  if (params.group) {
+    await reload()
+    return
+  }
   try {
     patchAccountInList(await adminAPI.accounts.getById(view.account_id))
   } catch (error) {

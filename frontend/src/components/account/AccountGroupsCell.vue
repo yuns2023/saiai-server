@@ -6,7 +6,7 @@
       <span
         v-if="listingTag"
         data-testid="account-market-listing"
-        :title="t('admin.accounts.marketListingHint')"
+        :title="listingTitle"
         :class="[listingTagClass, showAll ? 'max-w-full' : 'max-w-40']"
       >
         <svg class="h-3 w-3 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -66,7 +66,7 @@
             </button>
           </div>
           <div class="flex flex-wrap gap-1.5 max-h-64 overflow-y-auto">
-            <span v-if="listingTag" :title="t('admin.accounts.marketListingHint')" :class="listingTagClass">{{ listingTag }}</span>
+            <span v-if="listingTag" :title="listingTitle" :class="listingTagClass">{{ listingTag }}</span>
             <GroupBadge
               v-for="group in adminGroups"
               :key="group.id"
@@ -136,6 +136,9 @@ const listingTag = computed(() => {
     ? t('admin.accounts.marketListingTag', { name, rate: listing.ask_rate })
     : t('admin.accounts.marketListingTagFixed', { name })
 })
+
+// 悬停：完整标签（折叠时文字可能被截断）+ 管理提示
+const listingTitle = computed(() => (listingTag.value ? `${listingTag.value}\n${t('admin.accounts.marketListingHint')}` : ''))
 
 // 折叠时可放管理员分组的位置：挂牌标签（max-w-40）在 max-w-56 的格子里独占一行，
 // 即占两个分组徽章（max-w-24）的位置，这样 +N 按钮始终留在可见的两行内
