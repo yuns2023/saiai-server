@@ -831,10 +831,22 @@ export const ACCOUNT_OWNER_TRANSFER_FORBIDDEN = 'ACCOUNT_OWNER_TRANSFER_FORBIDDE
  * Set (or clear with null) the account's owner (号主). The key is always sent:
  * the server treats a missing owner_user_id as a bad request, not as "clear".
  */
-export async function setAccountOwner(id: number, ownerUserId: number | null): Promise<AccountOwnerResult> {
-  const { data } = await apiClient.put<AccountOwnerResult>(`/admin/accounts/${id}/owner`, {
-    owner_user_id: ownerUserId
-  })
+/** Server reason when a guarded assignment finds the account's hosted groups are no longer exactly that owner's group. */
+export const HOSTED_GROUP_OWNER_MISMATCH = 'HOSTED_GROUP_OWNER_MISMATCH'
+
+/**
+ * expectHostedGroupId: assign only while the account's hosted group bindings are exactly
+ * that group of ownerUserId (else 409 HOSTED_GROUP_OWNER_MISMATCH, nothing written).
+ */
+export async function setAccountOwner(
+  id: number,
+  ownerUserId: number | null,
+  options?: { expectHostedGroupId?: number }
+): Promise<AccountOwnerResult> {
+  const body: Record<string, number | null> = { owner_user_id: ownerUserId }
+  // Sent whenever given (an invalid value gets the server's 400, never a silent unguarded write).
+  if (options && options.expectHostedGroupId !== undefined) body.expect_hosted_group_id = options.expectHostedGroupId
+  const { data } = await apiClient.put<AccountOwnerResult>(`/admin/accounts/${id}/owner`, body)
   return data
 }
 

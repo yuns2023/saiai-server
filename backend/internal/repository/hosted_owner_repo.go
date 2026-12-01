@@ -52,11 +52,48 @@ func (r *hostedOwnerRepository) SetAccountOwner(ctx context.Context, accountID i
 	return true, nil
 }
 
+// SetAccountOwnerForHostedGroup sets the owner like SetAccountOwner, but only
+// while the account's admin bindings map, through hosted_owner_groups, to
+// exactly {(groupID, ownerUserID)} (ordinary groups may coexist). The check
+// runs in the same transaction after the account row lock; a mismatch is
+// ErrHostedGroupOwnerMismatch with nothing written.
+func (r *hostedOwnerRepository) SetAccountOwnerForHostedGroup(ctx context.Context, accountID, ownerUserID, groupID, adminUserID int64) (bool, error) {
+	if accountID <= 0 {
+		return false, service.ErrAccountNotFound
+	}
+	if ownerUserID <= 0 || groupID <= 0 {
+		return false, service.ErrHostedGroupOwnerMismatch
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	owner := ownerUserID
+	changed, err := setAccountOwnerTxExpecting(ctx, tx, accountID, &owner, adminUserID, groupID)
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	r.accounts.syncSchedulerAccountSnapshot(ctx, accountID)
+	return true, nil
+}
+
 // setAccountOwnerTx applies the ownership state machine inside the caller's
 // transaction (exec must be a transaction): lock the account row, no-op on
 // the same value, reject a transfer to anyone but a previous owner, write the
 // column and the history row. The caller commits and syncs caches.
 func setAccountOwnerTx(ctx context.Context, exec sqlExecutor, accountID int64, ownerUserID *int64, adminUserID int64) (bool, error) {
+	return setAccountOwnerTxExpecting(ctx, exec, accountID, ownerUserID, adminUserID, 0)
+}
+
+// setAccountOwnerTxExpecting is setAccountOwnerTx with an optional hosted
+// group precondition (expectHostedGroupID > 0), checked right after the
+// account row lock and before every other rule.
+func setAccountOwnerTxExpecting(ctx context.Context, exec sqlExecutor, accountID int64, ownerUserID *int64, adminUserID, expectHostedGroupID int64) (bool, error) {
 	// FOR NO KEY UPDATE serializes owner changes per account without
 	// conflicting with the KEY SHARE locks taken by foreign-key checks of
 	// concurrent inserts that reference this account.
@@ -69,6 +106,15 @@ func setAccountOwnerTx(ctx context.Context, exec sqlExecutor, accountID int64, o
 			return false, service.ErrAccountNotFound
 		}
 		return false, err
+	}
+
+	if expectHostedGroupID > 0 {
+		if ownerUserID == nil {
+			return false, service.ErrHostedGroupOwnerMismatch
+		}
+		if err := requireOnlyHostedGroupTx(ctx, exec, accountID, expectHostedGroupID, *ownerUserID); err != nil {
+			return false, err
+		}
 	}
 
 	if sameOwner(current, ownerUserID) {
@@ -127,6 +173,74 @@ func setAccountOwnerTx(ctx context.Context, exec sqlExecutor, accountID int64, o
 		}
 	}
 	return true, nil
+}
+
+// requireOnlyHostedGroupTx checks that the account's admin bindings that
+// are hosted groups (hosted_owner_groups) are exactly {(groupID, ownerUserID)}.
+// The caller holds the account row lock (FOR NO KEY UPDATE), and every writer
+// that inserts admin bindings of an existing account takes that lock first
+// (BindGroups, BindAccountsToGroup, AddToGroup), so no new hosted binding can
+// appear before the commit. FOR SHARE on the binding, mapping and group rows
+// read blocks a concurrent delete of a binding (BindGroups, group clear/delete),
+// a change of the mapping (ensureHostedOwnerGroup's upsert) and a soft delete
+// of the group until the commit; in-flight ones are waited for and their
+// result is what this read sees.
+func requireOnlyHostedGroupTx(ctx context.Context, exec sqlExecutor, accountID, groupID, ownerUserID int64) error {
+	// Mapping rows, then group rows, then the bindings: the order approval
+	// (ensureHostedOwnerGroup: mapping, then group) and DeleteCascade (group,
+	// then bindings) imply, so no wait cycle forms with them.
+	if _, err := exec.ExecContext(ctx, `
+		SELECT 1 FROM hosted_owner_groups
+		WHERE group_id IN (SELECT group_id FROM account_groups WHERE account_id = $1 AND source = $2)
+		ORDER BY group_id
+		FOR SHARE`, accountID, service.AccountGroupSourceAdmin); err != nil {
+		return err
+	}
+	// The hosted groups' rows: a soft delete (an UPDATE of the row) in flight
+	// is waited for, and one cannot start before the commit, so the liveness
+	// read below holds until then.
+	if _, err := exec.ExecContext(ctx, `
+		SELECT 1 FROM groups
+		WHERE id IN (
+			SELECT ag.group_id FROM account_groups ag
+			JOIN hosted_owner_groups hog ON hog.group_id = ag.group_id
+			WHERE ag.account_id = $1 AND ag.source = $2)
+		ORDER BY id
+		FOR SHARE`, accountID, service.AccountGroupSourceAdmin); err != nil {
+		return err
+	}
+	// Only live groups count: a binding left on a soft-deleted group (it schedules
+	// nothing) neither matches the expected group nor blocks it.
+	rows, err := exec.QueryContext(ctx, `
+		SELECT ag.group_id, hog.user_id
+		FROM account_groups ag
+		JOIN hosted_owner_groups hog ON hog.group_id = ag.group_id
+		JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
+		WHERE ag.account_id = $1 AND ag.source = $2
+		FOR SHARE OF ag, hog, g`, accountID, service.AccountGroupSourceAdmin)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	matched, other := false, false
+	for rows.Next() {
+		var g, u int64
+		if err := rows.Scan(&g, &u); err != nil {
+			return err
+		}
+		if g == groupID && u == ownerUserID {
+			matched = true
+		} else {
+			other = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !matched || other {
+		return service.ErrHostedGroupOwnerMismatch
+	}
+	return nil
 }
 
 func sameOwner(current sql.NullInt64, next *int64) bool {
@@ -442,6 +556,33 @@ func (r *hostedOwnerRepository) GetUserEmails(ctx context.Context, userIDs []int
 			return nil, err
 		}
 		out[id] = email
+	}
+	return out, rows.Err()
+}
+
+// ListHostedGroupOwners maps the given groups that are some user's hosted
+// group (hosted_owner_groups) to that user and email (admin display only).
+func (r *hostedOwnerRepository) ListHostedGroupOwners(ctx context.Context, groupIDs []int64) (map[int64]service.HostedGroupOwner, error) {
+	out := make(map[int64]service.HostedGroupOwner, len(groupIDs))
+	if len(groupIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT hog.group_id, hog.user_id, u.email
+		FROM hosted_owner_groups hog
+		JOIN users u ON u.id = hog.user_id
+		WHERE hog.group_id = ANY($1)`, pq.Array(groupIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var groupID int64
+		var owner service.HostedGroupOwner
+		if err := rows.Scan(&groupID, &owner.UserID, &owner.Email); err != nil {
+			return nil, err
+		}
+		out[groupID] = owner
 	}
 	return out, rows.Err()
 }

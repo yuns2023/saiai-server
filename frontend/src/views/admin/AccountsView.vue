@@ -297,8 +297,9 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="reload" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" :groups-loaded="groupsLoaded" @close="showCreate = false" @created="reload" @owner-assign="handleOwnerAssign" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" @owner-assign="handleOwnerAssign" />
+    <HostedOwnerAssignDialog :requests="ownerAssignRequests" @close="closeOwnerAssign" @updated="handleOwnerUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <AccountActionMenu :show="menu.show" :account="menu.acc" :position="menu.pos" @close="menu.show = false" @stats="handleViewStats" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @clear-quota-snapshot="handleClearQuotaSnapshot" @quota-window-restart="handleQuotaWindowRestart" @reset-quota="handleResetQuota" @codex-reset="handleCodexReset" @set-owner="handleSetOwner" @market="handleMarket" />
@@ -356,6 +357,8 @@ import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
+import HostedOwnerAssignDialog from '@/components/admin/account/HostedOwnerAssignDialog.vue'
+import type { HostedOwnerAssignRequest } from '@/utils/hostedOwnerPrompt'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import AccountHostedBadges from '@/components/account/AccountHostedBadges.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
@@ -374,6 +377,7 @@ const { copyToClipboard } = useClipboard()
 
 const proxies = ref<AccountProxy[]>([])
 const groups = ref<AdminGroup[]>([])
+const groupsLoaded = ref(false)
 const accountTableRef = ref<HTMLElement | null>(null)
 const selPlatforms = computed<AccountPlatform[]>(() => {
   const platforms = new Set(
@@ -1408,6 +1412,18 @@ const confirmClearQuotaSnapshot = async () => {
   }
 }
 const handleSetOwner = (account: Account) => { ownerAcc.value = account; showOwner.value = true }
+// After a save that bound a hosted group the admin chose to make the owner's: the owner step
+// runs in its own dialog (the saved accounts stay saved whatever it reports).
+const ownerAssignRequests = ref<HostedOwnerAssignRequest[]>([])
+const handleOwnerAssign = (request: HostedOwnerAssignRequest) => {
+  ownerAssignRequests.value = [...ownerAssignRequests.value, request]
+}
+// The list reload started by the save may have read the rows before the owner step:
+// reload once more after it (every write has finished when the dialog can close).
+const closeOwnerAssign = () => {
+  ownerAssignRequests.value = []
+  reload()
+}
 const closeOwnerModal = () => { showOwner.value = false; ownerAcc.value = null }
 const handleMarket = (account: Account) => { marketAcc.value = account; showMarket.value = true }
 const closeMarketModal = () => { showMarket.value = false; marketAcc.value = null }
@@ -1515,6 +1531,7 @@ onMounted(async () => {
     const [p, g] = await Promise.all([adminAPI.proxies.getAll(), adminAPI.groups.getAll()])
     proxies.value = p
     groups.value = g
+    groupsLoaded.value = true
   } catch (error) {
     console.error('Failed to load proxies/groups:', error)
   }

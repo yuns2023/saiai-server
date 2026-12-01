@@ -1994,6 +1994,8 @@
     @confirm="handleMixedChannelConfirm"
     @cancel="handleMixedChannelCancel"
   />
+
+  <HostedOwnerPromptDialog :question="hostedOwnerQuestion" @choose="chooseHostedOwner" />
 </template>
 
 <script setup lang="ts">
@@ -2006,6 +2008,9 @@ import ClaudeDeviceOwnerInfo from './ClaudeDeviceOwnerInfo.vue'
 import type { ClaudeCarpoolDeviceOverview, ClaudePinnedBinding, ClaudeSharedBucket, ClaudeSingleDeviceSlot } from '@/api/admin/accounts'
 import type { Account, CarpoolAPIKeyRef, Proxy, AdminGroup, CheckMixedChannelRequest, CheckMixedChannelResponse } from '@/types'
 import CarpoolUserSelector from './CarpoolUserSelector.vue'
+import HostedOwnerPromptDialog from '@/components/admin/account/HostedOwnerPromptDialog.vue'
+import { useHostedOwnerPrompt, type HostedOwnerOffer } from '@/composables/useHostedOwnerPrompt'
+import type { HostedOwnerAssignRequest } from '@/utils/hostedOwnerPrompt'
 import CarpoolAPIKeySelector from './CarpoolAPIKeySelector.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -2055,7 +2060,13 @@ const props = defineProps<Props>()
 const emit = defineEmits<{
   close: []
   updated: [account: Account]
+  /** The saved account, bound to the hosted group the admin chose to make the owner's (set after the save). */
+  'owner-assign': [request: HostedOwnerAssignRequest]
 }>()
+
+// Hosted group owner (托管组号主): asked before saving when the admin bindings change;
+// the choice travels with that one submission and is applied by the parent after its save.
+const { question: hostedOwnerQuestion, choose: chooseHostedOwner, resolvePlan: resolveHostedOwnerPlan } = useHostedOwnerPrompt()
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -3235,12 +3246,16 @@ const handleClose = () => {
   emit('close')
 }
 
-const submitUpdateAccount = async (accountID: number, updatePayload: Record<string, unknown>) => {
+const submitUpdateAccount = async (accountID: number, updatePayload: Record<string, unknown>, ownerPlan: HostedOwnerOffer | null = null) => {
   submitting.value = true
   try {
     const updatedAccount = await adminAPI.accounts.update(accountID, withMixedChannelConfirmFlag(updatePayload))
     appStore.showSuccess(t('admin.accounts.accountUpdated'))
     emit('updated', updatedAccount)
+    if (ownerPlan && ((updatePayload.group_ids as number[] | undefined) ?? []).includes(ownerPlan.groupId)) {
+      const { groupId, groupName, ownerUserId, ownerEmail } = ownerPlan
+      emit('owner-assign', { groupId, groupName, ownerUserId, ownerEmail, accounts: [{ id: accountID, name: updatedAccount?.name || String(updatePayload.name ?? '') }] })
+    }
     handleClose()
   } catch (error: any) {
     if (error.status === 409 && error.error === 'mixed_channel_warning' && needsMixedChannelCheck()) {
@@ -3248,7 +3263,7 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
         message: error.message,
         onConfirm: async () => {
           mixedChannelConfirmed.value = true
-          await submitUpdateAccount(accountID, updatePayload)
+          await submitUpdateAccount(accountID, updatePayload, ownerPlan)
         }
       })
       return
@@ -3723,14 +3738,24 @@ const handleSubmit = async () => {
       updatePayload.extra = newExtra
     }
 
+    // Decided on the final admin bindings; unchanged bindings never ask.
+    const { proceed, plan } = await resolveHostedOwnerPlan({
+      groupIds: form.group_ids,
+      groups: props.groups,
+      originalGroupIds: props.account.group_ids ?? [],
+      currentOwnerUserId: props.account.owner_user_id,
+      currentOwnerEmail: props.account.owner_email
+    })
+    if (!proceed) return
+
     const canContinue = await ensureMixedChannelConfirmed(async () => {
-      await submitUpdateAccount(accountID, updatePayload)
+      await submitUpdateAccount(accountID, updatePayload, plan)
     })
     if (!canContinue) {
       return
     }
 
-    await submitUpdateAccount(accountID, updatePayload)
+    await submitUpdateAccount(accountID, updatePayload, plan)
   } catch (error: any) {
     appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
   }

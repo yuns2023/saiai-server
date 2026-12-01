@@ -943,11 +943,7 @@ func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
 }
 
 func (r *accountRepository) AddToGroup(ctx context.Context, accountID, groupID int64, priority int) error {
-	_, err := r.client.AccountGroup.Create().
-		SetAccountID(accountID).
-		SetGroupID(groupID).
-		SetPriority(priority).
-		Save(ctx)
+	err := r.addToGroupLocked(ctx, accountID, groupID, priority)
 	if err != nil {
 		// The pair exists: only a market listing of it maps to the market
 		// conflict; a duplicate admin binding keeps its original error.
@@ -965,6 +961,35 @@ func (r *accountRepository) AddToGroup(ctx context.Context, accountID, groupID i
 	payload := buildSchedulerGroupPayload([]int64{groupID})
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountGroupsChanged, &accountID, nil, payload); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue add to group failed: account=%d group=%d err=%v", accountID, groupID, err)
+	}
+	return nil
+}
+
+// addToGroupLocked inserts the admin binding after locking the account row
+// (like BindGroups), so a guarded owner assignment (requireOnlyHostedGroupTx)
+// never misses it.
+func (r *accountRepository) addToGroupLocked(ctx context.Context, accountID, groupID int64, priority int) error {
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	txClient := r.client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	}
+	if _, err := txClient.ExecContext(ctx, "SELECT 1 FROM accounts WHERE id = $1 FOR NO KEY UPDATE", accountID); err != nil {
+		return err
+	}
+	if _, err := txClient.AccountGroup.Create().
+		SetAccountID(accountID).
+		SetGroupID(groupID).
+		SetPriority(priority).
+		Save(ctx); err != nil {
+		return err
+	}
+	if tx != nil {
+		return tx.Commit()
 	}
 	return nil
 }

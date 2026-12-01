@@ -504,6 +504,15 @@ export interface Group {
 }
 
 export interface AdminGroup extends Group {
+  /**
+   * The user whose hosted group this is (hosted_owner_groups); null for other groups.
+   * hosted_owner_loaded is false when the server could not look the owners up (null then
+   * means unknown); all three are absent on older servers. Callers treat anything but
+   * hosted_owner_loaded === true as "not loaded".
+   */
+  hosted_owner_user_id?: number | null
+  hosted_owner_email?: string | null
+  hosted_owner_loaded?: boolean
 	input_moderation_enabled: boolean
 	input_moderation_auto_disable_user: boolean
 	input_moderation_categories: string[]

@@ -27,6 +27,9 @@ var errInvalidOwnerFilter = infraerrors.BadRequest("INVALID_OWNER_FILTER", "inva
 // SetOwner handles PUT /api/v1/admin/accounts/:id/owner.
 // Body: {"owner_user_id": <positive integer>} sets, {"owner_user_id": null}
 // clears. The key is required so an empty body can never clear an owner.
+// Optional "expect_hosted_group_id": <positive integer> (with a non-null
+// owner) sets the owner only while the account's hosted group bindings are
+// exactly that group of that owner; otherwise 409 HOSTED_GROUP_OWNER_MISMATCH.
 func (h *AccountHandler) SetOwner(c *gin.Context) {
 	if h.hostedOwnerService == nil {
 		response.ErrorFrom(c, infraerrors.ServiceUnavailable("HOSTED_OWNER_UNAVAILABLE", "hosted owner service unavailable"))
@@ -37,7 +40,7 @@ func (h *AccountHandler) SetOwner(c *gin.Context) {
 		response.BadRequest(c, "Invalid account ID")
 		return
 	}
-	ownerUserID, err := parseOwnerUserIDBody(c)
+	ownerUserID, expectHostedGroupID, err := parseOwnerBody(c)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -46,7 +49,12 @@ func (h *AccountHandler) SetOwner(c *gin.Context) {
 	if subject, ok := middleware.GetAuthSubjectFromContext(c); ok {
 		adminUserID = subject.UserID
 	}
-	change, err := h.hostedOwnerService.SetAccountOwner(c.Request.Context(), accountID, ownerUserID, adminUserID)
+	var change *service.AccountOwnerChange
+	if expectHostedGroupID > 0 {
+		change, err = h.hostedOwnerService.SetAccountOwnerForHostedGroup(c.Request.Context(), accountID, *ownerUserID, expectHostedGroupID, adminUserID)
+	} else {
+		change, err = h.hostedOwnerService.SetAccountOwner(c.Request.Context(), accountID, ownerUserID, adminUserID)
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -55,36 +63,67 @@ func (h *AccountHandler) SetOwner(c *gin.Context) {
 }
 
 func parseOwnerUserIDBody(c *gin.Context) (*int64, error) {
+	owner, _, err := parseOwnerBody(c)
+	return owner, err
+}
+
+// parseOwnerBody reads owner_user_id (required: positive integer or null)
+// and the optional expect_hosted_group_id (0 = key absent; when present it
+// must be a positive integer, with a non-null owner).
+func parseOwnerBody(c *gin.Context) (*int64, int64, error) {
 	var body map[string]json.RawMessage
 	decoder := json.NewDecoder(c.Request.Body)
 	if err := decoder.Decode(&body); err != nil || body == nil {
-		return nil, service.ErrHostedOwnerInvalidOwnerID
+		return nil, 0, service.ErrHostedOwnerInvalidOwnerID
 	}
 	// Exactly one JSON object: trailing data is rejected, never ignored.
 	if decoder.More() {
-		return nil, service.ErrHostedOwnerInvalidOwnerID
+		return nil, 0, service.ErrHostedOwnerInvalidOwnerID
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return nil, service.ErrHostedOwnerInvalidOwnerID
+		return nil, 0, service.ErrHostedOwnerInvalidOwnerID
 	}
 	raw, ok := body["owner_user_id"]
 	if !ok {
-		return nil, service.ErrHostedOwnerInvalidOwnerID
+		return nil, 0, service.ErrHostedOwnerInvalidOwnerID
 	}
-	trimmed := bytes.TrimSpace(raw)
-	if bytes.Equal(trimmed, []byte("null")) {
-		return nil, nil
+	var owner *int64
+	if !isJSONNull(raw) {
+		id, ok := parsePositiveJSONInt(raw)
+		if !ok {
+			return nil, 0, service.ErrHostedOwnerInvalidOwnerID
+		}
+		owner = &id
 	}
-	// Only plain positive integers: no strings, floats, exponents or signs.
-	text := string(trimmed)
+	// Present means guarded: an explicit null (or any non-positive value) is
+	// rejected, never read as "absent" (that would drop the guard).
+	var expect int64
+	if rawExpect, present := body["expect_hosted_group_id"]; present {
+		id, ok := parsePositiveJSONInt(rawExpect)
+		if !ok || owner == nil {
+			return nil, 0, service.ErrHostedOwnerInvalidExpectGroup
+		}
+		expect = id
+	}
+	return owner, expect, nil
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// parsePositiveJSONInt accepts only plain positive integers: no strings,
+// floats, exponents or signs.
+func parsePositiveJSONInt(raw json.RawMessage) (int64, bool) {
+	text := string(bytes.TrimSpace(raw))
 	if text == "" || strings.ContainsAny(text, ".eE+-\"") {
-		return nil, service.ErrHostedOwnerInvalidOwnerID
+		return 0, false
 	}
 	id, err := strconv.ParseInt(text, 10, 64)
 	if err != nil || id <= 0 {
-		return nil, service.ErrHostedOwnerInvalidOwnerID
+		return 0, false
 	}
-	return &id, nil
+	return id, true
 }
 
 // parseOwnerFilter returns the owner_user_id list filter (0 = absent).

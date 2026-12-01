@@ -887,10 +887,20 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 
 	// 使用 INSERT ... ON CONFLICT DO NOTHING 忽略已存在的绑定（含号主上架的
 	// market 行：保持为 market，不改写为 admin）
+	// Like BindGroups, the account rows are locked first (FOR NO KEY UPDATE,
+	// in id order, held by the statement's transaction): a guarded owner
+	// assignment (requireOnlyHostedGroupTx) then never misses a hosted binding
+	// added concurrently. The uncorrelated COUNT runs once, before the first
+	// row is inserted, and reads every locked row. The insert itself is
+	// unchanged (an id with no account row still fails the foreign key).
 	_, err := r.sql.ExecContext(
 		ctx,
-		`INSERT INTO account_groups (account_id, group_id, priority, created_at)
+		`WITH locked AS (
+		     SELECT id FROM accounts WHERE id = ANY($1::bigint[]) ORDER BY id FOR NO KEY UPDATE
+		 )
+		 INSERT INTO account_groups (account_id, group_id, priority, created_at)
 		 SELECT unnest($1::bigint[]), $2, 50, NOW()
+		 WHERE (SELECT COUNT(*) FROM locked) IS NOT NULL
 		 ON CONFLICT (account_id, group_id) DO NOTHING`,
 		pq.Array(accountIDs),
 		groupID,

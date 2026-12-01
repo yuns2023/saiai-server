@@ -41,6 +41,7 @@ func ProvideAdminHandlers(
 	hostedOwnerService *service.HostedOwnerService,
 ) *AdminHandlers {
 	accountHandler.SetHostedOwnerService(hostedOwnerService)
+	groupHandler.SetHostedOwnerService(hostedOwnerService)
 	openaiOAuthHandler.SetHostedOwnerService(hostedOwnerService)
 	return &AdminHandlers{
 		Dashboard:        dashboardHandler,

@@ -2,12 +2,14 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -21,6 +23,52 @@ type GroupHandler struct {
 	dashboardService     *service.DashboardService
 	groupCapacityService *service.GroupCapacityService
 	entrypointObserver   *service.ClaudeEntrypointObservationService
+	hostedOwnerService   *service.HostedOwnerService
+}
+
+// SetHostedOwnerService lets admin group responses carry the hosted group
+// owner (hosted_owner_user_id / hosted_owner_email). Nil leaves them null.
+func (h *GroupHandler) SetHostedOwnerService(s *service.HostedOwnerService) {
+	h.hostedOwnerService = s
+}
+
+// adminGroups maps groups to the admin DTO with their hosted group owner.
+// The owner lookup is best effort (display and the account dialogs' owner
+// prompt; the guarded owner write re-checks the mapping): on failure the
+// groups still load, with hosted_owner_loaded=false so the dialogs treat
+// the owners as unknown (warning only), never as "no hosted group".
+func (h *GroupHandler) adminGroups(ctx context.Context, groups []service.Group) []dto.AdminGroup {
+	out := make([]dto.AdminGroup, 0, len(groups))
+	ids := make([]int64, 0, len(groups))
+	for i := range groups {
+		out = append(out, *dto.GroupFromServiceAdmin(&groups[i]))
+		ids = append(ids, groups[i].ID)
+	}
+	if h.hostedOwnerService == nil || len(ids) == 0 {
+		return out
+	}
+	owners, err := h.hostedOwnerService.HostedGroupOwners(ctx, ids)
+	if err != nil {
+		logger.LegacyPrintf("handler.admin.group", "hosted group owner lookup failed: %v", err)
+		return out
+	}
+	for i := range out {
+		out[i].HostedOwnerLoaded = true
+		if owner, ok := owners[out[i].ID]; ok {
+			userID, email := owner.UserID, owner.Email
+			out[i].HostedOwnerUserID = &userID
+			out[i].HostedOwnerEmail = &email
+		}
+	}
+	return out
+}
+
+func (h *GroupHandler) adminGroup(ctx context.Context, group *service.Group) *dto.AdminGroup {
+	if group == nil {
+		return nil
+	}
+	out := h.adminGroups(ctx, []service.Group{*group})
+	return &out[0]
 }
 
 type optionalLimitField struct {
@@ -331,11 +379,7 @@ func (h *GroupHandler) List(c *gin.Context) {
 		return
 	}
 
-	outGroups := make([]dto.AdminGroup, 0, len(groups))
-	for i := range groups {
-		outGroups = append(outGroups, *dto.GroupFromServiceAdmin(&groups[i]))
-	}
-	response.Paginated(c, outGroups, total, page, pageSize)
+	response.Paginated(c, h.adminGroups(c.Request.Context(), groups), total, page, pageSize)
 }
 
 // GetAll handles getting all active groups without pagination
@@ -357,11 +401,7 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 		return
 	}
 
-	outGroups := make([]dto.AdminGroup, 0, len(groups))
-	for i := range groups {
-		outGroups = append(outGroups, *dto.GroupFromServiceAdmin(&groups[i]))
-	}
-	response.Success(c, outGroups)
+	response.Success(c, h.adminGroups(c.Request.Context(), groups))
 }
 
 // GetByID handles getting a group by ID
@@ -379,7 +419,7 @@ func (h *GroupHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.GroupFromServiceAdmin(group))
+	response.Success(c, h.adminGroup(c.Request.Context(), group))
 }
 
 // Create handles creating a new group
@@ -459,7 +499,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.GroupFromServiceAdmin(group))
+	response.Success(c, h.adminGroup(c.Request.Context(), group))
 }
 
 // Update handles updating a group
@@ -547,7 +587,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.GroupFromServiceAdmin(group))
+	response.Success(c, h.adminGroup(c.Request.Context(), group))
 }
 
 // Delete handles deleting a group
