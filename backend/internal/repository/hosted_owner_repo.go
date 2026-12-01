@@ -195,10 +195,13 @@ func requireOnlyHostedGroupTx(ctx context.Context, exec sqlExecutor, accountID, 
 		FOR SHARE`, accountID, service.AccountGroupSourceAdmin); err != nil {
 		return err
 	}
+	// Only live groups count: a binding left on a soft-deleted group (it schedules
+	// nothing) neither matches the expected group nor blocks it.
 	rows, err := exec.QueryContext(ctx, `
 		SELECT ag.group_id, hog.user_id
 		FROM account_groups ag
 		JOIN hosted_owner_groups hog ON hog.group_id = ag.group_id
+		JOIN groups g ON g.id = ag.group_id AND g.deleted_at IS NULL
 		WHERE ag.account_id = $1 AND ag.source = $2
 		FOR SHARE OF ag, hog`, accountID, service.AccountGroupSourceAdmin)
 	if err != nil {

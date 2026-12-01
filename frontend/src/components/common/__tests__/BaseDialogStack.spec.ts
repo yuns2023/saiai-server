@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest'
-import { mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { describe, it, expect, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import BaseDialog from '../BaseDialog.vue'
 
 describe('stacked request and error dialogs', () => {
@@ -57,6 +57,43 @@ describe('stacked request and error dialogs', () => {
     expect(form.emitted('close')).toHaveLength(1)
     prompt.unmount()
     form.unmount()
+  })
+
+  it('one Escape closes exactly one dialog, even with microtasks between listeners (a real key press)', async () => {
+    // Record the document keydown listeners the dialogs register, then deliver one event
+    // to each of them with a microtask checkpoint in between, as the browser does for user
+    // input (unlike a synchronous dispatchEvent from a test).
+    const listeners: EventListener[] = []
+    const original = document.addEventListener.bind(document)
+    const spy = vi.spyOn(document, 'addEventListener').mockImplementation((type: string, listener: any, options?: any) => {
+      if (type === 'keydown') listeners.push(listener as EventListener)
+      return original(type, listener, options)
+    })
+    const upperOpen = ref(true)
+    const formOpen = ref(true)
+    // The upper dialog is mounted FIRST.
+    const Host = defineComponent({
+      setup: () => () => [
+        h(BaseDialog, { show: upperOpen.value, title: 'Prompt', zIndex: 60, onClose: () => { upperOpen.value = false } }),
+        h(BaseDialog, { show: formOpen.value, title: 'Form', zIndex: 50, onClose: () => { formOpen.value = false } })
+      ]
+    })
+    const host = mount(Host)
+    await nextTick()
+    const press = new KeyboardEvent('keydown', { key: 'Escape' })
+    for (const listener of [...listeners]) {
+      listener(press)
+      await flushPromises()
+    }
+    expect(upperOpen.value).toBe(false)
+    expect(formOpen.value).toBe(true)
+    for (const listener of [...listeners]) {
+      listener(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await flushPromises()
+    }
+    expect(formOpen.value).toBe(false)
+    spy.mockRestore()
+    host.unmount()
   })
 
   it('a form with a higher-z popup closes the popup first, then the form', async () => {

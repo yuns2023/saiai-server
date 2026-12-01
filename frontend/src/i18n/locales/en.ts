@@ -3189,6 +3189,7 @@ export default {
         warnMultiple: 'The selected groups include hosted groups of several users: {list}. No owner will be set; check the groups.',
         warnOtherOwner: 'This account belongs to {current} but is being bound to the hosted group "{group}" of {owner}. The owner will not change; check the groups.',
         warnNotLoaded: 'The hosted group info of group(s) {ids} is not loaded, so it is unknown whether an owner should be set. After saving you can set it in Set Owner.',
+        groupsChanged: 'The groups changed after you submitted: check them and submit again; they are judged again.',
         warnDefaultNotLoaded: 'With no group selected the platform default group is bound, but the group list is not loaded, so it is unknown whether that is a hosted group. After saving you can set the owner in Set Owner.',
         hostedItem: '"{group}" ({owner})',
         saveAnyway: 'Save anyway',

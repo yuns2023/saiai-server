@@ -2790,12 +2790,14 @@ const emit = defineEmits<{
 
 const appStore = useAppStore()
 
-// Hosted group owner (托管组号主): asked once before saving (step 1). The choice is a
-// session object passed explicitly down each save chain (submit → mixed-channel check →
-// create → result), so a later submit, closing, going back or reopening never re-labels
-// a save already under way; the step-2 actions take the step-1 choice when the admin
-// starts them. The parent sets the owner, after the save, for exactly the accounts
-// actually created with that group.
+// Hosted group owner (托管组号主). Confirming step 1 takes ONE binding snapshot — the admin
+// group ids, judged once (the prompt), with the owner choice for them — and every later
+// step of that save uses the snapshot: the channel check, every create of a batch, the
+// result. A snapshot whose groups no longer match the form when its channel check
+// returns (or that a later submit replaced) never advances or saves: the admin submits
+// again and the new groups are judged again. Step-2 actions take the snapshot confirmed
+// in step 1 when they start, so a batch never reads groups changed after "返回". The
+// parent sets the owner, after the save, for exactly the accounts created with the group.
 const { question: hostedOwnerQuestion, choose: chooseHostedOwner, resolvePlan: resolveHostedOwnerPlan } = useHostedOwnerPrompt()
 interface HostedOwnerSession {
   offer: HostedOwnerOffer
@@ -2804,8 +2806,15 @@ interface HostedOwnerSession {
   defaultGroupIds: number[]
   created: Array<{ id: number; name: string }>
 }
-/** The step-1 choice, read only when a step-2 action starts. */
-let hostedOwnerSession: HostedOwnerSession | null = null
+interface CreateBinding {
+  seq: number
+  platform: string
+  groupIds: number[]
+  owner: HostedOwnerSession | null
+}
+/** The binding confirmed in step 1, read only when a step-2 action starts. */
+let step2Binding: CreateBinding | null = null
+let bindingSeq = 0
 
 // With no group the server binds `<platform>-default`; null = unknown (the group list is
 // not loaded, so whether such a group exists, and whose it is, cannot be told).
@@ -2814,19 +2823,41 @@ const defaultCreateGroupIds = (platform: string): number[] | null =>
     ? props.groups.filter(g => g.platform === platform && g.name === `${platform}-default`).map(g => g.id)
     : null
 
-/** proceed=false: the admin went back, do not save. owner: the choice for this save. */
-const confirmHostedOwner = async (): Promise<{ proceed: boolean; owner: HostedOwnerSession | null }> => {
-  hostedOwnerSession = null
+const sameGroupIds = (a: readonly number[], b: readonly number[]) => {
+  const left = new Set(a)
+  const right = new Set(b)
+  return left.size === right.size && [...left].every(id => right.has(id))
+}
+
+/** Still the latest confirmation, and the form still has the groups it was judged on. */
+const bindingUsable = (binding: CreateBinding): boolean => {
+  if (binding.seq !== bindingSeq) return false
+  if (binding.platform !== form.platform || !sameGroupIds(binding.groupIds, form.group_ids)) {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return false
+  }
+  return true
+}
+
+/** Judges the form's groups once; null = the admin went back (or the groups changed meanwhile). */
+const confirmCreateBinding = async (): Promise<CreateBinding | null> => {
+  const seq = ++bindingSeq
   const platform = form.platform
-  const defaults = form.group_ids.length > 0 ? [] : defaultCreateGroupIds(platform)
+  const groupIds = [...form.group_ids]
+  const defaults = groupIds.length > 0 ? [] : defaultCreateGroupIds(platform)
   const { proceed, plan } = await resolveHostedOwnerPlan({
-    groupIds: form.group_ids.length > 0 ? form.group_ids : (defaults ?? []),
+    groupIds: groupIds.length > 0 ? groupIds : (defaults ?? []),
     groups: props.groups,
     bindingsUnknown: defaults === null
   })
-  const owner = plan ? { offer: plan, platform, defaultGroupIds: defaults ?? [], created: [] } : null
-  hostedOwnerSession = owner
-  return { proceed, owner }
+  if (!proceed) return null
+  const binding: CreateBinding = {
+    seq,
+    platform,
+    groupIds,
+    owner: plan ? { offer: plan, platform, defaultGroupIds: defaults ?? [], created: [] } : null
+  }
+  return bindingUsable(binding) ? binding : null
 }
 
 const createAccountRecorded = async (payload: CreateAccountRequest, owner: HostedOwnerSession | null) => {
@@ -3490,11 +3521,11 @@ const withMixedChannelConfirmFlag = (payload: CreateAccountRequest): CreateAccou
   return cloned
 }
 
-const buildGroupCompatibilityCheckPayload = () => {
+const buildGroupCompatibilityCheckPayload = (groupIds: number[] = form.group_ids) => {
   const payload: CheckMixedChannelRequest = {
     platform: form.platform,
     type: form.type,
-    group_ids: form.group_ids
+    group_ids: groupIds
   }
   if (form.platform === 'anthropic' && (form.type === 'oauth' || form.type === 'setup-token')) {
     const extra: Record<string, unknown> = {
@@ -3508,7 +3539,7 @@ const buildGroupCompatibilityCheckPayload = () => {
   return payload
 }
 
-const ensureMixedChannelConfirmed = async (onConfirm: () => Promise<void>): Promise<boolean> => {
+const ensureMixedChannelConfirmed = async (onConfirm: () => Promise<void>, groupIds?: number[]): Promise<boolean> => {
   if (!needsMixedChannelCheck(form.platform)) {
     return true
   }
@@ -3517,7 +3548,7 @@ const ensureMixedChannelConfirmed = async (onConfirm: () => Promise<void>): Prom
   }
 
   try {
-    const result = await adminAPI.accounts.checkMixedChannelRisk(buildGroupCompatibilityCheckPayload())
+    const result = await adminAPI.accounts.checkMixedChannelRisk(buildGroupCompatibilityCheckPayload(groupIds))
     if (!result.has_risk) {
       return true
     }
@@ -3565,8 +3596,9 @@ const submitCreateAccount = async (payload: CreateAccountRequest, owner: HostedO
 // Methods
 const resetForm = () => {
   step.value = 1
-  // Requests already sent keep their own session (see createAccountRecorded).
-  hostedOwnerSession = null
+  // Saves already under way keep their own snapshot; pending step-1 checks are dropped.
+  step2Binding = null
+  bindingSeq += 1
   form.name = ''
   form.notes = ''
   form.platform = 'anthropic'
@@ -3733,14 +3765,17 @@ const buildAccountBlockedModelsExtra = (base?: Record<string, unknown>): Record<
 }
 
 // Helper function to create account with mixed channel warning handling
-const doCreateAccount = async (payload: CreateAccountRequest, owner: HostedOwnerSession | null) => {
-  const canContinue = await ensureMixedChannelConfirmed(async () => {
+// stillValid: step-1 saves only — the snapshot must still match the form when the check returns.
+const doCreateAccount = async (payload: CreateAccountRequest, owner: HostedOwnerSession | null, stillValid?: () => boolean) => {
+  const proceed = async () => {
+    if (stillValid && !stillValid()) return
     await submitCreateAccount(payload, owner)
-  })
+  }
+  const canContinue = await ensureMixedChannelConfirmed(proceed, payload.group_ids)
   if (!canContinue) {
     return
   }
-  await submitCreateAccount(payload, owner)
+  await proceed()
 }
 
 // Handle mixed channel warning confirmation
@@ -3784,14 +3819,20 @@ const handleSubmit = async () => {
       appStore.showError(t('admin.accounts.pleaseEnterAccountName'))
       return
     }
-    if (!(await confirmHostedOwner()).proceed) return
-    const canContinue = await ensureMixedChannelConfirmed(async () => {
+    const binding = await confirmCreateBinding()
+    if (!binding) return
+    const advance = () => {
+      if (!bindingUsable(binding)) return
+      step2Binding = binding
       step.value = 2
-    })
+    }
+    const canContinue = await ensureMixedChannelConfirmed(async () => {
+      advance()
+    }, binding.groupIds)
     if (!canContinue) {
       return
     }
-    step.value = 2
+    advance()
     return
   }
 
@@ -3849,9 +3890,9 @@ const handleSubmit = async () => {
 
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
 
-    const { proceed, owner } = await confirmHostedOwner()
-    if (!proceed) return
-    await createAccountAndFinish('anthropic', 'bedrock' as AccountType, credentials, undefined, owner)
+    const binding = await confirmCreateBinding()
+    if (!binding) return
+    await createAccountAndFinish('anthropic', 'bedrock' as AccountType, credentials, undefined, binding, () => bindingUsable(binding))
     return
   }
 
@@ -3915,20 +3956,20 @@ const handleSubmit = async () => {
   form.credentials = credentials
   const extra = buildAnthropicExtra(buildOpenAIExtra())
 
-  const { proceed, owner } = await confirmHostedOwner()
-  if (!proceed) return
+  const binding = await confirmCreateBinding()
+  if (!binding) return
   await doCreateAccount({
     ...form,
-    group_ids: form.group_ids,
+    group_ids: binding.groupIds,
     extra,
     auto_pause_on_expired: autoPauseOnExpired.value
-  }, owner)
+  }, binding.owner, () => bindingUsable(binding))
 }
 
 const goBackToBasicInfo = () => {
   step.value = 1
-  // The groups may change: asked again on the next submit.
-  hostedOwnerSession = null
+  // The groups may change: judged again on the next submit (running batches keep theirs).
+  step2Binding = null
   oauth.resetState()
   openaiOAuth.resetState()
   geminiOAuth.resetState()
@@ -3965,7 +4006,8 @@ const createAccountAndFinish = async (
   type: AccountType,
   credentials: Record<string, unknown>,
   extra: Record<string, unknown> | undefined,
-  owner: HostedOwnerSession | null
+  binding: CreateBinding,
+  stillValid?: () => boolean
 ) => {
   if (!applyTempUnschedConfig(credentials)) {
     return
@@ -4012,16 +4054,21 @@ const createAccountAndFinish = async (
     load_factor: form.load_factor ?? undefined,
     priority: form.priority,
     rate_multiplier: form.rate_multiplier,
-    group_ids: form.group_ids,
+    group_ids: binding.groupIds,
     expires_at: form.expires_at,
     auto_pause_on_expired: autoPauseOnExpired.value
-  }, owner)
+  }, binding.owner, stillValid)
 }
 
 // OpenAI OAuth 授权码兑换
 const handleOpenAIExchange = async (authCode: string) => {
-  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
-  const owner = hostedOwnerSession
+  // The binding confirmed in step 1, taken when the admin starts this action.
+  const binding = step2Binding
+  if (!binding) {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return
+  }
+  const owner = binding.owner
   const oauthClient = openaiOAuth
   if (!authCode.trim() || !oauthClient.sessionId.value) return
 
@@ -4073,7 +4120,7 @@ const handleOpenAIExchange = async (authCode: string) => {
       load_factor: form.load_factor ?? undefined,
       priority: form.priority,
       rate_multiplier: form.rate_multiplier,
-      group_ids: form.group_ids,
+      group_ids: binding.groupIds,
       expires_at: form.expires_at,
       auto_pause_on_expired: autoPauseOnExpired.value
     }, owner)
@@ -4091,8 +4138,13 @@ const handleOpenAIExchange = async (authCode: string) => {
 
 // OpenAI 手动 RT 批量验证和创建
 const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
-  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
-  const owner = hostedOwnerSession
+  // The binding confirmed in step 1, taken when the admin starts this action.
+  const binding = step2Binding
+  if (!binding) {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return
+  }
+  const owner = binding.owner
   const oauthClient = openaiOAuth
   if (!refreshTokenInput.trim()) return
 
@@ -4156,7 +4208,7 @@ const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
           load_factor: form.load_factor ?? undefined,
           priority: form.priority,
           rate_multiplier: form.rate_multiplier,
-          group_ids: form.group_ids,
+          group_ids: binding.groupIds,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
         }, owner)
@@ -4195,8 +4247,12 @@ const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
 
 // Gemini OAuth 授权码兑换
 const handleGeminiExchange = async (authCode: string) => {
-  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
-  const owner = hostedOwnerSession
+  // The binding confirmed in step 1, taken when the admin starts this action.
+  const binding = step2Binding
+  if (!binding) {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return
+  }
   if (!authCode.trim() || !geminiOAuth.sessionId.value) return
 
   geminiOAuth.loading.value = true
@@ -4223,7 +4279,7 @@ const handleGeminiExchange = async (authCode: string) => {
 
     const credentials = geminiOAuth.buildCredentials(tokenInfo)
     const extra = geminiOAuth.buildExtraInfo(tokenInfo)
-    await createAccountAndFinish('gemini', 'oauth', credentials, extra, owner)
+    await createAccountAndFinish('gemini', 'oauth', credentials, extra, binding)
   } catch (error: any) {
     geminiOAuth.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
     appStore.showError(geminiOAuth.error.value)
@@ -4407,8 +4463,12 @@ const buildAnthropicOAuthExtra = (baseExtra: Record<string, unknown>) => {
 
 // Anthropic OAuth 授权码兑换
 const handleAnthropicExchange = async (authCode: string) => {
-  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
-  const owner = hostedOwnerSession
+  // The binding confirmed in step 1, taken when the admin starts this action.
+  const binding = step2Binding
+  if (!binding) {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return
+  }
   if (!authCode.trim() || !oauth.sessionId.value) return
 
   oauth.loading.value = true
@@ -4441,7 +4501,7 @@ const handleAnthropicExchange = async (authCode: string) => {
     const credentials: Record<string, unknown> = { ...tokenInfo }
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
     try {
-      await createAccountAndFinish(form.platform, addMethod.value as AccountType, credentials, extra, owner)
+      await createAccountAndFinish(form.platform, addMethod.value as AccountType, credentials, extra, binding)
     } catch (error: any) {
       const detail = error.response?.data?.detail || error.message
       oauth.error.value = detail
@@ -4473,8 +4533,13 @@ const handleExchangeCode = async () => {
 }
 
 const handleCookieAuth = async (sessionKey: string) => {
-  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
-  const owner = hostedOwnerSession
+  // The binding confirmed in step 1, taken when the admin starts this action.
+  const binding = step2Binding
+  if (!binding) {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return
+  }
+  const owner = binding.owner
   oauth.loading.value = true
   oauth.error.value = ''
 
@@ -4537,7 +4602,7 @@ const handleCookieAuth = async (sessionKey: string) => {
           load_factor: form.load_factor ?? undefined,
           priority: form.priority,
           rate_multiplier: form.rate_multiplier,
-          group_ids: form.group_ids,
+          group_ids: binding.groupIds,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
         }, owner)
@@ -4575,8 +4640,12 @@ const handleCookieAuth = async (sessionKey: string) => {
 }
 
 const handleImportClaudeSetupToken = async (raw: string) => {
-  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
-  const owner = hostedOwnerSession
+  // The binding confirmed in step 1, taken when the admin starts this action.
+  const binding = step2Binding
+  if (!binding) {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return
+  }
   oauth.loading.value = true
   oauth.error.value = ''
 
@@ -4584,7 +4653,7 @@ const handleImportClaudeSetupToken = async (raw: string) => {
     const credentials = buildClaudeSetupTokenCredentials(raw)
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
     const extra = buildAnthropicOAuthExtra({})
-    await createAccountAndFinish('anthropic', 'setup-token', credentials, extra, owner)
+    await createAccountAndFinish('anthropic', 'setup-token', credentials, extra, binding)
   } catch (error: any) {
     oauth.error.value =
       error?.message === 'Setup Token is required'
@@ -4597,8 +4666,12 @@ const handleImportClaudeSetupToken = async (raw: string) => {
 }
 
 const handleImportClaudeCredentialsJson = async (raw: string) => {
-  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
-  const owner = hostedOwnerSession
+  // The binding confirmed in step 1, taken when the admin starts this action.
+  const binding = step2Binding
+  if (!binding) {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return
+  }
   oauth.loading.value = true
   oauth.error.value = ''
 
@@ -4607,7 +4680,7 @@ const handleImportClaudeCredentialsJson = async (raw: string) => {
     const extra = buildAnthropicOAuthExtra(parsed.baseExtra)
     const credentials = { ...parsed.credentials }
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
-    await createAccountAndFinish('anthropic', 'oauth', credentials, extra, owner)
+    await createAccountAndFinish('anthropic', 'oauth', credentials, extra, binding)
   } catch (error: any) {
     oauth.error.value = error?.message || error?.response?.data?.detail || t('admin.accounts.failedToCreate')
     appStore.showError(oauth.error.value)

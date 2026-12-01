@@ -42,14 +42,43 @@
 </template>
 
 <script lang="ts">
-// Open dialogs: the scroll lock holds while any is open, and exactly one answers Escape —
-// the topmost (highest z-index; among equal ones the most recently opened).
-const openDialogs = new Map<symbol, { order: number; zIndex: () => number }>()
+// Open dialogs: the scroll lock holds while any is open, and each Escape key press goes to
+// exactly one of them — the topmost (highest z-index; among equal ones the most recently
+// opened), picked once per event by a single shared listener. If that dialog ignores
+// Escape, the key is swallowed (nothing underneath closes).
+interface OpenDialog {
+  order: number
+  zIndex: () => number
+  onEscape: () => void
+}
+const openDialogs = new Map<symbol, OpenDialog>()
 let openCounter = 0
+let escapeListening = false
+
+const handleDocumentEscape = (event: KeyboardEvent) => {
+  if (event.key !== 'Escape') return
+  let top: OpenDialog | null = null
+  for (const dialog of openDialogs.values()) {
+    if (!top || dialog.zIndex() > top.zIndex() || (dialog.zIndex() === top.zIndex() && dialog.order > top.order)) {
+      top = dialog
+    }
+  }
+  top?.onEscape()
+}
+
+const syncEscapeListener = () => {
+  if (openDialogs.size > 0 && !escapeListening) {
+    document.addEventListener('keydown', handleDocumentEscape)
+    escapeListening = true
+  } else if (openDialogs.size === 0 && escapeListening) {
+    document.removeEventListener('keydown', handleDocumentEscape)
+    escapeListening = false
+  }
+}
 </script>
 
 <script setup lang="ts">
-import { computed, watch, onMounted, onUnmounted, ref, nextTick } from 'vue'
+import { computed, watch, onUnmounted, ref, nextTick } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 
 // 生成唯一ID以避免多个对话框时ID冲突
@@ -111,26 +140,9 @@ const handleClose = () => {
   }
 }
 
-// Escape goes to the topmost open dialog only: a stacked dialog (a prompt over a form)
-// never closes the one underneath, and a topmost dialog that ignores Escape swallows it.
-const isTopmost = () => {
-  let top: symbol | null = null
-  let topZ = -Infinity
-  let topOrder = -1
-  for (const [id, dialog] of openDialogs) {
-    const z = dialog.zIndex()
-    if (z > topZ || (z === topZ && dialog.order > topOrder)) {
-      top = id
-      topZ = z
-      topOrder = dialog.order
-    }
-  }
-  return top === scrollLockID
-}
-
-const handleEscape = (event: KeyboardEvent) => {
-  if (event.key !== 'Escape' || !props.show || !isTopmost()) return
-  if (props.closeOnEscape) emit('close')
+// Called by the shared listener when this dialog is the topmost one.
+const handleEscape = () => {
+  if (props.show && props.closeOnEscape) emit('close')
 }
 
 // Prevent body scroll when modal is open and manage focus
@@ -141,7 +153,8 @@ watch(
       // 保存当前焦点元素
       previousActiveElement = document.activeElement as HTMLElement
       // 使用CSS类而不是直接操作style,更易于管理多个对话框
-      openDialogs.set(scrollLockID, { order: ++openCounter, zIndex: () => props.zIndex })
+      openDialogs.set(scrollLockID, { order: ++openCounter, zIndex: () => props.zIndex, onEscape: handleEscape })
+      syncEscapeListener()
       document.body.classList.add('modal-open')
 
       // 等待DOM更新后设置焦点到对话框
@@ -154,6 +167,7 @@ watch(
       }
     } else {
       openDialogs.delete(scrollLockID)
+      syncEscapeListener()
       if (openDialogs.size === 0) document.body.classList.remove('modal-open')
       // 恢复之前的焦点
       if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
@@ -165,14 +179,10 @@ watch(
   { immediate: true }
 )
 
-onMounted(() => {
-  document.addEventListener('keydown', handleEscape)
-})
-
 onUnmounted(() => {
-  document.removeEventListener('keydown', handleEscape)
   // 确保组件卸载时移除滚动锁定
   openDialogs.delete(scrollLockID)
+  syncEscapeListener()
   if (openDialogs.size === 0) document.body.classList.remove('modal-open')
 })
 </script>

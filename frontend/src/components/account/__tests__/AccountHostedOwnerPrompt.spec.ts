@@ -9,9 +9,8 @@ const api = vi.hoisted(() => ({
   checkMixedChannelRisk: vi.fn(),
   listClaudeCarpoolDevices: vi.fn()
 }))
-vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), showInfo: vi.fn(), showWarning: vi.fn() })
-}))
+const store = vi.hoisted(() => ({ showError: vi.fn(), showSuccess: vi.fn(), showInfo: vi.fn(), showWarning: vi.fn() }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => store }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isSimpleMode: false }) }))
 vi.mock('@/api/admin', () => ({ adminAPI: { accounts: api } }))
 vi.mock('vue-i18n', async () => ({
@@ -173,6 +172,54 @@ describe('CreateAccountModal hosted group owner', () => {
     await flushPromises()
     expect(api.create).toHaveBeenCalledTimes(2)
     expect(w.emitted('owner-assign')).toHaveLength(1)
+  })
+
+  it('groups changed while the step-1 channel check is pending: the old check never advances, the new groups are judged', async () => {
+    const check = deferred<{ has_risk: boolean }>()
+    api.checkMixedChannelRisk.mockImplementationOnce(() => check.promise)
+    const w = mountCreate()
+    // Judged on an ordinary group: nothing to ask; the channel check is pending.
+    await submitStep1(w, [3])
+    expect(prompt(w).props('question')).toBeNull()
+    expect(api.checkMixedChannelRisk.mock.calls[0][0].group_ids).toEqual([3])
+    // Meanwhile the admin picks amanda's hosted group (the 12-01 case).
+    w.getComponent(GroupSelector).vm.$emit('update:modelValue', [2])
+    await flushPromises()
+    check.resolve({ has_risk: false })
+    await flushPromises()
+    expect(w.findComponent(OAuthAuthorizationFlow).exists()).toBe(false)
+    expect(store.showInfo).toHaveBeenCalledWith('admin.accounts.hostedOwner.groupsChanged')
+    expect(api.create).not.toHaveBeenCalled()
+    // Submitting again judges the new groups.
+    await w.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(prompt(w).props('question')).toEqual({ kind: 'offer', ...offer })
+  })
+
+  it('a batch keeps its own groups and choice after "返回" changes the form', async () => {
+    api.exchangeCode.mockResolvedValue({ access_token: 'sk-ant-test-placeholder', refresh_token: 'sk-ant-test-placeholder', expires_at: 2000000000 })
+    const first = deferred<{ id: number; name: string }>()
+    api.create
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(async (payload: { name: string }) => ({ id: 62, name: payload.name }))
+    const w = mountCreate()
+    await submitStep1(w, [2])
+    await answer(w, 'assign')
+    w.getComponent(OAuthAuthorizationFlow).vm.$emit('cookie-auth', 'k1\nk2')
+    await flushPromises()
+    // Back to step 1 mid-batch, and the groups change to an ordinary one.
+    ;(w.vm as unknown as { goBackToBasicInfo: () => void }).goBackToBasicInfo()
+    await flushPromises()
+    w.getComponent(GroupSelector).vm.$emit('update:modelValue', [3])
+    await flushPromises()
+    first.resolve({ id: 61, name: 'Hosted account #1' })
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledTimes(2)
+    expect(api.create.mock.calls.map((c) => c[0].group_ids)).toEqual([[2], [2]])
+    expect(w.emitted('owner-assign')).toEqual([[{
+      ...offer,
+      accounts: [{ id: 61, name: 'Hosted account #1' }, { id: 62, name: 'Hosted account #2' }]
+    }]])
   })
 
   it('a create in flight keeps its own choice when the dialog is closed and reopened', async () => {

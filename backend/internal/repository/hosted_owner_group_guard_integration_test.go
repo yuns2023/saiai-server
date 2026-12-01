@@ -163,6 +163,27 @@ func TestSetAccountOwnerForHostedGroupRules(t *testing.T) {
 	require.False(t, owner.Valid)
 	require.Zero(t, events)
 
+	// Only live groups count: a binding left on a soft-deleted hosted group
+	// neither matches nor blocks.
+	z := mustCreateUser(t, testEntClient(t), &service.User{Email: "guard-z-" + uuid.NewString() + "@example.invalid"})
+	f.userIDs = append(f.userIDs, z.ID)
+	gz := mustCreateGroup(t, testEntClient(t), &service.Group{Name: "guard-gz-" + uuid.NewString(), Platform: service.PlatformAnthropic, RateMultiplier: 1})
+	f.groupIDs = append(f.groupIDs, gz.ID)
+	_, err = integrationDB.ExecContext(ctx, "INSERT INTO hosted_owner_groups (user_id, group_id) VALUES ($1, $2)", z.ID, gz.ID)
+	require.NoError(t, err)
+	leftoverOnly := f.account(t, gz.ID)
+	leftoverBeside := f.account(t, f.gx, gz.ID)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET deleted_at = NOW() WHERE id = $1", gz.ID)
+	require.NoError(t, err)
+	_, err = f.owners.SetAccountOwnerForHostedGroup(ctx, leftoverOnly, z.ID, gz.ID, 1)
+	require.ErrorIs(t, err, service.ErrHostedGroupOwnerMismatch, "a soft-deleted hosted group never matches")
+	owner, events = f.state(t, leftoverOnly)
+	require.False(t, owner.Valid)
+	require.Zero(t, events)
+	changed, err = f.owners.SetAccountOwnerForHostedGroup(ctx, leftoverBeside, f.x, f.gx, 1)
+	require.NoError(t, err, "a leftover binding on a soft-deleted hosted group does not block")
+	require.True(t, changed)
+
 	// The history rules still apply after the check: once Y's, the account
 	// cannot go to X even when it sits in X's hosted group only.
 	history := f.account(t, f.gx)
