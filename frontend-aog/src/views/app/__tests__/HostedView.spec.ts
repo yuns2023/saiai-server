@@ -17,6 +17,7 @@ vi.mock('@/api/market', () => {
 })
 
 import HostedView from '../HostedView.vue'
+import { hostedRouter } from './hostedTestRouter'
 
 const summary = { self_requests: 3, self_standard_cost: 1.23, self_service_fee: 0.25, others_requests: 2, others_standard_cost: 0.7 }
 
@@ -79,13 +80,19 @@ const otherRow: OwnedUsageItem = {
 
 let savedTZ: string | undefined
 
-async function mountView(accounts: OwnedAccount[]) {
+/** Mounted on the 调用记录 tab unless another query is given ({} = the default tab). */
+async function mountView(accounts: OwnedAccount[], query: Record<string, string> = { tab: 'usage' }) {
   hosted.listOwnedAccounts.mockResolvedValue(accounts)
   setActivePinia(createPinia())
   i18n.global.locale.value = 'zh'
-  const w = mount(HostedView, { global: { plugins: [i18n] } })
+  const router = await hostedRouter(query)
+  const w = mount(HostedView, { global: { plugins: [i18n, router] } })
   await flushPromises()
   return w
+}
+
+const pick = async (w: Awaited<ReturnType<typeof mountView>>, id: number) => {
+  await w.get('[data-testid=hosted-usage-account]').setValue(String(id))
 }
 
 const lastUsageCall = () => hosted.listOwnedAccountUsage.mock.calls.at(-1) as [number, { start: string; end: string; limit?: number; cursor?: string | null }]
@@ -108,12 +115,12 @@ describe('HostedView', () => {
   })
 
   it('shows the explanatory note', async () => {
-    const w = await mountView([current])
+    const w = await mountView([current], {})
     expect(w.find('[data-testid=hosted-note]').text()).toBe('这里显示归属于你的上游账号的用量；其他用户的请求只显示用量，不显示其身份。标准价按本站模型价格计算，仅供参考。')
   })
 
   it('renders current accounts first and past ones in their own section', async () => {
-    const w = await mountView([past, current])
+    const w = await mountView([past, current], {})
     const sections = w.findAll('[data-testid^=hosted-section-]')
     expect(sections.map((s) => s.attributes('data-testid'))).toEqual(['hosted-section-current', 'hosted-section-history'])
     const cur = w.find('[data-testid=hosted-section-current]')
@@ -127,27 +134,32 @@ describe('HostedView', () => {
     expect(hist.find('[data-testid=hosted-windows]').exists()).toBe(false)
   })
 
-  it('labels status, kind and windows, and flags stale data', async () => {
-    const w = await mountView([current])
+  it('labels status, kind and windows, and says an old sample quietly', async () => {
+    const w = await mountView([current], {})
     const card = w.find('[data-testid=hosted-account-12]')
     expect(card.find('[data-testid=hosted-status]').text()).toBe('可用')
-    expect(card.text()).toContain('Claude · Setup Token')
+    expect(card.get('[data-testid=hosted-subtitle]').text()).toBe('Claude · Setup Token')
     expect(card.find('[data-testid=hosted-window-five_hour]').text()).toContain('5 小时')
     expect(card.find('[data-testid=hosted-window-five_hour]').text()).toContain('58%')
     expect(card.find('[data-testid=hosted-window-seven_day_opus]').text()).toContain('7 天 Opus')
     expect(card.find('[data-testid=hosted-window-seven_day_opus]').text()).toContain('120%')
     expect(card.find('[data-testid=hosted-window-seven_day_opus] [role=meter] > span').attributes('style')).toContain('width: 100%')
     expect(card.find('[data-testid=hosted-window-weird_window]').text()).toContain('weird_window')
-    expect(card.find('[data-testid=hosted-stale]').text()).toBe('数据可能已过期')
+    // Stale: no warning badge, a quiet "（较早）" next to the sample time.
+    expect(card.get('[data-testid=hosted-sampled]').text()).toMatch(/^更新于 \d{2}:\d{2}（较早）/)
+    expect(card.find('.tag-warn').exists()).toBe(false)
     const stats = card.find('[data-testid=hosted-stats]').text()
     expect(stats).toContain('近 24 小时')
     expect(stats).toContain('近 7 天')
     expect(stats).toContain('3 次 · $1.23')
-    expect(stats).toContain('2 次 · $0.7000')
+    // Other users' use is a count and its standard value — not income.
+    expect(card.findAll('[data-testid=hosted-others]').map((x) => x.text())).toEqual(['2 次 · 标准价值 $0.7000', '2 次 · 标准价值 $0.7000'])
+    // An older server sends no earning: no earning line (never a made-up $0).
+    expect(card.find('[data-testid=hosted-earning]').exists()).toBe(false)
   })
 
   it('shows my service fee next to my own usage, only when the server reports it', async () => {
-    const w = await mountView([current, past])
+    const w = await mountView([current, past], {})
     const fees = w.find('[data-testid=hosted-account-12]').findAll('[data-testid=hosted-self-fee]').map((f) => f.text())
     expect(fees).toEqual(['服务费 $0.2500', '服务费 $0.2500'])
     // Standard-price numbers stay as they were.
@@ -158,7 +170,7 @@ describe('HostedView', () => {
 
   it('shows a zero fee (free hosting) as $0', async () => {
     const free = { ...summary, self_service_fee: 0 }
-    const w = await mountView([{ ...current, last_24h: free, last_7d: free }])
+    const w = await mountView([{ ...current, last_24h: free, last_7d: free }], {})
     expect(w.findAll('[data-testid=hosted-self-fee]').map((f) => f.text())).toEqual(['服务费 $0', '服务费 $0'])
   })
 
@@ -270,7 +282,7 @@ describe('HostedView', () => {
   })
 
   it('does not claim a value for an unknown utilization', async () => {
-    const w = await mountView([{ ...current, windows: [{ ...current.windows[0], utilization: null }] }])
+    const w = await mountView([{ ...current, windows: [{ ...current.windows[0], utilization: null }] }], {})
     const win = w.find('[data-testid=hosted-window-five_hour]')
     expect(win.text()).toContain('—')
     expect(win.find('[role=meter]').exists()).toBe(false)
@@ -278,7 +290,7 @@ describe('HostedView', () => {
 
   it('switches the table when another account is picked', async () => {
     const w = await mountView([current, past])
-    await w.find('[data-testid=hosted-account-7] input[type=radio]').setValue(true)
+    await pick(w, 7)
     await flushPromises()
     expect(lastUsageCall()[0]).toBe(7)
     expect(w.find('#hosted-usage-title').text()).toContain('托管号 #7')
@@ -304,7 +316,7 @@ describe('HostedView', () => {
 
     let finishNew: (v: { items: OwnedUsageItem[]; next_cursor: string | null }) => void = () => undefined
     hosted.listOwnedAccountUsage.mockReturnValueOnce(new Promise((r) => (finishNew = r)))
-    await w.find('[data-testid=hosted-account-7] input[type=radio]').setValue(true)
+    await pick(w, 7)
     failOld({ status: 404, message: 'gone' })
     await flushPromises()
     // The new account's first page is still loading; the old failure must not end that or show its error.
@@ -322,7 +334,7 @@ describe('HostedView', () => {
     hosted.listOwnedAccountUsage.mockReturnValueOnce(new Promise((r) => (resolveFirst = r)))
     const w = await mountView([current, past])
     hosted.listOwnedAccountUsage.mockResolvedValueOnce({ items: [selfRow], next_cursor: null })
-    await w.find('[data-testid=hosted-account-7] input[type=radio]').setValue(true)
+    await pick(w, 7)
     await flushPromises()
     resolveFirst({ items: [otherRow, otherRow], next_cursor: 'stale' })
     await flushPromises()

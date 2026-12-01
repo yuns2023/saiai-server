@@ -19,6 +19,57 @@ export function cost(value: number | null | undefined): string {
   return `${value < 0 ? '-' : ''}$${int}.${trimmed}`
 }
 
+const DECIMAL_RE = /^(-)?(\d+)(?:\.(\d+))?$/
+const TEN = BigInt(10)
+
+/** A number or decimal string as sign + integer digits at `scale` decimals; null when unreadable. */
+function decimalOf(value: number | string): { neg: boolean; digits: bigint; scale: number } | null {
+  let text: string
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null
+    // toFixed keeps tiny values out of exponent form (1e-7 → "0.000000100000").
+    text = value.toFixed(12)
+  } else text = value.trim()
+  const m = DECIMAL_RE.exec(text)
+  if (!m) return null
+  const frac = m[3] ?? ''
+  return { neg: m[1] === '-', digits: BigInt(m[2] + frac), scale: frac.length }
+}
+
+/** digits / 10^drop rounded half away from zero (digits ≥ 0). */
+function roundDrop(digits: bigint, drop: number): bigint {
+  if (drop <= 0) return digits
+  const div = TEN ** BigInt(drop)
+  const q = digits / div
+  return (digits % div) * BigInt(2) >= div ? q + BigInt(1) : q
+}
+
+/**
+ * Money with smart precision, by absolute value: at least $0.01 → 2 decimals; above 0 but below
+ * $0.01 → 4 significant digits (trailing zeros trimmed); 0 → $0.00. The sign is put back after
+ * rounding ("-$0.0012"). Decimal strings are rounded exactly; "—" when unreadable.
+ */
+export function moneySmart(value: number | string | null | undefined): string {
+  if (value == null) return '—'
+  const d = decimalOf(value)
+  if (!d) return '—'
+  const { digits, scale } = d
+  if (digits === BigInt(0)) return '$0.00'
+  let places: number
+  if (digits * BigInt(100) >= TEN ** BigInt(scale)) places = 2
+  else {
+    // First significant digit at position (scale − number of digits + 1) after the point; keep 4.
+    places = scale - digits.toString().length + 4
+  }
+  const rounded = roundDrop(digits, scale - places)
+  const scaled = places > scale ? rounded * TEN ** BigInt(places - scale) : rounded
+  const raw = scaled.toString().padStart(places + 1, '0')
+  const int = raw.slice(0, raw.length - places)
+  let frac = raw.slice(raw.length - places)
+  if (places > 2) frac = frac.replace(/0+$/, '').padEnd(2, '0')
+  return `${d.neg ? '-' : ''}$${int}.${frac}`
+}
+
 /** Price per million tokens: at least 2 decimals, up to 4, no trailing zeros beyond 2. */
 export function unitPrice(value: number): string {
   if (!Number.isFinite(value)) return '—'
@@ -65,6 +116,36 @@ export function shortTime(iso: string | null | undefined, locale: string): strin
     ? { hour: '2-digit', minute: '2-digit', hour12: false }
     : { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }
   ).format(d)
+}
+
+type Translate = (key: string, values?: Record<string, unknown>) => string
+
+/**
+ * A moment shown without seconds, with how far away it is: "12/02 09:16（约 23 小时后）". The year is
+ * added when it is not this year; a time already passed (or unreadable) has no relative part.
+ */
+export function whenWithRelative(iso: string | null | undefined, locale: string, t: Translate, now = Date.now()): string {
+  if (!iso) return '—'
+  const at = Date.parse(iso)
+  if (Number.isNaN(at)) return '—'
+  const d = new Date(at)
+  const sameYear = d.getFullYear() === new Date(now).getFullYear()
+  const abs = new Intl.DateTimeFormat(locale, {
+    ...(sameYear ? {} : { year: 'numeric' }),
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).format(d)
+  const ms = at - now
+  if (ms <= 0) return abs
+  const minutes = Math.ceil(ms / 60_000)
+  let rel: string
+  if (minutes < 60) rel = t('time.inMinutes', { n: minutes })
+  else if (ms < 48 * 3600_000) rel = t('time.inHours', { n: Math.round(ms / 3600_000) })
+  else rel = t('time.inDays', { n: Math.round(ms / 86_400_000) })
+  return t('time.withRelative', { time: abs, rel })
 }
 
 export function dateOnly(iso: string | null | undefined, locale: string): string {

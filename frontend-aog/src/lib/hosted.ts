@@ -1,5 +1,6 @@
+import type { HostedUsageSummary, OwnedAccount } from '@/api/hosted'
 import { rate } from './format'
-import { groupAskRange, isAskGroup, priceText } from './market'
+import { fromUnits, groupAskRange, isAskGroup, priceText, rateUnits, units } from './market'
 
 /**
  * Date range for the hosted-account usage API: local calendar days in the UI,
@@ -105,4 +106,140 @@ export function groupRateText(g: RatedGroup, overrides: Record<number, number>, 
   const r = groupRate(g, overrides)
   if (!isHostedGroup(g)) return rate(r)
   return r > 0 ? t('keys.hostedFee', { rate: feeRate(r) }) : t('keys.hostedFree', {})
+}
+
+/* ---------- Owned accounts (我的托管号) ---------- */
+
+type OwnedLabelFields = Pick<OwnedAccount, 'account_id' | 'display_name' | 'application_name' | 'upstream_email'>
+
+function clean(s: string | null | undefined): string {
+  return typeof s === 'string' ? s.trim() : ''
+}
+
+/** What an account is called: the name I gave it when submitting it, else its upstream login, else 托管号 #id. */
+export function accountTitle(a: OwnedLabelFields, t: Translate): string {
+  return clean(a.application_name) || clean(a.upstream_email) || clean(a.display_name) || t('hosted.accountRef', { id: a.account_id })
+}
+
+/** The upstream login when it is not already the title (shown under it). */
+export function accountEmailLine(a: OwnedLabelFields, t: Translate): string {
+  const email = clean(a.upstream_email)
+  return email && email !== accountTitle(a, t) ? email : ''
+}
+
+/** An account by id, also one not (or no longer) in my list: 托管号 #id. */
+export function accountLabelById(list: readonly OwnedLabelFields[], id: number, t: Translate): string {
+  const a = list.find((x) => x.account_id === id)
+  return a ? accountTitle(a, t) : t('hosted.accountRef', { id })
+}
+
+const PLAN_NAMES: Record<string, string> = { pro: 'Pro', max: 'Max', ultra: 'Ultra' }
+
+/** A 套餐 slug for people: pro → Pro, max → Max, ultra → Ultra; others get a capital first letter. */
+export function planName(slug: string | null | undefined): string {
+  const s = clean(slug)
+  if (!s) return ''
+  return PLAN_NAMES[s.toLowerCase()] ?? s.charAt(0).toUpperCase() + s.slice(1)
+}
+
+const DEC_RE = /^(\d+)(?:\.(\d+))?$/
+
+/** A share rate as a percentage: "0.8000" → "80%", "0.755" → "75.5%", "1" → "100%"; '' when unreadable. */
+export function sharePercent(rate: string | null | undefined): string {
+  const m = DEC_RE.exec(clean(rate))
+  if (!m) return ''
+  const frac = (m[2] ?? '').padEnd(2, '0')
+  const int = `${m[1]}${frac.slice(0, 2)}`.replace(/^0+(?=\d)/, '')
+  const rest = frac.slice(2).replace(/0+$/, '')
+  return `${int}${rest ? `.${rest}` : ''}%`
+}
+
+/**
+ * What I get for $1 of standard usage at sell price `ask` and share `share` ("0.04" × "0.8" → "0.032"),
+ * exact; '' when either is unreadable.
+ */
+export function ownerPerDollar(ask: string | null | undefined, share: string | null | undefined): string {
+  const a = rateUnits(ask)
+  const m = DEC_RE.exec(clean(share))
+  if (a === null || !m) return ''
+  const frac = m[2] ?? ''
+  // ask in 1e-4 units × share at its own scale = product at (4 + scale) decimals, brought to 10 for fromUnits.
+  const product = BigInt(a) * BigInt(m[1] + frac)
+  const scale = 4 + frac.length
+  const ten = BigInt(10)
+  const at10 = scale <= 10 ? product * ten ** BigInt(10 - scale) : product / ten ** BigInt(scale - 10)
+  return fromUnits(at10, 2)
+}
+
+/** A window's sale earning when the server sent a readable one (older servers: none). */
+export function windowEarning(s: HostedUsageSummary | null | undefined): string | null {
+  const e = s?.owner_earning
+  return typeof e === 'string' && units(e) !== null ? e : null
+}
+
+/**
+ * Whether a card shows its earning line: the server reported it, and it is not a zero on an
+ * account that is not shared (nothing to say there).
+ */
+export function showsEarning(a: Pick<OwnedAccount, 'market_status'>, s: HostedUsageSummary | null | undefined): boolean {
+  const e = windowEarning(s)
+  if (e === null) return false
+  return units(e) !== BigInt(0) || a.market_status === 'listed'
+}
+
+type OwnerFlags = Pick<OwnedAccount, 'current' | 'market_status' | 'owner_paused' | 'withdraw_requested'>
+
+/** Older servers send no market_status: then nothing is claimed about sharing. */
+function statusKnown(a: OwnerFlags): boolean {
+  return a.market_status !== undefined
+}
+
+/**
+ * 「你名下的 N 个托管号都在共享中」: N current accounts, every one of them listed and neither paused
+ * nor withdrawn by me. null when it does not hold, there is no current account, or any status is unknown.
+ */
+export function allCurrentShared(list: readonly OwnerFlags[]): number | null {
+  const current = list.filter((a) => a.current)
+  if (!current.length || !current.every(statusKnown)) return null
+  const shared = current.every((a) => a.market_status === 'listed' && a.owner_paused !== true && a.withdraw_requested !== true)
+  return shared ? current.length : null
+}
+
+export interface HostedCounts {
+  /** Listed, not paused, not withdrawn. */
+  shared: number
+  /** Not listed (unlisted, revoked, or never shared), not paused, not withdrawn. */
+  selfUse: number
+  paused: number
+  /** I asked for it to be taken off the platform. */
+  stopping: number
+}
+
+/** Current accounts by state for the overview; null when any market status is unknown (older server). */
+export function hostedCounts(list: readonly OwnerFlags[]): HostedCounts | null {
+  const current = list.filter((a) => a.current)
+  if (!current.every(statusKnown)) return null
+  const out: HostedCounts = { shared: 0, selfUse: 0, paused: 0, stopping: 0 }
+  for (const a of current) {
+    if (a.withdraw_requested === true) out.stopping++
+    else if (a.owner_paused === true) out.paused++
+    else if (a.market_status === 'listed') out.shared++
+    else if (a.market_status === null || a.market_status === 'unlisted' || a.market_status === 'revoked') out.selfUse++
+  }
+  return out
+}
+
+/**
+ * Sale earnings of the last 7 days over every listed account (current and past), reversals included:
+ * an exact decimal string, may be negative. null when there is no account or any card lacks it.
+ */
+export function sevenDayEarnings(list: readonly Pick<OwnedAccount, 'last_7d'>[]): string | null {
+  if (!list.length) return null
+  let sum = BigInt(0)
+  for (const a of list) {
+    const e = windowEarning(a.last_7d)
+    if (e === null) return null
+    sum += units(e) as bigint
+  }
+  return fromUnits(sum)
 }

@@ -1,22 +1,29 @@
 <script setup lang="ts">
 /**
  * 共享出售 for one owned account: 自用 (not on the market) or 共享中, its
- * 套餐 and tier, when the next switch is allowed, the upstream 5h / 7d usage
- * and the switch itself (confirmed first). An account without a 套餐 says
- * 未开通; a closed market says so on its own line.
+ * 套餐 and tier, when the next switch is allowed and the switch itself
+ * (confirmed first). An account without a 套餐 says 未开通; a closed market
+ * says so on its own line. The page states the general rules once at its top
+ * (cooldown, how sharing pays); this block keeps only what is particular to
+ * this account. The upstream 5h / 7d usage is on the account card already.
  * Free pricing (自由价): sharing into an ask tier needs my sell price (checked
  * here against the tier's range and grid; the server decides); while listed
- * there the card shows the current price and offers 改价 (not a 共享 / 自用
- * switch, but limited by its own minimum interval).
+ * there the card shows the current price, my share at the current cut and the
+ * 同档报价排名 of that price, and offers 改价 (not a 共享 / 自用 switch, but
+ * limited by its own minimum interval; the dialog reads the listing first so
+ * its rank is current).
  * The parent owns the view; this component sends the switch and hands the
  * server's answer back (`updated`), or asks for a fresh read (`reload`).
+ * After an accepted change the hosted-account list is read again, so pages
+ * that judge from it (API keys, overview) agree with this card.
  */
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marketApi, type MarketTierOption, type OwnerMarketUpdate, type OwnerMarketView } from '@/api/market'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
-import { dateTime, rate } from '@/lib/format'
+import { rate, whenWithRelative } from '@/lib/format'
+import { ownerPerDollar, planName, sharePercent } from '@/lib/hosted'
 import {
   checkAsk,
   errorAskRange,
@@ -30,14 +37,12 @@ import {
   isTierRequiredError,
   marketClosed,
   marketErrorKey,
-  mixedPricing,
   pickableTiers,
   priceText,
   reasonKey,
   samePrice,
   shareState,
   tierAskRange,
-  upstreamUsage,
   visibleReasons,
   type AskProblem,
   type AskRange
@@ -83,7 +88,7 @@ function clearCooldownTimer(): void {
   cooldownTimer = null
   timerFor = null
 }
-const { t, te } = useI18n()
+const { t } = useI18n()
 const app = useAppStore()
 
 const state = computed(() => shareState(props.view))
@@ -112,8 +117,14 @@ const tiers = computed(() => props.view.allowed_tiers)
 const pickable = computed(() => pickableTiers(props.view))
 /** Owners may list in ask tiers and change their price (older servers: no free pricing). */
 const freeOpen = computed(() => props.view.free_pricing_enabled === true)
-const usage = computed(() => upstreamUsage(props.view))
 const cooldown = computed(() => props.view.cooldown_hours)
+/** "80%" of what buyers pay at the current cut; '' when the server does not say (older servers). */
+const sharePct = computed(() => sharePercent(props.view.owner_share_rate))
+/** "$0.032" per $1 of standard usage at this sell price and the current cut; '' when either is unknown. */
+function perDollar(ask: string | null | undefined): string {
+  const v = ownerPerDollar(ask, props.view.owner_share_rate)
+  return v ? `$${v}` : ''
+}
 
 /**
  * The server asked for an explicit tier (MARKET_TIER_REQUIRED): the picker shows even if one tier is
@@ -180,12 +191,10 @@ const canShare = computed(
 /** 切回自用 depends on can_unlist alone (never on next_switch_at or the reasons). */
 const canSelfUse = computed(() => props.view.can_unlist)
 /**
- * An ask listing while free pricing is closed can go back to 自用 at any time: the rule then says the
- * cooldown limits sharing again afterwards, not the open 切回自用.
+ * An ask listing while free pricing is closed can go back to 自用 at any time: the card says that the
+ * cooldown still limits sharing again afterwards (the general cooldown rule is on top of the page).
  */
-const cooldownRuleKey = computed(() =>
-  state.value === 'shared' && props.view.can_unlist && listedAsk.value && !freeOpen.value ? 'market.cooldownRuleReshare' : 'market.cooldownRule'
-)
+const reshareRuleShown = computed(() => cooldown.value > 0 && state.value === 'shared' && props.view.can_unlist && listedAsk.value && !freeOpen.value)
 /** The next-switch time explains a wait; while shared with 切回自用 open there is none to explain. */
 const nextSwitchShown = computed(() => !!props.view.next_switch_at && !(state.value === 'shared' && props.view.can_unlist))
 /** The switch this card offers is open now. */
@@ -207,6 +216,11 @@ const sellAskError = computed(() => {
   const c = sellAskCheck.value
   if (!c || !('problem' in c) || !askTouched.value) return ''
   return askProblemText(c.problem, sellRange.value)
+})
+/** What the typed sell price would pay me per $1 of standard usage (only for a valid price). */
+const sellPerDollar = computed(() => {
+  const c = sellAskCheck.value
+  return c && 'ask' in c ? perDollar(c.ask) : ''
 })
 
 /* ---------- While listed in an ask tier: current price and 改价 ---------- */
@@ -250,17 +264,41 @@ const canReprice = computed(
 )
 
 const repricing = ref(false)
+/** 改价 was clicked and the listing is being read before the dialog opens. */
+const repriceOpening = ref(false)
 const newAsk = ref('')
 const repriceError = ref('')
 /** The price change being confirmed: the listing version, tier and range it was opened for. */
 let repriceAsked: { version: number; tier: string } | null = null
+/** What the typed new price would pay me per $1 of standard usage (only for a readable price). */
+const newPerDollar = computed(() => {
+  const c = checkAsk(newAsk.value, null)
+  return 'ask' in c ? perDollar(c.ask) : ''
+})
 
 function tierKey(tier: MarketTierOption | null): string {
   return JSON.stringify(tier ? { id: tier.group_id, pricing: tier.pricing ?? 'fixed', min: tier.ask_min ?? null, max: tier.ask_max ?? null, step: tier.ask_step ?? null } : null)
 }
 
-function openReprice(): void {
-  if (busy.value || !canReprice.value) return
+/**
+ * Reads the listing first, so the dialog shows the current rank and is confirmed against the
+ * current version; a failed read opens it with the view on screen (the confirm reads again anyway).
+ */
+async function openReprice(): Promise<void> {
+  if (busy.value || !canReprice.value || repriceOpening.value) return
+  repriceOpening.value = true
+  const session = hosted.session()
+  try {
+    const fresh = await marketApi.getListing(props.view.account_id)
+    if (hosted.session() !== session || !mounted) return
+    props.apply(fresh)
+    await nextTick()
+  } catch {
+    // Opened with what is on screen.
+  } finally {
+    repriceOpening.value = false
+  }
+  if (hosted.session() !== session || !mounted || busy.value || !canReprice.value) return
   repriceAsked = { version: props.view.version, tier: tierKey(currentTier.value) }
   const current = checkAsk(props.view.ask_rate ?? '', null)
   newAsk.value = 'ask' in current ? current.ask : ''
@@ -391,7 +429,7 @@ watch(
 )
 
 function when(iso: string): string {
-  return dateTime(iso, intlLocale())
+  return whenWithRelative(iso, intlLocale(), t)
 }
 
 /** A price change refused as too soon: its time comes from the error, else from the view read again. */
@@ -444,26 +482,15 @@ function tierName(id: number | null): string {
   return isAskTier(tier) ? `${tier.name} · ${t('market.askShort')}` : `${tier.name} ${rate(tier.rate_multiplier)}`
 }
 
-function windowLabel(key: string): string {
-  return te(`hosted.window_${key}`) ? t(`hosted.window_${key}`) : key
-}
-
-function pct(u: number | null): string {
-  return u == null ? t('market.usageUnknown') : `${Math.round(u)}%`
-}
-
 const confirmBody = computed(() => {
   const hours = cooldown.value
   if (confirming.value === 'self') return hours > 0 ? t('market.confirmSelfBody', { hours }) : t('market.confirmSelfBodyNoCooldown')
   return hours > 0 ? t('market.confirmShareBody', { hours }) : t('market.confirmShareBodyNoCooldown')
 })
 
-/** Moving between fixed and ask tiers: back to 自用, then share again (each a switch); 改价 is not one. */
-const pricingSwitchRule = computed(() =>
-  cooldown.value > 0 ? t('market.pricingSwitchRule', { hours: cooldown.value }) : t('market.pricingSwitchRuleNoCooldown')
-)
 const repriceBody = computed(() => (cooldown.value > 0 ? t('market.repriceBody', { hours: cooldown.value }) : t('market.repriceBodyNoCooldown')))
-const anyAskTier = computed(() => tiers.value.some(isAskTier) || listedAsk.value)
+/** 同档报价排名 of the current price, when the server reports one (listed at a free price). */
+const rankShown = computed(() => listedAsk.value && props.view.ask_rank != null && props.view.ask_rank_total != null)
 
 function tierLabel(tier: MarketTierOption): string {
   return `${tier.name} · ${pricingText(tier)}`
@@ -564,6 +591,8 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     }
     // Announced only when the page took this answer (an older one is replaced by a fresh read).
     if (props.apply(view)) app.notify('ok', doneText(action, body))
+    // Pages that judge from the account list (API keys, overview) follow the new listing state.
+    hosted.reload().catch(() => undefined)
   } catch (e) {
     if (hosted.session() !== session || !mounted) return
     if (isCooldownError(e)) {
@@ -596,14 +625,14 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
 </script>
 
 <template>
-  <div class="mx-3 mb-4 ml-10 border-l-2 border-rule pl-4" :data-testid="`market-${view.account_id}`">
+  <div class="mt-4 border-l-2 border-rule pl-4" :data-testid="`market-${view.account_id}`">
     <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
       <h3 class="text-sm font-semibold">{{ t('market.sectionTitle') }}</h3>
       <span class="tag" :class="tagClass()" data-testid="market-state">{{ t(`market.state_${state}`) }}</span>
       <span v-if="state === 'shared' && view.selected_group_id != null" class="text-xs text-ink-2" data-testid="market-current-tier">
         {{ t('market.currentTier', { tier: tierName(view.selected_group_id) }) }}
       </span>
-      <span v-if="state !== 'notGranted' && view.plan" class="text-xs text-ink-3" data-testid="market-plan">{{ t('market.plan', { plan: view.plan }) }}</span>
+      <span v-if="state !== 'notGranted' && view.plan" class="text-xs text-ink-3" data-testid="market-plan">{{ t('market.plan', { plan: planName(view.plan) }) }}</span>
     </div>
 
     <template v-if="state === 'notGranted'">
@@ -619,25 +648,25 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
         <span v-else-if="sellTier.admin_member" class="text-ink-3">· {{ t('market.tierAdminMember') }}</span>
         <span v-else-if="sellIsAsk && !freeOpen" class="text-ink-3">· {{ t('market.freePricingClosed') }}</span>
       </p>
-      <!-- Listed in an ask tier: the current sell price and 改价 -->
+      <!-- Listed in an ask tier: the current sell price, my share, its rank and 改价 -->
       <div v-if="listedAsk" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" data-testid="market-ask-current">
-        <span class="text-ink-2">{{ t('market.currentAsk') }} <span class="num font-medium text-ink" data-testid="market-ask-rate">{{ priceText(view.ask_rate) }}</span></span>
-        <button type="button" class="btn btn-line btn-sm" :disabled="busy || !canReprice" data-testid="market-ask-change" @click="openReprice">{{ t('market.reprice') }}</button>
-        <span v-if="nextAskAt && askLocked" class="text-ink-3" :title="nextAskAt" data-testid="market-next-ask">{{ t('market.nextAskChange', { time: when(nextAskAt) }) }}</span>
+        <span class="text-ink-2">
+          {{ t('market.currentAsk') }}
+          <span class="num font-medium text-ink" data-testid="market-ask-rate">{{ t('market.askTimes', { ask: priceText(view.ask_rate) }) }}</span>
+          <template v-if="sharePct"> · <span data-testid="market-owner-share">{{ t('market.ownerShare', { pct: sharePct }) }}</span></template>
+        </span>
+        <button type="button" class="btn btn-line btn-sm" :disabled="busy || !canReprice || repriceOpening" data-testid="market-ask-change" @click="openReprice">{{ t('market.reprice') }}</button>
+        <span v-if="nextAskAt && askLocked" class="text-ink-3" data-testid="market-next-ask">{{ t('market.nextAskChange', { time: when(nextAskAt) }) }}</span>
         <span v-if="!freeOpen" class="text-ink-3" data-testid="market-ask-closed">{{ t('market.freePricingClosedListed') }}</span>
       </div>
+      <p v-if="rankShown" class="mt-1 text-xs text-ink-2" :title="t('market.rankHint')" data-testid="market-rank">
+        {{ t('market.rank', { rank: view.ask_rank, total: view.ask_rank_total }) }}
+      </p>
       <p v-if="closed" class="mt-1 text-xs text-warn" data-testid="market-closed">{{ closedCanLeave ? t('market.marketClosedShared') : t('market.marketClosed') }}</p>
       <ul v-if="reasons.length" class="mt-2 space-y-0.5 text-xs text-warn" data-testid="market-reasons">
         <li v-for="r in reasons" :key="r">· {{ r }}</li>
       </ul>
     </template>
-
-    <!-- Upstream limit windows of this account -->
-    <p class="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-2" data-testid="market-upstream">
-      <span>{{ t('market.upstream') }}</span>
-      <span class="num" data-testid="market-upstream-5h">{{ windowLabel('five_hour') }} {{ pct(usage.fiveHour) }}</span>
-      <span class="num" data-testid="market-upstream-7d">{{ windowLabel('seven_day') }} {{ pct(usage.sevenDay) }}</span>
-    </p>
 
     <template v-if="state !== 'notGranted'">
       <fieldset v-if="needsPick && tiers.length" class="mt-3" :disabled="busy">
@@ -688,6 +717,9 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
         </label>
         <p class="mt-1 text-xs text-ink-3" data-testid="market-ask-hint">{{ rangeText(sellRange) }} · {{ t('market.askUnit') }}</p>
         <p class="mt-1 text-xs text-ink-2">{{ t('market.askPaid') }}</p>
+        <p v-if="sellPerDollar && sharePct" class="mt-1 text-xs text-ink-2" data-testid="market-ask-per-dollar">
+          {{ t('market.perDollar', { amount: sellPerDollar }) }}（{{ t('market.ownerShare', { pct: sharePct }) }}）
+        </p>
         <p v-if="sellAskError" class="mt-1 text-xs text-seal" role="alert" data-testid="market-ask-error">{{ sellAskError }}</p>
       </div>
 
@@ -717,21 +749,16 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     </template>
 
     <!--
-      Shared on a closed market with switching back open: no cooldown applies, so no time / rule.
+      Shared on a closed market with switching back open: no cooldown applies, so no time.
       Shared with 切回自用 open (can_unlist alone decides; e.g. an ask listing while free pricing is closed):
-      no "next switch" time either, it would read as a wait for the open button.
+      no "next switch" time either, it would read as a wait for the open button. The general cooldown
+      rule is stated once at the top of the page.
     -->
-    <p v-if="!closedCanLeave && (nextSwitchShown || cooldown > 0)" class="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-3">
-      <span v-if="nextSwitchShown && view.next_switch_at" :title="view.next_switch_at" data-testid="market-next-switch">{{ t('market.nextSwitch', { time: when(view.next_switch_at) }) }}</span>
-      <span v-if="cooldown > 0" data-testid="market-cooldown-rule">{{ t(cooldownRuleKey, { hours: cooldown }) }}</span>
+    <p v-if="!closedCanLeave && (nextSwitchShown || reshareRuleShown)" class="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-3">
+      <span v-if="nextSwitchShown && view.next_switch_at" data-testid="market-next-switch">{{ t('market.nextSwitch', { time: when(view.next_switch_at) }) }}</span>
+      <span v-if="reshareRuleShown" data-testid="market-cooldown-rule">{{ t('market.cooldownRuleReshare', { hours: cooldown }) }}</span>
     </p>
     <p v-if="errorText" class="mt-2 text-sm text-seal" role="alert" data-testid="market-error">{{ errorText }}</p>
-
-    <p v-if="state !== 'notGranted' && mixedPricing(view)" class="mt-2 max-w-[70ch] text-xs text-ink-3" data-testid="market-pricing-rule">{{ pricingSwitchRule }}</p>
-
-    <p v-if="state !== 'notGranted'" class="mt-3 max-w-[70ch] text-xs leading-5 text-ink-3" data-testid="market-explain">
-      {{ t('market.explain') }}<template v-if="anyAskTier"> {{ t('market.explainAsk') }}</template>
-    </p>
 
     <ConfirmDialog
       :open="confirming !== null"
@@ -774,8 +801,14 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
             @input="repriceError = ''"
           />
         </label>
+        <p v-if="newPerDollar && sharePct" class="mt-2 text-sm text-ink" data-testid="market-reprice-per-dollar">
+          {{ t('market.perDollar', { amount: newPerDollar }) }}
+        </p>
         <p class="mt-2 text-xs text-ink-3">{{ t('market.currentAsk') }} {{ priceText(view.ask_rate) }} · {{ rangeText(currentRange) }}</p>
-        <p class="mt-1 text-xs text-ink-3">{{ t('market.askPaid') }}</p>
+        <p v-if="rankShown" class="mt-1 text-xs text-ink-3" data-testid="market-reprice-rank">
+          {{ t('market.rank', { rank: view.ask_rank, total: view.ask_rank_total }) }} · {{ t('market.rankHint') }}
+        </p>
+        <p class="mt-1 text-xs text-ink-3">{{ t('market.askPaid') }}<template v-if="sharePct"> {{ t('market.ownerShare', { pct: sharePct }) }}</template></p>
         <p v-if="repriceError" class="mt-2 text-sm text-seal" role="alert" data-testid="market-reprice-error">{{ repriceError }}</p>
       </form>
     </ConfirmDialog>

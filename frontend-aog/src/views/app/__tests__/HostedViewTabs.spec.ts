@@ -1,0 +1,395 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import type { Router } from 'vue-router'
+import { i18n } from '@/i18n'
+import type { HostedUsageSummary, OwnedAccount } from '@/api'
+import type { MarketTierOption, OwnerEarningDay, OwnerEarnings, OwnerMarketView } from '@/api/market'
+
+const hosted = vi.hoisted(() => ({
+  listOwnedAccounts: vi.fn(),
+  listOwnedAccountUsage: vi.fn(),
+  selfOnboardConfig: vi.fn(),
+  listApplications: vi.fn(),
+  setOwnerState: vi.fn()
+}))
+const market = vi.hoisted(() => ({ getListing: vi.fn(), setListing: vi.fn(), earnings: vi.fn(), entries: vi.fn(), convert: vi.fn(), daily: vi.fn() }))
+vi.mock('@/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api')>()
+  return { ...actual, hostedApi: hosted }
+})
+vi.mock('@/api/market', () => ({ marketApi: market }))
+
+import HostedView from '../HostedView.vue'
+import { hostedRouter } from './hostedTestRouter'
+import { useAuthStore } from '@/stores/auth'
+
+const OWNER_ID = 7
+
+function summary(over: Partial<HostedUsageSummary> = {}): HostedUsageSummary {
+  return { self_requests: 0, self_standard_cost: 0, self_service_fee: 0, others_requests: 724, others_standard_cost: 64.56, owner_earning: '2.8195555', ...over }
+}
+
+/** An account as the new server sends it (all new keys present). */
+function account(over: Partial<OwnedAccount> = {}): OwnedAccount {
+  return {
+    account_id: 8,
+    current: true,
+    display_name: '托管号 #8',
+    platform: 'anthropic',
+    type: 'setup-token',
+    status: 'available',
+    updated_at: null,
+    stale: false,
+    windows: [],
+    last_24h: summary(),
+    last_7d: summary({ owner_earning: '3.1' }),
+    owner_paused: false,
+    withdraw_requested: false,
+    application_name: null,
+    upstream_email: 'amanda@example.com',
+    market_status: 'listed',
+    ...over
+  }
+}
+
+const ASK: MarketTierOption = { group_id: 7, name: 'Pro/Standard', rate_multiplier: 1, available: true, admin_member: false, pricing: 'ask', ask_min: '0.0300', ask_max: '0.3000', ask_step: '0.0100' }
+
+function view(over: Partial<OwnerMarketView> = {}): OwnerMarketView {
+  return {
+    account_id: 8,
+    market_enabled: true,
+    status: 'listed',
+    selected_group_id: 7,
+    version: 3,
+    plan: 'pro',
+    mode: 'shared',
+    cooldown_hours: 24,
+    next_switch_at: null,
+    allowed_tiers: [ASK],
+    unavailable_reasons: [],
+    can_list: false,
+    can_unlist: true,
+    upstream_windows: [],
+    ask_rate: '0.0400',
+    next_ask_change_at: null,
+    free_pricing_enabled: true,
+    owner_share_rate: '0.8000',
+    ask_rank: 2,
+    ask_rank_total: 7,
+    ...over
+  }
+}
+
+const ZERO: OwnerEarnings = { frozen: '0', available: '0', converted_total: '0', min_convert: '1', as_of: '2026-12-01T00:00:00Z' }
+const SOME: OwnerEarnings = { frozen: '2.81955552', available: '0', converted_total: '0', min_convert: '1', as_of: '2026-12-01T00:00:00Z' }
+
+function day(over: Partial<OwnerEarningDay> = {}): OwnerEarningDay {
+  return { date: '2026-11-30', account_id: 8, sales: 3, standard_cost: '1.5', amount: '0.0480', frozen_amount: '0.0480', available_amount: '0', ...over }
+}
+
+let router: Router
+
+async function mountView(
+  opts: { accounts?: OwnedAccount[]; views?: Record<number, OwnerMarketView>; earnings?: OwnerEarnings; query?: Record<string, string>; onboard?: boolean } = {}
+) {
+  hosted.listOwnedAccounts.mockResolvedValue(opts.accounts ?? [account()])
+  hosted.selfOnboardConfig.mockResolvedValue({ enabled: opts.onboard === true, exchange_proxy_configured: true, max_pending: 3 })
+  const views = opts.views ?? { 8: view() }
+  market.getListing.mockImplementation(async (id: number) => {
+    const v = views[id]
+    if (!v) throw { status: 404 }
+    return v
+  })
+  market.earnings.mockResolvedValue(opts.earnings ?? SOME)
+  setActivePinia(createPinia())
+  i18n.global.locale.value = 'zh'
+  useAuthStore().user = { id: OWNER_ID, username: 'o', email: 'o@example.com', role: 'user', balance: 0, concurrency: 1, status: 'active', allowed_groups: null, created_at: '', updated_at: '' }
+  router = await hostedRouter(opts.query)
+  const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+  await flushPromises()
+  return w
+}
+
+const tabNames = (w: Awaited<ReturnType<typeof mountView>>) => w.findAll('[role=tab]').map((x) => x.text())
+const selectedTab = (w: Awaited<ReturnType<typeof mountView>>) => w.find('[role=tab][aria-selected=true]').text()
+
+enableAutoUnmount(afterEach)
+
+describe('HostedView tabs', () => {
+  beforeEach(() => {
+    Object.values(hosted).forEach((f) => f.mockReset())
+    Object.values(market).forEach((f) => f.mockReset())
+    hosted.listOwnedAccountUsage.mockResolvedValue({ items: [], next_cursor: null })
+    hosted.listApplications.mockResolvedValue([])
+    market.entries.mockResolvedValue({ items: [], next_cursor: null })
+    market.daily.mockResolvedValue({ as_of: '2026-12-01T00:00:00Z', items: [] })
+    localStorage.clear()
+    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+      this.open = true
+    }
+    HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+      this.open = false
+    }
+  })
+
+  describe('which tab, and what loads', () => {
+    it('an owner lands on 我的号; hidden tabs read nothing until shown', async () => {
+      const w = await mountView({ onboard: true })
+      expect(tabNames(w)).toEqual(['我的号', '收益', '调用记录', '添加新号'])
+      expect(selectedTab(w)).toBe('我的号')
+      expect(w.find('[data-testid=hosted-account-8]').exists()).toBe(true)
+      // Not shown: no calls, no table by day, no ledger, no form.
+      expect(hosted.listOwnedAccountUsage).not.toHaveBeenCalled()
+      expect(market.daily).not.toHaveBeenCalled()
+      expect(w.find('[data-testid=onboard]').exists()).toBe(false)
+
+      await w.get('[data-testid=hosted-tab-usage]').trigger('click')
+      await flushPromises()
+      expect(selectedTab(w)).toBe('调用记录')
+      expect(hosted.listOwnedAccountUsage).toHaveBeenCalledTimes(1)
+      expect(router.currentRoute.value.query).toEqual({ tab: 'usage', account: '8' })
+      // The cards (and their timers) are gone while another tab is shown.
+      expect(w.find('[data-testid=hosted-account-8]').exists()).toBe(false)
+
+      await w.get('[data-testid=hosted-tab-earnings]').trigger('click')
+      await flushPromises()
+      expect(market.daily).toHaveBeenCalledTimes(1)
+      expect(market.daily.mock.calls[0][0]).toBe(30)
+      expect(typeof market.daily.mock.calls[0][1]).toBe('string')
+      // 明细 stays closed (and unread) until asked for.
+      expect(market.entries.mock.calls.filter((c) => c[1] === 20)).toHaveLength(0)
+      await w.get('[data-testid=earnings-details-toggle]').trigger('click')
+      await flushPromises()
+      expect(market.entries).toHaveBeenLastCalledWith(null, 20)
+      expect(w.find('[data-testid=earnings-empty]').exists()).toBe(true)
+
+      await w.get('[data-testid=hosted-tab-add]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=onboard]').exists()).toBe(true)
+    })
+
+    it('?tab= opens that tab directly; ?account= opens the calls of that account', async () => {
+      const past = account({ account_id: 5, current: false, display_name: '托管号 #5', upstream_email: null, market_status: null, status: null })
+      const w = await mountView({ accounts: [account(), past], query: { tab: 'earnings' } })
+      expect(selectedTab(w)).toBe('收益')
+      expect(w.find('[data-testid=earnings]').exists()).toBe(true)
+      w.unmount()
+
+      const u = await mountView({ accounts: [account(), past], query: { account: '5' } })
+      expect(selectedTab(u)).toBe('调用记录')
+      expect((u.get('[data-testid=hosted-usage-account]').element as HTMLSelectElement).value).toBe('5')
+      expect(hosted.listOwnedAccountUsage.mock.calls.at(-1)?.[0]).toBe(5)
+      // The list: current first, past ones marked.
+      expect(u.findAll('[data-testid=hosted-usage-account] option').map((o) => o.text())).toEqual(['amanda@example.com · #8', '托管号 #5（历史）'])
+    })
+
+    it('an unknown tab or an account not mine falls back (to 我的号 / the first current account)', async () => {
+      const w = await mountView({ query: { tab: 'bogus' } })
+      expect(selectedTab(w)).toBe('我的号')
+      w.unmount()
+      const u = await mountView({ query: { tab: 'usage', account: '999' } })
+      expect(selectedTab(u)).toBe('调用记录')
+      expect(hosted.listOwnedAccountUsage.mock.calls.at(-1)?.[0]).toBe(8)
+      u.unmount()
+      // 添加新号 asked for while self-onboarding is off and there is no application: the default instead.
+      const a = await mountView({ query: { tab: 'add' } })
+      expect(selectedTab(a)).toBe('我的号')
+    })
+
+    it('查看调用记录 on a card opens the calls of that account (Back returns to the cards)', async () => {
+      const second = account({ account_id: 9, display_name: '托管号 #9', upstream_email: 'b@example.com' })
+      const w = await mountView({ accounts: [account(), second], views: { 8: view(), 9: view({ account_id: 9 }) } })
+      await w.get('[data-testid=hosted-view-usage-9]').trigger('click')
+      await flushPromises()
+      expect(selectedTab(w)).toBe('调用记录')
+      expect(hosted.listOwnedAccountUsage.mock.calls.at(-1)?.[0]).toBe(9)
+      expect(router.currentRoute.value.query).toEqual({ tab: 'usage', account: '9' })
+      router.back()
+      await flushPromises()
+      expect(selectedTab(w)).toBe('我的号')
+    })
+
+    it('without accounts: only ledger history (or a transfer to settle) still opens 收益; nothing else falls to 添加新号', async () => {
+      market.entries.mockResolvedValue({ items: [{ id: 3, kind: 'reverse', amount: '-1', status: 'reversed', available_at: null, created_at: '2026-11-18T00:00:00Z', account_id: 4, model: null }], next_cursor: null })
+      const w = await mountView({ accounts: [], earnings: ZERO, onboard: true })
+      expect(tabNames(w)).toEqual(['收益', '添加新号'])
+      expect(selectedTab(w)).toBe('收益')
+      w.unmount()
+
+      market.entries.mockResolvedValue({ items: [], next_cursor: null })
+      localStorage.setItem(`ccyou.market.pendingConvert.${OWNER_ID}`, JSON.stringify({ requestId: '0b0e9b5e-6a1f-4c55-9d43-3b8f0d7a9e11', amount: '2' }))
+      const p = await mountView({ accounts: [], earnings: ZERO, onboard: true })
+      expect(selectedTab(p)).toBe('收益')
+      p.unmount()
+      localStorage.clear()
+
+      const n = await mountView({ accounts: [], earnings: ZERO, onboard: true })
+      expect(n.find('[data-testid=hosted-tabs]').exists()).toBe(false)
+      expect(n.find('[data-testid=onboard]').exists()).toBe(true)
+    })
+  })
+
+  describe('我的号 cards', () => {
+    it('named by application name, else upstream login, else 托管号 #id; the login and #id underneath', async () => {
+      const w = await mountView({
+        accounts: [
+          account({ account_id: 8, application_name: '主力 Max' }),
+          account({ account_id: 9, display_name: '托管号 #9' }),
+          account({ account_id: 10, display_name: '托管号 #10', upstream_email: null })
+        ],
+        views: { 8: view(), 9: view({ account_id: 9 }), 10: view({ account_id: 10 }) }
+      })
+      const titles = w.findAll('[data-testid=hosted-title]').map((x) => x.text())
+      expect(titles).toEqual(['主力 Max', 'amanda@example.com', '托管号 #10'])
+      const subs = w.findAll('[data-testid=hosted-subtitle]').map((x) => x.text())
+      expect(subs).toEqual(['amanda@example.com · #8 · Claude · Setup Token', '#9 · Claude · Setup Token', 'Claude · Setup Token'])
+    })
+
+    it('other users: count and standard value (secondary), then what the sales earned me', async () => {
+      const w = await mountView()
+      const card = w.get('[data-testid=hosted-account-8]')
+      expect(card.findAll('[data-testid=hosted-others-value]').map((x) => x.text())).toEqual(['标准价值 $64.56', '标准价值 $64.56'])
+      const earned = card.findAll('[data-testid=hosted-earning]')
+      expect(earned.map((x) => x.text())).toEqual(['你的收益 $2.82', '你的收益 $3.10'])
+      expect(earned[0].attributes('title')).toContain('$2.8195555')
+    })
+
+    it('a zero on an account not shared is not shown; a negative one (reversals) is', async () => {
+      const w = await mountView({
+        accounts: [
+          account({ account_id: 8, market_status: 'unlisted', last_24h: summary({ owner_earning: '0' }), last_7d: summary({ owner_earning: '-0.25' }) }),
+          account({ account_id: 9, display_name: '托管号 #9', last_24h: summary({ owner_earning: '0' }), last_7d: summary({ owner_earning: '0' }) })
+        ],
+        views: { 8: view({ status: 'unlisted', mode: 'self_use', can_list: true, can_unlist: false, ask_rate: null, ask_rank: null, ask_rank_total: null }), 9: view({ account_id: 9 }) }
+      })
+      expect(w.get('[data-testid=hosted-account-8]').findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 -$0.25'])
+      expect(w.get('[data-testid=hosted-account-9]').findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 $0.00', '你的收益 $0.00'])
+    })
+
+    it('the price says its unit and my share; the rank of that price in its tier', async () => {
+      const w = await mountView()
+      const block = w.get('[data-testid=market-8]')
+      expect(block.get('[data-testid=market-ask-current]').text()).toContain('当前卖价 0.04 × 标准价 · 你实得 80%（按当前费率预计）')
+      expect(block.get('[data-testid=market-rank]').text()).toBe('同档报价排名 第 2 / 共 7')
+      expect(block.get('[data-testid=market-rank]').attributes('title')).toContain('不代表实际接单顺序')
+      expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Pro')
+    })
+
+    it('改价 reads the listing first (fresh rank) and shows what $1 of standard usage pays me as I type', async () => {
+      const w = await mountView()
+      const before = market.getListing.mock.calls.length
+      market.getListing.mockResolvedValueOnce(view({ ask_rank: 1, ask_rank_total: 6 }))
+      await w.get('[data-testid=market-ask-change]').trigger('click')
+      await flushPromises()
+      expect(market.getListing.mock.calls.length).toBe(before + 1)
+      expect(w.get('[data-testid=market-reprice-rank]').text()).toContain('同档报价排名 第 1 / 共 6')
+      expect(w.get('[data-testid=market-rank]').text()).toBe('同档报价排名 第 1 / 共 6')
+      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('每 $1 标准用量你实得 $0.032')
+      await w.get('[data-testid=market-reprice-input]').setValue('0.05')
+      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('每 $1 标准用量你实得 $0.04')
+      await w.get('[data-testid=market-reprice-input]').setValue('abc')
+      expect(w.find('[data-testid=market-reprice-per-dollar]').exists()).toBe(false)
+    })
+
+    it('after an accepted switch or price change the account list is read again (keys / overview follow)', async () => {
+      const w = await mountView()
+      const before = hosted.listOwnedAccounts.mock.calls.length
+      market.setListing.mockResolvedValue(view({ status: 'unlisted', mode: 'self_use', version: 4, can_list: false, can_unlist: false, ask_rate: null, ask_rank: null, ask_rank_total: null }))
+      await w.get('[data-testid=market-self-use]').trigger('click')
+      await w.get('[data-testid=market-8] dialog .btn-primary').trigger('click')
+      await flushPromises()
+      expect(market.setListing).toHaveBeenCalledWith(8, { listed: false })
+      expect(hosted.listOwnedAccounts.mock.calls.length).toBeGreaterThan(before)
+    })
+
+    it('rules are said once on top (real cooldown), not on each card; 申请停止托管 sits with the account actions', async () => {
+      const w = await mountView({
+        accounts: [account(), account({ account_id: 9, display_name: '托管号 #9' })],
+        views: { 8: view({ cooldown_hours: 12 }), 9: view({ account_id: 9, cooldown_hours: 12 }) }
+      })
+      expect(w.findAll('[data-testid=hosted-rules]')).toHaveLength(1)
+      expect(w.get('[data-testid=hosted-rules-cooldown]').text()).toContain('每 12 小时可切换一次')
+      expect(w.findAll('[data-testid=market-explain]')).toHaveLength(1)
+      expect(w.get('[data-testid=hosted-owner-8]').text()).toContain('申请停止托管')
+      expect(w.get('[data-testid=market-8]').text()).not.toContain('申请停止托管')
+    })
+
+    it('an older server (no new keys): the card is still whole, with no claim it cannot back', async () => {
+      const old = account()
+      for (const k of ['application_name', 'upstream_email', 'market_status'] as const) delete (old as Partial<OwnedAccount>)[k]
+      old.last_24h = { self_requests: 1, self_standard_cost: 0.5, others_requests: 2, others_standard_cost: 0.7 }
+      old.last_7d = old.last_24h
+      const { owner_share_rate: _s, ask_rank: _r, ask_rank_total: _t, ...oldView } = view()
+      const w = await mountView({ accounts: [old], views: { 8: oldView as OwnerMarketView } })
+      expect(w.get('[data-testid=hosted-title]').text()).toBe('托管号 #8')
+      expect(w.get('[data-testid=hosted-subtitle]').text()).toBe('Claude · Setup Token')
+      expect(w.find('[data-testid=hosted-earning]').exists()).toBe(false)
+      expect(w.get('[data-testid=market-ask-current]').text()).not.toContain('你实得')
+      expect(w.find('[data-testid=market-rank]').exists()).toBe(false)
+      market.getListing.mockResolvedValueOnce(oldView as OwnerMarketView)
+      await w.get('[data-testid=market-ask-change]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=market-reprice-per-dollar]').exists()).toBe(false)
+    })
+  })
+
+  describe('收益 tab', () => {
+    it('table by day: newest first, per account, signed and zero amounts, accounts not in my list as 托管号 #id, totals', async () => {
+      market.daily.mockResolvedValue({
+        as_of: '2026-12-01T00:00:00Z',
+        items: [
+          day({ date: '2026-11-29', account_id: 8, sales: 0, standard_cost: '0', amount: '-0.25', frozen_amount: '0', available_amount: '-0.25' }),
+          day({ date: '2026-11-30', account_id: 42, sales: 1, standard_cost: '0.2', amount: '0', frozen_amount: '0', available_amount: '0' }),
+          day({ date: '2026-11-30', account_id: 8, sales: 3, standard_cost: '1.5', amount: '0.0048', frozen_amount: '0.0048', available_amount: '0' })
+        ]
+      })
+      const w = await mountView({ accounts: [account({ application_name: '主力 Max' })], query: { tab: 'earnings' } })
+      const rows = w.findAll('[data-testid=earnings-daily-row]')
+      expect(rows.map((r) => r.get('[data-testid=earnings-daily-account]').text())).toEqual(['主力 Max', '托管号 #42', '主力 Max'])
+      expect(rows.map((r) => r.get('[data-testid=earnings-daily-frozen]').text())).toEqual(['$0.0048', '$0.00', '$0.00'])
+      expect(rows.map((r) => r.get('[data-testid=earnings-daily-available]').text())).toEqual(['$0.00', '$0.00', '-$0.25'])
+      // Phones: the split is under the amount, not behind a hover.
+      expect(rows[2].findAll('[data-testid=earnings-daily-split] > span').map((x) => x.text())).toEqual(['冻结中 $0.00', '已解冻 -$0.25'])
+      expect(rows[0].get('[data-testid=earnings-daily-amount]').attributes('title')).toBe('完整金额 $0.0048')
+      expect(w.get('[data-testid=earnings-daily-total-amount]').text()).toContain('-$0.25 ')
+      expect(w.get('[data-testid=earnings-daily-total-amount]').attributes('title')).toBe('完整金额 -$0.2452')
+      expect(w.get('[data-testid=earnings-daily-total]').text()).toContain('4')
+      // 显示完整金额 shows every amount in full.
+      await w.get('[data-testid=earnings-exact]').setValue(true)
+      expect(w.get('[data-testid=earnings-frozen]').text()).toBe('$2.81955552')
+      expect(w.findAll('[data-testid=earnings-daily-amount]')[0].text()).toContain('$0.0048')
+    })
+
+    it('summary in smart precision with no "next to unfreeze"; an empty table says so', async () => {
+      const w = await mountView({ query: { tab: 'earnings' } })
+      expect(w.get('[data-testid=earnings-frozen]').text()).toBe('$2.82')
+      expect(w.get('[data-testid=earnings-summary]').text()).not.toMatch(/下一笔|解冻时间/)
+      expect(w.get('[data-testid=earnings-daily-empty]').text()).toBe('近 30 天没有出售收益。')
+    })
+
+    it('a failed table offers a retry; an older server without it shows the ledger directly', async () => {
+      market.daily.mockRejectedValueOnce({ status: 500, message: 'boom' })
+      const w = await mountView({ query: { tab: 'earnings' } })
+      expect(w.get('[data-testid=earnings-daily-error]').text()).toContain('按天收益读取失败')
+      market.daily.mockResolvedValueOnce({ as_of: 'x', items: [day()] })
+      await w.get('[data-testid=earnings-daily-error] button').trigger('click')
+      await flushPromises()
+      expect(w.findAll('[data-testid=earnings-daily-row]')).toHaveLength(1)
+      w.unmount()
+
+      market.daily.mockRejectedValue({ status: 404, message: 'nf' })
+      market.entries.mockResolvedValue({
+        items: [{ id: 9, kind: 'accrue', amount: '0.000890176', status: 'frozen', available_at: '2026-12-08T10:20:00Z', created_at: '2026-12-01T10:20:00Z', account_id: 8, model: 'claude-opus-5-5' }],
+        next_cursor: null
+      })
+      const old = await mountView({ query: { tab: 'earnings' } })
+      expect(old.find('[data-testid=earnings-daily]').exists()).toBe(false)
+      expect(old.find('[data-testid=earnings-details-toggle]').exists()).toBe(false)
+      // Ledger amounts: smart precision, not 9 decimals; the exact one in the title.
+      const amount = old.get('[data-testid=earnings-row-amount]')
+      expect(amount.text()).toBe('$0.0008902')
+      expect(amount.attributes('title')).toBe('完整金额 $0.000890176')
+    })
+  })
+})

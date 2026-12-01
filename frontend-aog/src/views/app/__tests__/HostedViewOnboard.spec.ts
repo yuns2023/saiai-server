@@ -26,6 +26,7 @@ vi.mock('@/api/market', () => {
 })
 
 import HostedView from '../HostedView.vue'
+import { hostedRouter } from './hostedTestRouter'
 
 function account(over: Partial<OwnedAccount> = {}): OwnedAccount {
   return {
@@ -62,13 +63,21 @@ function application(over: Partial<HostedApplication> = {}): HostedApplication {
 const ON: SelfOnboardConfig = { enabled: true, exchange_proxy_configured: true, max_pending: 3 }
 const OFF: SelfOnboardConfig = { enabled: false, exchange_proxy_configured: false, max_pending: 3 }
 
-async function mountView(opts: { accounts?: OwnedAccount[]; apps?: HostedApplication[]; config?: SelfOnboardConfig } = {}) {
+async function mountView(opts: { accounts?: OwnedAccount[]; apps?: HostedApplication[]; config?: SelfOnboardConfig; query?: Record<string, string> } = {}) {
   hosted.listOwnedAccounts.mockResolvedValue(opts.accounts ?? [])
   hosted.listApplications.mockResolvedValue(opts.apps ?? [])
   hosted.selfOnboardConfig.mockResolvedValue(opts.config ?? ON)
   setActivePinia(createPinia())
   i18n.global.locale.value = 'zh'
-  const w = mount(HostedView, { global: { plugins: [i18n] }, attachTo: document.body })
+  const w = mount(HostedView, { global: { plugins: [i18n, await hostedRouter(opts.query)] }, attachTo: document.body })
+  await flushPromises()
+  return w
+}
+
+/** Mounted with stubs set up by the test itself. */
+async function mountBare() {
+  setActivePinia(createPinia())
+  const w = mount(HostedView, { global: { plugins: [i18n, await hostedRouter()] } })
   await flushPromises()
   return w
 }
@@ -106,9 +115,7 @@ describe('HostedView self-onboarding', () => {
     hosted.listOwnedAccounts.mockResolvedValue([])
     hosted.listApplications.mockRejectedValue({ status: 404 })
     hosted.selfOnboardConfig.mockRejectedValue({ status: 404 })
-    setActivePinia(createPinia())
-    const w = mount(HostedView, { global: { plugins: [i18n] } })
-    await flushPromises()
+    const w = await mountBare()
     expect(w.find('[data-testid=onboard]').exists()).toBe(false)
     expect(w.find('[data-testid=apps-error]').exists()).toBe(false)
   })
@@ -162,9 +169,7 @@ describe('HostedView self-onboarding', () => {
     hosted.listOwnedAccounts.mockResolvedValue([])
     hosted.listApplications.mockRejectedValue({ status: 500 })
     hosted.selfOnboardConfig.mockResolvedValue(OFF)
-    setActivePinia(createPinia())
-    const w = mount(HostedView, { global: { plugins: [i18n] } })
-    await flushPromises()
+    const w = await mountBare()
     expect(w.find('[data-testid=apps-error]').exists()).toBe(true)
   })
 
@@ -178,7 +183,11 @@ describe('HostedView self-onboarding', () => {
   it('pauses, resumes and requests take-down (with a confirmation)', async () => {
     const w = await mountView({ accounts: [account({ owner_paused: false, withdraw_requested: false })] })
     const row = () => w.get('[data-testid=hosted-account-12]')
-    expect(row().text()).toContain('暂停后不再接新请求，进行中的请求会正常完成')
+    // What pausing and stopping mean is said once, on top of 我的号, not on every card.
+    expect(w.get('[data-testid=hosted-rule-pause]').text()).toContain('不再接新请求（自用和共享都停），进行中的请求会正常完成')
+    expect(w.get('[data-testid=hosted-rule-withdraw]').text()).toContain('把这个号从本站平台撤走')
+    expect(row().text()).not.toContain('进行中的请求会正常完成')
+    expect(row().get('[data-testid=hosted-withdraw]').text()).toBe('申请停止托管')
 
     hosted.setOwnerState.mockResolvedValueOnce({ id: 12, owner_paused: true, withdraw_requested: false })
     // The server's view after the pause, fetched again by the page.
@@ -205,18 +214,22 @@ describe('HostedView self-onboarding', () => {
     await flushPromises()
     expect(hosted.setOwnerState).toHaveBeenCalledTimes(2)
     const dialog = document.querySelector('dialog[open]') as HTMLDialogElement
+    expect(dialog.textContent).toContain('申请停止托管这个号？')
+    // Says it takes the account off the platform, and that it is not "stop sharing".
+    expect(dialog.textContent).toContain('从本站平台撤走')
+    expect(dialog.textContent).toContain('切回自用')
     expect(dialog.textContent).toContain('不能撤销')
     hosted.setOwnerState.mockResolvedValueOnce({ id: 12, owner_paused: false, withdraw_requested: true })
     hosted.listOwnedAccounts.mockResolvedValue([account({ status: 'paused', owner_paused: false, withdraw_requested: true })])
-    const confirm = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.includes('确认申请下架')) as HTMLButtonElement
+    const confirm = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.includes('确认停止托管')) as HTMLButtonElement
     confirm.click()
     await flushPromises()
     expect(hosted.setOwnerState).toHaveBeenLastCalledWith(12, 'withdraw')
-    expect(row().get('[data-testid=hosted-withdraw-requested]').text()).toBe('已申请下架')
+    expect(row().get('[data-testid=hosted-withdraw-requested]').text()).toBe('已申请停止托管')
     // Not revocable: no buttons any more.
     expect(row().find('[data-testid=hosted-pause]').exists()).toBe(false)
     expect(row().find('[data-testid=hosted-withdraw]').exists()).toBe(false)
-    expect(row().text()).toContain('等待管理员移除')
+    expect(row().text()).toContain('等待管理员把它从本站移除')
   })
 
   it('keeps a real problem status next to the owner label', async () => {
@@ -228,6 +241,8 @@ describe('HostedView self-onboarding', () => {
   it('at max_pending the form says so; a cancel re-enables generating a link', async () => {
     const pending = [1, 2, 3].map((id) => application({ id, status: 'pending', created_at: `2026-11-18T0${id}:00:00Z` }))
     const w = await mountView({ apps: pending })
+    // No account and no earnings: 添加新号 is the only place (no tab bar).
+    expect(w.find('[data-testid=hosted-tabs]').exists()).toBe(false)
     expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(true)
     expect((w.get('[data-testid=onboard-generate]').element as HTMLButtonElement).disabled).toBe(true)
 
@@ -246,9 +261,7 @@ describe('HostedView self-onboarding', () => {
     hosted.listOwnedAccounts.mockResolvedValue([])
     hosted.listApplications.mockRejectedValue({ status: 500 })
     hosted.selfOnboardConfig.mockResolvedValue(ON)
-    setActivePinia(createPinia())
-    const w = mount(HostedView, { global: { plugins: [i18n] } })
-    await flushPromises()
+    const w = await mountBare()
     expect(w.find('[data-testid=apps-error]').exists()).toBe(true)
     expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(false)
   })

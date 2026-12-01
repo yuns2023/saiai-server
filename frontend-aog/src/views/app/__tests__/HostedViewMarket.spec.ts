@@ -12,7 +12,7 @@ const hosted = vi.hoisted(() => ({
   listApplications: vi.fn(),
   setOwnerState: vi.fn()
 }))
-const market = vi.hoisted(() => ({ getListing: vi.fn(), setListing: vi.fn(), earnings: vi.fn(), entries: vi.fn(), convert: vi.fn() }))
+const market = vi.hoisted(() => ({ getListing: vi.fn(), setListing: vi.fn(), earnings: vi.fn(), entries: vi.fn(), convert: vi.fn(), daily: vi.fn() }))
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
   return { ...actual, hostedApi: hosted }
@@ -20,8 +20,9 @@ vi.mock('@/api', async (importOriginal) => {
 vi.mock('@/api/market', () => ({ marketApi: market }))
 
 import HostedView from '../HostedView.vue'
+import { hostedRouter } from './hostedTestRouter'
 import { intlLocale } from '@/i18n'
-import { dateTime } from '@/lib/format'
+import { whenWithRelative } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
 
@@ -74,7 +75,18 @@ const NOT_CONFIGURED = view({ status: 'not_configured', version: 0, plan: null, 
 const ZERO: OwnerEarnings = { frozen: '0', available: '0', converted_total: '0', min_convert: '1', as_of: '2026-11-19T00:00:00Z' }
 const SOME: OwnerEarnings = { frozen: '1.2', available: '3.4999999999', converted_total: '2', min_convert: '1', as_of: '2026-11-19T00:00:00Z' }
 
-async function mountView(opts: { views?: Record<number, OwnerMarketView | Error>; earnings?: OwnerEarnings | Error; accounts?: OwnedAccount[] } = {}) {
+/** "12/02 09:16（约 23 小时后）" as the page writes it. */
+const when = (iso: string) => whenWithRelative(iso, intlLocale(), i18n.global.t)
+
+/** Mount options with a router at /hosted?<query> ({} = the default tab, 我的号). */
+async function globalOpts(query: Record<string, string> = {}) {
+  return { global: { plugins: [i18n, await hostedRouter(query)] }, attachTo: document.body }
+}
+const EARNINGS_TAB = { tab: 'earnings' }
+
+async function mountView(
+  opts: { views?: Record<number, OwnerMarketView | Error>; earnings?: OwnerEarnings | Error; accounts?: OwnedAccount[]; query?: Record<string, string> } = {}
+) {
   hosted.listOwnedAccounts.mockResolvedValue(opts.accounts ?? [account()])
   const views = opts.views ?? { 11: NOT_CONFIGURED }
   market.getListing.mockImplementation(async (id: number) => {
@@ -88,7 +100,7 @@ async function mountView(opts: { views?: Record<number, OwnerMarketView | Error>
     return e
   })
   freshPinia()
-  const w = mount(HostedView, { global: { plugins: [i18n] }, attachTo: document.body })
+  const w = mount(HostedView, await globalOpts(opts.query))
   await flushPromises()
   return w
 }
@@ -112,6 +124,8 @@ describe('HostedView sharing market', () => {
     hosted.selfOnboardConfig.mockResolvedValue({ enabled: false, exchange_proxy_configured: false, max_pending: 3 })
     hosted.listApplications.mockResolvedValue([])
     market.entries.mockResolvedValue({ items: [], next_cursor: null })
+    // An older server without the table by day: the ledger is shown directly.
+    market.daily.mockRejectedValue({ status: 404, message: 'not found' })
     localStorage.clear()
     HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
       this.open = true
@@ -124,7 +138,7 @@ describe('HostedView sharing market', () => {
   const card = (w: Awaited<ReturnType<typeof mountView>>) => w.get('[data-testid=market-11]')
   const dialogOpen = () => document.querySelector('[data-testid=market-11] dialog')?.hasAttribute('open') === true
 
-  it('no listing yet: the card says 未开通 and the earnings section stays hidden', async () => {
+  it('no listing yet: the card says 未开通 and the earnings tab stays hidden', async () => {
     const w = await mountView()
     expect(market.getListing).toHaveBeenCalledWith(11)
     expect(card(w).get('[data-testid=market-state]').text()).toBe('未开通')
@@ -133,6 +147,9 @@ describe('HostedView sharing market', () => {
     expect(card(w).find('[data-testid=market-self-use]').exists()).toBe(false)
     expect(card(w).find('[data-testid=market-closed]').exists()).toBe(false)
     expect(w.find('[data-testid=earnings]').exists()).toBe(false)
+    expect(w.find('[data-testid=hosted-tab-earnings]').exists()).toBe(false)
+    // Not granted: no sharing rules on top either.
+    expect(w.find('[data-testid=market-explain]').exists()).toBe(false)
   })
 
   it('no plan and revoked also say 未开通, with no reason list', async () => {
@@ -178,13 +195,13 @@ describe('HostedView sharing market', () => {
   })
 
   it('earnings read failures are reported (first load and refresh), a 404 hides the section', async () => {
-    const w = await mountView({ views: { 11: view() }, earnings: Object.assign(new Error('boom'), { status: 500 }) })
+    const w = await mountView({ views: { 11: view() }, earnings: Object.assign(new Error('boom'), { status: 500 }), query: EARNINGS_TAB })
     expect(w.get('[data-testid=earnings-error]').text()).toContain('共享收益读取失败')
     market.earnings.mockResolvedValueOnce(SOME)
     await w.get('[data-testid=earnings-error] button').trigger('click')
     await flushPromises()
     expect(w.find('[data-testid=earnings-error]').exists()).toBe(false)
-    expect(w.get('[data-testid=earnings-available]').text()).toBe('$3.4999999999')
+    expect(w.get('[data-testid=earnings-available]').text()).toBe('$3.50')
     // A refresh (after a conversion) that fails keeps the last values and says so.
     vi.spyOn(useAuthStore(), 'refreshUser').mockResolvedValue({} as never)
     market.earnings.mockRejectedValueOnce({ status: 502 })
@@ -201,11 +218,12 @@ describe('HostedView sharing market', () => {
     await flushPromises()
     expect(w.find('[data-testid=earnings-error]').exists()).toBe(false)
     expect(w.find('[data-testid=earnings-frozen]').exists()).toBe(false)
+    expect(w.find('[data-testid=hosted-tab-earnings]').exists()).toBe(false)
   })
 
   it('all balances zero but ledger history (e.g. everything reversed): the section still shows', async () => {
     market.entries.mockResolvedValue({ items: [{ id: 3, kind: 'reverse', amount: '-1', status: 'reversed', available_at: '2026-11-24T00:00:00Z', created_at: '2026-11-18T00:00:00Z', account_id: 11, model: null }], next_cursor: null })
-    const w = await mountView()
+    const w = await mountView({ query: EARNINGS_TAB })
     expect(market.entries).toHaveBeenCalledWith(null, 1)
     expect(w.find('[data-testid=earnings]').exists()).toBe(true)
     expect(w.get('[data-testid=earnings-row]').text()).toContain('冲正')
@@ -214,27 +232,42 @@ describe('HostedView sharing market', () => {
   it('earnings visibility is its own: earnings alone show it (card 未开通); a shared account shows it with zero earnings; 自用 that cannot share does not', async () => {
     const w = await mountView({ earnings: SOME })
     expect(card(w).get('[data-testid=market-state]').text()).toBe('未开通')
+    expect(w.find('[data-testid=hosted-tab-earnings]').exists()).toBe(true)
+    // Summary amounts: smart precision, the exact value in the title.
+    await w.get('[data-testid=hosted-tab-earnings]').trigger('click')
+    await flushPromises()
     expect(w.get('[data-testid=earnings-frozen]').text()).toBe('$1.20')
+    expect(w.get('[data-testid=earnings-available]').text()).toBe('$3.50')
+    expect(w.get('[data-testid=earnings-available]').attributes('title')).toBe('完整金额 $3.4999999999')
+    // 显示完整金额: the exact value on screen (phones have no hover).
+    await w.get('[data-testid=earnings-exact]').setValue(true)
     expect(w.get('[data-testid=earnings-available]').text()).toBe('$3.4999999999')
     w.unmount()
     const shared = await mountView({ views: { 11: SHARED } })
-    expect(shared.find('[data-testid=earnings]').exists()).toBe(true)
+    expect(shared.find('[data-testid=hosted-tab-earnings]').exists()).toBe(true)
     shared.unmount()
     const blocked = await mountView({ views: { 11: view({ can_list: false, unavailable_reasons: ['proxy_unavailable'] }) } })
     expect(blocked.find('[data-testid=market-11]').exists()).toBe(true)
-    expect(blocked.find('[data-testid=earnings]').exists()).toBe(false)
+    expect(blocked.find('[data-testid=hosted-tab-earnings]').exists()).toBe(false)
   })
 
-  it('自用 with one tier: plan, upstream 5h / 7d, cooldown rule; 开始共享 asks first and sends {listed:true} without group_id', async () => {
+  it('自用 with one tier: plan name, cooldown rule once on top; 开始共享 asks first and sends {listed:true} without group_id', async () => {
     const win = (key: string, utilization: number | null) => ({ key, utilization, resets_at: null, expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null })
     const w = await mountView({ views: { 11: view({ upstream_windows: [win('five_hour', 41.6), win('seven_day', null)] }) } })
     const block = card(w)
     expect(block.get('[data-testid=market-state]').text()).toBe('自用')
     expect(block.get('[data-testid=market-mode-hint]').text()).toBe('自用：不在共享市场出售')
-    expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：max')
-    expect(block.get('[data-testid=market-upstream-5h]').text()).toBe('5 小时 42%')
-    expect(block.get('[data-testid=market-upstream-7d]').text()).toBe('7 天 未知')
-    expect(block.get('[data-testid=market-cooldown-rule]').text()).toBe('每 24 小时只能切换一次')
+    // The 套餐 slug reads as a name.
+    expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Max')
+    // The upstream windows are on the account card already: no second 上游用量 line here.
+    expect(block.find('[data-testid=market-upstream]').exists()).toBe(false)
+    expect(block.text()).not.toContain('上游用量')
+    // The rules (cooldown from the real setting, how sharing pays) are said once, on top of the page.
+    expect(block.find('[data-testid=market-cooldown-rule]').exists()).toBe(false)
+    expect(block.find('[data-testid=market-explain]').exists()).toBe(false)
+    expect(w.get('[data-testid=hosted-rules-cooldown]').text()).toContain('共享 / 自用每 24 小时可切换一次')
+    expect(w.get('[data-testid=hosted-rule-cooldown]').text()).toContain('每 24 小时只能切换一次')
+    expect(w.findAll('[data-testid=market-explain]')).toHaveLength(1)
     expect(block.find('[data-testid=market-next-switch]').exists()).toBe(false)
     // One tier: no picker, but the tier and its rate show before sharing; no reservation wording anywhere.
     expect(block.find('[data-testid=market-tier-4]').exists()).toBe(false)
@@ -258,7 +291,7 @@ describe('HostedView sharing market', () => {
     expect(dialogOpen()).toBe(false)
     expect(card(w).get('[data-testid=market-state]').text()).toBe('共享中')
     expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('档位：T2-Max ×1.6')
-    expect(card(w).get('[data-testid=market-next-switch]').text()).toBe(`下次可切换：${dateTime(NEXT, intlLocale())}`)
+    expect(card(w).get('[data-testid=market-next-switch]').text()).toBe(`下次可切换：${when(NEXT)}`)
     expect(card(w).get('[data-testid=market-self-use]').attributes('disabled')).toBeDefined()
   })
 
@@ -304,6 +337,8 @@ describe('HostedView sharing market', () => {
   it('cooldown 0: no rule and no hours in the confirmation', async () => {
     const w = await mountView({ views: { 11: view({ cooldown_hours: 0 }) } })
     expect(card(w).find('[data-testid=market-cooldown-rule]').exists()).toBe(false)
+    expect(w.find('[data-testid=hosted-rules-cooldown]').exists()).toBe(false)
+    expect(w.get('[data-testid=hosted-rule-cooldown]').text()).toBe('共享和自用之间可以随时切换；改卖价不算切换。')
     await card(w).get('[data-testid=market-share]').trigger('click')
     expect(card(w).get('dialog').text()).toContain('共享期间你的托管 Key 不能使用这个号。')
     expect(card(w).get('dialog').text()).not.toContain('小时')
@@ -317,7 +352,7 @@ describe('HostedView sharing market', () => {
     await card(w).get('dialog .btn-primary').trigger('click')
     await flushPromises()
     expect(market.getListing).toHaveBeenCalledTimes(2)
-    expect(card(w).get('[data-testid=market-error]').text()).toBe(`还不能切换，下次可切换：${dateTime(NEXT, intlLocale())}`)
+    expect(card(w).get('[data-testid=market-error]').text()).toBe(`还不能切换，下次可切换：${when(NEXT)}`)
     expect(card(w).get('[data-testid=market-next-switch]').exists()).toBe(true)
     expect(card(w).get('[data-testid=market-share]').attributes('disabled')).toBeDefined()
   })
@@ -329,7 +364,7 @@ describe('HostedView sharing market', () => {
     await card(w).get('[data-testid=market-self-use]').trigger('click')
     await card(w).get('dialog .btn-primary').trigger('click')
     await flushPromises()
-    expect(card(w).get('[data-testid=market-error]').text()).toBe(`还不能切换，下次可切换：${dateTime(NEXT, intlLocale())}`)
+    expect(card(w).get('[data-testid=market-error]').text()).toBe(`还不能切换，下次可切换：${when(NEXT)}`)
   })
 
   it('400 MARKET_TIER_REQUIRED: the picker appears and the next PUT names the chosen tier', async () => {
@@ -630,7 +665,7 @@ describe('HostedView sharing market', () => {
     expect(card(w2).get('[data-testid=market-error]').text()).toBe('这个号暂时不能共享：账号设置暂不支持共享，请联系管理员')
   })
 
-  it('two accounts: a failed read stays on its own line; the other card and the earnings section still show', async () => {
+  it('two accounts: a failed read stays on its own line; the other card and the earnings tab still show', async () => {
     const w = await mountView({
       accounts: [account(), account({ account_id: 12, display_name: 'Pro 号' })],
       views: { 11: view(), 12: Object.assign(new Error('boom'), { status: 502 }) }
@@ -638,7 +673,7 @@ describe('HostedView sharing market', () => {
     expect(w.get('[data-testid=market-error-12]').text()).toContain('共享状态读取失败')
     expect(w.find('[data-testid=market-error-11]').exists()).toBe(false)
     expect(card(w).get('[data-testid=market-state]').text()).toBe('自用')
-    expect(w.find('[data-testid=earnings]').exists()).toBe(true)
+    expect(w.find('[data-testid=hosted-tab-earnings]').exists()).toBe(true)
   })
 
   it('one listing action at a time per page: pause in flight disables sharing', async () => {
@@ -649,7 +684,7 @@ describe('HostedView sharing market', () => {
   })
 
   it('the shared action lock is released even when the page was left before the answer', async () => {
-    const opts = { global: { plugins: [i18n] }, attachTo: document.body }
+    const opts = await globalOpts()
     const w = await mountView({ views: { 11: view() } })
     let resolve!: (v: unknown) => void
     market.setListing.mockReturnValueOnce(new Promise((r) => (resolve = r)))
@@ -666,7 +701,7 @@ describe('HostedView sharing market', () => {
   })
 
   it('a switch answered after leaving the page: the left card neither applies nor announces it; the new page re-reads', async () => {
-    const opts = { global: { plugins: [i18n] }, attachTo: document.body }
+    const opts = await globalOpts()
     const w = await mountView({ views: { 11: view({ version: 2 }) } })
     const notify = vi.spyOn((await import('@/stores/app')).useAppStore(), 'notify')
     let resolve!: (v: unknown) => void
@@ -688,7 +723,7 @@ describe('HostedView sharing market', () => {
   })
 
   it('a listing action answered after the page was re-entered: the new page shows the result', async () => {
-    const opts = { global: { plugins: [i18n] }, attachTo: document.body }
+    const opts = await globalOpts()
     const w = await mountView({ views: { 11: view() } })
     let resolve!: (v: unknown) => void
     market.setListing.mockReturnValueOnce(new Promise((r) => (resolve = r)))
@@ -707,7 +742,7 @@ describe('HostedView sharing market', () => {
 
   it('a failed ledger probe (all balances zero) keeps the section and a retry', async () => {
     market.entries.mockRejectedValue({ status: 500, message: 'boom' })
-    const w = await mountView({ views: { 11: view() }, earnings: ZERO })
+    const w = await mountView({ views: { 11: view() }, earnings: ZERO, query: EARNINGS_TAB })
     expect(w.find('[data-testid=earnings]').exists()).toBe(true)
     expect(w.find('[data-testid=earnings-error]').exists()).toBe(true)
   })
@@ -740,7 +775,7 @@ describe('HostedView sharing market', () => {
   })
 
   it('pause / resume answered after the page was re-entered: the new page re-reads that account\'s sharing card', async () => {
-    const opts = { global: { plugins: [i18n] }, attachTo: document.body }
+    const opts = await globalOpts()
     const w = await mountView({ views: { 11: SHARED } })
     let resolve!: (v: unknown) => void
     hosted.setOwnerState.mockReturnValueOnce(new Promise((r) => (resolve = r)))
@@ -795,10 +830,11 @@ describe('HostedView sharing market', () => {
       ],
       next_cursor: 8
     })
-    const w = await mountView({ views: { 11: view() }, earnings: SOME })
+    const w = await mountView({ views: { 11: view() }, earnings: SOME, query: EARNINGS_TAB })
     const rows = w.findAll('[data-testid=earnings-row]')
     expect(rows).toHaveLength(2)
-    expect(rows[0].text()).toContain('托管号 #11')
+    // The account is named as on its card.
+    expect(rows[0].get('[data-testid=earnings-row-account]').text()).toBe('我的 Max 号')
     expect(rows[0].text()).toContain('出售收益')
     expect(rows[0].text()).toContain('冻结中')
     expect(rows[1].text()).toContain('-$2.00')
@@ -813,7 +849,7 @@ describe('HostedView sharing market', () => {
 
   describe('convert to balance', () => {
     async function openDialog(earnings: OwnerEarnings = SOME) {
-      const w = await mountView({ views: { 11: view() }, earnings })
+      const w = await mountView({ views: { 11: view() }, earnings, query: EARNINGS_TAB })
       const auth = useAuthStore()
       vi.spyOn(auth, 'refreshUser').mockResolvedValue({} as never)
       await w.get('[data-testid=earnings-convert]').trigger('click')
@@ -933,7 +969,7 @@ describe('HostedView sharing market', () => {
 
       // It went through after all: on the next visit the summary shows less than the attempt.
       market.earnings.mockResolvedValue({ ...SOME, available: '0.4999999999', converted_total: '5' })
-      const again = mount(HostedView, { global: { plugins: [i18n] }, attachTo: document.body })
+      const again = mount(HostedView, await globalOpts(EARNINGS_TAB))
       await flushPromises()
       expect(again.get('[data-testid=earnings-convert]').attributes('disabled')).toBeUndefined()
       await again.get('[data-testid=earnings-convert]').trigger('click')
@@ -981,7 +1017,7 @@ describe('HostedView sharing market', () => {
 
       // Reload: a new Pinia, the same signed-in user.
       freshPinia()
-      const again = mount(HostedView, { global: { plugins: [i18n] }, attachTo: document.body })
+      const again = mount(HostedView, await globalOpts(EARNINGS_TAB))
       await flushPromises()
       await again.get('[data-testid=earnings-convert]').trigger('click')
       expect(again.get('[data-testid=earnings-pending]').text()).toContain('$2.50')
@@ -1011,7 +1047,7 @@ describe('HostedView sharing market', () => {
 
     it('two tabs: B cannot start a new conversion while A has one unsettled; B retries A\'s id; settling never deletes another id', async () => {
       const key = `ccyou.market.pendingConvert.${OWNER_ID}`
-      const opts = { global: { plugins: [i18n] }, attachTo: document.body }
+      const opts = await globalOpts(EARNINGS_TAB)
       hosted.listOwnedAccounts.mockResolvedValue([account()])
       market.getListing.mockResolvedValue(view())
       market.earnings.mockResolvedValue(SOME)
@@ -1088,7 +1124,7 @@ describe('HostedView sharing market', () => {
         hosted.listOwnedAccounts.mockResolvedValue([account()])
         market.getListing.mockResolvedValue(view())
         market.earnings.mockResolvedValue(SOME)
-        const opts = { global: { plugins: [i18n] }, attachTo: document.body }
+        const opts = await globalOpts(EARNINGS_TAB)
         const tabs = []
         for (const amt of ['1', '2']) {
           freshPinia()
@@ -1270,7 +1306,7 @@ describe('HostedView sharing market', () => {
       hosted.listOwnedAccounts.mockResolvedValue([account()])
       market.getListing.mockResolvedValue(view())
       market.earnings.mockResolvedValue(SOME)
-      const opts = { global: { plugins: [i18n] }, attachTo: document.body }
+      const opts = await globalOpts(EARNINGS_TAB)
       const first = mount(HostedView, opts)
       await flushPromises()
       await first.get('[data-testid=earnings-convert]').trigger('click')

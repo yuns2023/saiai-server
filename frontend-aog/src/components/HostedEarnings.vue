@@ -1,9 +1,12 @@
 <script setup lang="ts">
 /**
  * 共享收益: what my shared accounts earned (frozen / available / converted),
- * the conversion of available earnings into ordinary balance, and the ledger.
- * The ledger names only my own account, model and (free-price tiers) the
- * sell price of the sale — never a buyer.
+ * the conversion of available earnings into ordinary balance, the table by
+ * day and account, and (behind 逐条明细) the per-entry ledger. The ledger
+ * names only my own account, model and (free-price tiers) the sell price of
+ * the sale — never a buyer. Amounts use smart precision (2 decimals, 4
+ * significant digits below a cent); the exact value is in the title and, for
+ * phones, behind 显示完整金额. The ledger is read only while it is open.
  *
  * Conversion is idempotent on the server by (me, request_id). A conversion
  * (request id + amount) is recorded before it is sent — in the hosted store
@@ -19,7 +22,9 @@ import { useI18n } from 'vue-i18n'
 import { marketApi, type OwnerEarningEntry, type OwnerEarnings } from '@/api/market'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
-import { dateTime, shortTime } from '@/lib/format'
+import HostedEarningsDaily from '@/components/HostedEarningsDaily.vue'
+import { dateTime, moneySmart, shortTime } from '@/lib/format'
+import { accountLabelById } from '@/lib/hosted'
 import { canConvert, checkConvertAmount, floorToCents, marketErrorKey, newRequestId, priceText, usdExact } from '@/lib/market'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -32,6 +37,15 @@ const { t, te } = useI18n()
 const app = useAppStore()
 const auth = useAuthStore()
 const hosted = useHostedStore()
+
+/** Every amount on this tab in full (phones have no hover for the exact value). */
+const exact = ref(false)
+function money(v: string | null | undefined): string {
+  return exact.value ? usdExact(v) : moneySmart(v)
+}
+function exactTitle(v: string | null | undefined): string {
+  return t('earnings.exactTitle', { amount: usdExact(v) })
+}
 
 /* ---------- Conversion ---------- */
 const open = ref(false)
@@ -207,10 +221,13 @@ async function clearUnreadable(): Promise<void> {
   }
 }
 
-// A definite outcome (here, even when the local record could not be removed, or from another visit / tab): reload the ledger.
+// A definite outcome (here, even when the local record could not be removed, or from another visit / tab): reload
+// the ledger if it is open (a closed one is read when it opens).
 watch(
   () => hosted.settledSeq,
-  () => void reloadEntries()
+  () => {
+    if (detailsOpen.value) void reloadEntries()
+  }
 )
 
 // Whichever page visit got the answer, the card on screen shows the result: a settled
@@ -224,7 +241,34 @@ watch(
   }
 )
 
-/* ---------- Ledger ---------- */
+/* ---------- Ledger (逐条明细) ---------- */
+/**
+ * Open: the per-entry ledger is shown and read. Closed by default under the table by day; open from the start
+ * when that table is not available (older servers) or an unreadable transfer record asks the owner to check it.
+ */
+const detailsOpen = ref(hosted.pendingUnreadable)
+/** The table by day is not on this server: the ledger is the only detail. */
+const dailyUnavailable = ref(false)
+function onDailyUnavailable(): void {
+  dailyUnavailable.value = true
+  openDetails()
+}
+function openDetails(): void {
+  if (detailsOpen.value) return
+  detailsOpen.value = true
+  void reloadEntries()
+}
+function toggleDetails(): void {
+  if (detailsOpen.value) detailsOpen.value = false
+  else openDetails()
+}
+watch(
+  () => hosted.pendingUnreadable,
+  (v) => {
+    if (v) openDetails()
+  }
+)
+
 const rows = ref<OwnerEarningEntry[]>([])
 const nextCursor = ref<number | null>(null)
 const loading = ref(false)
@@ -270,9 +314,13 @@ function statusTag(s: string): string {
   return 'tag-off'
 }
 
+function accountName(id: number): string {
+  return accountLabelById(hosted.accounts, id, t)
+}
+
 onMounted(() => {
   hosted.loadPendingConvert(auth.user?.id)
-  void reloadEntries()
+  if (detailsOpen.value) void reloadEntries()
 })
 </script>
 
@@ -285,15 +333,15 @@ onMounted(() => {
       <dl class="grid grid-cols-3 gap-x-8 gap-y-2" data-testid="earnings-summary">
         <div>
           <dt class="label">{{ t('earnings.frozen') }}</dt>
-          <dd class="num mt-1 text-md" data-testid="earnings-frozen">{{ usdExact(earnings.frozen) }}</dd>
+          <dd class="num mt-1 text-md" :title="exactTitle(earnings.frozen)" data-testid="earnings-frozen">{{ money(earnings.frozen) }}</dd>
         </div>
         <div>
           <dt class="label">{{ t('earnings.available') }}</dt>
-          <dd class="num mt-1 text-md font-semibold" data-testid="earnings-available">{{ usdExact(earnings.available) }}</dd>
+          <dd class="num mt-1 text-md font-semibold" :title="exactTitle(earnings.available)" data-testid="earnings-available">{{ money(earnings.available) }}</dd>
         </div>
         <div>
           <dt class="label">{{ t('earnings.convertedTotal') }}</dt>
-          <dd class="num mt-1 text-md" data-testid="earnings-converted">{{ usdExact(earnings.converted_total) }}</dd>
+          <dd class="num mt-1 text-md" :title="exactTitle(earnings.converted_total)" data-testid="earnings-converted">{{ money(earnings.converted_total) }}</dd>
         </div>
       </dl>
       <div class="flex flex-col items-start gap-1 sm:items-end">
@@ -304,8 +352,29 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- Ledger -->
-    <div class="mt-4">
+    <label class="mt-3 inline-flex cursor-pointer items-center gap-2 text-xs text-ink-2">
+      <input v-model="exact" type="checkbox" class="accent-[var(--blue)]" data-testid="earnings-exact" />
+      {{ t('earnings.exact') }}
+    </label>
+
+    <HostedEarningsDaily v-if="!dailyUnavailable" :exact="exact" @unavailable="onDailyUnavailable" />
+
+    <!-- Ledger (逐条明细) -->
+    <div class="mt-8 flex flex-wrap items-baseline justify-between gap-3">
+      <h3 class="text-sm font-semibold">{{ t('earnings.detailsTitle') }}</h3>
+      <button
+        v-if="!dailyUnavailable"
+        type="button"
+        class="btn btn-line btn-sm"
+        :aria-expanded="detailsOpen"
+        aria-controls="earnings-ledger"
+        data-testid="earnings-details-toggle"
+        @click="toggleDetails"
+      >
+        {{ detailsOpen ? t('earnings.hideDetails') : t('earnings.showDetails') }}
+      </button>
+    </div>
+    <div v-if="detailsOpen" id="earnings-ledger" class="mt-3">
       <p v-if="failed && !rows.length" class="py-6 text-sm text-seal" role="alert" data-testid="earnings-entries-error">
         {{ failedText }} <button type="button" class="btn btn-quiet btn-sm" @click="reloadEntries">{{ t('common.retry') }}</button>
       </p>
@@ -338,10 +407,14 @@ onMounted(() => {
                   {{ kindLabel(r.kind) }}
                   <span v-if="r.ask_rate" class="num block text-xs text-ink-3" data-testid="earnings-ask-rate">{{ t('earnings.askRate', { ask: priceText(r.ask_rate) }) }}</span>
                 </td>
-                <td class="hidden whitespace-nowrap text-ink-2 sm:table-cell">{{ r.account_id != null ? t('earnings.accountRef', { id: r.account_id }) : '—' }}</td>
+                <td class="hidden max-w-[14rem] truncate whitespace-nowrap text-ink-2 sm:table-cell" data-testid="earnings-row-account">{{ r.account_id != null ? accountName(r.account_id) : '—' }}</td>
                 <td class="hidden max-w-[12rem] truncate font-mono text-xs leading-5 sm:table-cell" :title="r.model ?? ''">{{ r.model || '—' }}</td>
-                <td class="amount num font-medium">{{ usdExact(r.amount) }}</td>
-                <td><span class="tag" :class="statusTag(r.status)">{{ statusLabel(r.status) }}</span></td>
+                <td class="amount num font-medium" :title="exactTitle(r.amount)" data-testid="earnings-row-amount">{{ money(r.amount) }}</td>
+                <td>
+                  <span class="tag" :class="statusTag(r.status)">{{ statusLabel(r.status) }}</span>
+                  <!-- Phones: when it becomes available (its column is hidden). -->
+                  <span v-if="r.available_at" class="num mt-0.5 block whitespace-nowrap text-xs text-ink-3 md:hidden">{{ shortTime(r.available_at, intlLocale()) }}</span>
+                </td>
                 <td class="hidden num whitespace-nowrap text-ink-2 md:table-cell" :title="dateTime(r.available_at, intlLocale())">{{ r.available_at ? shortTime(r.available_at, intlLocale()) : '—' }}</td>
               </tr>
             </tbody>
