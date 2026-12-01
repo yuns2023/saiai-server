@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 // MarketListingService serves the admin and owner listing endpoints. The
@@ -92,6 +94,26 @@ type OwnerMarketView struct {
 	// FreePricingEnabled: market_free_pricing_enabled (ask tiers are listed
 	// in allowed_tiers but not listable while it is off).
 	FreePricingEnabled bool `json:"free_pricing_enabled"`
+	// OwnerShareRate: 1 − market_platform_cut_rate at the current setting,
+	// 4 decimals ("0.8000"). Display only (预计): a sale is split with the
+	// rate read when it settles.
+	OwnerShareRate string `json:"owner_share_rate"`
+	// AskRank / AskRankTotal: the account's place by ask in its tier (同档
+	// 报价排名; 1 = lowest ask, equal asks share a place) among the
+	// candidates of that tier, itself included. Both set only while this
+	// owner's listing is listed with an ask on a live, active, schedulable,
+	// unpaused account; both null otherwise. Never any other seller's price,
+	// account or owner, and not a promise of dispatch order.
+	AskRank      *int64 `json:"ask_rank"`
+	AskRankTotal *int64 `json:"ask_rank_total"`
+}
+
+// MarketAskRank is an ask rank and the candidate count of the tier;
+// Version is the listing version the rank was computed for.
+type MarketAskRank struct {
+	Rank    int64
+	Total   int64
+	Version int64
 }
 
 func (s *MarketListingService) settings(ctx context.Context) (MarketSettings, error) {
@@ -223,7 +245,7 @@ func (s *MarketListingService) OwnerGet(ctx context.Context, ownerUserID, accoun
 	if err != nil {
 		return nil, err
 	}
-	return s.ownerView(ctx, account)
+	return s.ownerView(ctx, ownerUserID, account)
 }
 
 // OwnerSet switches the account to 共享 (listed=true, requires
@@ -297,7 +319,7 @@ func (s *MarketListingService) OwnerSetWithAsk(ctx context.Context, ownerUserID,
 	return s.OwnerGet(ctx, ownerUserID, accountID)
 }
 
-func (s *MarketListingService) ownerView(ctx context.Context, account *Account) (*OwnerMarketView, error) {
+func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64, account *Account) (*OwnerMarketView, error) {
 	cfg, err := s.settings(ctx)
 	if err != nil {
 		return nil, err
@@ -324,6 +346,7 @@ func (s *MarketListingService) ownerView(ctx context.Context, account *Account) 
 		UpstreamWindows:    windows,
 		UnavailableReasons: []string{},
 		FreePricingEnabled: cfg.FreePricingEnabled,
+		OwnerShareRate:     decimal.NewFromInt(1).Sub(cfg.PlatformCutRate).StringFixed(4),
 	}
 	listedInAsk := false
 	if listing != nil {
@@ -363,6 +386,18 @@ func (s *MarketListingService) ownerView(ctx context.Context, account *Account) 
 			if nextAsk != nil {
 				at := ceilToSecond(*nextAsk)
 				view.NextAskChangeAt = &at
+			}
+			// The statement re-checks the listing itself (owner, status,
+			// ask, account state); nil = not a candidate now. A rank of
+			// another listing version (changed between the two reads) is
+			// not shown next to this view's ask.
+			rank, err := s.repo.OwnerAskRank(ctx, ownerUserID, account.ID)
+			if err != nil {
+				return nil, err
+			}
+			if rank != nil && rank.Version == listing.Version {
+				position, total := rank.Rank, rank.Total
+				view.AskRank, view.AskRankTotal = &position, &total
 			}
 		}
 	}

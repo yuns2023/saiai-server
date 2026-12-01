@@ -27,6 +27,14 @@ type ownerMarketRepo struct {
 	setErr    error
 	next      *time.Time
 	sessionAt *time.Time
+	askRank   *service.MarketAskRank
+}
+
+func (r *ownerMarketRepo) OwnerAskRank(_ context.Context, owner, accountID int64) (*service.MarketAskRank, error) {
+	if owner != r.owner || accountID != 11 {
+		return nil, nil
+	}
+	return r.askRank, nil
 }
 
 func (r *ownerMarketRepo) account() *service.Account {
@@ -130,9 +138,9 @@ func TestOwnerMarketHandlerJSONAndAuth(t *testing.T) {
 		Data json.RawMessage `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	require.Equal(t, []string{"account_id", "allowed_tiers", "ask_rate", "can_list", "can_unlist", "cooldown_hours", "free_pricing_enabled",
-		"market_enabled", "mode", "next_ask_change_at", "next_switch_at", "plan", "selected_group_id", "status", "unavailable_reasons",
-		"upstream_windows", "version"}, jsonKeys(t, body.Data))
+	require.Equal(t, []string{"account_id", "allowed_tiers", "ask_rank", "ask_rank_total", "ask_rate", "can_list", "can_unlist", "cooldown_hours",
+		"free_pricing_enabled", "market_enabled", "mode", "next_ask_change_at", "next_switch_at", "owner_share_rate", "plan", "selected_group_id",
+		"status", "unavailable_reasons", "upstream_windows", "version"}, jsonKeys(t, body.Data))
 	var view struct {
 		AllowedTiers    []json.RawMessage `json:"allowed_tiers"`
 		UpstreamWindows []json.RawMessage `json:"upstream_windows"`

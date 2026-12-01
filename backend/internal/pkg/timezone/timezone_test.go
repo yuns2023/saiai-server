@@ -135,3 +135,17 @@ func TestDSTAwareness(t *testing.T) {
 	_ = Now()
 	_ = StartOfDay(Now())
 }
+
+func TestUserLocationFallsBackToServerLocation(t *testing.T) {
+	if err := Init("UTC"); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if got := UserLocation("America/New_York").String(); got != "America/New_York" {
+		t.Errorf("valid zone: got %s", got)
+	}
+	for _, tz := range []string{"", "Mars/Olympus", "../../etc/passwd"} {
+		if got := UserLocation(tz); got != Location() {
+			t.Errorf("UserLocation(%q) = %s, want the server location %s", tz, got, Location())
+		}
+	}
+}

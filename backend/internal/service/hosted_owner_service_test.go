@@ -26,10 +26,25 @@ type hostedOwnerRepoStub struct {
 	last24h  map[int64]HostedOwnerUsageTotals
 	last7d   map[int64]HostedOwnerUsageTotals
 	summedID []int64
+	// labels overrides current when set (one row per current account).
+	labels       []HostedOwnerCurrentAccount
+	earnings     map[int64]HostedOwnerEarningTotals
+	earningCalls [][4]any
 }
 
-func (r *hostedOwnerRepoStub) ListCurrentOwnedAccountIDs(context.Context, int64, int) ([]int64, error) {
-	return r.current, nil
+func (r *hostedOwnerRepoStub) ListCurrentOwnedAccounts(context.Context, int64, int) ([]HostedOwnerCurrentAccount, error) {
+	if r.labels != nil {
+		return r.labels, nil
+	}
+	out := make([]HostedOwnerCurrentAccount, 0, len(r.current))
+	for _, id := range r.current {
+		out = append(out, HostedOwnerCurrentAccount{AccountID: id})
+	}
+	return out, nil
+}
+func (r *hostedOwnerRepoStub) SummarizeOwnedEarnings(_ context.Context, owner int64, since7d, since24h, until time.Time) (map[int64]HostedOwnerEarningTotals, error) {
+	r.earningCalls = append(r.earningCalls, [4]any{owner, since7d, since24h, until})
+	return r.earnings, nil
 }
 func (r *hostedOwnerRepoStub) ListEverOwnedAccounts(context.Context, int64, int) ([]HostedOwnerHistoricalAccount, error) {
 	return r.ever, nil
@@ -216,8 +231,10 @@ func TestHostedOwnerJSONAllowlists(t *testing.T) {
 		sort.Strings(out)
 		return out
 	}
-	require.Equal(t, []string{"account_id", "current", "display_name", "last_24h", "last_7d", "owner_paused", "platform", "stale", "status", "type", "updated_at", "windows", "withdraw_requested"},
+	require.Equal(t, []string{"account_id", "application_name", "current", "display_name", "last_24h", "last_7d", "market_status", "owner_paused", "platform", "stale", "status", "type", "updated_at", "upstream_email", "windows", "withdraw_requested"},
 		keysOf(OwnedHostedAccount{}))
+	require.Equal(t, []string{"others_requests", "others_standard_cost", "owner_earning", "self_requests", "self_service_fee", "self_standard_cost"},
+		keysOf(HostedOwnerUsageTotals{}))
 	require.Equal(t, []string{"api_key_name", "cache_creation_tokens", "cache_read_tokens", "charged", "created_at", "input_tokens", "is_self", "model", "output_tokens", "standard_cost"},
 		keysOf(HostedOwnerUsageRow{}))
 }

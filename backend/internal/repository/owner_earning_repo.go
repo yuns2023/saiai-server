@@ -252,6 +252,164 @@ func (r *ownerEarningRepository) ListEntries(ctx context.Context, ownerUserID, b
 	return out, rows.Err()
 }
 
+// ownerEarningAccountEntriesSQL selects one owner's accrue and reverse
+// ledger rows created in [$2, $3) together with the account they belong to
+// ($1 = the owner, always > 0; there is no "every owner" form). Columns:
+// kind, amount, available_at, created_at, account_id, standard_cost.
+//
+//   - Authorization is the ledger row's owner (x.owner_user_id), never the
+//     account's current owner: a past owner keeps seeing their own entries.
+//   - An accrue maps through its settlement_event_id. A reverse uses its own
+//     settlement_event_id (reverses copy it) or, when that is NULL, the
+//     event of the accrue it reverses (same owner, kind accrue), wherever
+//     that accrue's created_at lies.
+//   - The event must be a shared_sale of the same owner.
+//   - The window is the ledger row's created_at; amounts are signed.
+//
+// The event (and, only for a reverse without its own event id, the
+// reversed accrue) is looked up per window row by primary key: the LIMIT 1
+// lateral keeps the planner from hash-joining the owner's whole ledger and
+// event history, so the cost follows the window, not the history
+// (measured on PG18 with 330k rows of history and 7k in the 7-day window:
+// card 139 ms with the plain join, 12 ms with the lookups). e.id is the
+// primary key, so LIMIT 1 drops nothing.
+//
+// No usage_logs join: a sale whose usage row is missing still counts.
+// Convert rows belong to no account and are not selected.
+const ownerEarningAccountEntriesSQL = `
+	SELECT x.kind, x.amount, x.available_at, x.created_at, e.account_id, e.standard_cost
+	FROM owner_earning_entries x
+	CROSS JOIN LATERAL (
+		SELECT e.account_id, e.standard_cost
+		FROM usage_settlement_events e
+		WHERE e.id = COALESCE(x.settlement_event_id, (
+		        SELECT o.settlement_event_id
+		        FROM owner_earning_entries o
+		        WHERE o.id = x.reverses_entry_id
+		          AND o.kind = 'accrue'
+		          AND o.owner_user_id = x.owner_user_id))
+		  AND e.category = 'shared_sale'
+		  AND e.owner_user_id = x.owner_user_id
+		LIMIT 1
+	) e
+	WHERE x.owner_user_id = $1
+	  AND x.kind IN ('accrue', 'reverse')
+	  AND x.created_at >= $2
+	  AND x.created_at < $3`
+
+// queryOwnerEarnings runs one owner earnings aggregate (ownerCardEarningsSQL
+// or ownerDailyEarningsSQL) in a read-only transaction with JIT and Memoize
+// off and hands every row to scan. The per-row primary key lookups make the
+// planner cost grow with the window's row count (≈ rows × index cost), so
+// it crosses jit_above_cost while the actual work is tens of milliseconds,
+// and JIT compilation then dominates (measured on PG18: 272 ms of 357 ms
+// for a 30k-row daily view, 17 ms of 30 ms for the card). The lookup keys
+// are unique per row, so a Memoize node only misses (≈ 20% slower).
+func queryOwnerEarnings(ctx context.Context, db *sql.DB, scan func(*sql.Rows) error, query string, args ...any) error {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "SET LOCAL jit = off; SET LOCAL enable_memoize = off"); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ownerDailyEarningsSQL: $1 owner, $2 first day's start, $3 last day's end,
+// $4 the day starts (UTC, ascending), $5 as_of. The days are contiguous
+// (each end is the next start; checked before the query), so a row in
+// [$2, $3) lies in day i = width_bucket(created_at, starts) exactly when
+// start_i <= created_at < end_i (left-closed, right-open). The day number
+// is computed below an OFFSET 0 fence so the planner estimates the groups
+// as days × accounts; grouped directly it sizes them by created_at's
+// distinct count (≈ one per row).
+const ownerDailyEarningsSQL = `
+		SELECT y.bucket, y.account_id,
+		       COUNT(*) FILTER (WHERE y.kind = 'accrue'),
+		       COALESCE(SUM(y.standard_cost) FILTER (WHERE y.kind = 'accrue'), 0)::text,
+		       SUM(y.amount)::text,
+		       COALESCE(SUM(y.amount) FILTER (WHERE y.available_at > $5), 0)::text,
+		       (SUM(y.amount) - COALESCE(SUM(y.amount) FILTER (WHERE y.available_at > $5), 0))::text
+		FROM (
+			SELECT width_bucket(x.created_at, $4::timestamptz[]) AS bucket,
+			       x.account_id, x.kind, x.amount, x.available_at, x.standard_cost
+			FROM (` + ownerEarningAccountEntriesSQL + `) x
+			OFFSET 0
+		) y
+		GROUP BY y.bucket, y.account_id
+		ORDER BY y.bucket DESC, y.account_id`
+
+// DailyEarnings aggregates the owner's entries per local day and account in
+// one statement. Days are the caller's contiguous [start, end) UTC ranges
+// (oldest first); width_bucket finds a row's day among the starts (see
+// ownerDailyEarningsSQL). Frozen is judged once against q.AsOf
+// (available_at > as_of); available is the rest, so amount = frozen +
+// available exactly. Each accrue is the only accrue of its event (unique
+// index), so standard_cost counts every sale once; reverses add no sale and
+// no standard cost.
+func (r *ownerEarningRepository) DailyEarnings(ctx context.Context, q service.OwnerEarningDailyQuery) ([]service.OwnerEarningDailyRow, error) {
+	if q.OwnerUserID <= 0 {
+		return nil, service.ErrOwnerEarningInvalidQuery
+	}
+	if err := service.ValidateOwnerEarningDays(q.Days); err != nil {
+		return nil, err
+	}
+	starts := make([]string, len(q.Days))
+	for i, d := range q.Days {
+		starts[i] = d.Start.UTC().Format(time.RFC3339Nano)
+	}
+	out := []service.OwnerEarningDailyRow{}
+	err := queryOwnerEarnings(ctx, r.db, func(rows *sql.Rows) error {
+		var (
+			row                                     service.OwnerEarningDailyRow
+			bucket                                  int
+			standardCost, amount, frozen, available string
+		)
+		if err := rows.Scan(&bucket, &row.AccountID, &row.Sales, &standardCost, &amount, &frozen, &available); err != nil {
+			return err
+		}
+		if bucket < 1 || bucket > len(q.Days) {
+			return fmt.Errorf("daily earnings: bucket %d out of range", bucket)
+		}
+		row.Date = q.Days[bucket-1].Date
+		for _, f := range []struct {
+			dst *decimal.Decimal
+			raw string
+		}{{&row.StandardCost, standardCost}, {&row.Amount, amount}, {&row.Frozen, frozen}, {&row.Available, available}} {
+			v, err := decimal.NewFromString(f.raw)
+			if err != nil {
+				return fmt.Errorf("parse daily earnings: %w", err)
+			}
+			*f.dst = v
+		}
+		out = append(out, row)
+		return nil
+	}, ownerDailyEarningsSQL,
+		q.OwnerUserID, q.Days[0].Start.UTC(), q.Days[len(q.Days)-1].End.UTC(), pq.Array(starts), q.AsOf.UTC())
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func nullStringPtr(v sql.NullString) *string {
 	if !v.Valid {
 		return nil

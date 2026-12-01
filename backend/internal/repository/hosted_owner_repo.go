@@ -10,6 +10,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
+	"github.com/shopspring/decimal"
 )
 
 type hostedOwnerRepository struct {
@@ -156,6 +157,100 @@ func (r *hostedOwnerRepository) ListCurrentOwnedAccountIDs(ctx context.Context, 
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// ListCurrentOwnedAccounts reads the live accounts owned now and their
+// owner-visible labels in one statement, so an account is shown as current
+// (and its upstream e-mail is shown at all) only on the owner column's
+// current value:
+//   - application_name: the owner's own approved application for the
+//     account (latest review first); an application by anyone else is never
+//     used;
+//   - upstream_email: extra.email_address when it is a non-blank string (no
+//     fallback to the application);
+//   - market_status: the account's listing row when it is the owner's.
+func (r *hostedOwnerRepository) ListCurrentOwnedAccounts(ctx context.Context, ownerUserID int64, limit int) ([]service.HostedOwnerCurrentAccount, error) {
+	if ownerUserID <= 0 || limit <= 0 {
+		return []service.HostedOwnerCurrentAccount{}, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT a.id,
+		       NULLIF(btrim(app.display_name), ''),
+		       CASE WHEN jsonb_typeof(a.extra->'email_address') = 'string'
+		            THEN NULLIF(btrim(a.extra->>'email_address'), '') END,
+		       l.status
+		FROM accounts a
+		LEFT JOIN LATERAL (
+			SELECT h.display_name
+			FROM hosted_account_applications h
+			WHERE h.account_id = a.id AND h.user_id = $1 AND h.status = 'approved'
+			ORDER BY h.reviewed_at DESC NULLS LAST, h.id DESC
+			LIMIT 1
+		) app ON TRUE
+		LEFT JOIN account_market_listings l ON l.account_id = a.id AND l.owner_user_id = $1
+		WHERE a.owner_user_id = $1 AND a.deleted_at IS NULL
+		ORDER BY a.id
+		LIMIT $2`, ownerUserID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]service.HostedOwnerCurrentAccount, 0)
+	for rows.Next() {
+		var (
+			item                     service.HostedOwnerCurrentAccount
+			name, email, marketState sql.NullString
+		)
+		if err := rows.Scan(&item.AccountID, &name, &email, &marketState); err != nil {
+			return nil, err
+		}
+		item.ApplicationName = nullStringPtr(name)
+		item.UpstreamEmail = nullStringPtr(email)
+		item.MarketStatus = nullStringPtr(marketState)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// ownerCardEarningsSQL: $1 owner, $2 since7d, $3 until, $4 since24h. One
+// scan of the 7-day window; the 24h sum is a FILTER of it.
+const ownerCardEarningsSQL = `
+		SELECT x.account_id,
+		       COALESCE(SUM(x.amount) FILTER (WHERE x.created_at >= $4), 0)::text,
+		       SUM(x.amount)::text
+		FROM (` + ownerEarningAccountEntriesSQL + `) x
+		GROUP BY x.account_id`
+
+// SummarizeOwnedEarnings: see ownerEarningAccountEntriesSQL for which ledger
+// rows count and how they map to an account.
+func (r *hostedOwnerRepository) SummarizeOwnedEarnings(ctx context.Context, ownerUserID int64, since7d, since24h, until time.Time) (map[int64]service.HostedOwnerEarningTotals, error) {
+	out := make(map[int64]service.HostedOwnerEarningTotals)
+	if ownerUserID <= 0 || !since7d.Before(until) {
+		return out, nil
+	}
+	err := queryOwnerEarnings(ctx, r.db, func(rows *sql.Rows) error {
+		var (
+			accountID int64
+			day, week string
+			totals    service.HostedOwnerEarningTotals
+			err       error
+		)
+		if err := rows.Scan(&accountID, &day, &week); err != nil {
+			return err
+		}
+		if totals.Last24h, err = decimal.NewFromString(day); err != nil {
+			return fmt.Errorf("parse owner earning: %w", err)
+		}
+		if totals.Last7d, err = decimal.NewFromString(week); err != nil {
+			return fmt.Errorf("parse owner earning: %w", err)
+		}
+		out[accountID] = totals
+		return nil
+	}, ownerCardEarningsSQL, ownerUserID, since7d, until, since24h)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *hostedOwnerRepository) ListEverOwnedAccounts(ctx context.Context, ownerUserID int64, limit int) ([]service.HostedOwnerHistoricalAccount, error) {

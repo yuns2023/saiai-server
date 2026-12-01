@@ -12,7 +12,7 @@ import (
 )
 
 // MarketEarningsHandler serves the owner earnings of the sharing market
-// (P3a): /api/v1/hosted/earnings[/entries|/convert]. Every endpoint works on
+// (P3a): /api/v1/hosted/earnings[/entries|/daily|/convert]. Every endpoint works on
 // the signed-in user's own ledger only; there is no user id parameter.
 type MarketEarningsHandler struct {
 	service *service.OwnerEarningService
@@ -91,6 +91,22 @@ func (h *MarketEarningsHandler) Entries(c *gin.Context) {
 		return
 	}
 	response.Success(c, page)
+}
+
+// Daily handles GET /api/v1/hosted/earnings/daily?days=&timezone=: the
+// signed-in owner's earnings per local day (days 1–31, default 30; the
+// timezone falls back to the server's when empty or unknown) and account.
+func (h *MarketEarningsHandler) Daily(c *gin.Context) {
+	userID, ok := earningsSubject(c)
+	if !ok {
+		return
+	}
+	view, err := h.service.Daily(c.Request.Context(), userID, c.Query("days"), c.Query("timezone"))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, view)
 }
 
 // Convert handles POST /api/v1/hosted/earnings/convert {amount, request_id}.

@@ -74,6 +74,7 @@ func RegisterUserRoutes(
 			// 共享市场收益：本人账本、冻结/可用、转入余额（P3a）
 			hosted.GET("/earnings", h.MarketEarnings.Summary)
 			hosted.GET("/earnings/entries", h.MarketEarnings.Entries)
+			hosted.GET("/earnings/daily", h.MarketEarnings.Daily)
 			hosted.POST("/earnings/convert", h.MarketEarnings.Convert)
 			// 自助上号（开关 hosted_self_onboard_enabled）
 			hosted.GET("/self-onboard/config", h.HostedSelfOnboard.Config)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/shopspring/decimal"
 )
 
 // Hosted owner (P1): an upstream account can belong to the platform user who
@@ -59,20 +60,35 @@ type HostedOwnerUsageTotals struct {
 	// their own hosted-group requests (hosted rows only; ordinary PAYG use of
 	// the same account through other groups is not a service fee).
 	SelfServiceFee float64 `json:"self_service_fee"`
+	// OwnerEarning is what sales on this account earned the owner in the
+	// window: the owner's own accrue and reverse ledger entries created in
+	// it (a reverse counts when it is written, even for an older sale). Exact
+	// decimal string (USD), "0" when none, negative when reverses outweigh
+	// sales. Read from the earnings ledger, never from usage rows.
+	OwnerEarning string `json:"owner_earning"`
 }
 
 // OwnedHostedAccount is the owner-facing allowlist view of one account. It
 // deliberately excludes the admin name, notes, credentials, Extra, proxy,
 // groups and scheduling configuration (admin names can embed seller emails).
 type OwnedHostedAccount struct {
-	AccountID   int64      `json:"account_id"`
-	Current     bool       `json:"current"`
-	DisplayName string     `json:"display_name"`
-	Platform    *string    `json:"platform"`
-	Type        *string    `json:"type"`
-	Status      *string    `json:"status"`
-	UpdatedAt   *time.Time `json:"updated_at"`
-	Stale       bool       `json:"stale"`
+	AccountID   int64  `json:"account_id"`
+	Current     bool   `json:"current"`
+	DisplayName string `json:"display_name"`
+	// ApplicationName / UpstreamEmail / MarketStatus label a current account
+	// for its owner (always null for past accounts): the name the owner gave
+	// in their own approved self-onboard application, the upstream login
+	// e-mail, and the status of the owner's sharing listing
+	// (listed | unlisted | revoked; null = never configured). They come from
+	// the same statement that decides the account is current.
+	ApplicationName *string    `json:"application_name"`
+	UpstreamEmail   *string    `json:"upstream_email"`
+	MarketStatus    *string    `json:"market_status"`
+	Platform        *string    `json:"platform"`
+	Type            *string    `json:"type"`
+	Status          *string    `json:"status"`
+	UpdatedAt       *time.Time `json:"updated_at"`
+	Stale           bool       `json:"stale"`
 	// OwnerPaused / WithdrawRequested: the owner's own pause and removal
 	// request (false for past accounts).
 	OwnerPaused       bool                   `json:"owner_paused"`
@@ -133,6 +149,22 @@ type HostedOwnerUsageCursor struct {
 	ID        int64
 }
 
+// HostedOwnerCurrentAccount is a live account the user owns now, with the
+// owner-visible labels read in the same statement (see OwnedHostedAccount).
+type HostedOwnerCurrentAccount struct {
+	AccountID       int64
+	ApplicationName *string
+	UpstreamEmail   *string
+	MarketStatus    *string
+}
+
+// HostedOwnerEarningTotals are one account's owner earnings in the card
+// windows (see HostedOwnerUsageTotals.OwnerEarning).
+type HostedOwnerEarningTotals struct {
+	Last24h decimal.Decimal
+	Last7d  decimal.Decimal
+}
+
 // HostedOwnerHistoricalAccount is an account the user owned at some point.
 type HostedOwnerHistoricalAccount struct {
 	AccountID int64
@@ -155,6 +187,9 @@ type HostedOwnerRepository interface {
 	SetAccountOwner(ctx context.Context, accountID int64, ownerUserID *int64, adminUserID int64) (changed bool, err error)
 	// ListCurrentOwnedAccountIDs returns non-deleted accounts owned now.
 	ListCurrentOwnedAccountIDs(ctx context.Context, ownerUserID int64, limit int) ([]int64, error)
+	// ListCurrentOwnedAccounts returns the non-deleted accounts owned now
+	// with their owner-visible labels, in one statement (ordered by id).
+	ListCurrentOwnedAccounts(ctx context.Context, ownerUserID int64, limit int) ([]HostedOwnerCurrentAccount, error)
 	// ListEverOwnedAccounts returns accounts the user owned at any time
 	// (ownership history), including deleted ones; Platform may be nil.
 	ListEverOwnedAccounts(ctx context.Context, ownerUserID int64, limit int) ([]HostedOwnerHistoricalAccount, error)
@@ -164,6 +199,11 @@ type HostedOwnerRepository interface {
 	// SummarizeOwnedUsage aggregates owner-snapshot usage per account over
 	// [since7d, until) with a 24h sub-window starting at since24h.
 	SummarizeOwnedUsage(ctx context.Context, ownerUserID int64, accountIDs []int64, since7d, since24h, until time.Time) (last24h, last7d map[int64]HostedOwnerUsageTotals, err error)
+	// SummarizeOwnedEarnings sums the owner's accrue and reverse ledger
+	// entries created in [since7d, until) per account (24h sub-window from
+	// since24h). Only entries of ownerUserID (> 0) on shared_sale events of
+	// the same owner; accounts without entries are absent.
+	SummarizeOwnedEarnings(ctx context.Context, ownerUserID int64, since7d, since24h, until time.Time) (map[int64]HostedOwnerEarningTotals, error)
 	ListOwnedUsage(ctx context.Context, q HostedOwnerUsageQuery) ([]HostedOwnerUsageRecord, error)
 	// GetUserEmails returns emails of the given users (admin display only).
 	GetUserEmails(ctx context.Context, userIDs []int64) (map[int64]string, error)
@@ -193,7 +233,9 @@ func (s *HostedOwnerService) ListOwnedAccounts(ctx context.Context, userID int64
 	if userID <= 0 {
 		return &OwnedHostedAccountList{Items: []OwnedHostedAccount{}}, nil
 	}
-	currentIDs, err := s.repo.ListCurrentOwnedAccountIDs(ctx, userID, hostedOwnerMaxAccounts)
+	// "Current" and the labels come from one statement on the live owner
+	// column; the account read below only adds status and quota windows.
+	currentAccounts, err := s.repo.ListCurrentOwnedAccounts(ctx, userID, hostedOwnerMaxAccounts)
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +245,12 @@ func (s *HostedOwnerService) ListOwnedAccounts(ctx context.Context, userID int64
 	}
 	now := s.now().UTC()
 
+	labels := make(map[int64]HostedOwnerCurrentAccount, len(currentAccounts))
+	currentIDs := make([]int64, 0, len(currentAccounts))
+	for _, c := range currentAccounts {
+		labels[c.AccountID] = c
+		currentIDs = append(currentIDs, c.AccountID)
+	}
 	items := make([]OwnedHostedAccount, 0, len(currentIDs)+len(ever))
 	current := make(map[int64]bool, len(currentIDs))
 	if len(currentIDs) > 0 {
@@ -212,6 +260,10 @@ func (s *HostedOwnerService) ListOwnedAccounts(ctx context.Context, userID int64
 		}
 		for _, account := range accounts {
 			if account == nil {
+				continue
+			}
+			label, ok := labels[account.ID]
+			if !ok {
 				continue
 			}
 			snapshot := hostedAccountSnapshot(account, now)
@@ -225,6 +277,9 @@ func (s *HostedOwnerService) ListOwnedAccounts(ctx context.Context, userID int64
 				AccountID:         account.ID,
 				Current:           true,
 				DisplayName:       HostedAccountDisplayName(account.ID),
+				ApplicationName:   label.ApplicationName,
+				UpstreamEmail:     label.UpstreamEmail,
+				MarketStatus:      label.MarketStatus,
 				Platform:          &platform,
 				Type:              &accountType,
 				Status:            &status,
@@ -256,13 +311,22 @@ func (s *HostedOwnerService) ListOwnedAccounts(ctx context.Context, userID int64
 	for _, item := range items {
 		ids = append(ids, item.AccountID)
 	}
-	last24h, last7d, err := s.repo.SummarizeOwnedUsage(ctx, userID, ids, now.Add(-7*24*time.Hour), now.Add(-24*time.Hour), now)
+	since7d, since24h := now.Add(-7*24*time.Hour), now.Add(-24*time.Hour)
+	last24h, last7d, err := s.repo.SummarizeOwnedUsage(ctx, userID, ids, since7d, since24h, now)
+	if err != nil {
+		return nil, err
+	}
+	earnings, err := s.repo.SummarizeOwnedEarnings(ctx, userID, since7d, since24h, now)
 	if err != nil {
 		return nil, err
 	}
 	for i := range items {
-		items[i].Last24h = last24h[items[i].AccountID]
-		items[i].Last7d = last7d[items[i].AccountID]
+		id := items[i].AccountID
+		items[i].Last24h = last24h[id]
+		items[i].Last7d = last7d[id]
+		// Missing = no entries in the window: decimal zero prints "0".
+		items[i].Last24h.OwnerEarning = earnings[id].Last24h.String()
+		items[i].Last7d.OwnerEarning = earnings[id].Last7d.String()
 	}
 	return &OwnedHostedAccountList{Items: items}, nil
 }
