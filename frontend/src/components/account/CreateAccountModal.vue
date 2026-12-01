@@ -2776,9 +2776,11 @@ interface Props {
   show: boolean
   proxies: Proxy[]
   groups: AdminGroup[]
+  /** false while the group list is loading or failed to load (an empty selection's default group is then unknown). */
+  groupsLoaded?: boolean
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), { groupsLoaded: true })
 const emit = defineEmits<{
   close: []
   created: []
@@ -2788,56 +2790,65 @@ const emit = defineEmits<{
 
 const appStore = useAppStore()
 
-// Hosted group owner (托管组号主): asked once before saving (step 1). Each create records
-// into the choice current when it started (a session object, so closing, going back or
-// reopening never re-labels a request already sent); the parent sets the owner, after
-// the save, for exactly the accounts actually created with that group.
+// Hosted group owner (托管组号主): asked once before saving (step 1). The choice is a
+// session object passed explicitly down each save chain (submit → mixed-channel check →
+// create → result), so a later submit, closing, going back or reopening never re-labels
+// a save already under way; the step-2 actions take the step-1 choice when the admin
+// starts them. The parent sets the owner, after the save, for exactly the accounts
+// actually created with that group.
 const { question: hostedOwnerQuestion, choose: chooseHostedOwner, resolvePlan: resolveHostedOwnerPlan } = useHostedOwnerPrompt()
 interface HostedOwnerSession {
   offer: HostedOwnerOffer
+  /** The platform and default-group bindings at the time of the choice (empty selection). */
+  platform: string
+  defaultGroupIds: number[]
   created: Array<{ id: number; name: string }>
 }
+/** The step-1 choice, read only when a step-2 action starts. */
 let hostedOwnerSession: HostedOwnerSession | null = null
-const pendingHostedOwnerSessions = new Set<HostedOwnerSession>()
 
-// The bindings a create really gets: with no group the server binds `<platform>-default`.
-const effectiveCreateGroupIds = (groupIds: number[] | undefined, platform: string): number[] =>
-  groupIds && groupIds.length > 0
-    ? groupIds
-    : props.groups.filter(g => g.platform === platform && g.name === `${platform}-default`).map(g => g.id)
+// With no group the server binds `<platform>-default`; null = unknown (the group list is
+// not loaded, so whether such a group exists, and whose it is, cannot be told).
+const defaultCreateGroupIds = (platform: string): number[] | null =>
+  props.groupsLoaded
+    ? props.groups.filter(g => g.platform === platform && g.name === `${platform}-default`).map(g => g.id)
+    : null
 
-/** false = the admin went back: do not save. */
-const confirmHostedOwner = async (): Promise<boolean> => {
+/** proceed=false: the admin went back, do not save. owner: the choice for this save. */
+const confirmHostedOwner = async (): Promise<{ proceed: boolean; owner: HostedOwnerSession | null }> => {
   hostedOwnerSession = null
+  const platform = form.platform
+  const defaults = form.group_ids.length > 0 ? [] : defaultCreateGroupIds(platform)
   const { proceed, plan } = await resolveHostedOwnerPlan({
-    groupIds: effectiveCreateGroupIds(form.group_ids, form.platform),
-    groups: props.groups
+    groupIds: form.group_ids.length > 0 ? form.group_ids : (defaults ?? []),
+    groups: props.groups,
+    bindingsUnknown: defaults === null
   })
-  hostedOwnerSession = plan ? { offer: plan, created: [] } : null
-  return proceed
+  const owner = plan ? { offer: plan, platform, defaultGroupIds: defaults ?? [], created: [] } : null
+  hostedOwnerSession = owner
+  return { proceed, owner }
 }
 
-const createAccountRecorded = async (payload: CreateAccountRequest) => {
-  const session = hostedOwnerSession
+const createAccountRecorded = async (payload: CreateAccountRequest, owner: HostedOwnerSession | null) => {
   const created = await adminAPI.accounts.create(payload)
   // A successful create has bound its groups (the server fails the request otherwise).
-  if (session && created?.id && effectiveCreateGroupIds(payload.group_ids, payload.platform).includes(session.offer.groupId)) {
-    session.created.push({ id: created.id, name: created.name || payload.name })
-    pendingHostedOwnerSessions.add(session)
+  const bound = payload.group_ids && payload.group_ids.length > 0
+    ? payload.group_ids
+    : owner && payload.platform === owner.platform ? owner.defaultGroupIds : []
+  if (owner && created?.id && bound.includes(owner.offer.groupId)) {
+    owner.created.push({ id: created.id, name: created.name || payload.name })
   }
   return created
 }
 
-const notifyCreated = () => {
+const notifyCreated = (owner: HostedOwnerSession | null) => {
   emit('created')
-  for (const session of pendingHostedOwnerSessions) {
-    // splice: never handed over twice (a later batch retry reports only its own accounts).
-    const accounts = session.created.splice(0)
-    if (accounts.length === 0) continue
-    const { groupId, groupName, ownerUserId, ownerEmail } = session.offer
+  // splice: never handed over twice (a later batch retry reports only its own accounts).
+  const accounts = owner ? owner.created.splice(0) : []
+  if (owner && accounts.length > 0) {
+    const { groupId, groupName, ownerUserId, ownerEmail } = owner.offer
     emit('owner-assign', { groupId, groupName, ownerUserId, ownerEmail, accounts })
   }
-  pendingHostedOwnerSessions.clear()
 }
 
 // OAuth composables
@@ -3524,15 +3535,15 @@ const ensureMixedChannelConfirmed = async (onConfirm: () => Promise<void>): Prom
   }
 }
 
-const submitCreateAccount = async (payload: CreateAccountRequest) => {
+const submitCreateAccount = async (payload: CreateAccountRequest, owner: HostedOwnerSession | null) => {
   submitting.value = true
   try {
     const normalizedPayload = payload.platform === 'openai'
       ? payload
       : { ...payload, extra: buildAccountBlockedModelsExtra(payload.extra as Record<string, unknown> | undefined) }
-    await createAccountRecorded(withMixedChannelConfirmFlag({ ...normalizedPayload, carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id) }))
+    await createAccountRecorded(withMixedChannelConfirmFlag({ ...normalizedPayload, carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id) }), owner)
     appStore.showSuccess(t('admin.accounts.accountCreated'))
-    notifyCreated()
+    notifyCreated(owner)
     handleClose()
   } catch (error: any) {
     if (error.response?.status === 409 && error.response?.data?.error === 'mixed_channel_warning' && needsMixedChannelCheck(form.platform)) {
@@ -3540,7 +3551,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
         message: error.response?.data?.message,
         onConfirm: async () => {
           mixedChannelConfirmed.value = true
-          await submitCreateAccount(payload)
+          await submitCreateAccount(payload, owner)
         }
       })
       return
@@ -3722,14 +3733,14 @@ const buildAccountBlockedModelsExtra = (base?: Record<string, unknown>): Record<
 }
 
 // Helper function to create account with mixed channel warning handling
-const doCreateAccount = async (payload: CreateAccountRequest) => {
+const doCreateAccount = async (payload: CreateAccountRequest, owner: HostedOwnerSession | null) => {
   const canContinue = await ensureMixedChannelConfirmed(async () => {
-    await submitCreateAccount(payload)
+    await submitCreateAccount(payload, owner)
   })
   if (!canContinue) {
     return
   }
-  await submitCreateAccount(payload)
+  await submitCreateAccount(payload, owner)
 }
 
 // Handle mixed channel warning confirmation
@@ -3773,7 +3784,7 @@ const handleSubmit = async () => {
       appStore.showError(t('admin.accounts.pleaseEnterAccountName'))
       return
     }
-    if (!(await confirmHostedOwner())) return
+    if (!(await confirmHostedOwner()).proceed) return
     const canContinue = await ensureMixedChannelConfirmed(async () => {
       step.value = 2
     })
@@ -3838,8 +3849,9 @@ const handleSubmit = async () => {
 
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
 
-    if (!(await confirmHostedOwner())) return
-    await createAccountAndFinish('anthropic', 'bedrock' as AccountType, credentials)
+    const { proceed, owner } = await confirmHostedOwner()
+    if (!proceed) return
+    await createAccountAndFinish('anthropic', 'bedrock' as AccountType, credentials, undefined, owner)
     return
   }
 
@@ -3903,13 +3915,14 @@ const handleSubmit = async () => {
   form.credentials = credentials
   const extra = buildAnthropicExtra(buildOpenAIExtra())
 
-  if (!(await confirmHostedOwner())) return
+  const { proceed, owner } = await confirmHostedOwner()
+  if (!proceed) return
   await doCreateAccount({
     ...form,
     group_ids: form.group_ids,
     extra,
     auto_pause_on_expired: autoPauseOnExpired.value
-  })
+  }, owner)
 }
 
 const goBackToBasicInfo = () => {
@@ -3951,7 +3964,8 @@ const createAccountAndFinish = async (
   platform: AccountPlatform,
   type: AccountType,
   credentials: Record<string, unknown>,
-  extra?: Record<string, unknown>
+  extra: Record<string, unknown> | undefined,
+  owner: HostedOwnerSession | null
 ) => {
   if (!applyTempUnschedConfig(credentials)) {
     return
@@ -4001,11 +4015,13 @@ const createAccountAndFinish = async (
     group_ids: form.group_ids,
     expires_at: form.expires_at,
     auto_pause_on_expired: autoPauseOnExpired.value
-  })
+  }, owner)
 }
 
 // OpenAI OAuth 授权码兑换
 const handleOpenAIExchange = async (authCode: string) => {
+  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
+  const owner = hostedOwnerSession
   const oauthClient = openaiOAuth
   if (!authCode.trim() || !oauthClient.sessionId.value) return
 
@@ -4060,10 +4076,10 @@ const handleOpenAIExchange = async (authCode: string) => {
       group_ids: form.group_ids,
       expires_at: form.expires_at,
       auto_pause_on_expired: autoPauseOnExpired.value
-    })
+    }, owner)
     appStore.showSuccess(t('admin.accounts.accountCreated'))
 
-    notifyCreated()
+    notifyCreated(owner)
     handleClose()
   } catch (error: any) {
     oauthClient.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
@@ -4075,6 +4091,8 @@ const handleOpenAIExchange = async (authCode: string) => {
 
 // OpenAI 手动 RT 批量验证和创建
 const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
+  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
+  const owner = hostedOwnerSession
   const oauthClient = openaiOAuth
   if (!refreshTokenInput.trim()) return
 
@@ -4141,7 +4159,7 @@ const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
           group_ids: form.group_ids,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
-        })
+        }, owner)
 
         successCount++
       } catch (error: any) {
@@ -4158,14 +4176,14 @@ const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
           ? t('admin.accounts.oauth.batchSuccess', { count: successCount })
           : t('admin.accounts.accountCreated')
       )
-      notifyCreated()
+      notifyCreated(owner)
       handleClose()
     } else if (successCount > 0 && failedCount > 0) {
       appStore.showWarning(
         t('admin.accounts.oauth.batchPartialSuccess', { success: successCount, failed: failedCount })
       )
       oauthClient.error.value = errors.join('\n')
-      notifyCreated()
+      notifyCreated(owner)
     } else {
       oauthClient.error.value = errors.join('\n')
       appStore.showError(t('admin.accounts.oauth.batchFailed'))
@@ -4177,6 +4195,8 @@ const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
 
 // Gemini OAuth 授权码兑换
 const handleGeminiExchange = async (authCode: string) => {
+  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
+  const owner = hostedOwnerSession
   if (!authCode.trim() || !geminiOAuth.sessionId.value) return
 
   geminiOAuth.loading.value = true
@@ -4203,7 +4223,7 @@ const handleGeminiExchange = async (authCode: string) => {
 
     const credentials = geminiOAuth.buildCredentials(tokenInfo)
     const extra = geminiOAuth.buildExtraInfo(tokenInfo)
-    await createAccountAndFinish('gemini', 'oauth', credentials, extra)
+    await createAccountAndFinish('gemini', 'oauth', credentials, extra, owner)
   } catch (error: any) {
     geminiOAuth.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
     appStore.showError(geminiOAuth.error.value)
@@ -4387,6 +4407,8 @@ const buildAnthropicOAuthExtra = (baseExtra: Record<string, unknown>) => {
 
 // Anthropic OAuth 授权码兑换
 const handleAnthropicExchange = async (authCode: string) => {
+  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
+  const owner = hostedOwnerSession
   if (!authCode.trim() || !oauth.sessionId.value) return
 
   oauth.loading.value = true
@@ -4419,7 +4441,7 @@ const handleAnthropicExchange = async (authCode: string) => {
     const credentials: Record<string, unknown> = { ...tokenInfo }
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
     try {
-      await createAccountAndFinish(form.platform, addMethod.value as AccountType, credentials, extra)
+      await createAccountAndFinish(form.platform, addMethod.value as AccountType, credentials, extra, owner)
     } catch (error: any) {
       const detail = error.response?.data?.detail || error.message
       oauth.error.value = detail
@@ -4451,6 +4473,8 @@ const handleExchangeCode = async () => {
 }
 
 const handleCookieAuth = async (sessionKey: string) => {
+  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
+  const owner = hostedOwnerSession
   oauth.loading.value = true
   oauth.error.value = ''
 
@@ -4516,7 +4540,7 @@ const handleCookieAuth = async (sessionKey: string) => {
           group_ids: form.group_ids,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
-        })
+        }, owner)
 
         successCount++
       } catch (error: any) {
@@ -4533,10 +4557,10 @@ const handleCookieAuth = async (sessionKey: string) => {
     if (successCount > 0) {
       appStore.showSuccess(t('admin.accounts.oauth.successCreated', { count: successCount }))
       if (failedCount === 0) {
-        notifyCreated()
+        notifyCreated(owner)
         handleClose()
       } else {
-        notifyCreated()
+        notifyCreated(owner)
       }
     }
 
@@ -4551,6 +4575,8 @@ const handleCookieAuth = async (sessionKey: string) => {
 }
 
 const handleImportClaudeSetupToken = async (raw: string) => {
+  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
+  const owner = hostedOwnerSession
   oauth.loading.value = true
   oauth.error.value = ''
 
@@ -4558,7 +4584,7 @@ const handleImportClaudeSetupToken = async (raw: string) => {
     const credentials = buildClaudeSetupTokenCredentials(raw)
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
     const extra = buildAnthropicOAuthExtra({})
-    await createAccountAndFinish('anthropic', 'setup-token', credentials, extra)
+    await createAccountAndFinish('anthropic', 'setup-token', credentials, extra, owner)
   } catch (error: any) {
     oauth.error.value =
       error?.message === 'Setup Token is required'
@@ -4571,6 +4597,8 @@ const handleImportClaudeSetupToken = async (raw: string) => {
 }
 
 const handleImportClaudeCredentialsJson = async (raw: string) => {
+  // The step-1 owner choice when the admin starts this action (see confirmHostedOwner).
+  const owner = hostedOwnerSession
   oauth.loading.value = true
   oauth.error.value = ''
 
@@ -4579,7 +4607,7 @@ const handleImportClaudeCredentialsJson = async (raw: string) => {
     const extra = buildAnthropicOAuthExtra(parsed.baseExtra)
     const credentials = { ...parsed.credentials }
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
-    await createAccountAndFinish('anthropic', 'oauth', credentials, extra)
+    await createAccountAndFinish('anthropic', 'oauth', credentials, extra, owner)
   } catch (error: any) {
     oauth.error.value = error?.message || error?.response?.data?.detail || t('admin.accounts.failedToCreate')
     appStore.showError(oauth.error.value)

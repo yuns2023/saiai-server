@@ -139,6 +139,30 @@ func TestSetAccountOwnerForHostedGroupRules(t *testing.T) {
 		require.Zero(t, events, tc.name+": no event on a mismatch")
 	}
 
+	// Only admin bindings count: a market listing row (source='market') in
+	// another owner's hosted group does not block, and one in X's group alone
+	// is not a binding to it.
+	market := func(acc, group int64) {
+		t.Helper()
+		_, err := integrationDB.ExecContext(ctx, `INSERT INTO account_groups (account_id, group_id, priority, created_at, source)
+			VALUES ($1, $2, 1, NOW(), 'market')`, acc, group)
+		require.NoError(t, err)
+	}
+	withMarket := f.account(t, f.gx)
+	market(withMarket, f.gy)
+	changed, err = f.owners.SetAccountOwnerForHostedGroup(ctx, withMarket, f.x, f.gx, 1)
+	require.NoError(t, err)
+	require.True(t, changed)
+	_, events = f.state(t, withMarket)
+	require.Equal(t, 1, events)
+	marketOnly := f.account(t)
+	market(marketOnly, f.gx)
+	_, err = f.owners.SetAccountOwnerForHostedGroup(ctx, marketOnly, f.x, f.gx, 1)
+	require.ErrorIs(t, err, service.ErrHostedGroupOwnerMismatch)
+	owner, events = f.state(t, marketOnly)
+	require.False(t, owner.Valid)
+	require.Zero(t, events)
+
 	// The history rules still apply after the check: once Y's, the account
 	// cannot go to X even when it sits in X's hosted group only.
 	history := f.account(t, f.gx)

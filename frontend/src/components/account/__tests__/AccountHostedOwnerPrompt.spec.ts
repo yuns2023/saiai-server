@@ -41,9 +41,9 @@ const offer = { groupId: 2, groupName: 'amanda 的托管组', ownerUserId: 7, ow
 const BaseDialogStub = defineComponent({ props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' })
 const FlowStub = defineComponent({ name: 'OAuthAuthorizationFlow', methods: { reset() {} }, template: '<div />' })
 
-function mountCreate(groupList: any[] = groups) {
+function mountCreate(groupList: any[] = groups, groupsLoaded = true) {
   return shallowMount(CreateAccountModal, {
-    props: { show: true, proxies: [], groups: groupList },
+    props: { show: true, proxies: [], groups: groupList, groupsLoaded },
     global: { stubs: { OAuthAuthorizationFlow: FlowStub, BaseDialog: BaseDialogStub } }
   })
 }
@@ -129,6 +129,50 @@ describe('CreateAccountModal hosted group owner', () => {
     await importSetupToken(w)
     expect(api.create.mock.calls[0][0].group_ids).toEqual([])
     expect(w.emitted('owner-assign')?.[0]?.[0]).toMatchObject({ groupId: 8, accounts: [{ id: 41 }] })
+  })
+
+  it('an empty selection while the group list is not loaded only warns (default group unknown)', async () => {
+    const w = mountCreate([], false)
+    await submitStep1(w, [])
+    expect(prompt(w).props('question')).toEqual({ kind: 'warn_not_loaded', groupIds: [] })
+    await answer(w, 'bind_only')
+    await importSetupToken(w)
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(w.emitted('owner-assign')).toBeUndefined()
+
+    // Loaded, and no default group: nothing is bound, nothing to ask.
+    const loaded = mountCreate(groups, true)
+    await submitStep1(loaded, [])
+    expect(prompt(loaded).props('question')).toBeNull()
+  })
+
+  it('a save waiting on its channel check keeps "only bind" when a later save chooses "set as owner"', async () => {
+    const checkA = deferred<{ has_risk: boolean }>()
+    api.checkMixedChannelRisk
+      .mockResolvedValueOnce({ has_risk: false }) // A, step 1
+      .mockImplementationOnce(() => checkA.promise) // A, before its create: pending
+      .mockResolvedValue({ has_risk: false }) // B
+    let next = 40
+    api.create.mockImplementation(async (payload: { name: string }) => ({ id: ++next, name: payload.name }))
+    const w = mountCreate()
+    // A: same hosted group, "only bind"; its create waits on the channel check.
+    await submitStep1(w, [2])
+    await answer(w, 'bind_only')
+    await importSetupToken(w)
+    expect(api.create).not.toHaveBeenCalled()
+    // B: back to step 1, same group, "set as owner"; B is created first.
+    ;(w.vm as unknown as { goBackToBasicInfo: () => void }).goBackToBasicInfo()
+    await flushPromises()
+    await submitStep1(w, [2])
+    await answer(w, 'assign')
+    await importSetupToken(w)
+    expect(api.create).toHaveBeenCalledTimes(1)
+    expect(w.emitted('owner-assign')).toEqual([[{ ...offer, accounts: [{ id: 41, name: 'Hosted account' }] }]])
+    // A's check resolves: A is created, and never handed to B's owner step.
+    checkA.resolve({ has_risk: false })
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledTimes(2)
+    expect(w.emitted('owner-assign')).toHaveLength(1)
   })
 
   it('a create in flight keeps its own choice when the dialog is closed and reopened', async () => {

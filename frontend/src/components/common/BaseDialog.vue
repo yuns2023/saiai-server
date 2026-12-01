@@ -42,7 +42,10 @@
 </template>
 
 <script lang="ts">
-const openDialogs = new Set<symbol>()
+// Open dialogs: the scroll lock holds while any is open, and exactly one answers Escape —
+// the topmost (highest z-index; among equal ones the most recently opened).
+const openDialogs = new Map<symbol, { order: number; zIndex: () => number }>()
+let openCounter = 0
 </script>
 
 <script setup lang="ts">
@@ -108,14 +111,26 @@ const handleClose = () => {
   }
 }
 
-// Only the most recently opened dialog answers Escape: a stacked dialog (a prompt over a
-// form) must not close the one underneath with the same key press.
-const isTopmost = () => [...openDialogs].pop() === scrollLockID
+// Escape goes to the topmost open dialog only: a stacked dialog (a prompt over a form)
+// never closes the one underneath, and a topmost dialog that ignores Escape swallows it.
+const isTopmost = () => {
+  let top: symbol | null = null
+  let topZ = -Infinity
+  let topOrder = -1
+  for (const [id, dialog] of openDialogs) {
+    const z = dialog.zIndex()
+    if (z > topZ || (z === topZ && dialog.order > topOrder)) {
+      top = id
+      topZ = z
+      topOrder = dialog.order
+    }
+  }
+  return top === scrollLockID
+}
 
 const handleEscape = (event: KeyboardEvent) => {
-  if (props.show && props.closeOnEscape && event.key === 'Escape' && isTopmost()) {
-    emit('close')
-  }
+  if (event.key !== 'Escape' || !props.show || !isTopmost()) return
+  if (props.closeOnEscape) emit('close')
 }
 
 // Prevent body scroll when modal is open and manage focus
@@ -126,7 +141,7 @@ watch(
       // 保存当前焦点元素
       previousActiveElement = document.activeElement as HTMLElement
       // 使用CSS类而不是直接操作style,更易于管理多个对话框
-      openDialogs.add(scrollLockID)
+      openDialogs.set(scrollLockID, { order: ++openCounter, zIndex: () => props.zIndex })
       document.body.classList.add('modal-open')
 
       // 等待DOM更新后设置焦点到对话框

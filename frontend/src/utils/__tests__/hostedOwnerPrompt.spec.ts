@@ -62,6 +62,10 @@ describe('decideHostedOwner', () => {
     expect(decideHostedOwner({ groupIds: [3], groups: [failed] })).toEqual({ kind: 'warn_not_loaded', groupIds: [3] })
   })
 
+  it('never reads unknown bindings as "no hosted group"', () => {
+    expect(decideHostedOwner({ groupIds: [], groups, bindingsUnknown: true })).toEqual({ kind: 'warn_not_loaded', groupIds: [] })
+  })
+
   it('falls back to the user id when the email is missing', () => {
     const noEmail = group(6, 'x', { id: 11, email: '' })
     const d = decideHostedOwner({ groupIds: [6], groups: [noEmail] })

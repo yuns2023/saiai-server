@@ -3186,6 +3186,7 @@ export default {
         warnMultiple: '所选分组里有多个用户的托管组：{list}。不会自动设号主，请确认分组是否选对。',
         warnOtherOwner: '这个号的号主是 {current}，却绑进了 {owner} 的托管组「{group}」。不会更改号主，请确认分组是否选对。',
         warnNotLoaded: '分组 {ids} 的托管组信息没有加载，无法判断是否要设号主。保存后可在「设置号主」里手动设置。',
+        warnDefaultNotLoaded: '没有选分组时会绑定平台默认分组，但分组列表没有加载，无法判断它是不是托管组。保存后可在「设置号主」里手动设置。',
         hostedItem: '「{group}」（{owner}）',
         saveAnyway: '仍然保存',
         back: '返回修改',

@@ -31,6 +31,8 @@ export interface HostedOwnerDecisionInput {
   originalGroupIds?: readonly number[] | null
   currentOwnerUserId?: number | null
   currentOwnerEmail?: string | null
+  /** The bindings themselves are unknown (create with no group while the group list is not loaded). */
+  bindingsUnknown?: boolean
 }
 
 const sameSet = (a: readonly number[], b: readonly number[]) => {
@@ -40,6 +42,8 @@ const sameSet = (a: readonly number[], b: readonly number[]) => {
 }
 
 export function decideHostedOwner(input: HostedOwnerDecisionInput): HostedOwnerDecision {
+  // Unknown is never read as "no hosted group": warn only (no group ids to name).
+  if (input.bindingsUnknown) return { kind: 'warn_not_loaded', groupIds: [] }
   const groupIds = [...new Set(input.groupIds)]
   if (groupIds.length === 0) return { kind: 'none' }
   if (input.originalGroupIds && sameSet(groupIds, input.originalGroupIds)) return { kind: 'none' }

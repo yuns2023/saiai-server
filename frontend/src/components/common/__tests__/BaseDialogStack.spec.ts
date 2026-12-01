@@ -21,7 +21,27 @@ describe('stacked request and error dialogs', () => {
     expect(document.body.classList.contains('modal-open')).toBe(false)
   })
 
+  it('sends Escape to the highest z-index, whatever the open order', async () => {
+    const results = mount(BaseDialog, { props: { show: true, title: 'Results', zIndex: 70 } })
+    const prompt = mount(BaseDialog, { props: { show: true, title: 'Prompt', zIndex: 60 } })
+    await nextTick()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(results.emitted('close')).toHaveLength(1)
+    expect(prompt.emitted('close')).toBeUndefined()
+    // The top one ignores Escape (busy): the key is swallowed, nothing underneath closes.
+    await results.setProps({ closeOnEscape: false })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(results.emitted('close')).toHaveLength(1)
+    expect(prompt.emitted('close')).toBeUndefined()
+    await results.setProps({ show: false })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(prompt.emitted('close')).toHaveLength(1)
+    results.unmount()
+    prompt.unmount()
+  })
+
   it('lets only the topmost dialog answer Escape (a prompt over a form)', async () => {
+    // Same z-index: the most recently opened is on top.
     const form = mount(BaseDialog, { props: { show: true, title: 'Form' } })
     const prompt = mount(BaseDialog, { props: { show: true, title: 'Prompt' } })
     await nextTick()
@@ -36,6 +56,25 @@ describe('stacked request and error dialogs', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     expect(form.emitted('close')).toHaveLength(1)
     prompt.unmount()
+    form.unmount()
+  })
+
+  it('a form with a higher-z popup closes the popup first, then the form', async () => {
+    const form = mount(BaseDialog, { props: { show: true, title: 'Form', zIndex: 50 } })
+    const popup = mount(BaseDialog, { props: { show: true, title: 'Popup', zIndex: 60 } })
+    await nextTick()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(popup.emitted('close')).toHaveLength(1)
+    expect(form.emitted('close')).toBeUndefined()
+    await popup.setProps({ show: false })
+    // Reopening the form does not lift it above a popup with a higher z-index.
+    await popup.setProps({ show: true })
+    await form.setProps({ show: false })
+    await form.setProps({ show: true })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(popup.emitted('close')).toHaveLength(2)
+    expect(form.emitted('close')).toBeUndefined()
+    popup.unmount()
     form.unmount()
   })
 })

@@ -39,6 +39,11 @@ describe('HostedOwnerPromptDialog', () => {
     expect(w.emitted('choose')).toEqual([['bind_only'], ['cancel']])
   })
 
+  it('explains an unknown default group when no group is named', () => {
+    const w = mountDialog({ kind: 'warn_not_loaded', groupIds: [] })
+    expect(w.get('[data-testid="hosted-owner-warning"]').text()).toBe('admin.accounts.hostedOwner.warnDefaultNotLoaded')
+  })
+
   it('names the current owner by id when the email is unknown', () => {
     const w = mountDialog({ kind: 'warn_other_owner', currentOwnerUserId: 9, currentOwnerEmail: null, ...ref })
     expect(w.get('[data-testid="hosted-owner-warning"]').text()).toContain('"current":"#9"')

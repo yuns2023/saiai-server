@@ -61,7 +61,9 @@ const warningText = computed(() => {
         group: q.groupName
       })
     case 'warn_not_loaded':
-      return t('admin.accounts.hostedOwner.warnNotLoaded', { ids: q.groupIds.map((id) => `#${id}`).join('、') })
+      return q.groupIds.length === 0
+        ? t('admin.accounts.hostedOwner.warnDefaultNotLoaded')
+        : t('admin.accounts.hostedOwner.warnNotLoaded', { ids: q.groupIds.map((id) => `#${id}`).join('、') })
     default:
       return ''
   }
