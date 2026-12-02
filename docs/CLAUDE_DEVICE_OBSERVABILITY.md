@@ -43,18 +43,33 @@ account tests, scheduled tests and the models catalog are out of scope.
 
 Platform sample:
 - family + arch from `X-Stainless-Os` / `X-Stainless-Arch` (every request);
-  `Platform:` in the system prompt cross-checks the family, and a conflict
-  makes that dimension unknown.
+  `Platform:` in the `# Environment` section cross-checks the family, and a
+  conflict makes that dimension unknown.
 - major version from the `# Environment` section's `OS Version:` line, present
   only on main-conversation requests (not subagent, background Haiku or
-  count_tokens). Captured shapes (2026-11-20): `Darwin 24.3.0` (macOS 15.3.1),
+  count_tokens).
+- Where the section is (Server #283): Claude Code ≥ 2.1.321 (captured
+  2026-12-02 with `tools/cc-request-capture`) no longer puts it in top-level
+  `system`; it is a `messages` entry `{"role":"system","content": string |
+  [{type:"text",text}]}` appended after every user turn. The parser reads the
+  LAST complete section in `messages` first and the top-level `system` only
+  when `messages` has none (older releases). Before #283 only `system` was
+  read, so almost no majors were recorded (2 devices on saiai.top 12-02).
+- A section is a sample only when Platform and OS Version are both present,
+  non-empty, not repeated with another value, and agree with each other;
+  fields are never combined across texts or messages. A section that was
+  found but is unusable (conflict, partial, empty value, over-long line, line
+  cap) is never skipped in favour of an older one. Captured shapes (2026-11-20): `Darwin 24.3.0` (macOS 15.3.1),
   `Windows 11 Pro 10.0.26200`, `Linux 7.0.0-43-generic`.
   - macOS: Darwin 19→10.15, 20–24→11–15, 25→26; other values unknown.
   - Windows: NT build from `10.0.<build>`, ≥22000→11, 10240–21999→10; the
     product-name text is ignored (older runtimes report Win11 as "Windows 10").
   - Linux: no major (the line is the kernel, not the distribution version).
-- System text scan is bounded (16 blocks, 128 KiB total) and blocks are not
-  concatenated. Owner = authenticated API key; only user id and key id are
+- One scan budget per request shared by `messages` and `system`: 1,024
+  message slots (from the end), 64 text blocks, 512 KiB of text, 64 lines per
+  section, 512 B per line; blocks are not concatenated. Parsed once per
+  inbound request and shared by observation, grouping and every failover
+  attempt. Owner = authenticated API key; only user id and key id are
   stored, usernames and emails are resolved when an admin reads the list.
 
 Reasons (all listed; the UI shows the first three by default):
@@ -88,3 +103,50 @@ Admin: `GET /api/v1/admin/claude-device-platform/flagged?limit=&cursor=&reasons=
 Data is per site; the three sites do not share it. Repository Redis tests run
 only with `SAIAI_TEST_CARPOOL_REDIS_SOCKET` set (CI skips them, like the carpool
 tests).
+
+## Carpool upstream device grouping (opt-in, Server #283)
+
+Switch: `account.extra.claude_oauth_carpool_group_device_ids` (default off).
+Only for carpool accounts with a finite device limit (create/update/bulk
+reject it with `CARPOOL_GROUP_DEVICE_IDS_REQUIRE_DEVICE_LIMIT`; at runtime
+unlimited always wins). Account edit dialog → carpool section.
+
+Effect: the `device_id` inside upstream `metadata.user_id` becomes
+`HMAC(secret, account, family|major|arch)` instead of the per-device
+`HMAC(secret, account, original device id)`. Per account, never shared across
+accounts. Device slots, cycle admissions, market owner/buyer classes, session
+id derivation and all headers (UA, X-Stainless-*, anthropic-beta) and the body
+`cc_version`/`cch` are unchanged and still per request. Accepted cost: one
+group id carries several Claude Code versions across requests (user decision:
+version is not a group key).
+
+Group key: macOS = major (14/15/26) + arch, Windows = 10/11 + arch, Linux =
+arch only. Platform state per real device lives in its carpool record
+(`claude_carpool_recorded_v1:<account>`, fields `platform_family/arch/major/
+source/self_at`), written only inside the admission WATCH transaction:
+- writes need both X-Stainless headers valid and no unusable section; anything
+  else leaves the state untouched ("undecided" is not "decided empty");
+- `self`: a complete self-report (Redis `TIME` ms in `platform_self_at`);
+- first decision without a self-report: borrow the major of the same
+  account's admitted `self` record of the same family|arch with the latest
+  `platform_self_at` (tie: smallest device key) → `borrowed`, else `none`
+  (empty major). Borrowed/none stay fixed until the device self-reports;
+  borrowed/none records are never candidates; a full reject never scans;
+- an explicit family/arch change (both headers) re-decides once;
+- a device with no decided state falls back to the per-device id (one WARN per
+  hour per process counts these).
+
+Admin device list shows the group key, source and the derived upstream id
+(derived from the current config, not observed). Switching the switch clears
+no cache; off → per-device ids again.
+
+Pilot check: Redis read-only `HVALS claude_carpool_recorded_v1:<account>` and
+count `platform_source` / group keys (values contain `last_owner` emails —
+aggregate locally, print counts only).
+
+Environment rewrite (group `claude_environment_mode`) was extended to the same
+`messages` system entries in #283: every history copy is rewritten the same
+way (turn N and N+1 share a byte-identical prefix), only `type=="text"` blocks
+change, and `remove` never deletes a whole message (falls back to `rewrite`
+when the message would be left without text). No group enabled it on any site
+as of 2026-12-02.
