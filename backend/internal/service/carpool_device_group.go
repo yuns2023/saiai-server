@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,10 +69,11 @@ func carpoolPlatformInputFromResult(result claudeDevicePlatformResult) *CarpoolP
 	if !isKnownClaudeDeviceFamily(result.HeaderFamily) || !isKnownCarpoolPlatformArch(result.HeaderArch) {
 		return nil
 	}
-	if result.BodyConflict || (result.BodyFound && !result.BodyVerified) {
-		// A section that conflicts, or cannot be verified against the
-		// headers (e.g. "Platform: linux" with "OS Version: FreeBSD 14"),
-		// never writes platform state.
+	if result.BodyUndetermined || result.BodyConflict || (result.BodyFound && !result.BodyVerified) {
+		// A body that cannot be judged (rejected section, overflow without
+		// a complete section), conflicts, or cannot be verified against the
+		// headers (e.g. "Platform: linux" with "OS Version: FreeBSD 14")
+		// never writes platform state (not even a first decision).
 		return nil
 	}
 	in := &CarpoolPlatformInput{Family: result.HeaderFamily, Arch: result.HeaderArch}
@@ -85,6 +87,12 @@ func carpoolPlatformInputFromResult(result claudeDevicePlatformResult) *CarpoolP
 		}
 	}
 	return in
+}
+
+// CarpoolPlatformInputForRequest is the platform input of one inbound
+// request (headers + decoded system/messages); nil = do not touch state.
+func CarpoolPlatformInputForRequest(headers http.Header, system any, messages []any) *CarpoolPlatformInput {
+	return carpoolPlatformInputFromResult(parseClaudeDevicePlatform(headers, system, messages))
 }
 
 func isKnownCarpoolPlatformArch(arch string) bool {

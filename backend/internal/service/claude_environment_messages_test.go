@@ -147,3 +147,40 @@ func TestEnvironmentMessages_NBSPHeadingEndsSectionForRemove(t *testing.T) {
 	require.True(t, changed)
 	require.Equal(t, " # Next\nkeep", got)
 }
+
+func TestEnvironmentMessages_RemoveIsDecidedPerMessage(t *testing.T) {
+	// Block 1 = env only (no other fields), block 2 = instructions: the env
+	// block is dropped, the message keeps its instructions.
+	plain := []byte(`{"messages":[{"role":"system","content":[{"type":"text","text":"# Environment\n - Platform: linux\n"},{"type":"text","text":"Follow the rules.","cache_control":{"type":"ephemeral"}}],"id":"m"}]}`)
+	got, changed := applyClaudeEnvironmentModeInBody(plain, ClaudeEnvironmentModeRemove)
+	require.True(t, changed)
+	require.Equal(t, `{"messages":[{"role":"system","content":[{"type":"text","text":"Follow the rules.","cache_control":{"type":"ephemeral"}}],"id":"m"}]}`, string(got))
+
+	// Same, but the env block carries cache_control: kept, rewritten.
+	cached := []byte(`{"messages":[{"role":"system","content":[{"type":"text","text":"# Environment\n - Platform: linux\n","cache_control":{"type":"ephemeral"}},{"type":"text","text":"Follow the rules."}]}]}`)
+	got, changed = applyClaudeEnvironmentModeInBody(cached, ClaudeEnvironmentModeRemove)
+	require.True(t, changed)
+	require.Equal(t, int64(2), gjson.GetBytes(got, "messages.0.content.#").Int())
+	require.Equal(t, "# Runtime Context\n - Runtime platform is linux\n", gjson.GetBytes(got, "messages.0.content.0.text").String())
+	require.JSONEq(t, `{"type":"ephemeral"}`, gjson.GetBytes(got, "messages.0.content.0.cache_control").Raw)
+	require.Equal(t, "Follow the rules.", gjson.GetBytes(got, "messages.0.content.1.text").String())
+
+	// Every text block would be empty (an image remains): rewrite all.
+	allEnv := []byte(`{"messages":[{"role":"system","content":[{"type":"text","text":"# Environment\n - Shell: bash\n"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA"}},{"type":"text","text":"# Environment\n - Platform: linux\n"}]}]}`)
+	got, changed = applyClaudeEnvironmentModeInBody(allEnv, ClaudeEnvironmentModeRemove)
+	require.True(t, changed)
+	require.Equal(t, int64(3), gjson.GetBytes(got, "messages.0.content.#").Int())
+	require.Equal(t, "# Runtime Context\n - Command shell is bash\n", gjson.GetBytes(got, "messages.0.content.0.text").String())
+	require.Equal(t, "# Runtime Context\n - Runtime platform is linux\n", gjson.GetBytes(got, "messages.0.content.2.text").String())
+
+	// A block with text left after removal keeps that text.
+	partial := []byte(`{"messages":[{"role":"system","content":[{"type":"text","text":"intro\n# Environment\n - Platform: linux\n"},{"type":"text","text":"# Environment\n - Shell: bash\n"}]}]}`)
+	got, changed = applyClaudeEnvironmentModeInBody(partial, ClaudeEnvironmentModeRemove)
+	require.True(t, changed)
+	require.Equal(t, `{"messages":[{"role":"system","content":[{"type":"text","text":"intro\n"}]}]}`, string(got))
+
+	// Deterministic for the history (same input, same bytes).
+	again, _ := applyClaudeEnvironmentModeInBody(plain, ClaudeEnvironmentModeRemove)
+	first, _ := applyClaudeEnvironmentModeInBody(plain, ClaudeEnvironmentModeRemove)
+	require.Equal(t, first, again)
+}

@@ -233,12 +233,22 @@ func applyClaudeEnvironmentModeInSystem(body []byte, mode string) ([]byte, bool)
 	return out, true
 }
 
-// claudeEnvironmentMessageEdit replaces one JSON string value of the body.
+// claudeEnvironmentMessageEdit replaces one JSON value of the body (a text
+// string, or a whole content array when a block is dropped).
 type claudeEnvironmentMessageEdit struct {
-	path  string
-	start int
-	raw   string
-	text  string
+	path        string
+	start       int
+	raw         string
+	replacement []byte
+}
+
+// claudeEnvironmentBlockEdit is the planned edit of one text block.
+type claudeEnvironmentBlockEdit struct {
+	block   gjson.Result
+	text    gjson.Result
+	next    string // transformed text
+	drop    bool   // remove the whole block from the content array
+	touched bool
 }
 
 // applyClaudeEnvironmentModeInMessages transforms the first section of every
@@ -246,20 +256,30 @@ type claudeEnvironmentMessageEdit struct {
 // {"type":"text"} block of an array content. Every other byte of the body
 // (other blocks, cache_control, other fields and messages) is kept, and
 // every history entry is transformed by the same pure function, so the
-// shared prefix of turn N and turn N+1 stays byte-identical. remove mode
-// never deletes a message or a block: when removing the section would leave
-// a text value empty (rejected upstream), that value is rewritten instead.
+// shared prefix of turn N and turn N+1 stays byte-identical.
+//
+// remove mode, decided per MESSAGE (never deletes a message, never drops
+// cache_control or any other block field):
+//   - the section is removed from every text value that has one;
+//   - if the message would be left with no non-whitespace text at all, every
+//     changed value of that message is rewritten instead (string content
+//     included);
+//   - otherwise a text block that becomes empty is dropped from the content
+//     array when it has no fields besides "type" and "text", and is
+//     rewritten (kept) when it has any other field (e.g. cache_control).
 func applyClaudeEnvironmentModeInMessages(body []byte, mode string) ([]byte, bool) {
 	messages := gjson.GetBytes(body, "messages")
 	if !messages.IsArray() {
 		return body, false
 	}
 	var edits []claudeEnvironmentMessageEdit
-	add := func(path string, value gjson.Result) {
-		next, changed := transformClaudeEnvironmentMessageText(value.String(), mode)
-		if changed {
-			edits = append(edits, claudeEnvironmentMessageEdit{path: path, start: value.Index, raw: value.Raw, text: next})
+	addText := func(path string, value gjson.Result, next string) bool {
+		encoded, err := encodeClaudeEnvironmentJSONString(next)
+		if err != nil {
+			return false
 		}
+		edits = append(edits, claudeEnvironmentMessageEdit{path: path, start: value.Index, raw: value.Raw, replacement: encoded})
+		return true
 	}
 	messageIndex := 0
 	messages.ForEach(func(_, message gjson.Result) bool {
@@ -271,19 +291,11 @@ func applyClaudeEnvironmentModeInMessages(body []byte, mode string) ([]byte, boo
 		content := message.Get("content")
 		switch {
 		case content.Type == gjson.String:
-			add(fmt.Sprintf("messages.%d.content", messageIndex), content)
+			if next, changed := transformClaudeEnvironmentMessageText(content.String(), mode); changed {
+				addText(fmt.Sprintf("messages.%d.content", messageIndex), content, next)
+			}
 		case content.IsArray():
-			blockIndex := 0
-			content.ForEach(func(_, block gjson.Result) bool {
-				defer func() { blockIndex++ }()
-				kind := block.Get("type")
-				text := block.Get("text")
-				if kind.Type != gjson.String || kind.String() != "text" || text.Type != gjson.String {
-					return true
-				}
-				add(fmt.Sprintf("messages.%d.content.%d.text", messageIndex, blockIndex), text)
-				return true
-			})
+			planClaudeEnvironmentArrayEdits(content, mode, fmt.Sprintf("messages.%d.content", messageIndex), &edits)
 		}
 		return true
 	})
@@ -296,7 +308,7 @@ func applyClaudeEnvironmentModeInMessages(body []byte, mode string) ([]byte, boo
 	// Fallback (offsets did not match the body): path-based edits.
 	out := body
 	for i := len(edits) - 1; i >= 0; i-- {
-		next, err := sjson.SetBytes(out, edits[i].path, edits[i].text)
+		next, err := sjson.SetRawBytes(out, edits[i].path, edits[i].replacement)
 		if err != nil {
 			return body, false
 		}
@@ -305,8 +317,114 @@ func applyClaudeEnvironmentModeInMessages(body []byte, mode string) ([]byte, boo
 	return out, true
 }
 
-// transformClaudeEnvironmentMessageText applies the mode to one message
-// text value. remove falls back to rewrite when nothing would be left.
+// planClaudeEnvironmentArrayEdits plans the edits of one array content (see
+// applyClaudeEnvironmentModeInMessages for the remove rule).
+func planClaudeEnvironmentArrayEdits(content gjson.Result, mode, path string, edits *[]claudeEnvironmentMessageEdit) {
+	var blocks []claudeEnvironmentBlockEdit
+	anyTouched := false
+	remainingText := false
+	content.ForEach(func(_, block gjson.Result) bool {
+		item := claudeEnvironmentBlockEdit{block: block}
+		kind := block.Get("type")
+		text := block.Get("text")
+		if kind.Type == gjson.String && kind.String() == "text" && text.Type == gjson.String {
+			item.text = text
+			if mode == ClaudeEnvironmentModeRemove {
+				item.next, item.touched = removeClaudeEnvironmentBlock(text.String())
+			} else {
+				item.next, item.touched = rewriteClaudeEnvironmentBlock(text.String())
+			}
+			if strings.TrimSpace(item.next) != "" || (!item.touched && strings.TrimSpace(text.String()) != "") {
+				remainingText = true
+			}
+			anyTouched = anyTouched || item.touched
+		}
+		blocks = append(blocks, item)
+		return true
+	})
+	if !anyTouched {
+		return
+	}
+	if mode == ClaudeEnvironmentModeRemove {
+		for i := range blocks {
+			item := &blocks[i]
+			if !item.touched || strings.TrimSpace(item.next) != "" {
+				continue
+			}
+			if remainingText && claudeEnvironmentBlockHasOnlyTypeAndText(item.block) {
+				item.drop = true
+				continue
+			}
+			// Message would be left without text, or the block carries
+			// other fields: keep it, rewritten.
+			item.next, item.touched = rewriteClaudeEnvironmentBlock(item.text.String())
+		}
+	}
+	dropped := false
+	for _, item := range blocks {
+		dropped = dropped || item.drop
+	}
+	if !dropped {
+		for i, item := range blocks {
+			if !item.touched {
+				continue
+			}
+			encoded, err := encodeClaudeEnvironmentJSONString(item.next)
+			if err != nil {
+				return
+			}
+			*edits = append(*edits, claudeEnvironmentMessageEdit{path: fmt.Sprintf("%s.%d.text", path, i), start: item.text.Index, raw: item.text.Raw, replacement: encoded})
+		}
+		return
+	}
+	// A block is dropped: rebuild the array from the kept blocks' raw bytes
+	// (text values replaced in place, every other byte kept).
+	var out bytes.Buffer
+	_ = out.WriteByte('[')
+	first := true
+	for _, item := range blocks {
+		if item.drop {
+			continue
+		}
+		if !first {
+			_ = out.WriteByte(',')
+		}
+		first = false
+		raw := item.block.Raw
+		if item.touched {
+			offset := item.text.Index - item.block.Index
+			if offset < 0 || offset+len(item.text.Raw) > len(raw) || raw[offset:offset+len(item.text.Raw)] != item.text.Raw {
+				return
+			}
+			encoded, err := encodeClaudeEnvironmentJSONString(item.next)
+			if err != nil {
+				return
+			}
+			raw = raw[:offset] + string(encoded) + raw[offset+len(item.text.Raw):]
+		}
+		_, _ = out.WriteString(raw)
+	}
+	_ = out.WriteByte(']')
+	*edits = append(*edits, claudeEnvironmentMessageEdit{path: path, start: content.Index, raw: content.Raw, replacement: out.Bytes()})
+}
+
+// claudeEnvironmentBlockHasOnlyTypeAndText reports a block with no fields
+// besides "type" and "text" (dropping it loses nothing else).
+func claudeEnvironmentBlockHasOnlyTypeAndText(block gjson.Result) bool {
+	only := true
+	block.ForEach(func(key, _ gjson.Result) bool {
+		if key.String() != "type" && key.String() != "text" {
+			only = false
+			return false
+		}
+		return true
+	})
+	return only
+}
+
+// transformClaudeEnvironmentMessageText applies the mode to a string
+// content (the message's only text): remove falls back to rewrite when
+// nothing would be left.
 func transformClaudeEnvironmentMessageText(text, mode string) (string, bool) {
 	if mode == ClaudeEnvironmentModeRemove {
 		next, changed := removeClaudeEnvironmentBlock(text)
@@ -320,7 +438,7 @@ func transformClaudeEnvironmentMessageText(text, mode string) (string, bool) {
 	return rewriteClaudeEnvironmentBlock(text)
 }
 
-// spliceClaudeEnvironmentEdits replaces each edited JSON string in one pass
+// spliceClaudeEnvironmentEdits replaces each edited JSON value in one pass
 // (edits are in document order). Everything between edits is copied as is.
 func spliceClaudeEnvironmentEdits(body []byte, edits []claudeEnvironmentMessageEdit) ([]byte, bool) {
 	out := make([]byte, 0, len(body)+len(body)/16)
@@ -330,12 +448,8 @@ func spliceClaudeEnvironmentEdits(body []byte, edits []claudeEnvironmentMessageE
 		if edit.start < cursor || end > len(body) || string(body[edit.start:end]) != edit.raw {
 			return nil, false
 		}
-		encoded, err := encodeClaudeEnvironmentJSONString(edit.text)
-		if err != nil {
-			return nil, false
-		}
 		out = append(out, body[cursor:edit.start]...)
-		out = append(out, encoded...)
+		out = append(out, edit.replacement...)
 		cursor = end
 	}
 	out = append(out, body[cursor:]...)

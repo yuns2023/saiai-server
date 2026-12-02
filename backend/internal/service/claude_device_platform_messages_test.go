@@ -177,12 +177,25 @@ func TestClaudeDevicePlatformMessages_IncompleteSectionsNotStitched(t *testing.T
 	require.Empty(t, platform)
 	require.Empty(t, osVersion)
 
-	// An older complete section is used when later ones are incomplete.
+	// A newer section with platform data that is incomplete is rejected:
+	// an older complete one is never used in its place.
 	body = cdpFixtureBody(t,
 		cdpFixtureUser("a"),
 		cdpFixtureEnvString("darwin", "Darwin 24.3.0"),
 		cdpFixtureUser("b"),
 		map[string]any{"role": "system", "content": "# Environment\n - OS Version: Darwin 25.0.0\n"},
+	)
+	scan := scanClaudeEnvironmentRequest(nil, cdpDecodeMessages(t, body))
+	require.Empty(t, scan.platform+scan.osVersion)
+	require.True(t, scan.rejected)
+
+	// A newer section WITHOUT platform data (neutral) does not hide an
+	// older complete one.
+	body = cdpFixtureBody(t,
+		cdpFixtureUser("a"),
+		cdpFixtureEnvString("darwin", "Darwin 24.3.0"),
+		cdpFixtureUser("b"),
+		map[string]any{"role": "system", "content": "# Environment\n - Shell: zsh\n"},
 	)
 	platform, osVersion, _ = extractClaudeEnvironmentPlatformFromRequest(nil, cdpDecodeMessages(t, body))
 	require.Equal(t, "darwin", platform)
@@ -284,4 +297,34 @@ func TestClaudeDevicePlatformMessages_ReviewEdges(t *testing.T) {
 	// A section that cannot be verified against the headers never writes.
 	unverified := cdpParseBody(t, map[string]string{"os": "Linux", "arch": "x64"}, cdpFixtureBody(t, cdpFixtureUser("hi"), cdpFixtureEnvString("linux", "FreeBSD 14.0")))
 	require.Nil(t, carpoolPlatformInputFromResult(unverified))
+}
+
+func TestClaudeDevicePlatformMessages_UnusableBodyNeverWritesState(t *testing.T) {
+	headers := map[string]string{"os": "Windows", "arch": "x64"}
+	conflicting := "# Environment\n - Platform: win32\n - Platform: darwin\n - OS Version: Windows 11 Pro 10.0.26200\n"
+	partial := "# Environment\n - Platform: win32\n"
+	longValue := "# Environment\n - Platform: win32\n - OS Version: Windows 11 Pro 10.0.26200" + strings.Repeat(" x", claudeDevicePlatformMaxLineBytes) + "\n"
+	for name, text := range map[string]string{"conflict": conflicting, "partial": partial, "long value line": longValue} {
+		got := cdpParseBody(t, headers, cdpFixtureBody(t, cdpFixtureUser("hi"), map[string]any{"role": "system", "content": text}))
+		require.True(t, got.BodyUndetermined, name)
+		require.False(t, got.BodyFound, name)
+		require.Nil(t, carpoolPlatformInputFromResult(got), name)
+		// Observation keeps the header-only sample.
+		require.Equal(t, ClaudeDevicePlatformSample{"windows", "x64", ""}, got.Sample, name)
+	}
+
+	// Overflow without a complete section: cannot determine.
+	messages := []any{}
+	for i := 0; i < claudeDevicePlatformMaxMessageSlots+1; i++ {
+		messages = append(messages, map[string]any{"role": "user", "content": "x"})
+	}
+	got := parseClaudeDevicePlatform(cdpHeaders("Windows", "x64"), nil, messages)
+	require.True(t, got.Overflow)
+	require.True(t, got.BodyUndetermined)
+	require.Nil(t, carpoolPlatformInputFromResult(got))
+
+	// No section at all, fully scanned: valid headers still decide.
+	got = cdpParseBody(t, headers, cdpFixtureBody(t, cdpFixtureUser("hi")))
+	require.False(t, got.BodyUndetermined)
+	require.NotNil(t, carpoolPlatformInputFromResult(got))
 }

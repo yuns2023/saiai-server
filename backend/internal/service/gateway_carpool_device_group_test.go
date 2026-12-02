@@ -30,6 +30,8 @@ type cdgRequest struct {
 	device, session string
 	os, arch        string
 	envPlatform     string // "" = no env message
+	envText         string // overrides the env message text
+	extraMessages   []string
 	envOSVersion    string
 	group           *Group
 	cch             string // "real" (default), "00000", "absent"
@@ -66,8 +68,15 @@ func cdgBuild(t *testing.T, r cdgRequest) (*gin.Context, *ParsedRequest, []byte)
 		header = "x-anthropic-billing-header: cc_version=2.1.202.000; cc_entrypoint=cli;"
 	}
 	messages := `{"role":"user","content":[{"type":"text","text":"hello <b>"}]}`
-	if r.envPlatform != "" {
-		messages += `,{"role":"system","content":[{"type":"text","text":` + cdgJSONString(t, cdpFixtureEnvMessageText(r.envPlatform, r.envOSVersion)) + `,"cache_control":{"type":"ephemeral","ttl":"1h"}}]}`
+	for _, extra := range r.extraMessages {
+		messages += "," + extra
+	}
+	if r.envPlatform != "" || r.envText != "" {
+		text := r.envText
+		if text == "" {
+			text = cdpFixtureEnvMessageText(r.envPlatform, r.envOSVersion)
+		}
+		messages += `,{"role":"system","content":[{"type":"text","text":` + cdgJSONString(t, text) + `,"cache_control":{"type":"ephemeral","ttl":"1h"}}]}`
 	}
 	body := []byte(`{"model":"claude-fable-5","stream":true,"metadata":{"user_id":` + strconvQuote(userID) + `},"max_tokens":64000,"system":[{"type":"text","text":"` + header + `"},{"type":"text","text":"Instructions.\n\n# Environment\n - The most recent Claude models are the Claude 5 family.\n"}],"messages":[` + messages + `]}`)
 	if r.cch == "" || r.cch == "real" {
@@ -344,4 +353,51 @@ func TestCarpoolDeviceGroup_RequestParseCachedPerRequest(t *testing.T) {
 	// A second call (observation, next account attempt) reuses the parse.
 	c.Request.Header.Set("X-Stainless-Os", "Windows")
 	require.Equal(t, first, requestClaudeDevicePlatform(c, c.Request.Header, parsed))
+}
+
+func cdgPlatformState(r *CarpoolDeviceRecord) [5]any {
+	return [5]any{r.PlatformFamily, r.PlatformArch, r.PlatformMajor, r.PlatformSource, r.PlatformSelfAt}
+}
+
+func TestCarpoolDeviceGroup_UnusableBodyLeavesStateUntouched(t *testing.T) {
+	conflicting := "# Environment\n - Platform: win32\n - Platform: darwin\n - OS Version: Windows 11 Pro 10.0.26200\n"
+	cache := &identityCacheStub{}
+	identity := NewIdentityService(cache, strings.Repeat("x", 32))
+	svc := &GatewayService{identityService: identity}
+	account := cdgAccount(1001, true, 10)
+	stored := func(device string) *CarpoolDeviceRecord {
+		return cache.carpoolDevices[carpoolDeviceCacheKey(1001, device)]
+	}
+
+	// (a) Decided self record + other valid headers + conflicting section:
+	// the whole platform state is unchanged, the group is kept.
+	_, err := cdgPrepare(t, svc, account, cdgRequest{device: cdgDevice1, os: "MacOS", arch: "arm64", envPlatform: "darwin", envOSVersion: "Darwin 24.3.0"}, false)
+	require.NoError(t, err)
+	before := cdgPlatformState(stored(cdgDevice1))
+	require.Equal(t, CarpoolPlatformSourceSelf, before[3])
+	scans := cache.platformScans
+	out, err := cdgPrepare(t, svc, account, cdgRequest{device: cdgDevice1, os: "Windows", arch: "x64", envText: conflicting}, false)
+	require.NoError(t, err)
+	require.Equal(t, before, cdgPlatformState(stored(cdgDevice1)))
+	require.Equal(t, scans, cache.platformScans)
+	require.Equal(t, identity.computeOAuthCarpoolGroupDeviceID(1001, "macos|15|arm64"), cdgUpstreamDevice(t, out).DeviceID)
+
+	// (b) Undecided device + conflicting section: still undecided (no
+	// source=none written, first decision not consumed).
+	_, err = cdgPrepare(t, svc, account, cdgRequest{device: cdgDevice2, os: "Windows", arch: "x64", envText: conflicting}, false)
+	require.NoError(t, err)
+	require.Equal(t, [5]any{"", "", "", "", int64(0)}, cdgPlatformState(stored(cdgDevice2)))
+	// The next usable request still makes the first decision.
+	_, err = cdgPrepare(t, svc, account, cdgRequest{device: cdgDevice2, os: "Windows", arch: "x64", envPlatform: "win32", envOSVersion: "Windows 11 Pro 10.0.26200"}, false)
+	require.NoError(t, err)
+	require.Equal(t, CarpoolPlatformSourceSelf, stored(cdgDevice2).PlatformSource)
+
+	// (c) Scan overflow without a section: no write.
+	filler := make([]string, 0, claudeDevicePlatformMaxMessageSlots+1)
+	for i := 0; i < claudeDevicePlatformMaxMessageSlots+1; i++ {
+		filler = append(filler, `{"role":"assistant","content":"x"}`)
+	}
+	_, err = cdgPrepare(t, svc, account, cdgRequest{device: cdgDevice3, os: "MacOS", arch: "arm64", extraMessages: filler}, false)
+	require.NoError(t, err)
+	require.Equal(t, [5]any{"", "", "", "", int64(0)}, cdgPlatformState(stored(cdgDevice3)))
 }

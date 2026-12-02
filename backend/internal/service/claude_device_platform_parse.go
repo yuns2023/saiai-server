@@ -94,7 +94,10 @@ type claudeDevicePlatformResult struct {
 	BodyConflict bool
 	// BodyVerified: the selected section names one known family in both
 	// Platform: and OS Version: (it can be checked against the headers).
-	BodyVerified bool
+	BodyVerified bool // BodyUndetermined: the body cannot be judged: the newest section with
+	// platform data was rejected, or the scan overflowed without finding a
+	// complete section. Such a request never writes platform state.
+	BodyUndetermined bool
 }
 
 // normalizeClaudeDevicePlatform is the top-level-system-only form kept for
@@ -134,9 +137,11 @@ func parseClaudeDevicePlatform(headers http.Header, system any, messages []any) 
 		result.HeaderArch = sample.Arch
 	}
 
-	platform, osVersion, overflow := extractClaudeEnvironmentPlatformFromRequest(system, messages)
-	result.Overflow = overflow
+	scan := scanClaudeEnvironmentRequest(system, messages)
+	platform, osVersion := scan.platform, scan.osVersion
+	result.Overflow = scan.overflow
 	result.BodyFound = platform != "" && osVersion != ""
+	result.BodyUndetermined = scan.rejected || (scan.overflow && !result.BodyFound)
 	headerFamily := claudeDeviceFamilyFromHeader(headerOS)
 	if isKnownClaudeDeviceFamily(headerFamily) {
 		result.HeaderFamily = headerFamily
@@ -321,19 +326,41 @@ func extractClaudeEnvironmentPlatform(system any) (platform, osVersion string, o
 // only when messages have no complete section (older releases). overflow
 // reports a hit scan cap.
 func extractClaudeEnvironmentPlatformFromRequest(system any, messages []any) (platform, osVersion string, overflow bool) {
+	scan := scanClaudeEnvironmentRequest(system, messages)
+	return scan.platform, scan.osVersion, scan.overflow
+}
+
+// claudeEnvironmentScan is the outcome of one request scan.
+type claudeEnvironmentScan struct {
+	platform, osVersion string
+	overflow            bool
+	// rejected: the newest environment section with platform data was
+	// found but is not usable (conflicting repeated values, only one of
+	// the two values, or a value line over the line cap). A rejected
+	// section is never skipped in favor of an older one.
+	rejected bool
+}
+
+// claudeEnvironmentTextState is the outcome of scanning one text value.
+type claudeEnvironmentTextState int
+
+const (
+	claudeEnvironmentTextNone     claudeEnvironmentTextState = iota // no section with platform data
+	claudeEnvironmentTextComplete                                   // a usable section
+	claudeEnvironmentTextRejected                                   // a section with unusable platform data
+)
+
+func scanClaudeEnvironmentRequest(system any, messages []any) claudeEnvironmentScan {
 	budget := newClaudeEnvironmentScanBudget()
-	if p, o, ok := scanClaudeEnvironmentMessages(messages, budget); ok {
-		return p, o, budget.overflow
+	p, o, state := scanClaudeEnvironmentMessages(messages, budget)
+	if state == claudeEnvironmentTextNone && !budget.overflow {
+		// The messages were searched completely without a section: the
+		// lower-priority system field (older releases). When they were not
+		// searched completely a newer section may exist there, so system
+		// is not used.
+		p, o, state = scanClaudeEnvironmentSystem(system, budget)
 	}
-	if budget.overflow {
-		// The messages were not searched completely: a newer section may
-		// exist there, so the lower-priority system field is not used.
-		return "", "", true
-	}
-	if p, o, ok := scanClaudeEnvironmentSystem(system, budget); ok {
-		return p, o, budget.overflow
-	}
-	return "", "", budget.overflow
+	return claudeEnvironmentScan{platform: p, osVersion: o, overflow: budget.overflow, rejected: state == claudeEnvironmentTextRejected}
 }
 
 // takeBlock consumes one text-block slot of the budget (every array
@@ -347,11 +374,11 @@ func (b *claudeEnvironmentScanBudget) takeBlock() bool {
 	return true
 }
 
-func scanClaudeEnvironmentMessages(messages []any, budget *claudeEnvironmentScanBudget) (string, string, bool) {
+func scanClaudeEnvironmentMessages(messages []any, budget *claudeEnvironmentScanBudget) (string, string, claudeEnvironmentTextState) {
 	for i := len(messages) - 1; i >= 0; i-- {
 		if budget.slots <= 0 {
 			budget.overflow = true
-			return "", "", false
+			return "", "", claudeEnvironmentTextNone
 		}
 		budget.slots--
 		m, ok := messages[i].(map[string]any)
@@ -364,52 +391,52 @@ func scanClaudeEnvironmentMessages(messages []any, budget *claudeEnvironmentScan
 		switch content := m["content"].(type) {
 		case string:
 			if !budget.takeBlock() {
-				return "", "", false
+				return "", "", claudeEnvironmentTextNone
 			}
-			if p, o, ok := scanClaudeEnvironmentText(content, budget); ok {
-				return p, o, true
+			if p, o, state := scanClaudeEnvironmentText(content, budget); state != claudeEnvironmentTextNone {
+				return p, o, state
 			}
 		case []any:
 			// The last text block of the message first, like the messages.
 			for j := len(content) - 1; j >= 0; j-- {
 				if !budget.takeBlock() {
-					return "", "", false
+					return "", "", claudeEnvironmentTextNone
 				}
 				text, ok := claudeEnvironmentTextBlock(content[j])
 				if !ok {
 					continue
 				}
-				if p, o, ok := scanClaudeEnvironmentText(text, budget); ok {
-					return p, o, true
+				if p, o, state := scanClaudeEnvironmentText(text, budget); state != claudeEnvironmentTextNone {
+					return p, o, state
 				}
 			}
 		}
 	}
-	return "", "", false
+	return "", "", claudeEnvironmentTextNone
 }
 
-func scanClaudeEnvironmentSystem(system any, budget *claudeEnvironmentScanBudget) (string, string, bool) {
+func scanClaudeEnvironmentSystem(system any, budget *claudeEnvironmentScanBudget) (string, string, claudeEnvironmentTextState) {
 	switch v := system.(type) {
 	case string:
 		if !budget.takeBlock() {
-			return "", "", false
+			return "", "", claudeEnvironmentTextNone
 		}
 		return scanClaudeEnvironmentText(v, budget)
 	case []any:
 		for _, block := range v {
 			if !budget.takeBlock() {
-				return "", "", false
+				return "", "", claudeEnvironmentTextNone
 			}
 			text, ok := claudeEnvironmentTextBlock(block)
 			if !ok {
 				continue
 			}
-			if p, o, ok := scanClaudeEnvironmentText(text, budget); ok {
-				return p, o, true
+			if p, o, state := scanClaudeEnvironmentText(text, budget); state != claudeEnvironmentTextNone {
+				return p, o, state
 			}
 		}
 	}
-	return "", "", false
+	return "", "", claudeEnvironmentTextNone
 }
 
 // claudeEnvironmentTextBlock returns the text of a {"type":"text"} block.
@@ -426,14 +453,14 @@ func claudeEnvironmentTextBlock(block any) (string, bool) {
 }
 
 // scanClaudeEnvironmentText scans one text value (its block slot already
-// taken) within the shared byte budget and reports a complete section.
-func scanClaudeEnvironmentText(text string, budget *claudeEnvironmentScanBudget) (string, string, bool) {
+// taken) within the shared byte budget.
+func scanClaudeEnvironmentText(text string, budget *claudeEnvironmentScanBudget) (string, string, claudeEnvironmentTextState) {
 	if text == "" {
-		return "", "", false
+		return "", "", claudeEnvironmentTextNone
 	}
 	if budget.bytes <= 0 {
 		budget.overflow = true
-		return "", "", false
+		return "", "", claudeEnvironmentTextNone
 	}
 	consumed := min(len(text), budget.bytes)
 	if len(text) > budget.bytes {
@@ -447,34 +474,56 @@ func scanClaudeEnvironmentText(text string, budget *claudeEnvironmentScanBudget)
 		budget.overflow = true
 	}
 	budget.bytes -= consumed
-	p, o, found, overflow := scanClaudeEnvironmentSection(text)
-	budget.overflow = budget.overflow || overflow
-	if found && p != "" && o != "" {
-		return p, o, true
-	}
-	return "", "", false
+	result := scanClaudeEnvironmentSections(text)
+	budget.overflow = budget.overflow || result.overflow
+	return result.platform, result.osVersion, result.state
 }
 
-// scanClaudeEnvironmentSection walks the lines once (linear in the text)
-// and returns the values of the LAST complete "# Environment" section of
-// the text. The section boundaries are the ones the environment rewrite
-// uses (isClaudeEnvironmentHeadingLine / isClaudeEnvironmentSectionEnd):
-// a section opens at an "# Environment" heading line and ends at the next
-// Markdown heading line (which may open the next section). A section is
-// complete when it has both values; one that repeats a field with another
-// value is not a sample. Values are read from at most
-// claudeDevicePlatformMaxEnvLines lines per section; over-long lines are
-// never parsed as values.
+// scanClaudeEnvironmentSection is the values-only view of
+// scanClaudeEnvironmentSections (a rejected section yields no values).
 func scanClaudeEnvironmentSection(text string) (platform, osVersion string, found, overflow bool) {
+	result := scanClaudeEnvironmentSections(text)
+	return result.platform, result.osVersion, result.found, result.overflow
+}
+
+type claudeEnvironmentSectionsResult struct {
+	platform, osVersion string
+	found, overflow     bool
+	state               claudeEnvironmentTextState
+}
+
+// scanClaudeEnvironmentSections walks the lines once (linear in the text)
+// and judges every "# Environment" section; the LAST section that has
+// platform data decides the text. Boundaries are the ones the environment
+// rewrite uses (isClaudeEnvironmentHeadingLine / isClaudeEnvironmentSectionEnd):
+// a section opens at an "# Environment" heading line and ends at the next
+// Markdown heading line (which may open the next section).
+//
+// A section is complete when it has both values, each given once (or
+// repeated with the same value), within claudeDevicePlatformMaxEnvLines
+// lines and no value line over claudeDevicePlatformMaxLineBytes. A section
+// with platform data that is not complete (a value repeated with another
+// value, only one value, an over-long value line, or the line cap hit before
+// both values) is rejected. A section without any platform data is neutral
+// (the top-level system field of current releases has one).
+func scanClaudeEnvironmentSections(text string) claudeEnvironmentSectionsResult {
 	type section struct {
 		platform, osVersion string
-		conflict, open      bool
+		open, data, bad     bool
 		lines               int
 	}
+	var result claudeEnvironmentSectionsResult
 	var current section
 	finish := func() {
-		if current.open && !current.conflict && current.platform != "" && current.osVersion != "" {
-			platform, osVersion = current.platform, current.osVersion
+		if !current.open {
+			return
+		}
+		complete := !current.bad && current.platform != "" && current.osVersion != ""
+		switch {
+		case complete:
+			result.platform, result.osVersion, result.state = current.platform, current.osVersion, claudeEnvironmentTextComplete
+		case current.data || current.bad:
+			result.platform, result.osVersion, result.state = "", "", claudeEnvironmentTextRejected
 		}
 		current = section{}
 	}
@@ -486,39 +535,51 @@ func scanClaudeEnvironmentSection(text string) (platform, osVersion string, foun
 		}
 		if !current.open {
 			if isClaudeEnvironmentHeadingLine(line) {
-				current.open, found = true, true
+				current.open, result.found = true, true
 			}
 			continue
 		}
 		current.lines++
 		if current.lines > claudeDevicePlatformMaxEnvLines {
 			if current.lines == claudeDevicePlatformMaxEnvLines+1 {
-				overflow = true
+				result.overflow = true
+				if current.platform == "" || current.osVersion == "" {
+					// Cannot tell whether the section has platform data.
+					current.bad = true
+				}
 			}
-			continue
-		}
-		if len(line) > claudeDevicePlatformMaxLineBytes {
-			overflow = true
 			continue
 		}
 		trimmed := strings.TrimSpace(line)
 		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
-		if value, ok := strings.CutPrefix(trimmed, "Platform:"); ok {
-			value = strings.TrimSpace(value)
+		isPlatform := strings.HasPrefix(trimmed, "Platform:")
+		isOSVersion := strings.HasPrefix(trimmed, "OS Version:")
+		if len(line) > claudeDevicePlatformMaxLineBytes {
+			result.overflow = true
+			if isPlatform || isOSVersion {
+				current.data, current.bad = true, true
+			}
+			continue
+		}
+		switch {
+		case isPlatform:
+			value := strings.TrimSpace(strings.TrimPrefix(trimmed, "Platform:"))
+			current.data = true
 			if current.platform == "" {
 				current.platform = value
 			} else if value != current.platform {
-				current.conflict = true
+				current.bad = true
 			}
-		} else if value, ok := strings.CutPrefix(trimmed, "OS Version:"); ok {
-			value = strings.TrimSpace(value)
+		case isOSVersion:
+			value := strings.TrimSpace(strings.TrimPrefix(trimmed, "OS Version:"))
+			current.data = true
 			if current.osVersion == "" {
 				current.osVersion = value
 			} else if value != current.osVersion {
-				current.conflict = true
+				current.bad = true
 			}
 		}
 	}
 	finish()
-	return platform, osVersion, found, overflow
+	return result
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -274,4 +275,55 @@ func TestCarpoolDeviceGroupRedis_IdentityServiceEndToEnd(t *testing.T) {
 		require.False(t, item.DerivedGrouped)
 		require.Equal(t, item.PublicDeviceID, item.DerivedUpstreamDeviceID)
 	}
+}
+
+func TestCarpoolDeviceGroupRedis_UnusableBodyLeavesStateUntouched(t *testing.T) {
+	rdb, counter := carpoolGroupRedis(t)
+	ctx := context.Background()
+	cache := &identityCache{rdb: rdb}
+	identity := service.NewIdentityService(cache, "TEST_ONLY_SECRET")
+	id := carpoolGroupAccountID(t, rdb)
+	account := &service.Account{ID: id, Platform: service.PlatformAnthropic, Type: service.AccountTypeOAuth, Extra: map[string]any{
+		"claude_oauth_mode": "carpool", "claude_oauth_carpool_device_limit": 4, service.ClaudeOAuthCarpoolGroupDeviceIDsKey: true,
+	}}
+	headers := http.Header{}
+	headers.Set("X-Stainless-Os", "Windows")
+	headers.Set("X-Stainless-Arch", "x64")
+	conflicting := []any{map[string]any{"role": "system", "content": "# Environment\n - Platform: win32\n - Platform: darwin\n - OS Version: Windows 11 Pro 10.0.26200\n"}}
+	input := service.CarpoolPlatformInputForRequest(headers, nil, conflicting)
+	require.Nil(t, input)
+	metadata := func(device string) string { return fmt.Sprintf(`{"device_id":%q}`, device) }
+
+	// (a) self record: platform state byte-identical after the request.
+	first, err := identity.EnsureCarpoolDeviceAllowedWithPlatform(ctx, account, metadata("A"), nil, macInput("arm64", "15"))
+	require.NoError(t, err)
+	require.Equal(t, service.CarpoolPlatformSourceSelf, first.PlatformSource)
+	rawRecord := func(field string) service.CarpoolDeviceRecord {
+		raw, err := rdb.HGet(ctx, carpoolRecordedKey(id), field).Result()
+		require.NoError(t, err)
+		var record service.CarpoolDeviceRecord
+		require.NoError(t, json.Unmarshal([]byte(raw), &record))
+		return record
+	}
+	beforeRaw := rawRecord(first.DeviceKey)
+	_, err = identity.EnsureCarpoolDeviceAllowedWithPlatform(ctx, account, metadata("A"), headers, input)
+	require.NoError(t, err)
+	after := rawRecord(first.DeviceKey)
+	require.Equal(t, [5]any{beforeRaw.PlatformFamily, beforeRaw.PlatformArch, beforeRaw.PlatformMajor, beforeRaw.PlatformSource, beforeRaw.PlatformSelfAt},
+		[5]any{after.PlatformFamily, after.PlatformArch, after.PlatformMajor, after.PlatformSource, after.PlatformSelfAt})
+
+	// (b) undecided device: stays undecided, no scan.
+	second, err := identity.EnsureCarpoolDeviceAllowedWithPlatform(ctx, account, metadata("B"), headers, input)
+	require.NoError(t, err)
+	b := rawRecord(second.DeviceKey)
+	require.Empty(t, b.PlatformSource)
+	require.Empty(t, b.PlatformFamily)
+	require.Equal(t, int64(0), counter.hvals.Load())
+
+	// (c) overflow without a section: no input.
+	long := make([]any, 0, 1100)
+	for i := 0; i < 1100; i++ {
+		long = append(long, map[string]any{"role": "user", "content": "x"})
+	}
+	require.Nil(t, service.CarpoolPlatformInputForRequest(headers, nil, long))
 }
