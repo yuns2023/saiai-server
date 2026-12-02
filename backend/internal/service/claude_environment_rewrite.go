@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claudebilling"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -36,6 +37,9 @@ type claudeEnvironmentLine struct {
 // in one system text block. Values are preserved; only the heading and labels
 // are changed.
 func rewriteClaudeEnvironmentBlock(text string) (string, bool) {
+	if !strings.Contains(text, claudeEnvironmentHeading) {
+		return text, false
+	}
 	lines := splitClaudeEnvironmentLines(text)
 	start, end := findClaudeEnvironmentSection(lines)
 	if start < 0 {
@@ -64,6 +68,9 @@ func rewriteClaudeEnvironmentBlock(text string) (string, bool) {
 // in one system text block, ending immediately before the next Markdown
 // heading at the same level.
 func removeClaudeEnvironmentBlock(text string) (string, bool) {
+	if !strings.Contains(text, claudeEnvironmentHeading) {
+		return text, false
+	}
 	lines := splitClaudeEnvironmentLines(text)
 	start, end := findClaudeEnvironmentSection(lines)
 	if start < 0 {
@@ -108,7 +115,9 @@ func isClaudeEnvironmentHeadingLine(line string) bool {
 // isClaudeEnvironmentSectionEnd reports a Markdown heading line (any level)
 // that ends the environment section.
 func isClaudeEnvironmentSectionEnd(line string) bool {
-	return strings.HasPrefix(strings.TrimLeft(line, " \t"), "#")
+	// Same whitespace rule as the heading match (TrimSpace), so a heading
+	// line always ends the previous section.
+	return strings.HasPrefix(strings.TrimLeftFunc(line, unicode.IsSpace), "#")
 }
 
 // nextClaudeEnvironmentLine splits off the first line of text. Line

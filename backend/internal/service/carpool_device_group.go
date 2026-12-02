@@ -68,7 +68,10 @@ func carpoolPlatformInputFromResult(result claudeDevicePlatformResult) *CarpoolP
 	if !isKnownClaudeDeviceFamily(result.HeaderFamily) || !isKnownCarpoolPlatformArch(result.HeaderArch) {
 		return nil
 	}
-	if result.BodyConflict {
+	if result.BodyConflict || (result.BodyFound && !result.BodyVerified) {
+		// A section that conflicts, or cannot be verified against the
+		// headers (e.g. "Platform: linux" with "OS Version: FreeBSD 14"),
+		// never writes platform state.
 		return nil
 	}
 	in := &CarpoolPlatformInput{Family: result.HeaderFamily, Arch: result.HeaderArch}

@@ -2229,7 +2229,7 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 		groupDeviceIDs := account.IsClaudeOAuthCarpoolGroupDeviceIDsEnabled()
 		var platformInput *CarpoolPlatformInput
 		if groupDeviceIDs {
-			platformInput = carpoolPlatformInputFromResult(parseClaudeDevicePlatform(clientHeaders, parsed.System, parsed.Messages))
+			platformInput = carpoolPlatformInputFromResult(requestClaudeDevicePlatform(c, clientHeaders, parsed))
 		}
 		marketDevice := marketDeviceAdmissionFor(ctx, account)
 		if marketDevice != nil && marketDevice.Class == MarketDeviceClassOwner {

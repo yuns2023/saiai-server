@@ -141,3 +141,9 @@ func TestEnvironmentMessages_CCHRepairCoversMessages(t *testing.T) {
 	disabled := context.WithValue(context.Background(), ctxkey.Group, hydratedAnthropicGroup(false))
 	require.Equal(t, newBody("abcde"), svc.rewriteClaudeEnvironmentIfEnabled(disabled, newBody("abcde"), nil))
 }
+
+func TestEnvironmentMessages_NBSPHeadingEndsSectionForRemove(t *testing.T) {
+	got, changed := removeClaudeEnvironmentBlock("# Environment\n - Shell: bash\n # Next\nkeep")
+	require.True(t, changed)
+	require.Equal(t, " # Next\nkeep", got)
+}

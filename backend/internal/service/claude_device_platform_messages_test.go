@@ -238,3 +238,50 @@ func cdpDecodeMessages(t *testing.T, body []byte) []any {
 	require.NoError(t, err)
 	return parsed.Messages
 }
+
+func TestClaudeDevicePlatformMessages_ReviewEdges(t *testing.T) {
+	// Every array element consumes a block slot, also empty/non-text ones.
+	blocks := []any{map[string]any{"type": "text", "text": cdpFixtureEnvMessageText("darwin", "Darwin 24.3.0")}}
+	for i := 0; i < claudeDevicePlatformMaxTextBlocks; i++ {
+		blocks = append(blocks, map[string]any{"type": "text", "text": ""})
+	}
+	platform, _, overflow := extractClaudeEnvironmentPlatformFromRequest(nil, []any{map[string]any{"role": "system", "content": blocks}})
+	require.True(t, overflow)
+	require.Empty(t, platform)
+	sysBlocks := make([]any, 0, claudeDevicePlatformMaxTextBlocks+1)
+	for i := 0; i < claudeDevicePlatformMaxTextBlocks; i++ {
+		sysBlocks = append(sysBlocks, map[string]any{"type": "image"})
+	}
+	sysBlocks = append(sysBlocks, map[string]any{"type": "text", "text": cdpEnvBlock("darwin", "Darwin 24.3.0")})
+	platform, _, overflow = extractClaudeEnvironmentPlatformFromRequest(sysBlocks, nil)
+	require.True(t, overflow)
+	require.Empty(t, platform)
+
+	// Message slots exhausted: the lower-priority system field is not used.
+	messages := []any{cdpFixtureEnvString("darwin", "Darwin 25.0.0")}
+	for i := 0; i < claudeDevicePlatformMaxMessageSlots; i++ {
+		messages = append(messages, map[string]any{"role": "user", "content": "x"})
+	}
+	platform, _, overflow = extractClaudeEnvironmentPlatformFromRequest(cdpEnvBlock("darwin", "Darwin 24.3.0"), messages)
+	require.True(t, overflow)
+	require.Empty(t, platform)
+
+	// The last complete section of one text wins; an incomplete first one
+	// does not hide it; a heading with leading NBSP still ends a section.
+	two := "# Environment\n - Shell: bash\n# Environment\n - Platform: darwin\n - OS Version: Darwin 25.0.0\n"
+	p, o, _, _ := scanClaudeEnvironmentSection(two)
+	require.Equal(t, "darwin", p)
+	require.Equal(t, "Darwin 25.0.0", o)
+	nbsp := "# Environment\n - Platform: darwin\n # Environment\n - OS Version: Darwin 25.0.0\n"
+	p, o, _, _ = scanClaudeEnvironmentSection(nbsp)
+	require.Empty(t, p+o, "fields are never combined across sections")
+
+	// A repeated field with another value makes the section unusable.
+	dup := "# Environment\n - Platform: darwin\n - Platform: win32\n - OS Version: Darwin 25.0.0\n"
+	p, _, _, _ = scanClaudeEnvironmentSection(dup)
+	require.Empty(t, p)
+
+	// A section that cannot be verified against the headers never writes.
+	unverified := cdpParseBody(t, map[string]string{"os": "Linux", "arch": "x64"}, cdpFixtureBody(t, cdpFixtureUser("hi"), cdpFixtureEnvString("linux", "FreeBSD 14.0")))
+	require.Nil(t, carpoolPlatformInputFromResult(unverified))
+}

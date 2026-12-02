@@ -1384,7 +1384,7 @@
                         <template v-if="device.group_key">{{ device.group_key }} ({{ carpoolDevicePlatformSourceLabel(device.platform_source) }})</template>
                         <template v-else>{{ t('admin.accounts.carpoolDevicePlatformUndecided') }}</template>
                       </div>
-                      <div v-if="device.derived_upstream_device_id" class="text-xs text-gray-500 dark:text-gray-400" data-testid="carpool-device-derived-upstream">
+                      <div v-if="device.derived_upstream_device_id" class="text-xs text-gray-500 dark:text-gray-400" data-testid="carpool-device-derived-upstream" :title="device.derived_upstream_device_id">
                         {{ t('admin.accounts.carpoolDeviceDerivedUpstreamId') }}: {{ shortClaudeOAuthValue(device.derived_upstream_device_id) }}
                         ({{ device.derived_grouped ? t('admin.accounts.carpoolDeviceDerivedGrouped') : t('admin.accounts.carpoolDeviceDerivedPerDevice') }})
                       </div>

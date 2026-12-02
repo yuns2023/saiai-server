@@ -299,12 +299,21 @@ func (s *ClaudeDevicePlatformService) ObserveRequest(deviceID string, headers ht
 	if s == nil {
 		return
 	}
+	s.observeParsed(deviceID, func() claudeDevicePlatformResult { return parseClaudeDevicePlatform(headers, system, messages) }, key)
+}
+
+// observeParsed is ObserveRequest with the request parse supplied (and
+// computed only for a valid device id).
+func (s *ClaudeDevicePlatformService) observeParsed(deviceID string, parse func() claudeDevicePlatformResult, key *APIKey) {
+	if s == nil {
+		return
+	}
 	digest, prefix, ok := claudeDeviceIdentity(deviceID)
 	if !ok {
 		s.counters.invalidDeviceID.Add(1)
 		return
 	}
-	result := parseClaudeDevicePlatform(headers, system, messages)
+	result := parse()
 	sample, overflow := result.Sample, result.Overflow
 	if overflow {
 		s.counters.parseOverflow.Add(1)

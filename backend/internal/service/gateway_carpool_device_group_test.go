@@ -336,3 +336,12 @@ func TestCarpoolDeviceGroup_MarketBuyerAndOwnerPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestCarpoolDeviceGroup_RequestParseCachedPerRequest(t *testing.T) {
+	c, parsed, _ := cdgBuild(t, cdgRequest{device: cdgDevice1, os: "MacOS", arch: "arm64", envPlatform: "darwin", envOSVersion: "Darwin 24.3.0"})
+	first := requestClaudeDevicePlatform(c, c.Request.Header, parsed)
+	require.Equal(t, "15", first.Sample.Major)
+	// A second call (observation, next account attempt) reuses the parse.
+	c.Request.Header.Set("X-Stainless-Os", "Windows")
+	require.Equal(t, first, requestClaudeDevicePlatform(c, c.Request.Header, parsed))
+}
