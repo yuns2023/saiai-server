@@ -33,7 +33,7 @@ func (s *GatewayService) observeClaudeDevicePlatform(c *gin.Context, account *Ac
 	if c.Request != nil {
 		headers = c.Request.Header
 	}
-	s.claudeDevicePlatform.ObserveRequest(deviceID, headers, parsed.System, key)
+	s.claudeDevicePlatform.ObserveRequest(deviceID, headers, parsed.System, parsed.Messages, key)
 }
 
 // observeClaudeDevicePlatformAux covers the count_tokens auxiliary shape

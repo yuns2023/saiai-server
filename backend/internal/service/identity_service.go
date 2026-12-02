@@ -114,6 +114,9 @@ type ClientHints struct {
 	Runtime        string             `json:"runtime,omitempty"`         // X-Stainless-Runtime: node / bun / deno
 	RuntimeVersion string             `json:"runtime_version,omitempty"` // X-Stainless-Runtime-Version: v24.3.0 / ...
 	SDKVersion     string             `json:"sdk_version,omitempty"`     // X-Stainless-Package-Version: 0.81.0 / ...
+	// Platform is the request's contribution to the carpool device platform
+	// state (grouping switch on only); nil leaves the state untouched.
+	Platform *CarpoolPlatformInput `json:"-"`
 }
 
 // ExtractClientHints 从 HTTP header 读取 Stainless 特征 + UA。空 header 返回零值。
@@ -148,6 +151,16 @@ type CarpoolDeviceRecord struct {
 	// under on a listed account ("owner" | "buyer"). Empty = recorded before
 	// the market or on a non-market path; treated as "buyer".
 	Class string `json:"class,omitempty"`
+	// Platform* is the device platform state used by upstream device
+	// grouping (see ApplyCarpoolPlatformState), separate from the
+	// display-only Last* hints. All empty = undecided.
+	PlatformFamily string `json:"platform_family,omitempty"`
+	PlatformArch   string `json:"platform_arch,omitempty"`
+	PlatformMajor  string `json:"platform_major,omitempty"`
+	PlatformSource string `json:"platform_source,omitempty"` // self | borrowed | none
+	// PlatformSelfAt is the Redis time (ms) of the latest accepted complete
+	// self-report (also a repeated one); 0 unless PlatformSource is self.
+	PlatformSelfAt int64 `json:"platform_self_at,omitempty"`
 }
 
 type CarpoolOverflowRecord struct {
@@ -173,6 +186,19 @@ type CarpoolDeviceInfo struct {
 	LastRuntime        string             `json:"last_runtime,omitempty"`
 	LastRuntimeVersion string             `json:"last_runtime_version,omitempty"`
 	LastSDKVersion     string             `json:"last_sdk_version,omitempty"`
+	// Platform state used by upstream device grouping (empty = undecided).
+	PlatformFamily string `json:"platform_family,omitempty"`
+	PlatformArch   string `json:"platform_arch,omitempty"`
+	PlatformMajor  string `json:"platform_major,omitempty"`
+	PlatformSource string `json:"platform_source,omitempty"`
+	// GroupKey is family|major|arch of a decided state.
+	GroupKey string `json:"group_key,omitempty"`
+	// DerivedUpstreamDeviceID is the device id this device would send
+	// upstream under the current account config (derived, not observed):
+	// the group id when grouping is on and the state is decided, the
+	// per-device id otherwise.
+	DerivedUpstreamDeviceID string `json:"derived_upstream_device_id"`
+	DerivedGrouped          bool   `json:"derived_grouped"`
 }
 
 type CarpoolOverflowDeviceInfo struct {
@@ -190,12 +216,14 @@ type CarpoolDeviceOverview struct {
 	NextMaintenanceAt   string `json:"next_maintenance_at,omitempty"`
 	AdmissionsRemaining *int   `json:"admissions_remaining,omitempty"`
 
-	UnlimitedDevices bool                         `json:"unlimited_devices"`
-	RecordedLimit    int                          `json:"recorded_limit"`
-	RecordedCount    int                          `json:"recorded_count"`
-	OverflowCount    int                          `json:"overflow_count"`
-	RecordedItems    []*CarpoolDeviceInfo         `json:"recorded_items"`
-	OverflowItems    []*CarpoolOverflowDeviceInfo `json:"overflow_items"`
+	UnlimitedDevices bool `json:"unlimited_devices"`
+	// GroupDeviceIDs: upstream device grouping by platform is in effect.
+	GroupDeviceIDs bool                         `json:"group_device_ids"`
+	RecordedLimit  int                          `json:"recorded_limit"`
+	RecordedCount  int                          `json:"recorded_count"`
+	OverflowCount  int                          `json:"overflow_count"`
+	RecordedItems  []*CarpoolDeviceInfo         `json:"recorded_items"`
+	OverflowItems  []*CarpoolOverflowDeviceInfo `json:"overflow_items"`
 }
 
 // CarpoolDailyRotationResult describes one idempotent daily rotation attempt.
@@ -757,6 +785,14 @@ func (s *IdentityService) computeOAuthPinnedDeviceID(accountID int64, slotKey, o
 }
 
 func (s *IdentityService) EnsureCarpoolDeviceAllowed(ctx context.Context, account *Account, originalMetadataUserID string, headers http.Header, apiKeys ...*APIKey) (*CarpoolDeviceRecord, error) {
+	return s.EnsureCarpoolDeviceAllowedWithPlatform(ctx, account, originalMetadataUserID, headers, nil, apiKeys...)
+}
+
+// EnsureCarpoolDeviceAllowedWithPlatform is EnsureCarpoolDeviceAllowed that
+// also applies the request's platform input (nil = none) to the device
+// platform state inside the same admission transaction. The returned record
+// is the one committed by this admission.
+func (s *IdentityService) EnsureCarpoolDeviceAllowedWithPlatform(ctx context.Context, account *Account, originalMetadataUserID string, headers http.Header, platform *CarpoolPlatformInput, apiKeys ...*APIKey) (*CarpoolDeviceRecord, error) {
 	if account == nil {
 		return nil, nil
 	}
@@ -774,6 +810,7 @@ func (s *IdentityService) EnsureCarpoolDeviceAllowed(ctx context.Context, accoun
 	if len(apiKeys) > 0 {
 		hints.Owner = claudeDeviceOwnerFromAPIKey(apiKeys[0])
 	}
+	hints.Platform = platform
 	if account.IsClaudeOAuthCarpoolAutoExpandEnabled() {
 		cache, ok := s.cache.(CarpoolAdmissionCache)
 		if !ok {
@@ -798,6 +835,12 @@ func (s *IdentityService) EnsureCarpoolDeviceAllowed(ctx context.Context, accoun
 // unlimited devices is refused (market accounts must have a finite device
 // limit).
 func (s *IdentityService) EnsureCarpoolDeviceAllowedMarket(ctx context.Context, account *Account, originalMetadataUserID string, headers http.Header, adm MarketDeviceAdmission, apiKeys ...*APIKey) (*CarpoolDeviceRecord, error) {
+	return s.EnsureCarpoolDeviceAllowedMarketWithPlatform(ctx, account, originalMetadataUserID, headers, adm, nil, apiKeys...)
+}
+
+// EnsureCarpoolDeviceAllowedMarketWithPlatform: see
+// EnsureCarpoolDeviceAllowedWithPlatform.
+func (s *IdentityService) EnsureCarpoolDeviceAllowedMarketWithPlatform(ctx context.Context, account *Account, originalMetadataUserID string, headers http.Header, adm MarketDeviceAdmission, platform *CarpoolPlatformInput, apiKeys ...*APIKey) (*CarpoolDeviceRecord, error) {
 	if account == nil || account.IsClaudeOAuthCarpoolUnlimitedDevices() {
 		return nil, ErrClaudeOAuthCarpoolDevicesFull
 	}
@@ -813,6 +856,7 @@ func (s *IdentityService) EnsureCarpoolDeviceAllowedMarket(ctx context.Context, 
 	if len(apiKeys) > 0 {
 		hints.Owner = claudeDeviceOwnerFromAPIKey(apiKeys[0])
 	}
+	hints.Platform = platform
 	var policy *CarpoolAdmissionPolicy
 	if account.IsClaudeOAuthCarpoolAutoExpandEnabled() {
 		p := account.CarpoolAdmissionPolicy()
@@ -1001,6 +1045,7 @@ func (s *IdentityService) ListCarpoolDevices(ctx context.Context, account *Accou
 	})
 	result := &CarpoolDeviceOverview{
 		UnlimitedDevices: account.IsClaudeOAuthCarpoolUnlimitedDevices(),
+		GroupDeviceIDs:   account.IsClaudeOAuthCarpoolGroupDeviceIDsEnabled(),
 		RecordedLimit:    account.GetClaudeOAuthCarpoolDeviceLimit(),
 		RecordedCount:    len(recorded),
 		OverflowCount:    len(overflow),
@@ -1027,20 +1072,34 @@ func (s *IdentityService) ListCarpoolDevices(ctx context.Context, account *Accou
 		if item == nil {
 			continue
 		}
-		result.RecordedItems = append(result.RecordedItems, &CarpoolDeviceInfo{
-			LastOwner:          item.LastOwner,
-			DeviceKey:          item.DeviceKey,
-			OriginalDeviceID:   item.OriginalDeviceID,
-			PublicDeviceID:     s.computeOAuthCarpoolDeviceID(account.ID, item.OriginalDeviceID),
-			CreatedAt:          item.CreatedAt,
-			LastSeenAt:         item.LastSeenAt,
-			LastUserAgent:      item.LastUserAgent,
-			LastOS:             item.LastOS,
-			LastArch:           item.LastArch,
-			LastRuntime:        item.LastRuntime,
-			LastRuntimeVersion: item.LastRuntimeVersion,
-			LastSDKVersion:     item.LastSDKVersion,
-		})
+		publicDeviceID := s.computeOAuthCarpoolDeviceID(account.ID, item.OriginalDeviceID)
+		info := &CarpoolDeviceInfo{
+			LastOwner:               item.LastOwner,
+			DeviceKey:               item.DeviceKey,
+			OriginalDeviceID:        item.OriginalDeviceID,
+			PublicDeviceID:          publicDeviceID,
+			CreatedAt:               item.CreatedAt,
+			LastSeenAt:              item.LastSeenAt,
+			LastUserAgent:           item.LastUserAgent,
+			LastOS:                  item.LastOS,
+			LastArch:                item.LastArch,
+			LastRuntime:             item.LastRuntime,
+			LastRuntimeVersion:      item.LastRuntimeVersion,
+			LastSDKVersion:          item.LastSDKVersion,
+			PlatformFamily:          item.PlatformFamily,
+			PlatformArch:            item.PlatformArch,
+			PlatformMajor:           item.PlatformMajor,
+			PlatformSource:          item.PlatformSource,
+			DerivedUpstreamDeviceID: publicDeviceID,
+		}
+		if groupKey, ok := CarpoolPlatformGroupKey(item); ok {
+			info.GroupKey = groupKey
+			if result.GroupDeviceIDs && publicDeviceID != "" {
+				info.DerivedUpstreamDeviceID = s.computeOAuthCarpoolGroupDeviceID(account.ID, groupKey)
+				info.DerivedGrouped = true
+			}
+		}
+		result.RecordedItems = append(result.RecordedItems, info)
 	}
 	for _, item := range overflow {
 		if item == nil {
@@ -1192,6 +1251,9 @@ func (s *IdentityService) normalizedSecret() string {
 
 type oauthUserIDRewriteOptions struct {
 	PreserveSetupTokenAccountUUID bool
+	// CarpoolGroupKey (carpool only): when set, the upstream device id is
+	// the account's platform-group id instead of the per-device id.
+	CarpoolGroupKey string
 }
 
 func firstOAuthUserIDRewriteOptions(opts []oauthUserIDRewriteOptions) oauthUserIDRewriteOptions {
@@ -1283,6 +1345,9 @@ func (s *IdentityService) RewriteCarpoolUserID(body []byte, account *Account, fi
 		return body, nil
 	}
 	deviceID := s.computeOAuthCarpoolDeviceID(account.ID, parsed.DeviceID)
+	if rewriteOpts.CarpoolGroupKey != "" && deviceID != "" {
+		deviceID = s.computeOAuthCarpoolGroupDeviceID(account.ID, rewriteOpts.CarpoolGroupKey)
+	}
 	if deviceID == "" {
 		return body, nil
 	}

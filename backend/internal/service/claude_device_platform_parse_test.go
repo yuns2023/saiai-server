@@ -165,7 +165,8 @@ func TestClaudeDevicePlatformParse_Caps(t *testing.T) {
 	p, o, overflow := extractClaudeEnvironmentPlatform(long)
 	require.True(t, overflow)
 	require.Empty(t, p)
-	require.Equal(t, "Darwin 24.3.0", o)
+	// Only a complete section (both values) is a sample.
+	require.Empty(t, o)
 
 	// Values beyond the line limit of the section are not read.
 	many := "# Environment\n" + strings.Repeat(" - Shell: zsh\n", claudeDevicePlatformMaxEnvLines+5) + " - Platform: darwin\n"
@@ -174,8 +175,8 @@ func TestClaudeDevicePlatformParse_Caps(t *testing.T) {
 	require.Empty(t, p)
 
 	// Blocks beyond the block cap are not scanned.
-	blocks := make([]any, 0, claudeDevicePlatformMaxSystemBlocks+1)
-	for i := 0; i < claudeDevicePlatformMaxSystemBlocks; i++ {
+	blocks := make([]any, 0, claudeDevicePlatformMaxTextBlocks+1)
+	for i := 0; i < claudeDevicePlatformMaxTextBlocks; i++ {
 		blocks = append(blocks, map[string]any{"type": "text", "text": "filler"})
 	}
 	blocks = append(blocks, map[string]any{"type": "text", "text": cdpEnvBlock("darwin", "Darwin 24.3.0")})

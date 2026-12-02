@@ -71,7 +71,7 @@ func TestClaudeDevicePlatformService_ObserveQueuesSmallValues(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	svc.now = func() time.Time { return now }
 	key := &APIKey{ID: 7, UserID: 3, Name: "laptop"}
-	svc.ObserveRequest(cdpDeviceA, cdpHeaders("MacOS", "arm64"), cdpEnvBlock("darwin", "Darwin 24.3.0"), key)
+	svc.ObserveRequest(cdpDeviceA, cdpHeaders("MacOS", "arm64"), cdpEnvBlock("darwin", "Darwin 24.3.0"), nil, key)
 	got := drainCDPQueue(svc)
 	require.Len(t, got, 1)
 	digest, _, _ := claudeDeviceIdentity(cdpDeviceA)
@@ -80,7 +80,7 @@ func TestClaudeDevicePlatformService_ObserveQueuesSmallValues(t *testing.T) {
 		UserID: 3, APIKeyID: 7, ObservedAt: now.UnixMilli(),
 	}, got[0])
 
-	svc.ObserveRequest("not-a-device", nil, nil, key)
+	svc.ObserveRequest("not-a-device", nil, nil, nil, key)
 	require.Empty(t, drainCDPQueue(svc))
 	require.Equal(t, int64(1), svc.Stats().InvalidDeviceID)
 }
@@ -89,7 +89,7 @@ func TestClaudeDevicePlatformService_QueueFullDrops(t *testing.T) {
 	svc := NewClaudeDevicePlatformService(&cdpStoreStub{}, nil)
 	svc.queue = make(chan ClaudeDevicePlatformObservation, 1)
 	for i := 0; i < 3; i++ {
-		svc.ObserveRequest(cdpDeviceA, cdpHeaders("Linux", "x64"), nil, &APIKey{ID: int64(i + 1), UserID: int64(i + 1)})
+		svc.ObserveRequest(cdpDeviceA, cdpHeaders("Linux", "x64"), nil, nil, &APIKey{ID: int64(i + 1), UserID: int64(i + 1)})
 	}
 	require.Equal(t, int64(1), svc.Stats().Enqueued)
 	require.Equal(t, int64(2), svc.Stats().QueueFull)
@@ -102,7 +102,7 @@ func TestClaudeDevicePlatformService_DedupeOnlySkipsSameState(t *testing.T) {
 	svc.now = func() time.Time { return now }
 	key := &APIKey{ID: 1, UserID: 1}
 	observeAndWrite := func(headers http.Header, system any, k *APIKey) int {
-		svc.ObserveRequest(cdpDeviceA, headers, system, k)
+		svc.ObserveRequest(cdpDeviceA, headers, system, nil, k)
 		queued := drainCDPQueue(svc)
 		for _, obs := range queued {
 			svc.write(obs)
@@ -211,7 +211,7 @@ func TestClaudeDevicePlatformService_ConcurrentObserve(t *testing.T) {
 			if i%2 == 1 {
 				arch = "arm64"
 			}
-			svc.ObserveRequest(cdpDeviceA, cdpHeaders("Linux", arch), nil, &APIKey{ID: 1, UserID: 1})
+			svc.ObserveRequest(cdpDeviceA, cdpHeaders("Linux", arch), nil, nil, &APIKey{ID: 1, UserID: 1})
 		}(i)
 	}
 	wg.Wait()
@@ -224,11 +224,11 @@ func TestClaudeDevicePlatformService_WorkersWriteAndStop(t *testing.T) {
 	store := &cdpStoreStub{status: ClaudeDevicePlatformWriteUserCap}
 	svc := NewClaudeDevicePlatformService(store, nil)
 	svc.Start()
-	svc.ObserveRequest(cdpDeviceA, cdpHeaders("Linux", "x64"), nil, &APIKey{ID: 1, UserID: 1})
+	svc.ObserveRequest(cdpDeviceA, cdpHeaders("Linux", "x64"), nil, nil, &APIKey{ID: 1, UserID: 1})
 	require.Eventually(t, func() bool { return svc.Stats().UserCap == 1 }, 2*time.Second, 5*time.Millisecond)
 	svc.Stop()
 	svc.Stop()
-	svc.ObserveRequest(cdpDeviceA, cdpHeaders("Windows", "x64"), nil, &APIKey{ID: 1, UserID: 1})
+	svc.ObserveRequest(cdpDeviceA, cdpHeaders("Windows", "x64"), nil, nil, &APIKey{ID: 1, UserID: 1})
 	require.Equal(t, int64(1), svc.Stats().Enqueued, "no enqueue after stop")
 }
 

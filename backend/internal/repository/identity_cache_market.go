@@ -73,6 +73,9 @@ func (c *identityCache) GetOrCreateCarpoolDeviceMarket(ctx context.Context, acco
 				}
 				record.LastSeenAt = nowUnix
 				applyCarpoolDeviceHints(&record, hints)
+				if err := applyCarpoolPlatformStateTx(ctx, tx, recordedKey, &record, hints.Platform); err != nil {
+					return err
+				}
 				payload, err := json.Marshal(&record)
 				if err != nil {
 					return err
@@ -124,6 +127,10 @@ func (c *identityCache) GetOrCreateCarpoolDeviceMarket(ctx context.Context, acco
 				Class:            adm.Class,
 			}
 			applyCarpoolDeviceHints(record, hints)
+			// Admission is confirmed here (a full reject never scans).
+			if err := applyCarpoolPlatformStateTx(ctx, tx, recordedKey, record, hints.Platform); err != nil {
+				return err
+			}
 			payload, err := json.Marshal(record)
 			if err != nil {
 				return err

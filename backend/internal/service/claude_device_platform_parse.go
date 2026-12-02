@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 // Claude device platform observation: normalization of one inbound request
@@ -26,8 +25,10 @@ const (
 	// cross-check fail (family unknown).
 	claudeDevicePlatformOther = "other"
 
-	claudeDevicePlatformMaxSystemBlocks = 16
-	claudeDevicePlatformMaxScanBytes    = 128 << 10
+	// One scan budget per request, shared by messages and system.
+	claudeDevicePlatformMaxMessageSlots = 1024
+	claudeDevicePlatformMaxTextBlocks   = 64
+	claudeDevicePlatformMaxScanBytes    = 512 << 10
 	claudeDevicePlatformMaxEnvLines     = 64
 	claudeDevicePlatformMaxLineBytes    = 512
 	claudeDevicePlatformMaxVersionDigit = 6
@@ -77,12 +78,36 @@ func claudeDeviceIdentity(deviceID string) (digest, prefix string, ok bool) {
 	return hex.EncodeToString(sum[:]), strings.Clone(lower[:claudeDevicePlatformDisplayPrefix]), true
 }
 
-// normalizeClaudeDevicePlatform combines the X-Stainless-* headers (present
-// on every Claude Code request) with the system prompt "# Environment"
-// section (main conversation requests only). overflow reports that a scan
-// cap was hit (the sample is still usable).
+// claudeDevicePlatformResult is the parse of one inbound request.
+type claudeDevicePlatformResult struct {
+	Sample ClaudeDevicePlatformSample
+	// Overflow reports that a scan cap was hit (the sample is still usable).
+	Overflow bool
+	// HeaderFamily / HeaderArch are the X-Stainless-Os / X-Stainless-Arch
+	// values when present and recognized, "" otherwise.
+	HeaderFamily string
+	HeaderArch   string
+	// BodyFound: a complete "# Environment" section was selected.
+	BodyFound bool
+	// BodyConflict: the selected section disagrees with itself (Platform:
+	// vs OS Version:) or with the X-Stainless-Os header.
+	BodyConflict bool
+}
+
+// normalizeClaudeDevicePlatform is the top-level-system-only form kept for
+// the older request shape; see parseClaudeDevicePlatform.
 func normalizeClaudeDevicePlatform(headers http.Header, system any) (ClaudeDevicePlatformSample, bool) {
-	sample := ClaudeDevicePlatformSample{Family: ClaudeDevicePlatformUnknown, Arch: ClaudeDevicePlatformUnknown}
+	result := parseClaudeDevicePlatform(headers, system, nil)
+	return result.Sample, result.Overflow
+}
+
+// parseClaudeDevicePlatform combines the X-Stainless-* headers (present on
+// every Claude Code request) with one complete "# Environment" section
+// (main conversation requests only; see
+// extractClaudeEnvironmentPlatformFromRequest for where it is looked for).
+func parseClaudeDevicePlatform(headers http.Header, system any, messages []any) claudeDevicePlatformResult {
+	result := claudeDevicePlatformResult{Sample: ClaudeDevicePlatformSample{Family: ClaudeDevicePlatformUnknown, Arch: ClaudeDevicePlatformUnknown}}
+	sample := &result.Sample
 	var headerOS, headerArch string
 	if headers != nil {
 		headerOS = headers.Get("X-Stainless-Os")
@@ -102,9 +127,17 @@ func normalizeClaudeDevicePlatform(headers http.Header, system any) (ClaudeDevic
 	case "arm64":
 		sample.Arch = ClaudeDevicePlatformArchARM64
 	}
+	if sample.Arch != ClaudeDevicePlatformUnknown {
+		result.HeaderArch = sample.Arch
+	}
 
-	platform, osVersion, overflow := extractClaudeEnvironmentPlatform(system)
+	platform, osVersion, overflow := extractClaudeEnvironmentPlatformFromRequest(system, messages)
+	result.Overflow = overflow
+	result.BodyFound = platform != "" && osVersion != ""
 	headerFamily := claudeDeviceFamilyFromHeader(headerOS)
+	if isKnownClaudeDeviceFamily(headerFamily) {
+		result.HeaderFamily = headerFamily
+	}
 	platformFamily := claudeDeviceFamilyFromPlatform(platform)
 	osFamily := claudeDeviceFamilyFromOSVersion(osVersion)
 
@@ -129,11 +162,14 @@ func normalizeClaudeDevicePlatform(headers http.Header, system any) (ClaudeDevic
 			sample.Family = bodyFamily
 		}
 	}
+	if result.BodyFound && (!bodyConsistent || (headerFamily != "" && bodyFamily != headerFamily)) {
+		result.BodyConflict = true
+	}
 
 	if bodyConsistent && isKnownClaudeDeviceFamily(sample.Family) && osFamily == sample.Family {
 		sample.Major = claudeDeviceMajorFromOSVersion(sample.Family, osVersion)
 	}
-	return sample, overflow
+	return result
 }
 
 func isKnownClaudeDeviceFamily(family string) bool {
@@ -245,90 +281,185 @@ func parseClaudeDeviceVersionNumber(digits string, maxDigits int) (int, bool) {
 	return n, err == nil
 }
 
-// extractClaudeEnvironmentPlatform searches each system text block on its
-// own (never a concatenation) for a "# Environment" section and returns its
-// Platform: and OS Version: values. The first block with a section that has
-// either value wins. overflow reports a hit scan cap.
+// claudeEnvironmentScanBudget is the one budget shared by every text a
+// request scan looks at (messages and top-level system together), so a long
+// messages array, many blocks or huge texts all stay bounded.
+type claudeEnvironmentScanBudget struct {
+	slots    int // message entries looked at (any role)
+	blocks   int // text values scanned
+	bytes    int // bytes scanned
+	overflow bool
+}
+
+func newClaudeEnvironmentScanBudget() *claudeEnvironmentScanBudget {
+	return &claudeEnvironmentScanBudget{
+		slots:  claudeDevicePlatformMaxMessageSlots,
+		blocks: claudeDevicePlatformMaxTextBlocks,
+		bytes:  claudeDevicePlatformMaxScanBytes,
+	}
+}
+
+// extractClaudeEnvironmentPlatform is the top-level-system-only scan (the
+// shape of older Claude Code releases).
 func extractClaudeEnvironmentPlatform(system any) (platform, osVersion string, overflow bool) {
-	var texts []string
+	return extractClaudeEnvironmentPlatformFromRequest(system, nil)
+}
+
+// extractClaudeEnvironmentPlatformFromRequest returns the Platform: and OS
+// Version: values of one complete "# Environment" section (both values
+// present, read from the same text; fields are never combined across texts
+// or messages).
+//
+// Current Claude Code sends the section as a messages entry
+// {"role":"system","content": string | [{type:"text",text}]} appended after
+// every user turn, so messages are searched first, from the last entry
+// backwards (the latest state wins). The top-level system field is searched
+// only when messages have no complete section (older releases). overflow
+// reports a hit scan cap.
+func extractClaudeEnvironmentPlatformFromRequest(system any, messages []any) (platform, osVersion string, overflow bool) {
+	budget := newClaudeEnvironmentScanBudget()
+	if p, o, ok := scanClaudeEnvironmentMessages(messages, budget); ok {
+		return p, o, budget.overflow
+	}
+	if p, o, ok := scanClaudeEnvironmentSystem(system, budget); ok {
+		return p, o, budget.overflow
+	}
+	return "", "", budget.overflow
+}
+
+func scanClaudeEnvironmentMessages(messages []any, budget *claudeEnvironmentScanBudget) (string, string, bool) {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if budget.slots <= 0 {
+			budget.overflow = true
+			return "", "", false
+		}
+		budget.slots--
+		m, ok := messages[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		if role, _ := m["role"].(string); role != "system" {
+			continue
+		}
+		switch content := m["content"].(type) {
+		case string:
+			if p, o, ok := scanClaudeEnvironmentText(content, budget); ok {
+				return p, o, true
+			}
+		case []any:
+			// The last text block of the message first, like the messages.
+			for j := len(content) - 1; j >= 0; j-- {
+				text, ok := claudeEnvironmentTextBlock(content[j])
+				if !ok {
+					continue
+				}
+				if p, o, ok := scanClaudeEnvironmentText(text, budget); ok {
+					return p, o, true
+				}
+				if budget.blocks <= 0 || budget.bytes <= 0 {
+					budget.overflow = budget.overflow || j > 0 || i > 0
+					return "", "", false
+				}
+			}
+		}
+		if budget.blocks <= 0 || budget.bytes <= 0 {
+			budget.overflow = budget.overflow || i > 0
+			return "", "", false
+		}
+	}
+	return "", "", false
+}
+
+func scanClaudeEnvironmentSystem(system any, budget *claudeEnvironmentScanBudget) (string, string, bool) {
 	switch v := system.(type) {
 	case string:
-		texts = []string{v}
+		return scanClaudeEnvironmentText(v, budget)
 	case []any:
-		for i, block := range v {
-			if i >= claudeDevicePlatformMaxSystemBlocks {
-				overflow = true
-				break
-			}
-			m, ok := block.(map[string]any)
+		for _, block := range v {
+			text, ok := claudeEnvironmentTextBlock(block)
 			if !ok {
 				continue
 			}
-			if kind, _ := m["type"].(string); kind != "text" {
-				continue
+			if p, o, ok := scanClaudeEnvironmentText(text, budget); ok {
+				return p, o, true
 			}
-			if text, ok := m["text"].(string); ok && text != "" {
-				texts = append(texts, text)
+			if budget.blocks <= 0 || budget.bytes <= 0 {
+				budget.overflow = true
+				return "", "", false
 			}
-		}
-	default:
-		return "", "", false
-	}
-	budget := claudeDevicePlatformMaxScanBytes
-	for _, text := range texts {
-		if budget <= 0 {
-			overflow = true
-			break
-		}
-		consumed := min(len(text), budget)
-		if len(text) > budget {
-			// Never read a line cut by the budget as if it were complete.
-			text = text[:budget]
-			if cut := strings.LastIndexByte(text, '\n'); cut >= 0 {
-				text = text[:cut]
-			} else {
-				text = ""
-			}
-			overflow = true
-		}
-		budget -= consumed
-		p, o, found, blockOverflow := scanClaudeEnvironmentSection(text)
-		overflow = overflow || blockOverflow
-		if found && (p != "" || o != "") {
-			return p, o, overflow
 		}
 	}
-	return "", "", overflow
+	return "", "", false
 }
 
-// scanClaudeEnvironmentSection walks the lines once (linear in the text):
-// the first line that is exactly "# Environment" (surrounding blanks
-// allowed) opens the section, which ends at the next heading or after
-// claudeDevicePlatformMaxEnvLines lines. Over-long lines are never parsed
-// as values; an over-long line starting with "#" still ends the section.
+// claudeEnvironmentTextBlock returns the text of a {"type":"text"} block.
+func claudeEnvironmentTextBlock(block any) (string, bool) {
+	m, ok := block.(map[string]any)
+	if !ok {
+		return "", false
+	}
+	if kind, _ := m["type"].(string); kind != "text" {
+		return "", false
+	}
+	text, ok := m["text"].(string)
+	return text, ok && text != ""
+}
+
+// scanClaudeEnvironmentText scans one text value within the shared budget
+// and reports a complete section (both values present).
+func scanClaudeEnvironmentText(text string, budget *claudeEnvironmentScanBudget) (string, string, bool) {
+	if text == "" {
+		return "", "", false
+	}
+	if budget.blocks <= 0 || budget.bytes <= 0 {
+		budget.overflow = true
+		return "", "", false
+	}
+	budget.blocks--
+	consumed := min(len(text), budget.bytes)
+	if len(text) > budget.bytes {
+		// Never read a line cut by the budget as if it were complete.
+		text = text[:budget.bytes]
+		if cut := strings.LastIndexAny(text, "\r\n"); cut >= 0 {
+			text = text[:cut]
+		} else {
+			text = ""
+		}
+		budget.overflow = true
+	}
+	budget.bytes -= consumed
+	p, o, found, overflow := scanClaudeEnvironmentSection(text)
+	budget.overflow = budget.overflow || overflow
+	if found && p != "" && o != "" {
+		return p, o, true
+	}
+	return "", "", false
+}
+
+// scanClaudeEnvironmentSection walks the lines once (linear in the text).
+// The section boundaries are the ones the environment rewrite uses
+// (findClaudeEnvironmentSection): it opens at the first "# Environment"
+// heading line and ends at the next Markdown heading. Values are read from
+// at most claudeDevicePlatformMaxEnvLines lines of it; over-long lines are
+// never parsed as values.
 func scanClaudeEnvironmentSection(text string) (platform, osVersion string, found, overflow bool) {
-	const heading = "# Environment"
 	inSection := false
 	lines := 0
 	for len(text) > 0 {
 		var line string
-		if i := strings.IndexByte(text, '\n'); i >= 0 {
-			line, text = text[:i], text[i+1:]
-		} else {
-			line, text = text, ""
-		}
+		line, _, text = nextClaudeEnvironmentLine(text)
 		if !inSection {
-			if len(line) <= claudeDevicePlatformMaxLineBytes && strings.TrimSpace(line) == heading {
+			if isClaudeEnvironmentHeadingLine(line) {
 				inSection, found = true, true
 			}
 			continue
 		}
+		if isClaudeEnvironmentSectionEnd(line) {
+			break
+		}
 		lines++
 		if lines > claudeDevicePlatformMaxEnvLines {
 			overflow = true
-			break
-		}
-		if strings.HasPrefix(strings.TrimLeftFunc(line, unicode.IsSpace), "#") {
 			break
 		}
 		if len(line) > claudeDevicePlatformMaxLineBytes {

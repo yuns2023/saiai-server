@@ -1464,6 +1464,19 @@ func (a *Account) IsClaudeOAuthCarpoolUnlimitedDevices() bool {
 	return ok && enabled
 }
 
+// IsClaudeOAuthCarpoolGroupDeviceIDsEnabled reports whether the carpool
+// account sends upstream one device id per platform group instead of one
+// per real device. Effective only in carpool mode with a finite device
+// limit (the platform state lives in the bounded device registry); absent
+// or malformed = off.
+func (a *Account) IsClaudeOAuthCarpoolGroupDeviceIDsEnabled() bool {
+	if a == nil || !a.IsAnthropicOAuthOrSetupToken() || a.GetClaudeOAuthMode() != ClaudeOAuthModeCarpool || a.IsClaudeOAuthCarpoolUnlimitedDevices() || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[ClaudeOAuthCarpoolGroupDeviceIDsKey].(bool)
+	return ok && enabled
+}
+
 // IsClaudeOAuthCarpoolAutoExpandEnabled uses the legacy wire flag for periodic
 // admission budgets. It no longer enables capacity expansion.
 func (a *Account) IsClaudeOAuthCarpoolAutoExpandEnabled() bool {

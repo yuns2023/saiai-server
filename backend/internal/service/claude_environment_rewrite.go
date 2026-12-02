@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -71,10 +73,14 @@ func removeClaudeEnvironmentBlock(text string) (string, bool) {
 	return joinClaudeEnvironmentLines(lines), true
 }
 
+// findClaudeEnvironmentSection returns the line range of the first
+// "# Environment" section: from its heading line up to (not including) the
+// next Markdown heading line. The device platform reader
+// (scanClaudeEnvironmentSection) uses the same boundaries.
 func findClaudeEnvironmentSection(lines []claudeEnvironmentLine) (int, int) {
 	start := -1
 	for i := range lines {
-		if strings.TrimSpace(lines[i].body) == claudeEnvironmentHeading {
+		if isClaudeEnvironmentHeadingLine(lines[i].body) {
 			start = i
 			break
 		}
@@ -85,12 +91,39 @@ func findClaudeEnvironmentSection(lines []claudeEnvironmentLine) (int, int) {
 
 	end := len(lines)
 	for i := start + 1; i < len(lines); i++ {
-		if strings.HasPrefix(strings.TrimLeft(lines[i].body, " \t"), "# ") {
+		if isClaudeEnvironmentSectionEnd(lines[i].body) {
 			end = i
 			break
 		}
 	}
 	return start, end
+}
+
+// isClaudeEnvironmentHeadingLine reports the "# Environment" heading line
+// (surrounding blanks allowed; over-long lines never match).
+func isClaudeEnvironmentHeadingLine(line string) bool {
+	return len(line) <= claudeDevicePlatformMaxLineBytes && strings.TrimSpace(line) == claudeEnvironmentHeading
+}
+
+// isClaudeEnvironmentSectionEnd reports a Markdown heading line (any level)
+// that ends the environment section.
+func isClaudeEnvironmentSectionEnd(line string) bool {
+	return strings.HasPrefix(strings.TrimLeft(line, " \t"), "#")
+}
+
+// nextClaudeEnvironmentLine splits off the first line of text. Line
+// terminators are "\r\n", "\n" and a lone "\r" (the same for the reader and
+// the rewrite).
+func nextClaudeEnvironmentLine(text string) (body, eol, rest string) {
+	index := strings.IndexAny(text, "\r\n")
+	if index < 0 {
+		return text, "", ""
+	}
+	next := index + 1
+	if text[index] == '\r' && next < len(text) && text[next] == '\n' {
+		next++
+	}
+	return text[:index], text[index:next], text[next:]
 }
 
 type claudeEnvironmentSystemEdit struct {
@@ -99,16 +132,28 @@ type claudeEnvironmentSystemEdit struct {
 	remove bool
 }
 
-// applyClaudeEnvironmentModeInBody transforms matching text wherever it
-// appears in the Anthropic system field. It deliberately does not depend on a
-// fixed block index because Claude Code may move the environment block between
-// releases.
+// applyClaudeEnvironmentModeInBody transforms the environment section
+// wherever Claude Code puts it: the top-level system field (older releases)
+// and every role "system" entry of messages (current releases append one
+// after each user turn).
 func applyClaudeEnvironmentModeInBody(body []byte, mode string) ([]byte, bool) {
+	if mode != ClaudeEnvironmentModeRemove && mode != ClaudeEnvironmentModeRewrite {
+		return body, false
+	}
+	out, systemChanged := applyClaudeEnvironmentModeInSystem(body, mode)
+	out, messagesChanged := applyClaudeEnvironmentModeInMessages(out, mode)
+	return out, systemChanged || messagesChanged
+}
+
+// applyClaudeEnvironmentModeInSystem transforms the first section of every
+// text value of the top-level system field (older Claude Code releases).
+// It deliberately does not depend on a fixed block index because Claude
+// Code may move the environment block between releases. remove mode may
+// drop a system block that becomes empty (system blocks are not messages).
+func applyClaudeEnvironmentModeInSystem(body []byte, mode string) ([]byte, bool) {
 	transform := rewriteClaudeEnvironmentBlock
 	if mode == ClaudeEnvironmentModeRemove {
 		transform = removeClaudeEnvironmentBlock
-	} else if mode != ClaudeEnvironmentModeRewrite {
-		return body, false
 	}
 
 	system := gjson.GetBytes(body, "system")
@@ -177,6 +222,127 @@ func applyClaudeEnvironmentModeInBody(body []byte, mode string) ([]byte, bool) {
 		return body, false
 	}
 	return out, true
+}
+
+// claudeEnvironmentMessageEdit replaces one JSON string value of the body.
+type claudeEnvironmentMessageEdit struct {
+	path  string
+	start int
+	raw   string
+	text  string
+}
+
+// applyClaudeEnvironmentModeInMessages transforms the first section of every
+// text value of every role "system" message: a string content, or each
+// {"type":"text"} block of an array content. Every other byte of the body
+// (other blocks, cache_control, other fields and messages) is kept, and
+// every history entry is transformed by the same pure function, so the
+// shared prefix of turn N and turn N+1 stays byte-identical. remove mode
+// never deletes a message or a block: when removing the section would leave
+// a text value empty (rejected upstream), that value is rewritten instead.
+func applyClaudeEnvironmentModeInMessages(body []byte, mode string) ([]byte, bool) {
+	messages := gjson.GetBytes(body, "messages")
+	if !messages.IsArray() {
+		return body, false
+	}
+	var edits []claudeEnvironmentMessageEdit
+	add := func(path string, value gjson.Result) {
+		next, changed := transformClaudeEnvironmentMessageText(value.String(), mode)
+		if changed {
+			edits = append(edits, claudeEnvironmentMessageEdit{path: path, start: value.Index, raw: value.Raw, text: next})
+		}
+	}
+	messageIndex := 0
+	messages.ForEach(func(_, message gjson.Result) bool {
+		defer func() { messageIndex++ }()
+		role := message.Get("role")
+		if role.Type != gjson.String || role.String() != "system" {
+			return true
+		}
+		content := message.Get("content")
+		switch {
+		case content.Type == gjson.String:
+			add(fmt.Sprintf("messages.%d.content", messageIndex), content)
+		case content.IsArray():
+			blockIndex := 0
+			content.ForEach(func(_, block gjson.Result) bool {
+				defer func() { blockIndex++ }()
+				kind := block.Get("type")
+				text := block.Get("text")
+				if kind.Type != gjson.String || kind.String() != "text" || text.Type != gjson.String {
+					return true
+				}
+				add(fmt.Sprintf("messages.%d.content.%d.text", messageIndex, blockIndex), text)
+				return true
+			})
+		}
+		return true
+	})
+	if len(edits) == 0 {
+		return body, false
+	}
+	if out, ok := spliceClaudeEnvironmentEdits(body, edits); ok {
+		return out, true
+	}
+	// Fallback (offsets did not match the body): path-based edits.
+	out := body
+	for i := len(edits) - 1; i >= 0; i-- {
+		next, err := sjson.SetBytes(out, edits[i].path, edits[i].text)
+		if err != nil {
+			return body, false
+		}
+		out = next
+	}
+	return out, true
+}
+
+// transformClaudeEnvironmentMessageText applies the mode to one message
+// text value. remove falls back to rewrite when nothing would be left.
+func transformClaudeEnvironmentMessageText(text, mode string) (string, bool) {
+	if mode == ClaudeEnvironmentModeRemove {
+		next, changed := removeClaudeEnvironmentBlock(text)
+		if !changed {
+			return text, false
+		}
+		if strings.TrimSpace(next) != "" {
+			return next, true
+		}
+	}
+	return rewriteClaudeEnvironmentBlock(text)
+}
+
+// spliceClaudeEnvironmentEdits replaces each edited JSON string in one pass
+// (edits are in document order). Everything between edits is copied as is.
+func spliceClaudeEnvironmentEdits(body []byte, edits []claudeEnvironmentMessageEdit) ([]byte, bool) {
+	out := make([]byte, 0, len(body)+len(body)/16)
+	cursor := 0
+	for _, edit := range edits {
+		end := edit.start + len(edit.raw)
+		if edit.start < cursor || end > len(body) || string(body[edit.start:end]) != edit.raw {
+			return nil, false
+		}
+		encoded, err := encodeClaudeEnvironmentJSONString(edit.text)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, body[cursor:edit.start]...)
+		out = append(out, encoded...)
+		cursor = end
+	}
+	out = append(out, body[cursor:]...)
+	return out, true
+}
+
+// encodeClaudeEnvironmentJSONString encodes a JSON string without HTML
+// escaping (Claude Code sends JSON.stringify output).
+func encodeClaudeEnvironmentJSONString(text string) ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(text); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func rewriteClaudeEnvironmentInBody(body []byte) ([]byte, bool) {
@@ -266,20 +432,9 @@ func splitClaudeEnvironmentLines(text string) []claudeEnvironmentLine {
 	}
 	var lines []claudeEnvironmentLine
 	for len(text) > 0 {
-		index := strings.IndexAny(text, "\r\n")
-		if index < 0 {
-			lines = append(lines, claudeEnvironmentLine{body: text})
-			break
-		}
-		body := text[:index]
-		eol := text[index : index+1]
-		next := index + 1
-		if text[index] == '\r' && next < len(text) && text[next] == '\n' {
-			eol = "\r\n"
-			next++
-		}
+		var body, eol string
+		body, eol, text = nextClaudeEnvironmentLine(text)
 		lines = append(lines, claudeEnvironmentLine{body: body, eol: eol})
-		text = text[next:]
 	}
 	return lines
 }

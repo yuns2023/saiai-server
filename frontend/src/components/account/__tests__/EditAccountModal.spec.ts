@@ -621,3 +621,125 @@ describe('trusted-only carpool management', () => {
     wrapper.unmount()
   })
 })
+
+describe('carpool upstream device grouping', () => {
+  const carpoolAccount = (extra: Record<string, unknown>, top: Record<string, unknown> = {}) => ({
+    ...buildAccount(), type: 'oauth', credentials: { access_token: 'test-token' }, claude_oauth_mode: 'carpool',
+    claude_oauth_carpool_device_limit: 5, extra: { claude_oauth_mode: 'carpool', claude_oauth_carpool_device_limit: 5, ...extra }, ...top
+  }) as any
+  const emptyOverview = { unlimited_devices: false, recorded_limit: 5, recorded_count: 0, overflow_count: 0, recorded_items: [], overflow_items: [] }
+  const reset = (account: any) => {
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    listClaudeCarpoolDevicesMock.mockReset().mockResolvedValue(emptyOverview)
+  }
+  const save = async (wrapper: ReturnType<typeof mountModal>) => {
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    return updateAccountMock.mock.lastCall?.[1].extra
+  }
+
+  it('renders an absent key as off and saves it only when enabled', async () => {
+    const account = carpoolAccount({ unrelated_setting: 'keep' })
+    reset(account)
+    const wrapper = mountModal(account)
+    await flushPromises()
+    const toggle = wrapper.get('[data-testid="carpool-group-device-ids"]')
+    expect((toggle.element as HTMLInputElement).checked).toBe(false)
+    expect((toggle.element as HTMLInputElement).disabled).toBe(false)
+
+    let extra = await save(wrapper)
+    expect(extra).not.toHaveProperty('claude_oauth_carpool_group_device_ids')
+    expect(extra.unrelated_setting).toBe('keep')
+
+    await toggle.setValue(true)
+    extra = await save(wrapper)
+    expect(extra.claude_oauth_carpool_group_device_ids).toBe(true)
+
+    await toggle.setValue(false)
+    extra = await save(wrapper)
+    expect(extra).not.toHaveProperty('claude_oauth_carpool_group_device_ids')
+    wrapper.unmount()
+  })
+
+  it('loads an enabled switch and ignores a malformed value', async () => {
+    for (const [value, checked] of [[true, true], ['true', false], [1, false]] as const) {
+      const account = carpoolAccount({ claude_oauth_carpool_group_device_ids: value })
+      reset(account)
+      const wrapper = mountModal(account)
+      await flushPromises()
+      expect((wrapper.get('[data-testid="carpool-group-device-ids"]').element as HTMLInputElement).checked).toBe(checked)
+      wrapper.unmount()
+    }
+  })
+
+  it('cannot be enabled together with unlimited devices', async () => {
+    const account = carpoolAccount({ claude_oauth_carpool_group_device_ids: true })
+    reset(account)
+    const wrapper = mountModal(account)
+    await flushPromises()
+    const toggle = wrapper.get('[data-testid="carpool-group-device-ids"]')
+    expect((toggle.element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.find('[data-testid="carpool-group-device-ids-needs-limit"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="carpool-unlimited-devices"]').setValue(true)
+    await flushPromises()
+    expect((toggle.element as HTMLInputElement).checked).toBe(false)
+    expect((toggle.element as HTMLInputElement).disabled).toBe(true)
+    expect(wrapper.find('[data-testid="carpool-group-device-ids-needs-limit"]').exists()).toBe(true)
+
+    const extra = await save(wrapper)
+    expect(extra.claude_oauth_carpool_unlimited_devices).toBe(true)
+    expect(extra).not.toHaveProperty('claude_oauth_carpool_group_device_ids')
+    wrapper.unmount()
+
+    // An unlimited account that somehow carries the key loads it as off.
+    const unlimited = carpoolAccount({ claude_oauth_carpool_unlimited_devices: true, claude_oauth_carpool_group_device_ids: true })
+    reset(unlimited)
+    const second = mountModal(unlimited)
+    await flushPromises()
+    const secondToggle = second.get('[data-testid="carpool-group-device-ids"]')
+    expect((secondToggle.element as HTMLInputElement).checked).toBe(false)
+    expect((secondToggle.element as HTMLInputElement).disabled).toBe(true)
+    expect(await save(second)).not.toHaveProperty('claude_oauth_carpool_group_device_ids')
+    second.unmount()
+  })
+
+  it('drops the key when the account leaves carpool mode', async () => {
+    const account = carpoolAccount({ claude_oauth_carpool_group_device_ids: true })
+    reset(account)
+    const wrapper = mountModal(account)
+    await flushPromises()
+    const shared = wrapper.findAll('button').find(button => button.text() === 'shared')!
+    await shared.trigger('click')
+    expect(wrapper.find('[data-testid="carpool-group-device-ids"]').exists()).toBe(false)
+    expect(await save(wrapper)).not.toHaveProperty('claude_oauth_carpool_group_device_ids')
+    wrapper.unmount()
+  })
+
+  it('shows each device platform group and the derived upstream id', async () => {
+    const account = carpoolAccount({ claude_oauth_carpool_group_device_ids: true })
+    reset(account)
+    listClaudeCarpoolDevicesMock.mockResolvedValue({
+      ...emptyOverview, group_device_ids: true, recorded_count: 2,
+      recorded_items: [
+        { device_key: 'k1', original_device_id: 'o1', public_device_id: 'p1', created_at: 1, last_seen_at: 2,
+          platform_family: 'macos', platform_arch: 'arm64', platform_major: '15', platform_source: 'borrowed',
+          group_key: 'macos|15|arm64', derived_upstream_device_id: 'groupid', derived_grouped: true },
+        { device_key: 'k2', original_device_id: 'o2', public_device_id: 'p2', created_at: 1, last_seen_at: 2,
+          derived_upstream_device_id: 'p2', derived_grouped: false }
+      ]
+    })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    const groups = wrapper.findAll('[data-testid="carpool-device-platform-group"]').map(node => node.text())
+    expect(groups[0]).toContain('macos|15|arm64')
+    expect(groups[0]).toContain('admin.accounts.carpoolDevicePlatformSourceBorrowed')
+    expect(groups[1]).toContain('admin.accounts.carpoolDevicePlatformUndecided')
+    const derived = wrapper.findAll('[data-testid="carpool-device-derived-upstream"]').map(node => node.text())
+    expect(derived[0]).toContain('groupid')
+    expect(derived[0]).toContain('admin.accounts.carpoolDeviceDerivedGrouped')
+    expect(derived[1]).toContain('admin.accounts.carpoolDeviceDerivedPerDevice')
+    wrapper.unmount()
+  })
+})
