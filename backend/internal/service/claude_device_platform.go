@@ -294,7 +294,17 @@ func (s *ClaudeDevicePlatformService) Stats() ClaudeDevicePlatformStats {
 
 // ObserveRequest normalizes one inbound request and queues it. It never
 // blocks and never fails: every problem is a counter. key may be nil.
-func (s *ClaudeDevicePlatformService) ObserveRequest(deviceID string, headers http.Header, system any, key *APIKey) {
+// system and messages are the decoded request fields (messages may be nil).
+func (s *ClaudeDevicePlatformService) ObserveRequest(deviceID string, headers http.Header, system any, messages []any, key *APIKey) {
+	if s == nil {
+		return
+	}
+	s.observeParsed(deviceID, func() claudeDevicePlatformResult { return parseClaudeDevicePlatform(headers, system, messages) }, key)
+}
+
+// observeParsed is ObserveRequest with the request parse supplied (and
+// computed only for a valid device id).
+func (s *ClaudeDevicePlatformService) observeParsed(deviceID string, parse func() claudeDevicePlatformResult, key *APIKey) {
 	if s == nil {
 		return
 	}
@@ -303,7 +313,8 @@ func (s *ClaudeDevicePlatformService) ObserveRequest(deviceID string, headers ht
 		s.counters.invalidDeviceID.Add(1)
 		return
 	}
-	sample, overflow := normalizeClaudeDevicePlatform(headers, system)
+	result := parse()
+	sample, overflow := result.Sample, result.Overflow
 	if overflow {
 		s.counters.parseOverflow.Add(1)
 	}

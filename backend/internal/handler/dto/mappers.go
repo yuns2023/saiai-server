@@ -341,6 +341,8 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 			out.ClaudeOAuthCarpoolUnlimitedDevices = &unlimitedDevices
 			autoExpand := a.IsClaudeOAuthCarpoolAutoExpandEnabled()
 			out.ClaudeOAuthCarpoolAutoExpand = &autoExpand
+			groupDeviceIDs := a.IsClaudeOAuthCarpoolGroupDeviceIDsEnabled()
+			out.ClaudeOAuthCarpoolGroupDeviceIDs = &groupDeviceIDs
 		}
 		if mode == service.ClaudeOAuthModeShared {
 			bucketCount := a.GetClaudeOAuthSharedBucketCount()

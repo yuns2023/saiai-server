@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -29,11 +30,38 @@ func (s *GatewayService) observeClaudeDevicePlatform(c *gin.Context, account *Ac
 	if value, ok := c.Get("api_key"); ok {
 		key, _ = value.(*APIKey)
 	}
-	var headers map[string][]string
+	var headers http.Header
 	if c.Request != nil {
 		headers = c.Request.Header
 	}
-	s.claudeDevicePlatform.ObserveRequest(deviceID, headers, parsed.System, key)
+	s.claudeDevicePlatform.observeParsed(deviceID, func() claudeDevicePlatformResult {
+		return requestClaudeDevicePlatform(c, headers, parsed)
+	}, key)
+}
+
+// claudeDevicePlatformParseKey caches the request's platform parse on the
+// gin context: observation and device grouping (every account attempt of a
+// failover) share one bounded scan of the same inbound request.
+const claudeDevicePlatformParseKey = "claude_device_platform_parse"
+
+func requestClaudeDevicePlatform(c *gin.Context, headers http.Header, parsed *ParsedRequest) claudeDevicePlatformResult {
+	if c != nil {
+		if value, ok := c.Get(claudeDevicePlatformParseKey); ok {
+			if result, ok := value.(claudeDevicePlatformResult); ok {
+				return result
+			}
+		}
+	}
+	var system any
+	var messages []any
+	if parsed != nil {
+		system, messages = parsed.System, parsed.Messages
+	}
+	result := parseClaudeDevicePlatform(headers, system, messages)
+	if c != nil {
+		c.Set(claudeDevicePlatformParseKey, result)
+	}
+	return result
 }
 
 // observeClaudeDevicePlatformAux covers the count_tokens auxiliary shape

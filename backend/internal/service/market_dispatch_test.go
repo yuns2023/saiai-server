@@ -619,19 +619,27 @@ func marketForwardEnv(t *testing.T) (*marketEnv, *queuedClaudeCodeUpstream, *Acc
 
 type marketDeviceStub struct {
 	identityCacheStub
-	mu      sync.Mutex
-	classes []string
-	err     error
+	mu        sync.Mutex
+	classes   []string
+	platforms []*CarpoolPlatformInput
+	err       error
 }
 
-func (s *marketDeviceStub) GetOrCreateCarpoolDeviceMarket(_ context.Context, _ int64, device string, _ ClientHints, _ int, now int64, _ *CarpoolAdmissionPolicy, adm MarketDeviceAdmission) (*CarpoolDeviceRecord, error) {
+func (s *marketDeviceStub) GetOrCreateCarpoolDeviceMarket(_ context.Context, _ int64, device string, hints ClientHints, _ int, now int64, _ *CarpoolAdmissionPolicy, adm MarketDeviceAdmission) (*CarpoolDeviceRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.classes = append(s.classes, adm.Class)
+	s.platforms = append(s.platforms, hints.Platform)
 	if s.err != nil {
 		return nil, s.err
 	}
-	return &CarpoolDeviceRecord{OriginalDeviceID: device, CreatedAt: now, Class: adm.Class}, nil
+	record := &CarpoolDeviceRecord{DeviceKey: carpoolDeviceKey(device), OriginalDeviceID: device, CreatedAt: now, Class: adm.Class}
+	if err := ApplyCarpoolPlatformState(record, hints.Platform,
+		func() (int64, error) { return now * 1000, nil },
+		func() ([]*CarpoolDeviceRecord, error) { return nil, nil }); err != nil {
+		return nil, err
+	}
+	return record, nil
 }
 
 func buyerForwardCtx(t *testing.T, base context.Context) (context.Context, *MarketAttempt) {

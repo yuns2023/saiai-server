@@ -2223,6 +2223,14 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 			deviceAPIKey, _ = value.(*APIKey)
 		}
 		var deviceErr error
+		// The device record committed by THIS account attempt (a failover
+		// to another account runs this again from the original body).
+		var deviceRecord *CarpoolDeviceRecord
+		groupDeviceIDs := account.IsClaudeOAuthCarpoolGroupDeviceIDsEnabled()
+		var platformInput *CarpoolPlatformInput
+		if groupDeviceIDs {
+			platformInput = carpoolPlatformInputFromResult(requestClaudeDevicePlatform(c, clientHeaders, parsed))
+		}
 		marketDevice := marketDeviceAdmissionFor(ctx, account)
 		if marketDevice != nil && marketDevice.Class == MarketDeviceClassOwner {
 			// Owner path: the authoritative owner-group check runs before
@@ -2242,7 +2250,7 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 			}
 		}
 		if marketDevice != nil {
-			_, deviceErr = s.identityService.EnsureCarpoolDeviceAllowedMarket(ctx, account, originalUserID, clientHeaders, *marketDevice, deviceAPIKey)
+			deviceRecord, deviceErr = s.identityService.EnsureCarpoolDeviceAllowedMarketWithPlatform(ctx, account, originalUserID, clientHeaders, *marketDevice, platformInput, deviceAPIKey)
 			// The buyer path never dispatches without a device admission:
 			// unidentified device or registry error = try another account.
 			if deviceErr != nil && marketDevice.Class == MarketDeviceClassBuyer && !errors.Is(deviceErr, ErrClaudeOAuthCarpoolDevicesFull) && !forCountTokens {
@@ -2261,7 +2269,7 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 			// and no device record is written, so no owner-class record can
 			// appear without a successful registration.
 		} else {
-			_, deviceErr = s.identityService.EnsureCarpoolDeviceAllowed(ctx, account, originalUserID, clientHeaders, deviceAPIKey)
+			deviceRecord, deviceErr = s.identityService.EnsureCarpoolDeviceAllowedWithPlatform(ctx, account, originalUserID, clientHeaders, platformInput, deviceAPIKey)
 		}
 		if err := deviceErr; err != nil {
 			if errors.Is(err, ErrClaudeOAuthCarpoolDevicesFull) {
@@ -2274,7 +2282,19 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 			logger.LegacyPrintf("service.gateway", "Warning: failed to record OAuth carpool device for account %d: %v", account.ID, err)
 			return body, nil, nil
 		}
-		if rewrittenBody, rewriteErr := s.identityService.RewriteCarpoolUserID(body, account, billingUA, rewriteOpts); rewriteErr == nil && len(rewrittenBody) > 0 {
+		carpoolRewriteOpts := rewriteOpts
+		if groupDeviceIDs {
+			if groupKey, ok := CarpoolPlatformGroupKey(deviceRecord); ok {
+				carpoolRewriteOpts.CarpoolGroupKey = groupKey
+				logger.L().Debug("claude oauth carpool device grouped",
+					zap.Int64("account_id", account.ID), zap.String("group_key", groupKey))
+			} else {
+				// Device platform unknown (family/arch never seen with
+				// both headers valid): today's per-device id.
+				carpoolGroupFallback.note(account.ID)
+			}
+		}
+		if rewrittenBody, rewriteErr := s.identityService.RewriteCarpoolUserID(body, account, billingUA, carpoolRewriteOpts); rewriteErr == nil && len(rewrittenBody) > 0 {
 			body = rewrittenBody
 		}
 		return body, &oauthRequestIdentity{

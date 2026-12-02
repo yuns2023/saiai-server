@@ -1136,6 +1136,24 @@
                   </span>
                 </span>
               </label>
+              <label
+                v-if="claudeOAuthMode === 'carpool'"
+                class="flex items-start gap-3 rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600"
+                :class="{ 'opacity-60': claudeOAuthCarpoolUnlimitedDevices }"
+              >
+                <input
+                  v-model="claudeOAuthCarpoolGroupDeviceIDs"
+                  data-testid="carpool-group-device-ids"
+                  type="checkbox"
+                  :disabled="claudeOAuthCarpoolUnlimitedDevices"
+                  class="mt-0.5 h-4 w-4 rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500"
+                />
+                <span>
+                  <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.carpoolGroupDeviceIds') }}</span>
+                  <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.carpoolGroupDeviceIdsHint') }}</span>
+                  <span v-if="claudeOAuthCarpoolUnlimitedDevices" data-testid="carpool-group-device-ids-needs-limit" class="mt-1 block text-xs text-amber-600 dark:text-amber-400">{{ t('admin.accounts.carpoolGroupDeviceIdsNeedsLimit') }}</span>
+                </span>
+              </label>
               <div v-if="claudeOAuthMode === 'shared' || !claudeOAuthCarpoolUnlimitedDevices" class="grid grid-cols-2 gap-4">
                 <div>
                   <label class="input-label">{{ claudeOAuthMode === 'shared' ? 'Shared bucket count' : 'Carpool device limit' }}</label>
@@ -1361,6 +1379,15 @@
                       <div class="font-medium text-gray-900 dark:text-white">Device {{ shortClaudeOAuthValue(device.device_key) }}</div>
                       <div class="text-xs text-gray-500 dark:text-gray-400">Original device: {{ shortClaudeOAuthValue(device.original_device_id) }}</div>
                       <div class="text-xs text-gray-500 dark:text-gray-400">Public device: {{ shortClaudeOAuthValue(device.public_device_id) }}</div>
+                      <div class="text-xs text-gray-500 dark:text-gray-400" data-testid="carpool-device-platform-group">
+                        {{ t('admin.accounts.carpoolDevicePlatformGroup') }}:
+                        <template v-if="device.group_key">{{ device.group_key }} ({{ carpoolDevicePlatformSourceLabel(device.platform_source) }})</template>
+                        <template v-else>{{ t('admin.accounts.carpoolDevicePlatformUndecided') }}</template>
+                      </div>
+                      <div v-if="device.derived_upstream_device_id" class="text-xs text-gray-500 dark:text-gray-400" data-testid="carpool-device-derived-upstream" :title="device.derived_upstream_device_id">
+                        {{ t('admin.accounts.carpoolDeviceDerivedUpstreamId') }}: {{ shortClaudeOAuthValue(device.derived_upstream_device_id) }}
+                        ({{ device.derived_grouped ? t('admin.accounts.carpoolDeviceDerivedGrouped') : t('admin.accounts.carpoolDeviceDerivedPerDevice') }})
+                      </div>
                       <ClaudeDeviceOwnerInfo :owner="device.last_owner" />
                       <div class="text-xs text-gray-500 dark:text-gray-400">UA: {{ device.last_user_agent || '—' }}</div>
                       <div class="text-xs text-gray-500 dark:text-gray-400">OS / Arch: {{ (device.last_os || '—') + ' / ' + (device.last_arch || '—') }}</div>
@@ -2165,6 +2192,19 @@ const carpoolUserIDs = ref<number[]>([])
 const carpoolAPIKeys = ref<CarpoolAPIKeyRef[]>([])
 const claudeOAuthCarpoolUnlimitedDevices = ref(false)
 const claudeOAuthCarpoolAutoExpand = ref(false)
+const claudeOAuthCarpoolGroupDeviceIDs = ref(false)
+// Grouping lives in the bounded device registry: never with unlimited devices.
+watch(claudeOAuthCarpoolUnlimitedDevices, (unlimited) => {
+  if (unlimited) claudeOAuthCarpoolGroupDeviceIDs.value = false
+})
+const carpoolDevicePlatformSourceLabel = (source?: string) => {
+  switch (source) {
+    case 'self': return t('admin.accounts.carpoolDevicePlatformSourceSelf')
+    case 'borrowed': return t('admin.accounts.carpoolDevicePlatformSourceBorrowed')
+    case 'none': return t('admin.accounts.carpoolDevicePlatformSourceNone')
+    default: return source || ''
+  }
+}
 const carpoolMaintenanceIntervalHours = ref<number>(24)
 const carpoolAdmissionsPerCycle = ref<number>(0)
 const carpoolEvictIdleHours = ref<number>(24)
@@ -2780,6 +2820,7 @@ function loadQuotaControlSettings(account: Account) {
   carpoolAPIKeys.value = []
   claudeOAuthCarpoolUnlimitedDevices.value = false
   claudeOAuthCarpoolAutoExpand.value = false
+  claudeOAuthCarpoolGroupDeviceIDs.value = false
   carpoolMaintenanceIntervalHours.value = 24
   carpoolAdmissionsPerCycle.value = 0
   carpoolEvictIdleHours.value = 24
@@ -2861,6 +2902,10 @@ function loadQuotaControlSettings(account: Account) {
     account.claude_oauth_carpool_unlimited_devices === true || accountExtra.claude_oauth_carpool_unlimited_devices === true
   claudeOAuthCarpoolAutoExpand.value =
     account.claude_oauth_carpool_auto_expand_enabled === true || accountExtra.claude_oauth_carpool_auto_expand_enabled === true
+  // Absent or malformed = off (the backend reads only a JSON true).
+  claudeOAuthCarpoolGroupDeviceIDs.value =
+    !claudeOAuthCarpoolUnlimitedDevices.value &&
+    (account.claude_oauth_carpool_group_device_ids === true || accountExtra.claude_oauth_carpool_group_device_ids === true)
   carpoolMaintenanceIntervalHours.value = Math.min(720, Math.max(1, Number(accountExtra.claude_oauth_carpool_maintenance_interval_hours) || 24))
   carpoolAdmissionsPerCycle.value = Math.min(claudeOAuthCarpoolDeviceLimit.value, Math.max(0, Number(accountExtra.claude_oauth_carpool_maintenance_admissions_per_cycle ?? accountExtra.claude_oauth_carpool_maintenance_free_slots) || 0))
   carpoolEvictIdleHours.value = normalizeCarpoolEvictIdleHours(accountExtra.claude_oauth_carpool_maintenance_evict_idle_hours)
@@ -3527,6 +3572,10 @@ const handleSubmit = async () => {
         delete newExtra.claude_oauth_5h_rate_limit_threshold_percent
       }
       newExtra.claude_oauth_carpool_users_only = claudeOAuthMode.value === 'carpool' && carpoolUsersOnly.value
+      delete newExtra.claude_oauth_carpool_group_device_ids
+      if (claudeOAuthMode.value === 'carpool' && !claudeOAuthCarpoolUnlimitedDevices.value && claudeOAuthCarpoolGroupDeviceIDs.value) {
+        newExtra.claude_oauth_carpool_group_device_ids = true
+      }
       updatePayload.carpool_user_ids = carpoolUserIDs.value
       updatePayload.carpool_api_key_ids = carpoolAPIKeys.value.map(k => k.id)
       delete newExtra.claude_oauth_carpool_trusted_only

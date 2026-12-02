@@ -30,6 +30,8 @@ type identityCacheStub struct {
 	singleDeviceStates        map[string]*SingleDeviceSlotState
 	pinnedDeviceBinds         map[string]map[int64]*PinnedDeviceBinding
 	pinnedAccountBinds        map[string]*PinnedAccountBinding
+	platformClock             int64
+	platformScans             int
 }
 
 func (s *identityCacheStub) GetFingerprint(_ context.Context, accountID int64) (*Fingerprint, error) {
@@ -122,10 +124,30 @@ func (s *identityCacheStub) GetOrCreateCarpoolDevice(_ context.Context, accountI
 			r.LastSDKVersion = hints.SDKVersion
 		}
 	}
+	// Models the platform state step of the Redis transaction.
+	applyPlatform := func(r *CarpoolDeviceRecord) error {
+		return ApplyCarpoolPlatformState(r, hints.Platform,
+			func() (int64, error) { s.platformClock++; return s.platformClock, nil },
+			func() ([]*CarpoolDeviceRecord, error) {
+				s.platformScans++
+				prefix := fmt.Sprintf("%d:", accountID)
+				var items []*CarpoolDeviceRecord
+				for key, item := range s.carpoolDevices {
+					if strings.HasPrefix(key, prefix) {
+						cp := *item
+						items = append(items, &cp)
+					}
+				}
+				return items, nil
+			})
+	}
 	if record := s.carpoolDevices[cacheKey]; record != nil {
 		cp := *record
 		cp.LastSeenAt = nowUnix
 		apply(&cp)
+		if err := applyPlatform(&cp); err != nil {
+			return nil, err
+		}
 		s.carpoolDevices[cacheKey] = &cp
 		delete(s.carpoolOverflow, cacheKey)
 		return &cp, nil
@@ -138,6 +160,9 @@ func (s *identityCacheStub) GetOrCreateCarpoolDevice(_ context.Context, accountI
 			LastSeenAt:       nowUnix,
 		}
 		apply(record)
+		if err := applyPlatform(record); err != nil {
+			return nil, err
+		}
 		cp := *record
 		s.carpoolDevices[cacheKey] = &cp
 		delete(s.carpoolOverflow, cacheKey)

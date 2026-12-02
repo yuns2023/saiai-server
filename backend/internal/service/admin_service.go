@@ -2187,6 +2187,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := validateClaudeOAuthSingleDeviceConfig(account); err != nil {
 		return nil, err
 	}
+	if err := validateClaudeOAuthCarpoolGroupDeviceIDs(account); err != nil {
+		return nil, err
+	}
 	// 预计算固定时间重置的下次重置时间
 	if input.CarpoolUserIDs != nil {
 		account.CarpoolUserIDs = *input.CarpoolUserIDs
@@ -2456,6 +2459,9 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 	if err := validateClaudeOAuthSingleDeviceConfig(account); err != nil {
 		return err
 	}
+	if err := validateClaudeOAuthCarpoolGroupDeviceIDs(account); err != nil {
+		return err
+	}
 
 	// Sora apikey 账号的 base_url 必填校验
 	if account.Platform == PlatformSora && account.Type == AccountTypeAPIKey {
@@ -2504,6 +2510,17 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		}
 	}
 	// Checked before any write: a mixed batch changes nothing.
+	if input.Extra != nil {
+		for _, account := range accountsForPinnedDefaults {
+			if account == nil {
+				continue
+			}
+			target := &Account{Platform: account.Platform, Type: account.Type, Extra: mergedExtraMap(account.Extra, input.Extra)}
+			if err := validateClaudeOAuthCarpoolGroupDeviceIDs(target); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if input.ProxyID != nil && *input.ProxyID == 0 {
 		for _, account := range accountsForPinnedDefaults {
 			if account != nil && account.SelfOnboarded {

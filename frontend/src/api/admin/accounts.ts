@@ -229,6 +229,16 @@ export interface ClaudeCarpoolDevice {
   last_runtime?: string
   last_runtime_version?: string
   last_sdk_version?: string
+  /** Platform state used by upstream device grouping (absent = undecided). */
+  platform_family?: string
+  platform_arch?: string
+  platform_major?: string
+  platform_source?: 'self' | 'borrowed' | 'none' | string
+  /** family|major|arch of a decided platform state. */
+  group_key?: string
+  /** The upstream device id under the current config (derived, not observed). */
+  derived_upstream_device_id?: string
+  derived_grouped?: boolean
 }
 
 export interface ClaudeCarpoolOverflowDevice {
@@ -247,6 +257,8 @@ export interface ClaudeCarpoolDeviceOverview {
   /** -1 means no cycle budget; the fixed device limit still applies. */
   admissions_remaining?: number
   unlimited_devices: boolean
+  /** Upstream device grouping by platform is in effect. */
+  group_device_ids?: boolean
   recorded_limit: number
   recorded_count: number
   overflow_count: number

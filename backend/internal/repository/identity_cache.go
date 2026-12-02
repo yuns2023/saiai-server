@@ -248,6 +248,9 @@ func (c *identityCache) getOrCreateAdmissionDevice(ctx context.Context, accountI
 				}
 				record.LastSeenAt = nowUnix
 				applyCarpoolDeviceHints(&record, hints)
+				if err := applyCarpoolPlatformStateTx(ctx, tx, recordedKey, &record, hints.Platform); err != nil {
+					return err
+				}
 				payload, marshalErr := json.Marshal(&record)
 				if marshalErr != nil {
 					return marshalErr
@@ -284,6 +287,10 @@ func (c *identityCache) getOrCreateAdmissionDevice(ctx context.Context, accountI
 					LastSeenAt:       nowUnix,
 				}
 				applyCarpoolDeviceHints(record, hints)
+				// Admission is confirmed here (a full reject never scans).
+				if err := applyCarpoolPlatformStateTx(ctx, tx, recordedKey, record, hints.Platform); err != nil {
+					return err
+				}
 				payload, marshalErr := json.Marshal(record)
 				if marshalErr != nil {
 					return marshalErr
@@ -412,6 +419,41 @@ func applyCarpoolDeviceHints(record *service.CarpoolDeviceRecord, hints service.
 	if hints.SDKVersion != "" {
 		record.LastSDKVersion = hints.SDKVersion
 	}
+}
+
+// applyCarpoolPlatformStateTx applies the request's platform input inside
+// the admission WATCH transaction: the candidate scan reads the watched
+// registry hash (bounded by the finite device limit) and the self-report
+// time is Redis TIME. A failed transaction is retried from a fresh read, so
+// a decision computed in a failed attempt is never used.
+func applyCarpoolPlatformStateTx(ctx context.Context, tx *redis.Tx, recordedKey string, record *service.CarpoolDeviceRecord, in *service.CarpoolPlatformInput) error {
+	if in == nil {
+		return nil
+	}
+	return service.ApplyCarpoolPlatformState(record, in,
+		func() (int64, error) {
+			now, err := tx.Time(ctx).Result()
+			if err != nil {
+				return 0, err
+			}
+			return now.UnixMilli(), nil
+		},
+		func() ([]*service.CarpoolDeviceRecord, error) {
+			values, err := tx.HVals(ctx, recordedKey).Result()
+			if err != nil {
+				return nil, err
+			}
+			items := make([]*service.CarpoolDeviceRecord, 0, len(values))
+			for _, value := range values {
+				var item service.CarpoolDeviceRecord
+				if err := json.Unmarshal([]byte(value), &item); err != nil {
+					// One unreadable record must not block admissions.
+					continue
+				}
+				items = append(items, &item)
+			}
+			return items, nil
+		})
 }
 
 func (c *identityCache) ListCarpoolDevices(ctx context.Context, accountID int64) ([]*service.CarpoolDeviceRecord, error) {
