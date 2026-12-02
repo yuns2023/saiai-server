@@ -76,8 +76,12 @@ func AbortWithError(c *gin.Context, statusCode int, code, message string) {
 }
 
 // markNoRetry tells SDK clients (Claude Code, OpenAI SDKs) not to retry a
-// request blocked by the user's own limit, quota or budget: it does not
-// recover within their retry backoff, and retrying only repeats the error.
+// request blocked by the user's own limit, quota or budget, or by a key that
+// cannot authenticate (missing, unknown or disabled key; missing or inactive
+// user): it does not recover within their retry backoff, and retrying only
+// repeats the error. Without it Claude Code re-sends a 401 ten times over
+// about three minutes, uploading the whole request body each time (measured
+// with 2.1.299 and 2.1.334); clients using apiKeyHelper still retry.
 func markNoRetry(c *gin.Context) {
 	c.Header("x-should-retry", "false")
 }

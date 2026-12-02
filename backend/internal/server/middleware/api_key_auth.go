@@ -72,6 +72,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// 如果所有header都没有API key
 		if apiKeyString == "" {
 			service.MarkOpsLocalAuthRejected(c, service.OpsLocalAuthAPIKeyRequired)
+			markNoRetry(c)
 			AbortWithError(c, 401, "API_KEY_REQUIRED", "API key is required in Authorization header (Bearer scheme), x-api-key header, or x-goog-api-key header")
 			return
 		}
@@ -83,6 +84,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			if errors.Is(err, service.ErrAPIKeyNotFound) {
 				if !errors.Is(err, service.ErrAPIKeyAuthDataIncomplete) {
 					service.MarkOpsLocalAuthRejected(c, service.OpsLocalAuthInvalidAPIKey)
+					markNoRetry(c)
 				}
 				abortInvalidAPIKey(c)
 				return
@@ -98,6 +100,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			apiKey.Status != service.StatusAPIKeyExpired &&
 			apiKey.Status != service.StatusAPIKeyQuotaExhausted {
 			markOpsDisabledAPIKey(c, apiKey)
+			markNoRetry(c)
 			AbortWithError(c, 401, "API_KEY_DISABLED", "API key is disabled")
 			return
 		}
@@ -115,6 +118,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		// 检查关联的用户
 		if apiKey.User == nil {
+			markNoRetry(c)
 			AbortWithError(c, 401, "USER_NOT_FOUND", "User associated with API key not found")
 			return
 		}
@@ -132,6 +136,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			if apiKey.User.ID > 0 && apiKey.User.ID == apiKey.UserID && apiKey.User.Status == service.StatusDisabled {
 				service.MarkOpsLocalAuthRejected(c, service.OpsLocalAuthUserInactive)
 			}
+			markNoRetry(c)
 			AbortWithError(c, 401, "USER_INACTIVE", "User account is not active")
 			return
 		}
