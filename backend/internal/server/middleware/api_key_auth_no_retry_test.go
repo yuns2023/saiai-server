@@ -65,7 +65,7 @@ func TestAPIKeyAuthPermanentRejectionsAreNotRetried(t *testing.T) {
 		w := send(tc.path, tc.key)
 		require.Equal(t, http.StatusUnauthorized, w.Code, tc.name)
 		require.Contains(t, w.Body.String(), tc.code, tc.name)
-		require.Equal(t, "false", w.Header().Get("x-should-retry"), tc.name)
+		require.Equal(t, "false", w.Result().Header.Get("x-should-retry"), tc.name)
 	}
 
 	// A key whose owner cannot be loaded is reported as incomplete auth data,
@@ -73,15 +73,15 @@ func TestAPIKeyAuthPermanentRejectionsAreNotRetried(t *testing.T) {
 	w := send("/v1/messages", "key-no-user")
 	require.Equal(t, http.StatusUnauthorized, w.Code)
 	require.Contains(t, w.Body.String(), "INVALID_API_KEY")
-	require.Empty(t, w.Header().Get("x-should-retry"))
+	require.Empty(t, w.Result().Header.Get("x-should-retry"))
 
 	// Success and the unchanged 403 paths carry no retry hint.
 	w = send("/v1/messages", "key-ok")
 	require.Equal(t, http.StatusOK, w.Code)
-	require.Empty(t, w.Header().Get("x-should-retry"))
+	require.Empty(t, w.Result().Header.Get("x-should-retry"))
 	group.Status = "inactive"
 	w = send("/v1/messages", "key-ok")
 	require.Equal(t, http.StatusForbidden, w.Code)
 	require.Contains(t, w.Body.String(), "GROUP_INACTIVE")
-	require.Empty(t, w.Header().Get("x-should-retry"))
+	require.Empty(t, w.Result().Header.Get("x-should-retry"))
 }
