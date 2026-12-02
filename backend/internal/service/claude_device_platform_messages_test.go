@@ -304,7 +304,15 @@ func TestClaudeDevicePlatformMessages_UnusableBodyNeverWritesState(t *testing.T)
 	conflicting := "# Environment\n - Platform: win32\n - Platform: darwin\n - OS Version: Windows 11 Pro 10.0.26200\n"
 	partial := "# Environment\n - Platform: win32\n"
 	longValue := "# Environment\n - Platform: win32\n - OS Version: Windows 11 Pro 10.0.26200" + strings.Repeat(" x", claudeDevicePlatformMaxLineBytes) + "\n"
-	for name, text := range map[string]string{"conflict": conflicting, "partial": partial, "long value line": longValue} {
+	emptyThenPlatform := "# Environment\n - Platform:\n - Platform: win32\n - OS Version: Windows 11 Pro 10.0.26200\n"
+	platformThenEmpty := "# Environment\n - Platform: win32\n - Platform:\n - OS Version: Windows 11 Pro 10.0.26200\n"
+	emptyThenOSVersion := "# Environment\n - Platform: win32\n - OS Version:\n - OS Version: Windows 11 Pro 10.0.26200\n"
+	osVersionThenEmpty := "# Environment\n - Platform: win32\n - OS Version: Windows 11 Pro 10.0.26200\n - OS Version:\n"
+	for name, text := range map[string]string{
+		"conflict": conflicting, "partial": partial, "long value line": longValue,
+		"empty then platform": emptyThenPlatform, "platform then empty": platformThenEmpty,
+		"empty then os version": emptyThenOSVersion, "os version then empty": osVersionThenEmpty,
+	} {
 		got := cdpParseBody(t, headers, cdpFixtureBody(t, cdpFixtureUser("hi"), map[string]any{"role": "system", "content": text}))
 		require.True(t, got.BodyUndetermined, name)
 		require.False(t, got.BodyFound, name)

@@ -565,7 +565,11 @@ func scanClaudeEnvironmentSections(text string) claudeEnvironmentSectionsResult 
 		case isPlatform:
 			value := strings.TrimSpace(strings.TrimPrefix(trimmed, "Platform:"))
 			current.data = true
-			if current.platform == "" {
+			if value == "" {
+				// An empty value is never a usable field, and it must not
+				// let a later line of the same field look like the first.
+				current.bad = true
+			} else if current.platform == "" {
 				current.platform = value
 			} else if value != current.platform {
 				current.bad = true
@@ -573,7 +577,11 @@ func scanClaudeEnvironmentSections(text string) claudeEnvironmentSectionsResult 
 		case isOSVersion:
 			value := strings.TrimSpace(strings.TrimPrefix(trimmed, "OS Version:"))
 			current.data = true
-			if current.osVersion == "" {
+			if value == "" {
+				// An empty value is never a usable field, and it must not
+				// let a later line of the same field look like the first.
+				current.bad = true
+			} else if current.osVersion == "" {
 				current.osVersion = value
 			} else if value != current.osVersion {
 				current.bad = true
