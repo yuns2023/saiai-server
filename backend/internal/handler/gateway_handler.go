@@ -2748,6 +2748,11 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		// 错误响应已在 ForwardCountTokens 中处理
 		return
 	}
+	if status := c.Writer.Status(); status < 200 || status >= 300 {
+		// ForwardCountTokens answered an expected non-2xx without an error
+		// (e.g. upstream does not support count_tokens): not a success.
+		return
+	}
 	usageSessionID := service.ResolveClaudeUsageSessionID(parsedReq.MetadataUserID, c.GetHeader("X-Claude-Code-Session-Id"))
 	result := &service.ForwardResult{
 		Model:    parsedReq.Model,
