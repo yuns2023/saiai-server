@@ -8356,6 +8356,20 @@ func isCountTokensUnsupported404(statusCode int, body []byte) bool {
 	return strings.Contains(msg, "count_tokens") && strings.Contains(msg, "not found")
 }
 
+// isCountTokensCapabilityRefusal404 matches only an explicit capability
+// refusal from an upstream gateway of this family ("count_tokens endpoint is
+// not supported for this group/platform/..."). Unlike the broader
+// isCountTokensUnsupported404 it never matches a 404 that merely echoes the
+// request path (e.g. a misconfigured base_url), so it is safe to keep such a
+// response out of account error handling and Ops error logs.
+func isCountTokensCapabilityRefusal404(statusCode int, body []byte) bool {
+	if statusCode != http.StatusNotFound {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(body)))
+	return strings.Contains(msg, "count_tokens endpoint is not supported")
+}
+
 func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account) (*ForwardResult, error) {
 	return s.handleErrorResponseForModel(ctx, resp, c, account, "")
 }
@@ -10772,6 +10786,18 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 
 	// 处理错误响应
 	if resp.StatusCode >= 400 {
+		// API Key 中转明确拒绝 count_tokens（例如上游分组不提供该能力）时返回 404，
+		// 客户端按设计回退到本地估算：不是账号故障，不标记账号、不记 Ops 错误。
+		// 只认明确的能力拒绝文案；回显请求路径的 404（如 base_url 配错）仍按错误处理。
+		if account.Type == AccountTypeAPIKey && isCountTokensCapabilityRefusal404(resp.StatusCode, respBody) {
+			c.Set(OpsSkipPassthroughKey, true)
+			logger.LegacyPrintf("service.gateway",
+				"[count_tokens] Upstream does not support count_tokens (404), returning 404: account=%d name=%s msg=%s",
+				account.ID, account.Name, truncateString(sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody))), 512))
+			s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported by upstream")
+			return nil
+		}
+
 		// 标记账号状态（429/529等）
 		s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
 
@@ -10884,7 +10910,14 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 		// 中转站不支持 count_tokens 端点时（404），返回 404 让客户端 fallback 到本地估算。
 		// 仅在错误消息明确指向 count_tokens endpoint 不存在时生效，避免误吞其他 404（如错误 base_url）。
 		// 返回 nil 避免 handler 层记录为错误，也不设置 ops 上游错误上下文。
-		if isCountTokensUnsupported404(resp.StatusCode, respBody) {
+		// 明确的能力拒绝（count_tokens endpoint is not supported ...）同样回 404，
+		// 且不是故障，跳过 Ops 错误日志（否则中间件会记成 P2 internal 行）；
+		// 仅凭路径回显匹配的 404 仍保留 Ops 可见性。
+		capabilityRefusal := isCountTokensCapabilityRefusal404(resp.StatusCode, respBody)
+		if capabilityRefusal || isCountTokensUnsupported404(resp.StatusCode, respBody) {
+			if capabilityRefusal {
+				c.Set(OpsSkipPassthroughKey, true)
+			}
 			logger.LegacyPrintf("service.gateway",
 				"[count_tokens] Upstream does not support count_tokens (404), returning 404: account=%d name=%s msg=%s",
 				account.ID, account.Name, truncateString(upstreamMsg, 512))
