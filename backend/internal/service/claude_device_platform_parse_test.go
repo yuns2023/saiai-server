@@ -148,7 +148,12 @@ func TestClaudeDevicePlatformParse_DarwinMajors(t *testing.T) {
 		"Darwin 20.1.0": "11",
 		"Darwin 24.3.0": "15",
 		"Darwin 25.0.0": "26",
-		"Darwin 30.0.0": "",
+		"Darwin 26.1.0": "27",
+		"Darwin 27.2.0": "28",
+		"Darwin 27.2":   "28",
+		"Darwin 60.0.0": "61",
+		"Darwin 61.0.0": "",
+		"Darwin 027.2":  "28",
 		"Darwin 18.7.0": "",
 		"Darwin 1234.0": "",
 		"Darwin":        "",
@@ -157,6 +162,22 @@ func TestClaudeDevicePlatformParse_DarwinMajors(t *testing.T) {
 	for osVersion, want := range cases {
 		got, _ := normalizeClaudeDevicePlatform(cdpHeaders("MacOS", "arm64"), cdpEnvBlock("darwin", osVersion))
 		require.Equal(t, want, got.Major, osVersion)
+	}
+}
+
+func TestClaudeDeviceMacOSMajorKnown(t *testing.T) {
+	for _, major := range []string{"10.15", "11", "15", "26", "27", "28", "61"} {
+		require.True(t, isKnownClaudeDeviceMacOSMajor(major), major)
+		require.True(t, isValidCarpoolPlatformMajor(ClaudeDevicePlatformFamilyMacOS, major), major)
+	}
+	for _, major := range []string{"", "9", "16", "25", "62", "027", "26.0", "x"} {
+		require.False(t, isKnownClaudeDeviceMacOSMajor(major), major)
+	}
+	// Every value the parser produces is accepted by the validator.
+	for n := 0; n < 200; n++ {
+		if m := claudeDeviceMacOSMajorFromDarwin(n); m != "" {
+			require.True(t, isKnownClaudeDeviceMacOSMajor(m), n)
+		}
 	}
 }
 

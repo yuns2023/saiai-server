@@ -61,7 +61,7 @@ Platform sample:
   found but is unusable (conflict, partial, empty value, over-long line, line
   cap) is never skipped in favour of an older one. Captured shapes (2026-11-20): `Darwin 24.3.0` (macOS 15.3.1),
   `Windows 11 Pro 10.0.26200`, `Linux 7.0.0-43-generic`.
-  - macOS: Darwin 19→10.15, 20–24→11–15, 25→26; other values unknown.
+  - macOS: Darwin 19→10.15, 20–24→11–15; from Darwin 25 the macOS major is Darwin + 1 (25→26, 27→28) up to Darwin 60; other values unknown.
   - Windows: NT build from `10.0.<build>`, ≥22000→11, 10240–21999→10; the
     product-name text is ignored (older runtimes report Win11 as "Windows 10").
   - Linux: no major (the line is the kernel, not the distribution version).
