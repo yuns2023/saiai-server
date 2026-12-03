@@ -103,11 +103,7 @@ func isKnownCarpoolPlatformArch(arch string) bool {
 func isValidCarpoolPlatformMajor(family, major string) bool {
 	switch family {
 	case ClaudeDevicePlatformFamilyMacOS:
-		for _, known := range claudeDevicePlatformDarwinMajors {
-			if major == known {
-				return true
-			}
-		}
+		return isKnownClaudeDeviceMacOSMajor(major)
 	case ClaudeDevicePlatformFamilyWindows:
 		return major == "10" || major == "11"
 	}

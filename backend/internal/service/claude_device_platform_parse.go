@@ -38,7 +38,7 @@ const (
 )
 
 // claudeDevicePlatformDarwinMajors maps the Darwin kernel major to the macOS
-// marketing major. Anything not listed is unknown.
+// marketing major for releases before the year-based numbering.
 var claudeDevicePlatformDarwinMajors = map[int]string{
 	19: "10.15",
 	20: "11",
@@ -46,7 +46,36 @@ var claudeDevicePlatformDarwinMajors = map[int]string{
 	22: "13",
 	23: "14",
 	24: "15",
-	25: "26",
+}
+
+// Since macOS 26 (Darwin 25) the macOS major is the Darwin major + 1, so new
+// releases are known without a table update (2026-12: real Macs already send
+// "Darwin 27.2"). Above the bound the value is treated as unknown (an
+// engineering limit, not a verified mapping).
+const (
+	claudeDevicePlatformDarwinYearFirst = 25
+	claudeDevicePlatformDarwinYearLast  = 60
+)
+
+// claudeDeviceMacOSMajorFromDarwin returns the macOS major of a Darwin
+// kernel major, or "" when unknown.
+func claudeDeviceMacOSMajorFromDarwin(n int) string {
+	if n >= claudeDevicePlatformDarwinYearFirst && n <= claudeDevicePlatformDarwinYearLast {
+		return strconv.Itoa(n + 1)
+	}
+	return claudeDevicePlatformDarwinMajors[n]
+}
+
+// isKnownClaudeDeviceMacOSMajor reports whether major is a value
+// claudeDeviceMacOSMajorFromDarwin can produce.
+func isKnownClaudeDeviceMacOSMajor(major string) bool {
+	for _, known := range claudeDevicePlatformDarwinMajors {
+		if major == known {
+			return true
+		}
+	}
+	n, ok := parseClaudeDeviceVersionNumber(major, 3)
+	return ok && strconv.Itoa(n) == major && n >= claudeDevicePlatformDarwinYearFirst+1 && n <= claudeDevicePlatformDarwinYearLast+1
 }
 
 // ClaudeDevicePlatformSample is the normalized platform of one request.
@@ -249,7 +278,7 @@ func claudeDeviceMajorFromOSVersion(family, value string) string {
 		if !ok {
 			return ""
 		}
-		return claudeDevicePlatformDarwinMajors[n]
+		return claudeDeviceMacOSMajorFromDarwin(n)
 	case ClaudeDevicePlatformFamilyWindows:
 		// "Windows 11 Pro 10.0.26200": only the NT build counts; the
 		// marketing text is not trusted. Server editions are unknown.

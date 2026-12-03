@@ -159,7 +159,7 @@ func TestClaudeDevicePlatformMessages_ConflictAndMissingHeader(t *testing.T) {
 	require.Equal(t, &CarpoolPlatformInput{Family: "linux", Arch: "x64", SelfReport: true}, carpoolPlatformInputFromResult(linux))
 
 	// Unknown Darwin major: eligible, but not a self-report.
-	future := cdpParseBody(t, map[string]string{"os": "MacOS", "arch": "arm64"}, cdpFixtureBody(t, cdpFixtureUser("hi"), cdpFixtureEnvString("darwin", "Darwin 40.0.0")))
+	future := cdpParseBody(t, map[string]string{"os": "MacOS", "arch": "arm64"}, cdpFixtureBody(t, cdpFixtureUser("hi"), cdpFixtureEnvString("darwin", "Darwin 99.0.0")))
 	require.Equal(t, &CarpoolPlatformInput{Family: "macos", Arch: "arm64"}, carpoolPlatformInputFromResult(future))
 }
 
