@@ -276,13 +276,26 @@ function rereadAfterTransfer(): void {
   earningsStale.value = true
   void loadEarnings()
 }
-watch(() => hosted.settledSeq, rereadAfterTransfer)
-// A transfer record that goes away without a settled outcome here (an unreadable record cleared after
-// checking the ledger, or one removed by another tab): the old figures are not trusted either.
+/** A settled outcome was seen since the current record appeared: its read is already under way. */
+let settledSinceRecord = false
+// Defined before the record watcher below, so in one flush it runs first.
+watch(
+  () => hosted.settledSeq,
+  () => {
+    settledSinceRecord = true
+    rereadAfterTransfer()
+  }
+)
+// A transfer record that goes away without a settled outcome (an unreadable record cleared after checking the
+// ledger): the old figures are not trusted either. After a settled one the read is already under way: none more.
 watch(
   () => hosted.pendingUnreadable || hosted.pendingConvert !== null,
   (now, before) => {
-    if (before && !now) rereadAfterTransfer()
+    if (now && !before) settledSinceRecord = false
+    if (before && !now) {
+      if (!settledSinceRecord) rereadAfterTransfer()
+      settledSinceRecord = false
+    }
   }
 )
 

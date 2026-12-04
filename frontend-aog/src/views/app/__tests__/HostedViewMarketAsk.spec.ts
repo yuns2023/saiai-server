@@ -119,7 +119,8 @@ describe('HostedView free pricing (自由价)', () => {
     expect(card(w).get('[data-testid=market-tier-price-4]').text()).toBe('固定价 ×1.6')
     expect(card(w).get('[data-testid=market-tier-price-7]').text()).toBe('自由价（区间 0.20–0.60，步长 0.05）')
     // The rules are one line on top with the owner terms (the long per-case rules live there, not here or on the card).
-    expect(w.get('[data-testid=hosted-rules]').text()).toBe('共享时，买家按你的卖价使用这个号。共享 / 自用每 24 小时可切换一次。号主条款')
+    // Mixed plan (fixed and own-price both pickable): the neutral wording.
+    expect(w.get('[data-testid=hosted-rules]').text()).toBe('共享时，其他用户可以使用这个号。共享 / 自用每 24 小时可切换一次。号主条款')
     expect(w.get('[data-testid=hosted-rules] [data-testid=hosted-terms-link]').attributes('href')).toBe('/terms')
     expect(card(w).find('[data-testid=hosted-rules]').exists()).toBe(false)
 
