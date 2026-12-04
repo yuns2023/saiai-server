@@ -197,7 +197,7 @@ async function submit(): Promise<void> {
     <SocialSignIn v-if="enabled" :redirect="route.query.redirect" />
 
     <p class="mt-6 border-t border-rule-soft pt-4 text-sm text-ink-2">
-      {{ t('auth.haveAccount') }} <RouterLink to="/login">{{ t('auth.signIn') }}</RouterLink>
+      {{ t('auth.haveAccount') }} <RouterLink :to="{ path: '/login', query: route.query.redirect ? { redirect: route.query.redirect } : {} }">{{ t('auth.signIn') }}</RouterLink>
     </p>
   </AuthFrame>
 </template>
