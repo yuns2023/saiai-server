@@ -59,6 +59,8 @@ func TestMaintenanceModeBlocksBusinessRequestsAndKeepsRecoveryRoutes(t *testing.
 	}
 	r.GET("/health", func(c *gin.Context) { c.Status(http.StatusOK) })
 	r.GET("/api/v1/settings/public", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.GET("/api/v1/status", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.GET("/api/v1/status/extra", func(c *gin.Context) { c.Status(http.StatusOK) })
 	r.GET("/api/v1/admin/settings", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	for _, path := range []string{
@@ -95,7 +97,15 @@ func TestMaintenanceModeBlocksBusinessRequestsAndKeepsRecoveryRoutes(t *testing.
 		}
 	}
 
-	for _, path := range []string{"/health", "/api/v1/settings/public", "/api/v1/admin/settings"} {
+	// Only the exact status page path is exempt (it reports the maintenance
+	// itself and keeps its own site switch).
+	statusSub := httptest.NewRecorder()
+	r.ServeHTTP(statusSub, httptest.NewRequest(http.MethodGet, "/api/v1/status/extra", nil))
+	if statusSub.Code != http.StatusServiceUnavailable {
+		t.Errorf("/api/v1/status/extra status=%d, want 503", statusSub.Code)
+	}
+
+	for _, path := range []string{"/health", "/api/v1/settings/public", "/api/v1/status", "/api/v1/admin/settings"} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK {

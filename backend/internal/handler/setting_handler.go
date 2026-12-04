@@ -74,6 +74,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		MaintenanceModeEnabled:           settings.MaintenanceModeEnabled,
 		MaintenanceMessage:               settings.MaintenanceMessage,
 		AITPInstallCodeEnabled:           settings.AITPInstallCodeEnabled,
+		StatusPageEnabled:                settings.StatusPageEnabled,
 		Version:                          h.version,
 	})
 }

@@ -443,6 +443,10 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		// 529过载冷却配置
 		adminSettings.GET("/overload-cooldown", h.Admin.Setting.GetOverloadCooldownSettings)
 		adminSettings.PUT("/overload-cooldown", h.Admin.Setting.UpdateOverloadCooldownSettings)
+		// Public status page notice (own route: a settings save never writes it)
+		adminSettings.GET("/status-notice", h.Admin.Setting.GetStatusNotice)
+		adminSettings.PUT("/status-notice", h.Admin.Setting.UpdateStatusNotice)
+		adminSettings.DELETE("/status-notice", h.Admin.Setting.DeleteStatusNotice)
 	}
 }
 

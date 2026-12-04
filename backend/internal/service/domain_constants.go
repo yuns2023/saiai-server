@@ -324,6 +324,12 @@ const (
 	// One-time AITP install codes on the Key page (see aitp_install_code_service.go).
 	// Default off: the Key page keeps the full install command.
 	SettingKeyAITPInstallCodeEnabled = "aitp_install_code_enabled"
+
+	// Public status page GET /api/v1/status (see status_page_service.go).
+	// Default off: the route answers 404. The notice (JSON, StatusNotice) has
+	// its own admin route so an ordinary settings save never writes it.
+	SettingKeyStatusPageEnabled = "status_page_enabled"
+	SettingKeyStatusNotice      = "status_notice"
 )
 
 // AdminAPIKeyPrefix is the prefix for admin API keys (distinct from user "sk-" keys).

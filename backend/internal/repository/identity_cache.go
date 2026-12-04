@@ -1139,8 +1139,16 @@ func readCarpoolAdmissionBudget(ctx context.Context, reader redis.Cmdable, key s
 	if err != nil && err != redis.Nil {
 		return nil, err
 	}
+	return carpoolAdmissionBudgetFromRaw(raw, err == nil, policy)
+}
+
+// carpoolAdmissionBudgetFromRaw applies the stored budget (found = the key
+// exists) to the account's current policy: a missing or older generation is a
+// fresh cycle, the same generation keeps its usage with the edited quota, a
+// newer stored generation is returned as is (the caller refuses it).
+func carpoolAdmissionBudgetFromRaw(raw string, found bool, policy service.CarpoolAdmissionPolicy) (*carpoolAdmissionBudget, error) {
 	budget := &carpoolAdmissionBudget{}
-	if err == nil {
+	if found {
 		if err := json.Unmarshal([]byte(raw), budget); err != nil {
 			return nil, err
 		}

@@ -125,6 +125,8 @@ type SystemSettings struct {
 
 	// The Key page offers one-time AITP install codes (default off).
 	AITPInstallCodeEnabled bool
+	// The public status page /api/v1/status is served (default off = 404).
+	StatusPageEnabled bool
 }
 
 type DefaultSubscriptionSetting struct {
@@ -166,6 +168,7 @@ type PublicSettings struct {
 	MaintenanceModeEnabled bool
 	MaintenanceMessage     string
 	AITPInstallCodeEnabled bool
+	StatusPageEnabled      bool
 	Version                string
 }
 

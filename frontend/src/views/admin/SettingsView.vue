@@ -1215,6 +1215,25 @@
               </div>
             </div>
 
+            <!-- Public status page (GET /api/v1/status); the notice has its own route -->
+            <div class="rounded-lg border border-gray-200 p-4 dark:border-dark-700">
+              <div class="flex items-center justify-between gap-4">
+                <div>
+                  <h3 class="text-sm font-medium text-gray-900 dark:text-white">
+                    {{ t('admin.settings.site.statusPage') }}
+                  </h3>
+                  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t('admin.settings.site.statusPageHint') }}
+                  </p>
+                </div>
+                <label class="toggle">
+                  <input v-model="form.status_page_enabled" type="checkbox" data-testid="status-page-enabled" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+              <StatusNoticeSettings class="mt-4 border-t border-gray-200 pt-4 dark:border-dark-700" />
+            </div>
+
             <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
               <div>
                 <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -1838,6 +1857,7 @@ import SocialOAuthSettingsCard from '@/components/admin/SocialOAuthSettingsCard.
 import ImageUpload from '@/components/common/ImageUpload.vue'
 import ChatGPTBillingSettings from '@/components/admin/ChatGPTBillingSettings.vue'
 import JevSettings from '@/components/admin/JevSettings.vue'
+import StatusNoticeSettings from '@/components/admin/StatusNoticeSettings.vue'
 import BackupSettings from '@/views/admin/BackupView.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores'
@@ -2011,6 +2031,7 @@ const form = reactive<SettingsForm>({
   client_brand_name: '',
   client_setup_command: '',
   aitp_install_code_enabled: false,
+  status_page_enabled: false,
   hosted_self_onboard_enabled: false,
   hosted_self_onboard_exchange_proxy_id: 0,
   hosted_self_fee_rate: 0.1,
@@ -2553,6 +2574,7 @@ async function saveSettings() {
       client_brand_name: form.client_brand_name,
       client_setup_command: form.client_setup_command,
       aitp_install_code_enabled: form.aitp_install_code_enabled,
+      status_page_enabled: form.status_page_enabled,
       hosted_self_onboard_enabled: form.hosted_self_onboard_enabled,
       hosted_self_onboard_exchange_proxy_id: form.hosted_self_onboard_exchange_proxy_id,
       hosted_self_fee_rate: form.hosted_self_fee_rate,

@@ -126,6 +126,7 @@ type SystemSettings struct {
 
 	// One-time AITP install codes on the Key page (default off).
 	AITPInstallCodeEnabled bool `json:"aitp_install_code_enabled"`
+	StatusPageEnabled      bool `json:"status_page_enabled"`
 }
 
 type DefaultSubscriptionSetting struct {
@@ -165,6 +166,7 @@ type PublicSettings struct {
 	MaintenanceModeEnabled           bool             `json:"maintenance_mode_enabled"`
 	MaintenanceMessage               string           `json:"maintenance_message"`
 	AITPInstallCodeEnabled           bool             `json:"aitp_install_code_enabled"`
+	StatusPageEnabled                bool             `json:"status_page_enabled"`
 	Version                          string           `json:"version"`
 }
 

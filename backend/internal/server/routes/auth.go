@@ -96,6 +96,12 @@ func RegisterAuthRoutes(
 		settings.GET("/public", h.Setting.GetPublicSettings)
 	}
 
+	// Public status page (no auth; 404 unless status_page_enabled). In-process
+	// per-IP limit: no Redis dependency, so a Redis outage still shows the
+	// notice and "unknown" instead of failing closed.
+	statusLimiter := middleware.NewLocalIPRateLimiter(60, time.Minute)
+	v1.GET("/status", statusLimiter.Middleware(), h.Status.Get)
+
 	// 需要认证的当前用户信息
 	authenticated := v1.Group("")
 	authenticated.Use(gin.HandlerFunc(jwtAuth))

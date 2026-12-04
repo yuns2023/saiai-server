@@ -10,9 +10,10 @@ import (
 )
 
 // MaintenanceMode rejects new business/API requests while a deployment is in
-// progress. The public settings endpoint and admin settings endpoint remain
-// reachable so the UI can render the message and an administrator can recover
-// the service without restarting it.
+// progress. The public settings endpoint, the public status page (it reports
+// the maintenance itself, behind its own site switch) and admin settings
+// endpoint remain reachable so the UI can render the message and an
+// administrator can recover the service without restarting it.
 func MaintenanceMode(settingService *service.SettingService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
@@ -55,5 +56,6 @@ func isMaintenanceBusinessPath(path string) bool {
 func isMaintenanceAllowedPath(path string) bool {
 	return path == "/api/event_logging/batch" ||
 		path == "/api/v1/settings/public" ||
+		path == "/api/v1/status" ||
 		(path == "/api/v1/admin/settings" || strings.HasPrefix(path, "/api/v1/admin/settings/"))
 }

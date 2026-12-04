@@ -223,6 +223,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ClientBrandName:                      settings.ClientBrandName,
 		ClientSetupCommand:                   settings.ClientSetupCommand,
 		AITPInstallCodeEnabled:               settings.AITPInstallCodeEnabled,
+		StatusPageEnabled:                    settings.StatusPageEnabled,
 	})
 }
 
@@ -358,6 +359,8 @@ type UpdateSettingsRequest struct {
 
 	// One-time AITP install codes on the Key page; nil = keep the stored value.
 	AITPInstallCodeEnabled *bool `json:"aitp_install_code_enabled"`
+	// Public status page switch; nil = keep the stored value.
+	StatusPageEnabled *bool `json:"status_page_enabled"`
 }
 
 // UpdateSettings 更新系统设置
@@ -754,8 +757,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	aitpInstallCodeEnabled := previousSettings.AITPInstallCodeEnabled
+	statusPageEnabled := previousSettings.StatusPageEnabled
 	if req.AITPInstallCodeEnabled != nil {
 		aitpInstallCodeEnabled = *req.AITPInstallCodeEnabled
+	}
+	if req.StatusPageEnabled != nil {
+		statusPageEnabled = *req.StatusPageEnabled
 	}
 
 	settings := &service.SystemSettings{
@@ -833,6 +840,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ClientBrandName:             clientBrandName,
 		ClientSetupCommand:          clientSetupCommand,
 		AITPInstallCodeEnabled:      aitpInstallCodeEnabled,
+		StatusPageEnabled:           statusPageEnabled,
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled
@@ -982,6 +990,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ClientBrandName:                      updatedSettings.ClientBrandName,
 		ClientSetupCommand:                   updatedSettings.ClientSetupCommand,
 		AITPInstallCodeEnabled:               updatedSettings.AITPInstallCodeEnabled,
+		StatusPageEnabled:                    updatedSettings.StatusPageEnabled,
 	})
 }
 
@@ -1114,6 +1123,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.AITPInstallCodeEnabled != after.AITPInstallCodeEnabled {
 		changed = append(changed, "aitp_install_code_enabled")
+	}
+	if before.StatusPageEnabled != after.StatusPageEnabled {
+		changed = append(changed, "status_page_enabled")
 	}
 	if before.SiteLogo != after.SiteLogo {
 		changed = append(changed, "site_logo")
@@ -1624,4 +1636,70 @@ func (h *SettingHandler) syntheticEmailCollision(ctx context.Context, label stri
 			label, n, provider.SyntheticEmailDomain())
 	}
 	return ""
+}
+
+// StatusNoticeView is the public status page notice as the admin edits it
+// (bounds in UTC RFC 3339, null = open).
+type StatusNoticeView struct {
+	Text     string     `json:"text"`
+	StartsAt *time.Time `json:"starts_at"`
+	EndsAt   *time.Time `json:"ends_at"`
+}
+
+func statusNoticeView(n *service.StatusNotice) *StatusNoticeView {
+	if n == nil {
+		return nil
+	}
+	v := &StatusNoticeView{Text: n.Text}
+	if n.StartsAt != nil {
+		t := n.StartsAt.UTC()
+		v.StartsAt = &t
+	}
+	if n.EndsAt != nil {
+		t := n.EndsAt.UTC()
+		v.EndsAt = &t
+	}
+	return v
+}
+
+// GetStatusNotice returns the stored status page notice (null = none).
+// GET /api/v1/admin/settings/status-notice
+func (h *SettingHandler) GetStatusNotice(c *gin.Context) {
+	notice, err := h.settingService.GetStatusNotice(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, statusNoticeView(notice))
+}
+
+// UpdateStatusNotice stores the notice published on the public status page
+// (own route: an ordinary settings save never writes it).
+// PUT /api/v1/admin/settings/status-notice
+func (h *SettingHandler) UpdateStatusNotice(c *gin.Context) {
+	var req StatusNoticeView
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	notice, err := h.settingService.SetStatusNotice(c.Request.Context(), &service.StatusNotice{
+		Text:     req.Text,
+		StartsAt: req.StartsAt,
+		EndsAt:   req.EndsAt,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, statusNoticeView(notice))
+}
+
+// DeleteStatusNotice clears the status page notice.
+// DELETE /api/v1/admin/settings/status-notice
+func (h *SettingHandler) DeleteStatusNotice(c *gin.Context) {
+	if err := h.settingService.ClearStatusNotice(c.Request.Context()); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, nil)
 }
