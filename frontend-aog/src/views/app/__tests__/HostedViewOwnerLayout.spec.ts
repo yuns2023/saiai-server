@@ -31,6 +31,7 @@ vi.mock('@/api/market', () => ({ marketApi: market }))
 
 import HostedView from '../HostedView.vue'
 import { hostedRouter } from './hostedTestRouter'
+import { useHostedStore } from '@/stores/hosted'
 
 const ON: SelfOnboardConfig = { enabled: true, exchange_proxy_configured: true, max_pending: 3 }
 
@@ -226,6 +227,85 @@ describe('HostedView owner layout', () => {
       // 查看调用记录 is not an account write: still open.
       expect(menu.get('[data-testid=hosted-view-usage-13]').attributes('disabled')).toBeUndefined()
       expect(hosted.setOwnerState).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('review fixes', () => {
+    it('the menu keeps focus inside when a list re-read replaces the focused item (Pause becomes Resume)', async () => {
+      const w = await mountView('zh')
+      await w.get('[data-testid=hosted-more-12]').trigger('click')
+      await flushPromises()
+      const menu = w.get('[data-testid=hosted-more-menu-12]')
+      await menu.trigger('keydown', { key: 'ArrowDown' })
+      expect(document.activeElement).toBe(w.get('[data-testid=hosted-pause]').element)
+      hosted.listOwnedAccounts.mockResolvedValue([account({ status: 'paused', owner_paused: true })])
+      await useHostedStore().reload()
+      await flushPromises()
+      expect(w.find('[data-testid=hosted-pause]').exists()).toBe(false)
+      expect(w.get('[data-testid=hosted-more-menu-12]').element.contains(document.activeElement)).toBe(true)
+      await w.get('[data-testid=hosted-more-menu-12]').trigger('keydown', { key: 'Escape' })
+      expect(document.activeElement).toBe(w.get('[data-testid=hosted-more-12]').element)
+    })
+
+    it('a listed price whose range is unknown still says so (never hidden)', async () => {
+      // The listed tier is no longer in the plan's list: its range is unknown.
+      const w = await mountView('en')
+      w.unmount()
+      market.getListing.mockImplementation(() => Promise.resolve(view({ allowed_tiers: [] })))
+      setActivePinia(createPinia())
+      router = await hostedRouter()
+      const again = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(again.get('[data-testid=market-ask-current-range]').text()).toContain('price range set by the site')
+    })
+
+    it('one own-price tier that is gone: its reason still shows next to the price form', async () => {
+      market.getListing.mockImplementation(() => Promise.resolve(view()))
+      const w = await mountView('zh')
+      w.unmount()
+      const gone = view({
+        status: 'unlisted',
+        mode: 'self_use',
+        selected_group_id: null,
+        can_list: false,
+        can_unlist: false,
+        ask_rate: null,
+        ask_rank: null,
+        ask_rank_total: null,
+        allowed_tiers: [{ group_id: 7, name: 'Max', rate_multiplier: 1, available: false, admin_member: false, pricing: 'ask', ask_min: '0.0300', ask_max: '0.3000', ask_step: '0.0100' }]
+      })
+      market.getListing.mockImplementation(() => Promise.resolve(gone))
+      setActivePinia(createPinia())
+      router = await hostedRouter()
+      const again = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(again.get('[data-testid=market-sell-tier]').text()).toContain('档位已停用')
+      expect((again.get('[data-testid=market-share]').element as HTMLButtonElement).disabled).toBe(true)
+    })
+
+    it('the exact switch shows the earnings summary and the total in full (exact decimal sum)', async () => {
+      const w = await mountView('en')
+      await w.get('[data-testid=accounts-exact]').setValue(true)
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('$23.4012')
+      expect(w.get('[data-testid=hosted-earnings-frozen]').text()).toBe('$11.8195')
+      await w.get('[data-testid=hosted-tab-earnings]').trigger('click')
+      await flushPromises()
+      expect(w.get('[data-testid=earnings-total]').text()).toBe('$75.2207')
+    })
+
+    it('fixed-price only: the rules line does not say "your price"', async () => {
+      market.getListing.mockImplementation(() => Promise.resolve(view({ allowed_tiers: [{ group_id: 7, name: 'Max', rate_multiplier: 1.6, available: true, admin_member: false, pricing: 'fixed' }], ask_rate: null, ask_rank: null, ask_rank_total: null })))
+      hosted.listOwnedAccounts.mockResolvedValue([account()])
+      hosted.listApplications.mockResolvedValue([])
+      hosted.selfOnboardConfig.mockResolvedValue(ON)
+      market.earnings.mockResolvedValue({ frozen: '0', available: '0', converted_total: '0', min_convert: '1', as_of: '' })
+      market.entries.mockResolvedValue({ items: [], next_cursor: null })
+      setActivePinia(createPinia())
+      i18n.global.locale.value = 'en'
+      router = await hostedRouter()
+      const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe('Shared accounts serve buyers at the listed price.')
     })
   })
 

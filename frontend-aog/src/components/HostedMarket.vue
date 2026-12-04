@@ -690,7 +690,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
         <span class="text-ink-2">
           {{ t('market.currentAsk') }}
           <span class="num font-medium text-ink" data-testid="market-ask-rate">{{ t('market.askTimes', { ask: priceText(view.ask_rate) }) }}</span>
-          <span v-if="currentRange" class="text-xs text-ink-3" data-testid="market-ask-current-range"> · {{ rangeText(currentRange) }}</span>
+          <span class="text-xs text-ink-3" data-testid="market-ask-current-range"> · {{ rangeText(currentRange) }}</span>
         </span>
         <button type="button" class="btn btn-line btn-sm" :disabled="busy || !canReprice || repriceOpening" data-testid="market-ask-change" @click="openReprice">{{ t('market.reprice') }}</button>
         <span v-if="nextAskAt && askLocked" class="text-xs text-ink-3" data-testid="market-next-ask">{{ t('market.nextAskChange', { time: when(nextAskAt) }) }}</span>
@@ -699,7 +699,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       <p v-if="rankShown" class="mt-1 text-xs text-ink-2" :title="t('market.rankHint')" data-testid="market-rank">
         {{ t('market.rank', { rank: view.ask_rank, total: view.ask_rank_total }) }}
       </p>
-      <p v-if="state === 'selfUse' && !needsPick && sellTier && !(sellIsAsk && freeOpen)" class="mt-1 text-xs text-ink-2" data-testid="market-sell-tier">
+      <p v-if="state === 'selfUse' && !needsPick && sellTier && (!(sellIsAsk && freeOpen) || !sellTier.available || sellTier.admin_member)" class="mt-1 text-xs text-ink-2" data-testid="market-sell-tier">
         {{ t('market.sellTier', { tier: tierLabel(sellTier) }) }}
         <span v-if="!sellTier.available" class="text-ink-3">· {{ t('market.tierGone') }}</span>
         <span v-else-if="sellTier.admin_member" class="text-ink-3">· {{ t('market.tierAdminMember') }}</span>

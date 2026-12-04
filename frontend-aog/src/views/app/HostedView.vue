@@ -34,8 +34,8 @@ import HostedEarnings from '@/components/HostedEarnings.vue'
 import HostedExactToggle from '@/components/HostedExactToggle.vue'
 import HostedOnboard from '@/components/HostedOnboard.vue'
 import HostedUsagePanel from '@/components/HostedUsagePanel.vue'
-import { moneyCents } from '@/lib/format'
-import { hasEarnings, shareState, sharesOrCanShare } from '@/lib/market'
+import { moneyCents, moneyExact } from '@/lib/format'
+import { hasEarnings, isAskTier, shareState, sharesOrCanShare } from '@/lib/market'
 import { onboardErrorKey } from '@/lib/selfOnboard'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -288,7 +288,13 @@ const showRules = computed(() => marketRules.value || ownerRules.value)
 /** Between the sentences of the rules line: a space in English, none after Chinese full stops. */
 const sep = computed(() => (locale.value === 'zh' ? '' : ' '))
 /** The earnings summary was read and the 收益 tab exists: its two figures on 我的号 too. */
-const earningsLine = computed(() => earnings.value !== null && available.value.earnings)
+const earningsLine = computed(() => earnings.value !== null && !earningsFailed.value && available.value.earnings)
+/** The page's 显示完整金额和时间 switch shows the summary in full too. */
+function summaryMoney(v: string): string {
+  return hosted.showExact ? moneyExact(v) : moneyCents(v)
+}
+/** Some current account sells (or may sell) at the owner's own price: the rules line says "your price". */
+const anyAsk = computed(() => currentViews.value.some((v) => v.allowed_tiers.some(isAskTier) || !!v.ask_rate))
 
 /* ---------- Self-onboarding ---------- */
 const onboardEnabled = computed(() => hosted.onboard?.enabled === true)
@@ -491,7 +497,7 @@ onMounted(() => {
       <!-- The rules: one line here, the rest in the owner terms -->
       <p v-if="showRules" class="mt-5 max-w-[75ch] text-sm text-ink-2" data-testid="hosted-rules">
         <template v-if="marketRules">
-          <span data-testid="hosted-rule-share">{{ t('hosted.rulesShare') }}</span>{{ sep }}<span v-if="cooldownHours > 0" data-testid="hosted-rules-cooldown">{{ t('hosted.rulesCooldown', { hours: cooldownHours }) }}</span><span v-else data-testid="hosted-rule-no-cooldown">{{ t('hosted.rulesNoCooldown') }}</span>
+          <span data-testid="hosted-rule-share">{{ anyAsk ? t('hosted.rulesShare') : t('hosted.rulesShareFixed') }}</span>{{ sep }}<span v-if="cooldownHours > 0" data-testid="hosted-rules-cooldown">{{ t('hosted.rulesCooldown', { hours: cooldownHours }) }}</span><span v-else data-testid="hosted-rule-no-cooldown">{{ t('hosted.rulesNoCooldown') }}</span>
         </template>
         <span v-else data-testid="hosted-rule-owner">{{ t('hosted.rulesOwner') }}</span>{{ sep }}<RouterLink to="/terms" class="whitespace-nowrap text-blue underline-offset-2 hover:underline" data-testid="hosted-terms-link">{{ t('hosted.termsLink') }}</RouterLink>
       </p>
@@ -499,8 +505,8 @@ onMounted(() => {
       <!-- Earnings at a glance (the 收益 tab has the details and the transfer) -->
       <p v-if="earningsLine" class="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm" data-testid="hosted-earnings-line">
         <span class="text-ink-2">{{ t('hosted.earningsLine') }}</span>
-        <span><span class="num font-semibold text-ink" data-testid="hosted-earnings-available">{{ moneyCents(earnings!.available) }}</span> <span class="text-ink-3">{{ t('earnings.available') }}</span></span>
-        <span><span class="num text-ink" data-testid="hosted-earnings-frozen">{{ moneyCents(earnings!.frozen) }}</span> <span class="text-ink-3">{{ t('earnings.frozen') }}</span></span>
+        <span><span class="num font-semibold text-ink" data-testid="hosted-earnings-available">{{ summaryMoney(earnings!.available) }}</span> <span class="text-ink-3">{{ t('earnings.available') }}</span></span>
+        <span><span class="num text-ink" data-testid="hosted-earnings-frozen">{{ summaryMoney(earnings!.frozen) }}</span> <span class="text-ink-3">{{ t('earnings.frozen') }}</span></span>
         <button type="button" class="btn btn-quiet btn-sm" data-testid="hosted-earnings-open" @click="openTab('earnings')">{{ t('hosted.earningsOpen') }} →</button>
       </p>
 

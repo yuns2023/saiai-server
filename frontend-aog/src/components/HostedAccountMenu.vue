@@ -81,6 +81,20 @@ function pick(run: () => void): void {
   run()
 }
 
+// The list is read again while the menu is open (e.g. Pause became Resume, or stopping removed the account
+// actions): keep the focus inside the menu, on the first item still there, so Esc and the arrows keep working.
+watch(
+  () => [props.account.owner_paused, props.account.withdraw_requested, props.ownerControls, props.busy] as const,
+  async () => {
+    if (!open.value) return
+    await nextTick()
+    if (!menu.value || menu.value.contains(document.activeElement)) return
+    const first = items()[0]
+    if (first) first.focus()
+    else close(true)
+  }
+)
+
 function onDocPointer(e: Event): void {
   if (root.value && !root.value.contains(e.target as Node)) close()
 }
