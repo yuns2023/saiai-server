@@ -656,7 +656,7 @@ const en: typeof zh = {
   onboard: {
     title: 'Host my Claude account',
     lead: 'Have your own Claude subscription hosted here and use it with your keys. Claude only (setup-token authorisation); an administrator reviews every submission.',
-    fee: 'Once approved it goes into your own hosted group. Requests on it are billed at the standard price × the hosting service fee; the fee is set by the site and shown on your keys.',
+    fee: 'Once approved it goes into your own hosted plan. Requests on it are billed at the standard price × the hosting service fee; the fee is set by the site and shown on your keys.',
     riskTitle: 'Before you add an account',
     riskBody: 'Anthropic may limit or suspend any account that is shared. That risk is yours; we don\'t compensate for it. To lower it, we never connect to your account from our servers directly, you can use your own proxy, and each account serves a limited number of devices. If your account goes down, buyers\' later requests can move to another eligible account when one is available.',
     riskAccept: 'I understand and accept this risk',
@@ -814,7 +814,7 @@ const en: typeof zh = {
     validity_month: '{n} months',
     validity_year: '{n} years',
     subsTitle: 'My subscriptions',
-    subGroup: 'Group',
+    subGroup: 'Plan',
     sub5h: '5 hours',
     returnMissing: 'Order {no} was not found. If you paid, refresh in a moment or check the orders below.',
     subDaily: 'Today',
@@ -1039,7 +1039,7 @@ const en: typeof zh = {
     title: 'Terms',
     lastUpdated: 'Last updated {date}',
     usersTitle: 'For users',
-    user1: 'On a free-pricing tier your key has a max price (a rate multiplier). Only accounts priced at or below it serve you; your cost depends on the matched price, the model and the tokens used.',
+    user1: 'On a plan priced by account owners, your key has a max price (a rate multiplier). Only accounts priced at or below it serve you; your cost depends on the matched price, the model and the tokens used.',
     user2: 'Requests that fail on our side are not billed. If you cancel or disconnect, usage already produced may still be billed, even if you did not receive the full response. Token-counting requests are free.',
     user3: 'You use the official Claude Code client on Anthropic\'s API. We do not add prompts or swap the model.',
     user4: 'Keep your key private. Do not use the service for unlawful activity, or to attack or abuse the platform or Anthropic. We may suspend a key or account that abuses the service.',
@@ -1065,7 +1065,7 @@ const en: typeof zh = {
     q5: 'What if my account gets limited?',
     a5: 'That risk is yours, but buyers\' later requests move to another eligible account when capacity is available; a response already in progress may stop and need a retry. You can pause sharing at any time; switching a shared account back to self-use may be subject to a cooldown.',
     q6: 'How should I price?',
-    a6: 'New sessions usually try the lowest-priced eligible accounts first; ongoing sessions may stay on their account, and assignment also depends on free capacity. A lower price lets more buyers\' keys qualify, but traffic is not guaranteed. Free-pricing tiers show their allowed price range.'
+    a6: 'New sessions usually try the lowest-priced eligible accounts first; ongoing sessions may stay on their account, and assignment also depends on free capacity. A lower price lets more buyers\' keys qualify, but traffic is not guaranteed. Plans priced by account owners show their allowed price range.'
   }
 }
 
