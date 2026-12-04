@@ -130,6 +130,8 @@ function noteWrite(id: number, key: ApiKey | null): void {
 
 async function loadKeys(p = page.value): Promise<void> {
   const seq = ++listSeq
+  // Writes noted before this read are already in its answer, and any older read is dropped below.
+  localWrites.clear()
   const list = await keysApi.list(p, PAGE_SIZE)
   if (seq !== listSeq) return // a newer page request superseded this one
   keys.value = list.items.flatMap((k) => {

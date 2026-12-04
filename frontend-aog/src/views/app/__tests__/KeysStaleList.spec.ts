@@ -42,7 +42,7 @@ async function mountKeys() {
   api.rates.mockResolvedValue({})
   setActivePinia(createPinia())
   i18n.global.locale.value = 'en'
-  const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, ConnectPanel: true, ConfirmDialog: true } } })
+  const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, ConnectPanel: true, ConfirmDialog: true, KeyForm: true } } })
   await flushPromises()
   return w
 }
@@ -65,6 +65,24 @@ describe('KeysView: a list read issued before a write does not undo it', () => {
     w.findComponent({ name: 'Pager' }).vm.$emit('go', 1)
     await flushPromises()
     expect(w.text()).not.toContain(i18n.global.t('keys.status_inactive'))
+  })
+
+  it('a save that finishes while an older page read is in flight keeps the saved row', async () => {
+    const w = await mountKeys()
+    const stale = deferred<ReturnType<typeof page>>()
+    api.list.mockReturnValueOnce(stale.promise)
+    w.findComponent({ name: 'Pager' }).vm.$emit('go', 1)
+    api.update.mockResolvedValueOnce({ ...key(1), name: 'renamed' })
+    await w.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click')
+    await flushPromises()
+    w.findComponent({ name: 'KeyForm' }).vm.$emit('submit', {
+      name: 'renamed', group_id: 1, quota: null, expires_in_days: null, max_concurrency: null,
+      rate_limit_5h: null, rate_limit_1d: null, rate_limit_7d: null, ip_whitelist: '', ip_blacklist: '', market_max_rate: null
+    })
+    await flushPromises()
+    stale.resolve(page([key(1), key(2)]))
+    await flushPromises()
+    expect(w.text()).toContain('renamed')
   })
 
   it('a key deleted while an older page read is in flight does not come back', async () => {

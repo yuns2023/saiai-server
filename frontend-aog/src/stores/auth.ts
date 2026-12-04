@@ -114,6 +114,7 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = accessToken
     user.value = null
     const issuedIn = generation
+    const seq = ++meIssued
     let me: User & { run_mode?: 'standard' | 'simple' }
     try {
       me = await authApi.me()
@@ -126,8 +127,12 @@ export const useAuthStore = defineStore('auth', () => {
     }
     if (issuedIn !== generation) return
     const { run_mode: _runMode, ...rest } = me
-    user.value = rest
-    saveUser(rest)
+    // A refreshUser issued after this read already answered: keep it, but still start the session.
+    if (seq > meApplied) {
+      meApplied = seq
+      user.value = rest
+      saveUser(rest)
+    }
     startTimers()
   }
 

@@ -9,6 +9,7 @@ vi.mock('@/api', async (importOriginal) => {
 })
 
 import { useAuthStore } from '../auth'
+import { readUser } from '@/api/session'
 
 function deferred<T>() {
   let resolve!: (v: T) => void
@@ -47,5 +48,18 @@ describe('auth.refreshUser: an older /auth/me answering late', () => {
     await auth.refreshUser()
     await auth.refreshUser()
     expect(auth.user?.balance).toBe(5)
+  })
+
+  it('an OAuth sign-in read answering after a newer refresh keeps the newer user (memory and storage)', async () => {
+    setActivePinia(createPinia())
+    const auth = useAuthStore()
+    const older = deferred<User>()
+    api.me.mockReturnValueOnce(older.promise).mockResolvedValueOnce(user(20))
+    const signIn = auth.adoptTokens('acc', 'ref', 3600)
+    await auth.refreshUser()
+    older.resolve(user(1))
+    await signIn
+    expect(auth.user?.balance).toBe(20)
+    expect(readUser<User>()?.balance).toBe(20)
   })
 })
