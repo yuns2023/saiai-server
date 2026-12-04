@@ -9,8 +9,9 @@
  * particular to this account. The upstream 5h / 7d usage is on the account card already.
  * Free pricing (自由价): sharing into an ask tier needs my sell price (checked
  * here against the tier's range and grid; the server decides); while listed
- * there the card shows the current price, its allowed range and the
- * 同档报价排名 of that price, and offers 改价 (not a 共享 / 自用 switch, but
+ * there the card shows the current price, my share at the current cut ("—"
+ * when the server does not say), its allowed range and the 同档报价排名 of
+ * that price, and offers 改价 (not a 共享 / 自用 switch, but
  * limited by its own minimum interval; the dialog reads the listing first so
  * its rank is current).
  * The parent owns the view; this component sends the switch and hands the
@@ -645,6 +646,23 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     <!-- 自用 | 共享: the pressed side is the current state; the other side is the switch (confirmed first) -->
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
       <h4 :id="`market-title-${view.account_id}`" class="text-sm font-semibold">{{ t('market.sectionTitle') }}</h4>
+      <!-- Sharing at my own price: the price comes first (also in the tab order), then 共享 -->
+      <label v-if="state === 'selfUse' && sellIsAsk && freeOpen" class="flex items-center gap-2">
+        <span class="text-sm text-ink-2">{{ t('market.askLabel') }}</span>
+        <input
+          v-model="askInput"
+          type="text"
+          inputmode="decimal"
+          autocomplete="off"
+          class="field num h-9 w-24"
+          :aria-invalid="sellAskError ? 'true' : undefined"
+          :aria-describedby="`market-ask-hint-${view.account_id}`"
+          :disabled="busy"
+          data-testid="market-ask-input"
+          @input="askTouched = true"
+        />
+        <span class="text-xs text-ink-3" data-testid="market-ask-unit">{{ t('market.askUnit') }}</span>
+      </label>
       <span v-if="state === 'notGranted'" class="tag tag-off" data-testid="market-state">{{ t('market.state_notGranted') }}</span>
       <div v-else role="group" :aria-labelledby="`market-title-${view.account_id}`" class="flex rounded border border-rule p-0.5" data-testid="market-mode">
         <button
@@ -690,6 +708,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
         <span class="text-ink-2">
           {{ t('market.currentAsk') }}
           <span class="num font-medium text-ink" data-testid="market-ask-rate">{{ t('market.askTimes', { ask: priceText(view.ask_rate) }) }}</span>
+          · <span data-testid="market-owner-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</span>
           <span class="text-xs text-ink-3" data-testid="market-ask-current-range"> · {{ rangeText(currentRange) }}</span>
         </span>
         <button type="button" class="btn btn-line btn-sm" :disabled="busy || !canReprice || repriceOpening" data-testid="market-ask-change" @click="openReprice">{{ t('market.reprice') }}</button>
@@ -740,25 +759,12 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
         </div>
       </fieldset>
 
-      <!-- Sharing at my own price: the price comes first, then 共享 -->
-      <div v-if="sellIsAsk && freeOpen" class="mt-3 max-w-[34rem]" data-testid="market-ask-form">
-        <label class="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span class="text-sm text-ink-2">{{ t('market.askLabel') }}</span>
-          <input
-            v-model="askInput"
-            type="text"
-            inputmode="decimal"
-            autocomplete="off"
-            class="field num h-9 w-28"
-            :aria-invalid="sellAskError ? 'true' : undefined"
-            :disabled="busy"
-            data-testid="market-ask-input"
-            @input="askTouched = true"
-          />
-          <span class="text-xs text-ink-3">{{ t('market.askUnit') }}</span>
-        </label>
-        <p class="mt-1 text-xs text-ink-3" data-testid="market-ask-hint">{{ rangeText(sellRange) }}</p>
-        <p v-if="sellPerDollar && sharePct" class="mt-1 text-xs text-ink-2" data-testid="market-ask-per-dollar">{{ t('market.perDollar', { amount: sellPerDollar }) }}</p>
+      <!-- Sharing at my own price: its range, what it pays me, and its problem -->
+      <div v-if="sellIsAsk && freeOpen" class="mt-1 max-w-[34rem]" data-testid="market-ask-form">
+        <p :id="`market-ask-hint-${view.account_id}`" class="mt-1 text-xs text-ink-3" data-testid="market-ask-hint">{{ rangeText(sellRange) }}</p>
+        <p class="mt-1 text-xs text-ink-2" data-testid="market-ask-share">
+          <span v-if="sellPerDollar && sharePct" data-testid="market-ask-per-dollar">{{ t('market.perDollar', { amount: sellPerDollar }) }} · </span>{{ t('market.ownerShare', { pct: sharePct || '—' }) }}
+        </p>
         <p v-if="sellAskError" class="mt-1 text-xs text-seal" role="alert" data-testid="market-ask-error">{{ sellAskError }}</p>
         <p v-else-if="!sellPerDollar" class="mt-1 text-xs text-ink-3" data-testid="market-ask-next">{{ t('market.askThenShare') }}</p>
       </div>
@@ -820,6 +826,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
           {{ t('market.perDollar', { amount: newPerDollar }) }}
         </p>
         <p class="mt-2 text-xs text-ink-3">{{ t('market.currentAsk') }} {{ priceText(view.ask_rate) }} · {{ rangeText(currentRange) }}</p>
+        <p class="mt-1 text-xs text-ink-3" data-testid="market-reprice-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</p>
         <p v-if="rankShown" class="mt-1 text-xs text-ink-3" data-testid="market-reprice-rank">
           {{ t('market.rank', { rank: view.ask_rank, total: view.ask_rank_total }) }} · {{ t('market.rankHint') }}
         </p>

@@ -11,7 +11,8 @@
  * session), the owner acknowledges the sharing risk with a checkbox and
  * continues. The acknowledgement lives in this component only: it is asked
  * again every time the form is mounted (the 添加新号 tab opened again, a page
- * reload). Nothing about it is sent to the server.
+ * reload) and after every successful submission (the next account starts
+ * over; a failed attempt keeps it). Nothing about it is sent to the server.
  */
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -169,6 +170,9 @@ async function submit(): Promise<void> {
     Object.assign(proxy, emptyProxy())
     tried.value = false
     done.value = true
+    // The next account starts over, risk acknowledgement included (a failed attempt keeps it).
+    riskAccepted.value = false
+    acknowledged.value = false
     emit('submitted', app)
   } catch (e) {
     if (!alive) return
@@ -204,6 +208,7 @@ onUnmounted(() => {
     <div v-if="!acknowledged" class="mt-4 max-w-[70ch] border-t border-rule-strong pt-5" role="group" aria-labelledby="onboard-risk-title" data-testid="onboard-risk">
       <h3 id="onboard-risk-title" class="text-sm font-semibold">{{ t('onboard.riskTitle') }}</h3>
       <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ t('onboard.riskBody') }}</p>
+      <p v-if="done" class="mt-2 text-sm text-ok" role="status" data-testid="onboard-done">{{ t('onboard.submitted') }} {{ t('onboard.riskAgain') }}</p>
       <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">{{ t('onboard.pendingFull', { n: config.max_pending }) }}</p>
       <label class="mt-4 flex cursor-pointer items-start gap-2 text-sm">
         <input v-model="riskAccepted" type="checkbox" class="mt-1 accent-[var(--blue)]" data-testid="onboard-risk-accept" />
@@ -222,7 +227,8 @@ onUnmounted(() => {
           <h3 class="text-sm font-semibold"><span class="num text-ink-3">1</span> · {{ t('onboard.step1') }}</h3>
           <div class="min-w-0">
             <p class="text-sm text-ink-2">{{ t('onboard.step1Lead') }}</p>
-            <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">
+            <p v-if="done" class="mt-2 text-sm text-ok" role="status" data-testid="onboard-done">{{ t('onboard.submitted') }} {{ t('onboard.riskAgain') }}</p>
+      <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">
               {{ t('onboard.pendingFull', { n: config.max_pending }) }}
             </p>
             <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">

@@ -279,7 +279,7 @@ describe('HostedView owner layout', () => {
       router = await hostedRouter()
       const again = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
       await flushPromises()
-      expect(again.get('[data-testid=market-sell-tier]').text()).toContain('档位已停用')
+      expect(again.get('[data-testid=market-sell-tier]').text()).toContain('已停用')
       expect((again.get('[data-testid=market-share]').element as HTMLButtonElement).disabled).toBe(true)
     })
 
@@ -305,7 +305,147 @@ describe('HostedView owner layout', () => {
       router = await hostedRouter()
       const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
       await flushPromises()
-      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe('Shared accounts serve buyers at the listed price.')
+      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe('Shared accounts serve other users.')
+    })
+  })
+
+  describe('controller review round', () => {
+    it('only one 更多 menu is open at a time, also when opened by a plain click() (no pointerdown)', async () => {
+      const w = await mountView('zh', {}, [account(), account({ account_id: 13, display_name: 'Pro spare' })])
+      const a = w.get('[data-testid=hosted-more-12]').element as HTMLButtonElement
+      const b = w.get('[data-testid=hosted-more-13]').element as HTMLButtonElement
+      a.click()
+      await flushPromises()
+      b.click()
+      await flushPromises()
+      expect(a.getAttribute('aria-expanded')).toBe('false')
+      expect(b.getAttribute('aria-expanded')).toBe('true')
+      expect(w.findAll('[aria-expanded=true]')).toHaveLength(1)
+      expect(w.find('[data-testid=hosted-more-menu-12]').exists()).toBe(false)
+      a.click()
+      await flushPromises()
+      expect(w.findAll('[aria-expanded=true]').map((x) => x.attributes('data-testid'))).toEqual(['hosted-more-12'])
+    })
+
+    it('the menu button is named after the account title, not the raw server name', async () => {
+      const w = await mountView('en', {}, [account({ display_name: '托管号 #12', application_name: 'Max main' })])
+      expect(w.get('[data-testid=hosted-more-12]').attributes('aria-label')).toBe('More actions for Max main')
+    })
+
+    it('a failed (or lost) pause also re-reads this card\'s sharing block, not only the others', async () => {
+      const w = await mountView('zh')
+      const reads = () => market.getListing.mock.calls.filter((c) => c[0] === 12).length
+      const before = reads()
+      hosted.setOwnerState.mockRejectedValueOnce({ status: 502, message: 'bad gateway' })
+      await w.get('[data-testid=hosted-more-12]').trigger('click')
+      await flushPromises()
+      await w.get('[data-testid=hosted-pause]').trigger('click')
+      await flushPromises()
+      expect(hosted.setOwnerState).toHaveBeenCalledTimes(1)
+      expect(reads()).toBeGreaterThan(before)
+    })
+
+    it('my share from the server shows on the card even while the price is locked, in the price form and in the reprice dialog', async () => {
+      // mountView sets up every other mock; then remount with a listing whose price is locked for now.
+      const setup = await mountView('zh')
+      setup.unmount()
+      market.getListing.mockImplementation(() => Promise.resolve(view({ next_ask_change_at: '2099-01-01T00:00:00Z' })))
+      setActivePinia(createPinia())
+      router = await hostedRouter()
+      const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect((w.get('[data-testid=market-ask-change]').element as HTMLButtonElement).disabled).toBe(true)
+      expect(w.get('[data-testid=market-owner-share]').text()).toBe('你实得 80%（按当前费率预计）')
+      w.unmount()
+
+      // Price form (self use, own-price tier): the share, and what $1 pays once a valid price is typed; unknown share = "—".
+      const selfUse = (over: Partial<OwnerMarketView> = {}) =>
+        view({ status: 'unlisted', mode: 'self_use', selected_group_id: null, can_list: true, can_unlist: false, ask_rate: null, ask_rank: null, ask_rank_total: null, ...over })
+      market.getListing.mockImplementation(() => Promise.resolve(selfUse()))
+      setActivePinia(createPinia())
+      router = await hostedRouter()
+      const f = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(f.get('[data-testid=market-ask-share]').text()).toBe('你实得 80%（按当前费率预计）')
+      await f.get('[data-testid=market-ask-input]').setValue('0.05')
+      expect(f.get('[data-testid=market-ask-share]').text()).toBe('每 $1 标准用量你实得 $0.04 · 你实得 80%（按当前费率预计）')
+      f.unmount()
+      market.getListing.mockImplementation(() => Promise.resolve(selfUse({ owner_share_rate: null })))
+      setActivePinia(createPinia())
+      router = await hostedRouter()
+      const g = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(g.get('[data-testid=market-ask-share]').text()).toBe('你实得 —（按当前费率预计）')
+      g.unmount()
+
+      // Reprice dialog.
+      market.getListing.mockImplementation(() => Promise.resolve(view()))
+      const r = await mountView('zh')
+      await r.get('[data-testid=market-ask-change]').trigger('click')
+      await flushPromises()
+      expect(r.get('[data-testid=market-reprice-share]').text()).toBe('你实得 80%（按当前费率预计）')
+    })
+
+    it('earnings line: a transfer in flight or unknown shows "—" (never the old Available)', async () => {
+      const w = await mountView('en')
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('$23.40')
+      const store = useHostedStore()
+      store.pendingConvert = { requestId: 'r-1', amount: '5.00' }
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+      expect(w.get('[data-testid=hosted-earnings-frozen]').text()).toBe('—')
+      expect(w.get('[data-testid=hosted-earnings-unsure]').text()).toBe('a transfer is being confirmed')
+      store.pendingConvert = null
+      store.pendingUnreadable = true
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+      store.pendingUnreadable = false
+      store.convertBusy = true
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+    })
+
+    it('earnings line: after a transfer settles only a read started after it clears "being confirmed"; an older one cannot', async () => {
+      const w = await mountView('en')
+      const store = useHostedStore()
+      const deferred = () => {
+        let resolve!: (v: unknown) => void
+        const p = new Promise((r) => (resolve = r))
+        return { p, resolve }
+      }
+      const first = deferred()
+      const second = deferred()
+      market.earnings.mockReturnValueOnce(first.p).mockReturnValueOnce(second.p)
+      store.settledSeq++
+      await flushPromises()
+      store.settledSeq++
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+      first.resolve({ frozen: '11.8195', available: '23.4012', converted_total: '40', min_convert: '1', as_of: '' })
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+      second.resolve({ frozen: '11.8195', available: '18.4012', converted_total: '45', min_convert: '1', as_of: '' })
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('$18.40')
+      expect(w.find('[data-testid=hosted-earnings-unsure]').exists()).toBe(false)
+    })
+
+    it('earnings line: a failed read keeps the line with "—" and the way to the earnings tab', async () => {
+      hosted.listOwnedAccounts.mockResolvedValue([account()])
+      hosted.listApplications.mockResolvedValue([])
+      hosted.selfOnboardConfig.mockResolvedValue(ON)
+      market.getListing.mockImplementation(() => Promise.resolve(view()))
+      market.earnings.mockRejectedValue({ status: 500, message: 'x' })
+      setActivePinia(createPinia())
+      i18n.global.locale.value = 'en'
+      router = await hostedRouter()
+      const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+      expect(w.get('[data-testid=hosted-earnings-unsure]').text()).toBe('could not be read')
+      await w.get('[data-testid=hosted-earnings-open]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ tab: 'earnings' })
     })
   })
 

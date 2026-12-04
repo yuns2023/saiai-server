@@ -137,7 +137,7 @@ describe('HostedView free pricing (自由价)', () => {
     // The price form says the range and the unit (no separate tier line repeating the range); the confirmation names the tier.
     expect(card(w).find('[data-testid=market-sell-tier]').exists()).toBe(false)
     expect(card(w).get('[data-testid=market-ask-hint]').text()).toBe('区间 0.20–0.60，步长 0.05')
-    expect(card(w).get('[data-testid=market-ask-form]').text()).toContain('× 标准价')
+    expect(card(w).get('[data-testid=market-ask-unit]').text()).toBe('× 标准价')
     expect(card(w).get('[data-testid=market-ask-next]').text()).toBe('先填卖价，再选「共享」。')
     const share = () => card(w).get('[data-testid=market-share]').element as HTMLButtonElement
     expect(share().disabled).toBe(true)
@@ -173,7 +173,7 @@ describe('HostedView free pricing (自由价)', () => {
     await card(w).get('[data-testid=market-ask-input]').setValue('0.3500')
     await card(w).get('[data-testid=market-share]').trigger('click')
     expect(openDialog()).not.toBeNull()
-    expect(card(w).get('[data-testid=market-confirm-tier]').text()).toBe('出售档位：T3-自由 · 自由价（区间 0.20–0.60，步长 0.05）')
+    expect(card(w).get('[data-testid=market-confirm-tier]').text()).toBe('出售方式：T3-自由 · 自由价（区间 0.20–0.60，步长 0.05）')
     expect(card(w).get('[data-testid=market-confirm-ask]').text()).toBe('卖价：0.35')
     expect(card(w).get('[data-testid=market-confirm-ask-note]').text()).toBe('共享后也可以改卖价，两次改价之间有最短间隔。')
     await card(w).findAll('dialog')[0].get('.btn-primary').trigger('click')
@@ -197,7 +197,7 @@ describe('HostedView free pricing (自由价)', () => {
     await card(w).findAll('dialog')[0].get('.btn-primary').trigger('click')
     await flushPromises()
     expect(market.setListing).not.toHaveBeenCalled()
-    expect(card(w).get('[data-testid=market-error]').text()).toBe('档位已变化，请重新确认。')
+    expect(card(w).get('[data-testid=market-error]').text()).toBe('出售方式已变化，请重新确认。')
   })
 
   it('free pricing closed with one ask tier: no price input, the share button stays off', async () => {

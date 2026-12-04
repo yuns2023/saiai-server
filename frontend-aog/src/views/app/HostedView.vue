@@ -100,6 +100,9 @@ async function ownerAction(a: OwnedAccount, action: OwnerAction): Promise<void> 
     const key = onboardErrorKey(e)
     app.notify('error', key === 'generic' ? t('hosted.ownerActionFailed') : t(`onboard.errors.${key}`))
     void loadAccounts(true)
+    // Failed or unknown (it may have been applied): this card's sharing block is read again too, through the
+    // store so a page re-entered meanwhile does it (the finally below re-reads only the other accounts).
+    hosted.notifyListingChanged(a.account_id)
   } finally {
     if (hosted.session() === session) {
       hosted.ownerBusy = null
@@ -138,6 +141,9 @@ function clearRankStale(id: number): void {
 /** Latest read per account; older answers are dropped. */
 const marketSeq = new Map<number, number>()
 let earningsSeq = 0
+/** Bumped when a transfer settles; a read started before the bump cannot clear earningsStale. */
+let earningsGen = 0
+const earningsStale = ref(false)
 
 /**
  * 共享收益: its own condition, apart from the per-account blocks — earnings or ledger
@@ -209,6 +215,7 @@ async function loadMarketView(id: number, retried = false): Promise<void> {
 
 async function loadEarnings(): Promise<void> {
   const mine = ++earningsSeq
+  const gen = earningsGen
   try {
     const e = await marketApi.earnings()
     if (mine !== earningsSeq) return
@@ -228,6 +235,8 @@ async function loadEarnings(): Promise<void> {
     }
     earnings.value = e
     earningsFailed.value = probeFailed
+    // Only a read started after the last settled transfer clears "being checked".
+    if (gen === earningsGen) earningsStale.value = false
   } catch (e) {
     if (mine !== earningsSeq) return
     // A server without earnings (404) has nothing to show, not even the last answer.
@@ -263,7 +272,12 @@ watch(
 // could not be removed): read the summary again. Watched here, not in the tab, so it covers a tab not shown.
 watch(
   () => hosted.settledSeq,
-  () => void loadEarnings()
+  () => {
+    // Until a read started from now on answers, the summary on screen is from before the transfer.
+    earningsGen++
+    earningsStale.value = true
+    void loadEarnings()
+  }
 )
 
 // One read per current account whenever the set of current accounts changes.
@@ -288,13 +302,22 @@ const showRules = computed(() => marketRules.value || ownerRules.value)
 /** Between the sentences of the rules line: a space in English, none after Chinese full stops. */
 const sep = computed(() => (locale.value === 'zh' ? '' : ' '))
 /** The earnings summary was read and the 收益 tab exists: its two figures on 我的号 too. */
-const earningsLine = computed(() => earnings.value !== null && !earningsFailed.value && available.value.earnings)
+const earningsLine = computed(() => available.value.earnings && (earnings.value !== null || earningsFailed.value))
+/**
+ * The figures cannot be trusted right now: the last read failed, a transfer is in flight or its outcome is
+ * unknown (recorded on this device, or unreadable), or one settled and no read started after it has answered.
+ * They are then shown as "—", never as the old Available.
+ */
+const summaryUnsure = computed(
+  () => earningsFailed.value || earningsStale.value || hosted.convertBusy || hosted.pendingConvert !== null || hosted.pendingUnreadable
+)
 /** The page's 显示完整金额和时间 switch shows the summary in full too. */
-function summaryMoney(v: string): string {
+function summaryMoney(v: string | undefined): string {
+  if (summaryUnsure.value || v === undefined) return '—'
   return hosted.showExact ? moneyExact(v) : moneyCents(v)
 }
-/** Some current account sells (or may sell) at the owner's own price: the rules line says "your price". */
-const anyAsk = computed(() => currentViews.value.some((v) => v.allowed_tiers.some(isAskTier) || !!v.ask_rate))
+/** Owners can set their own price right now (free pricing open) for some current account: the rules line says "your price"; otherwise a neutral line. */
+const anyAsk = computed(() => currentViews.value.some((v) => v.free_pricing_enabled === true && (v.allowed_tiers.some(isAskTier) || !!v.ask_rate)))
 
 /* ---------- Self-onboarding ---------- */
 const onboardEnabled = computed(() => hosted.onboard?.enabled === true)
@@ -505,8 +528,9 @@ onMounted(() => {
       <!-- Earnings at a glance (the 收益 tab has the details and the transfer) -->
       <p v-if="earningsLine" class="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm" data-testid="hosted-earnings-line">
         <span class="text-ink-2">{{ t('hosted.earningsLine') }}</span>
-        <span><span class="num font-semibold text-ink" data-testid="hosted-earnings-available">{{ summaryMoney(earnings!.available) }}</span> <span class="text-ink-3">{{ t('earnings.available') }}</span></span>
-        <span><span class="num text-ink" data-testid="hosted-earnings-frozen">{{ summaryMoney(earnings!.frozen) }}</span> <span class="text-ink-3">{{ t('earnings.frozen') }}</span></span>
+        <span><span class="num font-semibold text-ink" data-testid="hosted-earnings-available">{{ summaryMoney(earnings?.available) }}</span> <span class="text-ink-3">{{ t('earnings.available') }}</span></span>
+        <span><span class="num text-ink" data-testid="hosted-earnings-frozen">{{ summaryMoney(earnings?.frozen) }}</span> <span class="text-ink-3">{{ t('earnings.frozen') }}</span></span>
+        <span v-if="summaryUnsure" class="text-xs text-warn" data-testid="hosted-earnings-unsure">{{ earningsFailed ? t('hosted.earningsUnknown') : t('hosted.earningsChecking') }}</span>
         <button type="button" class="btn btn-quiet btn-sm" data-testid="hosted-earnings-open" @click="openTab('earnings')">{{ t('hosted.earningsOpen') }} →</button>
       </p>
 

@@ -1,3 +1,11 @@
+<script lang="ts">
+/**
+ * The one open 更多 menu on the page: opening another closes it, whatever opened it (pointer, keyboard,
+ * a programmatic click()). Module state, shared by every instance.
+ */
+let closeOpenMenu: (() => void) | null = null
+</script>
+
 <script setup lang="ts">
 /**
  * 更多 on one account card: the rare account actions, kept out of the way —
@@ -12,6 +20,7 @@
 import { nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { OwnedAccount } from '@/api'
+import { accountTitle } from '@/lib/hosted'
 import Icon from './Icon.vue'
 
 const props = defineProps<{
@@ -34,13 +43,21 @@ function items(): HTMLButtonElement[] {
   return Array.from(menu.value?.querySelectorAll<HTMLButtonElement>('[role=menuitem]:not(:disabled)') ?? [])
 }
 
+/** Closes this menu without moving focus (another menu is opening). */
+function closeQuiet(): void {
+  close()
+}
+
 async function show(): Promise<void> {
+  if (closeOpenMenu && closeOpenMenu !== closeQuiet) closeOpenMenu()
+  closeOpenMenu = closeQuiet
   open.value = true
   await nextTick()
   items()[0]?.focus()
 }
 
 function close(focusButton = false): void {
+  if (closeOpenMenu === closeQuiet) closeOpenMenu = null
   if (!open.value) return
   open.value = false
   if (focusButton) button.value?.focus()
@@ -102,7 +119,10 @@ watch(open, (v) => {
   if (v) document.addEventListener('pointerdown', onDocPointer, true)
   else document.removeEventListener('pointerdown', onDocPointer, true)
 })
-onUnmounted(() => document.removeEventListener('pointerdown', onDocPointer, true))
+onUnmounted(() => {
+  document.removeEventListener('pointerdown', onDocPointer, true)
+  if (closeOpenMenu === closeQuiet) closeOpenMenu = null
+})
 </script>
 
 <template>
@@ -114,7 +134,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', onDocPointer, true
       aria-haspopup="menu"
       :aria-expanded="open"
       :aria-controls="open ? menuId : undefined"
-      :aria-label="t('hosted.moreLabel', { name: account.display_name || t('hosted.accountRef', { id: account.account_id }) })"
+      :aria-label="t('hosted.moreLabel', { name: accountTitle(account, t) })"
       :data-testid="`hosted-more-${account.account_id}`"
       @click="toggle"
     >
