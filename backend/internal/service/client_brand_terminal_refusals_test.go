@@ -36,8 +36,10 @@ const (
 )
 
 // opsClassifierWords are substrings Ops classifies messages by; a
-// customized text must contain one exactly when its original did.
-var opsClassifierWords = []string{"no available accounts", "upstream", "concurrency", "pending", "queue", "insufficient balance", "insufficient account balance"}
+// customized text must contain one exactly when its original did (no
+// original here has "context canceled" or "insufficient_quota", so the
+// customized texts must not either: the Ops log filters skip on them).
+var opsClassifierWords = []string{"no available accounts", "upstream", "concurrency", "pending", "queue", "insufficient balance", "insufficient account balance", "context canceled", "insufficient_quota"}
 
 func requireSameOpsWords(t *testing.T, original, customized string) {
 	t.Helper()
