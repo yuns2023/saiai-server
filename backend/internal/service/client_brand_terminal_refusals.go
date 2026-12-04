@@ -33,7 +33,7 @@ func (b ClientBrand) APIKeyQuotaExhaustedMessage(original string) string {
 	if !b.Customized() {
 		return original
 	}
-	return "This API key has used up its total cap. Raise or clear the cap with Edit on the API keys page, or use another key."
+	return "This API key has used up its total cap. Use Edit on the API keys page to set a cap above this key's current usage, or use another key."
 }
 
 // LimitErrorMessage is the package LimitErrorMessage for b. A customized
@@ -104,12 +104,14 @@ func (b ClientBrand) CountTokensUnavailableMessage() string {
 
 // CountTokensCarpoolDevicesFullMessage replaces
 // claudeOAuthCarpoolDevicesFullMessage on the count_tokens 400 (no failover
-// there: the sticky account's device registry refused this device).
+// there: the account's device admission refused this device). The refusal
+// covers a full registry and an exhausted new-device quota, so the
+// customized text names neither.
 func (b ClientBrand) CountTokensCarpoolDevicesFullMessage() string {
 	if !b.Customized() {
 		return claudeOAuthCarpoolDevicesFullMessage
 	}
-	return claudeOAuthCarpoolDevicesFullMessage + ", so token counting is not available for this device right now. Retry in a few minutes."
+	return "This Claude OAuth carpool account could not admit this device for token counting right now. Retry in a few minutes. If this keeps happening, contact support."
 }
 
 // HostedAccountSharedMessage replaces HostedAccountSharedMessage (the

@@ -41,7 +41,7 @@ func smartSwitchDecodedBodyLimit(cfg *config.Config) int64 {
 
 func applySmartSwitch(c *gin.Context, key *service.APIKey, keys *service.APIKeyService, subscriptions *service.SubscriptionService, cfg *config.Config) (*service.APIKey, bool) {
 	if key.IsExpired() || key.Status == service.StatusAPIKeyExpired {
-		AbortWithError(c, 403, "API_KEY_EXPIRED", "API key has expired")
+		AbortWithError(c, 403, "API_KEY_EXPIRED", service.ClientBrandFromGin(c).APIKeyExpiredMessage("API key has expired"))
 		return nil, false
 	}
 	if key.IsQuotaExhausted() || key.Status == service.StatusAPIKeyQuotaExhausted {

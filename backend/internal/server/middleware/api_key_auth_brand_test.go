@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -22,6 +23,7 @@ import (
 const (
 	baselineAuthAPIKeyExpired        = "API key 已过期"
 	baselineAuthAPIKeyQuotaExhausted = "API key 额度已用完"
+	baselineSmartSwitchAPIKeyExpired = "API key has expired"
 )
 
 // The API key expiry and spending-cap refusals change only their text on a
@@ -40,11 +42,16 @@ func TestAPIKeyAuthExpiryAndQuotaFollowBrand(t *testing.T) {
 		wantCode    string
 		original    string
 		noRetry     bool
+		smart       bool
 	}{
-		{"expired persisted", service.StatusAPIKeyExpired, 0, 0, nil, http.StatusForbidden, "API_KEY_EXPIRED", baselineAuthAPIKeyExpired, false},
-		{"expired runtime", service.StatusActive, 0, 0, &past, http.StatusForbidden, "API_KEY_EXPIRED", baselineAuthAPIKeyExpired, false},
-		{"quota persisted", service.StatusAPIKeyQuotaExhausted, 0, 0, nil, http.StatusTooManyRequests, "API_KEY_QUOTA_EXHAUSTED", baselineAuthAPIKeyQuotaExhausted, true},
-		{"quota runtime", service.StatusActive, 10, 10, nil, http.StatusTooManyRequests, "API_KEY_QUOTA_EXHAUSTED", baselineAuthAPIKeyQuotaExhausted, true},
+		{"expired persisted", service.StatusAPIKeyExpired, 0, 0, nil, http.StatusForbidden, "API_KEY_EXPIRED", baselineAuthAPIKeyExpired, false, false},
+		{"expired runtime", service.StatusActive, 0, 0, &past, http.StatusForbidden, "API_KEY_EXPIRED", baselineAuthAPIKeyExpired, false, false},
+		{"quota persisted", service.StatusAPIKeyQuotaExhausted, 0, 0, nil, http.StatusTooManyRequests, "API_KEY_QUOTA_EXHAUSTED", baselineAuthAPIKeyQuotaExhausted, true, false},
+		{"quota runtime", service.StatusActive, 10, 10, nil, http.StatusTooManyRequests, "API_KEY_QUOTA_EXHAUSTED", baselineAuthAPIKeyQuotaExhausted, true, false},
+		// A smart switching key is refused before the group selection.
+		{"smart switch expired persisted", service.StatusAPIKeyExpired, 0, 0, nil, http.StatusForbidden, "API_KEY_EXPIRED", baselineSmartSwitchAPIKeyExpired, false, true},
+		{"smart switch expired runtime", service.StatusActive, 0, 0, &past, http.StatusForbidden, "API_KEY_EXPIRED", baselineSmartSwitchAPIKeyExpired, false, true},
+		{"smart switch quota", service.StatusAPIKeyQuotaExhausted, 0, 0, nil, http.StatusTooManyRequests, "API_KEY_QUOTA_EXHAUSTED", baselineAuthAPIKeyQuotaExhausted, true, true},
 	} {
 		for _, brand := range []struct {
 			name  string
@@ -58,6 +65,9 @@ func TestAPIKeyAuthExpiryAndQuotaFollowBrand(t *testing.T) {
 				user := &service.User{ID: 7, Status: service.StatusActive, Balance: 10}
 				key := &service.APIKey{ID: 100, Key: "TEST_ONLY", UserID: user.ID, User: user,
 					Status: state.status, Quota: state.quota, QuotaUsed: state.used, ExpiresAt: state.expiresAt}
+				if state.smart {
+					key.SmartSwitch = &domain.KeySmartSwitchPolicy{Enabled: true, GroupIDs: []int64{1, 2}, PaygConfirmed: true}
+				}
 				repo := &stubApiKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) { return key, nil }}
 				cfg := &config.Config{RunMode: config.RunModeStandard}
 				auth := apiKeyAuthWithSubscription(service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg), nil, nil, cfg)

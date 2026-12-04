@@ -84,6 +84,7 @@ func TestTerminalRefusalsUnbrandedKeepOriginalTexts(t *testing.T) {
 		msg, _, _, err := validatePinnedClaudeOAuthBillingWithResult(b, pinnedNoCCVersionBody(), "claude-sonnet-4-5", "")
 		require.ErrorIs(t, err, ErrClaudeOAuthPinnedBillingValidationFailed)
 		require.Equal(t, baselinePinnedNoCCVersion, msg)
+		require.Equal(t, "claude oauth pinned billing validation failed: x-anthropic-billing-header 中缺少或包含无效的 cc_version", err.Error())
 	}
 	// The unbranded constants themselves.
 	require.Equal(t, baselineHostedAccountShared, HostedAccountSharedMessage)
@@ -97,7 +98,7 @@ func TestTerminalRefusalsBrandedSayWhatToDo(t *testing.T) {
 		require.Equal(t, "This API key has expired. Create a new key on the API keys page and set up your client with it.", expired)
 		require.Equal(t, expired, b.APIKeyExpiredMessage(baselineSmartSwitchAPIKeyExpired))
 		quota := b.APIKeyQuotaExhaustedMessage(baselineAPIKeyQuotaExhausted)
-		require.Equal(t, "This API key has used up its total cap. Raise or clear the cap with Edit on the API keys page, or use another key.", quota)
+		require.Equal(t, "This API key has used up its total cap. Use Edit on the API keys page to set a cap above this key's current usage, or use another key.", quota)
 
 		require.Equal(t, "This API key has used up its daily cap. Wait for the window to reset, or raise the cap with Edit on the API keys page.", b.LimitErrorMessage(ErrAPIKeyRateLimit1dExceeded))
 		past := time.Now().Add(-10 * 24 * time.Hour)
@@ -114,7 +115,7 @@ func TestTerminalRefusalsBrandedSayWhatToDo(t *testing.T) {
 		countTokens := b.CountTokensUnavailableMessage()
 		require.Equal(t, "Service temporarily unavailable: token counting is not available for this request right now. Retry in a minute. If this keeps happening, contact support.", countTokens)
 		devicesFull := b.CountTokensCarpoolDevicesFullMessage()
-		require.Equal(t, "Claude OAuth carpool devices are full for this account, so token counting is not available for this device right now. Retry in a few minutes.", devicesFull)
+		require.Equal(t, "This Claude OAuth carpool account could not admit this device for token counting right now. Retry in a few minutes. If this keeps happening, contact support.", devicesFull)
 		hosted := b.HostedAccountSharedMessage()
 		require.Equal(t, "Every hosted account behind this key is being shared right now, so the key cannot use them. Switch one back to Self use on the Hosted accounts page, then retry.", hosted)
 		pinnedGroup := b.PinnedGroupContextRequiredMessage()
@@ -124,7 +125,7 @@ func TestTerminalRefusalsBrandedSayWhatToDo(t *testing.T) {
 		pinned, _, _, err := validatePinnedClaudeOAuthBillingWithResult(b, pinnedNoCCVersionBody(), "claude-sonnet-4-5", "")
 		require.ErrorIs(t, err, ErrClaudeOAuthPinnedBillingValidationFailed)
 		// The error (logs) keeps the original reason.
-		require.Contains(t, err.Error(), "x-anthropic-billing-header 中缺少或包含无效的 cc_version")
+		require.Equal(t, "claude oauth pinned billing validation failed: x-anthropic-billing-header 中缺少或包含无效的 cc_version", err.Error())
 		require.Equal(t, "Claude OAuth pinned mode requires the official Claude Code client (client version=unknown, model=claude-sonnet-4-5): cc_version is missing or invalid in x-anthropic-billing-header. Use the official Claude Code client; if it is already installed, "+b.setupStepEN()+" and try again.", pinned)
 
 		pairs := [][2]string{
@@ -141,7 +142,6 @@ func TestTerminalRefusalsBrandedSayWhatToDo(t *testing.T) {
 		// Prefixes Ops and readers rely on.
 		require.True(t, strings.HasPrefix(bare, baselineNoAvailableAccountsBare))
 		require.True(t, strings.HasPrefix(countTokens, baselineCountTokensUnavailable))
-		require.True(t, strings.HasPrefix(devicesFull, baselineCountTokensDevicesFull))
 	}
 }
 
