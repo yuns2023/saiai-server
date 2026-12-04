@@ -93,3 +93,27 @@ describe('401 handling is bound to the sending session', () => {
     expect(seen).toEqual(['Bearer a1', 'Bearer a2'])
   })
 })
+
+describe('session expiry on public pages', () => {
+  const original = api.defaults.adapter
+  afterEach(() => {
+    api.defaults.adapter = original
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
+
+  for (const [path, stays] of [['/status', true], ['/status/', true], ['/keys', false]] as const) {
+    it(`${path}: ${stays ? 'stays put' : 'goes to /login'}`, async () => {
+      const loc = { ...window.location, pathname: path, search: '', href: '' } as Location
+      vi.spyOn(window, 'location', 'get').mockReturnValue(loc)
+      localStorage.setItem(SESSION_KEYS.token, 'a1')
+      localStorage.setItem(SESSION_KEYS.user, JSON.stringify({ id: 1 }))
+      api.defaults.adapter = (async (config: InternalAxiosRequestConfig) => {
+        const err = Object.assign(new Error('401'), { config, response: { status: 401, data: {}, headers: {}, config } })
+        return Promise.reject(err)
+      }) as AxiosAdapter
+      await expect(api.get('/me')).rejects.toMatchObject({ code: 'SESSION_EXPIRED' })
+      expect(loc.href).toBe(stays ? '' : `/login?redirect=${encodeURIComponent(path)}`)
+    })
+  }
+})

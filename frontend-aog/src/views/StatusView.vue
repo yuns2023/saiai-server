@@ -6,6 +6,10 @@ import { fetchStatus, type StatusSnapshot, type TierState } from '@/api/status'
 import { intlLocale } from '@/i18n'
 
 const REFRESH_MS = 60_000
+/** A sample older than this is never shown as current, even when it came back in a 200. */
+const STALE_AFTER_MS = 5 * 60_000
+/** How often the relative time and the freshness check re-evaluate while the tab is visible. */
+const CLOCK_MS = 30_000
 
 const { t } = useI18n()
 
@@ -13,13 +17,18 @@ const { t } = useI18n()
 const phase = ref<'loading' | 'ok' | 'disabled' | 'error'>('loading')
 const data = ref<StatusSnapshot | null>(null)
 /** The last refresh failed; `data` is the previous snapshot, shown with its own (old) time. */
-const stale = ref(false)
+const failed = ref(false)
 const busy = ref(false)
 const now = ref(Date.now())
+/** The sample itself is too old (client clock; skew only makes this more conservative). */
+const outdated = computed(() => !!data.value && now.value - Date.parse(data.value.generated_at) > STALE_AFTER_MS)
+/** Either way, nothing on screen may look current: chips greyed, banner dated. */
+const stale = computed(() => failed.value || outdated.value)
 
 let seq = 0
 let lastAttempt = 0
 let timer: number | undefined
+let clock: number | undefined
 let alive = true
 
 /** One read; an older read that answers after a newer one was issued is dropped. */
@@ -34,15 +43,15 @@ async function load(): Promise<void> {
   now.value = Date.now()
   if (res.kind === 'ok') {
     data.value = res.data
-    stale.value = false
+    failed.value = false
     phase.value = 'ok'
   } else if (res.kind === 'disabled') {
     data.value = null
-    stale.value = false
+    failed.value = false
     phase.value = 'disabled'
   } else if (data.value) {
     // Keep the last verified snapshot and its time; never re-stamp it.
-    stale.value = true
+    failed.value = true
   } else {
     phase.value = 'error'
   }
@@ -64,11 +73,18 @@ function schedule(): void {
 }
 
 function onVisibility(): void {
-  if (visible() && Date.now() - lastAttempt >= REFRESH_MS) void load()
+  if (!visible()) return
+  // Re-check freshness first, so greens from hours ago grey out while the new read is in flight.
+  now.value = Date.now()
+  if (lastAttempt === 0 || Date.now() - lastAttempt >= REFRESH_MS) void load()
 }
 
 onMounted(() => {
-  void load()
+  // A tab opened in the background reads once it is first shown.
+  if (visible()) void load()
+  clock = window.setInterval(() => {
+    if (visible()) now.value = Date.now()
+  }, CLOCK_MS)
   document.addEventListener('visibilitychange', onVisibility)
 })
 
@@ -76,6 +92,7 @@ onBeforeUnmount(() => {
   alive = false
   seq++
   window.clearTimeout(timer)
+  window.clearInterval(clock)
   document.removeEventListener('visibilitychange', onVisibility)
 })
 
@@ -118,8 +135,16 @@ const checked = computed(() => {
   return t('time.withRelative', { time: localTime(at), rel: ago(at) })
 })
 
-const noticeWindow = computed(() => {
+/** The notice, unless its window has already ended (client clock) — a stale snapshot can carry an old one. */
+const notice = computed(() => {
   const n = data.value?.notice
+  if (!n || !n.text.trim()) return null
+  if (n.ends_at && Date.parse(n.ends_at) <= now.value) return null
+  return n
+})
+
+const noticeWindow = computed(() => {
+  const n = notice.value
   if (!n) return ''
   if (n.starts_at && n.ends_at) return t('status.noticeFromTo', { from: bothTimes(n.starts_at), to: bothTimes(n.ends_at) })
   if (n.starts_at) return t('status.noticeFrom', { from: bothTimes(n.starts_at) })
@@ -156,11 +181,12 @@ const noticeWindow = computed(() => {
         >
           <p class="font-medium text-warn">{{ t('status.maintenanceTitle') }}</p>
           <p v-if="data.maintenance.message.trim()" class="msg mt-1 text-ink-2">{{ data.maintenance.message }}</p>
+          <p v-if="stale" class="num mt-1 text-xs text-ink-3" data-test="maintenance-asof">{{ t('status.asOf', { time: checked }) }}</p>
         </div>
 
-        <div v-if="data.notice && data.notice.text.trim()" class="mt-6 rounded-sm border border-rule bg-shell px-4 py-3 text-sm" data-test="notice">
+        <div v-if="notice" class="mt-6 rounded-sm border border-rule bg-shell px-4 py-3 text-sm" data-test="notice">
           <p class="font-medium text-ink">{{ t('status.noticeTitle') }}</p>
-          <p class="msg mt-1 text-ink-2" data-test="notice-text">{{ data.notice.text }}</p>
+          <p class="msg mt-1 text-ink-2" data-test="notice-text">{{ notice.text }}</p>
           <p v-if="noticeWindow" class="num mt-2 text-xs text-ink-3" data-test="notice-window">{{ noticeWindow }}</p>
         </div>
 
@@ -175,7 +201,7 @@ const noticeWindow = computed(() => {
               data-test="tier"
             >
               <span class="min-w-0 text-sm font-medium text-ink [overflow-wrap:anywhere]">{{ tier.name }}</span>
-              <!-- A failed refresh never leaves a current-looking (green) state: the old value is greyed and labelled as the last check. -->
+              <!-- A failed refresh or an old sample never looks current (green): the old value is greyed and labelled as the last check. -->
               <span class="tag shrink-0" :class="stale ? 'tag-unknown' : STATE_CLASS[tier.state]" :data-state="tier.state" :data-stale="stale || undefined" data-test="chip">
                 <span class="dot" aria-hidden="true" />{{ stale ? t('status.lastState', { state: t(`status.state.${tier.state}`) }) : t(`status.state.${tier.state}`) }}
               </span>
@@ -185,7 +211,8 @@ const noticeWindow = computed(() => {
 
         <div class="mt-5 space-y-2 text-xs leading-relaxed text-ink-3">
           <p class="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span v-if="stale" class="num text-warn" role="status" data-test="stale">{{ t('status.stale', { time: checked }) }}</span>
+            <span v-if="failed" class="num text-warn" role="status" data-test="stale">{{ t('status.stale', { time: checked }) }}</span>
+            <span v-else-if="outdated" class="num text-warn" role="status" data-test="stale">{{ t('status.outdated', { time: checked }) }}</span>
             <span v-else class="num" data-test="checked">{{ t('status.checkedAt', { time: checked }) }}</span>
             <button v-if="stale" type="button" class="underline underline-offset-2 hover:text-ink" :disabled="busy" data-test="retry" @click="load">
               {{ t('status.retry') }}

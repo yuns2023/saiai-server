@@ -39,8 +39,19 @@ const TIMEOUT_MS = 15_000
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 /** RFC 3339 date-time with an explicit offset; a bare date or zone-less time is not a sample time. */
-const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i
-const isTime = (v: unknown): v is string => typeof v === 'string' && RFC3339.test(v) && !Number.isNaN(Date.parse(v))
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/i
+/** Well-formed and a real moment: no 24:00:00, Feb 30 or +25:00 offsets (round-trip of the components). */
+function isTime(v: unknown): v is string {
+  if (typeof v !== 'string') return false
+  const m = RFC3339.exec(v)
+  if (!m) return false
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number)
+  if (h > 23 || mi > 59 || s > 59) return false
+  if (m[9] !== undefined && (Number(m[9]) > 23 || Number(m[10]) > 59)) return false
+  const day = new Date(Date.UTC(y, mo - 1, d))
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d) return false
+  return !Number.isNaN(Date.parse(v))
+}
 /** Present and either null or a time (the contract always sends both window ends). */
 const timeOrNull = (v: unknown): v is string | null => v === null || isTime(v)
 
@@ -62,6 +73,8 @@ export function parseSnapshot(raw: unknown): StatusSnapshot | null {
   const tiers: StatusTier[] = []
   for (const t of raw.tiers) {
     if (!isObj(t) || typeof t.id !== 'number' || typeof t.name !== 'string' || typeof t.state !== 'string') return null
+    // Contract: during maintenance every tier is closed; anything else is a response we cannot trust.
+    if (m.active && t.state !== 'closed') return null
     tiers.push({ id: t.id, name: t.name, state: (STATES.includes(t.state) ? t.state : 'unknown') as TierState })
   }
 

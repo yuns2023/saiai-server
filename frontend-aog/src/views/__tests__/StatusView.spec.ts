@@ -127,7 +127,11 @@ describe('StatusView', () => {
     ['maintenance.message missing', ok(snapshot({ maintenance: { active: false } }))],
     ['notice field missing', ok((({ notice: _n, ...rest }) => rest)(snapshot()))],
     ['notice window end missing', ok(snapshot({ notice: { text: 'x', starts_at: null } }))],
-    ['notice window not a time', ok(snapshot({ notice: { text: 'x', starts_at: 'soon', ends_at: null } }))]
+    ['notice window not a time', ok(snapshot({ notice: { text: 'x', starts_at: 'soon', ends_at: null } }))],
+    ['well-formed but impossible time (Feb 30)', ok(snapshot({ generated_at: '2026-02-30T07:00:00Z' }))],
+    ['well-formed but impossible time (24:00:00)', ok(snapshot({ generated_at: '2026-12-05T24:00:00Z' }))],
+    ['maintenance with a non-closed tier', ok(snapshot({ maintenance: { active: true, message: '' }, tiers: [{ id: 1, name: 'Pro', state: 'available' }] }))],
+    ['maintenance with an unrecognised tier state', ok(snapshot({ maintenance: { active: true, message: '' }, tiers: [{ id: 1, name: 'Pro', state: 'new' }] }))]
   ]
   for (const [name, reply] of failures) {
     it(`${name}: shows the could-not-verify error with Retry, never a state`, async () => {
@@ -173,9 +177,9 @@ describe('StatusView', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(chips(w)).toHaveLength(4)
     const stale = w.find('[data-test="stale"]').text()
-    expect(stale).toMatch(/^Last checked .* refresh failed\.$/)
+    expect(stale).toMatch(/^Refresh failed — last checked .*\.$/)
     // Same snapshot time as before (only the relative part ages).
-    const abs = (s: string) => s.replace(/^(Checked at|Last checked) /, '').replace(/ \(.*$/, '')
+    const abs = (s: string) => s.replace(/^(Checked at|Refresh failed — last checked) /, '').replace(/ \(.*$/, '')
     expect(abs(stale)).toBe(abs(before))
     expect(stale).toContain('4 min ago')
     // No current-looking (green) state survives a failed refresh.
@@ -262,6 +266,88 @@ describe('StatusView', () => {
     release(new Response(JSON.stringify({ code: 0, data: snapshot() }), { status: 200 }))
     await flushPromises()
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('greys a 200 whose sample is older than 5 minutes, every time it is served', async () => {
+    const old = snapshot({ generated_at: '2026-12-05T06:53:00Z' }) // 10 min before "now"
+    queue(ok(old), ok(old))
+    const w = mountStatus()
+    await flushPromises()
+    for (let round = 0; round < 2; round++) {
+      if (round > 0) {
+        vi.advanceTimersByTime(60_000)
+        await flushPromises()
+      }
+      expect(w.find('[data-test="stale"]').text()).toMatch(/^This check is out of date — last checked .*1[01] min ago/)
+      expect(w.find('[data-test="checked"]').exists()).toBe(false)
+      for (const c of w.findAll('[data-test="chip"]')) {
+        expect(c.classes()).not.toContain('tag-ok')
+        expect(c.text()).toMatch(/^Last check: /)
+      }
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('a tab back after hours greys old greens before the new read answers, then shows the fresh one normally', async () => {
+    queue(ok(snapshot()))
+    const w = mountStatus()
+    await flushPromises()
+    expect(w.find('[data-test="chip"]').classes()).toContain('tag-ok')
+    const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    vi.advanceTimersByTime(3 * 3600_000)
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    let release!: (r: Response) => void
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((res) => (release = res)))
+    vis.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(w.find('[data-test="chip"]').classes()).not.toContain('tag-ok')
+    expect(w.find('[data-test="stale"]').text()).toMatch(/out of date/)
+    release(new Response(JSON.stringify({ code: 0, data: snapshot({ generated_at: new Date(Date.now() - 30_000).toISOString() }) }), { status: 200 }))
+    await flushPromises()
+    expect(w.find('[data-test="chip"]').classes()).toContain('tag-ok')
+    expect(w.find('[data-test="chip"]').text()).toBe('Room for a new device')
+    expect(w.find('[data-test="stale"]').exists()).toBe(false)
+    vis.mockRestore()
+  })
+
+  it('mounted in a hidden tab, reads nothing until first shown, then once', async () => {
+    const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    queue(ok(snapshot()))
+    const w = mountStatus()
+    await flushPromises()
+    vi.advanceTimersByTime(120_000)
+    await flushPromises()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(w.find('[data-test="loading"]').exists()).toBe(true)
+    vis.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(w.findAll('[data-test="chip"]')).toHaveLength(4)
+    vis.mockRestore()
+  })
+
+  it('dates the maintenance banner when stale and hides a notice whose window has ended', async () => {
+    queue(
+      ok(snapshot({ maintenance: { active: true, message: 'Upgrading' }, tiers: [{ id: 1, name: 'Pro', state: 'closed' }] })),
+      { status: 503, body: { code: 503 } }
+    )
+    const w = mountStatus()
+    await flushPromises()
+    expect(w.find('[data-test="maintenance-asof"]').exists()).toBe(false)
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(w.find('[data-test="maintenance-asof"]').text()).toMatch(/^As of /)
+    w.unmount()
+
+    queue(ok(snapshot({ notice: { text: 'over', starts_at: null, ends_at: '2026-12-05T07:02:00Z' } })))
+    const v = mountStatus()
+    await flushPromises()
+    expect(v.find('[data-test="notice"]').exists()).toBe(false)
   })
 
   it('drops an older response that answers after a newer one', async () => {
