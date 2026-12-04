@@ -94,11 +94,18 @@ describe('KeyForm: the default view asks only name, plan and max price', () => {
     const w = mountForm()
     const input = w.get('[data-testid=key-cap-input]')
     expect((input.element as HTMLInputElement).value).toBe('')
-    const hint = w.get(`#${input.attributes('aria-describedby')}`)
-    expect(hint.text()).toBe("The most you'll pay, as a multiple of the standard price: only accounts priced at or below it serve you, and you pay each account's own price.")
-    expect(w.get('[data-testid=key-cap-range]').text()).toBe('Accounts in this plan are priced 0.03–0.30×.')
+    const described = (input.attributes('aria-describedby') ?? '').split(' ')
+    expect(w.get(`#${described[0]}`).text()).toBe(
+      "The most you'll pay for an account, as a multiple of the standard price (model rates apply on top): only accounts priced at or below it serve you, and you pay each account's own price."
+    )
+    // The range (and, once shown, the error) are tied to the input too.
+    expect(described[1]).toBe(w.get('[data-testid=key-cap-range]').attributes('id'))
+    expect(w.get('[data-testid=key-cap-range]').text()).toBe('Owners in this plan can set prices from 0.03× to 0.30×.')
+    await input.setValue('0.01')
+    expect((input.attributes('aria-describedby') ?? '').split(' ')).toContain(w.get('[data-testid=key-cap-error]').attributes('id'))
+    await input.setValue('')
     // Plans are named with their price in plain words; no market jargon.
-    expect(w.findAll('[data-testid=key-plan-price]').map((p) => p.text())).toEqual(['Accounts priced 0.03–0.30× the standard price', 'Fixed price: 1× the standard price'])
+    expect(w.findAll('[data-testid=key-plan-price]').map((p) => p.text())).toEqual(['Owners price accounts from 0.03× to 0.30× the standard price', 'Fixed price: 1× the standard price'])
     expect(w.text()).not.toMatch(/\b(ask|tier|group|rate factor|free price)\b/i)
     // A fixed-price plan needs no max price.
     await w.get('input[type=radio][value="4"]').setValue(true)
@@ -139,12 +146,22 @@ describe('KeyForm editing', () => {
   })
 
   it('a key with a spending cap, a window cap or an IP list opens with its limits shown', () => {
-    for (const over of [{ quota: 50 }, { rate_limit_5h: 3 }, { rate_limit_1d: 1 }, { rate_limit_7d: 2 }, { ip_whitelist: ['1.2.3.4'] }, { ip_blacklist: ['5.6.7.8'] }]) {
+    for (const over of [{ quota: 50 }, { max_concurrency: 2 }, { rate_limit_5h: 3 }, { rate_limit_1d: 1 }, { rate_limit_7d: 2 }, { ip_whitelist: ['1.2.3.4'] }, { ip_blacklist: ['5.6.7.8'] }]) {
       const w = mountForm(key(over as Partial<ApiKey>))
       expect(toggle(w).attributes('aria-expanded')).toBe('true')
       expect(limits(w).isVisible()).toBe(true)
       w.unmount()
     }
+  })
+
+  it('the default concurrency (5) alone keeps the limits collapsed', () => {
+    const w = mountForm(key({ max_concurrency: 5 }))
+    expect(toggle(w).attributes('aria-expanded')).toBe('false')
+  })
+
+  it('a fixed plan without a readable rate says — instead of failing', () => {
+    const w = mountForm(undefined, [{ id: 4, name: 'Claude', platform: 'anthropic' } as Group])
+    expect(w.get('[data-testid=key-plan-price]').text()).toBe('Fixed price: —× the standard price')
   })
 
   it('a stored value that fails its check (concurrency 0) opens the limits at once', () => {

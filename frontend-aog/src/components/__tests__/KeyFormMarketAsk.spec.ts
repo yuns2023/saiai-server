@@ -46,11 +46,11 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
     const w = mountForm()
     expect(w.find('[data-testid=key-cap]').exists()).toBe(false)
     const options = w.findAll('[data-testid=key-plan-option]').map((o) => `${o.find('span.font-medium').text()} · ${o.get('[data-testid=key-plan-price]').text()}`)
-    expect(options).toContain('T3-自由 · 号的价格为标准价的 0.20–0.60 倍')
+    expect(options).toContain('T3-自由 · 号主定价范围：标准价的 0.20–0.60 倍')
     expect(options).toContain('Claude · 固定价：标准价的 0.8 倍')
     await w.get('input[type=radio][value="7"]').setValue(true)
-    expect(w.get('[data-testid=key-cap]').text()).toContain('你最多愿意付的价格（标准价的倍数）：只有定价不高于它的号会为你服务，按每个号自己的价格付费。')
-    expect(w.get('[data-testid=key-cap-range]').text()).toBe('这个套餐里号的价格为 0.20–0.60 倍。')
+    expect(w.get('[data-testid=key-cap]').text()).toContain('你为一个号最多愿意付的价格（标准价的倍数，模型倍率另计）：只有定价不高于它的号会为你服务，按每个号自己的价格付费。')
+    expect(w.get('[data-testid=key-cap-range]').text()).toBe('这个套餐的号主可在 0.20–0.60 倍之间定价。')
   })
 
   it('is required and not below the tier minimum; the value is sent as a normalised string', async () => {

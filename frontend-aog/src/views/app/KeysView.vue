@@ -163,7 +163,8 @@ async function create(v: KeyFormValue): Promise<void> {
     justCreated.value = key.id
     connecting.value = key.id
     revealed.value = new Set([...revealed.value, key.id])
-    if (route.query.new) router.replace({ query: {} })
+    // Awaited: the route change scrolls to the top, which must not undo the focus below.
+    if (route.query.new) await Promise.resolve(router.replace({ query: {} })).catch(() => undefined)
     app.notify('ok', t('keys.created'))
     // The next step is the setup command: move focus (and the view) to it.
     await nextTick()

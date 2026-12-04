@@ -52,8 +52,12 @@ const form = reactive<KeyFormValue>({
   ip_blacklist: (k?.ip_blacklist ?? []).join('\n'),
   market_max_rate: null
 })
-/** Optional limits: closed for a new key; open when editing a key that has a cap or an IP list set. */
-const more = ref(!!(k && (k.quota || k.rate_limit_5h || k.rate_limit_1d || k.rate_limit_7d || k.ip_whitelist?.length || k.ip_blacklist?.length)))
+/** The concurrency a key gets when none is sent (the placeholder says so). */
+const DEFAULT_CONCURRENCY = 5
+/** Optional limits: closed for a new key; open when editing a key that has a cap, a non-default concurrency or an IP list set. */
+const more = ref(
+  !!(k && (k.quota || k.rate_limit_5h || k.rate_limit_1d || k.rate_limit_7d || (k.max_concurrency != null && k.max_concurrency !== DEFAULT_CONCURRENCY) || k.ip_whitelist?.length || k.ip_blacklist?.length))
+)
 const moreId = `${uid}-limits`
 
 /**
@@ -97,7 +101,9 @@ function planPrice(g: Group): string {
     return r ? t('keys.market.planRange', { min: priceText(r.min), max: priceText(r.max) }) : t('keys.market.askGroupRateNoRange')
   }
   if (isHostedGroup(g)) return groupRateText(g, props.rates, t)
-  return t('keys.planFixed', { rate: feeRate(groupRate(g, props.rates)) })
+  const r = groupRate(g, props.rates)
+  // An unreadable rate is said as unknown, never as a number.
+  return t('keys.planFixed', { rate: typeof r === 'number' && Number.isFinite(r) ? feeRate(r) : '—' })
 }
 
 /* ---------- 最高价 (ask tiers) ---------- */
@@ -129,12 +135,16 @@ const valid = computed(
 
 const formEl = ref<HTMLFormElement | null>(null)
 const badInput = ref(false)
+/** A half-typed number ("1e") reads as "" with validity.badInput; checked while typing so it is never hidden. */
+function syncBadInput(): void {
+  badInput.value = !!formEl.value && Array.from(formEl.value.querySelectorAll<HTMLInputElement>('input[type=number]')).some((i) => i.validity.badInput)
+}
 /** Every numeric field is an optional limit: while one is invalid (also a stored one) the section stays open. */
 const limitsShown = computed(() => more.value || badFields.value.length > 0 || badInput.value)
 
 function submit(): void {
   // A half-typed number ("1e") reports value "" with validity.badInput; treat it as invalid, not as cleared.
-  badInput.value = !!formEl.value && Array.from(formEl.value.querySelectorAll<HTMLInputElement>('input[type=number]')).some((i) => i.validity.badInput)
+  syncBadInput()
   capTouched.value = true
   if (badInput.value || !valid.value || props.busy) return
   const cap = capCheck.value
@@ -184,7 +194,7 @@ function submit(): void {
             autocomplete="off"
             required
             :aria-invalid="capError ? 'true' : undefined"
-            :aria-describedby="`${uid}-cap-hint`"
+            :aria-describedby="[`${uid}-cap-hint`, askRange && `${uid}-cap-range`, capError && `${uid}-cap-error`].filter(Boolean).join(' ')"
             data-testid="key-cap-input"
             @input="capTouched = true"
           />
@@ -192,8 +202,8 @@ function submit(): void {
         </span>
       </label>
       <p :id="`${uid}-cap-hint`" class="mt-1.5 max-w-2xl text-xs text-ink-2">{{ t('keys.market.capHint') }}</p>
-      <p v-if="askRange" class="mt-0.5 text-xs text-ink-3" data-testid="key-cap-range">{{ t('keys.market.capRange', { min: priceText(askRange.min), max: priceText(askRange.max) }) }}</p>
-      <p v-if="capError" class="mt-1 text-xs text-seal" role="alert" data-testid="key-cap-error">{{ capError }}</p>
+      <p v-if="askRange" :id="`${uid}-cap-range`" class="mt-0.5 text-xs text-ink-3" data-testid="key-cap-range">{{ t('keys.market.capRange', { min: priceText(askRange.min), max: priceText(askRange.max) }) }}</p>
+      <p v-if="capError" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-cap-error">{{ capError }}</p>
     </div>
 
     <div>
@@ -208,7 +218,7 @@ function submit(): void {
         <Icon name="chevronRight" :size="14" class="transition-transform duration-150" :class="limitsShown && 'rotate-90'" />{{ t('keys.moreLimits') }}
       </button>
       <p v-if="!limitsShown" class="mt-0.5 text-xs text-ink-3">{{ t('keys.moreLimitsHint') }}</p>
-      <div v-show="limitsShown" :id="moreId" class="mt-3 space-y-4" data-testid="key-limits">
+      <div v-show="limitsShown" :id="moreId" @input="syncBadInput" class="mt-3 space-y-4" data-testid="key-limits">
         <div class="grid gap-4 sm:grid-cols-3">
           <label class="block">
             <span class="label">{{ t('keys.quota') }} <span class="text-ink-3">· {{ t('keys.quotaHint') }}</span></span>
