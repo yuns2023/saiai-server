@@ -1024,7 +1024,7 @@ const en: typeof zh = {
     useCtaSignedIn: 'My keys',
     shareTitle: 'Share your Claude account',
     share1: 'Host your own Claude subscription: use it yourself, or share it',
-    share2: 'Set your own price and keep 80% of every sale',
+    share2: 'Set your own price and keep {share}% of every sale',
     share3: 'Move earnings to your balance once the short hold ends',
     shareCta: 'Add your account',
     shareCtaSignedIn: 'My hosted accounts',

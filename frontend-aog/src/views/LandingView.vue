@@ -5,6 +5,7 @@ import PublicLayout from '@/components/PublicLayout.vue'
 import InviteHint from '@/components/InviteHint.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { OWNER_SHARE_PERCENT } from '@/lib/siteFacts'
 
 /** Product name kept on one line wherever it appears in the headline. */
 const KEEP_TOGETHER = 'Claude Code'
@@ -70,7 +71,7 @@ const roles = computed(() => [
         <article v-for="role in roles" :key="role.id" :data-testid="`landing-${role.id}`" class="flex flex-col border border-rule bg-paper px-6 pb-6 pt-5 shadow-[0_18px_40px_-30px_rgb(20_32_58/0.3)] dark:shadow-[0_18px_40px_-24px_rgb(11_18_32/0.9)]">
           <h2 class="rule-double pb-2.5 text-lg font-semibold">{{ t(role.title) }}</h2>
           <ul class="mb-6 mt-1 flex-1">
-            <li v-for="p in role.points" :key="p" class="border-b border-rule-soft py-3 text-sm leading-relaxed text-ink-2">{{ t(p) }}</li>
+            <li v-for="p in role.points" :key="p" class="border-b border-rule-soft py-3 text-sm leading-relaxed text-ink-2">{{ t(p, { share: OWNER_SHARE_PERCENT }) }}</li>
           </ul>
           <RouterLink :to="role.to" class="btn h-11 self-start px-6 text-base no-underline" :class="role.primary ? 'btn-primary' : 'btn-line'">{{ t(role.cta) }}</RouterLink>
         </article>

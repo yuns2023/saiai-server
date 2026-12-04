@@ -119,11 +119,26 @@ function formError(e: unknown, fallback: string): KeyFormError {
 }
 
 let listSeq = 0
+/**
+ * Keys saved, toggled or deleted on this page, with the list sequence at that moment. A list read issued
+ * before the write (seq <= that value) carries the old copy, so the local result wins for that key.
+ */
+const localWrites = new Map<number, { seq: number; key: ApiKey | null }>()
+function noteWrite(id: number, key: ApiKey | null): void {
+  localWrites.set(id, { seq: listSeq, key })
+}
+
 async function loadKeys(p = page.value): Promise<void> {
   const seq = ++listSeq
+  // Writes noted before this read are already in its answer, and any older read is dropped below.
+  localWrites.clear()
   const list = await keysApi.list(p, PAGE_SIZE)
   if (seq !== listSeq) return // a newer page request superseded this one
-  keys.value = list.items
+  keys.value = list.items.flatMap((k) => {
+    const w = localWrites.get(k.id)
+    if (!w || w.seq < seq) return [k]
+    return w.key ? [w.key] : []
+  })
   page.value = list.page || p
   pages.value = list.pages || 1
   total.value = list.total || 0
@@ -212,6 +227,7 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
     // 最高价 only when changed in the form (compared with what it opened with): omitted keeps the stored one.
     if (v.market_max_rate !== null) req.market_max_rate = v.market_max_rate
     const updated = await keysApi.update(k.id, req)
+    noteWrite(k.id, updated)
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
     editing.value = null
     app.notify('ok', t('common.saved'))
@@ -231,6 +247,7 @@ async function toggle(k: ApiKey): Promise<void> {
     // PUT /keys/:id always overwrites both IP lists (a missing field clears
     // them), so a status-only update must resend the current lists.
     const updated = await keysApi.update(k.id, { status, ip_whitelist: k.ip_whitelist ?? [], ip_blacklist: k.ip_blacklist ?? [] })
+    noteWrite(k.id, updated)
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
   } catch (e) {
     // A key on an ask tier whose 最高价 is below the tier minimum is refused even for a status change.
@@ -244,6 +261,7 @@ async function confirmDelete(): Promise<void> {
   busy.value = true
   try {
     await keysApi.remove(k.id)
+    noteWrite(k.id, null)
     keys.value = keys.value.filter((x) => x.id !== k.id)
     await loadKeys(keys.value.length || page.value === 1 ? page.value : page.value - 1).catch(() => undefined)
     toDelete.value = null

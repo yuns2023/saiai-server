@@ -15,6 +15,9 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(null)
   /** Bumped on every sign-in and sign-out; late responses from an older session are dropped. */
   let generation = 0
+  /** Order of /auth/me reads: an older read answering late must not overwrite a newer one (e.g. the balance). */
+  let meIssued = 0
+  let meApplied = 0
   let userTimer: ReturnType<typeof setInterval> | null = null
   let tokenTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -111,6 +114,7 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = accessToken
     user.value = null
     const issuedIn = generation
+    const seq = ++meIssued
     let me: User & { run_mode?: 'standard' | 'simple' }
     try {
       me = await authApi.me()
@@ -123,8 +127,12 @@ export const useAuthStore = defineStore('auth', () => {
     }
     if (issuedIn !== generation) return
     const { run_mode: _runMode, ...rest } = me
-    user.value = rest
-    saveUser(rest)
+    // A refreshUser issued after this read already answered: keep it, but still start the session.
+    if (seq > meApplied) {
+      meApplied = seq
+      user.value = rest
+      saveUser(rest)
+    }
     startTimers()
   }
 
@@ -134,10 +142,14 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function refreshUser(): Promise<User> {
     const issuedIn = generation
+    const seq = ++meIssued
     const me = await authApi.me()
     const { run_mode: _runMode, ...rest } = me
     // Signed out or switched account meanwhile: keep the newer state.
     if (issuedIn !== generation || !token.value) return rest
+    // A newer read already answered: keep it (callers still get this answer).
+    if (seq < meApplied) return rest
+    meApplied = seq
     user.value = rest
     saveUser(rest)
     return rest
