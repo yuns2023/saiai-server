@@ -120,10 +120,11 @@ paths are relative to `backend/internal/`.
 | No available accounts for the model (EN), HTTP 503 `api_error` (no account can take the model right now: none in the key's group, fallback group or ungrouped pool, none offering it, or all busy, limited or excluded) | No available accounts: no available accounts supporting model: <model> (total=… eligible=… …) | No available accounts: no account can take model <model> for this request right now. Retry in a minute. If this keeps happening, switch models with /model, or choose another group with Edit on the API keys page. | Same. A reason that wraps it with more context is kept as is. |
 | count_tokens account changed state (EN), HTTP 503 `api_error` (the selected account was listed on the market, or the owner check failed, before the count was sent) | count_tokens is temporarily unavailable | count_tokens is temporarily unavailable. Retry in a minute. If this keeps happening, contact support. | Same |
 | Insufficient balance (EN), HTTP 403 `INSUFFICIENT_BALANCE` (API key middleware, smart switching) or `billing_error` (gateway billing check), `x-should-retry: false` | Insufficient account balance / Insufficient account balance; no other group in the smart switching policy is available (<reasons>) / insufficient balance | The original, capitalized, plus: . Top up on the Top up page, then retry. | Same |
-| Subscription 5-hour / daily / weekly / monthly limit (EN), HTTP 429 `USAGE_LIMIT_EXCEEDED` (middleware), 403 `billing_error` (gateway billing check), the smart switching limit details | weekly usage limit exceeded (subscription group "CC3000"), resets at 2026-12-05 14:00 +08:00 (server's configured timezone) | weekly usage limit exceeded (subscription group "CC3000"), resets at 2026-12-05 06:00 UTC (in about 3h 20m) | Same. Without a known reset time the text is unchanged. |
+| Subscription 5-hour / daily / weekly / monthly limit (EN), HTTP 429 `USAGE_LIMIT_EXCEEDED` (middleware), 403 `billing_error` (gateway billing check), the smart switching limit details | weekly usage limit exceeded (subscription group "CC3000"), resets at 2026-12-05 14:00 +08:00 (server's configured timezone) | weekly usage limit exceeded (subscription group "CC3000"), resets at 2026-12-05 06:00 UTC (in about 3h 20m) | Same. Without a reset time still in the future (unknown, already past, or the window ends with the subscription): … (subscription group "CC3000"). If this persists, contact support. (unbranded keeps the plain original, with no support step) |
 | Claude OAuth request without metadata.user_id (EN), HTTP 400 `invalid_request_error` | Claude OAuth requests require a valid metadata.user_id | Claude OAuth requests require a valid metadata.user_id, which the official Claude Code client sends. Use the official Claude Code client; if it is already installed, run `` `aitp init` `` and try again. | No command: … re-run your client setup and try again. |
 | single_device mode without the OAuth beta (EN), HTTP 400 `invalid_request_error` | Claude OAuth single_device mode requires anthropic-beta to include oauth-2025-04-20 | Same as the original, plus: , which the official Claude Code client sends. Use the official Claude Code client; … | As above |
 | single_device incoming device limit (EN), count_tokens HTTP 400 only (the Messages account failover keeps the original, because error passthrough rules match its body) | This single_device account has reached its incoming device limit. | The original plus: Keep using a device that already works with this site, or contact support to free a slot. | Same |
+| Claude OAuth account settings incomplete / invalid (EN), HTTP 400 `invalid_request_error` (missing `account.extra.account_uuid`, missing single_device `claude_oauth_fixed_device_id`, or invalid single_device fixed headers; returned as a `ClientRequestError`, so never a failover body matched by passthrough rules) | Claude OAuth requests require account.extra.account_uuid / …requires account.extra.claude_oauth_fixed_device_id / Claude OAuth single_device fixed headers are invalid | original + ". This account is misconfigured on our side. Retry later or contact support." | Same |
 | Carpool billing header check failed (EN), HTTP 400 `invalid_request_error` (`service/carpool_billing_validate.go`; the Ops upstream-error fields keep the original) | Claude OAuth carpool billing header integrity check failed | Claude OAuth carpool billing header integrity check failed: the billing header of this request could not be verified. Use the official Claude Code client; if it is already installed, run `` `aitp init` `` and try again. If this keeps happening, contact support. | No command: … re-run your client setup and try again. … |
 
 The gateway refusals above keep the prefixes Ops groups by
@@ -137,11 +138,12 @@ billing texts name the command, so a command containing such a word would
 add it; ccyou's `aitp init` does not).
 Status codes, error types and codes, retry headers and framing do not
 change. Not converted: the API key expiry check of non-generation lookups
-(native chat delivery) and the Responses-route (Codex) total cap text; the
-Claude OAuth refusals that only an administrator's account settings cause
-(`account.extra.account_uuid`, `claude_oauth_fixed_device_id`, invalid
-fixed headers), which are English already; `Model <model> is not allowed for
-the fallback group`; `USER_LEVEL_REQUIRED`; the Gemini middleware texts.
+(native chat delivery) and the Responses-route (Codex) total cap text;
+`Model <model> is not allowed for the fallback group`; `USER_LEVEL_REQUIRED`;
+the Gemini middleware texts. The administrator-only Claude OAuth account
+settings refusals (`account.extra.account_uuid`, `claude_oauth_fixed_device_id`,
+invalid fixed headers) are branded in round 3 (row above): the English text
+keeps the original reason and adds a support step.
 
 Free pricing (ask tier) refusals are reachable only where the sharing market
 is on, so they are English on every site. The two unconfirmed, retryable

@@ -2073,10 +2073,10 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 	}
 	s.observeClaudeDevicePlatform(c, account, parsed, parsedOriginalUserID.DeviceID)
 	if account.Type != AccountTypeSetupToken && strings.TrimSpace(account.GetExtraString("account_uuid")) == "" {
-		return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, "Claude OAuth requests require account.extra.account_uuid", ErrClaudeOAuthAccountUUIDRequired)
+		return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, ClientBrandFromGin(c).ClaudeOAuthAccountMisconfiguredMessage(claudeOAuthAccountUUIDRequiredMessage), ErrClaudeOAuthAccountUUIDRequired)
 	}
 	if account.GetClaudeOAuthMode() == ClaudeOAuthModeSingleDevice && strings.TrimSpace(account.GetClaudeOAuthFixedDeviceID()) == "" {
-		return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, "Claude OAuth single_device mode requires account.extra.claude_oauth_fixed_device_id", ErrClaudeOAuthMetadataRequired)
+		return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, ClientBrandFromGin(c).ClaudeOAuthAccountMisconfiguredMessage(claudeOAuthFixedDeviceIDRequiredMessage), ErrClaudeOAuthMetadataRequired)
 	}
 
 	if s.identityService == nil {
@@ -2135,7 +2135,7 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 		}
 		fixedHeaders, err := ParseClaudeOAuthFixedHeadersText(fixedHeadersText)
 		if err != nil {
-			return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, "Claude OAuth single_device fixed headers are invalid", err)
+			return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, ClientBrandFromGin(c).ClaudeOAuthAccountMisconfiguredMessage(claudeOAuthFixedHeadersInvalidMessage), err)
 		}
 		if err := ValidateClaudeOAuthSingleDeviceIngressHeaders(clientHeaders, fixedHeaders); err != nil {
 			return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, err.Error(), err)

@@ -4,11 +4,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,6 +29,9 @@ const (
 	baselineSingleDeviceBetaRequired  = "Claude OAuth single_device mode requires anthropic-beta to include oauth-2025-04-20"
 	baselineSingleDeviceAdmissionFull = "This single_device account has reached its incoming device limit."
 	baselineCarpoolBillingMismatch    = "Claude OAuth carpool billing header integrity check failed"
+	baselineAccountUUIDRequired       = "Claude OAuth requests require account.extra.account_uuid"
+	baselineFixedDeviceIDRequired     = "Claude OAuth single_device mode requires account.extra.claude_oauth_fixed_device_id"
+	baselineFixedHeadersInvalid       = "Claude OAuth single_device fixed headers are invalid"
 	baselineSupportingModelPrefix     = "No available accounts: no available accounts supporting model: claude-opus-4-5 (total="
 )
 
@@ -45,6 +51,9 @@ func TestRound3RefusalsUnbrandedKeepOriginalTexts(t *testing.T) {
 		require.Equal(t, baselineSingleDeviceBetaRequired, b.ClaudeOAuthSingleDeviceBetaRequiredMessage())
 		require.Equal(t, baselineSingleDeviceAdmissionFull, b.ClaudeOAuthSingleDeviceAdmissionFullMessage())
 		require.Equal(t, baselineCarpoolBillingMismatch, b.CarpoolBillingMismatchMessage())
+		for _, original := range []string{baselineAccountUUIDRequired, baselineFixedDeviceIDRequired, baselineFixedHeadersInvalid} {
+			require.Equal(t, original, b.ClaudeOAuthAccountMisconfiguredMessage(original))
+		}
 		supporting := b.NoAvailableAccountsMessage(selection)
 		require.True(t, strings.HasPrefix(supporting, baselineSupportingModelPrefix), supporting)
 		require.Equal(t, "No available accounts: "+selection.Error(), supporting)
@@ -52,6 +61,9 @@ func TestRound3RefusalsUnbrandedKeepOriginalTexts(t *testing.T) {
 	// The unbranded constants themselves.
 	require.Equal(t, baselineCarpoolBillingMismatch, carpoolBillingMismatchMessage)
 	require.Equal(t, baselineInsufficientBalance, LimitErrorMessage(ErrInsufficientBalance))
+	require.Equal(t, baselineAccountUUIDRequired, claudeOAuthAccountUUIDRequiredMessage)
+	require.Equal(t, baselineFixedDeviceIDRequired, claudeOAuthFixedDeviceIDRequiredMessage)
+	require.Equal(t, baselineFixedHeadersInvalid, claudeOAuthFixedHeadersInvalidMessage)
 }
 
 func TestRound3RefusalsBrandedSayWhatToDo(t *testing.T) {
@@ -89,6 +101,12 @@ func TestRound3RefusalsBrandedSayWhatToDo(t *testing.T) {
 		supporting := b.NoAvailableAccountsMessage(selection)
 		require.Equal(t, "No available accounts: no account can take model claude-opus-4-5 for this request right now. Retry in a minute. If this keeps happening, switch models with /model, or choose another group with Edit on the API keys page.", supporting)
 		require.NotContains(t, supporting, "total=", "no internal counters")
+		misconfigured := make([]string, 0, 3)
+		for _, original := range []string{baselineAccountUUIDRequired, baselineFixedDeviceIDRequired, baselineFixedHeadersInvalid} {
+			got := b.ClaudeOAuthAccountMisconfiguredMessage(original)
+			require.Equal(t, original+". This account is misconfigured on our side. Retry later or contact support.", got)
+			misconfigured = append(misconfigured, got)
+		}
 
 		pairs := [][2]string{
 			{baselineInvalidAPIKey, invalid}, {baselineAPIKeyDisabled, disabled}, {baselineAPIKeyDisabled, unusable}, {baselineAPIKeyGroupInactive, group},
@@ -96,6 +114,7 @@ func TestRound3RefusalsBrandedSayWhatToDo(t *testing.T) {
 			{baselineCountTokensTemporarily, countTokens}, {baselineMetadataUserIDRequired, metadata},
 			{baselineSingleDeviceBetaRequired, beta}, {baselineSingleDeviceAdmissionFull, singleFull},
 			{baselineCarpoolBillingMismatch, mismatch}, {baselineSupportingModelPrefix, supporting},
+			{baselineAccountUUIDRequired, misconfigured[0]}, {baselineFixedDeviceIDRequired, misconfigured[1]}, {baselineFixedHeadersInvalid, misconfigured[2]},
 		}
 		for _, pair := range pairs {
 			requireNoCJK(t, pair[1])
@@ -138,14 +157,49 @@ func TestSubscriptionLimitResetFollowsBrand(t *testing.T) {
 		require.Regexp(t, `^weekly usage limit exceeded \(subscription group "CC3000"\), resets at \d{4}-\d\d-\d\d \d\d:\d\d UTC \(in about (2h 30m|2h 29m)\)$`, message)
 		requireSameOpsWords(t, original, message)
 		require.Equal(t, []string{message}, appendSubscriptionLimitDetail(WithClientBrand(ctx, b), nil, limited))
-		// Without a reset time the text is unchanged.
-		noReset := &SubscriptionLimitError{err: ErrDailyLimitExceeded, groupName: "CC3000"}
-		require.Equal(t, noReset.Message(), b.LimitErrorMessage(noReset))
+		// Without a reset time still in the future, add a support step
+		// instead of promising a window reset.
+		for _, r := range []*time.Time{nil, ptr(time.Now().Add(-time.Hour))} {
+			noReset := &SubscriptionLimitError{err: ErrDailyLimitExceeded, groupName: "CC3000", resetAt: r}
+			got := b.LimitErrorMessage(noReset)
+			require.Equal(t, `daily usage limit exceeded (subscription group "CC3000"). If this persists, contact support.`, got)
+			require.NotContains(t, got, "resets at")
+			requireSameOpsWords(t, noReset.Message(), got)
+			requireNoCJK(t, got)
+		}
+		// Unbranded keeps the plain original with no support step (and no
+		// reset when there is none).
+		require.Equal(t, `daily usage limit exceeded (subscription group "CC3000")`,
+			(&SubscriptionLimitError{err: ErrDailyLimitExceeded, groupName: "CC3000"}).Message())
 	}
 
 	now := time.Date(2026, 12, 5, 2, 40, 0, 0, time.UTC)
 	at := time.Date(2026, 12, 5, 13, 59, 30, 0, time.FixedZone("plus8", 8*3600)) // 05:59:30 UTC
 	e := &SubscriptionLimitError{err: ErrFiveHourLimitExceeded, groupName: "Max", resetAt: &at}
 	require.Equal(t, `5-hour usage limit exceeded (subscription group "Max"), resets at 2026-12-05 06:00 UTC (in about 3h 20m)`, e.messageEN(now))
-	require.Equal(t, `5-hour usage limit exceeded (subscription group "Max")`, e.messageEN(at.Add(time.Minute)))
+	require.Equal(t, `5-hour usage limit exceeded (subscription group "Max"). If this persists, contact support.`, e.messageEN(at.Add(time.Minute)))
+}
+
+// The three account-settings refusals are delivered as a ClientRequestError
+// (returned straight to the client), not as an UpstreamFailoverError whose
+// body error passthrough rules would match. So branding their text, unlike
+// the single_device Messages failover, cannot change which rule applies.
+func TestClaudeOAuthAccountMisconfiguredIsDirectClientError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := &GatewayService{}
+	for _, forCountTokens := range []bool{false, true} {
+		for _, original := range []string{claudeOAuthAccountUUIDRequiredMessage, claudeOAuthFixedDeviceIDRequiredMessage, claudeOAuthFixedHeadersInvalidMessage} {
+			branded, err := NewClientBrand("CCYou.dev", "aitp init")
+			require.NoError(t, err)
+			msg := branded.ClaudeOAuthAccountMisconfiguredMessage(original)
+			got := s.claudeOAuthClientRequestError(nil, forCountTokens, msg, ErrClaudeOAuthAccountUUIDRequired)
+			var clientErr *ClientRequestError
+			require.ErrorAs(t, got, &clientErr)
+			require.Equal(t, http.StatusBadRequest, clientErr.StatusCode)
+			require.Equal(t, "invalid_request_error", clientErr.ErrorType)
+			require.Equal(t, msg, clientErr.Message)
+			var failover *UpstreamFailoverError
+			require.False(t, errors.As(got, &failover), "must not be a failover (passthrough-matched) error")
+		}
+	}
 }

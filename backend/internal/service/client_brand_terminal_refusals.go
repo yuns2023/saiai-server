@@ -169,6 +169,10 @@ const (
 	claudeOAuthMetadataUserIDRequiredMessage    = "Claude OAuth requests require a valid metadata.user_id"
 	claudeOAuthSingleDeviceBetaRequiredMessage  = "Claude OAuth single_device mode requires anthropic-beta to include oauth-2025-04-20"
 	claudeOAuthSingleDeviceAdmissionFullMessage = "This single_device account has reached its incoming device limit."
+	// Account settings refusals only an administrator can fix.
+	claudeOAuthAccountUUIDRequiredMessage   = "Claude OAuth requests require account.extra.account_uuid"
+	claudeOAuthFixedDeviceIDRequiredMessage = "Claude OAuth single_device mode requires account.extra.claude_oauth_fixed_device_id"
+	claudeOAuthFixedHeadersInvalidMessage   = "Claude OAuth single_device fixed headers are invalid"
 	// apiKeyStatusInactive is the status the user key API writes for
 	// Disable (older/internal callers write StatusAPIKeyDisabled).
 	apiKeyStatusInactive = "inactive"
@@ -297,4 +301,18 @@ func (b ClientBrand) CarpoolBillingMismatchMessage() string {
 // officialClientStepEN is the English "use the official client" step.
 func (b ClientBrand) officialClientStepEN() string {
 	return "Use the official Claude Code client; if it is already installed, " + b.setupStepEN() + " and try again."
+}
+
+// ClaudeOAuthAccountMisconfiguredMessage replaces the 400 of a Claude OAuth
+// account whose settings are incomplete or invalid (account_uuid, the
+// single_device fixed device ID or fixed headers); original is the
+// unbranded text. The user cannot fix these, so the customized text keeps
+// the original as the reason and says to retry or contact support. These
+// refusals are returned to the client directly (ClientRequestError), never
+// as a failover body matched by error passthrough rules.
+func (b ClientBrand) ClaudeOAuthAccountMisconfiguredMessage(original string) string {
+	if !b.Customized() {
+		return original
+	}
+	return original + ". This account is misconfigured on our side. Retry later or contact support."
 }
