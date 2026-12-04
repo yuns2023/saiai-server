@@ -154,7 +154,7 @@ func abortSmartSwitchExhausted(c *gin.Context, exhausted *service.SmartSwitchExh
 		AbortWithError(c, 503, "SMART_SWITCH_UNAVAILABLE", "No eligible group in the smart switching policy"+reasons)
 	case exhausted.Has("insufficient_balance"):
 		// Topping up is the action that can unblock a pay-as-you-go group.
-		AbortWithError(c, 403, "INSUFFICIENT_BALANCE", "Insufficient account balance; no other group in the smart switching policy is available"+reasons)
+		AbortWithError(c, 403, "INSUFFICIENT_BALANCE", service.ClientBrandFromGin(c).InsufficientAccountBalanceMessage("Insufficient account balance; no other group in the smart switching policy is available"+reasons))
 	case exhausted.Has("subscription_limit_or_expiry"):
 		// Matches the non-switching subscription limit. This legacy reason also
 		// covers an expired or suspended subscription.

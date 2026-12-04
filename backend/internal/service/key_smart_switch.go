@@ -254,14 +254,14 @@ func (s *APIKeyService) SelectSmartSwitchGroup(ctx context.Context, key *APIKey,
 			if validateErr != nil {
 				if smartSwitchSubscriptionUnavailable(validateErr) {
 					skipped = append(skipped, "subscription_limit_or_expiry")
-					limitDetails = appendSubscriptionLimitDetail(limitDetails, validateErr)
+					limitDetails = appendSubscriptionLimitDetail(ctx, limitDetails, validateErr)
 					continue
 				}
 				return nil, validateErr
 			}
 			if limitErr := sub.ExhaustedLimitError(group); limitErr != nil {
 				skipped = append(skipped, "subscription_limit_or_expiry")
-				limitDetails = appendSubscriptionLimitDetail(limitDetails, limitErr)
+				limitDetails = appendSubscriptionLimitDetail(ctx, limitDetails, limitErr)
 				continue
 			}
 			if maintenance {
@@ -360,10 +360,11 @@ func (e *SmartSwitchExhaustedError) UniqueReasons() []string {
 	return unique
 }
 
-func appendSubscriptionLimitDetail(details []string, err error) []string {
+func appendSubscriptionLimitDetail(ctx context.Context, details []string, err error) []string {
 	var limitErr *SubscriptionLimitError
 	if errors.As(err, &limitErr) {
-		return append(details, limitErr.Message())
+		// A customized site shows the reset time in UTC with the time left.
+		return append(details, ClientBrandFromContext(ctx).LimitErrorMessage(limitErr))
 	}
 	return details
 }

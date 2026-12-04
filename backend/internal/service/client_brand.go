@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -207,8 +208,9 @@ func (b ClientBrand) CarpoolDevicesFullMessage(askTier bool) string {
 
 // NoAvailableAccountsMessage is the "No available accounts: <reason>"
 // answer of a failed account selection. A customized site replaces the bare
-// ErrNoAvailableAccounts reason (which otherwise repeats the prefix) with
-// what to do; every other reason is kept as is.
+// ErrNoAvailableAccounts reason (which otherwise repeats the prefix) and the
+// model-specific "no available accounts supporting model: <model> (<internal
+// counters>)" reason with what to do; every other reason is kept as is.
 func (b ClientBrand) NoAvailableAccountsMessage(err error) string {
 	reason := ""
 	if err != nil {
@@ -216,6 +218,10 @@ func (b ClientBrand) NoAvailableAccountsMessage(err error) string {
 	}
 	if b.Customized() && reason == ErrNoAvailableAccounts.Error() {
 		return "No available accounts: we couldn't find an eligible account for this request. Retry in a minute. If this keeps happening, contact support."
+	}
+	var selection *SelectionFailureError
+	if b.Customized() && errors.As(err, &selection) && reason == selection.Error() && !selection.plain {
+		return noAvailableAccountsForModelMessageEN(selection.RequestedModel)
 	}
 	return "No available accounts: " + reason
 }
