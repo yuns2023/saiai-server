@@ -53,7 +53,6 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 	if err != nil {
 		return nil, err
 	}
-	index := map[int64]int{}
 	for rows.Next() {
 		var (
 			t                  service.StatusSupplyTier
@@ -72,7 +71,6 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 		if lo != nil && hi != nil && step != nil {
 			t.AskRange = &service.MarketAskRange{Min: *lo, Max: *hi, Step: *step}
 		}
-		index[t.GroupID] = len(out.Tiers)
 		out.Tiers = append(out.Tiers, t)
 	}
 	if err := rows.Err(); err != nil {
@@ -82,10 +80,30 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if !withListings || len(out.Tiers) == 0 {
+	// Maintenance, market or free pricing off: every tier is closed, the
+	// listings are not needed.
+	if !withListings || len(out.Tiers) == 0 || !out.MarketEnabled || !out.FreePricingEnabled {
 		return out, nil
 	}
 
+	// The tiers are known now: a failure below leaves them unknown instead
+	// of failing the whole page.
+	if err := loadStatusListings(ctx, tx, out); err != nil {
+		for i := range out.Tiers {
+			out.Tiers[i].Listings = nil
+		}
+		out.ListingsReadError = err
+	}
+	return out, nil
+}
+
+// loadStatusListings reads the listed rows of out's tiers and the facts of
+// their accounts into out.
+func loadStatusListings(ctx context.Context, tx *sql.Tx, out *service.StatusSupply) error {
+	index := make(map[int64]int, len(out.Tiers))
+	for i, t := range out.Tiers {
+		index[t.GroupID] = i
+	}
 	// The listed rows of these tiers, with the facts the buyer admission
 	// reads next to the account row (membership source, owner status, latest
 	// owner event).
@@ -93,7 +111,7 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 	for _, t := range out.Tiers {
 		groupIDs = append(groupIDs, t.GroupID)
 	}
-	rows, err = tx.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT l.selected_group_id, l.account_id, l.owner_user_id, l.plan, l.ask_rate::text,
 			EXISTS (SELECT 1 FROM account_groups ag
 				WHERE ag.account_id = l.account_id AND ag.group_id = l.selected_group_id AND ag.source = 'market'),
@@ -104,7 +122,7 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 		WHERE l.status = 'listed' AND l.selected_group_id = ANY($1)
 		ORDER BY l.selected_group_id, l.account_id`, pq.Array(groupIDs))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	type ref struct{ tier, listing int }
 	var (
@@ -121,7 +139,7 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 		)
 		if err := rows.Scan(&groupID, &l.AccountID, &l.ListingOwnerUserID, &plan, &ask, &l.MarketMember, &ownerState, &eventOwner); err != nil {
 			_ = rows.Close()
-			return nil, err
+			return err
 		}
 		if plan.Valid {
 			v := plan.String
@@ -143,20 +161,20 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return nil, err
+		return err
 	}
 	if err := rows.Close(); err != nil {
-		return nil, err
+		return err
 	}
 	if len(accountIDs) == 0 {
-		return out, nil
+		return nil
 	}
 
 	// The live listed accounts (same columns as the admission's account read).
 	rows, err = tx.QueryContext(ctx,
 		"SELECT "+marketAccountColumns+" FROM accounts WHERE id = ANY($1) AND deleted_at IS NULL", pq.Array(accountIDs))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	accounts := make(map[int64]*service.Account, len(accountIDs))
 	undecodable := map[int64]bool{}
@@ -164,7 +182,7 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 		var row marketAccountRow
 		if err := rows.Scan(row.dest()...); err != nil {
 			_ = rows.Close()
-			return nil, err
+			return err
 		}
 		a, err := row.account()
 		if err != nil {
@@ -177,15 +195,15 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return nil, err
+		return err
 	}
 	if err := rows.Close(); err != nil {
-		return nil, err
+		return err
 	}
 	for _, rf := range refs {
 		l := &out.Tiers[rf.tier].Listings[rf.listing]
 		l.Account = accounts[l.AccountID]
 		l.AccountUnreadable = undecodable[l.AccountID]
 	}
-	return out, tx.Commit()
+	return nil
 }

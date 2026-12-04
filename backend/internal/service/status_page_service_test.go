@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -20,10 +21,11 @@ import (
 
 type statusSettingsRepo struct {
 	SettingRepository
-	mu     sync.Mutex
-	values map[string]string
-	err    error
-	reads  int
+	mu       sync.Mutex
+	values   map[string]string
+	err      error
+	failKeys map[string]bool
+	reads    int
 }
 
 func (r *statusSettingsRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
@@ -32,6 +34,11 @@ func (r *statusSettingsRepo) GetMultiple(_ context.Context, keys []string) (map[
 	r.reads++
 	if r.err != nil {
 		return nil, r.err
+	}
+	for _, k := range keys {
+		if r.failKeys[k] {
+			return nil, errors.New("read failed")
+		}
 	}
 	out := map[string]string{}
 	for _, k := range keys {
@@ -275,7 +282,11 @@ type slowRooms struct{ calls atomic.Int32 }
 func (r *slowRooms) ReadStatusDeviceRoom(ctx context.Context, queries []StatusDeviceRoomQuery) []StatusDeviceRoom {
 	r.calls.Add(1)
 	<-ctx.Done()
-	return make([]StatusDeviceRoom, len(queries))
+	out := make([]StatusDeviceRoom, len(queries))
+	for i := range out {
+		out[i] = StatusDeviceRoom{Known: true, Room: true} // late: must not count
+	}
+	return out
 }
 
 func TestStatusScanBudgetEndsUnknown(t *testing.T) {
@@ -571,7 +582,7 @@ func TestStatusNoticeServedOnlyInsideWindow(t *testing.T) {
 	require.Nil(t, got)
 }
 
-func TestStatusSettingsReadFailureUsesLastCopy(t *testing.T) {
+func TestStatusSettingsReadFailureIsUnavailable(t *testing.T) {
 	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true}}
 	svc, repo := newStatusTestService(t, supply, &statusRoomsFake{})
 	now := time.Now()
@@ -581,10 +592,80 @@ func TestStatusSettingsReadFailureUsesLastCopy(t *testing.T) {
 	repo.mu.Lock()
 	repo.err = errors.New("db down")
 	repo.mu.Unlock()
+	now = now.Add(time.Second)
+	_, err = svc.Get(context.Background())
+	require.NoError(t, err, "within the 2 s settings cache")
 	now = now.Add(5 * time.Second)
 	_, err = svc.Get(context.Background())
-	require.NoError(t, err, "the last settings copy is used")
-	now = now.Add(statusSettingsStaleTTL)
+	require.ErrorIs(t, err, ErrStatusUnavailable, "a stale enabled/notice is never served")
+}
+
+func TestStatusMaintenanceUnreadableIsUnavailable(t *testing.T) {
+	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+		Tiers: []StatusSupplyTier{statusTestTier(1, statusTestListing(statusTestAccount(11)))}}}
+	rooms := &statusRoomsFake{answers: map[int64]StatusDeviceRoom{11: roomYes}}
+	svc, repo := newStatusTestService(t, supply, rooms)
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierAvailable, page.Tiers[0].State)
+	repo.mu.Lock()
+	repo.failKeys = map[string]bool{SettingKeyMaintenanceModeEnabled: true}
+	repo.mu.Unlock()
+	svc.settings.maintenanceCache.Store((*cachedMaintenanceStatus)(nil))
 	_, err = svc.Get(context.Background())
-	require.ErrorIs(t, err, ErrStatusUnavailable)
+	require.ErrorIs(t, err, ErrStatusUnavailable, "the cached green is not served with an unknown maintenance state")
+}
+
+func TestStatusListingsUnreadableKeepsCatalog(t *testing.T) {
+	inactive := statusTestTier(2)
+	inactive.Active = false
+	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+		Tiers: []StatusSupplyTier{statusTestTier(1), inactive}, ListingsReadError: errors.New("listings query failed")}}
+	svc, _ := newStatusTestService(t, supply, &statusRoomsFake{})
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err, "no 503 when the catalog itself was read")
+	require.Equal(t, StatusTierUnknown, page.Tiers[0].State)
+	require.Equal(t, StatusTierClosed, page.Tiers[1].State, "a closed tier stays closed")
+	// Read errors are retried soon (failure TTL), not held 30 s.
+	now = now.Add(statusFailureTTL + statusFailureJitter)
+	_, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 2, supply.calls.Load())
+}
+
+func TestStatusSimpleRunModeIsClosed(t *testing.T) {
+	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+		Tiers: []StatusSupplyTier{statusTestTier(1, statusTestListing(statusTestAccount(11)))}}}
+	rooms := &statusRoomsFake{answers: map[int64]StatusDeviceRoom{11: roomYes}}
+	repo := &statusSettingsRepo{values: map[string]string{SettingKeyStatusPageEnabled: "true"}}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	svc := NewStatusPageService(repo, NewSettingService(repo, cfg), supply, rooms, cfg)
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierClosed, page.Tiers[0].State)
+	require.Empty(t, rooms.asked)
+}
+
+func TestStatusPageEnabledIsInjectedPublicSetting(t *testing.T) {
+	for raw, want := range map[string]bool{"true": true, "false": false, "": false} {
+		repo := &statusSettingsRepo{values: map[string]string{}}
+		if raw != "" {
+			repo.values[SettingKeyStatusPageEnabled] = raw
+		}
+		svc := NewSettingService(repo, &config.Config{})
+		pub, err := svc.GetPublicSettings(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, want, pub.StatusPageEnabled)
+		injected, err := svc.GetPublicSettingsForInjection(context.Background())
+		require.NoError(t, err)
+		data, err := json.Marshal(injected)
+		require.NoError(t, err)
+		if want {
+			require.Contains(t, string(data), `"status_page_enabled":true`, "window.__APP_CONFIG__ carries the switch")
+		} else {
+			require.Contains(t, string(data), `"status_page_enabled":false`, "always present, never omitted")
+		}
+	}
 }

@@ -40,17 +40,17 @@ const (
 )
 
 const (
-	statusSnapshotTTL      = 30 * time.Second
-	statusFailureTTL       = 5 * time.Second
-	statusFailureJitter    = 3 * time.Second
-	statusRefreshTimeout   = 5 * time.Second
-	statusScanBudget       = 2 * time.Second
-	statusCatalogTrustTTL  = 10 * time.Minute
-	statusSettingsTTL      = 2 * time.Second
-	statusRoomBatchSize    = 64
-	statusWarnInterval     = time.Hour
-	statusSingleflightKey  = "status_snapshot"
-	statusSettingsStaleTTL = 10 * time.Minute
+	statusSnapshotTTL         = 30 * time.Second
+	statusFailureTTL          = 5 * time.Second
+	statusFailureJitter       = 3 * time.Second
+	statusRefreshTimeout      = 5 * time.Second
+	statusScanBudget          = 2 * time.Second
+	statusCatalogTrustTTL     = 10 * time.Minute
+	statusSettingsTTL         = 2 * time.Second
+	statusRoomBatchSize       = 64
+	statusWarnInterval        = time.Hour
+	statusSingleflightKey     = "status_snapshot"
+	statusSettingsReadTimeout = 2 * time.Second
 )
 
 var (
@@ -83,6 +83,9 @@ type StatusSupply struct {
 	// Tiers: the public Anthropic ask tiers in the Key form's order
 	// (sort_order, id), inactive ones included.
 	Tiers []StatusSupplyTier
+	// ListingsReadError: the tiers were read but their listings or account
+	// facts were not (open tiers are unknown, not a 503).
+	ListingsReadError error
 }
 
 // StatusSupplyTier is one tier and its listed accounts.
@@ -170,10 +173,11 @@ type StatusPageService struct {
 	settingsMu    sync.Mutex
 	settingsCache *statusSettings
 
-	snapshot atomic.Pointer[statusSnapshot]
-	lastGood atomic.Pointer[statusSnapshot]
-	sf       singleflight.Group
-	lastWarn sync.Map // event -> *atomic.Int64 (unix seconds)
+	snapshot   atomic.Pointer[statusSnapshot]
+	lastGood   atomic.Pointer[statusSnapshot]
+	sf         singleflight.Group
+	settingsSF singleflight.Group
+	lastWarn   sync.Map // event -> *atomic.Int64 (unix seconds)
 }
 
 // NewStatusPageService builds the status page service.
@@ -206,10 +210,15 @@ func (s *StatusPageService) Get(ctx context.Context) (*StatusPage, error) {
 		n := *st.notice
 		page.Notice = &n
 	}
-	// A failed maintenance read is treated as off, like the maintenance
-	// middleware (a real outage shows up in the supply check).
+	// The maintenance state must be known: an unread switch never lets a
+	// cached green through (the page answers "couldn't verify").
 	if s.settings != nil {
-		if m, mErr := s.settings.GetMaintenanceStatus(ctx); mErr == nil && m.Enabled {
+		m, mErr := s.settings.GetMaintenanceStatus(ctx)
+		if mErr != nil {
+			s.warn("status_page.maintenance_unreadable", mErr)
+			return nil, ErrStatusUnavailable
+		}
+		if m.Enabled {
 			page.Maintenance = m
 		}
 	}
@@ -225,9 +234,10 @@ func (s *StatusPageService) Get(ctx context.Context) (*StatusPage, error) {
 	return page, nil
 }
 
-// loadSettings reads status_page_enabled and status_notice (2 s cache; on a
-// failed read the last copy is used for up to 10 minutes). A stored notice
-// that does not decode is dropped (logged), the page stays up.
+// loadSettings reads status_page_enabled and status_notice (2 s cache, one
+// read per replica at a time with its own timeout). A failed read is an
+// error: a stale "enabled" or notice is never served after an admin turned
+// it off. A stored notice that does not decode is dropped (logged).
 func (s *StatusPageService) loadSettings(ctx context.Context) (*statusSettings, error) {
 	now := s.now()
 	s.settingsMu.Lock()
@@ -238,12 +248,24 @@ func (s *StatusPageService) loadSettings(ctx context.Context) (*statusSettings, 
 			return cached, nil
 		}
 	}
-	values, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyStatusPageEnabled, SettingKeyStatusNotice})
-	if err != nil {
-		if cached != nil && now.Sub(cached.loadedAt) < statusSettingsStaleTTL {
-			return cached, nil
+	ch := s.settingsSF.DoChan("status_settings", func() (any, error) {
+		readCtx, cancel := context.WithTimeout(context.Background(), statusSettingsReadTimeout)
+		defer cancel()
+		return s.settingRepo.GetMultiple(readCtx, []string{SettingKeyStatusPageEnabled, SettingKeyStatusNotice})
+	})
+	var values map[string]string
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
 		}
-		return nil, err
+		v, ok := res.Val.(map[string]string)
+		if !ok {
+			return nil, errors.New("status settings: unexpected result")
+		}
+		values = v
 	}
 	st := &statusSettings{enabled: values[SettingKeyStatusPageEnabled] == "true", loadedAt: now}
 	if notice, nErr := parseStatusNotice(values[SettingKeyStatusNotice]); nErr != nil {
@@ -296,7 +318,9 @@ func (s *StatusPageService) currentSnapshot(ctx context.Context, maintenance boo
 // no trusted copy the result is unavailable (503).
 func (s *StatusPageService) refresh(ctx context.Context, maintenance bool) *statusSnapshot {
 	supply, err := s.supply.LoadStatusSupply(ctx, !maintenance)
-	sampledAt := s.now().UTC()
+	// Kept with its monotonic reading (TTL and trust checks); the handler
+	// formats it in UTC.
+	sampledAt := s.now()
 	if err != nil {
 		s.warn("status_page.refresh_failed", err)
 		return s.failedSnapshot(sampledAt, maintenance)
@@ -310,13 +334,16 @@ func (s *StatusPageService) refresh(ctx context.Context, maintenance bool) *stat
 	} else {
 		tiers, readErrors = s.evaluate(ctx, supply)
 	}
+	expiresAt := sampledAt.Add(statusSnapshotTTL)
 	if readErrors {
-		s.warn("status_page.unknown_read_errors", nil)
+		s.warn("status_page.unknown_read_errors", supply.ListingsReadError)
+		// An unknown caused by a read error is retried soon, not held 30 s.
+		expiresAt = sampledAt.Add(statusFailureTTL + time.Duration(rand.Int64N(int64(statusFailureJitter))))
 	}
 	snap := &statusSnapshot{
 		tiers:       tiers,
 		generatedAt: sampledAt,
-		expiresAt:   sampledAt.Add(statusSnapshotTTL),
+		expiresAt:   expiresAt,
 		maintenance: maintenance,
 	}
 	s.lastGood.Store(snap)
@@ -341,6 +368,9 @@ func (s *StatusPageService) failedSnapshot(now time.Time, maintenance bool) *sta
 	}
 	// Never re-stamped: the sample time of the data the tier list came from.
 	snap.generatedAt = good.generatedAt
+	if deadline := good.generatedAt.Add(statusCatalogTrustTTL); snap.expiresAt.After(deadline) {
+		snap.expiresAt = deadline
+	}
 	return snap
 }
 
@@ -472,7 +502,9 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 	open := make([]bool, len(supply.Tiers))
 	var candidates []statusCandidate
 	readErrors := false
-	marketOpen := supply.MarketEnabled && supply.FreePricingEnabled
+	// Simple run mode never dispatches to listed accounts.
+	simple := s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
+	marketOpen := supply.MarketEnabled && supply.FreePricingEnabled && !simple
 	for i := range supply.Tiers {
 		tier := &supply.Tiers[i]
 		// Closed: market or free pricing off, or the tier inactive.
@@ -480,6 +512,12 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 			continue
 		}
 		open[i] = true
+		if supply.ListingsReadError != nil {
+			// The catalog was read, its listings were not: unknown.
+			tallies[i].unknown = true
+			readErrors = true
+			continue
+		}
 		for j := range tier.Listings {
 			l := &tier.Listings[j]
 			switch evaluateStatusListing(tier, l, now, guard) {
@@ -530,8 +568,9 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 				queries[k] = c.query
 			}
 			results := s.rooms.ReadStatusDeviceRoom(scanCtx, queries)
+			late := scanCtx.Err() != nil
 			for k, c := range batch {
-				if k >= len(results) || !results[k].Known {
+				if late || k >= len(results) || !results[k].Known {
 					tallies[c.tier].unknown = true
 					readErrors = true
 					continue

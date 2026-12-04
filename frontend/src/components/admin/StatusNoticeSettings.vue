@@ -104,8 +104,11 @@ function toLocalInput(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-function toUTC(local: string): string | null | undefined {
+// An untouched field keeps the stored instant (seconds included): the
+// minute-precision input never rewrites a bound the admin did not edit.
+function toUTC(local: string, storedISO: string | null): string | null | undefined {
   if (!local) return null
+  if (storedISO && local === toLocalInput(storedISO)) return storedISO
   const d = new Date(local)
   if (Number.isNaN(d.getTime())) return undefined
   return d.toISOString().replace(/\.\d{3}Z$/, 'Z')
@@ -135,7 +138,9 @@ async function load() {
 async function save() {
   if (!loaded.value || busy.value) return
   // Snapshot of what is submitted (the fields stay editable meanwhile).
-  const notice = { text: text.value.trim(), starts_at: toUTC(startsAt.value), ends_at: toUTC(endsAt.value) }
+  const notice = { text: text.value.trim(), starts_at: toUTC(startsAt.value, stored.value?.starts_at ?? null),
+    ends_at: toUTC(endsAt.value, stored.value?.ends_at ?? null)
+  }
   error.value = ''
   if (!notice.text) {
     error.value = t('admin.settings.site.statusNoticeTextRequired')
@@ -145,7 +150,7 @@ async function save() {
     error.value = t('admin.settings.site.statusNoticeWindowInvalid')
     return
   }
-  if (notice.starts_at && notice.ends_at && notice.starts_at >= notice.ends_at) {
+  if (notice.starts_at && notice.ends_at && Date.parse(notice.starts_at) >= Date.parse(notice.ends_at)) {
     error.value = t('admin.settings.site.statusNoticeWindowInvalid')
     return
   }

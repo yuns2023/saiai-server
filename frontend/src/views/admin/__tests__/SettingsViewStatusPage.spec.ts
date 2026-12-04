@@ -155,6 +155,18 @@ describe('admin settings: public status page', () => {
     expect(w.find('[data-testid=status-notice-save]').exists()).toBe(false)
   })
 
+  it('editing only the text keeps the stored bounds to the second', async () => {
+    settingsApi.getSettings.mockResolvedValue(storedSettings(false))
+    const stored = { text: 'Old', starts_at: '2026-12-05T08:00:30Z', ends_at: '2026-12-05T08:00:45Z' }
+    settingsApi.getStatusNotice.mockResolvedValueOnce(stored)
+    settingsApi.updateStatusNotice.mockImplementation(async (n) => n)
+    const w = await mountView()
+    await w.find('[data-testid=status-notice-text]').setValue('New')
+    await w.find('[data-testid=status-notice-save]').trigger('click')
+    await flushPromises()
+    expect(settingsApi.updateStatusNotice).toHaveBeenCalledWith({ text: 'New', starts_at: stored.starts_at, ends_at: stored.ends_at })
+  })
+
   it('has English and Chinese texts', () => {
     expect(en.admin.settings.site.statusNotice).toBe('Published on the public status page')
     expect(zh.admin.settings.site.statusNotice).toBeTruthy()
