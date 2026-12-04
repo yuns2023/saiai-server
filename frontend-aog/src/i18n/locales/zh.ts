@@ -1022,7 +1022,7 @@ export default {
     useCtaSignedIn: '我的 Key',
     shareTitle: '分享你的 Claude 号',
     share1: '托管你自己的 Claude 订阅：自用，或共享给别人',
-    share2: '价格你定，每笔成交 80% 归你',
+    share2: '价格你定，每笔成交 {share}% 归你',
     share3: '收益冻结期满后可转入余额使用',
     shareCta: '添加我的号',
     shareCtaSignedIn: '我的托管号',
