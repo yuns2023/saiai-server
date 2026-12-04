@@ -89,6 +89,12 @@ func MarketAskReasonAnswer(reason string) (errType, message string, noRetry bool
 	case marketRefusalKeyMoved:
 		// The key moved to another group: a retry uses the new group.
 		return "MARKET_KEY_MOVED", "This key's group just changed. Retry the request.", false
+	case marketRefusalStateUnknown:
+		// Unconfirmed: a market switch could not be read. Retryable.
+		return "api_error", "No available accounts: the free pricing market could not be checked just now. Retry in a minute.", false
+	case marketRefusalPriceUnavailable:
+		// Unconfirmed: the model price could not be evaluated. Retryable.
+		return "api_error", "No available accounts: the price of this request could not be worked out just now. Retry in a minute. If this keeps happening, contact support.", false
 	}
 	return "api_error", "No available accounts: " + reason, false
 }
