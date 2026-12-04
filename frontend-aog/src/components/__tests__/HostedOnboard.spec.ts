@@ -29,12 +29,20 @@ function config(over: Partial<SelfOnboardConfig> = {}): SelfOnboardConfig {
   return { enabled: true, exchange_proxy_configured: true, max_pending: 3, ...over }
 }
 
-async function mountForm(cfg = config(), pendingCount: number | null = 0) {
+/** Mounted and (by default) past the risk screen, as an owner who accepted it. */
+async function mountForm(cfg = config(), pendingCount: number | null = 0, acknowledge = true) {
   setActivePinia(createPinia())
   i18n.global.locale.value = 'zh'
   const w = mount(HostedOnboard, { props: { config: cfg, pendingCount }, global: { plugins: [i18n] } })
   await flushPromises()
+  if (acknowledge) await acceptRisk(w)
   return w
+}
+
+async function acceptRisk(w: ReturnType<typeof mount>) {
+  await w.get('[data-testid=onboard-risk-accept]').setValue(true)
+  await w.get('[data-testid=onboard-risk-continue]').trigger('click')
+  await flushPromises()
 }
 
 async function generate(w: Awaited<ReturnType<typeof mountForm>>) {
@@ -53,6 +61,59 @@ describe('HostedOnboard', () => {
   beforeEach(() => {
     hosted.createAuthUrl.mockReset()
     hosted.submitApplication.mockReset()
+  })
+
+  it('asks to accept the sharing risk before anything can be created; the box must be ticked to continue', async () => {
+    const w = await mountForm(config(), 0, false)
+    const risk = w.get('[data-testid=onboard-risk]')
+    expect(risk.get('[data-testid=onboard-risk-body]').text()).toContain('Anthropic 可能限制或封停共享的账号')
+    expect(risk.get('[data-testid=onboard-terms-link]').attributes('href')).toBe('/terms')
+    // No step is reachable yet: nothing can generate a link (the first thing that creates anything).
+    expect(w.find('[data-testid=onboard-form]').exists()).toBe(false)
+    expect(w.find('[data-testid=onboard-generate]').exists()).toBe(false)
+    const cont = w.get('[data-testid=onboard-risk-continue]')
+    expect((cont.element as HTMLButtonElement).disabled).toBe(true)
+    await cont.trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=onboard-form]').exists()).toBe(false)
+    await w.get('[data-testid=onboard-risk-accept]').setValue(true)
+    expect((cont.element as HTMLButtonElement).disabled).toBe(false)
+    await w.get('[data-testid=onboard-risk-accept]').setValue(false)
+    expect((cont.element as HTMLButtonElement).disabled).toBe(true)
+    await acceptRisk(w)
+    expect(w.find('[data-testid=onboard-risk]').exists()).toBe(false)
+    expect(w.find('[data-testid=onboard-generate]').exists()).toBe(true)
+    expect(hosted.createAuthUrl).not.toHaveBeenCalled()
+  })
+
+  it('asks again every time the form is opened (the acknowledgement is not kept)', async () => {
+    const first = await mountForm()
+    expect(first.find('[data-testid=onboard-form]').exists()).toBe(true)
+    first.unmount()
+    const again = await mountForm(config(), 0, false)
+    expect(again.find('[data-testid=onboard-risk]').exists()).toBe(true)
+    expect((again.get('[data-testid=onboard-risk-accept]').element as HTMLInputElement).checked).toBe(false)
+    expect(again.find('[data-testid=onboard-form]').exists()).toBe(false)
+  })
+
+  it('states the risk in English too, with plain apostrophes', async () => {
+    const w = await mountForm(config(), 0, false)
+    i18n.global.locale.value = 'en'
+    await flushPromises()
+    try {
+      const body = w.get('[data-testid=onboard-risk-body]').text()
+      expect(body).toContain('Anthropic may limit or suspend any account that is shared.')
+      expect(body).toContain('we never connect to your account from our servers directly')
+      expect(body).toContain('you can use your own proxy')
+      expect(body).toContain('each account serves a limited number of devices')
+      // No unconditional promise to buyers.
+      expect(body).toContain("buyers' later requests can move to another eligible account when one is available")
+      expect(body).not.toContain("aren't affected")
+      expect(w.get('[data-testid=onboard-risk]').text()).not.toMatch(/[\u2018\u2019\u201c\u201d\u3400-\u9fff]/)
+      expect(w.get('[data-testid=onboard-risk]').text()).toContain('I understand and accept this risk')
+    } finally {
+      i18n.global.locale.value = 'zh'
+    }
   })
 
   it('cannot submit before a link exists; the code field is disabled', async () => {
@@ -146,11 +207,46 @@ describe('HostedOnboard', () => {
       proxy: { protocol: 'http', host: 'proxy.example.com', port: 8080, username: 'u', password: 'p' }
     })
     expect(w.emitted('submitted')?.[0]).toEqual([APP])
+    // Done is said on the risk screen, which comes back for the next account.
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('等待管理员审核')
+    expect(w.find('[data-testid=onboard-risk]').exists()).toBe(true)
+    await acceptRisk(w)
     expect(code(w).value).toBe('')
     expect((w.get('[data-testid=onboard-name]').element as HTMLInputElement).value).toBe('')
     expect((w.get('[data-testid=onboard-proxy-password]').element as HTMLInputElement).value).toBe('')
     expect(w.find('[data-testid=onboard-link]').exists()).toBe(false)
-    expect(w.get('[data-testid=onboard-done]').text()).toContain('等待管理员审核')
+  })
+
+  it('after a successful submission the risk must be accepted again before another link; a failed one keeps it', async () => {
+    const w = await mountForm()
+    await generate(w)
+    // Failed: the acknowledgement stays, the owner can retry right away.
+    hosted.submitApplication.mockRejectedValueOnce({ status: 400, reason: 'SELF_ONBOARD_EXCHANGE_FAILED', message: 'x' })
+    await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
+    await w.get('[data-testid=onboard-name]').setValue('n')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.find('[data-testid=onboard-risk]').exists()).toBe(false)
+    expect(w.find('[data-testid=onboard-generate]').exists()).toBe(true)
+
+    await generate(w)
+    hosted.submitApplication.mockResolvedValueOnce(APP)
+    await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
+    await w.get('[data-testid=onboard-name]').setValue('n')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    const links = hosted.createAuthUrl.mock.calls.length
+    // Succeeded: back to the risk screen, unticked; nothing can generate a link until it is accepted again.
+    expect(w.find('[data-testid=onboard-generate]').exists()).toBe(false)
+    expect((w.get('[data-testid=onboard-risk-accept]').element as HTMLInputElement).checked).toBe(false)
+    expect((w.get('[data-testid=onboard-risk-continue]').element as HTMLButtonElement).disabled).toBe(true)
+    await w.get('[data-testid=onboard-risk-continue]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=onboard-generate]').exists()).toBe(false)
+    expect(hosted.createAuthUrl.mock.calls.length).toBe(links)
+    await acceptRisk(w)
+    await generate(w)
+    expect(hosted.createAuthUrl.mock.calls.length).toBe(links + 1)
   })
 
   it('leaves the proxy out when it is optional and blank', async () => {
@@ -245,6 +341,8 @@ describe('HostedOnboard', () => {
     expect((w.get('[data-testid=onboard-generate]').element as HTMLButtonElement).disabled).toBe(true)
     finish(APP)
     await flushPromises()
+    // Accepted: back to the risk screen; past it the code field is empty.
+    await acceptRisk(w)
     expect(code(w).value).toBe('')
   })
 

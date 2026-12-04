@@ -1,18 +1,19 @@
 <script setup lang="ts">
 /**
- * One account on 我的号: its name (the name I gave it, else its upstream
- * login, else 托管号 #id), status, my own use and other users' use with what
- * those sales earned me, its limit windows, the 共享出售 block and the account
- * actions (pause / resume, 申请停止托管 = take it off the platform) next to
- * 查看调用记录. Other users' use is a count and its standard value only — the
- * standard value is what the requests are worth at list price, not income.
- * General rules (cooldown, what pause and stopping mean) are on top of the
- * page, once; the card keeps only this account's own state.
+ * One account on 我的号, answering at a glance: its name and status, its limit
+ * windows, my own use and other users' use with what those sales earned me,
+ * and how it is used now (自用 | 共享, with the price while shared). Rare
+ * actions (查看调用记录, pause / resume, 申请停止托管 = take it off the
+ * platform) live in its 更多 menu. Other users' use is a count and its
+ * standard value only — the standard value is what the requests are worth at
+ * list price, not income. The page states the rules once on top (one line and
+ * a link to the owner terms); the card keeps only this account's own state.
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { HostedUsageSummary, HostedWindow, OwnedAccount } from '@/api'
 import type { OwnerMarketView } from '@/api/market'
+import HostedAccountMenu from '@/components/HostedAccountMenu.vue'
 import HostedMarket from '@/components/HostedMarket.vue'
 import { intlLocale } from '@/i18n'
 import { cost, count, dateTime, moneyExact, moneySmart, shortTime } from '@/lib/format'
@@ -132,10 +133,11 @@ function earningTitle(s: HostedUsageSummary | null): string {
 }
 </script>
 
+
 <template>
-  <li class="border-b border-rule-soft px-3 py-4" :data-testid="`hosted-account-${a.account_id}`">
-    <div class="grid min-w-0 gap-x-10 gap-y-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-      <!-- Name, kind, status and the self / others summary -->
+  <li class="border-b border-rule-soft px-3 py-5" :data-testid="`hosted-account-${a.account_id}`">
+    <!-- Name and status, with the 更多 menu on the right -->
+    <div class="flex items-start justify-between gap-3">
       <div class="min-w-0">
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
           <h3 :id="`hosted-name-${a.account_id}`" class="min-w-0 truncate text-base font-medium" :title="title" data-testid="hosted-title">{{ title }}</h3>
@@ -144,37 +146,19 @@ function earningTitle(s: HostedUsageSummary | null): string {
           <span v-if="a.current && a.withdraw_requested" class="tag tag-off" data-testid="hosted-withdraw-requested">{{ t('hosted.withdrawRequested') }}</span>
         </div>
         <p v-if="subtitle" class="mt-0.5 break-all text-xs text-ink-3" data-testid="hosted-subtitle">{{ subtitle }}</p>
-
-        <div class="mt-3 grid grid-cols-[auto_minmax(0,1fr)_minmax(0,1.4fr)] gap-x-4 gap-y-2 text-sm" data-testid="hosted-stats">
-          <span />
-          <span class="label">{{ t('hosted.self') }}</span>
-          <span class="label">{{ t('hosted.others') }}</span>
-          <template v-for="p in periods" :key="p.key">
-            <span class="whitespace-nowrap text-ink-2">{{ p.label }}</span>
-            <span class="num" data-testid="hosted-self">
-              <span class="whitespace-nowrap">{{ requests(p.s?.self_requests) }} · {{ cost(p.s?.self_standard_cost) }}</span>
-              <span v-if="p.s?.self_service_fee != null" class="block text-xs text-ink-3" data-testid="hosted-self-fee">
-                {{ t('hosted.serviceFee', { amount: cost(p.s.self_service_fee) }) }}
-              </span>
-            </span>
-            <span class="num" data-testid="hosted-others">
-              <span class="whitespace-nowrap">{{ requests(p.s?.others_requests) }}</span> <span class="whitespace-nowrap text-xs text-ink-3"><span aria-hidden="true">· </span><span data-testid="hosted-others-value">{{ t('hosted.othersValue', { amount: cost(p.s?.others_standard_cost) }) }}</span></span>
-              <button
-                v-if="showsEarning(a, p.s)"
-                type="button"
-                class="block text-left font-medium text-ink"
-                :title="windowEarning(p.s) === null ? undefined : earningTitle(p.s)"
-                :aria-pressed="exactEarning"
-                data-testid="hosted-earning"
-                @click="exactEarning = !exactEarning"
-              >
-                {{ t('hosted.earning', { amount: earningText(p.s) }) }}
-              </button>
-            </span>
-          </template>
-        </div>
+        <p v-if="hasOwnerControls && a.withdraw_requested" class="mt-1 text-xs text-ink-2" data-testid="hosted-withdraw-pending">{{ t('hosted.withdrawPendingHint') }}</p>
       </div>
+      <HostedAccountMenu
+        :account="a"
+        :owner-controls="hasOwnerControls"
+        :busy="hosted.ownerBusy !== null"
+        @view-usage="emit('viewUsage')"
+        @owner="(action) => emit('owner', action)"
+        @withdraw="emit('withdraw')"
+      />
+    </div>
 
+    <div class="mt-4 grid min-w-0 gap-x-10 gap-y-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
       <!-- Limit windows (current accounts only) -->
       <div v-if="a.current" class="min-w-0 space-y-3" data-testid="hosted-windows">
         <div v-for="w in a.windows" :key="w.key" :data-testid="`hosted-window-${w.key}`">
@@ -211,43 +195,45 @@ function earningTitle(s: HostedUsageSummary | null): string {
           <span v-if="a.stale" class="sr-only" data-testid="hosted-stale">{{ t('hosted.staleOnly') }}</span>
         </p>
       </div>
+
+      <!-- My own use and other users' use (with what those sales earned me) -->
+      <div class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_minmax(0,1.3fr)] content-start gap-x-4 gap-y-2 text-sm" data-testid="hosted-stats">
+        <span />
+        <span class="label">{{ t('hosted.self') }}</span>
+        <span class="label">{{ t('hosted.others') }}</span>
+        <template v-for="p in periods" :key="p.key">
+          <span class="whitespace-nowrap text-ink-2">{{ p.label }}</span>
+          <span class="num" data-testid="hosted-self">
+            <span class="whitespace-nowrap">{{ requests(p.s?.self_requests) }} · {{ cost(p.s?.self_standard_cost) }}</span>
+            <span v-if="p.s?.self_service_fee != null" class="block text-xs text-ink-3" data-testid="hosted-self-fee">
+              {{ t('hosted.serviceFee', { amount: cost(p.s.self_service_fee) }) }}
+            </span>
+          </span>
+          <span class="num" data-testid="hosted-others">
+            <span class="whitespace-nowrap">{{ requests(p.s?.others_requests) }}</span> <span class="whitespace-nowrap text-xs text-ink-3"><span aria-hidden="true">· </span><span data-testid="hosted-others-value">{{ t('hosted.othersValue', { amount: cost(p.s?.others_standard_cost) }) }}</span></span>
+            <button
+              v-if="showsEarning(a, p.s)"
+              type="button"
+              class="block text-left font-medium text-ink"
+              :title="windowEarning(p.s) === null ? undefined : earningTitle(p.s)"
+              :aria-pressed="exactEarning"
+              data-testid="hosted-earning"
+              @click="exactEarning = !exactEarning"
+            >
+              {{ t('hosted.earning', { amount: earningText(p.s) }) }}
+            </button>
+          </span>
+        </template>
+      </div>
     </div>
 
-    <!-- Sharing: its own actions (改价, 开始共享 / 切回自用) live inside -->
+    <!-- How it is used: 自用 | 共享 (and the price while shared) -->
     <template v-if="a.current">
       <HostedMarket v-if="marketView" :view="marketView" :apply="applyMarket" :rank-stale="rankStale" @reload="emit('reloadMarket')" />
-      <p v-else-if="marketFailed" class="mt-3 text-sm text-seal" role="alert" :data-testid="`market-error-${a.account_id}`">
+      <p v-else-if="marketFailed" class="mt-4 text-sm text-seal" role="alert" :data-testid="`market-error-${a.account_id}`">
         {{ t('market.loadFailed') }}
         <button type="button" class="btn btn-quiet btn-sm" @click="emit('reloadMarket')">{{ t('common.retry') }}</button>
       </p>
     </template>
-
-    <!-- Account actions apart from sharing, and the way to this account's calls -->
-    <div class="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-      <div v-if="hasOwnerControls" class="flex flex-wrap items-center gap-x-2 gap-y-2" :data-testid="`hosted-owner-${a.account_id}`">
-        <span class="label">{{ t('hosted.accountOps') }}</span>
-        <p v-if="a.withdraw_requested" class="text-xs text-ink-3">{{ t('hosted.withdrawPendingHint') }}</p>
-        <template v-else>
-          <button
-            v-if="a.owner_paused"
-            type="button"
-            class="btn btn-line btn-sm"
-            :disabled="hosted.ownerBusy !== null"
-            data-testid="hosted-resume"
-            @click="emit('owner', 'resume')"
-          >
-            {{ t('hosted.resume') }}
-          </button>
-          <button v-else type="button" class="btn btn-line btn-sm" :disabled="hosted.ownerBusy !== null" data-testid="hosted-pause" @click="emit('owner', 'pause')">
-            {{ t('hosted.pause') }}
-          </button>
-          <button type="button" class="btn btn-quiet btn-sm !text-seal hover:!bg-seal-wash" :disabled="hosted.ownerBusy !== null" data-testid="hosted-withdraw" @click="emit('withdraw')">
-            {{ t('hosted.withdraw') }}
-          </button>
-        </template>
-      </div>
-      <span v-else />
-      <button type="button" class="btn btn-quiet btn-sm" :data-testid="`hosted-view-usage-${a.account_id}`" @click="emit('viewUsage')">{{ t('hosted.viewUsage') }} →</button>
-    </div>
   </li>
 </template>

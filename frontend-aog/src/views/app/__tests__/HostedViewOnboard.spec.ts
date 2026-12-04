@@ -82,6 +82,19 @@ async function mountBare() {
   return w
 }
 
+/** Opens an account card's 更多 menu (its rare actions are only in there). */
+async function openMore(w: ReturnType<typeof mount>, id: number) {
+  const btn = w.get(`[data-testid=hosted-more-${id}]`)
+  if (btn.attributes('aria-expanded') !== 'true') await btn.trigger('click')
+  await flushPromises()
+}
+
+async function acceptRisk(w: ReturnType<typeof mount>) {
+  await w.get('[data-testid=onboard-risk-accept]').setValue(true)
+  await w.get('[data-testid=onboard-risk-continue]').trigger('click')
+  await flushPromises()
+}
+
 enableAutoUnmount(afterEach)
 
 describe('HostedView self-onboarding', () => {
@@ -183,11 +196,14 @@ describe('HostedView self-onboarding', () => {
   it('pauses, resumes and requests take-down (with a confirmation)', async () => {
     const w = await mountView({ accounts: [account({ owner_paused: false, withdraw_requested: false })] })
     const row = () => w.get('[data-testid=hosted-account-12]')
-    // What pausing and stopping mean is said once, on top of 我的号, not on every card.
-    expect(w.get('[data-testid=hosted-rule-pause]').text()).toContain('不再接新请求（自用和共享都停），进行中的请求会正常完成')
-    expect(w.get('[data-testid=hosted-rule-withdraw]').text()).toContain('把这个号从本站平台撤走')
-    expect(row().text()).not.toContain('进行中的请求会正常完成')
-    expect(row().get('[data-testid=hosted-withdraw]').text()).toBe('申请停止托管')
+    // The rare actions live in the card's 更多 menu (closed at first), each with a one-line meaning.
+    expect(row().find('[data-testid=hosted-pause]').exists()).toBe(false)
+    expect(w.get('[data-testid=hosted-rule-owner]').text()).toContain('更多')
+    expect(w.get('[data-testid=hosted-terms-link]').attributes('href')).toBe('/terms')
+    await openMore(w, 12)
+    expect(row().get('[data-testid=hosted-pause]').text()).toContain('恢复前不接新请求')
+    expect(row().get('[data-testid=hosted-withdraw]').text()).toContain('申请停止托管')
+    expect(row().get('[data-testid=hosted-withdraw]').text()).toContain('不能撤销')
 
     hosted.setOwnerState.mockResolvedValueOnce({ id: 12, owner_paused: true, withdraw_requested: false })
     // The server's view after the pause, fetched again by the page.
@@ -200,6 +216,7 @@ describe('HostedView self-onboarding', () => {
     expect(row().get('[data-testid=hosted-owner-paused]').text()).toBe('你已暂停')
     // One clear label: no "已暂停" / "可用" next to it.
     expect(row().find('[data-testid=hosted-status]').exists()).toBe(false)
+    await openMore(w, 12)
     expect(row().find('[data-testid=hosted-pause]').exists()).toBe(false)
 
     hosted.setOwnerState.mockResolvedValueOnce({ id: 12, owner_paused: false, withdraw_requested: false })
@@ -208,8 +225,9 @@ describe('HostedView self-onboarding', () => {
     await flushPromises()
     expect(hosted.setOwnerState).toHaveBeenLastCalledWith(12, 'resume')
     expect(row().find('[data-testid=hosted-owner-paused]').exists()).toBe(false)
-    expect(row().get('[data-testid=hosted-status]').text()).toBe('可用')
+    expect(row().get('[data-testid=hosted-status]').text()).toBe('正常')
 
+    await openMore(w, 12)
     await row().get('[data-testid=hosted-withdraw]').trigger('click')
     await flushPromises()
     expect(hosted.setOwnerState).toHaveBeenCalledTimes(2)
@@ -226,7 +244,9 @@ describe('HostedView self-onboarding', () => {
     await flushPromises()
     expect(hosted.setOwnerState).toHaveBeenLastCalledWith(12, 'withdraw')
     expect(row().get('[data-testid=hosted-withdraw-requested]').text()).toBe('已申请停止托管')
-    // Not revocable: no buttons any more.
+    // Not revocable: no buttons any more (the menu keeps only 查看调用记录).
+    await openMore(w, 12)
+    expect(row().find('[data-testid=hosted-view-usage-12]').exists()).toBe(true)
     expect(row().find('[data-testid=hosted-pause]').exists()).toBe(false)
     expect(row().find('[data-testid=hosted-withdraw]').exists()).toBe(false)
     expect(row().text()).toContain('等待管理员把它从本站移除')
@@ -243,6 +263,9 @@ describe('HostedView self-onboarding', () => {
     const w = await mountView({ apps: pending })
     // No account and no earnings: 添加新号 is the only place (no tab bar).
     expect(w.find('[data-testid=hosted-tabs]').exists()).toBe(false)
+    // Said already on the risk screen, then on step 1.
+    expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(true)
+    await acceptRisk(w)
     expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(true)
     expect((w.get('[data-testid=onboard-generate]').element as HTMLButtonElement).disabled).toBe(true)
 
@@ -268,7 +291,12 @@ describe('HostedView self-onboarding', () => {
 
   it('shows no owner controls for servers without the owner flags or for past accounts', async () => {
     const w = await mountView({ accounts: [account(), account({ account_id: 7, current: false, status: null, owner_paused: false, withdraw_requested: false })] })
+    // Opened: each menu offers only 查看调用记录.
+    await openMore(w, 12)
+    expect(w.find('[data-testid=hosted-view-usage-12]').exists()).toBe(true)
     expect(w.find('[data-testid=hosted-owner-12]').exists()).toBe(false)
+    await openMore(w, 7)
+    expect(w.find('[data-testid=hosted-view-usage-7]').exists()).toBe(true)
     expect(w.find('[data-testid=hosted-owner-7]').exists()).toBe(false)
   })
 })

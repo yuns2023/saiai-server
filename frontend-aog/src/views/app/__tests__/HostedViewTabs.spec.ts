@@ -114,6 +114,13 @@ async function mountView(
 const tabNames = (w: Awaited<ReturnType<typeof mountView>>) => w.findAll('[role=tab]').map((x) => x.text())
 const selectedTab = (w: Awaited<ReturnType<typeof mountView>>) => w.find('[role=tab][aria-selected=true]').text()
 
+/** Opens an account card's 更多 menu (its rare actions are only in there). */
+async function openMore(w: ReturnType<typeof mount>, id: number) {
+  const btn = w.get(`[data-testid=hosted-more-${id}]`)
+  if (btn.attributes('aria-expanded') !== 'true') await btn.trigger('click')
+  await flushPromises()
+}
+
 enableAutoUnmount(afterEach)
 
 describe('HostedView tabs', () => {
@@ -200,6 +207,7 @@ describe('HostedView tabs', () => {
     it('查看调用记录 on a card opens the calls of that account (Back returns to the cards)', async () => {
       const second = account({ account_id: 9, display_name: '托管号 #9', upstream_email: 'b@example.com' })
       const w = await mountView({ accounts: [account(), second], views: { 8: view(), 9: view({ account_id: 9 }) } })
+      await openMore(w, 9)
       await w.get('[data-testid=hosted-view-usage-9]').trigger('click')
       await flushPromises()
       expect(selectedTab(w)).toBe('调用记录')
@@ -282,11 +290,12 @@ describe('HostedView tabs', () => {
       expect(earned(5)).toEqual(['你的收益 $0.00', '你的收益 $0.00'])
     })
 
-    it('the price says its unit and my share; the rank of that price in its tier', async () => {
+    it('the price says its unit, my share from the server and its allowed range; the rank of that price', async () => {
       const w = await mountView()
       const block = w.get('[data-testid=market-8]')
       expect(block.get('[data-testid=market-ask-current]').text()).toContain('当前卖价 0.04 × 标准价 · 你实得 80%（按当前费率预计）')
-      expect(block.get('[data-testid=market-rank]').text()).toBe('同档报价排名 第 2 / 共 7')
+      expect(block.get('[data-testid=market-ask-current-range]').text()).toContain('区间 0.03–0.30，步长 0.01')
+      expect(block.get('[data-testid=market-rank]').text()).toBe('价格排名：第 2 / 共 7（1 为最便宜）')
       expect(block.get('[data-testid=market-rank]').attributes('title')).toContain('不代表实际接单顺序')
       expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Pro')
     })
@@ -298,8 +307,8 @@ describe('HostedView tabs', () => {
       await w.get('[data-testid=market-ask-change]').trigger('click')
       await flushPromises()
       expect(market.getListing.mock.calls.length).toBe(before + 1)
-      expect(w.get('[data-testid=market-reprice-rank]').text()).toContain('同档报价排名 第 1 / 共 6')
-      expect(w.get('[data-testid=market-rank]').text()).toBe('同档报价排名 第 1 / 共 6')
+      expect(w.get('[data-testid=market-reprice-rank]').text()).toContain('价格排名：第 1 / 共 6（1 为最便宜）')
+      expect(w.get('[data-testid=market-rank]').text()).toBe('价格排名：第 1 / 共 6（1 为最便宜）')
       expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('每 $1 标准用量你实得 $0.032')
       await w.get('[data-testid=market-reprice-input]').setValue('0.05')
       expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('每 $1 标准用量你实得 $0.04')
@@ -318,14 +327,19 @@ describe('HostedView tabs', () => {
       expect(hosted.listOwnedAccounts.mock.calls.length).toBeGreaterThan(before)
     })
 
-    it('rules are said once on top (real cooldown), not on each card; 申请停止托管 sits with the account actions', async () => {
+    it('rules are one line on top (real cooldown) with the owner terms, not on each card; 申请停止托管 sits in the account menu', async () => {
       const w = await mountView({
         accounts: [account(), account({ account_id: 9, display_name: '托管号 #9' })],
         views: { 8: view({ cooldown_hours: 12 }), 9: view({ account_id: 9, cooldown_hours: 12 }) }
       })
       expect(w.findAll('[data-testid=hosted-rules]')).toHaveLength(1)
       expect(w.get('[data-testid=hosted-rules-cooldown]').text()).toContain('每 12 小时可切换一次')
-      expect(w.findAll('[data-testid=market-explain]')).toHaveLength(1)
+      expect(w.findAll('[data-testid=hosted-terms-link]')).toHaveLength(1)
+      expect(w.get('[data-testid=hosted-terms-link]').attributes('href')).toBe('/terms')
+      expect(w.findAll('[data-testid=hosted-rules-cooldown]')).toHaveLength(1)
+      expect(w.get('[data-testid=market-8] [data-testid=market-mode-hint]').text()).not.toContain('12 小时')
+      expect(w.find('[data-testid=hosted-owner-8]').exists()).toBe(false)
+      await openMore(w, 8)
       expect(w.get('[data-testid=hosted-owner-8]').text()).toContain('申请停止托管')
       expect(w.get('[data-testid=market-8]').text()).not.toContain('申请停止托管')
     })
@@ -340,7 +354,9 @@ describe('HostedView tabs', () => {
       expect(w.get('[data-testid=hosted-title]').text()).toBe('托管号 #8')
       expect(w.get('[data-testid=hosted-subtitle]').text()).toBe('Claude · Setup Token')
       expect(w.findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 —', '你的收益 —'])
-      expect(w.get('[data-testid=market-ask-current]').text()).not.toContain('你实得')
+      // No share from an older server: said as unknown, never a made-up figure.
+      expect(w.get('[data-testid=market-owner-share]').text()).toBe('你实得 —（按当前费率预计）')
+      expect(w.get('[data-testid=market-ask-current]').text()).not.toContain('80%')
       expect(w.find('[data-testid=market-rank]').exists()).toBe(false)
       market.getListing.mockResolvedValueOnce(oldView as OwnerMarketView)
       await w.get('[data-testid=market-ask-change]').trigger('click')
@@ -518,6 +534,7 @@ describe('HostedView tabs', () => {
       const w = await mountView()
       let resolve!: (v: OwnerMarketView) => void
       market.getListing.mockReturnValueOnce(new Promise((r) => (resolve = r)))
+      await openMore(w, 8)
       await w.get('[data-testid=market-ask-change]').trigger('click')
       expect(w.get('[data-testid=market-self-use]').attributes('disabled')).toBeDefined()
       expect(w.get('[data-testid=hosted-withdraw]').attributes('disabled')).toBeDefined()
@@ -568,7 +585,7 @@ describe('HostedView tabs', () => {
       const b = account({ account_id: 9, display_name: '托管号 #9', upstream_email: 'b@example.com' })
       const views: Record<number, OwnerMarketView> = { 8: view({ ask_rank: 1, ask_rank_total: 2 }), 9: view({ account_id: 9, ask_rate: '0.0500', ask_rank: 2, ask_rank_total: 2 }) }
       const w = await mountView({ accounts: [account(), b], views })
-      expect(w.get('[data-testid=market-9] [data-testid=market-rank]').text()).toBe('同档报价排名 第 2 / 共 2')
+      expect(w.get('[data-testid=market-9] [data-testid=market-rank]').text()).toBe('价格排名：第 2 / 共 2（1 为最便宜）')
       // Reprice A above B.
       await w.get('[data-testid=market-8] [data-testid=market-ask-change]').trigger('click')
       await flushPromises()
@@ -586,7 +603,7 @@ describe('HostedView tabs', () => {
       expect(w.find('[data-testid=market-9] [data-testid=market-rank]').exists()).toBe(false)
       resolveB(view({ account_id: 9, ask_rate: '0.0500', ask_rank: 1, ask_rank_total: 2 }))
       await flushPromises()
-      expect(w.get('[data-testid=market-9] [data-testid=market-rank]').text()).toBe('同档报价排名 第 1 / 共 2')
+      expect(w.get('[data-testid=market-9] [data-testid=market-rank]').text()).toBe('价格排名：第 1 / 共 2（1 为最便宜）')
     })
 
     it('pausing one account re-reads the other accounts\' views (a paused account is no rank candidate)', async () => {
@@ -594,6 +611,7 @@ describe('HostedView tabs', () => {
       const w = await mountView({ accounts: [account(), b], views: { 8: view(), 9: view({ account_id: 9 }) } })
       const before = market.getListing.mock.calls.filter((c) => c[0] === 9).length
       hosted.setOwnerState.mockResolvedValueOnce({ id: 8, owner_paused: true, withdraw_requested: false })
+      await openMore(w, 8)
       await w.get('[data-testid=hosted-account-8] [data-testid=hosted-pause]').trigger('click')
       await flushPromises()
       expect(market.getListing.mock.calls.filter((c) => c[0] === 9).length).toBeGreaterThan(before)
@@ -724,6 +742,7 @@ describe('HostedView tabs', () => {
       // A failed pause too.
       const mid = reads()
       hosted.setOwnerState.mockRejectedValueOnce({ status: 502, message: 'bad gateway' })
+      await openMore(w, 8)
       await w.get('[data-testid=hosted-account-8] [data-testid=hosted-pause]').trigger('click')
       await flushPromises()
       expect(hosted.setOwnerState).toHaveBeenCalledTimes(1)

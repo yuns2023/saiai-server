@@ -114,6 +114,13 @@ function freshPinia(): void {
   useAuthStore().user = { id: OWNER_ID, username: 'o', email: 'o@example.com', role: 'user', balance: 0, concurrency: 1, status: 'active', allowed_groups: null, created_at: '', updated_at: '' }
 }
 
+/** Opens an account card's 更多 menu (its rare actions are only in there). */
+async function openMore(w: ReturnType<typeof mount>, id: number) {
+  const btn = w.get(`[data-testid=hosted-more-${id}]`)
+  if (btn.attributes('aria-expanded') !== 'true') await btn.trigger('click')
+  await flushPromises()
+}
+
 enableAutoUnmount(afterEach)
 
 describe('HostedView sharing market', () => {
@@ -148,8 +155,10 @@ describe('HostedView sharing market', () => {
     expect(card(w).find('[data-testid=market-closed]').exists()).toBe(false)
     expect(w.find('[data-testid=earnings]').exists()).toBe(false)
     expect(w.find('[data-testid=hosted-tab-earnings]').exists()).toBe(false)
-    // Not granted: no sharing rules on top either.
-    expect(w.find('[data-testid=market-explain]').exists()).toBe(false)
+    // Not granted: no sharing rules on top either (only the owner line, if any).
+    expect(w.find('[data-testid=hosted-rule-share]').exists()).toBe(false)
+    expect(w.find('[data-testid=hosted-rules-cooldown]').exists()).toBe(false)
+    expect(w.find('[data-testid=hosted-rule-no-cooldown]').exists()).toBe(false)
   })
 
   it('no plan and revoked also say 未开通, with no reason list', async () => {
@@ -257,28 +266,28 @@ describe('HostedView sharing market', () => {
     const w = await mountView({ views: { 11: view({ upstream_windows: [win('five_hour', 41.6), win('seven_day', null)] }) } })
     const block = card(w)
     expect(block.get('[data-testid=market-state]').text()).toBe('自用')
-    expect(block.get('[data-testid=market-mode-hint]').text()).toBe('自用：不在共享市场出售')
+    expect(block.get('[data-testid=market-mode-hint]').text()).toBe('只有你自己的 Key 使用这个号。')
     // The 套餐 slug reads as a name.
     expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Max')
     // The upstream windows are on the account card already: no second 上游用量 line here.
     expect(block.find('[data-testid=market-upstream]').exists()).toBe(false)
     expect(block.text()).not.toContain('上游用量')
-    // The rules (cooldown from the real setting, how sharing pays) are said once, on top of the page.
+    // The rules (cooldown from the real setting) are one line on top of the page, with the owner terms.
     expect(block.find('[data-testid=market-cooldown-rule]').exists()).toBe(false)
-    expect(block.find('[data-testid=market-explain]').exists()).toBe(false)
-    expect(w.get('[data-testid=hosted-rules-cooldown]').text()).toContain('共享 / 自用每 24 小时可切换一次')
-    expect(w.get('[data-testid=hosted-rule-cooldown]').text()).toContain('每 24 小时只能切换一次')
-    expect(w.findAll('[data-testid=market-explain]')).toHaveLength(1)
+    expect(block.find('[data-testid=hosted-rules]').exists()).toBe(false)
+    expect(w.get('[data-testid=hosted-rules-cooldown]').text()).toBe('共享 / 自用每 24 小时可切换一次。')
+    expect(w.findAll('[data-testid=hosted-rules]')).toHaveLength(1)
+    expect(w.get('[data-testid=hosted-rules] [data-testid=hosted-terms-link]').attributes('href')).toBe('/terms')
     expect(block.find('[data-testid=market-next-switch]').exists()).toBe(false)
     // One tier: no picker, but the tier and its rate show before sharing; no reservation wording anywhere.
     expect(block.find('[data-testid=market-tier-4]').exists()).toBe(false)
-    expect(block.get('[data-testid=market-sell-tier]').text()).toBe('出售档位：T2-Max · 固定价 ×1.6')
+    expect(block.get('[data-testid=market-sell-tier]').text()).toBe('出售方式：T2-Max · 固定价 ×1.6')
     expect(block.text()).not.toContain('预留')
 
     await block.get('[data-testid=market-share]').trigger('click')
     expect(dialogOpen()).toBe(true)
-    expect(block.get('dialog').text()).toContain('共享期间你的托管 Key 不能使用这个号；切换后 24 小时内不能切回。')
-    expect(block.get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售档位：T2-Max · 固定价 ×1.6')
+    expect(block.get('dialog').text()).toContain('共享期间你自己的 Key 不能用它；切换后 24 小时内不能切回。')
+    expect(block.get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售方式：T2-Max · 固定价 ×1.6')
     // Cancel: nothing is sent.
     await block.get('dialog .btn-line').trigger('click')
     expect(dialogOpen()).toBe(false)
@@ -291,7 +300,7 @@ describe('HostedView sharing market', () => {
     expect(market.setListing).toHaveBeenCalledWith(11, { listed: true })
     expect(dialogOpen()).toBe(false)
     expect(card(w).get('[data-testid=market-state]').text()).toBe('共享中')
-    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('档位：T2-Max ×1.6')
+    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('出售方式：T2-Max ×1.6')
     expect(card(w).get('[data-testid=market-next-switch]').text()).toBe(`下次可切换：${when(NEXT)}`)
     expect(card(w).get('[data-testid=market-self-use]').attributes('disabled')).toBeDefined()
   })
@@ -314,7 +323,7 @@ describe('HostedView sharing market', () => {
     const w = await mountView({ views: { 11: SHARED } })
     const block = card(w)
     expect(block.get('[data-testid=market-state]').text()).toBe('共享中')
-    expect(block.get('[data-testid=market-mode-hint]').text()).toContain('你的托管 Key 不能使用这个号')
+    expect(block.get('[data-testid=market-mode-hint]').text()).toContain('共享期间你自己的 Key 不能用它')
     expect(block.find('[data-testid=market-share]').exists()).toBe(false)
     await block.get('[data-testid=market-self-use]').trigger('click')
     expect(block.get('dialog').text()).toContain('切回后，这个号不再接新的市场请求；进行中的请求会正常完成。切换后 24 小时内不能再共享。')
@@ -339,9 +348,9 @@ describe('HostedView sharing market', () => {
     const w = await mountView({ views: { 11: view({ cooldown_hours: 0 }) } })
     expect(card(w).find('[data-testid=market-cooldown-rule]').exists()).toBe(false)
     expect(w.find('[data-testid=hosted-rules-cooldown]').exists()).toBe(false)
-    expect(w.get('[data-testid=hosted-rule-cooldown]').text()).toBe('共享和自用之间可以随时切换；改卖价不算切换。')
+    expect(w.get('[data-testid=hosted-rule-no-cooldown]').text()).toBe('共享 / 自用可以随时切换。')
     await card(w).get('[data-testid=market-share]').trigger('click')
-    expect(card(w).get('dialog').text()).toContain('共享期间你的托管 Key 不能使用这个号。')
+    expect(card(w).get('dialog').text()).toContain('共享期间你自己的 Key 不能用它。')
     expect(card(w).get('dialog').text()).not.toContain('小时')
   })
 
@@ -376,7 +385,7 @@ describe('HostedView sharing market', () => {
     await card(w).get('dialog .btn-primary').trigger('click')
     await flushPromises()
     expect(market.setListing).toHaveBeenLastCalledWith(11, { listed: true })
-    expect(card(w).get('[data-testid=market-error]').text()).toContain('请先选择一个档位')
+    expect(card(w).get('[data-testid=market-error]').text()).toContain('请先选一种再开始共享')
     await card(w).get('[data-testid=market-tier-3] input').setValue(true)
     market.setListing.mockResolvedValueOnce({ ...SHARED, selected_group_id: 3, allowed_tiers: TWO_TIERS })
     await card(w).get('[data-testid=market-share]').trigger('click')
@@ -433,23 +442,23 @@ describe('HostedView sharing market', () => {
     await flushPromises()
     expect(market.setListing).not.toHaveBeenCalled()
     expect(dialogOpen()).toBe(false)
-    expect(card(w).get('[data-testid=market-error]').text()).toBe('档位已变化，请重新确认。')
+    expect(card(w).get('[data-testid=market-error]').text()).toBe('出售方式已变化，请重新确认。')
   })
 
   it('the single tier is swapped while the confirmation is open (same version): nothing is sent, "档位已变化"', async () => {
     const w = await mountView({ views: { 11: view() } })
     await card(w).get('[data-testid=market-share]').trigger('click')
-    expect(card(w).get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售档位：T2-Max · 固定价 ×1.6')
+    expect(card(w).get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售方式：T2-Max · 固定价 ×1.6')
     market.getListing.mockResolvedValueOnce(view({ allowed_tiers: [{ group_id: 5, name: 'T2-Max-B', rate_multiplier: 1.9, available: true, admin_member: false }] }))
     useHostedStore().notifyListingChanged(11)
     await flushPromises()
     // The dialog still names what the owner was shown.
-    expect(card(w).get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售档位：T2-Max · 固定价 ×1.6')
+    expect(card(w).get('dialog [data-testid=market-confirm-tier]').text()).toBe('出售方式：T2-Max · 固定价 ×1.6')
     await card(w).get('dialog .btn-primary').trigger('click')
     await flushPromises()
     expect(market.setListing).not.toHaveBeenCalled()
     expect(dialogOpen()).toBe(false)
-    expect(card(w).get('[data-testid=market-error]').text()).toBe('档位已变化，请重新确认。')
+    expect(card(w).get('[data-testid=market-error]').text()).toBe('出售方式已变化，请重新确认。')
   })
 
   it('the single tier is repriced while the confirmation is open: nothing is sent', async () => {
@@ -461,7 +470,7 @@ describe('HostedView sharing market', () => {
     await card(w).get('dialog .btn-primary').trigger('click')
     await flushPromises()
     expect(market.setListing).not.toHaveBeenCalled()
-    expect(card(w).get('[data-testid=market-error]').text()).toBe('档位已变化，请重新确认。')
+    expect(card(w).get('[data-testid=market-error]').text()).toBe('出售方式已变化，请重新确认。')
   })
 
   it('cooldown time already passed but the switch is still closed: re-read after 5 s, 15 s, 60 s, then stop', async () => {
@@ -565,15 +574,15 @@ describe('HostedView sharing market', () => {
   it('shared on a closed market with switching back open: says it takes no orders and may switch back now; no cooldown line', async () => {
     const w = await mountView({ views: { 11: { ...SHARED, market_enabled: false, next_switch_at: NEXT, unavailable_reasons: ['market_disabled'] } } })
     expect(card(w).get('[data-testid=market-closed]').text()).toBe('共享市场已关闭，当前不接单；可立即切回自用（不受冷却限制）')
-    expect(card(w).get('[data-testid=market-mode-hint]').text()).not.toContain('其他用户按档位价格使用')
+    expect(card(w).get('[data-testid=market-mode-hint]').text()).not.toContain('买家按标价使用')
     expect(card(w).find('[data-testid=market-cooldown-rule]').exists()).toBe(false)
     expect(card(w).find('[data-testid=market-next-switch]').exists()).toBe(false)
     expect(card(w).get('[data-testid=market-self-use]').attributes('disabled')).toBeUndefined()
   })
 
-  it('shared but paused: "已暂停，当前不接单" instead of "其他用户按档位价格使用这个号"', async () => {
+  it('shared but paused: "已暂停，当前不接单" instead of "买家按标价使用这个号"', async () => {
     const w = await mountView({ views: { 11: { ...SHARED, unavailable_reasons: ['owner_paused'] } } })
-    expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('共享中：已暂停，当前不接单；共享期间你的托管 Key 不能使用这个号。')
+    expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接单；共享期间你自己的 Key 不能用它。')
     expect(card(w).find('[data-testid=market-reasons]').exists()).toBe(false)
   })
 
@@ -641,7 +650,7 @@ describe('HostedView sharing market', () => {
       views: { 11: { ...SHARED, plan: null, market_enabled: false, allowed_tiers: [], unavailable_reasons: ['no_plan', 'market_disabled'] } }
     })
     expect(card(w).get('[data-testid=market-state]').text()).toBe('共享中')
-    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('档位：#4')
+    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('出售方式：#4')
     expect(card(w).get('[data-testid=market-closed]').exists()).toBe(true)
     market.setListing.mockResolvedValueOnce(view({ version: 4, plan: null, allowed_tiers: [], can_list: false, unavailable_reasons: ['no_plan'] }))
     await card(w).get('[data-testid=market-self-use]').trigger('click')
@@ -680,6 +689,7 @@ describe('HostedView sharing market', () => {
   it('one listing action at a time per page: pause in flight disables sharing', async () => {
     const w = await mountView({ views: { 11: view() } })
     hosted.setOwnerState.mockReturnValueOnce(new Promise(() => undefined))
+    await openMore(w, 11)
     await w.get('[data-testid=hosted-pause]').trigger('click')
     expect(w.get('[data-testid=market-share]').attributes('disabled')).toBeDefined()
   })
@@ -698,6 +708,7 @@ describe('HostedView sharing market', () => {
     const again = mount(HostedView, opts)
     await flushPromises()
     expect(again.get('[data-testid=market-self-use]').attributes('disabled')).toBeUndefined()
+    await openMore(again, 11)
     expect(again.get('[data-testid=hosted-pause]').attributes('disabled')).toBeUndefined()
   })
 
@@ -780,6 +791,7 @@ describe('HostedView sharing market', () => {
     const w = await mountView({ views: { 11: SHARED } })
     let resolve!: (v: unknown) => void
     hosted.setOwnerState.mockReturnValueOnce(new Promise((r) => (resolve = r)))
+    await openMore(w, 11)
     await w.get('[data-testid=hosted-pause]').trigger('click')
     w.unmount()
     const again = mount(HostedView, opts)
@@ -789,7 +801,7 @@ describe('HostedView sharing market', () => {
     resolve({ id: 11, owner_paused: true, withdraw_requested: false })
     await flushPromises()
     expect(market.getListing.mock.calls.length).toBeGreaterThan(before)
-    expect(again.get('[data-testid=market-mode-hint]').text()).toBe('共享中：已暂停，当前不接单；共享期间你的托管 Key 不能使用这个号。')
+    expect(again.get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接单；共享期间你自己的 Key 不能用它。')
     again.unmount()
   })
 
@@ -814,7 +826,7 @@ describe('HostedView sharing market', () => {
       await flushPromises()
       return w.get('[data-testid=market-error]').text()
     }
-    expect(await attempt({ status: 409, reason: 'MARKET_ADMIN_MEMBERSHIP_CONFLICT', message: 'x' })).toContain('已由管理员放在该档位')
+    expect(await attempt({ status: 409, reason: 'MARKET_ADMIN_MEMBERSHIP_CONFLICT', message: 'x' })).toContain('管理员已把这个号放在这')
     expect(market.getListing).toHaveBeenCalledTimes(2)
     expect(await attempt({ status: 409, reason: 'MARKET_ACCOUNT_NOT_ELIGIBLE', metadata: { reason: 'switch_cooldown' }, message: 'x' })).toBe('这个号暂时不能共享：刚切换过，暂时不能再切换')
     expect(await attempt({ status: 409, reason: 'MARKET_DISABLED', message: 'x' })).toContain('共享市场暂未开放')
@@ -913,7 +925,9 @@ describe('HostedView sharing market', () => {
       resolve({ entry_id: 4, request_id: first, amount: '2.5', created_at: 'x', replayed: true })
       await flushPromises()
       expect(auth.refreshUser).toHaveBeenCalled()
-      expect(market.earnings).toHaveBeenCalledTimes(2)
+      // The page read once on mount, then once per change of the transfer record: it appeared (first attempt),
+      // the outcome settled, and the record was cleared.
+      expect(market.earnings).toHaveBeenCalledTimes(4)
       expect(w.get('[data-testid=earnings-converted]').text()).toBe('$4.50')
 
       expect(document.querySelector('[data-testid=earnings] dialog')?.hasAttribute('open')).toBe(false)

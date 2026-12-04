@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
- * 共享收益: what my shared accounts earned (frozen / available / converted),
+ * 共享收益: what my shared accounts earned — one summary (available now, on
+ * hold, total earned with what was moved to balance),
  * the conversion of available earnings into ordinary balance, the table by
  * day and account, and (behind 逐条明细) the per-entry ledger. The ledger
  * names only my own account, model and (free-price tiers) the sell price of
@@ -25,7 +26,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import HostedEarningsDaily from '@/components/HostedEarningsDaily.vue'
 import HostedExactToggle from '@/components/HostedExactToggle.vue'
-import { dateTime, moneyCents, moneyExact, moneySmart, shortTime } from '@/lib/format'
+import { dateTime, moneyCents, moneyExact, moneySmart, shortTime, sumDecimals } from '@/lib/format'
 import { accountLabelById } from '@/lib/hosted'
 import { canConvert, checkConvertAmount, floorToCents, marketErrorKey, newRequestId, priceText, usdExact } from '@/lib/market'
 import { useAppStore } from '@/stores/app'
@@ -66,6 +67,9 @@ const error = ref('')
 const busy = computed(() => hosted.convertBusy)
 /** A conversion whose outcome is unknown: the next attempt replays it with the same id and amount. */
 const pending = computed(() => hosted.pendingConvert)
+
+/** Everything earned so far (on hold + available + moved), exact; null (shown "—") when a figure is unreadable. */
+const total = computed(() => sumDecimals([props.earnings.frozen, props.earnings.available, props.earnings.converted_total]))
 
 const convertible = computed(() => canConvert(props.earnings) || pending.value !== null || hosted.pendingUnreadable)
 const maxAmount = computed(() => floorToCents(props.earnings.available))
@@ -341,18 +345,21 @@ onMounted(() => {
     <p class="mt-1 max-w-[70ch] text-xs text-ink-3">{{ t('earnings.lead') }}</p>
 
     <div class="rule-double mt-4 flex flex-wrap items-end justify-between gap-x-10 gap-y-4 pb-5">
-      <dl class="grid grid-cols-3 gap-x-8 gap-y-2" data-testid="earnings-summary">
+      <dl class="grid grid-cols-2 gap-x-8 gap-y-3 sm:grid-cols-3" data-testid="earnings-summary">
+        <div class="col-span-2 sm:col-span-1">
+          <dt class="label">{{ t('earnings.available') }}</dt>
+          <dd class="num mt-1 text-2xl font-semibold" :title="exactTitle(earnings.available)" data-testid="earnings-available">{{ cents(earnings.available) }}</dd>
+        </div>
         <div>
           <dt class="label">{{ t('earnings.frozen') }}</dt>
           <dd class="num mt-1 text-md" :title="exactTitle(earnings.frozen)" data-testid="earnings-frozen">{{ cents(earnings.frozen) }}</dd>
         </div>
         <div>
-          <dt class="label">{{ t('earnings.available') }}</dt>
-          <dd class="num mt-1 text-md font-semibold" :title="exactTitle(earnings.available)" data-testid="earnings-available">{{ cents(earnings.available) }}</dd>
-        </div>
-        <div>
-          <dt class="label">{{ t('earnings.convertedTotal') }}</dt>
-          <dd class="num mt-1 text-md" :title="exactTitle(earnings.converted_total)" data-testid="earnings-converted">{{ cents(earnings.converted_total) }}</dd>
+          <dt class="label">{{ t('earnings.totalEarned') }}</dt>
+          <dd class="num mt-1 text-md" :title="total === null ? undefined : exactTitle(total)" data-testid="earnings-total">{{ cents(total) }}</dd>
+          <dd class="mt-0.5 text-xs text-ink-3">
+            {{ t('earnings.convertedTotal') }} <span class="num" :title="exactTitle(earnings.converted_total)" data-testid="earnings-converted">{{ cents(earnings.converted_total) }}</span>
+          </dd>
         </div>
       </dl>
       <div class="flex flex-col items-start gap-1 sm:items-end">
