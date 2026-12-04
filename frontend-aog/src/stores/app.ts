@@ -34,6 +34,8 @@ export const useAppStore = defineStore('app', () => {
   const apiBaseUrl = computed(() => settings.value?.api_base_url?.trim() || window.location.origin)
   /** Admin switch for one-time install codes; anything but true (missing, old server) is off. */
   const aitpInstallCodeEnabled = computed(() => settings.value?.aitp_install_code_enabled === true)
+  /** Public status page switch; anything but true (missing, old server) hides the link. */
+  const statusPageEnabled = computed(() => settings.value?.status_page_enabled === true)
 
   async function loadSettings(force = false): Promise<PublicSettings | null> {
     if (settings.value && !force) return settings.value
@@ -74,6 +76,7 @@ export const useAppStore = defineStore('app', () => {
     invitationCodeHint,
     apiBaseUrl,
     aitpInstallCodeEnabled,
+    statusPageEnabled,
     loadSettings,
     notify,
     dismiss,

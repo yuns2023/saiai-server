@@ -174,7 +174,7 @@ export function refreshAccessToken(): Promise<string> {
 }
 
 /** Pages that stay put when a stale session is cleared. */
-const PUBLIC_PATHS = ['/', '/login', '/register', '/forgot-password', '/reset-password', '/key-usage']
+const PUBLIC_PATHS = ['/', '/login', '/register', '/forgot-password', '/reset-password', '/key-usage', '/status']
 
 /** Fired after the stored session is cleared; the auth store drops its in-memory copy. */
 export const SESSION_EXPIRED_EVENT = 'aog:session-expired'
@@ -186,7 +186,8 @@ function expireSession(): void {
   if (hadSession) sessionStorage.setItem('auth_expired', '1')
   const here = window.location.pathname
   // The Google / GitHub callback page reports its own failures; bouncing it to /login would lose the hand-over.
-  if (!PUBLIC_PATHS.includes(here) && !here.startsWith('/auth/oauth/')) {
+  // "/status/" is the same public page as "/status".
+  if (!PUBLIC_PATHS.includes(here.replace(/\/+$/, '') || '/') && !here.startsWith('/auth/oauth/')) {
     const back = encodeURIComponent(`${here}${window.location.search}`)
     window.location.href = `/login?redirect=${back}`
   }
