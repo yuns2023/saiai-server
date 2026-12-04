@@ -503,7 +503,7 @@ func (h *GatewayHandler) checkClaudeDeviceLimit(c *gin.Context, apiKey *service.
 	}
 	var limitErr *service.ClaudeDeviceLimitError
 	if errors.As(err, &limitErr) {
-		h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ClientBrandFromGin(c).ClaudeDeviceLimitMessage(limitErr.Limit), streamStarted)
+		h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ClientBrandFromGin(c).ClaudeDeviceLimitMessage(), streamStarted)
 		return false
 	}
 	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Unable to validate Claude Code device", streamStarted)

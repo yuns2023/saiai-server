@@ -189,16 +189,18 @@ func (b ClientBrand) CodexUpstreamCapacityMessage() string {
 // and retry headers are unchanged.
 
 // CarpoolDevicesFullMessage replaces
-// ClaudeOAuthCarpoolDevicesFullAllAccountsMessage. askTier is true when the
-// key is on a free pricing tier, where a higher max price reaches more
+// ClaudeOAuthCarpoolDevicesFullAllAccountsMessage. The refusal covers full
+// device registries, an exhausted new-device quota for the cycle and a
+// failover cap, so it names no single cause. askTier is true when the key
+// is on a free pricing tier, where a higher max price may reach more
 // sellers.
 func (b ClientBrand) CarpoolDevicesFullMessage(askTier bool) string {
 	if !b.Customized() {
 		return ClaudeOAuthCarpoolDevicesFullAllAccountsMessage
 	}
-	msg := "No available Claude OAuth carpool account has free device slots: every account that can serve this key already has its maximum number of devices connected. Retry in a few minutes."
+	msg := "No available Claude OAuth carpool account could admit this device right now. Retry in a few minutes."
 	if askTier {
-		msg += " If it keeps happening, raise this key's max price on the API keys page so more accounts qualify."
+		msg += " If this persists, raising the max price on the API keys page may make more accounts available."
 	}
 	return msg
 }
@@ -206,14 +208,14 @@ func (b ClientBrand) CarpoolDevicesFullMessage(askTier bool) string {
 // NoAvailableAccountsMessage is the "No available accounts: <reason>"
 // answer of a failed account selection. A customized site replaces the bare
 // ErrNoAvailableAccounts reason (which otherwise repeats the prefix) with
-// what it means and what to do; every other reason is kept as is.
+// what to do; every other reason is kept as is.
 func (b ClientBrand) NoAvailableAccountsMessage(err error) string {
 	reason := ""
 	if err != nil {
 		reason = err.Error()
 	}
 	if b.Customized() && reason == ErrNoAvailableAccounts.Error() {
-		return "No available accounts: every account for this key is busy, paused or at its usage limit right now. Retry in a minute."
+		return "No available accounts: we couldn't find an eligible account for this request. Retry in a minute. If this keeps happening, contact support."
 	}
 	return "No available accounts: " + reason
 }
@@ -221,14 +223,11 @@ func (b ClientBrand) NoAvailableAccountsMessage(err error) string {
 // ClaudeDeviceLimitMessage is the 403 of a Claude Code device limit. The
 // original text points at device codes, which a customized site may not
 // sell.
-func (b ClientBrand) ClaudeDeviceLimitMessage(limit int) string {
+func (b ClientBrand) ClaudeDeviceLimitMessage() string {
 	if !b.Customized() {
 		return claudeDeviceLimitMessage
 	}
-	if limit > 0 {
-		return fmt.Sprintf("Claude Code device limit reached (%d devices for your account). Keep using a device that already works with this key, or contact support to free a slot.", limit)
-	}
-	return "Claude Code device limit reached for your account. Keep using a device that already works with this key, or contact support to free a slot."
+	return "Claude Code device limit reached for your account. Keep using a device that already works with this site, or contact support to free a slot."
 }
 
 // BalanceRechargeSubject replaces paymentBalanceRechargeSubject.

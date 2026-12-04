@@ -31,8 +31,7 @@ func TestGatewayRefusalsUnbrandedKeepOriginalTexts(t *testing.T) {
 	for _, b := range []ClientBrand{{}, unset} {
 		require.Equal(t, baselineCarpoolDevicesFull, b.CarpoolDevicesFullMessage(false))
 		require.Equal(t, baselineCarpoolDevicesFull, b.CarpoolDevicesFullMessage(true))
-		require.Equal(t, baselineClaudeDeviceLimit, b.ClaudeDeviceLimitMessage(3))
-		require.Equal(t, baselineClaudeDeviceLimit, b.ClaudeDeviceLimitMessage(0))
+		require.Equal(t, baselineClaudeDeviceLimit, b.ClaudeDeviceLimitMessage())
 		require.Equal(t, "No available accounts: no available accounts", b.NoAvailableAccountsMessage(ErrNoAvailableAccounts))
 		other := fmt.Errorf("%w: session ownership changed; retry request", ErrNoAvailableAccounts)
 		require.Equal(t, "No available accounts: "+other.Error(), b.NoAvailableAccountsMessage(other))
@@ -46,21 +45,20 @@ func TestGatewayRefusalsBrandedSayWhatToDo(t *testing.T) {
 		require.NoError(t, err)
 
 		full := b.CarpoolDevicesFullMessage(false)
-		require.Equal(t, "No available Claude OAuth carpool account has free device slots: every account that can serve this key already has its maximum number of devices connected. Retry in a few minutes.", full)
+		require.Equal(t, "No available Claude OAuth carpool account could admit this device right now. Retry in a few minutes.", full)
 		ask := b.CarpoolDevicesFullMessage(true)
-		require.Equal(t, full+" If it keeps happening, raise this key's max price on the API keys page so more accounts qualify.", ask)
+		require.Equal(t, full+" If this persists, raising the max price on the API keys page may make more accounts available.", ask)
 
-		require.Equal(t, "Claude Code device limit reached (5 devices for your account). Keep using a device that already works with this key, or contact support to free a slot.", b.ClaudeDeviceLimitMessage(5))
-		require.Equal(t, "Claude Code device limit reached for your account. Keep using a device that already works with this key, or contact support to free a slot.", b.ClaudeDeviceLimitMessage(0))
+		require.Equal(t, "Claude Code device limit reached for your account. Keep using a device that already works with this site, or contact support to free a slot.", b.ClaudeDeviceLimitMessage())
 
-		require.Equal(t, "No available accounts: every account for this key is busy, paused or at its usage limit right now. Retry in a minute.", b.NoAvailableAccountsMessage(ErrNoAvailableAccounts))
+		require.Equal(t, "No available accounts: we couldn't find an eligible account for this request. Retry in a minute. If this keeps happening, contact support.", b.NoAvailableAccountsMessage(ErrNoAvailableAccounts))
 		// Only the bare reason is replaced; any other reason stays visible.
 		other := fmt.Errorf("%w: session ownership changed; retry request", ErrNoAvailableAccounts)
 		require.Equal(t, "No available accounts: "+other.Error(), b.NoAvailableAccountsMessage(other))
 		plain := errors.New("group lookup failed")
 		require.Equal(t, "No available accounts: group lookup failed", b.NoAvailableAccountsMessage(plain))
 
-		for _, text := range []string{full, ask, b.ClaudeDeviceLimitMessage(5), b.NoAvailableAccountsMessage(ErrNoAvailableAccounts), b.DeviceAuthorizationUnavailableMessage()} {
+		for _, text := range []string{full, ask, b.ClaudeDeviceLimitMessage(), b.NoAvailableAccountsMessage(ErrNoAvailableAccounts), b.DeviceAuthorizationUnavailableMessage()} {
 			requireNoCJK(t, text)
 		}
 		// Ops groups refusals by these prefixes.

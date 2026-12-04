@@ -85,7 +85,7 @@ func MarketAskReasonAnswer(reason string) (errType, message string, noRetry bool
 	case marketRefusalNotPriced:
 		return "MARKET_MODEL_NOT_PRICED", "This pricing tier doesn't offer this model. Switch models with /model.", true
 	case marketRefusalKeyInactive:
-		return "MARKET_KEY_INACTIVE", "This key is disabled or expired. Re-enable it or create a new one on the API keys page.", true
+		return "MARKET_KEY_INACTIVE", "This key is disabled, expired or deleted. Check its status and expiry on the API keys page; if you replace it, update the key in your client and retry.", true
 	case marketRefusalKeyMoved:
 		// The key moved to another group: a retry uses the new group.
 		return "MARKET_KEY_MOVED", "This key's group just changed. Retry the request.", false
