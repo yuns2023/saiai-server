@@ -189,6 +189,8 @@ never lists. Deleting the account revokes.
   account of the Key's own exclusive hosted group is shared by that user, the
   gateway answers **403 `HOSTED_ACCOUNT_SHARED`** with `x-should-retry:
   false` and no `Retry-After`: 该托管号正在共享中，请在托管页切回「自用」后再使用。
+  (A site with client brand settings answers in English; see
+  `CLIENT_BRAND_SETTINGS.md`.)
   Normally this is decided before the request waits for anything (user slot,
   queue, account slot), so the HTTP status and header come first even for a
   streaming request: when the last registry poll found every live admin

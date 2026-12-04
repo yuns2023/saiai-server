@@ -2170,19 +2170,19 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 		if !isLoginBackedClaudeOAuthRequest(c, parsed) {
 			return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, ClientBrandFromGin(c).ClaudeCodeRequiredMessage(), ErrClaudeOAuthLoginStateRequired)
 		}
-		msg, billingCCHSeed, billingCCHMode, err := validatePinnedClaudeOAuthBillingWithResult(body, parsed.Model, billingUA)
+		msg, billingCCHSeed, billingCCHMode, err := validatePinnedClaudeOAuthBillingWithResult(ClientBrandFromGin(c), body, parsed.Model, billingUA)
 		if err != nil {
 			s.writeClaudeOAuthRequestError(c, forCountTokens, msg)
 			return body, nil, err
 		}
 		groupID, _, ok := claudeOAuthGroupContextFromContext(ctx)
 		if !ok || groupID <= 0 {
-			return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, "Claude OAuth pinned 模式要求存在有效的分组上下文。", ErrClaudeOAuthMetadataRequired)
+			return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, ClientBrandFromGin(c).PinnedGroupContextRequiredMessage(), ErrClaudeOAuthMetadataRequired)
 		}
 		binding, err := s.identityService.EnsurePinnedDeviceBinding(ctx, groupID, originalUserID, account)
 		if err != nil {
 			if errors.Is(err, ErrClaudeOAuthPinnedDevicesFull) {
-				return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, "当前分组的 Claude OAuth pinned 设备槽已满。", err)
+				return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, ClientBrandFromGin(c).PinnedDevicesFullMessage(), err)
 			}
 			logger.LegacyPrintf("service.gateway", "Warning: failed to ensure OAuth pinned device binding for account %d group %d: %v", account.ID, groupID, err)
 			return body, nil, nil
@@ -2278,7 +2278,7 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 		if err := deviceErr; err != nil {
 			if errors.Is(err, ErrClaudeOAuthCarpoolDevicesFull) {
 				if forCountTokens {
-					return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, claudeOAuthCarpoolDevicesFullMessage, err)
+					return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, ClientBrandFromGin(c).CountTokensCarpoolDevicesFullMessage(), err)
 				}
 				s.clearClaudeOAuthCarpoolStickySessionIfBound(ctx, account, parsed)
 				return body, nil, s.claudeOAuthAccountFailoverError(c, account, http.StatusTooManyRequests, "rate_limit_error", claudeOAuthCarpoolDevicesFullMessage, err)
@@ -10633,7 +10633,7 @@ func (s *GatewayService) RecordUsageWithLongContext(ctx context.Context, input *
 // 特点：不记录使用量、仅支持非流式响应
 func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context, account *Account, parsed *ParsedRequest) error {
 	if account != nil && !accountAllowsUser(ctx, account) {
-		s.countTokensError(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
+		s.countTokensError(c, http.StatusServiceUnavailable, "api_error", ClientBrandFromGin(c).NoAvailableAccountsBareMessage())
 		return ErrNoAvailableAccounts
 	}
 	if parsed == nil {

@@ -818,7 +818,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			accountReleaseFunc := selection.ReleaseFunc
 			if !selection.Acquired {
 				if selection.WaitPlan == nil {
-					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts", streamStarted)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", service.ClientBrandFromGin(c).NoAvailableAccountsBareMessage(), streamStarted)
 					return
 				}
 				accountWaitCounted := false
@@ -1159,7 +1159,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			accountReleaseFunc := selection.ReleaseFunc
 			if !selection.Acquired {
 				if selection.WaitPlan == nil {
-					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts", streamStarted)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", service.ClientBrandFromGin(c).NoAvailableAccountsBareMessage(), streamStarted)
 					return
 				}
 				accountWaitCounted := false
@@ -1225,7 +1225,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						}
 						continue
 					}
-					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts", streamStarted)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", service.ClientBrandFromGin(c).NoAvailableAccountsBareMessage(), streamStarted)
 					return
 				}
 				if !useSuccessOnlySticky(isClaudeCodeClient, account) {
@@ -2387,7 +2387,7 @@ func (h *GatewayHandler) writeHostedAccountShared(c *gin.Context, apiKey *servic
 		c.Header("x-should-retry", "false")
 	}
 	service.MarkOpsUserLimit(c)
-	h.handleStreamingAwareError(c, http.StatusForbidden, service.HostedAccountSharedErrorType, service.HostedAccountSharedMessage, streamStarted)
+	h.handleStreamingAwareError(c, http.StatusForbidden, service.HostedAccountSharedErrorType, service.ClientBrandFromGin(c).HostedAccountSharedMessage(), streamStarted)
 	return true
 }
 
@@ -2736,7 +2736,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	}
 	if err != nil {
 		reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
-		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Service temporarily unavailable")
+		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", service.ClientBrandFromGin(c).CountTokensUnavailableMessage())
 		return
 	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
@@ -2993,6 +2993,10 @@ func billingErrorResponse(c *gin.Context, err error) (status int, code, message 
 	status, code, message = billingErrorDetails(err)
 	if c == nil {
 		return status, code, message
+	}
+	if code == "rate_limit_exceeded" {
+		// API Key 5h/1d/7d caps: English with what to do on a customized site.
+		message = service.ClientBrandFromGin(c).LimitErrorMessage(err)
 	}
 	if status == http.StatusTooManyRequests {
 		service.MarkOpsUserLimit(c)

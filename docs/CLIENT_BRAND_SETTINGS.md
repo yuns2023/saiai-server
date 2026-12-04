@@ -102,10 +102,36 @@ paths are relative to `backend/internal/`.
 | Carpool device slots full (EN), HTTP 429 `rate_limit_error`, `ClaudeOAuthCarpoolDevicesFullAllAccountsMessage` | No available Claude OAuth carpool account has free device slots. Please retry later or contact your administrator. | No available Claude OAuth carpool account could admit this device right now. Retry in a few minutes. On a free pricing (ask) key it adds: If this persists, raising the max price on the API keys page may make more accounts available. | Same |
 | No available accounts, bare reason (EN), HTTP 503 `api_error` | No available accounts: no available accounts | No available accounts: we couldn't find an eligible account for this request. Retry in a minute. If this keeps happening, contact support. | Same. Any other reason is kept: `No available accounts: <reason>` |
 | Claude Code device limit (EN), HTTP 403 `permission_error` | Claude Code device limit reached. Redeem a device code or contact your administrator. | Claude Code device limit reached for your account. Keep using a device that already works with this site, or contact support to free a slot. | Same |
+| API key expired (ZH original), HTTP 403 `API_KEY_EXPIRED`, `server/middleware/api_key_auth.go` | API key 已过期 | This API key has expired. Create a new key on the API keys page and set up your client with it. | Same |
+| API key expired, smart switching (EN), HTTP 403 `API_KEY_EXPIRED`, `server/middleware/key_smart_switch.go` | API key has expired | Same as the row above | Same |
+| API key total cap used up (ZH original), HTTP 429 `API_KEY_QUOTA_EXHAUSTED`, `x-should-retry: false` | API key 额度已用完 | This API key has used up its total cap. Use Edit on the API keys page to set a cap above this key's current usage, or use another key. | Same |
+| API key 5-hour / daily / 7-day cap (ZH original), HTTP 429 `rate_limit_exceeded` (gateway) or `API_KEY_RATE_LIMIT_EXCEEDED` (smart switching), `x-should-retry: false` | api key 5小时限额已用完，将于 2026-12-05 14:00 +08:00 重置 (日限额 / 7天限额; the time is in the server's configured timezone; without a known reset time the second half is left out) | This API key has used up its 5-hour cap; it resets at 2026-12-05 06:00 UTC (in about 3h 20m). Wait for the reset, or raise the cap with Edit on the API keys page. (`daily` / `7-day`; without a known reset time: … cap. Wait for the window to reset, or raise the cap with Edit on the API keys page.) | Same |
+| No available accounts, bare (EN), HTTP 503 `api_error` (account slot unavailable without a wait plan, a failed free pricing recheck after the wait, the count_tokens account guard) | No available accounts | No available accounts: no account could take this request right now. Retry in a minute. If this keeps happening, contact support. | Same |
+| count_tokens selection failure (EN), HTTP 503 `api_error` | Service temporarily unavailable | Service temporarily unavailable: token counting is not available for this request right now. Retry in a minute. If this keeps happening, contact support. | Same |
+| count_tokens carpool device registry full (EN), HTTP 400 `invalid_request_error` | Claude OAuth carpool devices are full for this account | This Claude OAuth carpool account could not admit this device for token counting right now. Retry in a few minutes. If this keeps happening, contact support. | Same |
+| Hosted account shared (ZH original), HTTP 403 `HOSTED_ACCOUNT_SHARED`, `x-should-retry: false` | 该托管号正在共享中，请在托管页切回「自用」后再使用。 | Every hosted account behind this key is being shared right now, so the key cannot use them. Switch one back to Self use on the Hosted accounts page, then retry. | Same |
+| Pinned mode, no group (ZH original), HTTP 400 `invalid_request_error` | Claude OAuth pinned 模式要求存在有效的分组上下文。 | Claude OAuth pinned mode could not find a valid group for this key. Contact support. | Same |
+| Pinned mode, device slots full (ZH original), HTTP 400 `invalid_request_error` | 当前分组的 Claude OAuth pinned 设备槽已满。 | Claude OAuth pinned device slots of this group are full. Keep using a device that already works with this site, or contact support to free a slot. | Same |
+| Pinned mode billing check (ZH original), HTTP 400 `invalid_request_error`, `service/claude_oauth_pinned_billing_validation.go` | Claude OAuth pinned 模式要求使用原生 Claude Code 客户端（客户端版本=…，请求模型=…）：<reasons> | Claude OAuth pinned mode requires the official Claude Code client (client version=…, model=…): <English reasons>. Use the official Claude Code client; if it is already installed, run `` `aitp init` `` and try again. | No command: … if it is already installed, re-run your client setup and try again. The returned error (logs) keeps the original reasons. |
 
-The three gateway refusals above keep the prefixes Ops groups by
-(`No available accounts`, `No available Claude OAuth carpool account`);
-status codes, error types and retry headers do not change.
+The gateway refusals above keep the prefixes Ops groups by
+(`No available accounts`, `No available Claude OAuth carpool account`,
+`Service temporarily unavailable`); a customized text contains one of the
+words Ops classifies by (`no available accounts`, `upstream`, `concurrency`,
+`pending`, `queue`, `insufficient balance`) only when its original did
+(not counting a configured setup command spliced into the pinned-mode text).
+Status codes, error types and codes, retry headers and framing do not
+change. Not converted: the API key expiry check of non-generation lookups
+(native chat delivery) and the Responses-route (Codex) total cap text.
+
+Free pricing (ask tier) refusals are reachable only where the sharing market
+is on, so they are English on every site. The two unconfirmed, retryable
+reasons no longer show an internal name: `market_state_unknown` →
+`No available accounts: the free pricing market could not be checked just
+now. Retry in a minute.`; `price_unavailable` → `No available accounts: the
+price of this request could not be worked out just now. Retry in a minute.
+If this keeps happening, contact support.` Any other unknown reason stays
+`No available accounts: <reason>`.
 
 Where they reach the client:
 

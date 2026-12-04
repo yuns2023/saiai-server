@@ -240,13 +240,13 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				abortAPIKeyQuotaExhausted(c)
 				return
 			case service.StatusAPIKeyExpired:
-				AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
+				AbortWithError(c, 403, "API_KEY_EXPIRED", service.ClientBrandFromGin(c).APIKeyExpiredMessage(apiKeyExpiredMessage))
 				return
 			}
 
 			// 运行时过期/配额检查（即使状态是 active，也要检查时间和用量）
 			if apiKey.IsExpired() {
-				AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
+				AbortWithError(c, 403, "API_KEY_EXPIRED", service.ClientBrandFromGin(c).APIKeyExpiredMessage(apiKeyExpiredMessage))
 				return
 			}
 			if apiKey.IsQuotaExhausted() {
@@ -268,7 +268,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 						status = 429
 					}
 					markNoRetry(c)
-					AbortWithError(c, status, code, service.LimitErrorMessage(validateErr))
+					AbortWithError(c, status, code, service.ClientBrandFromGin(c).LimitErrorMessage(validateErr))
 					return
 				}
 
@@ -356,8 +356,16 @@ func abortAPIKeyQuotaExhausted(c *gin.Context) {
 		})
 		return
 	}
-	AbortWithError(c, http.StatusTooManyRequests, code, "API key 额度已用完")
+	AbortWithError(c, http.StatusTooManyRequests, code, service.ClientBrandFromGin(c).APIKeyQuotaExhaustedMessage(apiKeyQuotaExhaustedMessage))
 }
+
+// The original API key texts of the generation routes; a customized site
+// gets the ClientBrand replacements. The skipBilling expiry check and the
+// Responses-route quota text (Codex only) keep their original wording.
+const (
+	apiKeyExpiredMessage        = "API key 已过期"
+	apiKeyQuotaExhaustedMessage = "API key 额度已用完"
+)
 
 // Delivering an admitted turn must remain possible after its debit exhausts
 // balance/quota. Normal authentication, user/IP checks and the handler's
