@@ -6,8 +6,14 @@
  * every submission and whenever its link expires or is replaced. A failure
  * that used up the link asks for a new one and keeps the name and the proxy
  * address (not its password).
+ *
+ * Before anything is created (the link in step 1 opens an authorisation
+ * session), the owner acknowledges the sharing risk with a checkbox and
+ * continues. The acknowledgement lives in this component only: it is asked
+ * again every time the form is mounted (the 添加新号 tab opened again, a page
+ * reload). Nothing about it is sent to the server.
  */
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hostedApi, type HostedApplication, type SelfOnboardAuthUrl, type SelfOnboardConfig } from '@/api'
 import CopyButton from './CopyButton.vue'
@@ -34,6 +40,18 @@ import {
 const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean }>()
 const emit = defineEmits<{ submitted: [app: HostedApplication]; pendingLimit: [] }>()
 const { t } = useI18n()
+
+/* ---------- Step 0: the risk, acknowledged before anything is created ---------- */
+const riskAccepted = ref(false)
+const acknowledged = ref(false)
+/** Moves focus to the first step once the form replaces the risk screen. */
+const formTop = ref<HTMLElement | null>(null)
+async function acknowledge(): Promise<void> {
+  if (!riskAccepted.value) return
+  acknowledged.value = true
+  await nextTick()
+  formTop.value?.focus()
+}
 
 const proxyRequired = computed(() => !props.config.exchange_proxy_configured)
 const pendingFull = computed(() => props.pendingCount !== null && props.config.max_pending > 0 && props.pendingCount >= props.config.max_pending)
@@ -75,7 +93,7 @@ function dropLink(): void {
 }
 
 async function generate(): Promise<void> {
-  if (linking.value || submitting.value || pendingFull.value || props.pendingLoading) return
+  if (!acknowledged.value || linking.value || submitting.value || pendingFull.value || props.pendingLoading) return
   linking.value = true
   error.value = ''
   correlationId.value = ''
@@ -127,7 +145,7 @@ const correlationId = ref('')
 const done = ref(false)
 
 async function submit(): Promise<void> {
-  if (submitting.value || linking.value || pendingFull.value) return
+  if (!acknowledged.value || submitting.value || linking.value || pendingFull.value) return
   tried.value = true
   done.value = false
   if (!linkLive.value || hasProblems.value || !link.value) return
@@ -182,7 +200,22 @@ onUnmounted(() => {
     <p class="mt-1 max-w-[70ch] text-sm text-ink-2">{{ t('onboard.lead') }}</p>
     <p class="mt-1 max-w-[70ch] text-sm text-ink-2" data-testid="onboard-fee">{{ t('onboard.fee') }}</p>
 
-    <form class="mt-4 border-t border-rule-strong" novalidate @submit.prevent="submit">
+    <!-- 0. The risk: acknowledged before the first step -->
+    <div v-if="!acknowledged" class="mt-4 max-w-[70ch] border-t border-rule-strong pt-5" role="group" aria-labelledby="onboard-risk-title" data-testid="onboard-risk">
+      <h3 id="onboard-risk-title" class="text-sm font-semibold">{{ t('onboard.riskTitle') }}</h3>
+      <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ t('onboard.riskBody') }}</p>
+      <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">{{ t('onboard.pendingFull', { n: config.max_pending }) }}</p>
+      <label class="mt-4 flex cursor-pointer items-start gap-2 text-sm">
+        <input v-model="riskAccepted" type="checkbox" class="mt-1 accent-[var(--blue)]" data-testid="onboard-risk-accept" />
+        <span>{{ t('onboard.riskAccept') }}</span>
+      </label>
+      <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <button type="button" class="btn btn-primary" :disabled="!riskAccepted" data-testid="onboard-risk-continue" @click="acknowledge">{{ t('onboard.riskContinue') }}</button>
+        <a href="/terms" target="_blank" rel="noopener" class="text-sm text-blue underline-offset-2 hover:underline" data-testid="onboard-terms-link">{{ t('hosted.termsLink') }}</a>
+      </div>
+    </div>
+
+    <form v-else ref="formTop" tabindex="-1" class="mt-4 border-t border-rule-strong focus:outline-none" novalidate data-testid="onboard-form" @submit.prevent="submit">
       <ol>
         <!-- 1. Link -->
         <li class="grid gap-x-6 gap-y-2 border-b border-rule-soft py-5 md:grid-cols-[12rem_minmax(0,1fr)]">

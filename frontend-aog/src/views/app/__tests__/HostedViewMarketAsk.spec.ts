@@ -118,12 +118,10 @@ describe('HostedView free pricing (自由价)', () => {
     const w = await mountView(view({ allowed_tiers: [FIXED, ASK] }))
     expect(card(w).get('[data-testid=market-tier-price-4]').text()).toBe('固定价 ×1.6')
     expect(card(w).get('[data-testid=market-tier-price-7]').text()).toBe('自由价（区间 0.20–0.60，步长 0.05）')
-    // Mixed plan: moving between fixed and free pricing is a 共享 / 自用 switch, a price change is not (said once, on top).
-    expect(w.get('[data-testid=hosted-rules] [data-testid=market-pricing-rule]').text()).toBe(
-      '在固定价和自由价档位之间更换，要先切回自用再开始共享，按共享/自用切换计算（每 24 小时只能切换一次）；改卖价不算切换。'
-    )
-    expect(w.get('[data-testid=hosted-rules] [data-testid=market-explain]').text()).toContain('自由价档位：买家按你的卖价付费，平台抽成后入账')
-    expect(card(w).find('[data-testid=market-explain]').exists()).toBe(false)
+    // The rules are one line on top with the owner terms (the long per-case rules live there, not here or on the card).
+    expect(w.get('[data-testid=hosted-rules]').text()).toBe('共享时，买家按你的卖价使用这个号。共享 / 自用每 24 小时可切换一次。号主条款')
+    expect(w.get('[data-testid=hosted-rules] [data-testid=hosted-terms-link]').attributes('href')).toBe('/terms')
+    expect(card(w).find('[data-testid=hosted-rules]').exists()).toBe(false)
 
     const closed = await mountView(view({ allowed_tiers: [FIXED, ASK], free_pricing_enabled: false }))
     const radio = closed.get('[data-testid=market-11] [data-testid=market-tier-7] input').element as HTMLInputElement
@@ -136,9 +134,11 @@ describe('HostedView free pricing (自由价)', () => {
 
   it('one ask tier: the sell price is required and checked (decimals, range, grid) before 开始共享', async () => {
     const w = await mountView(view())
-    expect(card(w).get('[data-testid=market-sell-tier]').text()).toBe('出售档位：T3-自由 · 自由价（区间 0.20–0.60，步长 0.05）')
-    expect(card(w).get('[data-testid=market-ask-hint]').text()).toBe('区间 0.20–0.60，步长 0.05 · 标准价的倍率')
-    expect(card(w).get('[data-testid=market-ask-form]').text()).toContain('买家按你的卖价付费，平台抽成后入账。')
+    // The price form says the range and the unit (no separate tier line repeating the range); the confirmation names the tier.
+    expect(card(w).find('[data-testid=market-sell-tier]').exists()).toBe(false)
+    expect(card(w).get('[data-testid=market-ask-hint]').text()).toBe('区间 0.20–0.60，步长 0.05')
+    expect(card(w).get('[data-testid=market-ask-form]').text()).toContain('× 标准价')
+    expect(card(w).get('[data-testid=market-ask-next]').text()).toBe('先填卖价，再选「共享」。')
     const share = () => card(w).get('[data-testid=market-share]').element as HTMLButtonElement
     expect(share().disabled).toBe(true)
     expect(card(w).find('[data-testid=market-ask-error]').exists()).toBe(false)
@@ -175,13 +175,13 @@ describe('HostedView free pricing (自由价)', () => {
     expect(openDialog()).not.toBeNull()
     expect(card(w).get('[data-testid=market-confirm-tier]').text()).toBe('出售档位：T3-自由 · 自由价（区间 0.20–0.60，步长 0.05）')
     expect(card(w).get('[data-testid=market-confirm-ask]').text()).toBe('卖价：0.35')
-    expect(card(w).get('[data-testid=market-confirm-ask-note]').text()).toBe('共享后可以改卖价（不算共享/自用切换），但两次改价之间有最短间隔，上架时定的卖价也算一次。')
+    expect(card(w).get('[data-testid=market-confirm-ask-note]').text()).toBe('共享后也可以改卖价，两次改价之间有最短间隔。')
     await card(w).findAll('dialog')[0].get('.btn-primary').trigger('click')
     await flushPromises()
     expect(market.setListing).toHaveBeenCalledWith(11, { listed: true, group_id: 7, ask_rate: '0.35' })
     // Listed: the current price; the price set when listing starts the change interval.
     expect(card(w).get('[data-testid=market-ask-rate]').text()).toBe('0.35 × 标准价')
-    expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('共享中：其他用户按你的卖价使用这个号；共享期间你的托管 Key 不能使用这个号。')
+    expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('买家按你的卖价使用这个号；共享期间你自己的 Key 不能用它。')
     expect((card(w).get('[data-testid=market-ask-change]').element as HTMLButtonElement).disabled).toBe(true)
     expect(card(w).get('[data-testid=market-next-ask]').text()).toBe(`下次可改价：${when('2099-01-01T00:00:00Z')}`)
   })
@@ -357,7 +357,7 @@ describe('HostedView free pricing (自由价)', () => {
     expect(card(w).get('[data-testid=market-cooldown-rule]').text()).toBe('现在可以随时切回自用；之后重新共享仍受每 24 小时只能切换一次的限制')
     expect((card(w).get('[data-testid=market-ask-change]').element as HTMLButtonElement).disabled).toBe(true)
     expect(card(w).get('[data-testid=market-ask-closed]').text()).toBe('自由定价暂未开放，暂时不能改价；可以随时切回自用。')
-    expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('共享中：当前不接单；共享期间你的托管 Key 不能使用这个号。')
+    expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('共享中，当前不接单；共享期间你自己的 Key 不能用它。')
     expect((card(w).get('[data-testid=market-self-use]').element as HTMLButtonElement).disabled).toBe(false)
     market.setListing.mockResolvedValue(view({ free_pricing_enabled: false, version: 4 }))
     await card(w).get('[data-testid=market-self-use]').trigger('click')

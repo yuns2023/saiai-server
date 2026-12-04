@@ -116,7 +116,7 @@ describe('HostedView', () => {
 
   it('shows the explanatory note', async () => {
     const w = await mountView([current], {})
-    expect(w.find('[data-testid=hosted-note]').text()).toBe('这里显示归属于你的上游账号的用量；其他用户的请求只显示用量，不显示其身份。标准价按本站模型价格计算，仅供参考。')
+    expect(w.find('[data-testid=hosted-note]').text()).toBe('这里是你名下的托管号：额度、用量和用途。其他用户的请求只显示用量，不显示其身份；标准价值按本站模型价格计算，仅供参考。')
   })
 
   it('renders current accounts first and past ones in their own section', async () => {
@@ -137,7 +137,7 @@ describe('HostedView', () => {
   it('labels status, kind and windows, and says an old sample quietly', async () => {
     const w = await mountView([current], {})
     const card = w.find('[data-testid=hosted-account-12]')
-    expect(card.find('[data-testid=hosted-status]').text()).toBe('可用')
+    expect(card.find('[data-testid=hosted-status]').text()).toBe('正常')
     expect(card.get('[data-testid=hosted-subtitle]').text()).toBe('Claude · Setup Token')
     expect(card.find('[data-testid=hosted-window-five_hour]').text()).toContain('5 小时')
     expect(card.find('[data-testid=hosted-window-five_hour]').text()).toContain('58%')

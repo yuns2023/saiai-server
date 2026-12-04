@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /**
  * 我的托管号: upstream accounts that belong to the signed-in user, in tabs:
- * - 我的号: one card per account (current, then past ones): limit windows, my
- *   own use, other users' use and what those sales earned me, the 共享出售
- *   block, pause / resume and 申请停止托管 (take it off the platform). The
- *   general rules (cooldown from the real setting, what sharing, pausing and
- *   stopping mean) are stated once on top.
+ * - 我的号: one card per account (current, then past ones): status, limit
+ *   windows, my own use, other users' use and what those sales earned me, the
+ *   自用 | 共享 choice with the price, and a 更多 menu (查看调用记录, pause /
+ *   resume, 申请停止托管 = take it off the platform). On top: the rules in one
+ *   line (cooldown from the real setting) with a link to the owner terms, and
+ *   the earnings summary (available / on hold) when the 收益 tab exists.
  * - 收益: summary and transfer to balance, the table by day and account, the
  *   per-entry ledger behind 逐条明细.
  * - 调用记录: the calls on one account (picked in a list). Other users' calls
@@ -33,7 +34,8 @@ import HostedEarnings from '@/components/HostedEarnings.vue'
 import HostedExactToggle from '@/components/HostedExactToggle.vue'
 import HostedOnboard from '@/components/HostedOnboard.vue'
 import HostedUsagePanel from '@/components/HostedUsagePanel.vue'
-import { hasEarnings, isAskTier, mixedPricing, shareState, sharesOrCanShare } from '@/lib/market'
+import { moneyCents } from '@/lib/format'
+import { hasEarnings, shareState, sharesOrCanShare } from '@/lib/market'
 import { onboardErrorKey } from '@/lib/selfOnboard'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -42,7 +44,7 @@ import { useHostedStore } from '@/stores/hosted'
 type Tab = 'accounts' | 'earnings' | 'usage' | 'add'
 const TABS: readonly Tab[] = ['accounts', 'earnings', 'usage', 'add']
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const hosted = useHostedStore()
@@ -281,10 +283,12 @@ const currentViews = computed(() =>
 const marketRules = computed(() => currentViews.value.some((v) => shareState(v) !== 'notGranted'))
 /** The site's switch cooldown (one setting for every account; the largest if they ever differ). */
 const cooldownHours = computed(() => Math.max(0, ...currentViews.value.map((v) => v.cooldown_hours)))
-const anyAsk = computed(() => currentViews.value.some((v) => v.allowed_tiers.some(isAskTier) || !!v.ask_rate))
-const anyMixed = computed(() => currentViews.value.some((v) => shareState(v) !== 'notGranted' && mixedPricing(v)))
 const ownerRules = computed(() => hosted.accounts.some((a) => a.current && typeof a.owner_paused === 'boolean'))
 const showRules = computed(() => marketRules.value || ownerRules.value)
+/** Between the sentences of the rules line: a space in English, none after Chinese full stops. */
+const sep = computed(() => (locale.value === 'zh' ? '' : ' '))
+/** The earnings summary was read and the 收益 tab exists: its two figures on 我的号 too. */
+const earningsLine = computed(() => earnings.value !== null && available.value.earnings)
 
 /* ---------- Self-onboarding ---------- */
 const onboardEnabled = computed(() => hosted.onboard?.enabled === true)
@@ -484,25 +488,21 @@ onMounted(() => {
 
     <!-- 我的号 -->
     <div v-if="activeTab === 'accounts' && hosted.accounts.length" id="hosted-panel-accounts" :role="showTabBar ? 'tabpanel' : undefined" :aria-labelledby="showTabBar ? 'hosted-tab-accounts' : undefined" data-testid="hosted-panel-accounts">
-      <details v-if="showRules" class="group mt-5 border-y border-rule-soft py-2.5 text-sm" data-testid="hosted-rules">
-        <summary class="cursor-pointer select-none text-ink-2 hover:text-ink">
-          <span class="font-medium text-ink">{{ t('hosted.rulesTitle') }}</span>
-          <span v-if="marketRules && cooldownHours > 0" class="text-ink-3" data-testid="hosted-rules-cooldown"> · {{ t('hosted.rulesCooldown', { hours: cooldownHours }) }}</span>
-        </summary>
-        <ul class="mt-2 max-w-[75ch] list-disc space-y-1 pl-5 text-xs leading-5 text-ink-2">
-          <template v-if="marketRules">
-            <li data-testid="hosted-rule-cooldown">{{ cooldownHours > 0 ? t('hosted.ruleCooldown', { hours: cooldownHours }) : t('hosted.ruleNoCooldown') }}</li>
-            <li data-testid="market-explain">{{ t('market.explain') }}<template v-if="anyAsk"> {{ t('market.explainAsk') }}</template></li>
-            <li v-if="anyMixed" data-testid="market-pricing-rule">
-              {{ cooldownHours > 0 ? t('market.pricingSwitchRule', { hours: cooldownHours }) : t('market.pricingSwitchRuleNoCooldown') }}
-            </li>
-          </template>
-          <template v-if="ownerRules">
-            <li data-testid="hosted-rule-pause">{{ t('hosted.rulePause') }}</li>
-            <li data-testid="hosted-rule-withdraw">{{ t('hosted.ruleWithdraw') }}</li>
-          </template>
-        </ul>
-      </details>
+      <!-- The rules: one line here, the rest in the owner terms -->
+      <p v-if="showRules" class="mt-5 max-w-[75ch] text-sm text-ink-2" data-testid="hosted-rules">
+        <template v-if="marketRules">
+          <span data-testid="hosted-rule-share">{{ t('hosted.rulesShare') }}</span>{{ sep }}<span v-if="cooldownHours > 0" data-testid="hosted-rules-cooldown">{{ t('hosted.rulesCooldown', { hours: cooldownHours }) }}</span><span v-else data-testid="hosted-rule-no-cooldown">{{ t('hosted.rulesNoCooldown') }}</span>
+        </template>
+        <span v-else data-testid="hosted-rule-owner">{{ t('hosted.rulesOwner') }}</span>{{ sep }}<RouterLink to="/terms" class="whitespace-nowrap text-blue underline-offset-2 hover:underline" data-testid="hosted-terms-link">{{ t('hosted.termsLink') }}</RouterLink>
+      </p>
+
+      <!-- Earnings at a glance (the 收益 tab has the details and the transfer) -->
+      <p v-if="earningsLine" class="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm" data-testid="hosted-earnings-line">
+        <span class="text-ink-2">{{ t('hosted.earningsLine') }}</span>
+        <span><span class="num font-semibold text-ink" data-testid="hosted-earnings-available">{{ moneyCents(earnings!.available) }}</span> <span class="text-ink-3">{{ t('earnings.available') }}</span></span>
+        <span><span class="num text-ink" data-testid="hosted-earnings-frozen">{{ moneyCents(earnings!.frozen) }}</span> <span class="text-ink-3">{{ t('earnings.frozen') }}</span></span>
+        <button type="button" class="btn btn-quiet btn-sm" data-testid="hosted-earnings-open" @click="openTab('earnings')">{{ t('hosted.earningsOpen') }} →</button>
+      </p>
 
       <section
         v-for="sec in sections"
