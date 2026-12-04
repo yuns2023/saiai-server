@@ -246,8 +246,8 @@ func TestOpenAIWriteErrorScrubsWithRequestBrand(t *testing.T) {
 		want  string
 	}{
 		{service.ClientBrand{}, baselineHandlerDeviceUnavailable},
-		{handlerTestBrand(t, "CCYou", ""), "CCYou 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。"},
-		{handlerTestBrand(t, "", "aitp init"), "服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。"},
+		{handlerTestBrand(t, "CCYou", ""), "CCYou upstream is temporarily unavailable. Retry in a minute; contact support if it persists."},
+		{handlerTestBrand(t, "", "aitp init"), "Upstream is temporarily unavailable. Retry in a minute; contact support if it persists."},
 	} {
 		envelope := gatewayErrorEnvelope{Status: http.StatusBadGateway, Type: "upstream_error", Code: "upstream_failed", Message: "ReClaude device revoked"}
 		c, recorder := brandedTestContext(t, http.MethodPost, "/v1/responses", tc.brand)
@@ -274,7 +274,7 @@ func TestOpenAIWSBillingRejectionScrubsWithRequestBrand(t *testing.T) {
 	c, _ := brandedTestContext(t, http.MethodGet, "/v1/responses", brand)
 	rejection := openAIWSBillingRejection(c, pkgerrors.Forbidden("TEST_ONLY", "reclaude quota failure"))
 	require.Equal(t, "billing_error", rejection.code)
-	require.Equal(t, "CCYou 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。", rejection.message)
+	require.Equal(t, "CCYou upstream is temporarily unavailable. Retry in a minute; contact support if it persists.", rejection.message)
 	require.Equal(t, rejection.message, rejection.reason)
 }
 
@@ -285,7 +285,7 @@ func TestAnthropicStreamingAwareErrorUsesRequestBrand(t *testing.T) {
 		want  string
 	}{
 		{service.ClientBrand{}, baselineHandlerDeviceUnavailable},
-		{handlerTestBrand(t, "CCYou", "aitp init"), "CCYou 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。"},
+		{handlerTestBrand(t, "CCYou", "aitp init"), "CCYou upstream is temporarily unavailable. Retry in a minute; contact support if it persists."},
 	} {
 		// JSON response.
 		c, recorder := brandedTestContext(t, http.MethodPost, "/v1/messages", tc.brand)
@@ -368,7 +368,7 @@ func TestErrorPassthroughRuleFailoverSSEUsesRequestBrand(t *testing.T) {
 		want            string
 	}{
 		{"restricted identity, empty settings", service.ClientBrand{}, true, "", sse(baselineHandlerDeviceUnavailable)},
-		{"restricted identity, branded", branded, true, "", sse("CCYou 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。")},
+		{"restricted identity, branded", branded, true, "", sse("CCYou upstream is temporarily unavailable. Retry in a minute; contact support if it persists.")},
 		{"admin custom message, branded", branded, false, adminText, sse(adminText)},
 		{"admin custom message, empty settings", service.ClientBrand{}, false, adminText, sse(adminText)},
 	} {

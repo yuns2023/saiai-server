@@ -163,9 +163,9 @@ func (b ClientBrand) DeviceAuthorizationUnavailableMessage() string {
 	case !b.Customized():
 		return DeviceAuthorizationUnavailableClientMessage
 	case b.name != "":
-		return b.name + " 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。"
+		return b.name + " upstream is temporarily unavailable. Retry in a minute; contact support if it persists."
 	default:
-		return "服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。"
+		return "Upstream is temporarily unavailable. Retry in a minute; contact support if it persists."
 	}
 }
 
@@ -180,6 +180,54 @@ func (b ClientBrand) CodexUpstreamCapacityMessage() string {
 	default:
 		return "Upstream capacity is temporarily unavailable. Please retry later or contact your administrator. This is not your account balance or quota."
 	}
+}
+
+// Gateway refusals of a customized site. The original texts stay the
+// fallback; the customized ones are English and say what to do. Each keeps
+// the prefix Ops groups by ("No available accounts",
+// "No available Claude OAuth carpool account"); status codes, error types
+// and retry headers are unchanged.
+
+// CarpoolDevicesFullMessage replaces
+// ClaudeOAuthCarpoolDevicesFullAllAccountsMessage. The refusal covers full
+// device registries, an exhausted new-device quota for the cycle and a
+// failover cap, so it names no single cause. askTier is true when the key
+// is on a free pricing tier, where a higher max price may reach more
+// sellers.
+func (b ClientBrand) CarpoolDevicesFullMessage(askTier bool) string {
+	if !b.Customized() {
+		return ClaudeOAuthCarpoolDevicesFullAllAccountsMessage
+	}
+	msg := "No available Claude OAuth carpool account could admit this device right now. Retry in a few minutes."
+	if askTier {
+		msg += " If this persists, raising the max price on the API keys page may make more accounts available."
+	}
+	return msg
+}
+
+// NoAvailableAccountsMessage is the "No available accounts: <reason>"
+// answer of a failed account selection. A customized site replaces the bare
+// ErrNoAvailableAccounts reason (which otherwise repeats the prefix) with
+// what to do; every other reason is kept as is.
+func (b ClientBrand) NoAvailableAccountsMessage(err error) string {
+	reason := ""
+	if err != nil {
+		reason = err.Error()
+	}
+	if b.Customized() && reason == ErrNoAvailableAccounts.Error() {
+		return "No available accounts: we couldn't find an eligible account for this request. Retry in a minute. If this keeps happening, contact support."
+	}
+	return "No available accounts: " + reason
+}
+
+// ClaudeDeviceLimitMessage is the 403 of a Claude Code device limit. The
+// original text points at device codes, which a customized site may not
+// sell.
+func (b ClientBrand) ClaudeDeviceLimitMessage() string {
+	if !b.Customized() {
+		return claudeDeviceLimitMessage
+	}
+	return "Claude Code device limit reached for your account. Keep using a device that already works with this site, or contact support to free a slot."
 }
 
 // BalanceRechargeSubject replaces paymentBalanceRechargeSubject.

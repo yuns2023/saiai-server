@@ -75,6 +75,10 @@ const (
 	// ClaudeOAuthCarpoolDevicesFullAllAccountsMessage is returned only after the
 	// request has tried every eligible account allowed by the failover policy.
 	ClaudeOAuthCarpoolDevicesFullAllAccountsMessage = "No available Claude OAuth carpool account has free device slots. Please retry later or contact your administrator."
+
+	// claudeDeviceLimitMessage is the original device limit text; clients
+	// get ClientBrand.ClaudeDeviceLimitMessage (this text when unbranded).
+	claudeDeviceLimitMessage = "Claude Code device limit reached. Redeem a device code or contact your administrator."
 )
 
 // ClaudeOAuthCarpoolDevicesFullModelLimitedMessage replaces

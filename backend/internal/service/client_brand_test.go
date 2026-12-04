@@ -87,7 +87,7 @@ func TestClientBrandCustomizedTexts(t *testing.T) {
 			name: "brand only", brand: "CCYou",
 			want: clientBrandTexts{
 				claudeCode: "Please use the official Claude Code client. If it is already installed, re-run your client setup and try again. Contact your administrator if the issue persists.",
-				device:     "CCYou 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。",
+				device:     "CCYou upstream is temporarily unavailable. Retry in a minute; contact support if it persists.",
 				capacity:   "CCYou upstream capacity is temporarily unavailable. Please retry later or contact your administrator. This is not your CCYou balance or quota.",
 				subject:    "CCYou Balance Recharge",
 				issuer:     "CCYou",
@@ -97,7 +97,7 @@ func TestClientBrandCustomizedTexts(t *testing.T) {
 			name: "command only", command: "aitp init",
 			want: clientBrandTexts{
 				claudeCode: "Please use the official Claude Code client. If it is already installed, run `aitp init` and try again. Contact your administrator if the issue persists.",
-				device:     "服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。",
+				device:     "Upstream is temporarily unavailable. Retry in a minute; contact support if it persists.",
 				capacity:   "Upstream capacity is temporarily unavailable. Please retry later or contact your administrator. This is not your account balance or quota.",
 				subject:    "Balance Recharge",
 				issuer:     "2FA",
@@ -107,7 +107,7 @@ func TestClientBrandCustomizedTexts(t *testing.T) {
 			name: "both", brand: " CCYou ", command: " aitp init ",
 			want: clientBrandTexts{
 				claudeCode: "Please use the official Claude Code client. If it is already installed, run `aitp init` and try again. Contact your administrator if the issue persists.",
-				device:     "CCYou 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。",
+				device:     "CCYou upstream is temporarily unavailable. Retry in a minute; contact support if it persists.",
 				capacity:   "CCYou upstream capacity is temporarily unavailable. Please retry later or contact your administrator. This is not your CCYou balance or quota.",
 				subject:    "CCYou Balance Recharge",
 				issuer:     "CCYou",
@@ -589,7 +589,7 @@ func TestAnthropicRestrictedIdentity400UsesRequestBrand(t *testing.T) {
 	for _, tc := range []struct {
 		brand ClientBrand
 		want  string
-	}{{ClientBrand{}, baselineDeviceUnavailable}, {brand, "CCYou 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。"}} {
+	}{{ClientBrand{}, baselineDeviceUnavailable}, {brand, "CCYou upstream is temporarily unavailable. Retry in a minute; contact support if it persists."}} {
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
@@ -716,7 +716,7 @@ func TestErrorPassthroughRuleNonFailoverJSONUsesRequestBrand(t *testing.T) {
 		want            string
 	}{
 		{"restricted identity, empty settings", ClientBrand{}, true, "", `{"error":{"message":"` + baselineDeviceUnavailable + `","type":"upstream_error"},"type":"error"}`},
-		{"restricted identity, branded", branded, true, "", `{"error":{"message":"CCYou 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。","type":"upstream_error"},"type":"error"}`},
+		{"restricted identity, branded", branded, true, "", `{"error":{"message":"CCYou upstream is temporarily unavailable. Retry in a minute; contact support if it persists.","type":"upstream_error"},"type":"error"}`},
 		{"admin custom message, branded", branded, false, adminText, `{"error":{"message":"` + adminText + `","type":"upstream_error"},"type":"error"}`},
 		{"admin custom message, empty settings", ClientBrand{}, false, adminText, `{"error":{"message":"` + adminText + `","type":"upstream_error"},"type":"error"}`},
 	} {
