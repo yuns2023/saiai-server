@@ -27,6 +27,8 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'auth.signIn' }
   },
   { path: '/key-usage', name: 'key-usage', component: () => import('@/views/KeyLookupView.vue'), meta: { title: 'lookup.title' } },
+  { path: '/terms', name: 'terms', component: () => import('@/views/TermsView.vue'), meta: { title: 'terms.title' } },
+  { path: '/faq', name: 'faq', component: () => import('@/views/FaqView.vue'), meta: { title: 'faq.title' } },
 
   { path: '/dashboard', name: 'overview', component: () => import('@/views/app/OverviewView.vue'), meta: { title: 'nav.overview', auth: true } },
   { path: '/keys', name: 'keys', component: () => import('@/views/app/KeysView.vue'), meta: { title: 'nav.keys', auth: true } },

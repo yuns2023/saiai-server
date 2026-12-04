@@ -78,6 +78,8 @@ const en: typeof zh = {
     verify: 'Verify',
     noAccount: 'No account yet?',
     haveAccount: 'Already have an account?',
+    agreeTerms: 'By creating an account you agree to the {terms}.',
+    termsLink: 'Terms',
     registerLead: 'Create an account, then make an API key for Claude Code.',
     registerClosed: 'Sign-up is closed on this site. Contact the administrator.',
     emailSuffixHint: 'Only these email domains are accepted: {list}',
@@ -1002,6 +1004,39 @@ const en: typeof zh = {
     lookup: 'Check key usage without signing in',
     docs: 'Docs',
     contact: 'Contact:'
+  },
+  terms: {
+    footerLink: 'Terms',
+    title: 'Terms',
+    lastUpdated: 'Last updated {date}',
+    usersTitle: 'For users',
+    user1: 'On a free-pricing tier your key has a max price (a rate multiplier). Only accounts priced at or below it serve you; your cost depends on the matched price, the model and the tokens used.',
+    user2: 'Requests that fail on our side are not billed. If you cancel or disconnect, usage already produced may still be billed, even if you did not receive the full response. Token-counting requests are free.',
+    user3: 'You use the official Claude Code client on Anthropic\'s API. We do not add prompts or swap the model.',
+    user4: 'Keep your key private. Do not use the service for unlawful activity, or to attack or abuse the platform or Anthropic. We may suspend a key or account that abuses the service.',
+    ownersTitle: 'For account owners',
+    owner1: 'You set your own price. When other buyers use your shared account, {share}% of what they are actually charged is credited to your earnings; the platform keeps {cut}%. Earnings are held for {days} days, then you can move them to your balance.',
+    owner2: 'Anthropic may limit or suspend any shared account. That risk is yours and is not compensated. When you add your account yourself, you can submit your own proxy, and authorization and all requests for that account require a working proxy. Each shared account serves a limited number of devices.',
+    owner3: 'When your account goes down, buyers\' later requests move to another eligible account when capacity is available; a response already in progress may stop and need a retry.',
+    change: 'These terms may change; the current version is always posted here with the "Last updated" date above.'
+  },
+  faq: {
+    footerLink: 'FAQ',
+    title: 'FAQ',
+    usersTitle: 'For users',
+    ownersTitle: 'For account owners',
+    q1: 'Why do I see "No available accounts" or device-slot errors?',
+    a1: 'If the error says no account is priced within your max price, raise the key\'s max price on the API keys page. If it says accounts are busy or device slots are full, retry in a few minutes.',
+    q2: 'Am I charged for failed requests?',
+    a2: 'No, unless you cancel or disconnect: requests that fail on our side are not billed, but if you cancel or disconnect, usage from that request may still be billed even if you did not receive the full response. Token-counting requests are free.',
+    q3: 'How do I set up Claude Code?',
+    a3: 'On the API keys page, open the setup instructions, copy the AITP install command for your system and run it in your terminal.',
+    q4: 'How are earnings calculated and when can I use them?',
+    a4: 'When other buyers use your shared account, you keep {share}% of what they are actually charged. Earnings are held for {days} days, then you can move them to your balance.',
+    q5: 'What if my account gets limited?',
+    a5: 'That risk is yours, but buyers\' later requests move to another eligible account when capacity is available; a response already in progress may stop and need a retry. You can pause sharing at any time; switching a shared account back to self-use may be subject to a cooldown.',
+    q6: 'How should I price?',
+    a6: 'New sessions usually try the lowest-priced eligible accounts first; ongoing sessions may stay on their account, and assignment also depends on free capacity. A lower price lets more buyers\' keys qualify, but traffic is not guaranteed. Free-pricing tiers show their allowed price range.'
   }
 }
 
