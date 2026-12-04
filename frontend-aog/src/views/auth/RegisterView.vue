@@ -192,6 +192,11 @@ async function submit(): Promise<void> {
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || !ready">
         {{ busy ? t('auth.creating') : t('auth.createAccount') }}
       </button>
+      <i18n-t keypath="auth.agreeTerms" tag="p" scope="global" class="text-xs text-ink-3">
+        <template #terms>
+          <RouterLink to="/terms">{{ t('auth.termsLink') }}</RouterLink>
+        </template>
+      </i18n-t>
     </form>
 
     <SocialSignIn v-if="enabled" :redirect="route.query.redirect" />

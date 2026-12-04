@@ -15,8 +15,10 @@ function initialLocale(): LocaleCode {
 
 export const i18n = createI18n({
   legacy: false,
+  // English is the primary copy; a missing key must never fall back to Chinese
+  // for a foreign visitor.
+  fallbackLocale: 'en',
   locale: initialLocale(),
-  fallbackLocale: 'zh',
   messages: { zh, en }
 })
 

@@ -78,6 +78,8 @@ const en: typeof zh = {
     verify: 'Verify',
     noAccount: 'No account yet?',
     haveAccount: 'Already have an account?',
+    agreeTerms: 'By creating an account you agree to the {terms}.',
+    termsLink: 'Terms',
     registerLead: 'Create an account, then make an API key for Claude Code.',
     registerClosed: 'Sign-up is closed on this site. Contact the administrator.',
     emailSuffixHint: 'Only these email domains are accepted: {list}',
@@ -1002,6 +1004,39 @@ const en: typeof zh = {
     lookup: 'Check key usage without signing in',
     docs: 'Docs',
     contact: 'Contact:'
+  },
+  terms: {
+    footerLink: 'Terms',
+    title: 'Terms',
+    lastUpdated: 'Last updated {date}',
+    usersTitle: 'For users',
+    user1: 'You pay per token at the price each account owner sets. Every key on a free-pricing tier has a maximum rate, and you are never billed above that rate.',
+    user2: 'Only successful responses are charged. Failed requests are not billed.',
+    user3: 'You use the official Claude Code client on Anthropic\'s API. We do not add prompts or swap the model; the gateway only rewrites auth headers and device metadata.',
+    user4: 'Keep your key private. Do not use the service for unlawful activity, or to attack or abuse the platform or Anthropic. We may suspend a key or account that abuses the service.',
+    ownersTitle: 'For account owners',
+    owner1: 'You set your own price and keep {share}% of each sale; the platform keeps {cut}%. Earnings are held for {days} days, then you can move them to your balance.',
+    owner2: 'Anthropic may limit or suspend any shared account. That risk is yours and is not compensated. To lower it: the platform never connects to your account directly from its servers, you can use your own proxy, and each account serves a limited number of devices.',
+    owner3: 'Buyers are not affected when your account goes down: their requests move to another account when capacity is available.',
+    change: 'These terms may change; the current version is always posted here with the "Last updated" date above.'
+  },
+  faq: {
+    footerLink: 'FAQ',
+    title: 'FAQ',
+    usersTitle: 'For users',
+    ownersTitle: 'For account owners',
+    q1: 'Why do I see "No available accounts" or device-slot errors?',
+    a1: 'Every account priced at or below your key\'s max price is busy or limited right now. Retry in a minute, or raise the key\'s max price on the API keys page.',
+    q2: 'Am I charged for failed requests?',
+    a2: 'No. Only successful responses are billed.',
+    q3: 'How do I set up Claude Code?',
+    a3: 'Run the one command shown on the API keys page; it installs AITP and configures the client. There is no manual setup.',
+    q4: 'How are earnings calculated and when can I use them?',
+    a4: 'Price times usage: you keep {share}%. Earnings are held for {days} days, then you can move them to your balance.',
+    q5: 'What if my account gets limited?',
+    a5: 'That risk is yours, but buyers are not affected: their requests move to another account when capacity is available. You can pause or stop sharing from your hosted accounts at any time.',
+    q6: 'How should I price?',
+    a6: 'Buyers set the most they will pay; accounts priced at or below that can serve them, and the cheapest qualifying account is used first. Lower prices win more traffic. Each tier shows its allowed price range.'
   }
 }
 

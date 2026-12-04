@@ -93,6 +93,13 @@ describe('LandingView', () => {
     expect(footer.text()).toMatch(/© \d{4} CCYou\.dev/)
   })
 
+  it('links Terms and FAQ in the footer', () => {
+    const footer = mountLanding({ registration_enabled: true }).find('footer')
+    const targets = footer.findAllComponents(RouterLinkStub).map((l) => l.props('to'))
+    expect(targets).toContain('/terms')
+    expect(targets).toContain('/faq')
+  })
+
   it('advertises nothing that is not live yet', () => {
     for (const locale of ['zh', 'en'] as const) {
       i18n.global.locale.value = locale

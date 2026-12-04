@@ -39,11 +39,12 @@ CCYou.dev is a Claude Code entry point: the site serves Claude Code only, so the
 
 ## Capabilities and Constraints
 
-- Public: landing page (one headline and two cards: using Claude Code, and sharing your own Claude account; English and Chinese copy from the translations, never from `site_subtitle`), login (email + password, Google and GitHub when enabled), email registration (verification code, invitation code, promo code and Turnstile are backend toggles), forgot/reset password, key usage lookup without login (`/key-usage`).
+- Public: landing page (one headline and two cards: using Claude Code, and sharing your own Claude account; English and Chinese copy from the translations, never from `site_subtitle`), login (email + password, Google and GitHub when enabled), email registration (verification code, invitation code, promo code and Turnstile are backend toggles), forgot/reset password, key usage lookup without login (`/key-usage`), Terms (`/terms`) and FAQ (`/faq`).
 - Signed in: overview (balance, today's and this month's spend, recent charges, hosted-account and invitation lines when they apply), API keys (create/edit/delete, connection instructions), usage records and stats, hosted accounts (owners, plus everyone while self-onboarding is open), top-up (stablecoin, redeem codes, buying redeem codes when the operator allows it; plan purchase and orders when online payment is on), invitations, account (profile, change password), announcements.
 - Deliberately out of scope: two-factor authentication, sign out of all devices, custom menu pages, CCS import.
 - Live: the sharing market with owner-set (free) prices and owner earnings (frozen for `market_earning_freeze_days`, then convertible to balance). There is no cash withdrawal yet.
-- Not live, so never described on any page until it ships: owner cash withdrawals, loyalty levels, a status page, terms page, public price lists.
+- Live: public Terms (`/terms`) and FAQ (`/faq`) pages, reachable without login and linked from the public footer; the owner share (80%), platform cut (20%) and earning hold (7 days) are stated once from `src/lib/siteFacts.ts`.
+- Not live, so never described on any page until it ships: owner cash withdrawals, loyalty levels, a status page, public price lists.
 - Site name and logo come from the backend public settings (`site_name`, `site_logo`); never hard-code the brand in a way the operator cannot change.
 - Languages: Chinese and English. Themes: light and dark.
 - Admins sign in through this app and are sent to `/admin` (classic console); both apps share the same browser session.
