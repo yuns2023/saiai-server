@@ -1066,6 +1066,35 @@ const en: typeof zh = {
     a5: 'That risk is yours, but buyers\' later requests move to another eligible account when capacity is available; a response already in progress may stop and need a retry. You can pause sharing at any time; switching a shared account back to self-use may be subject to a cooldown.',
     q6: 'How should I price?',
     a6: 'New sessions usually try the lowest-priced eligible accounts first; ongoing sessions may stay on their account, and assignment also depends on free capacity. A lower price lets more buyers\' keys qualify, but traffic is not guaranteed. Plans priced by account owners show their allowed price range.'
+  },
+  status: {
+    footerLink: 'Status',
+    title: 'Status',
+    section: 'New-device availability',
+    loading: 'Loading status',
+    state: {
+      available: 'Room for a new device',
+      busy: 'No free slot found for a new device',
+      closed: 'Not taking new devices',
+      unknown: "Couldn't verify"
+    },
+    checkedAt: 'Checked at {time}.',
+    stale: 'Last checked {time} — refresh failed.',
+    footnote: "Your key's plan, max price and model also decide whether a request is served. Devices already connected to an account may still work when new-device slots are full.",
+    justNow: 'just now',
+    minutesAgo: '{n} min ago',
+    hoursAgo: '{n} h ago',
+    daysAgo: '{n} days ago',
+    empty: 'No plans are listed right now.',
+    disabled: "Status page isn't available on this site.",
+    error: "We couldn't verify the status right now.",
+    retry: 'Retry',
+    maintenanceTitle: 'Maintenance in progress',
+    noticeTitle: 'Notice',
+    localAndUtc: '{local} ({utc} UTC)',
+    noticeFromTo: 'From {from} to {to}',
+    noticeFrom: 'From {from}',
+    noticeUntil: 'Until {to}'
   }
 }
 

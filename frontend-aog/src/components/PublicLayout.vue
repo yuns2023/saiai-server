@@ -49,6 +49,7 @@ const year = new Date().getFullYear()
           <RouterLink to="/key-usage">{{ t('landing.lookup') }}</RouterLink>
           <RouterLink to="/terms">{{ t('terms.footerLink') }}</RouterLink>
           <RouterLink to="/faq">{{ t('faq.footerLink') }}</RouterLink>
+          <RouterLink v-if="app.statusPageEnabled" to="/status">{{ t('status.footerLink') }}</RouterLink>
           <a :href="AITP_URL" target="_blank" rel="noopener noreferrer">{{ t('landing.aitpGithub') }}</a>
           <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('landing.docs') }}</a>
           <span v-if="contact" class="min-w-0 [overflow-wrap:anywhere]">{{ t('landing.contact') }} {{ contact }}</span>

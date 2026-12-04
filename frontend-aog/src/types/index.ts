@@ -184,6 +184,8 @@ export interface PublicSettings {
   maintenance_message: string
   /** The Key page offers one-time AITP install codes (absent on older servers = off). */
   aitp_install_code_enabled?: boolean
+  /** Public /status page is linked (absent on older servers = off). */
+  status_page_enabled?: boolean
   version: string
 }
 

@@ -1,0 +1,240 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { i18n } from '@/i18n'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
+import type { PublicSettings, User } from '@/types'
+import { SESSION_KEYS } from '@/api/session'
+import StatusView from '../StatusView.vue'
+
+type Reply = { status: number; body?: unknown } | 'network'
+
+const GEN = '2026-12-05T07:00:00Z'
+
+function snapshot(over: Record<string, unknown> = {}) {
+  return {
+    generated_at: GEN,
+    maintenance: { active: false, message: '' },
+    notice: null,
+    tiers: [
+      { id: 1, name: 'Pro', state: 'available' },
+      { id: 2, name: 'Max', state: 'busy' },
+      { id: 3, name: 'Ultra', state: 'closed' },
+      { id: 4, name: 'Team', state: 'unknown' }
+    ],
+    ...over
+  }
+}
+
+const ok = (data: unknown): Reply => ({ status: 200, body: { code: 0, message: 'success', data } })
+
+function respond(r: Reply): Promise<Response> {
+  if (r === 'network') return Promise.reject(new TypeError('Failed to fetch'))
+  const text = typeof r.body === 'string' ? r.body : JSON.stringify(r.body ?? {})
+  return Promise.resolve(new Response(text, { status: r.status, headers: { 'Content-Type': 'application/json' } }))
+}
+
+let fetchMock: ReturnType<typeof vi.fn>
+
+function queue(...replies: Reply[]) {
+  for (const r of replies) fetchMock.mockImplementationOnce(() => respond(r))
+}
+
+function mountStatus() {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useAppStore().settings = { site_name: 'CCYou.dev' } as PublicSettings
+  return mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
+}
+
+const chips = (w: ReturnType<typeof mountStatus>) => w.findAll('[data-test="chip"]').map((c) => [c.attributes('data-state'), c.text()])
+
+describe('StatusView', () => {
+  enableAutoUnmount(afterEach)
+  beforeEach(() => {
+    i18n.global.locale.value = 'en'
+    fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date('2026-12-05T07:03:00Z'))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  it('renders every state with its text label', async () => {
+    queue(ok(snapshot()))
+    const w = mountStatus()
+    await flushPromises()
+    expect(chips(w)).toEqual([
+      ['available', 'Room for a new device'],
+      ['busy', 'No free slot found for a new device'],
+      ['closed', 'Not taking new devices'],
+      ['unknown', "Couldn't verify"]
+    ])
+    expect(w.find('h2').text()).toBe('New-device availability')
+    expect(w.find('[data-test="checked"]').text()).toMatch(/^Checked at .*3 min ago/)
+    expect(w.find('[data-test="footnote"]').text()).toContain("Your key's plan, max price and model also decide")
+  })
+
+  it('renders the zh labels', async () => {
+    i18n.global.locale.value = 'zh'
+    queue(ok(snapshot()))
+    const w = mountStatus()
+    await flushPromises()
+    expect(chips(w).map((c) => c[1])).toEqual(['有空位接入新设备', '暂未找到可接入新设备的空位', '暂停接入新设备', '暂时无法确认'])
+    expect(w.find('h2').text()).toBe('新设备接入状态')
+  })
+
+  it('shows an unrecognised state string as unknown, never as available', async () => {
+    queue(ok(snapshot({ tiers: [{ id: 9, name: 'New', state: 'degraded' }] })))
+    const w = mountStatus()
+    await flushPromises()
+    expect(chips(w)).toEqual([['unknown', "Couldn't verify"]])
+  })
+
+  it('says no plans are listed for an empty tier list', async () => {
+    queue(ok(snapshot({ tiers: [] })))
+    const w = mountStatus()
+    await flushPromises()
+    expect(w.find('[data-test="empty"]').text()).toBe('No plans are listed right now.')
+    expect(w.findAll('[data-test="tier"]')).toHaveLength(0)
+  })
+
+  it('404 means the site has no status page', async () => {
+    queue({ status: 404, body: { code: 404, message: 'not found' } })
+    const w = mountStatus()
+    await flushPromises()
+    expect(w.find('[data-test="disabled"]').text()).toBe("Status page isn't available on this site.")
+    expect(w.find('[data-test="chip"]').exists()).toBe(false)
+  })
+
+  const failures: [string, Reply][] = [
+    ['503', { status: 503, body: { code: 503, reason: 'STATUS_UNAVAILABLE', message: 'unavailable' } }],
+    ['network error', 'network'],
+    ['non-JSON body', { status: 200, body: '<html>oops</html>' }],
+    ['code != 0 envelope', { status: 200, body: { code: 500, message: 'x' } }],
+    ['missing generated_at', ok({ ...snapshot(), generated_at: undefined })],
+    ['tiers not an array', ok({ ...snapshot(), tiers: { a: 1 } })],
+    ['tier without state', ok(snapshot({ tiers: [{ id: 1, name: 'Pro' }] }))],
+    ['maintenance missing', ok({ ...snapshot(), maintenance: undefined })],
+    ['notice text not a string', ok(snapshot({ notice: { text: 5 } }))]
+  ]
+  for (const [name, reply] of failures) {
+    it(`${name}: shows the could-not-verify error with Retry, never a state`, async () => {
+      queue(reply, ok(snapshot()))
+      const w = mountStatus()
+      await flushPromises()
+      expect(w.find('[data-test="error"]').text()).toContain("We couldn't verify the status right now.")
+      expect(w.find('[data-test="chip"]').exists()).toBe(false)
+      await w.find('[data-test="retry"]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-test="error"]').exists()).toBe(false)
+      expect(w.findAll('[data-test="chip"]')).toHaveLength(4)
+    })
+  }
+
+  it('sends no Authorization header, no cookies and no timezone param, even when signed in', async () => {
+    localStorage.setItem(SESSION_KEYS.token, 'tok')
+    queue(ok(snapshot()))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore()
+    auth.token = 'tok'
+    auth.user = { id: 1, email: 'a@b.c' } as User
+    mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v1/status')
+    expect(url).not.toContain('?')
+    expect(init.credentials).toBe('omit')
+    const headers = new Headers(init.headers)
+    expect(headers.has('Authorization')).toBe(false)
+    expect([...headers.keys()]).toEqual(['accept'])
+  })
+
+  it('a failed refresh keeps the last data, marks it stale and does not re-stamp it', async () => {
+    queue(ok(snapshot()), { status: 503, body: { code: 503 } })
+    const w = mountStatus()
+    await flushPromises()
+    const before = w.find('[data-test="checked"]').text()
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(chips(w)).toHaveLength(4)
+    const stale = w.find('[data-test="stale"]').text()
+    expect(stale).toMatch(/^Last checked .* refresh failed\.$/)
+    // Same snapshot time as before (only the relative part ages).
+    const abs = (s: string) => s.replace(/^(Checked at|Last checked) /, '').replace(/ \(.*$/, '')
+    expect(abs(stale)).toBe(abs(before))
+    expect(stale).toContain('4 min ago')
+  })
+
+  it('refreshes every 60 s only while the tab is visible', async () => {
+    queue(ok(snapshot()), ok(snapshot()))
+    mountStatus()
+    await flushPromises()
+    const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    vis.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    vis.mockRestore()
+  })
+
+  it('drops an older response that answers after a newer one', async () => {
+    let releaseOld!: (r: Response) => void
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((res) => (releaseOld = res)))
+    queue(ok(snapshot({ generated_at: '2026-12-05T07:02:00Z', tiers: [{ id: 1, name: 'Pro', state: 'busy' }] })))
+    const w = mountStatus()
+    await flushPromises()
+    // First read still pending: Retry is not shown in loading, so trigger the timer-driven refresh.
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(chips(w)).toEqual([['busy', 'No free slot found for a new device']])
+    releaseOld(new Response(JSON.stringify({ code: 0, data: snapshot({ tiers: [{ id: 1, name: 'Pro', state: 'available' }] }) }), { status: 200 }))
+    await flushPromises()
+    expect(chips(w)).toEqual([['busy', 'No free slot found for a new device']])
+  })
+
+  it('renders maintenance and notice text literally, with the window in local time and UTC', async () => {
+    const html = '<img src=x onerror=alert(1)><b>bold</b>'
+    queue(
+      ok(
+        snapshot({
+          maintenance: { active: true, message: html },
+          notice: { text: html, starts_at: '2026-12-05T06:00:00Z', ends_at: '2026-12-05T09:30:00Z' },
+          tiers: [{ id: 1, name: 'Pro', state: 'closed' }]
+        })
+      )
+    )
+    const w = mountStatus()
+    await flushPromises()
+    const m = w.find('[data-test="maintenance"]')
+    expect(m.text()).toContain('Maintenance in progress')
+    expect(m.text()).toContain(html)
+    expect(m.find('img').exists()).toBe(false)
+    const n = w.find('[data-test="notice-text"]')
+    expect(n.text()).toBe(html)
+    expect(n.find('b').exists()).toBe(false)
+    expect(w.find('[data-test="notice-window"]').text()).toMatch(/^From .*\(2026-12-05 06:00 UTC\) to .*\(2026-12-05 09:30 UTC\)$/)
+  })
+
+  it('makes no uptime or SLA promise', async () => {
+    for (const locale of ['en', 'zh'] as const) {
+      i18n.global.locale.value = locale
+      queue(ok(snapshot()))
+      const w = mountStatus()
+      await flushPromises()
+      expect(w.text()).not.toMatch(/\bSLA\b|uptime|guarantee|保证|承诺|可用率/i)
+      w.unmount()
+    }
+  })
+})

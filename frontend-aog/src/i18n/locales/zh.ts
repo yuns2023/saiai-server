@@ -1064,5 +1064,34 @@ export default {
     a5: '这个风险由你承担，但买家的后续请求会在有余量时转到另一个可用账号；正在进行中的回复可能中断，需要重试。你随时可以暂停共享；从共享切回自用可能受冷却期限制。',
     q6: '该怎么定价？',
     a6: '新会话通常优先尝试报价最低且可用的账号；已在进行的会话可能继续留在原账号，分配还取决于是否有空位。价格更低能让更多买家的 Key 够得到你，但不保证流量。由号主定价的套餐会显示允许的价格区间。'
+  },
+  status: {
+    footerLink: '状态',
+    title: '状态',
+    section: '新设备接入状态',
+    loading: '正在加载状态',
+    state: {
+      available: '有空位接入新设备',
+      busy: '暂未找到可接入新设备的空位',
+      closed: '暂停接入新设备',
+      unknown: '暂时无法确认'
+    },
+    checkedAt: '检查时间 {time}。',
+    stale: '上次检查 {time}，刷新失败。',
+    footnote: '你的 Key 所选套餐、最高价和模型也会影响请求能否被服务。新设备位满时，已经接入某个号的设备可能仍可正常使用。',
+    justNow: '刚刚',
+    minutesAgo: '{n} 分钟前',
+    hoursAgo: '{n} 小时前',
+    daysAgo: '{n} 天前',
+    empty: '目前没有列出的套餐。',
+    disabled: '本站未开放状态查看。',
+    error: '暂时无法确认当前状态。',
+    retry: '重试',
+    maintenanceTitle: '正在维护',
+    noticeTitle: '公告',
+    localAndUtc: '{local}（UTC {utc}）',
+    noticeFromTo: '{from} 至 {to}',
+    noticeFrom: '自 {from} 起',
+    noticeUntil: '至 {to}'
   }
 }
