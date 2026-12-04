@@ -18,6 +18,14 @@ const existing = {
   ip_blacklist: []
 } as unknown as ApiKey
 
+/** "name · price" of every plan option (radios). */
+function planOptions(w: ReturnType<typeof mountForm>): string[] {
+  return w.findAll('[data-testid=key-plan-option]').map((o) => {
+    const price = o.find('[data-testid=key-plan-price]')
+    return price.exists() ? `${o.find('span.font-medium').text()} · ${price.text()}` : o.find('span.font-medium').text()
+  })
+}
+
 function mountForm(initial?: ApiKey) {
   return mount(KeyForm, { props: { groups: [group], rates: {}, initial }, global: { plugins: [i18n] } })
 }
@@ -57,17 +65,18 @@ describe('KeyForm numeric fields', () => {
 describe('KeyForm groups', () => {
   it('shows no platform names in the group picker', () => {
     const w = mountForm()
-    const options = w.findAll('select option').map((o) => o.text())
+    const options = planOptions(w)
     expect(options).toHaveLength(1)
     expect(options[0]).toMatch(/^Claude · /)
     expect(options[0]).not.toMatch(/anthropic/i)
+    expect(w.findAll('input[type=radio]')).toHaveLength(1)
   })
 
   it('keeps a key bound to a group outside the picker on its group when saving', async () => {
     const other = { ...existing, group_id: 5, group: { id: 5, name: 'OpenAI Codex', platform: 'openai' } } as unknown as ApiKey
     const w = mountForm(other)
-    const options = w.findAll('select option')
-    expect(options.map((o) => o.text())[0]).toBe(i18n.global.t('keys.otherGroup'))
+    expect(planOptions(w)[0]).toBe(i18n.global.t('keys.otherGroup'))
+    expect((w.find('input[type=radio][value="5"]').element as HTMLInputElement).checked).toBe(true)
     expect(w.text()).not.toMatch(/openai/i)
     await w.find('form').trigger('submit')
     const [value] = w.emitted('submit')![0] as [KeyFormValue]
@@ -84,8 +93,9 @@ describe('KeyForm group picker', () => {
     ] as Group[]
     i18n.global.locale.value = 'zh'
     const w = mount(KeyForm, { props: { groups, rates: { 2: 0.5, 3: 0.5, 4: 0.5 } }, global: { plugins: [i18n] } })
-    const options = w.findAll('option').map((o) => o.text())
-    expect(options).toContain('Claude · ×0.5')
+    const options = planOptions(w)
+    // The user override (0.5) applies to a normal group, in plain words.
+    expect(options).toContain('Claude · 固定价：标准价的 0.5 倍')
     // The hosting group's real name is an admin identifier; owners see 我的托管号.
     expect(options).toContain('我的托管号 · 托管服务费 1.2× 标准价')
     expect(options).toContain('我的托管号 · 自有账号托管 · 不扣费')

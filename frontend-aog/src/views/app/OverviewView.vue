@@ -131,53 +131,89 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="rule-double mt-5 pb-5">
-      <dl class="flex flex-wrap gap-x-10 gap-y-1 text-sm">
-        <div v-if="user?.username" class="flex gap-3">
-          <dt class="label self-center">{{ t('overview.holder') }}</dt>
-          <dd class="truncate">{{ user.username }}</dd>
-        </div>
-        <div class="flex min-w-0 gap-3">
-          <dt class="label self-center">{{ t('overview.account') }}</dt>
-          <dd class="truncate">{{ user?.email }}</dd>
-        </div>
-      </dl>
-      <div class="mt-5 flex flex-wrap items-end justify-between gap-x-10 gap-y-4">
-        <div>
+    <!-- Receipt header: what a buyer checks first -->
+    <div class="rule-double mt-5 pb-5" data-testid="overview-receipt">
+      <div class="flex flex-wrap items-end justify-between gap-x-10 gap-y-4">
+        <div data-testid="overview-balance">
           <div class="label">{{ t('overview.balance') }}</div>
           <div class="num mt-1 text-figure font-semibold leading-none tracking-tight">{{ money(user?.balance) }}</div>
         </div>
-        <dl class="grid grid-cols-3 gap-x-8 text-right">
-          <div>
+        <dl class="grid grid-cols-2 gap-x-10 sm:text-right">
+          <div data-testid="overview-today">
             <dt class="label">{{ t('overview.todaySpend') }}</dt>
             <dd class="num mt-1 text-md">
               <span v-if="loading" class="skeleton inline-block h-5 w-16 align-middle" />
               <template v-else>{{ money(stats?.today_actual_cost, 4) }}</template>
             </dd>
           </div>
-          <div>
-            <dt class="label">{{ t('overview.todayRequests') }}</dt>
-            <dd class="num mt-1 text-md">
+          <div data-testid="overview-keys">
+            <dt class="label">{{ t('overview.keys') }}</dt>
+            <dd class="mt-1 flex items-baseline gap-2 text-md sm:justify-end">
               <span v-if="loading" class="skeleton inline-block h-5 w-10 align-middle" />
-              <template v-else>{{ count(stats?.today_requests, intlLocale()) }}</template>
-            </dd>
-          </div>
-          <div>
-            <dt class="label">{{ t('overview.monthSpend') }}</dt>
-            <dd class="num mt-1 text-md">
-              <span v-if="loading" class="skeleton inline-block h-5 w-16 align-middle" />
-              <template v-else>{{ money(monthCost) }}</template>
+              <template v-else>
+                <span class="num" data-testid="overview-key-count">{{ keyCount === null ? '—' : count(keyCount, intlLocale()) }}</span>
+                <RouterLink :to="keyCount === 0 ? { path: '/keys', query: { new: '1' } } : '/keys'" class="text-sm" data-testid="overview-keys-link">
+                  {{ keyCount === 0 ? t('overview.keysCreate') : t('overview.keysManage') }}
+                </RouterLink>
+              </template>
             </dd>
           </div>
         </dl>
       </div>
     </div>
 
+    <!-- First run: no key yet -->
+    <div v-if="!loading && keyCount === 0" class="border-b border-rule py-6">
+      <h2 class="text-md font-semibold">{{ t('overview.firstRunTitle') }}</h2>
+      <ol class="mt-3 space-y-1.5 text-sm text-ink-2">
+        <li><span class="num mr-2 text-ink-3">1</span>{{ t('overview.firstRun1') }}</li>
+        <li><span class="num mr-2 text-ink-3">2</span>{{ t('overview.firstRun2') }}</li>
+        <li><span class="num mr-2 text-ink-3">3</span>{{ t('overview.firstRun3') }}</li>
+      </ol>
+      <RouterLink :to="{ path: '/keys', query: { new: '1' } }" class="btn btn-primary mt-4 no-underline">{{ t('overview.firstRunCta') }}</RouterLink>
+    </div>
+
+    <!-- Recent calls -->
+    <section class="mt-9" aria-labelledby="recent-title" data-testid="overview-recent">
+      <div class="flex items-baseline justify-between">
+        <h2 id="recent-title" class="text-md font-semibold">{{ t('overview.recent') }}</h2>
+        <RouterLink to="/usage" class="text-sm">{{ t('overview.allUsage') }}</RouterLink>
+      </div>
+      <dl class="mt-1 flex flex-wrap gap-x-6 gap-y-0.5 text-xs text-ink-3" data-testid="overview-secondary">
+        <div class="flex gap-1.5">
+          <dt>{{ t('overview.todayRequests') }}</dt>
+          <dd class="num text-ink-2">
+            <span v-if="loading" class="skeleton inline-block h-3 w-8 align-middle" />
+            <template v-else>{{ count(stats?.today_requests, intlLocale()) }}</template>
+          </dd>
+        </div>
+        <div class="flex gap-1.5">
+          <dt>{{ t('overview.monthSpend') }}</dt>
+          <dd class="num text-ink-2">
+            <span v-if="loading" class="skeleton inline-block h-3 w-12 align-middle" />
+            <template v-else>{{ money(monthCost) }}</template>
+          </dd>
+        </div>
+        <div>{{ t('overview.recentHint') }}</div>
+      </dl>
+      <div class="mt-3">
+        <p v-if="failed || recentFailed" class="py-6 text-sm text-seal" role="alert">
+          {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="load">{{ t('common.retry') }}</button>
+        </p>
+        <!-- Keys but no call yet: the next step is running the setup command. -->
+        <p v-else-if="!loading && !recent.length && keyCount !== null && keyCount > 0" class="border-b border-rule-soft py-8 text-sm text-ink-2" data-testid="overview-no-calls">
+          {{ t('overview.noCallsYet') }} <RouterLink to="/keys">{{ t('overview.noCallsGo') }}</RouterLink>
+        </p>
+        <p v-else-if="!loading && !recent.length" class="border-b border-rule-soft py-8 text-sm text-ink-2">{{ t('overview.noCharges') }}</p>
+        <ChargeTable v-else :rows="recent" :loading="loading" />
+      </div>
+    </section>
+
     <!-- Account services: lines that only exist for some accounts. -->
     <!-- Phones: one aligned label column (wrappers dissolve into the grid); wider: one inline line. -->
     <dl
       v-if="hosted.hasAny || inviteLine || invitesPending"
-      class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 border-b border-rule-soft py-3 text-sm sm:flex sm:flex-wrap sm:gap-x-10"
+      class="mt-9 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 border-y border-rule-soft py-3 text-sm sm:flex sm:flex-wrap sm:gap-x-10"
       data-testid="overview-services"
     >
       <div v-if="hosted.hasAny" class="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-baseline sm:gap-x-3" data-testid="overview-hosted">
@@ -206,33 +242,6 @@ onMounted(load)
       </div>
     </dl>
 
-    <!-- First run: no key yet -->
-    <div v-if="!loading && keyCount === 0" class="border-b border-rule py-6">
-      <h2 class="text-md font-semibold">{{ t('overview.firstRunTitle') }}</h2>
-      <ol class="mt-3 space-y-1.5 text-sm text-ink-2">
-        <li><span class="num mr-2 text-ink-3">1</span>{{ t('overview.firstRun1') }}</li>
-        <li><span class="num mr-2 text-ink-3">2</span>{{ t('overview.firstRun2') }}</li>
-        <li><span class="num mr-2 text-ink-3">3</span>{{ t('overview.firstRun3') }}</li>
-      </ol>
-      <RouterLink :to="{ path: '/keys', query: { new: '1' } }" class="btn btn-primary mt-4 no-underline">{{ t('overview.firstRunCta') }}</RouterLink>
-    </div>
-
-    <!-- Recent charges -->
-    <section class="mt-9" aria-labelledby="recent-title">
-      <div class="flex items-baseline justify-between">
-        <h2 id="recent-title" class="text-md font-semibold">{{ t('overview.recent') }}</h2>
-        <RouterLink to="/usage" class="text-sm">{{ t('overview.allUsage') }}</RouterLink>
-      </div>
-      <p class="mt-1 text-xs text-ink-3">{{ t('overview.recentHint') }}</p>
-      <div class="mt-3">
-        <p v-if="failed || recentFailed" class="py-6 text-sm text-seal" role="alert">
-          {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="load">{{ t('common.retry') }}</button>
-        </p>
-        <p v-else-if="!loading && !recent.length" class="border-b border-rule-soft py-8 text-sm text-ink-2">{{ t('overview.noCharges') }}</p>
-        <ChargeTable v-else :rows="recent" :loading="loading" />
-      </div>
-    </section>
-
     <!-- Notices -->
     <section v-if="latestNotices.length" class="mt-10" aria-labelledby="notices-title">
       <div class="flex items-baseline justify-between">
@@ -249,5 +258,17 @@ onMounted(load)
         </li>
       </ul>
     </section>
+
+    <!-- Who is signed in: reference only, so it comes last. -->
+    <dl class="mt-10 flex flex-wrap gap-x-8 gap-y-1 border-t border-rule-soft pt-3 text-xs text-ink-3" data-testid="overview-identity">
+      <div v-if="user?.username" class="flex gap-2">
+        <dt>{{ t('overview.holder') }}</dt>
+        <dd class="truncate text-ink-2">{{ user.username }}</dd>
+      </div>
+      <div class="flex min-w-0 gap-2">
+        <dt>{{ t('overview.signedInAs') }}</dt>
+        <dd class="truncate text-ink-2">{{ user?.email }}</dd>
+      </div>
+    </dl>
   </section>
 </template>

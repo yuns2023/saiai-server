@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -165,6 +165,9 @@ async function create(v: KeyFormValue): Promise<void> {
     revealed.value = new Set([...revealed.value, key.id])
     if (route.query.new) router.replace({ query: {} })
     app.notify('ok', t('keys.created'))
+    // The next step is the setup command: move focus (and the view) to it.
+    await nextTick()
+    document.getElementById(`key-next-${key.id}`)?.focus()
   } catch (e) {
     app.notify('error', saveError(e, t('keys.createFailed')))
   } finally {
@@ -347,7 +350,9 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
           </div>
 
           <div v-if="connecting === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <p v-if="justCreated === k.id" class="mb-4 text-sm text-ink">{{ t('keys.createdNext') }}</p>
+            <p v-if="justCreated === k.id" :id="`key-next-${k.id}`" tabindex="-1" class="mb-4 text-sm font-medium text-ink focus:outline-none" data-testid="key-created-next">
+              {{ app.aitpInstallCodeEnabled ? t('keys.createdNextCode') : t('keys.createdNext') }}
+            </p>
             <ConnectPanel :api-key="k.key" :api-key-id="k.id" :supported="keySupported(k)" />
           </div>
           <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">

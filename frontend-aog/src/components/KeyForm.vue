@@ -1,13 +1,16 @@
 <script setup lang="ts">
 /**
- * Create or edit a key. Limits are tucked behind "More limits". On a
- * free-price (ask) tier the key needs a 最高价: only accounts selling at or
- * below it serve the key, and it pays the actual sell price.
+ * Create or edit a key. The default view asks only what a buyer decides: a name, a plan (group) and, on a
+ * free-price (ask) plan, the 最高价 (only accounts priced at or below it serve the key; it pays the account's
+ * own price). Every key limit (spending cap, expiry, concurrency, 5h / daily / 7-day caps, IP lists) sits in
+ * the collapsed "Optional limits" section; it opens by itself when editing a key that has limits set or
+ * when a value in it is invalid. Collapsing only hides it (v-show): its values are still submitted.
  */
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey, Group } from '@/types'
-import { groupLabel, groupRateText } from '@/lib/hosted'
+import Icon from './Icon.vue'
+import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup } from '@/lib/hosted'
 import { checkCap, groupAskRange, isAskGroup, priceText, samePrice } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 
@@ -34,8 +37,10 @@ const emit = defineEmits<{ submit: [value: KeyFormValue]; cancel: [] }>()
 const { t } = useI18n()
 
 const k = props.initial
+const uid = useId()
 const form = reactive<KeyFormValue>({
-  name: k?.name ?? '',
+  // A new key starts with a usable name, so creating one needs no typing.
+  name: k ? k.name : t('keys.defaultName'),
   group_id: k?.group_id ?? props.groups[0]?.id ?? null,
   quota: k?.quota ? k.quota : null,
   expires_in_days: null,
@@ -47,7 +52,9 @@ const form = reactive<KeyFormValue>({
   ip_blacklist: (k?.ip_blacklist ?? []).join('\n'),
   market_max_rate: null
 })
-const more = ref(!!(k && (k.rate_limit_5h || k.rate_limit_1d || k.rate_limit_7d || k.ip_whitelist?.length || k.ip_blacklist?.length)))
+/** Optional limits: closed for a new key; open when editing a key that has a cap or an IP list set. */
+const more = ref(!!(k && (k.quota || k.rate_limit_5h || k.rate_limit_1d || k.rate_limit_7d || k.ip_whitelist?.length || k.ip_blacklist?.length)))
+const moreId = `${uid}-limits`
 
 /**
  * `groups` only holds groups this UI offers. A key already bound to another
@@ -83,6 +90,16 @@ const rules: Record<'quota' | 'expires_in_days' | 'max_concurrency' | 'rate_limi
 }
 const badFields = computed(() => (Object.keys(rules) as Array<keyof typeof rules>).filter((k) => !readNum(form[k], rules[k]).ok))
 
+/** What a plan costs, in plain words (an ask plan: its owners' price range; hosted: the hosting wording). */
+function planPrice(g: Group): string {
+  if (isAskGroup(g)) {
+    const r = groupAskRange(g)
+    return r ? t('keys.market.planRange', { min: priceText(r.min), max: priceText(r.max) }) : t('keys.market.askGroupRateNoRange')
+  }
+  if (isHostedGroup(g)) return groupRateText(g, props.rates, t)
+  return t('keys.planFixed', { rate: feeRate(groupRate(g, props.rates)) })
+}
+
 /* ---------- 最高价 (ask tiers) ---------- */
 /** The picked group: one this UI offers, else the key's own (kept as a neutral option). */
 const pickedGroup = computed<Partial<Group> | null>(() => props.groups.find((g) => g.id === form.group_id) ?? (k?.group && k.group.id === form.group_id ? k.group : null))
@@ -112,6 +129,8 @@ const valid = computed(
 
 const formEl = ref<HTMLFormElement | null>(null)
 const badInput = ref(false)
+/** Every numeric field is an optional limit: while one is invalid (also a stored one) the section stays open. */
+const limitsShown = computed(() => more.value || badFields.value.length > 0 || badInput.value)
 
 function submit(): void {
   // A half-typed number ("1e") reports value "" with validity.badInput; treat it as invalid, not as cleared.
@@ -127,76 +146,108 @@ function submit(): void {
 </script>
 
 <template>
-  <form ref="formEl" class="space-y-4" novalidate @submit.prevent="submit">
-    <div class="grid gap-4 sm:grid-cols-2">
+  <form ref="formEl" class="space-y-5" novalidate @submit.prevent="submit">
+    <label class="block max-w-md">
+      <span class="label">{{ t('keys.name') }}</span>
+      <input v-model="form.name" class="field mt-1" maxlength="100" required autofocus :placeholder="t('keys.namePlaceholder')" />
+    </label>
+
+    <fieldset data-testid="key-plan">
+      <legend class="label">{{ t('keys.group') }}</legend>
+      <div class="mt-1 border-y border-rule">
+        <label v-if="currentOther" class="flex cursor-pointer items-baseline gap-3 border-b border-rule-soft px-1 py-2.5 last:border-b-0" data-testid="key-plan-option">
+          <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="currentOther.id" class="translate-y-0.5" />
+          <span class="text-sm font-medium">{{ currentOther.name }}</span>
+        </label>
+        <label
+          v-for="g in groups"
+          :key="g.id"
+          class="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-rule-soft px-1 py-2.5 last:border-b-0"
+          data-testid="key-plan-option"
+        >
+          <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="g.id" class="translate-y-0.5" />
+          <span class="text-sm font-medium">{{ groupLabel(g, t) }}</span>
+          <span class="text-xs text-ink-2" data-testid="key-plan-price">{{ planPrice(g) }}</span>
+        </label>
+      </div>
+    </fieldset>
+
+    <div v-if="askGroup" data-testid="key-cap">
       <label class="block">
-        <span class="label">{{ t('keys.name') }}</span>
-        <input v-model="form.name" class="field mt-1" maxlength="100" required autofocus :placeholder="t('keys.namePlaceholder')" />
-      </label>
-      <label class="block">
-        <span class="label">{{ t('keys.group') }}</span>
-        <select v-model="form.group_id" class="field mt-1">
-          <option v-if="currentOther" :value="currentOther.id">{{ currentOther.name }}</option>
-          <option v-for="g in groups" :key="g.id" :value="g.id">{{ groupLabel(g, t) }} · {{ groupRateText(g, rates, t) }}</option>
-        </select>
-      </label>
-      <div v-if="askGroup" class="sm:col-span-2" data-testid="key-cap">
-        <label class="block">
-          <span class="label">{{ t('keys.market.capLabel') }} <span class="text-seal">*</span></span>
+        <span class="label">{{ t('keys.market.capLabel') }} <span class="text-seal">*</span></span>
+        <span class="mt-1 flex items-center gap-2">
           <input
             v-model="capInput"
-            class="field num mt-1 w-40"
+            class="field num w-32"
             type="text"
             inputmode="decimal"
             autocomplete="off"
             required
             :aria-invalid="capError ? 'true' : undefined"
+            :aria-describedby="`${uid}-cap-hint`"
             data-testid="key-cap-input"
             @input="capTouched = true"
           />
-        </label>
-        <p class="mt-1 text-xs text-ink-2">{{ t('keys.market.capHint') }}</p>
-        <p v-if="askRange" class="mt-0.5 text-xs text-ink-3" data-testid="key-cap-range">{{ t('keys.market.capRange', { min: priceText(askRange.min), max: priceText(askRange.max) }) }}</p>
-        <p v-if="capError" class="mt-1 text-xs text-seal" role="alert" data-testid="key-cap-error">{{ capError }}</p>
-      </div>
-      <label class="block">
-        <span class="label">{{ t('keys.quota') }} <span class="text-ink-3">· {{ t('keys.quotaHint') }}</span></span>
-        <input v-model.number="form.quota" :aria-invalid="badFields.includes('quota') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" />
+          <span class="text-sm text-ink-2">{{ t('keys.market.capUnit') }}</span>
+        </span>
       </label>
-      <label v-if="!initial" class="block">
-        <span class="label">{{ t('keys.expiresIn') }} <span class="text-ink-3">· {{ t('keys.expiresHint') }}</span></span>
-        <input v-model.number="form.expires_in_days" :aria-invalid="badFields.includes('expires_in_days') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="1" inputmode="numeric" placeholder="0" />
-      </label>
-      <label class="block">
-        <span class="label">{{ t('keys.concurrency') }}</span>
-        <input v-model.number="form.max_concurrency" :aria-invalid="badFields.includes('max_concurrency') ? 'true' : undefined" class="field num mt-1" type="number" min="1" step="1" inputmode="numeric" :placeholder="t('keys.concurrencyDefault')" />
-      </label>
+      <p :id="`${uid}-cap-hint`" class="mt-1.5 max-w-2xl text-xs text-ink-2">{{ t('keys.market.capHint') }}</p>
+      <p v-if="askRange" class="mt-0.5 text-xs text-ink-3" data-testid="key-cap-range">{{ t('keys.market.capRange', { min: priceText(askRange.min), max: priceText(askRange.max) }) }}</p>
+      <p v-if="capError" class="mt-1 text-xs text-seal" role="alert" data-testid="key-cap-error">{{ capError }}</p>
     </div>
 
-    <button type="button" class="btn btn-quiet btn-sm -ml-2" :aria-expanded="more" @click="more = !more">
-      {{ more ? t('keys.fewerLimits') : t('keys.moreLimits') }}
-    </button>
-    <div v-if="more" class="grid gap-4 sm:grid-cols-3">
-      <label class="block">
-        <span class="label">{{ t('keys.limit5h') }}</span>
-        <input v-model.number="form.rate_limit_5h" :aria-invalid="badFields.includes('rate_limit_5h') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
-      </label>
-      <label class="block">
-        <span class="label">{{ t('keys.limit1d') }}</span>
-        <input v-model.number="form.rate_limit_1d" :aria-invalid="badFields.includes('rate_limit_1d') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
-      </label>
-      <label class="block">
-        <span class="label">{{ t('keys.limit7d') }}</span>
-        <input v-model.number="form.rate_limit_7d" :aria-invalid="badFields.includes('rate_limit_7d') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
-      </label>
-      <label class="block sm:col-span-3 md:col-span-1">
-        <span class="label">{{ t('keys.ipAllow') }}</span>
-        <textarea v-model="form.ip_whitelist" class="field mt-1 h-20 py-2 font-mono text-xs" :placeholder="t('keys.ipHint')" />
-      </label>
-      <label class="block sm:col-span-3 md:col-span-1">
-        <span class="label">{{ t('keys.ipDeny') }}</span>
-        <textarea v-model="form.ip_blacklist" class="field mt-1 h-20 py-2 font-mono text-xs" :placeholder="t('keys.ipHint')" />
-      </label>
+    <div>
+      <button
+        type="button"
+        class="btn btn-quiet btn-sm -ml-2"
+        :aria-expanded="limitsShown"
+        :aria-controls="moreId"
+        data-testid="key-more"
+        @click="more = !limitsShown"
+      >
+        <Icon name="chevronRight" :size="14" class="transition-transform duration-150" :class="limitsShown && 'rotate-90'" />{{ t('keys.moreLimits') }}
+      </button>
+      <p v-if="!limitsShown" class="mt-0.5 text-xs text-ink-3">{{ t('keys.moreLimitsHint') }}</p>
+      <div v-show="limitsShown" :id="moreId" class="mt-3 space-y-4" data-testid="key-limits">
+        <div class="grid gap-4 sm:grid-cols-3">
+          <label class="block">
+            <span class="label">{{ t('keys.quota') }} <span class="text-ink-3">· {{ t('keys.quotaHint') }}</span></span>
+            <input v-model.number="form.quota" :aria-invalid="badFields.includes('quota') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" />
+          </label>
+          <label v-if="!initial" class="block">
+            <span class="label">{{ t('keys.expiresIn') }} <span class="text-ink-3">· {{ t('keys.expiresHint') }}</span></span>
+            <input v-model.number="form.expires_in_days" :aria-invalid="badFields.includes('expires_in_days') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="1" inputmode="numeric" placeholder="0" />
+          </label>
+          <label class="block">
+            <span class="label">{{ t('keys.concurrency') }}</span>
+            <input v-model.number="form.max_concurrency" :aria-invalid="badFields.includes('max_concurrency') ? 'true' : undefined" class="field num mt-1" type="number" min="1" step="1" inputmode="numeric" :placeholder="t('keys.concurrencyDefault')" />
+          </label>
+        </div>
+        <div class="grid gap-4 sm:grid-cols-3">
+          <label class="block">
+            <span class="label">{{ t('keys.limit5h') }}</span>
+            <input v-model.number="form.rate_limit_5h" :aria-invalid="badFields.includes('rate_limit_5h') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
+          </label>
+          <label class="block">
+            <span class="label">{{ t('keys.limit1d') }}</span>
+            <input v-model.number="form.rate_limit_1d" :aria-invalid="badFields.includes('rate_limit_1d') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
+          </label>
+          <label class="block">
+            <span class="label">{{ t('keys.limit7d') }}</span>
+            <input v-model.number="form.rate_limit_7d" :aria-invalid="badFields.includes('rate_limit_7d') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
+          </label>
+        </div>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <label class="block">
+            <span class="label">{{ t('keys.ipAllow') }}</span>
+            <textarea v-model="form.ip_whitelist" class="field mt-1 h-20 py-2 font-mono text-xs" :placeholder="t('keys.ipHint')" />
+          </label>
+          <label class="block">
+            <span class="label">{{ t('keys.ipDeny') }}</span>
+            <textarea v-model="form.ip_blacklist" class="field mt-1 h-20 py-2 font-mono text-xs" :placeholder="t('keys.ipHint')" />
+          </label>
+        </div>
+      </div>
     </div>
 
     <p v-if="badFields.length || badInput" class="text-sm text-seal" role="alert">{{ t('keys.invalidNumbers') }}</p>
