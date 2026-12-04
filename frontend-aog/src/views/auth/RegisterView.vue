@@ -194,7 +194,7 @@ async function submit(): Promise<void> {
       </button>
       <i18n-t keypath="auth.agreeTerms" tag="p" scope="global" class="text-xs text-ink-3">
         <template #terms>
-          <RouterLink to="/terms">{{ t('auth.termsLink') }}</RouterLink>
+          <RouterLink to="/terms" target="_blank" rel="noopener">{{ t('auth.termsLink') }}</RouterLink>
         </template>
       </i18n-t>
     </form>

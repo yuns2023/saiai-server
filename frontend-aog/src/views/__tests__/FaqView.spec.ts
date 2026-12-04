@@ -28,10 +28,13 @@ describe('FaqView', () => {
     expect(w.find('main').text()).toContain('For account owners')
   })
 
-  it('answers that failed requests are not billed', () => {
-    const text = mountFaq().find('main').text()
-    expect(text).toMatch(/failed requests/i)
-    expect(text).toMatch(/\bNo\b/)
+  it('answers that failed requests are not billed, on the right question', () => {
+    const items = mountFaq().findAll('dl div')
+    const billing = items.find((d) => /failed requests/i.test(d.find('dt').text()))
+    expect(billing, 'a question about failed requests').toBeTruthy()
+    const answer = billing!.find('dd').text()
+    expect(answer).toMatch(/^No\b/)
+    expect(answer).toMatch(/successful responses are billed/i)
   })
 
   it('states the earnings figures from the single source', () => {
