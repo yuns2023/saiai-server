@@ -34,7 +34,8 @@ func TestRound3RefusalsUnbrandedKeepOriginalTexts(t *testing.T) {
 	selection := newSelectionFailureError("claude-opus-4-5", selectionFailureStats{Total: 2, ModelUnsupported: 2})
 	for _, b := range unbranded {
 		require.Equal(t, baselineInvalidAPIKey, b.InvalidAPIKeyMessage())
-		require.Equal(t, baselineAPIKeyDisabled, b.APIKeyDisabledMessage())
+		require.Equal(t, baselineAPIKeyDisabled, b.APIKeyDisabledMessage("inactive"))
+		require.Equal(t, baselineAPIKeyDisabled, b.APIKeyDisabledMessage(StatusAPIKeyDisabled))
 		require.Equal(t, baselineAPIKeyGroupInactive, b.APIKeyGroupInactiveMessage())
 		require.Equal(t, baselineModelNotAllowed, b.ModelNotAllowedMessage("claude-opus-4-5"))
 		require.Equal(t, baselineInsufficientAccount, b.InsufficientAccountBalanceMessage(baselineInsufficientAccount))
@@ -59,11 +60,15 @@ func TestRound3RefusalsBrandedSayWhatToDo(t *testing.T) {
 	for _, b := range branded {
 		step := b.setupStepEN()
 		invalid := b.InvalidAPIKeyMessage()
-		require.Equal(t, "Invalid API key: this site does not recognize the key your client sent. Check your keys on the API keys page; if you created a new key, "+step+" to set up your client with it.", invalid)
-		disabled := b.APIKeyDisabledMessage()
+		require.Equal(t, "Invalid API key: this site could not validate the key your client sent. Check your keys on the API keys page; if you created a new key, "+step+" to set up your client with it.", invalid)
+		disabled := b.APIKeyDisabledMessage("inactive")
 		require.Equal(t, "This API key is disabled. Enable it on the API keys page, or use another key.", disabled)
+		// The API keys page offers Enable only for "inactive".
+		unusable := b.APIKeyDisabledMessage(StatusAPIKeyDisabled)
+		require.Equal(t, "This API key cannot be used. Use another key from the API keys page, or contact support.", unusable)
+		require.Equal(t, unusable, b.APIKeyDisabledMessage("some_future_state"))
 		group := b.APIKeyGroupInactiveMessage()
-		require.Equal(t, "This API key's group is not active. Choose another group with Edit on the API keys page, or use another key.", group)
+		require.Equal(t, "This API key's group is not active. Choose another group with Edit on the API keys page if one is available, or use another key.", group)
 		model := b.ModelNotAllowedMessage("claude-opus-4-5")
 		require.Equal(t, "Model claude-opus-4-5 is not available in this API key's group. Switch models with /model, or choose a group that offers it with Edit on the API keys page.", model)
 		account := b.InsufficientAccountBalanceMessage(baselineInsufficientAccount)
@@ -82,11 +87,11 @@ func TestRound3RefusalsBrandedSayWhatToDo(t *testing.T) {
 		mismatch := b.CarpoolBillingMismatchMessage()
 		require.Equal(t, "Claude OAuth carpool billing header integrity check failed: the billing header of this request could not be verified. "+official+" If this keeps happening, contact support.", mismatch)
 		supporting := b.NoAvailableAccountsMessage(selection)
-		require.Equal(t, "No available accounts: no account in this API key's group can take model claude-opus-4-5 right now. Retry in a minute. If this keeps happening, switch models with /model, or choose another group with Edit on the API keys page.", supporting)
+		require.Equal(t, "No available accounts: no account can take model claude-opus-4-5 for this request right now. Retry in a minute. If this keeps happening, switch models with /model, or choose another group with Edit on the API keys page.", supporting)
 		require.NotContains(t, supporting, "total=", "no internal counters")
 
 		pairs := [][2]string{
-			{baselineInvalidAPIKey, invalid}, {baselineAPIKeyDisabled, disabled}, {baselineAPIKeyGroupInactive, group},
+			{baselineInvalidAPIKey, invalid}, {baselineAPIKeyDisabled, disabled}, {baselineAPIKeyDisabled, unusable}, {baselineAPIKeyGroupInactive, group},
 			{baselineModelNotAllowed, model}, {baselineInsufficientAccount, account}, {baselineInsufficientBalance, balance},
 			{baselineCountTokensTemporarily, countTokens}, {baselineMetadataUserIDRequired, metadata},
 			{baselineSingleDeviceBetaRequired, beta}, {baselineSingleDeviceAdmissionFull, singleFull},

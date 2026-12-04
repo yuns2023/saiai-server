@@ -2119,11 +2119,13 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 		}
 		if err := s.identityService.EnsureSingleDeviceAdmissionAllowed(ctx, account, originalUserID, clientHeaders); err != nil {
 			if errors.Is(err, ErrClaudeOAuthSingleDeviceAdmissionFull) {
-				message := ClientBrandFromGin(c).ClaudeOAuthSingleDeviceAdmissionFullMessage()
 				if forCountTokens {
-					return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, message, err)
+					return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, ClientBrandFromGin(c).ClaudeOAuthSingleDeviceAdmissionFullMessage(), err)
 				}
-				return body, nil, s.claudeOAuthAccountFailoverError(c, account, http.StatusTooManyRequests, "rate_limit_error", message, err)
+				// The failover body is matched by error passthrough rules:
+				// keep the original text so a brand never changes which rule
+				// applies.
+				return body, nil, s.claudeOAuthAccountFailoverError(c, account, http.StatusTooManyRequests, "rate_limit_error", claudeOAuthSingleDeviceAdmissionFullMessage, err)
 			}
 			return body, nil, err
 		}

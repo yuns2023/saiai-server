@@ -101,7 +101,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			apiKey.Status != service.StatusAPIKeyQuotaExhausted {
 			markOpsDisabledAPIKey(c, apiKey)
 			markNoRetry(c)
-			AbortWithError(c, 401, "API_KEY_DISABLED", service.ClientBrandFromGin(c).APIKeyDisabledMessage())
+			AbortWithError(c, 401, "API_KEY_DISABLED", service.ClientBrandFromGin(c).APIKeyDisabledMessage(apiKey.Status))
 			return
 		}
 

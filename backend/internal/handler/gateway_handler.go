@@ -2999,6 +2999,9 @@ func billingErrorResponse(c *gin.Context, err error) (status int, code, message 
 	case code == "rate_limit_exceeded":
 		// API Key 5h/1d/7d caps: English with what to do on a customized site.
 		message = service.ClientBrandFromGin(c).LimitErrorMessage(err)
+	case status != http.StatusForbidden || code != "billing_error":
+		// Only the classified 403 billing_error below; never a 503 that
+		// wraps one of these causes.
 	case errors.As(err, &subscriptionLimitErr):
 		// Subscription limits: the reset time in UTC on a customized site.
 		message = service.ClientBrandFromGin(c).LimitErrorMessage(err)

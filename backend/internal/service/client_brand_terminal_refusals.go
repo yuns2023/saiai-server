@@ -169,6 +169,9 @@ const (
 	claudeOAuthMetadataUserIDRequiredMessage    = "Claude OAuth requests require a valid metadata.user_id"
 	claudeOAuthSingleDeviceBetaRequiredMessage  = "Claude OAuth single_device mode requires anthropic-beta to include oauth-2025-04-20"
 	claudeOAuthSingleDeviceAdmissionFullMessage = "This single_device account has reached its incoming device limit."
+	// apiKeyStatusInactive is the status the user key API writes for
+	// Disable (older/internal callers write StatusAPIKeyDisabled).
+	apiKeyStatusInactive = "inactive"
 )
 
 // InvalidAPIKeyMessage replaces the 401 INVALID_API_KEY "Invalid API key" of
@@ -179,17 +182,22 @@ func (b ClientBrand) InvalidAPIKeyMessage() string {
 	if !b.Customized() {
 		return invalidAPIKeyMessage
 	}
-	return "Invalid API key: this site does not recognize the key your client sent. Check your keys on the API keys page; if you created a new key, " +
+	return "Invalid API key: this site could not validate the key your client sent. Check your keys on the API keys page; if you created a new key, " +
 		b.setupStepEN() + " to set up your client with it."
 }
 
-// APIKeyDisabledMessage replaces the 401 API_KEY_DISABLED text. The refusal
-// also covers key states other than disabled, so the step offers another key.
-func (b ClientBrand) APIKeyDisabledMessage() string {
+// APIKeyDisabledMessage replaces the 401 API_KEY_DISABLED text for a key in
+// status. The refusal covers every state but active, expired and
+// quota_exhausted; the API keys page offers Enable only for "inactive", so
+// other states get "use another key".
+func (b ClientBrand) APIKeyDisabledMessage(status string) string {
 	if !b.Customized() {
 		return apiKeyDisabledMessage
 	}
-	return "This API key is disabled. Enable it on the API keys page, or use another key."
+	if status == apiKeyStatusInactive {
+		return "This API key is disabled. Enable it on the API keys page, or use another key."
+	}
+	return "This API key cannot be used. Use another key from the API keys page, or contact support."
 }
 
 // APIKeyGroupInactiveMessage replaces the 403 GROUP_INACTIVE text (the
@@ -198,7 +206,7 @@ func (b ClientBrand) APIKeyGroupInactiveMessage() string {
 	if !b.Customized() {
 		return apiKeyGroupInactiveMessage
 	}
-	return "This API key's group is not active. Choose another group with Edit on the API keys page, or use another key."
+	return "This API key's group is not active. Choose another group with Edit on the API keys page if one is available, or use another key."
 }
 
 // ModelNotAllowedMessage replaces the 403 "Model <model> is not allowed for
@@ -214,9 +222,10 @@ func (b ClientBrand) ModelNotAllowedMessage(model string) string {
 // noAvailableAccountsForModelMessageEN is the customized "no available
 // accounts supporting model" answer. That refusal covers accounts that do
 // not offer the model and accounts that are busy, limited or excluded right
-// now, so the text names no single cause and drops the internal counters.
+// now, in the key's group, a fallback group or the ungrouped pool, so the
+// text names neither a cause nor a group and drops the internal counters.
 func noAvailableAccountsForModelMessageEN(model string) string {
-	return fmt.Sprintf("No available accounts: no account in this API key's group can take model %s right now. Retry in a minute. "+
+	return fmt.Sprintf("No available accounts: no account can take model %s for this request right now. Retry in a minute. "+
 		"If this keeps happening, switch models with /model, or choose another group with Edit on the API keys page.", model)
 }
 
@@ -263,7 +272,9 @@ func (b ClientBrand) ClaudeOAuthSingleDeviceBetaRequiredMessage() string {
 }
 
 // ClaudeOAuthSingleDeviceAdmissionFullMessage replaces the single_device
-// incoming device limit text (count_tokens 400 and the Messages failover).
+// incoming device limit text on the count_tokens 400. The Messages account
+// failover keeps the original: its body is matched by error passthrough
+// rules.
 func (b ClientBrand) ClaudeOAuthSingleDeviceAdmissionFullMessage() string {
 	if !b.Customized() {
 		return claudeOAuthSingleDeviceAdmissionFullMessage

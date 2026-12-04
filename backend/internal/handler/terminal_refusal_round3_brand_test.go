@@ -140,6 +140,21 @@ func TestBillingErrorResponseSubscriptionAndBalanceFollowBrand(t *testing.T) {
 		})
 	}
 	require.NotContains(t, limited.Error(), "UTC")
+
+	// A billing-service 503 that wraps a limit or balance cause keeps its
+	// own text on every site.
+	for _, cause := range []error{limited, service.ErrInsufficientBalance} {
+		wrapped := service.ErrBillingServiceUnavailable.WithCause(cause)
+		for _, brand := range []service.ClientBrand{{}, branded} {
+			c, _ := brandedTestContext(t, http.MethodPost, "/v1/messages", brand)
+			wantStatus, wantCode, wantMessage := billingErrorDetails(wrapped)
+			status, code, message := billingErrorResponse(c, wrapped)
+			require.Equal(t, http.StatusServiceUnavailable, status)
+			require.Equal(t, wantCode, code)
+			require.Equal(t, wantStatus, status)
+			require.Equal(t, wantMessage, message)
+		}
+	}
 }
 
 // Messages when no account of the key's group can take the model (none in
@@ -168,8 +183,8 @@ func TestMessagesNoAccountForModelFollowsBrandAtEntry(t *testing.T) {
 			require.Empty(t, rec.Header().Get("Retry-After"))
 			message := gjson.Get(rec.Body.String(), "error.message").String()
 			if brand.Customized() {
-				require.Equal(t, "No available accounts: no account in this API key's group can take model "+entrypointModel+
-					" right now. Retry in a minute. If this keeps happening, switch models with /model, or choose another group with Edit on the API keys page.", message, scenario)
+				require.Equal(t, "No available accounts: no account can take model "+entrypointModel+
+					" for this request right now. Retry in a minute. If this keeps happening, switch models with /model, or choose another group with Edit on the API keys page.", message, scenario)
 			} else {
 				require.True(t, strings.HasPrefix(message, unbrandedPrefix), message)
 			}

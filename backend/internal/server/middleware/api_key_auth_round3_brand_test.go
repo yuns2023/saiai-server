@@ -45,7 +45,8 @@ func TestAPIKeyAuthRound3RefusalsFollowBrand(t *testing.T) {
 		noRetry    bool
 	}{
 		{"invalid key", true, service.StatusActive, nil, 10, http.StatusUnauthorized, "INVALID_API_KEY", baselineAuthInvalidAPIKey, branded.InvalidAPIKeyMessage(), true},
-		{"disabled key", false, service.StatusAPIKeyDisabled, nil, 10, http.StatusUnauthorized, "API_KEY_DISABLED", baselineAuthAPIKeyDisabled, branded.APIKeyDisabledMessage(), true},
+		{"disabled key (user Disable)", false, "inactive", nil, 10, http.StatusUnauthorized, "API_KEY_DISABLED", baselineAuthAPIKeyDisabled, branded.APIKeyDisabledMessage("inactive"), true},
+		{"disabled key (internal)", false, service.StatusAPIKeyDisabled, nil, 10, http.StatusUnauthorized, "API_KEY_DISABLED", baselineAuthAPIKeyDisabled, branded.APIKeyDisabledMessage(service.StatusAPIKeyDisabled), true},
 		{"inactive group", false, service.StatusActive, &service.Group{ID: 3, Status: service.StatusDisabled}, 10, http.StatusForbidden, "GROUP_INACTIVE", baselineAuthGroupInactive, branded.APIKeyGroupInactiveMessage(), false},
 		{"empty balance", false, service.StatusActive, &service.Group{ID: 3, Status: service.StatusActive, Platform: service.PlatformAnthropic}, 0, http.StatusForbidden, "INSUFFICIENT_BALANCE", baselineAuthInsufficientBalance, branded.InsufficientAccountBalanceMessage(baselineAuthInsufficientBalance), true},
 	} {
@@ -109,5 +110,7 @@ func TestAPIKeyAuthRound3RefusalsFollowBrand(t *testing.T) {
 		}
 	}
 	require.Contains(t, branded.InvalidAPIKeyMessage(), "run `aitp init`")
+	require.Contains(t, branded.APIKeyDisabledMessage("inactive"), "Enable it")
+	require.NotContains(t, branded.APIKeyDisabledMessage(service.StatusAPIKeyDisabled), "Enable")
 	require.Contains(t, branded.InsufficientAccountBalanceMessage(baselineAuthInsufficientBalance), "Top up page")
 }
