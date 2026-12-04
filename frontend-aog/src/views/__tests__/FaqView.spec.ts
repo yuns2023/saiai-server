@@ -34,7 +34,9 @@ describe('FaqView', () => {
     expect(billing, 'a question about failed requests').toBeTruthy()
     const answer = billing!.find('dd').text()
     expect(answer).toMatch(/^No\b/)
-    expect(answer).toMatch(/successful responses are billed/i)
+    // The answer must not over-promise: it states the cancel/disconnect caveat.
+    expect(answer).toMatch(/cancel or disconnect/i)
+    expect(answer).toMatch(/not billed/i)
   })
 
   it('states the earnings figures from the single source', () => {
