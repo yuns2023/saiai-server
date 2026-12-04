@@ -40,11 +40,11 @@ const (
 	// MarketNoSellerUnderCapType is the gateway error type (reason) when an
 	// ask tier has no seller whose ask is at or below the key's cap.
 	MarketNoSellerUnderCapType    = "MARKET_NO_SELLER_UNDER_CAP"
-	MarketNoSellerUnderCapMessage = "当前没有不高于你最高价的号可用，可稍后重试或提高最高价"
+	MarketNoSellerUnderCapMessage = "No account is available at or below this key's max price right now. Retry in a minute, or raise the max price on the API keys page."
 	// MarketCapRequiredType is the gateway error type (reason) of a key bound
 	// to an ask tier without a cap (403, before any queue).
 	MarketCapRequiredType           = "MARKET_CAP_REQUIRED"
-	MarketCapRequiredGatewayMessage = "该 Key 使用自由价档位，请先为它设置最高价后再使用。"
+	MarketCapRequiredGatewayMessage = "This key uses free pricing but has no max price yet. Set one on the API keys page, then retry."
 
 	// marketRefusalQuoteInvalid: the ask-tier quote no longer holds for this
 	// candidate (no ask on the listing, ask off the range or grid, ask above
@@ -79,16 +79,16 @@ const (
 func MarketAskReasonAnswer(reason string) (errType, message string, noRetry bool) {
 	switch reason {
 	case marketRefusalMarketDisabled:
-		return "MARKET_DISABLED", "共享市场当前未开放，暂时无法使用该档位。", true
+		return "MARKET_DISABLED", "The sharing market is closed right now, so this key can't be used. Try again later.", true
 	case marketRefusalFreePricingDisabled:
-		return "MARKET_FREE_PRICING_DISABLED", "自由价档位当前未开放，暂时无法使用。", true
+		return "MARKET_FREE_PRICING_DISABLED", "Free pricing is closed right now, so this key can't be used. Try again later.", true
 	case marketRefusalNotPriced:
-		return "MARKET_MODEL_NOT_PRICED", "该档位不提供这个模型。", true
+		return "MARKET_MODEL_NOT_PRICED", "This pricing tier doesn't offer this model. Switch models with /model.", true
 	case marketRefusalKeyInactive:
-		return "MARKET_KEY_INACTIVE", "该 Key 已停用或已过期。", true
+		return "MARKET_KEY_INACTIVE", "This key is disabled or expired. Re-enable it or create a new one on the API keys page.", true
 	case marketRefusalKeyMoved:
 		// The key moved to another group: a retry uses the new group.
-		return "MARKET_KEY_MOVED", "该 Key 的分组已变更，请重试。", false
+		return "MARKET_KEY_MOVED", "This key's group just changed. Retry the request.", false
 	}
 	return "api_error", "No available accounts: " + reason, false
 }

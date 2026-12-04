@@ -98,7 +98,14 @@ paths are relative to `backend/internal/`.
 | Text | Original | Example | When one setting is empty |
 |---|---|---|---|
 | Claude Code required (EN), `claudeOAuthRealClaudeCodeRequiredMessage` | Please use the official Claude Code client. If it is already installed, run SAIAI CLI initialization and try again. Contact your administrator if the issue persists. | … If it is already installed, run `` `aitp init` `` and try again. … | No command: … If it is already installed, re-run your client setup and try again. … (the text never names the brand) |
-| Service channel unavailable (ZH), `DeviceAuthorizationUnavailableClientMessage` | SAIAI 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。 | CCYou.dev 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。 | No brand: 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。 |
+| Service channel unavailable (ZH original, EN when customized), `DeviceAuthorizationUnavailableClientMessage` | SAIAI 服务通道暂时不可用，请稍后重试；如持续出现，请联系支持。 | CCYou.dev upstream is temporarily unavailable. Retry in a minute; contact support if it persists. | No brand: Upstream is temporarily unavailable. Retry in a minute; contact support if it persists. |
+| Carpool device slots full (EN), HTTP 429 `rate_limit_error`, `ClaudeOAuthCarpoolDevicesFullAllAccountsMessage` | No available Claude OAuth carpool account has free device slots. Please retry later or contact your administrator. | No available Claude OAuth carpool account has free device slots: every account that can serve this key already has its maximum number of devices connected. Retry in a few minutes. On a free pricing (ask) key it adds: If it keeps happening, raise this key's max price on the API keys page so more accounts qualify. | Same |
+| No available accounts, bare reason (EN), HTTP 503 `api_error` | No available accounts: no available accounts | No available accounts: every account for this key is busy, paused or at its usage limit right now. Retry in a minute. | Same. Any other reason is kept: `No available accounts: <reason>` |
+| Claude Code device limit (EN), HTTP 403 `permission_error` | Claude Code device limit reached. Redeem a device code or contact your administrator. | Claude Code device limit reached (N devices for your account). Keep using a device that already works with this key, or contact support to free a slot. | Same |
+
+The three gateway refusals above keep the prefixes Ops groups by
+(`No available accounts`, `No available Claude OAuth carpool account`);
+status codes, error types and retry headers do not change.
 
 Where they reach the client:
 

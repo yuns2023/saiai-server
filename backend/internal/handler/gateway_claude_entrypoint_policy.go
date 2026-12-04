@@ -95,7 +95,7 @@ func (h *GatewayHandler) applyClaudeEntrypointPolicyForKey(c *gin.Context, state
 		// Fail closed: account selection resolves the chain again, and a
 		// transient error here must not let it reach an unchecked group. The
 		// response matches what account selection returns for the same error.
-		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts: "+err.Error(), streamStarted)
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", service.ClientBrandFromGin(c).NoAvailableAccountsMessage(err), streamStarted)
 		return false
 	}
 	if resolved == nil || resolved.ID == group.ID {

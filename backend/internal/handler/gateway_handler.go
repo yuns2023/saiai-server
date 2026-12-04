@@ -503,7 +503,7 @@ func (h *GatewayHandler) checkClaudeDeviceLimit(c *gin.Context, apiKey *service.
 	}
 	var limitErr *service.ClaudeDeviceLimitError
 	if errors.As(err, &limitErr) {
-		h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", "Claude Code device limit reached. Redeem a device code or contact your administrator.", streamStarted)
+		h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ClientBrandFromGin(c).ClaudeDeviceLimitMessage(limitErr.Limit), streamStarted)
 		return false
 	}
 	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Unable to validate Claude Code device", streamStarted)
@@ -521,7 +521,7 @@ func (h *GatewayHandler) rebindSmartSwitchGroupState(c *gin.Context, key *servic
 	}
 	sessionKey, mode, err := h.gatewayService.GenerateStickySessionHashForRequest(c.Request.Context(), key.GroupID, platform, parsed)
 	if err != nil {
-		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts: "+err.Error(), streamStarted)
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", service.ClientBrandFromGin(c).NoAvailableAccountsMessage(err), streamStarted)
 		return "", 0, "", false
 	}
 	if key.GroupID != nil && platform == service.PlatformAnthropic {
@@ -729,7 +729,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}
 	sessionHash, claudeOAuthMode, sessionErr := h.gatewayService.GenerateStickySessionHashForRequest(c.Request.Context(), apiKey.GroupID, platform, parsedReq)
 	if sessionErr != nil {
-		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts: "+sessionErr.Error(), streamStarted)
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", service.ClientBrandFromGin(c).NoAvailableAccountsMessage(sessionErr), streamStarted)
 		return
 	}
 	if apiKey.GroupID != nil && platform == service.PlatformAnthropic {
@@ -775,7 +775,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, "") // Gemini 不使用会话限制
 			if err != nil {
 				if len(fs.FailedAccountIDs) == 0 {
-					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts: "+err.Error(), streamStarted)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", service.ClientBrandFromGin(c).NoAvailableAccountsMessage(err), streamStarted)
 					return
 				}
 				action := fs.HandleSelectionExhausted(c.Request.Context())
@@ -1052,7 +1052,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						h.writeAllAccountsRateLimited(c, currentAPIKey, reqModel, streamStarted) {
 						return
 					}
-					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts: "+err.Error(), streamStarted)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", service.ClientBrandFromGin(c).NoAvailableAccountsMessage(err), streamStarted)
 					return
 				}
 				action := fs.HandleSelectionExhausted(c.Request.Context())
@@ -2418,9 +2418,16 @@ func (h *GatewayHandler) handleFailoverExhaustedAfterSelection(c *gin.Context, f
 	h.handleFailoverExhausted(c, failoverErr, platform, streamStarted)
 }
 
+// requestKeyOnAskTier reports whether the request's API key is on a free
+// pricing (ask) tier, where a higher max price reaches more sellers.
+func requestKeyOnAskTier(c *gin.Context) bool {
+	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
+	return ok && apiKey != nil && apiKey.Group != nil && apiKey.Group.IsMarketAsk()
+}
+
 func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, platform string, streamStarted bool) {
 	if errors.Is(failoverErr, service.ErrClaudeOAuthCarpoolDevicesFull) {
-		h.handleStreamingAwareError(c, http.StatusTooManyRequests, "rate_limit_error", service.ClaudeOAuthCarpoolDevicesFullAllAccountsMessage, streamStarted)
+		h.handleStreamingAwareError(c, http.StatusTooManyRequests, "rate_limit_error", service.ClientBrandFromGin(c).CarpoolDevicesFullMessage(requestKeyOnAskTier(c)), streamStarted)
 		return
 	}
 

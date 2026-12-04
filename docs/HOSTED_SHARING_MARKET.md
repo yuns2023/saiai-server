@@ -1040,7 +1040,7 @@ price above the cap.
   `x-should-retry: false`, decided before any user or key queue (whose wait
   could flush an SSE ping); also when a later check finds the cap cleared.
 - No seller at or below the cap: 503, type `MARKET_NO_SELLER_UNDER_CAP`,
-  「当前没有不高于你最高价的号可用，可稍后重试或提高最高价」, `x-should-retry:
+  "No account is available at or below this key's max price right now. Retry in a minute, or raise the max price on the API keys page.", `x-should-retry:
   false`, no `Retry-After`, at the first selection and after a reselection
   whose failures were all market invalidations. Only "confirmed": every gate
   passed, no candidate copy and no listing in a fresh registry poll (which
