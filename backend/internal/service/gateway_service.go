@@ -2034,7 +2034,7 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 		// owner's own hosted group a Messages attempt is upgraded to an owner
 		// attempt instead (the precheck below asks the database).
 		if forCountTokens {
-			s.countTokensError(c, http.StatusServiceUnavailable, "api_error", "count_tokens is temporarily unavailable")
+			s.countTokensError(c, http.StatusServiceUnavailable, "api_error", ClientBrandFromGin(c).CountTokensTemporarilyUnavailableMessage())
 			return body, nil, ErrMarketAdmissionRejected
 		}
 		s.markSharedEvidenceForOwner(ctx, account)
@@ -2069,7 +2069,7 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 	originalUserID := strings.TrimSpace(parsed.MetadataUserID)
 	parsedOriginalUserID := ParseMetadataUserID(originalUserID)
 	if parsedOriginalUserID == nil {
-		return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, "Claude OAuth requests require a valid metadata.user_id", ErrClaudeOAuthMetadataRequired)
+		return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, ClientBrandFromGin(c).ClaudeOAuthMetadataUserIDRequiredMessage(), ErrClaudeOAuthMetadataRequired)
 	}
 	s.observeClaudeDevicePlatform(c, account, parsed, parsedOriginalUserID.DeviceID)
 	if account.Type != AccountTypeSetupToken && strings.TrimSpace(account.GetExtraString("account_uuid")) == "" {
@@ -2115,11 +2115,11 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 		}, nil
 	case ClaudeOAuthModeSingleDevice:
 		if !containsBetaToken(clientHeaders.Get("anthropic-beta"), claude.BetaOAuth) {
-			return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, "Claude OAuth single_device mode requires anthropic-beta to include oauth-2025-04-20", ErrClaudeOAuthLoginStateRequired)
+			return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, ClientBrandFromGin(c).ClaudeOAuthSingleDeviceBetaRequiredMessage(), ErrClaudeOAuthLoginStateRequired)
 		}
 		if err := s.identityService.EnsureSingleDeviceAdmissionAllowed(ctx, account, originalUserID, clientHeaders); err != nil {
 			if errors.Is(err, ErrClaudeOAuthSingleDeviceAdmissionFull) {
-				const message = "This single_device account has reached its incoming device limit."
+				message := ClientBrandFromGin(c).ClaudeOAuthSingleDeviceAdmissionFullMessage()
 				if forCountTokens {
 					return body, nil, s.claudeOAuthClientRequestError(c, forCountTokens, message, err)
 				}
@@ -2247,7 +2247,7 @@ func (s *GatewayService) prepareOAuthRequestIdentity(ctx context.Context, c *gin
 			// path.
 			if err := s.precheckMarketOwnerAdmission(ctx, account); err != nil {
 				if forCountTokens {
-					s.countTokensError(c, http.StatusServiceUnavailable, "api_error", "count_tokens is temporarily unavailable")
+					s.countTokensError(c, http.StatusServiceUnavailable, "api_error", ClientBrandFromGin(c).CountTokensTemporarilyUnavailableMessage())
 					return body, nil, ErrMarketAdmissionRejected
 				}
 				return body, nil, marketAdmissionError(ctx, err)
@@ -10737,7 +10737,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	if s.marketListedWithoutAdmission(ctx, account) {
 		// Listed after its selection (count_tokens never uses a listed
 		// account): one "temporarily unavailable", nothing sent.
-		s.countTokensError(c, http.StatusServiceUnavailable, "api_error", "count_tokens is temporarily unavailable")
+		s.countTokensError(c, http.StatusServiceUnavailable, "api_error", ClientBrandFromGin(c).CountTokensTemporarilyUnavailableMessage())
 		return ErrMarketAdmissionRejected
 	}
 	resp, err := s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, resolveTransportAccountID(account, oauthIdentity), account.Concurrency, account.IsTLSFingerprintEnabled())

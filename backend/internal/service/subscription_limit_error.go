@@ -36,6 +36,20 @@ func (e *SubscriptionLimitError) Message() string {
 	return msg
 }
 
+// messageEN is Message for a customized site: the same English text, with
+// the reset time in UTC and the time left (formatLimitResetTimeEN). A reset
+// time that is no longer in the future is left out.
+func (e *SubscriptionLimitError) messageEN(now time.Time) string {
+	msg := infraerrors.Message(e.err)
+	if e.groupName != "" {
+		msg += fmt.Sprintf(" (subscription group %q)", e.groupName)
+	}
+	if e.resetAt != nil && e.resetAt.After(now) {
+		msg += ", resets at " + formatLimitResetTimeEN(*e.resetAt, now)
+	}
+	return msg
+}
+
 // formatLimitResetTime rounds up to the minute, so the shown time is never
 // before the actual reset, in the configured timezone.
 func formatLimitResetTime(t time.Time) string {

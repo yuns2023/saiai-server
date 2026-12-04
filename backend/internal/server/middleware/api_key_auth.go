@@ -101,7 +101,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			apiKey.Status != service.StatusAPIKeyQuotaExhausted {
 			markOpsDisabledAPIKey(c, apiKey)
 			markNoRetry(c)
-			AbortWithError(c, 401, "API_KEY_DISABLED", "API key is disabled")
+			AbortWithError(c, 401, "API_KEY_DISABLED", service.ClientBrandFromGin(c).APIKeyDisabledMessage())
 			return
 		}
 
@@ -158,7 +158,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// keys as well as new key bindings. In particular, do not let usage or
 		// bootstrap metadata remain available for a disabled group.
 		if !smartSwitch && apiKey.GroupID != nil && (apiKey.Group == nil || !apiKey.Group.IsActive()) {
-			AbortWithError(c, 403, "GROUP_INACTIVE", "API key group is not active")
+			AbortWithError(c, 403, "GROUP_INACTIVE", service.ClientBrandFromGin(c).APIKeyGroupInactiveMessage())
 			return
 		}
 		if !smartSwitch && apiKey.Group != nil && !apiKey.User.MeetsRequiredLevel(apiKey.Group.RequiredLevel) {
@@ -281,7 +281,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
 				if apiKey.User.Balance <= 0 && !apiKey.Group.HostedChargeFree() {
 					markNoRetry(c)
-					AbortWithError(c, 403, "INSUFFICIENT_BALANCE", "Insufficient account balance")
+					AbortWithError(c, 403, "INSUFFICIENT_BALANCE", service.ClientBrandFromGin(c).InsufficientAccountBalanceMessage("Insufficient account balance"))
 					return
 				}
 			}
@@ -328,7 +328,7 @@ func abortInvalidAPIKey(c *gin.Context) {
 		})
 		return
 	}
-	AbortWithError(c, http.StatusUnauthorized, "INVALID_API_KEY", "Invalid API key")
+	AbortWithError(c, http.StatusUnauthorized, "INVALID_API_KEY", service.ClientBrandFromGin(c).InvalidAPIKeyMessage())
 }
 
 // Codex treats an unrecognized HTTP 429 as RetryLimit and discards its message.

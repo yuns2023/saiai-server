@@ -624,7 +624,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 	if apiKey.Group != nil && apiKey.Group.IsModelBlocked(reqModel) {
-		h.errorResponse(c, http.StatusForbidden, "permission_error", fmt.Sprintf("Model %s is not allowed for this group", reqModel))
+		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ClientBrandFromGin(c).ModelNotAllowedMessage(reqModel))
 		return
 	}
 
@@ -2668,7 +2668,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		return
 	}
 	if apiKey.Group != nil && apiKey.Group.IsModelBlocked(parsedReq.Model) {
-		h.errorResponse(c, http.StatusForbidden, "permission_error", fmt.Sprintf("Model %s is not allowed for this group", parsedReq.Model))
+		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ClientBrandFromGin(c).ModelNotAllowedMessage(parsedReq.Model))
 		return
 	}
 
@@ -2994,9 +2994,16 @@ func billingErrorResponse(c *gin.Context, err error) (status int, code, message 
 	if c == nil {
 		return status, code, message
 	}
-	if code == "rate_limit_exceeded" {
+	var subscriptionLimitErr *service.SubscriptionLimitError
+	switch {
+	case code == "rate_limit_exceeded":
 		// API Key 5h/1d/7d caps: English with what to do on a customized site.
 		message = service.ClientBrandFromGin(c).LimitErrorMessage(err)
+	case errors.As(err, &subscriptionLimitErr):
+		// Subscription limits: the reset time in UTC on a customized site.
+		message = service.ClientBrandFromGin(c).LimitErrorMessage(err)
+	case errors.Is(err, service.ErrInsufficientBalance):
+		message = service.ClientBrandFromGin(c).InsufficientAccountBalanceMessage(message)
 	}
 	if status == http.StatusTooManyRequests {
 		service.MarkOpsUserLimit(c)

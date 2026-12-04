@@ -586,7 +586,7 @@ func (s *GatewayService) rejectCarpoolBilling(
 		Detail:             opsDetail,
 	})
 	billingreject.Default().Capture(reqID, accountID, subReason, detail, clientHeaders, body)
-	s.writeClaudeOAuthRequestError(c, forCountTokens, carpoolBillingMismatchMessage)
+	s.writeClaudeOAuthRequestError(c, forCountTokens, ClientBrandFromGin(c).CarpoolBillingMismatchMessage())
 	return ErrClaudeOAuthCarpoolBillingMismatch
 }
 
