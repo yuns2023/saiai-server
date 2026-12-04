@@ -49,7 +49,7 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
     expect(options).toContain('T3-自由 · 号主定价范围：标准价的 0.20–0.60 倍')
     expect(options).toContain('Claude · 固定价：标准价的 0.8 倍')
     await w.get('input[type=radio][value="7"]').setValue(true)
-    expect(w.get('[data-testid=key-cap]').text()).toContain('你为一个号最多愿意付的价格（标准价的倍数，模型倍率另计）：只有定价不高于它的号会为你服务，按每个号自己的价格付费。')
+    expect(w.get('[data-testid=key-cap]').text()).toContain('只使用报价不高于最高价的账号。费用按实际成交倍率和适用的模型倍率计算。')
     expect(w.get('[data-testid=key-cap-range]').text()).toBe('这个套餐的号主可在 0.20–0.60 倍之间定价。')
   })
 

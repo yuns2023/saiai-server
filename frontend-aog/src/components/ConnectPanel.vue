@@ -17,7 +17,8 @@ import {
 } from '@/lib/connect'
 import CopyButton from './CopyButton.vue'
 
-const props = withDefaults(defineProps<{ apiKey: string; apiKeyId: number; supported?: boolean }>(), { supported: true })
+/** justCreated: the key was just created here; the panel opens with the next step, worded by what it can offer. */
+const props = withDefaults(defineProps<{ apiKey: string; apiKeyId: number; supported?: boolean; justCreated?: boolean }>(), { supported: true, justCreated: false })
 const { t } = useI18n()
 const app = useAppStore()
 
@@ -129,6 +130,14 @@ const expiresText = computed(() =>
     : ''
 )
 
+/** The next step after creating a key: only points at a button or command the panel really shows. */
+const nextStep = computed(() => {
+  if (!props.supported) return t('keys.createdNextNone')
+  if (codeMode.value) return t('keys.createdNextCode')
+  if (snippet.value.command) return t('keys.createdNext')
+  return t('keys.createdNextNone')
+})
+
 function codeErrorText(e: unknown): string {
   switch ((e as Partial<ApiError> | undefined)?.reason) {
     case 'AITP_INSTALL_CODE_DISABLED':
@@ -182,6 +191,15 @@ async function generate(): Promise<void> {
 </script>
 
 <template>
+  <p
+    v-if="justCreated"
+    :id="`key-next-${apiKeyId}`"
+    tabindex="-1"
+    class="mb-4 text-sm font-medium text-ink focus:outline-none"
+    data-testid="key-created-next"
+  >
+    {{ nextStep }}
+  </p>
   <p v-if="!supported" class="text-sm text-ink-2" data-testid="connect-unsupported">{{ t('connect.unsupported') }}</p>
   <div v-else class="space-y-5">
     <div role="tablist" :aria-label="t('connect.shell')" class="flex gap-1 border-b border-rule">

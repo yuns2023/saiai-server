@@ -93,7 +93,10 @@ async function loadInvites(on: boolean | undefined): Promise<void> {
 }
 watch(() => app.settings?.user_invite_enabled, loadInvites, { immediate: true })
 
+/** Each load is numbered: an older round that answers late never writes over a newer one. */
+let loadSeq = 0
 async function load(): Promise<void> {
+  const mine = ++loadSeq
   loading.value = true
   failed.value = false
   const now = new Date()
@@ -105,12 +108,14 @@ async function load(): Promise<void> {
     keysApi.list(1, 1),
     auth.refreshUser()
   ])
+  if (mine !== loadSeq) return
   const [d, m, r, k] = results
-  if (d.status === 'fulfilled') stats.value = d.value
-  if (m.status === 'fulfilled') monthCost.value = m.value.total_actual_cost
+  // A part that failed this round shows "—", never the value of an earlier round.
+  stats.value = d.status === 'fulfilled' ? d.value : null
+  monthCost.value = m.status === 'fulfilled' ? m.value.total_actual_cost : null
   if (r.status === 'fulfilled') recent.value = r.value.items
   recentFailed.value = r.status === 'rejected'
-  if (k.status === 'fulfilled') keyCount.value = k.value.total
+  keyCount.value = k.status === 'fulfilled' ? (k.value.total ?? null) : null
   failed.value = results.slice(0, 3).every((x) => x.status === 'rejected')
   loading.value = false
 }

@@ -56,16 +56,16 @@ function key(over: Partial<ApiKey> = {}): ApiKey {
 
 enableAutoUnmount(afterEach)
 
-async function mountKeys(opts: { codes?: boolean; locale?: 'en' | 'zh'; items?: ApiKey[] } = {}) {
+async function mountKeys(opts: { codes?: boolean; locale?: 'en' | 'zh'; items?: ApiKey[]; baseUrl?: string } = {}) {
   const items = opts.items ?? [key()]
   api.list.mockReset().mockResolvedValue({ items, page: 1, pages: 1, total: items.length })
   api.available.mockReset().mockResolvedValue([ask, fixed])
   api.rates.mockReset().mockResolvedValue({})
   const pinia = createPinia()
   setActivePinia(pinia)
-  useAppStore().settings = { aitp_install_code_enabled: opts.codes ?? true } as PublicSettings
+  useAppStore().settings = { aitp_install_code_enabled: opts.codes ?? true, api_base_url: opts.baseUrl ?? 'https://ccyou.dev' } as PublicSettings
   i18n.global.locale.value = opts.locale ?? 'en'
-  const w = mount(KeysView, { attachTo: document.body, global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub, Pager: true, ConnectPanel: true } } })
+  const w = mount(KeysView, { attachTo: document.body, global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub, Pager: true } } })
   await flushPromises()
   return w
 }
@@ -85,8 +85,8 @@ describe('KeysView first-time path', () => {
     const next = w.get('[data-testid=key-created-next]')
     expect(next.text()).toBe(i18n.global.t('keys.createdNextCode'))
     expect(document.activeElement).toBe(next.element)
-    // The setup panel for this key is open right below, and the key itself is shown once.
-    expect(w.find('connect-panel-stub').exists()).toBe(true)
+    // The real setup panel for this key is open: the button the line points at exists; the key is shown once.
+    expect(w.find('[data-testid=connect-code-generate]').exists()).toBe(true)
     expect(w.text()).toContain('TEST_ONLY_AOG_KEY_30')
   })
 
@@ -99,6 +99,56 @@ describe('KeysView first-time path', () => {
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(w.get('[data-testid=key-created-next]').text()).toBe(i18n.global.t('keys.createdNext'))
+    expect(w.find('[data-testid=connect-install]').exists()).toBe(true)
+  })
+
+  it('install codes on but the site address is misconfigured: the next step does not point at a missing button', async () => {
+    const w = await mountKeys({ items: [], baseUrl: 'ftp://ccyou.dev' })
+    const created = key({ id: 32 })
+    api.create.mockResolvedValue(created)
+    api.list.mockResolvedValue({ items: [created], page: 1, pages: 1, total: 1 })
+    await w.get('form [data-testid=key-cap-input]').setValue('0.1')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.get('[data-testid=key-created-next]').text()).toBe(i18n.global.t('keys.createdNextNone'))
+    expect(w.find('[data-testid=connect-code-generate]').exists()).toBe(false)
+    expect(w.find('[data-testid=connect-no-oneline]').exists()).toBe(true)
+  })
+
+  it('a refused limit (concurrency 1001) opens the limits in the form and keeps the message there, not only in a toast', async () => {
+    const w = await mountKeys({ items: [] })
+    const notify = vi.spyOn(useAppStore(), 'notify')
+    api.create.mockRejectedValueOnce({ status: 400, reason: 'API_KEY_MAX_CONCURRENCY_INVALID', message: 'max_concurrency must be between 1 and 1000' })
+    const form = w.get('form')
+    await form.get('[data-testid=key-cap-input]').setValue('0.1')
+    await form.get('[data-testid=key-more]').trigger('click')
+    await form.findAll('[data-testid=key-limits] input[type=number]')[2].setValue('1001')
+    await form.get('[data-testid=key-more]').trigger('click') // collapsed again before saving
+    await form.trigger('submit')
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledWith({ name: 'My key', group_id: 12, max_concurrency: 1001, market_max_rate: '0.1' })
+    expect(notify).toHaveBeenLastCalledWith('error', 'Max concurrency must be between 1 and 1000.')
+    expect(form.get('[data-testid=key-more]').attributes('aria-expanded')).toBe('true')
+    expect(form.get('[data-testid=key-limits] [data-testid=key-server-error]').text()).toBe('Max concurrency must be between 1 and 1000.')
+    // A new attempt clears it; an invalid IP list is said under the lists.
+    api.create.mockRejectedValueOnce({ status: 400, reason: 'INVALID_IP_PATTERN', message: 'invalid IP or CIDR pattern' })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(form.findAll('[data-testid=key-server-error]').map((e) => e.text())).toEqual([i18n.global.t('keys.errors.ip')])
+  })
+
+  it('a refused edit stays in that edit form', async () => {
+    const w = await mountKeys()
+    w.findAll('form').length && (await w.findAll('button').find((b) => b.text() === 'Cancel')!.trigger('click'))
+    await w.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click')
+    api.update.mockRejectedValueOnce({ status: 500, message: 'boom' })
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.get('form [data-testid=key-server-error]').text()).toBe('boom')
+    // Opening another row's action clears it.
+    await w.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click')
+    await w.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click')
+    expect(w.find('form [data-testid=key-server-error]').exists()).toBe(false)
   })
 
   it('a refused create keeps the form (and its inputs) and shows the plain error', async () => {
@@ -109,6 +159,7 @@ describe('KeysView first-time path', () => {
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(notify).toHaveBeenLastCalledWith('error', 'The max price cannot be below the lowest price in this plan (0.03).')
+    expect(w.get('form [data-testid=key-cap] [data-testid=key-server-error]').text()).toBe('The max price cannot be below the lowest price in this plan (0.03).')
     expect((w.get('form [data-testid=key-cap-input]').element as HTMLInputElement).value).toBe('0.1')
     expect(w.find('[data-testid=key-created-next]').exists()).toBe(false)
   })
@@ -130,10 +181,11 @@ describe('English buyer pages', () => {
   })
 })
 
-async function mountOverview(opts: { locale?: 'en' | 'zh'; keys?: number | 'fail'; logs?: UsageLog[]; owner?: boolean } = {}) {
+async function mountOverview(opts: { locale?: 'en' | 'zh'; keys?: number | 'fail'; logs?: UsageLog[]; owner?: boolean; recentFail?: boolean } = {}) {
   api.dashboard.mockReset().mockResolvedValue({ today_actual_cost: 0.0412, today_requests: 23 })
   api.stats.mockReset().mockResolvedValue({ total_actual_cost: 4.31 })
   api.query.mockReset().mockResolvedValue({ items: opts.logs ?? [], total: 0, page: 1, page_size: 8, pages: 0 })
+  if (opts.recentFail) api.query.mockRejectedValueOnce(new Error('down'))
   if (opts.keys === 'fail') api.list.mockReset().mockRejectedValue(new Error('down'))
   else api.list.mockReset().mockResolvedValue({ items: [], total: opts.keys ?? 2, page: 1, page_size: 1, pages: 1 })
   api.me.mockReset().mockResolvedValue(USER)
@@ -196,5 +248,44 @@ describe('OverviewView order', () => {
     expect(w.get('[data-testid=overview-key-count]').text()).toBe('—')
     expect(w.text()).not.toContain(i18n.global.t('overview.firstRunTitle'))
     expect(w.find('[data-testid=overview-no-calls]').exists()).toBe(false)
+  })
+})
+
+describe('OverviewView load rounds', () => {
+  function deferred<T>() {
+    let resolve!: (v: T) => void
+    let reject!: (e: unknown) => void
+    const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)))
+    return { promise, resolve, reject }
+  }
+
+  it('Retry where the key list read fails shows — (not the earlier 0)', async () => {
+    const w = await mountOverview({ keys: 0, recentFail: true })
+    expect(w.get('[data-testid=overview-key-count]').text()).toBe('0')
+    api.list.mockRejectedValueOnce(new Error('down again'))
+    await w.findAll('button').find((b) => b.text() === i18n.global.t('common.retry'))!.trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid=overview-key-count]').text()).toBe('—')
+    expect(w.text()).not.toContain(i18n.global.t('overview.firstRunTitle'))
+  })
+
+  it('an older round that answers after a newer one never writes over it', async () => {
+    const w = await mountOverview({ keys: 0, recentFail: true })
+    const retry = () => w.findAll('button').find((b) => b.text() === i18n.global.t('common.retry'))!
+    // Round A (slow): 7 keys, today $9. Round B (fast): 3 keys, today $1.
+    const slowKeys = deferred<unknown>()
+    const slowDash = deferred<unknown>()
+    api.list.mockReturnValueOnce(slowKeys.promise).mockResolvedValueOnce({ items: [], total: 3, page: 1, page_size: 1, pages: 1 })
+    api.dashboard.mockReturnValueOnce(slowDash.promise).mockResolvedValueOnce({ today_actual_cost: 1, today_requests: 1 })
+    api.query.mockRejectedValueOnce(new Error('still down')).mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 8, pages: 0 })
+    await retry().trigger('click') // round A
+    await retry().trigger('click') // round B, while A is still pending
+    await flushPromises()
+    expect(w.get('[data-testid=overview-key-count]').text()).toBe('3')
+    slowKeys.resolve({ items: [], total: 7, page: 1, page_size: 1, pages: 1 })
+    slowDash.resolve({ today_actual_cost: 9, today_requests: 9 })
+    await flushPromises()
+    expect(w.get('[data-testid=overview-key-count]').text()).toBe('3')
+    expect(w.get('[data-testid=overview-today]').text()).toContain('$1.0000')
   })
 })

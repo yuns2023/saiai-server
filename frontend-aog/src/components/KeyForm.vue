@@ -32,7 +32,13 @@ export interface KeyFormValue {
   market_max_rate: string | null
 }
 
-const props = defineProps<{ groups: Group[]; rates: Record<number, number>; initial?: ApiKey | null; busy?: boolean }>()
+/** A refused save, said in the form: next to its field when the server names one, else above the buttons. */
+export interface KeyFormError {
+  field: 'max_concurrency' | 'ip' | 'cap' | null
+  text: string
+}
+
+const props = defineProps<{ groups: Group[]; rates: Record<number, number>; initial?: ApiKey | null; busy?: boolean; error?: KeyFormError | null }>()
 const emit = defineEmits<{ submit: [value: KeyFormValue]; cancel: [] }>()
 const { t } = useI18n()
 
@@ -40,7 +46,7 @@ const k = props.initial
 const uid = useId()
 const form = reactive<KeyFormValue>({
   // A new key starts with a usable name, so creating one needs no typing.
-  name: k ? k.name : t('keys.defaultName'),
+  name: k ? (k.name ?? '') : t('keys.defaultName'),
   group_id: k?.group_id ?? props.groups[0]?.id ?? null,
   quota: k?.quota ? k.quota : null,
   expires_in_days: null,
@@ -140,7 +146,9 @@ function syncBadInput(): void {
   badInput.value = !!formEl.value && Array.from(formEl.value.querySelectorAll<HTMLInputElement>('input[type=number]')).some((i) => i.validity.badInput)
 }
 /** Every numeric field is an optional limit: while one is invalid (also a stored one) the section stays open. */
-const limitsShown = computed(() => more.value || badFields.value.length > 0 || badInput.value)
+const limitsShown = computed(
+  () => more.value || badFields.value.length > 0 || badInput.value || props.error?.field === 'max_concurrency' || props.error?.field === 'ip'
+)
 
 function submit(): void {
   // A half-typed number ("1e") reports value "" with validity.badInput; treat it as invalid, not as cleared.
@@ -193,8 +201,8 @@ function submit(): void {
             inputmode="decimal"
             autocomplete="off"
             required
-            :aria-invalid="capError ? 'true' : undefined"
-            :aria-describedby="[`${uid}-cap-hint`, askRange && `${uid}-cap-range`, capError && `${uid}-cap-error`].filter(Boolean).join(' ')"
+            :aria-invalid="capError || error?.field === 'cap' ? 'true' : undefined"
+            :aria-describedby="[`${uid}-cap-hint`, askRange && `${uid}-cap-range`, (capError || error?.field === 'cap') && `${uid}-cap-error`].filter(Boolean).join(' ')"
             data-testid="key-cap-input"
             @input="capTouched = true"
           />
@@ -204,6 +212,7 @@ function submit(): void {
       <p :id="`${uid}-cap-hint`" class="mt-1.5 max-w-2xl text-xs text-ink-2">{{ t('keys.market.capHint') }}</p>
       <p v-if="askRange" :id="`${uid}-cap-range`" class="mt-0.5 text-xs text-ink-3" data-testid="key-cap-range">{{ t('keys.market.capRange', { min: priceText(askRange.min), max: priceText(askRange.max) }) }}</p>
       <p v-if="capError" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-cap-error">{{ capError }}</p>
+      <p v-else-if="error?.field === 'cap'" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
     </div>
 
     <div>
@@ -217,7 +226,7 @@ function submit(): void {
       >
         <Icon name="chevronRight" :size="14" class="transition-transform duration-150" :class="limitsShown && 'rotate-90'" />{{ t('keys.moreLimits') }}
       </button>
-      <p v-if="!limitsShown" class="mt-0.5 text-xs text-ink-3">{{ t('keys.moreLimitsHint') }}</p>
+      <p v-if="!limitsShown" class="mt-0.5 text-xs text-ink-3">{{ initial ? t('keys.moreLimitsHintEdit') : t('keys.moreLimitsHint') }}</p>
       <div v-show="limitsShown" :id="moreId" @input="syncBadInput" class="mt-3 space-y-4" data-testid="key-limits">
         <div class="grid gap-4 sm:grid-cols-3">
           <label class="block">
@@ -230,7 +239,18 @@ function submit(): void {
           </label>
           <label class="block">
             <span class="label">{{ t('keys.concurrency') }}</span>
-            <input v-model.number="form.max_concurrency" :aria-invalid="badFields.includes('max_concurrency') ? 'true' : undefined" class="field num mt-1" type="number" min="1" step="1" inputmode="numeric" :placeholder="t('keys.concurrencyDefault')" />
+            <input
+              v-model.number="form.max_concurrency"
+              :aria-invalid="badFields.includes('max_concurrency') || error?.field === 'max_concurrency' ? 'true' : undefined"
+              :aria-describedby="error?.field === 'max_concurrency' ? `${uid}-concurrency-error` : undefined"
+              class="field num mt-1"
+              type="number"
+              min="1"
+              step="1"
+              inputmode="numeric"
+              :placeholder="t('keys.concurrencyDefault')"
+            />
+            <span v-if="error?.field === 'max_concurrency'" :id="`${uid}-concurrency-error`" class="mt-1 block text-xs text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</span>
           </label>
         </div>
         <div class="grid gap-4 sm:grid-cols-3">
@@ -257,10 +277,12 @@ function submit(): void {
             <textarea v-model="form.ip_blacklist" class="field mt-1 h-20 py-2 font-mono text-xs" :placeholder="t('keys.ipHint')" />
           </label>
         </div>
+        <p v-if="error?.field === 'ip'" class="text-xs text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
       </div>
     </div>
 
     <p v-if="badFields.length || badInput" class="text-sm text-seal" role="alert">{{ t('keys.invalidNumbers') }}</p>
+    <p v-if="error && error.field === null" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
     <div class="flex gap-2 pt-1">
       <button type="submit" class="btn btn-primary" :disabled="busy || !valid">{{ initial ? t('common.save') : t('keys.create') }}</button>
       <button type="button" class="btn btn-line" :disabled="busy" @click="emit('cancel')">{{ t('common.cancel') }}</button>

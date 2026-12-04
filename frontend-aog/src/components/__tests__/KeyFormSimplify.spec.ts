@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { defineComponent } from 'vue'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { i18n } from '@/i18n'
-import KeyForm, { type KeyFormValue } from '../KeyForm.vue'
+import KeyForm, { type KeyFormError, type KeyFormValue } from '../KeyForm.vue'
 import type { ApiKey, Group } from '@/types'
 
 const fixed = { id: 4, name: 'Claude', platform: 'anthropic', rate_multiplier: 1 } as Group
@@ -18,9 +18,9 @@ function key(over: Partial<ApiKey> = {}): ApiKey {
 
 enableAutoUnmount(afterEach)
 
-function mountForm(initial?: ApiKey, groups: Group[] = [ask, fixed], locale: 'en' | 'zh' = 'en') {
+function mountForm(initial?: ApiKey, groups: Group[] = [ask, fixed], locale: 'en' | 'zh' = 'en', error: KeyFormError | null = null) {
   i18n.global.locale.value = locale
-  return mount(KeyForm, { props: { groups, rates: {}, initial }, global: { plugins: [i18n] }, attachTo: document.body })
+  return mount(KeyForm, { props: { groups, rates: {}, initial, error }, global: { plugins: [i18n] }, attachTo: document.body })
 }
 
 const limits = (w: ReturnType<typeof mountForm>) => w.get('[data-testid=key-limits]')
@@ -96,7 +96,7 @@ describe('KeyForm: the default view asks only name, plan and max price', () => {
     expect((input.element as HTMLInputElement).value).toBe('')
     const described = (input.attributes('aria-describedby') ?? '').split(' ')
     expect(w.get(`#${described[0]}`).text()).toBe(
-      "The most you'll pay for an account, as a multiple of the standard price (model rates apply on top): only accounts priced at or below it serve you, and you pay each account's own price."
+      "Only accounts at or below your max price can serve this key. The charge uses the matched account's rate and any applicable model multiplier."
     )
     // The range (and, once shown, the error) are tied to the input too.
     expect(described[1]).toBe(w.get('[data-testid=key-cap-range]').attributes('id'))
@@ -154,6 +154,19 @@ describe('KeyForm editing', () => {
     }
   })
 
+  it('a key without a name (null from the server) opens with an empty name, not "null" or the default', () => {
+    const w = mountForm(key({ name: null as unknown as string }))
+    expect((w.get('input[maxlength="100"]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('the collapsed hint does not list expiry when editing (it cannot be changed there)', () => {
+    const w = mountForm(key())
+    expect(w.text()).toContain('Spending caps, concurrency and IP lists.')
+    expect(w.text()).not.toMatch(/expiry/i)
+    w.unmount()
+    expect(mountForm().text()).toContain('expiry')
+  })
+
   it('the default concurrency (5) alone keeps the limits collapsed', () => {
     const w = mountForm(key({ max_concurrency: 5 }))
     expect(toggle(w).attributes('aria-expanded')).toBe('false')
@@ -168,5 +181,35 @@ describe('KeyForm editing', () => {
     const w = mountForm(key({ max_concurrency: 0 }))
     expect(toggle(w).attributes('aria-expanded')).toBe('true')
     expect(w.find('[role=alert]').exists()).toBe(true)
+  })
+})
+
+describe('KeyForm server refusals', () => {
+  it('a refused concurrency opens the limits and says it next to the field (persistent alert, tied to the input)', () => {
+    const w = mountForm(key(), [ask, fixed], 'en', { field: 'max_concurrency', text: 'Max concurrency must be between 1 and 1000.' })
+    expect(toggle(w).attributes('aria-expanded')).toBe('true')
+    expect(limits(w).isVisible()).toBe(true)
+    const alert = limits(w).get('[data-testid=key-server-error]')
+    expect(alert.attributes('role')).toBe('alert')
+    expect(alert.text()).toBe('Max concurrency must be between 1 and 1000.')
+    const input = limits(w).findAll('input[type=number]')[1] // spending cap, concurrency (no expiry when editing)
+    expect(input.attributes('aria-invalid')).toBe('true')
+    expect(input.attributes('aria-describedby')).toBe(alert.attributes('id'))
+  })
+
+  it('a refused IP list opens the limits and says it under the lists', () => {
+    const w = mountForm(undefined, [fixed], 'en', { field: 'ip', text: 'bad ip' })
+    expect(toggle(w).attributes('aria-expanded')).toBe('true')
+    expect(limits(w).get('[data-testid=key-server-error]').text()).toBe('bad ip')
+  })
+
+  it('a refusal without a field is said above the buttons; a max price one next to the max price', () => {
+    const a = mountForm(undefined, [fixed], 'en', { field: null, text: 'server said no' })
+    expect(a.get('[data-testid=key-server-error]').text()).toBe('server said no')
+    expect(toggle(a).attributes('aria-expanded')).toBe('false')
+    a.unmount()
+    const b = mountForm(undefined, [ask], 'en', { field: 'cap', text: 'too low' })
+    expect(b.get('[data-testid=key-cap] [data-testid=key-server-error]').text()).toBe('too low')
+    expect(b.get('[data-testid=key-cap-input]').attributes('aria-invalid')).toBe('true')
   })
 })
