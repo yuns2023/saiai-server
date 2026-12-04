@@ -35,7 +35,7 @@ import HostedExactToggle from '@/components/HostedExactToggle.vue'
 import HostedOnboard from '@/components/HostedOnboard.vue'
 import HostedUsagePanel from '@/components/HostedUsagePanel.vue'
 import { moneyCents, moneyExact } from '@/lib/format'
-import { hasEarnings, isAskTier, shareState, sharesOrCanShare } from '@/lib/market'
+import { hasEarnings, isAskTier, pickableTiers, shareState, sharesOrCanShare } from '@/lib/market'
 import { onboardErrorKey } from '@/lib/selfOnboard'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -270,13 +270,19 @@ watch(
 
 // A definite conversion outcome (here, from an earlier visit, or another tab; also when the local record
 // could not be removed): read the summary again. Watched here, not in the tab, so it covers a tab not shown.
+/** Until a read started from now on answers, the summary on screen is from before the transfer. */
+function rereadAfterTransfer(): void {
+  earningsGen++
+  earningsStale.value = true
+  void loadEarnings()
+}
+watch(() => hosted.settledSeq, rereadAfterTransfer)
+// A transfer record that goes away without a settled outcome here (an unreadable record cleared after
+// checking the ledger, or one removed by another tab): the old figures are not trusted either.
 watch(
-  () => hosted.settledSeq,
-  () => {
-    // Until a read started from now on answers, the summary on screen is from before the transfer.
-    earningsGen++
-    earningsStale.value = true
-    void loadEarnings()
+  () => hosted.pendingUnreadable || hosted.pendingConvert !== null,
+  (now, before) => {
+    if (before && !now) rereadAfterTransfer()
   }
 )
 
@@ -316,8 +322,25 @@ function summaryMoney(v: string | undefined): string {
   if (summaryUnsure.value || v === undefined) return '—'
   return hosted.showExact ? moneyExact(v) : moneyCents(v)
 }
-/** Owners can set their own price right now (free pricing open) for some current account: the rules line says "your price"; otherwise a neutral line. */
-const anyAsk = computed(() => currentViews.value.some((v) => v.free_pricing_enabled === true && (v.allowed_tiers.some(isAskTier) || !!v.ask_rate)))
+/**
+ * How each current account with sharing sells right now: at its own price (listed at a free price while free
+ * pricing is open; or, in self use, every tier it can actually pick is a free-price one) or not. The rules
+ * line says "your price" only when every such account sells at its own price; fixed or mixed: a neutral line.
+ */
+function ownPriceNow(v: OwnerMarketView): boolean | null {
+  const s = shareState(v)
+  if (s === 'notGranted') return null
+  if (s === 'shared') {
+    const tier = v.allowed_tiers.find((x) => x.group_id === v.selected_group_id) ?? null
+    return v.free_pricing_enabled === true && (isAskTier(tier) || !!v.ask_rate)
+  }
+  const pickable = pickableTiers(v)
+  return pickable.length > 0 && pickable.every(isAskTier)
+}
+const anyAsk = computed(() => {
+  const kinds = currentViews.value.map(ownPriceNow).filter((k): k is boolean => k !== null)
+  return kinds.length > 0 && kinds.every(Boolean)
+})
 
 /* ---------- Self-onboarding ---------- */
 const onboardEnabled = computed(() => hosted.onboard?.enabled === true)

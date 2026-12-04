@@ -449,6 +449,56 @@ describe('HostedView owner layout', () => {
     })
   })
 
+  describe('confirmation round', () => {
+    it('earnings line: clearing an unreadable transfer record re-reads the summary and keeps "—" until that read answers', async () => {
+      const w = await mountView('en')
+      const store = useHostedStore()
+      store.pendingUnreadable = true
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+      let resolve!: (v: unknown) => void
+      market.earnings.mockReturnValueOnce(new Promise((r) => (resolve = r)))
+      const reads = market.earnings.mock.calls.length
+      // Cleared after checking the ledger: no settled outcome, settledSeq does not move.
+      const seq = store.settledSeq
+      store.pendingUnreadable = false
+      await flushPromises()
+      expect(store.settledSeq).toBe(seq)
+      expect(market.earnings.mock.calls.length).toBe(reads + 1)
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+      resolve({ frozen: '11.8195', available: '20.0000', converted_total: '43.4012', min_convert: '1', as_of: '' })
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('$20.00')
+    })
+
+    const fixed = { group_id: 4, name: 'Max fixed', rate_multiplier: 1.6, available: true, admin_member: false, pricing: 'fixed' }
+    const ask = { group_id: 7, name: 'Max', rate_multiplier: 1, available: true, admin_member: false, pricing: 'ask', ask_min: '0.0300', ask_max: '0.3000', ask_step: '0.0100' }
+    const selfUse = (tiers: OwnerMarketView['allowed_tiers']) =>
+      view({ status: 'unlisted', mode: 'self_use', selected_group_id: null, can_list: true, can_unlist: false, ask_rate: null, ask_rank: null, ask_rank_total: null, allowed_tiers: tiers })
+    async function rulesFor(v: OwnerMarketView) {
+      const setup = await mountView('en')
+      setup.unmount()
+      market.getListing.mockImplementation(() => Promise.resolve(v))
+      setActivePinia(createPinia())
+      router = await hostedRouter()
+      const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      const text = w.get('[data-testid=hosted-rule-share]').text()
+      w.unmount()
+      return text
+    }
+
+    it('"your price" only when what can actually be picked is own-price: a live fixed option + a disabled own-price one is neutral', async () => {
+      expect(await rulesFor(selfUse([fixed, { ...ask, available: false }]))).toBe('Shared accounts serve other users.')
+      // Mixed (both pickable): neutral too.
+      expect(await rulesFor(selfUse([fixed, ask]))).toBe('Shared accounts serve other users.')
+      // Own price closed site-wide: neutral.
+      expect(await rulesFor({ ...selfUse([ask]), free_pricing_enabled: false })).toBe('Shared accounts serve other users.')
+      // Only an own-price option, open: "your price".
+      expect(await rulesFor(selfUse([ask]))).toBe('Shared accounts serve buyers at your price.')
+    })
+  })
+
   describe('English', () => {
     it('my accounts: no CJK or curly quotes anywhere on the page; the rules are one line linking the owner terms', async () => {
       const w = await mountView('en')
