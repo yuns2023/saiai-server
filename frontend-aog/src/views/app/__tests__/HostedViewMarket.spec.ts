@@ -925,7 +925,9 @@ describe('HostedView sharing market', () => {
       resolve({ entry_id: 4, request_id: first, amount: '2.5', created_at: 'x', replayed: true })
       await flushPromises()
       expect(auth.refreshUser).toHaveBeenCalled()
-      expect(market.earnings).toHaveBeenCalledTimes(2)
+      // The page read once on mount, then once per change of the transfer record: it appeared (first attempt),
+      // the outcome settled, and the record was cleared.
+      expect(market.earnings).toHaveBeenCalledTimes(4)
       expect(w.get('[data-testid=earnings-converted]').text()).toBe('$4.50')
 
       expect(document.querySelector('[data-testid=earnings] dialog')?.hasAttribute('open')).toBe(false)

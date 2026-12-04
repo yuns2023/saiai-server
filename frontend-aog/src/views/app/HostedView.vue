@@ -141,9 +141,13 @@ function clearRankStale(id: number): void {
 /** Latest read per account; older answers are dropped. */
 const marketSeq = new Map<number, number>()
 let earningsSeq = 0
-/** Bumped when a transfer settles; a read started before the bump cannot clear earningsStale. */
-let earningsGen = 0
-const earningsStale = ref(false)
+/**
+ * Bumped on every change of the transfer record (it appears, changes, becomes unreadable, is cleared or settled):
+ * each change starts a read, and only a read started at the current value can show figures again.
+ */
+const changeSeq = ref(0)
+/** The changeSeq at which the last successful summary read was sent; -1: none yet. */
+const okAtChange = ref(-1)
 
 /**
  * 共享收益: its own condition, apart from the per-account blocks — earnings or ledger
@@ -215,7 +219,7 @@ async function loadMarketView(id: number, retried = false): Promise<void> {
 
 async function loadEarnings(): Promise<void> {
   const mine = ++earningsSeq
-  const gen = earningsGen
+  const startedAt = changeSeq.value
   try {
     const e = await marketApi.earnings()
     if (mine !== earningsSeq) return
@@ -235,8 +239,7 @@ async function loadEarnings(): Promise<void> {
     }
     earnings.value = e
     earningsFailed.value = probeFailed
-    // Only a read started after the last settled transfer clears "being checked".
-    if (gen === earningsGen) earningsStale.value = false
+    okAtChange.value = startedAt
   } catch (e) {
     if (mine !== earningsSeq) return
     // A server without earnings (404) has nothing to show, not even the last answer.
@@ -270,33 +273,15 @@ watch(
 
 // A definite conversion outcome (here, from an earlier visit, or another tab; also when the local record
 // could not be removed): read the summary again. Watched here, not in the tab, so it covers a tab not shown.
-/** Until a read started from now on answers, the summary on screen is from before the transfer. */
-function rereadAfterTransfer(): void {
-  earningsGen++
-  earningsStale.value = true
+function transferChanged(): void {
+  changeSeq.value++
   void loadEarnings()
 }
-/** A settled outcome was seen since the current record appeared: its read is already under way. */
-let settledSinceRecord = false
-// Defined before the record watcher below, so in one flush it runs first.
+watch(() => hosted.settledSeq, transferChanged)
+// Any change of the transfer record on this device: it appears, changes, becomes unreadable, is cleared.
 watch(
-  () => hosted.settledSeq,
-  () => {
-    settledSinceRecord = true
-    rereadAfterTransfer()
-  }
-)
-// A transfer record that goes away without a settled outcome (an unreadable record cleared after checking the
-// ledger): the old figures are not trusted either. After a settled one the read is already under way: none more.
-watch(
-  () => hosted.pendingUnreadable || hosted.pendingConvert !== null,
-  (now, before) => {
-    if (now && !before) settledSinceRecord = false
-    if (before && !now) {
-      if (!settledSinceRecord) rereadAfterTransfer()
-      settledSinceRecord = false
-    }
-  }
+  () => [hosted.pendingConvert?.requestId ?? null, hosted.pendingConvert?.amount ?? null, hosted.pendingUnreadable] as const,
+  transferChanged
 )
 
 // One read per current account whenever the set of current accounts changes.
@@ -323,12 +308,11 @@ const sep = computed(() => (locale.value === 'zh' ? '' : ' '))
 /** The earnings summary was read and the 收益 tab exists: its two figures on 我的号 too. */
 const earningsLine = computed(() => available.value.earnings && (earnings.value !== null || earningsFailed.value))
 /**
- * The figures cannot be trusted right now: the last read failed, a transfer is in flight or its outcome is
- * unknown (recorded on this device, or unreadable), or one settled and no read started after it has answered.
- * They are then shown as "—", never as the old Available.
+ * Figures are shown only when no transfer record is pending (or unreadable) and the last successful read was
+ * sent after the last change of that record (and the last read did not fail). Otherwise "—", never the old Available.
  */
 const summaryUnsure = computed(
-  () => earningsFailed.value || earningsStale.value || hosted.convertBusy || hosted.pendingConvert !== null || hosted.pendingUnreadable
+  () => hosted.pendingConvert !== null || hosted.pendingUnreadable || okAtChange.value !== changeSeq.value || earningsFailed.value
 )
 /** The page's 显示完整金额和时间 switch shows the summary in full too. */
 function summaryMoney(v: string | undefined): string {
@@ -336,13 +320,12 @@ function summaryMoney(v: string | undefined): string {
   return hosted.showExact ? moneyExact(v) : moneyCents(v)
 }
 /**
- * How each current account with sharing sells right now: at its own price (listed at a free price while free
- * pricing is open; or, in self use, every tier it can actually pick is a free-price one) or not. The rules
- * line says "your price" only when every such account sells at its own price; fixed or mixed: a neutral line.
+ * Whether an account sells at its own price right now: listed at a free price while free pricing is open, or in
+ * self use with only free-price options it can actually pick. Not granted, fixed or mixed: no.
  */
-function ownPriceNow(v: OwnerMarketView): boolean | null {
+function ownPriceNow(v: OwnerMarketView): boolean {
   const s = shareState(v)
-  if (s === 'notGranted') return null
+  if (s === 'notGranted') return false
   if (s === 'shared') {
     const tier = v.allowed_tiers.find((x) => x.group_id === v.selected_group_id) ?? null
     return v.free_pricing_enabled === true && (isAskTier(tier) || !!v.ask_rate)
@@ -350,9 +333,16 @@ function ownPriceNow(v: OwnerMarketView): boolean | null {
   const pickable = pickableTiers(v)
   return pickable.length > 0 && pickable.every(isAskTier)
 }
+/** "your price" only when every current account's sharing view was read and sells at its own price; still loading, failed or fixed / mixed: neutral. */
 const anyAsk = computed(() => {
-  const kinds = currentViews.value.map(ownPriceNow).filter((k): k is boolean => k !== null)
-  return kinds.length > 0 && kinds.every(Boolean)
+  const current = hosted.accounts.filter((a) => a.current)
+  return (
+    current.length > 0 &&
+    current.every((a) => {
+      const v = marketViews.value[a.account_id]
+      return !!v && marketFailed.value[a.account_id] !== true && ownPriceNow(v)
+    })
+  )
 })
 
 /* ---------- Self-onboarding ---------- */

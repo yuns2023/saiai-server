@@ -386,7 +386,7 @@ describe('HostedView owner layout', () => {
       expect(r.get('[data-testid=market-reprice-share]').text()).toBe('你实得 80%（按当前费率预计）')
     })
 
-    it('earnings line: a transfer in flight or unknown shows "—" (never the old Available)', async () => {
+    it('earnings line: a recorded (unsettled) or unreadable transfer shows "—" (never the old Available)', async () => {
       const w = await mountView('en')
       expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('$23.40')
       const store = useHostedStore()
@@ -397,10 +397,6 @@ describe('HostedView owner layout', () => {
       expect(w.get('[data-testid=hosted-earnings-unsure]').text()).toBe('a transfer is being confirmed')
       store.pendingConvert = null
       store.pendingUnreadable = true
-      await flushPromises()
-      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
-      store.pendingUnreadable = false
-      store.convertBusy = true
       await flushPromises()
       expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
     })
@@ -496,6 +492,66 @@ describe('HostedView owner layout', () => {
       expect(await rulesFor({ ...selfUse([ask]), free_pricing_enabled: false })).toBe('Shared accounts serve other users.')
       // Only an own-price option, open: "your price".
       expect(await rulesFor(selfUse([ask]))).toBe('Shared accounts serve buyers at your price.')
+    })
+  })
+
+  describe('final round', () => {
+    it('earnings line: valid record → unreadable → cleared; older reads answering late never bring the figures back, only the read sent after the last change does', async () => {
+      const w = await mountView('en')
+      const store = useHostedStore()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('$23.40')
+      const deferred = () => {
+        let resolve!: (v: unknown) => void
+        const p = new Promise((r) => (resolve = r))
+        return { p, resolve }
+      }
+      const reads = [deferred(), deferred(), deferred()]
+      market.earnings.mockReturnValueOnce(reads[0].p).mockReturnValueOnce(reads[1].p).mockReturnValueOnce(reads[2].p)
+      const before = market.earnings.mock.calls.length
+
+      store.pendingConvert = { requestId: 'r-1', amount: '5.00' }
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+      store.pendingConvert = null
+      store.pendingUnreadable = true
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+      store.pendingUnreadable = false
+      await flushPromises()
+      // One read per change.
+      expect(market.earnings.mock.calls.length).toBe(before + 3)
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+
+      const summary = (available: string) => ({ frozen: '11.8195', available, converted_total: '40', min_convert: '1', as_of: '' })
+      // The reads sent before the last change answer late: still "—".
+      reads[0].resolve(summary('23.4012'))
+      await flushPromises()
+      reads[1].resolve(summary('23.4012'))
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('—')
+      // The read sent after the last change: figures again.
+      reads[2].resolve(summary('18.4012'))
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('$18.40')
+      expect(w.find('[data-testid=hosted-earnings-unsure]').exists()).toBe(false)
+    })
+
+    it('"your price" needs every current account read: A own-price + B unreadable is neutral; once B reads own-price too, "your price"', async () => {
+      const setup = await mountView('en')
+      setup.unmount()
+      const b = account({ account_id: 13, display_name: 'Pro spare', application_name: 'Pro spare' })
+      hosted.listOwnedAccounts.mockResolvedValue([account(), b])
+      market.getListing.mockImplementation((id: number) => (id === 13 ? Promise.reject({ status: 500, message: 'x' }) : Promise.resolve(view({ account_id: id }))))
+      setActivePinia(createPinia())
+      router = await hostedRouter()
+      const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(w.find('[data-testid=market-error-13]').exists()).toBe(true)
+      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe('Shared accounts serve other users.')
+      market.getListing.mockImplementation((id: number) => Promise.resolve(view({ account_id: id })))
+      await w.get('[data-testid=market-error-13] button').trigger('click')
+      await flushPromises()
+      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe('Shared accounts serve buyers at your price.')
     })
   })
 
