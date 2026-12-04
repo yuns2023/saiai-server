@@ -38,21 +38,25 @@ const STATES: readonly string[] = ['available', 'busy', 'closed', 'unknown']
 const TIMEOUT_MS = 15_000
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
-const isTime = (v: unknown): v is string => typeof v === 'string' && !Number.isNaN(Date.parse(v))
-const optTime = (v: unknown): v is string | null | undefined => v === null || v === undefined || isTime(v)
+/** RFC 3339 date-time with an explicit offset; a bare date or zone-less time is not a sample time. */
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i
+const isTime = (v: unknown): v is string => typeof v === 'string' && RFC3339.test(v) && !Number.isNaN(Date.parse(v))
+/** Present and either null or a time (the contract always sends both window ends). */
+const timeOrNull = (v: unknown): v is string | null => v === null || isTime(v)
 
 /** Validates the `data` payload; null when anything required is missing or mistyped. */
 export function parseSnapshot(raw: unknown): StatusSnapshot | null {
   if (!isObj(raw) || !isTime(raw.generated_at) || !Array.isArray(raw.tiers)) return null
   const m = raw.maintenance
-  if (!isObj(m) || typeof m.active !== 'boolean') return null
-  if (m.message !== undefined && typeof m.message !== 'string') return null
+  // Every field the contract sends is required; a missing one means this is not the response we know.
+  if (!isObj(m) || typeof m.active !== 'boolean' || typeof m.message !== 'string') return null
+  if (!('notice' in raw)) return null
 
   let notice: StatusNotice | null = null
-  if (raw.notice !== null && raw.notice !== undefined) {
+  if (raw.notice !== null) {
     const n = raw.notice
-    if (!isObj(n) || typeof n.text !== 'string' || !optTime(n.starts_at) || !optTime(n.ends_at)) return null
-    notice = { text: n.text, starts_at: n.starts_at ?? null, ends_at: n.ends_at ?? null }
+    if (!isObj(n) || typeof n.text !== 'string' || !timeOrNull(n.starts_at) || !timeOrNull(n.ends_at)) return null
+    notice = { text: n.text, starts_at: n.starts_at, ends_at: n.ends_at }
   }
 
   const tiers: StatusTier[] = []
@@ -63,7 +67,7 @@ export function parseSnapshot(raw: unknown): StatusSnapshot | null {
 
   return {
     generated_at: raw.generated_at,
-    maintenance: { active: m.active, message: typeof m.message === 'string' ? m.message : '' },
+    maintenance: { active: m.active, message: m.message },
     notice,
     tiers
   }
@@ -73,7 +77,7 @@ export async function fetchStatus(): Promise<StatusResult> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
   try {
-    const res = await fetch(`${API_BASE_URL}/status`, {
+    const res = await fetch(`${API_BASE_URL.replace(/\/+$/, '')}/status`, {
       method: 'GET',
       credentials: 'omit',
       cache: 'no-store',

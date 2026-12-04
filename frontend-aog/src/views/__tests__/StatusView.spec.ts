@@ -56,7 +56,7 @@ describe('StatusView', () => {
     i18n.global.locale.value = 'en'
     fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     vi.setSystemTime(new Date('2026-12-05T07:03:00Z'))
   })
   afterEach(() => {
@@ -121,7 +121,13 @@ describe('StatusView', () => {
     ['tiers not an array', ok({ ...snapshot(), tiers: { a: 1 } })],
     ['tier without state', ok(snapshot({ tiers: [{ id: 1, name: 'Pro' }] }))],
     ['maintenance missing', ok({ ...snapshot(), maintenance: undefined })],
-    ['notice text not a string', ok(snapshot({ notice: { text: 5 } }))]
+    ['notice text not a string', ok(snapshot({ notice: { text: 5, starts_at: null, ends_at: null } }))],
+    ['date-only generated_at', ok(snapshot({ generated_at: '2026-12-05' }))],
+    ['zone-less generated_at', ok(snapshot({ generated_at: '2026-12-05T07:00:00' }))],
+    ['maintenance.message missing', ok(snapshot({ maintenance: { active: false } }))],
+    ['notice field missing', ok((({ notice: _n, ...rest }) => rest)(snapshot()))],
+    ['notice window end missing', ok(snapshot({ notice: { text: 'x', starts_at: null } }))],
+    ['notice window not a time', ok(snapshot({ notice: { text: 'x', starts_at: 'soon', ends_at: null } }))]
   ]
   for (const [name, reply] of failures) {
     it(`${name}: shows the could-not-verify error with Retry, never a state`, async () => {
@@ -172,6 +178,12 @@ describe('StatusView', () => {
     const abs = (s: string) => s.replace(/^(Checked at|Last checked) /, '').replace(/ \(.*$/, '')
     expect(abs(stale)).toBe(abs(before))
     expect(stale).toContain('4 min ago')
+    // No current-looking (green) state survives a failed refresh.
+    for (const c of w.findAll('[data-test="chip"]')) {
+      expect(c.classes()).not.toContain('tag-ok')
+      expect(c.text()).toMatch(/^Last check: /)
+    }
+    expect(w.find('[data-test="chip"]').text()).toBe('Last check: Room for a new device')
   })
 
   it('refreshes every 60 s only while the tab is visible', async () => {
@@ -187,6 +199,69 @@ describe('StatusView', () => {
     await flushPromises()
     expect(fetchMock).toHaveBeenCalledTimes(2)
     vis.mockRestore()
+  })
+
+  it('schedules the next read 60 s after a Retry, not on the mount clock', async () => {
+    queue('network', ok(snapshot()), ok(snapshot()))
+    const w = mountStatus()
+    await flushPromises()
+    vi.advanceTimersByTime(30_000)
+    await w.find('[data-test="retry"]').trigger('click')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(59_000)
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(1_000)
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('a 404 after data clears the old rows, and keeps probing so re-enabling recovers', async () => {
+    queue(ok(snapshot()), { status: 404, body: { code: 404 } }, ok(snapshot()))
+    const w = mountStatus()
+    await flushPromises()
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(w.find('[data-test="disabled"]').exists()).toBe(true)
+    expect(w.find('[data-test="chip"]').exists()).toBe(false)
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(w.findAll('[data-test="chip"]')).toHaveLength(4)
+  })
+
+  it('keeps Retry disabled while the newest read is still pending, even if an older one answers', async () => {
+    let releaseNew!: (r: Response) => void
+    queue('network')
+    const w = mountStatus()
+    await flushPromises()
+    let releaseOld!: (r: Response) => void
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((res) => (releaseOld = res)))
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((res) => (releaseNew = res)))
+    await w.find('[data-test="retry"]').trigger('click')
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    releaseOld(new Response(JSON.stringify({ code: 0, data: snapshot() }), { status: 200 }))
+    await flushPromises()
+    expect(w.find('[data-test="retry"]').attributes('disabled')).toBeDefined()
+    expect(w.find('[data-test="chip"]').exists()).toBe(false)
+    releaseNew(new Response(JSON.stringify({ code: 0, data: snapshot({ tiers: [] }) }), { status: 200 }))
+    await flushPromises()
+    expect(w.find('[data-test="empty"]').exists()).toBe(true)
+  })
+
+  it('stops reading after unmount', async () => {
+    let release!: (r: Response) => void
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((res) => (release = res)))
+    const w = mountStatus()
+    await flushPromises()
+    w.unmount()
+    vi.advanceTimersByTime(180_000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    release(new Response(JSON.stringify({ code: 0, data: snapshot() }), { status: 200 }))
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('drops an older response that answers after a newer one', async () => {

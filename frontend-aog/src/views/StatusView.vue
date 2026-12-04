@@ -20,11 +20,13 @@ const now = ref(Date.now())
 let seq = 0
 let lastAttempt = 0
 let timer: number | undefined
+let alive = true
 
 /** One read; an older read that answers after a newer one was issued is dropped. */
 async function load(): Promise<void> {
   const mine = ++seq
   lastAttempt = Date.now()
+  schedule()
   busy.value = true
   const res = await fetchStatus()
   if (mine !== seq) return
@@ -50,24 +52,30 @@ function visible(): boolean {
   return typeof document === 'undefined' || document.visibilityState !== 'hidden'
 }
 
-function tick(): void {
-  now.value = Date.now()
-  if (visible() && phase.value !== 'disabled' && Date.now() - lastAttempt >= REFRESH_MS - 1000) void load()
+/** Next read 60 s after the latest one started (Retry and tab return included). Keeps
+ *  probing after a 404 too, so a page switched back on recovers without a reload. */
+function schedule(): void {
+  window.clearTimeout(timer)
+  if (!alive) return
+  timer = window.setTimeout(() => {
+    // Hidden tab: wait; the visibility handler reads as soon as it is shown again.
+    if (visible()) void load()
+  }, REFRESH_MS)
 }
 
 function onVisibility(): void {
-  if (visible() && phase.value !== 'disabled' && Date.now() - lastAttempt >= REFRESH_MS) void load()
+  if (visible() && Date.now() - lastAttempt >= REFRESH_MS) void load()
 }
 
 onMounted(() => {
   void load()
-  timer = window.setInterval(tick, REFRESH_MS)
   document.addEventListener('visibilitychange', onVisibility)
 })
 
 onBeforeUnmount(() => {
+  alive = false
   seq++
-  window.clearInterval(timer)
+  window.clearTimeout(timer)
   document.removeEventListener('visibilitychange', onVisibility)
 })
 
@@ -125,7 +133,8 @@ const noticeWindow = computed(() => {
     <main class="mx-auto w-full max-w-3xl flex-1 px-5 pb-20 pt-10 sm:px-10 sm:pt-16">
       <h1 class="headline text-[clamp(1.875rem,3.4vw,2.5rem)] font-semibold leading-[1.15] tracking-[-0.02em]">{{ t('status.title') }}</h1>
 
-      <div v-if="phase === 'loading'" class="mt-10 space-y-3" data-test="loading" :aria-label="t('status.loading')" aria-busy="true">
+      <div v-if="phase === 'loading'" class="mt-10 space-y-3" data-test="loading" role="status" aria-busy="true">
+        <span class="sr-only">{{ t('status.loading') }}</span>
         <div class="skeleton h-5 w-48" />
         <div class="skeleton h-12 w-full" />
         <div class="skeleton h-12 w-full" />
@@ -166,8 +175,9 @@ const noticeWindow = computed(() => {
               data-test="tier"
             >
               <span class="min-w-0 text-sm font-medium text-ink [overflow-wrap:anywhere]">{{ tier.name }}</span>
-              <span class="tag shrink-0" :class="STATE_CLASS[tier.state]" :data-state="tier.state" data-test="chip">
-                <span class="dot" aria-hidden="true" />{{ t(`status.state.${tier.state}`) }}
+              <!-- A failed refresh never leaves a current-looking (green) state: the old value is greyed and labelled as the last check. -->
+              <span class="tag shrink-0" :class="stale ? 'tag-unknown' : STATE_CLASS[tier.state]" :data-state="tier.state" :data-stale="stale || undefined" data-test="chip">
+                <span class="dot" aria-hidden="true" />{{ stale ? t('status.lastState', { state: t(`status.state.${tier.state}`) }) : t(`status.state.${tier.state}`) }}
               </span>
             </li>
           </ul>

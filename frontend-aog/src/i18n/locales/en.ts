@@ -1078,6 +1078,7 @@ const en: typeof zh = {
       closed: 'Not taking new devices',
       unknown: "Couldn't verify"
     },
+    lastState: 'Last check: {state}',
     checkedAt: 'Checked at {time}.',
     stale: 'Last checked {time} — refresh failed.',
     footnote: "Your key's plan, max price and model also decide whether a request is served. Devices already connected to an account may still work when new-device slots are full.",

@@ -1076,6 +1076,7 @@ export default {
       closed: '暂停接入新设备',
       unknown: '暂时无法确认'
     },
+    lastState: '上次检查：{state}',
     checkedAt: '检查时间 {time}。',
     stale: '上次检查 {time}，刷新失败。',
     footnote: '你的 Key 所选套餐、最高价和模型也会影响请求能否被服务。新设备位满时，已经接入某个号的设备可能仍可正常使用。',

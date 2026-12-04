@@ -174,7 +174,7 @@ export function refreshAccessToken(): Promise<string> {
 }
 
 /** Pages that stay put when a stale session is cleared. */
-const PUBLIC_PATHS = ['/', '/login', '/register', '/forgot-password', '/reset-password', '/key-usage']
+const PUBLIC_PATHS = ['/', '/login', '/register', '/forgot-password', '/reset-password', '/key-usage', '/status']
 
 /** Fired after the stored session is cleared; the auth store drops its in-memory copy. */
 export const SESSION_EXPIRED_EVENT = 'aog:session-expired'
