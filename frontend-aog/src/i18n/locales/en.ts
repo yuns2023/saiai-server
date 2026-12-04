@@ -1028,7 +1028,7 @@ const en: typeof zh = {
     q1: 'Why do I see "No available accounts" or device-slot errors?',
     a1: 'If the error says no account is priced within your max price, raise the key\'s max price on the API keys page. If it says accounts are busy or device slots are full, retry in a few minutes.',
     q2: 'Am I charged for failed requests?',
-    a2: 'No, unless you cancel or disconnect: requests that fail on our side are not billed, but usage already produced before you cancel or disconnect may still be billed. Token-counting requests are free.',
+    a2: 'No, unless you cancel or disconnect: requests that fail on our side are not billed, but if you cancel or disconnect, usage from that request may still be billed even if you did not receive the full response. Token-counting requests are free.',
     q3: 'How do I set up Claude Code?',
     a3: 'On the API keys page, open the setup instructions, copy the AITP install command for your system and run it in your terminal.',
     q4: 'How are earnings calculated and when can I use them?',
