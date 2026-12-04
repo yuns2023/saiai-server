@@ -45,22 +45,23 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
   it('only an ask tier shows the 最高价 field, with the hint and the tier range; the picker shows the range, not a rate', async () => {
     const w = mountForm()
     expect(w.find('[data-testid=key-cap]').exists()).toBe(false)
-    const options = w.findAll('select option').map((o) => o.text())
-    expect(options).toContain('T3-自由 · 自由价 0.20–0.60')
-    await w.find('select').setValue('7')
-    expect(w.get('[data-testid=key-cap]').text()).toContain('标准价的倍率，模型倍率另计；只会用卖价不高于它的号，按实际成交价付费。')
-    expect(w.get('[data-testid=key-cap-range]').text()).toBe('本档位卖价区间 0.20–0.60')
+    const options = w.findAll('[data-testid=key-plan-option]').map((o) => `${o.find('span.font-medium').text()} · ${o.get('[data-testid=key-plan-price]').text()}`)
+    expect(options).toContain('T3-自由 · 号主定价范围：标准价的 0.20–0.60 倍')
+    expect(options).toContain('Claude · 固定价：标准价的 0.8 倍')
+    await w.get('input[type=radio][value="7"]').setValue(true)
+    expect(w.get('[data-testid=key-cap]').text()).toContain('只使用报价不高于最高价的账号。费用按实际成交倍率和适用的模型倍率计算。')
+    expect(w.get('[data-testid=key-cap-range]').text()).toBe('这个套餐的号主可在 0.20–0.60 倍之间定价。')
   })
 
   it('is required and not below the tier minimum; the value is sent as a normalised string', async () => {
     const w = mountForm()
     await w.find('input[maxlength="100"]').setValue('k')
-    await w.find('select').setValue('7')
+    await w.get('input[type=radio][value="7"]').setValue(true)
     await w.find('form').trigger('submit')
     expect(w.emitted('submit')).toBeUndefined()
-    expect(w.get('[data-testid=key-cap-error]').text()).toBe('这个分组按卖价成交，请填写最高价。')
+    expect(w.get('[data-testid=key-cap-error]').text()).toBe('请填写你最多愿意付的价格。')
     await w.get('[data-testid=key-cap-input]').setValue('0.15')
-    expect(w.get('[data-testid=key-cap-error]').text()).toBe('最高价不能低于本档位最低卖价 0.20。')
+    expect(w.get('[data-testid=key-cap-error]').text()).toBe('最高价不能低于这个套餐的最低价 0.20。')
     await w.get('[data-testid=key-cap-input]').setValue('0.12345')
     expect(w.get('[data-testid=key-cap-error]').text()).toBe('最高价最多 4 位小数。')
     // Above the tier maximum and off the grid are fine.
@@ -84,7 +85,7 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
 
   it('a stored 最高价 below a raised tier minimum is flagged at once and blocks the save (even a rename)', async () => {
     const w = mountForm(key({ market_max_rate: '0.1500' }))
-    expect(w.get('[data-testid=key-cap-error]').text()).toBe('最高价不能低于本档位最低卖价 0.20。')
+    expect(w.get('[data-testid=key-cap-error]').text()).toBe('最高价不能低于这个套餐的最低价 0.20。')
     await w.find('input[maxlength="100"]').setValue('renamed')
     await w.find('form').trigger('submit')
     expect(w.emitted('submit')).toBeUndefined()
@@ -105,8 +106,8 @@ describe('KeysView 最高价 presence on save', () => {
 
   it('lists the 最高价 of a key on an ask tier (or that it has none)', async () => {
     const w = await mountKeys([key(), key({ id: 10, market_max_rate: null }), key({ id: 11, group_id: 2, group: normal })])
-    expect(w.findAll('[data-testid=key-group-rate]').map((x) => x.text())).toEqual(['自由价 0.20–0.60', '自由价 0.20–0.60', '×0.8'])
-    expect(w.findAll('[data-testid=key-cap-shown]').map((x) => x.text())).toEqual(['最高价 0.40', '未设最高价'])
+    expect(w.findAll('[data-testid=key-group-rate]').map((x) => x.text())).toEqual(['标准价 0.20–0.60 倍', '标准价 0.20–0.60 倍', '×0.8'])
+    expect(w.findAll('[data-testid=key-cap-shown]').map((x) => x.text())).toEqual(['最高价 0.40 倍', '未设最高价'])
   })
 
   it('create sends market_max_rate; an unchanged cap is omitted on update (keep), a changed one is sent', async () => {
@@ -126,7 +127,7 @@ describe('KeysView 最高价 presence on save', () => {
 
     // A key moved away from the ask tier: the stored cap is kept (omitted), never cleared by accident.
     await w.findAll('button').find((b) => b.text() === '编辑')!.trigger('click')
-    await w.find('form select').setValue('2')
+    await w.get('form input[type=radio][value="2"]').setValue(true)
     await w.find('form').trigger('submit')
     await flushPromises()
     expect(api.update.mock.calls[2][1]).toMatchObject({ group_id: 2 })
@@ -136,7 +137,7 @@ describe('KeysView 最高价 presence on save', () => {
     await w.findAll('button').find((b) => b.text().includes('新建 Key'))!.trigger('click')
     const form = w.findAll('form')[0]
     await form.find('input[maxlength="100"]').setValue('new')
-    await form.find('select').setValue('7')
+    await form.get('input[type=radio][value="7"]').setValue(true)
     await form.get('[data-testid=key-cap-input]').setValue('0.3')
     await form.trigger('submit')
     await flushPromises()
@@ -145,12 +146,12 @@ describe('KeysView 最高价 presence on save', () => {
 
   it('a 最高价 below the tier minimum is flagged in the list; a refused status change gets the plain text', async () => {
     const w = await mountKeys([key({ market_max_rate: '0.1500' })])
-    expect(w.get('[data-testid=key-cap-shown]').text()).toBe('最高价 0.15 过低（最低 0.20），请调高')
+    expect(w.get('[data-testid=key-cap-shown]').text()).toBe('最高价 0.15 倍过低（最低 0.20 倍），请调高')
     const notify = vi.spyOn(useAppStore(), 'notify')
     api.update.mockRejectedValueOnce({ status: 400, reason: 'MARKET_CAP_BELOW_MIN', message: 'x', metadata: { min: '0.2000' } })
     await w.findAll('button').find((b) => b.text() === '停用')!.trigger('click')
     await flushPromises()
-    expect(notify).toHaveBeenLastCalledWith('error', '最高价不能低于本档位最低卖价 0.20。')
+    expect(notify).toHaveBeenLastCalledWith('error', '最高价不能低于这个套餐的最低价 0.20。')
   })
 
   it('a key object replaced while the form is open (status toggle) never makes an untouched 最高价 be written back', async () => {
@@ -173,8 +174,8 @@ describe('KeysView 最高价 presence on save', () => {
     const w = await mountKeys([key()])
     const notify = vi.spyOn(useAppStore(), 'notify')
     for (const [err, text] of [
-      [{ status: 400, reason: 'MARKET_CAP_BELOW_MIN', message: 'x', metadata: { min: '0.2500' } }, '最高价不能低于本档位最低卖价 0.25。'],
-      [{ status: 400, reason: 'MARKET_CAP_REQUIRED', message: 'x' }, '这个分组按卖价成交，请先填写最高价。'],
+      [{ status: 400, reason: 'MARKET_CAP_BELOW_MIN', message: 'x', metadata: { min: '0.2500' } }, '最高价不能低于这个套餐的最低价 0.25。'],
+      [{ status: 400, reason: 'MARKET_CAP_REQUIRED', message: 'x' }, '这个套餐需要最高价，请先填写你最多愿意付的价格。'],
       [{ status: 400, reason: 'MARKET_CAP_INVALID', message: 'x' }, '最高价格式不对：请输入大于 0、最多 4 位小数的数字。']
     ] as const) {
       api.update.mockRejectedValueOnce(err)

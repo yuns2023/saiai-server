@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ConnectPanel from '@/components/ConnectPanel.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import Icon from '@/components/Icon.vue'
-import KeyForm, { type KeyFormValue } from '@/components/KeyForm.vue'
+import KeyForm, { type KeyFormError, type KeyFormValue } from '@/components/KeyForm.vue'
 import Pager from '@/components/Pager.vue'
 import { groupsApi, keysApi } from '@/api'
-import { errorMessage } from '@/api/client'
+import { errorMessage, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { dateOnly, maskKey, money, moneySmart, shortTime } from '@/lib/format'
 import { allCurrentShared, groupLabel, groupRateText, isHostedGroup } from '@/lib/hosted'
@@ -102,6 +102,22 @@ function saveError(e: unknown, fallback: string): string {
   return keyMarketErrorText(e, t) || errorMessage(e, fallback)
 }
 
+/** The refusal of the open form, kept in the form (next to its field when known) as well as in the toast. */
+const createError = ref<KeyFormError | null>(null)
+const editError = ref<KeyFormError | null>(null)
+
+function formError(e: unknown, fallback: string): KeyFormError {
+  const reason = (e as Partial<ApiError> | undefined)?.reason
+  if (reason === 'API_KEY_MAX_CONCURRENCY_INVALID') {
+    const max = /between 1 and (\d+)/.exec((e as Partial<ApiError>).message ?? '')?.[1]
+    return { field: 'max_concurrency', text: max ? t('keys.errors.concurrencyRange', { max }) : t('keys.errors.concurrency') }
+  }
+  if (reason === 'INVALID_IP_PATTERN') return { field: 'ip', text: t('keys.errors.ip') }
+  const market = keyMarketErrorText(e, t)
+  if (market) return { field: reason === 'MARKET_ASK_SMART_SWITCH_FORBIDDEN' ? null : 'cap', text: market }
+  return { field: null, text: errorMessage(e, fallback) }
+}
+
 let listSeq = 0
 async function loadKeys(p = page.value): Promise<void> {
   const seq = ++listSeq
@@ -144,6 +160,7 @@ function lines(s: string): string[] {
 
 async function create(v: KeyFormValue): Promise<void> {
   busy.value = true
+  createError.value = null
   try {
     const req: CreateApiKeyRequest = { name: v.name, group_id: v.group_id }
     if (v.quota) req.quota = v.quota
@@ -163,10 +180,15 @@ async function create(v: KeyFormValue): Promise<void> {
     justCreated.value = key.id
     connecting.value = key.id
     revealed.value = new Set([...revealed.value, key.id])
-    if (route.query.new) router.replace({ query: {} })
+    // Awaited: the route change scrolls to the top, which must not undo the focus below.
+    if (route.query.new) await Promise.resolve(router.replace({ query: {} })).catch(() => undefined)
     app.notify('ok', t('keys.created'))
+    // The next step is the setup command: move focus (and the view) to it.
+    await nextTick()
+    document.getElementById(`key-next-${key.id}`)?.focus()
   } catch (e) {
-    app.notify('error', saveError(e, t('keys.createFailed')))
+    createError.value = formError(e, t('keys.createFailed'))
+    app.notify('error', createError.value.text)
   } finally {
     busy.value = false
   }
@@ -174,6 +196,7 @@ async function create(v: KeyFormValue): Promise<void> {
 
 async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
   busy.value = true
+  editError.value = null
   try {
     const req: UpdateApiKeyRequest = {
       name: v.name,
@@ -193,7 +216,10 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
     editing.value = null
     app.notify('ok', t('common.saved'))
   } catch (e) {
-    app.notify('error', saveError(e, t('common.saveFailed')))
+    // Only the form this answer belongs to shows it (another row may have been opened meanwhile).
+    const err = formError(e, t('common.saveFailed'))
+    if (editing.value === k.id) editError.value = err
+    app.notify('error', err.text)
   } finally {
     busy.value = false
   }
@@ -250,6 +276,7 @@ function statusTag(k: ApiKey): { cls: string; text: string } {
 }
 
 function openRow(kind: 'edit' | 'connect', id: number): void {
+  editError.value = null
   if (kind === 'edit') {
     editing.value = editing.value === id ? null : id
     connecting.value = null
@@ -275,7 +302,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
     <div v-if="creating" class="rule-double mt-6 border-t border-rule-strong pb-6 pt-5">
       <h2 class="mb-4 text-md font-semibold">{{ t('keys.new') }}</h2>
       <p v-if="!loading && !groups.length" class="text-sm text-ink-2">{{ t('keys.noGroups') }}</p>
-      <KeyForm v-else-if="!loading" :groups="groups" :rates="rates" :busy="busy" @submit="create" @cancel="creating = false; router.replace({ query: {} })" />
+      <KeyForm v-else-if="!loading" :groups="groups" :rates="rates" :busy="busy" :error="createError" @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
     </div>
 
     <div class="mt-6">
@@ -347,11 +374,10 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
           </div>
 
           <div v-if="connecting === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <p v-if="justCreated === k.id" class="mb-4 text-sm text-ink">{{ t('keys.createdNext') }}</p>
-            <ConnectPanel :api-key="k.key" :api-key-id="k.id" :supported="keySupported(k)" />
+            <ConnectPanel :api-key="k.key" :api-key-id="k.id" :supported="keySupported(k)" :just-created="justCreated === k.id" />
           </div>
           <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" @submit="save(k, $event)" @cancel="editing = null" />
+            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
           </div>
         </li>
       </ul>
