@@ -229,7 +229,7 @@
  * (it could show the values from before the save). Turning payouts on asks
  * for a confirmation: from then on the hot wallet pays queued requests.
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import {
@@ -387,6 +387,8 @@ async function guardedSave(body: OwnerPayoutSettings, enableConfirmed: boolean):
     return
   }
   payoutSettingsWrites.saving = false
+  // The page was left meanwhile: a check from a page no longer on screen never saves.
+  if (!alive) return
   if (mine === settingsSeq) settingsLoading.value = false
   if (mine !== settingsSeq || writes !== payoutSettingsWrites.done) {
     saveError.value = t('market.payouts.saveSuperseded')
@@ -422,7 +424,7 @@ function cancelEnable(): void {
 }
 
 async function save(body: OwnerPayoutSettings): Promise<void> {
-  if (payoutSettingsWrites.saving) return
+  if (payoutSettingsWrites.saving || !alive) return
   payoutSettingsWrites.saving = true
   try {
     const s = await adminAPI.market.updatePayoutSettings(body)
@@ -555,6 +557,12 @@ function refreshAll(): void {
   void loadRequests(false)
   void loadDestinations(false)
 }
+
+/** false once the page is left: an in-flight pre-save check of this page is dropped (it never sends the PUT). */
+let alive = true
+onUnmounted(() => {
+  alive = false
+})
 
 onMounted(refreshAll)
 </script>

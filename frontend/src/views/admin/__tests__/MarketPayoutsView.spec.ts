@@ -282,6 +282,19 @@ describe('MarketPayoutsView', () => {
     expect(disabled(w)).toBe(false)
   })
 
+  it('a pre-save check still running when the page is left never saves', async () => {
+    const w = await mountView()
+    const check = deferred<typeof SETTINGS>()
+    market.payoutSettings.mockReturnValueOnce(check.promise)
+    await w.get('[data-testid=settings-max]').setValue('150')
+    await w.get('[data-testid=settings-form]').trigger('submit')
+    w.unmount()
+    check.resolve(SETTINGS)
+    await flushPromises()
+    expect(market.updatePayoutSettings).not.toHaveBeenCalled()
+    expect(payoutSettingsWrites.saving).toBe(false)
+  })
+
   it('a paid row without paid_at shows "paid —"', async () => {
     market.payoutRequests.mockResolvedValue({ items: [request(3, { status: 'paid', paid_at: null })], next_cursor: null })
     const w = await mountView()

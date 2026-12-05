@@ -153,6 +153,31 @@ describe('HostedView 收益 + 提现到钱包', () => {
     expect(confirm.disabled).toBe(false)
   })
 
+  it('a 转入余额 is checked again once the lock is held: a payout write meanwhile → nothing recorded or sent', async () => {
+    const w = await mountView()
+    await w.get('[data-testid=earnings-convert]').trigger('click')
+    await w.get('[data-testid=earnings-amount]').setValue('5')
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    Object.defineProperty(navigator, 'locks', { value: { request: async (_n: string, fn: () => unknown) => { await gate; return fn() } }, configurable: true })
+    const next = deferred<OwnerEarnings>()
+    market.earnings.mockImplementation(() => next.promise)
+    try {
+      const dialog = [...document.querySelectorAll('dialog')].find((d) => d.open)!
+      ;(dialog.querySelector('[data-testid=confirm-dialog-confirm]') as HTMLButtonElement).click()
+      await flushPromises()
+      useHostedStore().notePayoutWritten()
+      await flushPromises()
+      release()
+      await flushPromises()
+    } finally {
+      Reflect.deleteProperty(navigator, 'locks')
+    }
+    expect(market.convert).not.toHaveBeenCalled()
+    expect(localStorage.getItem('ccyou.market.pendingConvert.7')).toBeNull()
+    expect(w.get('[data-testid=earnings-convert-error]').text()).toContain('核对')
+  })
+
   it('a payout write (any outcome) reads the earnings summary and the open ledger again; available is unknown until then', async () => {
     const w = await mountView()
     expect(w.get('[data-testid=payouts-form-hint]').text()).toContain('$80.257')

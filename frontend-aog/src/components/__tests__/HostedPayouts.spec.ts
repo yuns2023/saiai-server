@@ -346,6 +346,71 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(useHostedStore().pendingPayout).toBeNull()
   })
 
+  it('the drop dialog is pinned to the record it was opened for: a different record closes it and is never dropped', async () => {
+    const X = { requestId: '11111111-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '30', destinationId: 1, address: '0xOLD' }
+    const Y = { ...X, requestId: '66666666-2222-4333-8444-555555555555', amount: '12' }
+    localStorage.setItem(PENDING_KEY, JSON.stringify(X))
+    setup({ dests: [dest({ id: 2, address: '0xNEW' })] })
+    const w = await mountIt()
+    await w.get('[data-testid=payouts-pending-discard]').trigger('click')
+    expect([...document.querySelectorAll('dialog')].some((d) => d.open && d.textContent?.includes('放弃这笔待定申请'))).toBe(true)
+    localStorage.setItem(PENDING_KEY, JSON.stringify(Y))
+    window.dispatchEvent(new StorageEvent('storage', { key: PENDING_KEY }))
+    await flushPromises()
+    expect([...document.querySelectorAll('dialog')].some((d) => d.open && d.textContent?.includes('放弃这笔待定申请'))).toBe(false)
+    expect(JSON.parse(localStorage.getItem(PENDING_KEY) ?? 'null').requestId).toBe(Y.requestId)
+  })
+
+  it('settling compares and deletes: another tab\'s newer record is never removed', async () => {
+    const X = { requestId: '11111111-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '30', destinationId: 1, address: '0x1' }
+    const Y = { ...X, requestId: '77777777-2222-4333-8444-555555555555' }
+    const tab = useHostedStore(createPinia())
+    localStorage.setItem(PENDING_KEY, JSON.stringify(X))
+    tab.loadPendingPayout(OWNER_ID)
+    localStorage.setItem(PENDING_KEY, JSON.stringify(Y))
+    await tab.settlePendingPayout(X.requestId)
+    expect(JSON.parse(localStorage.getItem(PENDING_KEY) ?? 'null').requestId).toBe(Y.requestId)
+    expect(tab.pendingPayout?.requestId).toBe(Y.requestId)
+    await tab.settlePendingPayout(Y.requestId)
+    expect(localStorage.getItem(PENDING_KEY)).toBeNull()
+  })
+
+  it('a new payout is checked again once the lock is held: available dropped meanwhile → nothing recorded or sent', async () => {
+    setup()
+    const w = await mountIt('120')
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    Object.defineProperty(navigator, 'locks', { value: { request: async (_n: string, fn: () => unknown) => { await gate; return fn() } }, configurable: true })
+    try {
+      await w.get('[data-testid=payouts-amount]').setValue('100')
+      await w.get('[data-testid=payouts-form]').trigger('submit')
+      await flushPromises()
+      await confirmDialog('确认提现')
+      await w.setProps({ available: '40' })
+      release()
+      await flushPromises()
+    } finally {
+      Reflect.deleteProperty(navigator, 'locks')
+    }
+    expect(payouts.create).not.toHaveBeenCalled()
+    expect(localStorage.getItem(PENDING_KEY)).toBeNull()
+    expect(w.get('[data-testid=payouts-form-error]').text()).toContain('超过可用收益')
+  })
+
+  it('a retry whose network is no longer offered: not sent, the record kept, the reason shown', async () => {
+    localStorage.setItem(PENDING_KEY, JSON.stringify({ requestId: '11111111-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '30', destinationId: 1, address: '0x52908400098527886E0F7030069857D2E4169EE7' }))
+    setup()
+    const w = await mountIt()
+    await w.get('[data-testid=payouts-retry]').trigger('click')
+    payouts.config.mockResolvedValue(cfg({ networks: ['solana-mainnet'] }))
+    await (w.vm as unknown as { loadConfig: () => Promise<void> }).loadConfig()
+    await flushPromises()
+    await confirmDialog('按同一笔重试')
+    expect(payouts.create).not.toHaveBeenCalled()
+    expect(useHostedStore().pendingPayout).not.toBeNull()
+    expect(w.get('[data-testid=payouts-form-error]').text()).toContain('暂时读不到支持的网络和币种')
+  })
+
   it('two tabs starting at the same moment: the per-user lock lets only one generate and record a request id', async () => {
     // A lock implementation that serialises callbacks per name, like navigator.locks.
     const chains = new Map<string, Promise<unknown>>()

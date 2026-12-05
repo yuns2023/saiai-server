@@ -171,8 +171,18 @@ async function submit(): Promise<void> {
     if (!txn) {
       const fresh = { requestId: newRequestId(), amount: checkedAmount }
       let started: Awaited<ReturnType<typeof hosted.beginConvert>>
+      // Checked again under the lock, on the latest state (a payout may have made available unknown meanwhile).
+      let invalidReason = ''
+      const stillValid = (): boolean => {
+        if (props.unsure) invalidReason = t('earnings.availableUnsure')
+        else {
+          const again = checkConvertAmount(checkedAmount, props.earnings.min_convert, props.earnings.available)
+          invalidReason = 'problem' in again ? t(`earnings.amount_${again.problem}`, { min: usdExact(props.earnings.min_convert), max: usdExact(maxAmount.value) }) : ''
+        }
+        return invalidReason === ''
+      }
       try {
-        started = await hosted.beginConvert(fresh)
+        started = await hosted.beginConvert(fresh, stillValid)
       } catch {
         // The lock (or storage) failed before anything was sent.
         if (hosted.session() === session) error.value = t('earnings.notSent')
@@ -181,6 +191,10 @@ async function submit(): Promise<void> {
       if (hosted.session() !== session) return
       if (started === 'aborted') {
         error.value = t('earnings.notSent')
+        return
+      }
+      if (started === 'invalid') {
+        error.value = invalidReason
         return
       }
       if (started === 'pending') {

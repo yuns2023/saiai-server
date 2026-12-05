@@ -124,10 +124,10 @@ async function withUserLock<T>(name: string, fn: () => T): Promise<T> {
 }
 
 /** started: recorded (send it); pending: another record exists (shown instead); storage: not recorded; aborted: user changed. */
-export type BeginPayoutResult = 'started' | 'pending' | 'storage' | 'aborted'
+export type BeginPayoutResult = 'started' | 'pending' | 'storage' | 'aborted' | 'invalid'
 
 /** 'aborted': the user or session changed while waiting for the lock — nothing written. */
-export type BeginConvertResult = 'started' | 'pending' | 'unreadable' | 'storage' | 'aborted'
+export type BeginConvertResult = 'started' | 'pending' | 'unreadable' | 'storage' | 'aborted' | 'invalid'
 
 /** A successful list is trusted this long before a navigation or focus checks again. */
 export const HOSTED_TTL_MS = 5 * 60_000
@@ -241,7 +241,10 @@ export const useHostedStore = defineStore('hosted', () => {
    * Starts a new submission: under the per-user lock (shared by tabs), reads the stored record, and only when there is
    * none generates the request id (make()) and records it. Two tabs can therefore never both start one.
    */
-  async function beginPayout(make: () => PendingPayout): Promise<{ result: BeginPayoutResult; record: PendingPayout | null }> {
+  async function beginPayout(
+    make: () => PendingPayout,
+    check: () => string = () => ''
+  ): Promise<{ result: BeginPayoutResult; record: PendingPayout | null; reason?: string }> {
     const owner = payoutOwner
     if (owner === null) return { result: 'storage', record: null }
     return withUserLock(`ccyou-payout-${owner}`, () => {
@@ -251,6 +254,9 @@ export const useHostedStore = defineStore('hosted', () => {
         pendingPayout.value = existing
         return { result: 'pending' as const, record: existing }
       }
+      // The submission is checked once more on the latest state, now that the lock is held (nothing written yet).
+      const reason = check()
+      if (reason) return { result: 'invalid' as const, record: null, reason }
       const v = make()
       return recordPendingPayout(v) ? { result: 'started' as const, record: v } : { result: 'storage' as const, record: null }
     })
@@ -269,16 +275,25 @@ export const useHostedStore = defineStore('hosted', () => {
     return true
   }
   /** Ends the recorded submission (only the one with this id). */
-  function settlePendingPayout(requestId: string): void {
-    if (pendingPayout.value?.requestId !== requestId) return
-    pendingPayout.value = null
-    if (payoutOwner === null) return
+  /**
+   * Compare-and-delete under the per-user lock (like settleConvert): the stored record is removed only when it is
+   * still this request id — another tab's newer record is never touched. Memory then follows storage.
+   */
+  async function settlePendingPayout(requestId: string): Promise<void> {
+    const owner = payoutOwner
+    if (pendingPayout.value?.requestId === requestId) pendingPayout.value = null
+    if (owner === null) return
     try {
-      const stored = readPendingPayout(payoutOwner)
-      if (!stored || stored.requestId === requestId) localStorage.removeItem(pendingPayoutKey(payoutOwner))
+      await withUserLock(`ccyou-payout-${owner}`, () => {
+        if (payoutOwner !== owner) return
+        const stored = readPendingPayout(owner)
+        if (!stored || stored.requestId !== requestId) return
+        localStorage.removeItem(pendingPayoutKey(owner))
+      })
     } catch {
-      // Kept: the next visit replays the same id (safe).
+      // Kept: the next attempt replays the same id (safe).
     }
+    if (payoutOwner === owner) syncPendingPayout()
   }
 
   /** Bumped by reset(); a list fetched for a previous account is discarded. */
@@ -534,7 +549,8 @@ export const useHostedStore = defineStore('hosted', () => {
    * cannot be read — nothing is written; 'storage': no signed-in user or the
    * record did not stick. Only 'started' may be sent.
    */
-  async function beginConvert(v: PendingConvert): Promise<BeginConvertResult> {
+  /** check: run under the lock right before recording (false = 'invalid', nothing written). */
+  async function beginConvert(v: PendingConvert, check: () => boolean = () => true): Promise<BeginConvertResult> {
     const userId = pendingOwner
     if (userId === null) return 'storage'
     const gen = generation
@@ -544,6 +560,7 @@ export const useHostedStore = defineStore('hosted', () => {
       const stored = readPendingConvert(userId)
       if (stored.state === 'valid') return 'pending'
       if (stored.state === 'unreadable') return 'unreadable'
+      if (!check()) return 'invalid'
       return storePendingConvert(userId, v) ? 'started' : 'storage'
     })
     if (pendingOwner === userId) syncPendingConvert()

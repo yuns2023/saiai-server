@@ -164,7 +164,7 @@ async function loadRequests(more = false): Promise<void> {
     // The request whose answer was lost is on the server (any page): it was created, nothing to retry. Its absence
     // proves nothing (paging, or a request still in flight in another tab), so nothing is ever cleared for that.
     const p = hosted.pendingPayout
-    if (p && page.items.some((r) => r.request_id === p.requestId)) hosted.settlePendingPayout(p.requestId)
+    if (p && page.items.some((r) => r.request_id === p.requestId)) void hosted.settlePendingPayout(p.requestId)
   } catch {
     if (mine !== requestsSeq || outdated(tag)) return
     requestsFailed.value = true
@@ -523,7 +523,8 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
   } else {
     let started: Awaited<ReturnType<typeof hosted.beginPayout>>
     try {
-      started = await hosted.beginPayout(() => ({ ...base, requestId: newRequestId() }))
+      // Re-checked under the lock on the latest state (address, offered options, open state, balance, limits).
+      started = await hosted.beginPayout(() => ({ ...base, requestId: newRequestId() }), () => newSubmissionProblem(base))
     } catch {
       started = { result: 'storage', record: null }
     }
@@ -533,6 +534,7 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
       confirmSnap.value = null
       // pending: another tab recorded one — it is shown (and checked) instead; nothing new is sent.
       if (started.result === 'storage') formError.value = t('payouts.storageFailed')
+      if (started.result === 'invalid') formError.value = started.reason ?? ''
       return
     }
     snap = started.record
@@ -541,7 +543,7 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
     const res = await payoutsApi.create({ request_id: snap.requestId, network: snap.network, asset: snap.asset, amount: snap.amount })
     if (session !== hosted.session()) return
     if (res && res.request_id === snap.requestId) {
-      hosted.settlePendingPayout(snap.requestId)
+      void hosted.settlePendingPayout(snap.requestId)
       form.amount = ''
       app.notify('ok', t(res.replayed ? 'payouts.replayed' : 'payouts.requested', { amount: usdExact(res.amount) }))
     } else {
@@ -552,7 +554,7 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
     if (session !== hosted.session()) return
     if (definiteCreateError(e)) {
       // Decided: nothing was created under this id (or it was used for something else) — never reuse it.
-      hosted.settlePendingPayout(snap.requestId)
+      void hosted.settlePendingPayout(snap.requestId)
       formError.value = errorText(e, { asset: snap.asset, network: networkLabel(snap.network) })
     } else {
       formError.value = t('payouts.unconfirmed')
@@ -569,10 +571,31 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
   }
 }
 
+/**
+ * Why a new submission no longer holds on the latest reads ('' = it does): open, no open request, offered network
+ * and coin, same usable address version, amount within the limits and the available figure.
+ */
+function newSubmissionProblem(snap: PendingPayout): string {
+  const d = destinationFor(snap.network, snap.asset)
+  const offered = networks.value.includes(snap.network) && assets.value.includes(snap.asset)
+  return (
+    blocked.value ||
+    (offered ? '' : t('payouts.optionsUnknown')) ||
+    (!d || d.id !== snap.destinationId || destState(d) !== 'usable' ? t('payouts.addressChangedConfirm') : '') ||
+    amountProblem(snap.amount)
+  )
+}
+
 function confirmSubmit(): void {
   const snap = confirmSnap.value
   if (!snap) return
   if (confirmRetry.value) {
+    // The record is kept in every case below: only the retry is not sent.
+    if (!networks.value.includes(snap.network) || !assets.value.includes(snap.asset)) {
+      confirmSnap.value = null
+      formError.value = t('payouts.optionsUnknown')
+      return
+    }
     if (!retryReady.value) {
       confirmSnap.value = null
       return
@@ -580,15 +603,7 @@ function confirmSubmit(): void {
     void send(snap, true)
     return
   }
-  // Checked again on the latest reads: open, no open request, offered network and coin, same usable address,
-  // amount within the limits.
-  const d = destinationFor(snap.network, snap.asset)
-  const offered = networks.value.includes(snap.network) && assets.value.includes(snap.asset)
-  const reason =
-    blocked.value ||
-    (offered ? '' : t('payouts.optionsUnknown')) ||
-    (!d || d.id !== snap.destinationId || destState(d) !== 'usable' ? t('payouts.addressChangedConfirm') : '') ||
-    amountProblem(snap.amount)
+  const reason = newSubmissionProblem(snap)
   if (reason) {
     confirmSnap.value = null
     formError.value = reason
@@ -628,12 +643,24 @@ function retryPending(): void {
  * 待核对: the address changed, so the recorded submission cannot be retried. Its absence from a list proves nothing
  * (paging, or a request still in flight elsewhere), so only the owner ends it — explicitly, after a confirmation.
  */
-const discardOpen = ref(false)
+/** The request id the drop dialog was opened for (null = closed); a different record closes it. */
+const discardId = ref<string | null>(null)
+const discardOpen = computed(() => discardId.value !== null)
+function openDiscard(): void {
+  discardId.value = hosted.pendingPayout?.requestId ?? null
+}
+watch(
+  () => hosted.pendingPayout?.requestId ?? null,
+  (now) => {
+    if (discardId.value !== null && now !== discardId.value) discardId.value = null
+  }
+)
 function discardPending(): void {
-  discardOpen.value = false
-  const p = hosted.pendingPayout
-  if (!p || hosted.payoutBusy) return
-  hosted.settlePendingPayout(p.requestId)
+  const id = discardId.value
+  discardId.value = null
+  // Only the record the owner confirmed: if it changed meanwhile, nothing is dropped.
+  if (!id || hosted.pendingPayout?.requestId !== id || hosted.payoutBusy) return
+  void hosted.settlePendingPayout(id)
   formError.value = ''
 }
 
@@ -703,7 +730,7 @@ function addressPlaceholder(network: string): string {
           <p class="text-seal" role="alert"><span class="tag tag-warn mr-1">{{ t('payouts.toCheck') }}</span>{{ t('payouts.pendingAddressChanged') }}</p>
           <div class="mt-2 flex flex-wrap gap-2">
             <button type="button" class="btn btn-line btn-sm" :disabled="requestsLoading" data-testid="payouts-pending-refresh" @click="refreshRequests">{{ t('payouts.refreshRequests') }}</button>
-            <button type="button" class="btn btn-quiet btn-sm" :disabled="hosted.payoutBusy !== null" data-testid="payouts-pending-discard" @click="discardOpen = true">{{ t('payouts.discardPending') }}</button>
+            <button type="button" class="btn btn-quiet btn-sm" :disabled="hosted.payoutBusy !== null" data-testid="payouts-pending-discard" @click="openDiscard">{{ t('payouts.discardPending') }}</button>
           </div>
         </div>
         <p v-else-if="!destinationsFresh || !requestsKnown" class="mt-2 text-ink-3" data-testid="payouts-pending-waiting">
@@ -954,7 +981,7 @@ function addressPlaceholder(network: string): string {
       danger
       :busy="hosted.payoutBusy !== null"
       @confirm="discardPending"
-      @cancel="discardOpen = false"
+      @cancel="discardId = null"
     />
 
     <!-- Cancel a queued request -->
