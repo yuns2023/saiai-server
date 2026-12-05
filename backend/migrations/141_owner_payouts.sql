@@ -88,10 +88,14 @@
 --
 -- absent_proven: the database enforces order and shape only — the
 -- evidence names an observed finalized block height strictly above the
--- attempt's lastValidBlockHeight, a proof_window {from_slot ≤ to_slot,
--- to_slot ≥ the attempt's context slot} and a non-empty list of non-empty
+-- attempt's lastValidBlockHeight, the finalized slot at which that height
+-- was read (observed_finalized_slot), a proof_window that covers every
+-- slot from the attempt's context slot through observed_finalized_slot
+-- (from_slot ≤ context slot, to_slot ≥ observed_finalized_slot, so no
+-- slot in between is left unchecked) and a non-empty list of non-empty
 -- source names. Whether that evidence is true is the payer's verifier's
--- responsibility (BE-2).
+-- responsibility (BE-2), including that observed_finalized_slot really is
+-- the finalized slot of observed_finalized_block_height on chain.
 --
 -- Payout addresses are never a payer key: a destination version and a
 -- request are rejected when the address equals any payer public key of the
@@ -490,14 +494,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS owner_payout_intents_active_request_key
     ON owner_payout_intents (request_id) WHERE state = 'active';
 
 -- Shape and order of absent_proven evidence (truth is the payer's
--- verifier's job): observed_finalized_block_height > lastValidBlockHeight,
--- proof_window {from_slot ≤ to_slot, to_slot ≥ context slot}, sources a
+-- verifier's job): observed_finalized_block_height > lastValidBlockHeight;
+-- observed_finalized_slot (the finalized slot that height was read at) ≥
+-- context slot; proof_window covers [context slot, observed_finalized_slot]
+-- (from_slot ≤ context slot, to_slot ≥ observed_finalized_slot); sources a
 -- non-empty array of non-empty strings. Checks run in order so a bad value
 -- is a false, never a cast error.
 CREATE OR REPLACE FUNCTION owner_payout_absent_evidence_ok(ev JSONB, last_valid BIGINT, context_slot BIGINT) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE
     obs  TEXT;
+    oslt TEXT;
     frm  TEXT;
     til  TEXT;
     src  JSONB;
@@ -515,6 +522,13 @@ BEGIN
     IF obs IS NULL OR obs !~ '^[0-9]{1,18}$' OR obs::numeric <= last_valid THEN
         RETURN FALSE;
     END IF;
+    IF COALESCE(jsonb_typeof(ev -> 'observed_finalized_slot'), '') NOT IN ('number', 'string') THEN
+        RETURN FALSE;
+    END IF;
+    oslt := ev ->> 'observed_finalized_slot';
+    IF oslt IS NULL OR oslt !~ '^[0-9]{1,18}$' OR oslt::numeric < context_slot THEN
+        RETURN FALSE;
+    END IF;
     IF jsonb_typeof(ev -> 'proof_window') IS DISTINCT FROM 'object'
         OR COALESCE(jsonb_typeof(ev -> 'proof_window' -> 'from_slot'), '') NOT IN ('number', 'string')
         OR COALESCE(jsonb_typeof(ev -> 'proof_window' -> 'to_slot'), '') NOT IN ('number', 'string') THEN
@@ -525,7 +539,9 @@ BEGIN
     IF frm IS NULL OR til IS NULL OR frm !~ '^[0-9]{1,18}$' OR til !~ '^[0-9]{1,18}$' THEN
         RETURN FALSE;
     END IF;
-    IF frm::numeric > til::numeric OR til::numeric < context_slot THEN
+    -- The window covers every slot from the attempt's context slot through
+    -- the slot the finalized height was observed at: no gap at either end.
+    IF frm::numeric > til::numeric OR frm::numeric > context_slot OR til::numeric < oslt::numeric THEN
         RETURN FALSE;
     END IF;
     src := ev -> 'sources';
@@ -561,9 +577,10 @@ CREATE TABLE IF NOT EXISTS owner_payout_attempts (
     --   refund and no new attempt. It may still become succeeded / failed /
     --   absent_proven.
     -- absent_proven (Solana only, final): positive evidence that the
-    --   signature never landed (outcome_evidence carries proof_window and
-    --   sources). Only failed or absent_proven unlock a refund or a Solana
-    --   re-sign.
+    --   signature never landed (outcome_evidence carries
+    --   observed_finalized_block_height / _slot, a proof_window covering
+    --   the context slot through that slot, and sources; see the header).
+    --   Only failed or absent_proven unlock a refund or a Solana re-sign.
     state                          TEXT NOT NULL DEFAULT 'signed',
     broadcast_count                INTEGER NOT NULL DEFAULT 0,
     first_broadcast_at             TIMESTAMPTZ,

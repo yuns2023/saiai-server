@@ -695,14 +695,20 @@ const intentSQL = `INSERT INTO owner_payout_intents (request_id, network, intent
 		chain_state_version)
 	VALUES ($1, 'arbitrum-one', $2, $3, $4, $5, 42161, $6, 0) RETURNING id`
 
-// evmAttemptSQL: a signer that read the current chain state version.
+// evmAttemptSQL: $3 is the chain state version the signer read before
+// signing (as the payer passes it in production).
 const evmAttemptSQL = `INSERT INTO owner_payout_attempts (intent_id, network, tx_id, signed_tx, max_fee_native_units, authorized_state_version)
-	VALUES ($1, 'arbitrum-one', $2, '\x02f8'::bytea, 50000,
-		(SELECT state_version FROM owner_payout_chain_state WHERE network = 'arbitrum-one')) RETURNING id`
-
-// staleEVMAttemptSQL: a signer that read version $3.
-const staleEVMAttemptSQL = `INSERT INTO owner_payout_attempts (intent_id, network, tx_id, signed_tx, max_fee_native_units, authorized_state_version)
 	VALUES ($1, 'arbitrum-one', $2, '\x02f8'::bytea, 50000, $3) RETURNING id`
+
+// chainVersion reads the chain state version, as a signer does before
+// signing.
+func chainVersion(t *testing.T, network string) int64 {
+	t.Helper()
+	var v int64
+	require.NoError(t, integrationDB.QueryRowContext(context.Background(),
+		`SELECT state_version FROM owner_payout_chain_state WHERE network = $1`, network).Scan(&v))
+	return v
+}
 
 // signTx persists the attempt and moves the request reserved → signed in
 // one transaction (the production shape).
@@ -820,7 +826,7 @@ func TestOwnerPayoutIntentsAndAttempts(t *testing.T) {
 		tx, err := integrationDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		var id int64
-		require.NoError(t, tx.QueryRowContext(ctx, evmAttemptSQL, i1, tx1).Scan(&id))
+		require.NoError(t, tx.QueryRowContext(ctx, evmAttemptSQL, i1, tx1, chainVersion(t, service.OwnerPayoutNetworkArbitrum)).Scan(&id))
 		_, err = tx.ExecContext(ctx, "SAVEPOINT s")
 		require.NoError(t, err)
 		_, err = tx.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'queued', payer_address = NULL, key_version = NULL WHERE id = $1`, ra.ID)
@@ -829,9 +835,9 @@ func TestOwnerPayoutIntentsAndAttempts(t *testing.T) {
 		require.NoError(t, err)
 		requirePQCodeOf(t, tx.Commit(), "23514", "attempt without reserved → signed in the same transaction")
 	}
-	at1, err := signTx(t, ra.ID, evmAttemptSQL, i1, tx1)
+	at1, err := signTx(t, ra.ID, evmAttemptSQL, i1, tx1, chainVersion(t, service.OwnerPayoutNetworkArbitrum))
 	require.NoError(t, err)
-	_, err = signTx(t, ra.ID, evmAttemptSQL, i1, tx1)
+	_, err = signTx(t, ra.ID, evmAttemptSQL, i1, tx1, chainVersion(t, service.OwnerPayoutNetworkArbitrum))
 	requirePQCodeOf(t, err, "23505", "tx id unique per network")
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_intents SET state = 'voided' WHERE id = $1`, i1), "23514", "an intent with an attempt is never voided")
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_attempts SET signed_tx = '\x00'::bytea WHERE id = $1`, at1), "23001", "signed bytes are immutable")
@@ -863,7 +869,7 @@ func TestOwnerPayoutIntentsAndAttempts(t *testing.T) {
 	var i3 int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, intentSQL, rb.ID, 1, 1, payoutTestPayer, key, 8).Scan(&i3))
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET status = 'confirming' WHERE id = $1`, rb.ID), "23514", "reserved goes to signed first")
-	at3, err := signTx(t, rb.ID, evmAttemptSQL, i3, payoutTestTxHash+"03")
+	at3, err := signTx(t, rb.ID, evmAttemptSQL, i3, payoutTestTxHash+"03", chainVersion(t, service.OwnerPayoutNetworkArbitrum))
 	require.NoError(t, err)
 	require.NoError(t, exec(`UPDATE owner_payout_requests SET status = 'confirming', confirming_at = clock_timestamp() WHERE id = $1`, rb.ID))
 	for _, st := range []string{"expired", "absent_proven"} {
@@ -931,7 +937,7 @@ func TestOwnerPayoutNonceOwnership(t *testing.T) {
 	require.NoError(t, exec(claimSQL, rb.ID, payoutTestPayer, key))
 	var ib int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, intentSQL, rb.ID, 1, 1, payoutTestPayer, key, 20).Scan(&ib), "a never-signed nonce is reusable")
-	at, err := signTx(t, rb.ID, evmAttemptSQL, ib, payoutTestTxHash+"20")
+	at, err := signTx(t, rb.ID, evmAttemptSQL, ib, payoutTestTxHash+"20", chainVersion(t, service.OwnerPayoutNetworkArbitrum))
 	require.NoError(t, err)
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_intents SET state = 'voided' WHERE id = $1`, ib), "23514", "a signed intent is never voided")
 	// B ends (failed on chain, refunded): the nonce stays B's.
@@ -963,12 +969,12 @@ func TestOwnerPayoutPauseBlocksStaleSigner(t *testing.T) {
 	// Pause committed first on another connection, then the stale signer.
 	_, err = integrationDB.ExecContext(ctx, `UPDATE owner_payout_chain_state SET signing_paused = TRUE, state_version = state_version + 1 WHERE network = 'arbitrum-one'`)
 	require.NoError(t, err)
-	_, err = signTx(t, rec.ID, evmAttemptSQL, intentID, payoutTestTxHash+"30")
+	_, err = signTx(t, rec.ID, evmAttemptSQL, intentID, payoutTestTxHash+"30", chainVersion(t, service.OwnerPayoutNetworkArbitrum))
 	requirePQCodeOf(t, err, "23514", "paused")
 	// Resumed, but the version moved: the intent from before the pause is stale.
 	_, err = integrationDB.ExecContext(ctx, `UPDATE owner_payout_chain_state SET signing_paused = FALSE WHERE network = 'arbitrum-one'`)
 	require.NoError(t, err)
-	_, err = signTx(t, rec.ID, evmAttemptSQL, intentID, payoutTestTxHash+"30")
+	_, err = signTx(t, rec.ID, evmAttemptSQL, intentID, payoutTestTxHash+"30", chainVersion(t, service.OwnerPayoutNetworkArbitrum))
 	requirePQCodeOf(t, err, "23514", "state version changed since the intent")
 
 	// Admin toggling owner_payout_enabled bumps the version in the same tx.
@@ -997,7 +1003,7 @@ func TestOwnerPayoutPauseBlocksStaleSigner(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = signer.Rollback() })
 	var attemptID int64
-	require.NoError(t, signer.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"31").Scan(&attemptID))
+	require.NoError(t, signer.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"31", chainVersion(t, service.OwnerPayoutNetworkArbitrum)).Scan(&attemptID))
 	_, err = signer.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'signed', signed_at = clock_timestamp() WHERE id = $1`, rec.ID)
 	require.NoError(t, err)
 	pauseCtx, cancelPause := context.WithTimeout(ctx, 30*time.Second)
@@ -1018,20 +1024,20 @@ func TestOwnerPayoutPauseBlocksStaleSigner(t *testing.T) {
 	// The request is signed now; a further attempt (same nonce) after the
 	// pause is rejected by the attempt guard alone.
 	var extra int64
-	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"32").Scan(&extra), "23514", "paused: no new attempt")
+	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"32", chainVersion(t, service.OwnerPayoutNetworkArbitrum)).Scan(&extra), "23514", "paused: no new attempt")
 	_, err = integrationDB.ExecContext(ctx, `UPDATE owner_payout_chain_state SET signing_paused = FALSE WHERE network = 'arbitrum-one'`)
 	require.NoError(t, err)
 	// v2 is what the signer read before the pause; it is stale now.
-	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, staleEVMAttemptSQL, intentID, payoutTestTxHash+"32", v2).Scan(&extra), "23514", "stale signer after resume")
+	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"32", v2).Scan(&extra), "23514", "stale signer after resume")
 	withTriggersOff(t, `UPDATE owner_payout_payer_keys SET retired_at = clock_timestamp() WHERE network = 'arbitrum-one' AND key_version = $1`, key)
-	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"32").Scan(&extra), "23514", "retired key")
+	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"32", chainVersion(t, service.OwnerPayoutNetworkArbitrum)).Scan(&extra), "23514", "retired key")
 	withTriggersOff(t, `UPDATE owner_payout_payer_keys SET retired_at = NULL WHERE network = 'arbitrum-one' AND key_version = $1`, key)
 	_, err = integrationDB.ExecContext(ctx, `UPDATE owner_payout_chain_state SET payouts_enabled = FALSE WHERE network = 'arbitrum-one'`)
 	require.NoError(t, err)
-	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"32").Scan(&extra), "23514", "payouts disabled")
+	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"32", chainVersion(t, service.OwnerPayoutNetworkArbitrum)).Scan(&extra), "23514", "payouts disabled")
 	_, err = integrationDB.ExecContext(ctx, `UPDATE owner_payout_chain_state SET payouts_enabled = TRUE WHERE network = 'arbitrum-one'`)
 	require.NoError(t, err)
-	require.NoError(t, integrationDB.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"32").Scan(&extra), "same nonce, current version, active key")
+	require.NoError(t, integrationDB.QueryRowContext(ctx, evmAttemptSQL, intentID, payoutTestTxHash+"32", chainVersion(t, service.OwnerPayoutNetworkArbitrum)).Scan(&extra), "same nonce, current version, active key")
 }
 
 // B5: a payer key is never a payout address (set, request, claim).
@@ -1168,7 +1174,8 @@ func TestOwnerPayoutAttemptVsVoidSerialized(t *testing.T) {
 		t.Cleanup(func() { _ = first.Rollback() })
 		if attemptFirst {
 			var id int64
-			require.NoError(t, first.QueryRowContext(ctx, evmAttemptSQL, intentID, fmt.Sprintf("%s%02d", payoutTestTxHash, 40+round)).Scan(&id))
+			require.NoError(t, first.QueryRowContext(ctx, evmAttemptSQL, intentID, fmt.Sprintf("%s%02d", payoutTestTxHash, 40+round),
+				chainVersion(t, service.OwnerPayoutNetworkArbitrum)).Scan(&id))
 			_, err = first.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'signed', signed_at = clock_timestamp() WHERE id = $1`, rec.ID)
 		} else {
 			_, err = first.ExecContext(ctx, voidSQL, intentID)
@@ -1240,21 +1247,21 @@ func TestOwnerPayoutSolanaResign(t *testing.T) {
 		"23514", "stale chain state version")
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO owner_payout_intents (request_id, network, intent_version, claim_version,
 		sender, key_version, chain_state_version) VALUES ($1, 'solana-mainnet', 1, 1, $2, $3, 0) RETURNING id`, rec.ID, payer, key).Scan(&intentID))
-	// lastValidBlockHeight 100, context slot 90; the signer read the current
-	// chain state version.
+	// lastValidBlockHeight 100, context slot 90; $4 is the chain state
+	// version the signer read before signing.
 	attempt := `INSERT INTO owner_payout_attempts (intent_id, network, tx_id, signed_tx, solana_blockhash, solana_last_valid_block_height,
-		solana_context_slot, max_fee_native_units, authorized_state_version) VALUES ($1, 'solana-mainnet', $2, '\x01'::bytea, $3, 100, 90, 5000,
-		(SELECT state_version FROM owner_payout_chain_state WHERE network = 'solana-mainnet')) RETURNING id`
+		solana_context_slot, max_fee_native_units, authorized_state_version) VALUES ($1, 'solana-mainnet', $2, '\x01'::bytea, $3, 100, 90, 5000, $4)
+		RETURNING id`
 	exec := func(query string, args ...any) error {
 		_, err := integrationDB.ExecContext(ctx, query, args...)
 		return err
 	}
 	insert := func(sig, blockhash string) (int64, error) {
 		var id int64
-		err := integrationDB.QueryRowContext(ctx, attempt, intentID, sig, blockhash).Scan(&id)
+		err := integrationDB.QueryRowContext(ctx, attempt, intentID, sig, blockhash, chainVersion(t, service.OwnerPayoutNetworkSolana)).Scan(&id)
 		return id, err
 	}
-	a1, err := signTx(t, rec.ID, attempt, intentID, strings.Repeat("5", 88), strings.Repeat("4", 44))
+	a1, err := signTx(t, rec.ID, attempt, intentID, strings.Repeat("5", 88), strings.Repeat("4", 44), chainVersion(t, service.OwnerPayoutNetworkSolana))
 	require.NoError(t, err)
 	_, err = insert(strings.Repeat("6", 88), strings.Repeat("3", 44))
 	requirePQCodeOf(t, err, "23514", "the first signature may still land")
@@ -1266,26 +1273,35 @@ func TestOwnerPayoutSolanaResign(t *testing.T) {
 	requirePQCodeOf(t, err, "23514", "expired alone never unlocks a re-sign")
 	requirePQCodeOf(t, finishTx(t, rec.ID, ""), "23514", "expired alone never unlocks a refund")
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_attempts SET state = 'broadcast' WHERE id = $1`, a1), "23001", "expired only moves to a final outcome")
-	// absent_proven: order and shape of the evidence.
+	// absent_proven: order and shape of the evidence. Attempt: lastValid
+	// 100, context slot 90; each case breaks exactly one rule of the valid
+	// evidence below.
+	const pw = `"proof_window":{"from_slot":90,"to_slot":140}`
 	for name, ev := range map[string]string{
-		"no window or sources":       `{"observed_finalized_block_height":101}`,
-		"observed = lastValid":       `{"observed_finalized_block_height":100,"proof_window":{"from_slot":90,"to_slot":140},"sources":["rpc-a"]}`,
-		"observed < lastValid":       `{"observed_finalized_block_height":"99","proof_window":{"from_slot":90,"to_slot":140},"sources":["rpc-a"]}`,
-		"observed not numeric":       `{"observed_finalized_block_height":"x101","proof_window":{"from_slot":90,"to_slot":140},"sources":["rpc-a"]}`,
-		"observed missing":           `{"proof_window":{"from_slot":90,"to_slot":140},"sources":["rpc-a"]}`,
-		"null proof_window":          `{"observed_finalized_block_height":101,"proof_window":null,"sources":["rpc-a"]}`,
-		"array proof_window":         `{"observed_finalized_block_height":101,"proof_window":[90,140],"sources":["rpc-a"]}`,
-		"from > to":                  `{"observed_finalized_block_height":101,"proof_window":{"from_slot":141,"to_slot":140},"sources":["rpc-a"]}`,
-		"to before the context slot": `{"observed_finalized_block_height":101,"proof_window":{"from_slot":10,"to_slot":89},"sources":["rpc-a"]}`,
-		"null sources":               `{"observed_finalized_block_height":101,"proof_window":{"from_slot":90,"to_slot":140},"sources":null}`,
-		"empty sources":              `{"observed_finalized_block_height":101,"proof_window":{"from_slot":90,"to_slot":140},"sources":[]}`,
-		"null source":                `{"observed_finalized_block_height":101,"proof_window":{"from_slot":90,"to_slot":140},"sources":[null]}`,
-		"empty source":               `{"observed_finalized_block_height":101,"proof_window":{"from_slot":90,"to_slot":140},"sources":["rpc-a",""]}`,
+		"no window or sources":         `{"observed_finalized_block_height":101,"observed_finalized_slot":140}`,
+		"observed = lastValid":         `{"observed_finalized_block_height":100,"observed_finalized_slot":140,` + pw + `,"sources":["rpc-a"]}`,
+		"observed < lastValid":         `{"observed_finalized_block_height":"99","observed_finalized_slot":140,` + pw + `,"sources":["rpc-a"]}`,
+		"observed not numeric":         `{"observed_finalized_block_height":"x101","observed_finalized_slot":140,` + pw + `,"sources":["rpc-a"]}`,
+		"observed missing":             `{"observed_finalized_slot":140,` + pw + `,"sources":["rpc-a"]}`,
+		"observed slot missing":        `{"observed_finalized_block_height":101,` + pw + `,"sources":["rpc-a"]}`,
+		"observed slot null":           `{"observed_finalized_block_height":101,"observed_finalized_slot":null,` + pw + `,"sources":["rpc-a"]}`,
+		"observed slot not numeric":    `{"observed_finalized_block_height":101,"observed_finalized_slot":"1.4e2",` + pw + `,"sources":["rpc-a"]}`,
+		"observed slot before context": `{"observed_finalized_block_height":101,"observed_finalized_slot":89,"proof_window":{"from_slot":80,"to_slot":140},"sources":["rpc-a"]}`,
+		"null proof_window":            `{"observed_finalized_block_height":101,"observed_finalized_slot":140,"proof_window":null,"sources":["rpc-a"]}`,
+		"array proof_window":           `{"observed_finalized_block_height":101,"observed_finalized_slot":140,"proof_window":[90,140],"sources":["rpc-a"]}`,
+		"from > to":                    `{"observed_finalized_block_height":101,"observed_finalized_slot":140,"proof_window":{"from_slot":141,"to_slot":140},"sources":["rpc-a"]}`,
+		"window starts after context":  `{"observed_finalized_block_height":101,"observed_finalized_slot":140,"proof_window":{"from_slot":95,"to_slot":160},"sources":["rpc-a"]}`,
+		"window ends before observed":  `{"observed_finalized_block_height":101,"observed_finalized_slot":140,"proof_window":{"from_slot":90,"to_slot":139},"sources":["rpc-a"]}`,
+		"to before the context slot":   `{"observed_finalized_block_height":101,"observed_finalized_slot":140,"proof_window":{"from_slot":10,"to_slot":89},"sources":["rpc-a"]}`,
+		"null sources":                 `{"observed_finalized_block_height":101,"observed_finalized_slot":140,` + pw + `,"sources":null}`,
+		"empty sources":                `{"observed_finalized_block_height":101,"observed_finalized_slot":140,` + pw + `,"sources":[]}`,
+		"null source":                  `{"observed_finalized_block_height":101,"observed_finalized_slot":140,` + pw + `,"sources":[null]}`,
+		"empty source":                 `{"observed_finalized_block_height":101,"observed_finalized_slot":140,` + pw + `,"sources":["rpc-a",""]}`,
 	} {
 		requirePQCodeOf(t, exec(`UPDATE owner_payout_attempts SET state = 'absent_proven', outcome_evidence = $2::jsonb WHERE id = $1`, a1, ev), "23514", name)
 	}
-	require.NoError(t, exec(`UPDATE owner_payout_attempts SET state = 'absent_proven',
-		outcome_evidence = '{"observed_finalized_block_height":101,"proof_window":{"from_slot":90,"to_slot":140},"sources":["rpc-a","rpc-b"]}' WHERE id = $1`, a1))
+	require.NoError(t, exec(`UPDATE owner_payout_attempts SET state = 'absent_proven', outcome_evidence = $2::jsonb WHERE id = $1`, a1,
+		`{"observed_finalized_block_height":101,"observed_finalized_slot":140,`+pw+`,"sources":["rpc-a","rpc-b"]}`))
 
 	// review → pause → resume: the next legitimate attempt signs with the
 	// new version; a signer still holding the old version is rejected.
@@ -1303,9 +1319,14 @@ func TestOwnerPayoutSolanaResign(t *testing.T) {
 	a2, err := insert(strings.Repeat("6", 88), strings.Repeat("3", 44))
 	require.NoError(t, err, "a proven-absent attempt allows a re-sign after pause and resume")
 	requirePQCodeOf(t, finishTx(t, rec.ID, ""), "23514", "the new attempt is live")
-	// Straight from signed to absent_proven, with valid evidence.
+	// Straight from signed to absent_proven: a window that skips slots
+	// 90–94 is rejected; one covering context slot 90 through the observed
+	// slot 160 is accepted.
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_attempts SET state = 'absent_proven', finalized_at = clock_timestamp(),
+		outcome_evidence = '{"observed_finalized_block_height":"150","observed_finalized_slot":"160","proof_window":{"from_slot":"95","to_slot":"160"},"sources":["rpc-a"]}' WHERE id = $1`, a2),
+		"23514", "gap between the context slot and the window")
 	require.NoError(t, exec(`UPDATE owner_payout_attempts SET state = 'absent_proven', finalized_at = clock_timestamp(),
-		outcome_evidence = '{"observed_finalized_block_height":"150","proof_window":{"from_slot":"95","to_slot":"160"},"sources":["rpc-a"]}' WHERE id = $1`, a2))
+		outcome_evidence = '{"observed_finalized_block_height":"150","observed_finalized_slot":"160","proof_window":{"from_slot":"90","to_slot":"160"},"sources":["rpc-a"]}' WHERE id = $1`, a2))
 	require.NoError(t, finishTx(t, rec.ID, ""))
 	require.True(t, payoutBalances(t, s.owner).Available.Equal(dec(t, "20")))
 }
@@ -1390,7 +1411,7 @@ func TestOwnerPayoutSettingsSwitchConcurrentFirstWrite(t *testing.T) {
 	vOff, enabled := version()
 	require.False(t, enabled)
 	require.Equal(t, vOn+1, vOff)
-	_, err = signTx(t, rec.ID, evmAttemptSQL, intentID, payoutTestTxHash+"40")
+	_, err = signTx(t, rec.ID, evmAttemptSQL, intentID, payoutTestTxHash+"40", chainVersion(t, service.OwnerPayoutNetworkArbitrum))
 	requirePQCodeOf(t, err, "23514", "switch off: no signing")
 	other := payoutOwner(t, f, "50")
 	rec2, err := repo.CreatePayoutRequest(ctx, payoutInput(other.owner, "20"))
