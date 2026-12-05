@@ -54,7 +54,8 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		SetRateLimit7d(key.RateLimit7d).
 		SetSmartSwitch(key.SmartSwitch).
 		SetSmartSwitchVersion(key.SmartSwitchVersion).
-		SetNillableMarketMaxRate(service.MarketRateString(key.MarketMaxRate))
+		SetNillableMarketMaxRate(service.MarketRateString(key.MarketMaxRate)).
+		SetNillableResaleRate(service.ResaleRateString(key.ResaleRate))
 	if key.MaxConcurrency > 0 {
 		builder.SetMaxConcurrency(key.MaxConcurrency)
 	}
@@ -144,6 +145,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 			apikey.FieldRateLimit7d,
 			apikey.FieldMaxConcurrency,
 			apikey.FieldMarketMaxRate,
+			apikey.FieldResaleRate,
 			apikey.FieldSmartSwitch,
 			apikey.FieldSmartSwitchVersion,
 		).
@@ -270,6 +272,16 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey) erro
 		builder.SetMarketMaxRate(*rate)
 	} else {
 		builder.ClearMarketMaxRate()
+	}
+	// The resale mode is immutable: the column is written only when the price
+	// of an existing resale key changes, so an ordinary save never writes it
+	// back (a concurrent old-client save cannot resurrect a stale rate).
+	if key.ResaleRateChangedOnSave {
+		if rate := service.ResaleRateString(key.ResaleRate); rate != nil {
+			builder.SetResaleRate(*rate)
+		} else {
+			builder.ClearResaleRate()
+		}
 	}
 
 	// Expiration time
@@ -488,19 +500,23 @@ func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, user
 	// the check and the move.
 	var (
 		pricing           string
+		subscriptionType  string
 		minV, maxV, stepV sql.NullString
 	)
-	if err := scanSingleRow(ctx, client, `SELECT market_pricing, market_ask_min::text, market_ask_max::text, market_ask_step::text
-		FROM groups WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, []any{newGroupID}, &pricing, &minV, &maxV, &stepV); err != nil {
+	if err := scanSingleRow(ctx, client, `SELECT market_pricing, subscription_type, market_ask_min::text, market_ask_max::text, market_ask_step::text
+		FROM groups WHERE id = $1 AND deleted_at IS NULL FOR SHARE`, []any{newGroupID}, &pricing, &subscriptionType, &minV, &maxV, &stepV); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, service.ErrGroupNotFound
 		}
 		return 0, err
 	}
 	target := &service.Group{ID: newGroupID, MarketPricing: service.NormalizeMarketPricing(pricing),
-		MarketAskMin: marketRateFromNull(minV), MarketAskMax: marketRateFromNull(maxV), MarketAskStep: marketRateFromNull(stepV)}
+		SubscriptionType: subscriptionType,
+		MarketAskMin:     marketRateFromNull(minV), MarketAskMax: marketRateFromNull(maxV), MarketAskStep: marketRateFromNull(stepV)}
+	// resale_rate is loaded under the same key-row locks so the caller can
+	// refuse moving a resale key into a subscription group.
 	rows, err := client.QueryContext(ctx, `
-		SELECT id, market_max_rate::text, smart_switch, smart_switch_version
+		SELECT id, market_max_rate::text, resale_rate::text, smart_switch, smart_switch_version
 		FROM api_keys
 		WHERE user_id = $1 AND group_id = $2 AND deleted_at IS NULL
 		ORDER BY id FOR UPDATE`, userID, oldGroupID)
@@ -513,11 +529,12 @@ func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, user
 	)
 	for rows.Next() {
 		var (
-			k      service.APIKey
-			rate   sql.NullString
-			policy []byte
+			k          service.APIKey
+			rate       sql.NullString
+			resaleRate sql.NullString
+			policy     []byte
 		)
-		if err := rows.Scan(&k.ID, &rate, &policy, &k.SmartSwitchVersion); err != nil {
+		if err := rows.Scan(&k.ID, &rate, &resaleRate, &policy, &k.SmartSwitchVersion); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
@@ -525,6 +542,9 @@ func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, user
 		gid := oldGroupID
 		k.GroupID = &gid
 		k.MarketMaxRate = marketRateFromNull(rate)
+		if resaleRate.Valid {
+			k.ResaleRate = service.ParseStoredResaleRate(&resaleRate.String)
+		}
 		if len(policy) > 0 && string(policy) != "null" {
 			var p domain.KeySmartSwitchPolicy
 			if err := json.Unmarshal(policy, &p); err != nil {
@@ -718,6 +738,7 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		UpdatedAt:           m.UpdatedAt,
 		GroupID:             m.GroupID,
 		MarketMaxRate:       service.ParseStoredMarketRate(m.MarketMaxRate),
+		ResaleRate:          service.ParseStoredResaleRate(m.ResaleRate),
 		Quota:               m.Quota,
 		QuotaUsed:           m.QuotaUsed,
 		ExpiresAt:           m.ExpiresAt,

@@ -207,23 +207,23 @@ func TestMarketAskSmartSwitchSave(t *testing.T) {
 	groups := map[int64]*Group{1: {ID: 1, Platform: PlatformAnthropic, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard}, 3: fpAskGroup(3)}
 	svc := &APIKeyService{groupRepo: smartGroupRepo{groups: groups}}
 	base, ask := int64(1), int64(3)
-	requireMarketReason(t, svc.validateSmartSwitch(ctx, user, &base, &domain.KeySmartSwitchPolicy{Enabled: false, GroupIDs: []int64{3}}),
+	requireMarketReason(t, svc.validateSmartSwitch(ctx, user, &base, &domain.KeySmartSwitchPolicy{Enabled: false, GroupIDs: []int64{3}}, false),
 		"MARKET_ASK_SMART_SWITCH_FORBIDDEN")
-	requireMarketReason(t, svc.validateSmartSwitch(ctx, user, &ask, &domain.KeySmartSwitchPolicy{Enabled: false, GroupIDs: []int64{1}}),
+	requireMarketReason(t, svc.validateSmartSwitch(ctx, user, &ask, &domain.KeySmartSwitchPolicy{Enabled: false, GroupIDs: []int64{1}}, false),
 		"MARKET_ASK_SMART_SWITCH_FORBIDDEN")
-	requireMarketReason(t, svc.validateSmartSwitch(ctx, user, &ask, &domain.KeySmartSwitchPolicy{Enabled: true, GroupIDs: []int64{1}, PaygConfirmed: true}),
+	requireMarketReason(t, svc.validateSmartSwitch(ctx, user, &ask, &domain.KeySmartSwitchPolicy{Enabled: true, GroupIDs: []int64{1}, PaygConfirmed: true}, false),
 		"MARKET_ASK_SMART_SWITCH_FORBIDDEN")
-	require.NoError(t, svc.validateSmartSwitch(ctx, user, &ask, &domain.KeySmartSwitchPolicy{Enabled: false, GroupIDs: []int64{}}),
+	require.NoError(t, svc.validateSmartSwitch(ctx, user, &ask, &domain.KeySmartSwitchPolicy{Enabled: false, GroupIDs: []int64{}}, false),
 		"a disabled empty policy is no policy")
-	require.NoError(t, svc.validateSmartSwitch(ctx, user, &ask, nil))
+	require.NoError(t, svc.validateSmartSwitch(ctx, user, &ask, nil, false))
 
 	// With the repository lookup: one query, deleted ask tiers included.
 	lookup := &askLookupGroupRepo{GroupRepository: smartGroupRepo{groups: groups}, ask: []int64{3, 77}}
 	svc = &APIKeyService{groupRepo: lookup}
-	requireMarketReason(t, svc.validateSmartSwitch(ctx, user, &base, &domain.KeySmartSwitchPolicy{Enabled: false, GroupIDs: []int64{77}}),
+	requireMarketReason(t, svc.validateSmartSwitch(ctx, user, &base, &domain.KeySmartSwitchPolicy{Enabled: false, GroupIDs: []int64{77}}, false),
 		"MARKET_ASK_SMART_SWITCH_FORBIDDEN")
 	require.Equal(t, 1, lookup.askQueries)
-	require.NoError(t, svc.validateSmartSwitch(ctx, user, &base, &domain.KeySmartSwitchPolicy{Enabled: false, GroupIDs: []int64{1}}))
+	require.NoError(t, svc.validateSmartSwitch(ctx, user, &base, &domain.KeySmartSwitchPolicy{Enabled: false, GroupIDs: []int64{1}}, false))
 }
 
 type freshKeyRepo struct {
@@ -521,7 +521,7 @@ func TestMarketAskAuthSnapshotRoundTrip(t *testing.T) {
 		Group: fpAskGroup(3)}
 	snap := svc.snapshotFromAPIKey(key)
 	require.Equal(t, apiKeyAuthSnapshotSchemaVersion, snap.SchemaVersion)
-	require.Equal(t, 9, apiKeyAuthSnapshotSchemaVersion)
+	require.Equal(t, 10, apiKeyAuthSnapshotSchemaVersion)
 	raw, err := json.Marshal(snap)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"market_max_rate":"0.45"`)

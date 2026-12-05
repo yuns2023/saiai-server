@@ -4584,6 +4584,8 @@ func (s *OpenAIGatewayService) RecordChatGPTTurnUsage(ctx context.Context, input
 	}
 
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		// Simple mode skips settlement; freeze resale columns directly.
+		freezeResaleLog(usageLog, apiKey, cost, OpenAIChatGPTTurnBillingModel, false)
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 		if s.deferredService != nil {
 			s.deferredService.ScheduleLastUsedUpdate(account.ID)
@@ -4615,6 +4617,10 @@ func (s *OpenAIGatewayService) RecordChatGPTTurnUsage(ctx context.Context, input
 	if err != nil {
 		return err
 	}
+	// applyUsageBilling froze the resale columns on the billing copy; carry them
+	// to the persisted row (the two differ only in descriptive delivery counts).
+	usageLog.ResaleRate = billingLog.ResaleRate
+	usageLog.BuyerCost = billingLog.BuyerCost
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 	return nil
 }
@@ -4777,6 +4783,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		// Simple mode skips settlement; freeze resale columns directly.
+		freezeResaleLog(usageLog, apiKey, cost, billingModel, pricingMissing)
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 		if pricingMissing {
 			s.recordUnpricedModelSuccess(ctx, billingModel)

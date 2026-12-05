@@ -1234,6 +1234,24 @@
               <StatusNoticeSettings class="mt-4 border-t border-gray-200 pt-4 dark:border-dark-700" />
             </div>
 
+            <!-- Per-key resale price: creating a resale key is refused while off -->
+            <div class="rounded-lg border border-gray-200 p-4 dark:border-dark-700">
+              <div class="flex items-center justify-between gap-4">
+                <div>
+                  <h3 class="text-sm font-medium text-gray-900 dark:text-white">
+                    {{ t('admin.settings.site.keyResale') }}
+                  </h3>
+                  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t('admin.settings.site.keyResaleHint') }}
+                  </p>
+                </div>
+                <label class="toggle">
+                  <input v-model="form.key_resale_enabled" type="checkbox" data-testid="key-resale-enabled" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+
             <!-- Community link (Telegram group) shown on ccyou where a buyer gets stuck -->
             <div>
               <label for="community-url" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -2052,6 +2070,7 @@ const form = reactive<SettingsForm>({
   client_setup_command: '',
   aitp_install_code_enabled: false,
   status_page_enabled: false,
+  key_resale_enabled: false,
   community_url: '',
   hosted_self_onboard_enabled: false,
   hosted_self_onboard_exchange_proxy_id: 0,
@@ -2087,6 +2106,11 @@ const statusPageLastRead = ref(false)
 function rememberStatusPage() {
   statusPageLastRead.value = form.status_page_enabled
 }
+// The resale switch as last returned by the server: a save sends it only when changed.
+const keyResaleLastRead = ref(false)
+function rememberKeyResale() {
+  keyResaleLastRead.value = form.key_resale_enabled
+}
 // The community link as last returned by the server: a save sends it only when edited here.
 const communityUrlLastRead = ref('')
 function rememberCommunityUrl() {
@@ -2114,6 +2138,7 @@ function marketChanges(): Partial<Pick<SettingsForm, MarketNumberKey | 'market_e
 rememberMarketNumbers()
 rememberStatusPage()
 rememberCommunityUrl()
+rememberKeyResale()
 
 /** Each market number: label and whether the server would accept it (0 is a value: cut rate and freeze days may be 0). */
 function marketFieldChecks(): Array<{ key: MarketNumberKey; label: string; ok: boolean }> {
@@ -2379,6 +2404,7 @@ async function loadSettings() {
     rememberMarketNumbers()
     rememberStatusPage()
     rememberCommunityUrl()
+    rememberKeyResale()
     settingsLoaded.value = true
     form.smtp_password = ''
     form.turnstile_secret_key = ''
@@ -2624,6 +2650,8 @@ async function saveSettings() {
       aitp_install_code_enabled: form.aitp_install_code_enabled,
       // Only when edited here: the server keeps an omitted switch (a stale tab never writes it back).
       ...(form.status_page_enabled !== statusPageLastRead.value ? { status_page_enabled: form.status_page_enabled } : {}),
+      // Same for the resale switch: an unchanged value is never sent back.
+      ...(form.key_resale_enabled !== keyResaleLastRead.value ? { key_resale_enabled: form.key_resale_enabled } : {}),
       // Same for the community link: an untouched field is never sent, so it is never cleared by a save.
       ...communityUrlChange(),
       hosted_self_onboard_enabled: form.hosted_self_onboard_enabled,
@@ -2647,6 +2675,7 @@ async function saveSettings() {
     rememberMarketNumbers()
     rememberStatusPage()
     rememberCommunityUrl()
+    rememberKeyResale()
     form.smtp_password = ''
     form.turnstile_secret_key = ''
     form.linuxdo_connect_client_secret = ''

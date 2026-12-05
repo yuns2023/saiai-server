@@ -129,6 +129,8 @@ type SystemSettings struct {
 	StatusPageEnabled      bool `json:"status_page_enabled"`
 	// Community link (Telegram group, https only); "" = hidden.
 	CommunityURL string `json:"community_url"`
+	// Per-key resale price toggle (default off).
+	KeyResaleEnabled bool `json:"key_resale_enabled"`
 }
 
 type DefaultSubscriptionSetting struct {
@@ -170,6 +172,7 @@ type PublicSettings struct {
 	AITPInstallCodeEnabled           bool             `json:"aitp_install_code_enabled"`
 	StatusPageEnabled                bool             `json:"status_page_enabled"`
 	CommunityURL                     string           `json:"community_url"`
+	KeyResaleEnabled                 bool             `json:"key_resale_enabled"`
 	Version                          string           `json:"version"`
 }
 

@@ -51,6 +51,10 @@ type CreateAPIKeyRequest struct {
 	// MarketMaxRate: the cap for a free pricing tier, a decimal string with
 	// at most 4 decimals (null = none; required on ask tiers).
 	MarketMaxRate json.RawMessage `json:"market_max_rate"`
+
+	// ResaleRate: the per-key resale price (decimal string or number in
+	// (0, 10]; absent / null = ordinary key).
+	ResaleRate json.RawMessage `json:"resale_rate"`
 }
 
 // UpdateAPIKeyRequest represents the update API key request payload
@@ -75,6 +79,11 @@ type UpdateAPIKeyRequest struct {
 
 	// MarketMaxRate: absent = keep, null or "" = clear, value = set.
 	MarketMaxRate json.RawMessage `json:"market_max_rate"`
+
+	// ResaleRate: absent = keep; the resale mode is immutable (a value on an
+	// ordinary key or an explicit null on a resale key is a 400); a value on a
+	// resale key changes its price.
+	ResaleRate json.RawMessage `json:"resale_rate"`
 }
 
 // List handles listing user's API keys with pagination
@@ -173,6 +182,7 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		ExpiresInDays:  req.ExpiresInDays,
 		MaxConcurrency: req.MaxConcurrency,
 		MarketMaxRate:  service.MarketRateInputFromJSON(req.MarketMaxRate),
+		ResaleRate:     service.ResaleRateInputFromJSON(req.ResaleRate),
 	}
 	if req.Quota != nil {
 		svcReq.Quota = *req.Quota
@@ -229,6 +239,7 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		ResetRateLimitUsage: req.ResetRateLimitUsage,
 		MaxConcurrency:      req.MaxConcurrency,
 		MarketMaxRate:       service.MarketRateInputFromJSON(req.MarketMaxRate),
+		ResaleRate:          service.ResaleRateInputFromJSON(req.ResaleRate),
 	}
 	if req.Name != "" {
 		svcReq.Name = &req.Name

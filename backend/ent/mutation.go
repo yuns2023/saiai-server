@@ -110,6 +110,7 @@ type APIKeyMutation struct {
 	key                       *string
 	name                      *string
 	market_max_rate           *string
+	resale_rate               *string
 	smart_switch              **domain.KeySmartSwitchPolicy
 	smart_switch_version      *int64
 	addsmart_switch_version   *int64
@@ -582,6 +583,55 @@ func (m *APIKeyMutation) MarketMaxRateCleared() bool {
 func (m *APIKeyMutation) ResetMarketMaxRate() {
 	m.market_max_rate = nil
 	delete(m.clearedFields, apikey.FieldMarketMaxRate)
+}
+
+// SetResaleRate sets the "resale_rate" field.
+func (m *APIKeyMutation) SetResaleRate(s string) {
+	m.resale_rate = &s
+}
+
+// ResaleRate returns the value of the "resale_rate" field in the mutation.
+func (m *APIKeyMutation) ResaleRate() (r string, exists bool) {
+	v := m.resale_rate
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResaleRate returns the old "resale_rate" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldResaleRate(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResaleRate is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResaleRate requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResaleRate: %w", err)
+	}
+	return oldValue.ResaleRate, nil
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (m *APIKeyMutation) ClearResaleRate() {
+	m.resale_rate = nil
+	m.clearedFields[apikey.FieldResaleRate] = struct{}{}
+}
+
+// ResaleRateCleared returns if the "resale_rate" field was cleared in this mutation.
+func (m *APIKeyMutation) ResaleRateCleared() bool {
+	_, ok := m.clearedFields[apikey.FieldResaleRate]
+	return ok
+}
+
+// ResetResaleRate resets all changes to the "resale_rate" field.
+func (m *APIKeyMutation) ResetResaleRate() {
+	m.resale_rate = nil
+	delete(m.clearedFields, apikey.FieldResaleRate)
 }
 
 // SetSmartSwitch sets the "smart_switch" field.
@@ -1856,7 +1906,7 @@ func (m *APIKeyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *APIKeyMutation) Fields() []string {
-	fields := make([]string, 0, 28)
+	fields := make([]string, 0, 29)
 	if m.created_at != nil {
 		fields = append(fields, apikey.FieldCreatedAt)
 	}
@@ -1880,6 +1930,9 @@ func (m *APIKeyMutation) Fields() []string {
 	}
 	if m.market_max_rate != nil {
 		fields = append(fields, apikey.FieldMarketMaxRate)
+	}
+	if m.resale_rate != nil {
+		fields = append(fields, apikey.FieldResaleRate)
 	}
 	if m.smart_switch != nil {
 		fields = append(fields, apikey.FieldSmartSwitch)
@@ -1965,6 +2018,8 @@ func (m *APIKeyMutation) Field(name string) (ent.Value, bool) {
 		return m.GroupID()
 	case apikey.FieldMarketMaxRate:
 		return m.MarketMaxRate()
+	case apikey.FieldResaleRate:
+		return m.ResaleRate()
 	case apikey.FieldSmartSwitch:
 		return m.SmartSwitch()
 	case apikey.FieldSmartSwitchVersion:
@@ -2030,6 +2085,8 @@ func (m *APIKeyMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldGroupID(ctx)
 	case apikey.FieldMarketMaxRate:
 		return m.OldMarketMaxRate(ctx)
+	case apikey.FieldResaleRate:
+		return m.OldResaleRate(ctx)
 	case apikey.FieldSmartSwitch:
 		return m.OldSmartSwitch(ctx)
 	case apikey.FieldSmartSwitchVersion:
@@ -2134,6 +2191,13 @@ func (m *APIKeyMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetMarketMaxRate(v)
+		return nil
+	case apikey.FieldResaleRate:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResaleRate(v)
 		return nil
 	case apikey.FieldSmartSwitch:
 		v, ok := value.(*domain.KeySmartSwitchPolicy)
@@ -2449,6 +2513,9 @@ func (m *APIKeyMutation) ClearedFields() []string {
 	if m.FieldCleared(apikey.FieldMarketMaxRate) {
 		fields = append(fields, apikey.FieldMarketMaxRate)
 	}
+	if m.FieldCleared(apikey.FieldResaleRate) {
+		fields = append(fields, apikey.FieldResaleRate)
+	}
 	if m.FieldCleared(apikey.FieldSmartSwitch) {
 		fields = append(fields, apikey.FieldSmartSwitch)
 	}
@@ -2495,6 +2562,9 @@ func (m *APIKeyMutation) ClearField(name string) error {
 		return nil
 	case apikey.FieldMarketMaxRate:
 		m.ClearMarketMaxRate()
+		return nil
+	case apikey.FieldResaleRate:
+		m.ClearResaleRate()
 		return nil
 	case apikey.FieldSmartSwitch:
 		m.ClearSmartSwitch()
@@ -2551,6 +2621,9 @@ func (m *APIKeyMutation) ResetField(name string) error {
 		return nil
 	case apikey.FieldMarketMaxRate:
 		m.ResetMarketMaxRate()
+		return nil
+	case apikey.FieldResaleRate:
+		m.ResetResaleRate()
 		return nil
 	case apikey.FieldSmartSwitch:
 		m.ResetSmartSwitch()
@@ -37138,6 +37211,10 @@ type UsageLogMutation struct {
 	addtotal_cost                       *float64
 	metered_cost                        *float64
 	addmetered_cost                     *float64
+	resale_rate                         *float64
+	addresale_rate                      *float64
+	buyer_cost                          *float64
+	addbuyer_cost                       *float64
 	actual_cost                         *float64
 	addactual_cost                      *float64
 	rate_multiplier                     *float64
@@ -38908,6 +38985,146 @@ func (m *UsageLogMutation) ResetMeteredCost() {
 	delete(m.clearedFields, usagelog.FieldMeteredCost)
 }
 
+// SetResaleRate sets the "resale_rate" field.
+func (m *UsageLogMutation) SetResaleRate(f float64) {
+	m.resale_rate = &f
+	m.addresale_rate = nil
+}
+
+// ResaleRate returns the value of the "resale_rate" field in the mutation.
+func (m *UsageLogMutation) ResaleRate() (r float64, exists bool) {
+	v := m.resale_rate
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResaleRate returns the old "resale_rate" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldResaleRate(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResaleRate is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResaleRate requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResaleRate: %w", err)
+	}
+	return oldValue.ResaleRate, nil
+}
+
+// AddResaleRate adds f to the "resale_rate" field.
+func (m *UsageLogMutation) AddResaleRate(f float64) {
+	if m.addresale_rate != nil {
+		*m.addresale_rate += f
+	} else {
+		m.addresale_rate = &f
+	}
+}
+
+// AddedResaleRate returns the value that was added to the "resale_rate" field in this mutation.
+func (m *UsageLogMutation) AddedResaleRate() (r float64, exists bool) {
+	v := m.addresale_rate
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (m *UsageLogMutation) ClearResaleRate() {
+	m.resale_rate = nil
+	m.addresale_rate = nil
+	m.clearedFields[usagelog.FieldResaleRate] = struct{}{}
+}
+
+// ResaleRateCleared returns if the "resale_rate" field was cleared in this mutation.
+func (m *UsageLogMutation) ResaleRateCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldResaleRate]
+	return ok
+}
+
+// ResetResaleRate resets all changes to the "resale_rate" field.
+func (m *UsageLogMutation) ResetResaleRate() {
+	m.resale_rate = nil
+	m.addresale_rate = nil
+	delete(m.clearedFields, usagelog.FieldResaleRate)
+}
+
+// SetBuyerCost sets the "buyer_cost" field.
+func (m *UsageLogMutation) SetBuyerCost(f float64) {
+	m.buyer_cost = &f
+	m.addbuyer_cost = nil
+}
+
+// BuyerCost returns the value of the "buyer_cost" field in the mutation.
+func (m *UsageLogMutation) BuyerCost() (r float64, exists bool) {
+	v := m.buyer_cost
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBuyerCost returns the old "buyer_cost" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldBuyerCost(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBuyerCost is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBuyerCost requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBuyerCost: %w", err)
+	}
+	return oldValue.BuyerCost, nil
+}
+
+// AddBuyerCost adds f to the "buyer_cost" field.
+func (m *UsageLogMutation) AddBuyerCost(f float64) {
+	if m.addbuyer_cost != nil {
+		*m.addbuyer_cost += f
+	} else {
+		m.addbuyer_cost = &f
+	}
+}
+
+// AddedBuyerCost returns the value that was added to the "buyer_cost" field in this mutation.
+func (m *UsageLogMutation) AddedBuyerCost() (r float64, exists bool) {
+	v := m.addbuyer_cost
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearBuyerCost clears the value of the "buyer_cost" field.
+func (m *UsageLogMutation) ClearBuyerCost() {
+	m.buyer_cost = nil
+	m.addbuyer_cost = nil
+	m.clearedFields[usagelog.FieldBuyerCost] = struct{}{}
+}
+
+// BuyerCostCleared returns if the "buyer_cost" field was cleared in this mutation.
+func (m *UsageLogMutation) BuyerCostCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldBuyerCost]
+	return ok
+}
+
+// ResetBuyerCost resets all changes to the "buyer_cost" field.
+func (m *UsageLogMutation) ResetBuyerCost() {
+	m.buyer_cost = nil
+	m.addbuyer_cost = nil
+	delete(m.clearedFields, usagelog.FieldBuyerCost)
+}
+
 // SetActualCost sets the "actual_cost" field.
 func (m *UsageLogMutation) SetActualCost(f float64) {
 	m.actual_cost = &f
@@ -39983,7 +40200,7 @@ func (m *UsageLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageLogMutation) Fields() []string {
-	fields := make([]string, 0, 48)
+	fields := make([]string, 0, 50)
 	if m.smart_switch != nil {
 		fields = append(fields, usagelog.FieldSmartSwitch)
 	}
@@ -40076,6 +40293,12 @@ func (m *UsageLogMutation) Fields() []string {
 	}
 	if m.metered_cost != nil {
 		fields = append(fields, usagelog.FieldMeteredCost)
+	}
+	if m.resale_rate != nil {
+		fields = append(fields, usagelog.FieldResaleRate)
+	}
+	if m.buyer_cost != nil {
+		fields = append(fields, usagelog.FieldBuyerCost)
 	}
 	if m.actual_cost != nil {
 		fields = append(fields, usagelog.FieldActualCost)
@@ -40198,6 +40421,10 @@ func (m *UsageLogMutation) Field(name string) (ent.Value, bool) {
 		return m.TotalCost()
 	case usagelog.FieldMeteredCost:
 		return m.MeteredCost()
+	case usagelog.FieldResaleRate:
+		return m.ResaleRate()
+	case usagelog.FieldBuyerCost:
+		return m.BuyerCost()
 	case usagelog.FieldActualCost:
 		return m.ActualCost()
 	case usagelog.FieldRateMultiplier:
@@ -40303,6 +40530,10 @@ func (m *UsageLogMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldTotalCost(ctx)
 	case usagelog.FieldMeteredCost:
 		return m.OldMeteredCost(ctx)
+	case usagelog.FieldResaleRate:
+		return m.OldResaleRate(ctx)
+	case usagelog.FieldBuyerCost:
+		return m.OldBuyerCost(ctx)
 	case usagelog.FieldActualCost:
 		return m.OldActualCost(ctx)
 	case usagelog.FieldRateMultiplier:
@@ -40563,6 +40794,20 @@ func (m *UsageLogMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetMeteredCost(v)
 		return nil
+	case usagelog.FieldResaleRate:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResaleRate(v)
+		return nil
+	case usagelog.FieldBuyerCost:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBuyerCost(v)
+		return nil
 	case usagelog.FieldActualCost:
 		v, ok := value.(float64)
 		if !ok {
@@ -40741,6 +40986,12 @@ func (m *UsageLogMutation) AddedFields() []string {
 	if m.addmetered_cost != nil {
 		fields = append(fields, usagelog.FieldMeteredCost)
 	}
+	if m.addresale_rate != nil {
+		fields = append(fields, usagelog.FieldResaleRate)
+	}
+	if m.addbuyer_cost != nil {
+		fields = append(fields, usagelog.FieldBuyerCost)
+	}
 	if m.addactual_cost != nil {
 		fields = append(fields, usagelog.FieldActualCost)
 	}
@@ -40813,6 +41064,10 @@ func (m *UsageLogMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedTotalCost()
 	case usagelog.FieldMeteredCost:
 		return m.AddedMeteredCost()
+	case usagelog.FieldResaleRate:
+		return m.AddedResaleRate()
+	case usagelog.FieldBuyerCost:
+		return m.AddedBuyerCost()
 	case usagelog.FieldActualCost:
 		return m.AddedActualCost()
 	case usagelog.FieldRateMultiplier:
@@ -40961,6 +41216,20 @@ func (m *UsageLogMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddMeteredCost(v)
 		return nil
+	case usagelog.FieldResaleRate:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddResaleRate(v)
+		return nil
+	case usagelog.FieldBuyerCost:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBuyerCost(v)
+		return nil
 	case usagelog.FieldActualCost:
 		v, ok := value.(float64)
 		if !ok {
@@ -41078,6 +41347,12 @@ func (m *UsageLogMutation) ClearedFields() []string {
 	if m.FieldCleared(usagelog.FieldMeteredCost) {
 		fields = append(fields, usagelog.FieldMeteredCost)
 	}
+	if m.FieldCleared(usagelog.FieldResaleRate) {
+		fields = append(fields, usagelog.FieldResaleRate)
+	}
+	if m.FieldCleared(usagelog.FieldBuyerCost) {
+		fields = append(fields, usagelog.FieldBuyerCost)
+	}
 	if m.FieldCleared(usagelog.FieldAccountRateMultiplier) {
 		fields = append(fields, usagelog.FieldAccountRateMultiplier)
 	}
@@ -41151,6 +41426,12 @@ func (m *UsageLogMutation) ClearField(name string) error {
 		return nil
 	case usagelog.FieldMeteredCost:
 		m.ClearMeteredCost()
+		return nil
+	case usagelog.FieldResaleRate:
+		m.ClearResaleRate()
+		return nil
+	case usagelog.FieldBuyerCost:
+		m.ClearBuyerCost()
 		return nil
 	case usagelog.FieldAccountRateMultiplier:
 		m.ClearAccountRateMultiplier()
@@ -41273,6 +41554,12 @@ func (m *UsageLogMutation) ResetField(name string) error {
 		return nil
 	case usagelog.FieldMeteredCost:
 		m.ResetMeteredCost()
+		return nil
+	case usagelog.FieldResaleRate:
+		m.ResetResaleRate()
+		return nil
+	case usagelog.FieldBuyerCost:
+		m.ResetBuyerCost()
 		return nil
 	case usagelog.FieldActualCost:
 		m.ResetActualCost()

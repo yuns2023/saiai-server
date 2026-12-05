@@ -76,6 +76,10 @@ const (
 	FieldTotalCost = "total_cost"
 	// FieldMeteredCost holds the string denoting the metered_cost field in the database.
 	FieldMeteredCost = "metered_cost"
+	// FieldResaleRate holds the string denoting the resale_rate field in the database.
+	FieldResaleRate = "resale_rate"
+	// FieldBuyerCost holds the string denoting the buyer_cost field in the database.
+	FieldBuyerCost = "buyer_cost"
 	// FieldActualCost holds the string denoting the actual_cost field in the database.
 	FieldActualCost = "actual_cost"
 	// FieldRateMultiplier holds the string denoting the rate_multiplier field in the database.
@@ -193,6 +197,8 @@ var Columns = []string{
 	FieldCacheReadCost,
 	FieldTotalCost,
 	FieldMeteredCost,
+	FieldResaleRate,
+	FieldBuyerCost,
 	FieldActualCost,
 	FieldRateMultiplier,
 	FieldModelRateMultiplier,
@@ -430,6 +436,16 @@ func ByTotalCost(opts ...sql.OrderTermOption) OrderOption {
 // ByMeteredCost orders the results by the metered_cost field.
 func ByMeteredCost(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldMeteredCost, opts...).ToFunc()
+}
+
+// ByResaleRate orders the results by the resale_rate field.
+func ByResaleRate(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldResaleRate, opts...).ToFunc()
+}
+
+// ByBuyerCost orders the results by the buyer_cost field.
+func ByBuyerCost(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBuyerCost, opts...).ToFunc()
 }
 
 // ByActualCost orders the results by the actual_cost field.

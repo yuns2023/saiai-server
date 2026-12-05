@@ -192,17 +192,17 @@ func TestSmartSwitchExhaustedReasons(t *testing.T) {
 
 func TestSmartSwitchPolicyValidation(t *testing.T) {
 	svc, key, _ := smartFixture()
-	require.NoError(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, key.SmartSwitch))
+	require.NoError(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, key.SmartSwitch, false))
 	for _, ids := range [][]int64{{}, {1, 1}, {0}, {-1}} {
 		policy := key.SmartSwitch.Clone()
 		policy.GroupIDs = ids
-		require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, policy), ErrSmartSwitchInvalid)
+		require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, policy, false), ErrSmartSwitchInvalid)
 	}
 	policy := key.SmartSwitch.Clone()
 	policy.PaygConfirmed = false
-	require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, policy), ErrSmartSwitchInvalid)
+	require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, policy, false), ErrSmartSwitchInvalid)
 	svc.groupRepo.(smartGroupRepo).groups[2].Platform = PlatformOpenAI
-	require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, key.SmartSwitch), ErrSmartSwitchInvalid)
+	require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, key.SmartSwitch, false), ErrSmartSwitchInvalid)
 }
 
 func TestSmartSwitchRecordsActualGroupAndPaidBudget(t *testing.T) {
@@ -289,4 +289,49 @@ func TestSmartSwitchCanBeDisabledWhenOriginalGroupIsUnavailable(t *testing.T) {
 		require.False(t, repo.saved.SmartSwitch.Enabled)
 		require.Equal(t, int64(3), repo.saved.SmartSwitch.Version)
 	}
+}
+
+// A resale key may never land on a subscription group, so a subscription
+// candidate is skipped at selection time even if it was valid when the policy
+// was saved (an admin can convert a candidate into a subscription group later).
+func TestSmartSwitchResaleSkipsSubscriptionCandidate(t *testing.T) {
+	svc, key, _ := smartFixture()
+	rate, ok := ParseResaleRate("0.3")
+	require.True(t, ok)
+	key.ResaleRate = &rate
+	gid := int64(2) // a resale key binds a standard group, not the subscription one
+	key.GroupID = &gid
+	key.Group = svc.groupRepo.(smartGroupRepo).groups[2]
+
+	result, err := svc.SelectSmartSwitchGroup(context.Background(), key, "claude-sonnet", nil, &SubscriptionService{})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), *result.Key.GroupID) // subscription candidate 1 skipped
+	require.Nil(t, result.Subscription)
+}
+
+// The resale rate is frozen at authentication; the DB re-read during smart
+// switching decides the resale mode (candidate filtering) but never changes the
+// rate carried to settlement.
+func TestSmartSwitchKeepsFrozenResaleRate(t *testing.T) {
+	svc, key, _ := smartFixture()
+	gid := int64(2) // standard base for a resale key
+	key.GroupID = &gid
+	key.Group = svc.groupRepo.(smartGroupRepo).groups[2]
+	snapRate, ok := ParseResaleRate("0.3")
+	require.True(t, ok)
+	key.ResaleRate = &snapRate
+
+	// The fresh row (DB re-read) carries a changed price 0.5.
+	fresh := *key
+	dbRate, ok := ParseResaleRate("0.5")
+	require.True(t, ok)
+	fresh.ResaleRate = &dbRate
+	svc.apiKeyRepo = smartKeyRepo{key: &fresh}
+
+	result, err := svc.SelectSmartSwitchGroup(context.Background(), key, "claude-sonnet", nil, &SubscriptionService{})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), *result.Key.GroupID) // subscription candidate 1 skipped (resale mode)
+	require.NotNil(t, result.Key.ResaleRate)
+	f, _ := result.Key.ResaleRate.Float64()
+	require.InDelta(t, 0.3, f, 1e-9) // frozen snapshot rate, not the DB 0.5
 }

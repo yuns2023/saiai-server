@@ -1739,6 +1739,35 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 		return
 	}
 
+	// A resale key shows only buyer-facing amounts and must never fall back to
+	// the owner-facing response. The resale mode is decided from the
+	// authoritative store (not the possibly stale auth snapshot): the key row is
+	// read by primary key for every request, so the DB is the source of truth (a
+	// key the snapshot missed as resale still gets the buyer view). Any failure
+	// to confirm (no usage service, read error, missing row, or a snapshot that
+	// says resale while the DB disagrees) fails closed with 503 rather than
+	// leaking the owner's balance. A missing usage service is a misconfiguration
+	// (never production), so it 503s for every key rather than guessing.
+	if h.usageService == nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "usage data is unavailable")
+		return
+	}
+	view, err := h.usageService.GetAPIKeyAuthoritativeUsage(c.Request.Context(), apiKey.ID)
+	if err != nil || view == nil || !view.Found {
+		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "usage data is unavailable")
+		return
+	}
+	if view.ResaleRate != nil {
+		h.resaleUsage(c, apiKey, subject, view)
+		return
+	}
+	// The DB says ordinary. A snapshot that says resale is a contradiction;
+	// never serve the owner view for it.
+	if apiKey.ResaleRate != nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "usage data is unavailable")
+		return
+	}
+
 	if h.usageView(c, apiKey, subject) {
 		return
 	}
@@ -2597,6 +2626,20 @@ func (h *GatewayHandler) errorResponse(c *gin.Context, status int, errType, mess
 		"type": "error",
 		"error": gin.H{
 			"type":    errType,
+			"message": message,
+		},
+	})
+}
+
+// errorResponseCode is errorResponse plus a stable machine code the client can
+// branch on (error.code), independent of the human message.
+func (h *GatewayHandler) errorResponseCode(c *gin.Context, status int, errType, code, message string) {
+	message = service.ClientSafeUpstreamErrorMessage(service.ClientBrandFromGin(c), message)
+	c.JSON(status, gin.H{
+		"type": "error",
+		"error": gin.H{
+			"type":    errType,
+			"code":    code,
 			"message": message,
 		},
 	})

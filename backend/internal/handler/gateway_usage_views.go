@@ -84,7 +84,7 @@ func (h *GatewayHandler) usageView(c *gin.Context, apiKey *service.APIKey, subje
 	case usageViewAnalytics:
 		h.usageAnalyticsView(c, apiKey, subject)
 	case usageViewRecords:
-		h.usageRecordsView(c, apiKey, subject)
+		h.usageRecordsView(c, apiKey, subject, false)
 	default:
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "invalid view, use analytics or records")
 	}
@@ -203,7 +203,7 @@ func openUsageRecordsCursor(secret, token string) (usageRecordsCursor, error) {
 	return cur, nil
 }
 
-func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey, subject middleware2.AuthSubject) {
+func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, resale bool) {
 	secret := ""
 	if h.cfg != nil {
 		secret = h.cfg.JWT.Secret
@@ -211,6 +211,21 @@ func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey
 	if strings.TrimSpace(secret) == "" {
 		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "paging is unavailable")
 		return
+	}
+	// A resale key may never filter records by group_id or billing_type
+	// (owner-scoped). Refuse the parameter before any parsing, present at all
+	// (even empty or invalid), so the machine code is returned rather than a
+	// generic parse error.
+	if resale {
+		query := c.Request.URL.Query()
+		if _, ok := query["group_id"]; ok {
+			h.errorResponseCode(c, http.StatusBadRequest, "invalid_request_error", resaleViewNotAvailableCode, resaleViewNotAvailableMsg)
+			return
+		}
+		if _, ok := query["billing_type"]; ok {
+			h.errorResponseCode(c, http.StatusBadRequest, "invalid_request_error", resaleViewNotAvailableCode, resaleViewNotAvailableMsg)
+			return
+		}
 	}
 	cursorValues, hasCursor := c.Request.URL.Query()["cursor"]
 	token := ""
@@ -274,6 +289,16 @@ func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey
 		}
 	}
 
+	// Buyer rows only, and never a group_id / billing_type restored from a
+	// cursor (the parameter form was already refused above).
+	if resale {
+		q.ResaleOnly = true
+		if q.GroupID > 0 || q.BillingType != nil {
+			h.errorResponseCode(c, http.StatusBadRequest, "invalid_request_error", resaleViewNotAvailableCode, resaleViewNotAvailableMsg)
+			return
+		}
+	}
+
 	logs, err := h.usageService.ListUserUsageRecordsPage(c.Request.Context(), q, after, limit+1)
 	if err != nil {
 		h.usageViewServiceError(c, err, usageViewRecords)
@@ -283,15 +308,22 @@ func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey
 	if hasMore {
 		logs = logs[:limit]
 	}
-	records := make([]publicUsageRecord, 0, len(logs))
-	for i, base := range publicKeyUsageRecords(logs) {
-		var effort *string
-		if logs[i].ReasoningEffort != nil {
-			if v := strings.ToLower(strings.TrimSpace(*logs[i].ReasoningEffort)); v != "" {
-				effort = &v
+	var records any
+	if resale {
+		// The buyer whitelist: buyer_cost as actual_cost, no owner cost.
+		records = resaleBuyerRecords(logs)
+	} else {
+		rows := make([]publicUsageRecord, 0, len(logs))
+		for i, base := range publicKeyUsageRecords(logs) {
+			var effort *string
+			if logs[i].ReasoningEffort != nil {
+				if v := strings.ToLower(strings.TrimSpace(*logs[i].ReasoningEffort)); v != "" {
+					effort = &v
+				}
 			}
+			rows = append(rows, publicUsageRecord{publicKeyUsageRecord: base, ReasoningEffort: effort})
 		}
-		records = append(records, publicUsageRecord{publicKeyUsageRecord: base, ReasoningEffort: effort})
+		records = rows
 	}
 
 	var next *string

@@ -115,6 +115,20 @@ func (_c *APIKeyCreate) SetNillableMarketMaxRate(v *string) *APIKeyCreate {
 	return _c
 }
 
+// SetResaleRate sets the "resale_rate" field.
+func (_c *APIKeyCreate) SetResaleRate(v string) *APIKeyCreate {
+	_c.mutation.SetResaleRate(v)
+	return _c
+}
+
+// SetNillableResaleRate sets the "resale_rate" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableResaleRate(v *string) *APIKeyCreate {
+	if v != nil {
+		_c.SetResaleRate(*v)
+	}
+	return _c
+}
+
 // SetSmartSwitch sets the "smart_switch" field.
 func (_c *APIKeyCreate) SetSmartSwitch(v *domain.KeySmartSwitchPolicy) *APIKeyCreate {
 	_c.mutation.SetSmartSwitch(v)
@@ -635,6 +649,10 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 		_spec.SetField(apikey.FieldMarketMaxRate, field.TypeString, value)
 		_node.MarketMaxRate = &value
 	}
+	if value, ok := _c.mutation.ResaleRate(); ok {
+		_spec.SetField(apikey.FieldResaleRate, field.TypeString, value)
+		_node.ResaleRate = &value
+	}
 	if value, ok := _c.mutation.SmartSwitch(); ok {
 		_spec.SetField(apikey.FieldSmartSwitch, field.TypeJSON, value)
 		_node.SmartSwitch = value
@@ -932,6 +950,24 @@ func (u *APIKeyUpsert) UpdateMarketMaxRate() *APIKeyUpsert {
 // ClearMarketMaxRate clears the value of the "market_max_rate" field.
 func (u *APIKeyUpsert) ClearMarketMaxRate() *APIKeyUpsert {
 	u.SetNull(apikey.FieldMarketMaxRate)
+	return u
+}
+
+// SetResaleRate sets the "resale_rate" field.
+func (u *APIKeyUpsert) SetResaleRate(v string) *APIKeyUpsert {
+	u.Set(apikey.FieldResaleRate, v)
+	return u
+}
+
+// UpdateResaleRate sets the "resale_rate" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateResaleRate() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldResaleRate)
+	return u
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (u *APIKeyUpsert) ClearResaleRate() *APIKeyUpsert {
+	u.SetNull(apikey.FieldResaleRate)
 	return u
 }
 
@@ -1450,6 +1486,27 @@ func (u *APIKeyUpsertOne) UpdateMarketMaxRate() *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) ClearMarketMaxRate() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearMarketMaxRate()
+	})
+}
+
+// SetResaleRate sets the "resale_rate" field.
+func (u *APIKeyUpsertOne) SetResaleRate(v string) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetResaleRate(v)
+	})
+}
+
+// UpdateResaleRate sets the "resale_rate" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateResaleRate() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateResaleRate()
+	})
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (u *APIKeyUpsertOne) ClearResaleRate() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearResaleRate()
 	})
 }
 
@@ -2193,6 +2250,27 @@ func (u *APIKeyUpsertBulk) UpdateMarketMaxRate() *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) ClearMarketMaxRate() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearMarketMaxRate()
+	})
+}
+
+// SetResaleRate sets the "resale_rate" field.
+func (u *APIKeyUpsertBulk) SetResaleRate(v string) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetResaleRate(v)
+	})
+}
+
+// UpdateResaleRate sets the "resale_rate" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateResaleRate() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateResaleRate()
+	})
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (u *APIKeyUpsertBulk) ClearResaleRate() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.ClearResaleRate()
 	})
 }
 

@@ -59,6 +59,17 @@ type UsageLogRepository interface {
 	// User dashboard stats
 	GetUserDashboardStats(ctx context.Context, userID int64) (*usagestats.UserDashboardStats, error)
 	GetAPIKeyDashboardStats(ctx context.Context, apiKeyID int64) (*usagestats.UserDashboardStats, error)
+	// GetAPIKeyAuthoritativeUsage reads an API key's resale mode and limit
+	// fields authoritatively by primary key (found=false when the row is
+	// missing). A resale key has a non-nil ResaleRate.
+	GetAPIKeyAuthoritativeUsage(ctx context.Context, apiKeyID int64) (*usagestats.APIKeyAuthoritativeUsage, error)
+	// GetAPIKeyResaleUsage returns a resale key's buyer-facing summaries and
+	// per-model stats (computed from usage_logs.buyer_cost over rows with a
+	// non-null resale_rate).
+	GetAPIKeyResaleUsage(ctx context.Context, apiKeyID int64, startTime, endTime time.Time) (*usagestats.ResaleBuyerUsage, error)
+	// ListAPIKeyResaleRecords returns one page of a resale key's buyer-visible
+	// rows (resale_rate IS NOT NULL) plus the total count.
+	ListAPIKeyResaleRecords(ctx context.Context, apiKeyID int64, startTime, endTime time.Time, limit, offset int) ([]UsageLog, int64, error)
 	GetUserUsageTrendByUserID(ctx context.Context, userID int64, startTime, endTime time.Time, granularity string) ([]usagestats.TrendDataPoint, error)
 	GetUserModelStats(ctx context.Context, userID int64, startTime, endTime time.Time) ([]usagestats.ModelStat, error)
 	GetUserDashboardStatsWithFilters(ctx context.Context, userID, apiKeyID, groupID int64) (*usagestats.UserDashboardStats, error)

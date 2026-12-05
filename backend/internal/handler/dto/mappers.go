@@ -88,6 +88,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		Name:                k.Name,
 		GroupID:             k.GroupID,
 		MarketMaxRate:       service.MarketRateString(k.MarketMaxRate),
+		ResaleRate:          service.ResaleRateString(k.ResaleRate),
 		Status:              k.Status,
 		IPWhitelist:         k.IPWhitelist,
 		IPBlacklist:         k.IPBlacklist,

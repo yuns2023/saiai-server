@@ -103,53 +103,53 @@ func init() {
 		}
 	}()
 	// apikeyDescSmartSwitchVersion is the schema descriptor for smart_switch_version field.
-	apikeyDescSmartSwitchVersion := apikeyFields[6].Descriptor()
+	apikeyDescSmartSwitchVersion := apikeyFields[7].Descriptor()
 	// apikey.DefaultSmartSwitchVersion holds the default value on creation for the smart_switch_version field.
 	apikey.DefaultSmartSwitchVersion = apikeyDescSmartSwitchVersion.Default.(int64)
 	// apikeyDescSmartSwitchPaygUsed is the schema descriptor for smart_switch_payg_used field.
-	apikeyDescSmartSwitchPaygUsed := apikeyFields[7].Descriptor()
+	apikeyDescSmartSwitchPaygUsed := apikeyFields[8].Descriptor()
 	// apikey.DefaultSmartSwitchPaygUsed holds the default value on creation for the smart_switch_payg_used field.
 	apikey.DefaultSmartSwitchPaygUsed = apikeyDescSmartSwitchPaygUsed.Default.(float64)
 	// apikeyDescStatus is the schema descriptor for status field.
-	apikeyDescStatus := apikeyFields[8].Descriptor()
+	apikeyDescStatus := apikeyFields[9].Descriptor()
 	// apikey.DefaultStatus holds the default value on creation for the status field.
 	apikey.DefaultStatus = apikeyDescStatus.Default.(string)
 	// apikey.StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	apikey.StatusValidator = apikeyDescStatus.Validators[0].(func(string) error)
 	// apikeyDescQuota is the schema descriptor for quota field.
-	apikeyDescQuota := apikeyFields[12].Descriptor()
+	apikeyDescQuota := apikeyFields[13].Descriptor()
 	// apikey.DefaultQuota holds the default value on creation for the quota field.
 	apikey.DefaultQuota = apikeyDescQuota.Default.(float64)
 	// apikeyDescQuotaUsed is the schema descriptor for quota_used field.
-	apikeyDescQuotaUsed := apikeyFields[13].Descriptor()
+	apikeyDescQuotaUsed := apikeyFields[14].Descriptor()
 	// apikey.DefaultQuotaUsed holds the default value on creation for the quota_used field.
 	apikey.DefaultQuotaUsed = apikeyDescQuotaUsed.Default.(float64)
 	// apikeyDescMaxConcurrency is the schema descriptor for max_concurrency field.
-	apikeyDescMaxConcurrency := apikeyFields[15].Descriptor()
+	apikeyDescMaxConcurrency := apikeyFields[16].Descriptor()
 	// apikey.DefaultMaxConcurrency holds the default value on creation for the max_concurrency field.
 	apikey.DefaultMaxConcurrency = apikeyDescMaxConcurrency.Default.(int)
 	// apikeyDescRateLimit5h is the schema descriptor for rate_limit_5h field.
-	apikeyDescRateLimit5h := apikeyFields[16].Descriptor()
+	apikeyDescRateLimit5h := apikeyFields[17].Descriptor()
 	// apikey.DefaultRateLimit5h holds the default value on creation for the rate_limit_5h field.
 	apikey.DefaultRateLimit5h = apikeyDescRateLimit5h.Default.(float64)
 	// apikeyDescRateLimit1d is the schema descriptor for rate_limit_1d field.
-	apikeyDescRateLimit1d := apikeyFields[17].Descriptor()
+	apikeyDescRateLimit1d := apikeyFields[18].Descriptor()
 	// apikey.DefaultRateLimit1d holds the default value on creation for the rate_limit_1d field.
 	apikey.DefaultRateLimit1d = apikeyDescRateLimit1d.Default.(float64)
 	// apikeyDescRateLimit7d is the schema descriptor for rate_limit_7d field.
-	apikeyDescRateLimit7d := apikeyFields[18].Descriptor()
+	apikeyDescRateLimit7d := apikeyFields[19].Descriptor()
 	// apikey.DefaultRateLimit7d holds the default value on creation for the rate_limit_7d field.
 	apikey.DefaultRateLimit7d = apikeyDescRateLimit7d.Default.(float64)
 	// apikeyDescUsage5h is the schema descriptor for usage_5h field.
-	apikeyDescUsage5h := apikeyFields[19].Descriptor()
+	apikeyDescUsage5h := apikeyFields[20].Descriptor()
 	// apikey.DefaultUsage5h holds the default value on creation for the usage_5h field.
 	apikey.DefaultUsage5h = apikeyDescUsage5h.Default.(float64)
 	// apikeyDescUsage1d is the schema descriptor for usage_1d field.
-	apikeyDescUsage1d := apikeyFields[20].Descriptor()
+	apikeyDescUsage1d := apikeyFields[21].Descriptor()
 	// apikey.DefaultUsage1d holds the default value on creation for the usage_1d field.
 	apikey.DefaultUsage1d = apikeyDescUsage1d.Default.(float64)
 	// apikeyDescUsage7d is the schema descriptor for usage_7d field.
-	apikeyDescUsage7d := apikeyFields[21].Descriptor()
+	apikeyDescUsage7d := apikeyFields[22].Descriptor()
 	// apikey.DefaultUsage7d holds the default value on creation for the usage_7d field.
 	apikey.DefaultUsage7d = apikeyDescUsage7d.Default.(float64)
 	accesslevelFields := schema.AccessLevel{}.Fields()
@@ -1604,59 +1604,59 @@ func init() {
 	// usagelog.DefaultTotalCost holds the default value on creation for the total_cost field.
 	usagelog.DefaultTotalCost = usagelogDescTotalCost.Default.(float64)
 	// usagelogDescActualCost is the schema descriptor for actual_cost field.
-	usagelogDescActualCost := usagelogFields[31].Descriptor()
+	usagelogDescActualCost := usagelogFields[33].Descriptor()
 	// usagelog.DefaultActualCost holds the default value on creation for the actual_cost field.
 	usagelog.DefaultActualCost = usagelogDescActualCost.Default.(float64)
 	// usagelogDescRateMultiplier is the schema descriptor for rate_multiplier field.
-	usagelogDescRateMultiplier := usagelogFields[32].Descriptor()
+	usagelogDescRateMultiplier := usagelogFields[34].Descriptor()
 	// usagelog.DefaultRateMultiplier holds the default value on creation for the rate_multiplier field.
 	usagelog.DefaultRateMultiplier = usagelogDescRateMultiplier.Default.(float64)
 	// usagelogDescModelRateMultiplier is the schema descriptor for model_rate_multiplier field.
-	usagelogDescModelRateMultiplier := usagelogFields[33].Descriptor()
+	usagelogDescModelRateMultiplier := usagelogFields[35].Descriptor()
 	// usagelog.DefaultModelRateMultiplier holds the default value on creation for the model_rate_multiplier field.
 	usagelog.DefaultModelRateMultiplier = usagelogDescModelRateMultiplier.Default.(float64)
 	// usagelogDescAccountPaygDiscountMultiplier is the schema descriptor for account_payg_discount_multiplier field.
-	usagelogDescAccountPaygDiscountMultiplier := usagelogFields[34].Descriptor()
+	usagelogDescAccountPaygDiscountMultiplier := usagelogFields[36].Descriptor()
 	// usagelog.DefaultAccountPaygDiscountMultiplier holds the default value on creation for the account_payg_discount_multiplier field.
 	usagelog.DefaultAccountPaygDiscountMultiplier = usagelogDescAccountPaygDiscountMultiplier.Default.(float64)
 	// usagelogDescUserPaygDiscountMultiplier is the schema descriptor for user_payg_discount_multiplier field.
-	usagelogDescUserPaygDiscountMultiplier := usagelogFields[35].Descriptor()
+	usagelogDescUserPaygDiscountMultiplier := usagelogFields[37].Descriptor()
 	// usagelog.DefaultUserPaygDiscountMultiplier holds the default value on creation for the user_payg_discount_multiplier field.
 	usagelog.DefaultUserPaygDiscountMultiplier = usagelogDescUserPaygDiscountMultiplier.Default.(float64)
 	// usagelogDescBillingType is the schema descriptor for billing_type field.
-	usagelogDescBillingType := usagelogFields[37].Descriptor()
+	usagelogDescBillingType := usagelogFields[39].Descriptor()
 	// usagelog.DefaultBillingType holds the default value on creation for the billing_type field.
 	usagelog.DefaultBillingType = usagelogDescBillingType.Default.(int8)
 	// usagelogDescStream is the schema descriptor for stream field.
-	usagelogDescStream := usagelogFields[38].Descriptor()
+	usagelogDescStream := usagelogFields[40].Descriptor()
 	// usagelog.DefaultStream holds the default value on creation for the stream field.
 	usagelog.DefaultStream = usagelogDescStream.Default.(bool)
 	// usagelogDescUserAgent is the schema descriptor for user_agent field.
-	usagelogDescUserAgent := usagelogFields[41].Descriptor()
+	usagelogDescUserAgent := usagelogFields[43].Descriptor()
 	// usagelog.UserAgentValidator is a validator for the "user_agent" field. It is called by the builders before save.
 	usagelog.UserAgentValidator = usagelogDescUserAgent.Validators[0].(func(string) error)
 	// usagelogDescIPAddress is the schema descriptor for ip_address field.
-	usagelogDescIPAddress := usagelogFields[42].Descriptor()
+	usagelogDescIPAddress := usagelogFields[44].Descriptor()
 	// usagelog.IPAddressValidator is a validator for the "ip_address" field. It is called by the builders before save.
 	usagelog.IPAddressValidator = usagelogDescIPAddress.Validators[0].(func(string) error)
 	// usagelogDescImageCount is the schema descriptor for image_count field.
-	usagelogDescImageCount := usagelogFields[43].Descriptor()
+	usagelogDescImageCount := usagelogFields[45].Descriptor()
 	// usagelog.DefaultImageCount holds the default value on creation for the image_count field.
 	usagelog.DefaultImageCount = usagelogDescImageCount.Default.(int)
 	// usagelogDescImageSize is the schema descriptor for image_size field.
-	usagelogDescImageSize := usagelogFields[44].Descriptor()
+	usagelogDescImageSize := usagelogFields[46].Descriptor()
 	// usagelog.ImageSizeValidator is a validator for the "image_size" field. It is called by the builders before save.
 	usagelog.ImageSizeValidator = usagelogDescImageSize.Validators[0].(func(string) error)
 	// usagelogDescMediaType is the schema descriptor for media_type field.
-	usagelogDescMediaType := usagelogFields[45].Descriptor()
+	usagelogDescMediaType := usagelogFields[47].Descriptor()
 	// usagelog.MediaTypeValidator is a validator for the "media_type" field. It is called by the builders before save.
 	usagelog.MediaTypeValidator = usagelogDescMediaType.Validators[0].(func(string) error)
 	// usagelogDescCacheTTLOverridden is the schema descriptor for cache_ttl_overridden field.
-	usagelogDescCacheTTLOverridden := usagelogFields[46].Descriptor()
+	usagelogDescCacheTTLOverridden := usagelogFields[48].Descriptor()
 	// usagelog.DefaultCacheTTLOverridden holds the default value on creation for the cache_ttl_overridden field.
 	usagelog.DefaultCacheTTLOverridden = usagelogDescCacheTTLOverridden.Default.(bool)
 	// usagelogDescCreatedAt is the schema descriptor for created_at field.
-	usagelogDescCreatedAt := usagelogFields[47].Descriptor()
+	usagelogDescCreatedAt := usagelogFields[49].Descriptor()
 	// usagelog.DefaultCreatedAt holds the default value on creation for the created_at field.
 	usagelog.DefaultCreatedAt = usagelogDescCreatedAt.Default.(func() time.Time)
 	userMixin := schema.User{}.Mixin()

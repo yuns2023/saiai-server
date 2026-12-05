@@ -17,7 +17,7 @@ var (
 	ErrSmartSwitchUnavailable = infraerrors.ServiceUnavailable("SMART_SWITCH_UNAVAILABLE", "No eligible group in the smart switching policy")
 )
 
-func (s *APIKeyService) validateSmartSwitch(ctx context.Context, user *User, groupID *int64, policy *domain.KeySmartSwitchPolicy) error {
+func (s *APIKeyService) validateSmartSwitch(ctx context.Context, user *User, groupID *int64, policy *domain.KeySmartSwitchPolicy, isResale bool) error {
 	if policy != nil && policy.PaygBudgetUSD != nil && (math.IsNaN(*policy.PaygBudgetUSD) || math.IsInf(*policy.PaygBudgetUSD, 0) || *policy.PaygBudgetUSD < 0) {
 		return ErrSmartSwitchInvalid
 	}
@@ -65,6 +65,11 @@ func (s *APIKeyService) validateSmartSwitch(ctx context.Context, user *User, gro
 			return ErrGroupNotAllowed
 		}
 		if group.IsSubscriptionType() {
+			// A resale key may never land on a subscription group, so a
+			// subscription smart-switch candidate is refused.
+			if isResale {
+				return ErrKeyResaleGroupUnsupported
+			}
 			if _, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, user.ID, id); err != nil {
 				return err
 			}
@@ -151,6 +156,9 @@ func (s *APIKeyService) SelectSmartSwitchGroup(ctx context.Context, key *APIKey,
 	refreshed.Status = fresh.Status
 	refreshed.ExpiresAt = fresh.ExpiresAt
 	refreshed.SmartSwitchPaygUsed = fresh.SmartSwitchPaygUsed
+	// The resale rate stays frozen at authentication (used by settlement); the
+	// fresh row only decides the resale mode for candidate filtering below.
+	resaleMode := fresh.ResaleRate != nil
 	refreshed.SmartSwitch = fresh.SmartSwitch.Clone()
 	key = &refreshed
 	// These guards apply to the identity, never to individual candidates.
@@ -232,6 +240,13 @@ func (s *APIKeyService) SelectSmartSwitchGroup(ctx context.Context, key *APIKey,
 		}
 		if model != "" && group.IsModelBlocked(model) {
 			skipped = append(skipped, "model_unavailable")
+			continue
+		}
+		// A resale key may never land on a subscription group. An admin can turn
+		// a candidate into a subscription group after the policy was validated,
+		// so the candidate is skipped here at selection time as well.
+		if group.IsSubscriptionType() && resaleMode {
+			skipped = append(skipped, "resale_group_unsupported")
 			continue
 		}
 		var sub *UserSubscription

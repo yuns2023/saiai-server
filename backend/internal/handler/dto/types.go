@@ -65,7 +65,10 @@ type APIKey struct {
 	Name                string                       `json:"name"`
 	GroupID             *int64                       `json:"group_id"`
 	// MarketMaxRate: the cap for a free pricing tier (decimal string, null = none).
-	MarketMaxRate  *string    `json:"market_max_rate"`
+	MarketMaxRate *string `json:"market_max_rate"`
+	// ResaleRate: the per-key resale price (decimal string "0.3000", null =
+	// ordinary key). Read-only; admin edits never write it.
+	ResaleRate     *string    `json:"resale_rate"`
 	Status         string     `json:"status"`
 	IPWhitelist    []string   `json:"ip_whitelist"`
 	IPBlacklist    []string   `json:"ip_blacklist"`

@@ -330,6 +330,9 @@ const (
 	// its own admin route so an ordinary settings save never writes it.
 	SettingKeyStatusPageEnabled = "status_page_enabled"
 	SettingKeyStatusNotice      = "status_notice"
+	// Per-key resale price. Default off: creating a resale key is refused
+	// (existing resale keys keep serving in resale mode).
+	SettingKeyKeyResaleEnabled = "key_resale_enabled"
 
 	// Community link (Telegram group) shown on ccyou where a buyer gets stuck
 	// (see community_url.go). Default "" = shown nowhere.

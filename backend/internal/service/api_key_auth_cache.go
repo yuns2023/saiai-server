@@ -20,7 +20,10 @@ import (
 // were written with it always false (tier buyers got 503) and are rebuilt.
 // v9: api_keys.market_max_rate and groups.market_pricing /
 // market_ask_min/max/step (free pricing).
-const apiKeyAuthSnapshotSchemaVersion = 9
+// v10: api_keys.resale_rate (per-key resale price). Older snapshots lack it and
+// would decode a resale key as an ordinary one (showing the owner's balance),
+// so they are rejected.
+const apiKeyAuthSnapshotSchemaVersion = 10
 
 // APIKeyAuthSnapshot API Key 认证缓存快照（仅包含认证所需字段）
 type APIKeyAuthSnapshot struct {
@@ -53,6 +56,9 @@ type APIKeyAuthSnapshot struct {
 
 	// MarketMaxRate: the key's cap for a free pricing tier (nil = none).
 	MarketMaxRate *decimal.Decimal `json:"market_max_rate,omitempty"`
+	// ResaleRate: the per-key resale price frozen at admission (nil = ordinary
+	// key).
+	ResaleRate *decimal.Decimal `json:"resale_rate,omitempty"`
 }
 
 // APIKeyAuthUserSnapshot 用户快照

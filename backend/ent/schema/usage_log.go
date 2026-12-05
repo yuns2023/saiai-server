@@ -132,6 +132,14 @@ func (UsageLog) Fields() []ent.Field {
 			Default(0).
 			SchemaType(map[string]string{dialect.Postgres: "decimal(20,10)"}),
 		field.Float("metered_cost").Optional().Nillable().SchemaType(map[string]string{dialect.Postgres: "decimal(20,8)"}),
+		// resale_rate: the frozen resale rate of the key when this request was
+		// admitted (NULL = not produced in resale mode). Marks rows the buyer
+		// may see (migration 140).
+		field.Float("resale_rate").Optional().Nillable().SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}),
+		// buyer_cost: the pre-computed buyer-facing amount
+		// round(total_cost × group model rate × resale_rate, 8). NULL = amount
+		// unavailable; the row still counts requests/tokens for the buyer.
+		field.Float("buyer_cost").Optional().Nillable().SchemaType(map[string]string{dialect.Postgres: "decimal(20,8)"}),
 		field.Float("actual_cost").
 			Default(0).
 			SchemaType(map[string]string{dialect.Postgres: "decimal(20,10)"}),

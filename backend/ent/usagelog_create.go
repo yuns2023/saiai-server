@@ -390,6 +390,34 @@ func (_c *UsageLogCreate) SetNillableMeteredCost(v *float64) *UsageLogCreate {
 	return _c
 }
 
+// SetResaleRate sets the "resale_rate" field.
+func (_c *UsageLogCreate) SetResaleRate(v float64) *UsageLogCreate {
+	_c.mutation.SetResaleRate(v)
+	return _c
+}
+
+// SetNillableResaleRate sets the "resale_rate" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableResaleRate(v *float64) *UsageLogCreate {
+	if v != nil {
+		_c.SetResaleRate(*v)
+	}
+	return _c
+}
+
+// SetBuyerCost sets the "buyer_cost" field.
+func (_c *UsageLogCreate) SetBuyerCost(v float64) *UsageLogCreate {
+	_c.mutation.SetBuyerCost(v)
+	return _c
+}
+
+// SetNillableBuyerCost sets the "buyer_cost" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableBuyerCost(v *float64) *UsageLogCreate {
+	if v != nil {
+		_c.SetBuyerCost(*v)
+	}
+	return _c
+}
+
 // SetActualCost sets the "actual_cost" field.
 func (_c *UsageLogCreate) SetActualCost(v float64) *UsageLogCreate {
 	_c.mutation.SetActualCost(v)
@@ -1052,6 +1080,14 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.MeteredCost(); ok {
 		_spec.SetField(usagelog.FieldMeteredCost, field.TypeFloat64, value)
 		_node.MeteredCost = &value
+	}
+	if value, ok := _c.mutation.ResaleRate(); ok {
+		_spec.SetField(usagelog.FieldResaleRate, field.TypeFloat64, value)
+		_node.ResaleRate = &value
+	}
+	if value, ok := _c.mutation.BuyerCost(); ok {
+		_spec.SetField(usagelog.FieldBuyerCost, field.TypeFloat64, value)
+		_node.BuyerCost = &value
 	}
 	if value, ok := _c.mutation.ActualCost(); ok {
 		_spec.SetField(usagelog.FieldActualCost, field.TypeFloat64, value)
@@ -1807,6 +1843,54 @@ func (u *UsageLogUpsert) AddMeteredCost(v float64) *UsageLogUpsert {
 // ClearMeteredCost clears the value of the "metered_cost" field.
 func (u *UsageLogUpsert) ClearMeteredCost() *UsageLogUpsert {
 	u.SetNull(usagelog.FieldMeteredCost)
+	return u
+}
+
+// SetResaleRate sets the "resale_rate" field.
+func (u *UsageLogUpsert) SetResaleRate(v float64) *UsageLogUpsert {
+	u.Set(usagelog.FieldResaleRate, v)
+	return u
+}
+
+// UpdateResaleRate sets the "resale_rate" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateResaleRate() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldResaleRate)
+	return u
+}
+
+// AddResaleRate adds v to the "resale_rate" field.
+func (u *UsageLogUpsert) AddResaleRate(v float64) *UsageLogUpsert {
+	u.Add(usagelog.FieldResaleRate, v)
+	return u
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (u *UsageLogUpsert) ClearResaleRate() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldResaleRate)
+	return u
+}
+
+// SetBuyerCost sets the "buyer_cost" field.
+func (u *UsageLogUpsert) SetBuyerCost(v float64) *UsageLogUpsert {
+	u.Set(usagelog.FieldBuyerCost, v)
+	return u
+}
+
+// UpdateBuyerCost sets the "buyer_cost" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateBuyerCost() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldBuyerCost)
+	return u
+}
+
+// AddBuyerCost adds v to the "buyer_cost" field.
+func (u *UsageLogUpsert) AddBuyerCost(v float64) *UsageLogUpsert {
+	u.Add(usagelog.FieldBuyerCost, v)
+	return u
+}
+
+// ClearBuyerCost clears the value of the "buyer_cost" field.
+func (u *UsageLogUpsert) ClearBuyerCost() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldBuyerCost)
 	return u
 }
 
@@ -2790,6 +2874,62 @@ func (u *UsageLogUpsertOne) UpdateMeteredCost() *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) ClearMeteredCost() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearMeteredCost()
+	})
+}
+
+// SetResaleRate sets the "resale_rate" field.
+func (u *UsageLogUpsertOne) SetResaleRate(v float64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetResaleRate(v)
+	})
+}
+
+// AddResaleRate adds v to the "resale_rate" field.
+func (u *UsageLogUpsertOne) AddResaleRate(v float64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddResaleRate(v)
+	})
+}
+
+// UpdateResaleRate sets the "resale_rate" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateResaleRate() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateResaleRate()
+	})
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (u *UsageLogUpsertOne) ClearResaleRate() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearResaleRate()
+	})
+}
+
+// SetBuyerCost sets the "buyer_cost" field.
+func (u *UsageLogUpsertOne) SetBuyerCost(v float64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetBuyerCost(v)
+	})
+}
+
+// AddBuyerCost adds v to the "buyer_cost" field.
+func (u *UsageLogUpsertOne) AddBuyerCost(v float64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddBuyerCost(v)
+	})
+}
+
+// UpdateBuyerCost sets the "buyer_cost" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateBuyerCost() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateBuyerCost()
+	})
+}
+
+// ClearBuyerCost clears the value of the "buyer_cost" field.
+func (u *UsageLogUpsertOne) ClearBuyerCost() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearBuyerCost()
 	})
 }
 
@@ -3988,6 +4128,62 @@ func (u *UsageLogUpsertBulk) UpdateMeteredCost() *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) ClearMeteredCost() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearMeteredCost()
+	})
+}
+
+// SetResaleRate sets the "resale_rate" field.
+func (u *UsageLogUpsertBulk) SetResaleRate(v float64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetResaleRate(v)
+	})
+}
+
+// AddResaleRate adds v to the "resale_rate" field.
+func (u *UsageLogUpsertBulk) AddResaleRate(v float64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddResaleRate(v)
+	})
+}
+
+// UpdateResaleRate sets the "resale_rate" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateResaleRate() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateResaleRate()
+	})
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (u *UsageLogUpsertBulk) ClearResaleRate() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearResaleRate()
+	})
+}
+
+// SetBuyerCost sets the "buyer_cost" field.
+func (u *UsageLogUpsertBulk) SetBuyerCost(v float64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetBuyerCost(v)
+	})
+}
+
+// AddBuyerCost adds v to the "buyer_cost" field.
+func (u *UsageLogUpsertBulk) AddBuyerCost(v float64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddBuyerCost(v)
+	})
+}
+
+// UpdateBuyerCost sets the "buyer_cost" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateBuyerCost() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateBuyerCost()
+	})
+}
+
+// ClearBuyerCost clears the value of the "buyer_cost" field.
+func (u *UsageLogUpsertBulk) ClearBuyerCost() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearBuyerCost()
 	})
 }
 

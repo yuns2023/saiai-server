@@ -81,6 +81,7 @@ func TestAPIContracts(t *testing.T) {
 					"name": "Key One",
 					"group_id": null,
 					"market_max_rate": null,
+					"resale_rate": null,
 					"status": "active",
 					"ip_whitelist": null,
 					"ip_blacklist": null,
@@ -141,6 +142,7 @@ func TestAPIContracts(t *testing.T) {
 							"name": "Key One",
 							"group_id": null,
 							"market_max_rate": null,
+							"resale_rate": null,
 							"status": "active",
 							"ip_whitelist": null,
 							"ip_blacklist": null,
@@ -627,6 +629,7 @@ func TestAPIContracts(t *testing.T) {
 					"client_setup_command": "",
 					"aitp_install_code_enabled": false,
 					"status_page_enabled": false,
+					"key_resale_enabled": false,
 					"community_url": "",
 					"custom_menu_items": []
 				}
@@ -1685,6 +1688,18 @@ type stubUsageLogRepo struct {
 
 func newStubUsageLogRepo() *stubUsageLogRepo {
 	return &stubUsageLogRepo{userLogs: make(map[int64][]service.UsageLog)}
+}
+
+func (r *stubUsageLogRepo) GetAPIKeyAuthoritativeUsage(context.Context, int64) (*usagestats.APIKeyAuthoritativeUsage, error) {
+	return &usagestats.APIKeyAuthoritativeUsage{Found: true}, nil
+}
+
+func (r *stubUsageLogRepo) GetAPIKeyResaleUsage(context.Context, int64, time.Time, time.Time) (*usagestats.ResaleBuyerUsage, error) {
+	return &usagestats.ResaleBuyerUsage{}, nil
+}
+
+func (r *stubUsageLogRepo) ListAPIKeyResaleRecords(context.Context, int64, time.Time, time.Time, int, int) ([]service.UsageLog, int64, error) {
+	return nil, 0, nil
 }
 
 func (r *stubUsageLogRepo) SetUserLogs(userID int64, logs []service.UsageLog) {

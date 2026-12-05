@@ -77,6 +77,14 @@ func apiKeyUsageCost(p *postUsageBillingParams) float64 {
 	if p == nil || p.Cost == nil {
 		return 0
 	}
+	if p.ResaleKey {
+		// Resale keys meter in buyer dollars. An unavailable buyer cost does
+		// not increment the key counters for that request.
+		if p.ResaleBuyerCost != nil {
+			return *p.ResaleBuyerCost
+		}
+		return 0
+	}
 	if p.MeteredCost != nil {
 		return *p.MeteredCost
 	}

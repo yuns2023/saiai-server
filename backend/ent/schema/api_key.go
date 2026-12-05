@@ -51,6 +51,13 @@ func (APIKey) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			SchemaType(map[string]string{dialect.Postgres: "numeric(10,4)"}),
+		// resale_rate: the per-key resale price as a multiple of the site
+		// standard price (NUMERIC(10,4), migration 140). NULL = ordinary key;
+		// non-NULL = resale key. Exchanged as a decimal string, never a float.
+		field.String("resale_rate").
+			Optional().
+			Nillable().
+			SchemaType(map[string]string{dialect.Postgres: "numeric(10,4)"}),
 		field.JSON("smart_switch", &domain.KeySmartSwitchPolicy{}).Optional(),
 		field.Int64("smart_switch_version").Default(0),
 		field.Float("smart_switch_payg_used").SchemaType(map[string]string{dialect.Postgres: "decimal(20,8)"}).Default(0),

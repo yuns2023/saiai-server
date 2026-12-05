@@ -225,6 +225,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AITPInstallCodeEnabled:               settings.AITPInstallCodeEnabled,
 		StatusPageEnabled:                    settings.StatusPageEnabled,
 		CommunityURL:                         settings.CommunityURL,
+		KeyResaleEnabled:                     settings.KeyResaleEnabled,
 	})
 }
 
@@ -364,6 +365,8 @@ type UpdateSettingsRequest struct {
 	StatusPageEnabled *bool `json:"status_page_enabled"`
 	// Community link (Telegram group, https only, "" clears); nil = keep the stored value.
 	CommunityURL *string `json:"community_url"`
+	// Per-key resale price switch; nil = keep the stored value.
+	KeyResaleEnabled *bool `json:"key_resale_enabled"`
 }
 
 // UpdateSettings 更新系统设置
@@ -761,11 +764,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 
 	aitpInstallCodeEnabled := previousSettings.AITPInstallCodeEnabled
 	statusPageEnabled := previousSettings.StatusPageEnabled
+	keyResaleEnabled := previousSettings.KeyResaleEnabled
 	if req.AITPInstallCodeEnabled != nil {
 		aitpInstallCodeEnabled = *req.AITPInstallCodeEnabled
 	}
 	if req.StatusPageEnabled != nil {
 		statusPageEnabled = *req.StatusPageEnabled
+	}
+	if req.KeyResaleEnabled != nil {
+		keyResaleEnabled = *req.KeyResaleEnabled
 	}
 	communityURL := previousSettings.CommunityURL
 	if req.CommunityURL != nil {
@@ -856,6 +863,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		StatusPageEnabledWrite:      req.StatusPageEnabled != nil,
 		CommunityURL:                communityURL,
 		CommunityURLWrite:           req.CommunityURL != nil,
+		KeyResaleEnabled:            keyResaleEnabled,
+		KeyResaleEnabledWrite:       req.KeyResaleEnabled != nil,
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled
@@ -1007,6 +1016,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AITPInstallCodeEnabled:               updatedSettings.AITPInstallCodeEnabled,
 		StatusPageEnabled:                    updatedSettings.StatusPageEnabled,
 		CommunityURL:                         updatedSettings.CommunityURL,
+		KeyResaleEnabled:                     updatedSettings.KeyResaleEnabled,
 	})
 }
 
@@ -1145,6 +1155,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.CommunityURL != after.CommunityURL {
 		changed = append(changed, "community_url")
+	}
+	if before.KeyResaleEnabled != after.KeyResaleEnabled {
+		changed = append(changed, "key_resale_enabled")
 	}
 	if before.SiteLogo != after.SiteLogo {
 		changed = append(changed, "site_logo")

@@ -37,6 +37,8 @@ type APIKey struct {
 	GroupID *int64 `json:"group_id,omitempty"`
 	// MarketMaxRate holds the value of the "market_max_rate" field.
 	MarketMaxRate *string `json:"market_max_rate,omitempty"`
+	// ResaleRate holds the value of the "resale_rate" field.
+	ResaleRate *string `json:"resale_rate,omitempty"`
 	// SmartSwitch holds the value of the "smart_switch" field.
 	SmartSwitch *domain.KeySmartSwitchPolicy `json:"smart_switch,omitempty"`
 	// SmartSwitchVersion holds the value of the "smart_switch_version" field.
@@ -149,7 +151,7 @@ func (*APIKey) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullFloat64)
 		case apikey.FieldID, apikey.FieldUserID, apikey.FieldGroupID, apikey.FieldSmartSwitchVersion, apikey.FieldMaxConcurrency:
 			values[i] = new(sql.NullInt64)
-		case apikey.FieldKey, apikey.FieldName, apikey.FieldMarketMaxRate, apikey.FieldStatus:
+		case apikey.FieldKey, apikey.FieldName, apikey.FieldMarketMaxRate, apikey.FieldResaleRate, apikey.FieldStatus:
 			values[i] = new(sql.NullString)
 		case apikey.FieldCreatedAt, apikey.FieldUpdatedAt, apikey.FieldDeletedAt, apikey.FieldLastUsedAt, apikey.FieldExpiresAt, apikey.FieldWindow5hStart, apikey.FieldWindow1dStart, apikey.FieldWindow7dStart:
 			values[i] = new(sql.NullTime)
@@ -224,6 +226,13 @@ func (_m *APIKey) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.MarketMaxRate = new(string)
 				*_m.MarketMaxRate = value.String
+			}
+		case apikey.FieldResaleRate:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field resale_rate", values[i])
+			} else if value.Valid {
+				_m.ResaleRate = new(string)
+				*_m.ResaleRate = value.String
 			}
 		case apikey.FieldSmartSwitch:
 			if value, ok := values[i].(*[]byte); !ok {
@@ -439,6 +448,11 @@ func (_m *APIKey) String() string {
 	builder.WriteString(", ")
 	if v := _m.MarketMaxRate; v != nil {
 		builder.WriteString("market_max_rate=")
+		builder.WriteString(*v)
+	}
+	builder.WriteString(", ")
+	if v := _m.ResaleRate; v != nil {
+		builder.WriteString("resale_rate=")
 		builder.WriteString(*v)
 	}
 	builder.WriteString(", ")

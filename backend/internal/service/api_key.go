@@ -45,9 +45,18 @@ type APIKey struct {
 	// multiplier of the standard price (nil = none). Required on ask tiers,
 	// stored but ignored elsewhere.
 	MarketMaxRate *decimal.Decimal
-	Status        string
-	IPWhitelist   []string
-	IPBlacklist   []string
+	// ResaleRate: the per-key resale price as a multiple of the site standard
+	// price (nil = ordinary key; non-NULL = resale key). Frozen into the
+	// authentication snapshot and carried unchanged to settlement.
+	ResaleRate *decimal.Decimal
+	// ResaleRateChangedOnSave (transient): APIKeyRepository.Update writes the
+	// resale_rate column only when this is set, so an ordinary save never
+	// writes the column back (a concurrent old-client save cannot resurrect a
+	// stale rate).
+	ResaleRateChangedOnSave bool `json:"-"`
+	Status                  string
+	IPWhitelist             []string
+	IPBlacklist             []string
 	// 预编译的 IP 规则，用于认证热路径避免重复 ParseIP/ParseCIDR。
 	CompiledIPWhitelist *ip.CompiledIPRules `json:"-"`
 	CompiledIPBlacklist *ip.CompiledIPRules `json:"-"`

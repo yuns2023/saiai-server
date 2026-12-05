@@ -298,6 +298,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyAITPInstallCodeEnabled,
 		SettingKeyStatusPageEnabled,
 		SettingKeyCommunityURL,
+		SettingKeyKeyResaleEnabled,
 	}
 
 	settings, err := s.settingRepo.GetMultiple(ctx, keys)
@@ -353,6 +354,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AITPInstallCodeEnabled:           settings[SettingKeyAITPInstallCodeEnabled] == "true",
 		StatusPageEnabled:                settings[SettingKeyStatusPageEnabled] == "true",
 		CommunityURL:                     communityURLFromStored(settings[SettingKeyCommunityURL]),
+		KeyResaleEnabled:                 settings[SettingKeyKeyResaleEnabled] == "true",
 	}, nil
 }
 
@@ -415,6 +417,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		AITPInstallCodeEnabled           bool            `json:"aitp_install_code_enabled"`
 		StatusPageEnabled                bool            `json:"status_page_enabled"`
 		CommunityURL                     string          `json:"community_url"`
+		KeyResaleEnabled                 bool            `json:"key_resale_enabled"`
 		Version                          string          `json:"version,omitempty"`
 	}{
 		RegistrationEnabled:              settings.RegistrationEnabled,
@@ -450,6 +453,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		AITPInstallCodeEnabled:           settings.AITPInstallCodeEnabled,
 		StatusPageEnabled:                settings.StatusPageEnabled,
 		CommunityURL:                     settings.CommunityURL,
+		KeyResaleEnabled:                 settings.KeyResaleEnabled,
 		Version:                          s.version,
 	}, nil
 }
@@ -723,6 +727,9 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 	updates[SettingKeyAITPInstallCodeEnabled] = strconv.FormatBool(settings.AITPInstallCodeEnabled)
 	if settings.StatusPageEnabledWrite {
 		updates[SettingKeyStatusPageEnabled] = strconv.FormatBool(settings.StatusPageEnabled)
+	}
+	if settings.KeyResaleEnabledWrite {
+		updates[SettingKeyKeyResaleEnabled] = strconv.FormatBool(settings.KeyResaleEnabled)
 	}
 	if settings.CommunityURLWrite {
 		communityURL, err := NormalizeCommunityURL(settings.CommunityURL)
@@ -1086,6 +1093,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		AITPInstallCodeEnabled:           settings[SettingKeyAITPInstallCodeEnabled] == "true",
 		StatusPageEnabled:                settings[SettingKeyStatusPageEnabled] == "true",
 		CommunityURL:                     communityURLFromStored(settings[SettingKeyCommunityURL]),
+		KeyResaleEnabled:                 settings[SettingKeyKeyResaleEnabled] == "true",
 	}
 	applyRedeemPurchaseSystemSettings(result, settings)
 	applyHostedSelfOnboardSystemSettings(result, settings)
