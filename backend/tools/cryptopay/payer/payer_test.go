@@ -98,7 +98,7 @@ func TestSecretFileChecks(t *testing.T) {
 	if strings.Contains(fmt.Sprintf("%v %+v %#v", sk, sk, sk), hex.EncodeToString(testSecret("sol"))[:16]) {
 		t.Fatal("solana key printed")
 	}
-	if sk.Address() != base58.Encode(ed25519.NewKeyFromSeed(testSecret("sol")).Public().(ed25519.PublicKey)) {
+	if sk.Address() != base58.Encode(ed25519.NewKeyFromSeed(testSecret("sol"))[ed25519.SeedSize:]) {
 		t.Fatal("solana address mismatch")
 	}
 }
@@ -331,7 +331,7 @@ func TestSolanaVerifyRejectsMutations(t *testing.T) {
 		}
 		return raw
 	}
-	otherOwner := base58.Encode(ed25519.NewKeyFromSeed(testSecret("someone")).Public().(ed25519.PublicKey))
+	otherOwner := base58.Encode(ed25519.NewKeyFromSeed(testSecret("someone"))[ed25519.SeedSize:])
 	good, _ := s.Sign(want)
 	flipped := append([]byte(nil), good...)
 	flipped[len(flipped)-3] ^= 0x01

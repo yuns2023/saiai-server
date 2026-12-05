@@ -120,7 +120,7 @@ func parseSolanaKey(data []byte) (*SolanaKey, error) {
 	}
 	defer wipe(seed)
 	priv := ed25519.NewKeyFromSeed(seed)
-	return &SolanaKey{priv: priv, address: base58.Encode(priv.Public().(ed25519.PublicKey))}, nil
+	return &SolanaKey{priv: priv, address: base58.Encode(priv[ed25519.SeedSize:])}, nil
 }
 
 // LoadEVMKey reads an Arbitrum key file.
@@ -162,7 +162,7 @@ func Keygen(network, path string) (string, error) {
 			return "", errors.New("payer: key generation failed")
 		}
 		secret = seed
-		address = base58.Encode(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
+		address = base58.Encode(ed25519.NewKeyFromSeed(seed)[ed25519.SeedSize:])
 	default:
 		return "", fmt.Errorf("payer: unknown network %q", network)
 	}

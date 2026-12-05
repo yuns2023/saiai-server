@@ -360,7 +360,7 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 			return err
 		}
 	}
-	paused := !(gate.Enabled && key != nil && ns.ready && !gate.Frozen)
+	paused := !gate.Enabled || key == nil || !ns.ready || gate.Frozen
 	if _, err := e.store.SyncPause(ctx, ns.name, paused); err != nil {
 		return err
 	}
