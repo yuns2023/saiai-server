@@ -53,6 +53,10 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 		rpm    *redis.StringCmd
 		cost   *redis.StringCmd
 	}
+	// TIME may have used up the caller's budget: start nothing after it.
+	if ctx.Err() != nil {
+		return out
+	}
 	cmds := make([]pending, len(queries))
 	_, err := c.rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 		for i, q := range queries {

@@ -458,6 +458,10 @@ func (s *StatusPageService) failedSnapshot(now time.Time, maintenance bool) *sta
 	snap.generatedAt = good.generatedAt
 	if t0 := s.verifiedAt.Load(); t0 != nil {
 		snap.generatedAt = *t0
+	} else if first := s.firstUnverifiedAt.Load(); first != nil {
+		// Still nothing verified: the pinned first degraded time, never a
+		// later catalog or maintenance sample time.
+		snap.generatedAt = *first
 	}
 	if deadline := good.catalogAt.Add(statusCatalogTrustTTL); snap.expiresAt.After(deadline) {
 		snap.expiresAt = deadline

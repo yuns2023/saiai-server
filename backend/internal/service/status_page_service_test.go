@@ -954,3 +954,34 @@ func TestStatusReadCapAndCorruptCounters(t *testing.T) {
 		require.Equal(t, StatusTierUnknown, p.Tiers[0].State, name)
 	}
 }
+
+func TestStatusCatalogFailureKeepsPinnedColdStartTime(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 7, 0, 0, 0, time.UTC)
+	now := t0
+	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+		Tiers: []StatusSupplyTier{statusTestTier(1, statusTestListing(statusTestAccount(11)))}}}
+	svc, repo := newStatusTestService(t, supply, &statusRoomsFake{answers: map[int64]StatusDeviceRoom{11: roomError}})
+	svc.now = func() time.Time { return now }
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, t0, page.GeneratedAt, "cold start, unverified: pinned")
+
+	// Maintenance succeeds at t1 (catalog only).
+	now = t0.Add(time.Minute)
+	repo.set(SettingKeyMaintenanceModeEnabled, "true")
+	svc.settings.maintenanceCache.Store((*cachedMaintenanceStatus)(nil))
+	_, err = svc.Get(context.Background())
+	require.NoError(t, err)
+
+	// Maintenance off, the catalog read fails: still t0.
+	now = t0.Add(2 * time.Minute)
+	repo.set(SettingKeyMaintenanceModeEnabled, "false")
+	svc.settings.maintenanceCache.Store((*cachedMaintenanceStatus)(nil))
+	supply.mu.Lock()
+	supply.err = errors.New("db down")
+	supply.mu.Unlock()
+	page, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierUnknown, page.Tiers[0].State)
+	require.Equal(t, t0, page.GeneratedAt)
+}

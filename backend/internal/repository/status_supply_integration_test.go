@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -241,4 +242,43 @@ func TestStatusDeviceRoomReaderRPMAndWindowCost(t *testing.T) {
 	ttl, err := rdb.TTL(ctx, rpmKey(base+1)).Result()
 	require.NoError(t, err)
 	require.LessOrEqual(t, ttl, time.Minute, "no TTL refresh")
+}
+
+// timeThenExpire expires the caller's context right after TIME returns.
+type timeThenExpire struct {
+	cancel    context.CancelFunc
+	pipelines *atomic.Int32
+}
+
+func (h timeThenExpire) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (h timeThenExpire) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		if cmd.Name() == "time" {
+			h.cancel()
+		}
+		return err
+	}
+}
+func (h timeThenExpire) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		// Connection setup also pipelines (HELLO); count only the batches
+		// started with the caller's already-expired context.
+		if ctx.Err() != nil {
+			h.pipelines.Add(1)
+		}
+		return next(ctx, cmds)
+	}
+}
+
+func TestStatusDeviceRoomReaderStopsAfterTimeExpiresBudget(t *testing.T) {
+	rdb := testRedis(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var pipelines atomic.Int32
+	rdb.AddHook(timeThenExpire{cancel: cancel, pipelines: &pipelines})
+	cache := &identityCache{rdb: rdb}
+	got := cache.ReadStatusDeviceRoom(ctx, []service.StatusDeviceRoomQuery{{AccountID: 972_000_001, Limit: 3, RPMNeeded: true}})
+	require.Equal(t, []service.StatusDeviceRoom{{}}, got, "no reads after the budget: unknown, never zero devices")
+	require.Zero(t, pipelines.Load(), "the registry batch is not started after TIME used up the budget")
 }
