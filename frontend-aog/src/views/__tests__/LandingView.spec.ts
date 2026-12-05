@@ -26,12 +26,29 @@ describe('LandingView', () => {
 
   it('takes the headline from the visitor language, not from site_subtitle', () => {
     const w = mountLanding({ site_name: 'CCYou.dev', site_subtitle: '你的 Claude Code 专属入口', registration_enabled: true })
-    expect(w.find('h1').text()).toBe('市场价用 Claude Code')
-    expect(w.find('h1 span.whitespace-nowrap').text()).toBe('Claude Code')
+    expect(w.find('h1').text()).toBe('官方价 3%–30%，用 Claude Code')
+    expect(w.findAll('h1 span.whitespace-nowrap').map((x) => x.text())).toEqual(['3%–30%', 'Claude Code'])
     i18n.global.locale.value = 'en'
     const en = mountLanding({ site_subtitle: '你的 Claude Code 专属入口', registration_enabled: true })
-    expect(en.find('h1').text()).toBe('Claude Code at market price')
+    expect(en.find('h1').text()).toBe('Claude Code for 3–30% of the official price')
+    expect(en.findAll('h1 span.whitespace-nowrap').map((x) => x.text())).toEqual(['Claude Code', '3–30%'])
     expect(en.find('main').text()).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it('states the price range with a worked example and the Fable multiplier', () => {
+    const w = mountLanding({ registration_enabled: true })
+    expect(w.find('main > p').text()).toContain('$100')
+    expect(w.find('main > p').text()).toContain('$3–\u2060$30')
+    expect(w.find('[data-testid=landing-price-note]').text()).toContain('Fable 系列按 2.5 倍计')
+    i18n.global.locale.value = 'en'
+    const en = mountLanding({ registration_enabled: true })
+    expect(en.find('main > p').text().replace(/\u2060/g, '')).toBe(
+      "The official Claude Code client, connected straight to Anthropic's API. Usage that costs $100 at Anthropic's list price costs $3–$30 here."
+    )
+    expect(en.find('[data-testid=landing-price-note]').text()).toBe(
+      "Owners set the price in that range; your key's price cap is the most you pay. Fable models count 2.5×."
+    )
+    expect(en.find('[data-testid=landing-use]').text()).toContain('Prompts passed through as-is, nothing injected')
   })
 
   it('shows one card for users and one for account owners', () => {

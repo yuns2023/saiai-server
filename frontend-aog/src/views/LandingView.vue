@@ -5,10 +5,23 @@ import PublicLayout from '@/components/PublicLayout.vue'
 import InviteHint from '@/components/InviteHint.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { OWNER_SHARE_PERCENT } from '@/lib/siteFacts'
+import { ASK_MAX_PERCENT, ASK_MIN_PERCENT, FABLE_RATE_MULTIPLIER, OWNER_SHARE_PERCENT, PRICE_EXAMPLE_LIST_USD } from '@/lib/siteFacts'
 
 /** Product name kept on one line wherever it appears in the headline. */
 const KEEP_TOGETHER = 'Claude Code'
+
+/** Whole dollars stay whole ("$3"), anything else gets cents. */
+const usd = (n: number) => '$' + (Number.isInteger(n) ? String(n) : n.toFixed(2))
+
+/** Price figures for the headline, example and note, all from siteFacts so a figure never drifts. */
+const price = {
+  min: ASK_MIN_PERCENT,
+  max: ASK_MAX_PERCENT,
+  list: usd(PRICE_EXAMPLE_LIST_USD),
+  /** "$3–$30" with a word joiner after the dash so the range never splits across lines. */
+  example: usd((PRICE_EXAMPLE_LIST_USD * ASK_MIN_PERCENT) / 100) + '\u2013\u2060' + usd((PRICE_EXAMPLE_LIST_USD * ASK_MAX_PERCENT) / 100),
+  fable: FABLE_RATE_MULTIPLIER
+}
 
 const { t } = useI18n()
 const app = useAppStore()
@@ -19,12 +32,15 @@ const inviteOnly = computed(() => canRegister.value && app.settings?.invitation_
 /**
  * Headline from the translations, never from site_subtitle: the site serves
  * visitors in both languages and the subtitle setting holds one language only.
- * Split so "Claude Code" never breaks across lines.
+ * Split so "Claude Code" and the price range ("3–30%", "3%–30%") never
+ * break across lines.
  */
+const KEEP_PATTERN = new RegExp(`(${KEEP_TOGETHER}|\\d+%?–\\d+%)`)
 const headline = computed(() =>
-  t('landing.headline')
-    .split(KEEP_TOGETHER)
-    .flatMap((part, i) => (i === 0 ? [{ text: part, keep: false }] : [{ text: KEEP_TOGETHER, keep: true }, { text: part, keep: false }]))
+  t('landing.headline', price)
+    .split(KEEP_PATTERN)
+    .filter((part) => part !== '')
+    .map((part) => ({ text: part, keep: KEEP_PATTERN.test(part) }))
 )
 
 /** Signed-out visitors go to sign-up (or sign-in while registration is closed), then on to the page they picked. */
@@ -60,7 +76,8 @@ const roles = computed(() => [
           <template v-else>{{ seg.text }}</template>
         </template>
       </h1>
-      <p class="mt-5 max-w-[38rem] text-md leading-relaxed text-ink-2">{{ t('landing.sub') }}</p>
+      <p class="mt-5 max-w-[38rem] text-md leading-relaxed text-ink-2">{{ t('landing.sub', price) }}</p>
+      <p class="mt-2 max-w-[38rem] text-sm leading-relaxed text-ink-3" data-testid="landing-price-note">{{ t('landing.priceNote', price) }}</p>
 
       <div v-if="inviteOnly && !auth.isAuthenticated" class="mt-4 max-w-[38rem] text-sm text-ink-3">
         <p>{{ t('landing.inviteOnly') }}</p>
