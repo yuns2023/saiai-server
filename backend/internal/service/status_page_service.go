@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
@@ -131,6 +132,11 @@ type StatusDeviceRoomQuery struct {
 	AccountID int64
 	Limit     int
 	Policy    *CarpoolAdmissionPolicy
+	// RPMNeeded: also read the account's current-minute RPM counter (Redis
+	// TIME minute, as the RPM cache counts it). WindowCostNeeded: also read
+	// the cached 5h window cost.
+	RPMNeeded        bool
+	WindowCostNeeded bool
 }
 
 // StatusDeviceRoom is the answer; Known=false when a read failed (connection
@@ -138,6 +144,22 @@ type StatusDeviceRoomQuery struct {
 type StatusDeviceRoom struct {
 	Known bool
 	Room  bool
+	// RPM of the current minute (missing key = 0); RPMKnown=false on a
+	// failed read.
+	RPM      int
+	RPMKnown bool
+	// WindowCost: the cached window cost when WindowCostHit; a miss is
+	// read from the usage log (never written back). WindowCostKnown=false
+	// on a failed or corrupt read.
+	WindowCost      float64
+	WindowCostHit   bool
+	WindowCostKnown bool
+}
+
+// StatusWindowStatsReader reads an account's window usage (the usage log
+// read of the gateway's window-cost check, without its cache write-back).
+type StatusWindowStatsReader interface {
+	GetAccountWindowStats(ctx context.Context, accountID int64, startTime time.Time) (*usagestats.AccountStats, error)
 }
 
 // StatusDeviceRoomReader reads device registries without writing. The
@@ -155,6 +177,8 @@ type statusSettings struct {
 type statusSnapshot struct {
 	tiers       []StatusTier
 	generatedAt time.Time
+	// catalogAt: when the tier list was read (trust window of the catalog).
+	catalogAt   time.Time
 	expiresAt   time.Time
 	maintenance bool
 	unavailable bool
@@ -166,6 +190,7 @@ type StatusPageService struct {
 	settings    *SettingService
 	supply      StatusSupplyReader
 	rooms       StatusDeviceRoomReader
+	windowStats StatusWindowStatsReader
 	cfg         *config.Config
 	now         func() time.Time
 	scanBudget  time.Duration
@@ -173,20 +198,26 @@ type StatusPageService struct {
 	settingsMu    sync.Mutex
 	settingsCache *statusSettings
 
-	snapshot   atomic.Pointer[statusSnapshot]
-	lastGood   atomic.Pointer[statusSnapshot]
+	snapshot atomic.Pointer[statusSnapshot]
+	lastGood atomic.Pointer[statusSnapshot]
+	// verifiedAt: sample time of the last check that verified the supply
+	// (at least one seller decided from successful reads, or nothing to
+	// read). A check that verified nothing reports this time, never a
+	// fresh one.
+	verifiedAt atomic.Pointer[time.Time]
 	sf         singleflight.Group
 	settingsSF singleflight.Group
 	lastWarn   sync.Map // event -> *atomic.Int64 (unix seconds)
 }
 
 // NewStatusPageService builds the status page service.
-func NewStatusPageService(settingRepo SettingRepository, settings *SettingService, supply StatusSupplyReader, rooms StatusDeviceRoomReader, cfg *config.Config) *StatusPageService {
+func NewStatusPageService(settingRepo SettingRepository, settings *SettingService, supply StatusSupplyReader, rooms StatusDeviceRoomReader, windowStats StatusWindowStatsReader, cfg *config.Config) *StatusPageService {
 	return &StatusPageService{
 		settingRepo: settingRepo,
 		settings:    settings,
 		supply:      supply,
 		rooms:       rooms,
+		windowStats: windowStats,
 		cfg:         cfg,
 		now:         time.Now,
 		scanBudget:  statusScanBudget,
@@ -204,16 +235,12 @@ func (s *StatusPageService) Get(ctx context.Context) (*StatusPage, error) {
 	if !st.enabled {
 		return nil, ErrStatusPageDisabled
 	}
-	now := s.now()
 	page := &StatusPage{}
-	if st.notice.EffectiveAt(now) {
-		n := *st.notice
-		page.Notice = &n
-	}
 	// The maintenance state must be known: an unread switch never lets a
-	// cached green through (the page answers "couldn't verify").
+	// cached green through (the page answers "couldn't verify"). Read with
+	// its own short timeout, one read per replica at a time.
 	if s.settings != nil {
-		m, mErr := s.settings.GetMaintenanceStatus(ctx)
+		m, mErr := s.readMaintenance(ctx)
 		if mErr != nil {
 			s.warn("status_page.maintenance_unreadable", mErr)
 			return nil, ErrStatusUnavailable
@@ -231,7 +258,48 @@ func (s *StatusPageService) Get(ctx context.Context) (*StatusPage, error) {
 	}
 	page.GeneratedAt = snap.generatedAt
 	page.Tiers = append([]StatusTier(nil), snap.tiers...)
+	// The notice window is decided when the answer is built (after a
+	// possibly slow refresh).
+	if st.notice.EffectiveAt(s.now()) {
+		n := *st.notice
+		page.Notice = &n
+	}
 	return page, nil
+}
+
+// readMaintenance is GetMaintenanceStatus with its own timeout, coalesced.
+func (s *StatusPageService) readMaintenance(ctx context.Context) (MaintenanceStatus, error) {
+	v, err := s.coalescedRead(ctx, "maintenance", func(c context.Context) (any, error) {
+		return s.settings.GetMaintenanceStatus(c)
+	})
+	if err != nil {
+		return MaintenanceStatus{}, err
+	}
+	m, ok := v.(MaintenanceStatus)
+	if !ok {
+		return MaintenanceStatus{}, errors.New("status page: unexpected maintenance result")
+	}
+	return m, nil
+}
+
+// coalescedRead runs one read per key per replica at a time on its own
+// timeout (not the request's), and stops waiting at that timeout.
+func (s *StatusPageService) coalescedRead(ctx context.Context, key string, read func(context.Context) (any, error)) (any, error) {
+	ch := s.settingsSF.DoChan(key, func() (any, error) {
+		readCtx, cancel := context.WithTimeout(context.Background(), statusSettingsReadTimeout)
+		defer cancel()
+		return read(readCtx)
+	})
+	timer := time.NewTimer(statusSettingsReadTimeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, context.DeadlineExceeded
+	case res := <-ch:
+		return res.Val, res.Err
+	}
 }
 
 // loadSettings reads status_page_enabled and status_notice (2 s cache, one
@@ -248,24 +316,15 @@ func (s *StatusPageService) loadSettings(ctx context.Context) (*statusSettings, 
 			return cached, nil
 		}
 	}
-	ch := s.settingsSF.DoChan("status_settings", func() (any, error) {
-		readCtx, cancel := context.WithTimeout(context.Background(), statusSettingsReadTimeout)
-		defer cancel()
-		return s.settingRepo.GetMultiple(readCtx, []string{SettingKeyStatusPageEnabled, SettingKeyStatusNotice})
+	raw, err := s.coalescedRead(ctx, "status_settings", func(c context.Context) (any, error) {
+		return s.settingRepo.GetMultiple(c, []string{SettingKeyStatusPageEnabled, SettingKeyStatusNotice})
 	})
-	var values map[string]string
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case res := <-ch:
-		if res.Err != nil {
-			return nil, res.Err
-		}
-		v, ok := res.Val.(map[string]string)
-		if !ok {
-			return nil, errors.New("status settings: unexpected result")
-		}
-		values = v
+	if err != nil {
+		return nil, err
+	}
+	values, ok := raw.(map[string]string)
+	if !ok {
+		return nil, errors.New("status settings: unexpected result")
 	}
 	st := &statusSettings{enabled: values[SettingKeyStatusPageEnabled] == "true", loadedAt: now}
 	if notice, nErr := parseStatusNotice(values[SettingKeyStatusNotice]); nErr != nil {
@@ -328,11 +387,21 @@ func (s *StatusPageService) refresh(ctx context.Context, maintenance bool) *stat
 	var (
 		tiers      []StatusTier
 		readErrors bool
+		verified   bool
 	)
+	generatedAt := sampledAt
 	if maintenance {
 		tiers = closedStatusTiers(supply)
 	} else {
-		tiers, readErrors = s.evaluate(ctx, supply)
+		tiers, readErrors, verified = s.evaluate(ctx, supply)
+		if verified {
+			at := sampledAt
+			s.verifiedAt.Store(&at)
+		} else if t0 := s.verifiedAt.Load(); t0 != nil {
+			// Nothing was verified: the provable states (unknown, closed)
+			// with the time of the last verified check, never a fresh one.
+			generatedAt = *t0
+		}
 	}
 	expiresAt := sampledAt.Add(statusSnapshotTTL)
 	if readErrors {
@@ -342,7 +411,8 @@ func (s *StatusPageService) refresh(ctx context.Context, maintenance bool) *stat
 	}
 	snap := &statusSnapshot{
 		tiers:       tiers,
-		generatedAt: sampledAt,
+		generatedAt: generatedAt,
+		catalogAt:   sampledAt,
 		expiresAt:   expiresAt,
 		maintenance: maintenance,
 	}
@@ -354,7 +424,7 @@ func (s *StatusPageService) failedSnapshot(now time.Time, maintenance bool) *sta
 	jitter := time.Duration(rand.Int64N(int64(statusFailureJitter)))
 	snap := &statusSnapshot{expiresAt: now.Add(statusFailureTTL + jitter), maintenance: maintenance}
 	good := s.lastGood.Load()
-	if good == nil || now.Sub(good.generatedAt) > statusCatalogTrustTTL {
+	if good == nil || now.Sub(good.catalogAt) > statusCatalogTrustTTL {
 		snap.unavailable = true
 		return snap
 	}
@@ -366,9 +436,13 @@ func (s *StatusPageService) failedSnapshot(now time.Time, maintenance bool) *sta
 	for i, t := range good.tiers {
 		snap.tiers[i] = StatusTier{ID: t.ID, Name: t.Name, State: state}
 	}
-	// Never re-stamped: the sample time of the data the tier list came from.
+	// Never re-stamped: the last verified check (else the sample time of the
+	// data the tier list came from).
 	snap.generatedAt = good.generatedAt
-	if deadline := good.generatedAt.Add(statusCatalogTrustTTL); snap.expiresAt.After(deadline) {
+	if t0 := s.verifiedAt.Load(); t0 != nil {
+		snap.generatedAt = *t0
+	}
+	if deadline := good.catalogAt.Add(statusCatalogTrustTTL); snap.expiresAt.After(deadline) {
 		snap.expiresAt = deadline
 	}
 	return snap
@@ -387,12 +461,10 @@ func closedStatusTiers(supply *StatusSupply) []StatusTier {
 type statusListingVerdict int
 
 const (
-	// statusListingExcluded: not a seller an ordinary buyer can reach
-	// (account gone, restricted to trusted/specific users).
-	statusListingExcluded statusListingVerdict = iota
 	// statusListingUnable: listed, but confirmed unable to take a new
-	// device now (paused, inactive, rate-limited, misconfigured...).
-	statusListingUnable
+	// device of an ordinary buyer now (paused, inactive, rate-limited,
+	// account gone, restricted to trusted/specific users...).
+	statusListingUnable statusListingVerdict = iota
 	// statusListingCandidate: passes every check except the device room.
 	statusListingCandidate
 	// statusListingUnknown: the account facts could not be read.
@@ -409,12 +481,13 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 	}
 	acc := l.Account
 	if acc == nil || acc.ID != l.AccountID {
-		return statusListingExcluded
+		return statusListingUnable
 	}
 	// Accounts restricted to trusted or specific users never serve an
-	// ordinary new buyer (no trust flag, no user/key in the context).
+	// ordinary new buyer (no trust flag, no user/key in the context); the
+	// tier still has listings (busy, not closed).
 	if !accountAllowsUser(context.Background(), acc) {
-		return statusListingExcluded
+		return statusListingUnable
 	}
 	if acc.Platform != PlatformAnthropic || !l.MarketMember {
 		return statusListingUnable
@@ -459,7 +532,13 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 // statusDeviceRoomQuery is the device registry question of a candidate, with
 // the same limit and cycle policy as the market device admission.
 func statusDeviceRoomQuery(acc *Account) StatusDeviceRoomQuery {
-	q := StatusDeviceRoomQuery{AccountID: acc.ID, Limit: acc.GetClaudeOAuthCarpoolDeviceLimit()}
+	q := StatusDeviceRoomQuery{
+		AccountID: acc.ID, Limit: acc.GetClaudeOAuthCarpoolDeviceLimit(),
+		// The gateway's new-session RPM and window-cost gates apply only
+		// when configured on the account.
+		RPMNeeded:        acc.GetBaseRPM() > 0,
+		WindowCostNeeded: acc.GetWindowCostLimit() > 0,
+	}
 	if acc.IsClaudeOAuthCarpoolAutoExpandEnabled() {
 		p := acc.CarpoolAdmissionPolicy()
 		q.Policy = &p
@@ -489,19 +568,30 @@ func statusTierState(t statusTierTally) string {
 }
 
 type statusCandidate struct {
-	tier  int
-	query StatusDeviceRoomQuery
+	tier    int
+	account *Account
+	query   StatusDeviceRoomQuery
 }
 
+type statusOutcome int
+
+const (
+	statusOutcomeUnknown statusOutcome = iota
+	statusOutcomeRoom
+	statusOutcomeBlocked
+)
+
 // evaluate decides every tier; readErrors reports unknowns caused by failed
-// reads (or the scan budget).
-func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) ([]StatusTier, bool) {
+// reads (or the scan budget); verified reports that the check decided at
+// least one seller from successful reads (or had nothing to read).
+func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) ([]StatusTier, bool, bool) {
 	now := s.now()
 	guard := newSessionQuotaGuardPolicyFromConfig(s.cfg)
 	tallies := make([]statusTierTally, len(supply.Tiers))
 	open := make([]bool, len(supply.Tiers))
 	var candidates []statusCandidate
 	readErrors := false
+	listings, decided := 0, 0
 	// Simple run mode never dispatches to listed accounts.
 	simple := s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
 	marketOpen := supply.MarketEnabled && supply.FreePricingEnabled && !simple
@@ -520,10 +610,10 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 		}
 		for j := range tier.Listings {
 			l := &tier.Listings[j]
+			listings++
 			switch evaluateStatusListing(tier, l, now, guard) {
-			case statusListingExcluded:
-				continue
 			case statusListingUnable:
+				decided++
 				tallies[i].listed = true
 			case statusListingUnknown:
 				tallies[i].listed = true
@@ -531,7 +621,7 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 				readErrors = true
 			case statusListingCandidate:
 				tallies[i].listed = true
-				candidates = append(candidates, statusCandidate{tier: i, query: statusDeviceRoomQuery(l.Account)})
+				candidates = append(candidates, statusCandidate{tier: i, account: l.Account, query: statusDeviceRoomQuery(l.Account)})
 			}
 		}
 	}
@@ -567,16 +657,22 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 			for k, c := range batch {
 				queries[k] = c.query
 			}
-			results := s.rooms.ReadStatusDeviceRoom(scanCtx, queries)
-			late := scanCtx.Err() != nil
+			results, ok := s.readRooms(scanCtx, queries)
 			for k, c := range batch {
-				if late || k >= len(results) || !results[k].Known {
+				var r StatusDeviceRoom
+				read := ok && k < len(results)
+				if read {
+					r = results[k]
+				}
+				switch s.candidateOutcome(scanCtx, c, r, read) {
+				case statusOutcomeRoom:
+					decided++
+					tallies[c.tier].available = true
+				case statusOutcomeBlocked:
+					decided++
+				default:
 					tallies[c.tier].unknown = true
 					readErrors = true
-					continue
-				}
-				if results[k].Room {
-					tallies[c.tier].available = true
 				}
 			}
 		}
@@ -590,6 +686,7 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 		}
 		out[i] = StatusTier{ID: t.GroupID, Name: t.Name, State: state}
 	}
+	verified := supply.ListingsReadError == nil && (listings == 0 || decided > 0)
 	// readErrors only matters when it changed a tier's answer.
 	if readErrors {
 		readErrors = false
@@ -600,7 +697,93 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 			}
 		}
 	}
-	return out, readErrors
+	return out, readErrors, verified
+}
+
+// readRooms runs the registry reads and stops waiting at the scan budget:
+// the shared Redis client does not honor context deadlines on socket reads
+// (ContextTimeoutEnabled off; same approach as the client proof nonce
+// store), so a slow reply is abandoned (ok=false) instead of holding the
+// refresh past the budget. A reply that arrives late is discarded.
+func (s *StatusPageService) readRooms(ctx context.Context, queries []StatusDeviceRoomQuery) ([]StatusDeviceRoom, bool) {
+	done := make(chan []StatusDeviceRoom, 1)
+	go func() { done <- s.rooms.ReadStatusDeviceRoom(ctx, queries) }()
+	select {
+	case r := <-done:
+		return r, ctx.Err() == nil
+	case <-ctx.Done():
+		return nil, false
+	}
+}
+
+// candidateOutcome combines the registry room with the gateway's
+// new-session RPM and window-cost gates (a new device is a new session:
+// sticky-only counts as blocked). Any confirmed block decides "blocked";
+// otherwise any unread value is unknown.
+func (s *StatusPageService) candidateOutcome(ctx context.Context, c statusCandidate, r StatusDeviceRoom, read bool) statusOutcome {
+	if !read {
+		return statusOutcomeUnknown
+	}
+	unknown := false
+	if !r.Known {
+		unknown = true
+	} else if !r.Room {
+		return statusOutcomeBlocked
+	}
+	acc := c.account
+	if c.query.RPMNeeded {
+		if !r.RPMKnown {
+			unknown = true
+		} else if acc.CheckRPMSchedulability(r.RPM) != WindowCostSchedulable {
+			return statusOutcomeBlocked
+		}
+	}
+	if c.query.WindowCostNeeded {
+		cost, known := r.WindowCost, r.WindowCostKnown
+		if known && !r.WindowCostHit {
+			if unknown {
+				return statusOutcomeUnknown
+			}
+			cost, known = s.readWindowCost(ctx, acc)
+		}
+		if !known {
+			unknown = true
+		} else if acc.CheckWindowCostSchedulability(cost) != WindowCostSchedulable {
+			return statusOutcomeBlocked
+		}
+	}
+	if unknown || ctx.Err() != nil {
+		return statusOutcomeUnknown
+	}
+	return statusOutcomeRoom
+}
+
+// readWindowCost reads the window's standard cost from the usage log on a
+// cache miss, read-only (the gateway path also writes the cache; this one
+// does not), bounded by the scan budget.
+func (s *StatusPageService) readWindowCost(ctx context.Context, acc *Account) (float64, bool) {
+	if s.windowStats == nil {
+		return 0, false
+	}
+	type result struct {
+		stats *usagestats.AccountStats
+		err   error
+	}
+	done := make(chan result, 1)
+	start := acc.GetCurrentWindowStartTime()
+	go func() {
+		st, err := s.windowStats.GetAccountWindowStats(ctx, acc.ID, start)
+		done <- result{st, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil || r.stats == nil || ctx.Err() != nil {
+			return 0, false
+		}
+		return r.stats.StandardCost, true
+	case <-ctx.Done():
+		return 0, false
+	}
 }
 
 // newSessionQuotaGuardPolicyFromConfig is the 5h new-session gate policy the

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -72,12 +73,16 @@ type statusSupplyFake struct {
 	calls    atomic.Int32
 	listings []bool
 	block    chan struct{}
+	onLoad   func()
 }
 
 func (f *statusSupplyFake) LoadStatusSupply(_ context.Context, withListings bool) (*StatusSupply, error) {
 	f.calls.Add(1)
 	if f.block != nil {
 		<-f.block
+	}
+	if f.onLoad != nil {
+		f.onLoad()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -147,7 +152,7 @@ func statusTestTier(id int64, listings ...StatusSupplyListing) StatusSupplyTier 
 func newStatusTestService(t *testing.T, supply *statusSupplyFake, rooms *statusRoomsFake) (*StatusPageService, *statusSettingsRepo) {
 	t.Helper()
 	repo := &statusSettingsRepo{values: map[string]string{SettingKeyStatusPageEnabled: "true"}}
-	svc := NewStatusPageService(repo, NewSettingService(repo, &config.Config{}), supply, rooms, &config.Config{})
+	svc := NewStatusPageService(repo, NewSettingService(repo, &config.Config{}), supply, rooms, nil, &config.Config{})
 	return svc, repo
 }
 
@@ -218,13 +223,13 @@ func TestStatusTierStates(t *testing.T) {
 		})), want: StatusTierBusy, noRedis: true},
 		{name: "trusted-only sole seller", tier: statusTestTier(1, mk(11, func(a *Account, _ *StatusSupplyListing) {
 			a.Extra["claude_oauth_carpool_trusted_only"] = true
-		})), want: StatusTierClosed, noRedis: true},
+		})), want: StatusTierBusy, noRedis: true},
 		{name: "specific users only", tier: statusTestTier(1, mk(11, func(a *Account, _ *StatusSupplyListing) {
 			a.Extra["claude_oauth_carpool_users_only"] = true
 			a.CarpoolUserIDs = []int64{7}
-		})), want: StatusTierClosed, noRedis: true},
+		})), want: StatusTierBusy, noRedis: true},
 		{name: "account deleted", tier: statusTestTier(1, mk(11, func(_ *Account, l *StatusSupplyListing) { l.Account = nil })),
-			want: StatusTierClosed, noRedis: true},
+			want: StatusTierBusy, noRedis: true},
 		{name: "account unreadable", tier: statusTestTier(1, mk(11, func(_ *Account, l *StatusSupplyListing) {
 			l.Account = nil
 			l.AccountUnreadable = true
@@ -297,7 +302,7 @@ func TestStatusScanBudgetEndsUnknown(t *testing.T) {
 	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true, Tiers: []StatusSupplyTier{tier}}}
 	rooms := &slowRooms{}
 	repo := &statusSettingsRepo{values: map[string]string{SettingKeyStatusPageEnabled: "true"}}
-	svc := NewStatusPageService(repo, NewSettingService(repo, &config.Config{}), supply, rooms, &config.Config{})
+	svc := NewStatusPageService(repo, NewSettingService(repo, &config.Config{}), supply, rooms, nil, &config.Config{})
 	svc.scanBudget = 20 * time.Millisecond
 	page, err := svc.Get(context.Background())
 	require.NoError(t, err)
@@ -641,7 +646,7 @@ func TestStatusSimpleRunModeIsClosed(t *testing.T) {
 	rooms := &statusRoomsFake{answers: map[int64]StatusDeviceRoom{11: roomYes}}
 	repo := &statusSettingsRepo{values: map[string]string{SettingKeyStatusPageEnabled: "true"}}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
-	svc := NewStatusPageService(repo, NewSettingService(repo, cfg), supply, rooms, cfg)
+	svc := NewStatusPageService(repo, NewSettingService(repo, cfg), supply, rooms, nil, cfg)
 	page, err := svc.Get(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, StatusTierClosed, page.Tiers[0].State)
@@ -668,4 +673,190 @@ func TestStatusPageEnabledIsInjectedPublicSetting(t *testing.T) {
 			require.Contains(t, string(data), `"status_page_enabled":false`, "always present, never omitted")
 		}
 	}
+}
+
+// ---- window cost / RPM gates ----
+
+type statusWindowStatsFake struct {
+	cost  float64
+	err   error
+	calls atomic.Int32
+}
+
+func (f *statusWindowStatsFake) GetAccountWindowStats(context.Context, int64, time.Time) (*usagestats.AccountStats, error) {
+	f.calls.Add(1)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &usagestats.AccountStats{StandardCost: f.cost}, nil
+}
+
+func TestStatusRPMAndWindowCostGates(t *testing.T) {
+	withRPM := func(a *Account) { a.Extra["base_rpm"] = 10 }
+	withCost := func(a *Account) { a.Extra["window_cost_limit"] = 50.0 }
+	cases := []struct {
+		name   string
+		setup  func(a *Account)
+		room   StatusDeviceRoom
+		stats  *statusWindowStatsFake
+		want   string
+		dbRead bool
+	}{
+		{name: "rpm under base", setup: withRPM, room: StatusDeviceRoom{Known: true, Room: true, RPM: 3, RPMKnown: true}, want: StatusTierAvailable},
+		{name: "rpm at base (sticky only)", setup: withRPM, room: StatusDeviceRoom{Known: true, Room: true, RPM: 10, RPMKnown: true}, want: StatusTierBusy},
+		{name: "rpm unreadable", setup: withRPM, room: StatusDeviceRoom{Known: true, Room: true}, want: StatusTierUnknown},
+		{name: "rpm blocked beats unknown device", setup: withRPM, room: StatusDeviceRoom{RPM: 99, RPMKnown: true}, want: StatusTierBusy},
+		{name: "cost cached under limit", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, WindowCost: 10, WindowCostHit: true, WindowCostKnown: true}, want: StatusTierAvailable},
+		{name: "cost cached in sticky reserve", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, WindowCost: 50, WindowCostHit: true, WindowCostKnown: true}, want: StatusTierBusy},
+		{name: "cost unreadable", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true}, want: StatusTierUnknown},
+		{name: "cost miss read from usage log", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, WindowCostKnown: true},
+			stats: &statusWindowStatsFake{cost: 60}, want: StatusTierBusy, dbRead: true},
+		{name: "cost miss usage log under limit", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, WindowCostKnown: true},
+			stats: &statusWindowStatsFake{cost: 1}, want: StatusTierAvailable, dbRead: true},
+		{name: "cost miss usage log fails", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, WindowCostKnown: true},
+			stats: &statusWindowStatsFake{err: errors.New("db")}, want: StatusTierUnknown, dbRead: true},
+		{name: "device full skips the usage log", setup: withCost, room: StatusDeviceRoom{Known: true, Room: false, WindowCostKnown: true},
+			stats: &statusWindowStatsFake{cost: 1}, want: StatusTierBusy},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := statusTestAccount(11)
+			tc.setup(a)
+			supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+				Tiers: []StatusSupplyTier{statusTestTier(1, statusTestListing(a))}}}
+			rooms := &statusRoomsFake{answers: map[int64]StatusDeviceRoom{11: tc.room}}
+			repo := &statusSettingsRepo{values: map[string]string{SettingKeyStatusPageEnabled: "true"}}
+			var stats StatusWindowStatsReader
+			if tc.stats != nil {
+				stats = tc.stats
+			}
+			svc := NewStatusPageService(repo, NewSettingService(repo, &config.Config{}), supply, rooms, stats, &config.Config{})
+			page, err := svc.Get(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, page.Tiers[0].State)
+			if tc.stats != nil {
+				require.Equal(t, tc.dbRead, tc.stats.calls.Load() == 1)
+			}
+		})
+	}
+	q := statusDeviceRoomQuery(func() *Account { a := statusTestAccount(1); withRPM(a); withCost(a); return a }())
+	require.True(t, q.RPMNeeded)
+	require.True(t, q.WindowCostNeeded)
+	q = statusDeviceRoomQuery(statusTestAccount(1))
+	require.False(t, q.RPMNeeded, "no RPM read when no base RPM")
+	require.False(t, q.WindowCostNeeded)
+}
+
+// ---- generated_at is never re-stamped by a check that verified nothing ----
+
+func TestStatusUnverifiedCheckKeepsVerifiedTime(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 7, 0, 0, 0, time.UTC)
+	now := t0
+	tierWithSeller := statusTestTier(1, statusTestListing(statusTestAccount(11)))
+	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+		Tiers: []StatusSupplyTier{tierWithSeller, statusTestTier(2)}}}
+	rooms := &statusRoomsFake{answers: map[int64]StatusDeviceRoom{11: roomYes}}
+	svc, _ := newStatusTestService(t, supply, rooms)
+	svc.now = func() time.Time { return now }
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, t0, page.GeneratedAt)
+	require.Equal(t, StatusTierAvailable, page.Tiers[0].State)
+
+	// Every candidate read errors: nothing verified, the time stays t0.
+	now = t0.Add(time.Minute)
+	rooms.mu.Lock()
+	rooms.answers[11] = roomError
+	rooms.mu.Unlock()
+	page, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierUnknown, page.Tiers[0].State)
+	require.Equal(t, StatusTierClosed, page.Tiers[1].State, "zero listings is still provably closed")
+	require.Equal(t, t0, page.GeneratedAt, "never a fresh time for an unverified check")
+
+	// The listings query fails: same.
+	now = t0.Add(2 * time.Minute)
+	supply.mu.Lock()
+	supply.supply.ListingsReadError = errors.New("listings query failed")
+	supply.mu.Unlock()
+	page, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierUnknown, page.Tiers[0].State)
+	require.Equal(t, t0, page.GeneratedAt)
+
+	// A verified check moves the time again.
+	now = t0.Add(3 * time.Minute)
+	supply.mu.Lock()
+	supply.supply.ListingsReadError = nil
+	supply.mu.Unlock()
+	rooms.mu.Lock()
+	rooms.answers[11] = roomFull
+	rooms.mu.Unlock()
+	page, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierBusy, page.Tiers[0].State)
+	require.Equal(t, now, page.GeneratedAt)
+}
+
+func TestStatusAccountsUnreadableKeepsListings(t *testing.T) {
+	l := statusTestListing(statusTestAccount(11))
+	l.Account, l.AccountUnreadable = nil, true
+	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+		Tiers: []StatusSupplyTier{statusTestTier(1, l), statusTestTier(2)}}}
+	svc, _ := newStatusTestService(t, supply, &statusRoomsFake{})
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierUnknown, page.Tiers[0].State)
+	require.Equal(t, StatusTierClosed, page.Tiers[1].State)
+}
+
+// ---- the scan budget bounds a reader that ignores its context ----
+
+type stuckRooms struct{ release chan struct{} }
+
+func (r *stuckRooms) ReadStatusDeviceRoom(_ context.Context, queries []StatusDeviceRoomQuery) []StatusDeviceRoom {
+	<-r.release // ignores ctx, like a socket read past ReadTimeout
+	out := make([]StatusDeviceRoom, len(queries))
+	for i := range out {
+		out[i] = roomYes
+	}
+	return out
+}
+
+func TestStatusScanBudgetBoundsIgnoringReader(t *testing.T) {
+	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+		Tiers: []StatusSupplyTier{statusTestTier(1, statusTestListing(statusTestAccount(11)))}}}
+	rooms := &stuckRooms{release: make(chan struct{})}
+	defer close(rooms.release)
+	repo := &statusSettingsRepo{values: map[string]string{SettingKeyStatusPageEnabled: "true"}}
+	svc := NewStatusPageService(repo, NewSettingService(repo, &config.Config{}), supply, rooms, nil, &config.Config{})
+	svc.scanBudget = 50 * time.Millisecond
+	start := time.Now()
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Less(t, time.Since(start), time.Second, "stops waiting at the budget")
+	require.Equal(t, StatusTierUnknown, page.Tiers[0].State)
+}
+
+// ---- the notice is decided when the answer is built ----
+
+func TestStatusNoticeDecidedAfterRefresh(t *testing.T) {
+	start := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	now := start.Add(-time.Second)
+	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true}}
+	svc, _ := newStatusTestService(t, supply, &statusRoomsFake{})
+	svc.now = func() time.Time { return now }
+	_, err := svc.settings.SetStatusNotice(context.Background(), &StatusNotice{Text: "Now", StartsAt: &start})
+	require.NoError(t, err)
+	// The (slow) refresh crosses the notice start.
+	supply.onLoad = func() { now = start }
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, page.Notice, "the window is judged at answer time")
+}
+
+func TestStatusNoticeCorruptIsReported(t *testing.T) {
+	repo := &statusSettingsRepo{values: map[string]string{SettingKeyStatusNotice: "{oops"}}
+	_, err := NewSettingService(repo, &config.Config{}).GetStatusNotice(context.Background())
+	require.ErrorIs(t, err, ErrStatusNoticeCorrupt)
 }

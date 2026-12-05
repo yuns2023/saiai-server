@@ -57,6 +57,19 @@ func TestUpdateSettings_StatusPageEnabledRoundTrip(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, "true", repo.values[service.SettingKeyStatusPageEnabled])
 
+	// Absent is not written at all: another replica's change made after
+	// this save read the settings is never overwritten with the old value.
+	repo.values[service.SettingKeyStatusPageEnabled] = "false" // written meanwhile by another admin
+	w = priceHandlerRequest(router, http.MethodPut, "/settings", map[string]any{"site_name": "CCYou.dev"})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, "false", repo.values[service.SettingKeyStatusPageEnabled])
+	delete(repo.values, service.SettingKeyStatusPageEnabled)
+	w = priceHandlerRequest(router, http.MethodPut, "/settings", map[string]any{"site_name": "CCYou.dev"})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	_, written := repo.values[service.SettingKeyStatusPageEnabled]
+	require.False(t, written, "an omitted switch is not in the update set")
+	repo.values[service.SettingKeyStatusPageEnabled] = "true"
+
 	w = priceHandlerRequest(router, http.MethodPut, "/settings", map[string]any{"status_page_enabled": false})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, "false", repo.values[service.SettingKeyStatusPageEnabled])
@@ -107,6 +120,12 @@ func TestStatusNoticeAdminRoutes(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, w.Code, "%s: %s", name, w.Body.String())
 	}
 	require.Equal(t, stored, repo.values[service.SettingKeyStatusNotice], "a refused save keeps the notice")
+
+	// A stored notice that does not decode: reported (the page offers Remove).
+	repo.values[service.SettingKeyStatusNotice] = "{oops"
+	w = priceHandlerRequest(router, http.MethodGet, "/notice", nil)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "STATUS_NOTICE_CORRUPT")
 
 	w = priceHandlerRequest(router, http.MethodDelete, "/notice", nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())

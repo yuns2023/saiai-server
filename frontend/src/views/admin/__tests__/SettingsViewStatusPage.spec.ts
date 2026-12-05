@@ -81,15 +81,17 @@ describe('admin settings: public status page', () => {
     settingsApi.updateSettings.mockImplementation(async (payload) => ({ ...storedSettings(false), ...payload }))
   })
 
-  it('keeps a stored "on" through an unrelated save and sends an explicit off', async () => {
+  it('sends the switch only when it changed', async () => {
     settingsApi.getSettings.mockResolvedValue(storedSettings(true))
+    settingsApi.updateSettings.mockImplementation(async (payload) => ({ ...storedSettings(true), ...payload }))
     const w = await mountView()
     const box = w.find('[data-testid=status-page-enabled]')
     expect((box.element as HTMLInputElement).checked).toBe(true)
 
     await w.find('form').trigger('submit')
     await flushPromises()
-    expect(settingsApi.updateSettings.mock.calls[0][0]).toMatchObject({ status_page_enabled: true })
+    // Unchanged: not sent (the server keeps an omitted switch).
+    expect(settingsApi.updateSettings.mock.calls[0][0]).not.toHaveProperty('status_page_enabled')
 
     await box.setValue(false)
     await w.find('form').trigger('submit')
@@ -165,6 +167,32 @@ describe('admin settings: public status page', () => {
     await w.find('[data-testid=status-notice-save]').trigger('click')
     await flushPromises()
     expect(settingsApi.updateStatusNotice).toHaveBeenCalledWith({ text: 'New', starts_at: stored.starts_at, ends_at: stored.ends_at })
+  })
+
+  it('offers Remove for a stored notice that does not decode', async () => {
+    settingsApi.getSettings.mockResolvedValue(storedSettings(false))
+    settingsApi.getStatusNotice.mockRejectedValueOnce({ status: 409, reason: 'STATUS_NOTICE_CORRUPT', message: 'bad' })
+    settingsApi.clearStatusNotice.mockResolvedValue(undefined)
+    const w = await mountView()
+    expect(w.find('[data-testid=status-notice-corrupt]').exists()).toBe(true)
+    expect(w.find('[data-testid=status-notice-load-failed]').exists()).toBe(false)
+    await w.find('[data-testid=status-notice-remove-corrupt]').trigger('click')
+    await flushPromises()
+    expect(settingsApi.clearStatusNotice).toHaveBeenCalledTimes(1)
+    expect(w.find('[data-testid=status-notice-corrupt]').exists()).toBe(false)
+    expect(w.find('[data-testid=status-notice-save]').exists()).toBe(true)
+  })
+
+  it('limits the text to 500 characters, not UTF-16 units', async () => {
+    settingsApi.getSettings.mockResolvedValue(storedSettings(false))
+    const w = await mountView()
+    const box = w.find('[data-testid=status-notice-text]')
+    await box.setValue('😀'.repeat(400))
+    await flushPromises()
+    expect([...(box.element as HTMLTextAreaElement).value].length).toBe(400)
+    await box.setValue('a'.repeat(501))
+    await flushPromises()
+    expect((box.element as HTMLTextAreaElement).value.length).toBe(500)
   })
 
   it('has English and Chinese texts', () => {

@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
@@ -122,9 +123,11 @@ func TestStatusSupplyReadsPublicAskTiersAndListings(t *testing.T) {
 
 	// The switches are read in the same snapshot.
 	f.setMarketEnabled(t, false)
-	off, err := repo.LoadStatusSupply(ctx, false)
+	off, err := repo.LoadStatusSupply(ctx, true)
 	require.NoError(t, err)
 	require.False(t, off.MarketEnabled)
+	require.NoError(t, off.ListingsReadError)
+	require.Empty(t, statusTierByID(off, tier).Listings, "market off: listings not read")
 }
 
 func TestStatusDeviceRoomReaderBudgetRules(t *testing.T) {
@@ -194,4 +197,41 @@ func TestStatusDeviceRoomReaderBudgetRules(t *testing.T) {
 	t.Cleanup(func() { _ = deadClient.Close() })
 	dead := &identityCache{rdb: deadClient}
 	require.Equal(t, []service.StatusDeviceRoom{{}}, dead.ReadStatusDeviceRoom(ctx, queries[:1]))
+}
+
+func TestStatusDeviceRoomReaderRPMAndWindowCost(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	cache := &identityCache{rdb: rdb}
+	const base = int64(971_000_000)
+	now, err := rdb.Time(ctx).Result()
+	require.NoError(t, err)
+	minute := now.Unix() / 60
+	rpmKey := func(id int64) string {
+		return rpmKeyPrefix + strconv.FormatInt(id, 10) + ":" + strconv.FormatInt(minute, 10)
+	}
+	require.NoError(t, rdb.Set(ctx, rpmKey(base+1), "7", time.Minute).Err())
+	require.NoError(t, rdb.Set(ctx, rpmKey(base+3), "not a number", time.Minute).Err())
+	require.NoError(t, rdb.Set(ctx, windowCostKey(base+1), "12.5", time.Minute).Err())
+	require.NoError(t, rdb.Set(ctx, windowCostKey(base+3), "garbage", time.Minute).Err())
+
+	queries := []service.StatusDeviceRoomQuery{
+		{AccountID: base + 1, Limit: 3, RPMNeeded: true, WindowCostNeeded: true}, // both cached
+		{AccountID: base + 2, Limit: 3, RPMNeeded: true, WindowCostNeeded: true}, // nothing stored: 0 RPM, cost miss
+		{AccountID: base + 3, Limit: 3, RPMNeeded: true, WindowCostNeeded: true}, // corrupt values: unknown
+		{AccountID: base + 4, Limit: 3},                                          // not asked
+	}
+	got := cache.ReadStatusDeviceRoom(ctx, queries)
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, RPM: 7, RPMKnown: true, WindowCost: 12.5, WindowCostHit: true, WindowCostKnown: true}, got[0])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, RPMKnown: true, WindowCostKnown: true}, got[1])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true}, got[2])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true}, got[3])
+
+	// Read-only: no counter or cost key was created for the empty account.
+	n, err := rdb.Exists(ctx, rpmKey(base+2), windowCostKey(base+2)).Result()
+	require.NoError(t, err)
+	require.Zero(t, n)
+	ttl, err := rdb.TTL(ctx, rpmKey(base+1)).Result()
+	require.NoError(t, err)
+	require.LessOrEqual(t, ttl, time.Minute, "no TTL refresh")
 }

@@ -29,6 +29,9 @@ var (
 	ErrStatusNoticeTextTooLong  = infraerrors.BadRequest("STATUS_NOTICE_TEXT_TOO_LONG", fmt.Sprintf("notice text must be at most %d characters", StatusNoticeMaxRunes))
 	ErrStatusNoticeTextInvalid  = infraerrors.BadRequest("STATUS_NOTICE_TEXT_INVALID", "notice text must be plain text")
 	ErrStatusNoticeWindow       = infraerrors.BadRequest("STATUS_NOTICE_WINDOW_INVALID", "notice start must be before its end")
+	// ErrStatusNoticeCorrupt: the stored notice does not decode (the admin
+	// page offers to remove it).
+	ErrStatusNoticeCorrupt = infraerrors.Conflict("STATUS_NOTICE_CORRUPT", "the stored status page notice is not valid; remove it and publish again")
 )
 
 // Normalize trims the text, stores the bounds in UTC (second precision) and
@@ -102,7 +105,11 @@ func (s *SettingService) GetStatusNotice(ctx context.Context) (*StatusNotice, er
 	if err != nil {
 		return nil, fmt.Errorf("get status notice: %w", err)
 	}
-	return parseStatusNotice(values[SettingKeyStatusNotice])
+	n, err := parseStatusNotice(values[SettingKeyStatusNotice])
+	if err != nil {
+		return nil, ErrStatusNoticeCorrupt.WithCause(err)
+	}
+	return n, nil
 }
 
 // SetStatusNotice validates and stores the notice (its own setting row: an

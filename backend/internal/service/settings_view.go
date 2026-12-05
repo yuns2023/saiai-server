@@ -127,6 +127,10 @@ type SystemSettings struct {
 	AITPInstallCodeEnabled bool
 	// The public status page /api/v1/status is served (default off = 404).
 	StatusPageEnabled bool
+	// StatusPageEnabledWrite (transient): UpdateSettings writes the switch
+	// only when the save carried it, so a save that omitted it never writes
+	// back a value read before another admin changed it.
+	StatusPageEnabledWrite bool `json:"-"`
 }
 
 type DefaultSubscriptionSetting struct {

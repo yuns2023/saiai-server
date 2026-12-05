@@ -841,6 +841,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ClientSetupCommand:          clientSetupCommand,
 		AITPInstallCodeEnabled:      aitpInstallCodeEnabled,
 		StatusPageEnabled:           statusPageEnabled,
+		StatusPageEnabledWrite:      req.StatusPageEnabled != nil,
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled

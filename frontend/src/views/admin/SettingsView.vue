@@ -2061,6 +2061,11 @@ type MarketNumberKey = (typeof MARKET_NUMBER_KEYS)[number]
 /** Market values as last read from (or saved to) the server. */
 const marketLastRead = reactive({} as Record<MarketNumberKey, number>)
 const marketEnabledLastRead = ref(false)
+// The status page switch as last returned by the server: a save sends it only when changed.
+const statusPageLastRead = ref(false)
+function rememberStatusPage() {
+  statusPageLastRead.value = form.status_page_enabled
+}
 const marketFreePricingLastRead = ref(false)
 function rememberMarketNumbers() {
   for (const key of MARKET_NUMBER_KEYS) marketLastRead[key] = form[key]
@@ -2077,6 +2082,7 @@ function marketChanges(): Partial<Pick<SettingsForm, MarketNumberKey | 'market_e
   return out
 }
 rememberMarketNumbers()
+rememberStatusPage()
 
 /** Each market number: label and whether the server would accept it (0 is a value: cut rate and freeze days may be 0). */
 function marketFieldChecks(): Array<{ key: MarketNumberKey; label: string; ok: boolean }> {
@@ -2340,6 +2346,7 @@ async function loadSettings() {
     registrationEmailSuffixWhitelistDraft.value = ''
     rememberHostedNumbers()
     rememberMarketNumbers()
+    rememberStatusPage()
     settingsLoaded.value = true
     form.smtp_password = ''
     form.turnstile_secret_key = ''
@@ -2574,7 +2581,8 @@ async function saveSettings() {
       client_brand_name: form.client_brand_name,
       client_setup_command: form.client_setup_command,
       aitp_install_code_enabled: form.aitp_install_code_enabled,
-      status_page_enabled: form.status_page_enabled,
+      // Only when edited here: the server keeps an omitted switch (a stale tab never writes it back).
+      ...(form.status_page_enabled !== statusPageLastRead.value ? { status_page_enabled: form.status_page_enabled } : {}),
       hosted_self_onboard_enabled: form.hosted_self_onboard_enabled,
       hosted_self_onboard_exchange_proxy_id: form.hosted_self_onboard_exchange_proxy_id,
       hosted_self_fee_rate: form.hosted_self_fee_rate,
@@ -2594,6 +2602,7 @@ async function saveSettings() {
     registrationEmailSuffixWhitelistDraft.value = ''
     rememberHostedNumbers()
     rememberMarketNumbers()
+    rememberStatusPage()
     form.smtp_password = ''
     form.turnstile_secret_key = ''
     form.linuxdo_connect_client_secret = ''

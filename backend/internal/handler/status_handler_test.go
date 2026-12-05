@@ -57,7 +57,7 @@ func statusHandlerRouter(t *testing.T, values map[string]string, supply *statusH
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	repo := &statusHandlerSettings{values: values}
-	svc := service.NewStatusPageService(repo, service.NewSettingService(repo, &config.Config{}), supply, statusHandlerRooms{}, &config.Config{})
+	svc := service.NewStatusPageService(repo, service.NewSettingService(repo, &config.Config{}), supply, statusHandlerRooms{}, nil, &config.Config{})
 	r := gin.New()
 	r.GET("/api/v1/status", NewStatusHandler(svc).Get)
 	return r

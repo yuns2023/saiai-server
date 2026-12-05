@@ -37,12 +37,6 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 	defer func() { _ = tx.Rollback() }()
 
 	out := &service.StatusSupply{}
-	if out.MarketEnabled, err = marketSettingTrueTx(ctx, tx, service.SettingKeyMarketEnabled, false); err != nil {
-		return nil, err
-	}
-	if out.FreePricingEnabled, err = marketSettingTrueTx(ctx, tx, service.SettingKeyMarketFreePricingEnabled, false); err != nil {
-		return nil, err
-	}
 
 	rows, err := tx.QueryContext(ctx, `
 		SELECT g.id, g.name, g.status = 'active', g.market_plan,
@@ -80,14 +74,25 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	// Maintenance, market or free pricing off: every tier is closed, the
-	// listings are not needed.
-	if !withListings || len(out.Tiers) == 0 || !out.MarketEnabled || !out.FreePricingEnabled {
+	// Maintenance: the tier list is all that is needed.
+	if !withListings || len(out.Tiers) == 0 {
+		return out, nil
+	}
+	// The tiers are known now: a failure below leaves them unknown instead
+	// of failing the whole page.
+	if out.MarketEnabled, err = marketSettingTrueTx(ctx, tx, service.SettingKeyMarketEnabled, false); err == nil {
+		out.FreePricingEnabled, err = marketSettingTrueTx(ctx, tx, service.SettingKeyMarketFreePricingEnabled, false)
+	}
+	if err != nil {
+		out.MarketEnabled, out.FreePricingEnabled = false, false
+		out.ListingsReadError = err
+		return out, nil
+	}
+	// Market or free pricing off: every tier is closed, no listings needed.
+	if !out.MarketEnabled || !out.FreePricingEnabled {
 		return out, nil
 	}
 
-	// The tiers are known now: a failure below leaves them unknown instead
-	// of failing the whole page.
 	if err := loadStatusListings(ctx, tx, out); err != nil {
 		for i := range out.Tiers {
 			out.Tiers[i].Listings = nil
@@ -124,9 +129,8 @@ func loadStatusListings(ctx context.Context, tx *sql.Tx, out *service.StatusSupp
 	if err != nil {
 		return err
 	}
-	type ref struct{ tier, listing int }
 	var (
-		refs       []ref
+		refs       []statusListingRef
 		accountIDs []int64
 	)
 	for rows.Next() {
@@ -155,7 +159,7 @@ func loadStatusListings(ctx context.Context, tx *sql.Tx, out *service.StatusSupp
 		if !ok {
 			continue
 		}
-		refs = append(refs, ref{tier: ti, listing: len(out.Tiers[ti].Listings)})
+		refs = append(refs, statusListingRef{tier: ti, listing: len(out.Tiers[ti].Listings)})
 		out.Tiers[ti].Listings = append(out.Tiers[ti].Listings, l)
 		accountIDs = append(accountIDs, l.AccountID)
 	}
@@ -170,17 +174,36 @@ func loadStatusListings(ctx context.Context, tx *sql.Tx, out *service.StatusSupp
 		return nil
 	}
 
-	// The live listed accounts (same columns as the admission's account read).
-	rows, err = tx.QueryContext(ctx,
-		"SELECT "+marketAccountColumns+" FROM accounts WHERE id = ANY($1) AND deleted_at IS NULL", pq.Array(accountIDs))
+	// The live listed accounts (same columns as the admission's account
+	// read, plus the window start of the window-cost check). The listings
+	// are known: if this read fails they stay (each unknown), so a tier
+	// with no listing is still closed.
+	if err := loadStatusAccounts(ctx, tx, out, refs, accountIDs); err != nil {
+		for _, rf := range refs {
+			l := &out.Tiers[rf.tier].Listings[rf.listing]
+			l.Account = nil
+			l.AccountUnreadable = true
+		}
+	}
+	return nil
+}
+
+type statusListingRef struct{ tier, listing int }
+
+func loadStatusAccounts(ctx context.Context, tx *sql.Tx, out *service.StatusSupply, refs []statusListingRef, accountIDs []int64) error {
+	rows, err := tx.QueryContext(ctx,
+		"SELECT "+marketAccountColumns+", session_window_start FROM accounts WHERE id = ANY($1) AND deleted_at IS NULL", pq.Array(accountIDs))
 	if err != nil {
 		return err
 	}
 	accounts := make(map[int64]*service.Account, len(accountIDs))
 	undecodable := map[int64]bool{}
 	for rows.Next() {
-		var row marketAccountRow
-		if err := rows.Scan(row.dest()...); err != nil {
+		var (
+			row         marketAccountRow
+			windowStart sql.NullTime
+		)
+		if err := rows.Scan(append(row.dest(), &windowStart)...); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -190,6 +213,10 @@ func loadStatusListings(ctx context.Context, tx *sql.Tx, out *service.StatusSupp
 			// unknown, the rest of the check goes on.
 			undecodable[row.a.ID] = true
 			continue
+		}
+		if windowStart.Valid {
+			v := windowStart.Time
+			a.SessionWindowStart = &v
 		}
 		accounts[a.ID] = a
 	}

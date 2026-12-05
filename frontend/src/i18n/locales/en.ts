@@ -5808,6 +5808,7 @@ export default {
         statusNoticeCleared: 'Status page notice removed',
         statusNoticeTextRequired: 'Enter the notice text',
         statusNoticeWindowInvalid: 'The start must be before the end',
+        statusNoticeCorrupt: 'The stored notice is not valid and is not shown. Remove it, then publish again.',
         apiEndpoints: 'API routes',
         apiEndpointsHint: 'When configured, users receive an enabled route at random when using a key and can switch manually. The default API URL is used when empty.',
         apiEndpointsEmpty: 'No additional routes configured; the default API URL will be used.',

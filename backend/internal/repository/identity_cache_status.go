@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
@@ -22,7 +24,8 @@ func NewStatusDeviceRoomReader(rdb *redis.Client) service.StatusDeviceRoomReader
 // with a cycle budget of Admissions > 0, the budget's generation matches and
 // Used < Quota, see readCarpoolAdmissionBudget) — with reads only: one
 // MULTI/EXEC per batch (HLEN + GET of each account read in one atomic step),
-// no WATCH, no write, no overflow record.
+// no WATCH, no write, no overflow record. On request it also reads the
+// current-minute RPM counter and the cached window cost, read-only.
 //
 // A missing hash is zero devices and a missing budget a fresh cycle (known);
 // a failed command, a timeout or a budget that does not decode is unknown,
@@ -32,9 +35,22 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 	if len(queries) == 0 {
 		return out
 	}
+	// RPM counters are keyed by the Redis server's minute (RPMCacheImpl);
+	// without TIME the RPM values are unknown.
+	minute, haveMinute := int64(0), false
+	for _, q := range queries {
+		if q.RPMNeeded {
+			if t, err := c.rdb.Time(ctx).Result(); err == nil {
+				minute, haveMinute = t.Unix()/60, true
+			}
+			break
+		}
+	}
 	type pending struct {
 		count  *redis.IntCmd
 		budget *redis.StringCmd
+		rpm    *redis.StringCmd
+		cost   *redis.StringCmd
 	}
 	cmds := make([]pending, len(queries))
 	_, err := c.rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
@@ -42,6 +58,12 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 			cmds[i].count = pipe.HLen(ctx, carpoolRecordedKey(q.AccountID))
 			if statusUsesBudget(q.Policy) {
 				cmds[i].budget = pipe.Get(ctx, carpoolAdmissionBudgetKey(q.AccountID))
+			}
+			if q.RPMNeeded && haveMinute {
+				cmds[i].rpm = pipe.Get(ctx, fmt.Sprintf("%s%d:%d", rpmKeyPrefix, q.AccountID, minute))
+			}
+			if q.WindowCostNeeded {
+				cmds[i].cost = pipe.Get(ctx, windowCostKey(q.AccountID))
 			}
 		}
 		return nil
@@ -56,8 +78,47 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 	}
 	for i, q := range queries {
 		out[i] = statusDeviceRoomFromReplies(q, cmds[i].count, cmds[i].budget)
+		if q.RPMNeeded && cmds[i].rpm != nil {
+			out[i].RPM, out[i].RPMKnown = statusIntReply(cmds[i].rpm)
+		}
+		if q.WindowCostNeeded && cmds[i].cost != nil {
+			out[i].WindowCost, out[i].WindowCostHit, out[i].WindowCostKnown = statusFloatReply(cmds[i].cost)
+		}
 	}
 	return out
+}
+
+// statusIntReply: a missing counter is 0 (known); a failed or non-integer
+// reply is unknown (the RPM cache's batch read maps those to 0).
+func statusIntReply(cmd *redis.StringCmd) (int, bool) {
+	raw, err := cmd.Result()
+	if errors.Is(err, redis.Nil) {
+		return 0, true
+	}
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// statusFloatReply: (value, hit, known); a missing key is a known miss.
+func statusFloatReply(cmd *redis.StringCmd) (float64, bool, bool) {
+	raw, err := cmd.Result()
+	if errors.Is(err, redis.Nil) {
+		return 0, false, true
+	}
+	if err != nil {
+		return 0, false, false
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, false, false
+	}
+	return v, true, true
 }
 
 func statusUsesBudget(policy *service.CarpoolAdmissionPolicy) bool {
@@ -78,7 +139,7 @@ func statusDeviceRoomFromReplies(q service.StatusDeviceRoomQuery, count *redis.I
 		return unknown
 	}
 	n, err := count.Result()
-	if err != nil && !errors.Is(err, redis.Nil) {
+	if err != nil {
 		return unknown
 	}
 	if n >= int64(q.Limit) {

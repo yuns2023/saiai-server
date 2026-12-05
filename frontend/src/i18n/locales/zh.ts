@@ -5965,6 +5965,7 @@ export default {
         statusNoticeCleared: '状态页公告已撤下',
         statusNoticeTextRequired: '请填写公告内容',
         statusNoticeWindowInvalid: '开始时间必须早于结束时间',
+        statusNoticeCorrupt: '已保存的公告无效，不会显示。请撤下后重新发布。',
         apiBaseUrlPlaceholder: 'https://api.example.com',
         apiEndpoints: 'API 线路',
         apiEndpointsHint: '配置后，用户在“使用密钥”时会随机获得一条启用线路，也可以手动切换。未配置时使用默认 API 地址。',

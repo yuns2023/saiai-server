@@ -717,7 +717,9 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 	updates[SettingKeyClientBrandName] = clientBrandName
 	updates[SettingKeyClientSetupCommand] = clientSetupCommand
 	updates[SettingKeyAITPInstallCodeEnabled] = strconv.FormatBool(settings.AITPInstallCodeEnabled)
-	updates[SettingKeyStatusPageEnabled] = strconv.FormatBool(settings.StatusPageEnabled)
+	if settings.StatusPageEnabledWrite {
+		updates[SettingKeyStatusPageEnabled] = strconv.FormatBool(settings.StatusPageEnabled)
+	}
 
 	err = s.settingRepo.SetMultiple(ctx, updates)
 	if err == nil {

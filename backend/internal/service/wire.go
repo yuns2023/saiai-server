@@ -647,6 +647,7 @@ var ProviderSet = wire.NewSet(
 	NewRedeemPurchaseService,
 	NewAITPInstallCodeService,
 	NewStatusPageService,
+	ProvideStatusWindowStatsReader,
 	NewPromoService,
 	NewUsageService,
 	NewDashboardService,
@@ -751,4 +752,10 @@ func ProvideHostedSelfOnboardService(
 	authCache APIKeyAuthCacheInvalidator,
 ) *HostedSelfOnboardService {
 	return NewHostedSelfOnboardService(repo, store, settingRepo, proxyRepo, oauthClient, adminService, authCache)
+}
+
+// ProvideStatusWindowStatsReader: the status page reads window usage through
+// the usage log repository (read-only, no cache write-back).
+func ProvideStatusWindowStatsReader(r UsageLogRepository) StatusWindowStatsReader {
+	return r
 }

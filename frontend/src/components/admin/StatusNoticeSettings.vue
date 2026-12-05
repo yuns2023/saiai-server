@@ -9,6 +9,17 @@
 
     <p v-if="loading" class="mt-3 text-sm text-gray-500" role="status">{{ t('common.loading') }}</p>
     <p
+      v-else-if="corrupt"
+      class="mt-3 flex items-center gap-2 text-sm text-red-600 dark:text-red-400"
+      data-testid="status-notice-corrupt"
+    >
+      {{ t('admin.settings.site.statusNoticeCorrupt') }}
+      <button type="button" class="btn btn-secondary btn-sm" data-testid="status-notice-remove-corrupt" :disabled="busy" @click="clear">
+        {{ t('admin.settings.site.statusNoticeClear') }}
+      </button>
+      <span v-if="error" role="alert">{{ error }}</span>
+    </p>
+    <p
       v-else-if="!loaded"
       class="mt-3 flex items-center gap-2 text-sm text-red-600 dark:text-red-400"
       data-testid="status-notice-load-failed"
@@ -22,7 +33,6 @@
         <textarea
           v-model="text"
           rows="3"
-          :maxlength="STATUS_NOTICE_MAX_CHARS"
           class="input"
           data-testid="status-notice-text"
           :placeholder="t('admin.settings.site.statusNoticePlaceholder')"
@@ -74,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
 import { useAppStore } from '@/stores'
@@ -91,6 +101,16 @@ const stored = ref<StatusNotice | null>(null)
 const text = ref('')
 const startsAt = ref('')
 const endsAt = ref('')
+// The stored notice does not decode (server reason STATUS_NOTICE_CORRUPT):
+// only Remove is offered; other load errors offer Reload.
+const corrupt = ref(false)
+
+// The limit is in characters (code points), as the server counts it; the
+// native maxlength counts UTF-16 units.
+watch(text, (v) => {
+  const chars = [...v]
+  if (chars.length > STATUS_NOTICE_MAX_CHARS) text.value = chars.slice(0, STATUS_NOTICE_MAX_CHARS).join('')
+})
 
 // datetime-local works in the browser's local time; the API stores UTC.
 function pad(n: number): string {
@@ -124,11 +144,13 @@ function show(notice: StatusNotice | null) {
 async function load() {
   loading.value = true
   error.value = ''
+  corrupt.value = false
   try {
     show(await adminAPI.settings.getStatusNotice())
     loaded.value = true
-  } catch (e) {
+  } catch (e: any) {
     loaded.value = false
+    corrupt.value = e?.reason === 'STATUS_NOTICE_CORRUPT'
     console.error('Failed to load the status page notice:', e)
   } finally {
     loading.value = false
@@ -166,12 +188,14 @@ async function save() {
 }
 
 async function clear() {
-  if (!loaded.value || busy.value) return
+  if ((!loaded.value && !corrupt.value) || busy.value) return
   busy.value = true
   error.value = ''
   try {
     await adminAPI.settings.clearStatusNotice()
     show(null)
+    corrupt.value = false
+    loaded.value = true
     appStore.showSuccess(t('admin.settings.site.statusNoticeCleared'))
   } catch (e: any) {
     error.value = e?.message || t('common.unknownError')
