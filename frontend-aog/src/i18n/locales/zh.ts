@@ -158,7 +158,22 @@ export default {
     rangeRequests: '期间请求',
     billing: '计费',
     hostedFee: '自有账号托管 · 服务费 {rate}× 标准价',
-    hostedStandard: '期间标准价用量 {amount}（Key 额度与限额按标准价计算）'
+    hostedStandard: '期间标准价用量 {amount}（Key 额度与限额按标准价计算）',
+    resale: {
+      totalLeft: '总额度剩余',
+      noTotal: '未设总额度',
+      rangeAmount: '期间金额',
+      partial: '这段时间里有部分金额无法计算。',
+      lead: '查看这个 Key 的用量和额度。',
+      limits: '限额',
+      window_5h: '5 小时',
+      window_1d: '每日',
+      window_7d: '7 天',
+      windowLine: '已用 {used} / {limit} · 剩余 {left}',
+      resetsAt: '{time} 重置',
+      byModel: '按模型',
+      notAvailable: '这个 Key 不支持此查询。'
+    }
   },
   notFound: {
     title: '页面不存在',
@@ -330,6 +345,39 @@ export default {
     hostedFee: '托管服务费 {rate}× 标准价',
     hostedFree: '自有账号托管 · 不扣费',
     myHosted: '我的托管号',
+    resale: {
+      modeLabel: '这个 Key 给谁用',
+      modeSelf: '自己用',
+      modeResale: '转卖或转交给别人',
+      modeFixed: '转卖 · {rate}×',
+      rateLabel: '转卖倍数',
+      rateUnit: '× 标准价',
+      ratePlaceholder: '例如 0.3',
+      help: '对方看到的金额 = 本站标准价 × 模型倍数 × 这个倍数。对方只看到这个金额，看不到你的余额和你的成交价。你们之间的收款我们不参与。结束转交请停用这个 Key。',
+      changeNote: '新价格生效后的请求按新价计，历史记录保留原价。',
+      example: '例：标准价 {base} → {amount}',
+      exampleWithModels: '例：标准价 {base} → {amount}（{models}）',
+      exampleModel: '{name} 系列：{amount}',
+      exampleSep: '；',
+      rate_empty: '请填写转卖倍数，例如 0.3。',
+      rate_invalid: '请输入数字，例如 0.3。',
+      rate_decimals: '最多 4 位小数。',
+      rate_range: '倍数需在 {min} 到 {max} 之间。',
+      blocked_subscription: '订阅套餐不能转卖。请换一个套餐，或改为自己用。',
+      blocked_off: '本站暂未开放转卖，这个 Key 不能按转卖创建。',
+      useSelfInstead: '改为自己用',
+      groupUnsupported: '转卖 Key 不能使用订阅套餐，请选择其他套餐。',
+      buyerAmount: '这个额度按对方看到的金额计。',
+      rowMeta: '转卖 {rate}×',
+      usedBuyer: '（按对方金额）',
+      capAdvice: '建议设一个总额度：不设的话，拿到 Key 的人可以一直用到你的余额用完。',
+      errors: {
+        KEY_RESALE_RATE_INVALID: '转卖倍数格式不对：请输入 {min} 到 {max} 之间、最多 4 位小数的数字。',
+        KEY_RESALE_DISABLED: '本站已关闭转卖，这个 Key 没有创建。请改选自己用，或稍后再试。',
+        KEY_RESALE_GROUP_UNSUPPORTED: '转卖 Key 不能使用订阅套餐，请选择其他套餐。',
+        KEY_RESALE_MODE_IMMUTABLE: 'Key 的用途在创建时确定，之后不能更改。结束转交请停用这个 Key；换新的对方请新建 Key。'
+      }
+    },
     market: {
       askGroupRate: '标准价 {min}–{max} 倍',
       askGroupRateNoRange: '号主定价',

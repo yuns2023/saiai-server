@@ -16,6 +16,7 @@ import { allCurrentShared, groupLabel, groupRateText, isHostedGroup } from '@/li
 import { capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText, priceText } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 import { modelRateShort } from '@/lib/modelRates'
+import { isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleRateText } from '@/lib/resale'
 import { useAppStore } from '@/stores/app'
 import { useHostedStore } from '@/stores/hosted'
 import type { ApiKey, CreateApiKeyRequest, Group, UpdateApiKeyRequest } from '@/types'
@@ -124,8 +125,20 @@ function saveError(e: unknown, fallback: string): string {
 const createError = ref<KeyFormError | null>(null)
 const editError = ref<KeyFormError | null>(null)
 
+/** Resale refusals, each said next to the resale field (KeyForm falls back to above the buttons when it is not shown). */
+const RESALE_ERROR_CODES = ['KEY_RESALE_RATE_INVALID', 'KEY_RESALE_DISABLED', 'KEY_RESALE_GROUP_UNSUPPORTED', 'KEY_RESALE_MODE_IMMUTABLE'] as const
+type ResaleErrorCode = (typeof RESALE_ERROR_CODES)[number]
+
+function resaleErrorCode(e: unknown): ResaleErrorCode | null {
+  const err = (e ?? {}) as Partial<ApiError>
+  for (const v of [err.reason, err.code]) if (typeof v === 'string' && (RESALE_ERROR_CODES as readonly string[]).includes(v)) return v as ResaleErrorCode
+  return null
+}
+
 function formError(e: unknown, fallback: string): KeyFormError {
   const reason = (e as Partial<ApiError> | undefined)?.reason
+  const resale = resaleErrorCode(e)
+  if (resale) return { field: 'resale', text: t(`keys.resale.errors.${resale}`, { min: RESALE_RATE_MIN, max: RESALE_RATE_MAX }) }
   if (reason === 'API_KEY_MAX_CONCURRENCY_INVALID') {
     const max = /between 1 and (\d+)/.exec((e as Partial<ApiError>).message ?? '')?.[1]
     return { field: 'max_concurrency', text: max ? t('keys.errors.concurrencyRange', { max }) : t('keys.errors.concurrency') }
@@ -134,6 +147,27 @@ function formError(e: unknown, fallback: string): KeyFormError {
   const market = keyMarketErrorText(e, t)
   if (market) return { field: reason === 'MARKET_ASK_SMART_SWITCH_FORBIDDEN' ? null : 'cap', text: market }
   return { field: null, text: errorMessage(e, fallback) }
+}
+
+/**
+ * After a refused or unanswered save: what may have changed is read again, so the page does not keep a stale
+ * copy. The resale switch (KEY_RESALE_DISABLED: it went off since the page loaded), the plan list
+ * (KEY_RESALE_GROUP_UNSUPPORTED) and the key list (a save that timed out may still have gone through).
+ * Failures of these reads are quiet; the refusal itself is already shown.
+ */
+function refreshAfterFailedWrite(e: unknown): void {
+  const code = resaleErrorCode(e)
+  if (code === 'KEY_RESALE_DISABLED') void app.loadSettings(true)
+  if (code === 'KEY_RESALE_GROUP_UNSUPPORTED') void loadGroups().catch(() => undefined)
+  void loadKeys().catch(() => undefined)
+}
+
+/** Plan list reads in flight: only the latest one may store its answer (an older one finishing later is dropped). */
+let groupsSeq = 0
+async function loadGroups(): Promise<void> {
+  const seq = ++groupsSeq
+  const gs = await groupsApi.available()
+  if (seq === groupsSeq) groups.value = gs
 }
 
 let listSeq = 0
@@ -173,8 +207,7 @@ async function load(): Promise<void> {
   loading.value = true
   failed.value = false
   try {
-    const [, gs, rs] = await Promise.all([loadKeys(), groupsApi.available(), groupsApi.rates().catch(() => ({}))])
-    groups.value = gs
+    const [, , rs] = await Promise.all([loadKeys(), loadGroups(), groupsApi.rates().catch(() => ({}))])
     rates.value = rs
   } catch {
     failed.value = true
@@ -212,6 +245,8 @@ async function create(v: KeyFormValue): Promise<void> {
     if (lines(v.ip_whitelist).length) req.ip_whitelist = lines(v.ip_whitelist)
     if (lines(v.ip_blacklist).length) req.ip_blacklist = lines(v.ip_blacklist)
     if (v.market_max_rate) req.market_max_rate = v.market_max_rate
+    // Only a key created for resale carries a multiple; a normal key sends none.
+    if (v.resale_rate) req.resale_rate = v.resale_rate
     const key = await keysApi.create(req)
     // Newest first: show page 1 so the new key is the row we open below.
     await loadKeys(1).catch(() => (keys.value = [key, ...keys.value]))
@@ -229,6 +264,7 @@ async function create(v: KeyFormValue): Promise<void> {
   } catch (e) {
     createError.value = formError(e, t('keys.createFailed'))
     app.notify('error', createError.value.text)
+    refreshAfterFailedWrite(e)
   } finally {
     busy.value = false
   }
@@ -251,6 +287,8 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
     if (v.max_concurrency) req.max_concurrency = v.max_concurrency
     // 最高价 only when changed in the form (compared with what it opened with): omitted keeps the stored one.
     if (v.market_max_rate !== null) req.market_max_rate = v.market_max_rate
+    // A resale key's multiple only when changed in the form; omitted keeps the stored one (never sent as null).
+    if (v.resale_rate) req.resale_rate = v.resale_rate
     const updated = await keysApi.update(k.id, req)
     noteWrite(k.id, updated)
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
@@ -261,6 +299,7 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
     const err = formError(e, t('common.saveFailed'))
     if (editing.value === k.id) editError.value = err
     app.notify('error', err.text)
+    refreshAfterFailedWrite(e)
   } finally {
     busy.value = false
   }
@@ -346,7 +385,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
     <div v-if="creating" class="rule-double mt-6 border-t border-rule-strong pb-6 pt-5">
       <h2 class="mb-4 text-md font-semibold">{{ t('keys.new') }}</h2>
       <p v-if="!loading && !groups.length" class="text-sm text-ink-2">{{ t('keys.noGroups') }}</p>
-      <KeyForm v-else-if="!loading" :groups="groups" :rates="rates" :busy="busy" :error="createError" @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
+      <KeyForm v-else-if="!loading" :groups="groups" :rates="rates" :busy="busy" :error="createError" :resale-enabled="app.keyResaleEnabled" @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
     </div>
 
     <div class="mt-6">
@@ -376,6 +415,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
                   · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>
                 </template>
                 <template v-if="keySupported(k) && keyModelRates(k)"> · <span data-testid="key-model-rate">{{ keyModelRates(k) }}</span></template>
+                <template v-if="isResaleKey(k)"> · <span data-testid="key-resale-meta">{{ t('keys.resale.rowMeta', { rate: resaleRateText(k.resale_rate) }) }}</span></template>
               </div>
               <p v-if="allShared !== null && keyOnHosted(k)" class="mt-1 text-xs text-warn" data-testid="key-all-shared">
                 {{ t('keys.allShared', { n: allShared }) }} ·
@@ -396,8 +436,8 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
 
             <dl class="grid grid-cols-2 gap-x-4 text-xs md:block md:space-y-0.5">
               <div class="flex gap-1.5">
-                <dt class="text-ink-3">{{ t('keys.used') }}</dt>
-                <dd class="num" data-testid="key-used">{{ moneySmart(k.quota_used) }}<template v-if="k.quota"> / {{ money(k.quota, 2) }}</template></dd>
+                <dt class="shrink-0 text-ink-3">{{ t('keys.used') }}</dt>
+                <dd class="num" data-testid="key-used">{{ moneySmart(k.quota_used) }}<template v-if="k.quota"> / {{ money(k.quota, 2) }}</template><span v-if="isResaleKey(k)" class="text-ink-3" data-testid="key-used-buyer">{{ t('keys.resale.usedBuyer') }}</span></dd>
               </div>
               <div class="flex gap-1.5">
                 <dt class="text-ink-3">{{ t('keys.lastUsed') }}</dt>
@@ -423,7 +463,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
             <ConnectPanel :api-key="k.key" :api-key-id="k.id" :supported="keySupported(k)" :just-created="justCreated === k.id" />
           </div>
           <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
+            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="app.keyResaleEnabled" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
           </div>
         </li>
       </ul>

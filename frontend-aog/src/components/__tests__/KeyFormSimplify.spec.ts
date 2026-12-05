@@ -65,7 +65,7 @@ describe('KeyForm: the default view asks only name, plan and max price', () => {
     const [v] = w.emitted('submit')![0] as [KeyFormValue]
     expect(v).toEqual({
       name: 'My key', group_id: 4, quota: 20, expires_in_days: 7, max_concurrency: 2, rate_limit_5h: 1.5, rate_limit_1d: 4, rate_limit_7d: 9,
-      ip_whitelist: '1.2.3.4', ip_blacklist: '5.6.7.8', market_max_rate: null
+      ip_whitelist: '1.2.3.4', ip_blacklist: '5.6.7.8', market_max_rate: null, resale_rate: null
     })
   })
 
@@ -141,7 +141,7 @@ describe('KeyForm editing', () => {
     const [v] = w.emitted('submit')![0] as [KeyFormValue]
     expect(v).toEqual({
       name: 'laptop', group_id: 4, quota: null, expires_in_days: null, max_concurrency: 5, rate_limit_5h: null, rate_limit_1d: null, rate_limit_7d: null,
-      ip_whitelist: '', ip_blacklist: '', market_max_rate: null
+      ip_whitelist: '', ip_blacklist: '', market_max_rate: null, resale_rate: null
     })
   })
 

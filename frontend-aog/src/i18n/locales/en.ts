@@ -160,7 +160,22 @@ const en: typeof zh = {
     rangeRequests: 'Requests in range',
     billing: 'Billing',
     hostedFee: 'Own-account hosting · fee {rate}× standard price',
-    hostedStandard: 'Standard-price usage in range {amount} (key caps and limits count the standard price)'
+    hostedStandard: 'Standard-price usage in range {amount} (key caps and limits count the standard price)',
+    resale: {
+      totalLeft: 'Total limit left',
+      noTotal: 'No total limit set',
+      rangeAmount: 'Amount in range',
+      partial: 'Some amounts in this period could not be calculated.',
+      lead: 'Check this key\'s usage and limits.',
+      limits: 'Limits',
+      window_5h: '5-hour',
+      window_1d: 'Daily',
+      window_7d: '7-day',
+      windowLine: '{used} of {limit} used · {left} left',
+      resetsAt: 'resets {time}',
+      byModel: 'By model',
+      notAvailable: 'This is not available for this key.'
+    }
   },
   notFound: {
     title: 'Page not found',
@@ -332,6 +347,39 @@ const en: typeof zh = {
     hostedFee: 'Hosting fee {rate}× standard price',
     hostedFree: 'Own-account hosting · not charged',
     myHosted: 'My hosted accounts',
+    resale: {
+      modeLabel: 'Who will use this key',
+      modeSelf: 'Use it myself',
+      modeResale: 'Resell or hand over',
+      modeFixed: 'For resale · {rate}×',
+      rateLabel: 'Resale multiple',
+      rateUnit: '× standard price',
+      ratePlaceholder: 'e.g. 0.3',
+      help: 'The buyer\'s amount = site standard price × model multiple × this multiple. They see only that amount: never your balance or your own price. We don\'t handle payment between you and the buyer. To end a handover, disable the key.',
+      changeNote: 'Requests accepted after the new price takes effect use it; past records keep their price.',
+      example: 'e.g. {base} at standard price → {amount}',
+      exampleWithModels: 'e.g. {base} at standard price → {amount} ({models})',
+      exampleModel: '{name} models: {amount}',
+      exampleSep: '; ',
+      rate_empty: 'Enter the resale multiple, e.g. 0.3.',
+      rate_invalid: 'Enter a number, e.g. 0.3.',
+      rate_decimals: 'At most 4 decimal places.',
+      rate_range: 'The multiple must be from {min} to {max}.',
+      blocked_subscription: 'Subscription plans cannot be resold. Pick another plan, or create this key for your own use.',
+      blocked_off: 'Resale is not available right now, so this key cannot be created for resale.',
+      useSelfInstead: 'Use it myself instead',
+      groupUnsupported: 'A key for resale cannot use a subscription plan. Pick another plan.',
+      buyerAmount: 'This limit counts the amount shown to the buyer.',
+      rowMeta: 'Resale {rate}×',
+      usedBuyer: ' (buyer amount)',
+      capAdvice: 'Set a total limit: without one, the holder can spend until your balance runs out.',
+      errors: {
+        KEY_RESALE_RATE_INVALID: 'Invalid resale multiple: enter a number from {min} to {max} with at most 4 decimal places.',
+        KEY_RESALE_DISABLED: 'Resale is turned off on this site, so the key was not created. Choose Use it myself, or try again later.',
+        KEY_RESALE_GROUP_UNSUPPORTED: 'A key for resale cannot use a subscription plan. Pick another plan.',
+        KEY_RESALE_MODE_IMMUTABLE: 'A key\'s mode is fixed when it is created. To end a handover, disable the key; for a new buyer, create a new key.'
+      }
+    },
     market: {
       askGroupRate: '{min}–{max}× standard price',
       askGroupRateNoRange: 'priced by account owners',
