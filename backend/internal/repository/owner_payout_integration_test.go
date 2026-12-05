@@ -27,6 +27,9 @@ const (
 	payoutTestPayer      = "0x00000000000000000000000000000000000000a1"
 )
 
+// payoutTestOtherWallet is a second (public) Solana address.
+const payoutTestOtherWallet = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+
 // payoutTestTxHash + two hex digits is a 0x + 64 hex tx hash.
 var payoutTestTxHash = "0x" + strings.Repeat("0", 62)
 
@@ -1412,8 +1415,9 @@ func TestOwnerPayoutPayerKeysPermanentAndExact(t *testing.T) {
 		return err
 	}
 	requirePQCodeOf(t, exec(`DELETE FROM owner_payout_payer_keys WHERE network = 'solana-mainnet' AND key_version = $1`, key), "23001", "no delete")
+	replacement := payoutTestOtherWallet
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_payer_keys SET public_key = $2 WHERE network = 'solana-mainnet' AND key_version = $1`, key,
-		"9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"), "23001", "no public key change")
+		replacement), "23001", "no public key change")
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_payer_keys SET key_version = key_version + 1 WHERE network = 'solana-mainnet' AND key_version = $1`, key), "23001")
 	require.NoError(t, exec(`UPDATE owner_payout_payer_keys SET retired_at = clock_timestamp() WHERE network = 'solana-mainnet' AND key_version = $1`, key))
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_payer_keys SET retired_at = NULL WHERE network = 'solana-mainnet' AND key_version = $1`, key), "23001", "retirement is one-way")
