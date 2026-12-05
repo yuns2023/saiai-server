@@ -50,7 +50,7 @@ const groupById = computed(() => new Map(groups.value.map((g) => [g.id, g])))
  * An unknown platform keeps the setup steps, as before.
  */
 function keySupported(k: ApiKey): boolean {
-  const platform = k.group?.platform ?? (k.group_id ? groupById.value.get(k.group_id)?.platform : undefined)
+  const platform = keyGroup(k)?.platform
   return platform === undefined || isAllowedPlatform(platform)
 }
 
@@ -60,8 +60,20 @@ function keyRateText(g: Group): string {
   return groupRateText({ ...g, hosted_usage_enabled: hosted }, rates.value, t)
 }
 
+/**
+ * The group a key is bound to (k.group_id), the one source for its whole row: the embedded group when it is that
+ * group, else the plan list's entry; no binding, no group. An embedded group without model_rate_multipliers (an
+ * older answer) takes the list's value for that field; an explicit {} is kept as "none".
+ */
 function keyGroup(k: ApiKey): Group | undefined {
-  return k.group ?? groupById.value.get(k.group_id ?? -1)
+  if (k.group_id == null) return undefined
+  const listed = groupById.value.get(k.group_id)
+  const own = k.group && k.group.id === k.group_id ? k.group : undefined
+  if (!own) return listed
+  if (own.model_rate_multipliers === undefined && listed?.model_rate_multipliers !== undefined) {
+    return { ...own, model_rate_multipliers: listed.model_rate_multipliers }
+  }
+  return own
 }
 
 /** The group shown for a key: an owner's hosting group reads 我的托管号 (the key's group may omit the flag; the group list has it). */
@@ -84,13 +96,9 @@ function keyOnHosted(k: ApiKey): boolean {
   return !!g && isHostedGroup({ hosted_usage_enabled: g.hosted_usage_enabled ?? groupById.value.get(g.id)?.hosted_usage_enabled })
 }
 
-/**
- * The per-model multiples of the key's plan ("Fable 2.5×"), from the group the key is bound to now (its
- * embedded group, else the plan list); "" when the group has none or does not say (older server).
- */
+/** The per-model multiples of the key's plan ("Fable 2.5×"); "" when it has none or the server does not say. */
 function keyModelRates(k: ApiKey): string {
-  const g = k.group && (k.group_id == null || k.group.id === k.group_id) ? k.group : groupById.value.get(k.group_id ?? -1)
-  return modelRateShort(g?.model_rate_multipliers)
+  return modelRateShort(keyGroup(k)?.model_rate_multipliers)
 }
 
 /** A key on a free-price (ask) tier shows its 最高价. */
@@ -355,7 +363,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
               </div>
               <div class="mt-0.5 text-xs text-ink-3">
                 <span data-testid="key-group-name">{{ keySupported(k) ? keyGroupName(k) : t('keys.otherGroup') }}</span>
-                <template v-if="k.group"> · <span data-testid="key-group-rate">{{ keyRateText(k.group) }}</span></template>
+                <template v-if="keyGroup(k)"> · <span data-testid="key-group-rate">{{ keyRateText(keyGroup(k)!) }}</span></template>
                 <template v-if="keySupported(k) && keyOnAsk(k)">
                   · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>
                 </template>

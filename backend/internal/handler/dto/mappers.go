@@ -180,6 +180,9 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		RateLimitedAccountCount:          g.RateLimitedAccountCount,
 		SortOrder:                        g.SortOrder,
 	}
+	// Admins edit the full configuration (the public Group carries only the
+	// multiples a buyer can be charged); saving it back must not drop rules.
+	out.ModelRateMultipliers = copyModelRateMultipliers(g.ModelRateMultipliers)
 	if len(g.AccountGroups) > 0 {
 		out.AccountGroups = make([]AccountGroup, 0, len(g.AccountGroups))
 		for i := range g.AccountGroups {
@@ -205,7 +208,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		MarketAskMin:                    service.MarketRateString(g.MarketAskMin),
 		MarketAskMax:                    service.MarketRateString(g.MarketAskMax),
 		MarketAskStep:                   service.MarketRateString(g.MarketAskStep),
-		ModelRateMultipliers:            copyModelRateMultipliers(g.ModelRateMultipliers),
+		ModelRateMultipliers:            g.BuyerModelRateMultipliers(),
 		Status:                          g.Status,
 		RequiredLevelID:                 g.RequiredLevelID,
 		RequiredLevel:                   AccessLevelFromService(g.RequiredLevel),

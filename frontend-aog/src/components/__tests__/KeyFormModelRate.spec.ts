@@ -53,7 +53,7 @@ describe('KeyForm model multiples', () => {
     i18n.global.locale.value = 'en'
     const w = mount(KeyForm, { props: { groups: [pro, max, ultra, legacy], rates: {} }, global: { plugins: [i18n] } })
     expect(options(w)).toEqual({ Pro: '', Max: 'Fable models count 2.5×', Ultra: 'Fable models count 2.5× · Opus models count 1.5×', Legacy: '' })
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('Your price applies first; these models then count at the multiple shown.')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('Charged as official price × deal price × the multiple shown.')
     expect(w.text()).not.toContain('1×')
   })
 
@@ -61,7 +61,7 @@ describe('KeyForm model multiples', () => {
     i18n.global.locale.value = 'zh'
     const w = mount(KeyForm, { props: { groups: [max], rates: {} }, global: { plugins: [i18n] } })
     expect(w.get('[data-testid=key-plan-model-rate]').text()).toBe('Fable 系列按 2.5 倍计')
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('先按你的价格计，再乘以这里的模型倍数。')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('按 官方价 × 成交价 × 模型倍数 计费。')
   })
 
   it('no help line when no plan has a multiple (or the server does not say)', () => {
@@ -75,6 +75,14 @@ describe('KeyForm model multiples', () => {
     i18n.global.locale.value = 'en'
     const w = mount(KeyForm, { props: { groups: [pro], rates: {}, initial: key() }, global: { plugins: [i18n] } })
     expect(options(w)).toEqual({ Max: 'Fable models count 2.5×', Pro: '' })
+  })
+
+  it('a key kept on another platform\'s plan (named neutrally) lists no multiples', () => {
+    i18n.global.locale.value = 'en'
+    const codex = { ...max, id: 40, name: 'Codex', platform: 'openai' } as unknown as Group
+    const w = mount(KeyForm, { props: { groups: [pro], rates: {}, initial: key({ group_id: 40, group: codex }) }, global: { plugins: [i18n] } })
+    expect(Object.values(options(w))).toEqual(['', ''])
+    expect(w.find('[data-testid=key-model-rate-help]').exists()).toBe(false)
   })
 })
 
@@ -99,11 +107,22 @@ describe('Keys list model multiples', () => {
       key(),
       key({ id: 2, group_id: 11, group: ultra }),
       key({ id: 3, group_id: 9, group: pro }),
-      // The key's group lacks the field (older server): nothing, even though the plan list knows Max.
+      // The key's group lacks the field (older answer): the plan list's value for the same group.
       key({ id: 4, group_id: 10, group: { ...max, model_rate_multipliers: undefined } as unknown as Group }),
-      key({ id: 5, group_id: 12, group: legacy, market_max_rate: null })
+      // An explicit {} on the key's group is "none", even though the list says otherwise.
+      key({ id: 5, group_id: 10, group: { ...max, model_rate_multipliers: {} } as unknown as Group }),
+      // Neither says (older server): nothing.
+      key({ id: 6, group_id: 12, group: legacy, market_max_rate: null }),
+      // An embedded group that is not the bound one is ignored: the list's entry for group_id.
+      key({ id: 7, group_id: 11, group: pro }),
+      // No binding: no group at all.
+      key({ id: 8, group_id: null, group: max })
     ])
-    expect([0, 1, 2, 3, 4].map((i) => rowRate(w, i))).toEqual(['Fable 2.5×', 'Fable 2.5× · Opus 1.5×', null, null, null])
+    expect([0, 1, 2, 3, 4, 5, 6, 7].map((i) => rowRate(w, i))).toEqual(['Fable 2.5×', 'Fable 2.5× · Opus 1.5×', null, 'Fable 2.5×', null, null, 'Fable 2.5× · Opus 1.5×', null])
+    // The whole row follows the bound group: name of Ultra on row 7, none on row 8.
+    const names = w.findAll('[data-testid=key-group-name]').map((x) => x.text())
+    expect(names[6]).toBe('Ultra')
+    expect(names[7]).toBe('—')
     expect(w.findAll('li')[0].text()).toContain('· Fable 2.5×')
   })
 

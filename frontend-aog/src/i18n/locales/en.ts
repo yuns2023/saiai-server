@@ -281,7 +281,7 @@ const en: typeof zh = {
     group: 'Plan',
     planFixed: 'Fixed price: {rate}× the standard price',
     modelRate: '{name} models count {rate}×',
-    modelRateHelp: 'Your price applies first; these models then count at the multiple shown.',
+    modelRateHelp: 'Charged as official price × deal price × the multiple shown.',
     quota: 'Spending cap (USD)',
     quotaHint: '0 or empty for no cap',
     expiresIn: 'Expires in (days)',

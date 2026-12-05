@@ -21,7 +21,11 @@ func TestModelRateMultipliersReachUserJSON(t *testing.T) {
 	tier.BlockedModelPatterns = []string{"claude-secret-*"}
 	plain := service.Group{ID: 31, Name: "Plain", Platform: service.PlatformAnthropic, RateMultiplier: 1, Status: service.StatusActive,
 		SubscriptionType: service.SubscriptionTypeStandard, CreatedAt: deps.now, UpdatedAt: deps.now}
-	deps.groupRepo.SetActive([]service.Group{tier, plain})
+	// ccyou Pro: Fable is refused there, so its 2.5x is never shown to buyers.
+	pro := service.Group{ID: 32, Name: "Pro", Platform: service.PlatformAnthropic, RateMultiplier: 1, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, ModelRateMultipliers: map[string]float64{"claude-fable-*": 2.5},
+		BlockedModelPatterns: []string{"claude-fable-*"}, CreatedAt: deps.now, UpdatedAt: deps.now}
+	deps.groupRepo.SetActive([]service.Group{tier, plain, pro})
 	deps.userSubRepo.SetActiveByUserID(1, nil)
 
 	status, body := doRequest(t, deps.router, http.MethodGet, "/api/v1/groups/available", "", nil)
@@ -30,13 +34,16 @@ func TestModelRateMultipliersReachUserJSON(t *testing.T) {
 		Data []map[string]json.RawMessage `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(body), &groups))
-	require.Len(t, groups.Data, 2)
+	require.Len(t, groups.Data, 3)
 	rates, ok := groups.Data[0]["model_rate_multipliers"]
 	require.True(t, ok, body)
 	require.JSONEq(t, `{"claude-fable-*": 2.5}`, string(rates))
 	rates, ok = groups.Data[1]["model_rate_multipliers"]
 	require.True(t, ok, body)
 	require.JSONEq(t, `{}`, string(rates), "none is an empty object, never null")
+	rates, ok = groups.Data[2]["model_rate_multipliers"]
+	require.True(t, ok, body)
+	require.JSONEq(t, `{}`, string(rates), "a fully blocked model's multiple is not shown")
 	require.NotContains(t, body, "blocked_model_patterns")
 	require.NotContains(t, body, "claude-secret-")
 

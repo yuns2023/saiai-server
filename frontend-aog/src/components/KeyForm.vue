@@ -122,8 +122,12 @@ function planModelRates(g: Partial<Group> | null | undefined): string {
     .map((i) => t('keys.modelRate', { name: i.label, rate: i.num }))
     .join(' · ')
 }
-/** The key's own group when it is kept as a neutral option (not in `groups`). */
-const currentOtherRates = computed(() => (currentOther.value && k?.group?.id === currentOther.value.id ? planModelRates(k.group) : ''))
+/** The key's own group when it is kept as a neutral option (not in `groups`); none for another platform (named neutrally too). */
+const currentOtherRates = computed(() => {
+  const g = k?.group
+  if (!currentOther.value || !g || g.id !== currentOther.value.id || (g.platform && !isAllowedPlatform(g.platform))) return ''
+  return planModelRates(g)
+})
 /** The one-line help under the plans, only when some plan has a model multiple. */
 const anyModelRates = computed(() => !!currentOtherRates.value || props.groups.some((g) => planModelRates(g) !== ''))
 

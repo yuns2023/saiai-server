@@ -118,6 +118,9 @@ type Group struct {
 	// ModelRateMultipliers: per-model billing multiples applied after the
 	// group/deal rate (e.g. {"claude-fable-*": 2.5}). Always an object ({}
 	// when none) so buyers can tell "no multiples" from an older server.
+	// Public views carry only multiples that can apply (none on hosted
+	// groups, none for fully blocked models); AdminGroup overrides it with
+	// the full configuration.
 	ModelRateMultipliers map[string]float64 `json:"model_rate_multipliers"`
 
 	SubscriptionType string   `json:"subscription_type"`
