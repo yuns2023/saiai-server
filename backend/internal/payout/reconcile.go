@@ -22,6 +22,10 @@ type Reconcile struct {
 	// wallet (0 = the earliest attempt's receipt block, or skip when none).
 	EVMFromBlock uint64
 	Out          func(format string, args ...any)
+	// Verifiers re-verify stored bytes; Trusted are the payer addresses of
+	// the payer's configuration (network → addresses). Both required.
+	Verifiers map[string]Verifier
+	Trusted   map[string][]string
 	// Incomplete counts checks that could not run (no RPC for a key, no
 	// start block for the EVM outgoing scan); never reported as OK.
 	Incomplete int
@@ -92,7 +96,7 @@ func (r *Reconcile) dbChecks(ctx context.Context, bad func(string, ...any)) erro
 			SELECT '#' || r.id FROM owner_payout_requests r WHERE r.status = 'refunded' AND (
 				NOT EXISTS (SELECT 1 FROM owner_payout_attempts a JOIN owner_payout_intents i ON i.id = a.intent_id WHERE i.request_id = r.id)
 				OR EXISTS (SELECT 1 FROM owner_payout_attempts a JOIN owner_payout_intents i ON i.id = a.intent_id
-					WHERE i.request_id = r.id AND a.state <> 'failed'))`},
+					WHERE i.request_id = r.id AND a.state NOT IN ('failed', 'absent_proven')))`},
 		{"EVM nonce shared by two intents with attempts", `
 			SELECT i.sender || ' nonce ' || i.evm_nonce FROM owner_payout_intents i
 			WHERE i.evm_nonce IS NOT NULL AND EXISTS (SELECT 1 FROM owner_payout_attempts a WHERE a.intent_id = i.id)
@@ -165,6 +169,19 @@ func (r *Reconcile) attemptsOf(ctx context.Context, key PayerKey) ([]attemptRow,
 }
 
 func (r *Reconcile) chainChecks(ctx context.Context, c Chain, key PayerKey, bad func(string, ...any), out func(string, ...any)) error {
+	if ic, ok := c.(identityChecker); ok {
+		if err := ic.CheckIdentity(ctx); err != nil {
+			return fmt.Errorf("RPC identity check: %w", err)
+		}
+	}
+	ns := &netState{name: key.Network, NetworkSetup: NetworkSetup{Trusted: r.Trusted[key.Network]}}
+	if !ns.trusted(key.Address) {
+		bad("%s key %d (%s) is not in the configured trusted payer addresses", key.Network, key.KeyVersion, key.Address)
+	}
+	verifier := r.Verifiers[key.Network]
+	if verifier == nil {
+		return errors.New("no verifier configured")
+	}
 	view, err := r.Store.WalletView(ctx, key)
 	if err != nil {
 		return err
@@ -183,6 +200,11 @@ func (r *Reconcile) chainChecks(ctx context.Context, c Chain, key PayerKey, bad 
 	var earliest uint64
 	byTx := map[string]attemptRow{}
 	for _, row := range rows {
+		v, verr := verifier.Verify(row.att.SignedTx, storedPlan(&row.req, &row.intent, &row.att))
+		if verr != nil || v.TxID != row.att.TxID || !sameAddress(key.Network, v.Signer, row.intent.Sender) || !ns.trusted(v.Signer) {
+			bad("%s attempt %s of #%d: stored bytes do not verify against the request and a trusted signer", key.Network, row.att.TxID, row.req.ID)
+			continue
+		}
 		if key.Network == NetworkArbitrum {
 			byTx[strings.ToLower(row.att.TxID)] = row
 		}
@@ -214,15 +236,26 @@ func (r *Reconcile) chainChecks(ctx context.Context, c Chain, key PayerKey, bad 
 	}
 	if ec, isEVM := c.(*EVMChain); isEVM {
 		from := r.EVMFromBlock
-		if from == 0 && earliest > 0 {
+		if from == 0 {
+			// Without a start at or before the key's activation the scan
+			// cannot cover the key's whole history.
+			r.Incomplete++
+			out("INCOMPLETE %s: pass --evm-from-block at or before the key's activation (nonce accounting was still checked)", key.Network)
+			if earliest == 0 {
+				return nil
+			}
 			from = earliest
 		}
-		if from == 0 {
-			r.Incomplete++
-			out("INCOMPLETE %s: no attempts and no --evm-from-block; Transfer-log scan skipped (nonce accounting still checked)", key.Network)
-			return nil
+		to, err := ec.scanOutgoing(ctx, key, from, byTx, bad)
+		if err != nil {
+			return err
 		}
-		return ec.scanOutgoing(ctx, key, from, byTx, bad)
+		out("COVERED %s key %d: outgoing Transfer logs in blocks %d..%d (finalized)", key.Network, key.KeyVersion, from, to)
+		return nil
+	}
+	if sc, isSol := c.(*SolanaChain); isSol {
+		n, oldest := sc.LastWalk(key.Address)
+		out("COVERED %s key %d: %d finalized wallet signatures, back to the first one (%s)", key.Network, key.KeyVersion, n, oldest)
 	}
 	return nil
 }
@@ -230,10 +263,10 @@ func (r *Reconcile) chainChecks(ctx context.Context, c Chain, key PayerKey, bad 
 // scanOutgoing lists every whitelisted token Transfer FROM the hot wallet
 // in [from, finalized] and requires each to be a succeeded attempt with
 // the request's recipient and exact units.
-func (c *EVMChain) scanOutgoing(ctx context.Context, key PayerKey, from uint64, byTx map[string]attemptRow, bad func(string, ...any)) error {
+func (c *EVMChain) scanOutgoing(ctx context.Context, key PayerKey, from uint64, byTx map[string]attemptRow, bad func(string, ...any)) (uint64, error) {
 	fin, err := c.block(ctx, "finalized")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	finN, _ := parseHexBig(fin.Number)
 	to := finN.Uint64()
@@ -258,11 +291,11 @@ func (c *EVMChain) scanOutgoing(ctx context.Context, key PayerKey, from uint64, 
 				step /= 2
 				continue
 			}
-			return err
+			return 0, err
 		}
 		var logs []evmLog
 		if err := json.Unmarshal(raw, &logs); err != nil {
-			return errors.New("payout: eth_getLogs: malformed response")
+			return 0, errors.New("payout: eth_getLogs: malformed response")
 		}
 		for _, l := range logs {
 			if l.Removed || len(l.Topics) != 3 {
@@ -282,5 +315,5 @@ func (c *EVMChain) scanOutgoing(ctx context.Context, key PayerKey, from uint64, 
 		}
 		lo = hi + 1
 	}
-	return nil
+	return to, nil
 }

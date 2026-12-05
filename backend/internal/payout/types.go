@@ -184,6 +184,9 @@ type Signer interface {
 // Verified is the result of the independent decode-and-compare.
 type Verified struct {
 	TxID string
+	// Signer is the address recovered from the signature (EVM lowercase
+	// 0x; Solana base58 fee payer).
+	Signer string
 	// MaxFeeNative is the worst-case fee of the transaction (wei / lamports).
 	MaxFeeNative *big.Int
 }
@@ -283,6 +286,9 @@ type Outcome struct {
 	// Rebroadcast: the transaction may still land; resending the same
 	// bytes is useful.
 	Rebroadcast bool
+	// Review: the evidence contradicts itself; move the request to review
+	// now (never settle on it).
+	Review bool
 }
 
 // Chain is the read / broadcast side of one network.

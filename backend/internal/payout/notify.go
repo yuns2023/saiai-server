@@ -67,10 +67,9 @@ func (n *Notifier) Event(ctx context.Context, kind string, requestID int64, text
 	n.deliver(ctx, text)
 }
 
-// Alert sends at most once per AlertInterval per kind (scope is kept for
-// the log line only).
+// Alert sends at most once per AlertInterval per (kind, network scope).
 func (n *Notifier) Alert(ctx context.Context, kind, scope, text string) {
-	k := kind
+	k := kind + "/" + scope
 	n.logf("alert %s/%s: %s", kind, scope, text)
 	n.mu.Lock()
 	if t, ok := n.last[k]; ok && n.now().Sub(t) < AlertInterval {

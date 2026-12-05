@@ -49,6 +49,17 @@ type SolanaChain struct {
 	// checked, and signatures known to be incoming (not signed by the wallet).
 	checkedUntil map[string]string
 	incoming     map[string]bool
+	// Last walk per wallet (reconcile output): signatures seen, oldest.
+	walkCount  map[string]int
+	walkOldest map[string]string
+}
+
+// LastWalk reports the signatures seen by the last CheckWallet of addr and
+// the oldest one.
+func (c *SolanaChain) LastWalk(addr string) (int, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.walkCount[addr], c.walkOldest[addr]
 }
 
 // NewSolanaChain builds the client (no network request).
@@ -57,7 +68,8 @@ func NewSolanaChain(opts chain.RPCOptions) (*SolanaChain, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SolanaChain{rpc: r, checkedUntil: map[string]string{}, incoming: map[string]bool{}}, nil
+	return &SolanaChain{rpc: r, checkedUntil: map[string]string{}, incoming: map[string]bool{},
+		walkCount: map[string]int{}, walkOldest: map[string]string{}}, nil
 }
 
 // Network implements Chain.
@@ -340,6 +352,18 @@ func (c *SolanaChain) signatureStatus(ctx context.Context, sig string) (*solStat
 	if err := json.Unmarshal(r.Value[0], &st); err != nil {
 		return nil, errors.New("payout: getSignatureStatuses: malformed status")
 	}
+	// "slot" and "err" must be present (err: null on success).
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(r.Value[0], &keys); err != nil {
+		return nil, errors.New("payout: getSignatureStatuses: malformed status")
+	}
+	if _, ok := keys["slot"]; !ok {
+		return nil, errors.New("payout: getSignatureStatuses: status without slot")
+	}
+	if e, ok := keys["err"]; !ok || len(e) == 0 {
+		return nil, errors.New("payout: getSignatureStatuses: status without err")
+	}
+	st.Err = keys["err"]
 	return &st, nil
 }
 
@@ -403,6 +427,20 @@ func (c *SolanaChain) transaction(ctx context.Context, sig string) (*solTx, erro
 	if err := json.Unmarshal(raw, &tx); err != nil {
 		return nil, errors.New("payout: getTransaction: malformed response")
 	}
+	// meta.err must be present (null on success).
+	var shape struct {
+		Meta map[string]json.RawMessage `json:"meta"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		return nil, errors.New("payout: getTransaction: malformed response")
+	}
+	if tx.Meta != nil {
+		e, ok := shape.Meta["err"]
+		if !ok || len(e) == 0 {
+			return nil, errors.New("payout: getTransaction: meta without err")
+		}
+		tx.Meta.Err = e
+	}
 	return &tx, nil
 }
 
@@ -430,9 +468,20 @@ func (c *SolanaChain) Outcome(ctx context.Context, req Request, intent Intent, a
 			return Outcome{}, err
 		}
 		if st2 == nil {
-			ev["signature_status"] = nil
-			return Outcome{Kind: OutcomeExpiredUnknown, Evidence: ev,
-				Reason: "blockhash expired and the signature is unknown to the RPC; not proof of non-payment"}, nil
+			// Last look in the finalized ledger before calling it unknown.
+			late, err := c.transaction(ctx, att.TxID)
+			if err != nil {
+				return Outcome{}, err
+			}
+			if late == nil || late.Meta == nil {
+				ev["signature_status"] = nil
+				ev["transaction"] = nil
+				return Outcome{Kind: OutcomeExpiredUnknown, Evidence: ev,
+					Reason: "blockhash expired and the signature is unknown to the RPC; not proof of non-payment"}, nil
+			}
+			fin := solanaFinalized
+			st2 = &solStatus{Slot: late.Slot, Err: late.Meta.Err, ConfirmationStatus: &fin}
+			ev["found_by"] = "getTransaction"
 		}
 		st = st2
 	}
@@ -452,10 +501,17 @@ func (c *SolanaChain) Outcome(ctx context.Context, req Request, intent Intent, a
 	ev["slot"] = tx.Slot
 	// The status and the transaction must tell the same story.
 	if st.Slot != tx.Slot || chain.IsJSONNull(st.Err) != chain.IsJSONNull(tx.Meta.Err) {
-		return Outcome{Kind: OutcomeInsufficient, Evidence: ev, Reason: "signature status and transaction disagree (slot or error)"}, nil
+		return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "signature status and transaction disagree (slot or error)"}, nil
 	}
 	if !chain.IsJSONNull(tx.Meta.Err) {
 		ev["err"] = json.RawMessage(tx.Meta.Err)
+		// A failed transaction moves no tokens; any token balance change
+		// contradicts the failure (never refund on such evidence).
+		if reason := solanaNoTokenChange(tx); reason != "" {
+			ev["anomaly"] = reason
+			return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Fee: fee,
+				Reason: "failed transaction with token balance changes (contradictory evidence)"}, nil
+		}
 		return Outcome{Kind: OutcomeFinalFailed, Evidence: ev, Fee: fee, Reason: "transaction failed (final)"}, nil
 	}
 	asset, ok := assetOf(req.Network, req.Asset)
@@ -567,7 +623,8 @@ func (c *SolanaChain) CheckWallet(ctx context.Context, key PayerKey, v WalletLed
 	c.mu.Lock()
 	until := c.checkedUntil[key.Address]
 	c.mu.Unlock()
-	var newest string
+	var newest, oldest string
+	seen := 0
 	before := ""
 	var unknown []string
 	for page := 0; ; page++ {
@@ -598,6 +655,8 @@ func (c *SolanaChain) CheckWallet(ctx context.Context, key PayerKey, v WalletLed
 			if newest == "" {
 				newest = s.Signature
 			}
+			oldest = s.Signature
+			seen++
 			c.mu.Lock()
 			known := v.KnownTxIDs[s.Signature] || c.incoming[s.Signature]
 			c.mu.Unlock()
@@ -638,13 +697,38 @@ func (c *SolanaChain) CheckWallet(ctx context.Context, key PayerKey, v WalletLed
 		c.incoming[sig] = true
 		c.mu.Unlock()
 	}
+	c.mu.Lock()
+	c.walkCount[key.Address], c.walkOldest[key.Address] = seen, oldest
 	if newest != "" {
-		c.mu.Lock()
 		c.checkedUntil[key.Address] = newest
-		c.mu.Unlock()
 	}
+	c.mu.Unlock()
 	return true, "", nil
 }
 
 // ParseU64 parses a decimal uint64 (CLI helpers).
 func ParseU64(s string) (uint64, error) { return strconv.ParseUint(s, 10, 64) }
+
+// solanaNoTokenChange: every token balance entry has the same account,
+// mint, owner and amount before and after. "" when nothing moved.
+func solanaNoTokenChange(tx *solTx) string {
+	if len(tx.Meta.PreTokenBalances) != len(tx.Meta.PostTokenBalances) {
+		return "token accounts appeared or disappeared"
+	}
+	pre := map[int]solTokenBalance{}
+	for _, b := range tx.Meta.PreTokenBalances {
+		pre[b.AccountIndex] = b
+	}
+	for _, q := range tx.Meta.PostTokenBalances {
+		p, ok := pre[q.AccountIndex]
+		if !ok || p.Mint != q.Mint || p.Owner != q.Owner {
+			return "token account identity changed"
+		}
+		a, okA := new(big.Int).SetString(p.UITokenAmount.Amount, 10)
+		b, okB := new(big.Int).SetString(q.UITokenAmount.Amount, 10)
+		if !okA || !okB || a.Cmp(b) != 0 {
+			return "a token balance changed"
+		}
+	}
+	return ""
+}

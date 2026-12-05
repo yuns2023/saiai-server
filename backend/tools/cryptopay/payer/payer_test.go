@@ -95,8 +95,18 @@ func TestSecretFileChecks(t *testing.T) {
 		}
 	}
 	sk := testSolanaKey(t, "sol")
-	if strings.Contains(fmt.Sprintf("%v %+v %#v", sk, sk, sk), hex.EncodeToString(testSecret("sol"))[:16]) {
-		t.Fatal("solana key printed")
+	solHex := hex.EncodeToString(testSecret("sol"))[:16]
+	for _, out := range []string{fmt.Sprintf("%v %+v %#v %s %x %q", sk, sk, sk, sk, sk, sk),
+		fmt.Sprintf("%v %+v %#v %s %x %q", *sk, *sk, *sk, *sk, *sk, *sk), fmt.Sprint([]any{*sk, sk})} {
+		if strings.Contains(out, solHex) || strings.Contains(out, "priv") || !strings.Contains(out, "redacted") {
+			t.Fatalf("solana key printed: %s", out)
+		}
+	}
+	ek := *k
+	for _, out := range []string{fmt.Sprintf("%v %+v %#v %x %d", ek, ek, ek, ek, ek), fmt.Sprint(struct{ K EVMKey }{ek})} {
+		if strings.Contains(out, secret[:16]) || !strings.Contains(out, "redacted") {
+			t.Fatalf("EVM key printed: %s", out)
+		}
 	}
 	if sk.Address() != base58.Encode(ed25519.NewKeyFromSeed(testSecret("sol"))[ed25519.SeedSize:]) {
 		t.Fatal("solana address mismatch")

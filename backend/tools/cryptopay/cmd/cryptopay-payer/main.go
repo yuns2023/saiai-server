@@ -61,7 +61,8 @@ Environment (values are never printed):
   PAYER_SOLANA_KEY_FILE  PAYER_SOLANA_EXPECTED_ADDRESS  PAYER_SOLANA_KEY_VERSION
   PAYER_TELEGRAM_BOT_TOKEN_FILE  PAYER_TELEGRAM_CHAT_ID
   PAYER_POLL_INTERVAL (15s)  PAYER_EVM_DAILY_MAX_TX (30)  PAYER_SOLANA_DAILY_MAX_TX (50)
-  PAYER_MAX_SINGLE_USD (200)  PAYER_MAX_DAILY_USD (300)   payer-side ceilings; settings only tighten
+  PAYER_MAX_SINGLE_USD (≤200)  PAYER_MAX_DAILY_USD (≤300)  platform ceilings; may only be lowered
+  PAYER_EVM_TRUSTED_ADDRESSES / PAYER_SOLANA_TRUSTED_ADDRESSES   retired payer keys (comma separated)
 Secret files: regular file, mode 0400 or 0600, owned by the process user.
 `
 
@@ -209,6 +210,53 @@ func envInt(name string, def, lo, hi int) (int, error) {
 	return n, nil
 }
 
+// trustedAddresses is the payer's own list of addresses whose signatures
+// may be settled: PAYER_<NET>_EXPECTED_ADDRESS (the current key, even when
+// its file is not mounted) plus PAYER_<NET>_TRUSTED_ADDRESSES (retired
+// keys, comma separated). Invalid entries are an error.
+func trustedAddresses(network string) ([]string, error) {
+	prefix, err := netPrefix(network)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	add := func(a string) error {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			return nil
+		}
+		if network == payout.NetworkArbitrum {
+			n, err := chain.NormalizeEVMAddress(a)
+			if err != nil {
+				return fmt.Errorf("%sTRUSTED_ADDRESSES / EXPECTED_ADDRESS: invalid EVM address", prefix)
+			}
+			out = append(out, n)
+			return nil
+		}
+		if _, err := chain.DecodeSolanaPubkey(a); err != nil {
+			return fmt.Errorf("%sTRUSTED_ADDRESSES / EXPECTED_ADDRESS: invalid Solana address", prefix)
+		}
+		out = append(out, a)
+		return nil
+	}
+	if err := add(env(prefix + "EXPECTED_ADDRESS")); err != nil {
+		return nil, err
+	}
+	for _, a := range strings.Split(env(prefix+"TRUSTED_ADDRESSES"), ",") {
+		if err := add(a); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func verifierFor(network string) payout.Verifier {
+	if network == payout.NetworkArbitrum {
+		return payer.EVMVerifier{}
+	}
+	return payer.SolanaVerifier{}
+}
+
 // loadSigner loads the key file of a network and checks it against the
 // configured expected address and key version. It returns a nil signer
 // and the reason when the network must stay disabled.
@@ -286,10 +334,12 @@ func cmdRun(ctx context.Context) error {
 		}
 		setup.Signer, setup.Verifier, setup.DisabledReason = loadSigner(network)
 		// Verification of stored bytes never needs the key: always on.
-		if network == payout.NetworkArbitrum {
-			setup.Verifier = payer.EVMVerifier{}
-		} else {
-			setup.Verifier = payer.SolanaVerifier{}
+		setup.Verifier = verifierFor(network)
+		if setup.Trusted, err = trustedAddresses(network); err != nil {
+			return err
+		}
+		if len(setup.Trusted) == 0 {
+			log.Printf("%s: no trusted payer addresses configured; in-flight requests will not settle", network)
 		}
 		if setup.Signer != nil {
 			log.Printf("%s: payer key loaded (%s, key_version %d)", network, setup.Signer.Key().Address, setup.Signer.Key().KeyVersion)
@@ -322,11 +372,12 @@ func cmdRun(ctx context.Context) error {
 	}
 	notifier := payout.NewNotifier(sender, log.Printf)
 	notifier.Alert(ctx, "started", "all", fmt.Sprintf("Payout payer started (%d networks)", len(nets)))
-	maxSingle, err := envInt("PAYER_MAX_SINGLE_USD", 200, 1, 100000)
+	// Platform limits chosen by the user: may only be lowered.
+	maxSingle, err := envInt("PAYER_MAX_SINGLE_USD", 200, 1, 200)
 	if err != nil {
 		return err
 	}
-	maxDaily, err := envInt("PAYER_MAX_DAILY_USD", 300, 1, 100000)
+	maxDaily, err := envInt("PAYER_MAX_DAILY_USD", 300, 1, 300)
 	if err != nil {
 		return err
 	}
@@ -525,7 +576,16 @@ func cmdReconcile(ctx context.Context, args []string, out io.Writer) (int, error
 		return 2, err
 	}
 	rec := &payout.Reconcile{Store: store, Chains: map[string]payout.Chain{}, EVMFromBlock: *from,
-		Out: func(f string, a ...any) { _, _ = fmt.Fprintf(out, f+"\n", a...) }}
+		Out:       func(f string, a ...any) { _, _ = fmt.Fprintf(out, f+"\n", a...) },
+		Verifiers: map[string]payout.Verifier{}, Trusted: map[string][]string{}}
+	for _, network := range []string{payout.NetworkArbitrum, payout.NetworkSolana} {
+		rec.Verifiers[network] = verifierFor(network)
+		t, err := trustedAddresses(network)
+		if err != nil {
+			return 2, err
+		}
+		rec.Trusted[network] = t
+	}
 	for _, network := range []string{payout.NetworkArbitrum, payout.NetworkSolana} {
 		c, err := buildChain(network)
 		if err != nil {
@@ -569,7 +629,7 @@ func cmdFreeze(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	if err := payout.NewStore(db).Freeze(ctx, *network, "operator: "+*reason, ""); err != nil {
+	if err := payout.NewStore(db).Freeze(ctx, *network, payout.FreezeOperator+": "+*reason, ""); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "%s frozen\n", *network)

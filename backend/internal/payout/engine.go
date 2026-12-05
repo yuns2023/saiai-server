@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,6 +18,10 @@ type NetworkSetup struct {
 	Verifier Verifier // required with Signer
 	// DisabledReason explains a nil Signer (alerts).
 	DisabledReason string
+	// Trusted is the set of payer addresses this process accepts as the
+	// signer of a stored attempt (current key + retired keys, from the
+	// payer's configuration). Settlement of anything else freezes.
+	Trusted []string
 	// MaxTxFee is the hard cap of one transaction's worst-case fee
 	// (wei / lamports); MaxDailyAttempts bounds signed attempts per UTC
 	// day (the network's daily gas budget = MaxDailyAttempts × MaxTxFee).
@@ -98,6 +103,52 @@ type netState struct {
 	identityOK  bool            // the RPC serves the expected chain
 	startHeight uint64          // Solana finalized height at the first check (0 = not read)
 	persisted   map[string]bool // attempt tx ids this process persisted
+	holding     bool            // Solana start-up hold: rebroadcast only
+	anchor      *anchor         // last attempt this process persisted or settled
+}
+
+// anchor is the newest attempt this process persisted or settled; it must
+// still be in the database, owned by the same request, not regressed.
+type anchor struct {
+	txID      string
+	requestID int64
+	status    string // "" = persisted (signed or later); paid / refunded
+}
+
+func (ns *netState) trusted(addr string) bool {
+	for _, t := range ns.Trusted {
+		if sameAddress(ns.name, t, addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkAnchor detects a database that went back in time under a running
+// payer (e.g. a restore after a paid Solana attempt left the history
+// cursor behind): the anchor attempt must still exist, belong to the same
+// request, and the request must not have regressed.
+func (e *Engine) checkAnchor(ctx context.Context, ns *netState) (bool, string, error) {
+	a := ns.anchor
+	if a == nil {
+		return true, "", nil
+	}
+	reqID, status, found, err := e.store.AnchorStatus(ctx, ns.name, a.txID)
+	if err != nil {
+		return false, "", err
+	}
+	if !found || reqID != a.requestID {
+		return false, fmt.Sprintf("attempt %s of #%d is gone", a.txID, a.requestID), nil
+	}
+	switch status {
+	case StatusSigned, StatusConfirming, StatusReview, StatusPaid, StatusRefunded:
+	default:
+		return false, fmt.Sprintf("#%d regressed to %s", a.requestID, status), nil
+	}
+	if a.status != "" && status != a.status {
+		return false, fmt.Sprintf("#%d regressed from %s to %s", a.requestID, a.status, status), nil
+	}
+	return true, "", nil
 }
 
 // Engine is the payer state machine.
@@ -216,18 +267,44 @@ func (e *Engine) disable(ctx context.Context, ns *netState, reason string) {
 	if ns.readyReason != reason {
 		e.logf("payer %s: signing disabled: %s", ns.name, reason)
 	}
-	ns.ready, ns.readyReason = false, reason
+	ns.ready, ns.holding, ns.readyReason = false, false, reason
 	e.notifier.Alert(ctx, AlertDisabled, ns.name, "Payouts on "+ns.name+" are disabled (key or configuration); see the payer logs")
 }
 
-func (e *Engine) freeze(ctx context.Context, ns *netState, reason string, evmSender string) {
-	ns.ready, ns.readyReason = false, "frozen: "+reason
-	if err := e.store.Freeze(ctx, ns.name, reason, evmSender); err != nil {
+// Freeze reason codes. The stored frozen_reason is "<code>: <detail>";
+// alerts carry the code only (details may hold RPC-supplied text).
+const (
+	FreezeWalletHistory   = "wallet_history_mismatch"
+	FreezeNonceUnknown    = "nonce_consumed_unknown"
+	FreezeAnomalous       = "anomalous_success"
+	FreezeStoredAttempt   = "stored_attempt_invalid"
+	FreezeFeeAboveMax     = "fee_above_signed_max"
+	FreezeDBRegressed     = "database_regressed"
+	FreezeUntrustedSigner = "untrusted_signer"
+	FreezeNoLiveIntent    = "no_live_intent"
+	FreezeOperator        = "operator"
+)
+
+// FrozenCode extracts a known code from a stored frozen_reason.
+func FrozenCode(reason string) string {
+	code, _, _ := strings.Cut(reason, ":")
+	switch code {
+	case FreezeWalletHistory, FreezeNonceUnknown, FreezeAnomalous, FreezeStoredAttempt, FreezeFeeAboveMax,
+		FreezeDBRegressed, FreezeUntrustedSigner, FreezeNoLiveIntent, FreezeOperator:
+		return code
+	}
+	return "unknown"
+}
+
+func (e *Engine) freeze(ctx context.Context, ns *netState, code, detail string, evmSender string) {
+	ns.ready, ns.holding, ns.readyReason = false, false, "frozen: "+code
+	e.logf("payer %s: freezing (%s): %s", ns.name, code, detail)
+	if err := e.store.Freeze(ctx, ns.name, code+": "+detail, evmSender); err != nil {
 		e.logf("payer %s: freeze failed (network stays not ready in this process): %v", ns.name, err)
-		e.notifier.Alert(ctx, AlertError, ns.name, fmt.Sprintf("Payouts on %s: freeze could not be stored; this payer stopped signing on it", ns.name))
+		e.notifier.Alert(ctx, AlertError, ns.name, "Payouts on "+ns.name+": a freeze could not be stored; this payer stopped signing on it")
 		return
 	}
-	e.notifier.Alert(ctx, AlertFrozen, ns.name, fmt.Sprintf("Payouts on %s are FROZEN: %s", ns.name, reason))
+	e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN ("+code+")")
 }
 
 type identityChecker interface {
@@ -262,8 +339,10 @@ type heightReader interface {
 
 func (e *Engine) recoverNetwork(ctx context.Context, ns *netState, key PayerKey) error {
 	if ns.name == NetworkSolana {
+		// During the hold, stored and re-verified attempts may still be
+		// rebroadcast (holding); only new signatures wait.
 		if e.now().Sub(e.started) < e.cfg.SolanaStartupHold {
-			ns.readyReason = "start-up hold (earlier signatures must expire first)"
+			ns.holding, ns.readyReason = true, "start-up hold (earlier signatures must expire first)"
 			return nil
 		}
 		if hr, ok := ns.Chain.(heightReader); ok {
@@ -276,21 +355,21 @@ func (e *Engine) recoverNetwork(ctx context.Context, ns *netState, key PayerKey)
 				ns.startHeight = h
 			}
 			if h <= ns.startHeight+e.cfg.SolanaHoldBlocks {
-				ns.readyReason = "start-up hold (earlier blockhashes must expire first)"
+				ns.holding, ns.readyReason = true, "start-up hold (earlier blockhashes must expire first)"
 				return nil
 			}
 		}
 	}
-	ok, reason, err := e.checkWallet(ctx, ns, key)
+	ok, code, reason, err := e.checkWallet(ctx, ns, key)
 	if err != nil {
 		ns.readyReason = "wallet check incomplete"
 		return err
 	}
 	if !ok {
-		e.freeze(ctx, ns, reason, evmSenderOf(key))
+		e.freeze(ctx, ns, code, reason, evmSenderOf(key))
 		return nil
 	}
-	ns.ready, ns.readyReason = true, ""
+	ns.ready, ns.holding, ns.readyReason = true, false, ""
 	return nil
 }
 
@@ -301,17 +380,24 @@ func evmSenderOf(key PayerKey) string {
 	return ""
 }
 
-func (e *Engine) checkWallet(ctx context.Context, ns *netState, key PayerKey) (bool, string, error) {
+// checkWallet returns ok, or the freeze code and detail: database
+// continuity first (anchor + every attempt this process persisted), then
+// the hot wallet's on-chain history against the ledger.
+func (e *Engine) checkWallet(ctx context.Context, ns *netState, key PayerKey) (bool, string, string, error) {
+	if ok, detail, err := e.checkAnchor(ctx, ns); err != nil || !ok {
+		return ok, FreezeDBRegressed, detail, err
+	}
 	view, err := e.store.WalletView(ctx, key)
 	if err != nil {
-		return false, "", err
+		return false, "", "", err
 	}
 	for txID := range ns.persisted {
 		if !view.KnownTxIDs[txID] {
-			return false, "the database no longer has an attempt this payer persisted (" + txID + "); database rollback?", nil
+			return false, FreezeDBRegressed, "attempt " + txID + " persisted by this payer is gone", nil
 		}
 	}
-	return ns.Chain.CheckWallet(ctx, key, view)
+	ok, reason, err := ns.Chain.CheckWallet(ctx, key, view)
+	return ok, FreezeWalletHistory, reason, err
 }
 
 func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
@@ -342,15 +428,15 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 	if err := e.checkIdentity(ctx, ns); err != nil {
 		// Never settle, sign or broadcast through an RPC that failed its
 		// chain identity check.
-		ns.ready, ns.readyReason = false, "RPC identity check failed"
+		ns.ready, ns.holding, ns.readyReason = false, false, "RPC identity check failed"
 		if _, perr := e.store.SyncPause(ctx, ns.name, true); perr != nil {
 			return perr
 		}
 		return fmt.Errorf("RPC identity check: %w", err)
 	}
 	if gate.Frozen {
-		ns.ready, ns.readyReason = false, "frozen: "+gate.FrozenReason
-		e.notifier.Alert(ctx, AlertFrozen, ns.name, fmt.Sprintf("Payouts on %s are FROZEN: %s", ns.name, gate.FrozenReason))
+		ns.ready, ns.holding, ns.readyReason = false, false, "frozen"
+		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN ("+FrozenCode(gate.FrozenReason)+")")
 	} else if key != nil && !ns.ready {
 		if err := e.recoverNetwork(ctx, ns, *key); err != nil {
 			e.logf("payer %s: recovery check: %v", ns.name, err)
@@ -360,7 +446,9 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 			return err
 		}
 	}
-	paused := !gate.Enabled || key == nil || !ns.ready || gate.Frozen
+	// Unpaused while holding: stored attempts may be rebroadcast; new
+	// claims additionally need ns.ready (below).
+	paused := !gate.Enabled || key == nil || gate.Frozen || (!ns.ready && !ns.holding)
 	if _, err := e.store.SyncPause(ctx, ns.name, paused); err != nil {
 		return err
 	}
@@ -372,7 +460,7 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 	if inflight != nil {
 		return e.handleInflight(ctx, ns, key, inflight, !gate.Frozen && ns.ready)
 	}
-	if paused || key == nil {
+	if paused || key == nil || !ns.ready {
 		return nil
 	}
 	return e.claimAndSign(ctx, ns, *key)
@@ -399,12 +487,12 @@ func (e *Engine) lowFunds(ctx context.Context, ns *netState, pre *Preflight) {
 }
 
 func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) error {
-	ok, reason, err := e.checkWallet(ctx, ns, key)
+	ok, code, reason, err := e.checkWallet(ctx, ns, key)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		e.freeze(ctx, ns, reason, evmSenderOf(key))
+		e.freeze(ctx, ns, code, reason, evmSenderOf(key))
 		return nil
 	}
 	cands, err := e.store.QueuedCandidates(ctx, ns.name, 100)
@@ -432,7 +520,7 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 		case err == nil:
 		case errors.As(err, &nm):
 			if nm.ChainAhead {
-				e.freeze(ctx, ns, nm.Error()+"; a transaction the ledger does not know consumed a nonce", key.Address)
+				e.freeze(ctx, ns, FreezeNonceUnknown, nm.Error(), key.Address)
 				return nil
 			}
 			return err
@@ -485,7 +573,7 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 		if intent.EVMNonce < 0 || pre.NonceLatest != n || pre.NoncePending != n || pre.NonceFinalized != n {
 			e.voidClaim(ctx, req, "EVM nonce moved before signing; claim released")
 			if intent.EVMNonce >= 0 && (pre.NonceLatest > n || pre.NoncePending > n || pre.NonceFinalized > n) {
-				e.freeze(ctx, ns, fmt.Sprintf("EVM nonce %d was consumed by a transaction the ledger does not know (before signing)", n), key.Address)
+				e.freeze(ctx, ns, FreezeNonceUnknown, fmt.Sprintf("EVM nonce %d consumed before signing", n), key.Address)
 			}
 			return nil
 		}
@@ -537,11 +625,15 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 	defer func() { wipe(raw) }()
 	att, err := e.store.PersistSigned(ctx, PersistInput{Request: *req, Intent: *intent, Key: key, Sign: sign,
 		Blockhash: plan.Blockhash, LastValidBlockHeight: plan.LastValidBlockHeight, ContextSlot: plan.ContextSlot,
-		DailyGasBudget: ns.dailyGasBudget(), HardDailyCents: e.cfg.HardDailyCents})
+		DailyGasBudget: ns.dailyGasBudget(), MaxDailyAttempts: ns.MaxDailyAttempts, HardDailyCents: e.cfg.HardDailyCents})
 	if err == nil && e.hookAfterPersist != nil {
 		err = e.hookAfterPersist()
 	}
 	if err != nil {
+		if nr, isNR := AsNotReady(err); isNR {
+			e.voidClaim(ctx, req, nr.Reason)
+			return nil
+		}
 		if errors.Is(err, errVerify) {
 			e.voidClaim(ctx, req, "the signed transaction failed independent verification; discarded")
 			e.notifier.Alert(ctx, AlertError, ns.name+"/verify", fmt.Sprintf("payer %s: a signed transaction failed independent verification and was discarded", ns.name))
@@ -575,6 +667,7 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 		att = existing
 	}
 	ns.persisted[att.TxID] = true
+	ns.anchor = &anchor{txID: att.TxID, requestID: req.ID}
 	cur, err := e.store.Request(ctx, req.ID)
 	if err != nil {
 		return err
@@ -687,8 +780,8 @@ func (e *Engine) broadcast(ctx context.Context, ns *netState, key *PayerKey, req
 		return errors.New("payout: attempt does not belong to the live intent")
 	}
 	v, err := ns.Verifier.Verify(att.SignedTx, storedPlan(req, intent, att))
-	if err != nil || v.TxID != att.TxID {
-		e.freeze(ctx, ns, fmt.Sprintf("stored signed transaction of #%d does not verify against its request; not broadcast", req.ID), "")
+	if err != nil || v.TxID != att.TxID || !sameAddress(ns.name, v.Signer, intent.Sender) || !ns.trusted(v.Signer) {
+		e.freeze(ctx, ns, FreezeStoredAttempt, fmt.Sprintf("#%d not broadcast", req.ID), "")
 		return fmt.Errorf("stored attempt of #%d failed verification", req.ID)
 	}
 	if err := e.store.MarkBroadcasting(ctx, req.ID, att.ID); err != nil {
@@ -731,7 +824,7 @@ func (e *Engine) handleInflight(ctx context.Context, ns *netState, key *PayerKey
 		return err
 	}
 	if intent == nil {
-		e.freeze(ctx, ns, fmt.Sprintf("in-flight request #%d has no live intent", req.ID), "")
+		e.freeze(ctx, ns, FreezeNoLiveIntent, fmt.Sprintf("#%d", req.ID), "")
 		return nil
 	}
 	attempts, err := e.store.Attempts(ctx, intent.ID)
@@ -751,7 +844,13 @@ func (e *Engine) handleInflight(ctx context.Context, ns *netState, key *PayerKey
 		v, err := ns.Verifier.Verify(att.SignedTx, storedPlan(req, intent, &att))
 		if err != nil || v.TxID != att.TxID || v.MaxFeeNative == nil ||
 			(ns.MaxTxFee != nil && v.MaxFeeNative.Cmp(ns.MaxTxFee) > 0) {
-			e.freeze(ctx, ns, fmt.Sprintf("stored attempt %s of #%d does not verify against its request", att.TxID, req.ID), "")
+			e.freeze(ctx, ns, FreezeStoredAttempt, fmt.Sprintf("attempt %s of #%d", att.TxID, req.ID), "")
+			return nil
+		}
+		// Settle only what a trusted payer key (from the payer's own
+		// configuration, not the database) signed.
+		if !sameAddress(ns.name, v.Signer, intent.Sender) || !ns.trusted(v.Signer) {
+			e.freeze(ctx, ns, FreezeUntrustedSigner, fmt.Sprintf("attempt %s of #%d", att.TxID, req.ID), "")
 			return nil
 		}
 		out, err := ns.Chain.Outcome(ctx, *req, *intent, att)
@@ -765,7 +864,7 @@ func (e *Engine) handleInflight(ctx context.Context, ns *netState, key *PayerKey
 			} else if out.Fee.Cmp(v.MaxFeeNative) > 0 {
 				// The chain charged more than the signed bytes allow: the
 				// evidence or the fee model is wrong. Stop and alert.
-				e.freeze(ctx, ns, fmt.Sprintf("attempt %s of #%d reports fee %s above its max fee %s", att.TxID, req.ID, out.Fee, v.MaxFeeNative), "")
+				e.freeze(ctx, ns, FreezeFeeAboveMax, fmt.Sprintf("attempt %s of #%d fee %s > max %s", att.TxID, req.ID, out.Fee, v.MaxFeeNative), "")
 				return nil
 			}
 		}
@@ -787,7 +886,7 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 		if err := e.store.MarkPaid(ctx, req.ID, att.ID, out, ns.FeeAsset); err != nil {
 			return true, err
 		}
-		delete(ns.persisted, att.TxID)
+		ns.anchor = &anchor{txID: att.TxID, requestID: req.ID, status: StatusPaid}
 		e.notifier.Event(ctx, NoticePaid, req.ID, "Payout paid "+line)
 		return true, nil
 	case OutcomeFinalFailed:
@@ -796,7 +895,7 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 			return true, err
 		}
 		if refunded {
-			delete(ns.persisted, att.TxID)
+			ns.anchor = &anchor{txID: att.TxID, requestID: req.ID, status: StatusRefunded}
 			e.notifier.Event(ctx, NoticeRefunded, req.ID, "Payout transaction failed on chain; refunded to the owner "+line)
 		}
 		return true, nil
@@ -805,11 +904,15 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 		if out.Kind == OutcomeNonceConsumedUnknown {
 			sender = intent.Sender
 		}
-		if err := e.store.ReviewAndFreeze(ctx, req.ID, fmt.Sprintf("#%d: %s", req.ID, out.Reason), ns.name, sender); err != nil {
+		code := FreezeAnomalous
+		if out.Kind == OutcomeNonceConsumedUnknown {
+			code = FreezeNonceUnknown
+		}
+		if err := e.store.ReviewAndFreeze(ctx, req.ID, fmt.Sprintf("%s: #%d %s", code, req.ID, out.Reason), ns.name, sender); err != nil {
 			return true, err
 		}
-		ns.ready, ns.readyReason = false, "frozen: "+out.Reason
-		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN; payout needs review "+line)
+		ns.ready, ns.holding, ns.readyReason = false, false, "frozen: "+code
+		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN ("+code+"); payout needs review "+line)
 		return true, nil
 	case OutcomeExpiredUnknown:
 		if err := e.store.MarkReview(ctx, req.ID, out.Reason+"; money stays held until a human proves the outcome", att, out.Evidence); err != nil {
@@ -818,6 +921,13 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 		e.notifier.Alert(ctx, AlertReview, ns.name, "Payout needs review (blockhash expired, signature unknown) "+line)
 		return true, nil
 	case OutcomeInsufficient:
+		if out.Review {
+			if err := e.store.MarkReview(ctx, req.ID, "contradictory chain evidence: "+out.Reason, nil, nil); err != nil {
+				return true, err
+			}
+			e.notifier.Alert(ctx, AlertReview, ns.name, "Payout needs review (contradictory chain evidence) "+line)
+			return true, nil
+		}
 		_ = e.store.SetInflightReason(ctx, req.ID, "insufficient chain evidence: "+out.Reason)
 		return true, e.maybeStuck(ctx, req, line, "insufficient chain evidence: "+out.Reason)
 	default: // not final

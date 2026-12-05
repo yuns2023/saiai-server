@@ -9,7 +9,9 @@ import (
 )
 
 func openNoFollow(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// O_NONBLOCK: a FIFO planted at the path cannot block the open; the
+	// fd is then checked to be a regular file.
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }
 
 // checkSecretFile checks the opened file (no TOCTOU between check and read).

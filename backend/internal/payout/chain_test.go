@@ -433,6 +433,8 @@ func TestSolanaOutcome(t *testing.T) {
 		{"status ok but tx failed (contradiction)", []any{finalized}, 0, solTxResult(t, req, map[string]any{"InstructionError": []any{2, "Custom"}}, 0, 0, false), OutcomeInsufficient, false},
 		{"status failed but tx ok (contradiction)", []any{finalizedErr}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeInsufficient, false},
 		{"status slot differs", []any{otherSlot}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeInsufficient, false},
+		{"failed but tokens moved (contradiction, never refund)", []any{finalizedErr}, 0, solTxResult(t, req, map[string]any{"InstructionError": []any{2, "Custom"}}, -15_000_000, 15_000_000, false), OutcomeInsufficient, false},
+		{"unknown after expiry but in the finalized ledger", []any{notFound, notFound}, 1001, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeFinalExact, false},
 		{"final exact", []any{finalized}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeFinalExact, false},
 		{"amount differs", []any{finalized}, 0, solTxResult(t, req, nil, -15_000_001, 15_000_001, false), OutcomeFinalAnomalous, false},
 		{"another account changed", []any{finalized}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, true), OutcomeFinalAnomalous, false},
@@ -457,6 +459,9 @@ func TestSolanaOutcome(t *testing.T) {
 			require.Equal(t, tc.rebcast, out.Rebroadcast)
 			if tc.want == OutcomeFinalExact || tc.want == OutcomeFinalFailed {
 				require.Equal(t, "5050", out.Fee.String())
+			}
+			if tc.want == OutcomeInsufficient && tc.tx != nil {
+				require.True(t, out.Review, "contradictory evidence goes to review")
 			}
 		})
 	}
@@ -518,12 +523,12 @@ func TestNotifierDedupe(t *testing.T) {
 	n.Alert(ctx, AlertLowFunds, "solana-mainnet", "low")
 	n.Event(ctx, NoticePaid, 1, "paid 1")
 	n.Event(ctx, NoticePaid, 1, "paid 1 again")
-	require.Equal(t, []string{"low", "paid 1"}, s.msgs, "at most one alert per kind per hour")
+	require.Equal(t, []string{"low", "low", "paid 1"}, s.msgs, "at most one alert per (kind, network) per hour")
 	n.Alert(ctx, AlertFrozen, "arbitrum-one", "frozen")
-	require.Len(t, s.msgs, 3)
+	require.Len(t, s.msgs, 4)
 	n.now = func() time.Time { return now.Add(AlertInterval) }
 	n.Alert(ctx, AlertLowFunds, "arbitrum-one", "low after an hour")
-	require.Len(t, s.msgs, 4)
+	require.Len(t, s.msgs, 5)
 	require.Equal(t, "#3 arbitrum-one USDC 12.34 → 0x5aAe…eAed", RequestLine(3, "arbitrum-one", "USDC", 1234, "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"))
 }
 
@@ -545,4 +550,12 @@ func TestTelegramErrorsNeverIncludeToken(t *testing.T) {
 func TestSolanaMaxFee(t *testing.T) {
 	require.Equal(t, big.NewInt(17_000), SolanaMaxTxFeeLamports(SolanaComputeUnitLimit, SolanaMaxCUPrice))
 	require.Equal(t, 0, EVMMaxTxFeeWei.Cmp(big.NewInt(100_000_000_000_000)))
+}
+
+func TestSolanaStatusWithoutErrFieldIsAnError(t *testing.T) {
+	f, c := solFake(t)
+	f.result("getSignatureStatuses", map[string]any{"context": map[string]any{"slot": 1},
+		"value": []any{map[string]any{"slot": 77, "confirmationStatus": "finalized"}}})
+	_, err := c.Outcome(context.Background(), solReq(t), Intent{Sender: tSolPayer, EVMNonce: -1}, Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000})
+	require.Error(t, err)
 }

@@ -393,7 +393,7 @@ func (c *EVMChain) Outcome(ctx context.Context, req Request, intent Intent, att 
 	switch r.Status {
 	case "0x0":
 		if len(r.Logs) != 0 {
-			return Outcome{Kind: OutcomeInsufficient, Evidence: ev, Reason: "reverted receipt carries logs (contradictory evidence)"}, nil
+			return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "reverted receipt carries logs (contradictory evidence)"}, nil
 		}
 		return Outcome{Kind: OutcomeFinalFailed, Evidence: ev, Fee: fee, Reason: "transaction reverted (final)"}, nil
 	case "0x1":

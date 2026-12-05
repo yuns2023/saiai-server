@@ -10,6 +10,7 @@
 package payer
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -57,12 +58,12 @@ func ReadSecretFile(path string) ([]byte, error) {
 // decodeHexSecret decodes one hex line of exactly n bytes. The error text
 // is fixed (encoding/hex errors would quote the offending character).
 func decodeHexSecret(data []byte, n int) ([]byte, error) {
-	s := strings.TrimSpace(string(data))
+	s := bytes.TrimSpace(data) // a sub-slice: no copy of the secret
 	if len(s) != 2*n {
 		return nil, fmt.Errorf("payer: key file must hold exactly %d hex characters", 2*n)
 	}
 	out := make([]byte, n)
-	if _, err := hex.Decode(out, []byte(s)); err != nil {
+	if _, err := hex.Decode(out, s); err != nil {
 		wipe(out)
 		return nil, errors.New("payer: key file is not valid hex")
 	}
@@ -82,8 +83,10 @@ type EVMKey struct {
 	address string // lowercase 0x
 }
 
-func (k *EVMKey) String() string   { return "[redacted EVM key " + k.address + "]" }
-func (k *EVMKey) GoString() string { return k.String() }
+// String / GoString / Format redact on value and pointer receivers alike.
+func (k EVMKey) String() string             { return "[redacted EVM key " + k.address + "]" }
+func (k EVMKey) GoString() string           { return k.String() }
+func (k EVMKey) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, k.String()) }
 
 // Address returns the lowercase 0x address.
 func (k *EVMKey) Address() string { return k.address }
@@ -94,8 +97,9 @@ type SolanaKey struct {
 	address string // base58
 }
 
-func (k *SolanaKey) String() string   { return "[redacted Solana key " + k.address + "]" }
-func (k *SolanaKey) GoString() string { return k.String() }
+func (k SolanaKey) String() string             { return "[redacted Solana key " + k.address + "]" }
+func (k SolanaKey) GoString() string           { return k.String() }
+func (k SolanaKey) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, k.String()) }
 
 // Address returns the base58 public key.
 func (k *SolanaKey) Address() string { return k.address }

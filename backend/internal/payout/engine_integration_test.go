@@ -316,7 +316,7 @@ func (fakeVerifier) Verify(raw []byte, want payout.TxPlan) (payout.Verified, err
 		got.AmountUnits != want.AmountUnits || got.Nonce != want.Nonce || got.Blockhash != want.Blockhash || got.RequestID != want.RequestID {
 		return payout.Verified{}, errors.New("fake verify: mismatch")
 	}
-	v := payout.Verified{MaxFeeNative: big.NewInt(100_000)}
+	v := payout.Verified{MaxFeeNative: big.NewInt(100_000), Signer: got.Sender}
 	if want.Network == payout.NetworkArbitrum {
 		h := sha256.Sum256(raw)
 		v.TxID = "0x" + hex.EncodeToString(h[:])
@@ -333,7 +333,8 @@ func engineFor(f *fixture, c *fakeChain, s *fakeSigner, tweak func(*payout.Confi
 	if tweak != nil {
 		tweak(&cfg)
 	}
-	setup := payout.NetworkSetup{Chain: c, Signer: s, Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(1_000_000), MaxDailyAttempts: 50, FeeAsset: "ETH"}
+	setup := payout.NetworkSetup{Chain: c, Signer: s, Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(1_000_000), MaxDailyAttempts: 50, FeeAsset: "ETH",
+		Trusted: []string{evmPayer, solPayer}}
 	if c.network == payout.NetworkSolana {
 		setup.FeeAsset = "SOL"
 	}
@@ -814,7 +815,8 @@ func TestEngineDailyCapAndGasBudget(t *testing.T) {
 	e2.Step(f2.ctx)
 	require.Equal(t, payout.StatusPaid, f2.req(id2).Status)
 	id3 := f2.request(payout.NetworkSolana, 1500, 0)
-	setup := payout.NetworkSetup{Chain: c2, Signer: solSigner(), Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(100_000), MaxDailyAttempts: 1, FeeAsset: "SOL"}
+	setup := payout.NetworkSetup{Chain: c2, Signer: solSigner(), Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(100_000), MaxDailyAttempts: 1, FeeAsset: "SOL",
+		Trusted: []string{solPayer}}
 	e3 := payout.NewEngine(f2.store, nil, payout.Config{StaleClaim: time.Nanosecond, Logf: t.Logf}, map[string]payout.NetworkSetup{payout.NetworkSolana: setup})
 	e3.Step(f2.ctx)
 	r3 := f2.req(id3)
@@ -886,8 +888,10 @@ func TestReconcileDBChecks(t *testing.T) {
 	require.Equal(t, payout.StatusPaid, f.req(id).Status)
 	var lines []string
 	rec := &payout.Reconcile{Store: f.store, Chains: map[string]payout.Chain{payout.NetworkArbitrum: c},
-		Keys: []payout.PayerKey{{Network: payout.NetworkArbitrum, Address: evmPayer, KeyVersion: 1}},
-		Out:  func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }}
+		Keys:      []payout.PayerKey{{Network: payout.NetworkArbitrum, Address: evmPayer, KeyVersion: 1}},
+		Verifiers: map[string]payout.Verifier{payout.NetworkArbitrum: fakeVerifier{}},
+		Trusted:   map[string][]string{payout.NetworkArbitrum: {evmPayer}},
+		Out:       func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }}
 	n, err := rec.Run(f.ctx)
 	require.NoError(t, err)
 	require.Zero(t, n, "%v", lines)
@@ -1035,4 +1039,142 @@ func TestEngineFeeAboveSignedMaxFreezes(t *testing.T) {
 	e.Step(f.ctx)
 	require.NotEqual(t, payout.StatusPaid, f.req(id).Status)
 	require.True(t, f.frozen(payout.NetworkArbitrum))
+}
+
+func TestStoreDailyCeilingSerializedAcrossNetworks(t *testing.T) {
+	f := newFixture(t)
+	f.exec(`UPDATE owner_payout_chain_state SET signing_paused = FALSE`)
+	evmID := f.request(payout.NetworkArbitrum, 7500, 0)
+	solID := f.request(payout.NetworkSolana, 7500, 0)
+	keys := map[int64]payout.PayerKey{
+		evmID: {Network: payout.NetworkArbitrum, Address: evmPayer, KeyVersion: 1},
+		solID: {Network: payout.NetworkSolana, Address: solPayer, KeyVersion: 1},
+	}
+	type claimed struct {
+		r *payout.Request
+		i *payout.Intent
+	}
+	var cl []claimed
+	for _, id := range []int64{evmID, solID} {
+		in := payout.ClaimInput{Request: *f.req(id), Key: keys[id], HotTokenAccount: hotATA, HardMaxCents: 20000, HardDailyCents: 30000}
+		if id == evmID {
+			in.NonceLatest, in.NoncePending, in.NonceFinalized = 7, 7, 7
+		}
+		r, i, err := f.store.Claim(f.ctx, in)
+		require.NoError(t, err)
+		cl = append(cl, claimed{r, i})
+	}
+	errs := make(chan error, 2)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for k, c := range cl {
+		wg.Add(1)
+		go func(k int, c claimed) {
+			defer wg.Done()
+			<-start
+			raw := []byte(fmt.Sprint("daily-", k))
+			txID := ""
+			if c.r.Network == payout.NetworkArbitrum {
+				h := sha256.Sum256(raw)
+				txID = "0x" + hex.EncodeToString(h[:])
+			} else {
+				h := sha512.Sum512(raw)
+				txID = base58.Encode(h[:])
+			}
+			_, err := f.store.PersistSigned(f.ctx, payout.PersistInput{Request: *c.r, Intent: *c.i, Key: keys[c.r.ID], TxID: txID, SignedTx: raw,
+				MaxFeeNative: big.NewInt(1), HardDailyCents: 10000, Blockhash: blockhash, LastValidBlockHeight: 1000, ContextSlot: 900})
+			errs <- err
+		}(k, c)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	ok, capped := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, payout.ErrDailyCap):
+			capped++
+		default:
+			t.Fatalf("unexpected: %v", err)
+		}
+	}
+	require.Equal(t, 1, ok)
+	require.Equal(t, 1, capped)
+}
+
+func TestEngineDetectsDatabaseRegressionWhileRunning(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	c.outcome = exact(5000)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(id).Status)
+	// The database goes back in time under the running payer.
+	f.replica(`DELETE FROM owner_payout_attempts`)
+	f.replica(`DELETE FROM owner_payout_intents`)
+	f.replica(`UPDATE owner_payout_requests SET status = 'queued', final_tx_id = NULL, final_evidence = NULL, paid_at = NULL,
+		fee_native_units = NULL, fee_asset = NULL, quota_state = 'claimed' WHERE id = $1`, id)
+	e.Step(f.ctx)
+	e.Step(f.ctx)
+	require.Equal(t, 1, s.count(), "never signed twice")
+	require.True(t, f.frozen(payout.NetworkSolana))
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE network = 'solana-mainnet' AND frozen_reason LIKE 'database_regressed:%'`))
+}
+
+func TestEngineSettlesOnlyTrustedSigners(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkArbitrum, 1500, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	engineFor(f, c, s, nil).Step(f.ctx)
+	c.outcome = exact(1)
+	// A payer process whose configuration does not trust the DB's sender
+	// (no local key either).
+	setup := payout.NetworkSetup{Chain: c, Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(1_000_000), FeeAsset: "ETH",
+		Trusted: []string{"0x00000000000000000000000000000000000000b2"}, DisabledReason: "no key file"}
+	e := payout.NewEngine(f.store, nil, payout.Config{Logf: t.Logf}, map[string]payout.NetworkSetup{payout.NetworkArbitrum: setup})
+	e.Step(f.ctx)
+	require.NotEqual(t, payout.StatusPaid, f.req(id).Status)
+	require.True(t, f.frozen(payout.NetworkArbitrum))
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE frozen_reason LIKE 'untrusted_signer:%'`))
+	// Trusted (key offline): settles.
+	f.replica(`UPDATE owner_payout_chain_state SET frozen_at = NULL, frozen_reason = NULL`)
+	setup.Trusted = []string{evmPayer}
+	e = payout.NewEngine(f.store, nil, payout.Config{Logf: t.Logf}, map[string]payout.NetworkSetup{payout.NetworkArbitrum: setup})
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(id).Status)
+}
+
+func TestEngineOwnerBannedBeforeSigning(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkArbitrum, 1500, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	e := engineFor(f, c, s, nil)
+	payout.SetTestHooks(e, func() {
+		f.exec(`UPDATE users SET status = 'disabled' WHERE id = (SELECT owner_user_id FROM owner_payout_requests WHERE id = $1)`, id)
+	}, nil, nil)
+	e.Step(f.ctx)
+	r := f.req(id)
+	require.Equal(t, payout.StatusQueued, r.Status)
+	require.Contains(t, r.StatusReason, "owner account")
+	require.Equal(t, 0, s.count())
+}
+
+func TestEngineSolanaHoldStillRebroadcastsStoredBytes(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	e := engineFor(f, c, s, nil)
+	payout.SetTestHooks(e, nil, nil, func() error { panic("crash after persist") })
+	require.Panics(t, func() { e.Step(f.ctx) })
+	id2 := f.request(payout.NetworkSolana, 1600, 0)
+	e2 := engineFor(f, c, s, func(cfg *payout.Config) { cfg.SolanaStartupHold = time.Hour })
+	e2.Step(f.ctx)
+	require.Len(t, c.sent(), 1, "stored bytes are rebroadcast during the hold")
+	require.Equal(t, payout.StatusConfirming, f.req(id).Status)
+	require.Equal(t, payout.StatusQueued, f.req(id2).Status)
+	require.Equal(t, 1, s.count(), "no new signature during the hold")
 }

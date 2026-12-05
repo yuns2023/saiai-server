@@ -743,10 +743,12 @@ type PersistInput struct {
 	Blockhash            string
 	LastValidBlockHeight uint64
 	ContextSlot          uint64
-	// DailyGasBudget bounds, per network and UTC day, the sum over today's
-	// attempts of the actual fee (final) or the max fee (not final), this
-	// attempt's max fee included (nil = no check).
-	DailyGasBudget *big.Int
+	// DailyGasBudget bounds, per network and UTC day of creation, the sum
+	// of max_fee_native_units of the day's attempts (whatever their state),
+	// this attempt's included (nil = no check); MaxDailyAttempts bounds
+	// their number (0 = no check).
+	DailyGasBudget   *big.Int
+	MaxDailyAttempts int
 	// MaxFeeNative is the worst-case fee of SignedTx when Sign is nil.
 	MaxFeeNative *big.Int
 	// HardDailyCents bounds the principal of attempts signed per UTC day
@@ -778,6 +780,11 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 		cur.PayerAddress != in.Key.Address || cur.KeyVersion != in.Key.KeyVersion {
 		return nil, ErrBusy
 	}
+	// Owner and destination version re-checked under share locks: a ban or
+	// revocation committed before this point stops the signature.
+	if err := checkOwnerAndDestinationTx(ctx, tx, cur); err != nil {
+		return nil, err
+	}
 	itn, err := scanIntent(tx.QueryRowContext(ctx, `SELECT `+intentColumns+` FROM owner_payout_intents WHERE id = $1 FOR UPDATE`, in.Intent.ID).Scan)
 	if err != nil {
 		return nil, err
@@ -789,14 +796,28 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 	if _, err := lockGateTx(ctx, tx, in.Key, itn.ChainStateVersion, "FOR SHARE"); err != nil {
 		return nil, err
 	}
-	var existing int
+	// One lock for every network: the site-wide daily ceiling and the
+	// attempt that consumes it are serialized across payers / networks.
+	// One timestamp is used for counting and for the attempt's created_at.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('owner_payout_payer'), hashtext('daily_ceiling'))`); err != nil {
+		return nil, err
+	}
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return nil, err
+	}
+	dayStart := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
+	var existing, attemptsToday int
 	var gasToday string
+	var signedToday int64
 	if err := tx.QueryRowContext(ctx, `SELECT
 			(SELECT count(*) FROM owner_payout_attempts WHERE intent_id = $1),
-			(SELECT COALESCE(sum(CASE WHEN state IN ('succeeded', 'failed') THEN fee_native_units ELSE max_fee_native_units END), 0)::text
-				FROM owner_payout_attempts WHERE network = $2
-				AND created_at >= ((clock_timestamp() AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC')`,
-		itn.ID, cur.Network).Scan(&existing, &gasToday); err != nil {
+			(SELECT count(*) FROM owner_payout_attempts WHERE network = $2 AND created_at >= $3),
+			(SELECT COALESCE(sum(max_fee_native_units), 0)::text FROM owner_payout_attempts WHERE network = $2 AND created_at >= $3),
+			(SELECT COALESCE(sum(r.amount_cents), 0) FROM owner_payout_attempts a
+				JOIN owner_payout_intents i ON i.id = a.intent_id JOIN owner_payout_requests r ON r.id = i.request_id
+				WHERE a.created_at >= $3)`,
+		itn.ID, cur.Network, dayStart).Scan(&existing, &attemptsToday, &gasToday, &signedToday); err != nil {
 		return nil, err
 	}
 	if existing != 0 {
@@ -807,19 +828,15 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 	if !ok {
 		return nil, errors.New("payout: gas budget sum is not an integer")
 	}
-	if in.DailyGasBudget != nil && gasUsed.Cmp(in.DailyGasBudget) >= 0 {
+	// Gas: the signed max fee of every attempt of the UTC day counts, final
+	// or not (an actual fee reported by the RPC or the database could be
+	// understated).
+	if (in.MaxDailyAttempts > 0 && attemptsToday >= in.MaxDailyAttempts) ||
+		(in.DailyGasBudget != nil && gasUsed.Cmp(in.DailyGasBudget) >= 0) {
 		return nil, ErrGasBudget
 	}
-	if in.HardDailyCents > 0 {
-		var signedToday int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(r.amount_cents), 0) FROM owner_payout_attempts a
-			JOIN owner_payout_intents i ON i.id = a.intent_id JOIN owner_payout_requests r ON r.id = i.request_id
-			WHERE a.created_at >= ((clock_timestamp() AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC'`).Scan(&signedToday); err != nil {
-			return nil, err
-		}
-		if signedToday+cur.AmountCents > in.HardDailyCents {
-			return nil, ErrDailyCap
-		}
+	if in.HardDailyCents > 0 && signedToday+cur.AmountCents > in.HardDailyCents {
+		return nil, ErrDailyCap
 	}
 	if _, err := checkEnabledTx(ctx, tx); err != nil {
 		return nil, err
@@ -842,9 +859,10 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 		bh, lvbh, slot = in.Blockhash, int64(in.LastValidBlockHeight), int64(in.ContextSlot)
 	}
 	att, err := scanAttempt(tx.QueryRowContext(ctx, `INSERT INTO owner_payout_attempts
-			(intent_id, network, tx_id, signed_tx, solana_blockhash, solana_last_valid_block_height, solana_context_slot, max_fee_native_units)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric) RETURNING `+attemptColumns,
-		itn.ID, cur.Network, in.TxID, in.SignedTx, bh, lvbh, slot, in.MaxFeeNative.String()).Scan)
+			(intent_id, network, tx_id, signed_tx, solana_blockhash, solana_last_valid_block_height, solana_context_slot,
+			 max_fee_native_units, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $9) RETURNING `+attemptColumns,
+		itn.ID, cur.Network, in.TxID, in.SignedTx, bh, lvbh, slot, in.MaxFeeNative.String(), now).Scan)
 	if err != nil {
 		return nil, err
 	}
@@ -856,6 +874,55 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 		return nil, err
 	}
 	return att, nil
+}
+
+// checkOwnerAndDestinationTx: the owner is active, the request's
+// destination version is still the usable current version, and its
+// address is no payer key of the network. Caller holds the request row.
+func checkOwnerAndDestinationTx(ctx context.Context, tx *sql.Tx, cur *Request) error {
+	var userStatus string
+	var deleted sql.NullTime
+	err := tx.QueryRowContext(ctx, `SELECT status, deleted_at FROM users WHERE id = $1 FOR SHARE`, cur.OwnerUserID).Scan(&userStatus, &deleted)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (deleted.Valid || userStatus != "active")) {
+		return &NotReady{Reason: "owner account is disabled or deleted"}
+	}
+	if err != nil {
+		return err
+	}
+	var usable bool
+	err = tx.QueryRowContext(ctx, `SELECT revoked_at IS NULL AND usable_at <= clock_timestamp()
+			AND address = $2 AND token_account IS NOT DISTINCT FROM NULLIF($3, '')
+		FROM owner_payout_destinations WHERE id = $1 FOR SHARE`, cur.DestinationID, cur.Address, cur.TokenAccount).Scan(&usable)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !usable) {
+		return &NotReady{Reason: "payout address version was revoked or replaced; the owner can cancel and request again"}
+	}
+	if err != nil {
+		return err
+	}
+	var isPayerKey bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM owner_payout_payer_keys WHERE network = $1
+		AND CASE WHEN $1 = 'arbitrum-one' THEN lower(public_key) = lower($2) ELSE public_key = $2 END)`,
+		cur.Network, cur.Address).Scan(&isPayerKey); err != nil {
+		return err
+	}
+	if isPayerKey {
+		return &NotReady{Reason: "destination is a payout hot wallet"}
+	}
+	return nil
+}
+
+// AnchorStatus returns the request id and status owning an attempt tx id
+// (found=false when the attempt is gone).
+func (s *Store) AnchorStatus(ctx context.Context, network, txID string) (int64, string, bool, error) {
+	var id int64
+	var status string
+	err := s.db.QueryRowContext(ctx, `SELECT r.id, r.status FROM owner_payout_attempts a
+		JOIN owner_payout_intents i ON i.id = a.intent_id JOIN owner_payout_requests r ON r.id = i.request_id
+		WHERE a.network = $1 AND a.tx_id = $2`, network, txID).Scan(&id, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", false, nil
+	}
+	return id, status, err == nil, err
 }
 
 // --------------------------------------------------------- broadcast --

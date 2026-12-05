@@ -84,6 +84,7 @@ func (EVMVerifier) Verify(raw []byte, p payout.TxPlan) (payout.Verified, error) 
 		return v, errors.New("verify: worst-case fee exceeds the per-transaction cap")
 	}
 	v.TxID = strings.ToLower(d.Hash)
+	v.Signer = d.From
 	return v, nil
 }
 
@@ -171,5 +172,6 @@ func (SolanaVerifier) Verify(raw []byte, p payout.TxPlan) (payout.Verified, erro
 	}
 	v.MaxFeeNative = payout.SolanaMaxTxFeeLamports(limit, price)
 	v.TxID = w.Signature
+	v.Signer = w.Keys[0]
 	return v, nil
 }
