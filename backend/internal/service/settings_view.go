@@ -131,6 +131,11 @@ type SystemSettings struct {
 	// only when the save carried it, so a save that omitted it never writes
 	// back a value read before another admin changed it.
 	StatusPageEnabledWrite bool `json:"-"`
+	// Community link (https only, "" = hidden; see community_url.go).
+	CommunityURL string
+	// CommunityURLWrite (transient): UpdateSettings writes the link only when
+	// the save carried it (same reason as StatusPageEnabledWrite).
+	CommunityURLWrite bool `json:"-"`
 }
 
 type DefaultSubscriptionSetting struct {
@@ -173,6 +178,7 @@ type PublicSettings struct {
 	MaintenanceMessage     string
 	AITPInstallCodeEnabled bool
 	StatusPageEnabled      bool
+	CommunityURL           string
 	Version                string
 }
 

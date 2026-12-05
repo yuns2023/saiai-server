@@ -297,6 +297,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyMaintenanceMessage,
 		SettingKeyAITPInstallCodeEnabled,
 		SettingKeyStatusPageEnabled,
+		SettingKeyCommunityURL,
 	}
 
 	settings, err := s.settingRepo.GetMultiple(ctx, keys)
@@ -351,6 +352,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		MaintenanceMessage:               maintenanceMessage(settings[SettingKeyMaintenanceMessage]),
 		AITPInstallCodeEnabled:           settings[SettingKeyAITPInstallCodeEnabled] == "true",
 		StatusPageEnabled:                settings[SettingKeyStatusPageEnabled] == "true",
+		CommunityURL:                     communityURLFromStored(settings[SettingKeyCommunityURL]),
 	}, nil
 }
 
@@ -412,6 +414,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		MaintenanceMessage               string          `json:"maintenance_message,omitempty"`
 		AITPInstallCodeEnabled           bool            `json:"aitp_install_code_enabled"`
 		StatusPageEnabled                bool            `json:"status_page_enabled"`
+		CommunityURL                     string          `json:"community_url"`
 		Version                          string          `json:"version,omitempty"`
 	}{
 		RegistrationEnabled:              settings.RegistrationEnabled,
@@ -446,6 +449,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		MaintenanceMessage:               maintenanceMessage(settings.MaintenanceMessage),
 		AITPInstallCodeEnabled:           settings.AITPInstallCodeEnabled,
 		StatusPageEnabled:                settings.StatusPageEnabled,
+		CommunityURL:                     settings.CommunityURL,
 		Version:                          s.version,
 	}, nil
 }
@@ -719,6 +723,13 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 	updates[SettingKeyAITPInstallCodeEnabled] = strconv.FormatBool(settings.AITPInstallCodeEnabled)
 	if settings.StatusPageEnabledWrite {
 		updates[SettingKeyStatusPageEnabled] = strconv.FormatBool(settings.StatusPageEnabled)
+	}
+	if settings.CommunityURLWrite {
+		communityURL, err := NormalizeCommunityURL(settings.CommunityURL)
+		if err != nil {
+			return err
+		}
+		updates[SettingKeyCommunityURL] = communityURL
 	}
 
 	err = s.settingRepo.SetMultiple(ctx, updates)
@@ -1074,6 +1085,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		ClientSetupCommand:               strings.TrimSpace(settings[SettingKeyClientSetupCommand]),
 		AITPInstallCodeEnabled:           settings[SettingKeyAITPInstallCodeEnabled] == "true",
 		StatusPageEnabled:                settings[SettingKeyStatusPageEnabled] == "true",
+		CommunityURL:                     communityURLFromStored(settings[SettingKeyCommunityURL]),
 	}
 	applyRedeemPurchaseSystemSettings(result, settings)
 	applyHostedSelfOnboardSystemSettings(result, settings)

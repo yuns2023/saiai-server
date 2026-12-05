@@ -330,6 +330,10 @@ const (
 	// its own admin route so an ordinary settings save never writes it.
 	SettingKeyStatusPageEnabled = "status_page_enabled"
 	SettingKeyStatusNotice      = "status_notice"
+
+	// Community link (Telegram group) shown on ccyou where a buyer gets stuck
+	// (see community_url.go). Default "" = shown nowhere.
+	SettingKeyCommunityURL = "community_url"
 )
 
 // AdminAPIKeyPrefix is the prefix for admin API keys (distinct from user "sk-" keys).

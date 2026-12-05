@@ -5792,6 +5792,9 @@ export default {
         aitpInstallCode: 'One-time install codes on the Key page',
         aitpInstallCodeHint:
           'When on, the Key page of the new user UI (AOG) shows a short one-time command (valid for 10 minutes, works once); the full command stays available. Requires a valid http(s) API Base URL above, otherwise no code can be generated.',
+        communityUrl: 'Community link (Telegram)',
+        communityUrlInvalid: 'Community link must start with https:// (or be empty).',
+        communityUrlHint: 'https only; empty hides the link on ccyou. Shown on the register, top-up and FAQ pages and in the footer of the new user UI (AOG).',
         statusPage: 'Public status page',
         statusPageHint:
           'When on, /status and GET /api/v1/status show, per free-pricing plan, whether a new device can be added right now (no counts, prices or account details). Off: the address answers 404.',
