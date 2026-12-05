@@ -9,6 +9,7 @@ require (
 	github.com/Wei-Shaw/sub2api v0.0.0-00010101000000-000000000000
 	github.com/ethereum/go-ethereum v1.17.10
 	github.com/gagliardetto/solana-go v1.26.0
+	github.com/lib/pq v1.10.9
 	github.com/mr-tron/base58 v1.3.0
 	github.com/tyler-smith/go-bip39 v1.1.0
 )
@@ -37,6 +38,7 @@ require (
 	github.com/mitchellh/go-testing-interface v1.14.1 // indirect
 	github.com/mostynb/zstdpool-freelist v0.0.0-20201229113212-927304c0c3b1 // indirect
 	github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729 // indirect
+	github.com/shopspring/decimal v1.4.0 // indirect
 	github.com/streamingfast/logging v0.0.0-20250404134358-92b15d2fbd2e // indirect
 	github.com/supranational/blst v0.3.16 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.5.0 // indirect
