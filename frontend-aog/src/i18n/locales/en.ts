@@ -371,6 +371,8 @@ const en: typeof zh = {
       groupUnsupported: 'A key for resale cannot use a subscription plan. Pick another plan.',
       buyerAmount: 'This limit counts the amount shown to the buyer.',
       rowMeta: 'Resale {rate}×',
+      usedBuyer: ' (buyer amount)',
+      capAdvice: 'Set a total limit: without one, the holder can spend until your balance runs out.',
       errors: {
         KEY_RESALE_RATE_INVALID: 'Invalid resale multiple: enter a number from {min} to {max} with at most 4 decimal places.',
         KEY_RESALE_DISABLED: 'Resale is turned off on this site, so the key was not created. Choose Use it myself, or try again later.',

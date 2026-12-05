@@ -212,6 +212,10 @@ const resaleBlocked = computed<'subscription' | 'off' | null>(() => {
 })
 /** The new key will be created for resale. */
 const creatingResale = computed(() => resaleOffered.value && mode.value === 'resale')
+// Picking resale for a new key opens the limits (a total limit is advised there); "Use it myself" never forces them open.
+watch(mode, (m) => {
+  if (m === 'resale' && !k) more.value = true
+})
 /** The form edits a multiple: a new resale key, or an existing resale key. */
 const resaleActive = computed(() => creatingResale.value || editingResale)
 const resaleCheck = computed(() => (resaleActive.value ? checkResaleRate(resaleInput.value) : null))
@@ -390,6 +394,7 @@ function submit(): void {
             <span class="label">{{ t('keys.quota') }} <span class="text-ink-3">· {{ t('keys.quotaHint') }}</span></span>
             <input v-model.number="form.quota" :aria-invalid="badFields.includes('quota') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" />
             <span v-if="resaleActive" class="mt-1 block text-xs text-ink-3" data-testid="key-limit-buyer">{{ t('keys.resale.buyerAmount') }}</span>
+            <span v-if="creatingResale" class="mt-1 block text-xs text-warn" data-testid="key-resale-cap-hint">{{ t('keys.resale.capAdvice') }}</span>
           </label>
           <label v-if="!initial" class="block">
             <span class="label">{{ t('keys.expiresIn') }} <span class="text-ink-3">· {{ t('keys.expiresHint') }}</span></span>

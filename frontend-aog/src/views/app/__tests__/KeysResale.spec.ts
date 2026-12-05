@@ -216,6 +216,35 @@ describe('KeysView resale: create', () => {
     expect(labels.every((l) => l.text() === 'This limit counts the amount shown to the buyer.')).toBe(true)
   })
 
+  it('choosing resale opens the limits with the total-limit advice; "Use it myself" does not force them open; advice does not block', async () => {
+    const { w } = await mountKeys()
+    const form = await openCreate(w)
+    const limits = () => (form.get('[data-testid=key-limits]').element as HTMLElement).style.display !== 'none'
+    expect(limits()).toBe(false)
+    await form.get('[data-testid=key-mode-self]').setValue(true)
+    expect(limits()).toBe(false)
+    expect(form.find('[data-testid=key-resale-cap-hint]').exists()).toBe(false)
+    await pickResale(form, '0.3')
+    expect(limits()).toBe(true)
+    expect(form.get('[data-testid=key-resale-cap-hint]').text()).toBe('Set a total limit: without one, the holder can spend until your balance runs out.')
+    // Advice only: create without a total limit still goes through.
+    await submit(form)
+    expect(api.create.mock.calls[0][0]).toStrictEqual({ name: 'My key', group_id: 4, resale_rate: '0.3' })
+  })
+
+  it('ZH total-limit advice', async () => {
+    const { w } = await mountKeys({ locale: 'zh' })
+    const form = await openCreate(w)
+    await pickResale(form, '0.3')
+    expect(form.get('[data-testid=key-resale-cap-hint]').text()).toBe('建议设一个总额度：不设的话，拿到 Key 的人可以一直用到你的余额用完。')
+  })
+
+  it('editing a resale key shows no creation advice', async () => {
+    const { w } = await mountKeys({ items: [key({ resale_rate: '0.3000' })] })
+    await w.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click')
+    expect(w.find('[data-testid=key-resale-cap-hint]').exists()).toBe(false)
+  })
+
   it('ZH wording', async () => {
     const { w } = await mountKeys({ locale: 'zh' })
     const form = await openCreate(w)
@@ -523,6 +552,16 @@ describe('KeysView resale: row meta', () => {
     w.unmount()
     const zh = await mountKeys({ items, locale: 'zh' })
     expect(zh.w.findAll('[data-testid=key-resale-meta]').map((x) => x.text())).toEqual(['转卖 0.3×', '转卖 1.25×'])
+  })
+
+  it('the used / cap text of a resale key says it is in buyer amounts; normal keys unchanged (EN and ZH)', async () => {
+    const items = [key({ id: 1, name: 'a', resale_rate: '0.3000', quota: 50, quota_used: 12.5 }), key({ id: 2, name: 'b', resale_rate: null, quota: 50, quota_used: 12.5 })]
+    const { w } = await mountKeys({ items })
+    const used = w.findAll('[data-testid=key-used]').map((x) => x.text())
+    expect(used).toEqual(['$12.50 / $50.00 (buyer amount)', '$12.50 / $50.00'])
+    w.unmount()
+    const zh = await mountKeys({ items, locale: 'zh' })
+    expect(zh.w.findAll('[data-testid=key-used]').map((x) => x.text())).toEqual(['$12.50 / $50.00（按对方金额）', '$12.50 / $50.00'])
   })
 
   it('the meta line keeps the plan and model multiples next to the resale multiple', async () => {

@@ -369,6 +369,8 @@ export default {
       groupUnsupported: '转卖 Key 不能使用订阅套餐，请选择其他套餐。',
       buyerAmount: '这个额度按对方看到的金额计。',
       rowMeta: '转卖 {rate}×',
+      usedBuyer: '（按对方金额）',
+      capAdvice: '建议设一个总额度：不设的话，拿到 Key 的人可以一直用到你的余额用完。',
       errors: {
         KEY_RESALE_RATE_INVALID: '转卖倍数格式不对：请输入 {min} 到 {max} 之间、最多 4 位小数的数字。',
         KEY_RESALE_DISABLED: '本站已关闭转卖，这个 Key 没有创建。请改选自己用，或稍后再试。',
