@@ -80,11 +80,13 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 	}
 	// The tiers are known now: a failure below leaves them unknown instead
 	// of failing the whole page.
-	if out.MarketEnabled, err = marketSettingTrueTx(ctx, tx, service.SettingKeyMarketEnabled, false); err == nil {
+	// A switch read as off is a confirmed close; an unread one is not.
+	if out.MarketEnabled, err = marketSettingTrueTx(ctx, tx, service.SettingKeyMarketEnabled, false); err == nil && out.MarketEnabled {
 		out.FreePricingEnabled, err = marketSettingTrueTx(ctx, tx, service.SettingKeyMarketFreePricingEnabled, false)
 	}
 	if err != nil {
 		out.MarketEnabled, out.FreePricingEnabled = false, false
+		out.SwitchesUnread = true
 		out.ListingsReadError = err
 		return out, nil
 	}

@@ -214,18 +214,25 @@ func TestStatusDeviceRoomReaderRPMAndWindowCost(t *testing.T) {
 	require.NoError(t, rdb.Set(ctx, rpmKey(base+3), "not a number", time.Minute).Err())
 	require.NoError(t, rdb.Set(ctx, windowCostKey(base+1), "12.5", time.Minute).Err())
 	require.NoError(t, rdb.Set(ctx, windowCostKey(base+3), "garbage", time.Minute).Err())
+	require.NoError(t, rdb.Set(ctx, rpmKey(base+5), "-1", time.Minute).Err())
+	require.NoError(t, rdb.Set(ctx, windowCostKey(base+5), "-3.5", time.Minute).Err())
+	require.NoError(t, rdb.Set(ctx, windowCostKey(base+6), "NaN", time.Minute).Err())
 
 	queries := []service.StatusDeviceRoomQuery{
 		{AccountID: base + 1, Limit: 3, RPMNeeded: true, WindowCostNeeded: true}, // both cached
 		{AccountID: base + 2, Limit: 3, RPMNeeded: true, WindowCostNeeded: true}, // nothing stored: 0 RPM, cost miss
 		{AccountID: base + 3, Limit: 3, RPMNeeded: true, WindowCostNeeded: true}, // corrupt values: unknown
 		{AccountID: base + 4, Limit: 3},                                          // not asked
+		{AccountID: base + 5, Limit: 3, RPMNeeded: true, WindowCostNeeded: true}, // negative values: unknown
+		{AccountID: base + 6, Limit: 3, WindowCostNeeded: true},                  // NaN cost: unknown
 	}
 	got := cache.ReadStatusDeviceRoom(ctx, queries)
 	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, RPM: 7, RPMKnown: true, WindowCost: 12.5, WindowCostHit: true, WindowCostKnown: true}, got[0])
 	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, RPMKnown: true, WindowCostKnown: true}, got[1])
 	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true}, got[2])
 	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true}, got[3])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true}, got[4])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true}, got[5])
 
 	// Read-only: no counter or cost key was created for the empty account.
 	n, err := rdb.Exists(ctx, rpmKey(base+2), windowCostKey(base+2)).Result()

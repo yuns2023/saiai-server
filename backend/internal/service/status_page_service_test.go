@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -859,4 +860,97 @@ func TestStatusNoticeCorruptIsReported(t *testing.T) {
 	repo := &statusSettingsRepo{values: map[string]string{SettingKeyStatusNotice: "{oops"}}
 	_, err := NewSettingService(repo, &config.Config{}).GetStatusNotice(context.Background())
 	require.ErrorIs(t, err, ErrStatusNoticeCorrupt)
+}
+
+// ---- final round ----
+
+func TestStatusSwitchesUnreadIsUnknownNotClosed(t *testing.T) {
+	inactive := statusTestTier(2)
+	inactive.Active = false
+	supply := &statusSupplyFake{supply: &StatusSupply{SwitchesUnread: true, ListingsReadError: errors.New("switch read failed"),
+		Tiers: []StatusSupplyTier{statusTestTier(1), inactive}}}
+	svc, _ := newStatusTestService(t, supply, &statusRoomsFake{})
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierUnknown, page.Tiers[0].State, "an unread switch is not a confirmed close")
+	require.Equal(t, StatusTierClosed, page.Tiers[1].State, "an inactive tier is closed")
+	now = now.Add(statusFailureTTL + statusFailureJitter)
+	_, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 2, supply.calls.Load(), "short failure TTL, not 30 s")
+
+	// A switch read as off is a confirmed close.
+	off := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: false, FreePricingEnabled: true, Tiers: []StatusSupplyTier{statusTestTier(1)}}}
+	svc2, _ := newStatusTestService(t, off, &statusRoomsFake{})
+	page, err = svc2.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierClosed, page.Tiers[0].State)
+}
+
+func TestStatusColdStartPinsFirstUnverifiedTime(t *testing.T) {
+	first := time.Date(2026, 12, 5, 7, 0, 0, 0, time.UTC)
+	now := first
+	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+		Tiers: []StatusSupplyTier{statusTestTier(1, statusTestListing(statusTestAccount(11)))}}}
+	rooms := &statusRoomsFake{answers: map[int64]StatusDeviceRoom{11: roomError}}
+	svc, _ := newStatusTestService(t, supply, rooms)
+	svc.now = func() time.Time { return now }
+	for i := 0; i < 3; i++ {
+		page, err := svc.Get(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, StatusTierUnknown, page.Tiers[0].State)
+		require.Equal(t, first, page.GeneratedAt, "never advanced by an unverified refresh")
+		now = now.Add(statusFailureTTL + statusFailureJitter)
+	}
+	rooms.mu.Lock()
+	rooms.answers[11] = roomFull
+	rooms.mu.Unlock()
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierBusy, page.Tiers[0].State)
+	require.Equal(t, now, page.GeneratedAt, "the first verified check moves the time")
+}
+
+func TestStatusReadCapAndCorruptCounters(t *testing.T) {
+	// All process-wide read slots busy: the candidate is unknown, no read starts.
+	supply := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+		Tiers: []StatusSupplyTier{statusTestTier(1, statusTestListing(statusTestAccount(11)))}}}
+	rooms := &statusRoomsFake{answers: map[int64]StatusDeviceRoom{11: roomYes}}
+	svc, _ := newStatusTestService(t, supply, rooms)
+	for i := 0; i < cap(svc.readSlots); i++ {
+		svc.readSlots <- struct{}{}
+	}
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierUnknown, page.Tiers[0].State)
+	require.Empty(t, rooms.asked)
+
+	// Negative RPM, non-finite or negative window cost: unknown.
+	for name, tc := range map[string]struct {
+		setup func(a *Account)
+		room  StatusDeviceRoom
+		stats *statusWindowStatsFake
+	}{
+		"negative rpm": {setup: func(a *Account) { a.Extra["base_rpm"] = 10 }, room: StatusDeviceRoom{Known: true, Room: true, RPM: -5, RPMKnown: true}},
+		"negative cached cost": {setup: func(a *Account) { a.Extra["window_cost_limit"] = 50.0 },
+			room: StatusDeviceRoom{Known: true, Room: true, WindowCost: -1, WindowCostHit: true, WindowCostKnown: true}},
+		"NaN usage-log cost": {setup: func(a *Account) { a.Extra["window_cost_limit"] = 50.0 },
+			room: StatusDeviceRoom{Known: true, Room: true, WindowCostKnown: true}, stats: &statusWindowStatsFake{cost: math.NaN()}},
+	} {
+		a := statusTestAccount(11)
+		tc.setup(a)
+		sup := &statusSupplyFake{supply: &StatusSupply{MarketEnabled: true, FreePricingEnabled: true,
+			Tiers: []StatusSupplyTier{statusTestTier(1, statusTestListing(a))}}}
+		repo := &statusSettingsRepo{values: map[string]string{SettingKeyStatusPageEnabled: "true"}}
+		var stats StatusWindowStatsReader
+		if tc.stats != nil {
+			stats = tc.stats
+		}
+		s := NewStatusPageService(repo, NewSettingService(repo, &config.Config{}), sup, &statusRoomsFake{answers: map[int64]StatusDeviceRoom{11: tc.room}}, stats, &config.Config{})
+		p, err := s.Get(context.Background())
+		require.NoError(t, err, name)
+		require.Equal(t, StatusTierUnknown, p.Tiers[0].State, name)
+	}
 }

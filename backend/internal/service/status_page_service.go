@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -49,6 +50,7 @@ const (
 	statusCatalogTrustTTL     = 10 * time.Minute
 	statusSettingsTTL         = 2 * time.Second
 	statusRoomBatchSize       = 64
+	statusMaxInFlightReads    = 8
 	statusWarnInterval        = time.Hour
 	statusSingleflightKey     = "status_snapshot"
 	statusSettingsReadTimeout = 2 * time.Second
@@ -87,6 +89,9 @@ type StatusSupply struct {
 	// ListingsReadError: the tiers were read but their listings or account
 	// facts were not (open tiers are unknown, not a 503).
 	ListingsReadError error
+	// SwitchesUnread: market_enabled / free pricing could not be read
+	// (active tiers are unknown, not closed).
+	SwitchesUnread bool
 }
 
 // StatusSupplyTier is one tier and its listed accounts.
@@ -204,7 +209,12 @@ type StatusPageService struct {
 	// (at least one seller decided from successful reads, or nothing to
 	// read). A check that verified nothing reports this time, never a
 	// fresh one.
-	verifiedAt atomic.Pointer[time.Time]
+	verifiedAt        atomic.Pointer[time.Time]
+	firstUnverifiedAt atomic.Pointer[time.Time]
+	// readSlots caps the status reads in flight process-wide (Redis batches
+	// and usage-log reads); a slot is freed only when the call returns, so
+	// abandoned reads past the budget cannot pile up.
+	readSlots  chan struct{}
 	sf         singleflight.Group
 	settingsSF singleflight.Group
 	lastWarn   sync.Map // event -> *atomic.Int64 (unix seconds)
@@ -218,6 +228,7 @@ func NewStatusPageService(settingRepo SettingRepository, settings *SettingServic
 		supply:      supply,
 		rooms:       rooms,
 		windowStats: windowStats,
+		readSlots:   make(chan struct{}, statusMaxInFlightReads),
 		cfg:         cfg,
 		now:         time.Now,
 		scanBudget:  statusScanBudget,
@@ -401,6 +412,12 @@ func (s *StatusPageService) refresh(ctx context.Context, maintenance bool) *stat
 			// Nothing was verified: the provable states (unknown, closed)
 			// with the time of the last verified check, never a fresh one.
 			generatedAt = *t0
+		} else {
+			// Nothing verified yet since start: the first degraded sample
+			// time stays pinned until a check verifies the supply.
+			at := sampledAt
+			s.firstUnverifiedAt.CompareAndSwap(nil, &at)
+			generatedAt = *s.firstUnverifiedAt.Load()
 		}
 	}
 	expiresAt := sampledAt.Add(statusSnapshotTTL)
@@ -598,6 +615,12 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 	for i := range supply.Tiers {
 		tier := &supply.Tiers[i]
 		// Closed: market or free pricing off, or the tier inactive.
+		if supply.SwitchesUnread && tier.Active && !simple {
+			open[i] = true
+			tallies[i].unknown = true
+			readErrors = true
+			continue
+		}
 		if !marketOpen || !tier.Active {
 			continue
 		}
@@ -706,8 +729,14 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 // store), so a slow reply is abandoned (ok=false) instead of holding the
 // refresh past the budget. A reply that arrives late is discarded.
 func (s *StatusPageService) readRooms(ctx context.Context, queries []StatusDeviceRoomQuery) ([]StatusDeviceRoom, bool) {
+	if !s.acquireReadSlot(ctx) {
+		return nil, false
+	}
 	done := make(chan []StatusDeviceRoom, 1)
-	go func() { done <- s.rooms.ReadStatusDeviceRoom(ctx, queries) }()
+	go func() {
+		defer s.releaseReadSlot()
+		done <- s.rooms.ReadStatusDeviceRoom(ctx, queries)
+	}()
 	select {
 	case r := <-done:
 		return r, ctx.Err() == nil
@@ -732,7 +761,7 @@ func (s *StatusPageService) candidateOutcome(ctx context.Context, c statusCandid
 	}
 	acc := c.account
 	if c.query.RPMNeeded {
-		if !r.RPMKnown {
+		if !r.RPMKnown || r.RPM < 0 {
 			unknown = true
 		} else if acc.CheckRPMSchedulability(r.RPM) != WindowCostSchedulable {
 			return statusOutcomeBlocked
@@ -746,7 +775,7 @@ func (s *StatusPageService) candidateOutcome(ctx context.Context, c statusCandid
 			}
 			cost, known = s.readWindowCost(ctx, acc)
 		}
-		if !known {
+		if !known || !validStatusCost(cost) {
 			unknown = true
 		} else if acc.CheckWindowCostSchedulability(cost) != WindowCostSchedulable {
 			return statusOutcomeBlocked
@@ -769,15 +798,19 @@ func (s *StatusPageService) readWindowCost(ctx context.Context, acc *Account) (f
 		stats *usagestats.AccountStats
 		err   error
 	}
+	if !s.acquireReadSlot(ctx) {
+		return 0, false
+	}
 	done := make(chan result, 1)
 	start := acc.GetCurrentWindowStartTime()
 	go func() {
+		defer s.releaseReadSlot()
 		st, err := s.windowStats.GetAccountWindowStats(ctx, acc.ID, start)
 		done <- result{st, err}
 	}()
 	select {
 	case r := <-done:
-		if r.err != nil || r.stats == nil || ctx.Err() != nil {
+		if r.err != nil || r.stats == nil || ctx.Err() != nil || !validStatusCost(r.stats.StandardCost) {
 			return 0, false
 		}
 		return r.stats.StandardCost, true
@@ -819,4 +852,26 @@ func (s *StatusPageService) warn(event string, err error) {
 		fields = append(fields, zap.Error(err))
 	}
 	logger.L().Warn("status page check degraded", fields...)
+}
+
+// acquireReadSlot starts a status read only before the budget ends and while
+// a process-wide slot is free (otherwise the candidate is unknown).
+func (s *StatusPageService) acquireReadSlot(ctx context.Context) bool {
+	if ctx.Err() != nil || s.readSlots == nil {
+		return false
+	}
+	select {
+	case s.readSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *StatusPageService) releaseReadSlot() { <-s.readSlots }
+
+// validStatusCost: a window cost that is negative or not finite is corrupt
+// (unknown), never "under the limit".
+func validStatusCost(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -99,7 +100,7 @@ func statusIntReply(cmd *redis.StringCmd) (int, bool) {
 		return 0, false
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil {
+	if err != nil || n < 0 {
 		return 0, false
 	}
 	return n, true
@@ -115,7 +116,7 @@ func statusFloatReply(cmd *redis.StringCmd) (float64, bool, bool) {
 		return 0, false, false
 	}
 	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 		return 0, false, false
 	}
 	return v, true, true
