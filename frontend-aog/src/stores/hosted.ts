@@ -7,12 +7,49 @@ export interface PendingConvert {
   amount: string
 }
 
-/** One payout submission: its idempotency key and the exact payload sent. */
+/** One payout submission: its idempotency key, the exact payload sent and the address version it was confirmed for. */
 export interface PendingPayout {
   requestId: string
   network: string
   asset: string
   amount: string
+  /** The receiving address version shown when the owner confirmed (0 = unknown). */
+  destinationId: number
+  address: string
+}
+
+export function pendingPayoutKey(userId: number): string {
+  return `ccyou.payouts.pending.${userId}`
+}
+
+/** The stored unconfirmed payout of this user; null when none or unusable (a record without a valid id cannot be replayed). */
+export function readPendingPayout(userId: number): PendingPayout | null {
+  try {
+    const raw = localStorage.getItem(pendingPayoutKey(userId))
+    if (raw === null) return null
+    const v = JSON.parse(raw) as Partial<PendingPayout> | null
+    if (
+      v &&
+      typeof v.requestId === 'string' &&
+      UUID_RE.test(v.requestId) &&
+      typeof v.network === 'string' &&
+      typeof v.asset === 'string' &&
+      typeof v.amount === 'string' &&
+      /^\d+(\.\d{1,2})?$/.test(v.amount)
+    ) {
+      return {
+        requestId: v.requestId,
+        network: v.network,
+        asset: v.asset,
+        amount: v.amount,
+        destinationId: typeof v.destinationId === 'number' ? v.destinationId : 0,
+        address: typeof v.address === 'string' ? v.address : ''
+      }
+    }
+  } catch {
+    // Unreadable: treated as none (the server allows one open request; the history shows what exists).
+  }
+  return null
 }
 
 export function pendingConvertKey(userId: number): string {
@@ -178,10 +215,41 @@ export const useHostedStore = defineStore('hosted', () => {
   const payoutBusy = ref<'address' | 'revoke' | 'create' | 'cancel' | null>(null)
   /**
    * A payout request sent without a definite answer (network, timeout, 5xx): the next attempt
-   * replays it with the same request id, network, asset and amount. Kept across page remounts
-   * (memory only: the server also allows a single open request per owner).
+   * replays it with the same request id, network, asset and amount. Recorded in localStorage per
+   * user before it is sent, so it survives remounts and reloads; it ends only with a definite
+   * answer or when the request shows up in the owner's payout list.
    */
   const pendingPayout = ref<PendingPayout | null>(null)
+  let payoutOwner: number | null = null
+  function loadPendingPayout(userId: number | null | undefined): void {
+    payoutOwner = typeof userId === 'number' ? userId : null
+    pendingPayout.value = payoutOwner === null ? null : readPendingPayout(payoutOwner)
+  }
+  /** Records a submission before it is sent; false when it could not be stored (then nothing may be sent). */
+  function recordPendingPayout(v: PendingPayout): boolean {
+    if (payoutOwner === null) return false
+    try {
+      localStorage.setItem(pendingPayoutKey(payoutOwner), JSON.stringify(v))
+    } catch {
+      return false
+    }
+    const back = readPendingPayout(payoutOwner)
+    if (!back || back.requestId !== v.requestId) return false
+    pendingPayout.value = back
+    return true
+  }
+  /** Ends the recorded submission (only the one with this id). */
+  function settlePendingPayout(requestId: string): void {
+    if (pendingPayout.value?.requestId !== requestId) return
+    pendingPayout.value = null
+    if (payoutOwner === null) return
+    try {
+      const stored = readPendingPayout(payoutOwner)
+      if (!stored || stored.requestId === requestId) localStorage.removeItem(pendingPayoutKey(payoutOwner))
+    } catch {
+      // Kept: the next visit replays the same id (safe).
+    }
+  }
 
   /** Bumped by reset(); a list fetched for a previous account is discarded. */
   let generation = 0
@@ -551,8 +619,10 @@ export const useHostedStore = defineStore('hosted', () => {
     pendingOwner = null
     convertBusy.value = false
     payoutBusy.value = null
+    // Memory only: the stored submission stays for when this user signs in again.
     pendingPayout.value = null
+    payoutOwner = null
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

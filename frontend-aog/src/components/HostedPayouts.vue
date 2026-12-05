@@ -21,7 +21,7 @@
  * is kept (hosted.pendingPayout) and retried with the same request id and
  * payload; a double click cannot send two (hosted.payoutBusy).
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiError } from '@/api/client'
 import { PAYOUT_ASSETS, PAYOUT_NETWORKS, payoutsApi, type PayoutConfig, type PayoutDestination, type PayoutRequest } from '@/api/payouts'
@@ -48,6 +48,7 @@ import {
   statusGroup
 } from '@/lib/payouts'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useHostedStore, type PendingPayout } from '@/stores/hosted'
 
 const PAGE_SIZE = 20
@@ -57,6 +58,9 @@ const props = defineProps<{ available: string | null }>()
 const { t, te } = useI18n()
 const app = useAppStore()
 const hosted = useHostedStore()
+const auth = useAuthStore()
+// A payout sent without a definite answer survives reloads: resume it for this user.
+hosted.loadPendingPayout(auth.user?.id)
 
 /* ---------- Reads ---------- */
 const config = ref<PayoutConfig | null>(null)
@@ -73,6 +77,8 @@ const destinationsUnsure = ref(false)
 const requests = ref<PayoutRequest[]>([])
 const requestsLoaded = ref(false)
 const requestsFailed = ref(false)
+/** The first page failed (whether there is an open request is then unknown); a failed "load more" does not count. */
+const firstPageFailed = ref(false)
 const requestsFailedMore = ref(false)
 const requestsLoading = ref(false)
 const nextCursor = ref<number | null>(null)
@@ -140,13 +146,15 @@ async function loadRequests(more = false): Promise<void> {
     if (!more) {
       requestsLoaded.value = true
       requestsUnsure.value = false
+      firstPageFailed.value = false
       // The request whose answer was lost is on the server: it was created, nothing to retry.
       const p = hosted.pendingPayout
-      if (p && page.items.some((r) => r.request_id === p.requestId)) hosted.pendingPayout = null
+      if (p && page.items.some((r) => r.request_id === p.requestId)) hosted.settlePendingPayout(p.requestId)
     }
   } catch {
     if (mine !== requestsSeq || outdated(tag)) return
     requestsFailed.value = true
+    if (!more) firstPageFailed.value = true
   } finally {
     if (mine === requestsSeq) requestsLoading.value = false
   }
@@ -162,6 +170,26 @@ function refreshAll(): void {
 watch(() => hosted.payoutSeq, refreshAll)
 
 onMounted(refreshAll)
+
+/**
+ * A cooling address becomes usable at usable_at: read the list again then (the server decides), so the form does
+ * not keep saying "cooling" for the rest of the visit. One timer for the earliest deadline, capped at 24 h.
+ */
+let coolingTimer: number | undefined
+watch(
+  () => destinations.value,
+  (list) => {
+    window.clearTimeout(coolingTimer)
+    const next = (list ?? [])
+      .filter((d) => d.usable === false && d.usable_at)
+      .map((d) => Date.parse(d.usable_at as string))
+      .filter((at) => !Number.isNaN(at))
+      .sort((a, b) => a - b)[0]
+    if (next === undefined) return
+    coolingTimer = window.setTimeout(() => void loadDestinations(), Math.min(Math.max(next - Date.now(), 0) + 2000, 24 * 3600_000))
+  }
+)
+onBeforeUnmount(() => window.clearTimeout(coolingTimer))
 
 /* ---------- Derived ---------- */
 const requestsOpen = computed(() => config.value?.requests_open === true)
@@ -200,7 +228,7 @@ function usableFrom(d: PayoutDestination): string {
 /** The request still in progress; null also while unknown (see requestsKnown). */
 const current = computed(() => openRequest(requests.value))
 /** Whether there is an open request is known: the first page was read, and no write since left it unknown. */
-const requestsKnown = computed(() => requestsLoaded.value && !requestsFailed.value && !requestsUnsure.value)
+const requestsKnown = computed(() => requestsLoaded.value && !firstPageFailed.value && !requestsUnsure.value)
 
 function moneyText(v: string | null | undefined): string {
   return usdExact(v)
@@ -241,7 +269,8 @@ watch(
 
 /* ---------- Address dialog (set / remove) ---------- */
 type AddressMode = 'set' | 'revoke'
-const addr = reactive({ open: false, mode: 'set' as AddressMode, network: 'arbitrum-one', asset: 'USDC', address: '', password: '', totp: '', error: '' })
+/** destId (remove): the address version shown in the dialog; nothing is removed if the current one differs. */
+const addr = reactive({ open: false, mode: 'set' as AddressMode, network: 'arbitrum-one', asset: 'USDC', address: '', destId: 0, password: '', totp: '', error: '' })
 /** Bumped each time the dialog opens: an answer for an earlier opening never writes into this one. */
 let addrGen = 0
 const addrBusy = computed(() => hosted.payoutBusy === 'address' || hosted.payoutBusy === 'revoke')
@@ -267,6 +296,7 @@ function openRevoke(d: PayoutDestination): void {
   addr.network = d.network
   addr.asset = d.asset
   addr.address = d.address
+  addr.destId = d.id
   addr.password = ''
   addr.totp = ''
   addr.error = ''
@@ -283,13 +313,18 @@ function closeAddress(): void {
 async function submitAddress(): Promise<void> {
   if (!addr.open || hosted.payoutBusy) return
   // One snapshot of what is sent; the answer is checked against it, never against the live form.
-  const snap = { mode: addr.mode, network: addr.network, asset: addr.asset, address: addr.address.trim(), password: addr.password, totp: addr.totp.trim() }
+  const snap = { mode: addr.mode, network: addr.network, asset: addr.asset, address: addr.address.trim(), destId: addr.destId, password: addr.password, totp: addr.totp.trim() }
   if (snap.mode === 'set' && !snap.address) {
     addr.error = t('payouts.addressRequired')
     return
   }
   if (!snap.password) {
     addr.error = t('payouts.passwordRequired')
+    return
+  }
+  // Remove: the server removes the current version of this network and coin, so it must still be the one shown.
+  if (snap.mode === 'revoke' && (destinationsUnsure.value || destinationFor(snap.network, snap.asset)?.id !== snap.destId)) {
+    addr.error = t('payouts.addressChangedReopen')
     return
   }
   const gen = addrGen
@@ -300,6 +335,8 @@ async function submitAddress(): Promise<void> {
     if (snap.mode === 'set') {
       const saved = await payoutsApi.setDestination({ network: snap.network, asset: snap.asset, address: snap.address, password: snap.password, totp_code: snap.totp })
       if (session !== hosted.session()) return
+      // Stored (2xx); without a readable usable_at the list read below shows it.
+      if (!saved?.usable_at) destinationsUnsure.value = true
       app.notify('ok', saved?.usable_at ? t('payouts.saved', { time: whenWithRelative(saved.usable_at, intlLocale(), t) }) : t('payouts.savedNoTime'))
     } else {
       await payoutsApi.revokeDestination({ network: snap.network, asset: snap.asset, password: snap.password, totp_code: snap.totp })
@@ -313,10 +350,20 @@ async function submitAddress(): Promise<void> {
     }
   } catch (e) {
     if (session !== hosted.session()) return
-    if (!definiteAddressError(e)) destinationsUnsure.value = true
-    const text = definiteAddressError(e) ? errorText(e, { asset: snap.asset, network: networkLabel(snap.network) }) : t('payouts.addressUnconfirmed')
-    if (gen === addrGen && addr.open) addr.error = text
-    else app.notify('error', text)
+    if (definiteAddressError(e)) {
+      const text = errorText(e, { asset: snap.asset, network: networkLabel(snap.network) })
+      if (gen === addrGen && addr.open) addr.error = text
+      else app.notify('error', text)
+    } else {
+      // Maybe stored: never offer the same Save again (a second version would restart the cooling period).
+      destinationsUnsure.value = true
+      if (gen === addrGen) {
+        addr.open = false
+        addr.password = ''
+        addr.totp = ''
+      }
+      app.notify('error', t('payouts.addressUnconfirmed'))
+    }
   } finally {
     if (session === hosted.session()) {
       hosted.payoutBusy = null
@@ -337,7 +384,9 @@ const allAllowed = computed(() => fillAllAllowed(allAmount.value, minUsd.value))
 
 /** Why the form cannot be sent right now ('' = it can). */
 const blocked = computed<string>(() => {
-  if (destinations.value === null) return destinationsFailed.value ? t('payouts.addressesUnknown') : t('payouts.checking')
+  // Only values from the latest successful reads may authorise a request (a failed refresh leaves them stale).
+  if (configFailed.value) return t('payouts.limitsUnknown')
+  if (destinations.value === null || destinationsFailed.value) return destinationsFailed.value ? t('payouts.addressesUnknown') : t('payouts.checking')
   if (destinationsUnsure.value) return t('payouts.checking')
   const d = formDest.value
   if (!d) return t('payouts.needAddress', { network: networkLabel(form.network), asset: form.asset })
@@ -355,8 +404,10 @@ function fillAll(): void {
   formError.value = ''
 }
 
-/** The submission waiting for confirmation (fixed when 申请提现 is clicked). */
+/** The submission waiting for confirmation (fixed when 申请提现 is clicked, or the recorded one for a retry). */
 const confirmSnap = ref<PendingPayout | null>(null)
+/** The confirmation is for a retry of a recorded submission (same id and payload). */
+const confirmRetry = ref(false)
 
 function askSubmit(): void {
   if (hosted.payoutBusy || pending.value || blocked.value) return
@@ -369,50 +420,65 @@ function askSubmit(): void {
     })
     return
   }
+  const d = formDest.value as PayoutDestination
   formError.value = ''
-  confirmSnap.value = { requestId: newRequestId(), network: form.network, asset: form.asset, amount: checked.amount }
+  confirmRetry.value = false
+  confirmSnap.value = { requestId: newRequestId(), network: form.network, asset: form.asset, amount: checked.amount, destinationId: d.id, address: d.address }
 }
-
-const confirmDest = computed(() => (confirmSnap.value ? destinationFor(confirmSnap.value.network, confirmSnap.value.asset) : null))
 
 function confirmBody(snap: PendingPayout): string {
-  return t('payouts.confirmBody', {
-    amount: usdExact(snap.amount),
-    asset: snap.asset,
-    network: networkLabel(snap.network),
-    address: confirmDest.value?.address ?? '—'
-  })
+  const values = { amount: usdExact(snap.amount), asset: snap.asset, network: networkLabel(snap.network), address: snap.address || '—' }
+  if (!confirmRetry.value) return t('payouts.confirmBody', values)
+  const now = destinationFor(snap.network, snap.asset)
+  // The server sends a request that was never stored to the CURRENT address: say so when it changed.
+  if (now && snap.destinationId && now.id !== snap.destinationId) return t('payouts.retryChangedBody', { ...values, current: now.address })
+  return t('payouts.retryBody', values)
 }
 
-/** Sends one recorded submission; a lost answer keeps it for a retry with the same id and payload. */
+/**
+ * Sends one submission. It is recorded (localStorage, per user) before it is sent, so whatever happens to this
+ * page the next attempt replays exactly this; it ends only with a definite answer or when it shows up in the list.
+ */
 async function send(snap: PendingPayout): Promise<void> {
   if (hosted.payoutBusy) return
   const existing = hosted.pendingPayout
   if (existing && existing.requestId !== snap.requestId) return
   hosted.payoutBusy = 'create'
-  // Recorded before it is sent: whatever happens to this page, the next attempt replays exactly this.
-  hosted.pendingPayout = snap
   const session = hosted.session()
   formError.value = ''
+  if (!existing && !hosted.recordPendingPayout(snap)) {
+    // Not recorded = could not be retried safely: never send it.
+    hosted.payoutBusy = null
+    confirmSnap.value = null
+    formError.value = t('payouts.storageFailed')
+    return
+  }
   try {
     const res = await payoutsApi.create({ request_id: snap.requestId, network: snap.network, asset: snap.asset, amount: snap.amount })
     if (session !== hosted.session()) return
-    if (hosted.pendingPayout?.requestId === snap.requestId) hosted.pendingPayout = null
-    form.amount = ''
-    app.notify('ok', t(res?.replayed ? 'payouts.replayed' : 'payouts.requested', { amount: usdExact(res?.amount ?? snap.amount) }))
+    if (res && res.request_id === snap.requestId) {
+      hosted.settlePendingPayout(snap.requestId)
+      form.amount = ''
+      app.notify('ok', t(res.replayed ? 'payouts.replayed' : 'payouts.requested', { amount: usdExact(res.amount) }))
+    } else {
+      // A 2xx we cannot read: kept (a retry replays the same id); the list read below settles it.
+      formError.value = t('payouts.unconfirmed')
+    }
   } catch (e) {
     if (session !== hosted.session()) return
     if (definiteCreateError(e)) {
       // Decided: nothing was created under this id (or it was used for something else) — never reuse it.
-      if (hosted.pendingPayout?.requestId === snap.requestId) hosted.pendingPayout = null
+      hosted.settlePendingPayout(snap.requestId)
       formError.value = errorText(e, { asset: snap.asset, network: networkLabel(snap.network) })
     } else {
-      requestsUnsure.value = true
       formError.value = t('payouts.unconfirmed')
     }
   } finally {
     if (session === hosted.session()) {
+      // Whatever the answer, whether a request is open is known only from a list read sent after it.
+      requestsUnsure.value = true
       confirmSnap.value = null
+      confirmRetry.value = false
       hosted.payoutBusy = null
       hosted.notePayoutWritten()
     }
@@ -421,20 +487,25 @@ async function send(snap: PendingPayout): Promise<void> {
 
 function confirmSubmit(): void {
   const snap = confirmSnap.value
-  if (snap) void send(snap)
+  if (!snap) return
+  if (!confirmRetry.value) {
+    // The address shown must still be the current, usable version (it may have changed while the dialog was open).
+    const d = destinationFor(snap.network, snap.asset)
+    if (!d || d.id !== snap.destinationId || destState(d) !== 'usable' || blocked.value) {
+      confirmSnap.value = null
+      formError.value = blocked.value || t('payouts.addressChangedConfirm')
+      return
+    }
+  }
+  void send(snap)
 }
 
+/** Retry of the recorded submission: same id and payload, after a confirmation that names where it will go. */
 function retryPending(): void {
   const p = hosted.pendingPayout
-  if (p) void send(p)
-}
-
-/** Drops the unconfirmed submission: a new one gets a new id (the server still allows only one open request). */
-function discardPending(): void {
-  if (hosted.payoutBusy) return
-  hosted.pendingPayout = null
-  formError.value = ''
-  hosted.notePayoutWritten()
+  if (!p || hosted.payoutBusy) return
+  confirmRetry.value = true
+  confirmSnap.value = p
 }
 
 /* ---------- Cancel ---------- */
@@ -447,15 +518,19 @@ async function confirmCancel(): Promise<void> {
   const session = hosted.session()
   hosted.payoutBusy = 'cancel'
   try {
-    await payoutsApi.cancel(target.id)
+    const res = await payoutsApi.cancel(target.id)
     if (session !== hosted.session()) return
-    app.notify('ok', t('payouts.cancelled', { amount: usdExact(target.amount) }))
+    // Only a readable "cancelled" answer for this request says the money went back.
+    if (res?.id === target.id && res.status === 'cancelled') app.notify('ok', t('payouts.cancelled', { amount: usdExact(res.amount) }))
+    else app.notify('error', t('payouts.cancelUnconfirmed'))
   } catch (e) {
     if (session !== hosted.session()) return
-    if (!payoutErrorCode(e)) requestsUnsure.value = true
-    app.notify('error', payoutErrorCode(e) ? errorText(e, { network: networkLabel(target.network) }) : t('payouts.cancelUnconfirmed'))
+    const status = (e as Partial<ApiError> | undefined)?.status
+    const definite = !!payoutErrorCode(e) && typeof status === 'number' && status >= 400 && status < 500
+    app.notify('error', definite ? errorText(e, { network: networkLabel(target.network) }) : t('payouts.cancelUnconfirmed'))
   } finally {
     if (session === hosted.session()) {
+      requestsUnsure.value = true
       cancelTarget.value = null
       hosted.payoutBusy = null
       hosted.notePayoutWritten()
@@ -485,11 +560,22 @@ function addressPlaceholder(network: string): string {
 
     <!-- Request: the open one, the form, or the notice that requests are not open yet -->
     <div class="rule-double mt-4 pb-5">
-      <div v-if="!requestsKnown" class="pt-1 text-sm" data-testid="payouts-requests-unknown">
-        <p v-if="requestsFailed && !requestsLoaded" class="text-seal" role="alert">
+      <!-- An earlier request whose answer was lost: shown first, whatever else is known; retry exactly that one -->
+      <div v-if="pending" class="pt-1 text-sm" data-testid="payouts-pending">
+        <p class="text-warn" role="status">
+          {{ t('payouts.pendingHint', { amount: usdExact(pending.amount), asset: pending.asset, network: networkLabel(pending.network) }) }}
+        </p>
+        <p v-if="formError" class="mt-2 text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}</p>
+        <button type="button" class="btn btn-primary btn-sm mt-3" :disabled="hosted.payoutBusy !== null" data-testid="payouts-retry" @click="retryPending">
+          {{ createBusy ? t('payouts.submitting') : t('payouts.retrySame') }}
+        </button>
+      </div>
+
+      <div v-else-if="!requestsKnown" class="pt-1 text-sm" data-testid="payouts-requests-unknown">
+        <p v-if="firstPageFailed && !requestsLoaded" class="text-seal" role="alert">
           {{ t('payouts.requestsFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadRequests(false)">{{ t('common.retry') }}</button>
         </p>
-        <p v-else-if="requestsUnsure || requestsFailed" class="text-warn" role="status">
+        <p v-else-if="requestsUnsure || firstPageFailed" class="text-warn" role="status">
           {{ t('payouts.requestsUnsure') }} <button type="button" class="btn btn-quiet btn-sm" :disabled="requestsLoading" @click="loadRequests(false)">{{ t('common.retry') }}</button>
         </p>
         <div v-else class="skeleton h-10" aria-hidden="true" />
@@ -529,20 +615,6 @@ function addressPlaceholder(network: string): string {
       <p v-else-if="!requestsOpen" class="max-w-[70ch] border-l-2 border-warn bg-warn-wash px-3 py-2 text-sm text-ink" role="status" data-testid="payouts-not-open">
         {{ config ? t('payouts.notOpen') : configFailed ? t('payouts.openUnknown') : t('payouts.checking') }}
       </p>
-
-      <!-- An earlier request whose answer was lost: retry exactly that one -->
-      <div v-else-if="pending" class="pt-1 text-sm" data-testid="payouts-pending">
-        <p class="text-warn" role="status">
-          {{ t('payouts.pendingHint', { amount: usdExact(pending.amount), asset: pending.asset, network: networkLabel(pending.network) }) }}
-        </p>
-        <p v-if="formError" class="mt-2 text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}</p>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <button type="button" class="btn btn-primary btn-sm" :disabled="hosted.payoutBusy !== null" data-testid="payouts-retry" @click="retryPending">
-            {{ createBusy ? t('payouts.submitting') : t('payouts.retrySame') }}
-          </button>
-          <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null" data-testid="payouts-discard" @click="discardPending">{{ t('payouts.discard') }}</button>
-        </div>
-      </div>
 
       <!-- The form -->
       <form v-else class="pt-1" novalidate data-testid="payouts-form" @submit.prevent="askSubmit">
@@ -659,7 +731,7 @@ function addressPlaceholder(network: string): string {
 
     <!-- History -->
     <h3 class="mt-8 text-sm font-semibold">{{ t('payouts.historyTitle') }}</h3>
-    <p v-if="requestsLoaded && !requests.length" class="mt-3 border-y border-rule-soft py-6 text-center text-sm text-ink-2" data-testid="payouts-history-empty">
+    <p v-if="requestsKnown && !requests.length" class="mt-3 border-y border-rule-soft py-6 text-center text-sm text-ink-2" data-testid="payouts-history-empty">
       {{ t('payouts.historyEmpty') }}
     </p>
     <div v-else-if="requests.length" class="relative mt-3 overflow-x-auto">
@@ -713,7 +785,7 @@ function addressPlaceholder(network: string): string {
     <!-- Confirm a request -->
     <ConfirmDialog
       :open="confirmSnap !== null"
-      :title="t('payouts.confirmTitle')"
+      :title="confirmRetry ? t('payouts.retryTitle') : t('payouts.confirmTitle')"
       :body="confirmSnap ? confirmBody(confirmSnap) : ''"
       :confirm-label="createBusy ? t('payouts.submitting') : t('payouts.confirm')"
       :busy="hosted.payoutBusy !== null"

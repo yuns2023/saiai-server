@@ -53,6 +53,8 @@ const app = useAppStore()
 const auth = useAuthStore()
 // An unsettled earnings conversion survives reloads: resume it for this user.
 hosted.loadPendingConvert(auth.user?.id)
+// Likewise an unconfirmed payout request: until it is settled the available figure is not trusted.
+hosted.loadPendingPayout(auth.user?.id)
 
 /* ---------- Accounts ---------- */
 const loading = ref(true)
@@ -279,8 +281,10 @@ function transferChanged(): void {
   void loadEarnings()
 }
 watch(() => hosted.settledSeq, transferChanged)
-// A payout write finished (address, request or cancel; success, error or unknown): available may have changed.
+// A payout write finished (address, request or cancel; success, error or unknown), or an unconfirmed payout was
+// settled: available may have changed.
 watch(() => hosted.payoutSeq, transferChanged)
+watch(() => hosted.pendingPayout?.requestId ?? null, transferChanged)
 // Any change of the transfer record on this device: it appears, changes, becomes unreadable, is cleared.
 watch(
   () => [hosted.pendingConvert?.requestId ?? null, hosted.pendingConvert?.amount ?? null, hosted.pendingUnreadable] as const,
@@ -315,7 +319,12 @@ const earningsLine = computed(() => available.value.earnings && (earnings.value 
  * sent after the last change of that record (and the last read did not fail). Otherwise "—", never the old Available.
  */
 const summaryUnsure = computed(
-  () => hosted.pendingConvert !== null || hosted.pendingUnreadable || okAtChange.value !== changeSeq.value || earningsFailed.value
+  () =>
+    hosted.pendingConvert !== null ||
+    hosted.pendingUnreadable ||
+    hosted.pendingPayout !== null ||
+    okAtChange.value !== changeSeq.value ||
+    earningsFailed.value
 )
 /** Available for a payout: only from a summary read after the last transfer / payout change (else null = unknown). */
 const freshAvailable = computed(() => (summaryUnsure.value || !earnings.value ? null : earnings.value.available))

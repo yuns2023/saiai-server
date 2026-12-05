@@ -34,6 +34,7 @@ vi.mock('@/api/payouts', async (importOriginal) => {
 
 import HostedView from '../HostedView.vue'
 import { hostedRouter } from './hostedTestRouter'
+import { useAuthStore } from '@/stores/auth'
 
 const SUMMARY: OwnerEarnings = { frozen: '1.5', available: '80.257', converted_total: '10', min_convert: '1', as_of: '2026-12-05T00:00:00Z', payout_total: '40' }
 
@@ -81,6 +82,7 @@ async function mountView() {
   })
   payouts.list.mockResolvedValue({ items: [], next_cursor: null })
   setActivePinia(createPinia())
+  useAuthStore().user = { id: 7, username: 'o', email: 'o@example.com', role: 'user', balance: 0, concurrency: 1, status: 'active', allowed_groups: null, created_at: '', updated_at: '' }
   i18n.global.locale.value = 'zh'
   const router = await hostedRouter({ tab: 'earnings' })
   const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
@@ -92,6 +94,7 @@ enableAutoUnmount(afterEach)
 
 describe('HostedView 收益 + 提现到钱包', () => {
   beforeEach(() => {
+    localStorage.clear()
     for (const f of [...Object.values(hosted), ...Object.values(market), ...Object.values(payouts)]) f.mockReset()
     HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
       this.open = true
@@ -131,8 +134,9 @@ describe('HostedView 收益 + 提现到钱包', () => {
     expect(w.get('[data-testid=payouts-form-hint]').text()).toContain('$80.257')
     const summaries = market.earnings.mock.calls.length
     const ledgers = market.entries.mock.calls.length
+    // Every summary read after the write answers together, later.
     const next = deferred<OwnerEarnings>()
-    market.earnings.mockReturnValueOnce(next.promise)
+    market.earnings.mockImplementation(() => next.promise)
     payouts.create.mockRejectedValue({ status: 409, reason: 'OWNER_PAYOUT_INSUFFICIENT', message: 'x' })
     await w.get('[data-testid=payouts-amount]').setValue('50')
     await w.get('[data-testid=payouts-form]').trigger('submit')
@@ -142,8 +146,8 @@ describe('HostedView 收益 + 提现到钱包', () => {
     ;(buttons[buttons.length - 1] as HTMLButtonElement).click()
     await flushPromises()
     expect(payouts.create).toHaveBeenCalledTimes(1)
-    expect(market.earnings.mock.calls.length).toBe(summaries + 1)
-    expect(market.entries.mock.calls.length).toBe(ledgers + 1)
+    expect(market.earnings.mock.calls.length).toBeGreaterThan(summaries)
+    expect(market.entries.mock.calls.length).toBeGreaterThan(ledgers)
     // Until the new summary answers, the available figure is not offered for a payout.
     expect(w.get('[data-testid=payouts-form-hint]').text()).toContain('现在可用 —')
     expect((w.get('[data-testid=payouts-all]').element as HTMLButtonElement).disabled).toBe(true)

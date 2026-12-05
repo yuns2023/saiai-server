@@ -20,7 +20,11 @@ vi.mock('@/api/payouts', async (importOriginal) => {
 })
 
 import HostedPayouts from '../HostedPayouts.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
+
+const OWNER_ID = 7
+const PENDING_KEY = `ccyou.payouts.pending.${OWNER_ID}`
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const TX = `0x${'ab'.repeat(32)}`
@@ -83,6 +87,7 @@ function setup(opts: { config?: PayoutConfig; dests?: PayoutDestination[]; reque
 
 async function mountIt(available: string | null = '120.456', locale: 'zh' | 'en' = 'zh') {
   i18n.global.locale.value = locale
+  useAuthStore().user = { id: OWNER_ID, username: 'o', email: 'o@example.com', role: 'user', balance: 0, concurrency: 1, status: 'active', allowed_groups: null, created_at: '', updated_at: '' }
   const w = mount(HostedPayouts, { props: { available }, global: { plugins: [i18n] }, attachTo: document.body })
   await flushPromises()
   return w
@@ -106,6 +111,7 @@ enableAutoUnmount(afterEach)
 describe('HostedPayouts (提现到钱包)', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    localStorage.clear()
     for (const f of Object.values(payouts)) f.mockReset()
     HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
       this.open = true
@@ -227,7 +233,7 @@ describe('HostedPayouts (提现到钱包)', () => {
     setup()
     const w = await mountIt()
     const hosted = useHostedStore()
-    payouts.create.mockResolvedValue(req({ amount: '20.50' }))
+    payouts.create.mockImplementation((b: { request_id: string }) => Promise.resolve(req({ request_id: b.request_id, amount: '20.50' })))
     await w.get('[data-testid=payouts-amount]').setValue('20.5')
     await w.get('[data-testid=payouts-form]').trigger('submit')
     await flushPromises()
@@ -243,33 +249,112 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(sent.request_id).toMatch(UUID_RE)
     expect([payouts.config, payouts.destinations, payouts.list].map((f) => f.mock.calls.length)).toEqual(counts.map((n) => n + 1))
     expect(hosted.pendingPayout).toBeNull()
+    expect(localStorage.getItem(PENDING_KEY)).toBeNull()
     // The new request is open: the form gives way to it.
     expect(w.find('[data-testid=payouts-form]').exists()).toBe(false)
     expect(w.get('[data-testid=payouts-open-status]').text()).toBe('排队中')
   })
 
-  it('a lost answer keeps the submission: the retry reuses the same id and payload, a double click sends once', async () => {
+  it('a lost answer is recorded across a reload; the retry (after a confirmation) reuses the same id and payload; a double click sends once', async () => {
     setup()
-    const w = await mountIt()
-    const hosted = useHostedStore()
+    let w = await mountIt()
     payouts.create.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
     await w.get('[data-testid=payouts-amount]').setValue('30')
     await w.get('[data-testid=payouts-form]').trigger('submit')
     await flushPromises()
     await confirmDialog('确认提现')
     const first = payouts.create.mock.calls[0][0]
-    expect(hosted.pendingPayout).toEqual({ requestId: first.request_id, network: 'arbitrum-one', asset: 'USDC', amount: '30' })
+    const stored = JSON.parse(localStorage.getItem(PENDING_KEY) ?? 'null')
+    expect(stored).toMatchObject({ requestId: first.request_id, network: 'arbitrum-one', asset: 'USDC', amount: '30', destinationId: 1 })
+    // A reload (new store, new mount): still there, and no form to start another one.
+    w.unmount()
+    setActivePinia(createPinia())
+    w = await mountIt()
+    expect(useHostedStore().pendingPayout?.requestId).toBe(first.request_id)
     expect(w.get('[data-testid=payouts-pending]').text()).toContain('$30.00')
+    expect(w.find('[data-testid=payouts-form]').exists()).toBe(false)
+    expect(w.find('[data-testid=payouts-discard]').exists()).toBe(false)
     const gate = deferred<PayoutRequest>()
     payouts.create.mockReturnValueOnce(gate.promise)
-    const retry = w.get('[data-testid=payouts-retry]')
-    await retry.trigger('click')
-    await retry.trigger('click')
+    await w.get('[data-testid=payouts-retry]').trigger('click')
+    const dialog = [...document.querySelectorAll('dialog')].find((d) => d.open && d.textContent?.includes('按原样重试'))!
+    const yes = [...dialog.querySelectorAll('button')].pop() as HTMLButtonElement
+    yes.click()
+    yes.click()
+    await flushPromises()
     expect(payouts.create).toHaveBeenCalledTimes(2)
     expect(payouts.create.mock.calls[1][0]).toEqual(first)
     gate.resolve(req({ request_id: first.request_id, amount: '30.00', replayed: true }))
     await flushPromises()
-    expect(hosted.pendingPayout).toBeNull()
+    expect(useHostedStore().pendingPayout).toBeNull()
+    expect(localStorage.getItem(PENDING_KEY)).toBeNull()
+  })
+
+  it('a retry after the address was replaced says where it will now go', async () => {
+    localStorage.setItem(PENDING_KEY, JSON.stringify({ requestId: '11111111-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '30', destinationId: 1, address: '0xOLD' }))
+    setup({ dests: [dest({ id: 2, address: '0xNEW' })] })
+    const w = await mountIt()
+    await w.get('[data-testid=payouts-retry]').trigger('click')
+    const body = [...document.querySelectorAll('dialog')].find((d) => d.open)?.textContent ?? ''
+    expect(body).toContain('0xOLD')
+    expect(body).toContain('0xNEW')
+    expect(body).toContain('新地址')
+  })
+
+  it('a 2xx without a readable answer, or a 5xx with a known reason, keeps the submission', async () => {
+    setup()
+    const w = await mountIt()
+    payouts.create.mockResolvedValueOnce(null)
+    await w.get('[data-testid=payouts-amount]').setValue('30')
+    await w.get('[data-testid=payouts-form]').trigger('submit')
+    await flushPromises()
+    await confirmDialog('确认提现')
+    expect(useHostedStore().pendingPayout).not.toBeNull()
+    payouts.create.mockRejectedValueOnce({ status: 503, reason: 'OWNER_PAYOUT_DAILY_CAP', message: 'x' })
+    await w.get('[data-testid=payouts-retry]').trigger('click')
+    await confirmDialog('按同一笔重试')
+    expect(useHostedStore().pendingPayout).not.toBeNull()
+  })
+
+  it('the request list shows the recorded request: it is settled without a retry', async () => {
+    localStorage.setItem(PENDING_KEY, JSON.stringify({ requestId: '11111111-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '40', destinationId: 1, address: '0x1' }))
+    setup({ requests: [req()] })
+    const w = await mountIt()
+    expect(useHostedStore().pendingPayout).toBeNull()
+    expect(localStorage.getItem(PENDING_KEY)).toBeNull()
+    expect(w.find('[data-testid=payouts-open]').exists()).toBe(true)
+  })
+
+  it('an address replaced while the confirmation was open: nothing is sent', async () => {
+    setup()
+    const w = await mountIt()
+    await w.get('[data-testid=payouts-amount]').setValue('30')
+    await w.get('[data-testid=payouts-form]').trigger('submit')
+    await flushPromises()
+    payouts.destinations.mockResolvedValue({ items: [dest({ id: 5, address: '0xNEW' })], as_of: '2026-12-05T02:00:00Z' })
+    await (w.vm as unknown as { loadDestinations: () => Promise<void> }).loadDestinations()
+    await flushPromises()
+    await confirmDialog('确认提现')
+    expect(payouts.create).not.toHaveBeenCalled()
+    expect(w.get('[data-testid=payouts-form-error]').text()).toContain('收款地址刚刚变了')
+  })
+
+  it('a storage that refuses the record: nothing is sent', async () => {
+    setup()
+    const w = await mountIt()
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('full')
+    })
+    try {
+      await w.get('[data-testid=payouts-amount]').setValue('30')
+      await w.get('[data-testid=payouts-form]').trigger('submit')
+      await flushPromises()
+      await confirmDialog('确认提现')
+    } finally {
+      spy.mockRestore()
+    }
+    expect(payouts.create).not.toHaveBeenCalled()
+    expect(w.get('[data-testid=payouts-form-error]').text()).toContain('没有发送')
   })
 
   it('a definite refusal ends the submission (no retry with that id); the server reason is shown', async () => {
@@ -396,6 +481,23 @@ describe('HostedPayouts (提现到钱包)', () => {
     payouts.list.mockRejectedValue({ status: 404 })
     const w = await mountIt()
     expect(w.find('[data-testid=payouts]').exists()).toBe(false)
+  })
+
+  it('an address save without an answer closes the dialog (no second Save) and marks the list unsure until read', async () => {
+    setup({ dests: [] })
+    const w = await mountIt()
+    payouts.setDestination.mockRejectedValue({ status: 0, code: 'NETWORK', message: 'network' })
+    const later = deferred<{ items: PayoutDestination[]; as_of: string }>()
+    await w.get('[data-testid=payouts-add-address]').trigger('click')
+    await w.get('[data-testid=payouts-address-input]').setValue('0x52908400098527886E0F7030069857D2E4169EE7')
+    await w.get('[data-testid=payouts-password]').setValue('pw')
+    payouts.destinations.mockReturnValueOnce(later.promise)
+    await confirmDialog('设置收款地址')
+    expect([...document.querySelectorAll('dialog')].some((d) => d.open)).toBe(false)
+    expect(w.get('[data-testid=payouts-addresses-unsure]').exists()).toBe(true)
+    later.resolve({ items: [dest({ usable: false })], as_of: '2026-12-05T02:00:00Z' })
+    await flushPromises()
+    expect(w.find('[data-testid=payouts-addresses-unsure]').exists()).toBe(false)
   })
 
   it('removing an address needs the password and re-reads the list', async () => {

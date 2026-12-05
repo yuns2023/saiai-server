@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 const market = vi.hoisted(() => ({ payoutRequests: vi.fn(), payoutDestinations: vi.fn(), payoutSettings: vi.fn(), updatePayoutSettings: vi.fn() }))
 const appStore = vi.hoisted(() => ({ showError: vi.fn(), showSuccess: vi.fn() }))
@@ -14,6 +14,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
 })
 
 import MarketPayoutsView from '../MarketPayoutsView.vue'
+import { payoutSettingsWrites } from '@/composables/payoutSettingsWrites'
 
 const stubs = {
   AppLayout: { template: '<div><slot /></div>' },
@@ -80,9 +81,12 @@ function disabled(w: Awaited<ReturnType<typeof mountView>>): boolean {
   return (w.get('[data-testid=settings-form] fieldset').element as HTMLFieldSetElement).disabled
 }
 
+enableAutoUnmount(afterEach)
+
 describe('MarketPayoutsView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    payoutSettingsWrites.saving = false
     market.payoutSettings.mockResolvedValue(SETTINGS)
     market.payoutRequests.mockResolvedValue({ items: [request(3, { status: 'paid', final_tx_id: TX, claimed_quota_day: '2026-12-06', paid_at: '2026-12-06T01:00:00Z' }), request(2, { owner_email: null })], next_cursor: 2 })
     market.payoutDestinations.mockResolvedValue({
@@ -201,6 +205,38 @@ describe('MarketPayoutsView', () => {
     expect(w.find('[data-testid=settings-unsure]').exists()).toBe(false)
     expect(disabled(w)).toBe(false)
     expect((w.get('[data-testid=settings-max]').element as HTMLInputElement).value).toBe('150.00')
+  })
+
+  it('a save still running when the page is left and opened again: the new page stays disabled, then reads the saved values', async () => {
+    const first = await mountView()
+    const put = deferred<typeof SETTINGS>()
+    market.updatePayoutSettings.mockReturnValue(put.promise)
+    await first.get('[data-testid=settings-max]').setValue('150')
+    await first.get('[data-testid=settings-form]').trigger('submit')
+    first.unmount()
+    // The new visit reads the old values while the save is still running.
+    const second = await mountView()
+    expect(disabled(second)).toBe(true)
+    market.payoutSettings.mockResolvedValue({ ...SETTINGS, max_usd: '150.00' })
+    const reads = market.payoutSettings.mock.calls.length
+    put.resolve({ ...SETTINGS, max_usd: '150.00' })
+    await flushPromises()
+    expect(market.payoutSettings.mock.calls.length).toBe(reads + 1)
+    expect(disabled(second)).toBe(false)
+    expect((second.get('[data-testid=settings-max]').element as HTMLInputElement).value).toBe('150.00')
+  })
+
+  it('the enable confirmation sends the values it was asked on; newer settings read meanwhile cancel it', async () => {
+    const w = await mountView()
+    await w.get('[data-testid=settings-enabled]').trigger('click')
+    await w.get('[data-testid=settings-form]').trigger('submit')
+    // Settings change on the server and are read while the dialog is open.
+    market.payoutSettings.mockResolvedValue({ ...SETTINGS, min_usd: '20.00' })
+    await w.get('[data-testid=refresh]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=confirm-yes]').trigger('click')
+    await flushPromises()
+    expect(market.updatePayoutSettings).not.toHaveBeenCalled()
   })
 
   it('a refused save keeps the form usable and says why', async () => {

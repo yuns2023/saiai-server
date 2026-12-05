@@ -174,7 +174,8 @@ export interface AdminOwnerPayoutDestination {
   token_account: string | null
   created_at: string | null
   usable_at: string | null
-  revoked_at: string | null
+  /** null = not removed; undefined = the server did not say (unknown). */
+  revoked_at?: string | null
 }
 
 export interface AdminOwnerPayoutDestinationsPage {
@@ -198,6 +199,14 @@ function optAmount(v: unknown): string | null {
 }
 function nextCursor(v: unknown): number | null {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null
+}
+
+/** A list answer must be an array of rows with numeric ids: anything else is unreadable, never "empty". */
+function readRows(items: unknown, what: string): Record<string, unknown>[] {
+  if (!Array.isArray(items) || items.some((r) => !r || typeof r !== 'object' || typeof (r as { id?: unknown }).id !== 'number')) {
+    throw { status: 0, code: 'MALFORMED', message: `unreadable ${what}` }
+  }
+  return items as Record<string, unknown>[]
 }
 
 function normalisePayoutRequest(r: Record<string, unknown>): AdminOwnerPayoutRequest {
@@ -233,7 +242,8 @@ function normalisePayoutDestination(d: Record<string, unknown>): AdminOwnerPayou
     token_account: optString(d.token_account),
     created_at: optString(d.created_at),
     usable_at: optString(d.usable_at),
-    revoked_at: optString(d.revoked_at)
+    // Absent (unknown) is not "not removed": undefined here, shown as unknown.
+    revoked_at: 'revoked_at' in d ? optString(d.revoked_at) : undefined
   }
 }
 
@@ -307,8 +317,7 @@ export const marketAPI = {
     if (params.cursor) q.cursor = params.cursor
     if (params.limit) q.limit = params.limit
     const { data } = await apiClient.get<{ items?: unknown; next_cursor?: unknown }>('/admin/market/payouts', { params: q })
-    const items = Array.isArray(data?.items) ? (data.items as Record<string, unknown>[]).map(normalisePayoutRequest) : []
-    return { items, next_cursor: nextCursor(data?.next_cursor) }
+    return { items: readRows(data?.items, 'payout requests').map(normalisePayoutRequest), next_cursor: nextCursor(data?.next_cursor) }
   },
   /** Receiving address versions, newest first (revoked included). */
   async payoutDestinations(params: { ownerUserId?: number; cursor?: number | null; limit?: number } = {}): Promise<AdminOwnerPayoutDestinationsPage> {
@@ -317,8 +326,7 @@ export const marketAPI = {
     if (params.cursor) q.cursor = params.cursor
     if (params.limit) q.limit = params.limit
     const { data } = await apiClient.get<{ items?: unknown; next_cursor?: unknown }>('/admin/market/payouts/destinations', { params: q })
-    const items = Array.isArray(data?.items) ? (data.items as Record<string, unknown>[]).map(normalisePayoutDestination) : []
-    return { items, next_cursor: nextCursor(data?.next_cursor) }
+    return { items: readRows(data?.items, 'payout addresses').map(normalisePayoutDestination), next_cursor: nextCursor(data?.next_cursor) }
   },
   async payoutSettings(): Promise<OwnerPayoutSettings> {
     const { data } = await apiClient.get<Record<string, unknown>>('/admin/market/payouts/settings')

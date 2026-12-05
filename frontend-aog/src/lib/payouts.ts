@@ -49,7 +49,6 @@ export function statusGroup(status: string | null | undefined): PayoutStatusGrou
       return 'queued'
     case 'reserved':
     case 'signed':
-    case 'broadcast':
     case 'confirming':
       return 'processing'
     case 'review':
@@ -234,7 +233,9 @@ const DEFINITE_CREATE: ReadonlySet<string> = new Set([
 ])
 
 export function definiteCreateError(err: unknown): boolean {
-  return DEFINITE_CREATE.has(payoutErrorCode(err))
+  const status = ((err ?? {}) as ErrLike).status
+  // A 5xx is never a decision, whatever reason it carries.
+  return typeof status === 'number' && status >= 400 && status < 500 && DEFINITE_CREATE.has(payoutErrorCode(err))
 }
 
 /**

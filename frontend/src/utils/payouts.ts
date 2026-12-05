@@ -72,6 +72,8 @@ export function payoutAdminErrorCode(err: unknown): string {
 export function payoutAdminErrorText(err: unknown, t: (key: string) => string, fallback: string): string {
   const code = payoutAdminErrorCode(err)
   if (code) return t(`market.payouts.errors.${code}`)
+  // A reply the page could not read has no server wording worth showing.
+  if ((err as { code?: unknown } | null)?.code === 'MALFORMED') return fallback
   const message = (err as { message?: unknown } | null)?.message
   return typeof message === 'string' && message.trim() ? message.trim() : fallback
 }

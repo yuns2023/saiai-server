@@ -212,7 +212,7 @@
       :confirm-text="t('market.payouts.enableConfirm')"
       danger
       @confirm="confirmEnable"
-      @cancel="enableConfirm = false"
+      @cancel="cancelEnable"
     />
   </AppLayout>
 </template>
@@ -229,7 +229,7 @@
  * (it could show the values from before the save). Turning payouts on asks
  * for a confirmation: from then on the hot wallet pays queued requests.
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import {
@@ -239,6 +239,7 @@ import {
   type OwnerPayoutSettings
 } from '@/api/admin/market'
 import { useClipboard } from '@/composables/useClipboard'
+import { payoutSettingsWrites } from '@/composables/payoutSettingsWrites'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime } from '@/utils/format'
 import { payoutAdminErrorCode, payoutAdminErrorText, payoutNetworkLabel, payoutSettingsProblem, payoutTxUrl, shortPayoutAddress } from '@/utils/payouts'
@@ -284,6 +285,7 @@ function statusBadge(s: string): string {
 }
 
 function destinationState(d: AdminOwnerPayoutDestination): 'revoked' | 'cooling' | 'usable' | 'unknown' {
+  if (d.revoked_at === undefined) return 'unknown'
   if (d.revoked_at) return 'revoked'
   const at = d.usable_at ? Date.parse(d.usable_at) : NaN
   if (Number.isNaN(at)) return 'unknown'
@@ -301,20 +303,24 @@ const settingsLoading = ref(false)
 const settingsError = ref('')
 /** A save whose result is unknown: the form stays disabled until a later read answers. */
 const settingsUnsure = ref(false)
-const saving = ref(false)
+/** A save in flight, also one started on an earlier visit of this page. */
+const saving = computed(() => payoutSettingsWrites.saving)
 const saveError = ref('')
 const tried = ref(false)
 const enableConfirm = ref(false)
+/** What Save was pressed with, waiting for the enable confirmation; dropped if newer settings are read meanwhile. */
+const pendingSave = ref<{ body: OwnerPayoutSettings; readSeq: number } | null>(null)
 const form = reactive({ enabled: false, min: '', max: '', cap: '' })
 let settingsSeq = 0
-/** Bumped when a save finishes (any outcome): a read sent before is dropped. */
-let settingsWrites = 0
+/** Settings reads applied so far (a confirmation is valid only on the values it was asked on). */
+let settingsApplied = 0
 
 /** Saving is possible only on values read from the server (never on defaults after a failed read). */
 const settingsReady = computed(() => settings.value !== null && !settingsError.value && !settingsUnsure.value && !settingsLoading.value)
 const problem = computed(() => payoutSettingsProblem(form))
 
 function showSettings(s: OwnerPayoutSettings): void {
+  settingsApplied++
   settings.value = s
   form.enabled = s.enabled
   form.min = s.min_usd
@@ -324,16 +330,18 @@ function showSettings(s: OwnerPayoutSettings): void {
 
 async function loadSettings(): Promise<void> {
   const mine = ++settingsSeq
-  const writes = settingsWrites
+  const writes = payoutSettingsWrites.done
   settingsLoading.value = true
   try {
     const s = await adminAPI.market.payoutSettings()
-    if (mine !== settingsSeq || writes !== settingsWrites) return
+    if (mine !== settingsSeq || writes !== payoutSettingsWrites.done) return
     showSettings(s)
     settingsError.value = ''
+    // The unknown save is resolved by this read: its message goes too.
+    if (settingsUnsure.value) saveError.value = ''
     settingsUnsure.value = false
   } catch (e) {
-    if (mine !== settingsSeq || writes !== settingsWrites) return
+    if (mine !== settingsSeq || writes !== payoutSettingsWrites.done) return
     // Always say that saving is off until a read succeeds; the server's reason follows when there is one.
     const reason = payoutAdminErrorText(e, t, '')
     settingsError.value = reason ? `${t('market.payouts.settingsLoadFailed')} (${reason})` : t('market.payouts.settingsLoadFailed')
@@ -346,23 +354,33 @@ function askSave(): void {
   tried.value = true
   saveError.value = ''
   if (!settingsReady.value || saving.value || problem.value) return
-  // Turning payouts on: say what that means before sending.
-  if (form.enabled && settings.value?.enabled !== true) {
+  const body = { enabled: form.enabled, min_usd: form.min, max_usd: form.max, daily_cap_usd: form.cap }
+  // Turning payouts on: say what that means before sending (exactly these values).
+  if (body.enabled && settings.value?.enabled !== true) {
+    pendingSave.value = { body, readSeq: settingsApplied }
     enableConfirm.value = true
     return
   }
-  void save({ enabled: form.enabled, min_usd: form.min, max_usd: form.max, daily_cap_usd: form.cap })
+  void save(body)
 }
 
 function confirmEnable(): void {
   enableConfirm.value = false
-  if (!settingsReady.value || problem.value) return
-  void save({ enabled: form.enabled, min_usd: form.min, max_usd: form.max, daily_cap_usd: form.cap })
+  const p = pendingSave.value
+  pendingSave.value = null
+  // Newer settings were read while the dialog was open: the confirmation was about other values.
+  if (!p || p.readSeq !== settingsApplied || !settingsReady.value) return
+  void save(p.body)
+}
+
+function cancelEnable(): void {
+  enableConfirm.value = false
+  pendingSave.value = null
 }
 
 async function save(body: OwnerPayoutSettings): Promise<void> {
-  if (saving.value) return
-  saving.value = true
+  if (payoutSettingsWrites.saving) return
+  payoutSettingsWrites.saving = true
   try {
     const s = await adminAPI.market.updatePayoutSettings(body)
     showSettings(s)
@@ -377,12 +395,19 @@ async function save(body: OwnerPayoutSettings): Promise<void> {
       saveError.value = t('market.payouts.saveUnconfirmed')
     }
   } finally {
-    saving.value = false
-    settingsWrites++
+    payoutSettingsWrites.saving = false
+    // The page on screen (this one, or a later visit) reads settings and queue again.
+    payoutSettingsWrites.done++
+  }
+}
+
+watch(
+  () => payoutSettingsWrites.done,
+  () => {
     void loadSettings()
     void loadRequests(false)
   }
-}
+)
 
 /* ---------- Requests ---------- */
 const requests = ref<AdminOwnerPayoutRequest[]>([])
@@ -410,7 +435,7 @@ const requestColumns = computed<Column[]>(() => [
 
 async function loadRequests(more: boolean): Promise<void> {
   const mine = ++requestsSeq
-  const writes = settingsWrites
+  const writes = payoutSettingsWrites.done
   requestsLoading.value = true
   requestsError.value = ''
   requestsFailedMore.value = more
@@ -421,11 +446,11 @@ async function loadRequests(more: boolean): Promise<void> {
       cursor: more ? requestsCursor.value : null,
       limit: PAGE
     })
-    if (mine !== requestsSeq || writes !== settingsWrites) return
+    if (mine !== requestsSeq || writes !== payoutSettingsWrites.done) return
     requests.value = more ? [...requests.value, ...page.items] : page.items
     requestsCursor.value = page.next_cursor
   } catch (e) {
-    if (mine !== requestsSeq || writes !== settingsWrites) return
+    if (mine !== requestsSeq || writes !== payoutSettingsWrites.done) return
     requestsError.value = payoutAdminErrorText(e, t, t('market.payouts.loadFailed'))
   } finally {
     if (mine === requestsSeq) requestsLoading.value = false
