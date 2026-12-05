@@ -35,7 +35,8 @@ import { useHostedStore } from '@/stores/hosted'
 
 const PAGE_SIZE = 20
 
-const props = defineProps<{ earnings: OwnerEarnings }>()
+/** unsure: a payout changed (or may have changed) available and the summary was not read since: shown "—", no new transfer. */
+const props = defineProps<{ earnings: OwnerEarnings; unsure?: boolean }>()
 const { t, te } = useI18n()
 const app = useAppStore()
 const auth = useAuthStore()
@@ -68,10 +69,16 @@ const busy = computed(() => hosted.convertBusy)
 /** A conversion whose outcome is unknown: the next attempt replays it with the same id and amount. */
 const pending = computed(() => hosted.pendingConvert)
 
-/** Everything earned so far (on hold + available + moved), exact; null (shown "—") when a figure is unreadable. */
-const total = computed(() => sumDecimals([props.earnings.frozen, props.earnings.available, props.earnings.converted_total]))
+/**
+ * Everything earned so far (on hold + available + moved to balance + sent to my wallet), exact; null (shown "—")
+ * when a figure is unreadable or absent (a payout total the server did not send is unknown, never 0).
+ */
+const total = computed(() =>
+  sumDecimals([props.earnings.frozen, props.earnings.available, props.earnings.converted_total, props.earnings.payout_total])
+)
 
-const convertible = computed(() => canConvert(props.earnings) || pending.value !== null || hosted.pendingUnreadable)
+// A recorded transfer can always be retried (same id); a new one needs a trusted available figure.
+const convertible = computed(() => (canConvert(props.earnings) && !props.unsure) || pending.value !== null || hosted.pendingUnreadable)
 const maxAmount = computed(() => floorToCents(props.earnings.available))
 
 /**
@@ -90,6 +97,7 @@ function openDialog(): void {
 }
 
 function fillAll(): void {
+  if (props.unsure) return
   amount.value = maxAmount.value
   error.value = ''
 }
@@ -143,6 +151,11 @@ async function submit(): Promise<void> {
     return
   }
   let checkedAmount = ''
+  // A new transfer needs a trusted available figure (a payout may have changed it): checked again on submit.
+  if (!txn && props.unsure) {
+    error.value = t('earnings.availableUnsure')
+    return
+  }
   if (!txn) {
     const checked = checkConvertAmount(amount.value, props.earnings.min_convert, props.earnings.available)
     if ('problem' in checked) {
@@ -158,8 +171,18 @@ async function submit(): Promise<void> {
     if (!txn) {
       const fresh = { requestId: newRequestId(), amount: checkedAmount }
       let started: Awaited<ReturnType<typeof hosted.beginConvert>>
+      // Checked again under the lock, on the latest state (a payout may have made available unknown meanwhile).
+      let invalidReason = ''
+      const stillValid = (): boolean => {
+        if (props.unsure) invalidReason = t('earnings.availableUnsure')
+        else {
+          const again = checkConvertAmount(checkedAmount, props.earnings.min_convert, props.earnings.available)
+          invalidReason = 'problem' in again ? t(`earnings.amount_${again.problem}`, { min: usdExact(props.earnings.min_convert), max: usdExact(maxAmount.value) }) : ''
+        }
+        return invalidReason === ''
+      }
       try {
-        started = await hosted.beginConvert(fresh)
+        started = await hosted.beginConvert(fresh, stillValid)
       } catch {
         // The lock (or storage) failed before anything was sent.
         if (hosted.session() === session) error.value = t('earnings.notSent')
@@ -168,6 +191,10 @@ async function submit(): Promise<void> {
       if (hosted.session() !== session) return
       if (started === 'aborted') {
         error.value = t('earnings.notSent')
+        return
+      }
+      if (started === 'invalid') {
+        error.value = invalidReason
         return
       }
       if (started === 'pending') {
@@ -240,6 +267,14 @@ async function clearUnreadable(): Promise<void> {
 // the ledger if it is open (a closed one is read when it opens).
 watch(
   () => hosted.settledSeq,
+  () => {
+    if (detailsOpen.value) void reloadEntries()
+  }
+)
+
+// A payout write finished (address, request or cancel; any outcome): its ledger rows may have changed.
+watch(
+  () => hosted.payoutSeq,
   () => {
     if (detailsOpen.value) void reloadEntries()
   }
@@ -324,8 +359,8 @@ function statusLabel(s: string): string {
   return te(`earnings.status_${s}`) ? t(`earnings.status_${s}`) : s
 }
 function statusTag(s: string): string {
-  if (s === 'available') return 'tag-ok'
-  if (s === 'frozen') return 'tag-warn'
+  if (s === 'available' || s === 'paid') return 'tag-ok'
+  if (s === 'frozen' || s === 'payout_pending') return 'tag-warn'
   return 'tag-off'
 }
 
@@ -348,7 +383,7 @@ onMounted(() => {
       <dl class="grid grid-cols-2 gap-x-8 gap-y-3 sm:grid-cols-3" data-testid="earnings-summary">
         <div class="col-span-2 sm:col-span-1">
           <dt class="label">{{ t('earnings.available') }}</dt>
-          <dd class="num mt-1 text-2xl font-semibold" :title="exactTitle(earnings.available)" data-testid="earnings-available">{{ cents(earnings.available) }}</dd>
+          <dd class="num mt-1 text-2xl font-semibold" :title="exactTitle(earnings.available)" data-testid="earnings-available">{{ unsure ? '—' : cents(earnings.available) }}</dd>
         </div>
         <div>
           <dt class="label">{{ t('earnings.frozen') }}</dt>
@@ -356,9 +391,12 @@ onMounted(() => {
         </div>
         <div>
           <dt class="label">{{ t('earnings.totalEarned') }}</dt>
-          <dd class="num mt-1 text-md" :title="total === null ? undefined : exactTitle(total)" data-testid="earnings-total">{{ cents(total) }}</dd>
+          <dd class="num mt-1 text-md" :title="total === null ? undefined : exactTitle(total)" data-testid="earnings-total">{{ unsure ? '—' : cents(total) }}</dd>
           <dd class="mt-0.5 text-xs text-ink-3">
             {{ t('earnings.convertedTotal') }} <span class="num" :title="exactTitle(earnings.converted_total)" data-testid="earnings-converted">{{ cents(earnings.converted_total) }}</span>
+          </dd>
+          <dd class="mt-0.5 text-xs text-ink-3">
+            {{ t('earnings.payoutTotal') }} <span class="num" :title="exactTitle(earnings.payout_total)" data-testid="earnings-payout-total">{{ cents(earnings.payout_total) }}</span>
           </dd>
         </div>
       </dl>
@@ -450,6 +488,7 @@ onMounted(() => {
       :body="t('earnings.convertBody')"
       :confirm-label="busy ? t('earnings.converting') : t('earnings.convertConfirm')"
       :busy="busy"
+      :confirm-disabled="!!unsure && !pending && !hosted.pendingUnreadable"
       @confirm="submit"
       @cancel="open = false"
     >
@@ -463,17 +502,18 @@ onMounted(() => {
               inputmode="decimal"
               autocomplete="off"
               class="field num h-9 flex-1"
-              :placeholder="usdExact(maxAmount)"
+              :placeholder="unsure ? '' : usdExact(maxAmount)"
               :aria-invalid="error ? 'true' : undefined"
               :disabled="busy || !!pending"
               data-testid="earnings-amount"
             />
-            <button type="button" class="btn btn-line btn-sm" :disabled="busy || !!pending" data-testid="earnings-all" @click="fillAll">{{ t('earnings.all') }}</button>
+            <button type="button" class="btn btn-line btn-sm" :disabled="busy || !!pending || unsure" data-testid="earnings-all" @click="fillAll">{{ t('earnings.all') }}</button>
           </span>
         </label>
         <p class="mt-2 text-xs text-ink-3">
-          {{ t('earnings.dialogHint', { available: usdExact(earnings.available), max: usdExact(maxAmount), min: usdExact(earnings.min_convert) }) }}
+          {{ t('earnings.dialogHint', { available: unsure ? '—' : usdExact(earnings.available), max: unsure ? '—' : usdExact(maxAmount), min: usdExact(earnings.min_convert) }) }}
         </p>
+        <p v-if="unsure && !pending" class="mt-2 text-xs text-warn" data-testid="earnings-available-unsure">{{ t('earnings.availableUnsure') }}</p>
         <div v-if="hosted.pendingUnreadable" class="mt-2 text-xs text-warn" data-testid="earnings-unreadable">
           <p>{{ t('earnings.unreadableHint') }}</p>
           <button type="button" class="btn btn-line btn-sm mt-2" :disabled="busy" data-testid="earnings-clear-unreadable" @click="clearUnreadable">{{ t('earnings.clearUnreadable') }}</button>

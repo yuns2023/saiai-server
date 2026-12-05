@@ -100,10 +100,17 @@ export interface OwnerEarnings {
   converted_total: string
   min_convert: string
   as_of: string
+  /**
+   * Net amount sent out by payouts to my wallet (in progress + paid; refunds and cancellations
+   * subtracted). Absent from older servers: unknown, never 0.
+   */
+  payout_total?: string
 }
 
-export type EarningKind = 'accrue' | 'reverse' | 'convert'
-export type EarningStatus = 'frozen' | 'available' | 'reversed' | 'converted'
+/** payout: money sent (or being sent) to my wallet (< 0); payout_refund: a payout that came back (> 0). */
+export type EarningKind = 'accrue' | 'reverse' | 'convert' | 'payout' | 'payout_refund'
+/** Payout rows: payout_pending / paid / refunded; a payout_refund row: refund. */
+export type EarningStatus = 'frozen' | 'available' | 'reversed' | 'converted' | 'payout_pending' | 'paid' | 'refunded' | 'refund'
 
 export interface OwnerEarningEntry {
   id: number
@@ -117,6 +124,8 @@ export interface OwnerEarningEntry {
   model: string | null
   /** The sell price this sale was made at (ask tiers); null / absent for fixed tiers. */
   ask_rate?: string | null
+  /** The payout request of a payout / payout_refund row; null otherwise. */
+  payout_request_id?: number | null
 }
 
 /** One local day × one account of my sales (accrue + reverse; conversions are not per account). */

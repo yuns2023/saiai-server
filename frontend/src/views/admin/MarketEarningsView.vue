@@ -22,6 +22,7 @@
           <button class="btn btn-secondary" :disabled="ownersLoading" :title="t('common.refresh')" data-testid="refresh" @click="refreshAll">
             <Icon name="refresh" size="md" :class="ownersLoading ? 'animate-spin' : ''" />
           </button>
+          <router-link to="/admin/market-payouts" class="btn btn-secondary" data-testid="open-payouts">{{ t('nav.marketPayouts') }}</router-link>
           <button class="btn btn-danger" :disabled="!ownersAsOf" data-testid="reverse-open" @click="openReverse()">{{ t('market.earnings.reverse') }}</button>
         </div>
         <p v-if="ownerFilterInvalid" class="px-6 pt-3 text-sm text-red-600" role="alert">{{ t('market.earnings.ownerIdInvalid') }}</p>
@@ -42,6 +43,7 @@
             <template #cell-converted_total="{ row }"><span class="font-mono text-sm">{{ usd(row.converted_total) }}</span></template>
             <template #cell-reversed_total="{ row }"><span class="font-mono text-sm">{{ usd(row.reversed_total) }}</span></template>
             <template #cell-accrued_total="{ row }"><span class="font-mono text-sm">{{ usd(row.accrued_total) }}</span></template>
+            <template #cell-payout_total="{ row }"><span class="font-mono text-sm" data-testid="owner-payout-total">{{ usd(row.payout_total) }}</span></template>
             <template #cell-actions="{ row }">
               <div class="flex gap-2">
                 <button class="btn btn-secondary btn-sm" :data-testid="`entries-of-${row.owner_user_id}`" @click="showEntriesOf(row.owner_user_id)">
@@ -103,6 +105,7 @@
                 <div v-if="row.settlement_event_id">{{ t('market.earnings.refEvent', { id: row.settlement_event_id }) }}</div>
                 <div v-if="row.reverses_entry_id">{{ t('market.earnings.refReverses', { id: row.reverses_entry_id }) }}</div>
                 <div v-if="row.admin_user_id">{{ t('market.earnings.refAdmin', { id: row.admin_user_id }) }}</div>
+                <div v-if="row.payout_request_id">{{ t('market.earnings.refPayout', { id: row.payout_request_id }) }}</div>
                 <div v-if="row.note" class="text-gray-700 dark:text-gray-300">{{ row.note }}</div>
               </div>
             </template>
@@ -249,8 +252,8 @@ function statusLabel(s: string): string {
   return te(`market.earnings.statuses.${s}`) ? t(`market.earnings.statuses.${s}`) : s
 }
 function entryBadge(s: string): string {
-  if (s === 'available') return 'badge-success'
-  if (s === 'frozen') return 'badge-warning'
+  if (s === 'available' || s === 'paid') return 'badge-success'
+  if (s === 'frozen' || s === 'payout_pending') return 'badge-warning'
   if (s === 'reversed') return 'badge-danger'
   return 'badge-gray'
 }
@@ -276,6 +279,7 @@ const ownerColumns = computed<Column[]>(() => [
   { key: 'converted_total', label: t('market.earnings.columns.converted') },
   { key: 'reversed_total', label: t('market.earnings.columns.reversed') },
   { key: 'accrued_total', label: t('market.earnings.columns.accrued') },
+  { key: 'payout_total', label: t('market.earnings.columns.payout') },
   { key: 'actions', label: t('market.earnings.columns.actions') }
 ])
 

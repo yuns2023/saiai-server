@@ -7,6 +7,51 @@ export interface PendingConvert {
   amount: string
 }
 
+/** One payout submission: its idempotency key, the exact payload sent and the address version it was confirmed for. */
+export interface PendingPayout {
+  requestId: string
+  network: string
+  asset: string
+  amount: string
+  /** The receiving address version shown when the owner confirmed (0 = unknown). */
+  destinationId: number
+  address: string
+}
+
+export function pendingPayoutKey(userId: number): string {
+  return `ccyou.payouts.pending.${userId}`
+}
+
+/** The stored unconfirmed payout of this user; null when none or unusable (a record without a valid id cannot be replayed). */
+export function readPendingPayout(userId: number): PendingPayout | null {
+  try {
+    const raw = localStorage.getItem(pendingPayoutKey(userId))
+    if (raw === null) return null
+    const v = JSON.parse(raw) as Partial<PendingPayout> | null
+    if (
+      v &&
+      typeof v.requestId === 'string' &&
+      UUID_RE.test(v.requestId) &&
+      typeof v.network === 'string' &&
+      typeof v.asset === 'string' &&
+      typeof v.amount === 'string' &&
+      /^\d+(\.\d{1,2})?$/.test(v.amount)
+    ) {
+      return {
+        requestId: v.requestId,
+        network: v.network,
+        asset: v.asset,
+        amount: v.amount,
+        destinationId: typeof v.destinationId === 'number' ? v.destinationId : 0,
+        address: typeof v.address === 'string' ? v.address : ''
+      }
+    }
+  } catch {
+    // Unreadable: treated as none (the server allows one open request; the history shows what exists).
+  }
+  return null
+}
+
 export function pendingConvertKey(userId: number): string {
   return `ccyou.market.pendingConvert.${userId}`
 }
@@ -69,13 +114,20 @@ function storePendingConvert(userId: number, v: PendingConvert): boolean {
  * within the same moment could both start — an accepted limitation.
  */
 async function withConvertLock<T>(userId: number, fn: () => T): Promise<T> {
-  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
-  if (!locks || typeof locks.request !== 'function') return fn()
-  return (await locks.request(`ccyou-market-convert-${userId}`, () => fn())) as T
+  return withUserLock(`ccyou-market-convert-${userId}`, fn)
 }
 
+async function withUserLock<T>(name: string, fn: () => T): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+  if (!locks || typeof locks.request !== 'function') return fn()
+  return (await locks.request(name, () => fn())) as T
+}
+
+/** started: recorded (send it); pending: another record exists (shown instead); storage: not recorded; aborted: user changed. */
+export type BeginPayoutResult = 'started' | 'pending' | 'storage' | 'aborted' | 'invalid'
+
 /** 'aborted': the user or session changed while waiting for the lock — nothing written. */
-export type BeginConvertResult = 'started' | 'pending' | 'unreadable' | 'storage' | 'aborted'
+export type BeginConvertResult = 'started' | 'pending' | 'unreadable' | 'storage' | 'aborted' | 'invalid'
 
 /** A successful list is trusted this long before a navigation or focus checks again. */
 export const HOSTED_TTL_MS = 5 * 60_000
@@ -154,6 +206,94 @@ export const useHostedStore = defineStore('hosted', () => {
   const marketWritten = ref<{ accountId: number; seq: number } | null>(null)
   function notifyMarketWritten(accountId: number): void {
     marketWritten.value = { accountId, seq: (marketWritten.value?.seq ?? 0) + 1 }
+  }
+
+  /* ---------- Owner payouts (提现到钱包) ---------- */
+  /**
+   * Bumped whenever a payout write (address set / removed, payout requested / cancelled) finishes,
+   * with any outcome: success, error or unknown. Pages re-read the payout views, the earnings
+   * summary and the ledger once per bump, and drop any read that started before it.
+   */
+  const payoutSeq = ref(0)
+  function notePayoutWritten(): void {
+    payoutSeq.value++
+  }
+  /** A payout write in flight (kept across page remounts so two never overlap). */
+  const payoutBusy = ref<'address' | 'revoke' | 'create' | 'cancel' | null>(null)
+  /**
+   * A payout request sent without a definite answer (network, timeout, 5xx): the next attempt
+   * replays it with the same request id, network, asset and amount. Recorded in localStorage per
+   * user before it is sent, so it survives remounts and reloads; it ends only with a definite
+   * answer or when the request shows up in the owner's payout list.
+   */
+  const pendingPayout = ref<PendingPayout | null>(null)
+  let payoutOwner: number | null = null
+  function loadPendingPayout(userId: number | null | undefined): void {
+    payoutOwner = typeof userId === 'number' ? userId : null
+    pendingPayout.value = payoutOwner === null ? null : readPendingPayout(payoutOwner)
+  }
+  /** Storage is the source of truth: another tab may have recorded or settled a payout meanwhile. */
+  function syncPendingPayout(): void {
+    if (payoutOwner === null) return
+    pendingPayout.value = readPendingPayout(payoutOwner)
+  }
+  /**
+   * Starts a new submission: under the per-user lock (shared by tabs), reads the stored record, and only when there is
+   * none generates the request id (make()) and records it. Two tabs can therefore never both start one.
+   */
+  async function beginPayout(
+    make: () => PendingPayout,
+    check: () => string = () => ''
+  ): Promise<{ result: BeginPayoutResult; record: PendingPayout | null; reason?: string }> {
+    const owner = payoutOwner
+    if (owner === null) return { result: 'storage', record: null }
+    return withUserLock(`ccyou-payout-${owner}`, () => {
+      if (payoutOwner !== owner) return { result: 'aborted' as const, record: null }
+      const existing = readPendingPayout(owner)
+      if (existing) {
+        pendingPayout.value = existing
+        return { result: 'pending' as const, record: existing }
+      }
+      // The submission is checked once more on the latest state, now that the lock is held (nothing written yet).
+      const reason = check()
+      if (reason) return { result: 'invalid' as const, record: null, reason }
+      const v = make()
+      return recordPendingPayout(v) ? { result: 'started' as const, record: v } : { result: 'storage' as const, record: null }
+    })
+  }
+  /** Records a submission before it is sent; false when it could not be stored (then nothing may be sent). */
+  function recordPendingPayout(v: PendingPayout): boolean {
+    if (payoutOwner === null) return false
+    try {
+      localStorage.setItem(pendingPayoutKey(payoutOwner), JSON.stringify(v))
+    } catch {
+      return false
+    }
+    const back = readPendingPayout(payoutOwner)
+    if (!back || back.requestId !== v.requestId) return false
+    pendingPayout.value = back
+    return true
+  }
+  /** Ends the recorded submission (only the one with this id). */
+  /**
+   * Compare-and-delete under the per-user lock (like settleConvert): the stored record is removed only when it is
+   * still this request id — another tab's newer record is never touched. Memory then follows storage.
+   */
+  async function settlePendingPayout(requestId: string): Promise<void> {
+    const owner = payoutOwner
+    if (pendingPayout.value?.requestId === requestId) pendingPayout.value = null
+    if (owner === null) return
+    try {
+      await withUserLock(`ccyou-payout-${owner}`, () => {
+        if (payoutOwner !== owner) return
+        const stored = readPendingPayout(owner)
+        if (!stored || stored.requestId !== requestId) return
+        localStorage.removeItem(pendingPayoutKey(owner))
+      })
+    } catch {
+      // Kept: the next attempt replays the same id (safe).
+    }
+    if (payoutOwner === owner) syncPendingPayout()
   }
 
   /** Bumped by reset(); a list fetched for a previous account is discarded. */
@@ -409,7 +549,8 @@ export const useHostedStore = defineStore('hosted', () => {
    * cannot be read — nothing is written; 'storage': no signed-in user or the
    * record did not stick. Only 'started' may be sent.
    */
-  async function beginConvert(v: PendingConvert): Promise<BeginConvertResult> {
+  /** check: run under the lock right before recording (false = 'invalid', nothing written). */
+  async function beginConvert(v: PendingConvert, check: () => boolean = () => true): Promise<BeginConvertResult> {
     const userId = pendingOwner
     if (userId === null) return 'storage'
     const gen = generation
@@ -419,6 +560,7 @@ export const useHostedStore = defineStore('hosted', () => {
       const stored = readPendingConvert(userId)
       if (stored.state === 'valid') return 'pending'
       if (stored.state === 'unreadable') return 'unreadable'
+      if (!check()) return 'invalid'
       return storePendingConvert(userId, v) ? 'started' : 'storage'
     })
     if (pendingOwner === userId) syncPendingConvert()
@@ -489,6 +631,7 @@ export const useHostedStore = defineStore('hosted', () => {
   if (typeof window !== 'undefined') {
     window.addEventListener('storage', (e) => {
       if (pendingOwner !== null && (e.key === null || e.key === pendingConvertKey(pendingOwner))) syncPendingConvert()
+      if (payoutOwner !== null && (e.key === null || e.key === pendingPayoutKey(payoutOwner))) syncPendingPayout()
     })
   }
 
@@ -523,7 +666,11 @@ export const useHostedStore = defineStore('hosted', () => {
     pendingUnreadable.value = false
     pendingOwner = null
     convertBusy.value = false
+    payoutBusy.value = null
+    // Memory only: the stored submission stays for when this user signs in again.
+    pendingPayout.value = null
+    payoutOwner = null
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

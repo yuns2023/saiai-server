@@ -27,6 +27,12 @@ vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
   return { ...actual, hostedApi: hosted }
 })
+// The 提现到钱包 section reads its own endpoints; here the server has none (404), so it stays hidden.
+vi.mock('@/api/payouts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/payouts')>()
+  const none = () => Promise.reject({ status: 404, message: 'not found' })
+  return { ...actual, payoutsApi: { ...actual.payoutsApi, config: vi.fn(none), destinations: vi.fn(none), list: vi.fn(none) } }
+})
 vi.mock('@/api/market', () => ({ marketApi: market }))
 
 import HostedView from '../HostedView.vue'
@@ -92,7 +98,7 @@ async function mountView(locale: 'en' | 'zh', query: Record<string, string> = {}
   hosted.selfOnboardConfig.mockResolvedValue(ON)
   hosted.listOwnedAccountUsage.mockResolvedValue({ items: [], next_cursor: null })
   market.getListing.mockImplementation((id: number) => Promise.resolve(view({ account_id: id })))
-  market.earnings.mockResolvedValue({ frozen: '11.8195', available: '23.4012', converted_total: '40', min_convert: '1', as_of: '2026-12-01T10:00:00Z' })
+  market.earnings.mockResolvedValue({ frozen: '11.8195', available: '23.4012', converted_total: '40', min_convert: '1', as_of: '2026-12-01T10:00:00Z', payout_total: '0' })
   market.entries.mockResolvedValue({ items: [], next_cursor: null })
   market.daily.mockResolvedValue({ as_of: '2026-12-01T10:00:00Z', items: [] })
   setActivePinia(createPinia())

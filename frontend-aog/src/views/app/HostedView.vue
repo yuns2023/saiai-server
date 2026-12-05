@@ -8,7 +8,7 @@
  *   line (cooldown from the real setting) with a link to the owner terms, and
  *   the earnings summary (available / on hold) when the 收益 tab exists.
  * - 收益: summary and transfer to balance, the table by day and account, the
- *   per-entry ledger behind 逐条明细.
+ *   per-entry ledger behind 逐条明细, and 提现到钱包 (payouts to my own wallet).
  * - 调用记录: the calls on one account (picked in a list). Other users' calls
  *   carry usage only — never their key name or what they were charged.
  * - 添加新号: my applications and, while self-onboarding is open, the form.
@@ -33,6 +33,7 @@ import HostedApplications from '@/components/HostedApplications.vue'
 import HostedEarnings from '@/components/HostedEarnings.vue'
 import HostedExactToggle from '@/components/HostedExactToggle.vue'
 import HostedOnboard from '@/components/HostedOnboard.vue'
+import HostedPayouts from '@/components/HostedPayouts.vue'
 import HostedUsagePanel from '@/components/HostedUsagePanel.vue'
 import { moneyCents, moneyExact } from '@/lib/format'
 import { hasEarnings, isAskTier, pickableTiers, shareState, sharesOrCanShare } from '@/lib/market'
@@ -52,6 +53,8 @@ const app = useAppStore()
 const auth = useAuthStore()
 // An unsettled earnings conversion survives reloads: resume it for this user.
 hosted.loadPendingConvert(auth.user?.id)
+// Likewise an unconfirmed payout request: until it is settled the available figure is not trusted.
+hosted.loadPendingPayout(auth.user?.id)
 
 /* ---------- Accounts ---------- */
 const loading = ref(true)
@@ -278,6 +281,16 @@ function transferChanged(): void {
   void loadEarnings()
 }
 watch(() => hosted.settledSeq, transferChanged)
+// A payout write finished (address, request or cancel; success, error or unknown), or an unconfirmed payout was
+// settled: available may have changed.
+/** changeSeq at the last payout change (-1: none): until a summary read sent after it answers, available is unknown. */
+const payoutChangedAt = ref(-1)
+function payoutChanged(): void {
+  transferChanged()
+  payoutChangedAt.value = changeSeq.value
+}
+watch(() => hosted.payoutSeq, payoutChanged)
+watch(() => hosted.pendingPayout?.requestId ?? null, payoutChanged)
 // Any change of the transfer record on this device: it appears, changes, becomes unreadable, is cleared.
 watch(
   () => [hosted.pendingConvert?.requestId ?? null, hosted.pendingConvert?.amount ?? null, hosted.pendingUnreadable] as const,
@@ -312,8 +325,22 @@ const earningsLine = computed(() => available.value.earnings && (earnings.value 
  * sent after the last change of that record (and the last read did not fail). Otherwise "—", never the old Available.
  */
 const summaryUnsure = computed(
-  () => hosted.pendingConvert !== null || hosted.pendingUnreadable || okAtChange.value !== changeSeq.value || earningsFailed.value
+  () =>
+    hosted.pendingConvert !== null ||
+    hosted.pendingUnreadable ||
+    hosted.pendingPayout !== null ||
+    okAtChange.value !== changeSeq.value ||
+    earningsFailed.value
 )
+/**
+ * The one trust state of "available" after payouts: a payout in flight or unconfirmed, or no summary read since the
+ * last payout change. The earnings card then shows it as unknown and offers no transfer to balance.
+ */
+const payoutUnsure = computed(
+  () => hosted.pendingPayout !== null || hosted.payoutBusy === 'create' || hosted.payoutBusy === 'cancel' || okAtChange.value < payoutChangedAt.value
+)
+/** Available for a payout: only from a summary read after the last transfer / payout change (else null = unknown). */
+const freshAvailable = computed(() => (summaryUnsure.value || !earnings.value ? null : earnings.value.available))
 /** The page's 显示完整金额和时间 switch shows the summary in full too. */
 function summaryMoney(v: string | undefined): string {
   if (summaryUnsure.value || v === undefined) return '—'
@@ -596,7 +623,8 @@ onMounted(() => {
         {{ earnings ? t('earnings.refreshFailed') : t('earnings.loadFailed') }}
         <button type="button" class="btn btn-quiet btn-sm" @click="loadEarnings">{{ t('common.retry') }}</button>
       </p>
-      <HostedEarnings v-if="earnings" :earnings="earnings" />
+      <HostedEarnings v-if="earnings" :earnings="earnings" :unsure="payoutUnsure" />
+      <HostedPayouts v-if="earnings" :available="freshAvailable" />
       <div v-else-if="!earningsSettled" class="mt-6 space-y-3" aria-hidden="true">
         <div class="skeleton h-16" />
       </div>

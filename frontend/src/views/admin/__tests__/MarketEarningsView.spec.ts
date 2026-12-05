@@ -15,6 +15,7 @@ import MarketEarningsView from '../MarketEarningsView.vue'
 
 const stubs = {
   AppLayout: { template: '<div><slot /></div>' },
+  RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
   Icon: true,
   Pagination: true,
   DataTable: {
@@ -78,6 +79,15 @@ describe('MarketEarningsView', () => {
     await w.get('[data-testid=entries-of-7]').trigger('click')
     await flushPromises()
     expect(market.entries).toHaveBeenLastCalledWith({ ownerUserId: 7, cursor: null, limit: 50 })
+  })
+
+  it('shows what each owner withdrew; an absent payout total is unknown, never $0', async () => {
+    market.owners.mockResolvedValue({ items: [{ ...owner, payout_total: '40' }, { ...owner, owner_user_id: 8 }], total: 2, page: 1, page_size: 20, as_of: AS_OF })
+    market.entries.mockResolvedValue({ items: [entry(9, { kind: 'payout', amount: '-40.00', status: 'payout_pending', settlement_event_id: null, payout_request_id: 5 })], next_cursor: null })
+    const w = await mountView()
+    expect(w.findAll('[data-testid=owner-payout-total]').map((c) => c.text())).toEqual(['$40.00', '—'])
+    expect(w.text()).toContain('market.earnings.refPayout:{"id":5}')
+    expect(w.get('[data-testid=open-payouts]').attributes('href')).toBe('/admin/market-payouts')
   })
 
   it('an empty site (market never used) shows empty states, not errors', async () => {
