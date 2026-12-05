@@ -175,7 +175,8 @@ describe('MarketPayoutsView', () => {
     await w.get('[data-testid=confirm-yes]').trigger('click')
     await flushPromises()
     expect(market.updatePayoutSettings).toHaveBeenCalledWith({ enabled: true, min_usd: '10.00', max_usd: '200.00', daily_cap_usd: '500' })
-    expect([market.payoutSettings.mock.calls.length, market.payoutRequests.mock.calls.length]).toEqual([reads[0] + 1, reads[1] + 1])
+    // One read right before the PUT (nothing changed meanwhile), one after it.
+    expect([market.payoutSettings.mock.calls.length, market.payoutRequests.mock.calls.length]).toEqual([reads[0] + 2, reads[1] + 1])
     expect(appStore.showSuccess).toHaveBeenCalled()
   })
 
@@ -237,6 +238,47 @@ describe('MarketPayoutsView', () => {
     await w.get('[data-testid=confirm-yes]').trigger('click')
     await flushPromises()
     expect(market.updatePayoutSettings).not.toHaveBeenCalled()
+  })
+
+  it('a stale tab: someone else changed the settings (payer switched off) — nothing is saved, the form reloads and says so', async () => {
+    market.payoutSettings.mockResolvedValue({ ...SETTINGS, enabled: true })
+    const w = await mountView()
+    // Another admin turns the payer off; this tab still shows "on" and saves a limit change.
+    market.payoutSettings.mockResolvedValue({ ...SETTINGS, enabled: false })
+    await w.get('[data-testid=settings-max]').setValue('150')
+    await w.get('[data-testid=settings-form]').trigger('submit')
+    await flushPromises()
+    expect(market.updatePayoutSettings).not.toHaveBeenCalled()
+    expect(w.get('[data-testid=settings-save-error]').text()).toBe('market.payouts.changedElsewhere')
+    expect(w.get('[data-testid=settings-enabled]').attributes('aria-checked')).toBe('false')
+    expect((w.get('[data-testid=settings-max]').element as HTMLInputElement).value).toBe('200.00')
+    // Saving the reloaded values works (nothing changed since).
+    market.updatePayoutSettings.mockResolvedValue({ ...SETTINGS, max_usd: '150.00' })
+    await w.get('[data-testid=settings-max]').setValue('150')
+    await w.get('[data-testid=settings-form]').trigger('submit')
+    await flushPromises()
+    expect(market.updatePayoutSettings).toHaveBeenCalledWith({ enabled: false, min_usd: '10.00', max_usd: '150', daily_cap_usd: '300.00' })
+  })
+
+  it('the pre-save read failing saves nothing', async () => {
+    const w = await mountView()
+    market.payoutSettings.mockRejectedValueOnce({ status: 500, message: 'x' })
+    await w.get('[data-testid=settings-max]').setValue('150')
+    await w.get('[data-testid=settings-form]').trigger('submit')
+    await flushPromises()
+    expect(market.updatePayoutSettings).not.toHaveBeenCalled()
+    expect(w.get('[data-testid=settings-save-error]').text()).toBe('x')
+  })
+
+  it('missing owner ids show "—", never #NaN / #0; a Solana address without token account shows "—"', async () => {
+    market.payoutRequests.mockResolvedValue({ items: [request(3, { owner_user_id: null })], next_cursor: null })
+    market.payoutDestinations.mockResolvedValue({
+      items: [{ id: 9, user_id: null, network: 'solana-mainnet', asset: 'USDT', address: 'So1ana', token_account: null, created_at: null, usable_at: null, revoked_at: null }],
+      next_cursor: null
+    })
+    const w = await mountView()
+    expect(w.text()).not.toMatch(/#NaN|#0\b/)
+    expect(w.get('[data-testid=destination-token-account]').text()).toContain('"account":"—"')
   })
 
   it('a refused save keeps the form usable and says why', async () => {

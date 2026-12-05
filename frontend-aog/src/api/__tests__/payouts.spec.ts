@@ -10,12 +10,12 @@ describe('payoutsApi', () => {
     for (const f of Object.values(http)) f.mockReset()
   })
 
-  it('config: requests_open only when true; unreadable amounts are unknown (null), never 0', async () => {
+  it('config: requests_open, amounts and option lists the server did not send are unknown (null), never closed / 0 / all', async () => {
     http.get.mockResolvedValue({ data: { requests_open: false, min_usd: '10.00', max_usd: '200.00', daily_cap_usd: '300.00', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDC', 'USDT'] } })
     expect(await payoutsApi.config()).toEqual({ requests_open: false, min_usd: '10.00', max_usd: '200.00', daily_cap_usd: '300.00', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDC', 'USDT'] })
     expect(http.get).toHaveBeenCalledWith('/hosted/payouts/config')
     http.get.mockResolvedValue({ data: { requests_open: 'true', min_usd: 'x' } })
-    expect(await payoutsApi.config()).toEqual({ requests_open: false, min_usd: null, max_usd: null, daily_cap_usd: null, networks: [], assets: [] })
+    expect(await payoutsApi.config()).toEqual({ requests_open: null, min_usd: null, max_usd: null, daily_cap_usd: null, networks: null, assets: null })
   })
 
   it('destinations: keeps the usable flag and time; absent ones are unknown; a missing list is unreadable', async () => {

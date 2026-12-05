@@ -38,6 +38,7 @@ import {
   explorerTxUrl,
   fillAllAllowed,
   fillAllAmount,
+  isFinal,
   isSolana,
   networkLabel,
   nextUtcMidnight,
@@ -73,6 +74,8 @@ const destinations = ref<PayoutDestination[] | null>(null)
 const destinationsFailed = ref(false)
 /** An address change whose result is unknown: until a later read answers, the list may be out of date. */
 const destinationsUnsure = ref(false)
+/** The payout write count when the list on screen was read (-1: never). */
+const destinationsReadAt = ref(-1)
 
 const requests = ref<PayoutRequest[]>([])
 const requestsLoaded = ref(false)
@@ -124,6 +127,7 @@ async function loadDestinations(): Promise<void> {
     const d = await payoutsApi.destinations()
     if (mine !== destinationsSeq || outdated(tag)) return
     destinations.value = d.items
+    destinationsReadAt.value = tag.write
     destinationsFailed.value = false
     destinationsUnsure.value = false
   } catch {
@@ -193,13 +197,15 @@ onBeforeUnmount(() => window.clearTimeout(coolingTimer))
 
 /* ---------- Derived ---------- */
 const requestsOpen = computed(() => config.value?.requests_open === true)
-const networks = computed(() => {
-  const list = config.value?.networks.filter((n) => (PAYOUT_NETWORKS as readonly string[]).includes(n)) ?? []
-  return list.length ? list : [...PAYOUT_NETWORKS]
-})
-const assets = computed(() => {
-  const list = config.value?.assets.filter((a) => (PAYOUT_ASSETS as readonly string[]).includes(a)) ?? []
-  return list.length ? list : [...PAYOUT_ASSETS]
+/** The server did not say whether requests are open (or the config could not be read): unknown, not "soon". */
+const openUnknown = computed(() => config.value === null || config.value.requests_open === null)
+/** Only the networks and coins the server listed (and this page knows); unknown lists offer nothing. */
+const networks = computed(() => (config.value?.networks ?? []).filter((n) => (PAYOUT_NETWORKS as readonly string[]).includes(n)))
+const assets = computed(() => (config.value?.assets ?? []).filter((a) => (PAYOUT_ASSETS as readonly string[]).includes(a)))
+const optionsKnown = computed(() => networks.value.length > 0 && assets.value.length > 0)
+watch([networks, assets], ([n, a]) => {
+  if (n.length && !n.includes(form.network)) form.network = n[0]
+  if (a.length && !a.includes(form.asset)) form.asset = a[0]
 })
 const minUsd = computed(() => config.value?.min_usd ?? null)
 const maxUsd = computed(() => config.value?.max_usd ?? null)
@@ -208,6 +214,15 @@ const capUsd = computed(() => config.value?.daily_cap_usd ?? null)
 /** Local time of the next 00:00 UTC (when the site-wide daily limit starts again). */
 const resetLocal = computed(() =>
   new Intl.DateTimeFormat(intlLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }).format(nextUtcMidnight())
+)
+
+/**
+ * The address list on screen was read after the last payout write (and that read worked). Every action that
+ * depends on it — change, remove, save again, request, retry — waits for this: the server acts on the CURRENT
+ * version of a network and coin, which may no longer be the one shown.
+ */
+const destinationsFresh = computed(
+  () => destinations.value !== null && destinationsReadAt.value === hosted.payoutSeq && !destinationsFailed.value && !destinationsUnsure.value
 )
 
 function destinationFor(network: string, asset: string): PayoutDestination | null {
@@ -244,6 +259,11 @@ function statusTag(status: string): string {
   if (g === 'review' || g === 'unknown') return 'tag-bad'
   return 'tag-off'
 }
+/** When a final request became final, per its status (null = the server did not say: shown "—"). */
+function finalAt(r: PayoutRequest): string | null {
+  const g = statusGroup(r.status)
+  return g === 'paid' ? r.paid_at : g === 'refunded' ? r.refunded_at : g === 'cancelled' ? r.cancelled_at : null
+}
 function txUrl(r: PayoutRequest): string | null {
   return explorerTxUrl(r.network, r.final_tx_id)
 }
@@ -277,11 +297,11 @@ const addrBusy = computed(() => hosted.payoutBusy === 'address' || hosted.payout
 const addrTarget = computed(() => destinationFor(addr.network, addr.asset))
 
 function openSetAddress(network?: string, asset?: string): void {
-  if (hosted.payoutBusy) return
+  if (hosted.payoutBusy || !destinationsFresh.value || !optionsKnown.value) return
   addrGen++
   addr.mode = 'set'
-  addr.network = network ?? form.network
-  addr.asset = asset ?? form.asset
+  addr.network = network ?? (networks.value.includes(form.network) ? form.network : networks.value[0])
+  addr.asset = asset ?? (assets.value.includes(form.asset) ? form.asset : assets.value[0])
   addr.address = ''
   addr.password = ''
   addr.totp = ''
@@ -290,7 +310,7 @@ function openSetAddress(network?: string, asset?: string): void {
 }
 
 function openRevoke(d: PayoutDestination): void {
-  if (hosted.payoutBusy) return
+  if (hosted.payoutBusy || !destinationsFresh.value) return
   addrGen++
   addr.mode = 'revoke'
   addr.network = d.network
@@ -322,8 +342,13 @@ async function submitAddress(): Promise<void> {
     addr.error = t('payouts.passwordRequired')
     return
   }
-  // Remove: the server removes the current version of this network and coin, so it must still be the one shown.
-  if (snap.mode === 'revoke' && (destinationsUnsure.value || destinationFor(snap.network, snap.asset)?.id !== snap.destId)) {
+  // Only on a list read after the last write: the server acts on the current version of this network and coin.
+  if (!destinationsFresh.value) {
+    addr.error = t('payouts.addressesStale')
+    return
+  }
+  // Remove: the version shown must still be the current one.
+  if (snap.mode === 'revoke' && destinationFor(snap.network, snap.asset)?.id !== snap.destId) {
     addr.error = t('payouts.addressChangedReopen')
     return
   }
@@ -335,12 +360,17 @@ async function submitAddress(): Promise<void> {
     if (snap.mode === 'set') {
       const saved = await payoutsApi.setDestination({ network: snap.network, asset: snap.asset, address: snap.address, password: snap.password, totp_code: snap.totp })
       if (session !== hosted.session()) return
-      // Stored (2xx); without a readable usable_at the list read below shows it.
+      // Stored (2xx): the new version replaces the old one on screen at once (no action can reach the old one);
+      // actions stay off until the list read below answers. Without a readable answer the list is unknown.
+      if (saved && saved.network === snap.network && saved.asset === snap.asset && destinations.value) {
+        destinations.value = [saved, ...destinations.value.filter((d) => !(d.network === snap.network && d.asset === snap.asset))]
+      }
       if (!saved?.usable_at) destinationsUnsure.value = true
       app.notify('ok', saved?.usable_at ? t('payouts.saved', { time: whenWithRelative(saved.usable_at, intlLocale(), t) }) : t('payouts.savedNoTime'))
     } else {
       await payoutsApi.revokeDestination({ network: snap.network, asset: snap.asset, password: snap.password, totp_code: snap.totp })
       if (session !== hosted.session()) return
+      if (destinations.value) destinations.value = destinations.value.filter((d) => d.id !== snap.destId)
       app.notify('ok', t('payouts.removed'))
     }
     if (gen === addrGen) {
@@ -385,9 +415,12 @@ const allAllowed = computed(() => fillAllAllowed(allAmount.value, minUsd.value))
 /** Why the form cannot be sent right now ('' = it can). */
 const blocked = computed<string>(() => {
   // Only values from the latest successful reads may authorise a request (a failed refresh leaves them stale).
-  if (configFailed.value) return t('payouts.limitsUnknown')
-  if (destinations.value === null || destinationsFailed.value) return destinationsFailed.value ? t('payouts.addressesUnknown') : t('payouts.checking')
-  if (destinationsUnsure.value) return t('payouts.checking')
+  if (configFailed.value || openUnknown.value) return t('payouts.limitsUnknown')
+  if (!requestsOpen.value) return t('payouts.errors.OWNER_PAYOUT_NOT_AVAILABLE')
+  if (!requestsKnown.value) return t('payouts.requestsUnsure')
+  if (current.value) return t('payouts.errors.OWNER_PAYOUT_OPEN_REQUEST')
+  if (destinationsFailed.value) return t('payouts.addressesUnknown')
+  if (!destinationsFresh.value) return t('payouts.checking')
   const d = formDest.value
   if (!d) return t('payouts.needAddress', { network: networkLabel(form.network), asset: form.asset })
   const s = destState(d)
@@ -409,17 +442,24 @@ const confirmSnap = ref<PendingPayout | null>(null)
 /** The confirmation is for a retry of a recorded submission (same id and payload). */
 const confirmRetry = ref(false)
 
+/** The amount problem of `amount` against the latest limits and available figure ('' = fine). */
+function amountProblem(amount: string): string {
+  const checked = checkPayoutAmount(amount, { min: minUsd.value, max: maxUsd.value, available: props.available })
+  if (!('problem' in checked)) return ''
+  return t(`payouts.amount_${checked.problem}`, { min: usdExact(minUsd.value), max: usdExact(maxUsd.value), available: usdExact(props.available) })
+}
+
 function askSubmit(): void {
-  if (hosted.payoutBusy || pending.value || blocked.value) return
-  const checked = checkPayoutAmount(form.amount, { min: minUsd.value, max: maxUsd.value, available: props.available })
-  if ('problem' in checked) {
-    formError.value = t(`payouts.amount_${checked.problem}`, {
-      min: usdExact(minUsd.value),
-      max: usdExact(maxUsd.value),
-      available: usdExact(props.available)
-    })
+  if (hosted.payoutBusy) return
+  // Another tab may have recorded a payout: show that one instead of starting a second.
+  hosted.syncPendingPayout()
+  if (pending.value || blocked.value) return
+  const problem = amountProblem(form.amount)
+  if (problem) {
+    formError.value = problem
     return
   }
+  const checked = checkPayoutAmount(form.amount, { min: minUsd.value, max: maxUsd.value, available: props.available }) as { amount: string }
   const d = formDest.value as PayoutDestination
   formError.value = ''
   confirmRetry.value = false
@@ -429,10 +469,8 @@ function askSubmit(): void {
 function confirmBody(snap: PendingPayout): string {
   const values = { amount: usdExact(snap.amount), asset: snap.asset, network: networkLabel(snap.network), address: snap.address || '—' }
   if (!confirmRetry.value) return t('payouts.confirmBody', values)
-  const now = destinationFor(snap.network, snap.asset)
-  // The server sends a request that was never stored to the CURRENT address: say so when it changed.
-  if (now && snap.destinationId && now.id !== snap.destinationId) return t('payouts.retryChangedBody', { ...values, current: now.address })
-  return t('payouts.retryBody', values)
+  // A retry names the current usable address (only offered while it is the one recorded).
+  return t('payouts.retryBody', { ...values, address: destinationFor(snap.network, snap.asset)?.address ?? '—' })
 }
 
 /**
@@ -441,8 +479,13 @@ function confirmBody(snap: PendingPayout): string {
  */
 async function send(snap: PendingPayout): Promise<void> {
   if (hosted.payoutBusy) return
+  hosted.syncPendingPayout()
   const existing = hosted.pendingPayout
-  if (existing && existing.requestId !== snap.requestId) return
+  if (existing && existing.requestId !== snap.requestId) {
+    // Another tab recorded one meanwhile: that one is shown (and retried), never a second.
+    confirmSnap.value = null
+    return
+  }
   hosted.payoutBusy = 'create'
   const session = hosted.session()
   formError.value = ''
@@ -488,24 +531,63 @@ async function send(snap: PendingPayout): Promise<void> {
 function confirmSubmit(): void {
   const snap = confirmSnap.value
   if (!snap) return
-  if (!confirmRetry.value) {
-    // The address shown must still be the current, usable version (it may have changed while the dialog was open).
-    const d = destinationFor(snap.network, snap.asset)
-    if (!d || d.id !== snap.destinationId || destState(d) !== 'usable' || blocked.value) {
+  if (confirmRetry.value) {
+    if (!retryReady.value) {
       confirmSnap.value = null
-      formError.value = blocked.value || t('payouts.addressChangedConfirm')
       return
     }
+    void send(snap)
+    return
+  }
+  // Checked again on the latest reads: open, no open request, same usable address, amount within the limits.
+  const d = destinationFor(snap.network, snap.asset)
+  const reason = blocked.value || (!d || d.id !== snap.destinationId || destState(d) !== 'usable' ? t('payouts.addressChangedConfirm') : '') || amountProblem(snap.amount)
+  if (reason) {
+    confirmSnap.value = null
+    formError.value = reason
+    return
   }
   void send(snap)
 }
 
+/**
+ * The recorded submission went to an address that is no longer the current one for its network and coin
+ * (on a list read after the last write). Retrying would send it to the new address if the first attempt was
+ * never stored: no retry then — the payout list decides whether it was stored.
+ */
+const pendingAddressChanged = computed(() => {
+  const p = pending.value
+  if (!p || !destinationsFresh.value) return false
+  const d = destinationFor(p.network, p.asset)
+  return !d || d.address !== p.address || (p.destinationId !== 0 && d.id !== p.destinationId) || destState(d) !== 'usable'
+})
+/** A retry is offered only on a fresh address list that still has the recorded address, usable. */
+const retryReady = computed(() => !!pending.value && destinationsFresh.value && !pendingAddressChanged.value && hosted.payoutBusy === null)
+
+// Address changed: once a list read after the last write shows no request with that id, the first attempt was not
+// stored — the record ends (a new request can then be made to the new address).
+watch(
+  () => [pendingAddressChanged.value, requestsKnown.value, requests.value] as const,
+  ([changed, known, list]) => {
+    const p = hosted.pendingPayout
+    if (!p || !changed || !known) return
+    if (list.some((r) => r.request_id === p.requestId)) return
+    hosted.settlePendingPayout(p.requestId)
+    app.notify('info', t('payouts.pendingDropped'))
+  }
+)
+
 /** Retry of the recorded submission: same id and payload, after a confirmation that names where it will go. */
 function retryPending(): void {
   const p = hosted.pendingPayout
-  if (!p || hosted.payoutBusy) return
+  if (!p || !retryReady.value) return
   confirmRetry.value = true
   confirmSnap.value = p
+}
+
+function refreshRequests(): void {
+  void loadDestinations()
+  void loadRequests(false)
 }
 
 /* ---------- Cancel ---------- */
@@ -565,8 +647,16 @@ function addressPlaceholder(network: string): string {
         <p class="text-warn" role="status">
           {{ t('payouts.pendingHint', { amount: usdExact(pending.amount), asset: pending.asset, network: networkLabel(pending.network) }) }}
         </p>
+        <p v-if="pendingAddressChanged" class="mt-2 text-seal" role="alert" data-testid="payouts-pending-address-changed">
+          {{ t('payouts.pendingAddressChanged') }}
+          <button type="button" class="btn btn-quiet btn-sm" :disabled="requestsLoading" data-testid="payouts-pending-refresh" @click="refreshRequests">{{ t('payouts.refreshRequests') }}</button>
+        </p>
+        <p v-else-if="!destinationsFresh" class="mt-2 text-ink-3" data-testid="payouts-pending-waiting">
+          {{ destinationsFailed ? t('payouts.addressesUnknown') : t('payouts.checking') }}
+          <button v-if="destinationsFailed" type="button" class="btn btn-quiet btn-sm" @click="loadDestinations">{{ t('common.retry') }}</button>
+        </p>
         <p v-if="formError" class="mt-2 text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}</p>
-        <button type="button" class="btn btn-primary btn-sm mt-3" :disabled="hosted.payoutBusy !== null" data-testid="payouts-retry" @click="retryPending">
+        <button type="button" class="btn btn-primary btn-sm mt-3" :disabled="!retryReady" data-testid="payouts-retry" @click="retryPending">
           {{ createBusy ? t('payouts.submitting') : t('payouts.retrySame') }}
         </button>
       </div>
@@ -613,7 +703,7 @@ function addressPlaceholder(network: string): string {
 
       <!-- Not open yet: addresses can still be set below -->
       <p v-else-if="!requestsOpen" class="max-w-[70ch] border-l-2 border-warn bg-warn-wash px-3 py-2 text-sm text-ink" role="status" data-testid="payouts-not-open">
-        {{ config ? t('payouts.notOpen') : configFailed ? t('payouts.openUnknown') : t('payouts.checking') }}
+        {{ !openUnknown ? t('payouts.notOpen') : configFailed || config ? t('payouts.openUnknown') : t('payouts.checking') }}
       </p>
 
       <!-- The form -->
@@ -662,7 +752,7 @@ function addressPlaceholder(network: string): string {
         </p>
         <p v-if="blocked" class="mt-2 text-sm text-warn" role="status" data-testid="payouts-blocked">
           {{ blocked }}
-          <button v-if="!formDest && destinations !== null" type="button" class="btn btn-quiet btn-sm" :disabled="hosted.payoutBusy !== null" @click="openSetAddress(form.network, form.asset)">
+          <button v-if="!formDest && destinationsFresh" type="button" class="btn btn-quiet btn-sm" :disabled="hosted.payoutBusy !== null" @click="openSetAddress(form.network, form.asset)">
             {{ t('payouts.addAddress') }}
           </button>
         </p>
@@ -677,7 +767,7 @@ function addressPlaceholder(network: string): string {
     <!-- Receiving addresses -->
     <div class="mt-8 flex flex-wrap items-baseline justify-between gap-3">
       <h3 class="text-sm font-semibold">{{ t('payouts.addressesTitle') }}</h3>
-      <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null" data-testid="payouts-add-address" @click="openSetAddress()">
+      <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh || !optionsKnown" data-testid="payouts-add-address" @click="openSetAddress()">
         {{ t('payouts.addAddress') }}
       </button>
     </div>
@@ -699,6 +789,8 @@ function addressPlaceholder(network: string): string {
       <button type="button" class="btn btn-quiet btn-sm" @click="loadDestinations">{{ t('common.retry') }}</button>
     </p>
     <p v-else-if="destinationsUnsure" class="mt-3 text-sm text-warn" role="status" data-testid="payouts-addresses-unsure">{{ t('payouts.addressesUnsure') }}</p>
+    <p v-if="destinations !== null && !destinationsFresh" class="mt-1 text-xs text-ink-3" data-testid="payouts-addresses-stale">{{ t('payouts.addressesStale') }}</p>
+    <p v-if="config && !optionsKnown" class="mt-1 text-xs text-warn" data-testid="payouts-options-unknown">{{ t('payouts.optionsUnknown') }}</p>
     <div v-if="destinations === null && !destinationsFailed" class="skeleton mt-3 h-10" aria-hidden="true" />
     <p v-else-if="destinations !== null && !destinations.length" class="mt-3 border-y border-rule-soft py-6 text-center text-sm text-ink-2" data-testid="payouts-addresses-empty">
       {{ t('payouts.addressesEmpty') }}
@@ -716,13 +808,18 @@ function addressPlaceholder(network: string): string {
             <span v-else class="text-ink-3">—</span>
           </p>
         </div>
-        <p class="w-full font-mono text-xs break-all text-ink-2 sm:w-auto sm:min-w-0 sm:flex-1" :title="d.address">{{ d.address || '—' }}</p>
+        <div class="w-full sm:w-auto sm:min-w-0 sm:flex-1">
+          <p class="font-mono text-xs break-all text-ink-2" :title="d.address">{{ d.address || '—' }}</p>
+          <p v-if="isSolana(d.network)" class="mt-0.5 font-mono text-xs text-ink-3" :title="d.token_account ?? ''" data-testid="payouts-token-account">
+            {{ t('payouts.tokenAccount', { account: shortAddress(d.token_account) }) }}
+          </p>
+        </div>
         <div class="flex shrink-0 gap-2">
           <CopyButton v-if="d.address" :value="d.address" small />
-          <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null" :data-testid="`payouts-change-${d.network}-${d.asset}`" @click="openSetAddress(d.network, d.asset)">
+          <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh || !optionsKnown" :data-testid="`payouts-change-${d.network}-${d.asset}`" @click="openSetAddress(d.network, d.asset)">
             {{ t('payouts.change') }}
           </button>
-          <button type="button" class="btn btn-quiet btn-sm" :disabled="hosted.payoutBusy !== null" :data-testid="`payouts-remove-${d.network}-${d.asset}`" @click="openRevoke(d)">
+          <button type="button" class="btn btn-quiet btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh" :data-testid="`payouts-remove-${d.network}-${d.asset}`" @click="openRevoke(d)">
             {{ t('payouts.remove') }}
           </button>
         </div>
@@ -767,8 +864,8 @@ function addressPlaceholder(network: string): string {
               <span v-if="statusGroup(r.status) === 'refunded' || statusGroup(r.status) === 'cancelled'" class="mt-0.5 block text-xs text-ink-3" data-testid="payouts-row-returned">
                 {{ t('payouts.returnedToAvailable') }}
               </span>
-              <span v-if="r.paid_at || r.refunded_at || r.cancelled_at" class="num mt-0.5 block text-xs text-ink-3" :title="dateTime(r.paid_at ?? r.refunded_at ?? r.cancelled_at, intlLocale())">
-                {{ when(r.paid_at ?? r.refunded_at ?? r.cancelled_at) }}
+              <span v-if="isFinal(r.status)" class="num mt-0.5 block text-xs text-ink-3" :title="dateTime(finalAt(r), intlLocale())" data-testid="payouts-row-final-at">
+                {{ finalAt(r) ? when(finalAt(r)) : '—' }}
               </span>
             </td>
           </tr>

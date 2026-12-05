@@ -290,15 +290,114 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(localStorage.getItem(PENDING_KEY)).toBeNull()
   })
 
-  it('a retry after the address was replaced says where it will now go', async () => {
+  it('the recorded address was replaced: no retry with that id; once the list shows no such request the record ends', async () => {
     localStorage.setItem(PENDING_KEY, JSON.stringify({ requestId: '11111111-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '30', destinationId: 1, address: '0xOLD' }))
     setup({ dests: [dest({ id: 2, address: '0xNEW' })] })
+    // The payout list cannot be read yet: whether the old request was stored is unknown.
+    payouts.list.mockRejectedValue({ status: 500, message: 'x' })
     const w = await mountIt()
+    expect(w.get('[data-testid=payouts-pending-address-changed]').text()).toContain('收款地址已变更，请先刷新提现记录确认上一笔是否已提交')
+    expect((w.get('[data-testid=payouts-retry]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(useHostedStore().pendingPayout).not.toBeNull()
+    // The list answers without that request: it was never stored.
+    payouts.list.mockResolvedValue({ items: [], next_cursor: null })
+    await w.get('[data-testid=payouts-pending-refresh]').trigger('click')
+    await flushPromises()
+    expect(useHostedStore().pendingPayout).toBeNull()
+    expect(localStorage.getItem(PENDING_KEY)).toBeNull()
+    expect(payouts.create).not.toHaveBeenCalled()
+    expect(w.find('[data-testid=payouts-form]').exists()).toBe(true)
+  })
+
+  it('a retry waits for a fresh address list and names the current address', async () => {
+    localStorage.setItem(PENDING_KEY, JSON.stringify({ requestId: '11111111-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '30', destinationId: 1, address: '0x52908400098527886E0F7030069857D2E4169EE7' }))
+    setup()
+    payouts.destinations.mockRejectedValue({ status: 500, message: 'x' })
+    const w = await mountIt()
+    expect((w.get('[data-testid=payouts-retry]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(w.get('[data-testid=payouts-pending-waiting]').text()).toContain('收款地址读取失败')
+    payouts.destinations.mockResolvedValue({ items: [dest()], as_of: '2026-12-05T02:00:00Z' })
+    await w.get('[data-testid=payouts-pending-waiting] button').trigger('click')
+    await flushPromises()
+    expect((w.get('[data-testid=payouts-retry]').element as HTMLButtonElement).disabled).toBe(false)
     await w.get('[data-testid=payouts-retry]').trigger('click')
     const body = [...document.querySelectorAll('dialog')].find((d) => d.open)?.textContent ?? ''
-    expect(body).toContain('0xOLD')
-    expect(body).toContain('0xNEW')
-    expect(body).toContain('新地址')
+    expect(body).toContain('0x52908400098527886E0F7030069857D2E4169EE7')
+  })
+
+  it('another tab recorded a payout: submitting restores it instead of creating a second; the storage event shows it', async () => {
+    setup()
+    const w = await mountIt()
+    const other = { requestId: '22222222-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '15', destinationId: 1, address: '0x52908400098527886E0F7030069857D2E4169EE7' }
+    localStorage.setItem(PENDING_KEY, JSON.stringify(other))
+    await w.get('[data-testid=payouts-amount]').setValue('30')
+    await w.get('[data-testid=payouts-form]').trigger('submit')
+    await flushPromises()
+    expect([...document.querySelectorAll('dialog')].some((d) => d.open)).toBe(false)
+    expect(w.get('[data-testid=payouts-pending]').text()).toContain('$15.00')
+    expect(payouts.create).not.toHaveBeenCalled()
+    // Settled in the other tab: the storage event clears it here.
+    localStorage.removeItem(PENDING_KEY)
+    window.dispatchEvent(new StorageEvent('storage', { key: PENDING_KEY }))
+    await flushPromises()
+    expect(w.find('[data-testid=payouts-pending]').exists()).toBe(false)
+    localStorage.setItem(PENDING_KEY, JSON.stringify(other))
+    window.dispatchEvent(new StorageEvent('storage', { key: PENDING_KEY }))
+    await flushPromises()
+    expect(w.find('[data-testid=payouts-pending]').exists()).toBe(true)
+  })
+
+  it('the final confirmation re-checks the amount against the latest available figure', async () => {
+    setup()
+    const w = await mountIt('120.456')
+    await w.get('[data-testid=payouts-amount]').setValue('100')
+    await w.get('[data-testid=payouts-form]').trigger('submit')
+    await flushPromises()
+    await w.setProps({ available: '50' })
+    await confirmDialog('确认提现')
+    expect(payouts.create).not.toHaveBeenCalled()
+    expect(w.get('[data-testid=payouts-form-error]').text()).toContain('超过可用收益')
+  })
+
+  it('replacing an address: the new version shows at once; delete / change stay off until a fresh list read, also when it fails', async () => {
+    setup()
+    const w = await mountIt()
+    const B = '0x8ba1f109551bD432803012645Ac136ddd64DBA72'
+    payouts.setDestination.mockResolvedValue(dest({ id: 2, address: B, usable: false, usable_at: new Date(Date.now() + 86_400_000).toISOString() }))
+    const later = deferred<{ items: PayoutDestination[]; as_of: string }>()
+    payouts.destinations.mockReturnValueOnce(later.promise)
+    await w.get('[data-testid=payouts-change-arbitrum-one-USDC]').trigger('click')
+    await w.get('[data-testid=payouts-address-input]').setValue(B)
+    await w.get('[data-testid=payouts-password]').setValue('pw')
+    await confirmDialog('更换收款地址')
+    expect(w.get('[data-testid=payouts-address-arbitrum-one-USDC]').text()).toContain(B)
+    const remove = () => w.get('[data-testid=payouts-remove-arbitrum-one-USDC]').element as HTMLButtonElement
+    const change = () => w.get('[data-testid=payouts-change-arbitrum-one-USDC]').element as HTMLButtonElement
+    expect(remove().disabled).toBe(true)
+    expect(change().disabled).toBe(true)
+    later.reject({ status: 500, message: 'x' })
+    await flushPromises()
+    expect(remove().disabled).toBe(true)
+    expect(change().disabled).toBe(true)
+    expect(w.get('[data-testid=payouts-addresses-stale]').text()).toContain('收款地址需要重新读取')
+    expect(w.get('[data-testid=payouts-addresses-error] button').exists()).toBe(true)
+    await w.get('[data-testid=payouts-remove-arbitrum-one-USDC]').trigger('click')
+    expect(payouts.revokeDestination).not.toHaveBeenCalled()
+  })
+
+  it('requests_open not sent: "status unknown", not "opening soon"; no networks sent: nothing offered', async () => {
+    setup({ config: { ...cfg(), requests_open: null, networks: null, assets: null } })
+    const w = await mountIt()
+    expect(w.get('[data-testid=payouts-not-open]').text()).toContain('暂时无法确认提现是否已开放')
+    expect(w.get('[data-testid=payouts-options-unknown]').exists()).toBe(true)
+    expect((w.get('[data-testid=payouts-add-address]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('a paid request without paid_at shows "—"; a Solana address without a token account shows "—"', async () => {
+    setup({ dests: [dest({ network: 'solana-mainnet', address: 'So1ana', token_account: null })], requests: [req({ status: 'paid', paid_at: null })] })
+    const w = await mountIt()
+    expect(w.get('[data-testid=payouts-row-final-at]').text()).toBe('—')
+    expect(w.get('[data-testid=payouts-token-account]').text()).toContain('—')
   })
 
   it('a 2xx without a readable answer, or a 5xx with a known reason, keeps the submission', async () => {

@@ -137,7 +137,8 @@ export const OWNER_PAYOUT_STATUSES = ['queued', 'reserved', 'signed', 'confirmin
 /** One payout request (service.OwnerPayoutRequest, admin shape). Unreadable / absent values are null (shown "—"). */
 export interface AdminOwnerPayoutRequest {
   id: number
-  owner_user_id: number
+  /** null = absent or unreadable (shown "—"). */
+  owner_user_id: number | null
   /** Omitted by the server when empty. */
   owner_email: string | null
   request_id: string
@@ -167,7 +168,8 @@ export interface AdminOwnerPayoutRequestsPage {
 /** One receiving address version (revoked ones included). */
 export interface AdminOwnerPayoutDestination {
   id: number
-  user_id: number
+  /** null = absent or unreadable (shown "—"). */
+  user_id: number | null
   network: string
   asset: string
   address: string
@@ -197,6 +199,9 @@ function optString(v: unknown): string | null {
 function optAmount(v: unknown): string | null {
   return typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim()) ? v.trim() : null
 }
+function optId(v: unknown): number | null {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null
+}
 function nextCursor(v: unknown): number | null {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null
 }
@@ -212,7 +217,7 @@ function readRows(items: unknown, what: string): Record<string, unknown>[] {
 function normalisePayoutRequest(r: Record<string, unknown>): AdminOwnerPayoutRequest {
   return {
     id: Number(r.id),
-    owner_user_id: Number(r.owner_user_id),
+    owner_user_id: optId(r.owner_user_id),
     owner_email: optString(r.owner_email),
     request_id: typeof r.request_id === 'string' ? r.request_id : '',
     network: typeof r.network === 'string' ? r.network : '',
@@ -235,7 +240,7 @@ function normalisePayoutRequest(r: Record<string, unknown>): AdminOwnerPayoutReq
 function normalisePayoutDestination(d: Record<string, unknown>): AdminOwnerPayoutDestination {
   return {
     id: Number(d.id),
-    user_id: Number(d.user_id),
+    user_id: optId(d.user_id),
     network: typeof d.network === 'string' ? d.network : '',
     asset: typeof d.asset === 'string' ? d.asset : '',
     address: typeof d.address === 'string' ? d.address : '',

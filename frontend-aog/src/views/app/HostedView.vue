@@ -283,8 +283,14 @@ function transferChanged(): void {
 watch(() => hosted.settledSeq, transferChanged)
 // A payout write finished (address, request or cancel; success, error or unknown), or an unconfirmed payout was
 // settled: available may have changed.
-watch(() => hosted.payoutSeq, transferChanged)
-watch(() => hosted.pendingPayout?.requestId ?? null, transferChanged)
+/** changeSeq at the last payout change (-1: none): until a summary read sent after it answers, available is unknown. */
+const payoutChangedAt = ref(-1)
+function payoutChanged(): void {
+  transferChanged()
+  payoutChangedAt.value = changeSeq.value
+}
+watch(() => hosted.payoutSeq, payoutChanged)
+watch(() => hosted.pendingPayout?.requestId ?? null, payoutChanged)
 // Any change of the transfer record on this device: it appears, changes, becomes unreadable, is cleared.
 watch(
   () => [hosted.pendingConvert?.requestId ?? null, hosted.pendingConvert?.amount ?? null, hosted.pendingUnreadable] as const,
@@ -325,6 +331,13 @@ const summaryUnsure = computed(
     hosted.pendingPayout !== null ||
     okAtChange.value !== changeSeq.value ||
     earningsFailed.value
+)
+/**
+ * The one trust state of "available" after payouts: a payout in flight or unconfirmed, or no summary read since the
+ * last payout change. The earnings card then shows it as unknown and offers no transfer to balance.
+ */
+const payoutUnsure = computed(
+  () => hosted.pendingPayout !== null || hosted.payoutBusy === 'create' || hosted.payoutBusy === 'cancel' || okAtChange.value < payoutChangedAt.value
 )
 /** Available for a payout: only from a summary read after the last transfer / payout change (else null = unknown). */
 const freshAvailable = computed(() => (summaryUnsure.value || !earnings.value ? null : earnings.value.available))
@@ -610,7 +623,7 @@ onMounted(() => {
         {{ earnings ? t('earnings.refreshFailed') : t('earnings.loadFailed') }}
         <button type="button" class="btn btn-quiet btn-sm" @click="loadEarnings">{{ t('common.retry') }}</button>
       </p>
-      <HostedEarnings v-if="earnings" :earnings="earnings" />
+      <HostedEarnings v-if="earnings" :earnings="earnings" :unsure="payoutUnsure" />
       <HostedPayouts v-if="earnings" :available="freshAvailable" />
       <div v-else-if="!earningsSettled" class="mt-6 space-y-3" aria-hidden="true">
         <div class="skeleton h-16" />

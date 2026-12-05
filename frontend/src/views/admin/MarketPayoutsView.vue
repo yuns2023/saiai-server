@@ -88,7 +88,7 @@
             <template #cell-owner="{ row }">
               <div class="text-sm">
                 <div class="font-medium text-gray-900 dark:text-white">{{ row.owner_email || '—' }}</div>
-                <div class="text-xs text-gray-400">#{{ row.owner_user_id }}</div>
+                <div class="text-xs text-gray-400">{{ row.owner_user_id != null ? `#${row.owner_user_id}` : '—' }}</div>
               </div>
             </template>
             <template #cell-amount="{ row }"><span class="font-mono text-sm">{{ usd(row.amount) }}</span></template>
@@ -164,7 +164,7 @@
         </p>
         <div class="overflow-x-auto">
           <DataTable :columns="destinationColumns" :data="destinations" :loading="destinationsLoading && !destinations.length" row-key="id">
-            <template #cell-owner="{ row }"><span class="text-sm">#{{ row.user_id }}</span></template>
+            <template #cell-owner="{ row }"><span class="text-sm">{{ row.user_id != null ? `#${row.user_id}` : '—' }}</span></template>
             <template #cell-chain="{ row }">
               <span class="whitespace-nowrap text-sm">{{ row.asset || '—' }} · {{ payoutNetworkLabel(row.network) }}</span>
             </template>
@@ -182,7 +182,7 @@
                   <Icon name="copy" size="sm" />
                 </button>
               </div>
-              <div v-if="row.token_account" class="font-mono text-xs text-gray-400" :title="row.token_account">
+              <div v-if="row.network === 'solana-mainnet' || row.token_account" class="font-mono text-xs text-gray-400" :title="row.token_account ?? ''" data-testid="destination-token-account">
                 {{ t('market.payouts.tokenAccount', { account: shortPayoutAddress(row.token_account) }) }}
               </div>
             </template>
@@ -354,14 +354,44 @@ function askSave(): void {
   tried.value = true
   saveError.value = ''
   if (!settingsReady.value || saving.value || problem.value) return
-  const body = { enabled: form.enabled, min_usd: form.min, max_usd: form.max, daily_cap_usd: form.cap }
-  // Turning payouts on: say what that means before sending (exactly these values).
-  if (body.enabled && settings.value?.enabled !== true) {
+  void guardedSave({ enabled: form.enabled, min_usd: form.min, max_usd: form.max, daily_cap_usd: form.cap }, false)
+}
+
+function sameSettings(a: OwnerPayoutSettings, b: OwnerPayoutSettings): boolean {
+  return a.enabled === b.enabled && a.min_usd === b.min_usd && a.max_usd === b.max_usd && a.daily_cap_usd === b.daily_cap_usd
+}
+
+/**
+ * The PUT replaces every field and carries no version: a tab opened long ago would silently undo another admin's
+ * change (e.g. turn the payer back on). So the settings are read again first; if anything differs from what this
+ * form was loaded with, nothing is saved and the form shows the current values. Sending enabled=true while the
+ * server says false always needs the confirmation (asked here, after the fresh read).
+ */
+async function guardedSave(body: OwnerPayoutSettings, enableConfirmed: boolean): Promise<void> {
+  const base = settings.value
+  if (payoutSettingsWrites.saving || !base || !settingsReady.value) return
+  payoutSettingsWrites.saving = true
+  let fresh: OwnerPayoutSettings
+  try {
+    fresh = await adminAPI.market.payoutSettings()
+  } catch (e) {
+    payoutSettingsWrites.saving = false
+    saveError.value = payoutAdminErrorText(e, t, t('market.payouts.checkFailed'))
+    return
+  }
+  payoutSettingsWrites.saving = false
+  if (!sameSettings(fresh, base)) {
+    showSettings(fresh)
+    tried.value = false
+    saveError.value = t('market.payouts.changedElsewhere')
+    return
+  }
+  if (body.enabled && !fresh.enabled && !enableConfirmed) {
     pendingSave.value = { body, readSeq: settingsApplied }
     enableConfirm.value = true
     return
   }
-  void save(body)
+  await save(body)
 }
 
 function confirmEnable(): void {
@@ -370,7 +400,8 @@ function confirmEnable(): void {
   pendingSave.value = null
   // Newer settings were read while the dialog was open: the confirmation was about other values.
   if (!p || p.readSeq !== settingsApplied || !settingsReady.value) return
-  void save(p.body)
+  // Checked against the server once more right before sending.
+  void guardedSave(p.body, true)
 }
 
 function cancelEnable(): void {

@@ -86,6 +86,9 @@ export function canCancel(status: string | null | undefined): boolean {
 
 const ZERO = BigInt(0)
 
+/** Longest amount text the server parses (service.maxRedeemPurchaseAmountChars). */
+export const MAX_AMOUNT_CHARS = 32
+
 export type PayoutAmountProblem = 'invalid' | 'decimals' | 'belowMin' | 'aboveMax' | 'aboveAvailable' | 'unknown'
 
 /**
@@ -98,6 +101,8 @@ export function checkPayoutAmount(
   limits: { min: string | null; max: string | null; available: string | null }
 ): { amount: string } | { problem: PayoutAmountProblem } {
   const s = input.trim()
+  // The server refuses anything longer than this before parsing it.
+  if (s.length > MAX_AMOUNT_CHARS) return { problem: 'invalid' }
   if (/^\d+\.\d{3,}$/.test(s)) return { problem: 'decimals' }
   const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(s)
   if (!m) return { problem: 'invalid' }

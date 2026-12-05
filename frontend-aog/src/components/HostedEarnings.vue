@@ -35,7 +35,8 @@ import { useHostedStore } from '@/stores/hosted'
 
 const PAGE_SIZE = 20
 
-const props = defineProps<{ earnings: OwnerEarnings }>()
+/** unsure: a payout changed (or may have changed) available and the summary was not read since: shown "—", no new transfer. */
+const props = defineProps<{ earnings: OwnerEarnings; unsure?: boolean }>()
 const { t, te } = useI18n()
 const app = useAppStore()
 const auth = useAuthStore()
@@ -76,7 +77,8 @@ const total = computed(() =>
   sumDecimals([props.earnings.frozen, props.earnings.available, props.earnings.converted_total, props.earnings.payout_total])
 )
 
-const convertible = computed(() => canConvert(props.earnings) || pending.value !== null || hosted.pendingUnreadable)
+// A recorded transfer can always be retried (same id); a new one needs a trusted available figure.
+const convertible = computed(() => (canConvert(props.earnings) && !props.unsure) || pending.value !== null || hosted.pendingUnreadable)
 const maxAmount = computed(() => floorToCents(props.earnings.available))
 
 /**
@@ -361,7 +363,7 @@ onMounted(() => {
       <dl class="grid grid-cols-2 gap-x-8 gap-y-3 sm:grid-cols-3" data-testid="earnings-summary">
         <div class="col-span-2 sm:col-span-1">
           <dt class="label">{{ t('earnings.available') }}</dt>
-          <dd class="num mt-1 text-2xl font-semibold" :title="exactTitle(earnings.available)" data-testid="earnings-available">{{ cents(earnings.available) }}</dd>
+          <dd class="num mt-1 text-2xl font-semibold" :title="exactTitle(earnings.available)" data-testid="earnings-available">{{ unsure ? '—' : cents(earnings.available) }}</dd>
         </div>
         <div>
           <dt class="label">{{ t('earnings.frozen') }}</dt>
@@ -369,7 +371,7 @@ onMounted(() => {
         </div>
         <div>
           <dt class="label">{{ t('earnings.totalEarned') }}</dt>
-          <dd class="num mt-1 text-md" :title="total === null ? undefined : exactTitle(total)" data-testid="earnings-total">{{ cents(total) }}</dd>
+          <dd class="num mt-1 text-md" :title="total === null ? undefined : exactTitle(total)" data-testid="earnings-total">{{ unsure ? '—' : cents(total) }}</dd>
           <dd class="mt-0.5 text-xs text-ink-3">
             {{ t('earnings.convertedTotal') }} <span class="num" :title="exactTitle(earnings.converted_total)" data-testid="earnings-converted">{{ cents(earnings.converted_total) }}</span>
           </dd>

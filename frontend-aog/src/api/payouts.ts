@@ -23,15 +23,16 @@ export const PAYOUT_STATUSES = ['queued', 'reserved', 'signed', 'confirming', 'r
 export type PayoutStatus = (typeof PAYOUT_STATUSES)[number]
 
 export interface PayoutConfig {
-  /** Payout requests can be created now. Anything but true counts as closed. */
-  requests_open: boolean
+  /** Payout requests can be created now; null = the server did not say (unknown, never "closed" or "open"). */
+  requests_open: boolean | null
   /** Decimal strings; null = unknown. */
   min_usd: string | null
   max_usd: string | null
   /** Site-wide total per UTC day (all networks and assets). */
   daily_cap_usd: string | null
-  networks: string[]
-  assets: string[]
+  /** null = not sent or unreadable (unknown): no option is offered then. */
+  networks: string[] | null
+  assets: string[] | null
 }
 
 /** One current (unrevoked) receiving address of a network × asset. */
@@ -120,9 +121,9 @@ function time(v: unknown): string | null {
 }
 
 function normaliseConfig(d: Partial<Record<keyof PayoutConfig, unknown>> | null | undefined): PayoutConfig {
-  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null)
   return {
-    requests_open: d?.requests_open === true,
+    requests_open: typeof d?.requests_open === 'boolean' ? d.requests_open : null,
     min_usd: amount(d?.min_usd),
     max_usd: amount(d?.max_usd),
     daily_cap_usd: amount(d?.daily_cap_usd),

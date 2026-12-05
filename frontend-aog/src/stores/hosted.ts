@@ -225,6 +225,11 @@ export const useHostedStore = defineStore('hosted', () => {
     payoutOwner = typeof userId === 'number' ? userId : null
     pendingPayout.value = payoutOwner === null ? null : readPendingPayout(payoutOwner)
   }
+  /** Storage is the source of truth: another tab may have recorded or settled a payout meanwhile. */
+  function syncPendingPayout(): void {
+    if (payoutOwner === null) return
+    pendingPayout.value = readPendingPayout(payoutOwner)
+  }
   /** Records a submission before it is sent; false when it could not be stored (then nothing may be sent). */
   function recordPendingPayout(v: PendingPayout): boolean {
     if (payoutOwner === null) return false
@@ -584,6 +589,7 @@ export const useHostedStore = defineStore('hosted', () => {
   if (typeof window !== 'undefined') {
     window.addEventListener('storage', (e) => {
       if (pendingOwner !== null && (e.key === null || e.key === pendingConvertKey(pendingOwner))) syncPendingConvert()
+      if (payoutOwner !== null && (e.key === null || e.key === pendingPayoutKey(payoutOwner))) syncPendingPayout()
     })
   }
 
@@ -624,5 +630,5 @@ export const useHostedStore = defineStore('hosted', () => {
     payoutOwner = null
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

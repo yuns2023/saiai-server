@@ -233,6 +233,8 @@ export default {
       saveFailed: '保存失败',
       saveUnconfirmed: '保存结果未确认，已重新读取设置；读取成功前不能再次保存。',
       settingsLoadFailed: '提现设置读取失败；读取成功前不能保存（不会用默认值覆盖）。',
+      changedElsewhere: '设置已被其他人修改，已重新加载，请确认后再保存。',
+      checkFailed: '保存前读取最新设置失败，没有保存，请重试。',
       settingsUnsure: '正在确认上一次保存的结果。',
       enableConfirmTitle: '开启自动付款？',
       enableConfirmBody: '开启后，付款程序（上线后）会从热钱包自动发出排队中的提现，链上转账无法撤回。请确认热钱包余额、限额和收款地址核对流程都已就绪。',

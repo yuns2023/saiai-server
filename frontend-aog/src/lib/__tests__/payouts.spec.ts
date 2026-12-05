@@ -36,6 +36,9 @@ describe('payout amount', () => {
     expect(checkPayoutAmount('9.99', LIMITS)).toEqual({ problem: 'belowMin' })
     expect(checkPayoutAmount('57.24', LIMITS)).toEqual({ problem: 'aboveAvailable' })
     expect(checkPayoutAmount('200.01', { ...LIMITS, available: '1000' })).toEqual({ problem: 'aboveMax' })
+    // Longer than the server parses: refused before anything else.
+    expect(checkPayoutAmount(`${'0'.repeat(30)}12.5`, LIMITS)).toEqual({ problem: 'invalid' })
+    expect(checkPayoutAmount(`${'0'.repeat(27)}12.5`, LIMITS)).toEqual({ amount: '12.5' })
   })
 
   it('an unknown limit or availability makes any amount uncheckable', () => {

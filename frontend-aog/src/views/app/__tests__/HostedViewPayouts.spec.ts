@@ -151,9 +151,14 @@ describe('HostedView 收益 + 提现到钱包', () => {
     // Until the new summary answers, the available figure is not offered for a payout.
     expect(w.get('[data-testid=payouts-form-hint]').text()).toContain('现在可用 —')
     expect((w.get('[data-testid=payouts-all]').element as HTMLButtonElement).disabled).toBe(true)
+    // The earnings card shares that trust state: no stale figure, no transfer to balance.
+    expect(w.get('[data-testid=earnings-available]').text()).toBe('—')
+    expect(w.get('[data-testid=earnings-total]').text()).toBe('—')
+    expect((w.get('[data-testid=earnings-convert]').element as HTMLButtonElement).disabled).toBe(true)
     next.resolve({ ...SUMMARY, available: '30.10' })
     await flushPromises()
     expect(w.get('[data-testid=payouts-form-hint]').text()).toContain('$30.10')
     expect(w.get('[data-testid=earnings-available]').text()).toBe('$30.10')
+    expect((w.get('[data-testid=earnings-convert]').element as HTMLButtonElement).disabled).toBe(false)
   })
 })
