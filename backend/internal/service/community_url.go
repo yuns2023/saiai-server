@@ -18,8 +18,9 @@ import (
 // CommunityURLMaxBytes caps the stored community link.
 const CommunityURLMaxBytes = 512
 
-// NormalizeCommunityURL validates an admin-entered community link. Surrounding
-// spaces are trimmed; "" is allowed and clears the link. Anything else must be
+// NormalizeCommunityURL validates an admin-entered community link. Invisible
+// characters are refused anywhere in the raw input; then surrounding ASCII
+// white space is trimmed; "" is allowed and clears the link. Anything else must be
 // a link every browser can open as written, so the buyer UI (which checks it
 // again with the same rules) never drops a saved link:
 //   - at most CommunityURLMaxBytes bytes, valid UTF-8;
@@ -30,14 +31,23 @@ const CommunityURLMaxBytes = 512
 //     first "/", "?" or "#") without "@" (no user name, not even empty);
 //   - a host that converts with IDNA (lookup profile) to ASCII letters,
 //     digits, "-" and "." (no IP-literal brackets, no full-width slash);
+//   - not an IP address (nor a host a browser reads as one);
 //   - a port, when given, of 1-65535.
 func NormalizeCommunityURL(value string) (string, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return "", nil
-	}
 	bad := func(reason string) (string, error) {
 		return "", infraerrors.BadRequest("INVALID_COMMUNITY_URL", "community_url "+reason)
+	}
+	// Invisible characters are refused anywhere in the raw input, before
+	// trimming (a trim must never turn them into an accepted link).
+	for _, r := range value {
+		if communityURLInvisible(r) {
+			return bad("must not contain spaces, control or invisible characters or backslashes")
+		}
+	}
+	// Only ASCII white space is trimmed (the buyer UI trims the same set).
+	value = strings.Trim(value, communityURLASCIISpace)
+	if value == "" {
+		return "", nil
 	}
 	if len(value) > CommunityURLMaxBytes {
 		return bad("must be at most 512 bytes")
@@ -77,6 +87,9 @@ func NormalizeCommunityURL(value string) (string, error) {
 	if err != nil || ascii == "" || strings.Trim(ascii, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != "" {
 		return bad("must have a valid host name")
 	}
+	if communityURLIPHost(ascii) {
+		return bad("must use a host name, not an IP address")
+	}
 	if port := u.Port(); port != "" {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
@@ -84,6 +97,25 @@ func NormalizeCommunityURL(value string) (string, error) {
 		}
 	}
 	return value, nil
+}
+
+// communityURLASCIISpace is the white space NormalizeCommunityURL trims.
+const communityURLASCIISpace = " \t\n\r\f\v"
+
+// communityURLIPHost: the host is an IP address, or looks like one to a
+// browser (WHATWG "ends in a number": the last label is decimal digits or
+// 0x-hex), which browsers reject or rewrite. A community link names a host.
+func communityURLIPHost(ascii string) bool {
+	labels := strings.Split(strings.TrimSuffix(ascii, "."), ".")
+	last := labels[len(labels)-1]
+	if last == "" {
+		return false
+	}
+	if strings.Trim(last, "0123456789") == "" {
+		return true
+	}
+	lower := strings.ToLower(last)
+	return strings.HasPrefix(lower, "0x") && strings.Trim(lower[2:], "0123456789abcdef") == ""
 }
 
 // communityURLInvisible: format characters a browser may drop or that hide
