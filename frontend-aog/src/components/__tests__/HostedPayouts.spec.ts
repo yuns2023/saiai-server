@@ -64,6 +64,8 @@ function req(over: Partial<PayoutRequest> = {}): PayoutRequest {
     paid_at: null,
     refunded_at: null,
     cancelled_at: null,
+    quota_day: '2026-12-05',
+    claimed_quota_day: null,
     replayed: false,
     ...over
   }
@@ -245,7 +247,7 @@ describe('HostedPayouts (提现到钱包)', () => {
     await confirmDialog('确认提现')
     expect(payouts.create).toHaveBeenCalledTimes(1)
     const sent = payouts.create.mock.calls[0][0]
-    expect(sent).toMatchObject({ network: 'arbitrum-one', asset: 'USDC', amount: '20.5' })
+    expect(sent).toEqual({ request_id: expect.any(String), network: 'arbitrum-one', asset: 'USDC', amount: '20.5', destination_id: 1 })
     expect(sent.request_id).toMatch(UUID_RE)
     // Read again after the write (also when the record appeared and ended): at least once each.
     const after = [payouts.config, payouts.destinations, payouts.list].map((f) => f.mock.calls.length)
@@ -737,6 +739,57 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.find('[data-testid=payouts-addresses-unsure]').exists()).toBe(false)
   })
 
+  it('removing an address sends the version shown; a newer version on the server (DESTINATION_CHANGED) is reported and the list re-read', async () => {
+    setup({ dests: [dest({ id: 4 })] })
+    const w = await mountIt()
+    payouts.revokeDestination.mockRejectedValueOnce({ status: 409, reason: 'OWNER_PAYOUT_DESTINATION_CHANGED', message: 'x' })
+    const reads = payouts.destinations.mock.calls.length
+    await w.get('[data-testid=payouts-remove-arbitrum-one-USDC]').trigger('click')
+    await w.get('[data-testid=payouts-password]').setValue('pw')
+    payouts.destinations.mockResolvedValue({ items: [dest({ id: 5, address: '0x8ba1f109551bD432803012645Ac136ddd64DBA72' })], as_of: '2026-12-05T03:00:00Z' })
+    await confirmDialog('删除收款地址')
+    expect(payouts.revokeDestination).toHaveBeenCalledWith({ network: 'arbitrum-one', asset: 'USDC', destination_id: 4, password: 'pw', totp_code: '' })
+    expect(w.get('[data-testid=payouts-address-error]').text()).toContain('收款地址刚刚被修改')
+    expect(payouts.destinations.mock.calls.length).toBeGreaterThan(reads)
+    expect(w.get('[data-testid=payouts-address-arbitrum-one-USDC]').text()).toContain('0x8ba1f109551bD432803012645Ac136ddd64DBA72')
+  })
+
+  it('the quota day is always shown (claimed, else request day, else "—"); "届时处理" only for a later day', async () => {
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)
+    const cases: { r: PayoutRequest; text: string }[] = [
+      // Same day.
+      { r: req({ quota_day: day(0), claimed_quota_day: null }), text: `计入 ${day(0)} (UTC) 额度` },
+      // Requested yesterday, claimed today (moved to the claim day).
+      { r: req({ status: 'reserved', quota_day: day(-1), claimed_quota_day: day(0) }), text: `计入 ${day(0)} (UTC) 额度` },
+      // Both absent.
+      { r: req({ quota_day: null, claimed_quota_day: null }), text: '计入 — (UTC) 额度' },
+      // A waiting request counted on a later day.
+      { r: req({ status: 'reserved', quota_day: day(0), claimed_quota_day: day(1) }), text: `计入 ${day(1)} (UTC) 额度，届时处理` }
+    ]
+    for (const c of cases) {
+      setActivePinia(createPinia())
+      setup({ requests: [c.r] })
+      const w = await mountIt()
+      expect(w.get('[data-testid=payouts-open-quota-day]').text()).toBe(c.text)
+      expect(w.get('[data-testid=payouts-row-quota-day]').text()).toBe(c.text)
+      w.unmount()
+    }
+    // A final request keeps its day in the history, without "届时处理".
+    setActivePinia(createPinia())
+    setup({ requests: [req({ status: 'paid', quota_day: day(0), claimed_quota_day: day(1) })] })
+    const w = await mountIt()
+    expect(w.get('[data-testid=payouts-row-quota-day]').text()).toBe(`计入 ${day(1)} (UTC) 额度`)
+  })
+
+  it('a recorded submission without its address version cannot be retried (the server needs the version)', async () => {
+    localStorage.setItem(PENDING_KEY, JSON.stringify({ requestId: '11111111-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '30', address: '0x52908400098527886E0F7030069857D2E4169EE7' }))
+    setup({ requests: [] })
+    const w = await mountIt()
+    expect(w.find('[data-testid=payouts-pending-address-changed]').exists()).toBe(true)
+    expect((w.get('[data-testid=payouts-retry]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(payouts.create).not.toHaveBeenCalled()
+  })
+
   it('removing an address needs the password and re-reads the list', async () => {
     setup()
     const w = await mountIt()
@@ -749,7 +802,7 @@ describe('HostedPayouts (提现到钱包)', () => {
     await w.get('[data-testid=payouts-password]').setValue('pw')
     payouts.destinations.mockResolvedValue({ items: [], as_of: '2026-12-05T02:00:00Z' })
     await confirmDialog('删除收款地址')
-    expect(payouts.revokeDestination).toHaveBeenCalledWith({ network: 'arbitrum-one', asset: 'USDC', password: 'pw', totp_code: '' })
+    expect(payouts.revokeDestination).toHaveBeenCalledWith({ network: 'arbitrum-one', asset: 'USDC', destination_id: 1, password: 'pw', totp_code: '' })
     expect(w.get('[data-testid=payouts-addresses-empty]').exists()).toBe(true)
   })
 

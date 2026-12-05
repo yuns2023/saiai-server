@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/chain"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/mr-tron/base58"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -141,24 +142,42 @@ type payoutRepoStub struct {
 	OwnerPayoutRepository
 	set      []OwnerPayoutDestinationInput
 	revoked  int
+	revokeID []int64
 	creates  []OwnerPayoutCreateInput
 	dest     *OwnerPayoutDestination
 	existing *OwnerPayoutRequest
+	// existingFrom: the lookup (1-based) from which existing is visible
+	// (0 = always), to simulate a commit between two lookups.
+	existingFrom int
+	lookups      int
+	// lookupErrFrom: the lookup (1-based) from which the key lookup fails
+	// (0 = never).
+	lookupErrFrom int
+	// now is the database time CurrentDestination reports.
+	now time.Time
 }
 
 func (r *payoutRepoStub) GetPayoutRequestByKey(_ context.Context, _ int64, requestID string) (*OwnerPayoutRequest, error) {
-	if r.existing != nil && r.existing.RequestID == requestID {
+	r.lookups++
+	if r.lookupErrFrom > 0 && r.lookups >= r.lookupErrFrom {
+		return nil, errors.New("db down")
+	}
+	if r.existing != nil && r.existing.RequestID == requestID && r.lookups >= r.existingFrom {
 		cp := *r.existing
 		return &cp, nil
 	}
 	return nil, ErrOwnerPayoutNotFound
 }
 
-func (r *payoutRepoStub) CurrentDestination(context.Context, int64, string, string) (*OwnerPayoutDestination, error) {
+func (r *payoutRepoStub) CurrentDestination(context.Context, int64, string, string) (*OwnerPayoutDestination, time.Time, error) {
 	if r.dest == nil {
-		return nil, ErrOwnerPayoutNoDestination
+		return nil, time.Time{}, ErrOwnerPayoutNoDestination
 	}
-	return r.dest, nil
+	now := r.now
+	if now.IsZero() {
+		now = time.Unix(1_800_000_000, 0).UTC()
+	}
+	return r.dest, now, nil
 }
 
 func (r *payoutRepoStub) SetDestination(_ context.Context, in OwnerPayoutDestinationInput) (*OwnerPayoutDestination, *OwnerPayoutDestination, error) {
@@ -168,14 +187,16 @@ func (r *payoutRepoStub) SetDestination(_ context.Context, in OwnerPayoutDestina
 		TokenAccount: in.TokenAccount, CreatedAt: at, UsableAt: at.Add(24 * time.Hour)}, nil, nil
 }
 
-func (r *payoutRepoStub) RevokeDestination(_ context.Context, userID int64, network, asset string) (*OwnerPayoutDestination, error) {
+func (r *payoutRepoStub) RevokeDestination(_ context.Context, userID int64, network, asset string, expectedID int64) (*OwnerPayoutDestination, error) {
 	r.revoked++
-	return &OwnerPayoutDestination{ID: 1, UserID: userID, Network: network, Asset: asset, Address: "x"}, nil
+	r.revokeID = append(r.revokeID, expectedID)
+	return &OwnerPayoutDestination{ID: expectedID, UserID: userID, Network: network, Asset: asset, Address: "x"}, nil
 }
 
 func (r *payoutRepoStub) CreatePayoutRequest(_ context.Context, in OwnerPayoutCreateInput) (*OwnerPayoutRequest, error) {
 	r.creates = append(r.creates, in)
-	return &OwnerPayoutRequest{ID: 5, RequestID: in.RequestID, Network: in.Network, Asset: in.Asset, AmountCents: in.Amount.Cents, Status: OwnerPayoutStatusQueued}, nil
+	return &OwnerPayoutRequest{ID: 5, RequestID: in.RequestID, Network: in.Network, Asset: in.Asset, AmountCents: in.Amount.Cents, Status: OwnerPayoutStatusQueued,
+		DestinationID: in.ExpectedDestinationID, QuotaDay: "2026-12-05"}, nil
 }
 
 type payoutUsers struct{ user *User }
@@ -326,13 +347,23 @@ func TestOwnerPayoutSetDestinationReauth(t *testing.T) {
 	})
 	t.Run("revoke re-authenticates", func(t *testing.T) {
 		s, repo, _, email := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
-		_, err := s.RevokeDestination(ctx, 7, OwnerPayoutNetworkArbitrum, "USDC", OwnerPayoutReauth{Password: "wrong"})
+		_, err := s.RevokeDestination(ctx, 7, OwnerPayoutNetworkArbitrum, "USDC", 12, OwnerPayoutReauth{Password: "wrong"})
 		require.ErrorIs(t, err, ErrPasswordIncorrect)
 		require.Zero(t, repo.revoked)
-		_, err = s.RevokeDestination(ctx, 7, OwnerPayoutNetworkArbitrum, "USDC", OwnerPayoutReauth{Password: testPassword})
+		_, err = s.RevokeDestination(ctx, 7, OwnerPayoutNetworkArbitrum, "USDC", 12, OwnerPayoutReauth{Password: testPassword})
 		require.NoError(t, err)
 		require.Equal(t, 1, repo.revoked)
+		require.Equal(t, []int64{12}, repo.revokeID, "the expected version reaches the repository")
 		require.Len(t, email.sent, 1)
+	})
+	t.Run("revoke requires the expected version before re-authentication", func(t *testing.T) {
+		s, repo, totp, _ := newPayoutTestService(payoutTestUser(t, testPassword, true), nil)
+		for _, id := range []int64{0, -1} {
+			_, err := s.RevokeDestination(ctx, 7, OwnerPayoutNetworkArbitrum, "USDC", id, OwnerPayoutReauth{Password: testPassword, TOTPCode: "123456"})
+			require.ErrorIs(t, err, ErrOwnerPayoutInvalidRequest)
+		}
+		require.Zero(t, repo.revoked)
+		require.Empty(t, totp.codes, "no TOTP attempt is spent on an invalid request")
 	})
 }
 
@@ -413,28 +444,173 @@ func TestOwnerPayoutSolanaDestination(t *testing.T) {
 	})
 }
 
+func createReq(id, network, asset, amount string, destID int64) OwnerPayoutCreateRequest {
+	return OwnerPayoutCreateRequest{RequestID: id, Network: network, Asset: asset, Amount: amount, ExpectedDestinationID: destID}
+}
+
 func TestOwnerPayoutCreateRequestValidation(t *testing.T) {
 	ctx := context.Background()
 	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
 	repo.dest = &OwnerPayoutDestination{ID: 41, Network: OwnerPayoutNetworkArbitrum, Asset: "USDT", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"}
-	view, err := s.CreateRequest(ctx, 7, "9F1C2B9E-6F00-4E43-9C5A-111111111111", OwnerPayoutNetworkArbitrum, "USDT", "12.50")
+	view, err := s.CreateRequest(ctx, 7, createReq("9F1C2B9E-6F00-4E43-9C5A-111111111111", OwnerPayoutNetworkArbitrum, "USDT", "12.50", 41))
 	require.NoError(t, err)
 	require.Equal(t, "12.50", view.Amount)
+	require.NotNil(t, view.QuotaDay)
+	require.Equal(t, "2026-12-05", *view.QuotaDay)
+	require.Nil(t, view.ClaimedQuotaDay)
 	require.Equal(t, OwnerPayoutCreateInput{OwnerUserID: 7, RequestID: "9f1c2b9e-6f00-4e43-9c5a-111111111111", Network: OwnerPayoutNetworkArbitrum,
-		Asset: "USDT", Amount: OwnerPayoutAmount{Cents: 1250}, DestinationID: 41}, repo.creates[0])
+		Asset: "USDT", Amount: OwnerPayoutAmount{Cents: 1250}, ExpectedDestinationID: 41}, repo.creates[0])
 	for _, c := range []struct {
 		id, network, asset, amount string
+		dest                       int64
 		want                       error
 	}{
-		{"nope", OwnerPayoutNetworkArbitrum, "USDC", "10", ErrOwnerPayoutInvalidRequestID},
-		{"9f1c2b9e-6f00-4e43-9c5a-111111111111", "ethereum", "USDC", "10", ErrOwnerPayoutInvalidAsset},
-		{"9f1c2b9e-6f00-4e43-9c5a-111111111111", OwnerPayoutNetworkArbitrum, "DAI", "10", ErrOwnerPayoutInvalidAsset},
-		{"9f1c2b9e-6f00-4e43-9c5a-111111111111", OwnerPayoutNetworkArbitrum, "USDC", "9.999", ErrOwnerPayoutInvalidAmount},
+		{"nope", OwnerPayoutNetworkArbitrum, "USDC", "10", 41, ErrOwnerPayoutInvalidRequestID},
+		{"9f1c2b9e-6f00-4e43-9c5a-111111111111", "ethereum", "USDC", "10", 41, ErrOwnerPayoutInvalidAsset},
+		{"9f1c2b9e-6f00-4e43-9c5a-111111111111", OwnerPayoutNetworkArbitrum, "DAI", "10", 41, ErrOwnerPayoutInvalidAsset},
+		{"9f1c2b9e-6f00-4e43-9c5a-111111111111", OwnerPayoutNetworkArbitrum, "USDC", "9.999", 41, ErrOwnerPayoutInvalidAmount},
+		{"9f1c2b9e-6f00-4e43-9c5a-111111111111", OwnerPayoutNetworkArbitrum, "USDT", "10", 0, ErrOwnerPayoutInvalidRequest},
+		{"9f1c2b9e-6f00-4e43-9c5a-111111111111", OwnerPayoutNetworkArbitrum, "USDT", "10", -41, ErrOwnerPayoutInvalidRequest},
 	} {
-		_, err := s.CreateRequest(ctx, 7, c.id, c.network, c.asset, c.amount)
+		_, err := s.CreateRequest(ctx, 7, createReq(c.id, c.network, c.asset, c.amount, c.dest))
 		require.ErrorIs(t, err, c.want)
 	}
 	require.Len(t, repo.creates, 1)
+}
+
+// The address version the owner confirmed must be the current one before
+// anything else happens (no chain call, no create); a replay compares the
+// version as part of the payload.
+func TestOwnerPayoutCreateRequestExpectedDestination(t *testing.T) {
+	ctx := context.Background()
+	const id = "9f1c2b9e-6f00-4e43-9c5a-444444444444"
+	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
+	repo.dest = &OwnerPayoutDestination{ID: 41, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"}
+	_, err := s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", "10", 40))
+	require.ErrorIs(t, err, ErrOwnerPayoutDestChanged, "replaced since the owner saw it")
+	repo.dest = nil
+	_, err = s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", "10", 41))
+	require.ErrorIs(t, err, ErrOwnerPayoutDestChanged, "removed since the owner saw it")
+	require.Empty(t, repo.creates)
+
+	// Replay of a stored request: same version = the stored one; another
+	// version = conflict (never re-pointed).
+	repo.existing = &OwnerPayoutRequest{ID: 3, RequestID: id, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC", RequestedAmount: "1000",
+		DestinationID: 41, AmountCents: 1000, QuotaDay: "2026-12-04", ClaimedQuotaDay: ptrString("2026-12-05")}
+	view, err := s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", "10", 41))
+	require.NoError(t, err)
+	require.True(t, view.Replayed)
+	require.Equal(t, "2026-12-04", *view.QuotaDay)
+	require.Equal(t, "2026-12-05", *view.ClaimedQuotaDay)
+	_, err = s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", "10", 42))
+	require.ErrorIs(t, err, ErrOwnerPayoutConflict)
+	require.Empty(t, repo.creates)
+}
+
+func ptrString(v string) *string { return &v }
+
+// A retry racing its original: the key is not committed at the first
+// lookup, the original commits and the address is replaced before the
+// pre-check. The answer is the stored request (same payload) or a conflict
+// (other payload), never DESTINATION_CHANGED for a payout that exists.
+func TestOwnerPayoutCreateRequestRetryRacesOriginal(t *testing.T) {
+	ctx := context.Background()
+	const id = "9f1c2b9e-6f00-4e43-9c5a-555555555555"
+	for _, c := range []struct {
+		amount string
+		want   error
+	}{{"10", nil}, {"11", ErrOwnerPayoutConflict}} {
+		s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
+		repo.dest = &OwnerPayoutDestination{ID: 42, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"}
+		repo.existing = &OwnerPayoutRequest{ID: 3, RequestID: id, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC", RequestedAmount: "1000",
+			DestinationID: 41, AmountCents: 1000}
+		repo.existingFrom = 2
+		view, err := s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", c.amount, 41))
+		if c.want == nil {
+			require.NoError(t, err)
+			require.True(t, view.Replayed)
+			require.Equal(t, int64(3), view.ID)
+		} else {
+			require.ErrorIs(t, err, c.want)
+		}
+		require.Equal(t, 2, repo.lookups)
+		require.Empty(t, repo.creates)
+	}
+	// Nothing committed (the second lookup definitely misses): the refusal
+	// stands.
+	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
+	repo.dest = &OwnerPayoutDestination{ID: 42, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC"}
+	_, err := s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", "10", 41))
+	require.ErrorIs(t, err, ErrOwnerPayoutDestChanged)
+
+	// First lookup misses, the address is replaced, the second lookup
+	// fails: the outcome is unknown, so a retryable 5xx (the client keeps
+	// the request id), never DESTINATION_CHANGED.
+	s, repo, _, _ = newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
+	repo.dest = &OwnerPayoutDestination{ID: 42, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC"}
+	repo.lookupErrFrom = 2
+	_, err = s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", "10", 41))
+	require.ErrorIs(t, err, ErrOwnerPayoutUnavailable)
+	require.NotErrorIs(t, err, ErrOwnerPayoutDestChanged)
+	require.GreaterOrEqual(t, infraerrors.Code(err), 500, "not a definite refusal")
+	require.Equal(t, 2, repo.lookups)
+	require.Empty(t, repo.creates)
+}
+
+// A version still cooling by the database clock is refused before any RPC
+// call (the repository re-checks under the lock).
+func TestOwnerPayoutCreateRequestCoolingBeforeRPC(t *testing.T) {
+	ctx := context.Background()
+	usdc, _ := OwnerPayoutAsset(OwnerPayoutNetworkSolana, "USDC")
+	wallet := solanaWallet("payout-wallet")
+	ata, err := chain.SolanaATA(wallet, usdc.Contract, chain.SolanaTokenProgram)
+	require.NoError(t, err)
+	goodATA := &chain.SolanaAccount{Owner: chain.SolanaTokenProgram, Data: tokenAccountData(t, usdc.Contract, wallet, chain.SolanaTokenAccountInitialized)}
+	now := time.Unix(1_800_000_000, 0).UTC()
+	for _, c := range []struct {
+		usableAt time.Time
+		want     error
+		rpc      int
+	}{{now.Add(time.Second), ErrOwnerPayoutDestChanged, 0}, {now, nil, 2}} {
+		sol := &fakeSolanaAccounts{accounts: map[string]*chain.SolanaAccount{ata: goodATA}}
+		s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), sol)
+		repo.now = now
+		repo.dest = &OwnerPayoutDestination{ID: 9, Network: OwnerPayoutNetworkSolana, Asset: "USDC", Address: wallet, TokenAccount: &ata, UsableAt: c.usableAt}
+		_, err := s.CreateRequest(ctx, 7, createReq("9f1c2b9e-6f00-4e43-9c5a-666666666666", OwnerPayoutNetworkSolana, "USDC", "10", 9))
+		if c.want == nil {
+			require.NoError(t, err)
+			require.Len(t, repo.creates, 1)
+		} else {
+			require.ErrorIs(t, err, c.want)
+			require.Empty(t, repo.creates)
+		}
+		require.Len(t, sol.calls, c.rpc)
+	}
+}
+
+func TestOwnerPayoutCreateInputSamePayload(t *testing.T) {
+	in := OwnerPayoutCreateInput{Network: OwnerPayoutNetworkArbitrum, Asset: "USDC", Amount: OwnerPayoutAmount{Cents: 1000}, ExpectedDestinationID: 41}
+	stored := &OwnerPayoutRequest{Network: OwnerPayoutNetworkArbitrum, Asset: "USDC", RequestedAmount: "1000", DestinationID: 41}
+	require.True(t, in.SamePayload(stored))
+	for _, mutate := range []func(*OwnerPayoutRequest){
+		func(r *OwnerPayoutRequest) { r.DestinationID = 42 },
+		func(r *OwnerPayoutRequest) { r.RequestedAmount = "1001" },
+		func(r *OwnerPayoutRequest) { r.Asset = "USDT" },
+		func(r *OwnerPayoutRequest) { r.Network = OwnerPayoutNetworkSolana },
+	} {
+		other := *stored
+		mutate(&other)
+		require.False(t, in.SamePayload(&other))
+	}
+}
+
+func TestOwnerPayoutRequestViewDays(t *testing.T) {
+	v := ownerPayoutRequestView(&OwnerPayoutRequest{QuotaDay: "2026-12-04"})
+	require.Equal(t, "2026-12-04", *v.QuotaDay)
+	require.Nil(t, v.ClaimedQuotaDay)
+	v = ownerPayoutRequestView(&OwnerPayoutRequest{QuotaDay: "", ClaimedQuotaDay: ptrString("12/05/2026")})
+	require.Nil(t, v.QuotaDay, "absent")
+	require.Nil(t, v.ClaimedQuotaDay, "unreadable is absent, never a wrong day")
 }
 
 // B1: a Solana request re-checks the wallet and its canonical ATA before the
@@ -452,16 +628,26 @@ func TestOwnerPayoutCreateRequestSolanaRecheck(t *testing.T) {
 	create := func(sol *fakeSolanaAccounts, d *OwnerPayoutDestination) (*payoutRepoStub, error) {
 		s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), sol)
 		repo.dest = d
-		_, err := s.CreateRequest(ctx, 7, id, OwnerPayoutNetworkSolana, "USDC", "all")
+		_, err := s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkSolana, "USDC", "all", d.ID))
 		return repo, err
 	}
 
 	repo, err := create(nil, dest)
 	require.ErrorIs(t, err, ErrOwnerPayoutChainUnavailable, "no reader: fail closed")
 	require.Empty(t, repo.creates)
-	repo, err = create(&fakeSolanaAccounts{accounts: map[string]*chain.SolanaAccount{ata: goodATA}}, dest)
+	okSol := &fakeSolanaAccounts{accounts: map[string]*chain.SolanaAccount{ata: goodATA}}
+	repo, err = create(okSol, dest)
 	require.NoError(t, err)
-	require.Equal(t, int64(9), repo.creates[0].DestinationID)
+	require.Equal(t, int64(9), repo.creates[0].ExpectedDestinationID)
+	require.Equal(t, []string{wallet, ata}, okSol.calls, "the expected version's wallet and ATA are checked")
+	// A stale expected version never reaches the chain.
+	staleSol := &fakeSolanaAccounts{accounts: map[string]*chain.SolanaAccount{ata: goodATA}}
+	s0, repo0, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), staleSol)
+	repo0.dest = dest
+	_, err = s0.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkSolana, "USDC", "all", 8))
+	require.ErrorIs(t, err, ErrOwnerPayoutDestChanged)
+	require.Empty(t, staleSol.calls)
+	require.Empty(t, repo0.creates)
 	repo, err = create(&fakeSolanaAccounts{accounts: map[string]*chain.SolanaAccount{}}, dest)
 	require.ErrorIs(t, err, ErrOwnerPayoutTokenAccountMiss, "ATA closed since the address was set")
 	require.Empty(t, repo.creates)
@@ -480,14 +666,17 @@ func TestOwnerPayoutCreateRequestSolanaRecheck(t *testing.T) {
 	// Replay: no RPC (reader errors would surface), no new create.
 	sol := &fakeSolanaAccounts{err: errors.New("must not be called")}
 	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), sol)
-	repo.existing = &OwnerPayoutRequest{ID: 3, RequestID: id, Network: OwnerPayoutNetworkSolana, Asset: "USDC", RequestedAmount: "all", AmountCents: 1500}
-	view, err := s.CreateRequest(ctx, 7, id, OwnerPayoutNetworkSolana, "USDC", "all")
+	repo.existing = &OwnerPayoutRequest{ID: 3, RequestID: id, Network: OwnerPayoutNetworkSolana, Asset: "USDC", RequestedAmount: "all", AmountCents: 1500,
+		DestinationID: 9}
+	view, err := s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkSolana, "USDC", "all", 9))
 	require.NoError(t, err)
 	require.True(t, view.Replayed)
 	require.Equal(t, "15.00", view.Amount)
 	require.Empty(t, sol.calls)
 	require.Empty(t, repo.creates)
-	_, err = s.CreateRequest(ctx, 7, id, OwnerPayoutNetworkSolana, "USDC", "15")
+	_, err = s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkSolana, "USDC", "15", 9))
 	require.ErrorIs(t, err, ErrOwnerPayoutConflict)
+	_, err = s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkSolana, "USDC", "all", 10))
+	require.ErrorIs(t, err, ErrOwnerPayoutConflict, "another address version is another payload")
 	require.Empty(t, sol.calls)
 }

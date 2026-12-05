@@ -147,6 +147,24 @@ export function nextUtcMidnight(now = Date.now()): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1))
 }
 
+/** The UTC day whose site-wide limit the request counts toward: the claimed day, else the request day; null = absent. */
+export function quotaDay(r: Pick<PayoutRequest, 'quota_day' | 'claimed_quota_day'>): string | null {
+  return r.claimed_quota_day ?? r.quota_day ?? null
+}
+
+/**
+ * The later UTC day whose site-wide limit a waiting request (queued / reserved) counts toward: its claimed day, else
+ * the day it was created on, when that day is after today (UTC). null = nothing to say (not waiting, day absent, or
+ * not later than today).
+ */
+export function laterQuotaDay(r: Pick<PayoutRequest, 'status' | 'quota_day' | 'claimed_quota_day'>, now = Date.now()): string | null {
+  if (r.status !== 'queued' && r.status !== 'reserved') return null
+  const day = quotaDay(r)
+  if (!day) return null
+  const today = new Date(now).toISOString().slice(0, 10)
+  return day > today ? day : null
+}
+
 /* ---------- Errors ---------- */
 
 /** Every reason code a payout endpoint can answer with (backend service.ErrOwnerPayout*, re-auth and TOTP). */
@@ -180,6 +198,7 @@ export const PAYOUT_ERROR_CODES = [
   'OWNER_PAYOUT_NETWORK_FROZEN',
   'OWNER_PAYOUT_NOT_CANCELLABLE',
   'OWNER_PAYOUT_INVALID_QUERY',
+  'OWNER_PAYOUT_INVALID_REQUEST',
   'PASSWORD_REQUIRED',
   'PASSWORD_INCORRECT',
   'TOTP_INVALID_CODE',
@@ -221,6 +240,7 @@ const DEFINITE_CREATE: ReadonlySet<string> = new Set([
   'OWNER_PAYOUT_INVALID_ASSET',
   'OWNER_PAYOUT_INVALID_AMOUNT',
   'OWNER_PAYOUT_INVALID_REQUEST_ID',
+  'OWNER_PAYOUT_INVALID_REQUEST',
   'OWNER_PAYOUT_BELOW_MINIMUM',
   'OWNER_PAYOUT_ABOVE_MAXIMUM',
   'OWNER_PAYOUT_INSUFFICIENT',

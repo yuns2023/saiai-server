@@ -46,8 +46,13 @@ WORKDIR /app
 COPY sub2api /app/sub2api
 COPY backend/resources /app/resources
 
-# Create data directory
-RUN mkdir -p /app/data && chown -R sub2api:sub2api /app
+# Create data directory. Ownership as in ./Dockerfile: the gateway binary,
+# resources and data belong to sub2api; /app itself stays root's.
+RUN mkdir -p /app/data && chown -R sub2api:sub2api /app/sub2api /app/resources /app/data
+
+# The owner payout payer (runs as its own compose service), owned by root as
+# in ./Dockerfile, so the gateway user cannot replace it.
+COPY --chown=root:root cryptopay-payer /app/cryptopay-payer
 
 # Copy entrypoint script (fixes volume permissions then drops to sub2api)
 COPY deploy/docker-entrypoint.sh /app/docker-entrypoint.sh

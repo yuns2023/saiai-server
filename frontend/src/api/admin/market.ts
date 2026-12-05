@@ -170,6 +170,8 @@ export interface AdminOwnerPayoutDestination {
   id: number
   /** null = absent or unreadable (shown "—"). */
   user_id: number | null
+  /** Omitted by the server when empty: null (shown "—"). */
+  owner_email: string | null
   network: string
   asset: string
   address: string
@@ -241,6 +243,7 @@ function normalisePayoutDestination(d: Record<string, unknown>): AdminOwnerPayou
   return {
     id: Number(d.id),
     user_id: optId(d.user_id),
+    owner_email: optString(d.owner_email),
     network: typeof d.network === 'string' ? d.network : '',
     asset: typeof d.asset === 'string' ? d.asset : '',
     address: typeof d.address === 'string' ? d.address : '',

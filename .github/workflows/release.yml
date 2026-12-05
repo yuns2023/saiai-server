@@ -309,6 +309,29 @@ jobs:
           GITHUB_REPO_OWNER_LOWER: ${{ steps.lowercase.outputs.owner }}
           GITHUB_REPO_NAME: ${{ github.event.repository.name }}
 
+      # GoReleaser (OSS) builds and pushes the images in one run, so this smoke
+      # test runs right after the push, before the release is recorded: every
+      # architecture image must run the gateway and the owner payout payer as
+      # the runtime user. Production deploys use the main candidate images
+      # (Dockerfile / docker-publish.yml), which already ship the payer.
+      - name: Smoke-test released images
+        env:
+          IMAGE: ghcr.io/${{ steps.lowercase.outputs.owner }}/saiai-server
+          VERSION: ${{ needs.validate-release.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$SIMPLE_RELEASE" = "true" ]; then arches="amd64"; else arches="amd64 arm64"; fi
+          for arch in $arches; do
+            ref="${IMAGE}:${VERSION}-${arch}"
+            docker pull --platform "linux/${arch}" "$ref"
+            docker run --rm --network none --platform "linux/${arch}" --user sub2api --entrypoint /app/sub2api "$ref" --version
+            docker run --rm --network none --platform "linux/${arch}" --user sub2api --entrypoint /app/cryptopay-payer "$ref" help >/dev/null
+            owner=$(docker run --rm --network none --platform "linux/${arch}" --entrypoint /bin/sh "$ref" -c "stat -c %U /app/cryptopay-payer")
+            test "$owner" = "root"
+            echo "linux/${arch}: gateway and payer run as sub2api; payer owned by root"
+          done
+
       - name: Record release source
         env:
           RELEASE_COMMIT: ${{ needs.validate-release.outputs.commit }}

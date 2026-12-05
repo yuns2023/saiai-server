@@ -27,8 +27,29 @@ builds:
       - -X main.Date={{.Date}}
       - -X main.BuildType=release
 
+  # Owner payout payer (its own Go module, see Dockerfile). Linux only: it
+  # ships inside the image (/app/cryptopay-payer), not in the archives.
+  - id: cryptopay-payer
+    dir: backend/tools/cryptopay
+    main: ./cmd/cryptopay-payer
+    binary: cryptopay-payer
+    flags:
+      - -trimpath
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+
 archives:
   - id: default
+    # The gateway only; the payer is image-only.
+    ids:
+      - sub2api
     formats:
       - tar.gz
     name_template: >-
@@ -61,6 +82,9 @@ dockers:
     goarch: amd64
     image_templates:
       - "ghcr.io/{{ .Env.GITHUB_REPO_OWNER_LOWER }}/saiai-server:{{ .Version }}-amd64"
+    ids:
+      - sub2api
+      - cryptopay-payer
     dockerfile: Dockerfile.goreleaser
     use: buildx
     extra_files:
@@ -77,6 +101,9 @@ dockers:
     goarch: arm64
     image_templates:
       - "ghcr.io/{{ .Env.GITHUB_REPO_OWNER_LOWER }}/saiai-server:{{ .Version }}-arm64"
+    ids:
+      - sub2api
+      - cryptopay-payer
     dockerfile: Dockerfile.goreleaser
     use: buildx
     extra_files:

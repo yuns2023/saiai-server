@@ -164,7 +164,12 @@
         </p>
         <div class="overflow-x-auto">
           <DataTable :columns="destinationColumns" :data="destinations" :loading="destinationsLoading && !destinations.length" row-key="id">
-            <template #cell-owner="{ row }"><span class="text-sm">{{ row.user_id != null ? `#${row.user_id}` : '—' }}</span></template>
+            <template #cell-owner="{ row }">
+              <div class="text-sm">
+                <div class="font-medium text-gray-900 dark:text-white" data-testid="destination-owner-email">{{ row.owner_email || '—' }}</div>
+                <div class="text-xs text-gray-400">{{ row.user_id != null ? `#${row.user_id}` : '—' }}</div>
+              </div>
+            </template>
             <template #cell-chain="{ row }">
               <span class="whitespace-nowrap text-sm">{{ row.asset || '—' }} · {{ payoutNetworkLabel(row.network) }}</span>
             </template>
