@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -33,8 +34,13 @@ type usageViewsRepoStub struct {
 	recordsCalls   int
 	// authView / authErr: the authoritative read Usage() runs for every key.
 	// Default (nil) behaves as an ordinary, present key.
-	authView *usagestats.APIKeyAuthoritativeUsage
-	authErr  error
+	authView       *usagestats.APIKeyAuthoritativeUsage
+	authErr        error
+	resaleUsage    *usagestats.ResaleBuyerUsage
+	resaleUsageErr error
+	listLogs       []service.UsageLog
+	listErr        error
+	listFilters    usagestats.UsageLogFilters
 }
 
 func (r *usageViewsRepoStub) GetAPIKeyAuthoritativeUsage(_ context.Context, _ int64) (*usagestats.APIKeyAuthoritativeUsage, error) {
@@ -45,6 +51,24 @@ func (r *usageViewsRepoStub) GetAPIKeyAuthoritativeUsage(_ context.Context, _ in
 		return r.authView, nil
 	}
 	return &usagestats.APIKeyAuthoritativeUsage{Found: true}, nil
+}
+
+func (r *usageViewsRepoStub) GetAPIKeyResaleUsage(_ context.Context, _ int64, _, _ time.Time) (*usagestats.ResaleBuyerUsage, error) {
+	if r.resaleUsageErr != nil {
+		return nil, r.resaleUsageErr
+	}
+	if r.resaleUsage != nil {
+		return r.resaleUsage, nil
+	}
+	return &usagestats.ResaleBuyerUsage{}, nil
+}
+
+func (r *usageViewsRepoStub) ListWithFilters(_ context.Context, _ pagination.PaginationParams, f usagestats.UsageLogFilters) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	r.listFilters = f
+	if r.listErr != nil {
+		return nil, nil, r.listErr
+	}
+	return r.listLogs, &pagination.PaginationResult{Total: int64(len(r.listLogs)), Page: 1, PageSize: 10, Pages: 1}, nil
 }
 
 func (r *usageViewsRepoStub) GetUserUsageAnalytics(_ context.Context, q usagestats.UsageAnalyticsQuery) (*usagestats.UsageAnalyticsResult, error) {
