@@ -125,6 +125,8 @@ export interface SystemSettings {
   client_setup_command: string
   // AOG Key page: one-time AITP install codes instead of the full command (default off)
   aitp_install_code_enabled: boolean
+  // Public status page GET /api/v1/status (default off = 404)
+  status_page_enabled: boolean
   // Hosted self-onboarding (users submit their own Claude setup-token account; admin approves)
   hosted_self_onboard_enabled: boolean
   /** Proxy used to exchange the code when the applicant gives none; 0 = none (then the applicant must give one). */
@@ -230,6 +232,7 @@ export interface UpdateSettingsRequest {
   client_brand_name?: string
   client_setup_command?: string
   aitp_install_code_enabled?: boolean
+  status_page_enabled?: boolean
   hosted_self_onboard_enabled?: boolean
   hosted_self_onboard_exchange_proxy_id?: number
   hosted_self_fee_rate?: number
@@ -396,6 +399,32 @@ export async function updateChatGPTBillingSettings(
   return data
 }
 
+/**
+ * Notice published on the public status page (own route: an ordinary
+ * settings save never writes it). Bounds are UTC ISO strings; null = open.
+ */
+export interface StatusNotice {
+  text: string
+  starts_at: string | null
+  ends_at: string | null
+}
+
+export const STATUS_NOTICE_MAX_CHARS = 500
+
+export async function getStatusNotice(): Promise<StatusNotice | null> {
+  const { data } = await apiClient.get<StatusNotice | null>('/admin/settings/status-notice')
+  return data ?? null
+}
+
+export async function updateStatusNotice(notice: StatusNotice): Promise<StatusNotice> {
+  const { data } = await apiClient.put<StatusNotice>('/admin/settings/status-notice', notice)
+  return data
+}
+
+export async function clearStatusNotice(): Promise<void> {
+  await apiClient.delete('/admin/settings/status-notice')
+}
+
 export const settingsAPI = {
   getSettings,
   updateSettings,
@@ -407,7 +436,10 @@ export const settingsAPI = {
   getOverloadCooldownSettings,
   updateOverloadCooldownSettings,
   getChatGPTBillingSettings,
-  updateChatGPTBillingSettings
+  updateChatGPTBillingSettings,
+  getStatusNotice,
+  updateStatusNotice,
+  clearStatusNotice
 }
 
 export default settingsAPI

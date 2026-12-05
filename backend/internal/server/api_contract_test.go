@@ -625,6 +625,7 @@ func TestAPIContracts(t *testing.T) {
 					"client_brand_name": "",
 					"client_setup_command": "",
 					"aitp_install_code_enabled": false,
+					"status_page_enabled": false,
 					"custom_menu_items": []
 				}
 			}`,

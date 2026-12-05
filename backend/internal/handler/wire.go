@@ -133,6 +133,7 @@ func ProvideHandlers(
 	paymentWebhookHandler *PaymentWebhookHandler,
 	cryptoPayHandler *CryptoPayHandler,
 	aitpInstallCodeHandler *AITPInstallCodeHandler,
+	statusHandler *StatusHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 ) *Handlers {
@@ -159,6 +160,7 @@ func ProvideHandlers(
 		CryptoPay:      cryptoPayHandler,
 
 		AITPInstallCode:   aitpInstallCodeHandler,
+		Status:            statusHandler,
 		HostedSelfOnboard: hostedSelfOnboardHandler,
 		MarketListing:     marketListingHandler,
 		MarketEarnings:    marketEarningsHandler,
@@ -190,6 +192,7 @@ var ProviderSet = wire.NewSet(
 	NewPaymentWebhookHandler,
 	NewCryptoPayHandler,
 	NewAITPInstallCodeHandler,
+	NewStatusHandler,
 	ProvideSettingHandler,
 
 	// Admin handlers

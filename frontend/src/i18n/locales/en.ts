@@ -5792,6 +5792,23 @@ export default {
         aitpInstallCode: 'One-time install codes on the Key page',
         aitpInstallCodeHint:
           'When on, the Key page of the new user UI (AOG) shows a short one-time command (valid for 10 minutes, works once); the full command stays available. Requires a valid http(s) API Base URL above, otherwise no code can be generated.',
+        statusPage: 'Public status page',
+        statusPageHint:
+          'When on, /status and GET /api/v1/status show, per free-pricing plan, whether a new device can be added right now (no counts, prices or account details). Off: the address answers 404.',
+        statusNotice: 'Published on the public status page',
+        statusNoticeHint:
+          'Plain text shown on the public status page while its window is open (start inclusive, end exclusive; empty = open). Saved on its own: the Save button of this page does not change it.',
+        statusNoticePlaceholder: 'e.g. Planned maintenance tonight 22:00–23:00 UTC',
+        statusNoticeStartsAt: 'Show from (optional)',
+        statusNoticeEndsAt: 'Show until (optional)',
+        statusNoticeWindowHint: 'Times are in your browser\'s local time and stored in UTC.',
+        statusNoticeClear: 'Remove notice',
+        statusNoticePublish: 'Publish notice',
+        statusNoticeSaved: 'Status page notice published',
+        statusNoticeCleared: 'Status page notice removed',
+        statusNoticeTextRequired: 'Enter the notice text',
+        statusNoticeWindowInvalid: 'The start must be before the end',
+        statusNoticeCorrupt: 'The stored notice is not valid and is not shown. Remove it, then publish again.',
         apiEndpoints: 'API routes',
         apiEndpointsHint: 'When configured, users receive an enabled route at random when using a key and can switch manually. The default API URL is used when empty.',
         apiEndpointsEmpty: 'No additional routes configured; the default API URL will be used.',

@@ -296,6 +296,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyMaintenanceModeEnabled,
 		SettingKeyMaintenanceMessage,
 		SettingKeyAITPInstallCodeEnabled,
+		SettingKeyStatusPageEnabled,
 	}
 
 	settings, err := s.settingRepo.GetMultiple(ctx, keys)
@@ -349,6 +350,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		MaintenanceModeEnabled:           settings[SettingKeyMaintenanceModeEnabled] == "true",
 		MaintenanceMessage:               maintenanceMessage(settings[SettingKeyMaintenanceMessage]),
 		AITPInstallCodeEnabled:           settings[SettingKeyAITPInstallCodeEnabled] == "true",
+		StatusPageEnabled:                settings[SettingKeyStatusPageEnabled] == "true",
 	}, nil
 }
 
@@ -409,6 +411,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		MaintenanceModeEnabled           bool            `json:"maintenance_mode_enabled"`
 		MaintenanceMessage               string          `json:"maintenance_message,omitempty"`
 		AITPInstallCodeEnabled           bool            `json:"aitp_install_code_enabled"`
+		StatusPageEnabled                bool            `json:"status_page_enabled"`
 		Version                          string          `json:"version,omitempty"`
 	}{
 		RegistrationEnabled:              settings.RegistrationEnabled,
@@ -442,6 +445,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		MaintenanceModeEnabled:           settings.MaintenanceModeEnabled,
 		MaintenanceMessage:               maintenanceMessage(settings.MaintenanceMessage),
 		AITPInstallCodeEnabled:           settings.AITPInstallCodeEnabled,
+		StatusPageEnabled:                settings.StatusPageEnabled,
 		Version:                          s.version,
 	}, nil
 }
@@ -713,6 +717,9 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 	updates[SettingKeyClientBrandName] = clientBrandName
 	updates[SettingKeyClientSetupCommand] = clientSetupCommand
 	updates[SettingKeyAITPInstallCodeEnabled] = strconv.FormatBool(settings.AITPInstallCodeEnabled)
+	if settings.StatusPageEnabledWrite {
+		updates[SettingKeyStatusPageEnabled] = strconv.FormatBool(settings.StatusPageEnabled)
+	}
 
 	err = s.settingRepo.SetMultiple(ctx, updates)
 	if err == nil {
@@ -1066,6 +1073,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		ClientBrandName:                  strings.TrimSpace(settings[SettingKeyClientBrandName]),
 		ClientSetupCommand:               strings.TrimSpace(settings[SettingKeyClientSetupCommand]),
 		AITPInstallCodeEnabled:           settings[SettingKeyAITPInstallCodeEnabled] == "true",
+		StatusPageEnabled:                settings[SettingKeyStatusPageEnabled] == "true",
 	}
 	applyRedeemPurchaseSystemSettings(result, settings)
 	applyHostedSelfOnboardSystemSettings(result, settings)

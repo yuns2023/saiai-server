@@ -5949,6 +5949,23 @@ export default {
         aitpInstallCode: 'Key 页面使用一次性安装码',
         aitpInstallCodeHint:
           '开启后，新版用户界面（AOG）的 Key 页面显示一条一次性短命令（10 分钟内有效，只能使用一次），完整命令仍可展开使用。需要上面的 API 端点地址填写为有效的 http(s) 地址，否则无法生成安装码。',
+        statusPage: '公开状态页',
+        statusPageHint:
+          '开启后，/status 页面和 GET /api/v1/status 按自由定价套餐显示当前能否接入新设备（不显示数量、价格或账号信息）。关闭时该地址返回 404。',
+        statusNotice: '发布在公开状态页上的公告',
+        statusNoticeHint:
+          '纯文本，在展示时段内显示在公开状态页上（含开始时间、不含结束时间；留空表示不限）。单独保存：本页的“保存”按钮不会修改它。',
+        statusNoticePlaceholder: '例如：今晚 22:00–23:00（UTC）例行维护',
+        statusNoticeStartsAt: '开始显示（可选）',
+        statusNoticeEndsAt: '结束显示（可选）',
+        statusNoticeWindowHint: '时间按浏览器本地时间填写，以 UTC 保存。',
+        statusNoticeClear: '撤下公告',
+        statusNoticePublish: '发布公告',
+        statusNoticeSaved: '状态页公告已发布',
+        statusNoticeCleared: '状态页公告已撤下',
+        statusNoticeTextRequired: '请填写公告内容',
+        statusNoticeWindowInvalid: '开始时间必须早于结束时间',
+        statusNoticeCorrupt: '已保存的公告无效，不会显示。请撤下后重新发布。',
         apiBaseUrlPlaceholder: 'https://api.example.com',
         apiEndpoints: 'API 线路',
         apiEndpointsHint: '配置后，用户在“使用密钥”时会随机获得一条启用线路，也可以手动切换。未配置时使用默认 API 地址。',

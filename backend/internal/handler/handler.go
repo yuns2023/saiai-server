@@ -65,6 +65,8 @@ type Handlers struct {
 	CryptoPay      *CryptoPayHandler
 	// AITPInstallCode serves one-time install codes (/api/v1/keys/:id/install-code, /i/:code).
 	AITPInstallCode *AITPInstallCodeHandler
+	// Status serves the public status page (/api/v1/status).
+	Status *StatusHandler
 	// HostedSelfOnboard: hosting applications and owner pause/withdraw (P2c).
 	HostedSelfOnboard *HostedSelfOnboardHandler
 	// MarketListing: owner side of the sharing market (P3a).

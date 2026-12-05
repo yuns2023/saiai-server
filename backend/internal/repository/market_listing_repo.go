@@ -153,71 +153,84 @@ const marketAccountColumns = `id, platform, type, extra, concurrency, status, sc
 	session_window_end`
 
 func scanMarketAccount(ctx context.Context, q sqlQueryer, query string, args ...any) (*service.Account, error) {
-	var (
-		a                                       service.Account
-		extra                                   []byte
-		owner                                   sql.NullInt64
-		paused                                  sql.NullTime
-		withdrawn                               sql.NullTime
-		proxyID                                 sql.NullInt64
-		proxyStat                               sql.NullString
-		proxyHost                               sql.NullString
-		tempUntil, rateReset, overload, expires sql.NullTime
-		autoPause                               sql.NullBool
-		creds                                   []byte
-		users, keys                             pq.Int64Array
-		sessionEnd                              sql.NullTime
-	)
-	if err := scanSingleRow(ctx, q, query, args, &a.ID, &a.Platform, &a.Type, &extra, &a.Concurrency,
-		&a.Status, &a.Schedulable, &owner, &paused, &withdrawn, &a.SelfOnboarded, &proxyID, &proxyStat, &proxyHost,
-		&tempUntil, &rateReset, &overload, &expires, &autoPause, &creds, &users, &keys, &sessionEnd); err != nil {
+	var row marketAccountRow
+	if err := scanSingleRow(ctx, q, query, args, row.dest()...); err != nil {
 		return nil, err
 	}
+	return row.account()
+}
+
+// marketAccountRow scans one row of marketAccountColumns (single-row reads
+// above, the status page's batch read in status_supply_repo.go).
+type marketAccountRow struct {
+	a                                       service.Account
+	extra                                   []byte
+	owner                                   sql.NullInt64
+	paused                                  sql.NullTime
+	withdrawn                               sql.NullTime
+	proxyID                                 sql.NullInt64
+	proxyStat                               sql.NullString
+	proxyHost                               sql.NullString
+	tempUntil, rateReset, overload, expires sql.NullTime
+	autoPause                               sql.NullBool
+	creds                                   []byte
+	users, keys                             pq.Int64Array
+	sessionEnd                              sql.NullTime
+}
+
+func (r *marketAccountRow) dest() []any {
+	return []any{&r.a.ID, &r.a.Platform, &r.a.Type, &r.extra, &r.a.Concurrency,
+		&r.a.Status, &r.a.Schedulable, &r.owner, &r.paused, &r.withdrawn, &r.a.SelfOnboarded, &r.proxyID, &r.proxyStat, &r.proxyHost,
+		&r.tempUntil, &r.rateReset, &r.overload, &r.expires, &r.autoPause, &r.creds, &r.users, &r.keys, &r.sessionEnd}
+}
+
+func (r *marketAccountRow) account() (*service.Account, error) {
+	a := r.a
 	// Scheduling facts (Account.IsSchedulable) and the carpool allowlists
 	// (accountAllowsUser) for the market admission re-checks; the 5h window
 	// end for the owner view's upstream windows.
 	for _, f := range []struct {
 		src sql.NullTime
 		dst **time.Time
-	}{{tempUntil, &a.TempUnschedulableUntil}, {rateReset, &a.RateLimitResetAt}, {overload, &a.OverloadUntil}, {expires, &a.ExpiresAt}, {sessionEnd, &a.SessionWindowEnd}} {
+	}{{r.tempUntil, &a.TempUnschedulableUntil}, {r.rateReset, &a.RateLimitResetAt}, {r.overload, &a.OverloadUntil}, {r.expires, &a.ExpiresAt}, {r.sessionEnd, &a.SessionWindowEnd}} {
 		if f.src.Valid {
 			v := f.src.Time
 			*f.dst = &v
 		}
 	}
-	a.AutoPauseOnExpired = autoPause.Bool
-	if len(creds) > 0 {
-		if err := json.Unmarshal(creds, &a.Credentials); err != nil {
+	a.AutoPauseOnExpired = r.autoPause.Bool
+	if len(r.creds) > 0 {
+		if err := json.Unmarshal(r.creds, &a.Credentials); err != nil {
 			return nil, err
 		}
 	}
-	a.CarpoolUserIDs = []int64(users)
-	for _, id := range keys {
+	a.CarpoolUserIDs = []int64(r.users)
+	for _, id := range r.keys {
 		a.CarpoolAPIKeys = append(a.CarpoolAPIKeys, service.CarpoolAPIKeyRef{ID: id})
 	}
 	// Live proxy (same facts as the scheduling proxy predicate).
-	if proxyID.Valid {
-		id := proxyID.Int64
+	if r.proxyID.Valid {
+		id := r.proxyID.Int64
 		a.ProxyID = &id
-		if proxyStat.Valid {
-			a.Proxy = &service.Proxy{ID: id, Status: proxyStat.String, Host: proxyHost.String}
+		if r.proxyStat.Valid {
+			a.Proxy = &service.Proxy{ID: id, Status: r.proxyStat.String, Host: r.proxyHost.String}
 		}
 	}
-	if len(extra) > 0 {
-		if err := json.Unmarshal(extra, &a.Extra); err != nil {
+	if len(r.extra) > 0 {
+		if err := json.Unmarshal(r.extra, &a.Extra); err != nil {
 			return nil, err
 		}
 	}
-	if owner.Valid {
-		v := owner.Int64
+	if r.owner.Valid {
+		v := r.owner.Int64
 		a.OwnerUserID = &v
 	}
-	if paused.Valid {
-		v := paused.Time
+	if r.paused.Valid {
+		v := r.paused.Time
 		a.OwnerPausedAt = &v
 	}
-	if withdrawn.Valid {
-		v := withdrawn.Time
+	if r.withdrawn.Valid {
+		v := r.withdrawn.Time
 		a.OwnerWithdrawRequestedAt = &v
 	}
 	return &a, nil
