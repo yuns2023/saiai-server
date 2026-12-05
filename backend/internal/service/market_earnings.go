@@ -22,7 +22,13 @@ import (
 // At database time t (read after the wallet lock):
 //
 //	available = Σ accrue(available_at ≤ t) + Σ reverse(available_at ≤ t) + Σ convert
+//	            + Σ payout + Σ payout_refund
 //	frozen    = Σ accrue(available_at > t)  + Σ reverse(available_at > t)
+//
+// payout (< 0) and payout_refund (> 0) are owner payouts (market_payouts.go,
+// migration 141). Once a payout row exists the server must never run a
+// binary that leaves them out of available (it would let the owner convert
+// the paid-out money again).
 //
 // A reverse copies its accrue's available_at, so both always fall in the
 // same bucket. Freezing needs no job: an accrue becomes available when the
@@ -87,6 +93,9 @@ type OwnerEarningBalances struct {
 	Converted decimal.Decimal // positive total converted to balance
 	Reversed  decimal.Decimal // positive total reversed
 	Accrued   decimal.Decimal
+	// PayoutNet: positive net amount moved out by payouts
+	// (−(Σ payout + Σ payout_refund)); pending and paid payouts included.
+	PayoutNet decimal.Decimal
 	AsOf      time.Time
 }
 
@@ -109,6 +118,8 @@ type OwnerEarningEntry struct {
 	// AskRate: the locked ask of the sale behind an accrue (free pricing;
 	// nil for fixed tiers and other entry kinds).
 	AskRate *decimal.Decimal
+	// PayoutRequestID: the payout request of a payout / payout_refund row.
+	PayoutRequestID *int64
 }
 
 // OwnerEarningConvertInput is a validated conversion request.
@@ -166,6 +177,8 @@ type AdminOwnerEarningSummary struct {
 	ConvertedTotal string `json:"converted_total"`
 	ReversedTotal  string `json:"reversed_total"`
 	AccruedTotal   string `json:"accrued_total"`
+	// PayoutTotal: net amount moved out by payouts (pending + paid).
+	PayoutTotal string `json:"payout_total"`
 }
 
 // OwnerEarningRepository is the ledger store.
@@ -266,6 +279,8 @@ type OwnerEarningsView struct {
 	ConvertedTotal string    `json:"converted_total"`
 	MinConvert     string    `json:"min_convert"`
 	AsOf           time.Time `json:"as_of"`
+	// PayoutTotal: net amount moved out by payouts (pending + paid).
+	PayoutTotal string `json:"payout_total"`
 }
 
 // OwnerEarningEntryView is one row of GET /api/v1/hosted/earnings/entries:
@@ -283,6 +298,8 @@ type OwnerEarningEntryView struct {
 	// AskRate: the locked ask of the sale (free pricing; decimal string,
 	// null otherwise). Never the buyer's cap.
 	AskRate *string `json:"ask_rate"`
+	// PayoutRequestID: the payout request of a payout / payout_refund row.
+	PayoutRequestID *int64 `json:"payout_request_id"`
 }
 
 type OwnerEarningEntriesPage struct {
@@ -400,6 +417,7 @@ func (s *OwnerEarningService) Summary(ctx context.Context, ownerUserID int64) (*
 		ConvertedTotal: b.Converted.String(),
 		MinConvert:     minConvert.String(),
 		AsOf:           b.AsOf,
+		PayoutTotal:    b.PayoutNet.String(),
 	}, nil
 }
 
@@ -424,6 +442,8 @@ func ownerEarningEntryView(e OwnerEarningEntry) OwnerEarningEntryView {
 		AccountID:   e.AccountID,
 		Model:       e.Model,
 		AskRate:     MarketRateString(e.AskRate),
+
+		PayoutRequestID: e.PayoutRequestID,
 	}
 }
 

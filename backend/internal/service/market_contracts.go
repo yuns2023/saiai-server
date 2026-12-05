@@ -175,6 +175,10 @@ const (
 	OwnerEarningEntryAccrue  = "accrue"
 	OwnerEarningEntryReverse = "reverse"
 	OwnerEarningEntryConvert = "convert"
+	// Owner payouts (migration 141): payout < 0 debits a payout request;
+	// payout_refund > 0 returns it (cancelled / refunded request).
+	OwnerEarningEntryPayout       = "payout"
+	OwnerEarningEntryPayoutRefund = "payout_refund"
 )
 
 // RedeemTypeMarketEarning is the redeem_codes history type of an earnings →

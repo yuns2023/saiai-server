@@ -146,19 +146,29 @@ func lockOwnerWalletsTx(ctx context.Context, tx *sql.Tx, owners []int64) (time.T
 	return now, nil
 }
 
+// The balance buckets at $2 (see service/market_earnings.go). Every kind
+// lands in exactly one of them: accrue/reverse by available_at, convert /
+// payout / payout_refund always in available. AdminSummaries uses the same
+// filters.
+const (
+	ownerEarningFrozenFilter    = `kind IN ('accrue', 'reverse') AND available_at > $2`
+	ownerEarningAvailableFilter = `(kind IN ('accrue', 'reverse') AND available_at <= $2) OR kind IN ('convert', 'payout', 'payout_refund')`
+)
+
 // ownerEarningBalancesAt sums one owner's ledger at t (one statement).
 func ownerEarningBalancesAt(ctx context.Context, q sqlQueryer, ownerUserID int64, t time.Time) (*service.OwnerEarningBalances, error) {
-	var frozen, available, converted, reversed, accrued string
+	var frozen, available, converted, reversed, accrued, payout string
 	err := scanSingleRow(ctx, q, `
 		SELECT
-			COALESCE(SUM(amount) FILTER (WHERE kind IN ('accrue', 'reverse') AND available_at > $2), 0)::text,
-			COALESCE(SUM(amount) FILTER (WHERE (kind IN ('accrue', 'reverse') AND available_at <= $2) OR kind = 'convert'), 0)::text,
+			COALESCE(SUM(amount) FILTER (WHERE `+ownerEarningFrozenFilter+`), 0)::text,
+			COALESCE(SUM(amount) FILTER (WHERE `+ownerEarningAvailableFilter+`), 0)::text,
 			COALESCE(-SUM(amount) FILTER (WHERE kind = 'convert'), 0)::text,
 			COALESCE(-SUM(amount) FILTER (WHERE kind = 'reverse'), 0)::text,
-			COALESCE(SUM(amount) FILTER (WHERE kind = 'accrue'), 0)::text
+			COALESCE(SUM(amount) FILTER (WHERE kind = 'accrue'), 0)::text,
+			COALESCE(-SUM(amount) FILTER (WHERE kind IN ('payout', 'payout_refund')), 0)::text
 		FROM owner_earning_entries
 		WHERE owner_user_id = $1
-	`, []any{ownerUserID, t}, &frozen, &available, &converted, &reversed, &accrued)
+	`, []any{ownerUserID, t}, &frozen, &available, &converted, &reversed, &accrued, &payout)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +176,7 @@ func ownerEarningBalancesAt(ctx context.Context, q sqlQueryer, ownerUserID int64
 	for _, f := range []struct {
 		dst *decimal.Decimal
 		raw string
-	}{{&out.Frozen, frozen}, {&out.Available, available}, {&out.Converted, converted}, {&out.Reversed, reversed}, {&out.Accrued, accrued}} {
+	}{{&out.Frozen, frozen}, {&out.Available, available}, {&out.Converted, converted}, {&out.Reversed, reversed}, {&out.Accrued, accrued}, {&out.PayoutNet, payout}} {
 		v, err := decimal.NewFromString(f.raw)
 		if err != nil {
 			return nil, fmt.Errorf("parse ledger sum: %w", err)
@@ -197,6 +207,12 @@ func (r *ownerEarningRepository) ListEntries(ctx context.Context, ownerUserID, b
 			CASE
 				WHEN x.kind = 'convert' THEN 'converted'
 				WHEN x.kind = 'reverse' THEN 'reversed'
+				WHEN x.kind = 'payout_refund' THEN 'refund'
+				WHEN x.kind = 'payout' THEN CASE
+					WHEN pr.status = 'paid' THEN 'paid'
+					WHEN pr.status IN ('cancelled', 'refunded') THEN 'refunded'
+					ELSE 'payout_pending'
+				END
 				WHEN EXISTS (SELECT 1 FROM owner_earning_entries r
 					WHERE r.kind = 'reverse' AND r.reverses_entry_id = x.id) THEN 'reversed'
 				WHEN x.available_at > statement_timestamp() THEN 'frozen'
@@ -204,8 +220,11 @@ func (r *ownerEarningRepository) ListEntries(ctx context.Context, ownerUserID, b
 			END,
 			ev.account_id, l.model, x.settlement_event_id, x.reverses_entry_id, x.convert_request_id,
 			x.admin_user_id, x.note,
-			CASE WHEN ma.pricing_mode = 'ask' THEN ma.ask_rate::text END
+			CASE WHEN ma.pricing_mode = 'ask' THEN ma.ask_rate::text END,
+			pr.id
 		FROM owner_earning_entries x
+		LEFT JOIN owner_payout_requests pr ON x.kind IN ('payout', 'payout_refund')
+			AND pr.payout_entry_id = CASE WHEN x.kind = 'payout' THEN x.id ELSE x.reverses_entry_id END
 		LEFT JOIN usage_settlement_events ev ON ev.id = x.settlement_event_id
 		LEFT JOIN market_admissions ma ON ma.id = ev.admission_id
 		LEFT JOIN LATERAL (
@@ -226,10 +245,10 @@ func (r *ownerEarningRepository) ListEntries(ctx context.Context, ownerUserID, b
 		var e service.OwnerEarningEntry
 		var amount string
 		var availableAt sql.NullTime
-		var accountID, eventID, reversesID, adminID sql.NullInt64
+		var accountID, eventID, reversesID, adminID, payoutID sql.NullInt64
 		var model, requestID, note, askRate sql.NullString
 		if err := rows.Scan(&e.ID, &e.OwnerUserID, &e.Kind, &amount, &availableAt, &e.CreatedAt, &e.Status,
-			&accountID, &model, &eventID, &reversesID, &requestID, &adminID, &note, &askRate); err != nil {
+			&accountID, &model, &eventID, &reversesID, &requestID, &adminID, &note, &askRate, &payoutID); err != nil {
 			return nil, err
 		}
 		if e.Amount, err = decimal.NewFromString(amount); err != nil {
@@ -247,6 +266,7 @@ func (r *ownerEarningRepository) ListEntries(ctx context.Context, ownerUserID, b
 		e.ConvertRequestID = nullStringPtr(requestID)
 		e.Note = nullStringPtr(note)
 		e.AskRate = marketRateFromNull(askRate)
+		e.PayoutRequestID = nullInt64Ptr(payoutID)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -678,17 +698,18 @@ func (r *ownerEarningRepository) AdminSummaries(ctx context.Context, ownerUserID
 	rows, err := tx.QueryContext(ctx, `
 		WITH s AS (
 			SELECT owner_user_id,
-				COALESCE(SUM(amount) FILTER (WHERE kind IN ('accrue', 'reverse') AND available_at > $2), 0) AS frozen,
-				COALESCE(SUM(amount) FILTER (WHERE (kind IN ('accrue', 'reverse') AND available_at <= $2) OR kind = 'convert'), 0) AS available,
+				COALESCE(SUM(amount) FILTER (WHERE `+ownerEarningFrozenFilter+`), 0) AS frozen,
+				COALESCE(SUM(amount) FILTER (WHERE `+ownerEarningAvailableFilter+`), 0) AS available,
 				COALESCE(-SUM(amount) FILTER (WHERE kind = 'convert'), 0) AS converted,
 				COALESCE(-SUM(amount) FILTER (WHERE kind = 'reverse'), 0) AS reversed,
-				COALESCE(SUM(amount) FILTER (WHERE kind = 'accrue'), 0) AS accrued
+				COALESCE(SUM(amount) FILTER (WHERE kind = 'accrue'), 0) AS accrued,
+				COALESCE(-SUM(amount) FILTER (WHERE kind IN ('payout', 'payout_refund')), 0) AS payout
 			FROM owner_earning_entries
 			WHERE ($1::bigint IS NULL OR owner_user_id = $1)
 			GROUP BY owner_user_id
 		)
 		SELECT s.owner_user_id, COALESCE(u.email, ''), s.frozen::text, s.available::text, s.converted::text,
-			s.reversed::text, s.accrued::text
+			s.reversed::text, s.accrued::text, s.payout::text
 		FROM s LEFT JOIN users u ON u.id = s.owner_user_id
 		ORDER BY s.owner_user_id
 		LIMIT $3 OFFSET $4
@@ -700,10 +721,10 @@ func (r *ownerEarningRepository) AdminSummaries(ctx context.Context, ownerUserID
 	out := []service.AdminOwnerEarningSummary{}
 	for rows.Next() {
 		var s service.AdminOwnerEarningSummary
-		if err := rows.Scan(&s.OwnerUserID, &s.Email, &s.Frozen, &s.Available, &s.ConvertedTotal, &s.ReversedTotal, &s.AccruedTotal); err != nil {
+		if err := rows.Scan(&s.OwnerUserID, &s.Email, &s.Frozen, &s.Available, &s.ConvertedTotal, &s.ReversedTotal, &s.AccruedTotal, &s.PayoutTotal); err != nil {
 			return nil, 0, time.Time{}, err
 		}
-		for _, p := range []*string{&s.Frozen, &s.Available, &s.ConvertedTotal, &s.ReversedTotal, &s.AccruedTotal} {
+		for _, p := range []*string{&s.Frozen, &s.Available, &s.ConvertedTotal, &s.ReversedTotal, &s.AccruedTotal, &s.PayoutTotal} {
 			d, err := decimal.NewFromString(*p)
 			if err != nil {
 				return nil, 0, time.Time{}, fmt.Errorf("parse ledger sum: %w", err)

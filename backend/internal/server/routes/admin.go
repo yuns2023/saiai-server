@@ -570,6 +570,11 @@ func registerSettlementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		market.GET("/earnings/entries", h.Admin.MarketEarnings.Entries)
 		market.POST("/earnings/reverse", h.Admin.MarketEarnings.Reverse)
 		market.GET("/admissions/:id", h.Admin.MarketEarnings.SaleAudit)
+		// 号主提现：只读列表 + 设置（没有标记已付/退款入口）
+		market.GET("/payouts", h.Admin.MarketPayouts.Requests)
+		market.GET("/payouts/destinations", h.Admin.MarketPayouts.Destinations)
+		market.GET("/payouts/settings", h.Admin.MarketPayouts.GetSettings)
+		market.PUT("/payouts/settings", h.Admin.MarketPayouts.PutSettings)
 	}
 }
 

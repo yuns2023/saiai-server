@@ -689,6 +689,7 @@ var ProviderSet = wire.NewSet(
 	ProvideHostedSelfOnboardService,
 	ProvideMarketListingService,
 	NewOwnerEarningService,
+	NewOwnerPayoutService,
 	ProvideHostedApplicationExpiryWorker,
 	NewSettlementReconcileService,
 	ProvideAccountTestService,

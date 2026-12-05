@@ -37,6 +37,7 @@ func ProvideAdminHandlers(
 	hostedApplicationHandler *admin.HostedApplicationHandler,
 	marketListingHandler *admin.MarketListingHandler,
 	marketEarningsHandler *admin.MarketEarningsHandler,
+	marketPayoutsHandler *admin.MarketPayoutsHandler,
 	claudeDevicePlatformHandler *admin.ClaudeDevicePlatformHandler,
 	hostedOwnerService *service.HostedOwnerService,
 ) *AdminHandlers {
@@ -73,6 +74,7 @@ func ProvideAdminHandlers(
 		HostedApplication: hostedApplicationHandler,
 		MarketListing:     marketListingHandler,
 		MarketEarnings:    marketEarningsHandler,
+		MarketPayouts:     marketPayoutsHandler,
 
 		ClaudeDevicePlatform: claudeDevicePlatformHandler,
 	}
@@ -118,6 +120,7 @@ func ProvideHandlers(
 	hostedSelfOnboardHandler *HostedSelfOnboardHandler,
 	marketListingHandler *MarketListingHandler,
 	marketEarningsHandler *MarketEarningsHandler,
+	marketPayoutsHandler *MarketPayoutsHandler,
 	usageHandler *UsageHandler,
 	redeemHandler *RedeemHandler,
 	userInviteHandler *UserInviteHandler,
@@ -164,6 +167,7 @@ func ProvideHandlers(
 		HostedSelfOnboard: hostedSelfOnboardHandler,
 		MarketListing:     marketListingHandler,
 		MarketEarnings:    marketEarningsHandler,
+		MarketPayouts:     marketPayoutsHandler,
 	}
 }
 
@@ -179,6 +183,7 @@ var ProviderSet = wire.NewSet(
 	NewHostedSelfOnboardHandler,
 	NewMarketListingHandler,
 	NewMarketEarningsHandler,
+	NewMarketPayoutsHandler,
 	NewUsageHandler,
 	NewRedeemHandler,
 	NewUserInviteHandler,
@@ -225,6 +230,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewHostedApplicationHandler,
 	admin.NewMarketListingHandler,
 	admin.NewMarketEarningsHandler,
+	admin.NewMarketPayoutsHandler,
 
 	// AdminHandlers and Handlers constructors
 	ProvideAdminHandlers,

@@ -37,6 +37,8 @@ type AdminHandlers struct {
 	MarketListing *admin.MarketListingHandler
 	// MarketEarnings: owner earnings overview, ledger and reverse (P3a).
 	MarketEarnings *admin.MarketEarningsHandler
+	// MarketPayouts: read-only payout requests / addresses + settings.
+	MarketPayouts *admin.MarketPayoutsHandler
 	// ClaudeDevicePlatform: read-only flagged Claude device list.
 	ClaudeDevicePlatform *admin.ClaudeDevicePlatformHandler
 }
@@ -73,6 +75,8 @@ type Handlers struct {
 	MarketListing *MarketListingHandler
 	// MarketEarnings: the owner's own earnings and conversion (P3a).
 	MarketEarnings *MarketEarningsHandler
+	// MarketPayouts: the owner's payout addresses and requests.
+	MarketPayouts *MarketPayoutsHandler
 }
 
 // BuildInfo contains build-time information
