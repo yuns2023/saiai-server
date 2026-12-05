@@ -436,7 +436,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
 
             <dl class="grid grid-cols-2 gap-x-4 text-xs md:block md:space-y-0.5">
               <div class="flex gap-1.5">
-                <dt class="text-ink-3">{{ t('keys.used') }}</dt>
+                <dt class="shrink-0 text-ink-3">{{ t('keys.used') }}</dt>
                 <dd class="num" data-testid="key-used">{{ moneySmart(k.quota_used) }}<template v-if="k.quota"> / {{ money(k.quota, 2) }}</template><span v-if="isResaleKey(k)" class="text-ink-3" data-testid="key-used-buyer">{{ t('keys.resale.usedBuyer') }}</span></dd>
               </div>
               <div class="flex gap-1.5">
