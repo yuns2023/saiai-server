@@ -355,6 +355,7 @@ func TestOwnerPayoutSolanaDestination(t *testing.T) {
 	}{
 		"token account address":  {accounts: map[string]*chain.SolanaAccount{wallet: {Owner: chain.SolanaTokenProgram}, ata: goodATA}, address: wallet, want: ErrOwnerPayoutAddressNotWallet},
 		"executable":             {accounts: map[string]*chain.SolanaAccount{wallet: {Owner: chain.SolanaSystemProgram, Executable: true}, ata: goodATA}, address: wallet, want: ErrOwnerPayoutAddressNotWallet},
+		"system data account":    {accounts: map[string]*chain.SolanaAccount{wallet: {Owner: chain.SolanaSystemProgram, Data: make([]byte, 80)}, ata: goodATA}, address: wallet, want: ErrOwnerPayoutAddressNotWallet},
 		"other program owner":    {accounts: map[string]*chain.SolanaAccount{wallet: {Owner: chain.AssociatedTokenProgram}, ata: goodATA}, address: wallet, want: ErrOwnerPayoutAddressNotWallet},
 		"PDA (off curve)":        {address: ata, want: ErrOwnerPayoutAddressNotWallet},
 		"mint":                   {address: usdc.Contract, want: ErrOwnerPayoutAddressForbidden},

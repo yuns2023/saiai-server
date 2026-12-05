@@ -215,7 +215,9 @@ func (s *OwnerPayoutService) validateSolanaPayoutAddress(ctx context.Context, as
 		logger.L().Warn("owner payouts: solana getAccountInfo failed", zap.String("role", "wallet"), zap.Error(err))
 		return "", "", ErrOwnerPayoutChainUnavailable
 	}
-	if acct != nil && (acct.Executable || acct.Owner != chain.SolanaSystemProgram) {
+	// A plain wallet: System-owned, not executable, no data (a nonce or
+	// other System-owned data account is not a payout wallet).
+	if acct != nil && (acct.Executable || acct.Owner != chain.SolanaSystemProgram || len(acct.Data) != 0) {
 		return "", "", ErrOwnerPayoutAddressNotWallet
 	}
 	tokenAcct, err := s.solana.GetAccount(ctx, ata, chain.CommitmentConfirmed)

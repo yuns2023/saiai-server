@@ -48,7 +48,20 @@
 --
 -- Daily quota: committed cents per UTC day (site-wide cap, all networks and
 -- assets). A request reserves its amount on the UTC day of its creation;
--- a cancellation releases it in the same transaction.
+-- a cancellation releases it in the same transaction. Invariant (payer
+-- obligation, checkable by reconciliation): for every day d,
+--   committed_cents(d) = Σ amount_cents of requests with quota_state <>
+--   'released' and COALESCE(claimed_quota_day, quota_day) = d.
+-- A claim on a later UTC day moves the amount between the two day rows
+-- (locked in date order) in the claim transaction.
+--
+-- Payer preconditions enforced here: a claim needs an unpaused, unfrozen
+-- owner_payout_chain_state row (FOR SHARE, so a pause serializes with it)
+-- and the active payer key; an intent records the chain state_version it
+-- saw and needs an allocated, unfrozen EVM nonce; a request is signed only
+-- with a persisted attempt of its current claim and never returns to
+-- queued / cancelled once any attempt exists; a Solana re-sign needs every
+-- earlier attempt failed or expired.
 --
 -- Settings rows are not seeded: defaults live in code
 -- (service.ParseOwnerPayoutSettings).
@@ -58,9 +71,12 @@
 -- would let the owner convert the money a second time).
 --
 -- Locks: owner_earning_entries gets its three CHECKs replaced in one ALTER
--- (one short validation scan of a small table under ACCESS EXCLUSIVE; the
--- billing path only waits for that scan) and one partial unique index. The
--- rest are new tables.
+-- (one validation scan of a small table) and one partial unique index. The
+-- ACCESS EXCLUSIVE lock is held until this migration commits (the rest is
+-- new tables / functions, sub-second); while it waits for the lock (≤ 5 s,
+-- then the migration fails and the new instance does not start), billing
+-- inserts queue behind it. Run it when no long transaction holds the
+-- table.
 --
 -- Precheck on production (read-only):
 --   SELECT count(*), count(*) FILTER (WHERE kind NOT IN ('accrue','reverse','convert'))
@@ -278,7 +294,7 @@ CREATE TABLE IF NOT EXISTS owner_payout_requests (
     CONSTRAINT owner_payout_requests_request_id_check
         CHECK (request_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
     CONSTRAINT owner_payout_requests_requested_amount_check
-        CHECK (requested_amount = 'all' OR requested_amount ~ '^[1-9][0-9]{0,11}$'),
+        CHECK (requested_amount = 'all' OR requested_amount = amount_cents::text),
     CONSTRAINT owner_payout_requests_asset_check CHECK (
         (network = 'arbitrum-one' AND asset = 'USDC' AND asset_contract = '0xaf88d065e77c8cc2239327c5edb3a432268e5831' AND token_account IS NULL)
         OR (network = 'arbitrum-one' AND asset = 'USDT' AND asset_contract = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9' AND token_account IS NULL)
@@ -300,6 +316,7 @@ CREATE TABLE IF NOT EXISTS owner_payout_requests (
         quota_day = (created_at AT TIME ZONE 'UTC')::date
         AND quota_state IN ('reserved', 'claimed', 'released')
         AND (quota_state <> 'claimed' OR claimed_quota_day IS NOT NULL)
+        AND (quota_state <> 'reserved' OR claimed_quota_day IS NULL)
         AND (status NOT IN ('queued', 'reserved') OR quota_state IN ('reserved', 'claimed'))
         AND (status NOT IN ('signed', 'confirming', 'review', 'paid') OR quota_state = 'claimed')
         AND (status NOT IN ('cancelled', 'refunded') OR quota_state = 'released')
@@ -310,12 +327,14 @@ CREATE TABLE IF NOT EXISTS owner_payout_requests (
         AND (status NOT IN ('reserved', 'signed', 'confirming', 'review', 'paid') OR payer_address IS NOT NULL)
     ),
     CONSTRAINT owner_payout_requests_terminal_check CHECK (
-        (status <> 'paid' OR (final_tx_id IS NOT NULL AND final_evidence IS NOT NULL AND paid_at IS NOT NULL))
+        (status <> 'paid' OR (final_tx_id IS NOT NULL AND final_evidence IS NOT NULL AND paid_at IS NOT NULL
+            AND fee_native_units IS NOT NULL AND fee_asset IS NOT NULL))
+        AND (final_evidence IS NULL OR jsonb_typeof(final_evidence) = 'object')
         AND (status <> 'cancelled' OR cancelled_at IS NOT NULL)
         AND (status <> 'refunded' OR refunded_at IS NOT NULL)
     ),
     CONSTRAINT owner_payout_requests_fee_check CHECK (
-        (fee_native_units IS NULL OR fee_native_units >= 0)
+        (fee_native_units IS NULL OR (fee_native_units <> 'NaN' AND fee_native_units >= 0))
         AND (fee_usd IS NULL OR (fee_usd <> 'NaN' AND fee_usd >= 0))
         AND (fee_asset IS NULL OR fee_asset IN ('ETH', 'SOL'))
     ),
@@ -341,6 +360,9 @@ CREATE TABLE IF NOT EXISTS owner_payout_intents (
     key_version    INTEGER NOT NULL,
     chain_id       BIGINT,
     evm_nonce      BIGINT,
+    -- owner_payout_chain_state.state_version observed (under FOR SHARE)
+    -- when the intent was created; pause / resume / key changes bump it.
+    chain_state_version BIGINT NOT NULL,
     state          TEXT NOT NULL DEFAULT 'active',
     created_at     TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     closed_at      TIMESTAMPTZ,
@@ -355,7 +377,8 @@ CREATE TABLE IF NOT EXISTS owner_payout_intents (
     ),
     CONSTRAINT owner_payout_intents_shape_check CHECK (
         intent_version > 0 AND claim_version >= 0 AND key_version > 0
-        AND ((network = 'arbitrum-one' AND chain_id = 42161 AND evm_nonce IS NOT NULL AND evm_nonce >= 0)
+        AND ((network = 'arbitrum-one' AND chain_id IS NOT NULL AND chain_id = 42161
+                AND evm_nonce IS NOT NULL AND evm_nonce >= 0)
             OR (network = 'solana-mainnet' AND chain_id IS NULL AND evm_nonce IS NULL))
     )
 );
@@ -395,8 +418,11 @@ CREATE TABLE IF NOT EXISTS owner_payout_attempts (
     CONSTRAINT owner_payout_attempts_state_check CHECK (
         state IN ('signed', 'broadcast', 'succeeded', 'failed', 'expired')
         AND (state IN ('succeeded', 'failed', 'expired')) = (finalized_at IS NOT NULL AND outcome_evidence IS NOT NULL)
+        AND (outcome_evidence IS NULL OR jsonb_typeof(outcome_evidence) = 'object')
+        -- A transaction that landed (succeeded or failed) paid a fee.
+        AND (state NOT IN ('succeeded', 'failed') OR fee_native_units IS NOT NULL)
         AND broadcast_count >= 0
-        AND (fee_native_units IS NULL OR fee_native_units >= 0)
+        AND (fee_native_units IS NULL OR (fee_native_units <> 'NaN' AND fee_native_units >= 0))
     ),
     CONSTRAINT owner_payout_attempts_shape_check CHECK (
         octet_length(signed_tx) BETWEEN 1 AND 65535
@@ -411,12 +437,19 @@ CREATE TABLE IF NOT EXISTS owner_payout_attempts (
 CREATE INDEX IF NOT EXISTS owner_payout_attempts_intent_idx ON owner_payout_attempts (intent_id);
 
 -- ------------------------------------------------------------ guards --
+--
+-- Serialization: every cross-table check of the payer state (attempt
+-- insert, intent void / close / insert, request status change) runs while
+-- holding the request row (FOR UPDATE, or the UPDATE's own row lock), so
+-- two replicas can never both see "no attempt yet" / "intent still active"
+-- and commit contradicting rows. Lock order: request row → intent row.
 
 CREATE OR REPLACE FUNCTION owner_payout_request_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
     entry owner_earning_entries%ROWTYPE;
     dest  owner_payout_destinations%ROWTYPE;
+    chain owner_payout_chain_state%ROWTYPE;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'owner_payout_requests rows are never deleted' USING ERRCODE = 'restrict_violation';
@@ -442,7 +475,8 @@ BEGIN
         IF NOT FOUND OR entry.kind <> 'payout' OR entry.owner_user_id <> NEW.owner_user_id OR entry.amount <> -NEW.amount THEN
             RAISE EXCEPTION 'payout request must own a payout entry of the same owner and amount' USING ERRCODE = 'check_violation';
         END IF;
-        SELECT * INTO dest FROM owner_payout_destinations WHERE id = NEW.destination_id;
+        -- FOR SHARE conflicts with a concurrent revocation (UPDATE).
+        SELECT * INTO dest FROM owner_payout_destinations WHERE id = NEW.destination_id FOR SHARE;
         IF NOT FOUND OR dest.revoked_at IS NOT NULL OR dest.usable_at > NEW.created_at
             OR dest.token_account IS DISTINCT FROM NEW.token_account THEN
             RAISE EXCEPTION 'payout destination version is not usable' USING ERRCODE = 'check_violation';
@@ -450,7 +484,7 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    -- UPDATE
+    -- UPDATE (holds this request row)
     IF OLD.status IN ('paid', 'refunded', 'cancelled') THEN
         RAISE EXCEPTION 'payout request % is final (%)', OLD.id, OLD.status USING ERRCODE = 'restrict_violation';
     END IF;
@@ -473,10 +507,49 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'payout request cannot move from % to %', OLD.status, NEW.status USING ERRCODE = 'check_violation';
     END IF;
-    -- From signed on, the payer and key are part of what may be on chain.
-    IF OLD.status IN ('signed', 'confirming', 'review')
-        AND (NEW.payer_address, NEW.key_version) IS DISTINCT FROM (OLD.payer_address, OLD.key_version) THEN
-        RAISE EXCEPTION 'payout request payer is fixed once signed' USING ERRCODE = 'restrict_violation';
+    -- A claim is a new claim (both versions advance) by an active payer key
+    -- on an unpaused, unfrozen network; the chain state row is shared-locked
+    -- so a pause (UPDATE of that row) serializes with claims.
+    IF OLD.status = 'queued' AND NEW.status = 'reserved' THEN
+        IF NEW.claim_version <= OLD.claim_version OR NEW.intent_version <= OLD.intent_version THEN
+            RAISE EXCEPTION 'a claim advances claim_version and intent_version' USING ERRCODE = 'check_violation';
+        END IF;
+        SELECT * INTO chain FROM owner_payout_chain_state WHERE network = NEW.network FOR SHARE;
+        IF NOT FOUND OR chain.signing_paused OR chain.frozen_at IS NOT NULL THEN
+            RAISE EXCEPTION 'payouts on % are paused or frozen', NEW.network USING ERRCODE = 'check_violation';
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM owner_payout_payer_keys
+            WHERE network = NEW.network AND key_version = NEW.key_version AND public_key = NEW.payer_address AND retired_at IS NULL) THEN
+            RAISE EXCEPTION 'payout claim needs the active payer key' USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+    -- While reserved, the claim identity is fixed (void back to queued and
+    -- claim again to change it); from signed on, the payer is part of what
+    -- may be on chain.
+    IF OLD.status IN ('reserved', 'signed', 'confirming', 'review') AND NEW.status <> 'queued'
+        AND (NEW.payer_address, NEW.key_version, NEW.claim_version, NEW.intent_version)
+            IS DISTINCT FROM (OLD.payer_address, OLD.key_version, OLD.claim_version, OLD.intent_version) THEN
+        RAISE EXCEPTION 'payout request claim identity is fixed while claimed' USING ERRCODE = 'restrict_violation';
+    END IF;
+    -- Back to queued only before anything was signed: no attempt ever, and
+    -- the claim's intent voided first.
+    IF OLD.status = 'reserved' AND NEW.status = 'queued' AND EXISTS (
+        SELECT 1 FROM owner_payout_intents i
+        WHERE i.request_id = NEW.id AND (i.state = 'active'
+            OR EXISTS (SELECT 1 FROM owner_payout_attempts a WHERE a.intent_id = i.id))) THEN
+        RAISE EXCEPTION 'payout request % has an active intent or a signed attempt; it cannot return to queued', NEW.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    -- Signed means the signed bytes of the current claim are persisted.
+    IF OLD.status = 'reserved' AND NEW.status = 'signed' AND NOT EXISTS (
+        SELECT 1 FROM owner_payout_intents i JOIN owner_payout_attempts a ON a.intent_id = i.id
+        WHERE i.request_id = NEW.id AND i.state = 'active' AND i.intent_version = NEW.intent_version
+            AND i.claim_version = NEW.claim_version) THEN
+        RAISE EXCEPTION 'payout request % is signed only with a persisted attempt of its claim', NEW.id USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.status = 'cancelled' AND EXISTS (
+        SELECT 1 FROM owner_payout_intents i JOIN owner_payout_attempts a ON a.intent_id = i.id WHERE i.request_id = NEW.id) THEN
+        RAISE EXCEPTION 'payout request % has a signed attempt; it cannot be cancelled', NEW.id USING ERRCODE = 'check_violation';
     END IF;
     IF NEW.refund_entry_id IS NOT NULL THEN
         SELECT * INTO entry FROM owner_earning_entries WHERE id = NEW.refund_entry_id;
@@ -484,10 +557,11 @@ BEGIN
             RAISE EXCEPTION 'payout request refund must be the payout_refund of its payout entry' USING ERRCODE = 'check_violation';
         END IF;
     END IF;
-    IF NEW.status = 'refunded' AND EXISTS (
-        SELECT 1 FROM owner_payout_attempts a JOIN owner_payout_intents i ON i.id = a.intent_id
-        WHERE i.request_id = NEW.id AND a.state NOT IN ('failed', 'expired')) THEN
-        RAISE EXCEPTION 'payout request % has an attempt that may have paid; it cannot be refunded', NEW.id USING ERRCODE = 'check_violation';
+    IF NEW.status = 'refunded' AND (
+        NOT EXISTS (SELECT 1 FROM owner_payout_attempts a JOIN owner_payout_intents i ON i.id = a.intent_id WHERE i.request_id = NEW.id)
+        OR EXISTS (SELECT 1 FROM owner_payout_attempts a JOIN owner_payout_intents i ON i.id = a.intent_id
+            WHERE i.request_id = NEW.id AND a.state NOT IN ('failed', 'expired'))) THEN
+        RAISE EXCEPTION 'payout request % is refunded only when every attempt failed or expired', NEW.id USING ERRCODE = 'check_violation';
     END IF;
     IF NEW.status = 'paid' AND NOT EXISTS (
         SELECT 1 FROM owner_payout_attempts a JOIN owner_payout_intents i ON i.id = a.intent_id
@@ -506,30 +580,49 @@ CREATE TRIGGER owner_payout_requests_guard
 CREATE OR REPLACE FUNCTION owner_payout_intent_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-    req owner_payout_requests%ROWTYPE;
+    req   owner_payout_requests%ROWTYPE;
+    chain owner_payout_chain_state%ROWTYPE;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'owner_payout_intents rows are never deleted' USING ERRCODE = 'restrict_violation';
     END IF;
     IF TG_OP = 'INSERT' THEN
-        SELECT * INTO req FROM owner_payout_requests WHERE id = NEW.request_id;
+        SELECT * INTO req FROM owner_payout_requests WHERE id = NEW.request_id FOR UPDATE;
         IF NEW.state <> 'active' OR NOT FOUND OR req.status <> 'reserved'
             OR req.intent_version <> NEW.intent_version OR req.claim_version <> NEW.claim_version
             OR req.payer_address IS DISTINCT FROM NEW.sender OR req.key_version IS DISTINCT FROM NEW.key_version THEN
             RAISE EXCEPTION 'payout intent must match the reserved claim of its request' USING ERRCODE = 'check_violation';
         END IF;
+        -- One intent with signed bytes per request: a new intent only
+        -- follows voided intents (which never had an attempt).
+        IF EXISTS (SELECT 1 FROM owner_payout_intents WHERE request_id = NEW.request_id AND state <> 'voided') THEN
+            RAISE EXCEPTION 'payout request % already has a live intent', NEW.request_id USING ERRCODE = 'check_violation';
+        END IF;
+        SELECT * INTO chain FROM owner_payout_chain_state WHERE network = NEW.network FOR SHARE;
+        IF NOT FOUND OR chain.signing_paused OR chain.frozen_at IS NOT NULL OR chain.state_version <> NEW.chain_state_version THEN
+            RAISE EXCEPTION 'payouts on % are paused, frozen or changed since the claim', NEW.network USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.evm_nonce IS NOT NULL AND NOT EXISTS (SELECT 1 FROM owner_payout_evm_senders
+            WHERE chain_id = NEW.chain_id AND sender = NEW.sender AND frozen_at IS NULL AND next_nonce > NEW.evm_nonce) THEN
+            RAISE EXCEPTION 'EVM nonce % of % is not allocated or the sender is frozen', NEW.evm_nonce, NEW.sender
+                USING ERRCODE = 'check_violation';
+        END IF;
         RETURN NEW;
     END IF;
     IF OLD.state <> 'active' OR NEW.state = 'active'
         OR (NEW.id, NEW.request_id, NEW.network, NEW.intent_version, NEW.claim_version, NEW.sender, NEW.key_version,
-            NEW.chain_id, NEW.evm_nonce, NEW.created_at)
+            NEW.chain_id, NEW.evm_nonce, NEW.chain_state_version, NEW.created_at)
             IS DISTINCT FROM
            (OLD.id, OLD.request_id, OLD.network, OLD.intent_version, OLD.claim_version, OLD.sender, OLD.key_version,
-            OLD.chain_id, OLD.evm_nonce, OLD.created_at) THEN
+            OLD.chain_id, OLD.evm_nonce, OLD.chain_state_version, OLD.created_at) THEN
         RAISE EXCEPTION 'payout intent only moves from active to voided or closed' USING ERRCODE = 'restrict_violation';
     END IF;
+    SELECT * INTO req FROM owner_payout_requests WHERE id = OLD.request_id FOR UPDATE;
     IF NEW.state = 'voided' AND EXISTS (SELECT 1 FROM owner_payout_attempts WHERE intent_id = NEW.id) THEN
         RAISE EXCEPTION 'payout intent % has a signed attempt; it cannot be voided', NEW.id USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.state = 'closed' AND req.status NOT IN ('paid', 'refunded') THEN
+        RAISE EXCEPTION 'payout intent % closes only with a paid or refunded request', NEW.id USING ERRCODE = 'check_violation';
     END IF;
     NEW.closed_at := clock_timestamp();
     RETURN NEW;
@@ -542,16 +635,32 @@ CREATE TRIGGER owner_payout_intents_guard
 
 CREATE OR REPLACE FUNCTION owner_payout_attempt_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+    req owner_payout_requests%ROWTYPE;
+    itn owner_payout_intents%ROWTYPE;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'owner_payout_attempts rows are never deleted' USING ERRCODE = 'restrict_violation';
     END IF;
     IF TG_OP = 'INSERT' THEN
-        IF NEW.state <> 'signed' OR NEW.broadcast_count <> 0 OR NOT EXISTS (
-            SELECT 1 FROM owner_payout_intents i JOIN owner_payout_requests r ON r.id = i.request_id
-            WHERE i.id = NEW.intent_id AND i.state = 'active'
-                AND r.status IN ('reserved', 'signed', 'confirming', 'review')) THEN
-            RAISE EXCEPTION 'payout attempt needs an active intent of an in-flight request' USING ERRCODE = 'check_violation';
+        SELECT r.* INTO req FROM owner_payout_requests r
+            WHERE r.id = (SELECT request_id FROM owner_payout_intents WHERE id = NEW.intent_id) FOR UPDATE;
+        SELECT * INTO itn FROM owner_payout_intents WHERE id = NEW.intent_id;
+        IF NEW.state <> 'signed' OR NEW.broadcast_count <> 0 OR req.id IS NULL OR itn.state <> 'active'
+            OR req.status NOT IN ('reserved', 'signed', 'confirming', 'review')
+            OR itn.intent_version <> req.intent_version OR itn.claim_version <> req.claim_version
+            OR itn.sender IS DISTINCT FROM req.payer_address OR itn.key_version IS DISTINCT FROM req.key_version THEN
+            RAISE EXCEPTION 'payout attempt needs the active intent of the current claim of an in-flight request'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        -- Solana: a new signature (new blockhash) only after every earlier
+        -- attempt is proven without effect, so two transfers can never both
+        -- land. EVM attempts of one intent share its nonce (mutually
+        -- exclusive on chain).
+        IF NEW.network = 'solana-mainnet' AND EXISTS (
+            SELECT 1 FROM owner_payout_attempts WHERE intent_id = NEW.intent_id AND state NOT IN ('failed', 'expired')) THEN
+            RAISE EXCEPTION 'a Solana payout attempt is re-signed only after the earlier ones failed or expired'
+                USING ERRCODE = 'check_violation';
         END IF;
         RETURN NEW;
     END IF;

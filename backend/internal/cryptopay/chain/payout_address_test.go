@@ -42,6 +42,11 @@ func TestSolanaAccountReader(t *testing.T) {
 			"owner": SolanaTokenProgram, "rentEpoch": 0, "space": SolanaTokenAccountLen}},
 		AssociatedTokenProgram: map[string]any{"context": map[string]any{"slot": 44}, "value": map[string]any{
 			"data": []string{"AAAA", "base58"}, "executable": true, "lamports": 1, "owner": SolanaSystemProgram}},
+		// Malformed responses are errors, never "no account".
+		"Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": map[string]any{},
+		"9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin": map[string]any{"value": nil},
+		"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA": map[string]any{"context": map[string]any{"slot": 45}, "value": map[string]any{
+			"data": []string{"", "base64"}, "lamports": 1, "owner": SolanaSystemProgram}},
 	}
 	_, srv := newFakeRPC(t, func(method string, params json.RawMessage) (any, *RPCError) {
 		var p []json.RawMessage
@@ -82,6 +87,11 @@ func TestSolanaAccountReader(t *testing.T) {
 	}
 	if _, err := r.GetAccount(ctx, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", CommitmentConfirmed); err == nil {
 		t.Fatal("an RPC error is never 'no account'")
+	}
+	for _, addr := range []string{"Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", SolanaTokenProgram} {
+		if acct, err := r.GetAccount(ctx, addr, CommitmentConfirmed); err == nil {
+			t.Fatalf("malformed response for %s accepted: %+v", addr, acct)
+		}
 	}
 	if _, err := r.GetAccount(ctx, "not-base58-0OIl", CommitmentConfirmed); err == nil {
 		t.Fatal("invalid address accepted")

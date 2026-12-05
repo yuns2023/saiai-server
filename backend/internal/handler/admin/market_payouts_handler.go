@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -9,6 +10,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 )
+
+// payoutAmountRe: a plain decimal with at most 2 decimals.
+var payoutAmountRe = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,2})?$`)
 
 // MarketPayoutsHandler serves /api/v1/admin/market/payouts: a read-only list
 // of payout requests and address versions, and the payout settings. There
@@ -86,6 +90,15 @@ type payoutSettingsBody struct {
 	DailyCapUSD string `json:"daily_cap_usd"`
 }
 
+// payoutSettingsPut: every field is required (a missing enabled must not
+// silently write false).
+type payoutSettingsPut struct {
+	Enabled     *bool   `json:"enabled"`
+	MinUSD      *string `json:"min_usd"`
+	MaxUSD      *string `json:"max_usd"`
+	DailyCapUSD *string `json:"daily_cap_usd"`
+}
+
 func payoutSettingsView(s service.OwnerPayoutSettings) payoutSettingsBody {
 	return payoutSettingsBody{Enabled: s.Enabled, MinUSD: s.MinUSD.StringFixed(2), MaxUSD: s.MaxUSD.StringFixed(2), DailyCapUSD: s.DailyCapUSD.StringFixed(2)}
 }
@@ -104,18 +117,22 @@ func (h *MarketPayoutsHandler) GetSettings(c *gin.Context) {
 // field required). enabled is the payer master switch used by BE-2; it
 // does not open payout requests in BE-1.
 func (h *MarketPayoutsHandler) PutSettings(c *gin.Context) {
-	var body payoutSettingsBody
-	if err := c.ShouldBindJSON(&body); err != nil {
+	var body payoutSettingsPut
+	if err := c.ShouldBindJSON(&body); err != nil || body.Enabled == nil {
 		response.ErrorFrom(c, service.ErrOwnerPayoutInvalidSettings)
 		return
 	}
 	var in service.OwnerPayoutSettings
-	in.Enabled = body.Enabled
+	in.Enabled = *body.Enabled
 	for _, f := range []struct {
-		raw string
+		raw *string
 		dst *decimal.Decimal
 	}{{body.MinUSD, &in.MinUSD}, {body.MaxUSD, &in.MaxUSD}, {body.DailyCapUSD, &in.DailyCapUSD}} {
-		v, err := decimal.NewFromString(strings.TrimSpace(f.raw))
+		if f.raw == nil || !payoutAmountRe.MatchString(strings.TrimSpace(*f.raw)) {
+			response.ErrorFrom(c, service.ErrOwnerPayoutInvalidSettings)
+			return
+		}
+		v, err := decimal.NewFromString(strings.TrimSpace(*f.raw))
 		if err != nil {
 			response.ErrorFrom(c, service.ErrOwnerPayoutInvalidSettings)
 			return

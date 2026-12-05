@@ -90,15 +90,17 @@ func NewSolanaAccountReader(opts RPCOptions) (*SolanaAccountReader, error) {
 }
 
 type rpcAccountInfo struct {
-	Context struct {
-		Slot uint64 `json:"slot"`
+	Context *struct {
+		Slot *uint64 `json:"slot"`
 	} `json:"context"`
-	Value *struct {
-		Data       []string `json:"data"`
-		Executable bool     `json:"executable"`
-		Lamports   uint64   `json:"lamports"`
-		Owner      string   `json:"owner"`
-	} `json:"value"`
+	Value json.RawMessage `json:"value"`
+}
+
+type rpcAccountValue struct {
+	Data       []string `json:"data"`
+	Executable *bool    `json:"executable"`
+	Lamports   *uint64  `json:"lamports"`
+	Owner      string   `json:"owner"`
 }
 
 // GetAccount returns the account at address, or (nil, nil) when no account
@@ -122,14 +124,28 @@ func (r *SolanaAccountReader) GetAccount(ctx context.Context, address, commitmen
 }
 
 func decodeSolanaAccountInfo(raw json.RawMessage) (*SolanaAccount, error) {
+	// Only a well-formed response with an explicit "value": null means "no
+	// account"; a null / empty result or missing fields are errors (retry).
+	if isJSONNull(raw) {
+		return nil, errors.New("chain: getAccountInfo: null result")
+	}
 	var info rpcAccountInfo
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return nil, fmt.Errorf("chain: getAccountInfo: %w", err)
 	}
-	if info.Value == nil {
+	if info.Context == nil || info.Context.Slot == nil || len(info.Value) == 0 {
+		return nil, errors.New("chain: getAccountInfo: missing context or value")
+	}
+	if isJSONNull(info.Value) {
 		return nil, nil
 	}
-	v := info.Value
+	var v rpcAccountValue
+	if err := json.Unmarshal(info.Value, &v); err != nil {
+		return nil, fmt.Errorf("chain: getAccountInfo: %w", err)
+	}
+	if v.Executable == nil || v.Lamports == nil {
+		return nil, errors.New("chain: getAccountInfo: missing account fields")
+	}
 	if len(v.Data) != 2 || v.Data[1] != "base64" {
 		return nil, errors.New("chain: getAccountInfo: unexpected data encoding")
 	}
@@ -140,7 +156,7 @@ func decodeSolanaAccountInfo(raw json.RawMessage) (*SolanaAccount, error) {
 	if _, err := DecodeSolanaPubkey(v.Owner); err != nil {
 		return nil, errors.New("chain: getAccountInfo: invalid owner")
 	}
-	return &SolanaAccount{Owner: v.Owner, Executable: v.Executable, Lamports: v.Lamports, Data: data, ContextSlot: info.Context.Slot}, nil
+	return &SolanaAccount{Owner: v.Owner, Executable: *v.Executable, Lamports: *v.Lamports, Data: data, ContextSlot: *info.Context.Slot}, nil
 }
 
 // SolanaTokenAccountLen is the size of a classic SPL Token account.

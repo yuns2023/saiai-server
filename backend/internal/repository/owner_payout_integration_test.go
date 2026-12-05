@@ -147,16 +147,29 @@ func todayQuota(t *testing.T) int64 {
 	return c.Int64
 }
 
-// payerKey inserts a retired payer key (FK target of claims and intents).
+// payerKey makes the network claimable: an active payer key, an unpaused
+// chain state row (state_version 0) and, on Arbitrum, a sender with nonces
+// 0..99 allocated. Everything is removed in t.Cleanup.
 func payerKey(t *testing.T, network, publicKey string) int {
 	t.Helper()
+	ctx := context.Background()
 	v := payoutTestKeyVersion
 	payoutTestKeyVersion++
-	_, err := integrationDB.ExecContext(context.Background(), `INSERT INTO owner_payout_payer_keys (network, key_version, public_key, retired_at)
-		VALUES ($1, $2, $3, clock_timestamp())`, network, v, publicKey)
+	_, err := integrationDB.ExecContext(ctx, `INSERT INTO owner_payout_payer_keys (network, key_version, public_key) VALUES ($1, $2, $3)`, network, v, publicKey)
 	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `INSERT INTO owner_payout_chain_state (network, signing_paused) VALUES ($1, FALSE)
+		ON CONFLICT (network) DO UPDATE SET signing_paused = FALSE, frozen_at = NULL, state_version = 0`, network)
+	require.NoError(t, err)
+	if network == service.OwnerPayoutNetworkArbitrum {
+		_, err = integrationDB.ExecContext(ctx, `INSERT INTO owner_payout_evm_senders (chain_id, sender, next_nonce) VALUES (42161, $1, 100)
+			ON CONFLICT (chain_id, sender) DO UPDATE SET next_nonce = 100, frozen_at = NULL`, publicKey)
+		require.NoError(t, err)
+	}
 	t.Cleanup(func() {
-		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM owner_payout_payer_keys WHERE network = $1 AND key_version = $2`, network, v)
+		bg := context.Background()
+		_, _ = integrationDB.ExecContext(bg, `DELETE FROM owner_payout_evm_senders WHERE sender = $1`, publicKey)
+		_, _ = integrationDB.ExecContext(bg, `DELETE FROM owner_payout_chain_state WHERE network = $1`, network)
+		withTriggersOff(t, `DELETE FROM owner_payout_payer_keys WHERE network = $1 AND key_version = $2`, network, v)
 	})
 	return v
 }
@@ -648,8 +661,8 @@ func TestOwnerPayoutLedgerGuards(t *testing.T) {
 	_, err = integrationDB.ExecContext(ctx, `UPDATE owner_earning_entries SET amount = -1 WHERE id = $1`, rec.PayoutEntryID)
 	require.Error(t, err, "entries stay insert-only")
 
-	// A request whose destination is cooling or revoked cannot be inserted
-	// even with a correct payout entry.
+	// A request whose destination is still cooling cannot be inserted even
+	// with a correct payout entry.
 	cooling := payoutOwner(t, f, "50")
 	coolDest := payoutDestination(t, cooling.owner, service.OwnerPayoutNetworkArbitrum, "USDT", payoutTestEVMAddress, nil, false)
 	tx, err = integrationDB.BeginTx(ctx, walletTxOptions)
@@ -685,14 +698,37 @@ func TestOwnerPayoutIntentsAndAttempts(t *testing.T) {
 		_, err := integrationDB.ExecContext(ctx, query, args...)
 		return err
 	}
+	require.NoError(t, exec(`UPDATE owner_payout_chain_state SET signing_paused = TRUE WHERE network = 'arbitrum-one'`))
+	requirePQCodeOf(t, exec(claimSQL, ra.ID, payoutTestPayer, key), "23514", "no claim while paused")
+	require.NoError(t, exec(`UPDATE owner_payout_chain_state SET signing_paused = FALSE WHERE network = 'arbitrum-one'`))
+	requirePQCodeOf(t, exec(claimSQL, ra.ID, payoutTestPayer, key+1), "23514", "not the active payer key")
 	require.NoError(t, exec(claimSQL, ra.ID, payoutTestPayer, key))
 	requirePQCodeOf(t, exec(claimSQL, rb.ID, payoutTestPayer, key), "23505", "one in-flight request per network")
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET claim_version = claim_version + 1 WHERE id = $1`, ra.ID), "23001", "claim identity fixed while reserved")
 
-	intent := `INSERT INTO owner_payout_intents (request_id, network, intent_version, claim_version, sender, key_version, chain_id, evm_nonce)
-		VALUES ($1, 'arbitrum-one', $2, $3, $4, $5, 42161, $6) RETURNING id`
+	intent := `INSERT INTO owner_payout_intents (request_id, network, intent_version, claim_version, sender, key_version, chain_id, evm_nonce,
+			chain_state_version)
+		VALUES ($1, 'arbitrum-one', $2, $3, $4, $5, 42161, $6, 0) RETURNING id`
 	var i1 int64
 	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, intent, ra.ID, 1, 0, payoutTestPayer, key, 7).Scan(&i1), "23514", "stale claim version")
+	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, intent, ra.ID, 1, 1, payoutTestPayer, key, 100).Scan(&i1), "23514", "nonce not allocated")
+	{
+		// The CHECK alone (triggers and FKs off): a NULL chain id must not
+		// slip through (it would also escape the nonce unique index).
+		tx, err := integrationDB.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, "SET LOCAL session_replication_role = replica")
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, `INSERT INTO owner_payout_intents (request_id, network, intent_version, claim_version,
+			sender, key_version, chain_id, evm_nonce, chain_state_version) VALUES ($1, 'arbitrum-one', 1, 1, $2, $3, NULL, 7, 0)`,
+			ra.ID, payoutTestPayer, key)
+		requirePQCodeOf(t, err, "23514", "an EVM intent needs its chain id")
+		require.NoError(t, tx.Rollback())
+	}
 	require.NoError(t, integrationDB.QueryRowContext(ctx, intent, ra.ID, 1, 1, payoutTestPayer, key, 7).Scan(&i1))
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET status = 'queued', payer_address = NULL, key_version = NULL WHERE id = $1`, ra.ID),
+		"23514", "void the intent before returning to queued")
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_intents SET state = 'closed' WHERE id = $1`, i1), "23514", "close only with a final request")
 	// Void the claim before signing: the nonce is free again.
 	require.NoError(t, exec(`UPDATE owner_payout_intents SET state = 'voided' WHERE id = $1`, i1))
 	require.NoError(t, exec(`UPDATE owner_payout_requests SET status = 'queued', payer_address = NULL, key_version = NULL WHERE id = $1`, ra.ID))
@@ -700,14 +736,18 @@ func TestOwnerPayoutIntentsAndAttempts(t *testing.T) {
 	var i2 int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, intent, ra.ID, 2, 2, payoutTestPayer, key, 7).Scan(&i2))
 	var dup int64
-	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, intent, ra.ID, 2, 2, payoutTestPayer, key, 8).Scan(&dup), "23505", "one intent per version")
+	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, intent, ra.ID, 2, 2, payoutTestPayer, key, 8).Scan(&dup), "23514", "one live intent per request")
 
 	attempt := `INSERT INTO owner_payout_attempts (intent_id, network, tx_id, signed_tx) VALUES ($1, 'arbitrum-one', $2, '\x02f8'::bytea) RETURNING id`
 	tx1 := payoutTestTxHash + "01"
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET status = 'signed', signed_at = clock_timestamp() WHERE id = $1`, ra.ID), "23514",
+		"signed needs a persisted attempt")
 	var at1 int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, attempt, i2, tx1).Scan(&at1))
-	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, attempt, i2, tx1).Scan(&dup), "23505", "tx id unique per network")
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_intents SET state = 'voided' WHERE id = $1`, i2), "23514", "an intent with an attempt is never voided")
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET status = 'queued', payer_address = NULL, key_version = NULL WHERE id = $1`, ra.ID),
+		"23514", "never back to queued once signed bytes exist")
+	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, attempt, i2, tx1).Scan(&dup), "23505", "tx id unique per network")
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_attempts SET signed_tx = '\x00'::bytea WHERE id = $1`, at1), "23001", "signed bytes are immutable")
 	require.NoError(t, exec(`UPDATE owner_payout_requests SET status = 'signed', signed_at = clock_timestamp() WHERE id = $1`, ra.ID))
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET payer_address = '0x00000000000000000000000000000000000000b2' WHERE id = $1`, ra.ID), "23001", "payer fixed once signed")
@@ -730,17 +770,28 @@ func TestOwnerPayoutIntentsAndAttempts(t *testing.T) {
 			quota_state = 'released' WHERE id = $1`, id, refundID); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_daily_quota q SET committed_cents = q.committed_cents - r.amount_cents
+			FROM owner_payout_requests r WHERE r.id = $1 AND q.day = COALESCE(r.claimed_quota_day, r.quota_day)`, id); err != nil {
+			return err
+		}
 		return tx.Commit()
 	}
 	requirePQCodeOf(t, refundTx(ra.ID, a.owner, ra.PayoutEntryID), "23514", "a broadcast attempt may have paid")
 
 	// Paid requires a succeeded attempt with the final tx id.
-	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET status = 'paid', final_tx_id = $2, final_evidence = '{}', paid_at = clock_timestamp()
-		WHERE id = $1`, ra.ID, tx1), "23514", "attempt not succeeded yet")
-	require.NoError(t, exec(`UPDATE owner_payout_attempts SET state = 'succeeded', finalized_at = clock_timestamp(), outcome_evidence = '{"status":1}' WHERE id = $1`, at1))
+	paid := `UPDATE owner_payout_requests SET status = 'paid', final_tx_id = $2, final_evidence = '{"block":1}', paid_at = clock_timestamp(),
+		fee_native_units = 21000, fee_asset = 'ETH' WHERE id = $1`
+	requirePQCodeOf(t, exec(paid, ra.ID, tx1), "23514", "attempt not succeeded yet")
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_attempts SET state = 'succeeded', finalized_at = clock_timestamp(), outcome_evidence = '{"status":1}' WHERE id = $1`, at1),
+		"23514", "a landed attempt records its fee")
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_attempts SET state = 'succeeded', finalized_at = clock_timestamp(), outcome_evidence = 'null', fee_native_units = 1 WHERE id = $1`, at1),
+		"23514", "evidence is an object, not JSON null")
+	require.NoError(t, exec(`UPDATE owner_payout_attempts SET state = 'succeeded', finalized_at = clock_timestamp(), outcome_evidence = '{"status":1}',
+		fee_native_units = 21000 WHERE id = $1`, at1))
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_attempts SET state = 'failed' WHERE id = $1`, at1), "23001", "final outcomes are frozen")
-	require.NoError(t, exec(`UPDATE owner_payout_requests SET status = 'paid', final_tx_id = $2, final_evidence = '{}', paid_at = clock_timestamp()
-		WHERE id = $1`, ra.ID, tx1))
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET status = 'paid', final_tx_id = $2, final_evidence = '{"block":1}', paid_at = clock_timestamp()
+		WHERE id = $1`, ra.ID, tx1), "23514", "paid records the actual fee")
+	require.NoError(t, exec(paid, ra.ID, tx1))
 	require.NoError(t, exec(`UPDATE owner_payout_intents SET state = 'closed' WHERE id = $1`, i2))
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET status_reason = 'x' WHERE id = $1`, ra.ID), "23001", "paid is final")
 
@@ -756,7 +807,8 @@ func TestOwnerPayoutIntentsAndAttempts(t *testing.T) {
 	require.NoError(t, exec(`UPDATE owner_payout_requests SET status = 'confirming', confirming_at = clock_timestamp() WHERE id = $1`, rb.ID))
 	requirePQCodeOf(t, exec(`UPDATE owner_payout_attempts SET state = 'expired', finalized_at = clock_timestamp(), outcome_evidence = '{}' WHERE id = $1`, at3),
 		"23514", "EVM attempts never expire")
-	require.NoError(t, exec(`UPDATE owner_payout_attempts SET state = 'failed', finalized_at = clock_timestamp(), outcome_evidence = '{"status":0}' WHERE id = $1`, at3))
+	require.NoError(t, exec(`UPDATE owner_payout_attempts SET state = 'failed', finalized_at = clock_timestamp(), outcome_evidence = '{"status":0}',
+		fee_native_units = 30000 WHERE id = $1`, at3))
 	require.NoError(t, refundTx(rb.ID, b.owner, rb.PayoutEntryID))
 	bb := payoutBalances(t, b.owner)
 	require.True(t, bb.Available.Equal(dec(t, "50")))
@@ -863,4 +915,122 @@ func TestOwnerPayoutBalancesAndEarningsViews(t *testing.T) {
 	_, err = earnings.Convert(ctx, service.OwnerEarningConvertInput{OwnerUserID: s.owner, Amount: dec(t, "24.75"), RequestID: uuid.NewString()})
 	require.NoError(t, err)
 	require.True(t, payoutBalances(t, s.owner).Available.IsZero())
+}
+
+// Attempt insert and intent void serialize on the request row: whichever
+// commits first, the other sees it (never a voided intent with an attempt).
+func TestOwnerPayoutAttemptVsVoidSerialized(t *testing.T) {
+	ctx := context.Background()
+	payoutDefaults(t)
+	f := newPayoutFixture(t)
+	key := payerKey(t, service.OwnerPayoutNetworkArbitrum, payoutTestPayer)
+	for round, attemptFirst := range []bool{true, false} {
+		s := payoutOwner(t, f, "20")
+		rec, err := newPayoutRepo().CreatePayoutRequest(ctx, payoutInput(s.owner, "20"))
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(ctx, claimSQL, rec.ID, payoutTestPayer, key)
+		require.NoError(t, err)
+		var intentID int64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO owner_payout_intents (request_id, network, intent_version, claim_version,
+			sender, key_version, chain_id, evm_nonce, chain_state_version) VALUES ($1, 'arbitrum-one', 1, 1, $2, $3, 42161, $4, 0) RETURNING id`,
+			rec.ID, payoutTestPayer, key, 10+round).Scan(&intentID))
+		attemptSQL := `INSERT INTO owner_payout_attempts (intent_id, network, tx_id, signed_tx) VALUES ($1, 'arbitrum-one', $2, '\x02'::bytea)`
+		voidSQL := `UPDATE owner_payout_intents SET state = 'voided' WHERE id = $1`
+		first, err := integrationDB.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		// Runs before the fixture cleanup even when an assertion fails, so
+		// the cleanup never waits on this transaction's locks.
+		t.Cleanup(func() { _ = first.Rollback() })
+		if attemptFirst {
+			_, err = first.ExecContext(ctx, attemptSQL, intentID, fmt.Sprintf("%s%02d", payoutTestTxHash, 40+round))
+		} else {
+			_, err = first.ExecContext(ctx, voidSQL, intentID)
+		}
+		require.NoError(t, err)
+		secondErr := make(chan error, 1)
+		secondCtx, cancelSecond := context.WithTimeout(ctx, 30*time.Second)
+		t.Cleanup(cancelSecond)
+		go func() {
+			if attemptFirst {
+				_, err := integrationDB.ExecContext(secondCtx, voidSQL, intentID)
+				secondErr <- err
+				return
+			}
+			_, err := integrationDB.ExecContext(secondCtx, attemptSQL, intentID, fmt.Sprintf("%s%02d", payoutTestTxHash, 50+round))
+			secondErr <- err
+		}()
+		require.Eventually(t, func() bool {
+			var waiting bool
+			err := integrationDB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+				WHERE wait_event_type = 'Lock' AND (query LIKE '%INSERT INTO owner_payout_attempts%' OR query LIKE '%UPDATE owner_payout_intents%'))`).Scan(&waiting)
+			return err == nil && waiting
+		}, 10*time.Second, 20*time.Millisecond, "the second writer waits for the request row")
+		require.NoError(t, first.Commit())
+		requirePQCodeOf(t, <-secondErr, "23514")
+		var attempts int
+		var state string
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(a.id), i.state FROM owner_payout_intents i
+			LEFT JOIN owner_payout_attempts a ON a.intent_id = i.id WHERE i.id = $1 GROUP BY i.state`, intentID).Scan(&attempts, &state))
+		if attemptFirst {
+			require.Equal(t, 1, attempts)
+			require.Equal(t, "active", state)
+		} else {
+			require.Zero(t, attempts)
+			require.Equal(t, "voided", state)
+		}
+		// Leave the network free for the next round: finish this request.
+		if attemptFirst {
+			_, err = integrationDB.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'signed' WHERE id = $1`, rec.ID)
+			require.NoError(t, err)
+			withTriggersOff(t, `UPDATE owner_payout_requests SET status = 'review' WHERE id = $1`, rec.ID)
+			withTriggersOff(t, `UPDATE owner_payout_intents SET state = 'closed', closed_at = clock_timestamp() WHERE id = $1`, intentID)
+			withTriggersOff(t, `UPDATE owner_payout_requests SET status = 'paid', final_tx_id = 'x', final_evidence = '{}', paid_at = NOW(),
+				fee_native_units = 0, fee_asset = 'ETH' WHERE id = $1`, rec.ID)
+		} else {
+			_, err = integrationDB.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'queued', payer_address = NULL, key_version = NULL WHERE id = $1`, rec.ID)
+			require.NoError(t, err)
+		}
+	}
+}
+
+// Solana: a second signature for the same payout only after the first is
+// proven without effect.
+func TestOwnerPayoutSolanaResign(t *testing.T) {
+	ctx := context.Background()
+	payoutDefaults(t)
+	f := newPayoutFixture(t)
+	payer := "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T"
+	key := payerKey(t, service.OwnerPayoutNetworkSolana, payer)
+	s := basicSale(f, 100)
+	seedAccrue(t, s, "20", time.Now().Add(-time.Hour))
+	wallet := "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+	ata, err := chain.SolanaATA(wallet, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", chain.SolanaTokenProgram)
+	require.NoError(t, err)
+	payoutDestination(t, s.owner, service.OwnerPayoutNetworkSolana, "USDC", wallet, &ata, true)
+	in := payoutInput(s.owner, "20")
+	in.Network = service.OwnerPayoutNetworkSolana
+	rec, err := newPayoutRepo().CreatePayoutRequest(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, ata, *rec.TokenAccount)
+	_, err = integrationDB.ExecContext(ctx, claimSQL, rec.ID, payer, key)
+	require.NoError(t, err)
+	var intentID int64
+	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, `INSERT INTO owner_payout_intents (request_id, network, intent_version, claim_version,
+		sender, key_version, chain_state_version) VALUES ($1, 'solana-mainnet', 1, 1, $2, $3, 5) RETURNING id`, rec.ID, payer, key).Scan(&intentID),
+		"23514", "stale chain state version")
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO owner_payout_intents (request_id, network, intent_version, claim_version,
+		sender, key_version, chain_state_version) VALUES ($1, 'solana-mainnet', 1, 1, $2, $3, 0) RETURNING id`, rec.ID, payer, key).Scan(&intentID))
+	attempt := `INSERT INTO owner_payout_attempts (intent_id, network, tx_id, signed_tx, solana_blockhash, solana_last_valid_block_height,
+		solana_context_slot) VALUES ($1, 'solana-mainnet', $2, '\x01'::bytea, $3, 100, 90) RETURNING id`
+	var a1, a2 int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, attempt, intentID, strings.Repeat("5", 88), strings.Repeat("4", 44)).Scan(&a1))
+	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, attempt, intentID, strings.Repeat("6", 88), strings.Repeat("3", 44)).Scan(&a2),
+		"23514", "the first signature may still land")
+	_, err = integrationDB.ExecContext(ctx, `UPDATE owner_payout_attempts SET state = 'broadcast', broadcast_count = 1 WHERE id = $1`, a1)
+	require.NoError(t, err)
+	requirePQCodeOf(t, integrationDB.QueryRowContext(ctx, attempt, intentID, strings.Repeat("6", 88), strings.Repeat("3", 44)).Scan(&a2), "23514")
+	_, err = integrationDB.ExecContext(ctx, `UPDATE owner_payout_attempts SET state = 'expired', finalized_at = clock_timestamp(),
+		outcome_evidence = '{"finalized_block_height":101}' WHERE id = $1`, a1)
+	require.NoError(t, err)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, attempt, intentID, strings.Repeat("6", 88), strings.Repeat("3", 44)).Scan(&a2))
 }
