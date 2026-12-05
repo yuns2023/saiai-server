@@ -10107,20 +10107,28 @@ func applyResaleSettlement(usageLog *UsageLog, p *postUsageBillingParams) {
 		return
 	}
 	p.ResaleKey = true
-	rate, _ := p.APIKey.ResaleRate.Float64()
-	if usageLog != nil {
-		frozen := rate
-		usageLog.ResaleRate = &frozen
+	p.ResaleBuyerCost = freezeResaleLog(usageLog, p.APIKey, p.Cost, p.BillingModel, p.PriceMissing)
+}
+
+// freezeResaleLog writes the frozen resale_rate and buyer_cost onto a usage log
+// for a resale key (nil for an ordinary key). It is used both by the settlement
+// path (via applyResaleSettlement) and before the Simple-mode direct writes,
+// which skip settlement, so a resale key's rows are always buyer-visible. It
+// returns the computed buyer cost (nil when unavailable), for the key counters.
+func freezeResaleLog(usageLog *UsageLog, apiKey *APIKey, cost *CostBreakdown, billingModel string, priceMissing bool) *float64 {
+	if usageLog == nil || apiKey == nil || apiKey.ResaleRate == nil {
+		return nil
 	}
-	buyer, ok := computeResaleBuyerCost(*p.APIKey.ResaleRate, p.APIKey.Group, p.Cost, p.BillingModel, p.PriceMissing)
+	rate, _ := apiKey.ResaleRate.Float64()
+	frozen := rate
+	usageLog.ResaleRate = &frozen
+	buyer, ok := computeResaleBuyerCost(*apiKey.ResaleRate, apiKey.Group, cost, billingModel, priceMissing)
 	if !ok {
 		warnResaleBuyerCostUnavailable()
-		return
+		return nil
 	}
-	p.ResaleBuyerCost = &buyer
-	if usageLog != nil {
-		usageLog.BuyerCost = &buyer
-	}
+	usageLog.BuyerCost = &buyer
+	return &buyer
 }
 
 func finalizePostUsageBilling(p *postUsageBillingParams, deps *billingDeps) {
@@ -10417,6 +10425,9 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 	}
 
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		// Simple mode skips settlement, so freeze the resale columns directly so
+		// a resale key's rows stay buyer-visible.
+		freezeResaleLog(usageLog, apiKey, cost, billingModel, priceMissing)
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		logger.LegacyPrintf("service.gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
 		s.deferredService.ScheduleLastUsedUpdate(account.ID)
@@ -10636,6 +10647,8 @@ func (s *GatewayService) RecordUsageWithLongContext(ctx context.Context, input *
 	}
 
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		// Simple mode skips settlement; freeze resale columns directly.
+		freezeResaleLog(usageLog, apiKey, cost, billingModel, priceMissing)
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		logger.LegacyPrintf("service.gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
 		s.deferredService.ScheduleLastUsedUpdate(account.ID)

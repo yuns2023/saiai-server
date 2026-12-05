@@ -340,14 +340,14 @@ func (s *UsageService) GetAPIKeyDashboardStats(ctx context.Context, apiKeyID int
 	return stats, nil
 }
 
-// GetAPIKeyResaleRate reads an API key's current resale_rate authoritatively
-// (found=false when the key row is missing; rate=nil for an ordinary key).
-func (s *UsageService) GetAPIKeyResaleRate(ctx context.Context, apiKeyID int64) (*float64, bool, error) {
-	rate, found, err := s.usageRepo.GetAPIKeyResaleRate(ctx, apiKeyID)
+// GetAPIKeyAuthoritativeUsage reads an API key's resale mode and limit fields
+// authoritatively by primary key (found=false when the row is missing).
+func (s *UsageService) GetAPIKeyAuthoritativeUsage(ctx context.Context, apiKeyID int64) (*usagestats.APIKeyAuthoritativeUsage, error) {
+	view, err := s.usageRepo.GetAPIKeyAuthoritativeUsage(ctx, apiKeyID)
 	if err != nil {
-		return nil, false, fmt.Errorf("get api key resale rate: %w", err)
+		return nil, fmt.Errorf("get api key authoritative usage: %w", err)
 	}
-	return rate, found, nil
+	return view, nil
 }
 
 // GetAPIKeyResaleUsage returns a resale key's buyer-facing summaries and model

@@ -10,27 +10,42 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 )
 
-// GetAPIKeyResaleRate reads an API key's current resale_rate authoritatively.
-// found=false means the key row is missing (soft-deleted or gone); an ordinary
-// key returns found=true with rate=nil.
-func (r *usageLogRepository) GetAPIKeyResaleRate(ctx context.Context, apiKeyID int64) (*float64, bool, error) {
-	var rate sql.NullFloat64
-	// Use the shared executor (not r.db) so a transactional or alternative
-	// executor cannot nil-panic; the caller fails closed (503) on any error.
+// GetAPIKeyAuthoritativeUsage reads an API key's resale mode and limit fields
+// authoritatively by primary key. Found=false means the key row is missing
+// (soft-deleted or gone). It uses the shared executor (not r.db) so a
+// transactional or alternative executor cannot nil-panic; the caller fails
+// closed (503) on any error.
+func (r *usageLogRepository) GetAPIKeyAuthoritativeUsage(ctx context.Context, apiKeyID int64) (*usagestats.APIKeyAuthoritativeUsage, error) {
+	var (
+		rate             sql.NullFloat64
+		quota, quotaUsed float64
+		r5h, r1d, r7d    float64
+		status           string
+		expires          sql.NullTime
+	)
 	err := scanSingleRow(ctx, r.sql,
-		"SELECT resale_rate FROM api_keys WHERE id = $1 AND deleted_at IS NULL",
-		[]any{apiKeyID}, &rate)
+		`SELECT resale_rate, quota, quota_used, rate_limit_5h, rate_limit_1d, rate_limit_7d, status, expires_at
+			FROM api_keys WHERE id = $1 AND deleted_at IS NULL`,
+		[]any{apiKeyID}, &rate, &quota, &quotaUsed, &r5h, &r1d, &r7d, &status, &expires)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, false, nil
+			return &usagestats.APIKeyAuthoritativeUsage{Found: false}, nil
 		}
-		return nil, false, err
+		return nil, err
 	}
-	if !rate.Valid {
-		return nil, true, nil
+	out := &usagestats.APIKeyAuthoritativeUsage{
+		Found: true, Quota: quota, QuotaUsed: quotaUsed,
+		RateLimit5h: r5h, RateLimit1d: r1d, RateLimit7d: r7d, Status: status,
 	}
-	v := rate.Float64
-	return &v, true, nil
+	if rate.Valid {
+		v := rate.Float64
+		out.ResaleRate = &v
+	}
+	if expires.Valid {
+		t := expires.Time
+		out.ExpiresAt = &t
+	}
+	return out, nil
 }
 
 // resaleSummaryColumns are the buyer-facing aggregates every resale summary

@@ -1739,25 +1739,35 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 		return
 	}
 
-	// A resale key shows only buyer-facing amounts. The resale mode is immutable,
-	// so a key the snapshot never flagged as resale is an ordinary key and is
-	// served the owner-facing response (its own user), without an extra read.
-	// But once the snapshot flags a key as resale, the owner-facing response is
-	// NEVER served: the resale mode is confirmed against the authoritative store,
-	// and anything that cannot confirm it (no usage service, read error, key
-	// missing, or a contradictory ordinary rate) fails closed with 503 instead
-	// of leaking the owner's balance.
-	if apiKey.ResaleRate != nil {
-		if h.usageService == nil {
+	// A resale key shows only buyer-facing amounts and must never fall back to
+	// the owner-facing response. The resale mode is decided from the
+	// authoritative store (not the possibly stale auth snapshot): when a usage
+	// service is available the key row is read by primary key for every request,
+	// so the DB is the source of truth (a key the snapshot missed as resale
+	// still gets the buyer view). Any failure to confirm (read error, missing
+	// row, or a snapshot that says resale while the DB cannot confirm it) fails
+	// closed with 503. Only an ordinary key with no usage service wired keeps
+	// the legacy best-effort path (its usage stats are optional); the resale
+	// mode is immutable, so that key is provably ordinary.
+	if h.usageService != nil {
+		view, err := h.usageService.GetAPIKeyAuthoritativeUsage(c.Request.Context(), apiKey.ID)
+		if err != nil || view == nil || !view.Found {
 			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "usage data is unavailable")
 			return
 		}
-		rate, found, err := h.usageService.GetAPIKeyResaleRate(c.Request.Context(), apiKey.ID)
-		if err != nil || !found || rate == nil {
+		if view.ResaleRate != nil {
+			h.resaleUsage(c, apiKey, subject, view)
+			return
+		}
+		// The DB says ordinary. A snapshot that says resale is a contradiction;
+		// never serve the owner view for it.
+		if apiKey.ResaleRate != nil {
 			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "usage data is unavailable")
 			return
 		}
-		h.resaleUsage(c, apiKey, subject)
+	} else if apiKey.ResaleRate != nil {
+		// No usage service to confirm; never serve the owner view to a resale key.
+		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "usage data is unavailable")
 		return
 	}
 
@@ -2619,6 +2629,20 @@ func (h *GatewayHandler) errorResponse(c *gin.Context, status int, errType, mess
 		"type": "error",
 		"error": gin.H{
 			"type":    errType,
+			"message": message,
+		},
+	})
+}
+
+// errorResponseCode is errorResponse plus a stable machine code the client can
+// branch on (error.code), independent of the human message.
+func (h *GatewayHandler) errorResponseCode(c *gin.Context, status int, errType, code, message string) {
+	message = service.ClientSafeUpstreamErrorMessage(service.ClientBrandFromGin(c), message)
+	c.JSON(status, gin.H{
+		"type": "error",
+		"error": gin.H{
+			"type":    errType,
+			"code":    code,
 			"message": message,
 		},
 	})

@@ -64,7 +64,7 @@ func TestResaleRateInputFromJSON(t *testing.T) {
 		{raw: `"0.3"`, set: true, value: "0.3"},
 		{raw: `0.3`, set: true, value: "0.3"},
 		{raw: `2.5`, set: true, value: "2.5"},
-		{raw: `""`, set: true, value: ""},   // empty string -> invalid later, not null
+		{raw: `""`, set: true, value: ""},     // empty string -> invalid later, not null
 		{raw: `"  "`, set: true, value: "  "}, // whitespace -> invalid later
 		{raw: `true`, set: true, malformed: true},
 		{raw: `false`, set: true, malformed: true},

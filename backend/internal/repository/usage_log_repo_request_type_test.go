@@ -94,6 +94,8 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			nil,              // no client entrypoint warning
 			nil,              // request body size unknown
 			sql.NullString{}, // not a market sale
+			nil,              // resale_rate (ordinary key)
+			nil,              // buyer_cost (ordinary key)
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
 
@@ -180,6 +182,8 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			nil,              // no client entrypoint warning
 			nil,              // request body size unknown
 			sql.NullString{}, // not a market sale
+			nil,              // resale_rate (ordinary key)
+			nil,              // buyer_cost (ordinary key)
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
 
@@ -608,6 +612,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},   // request_body_bytes
 			sql.NullInt64{},   // account_owner_user_id
 			sql.NullString{},  // market_pricing_mode
+			sql.NullFloat64{}, // resale_rate
+			sql.NullFloat64{}, // buyer_cost
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -664,6 +670,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},   // request_body_bytes
 			sql.NullInt64{},   // account_owner_user_id
 			sql.NullString{},  // market_pricing_mode
+			sql.NullFloat64{}, // resale_rate
+			sql.NullFloat64{}, // buyer_cost
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -719,6 +727,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{Valid: true, Int64: 0},       // request_body_bytes: genuinely empty body, not NULL
 			sql.NullInt64{},                            // account_owner_user_id
 			sql.NullString{Valid: true, String: "ask"}, // market_pricing_mode
+			sql.NullFloat64{},                          // resale_rate
+			sql.NullFloat64{},                          // buyer_cost
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)

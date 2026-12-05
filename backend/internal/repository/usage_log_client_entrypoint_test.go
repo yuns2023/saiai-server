@@ -17,22 +17,22 @@ func TestUsageLogClientEntrypointInAllInsertPaths(t *testing.T) {
 	prepared := prepareUsageLogInsert(log)
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
 	// client_entrypoint is followed by request_body_bytes and market_pricing_mode.
-	require.Equal(t, "jsonb", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-3])
-	body, ok := prepared.args[len(prepared.args)-3].(string)
+	require.Equal(t, "jsonb", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-5])
+	body, ok := prepared.args[len(prepared.args)-5].(string)
 	require.True(t, ok)
 	require.JSONEq(t, `{"ua":"t3-code","body":"t3-code","body_status":"valid","reason":"ua_not_allowed","group_id":9,"policy":"observe"}`, body)
-	require.Nil(t, prepareUsageLogInsert(&service.UsageLog{RequestID: "none", APIKeyID: 2}).args[len(prepared.args)-3])
+	require.Nil(t, prepareUsageLogInsert(&service.UsageLog{RequestID: "none", APIKeyID: 2}).args[len(prepared.args)-5])
 
 	batchQuery, batchArgs := buildUsageLogBatchInsertQuery(
 		[]string{usageLogBatchKey(log.RequestID, log.APIKeyID)},
 		map[string]usageLogInsertPrepared{usageLogBatchKey(log.RequestID, log.APIKeyID): prepared},
 	)
 	require.Equal(t, 3, strings.Count(batchQuery, "client_entrypoint"))
-	require.Equal(t, body, batchArgs[len(batchArgs)-3])
+	require.Equal(t, body, batchArgs[len(batchArgs)-5])
 
 	bestEffortQuery, bestEffortArgs := buildUsageLogBestEffortInsertQuery([]usageLogInsertPrepared{prepared})
 	require.Equal(t, 3, strings.Count(bestEffortQuery, "client_entrypoint"))
-	require.Equal(t, body, bestEffortArgs[len(bestEffortArgs)-3])
+	require.Equal(t, body, bestEffortArgs[len(bestEffortArgs)-5])
 	require.Equal(t, 1, strings.Count(usageLogSelectColumns, "client_entrypoint"))
 
 	var decoded service.ClientEntrypointFlag

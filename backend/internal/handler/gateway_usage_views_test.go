@@ -31,6 +31,20 @@ type usageViewsRepoStub struct {
 	recordsLimit   int
 	records        []service.UsageLog
 	recordsCalls   int
+	// authView / authErr: the authoritative read Usage() runs for every key.
+	// Default (nil) behaves as an ordinary, present key.
+	authView *usagestats.APIKeyAuthoritativeUsage
+	authErr  error
+}
+
+func (r *usageViewsRepoStub) GetAPIKeyAuthoritativeUsage(_ context.Context, _ int64) (*usagestats.APIKeyAuthoritativeUsage, error) {
+	if r.authErr != nil {
+		return nil, r.authErr
+	}
+	if r.authView != nil {
+		return r.authView, nil
+	}
+	return &usagestats.APIKeyAuthoritativeUsage{Found: true}, nil
 }
 
 func (r *usageViewsRepoStub) GetUserUsageAnalytics(_ context.Context, q usagestats.UsageAnalyticsQuery) (*usagestats.UsageAnalyticsResult, error) {

@@ -142,7 +142,7 @@ func TestAuthCacheRebuildsV7MarketTierThroughRedis(t *testing.T) {
 	stored, err := cache.GetAuthCache(ctx, cacheKey)
 	require.NoError(t, err)
 	require.NotNil(t, stored.Snapshot)
-	require.Equal(t, 9, stored.Snapshot.SchemaVersion, "rebuilt at the current snapshot schema")
+	require.Equal(t, 10, stored.Snapshot.SchemaVersion, "rebuilt at the current snapshot schema")
 	require.NotNil(t, stored.Snapshot.Group)
 	require.True(t, stored.Snapshot.Group.MarketTier, "rebuilt in the auth cache")
 

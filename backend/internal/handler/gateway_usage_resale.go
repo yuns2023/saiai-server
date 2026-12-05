@@ -20,9 +20,13 @@ import (
 // field whitelist; attachUsageBillingDetails (balance / planName / billing) is
 // never called.
 
-// errResaleViewNotAvailable is the message of the 400 returned when a resale
-// key requests the analytics view or the records view with group_id/billing_type.
-const errResaleViewNotAvailable = "NOT_AVAILABLE_FOR_RESALE_KEY"
+// resaleViewNotAvailableCode is the machine code (error.code) of the 400
+// returned when a resale key requests the analytics view, or the records view
+// with group_id/billing_type. resaleViewNotAvailableMsg is its human message.
+const (
+	resaleViewNotAvailableCode = "NOT_AVAILABLE_FOR_RESALE_KEY"
+	resaleViewNotAvailableMsg  = "this view is not available for a resale key"
+)
 
 // resaleBuyerRecord is the one shared buyer row mapper used by both the default
 // recent_usage list and the records view. actual_cost is buyer_cost (null when
@@ -94,7 +98,7 @@ func resaleModelStatsGin(stats []usagestats.ResaleBuyerModelStat) []gin.H {
 // resaleUsage dispatches the resale key's /v1/usage by view. Analytics is not
 // available; records is served with the buyer whitelist; no view returns the
 // buyer default view.
-func (h *GatewayHandler) resaleUsage(c *gin.Context, apiKey *service.APIKey, subject middleware2.AuthSubject) {
+func (h *GatewayHandler) resaleUsage(c *gin.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, view *usagestats.APIKeyAuthoritativeUsage) {
 	if h.usageService == nil {
 		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "usage data is unavailable")
 		return
@@ -104,17 +108,17 @@ func (h *GatewayHandler) resaleUsage(c *gin.Context, apiKey *service.APIKey, sub
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "parameter view must not be repeated")
 		return
 	}
-	view := ""
+	v := ""
 	if len(views) == 1 {
-		view = views[0]
+		v = views[0]
 	}
-	switch view {
+	switch v {
 	case "":
-		h.resaleUsageDefault(c, apiKey, subject)
+		h.resaleUsageDefault(c, apiKey, subject, view)
 	case usageViewRecords:
 		h.usageRecordsView(c, apiKey, subject, true)
 	case usageViewAnalytics:
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", errResaleViewNotAvailable)
+		h.errorResponseCode(c, http.StatusBadRequest, "invalid_request_error", resaleViewNotAvailableCode, resaleViewNotAvailableMsg)
 	default:
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "invalid view, use records")
 	}
@@ -123,7 +127,7 @@ func (h *GatewayHandler) resaleUsage(c *gin.Context, apiKey *service.APIKey, sub
 // resaleUsageDefault builds the buyer default view: key limits in buyer dollars,
 // buyer-facing today/total/range summaries, per-model buyer stats and recent
 // buyer rows. The owner's balance, billing mode and plan are never attached.
-func (h *GatewayHandler) resaleUsageDefault(c *gin.Context, apiKey *service.APIKey, subject middleware2.AuthSubject) {
+func (h *GatewayHandler) resaleUsageDefault(c *gin.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, view *usagestats.APIKeyAuthoritativeUsage) {
 	ctx := c.Request.Context()
 	startTime, endTime := h.parseUsageDateRange(c)
 
@@ -133,37 +137,52 @@ func (h *GatewayHandler) resaleUsageDefault(c *gin.Context, apiKey *service.APIK
 		return
 	}
 
-	keyLimits := gin.H{"configured": apiKey.Quota > 0 || apiKey.HasRateLimits()}
+	hasRateLimit := view.RateLimit5h > 0 || view.RateLimit1d > 0 || view.RateLimit7d > 0
+	keyLimits := gin.H{"configured": view.Quota > 0 || hasRateLimit}
 	resp := gin.H{
 		"usage_view": "resale",
-		"isValid": apiKey.Status == service.StatusAPIKeyActive ||
-			apiKey.Status == service.StatusAPIKeyQuotaExhausted ||
-			apiKey.Status == service.StatusAPIKeyExpired,
+		"isValid": view.Status == service.StatusAPIKeyActive ||
+			view.Status == service.StatusAPIKeyQuotaExhausted ||
+			view.Status == service.StatusAPIKeyExpired,
 		"status":     usageAPIKeyStatus(apiKey),
 		"unit":       "USD",
 		"key_limits": keyLimits,
 	}
 
-	// Key limits are already stored in buyer dollars (the key counters
-	// increment by buyer_cost), so they are shown as-is.
-	if apiKey.Quota > 0 {
-		remaining := apiKey.GetQuotaRemaining()
+	// Key limits come from the authoritative DB read and are already in buyer
+	// dollars (the key counters increment by buyer_cost).
+	if view.Quota > 0 {
+		remaining := view.Quota - view.QuotaUsed
+		if remaining < 0 {
+			remaining = 0
+		}
 		total := gin.H{
-			"limit":     apiKey.Quota,
-			"used":      apiKey.QuotaUsed,
+			"limit":     view.Quota,
+			"used":      view.QuotaUsed,
 			"remaining": remaining,
 		}
 		keyLimits["total"] = total
 		resp["quota"] = total // compatibility alias
 		resp["remaining"] = remaining
 	}
-	if windows := h.resaleWindows(ctx, apiKey); len(windows) > 0 {
+	windows, ok := h.resaleWindows(ctx, apiKey.ID, view)
+	if !ok {
+		// A failed window read must not silently drop part of the response.
+		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "usage data is unavailable")
+		return
+	}
+	if len(windows) > 0 {
 		keyLimits["windows"] = windows
 	}
 
-	if apiKey.ExpiresAt != nil {
-		resp["expires_at"] = apiKey.ExpiresAt
-		resp["days_until_expiry"] = apiKey.GetDaysUntilExpiry()
+	// expires_at / days_until_expiry are always present (null when unset) so the
+	// buyer UI never confuses "no expiry" with a missing field.
+	if view.ExpiresAt != nil {
+		resp["expires_at"] = view.ExpiresAt
+		resp["days_until_expiry"] = daysUntil(*view.ExpiresAt)
+	} else {
+		resp["expires_at"] = nil
+		resp["days_until_expiry"] = nil
 	}
 
 	resp["usage"] = gin.H{
@@ -172,22 +191,40 @@ func (h *GatewayHandler) resaleUsageDefault(c *gin.Context, apiKey *service.APIK
 		"range": resaleSummaryGin(usage.Range),
 	}
 	resp["model_stats"] = resaleModelStatsGin(usage.ModelStats)
-	if recent := h.resaleRecentUsage(ctx, c, apiKey.ID, startTime, endTime); recent != nil {
-		resp["recent_usage"] = recent
+	recent, ok := h.resaleRecentUsage(ctx, c, apiKey.ID, startTime, endTime)
+	if !ok {
+		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "usage data is unavailable")
+		return
 	}
+	resp["recent_usage"] = recent
 
 	c.JSON(http.StatusOK, resp)
 }
 
-// resaleWindows builds the buyer-facing rate-limit windows (buyer dollars). It
-// mirrors the quota_limited windows but is emitted only under key_limits.
-func (h *GatewayHandler) resaleWindows(ctx context.Context, apiKey *service.APIKey) []gin.H {
-	if !apiKey.HasRateLimits() || h.apiKeyService == nil {
-		return nil
+// daysUntil returns whole days until t (never negative), matching the owner
+// view's days_until_expiry.
+func daysUntil(t time.Time) int {
+	d := int(time.Until(t).Hours() / 24)
+	if d < 0 {
+		return 0
 	}
-	data, err := h.apiKeyService.GetRateLimitData(ctx, apiKey.ID)
+	return d
+}
+
+// resaleWindows builds the buyer-facing rate-limit windows (buyer dollars). The
+// limits come from the authoritative DB read; the window usage/start come from
+// the rate-limit store. ok=false means the usage read failed (the caller 503s
+// rather than drop part of the response).
+func (h *GatewayHandler) resaleWindows(ctx context.Context, apiKeyID int64, view *usagestats.APIKeyAuthoritativeUsage) ([]gin.H, bool) {
+	if view.RateLimit5h <= 0 && view.RateLimit1d <= 0 && view.RateLimit7d <= 0 {
+		return nil, true
+	}
+	if h.apiKeyService == nil {
+		return nil, false
+	}
+	data, err := h.apiKeyService.GetRateLimitData(ctx, apiKeyID)
 	if err != nil || data == nil {
-		return nil
+		return nil, false
 	}
 	var windows []gin.H
 	add := func(window string, limit, used float64, start *time.Time, dur time.Duration) {
@@ -206,15 +243,15 @@ func (h *GatewayHandler) resaleWindows(ctx context.Context, apiKey *service.APIK
 		}
 		windows = append(windows, entry)
 	}
-	add("5h", apiKey.RateLimit5h, data.EffectiveUsage5h(), data.Window5hStart, service.RateLimitWindow5h)
-	add("1d", apiKey.RateLimit1d, data.EffectiveUsage1d(), data.Window1dStart, service.RateLimitWindow1d)
-	add("7d", apiKey.RateLimit7d, data.EffectiveUsage7d(), data.Window7dStart, service.RateLimitWindow7d)
-	return windows
+	add("5h", view.RateLimit5h, data.EffectiveUsage5h(), data.Window5hStart, service.RateLimitWindow5h)
+	add("1d", view.RateLimit1d, data.EffectiveUsage1d(), data.Window1dStart, service.RateLimitWindow1d)
+	add("7d", view.RateLimit7d, data.EffectiveUsage7d(), data.Window7dStart, service.RateLimitWindow7d)
+	return windows, true
 }
 
 // resaleRecentUsage lists the buyer rows of the default view (resale rows only,
-// buyer_cost as actual_cost).
-func (h *GatewayHandler) resaleRecentUsage(ctx context.Context, c *gin.Context, apiKeyID int64, startTime, endTime time.Time) gin.H {
+// buyer_cost as actual_cost). ok=false means the read failed (the caller 503s).
+func (h *GatewayHandler) resaleRecentUsage(ctx context.Context, c *gin.Context, apiKeyID int64, startTime, endTime time.Time) (gin.H, bool) {
 	page := positiveIntQuery(c, "records_page", 1, 1_000_000)
 	pageSize := positiveIntQuery(c, "records_page_size", 10, 50)
 	logs, result, err := h.usageService.ListWithFilters(ctx, pagination.PaginationParams{Page: page, PageSize: pageSize}, usagestats.UsageLogFilters{
@@ -225,7 +262,7 @@ func (h *GatewayHandler) resaleRecentUsage(ctx context.Context, c *gin.Context, 
 		ResaleOnly: true,
 	})
 	if err != nil || result == nil {
-		return nil
+		return nil, false
 	}
 	return gin.H{
 		"records": resaleBuyerRecords(logs),
@@ -235,5 +272,5 @@ func (h *GatewayHandler) resaleRecentUsage(ctx context.Context, c *gin.Context, 
 			"page_size": result.PageSize,
 			"pages":     result.Pages,
 		},
-	}
+	}, true
 }

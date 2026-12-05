@@ -466,7 +466,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		return nil, err
 	}
 
-	if err := s.validateSmartSwitch(ctx, user, req.GroupID, req.SmartSwitch); err != nil {
+	if err := s.validateSmartSwitch(ctx, user, req.GroupID, req.SmartSwitch, resaleRate != nil); err != nil {
 		return nil, err
 	}
 	if req.SmartSwitch != nil && req.SmartSwitch.Version != 0 {
@@ -682,7 +682,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		if req.GroupID != nil {
 			groupID = req.GroupID
 		}
-		if err := s.validateSmartSwitch(ctx, user, groupID, apiKey.SmartSwitch); err != nil {
+		// The resale mode is immutable, so the cloned key's stored rate reflects
+		// whether this is a resale key; a resale key refuses subscription targets.
+		if err := s.validateSmartSwitch(ctx, user, groupID, apiKey.SmartSwitch, apiKey.IsResale()); err != nil {
 			return nil, err
 		}
 	}

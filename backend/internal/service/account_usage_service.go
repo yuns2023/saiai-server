@@ -59,10 +59,10 @@ type UsageLogRepository interface {
 	// User dashboard stats
 	GetUserDashboardStats(ctx context.Context, userID int64) (*usagestats.UserDashboardStats, error)
 	GetAPIKeyDashboardStats(ctx context.Context, apiKeyID int64) (*usagestats.UserDashboardStats, error)
-	// GetAPIKeyResaleRate reads an API key's current resale_rate authoritatively
-	// (found=false when the key row is missing). A resale key has a non-nil
-	// rate; an ordinary key returns found=true, rate=nil.
-	GetAPIKeyResaleRate(ctx context.Context, apiKeyID int64) (rate *float64, found bool, err error)
+	// GetAPIKeyAuthoritativeUsage reads an API key's resale mode and limit
+	// fields authoritatively by primary key (found=false when the row is
+	// missing). A resale key has a non-nil ResaleRate.
+	GetAPIKeyAuthoritativeUsage(ctx context.Context, apiKeyID int64) (*usagestats.APIKeyAuthoritativeUsage, error)
 	// GetAPIKeyResaleUsage returns a resale key's buyer-facing summaries and
 	// per-model stats (computed from usage_logs.buyer_cost over rows with a
 	// non-null resale_rate).

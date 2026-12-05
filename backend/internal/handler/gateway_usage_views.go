@@ -212,6 +212,21 @@ func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey
 		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "paging is unavailable")
 		return
 	}
+	// A resale key may never filter records by group_id or billing_type
+	// (owner-scoped). Refuse the parameter before any parsing, present at all
+	// (even empty or invalid), so the machine code is returned rather than a
+	// generic parse error.
+	if resale {
+		query := c.Request.URL.Query()
+		if _, ok := query["group_id"]; ok {
+			h.errorResponseCode(c, http.StatusBadRequest, "invalid_request_error", resaleViewNotAvailableCode, resaleViewNotAvailableMsg)
+			return
+		}
+		if _, ok := query["billing_type"]; ok {
+			h.errorResponseCode(c, http.StatusBadRequest, "invalid_request_error", resaleViewNotAvailableCode, resaleViewNotAvailableMsg)
+			return
+		}
+	}
 	cursorValues, hasCursor := c.Request.URL.Query()["cursor"]
 	token := ""
 	allowed := usageRecordsViewParams
@@ -274,16 +289,12 @@ func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey
 		}
 	}
 
-	// A resale key may list only its buyer rows, and never with group_id or
-	// billing_type (owner-scoped filters) — whether sent as a parameter (any
-	// value, including an empty one) or restored from a cursor.
+	// Buyer rows only, and never a group_id / billing_type restored from a
+	// cursor (the parameter form was already refused above).
 	if resale {
 		q.ResaleOnly = true
-		query := c.Request.URL.Query()
-		_, hasGroup := query["group_id"]
-		_, hasBilling := query["billing_type"]
-		if hasGroup || hasBilling || q.GroupID > 0 || q.BillingType != nil {
-			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", errResaleViewNotAvailable)
+		if q.GroupID > 0 || q.BillingType != nil {
+			h.errorResponseCode(c, http.StatusBadRequest, "invalid_request_error", resaleViewNotAvailableCode, resaleViewNotAvailableMsg)
 			return
 		}
 	}

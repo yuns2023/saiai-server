@@ -192,17 +192,17 @@ func TestSmartSwitchExhaustedReasons(t *testing.T) {
 
 func TestSmartSwitchPolicyValidation(t *testing.T) {
 	svc, key, _ := smartFixture()
-	require.NoError(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, key.SmartSwitch))
+	require.NoError(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, key.SmartSwitch, false))
 	for _, ids := range [][]int64{{}, {1, 1}, {0}, {-1}} {
 		policy := key.SmartSwitch.Clone()
 		policy.GroupIDs = ids
-		require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, policy), ErrSmartSwitchInvalid)
+		require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, policy, false), ErrSmartSwitchInvalid)
 	}
 	policy := key.SmartSwitch.Clone()
 	policy.PaygConfirmed = false
-	require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, policy), ErrSmartSwitchInvalid)
+	require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, policy, false), ErrSmartSwitchInvalid)
 	svc.groupRepo.(smartGroupRepo).groups[2].Platform = PlatformOpenAI
-	require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, key.SmartSwitch), ErrSmartSwitchInvalid)
+	require.ErrorIs(t, svc.validateSmartSwitch(context.Background(), key.User, key.GroupID, key.SmartSwitch, false), ErrSmartSwitchInvalid)
 }
 
 func TestSmartSwitchRecordsActualGroupAndPaidBudget(t *testing.T) {

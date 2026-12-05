@@ -95,12 +95,14 @@ func ParseStoredResaleRate(s *string) *decimal.Decimal {
 	return &v
 }
 
-// ResaleRateString formats a resale rate for storage / JSON (nil → nil).
+// ResaleRateString formats a resale rate for storage / JSON as a fixed
+// 4-decimal string ("0.3000"), nil → nil. The fixed width matches the
+// NUMERIC(10,4) column and gives the client a stable shape.
 func ResaleRateString(v *decimal.Decimal) *string {
 	if v == nil {
 		return nil
 	}
-	s := v.String()
+	s := v.StringFixed(resaleRateDecimals)
 	return &s
 }
 

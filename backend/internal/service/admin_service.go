@@ -2054,6 +2054,13 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 			if err := validateMarketKeyMove(target, &keys[i]); err != nil {
 				return err
 			}
+			// A resale key may never land on a subscription group; refuse the
+			// whole batch so nothing is moved.
+			if keys[i].IsResale() {
+				if err := validateResaleKeyGroup(target); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
