@@ -5,3 +5,6 @@ package payout
 func SetTestHooks(e *Engine, afterClaim, afterSign func(), afterPersist func() error) {
 	e.hookAfterClaim, e.hookAfterSign, e.hookAfterPersist = afterClaim, afterSign, afterPersist
 }
+
+// SetSendHook runs between MarkBroadcasting and the gated send.
+func SetSendHook(e *Engine, h func(requestID, attemptID int64)) { e.hookBeforeSend = h }

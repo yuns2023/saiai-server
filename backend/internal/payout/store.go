@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lib/pq"
@@ -36,6 +37,8 @@ var (
 	ErrGateClosed = errors.New("payout: signing is not authorized (disabled, paused, frozen or key changed)")
 	// ErrDailyCap: the site-wide UTC daily cap has no room for the request.
 	ErrDailyCap = errors.New("payout: the site-wide daily cap (UTC day) is reached")
+	// ErrRefundBlocked: the request carries the permanent auto refund block.
+	ErrRefundBlocked = errors.New("payout: automatic refund is blocked for this request; a person must resolve it")
 	// ErrNetworkFrozen: refunds wait while the network is frozen.
 	ErrNetworkFrozen = errors.New("payout: the network is frozen; refunds wait until it is reconciled")
 	// ErrGasBudget: the per-network daily gas budget is used up.
@@ -62,7 +65,7 @@ func (e *ErrNonceMismatch) Error() string {
 const requestColumns = `id, owner_user_id, destination_id, network, asset, asset_contract, address, COALESCE(token_account, ''),
 	amount_cents, amount_units, status, intent_version, claim_version, COALESCE(payer_address, ''), COALESCE(key_version, 0),
 	quota_day::text, quota_state, COALESCE(claimed_quota_day::text, ''), COALESCE(status_reason, ''), created_at, updated_at,
-	reserved_at, signed_at, review_at`
+	reserved_at, signed_at, review_at, auto_refund_blocked_at IS NOT NULL`
 
 func scanRequest(scan func(...any) error) (*Request, error) {
 	var r Request
@@ -70,7 +73,7 @@ func scanRequest(scan func(...any) error) (*Request, error) {
 	if err := scan(&r.ID, &r.OwnerUserID, &r.DestinationID, &r.Network, &r.Asset, &r.AssetContract, &r.Address, &r.TokenAccount,
 		&r.AmountCents, &r.AmountUnits, &r.Status, &r.IntentVersion, &r.ClaimVersion, &r.PayerAddress, &r.KeyVersion,
 		&r.QuotaDay, &r.QuotaState, &r.ClaimedQuotaDay, &r.StatusReason, &r.CreatedAt, &r.UpdatedAt,
-		&reserved, &signed, &review); err != nil {
+		&reserved, &signed, &review, &r.AutoRefundBlocked); err != nil {
 		return nil, err
 	}
 	for _, f := range []struct {
@@ -312,10 +315,11 @@ func readSettings(ctx context.Context, q queryer, lock string) (payerSettings, e
 	return payerSettings{enabled: values[SettingEnabled] == "true", dailyCapCents: parseDailyCapCents(values[SettingDailyCapUSD])}, nil
 }
 
-// anyVersionBroadcast: the broadcast gate. Re-sending bytes that are
-// already persisted needs the master switch, no freeze and the active key,
-// but not signing_paused (the payer's mirror, which stays paused during
-// its start-up hold so that no new signature is authorized anywhere).
+// anyVersionBroadcast: the only broadcast exception to "not paused": a
+// Solana network in this payer's start-up hold re-sending a stored,
+// re-verified, unexpired attempt (the mirror stays paused during the hold
+// so that no new signature is authorized anywhere). Still needs the
+// switch, no freeze and the active key.
 const anyVersionBroadcast = -2
 
 // lockGateTx share-locks and checks, in lock order, the chain state
@@ -441,10 +445,7 @@ func (s *Store) Freeze(ctx context.Context, network, reason, evmSender string) e
 	if err := ensureChainStateTx(ctx, tx, network); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
-		SET signing_paused = TRUE, frozen_at = clock_timestamp(), frozen_reason = $2,
-			state_version = state_version + 1, updated_at = clock_timestamp()
-		WHERE network = $1 AND frozen_at IS NULL`, network, reason); err != nil {
+	if err := freezeChainTx(ctx, tx, network, reason); err != nil {
 		return err
 	}
 	if evmSender != "" {
@@ -455,6 +456,24 @@ func (s *Store) Freeze(ctx context.Context, network, reason, evmSender string) e
 		}
 	}
 	return tx.Commit()
+}
+
+// freezeChainTx freezes a network (pause + version bump). If it is already
+// frozen, the new reason is appended (once per code) so every cause stays
+// visible to operators; the version is not bumped again.
+func freezeChainTx(ctx context.Context, tx *sql.Tx, network, reason string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
+		SET signing_paused = TRUE, frozen_at = clock_timestamp(), frozen_reason = $2,
+			state_version = state_version + 1, updated_at = clock_timestamp()
+		WHERE network = $1 AND frozen_at IS NULL`, network, reason); err != nil {
+		return err
+	}
+	code, _, _ := strings.Cut(reason, ":")
+	_, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
+		SET frozen_reason = left(COALESCE(frozen_reason, '') || ' | ' || $2, 500), updated_at = clock_timestamp()
+		WHERE network = $1 AND frozen_at IS NOT NULL AND frozen_reason IS DISTINCT FROM $2
+			AND position($3 IN COALESCE(frozen_reason, '')) = 0`, network, reason, code+":")
+	return err
 }
 
 // Unfreeze clears the freeze of a network and of its EVM sender (the
@@ -640,7 +659,8 @@ func (s *Store) Claim(ctx context.Context, in ClaimInput) (*Request, *Intent, er
 	if err := claimQuotaTx(ctx, tx, claimed, capCents); err != nil {
 		return nil, nil, err
 	}
-	// 8. settings last (share lock serializes with the master switch).
+	// The master switch was checked on the chain state row (payouts_enabled
+	// mirror, share-locked in step 3); the claim trigger re-checks it.
 
 	out, err := getRequest(ctx, tx, `id = $1`, claimed.ID)
 	if err != nil {
@@ -1001,21 +1021,50 @@ func (s *Store) MarkBroadcasting(ctx context.Context, requestID, attemptID int64
 	return tx.Commit()
 }
 
-// WithBroadcastGate runs send while holding share locks on the chain
-// state, the active key, the EVM sender and the settings rows, after
-// checking that broadcasting is authorized. A pause committed before this
-// transaction stops the send; a pause issued during it waits until the
-// send returns.
-func (s *Store) WithBroadcastGate(ctx context.Context, key PayerKey, send func() error) error {
+// WithBroadcastGate runs send inside one transaction that first share-locks,
+// in lock order, the request (still signed / confirming / review), its
+// active intent and the attempt (not final), then the chain state, the
+// active key and the EVM sender: the network must be enabled
+// (payouts_enabled), not frozen and not paused — except, with
+// solanaHold, a Solana network in this payer's start-up hold re-sending a
+// stored, re-verified, unexpired attempt. A pause, freeze or settlement
+// committed before this transaction stops the send; one issued during it
+// waits until the send returns.
+func (s *Store) WithBroadcastGate(ctx context.Context, key PayerKey, requestID, attemptID int64, solanaHold bool, send func() error) error {
 	tx, err := s.db.BeginTx(ctx, txRC)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := lockGateTx(ctx, tx, key, anyVersionBroadcast, "FOR SHARE"); err != nil {
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM owner_payout_requests WHERE id = $1 FOR SHARE`, requestID).Scan(&status); err != nil {
 		return err
 	}
-
+	if status != StatusSigned && status != StatusConfirming && status != StatusReview {
+		return ErrBusy
+	}
+	var attState string
+	err = tx.QueryRowContext(ctx, `SELECT a.state FROM owner_payout_intents i JOIN owner_payout_attempts a ON a.intent_id = i.id
+		WHERE i.request_id = $1 AND i.state = 'active' AND a.id = $2 FOR SHARE OF i`, requestID, attemptID).Scan(&attState)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrBusy
+	}
+	if err != nil {
+		return err
+	}
+	if attState != AttemptSigned && attState != AttemptBroadcast {
+		return ErrBusy
+	}
+	want := int64(-1)
+	if solanaHold {
+		if key.Network != NetworkSolana {
+			return ErrGateClosed
+		}
+		want = anyVersionBroadcast
+	}
+	if _, err := lockGateTx(ctx, tx, key, want, "FOR SHARE"); err != nil {
+		return err
+	}
 	sendErr := send()
 	if err := tx.Commit(); err != nil && sendErr == nil {
 		return err
@@ -1138,10 +1187,10 @@ func (s *Store) SettleFailed(ctx context.Context, ownerUserID, requestID, attemp
 		// No money returns to the ledger while the network is frozen.
 		return false, ErrNetworkFrozen
 	}
-	if strings.HasPrefix(cur.StatusReason, ContradictionReasonPrefix) {
-		// Contradictory evidence was seen: a human decides, never an
-		// automatic refund.
-		return false, ErrBusy
+	if cur.AutoRefundBlocked {
+		// Contradictory or anomalous evidence was seen: a person decides;
+		// never an automatic refund (migration 142 enforces it too).
+		return false, ErrRefundBlocked
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_attempts SET state = 'failed', outcome_evidence = $2::jsonb,
 		fee_native_units = $3::numeric, finalized_at = clock_timestamp() WHERE id = $1`, att.ID, string(ev), feeArg(out.Fee)); err != nil {
@@ -1198,7 +1247,7 @@ func (s *Store) SettleFailed(ctx context.Context, ownerUserID, requestID, attemp
 // money stays held, the network's in-flight slot stays taken). When
 // expire is set, that attempt is frozen as expired (Solana, history
 // unknown) with its evidence.
-func (s *Store) MarkReview(ctx context.Context, requestID int64, reason string, expire *Attempt, evidence map[string]any) error {
+func (s *Store) MarkReview(ctx context.Context, requestID int64, reason string, expire *Attempt, evidence map[string]any, blockRefund bool) error {
 	tx, err := s.db.BeginTx(ctx, txRC)
 	if err != nil {
 		return err
@@ -1223,8 +1272,9 @@ func (s *Store) MarkReview(ctx context.Context, requestID int64, reason string, 
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'review', review_at = COALESCE(review_at, clock_timestamp()),
-		status_reason = CASE WHEN status_reason LIKE $3 THEN status_reason ELSE $2 END WHERE id = $1`,
-		cur.ID, clipReason(reason), ContradictionReasonPrefix+"%"); err != nil {
+		status_reason = CASE WHEN status_reason LIKE $3 THEN status_reason ELSE $2 END,
+		auto_refund_blocked_at = CASE WHEN $4 THEN COALESCE(auto_refund_blocked_at, clock_timestamp()) ELSE auto_refund_blocked_at END
+		WHERE id = $1`, cur.ID, clipReason(reason), ContradictionReasonPrefix+"%", blockRefund); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1492,7 +1542,7 @@ func (s *Store) PayerKeys(ctx context.Context) ([]StoredKey, error) {
 // ReviewAndFreeze moves an in-flight request to review and freezes its
 // network (and the EVM sender when given) in one transaction. Lock order:
 // request → chain state → allocator.
-func (s *Store) ReviewAndFreeze(ctx context.Context, requestID int64, reason, network, evmSender string) error {
+func (s *Store) ReviewAndFreeze(ctx context.Context, requestID int64, reason, network, evmSender string, blockRefund bool) error {
 	tx, err := s.db.BeginTx(ctx, txRC)
 	if err != nil {
 		return err
@@ -1507,13 +1557,12 @@ func (s *Store) ReviewAndFreeze(ctx context.Context, requestID int64, reason, ne
 	}
 	reason = clipReason(reason)
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'review', review_at = COALESCE(review_at, clock_timestamp()),
-		status_reason = $2 WHERE id = $1`, cur.ID, reason); err != nil {
+		status_reason = CASE WHEN status_reason LIKE $3 THEN status_reason ELSE $2 END,
+		auto_refund_blocked_at = CASE WHEN $4 THEN COALESCE(auto_refund_blocked_at, clock_timestamp()) ELSE auto_refund_blocked_at END
+		WHERE id = $1`, cur.ID, reason, ContradictionReasonPrefix+"%", blockRefund); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
-		SET signing_paused = TRUE, frozen_at = clock_timestamp(), frozen_reason = $2,
-			state_version = state_version + 1, updated_at = clock_timestamp()
-		WHERE network = $1 AND frozen_at IS NULL`, network, reason); err != nil {
+	if err := freezeChainTx(ctx, tx, network, reason); err != nil {
 		return err
 	}
 	if evmSender != "" {
@@ -1538,3 +1587,112 @@ func sameAddress(network, a, b string) bool {
 // ContradictionReasonPrefix marks a request that saw contradictory chain
 // evidence: it stays in review and is never refunded automatically.
 const ContradictionReasonPrefix = "contradictory chain evidence"
+
+// AnchorState is the owner request and status of a remembered attempt.
+type AnchorState struct {
+	RequestID int64
+	Status    string
+}
+
+// AnchorStatuses looks up remembered attempt tx ids in one query; absent
+// ids are missing from the result.
+func (s *Store) AnchorStatuses(ctx context.Context, network string, txIDs []string) (map[string]AnchorState, error) {
+	out := map[string]AnchorState{}
+	if len(txIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT a.tx_id, r.id, r.status FROM owner_payout_attempts a
+		JOIN owner_payout_intents i ON i.id = a.intent_id JOIN owner_payout_requests r ON r.id = i.request_id
+		WHERE a.network = $1 AND a.tx_id = ANY($2)`, network, pq.Array(txIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var tx string
+		var st AnchorState
+		if err := rows.Scan(&tx, &st.RequestID, &st.Status); err != nil {
+			return nil, err
+		}
+		out[tx] = st
+	}
+	return out, rows.Err()
+}
+
+// Singleton is the process-wide payer lock: a session advisory lock held
+// on a dedicated connection for the life of the process. Exactly one payer
+// process may run (two payers after a database rollback could each see
+// a different past and double-pay).
+type Singleton struct {
+	conn *sql.Conn
+	lost chan struct{}
+	once sync.Once
+	stop chan struct{}
+}
+
+// ErrSingletonHeld: another payer process holds the lock.
+var ErrSingletonHeld = errors.New("payout: another payer process is running (payer singleton lock is held)")
+
+// AcquireSingleton takes the lock or fails with ErrSingletonHeld. The lock
+// connection is probed every interval; when the probe fails (connection
+// lost = lock lost) Lost() is closed.
+func (s *Store) AcquireSingleton(ctx context.Context, interval time.Duration) (*Singleton, error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ok bool
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtext('owner_payout_payer'), hashtext('singleton'))`).Scan(&ok); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if !ok {
+		_ = conn.Close()
+		return nil, ErrSingletonHeld
+	}
+	sg := &Singleton{conn: conn, lost: make(chan struct{}), stop: make(chan struct{})}
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-sg.stop:
+				return
+			case <-t.C:
+				pctx, cancel := context.WithTimeout(context.Background(), interval)
+				// The session lock lives exactly as long as this session.
+				var one int
+				err := conn.QueryRowContext(pctx, `SELECT 1`).Scan(&one)
+				cancel()
+				if err != nil {
+					sg.once.Do(func() { close(sg.lost) })
+					return
+				}
+			}
+		}
+	}()
+	return sg, nil
+}
+
+// Lost is closed when the lock connection fails.
+func (sg *Singleton) Lost() <-chan struct{} { return sg.lost }
+
+// Alive reports that the lock is still held (as of the last probe).
+func (sg *Singleton) Alive() bool {
+	select {
+	case <-sg.lost:
+		return false
+	default:
+		return true
+	}
+}
+
+// Release unlocks and closes the connection.
+func (sg *Singleton) Release() {
+	close(sg.stop)
+	_, _ = sg.conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(hashtext('owner_payout_payer'), hashtext('singleton'))`)
+	_ = sg.conn.Close()
+}

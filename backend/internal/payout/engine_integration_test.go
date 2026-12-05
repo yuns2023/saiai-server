@@ -216,6 +216,17 @@ type fakeChain struct {
 	walletErr    error
 	simulateErr  error
 	identityErr  error
+	observe      bool // implement history observation (ObservedKnown)
+	observed     []string
+}
+
+func (c *fakeChain) ObservedKnown(string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.observe {
+		return nil
+	}
+	return append([]string(nil), c.observed...)
 }
 
 func (c *fakeChain) CheckIdentity(context.Context) error { return c.identityErr }
@@ -269,7 +280,13 @@ func (c *fakeChain) Broadcast(_ context.Context, raw []byte) error {
 	return nil
 }
 
-func (c *fakeChain) CheckWallet(context.Context, payout.PayerKey, payout.WalletLedgerView) (bool, string, error) {
+func (c *fakeChain) CheckWallet(_ context.Context, _ payout.PayerKey, v payout.WalletLedgerView) (bool, string, error) {
+	c.mu.Lock()
+	c.observed = c.observed[:0]
+	for id := range v.KnownTxIDs {
+		c.observed = append(c.observed, id)
+	}
+	c.mu.Unlock()
 	return c.walletOK, c.walletReason, c.walletErr
 }
 
@@ -1237,4 +1254,114 @@ func TestEngineFrozenNetworkWaitsToRefund(t *testing.T) {
 	f.replica(`UPDATE owner_payout_chain_state SET frozen_at = NULL, frozen_reason = NULL`)
 	e.Step(f.ctx)
 	require.Equal(t, payout.StatusRefunded, f.req(id).Status)
+}
+
+func TestEngineRefundBlockIsPermanent(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	// 1. contradiction → review + durable block.
+	c.outcome = func(payout.Attempt) (payout.Outcome, error) {
+		return payout.Outcome{Kind: payout.OutcomeInsufficient, Review: true, Reason: "failed transaction with token balance changes"}, nil
+	}
+	e.Step(f.ctx)
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_requests WHERE id = $1 AND status = 'review' AND auto_refund_blocked_at IS NOT NULL`, id))
+	// 2. anomalous success → freeze (reason rewritten).
+	c.outcome = func(payout.Attempt) (payout.Outcome, error) {
+		return payout.Outcome{Kind: payout.OutcomeFinalAnomalous, Fee: big.NewInt(1), Reason: "2 transfers"}, nil
+	}
+	e.Step(f.ctx)
+	require.True(t, f.frozen(payout.NetworkSolana))
+	// 3. an operator unfreezes; 4. the chain now reports a plain failure.
+	f.replica(`UPDATE owner_payout_chain_state SET frozen_at = NULL, frozen_reason = NULL`)
+	c.outcome = func(payout.Attempt) (payout.Outcome, error) {
+		return payout.Outcome{Kind: payout.OutcomeFinalFailed, Fee: big.NewInt(1)}, nil
+	}
+	e2 := engineFor(f, c, s, nil)
+	e2.Step(f.ctx)
+	e2.Step(f.ctx)
+	require.NotEqual(t, payout.StatusRefunded, f.req(id).Status)
+	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`))
+	// The database refuses to clear the block or refund around it.
+	_, err := testDB.ExecContext(f.ctx, `UPDATE owner_payout_requests SET auto_refund_blocked_at = NULL WHERE id = $1`, id)
+	require.Error(t, err)
+	_, err = testDB.ExecContext(f.ctx, `UPDATE owner_payout_requests SET auto_refund_blocked_at = auto_refund_blocked_at - interval '1 day' WHERE id = $1`, id)
+	require.Error(t, err)
+}
+
+func TestSingletonSecondPayerFails(t *testing.T) {
+	f := newFixture(t)
+	a, err := f.store.AcquireSingleton(f.ctx, time.Second)
+	require.NoError(t, err)
+	_, err = payout.NewStore(testDB).AcquireSingleton(f.ctx, time.Second)
+	require.ErrorIs(t, err, payout.ErrSingletonHeld)
+	require.True(t, a.Alive())
+	a.Release()
+	b, err := f.store.AcquireSingleton(f.ctx, time.Second)
+	require.NoError(t, err)
+	b.Release()
+}
+
+func TestEngineRemembersObservedHistory(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	c.outcome = exact(5000)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(id).Status)
+	// A new payer process (no memory of its own) whose history scan sees
+	// the paid signature as ledger-known.
+	c.observe = true
+	e2 := engineFor(f, c, s, nil)
+	e2.Step(f.ctx)
+	f.replica(`DELETE FROM owner_payout_attempts`)
+	f.replica(`DELETE FROM owner_payout_intents`)
+	f.replica(`UPDATE owner_payout_requests SET status = 'queued', final_tx_id = NULL, final_evidence = NULL, paid_at = NULL,
+		fee_native_units = NULL, fee_asset = NULL, quota_state = 'claimed' WHERE id = $1`, id)
+	e2.Step(f.ctx)
+	require.Equal(t, 1, s.count())
+	require.True(t, f.frozen(payout.NetworkSolana))
+}
+
+func TestEnginePausedNetworkDoesNotBroadcast(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkArbitrum, 1500, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	e := engineFor(f, c, s, nil)
+	payout.SetTestHooks(e, nil, nil, func() error { panic("crash after persist") })
+	require.Panics(t, func() { e.Step(f.ctx) })
+	c.walletErr = errors.New("history unavailable") // recovery cannot complete → paused
+	e2 := engineFor(f, c, s, nil)
+	e2.Step(f.ctx)
+	e2.Step(f.ctx)
+	require.Empty(t, c.sent())
+	require.Equal(t, payout.StatusSigned, f.req(id).Status)
+}
+
+func TestEngineSettledBeforeSendIsNotSent(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkArbitrum, 1500, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	e := engineFor(f, c, s, nil)
+	payout.SetSendHook(e, func(reqID, attID int64) {
+		require.NoError(t, f.store.MarkPaid(f.ctx, reqID, attID, payout.Outcome{Kind: payout.OutcomeFinalExact, Fee: big.NewInt(1),
+			Evidence: map[string]any{"by": "concurrent settlement"}}, "ETH"))
+	})
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(id).Status)
+	require.Empty(t, c.sent(), "a final attempt is never sent")
+}
+
+func TestStoreFreezeKeepsEveryCause(t *testing.T) {
+	f := newFixture(t)
+	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkArbitrum, payout.FreezeOperator+": maintenance", ""))
+	v1 := f.count(`SELECT state_version::int FROM owner_payout_chain_state WHERE network = 'arbitrum-one'`)
+	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkArbitrum, payout.FreezeDBRegressed+": attempt gone", ""))
+	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkArbitrum, payout.FreezeDBRegressed+": attempt gone again", ""))
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE network = 'arbitrum-one'
+		AND frozen_reason LIKE 'operator: maintenance | database_regressed: attempt gone' AND state_version = $1`, v1))
 }

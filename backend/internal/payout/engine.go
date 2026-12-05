@@ -60,6 +60,9 @@ type Config struct {
 	// expired before the wallet history check (default 300 > 150 validity).
 	SolanaHoldBlocks uint64
 	Logf             func(format string, args ...any)
+	// Alive reports that the payer singleton lock is still held; when it
+	// returns false nothing is signed or broadcast (nil = always alive).
+	Alive func() bool
 }
 
 func (c *Config) defaults() {
@@ -100,19 +103,27 @@ type netState struct {
 	name        string
 	ready       bool
 	readyReason string
-	identityOK  bool            // the RPC serves the expected chain
-	startHeight uint64          // Solana finalized height at the first check (0 = not read)
-	persisted   map[string]bool // attempt tx ids this process persisted
-	holding     bool            // Solana start-up hold: rebroadcast only
-	anchor      *anchor         // last attempt this process persisted or settled
+	identityOK  bool   // the RPC serves the expected chain
+	startHeight uint64 // Solana finalized height at the first check (0 = not read)
+	holding     bool   // Solana start-up hold: rebroadcast of stored attempts only
+	// remembered: every attempt this process persisted or settled, and every
+	// ledger-known signature the wallet history scan observed on chain. A
+	// database that loses one, re-owns it or regresses its request has gone
+	// back in time under this payer.
+	remembered map[string]*anchor
 }
 
-// anchor is the newest attempt this process persisted or settled; it must
-// still be in the database, owned by the same request, not regressed.
+// anchor is a remembered attempt.
 type anchor struct {
-	txID      string
 	requestID int64
-	status    string // "" = persisted (signed or later); paid / refunded
+	status    string // "" = signed or later; paid / refunded = at least that final state
+}
+
+func (ns *netState) remember(txID string, requestID int64, status string) {
+	if a, ok := ns.remembered[txID]; ok && a.status != "" && status == "" {
+		return
+	}
+	ns.remembered[txID] = &anchor{requestID: requestID, status: status}
 }
 
 func (ns *netState) trusted(addr string) bool {
@@ -122,33 +133,6 @@ func (ns *netState) trusted(addr string) bool {
 		}
 	}
 	return false
-}
-
-// checkAnchor detects a database that went back in time under a running
-// payer (e.g. a restore after a paid Solana attempt left the history
-// cursor behind): the anchor attempt must still exist, belong to the same
-// request, and the request must not have regressed.
-func (e *Engine) checkAnchor(ctx context.Context, ns *netState) (bool, string, error) {
-	a := ns.anchor
-	if a == nil {
-		return true, "", nil
-	}
-	reqID, status, found, err := e.store.AnchorStatus(ctx, ns.name, a.txID)
-	if err != nil {
-		return false, "", err
-	}
-	if !found || reqID != a.requestID {
-		return false, fmt.Sprintf("attempt %s of #%d is gone", a.txID, a.requestID), nil
-	}
-	switch status {
-	case StatusSigned, StatusConfirming, StatusReview, StatusPaid, StatusRefunded:
-	default:
-		return false, fmt.Sprintf("#%d regressed to %s", a.requestID, status), nil
-	}
-	if a.status != "" && status != a.status {
-		return false, fmt.Sprintf("#%d regressed from %s to %s", a.requestID, a.status, status), nil
-	}
-	return true, "", nil
 }
 
 // Engine is the payer state machine.
@@ -168,7 +152,11 @@ type Engine struct {
 	hookAfterClaim   func()
 	hookAfterSign    func()
 	hookAfterPersist func() error
+	hookBeforeSend   func(requestID, attemptID int64)
 }
+
+// alive: the payer singleton lock is still held (always true without one).
+func (e *Engine) alive() bool { return e.cfg.Alive == nil || e.cfg.Alive() }
 
 // NewEngine builds an engine over the given networks.
 func NewEngine(store *Store, notifier *Notifier, cfg Config, nets map[string]NetworkSetup) *Engine {
@@ -186,7 +174,7 @@ func NewEngine(store *Store, notifier *Notifier, cfg Config, nets map[string]Net
 		if n.Signer != nil && (n.Verifier == nil || n.Signer.Key().Network != name) {
 			n.Signer, n.DisabledReason = nil, "signer or verifier misconfigured"
 		}
-		e.nets = append(e.nets, &netState{NetworkSetup: n, name: name, persisted: map[string]bool{}})
+		e.nets = append(e.nets, &netState{NetworkSetup: n, name: name, remembered: map[string]*anchor{}})
 	}
 	return e
 }
@@ -338,6 +326,7 @@ type heightReader interface {
 }
 
 func (e *Engine) recoverNetwork(ctx context.Context, ns *netState, key PayerKey) error {
+	ns.holding = false // set again only while the start-up hold applies
 	if ns.name == NetworkSolana {
 		// During the hold, stored and re-verified attempts may still be
 		// rebroadcast (holding); only new signatures wait.
@@ -392,28 +381,90 @@ func (e *Engine) checkWallet(ctx context.Context, ns *netState, key PayerKey) (b
 		return false, "", "", err
 	}
 	ok, reason, err := ns.Chain.CheckWallet(ctx, key, view)
+	if err == nil && ok {
+		if rerr := e.rememberObserved(ctx, ns, key); rerr != nil {
+			return false, "", "", rerr
+		}
+	}
 	return ok, FreezeWalletHistory, reason, err
 }
 
-// checkContinuity: the anchor and every attempt this process persisted
-// are still in the database (same request, not regressed).
+// checkContinuity: every remembered attempt is still in the database
+// (one query), owned by the same request, and that request has not gone
+// back (to queued / reserved / cancelled, or from paid / refunded).
 func (e *Engine) checkContinuity(ctx context.Context, ns *netState) (bool, string, error) {
-	if ok, detail, err := e.checkAnchor(ctx, ns); err != nil || !ok {
-		return ok, detail, err
+	if len(ns.remembered) == 0 {
+		return true, "", nil
 	}
-	for txID := range ns.persisted {
-		_, _, found, err := e.store.AnchorStatus(ctx, ns.name, txID)
-		if err != nil {
-			return false, "", err
-		}
-		if !found {
-			return false, "attempt " + txID + " persisted by this payer is gone", nil
+	ids := make([]string, 0, len(ns.remembered))
+	for id := range ns.remembered {
+		ids = append(ids, id)
+	}
+	got, err := e.store.AnchorStatuses(ctx, ns.name, ids)
+	if err != nil {
+		return false, "", err
+	}
+	for id, a := range ns.remembered {
+		st, found := got[id]
+		switch {
+		case !found:
+			return false, fmt.Sprintf("attempt %s of #%d is gone", id, a.requestID), nil
+		case st.RequestID != a.requestID:
+			return false, fmt.Sprintf("attempt %s moved from #%d to #%d", id, a.requestID, st.RequestID), nil
+		case st.Status != StatusSigned && st.Status != StatusConfirming && st.Status != StatusReview &&
+			st.Status != StatusPaid && st.Status != StatusRefunded:
+			return false, fmt.Sprintf("#%d regressed to %s", a.requestID, st.Status), nil
+		case a.status != "" && st.Status != a.status:
+			return false, fmt.Sprintf("#%d regressed from %s to %s", a.requestID, a.status, st.Status), nil
 		}
 	}
 	return true, "", nil
 }
 
+// historyObserver is implemented by chains whose wallet check sees
+// ledger-known signatures on chain (Solana).
+type historyObserver interface {
+	ObservedKnown(addr string) []string
+}
+
+// rememberObserved adds the ledger-known signatures the wallet history
+// scan saw on chain to the remembered set.
+func (e *Engine) rememberObserved(ctx context.Context, ns *netState, key PayerKey) error {
+	ho, ok := ns.Chain.(historyObserver)
+	if !ok {
+		return nil
+	}
+	var fresh []string
+	for _, id := range ho.ObservedKnown(key.Address) {
+		if _, known := ns.remembered[id]; !known {
+			fresh = append(fresh, id)
+		}
+	}
+	if len(fresh) == 0 {
+		return nil
+	}
+	got, err := e.store.AnchorStatuses(ctx, ns.name, fresh)
+	if err != nil {
+		return err
+	}
+	for _, id := range fresh {
+		st, found := got[id]
+		if !found {
+			continue // checkContinuity / the next wallet check decide
+		}
+		status := ""
+		if st.Status == StatusPaid || st.Status == StatusRefunded {
+			status = st.Status
+		}
+		ns.remember(id, st.RequestID, status)
+	}
+	return nil
+}
+
 func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
+	if !e.alive() {
+		return errors.New("payer singleton lock lost; not working")
+	}
 	release, ok, err := e.store.TryLockNetwork(ctx, ns.name)
 	if err != nil {
 		return err
@@ -449,7 +500,7 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 	}
 	// Database continuity before anything writes (in-flight handling
 	// included): a database that went back in time stops every write.
-	if ns.anchor != nil || len(ns.persisted) > 0 {
+	if len(ns.remembered) > 0 {
 		if ok, detail, err := e.checkContinuity(ctx, ns); err != nil {
 			return err
 		} else if !ok {
@@ -634,6 +685,9 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 	var v Verified
 	errVerify := errors.New("verify")
 	sign := func() (string, []byte, *big.Int, error) {
+		if !e.alive() {
+			return "", nil, nil, ErrGateClosed
+		}
 		r, err := ns.Signer.Sign(plan)
 		if err != nil {
 			return "", nil, nil, fmt.Errorf("sign: %w", err)
@@ -695,13 +749,12 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 		}
 		att = existing
 	}
-	ns.persisted[att.TxID] = true
-	ns.anchor = &anchor{txID: att.TxID, requestID: req.ID}
+	ns.remember(att.TxID, req.ID, "")
 	cur, err := e.store.Request(ctx, req.ID)
 	if err != nil {
 		return err
 	}
-	return e.broadcast(ctx, ns, &key, cur, att.TxID, true)
+	return e.broadcast(ctx, ns, &key, cur, att.TxID, true, false)
 }
 
 func wipe(b []byte) {
@@ -774,22 +827,28 @@ func storedPlan(req *Request, intent *Intent, att *Attempt) TxPlan {
 // broadcast sends an attempt's bytes as read from the database, after
 // re-verifying them against the request snapshot, while the broadcast
 // gate (pause / key / master switch) is share-locked.
-func (e *Engine) broadcast(ctx context.Context, ns *netState, key *PayerKey, req *Request, txID string, first bool) error {
-	if key == nil || ns.Verifier == nil || req.PayerAddress != key.Address || req.KeyVersion != key.KeyVersion {
-		return nil
-	}
-	gate, err := e.store.ReadGate(ctx, ns.name)
-	if err != nil {
-		return err
-	}
-	if !gate.OpenForBroadcast(*key) {
+// unexpired: the latest outcome check said the attempt can still land
+// (Solana: finalized height ≤ lastValidBlockHeight); it is required for
+// the only exception to "not paused" — a Solana network in this payer's
+// start-up hold re-sending a stored, re-verified attempt.
+func (e *Engine) broadcast(ctx context.Context, ns *netState, key *PayerKey, req *Request, txID string, first, unexpired bool) error {
+	if key == nil || ns.Verifier == nil || req.PayerAddress != key.Address || req.KeyVersion != key.KeyVersion || !e.alive() {
 		return nil
 	}
 	att, err := e.store.AttemptByTxID(ctx, ns.name, txID)
 	if err != nil {
 		return err
 	}
-	if att == nil || att.Final() {
+	if att == nil || att.Final() || att.State == AttemptExpired {
+		return nil
+	}
+	gate, err := e.store.ReadGate(ctx, ns.name)
+	if err != nil {
+		return err
+	}
+	holdException := ns.name == NetworkSolana && ns.holding && !ns.ready && unexpired
+	allowed := gate.Open(*key) || (holdException && gate.OpenForBroadcast(*key))
+	if !allowed {
 		return nil
 	}
 	if !first && att.LastBroadcastAt != nil {
@@ -823,9 +882,17 @@ func (e *Engine) broadcast(ctx context.Context, ns *netState, key *PayerKey, req
 		}
 		return err
 	}
+	if e.hookBeforeSend != nil {
+		e.hookBeforeSend(req.ID, att.ID)
+	}
 	raw := att.SignedTx
-	sendErr := e.store.WithBroadcastGate(ctx, *key, func() error { return ns.Chain.Broadcast(ctx, raw) })
-	if sendErr != nil && !errors.Is(sendErr, ErrGateClosed) {
+	sendErr := e.store.WithBroadcastGate(ctx, *key, req.ID, att.ID, holdException, func() error {
+		if !e.alive() {
+			return ErrGateClosed
+		}
+		return ns.Chain.Broadcast(ctx, raw)
+	})
+	if sendErr != nil && !errors.Is(sendErr, ErrGateClosed) && !errors.Is(sendErr, ErrBusy) {
 		// Never "not sent": the outcome check decides.
 		e.logf("payer %s: broadcast of %s for #%d returned an error (outcome decided on chain): %v", ns.name, att.TxID, req.ID, sendErr)
 	}
@@ -919,7 +986,7 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 		if err := e.store.MarkPaid(ctx, req.ID, att.ID, out, ns.FeeAsset); err != nil {
 			return true, err
 		}
-		ns.anchor = &anchor{txID: att.TxID, requestID: req.ID, status: StatusPaid}
+		ns.remember(att.TxID, req.ID, StatusPaid)
 		e.notifier.Event(ctx, NoticePaid, req.ID, "Payout paid "+line)
 		return true, nil
 	case OutcomeFinalFailed:
@@ -927,14 +994,14 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 		if errors.Is(err, ErrNetworkFrozen) {
 			return true, nil // refunds wait until the network is reconciled
 		}
-		if errors.Is(err, ErrBusy) && strings.HasPrefix(req.StatusReason, ContradictionReasonPrefix) {
-			return true, nil // contradictory evidence: a human decides
+		if errors.Is(err, ErrRefundBlocked) {
+			return true, nil // blocked from automatic refund: a person decides
 		}
 		if err != nil {
 			return true, err
 		}
 		if refunded {
-			ns.anchor = &anchor{txID: att.TxID, requestID: req.ID, status: StatusRefunded}
+			ns.remember(att.TxID, req.ID, StatusRefunded)
 			e.notifier.Event(ctx, NoticeRefunded, req.ID, "Payout transaction failed on chain; refunded to the owner "+line)
 		}
 		return true, nil
@@ -947,21 +1014,23 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 		if out.Kind == OutcomeNonceConsumedUnknown {
 			code = FreezeNonceUnknown
 		}
-		if err := e.store.ReviewAndFreeze(ctx, req.ID, fmt.Sprintf("%s: #%d %s", code, req.ID, out.Reason), ns.name, sender); err != nil {
+		// An anomalous success moved money: never refund it automatically.
+		if err := e.store.ReviewAndFreeze(ctx, req.ID, fmt.Sprintf("%s: #%d %s", code, req.ID, out.Reason), ns.name, sender,
+			out.Kind == OutcomeFinalAnomalous); err != nil {
 			return true, err
 		}
 		ns.ready, ns.holding, ns.readyReason = false, false, "frozen: "+code
 		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN ("+code+"); payout needs review "+line)
 		return true, nil
 	case OutcomeExpiredUnknown:
-		if err := e.store.MarkReview(ctx, req.ID, out.Reason+"; money stays held until a human proves the outcome", att, out.Evidence); err != nil {
+		if err := e.store.MarkReview(ctx, req.ID, out.Reason+"; money stays held until a human proves the outcome", att, out.Evidence, false); err != nil {
 			return true, err
 		}
 		e.notifier.Alert(ctx, AlertReview, ns.name, "Payout needs review (blockhash expired, signature unknown) "+line)
 		return true, nil
 	case OutcomeInsufficient:
 		if out.Review {
-			if err := e.store.MarkReview(ctx, req.ID, ContradictionReasonPrefix+": "+out.Reason, nil, nil); err != nil {
+			if err := e.store.MarkReview(ctx, req.ID, ContradictionReasonPrefix+": "+out.Reason, nil, nil, true); err != nil {
 				return true, err
 			}
 			e.notifier.Alert(ctx, AlertReview, ns.name, "Payout needs review (contradictory chain evidence) "+line)
@@ -974,7 +1043,7 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 			_ = e.store.SetInflightReason(ctx, req.ID, out.Reason)
 		}
 		if att.State == AttemptSigned || out.Rebroadcast {
-			if err := e.broadcast(ctx, ns, key, req, att.TxID, att.State == AttemptSigned); err != nil {
+			if err := e.broadcast(ctx, ns, key, req, att.TxID, att.State == AttemptSigned, out.Rebroadcast); err != nil {
 				return true, err
 			}
 		}
@@ -986,7 +1055,7 @@ func (e *Engine) maybeStuck(ctx context.Context, req *Request, line, reason stri
 	if req.Status == StatusReview || req.SignedAt == nil || e.now().Sub(*req.SignedAt) < e.cfg.StuckAfter {
 		return nil
 	}
-	if err := e.store.MarkReview(ctx, req.ID, "stuck: "+reason, nil, nil); err != nil {
+	if err := e.store.MarkReview(ctx, req.ID, "stuck: "+reason, nil, nil, false); err != nil {
 		return err
 	}
 	e.notifier.Alert(ctx, AlertStuck, ns0(req), "Payout stuck "+line)

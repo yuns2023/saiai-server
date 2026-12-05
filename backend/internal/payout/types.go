@@ -18,7 +18,10 @@
 //
 // Lock order (shared with BE-1): owner_earning_wallets → request →
 // intent → chain state → payer key → nonce allocator (evm_senders) →
-// quota days (ascending date). Settings rows are share-locked last.
+// quota days (ascending date). The admin switch is read from the
+// payouts_enabled mirror on the chain state row; the settings row is only
+// share-locked when the payer creates a chain state row (settings → chain
+// state, the same order as the switch itself).
 package payout
 
 import (
@@ -94,6 +97,9 @@ type Request struct {
 	ReservedAt      *time.Time
 	SignedAt        *time.Time
 	ReviewAt        *time.Time
+	// AutoRefundBlocked: the permanent "no automatic refund" marker
+	// (migration 142) is set.
+	AutoRefundBlocked bool
 }
 
 // Intent is one owner_payout_intents row.

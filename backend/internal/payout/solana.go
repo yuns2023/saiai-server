@@ -49,17 +49,22 @@ type SolanaChain struct {
 	// checked, and signatures known to be incoming (not signed by the wallet).
 	checkedUntil map[string]string
 	incoming     map[string]bool
-	// Last walk per wallet (reconcile output): signatures seen, oldest.
+	// Last walk per wallet (reconcile output): signatures seen, oldest,
+	// and the slot range covered.
 	walkCount  map[string]int
 	walkOldest map[string]string
+	walkSlots  map[string][2]uint64
+	// observed: ledger-known signatures seen on chain, per wallet.
+	observed map[string]map[string]bool
 }
 
-// LastWalk reports the signatures seen by the last CheckWallet of addr and
-// the oldest one.
-func (c *SolanaChain) LastWalk(addr string) (int, string) {
+// LastWalk reports the signatures seen by the last CheckWallet of addr,
+// the oldest one and the slot range [min, max] of the walk.
+func (c *SolanaChain) LastWalk(addr string) (int, string, uint64, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.walkCount[addr], c.walkOldest[addr]
+	r := c.walkSlots[addr]
+	return c.walkCount[addr], c.walkOldest[addr], r[0], r[1]
 }
 
 // NewSolanaChain builds the client (no network request).
@@ -69,7 +74,8 @@ func NewSolanaChain(opts chain.RPCOptions) (*SolanaChain, error) {
 		return nil, err
 	}
 	return &SolanaChain{rpc: r, checkedUntil: map[string]string{}, incoming: map[string]bool{},
-		walkCount: map[string]int{}, walkOldest: map[string]string{}}, nil
+		walkCount: map[string]int{}, walkOldest: map[string]string{}, walkSlots: map[string][2]uint64{},
+		observed: map[string]map[string]bool{}}, nil
 }
 
 // Network implements Chain.
@@ -478,15 +484,14 @@ func (c *SolanaChain) Outcome(ctx context.Context, req Request, intent Intent, a
 			if err != nil {
 				return Outcome{}, err
 			}
-			if late == nil || late.Meta == nil {
+			if late == nil {
 				ev["signature_status"] = nil
 				ev["transaction"] = nil
 				return Outcome{Kind: OutcomeExpiredUnknown, Evidence: ev,
 					Reason: "blockhash expired and the signature is unknown to the RPC; not proof of non-payment"}, nil
 			}
-			fin := solanaFinalized
-			st2 = &solStatus{Slot: late.Slot, Err: late.Meta.Err, ConfirmationStatus: &fin}
 			ev["found_by"] = "getTransaction"
+			return c.lateOutcome(ctx, req, intent, att, late, ev)
 		}
 		st = st2
 	}
@@ -504,7 +509,11 @@ func (c *SolanaChain) Outcome(ctx context.Context, req Request, intent Intent, a
 	fee := new(big.Int).SetUint64(*tx.Meta.Fee)
 	ev["fee_lamports"] = fee.String()
 	ev["slot"] = tx.Slot
-	// The status and the transaction must tell the same story.
+	// Errors must be real Solana errors (null, a name or an object), and
+	// the status and the transaction must tell the same story.
+	if !validSolanaErr(st.Err) || !validSolanaErr(tx.Meta.Err) {
+		return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "error field is not a Solana error value"}, nil
+	}
 	if st.Slot != tx.Slot || !sameJSON(st.Err, tx.Meta.Err) {
 		return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "signature status and transaction disagree (slot or error)"}, nil
 	}
@@ -629,6 +638,7 @@ func (c *SolanaChain) CheckWallet(ctx context.Context, key PayerKey, v WalletLed
 	until := c.checkedUntil[key.Address]
 	c.mu.Unlock()
 	var newest, oldest string
+	var minSlot, maxSlot uint64
 	seen := 0
 	before := ""
 	var unknown []string
@@ -649,6 +659,7 @@ func (c *SolanaChain) CheckWallet(ctx context.Context, key PayerKey, v WalletLed
 		}
 		var sigs []struct {
 			Signature string `json:"signature"`
+			Slot      uint64 `json:"slot"`
 		}
 		if err := json.Unmarshal(raw, &sigs); err != nil {
 			return false, "", errors.New("payout: getSignaturesForAddress: malformed response")
@@ -661,9 +672,21 @@ func (c *SolanaChain) CheckWallet(ctx context.Context, key PayerKey, v WalletLed
 				newest = s.Signature
 			}
 			oldest = s.Signature
+			if seen == 0 || s.Slot < minSlot {
+				minSlot = s.Slot
+			}
+			if s.Slot > maxSlot {
+				maxSlot = s.Slot
+			}
 			seen++
 			c.mu.Lock()
-			known := v.KnownTxIDs[s.Signature] || c.incoming[s.Signature]
+			known := v.KnownTxIDs[s.Signature] || c.incoming[key.Address+"/"+s.Signature]
+			if v.KnownTxIDs[s.Signature] {
+				if c.observed[key.Address] == nil {
+					c.observed[key.Address] = map[string]bool{}
+				}
+				c.observed[key.Address][s.Signature] = true
+			}
 			c.mu.Unlock()
 			if !known {
 				unknown = append(unknown, s.Signature)
@@ -699,11 +722,12 @@ func (c *SolanaChain) CheckWallet(ctx context.Context, key PayerKey, v WalletLed
 			return false, "the hot wallet signed a transaction the ledger does not know: " + sig, nil
 		}
 		c.mu.Lock()
-		c.incoming[sig] = true
+		c.incoming[key.Address+"/"+sig] = true
 		c.mu.Unlock()
 	}
 	c.mu.Lock()
 	c.walkCount[key.Address], c.walkOldest[key.Address] = seen, oldest
+	c.walkSlots[key.Address] = [2]uint64{minSlot, maxSlot}
 	if newest != "" {
 		c.checkedUntil[key.Address] = newest
 	}
@@ -769,4 +793,81 @@ func (c *SolanaChain) FirstAvailableSlot(ctx context.Context) (uint64, error) {
 		return 0, errors.New("payout: getFirstAvailableBlock: malformed response")
 	}
 	return *v, nil
+}
+
+// validSolanaErr: JSON null, a non-empty string (error name) or a
+// non-empty object; anything else (false, 0, [], {}) is malformed.
+func validSolanaErr(raw json.RawMessage) bool {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return false
+	}
+	switch x := v.(type) {
+	case nil:
+		return true
+	case string:
+		return x != ""
+	case map[string]any:
+		return len(x) > 0
+	}
+	return false
+}
+
+// lateOutcome judges a transaction found only through getTransaction
+// (finalized) after the blockhash expired and two status lookups returned
+// nothing. Such evidence may only settle an EXACT success: it is read
+// twice and both reads must agree; a failure, malformed fields or any
+// other effect goes to review (never a refund).
+func (c *SolanaChain) lateOutcome(ctx context.Context, req Request, intent Intent, att Attempt, first *solTx, ev map[string]any) (Outcome, error) {
+	review := func(reason string) (Outcome, error) {
+		return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "late ledger lookup: " + reason}, nil
+	}
+	second, err := c.transaction(ctx, att.TxID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if second == nil {
+		return review("the second read did not return the transaction")
+	}
+	a, errA := json.Marshal(first)
+	b, errB := json.Marshal(second)
+	if errA != nil || errB != nil || string(a) != string(b) {
+		return review("two reads of the transaction disagree")
+	}
+	tx := first
+	if tx.Meta == nil || tx.Meta.Fee == nil || len(tx.Transaction.Signatures) == 0 || tx.Transaction.Signatures[0] != att.TxID {
+		return review("transaction fields are missing")
+	}
+	fee := new(big.Int).SetUint64(*tx.Meta.Fee)
+	ev["fee_lamports"] = fee.String()
+	ev["slot"] = tx.Slot
+	if string(tx.Meta.Err) != "null" {
+		return review("the transaction is not a success")
+	}
+	asset, ok := assetOf(req.Network, req.Asset)
+	if !ok {
+		return Outcome{}, errors.New("payout: request asset is not whitelisted")
+	}
+	hotATA, err := chain.SolanaATA(intent.Sender, asset.Contract, asset.TokenProgram)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if reason := solanaExactTransfer(tx, asset, intent.Sender, hotATA, req); reason != "" {
+		ev["anomaly"] = reason
+		return review("success with unexpected effects: " + reason)
+	}
+	ev["transfer"] = map[string]any{"mint": asset.Contract, "from": hotATA, "to": req.TokenAccount, "units": fmt.Sprint(req.AmountUnits)}
+	return Outcome{Kind: OutcomeFinalExact, Evidence: ev, Fee: fee}, nil
+}
+
+// ObservedKnown returns the ledger-known signatures the wallet history
+// check has seen on chain for addr.
+func (c *SolanaChain) ObservedKnown(addr string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, 0, len(c.observed[addr]))
+	for sig := range c.observed[addr] {
+		out = append(out, sig)
+	}
+	return out
 }

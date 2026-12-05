@@ -573,3 +573,62 @@ func TestSolanaTransactionWithoutTokenBalancesIsAnError(t *testing.T) {
 	_, err := c.Outcome(context.Background(), solReq(t), Intent{Sender: tSolPayer, EVMNonce: -1}, Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000})
 	require.Error(t, err)
 }
+
+func TestSolanaLateLedgerLookupSettlesOnlyExactSuccess(t *testing.T) {
+	ctx := context.Background()
+	req := solReq(t)
+	intent := Intent{Sender: tSolPayer, EVMNonce: -1}
+	att := Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000}
+	notFound := map[string]any{"context": map[string]any{"slot": 1}, "value": []any{nil}}
+	ok := solTxResult(t, req, nil, -15_000_000, 15_000_000, false)
+	failed := solTxResult(t, req, map[string]any{"InstructionError": []any{2, "Custom"}}, 0, 0, false)
+	noFee := solTxResult(t, req, nil, -15_000_000, 15_000_000, false)
+	m, _ := noFee["meta"].(map[string]any)
+	delete(m, "fee")
+	other := solTxResult(t, req, nil, -15_000_000, 15_000_000, false)
+	other["slot"] = 78
+	cases := []struct {
+		name  string
+		reads []any // successive getTransaction results
+		want  OutcomeKind
+	}{
+		{"exact success, both reads agree", []any{ok, ok}, OutcomeFinalExact},
+		{"failed (never refunded from a late lookup)", []any{failed, failed}, OutcomeInsufficient},
+		{"reads disagree", []any{ok, other}, OutcomeInsufficient},
+		{"second read missing", []any{ok, nil}, OutcomeInsufficient},
+		{"fee missing", []any{noFee, noFee}, OutcomeInsufficient},
+		{"success with token movement elsewhere", []any{solTxResult(t, req, nil, -15_000_000, 15_000_000, true), solTxResult(t, req, nil, -15_000_000, 15_000_000, true)}, OutcomeInsufficient},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := solFake(t)
+			f.result("getSignatureStatuses", notFound)
+			f.result("getBlockHeight", 1001)
+			n := 0
+			f.on("getTransaction", func(json.RawMessage) (any, int) {
+				r := tc.reads[n]
+				if n < len(tc.reads)-1 {
+					n++
+				}
+				return r, 0
+			})
+			out, err := c.Outcome(ctx, req, intent, att)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, out.Kind, out.Reason)
+			if tc.want == OutcomeInsufficient {
+				require.True(t, out.Review)
+			}
+		})
+	}
+}
+
+func TestSolanaErrFalseIsNotAFailure(t *testing.T) {
+	f, c := solFake(t)
+	f.result("getSignatureStatuses", map[string]any{"context": map[string]any{"slot": 1},
+		"value": []any{map[string]any{"slot": 77, "err": false, "confirmationStatus": "finalized"}}})
+	f.result("getTransaction", solTxResult(t, solReq(t), false, 0, 0, false))
+	out, err := c.Outcome(context.Background(), solReq(t), Intent{Sender: tSolPayer, EVMNonce: -1}, Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000})
+	require.NoError(t, err)
+	require.Equal(t, OutcomeInsufficient, out.Kind)
+	require.True(t, out.Review)
+}

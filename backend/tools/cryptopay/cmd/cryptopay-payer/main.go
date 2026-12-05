@@ -302,6 +302,23 @@ func cmdRun(ctx context.Context) error {
 	}
 	defer func() { _ = db.Close() }()
 	store := payout.NewStore(db)
+	// Exactly one payer process: a session advisory lock held on its own
+	// connection for the life of the process. Lost lock → stop and exit.
+	single, err := store.AcquireSingleton(ctx, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer single.Release()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-single.Lost():
+			log.Printf("payer singleton lock lost (database connection); stopping")
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	evmMax, err := envInt("PAYER_EVM_DAILY_MAX_TX", 30, 1, 200)
 	if err != nil {
 		return err
@@ -382,8 +399,11 @@ func cmdRun(ctx context.Context) error {
 		return err
 	}
 	eng := payout.NewEngine(store, notifier, payout.Config{PollInterval: poll, SolanaStartupHold: 3 * time.Minute, Logf: log.Printf,
-		HardMaxCents: int64(maxSingle) * 100, HardDailyCents: int64(maxDaily) * 100}, nets)
+		HardMaxCents: int64(maxSingle) * 100, HardDailyCents: int64(maxDaily) * 100, Alive: single.Alive}, nets)
 	eng.Run(ctx)
+	if !single.Alive() {
+		return errors.New("payer singleton lock lost; exited")
+	}
 	log.Printf("stopped")
 	return nil
 }
@@ -575,7 +595,13 @@ func cmdReconcile(ctx context.Context, args []string, out io.Writer) (int, error
 	if err != nil {
 		return 2, err
 	}
-	rec := &payout.Reconcile{Store: store, Chains: map[string]payout.Chain{}, EVMFromBlock: *from,
+	fromSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "evm-from-block" {
+			fromSet = true
+		}
+	})
+	rec := &payout.Reconcile{Store: store, Chains: map[string]payout.Chain{}, EVMFromBlock: *from, EVMFromBlockSet: fromSet,
 		Out:       func(f string, a ...any) { _, _ = fmt.Fprintf(out, f+"\n", a...) },
 		Verifiers: map[string]payout.Verifier{}, Trusted: map[string][]string{}}
 	for _, network := range []string{payout.NetworkArbitrum, payout.NetworkSolana} {

@@ -21,7 +21,9 @@ type Reconcile struct {
 	// EVMFromBlock: first block of the Transfer-log scan from the EVM hot
 	// wallet (0 = the earliest attempt's receipt block, or skip when none).
 	EVMFromBlock uint64
-	Out          func(format string, args ...any)
+	// EVMFromBlockSet: --evm-from-block was given (0 is a valid start).
+	EVMFromBlockSet bool
+	Out             func(format string, args ...any)
 	// Verifiers re-verify stored bytes; Trusted are the payer addresses of
 	// the payer's configuration (network → addresses). Both required.
 	Verifiers map[string]Verifier
@@ -44,6 +46,10 @@ func (r *Reconcile) Run(ctx context.Context) (int, error) {
 	}
 	if err := r.dbChecks(ctx, bad); err != nil {
 		return n, err
+	}
+	if len(r.Keys) == 0 {
+		r.Incomplete++
+		out("INCOMPLETE no payer key rows and no trusted addresses: the hot wallet history was not checked")
 	}
 	for _, key := range r.Keys {
 		c := r.Chains[key.Network]
@@ -236,7 +242,7 @@ func (r *Reconcile) chainChecks(ctx context.Context, c Chain, key PayerKey, bad 
 	}
 	if ec, isEVM := c.(*EVMChain); isEVM {
 		from := r.EVMFromBlock
-		if from == 0 {
+		if !r.EVMFromBlockSet {
 			// Without a start at or before the key's activation the scan
 			// cannot cover the key's whole history.
 			r.Incomplete++
@@ -259,7 +265,7 @@ func (r *Reconcile) chainChecks(ctx context.Context, c Chain, key PayerKey, bad 
 		return nil
 	}
 	if sc, isSol := c.(*SolanaChain); isSol {
-		n, oldest := sc.LastWalk(key.Address)
+		n, oldest, minSlot, maxSlot := sc.LastWalk(key.Address)
 		first, err := sc.FirstAvailableSlot(ctx)
 		if err != nil {
 			return err
@@ -269,7 +275,7 @@ func (r *Reconcile) chainChecks(ctx context.Context, c Chain, key PayerKey, bad 
 			out("INCOMPLETE %s key %d: the RPC's history starts at slot %d (not archival); %d signatures seen", key.Network, key.KeyVersion, first, n)
 			return nil
 		}
-		out("COVERED %s key %d: %d finalized wallet signatures, full history (oldest %s)", key.Network, key.KeyVersion, n, oldest)
+		out("COVERED %s key %d: %d finalized wallet signatures in slots %d..%d, full history (oldest %s)", key.Network, key.KeyVersion, n, minSlot, maxSlot, oldest)
 	}
 	return nil
 }
