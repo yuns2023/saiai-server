@@ -1,0 +1,621 @@
+package payout
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"sort"
+	"strconv"
+	"sync"
+
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/chain"
+)
+
+// Solana constants and hard caps. Max fee of one payout transaction =
+// 5000 lamports (one signature) + ceil(CU limit × CU price / 1e6)
+// ≤ 5000 + 60,000 × 200,000 / 1e6 = 17,000 lamports.
+const (
+	SolanaMainnetGenesis     = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+	SolanaComputeUnitLimit   = uint32(60_000)
+	SolanaMinCUPrice         = uint64(1_000)
+	SolanaMaxCUPrice         = uint64(200_000)
+	SolanaLamportsPerSig     = uint64(5_000)
+	SolanaFeePayerReserve    = uint64(1_000_000) // keep the hot wallet rent-exempt with margin
+	solanaMaxSignaturePages  = 20
+	solanaSignaturePageLimit = 1000
+	solanaMaxTxVersion       = 0
+	solanaFinalized          = "finalized"
+	solanaConfirmed          = "confirmed"
+)
+
+// SolanaMaxTxFeeLamports is the worst-case fee of one payout transaction.
+func SolanaMaxTxFeeLamports(cuLimit uint32, cuPrice uint64) *big.Int {
+	prio := new(big.Int).Mul(new(big.Int).SetUint64(uint64(cuLimit)), new(big.Int).SetUint64(cuPrice))
+	prio.Add(prio, big.NewInt(999_999))
+	prio.Quo(prio, big.NewInt(1_000_000))
+	return prio.Add(prio, new(big.Int).SetUint64(SolanaLamportsPerSig))
+}
+
+// SolanaChain reads Solana mainnet over JSON-RPC and broadcasts.
+type SolanaChain struct {
+	rpc *chain.RPC
+
+	mu sync.Mutex
+	// Wallet-history cursor of CheckWallet: newest signature already
+	// checked, and signatures known to be incoming (not signed by the wallet).
+	checkedUntil map[string]string
+	incoming     map[string]bool
+}
+
+// NewSolanaChain builds the client (no network request).
+func NewSolanaChain(opts chain.RPCOptions) (*SolanaChain, error) {
+	r, err := chain.NewRPC(opts)
+	if err != nil {
+		return nil, err
+	}
+	return &SolanaChain{rpc: r, checkedUntil: map[string]string{}, incoming: map[string]bool{}}, nil
+}
+
+// Network implements Chain.
+func (c *SolanaChain) Network() string { return NetworkSolana }
+
+// CheckGenesis verifies the RPC serves Solana mainnet.
+func (c *SolanaChain) CheckGenesis(ctx context.Context) error {
+	raw, err := c.rpc.Call(ctx, "getGenesisHash", []any{})
+	if err != nil {
+		return err
+	}
+	var h string
+	if err := json.Unmarshal(raw, &h); err != nil || h != SolanaMainnetGenesis {
+		return errors.New("payout: Solana RPC is not mainnet (genesis hash differs)")
+	}
+	return nil
+}
+
+func (c *SolanaChain) account(ctx context.Context, addr, commitment string) (*chain.SolanaAccount, error) {
+	raw, err := c.rpc.Call(ctx, "getAccountInfo", []any{addr, map[string]any{"encoding": "base64", "commitment": commitment}})
+	if err != nil {
+		return nil, err
+	}
+	var info struct {
+		Context *struct {
+			Slot *uint64 `json:"slot"`
+		} `json:"context"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil || info.Context == nil || info.Context.Slot == nil || len(info.Value) == 0 {
+		return nil, errors.New("payout: getAccountInfo: malformed response")
+	}
+	if chain.IsJSONNull(info.Value) {
+		return nil, nil
+	}
+	var v struct {
+		Data       []string `json:"data"`
+		Executable *bool    `json:"executable"`
+		Lamports   *uint64  `json:"lamports"`
+		Owner      string   `json:"owner"`
+	}
+	if err := json.Unmarshal(info.Value, &v); err != nil || v.Executable == nil || v.Lamports == nil || len(v.Data) != 2 || v.Data[1] != "base64" {
+		return nil, errors.New("payout: getAccountInfo: malformed account")
+	}
+	data, err := base64.StdEncoding.DecodeString(v.Data[0])
+	if err != nil {
+		return nil, errors.New("payout: getAccountInfo: invalid base64")
+	}
+	return &chain.SolanaAccount{Owner: v.Owner, Executable: *v.Executable, Lamports: *v.Lamports, Data: data, ContextSlot: *info.Context.Slot}, nil
+}
+
+// tokenAccount reads and checks a classic SPL token account: owned by the
+// Token Program, mint and owner as expected, initialized and not frozen.
+// Returns (nil, reason) when it is missing or unusable.
+func (c *SolanaChain) tokenAccount(ctx context.Context, addr, mint, owner, commitment string) (*chain.SolanaTokenAccount, string, error) {
+	acct, err := c.account(ctx, addr, commitment)
+	if err != nil {
+		return nil, "", err
+	}
+	if acct == nil {
+		return nil, "token account does not exist", nil
+	}
+	if acct.Owner != chain.SolanaTokenProgram || acct.Executable {
+		return nil, "account is not a classic SPL token account", nil
+	}
+	ta, err := chain.ParseSolanaTokenAccount(acct.Data)
+	if err != nil {
+		return nil, "account is not a classic SPL token account", nil
+	}
+	switch {
+	case ta.Mint != mint:
+		return nil, "token account has another mint", nil
+	case ta.Owner != owner:
+		return nil, "token account has another owner", nil
+	case ta.State == chain.SolanaTokenAccountFrozen:
+		return nil, "token account is frozen", nil
+	case ta.State != chain.SolanaTokenAccountInitialized:
+		return nil, "token account is not initialized", nil
+	}
+	return ta, "", nil
+}
+
+func (c *SolanaChain) lamports(ctx context.Context, addr string) (uint64, error) {
+	raw, err := c.rpc.Call(ctx, "getBalance", []any{addr, map[string]any{"commitment": solanaConfirmed}})
+	if err != nil {
+		return 0, err
+	}
+	var r struct {
+		Value *uint64 `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil || r.Value == nil {
+		return 0, errors.New("payout: getBalance: malformed response")
+	}
+	return *r.Value, nil
+}
+
+func (c *SolanaChain) cuPrice(ctx context.Context, accounts []string) (uint64, error) {
+	raw, err := c.rpc.Call(ctx, "getRecentPrioritizationFees", []any{accounts})
+	if err != nil {
+		return 0, err
+	}
+	var fees []struct {
+		Slot uint64  `json:"slot"`
+		Fee  *uint64 `json:"prioritizationFee"`
+	}
+	if err := json.Unmarshal(raw, &fees); err != nil {
+		return 0, errors.New("payout: getRecentPrioritizationFees: malformed response")
+	}
+	vals := make([]uint64, 0, len(fees))
+	for _, f := range fees {
+		if f.Fee != nil {
+			vals = append(vals, *f.Fee)
+		}
+	}
+	price := SolanaMinCUPrice
+	if len(vals) > 0 {
+		sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
+		p := vals[(len(vals)*3)/4]
+		if p > price {
+			price = p
+		}
+	}
+	if price > SolanaMaxCUPrice {
+		price = SolanaMaxCUPrice
+	}
+	return price, nil
+}
+
+// Preflight implements Chain: the destination token account is the
+// canonical ATA (owner, mint, classic Token Program), initialized and not
+// frozen; the hot wallet's ATA holds the amount; the wallet holds the
+// worst-case fee plus its reserve.
+func (c *SolanaChain) Preflight(ctx context.Context, req Request, key PayerKey) (*Preflight, error) {
+	if req.AmountUnits <= 0 {
+		return nil, errors.New("payout: non-positive amount")
+	}
+	asset, ok := assetOf(req.Network, req.Asset)
+	if !ok || asset.Contract != req.AssetContract {
+		return nil, errors.New("payout: request asset is not whitelisted")
+	}
+	destATA, err := chain.SolanaATA(req.Address, asset.Contract, asset.TokenProgram)
+	if err != nil {
+		return nil, &NotReady{Reason: "destination is not a valid Solana wallet address"}
+	}
+	if destATA != req.TokenAccount {
+		return nil, &NotReady{Reason: "destination token account is not the canonical ATA of the address"}
+	}
+	hotATA, err := chain.SolanaATA(key.Address, asset.Contract, asset.TokenProgram)
+	if err != nil {
+		return nil, err
+	}
+	if destATA == hotATA || req.Address == key.Address {
+		return nil, &NotReady{Reason: "destination is the payout hot wallet"}
+	}
+	if _, reason, err := c.tokenAccount(ctx, destATA, asset.Contract, req.Address, solanaConfirmed); err != nil {
+		return nil, err
+	} else if reason != "" {
+		return nil, &NotReady{Reason: "destination " + reason + " (the platform never creates token accounts)"}
+	}
+	hot, reason, err := c.tokenAccount(ctx, hotATA, asset.Contract, key.Address, solanaConfirmed)
+	if err != nil {
+		return nil, err
+	}
+	pre := &Preflight{SourceTokenAcct: hotATA}
+	if reason != "" {
+		return pre, &NotReady{Reason: "hot wallet " + reason, Global: true}
+	}
+	pre.TokenBalance = new(big.Int).SetUint64(hot.Amount)
+	if hot.Amount < uint64(req.AmountUnits) {
+		return pre, &NotReady{Reason: fmt.Sprintf("hot wallet %s balance is below the payout amount; waiting for a manual top-up", req.Asset), Global: true}
+	}
+	lam, err := c.lamports(ctx, key.Address)
+	if err != nil {
+		return nil, err
+	}
+	pre.NativeBalance = new(big.Int).SetUint64(lam)
+	price, err := c.cuPrice(ctx, []string{key.Address, hotATA, destATA})
+	if err != nil {
+		return nil, err
+	}
+	worst := SolanaMaxTxFeeLamports(SolanaComputeUnitLimit, price)
+	if new(big.Int).SetUint64(lam).Cmp(new(big.Int).Add(worst, new(big.Int).SetUint64(SolanaFeePayerReserve))) < 0 {
+		return pre, &NotReady{Reason: "hot wallet SOL is below the fee plus reserve; waiting for a manual top-up", Global: true}
+	}
+	pre.ComputeUnitLimit, pre.ComputeUnitPrice = SolanaComputeUnitLimit, price
+	return pre, nil
+}
+
+func assetOf(network, symbol string) (chain.Asset, bool) {
+	for _, a := range chain.MainnetAssets() {
+		if string(a.Network) == network && a.Symbol == symbol {
+			return a, true
+		}
+	}
+	return chain.Asset{}, false
+}
+
+// PrepareSolana implements Chain: a finalized recent blockhash with its
+// lastValidBlockHeight and the context slot.
+func (c *SolanaChain) PrepareSolana(ctx context.Context) (string, uint64, uint64, error) {
+	raw, err := c.rpc.Call(ctx, "getLatestBlockhash", []any{map[string]any{"commitment": solanaFinalized}})
+	if err != nil {
+		return "", 0, 0, err
+	}
+	var r struct {
+		Context *struct {
+			Slot *uint64 `json:"slot"`
+		} `json:"context"`
+		Value *struct {
+			Blockhash            string  `json:"blockhash"`
+			LastValidBlockHeight *uint64 `json:"lastValidBlockHeight"`
+		} `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil || r.Context == nil || r.Context.Slot == nil || r.Value == nil || r.Value.LastValidBlockHeight == nil {
+		return "", 0, 0, errors.New("payout: getLatestBlockhash: malformed response")
+	}
+	if _, err := chain.DecodeSolanaPubkey(r.Value.Blockhash); err != nil {
+		return "", 0, 0, errors.New("payout: getLatestBlockhash: invalid blockhash")
+	}
+	return r.Value.Blockhash, *r.Value.LastValidBlockHeight, *r.Context.Slot, nil
+}
+
+// Simulate implements Chain: simulateTransaction of the UNSIGNED bytes
+// (zero signature, sigVerify off) — it can never land.
+func (c *SolanaChain) Simulate(ctx context.Context, _ TxPlan, unsigned []byte) error {
+	raw, err := c.rpc.Call(ctx, "simulateTransaction", []any{base64.StdEncoding.EncodeToString(unsigned), map[string]any{
+		"encoding": "base64", "sigVerify": false, "replaceRecentBlockhash": false, "commitment": solanaConfirmed,
+	}})
+	if err != nil {
+		return err
+	}
+	var r struct {
+		Value *struct {
+			Err json.RawMessage `json:"err"`
+		} `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil || r.Value == nil {
+		return errors.New("payout: simulateTransaction: malformed response")
+	}
+	if !chain.IsJSONNull(r.Value.Err) {
+		return &NotReady{Reason: "the token transfer fails in simulation"}
+	}
+	return nil
+}
+
+// Broadcast implements Chain (sendTransaction, preflight on).
+func (c *SolanaChain) Broadcast(ctx context.Context, raw []byte) error {
+	_, err := c.rpc.Call(ctx, "sendTransaction", []any{base64.StdEncoding.EncodeToString(raw), map[string]any{
+		"encoding": "base64", "skipPreflight": false, "preflightCommitment": solanaConfirmed,
+	}})
+	return err
+}
+
+type solStatus struct {
+	Slot               uint64          `json:"slot"`
+	Err                json.RawMessage `json:"err"`
+	ConfirmationStatus *string         `json:"confirmationStatus"`
+}
+
+func (c *SolanaChain) signatureStatus(ctx context.Context, sig string) (*solStatus, error) {
+	raw, err := c.rpc.Call(ctx, "getSignatureStatuses", []any{[]string{sig}, map[string]any{"searchTransactionHistory": true}})
+	if err != nil {
+		return nil, err
+	}
+	var r struct {
+		Value []json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil || len(r.Value) != 1 {
+		return nil, errors.New("payout: getSignatureStatuses: malformed response")
+	}
+	if chain.IsJSONNull(r.Value[0]) {
+		return nil, nil
+	}
+	var st solStatus
+	if err := json.Unmarshal(r.Value[0], &st); err != nil {
+		return nil, errors.New("payout: getSignatureStatuses: malformed status")
+	}
+	return &st, nil
+}
+
+func (c *SolanaChain) finalizedBlockHeight(ctx context.Context) (uint64, error) {
+	raw, err := c.rpc.Call(ctx, "getBlockHeight", []any{map[string]any{"commitment": solanaFinalized}})
+	if err != nil {
+		return 0, err
+	}
+	var h uint64
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return 0, errors.New("payout: getBlockHeight: malformed response")
+	}
+	return h, nil
+}
+
+type solTokenBalance struct {
+	AccountIndex  int    `json:"accountIndex"`
+	Mint          string `json:"mint"`
+	Owner         string `json:"owner"`
+	ProgramID     string `json:"programId"`
+	UITokenAmount struct {
+		Amount string `json:"amount"`
+	} `json:"uiTokenAmount"`
+}
+
+type solTx struct {
+	Slot uint64 `json:"slot"`
+	Meta *struct {
+		Err               json.RawMessage   `json:"err"`
+		Fee               *uint64           `json:"fee"`
+		PreTokenBalances  []solTokenBalance `json:"preTokenBalances"`
+		PostTokenBalances []solTokenBalance `json:"postTokenBalances"`
+	} `json:"meta"`
+	Transaction struct {
+		Signatures []string `json:"signatures"`
+		Message    struct {
+			AccountKeys []struct {
+				Pubkey string `json:"pubkey"`
+				Signer bool   `json:"signer"`
+			} `json:"accountKeys"`
+		} `json:"message"`
+	} `json:"transaction"`
+}
+
+func (c *SolanaChain) transaction(ctx context.Context, sig string) (*solTx, error) {
+	raw, err := c.rpc.Call(ctx, "getTransaction", []any{sig, map[string]any{
+		"commitment": solanaFinalized, "encoding": "jsonParsed", "maxSupportedTransactionVersion": solanaMaxTxVersion,
+	}})
+	if err != nil {
+		return nil, err
+	}
+	if chain.IsJSONNull(raw) {
+		return nil, nil
+	}
+	var tx solTx
+	if err := json.Unmarshal(raw, &tx); err != nil {
+		return nil, errors.New("payout: getTransaction: malformed response")
+	}
+	return &tx, nil
+}
+
+// Outcome implements Chain for Solana. Final = confirmationStatus
+// "finalized" and getTransaction(finalized). Expired = finalized block
+// height > lastValidBlockHeight while the signature is still unknown
+// (checked again after reading the height) — history unknown, never proof.
+func (c *SolanaChain) Outcome(ctx context.Context, req Request, intent Intent, att Attempt) (Outcome, error) {
+	st, err := c.signatureStatus(ctx, att.TxID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	ev := map[string]any{"tx_id": att.TxID, "last_valid_block_height": att.SolanaLastValidBlock, "blockhash": att.SolanaBlockhash}
+	if st == nil {
+		h, err := c.finalizedBlockHeight(ctx)
+		if err != nil {
+			return Outcome{}, err
+		}
+		ev["finalized_block_height"] = h
+		if h <= att.SolanaLastValidBlock {
+			return Outcome{Kind: OutcomeNotFinal, Evidence: ev, Reason: "not landed yet", Rebroadcast: true}, nil
+		}
+		st2, err := c.signatureStatus(ctx, att.TxID)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if st2 == nil {
+			ev["signature_status"] = nil
+			return Outcome{Kind: OutcomeExpiredUnknown, Evidence: ev,
+				Reason: "blockhash expired and the signature is unknown to the RPC; not proof of non-payment"}, nil
+		}
+		st = st2
+	}
+	ev["slot"] = st.Slot
+	if st.ConfirmationStatus == nil || *st.ConfirmationStatus != solanaFinalized {
+		return Outcome{Kind: OutcomeNotFinal, Evidence: ev, Reason: "landed; waiting for finality"}, nil
+	}
+	tx, err := c.transaction(ctx, att.TxID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if tx == nil || tx.Meta == nil || tx.Meta.Fee == nil || len(tx.Transaction.Signatures) == 0 || tx.Transaction.Signatures[0] != att.TxID {
+		return Outcome{Kind: OutcomeInsufficient, Evidence: ev, Reason: "finalized status but the transaction is not available"}, nil
+	}
+	fee := new(big.Int).SetUint64(*tx.Meta.Fee)
+	ev["fee_lamports"] = fee.String()
+	ev["slot"] = tx.Slot
+	if !chain.IsJSONNull(tx.Meta.Err) {
+		ev["err"] = json.RawMessage(tx.Meta.Err)
+		return Outcome{Kind: OutcomeFinalFailed, Evidence: ev, Fee: fee, Reason: "transaction failed (final)"}, nil
+	}
+	asset, ok := assetOf(req.Network, req.Asset)
+	if !ok {
+		return Outcome{}, errors.New("payout: request asset is not whitelisted")
+	}
+	hotATA, err := chain.SolanaATA(intent.Sender, asset.Contract, asset.TokenProgram)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if reason := solanaExactTransfer(tx, asset, intent.Sender, hotATA, req); reason != "" {
+		ev["anomaly"] = reason
+		return Outcome{Kind: OutcomeFinalAnomalous, Evidence: ev, Fee: fee, Reason: "final success with unexpected effects: " + reason}, nil
+	}
+	ev["transfer"] = map[string]any{"mint": asset.Contract, "from": hotATA, "to": req.TokenAccount, "units": fmt.Sprint(req.AmountUnits)}
+	return Outcome{Kind: OutcomeFinalExact, Evidence: ev, Fee: fee}, nil
+}
+
+// solanaExactTransfer: the only token balance changes are the hot
+// wallet's ATA −amount and the destination ATA +amount, both of the
+// asset's mint and the expected owners. "" when exact.
+func solanaExactTransfer(tx *solTx, asset chain.Asset, sender, hotATA string, req Request) string {
+	keys := tx.Transaction.Message.AccountKeys
+	type bal struct {
+		mint, owner, program string
+		amount               *big.Int
+	}
+	read := func(list []solTokenBalance) (map[int]bal, string) {
+		out := map[int]bal{}
+		for _, b := range list {
+			if b.AccountIndex < 0 || b.AccountIndex >= len(keys) {
+				return nil, "token balance index out of range"
+			}
+			if _, dup := out[b.AccountIndex]; dup {
+				return nil, "duplicate token balance entry"
+			}
+			v, ok := new(big.Int).SetString(b.UITokenAmount.Amount, 10)
+			if !ok || v.Sign() < 0 {
+				return nil, "malformed token amount"
+			}
+			out[b.AccountIndex] = bal{b.Mint, b.Owner, b.ProgramID, v}
+		}
+		return out, ""
+	}
+	pre, reason := read(tx.Meta.PreTokenBalances)
+	if reason != "" {
+		return reason
+	}
+	post, reason := read(tx.Meta.PostTokenBalances)
+	if reason != "" {
+		return reason
+	}
+	idx := map[int]bool{}
+	for i := range pre {
+		idx[i] = true
+	}
+	for i := range post {
+		idx[i] = true
+	}
+	want := map[string]*big.Int{
+		hotATA:           new(big.Int).Neg(new(big.Int).SetUint64(uint64(req.AmountUnits))),
+		req.TokenAccount: new(big.Int).SetUint64(uint64(req.AmountUnits)),
+	}
+	wantOwner := map[string]string{hotATA: sender, req.TokenAccount: req.Address}
+	seen := map[string]bool{}
+	for i := range idx {
+		p, okP := pre[i]
+		q, okQ := post[i]
+		if !okP || !okQ {
+			return "a token account was created or closed"
+		}
+		if p.mint != q.mint || p.owner != q.owner {
+			return "token account identity changed"
+		}
+		delta := new(big.Int).Sub(q.amount, p.amount)
+		key := keys[i].Pubkey
+		w, expected := want[key]
+		if !expected {
+			if delta.Sign() != 0 {
+				return "another token account changed balance"
+			}
+			continue
+		}
+		if p.mint != asset.Contract || (p.program != "" && p.program != asset.TokenProgram) || p.owner != wantOwner[key] {
+			return "token account mint, program or owner differs"
+		}
+		if delta.Cmp(w) != 0 {
+			return "token amount differs"
+		}
+		seen[key] = true
+	}
+	if !seen[hotATA] || !seen[req.TokenAccount] {
+		return "expected token balance entries are missing"
+	}
+	return ""
+}
+
+// CheckWallet implements Chain: every finalized signature of the hot
+// wallet that the wallet signed is a persisted attempt. The first call
+// walks the whole history (bounded); later calls only newer signatures.
+func (c *SolanaChain) CheckWallet(ctx context.Context, key PayerKey, v WalletLedgerView) (bool, string, error) {
+	c.mu.Lock()
+	until := c.checkedUntil[key.Address]
+	c.mu.Unlock()
+	var newest string
+	before := ""
+	var unknown []string
+	for page := 0; ; page++ {
+		if page >= solanaMaxSignaturePages {
+			return false, "", errors.New("payout: hot wallet history is longer than the check bound")
+		}
+		opts := map[string]any{"limit": solanaSignaturePageLimit, "commitment": solanaFinalized}
+		if before != "" {
+			opts["before"] = before
+		}
+		if until != "" {
+			opts["until"] = until
+		}
+		raw, err := c.rpc.Call(ctx, "getSignaturesForAddress", []any{key.Address, opts})
+		if err != nil {
+			return false, "", err
+		}
+		var sigs []struct {
+			Signature string `json:"signature"`
+		}
+		if err := json.Unmarshal(raw, &sigs); err != nil {
+			return false, "", errors.New("payout: getSignaturesForAddress: malformed response")
+		}
+		for _, s := range sigs {
+			if s.Signature == "" {
+				return false, "", errors.New("payout: getSignaturesForAddress: empty signature")
+			}
+			if newest == "" {
+				newest = s.Signature
+			}
+			c.mu.Lock()
+			known := v.KnownTxIDs[s.Signature] || c.incoming[s.Signature]
+			c.mu.Unlock()
+			if !known {
+				unknown = append(unknown, s.Signature)
+			}
+		}
+		if len(sigs) < solanaSignaturePageLimit {
+			break
+		}
+		before = sigs[len(sigs)-1].Signature
+	}
+	for _, sig := range unknown {
+		tx, err := c.transaction(ctx, sig)
+		if err != nil {
+			return false, "", err
+		}
+		if tx == nil {
+			return false, "", errors.New("payout: a finalized wallet signature has no transaction yet")
+		}
+		signed := false
+		for _, k := range tx.Transaction.Message.AccountKeys {
+			if k.Pubkey == key.Address && k.Signer {
+				signed = true
+			}
+		}
+		if signed {
+			return false, "the hot wallet signed a transaction the ledger does not know: " + sig, nil
+		}
+		c.mu.Lock()
+		c.incoming[sig] = true
+		c.mu.Unlock()
+	}
+	if newest != "" {
+		c.mu.Lock()
+		c.checkedUntil[key.Address] = newest
+		c.mu.Unlock()
+	}
+	return true, "", nil
+}
+
+// ParseU64 parses a decimal uint64 (CLI helpers).
+func ParseU64(s string) (uint64, error) { return strconv.ParseUint(s, 10, 64) }

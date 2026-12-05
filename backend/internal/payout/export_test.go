@@ -1,0 +1,7 @@
+package payout
+
+// SetTestHooks installs test-only hooks: after a claim commits, after the
+// in-memory signature exists, and after the persist transaction commits.
+func SetTestHooks(e *Engine, afterClaim, afterSign func(), afterPersist func() error) {
+	e.hookAfterClaim, e.hookAfterSign, e.hookAfterPersist = afterClaim, afterSign, afterPersist
+}

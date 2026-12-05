@@ -70,6 +70,10 @@ WORKDIR /app/backend
 # Copy go mod files first (better caching)
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
+# Owner payout payer (separate Go module: go-ethereum / solana-go stay out
+# of the gateway module graph). Its dependencies are downloaded here.
+COPY backend/tools/cryptopay/go.mod backend/tools/cryptopay/go.sum ./tools/cryptopay/
+RUN cd tools/cryptopay && go mod download
 
 # Copy backend source first
 COPY backend/ ./
@@ -89,6 +93,13 @@ RUN VERSION_VALUE="${VERSION}" && \
     -trimpath \
     -o /app/sub2api \
     ./cmd/server
+
+# The payer binary (runs as its own compose service; the gateway binary
+# above is built exactly as before).
+RUN cd tools/cryptopay && CGO_ENABLED=0 GOOS=linux go build \
+    -ldflags="-s -w" -trimpath \
+    -o /app/cryptopay-payer \
+    ./cmd/cryptopay-payer
 
 # -----------------------------------------------------------------------------
 # Stage 3: PostgreSQL Client (version-matched with docker-compose)
@@ -139,6 +150,7 @@ WORKDIR /app
 
 # Copy binary/resources with ownership to avoid extra full-layer chown copy
 COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api /app/sub2api
+COPY --from=backend-builder --chown=root:root /app/cryptopay-payer /app/cryptopay-payer
 COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources
 
 # Create data directory
