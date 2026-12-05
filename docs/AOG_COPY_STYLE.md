@@ -21,15 +21,20 @@ international site: write English first, then Chinese with the same facts.
    `src/i18n/__tests__/copyStyle.spec.ts`: seamless, effortless, unlock,
    empower, elevate, supercharge, unleash, game-changer, cutting-edge,
    revolutionary, one-stop, hassle-free, "not just X but Y", exclamation
-   marks; 无缝、一站式、赋能、极致、颠覆、助力、打造、全方位、轻松搞定、
+   marks (except "#!" and "!=" in URLs/code); 无缝、一站式、赋能、极致、颠覆、助力、打造、全方位、轻松搞定、
    “不是…而是”、感叹号. Rewrite the sentence instead of adding an exception.
 6. **Claims about what we forward stay narrow.** Allowed: official Claude
    Code client, Anthropic's official API, prompts passed through as-is,
    nothing injected, same model / no model swap. Not allowed: "full
    passthrough" / 全透传 (the gateway replaces device identifiers).
 7. **Price claims carry their exceptions.** Wherever the 3%–30% range is
-   stated, the model multiplier note (Fable 2.5×) is on the same screen.
-8. **Errors say what to do next.** Cause in one sentence, then the action
+   stated, the model multiplier note (Fable 2.5× on Max/Ultra) is on the
+   same screen. The key's price cap limits the owner price accepted, not
+   the amount paid: never call it "the most you pay".
+8. **Describe selection as it works.** New sessions try lower prices first;
+   a running session may stay on its account. Do not promise "always the
+   cheapest".
+9. **Errors say what to do next.** Cause in one sentence, then the action
    (top up, raise the key's price cap, try again after a time).
 
 ## Chinese

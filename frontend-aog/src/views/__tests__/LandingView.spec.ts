@@ -37,16 +37,16 @@ describe('LandingView', () => {
 
   it('states the price range with a worked example and the Fable multiplier', () => {
     const w = mountLanding({ registration_enabled: true })
-    expect(w.find('main > p').text()).toContain('$100')
-    expect(w.find('main > p').text()).toContain('$3–\u2060$30')
-    expect(w.find('[data-testid=landing-price-note]').text()).toContain('Fable 系列按 2.5 倍计')
+    expect(w.find('[data-testid=landing-sub]').text()).toBe('官方 Claude Code 客户端，直连 Anthropic 官方 API。按官方标价要 $100 的用量，在这里花 $3–$30。')
+    expect(w.find('[data-testid=landing-sub] span.whitespace-nowrap').text()).toBe('$3–$30')
+    expect(w.find('[data-testid=landing-price-note]').text()).toContain('Max 和 Ultra 套餐的 Fable 系列按 2.5 倍计')
     i18n.global.locale.value = 'en'
     const en = mountLanding({ registration_enabled: true })
-    expect(en.find('main > p').text().replace(/\u2060/g, '')).toBe(
+    expect(en.find('[data-testid=landing-sub]').text()).toBe(
       "The official Claude Code client, connected straight to Anthropic's API. Usage that costs $100 at Anthropic's list price costs $3–$30 here."
     )
     expect(en.find('[data-testid=landing-price-note]').text()).toBe(
-      "Owners set the price in that range; your key's price cap is the most you pay. Fable models count 2.5×."
+      "Owners set the price in that range; your key's price cap is the highest owner price you accept. On the Max and Ultra plans, Fable models count 2.5×."
     )
     expect(en.find('[data-testid=landing-use]').text()).toContain('Prompts passed through as-is, nothing injected')
   })

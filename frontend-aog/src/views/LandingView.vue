@@ -18,8 +18,8 @@ const price = {
   min: ASK_MIN_PERCENT,
   max: ASK_MAX_PERCENT,
   list: usd(PRICE_EXAMPLE_LIST_USD),
-  /** "$3–$30" with a word joiner after the dash so the range never splits across lines. */
-  example: usd((PRICE_EXAMPLE_LIST_USD * ASK_MIN_PERCENT) / 100) + '\u2013\u2060' + usd((PRICE_EXAMPLE_LIST_USD * ASK_MAX_PERCENT) / 100),
+  /** "$3–$30"; rendered in a nowrap span so the range never splits across lines. */
+  example: usd((PRICE_EXAMPLE_LIST_USD * ASK_MIN_PERCENT) / 100) + '–' + usd((PRICE_EXAMPLE_LIST_USD * ASK_MAX_PERCENT) / 100),
   fable: FABLE_RATE_MULTIPLIER
 }
 
@@ -76,7 +76,10 @@ const roles = computed(() => [
           <template v-else>{{ seg.text }}</template>
         </template>
       </h1>
-      <p class="mt-5 max-w-[38rem] text-md leading-relaxed text-ink-2">{{ t('landing.sub', price) }}</p>
+      <i18n-t keypath="landing.sub" tag="p" scope="global" class="mt-5 max-w-[38rem] text-md leading-relaxed text-ink-2" data-testid="landing-sub">
+        <template #list>{{ price.list }}</template>
+        <template #example><span class="whitespace-nowrap">{{ price.example }}</span></template>
+      </i18n-t>
       <p class="mt-2 max-w-[38rem] text-sm leading-relaxed text-ink-3" data-testid="landing-price-note">{{ t('landing.priceNote', price) }}</p>
 
       <div v-if="inviteOnly && !auth.isAuthenticated" class="mt-4 max-w-[38rem] text-sm text-ink-3">

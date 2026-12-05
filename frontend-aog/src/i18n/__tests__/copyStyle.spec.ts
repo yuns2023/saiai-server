@@ -21,8 +21,8 @@ const BANNED: { pattern: RegExp; why: string }[] = [
   { pattern: /\brevolutionar(y|ize)\b/i, why: 'unprovable claim' },
   { pattern: /\bone[- ]stop\b/i, why: 'say what is included' },
   { pattern: /\bhassle[- ]free\b/i, why: 'say how many steps it takes' },
-  { pattern: /\bnot (just|only)\b[^.;]*\bbut\b/i, why: '"not just X but Y" framing' },
-  { pattern: /!/, why: 'no exclamation marks' },
+  { pattern: /\bnot (just|only)\b.*?\bbut\b/i, why: '"not just X but Y" framing' },
+  { pattern: /(?<![#])!(?!=)/, why: 'no exclamation marks ("#!" and "!=" are allowed)' },
   { pattern: /无缝/, why: '写清实际发生什么' },
   { pattern: /一站式/, why: '写清包含什么' },
   { pattern: /赋能/, why: '营销词' },
@@ -55,10 +55,10 @@ describe('copy style', () => {
 
   it('catches the shapes it is meant to catch', () => {
     const hit = (text: string) => BANNED.some((b) => b.pattern.test(text))
-    for (const bad of ['A seamless setup', 'Unlock Claude', 'Not just cheaper, but faster', 'Done!', '无缝接入', '这不是代理，而是官方接口', '一站式平台', '马上开始！']) {
+    for (const bad of ['A seamless setup', 'Unlock Claude', 'Not just cheaper, but faster', 'Not just 2.5× cheaper, but faster', 'Done!', '无缝接入', '这不是代理，而是官方接口', '一站式平台', '马上开始！']) {
       expect(hit(bad), bad).toBe(true)
     }
-    for (const ok of ['Set up with one command', 'Prompts passed through as-is, nothing injected', '一行命令接入', '不是你的号也能用', 'Not available']) {
+    for (const ok of ['Set up with one command', 'Prompts passed through as-is, nothing injected', '一行命令接入', '不是你的号也能用', 'Not available', 'Open /help/#!setup', 'when a != b', 'Costs {amount}.']) {
       expect(hit(ok), ok).toBe(false)
     }
   })
