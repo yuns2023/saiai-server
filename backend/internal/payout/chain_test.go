@@ -433,6 +433,7 @@ func TestSolanaOutcome(t *testing.T) {
 		{"status ok but tx failed (contradiction)", []any{finalized}, 0, solTxResult(t, req, map[string]any{"InstructionError": []any{2, "Custom"}}, 0, 0, false), OutcomeInsufficient, false},
 		{"status failed but tx ok (contradiction)", []any{finalizedErr}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeInsufficient, false},
 		{"status slot differs", []any{otherSlot}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeInsufficient, false},
+		{"status and tx carry different errors", []any{finalizedErr}, 0, solTxResult(t, req, map[string]any{"InstructionError": []any{2, "Other"}}, 0, 0, false), OutcomeInsufficient, false},
 		{"failed but tokens moved (contradiction, never refund)", []any{finalizedErr}, 0, solTxResult(t, req, map[string]any{"InstructionError": []any{2, "Custom"}}, -15_000_000, 15_000_000, false), OutcomeInsufficient, false},
 		{"unknown after expiry but in the finalized ledger", []any{notFound, notFound}, 1001, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeFinalExact, false},
 		{"final exact", []any{finalized}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeFinalExact, false},
@@ -479,7 +480,7 @@ func TestSolanaCheckWallet(t *testing.T) {
 		var args []any
 		_ = json.Unmarshal(p, &args)
 		signer := args[0] == unknown
-		return map[string]any{"slot": 1, "meta": map[string]any{"err": nil, "fee": 5000},
+		return map[string]any{"slot": 1, "meta": map[string]any{"err": nil, "fee": 5000, "preTokenBalances": []any{}, "postTokenBalances": []any{}},
 			"transaction": map[string]any{"signatures": []string{fmt.Sprint(args[0])},
 				"message": map[string]any{"accountKeys": []map[string]any{{"pubkey": b58t("funder"), "signer": true}, {"pubkey": tSolPayer, "signer": signer}}}}}, 0
 	})
@@ -556,6 +557,19 @@ func TestSolanaStatusWithoutErrFieldIsAnError(t *testing.T) {
 	f, c := solFake(t)
 	f.result("getSignatureStatuses", map[string]any{"context": map[string]any{"slot": 1},
 		"value": []any{map[string]any{"slot": 77, "confirmationStatus": "finalized"}}})
+	_, err := c.Outcome(context.Background(), solReq(t), Intent{Sender: tSolPayer, EVMNonce: -1}, Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000})
+	require.Error(t, err)
+}
+
+func TestSolanaTransactionWithoutTokenBalancesIsAnError(t *testing.T) {
+	f, c := solFake(t)
+	f.result("getSignatureStatuses", map[string]any{"context": map[string]any{"slot": 1},
+		"value": []any{map[string]any{"slot": 77, "err": nil, "confirmationStatus": "finalized"}}})
+	tx := solTxResult(t, solReq(t), nil, -15_000_000, 15_000_000, false)
+	meta, ok := tx["meta"].(map[string]any)
+	require.True(t, ok)
+	delete(meta, "preTokenBalances")
+	f.result("getTransaction", tx)
 	_, err := c.Outcome(context.Background(), solReq(t), Intent{Sender: tSolPayer, EVMNonce: -1}, Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000})
 	require.Error(t, err)
 }

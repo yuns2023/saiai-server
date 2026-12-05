@@ -250,12 +250,26 @@ func (r *Reconcile) chainChecks(ctx context.Context, c Chain, key PayerKey, bad 
 		if err != nil {
 			return err
 		}
+		if from > to {
+			r.Incomplete++
+			out("INCOMPLETE %s key %d: start block %d is after the finalized head %d; nothing was scanned", key.Network, key.KeyVersion, from, to)
+			return nil
+		}
 		out("COVERED %s key %d: outgoing Transfer logs in blocks %d..%d (finalized)", key.Network, key.KeyVersion, from, to)
 		return nil
 	}
 	if sc, isSol := c.(*SolanaChain); isSol {
 		n, oldest := sc.LastWalk(key.Address)
-		out("COVERED %s key %d: %d finalized wallet signatures, back to the first one (%s)", key.Network, key.KeyVersion, n, oldest)
+		first, err := sc.FirstAvailableSlot(ctx)
+		if err != nil {
+			return err
+		}
+		if first != 0 {
+			r.Incomplete++
+			out("INCOMPLETE %s key %d: the RPC's history starts at slot %d (not archival); %d signatures seen", key.Network, key.KeyVersion, first, n)
+			return nil
+		}
+		out("COVERED %s key %d: %d finalized wallet signatures, full history (oldest %s)", key.Network, key.KeyVersion, n, oldest)
 	}
 	return nil
 }

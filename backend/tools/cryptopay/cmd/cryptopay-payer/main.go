@@ -598,6 +598,22 @@ func cmdReconcile(ctx context.Context, args []string, out io.Writer) (int, error
 	for _, k := range keys {
 		rec.Keys = append(rec.Keys, k.PayerKey)
 	}
+	// Trusted addresses from the configuration without a key row (e.g. the
+	// database lost it) are scanned too.
+	for network, list := range rec.Trusted {
+		for _, a := range list {
+			known := false
+			for _, k := range rec.Keys {
+				if k.Network == network && (k.Address == a || (network == payout.NetworkArbitrum && strings.EqualFold(k.Address, a))) {
+					known = true
+				}
+			}
+			if !known {
+				_, _ = fmt.Fprintf(out, "NOTE %s trusted address %s has no payer key row; scanning it\n", network, a)
+				rec.Keys = append(rec.Keys, payout.PayerKey{Network: network, Address: a})
+			}
+		}
+	}
 	n, err := rec.Run(ctx)
 	if err != nil {
 		return 2, err

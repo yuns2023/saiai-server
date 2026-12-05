@@ -384,20 +384,33 @@ func evmSenderOf(key PayerKey) string {
 // continuity first (anchor + every attempt this process persisted), then
 // the hot wallet's on-chain history against the ledger.
 func (e *Engine) checkWallet(ctx context.Context, ns *netState, key PayerKey) (bool, string, string, error) {
-	if ok, detail, err := e.checkAnchor(ctx, ns); err != nil || !ok {
+	if ok, detail, err := e.checkContinuity(ctx, ns); err != nil || !ok {
 		return ok, FreezeDBRegressed, detail, err
 	}
 	view, err := e.store.WalletView(ctx, key)
 	if err != nil {
 		return false, "", "", err
 	}
-	for txID := range ns.persisted {
-		if !view.KnownTxIDs[txID] {
-			return false, FreezeDBRegressed, "attempt " + txID + " persisted by this payer is gone", nil
-		}
-	}
 	ok, reason, err := ns.Chain.CheckWallet(ctx, key, view)
 	return ok, FreezeWalletHistory, reason, err
+}
+
+// checkContinuity: the anchor and every attempt this process persisted
+// are still in the database (same request, not regressed).
+func (e *Engine) checkContinuity(ctx context.Context, ns *netState) (bool, string, error) {
+	if ok, detail, err := e.checkAnchor(ctx, ns); err != nil || !ok {
+		return ok, detail, err
+	}
+	for txID := range ns.persisted {
+		_, _, found, err := e.store.AnchorStatus(ctx, ns.name, txID)
+		if err != nil {
+			return false, "", err
+		}
+		if !found {
+			return false, "attempt " + txID + " persisted by this payer is gone", nil
+		}
+	}
+	return true, "", nil
 }
 
 func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
@@ -434,6 +447,22 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 		}
 		return fmt.Errorf("RPC identity check: %w", err)
 	}
+	// Database continuity before anything writes (in-flight handling
+	// included): a database that went back in time stops every write.
+	if ns.anchor != nil || len(ns.persisted) > 0 {
+		if ok, detail, err := e.checkContinuity(ctx, ns); err != nil {
+			return err
+		} else if !ok {
+			e.freeze(ctx, ns, FreezeDBRegressed, detail, "")
+			return nil
+		}
+	}
+	if gate.Frozen && FrozenCode(gate.FrozenReason) == FreezeDBRegressed {
+		ns.ready, ns.holding, ns.readyReason = false, false, "frozen: "+FreezeDBRegressed
+		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN ("+FreezeDBRegressed+")")
+		_, err := e.store.SyncPause(ctx, ns.name, true)
+		return err
+	}
 	if gate.Frozen {
 		ns.ready, ns.holding, ns.readyReason = false, false, "frozen"
 		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN ("+FrozenCode(gate.FrozenReason)+")")
@@ -446,9 +475,10 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 			return err
 		}
 	}
-	// Unpaused while holding: stored attempts may be rebroadcast; new
-	// claims additionally need ns.ready (below).
-	paused := !gate.Enabled || key == nil || gate.Frozen || (!ns.ready && !ns.holding)
+	// The mirror stays paused during the Solana start-up hold (no new
+	// signature anywhere); stored attempts are still rebroadcast through
+	// the broadcast gate, which does not depend on it.
+	paused := !gate.Enabled || key == nil || gate.Frozen || !ns.ready
 	if _, err := e.store.SyncPause(ctx, ns.name, paused); err != nil {
 		return err
 	}
@@ -636,7 +666,6 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 		}
 		if errors.Is(err, errVerify) {
 			e.voidClaim(ctx, req, "the signed transaction failed independent verification; discarded")
-			e.notifier.Alert(ctx, AlertError, ns.name+"/verify", fmt.Sprintf("payer %s: a signed transaction failed independent verification and was discarded", ns.name))
 			return fmt.Errorf("#%d: %w", req.ID, err)
 		}
 		// Commit outcome unknown → ask the database (only when bytes exist).
@@ -753,7 +782,7 @@ func (e *Engine) broadcast(ctx context.Context, ns *netState, key *PayerKey, req
 	if err != nil {
 		return err
 	}
-	if !gate.Open(*key) {
+	if !gate.OpenForBroadcast(*key) {
 		return nil
 	}
 	att, err := e.store.AttemptByTxID(ctx, ns.name, txID)
@@ -780,7 +809,11 @@ func (e *Engine) broadcast(ctx context.Context, ns *netState, key *PayerKey, req
 		return errors.New("payout: attempt does not belong to the live intent")
 	}
 	v, err := ns.Verifier.Verify(att.SignedTx, storedPlan(req, intent, att))
-	if err != nil || v.TxID != att.TxID || !sameAddress(ns.name, v.Signer, intent.Sender) || !ns.trusted(v.Signer) {
+	if err == nil && v.TxID == att.TxID && (!sameAddress(ns.name, v.Signer, intent.Sender) || !ns.trusted(v.Signer)) {
+		e.freeze(ctx, ns, FreezeUntrustedSigner, fmt.Sprintf("#%d not broadcast", req.ID), "")
+		return fmt.Errorf("stored attempt of #%d has an untrusted signer", req.ID)
+	}
+	if err != nil || v.TxID != att.TxID {
 		e.freeze(ctx, ns, FreezeStoredAttempt, fmt.Sprintf("#%d not broadcast", req.ID), "")
 		return fmt.Errorf("stored attempt of #%d failed verification", req.ID)
 	}
@@ -922,7 +955,7 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 		return true, nil
 	case OutcomeInsufficient:
 		if out.Review {
-			if err := e.store.MarkReview(ctx, req.ID, "contradictory chain evidence: "+out.Reason, nil, nil); err != nil {
+			if err := e.store.MarkReview(ctx, req.ID, ContradictionReasonPrefix+": "+out.Reason, nil, nil); err != nil {
 				return true, err
 			}
 			e.notifier.Alert(ctx, AlertReview, ns.name, "Payout needs review (contradictory chain evidence) "+line)

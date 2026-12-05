@@ -440,6 +440,11 @@ func (c *SolanaChain) transaction(ctx context.Context, sig string) (*solTx, erro
 			return nil, errors.New("payout: getTransaction: meta without err")
 		}
 		tx.Meta.Err = e
+		for _, k := range []string{"preTokenBalances", "postTokenBalances"} {
+			if v, ok := shape.Meta[k]; !ok || chain.IsJSONNull(v) {
+				return nil, errors.New("payout: getTransaction: meta without token balances")
+			}
+		}
 	}
 	return &tx, nil
 }
@@ -500,7 +505,7 @@ func (c *SolanaChain) Outcome(ctx context.Context, req Request, intent Intent, a
 	ev["fee_lamports"] = fee.String()
 	ev["slot"] = tx.Slot
 	// The status and the transaction must tell the same story.
-	if st.Slot != tx.Slot || chain.IsJSONNull(st.Err) != chain.IsJSONNull(tx.Meta.Err) {
+	if st.Slot != tx.Slot || !sameJSON(st.Err, tx.Meta.Err) {
 		return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "signature status and transaction disagree (slot or error)"}, nil
 	}
 	if !chain.IsJSONNull(tx.Meta.Err) {
@@ -717,9 +722,17 @@ func solanaNoTokenChange(tx *solTx) string {
 	}
 	pre := map[int]solTokenBalance{}
 	for _, b := range tx.Meta.PreTokenBalances {
+		if _, dup := pre[b.AccountIndex]; dup {
+			return "duplicate token balance entry"
+		}
 		pre[b.AccountIndex] = b
 	}
+	seenPost := map[int]bool{}
 	for _, q := range tx.Meta.PostTokenBalances {
+		if seenPost[q.AccountIndex] {
+			return "duplicate token balance entry"
+		}
+		seenPost[q.AccountIndex] = true
 		p, ok := pre[q.AccountIndex]
 		if !ok || p.Mint != q.Mint || p.Owner != q.Owner {
 			return "token account identity changed"
@@ -731,4 +744,29 @@ func solanaNoTokenChange(tx *solTx) string {
 		}
 	}
 	return ""
+}
+
+// sameJSON compares two JSON values semantically (key order, spacing).
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	xa, err1 := json.Marshal(x)
+	yb, err2 := json.Marshal(y)
+	return err1 == nil && err2 == nil && string(xa) == string(yb)
+}
+
+// FirstAvailableSlot is getFirstAvailableBlock: 0 means the RPC serves
+// the whole ledger history.
+func (c *SolanaChain) FirstAvailableSlot(ctx context.Context) (uint64, error) {
+	raw, err := c.rpc.Call(ctx, "getFirstAvailableBlock", []any{})
+	if err != nil {
+		return 0, err
+	}
+	var v *uint64
+	if err := json.Unmarshal(raw, &v); err != nil || v == nil {
+		return 0, errors.New("payout: getFirstAvailableBlock: malformed response")
+	}
+	return *v, nil
 }

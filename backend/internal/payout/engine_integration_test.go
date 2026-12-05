@@ -1174,7 +1174,32 @@ func TestEngineSolanaHoldStillRebroadcastsStoredBytes(t *testing.T) {
 	e2 := engineFor(f, c, s, func(cfg *payout.Config) { cfg.SolanaStartupHold = time.Hour })
 	e2.Step(f.ctx)
 	require.Len(t, c.sent(), 1, "stored bytes are rebroadcast during the hold")
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE network = 'solana-mainnet' AND signing_paused`),
+		"the shared signing gate stays closed during the hold")
 	require.Equal(t, payout.StatusConfirming, f.req(id).Status)
 	require.Equal(t, payout.StatusQueued, f.req(id2).Status)
 	require.Equal(t, 1, s.count(), "no new signature during the hold")
+}
+
+func TestEngineContradictionNeverRefunds(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	c.outcome = func(payout.Attempt) (payout.Outcome, error) {
+		return payout.Outcome{Kind: payout.OutcomeInsufficient, Review: true, Fee: big.NewInt(1), Reason: "failed transaction with token balance changes"}, nil
+	}
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusReview, f.req(id).Status)
+	// The RPC later reports a plain failure: still no automatic refund.
+	c.outcome = func(payout.Attempt) (payout.Outcome, error) {
+		return payout.Outcome{Kind: payout.OutcomeFinalFailed, Fee: big.NewInt(1)}, nil
+	}
+	e.Step(f.ctx)
+	e.Step(f.ctx)
+	r := f.req(id)
+	require.Equal(t, payout.StatusReview, r.Status)
+	require.Contains(t, r.StatusReason, payout.ContradictionReasonPrefix)
+	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`))
 }

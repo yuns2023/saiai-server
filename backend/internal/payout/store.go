@@ -210,7 +210,13 @@ type Gate struct {
 
 // Open reports whether new signing / broadcasting with key is authorized.
 func (g Gate) Open(key PayerKey) bool {
-	return g.Enabled && g.ChainRow && !g.Paused && !g.Frozen && g.ActiveKeyVersion == key.KeyVersion &&
+	return !g.Paused && g.OpenForBroadcast(key)
+}
+
+// OpenForBroadcast: re-sending persisted bytes is allowed while the payer
+// mirror is paused (start-up hold), never when disabled, frozen or re-keyed.
+func (g Gate) OpenForBroadcast(key PayerKey) bool {
+	return g.Enabled && g.ChainRow && !g.Frozen && g.ActiveKeyVersion == key.KeyVersion &&
 		g.ActiveKey == key.Address && (key.Network != NetworkArbitrum || (g.SenderRow && !g.SenderFrozen))
 }
 
@@ -304,6 +310,12 @@ func readSettings(ctx context.Context, q queryer, lock string) (payerSettings, e
 // active payer key and (EVM) the sender row; the settings are checked
 // last by the caller (checkEnabledTx). wantVersion >= 0 also requires the
 // chain state version.
+// anyVersionBroadcast: the broadcast gate. Re-sending bytes that are
+// already persisted needs the master switch, no freeze and the active key,
+// but not signing_paused (the payer's mirror, which stays paused during
+// its start-up hold so that no new signature is authorized anywhere).
+const anyVersionBroadcast = -2
+
 func lockGateTx(ctx context.Context, tx *sql.Tx, key PayerKey, wantVersion int64, senderLock string) (int64, error) {
 	var paused bool
 	var version int64
@@ -316,7 +328,7 @@ func lockGateTx(ctx context.Context, tx *sql.Tx, key PayerKey, wantVersion int64
 	if err != nil {
 		return 0, err
 	}
-	if paused || frozen.Valid || (wantVersion >= 0 && version != wantVersion) {
+	if (paused && wantVersion != anyVersionBroadcast) || frozen.Valid || (wantVersion >= 0 && version != wantVersion) {
 		return 0, ErrGateClosed
 	}
 	var active bool
@@ -971,7 +983,7 @@ func (s *Store) WithBroadcastGate(ctx context.Context, key PayerKey, send func()
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := lockGateTx(ctx, tx, key, -1, "FOR SHARE"); err != nil {
+	if _, err := lockGateTx(ctx, tx, key, anyVersionBroadcast, "FOR SHARE"); err != nil {
 		return err
 	}
 	if _, err := checkEnabledTx(ctx, tx); err != nil {
@@ -1090,6 +1102,11 @@ func (s *Store) SettleFailed(ctx context.Context, ownerUserID, requestID, attemp
 	if cur.OwnerUserID != ownerUserID {
 		return false, errors.New("payout: owner mismatch")
 	}
+	if strings.HasPrefix(cur.StatusReason, ContradictionReasonPrefix) {
+		// Contradictory evidence was seen: a human decides, never an
+		// automatic refund.
+		return false, ErrBusy
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_attempts SET state = 'failed', outcome_evidence = $2::jsonb,
 		fee_native_units = $3::numeric, finalized_at = clock_timestamp() WHERE id = $1`, att.ID, string(ev), feeArg(out.Fee)); err != nil {
 		return false, err
@@ -1170,7 +1187,8 @@ func (s *Store) MarkReview(ctx context.Context, requestID int64, reason string, 
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'review', review_at = COALESCE(review_at, clock_timestamp()),
-		status_reason = $2 WHERE id = $1`, cur.ID, clipReason(reason)); err != nil {
+		status_reason = CASE WHEN status_reason LIKE $3 THEN status_reason ELSE $2 END WHERE id = $1`,
+		cur.ID, clipReason(reason), ContradictionReasonPrefix+"%"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1179,7 +1197,7 @@ func (s *Store) MarkReview(ctx context.Context, requestID int64, reason string, 
 // SetInflightReason updates the reason of an in-flight request (no state change).
 func (s *Store) SetInflightReason(ctx context.Context, id int64, reason string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE owner_payout_requests SET status_reason = $2
-		WHERE id = $1 AND status IN ('signed', 'confirming', 'review') AND status_reason IS DISTINCT FROM $2`, id, clipReason(reason))
+		WHERE id = $1 AND status IN ('signed', 'confirming') AND status_reason IS DISTINCT FROM $2`, id, clipReason(reason))
 	return err
 }
 
@@ -1483,3 +1501,7 @@ func sameAddress(network, a, b string) bool {
 	}
 	return a == b
 }
+
+// ContradictionReasonPrefix marks a request that saw contradictory chain
+// evidence: it stays in review and is never refunded automatically.
+const ContradictionReasonPrefix = "contradictory chain evidence"
