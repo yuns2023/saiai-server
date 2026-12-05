@@ -280,6 +280,8 @@ const en: typeof zh = {
     defaultName: 'My key',
     group: 'Plan',
     planFixed: 'Fixed price: {rate}× the standard price',
+    modelRate: '{name} models count {rate}×',
+    modelRateHelp: 'Charged as official price × deal price × the multiple shown.',
     quota: 'Spending cap (USD)',
     quotaHint: '0 or empty for no cap',
     expiresIn: 'Expires in (days)',

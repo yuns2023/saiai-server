@@ -173,7 +173,6 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		ModelRouting:                     g.ModelRouting,
 		ModelRoutingEnabled:              g.ModelRoutingEnabled,
 		BlockedModelPatterns:             g.BlockedModelPatterns,
-		ModelRateMultipliers:             g.ModelRateMultipliers,
 		MCPXMLInject:                     g.MCPXMLInject,
 		SupportedModelScopes:             g.SupportedModelScopes,
 		AccountCount:                     g.AccountCount,
@@ -181,6 +180,9 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		RateLimitedAccountCount:          g.RateLimitedAccountCount,
 		SortOrder:                        g.SortOrder,
 	}
+	// Admins edit the full configuration (the public Group carries only the
+	// multiples a buyer can be charged); saving it back must not drop rules.
+	out.ModelRateMultipliers = copyModelRateMultipliers(g.ModelRateMultipliers)
 	if len(g.AccountGroups) > 0 {
 		out.AccountGroups = make([]AccountGroup, 0, len(g.AccountGroups))
 		for i := range g.AccountGroups {
@@ -206,6 +208,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		MarketAskMin:                    service.MarketRateString(g.MarketAskMin),
 		MarketAskMax:                    service.MarketRateString(g.MarketAskMax),
 		MarketAskStep:                   service.MarketRateString(g.MarketAskStep),
+		ModelRateMultipliers:            g.BuyerModelRateMultipliers(),
 		Status:                          g.Status,
 		RequiredLevelID:                 g.RequiredLevelID,
 		RequiredLevel:                   AccessLevelFromService(g.RequiredLevel),
@@ -232,6 +235,16 @@ func groupFromServiceBase(g *service.Group) Group {
 		CreatedAt:                       g.CreatedAt,
 		UpdatedAt:                       g.UpdatedAt,
 	}
+}
+
+// copyModelRateMultipliers returns a copy of the group's model rates; nil or
+// empty becomes {} so the JSON key is always an object.
+func copyModelRateMultipliers(in map[string]float64) map[string]float64 {
+	out := make(map[string]float64, len(in))
+	for model, rate := range in {
+		out[model] = rate
+	}
+	return out
 }
 
 func AccessLevelFromService(level *service.AccessLevel) *AccessLevel {

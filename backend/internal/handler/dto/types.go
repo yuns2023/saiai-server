@@ -115,6 +115,14 @@ type Group struct {
 	RequiredLevelID *int64       `json:"required_level_id"`
 	RequiredLevel   *AccessLevel `json:"required_level,omitempty"`
 
+	// ModelRateMultipliers: per-model billing multiples applied after the
+	// group/deal rate (e.g. {"claude-fable-*": 2.5}). Always an object ({}
+	// when none) so buyers can tell "no multiples" from an older server.
+	// Public views carry only multiples that can apply (none on hosted
+	// groups, none for fully blocked models); AdminGroup overrides it with
+	// the full configuration.
+	ModelRateMultipliers map[string]float64 `json:"model_rate_multipliers"`
+
 	SubscriptionType string   `json:"subscription_type"`
 	FiveHourLimitUSD *float64 `json:"five_hour_limit_usd"`
 	DailyLimitUSD    *float64 `json:"daily_limit_usd"`
@@ -199,8 +207,8 @@ type AdminGroup struct {
 	ModelRouting        map[string][]int64 `json:"model_routing"`
 	ModelRoutingEnabled bool               `json:"model_routing_enabled"`
 	// 分组模型拒绝列表（仅管理员可见）
-	BlockedModelPatterns []string           `json:"blocked_model_patterns"`
-	ModelRateMultipliers map[string]float64 `json:"model_rate_multipliers"`
+	BlockedModelPatterns []string `json:"blocked_model_patterns"`
+	// model_rate_multipliers is serialized by the embedded public Group.
 
 	// MCP XML 协议注入（仅 antigravity 平台使用）
 	MCPXMLInject bool `json:"mcp_xml_inject"`
