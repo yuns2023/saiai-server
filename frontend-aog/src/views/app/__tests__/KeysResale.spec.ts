@@ -456,6 +456,37 @@ describe('KeysView resale: edit', () => {
     expect(api.update.mock.calls[1][1].resale_rate).toBe('0.3')
   })
 
+  it('an untouched multiple follows a price changed elsewhere; saving only the name sends no resale_rate', async () => {
+    const { w } = await mountKeys({ items: [key({ resale_rate: '0.3000' })] })
+    // Another session changed the price; this page's list is read again (here after an unrelated refused save).
+    api.update.mockRejectedValueOnce({ status: 0, message: 'network' })
+    const form = await openEdit(w)
+    api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
+    await submit(form)
+    expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.5')
+    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · 0.5×')
+    await form.get('input[maxlength="100"]').setValue('renamed')
+    api.update.mockResolvedValueOnce(key({ name: 'renamed', resale_rate: '0.5000' }))
+    await submit(form)
+    const req = api.update.mock.calls[1][1]
+    expect(req.name).toBe('renamed')
+    expect('resale_rate' in req).toBe(false)
+  })
+
+  it('an edited draft is kept when the price changes elsewhere, and is sent', async () => {
+    const { w } = await mountKeys({ items: [key({ resale_rate: '0.3000' })] })
+    const form = await openEdit(w)
+    // The owner types 0.3 again (a draft), then the page reads the key at 0.5.
+    await form.get('[data-testid=key-resale-input]').setValue('0.3')
+    api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
+    const vm = w.vm as unknown as { $: { setupState: { loadKeys: () => Promise<void> } } }
+    await vm.$.setupState.loadKeys()
+    await flushPromises()
+    expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.3')
+    await submit(form)
+    expect(api.update.mock.calls[0][1].resale_rate).toBe('0.3')
+  })
+
   it('a newer stored price does not replace the unsaved input', async () => {
     const { w } = await mountKeys({ items: [key({ resale_rate: '0.3000' })] })
     api.update.mockRejectedValueOnce({ status: 0, message: 'network' })

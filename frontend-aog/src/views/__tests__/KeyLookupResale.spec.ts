@@ -186,8 +186,26 @@ describe('KeyLookupView resale keys', () => {
     expect(w.text()).not.toContain('$5')
   })
 
-  it('key_limits without a total says "No total limit set"; empty lists show the empty state', async () => {
-    const w = await lookup(resale({ key_limits: { configured: true, windows: [] }, model_stats: [], recent_usage: { records: [] } }))
+  it('"No total limit set" only when the answer says so; {} or configured missing stays unknown', async () => {
+    const win = [{ window: '5h', limit: 2, used: 0, remaining: 2 }]
+    const cases: [unknown, string][] = [
+      [{}, '—'],
+      [{ windows: win }, '—'],
+      [{ configured: true }, '—'],
+      [{ configured: true, windows: [] }, '—'],
+      [{ configured: false }, 'No total limit set'],
+      [{ configured: true, windows: win }, 'No total limit set'],
+      [{ configured: true, total: { limit: 10, used: 1, remaining: 9 } }, '$9.00']
+    ]
+    for (const [key_limits, want] of cases) {
+      const w = await lookup(resale({ key_limits }))
+      expect(w.get('[data-testid=lookup-remaining]').text(), JSON.stringify(key_limits)).toBe(want)
+      w.unmount()
+    }
+  })
+
+  it('key_limits without a total (explicitly none) says "No total limit set"; empty lists show the empty state', async () => {
+    const w = await lookup(resale({ key_limits: { configured: false }, model_stats: [], recent_usage: { records: [] } }))
     expect(w.get('[data-testid=lookup-remaining]').text()).toBe('No total limit set')
     expect(w.get('[data-testid=lookup-models-empty]').text()).toBe('No calls in this period.')
     expect(w.get('[data-testid=lookup-records-empty]').text()).toBe('No calls in this period.')

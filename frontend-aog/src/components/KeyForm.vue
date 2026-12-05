@@ -179,18 +179,24 @@ const capError = computed(() => {
 const editingResale = isResaleKey(k)
 /**
  * The stored multiple the input is compared with: as the form opened, then whatever a later read of this key
- * says (e.g. the list read again after a save whose outcome was unknown). The owner's unsaved input is kept.
+ * says (e.g. the list read again after a save whose outcome was unknown, or another session changed it).
  */
 const storedResale = ref<string | null>(editingResale ? (k?.resale_rate ?? null) : null)
-watch(
-  () => props.initial?.resale_rate,
-  (v) => {
-    if (editingResale && typeof v === 'string' && v.trim()) storedResale.value = v
-  }
-)
 /** New key: "self" (the default) or "resale", as picked; whether resale applies also depends on the plan and the switch. */
 const mode = ref<'self' | 'resale'>('self')
 const resaleInput = ref(storedResale.value ? resaleRateText(storedResale.value) : '')
+/** The owner typed in the multiple since it was last filled from the stored price. */
+const resaleEdited = ref(false)
+watch(
+  () => props.initial?.resale_rate,
+  (v) => {
+    if (!editingResale || typeof v !== 'string' || !v.trim()) return
+    storedResale.value = v
+    // An untouched input follows the stored price (so saving another field never sends the old price back);
+    // a draft the owner typed is kept, and is sent because it differs from the new stored price.
+    if (!resaleEdited.value) resaleInput.value = resaleRateText(v)
+  }
+)
 const resaleTouched = ref(false)
 const groupBlocksResale = computed(() => resaleGroupUnsupported(pickedGroup.value))
 /** The choice is offered: a new key, the site switch on, a plan that can carry resale keys. */
@@ -353,7 +359,7 @@ function submit(): void {
             :aria-invalid="resaleError || resaleErrorShownInBlock ? 'true' : undefined"
             :aria-describedby="[`${uid}-resale-help`, (resaleError || resaleErrorShownInBlock) && `${uid}-resale-error`].filter(Boolean).join(' ')"
             data-testid="key-resale-input"
-            @input="resaleTouched = true"
+            @input="resaleTouched = true; resaleEdited = true"
           />
           <span class="text-sm text-ink-2">{{ t('keys.resale.rateUnit') }}</span>
         </span>

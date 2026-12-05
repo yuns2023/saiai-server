@@ -133,15 +133,18 @@ const resaleRange = computed(() => {
 })
 
 /**
- * The key's total limit in the holder's amounts: 'unknown' when the answer has no key_limits at all, 'none'
- * when key_limits says there is no total, else the limit. Never derived from the top-level remaining.
+ * The key's total limit in the holder's amounts. 'none' only when the answer says so explicitly: configured
+ * false (no limits at all), or configured true with window limits but no total. Anything else without a total
+ * (no key_limits, {}, configured missing) is 'unknown'. Never derived from the top-level remaining.
  */
 const resaleTotal = computed<'unknown' | 'none' | { limit: number | null; used: number | null; remaining: number | null }>(() => {
   const kl = resale.value?.key_limits
   if (!kl || typeof kl !== 'object') return 'unknown'
   const tot = kl.total
-  if (!tot || typeof tot !== 'object') return 'none'
-  return { limit: num(tot.limit), used: num(tot.used), remaining: num(tot.remaining) }
+  if (tot && typeof tot === 'object') return { limit: num(tot.limit), used: num(tot.used), remaining: num(tot.remaining) }
+  if (kl.configured === false) return 'none'
+  if (kl.configured === true && Array.isArray(kl.windows) && kl.windows.length > 0) return 'none'
+  return 'unknown'
 })
 
 /**
