@@ -25,11 +25,12 @@ import (
 //
 // Create (owner): READ COMMITTED; wallet FOR UPDATE → t → idempotency by
 // (owner, request_id): same normalized payload (network, asset, requested
-// amount) = the original request, other payload = conflict → amount ("all"
-// floors available to cents) → minimum / maximum → available → owner active
-// → usable destination version (usable_at ≤ t, not revoked) → no other
-// open request → daily cap (UTC day of t, all networks and assets) → payout
-// entry + request + quota reservation.
+// amount, expected destination version) = the original request, other
+// payload = conflict → amount ("all" floors available to cents) → minimum /
+// maximum → available → owner active → the expected destination version is
+// the current usable one (not revoked, usable_at ≤ t; otherwise
+// DESTINATION_CHANGED) → no other open request → daily cap (UTC day of t,
+// all networks and assets) → payout entry + request + quota reservation.
 //
 // HTTP: every entry point that would create a payout debit hard-returns
 // ErrOwnerPayoutNotAvailable in BE-1 (a code decision, not the
@@ -106,7 +107,7 @@ var (
 	ErrOwnerPayoutBelowMinimum     = infraerrors.BadRequest("OWNER_PAYOUT_BELOW_MINIMUM", "amount is below the minimum payout")
 	ErrOwnerPayoutAboveMaximum     = infraerrors.BadRequest("OWNER_PAYOUT_ABOVE_MAXIMUM", "amount is above the maximum payout")
 	ErrOwnerPayoutInsufficient     = infraerrors.Conflict("OWNER_PAYOUT_INSUFFICIENT", "amount exceeds the available earnings")
-	ErrOwnerPayoutConflict         = infraerrors.Conflict("OWNER_PAYOUT_REQUEST_CONFLICT", "request_id was already used with a different network, asset or amount")
+	ErrOwnerPayoutConflict         = infraerrors.Conflict("OWNER_PAYOUT_REQUEST_CONFLICT", "request_id was already used with a different network, asset, amount or address version")
 	ErrOwnerPayoutOpenRequest      = infraerrors.Conflict("OWNER_PAYOUT_OPEN_REQUEST", "you already have a payout in progress")
 	ErrOwnerPayoutDailyCap         = infraerrors.Conflict("OWNER_PAYOUT_DAILY_CAP", "today's site-wide payout limit (UTC day) is reached; try a smaller amount or tomorrow")
 	ErrOwnerPayoutOwnerDisabled    = infraerrors.Forbidden("OWNER_PAYOUT_OWNER_DISABLED", "your account cannot request payouts")
@@ -115,6 +116,10 @@ var (
 	ErrOwnerPayoutNotCancellable   = infraerrors.Conflict("OWNER_PAYOUT_NOT_CANCELLABLE", "the payout is already being processed and can no longer be cancelled")
 	ErrOwnerPayoutInvalidQuery     = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_QUERY", "invalid cursor, limit, owner or status")
 	ErrOwnerPayoutInvalidSettings  = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_SETTINGS", "amounts must be 0.01–100000 with at most 2 decimals and min ≤ max ≤ daily cap")
+	// ErrOwnerPayoutInvalidRequest: the body is not the documented object
+	// (malformed or oversized JSON, an unknown or missing field, a value of
+	// the wrong type, destination_id not a positive integer).
+	ErrOwnerPayoutInvalidRequest = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_REQUEST", "the request body is invalid: send exactly the documented fields, destination_id being the id of the address version shown")
 )
 
 // OwnerPayoutSettings is the parsed settings block.
@@ -243,6 +248,8 @@ type OwnerPayoutDestination struct {
 	CreatedAt    time.Time  `json:"created_at"`
 	UsableAt     time.Time  `json:"usable_at"`
 	RevokedAt    *time.Time `json:"revoked_at"`
+	// OwnerEmail: filled by the admin list only (omitted when empty).
+	OwnerEmail string `json:"owner_email,omitempty"`
 }
 
 // OwnerPayoutDestinationInput is a validated new version.
@@ -254,22 +261,26 @@ type OwnerPayoutDestinationInput struct {
 	TokenAccount *string
 }
 
-// OwnerPayoutCreateInput is a validated request. DestinationID is the
-// address version the service checked (Solana: wallet and ATA on chain);
-// the repository rejects the request when the current version differs.
+// OwnerPayoutCreateInput is a validated request. ExpectedDestinationID is
+// the address version the owner confirmed (the id shown with the address)
+// and the one the service checked (Solana: wallet and ATA on chain); the
+// repository rejects the request with ErrOwnerPayoutDestChanged unless it
+// is the current usable version of (owner, network, asset).
 type OwnerPayoutCreateInput struct {
-	OwnerUserID   int64
-	RequestID     string
-	Network       string
-	Asset         string
-	Amount        OwnerPayoutAmount
-	DestinationID int64
+	OwnerUserID           int64
+	RequestID             string
+	Network               string
+	Asset                 string
+	Amount                OwnerPayoutAmount
+	ExpectedDestinationID int64
 }
 
 // SamePayload reports whether a stored request has this input's normalized
-// idempotency payload (network, asset, requested amount).
+// idempotency payload (network, asset, requested amount, destination
+// version).
 func (in OwnerPayoutCreateInput) SamePayload(r *OwnerPayoutRequest) bool {
-	return r.Network == in.Network && r.Asset == in.Asset && r.RequestedAmount == in.Amount.Requested()
+	return r.Network == in.Network && r.Asset == in.Asset && r.RequestedAmount == in.Amount.Requested() &&
+		r.DestinationID == in.ExpectedDestinationID
 }
 
 // OwnerPayoutRequest is one stored request (admin shape).
@@ -341,9 +352,10 @@ type OwnerPayoutRepository interface {
 	// if any and inserts the new one, under the owner's wallet lock. Returns
 	// the new version and the revoked one (nil if none).
 	SetDestination(ctx context.Context, in OwnerPayoutDestinationInput) (*OwnerPayoutDestination, *OwnerPayoutDestination, error)
-	// RevokeDestination revokes the current version (ErrOwnerPayoutNoDestination
-	// when none).
-	RevokeDestination(ctx context.Context, userID int64, network, asset string) (*OwnerPayoutDestination, error)
+	// RevokeDestination revokes the current version of (user, network,
+	// asset) if it is expectedID (ErrOwnerPayoutDestChanged otherwise,
+	// including when there is no current version).
+	RevokeDestination(ctx context.Context, userID int64, network, asset string, expectedID int64) (*OwnerPayoutDestination, error)
 	// CurrentDestination returns the unrevoked version of (user, network,
 	// asset) (ErrOwnerPayoutNoDestination when none).
 	CurrentDestination(ctx context.Context, userID int64, network, asset string) (*OwnerPayoutDestination, error)

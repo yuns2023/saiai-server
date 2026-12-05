@@ -72,6 +72,10 @@ export interface PayoutRequest {
   paid_at: string | null
   refunded_at: string | null
   cancelled_at: string | null
+  /** UTC day (YYYY-MM-DD) whose site-wide quota the request reserved when created; null = absent. */
+  quota_day: string | null
+  /** UTC day (YYYY-MM-DD) the payer moved the quota to when it claimed the request; null = not claimed (or absent). */
+  claimed_quota_day: string | null
   /** The same request id was already used: the original is returned, nothing new happened. */
   replayed: boolean
 }
@@ -92,6 +96,8 @@ export interface SetPayoutDestination {
 export interface RevokePayoutDestination {
   network: string
   asset: string
+  /** The address version shown: the server removes it only while it is still the current one (else DESTINATION_CHANGED). */
+  destination_id: number
   password: string
   totp_code: string
 }
@@ -101,8 +107,10 @@ export interface CreatePayout {
   request_id: string
   network: string
   asset: string
-  /** Plain decimal with at most 2 places, or "all". */
+  /** Plain decimal with at most 2 places (at most 32 characters). */
   amount: string
+  /** The address version confirmed with this submission; part of the payload a retry must repeat. */
+  destination_id: number
 }
 
 const DECIMAL_RE = /^\d+(\.\d+)?$/
@@ -118,6 +126,11 @@ function amount(v: unknown): string | null {
 }
 function time(v: unknown): string | null {
   return typeof v === 'string' && v && !Number.isNaN(Date.parse(v)) ? v : null
+}
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
+/** A YYYY-MM-DD day; anything else is unknown (null). */
+function day(v: unknown): string | null {
+  return typeof v === 'string' && DAY_RE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) ? v : null
 }
 
 function normaliseConfig(d: Partial<Record<keyof PayoutConfig, unknown>> | null | undefined): PayoutConfig {
@@ -162,6 +175,8 @@ export function normaliseRequest(r: Record<string, unknown> | null | undefined):
     paid_at: time(r.paid_at),
     refunded_at: time(r.refunded_at),
     cancelled_at: time(r.cancelled_at),
+    quota_day: day(r.quota_day),
+    claimed_quota_day: day(r.claimed_quota_day),
     replayed: r.replayed === true
   }
 }

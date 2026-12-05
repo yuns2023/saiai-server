@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -66,9 +67,11 @@ func TestMarketPayoutsCreateIsClosedInBE1(t *testing.T) {
 	require.False(t, payoutRequestsOpen, "BE-1 must not open payout requests")
 	repo := &payoutsRepo{t: t}
 	for _, body := range []string{
+		`{"request_id":"9f1c2b9e-6f00-4e43-9c5a-111111111111","network":"arbitrum-one","asset":"USDC","amount":"10","destination_id":3}`,
 		`{"request_id":"9f1c2b9e-6f00-4e43-9c5a-111111111111","network":"arbitrum-one","asset":"USDC","amount":"10"}`,
 		`{"request_id":"9f1c2b9e-6f00-4e43-9c5a-111111111111","network":"solana-mainnet","asset":"USDT","amount":"all"}`,
 		`not json`,
+		strings.Repeat("x", 1<<20),
 	} {
 		w := httptest.NewRecorder()
 		newPayoutsRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/hosted/payouts", bytes.NewBufferString(body)))

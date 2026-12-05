@@ -5,6 +5,7 @@ package admin
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -67,4 +68,38 @@ func TestMarketPayoutsSettingsPutRequiresEveryField(t *testing.T) {
 	require.Equal(t, http.StatusOK, put(`{"enabled":false,"min_usd":"12.5","max_usd":"150","daily_cap_usd":"250"}`))
 	require.Equal(t, "false", store.values[service.SettingKeyOwnerPayoutEnabled])
 	require.Equal(t, "12.5", store.values[service.SettingKeyOwnerPayoutMinUSD])
+}
+
+type payoutDestinationsRepo struct {
+	service.OwnerPayoutRepository
+	rows []service.OwnerPayoutDestination
+}
+
+func (r payoutDestinationsRepo) ListDestinationVersions(context.Context, service.OwnerPayoutDestinationQuery) ([]service.OwnerPayoutDestination, error) {
+	return r.rows, nil
+}
+
+// The admin address list carries owner_email (omitted when empty, like the
+// request list).
+func TestMarketPayoutsDestinationsOwnerEmail(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := payoutDestinationsRepo{rows: []service.OwnerPayoutDestination{
+		{ID: 2, UserID: 7, Network: "arbitrum-one", Asset: "USDC", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", OwnerEmail: "owner@example.com"},
+		{ID: 1, UserID: 8, Network: "arbitrum-one", Asset: "USDT", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"},
+	}}
+	h := NewMarketPayoutsHandler(service.NewOwnerPayoutService(repo, nil, nil, nil, nil, nil))
+	r := gin.New()
+	r.GET("/d", h.Destinations)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/d", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var body struct {
+		Data struct {
+			Items []map[string]any `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Len(t, body.Data.Items, 2)
+	require.Equal(t, "owner@example.com", body.Data.Items[0]["owner_email"])
+	require.NotContains(t, body.Data.Items[1], "owner_email")
 }

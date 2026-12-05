@@ -23,10 +23,12 @@ describe('marketAPI payouts', () => {
     expect(http.get).toHaveBeenCalledWith('/admin/market/payouts', { params: { status: 'queued', cursor: 9, limit: 50 } })
     expect(page.items[0]).toMatchObject({ owner_email: null, amount: null, claimed_quota_day: null })
     expect(page.next_cursor).toBe(3)
-    http.get.mockResolvedValue({ data: { items: [{ id: 1, user_id: 7, network: 'arbitrum-one' }, { id: 2, user_id: 7, revoked_at: null }], next_cursor: null } })
+    http.get.mockResolvedValue({ data: { items: [{ id: 1, user_id: 7, network: 'arbitrum-one' }, { id: 2, user_id: 7, revoked_at: null, owner_email: 'o@example.com' }], next_cursor: null } })
     const d = await marketAPI.payoutDestinations()
     expect(d.items[0].revoked_at).toBeUndefined()
+    expect(d.items[0].owner_email).toBeNull()
     expect(d.items[1].revoked_at).toBeNull()
+    expect(d.items[1].owner_email).toBe('o@example.com')
   })
 
   it('settings: every field required in the answer; PUT sends all four', async () => {

@@ -1,6 +1,11 @@
 package handler
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -21,10 +26,13 @@ const payoutRequestsOpen = false
 // Every endpoint works on the caller's own rows only.
 type MarketPayoutsHandler struct {
 	service *service.OwnerPayoutService
+	// requestsOpen is payoutRequestsOpen; unexported so that only this
+	// package's tests can open the gate on a handler they build.
+	requestsOpen bool
 }
 
 func NewMarketPayoutsHandler(s *service.OwnerPayoutService) *MarketPayoutsHandler {
-	return &MarketPayoutsHandler{service: s}
+	return &MarketPayoutsHandler{service: s, requestsOpen: payoutRequestsOpen}
 }
 
 type setPayoutDestinationRequest struct {
@@ -36,10 +44,99 @@ type setPayoutDestinationRequest struct {
 }
 
 type revokePayoutDestinationRequest struct {
-	Network  string `json:"network"`
-	Asset    string `json:"asset"`
-	Password string `json:"password"`
-	TOTPCode string `json:"totp_code"`
+	Network string `json:"network"`
+	Asset   string `json:"asset"`
+	// DestinationID: the address version shown (required); another current
+	// version is not revoked.
+	DestinationID int64  `json:"destination_id"`
+	Password      string `json:"password"`
+	TOTPCode      string `json:"totp_code"`
+}
+
+// payoutCreateMaxBody bounds POST /hosted/payouts (the documented body is
+// well under 300 bytes).
+const payoutCreateMaxBody = 4 << 10
+
+// payoutCreateAmountMaxChars / payoutCreateAmountRe: a plain decimal with at
+// most 2 places, as long as the client form allows (service
+// maxRedeemPurchaseAmountChars); "all" is not accepted over HTTP.
+const payoutCreateAmountMaxChars = 32
+
+var payoutCreateAmountRe = regexp.MustCompile(`^[0-9]+(\.[0-9]{1,2})?$`)
+
+// payoutCreateFields are exactly the fields of POST /hosted/payouts, all
+// required.
+var payoutCreateFields = []string{"request_id", "network", "asset", "amount", "destination_id"}
+
+// parseCreatePayoutRequest reads and validates POST /hosted/payouts:
+// {request_id, network, asset, amount, destination_id}. Strict: one JSON
+// object of at most payoutCreateMaxBody bytes, exactly these (case-exact)
+// keys, strings for the first four and a positive integer for
+// destination_id; request_id a UUID, network × asset a payout asset, amount
+// a plain decimal with at most 2 places within the payout range. A
+// malformed body or a bad destination_id is OWNER_PAYOUT_INVALID_REQUEST;
+// a bad field value has that field's code.
+func parseCreatePayoutRequest(c *gin.Context) (service.OwnerPayoutCreateRequest, error) {
+	var out service.OwnerPayoutCreateRequest
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, payoutCreateMaxBody))
+	if err != nil {
+		return out, service.ErrOwnerPayoutInvalidRequest
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var fields map[string]json.RawMessage
+	if err := dec.Decode(&fields); err != nil || fields == nil {
+		return out, service.ErrOwnerPayoutInvalidRequest
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return out, service.ErrOwnerPayoutInvalidRequest // trailing data
+	}
+	if len(fields) != len(payoutCreateFields) {
+		return out, service.ErrOwnerPayoutInvalidRequest
+	}
+	for _, k := range payoutCreateFields {
+		if _, ok := fields[k]; !ok {
+			return out, service.ErrOwnerPayoutInvalidRequest
+		}
+	}
+	for _, f := range []struct {
+		key string
+		dst *string
+	}{{"request_id", &out.RequestID}, {"network", &out.Network}, {"asset", &out.Asset}, {"amount", &out.Amount}} {
+		if !jsonStringInto(fields[f.key], f.dst) {
+			return out, service.ErrOwnerPayoutInvalidRequest
+		}
+	}
+	if err := json.Unmarshal(fields["destination_id"], &out.ExpectedDestinationID); err != nil || out.ExpectedDestinationID <= 0 {
+		return out, service.ErrOwnerPayoutInvalidRequest
+	}
+	asset, ok := service.OwnerPayoutAsset(out.Network, out.Asset)
+	if !ok {
+		return out, service.ErrOwnerPayoutInvalidAsset
+	}
+	out.Network, out.Asset = string(asset.Network), asset.Symbol
+	if len(out.RequestID) != 36 {
+		return out, service.ErrOwnerPayoutInvalidRequestID
+	}
+	id, err := service.NormalizeOwnerEarningRequestID(out.RequestID)
+	if err != nil {
+		return out, service.ErrOwnerPayoutInvalidRequestID
+	}
+	out.RequestID = id
+	if len(out.Amount) > payoutCreateAmountMaxChars || !payoutCreateAmountRe.MatchString(out.Amount) {
+		return out, service.ErrOwnerPayoutInvalidAmount
+	}
+	if _, err := service.ParseOwnerPayoutAmount(out.Amount); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// jsonStringInto decodes a JSON string (null and other types are refused).
+func jsonStringInto(raw json.RawMessage, dst *string) bool {
+	if len(raw) == 0 || raw[0] != '"' {
+		return false
+	}
+	return json.Unmarshal(raw, dst) == nil
 }
 
 // Config handles GET /api/v1/hosted/payouts/config.
@@ -47,7 +144,7 @@ func (h *MarketPayoutsHandler) Config(c *gin.Context) {
 	if _, ok := earningsSubject(c); !ok {
 		return
 	}
-	view, err := h.service.Config(c.Request.Context(), payoutRequestsOpen)
+	view, err := h.service.Config(c.Request.Context(), h.requestsOpen)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -93,7 +190,8 @@ func (h *MarketPayoutsHandler) SetDestination(c *gin.Context) {
 }
 
 // RevokeDestination handles POST /api/v1/hosted/payouts/destinations/revoke
-// {network, asset, password, totp_code}.
+// {network, asset, destination_id, password, totp_code}: revokes the
+// current version only if it is destination_id (else DESTINATION_CHANGED).
 func (h *MarketPayoutsHandler) RevokeDestination(c *gin.Context) {
 	userID, ok := earningsSubject(c)
 	if !ok {
@@ -101,10 +199,14 @@ func (h *MarketPayoutsHandler) RevokeDestination(c *gin.Context) {
 	}
 	var req revokePayoutDestinationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.ErrorFrom(c, service.ErrOwnerPayoutInvalidAsset)
+		response.ErrorFrom(c, service.ErrOwnerPayoutInvalidRequest)
 		return
 	}
-	out, err := h.service.RevokeDestination(c.Request.Context(), userID, req.Network, req.Asset,
+	if req.DestinationID <= 0 {
+		response.ErrorFrom(c, service.ErrOwnerPayoutInvalidRequest)
+		return
+	}
+	out, err := h.service.RevokeDestination(c.Request.Context(), userID, req.Network, req.Asset, req.DestinationID,
 		service.OwnerPayoutReauth{Password: req.Password, TOTPCode: req.TOTPCode})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -132,14 +234,34 @@ func (h *MarketPayoutsHandler) List(c *gin.Context) {
 	response.Success(c, page)
 }
 
-// Create handles POST /api/v1/hosted/payouts. Closed in BE-1 (see
-// payoutRequestsOpen): it never reaches the service, so no payout debit can
-// be created over HTTP.
+// Create handles POST /api/v1/hosted/payouts
+// {request_id, network, asset, amount, destination_id}.
+//
+// Order: authentication → gate → body → service. The gate comes before the
+// body on purpose: while payoutRequestsOpen is false every signed-in caller
+// gets the same OWNER_PAYOUT_NOT_AVAILABLE whatever it sends, so neither
+// the parser nor the service (and no payout debit) is reachable over HTTP,
+// and the closed answer reveals nothing about the body rules.
 func (h *MarketPayoutsHandler) Create(c *gin.Context) {
-	if _, ok := earningsSubject(c); !ok {
+	userID, ok := earningsSubject(c)
+	if !ok {
 		return
 	}
-	response.ErrorFrom(c, service.ErrOwnerPayoutNotAvailable)
+	if !h.requestsOpen {
+		response.ErrorFrom(c, service.ErrOwnerPayoutNotAvailable)
+		return
+	}
+	req, err := parseCreatePayoutRequest(c)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	view, err := h.service.CreateRequest(c.Request.Context(), userID, req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, view)
 }
 
 // Cancel handles POST /api/v1/hosted/payouts/:id/cancel (queued only).

@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -126,8 +127,8 @@ func payoutInput(owner int64, amount string) service.OwnerPayoutCreateInput {
 	return payoutInputFor(owner, service.OwnerPayoutNetworkArbitrum, "USDC", amount)
 }
 
-// payoutInputFor names the owner's current destination version as the one
-// "checked" (0 when there is none), as the service does.
+// payoutInputFor names the owner's current destination version as the
+// expected one (0 when there is none), as a client that read the list does.
 func payoutInputFor(owner int64, network, asset, amount string) service.OwnerPayoutCreateInput {
 	a, err := service.ParseOwnerPayoutAmount(amount)
 	if err != nil {
@@ -136,7 +137,7 @@ func payoutInputFor(owner int64, network, asset, amount string) service.OwnerPay
 	var destID int64
 	_ = integrationDB.QueryRowContext(context.Background(), `SELECT id FROM owner_payout_destinations
 		WHERE user_id = $1 AND network = $2 AND asset = $3 AND revoked_at IS NULL`, owner, network, asset).Scan(&destID)
-	return service.OwnerPayoutCreateInput{OwnerUserID: owner, RequestID: uuid.NewString(), Network: network, Asset: asset, Amount: a, DestinationID: destID}
+	return service.OwnerPayoutCreateInput{OwnerUserID: owner, RequestID: uuid.NewString(), Network: network, Asset: asset, Amount: a, ExpectedDestinationID: destID}
 }
 
 func payoutBalances(t *testing.T, owner int64) *service.OwnerEarningBalances {
@@ -306,20 +307,22 @@ func TestOwnerPayoutCreateIdempotencyAndCancel(t *testing.T) {
 	_, err = repo.CreatePayoutRequest(ctx, payoutInput(small.owner, "all"))
 	require.ErrorIs(t, err, service.ErrOwnerPayoutBelowMinimum)
 
-	// Destination: none, cooling, revoked; owner disabled.
+	// Destination: none, cooling, revoked — the expected version is not the
+	// current usable one: DESTINATION_CHANGED; owner disabled.
 	noDest := basicSale(f, 100)
 	seedAccrue(t, noDest, "20", time.Now().Add(-time.Hour))
 	_, err = repo.CreatePayoutRequest(ctx, payoutInput(noDest.owner, "10"))
-	require.ErrorIs(t, err, service.ErrOwnerPayoutNoDestination)
-	payoutDestination(t, noDest.owner, service.OwnerPayoutNetworkArbitrum, "USDC", payoutTestEVMAddress, nil, false)
+	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged)
+	cooling := payoutDestination(t, noDest.owner, service.OwnerPayoutNetworkArbitrum, "USDC", payoutTestEVMAddress, nil, false)
 	_, err = repo.CreatePayoutRequest(ctx, payoutInput(noDest.owner, "10"))
-	require.ErrorIs(t, err, service.ErrOwnerPayoutCooling)
-	_, err = repo.RevokeDestination(ctx, noDest.owner, service.OwnerPayoutNetworkArbitrum, "USDC")
+	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged, "cooling is not usable")
+	_, err = repo.RevokeDestination(ctx, noDest.owner, service.OwnerPayoutNetworkArbitrum, "USDC", cooling.ID)
 	require.NoError(t, err)
 	_, err = repo.CreatePayoutRequest(ctx, payoutInput(noDest.owner, "10"))
-	require.ErrorIs(t, err, service.ErrOwnerPayoutNoDestination)
-	_, err = repo.RevokeDestination(ctx, noDest.owner, service.OwnerPayoutNetworkArbitrum, "USDC")
-	require.ErrorIs(t, err, service.ErrOwnerPayoutNoDestination)
+	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged)
+	_, err = repo.RevokeDestination(ctx, noDest.owner, service.OwnerPayoutNetworkArbitrum, "USDC", cooling.ID)
+	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged, "nothing current to revoke")
+	require.True(t, payoutBalances(t, noDest.owner).PayoutNet.IsZero())
 	_, err = integrationDB.ExecContext(ctx, "UPDATE users SET status = 'disabled' WHERE id = $1", s.owner)
 	require.NoError(t, err)
 	_, err = repo.CreatePayoutRequest(ctx, payoutInput(s.owner, "10"))
@@ -1346,18 +1349,121 @@ func TestOwnerPayoutCreateRejectsChangedDestination(t *testing.T) {
 	require.True(t, payoutBalances(t, s.owner).PayoutNet.IsZero())
 	// The checked version was revoked and nothing replaced it.
 	revokedCheck := payoutInput(s.owner, "20")
-	_, err = newPayoutRepo().RevokeDestination(ctx, s.owner, service.OwnerPayoutNetworkArbitrum, "USDC")
+	_, err = newPayoutRepo().RevokeDestination(ctx, s.owner, service.OwnerPayoutNetworkArbitrum, "USDC", revokedCheck.ExpectedDestinationID)
 	require.NoError(t, err)
 	_, err = newPayoutRepo().CreatePayoutRequest(ctx, revokedCheck)
 	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged, "checked version gone: changed, not 'no destination'")
 	payoutDestination(t, s.owner, service.OwnerPayoutNetworkArbitrum, "USDC", payoutTestEVMAddress, nil, true)
-	rec, err := newPayoutRepo().CreatePayoutRequest(ctx, payoutInput(s.owner, "20"))
+	current := payoutInput(s.owner, "20")
+	rec, err := newPayoutRepo().CreatePayoutRequest(ctx, current)
 	require.NoError(t, err)
-	// A replay is answered from the stored request whatever the version.
-	checked.RequestID = rec.RequestID
-	replay, err := newPayoutRepo().CreatePayoutRequest(ctx, checked)
+	require.Equal(t, current.ExpectedDestinationID, rec.DestinationID)
+	// A replay with the same version is the stored request, even after the
+	// address changed again; another version is another payload.
+	payoutDestination(t, s.owner, service.OwnerPayoutNetworkArbitrum, "USDC", payoutTestEVMAddress, nil, true)
+	replay, err := newPayoutRepo().CreatePayoutRequest(ctx, current)
 	require.NoError(t, err)
 	require.True(t, replay.Replayed)
+	require.Equal(t, rec.ID, replay.ID)
+	checked.RequestID = rec.RequestID
+	_, err = newPayoutRepo().CreatePayoutRequest(ctx, checked)
+	require.ErrorIs(t, err, service.ErrOwnerPayoutConflict, "same key, older version")
+	newer := payoutInput(s.owner, "20")
+	newer.RequestID = rec.RequestID
+	_, err = newPayoutRepo().CreatePayoutRequest(ctx, newer)
+	require.ErrorIs(t, err, service.ErrOwnerPayoutConflict, "same key, the now-current version")
+	require.True(t, payoutBalances(t, s.owner).PayoutNet.Equal(dec(t, "20")), "exactly one debit")
+}
+
+// Revoke acts only on the version the owner saw: a stale id revokes
+// nothing, the current one is revoked.
+func TestOwnerPayoutRevokeExpectedVersion(t *testing.T) {
+	ctx := context.Background()
+	f := newPayoutFixture(t)
+	owner := f.user(0)
+	repo := newPayoutRepo()
+	first := payoutDestination(t, owner, service.OwnerPayoutNetworkArbitrum, "USDC", payoutTestEVMAddress, nil, true)
+	second := payoutDestination(t, owner, service.OwnerPayoutNetworkArbitrum, "USDC", payoutTestEVMAddress, nil, false)
+	other := payoutDestination(t, owner, service.OwnerPayoutNetworkArbitrum, "USDT", payoutTestEVMAddress, nil, true)
+
+	for _, id := range []int64{first.ID, other.ID, 0, -1, second.ID + 1_000_000} {
+		_, err := repo.RevokeDestination(ctx, owner, service.OwnerPayoutNetworkArbitrum, "USDC", id)
+		require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged, id)
+	}
+	// Another owner cannot revoke this owner's version by id.
+	_, err := repo.RevokeDestination(ctx, f.user(1), service.OwnerPayoutNetworkArbitrum, "USDC", second.ID)
+	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged)
+	cur, _, err := repo.CurrentDestinations(ctx, owner)
+	require.NoError(t, err)
+	require.Len(t, cur, 2, "nothing revoked")
+
+	revoked, err := repo.RevokeDestination(ctx, owner, service.OwnerPayoutNetworkArbitrum, "USDC", second.ID)
+	require.NoError(t, err)
+	require.Equal(t, second.ID, revoked.ID)
+	require.NotNil(t, revoked.RevokedAt)
+	cur, _, err = repo.CurrentDestinations(ctx, owner)
+	require.NoError(t, err)
+	require.Len(t, cur, 1)
+	require.Equal(t, other.ID, cur[0].ID)
+
+	// The admin list names the owner.
+	all, err := repo.ListDestinationVersions(ctx, service.OwnerPayoutDestinationQuery{OwnerUserID: owner, Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, all, 3)
+	var email string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT email FROM users WHERE id = $1`, owner).Scan(&email))
+	require.NotEmpty(t, email)
+	for _, d := range all {
+		require.Equal(t, email, d.OwnerEmail)
+	}
+}
+
+// The service path as POST /hosted/payouts drives it with the gate open:
+// the expected version decides, replays compare it, and the owner view
+// carries the quota days.
+func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
+	ctx := context.Background()
+	payoutDefaults(t)
+	f := newPayoutFixture(t)
+	s := payoutOwner(t, f, "50")
+	svc := service.NewOwnerPayoutService(newPayoutRepo(), nil, nil, nil, nil, nil)
+	cur, err := newPayoutRepo().CurrentDestination(ctx, s.owner, service.OwnerPayoutNetworkArbitrum, "USDC")
+	require.NoError(t, err)
+	req := service.OwnerPayoutCreateRequest{RequestID: uuid.NewString(), Network: service.OwnerPayoutNetworkArbitrum, Asset: "USDC", Amount: "20",
+		ExpectedDestinationID: cur.ID - 1}
+
+	_, err = svc.CreateRequest(ctx, s.owner, req)
+	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged)
+	req.ExpectedDestinationID = cur.ID
+	view, err := svc.CreateRequest(ctx, s.owner, req)
+	require.NoError(t, err)
+	require.False(t, view.Replayed)
+	require.NotNil(t, view.QuotaDay)
+	require.Equal(t, time.Now().UTC().Format(time.DateOnly), *view.QuotaDay)
+	require.Nil(t, view.ClaimedQuotaDay)
+
+	// Replay: same payload = the stored request; another version = conflict.
+	again, err := svc.CreateRequest(ctx, s.owner, req)
+	require.NoError(t, err)
+	require.True(t, again.Replayed)
+	require.Equal(t, view.ID, again.ID)
+	other := req
+	other.ExpectedDestinationID = cur.ID + 1
+	_, err = svc.CreateRequest(ctx, s.owner, other)
+	require.ErrorIs(t, err, service.ErrOwnerPayoutConflict)
+
+	// The claimed day reaches the owner list as YYYY-MM-DD.
+	withTriggersOff(t, `UPDATE owner_payout_requests SET quota_state = 'claimed', claimed_quota_day = quota_day + 1 WHERE id = $1`, view.ID)
+	// Back to the quota day it holds, so the fixture cleanup releases it.
+	defer withTriggersOff(t, `UPDATE owner_payout_requests SET quota_state = 'reserved', claimed_quota_day = NULL WHERE id = $1`, view.ID)
+	page, err := svc.Requests(ctx, s.owner, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, time.Now().UTC().Format(time.DateOnly), *page.Items[0].QuotaDay)
+	require.Equal(t, time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly), *page.Items[0].ClaimedQuotaDay)
+	b, err := json.Marshal(page.Items[0])
+	require.NoError(t, err)
+	require.Contains(t, string(b), `"claimed_quota_day":"`+time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly)+`"`)
 }
 
 // Fix round 3: concurrent first PUTs of the switch from an empty settings

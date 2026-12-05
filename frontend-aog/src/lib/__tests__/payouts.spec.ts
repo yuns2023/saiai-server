@@ -11,6 +11,7 @@ import {
   fillAllAllowed,
   fillAllAmount,
   isFinal,
+  laterQuotaDay,
   networkLabel,
   nextUtcMidnight,
   openRequest,
@@ -105,6 +106,23 @@ describe('explorer links and labels', () => {
     expect(shortAddress('')).toBe('—')
   })
 
+  it('a waiting request counted on a later UTC day names that day; otherwise nothing', () => {
+    const now = Date.parse('2026-12-05T23:30:00Z')
+    const r = (status: string, quota_day: string | null, claimed_quota_day: string | null) => ({ status, quota_day, claimed_quota_day })
+    expect(laterQuotaDay(r('queued', '2026-12-05', '2026-12-06'), now)).toBe('2026-12-06')
+    expect(laterQuotaDay(r('reserved', '2026-12-06', null), now)).toBe('2026-12-06')
+    // The claimed day wins over the request day.
+    expect(laterQuotaDay(r('queued', '2026-12-07', '2026-12-05'), now)).toBeNull()
+    expect(laterQuotaDay(r('queued', '2026-12-05', '2026-12-05'), now)).toBeNull()
+    expect(laterQuotaDay(r('queued', '2026-12-04', null), now)).toBeNull()
+    expect(laterQuotaDay(r('queued', null, null), now)).toBeNull()
+    for (const s of ['signed', 'confirming', 'review', 'paid', 'cancelled', 'refunded', 'weird']) {
+      expect(laterQuotaDay(r(s, '2026-12-05', '2026-12-06'), now)).toBeNull()
+    }
+    // Today is the UTC day, not the local one.
+    expect(laterQuotaDay(r('queued', '2026-12-06', null), Date.parse('2026-12-06T00:00:01Z'))).toBeNull()
+  })
+
   it('the next UTC midnight', () => {
     expect(nextUtcMidnight(Date.parse('2026-12-05T23:59:59Z')).toISOString()).toBe('2026-12-06T00:00:00.000Z')
     expect(nextUtcMidnight(Date.parse('2026-12-31T00:00:00Z')).toISOString()).toBe('2027-01-01T00:00:00.000Z')
@@ -132,6 +150,8 @@ describe('payout errors', () => {
     expect(definiteCreateError({ status: 409, reason: 'OWNER_PAYOUT_OPEN_REQUEST' })).toBe(true)
     expect(definiteCreateError({ status: 403, reason: 'OWNER_PAYOUT_NOT_AVAILABLE' })).toBe(true)
     expect(definiteCreateError({ status: 409, reason: 'OWNER_PAYOUT_REQUEST_CONFLICT' })).toBe(true)
+    expect(definiteCreateError({ status: 400, reason: 'OWNER_PAYOUT_INVALID_REQUEST' })).toBe(true)
+    expect(definiteCreateError({ status: 409, reason: 'OWNER_PAYOUT_DESTINATION_CHANGED' })).toBe(true)
     for (const e of [{ status: 0 }, { status: 502 }, { status: 429 }, { status: 503, reason: 'OWNER_PAYOUT_CHAIN_UNAVAILABLE' }, { status: 503, reason: 'OWNER_PAYOUT_UNAVAILABLE' }]) {
       expect(definiteCreateError(e)).toBe(false)
     }

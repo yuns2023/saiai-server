@@ -40,6 +40,7 @@ import {
   fillAllAmount,
   isFinal,
   isSolana,
+  laterQuotaDay,
   networkLabel,
   nextUtcMidnight,
   openRequest,
@@ -295,6 +296,11 @@ function txUrl(r: PayoutRequest): string | null {
 function when(iso: string | null): string {
   return shortTime(iso, intlLocale())
 }
+/** "计入 <date> (UTC) 额度，届时处理" for a waiting request counted on a later UTC day; '' otherwise. */
+function quotaLaterText(r: PayoutRequest): string {
+  const day = laterQuotaDay(r)
+  return day ? t('payouts.quotaLater', { date: day }) : ''
+}
 
 function errorText(e: unknown, values: Record<string, unknown> = {}): string {
   const key = payoutErrorKey(e)
@@ -393,7 +399,8 @@ async function submitAddress(): Promise<void> {
       if (!saved?.usable_at) destinationsUnsure.value = true
       app.notify('ok', saved?.usable_at ? t('payouts.saved', { time: whenWithRelative(saved.usable_at, intlLocale(), t) }) : t('payouts.savedNoTime'))
     } else {
-      await payoutsApi.revokeDestination({ network: snap.network, asset: snap.asset, password: snap.password, totp_code: snap.totp })
+      // The version shown: the server removes nothing if another one is current by now (DESTINATION_CHANGED).
+      await payoutsApi.revokeDestination({ network: snap.network, asset: snap.asset, destination_id: snap.destId, password: snap.password, totp_code: snap.totp })
       if (session !== hosted.session()) return
       if (destinations.value) destinations.value = destinations.value.filter((d) => d.id !== snap.destId)
       app.notify('ok', t('payouts.removed'))
@@ -540,7 +547,8 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
     snap = started.record
   }
   try {
-    const res = await payoutsApi.create({ request_id: snap.requestId, network: snap.network, asset: snap.asset, amount: snap.amount })
+    // destination_id: the address version confirmed with this submission (recorded with it, so a retry repeats it).
+    const res = await payoutsApi.create({ request_id: snap.requestId, network: snap.network, asset: snap.asset, amount: snap.amount, destination_id: snap.destinationId })
     if (session !== hosted.session()) return
     if (res && res.request_id === snap.requestId) {
       void hosted.settlePendingPayout(snap.requestId)
@@ -615,13 +623,14 @@ function confirmSubmit(): void {
 /**
  * The recorded submission went to an address that is no longer the current one for its network and coin
  * (on a list read after the last write). Retrying would send it to the new address if the first attempt was
- * never stored: no retry then — the payout list decides whether it was stored.
+ * never stored: no retry then — the payout list decides whether it was stored. A record without its address
+ * version (destinationId 0, unreadable) cannot be retried either: the server needs the version it was confirmed for.
  */
 const pendingAddressChanged = computed(() => {
   const p = pending.value
   if (!p || !destinationsFresh.value) return false
   const d = destinationFor(p.network, p.asset)
-  return !d || d.address !== p.address || (p.destinationId !== 0 && d.id !== p.destinationId) || destState(d) !== 'usable'
+  return !d || d.address !== p.address || p.destinationId <= 0 || d.id !== p.destinationId || destState(d) !== 'usable'
 })
 /**
  * A retry is offered only after the address list and the first page of requests were read since the record last
@@ -770,6 +779,7 @@ function addressPlaceholder(network: string): string {
           </div>
         </div>
         <p class="mt-3 max-w-[70ch] text-sm text-ink-2" data-testid="payouts-open-hint">{{ t(`payouts.hint_${statusGroup(current.status)}`) }}</p>
+        <p v-if="quotaLaterText(current)" class="mt-1 max-w-[70ch] text-sm text-warn" data-testid="payouts-open-quota-day">{{ quotaLaterText(current) }}</p>
         <p class="mt-1 max-w-[70ch] text-xs text-ink-3">{{ t('payouts.oneAtATime') }}</p>
         <button
           v-if="canCancel(current.status)"
@@ -943,6 +953,7 @@ function addressPlaceholder(network: string): string {
                 >{{ t('payouts.viewTx') }}</a
               >
               <span v-else-if="statusGroup(r.status) === 'paid'" class="ml-2 font-mono text-xs text-ink-3" :title="r.final_tx_id ?? ''">{{ shortAddress(r.final_tx_id) }}</span>
+              <span v-if="quotaLaterText(r)" class="mt-0.5 block text-xs text-warn" data-testid="payouts-row-quota-day">{{ quotaLaterText(r) }}</span>
               <span v-if="statusGroup(r.status) === 'refunded' || statusGroup(r.status) === 'cancelled'" class="mt-0.5 block text-xs text-ink-3" data-testid="payouts-row-returned">
                 {{ t('payouts.returnedToAvailable') }}
               </span>

@@ -91,8 +91,8 @@ describe('MarketPayoutsView', () => {
     market.payoutRequests.mockResolvedValue({ items: [request(3, { status: 'paid', final_tx_id: TX, claimed_quota_day: '2026-12-06', paid_at: '2026-12-06T01:00:00Z' }), request(2, { owner_email: null })], next_cursor: 2 })
     market.payoutDestinations.mockResolvedValue({
       items: [
-        { id: 9, user_id: 7, network: 'solana-mainnet', asset: 'USDT', address: 'So1ana', token_account: 'Ata1', created_at: '2026-12-05T00:00:00Z', usable_at: '2999-01-01T00:00:00Z', revoked_at: null },
-        { id: 8, user_id: 7, network: 'arbitrum-one', asset: 'USDC', address: '0xabc', token_account: null, created_at: '2026-12-01T00:00:00Z', usable_at: '2026-12-02T00:00:00Z', revoked_at: '2026-12-03T00:00:00Z' }
+        { id: 9, user_id: 7, owner_email: 'o@example.com', network: 'solana-mainnet', asset: 'USDT', address: 'So1ana', token_account: 'Ata1', created_at: '2026-12-05T00:00:00Z', usable_at: '2999-01-01T00:00:00Z', revoked_at: null },
+        { id: 8, user_id: 7, owner_email: null, network: 'arbitrum-one', asset: 'USDC', address: '0xabc', token_account: null, created_at: '2026-12-01T00:00:00Z', usable_at: '2026-12-02T00:00:00Z', revoked_at: '2026-12-03T00:00:00Z' }
       ],
       next_cursor: null
     })
@@ -134,6 +134,8 @@ describe('MarketPayoutsView', () => {
     const w = await mountView()
     expect(w.findAll('[data-testid=destination-state]').map((c) => c.text())).toEqual(['market.payouts.dest_cooling', 'market.payouts.dest_revoked'])
     expect(w.get('[data-testid=payout-destinations]').text()).toContain('USDT · Solana')
+    // The owner's email when the server sent one; absent is "—", never hidden.
+    expect(w.findAll('[data-testid=destination-owner-email]').map((c) => c.text())).toEqual(['o@example.com', '—'])
   })
 
   it('a failed settings read disables saving: defaults are never written', async () => {
@@ -314,7 +316,7 @@ describe('MarketPayoutsView', () => {
   it('missing owner ids show "—", never #NaN / #0; a Solana address without token account shows "—"', async () => {
     market.payoutRequests.mockResolvedValue({ items: [request(3, { owner_user_id: null })], next_cursor: null })
     market.payoutDestinations.mockResolvedValue({
-      items: [{ id: 9, user_id: null, network: 'solana-mainnet', asset: 'USDT', address: 'So1ana', token_account: null, created_at: null, usable_at: null, revoked_at: null }],
+      items: [{ id: 9, user_id: null, owner_email: null, network: 'solana-mainnet', asset: 'USDT', address: 'So1ana', token_account: null, created_at: null, usable_at: null, revoked_at: null }],
       next_cursor: null
     })
     const w = await mountView()

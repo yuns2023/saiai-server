@@ -344,8 +344,10 @@ func (s *OwnerPayoutService) SetDestination(ctx context.Context, userID int64, i
 	return &view, nil
 }
 
-// RevokeDestination revokes the current version of (network, asset).
-func (s *OwnerPayoutService) RevokeDestination(ctx context.Context, userID int64, network, assetSymbol string, reauth OwnerPayoutReauth) (*OwnerPayoutDestination, error) {
+// RevokeDestination revokes the current version of (network, asset) when
+// it is expectedID, the version the owner saw (ErrOwnerPayoutDestChanged
+// otherwise: nothing is revoked).
+func (s *OwnerPayoutService) RevokeDestination(ctx context.Context, userID int64, network, assetSymbol string, expectedID int64, reauth OwnerPayoutReauth) (*OwnerPayoutDestination, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
@@ -353,11 +355,14 @@ func (s *OwnerPayoutService) RevokeDestination(ctx context.Context, userID int64
 	if !ok {
 		return nil, ErrOwnerPayoutInvalidAsset
 	}
+	if expectedID <= 0 {
+		return nil, ErrOwnerPayoutInvalidRequest
+	}
 	user, err := s.reauthenticate(ctx, userID, reauth)
 	if err != nil {
 		return nil, err
 	}
-	revoked, err := s.repo.RevokeDestination(ctx, userID, string(asset.Network), asset.Symbol)
+	revoked, err := s.repo.RevokeDestination(ctx, userID, string(asset.Network), asset.Symbol, expectedID)
 	if err != nil {
 		return nil, err
 	}
@@ -417,48 +422,83 @@ func ownerPayoutRevokeNoticeBody(d *OwnerPayoutDestination) string {
 
 // OwnerPayoutRequestView is the owner's view of a request.
 type OwnerPayoutRequestView struct {
-	ID          int64      `json:"id"`
-	RequestID   string     `json:"request_id"`
-	Network     string     `json:"network"`
-	Asset       string     `json:"asset"`
-	Address     string     `json:"address"`
-	Amount      string     `json:"amount"`
-	Status      string     `json:"status"`
-	FinalTxID   *string    `json:"final_tx_id"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-	PaidAt      *time.Time `json:"paid_at"`
-	RefundedAt  *time.Time `json:"refunded_at"`
-	CancelledAt *time.Time `json:"cancelled_at"`
-	Replayed    bool       `json:"replayed"`
+	ID        int64   `json:"id"`
+	RequestID string  `json:"request_id"`
+	Network   string  `json:"network"`
+	Asset     string  `json:"asset"`
+	Address   string  `json:"address"`
+	Amount    string  `json:"amount"`
+	Status    string  `json:"status"`
+	FinalTxID *string `json:"final_tx_id"`
+	// QuotaDay: the UTC day (YYYY-MM-DD) whose site-wide quota the request
+	// reserved when it was created; ClaimedQuotaDay: the UTC day the payer
+	// counted it on when it claimed it (moved there if later). null = absent
+	// (not claimed yet).
+	QuotaDay        *string    `json:"quota_day"`
+	ClaimedQuotaDay *string    `json:"claimed_quota_day"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	PaidAt          *time.Time `json:"paid_at"`
+	RefundedAt      *time.Time `json:"refunded_at"`
+	CancelledAt     *time.Time `json:"cancelled_at"`
+	Replayed        bool       `json:"replayed"`
+}
+
+// ownerPayoutDay returns a YYYY-MM-DD day, nil when absent or unreadable.
+func ownerPayoutDay(day string) *string {
+	if _, err := time.Parse(time.DateOnly, day); err != nil {
+		return nil
+	}
+	return &day
 }
 
 func ownerPayoutRequestView(r *OwnerPayoutRequest) *OwnerPayoutRequestView {
-	return &OwnerPayoutRequestView{ID: r.ID, RequestID: r.RequestID, Network: r.Network, Asset: r.Asset, Address: r.Address,
+	v := &OwnerPayoutRequestView{ID: r.ID, RequestID: r.RequestID, Network: r.Network, Asset: r.Asset, Address: r.Address,
 		Amount: OwnerPayoutCentsDecimal(r.AmountCents).StringFixed(2), Status: r.Status, FinalTxID: r.FinalTxID,
+		QuotaDay:  ownerPayoutDay(r.QuotaDay),
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, PaidAt: r.PaidAt, RefundedAt: r.RefundedAt, CancelledAt: r.CancelledAt,
 		Replayed: r.Replayed}
+	if r.ClaimedQuotaDay != nil {
+		v.ClaimedQuotaDay = ownerPayoutDay(*r.ClaimedQuotaDay)
+	}
+	return v
 }
 
-// CreateRequest validates and stores a payout request (the data path; the
-// HTTP entry point is hard-disabled in BE-1).
-func (s *OwnerPayoutService) CreateRequest(ctx context.Context, ownerUserID int64, rawRequestID, network, assetSymbol, rawAmount string) (*OwnerPayoutRequestView, error) {
+// OwnerPayoutCreateRequest is POST /hosted/payouts. ExpectedDestinationID
+// is the address version the owner confirmed.
+type OwnerPayoutCreateRequest struct {
+	RequestID             string
+	Network               string
+	Asset                 string
+	Amount                string
+	ExpectedDestinationID int64
+}
+
+// CreateRequest validates and stores a payout request. The address version
+// the owner confirmed must still be the current one: it is compared before
+// any chain call (Solana re-checks the wallet and ATA of exactly that
+// version) and again, authoritatively, under the wallet lock.
+func (s *OwnerPayoutService) CreateRequest(ctx context.Context, ownerUserID int64, req OwnerPayoutCreateRequest) (*OwnerPayoutRequestView, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
-	asset, ok := OwnerPayoutAsset(strings.TrimSpace(network), strings.TrimSpace(assetSymbol))
+	asset, ok := OwnerPayoutAsset(strings.TrimSpace(req.Network), strings.TrimSpace(req.Asset))
 	if !ok {
 		return nil, ErrOwnerPayoutInvalidAsset
 	}
-	requestID, err := NormalizeOwnerEarningRequestID(rawRequestID)
+	requestID, err := NormalizeOwnerEarningRequestID(req.RequestID)
 	if err != nil {
 		return nil, ErrOwnerPayoutInvalidRequestID
 	}
-	amount, err := ParseOwnerPayoutAmount(rawAmount)
+	amount, err := ParseOwnerPayoutAmount(req.Amount)
 	if err != nil {
 		return nil, err
 	}
-	in := OwnerPayoutCreateInput{OwnerUserID: ownerUserID, RequestID: requestID, Network: string(asset.Network), Asset: asset.Symbol, Amount: amount}
+	if req.ExpectedDestinationID <= 0 {
+		return nil, ErrOwnerPayoutInvalidRequest
+	}
+	in := OwnerPayoutCreateInput{OwnerUserID: ownerUserID, RequestID: requestID, Network: string(asset.Network), Asset: asset.Symbol, Amount: amount,
+		ExpectedDestinationID: req.ExpectedDestinationID}
 	// A replay of a committed request returns it without any chain check
 	// (the repository repeats this lookup under the wallet lock).
 	existing, err := s.repo.GetPayoutRequestByKey(ctx, ownerUserID, requestID)
@@ -472,14 +512,23 @@ func (s *OwnerPayoutService) CreateRequest(ctx context.Context, ownerUserID int6
 	case !errors.Is(err, ErrOwnerPayoutNotFound):
 		return nil, err
 	}
+	// The version the owner confirmed must be the current one; a stale view
+	// never reaches the chain check or the debit.
 	dest, err := s.repo.CurrentDestination(ctx, ownerUserID, in.Network, in.Asset)
+	if errors.Is(err, ErrOwnerPayoutNoDestination) {
+		return nil, ErrOwnerPayoutDestChanged
+	}
 	if err != nil {
 		return nil, err
 	}
-	// Solana: the wallet and its canonical token account are checked again
-	// now (they may have been closed or frozen since the address was set);
-	// no reader = fail closed. The repository then rejects the request if
-	// the current version is no longer the one checked here.
+	if dest.ID != in.ExpectedDestinationID {
+		return nil, ErrOwnerPayoutDestChanged
+	}
+	// Solana: the wallet and its canonical token account of the expected
+	// version are checked again now (they may have been closed or frozen
+	// since the address was set); no reader = fail closed. The repository
+	// then rejects the request if the current usable version is no longer
+	// the expected one.
 	if asset.Network.Family() == chain.FamilySolana {
 		_, ata, err := s.validateSolanaPayoutAddress(ctx, asset, dest.Address)
 		if err != nil {
@@ -489,7 +538,6 @@ func (s *OwnerPayoutService) CreateRequest(ctx context.Context, ownerUserID int6
 			return nil, ErrOwnerPayoutTokenAccountBad
 		}
 	}
-	in.DestinationID = dest.ID
 	rec, err := s.repo.CreatePayoutRequest(ctx, in)
 	if err != nil {
 		return nil, err

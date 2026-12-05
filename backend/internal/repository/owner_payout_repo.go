@@ -153,7 +153,14 @@ func nullableStringPtr(v *string) any {
 	return *v
 }
 
-func (r *ownerPayoutRepository) RevokeDestination(ctx context.Context, userID int64, network, asset string) (*service.OwnerPayoutDestination, error) {
+// RevokeDestination: wallet lock → revoke the current version of (user,
+// network, asset) only if it is expectedID. No current version, or another
+// one (replaced since the owner saw it), revokes nothing:
+// ErrOwnerPayoutDestChanged.
+func (r *ownerPayoutRepository) RevokeDestination(ctx context.Context, userID int64, network, asset string, expectedID int64) (*service.OwnerPayoutDestination, error) {
+	if expectedID <= 0 {
+		return nil, service.ErrOwnerPayoutDestChanged
+	}
 	tx, err := r.db.BeginTx(ctx, walletTxOptions)
 	if err != nil {
 		return nil, err
@@ -162,13 +169,17 @@ func (r *ownerPayoutRepository) RevokeDestination(ctx context.Context, userID in
 	if _, err := lockOwnerWalletsTx(ctx, tx, []int64{userID}); err != nil {
 		return nil, err
 	}
-	revoked, err := revokeCurrentDestinationTx(ctx, tx, userID, network, asset)
+	d, err := scanOwnerPayoutDestination(tx.QueryRowContext(ctx, `
+		UPDATE owner_payout_destinations SET revoked_at = clock_timestamp()
+		WHERE user_id = $1 AND network = $2 AND asset = $3 AND revoked_at IS NULL AND id = $4
+		RETURNING `+ownerPayoutDestinationColumns, userID, network, asset, expectedID).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrOwnerPayoutDestChanged
+	}
 	if err != nil {
 		return nil, err
 	}
-	if revoked == nil {
-		return nil, service.ErrOwnerPayoutNoDestination
-	}
+	revoked := &d
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -244,21 +255,26 @@ func (r *ownerPayoutRepository) UpdatePayoutSettings(ctx context.Context, values
 	return tx.Commit()
 }
 
+// ListDestinationVersions pages address versions with the owner's email
+// (admin; ” when the user row is gone).
 func (r *ownerPayoutRepository) ListDestinationVersions(ctx context.Context, q service.OwnerPayoutDestinationQuery) ([]service.OwnerPayoutDestination, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+ownerPayoutDestinationColumns+`
-		FROM owner_payout_destinations
-		WHERE ($1::bigint = 0 OR user_id = $1) AND ($2::bigint = 0 OR id < $2)
-		ORDER BY id DESC LIMIT $3`, q.OwnerUserID, q.BeforeID, q.Limit)
+	rows, err := r.db.QueryContext(ctx, `SELECT d.id, d.user_id, d.network, d.asset, d.address, d.token_account, d.created_at, d.usable_at, d.revoked_at,
+			COALESCE(u.email, '')
+		FROM owner_payout_destinations d LEFT JOIN users u ON u.id = d.user_id
+		WHERE ($1::bigint = 0 OR d.user_id = $1) AND ($2::bigint = 0 OR d.id < $2)
+		ORDER BY d.id DESC LIMIT $3`, q.OwnerUserID, q.BeforeID, q.Limit)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	out := []service.OwnerPayoutDestination{}
 	for rows.Next() {
-		d, err := scanOwnerPayoutDestination(rows.Scan)
+		var email string
+		d, err := scanOwnerPayoutDestination(func(dest ...any) error { return rows.Scan(append(dest, &email)...) })
 		if err != nil {
 			return nil, err
 		}
+		d.OwnerEmail = email
 		out = append(out, d)
 	}
 	return out, rows.Err()
@@ -266,7 +282,8 @@ func (r *ownerPayoutRepository) ListDestinationVersions(ctx context.Context, q s
 
 const ownerPayoutRequestColumns = `r.id, r.owner_user_id, COALESCE(u.email, ''), r.request_id, r.requested_amount, r.destination_id,
 	r.network, r.asset, r.asset_contract, r.address, r.token_account, r.amount_cents, r.amount_units, r.amount::text,
-	r.status, r.intent_version, r.claim_version, r.payer_address, r.key_version, r.quota_day::text, r.claimed_quota_day::text, r.quota_state,
+	r.status, r.intent_version, r.claim_version, r.payer_address, r.key_version,
+	to_char(r.quota_day, 'YYYY-MM-DD'), to_char(r.claimed_quota_day, 'YYYY-MM-DD'), r.quota_state,
 	r.payout_entry_id, r.refund_entry_id, r.final_tx_id, r.fee_native_units::text, r.fee_asset, r.fee_usd::text,
 	r.status_reason, r.created_at, r.updated_at, r.paid_at, r.refunded_at, r.cancelled_at`
 
@@ -426,26 +443,21 @@ func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in serv
 		return nil, service.ErrOwnerPayoutOwnerDisabled
 	}
 
+	// The expected version (the one the owner confirmed and the service
+	// checked; Solana: wallet + ATA on chain) must be the current usable
+	// version of (owner, network, asset). None, another one (replaced or
+	// revoked meanwhile) or one still cooling is DESTINATION_CHANGED.
 	dest, err := scanOwnerPayoutDestination(tx.QueryRowContext(ctx, `SELECT `+ownerPayoutDestinationColumns+`
 		FROM owner_payout_destinations WHERE user_id = $1 AND network = $2 AND asset = $3 AND revoked_at IS NULL`,
 		in.OwnerUserID, in.Network, in.Asset).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
-		if in.DestinationID != 0 {
-			// The version the service checked was revoked meanwhile.
-			return nil, service.ErrOwnerPayoutDestChanged
-		}
-		return nil, service.ErrOwnerPayoutNoDestination
+		return nil, service.ErrOwnerPayoutDestChanged
 	}
 	if err != nil {
 		return nil, err
 	}
-	if dest.ID != in.DestinationID {
-		// The version checked by the service (Solana: wallet + ATA on
-		// chain) was replaced or revoked meanwhile.
+	if in.ExpectedDestinationID <= 0 || dest.ID != in.ExpectedDestinationID || dest.UsableAt.After(t) {
 		return nil, service.ErrOwnerPayoutDestChanged
-	}
-	if dest.UsableAt.After(t) {
-		return nil, service.ErrOwnerPayoutCooling.WithMetadata(map[string]string{"usable_at": dest.UsableAt.UTC().Format(time.RFC3339)})
 	}
 	// A payer key may have been installed after the address was set.
 	if payer, err := isPayerKeyTx(ctx, tx, dest.Network, dest.Address); err != nil {
