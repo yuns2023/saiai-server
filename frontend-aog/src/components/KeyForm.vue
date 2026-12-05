@@ -11,7 +11,7 @@
  * resale key can only change its multiple. The submitted value is a snapshot: `resale_rate` is the multiple to
  * send, or null to send nothing (a normal key, or an unchanged multiple).
  */
-import { computed, reactive, ref, useId } from 'vue'
+import { computed, reactive, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey, Group } from '@/types'
 import Icon from './Icon.vue'
@@ -177,16 +177,29 @@ const capError = computed(() => {
 /* ---------- Resale ---------- */
 /** Editing a key created for resale: its mode is fixed, only the multiple can change. */
 const editingResale = isResaleKey(k)
-/** The multiple as the form opened (later replacements of the key object do not move it). */
-const openedResale = editingResale ? (k?.resale_rate ?? null) : null
+/**
+ * The stored multiple the input is compared with: as the form opened, then whatever a later read of this key
+ * says (e.g. the list read again after a save whose outcome was unknown). The owner's unsaved input is kept.
+ */
+const storedResale = ref<string | null>(editingResale ? (k?.resale_rate ?? null) : null)
+watch(
+  () => props.initial?.resale_rate,
+  (v) => {
+    if (editingResale && typeof v === 'string' && v.trim()) storedResale.value = v
+  }
+)
 /** New key: "self" (the default) or "resale", as picked; whether resale applies also depends on the plan and the switch. */
 const mode = ref<'self' | 'resale'>('self')
-const resaleInput = ref(openedResale ? resaleRateText(openedResale) : '')
+const resaleInput = ref(storedResale.value ? resaleRateText(storedResale.value) : '')
 const resaleTouched = ref(false)
 const groupBlocksResale = computed(() => resaleGroupUnsupported(pickedGroup.value))
 /** The choice is offered: a new key, the site switch on, a plan that can carry resale keys. */
 const resaleOffered = computed(() => !k && props.resaleEnabled === true && !!pickedGroup.value && !groupBlocksResale.value)
-/** Resale was picked but can no longer apply (subscription plan picked, or the switch went off): said, never silent. */
+/**
+ * Resale was picked but can no longer apply (subscription plan picked, or the switch went off). The save is
+ * blocked until the owner picks an eligible plan or explicitly switches to "Use it myself": a key meant to be
+ * handed over must never be created as a normal key (its holder would see the owner's balance).
+ */
 const resaleBlocked = computed<'subscription' | 'off' | null>(() => {
   if (k || mode.value !== 'resale' || resaleOffered.value) return null
   return props.resaleEnabled !== true ? 'off' : 'subscription'
@@ -220,7 +233,8 @@ const valid = computed(
     badFields.value.length === 0 &&
     (!capCheck.value || 'cap' in capCheck.value) &&
     (!resaleCheck.value || 'rate' in resaleCheck.value) &&
-    !resaleGroupError.value
+    !resaleGroupError.value &&
+    !resaleBlocked.value
 )
 
 const formEl = ref<HTMLFormElement | null>(null)
@@ -244,7 +258,7 @@ function submit(): void {
   const send = cap && 'cap' in cap && (!k || !samePrice(cap.cap, openedCap)) ? cap.cap : null
   // A new resale key always sends its multiple; an existing one only when it changed; a normal key never.
   const rc = resaleCheck.value
-  const resale = rc && 'rate' in rc && (!editingResale || !samePrice(rc.rate, openedResale)) ? rc.rate : null
+  const resale = rc && 'rate' in rc && (!editingResale || !samePrice(rc.rate, storedResale.value)) ? rc.rate : null
   const out: KeyFormValue = { ...form, name: form.name.trim(), market_max_rate: send, resale_rate: resale }
   for (const k of Object.keys(rules) as Array<keyof typeof rules>) out[k] = readNum(form[k], rules[k]).value
   emit('submit', out)
@@ -318,12 +332,13 @@ function submit(): void {
       </div>
     </fieldset>
     <div v-else-if="resaleBlocked" class="max-w-2xl" data-testid="key-resale-blocked">
-      <p class="text-sm text-ink-2">{{ t(`keys.resale.blocked_${resaleBlocked}`) }}</p>
+      <p class="text-sm text-seal" role="alert">{{ t(`keys.resale.blocked_${resaleBlocked}`) }}</p>
+      <button type="button" class="btn btn-line btn-sm mt-2" data-testid="key-resale-use-self" @click="mode = 'self'">{{ t('keys.resale.useSelfInstead') }}</button>
       <p v-if="resaleErrorShownInBlock" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error?.text }}</p>
     </div>
 
     <div v-if="resaleActive" data-testid="key-resale">
-      <p v-if="editingResale" class="text-sm font-medium" data-testid="key-resale-mode">{{ t('keys.resale.modeFixed', { rate: resaleRateText(openedResale) }) }}</p>
+      <p v-if="editingResale" class="text-sm font-medium" data-testid="key-resale-mode">{{ t('keys.resale.modeFixed', { rate: resaleRateText(storedResale) }) }}</p>
       <label class="block" :class="editingResale && 'mt-3'">
         <span class="label">{{ t('keys.resale.rateLabel') }} <span class="text-seal">*</span></span>
         <span class="mt-1 flex items-center gap-2">

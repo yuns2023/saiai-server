@@ -41,12 +41,18 @@ export const useAppStore = defineStore('app', () => {
   /** New keys may be created for resale; anything but true (missing, old server) is off. */
   const keyResaleEnabled = computed(() => settings.value?.key_resale_enabled === true)
 
+  /** Reads of the public settings in flight: only the latest one may store its answer (an older one finishing later is dropped). */
+  let settingsSeq = 0
   async function loadSettings(force = false): Promise<PublicSettings | null> {
     if (settings.value && !force) return settings.value
+    const seq = ++settingsSeq
     try {
-      settings.value = await authApi.publicSettings()
+      const fresh = await authApi.publicSettings()
+      if (seq !== settingsSeq) return settings.value
+      settings.value = fresh
       settingsFailed.value = false
     } catch {
+      if (seq !== settingsSeq) return settings.value
       settingsFailed.value = !settings.value
     }
     return settings.value

@@ -158,13 +158,16 @@ function formError(e: unknown, fallback: string): KeyFormError {
 function refreshAfterFailedWrite(e: unknown): void {
   const code = resaleErrorCode(e)
   if (code === 'KEY_RESALE_DISABLED') void app.loadSettings(true)
-  if (code === 'KEY_RESALE_GROUP_UNSUPPORTED') {
-    void groupsApi
-      .available()
-      .then((gs) => (groups.value = gs))
-      .catch(() => undefined)
-  }
+  if (code === 'KEY_RESALE_GROUP_UNSUPPORTED') void loadGroups().catch(() => undefined)
   void loadKeys().catch(() => undefined)
+}
+
+/** Plan list reads in flight: only the latest one may store its answer (an older one finishing later is dropped). */
+let groupsSeq = 0
+async function loadGroups(): Promise<void> {
+  const seq = ++groupsSeq
+  const gs = await groupsApi.available()
+  if (seq === groupsSeq) groups.value = gs
 }
 
 let listSeq = 0
@@ -204,8 +207,7 @@ async function load(): Promise<void> {
   loading.value = true
   failed.value = false
   try {
-    const [, gs, rs] = await Promise.all([loadKeys(), groupsApi.available(), groupsApi.rates().catch(() => ({}))])
-    groups.value = gs
+    const [, , rs] = await Promise.all([loadKeys(), loadGroups(), groupsApi.rates().catch(() => ({}))])
     rates.value = rs
   } catch {
     failed.value = true

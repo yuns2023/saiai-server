@@ -10,7 +10,7 @@ import PrefsMenu from '@/components/PrefsMenu.vue'
 import Icon from '@/components/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import { intlLocale } from '@/i18n'
-import { compact, cost, count, dateOnly, daysAgo, money, moneySmart, shortTime, ymd } from '@/lib/format'
+import { compact, cost, count, dateOnly, daysAgo, money, shortTime, ymd } from '@/lib/format'
 import { feeRate } from '@/lib/hosted'
 import type { ResaleUsageResponse, ResaleWindowLimit } from '@/types'
 
@@ -132,26 +132,46 @@ const resaleRange = computed(() => {
   return (resultRange.value === 'today' ? u?.range ?? u?.today : u?.range) ?? null
 })
 
-/** The key's total limit in the holder's amounts; null = none set. */
-const resaleTotal = computed(() => resale.value?.key_limits?.total ?? null)
+/**
+ * The key's total limit in the holder's amounts: 'unknown' when the answer has no key_limits at all, 'none'
+ * when key_limits says there is no total, else the limit. Never derived from the top-level remaining.
+ */
+const resaleTotal = computed<'unknown' | 'none' | { limit: number | null; used: number | null; remaining: number | null }>(() => {
+  const kl = resale.value?.key_limits
+  if (!kl || typeof kl !== 'object') return 'unknown'
+  const tot = kl.total
+  if (!tot || typeof tot !== 'object') return 'none'
+  return { limit: num(tot.limit), used: num(tot.used), remaining: num(tot.remaining) }
+})
+
+/**
+ * A holder's amount: "—" when unknown, "$0.00" for a true zero, else every significant digit up to 8 decimals
+ * (at least cents), so a small non-zero amount never reads as $0.00.
+ */
+function buyerMoney(v: unknown): string {
+  const n = num(v)
+  if (n === null) return '—'
+  if (n === 0) return '$0.00'
+  const [int, frac = ''] = Math.abs(n).toFixed(8).split('.')
+  const trimmed = frac.replace(/0+$/, '').padEnd(2, '0')
+  return `${n < 0 ? '-' : ''}$${int}.${trimmed}`
+}
 
 /** One window limit as a line; unknown amounts read "—". */
 function windowName(w: ResaleWindowLimit): string {
   return ['5h', '1d', '7d'].includes(w.window) ? t(`lookup.resale.window_${w.window}`) : w.window
 }
 function windowLine(w: ResaleWindowLimit): string {
-  return t('lookup.resale.windowLine', { used: moneySmart(num(w.used)), limit: money(num(w.limit), 2), left: moneySmart(num(w.remaining)) })
+  return t('lookup.resale.windowLine', { used: buyerMoney(w.used), limit: buyerMoney(w.limit), left: buyerMoney(w.remaining) })
 }
 const resaleWindows = computed(() => (Array.isArray(resale.value?.key_limits?.windows) ? resale.value!.key_limits!.windows! : []))
 
-/** Any summary has rows without an amount yet. */
-const resalePartial = computed(() => {
-  const u = resale.value?.usage
-  return !!u && [u.today, u.total, u.range].some((x) => x?.partial === true)
-})
+/** The period shown has rows whose amount could not be calculated (only that summary counts, not today / all time). */
+const resalePartial = computed(() => resaleRange.value?.partial === true)
 
-const resaleModels = computed(() => (Array.isArray(resale.value?.model_stats) ? resale.value!.model_stats! : []))
-const resaleRecords = computed(() => (Array.isArray(resale.value?.recent_usage?.records) ? resale.value!.recent_usage!.records : []))
+/** null = the answer has no such list (unknown, shown as "—"); [] = none in this period. */
+const resaleModels = computed(() => (Array.isArray(resale.value?.model_stats) ? resale.value!.model_stats! : null))
+const resaleRecords = computed(() => (Array.isArray(resale.value?.recent_usage?.records) ? resale.value!.recent_usage!.records : null))
 
 /** NOT_AVAILABLE_FOR_RESALE_KEY (a view a resale key does not offer), in any envelope shape. */
 function notForResale(body: unknown): boolean {
@@ -208,7 +228,7 @@ async function lookup(): Promise<void> {
     </header>
     <main class="mx-auto max-w-3xl px-5 pb-16 pt-10 sm:px-10">
       <h1 class="rule-double pb-3 text-xl font-semibold tracking-tight">{{ t('lookup.title') }}</h1>
-      <p class="mt-3 text-sm text-ink-2">{{ t('lookup.lead') }}</p>
+      <p class="mt-3 text-sm text-ink-2" data-testid="lookup-lead">{{ resale ? t('lookup.resale.lead') : t('lookup.lead') }}</p>
 
       <form class="mt-6 flex flex-wrap items-end gap-3" novalidate @submit.prevent="lookup">
         <label class="block min-w-[16rem] flex-1">
@@ -298,20 +318,21 @@ async function lookup(): Promise<void> {
           </div>
           <div>
             <dt class="label">{{ t('lookup.resale.totalLeft') }}</dt>
-            <dd v-if="resaleTotal" class="num mt-0.5 text-md font-semibold" data-testid="lookup-remaining">{{ money(num(resaleTotal.remaining)) }}</dd>
-            <dd v-else class="mt-0.5 text-sm" data-testid="lookup-remaining">{{ t('lookup.resale.noTotal') }}</dd>
+            <dd v-if="resaleTotal === 'none'" class="mt-0.5 text-sm" data-testid="lookup-remaining">{{ t('lookup.resale.noTotal') }}</dd>
+            <dd v-else-if="resaleTotal === 'unknown'" class="num mt-0.5 text-md font-semibold" data-testid="lookup-remaining">—</dd>
+            <dd v-else class="num mt-0.5 text-md font-semibold" data-testid="lookup-remaining">{{ buyerMoney(resaleTotal.remaining) }}</dd>
           </div>
           <div>
             <dt class="label">{{ t('lookup.resale.rangeAmount') }}</dt>
-            <dd class="num mt-0.5 text-md" data-testid="lookup-range-amount">{{ money(num(resaleRange?.actual_cost), 4) }}</dd>
+            <dd class="num mt-0.5 text-md" data-testid="lookup-range-amount">{{ buyerMoney(resaleRange?.actual_cost) }}</dd>
           </div>
           <div>
             <dt class="label">{{ t('lookup.rangeRequests') }}</dt>
             <dd class="num mt-0.5 text-md">{{ count(num(resaleRange?.requests), intlLocale()) }}</dd>
           </div>
         </dl>
-        <p v-if="resaleTotal" class="mt-3 text-sm text-ink-2" data-testid="lookup-total-line">
-          {{ t('lookup.resale.windowLine', { used: moneySmart(num(resaleTotal.used)), limit: money(num(resaleTotal.limit), 2), left: moneySmart(num(resaleTotal.remaining)) }) }}
+        <p v-if="typeof resaleTotal === 'object'" class="mt-3 text-sm text-ink-2" data-testid="lookup-total-line">
+          {{ t('lookup.resale.windowLine', { used: buyerMoney(resaleTotal.used), limit: buyerMoney(resaleTotal.limit), left: buyerMoney(resaleTotal.remaining) }) }}
         </p>
         <p v-if="resale.expires_at" class="mt-3 text-sm text-ink-2" data-testid="lookup-expires">{{ t('keys.expires') }} {{ dateOnly(resale.expires_at, intlLocale()) }}</p>
         <p v-if="resalePartial" class="mt-1 text-xs text-ink-3" data-testid="lookup-partial">{{ t('lookup.resale.partial') }}</p>
@@ -327,9 +348,10 @@ async function lookup(): Promise<void> {
           </ul>
         </template>
 
-        <template v-if="resaleModels.length">
-          <h2 class="mt-8 text-md font-semibold">{{ t('lookup.resale.byModel') }}</h2>
-          <table class="ledger mt-2" data-testid="lookup-models">
+        <h2 class="mt-8 text-md font-semibold">{{ t('lookup.resale.byModel') }}</h2>
+        <p v-if="resaleModels === null" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-models-unknown">—</p>
+        <p v-else-if="!resaleModels.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-models-empty">{{ t('usage.empty') }}</p>
+        <table v-else class="ledger mt-2" data-testid="lookup-models">
             <thead>
               <tr>
                 <th>{{ t('charge.model') }}</th>
@@ -343,14 +365,14 @@ async function lookup(): Promise<void> {
                 <td class="max-w-[14rem] truncate font-mono text-xs leading-5">{{ m.model }}</td>
                 <td class="amount num text-ink-2">{{ count(num(m.requests), intlLocale()) }}</td>
                 <td class="amount num text-ink-2">{{ compact(num(m.total_tokens), intlLocale()) }}</td>
-                <td class="amount num">{{ cost(num(m.actual_cost)) }}</td>
+                <td class="amount num">{{ buyerMoney(m.actual_cost) }}</td>
               </tr>
             </tbody>
           </table>
-        </template>
 
         <h2 class="mt-8 text-md font-semibold">{{ t('overview.recent') }}</h2>
-        <p v-if="!resaleRecords.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('usage.empty') }}</p>
+        <p v-if="resaleRecords === null" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-records-unknown">—</p>
+        <p v-else-if="!resaleRecords.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-records-empty">{{ t('usage.empty') }}</p>
         <table v-else class="ledger mt-2" data-testid="lookup-records">
           <thead>
             <tr>
@@ -365,7 +387,7 @@ async function lookup(): Promise<void> {
               <td class="num whitespace-nowrap text-ink-2">{{ shortTime(r.created_at, intlLocale()) }}</td>
               <td class="max-w-[14rem] truncate font-mono text-xs leading-5">{{ r.model }}</td>
               <td class="amount num text-ink-2">{{ compact(num(r.total_tokens), intlLocale()) }}</td>
-              <td class="amount num">{{ cost(num(r.actual_cost)) }}</td>
+              <td class="amount num">{{ buyerMoney(r.actual_cost) }}</td>
             </tr>
           </tbody>
         </table>

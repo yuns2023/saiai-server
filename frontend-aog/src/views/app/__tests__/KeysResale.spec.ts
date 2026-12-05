@@ -135,7 +135,7 @@ describe('KeysView resale: create', () => {
     }
   })
 
-  it('a subscription plan hides the choice; with resale picked it says why and sends no resale_rate', async () => {
+  it('a subscription plan hides the choice; with resale picked the save is blocked until the owner picks "Use it myself"', async () => {
     const { w } = await mountKeys()
     const form = await openCreate(w)
     await pickGroup(form, 5)
@@ -146,8 +146,16 @@ describe('KeysView resale: create', () => {
     await pickGroup(form, 5)
     expect(form.find('[data-testid=key-mode]').exists()).toBe(false)
     expect(form.find('[data-testid=key-resale]').exists()).toBe(false)
-    expect(form.get('[data-testid=key-resale-blocked]').text()).toBe('Subscription plans cannot be resold. This key will be for your own use.')
+    expect(form.get('[data-testid=key-resale-blocked]').text()).toContain('Subscription plans cannot be resold. Pick another plan, or create this key for your own use.')
+    // Never a silent downgrade to a normal key.
     await submit(form)
+    expect(api.create).not.toHaveBeenCalled()
+    expect((form.get('button[type=submit]').element as HTMLButtonElement).disabled).toBe(true)
+    // Only an explicit "Use it myself" creates a normal key.
+    await form.get('[data-testid=key-resale-use-self]').trigger('click')
+    expect(form.find('[data-testid=key-resale-blocked]').exists()).toBe(false)
+    await submit(form)
+    expect(api.create).toHaveBeenCalledTimes(1)
     expect(api.create.mock.calls[0][0]).toStrictEqual({ name: 'My key', group_id: 5 })
   })
 
@@ -162,13 +170,32 @@ describe('KeysView resale: create', () => {
     expect(api.create.mock.calls[0][0]).toStrictEqual({ name: 'My key', group_id: 6, resale_rate: '0.25' })
   })
 
-  it('the switch going off while the form is open is said, not silent', async () => {
+  it('the switch going off while the form is open blocks the save, then "Use it myself" creates a normal key', async () => {
     const { w, app } = await mountKeys()
     const form = await openCreate(w)
     await pickResale(form, '0.3')
     app.settings = { key_resale_enabled: false } as PublicSettings
     await flushPromises()
-    expect(form.get('[data-testid=key-resale-blocked]').text()).toBe('Resale is not available right now. This key will be for your own use.')
+    expect(form.get('[data-testid=key-resale-blocked]').text()).toContain('Resale is not available right now, so this key cannot be created for resale.')
+    await submit(form)
+    expect(api.create).not.toHaveBeenCalled()
+    await form.get('[data-testid=key-resale-use-self]').trigger('click')
+    await submit(form)
+    expect(api.create.mock.calls[0][0]).toStrictEqual({ name: 'My key', group_id: 4 })
+  })
+
+  it('the switch coming back on keeps the earlier resale pick (no POST while it was off)', async () => {
+    const { w, app } = await mountKeys()
+    const form = await openCreate(w)
+    await pickResale(form, '0.3')
+    app.settings = { key_resale_enabled: false } as PublicSettings
+    await flushPromises()
+    await submit(form)
+    expect(api.create).not.toHaveBeenCalled()
+    app.settings = { key_resale_enabled: true } as PublicSettings
+    await flushPromises()
+    await submit(form)
+    expect(api.create.mock.calls[0][0]).toStrictEqual({ name: 'My key', group_id: 4, resale_rate: '0.3' })
   })
 
   it('help text, worked example from the plan multiples, and buyer-amount limit labels', async () => {
@@ -186,7 +213,7 @@ describe('KeysView resale: create', () => {
     expect(form.find('[data-testid=key-resale-example]').exists()).toBe(false)
     const labels = form.findAll('[data-testid=key-limit-buyer]')
     expect(labels).toHaveLength(4)
-    expect(labels.every((l) => l.text() === "In the buyer's amount")).toBe(true)
+    expect(labels.every((l) => l.text() === 'This limit counts the amount shown to the buyer.')).toBe(true)
   })
 
   it('ZH wording', async () => {
@@ -199,7 +226,7 @@ describe('KeysView resale: create', () => {
       '对方看到的金额 = 本站标准价 × 模型倍数 × 这个倍数。对方只看到这个金额，看不到你的余额和你的成交价。你们之间的收款我们不参与。结束转交请停用这个 Key。'
     )
     expect(form.get('[data-testid=key-resale-example]').text()).toBe('例：标准价 $100 → $30（Fable 系列：$75）')
-    expect(form.get('[data-testid=key-limit-buyer]').text()).toBe('按对方看到的金额计')
+    expect(form.get('[data-testid=key-limit-buyer]').text()).toBe('这个额度按对方看到的金额计。')
   })
 
   it('the request uses the values as submitted, even if the form changes while it is in flight', async () => {
@@ -251,12 +278,16 @@ describe('KeysView resale: server refusals', () => {
     expect(app.keyResaleEnabled).toBe(false)
     expect(form.find('[data-testid=key-mode]').exists()).toBe(false)
     const blocked = form.get('[data-testid=key-resale-blocked]')
-    expect(blocked.text()).toContain('Resale is not available right now. This key will be for your own use.')
+    expect(blocked.text()).toContain('Resale is not available right now, so this key cannot be created for resale.')
     expect(blocked.get('[data-testid=key-server-error]').text()).toBe(
       'Resale is turned off on this site, so the key was not created. Choose Use it myself, or try again later.'
     )
-    // The next save is a normal key: nothing about resale is sent.
+    // No second POST until the owner explicitly picks "Use it myself".
     await submit(form)
+    expect(api.create).toHaveBeenCalledTimes(1)
+    await form.get('[data-testid=key-resale-use-self]').trigger('click')
+    await submit(form)
+    expect(api.create).toHaveBeenCalledTimes(2)
     expect(api.create.mock.calls[1][0]).toStrictEqual({ name: 'My key', group_id: 4 })
   })
 
@@ -286,6 +317,26 @@ describe('KeysView resale: server refusals', () => {
     expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale 0.3×')
   })
 
+  it('plan reads after two refusals finishing out of order: the older answer does not overwrite the newer', async () => {
+    const { w } = await mountKeys()
+    api.create.mockRejectedValue(apiError('KEY_RESALE_GROUP_UNSUPPORTED'))
+    const older = deferred<Group[]>()
+    const newer = deferred<Group[]>()
+    api.available.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    const form = await openCreate(w)
+    await pickResale(form, '0.3')
+    await submit(form)
+    await submit(form)
+    expect(api.available).toHaveBeenCalledTimes(3)
+    // Newer read: Max is now a subscription plan. Older read (still wallet) finishes after it.
+    newer.resolve([{ ...wallet, subscription_type: 'subscription' }, sub, plain])
+    await flushPromises()
+    older.resolve([wallet, sub, plain])
+    await flushPromises()
+    expect(form.find('[data-testid=key-mode]').exists()).toBe(false)
+    expect(form.find('[data-testid=key-resale-blocked]').exists()).toBe(true)
+  })
+
   it('other refusals keep their own handling (concurrency next to its field)', async () => {
     const { w } = await mountKeys()
     api.create.mockRejectedValueOnce({ status: 400, reason: 'API_KEY_MAX_CONCURRENCY_INVALID', message: 'must be between 1 and 20' })
@@ -307,7 +358,7 @@ describe('KeysView resale: edit', () => {
     const form = await openEdit(w)
     expect(form.find('[data-testid=key-mode]').exists()).toBe(false)
     expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · 0.3×')
-    expect(form.get('[data-testid=key-resale-change-note]').text()).toBe('Applies to requests from now on; past records keep their price.')
+    expect(form.get('[data-testid=key-resale-change-note]').text()).toBe('Requests accepted after the new price takes effect use it; past records keep their price.')
     expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.3')
     // Retyping the same value (another spelling) is not a change.
     await form.get('[data-testid=key-resale-input]').setValue('0.30')
@@ -386,6 +437,33 @@ describe('KeysView resale: edit', () => {
     api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
     await submit(form)
     expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale 0.5×')
+  })
+
+  it('after an unanswered change and a read showing the new price, typing the old price back is sent (compared with the stored price)', async () => {
+    const { w } = await mountKeys({ items: [key({ resale_rate: '0.3000' })] })
+    api.update.mockRejectedValueOnce({ status: 0, message: 'network' })
+    const form = await openEdit(w)
+    await form.get('[data-testid=key-resale-input]').setValue('0.5')
+    api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
+    await submit(form)
+    // The form is still open; it now shows and compares with what the server has.
+    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · 0.5×')
+    expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.5')
+    await form.get('[data-testid=key-resale-input]').setValue('0.3')
+    api.update.mockResolvedValueOnce(key({ resale_rate: '0.3000' }))
+    await submit(form)
+    expect(api.update).toHaveBeenCalledTimes(2)
+    expect(api.update.mock.calls[1][1].resale_rate).toBe('0.3')
+  })
+
+  it('a newer stored price does not replace the unsaved input', async () => {
+    const { w } = await mountKeys({ items: [key({ resale_rate: '0.3000' })] })
+    api.update.mockRejectedValueOnce({ status: 0, message: 'network' })
+    const form = await openEdit(w)
+    await form.get('[data-testid=key-resale-input]').setValue('0.7')
+    api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
+    await submit(form)
+    expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.7')
   })
 
   it('a list read issued before a price change finished does not bring the old price back', async () => {

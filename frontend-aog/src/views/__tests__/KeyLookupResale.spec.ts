@@ -100,20 +100,53 @@ describe('KeyLookupView resale keys', () => {
     const w = await lookup(resale())
     const models = w.findAll('[data-testid=lookup-models] tbody tr').map((tr) => tr.findAll('td').map((td) => td.text()))
     expect(models[0][0]).toBe('claude-fable-5')
-    expect(models[0][3]).toBe('$0.7500')
+    expect(models[0][3]).toBe('$0.75')
     expect(models[1][3]).toBe('—')
     const records = w.findAll('[data-testid=lookup-records] tbody tr').map((tr) => tr.findAll('td').map((td) => td.text()))
     expect(records[0][3]).toBe('$0.0045')
     expect(records[1][3]).toBe('—')
   })
 
-  it('a partial summary adds a short note', async () => {
-    const w = await lookup(resale({ usage: { today: totals(0), total: totals(4, true), range: totals(1) } }))
-    expect(w.get('[data-testid=lookup-partial]').text()).toBe('Some amounts are not available yet.')
+  it('the partial note follows the period shown only', async () => {
+    // Period complete, history (total) and today partial: no note.
+    const complete = await lookup(resale({ usage: { today: totals(0, true), total: totals(4, true), range: totals(1) } }))
+    expect(complete.find('[data-testid=lookup-partial]').exists()).toBe(false)
+    complete.unmount()
+    // Period partial: note.
+    const w = await lookup(resale({ usage: { today: totals(0), total: totals(4), range: totals(1, true) } }))
+    expect(w.get('[data-testid=lookup-partial]').text()).toBe('Some amounts in this period could not be calculated.')
+    w.unmount()
     const zh = await lookup(resale({ usage: { range: totals(null, true) } }), 'zh')
-    expect(zh.get('[data-testid=lookup-partial]').text()).toBe('部分金额暂不可用。')
+    expect(zh.get('[data-testid=lookup-partial]').text()).toBe('这段时间里有部分金额无法计算。')
     // An unknown range amount is "—", not $0.
     expect(zh.get('[data-testid=lookup-range-amount]').text()).toBe('—')
+  })
+
+  it('holder amounts: a true zero is $0.00, small amounts keep their digits (up to 8 decimals), unknown is "—"', async () => {
+    const rec = (c: number | null) => ({ created_at: '2026-12-05T02:00:00Z', model: 'm', total_tokens: 1, actual_cost: c })
+    const w = await lookup(
+      resale({
+        usage: { range: totals(0.00001) },
+        recent_usage: { records: [rec(0), rec(0.00001), rec(null), rec(0.123456789), rec(12.5)] }
+      })
+    )
+    expect(w.get('[data-testid=lookup-range-amount]').text()).toBe('$0.00001')
+    const cells = w.findAll('[data-testid=lookup-records] tbody tr').map((tr) => tr.findAll('td')[3].text())
+    expect(cells).toEqual(['$0.00', '$0.00001', '—', '$0.12345679', '$12.50'])
+    w.unmount()
+    const zero = await lookup(resale({ usage: { range: totals(0) } }))
+    expect(zero.get('[data-testid=lookup-range-amount]').text()).toBe('$0.00')
+  })
+
+  it('the page intro does not mention a balance for a resale key; normal keys keep it', async () => {
+    const w = await lookup(resale())
+    expect(w.get('[data-testid=lookup-lead]').text()).toBe("Check this key's usage and limits.")
+    w.unmount()
+    const zh = await lookup(resale(), 'zh')
+    expect(zh.get('[data-testid=lookup-lead]').text()).toBe('查看这个 Key 的用量和额度。')
+    zh.unmount()
+    const normal = await lookup({ isValid: true, status: 'active', mode: 'unrestricted', billing: { type: 'wallet', balance: 1, balance_visible: true } })
+    expect(normal.get('[data-testid=lookup-lead]').text()).toBe('No sign-in needed. Paste an API key to see its balance and recent calls.')
   })
 
   it('never shows balance, billing, plan or hosting text, even when the answer carries such fields', async () => {
@@ -140,12 +173,26 @@ describe('KeyLookupView resale keys', () => {
     }
   })
 
-  it('missing lists and amounts render as unknown, not as zero or a crash', async () => {
-    const w = await lookup({ usage_view: 'resale', isValid: true, status: 'active' })
-    expect(w.get('[data-testid=lookup-remaining]').text()).toBe('No total limit set')
+  it('missing data renders as unknown ("—"), never as a definite answer', async () => {
+    // No key_limits, usage, model_stats or recent_usage at all; a stray top-level remaining is not a total limit.
+    const w = await lookup({ usage_view: 'resale', isValid: true, status: 'active', remaining: 5 })
+    expect(w.get('[data-testid=lookup-remaining]').text()).toBe('—')
+    expect(w.find('[data-testid=lookup-total-line]').exists()).toBe(false)
     expect(w.get('[data-testid=lookup-range-amount]').text()).toBe('—')
-    expect(w.text()).toContain('No calls in this period.')
-    expect(w.find('[data-testid=lookup-models]').exists()).toBe(false)
+    expect(w.get('[data-testid=lookup-models-unknown]').text()).toBe('—')
+    expect(w.get('[data-testid=lookup-records-unknown]').text()).toBe('—')
+    expect(w.text()).not.toContain('No calls in this period.')
+    expect(w.text()).not.toContain('No total limit set')
+    expect(w.text()).not.toContain('$5')
+  })
+
+  it('key_limits without a total says "No total limit set"; empty lists show the empty state', async () => {
+    const w = await lookup(resale({ key_limits: { configured: true, windows: [] }, model_stats: [], recent_usage: { records: [] } }))
+    expect(w.get('[data-testid=lookup-remaining]').text()).toBe('No total limit set')
+    expect(w.get('[data-testid=lookup-models-empty]').text()).toBe('No calls in this period.')
+    expect(w.get('[data-testid=lookup-records-empty]').text()).toBe('No calls in this period.')
+    expect(w.find('[data-testid=lookup-models-unknown]').exists()).toBe(false)
+    expect(w.find('[data-testid=lookup-records-unknown]').exists()).toBe(false)
   })
 
   it('a NOT_AVAILABLE_FOR_RESALE_KEY refusal is said quietly, without a crash', async () => {
