@@ -111,6 +111,7 @@ var (
 	ErrOwnerPayoutDailyCap         = infraerrors.Conflict("OWNER_PAYOUT_DAILY_CAP", "today's site-wide payout limit (UTC day) is reached; try a smaller amount or tomorrow")
 	ErrOwnerPayoutOwnerDisabled    = infraerrors.Forbidden("OWNER_PAYOUT_OWNER_DISABLED", "your account cannot request payouts")
 	ErrOwnerPayoutNotFound         = infraerrors.NotFound("OWNER_PAYOUT_NOT_FOUND", "payout request not found")
+	ErrOwnerPayoutNetworkFrozen    = infraerrors.Conflict("OWNER_PAYOUT_NETWORK_FROZEN", "payouts on this network are frozen for reconciliation; try again later")
 	ErrOwnerPayoutNotCancellable   = infraerrors.Conflict("OWNER_PAYOUT_NOT_CANCELLABLE", "the payout is already being processed and can no longer be cancelled")
 	ErrOwnerPayoutInvalidQuery     = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_QUERY", "invalid cursor, limit, owner or status")
 	ErrOwnerPayoutInvalidSettings  = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_SETTINGS", "amounts must be 0.01–100000 with at most 2 decimals and min ≤ max ≤ daily cap")

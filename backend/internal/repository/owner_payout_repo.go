@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -130,12 +131,19 @@ func (r *ownerPayoutRepository) SetDestination(ctx context.Context, in service.O
 }
 
 // isPayerKeyTx: the address is a payer public key of the network (any key
-// version, retired included; EVM compared case-insensitively).
+// version, retired included; EVM hex case-insensitively, Solana base58
+// exactly — the same SQL function the guard triggers use).
 func isPayerKeyTx(ctx context.Context, tx *sql.Tx, network, address string) (bool, error) {
 	var found bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM owner_payout_payer_keys
-		WHERE network = $1 AND lower(public_key) = lower($2))`, network, address).Scan(&found)
+	err := tx.QueryRowContext(ctx, `SELECT owner_payout_is_payer_key($1, $2)`, network, address).Scan(&found)
 	return found, err
+}
+
+// isConstraintError: a database error raised for the named constraint
+// (CHECK or a guard trigger raising with CONSTRAINT = name).
+func isConstraintError(err error, constraint string) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Constraint == constraint
 }
 
 func nullableStringPtr(v *string) any {
@@ -189,28 +197,47 @@ func (r *ownerPayoutRepository) GetPayoutRequestByKey(ctx context.Context, owner
 	return p, err
 }
 
-// UpdatePayoutSettings upserts the settings rows; when owner_payout_enabled
-// changes it bumps every chain state_version in the same transaction (a
-// stale signer's intent no longer matches).
+// UpdatePayoutSettings writes the settings rows in one READ COMMITTED
+// transaction:
+//  1. create the owner_payout_enabled row with the code default 'false' if
+//     missing (so the next statement always has a row to lock; concurrent
+//     first writers queue on its unique key) and lock it FOR UPDATE;
+//  2. write the given keys in sorted key order (no lock-order deadlock
+//     between two writers);
+//  3. mirror the switch into every chain state row (payouts_enabled) and,
+//     when it changed, bump every state_version (a stale signer's
+//     authorization no longer matches).
 func (r *ownerPayoutRepository) UpdatePayoutSettings(ctx context.Context, values map[string]string) error {
-	tx, err := r.db.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, walletTxOptions)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var old sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = $1 FOR UPDATE`, service.SettingKeyOwnerPayoutEnabled).Scan(&old)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, 'false', NOW())
+		ON CONFLICT (key) DO NOTHING`, service.SettingKeyOwnerPayoutEnabled); err != nil {
 		return err
 	}
-	for k, v := range values {
+	var old string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = $1 FOR UPDATE`, service.SettingKeyOwnerPayoutEnabled).Scan(&old); err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, NOW())
-			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`, k, v); err != nil {
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`, k, values[k]); err != nil {
 			return err
 		}
 	}
-	if next, ok := values[service.SettingKeyOwnerPayoutEnabled]; ok && (old.String == "true") != (next == "true") {
-		if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state SET state_version = state_version + 1, updated_at = clock_timestamp()`); err != nil {
+	if next, ok := values[service.SettingKeyOwnerPayoutEnabled]; ok {
+		enabled := next == "true"
+		if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
+			SET payouts_enabled = $1,
+				state_version = state_version + CASE WHEN $2 THEN 1 ELSE 0 END,
+				updated_at = clock_timestamp()`, enabled, (old == "true") != enabled); err != nil {
 			return err
 		}
 	}
@@ -403,6 +430,10 @@ func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in serv
 		FROM owner_payout_destinations WHERE user_id = $1 AND network = $2 AND asset = $3 AND revoked_at IS NULL`,
 		in.OwnerUserID, in.Network, in.Asset).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
+		if in.DestinationID != 0 {
+			// The version the service checked was revoked meanwhile.
+			return nil, service.ErrOwnerPayoutDestChanged
+		}
 		return nil, service.ErrOwnerPayoutNoDestination
 	}
 	if err != nil {
@@ -553,6 +584,9 @@ func (r *ownerPayoutRepository) CancelPayoutRequest(ctx context.Context, ownerUs
 		RETURNING COALESCE(claimed_quota_day, quota_day)::text, amount_cents`, requestID, ownerUserID, refundID).Scan(&quotaDay, &cents)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrOwnerPayoutNotCancellable
+	}
+	if isConstraintError(err, "owner_payout_network_frozen") {
+		return nil, service.ErrOwnerPayoutNetworkFrozen
 	}
 	if err != nil {
 		return nil, err
