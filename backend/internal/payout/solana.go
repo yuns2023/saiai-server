@@ -363,7 +363,7 @@ func (c *SolanaChain) signatureStatus(ctx context.Context, sig string) (*solStat
 	if err := json.Unmarshal(r.Value[0], &keys); err != nil {
 		return nil, errors.New("payout: getSignatureStatuses: malformed status")
 	}
-	if _, ok := keys["slot"]; !ok {
+	if _, ok := keys["slot"]; !ok || st.Slot == 0 {
 		return nil, errors.New("payout: getSignatureStatuses: status without slot")
 	}
 	if e, ok := keys["err"]; !ok || len(e) == 0 {
@@ -401,8 +401,13 @@ type solTokenBalance struct {
 }
 
 type solTx struct {
-	Slot uint64 `json:"slot"`
-	Meta *struct {
+	Slot *uint64 `json:"slot"`
+	// Malformed: the RPC returned the transaction but a required field is
+	// missing (slot, meta, meta.err, fee, token balance lists, signature).
+	// Such evidence is never settled on (review); it is not a retryable
+	// RPC failure.
+	Malformed string `json:"-"`
+	Meta      *struct {
 		Err               json.RawMessage   `json:"err"`
 		Fee               *uint64           `json:"fee"`
 		PreTokenBalances  []solTokenBalance `json:"preTokenBalances"`
@@ -433,22 +438,31 @@ func (c *SolanaChain) transaction(ctx context.Context, sig string) (*solTx, erro
 	if err := json.Unmarshal(raw, &tx); err != nil {
 		return nil, errors.New("payout: getTransaction: malformed response")
 	}
-	// meta.err must be present (null on success).
 	var shape struct {
 		Meta map[string]json.RawMessage `json:"meta"`
 	}
 	if err := json.Unmarshal(raw, &shape); err != nil {
 		return nil, errors.New("payout: getTransaction: malformed response")
 	}
-	if tx.Meta != nil {
-		e, ok := shape.Meta["err"]
-		if !ok || len(e) == 0 {
-			return nil, errors.New("payout: getTransaction: meta without err")
+	switch {
+	case tx.Slot == nil || *tx.Slot == 0:
+		tx.Malformed = "transaction without a slot"
+	case tx.Meta == nil:
+		tx.Malformed = "transaction without meta"
+	case len(tx.Transaction.Signatures) == 0:
+		tx.Malformed = "transaction without signatures"
+	case tx.Meta.Fee == nil:
+		tx.Malformed = "transaction without a fee"
+	}
+	if tx.Malformed == "" {
+		if e, ok := shape.Meta["err"]; !ok || len(e) == 0 {
+			tx.Malformed = "meta without err"
+		} else {
+			tx.Meta.Err = e
 		}
-		tx.Meta.Err = e
 		for _, k := range []string{"preTokenBalances", "postTokenBalances"} {
 			if v, ok := shape.Meta[k]; !ok || chain.IsJSONNull(v) {
-				return nil, errors.New("payout: getTransaction: meta without token balances")
+				tx.Malformed = "meta without token balance lists"
 			}
 		}
 	}
@@ -503,18 +517,24 @@ func (c *SolanaChain) Outcome(ctx context.Context, req Request, intent Intent, a
 	if err != nil {
 		return Outcome{}, err
 	}
-	if tx == nil || tx.Meta == nil || tx.Meta.Fee == nil || len(tx.Transaction.Signatures) == 0 || tx.Transaction.Signatures[0] != att.TxID {
+	if tx == nil {
 		return Outcome{Kind: OutcomeInsufficient, Evidence: ev, Reason: "finalized status but the transaction is not available"}, nil
+	}
+	if tx.Malformed != "" {
+		return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "finalized transaction is incomplete: " + tx.Malformed}, nil
+	}
+	if tx.Transaction.Signatures[0] != att.TxID {
+		return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "the RPC returned another transaction"}, nil
 	}
 	fee := new(big.Int).SetUint64(*tx.Meta.Fee)
 	ev["fee_lamports"] = fee.String()
-	ev["slot"] = tx.Slot
+	ev["slot"] = *tx.Slot
 	// Errors must be real Solana errors (null, a name or an object), and
 	// the status and the transaction must tell the same story.
 	if !validSolanaErr(st.Err) || !validSolanaErr(tx.Meta.Err) {
 		return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "error field is not a Solana error value"}, nil
 	}
-	if st.Slot != tx.Slot || !sameJSON(st.Err, tx.Meta.Err) {
+	if st.Slot != *tx.Slot || !sameJSON(st.Err, tx.Meta.Err) {
 		return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "signature status and transaction disagree (slot or error)"}, nil
 	}
 	if !chain.IsJSONNull(tx.Meta.Err) {
@@ -705,7 +725,10 @@ func (c *SolanaChain) CheckWallet(ctx context.Context, key PayerKey, v WalletLed
 		if tx == nil {
 			return false, "", errors.New("payout: a finalized wallet signature has no transaction yet")
 		}
-		if len(tx.Transaction.Signatures) == 0 || tx.Transaction.Signatures[0] != sig {
+		if tx.Malformed != "" {
+			return false, "", errors.New("payout: wallet history transaction is incomplete: " + tx.Malformed)
+		}
+		if tx.Transaction.Signatures[0] != sig {
 			return false, "", errors.New("payout: wallet history transaction does not match its signature")
 		}
 		signed, present := false, false
@@ -829,18 +852,21 @@ func (c *SolanaChain) lateOutcome(ctx context.Context, req Request, intent Inten
 	if second == nil {
 		return review("the second read did not return the transaction")
 	}
+	if first.Malformed != "" || second.Malformed != "" {
+		return review("the transaction is incomplete: " + first.Malformed + second.Malformed)
+	}
 	a, errA := json.Marshal(first)
 	b, errB := json.Marshal(second)
 	if errA != nil || errB != nil || string(a) != string(b) {
 		return review("two reads of the transaction disagree")
 	}
 	tx := first
-	if tx.Meta == nil || tx.Meta.Fee == nil || len(tx.Transaction.Signatures) == 0 || tx.Transaction.Signatures[0] != att.TxID {
-		return review("transaction fields are missing")
+	if tx.Transaction.Signatures[0] != att.TxID {
+		return review("the RPC returned another transaction")
 	}
 	fee := new(big.Int).SetUint64(*tx.Meta.Fee)
 	ev["fee_lamports"] = fee.String()
-	ev["slot"] = tx.Slot
+	ev["slot"] = *tx.Slot
 	if string(tx.Meta.Err) != "null" {
 		return review("the transaction is not a success")
 	}

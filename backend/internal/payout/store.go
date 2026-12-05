@@ -20,6 +20,9 @@ import (
 // (see the package comment) and re-checks its preconditions under them.
 type Store struct {
 	db *sql.DB
+
+	mu        sync.Mutex
+	singleton *Singleton // set by AcquireSingleton; nil = not checked (tests, CLI)
 }
 
 // NewStore wraps a database handle.
@@ -459,8 +462,8 @@ func (s *Store) Freeze(ctx context.Context, network, reason, evmSender string) e
 }
 
 // freezeChainTx freezes a network (pause + version bump). If it is already
-// frozen, the new reason is appended (once per code) so every cause stays
-// visible to operators; the version is not bumped again.
+// frozen, a cause of a new kind is appended (once per code, version bumped)
+// so every cause stays visible to operators.
 func freezeChainTx(ctx context.Context, tx *sql.Tx, network, reason string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
 		SET signing_paused = TRUE, frozen_at = clock_timestamp(), frozen_reason = $2,
@@ -469,8 +472,11 @@ func freezeChainTx(ctx context.Context, tx *sql.Tx, network, reason string) erro
 		return err
 	}
 	code, _, _ := strings.Cut(reason, ":")
+	// A new kind of cause bumps the version: an unfreeze whose check started
+	// before it fails its compare-and-set.
 	_, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
-		SET frozen_reason = left(COALESCE(frozen_reason, '') || ' | ' || $2, 500), updated_at = clock_timestamp()
+		SET frozen_reason = left(COALESCE(frozen_reason, '') || ' | ' || $2, 500),
+			state_version = state_version + 1, updated_at = clock_timestamp()
 		WHERE network = $1 AND frozen_at IS NOT NULL AND frozen_reason IS DISTINCT FROM $2
 			AND position($3 IN COALESCE(frozen_reason, '')) = 0`, network, reason, code+":")
 	return err
@@ -902,6 +908,9 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 		return nil, ErrDailyCap
 	}
 
+	if err := s.checkSingletonTx(ctx, tx); err != nil {
+		return nil, err
+	}
 	if in.Sign != nil {
 		txID, raw, maxFee, err := in.Sign()
 		if err != nil {
@@ -1045,7 +1054,7 @@ func (s *Store) WithBroadcastGate(ctx context.Context, key PayerKey, requestID, 
 	}
 	var attState string
 	err = tx.QueryRowContext(ctx, `SELECT a.state FROM owner_payout_intents i JOIN owner_payout_attempts a ON a.intent_id = i.id
-		WHERE i.request_id = $1 AND i.state = 'active' AND a.id = $2 FOR SHARE OF i`, requestID, attemptID).Scan(&attState)
+		WHERE i.request_id = $1 AND i.state = 'active' AND a.id = $2 FOR SHARE OF i, a`, requestID, attemptID).Scan(&attState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrBusy
 	}
@@ -1063,6 +1072,9 @@ func (s *Store) WithBroadcastGate(ctx context.Context, key PayerKey, requestID, 
 		want = anyVersionBroadcast
 	}
 	if _, err := lockGateTx(ctx, tx, key, want, "FOR SHARE"); err != nil {
+		return err
+	}
+	if err := s.checkSingletonTx(ctx, tx); err != nil {
 		return err
 	}
 	sendErr := send()
@@ -1619,12 +1631,18 @@ func (s *Store) AnchorStatuses(ctx context.Context, network string, txIDs []stri
 	return out, rows.Err()
 }
 
+// singletonKey is the payer singleton advisory lock (one bigint key:
+// pg_locks shows classid 0, objid = key, objsubid 1).
+const singletonKey = 1885436271
+
 // Singleton is the process-wide payer lock: a session advisory lock held
 // on a dedicated connection for the life of the process. Exactly one payer
 // process may run (two payers after a database rollback could each see
-// a different past and double-pay).
+// a different past and double-pay). Every signing and send transaction
+// re-checks in pg_locks that this connection's backend still holds it.
 type Singleton struct {
 	conn *sql.Conn
+	pid  int
 	lost chan struct{}
 	once sync.Once
 	stop chan struct{}
@@ -1633,16 +1651,20 @@ type Singleton struct {
 // ErrSingletonHeld: another payer process holds the lock.
 var ErrSingletonHeld = errors.New("payout: another payer process is running (payer singleton lock is held)")
 
-// AcquireSingleton takes the lock or fails with ErrSingletonHeld. The lock
-// connection is probed every interval; when the probe fails (connection
-// lost = lock lost) Lost() is closed.
+// ErrSingletonLost: this process no longer holds the payer singleton lock.
+var ErrSingletonLost = errors.New("payout: the payer singleton lock is no longer held; stopping")
+
+// AcquireSingleton takes the lock or fails with ErrSingletonHeld, and
+// makes this store's signing / send transactions check it. The lock
+// connection is also probed every interval; a failed probe or check
+// closes Lost().
 func (s *Store) AcquireSingleton(ctx context.Context, interval time.Duration) (*Singleton, error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var ok bool
-	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtext('owner_payout_payer'), hashtext('singleton'))`).Scan(&ok); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, int64(singletonKey)).Scan(&ok); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -1651,6 +1673,10 @@ func (s *Store) AcquireSingleton(ctx context.Context, interval time.Duration) (*
 		return nil, ErrSingletonHeld
 	}
 	sg := &Singleton{conn: conn, lost: make(chan struct{}), stop: make(chan struct{})}
+	if err := conn.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&sg.pid); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
@@ -1663,24 +1689,53 @@ func (s *Store) AcquireSingleton(ctx context.Context, interval time.Duration) (*
 				return
 			case <-t.C:
 				pctx, cancel := context.WithTimeout(context.Background(), interval)
-				// The session lock lives exactly as long as this session.
 				var one int
 				err := conn.QueryRowContext(pctx, `SELECT 1`).Scan(&one)
 				cancel()
 				if err != nil {
-					sg.once.Do(func() { close(sg.lost) })
+					sg.markLost()
 					return
 				}
 			}
 		}
 	}()
+	s.mu.Lock()
+	s.singleton = sg
+	s.mu.Unlock()
 	return sg, nil
 }
 
-// Lost is closed when the lock connection fails.
+func (sg *Singleton) markLost() { sg.once.Do(func() { close(sg.lost) }) }
+
+// PID is the backend pid of the lock connection.
+func (sg *Singleton) PID() int { return sg.pid }
+
+// checkSingletonTx: inside a signing / send transaction, the lock
+// connection's backend still holds the payer singleton lock (pg_locks), so
+// a lost lock is noticed at once, not at the next probe.
+func (s *Store) checkSingletonTx(ctx context.Context, tx *sql.Tx) error {
+	s.mu.Lock()
+	sg := s.singleton
+	s.mu.Unlock()
+	if sg == nil {
+		return nil
+	}
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted
+		AND classid = 0 AND objid = $1 AND objsubid = 1 AND pid = $2)`, int64(singletonKey), sg.pid).Scan(&held); err != nil {
+		return err
+	}
+	if !held {
+		sg.markLost()
+		return ErrSingletonLost
+	}
+	return nil
+}
+
+// Lost is closed when the lock is known to be lost.
 func (sg *Singleton) Lost() <-chan struct{} { return sg.lost }
 
-// Alive reports that the lock is still held (as of the last probe).
+// Alive reports that the lock was held as of the last probe or check.
 func (sg *Singleton) Alive() bool {
 	select {
 	case <-sg.lost:
@@ -1693,6 +1748,6 @@ func (sg *Singleton) Alive() bool {
 // Release unlocks and closes the connection.
 func (sg *Singleton) Release() {
 	close(sg.stop)
-	_, _ = sg.conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(hashtext('owner_payout_payer'), hashtext('singleton'))`)
+	_, _ = sg.conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, int64(singletonKey))
 	_ = sg.conn.Close()
 }

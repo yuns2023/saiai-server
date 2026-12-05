@@ -273,13 +273,22 @@ const (
 	FreezeOperator        = "operator"
 )
 
-// FrozenCode extracts a known code from a stored frozen_reason.
+// freezePriority orders freeze codes, most serious first.
+var freezePriority = []string{FreezeDBRegressed, FreezeUntrustedSigner, FreezeStoredAttempt, FreezeNonceUnknown,
+	FreezeAnomalous, FreezeFeeAboveMax, FreezeWalletHistory, FreezeNoLiveIntent, FreezeOperator}
+
+// FrozenCode returns the most serious known code among every cause of a
+// stored frozen_reason ("code: detail | code: detail ..."), or "unknown".
 func FrozenCode(reason string) string {
-	code, _, _ := strings.Cut(reason, ":")
-	switch code {
-	case FreezeWalletHistory, FreezeNonceUnknown, FreezeAnomalous, FreezeStoredAttempt, FreezeFeeAboveMax,
-		FreezeDBRegressed, FreezeUntrustedSigner, FreezeNoLiveIntent, FreezeOperator:
-		return code
+	seen := map[string]bool{}
+	for _, part := range strings.Split(reason, " | ") {
+		code, _, _ := strings.Cut(strings.TrimSpace(part), ":")
+		seen[code] = true
+	}
+	for _, c := range freezePriority {
+		if seen[c] {
+			return c
+		}
 	}
 	return "unknown"
 }
@@ -382,8 +391,12 @@ func (e *Engine) checkWallet(ctx context.Context, ns *netState, key PayerKey) (b
 	}
 	ok, reason, err := ns.Chain.CheckWallet(ctx, key, view)
 	if err == nil && ok {
-		if rerr := e.rememberObserved(ctx, ns, key); rerr != nil {
+		rok, detail, rerr := e.rememberObserved(ctx, ns, key)
+		if rerr != nil {
 			return false, "", "", rerr
+		}
+		if !rok {
+			return false, FreezeDBRegressed, detail, nil
 		}
 	}
 	return ok, FreezeWalletHistory, reason, err
@@ -429,10 +442,10 @@ type historyObserver interface {
 
 // rememberObserved adds the ledger-known signatures the wallet history
 // scan saw on chain to the remembered set.
-func (e *Engine) rememberObserved(ctx context.Context, ns *netState, key PayerKey) error {
+func (e *Engine) rememberObserved(ctx context.Context, ns *netState, key PayerKey) (bool, string, error) {
 	ho, ok := ns.Chain.(historyObserver)
 	if !ok {
-		return nil
+		return true, "", nil
 	}
 	var fresh []string
 	for _, id := range ho.ObservedKnown(key.Address) {
@@ -441,16 +454,17 @@ func (e *Engine) rememberObserved(ctx context.Context, ns *netState, key PayerKe
 		}
 	}
 	if len(fresh) == 0 {
-		return nil
+		return true, "", nil
 	}
 	got, err := e.store.AnchorStatuses(ctx, ns.name, fresh)
 	if err != nil {
-		return err
+		return false, "", err
 	}
 	for _, id := range fresh {
 		st, found := got[id]
 		if !found {
-			continue // checkContinuity / the next wallet check decide
+			// The scan matched it to the ledger moments ago.
+			return false, "ledger-known attempt " + id + " seen on chain is gone", nil
 		}
 		status := ""
 		if st.Status == StatusPaid || st.Status == StatusRefunded {
@@ -458,7 +472,7 @@ func (e *Engine) rememberObserved(ctx context.Context, ns *netState, key PayerKe
 		}
 		ns.remember(id, st.RequestID, status)
 	}
-	return nil
+	return true, "", nil
 }
 
 func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
@@ -714,6 +728,9 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 		err = e.hookAfterPersist()
 	}
 	if err != nil {
+		if errors.Is(err, ErrSingletonLost) {
+			return err // nothing signed; this process stops, the next payer voids the stale claim
+		}
 		if nr, isNR := AsNotReady(err); isNR {
 			e.voidClaim(ctx, req, nr.Reason)
 			return nil

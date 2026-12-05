@@ -561,17 +561,56 @@ func TestSolanaStatusWithoutErrFieldIsAnError(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestSolanaTransactionWithoutTokenBalancesIsAnError(t *testing.T) {
+func TestSolanaIncompleteTransactionGoesToReview(t *testing.T) {
+	ctx := context.Background()
+	finalized := map[string]any{"context": map[string]any{"slot": 1}, "value": []any{map[string]any{"slot": 77, "err": nil, "confirmationStatus": "finalized"}}}
+	notFound := map[string]any{"context": map[string]any{"slot": 1}, "value": []any{nil}}
+	strip := func(field string) map[string]any {
+		tx := solTxResult(t, solReq(t), nil, -15_000_000, 15_000_000, false)
+		meta, ok := tx["meta"].(map[string]any)
+		require.True(t, ok)
+		switch field {
+		case "slot":
+			delete(tx, "slot")
+		case "slot0":
+			tx["slot"] = 0
+		default:
+			delete(meta, field)
+		}
+		return tx
+	}
+	for _, field := range []string{"slot", "slot0", "err", "fee", "preTokenBalances", "postTokenBalances"} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/late=%v", field, late), func(t *testing.T) {
+				f, c := solFake(t)
+				if late {
+					f.result("getSignatureStatuses", notFound)
+					f.result("getBlockHeight", 1001)
+				} else {
+					f.result("getSignatureStatuses", finalized)
+				}
+				f.result("getTransaction", strip(field))
+				out, err := c.Outcome(ctx, solReq(t), Intent{Sender: tSolPayer, EVMNonce: -1}, Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000})
+				require.NoError(t, err, "an incomplete detail is evidence for review, not a retry")
+				require.Equal(t, OutcomeInsufficient, out.Kind, out.Reason)
+				require.True(t, out.Review)
+			})
+		}
+	}
+	// RPC unavailable stays a retryable error.
 	f, c := solFake(t)
-	f.result("getSignatureStatuses", map[string]any{"context": map[string]any{"slot": 1},
-		"value": []any{map[string]any{"slot": 77, "err": nil, "confirmationStatus": "finalized"}}})
-	tx := solTxResult(t, solReq(t), nil, -15_000_000, 15_000_000, false)
-	meta, ok := tx["meta"].(map[string]any)
-	require.True(t, ok)
-	delete(meta, "preTokenBalances")
-	f.result("getTransaction", tx)
-	_, err := c.Outcome(context.Background(), solReq(t), Intent{Sender: tSolPayer, EVMNonce: -1}, Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000})
-	require.Error(t, err)
+	f.result("getSignatureStatuses", finalized)
+	f.on("getTransaction", func(json.RawMessage) (any, int) { return nil, 503 })
+	_, err := c.Outcome(ctx, solReq(t), Intent{Sender: tSolPayer, EVMNonce: -1}, Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000})
+	var ce *chain.RPCCallError
+	require.ErrorAs(t, err, &ce)
+}
+
+func TestFrozenCodePriority(t *testing.T) {
+	require.Equal(t, FreezeDBRegressed, FrozenCode("operator: x | wallet_history_mismatch: y | database_regressed: z"))
+	require.Equal(t, FreezeWalletHistory, FrozenCode("operator: x | wallet_history_mismatch: y"))
+	require.Equal(t, FreezeOperator, FrozenCode("operator: x"))
+	require.Equal(t, "unknown", FrozenCode("something else"))
 }
 
 func TestSolanaLateLedgerLookupSettlesOnlyExactSuccess(t *testing.T) {

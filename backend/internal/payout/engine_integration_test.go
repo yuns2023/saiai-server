@@ -218,6 +218,7 @@ type fakeChain struct {
 	identityErr  error
 	observe      bool // implement history observation (ObservedKnown)
 	observed     []string
+	extraSeen    []string // signatures the scan "matched to the ledger" in addition
 }
 
 func (c *fakeChain) ObservedKnown(string) []string {
@@ -286,6 +287,7 @@ func (c *fakeChain) CheckWallet(_ context.Context, _ payout.PayerKey, v payout.W
 	for id := range v.KnownTxIDs {
 		c.observed = append(c.observed, id)
 	}
+	c.observed = append(c.observed, c.extraSeen...)
 	c.mu.Unlock()
 	return c.walletOK, c.walletReason, c.walletErr
 }
@@ -1362,6 +1364,159 @@ func TestStoreFreezeKeepsEveryCause(t *testing.T) {
 	v1 := f.count(`SELECT state_version::int FROM owner_payout_chain_state WHERE network = 'arbitrum-one'`)
 	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkArbitrum, payout.FreezeDBRegressed+": attempt gone", ""))
 	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkArbitrum, payout.FreezeDBRegressed+": attempt gone again", ""))
+	// A new kind of cause is appended and bumps the version (an unfreeze
+	// that read v1 fails its compare-and-set); a repeated kind does neither.
 	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE network = 'arbitrum-one'
-		AND frozen_reason LIKE 'operator: maintenance | database_regressed: attempt gone' AND state_version = $1`, v1))
+		AND frozen_reason LIKE 'operator: maintenance | database_regressed: attempt gone' AND state_version = $1`, v1+1))
+	require.Error(t, f.store.Unfreeze(f.ctx, payout.NetworkArbitrum, "", int64(v1)))
+	g, err := f.store.ReadGate(f.ctx, payout.NetworkArbitrum)
+	require.NoError(t, err)
+	require.Equal(t, payout.FreezeDBRegressed, payout.FrozenCode(g.FrozenReason))
+}
+
+// manualRefund is the operator procedure documented in the PR body: under
+// the wallet → request → intent → quota lock order, record the attempt's
+// evidence (absent_proven) if needed, authorize, refund.
+func manualRefund(t *testing.T, f *fixture, id int64, note string, absentProven bool) error {
+	return manualRefundTx(t, f, id, note, absentProven, true)
+}
+
+func manualRefundTx(t *testing.T, f *fixture, id int64, note string, absentProven, authorize bool) error {
+	t.Helper()
+	tx, err := testDB.BeginTx(f.ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var owner, cents int64
+	var day string
+	if err := tx.QueryRowContext(f.ctx, `SELECT owner_user_id FROM owner_payout_requests WHERE id = $1`, id).Scan(&owner); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(f.ctx, `INSERT INTO owner_earning_wallets (user_id) VALUES ($1) ON CONFLICT DO NOTHING`, owner); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(f.ctx, `SELECT 1 FROM owner_earning_wallets WHERE user_id = $1 FOR UPDATE`, owner); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(f.ctx, `SELECT amount_cents, COALESCE(claimed_quota_day, quota_day)::text FROM owner_payout_requests
+		WHERE id = $1 FOR UPDATE`, id).Scan(&cents, &day); err != nil {
+		return err
+	}
+	if absentProven {
+		if _, err := tx.ExecContext(f.ctx, `UPDATE owner_payout_attempts SET state = 'absent_proven', finalized_at = clock_timestamp(),
+			outcome_evidence = '{"observed_finalized_block_height": 1200, "observed_finalized_slot": 1500,
+				"proof_window": {"from_slot": 900, "to_slot": 1500}, "sources": ["operator archive check"]}'::jsonb
+			WHERE intent_id IN (SELECT id FROM owner_payout_intents WHERE request_id = $1) AND state IN ('signed', 'broadcast', 'expired')`, id); err != nil {
+			return err
+		}
+	}
+	if authorize {
+		if _, err := tx.ExecContext(f.ctx, `UPDATE owner_payout_requests SET manual_refund_authorized_at = clock_timestamp(), manual_refund_note = $2
+			WHERE id = $1 AND manual_refund_note IS NULL`, id, note); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(f.ctx, `WITH e AS (
+			INSERT INTO owner_earning_entries (owner_user_id, kind, amount, reverses_entry_id)
+			SELECT owner_user_id, 'payout_refund', amount, payout_entry_id FROM owner_payout_requests WHERE id = $1 RETURNING id)
+		UPDATE owner_payout_requests SET status = 'refunded', refund_entry_id = (SELECT id FROM e), quota_state = 'released',
+			refunded_at = clock_timestamp() WHERE id = $1`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(f.ctx, `UPDATE owner_payout_intents SET state = 'closed', closed_at = clock_timestamp()
+		WHERE request_id = $1 AND state = 'active'`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(f.ctx, `UPDATE owner_payout_daily_quota SET committed_cents = committed_cents - $2
+		WHERE day = $1::date`, day, cents); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func TestManualRefundOfBlockedRequest(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	c.outcome = func(payout.Attempt) (payout.Outcome, error) {
+		return payout.Outcome{Kind: payout.OutcomeInsufficient, Review: true, Reason: "failed transaction with token balance changes"}, nil
+	}
+	e.Step(f.ctx)
+	require.True(t, f.req(id).AutoRefundBlocked)
+	// Automatic refund path: rejected.
+	c.outcome = func(payout.Attempt) (payout.Outcome, error) {
+		return payout.Outcome{Kind: payout.OutcomeFinalFailed, Fee: big.NewInt(1)}, nil
+	}
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusReview, f.req(id).Status)
+	// Evidence recorded but no authorization: the 142 trigger rejects it.
+	err := manualRefundTx(t, f, id, "", true, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "blocked from automatic refund")
+	// A note alone, while the attempt is neither failed nor absent_proven: rejected.
+	require.Error(t, manualRefund(t, f, id, "checked the chain by hand", false))
+	// An empty note: rejected.
+	require.Error(t, manualRefund(t, f, id, "   ", true))
+	// Authorized + proven absent: refunded.
+	require.NoError(t, manualRefund(t, f, id, "explorer + archive node: never landed", true))
+	r := f.req(id)
+	require.Equal(t, payout.StatusRefunded, r.Status)
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`))
+	_, err = testDB.ExecContext(f.ctx, `UPDATE owner_payout_requests SET manual_refund_note = 'changed' WHERE id = $1`, id)
+	require.Error(t, err)
+}
+
+func TestSingletonLossRefusesSignAndSend(t *testing.T) {
+	f := newFixture(t)
+	evmID := f.request(payout.NetworkArbitrum, 1500, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	e := engineFor(f, c, s, nil)
+	payout.SetTestHooks(e, nil, nil, func() error { panic("crash after persist") })
+	require.Panics(t, func() { e.Step(f.ctx) })
+	require.Equal(t, payout.StatusSigned, f.req(evmID).Status)
+
+	sg, err := f.store.AcquireSingleton(f.ctx, time.Hour) // the probe never fires in this test
+	require.NoError(t, err)
+	defer sg.Release()
+	_, err = testDB.ExecContext(f.ctx, `SELECT pg_terminate_backend($1)`, sg.PID())
+	require.NoError(t, err)
+	require.True(t, sg.Alive(), "the cached probe has not noticed yet")
+
+	// Send refused.
+	engineFor(f, c, s, nil).Step(f.ctx)
+	require.Empty(t, c.sent())
+	require.False(t, sg.Alive())
+	// Sign refused.
+	solID := f.request(payout.NetworkSolana, 1600, 0)
+	sc, ss := newFakeChain(payout.NetworkSolana), solSigner()
+	engineFor(f, sc, ss, nil).Step(f.ctx)
+	require.Equal(t, 0, ss.count())
+	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_payout_attempts a JOIN owner_payout_intents i ON i.id = a.intent_id WHERE i.request_id = $1`, solID))
+}
+
+func TestEngineObservedSignatureMissingFreezes(t *testing.T) {
+	f := newFixture(t)
+	f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	c.observe = true
+	c.extraSeen = []string{b58("a-signature-the-ledger-no-longer-has") + b58("x")}
+	engineFor(f, c, s, nil).Step(f.ctx)
+	require.True(t, f.frozen(payout.NetworkSolana))
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE network = 'solana-mainnet' AND frozen_reason LIKE 'database_regressed:%'`))
+	require.Equal(t, 0, s.count())
+}
+
+func TestEngineAttemptChangedBeforeSendIsNotSent(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	e := engineFor(f, c, s, nil)
+	payout.SetSendHook(e, func(_, attID int64) {
+		f.exec(`UPDATE owner_payout_attempts SET state = 'expired', finalized_at = clock_timestamp(),
+			outcome_evidence = '{"by": "another writer"}'::jsonb WHERE id = $1`, attID)
+	})
+	e.Step(f.ctx)
+	require.Empty(t, c.sent(), "an attempt made expired/final before the send is never sent")
+	require.Equal(t, payout.AttemptExpired, f.attempts(id)[0].State)
 }
