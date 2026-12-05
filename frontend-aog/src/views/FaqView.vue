@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import CommunityLink from '@/components/CommunityLink.vue'
 import PublicLayout from '@/components/PublicLayout.vue'
 import { EARNING_FREEZE_DAYS, OWNER_SHARE_PERCENT } from '@/lib/siteFacts'
+import { useAppStore } from '@/stores/app'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const app = useAppStore()
 
 /** Earnings answer reuses the single source for the share and the hold. */
 const money = { share: OWNER_SHARE_PERCENT, days: EARNING_FREEZE_DAYS }
 
+/** q1 explains the error messages a buyer sees in the terminal: its answer also points to the group (when set). */
 const userQa = [
   { q: 'faq.q1', a: 'faq.a1' },
   { q: 'faq.q2', a: 'faq.a2' },
@@ -30,7 +34,13 @@ const ownerQa = [
         <dl class="mt-1">
           <div v-for="item in userQa" :key="item.q" class="border-b border-rule-soft py-4">
             <dt class="text-sm font-medium text-ink">{{ t(item.q) }}</dt>
-            <dd class="mt-1.5 text-sm leading-relaxed text-ink-2">{{ t(item.a, money) }}</dd>
+            <dd class="mt-1.5 text-sm leading-relaxed text-ink-2">
+              {{ t(item.a, money) }}<template v-if="item.q === 'faq.q1' && app.communityUrl">{{ locale === 'zh' ? '' : ' ' }}<CommunityLink kind="faqErrors" /></template>
+            </dd>
+          </div>
+          <div v-if="app.communityUrl" class="border-b border-rule-soft py-4" data-testid="faq-help">
+            <dt class="text-sm font-medium text-ink">{{ t('community.faqQ') }}</dt>
+            <dd class="mt-1.5 text-sm leading-relaxed text-ink-2"><CommunityLink kind="faqA" /></dd>
           </div>
         </dl>
       </section>

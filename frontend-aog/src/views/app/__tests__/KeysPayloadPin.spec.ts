@@ -74,6 +74,14 @@ function numberInputs(form: DOMWrapper<Element>) {
   return form.findAll('input[type=number]')
 }
 
+/** Disable / Enable and Delete live in the key row's More menu: open it, then pick the item. */
+async function menuItem(w: VueWrapper, label: string | RegExp): Promise<DOMWrapper<Element>> {
+  await w.get('button[aria-haspopup=menu]').trigger('click')
+  const item = w.findAll('[role=menuitem]').find((b) => (typeof label === 'string' ? b.text() === label : label.test(b.text())))
+  if (!item) throw new Error(`no menu item ${label}`)
+  return item
+}
+
 describe('KeysView request bodies (pinned)', () => {
   it('create with only a name on a fixed-price group sends { name, group_id }', async () => {
     const w = await mountKeys()
@@ -181,7 +189,7 @@ describe('KeysView request bodies (pinned)', () => {
 
   it('a status toggle still resends both IP lists only', async () => {
     const w = await mountKeys([key()])
-    await w.findAll('button').find((b) => b.text() === 'Disable')!.trigger('click')
+    await (await menuItem(w, 'Disable')).trigger('click')
     await flushPromises()
     expect(api.update.mock.calls[0][1]).toStrictEqual({ status: 'inactive', ip_whitelist: ['1.2.3.4'], ip_blacklist: [] })
   })

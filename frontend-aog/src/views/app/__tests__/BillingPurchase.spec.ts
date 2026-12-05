@@ -4,7 +4,9 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import type { RedeemPurchase, RedeemPurchaseOverview } from '@/api'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import type { PublicSettings } from '@/types'
 
 const purchaseApi = vi.hoisted(() => ({ overview: vi.fn(), purchase: vi.fn(), revoke: vi.fn() }))
 const history = vi.hoisted(() => vi.fn())
@@ -377,3 +379,29 @@ describe('BillingView buy a redeem code', () => {
   })
 })
 
+
+describe('BillingView community link', () => {
+  beforeEach(() => {
+    purchaseApi.overview.mockReset().mockResolvedValue(overview(false))
+    history.mockReset().mockResolvedValue([])
+  })
+
+  it('says members in the Telegram group can top up, only when the link is set', async () => {
+    const w = await mountView()
+    const app = useAppStore()
+    for (const v of [undefined, '', 'http://t.me/x', 'https://u@t.me/x']) {
+      app.settings = (v === undefined ? {} : { community_url: v }) as PublicSettings
+      await flushPromises()
+      expect(w.find('[data-testid=community-topup]').exists(), String(v)).toBe(false)
+      expect(w.find('a[href*="t.me"]').exists()).toBe(false)
+    }
+    app.settings = { community_url: 'https://t.me/ccyou' } as PublicSettings
+    await flushPromises()
+    const line = w.get('[data-testid=community-topup]')
+    expect(line.text()).toBe('不方便充值？Telegram 群里有人可以代充。')
+    expect(line.get('a').attributes()).toMatchObject({ href: 'https://t.me/ccyou', target: '_blank', rel: 'noopener noreferrer' })
+    i18n.global.locale.value = 'en'
+    await flushPromises()
+    expect(w.get('[data-testid=community-topup]').text()).toBe("Can't top up yourself? Members in our Telegram group can top up for you.")
+  })
+})

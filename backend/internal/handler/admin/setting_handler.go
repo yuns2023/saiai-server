@@ -224,6 +224,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ClientSetupCommand:                   settings.ClientSetupCommand,
 		AITPInstallCodeEnabled:               settings.AITPInstallCodeEnabled,
 		StatusPageEnabled:                    settings.StatusPageEnabled,
+		CommunityURL:                         settings.CommunityURL,
 	})
 }
 
@@ -361,6 +362,8 @@ type UpdateSettingsRequest struct {
 	AITPInstallCodeEnabled *bool `json:"aitp_install_code_enabled"`
 	// Public status page switch; nil = keep the stored value.
 	StatusPageEnabled *bool `json:"status_page_enabled"`
+	// Community link (Telegram group, https only, "" clears); nil = keep the stored value.
+	CommunityURL *string `json:"community_url"`
 }
 
 // UpdateSettings 更新系统设置
@@ -764,6 +767,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if req.StatusPageEnabled != nil {
 		statusPageEnabled = *req.StatusPageEnabled
 	}
+	communityURL := previousSettings.CommunityURL
+	if req.CommunityURL != nil {
+		normalized, err := service.NormalizeCommunityURL(*req.CommunityURL)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		communityURL = normalized
+	}
 
 	settings := &service.SystemSettings{
 		RegistrationEnabled:              req.RegistrationEnabled,
@@ -842,6 +854,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AITPInstallCodeEnabled:      aitpInstallCodeEnabled,
 		StatusPageEnabled:           statusPageEnabled,
 		StatusPageEnabledWrite:      req.StatusPageEnabled != nil,
+		CommunityURL:                communityURL,
+		CommunityURLWrite:           req.CommunityURL != nil,
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled
@@ -992,6 +1006,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ClientSetupCommand:                   updatedSettings.ClientSetupCommand,
 		AITPInstallCodeEnabled:               updatedSettings.AITPInstallCodeEnabled,
 		StatusPageEnabled:                    updatedSettings.StatusPageEnabled,
+		CommunityURL:                         updatedSettings.CommunityURL,
 	})
 }
 
@@ -1127,6 +1142,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.StatusPageEnabled != after.StatusPageEnabled {
 		changed = append(changed, "status_page_enabled")
+	}
+	if before.CommunityURL != after.CommunityURL {
+		changed = append(changed, "community_url")
 	}
 	if before.SiteLogo != after.SiteLogo {
 		changed = append(changed, "site_logo")

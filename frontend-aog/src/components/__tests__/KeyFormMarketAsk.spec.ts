@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { type DOMWrapper, enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import KeyForm, { type KeyFormValue } from '../KeyForm.vue'
@@ -92,6 +92,14 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
   })
 })
 
+/** Disable / Enable and Delete live in the key row's More menu: open it, then pick the item. */
+async function menuItem(w: VueWrapper, label: string | RegExp): Promise<DOMWrapper<Element>> {
+  await w.get('button[aria-haspopup=menu]').trigger('click')
+  const item = w.findAll('[role=menuitem]').find((b) => (typeof label === 'string' ? b.text() === label : label.test(b.text())))
+  if (!item) throw new Error(`no menu item ${label}`)
+  return item
+}
+
 describe('KeysView 最高价 presence on save', () => {
   async function mountKeys(items: ApiKey[]) {
     api.list.mockResolvedValue({ items, page: 1, pages: 1, total: items.length })
@@ -149,7 +157,7 @@ describe('KeysView 最高价 presence on save', () => {
     expect(w.get('[data-testid=key-cap-shown]').text()).toBe('最高价 0.15 倍过低（最低 0.20 倍），请调高')
     const notify = vi.spyOn(useAppStore(), 'notify')
     api.update.mockRejectedValueOnce({ status: 400, reason: 'MARKET_CAP_BELOW_MIN', message: 'x', metadata: { min: '0.2000' } })
-    await w.findAll('button').find((b) => b.text() === '停用')!.trigger('click')
+    await (await menuItem(w, '停用')).trigger('click')
     await flushPromises()
     expect(notify).toHaveBeenLastCalledWith('error', '最高价不能低于这个套餐的最低价 0.20。')
   })
@@ -159,7 +167,7 @@ describe('KeysView 最高价 presence on save', () => {
     await w.findAll('button').find((b) => b.text() === '编辑')!.trigger('click')
     // Another session lowered the cap to 0.30; the toggle answer brings that key object into the list.
     api.update.mockResolvedValueOnce(key({ market_max_rate: '0.3000', status: 'inactive' }))
-    await w.findAll('button').find((b) => b.text() === '停用')!.trigger('click')
+    await (await menuItem(w, '停用')).trigger('click')
     await flushPromises()
     api.update.mockResolvedValueOnce(key({ market_max_rate: '0.3000', name: 'renamed' }))
     await w.find('form input[maxlength="100"]').setValue('renamed')

@@ -127,6 +127,8 @@ export interface SystemSettings {
   aitp_install_code_enabled: boolean
   // Public status page GET /api/v1/status (default off = 404)
   status_page_enabled: boolean
+  // Community link (Telegram group) shown on ccyou; https only, '' = hidden
+  community_url: string
   // Hosted self-onboarding (users submit their own Claude setup-token account; admin approves)
   hosted_self_onboard_enabled: boolean
   /** Proxy used to exchange the code when the applicant gives none; 0 = none (then the applicant must give one). */
@@ -233,6 +235,7 @@ export interface UpdateSettingsRequest {
   client_setup_command?: string
   aitp_install_code_enabled?: boolean
   status_page_enabled?: boolean
+  community_url?: string
   hosted_self_onboard_enabled?: boolean
   hosted_self_onboard_exchange_proxy_id?: number
   hosted_self_fee_rate?: number

@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
+import CommunityLink from '@/components/CommunityLink.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import Pager from '@/components/Pager.vue'
@@ -702,6 +703,8 @@ onUnmounted(() => {
         </div>
       </Transition>
     </div>
+
+    <p v-if="app.communityUrl" class="mt-4 text-sm text-ink-2"><CommunityLink kind="topup" /></p>
 
     <div class="mt-8 grid gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <!-- Redeem -->

@@ -1234,6 +1234,26 @@
               <StatusNoticeSettings class="mt-4 border-t border-gray-200 pt-4 dark:border-dark-700" />
             </div>
 
+            <!-- Community link (Telegram group) shown on ccyou where a buyer gets stuck -->
+            <div>
+              <label for="community-url" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                {{ t('admin.settings.site.communityUrl') }}
+              </label>
+              <input
+                id="community-url"
+                v-model="form.community_url"
+                type="url"
+                inputmode="url"
+                maxlength="512"
+                class="input"
+                placeholder="https://t.me/..."
+                data-testid="community-url"
+              />
+              <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.settings.site.communityUrlHint') }}
+              </p>
+            </div>
+
             <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
               <div>
                 <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -2032,6 +2052,7 @@ const form = reactive<SettingsForm>({
   client_setup_command: '',
   aitp_install_code_enabled: false,
   status_page_enabled: false,
+  community_url: '',
   hosted_self_onboard_enabled: false,
   hosted_self_onboard_exchange_proxy_id: 0,
   hosted_self_fee_rate: 0.1,
@@ -2066,6 +2087,15 @@ const statusPageLastRead = ref(false)
 function rememberStatusPage() {
   statusPageLastRead.value = form.status_page_enabled
 }
+// The community link as last returned by the server: a save sends it only when edited here.
+const communityUrlLastRead = ref('')
+function rememberCommunityUrl() {
+  communityUrlLastRead.value = (form.community_url ?? '').trim()
+}
+function communityUrlChange(): Partial<Pick<SettingsForm, 'community_url'>> {
+  const value = (form.community_url ?? '').trim()
+  return value !== communityUrlLastRead.value ? { community_url: value } : {}
+}
 const marketFreePricingLastRead = ref(false)
 function rememberMarketNumbers() {
   for (const key of MARKET_NUMBER_KEYS) marketLastRead[key] = form[key]
@@ -2083,6 +2113,7 @@ function marketChanges(): Partial<Pick<SettingsForm, MarketNumberKey | 'market_e
 }
 rememberMarketNumbers()
 rememberStatusPage()
+rememberCommunityUrl()
 
 /** Each market number: label and whether the server would accept it (0 is a value: cut rate and freeze days may be 0). */
 function marketFieldChecks(): Array<{ key: MarketNumberKey; label: string; ok: boolean }> {
@@ -2347,6 +2378,7 @@ async function loadSettings() {
     rememberHostedNumbers()
     rememberMarketNumbers()
     rememberStatusPage()
+    rememberCommunityUrl()
     settingsLoaded.value = true
     form.smtp_password = ''
     form.turnstile_secret_key = ''
@@ -2423,6 +2455,14 @@ function validateUrlSettings(): boolean {
   return false
 }
 
+/** The community link, when edited: https only (the server checks the rest and answers with the reason). */
+function validateCommunityUrl(): boolean {
+  const value = communityUrlChange().community_url
+  if (value === undefined || value === '' || /^https:\/\/[^\s/\\]/.test(value)) return true
+  appStore.showError(t('admin.settings.site.communityUrlInvalid'))
+  return false
+}
+
 /** Each hosted number field: its label and whether the backend would accept its current value on its own. */
 function hostedFieldChecks(): Array<{ key: HostedNumberKey; label: string; ok: boolean }> {
   const int = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max
@@ -2480,6 +2520,7 @@ async function saveSettings() {
     return
   }
   if (!validateUrlSettings()) return
+  if (!validateCommunityUrl()) return
   if (!validateHostedSelfOnboard()) return
   if (!validateMarket()) return
 
@@ -2583,6 +2624,8 @@ async function saveSettings() {
       aitp_install_code_enabled: form.aitp_install_code_enabled,
       // Only when edited here: the server keeps an omitted switch (a stale tab never writes it back).
       ...(form.status_page_enabled !== statusPageLastRead.value ? { status_page_enabled: form.status_page_enabled } : {}),
+      // Same for the community link: an untouched field is never sent, so it is never cleared by a save.
+      ...communityUrlChange(),
       hosted_self_onboard_enabled: form.hosted_self_onboard_enabled,
       hosted_self_onboard_exchange_proxy_id: form.hosted_self_onboard_exchange_proxy_id,
       hosted_self_fee_rate: form.hosted_self_fee_rate,
@@ -2603,6 +2646,7 @@ async function saveSettings() {
     rememberHostedNumbers()
     rememberMarketNumbers()
     rememberStatusPage()
+    rememberCommunityUrl()
     form.smtp_password = ''
     form.turnstile_secret_key = ''
     form.linuxdo_connect_client_secret = ''

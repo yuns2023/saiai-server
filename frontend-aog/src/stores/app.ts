@@ -36,6 +36,8 @@ export const useAppStore = defineStore('app', () => {
   const aitpInstallCodeEnabled = computed(() => settings.value?.aitp_install_code_enabled === true)
   /** Public status page switch; anything but true (missing, old server) hides the link. */
   const statusPageEnabled = computed(() => settings.value?.status_page_enabled === true)
+  /** Community link (Telegram group): only a plain https URL is linked; anything else (absent, '', other schemes) shows nothing. */
+  const communityUrl = computed(() => safeCommunityUrl(settings.value?.community_url))
 
   async function loadSettings(force = false): Promise<PublicSettings | null> {
     if (settings.value && !force) return settings.value
@@ -77,12 +79,43 @@ export const useAppStore = defineStore('app', () => {
     apiBaseUrl,
     aitpInstallCodeEnabled,
     statusPageEnabled,
+    communityUrl,
     loadSettings,
     notify,
     dismiss,
     setTheme
   }
 })
+
+/**
+ * Defense in depth over the server's own check (service.NormalizeCommunityURL, same rules and the same
+ * shared case list): at most 512 UTF-8 bytes; no spaces, control or invisible characters (zero-width, bidi
+ * marks, line/paragraph separators, BOM, soft hyphen — refused before trimming) or backslashes; literal
+ * "https://", then a non-empty authority without "@"; a host that is ASCII letters, digits, "-" and "." once
+ * the browser has converted it, and not an IP address; a port, when given, of 1-65535. Returns the value as
+ * stored (ASCII white space trimmed), or null.
+ */
+const COMMUNITY_URL_BAD_CHAR = /[\s\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028\u2029\ufeff\\]/
+const COMMUNITY_URL_INVISIBLE = /[\u00ad\u200b-\u200f\u2028\u2029\ufeff]/
+export function safeCommunityUrl(raw: unknown): string | null {
+  // Invisible characters anywhere in the raw value (before trimming: String.trim drops U+FEFF / U+2028),
+  // then only ASCII white space is trimmed, as on the server.
+  if (typeof raw !== 'string' || COMMUNITY_URL_INVISIBLE.test(raw)) return null
+  const v = raw.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '')
+  if (!v || new TextEncoder().encode(v).length > 512 || COMMUNITY_URL_BAD_CHAR.test(v) || !v.startsWith('https://')) return null
+  const authority = v.slice('https://'.length).split(/[/?#]/, 1)[0]
+  if (!authority || authority.includes('@')) return null
+  try {
+    const u = new URL(v)
+    if (u.protocol !== 'https:' || u.username || u.password || !/^[A-Za-z0-9.-]+$/.test(u.hostname)) return null
+    // No IP hosts: every IPv4 form the browser accepts ends up as dotted digits here.
+    if (/^[0-9.]+$/.test(u.hostname)) return null
+    if (u.port && !(Number(u.port) >= 1 && Number(u.port) <= 65535)) return null
+    return v
+  } catch {
+    return null
+  }
+}
 
 function readTheme(): ThemePref {
   const saved = localStorage.getItem(THEME_KEY)

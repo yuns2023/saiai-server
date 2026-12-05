@@ -7,10 +7,10 @@ import type { PublicSettings } from '@/types'
 import { EARNING_FREEZE_DAYS, OWNER_SHARE_PERCENT } from '@/lib/siteFacts'
 import FaqView from '../FaqView.vue'
 
-function mountFaq() {
+function mountFaq(extra: Partial<PublicSettings> = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
-  useAppStore().settings = { site_name: 'CCYou.dev' } as PublicSettings
+  useAppStore().settings = { site_name: 'CCYou.dev', ...extra } as PublicSettings
   return mount(FaqView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
 }
 
@@ -50,6 +50,36 @@ describe('FaqView', () => {
       i18n.global.locale.value = locale
       expect(mountFaq().text()).not.toMatch(FORBIDDEN)
     }
+  })
+
+  it('without a community link: no help question and no group line under the error answer', () => {
+    for (const extra of [{}, { community_url: '' }, { community_url: 'http://t.me/x' }]) {
+      const w = mountFaq(extra)
+      expect(w.find('[data-testid=faq-help]').exists()).toBe(false)
+      expect(w.find('main').findAll('a')).toHaveLength(0)
+      expect(w.find('main').text()).not.toMatch(/Telegram/)
+    }
+  })
+
+  it('with a community link: a "Where can I get help?" answer and a line under the error-message answer', () => {
+    const url = 'https://t.me/ccyou'
+    const w = mountFaq({ community_url: url })
+    expect(w.findAll('dt')).toHaveLength(7)
+    const help = w.get('[data-testid=faq-help]')
+    expect(help.get('dt').text()).toBe('Where can I get help?')
+    expect(help.get('dd').text()).toBe('Ask in our Telegram group.')
+    const errors = w.findAll('dl div').find((d) => /No available accounts/.test(d.find('dt').text()))!
+    expect(errors.get('dd').text()).toMatch(/retry in a few minutes\. Still stuck\? Ask in our Telegram group\.$/)
+    for (const a of w.find('main').findAll('a')) {
+      expect(a.attributes('href')).toBe(url)
+      expect(a.attributes('target')).toBe('_blank')
+      expect(a.attributes('rel')).toBe('noopener noreferrer')
+    }
+    expect(w.find('main').findAll('a')).toHaveLength(2)
+    i18n.global.locale.value = 'zh'
+    expect(mountFaq({ community_url: url }).get('[data-testid=faq-help] dt').text()).toBe('在哪里可以得到帮助？')
+    const zhErrors = mountFaq({ community_url: url }).findAll('dl div')[0].get('dd').text()
+    expect(zhErrors).toMatch(/再重试。还是不行？到 Telegram 群里问问。$/)
   })
 
   it('has no CJK in the English page body', () => {

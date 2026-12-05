@@ -5949,6 +5949,9 @@ export default {
         aitpInstallCode: 'Key 页面使用一次性安装码',
         aitpInstallCodeHint:
           '开启后，新版用户界面（AOG）的 Key 页面显示一条一次性短命令（10 分钟内有效，只能使用一次），完整命令仍可展开使用。需要上面的 API 端点地址填写为有效的 http(s) 地址，否则无法生成安装码。',
+        communityUrl: '社群链接（Telegram）',
+        communityUrlInvalid: '社群链接必须以 https:// 开头（或留空）。',
+        communityUrlHint: '仅限 https；留空则 ccyou 不显示该链接。显示在新用户界面（AOG）的注册页、充值页、常见问题和页脚。',
         statusPage: '公开状态页',
         statusPageHint:
           '开启后，/status 页面和 GET /api/v1/status 按自由定价套餐显示当前能否接入新设备（不显示数量、价格或账号信息）。关闭时该地址返回 404。',

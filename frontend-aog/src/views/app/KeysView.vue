@@ -4,9 +4,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ConnectPanel from '@/components/ConnectPanel.vue'
-import CopyButton from '@/components/CopyButton.vue'
 import Icon from '@/components/Icon.vue'
 import KeyForm, { type KeyFormError, type KeyFormValue } from '@/components/KeyForm.vue'
+import KeyMoreMenu from '@/components/KeyMoreMenu.vue'
 import Pager from '@/components/Pager.vue'
 import { groupsApi, keysApi } from '@/api'
 import { errorMessage, type ApiError } from '@/api/client'
@@ -160,6 +160,13 @@ async function loadKeys(p = page.value): Promise<void> {
   page.value = list.page || p
   pages.value = list.pages || 1
   total.value = list.total || 0
+  keepRevealed()
+}
+
+/** A shown full key stays shown only while its row is on the page (another page or a deleted key forgets it). */
+function keepRevealed(): void {
+  const listed = new Set(keys.value.map((k) => k.id))
+  if ([...revealed.value].some((id) => !listed.has(id))) revealed.value = new Set([...revealed.value].filter((id) => listed.has(id)))
 }
 
 async function load(): Promise<void> {
@@ -211,8 +218,8 @@ async function create(v: KeyFormValue): Promise<void> {
     if (!keys.value.some((k) => k.id === key.id)) keys.value = [key, ...keys.value]
     creating.value = false
     justCreated.value = key.id
+    // 接入 shows what is needed; the full key stays hidden (it is in the 更多 menu).
     connecting.value = key.id
-    revealed.value = new Set([...revealed.value, key.id])
     // Awaited: the route change scrolls to the top, which must not undo the focus below.
     if (route.query.new) await Promise.resolve(router.replace({ query: {} })).catch(() => undefined)
     app.notify('ok', t('keys.created'))
@@ -281,6 +288,7 @@ async function confirmDelete(): Promise<void> {
     await keysApi.remove(k.id)
     noteWrite(k.id, null)
     keys.value = keys.value.filter((x) => x.id !== k.id)
+    keepRevealed()
     await loadKeys(keys.value.length || page.value === 1 ? page.value : page.value - 1).catch(() => undefined)
     toDelete.value = null
     app.notify('ok', t('keys.deleted', { name: k.name }))
@@ -375,12 +383,15 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
               </p>
             </div>
 
-            <div class="flex min-w-0 items-center gap-2">
-              <code class="min-w-0 truncate font-mono text-xs text-ink-2">{{ revealed.has(k.id) ? k.key : maskKey(k.key) }}</code>
-              <button type="button" class="shrink-0 text-ink-3 hover:text-ink" :aria-label="revealed.has(k.id) ? t('keys.hide') : t('keys.show')" @click="reveal(k.id)">
-                <Icon :name="revealed.has(k.id) ? 'eyeOff' : 'eye'" :size="16" />
-              </button>
-              <CopyButton :value="k.key" small class="shrink-0" />
+            <div class="min-w-0">
+              <code v-if="!revealed.has(k.id)" class="block min-w-0 truncate font-mono text-xs text-ink-2" data-testid="key-masked">{{ maskKey(k.key) }}</code>
+              <template v-else>
+                <code class="block min-w-0 break-all font-mono text-xs text-ink" data-testid="key-full">{{ k.key }}</code>
+                <i18n-t keypath="keyMenu.fullKeyNote" tag="p" scope="global" class="mt-1 text-xs text-ink-3" data-testid="key-full-note">
+                  <template #lookup><RouterLink to="/key-usage">{{ t('keyMenu.lookup') }}</RouterLink></template>
+                  <template #connect>{{ t('keys.connect') }}</template>
+                </i18n-t>
+              </template>
             </div>
 
             <dl class="grid grid-cols-2 gap-x-4 text-xs md:block md:space-y-0.5">
@@ -399,14 +410,12 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
             </dl>
 
             <div class="flex flex-wrap items-center gap-1 md:justify-end">
-              <button type="button" class="btn btn-sm" :class="connecting === k.id ? 'btn-primary' : 'btn-line'" :aria-expanded="connecting === k.id" @click="openRow('connect', k.id)">
+              <button type="button" class="btn btn-primary btn-sm" :aria-expanded="connecting === k.id" :data-testid="`key-connect-${k.id}`" @click="openRow('connect', k.id)">
                 {{ t('keys.connect') }}
+                <Icon name="chevronDown" :size="14" class="transition-transform" :class="connecting === k.id && 'rotate-180'" />
               </button>
               <button type="button" class="btn btn-quiet btn-sm" :aria-expanded="editing === k.id" @click="openRow('edit', k.id)">{{ t('common.edit') }}</button>
-              <button v-if="k.status === 'active' || k.status === 'inactive'" type="button" class="btn btn-quiet btn-sm" @click="toggle(k)">
-                {{ k.status === 'active' ? t('keys.disable') : t('keys.enable') }}
-              </button>
-              <button type="button" class="btn btn-quiet btn-sm !text-seal hover:!bg-seal-wash" @click="toDelete = k">{{ t('common.delete') }}</button>
+              <KeyMoreMenu :api-key="k" :revealed="revealed.has(k.id)" @reveal="reveal(k.id)" @toggle="toggle(k)" @delete="toDelete = k" />
             </div>
           </div>
 

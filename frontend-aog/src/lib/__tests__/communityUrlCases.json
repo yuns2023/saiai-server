@@ -1,0 +1,106 @@
+{
+  "_comment": "community_url cases shared by backend (service.NormalizeCommunityURL) and frontend-aog (safeCommunityUrl). Both tests read this file; add a case here and both sides must agree. Length cases (512/513 bytes, multibyte) are generated in each test.",
+  "accept": [
+    {
+      "in": "https://t.me/ccyou_dev",
+      "want": "https://t.me/ccyou_dev"
+    },
+    {
+      "in": "  https://t.me/+AbC-dEf_123  ",
+      "want": "https://t.me/+AbC-dEf_123"
+    },
+    {
+      "in": "https://t.me/ccyou?start=x#top",
+      "want": "https://t.me/ccyou?start=x#top"
+    },
+    {
+      "in": "https://example.com:8443/group",
+      "want": "https://example.com:8443/group"
+    },
+    {
+      "in": "https://t.me:443/ccyou",
+      "want": "https://t.me:443/ccyou"
+    },
+    {
+      "in": "https://T.ME/ccyou",
+      "want": "https://T.ME/ccyou"
+    },
+    {
+      "in": "https://xn--bcher-kva.example/g",
+      "want": "https://xn--bcher-kva.example/g"
+    },
+    {
+      "in": "https://b\u00fccher.example/g",
+      "want": "https://b\u00fccher.example/g"
+    },
+    {
+      "in": "https://t.me",
+      "want": "https://t.me"
+    },
+    {
+      "in": "https://t.me/a@b",
+      "want": "https://t.me/a@b"
+    },
+    {
+      "in": " \t https://t.me/ccyou \r\n",
+      "want": "https://t.me/ccyou"
+    }
+  ],
+  "reject": [
+    "http://t.me/ccyou",
+    "HTTPS://t.me/ccyou",
+    "javascript:alert(1)",
+    "javascript://t.me/%0aalert(1)",
+    "data:text/html,<b>x</b>",
+    "mailto:a@b.c",
+    "//t.me/ccyou",
+    "t.me/ccyou",
+    "https://user@t.me/ccyou",
+    "https://user:pw@t.me/ccyou",
+    "https://@t.me/g",
+    "https://t.me\\@evil.example/x",
+    "https:///x",
+    "https://",
+    "https://?q",
+    "https://#f",
+    "https://:443/x",
+    "https://t.me:65536/group",
+    "https://t.me:0/g",
+    "https://t.me:abc/g",
+    "https://t.me:-1/g",
+    "https://t.me\uff0fgroup",
+    "https://[::1]/x",
+    "https://my_host.example/x",
+    "https://t.me/cc you",
+    "https://t.me/cc\tyou",
+    "https://t.me/cc\nyou",
+    "https://t.me/cc\u00a0you",
+    "https://t.me/cc\u200byou",
+    "https://t.me/cc\u200eyou",
+    "https://t.me/cc\u200fyou",
+    "https://t.me/cc\u2028you",
+    "https://t.me/cc\u2029you",
+    "https://t.me/cc\ufeffyou",
+    "https://t.me/cc\u00adyou",
+    "https://t.me/cc\u0000you",
+    "https://t.me/cc\u007fyou",
+    "https://t.me/cc\u0085you",
+    "https://999.999.999.999/g",
+    "https://1.2.3/g",
+    "https://1.2.3.4/g",
+    "https://127.1/g",
+    "https://0x7f.1/g",
+    "https://t.me.0x1/g",
+    "https://example.123/g",
+    "https://t.me/x\ufeff",
+    "\ufeffhttps://t.me/x",
+    "\u2028https://t.me/x",
+    "https://t.me/x\u2029",
+    "https://t.me/x\u200b",
+    "\u200ehttps://t.me/x",
+    "\u00adhttps://t.me/x",
+    "https://t.me/x\u00a0",
+    "\u00a0https://t.me/x",
+    "https://t.me/x\u0085"
+  ]
+}

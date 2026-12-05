@@ -186,6 +186,8 @@ export interface PublicSettings {
   aitp_install_code_enabled?: boolean
   /** Public /status page is linked (absent on older servers = off). */
   status_page_enabled?: boolean
+  /** Community link (Telegram group); '' or absent (older servers) = shown nowhere. */
+  community_url?: string
   version: string
 }
 

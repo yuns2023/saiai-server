@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import CommunityLink from '@/components/CommunityLink.vue'
 import PrefsMenu from '@/components/PrefsMenu.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -50,6 +51,7 @@ const year = new Date().getFullYear()
           <RouterLink to="/terms">{{ t('terms.footerLink') }}</RouterLink>
           <RouterLink to="/faq">{{ t('faq.footerLink') }}</RouterLink>
           <RouterLink v-if="app.statusPageEnabled" to="/status">{{ t('status.footerLink') }}</RouterLink>
+          <CommunityLink kind="link" />
           <a :href="AITP_URL" target="_blank" rel="noopener noreferrer">{{ t('landing.aitpGithub') }}</a>
           <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('landing.docs') }}</a>
           <span v-if="contact" class="min-w-0 [overflow-wrap:anywhere]">{{ t('landing.contact') }} {{ contact }}</span>

@@ -127,6 +127,8 @@ type SystemSettings struct {
 	// One-time AITP install codes on the Key page (default off).
 	AITPInstallCodeEnabled bool `json:"aitp_install_code_enabled"`
 	StatusPageEnabled      bool `json:"status_page_enabled"`
+	// Community link (Telegram group, https only); "" = hidden.
+	CommunityURL string `json:"community_url"`
 }
 
 type DefaultSubscriptionSetting struct {
@@ -167,6 +169,7 @@ type PublicSettings struct {
 	MaintenanceMessage               string           `json:"maintenance_message"`
 	AITPInstallCodeEnabled           bool             `json:"aitp_install_code_enabled"`
 	StatusPageEnabled                bool             `json:"status_page_enabled"`
+	CommunityURL                     string           `json:"community_url"`
 	Version                          string           `json:"version"`
 }
 

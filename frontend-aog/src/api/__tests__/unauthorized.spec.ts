@@ -102,7 +102,7 @@ describe('session expiry on public pages', () => {
     localStorage.clear()
   })
 
-  for (const [path, stays] of [['/status', true], ['/status/', true], ['/keys', false]] as const) {
+  for (const [path, stays] of [['/status', true], ['/status/', true], ['/terms', true], ['/faq', true], ['/faq/', true], ['/keys', false], ['/billing', false]] as const) {
     it(`${path}: ${stays ? 'stays put' : 'goes to /login'}`, async () => {
       const loc = { ...window.location, pathname: path, search: '', href: '' } as Location
       vi.spyOn(window, 'location', 'get').mockReturnValue(loc)
