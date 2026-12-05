@@ -6,12 +6,12 @@ package usagestats
 
 // ResaleBuyerSummary is one period's buyer-facing totals.
 type ResaleBuyerSummary struct {
-	Requests            int64   `json:"requests"`
-	InputTokens         int64   `json:"input_tokens"`
-	OutputTokens        int64   `json:"output_tokens"`
-	CacheCreationTokens int64   `json:"cache_creation_tokens"`
-	CacheReadTokens     int64   `json:"cache_read_tokens"`
-	TotalTokens         int64   `json:"total_tokens"`
+	Requests            int64 `json:"requests"`
+	InputTokens         int64 `json:"input_tokens"`
+	OutputTokens        int64 `json:"output_tokens"`
+	CacheCreationTokens int64 `json:"cache_creation_tokens"`
+	CacheReadTokens     int64 `json:"cache_read_tokens"`
+	TotalTokens         int64 `json:"total_tokens"`
 	// ActualCost is the sum of buyer_cost over the period.
 	ActualCost float64 `json:"actual_cost"`
 	// Partial is true when at least one counted row had a null buyer_cost

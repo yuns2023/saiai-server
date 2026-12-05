@@ -175,9 +175,9 @@ type UsageLog struct {
 	// admitted (nil = not produced in resale mode); it marks a buyer-visible
 	// row. BuyerCost is the pre-computed buyer-facing amount
 	// round(TotalCost × group model rate × resale_rate, 8); nil = unavailable.
-	ResaleRate     *float64
-	BuyerCost      *float64
-	RateMultiplier float64
+	ResaleRate          *float64
+	BuyerCost           *float64
+	RateMultiplier      float64
 	ModelRateMultiplier *float64
 	// AccountPaygDiscountMultiplier is retained for historical rows created
 	// before PAYG discount ownership moved from upstream accounts to users.
