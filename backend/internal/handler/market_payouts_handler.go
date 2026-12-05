@@ -82,13 +82,9 @@ func parseCreatePayoutRequest(c *gin.Context) (service.OwnerPayoutCreateRequest,
 	if err != nil {
 		return out, service.ErrOwnerPayoutInvalidRequest
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	var fields map[string]json.RawMessage
-	if err := dec.Decode(&fields); err != nil || fields == nil {
+	fields, ok := strictJSONObject(raw)
+	if !ok {
 		return out, service.ErrOwnerPayoutInvalidRequest
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return out, service.ErrOwnerPayoutInvalidRequest // trailing data
 	}
 	if len(fields) != len(payoutCreateFields) {
 		return out, service.ErrOwnerPayoutInvalidRequest
@@ -129,6 +125,42 @@ func parseCreatePayoutRequest(c *gin.Context) (service.OwnerPayoutCreateRequest,
 		return out, err
 	}
 	return out, nil
+}
+
+// strictJSONObject reads exactly one JSON object and nothing after it; a
+// repeated member name (which encoding/json would silently resolve to the
+// last value) is refused.
+func strictJSONObject(raw []byte) (map[string]json.RawMessage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	fields := map[string]json.RawMessage{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return nil, false
+		}
+		if _, dup := fields[key]; dup {
+			return nil, false
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, false
+		}
+		fields[key] = v
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false // trailing data
+	}
+	return fields, true
 }
 
 // jsonStringInto decodes a JSON string (null and other types are refused).

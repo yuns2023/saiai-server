@@ -501,42 +501,18 @@ func (s *OwnerPayoutService) CreateRequest(ctx context.Context, ownerUserID int6
 		ExpectedDestinationID: req.ExpectedDestinationID}
 	// A replay of a committed request returns it without any chain check
 	// (the repository repeats this lookup under the wallet lock).
-	existing, err := s.repo.GetPayoutRequestByKey(ctx, ownerUserID, requestID)
-	switch {
-	case err == nil:
-		if !in.SamePayload(existing) {
-			return nil, ErrOwnerPayoutConflict
+	if view, found, err := s.replayed(ctx, in); err != nil || found {
+		return view, err
+	}
+	if err := s.checkExpectedDestination(ctx, asset, in); err != nil {
+		// The same submission may have committed meanwhile (a retry racing
+		// its original, then the address changed): answer it as a replay,
+		// never as a refusal of a payout that exists.
+		// A failed lookup keeps the original refusal.
+		if view, found, rerr := s.replayed(ctx, in); found {
+			return view, rerr
 		}
-		existing.Replayed = true
-		return ownerPayoutRequestView(existing), nil
-	case !errors.Is(err, ErrOwnerPayoutNotFound):
 		return nil, err
-	}
-	// The version the owner confirmed must be the current one; a stale view
-	// never reaches the chain check or the debit.
-	dest, err := s.repo.CurrentDestination(ctx, ownerUserID, in.Network, in.Asset)
-	if errors.Is(err, ErrOwnerPayoutNoDestination) {
-		return nil, ErrOwnerPayoutDestChanged
-	}
-	if err != nil {
-		return nil, err
-	}
-	if dest.ID != in.ExpectedDestinationID {
-		return nil, ErrOwnerPayoutDestChanged
-	}
-	// Solana: the wallet and its canonical token account of the expected
-	// version are checked again now (they may have been closed or frozen
-	// since the address was set); no reader = fail closed. The repository
-	// then rejects the request if the current usable version is no longer
-	// the expected one.
-	if asset.Network.Family() == chain.FamilySolana {
-		_, ata, err := s.validateSolanaPayoutAddress(ctx, asset, dest.Address)
-		if err != nil {
-			return nil, err
-		}
-		if dest.TokenAccount == nil || *dest.TokenAccount != ata {
-			return nil, ErrOwnerPayoutTokenAccountBad
-		}
 	}
 	rec, err := s.repo.CreatePayoutRequest(ctx, in)
 	if err != nil {
@@ -547,6 +523,52 @@ func (s *OwnerPayoutService) CreateRequest(ctx context.Context, ownerUserID int6
 			zap.String("network", rec.Network), zap.String("asset", rec.Asset), zap.Int64("amount_cents", rec.AmountCents))
 	}
 	return ownerPayoutRequestView(rec), nil
+}
+
+// replayed looks up the owner's request with this key: found with the same
+// payload = the stored request (replayed), found with another payload =
+// ErrOwnerPayoutConflict, not found = (nil, false, nil).
+func (s *OwnerPayoutService) replayed(ctx context.Context, in OwnerPayoutCreateInput) (*OwnerPayoutRequestView, bool, error) {
+	existing, err := s.repo.GetPayoutRequestByKey(ctx, in.OwnerUserID, in.RequestID)
+	switch {
+	case errors.Is(err, ErrOwnerPayoutNotFound):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	case !in.SamePayload(existing):
+		return nil, true, ErrOwnerPayoutConflict
+	}
+	existing.Replayed = true
+	return ownerPayoutRequestView(existing), true, nil
+}
+
+// checkExpectedDestination: the version the owner confirmed must be the
+// current one (a stale view never reaches the chain check or the debit);
+// Solana re-checks the wallet and canonical token account of exactly that
+// version (they may have been closed or frozen since the address was set;
+// no reader = fail closed). The repository repeats the version check, with
+// usability, under the wallet lock.
+func (s *OwnerPayoutService) checkExpectedDestination(ctx context.Context, asset chain.Asset, in OwnerPayoutCreateInput) error {
+	dest, err := s.repo.CurrentDestination(ctx, in.OwnerUserID, in.Network, in.Asset)
+	if errors.Is(err, ErrOwnerPayoutNoDestination) {
+		return ErrOwnerPayoutDestChanged
+	}
+	if err != nil {
+		return err
+	}
+	if dest.ID != in.ExpectedDestinationID {
+		return ErrOwnerPayoutDestChanged
+	}
+	if asset.Network.Family() == chain.FamilySolana {
+		_, ata, err := s.validateSolanaPayoutAddress(ctx, asset, dest.Address)
+		if err != nil {
+			return err
+		}
+		if dest.TokenAccount == nil || *dest.TokenAccount != ata {
+			return ErrOwnerPayoutTokenAccountBad
+		}
+	}
+	return nil
 }
 
 // CancelRequest cancels the owner's queued request (refund + quota release).

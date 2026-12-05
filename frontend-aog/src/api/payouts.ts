@@ -130,7 +130,10 @@ function time(v: unknown): string | null {
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 /** A YYYY-MM-DD day; anything else is unknown (null). */
 function day(v: unknown): string | null {
-  return typeof v === 'string' && DAY_RE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) ? v : null
+  if (typeof v !== 'string' || !DAY_RE.test(v)) return null
+  // Date.parse rolls impossible days over (2027-02-30 → 03-02): the day must survive the round trip.
+  const t = Date.parse(`${v}T00:00:00Z`)
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === v ? v : null
 }
 
 function normaliseConfig(d: Partial<Record<keyof PayoutConfig, unknown>> | null | undefined): PayoutConfig {

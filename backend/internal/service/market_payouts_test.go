@@ -145,10 +145,15 @@ type payoutRepoStub struct {
 	creates  []OwnerPayoutCreateInput
 	dest     *OwnerPayoutDestination
 	existing *OwnerPayoutRequest
+	// existingFrom: the lookup (1-based) from which existing is visible
+	// (0 = always), to simulate a commit between two lookups.
+	existingFrom int
+	lookups      int
 }
 
 func (r *payoutRepoStub) GetPayoutRequestByKey(_ context.Context, _ int64, requestID string) (*OwnerPayoutRequest, error) {
-	if r.existing != nil && r.existing.RequestID == requestID {
+	r.lookups++
+	if r.existing != nil && r.existing.RequestID == requestID && r.lookups >= r.existingFrom {
 		cp := *r.existing
 		return &cp, nil
 	}
@@ -490,6 +495,40 @@ func TestOwnerPayoutCreateRequestExpectedDestination(t *testing.T) {
 }
 
 func ptrString(v string) *string { return &v }
+
+// A retry racing its original: the key is not committed at the first
+// lookup, the original commits and the address is replaced before the
+// pre-check. The answer is the stored request (same payload) or a conflict
+// (other payload), never DESTINATION_CHANGED for a payout that exists.
+func TestOwnerPayoutCreateRequestRetryRacesOriginal(t *testing.T) {
+	ctx := context.Background()
+	const id = "9f1c2b9e-6f00-4e43-9c5a-555555555555"
+	for _, c := range []struct {
+		amount string
+		want   error
+	}{{"10", nil}, {"11", ErrOwnerPayoutConflict}} {
+		s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
+		repo.dest = &OwnerPayoutDestination{ID: 42, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"}
+		repo.existing = &OwnerPayoutRequest{ID: 3, RequestID: id, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC", RequestedAmount: "1000",
+			DestinationID: 41, AmountCents: 1000}
+		repo.existingFrom = 2
+		view, err := s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", c.amount, 41))
+		if c.want == nil {
+			require.NoError(t, err)
+			require.True(t, view.Replayed)
+			require.Equal(t, int64(3), view.ID)
+		} else {
+			require.ErrorIs(t, err, c.want)
+		}
+		require.Equal(t, 2, repo.lookups)
+		require.Empty(t, repo.creates)
+	}
+	// Nothing committed: the refusal stands.
+	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
+	repo.dest = &OwnerPayoutDestination{ID: 42, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC"}
+	_, err := s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", "10", 41))
+	require.ErrorIs(t, err, ErrOwnerPayoutDestChanged)
+}
 
 func TestOwnerPayoutCreateInputSamePayload(t *testing.T) {
 	in := OwnerPayoutCreateInput{Network: OwnerPayoutNetworkArbitrum, Asset: "USDC", Amount: OwnerPayoutAmount{Cents: 1000}, ExpectedDestinationID: 41}

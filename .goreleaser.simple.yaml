@@ -38,8 +38,12 @@ builds:
     ldflags:
       - -s -w
 
-# 跳过 archives
-archives: []
+# Archives: the gateway only (the payer is image-only). An empty list would
+# fall back to the default archive of every build.
+archives:
+  - id: default
+    ids:
+      - sub2api
 
 # 跳过 checksum
 checksum:

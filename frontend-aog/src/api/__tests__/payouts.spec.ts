@@ -71,7 +71,8 @@ describe('payoutsApi', () => {
         items: [
           { ...row, quota_day: '2026-12-05', claimed_quota_day: '2026-12-06' },
           { ...row, id: 4, quota_day: '12/05/2026', claimed_quota_day: '' },
-          { ...row, id: 3, quota_day: 20261205, claimed_quota_day: null }
+          { ...row, id: 3, quota_day: 20261205, claimed_quota_day: null },
+          { ...row, id: 2, quota_day: '2027-02-30', claimed_quota_day: '2026-13-01' }
         ],
         next_cursor: null
       }
@@ -79,6 +80,7 @@ describe('payoutsApi', () => {
     const page = await payoutsApi.list(null)
     expect(page.items.map((r) => [r.quota_day, r.claimed_quota_day])).toEqual([
       ['2026-12-05', '2026-12-06'],
+      [null, null],
       [null, null],
       [null, null]
     ])
