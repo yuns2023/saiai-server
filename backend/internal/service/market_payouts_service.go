@@ -92,13 +92,13 @@ func (s *OwnerPayoutService) Settings(ctx context.Context) (OwnerPayoutSettings,
 
 // UpdateSettings validates and stores every payout setting (admin).
 func (s *OwnerPayoutService) UpdateSettings(ctx context.Context, in OwnerPayoutSettings) (OwnerPayoutSettings, error) {
-	if s == nil || s.settingRepo == nil {
-		return OwnerPayoutSettings{}, ErrOwnerPayoutUnavailable
+	if err := s.ready(); err != nil {
+		return OwnerPayoutSettings{}, err
 	}
 	if err := in.Validate(); err != nil {
 		return OwnerPayoutSettings{}, err
 	}
-	if err := s.settingRepo.SetMultiple(ctx, map[string]string{
+	if err := s.repo.UpdatePayoutSettings(ctx, map[string]string{
 		SettingKeyOwnerPayoutEnabled:     strconv.FormatBool(in.Enabled),
 		SettingKeyOwnerPayoutMinUSD:      in.MinUSD.String(),
 		SettingKeyOwnerPayoutMaxUSD:      in.MaxUSD.String(),
@@ -458,8 +458,39 @@ func (s *OwnerPayoutService) CreateRequest(ctx context.Context, ownerUserID int6
 	if err != nil {
 		return nil, err
 	}
-	rec, err := s.repo.CreatePayoutRequest(ctx, OwnerPayoutCreateInput{OwnerUserID: ownerUserID, RequestID: requestID,
-		Network: string(asset.Network), Asset: asset.Symbol, Amount: amount})
+	in := OwnerPayoutCreateInput{OwnerUserID: ownerUserID, RequestID: requestID, Network: string(asset.Network), Asset: asset.Symbol, Amount: amount}
+	// A replay of a committed request returns it without any chain check
+	// (the repository repeats this lookup under the wallet lock).
+	existing, err := s.repo.GetPayoutRequestByKey(ctx, ownerUserID, requestID)
+	switch {
+	case err == nil:
+		if !in.SamePayload(existing) {
+			return nil, ErrOwnerPayoutConflict
+		}
+		existing.Replayed = true
+		return ownerPayoutRequestView(existing), nil
+	case !errors.Is(err, ErrOwnerPayoutNotFound):
+		return nil, err
+	}
+	dest, err := s.repo.CurrentDestination(ctx, ownerUserID, in.Network, in.Asset)
+	if err != nil {
+		return nil, err
+	}
+	// Solana: the wallet and its canonical token account are checked again
+	// now (they may have been closed or frozen since the address was set);
+	// no reader = fail closed. The repository then rejects the request if
+	// the current version is no longer the one checked here.
+	if asset.Network.Family() == chain.FamilySolana {
+		_, ata, err := s.validateSolanaPayoutAddress(ctx, asset, dest.Address)
+		if err != nil {
+			return nil, err
+		}
+		if dest.TokenAccount == nil || *dest.TokenAccount != ata {
+			return nil, ErrOwnerPayoutTokenAccountBad
+		}
+	}
+	in.DestinationID = dest.ID
+	rec, err := s.repo.CreatePayoutRequest(ctx, in)
 	if err != nil {
 		return nil, err
 	}

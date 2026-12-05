@@ -99,6 +99,7 @@ var (
 	ErrOwnerPayoutPasswordNotSet   = infraerrors.BadRequest("OWNER_PAYOUT_PASSWORD_NOT_SET", "set an account password first (use password reset if you signed up with a third-party login)")
 	ErrOwnerPayoutTOTPRequired     = infraerrors.BadRequest("OWNER_PAYOUT_TOTP_REQUIRED", "your two-factor code is required")
 	ErrOwnerPayoutNoDestination    = infraerrors.NotFound("OWNER_PAYOUT_NO_DESTINATION", "no payout address is set for this network and asset")
+	ErrOwnerPayoutDestChanged      = infraerrors.Conflict("OWNER_PAYOUT_DESTINATION_CHANGED", "the payout address changed while the request was checked; try again")
 	ErrOwnerPayoutCooling          = infraerrors.Conflict("OWNER_PAYOUT_DESTINATION_COOLING", "a new payout address can be used 24 hours after it was set")
 	ErrOwnerPayoutInvalidAmount    = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_AMOUNT", "amount must be \"all\" or a positive number with at most 2 decimal places")
 	ErrOwnerPayoutInvalidRequestID = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_REQUEST_ID", "request_id must be a UUID")
@@ -252,13 +253,22 @@ type OwnerPayoutDestinationInput struct {
 	TokenAccount *string
 }
 
-// OwnerPayoutCreateInput is a validated request.
+// OwnerPayoutCreateInput is a validated request. DestinationID is the
+// address version the service checked (Solana: wallet and ATA on chain);
+// the repository rejects the request when the current version differs.
 type OwnerPayoutCreateInput struct {
-	OwnerUserID int64
-	RequestID   string
-	Network     string
-	Asset       string
-	Amount      OwnerPayoutAmount
+	OwnerUserID   int64
+	RequestID     string
+	Network       string
+	Asset         string
+	Amount        OwnerPayoutAmount
+	DestinationID int64
+}
+
+// SamePayload reports whether a stored request has this input's normalized
+// idempotency payload (network, asset, requested amount).
+func (in OwnerPayoutCreateInput) SamePayload(r *OwnerPayoutRequest) bool {
+	return r.Network == in.Network && r.Asset == in.Asset && r.RequestedAmount == in.Amount.Requested()
 }
 
 // OwnerPayoutRequest is one stored request (admin shape).
@@ -284,6 +294,7 @@ type OwnerPayoutRequest struct {
 	PayerAddress    *string         `json:"payer_address"`
 	KeyVersion      *int            `json:"key_version"`
 	QuotaDay        string          `json:"quota_day"`
+	ClaimedQuotaDay *string         `json:"claimed_quota_day"`
 	QuotaState      string          `json:"quota_state"`
 	PayoutEntryID   int64           `json:"payout_entry_id"`
 	RefundEntryID   *int64          `json:"refund_entry_id"`
@@ -332,7 +343,17 @@ type OwnerPayoutRepository interface {
 	// RevokeDestination revokes the current version (ErrOwnerPayoutNoDestination
 	// when none).
 	RevokeDestination(ctx context.Context, userID int64, network, asset string) (*OwnerPayoutDestination, error)
+	// CurrentDestination returns the unrevoked version of (user, network,
+	// asset) (ErrOwnerPayoutNoDestination when none).
+	CurrentDestination(ctx context.Context, userID int64, network, asset string) (*OwnerPayoutDestination, error)
+	// GetPayoutRequestByKey returns the owner's request with this
+	// idempotency key (ErrOwnerPayoutNotFound when none).
+	GetPayoutRequestByKey(ctx context.Context, ownerUserID int64, requestID string) (*OwnerPayoutRequest, error)
 	CreatePayoutRequest(ctx context.Context, in OwnerPayoutCreateInput) (*OwnerPayoutRequest, error)
+	// UpdatePayoutSettings writes the settings rows and, when
+	// owner_payout_enabled changes, bumps every chain state_version in the
+	// same transaction.
+	UpdatePayoutSettings(ctx context.Context, values map[string]string) error
 	CancelPayoutRequest(ctx context.Context, ownerUserID, requestID int64) (*OwnerPayoutRequest, error)
 	ListPayoutRequests(ctx context.Context, q OwnerPayoutRequestQuery) ([]OwnerPayoutRequest, error)
 	ListDestinationVersions(ctx context.Context, q OwnerPayoutDestinationQuery) ([]OwnerPayoutDestination, error)

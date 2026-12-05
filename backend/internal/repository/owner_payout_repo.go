@@ -14,13 +14,15 @@ import (
 
 // Owner payouts (BE-1). See service/market_payouts.go and migration 141.
 //
-// Lock order (shared with the earnings ledger): owner_earning_wallets row
-// → owner_payout_destinations / owner_payout_requests rows of that owner →
-// owner_payout_daily_quota row. Create, cancel and every destination change
-// hold the owner's wallet lock, so a destination cannot be revoked or
-// replaced while a request reads it. The payer (BE-2) claims a request with
-// a conditional update of the request row and takes the quota row after it,
-// so the order is never inverted.
+// Lock order (every writer, see migration 141): owner_earning_wallets row →
+// owner_payout_destinations / owner_payout_requests rows of that owner →
+// owner_payout_intents row → owner_payout_chain_state row →
+// owner_payout_evm_senders row → owner_payout_daily_quota rows (ascending
+// date). Create, cancel and every destination change hold the owner's
+// wallet lock, so a destination cannot be revoked or replaced while a
+// request reads it. A path that updates an intent locks its request row
+// first (SELECT ... FOR UPDATE); the guard triggers re-lock it as a
+// backstop.
 
 type ownerPayoutRepository struct {
 	db *sql.DB
@@ -105,6 +107,11 @@ func (r *ownerPayoutRepository) SetDestination(ctx context.Context, in service.O
 	if _, err := lockOwnerWalletsTx(ctx, tx, []int64{in.UserID}); err != nil {
 		return nil, nil, err
 	}
+	if payer, err := isPayerKeyTx(ctx, tx, in.Network, in.Address); err != nil {
+		return nil, nil, err
+	} else if payer {
+		return nil, nil, service.ErrOwnerPayoutAddressForbidden
+	}
 	previous, err := revokeCurrentDestinationTx(ctx, tx, in.UserID, in.Network, in.Asset)
 	if err != nil {
 		return nil, nil, err
@@ -120,6 +127,15 @@ func (r *ownerPayoutRepository) SetDestination(ctx context.Context, in service.O
 		return nil, nil, err
 	}
 	return &created, previous, nil
+}
+
+// isPayerKeyTx: the address is a payer public key of the network (any key
+// version, retired included; EVM compared case-insensitively).
+func isPayerKeyTx(ctx context.Context, tx *sql.Tx, network, address string) (bool, error) {
+	var found bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM owner_payout_payer_keys
+		WHERE network = $1 AND lower(public_key) = lower($2))`, network, address).Scan(&found)
+	return found, err
 }
 
 func nullableStringPtr(v *string) any {
@@ -151,6 +167,56 @@ func (r *ownerPayoutRepository) RevokeDestination(ctx context.Context, userID in
 	return revoked, nil
 }
 
+func (r *ownerPayoutRepository) CurrentDestination(ctx context.Context, userID int64, network, asset string) (*service.OwnerPayoutDestination, error) {
+	d, err := scanOwnerPayoutDestination(r.db.QueryRowContext(ctx, `SELECT `+ownerPayoutDestinationColumns+`
+		FROM owner_payout_destinations WHERE user_id = $1 AND network = $2 AND asset = $3 AND revoked_at IS NULL`,
+		userID, network, asset).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrOwnerPayoutNoDestination
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+func (r *ownerPayoutRepository) GetPayoutRequestByKey(ctx context.Context, ownerUserID int64, requestID string) (*service.OwnerPayoutRequest, error) {
+	p, err := scanOwnerPayoutRequest(r.db.QueryRowContext(ctx, `SELECT `+ownerPayoutRequestColumns+ownerPayoutRequestFrom+`
+		WHERE r.owner_user_id = $1 AND r.request_id = $2`, ownerUserID, requestID).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrOwnerPayoutNotFound
+	}
+	return p, err
+}
+
+// UpdatePayoutSettings upserts the settings rows; when owner_payout_enabled
+// changes it bumps every chain state_version in the same transaction (a
+// stale signer's intent no longer matches).
+func (r *ownerPayoutRepository) UpdatePayoutSettings(ctx context.Context, values map[string]string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var old sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = $1 FOR UPDATE`, service.SettingKeyOwnerPayoutEnabled).Scan(&old)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	for k, v := range values {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, NOW())
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`, k, v); err != nil {
+			return err
+		}
+	}
+	if next, ok := values[service.SettingKeyOwnerPayoutEnabled]; ok && (old.String == "true") != (next == "true") {
+		if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state SET state_version = state_version + 1, updated_at = clock_timestamp()`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (r *ownerPayoutRepository) ListDestinationVersions(ctx context.Context, q service.OwnerPayoutDestinationQuery) ([]service.OwnerPayoutDestination, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+ownerPayoutDestinationColumns+`
 		FROM owner_payout_destinations
@@ -173,7 +239,7 @@ func (r *ownerPayoutRepository) ListDestinationVersions(ctx context.Context, q s
 
 const ownerPayoutRequestColumns = `r.id, r.owner_user_id, COALESCE(u.email, ''), r.request_id, r.requested_amount, r.destination_id,
 	r.network, r.asset, r.asset_contract, r.address, r.token_account, r.amount_cents, r.amount_units, r.amount::text,
-	r.status, r.intent_version, r.claim_version, r.payer_address, r.key_version, r.quota_day::text, r.quota_state,
+	r.status, r.intent_version, r.claim_version, r.payer_address, r.key_version, r.quota_day::text, r.claimed_quota_day::text, r.quota_state,
 	r.payout_entry_id, r.refund_entry_id, r.final_tx_id, r.fee_native_units::text, r.fee_asset, r.fee_usd::text,
 	r.status_reason, r.created_at, r.updated_at, r.paid_at, r.refunded_at, r.cancelled_at`
 
@@ -182,13 +248,13 @@ const ownerPayoutRequestFrom = ` FROM owner_payout_requests r LEFT JOIN users u 
 func scanOwnerPayoutRequest(scan func(...any) error) (*service.OwnerPayoutRequest, error) {
 	var p service.OwnerPayoutRequest
 	var amount string
-	var tokenAccount, payer, finalTx, feeUnits, feeAsset, feeUSD, reason sql.NullString
+	var tokenAccount, payer, finalTx, feeUnits, feeAsset, feeUSD, reason, claimedDay sql.NullString
 	var keyVersion sql.NullInt32
 	var refundID sql.NullInt64
 	var paidAt, refundedAt, cancelledAt sql.NullTime
 	if err := scan(&p.ID, &p.OwnerUserID, &p.OwnerEmail, &p.RequestID, &p.RequestedAmount, &p.DestinationID,
 		&p.Network, &p.Asset, &p.AssetContract, &p.Address, &tokenAccount, &p.AmountCents, &p.AmountUnits, &amount,
-		&p.Status, &p.IntentVersion, &p.ClaimVersion, &payer, &keyVersion, &p.QuotaDay, &p.QuotaState,
+		&p.Status, &p.IntentVersion, &p.ClaimVersion, &payer, &keyVersion, &p.QuotaDay, &claimedDay, &p.QuotaState,
 		&p.PayoutEntryID, &refundID, &finalTx, &feeUnits, &feeAsset, &feeUSD,
 		&reason, &p.CreatedAt, &p.UpdatedAt, &paidAt, &refundedAt, &cancelledAt); err != nil {
 		return nil, err
@@ -211,6 +277,7 @@ func scanOwnerPayoutRequest(scan func(...any) error) (*service.OwnerPayoutReques
 	p.FeeAsset = nullStringPtr(feeAsset)
 	p.FeeUSD = nullStringPtr(feeUSD)
 	p.StatusReason = nullStringPtr(reason)
+	p.ClaimedQuotaDay = nullStringPtr(claimedDay)
 	for _, f := range []struct {
 		src sql.NullTime
 		dst **time.Time
@@ -287,7 +354,7 @@ func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in serv
 	requested := in.Amount.Requested()
 	existing, err := getOwnerPayoutRequestTx(ctx, tx, `r.owner_user_id = $1 AND r.request_id = $2`, in.OwnerUserID, in.RequestID)
 	if err == nil {
-		if existing.Network != in.Network || existing.Asset != in.Asset || existing.RequestedAmount != requested {
+		if !in.SamePayload(existing) {
 			return nil, service.ErrOwnerPayoutConflict
 		}
 		existing.Replayed = true
@@ -341,8 +408,19 @@ func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in serv
 	if err != nil {
 		return nil, err
 	}
+	if dest.ID != in.DestinationID {
+		// The version checked by the service (Solana: wallet + ATA on
+		// chain) was replaced or revoked meanwhile.
+		return nil, service.ErrOwnerPayoutDestChanged
+	}
 	if dest.UsableAt.After(t) {
 		return nil, service.ErrOwnerPayoutCooling.WithMetadata(map[string]string{"usable_at": dest.UsableAt.UTC().Format(time.RFC3339)})
+	}
+	// A payer key may have been installed after the address was set.
+	if payer, err := isPayerKeyTx(ctx, tx, dest.Network, dest.Address); err != nil {
+		return nil, err
+	} else if payer {
+		return nil, service.ErrOwnerPayoutAddressForbidden
 	}
 
 	var open bool

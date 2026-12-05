@@ -97,10 +97,20 @@ type rpcAccountInfo struct {
 }
 
 type rpcAccountValue struct {
-	Data       []string `json:"data"`
-	Executable *bool    `json:"executable"`
-	Lamports   *uint64  `json:"lamports"`
-	Owner      string   `json:"owner"`
+	Data       []json.RawMessage `json:"data"`
+	Executable *bool             `json:"executable"`
+	Lamports   *uint64           `json:"lamports"`
+	Owner      *string           `json:"owner"`
+}
+
+// strictJSONString decodes a JSON string; JSON null and other types are
+// errors (a plain string target would turn null into "").
+func strictJSONString(raw json.RawMessage) (string, bool) {
+	var s *string
+	if len(raw) == 0 || isJSONNull(raw) || json.Unmarshal(raw, &s) != nil || s == nil {
+		return "", false
+	}
+	return *s, true
 }
 
 // GetAccount returns the account at address, or (nil, nil) when no account
@@ -143,20 +153,26 @@ func decodeSolanaAccountInfo(raw json.RawMessage) (*SolanaAccount, error) {
 	if err := json.Unmarshal(info.Value, &v); err != nil {
 		return nil, fmt.Errorf("chain: getAccountInfo: %w", err)
 	}
-	if v.Executable == nil || v.Lamports == nil {
+	if v.Executable == nil || v.Lamports == nil || v.Owner == nil {
 		return nil, errors.New("chain: getAccountInfo: missing account fields")
 	}
-	if len(v.Data) != 2 || v.Data[1] != "base64" {
+	// data must be exactly [<base64 string>, "base64"].
+	if len(v.Data) != 2 {
 		return nil, errors.New("chain: getAccountInfo: unexpected data encoding")
 	}
-	data, err := base64.StdEncoding.DecodeString(v.Data[0])
+	payload, ok := strictJSONString(v.Data[0])
+	encoding, ok2 := strictJSONString(v.Data[1])
+	if !ok || !ok2 || encoding != "base64" {
+		return nil, errors.New("chain: getAccountInfo: unexpected data encoding")
+	}
+	data, err := base64.StdEncoding.DecodeString(payload)
 	if err != nil {
 		return nil, errors.New("chain: getAccountInfo: invalid base64 data")
 	}
-	if _, err := DecodeSolanaPubkey(v.Owner); err != nil {
+	if _, err := DecodeSolanaPubkey(*v.Owner); err != nil {
 		return nil, errors.New("chain: getAccountInfo: invalid owner")
 	}
-	return &SolanaAccount{Owner: v.Owner, Executable: *v.Executable, Lamports: *v.Lamports, Data: data, ContextSlot: *info.Context.Slot}, nil
+	return &SolanaAccount{Owner: *v.Owner, Executable: *v.Executable, Lamports: *v.Lamports, Data: data, ContextSlot: *info.Context.Slot}, nil
 }
 
 // SolanaTokenAccountLen is the size of a classic SPL Token account.
@@ -177,11 +193,24 @@ type SolanaTokenAccount struct {
 	State  byte
 }
 
-// ParseSolanaTokenAccount decodes a classic SPL Token account (exactly 165
-// bytes: mint, owner, amount, delegate, state, ...).
+// ParseSolanaTokenAccount decodes a classic SPL Token account, exactly 165
+// bytes, validated like spl-token's Account::unpack: mint [0,32), owner
+// [32,64), amount [64,72), delegate COption<Pubkey> (u32 tag at 72), state
+// byte at 108 (0 uninitialized, 1 initialized, 2 frozen), is_native
+// COption<u64> (tag at 109), delegated_amount [121,129), close_authority
+// COption<Pubkey> (tag at 129). A COption tag other than 0 or 1, or an
+// unknown state, is an error.
 func ParseSolanaTokenAccount(data []byte) (*SolanaTokenAccount, error) {
 	if len(data) != SolanaTokenAccountLen {
 		return nil, fmt.Errorf("chain: token account has %d bytes, want %d", len(data), SolanaTokenAccountLen)
+	}
+	for _, off := range []int{72, 109, 129} {
+		if tag := binary.LittleEndian.Uint32(data[off : off+4]); tag > 1 {
+			return nil, fmt.Errorf("chain: token account option tag %d at offset %d", tag, off)
+		}
+	}
+	if data[108] > SolanaTokenAccountFrozen {
+		return nil, fmt.Errorf("chain: token account state %d", data[108])
 	}
 	return &SolanaTokenAccount{
 		Mint:   base58.Encode(data[0:32]),

@@ -100,3 +100,79 @@ func TestSolanaAccountReader(t *testing.T) {
 		t.Fatal("token account with extensions accepted")
 	}
 }
+
+// Raw RPC response shapes: only [<base64 string>, "base64"] decodes; null
+// or non-string elements, another encoding or a missing element is an
+// error. The decoded classic token account layout is validated too.
+func TestSolanaAccountReaderStrictData(t *testing.T) {
+	good := make([]byte, SolanaTokenAccountLen)
+	good[108] = SolanaTokenAccountInitialized
+	b64 := base64.StdEncoding.EncodeToString(good)
+	value := func(data any) map[string]any {
+		return map[string]any{"context": map[string]any{"slot": 1}, "value": map[string]any{
+			"data": data, "executable": false, "lamports": 1, "owner": SolanaTokenProgram}}
+	}
+	cases := map[string]struct {
+		resp any
+		ok   bool
+	}{
+		"no account":         {map[string]any{"context": map[string]any{"slot": 1}, "value": nil}, true},
+		"normal ATA":         {value([]any{b64, "base64"}), true},
+		"null data element":  {value([]any{nil, "base64"}), false},
+		"null encoding":      {value([]any{b64, nil}), false},
+		"number element":     {value([]any{123, "base64"}), false},
+		"wrong encoding":     {value([]any{b64, "jsonParsed"}), false},
+		"one element":        {value([]any{b64}), false},
+		"three elements":     {value([]any{b64, "base64", "x"}), false},
+		"data is a string":   {value(b64), false},
+		"data missing":       {map[string]any{"context": map[string]any{"slot": 1}, "value": map[string]any{"executable": false, "lamports": 1, "owner": SolanaTokenProgram}}, false},
+		"owner missing":      {map[string]any{"context": map[string]any{"slot": 1}, "value": map[string]any{"data": []any{b64, "base64"}, "executable": false, "lamports": 1}}, false},
+		"executable is null": {map[string]any{"context": map[string]any{"slot": 1}, "value": map[string]any{"data": []any{b64, "base64"}, "executable": nil, "lamports": 1, "owner": SolanaTokenProgram}}, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, srv := newFakeRPC(t, func(string, json.RawMessage) (any, *RPCError) { return c.resp, nil })
+			r, err := NewSolanaAccountReader(RPCOptions{URL: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			acct, err := r.GetAccount(context.Background(), SolanaSystemProgram, CommitmentConfirmed)
+			if c.ok != (err == nil) {
+				t.Fatalf("GetAccount = %+v, %v; want ok=%v", acct, err, c.ok)
+			}
+			if name == "normal ATA" {
+				if tok, err := ParseSolanaTokenAccount(acct.Data); err != nil || tok.State != SolanaTokenAccountInitialized {
+					t.Fatalf("token account = %+v, %v", tok, err)
+				}
+			}
+		})
+	}
+
+	layout := func(mut func([]byte)) []byte {
+		d := append([]byte(nil), good...)
+		mut(d)
+		return d
+	}
+	for name, data := range map[string][]byte{
+		"delegate tag 2":        layout(func(d []byte) { d[72] = 2 }),
+		"delegate tag high":     layout(func(d []byte) { d[75] = 1 }),
+		"is_native tag 2":       layout(func(d []byte) { d[109] = 2 }),
+		"close_authority tag 7": layout(func(d []byte) { d[129] = 7 }),
+		"state 3":               layout(func(d []byte) { d[108] = 3 }),
+		"164 bytes":             good[:164],
+		"166 bytes":             append(append([]byte(nil), good...), 0),
+	} {
+		if _, err := ParseSolanaTokenAccount(data); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+	for name, data := range map[string][]byte{
+		"delegate some":        layout(func(d []byte) { d[72] = 1 }),
+		"close authority some": layout(func(d []byte) { d[129] = 1 }),
+		"frozen":               layout(func(d []byte) { d[108] = SolanaTokenAccountFrozen }),
+	} {
+		if _, err := ParseSolanaTokenAccount(data); err != nil {
+			t.Fatalf("%s rejected: %v", name, err)
+		}
+	}
+}

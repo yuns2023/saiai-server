@@ -139,9 +139,26 @@ func (f *fakeSolanaAccounts) GetAccount(_ context.Context, address, _ string) (*
 
 type payoutRepoStub struct {
 	OwnerPayoutRepository
-	set     []OwnerPayoutDestinationInput
-	revoked int
-	creates []OwnerPayoutCreateInput
+	set      []OwnerPayoutDestinationInput
+	revoked  int
+	creates  []OwnerPayoutCreateInput
+	dest     *OwnerPayoutDestination
+	existing *OwnerPayoutRequest
+}
+
+func (r *payoutRepoStub) GetPayoutRequestByKey(_ context.Context, _ int64, requestID string) (*OwnerPayoutRequest, error) {
+	if r.existing != nil && r.existing.RequestID == requestID {
+		cp := *r.existing
+		return &cp, nil
+	}
+	return nil, ErrOwnerPayoutNotFound
+}
+
+func (r *payoutRepoStub) CurrentDestination(context.Context, int64, string, string) (*OwnerPayoutDestination, error) {
+	if r.dest == nil {
+		return nil, ErrOwnerPayoutNoDestination
+	}
+	return r.dest, nil
 }
 
 func (r *payoutRepoStub) SetDestination(_ context.Context, in OwnerPayoutDestinationInput) (*OwnerPayoutDestination, *OwnerPayoutDestination, error) {
@@ -399,14 +416,12 @@ func TestOwnerPayoutSolanaDestination(t *testing.T) {
 func TestOwnerPayoutCreateRequestValidation(t *testing.T) {
 	ctx := context.Background()
 	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
+	repo.dest = &OwnerPayoutDestination{ID: 41, Network: OwnerPayoutNetworkArbitrum, Asset: "USDT", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"}
 	view, err := s.CreateRequest(ctx, 7, "9F1C2B9E-6F00-4E43-9C5A-111111111111", OwnerPayoutNetworkArbitrum, "USDT", "12.50")
 	require.NoError(t, err)
 	require.Equal(t, "12.50", view.Amount)
 	require.Equal(t, OwnerPayoutCreateInput{OwnerUserID: 7, RequestID: "9f1c2b9e-6f00-4e43-9c5a-111111111111", Network: OwnerPayoutNetworkArbitrum,
-		Asset: "USDT", Amount: OwnerPayoutAmount{Cents: 1250}}, repo.creates[0])
-	_, err = s.CreateRequest(ctx, 7, "9f1c2b9e-6f00-4e43-9c5a-111111111111", OwnerPayoutNetworkSolana, "USDC", "all")
-	require.NoError(t, err)
-	require.True(t, repo.creates[1].Amount.All)
+		Asset: "USDT", Amount: OwnerPayoutAmount{Cents: 1250}, DestinationID: 41}, repo.creates[0])
 	for _, c := range []struct {
 		id, network, asset, amount string
 		want                       error
@@ -419,5 +434,60 @@ func TestOwnerPayoutCreateRequestValidation(t *testing.T) {
 		_, err := s.CreateRequest(ctx, 7, c.id, c.network, c.asset, c.amount)
 		require.ErrorIs(t, err, c.want)
 	}
-	require.Len(t, repo.creates, 2)
+	require.Len(t, repo.creates, 1)
+}
+
+// B1: a Solana request re-checks the wallet and its canonical ATA before the
+// debit (fail closed without a reader); a replay of a committed request
+// returns it without any chain call.
+func TestOwnerPayoutCreateRequestSolanaRecheck(t *testing.T) {
+	ctx := context.Background()
+	usdc, _ := OwnerPayoutAsset(OwnerPayoutNetworkSolana, "USDC")
+	wallet := solanaWallet("payout-wallet")
+	ata, err := chain.SolanaATA(wallet, usdc.Contract, chain.SolanaTokenProgram)
+	require.NoError(t, err)
+	goodATA := &chain.SolanaAccount{Owner: chain.SolanaTokenProgram, Data: tokenAccountData(t, usdc.Contract, wallet, chain.SolanaTokenAccountInitialized)}
+	dest := &OwnerPayoutDestination{ID: 9, Network: OwnerPayoutNetworkSolana, Asset: "USDC", Address: wallet, TokenAccount: &ata}
+	const id = "9f1c2b9e-6f00-4e43-9c5a-333333333333"
+	create := func(sol *fakeSolanaAccounts, d *OwnerPayoutDestination) (*payoutRepoStub, error) {
+		s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), sol)
+		repo.dest = d
+		_, err := s.CreateRequest(ctx, 7, id, OwnerPayoutNetworkSolana, "USDC", "all")
+		return repo, err
+	}
+
+	repo, err := create(nil, dest)
+	require.ErrorIs(t, err, ErrOwnerPayoutChainUnavailable, "no reader: fail closed")
+	require.Empty(t, repo.creates)
+	repo, err = create(&fakeSolanaAccounts{accounts: map[string]*chain.SolanaAccount{ata: goodATA}}, dest)
+	require.NoError(t, err)
+	require.Equal(t, int64(9), repo.creates[0].DestinationID)
+	repo, err = create(&fakeSolanaAccounts{accounts: map[string]*chain.SolanaAccount{}}, dest)
+	require.ErrorIs(t, err, ErrOwnerPayoutTokenAccountMiss, "ATA closed since the address was set")
+	require.Empty(t, repo.creates)
+	frozen := &chain.SolanaAccount{Owner: chain.SolanaTokenProgram, Data: tokenAccountData(t, usdc.Contract, wallet, chain.SolanaTokenAccountFrozen)}
+	_, err = create(&fakeSolanaAccounts{accounts: map[string]*chain.SolanaAccount{ata: frozen}}, dest)
+	require.ErrorIs(t, err, ErrOwnerPayoutTokenAccountFrzn)
+	other := "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+	mismatch := *dest
+	mismatch.TokenAccount = &other
+	repo, err = create(&fakeSolanaAccounts{accounts: map[string]*chain.SolanaAccount{ata: goodATA}}, &mismatch)
+	require.ErrorIs(t, err, ErrOwnerPayoutTokenAccountBad, "snapshot ATA must be the canonical one")
+	require.Empty(t, repo.creates)
+	_, err = create(&fakeSolanaAccounts{err: errors.New("timeout")}, dest)
+	require.ErrorIs(t, err, ErrOwnerPayoutChainUnavailable)
+
+	// Replay: no RPC (reader errors would surface), no new create.
+	sol := &fakeSolanaAccounts{err: errors.New("must not be called")}
+	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), sol)
+	repo.existing = &OwnerPayoutRequest{ID: 3, RequestID: id, Network: OwnerPayoutNetworkSolana, Asset: "USDC", RequestedAmount: "all", AmountCents: 1500}
+	view, err := s.CreateRequest(ctx, 7, id, OwnerPayoutNetworkSolana, "USDC", "all")
+	require.NoError(t, err)
+	require.True(t, view.Replayed)
+	require.Equal(t, "15.00", view.Amount)
+	require.Empty(t, sol.calls)
+	require.Empty(t, repo.creates)
+	_, err = s.CreateRequest(ctx, 7, id, OwnerPayoutNetworkSolana, "USDC", "15")
+	require.ErrorIs(t, err, ErrOwnerPayoutConflict)
+	require.Empty(t, sol.calls)
 }

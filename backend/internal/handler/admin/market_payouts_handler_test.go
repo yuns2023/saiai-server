@@ -14,6 +14,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type payoutSettingsRepo struct {
+	service.OwnerPayoutRepository
+	store *payoutSettingStore
+}
+
+func (r payoutSettingsRepo) UpdatePayoutSettings(ctx context.Context, values map[string]string) error {
+	return r.store.SetMultiple(ctx, values)
+}
+
 type payoutSettingStore struct {
 	service.SettingRepository
 	values map[string]string
@@ -35,7 +44,7 @@ func (s *payoutSettingStore) SetMultiple(_ context.Context, in map[string]string
 func TestMarketPayoutsSettingsPutRequiresEveryField(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	store := &payoutSettingStore{values: map[string]string{service.SettingKeyOwnerPayoutEnabled: "true"}}
-	h := NewMarketPayoutsHandler(service.NewOwnerPayoutService(nil, store, nil, nil, nil, nil))
+	h := NewMarketPayoutsHandler(service.NewOwnerPayoutService(payoutSettingsRepo{store: store}, store, nil, nil, nil, nil))
 	r := gin.New()
 	r.PUT("/s", h.PutSettings)
 	put := func(body string) int {
