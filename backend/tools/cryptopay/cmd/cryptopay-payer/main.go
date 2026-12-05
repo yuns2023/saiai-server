@@ -46,7 +46,7 @@ const usage = `cryptopay-payer <command> [flags]
   install-key --network N --key-version V --expect-address A
   retire-key  --network N --key-version V
   status
-  reconcile   [--evm-from-block B]       exit 1 on any mismatch
+  reconcile   [--evm-from-block B]       exit 1 on any mismatch, 3 when incomplete
   freeze      --network N --reason TEXT
   unfreeze    --network N --confirm N
 
@@ -61,6 +61,7 @@ Environment (values are never printed):
   PAYER_SOLANA_KEY_FILE  PAYER_SOLANA_EXPECTED_ADDRESS  PAYER_SOLANA_KEY_VERSION
   PAYER_TELEGRAM_BOT_TOKEN_FILE  PAYER_TELEGRAM_CHAT_ID
   PAYER_POLL_INTERVAL (15s)  PAYER_EVM_DAILY_MAX_TX (30)  PAYER_SOLANA_DAILY_MAX_TX (50)
+  PAYER_MAX_SINGLE_USD (200)  PAYER_MAX_DAILY_USD (300)   payer-side ceilings; settings only tighten
 Secret files: regular file, mode 0400 or 0600, owned by the process user.
 `
 
@@ -268,7 +269,10 @@ func cmdRun(ctx context.Context) error {
 			return fmt.Errorf("%s RPC configuration is invalid", network)
 		}
 		if c == nil {
-			log.Printf("%s: no RPC URL configured; network not handled", network)
+			log.Printf("%s: no RPC URL configured; network not handled (kept paused)", network)
+			if _, err := store.SyncPause(ctx, network, true); err != nil {
+				return err
+			}
 			continue
 		}
 		setup := payout.NetworkSetup{Chain: c, LowToken: big.NewInt(50_000_000)}
@@ -281,6 +285,12 @@ func cmdRun(ctx context.Context) error {
 			setup.LowNative = big.NewInt(5_000_000) // 0.005 SOL
 		}
 		setup.Signer, setup.Verifier, setup.DisabledReason = loadSigner(network)
+		// Verification of stored bytes never needs the key: always on.
+		if network == payout.NetworkArbitrum {
+			setup.Verifier = payer.EVMVerifier{}
+		} else {
+			setup.Verifier = payer.SolanaVerifier{}
+		}
 		if setup.Signer != nil {
 			log.Printf("%s: payer key loaded (%s, key_version %d)", network, setup.Signer.Key().Address, setup.Signer.Key().KeyVersion)
 		} else {
@@ -312,7 +322,16 @@ func cmdRun(ctx context.Context) error {
 	}
 	notifier := payout.NewNotifier(sender, log.Printf)
 	notifier.Alert(ctx, "started", "all", fmt.Sprintf("Payout payer started (%d networks)", len(nets)))
-	eng := payout.NewEngine(store, notifier, payout.Config{PollInterval: poll, SolanaStartupHold: 3 * time.Minute, Logf: log.Printf}, nets)
+	maxSingle, err := envInt("PAYER_MAX_SINGLE_USD", 200, 1, 100000)
+	if err != nil {
+		return err
+	}
+	maxDaily, err := envInt("PAYER_MAX_DAILY_USD", 300, 1, 100000)
+	if err != nil {
+		return err
+	}
+	eng := payout.NewEngine(store, notifier, payout.Config{PollInterval: poll, SolanaStartupHold: 3 * time.Minute, Logf: log.Printf,
+		HardMaxCents: int64(maxSingle) * 100, HardDailyCents: int64(maxDaily) * 100}, nets)
 	eng.Run(ctx)
 	log.Printf("stopped")
 	return nil
@@ -526,6 +545,9 @@ func cmdReconcile(ctx context.Context, args []string, out io.Writer) (int, error
 	if n > 0 {
 		return 1, fmt.Errorf("%d mismatches", n)
 	}
+	if rec.Incomplete > 0 {
+		return 3, fmt.Errorf("%d checks could not run (incomplete, not OK)", rec.Incomplete)
+	}
 	return 0, nil
 }
 
@@ -586,6 +608,11 @@ func cmdUnfreeze(ctx context.Context, args []string, out io.Writer) error {
 	if g.ActiveKey == "" {
 		return errors.New("no active payer key")
 	}
+	if ic, ok := c.(interface{ CheckIdentity(context.Context) error }); ok {
+		if err := ic.CheckIdentity(ctx); err != nil {
+			return err
+		}
+	}
 	key := payout.PayerKey{Network: *network, Address: g.ActiveKey, KeyVersion: g.ActiveKeyVersion}
 	view, err := store.WalletView(ctx, key)
 	if err != nil {
@@ -603,7 +630,7 @@ func cmdUnfreeze(ctx context.Context, args []string, out io.Writer) error {
 	if *network == payout.NetworkArbitrum {
 		sender = key.Address
 	}
-	if err := store.Unfreeze(ctx, *network, sender); err != nil {
+	if err := store.Unfreeze(ctx, *network, sender, g.StateVersion); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "%s unfrozen (still paused until the payer re-runs its start-up check)\n", *network)

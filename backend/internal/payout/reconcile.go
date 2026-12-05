@@ -22,6 +22,9 @@ type Reconcile struct {
 	// wallet (0 = the earliest attempt's receipt block, or skip when none).
 	EVMFromBlock uint64
 	Out          func(format string, args ...any)
+	// Incomplete counts checks that could not run (no RPC for a key, no
+	// start block for the EVM outgoing scan); never reported as OK.
+	Incomplete int
 }
 
 // Run returns the number of mismatches (errors = the check could not run).
@@ -41,14 +44,15 @@ func (r *Reconcile) Run(ctx context.Context) (int, error) {
 	for _, key := range r.Keys {
 		c := r.Chains[key.Network]
 		if c == nil {
-			out("SKIP %s key %d: no RPC configured", key.Network, key.KeyVersion)
+			r.Incomplete++
+			out("INCOMPLETE %s key %d: no RPC configured", key.Network, key.KeyVersion)
 			continue
 		}
 		if err := r.chainChecks(ctx, c, key, bad, out); err != nil {
 			return n, fmt.Errorf("%s key %d: %w", key.Network, key.KeyVersion, err)
 		}
 	}
-	if n == 0 {
+	if n == 0 && r.Incomplete == 0 {
 		out("OK no mismatches")
 	}
 	return n, nil
@@ -179,7 +183,9 @@ func (r *Reconcile) chainChecks(ctx context.Context, c Chain, key PayerKey, bad 
 	var earliest uint64
 	byTx := map[string]attemptRow{}
 	for _, row := range rows {
-		byTx[strings.ToLower(row.att.TxID)] = row
+		if key.Network == NetworkArbitrum {
+			byTx[strings.ToLower(row.att.TxID)] = row
+		}
 		o, err := c.Outcome(ctx, row.req, row.intent, row.att)
 		if err != nil {
 			return err
@@ -212,7 +218,8 @@ func (r *Reconcile) chainChecks(ctx context.Context, c Chain, key PayerKey, bad 
 			from = earliest
 		}
 		if from == 0 {
-			out("INFO %s: no attempts and no --evm-from-block; Transfer-log scan skipped (nonce accounting still checked)", key.Network)
+			r.Incomplete++
+			out("INCOMPLETE %s: no attempts and no --evm-from-block; Transfer-log scan skipped (nonce accounting still checked)", key.Network)
 			return nil
 		}
 		return ec.scanOutgoing(ctx, key, from, byTx, bad)

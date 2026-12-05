@@ -198,7 +198,8 @@ func (c *EVMChain) Preflight(ctx context.Context, req Request, key PayerKey) (*P
 	}
 	pre := &Preflight{TokenBalance: tokenBal, NativeBalance: native}
 	if tokenBal.Cmp(new(big.Int).SetUint64(units)) < 0 {
-		return pre, &NotReady{Reason: fmt.Sprintf("hot wallet %s balance is below the payout amount; waiting for a manual top-up", req.Asset), Global: true}
+		// Asset-specific: other assets / smaller requests may still be payable.
+		return pre, &NotReady{Reason: fmt.Sprintf("hot wallet %s balance is below the payout amount; waiting for a manual top-up", req.Asset)}
 	}
 	latest, err := c.block(ctx, "latest")
 	if err != nil {
@@ -248,6 +249,9 @@ func (c *EVMChain) Preflight(ctx context.Context, req Request, key PayerKey) (*P
 	est, err := hexU64(raw)
 	if err != nil {
 		return nil, err
+	}
+	if est > EVMMaxGasLimit {
+		return pre, &NotReady{Reason: "estimated gas is above the payer's gas cap; waiting", Global: true}
 	}
 	gas := est*3/2 + 10_000
 	if gas < EVMMinGasLimit {
@@ -365,9 +369,15 @@ func (c *EVMChain) Outcome(ctx context.Context, req Request, intent Intent, att 
 	if bn.Cmp(finN) > 0 {
 		return Outcome{Kind: OutcomeNotFinal, Evidence: ev, Reason: "mined; waiting for finality"}, nil
 	}
+	if bn.Cmp(finN) == 0 && !strings.EqualFold(fin.Hash, r.BlockHash) {
+		return Outcome{Kind: OutcomeInsufficient, Evidence: ev, Reason: "finalized block at the receipt height has another hash"}, nil
+	}
 	canon, err := c.block(ctx, "0x"+bn.Text(16))
 	if err != nil {
 		return Outcome{}, err
+	}
+	if cn, ok := parseHexBig(canon.Number); !ok || cn.Cmp(bn) != 0 {
+		return Outcome{Kind: OutcomeInsufficient, Evidence: ev, Reason: "block lookup returned another height"}, nil
 	}
 	if !strings.EqualFold(canon.Hash, r.BlockHash) {
 		ev["canonical_hash"] = strings.ToLower(canon.Hash)
@@ -382,6 +392,9 @@ func (c *EVMChain) Outcome(ctx context.Context, req Request, intent Intent, att 
 	ev["fee_wei"] = fee.String()
 	switch r.Status {
 	case "0x0":
+		if len(r.Logs) != 0 {
+			return Outcome{Kind: OutcomeInsufficient, Evidence: ev, Reason: "reverted receipt carries logs (contradictory evidence)"}, nil
+		}
 		return Outcome{Kind: OutcomeFinalFailed, Evidence: ev, Fee: fee, Reason: "transaction reverted (final)"}, nil
 	case "0x1":
 	default:

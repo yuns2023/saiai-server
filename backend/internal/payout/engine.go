@@ -44,7 +44,17 @@ type Config struct {
 	// Rebroadcast interval of a not-final attempt.
 	EVMRebroadcast    time.Duration // default 60s
 	SolanaRebroadcast time.Duration // default 10s
-	Logf              func(format string, args ...any)
+	// Payer-side ceilings (from the payer's own configuration, never the
+	// database): one payout and the site-wide UTC day, in cents. Database
+	// settings can only tighten them. Defaults $200 / $300.
+	HardMaxCents   int64
+	HardDailyCents int64
+	// SolanaHoldBlocks: after start, Solana signing waits until the
+	// finalized block height has advanced this far past the height seen at
+	// start, so every blockhash a previous run could have signed with has
+	// expired before the wallet history check (default 300 > 150 validity).
+	SolanaHoldBlocks uint64
+	Logf             func(format string, args ...any)
 }
 
 func (c *Config) defaults() {
@@ -66,6 +76,15 @@ func (c *Config) defaults() {
 	if c.SolanaRebroadcast <= 0 {
 		c.SolanaRebroadcast = 10 * time.Second
 	}
+	if c.HardMaxCents <= 0 {
+		c.HardMaxCents = 20000
+	}
+	if c.HardDailyCents <= 0 {
+		c.HardDailyCents = 30000
+	}
+	if c.SolanaHoldBlocks == 0 {
+		c.SolanaHoldBlocks = 300
+	}
 	if c.Logf == nil {
 		c.Logf = func(string, ...any) {}
 	}
@@ -76,6 +95,8 @@ type netState struct {
 	name        string
 	ready       bool
 	readyReason string
+	identityOK  bool            // the RPC serves the expected chain
+	startHeight uint64          // Solana finalized height at the first check (0 = not read)
 	persisted   map[string]bool // attempt tx ids this process persisted
 }
 
@@ -152,7 +173,7 @@ func (e *Engine) Step(ctx context.Context) {
 	for _, ns := range e.nets {
 		if err := e.stepNetwork(ctx, ns); err != nil {
 			e.logf("payer %s: %v", ns.name, err)
-			e.notifier.Alert(ctx, AlertError, ns.name, fmt.Sprintf("payer %s: step error: %v", ns.name, err))
+			e.notifier.Alert(ctx, AlertError, ns.name, "payer "+ns.name+": a payout step failed; see the payer logs")
 		}
 	}
 	e.alertStuck(ctx)
@@ -192,14 +213,19 @@ func (e *Engine) alertStuck(ctx context.Context) {
 }
 
 func (e *Engine) disable(ctx context.Context, ns *netState, reason string) {
+	if ns.readyReason != reason {
+		e.logf("payer %s: signing disabled: %s", ns.name, reason)
+	}
 	ns.ready, ns.readyReason = false, reason
-	e.notifier.Alert(ctx, AlertDisabled, ns.name, fmt.Sprintf("Payouts on %s are disabled: %s", ns.name, reason))
+	e.notifier.Alert(ctx, AlertDisabled, ns.name, "Payouts on "+ns.name+" are disabled (key or configuration); see the payer logs")
 }
 
 func (e *Engine) freeze(ctx context.Context, ns *netState, reason string, evmSender string) {
 	ns.ready, ns.readyReason = false, "frozen: "+reason
 	if err := e.store.Freeze(ctx, ns.name, reason, evmSender); err != nil {
-		e.logf("payer %s: freeze failed: %v", ns.name, err)
+		e.logf("payer %s: freeze failed (network stays not ready in this process): %v", ns.name, err)
+		e.notifier.Alert(ctx, AlertError, ns.name, fmt.Sprintf("Payouts on %s: freeze could not be stored; this payer stopped signing on it", ns.name))
+		return
 	}
 	e.notifier.Alert(ctx, AlertFrozen, ns.name, fmt.Sprintf("Payouts on %s are FROZEN: %s", ns.name, reason))
 }
@@ -217,16 +243,43 @@ func (c *SolanaChain) CheckIdentity(ctx context.Context) error { return c.CheckG
 // recoverNetwork is the start-up (and after-freeze) gate: chain identity,
 // the Solana start-up hold, and the wallet history check against the
 // ledger. Until it passes the network stays paused.
-func (e *Engine) recoverNetwork(ctx context.Context, ns *netState, key PayerKey) error {
+func (e *Engine) checkIdentity(ctx context.Context, ns *netState) error {
+	if ns.identityOK {
+		return nil
+	}
 	if ic, ok := ns.Chain.(identityChecker); ok {
 		if err := ic.CheckIdentity(ctx); err != nil {
-			ns.readyReason = "RPC identity check failed"
 			return err
 		}
 	}
-	if ns.name == NetworkSolana && e.now().Sub(e.started) < e.cfg.SolanaStartupHold {
-		ns.readyReason = "start-up hold (earlier signatures must expire first)"
-		return nil
+	ns.identityOK = true
+	return nil
+}
+
+type heightReader interface {
+	FinalizedBlockHeight(ctx context.Context) (uint64, error)
+}
+
+func (e *Engine) recoverNetwork(ctx context.Context, ns *netState, key PayerKey) error {
+	if ns.name == NetworkSolana {
+		if e.now().Sub(e.started) < e.cfg.SolanaStartupHold {
+			ns.readyReason = "start-up hold (earlier signatures must expire first)"
+			return nil
+		}
+		if hr, ok := ns.Chain.(heightReader); ok {
+			h, err := hr.FinalizedBlockHeight(ctx)
+			if err != nil {
+				ns.readyReason = "start-up hold: block height unavailable"
+				return err
+			}
+			if ns.startHeight == 0 {
+				ns.startHeight = h
+			}
+			if h <= ns.startHeight+e.cfg.SolanaHoldBlocks {
+				ns.readyReason = "start-up hold (earlier blockhashes must expire first)"
+				return nil
+			}
+		}
 	}
 	ok, reason, err := e.checkWallet(ctx, ns, key)
 	if err != nil {
@@ -286,6 +339,15 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 	} else {
 		e.disable(ctx, ns, ns.DisabledReason)
 	}
+	if err := e.checkIdentity(ctx, ns); err != nil {
+		// Never settle, sign or broadcast through an RPC that failed its
+		// chain identity check.
+		ns.ready, ns.readyReason = false, "RPC identity check failed"
+		if _, perr := e.store.SyncPause(ctx, ns.name, true); perr != nil {
+			return perr
+		}
+		return fmt.Errorf("RPC identity check: %w", err)
+	}
 	if gate.Frozen {
 		ns.ready, ns.readyReason = false, "frozen: "+gate.FrozenReason
 		e.notifier.Alert(ctx, AlertFrozen, ns.name, fmt.Sprintf("Payouts on %s are FROZEN: %s", ns.name, gate.FrozenReason))
@@ -308,7 +370,7 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 		return err
 	}
 	if inflight != nil {
-		return e.handleInflight(ctx, ns, key, inflight)
+		return e.handleInflight(ctx, ns, key, inflight, !gate.Frozen && ns.ready)
 	}
 	if paused || key == nil {
 		return nil
@@ -345,7 +407,7 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 		e.freeze(ctx, ns, reason, evmSenderOf(key))
 		return nil
 	}
-	cands, err := e.store.QueuedCandidates(ctx, ns.name, 20)
+	cands, err := e.store.QueuedCandidates(ctx, ns.name, 100)
 	if err != nil {
 		return err
 	}
@@ -363,7 +425,8 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 			return err
 		}
 		req, intent, err := e.store.Claim(ctx, ClaimInput{Request: c, Key: key, HotTokenAccount: pre.SourceTokenAcct,
-			NonceLatest: pre.NonceLatest, NoncePending: pre.NoncePending, NonceFinalized: pre.NonceFinalized})
+			NonceLatest: pre.NonceLatest, NoncePending: pre.NoncePending, NonceFinalized: pre.NonceFinalized,
+			HardMaxCents: e.cfg.HardMaxCents, HardDailyCents: e.cfg.HardDailyCents})
 		var nm *ErrNonceMismatch
 		switch {
 		case err == nil:
@@ -417,6 +480,16 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 		e.voidClaim(ctx, req, "chain check before signing failed; will retry")
 		return err
 	}
+	if ns.name == NetworkArbitrum {
+		n := uint64(intent.EVMNonce)
+		if intent.EVMNonce < 0 || pre.NonceLatest != n || pre.NoncePending != n || pre.NonceFinalized != n {
+			e.voidClaim(ctx, req, "EVM nonce moved before signing; claim released")
+			if intent.EVMNonce >= 0 && (pre.NonceLatest > n || pre.NoncePending > n || pre.NonceFinalized > n) {
+				e.freeze(ctx, ns, fmt.Sprintf("EVM nonce %d was consumed by a transaction the ledger does not know (before signing)", n), key.Address)
+			}
+			return nil
+		}
+	}
 	plan, err := e.buildPlan(ctx, ns, key, req, intent, pre)
 	if err != nil {
 		e.voidClaim(ctx, req, "could not prepare the transaction; will retry")
@@ -437,46 +510,64 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 			return err
 		}
 	}
-	raw, err := ns.Signer.Sign(plan)
-	if err != nil {
-		e.voidClaim(ctx, req, "signing failed; will retry")
-		return fmt.Errorf("sign #%d: %w", req.ID, err)
+	// Sign, verify and persist inside the persist transaction: the key is
+	// used only after every gate check passed under its locks.
+	var raw []byte
+	var v Verified
+	errVerify := errors.New("verify")
+	sign := func() (string, []byte, error) {
+		r, err := ns.Signer.Sign(plan)
+		if err != nil {
+			return "", nil, fmt.Errorf("sign: %w", err)
+		}
+		raw = r
+		if e.hookAfterSign != nil {
+			e.hookAfterSign()
+		}
+		vv, err := ns.Verifier.Verify(r, plan)
+		if err == nil && (vv.MaxFeeNative == nil || ns.MaxTxFee == nil || vv.MaxFeeNative.Cmp(ns.MaxTxFee) > 0) {
+			err = errors.New("worst-case fee is above the per-transaction cap")
+		}
+		if err != nil {
+			return "", nil, fmt.Errorf("%w: %v", errVerify, err)
+		}
+		v = vv
+		return vv.TxID, r, nil
 	}
-	defer wipe(raw)
-	if e.hookAfterSign != nil {
-		e.hookAfterSign()
-	}
-	v, err := ns.Verifier.Verify(raw, plan)
-	if err == nil && (v.MaxFeeNative == nil || ns.MaxTxFee == nil || v.MaxFeeNative.Cmp(ns.MaxTxFee) > 0) {
-		err = errors.New("worst-case fee is above the per-transaction cap")
-	}
-	if err != nil {
-		e.voidClaim(ctx, req, "the signed transaction failed independent verification; discarded")
-		e.notifier.Alert(ctx, AlertError, ns.name+"/verify", fmt.Sprintf("payer %s: signed transaction for #%d failed independent verification and was discarded", ns.name, req.ID))
-		return fmt.Errorf("verify #%d: %w", req.ID, err)
-	}
-	att, err := e.store.PersistSigned(ctx, PersistInput{Request: *req, Intent: *intent, Key: key, TxID: v.TxID, SignedTx: raw,
+	defer func() { wipe(raw) }()
+	att, err := e.store.PersistSigned(ctx, PersistInput{Request: *req, Intent: *intent, Key: key, Sign: sign,
 		Blockhash: plan.Blockhash, LastValidBlockHeight: plan.LastValidBlockHeight, ContextSlot: plan.ContextSlot,
-		MaxDailyAttempts: ns.MaxDailyAttempts})
+		MaxDailyAttempts: ns.MaxDailyAttempts, HardDailyCents: e.cfg.HardDailyCents})
 	if err == nil && e.hookAfterPersist != nil {
 		err = e.hookAfterPersist()
 	}
 	if err != nil {
-		// Commit outcome unknown → ask the database.
-		existing, lerr := e.store.AttemptByTxID(ctx, ns.name, v.TxID)
-		if lerr != nil {
-			return fmt.Errorf("persist #%d: %v (lookup: %v)", req.ID, err, lerr)
+		if errors.Is(err, errVerify) {
+			e.voidClaim(ctx, req, "the signed transaction failed independent verification; discarded")
+			e.notifier.Alert(ctx, AlertError, ns.name+"/verify", fmt.Sprintf("payer %s: a signed transaction failed independent verification and was discarded", ns.name))
+			return fmt.Errorf("#%d: %w", req.ID, err)
 		}
-		if existing == nil || !bytes.Equal(existing.SignedTx, raw) {
+		// Commit outcome unknown → ask the database (only when bytes exist).
+		var existing *Attempt
+		if v.TxID != "" {
+			var lerr error
+			existing, lerr = e.store.AttemptByTxID(ctx, ns.name, v.TxID)
+			if lerr != nil {
+				return fmt.Errorf("persist #%d: %v (lookup: %v)", req.ID, err, lerr)
+			}
+		}
+		if existing == nil || existing.IntentID != intent.ID || !bytes.Equal(existing.SignedTx, raw) {
 			reason := "the claim changed before the signature was stored; discarded"
 			switch {
 			case errors.Is(err, ErrGateClosed):
-				reason = "payouts were paused before the signature was stored; discarded"
+				reason = "payouts were paused before signing; claim released"
 			case errors.Is(err, ErrGasBudget):
-				reason = "the network's daily gas budget is used up; discarded"
+				reason = "the network's daily gas budget is used up; claim released"
+			case errors.Is(err, ErrDailyCap):
+				reason = "the payer's daily payout ceiling is reached; waits for the next UTC day"
 			}
 			e.voidClaim(ctx, req, reason)
-			if errors.Is(err, ErrGateClosed) || errors.Is(err, ErrBusy) || errors.Is(err, ErrGasBudget) {
+			if errors.Is(err, ErrGateClosed) || errors.Is(err, ErrBusy) || errors.Is(err, ErrGasBudget) || errors.Is(err, ErrDailyCap) {
 				return nil
 			}
 			return fmt.Errorf("persist #%d: %w", req.ID, err)
@@ -498,8 +589,12 @@ func wipe(b []byte) {
 }
 
 func (e *Engine) buildPlan(ctx context.Context, ns *netState, key PayerKey, req *Request, intent *Intent, pre *Preflight) (TxPlan, error) {
-	if req.AmountUnits <= 0 || req.PayerAddress != key.Address || intent.Sender != key.Address {
+	if req.AmountUnits <= 0 || req.PayerAddress != key.Address || intent.Sender != key.Address ||
+		req.AmountCents > e.cfg.HardMaxCents || req.AmountUnits != req.AmountCents*10000 {
 		return TxPlan{}, errors.New("payout: plan precondition failed")
+	}
+	if asset, ok := assetOf(req.Network, req.Asset); !ok || asset.Contract != req.AssetContract {
+		return TxPlan{}, errors.New("payout: asset is not whitelisted")
 	}
 	plan := TxPlan{Network: req.Network, RequestID: req.ID, Sender: key.Address, Contract: req.AssetContract, AmountUnits: uint64(req.AmountUnits)}
 	switch req.Network {
@@ -613,10 +708,17 @@ func (e *Engine) broadcast(ctx context.Context, ns *netState, key *PayerKey, req
 
 // ---------------------------------------------------------- in flight --
 
-func (e *Engine) handleInflight(ctx context.Context, ns *netState, key *PayerKey, req *Request) error {
+// handleInflight tracks the in-flight request. voidOK: the network passed
+// its recovery check and is not frozen — only then is a stale claim
+// released back to queued (cancellable), because after a database restore
+// a "reserved without attempt" row may describe a payment that happened.
+func (e *Engine) handleInflight(ctx context.Context, ns *netState, key *PayerKey, req *Request, voidOK bool) error {
 	if req.Status == StatusReserved {
 		// No attempt can exist (signed is set in the persist transaction).
 		// A stale claim is voided; a fresh one may be another payer mid-sign.
+		if !voidOK {
+			return nil
+		}
 		stale, err := e.store.ClaimIsStale(ctx, req.ID, e.cfg.StaleClaim)
 		if err != nil || !stale {
 			return err
@@ -641,9 +743,23 @@ func (e *Engine) handleInflight(ctx context.Context, ns *netState, key *PayerKey
 		if att.Final() {
 			continue
 		}
+		// Settle only an attempt whose stored bytes verify against the
+		// request snapshot and whose tx id is the id of those bytes.
+		if ns.Verifier == nil {
+			return fmt.Errorf("#%d: no verifier configured; not settling", req.ID)
+		}
+		if v, err := ns.Verifier.Verify(att.SignedTx, storedPlan(req, intent, &att)); err != nil || v.TxID != att.TxID ||
+			(ns.MaxTxFee != nil && v.MaxFeeNative != nil && v.MaxFeeNative.Cmp(ns.MaxTxFee) > 0) {
+			e.freeze(ctx, ns, fmt.Sprintf("stored attempt %s of #%d does not verify against its request", att.TxID, req.ID), "")
+			return nil
+		}
 		out, err := ns.Chain.Outcome(ctx, *req, *intent, att)
 		if err != nil {
+			_ = e.maybeStuck(ctx, req, RequestLine(req.ID, req.Network, req.Asset, req.AmountCents, req.Address), "chain unavailable")
 			return fmt.Errorf("outcome of #%d: %w", req.ID, err)
+		}
+		if (out.Kind == OutcomeFinalExact || out.Kind == OutcomeFinalFailed) && (out.Fee == nil || (ns.MaxTxFee != nil && out.Fee.Cmp(ns.MaxTxFee) > 0)) {
+			out = Outcome{Kind: OutcomeInsufficient, Reason: "reported fee is missing or above the transaction's fee cap"}
 		}
 		if done, err := e.applyOutcome(ctx, ns, key, req, intent, &att, out); done || err != nil {
 			return err
@@ -672,25 +788,22 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 			e.notifier.Event(ctx, NoticeRefunded, req.ID, "Payout transaction failed on chain; refunded to the owner "+line)
 		}
 		return true, nil
-	case OutcomeFinalAnomalous:
-		if err := e.store.MarkReview(ctx, req.ID, out.Reason, nil, nil); err != nil {
+	case OutcomeFinalAnomalous, OutcomeNonceConsumedUnknown:
+		sender := ""
+		if out.Kind == OutcomeNonceConsumedUnknown {
+			sender = intent.Sender
+		}
+		if err := e.store.ReviewAndFreeze(ctx, req.ID, fmt.Sprintf("#%d: %s", req.ID, out.Reason), ns.name, sender); err != nil {
 			return true, err
 		}
-		e.freeze(ctx, ns, fmt.Sprintf("#%d: %s", req.ID, out.Reason), "")
-		e.notifier.Alert(ctx, AlertReview, fmt.Sprint(req.ID), "Payout needs review "+line+": "+out.Reason)
-		return true, nil
-	case OutcomeNonceConsumedUnknown:
-		if err := e.store.MarkReview(ctx, req.ID, out.Reason, nil, nil); err != nil {
-			return true, err
-		}
-		e.freeze(ctx, ns, fmt.Sprintf("#%d: %s", req.ID, out.Reason), intent.Sender)
-		e.notifier.Alert(ctx, AlertReview, fmt.Sprint(req.ID), "Payout needs review "+line+": "+out.Reason)
+		ns.ready, ns.readyReason = false, "frozen: "+out.Reason
+		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN; payout needs review "+line)
 		return true, nil
 	case OutcomeExpiredUnknown:
 		if err := e.store.MarkReview(ctx, req.ID, out.Reason+"; money stays held until a human proves the outcome", att, out.Evidence); err != nil {
 			return true, err
 		}
-		e.notifier.Alert(ctx, AlertReview, fmt.Sprint(req.ID), "Payout needs review "+line+": "+out.Reason)
+		e.notifier.Alert(ctx, AlertReview, ns.name, "Payout needs review (blockhash expired, signature unknown) "+line)
 		return true, nil
 	case OutcomeInsufficient:
 		_ = e.store.SetInflightReason(ctx, req.ID, "insufficient chain evidence: "+out.Reason)
@@ -715,6 +828,8 @@ func (e *Engine) maybeStuck(ctx context.Context, req *Request, line, reason stri
 	if err := e.store.MarkReview(ctx, req.ID, "stuck: "+reason, nil, nil); err != nil {
 		return err
 	}
-	e.notifier.Alert(ctx, AlertReview, fmt.Sprint(req.ID), "Payout stuck "+line+": "+reason)
+	e.notifier.Alert(ctx, AlertStuck, ns0(req), "Payout stuck "+line)
 	return nil
 }
+
+func ns0(r *Request) string { return r.Network }

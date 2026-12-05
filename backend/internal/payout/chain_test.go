@@ -158,6 +158,7 @@ func TestEVMOutcomeFiveWays(t *testing.T) {
 		{name: "mined above finalized", receipt: receipt("0x1", []map[string]any{transferLog(tSender, tRecipient, 12_340_000)}), block: "0x75", want: OutcomeNotFinal},
 		{name: "non-canonical block", receipt: receipt("0x1", []map[string]any{transferLog(tSender, tRecipient, 12_340_000)}), canon: "0x" + strings.Repeat("5", 64), want: OutcomeNotFinal, rebcast: true},
 		{name: "final failed", receipt: receipt("0x0", nil), want: OutcomeFinalFailed},
+		{name: "reverted receipt with a transfer log", receipt: receipt("0x0", []map[string]any{transferLog(tSender, tRecipient, 12_340_000)}), want: OutcomeInsufficient},
 		{name: "final exact", receipt: receipt("0x1", []map[string]any{transferLog(tSender, tRecipient, 12_340_000)}), want: OutcomeFinalExact},
 		{name: "wrong amount", receipt: receipt("0x1", []map[string]any{transferLog(tSender, tRecipient, 12_340_001)}), want: OutcomeFinalAnomalous},
 		{name: "wrong recipient", receipt: receipt("0x1", []map[string]any{transferLog(tSender, tSender, 12_340_000)}), want: OutcomeFinalAnomalous},
@@ -235,7 +236,7 @@ func TestEVMPreflight(t *testing.T) {
 	_, err = c.Preflight(ctx, evmReq(), key)
 	nr, ok := AsNotReady(err)
 	require.True(t, ok)
-	require.True(t, nr.Global)
+	require.False(t, nr.Global, "token shortage is asset-specific")
 
 	_, c = setup(t, 20_000_000, 10, true)
 	_, err = c.Preflight(ctx, evmReq(), key)
@@ -376,7 +377,7 @@ func TestSolanaPreflight(t *testing.T) {
 	}{
 		{"destination ATA missing", 1, false, 20_000_000, 1e9, false, "does not exist"},
 		{"destination ATA frozen", 2, true, 20_000_000, 1e9, false, "frozen"},
-		{"hot wallet token short", 1, true, 1, 1e9, true, "balance"},
+		{"hot wallet token short", 1, true, 1, 1e9, false, "balance"},
 		{"hot wallet SOL short", 1, true, 20_000_000, 1000, true, "SOL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -413,6 +414,8 @@ func TestSolanaOutcome(t *testing.T) {
 	intent := Intent{Sender: tSolPayer, EVMNonce: -1}
 	att := Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000}
 	finalized := map[string]any{"context": map[string]any{"slot": 1}, "value": []any{map[string]any{"slot": 77, "err": nil, "confirmationStatus": "finalized"}}}
+	finalizedErr := map[string]any{"context": map[string]any{"slot": 1}, "value": []any{map[string]any{"slot": 77, "err": map[string]any{"InstructionError": []any{2, "Custom"}}, "confirmationStatus": "finalized"}}}
+	otherSlot := map[string]any{"context": map[string]any{"slot": 1}, "value": []any{map[string]any{"slot": 78, "err": nil, "confirmationStatus": "finalized"}}}
 	notFound := map[string]any{"context": map[string]any{"slot": 1}, "value": []any{nil}}
 	cases := []struct {
 		name     string
@@ -426,7 +429,10 @@ func TestSolanaOutcome(t *testing.T) {
 		{"unknown after expiry", []any{notFound, notFound}, 1001, nil, OutcomeExpiredUnknown, false},
 		{"found on the re-check after expiry", []any{notFound, finalized}, 1001, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeFinalExact, false},
 		{"confirmed only", []any{map[string]any{"context": map[string]any{"slot": 1}, "value": []any{map[string]any{"slot": 77, "err": nil, "confirmationStatus": "confirmed"}}}}, 0, nil, OutcomeNotFinal, false},
-		{"final failed", []any{finalized}, 0, solTxResult(t, req, map[string]any{"InstructionError": []any{2, "Custom"}}, 0, 0, false), OutcomeFinalFailed, false},
+		{"final failed", []any{finalizedErr}, 0, solTxResult(t, req, map[string]any{"InstructionError": []any{2, "Custom"}}, 0, 0, false), OutcomeFinalFailed, false},
+		{"status ok but tx failed (contradiction)", []any{finalized}, 0, solTxResult(t, req, map[string]any{"InstructionError": []any{2, "Custom"}}, 0, 0, false), OutcomeInsufficient, false},
+		{"status failed but tx ok (contradiction)", []any{finalizedErr}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeInsufficient, false},
+		{"status slot differs", []any{otherSlot}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeInsufficient, false},
 		{"final exact", []any{finalized}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, false), OutcomeFinalExact, false},
 		{"amount differs", []any{finalized}, 0, solTxResult(t, req, nil, -15_000_001, 15_000_001, false), OutcomeFinalAnomalous, false},
 		{"another account changed", []any{finalized}, 0, solTxResult(t, req, nil, -15_000_000, 15_000_000, true), OutcomeFinalAnomalous, false},
@@ -512,7 +518,9 @@ func TestNotifierDedupe(t *testing.T) {
 	n.Alert(ctx, AlertLowFunds, "solana-mainnet", "low")
 	n.Event(ctx, NoticePaid, 1, "paid 1")
 	n.Event(ctx, NoticePaid, 1, "paid 1 again")
-	require.Equal(t, []string{"low", "low", "paid 1"}, s.msgs)
+	require.Equal(t, []string{"low", "paid 1"}, s.msgs, "at most one alert per kind per hour")
+	n.Alert(ctx, AlertFrozen, "arbitrum-one", "frozen")
+	require.Len(t, s.msgs, 3)
 	n.now = func() time.Time { return now.Add(AlertInterval) }
 	n.Alert(ctx, AlertLowFunds, "arbitrum-one", "low after an hour")
 	require.Len(t, s.msgs, 4)

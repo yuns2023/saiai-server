@@ -197,7 +197,10 @@ type fakeChain struct {
 	walletReason string
 	walletErr    error
 	simulateErr  error
+	identityErr  error
 }
+
+func (c *fakeChain) CheckIdentity(context.Context) error { return c.identityErr }
 
 func newFakeChain(network string) *fakeChain {
 	return &fakeChain{network: network, nonce: 7, walletOK: true,
@@ -502,7 +505,8 @@ func TestStoreTwoPayersRaceExactlyOneSigns(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			r, i, err := f.store.Claim(f.ctx, payout.ClaimInput{Request: queued, Key: key, NonceLatest: 7, NoncePending: 7, NonceFinalized: 7})
+			r, i, err := f.store.Claim(f.ctx, payout.ClaimInput{Request: queued, Key: key, NonceLatest: 7, NoncePending: 7, NonceFinalized: 7,
+				HardMaxCents: 20000, HardDailyCents: 30000})
 			results <- res{r, i, err}
 		}()
 	}
@@ -588,7 +592,8 @@ func TestEnginePauseBetweenClaimAndSign(t *testing.T) {
 			e.Step(f.ctx)
 			r := f.req(id)
 			require.Equal(t, payout.StatusQueued, r.Status, "claim voided")
-			require.Contains(t, r.StatusReason, "discarded")
+			require.Contains(t, r.StatusReason, "paused before signing")
+			require.Equal(t, 0, s.count(), "the key is never used after a pause committed")
 			require.Empty(t, f.attempts(id))
 			require.Empty(t, c.sent())
 			require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_intents WHERE request_id = $1 AND state = 'voided'`, id))
@@ -911,4 +916,92 @@ func TestEnginePausedSignedAttemptIsTrackedNotBroadcast(t *testing.T) {
 	e2.Step(f.ctx)
 	require.Equal(t, payout.StatusConfirming, f.req(id2).Status)
 	require.Len(t, c.sent(), 1)
+}
+
+func TestEngineDoesNotSettleThroughUnidentifiedRPC(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkArbitrum, 1500, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusConfirming, f.req(id).Status)
+	c.outcome = exact(1)
+	c.identityErr = errors.New("wrong chain id")
+	e2 := engineFor(f, c, s, nil) // a new process: identity not yet established
+	e2.Step(f.ctx)
+	require.Equal(t, payout.StatusConfirming, f.req(id).Status, "no settlement through an RPC that failed its identity check")
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE network = 'arbitrum-one' AND signing_paused`))
+	c.identityErr = nil
+	e2.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(id).Status)
+}
+
+func TestEngineStoredBytesMustVerifyBeforeSettlement(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkArbitrum, 1500, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	// A database writer swaps the stored bytes (triggers bypassed).
+	tx, err := testDB.BeginTx(f.ctx, nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(f.ctx, "SET LOCAL session_replication_role = replica")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(f.ctx, `UPDATE owner_payout_attempts SET signed_tx = convert_to('{"Network":"arbitrum-one"}', 'UTF8')`)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	c.outcome = func(payout.Attempt) (payout.Outcome, error) {
+		return payout.Outcome{Kind: payout.OutcomeFinalFailed, Fee: big.NewInt(1)}, nil
+	}
+	e.Step(f.ctx)
+	require.NotEqual(t, payout.StatusRefunded, f.req(id).Status)
+	require.True(t, f.frozen(payout.NetworkArbitrum))
+	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`))
+}
+
+func TestEngineFrozenNetworkKeepsStaleClaim(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkArbitrum, 1500, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	e := engineFor(f, c, s, nil)
+	payout.SetTestHooks(e, func() {
+		f.exec(`UPDATE owner_payout_chain_state SET frozen_at = now(), frozen_reason = 'restore check' WHERE network = 'arbitrum-one'`)
+		panic("crash after claim")
+	}, nil, nil)
+	require.Panics(t, func() { e.Step(f.ctx) })
+	require.Equal(t, payout.StatusReserved, f.req(id).Status)
+	e2 := engineFor(f, c, s, nil)
+	e2.Step(f.ctx)
+	e2.Step(f.ctx)
+	require.Equal(t, payout.StatusReserved, f.req(id).Status, "a frozen network never releases a claim back to cancellable")
+}
+
+func TestEngineHardCeilings(t *testing.T) {
+	f := newFixture(t)
+	f.setting(payout.SettingDailyCapUSD, "100000")
+	id := f.request(payout.NetworkArbitrum, 20001, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	engineFor(f, c, s, nil).Step(f.ctx)
+	r := f.req(id)
+	require.Equal(t, payout.StatusQueued, r.Status)
+	require.Contains(t, r.StatusReason, "ceiling")
+	require.Equal(t, 0, s.count())
+
+	f2 := newFixture(t)
+	f2.setting(payout.SettingDailyCapUSD, "100000")
+	ids := []int64{f2.request(payout.NetworkArbitrum, 20000, 0)}
+	c2 := newFakeChain(payout.NetworkArbitrum)
+	e2 := engineFor(f2, c2, evmSigner(), nil)
+	e2.Step(f2.ctx)
+	c2.outcome = exact(1)
+	e2.Step(f2.ctx)
+	require.Equal(t, payout.StatusPaid, f2.req(ids[0]).Status)
+	id2 := f2.request(payout.NetworkSolana, 15000, 0) // 200 + 150 > 300 today
+	sc := newFakeChain(payout.NetworkSolana)
+	ss := solSigner()
+	engineFor(f2, sc, ss, nil).Step(f2.ctx)
+	r2 := f2.req(id2)
+	require.Equal(t, payout.StatusQueued, r2.Status)
+	require.Contains(t, r2.StatusReason, "daily")
+	require.Equal(t, 0, ss.count())
 }

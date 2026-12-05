@@ -67,9 +67,11 @@ func (n *Notifier) Event(ctx context.Context, kind string, requestID int64, text
 	n.deliver(ctx, text)
 }
 
-// Alert sends at most once per AlertInterval per (kind, scope).
+// Alert sends at most once per AlertInterval per kind (scope is kept for
+// the log line only).
 func (n *Notifier) Alert(ctx context.Context, kind, scope, text string) {
-	k := kind + "/" + scope
+	k := kind
+	n.logf("alert %s/%s: %s", kind, scope, text)
 	n.mu.Lock()
 	if t, ok := n.last[k]; ok && n.now().Sub(t) < AlertInterval {
 		n.mu.Unlock()
@@ -121,7 +123,10 @@ type TelegramSender struct {
 // NewTelegramSender builds a sender; base "" = https://api.telegram.org.
 func NewTelegramSender(token, chatID string, client *http.Client, base string) *TelegramSender {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		// Never follow redirects: the token is in the URL path.
+		client = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
 	}
 	if base == "" {
 		base = "https://api.telegram.org"

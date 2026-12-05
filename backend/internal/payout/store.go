@@ -304,7 +304,7 @@ func readSettings(ctx context.Context, q queryer, lock string) (payerSettings, e
 // active payer key and (EVM) the sender row; the settings are checked
 // last by the caller (checkEnabledTx). wantVersion >= 0 also requires the
 // chain state version.
-func lockGateTx(ctx context.Context, tx *sql.Tx, key PayerKey, wantVersion int64) (int64, error) {
+func lockGateTx(ctx context.Context, tx *sql.Tx, key PayerKey, wantVersion int64, senderLock string) (int64, error) {
 	var paused bool
 	var version int64
 	var frozen sql.NullTime
@@ -330,7 +330,7 @@ func lockGateTx(ctx context.Context, tx *sql.Tx, key PayerKey, wantVersion int64
 	}
 	if key.Network == NetworkArbitrum {
 		var sf sql.NullTime
-		err := tx.QueryRowContext(ctx, `SELECT frozen_at FROM owner_payout_evm_senders WHERE chain_id = $1 AND sender = $2 FOR SHARE`,
+		err := tx.QueryRowContext(ctx, `SELECT frozen_at FROM owner_payout_evm_senders WHERE chain_id = $1 AND sender = $2 `+senderLock,
 			ArbitrumChainID, key.Address).Scan(&sf)
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, ErrGateClosed
@@ -372,7 +372,7 @@ func (s *Store) SyncPause(ctx context.Context, network string, paused bool) (boo
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE owner_payout_chain_state
 		SET signing_paused = $2, state_version = state_version + 1, updated_at = clock_timestamp()
-		WHERE network = $1 AND signing_paused IS DISTINCT FROM $2`, network, paused)
+		WHERE network = $1 AND signing_paused IS DISTINCT FROM $2 AND ($2 OR frozen_at IS NULL)`, network, paused)
 	if err != nil {
 		return false, err
 	}
@@ -400,9 +400,9 @@ func (s *Store) Freeze(ctx context.Context, network, reason, evmSender string) e
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
-		SET signing_paused = TRUE, frozen_at = COALESCE(frozen_at, clock_timestamp()), frozen_reason = COALESCE(frozen_reason, $2),
+		SET signing_paused = TRUE, frozen_at = clock_timestamp(), frozen_reason = $2,
 			state_version = state_version + 1, updated_at = clock_timestamp()
-		WHERE network = $1`, network, reason); err != nil {
+		WHERE network = $1 AND frozen_at IS NULL`, network, reason); err != nil {
 		return err
 	}
 	if evmSender != "" {
@@ -418,16 +418,20 @@ func (s *Store) Freeze(ctx context.Context, network, reason, evmSender string) e
 // Unfreeze clears the freeze of a network and of its EVM sender (the
 // caller re-ran the wallet check first). The network stays paused until
 // the payer syncs it.
-func (s *Store) Unfreeze(ctx context.Context, network, evmSender string) error {
+func (s *Store) Unfreeze(ctx context.Context, network, evmSender string, expectVersion int64) error {
 	tx, err := s.db.BeginTx(ctx, txRC)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
+	res, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
 		SET signing_paused = TRUE, frozen_at = NULL, frozen_reason = NULL, state_version = state_version + 1, updated_at = clock_timestamp()
-		WHERE network = $1`, network); err != nil {
+		WHERE network = $1 AND state_version = $2`, network, expectVersion)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errors.New("payout: the chain state changed since the check; run unfreeze again")
 	}
 	if evmSender != "" {
 		if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_evm_senders SET frozen_at = NULL, frozen_reason = NULL, updated_at = clock_timestamp()
@@ -449,6 +453,10 @@ type ClaimInput struct {
 	// EVM: the sender nonce the chain reports; the allocated nonce must
 	// equal all three.
 	NonceLatest, NoncePending, NonceFinalized uint64
+	// Payer-side ceilings from the payer's own configuration (never from
+	// the database): one request, and the site-wide UTC day. Settings can
+	// only tighten them.
+	HardMaxCents, HardDailyCents int64
 }
 
 // Claim moves a queued request to reserved with a new claim / intent
@@ -474,10 +482,17 @@ func (s *Store) Claim(ctx context.Context, in ClaimInput) (*Request, *Intent, er
 	if cur.Status != StatusQueued || cur.ClaimVersion != req.ClaimVersion || cur.IntentVersion != req.IntentVersion {
 		return nil, nil, ErrBusy
 	}
+	// Payer-side ceilings (configured outside the database).
+	if in.HardMaxCents <= 0 || cur.AmountCents > in.HardMaxCents || cur.AmountUnits != cur.AmountCents*10000 {
+		return nil, nil, &NotReady{Reason: "amount is above the payer's single-payout ceiling"}
+	}
+	if asset, ok := assetOf(cur.Network, cur.Asset); !ok || asset.Contract != cur.AssetContract {
+		return nil, nil, &NotReady{Reason: "asset is not a whitelisted payout asset"}
+	}
 	// 2. owner and destination version still usable; never pay the hot wallet.
 	var userStatus string
 	var deleted sql.NullTime
-	err = tx.QueryRowContext(ctx, `SELECT status, deleted_at FROM users WHERE id = $1`, cur.OwnerUserID).Scan(&userStatus, &deleted)
+	err = tx.QueryRowContext(ctx, `SELECT status, deleted_at FROM users WHERE id = $1 FOR SHARE`, cur.OwnerUserID).Scan(&userStatus, &deleted)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (deleted.Valid || userStatus != "active")) {
 		return nil, nil, &NotReady{Reason: "owner account is disabled or deleted"}
 	}
@@ -499,7 +514,9 @@ func (s *Store) Claim(ctx context.Context, in ClaimInput) (*Request, *Intent, er
 	}
 	// 3. chain state → payer key → sender (share locks), checked here; the
 	// trigger repeats the chain state / key check on the update below.
-	version, err := lockGateTx(ctx, tx, key, -1)
+	// The allocator row is taken FOR UPDATE right away (never share-locked
+	// then upgraded, which could deadlock two claims of different requests).
+	version, err := lockGateTx(ctx, tx, key, -1, "FOR UPDATE")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -568,7 +585,11 @@ func (s *Store) Claim(ctx context.Context, in ClaimInput) (*Request, *Intent, er
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := claimQuotaTx(ctx, tx, claimed, st.dailyCapCents); err != nil {
+	capCents := st.dailyCapCents
+	if in.HardDailyCents < capCents {
+		capCents = in.HardDailyCents
+	}
+	if err := claimQuotaTx(ctx, tx, claimed, capCents); err != nil {
 		return nil, nil, err
 	}
 	// 8. settings last (share lock serializes with the master switch).
@@ -625,7 +646,20 @@ func claimQuotaTx(ctx context.Context, tx *sql.Tx, r *Request, capCents int64) e
 		if err != nil {
 			return err
 		}
-		_ = rows.Close()
+		locked := 0
+		for rows.Next() {
+			locked++
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if locked != 2 {
+			return fmt.Errorf("payout %d: quota day %s has no row", r.ID, eff)
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE owner_payout_daily_quota SET committed_cents = committed_cents - $2, updated_at = clock_timestamp()
 			WHERE day = $1::date AND committed_cents >= $2`, eff, r.AmountCents)
 		if err != nil {
@@ -705,6 +739,14 @@ type PersistInput struct {
 	ContextSlot          uint64
 	// MaxDailyAttempts bounds attempts per network per UTC day (gas budget).
 	MaxDailyAttempts int
+	// HardDailyCents bounds the principal of attempts signed per UTC day
+	// across all networks (payer-side ceiling, 0 = no check).
+	HardDailyCents int64
+	// Sign, when set, is called after every check passed and while the
+	// locks are held (so a pause committed before it is seen and a pause
+	// issued during it waits); it returns the verified tx id and the
+	// signed bytes. Otherwise TxID / SignedTx are used as given.
+	Sign func() (txID string, raw []byte, err error)
 }
 
 // PersistSigned stores the full signed bytes and advances the request to
@@ -734,7 +776,7 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 		itn.Sender != in.Key.Address || itn.KeyVersion != in.Key.KeyVersion || itn.EVMNonce != in.Intent.EVMNonce {
 		return nil, ErrBusy
 	}
-	if _, err := lockGateTx(ctx, tx, in.Key, itn.ChainStateVersion); err != nil {
+	if _, err := lockGateTx(ctx, tx, in.Key, itn.ChainStateVersion, "FOR SHARE"); err != nil {
 		return nil, err
 	}
 	var existing, today int
@@ -752,8 +794,26 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 	if in.MaxDailyAttempts > 0 && today >= in.MaxDailyAttempts {
 		return nil, ErrGasBudget
 	}
+	if in.HardDailyCents > 0 {
+		var signedToday int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(r.amount_cents), 0) FROM owner_payout_attempts a
+			JOIN owner_payout_intents i ON i.id = a.intent_id JOIN owner_payout_requests r ON r.id = i.request_id
+			WHERE a.created_at >= ((clock_timestamp() AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC'`).Scan(&signedToday); err != nil {
+			return nil, err
+		}
+		if signedToday+cur.AmountCents > in.HardDailyCents {
+			return nil, ErrDailyCap
+		}
+	}
 	if _, err := checkEnabledTx(ctx, tx); err != nil {
 		return nil, err
+	}
+	if in.Sign != nil {
+		txID, raw, err := in.Sign()
+		if err != nil {
+			return nil, err
+		}
+		in.TxID, in.SignedTx = txID, raw
 	}
 	var bh, lvbh, slot any
 	if cur.Network == NetworkSolana {
@@ -796,7 +856,8 @@ func (s *Store) MarkBroadcasting(ctx context.Context, requestID, attemptID int64
 	res, err := tx.ExecContext(ctx, `UPDATE owner_payout_attempts
 		SET broadcast_count = broadcast_count + 1, state = 'broadcast',
 			first_broadcast_at = COALESCE(first_broadcast_at, clock_timestamp()), last_broadcast_at = clock_timestamp()
-		WHERE id = $1 AND state IN ('signed', 'broadcast')`, attemptID)
+		WHERE id = $1 AND state IN ('signed', 'broadcast')
+			AND intent_id IN (SELECT id FROM owner_payout_intents WHERE request_id = $2 AND state = 'active')`, attemptID, requestID)
 	if err != nil {
 		return err
 	}
@@ -821,7 +882,7 @@ func (s *Store) WithBroadcastGate(ctx context.Context, key PayerKey, send func()
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := lockGateTx(ctx, tx, key, -1); err != nil {
+	if _, err := lockGateTx(ctx, tx, key, -1, "FOR SHARE"); err != nil {
 		return err
 	}
 	if _, err := checkEnabledTx(ctx, tx); err != nil {
@@ -1222,6 +1283,12 @@ func (s *Store) RetireKey(ctx context.Context, network string, keyVersion int) e
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Pause first (the row lock serializes with claims, which share-lock
+	// it), then require that nothing is in flight.
+	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state SET signing_paused = TRUE, state_version = state_version + 1,
+		updated_at = clock_timestamp() WHERE network = $1`, network); err != nil {
+		return err
+	}
 	var inflight int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM owner_payout_requests WHERE network = $1
 		AND status IN ('reserved', 'signed', 'confirming', 'review')`, network).Scan(&inflight); err != nil {
@@ -1229,10 +1296,6 @@ func (s *Store) RetireKey(ctx context.Context, network string, keyVersion int) e
 	}
 	if inflight != 0 {
 		return errors.New("payout: a request of this network is in flight; it must settle before the key is retired")
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state SET signing_paused = TRUE, state_version = state_version + 1,
-		updated_at = clock_timestamp() WHERE network = $1`, network); err != nil {
-		return err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE owner_payout_payer_keys SET retired_at = clock_timestamp()
 		WHERE network = $1 AND key_version = $2 AND retired_at IS NULL`, network, keyVersion)
@@ -1281,4 +1344,44 @@ func (s *Store) PayerKeys(ctx context.Context) ([]StoredKey, error) {
 		out = append(out, k)
 	}
 	return out, rows.Err()
+}
+
+// ReviewAndFreeze moves an in-flight request to review and freezes its
+// network (and the EVM sender when given) in one transaction. Lock order:
+// request → chain state → allocator.
+func (s *Store) ReviewAndFreeze(ctx context.Context, requestID int64, reason, network, evmSender string) error {
+	tx, err := s.db.BeginTx(ctx, txRC)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	cur, err := getRequest(ctx, tx, `id = $1 FOR UPDATE`, requestID)
+	if err != nil {
+		return err
+	}
+	if cur.Status != StatusSigned && cur.Status != StatusConfirming && cur.Status != StatusReview {
+		return ErrBusy
+	}
+	reason = clipReason(reason)
+	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'review', review_at = COALESCE(review_at, clock_timestamp()),
+		status_reason = $2 WHERE id = $1`, cur.ID, reason); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO owner_payout_chain_state (network) VALUES ($1) ON CONFLICT (network) DO NOTHING`, network); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
+		SET signing_paused = TRUE, frozen_at = clock_timestamp(), frozen_reason = $2,
+			state_version = state_version + 1, updated_at = clock_timestamp()
+		WHERE network = $1 AND frozen_at IS NULL`, network, reason); err != nil {
+		return err
+	}
+	if evmSender != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_evm_senders
+			SET frozen_at = COALESCE(frozen_at, clock_timestamp()), frozen_reason = COALESCE(frozen_reason, $3), updated_at = clock_timestamp()
+			WHERE chain_id = $1 AND sender = $2`, ArbitrumChainID, evmSender, reason); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

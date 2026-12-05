@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"sort"
 	"strconv"
@@ -226,7 +227,7 @@ func (c *SolanaChain) Preflight(ctx context.Context, req Request, key PayerKey) 
 	}
 	pre.TokenBalance = new(big.Int).SetUint64(hot.Amount)
 	if hot.Amount < uint64(req.AmountUnits) {
-		return pre, &NotReady{Reason: fmt.Sprintf("hot wallet %s balance is below the payout amount; waiting for a manual top-up", req.Asset), Global: true}
+		return pre, &NotReady{Reason: fmt.Sprintf("hot wallet %s balance is below the payout amount; waiting for a manual top-up", req.Asset)}
 	}
 	lam, err := c.lamports(ctx, key.Address)
 	if err != nil {
@@ -276,6 +277,9 @@ func (c *SolanaChain) PrepareSolana(ctx context.Context) (string, uint64, uint64
 	if _, err := chain.DecodeSolanaPubkey(r.Value.Blockhash); err != nil {
 		return "", 0, 0, errors.New("payout: getLatestBlockhash: invalid blockhash")
 	}
+	if *r.Value.LastValidBlockHeight > math.MaxInt64 || *r.Context.Slot > math.MaxInt64 || *r.Value.LastValidBlockHeight == 0 {
+		return "", 0, 0, errors.New("payout: getLatestBlockhash: height out of range")
+	}
 	return r.Value.Blockhash, *r.Value.LastValidBlockHeight, *r.Context.Slot, nil
 }
 
@@ -289,14 +293,16 @@ func (c *SolanaChain) Simulate(ctx context.Context, _ TxPlan, unsigned []byte) e
 		return err
 	}
 	var r struct {
-		Value *struct {
-			Err json.RawMessage `json:"err"`
-		} `json:"value"`
+		Value map[string]json.RawMessage `json:"value"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil || r.Value == nil {
 		return errors.New("payout: simulateTransaction: malformed response")
 	}
-	if !chain.IsJSONNull(r.Value.Err) {
+	simErr, present := r.Value["err"]
+	if !present {
+		return errors.New("payout: simulateTransaction: no err field")
+	}
+	if string(simErr) != "null" {
 		return &NotReady{Reason: "the token transfer fails in simulation"}
 	}
 	return nil
@@ -342,11 +348,16 @@ func (c *SolanaChain) finalizedBlockHeight(ctx context.Context) (uint64, error) 
 	if err != nil {
 		return 0, err
 	}
-	var h uint64
-	if err := json.Unmarshal(raw, &h); err != nil {
+	var h *uint64
+	if err := json.Unmarshal(raw, &h); err != nil || h == nil {
 		return 0, errors.New("payout: getBlockHeight: malformed response")
 	}
-	return h, nil
+	return *h, nil
+}
+
+// FinalizedBlockHeight is the finalized block height (start-up hold).
+func (c *SolanaChain) FinalizedBlockHeight(ctx context.Context) (uint64, error) {
+	return c.finalizedBlockHeight(ctx)
 }
 
 type solTokenBalance struct {
@@ -439,6 +450,10 @@ func (c *SolanaChain) Outcome(ctx context.Context, req Request, intent Intent, a
 	fee := new(big.Int).SetUint64(*tx.Meta.Fee)
 	ev["fee_lamports"] = fee.String()
 	ev["slot"] = tx.Slot
+	// The status and the transaction must tell the same story.
+	if st.Slot != tx.Slot || chain.IsJSONNull(st.Err) != chain.IsJSONNull(tx.Meta.Err) {
+		return Outcome{Kind: OutcomeInsufficient, Evidence: ev, Reason: "signature status and transaction disagree (slot or error)"}, nil
+	}
 	if !chain.IsJSONNull(tx.Meta.Err) {
 		ev["err"] = json.RawMessage(tx.Meta.Err)
 		return Outcome{Kind: OutcomeFinalFailed, Evidence: ev, Fee: fee, Reason: "transaction failed (final)"}, nil
@@ -464,6 +479,13 @@ func (c *SolanaChain) Outcome(ctx context.Context, req Request, intent Intent, a
 // asset's mint and the expected owners. "" when exact.
 func solanaExactTransfer(tx *solTx, asset chain.Asset, sender, hotATA string, req Request) string {
 	keys := tx.Transaction.Message.AccountKeys
+	seenKey := map[string]bool{}
+	for _, k := range keys {
+		if seenKey[k.Pubkey] {
+			return "duplicate account key"
+		}
+		seenKey[k.Pubkey] = true
+	}
 	type bal struct {
 		mint, owner, program string
 		amount               *big.Int
@@ -512,7 +534,7 @@ func solanaExactTransfer(tx *solTx, asset chain.Asset, sender, hotATA string, re
 		if !okP || !okQ {
 			return "a token account was created or closed"
 		}
-		if p.mint != q.mint || p.owner != q.owner {
+		if p.mint != q.mint || p.owner != q.owner || p.program != q.program {
 			return "token account identity changed"
 		}
 		delta := new(big.Int).Sub(q.amount, p.amount)
@@ -596,11 +618,18 @@ func (c *SolanaChain) CheckWallet(ctx context.Context, key PayerKey, v WalletLed
 		if tx == nil {
 			return false, "", errors.New("payout: a finalized wallet signature has no transaction yet")
 		}
-		signed := false
+		if len(tx.Transaction.Signatures) == 0 || tx.Transaction.Signatures[0] != sig {
+			return false, "", errors.New("payout: wallet history transaction does not match its signature")
+		}
+		signed, present := false, false
 		for _, k := range tx.Transaction.Message.AccountKeys {
-			if k.Pubkey == key.Address && k.Signer {
-				signed = true
+			if k.Pubkey == key.Address {
+				present = true
+				signed = signed || k.Signer
 			}
+		}
+		if !present {
+			return false, "", errors.New("payout: wallet history transaction does not involve the wallet")
 		}
 		if signed {
 			return false, "the hot wallet signed a transaction the ledger does not know: " + sig, nil
