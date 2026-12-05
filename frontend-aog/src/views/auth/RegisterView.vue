@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import AuthFrame from '@/components/AuthFrame.vue'
 import TurnstileBox from '@/components/TurnstileBox.vue'
 import SocialSignIn from '@/components/SocialSignIn.vue'
+import CommunityLink from '@/components/CommunityLink.vue'
 import InviteHint from '@/components/InviteHint.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -179,6 +180,7 @@ async function submit(): Promise<void> {
         <span class="label">{{ t('auth.inviteCode') }}</span>
         <input v-model="invite" class="field mt-1" autocomplete="off" required />
         <InviteHint />
+        <CommunityLink kind="register" class="mt-1 block text-xs text-ink-3" />
       </label>
 
       <label v-if="promoOn" class="block">

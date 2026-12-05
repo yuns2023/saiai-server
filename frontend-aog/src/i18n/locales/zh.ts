@@ -1099,5 +1099,22 @@ export default {
     noticeFromTo: '{from} 至 {to}',
     noticeFrom: '自 {from} 起',
     noticeUntil: '至 {to}'
+  },
+  community: {
+    group: 'Telegram 群',
+    register: '没有邀请码？到 {group}里问问。',
+    topup: '不方便充值？{group}里有人可以代充。',
+    faqQ: '在哪里可以得到帮助？',
+    faqA: '到 {group}里问问。',
+    faqErrors: '还是不行？到 {group}里问问。'
+  },
+  keyMenu: {
+    more: '更多',
+    moreLabel: '{name} 的更多操作',
+    show: '显示完整 Key',
+    hide: '隐藏完整 Key',
+    copy: '复制完整 Key',
+    lookup: '查询用量',
+    fullKeyNote: '只在{lookup}或把 Key 转给别人时需要。接入 Claude Code 请用「{connect}」。'
   }
 }

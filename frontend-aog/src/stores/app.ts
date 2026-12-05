@@ -36,6 +36,8 @@ export const useAppStore = defineStore('app', () => {
   const aitpInstallCodeEnabled = computed(() => settings.value?.aitp_install_code_enabled === true)
   /** Public status page switch; anything but true (missing, old server) hides the link. */
   const statusPageEnabled = computed(() => settings.value?.status_page_enabled === true)
+  /** Community link (Telegram group): only a plain https URL is linked; anything else (absent, '', other schemes) shows nothing. */
+  const communityUrl = computed(() => safeCommunityUrl(settings.value?.community_url))
 
   async function loadSettings(force = false): Promise<PublicSettings | null> {
     if (settings.value && !force) return settings.value
@@ -77,12 +79,29 @@ export const useAppStore = defineStore('app', () => {
     apiBaseUrl,
     aitpInstallCodeEnabled,
     statusPageEnabled,
+    communityUrl,
     loadSettings,
     notify,
     dismiss,
     setTheme
   }
 })
+
+/**
+ * Defense in depth over the server's own check: https only, a host, no user name / password, no spaces,
+ * control characters or backslashes. Returns the value as stored, or null.
+ */
+export function safeCommunityUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const v = raw.trim()
+  if (!v.startsWith('https://') || v.length > 512 || /[\s\u0000-\u001f\u007f-\u009f\\]/.test(v)) return null
+  try {
+    const u = new URL(v)
+    return u.protocol === 'https:' && !!u.hostname && !u.username && !u.password ? v : null
+  } catch {
+    return null
+  }
+}
 
 function readTheme(): ThemePref {
   const saved = localStorage.getItem(THEME_KEY)

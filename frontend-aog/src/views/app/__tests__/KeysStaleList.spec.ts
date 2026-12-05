@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { type DOMWrapper, enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import type { ApiKey, Group } from '@/types'
@@ -47,6 +47,14 @@ async function mountKeys() {
   return w
 }
 
+/** Disable / Enable and Delete live in the key row's More menu: open it, then pick the item. */
+async function menuItem(w: VueWrapper, label: string | RegExp): Promise<DOMWrapper<Element>> {
+  await w.get('button[aria-haspopup=menu]').trigger('click')
+  const item = w.findAll('[role=menuitem]').find((b) => (typeof label === 'string' ? b.text() === label : label.test(b.text())))
+  if (!item) throw new Error(`no menu item ${label}`)
+  return item
+}
+
 describe('KeysView: a list read issued before a write does not undo it', () => {
   it('a toggle that finishes while an older page read is in flight keeps the new status', async () => {
     const w = await mountKeys()
@@ -54,7 +62,7 @@ describe('KeysView: a list read issued before a write does not undo it', () => {
     api.list.mockReturnValueOnce(stale.promise)
     w.findComponent({ name: 'Pager' }).vm.$emit('go', 1)
     api.update.mockResolvedValueOnce(key(1, 'inactive'))
-    const toggle = w.findAll('button').find((b) => /disable/i.test(b.text()))!
+    const toggle = await menuItem(w, /disable/i)
     await toggle.trigger('click')
     await flushPromises()
     stale.resolve(page([key(1, 'active'), key(2)]))
@@ -93,7 +101,7 @@ describe('KeysView: a list read issued before a write does not undo it', () => {
     api.remove.mockResolvedValueOnce(undefined)
     // The reload after the delete answers too; it was issued after the write.
     api.list.mockResolvedValueOnce(page([key(2)]))
-    const del = w.findAll('button').find((b) => /delete/i.test(b.text()))!
+    const del = await menuItem(w, /delete/i)
     await del.trigger('click')
     await flushPromises()
     w.findComponent({ name: 'ConfirmDialog' }).vm.$emit('confirm')

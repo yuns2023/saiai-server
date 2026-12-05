@@ -1101,6 +1101,23 @@ const en: typeof zh = {
     noticeFromTo: 'From {from} to {to}',
     noticeFrom: 'From {from}',
     noticeUntil: 'Until {to}'
+  },
+  community: {
+    group: 'Telegram group',
+    register: 'No invitation code? Ask in our {group}.',
+    topup: "Can't top up yourself? Members in our {group} can top up for you.",
+    faqQ: 'Where can I get help?',
+    faqA: 'Ask in our {group}.',
+    faqErrors: 'Still stuck? Ask in our {group}.'
+  },
+  keyMenu: {
+    more: 'More',
+    moreLabel: 'More actions for {name}',
+    show: 'Show full key',
+    hide: 'Hide full key',
+    copy: 'Copy full key',
+    lookup: 'lookup page',
+    fullKeyNote: 'Only needed to check usage on the {lookup} or to give this key to someone. For Claude Code, use “{connect}” instead.'
   }
 }
 

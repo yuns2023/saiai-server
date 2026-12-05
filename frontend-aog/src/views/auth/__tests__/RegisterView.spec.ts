@@ -12,10 +12,10 @@ const router = createRouter({
   routes: [{ path: '/', component: { template: '<div />' } }]
 })
 
-function mountRegister() {
+function mountRegister(extra: Partial<PublicSettings> = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
-  useAppStore().settings = { registration_enabled: true } as PublicSettings
+  useAppStore().settings = { registration_enabled: true, ...extra } as PublicSettings
   return mount(RegisterView, {
     global: {
       plugins: [pinia, i18n, router],
@@ -34,5 +34,22 @@ describe('RegisterView', () => {
     const terms = w.findAllComponents(RouterLinkStub).find((l) => l.props('to') === '/terms')
     expect(terms, 'a link to /terms').toBeTruthy()
     expect(w.text()).toContain('By creating an account you agree to the')
+  })
+
+  it('under the invitation code: points to the Telegram group only when the link is set', () => {
+    const url = 'https://t.me/ccyou'
+    const on = mountRegister({ invitation_code_enabled: true, community_url: url })
+    const line = on.get('[data-testid=community-register]')
+    expect(line.text()).toBe('No invitation code? Ask in our Telegram group.')
+    expect(line.get('a').attributes()).toMatchObject({ href: url, target: '_blank', rel: 'noopener noreferrer' })
+
+    for (const extra of [{ community_url: '' }, { community_url: 'javascript:alert(1)' }, {}]) {
+      const off = mountRegister({ invitation_code_enabled: true, ...extra })
+      expect(off.find('[data-testid=community-register]').exists()).toBe(false)
+      expect(off.text()).not.toContain('Telegram')
+      expect(off.findAll('a').some((a) => a.attributes('href')?.startsWith('javascript'))).toBe(false)
+    }
+    // No invitation code asked for: nothing to say.
+    expect(mountRegister({ community_url: url }).find('[data-testid=community-register]').exists()).toBe(false)
   })
 })
