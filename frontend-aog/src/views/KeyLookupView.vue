@@ -1,13 +1,18 @@
 <script setup lang="ts">
-/** Check a key's balance and usage without signing in (GET /v1/usage with the key). */
+/**
+ * Check a key's balance and usage without signing in (GET /v1/usage with the key).
+ * A key created for resale answers with usage_view "resale": only the holder's amounts, limits and usage are
+ * read from it (never balance, billing or plan fields, even if some were present), in a view of its own.
+ */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PrefsMenu from '@/components/PrefsMenu.vue'
 import Icon from '@/components/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import { intlLocale } from '@/i18n'
-import { compact, cost, count, dateOnly, daysAgo, money, shortTime, ymd } from '@/lib/format'
+import { compact, cost, count, dateOnly, daysAgo, money, moneySmart, shortTime, ymd } from '@/lib/format'
 import { feeRate } from '@/lib/hosted'
+import type { ResaleUsageResponse, ResaleWindowLimit } from '@/types'
 
 interface Totals {
   requests?: number
@@ -55,6 +60,8 @@ const range = ref<'today' | '7d' | '30d'>('7d')
 const busy = ref(false)
 const error = ref('')
 const result = ref<LookupResult | null>(null)
+/** The answer for a resale key (usage_view "resale"); never mixed with `result`. */
+const resale = ref<ResaleUsageResponse | null>(null)
 
 /** Only the requested period; never substitute another period's numbers. */
 /** The range the shown result was fetched for (not the current selector). */
@@ -64,6 +71,7 @@ let lookupSeq = 0
 watch([key, range], () => {
   lookupSeq++
   result.value = null
+  resale.value = null
   error.value = ''
   busy.value = false
 })
@@ -73,7 +81,7 @@ const rangeTotals = computed(() => (resultRange.value === 'today' ? result.value
 
 /** Status comes from the machine status, not isValid (which is "queryable"). */
 const statusView = computed(() => {
-  const s = result.value?.status ?? ''
+  const s = result.value?.status ?? resale.value?.status ?? ''
   if (s === 'active') return { cls: 'tag-ok', text: t('keys.status_active') }
   if (s === 'quota_exhausted') return { cls: 'tag-warn', text: t('keys.status_quota_exhausted') }
   if (s === 'expired') return { cls: 'tag-bad', text: t('keys.status_expired') }
@@ -112,6 +120,45 @@ const remainingView = computed<{ label: string; value: number | null; text?: str
   return { label: t('lookup.balance'), value: wallet ?? null }
 })
 
+/* ---------- Resale keys ---------- */
+
+/** A finite number, else null (absent or malformed amounts are unknown, never 0). */
+function num(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
+}
+
+const resaleRange = computed(() => {
+  const u = resale.value?.usage
+  return (resultRange.value === 'today' ? u?.range ?? u?.today : u?.range) ?? null
+})
+
+/** The key's total limit in the holder's amounts; null = none set. */
+const resaleTotal = computed(() => resale.value?.key_limits?.total ?? null)
+
+/** One window limit as a line; unknown amounts read "—". */
+function windowName(w: ResaleWindowLimit): string {
+  return ['5h', '1d', '7d'].includes(w.window) ? t(`lookup.resale.window_${w.window}`) : w.window
+}
+function windowLine(w: ResaleWindowLimit): string {
+  return t('lookup.resale.windowLine', { used: moneySmart(num(w.used)), limit: money(num(w.limit), 2), left: moneySmart(num(w.remaining)) })
+}
+const resaleWindows = computed(() => (Array.isArray(resale.value?.key_limits?.windows) ? resale.value!.key_limits!.windows! : []))
+
+/** Any summary has rows without an amount yet. */
+const resalePartial = computed(() => {
+  const u = resale.value?.usage
+  return !!u && [u.today, u.total, u.range].some((x) => x?.partial === true)
+})
+
+const resaleModels = computed(() => (Array.isArray(resale.value?.model_stats) ? resale.value!.model_stats! : []))
+const resaleRecords = computed(() => (Array.isArray(resale.value?.recent_usage?.records) ? resale.value!.recent_usage!.records : []))
+
+/** NOT_AVAILABLE_FOR_RESALE_KEY (a view a resale key does not offer), in any envelope shape. */
+function notForResale(body: unknown): boolean {
+  const b = (body ?? {}) as { code?: unknown; reason?: unknown; error?: { code?: unknown; type?: unknown; reason?: unknown } }
+  return [b.code, b.reason, b.error?.code, b.error?.type, b.error?.reason].includes('NOT_AVAILABLE_FOR_RESALE_KEY')
+}
+
 async function lookup(): Promise<void> {
   const k = key.value.trim()
   if (!k || busy.value) return
@@ -130,14 +177,22 @@ async function lookup(): Promise<void> {
     })
     const body = await res.json().catch(() => null)
     if (!res.ok) {
+      if (notForResale(body)) throw new Error(t('lookup.resale.notAvailable'))
       throw new Error(body?.error?.message || body?.message || t('lookup.failed', { status: res.status }))
     }
     if (seq !== lookupSeq) return
     resultRange.value = asked
-    result.value = body as LookupResult
+    if (body && typeof body === 'object' && (body as { usage_view?: unknown }).usage_view === 'resale') {
+      result.value = null
+      resale.value = body as ResaleUsageResponse
+    } else {
+      resale.value = null
+      result.value = body as LookupResult
+    }
   } catch (e) {
     if (seq !== lookupSeq) return
     result.value = null
+    resale.value = null
     error.value = (e as Error).message || t('lookup.failedGeneric')
   } finally {
     if (seq === lookupSeq) busy.value = false
@@ -230,6 +285,87 @@ async function lookup(): Promise<void> {
               <td class="max-w-[14rem] truncate font-mono text-xs leading-5">{{ r.model }}</td>
               <td class="amount num text-ink-2">{{ compact(r.total_tokens, intlLocale()) }}</td>
               <td class="amount num">{{ cost(r.actual_cost) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section v-else-if="resale" class="mt-8" aria-live="polite" data-testid="lookup-resale">
+        <dl class="rule-double grid grid-cols-2 gap-x-8 gap-y-4 border-t border-rule-strong py-4 sm:grid-cols-4">
+          <div>
+            <dt class="label">{{ t('lookup.status') }}</dt>
+            <dd class="mt-0.5"><span class="tag" :class="statusView.cls">{{ statusView.text }}</span></dd>
+          </div>
+          <div>
+            <dt class="label">{{ t('lookup.resale.totalLeft') }}</dt>
+            <dd v-if="resaleTotal" class="num mt-0.5 text-md font-semibold" data-testid="lookup-remaining">{{ money(num(resaleTotal.remaining)) }}</dd>
+            <dd v-else class="mt-0.5 text-sm" data-testid="lookup-remaining">{{ t('lookup.resale.noTotal') }}</dd>
+          </div>
+          <div>
+            <dt class="label">{{ t('lookup.resale.rangeAmount') }}</dt>
+            <dd class="num mt-0.5 text-md" data-testid="lookup-range-amount">{{ money(num(resaleRange?.actual_cost), 4) }}</dd>
+          </div>
+          <div>
+            <dt class="label">{{ t('lookup.rangeRequests') }}</dt>
+            <dd class="num mt-0.5 text-md">{{ count(num(resaleRange?.requests), intlLocale()) }}</dd>
+          </div>
+        </dl>
+        <p v-if="resaleTotal" class="mt-3 text-sm text-ink-2" data-testid="lookup-total-line">
+          {{ t('lookup.resale.windowLine', { used: moneySmart(num(resaleTotal.used)), limit: money(num(resaleTotal.limit), 2), left: moneySmart(num(resaleTotal.remaining)) }) }}
+        </p>
+        <p v-if="resale.expires_at" class="mt-3 text-sm text-ink-2" data-testid="lookup-expires">{{ t('keys.expires') }} {{ dateOnly(resale.expires_at, intlLocale()) }}</p>
+        <p v-if="resalePartial" class="mt-1 text-xs text-ink-3" data-testid="lookup-partial">{{ t('lookup.resale.partial') }}</p>
+
+        <template v-if="resaleWindows.length">
+          <h2 class="mt-8 text-md font-semibold">{{ t('lookup.resale.limits') }}</h2>
+          <ul class="mt-2 border-t border-rule-strong" data-testid="lookup-windows">
+            <li v-for="w in resaleWindows" :key="w.window" class="flex flex-wrap items-baseline gap-x-3 border-b border-rule py-2 text-sm">
+              <span class="font-medium">{{ windowName(w) }}</span>
+              <span class="num text-ink-2">{{ windowLine(w) }}</span>
+              <span v-if="w.reset_at" class="num text-xs text-ink-3">{{ t('lookup.resale.resetsAt', { time: shortTime(w.reset_at, intlLocale()) }) }}</span>
+            </li>
+          </ul>
+        </template>
+
+        <template v-if="resaleModels.length">
+          <h2 class="mt-8 text-md font-semibold">{{ t('lookup.resale.byModel') }}</h2>
+          <table class="ledger mt-2" data-testid="lookup-models">
+            <thead>
+              <tr>
+                <th>{{ t('charge.model') }}</th>
+                <th class="amount">{{ t('usage.requests') }}</th>
+                <th class="amount">{{ t('charge.tokens') }}</th>
+                <th class="amount">{{ t('charge.amount') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="m in resaleModels" :key="m.model">
+                <td class="max-w-[14rem] truncate font-mono text-xs leading-5">{{ m.model }}</td>
+                <td class="amount num text-ink-2">{{ count(num(m.requests), intlLocale()) }}</td>
+                <td class="amount num text-ink-2">{{ compact(num(m.total_tokens), intlLocale()) }}</td>
+                <td class="amount num">{{ cost(num(m.actual_cost)) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+
+        <h2 class="mt-8 text-md font-semibold">{{ t('overview.recent') }}</h2>
+        <p v-if="!resaleRecords.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('usage.empty') }}</p>
+        <table v-else class="ledger mt-2" data-testid="lookup-records">
+          <thead>
+            <tr>
+              <th>{{ t('charge.time') }}</th>
+              <th>{{ t('charge.model') }}</th>
+              <th class="amount">{{ t('charge.tokens') }}</th>
+              <th class="amount">{{ t('charge.amount') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, i) in resaleRecords" :key="i">
+              <td class="num whitespace-nowrap text-ink-2">{{ shortTime(r.created_at, intlLocale()) }}</td>
+              <td class="max-w-[14rem] truncate font-mono text-xs leading-5">{{ r.model }}</td>
+              <td class="amount num text-ink-2">{{ compact(num(r.total_tokens), intlLocale()) }}</td>
+              <td class="amount num">{{ cost(num(r.actual_cost)) }}</td>
             </tr>
           </tbody>
         </table>

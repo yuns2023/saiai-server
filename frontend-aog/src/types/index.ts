@@ -188,6 +188,8 @@ export interface PublicSettings {
   status_page_enabled?: boolean
   /** Community link (Telegram group); '' or absent (older servers) = shown nowhere. */
   community_url?: string
+  /** New keys may be created for resale (absent on older servers = off). Existing resale keys keep working when off. */
+  key_resale_enabled?: boolean
   version: string
 }
 
@@ -583,6 +585,12 @@ export interface ApiKey {
   max_concurrency: number // Max concurrent requests of this key (account concurrency still applies)
   /** 最高价 for an ask tier (decimal string, a multiple of the standard price); null = none. Stored but unused on other groups. */
   market_max_rate?: string | null
+  /**
+   * Resale multiple (4-decimal string, e.g. "0.3000"): the key is "for resale" and whoever holds it sees amounts
+   * at standard price × model multiple × this. null = a normal key; absent = an older server (normal).
+   * Fixed at creation; it can be changed later but never cleared.
+   */
+  resale_rate?: string | null
   created_at: string
   updated_at: string
   group?: Group
@@ -615,6 +623,8 @@ export interface CreateApiKeyRequest {
   max_concurrency?: number // Omitted = 5
   /** 最高价 (decimal string); required when the group is an ask tier. */
   market_max_rate?: string
+  /** Resale multiple (decimal string, 0.0001–10, at most 4 decimals); omitted = a normal key. */
+  resale_rate?: string
 }
 
 export interface UpdateApiKeyRequest {
@@ -634,6 +644,83 @@ export interface UpdateApiKeyRequest {
   max_concurrency?: number // Omitted = no change
   /** 最高价: omitted = keep, null or "" = clear, a decimal string = set (required while bound to an ask tier). */
   market_max_rate?: string | null
+  /** A resale key's new multiple; omitted = keep. Never null (a resale key cannot become normal, nor the reverse). */
+  resale_rate?: string
+}
+
+/* ---------- GET /v1/usage for a resale key (usage_view "resale"): amounts in the holder's terms only ---------- */
+
+/** One limit counted in the holder's amounts (USD). */
+export interface ResaleLimit {
+  limit: number
+  used: number
+  remaining: number
+}
+
+export interface ResaleWindowLimit extends ResaleLimit {
+  /** "5h" | "1d" | "7d" (others shown as sent). */
+  window: string
+  window_start?: string | null
+  reset_at?: string | null
+}
+
+export interface ResaleUsageTotals {
+  requests?: number
+  input_tokens?: number
+  output_tokens?: number
+  cache_creation_tokens?: number
+  cache_read_tokens?: number
+  total_tokens?: number
+  /** Σ of the holder's amounts; rows whose amount is not known are counted in requests only. */
+  actual_cost?: number | null
+  /** Some rows in this period have no amount yet. */
+  partial?: boolean
+}
+
+export interface ResaleModelStat {
+  model: string
+  requests?: number
+  input_tokens?: number
+  output_tokens?: number
+  cache_creation_tokens?: number
+  cache_read_tokens?: number
+  total_tokens?: number
+  actual_cost?: number | null
+}
+
+export interface ResaleUsageRecord {
+  created_at: string
+  model: string
+  input_tokens?: number
+  output_tokens?: number
+  cache_creation_tokens?: number
+  cache_read_tokens?: number
+  total_tokens?: number
+  /** null = not known yet (shown as "—"). */
+  actual_cost: number | null
+  request_type?: string
+  duration_ms?: number | null
+}
+
+/** The holder's view of a resale key: no balance, billing, plan or owner price ever. */
+export interface ResaleUsageResponse {
+  usage_view: 'resale'
+  isValid: boolean
+  status: string
+  unit?: 'USD'
+  expires_at?: string | null
+  days_until_expiry?: number | null
+  key_limits?: { configured?: boolean; total?: ResaleLimit | null; windows?: ResaleWindowLimit[] | null }
+  /** Compatibility alias of key_limits.total. */
+  quota?: ResaleLimit
+  /** Only when a total limit is set. */
+  remaining?: number
+  usage?: { today?: ResaleUsageTotals; total?: ResaleUsageTotals; range?: ResaleUsageTotals }
+  model_stats?: ResaleModelStat[] | null
+  recent_usage?: {
+    records: ResaleUsageRecord[]
+    pagination?: { total: number; page: number; page_size: number; pages: number }
+  } | null
 }
 
 export interface CreateGroupRequest {

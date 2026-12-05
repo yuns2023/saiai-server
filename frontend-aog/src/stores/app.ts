@@ -38,6 +38,8 @@ export const useAppStore = defineStore('app', () => {
   const statusPageEnabled = computed(() => settings.value?.status_page_enabled === true)
   /** Community link (Telegram group): only a plain https URL is linked; anything else (absent, '', other schemes) shows nothing. */
   const communityUrl = computed(() => safeCommunityUrl(settings.value?.community_url))
+  /** New keys may be created for resale; anything but true (missing, old server) is off. */
+  const keyResaleEnabled = computed(() => settings.value?.key_resale_enabled === true)
 
   async function loadSettings(force = false): Promise<PublicSettings | null> {
     if (settings.value && !force) return settings.value
@@ -80,6 +82,7 @@ export const useAppStore = defineStore('app', () => {
     aitpInstallCodeEnabled,
     statusPageEnabled,
     communityUrl,
+    keyResaleEnabled,
     loadSettings,
     notify,
     dismiss,

@@ -5,6 +5,11 @@
  * own price). Every key limit (spending cap, expiry, concurrency, 5h / daily / 7-day caps, IP lists) sits in
  * the collapsed "Optional limits" section; it opens by itself when editing a key that has limits set or
  * when a value in it is invalid. Collapsing only hides it (v-show): its values are still submitted.
+ *
+ * Resale: when the site allows it (`resaleEnabled`) a new key on a non-subscription plan is either for the
+ * owner's own use or for resale at a multiple of the standard price. The mode is fixed at creation; editing a
+ * resale key can only change its multiple. The submitted value is a snapshot: `resale_rate` is the multiple to
+ * send, or null to send nothing (a normal key, or an unchanged multiple).
  */
 import { computed, reactive, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -14,6 +19,7 @@ import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup } from '@/
 import { checkCap, groupAskRange, isAskGroup, priceText, samePrice } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 import { modelRateItems } from '@/lib/modelRates'
+import { checkResaleRate, isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleExample, resaleGroupUnsupported, resaleRateText } from '@/lib/resale'
 
 export interface KeyFormValue {
   name: string
@@ -31,15 +37,28 @@ export interface KeyFormValue {
    * null = omit it (the server keeps the stored one, also when another session changed it meanwhile).
    */
   market_max_rate: string | null
+  /**
+   * The resale multiple to send: a new key created for resale, or a resale key whose multiple changed from
+   * the one the form opened with; null = omit it (a normal key, or the stored multiple is kept). Never sent as null.
+   */
+  resale_rate: string | null
 }
 
 /** A refused save, said in the form: next to its field when the server names one, else above the buttons. */
 export interface KeyFormError {
-  field: 'max_concurrency' | 'ip' | 'cap' | null
+  field: 'max_concurrency' | 'ip' | 'cap' | 'resale' | null
   text: string
 }
 
-const props = defineProps<{ groups: Group[]; rates: Record<number, number>; initial?: ApiKey | null; busy?: boolean; error?: KeyFormError | null }>()
+const props = defineProps<{
+  groups: Group[]
+  rates: Record<number, number>
+  initial?: ApiKey | null
+  busy?: boolean
+  error?: KeyFormError | null
+  /** The site lets new keys be created for resale (public setting key_resale_enabled). */
+  resaleEnabled?: boolean
+}>()
 const emit = defineEmits<{ submit: [value: KeyFormValue]; cancel: [] }>()
 const { t } = useI18n()
 
@@ -57,7 +76,8 @@ const form = reactive<KeyFormValue>({
   rate_limit_7d: k?.rate_limit_7d || null,
   ip_whitelist: (k?.ip_whitelist ?? []).join('\n'),
   ip_blacklist: (k?.ip_blacklist ?? []).join('\n'),
-  market_max_rate: null
+  market_max_rate: null,
+  resale_rate: null
 })
 /** The concurrency a key gets when none is sent (the placeholder says so). */
 const DEFAULT_CONCURRENCY = 5
@@ -154,8 +174,53 @@ const capError = computed(() => {
   return t(`keys.market.cap_${c.problem}`, { min: priceText(askRange.value?.min) })
 })
 
+/* ---------- Resale ---------- */
+/** Editing a key created for resale: its mode is fixed, only the multiple can change. */
+const editingResale = isResaleKey(k)
+/** The multiple as the form opened (later replacements of the key object do not move it). */
+const openedResale = editingResale ? (k?.resale_rate ?? null) : null
+/** New key: "self" (the default) or "resale", as picked; whether resale applies also depends on the plan and the switch. */
+const mode = ref<'self' | 'resale'>('self')
+const resaleInput = ref(openedResale ? resaleRateText(openedResale) : '')
+const resaleTouched = ref(false)
+const groupBlocksResale = computed(() => resaleGroupUnsupported(pickedGroup.value))
+/** The choice is offered: a new key, the site switch on, a plan that can carry resale keys. */
+const resaleOffered = computed(() => !k && props.resaleEnabled === true && !!pickedGroup.value && !groupBlocksResale.value)
+/** Resale was picked but can no longer apply (subscription plan picked, or the switch went off): said, never silent. */
+const resaleBlocked = computed<'subscription' | 'off' | null>(() => {
+  if (k || mode.value !== 'resale' || resaleOffered.value) return null
+  return props.resaleEnabled !== true ? 'off' : 'subscription'
+})
+/** The new key will be created for resale. */
+const creatingResale = computed(() => resaleOffered.value && mode.value === 'resale')
+/** The form edits a multiple: a new resale key, or an existing resale key. */
+const resaleActive = computed(() => creatingResale.value || editingResale)
+const resaleCheck = computed(() => (resaleActive.value ? checkResaleRate(resaleInput.value) : null))
+const resaleError = computed(() => {
+  const c = resaleCheck.value
+  if (!c || !('problem' in c) || !resaleTouched.value) return ''
+  return t(`keys.resale.rate_${c.problem}`, { min: RESALE_RATE_MIN, max: RESALE_RATE_MAX })
+})
+/** A resale key cannot move to a subscription plan (the server refuses it too). */
+const resaleGroupError = computed(() => editingResale && groupBlocksResale.value)
+const example = computed(() => (resaleActive.value ? resaleExample(resaleInput.value, pickedGroup.value?.model_rate_multipliers) : null))
+const exampleText = computed(() => {
+  const e = example.value
+  if (!e) return ''
+  const models = e.models.map((m) => t('keys.resale.exampleModel', { name: m.label, amount: m.amount })).join(t('keys.resale.exampleSep'))
+  return models ? t('keys.resale.exampleWithModels', { base: e.base, amount: e.amount, models }) : t('keys.resale.example', { base: e.base, amount: e.amount })
+})
+/** A server refusal about resale is said in the resale block when it is on screen, else above the buttons. */
+const resaleErrorShownInBlock = computed(() => props.error?.field === 'resale' && (resaleActive.value || !!resaleBlocked.value))
+
 const valid = computed(
-  () => form.name.trim().length > 0 && form.name.trim().length <= 100 && badFields.value.length === 0 && (!capCheck.value || 'cap' in capCheck.value)
+  () =>
+    form.name.trim().length > 0 &&
+    form.name.trim().length <= 100 &&
+    badFields.value.length === 0 &&
+    (!capCheck.value || 'cap' in capCheck.value) &&
+    (!resaleCheck.value || 'rate' in resaleCheck.value) &&
+    !resaleGroupError.value
 )
 
 const formEl = ref<HTMLFormElement | null>(null)
@@ -173,10 +238,14 @@ function submit(): void {
   // A half-typed number ("1e") reports value "" with validity.badInput; treat it as invalid, not as cleared.
   syncBadInput()
   capTouched.value = true
+  resaleTouched.value = true
   if (badInput.value || !valid.value || props.busy) return
   const cap = capCheck.value
   const send = cap && 'cap' in cap && (!k || !samePrice(cap.cap, openedCap)) ? cap.cap : null
-  const out: KeyFormValue = { ...form, name: form.name.trim(), market_max_rate: send }
+  // A new resale key always sends its multiple; an existing one only when it changed; a normal key never.
+  const rc = resaleCheck.value
+  const resale = rc && 'rate' in rc && (!editingResale || !samePrice(rc.rate, openedResale)) ? rc.rate : null
+  const out: KeyFormValue = { ...form, name: form.name.trim(), market_max_rate: send, resale_rate: resale }
   for (const k of Object.keys(rules) as Array<keyof typeof rules>) out[k] = readNum(form[k], rules[k]).value
   emit('submit', out)
 }
@@ -237,6 +306,51 @@ function submit(): void {
       <p v-else-if="error?.field === 'cap'" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
     </div>
 
+    <fieldset v-if="resaleOffered" data-testid="key-mode">
+      <legend class="label">{{ t('keys.resale.modeLabel') }}</legend>
+      <div class="mt-1 flex flex-wrap gap-x-6 gap-y-1">
+        <label class="flex cursor-pointer items-center gap-2 text-sm">
+          <input v-model="mode" type="radio" :name="`${uid}-mode`" value="self" data-testid="key-mode-self" />{{ t('keys.resale.modeSelf') }}
+        </label>
+        <label class="flex cursor-pointer items-center gap-2 text-sm">
+          <input v-model="mode" type="radio" :name="`${uid}-mode`" value="resale" data-testid="key-mode-resale" />{{ t('keys.resale.modeResale') }}
+        </label>
+      </div>
+    </fieldset>
+    <div v-else-if="resaleBlocked" class="max-w-2xl" data-testid="key-resale-blocked">
+      <p class="text-sm text-ink-2">{{ t(`keys.resale.blocked_${resaleBlocked}`) }}</p>
+      <p v-if="resaleErrorShownInBlock" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error?.text }}</p>
+    </div>
+
+    <div v-if="resaleActive" data-testid="key-resale">
+      <p v-if="editingResale" class="text-sm font-medium" data-testid="key-resale-mode">{{ t('keys.resale.modeFixed', { rate: resaleRateText(openedResale) }) }}</p>
+      <label class="block" :class="editingResale && 'mt-3'">
+        <span class="label">{{ t('keys.resale.rateLabel') }} <span class="text-seal">*</span></span>
+        <span class="mt-1 flex items-center gap-2">
+          <input
+            v-model="resaleInput"
+            class="field num w-32"
+            type="text"
+            inputmode="decimal"
+            autocomplete="off"
+            required
+            :placeholder="t('keys.resale.ratePlaceholder')"
+            :aria-invalid="resaleError || resaleErrorShownInBlock ? 'true' : undefined"
+            :aria-describedby="[`${uid}-resale-help`, (resaleError || resaleErrorShownInBlock) && `${uid}-resale-error`].filter(Boolean).join(' ')"
+            data-testid="key-resale-input"
+            @input="resaleTouched = true"
+          />
+          <span class="text-sm text-ink-2">{{ t('keys.resale.rateUnit') }}</span>
+        </span>
+      </label>
+      <p v-if="editingResale" class="mt-1.5 max-w-2xl text-xs text-ink-2" data-testid="key-resale-change-note">{{ t('keys.resale.changeNote') }}</p>
+      <p :id="`${uid}-resale-help`" class="mt-1.5 max-w-2xl text-xs text-ink-2" data-testid="key-resale-help">{{ t('keys.resale.help') }}</p>
+      <p v-if="exampleText" class="num mt-0.5 text-xs text-ink-3" data-testid="key-resale-example">{{ exampleText }}</p>
+      <p v-if="resaleError" :id="`${uid}-resale-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-resale-error">{{ resaleError }}</p>
+      <p v-else-if="resaleErrorShownInBlock" :id="`${uid}-resale-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error?.text }}</p>
+      <p v-if="resaleGroupError" class="mt-1 text-xs text-seal" role="alert" data-testid="key-resale-group-error">{{ t('keys.resale.groupUnsupported') }}</p>
+    </div>
+
     <div>
       <button
         type="button"
@@ -254,6 +368,7 @@ function submit(): void {
           <label class="block">
             <span class="label">{{ t('keys.quota') }} <span class="text-ink-3">· {{ t('keys.quotaHint') }}</span></span>
             <input v-model.number="form.quota" :aria-invalid="badFields.includes('quota') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" />
+            <span v-if="resaleActive" class="mt-1 block text-xs text-ink-3" data-testid="key-limit-buyer">{{ t('keys.resale.buyerAmount') }}</span>
           </label>
           <label v-if="!initial" class="block">
             <span class="label">{{ t('keys.expiresIn') }} <span class="text-ink-3">· {{ t('keys.expiresHint') }}</span></span>
@@ -279,14 +394,17 @@ function submit(): void {
           <label class="block">
             <span class="label">{{ t('keys.limit5h') }}</span>
             <input v-model.number="form.rate_limit_5h" :aria-invalid="badFields.includes('rate_limit_5h') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
+            <span v-if="resaleActive" class="mt-1 block text-xs text-ink-3" data-testid="key-limit-buyer">{{ t('keys.resale.buyerAmount') }}</span>
           </label>
           <label class="block">
             <span class="label">{{ t('keys.limit1d') }}</span>
             <input v-model.number="form.rate_limit_1d" :aria-invalid="badFields.includes('rate_limit_1d') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
+            <span v-if="resaleActive" class="mt-1 block text-xs text-ink-3" data-testid="key-limit-buyer">{{ t('keys.resale.buyerAmount') }}</span>
           </label>
           <label class="block">
             <span class="label">{{ t('keys.limit7d') }}</span>
             <input v-model.number="form.rate_limit_7d" :aria-invalid="badFields.includes('rate_limit_7d') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
+            <span v-if="resaleActive" class="mt-1 block text-xs text-ink-3" data-testid="key-limit-buyer">{{ t('keys.resale.buyerAmount') }}</span>
           </label>
         </div>
         <div class="grid gap-4 sm:grid-cols-2">
@@ -304,7 +422,7 @@ function submit(): void {
     </div>
 
     <p v-if="badFields.length || badInput" class="text-sm text-seal" role="alert">{{ t('keys.invalidNumbers') }}</p>
-    <p v-if="error && error.field === null" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
+    <p v-if="error && (error.field === null || (error.field === 'resale' && !resaleErrorShownInBlock))" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
     <div class="flex gap-2 pt-1">
       <button type="submit" class="btn btn-primary" :disabled="busy || !valid">{{ initial ? t('common.save') : t('keys.create') }}</button>
       <button type="button" class="btn btn-line" :disabled="busy" @click="emit('cancel')">{{ t('common.cancel') }}</button>
