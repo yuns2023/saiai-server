@@ -5798,6 +5798,9 @@ export default {
         statusPage: 'Public status page',
         statusPageHint:
           'When on, /status and GET /api/v1/status show, per free-pricing plan, whether a new device can be added right now (no counts, prices or account details). Off: the address answers 404.',
+        keyResale: 'Per-key resale price',
+        keyResaleHint:
+          'When on, a key owner can create a resale key: the buyer checks usage with it and sees only the buyer amount (standard price × model rate × resale rate), never the owner\'s balance. Off: creating a resale key is refused; existing resale keys keep working.',
         statusNotice: 'Published on the public status page',
         statusNoticeHint:
           'Plain text shown on the public status page while its window is open (start inclusive, end exclusive; empty = open). Saved on its own: the Save button of this page does not change it.',

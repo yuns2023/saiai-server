@@ -5955,6 +5955,9 @@ export default {
         statusPage: '公开状态页',
         statusPageHint:
           '开启后，/status 页面和 GET /api/v1/status 按自由定价套餐显示当前能否接入新设备（不显示数量、价格或账号信息）。关闭时该地址返回 404。',
+        keyResale: 'Key 转卖倍率',
+        keyResaleHint:
+          '开启后，Key 主人可新建转卖 Key：对方用它查用量时只看到买家金额（标准价 × 模型倍数 × 转卖倍率），看不到主人的余额。关闭时拒绝新建转卖 Key，已有的转卖 Key 继续可用。',
         statusNotice: '发布在公开状态页上的公告',
         statusNoticeHint:
           '纯文本，在展示时段内显示在公开状态页上（含开始时间、不含结束时间；留空表示不限）。单独保存：本页的“保存”按钮不会修改它。',
