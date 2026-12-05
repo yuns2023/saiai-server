@@ -845,6 +845,17 @@ func (c *SolanaChain) lateOutcome(ctx context.Context, req Request, intent Inten
 	review := func(reason string) (Outcome, error) {
 		return Outcome{Kind: OutcomeInsufficient, Review: true, Evidence: ev, Reason: "late ledger lookup: " + reason}, nil
 	}
+	// Everything the first read already decides is decided before the
+	// second read (a second-read timeout must not delay a review verdict).
+	if first.Malformed != "" {
+		return review("the transaction is incomplete: " + first.Malformed)
+	}
+	if first.Transaction.Signatures[0] != att.TxID {
+		return review("the RPC returned another transaction")
+	}
+	if string(first.Meta.Err) != "null" {
+		return review("the transaction is not a success")
+	}
 	second, err := c.transaction(ctx, att.TxID)
 	if err != nil {
 		return Outcome{}, err
@@ -852,8 +863,8 @@ func (c *SolanaChain) lateOutcome(ctx context.Context, req Request, intent Inten
 	if second == nil {
 		return review("the second read did not return the transaction")
 	}
-	if first.Malformed != "" || second.Malformed != "" {
-		return review("the transaction is incomplete: " + first.Malformed + second.Malformed)
+	if second.Malformed != "" {
+		return review("the transaction is incomplete on the second read: " + second.Malformed)
 	}
 	a, errA := json.Marshal(first)
 	b, errB := json.Marshal(second)
@@ -861,15 +872,9 @@ func (c *SolanaChain) lateOutcome(ctx context.Context, req Request, intent Inten
 		return review("two reads of the transaction disagree")
 	}
 	tx := first
-	if tx.Transaction.Signatures[0] != att.TxID {
-		return review("the RPC returned another transaction")
-	}
 	fee := new(big.Int).SetUint64(*tx.Meta.Fee)
 	ev["fee_lamports"] = fee.String()
 	ev["slot"] = *tx.Slot
-	if string(tx.Meta.Err) != "null" {
-		return review("the transaction is not a success")
-	}
 	asset, ok := assetOf(req.Network, req.Asset)
 	if !ok {
 		return Outcome{}, errors.New("payout: request asset is not whitelisted")

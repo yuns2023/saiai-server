@@ -20,12 +20,18 @@
 -- every attempt failed or absent_proven with evidence, network not frozen,
 -- exactly one payout_refund entry, ...).
 --
--- The payer has never run anywhere before this migration: no request can
--- need a backfilled marker.
+-- owner_payout_chain_state.frozen_codes: the machine-readable freeze
+-- causes (exact codes such as 'database_regressed', deduplicated), kept
+-- apart from the free-text, truncatable frozen_reason. The payer appends a
+-- new code (and bumps state_version) when it freezes; unfreeze clears both.
 --
--- New nullable columns without defaults: no table rewrite; the ACCESS
--- EXCLUSIVE lock of the ALTER is held only until this migration commits
--- (owner_payout_requests is new and small). lock_timeout bounds the wait.
+-- The payer has never run anywhere before this migration: no request or
+-- chain state row can need a backfilled marker or code.
+--
+-- New nullable columns without defaults, and one NOT NULL column with a
+-- constant default: no table rewrite; the ACCESS EXCLUSIVE locks of the
+-- ALTERs are held only until this migration commits (both tables are new
+-- and small). lock_timeout bounds the wait.
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
@@ -34,6 +40,9 @@ ALTER TABLE owner_payout_requests
     ADD COLUMN IF NOT EXISTS auto_refund_blocked_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS manual_refund_authorized_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS manual_refund_note TEXT;
+
+ALTER TABLE owner_payout_chain_state
+    ADD COLUMN IF NOT EXISTS frozen_codes TEXT[] NOT NULL DEFAULT '{}';
 
 ALTER TABLE owner_payout_requests DROP CONSTRAINT IF EXISTS owner_payout_requests_manual_refund_check;
 ALTER TABLE owner_payout_requests ADD CONSTRAINT owner_payout_requests_manual_refund_check CHECK (

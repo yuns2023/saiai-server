@@ -607,10 +607,12 @@ func TestSolanaIncompleteTransactionGoesToReview(t *testing.T) {
 }
 
 func TestFrozenCodePriority(t *testing.T) {
-	require.Equal(t, FreezeDBRegressed, FrozenCode("operator: x | wallet_history_mismatch: y | database_regressed: z"))
-	require.Equal(t, FreezeWalletHistory, FrozenCode("operator: x | wallet_history_mismatch: y"))
-	require.Equal(t, FreezeOperator, FrozenCode("operator: x"))
-	require.Equal(t, "unknown", FrozenCode("something else"))
+	require.Equal(t, FreezeDBRegressed, FrozenCode([]string{FreezeOperator, FreezeWalletHistory, FreezeDBRegressed}))
+	require.Equal(t, FreezeWalletHistory, FrozenCode([]string{FreezeOperator, FreezeWalletHistory}))
+	require.Equal(t, FreezeOperator, FrozenCode([]string{FreezeOperator}))
+	require.Equal(t, "unknown", FrozenCode(nil))
+	require.Equal(t, FreezeOperator, freezeCodeOf("operator: notes mention database_regressed: earlier"))
+	require.Equal(t, "unknown", freezeCodeOf("something else"))
 }
 
 func TestSolanaLateLedgerLookupSettlesOnlyExactSuccess(t *testing.T) {
@@ -670,4 +672,25 @@ func TestSolanaErrFalseIsNotAFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, OutcomeInsufficient, out.Kind)
 	require.True(t, out.Review)
+}
+
+func TestSolanaLateLookupMalformedFirstReadNeedsNoSecondRead(t *testing.T) {
+	f, c := solFake(t)
+	f.result("getSignatureStatuses", map[string]any{"context": map[string]any{"slot": 1}, "value": []any{nil}})
+	f.result("getBlockHeight", 1001)
+	malformed := solTxResult(t, solReq(t), nil, -15_000_000, 15_000_000, false)
+	delete(malformed, "slot")
+	n := 0
+	f.on("getTransaction", func(json.RawMessage) (any, int) {
+		n++
+		if n == 1 {
+			return malformed, 0
+		}
+		return nil, 504 // the second read would time out
+	})
+	out, err := c.Outcome(context.Background(), solReq(t), Intent{Sender: tSolPayer, EVMNonce: -1}, Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000})
+	require.NoError(t, err)
+	require.Equal(t, OutcomeInsufficient, out.Kind)
+	require.True(t, out.Review, "review (and the refund block) without waiting for the second read")
+	require.Equal(t, 1, n)
 }

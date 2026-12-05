@@ -208,6 +208,7 @@ type Gate struct {
 	Paused           bool
 	Frozen           bool
 	FrozenReason     string
+	FrozenCodes      []string
 	StateVersion     int64
 	ActiveKeyVersion int
 	ActiveKey        string
@@ -240,15 +241,17 @@ func (s *Store) ReadGate(ctx context.Context, network string) (Gate, error) {
 	var frozenAt sql.NullTime
 	var reason sql.NullString
 	var mirrored bool
-	err = s.db.QueryRowContext(ctx, `SELECT signing_paused, state_version, frozen_at, frozen_reason, payouts_enabled FROM owner_payout_chain_state WHERE network = $1`,
-		network).Scan(&g.Paused, &g.StateVersion, &frozenAt, &reason, &mirrored)
+	var codes []string
+	err = s.db.QueryRowContext(ctx, `SELECT signing_paused, state_version, frozen_at, frozen_reason, payouts_enabled, frozen_codes
+		FROM owner_payout_chain_state WHERE network = $1`,
+		network).Scan(&g.Paused, &g.StateVersion, &frozenAt, &reason, &mirrored, pq.Array(&codes))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		g.Paused = true
 	case err != nil:
 		return g, err
 	default:
-		g.ChainRow, g.Frozen, g.FrozenReason = true, frozenAt.Valid, reason.String
+		g.ChainRow, g.Frozen, g.FrozenReason, g.FrozenCodes = true, frozenAt.Valid, reason.String, codes
 	}
 	// The switch as the signing transactions see it: the setting and its
 	// mirror on the chain state row must both be on.
@@ -461,25 +464,37 @@ func (s *Store) Freeze(ctx context.Context, network, reason, evmSender string) e
 	return tx.Commit()
 }
 
-// freezeChainTx freezes a network (pause + version bump). If it is already
-// frozen, a cause of a new kind is appended (once per code, version bumped)
-// so every cause stays visible to operators.
+// freezeChainTx freezes a network (pause + version bump) with the cause
+// code taken from reason ("code: detail"). The code goes into frozen_codes
+// (exact, deduplicated); the free text goes into frozen_reason (truncated,
+// never used for decisions). If the network is already frozen, a code it
+// does not have yet is appended and bumps the version, so an unfreeze whose
+// check started before it fails its compare-and-set.
 func freezeChainTx(ctx context.Context, tx *sql.Tx, network, reason string) error {
+	code := freezeCodeOf(reason)
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
-		SET signing_paused = TRUE, frozen_at = clock_timestamp(), frozen_reason = $2,
+		SET signing_paused = TRUE, frozen_at = clock_timestamp(), frozen_reason = left($2, 500), frozen_codes = ARRAY[$3]::text[],
 			state_version = state_version + 1, updated_at = clock_timestamp()
-		WHERE network = $1 AND frozen_at IS NULL`, network, reason); err != nil {
+		WHERE network = $1 AND frozen_at IS NULL`, network, reason, code); err != nil {
 		return err
 	}
-	code, _, _ := strings.Cut(reason, ":")
-	// A new kind of cause bumps the version: an unfreeze whose check started
-	// before it fails its compare-and-set.
 	_, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
-		SET frozen_reason = left(COALESCE(frozen_reason, '') || ' | ' || $2, 500),
+		SET frozen_codes = array_append(frozen_codes, $3::text),
+			frozen_reason = left(COALESCE(frozen_reason, '') || ' | ' || $2, 500),
 			state_version = state_version + 1, updated_at = clock_timestamp()
-		WHERE network = $1 AND frozen_at IS NOT NULL AND frozen_reason IS DISTINCT FROM $2
-			AND position($3 IN COALESCE(frozen_reason, '')) = 0`, network, reason, code+":")
+		WHERE network = $1 AND frozen_at IS NOT NULL AND NOT ($3::text = ANY(frozen_codes))`, network, reason, code)
 	return err
+}
+
+// freezeCodeOf: the known code prefix of a reason, else "unknown".
+func freezeCodeOf(reason string) string {
+	code, _, _ := strings.Cut(reason, ":")
+	for _, c := range freezePriority {
+		if code == c {
+			return c
+		}
+	}
+	return "unknown"
 }
 
 // Unfreeze clears the freeze of a network and of its EVM sender (the
@@ -492,7 +507,8 @@ func (s *Store) Unfreeze(ctx context.Context, network, evmSender string, expectV
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
-		SET signing_paused = TRUE, frozen_at = NULL, frozen_reason = NULL, state_version = state_version + 1, updated_at = clock_timestamp()
+		SET signing_paused = TRUE, frozen_at = NULL, frozen_reason = NULL, frozen_codes = '{}',
+			state_version = state_version + 1, updated_at = clock_timestamp()
 		WHERE network = $1 AND state_version = $2`, network, expectVersion)
 	if err != nil {
 		return err

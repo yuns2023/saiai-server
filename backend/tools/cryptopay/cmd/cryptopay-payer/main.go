@@ -554,8 +554,8 @@ func cmdStatus(ctx context.Context, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(out, "%s: enabled=%v paused=%v frozen=%v %q version=%d key=%s v%d sender_row=%v sender_frozen=%v\n",
-			network, g.Enabled, g.Paused, g.Frozen, g.FrozenReason, g.StateVersion, g.ActiveKey, g.ActiveKeyVersion, g.SenderRow, g.SenderFrozen)
+		_, _ = fmt.Fprintf(out, "%s: enabled=%v paused=%v frozen=%v %v %q version=%d key=%s v%d sender_row=%v sender_frozen=%v\n",
+			network, g.Enabled, g.Paused, g.Frozen, g.FrozenCodes, g.FrozenReason, g.StateVersion, g.ActiveKey, g.ActiveKeyVersion, g.SenderRow, g.SenderFrozen)
 		r, err := store.Inflight(ctx, network)
 		if err != nil {
 			return err

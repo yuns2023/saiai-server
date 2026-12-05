@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1371,7 +1372,7 @@ func TestStoreFreezeKeepsEveryCause(t *testing.T) {
 	require.Error(t, f.store.Unfreeze(f.ctx, payout.NetworkArbitrum, "", int64(v1)))
 	g, err := f.store.ReadGate(f.ctx, payout.NetworkArbitrum)
 	require.NoError(t, err)
-	require.Equal(t, payout.FreezeDBRegressed, payout.FrozenCode(g.FrozenReason))
+	require.Equal(t, payout.FreezeDBRegressed, payout.FrozenCode(g.FrozenCodes))
 }
 
 // manualRefund is the operator procedure documented in the PR body: under
@@ -1519,4 +1520,44 @@ func TestEngineAttemptChangedBeforeSendIsNotSent(t *testing.T) {
 	e.Step(f.ctx)
 	require.Empty(t, c.sent(), "an attempt made expired/final before the send is never sent")
 	require.Equal(t, payout.AttemptExpired, f.attempts(id)[0].State)
+}
+
+func TestStoreFreezeCodesAreExact(t *testing.T) {
+	f := newFixture(t)
+	// A note that merely mentions the code does not stand for it.
+	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkArbitrum, payout.FreezeOperator+": notes mention database_regressed: earlier", ""))
+	v1 := f.count(`SELECT state_version::int FROM owner_payout_chain_state WHERE network = 'arbitrum-one'`)
+	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkArbitrum, payout.FreezeDBRegressed+": attempt gone", ""))
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE network = 'arbitrum-one'
+		AND frozen_codes = ARRAY['operator', 'database_regressed']::text[] AND state_version = $1`, v1+1))
+	// A long note fills the free text; codes are unaffected.
+	long := strings.Repeat("x", 700)
+	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkSolana, payout.FreezeOperator+": "+long, ""))
+	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkSolana, payout.FreezeUntrustedSigner+": attempt", ""))
+	g, err := f.store.ReadGate(f.ctx, payout.NetworkSolana)
+	require.NoError(t, err)
+	require.Equal(t, []string{payout.FreezeOperator, payout.FreezeUntrustedSigner}, g.FrozenCodes)
+	require.Equal(t, payout.FreezeUntrustedSigner, payout.FrozenCode(g.FrozenCodes))
+	require.LessOrEqual(t, len([]rune(g.FrozenReason)), 500)
+	// Unfreeze clears both (compare-and-set on the version).
+	require.NoError(t, f.store.Unfreeze(f.ctx, payout.NetworkSolana, "", g.StateVersion))
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE network = 'solana-mainnet'
+		AND frozen_at IS NULL AND frozen_reason IS NULL AND frozen_codes = '{}'`))
+}
+
+func TestEngineRegressionInRecoveryEndsTheRound(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusConfirming, f.req(id).Status)
+	// A new process: its recovery check finds a regression while the
+	// request is in flight and the chain would now report it paid.
+	c.outcome = exact(5000)
+	c.observe = true
+	c.extraSeen = []string{b58("gone") + b58("y")}
+	engineFor(f, c, s, nil).Step(f.ctx)
+	require.True(t, f.frozen(payout.NetworkSolana))
+	require.Equal(t, payout.StatusConfirming, f.req(id).Status, "not settled in the round that found the regression")
 }

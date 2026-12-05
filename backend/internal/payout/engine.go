@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"strings"
 	"sync"
 	"time"
 )
@@ -277,13 +276,12 @@ const (
 var freezePriority = []string{FreezeDBRegressed, FreezeUntrustedSigner, FreezeStoredAttempt, FreezeNonceUnknown,
 	FreezeAnomalous, FreezeFeeAboveMax, FreezeWalletHistory, FreezeNoLiveIntent, FreezeOperator}
 
-// FrozenCode returns the most serious known code among every cause of a
-// stored frozen_reason ("code: detail | code: detail ..."), or "unknown".
-func FrozenCode(reason string) string {
+// FrozenCode returns the most serious known code of a chain state's
+// frozen_codes (never parsed from the free-text reason), or "unknown".
+func FrozenCode(codes []string) string {
 	seen := map[string]bool{}
-	for _, part := range strings.Split(reason, " | ") {
-		code, _, _ := strings.Cut(strings.TrimSpace(part), ":")
-		seen[code] = true
+	for _, c := range codes {
+		seen[c] = true
 	}
 	for _, c := range freezePriority {
 		if seen[c] {
@@ -522,7 +520,7 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 			return nil
 		}
 	}
-	if gate.Frozen && FrozenCode(gate.FrozenReason) == FreezeDBRegressed {
+	if gate.Frozen && FrozenCode(gate.FrozenCodes) == FreezeDBRegressed {
 		ns.ready, ns.holding, ns.readyReason = false, false, "frozen: "+FreezeDBRegressed
 		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN ("+FreezeDBRegressed+")")
 		_, err := e.store.SyncPause(ctx, ns.name, true)
@@ -530,13 +528,19 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 	}
 	if gate.Frozen {
 		ns.ready, ns.holding, ns.readyReason = false, false, "frozen"
-		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN ("+FrozenCode(gate.FrozenReason)+")")
+		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN ("+FrozenCode(gate.FrozenCodes)+")")
 	} else if key != nil && !ns.ready {
 		if err := e.recoverNetwork(ctx, ns, *key); err != nil {
 			e.logf("payer %s: recovery check: %v", ns.name, err)
 		}
 		gate, err = e.store.ReadGate(ctx, ns.name)
 		if err != nil {
+			return err
+		}
+		if gate.Frozen && FrozenCode(gate.FrozenCodes) == FreezeDBRegressed {
+			// Regression found by the recovery check: nothing else this round
+			// (no in-flight settlement, void or rebroadcast).
+			_, err := e.store.SyncPause(ctx, ns.name, true)
 			return err
 		}
 	}
