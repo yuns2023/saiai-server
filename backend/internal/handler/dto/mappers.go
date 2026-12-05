@@ -173,7 +173,6 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		ModelRouting:                     g.ModelRouting,
 		ModelRoutingEnabled:              g.ModelRoutingEnabled,
 		BlockedModelPatterns:             g.BlockedModelPatterns,
-		ModelRateMultipliers:             g.ModelRateMultipliers,
 		MCPXMLInject:                     g.MCPXMLInject,
 		SupportedModelScopes:             g.SupportedModelScopes,
 		AccountCount:                     g.AccountCount,
@@ -206,6 +205,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		MarketAskMin:                    service.MarketRateString(g.MarketAskMin),
 		MarketAskMax:                    service.MarketRateString(g.MarketAskMax),
 		MarketAskStep:                   service.MarketRateString(g.MarketAskStep),
+		ModelRateMultipliers:            copyModelRateMultipliers(g.ModelRateMultipliers),
 		Status:                          g.Status,
 		RequiredLevelID:                 g.RequiredLevelID,
 		RequiredLevel:                   AccessLevelFromService(g.RequiredLevel),
@@ -232,6 +232,16 @@ func groupFromServiceBase(g *service.Group) Group {
 		CreatedAt:                       g.CreatedAt,
 		UpdatedAt:                       g.UpdatedAt,
 	}
+}
+
+// copyModelRateMultipliers returns a copy of the group's model rates; nil or
+// empty becomes {} so the JSON key is always an object.
+func copyModelRateMultipliers(in map[string]float64) map[string]float64 {
+	out := make(map[string]float64, len(in))
+	for model, rate := range in {
+		out[model] = rate
+	}
+	return out
 }
 
 func AccessLevelFromService(level *service.AccessLevel) *AccessLevel {

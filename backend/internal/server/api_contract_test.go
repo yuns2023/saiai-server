@@ -220,6 +220,7 @@ func TestAPIContracts(t *testing.T) {
 						"market_ask_min": null,
 						"market_ask_max": null,
 						"market_ask_step": null,
+						"model_rate_multipliers": {},
 						"description": "desc",
 						"platform": "anthropic",
 						"rate_multiplier": 1.5,
