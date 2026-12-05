@@ -308,6 +308,7 @@ func (s *APIKeyService) snapshotFromAPIKey(apiKey *APIKey) *APIKeyAuthSnapshot {
 		RateLimit7d:        apiKey.RateLimit7d,
 		MaxConcurrency:     apiKey.MaxConcurrency,
 		MarketMaxRate:      apiKey.MarketMaxRate,
+		ResaleRate:         apiKey.ResaleRate,
 		SmartSwitch:        apiKey.SmartSwitch.Clone(),
 		SmartSwitchVersion: apiKey.SmartSwitchVersion,
 		User: APIKeyAuthUserSnapshot{
@@ -409,6 +410,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		RateLimit7d:        snapshot.RateLimit7d,
 		MaxConcurrency:     snapshot.MaxConcurrency,
 		MarketMaxRate:      snapshot.MarketMaxRate,
+		ResaleRate:         snapshot.ResaleRate,
 		SmartSwitch:        snapshot.SmartSwitch.Clone(),
 		SmartSwitchVersion: snapshot.SmartSwitchVersion,
 		User: &User{

@@ -582,11 +582,15 @@ func ProvideAPIKeyService(
 	userGroupRateRepo UserGroupRateRepository,
 	cache APIKeyCache,
 	billingCache BillingCache,
+	settingRepo SettingRepository,
 	cfg *config.Config,
 ) *APIKeyService {
 	svc := NewAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg)
 	if billingCache != nil {
 		svc.SetRateLimitCacheInvalidator(billingCache)
+	}
+	if settingRepo != nil {
+		svc.SetResaleSettingReader(settingRepo)
 	}
 	return svc
 }

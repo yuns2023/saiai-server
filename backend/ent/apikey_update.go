@@ -142,6 +142,26 @@ func (_u *APIKeyUpdate) ClearMarketMaxRate() *APIKeyUpdate {
 	return _u
 }
 
+// SetResaleRate sets the "resale_rate" field.
+func (_u *APIKeyUpdate) SetResaleRate(v string) *APIKeyUpdate {
+	_u.mutation.SetResaleRate(v)
+	return _u
+}
+
+// SetNillableResaleRate sets the "resale_rate" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableResaleRate(v *string) *APIKeyUpdate {
+	if v != nil {
+		_u.SetResaleRate(*v)
+	}
+	return _u
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (_u *APIKeyUpdate) ClearResaleRate() *APIKeyUpdate {
+	_u.mutation.ClearResaleRate()
+	return _u
+}
+
 // SetSmartSwitch sets the "smart_switch" field.
 func (_u *APIKeyUpdate) SetSmartSwitch(v *domain.KeySmartSwitchPolicy) *APIKeyUpdate {
 	_u.mutation.SetSmartSwitch(v)
@@ -732,6 +752,12 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.MarketMaxRateCleared() {
 		_spec.ClearField(apikey.FieldMarketMaxRate, field.TypeString)
 	}
+	if value, ok := _u.mutation.ResaleRate(); ok {
+		_spec.SetField(apikey.FieldResaleRate, field.TypeString, value)
+	}
+	if _u.mutation.ResaleRateCleared() {
+		_spec.ClearField(apikey.FieldResaleRate, field.TypeString)
+	}
 	if value, ok := _u.mutation.SmartSwitch(); ok {
 		_spec.SetField(apikey.FieldSmartSwitch, field.TypeJSON, value)
 	}
@@ -1132,6 +1158,26 @@ func (_u *APIKeyUpdateOne) SetNillableMarketMaxRate(v *string) *APIKeyUpdateOne 
 // ClearMarketMaxRate clears the value of the "market_max_rate" field.
 func (_u *APIKeyUpdateOne) ClearMarketMaxRate() *APIKeyUpdateOne {
 	_u.mutation.ClearMarketMaxRate()
+	return _u
+}
+
+// SetResaleRate sets the "resale_rate" field.
+func (_u *APIKeyUpdateOne) SetResaleRate(v string) *APIKeyUpdateOne {
+	_u.mutation.SetResaleRate(v)
+	return _u
+}
+
+// SetNillableResaleRate sets the "resale_rate" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableResaleRate(v *string) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetResaleRate(*v)
+	}
+	return _u
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (_u *APIKeyUpdateOne) ClearResaleRate() *APIKeyUpdateOne {
+	_u.mutation.ClearResaleRate()
 	return _u
 }
 
@@ -1754,6 +1800,12 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if _u.mutation.MarketMaxRateCleared() {
 		_spec.ClearField(apikey.FieldMarketMaxRate, field.TypeString)
+	}
+	if value, ok := _u.mutation.ResaleRate(); ok {
+		_spec.SetField(apikey.FieldResaleRate, field.TypeString, value)
+	}
+	if _u.mutation.ResaleRateCleared() {
+		_spec.ClearField(apikey.FieldResaleRate, field.TypeString)
 	}
 	if value, ok := _u.mutation.SmartSwitch(); ok {
 		_spec.SetField(apikey.FieldSmartSwitch, field.TypeJSON, value)

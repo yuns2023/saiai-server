@@ -9793,6 +9793,12 @@ type postUsageBillingParams struct {
 	// PriceMissing marks a cost built by the missing-price branch (zero cost
 	// because the model has no price), for the settlement zero_reason.
 	PriceMissing bool
+	// ResaleKey / ResaleBuyerCost: a resale key's settlement, set by
+	// applyResaleSettlement before the billing command is built. ResaleKey
+	// switches the key counters to buyer dollars; ResaleBuyerCost nil means the
+	// buyer amount was unavailable and the key counters are not incremented.
+	ResaleKey       bool
+	ResaleBuyerCost *float64
 	// MarketPath / Market: frozen admission of the served market attempt
 	// (RecordUsageInput), handed to the settlement unchanged.
 	MarketPath  bool
@@ -10038,6 +10044,12 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		return false, nil
 	}
 
+	// Freeze the resale buyer amount before the command is built, so the key
+	// counters and the usage_logs columns both use it (one computation per
+	// settlement). Every settlement entry point reaches here, so no entry point
+	// needs to carry buyer_cost itself.
+	applyResaleSettlement(usageLog, p)
+
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
 	if err := refuseMarketWithoutLedger(cmd, repo); err != nil {
 		return false, err
@@ -10082,6 +10094,33 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 
 	finalizePostUsageBilling(p, deps)
 	return true, nil
+}
+
+// applyResaleSettlement freezes a resale key's settlement: usage_logs.resale_rate
+// records the frozen rate (so the row is buyer-visible) and usage_logs.buyer_cost
+// the pre-computed buyer amount. The buyer cost is taken from the authenticated
+// key snapshot and the finally served group; the key is never re-read here. An
+// unavailable buyer cost leaves buyer_cost NULL (resale_rate still written) and
+// the key counters are not incremented for that request.
+func applyResaleSettlement(usageLog *UsageLog, p *postUsageBillingParams) {
+	if p == nil || p.APIKey == nil || p.APIKey.ResaleRate == nil {
+		return
+	}
+	p.ResaleKey = true
+	rate, _ := p.APIKey.ResaleRate.Float64()
+	if usageLog != nil {
+		frozen := rate
+		usageLog.ResaleRate = &frozen
+	}
+	buyer, ok := computeResaleBuyerCost(*p.APIKey.ResaleRate, p.APIKey.Group, p.Cost, p.BillingModel, p.PriceMissing)
+	if !ok {
+		warnResaleBuyerCostUnavailable()
+		return
+	}
+	p.ResaleBuyerCost = &buyer
+	if usageLog != nil {
+		usageLog.BuyerCost = &buyer
+	}
 }
 
 func finalizePostUsageBilling(p *postUsageBillingParams, deps *billingDeps) {

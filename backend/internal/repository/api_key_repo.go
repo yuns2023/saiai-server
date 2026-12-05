@@ -54,7 +54,8 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		SetRateLimit7d(key.RateLimit7d).
 		SetSmartSwitch(key.SmartSwitch).
 		SetSmartSwitchVersion(key.SmartSwitchVersion).
-		SetNillableMarketMaxRate(service.MarketRateString(key.MarketMaxRate))
+		SetNillableMarketMaxRate(service.MarketRateString(key.MarketMaxRate)).
+		SetNillableResaleRate(service.ResaleRateString(key.ResaleRate))
 	if key.MaxConcurrency > 0 {
 		builder.SetMaxConcurrency(key.MaxConcurrency)
 	}
@@ -144,6 +145,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 			apikey.FieldRateLimit7d,
 			apikey.FieldMaxConcurrency,
 			apikey.FieldMarketMaxRate,
+			apikey.FieldResaleRate,
 			apikey.FieldSmartSwitch,
 			apikey.FieldSmartSwitchVersion,
 		).
@@ -270,6 +272,16 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey) erro
 		builder.SetMarketMaxRate(*rate)
 	} else {
 		builder.ClearMarketMaxRate()
+	}
+	// The resale mode is immutable: the column is written only when the price
+	// of an existing resale key changes, so an ordinary save never writes it
+	// back (a concurrent old-client save cannot resurrect a stale rate).
+	if key.ResaleRateChangedOnSave {
+		if rate := service.ResaleRateString(key.ResaleRate); rate != nil {
+			builder.SetResaleRate(*rate)
+		} else {
+			builder.ClearResaleRate()
+		}
 	}
 
 	// Expiration time
@@ -718,6 +730,7 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		UpdatedAt:           m.UpdatedAt,
 		GroupID:             m.GroupID,
 		MarketMaxRate:       service.ParseStoredMarketRate(m.MarketMaxRate),
+		ResaleRate:          service.ParseStoredResaleRate(m.ResaleRate),
 		Quota:               m.Quota,
 		QuotaUsed:           m.QuotaUsed,
 		ExpiresAt:           m.ExpiresAt,

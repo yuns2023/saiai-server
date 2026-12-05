@@ -136,6 +136,12 @@ type SystemSettings struct {
 	// CommunityURLWrite (transient): UpdateSettings writes the link only when
 	// the save carried it (same reason as StatusPageEnabledWrite).
 	CommunityURLWrite bool `json:"-"`
+	// Per-key resale price (default off; creating a resale key is refused
+	// while off, existing resale keys keep serving).
+	KeyResaleEnabled bool
+	// KeyResaleEnabledWrite (transient): UpdateSettings writes the switch only
+	// when the save carried it (same reason as StatusPageEnabledWrite).
+	KeyResaleEnabledWrite bool `json:"-"`
 }
 
 type DefaultSubscriptionSetting struct {
@@ -179,6 +185,7 @@ type PublicSettings struct {
 	AITPInstallCodeEnabled bool
 	StatusPageEnabled      bool
 	CommunityURL           string
+	KeyResaleEnabled       bool
 	Version                string
 }
 

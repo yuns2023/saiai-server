@@ -190,6 +190,16 @@ func MeteredCost(v float64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldMeteredCost, v))
 }
 
+// ResaleRate applies equality check predicate on the "resale_rate" field. It's identical to ResaleRateEQ.
+func ResaleRate(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldResaleRate, v))
+}
+
+// BuyerCost applies equality check predicate on the "buyer_cost" field. It's identical to BuyerCostEQ.
+func BuyerCost(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldBuyerCost, v))
+}
+
 // ActualCost applies equality check predicate on the "actual_cost" field. It's identical to ActualCostEQ.
 func ActualCost(v float64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldActualCost, v))
@@ -1508,6 +1518,106 @@ func MeteredCostIsNil() predicate.UsageLog {
 // MeteredCostNotNil applies the NotNil predicate on the "metered_cost" field.
 func MeteredCostNotNil() predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldNotNull(FieldMeteredCost))
+}
+
+// ResaleRateEQ applies the EQ predicate on the "resale_rate" field.
+func ResaleRateEQ(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldResaleRate, v))
+}
+
+// ResaleRateNEQ applies the NEQ predicate on the "resale_rate" field.
+func ResaleRateNEQ(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldResaleRate, v))
+}
+
+// ResaleRateIn applies the In predicate on the "resale_rate" field.
+func ResaleRateIn(vs ...float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldResaleRate, vs...))
+}
+
+// ResaleRateNotIn applies the NotIn predicate on the "resale_rate" field.
+func ResaleRateNotIn(vs ...float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldResaleRate, vs...))
+}
+
+// ResaleRateGT applies the GT predicate on the "resale_rate" field.
+func ResaleRateGT(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldResaleRate, v))
+}
+
+// ResaleRateGTE applies the GTE predicate on the "resale_rate" field.
+func ResaleRateGTE(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldResaleRate, v))
+}
+
+// ResaleRateLT applies the LT predicate on the "resale_rate" field.
+func ResaleRateLT(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldResaleRate, v))
+}
+
+// ResaleRateLTE applies the LTE predicate on the "resale_rate" field.
+func ResaleRateLTE(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldResaleRate, v))
+}
+
+// ResaleRateIsNil applies the IsNil predicate on the "resale_rate" field.
+func ResaleRateIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldResaleRate))
+}
+
+// ResaleRateNotNil applies the NotNil predicate on the "resale_rate" field.
+func ResaleRateNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldResaleRate))
+}
+
+// BuyerCostEQ applies the EQ predicate on the "buyer_cost" field.
+func BuyerCostEQ(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldBuyerCost, v))
+}
+
+// BuyerCostNEQ applies the NEQ predicate on the "buyer_cost" field.
+func BuyerCostNEQ(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldBuyerCost, v))
+}
+
+// BuyerCostIn applies the In predicate on the "buyer_cost" field.
+func BuyerCostIn(vs ...float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldBuyerCost, vs...))
+}
+
+// BuyerCostNotIn applies the NotIn predicate on the "buyer_cost" field.
+func BuyerCostNotIn(vs ...float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldBuyerCost, vs...))
+}
+
+// BuyerCostGT applies the GT predicate on the "buyer_cost" field.
+func BuyerCostGT(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldBuyerCost, v))
+}
+
+// BuyerCostGTE applies the GTE predicate on the "buyer_cost" field.
+func BuyerCostGTE(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldBuyerCost, v))
+}
+
+// BuyerCostLT applies the LT predicate on the "buyer_cost" field.
+func BuyerCostLT(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldBuyerCost, v))
+}
+
+// BuyerCostLTE applies the LTE predicate on the "buyer_cost" field.
+func BuyerCostLTE(v float64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldBuyerCost, v))
+}
+
+// BuyerCostIsNil applies the IsNil predicate on the "buyer_cost" field.
+func BuyerCostIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldBuyerCost))
+}
+
+// BuyerCostNotNil applies the NotNil predicate on the "buyer_cost" field.
+func BuyerCostNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldBuyerCost))
 }
 
 // ActualCostEQ applies the EQ predicate on the "actual_cost" field.

@@ -4615,6 +4615,10 @@ func (s *OpenAIGatewayService) RecordChatGPTTurnUsage(ctx context.Context, input
 	if err != nil {
 		return err
 	}
+	// applyUsageBilling froze the resale columns on the billing copy; carry them
+	// to the persisted row (the two differ only in descriptive delivery counts).
+	usageLog.ResaleRate = billingLog.ResaleRate
+	usageLog.BuyerCost = billingLog.BuyerCost
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 	return nil
 }

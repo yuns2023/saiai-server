@@ -632,6 +632,60 @@ func (_u *UsageLogUpdate) ClearMeteredCost() *UsageLogUpdate {
 	return _u
 }
 
+// SetResaleRate sets the "resale_rate" field.
+func (_u *UsageLogUpdate) SetResaleRate(v float64) *UsageLogUpdate {
+	_u.mutation.ResetResaleRate()
+	_u.mutation.SetResaleRate(v)
+	return _u
+}
+
+// SetNillableResaleRate sets the "resale_rate" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableResaleRate(v *float64) *UsageLogUpdate {
+	if v != nil {
+		_u.SetResaleRate(*v)
+	}
+	return _u
+}
+
+// AddResaleRate adds value to the "resale_rate" field.
+func (_u *UsageLogUpdate) AddResaleRate(v float64) *UsageLogUpdate {
+	_u.mutation.AddResaleRate(v)
+	return _u
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (_u *UsageLogUpdate) ClearResaleRate() *UsageLogUpdate {
+	_u.mutation.ClearResaleRate()
+	return _u
+}
+
+// SetBuyerCost sets the "buyer_cost" field.
+func (_u *UsageLogUpdate) SetBuyerCost(v float64) *UsageLogUpdate {
+	_u.mutation.ResetBuyerCost()
+	_u.mutation.SetBuyerCost(v)
+	return _u
+}
+
+// SetNillableBuyerCost sets the "buyer_cost" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableBuyerCost(v *float64) *UsageLogUpdate {
+	if v != nil {
+		_u.SetBuyerCost(*v)
+	}
+	return _u
+}
+
+// AddBuyerCost adds value to the "buyer_cost" field.
+func (_u *UsageLogUpdate) AddBuyerCost(v float64) *UsageLogUpdate {
+	_u.mutation.AddBuyerCost(v)
+	return _u
+}
+
+// ClearBuyerCost clears the value of the "buyer_cost" field.
+func (_u *UsageLogUpdate) ClearBuyerCost() *UsageLogUpdate {
+	_u.mutation.ClearBuyerCost()
+	return _u
+}
+
 // SetActualCost sets the "actual_cost" field.
 func (_u *UsageLogUpdate) SetActualCost(v float64) *UsageLogUpdate {
 	_u.mutation.ResetActualCost()
@@ -1287,6 +1341,24 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.MeteredCostCleared() {
 		_spec.ClearField(usagelog.FieldMeteredCost, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.ResaleRate(); ok {
+		_spec.SetField(usagelog.FieldResaleRate, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedResaleRate(); ok {
+		_spec.AddField(usagelog.FieldResaleRate, field.TypeFloat64, value)
+	}
+	if _u.mutation.ResaleRateCleared() {
+		_spec.ClearField(usagelog.FieldResaleRate, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.BuyerCost(); ok {
+		_spec.SetField(usagelog.FieldBuyerCost, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedBuyerCost(); ok {
+		_spec.AddField(usagelog.FieldBuyerCost, field.TypeFloat64, value)
+	}
+	if _u.mutation.BuyerCostCleared() {
+		_spec.ClearField(usagelog.FieldBuyerCost, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.ActualCost(); ok {
 		_spec.SetField(usagelog.FieldActualCost, field.TypeFloat64, value)
@@ -2151,6 +2223,60 @@ func (_u *UsageLogUpdateOne) ClearMeteredCost() *UsageLogUpdateOne {
 	return _u
 }
 
+// SetResaleRate sets the "resale_rate" field.
+func (_u *UsageLogUpdateOne) SetResaleRate(v float64) *UsageLogUpdateOne {
+	_u.mutation.ResetResaleRate()
+	_u.mutation.SetResaleRate(v)
+	return _u
+}
+
+// SetNillableResaleRate sets the "resale_rate" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableResaleRate(v *float64) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetResaleRate(*v)
+	}
+	return _u
+}
+
+// AddResaleRate adds value to the "resale_rate" field.
+func (_u *UsageLogUpdateOne) AddResaleRate(v float64) *UsageLogUpdateOne {
+	_u.mutation.AddResaleRate(v)
+	return _u
+}
+
+// ClearResaleRate clears the value of the "resale_rate" field.
+func (_u *UsageLogUpdateOne) ClearResaleRate() *UsageLogUpdateOne {
+	_u.mutation.ClearResaleRate()
+	return _u
+}
+
+// SetBuyerCost sets the "buyer_cost" field.
+func (_u *UsageLogUpdateOne) SetBuyerCost(v float64) *UsageLogUpdateOne {
+	_u.mutation.ResetBuyerCost()
+	_u.mutation.SetBuyerCost(v)
+	return _u
+}
+
+// SetNillableBuyerCost sets the "buyer_cost" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableBuyerCost(v *float64) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetBuyerCost(*v)
+	}
+	return _u
+}
+
+// AddBuyerCost adds value to the "buyer_cost" field.
+func (_u *UsageLogUpdateOne) AddBuyerCost(v float64) *UsageLogUpdateOne {
+	_u.mutation.AddBuyerCost(v)
+	return _u
+}
+
+// ClearBuyerCost clears the value of the "buyer_cost" field.
+func (_u *UsageLogUpdateOne) ClearBuyerCost() *UsageLogUpdateOne {
+	_u.mutation.ClearBuyerCost()
+	return _u
+}
+
 // SetActualCost sets the "actual_cost" field.
 func (_u *UsageLogUpdateOne) SetActualCost(v float64) *UsageLogUpdateOne {
 	_u.mutation.ResetActualCost()
@@ -2836,6 +2962,24 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if _u.mutation.MeteredCostCleared() {
 		_spec.ClearField(usagelog.FieldMeteredCost, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.ResaleRate(); ok {
+		_spec.SetField(usagelog.FieldResaleRate, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedResaleRate(); ok {
+		_spec.AddField(usagelog.FieldResaleRate, field.TypeFloat64, value)
+	}
+	if _u.mutation.ResaleRateCleared() {
+		_spec.ClearField(usagelog.FieldResaleRate, field.TypeFloat64)
+	}
+	if value, ok := _u.mutation.BuyerCost(); ok {
+		_spec.SetField(usagelog.FieldBuyerCost, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedBuyerCost(); ok {
+		_spec.AddField(usagelog.FieldBuyerCost, field.TypeFloat64, value)
+	}
+	if _u.mutation.BuyerCostCleared() {
+		_spec.ClearField(usagelog.FieldBuyerCost, field.TypeFloat64)
 	}
 	if value, ok := _u.mutation.ActualCost(); ok {
 		_spec.SetField(usagelog.FieldActualCost, field.TypeFloat64, value)

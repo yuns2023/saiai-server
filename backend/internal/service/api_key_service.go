@@ -200,6 +200,11 @@ type CreateAPIKeyRequest struct {
 	// MarketMaxRate: the cap for a free pricing tier (absent / null = none;
 	// required when GroupID is an ask tier).
 	MarketMaxRate MarketRateInput `json:"-"`
+
+	// ResaleRate: the per-key resale price (absent / null = ordinary key; a
+	// value = resale key). Refused when key_resale_enabled is off or the group
+	// is a subscription group.
+	ResaleRate ResaleRateInput `json:"-"`
 }
 
 // UpdateAPIKeyRequest 更新API Key请求
@@ -228,6 +233,11 @@ type UpdateAPIKeyRequest struct {
 	// MarketMaxRate: absent keeps the stored cap, null / "" clears it, a
 	// value replaces it; validated against the finally persisted group.
 	MarketMaxRate MarketRateInput `json:"-"`
+
+	// ResaleRate: absent keeps the stored value; the resale mode is immutable
+	// (a value on an ordinary key or an explicit null on a resale key is a
+	// 400); a value on a resale key changes its price (forward only, no reset).
+	ResaleRate ResaleRateInput `json:"-"`
 }
 
 // APIKeyService API Key服务
@@ -244,6 +254,7 @@ type APIKeyService struct {
 	userGroupRateRepo     UserGroupRateRepository
 	cache                 APIKeyCache
 	rateLimitCacheInvalid RateLimitCacheInvalidator // optional: invalidate Redis rate limit cache
+	resaleSetting         KeyResaleSettingReader    // optional: read key_resale_enabled at create time
 	cfg                   *config.Config
 	authCacheL1           *ristretto.Cache
 	authCfg               apiKeyAuthCacheConfig
@@ -280,6 +291,30 @@ func NewAPIKeyService(
 // Called after construction (e.g. in wire) to avoid circular dependencies.
 func (s *APIKeyService) SetRateLimitCacheInvalidator(inv RateLimitCacheInvalidator) {
 	s.rateLimitCacheInvalid = inv
+}
+
+// KeyResaleSettingReader reads the key_resale_enabled switch at key-create time.
+type KeyResaleSettingReader interface {
+	GetValue(ctx context.Context, key string) (string, error)
+}
+
+// SetResaleSettingReader sets the optional reader for key_resale_enabled.
+func (s *APIKeyService) SetResaleSettingReader(r KeyResaleSettingReader) {
+	s.resaleSetting = r
+}
+
+// keyResaleEnabled reports whether new resale keys may be created. It fails
+// closed: a missing reader or a read error refuses creation (existing resale
+// keys keep serving regardless of this switch).
+func (s *APIKeyService) keyResaleEnabled(ctx context.Context) bool {
+	if s.resaleSetting == nil {
+		return false
+	}
+	v, err := s.resaleSetting.GetValue(ctx, SettingKeyKeyResaleEnabled)
+	if err != nil {
+		return false
+	}
+	return v == "true"
 }
 
 func (s *APIKeyService) compileAPIKeyIPRules(apiKey *APIKey) {
@@ -404,8 +439,9 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		return nil, ErrMarketCapInvalid
 	}
 	// 验证分组权限（如果指定了分组）
+	var group *Group
 	if req.GroupID != nil {
-		group, err := s.groupRepo.GetByID(ctx, *req.GroupID)
+		group, err = s.groupRepo.GetByID(ctx, *req.GroupID)
 		if err != nil {
 			return nil, fmt.Errorf("get group: %w", err)
 		}
@@ -417,6 +453,17 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		if err := validateMarketKeyCap(group, marketMaxRate); err != nil {
 			return nil, err
 		}
+	}
+
+	// Resale mode is fixed at creation. The switch is read only when a resale
+	// rate was actually requested (a resale key refuses subscription groups).
+	resaleEnabled := false
+	if req.ResaleRate.Set && !req.ResaleRate.isNull() {
+		resaleEnabled = s.keyResaleEnabled(ctx)
+	}
+	resaleRate, err := resolveResaleRateForCreate(req.ResaleRate, resaleEnabled, group)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := s.validateSmartSwitch(ctx, user, req.GroupID, req.SmartSwitch); err != nil {
@@ -478,6 +525,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 
 		MaxConcurrency: DefaultAPIKeyMaxConcurrency,
 		MarketMaxRate:  marketMaxRate,
+		ResaleRate:     resaleRate,
 	}
 	if req.MaxConcurrency != nil {
 		apiKey.MaxConcurrency = *req.MaxConcurrency
@@ -651,6 +699,17 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		}
 		apiKey.MarketMaxRate = v
 	}
+
+	// Resale mode is immutable (open on create only, never turned off); a
+	// resale key may only change its price (forward only, no counter reset).
+	// The column is written only on an actual price change.
+	newResale, resaleWrite, err := resolveResaleRateForUpdate(req.ResaleRate, apiKey.ResaleRate)
+	if err != nil {
+		return nil, err
+	}
+	apiKey.ResaleRate = newResale
+	apiKey.ResaleRateChangedOnSave = resaleWrite
+
 	groupChanged := req.GroupID != nil && (apiKey.GroupID == nil || *req.GroupID != *apiKey.GroupID)
 	if !groupChanged && apiKey.GroupID != nil {
 		// Every save is checked against the group the key stays bound to (a
@@ -687,6 +746,11 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		}
 		if err := validateMarketKeyCap(group, apiKey.MarketMaxRate); err != nil {
 			return nil, err
+		}
+		if apiKey.IsResale() {
+			if err := validateResaleKeyGroup(group); err != nil {
+				return nil, err
+			}
 		}
 
 		apiKey.GroupID = req.GroupID
@@ -733,9 +797,16 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		}
 	}
 
-	// 更新 IP 限制（空数组会清空设置）
-	apiKey.IPWhitelist = req.IPWhitelist
-	apiKey.IPBlacklist = req.IPBlacklist
+	// Update IP restrictions. Presence matters: an omitted list (nil) keeps the
+	// stored value, an explicit empty array ([]) clears it, a non-empty array
+	// replaces it. Previously an omitted list cleared the stored one, so an
+	// unrelated save (e.g. a rename) silently dropped the IP restrictions.
+	if req.IPWhitelist != nil {
+		apiKey.IPWhitelist = req.IPWhitelist
+	}
+	if req.IPBlacklist != nil {
+		apiKey.IPBlacklist = req.IPBlacklist
+	}
 
 	// Update rate limit configuration
 	if req.RateLimit5h != nil {

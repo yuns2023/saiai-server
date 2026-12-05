@@ -76,6 +76,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		AITPInstallCodeEnabled:           settings.AITPInstallCodeEnabled,
 		StatusPageEnabled:                settings.StatusPageEnabled,
 		CommunityURL:                     settings.CommunityURL,
+		KeyResaleEnabled:                 settings.KeyResaleEnabled,
 		Version:                          h.version,
 	})
 }

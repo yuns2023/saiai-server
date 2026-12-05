@@ -95,6 +95,11 @@ func MarketMaxRate(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldMarketMaxRate, v))
 }
 
+// ResaleRate applies equality check predicate on the "resale_rate" field. It's identical to ResaleRateEQ.
+func ResaleRate(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldResaleRate, v))
+}
+
 // SmartSwitchVersion applies equality check predicate on the "smart_switch_version" field. It's identical to SmartSwitchVersionEQ.
 func SmartSwitchVersion(v int64) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldSmartSwitchVersion, v))
@@ -563,6 +568,81 @@ func MarketMaxRateEqualFold(v string) predicate.APIKey {
 // MarketMaxRateContainsFold applies the ContainsFold predicate on the "market_max_rate" field.
 func MarketMaxRateContainsFold(v string) predicate.APIKey {
 	return predicate.APIKey(sql.FieldContainsFold(FieldMarketMaxRate, v))
+}
+
+// ResaleRateEQ applies the EQ predicate on the "resale_rate" field.
+func ResaleRateEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldResaleRate, v))
+}
+
+// ResaleRateNEQ applies the NEQ predicate on the "resale_rate" field.
+func ResaleRateNEQ(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldResaleRate, v))
+}
+
+// ResaleRateIn applies the In predicate on the "resale_rate" field.
+func ResaleRateIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldIn(FieldResaleRate, vs...))
+}
+
+// ResaleRateNotIn applies the NotIn predicate on the "resale_rate" field.
+func ResaleRateNotIn(vs ...string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotIn(FieldResaleRate, vs...))
+}
+
+// ResaleRateGT applies the GT predicate on the "resale_rate" field.
+func ResaleRateGT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGT(FieldResaleRate, v))
+}
+
+// ResaleRateGTE applies the GTE predicate on the "resale_rate" field.
+func ResaleRateGTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGTE(FieldResaleRate, v))
+}
+
+// ResaleRateLT applies the LT predicate on the "resale_rate" field.
+func ResaleRateLT(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLT(FieldResaleRate, v))
+}
+
+// ResaleRateLTE applies the LTE predicate on the "resale_rate" field.
+func ResaleRateLTE(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLTE(FieldResaleRate, v))
+}
+
+// ResaleRateContains applies the Contains predicate on the "resale_rate" field.
+func ResaleRateContains(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContains(FieldResaleRate, v))
+}
+
+// ResaleRateHasPrefix applies the HasPrefix predicate on the "resale_rate" field.
+func ResaleRateHasPrefix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasPrefix(FieldResaleRate, v))
+}
+
+// ResaleRateHasSuffix applies the HasSuffix predicate on the "resale_rate" field.
+func ResaleRateHasSuffix(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldHasSuffix(FieldResaleRate, v))
+}
+
+// ResaleRateIsNil applies the IsNil predicate on the "resale_rate" field.
+func ResaleRateIsNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldIsNull(FieldResaleRate))
+}
+
+// ResaleRateNotNil applies the NotNil predicate on the "resale_rate" field.
+func ResaleRateNotNil() predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotNull(FieldResaleRate))
+}
+
+// ResaleRateEqualFold applies the EqualFold predicate on the "resale_rate" field.
+func ResaleRateEqualFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEqualFold(FieldResaleRate, v))
+}
+
+// ResaleRateContainsFold applies the ContainsFold predicate on the "resale_rate" field.
+func ResaleRateContainsFold(v string) predicate.APIKey {
+	return predicate.APIKey(sql.FieldContainsFold(FieldResaleRate, v))
 }
 
 // SmartSwitchIsNil applies the IsNil predicate on the "smart_switch" field.
