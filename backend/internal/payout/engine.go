@@ -924,6 +924,12 @@ func (e *Engine) applyOutcome(ctx context.Context, ns *netState, key *PayerKey, 
 		return true, nil
 	case OutcomeFinalFailed:
 		refunded, err := e.store.SettleFailed(ctx, req.OwnerUserID, req.ID, att.ID, out)
+		if errors.Is(err, ErrNetworkFrozen) {
+			return true, nil // refunds wait until the network is reconciled
+		}
+		if errors.Is(err, ErrBusy) && strings.HasPrefix(req.StatusReason, ContradictionReasonPrefix) {
+			return true, nil // contradictory evidence: a human decides
+		}
 		if err != nil {
 			return true, err
 		}

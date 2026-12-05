@@ -94,7 +94,7 @@ func newFixture(t *testing.T) *fixture {
 	f.setting(payout.SettingEnabled, "true")
 	f.setting(payout.SettingDailyCapUSD, "100000")
 	f.exec(`INSERT INTO owner_payout_payer_keys (network, key_version, public_key) VALUES ('arbitrum-one', 1, $1), ('solana-mainnet', 1, $2)`, evmPayer, solPayer)
-	f.exec(`INSERT INTO owner_payout_chain_state (network) VALUES ('arbitrum-one'), ('solana-mainnet')`)
+	f.exec(`INSERT INTO owner_payout_chain_state (network, payouts_enabled) VALUES ('arbitrum-one', TRUE), ('solana-mainnet', TRUE)`)
 	f.exec(`INSERT INTO owner_payout_evm_senders (chain_id, sender, next_nonce) VALUES (42161, $1, 7)`, evmPayer)
 	return f
 }
@@ -118,8 +118,13 @@ func (f *fixture) replica(q string, args ...any) {
 	require.NoError(f.t, tx.Commit())
 }
 
+// setting writes a settings row; the admin switch is mirrored into every
+// chain state row with a version bump, as the BE-1 admin path does.
 func (f *fixture) setting(k, v string) {
 	f.exec(`INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, k, v)
+	if k == payout.SettingEnabled {
+		f.exec(`UPDATE owner_payout_chain_state SET payouts_enabled = $1, state_version = state_version + 1`, v == "true")
+	}
 }
 
 // request inserts a queued request (owner, usable destination, payout
@@ -1202,4 +1207,34 @@ func TestEngineContradictionNeverRefunds(t *testing.T) {
 	require.Equal(t, payout.StatusReview, r.Status)
 	require.Contains(t, r.StatusReason, payout.ContradictionReasonPrefix)
 	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`))
+}
+
+func TestStoreNewChainStateCopiesTheSwitch(t *testing.T) {
+	f := newFixture(t)
+	f.replica(`DELETE FROM owner_payout_chain_state WHERE network = 'solana-mainnet'`)
+	_, err := f.store.SyncPause(f.ctx, payout.NetworkSolana, true)
+	require.NoError(t, err)
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE network = 'solana-mainnet' AND payouts_enabled AND signing_paused`))
+	f.setting(payout.SettingEnabled, "false")
+	f.replica(`DELETE FROM owner_payout_chain_state WHERE network = 'solana-mainnet'`)
+	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkSolana, payout.FreezeOperator+": restore", ""))
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_chain_state WHERE network = 'solana-mainnet' AND NOT payouts_enabled AND frozen_at IS NOT NULL`))
+}
+
+func TestEngineFrozenNetworkWaitsToRefund(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkArbitrum, 1500, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	require.NoError(t, f.store.Freeze(f.ctx, payout.NetworkArbitrum, payout.FreezeOperator+": test", ""))
+	c.outcome = func(payout.Attempt) (payout.Outcome, error) {
+		return payout.Outcome{Kind: payout.OutcomeFinalFailed, Fee: big.NewInt(1)}, nil
+	}
+	e.Step(f.ctx)
+	require.NotEqual(t, payout.StatusRefunded, f.req(id).Status)
+	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`))
+	f.replica(`UPDATE owner_payout_chain_state SET frozen_at = NULL, frozen_reason = NULL`)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusRefunded, f.req(id).Status)
 }

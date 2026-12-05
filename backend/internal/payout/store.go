@@ -36,6 +36,8 @@ var (
 	ErrGateClosed = errors.New("payout: signing is not authorized (disabled, paused, frozen or key changed)")
 	// ErrDailyCap: the site-wide UTC daily cap has no room for the request.
 	ErrDailyCap = errors.New("payout: the site-wide daily cap (UTC day) is reached")
+	// ErrNetworkFrozen: refunds wait while the network is frozen.
+	ErrNetworkFrozen = errors.New("payout: the network is frozen; refunds wait until it is reconciled")
 	// ErrGasBudget: the per-network daily gas budget is used up.
 	ErrGasBudget = errors.New("payout: the daily gas budget of this network is used up")
 )
@@ -231,8 +233,9 @@ func (s *Store) ReadGate(ctx context.Context, network string) (Gate, error) {
 	g.Enabled, g.DailyCapCents = settings.enabled, settings.dailyCapCents
 	var frozenAt sql.NullTime
 	var reason sql.NullString
-	err = s.db.QueryRowContext(ctx, `SELECT signing_paused, state_version, frozen_at, frozen_reason FROM owner_payout_chain_state WHERE network = $1`,
-		network).Scan(&g.Paused, &g.StateVersion, &frozenAt, &reason)
+	var mirrored bool
+	err = s.db.QueryRowContext(ctx, `SELECT signing_paused, state_version, frozen_at, frozen_reason, payouts_enabled FROM owner_payout_chain_state WHERE network = $1`,
+		network).Scan(&g.Paused, &g.StateVersion, &frozenAt, &reason, &mirrored)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		g.Paused = true
@@ -241,6 +244,9 @@ func (s *Store) ReadGate(ctx context.Context, network string) (Gate, error) {
 	default:
 		g.ChainRow, g.Frozen, g.FrozenReason = true, frozenAt.Valid, reason.String
 	}
+	// The switch as the signing transactions see it: the setting and its
+	// mirror on the chain state row must both be on.
+	g.Enabled = g.Enabled && g.ChainRow && mirrored
 	err = s.db.QueryRowContext(ctx, `SELECT key_version, public_key FROM owner_payout_payer_keys WHERE network = $1 AND retired_at IS NULL`,
 		network).Scan(&g.ActiveKeyVersion, &g.ActiveKey)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -306,29 +312,33 @@ func readSettings(ctx context.Context, q queryer, lock string) (payerSettings, e
 	return payerSettings{enabled: values[SettingEnabled] == "true", dailyCapCents: parseDailyCapCents(values[SettingDailyCapUSD])}, nil
 }
 
-// lockGateTx share-locks and checks, in lock order, the chain state, the
-// active payer key and (EVM) the sender row; the settings are checked
-// last by the caller (checkEnabledTx). wantVersion >= 0 also requires the
-// chain state version.
 // anyVersionBroadcast: the broadcast gate. Re-sending bytes that are
 // already persisted needs the master switch, no freeze and the active key,
 // but not signing_paused (the payer's mirror, which stays paused during
 // its start-up hold so that no new signature is authorized anywhere).
 const anyVersionBroadcast = -2
 
+// lockGateTx share-locks and checks, in lock order, the chain state
+// (payouts_enabled mirror of the admin switch, not paused unless
+// anyVersionBroadcast, not frozen), the active payer key and (EVM) the
+// sender row. wantVersion >= 0 also requires that chain state version.
+// Returns the version read.
 func lockGateTx(ctx context.Context, tx *sql.Tx, key PayerKey, wantVersion int64, senderLock string) (int64, error) {
-	var paused bool
+	var paused, enabled bool
 	var version int64
 	var frozen sql.NullTime
-	err := tx.QueryRowContext(ctx, `SELECT signing_paused, state_version, frozen_at FROM owner_payout_chain_state
-		WHERE network = $1 FOR SHARE`, key.Network).Scan(&paused, &version, &frozen)
+	err := tx.QueryRowContext(ctx, `SELECT signing_paused, state_version, frozen_at, payouts_enabled FROM owner_payout_chain_state
+		WHERE network = $1 FOR SHARE`, key.Network).Scan(&paused, &version, &frozen, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrGateClosed
 	}
 	if err != nil {
 		return 0, err
 	}
-	if (paused && wantVersion != anyVersionBroadcast) || frozen.Valid || (wantVersion >= 0 && version != wantVersion) {
+	// payouts_enabled is the admin switch mirrored by the switch's own
+	// transaction; it is read under this share lock (never the settings
+	// row, whose writer locks settings before chain state).
+	if !enabled || (paused && wantVersion != anyVersionBroadcast) || frozen.Valid || (wantVersion >= 0 && version != wantVersion) {
 		return 0, ErrGateClosed
 	}
 	var active bool
@@ -357,22 +367,42 @@ func lockGateTx(ctx context.Context, tx *sql.Tx, key PayerKey, wantVersion int64
 	return version, nil
 }
 
-func checkEnabledTx(ctx context.Context, tx *sql.Tx) (payerSettings, error) {
-	st, err := readSettings(ctx, tx, "FOR SHARE")
-	if err != nil {
-		return st, err
-	}
-	if !st.enabled {
-		return st, ErrGateClosed
-	}
-	return st, nil
-}
-
 // --------------------------------------------------------- chain state --
 
 // EnsureChainState inserts the network's control row (paused) if missing.
 func (s *Store) EnsureChainState(ctx context.Context, network string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO owner_payout_chain_state (network) VALUES ($1) ON CONFLICT (network) DO NOTHING`, network)
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM owner_payout_chain_state WHERE network = $1)`, network).Scan(&exists); err != nil || exists {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, txRC)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := ensureChainStateTx(ctx, tx, network); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ensureChainStateTx creates the network's control row (paused) with
+// payouts_enabled copied from the owner_payout_enabled setting while that
+// settings row is share-locked — the same lock the admin switch takes
+// (FOR UPDATE) before mirroring itself into every chain state row, so the
+// new row can never miss a switch change. Lock order: settings → chain
+// state (as the admin switch).
+func ensureChainStateTx(ctx context.Context, tx *sql.Tx, network string) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, 'false', NOW())
+		ON CONFLICT (key) DO NOTHING`, SettingEnabled); err != nil {
+		return err
+	}
+	var value string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = $1 FOR SHARE`, SettingEnabled).Scan(&value); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO owner_payout_chain_state (network, payouts_enabled) VALUES ($1, $2)
+		ON CONFLICT (network) DO NOTHING`, network, value == "true")
 	return err
 }
 
@@ -408,7 +438,7 @@ func (s *Store) Freeze(ctx context.Context, network, reason, evmSender string) e
 	}
 	defer func() { _ = tx.Rollback() }()
 	reason = clipReason(reason)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO owner_payout_chain_state (network) VALUES ($1) ON CONFLICT (network) DO NOTHING`, network); err != nil {
+	if err := ensureChainStateTx(ctx, tx, network); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
@@ -611,9 +641,7 @@ func (s *Store) Claim(ctx context.Context, in ClaimInput) (*Request, *Intent, er
 		return nil, nil, err
 	}
 	// 8. settings last (share lock serializes with the master switch).
-	if _, err := checkEnabledTx(ctx, tx); err != nil {
-		return nil, nil, err
-	}
+
 	out, err := getRequest(ctx, tx, `id = $1`, claimed.ID)
 	if err != nil {
 		return nil, nil, err
@@ -805,7 +833,10 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 		itn.Sender != in.Key.Address || itn.KeyVersion != in.Key.KeyVersion || itn.EVMNonce != in.Intent.EVMNonce {
 		return nil, ErrBusy
 	}
-	if _, err := lockGateTx(ctx, tx, in.Key, itn.ChainStateVersion, "FOR SHARE"); err != nil {
+	// The version read here (under the share lock, equal to the claim's)
+	// is the signer's authorization, written explicitly on the attempt.
+	authorized, err := lockGateTx(ctx, tx, in.Key, itn.ChainStateVersion, "FOR SHARE")
+	if err != nil {
 		return nil, err
 	}
 	// One lock for every network: the site-wide daily ceiling and the
@@ -850,9 +881,7 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 	if in.HardDailyCents > 0 && signedToday+cur.AmountCents > in.HardDailyCents {
 		return nil, ErrDailyCap
 	}
-	if _, err := checkEnabledTx(ctx, tx); err != nil {
-		return nil, err
-	}
+
 	if in.Sign != nil {
 		txID, raw, maxFee, err := in.Sign()
 		if err != nil {
@@ -872,9 +901,9 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 	}
 	att, err := scanAttempt(tx.QueryRowContext(ctx, `INSERT INTO owner_payout_attempts
 			(intent_id, network, tx_id, signed_tx, solana_blockhash, solana_last_valid_block_height, solana_context_slot,
-			 max_fee_native_units, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $9) RETURNING `+attemptColumns,
-		itn.ID, cur.Network, in.TxID, in.SignedTx, bh, lvbh, slot, in.MaxFeeNative.String(), now).Scan)
+			 max_fee_native_units, authorized_state_version, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $10, $10) RETURNING `+attemptColumns,
+		itn.ID, cur.Network, in.TxID, in.SignedTx, bh, lvbh, slot, in.MaxFeeNative.String(), authorized, now).Scan)
 	if err != nil {
 		return nil, err
 	}
@@ -986,9 +1015,7 @@ func (s *Store) WithBroadcastGate(ctx context.Context, key PayerKey, send func()
 	if _, err := lockGateTx(ctx, tx, key, anyVersionBroadcast, "FOR SHARE"); err != nil {
 		return err
 	}
-	if _, err := checkEnabledTx(ctx, tx); err != nil {
-		return err
-	}
+
 	sendErr := send()
 	if err := tx.Commit(); err != nil && sendErr == nil {
 		return err
@@ -1101,6 +1128,15 @@ func (s *Store) SettleFailed(ctx context.Context, ownerUserID, requestID, attemp
 	}
 	if cur.OwnerUserID != ownerUserID {
 		return false, errors.New("payout: owner mismatch")
+	}
+	var frozenNet bool
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT frozen_at IS NOT NULL FROM owner_payout_chain_state
+		WHERE network = $1 FOR SHARE), FALSE)`, cur.Network).Scan(&frozenNet); err != nil {
+		return false, err
+	}
+	if frozenNet {
+		// No money returns to the ledger while the network is frozen.
+		return false, ErrNetworkFrozen
 	}
 	if strings.HasPrefix(cur.StatusReason, ContradictionReasonPrefix) {
 		// Contradictory evidence was seen: a human decides, never an
@@ -1352,7 +1388,7 @@ func (s *Store) InstallKey(ctx context.Context, key PayerKey, evmNextNonce int64
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO owner_payout_chain_state (network) VALUES ($1) ON CONFLICT (network) DO NOTHING`, key.Network); err != nil {
+	if err := ensureChainStateTx(ctx, tx, key.Network); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state SET signing_paused = TRUE, state_version = state_version + 1,
@@ -1472,9 +1508,6 @@ func (s *Store) ReviewAndFreeze(ctx context.Context, requestID int64, reason, ne
 	reason = clipReason(reason)
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'review', review_at = COALESCE(review_at, clock_timestamp()),
 		status_reason = $2 WHERE id = $1`, cur.ID, reason); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO owner_payout_chain_state (network) VALUES ($1) ON CONFLICT (network) DO NOTHING`, network); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_chain_state
