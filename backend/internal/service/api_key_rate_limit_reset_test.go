@@ -106,7 +106,7 @@ func TestAPIKeyResetRateLimitUsageUnblocksKeyImmediately(t *testing.T) {
 	}}
 	cache := &rateLimitResetCacheFake{}
 	billing := &BillingCacheService{cache: cache, apiKeyRateLimitLoader: repo, runAsync: func(f func()) { f() }}
-	keys := ProvideAPIKeyService(repo, nil, nil, nil, nil, nil, cache, &config.Config{})
+	keys := ProvideAPIKeyService(repo, nil, nil, nil, nil, nil, cache, nil, &config.Config{})
 
 	require.ErrorIs(t, billing.checkAPIKeyRateLimits(context.Background(), repo.stored), ErrAPIKeyRateLimit1dExceeded)
 
@@ -135,7 +135,7 @@ func TestAPIKeyUpdateWithoutResetKeepsConcurrentUsage(t *testing.T) {
 	}}
 	repo.afterGet = func(row *APIKey) { row.QuotaUsed, row.Usage1d = 4, 4 }
 	cache := &rateLimitResetCacheFake{}
-	keys := ProvideAPIKeyService(repo, nil, nil, nil, nil, nil, cache, &config.Config{})
+	keys := ProvideAPIKeyService(repo, nil, nil, nil, nil, nil, cache, nil, &config.Config{})
 
 	_, err := keys.Update(context.Background(), 7, 9, UpdateAPIKeyRequest{RateLimit1d: floatPtrForResetTest(20)})
 	require.NoError(t, err)

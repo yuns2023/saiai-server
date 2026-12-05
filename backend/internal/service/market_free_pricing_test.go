@@ -521,7 +521,7 @@ func TestMarketAskAuthSnapshotRoundTrip(t *testing.T) {
 		Group: fpAskGroup(3)}
 	snap := svc.snapshotFromAPIKey(key)
 	require.Equal(t, apiKeyAuthSnapshotSchemaVersion, snap.SchemaVersion)
-	require.Equal(t, 9, apiKeyAuthSnapshotSchemaVersion)
+	require.Equal(t, 10, apiKeyAuthSnapshotSchemaVersion)
 	raw, err := json.Marshal(snap)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"market_max_rate":"0.45"`)
