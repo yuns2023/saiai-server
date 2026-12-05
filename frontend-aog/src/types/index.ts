@@ -470,6 +470,11 @@ export interface Group {
   market_ask_min?: string | null
   market_ask_max?: string | null
   market_ask_step?: string | null
+  /**
+   * Per-model billing multiples applied after the plan price, e.g. {"claude-fable-*": 2.5}.
+   * {} = none; absent (older servers) = unknown, so nothing is said.
+   */
+  model_rate_multipliers?: Record<string, number>
   show_account_quota?: boolean
   status: 'active' | 'inactive'
   required_level_id: number | null

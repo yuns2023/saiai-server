@@ -13,6 +13,7 @@ import Icon from './Icon.vue'
 import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup } from '@/lib/hosted'
 import { checkCap, groupAskRange, isAskGroup, priceText, samePrice } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
+import { modelRateItems } from '@/lib/modelRates'
 
 export interface KeyFormValue {
   name: string
@@ -112,6 +113,20 @@ function planPrice(g: Group): string {
   return t('keys.planFixed', { rate: typeof r === 'number' && Number.isFinite(r) ? feeRate(r) : '—' })
 }
 
+/**
+ * Per-model multiples of a plan ("Fable models count 2.5×"), from its model_rate_multipliers; "" when it has
+ * none or the server does not say (older server): unknown is never shown as 1×.
+ */
+function planModelRates(g: Partial<Group> | null | undefined): string {
+  return modelRateItems(g?.model_rate_multipliers)
+    .map((i) => t('keys.modelRate', { name: i.label, rate: i.num }))
+    .join(' · ')
+}
+/** The key's own group when it is kept as a neutral option (not in `groups`). */
+const currentOtherRates = computed(() => (currentOther.value && k?.group?.id === currentOther.value.id ? planModelRates(k.group) : ''))
+/** The one-line help under the plans, only when some plan has a model multiple. */
+const anyModelRates = computed(() => !!currentOtherRates.value || props.groups.some((g) => planModelRates(g) !== ''))
+
 /* ---------- 最高价 (ask tiers) ---------- */
 /** The picked group: one this UI offers, else the key's own (kept as a neutral option). */
 const pickedGroup = computed<Partial<Group> | null>(() => props.groups.find((g) => g.id === form.group_id) ?? (k?.group && k.group.id === form.group_id ? k.group : null))
@@ -173,9 +188,10 @@ function submit(): void {
     <fieldset data-testid="key-plan">
       <legend class="label">{{ t('keys.group') }}</legend>
       <div class="mt-1 border-y border-rule">
-        <label v-if="currentOther" class="flex cursor-pointer items-baseline gap-3 border-b border-rule-soft px-1 py-2.5 last:border-b-0" data-testid="key-plan-option">
+        <label v-if="currentOther" class="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-rule-soft px-1 py-2.5 last:border-b-0" data-testid="key-plan-option">
           <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="currentOther.id" class="translate-y-0.5" />
           <span class="text-sm font-medium">{{ currentOther.name }}</span>
+          <span v-if="currentOtherRates" class="basis-full text-xs text-ink-2 sm:pl-[1.5625rem]" data-testid="key-plan-model-rate">{{ currentOtherRates }}</span>
         </label>
         <label
           v-for="g in groups"
@@ -186,8 +202,10 @@ function submit(): void {
           <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="g.id" class="translate-y-0.5" />
           <span class="text-sm font-medium">{{ groupLabel(g, t) }}</span>
           <span class="text-xs text-ink-2" data-testid="key-plan-price">{{ planPrice(g) }}</span>
+          <span v-if="planModelRates(g)" class="basis-full text-xs text-ink-2 sm:pl-[1.5625rem]" data-testid="key-plan-model-rate">{{ planModelRates(g) }}</span>
         </label>
       </div>
+      <p v-if="anyModelRates" class="mt-1.5 max-w-2xl text-xs text-ink-3" data-testid="key-model-rate-help">{{ t('keys.modelRateHelp') }}</p>
     </fieldset>
 
     <div v-if="askGroup" data-testid="key-cap">

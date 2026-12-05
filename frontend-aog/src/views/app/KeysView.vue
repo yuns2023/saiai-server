@@ -15,6 +15,7 @@ import { dateOnly, maskKey, money, moneySmart, shortTime } from '@/lib/format'
 import { allCurrentShared, groupLabel, groupRateText, isHostedGroup } from '@/lib/hosted'
 import { capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText, priceText } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
+import { modelRateShort } from '@/lib/modelRates'
 import { useAppStore } from '@/stores/app'
 import { useHostedStore } from '@/stores/hosted'
 import type { ApiKey, CreateApiKeyRequest, Group, UpdateApiKeyRequest } from '@/types'
@@ -81,6 +82,15 @@ const allShared = computed(() => (hosted.failed || hosted.listingUnsure ? null :
 function keyOnHosted(k: ApiKey): boolean {
   const g = keyGroup(k)
   return !!g && isHostedGroup({ hosted_usage_enabled: g.hosted_usage_enabled ?? groupById.value.get(g.id)?.hosted_usage_enabled })
+}
+
+/**
+ * The per-model multiples of the key's plan ("Fable 2.5×"), from the group the key is bound to now (its
+ * embedded group, else the plan list); "" when the group has none or does not say (older server).
+ */
+function keyModelRates(k: ApiKey): string {
+  const g = k.group && (k.group_id == null || k.group.id === k.group_id) ? k.group : groupById.value.get(k.group_id ?? -1)
+  return modelRateShort(g?.model_rate_multipliers)
 }
 
 /** A key on a free-price (ask) tier shows its 最高价. */
@@ -349,6 +359,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
                 <template v-if="keySupported(k) && keyOnAsk(k)">
                   · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>
                 </template>
+                <template v-if="keySupported(k) && keyModelRates(k)"> · <span data-testid="key-model-rate">{{ keyModelRates(k) }}</span></template>
               </div>
               <p v-if="allShared !== null && keyOnHosted(k)" class="mt-1 text-xs text-warn" data-testid="key-all-shared">
                 {{ t('keys.allShared', { n: allShared }) }} ·

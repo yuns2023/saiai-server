@@ -278,6 +278,8 @@ export default {
     defaultName: '我的 Key',
     group: '套餐',
     planFixed: '固定价：标准价的 {rate} 倍',
+    modelRate: '{name} 系列按 {rate} 倍计',
+    modelRateHelp: '先按你的价格计，再乘以这里的模型倍数。',
     quota: '额度上限（USD）',
     quotaHint: '0 或留空为不限',
     expiresIn: '有效期（天）',
