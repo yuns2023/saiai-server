@@ -290,3 +290,21 @@ func TestSmartSwitchCanBeDisabledWhenOriginalGroupIsUnavailable(t *testing.T) {
 		require.Equal(t, int64(3), repo.saved.SmartSwitch.Version)
 	}
 }
+
+// A resale key may never land on a subscription group, so a subscription
+// candidate is skipped at selection time even if it was valid when the policy
+// was saved (an admin can convert a candidate into a subscription group later).
+func TestSmartSwitchResaleSkipsSubscriptionCandidate(t *testing.T) {
+	svc, key, _ := smartFixture()
+	rate, ok := ParseResaleRate("0.3")
+	require.True(t, ok)
+	key.ResaleRate = &rate
+	gid := int64(2) // a resale key binds a standard group, not the subscription one
+	key.GroupID = &gid
+	key.Group = svc.groupRepo.(smartGroupRepo).groups[2]
+
+	result, err := svc.SelectSmartSwitchGroup(context.Background(), key, "claude-sonnet", nil, &SubscriptionService{})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), *result.Key.GroupID) // subscription candidate 1 skipped
+	require.Nil(t, result.Subscription)
+}

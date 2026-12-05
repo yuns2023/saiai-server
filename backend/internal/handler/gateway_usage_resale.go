@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -139,12 +138,15 @@ func (h *GatewayHandler) resaleUsageDefault(c *gin.Context, apiKey *service.APIK
 
 	hasRateLimit := view.RateLimit5h > 0 || view.RateLimit1d > 0 || view.RateLimit7d > 0
 	keyLimits := gin.H{"configured": view.Quota > 0 || hasRateLimit}
+	// status, isValid, expiry and the limits all come from the same
+	// authoritative row (not the auth snapshot), so they never disagree.
+	status := resaleStatus(view)
 	resp := gin.H{
 		"usage_view": "resale",
-		"isValid": view.Status == service.StatusAPIKeyActive ||
-			view.Status == service.StatusAPIKeyQuotaExhausted ||
-			view.Status == service.StatusAPIKeyExpired,
-		"status":     usageAPIKeyStatus(apiKey),
+		"isValid": status == service.StatusAPIKeyActive ||
+			status == service.StatusAPIKeyQuotaExhausted ||
+			status == service.StatusAPIKeyExpired,
+		"status":     status,
 		"unit":       "USD",
 		"key_limits": keyLimits,
 	}
@@ -201,6 +203,18 @@ func (h *GatewayHandler) resaleUsageDefault(c *gin.Context, apiKey *service.APIK
 	c.JSON(http.StatusOK, resp)
 }
 
+// resaleStatus derives the buyer-facing key status from the authoritative row
+// (expiry and quota in buyer dollars take precedence over the stored status).
+func resaleStatus(view *usagestats.APIKeyAuthoritativeUsage) string {
+	if view.ExpiresAt != nil && time.Now().After(*view.ExpiresAt) {
+		return service.StatusAPIKeyExpired
+	}
+	if view.Quota > 0 && view.QuotaUsed >= view.Quota {
+		return service.StatusAPIKeyQuotaExhausted
+	}
+	return view.Status
+}
+
 // daysUntil returns whole days until t (never negative), matching the owner
 // view's days_until_expiry.
 func daysUntil(t time.Time) int {
@@ -250,27 +264,23 @@ func (h *GatewayHandler) resaleWindows(ctx context.Context, apiKeyID int64, view
 }
 
 // resaleRecentUsage lists the buyer rows of the default view (resale rows only,
-// buyer_cost as actual_cost). ok=false means the read failed (the caller 503s).
+// buyer_cost as actual_cost) through the dedicated resale query. ok=false means
+// the read failed (the caller 503s).
 func (h *GatewayHandler) resaleRecentUsage(ctx context.Context, c *gin.Context, apiKeyID int64, startTime, endTime time.Time) (gin.H, bool) {
 	page := positiveIntQuery(c, "records_page", 1, 1_000_000)
 	pageSize := positiveIntQuery(c, "records_page_size", 10, 50)
-	logs, result, err := h.usageService.ListWithFilters(ctx, pagination.PaginationParams{Page: page, PageSize: pageSize}, usagestats.UsageLogFilters{
-		APIKeyID:   apiKeyID,
-		StartTime:  &startTime,
-		EndTime:    &endTime,
-		ExactTotal: true,
-		ResaleOnly: true,
-	})
-	if err != nil || result == nil {
+	logs, total, err := h.usageService.ListAPIKeyResaleRecords(ctx, apiKeyID, startTime, endTime, pageSize, (page-1)*pageSize)
+	if err != nil {
 		return nil, false
 	}
+	pages := int((total + int64(pageSize) - 1) / int64(pageSize))
 	return gin.H{
 		"records": resaleBuyerRecords(logs),
 		"pagination": gin.H{
-			"total":     result.Total,
-			"page":      result.Page,
-			"page_size": result.PageSize,
-			"pages":     result.Pages,
+			"total":     total,
+			"page":      page,
+			"page_size": pageSize,
+			"pages":     pages,
 		},
 	}, true
 }

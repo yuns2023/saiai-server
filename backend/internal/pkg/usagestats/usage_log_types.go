@@ -309,10 +309,6 @@ type UsageLogFilters struct {
 	AccountSwitch bool
 	// ExactTotal requests exact COUNT(*) for pagination. Default false for fast large-table paging.
 	ExactTotal bool
-	// ResaleOnly restricts results to rows produced in resale mode
-	// (usage_logs.resale_rate IS NOT NULL) — the buyer-visible rows of a resale
-	// key.
-	ResaleOnly bool
 }
 
 // UsageStats represents usage statistics

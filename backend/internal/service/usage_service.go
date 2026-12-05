@@ -360,6 +360,15 @@ func (s *UsageService) GetAPIKeyResaleUsage(ctx context.Context, apiKeyID int64,
 	return usage, nil
 }
 
+// ListAPIKeyResaleRecords returns one page of a resale key's buyer-visible rows.
+func (s *UsageService) ListAPIKeyResaleRecords(ctx context.Context, apiKeyID int64, startTime, endTime time.Time, limit, offset int) ([]UsageLog, int64, error) {
+	logs, total, err := s.usageRepo.ListAPIKeyResaleRecords(ctx, apiKeyID, startTime, endTime, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list api key resale records: %w", err)
+	}
+	return logs, total, nil
+}
+
 // GetUserUsageTrendByUserID returns per-user usage trend.
 func (s *UsageService) GetUserUsageTrendByUserID(ctx context.Context, userID int64, startTime, endTime time.Time, granularity string) ([]usagestats.TrendDataPoint, error) {
 	trend, err := s.usageRepo.GetUserUsageTrendByUserID(ctx, userID, startTime, endTime, granularity)

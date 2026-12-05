@@ -1698,6 +1698,10 @@ func (r *stubUsageLogRepo) GetAPIKeyResaleUsage(context.Context, int64, time.Tim
 	return &usagestats.ResaleBuyerUsage{}, nil
 }
 
+func (r *stubUsageLogRepo) ListAPIKeyResaleRecords(context.Context, int64, time.Time, time.Time, int, int) ([]service.UsageLog, int64, error) {
+	return nil, 0, nil
+}
+
 func (r *stubUsageLogRepo) SetUserLogs(userID int64, logs []service.UsageLog) {
 	r.userLogs[userID] = logs
 }

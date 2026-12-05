@@ -8,6 +8,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // GetAPIKeyAuthoritativeUsage reads an API key's resale mode and limit fields
@@ -132,4 +133,44 @@ func (r *usageLogRepository) GetAPIKeyResaleUsage(ctx context.Context, apiKeyID 
 		return nil, err
 	}
 	return out, nil
+}
+
+// ListAPIKeyResaleRecords returns one page of a resale key's buyer-visible rows
+// (resale_rate IS NOT NULL) in the range, newest first, plus the total count.
+// The buyer default view uses this dedicated query rather than the generic
+// listing, so no shared filter half-applies a resale restriction.
+func (r *usageLogRepository) ListAPIKeyResaleRecords(ctx context.Context, apiKeyID int64, startTime, endTime time.Time, limit, offset int) ([]service.UsageLog, int64, error) {
+	if limit < 1 {
+		limit = 1
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	var total int64
+	if err := scanSingleRow(ctx, r.sql,
+		"SELECT COUNT(*) FROM usage_logs WHERE api_key_id = $1 AND resale_rate IS NOT NULL AND created_at >= $2 AND created_at < $3",
+		[]any{apiKeyID, startTime, endTime}, &total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := r.sql.QueryContext(ctx,
+		"SELECT "+usageLogSelectColumns+
+			" FROM usage_logs WHERE api_key_id = $1 AND resale_rate IS NOT NULL AND created_at >= $2 AND created_at < $3"+
+			" ORDER BY id DESC LIMIT $4 OFFSET $5",
+		apiKeyID, startTime, endTime, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	logs := make([]service.UsageLog, 0, limit)
+	for rows.Next() {
+		log, err := scanUsageLog(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		logs = append(logs, *log)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return logs, total, nil
 }

@@ -67,6 +67,9 @@ type UsageLogRepository interface {
 	// per-model stats (computed from usage_logs.buyer_cost over rows with a
 	// non-null resale_rate).
 	GetAPIKeyResaleUsage(ctx context.Context, apiKeyID int64, startTime, endTime time.Time) (*usagestats.ResaleBuyerUsage, error)
+	// ListAPIKeyResaleRecords returns one page of a resale key's buyer-visible
+	// rows (resale_rate IS NOT NULL) plus the total count.
+	ListAPIKeyResaleRecords(ctx context.Context, apiKeyID int64, startTime, endTime time.Time, limit, offset int) ([]UsageLog, int64, error)
 	GetUserUsageTrendByUserID(ctx context.Context, userID int64, startTime, endTime time.Time, granularity string) ([]usagestats.TrendDataPoint, error)
 	GetUserModelStats(ctx context.Context, userID int64, startTime, endTime time.Time) ([]usagestats.ModelStat, error)
 	GetUserDashboardStatsWithFilters(ctx context.Context, userID, apiKeyID, groupID int64) (*usagestats.UserDashboardStats, error)

@@ -155,6 +155,7 @@ func (s *APIKeyService) SelectSmartSwitchGroup(ctx context.Context, key *APIKey,
 	refreshed.QuotaUsed = fresh.QuotaUsed
 	refreshed.Status = fresh.Status
 	refreshed.ExpiresAt = fresh.ExpiresAt
+	refreshed.ResaleRate = fresh.ResaleRate
 	refreshed.SmartSwitchPaygUsed = fresh.SmartSwitchPaygUsed
 	refreshed.SmartSwitch = fresh.SmartSwitch.Clone()
 	key = &refreshed
@@ -237,6 +238,13 @@ func (s *APIKeyService) SelectSmartSwitchGroup(ctx context.Context, key *APIKey,
 		}
 		if model != "" && group.IsModelBlocked(model) {
 			skipped = append(skipped, "model_unavailable")
+			continue
+		}
+		// A resale key may never land on a subscription group. An admin can turn
+		// a candidate into a subscription group after the policy was validated,
+		// so the candidate is skipped here at selection time as well.
+		if group.IsSubscriptionType() && key.IsResale() {
+			skipped = append(skipped, "resale_group_unsupported")
 			continue
 		}
 		var sub *UserSubscription

@@ -140,10 +140,20 @@ func TestResaleUsageDefaultViewWhitelist(t *testing.T) {
 	require.Equal(t, 0.75, records[0].(map[string]any)["actual_cost"])
 	require.Nil(t, records[1].(map[string]any)["actual_cost"])
 
-	// The recent query is scoped to resale rows only.
-	require.True(t, repo.listFilters.ResaleOnly)
-
 	assertNoBannedKeys(t, body, "$")
+}
+
+func TestResaleUsageStatusFromAuthoritativeRow(t *testing.T) {
+	// The DB row says disabled while the auth snapshot still says active; the
+	// buyer response reports the authoritative status, consistent with isValid.
+	view := resaleDBView(0.3)
+	view.Status = service.StatusAPIKeyDisabled
+	repo := &usageViewsRepoStub{authView: view}
+	key := &service.APIKey{ID: 100, UserID: 7, Status: service.StatusAPIKeyActive}
+	rec, body := serveResaleUsage(t, repo, key, "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, service.StatusAPIKeyDisabled, body["status"])
+	require.Equal(t, false, body["isValid"])
 }
 
 func TestResaleUsageExpiresAtNullWhenUnset(t *testing.T) {

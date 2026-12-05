@@ -3,17 +3,54 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+// ownerPathUsageRepo confirms the key as ordinary (the authoritative read runs
+// for every key now) and makes the best-effort stats reads fail, so the
+// owner-facing response carries quota/billing without usage sections — the same
+// shape these tests asserted when usageService was nil.
+type ownerPathUsageRepo struct {
+	service.UsageLogRepository
+}
+
+func (ownerPathUsageRepo) GetAPIKeyAuthoritativeUsage(context.Context, int64) (*usagestats.APIKeyAuthoritativeUsage, error) {
+	return &usagestats.APIKeyAuthoritativeUsage{Found: true}, nil
+}
+
+func (ownerPathUsageRepo) GetAPIKeyDashboardStats(context.Context, int64) (*usagestats.UserDashboardStats, error) {
+	return nil, errors.New("no stats")
+}
+
+func (ownerPathUsageRepo) GetAPIKeyStatsAggregated(context.Context, int64, time.Time, time.Time) (*usagestats.UsageStats, error) {
+	return nil, errors.New("no stats")
+}
+
+func (ownerPathUsageRepo) GetModelStatsWithFilters(context.Context, time.Time, time.Time, int64, int64, int64, int64, *int16, *bool, *int8, string, string) ([]usagestats.ModelStat, error) {
+	return nil, errors.New("no stats")
+}
+
+func (ownerPathUsageRepo) ListWithFilters(context.Context, pagination.PaginationParams, usagestats.UsageLogFilters) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	return nil, nil, errors.New("no stats")
+}
+
+// ownerUsageHandler wires the usage service the authoritative read now requires.
+func ownerUsageHandler() *GatewayHandler {
+	return &GatewayHandler{usageService: service.NewUsageService(ownerPathUsageRepo{}, nil, nil, nil)}
+}
 
 func TestGatewayUsageReturnsSubscriptionAndKeyQuotaTogether(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -52,7 +89,7 @@ func TestGatewayUsageReturnsSubscriptionAndKeyQuotaTogether(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: user.ID})
 	c.Set(string(middleware2.ContextKeySubscription), subscription)
 
-	(&GatewayHandler{}).Usage(c)
+	ownerUsageHandler().Usage(c)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
@@ -105,7 +142,7 @@ func TestGatewayUsageDoesNotFallBackToWalletWhenSubscriptionIsMissing(t *testing
 	c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: user.ID})
 
-	(&GatewayHandler{}).Usage(c)
+	ownerUsageHandler().Usage(c)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	var response map[string]any
@@ -136,7 +173,7 @@ func TestGatewayUsageReturnsWalletAndKeyQuotaTogether(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: user.ID})
 
-	(&GatewayHandler{}).Usage(c)
+	ownerUsageHandler().Usage(c)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	var response map[string]any
@@ -168,7 +205,7 @@ func TestGatewayUsageShowsWalletBalanceOnlyWithoutKeyLimits(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: user.ID})
 
-	(&GatewayHandler{}).Usage(c)
+	ownerUsageHandler().Usage(c)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	var response map[string]any
@@ -201,7 +238,7 @@ func TestGatewayUsageHidesWalletBalanceForWindowLimitOnly(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: user.ID})
 
-	(&GatewayHandler{}).Usage(c)
+	ownerUsageHandler().Usage(c)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	var response map[string]any
@@ -332,7 +369,7 @@ func TestGatewayUsageHostedExemptionDoesNotExposeWallet(t *testing.T) {
 			User:  &service.User{ID: 1, Balance: 999},
 			Group: &service.Group{Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeStandard, IsExclusive: true, HostedUsageEnabled: true}})
 		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 1})
-		(&GatewayHandler{}).Usage(c)
+		ownerUsageHandler().Usage(c)
 		require.Equal(t, http.StatusOK, recorder.Code)
 		var response map[string]any
 		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
@@ -356,7 +393,7 @@ func TestGatewayUsageHostedWithFeeUsesWallet(t *testing.T) {
 			Group: &service.Group{Platform: service.PlatformAnthropic, SubscriptionType: service.SubscriptionTypeStandard,
 				IsExclusive: true, HostedUsageEnabled: true, RateMultiplier: 0.1}})
 		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 1})
-		(&GatewayHandler{}).Usage(c)
+		ownerUsageHandler().Usage(c)
 		require.Equal(t, http.StatusOK, recorder.Code)
 		var response map[string]any
 		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))

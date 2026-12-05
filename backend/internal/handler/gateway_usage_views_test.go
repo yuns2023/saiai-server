@@ -71,6 +71,13 @@ func (r *usageViewsRepoStub) ListWithFilters(_ context.Context, _ pagination.Pag
 	return r.listLogs, &pagination.PaginationResult{Total: int64(len(r.listLogs)), Page: 1, PageSize: 10, Pages: 1}, nil
 }
 
+func (r *usageViewsRepoStub) ListAPIKeyResaleRecords(_ context.Context, _ int64, _, _ time.Time, _, _ int) ([]service.UsageLog, int64, error) {
+	if r.listErr != nil {
+		return nil, 0, r.listErr
+	}
+	return r.listLogs, int64(len(r.listLogs)), nil
+}
+
 func (r *usageViewsRepoStub) GetUserUsageAnalytics(_ context.Context, q usagestats.UsageAnalyticsQuery) (*usagestats.UsageAnalyticsResult, error) {
 	r.analyticsQuery = q
 	if r.analyticsErr != nil {
