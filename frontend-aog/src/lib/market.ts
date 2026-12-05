@@ -396,7 +396,7 @@ export function checkConvertAmount(input: string, min: string, available: string
 
 /** Whether the owner has anything in the ledger worth showing. */
 export function hasEarnings(e: OwnerEarnings | null | undefined): boolean {
-  return !!e && (isNonZero(e.frozen) || isNonZero(e.available) || isNonZero(e.converted_total))
+  return !!e && (isNonZero(e.frozen) || isNonZero(e.available) || isNonZero(e.converted_total) || isNonZero(e.payout_total))
 }
 
 /** Available covers at least the minimum conversion. */

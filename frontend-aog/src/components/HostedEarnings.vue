@@ -68,8 +68,13 @@ const busy = computed(() => hosted.convertBusy)
 /** A conversion whose outcome is unknown: the next attempt replays it with the same id and amount. */
 const pending = computed(() => hosted.pendingConvert)
 
-/** Everything earned so far (on hold + available + moved), exact; null (shown "—") when a figure is unreadable. */
-const total = computed(() => sumDecimals([props.earnings.frozen, props.earnings.available, props.earnings.converted_total]))
+/**
+ * Everything earned so far (on hold + available + moved to balance + sent to my wallet), exact; null (shown "—")
+ * when a figure is unreadable or absent (a payout total the server did not send is unknown, never 0).
+ */
+const total = computed(() =>
+  sumDecimals([props.earnings.frozen, props.earnings.available, props.earnings.converted_total, props.earnings.payout_total])
+)
 
 const convertible = computed(() => canConvert(props.earnings) || pending.value !== null || hosted.pendingUnreadable)
 const maxAmount = computed(() => floorToCents(props.earnings.available))
@@ -245,6 +250,14 @@ watch(
   }
 )
 
+// A payout write finished (address, request or cancel; any outcome): its ledger rows may have changed.
+watch(
+  () => hosted.payoutSeq,
+  () => {
+    if (detailsOpen.value) void reloadEntries()
+  }
+)
+
 // Whichever page visit got the answer, the card on screen shows the result: a settled
 // conversion closes a dialog that was retrying it and reloads the ledger (the page reloads the summary).
 watch(
@@ -324,8 +337,8 @@ function statusLabel(s: string): string {
   return te(`earnings.status_${s}`) ? t(`earnings.status_${s}`) : s
 }
 function statusTag(s: string): string {
-  if (s === 'available') return 'tag-ok'
-  if (s === 'frozen') return 'tag-warn'
+  if (s === 'available' || s === 'paid') return 'tag-ok'
+  if (s === 'frozen' || s === 'payout_pending') return 'tag-warn'
   return 'tag-off'
 }
 
@@ -359,6 +372,9 @@ onMounted(() => {
           <dd class="num mt-1 text-md" :title="total === null ? undefined : exactTitle(total)" data-testid="earnings-total">{{ cents(total) }}</dd>
           <dd class="mt-0.5 text-xs text-ink-3">
             {{ t('earnings.convertedTotal') }} <span class="num" :title="exactTitle(earnings.converted_total)" data-testid="earnings-converted">{{ cents(earnings.converted_total) }}</span>
+          </dd>
+          <dd class="mt-0.5 text-xs text-ink-3">
+            {{ t('earnings.payoutTotal') }} <span class="num" :title="exactTitle(earnings.payout_total)" data-testid="earnings-payout-total">{{ cents(earnings.payout_total) }}</span>
           </dd>
         </div>
       </dl>

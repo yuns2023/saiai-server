@@ -7,6 +7,14 @@ export interface PendingConvert {
   amount: string
 }
 
+/** One payout submission: its idempotency key and the exact payload sent. */
+export interface PendingPayout {
+  requestId: string
+  network: string
+  asset: string
+  amount: string
+}
+
 export function pendingConvertKey(userId: number): string {
   return `ccyou.market.pendingConvert.${userId}`
 }
@@ -155,6 +163,25 @@ export const useHostedStore = defineStore('hosted', () => {
   function notifyMarketWritten(accountId: number): void {
     marketWritten.value = { accountId, seq: (marketWritten.value?.seq ?? 0) + 1 }
   }
+
+  /* ---------- Owner payouts (提现到钱包) ---------- */
+  /**
+   * Bumped whenever a payout write (address set / removed, payout requested / cancelled) finishes,
+   * with any outcome: success, error or unknown. Pages re-read the payout views, the earnings
+   * summary and the ledger once per bump, and drop any read that started before it.
+   */
+  const payoutSeq = ref(0)
+  function notePayoutWritten(): void {
+    payoutSeq.value++
+  }
+  /** A payout write in flight (kept across page remounts so two never overlap). */
+  const payoutBusy = ref<'address' | 'revoke' | 'create' | 'cancel' | null>(null)
+  /**
+   * A payout request sent without a definite answer (network, timeout, 5xx): the next attempt
+   * replays it with the same request id, network, asset and amount. Kept across page remounts
+   * (memory only: the server also allows a single open request per owner).
+   */
+  const pendingPayout = ref<PendingPayout | null>(null)
 
   /** Bumped by reset(); a list fetched for a previous account is discarded. */
   let generation = 0
@@ -523,7 +550,9 @@ export const useHostedStore = defineStore('hosted', () => {
     pendingUnreadable.value = false
     pendingOwner = null
     convertBusy.value = false
+    payoutBusy.value = null
+    pendingPayout.value = null
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

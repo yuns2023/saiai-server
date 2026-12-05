@@ -11,6 +11,12 @@ vi.mock('@/api', async (importOriginal) => {
 })
 
 // No sharing market on this server (404): the page must look exactly as before.
+// The 提现到钱包 section reads its own endpoints; here the server has none (404), so it stays hidden.
+vi.mock('@/api/payouts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/payouts')>()
+  const none = () => Promise.reject({ status: 404, message: 'not found' })
+  return { ...actual, payoutsApi: { ...actual.payoutsApi, config: vi.fn(none), destinations: vi.fn(none), list: vi.fn(none) } }
+})
 vi.mock('@/api/market', () => {
   const notFound = () => Promise.reject({ status: 404, message: 'not found' })
   return { marketApi: { getListing: notFound, setListing: notFound, earnings: notFound, entries: notFound, convert: notFound } }

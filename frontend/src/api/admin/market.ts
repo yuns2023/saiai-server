@@ -5,6 +5,10 @@
  *   between 自用 and 共享 (service.AdminMarketListingView).
  * - /admin/market/earnings[/entries|/reverse]: per-owner earnings, the ledger
  *   and the reverse of frozen earnings (service.AdminOwnerEarningsPage …).
+ * - /admin/market/payouts[/destinations|/settings]: owner payouts (号主提现),
+ *   read-only lists of requests and receiving addresses, and the payout
+ *   settings (service.AdminOwnerPayoutRequestsPage, AdminOwnerPayoutDestinationsPage,
+ *   handler payoutSettingsBody). There is no pay / refund / status endpoint.
  * Field names follow the server DTO json tags; amounts are exact decimal strings.
  */
 import { apiClient } from '../client'
@@ -65,6 +69,8 @@ export interface AdminOwnerEarningSummary {
   converted_total: string
   reversed_total: string
   accrued_total: string
+  /** Net amount sent out by payouts (in progress + paid). Absent from older servers: unknown. */
+  payout_total?: string
 }
 
 export interface AdminOwnerEarningsPage {
@@ -90,6 +96,8 @@ export interface AdminOwnerEarningEntry {
   convert_request_id: string | null
   admin_user_id: number | null
   note: string | null
+  /** The payout request of a payout / payout_refund row; null otherwise. */
+  payout_request_id?: number | null
 }
 
 export interface AdminOwnerEarningEntriesPage {
@@ -119,6 +127,124 @@ export interface ReverseEarningsResult {
   reversed_count: number
   reversed_amount: string
   owners: Array<{ owner_user_id: number; count: number; amount: string }>
+}
+
+/* ---------- Owner payouts ---------- */
+
+/** owner_payout_requests.status (migration 141). */
+export const OWNER_PAYOUT_STATUSES = ['queued', 'reserved', 'signed', 'confirming', 'review', 'paid', 'refunded', 'cancelled'] as const
+
+/** One payout request (service.OwnerPayoutRequest, admin shape). Unreadable / absent values are null (shown "—"). */
+export interface AdminOwnerPayoutRequest {
+  id: number
+  owner_user_id: number
+  /** Omitted by the server when empty. */
+  owner_email: string | null
+  request_id: string
+  network: string
+  asset: string
+  address: string
+  token_account: string | null
+  /** Exact amount ("12.50"). */
+  amount: string | null
+  status: string
+  quota_day: string | null
+  /** The UTC day the payer counted it on, once claimed. */
+  claimed_quota_day: string | null
+  final_tx_id: string | null
+  created_at: string | null
+  updated_at: string | null
+  paid_at: string | null
+  refunded_at: string | null
+  cancelled_at: string | null
+}
+
+export interface AdminOwnerPayoutRequestsPage {
+  items: AdminOwnerPayoutRequest[]
+  next_cursor: number | null
+}
+
+/** One receiving address version (revoked ones included). */
+export interface AdminOwnerPayoutDestination {
+  id: number
+  user_id: number
+  network: string
+  asset: string
+  address: string
+  token_account: string | null
+  created_at: string | null
+  usable_at: string | null
+  revoked_at: string | null
+}
+
+export interface AdminOwnerPayoutDestinationsPage {
+  items: AdminOwnerPayoutDestination[]
+  next_cursor: number | null
+}
+
+/** Amounts are decimal strings with at most 2 decimals; every field is required on PUT. */
+export interface OwnerPayoutSettings {
+  enabled: boolean
+  min_usd: string
+  max_usd: string
+  daily_cap_usd: string
+}
+
+function optString(v: unknown): string | null {
+  return typeof v === 'string' && v ? v : null
+}
+function optAmount(v: unknown): string | null {
+  return typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim()) ? v.trim() : null
+}
+function nextCursor(v: unknown): number | null {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null
+}
+
+function normalisePayoutRequest(r: Record<string, unknown>): AdminOwnerPayoutRequest {
+  return {
+    id: Number(r.id),
+    owner_user_id: Number(r.owner_user_id),
+    owner_email: optString(r.owner_email),
+    request_id: typeof r.request_id === 'string' ? r.request_id : '',
+    network: typeof r.network === 'string' ? r.network : '',
+    asset: typeof r.asset === 'string' ? r.asset : '',
+    address: typeof r.address === 'string' ? r.address : '',
+    token_account: optString(r.token_account),
+    amount: optAmount(r.amount),
+    status: typeof r.status === 'string' ? r.status : '',
+    quota_day: optString(r.quota_day),
+    claimed_quota_day: optString(r.claimed_quota_day),
+    final_tx_id: optString(r.final_tx_id),
+    created_at: optString(r.created_at),
+    updated_at: optString(r.updated_at),
+    paid_at: optString(r.paid_at),
+    refunded_at: optString(r.refunded_at),
+    cancelled_at: optString(r.cancelled_at)
+  }
+}
+
+function normalisePayoutDestination(d: Record<string, unknown>): AdminOwnerPayoutDestination {
+  return {
+    id: Number(d.id),
+    user_id: Number(d.user_id),
+    network: typeof d.network === 'string' ? d.network : '',
+    asset: typeof d.asset === 'string' ? d.asset : '',
+    address: typeof d.address === 'string' ? d.address : '',
+    token_account: optString(d.token_account),
+    created_at: optString(d.created_at),
+    usable_at: optString(d.usable_at),
+    revoked_at: optString(d.revoked_at)
+  }
+}
+
+/** A settings answer must carry every field: an unreadable one is an error, never a default. */
+function normalisePayoutSettings(d: Record<string, unknown> | null | undefined): OwnerPayoutSettings {
+  const amount = (v: unknown) => optAmount(v)
+  const out = { enabled: d?.enabled, min_usd: amount(d?.min_usd), max_usd: amount(d?.max_usd), daily_cap_usd: amount(d?.daily_cap_usd) }
+  if (typeof out.enabled !== 'boolean' || out.min_usd === null || out.max_usd === null || out.daily_cap_usd === null) {
+    throw { status: 0, code: 'MALFORMED', message: 'unreadable payout settings' }
+  }
+  return out as OwnerPayoutSettings
 }
 
 /** Longest note the server keeps (characters). */
@@ -172,6 +298,36 @@ export const marketAPI = {
     if (req.owner_user_id) body.owner_user_id = req.owner_user_id
     const { data } = await apiClient.post<ReverseEarningsResult>('/admin/market/earnings/reverse', body)
     return { ...data, owners: data?.owners ?? [] }
+  },
+  /** Payout requests, newest first (keyset by id); status '' = any. */
+  async payoutRequests(params: { ownerUserId?: number; status?: string; cursor?: number | null; limit?: number } = {}): Promise<AdminOwnerPayoutRequestsPage> {
+    const q: Record<string, string | number> = {}
+    if (params.ownerUserId) q.owner_user_id = params.ownerUserId
+    if (params.status) q.status = params.status
+    if (params.cursor) q.cursor = params.cursor
+    if (params.limit) q.limit = params.limit
+    const { data } = await apiClient.get<{ items?: unknown; next_cursor?: unknown }>('/admin/market/payouts', { params: q })
+    const items = Array.isArray(data?.items) ? (data.items as Record<string, unknown>[]).map(normalisePayoutRequest) : []
+    return { items, next_cursor: nextCursor(data?.next_cursor) }
+  },
+  /** Receiving address versions, newest first (revoked included). */
+  async payoutDestinations(params: { ownerUserId?: number; cursor?: number | null; limit?: number } = {}): Promise<AdminOwnerPayoutDestinationsPage> {
+    const q: Record<string, number> = {}
+    if (params.ownerUserId) q.owner_user_id = params.ownerUserId
+    if (params.cursor) q.cursor = params.cursor
+    if (params.limit) q.limit = params.limit
+    const { data } = await apiClient.get<{ items?: unknown; next_cursor?: unknown }>('/admin/market/payouts/destinations', { params: q })
+    const items = Array.isArray(data?.items) ? (data.items as Record<string, unknown>[]).map(normalisePayoutDestination) : []
+    return { items, next_cursor: nextCursor(data?.next_cursor) }
+  },
+  async payoutSettings(): Promise<OwnerPayoutSettings> {
+    const { data } = await apiClient.get<Record<string, unknown>>('/admin/market/payouts/settings')
+    return normalisePayoutSettings(data)
+  },
+  /** Every field is sent (the server requires all four). */
+  async updatePayoutSettings(body: OwnerPayoutSettings): Promise<OwnerPayoutSettings> {
+    const { data } = await apiClient.put<Record<string, unknown>>('/admin/market/payouts/settings', body)
+    return normalisePayoutSettings(data)
   }
 }
 

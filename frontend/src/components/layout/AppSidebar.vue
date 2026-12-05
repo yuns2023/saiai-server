@@ -544,7 +544,10 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/hosted-applications', label: t('nav.hostedApplications'), icon: UsersIcon },
     // Sharing market: listed while the switch is on (the page stays reachable from the market settings).
     ...(adminSettingsStore.marketEnabled
-      ? [{ path: '/admin/market-earnings', label: t('nav.marketEarnings'), icon: CreditCardIcon, hideInSimpleMode: true }]
+      ? [
+          { path: '/admin/market-earnings', label: t('nav.marketEarnings'), icon: CreditCardIcon, hideInSimpleMode: true },
+          { path: '/admin/market-payouts', label: t('nav.marketPayouts'), icon: CreditCardIcon, hideInSimpleMode: true }
+        ]
       : []),
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },
     { path: '/admin/proxies', label: t('nav.proxies'), icon: ServerIcon },

@@ -428,6 +428,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/market-payouts',
+    name: 'AdminMarketPayouts',
+    component: () => import('@/views/admin/MarketPayoutsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Owner Payouts',
+      titleKey: 'market.payouts.title',
+      descriptionKey: 'market.payouts.description'
+    }
+  },
+  {
     path: '/admin/settings',
     name: 'AdminSettings',
     component: () => import('@/views/admin/SettingsView.vue'),

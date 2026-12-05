@@ -1,0 +1,795 @@
+<script setup lang="ts">
+/**
+ * 提现到钱包: send available earnings to a receiving address of my own
+ * (Arbitrum One or Solana × USDC / USDT). Three parts:
+ * - receiving addresses: one per network × coin, set or removed with the
+ *   account password (and the two-factor code when it is on). A new or
+ *   changed address can be used only after its cooling period (usable_at
+ *   from the server, shown in local time). The platform creates nothing on
+ *   chain: a Solana address must already hold a token account for the coin.
+ * - the request form: one open request per owner (the server refuses a
+ *   second one), amount with at most 2 decimals (never rounded), 提取全部 =
+ *   min(available, max single) floored to cents. While the server has not
+ *   opened payout requests, a notice takes the form's place.
+ * - the history, newest first, with the explorer link once paid.
+ *
+ * Every write (address set / removed, request, cancel) ends — success, error
+ * or unknown — with hosted.notePayoutWritten(): this section re-reads config,
+ * addresses and requests, the page re-reads the earnings summary and the
+ * ledger. A read started before that bump is dropped, so it can neither show
+ * older state nor clear an "unknown" marker. A request whose answer was lost
+ * is kept (hosted.pendingPayout) and retried with the same request id and
+ * payload; a double click cannot send two (hosted.payoutBusy).
+ */
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { ApiError } from '@/api/client'
+import { PAYOUT_ASSETS, PAYOUT_NETWORKS, payoutsApi, type PayoutConfig, type PayoutDestination, type PayoutRequest } from '@/api/payouts'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import CopyButton from '@/components/CopyButton.vue'
+import { intlLocale } from '@/i18n'
+import { dateTime, shortTime, whenWithRelative } from '@/lib/format'
+import { newRequestId, usdExact } from '@/lib/market'
+import {
+  canCancel,
+  checkPayoutAmount,
+  definiteAddressError,
+  definiteCreateError,
+  explorerTxUrl,
+  fillAllAllowed,
+  fillAllAmount,
+  isSolana,
+  networkLabel,
+  nextUtcMidnight,
+  openRequest,
+  payoutErrorCode,
+  payoutErrorKey,
+  shortAddress,
+  statusGroup
+} from '@/lib/payouts'
+import { useAppStore } from '@/stores/app'
+import { useHostedStore, type PendingPayout } from '@/stores/hosted'
+
+const PAGE_SIZE = 20
+
+/** available: the earnings summary's available figure, null while it is being re-read or unknown. */
+const props = defineProps<{ available: string | null }>()
+const { t, te } = useI18n()
+const app = useAppStore()
+const hosted = useHostedStore()
+
+/* ---------- Reads ---------- */
+const config = ref<PayoutConfig | null>(null)
+const configFailed = ref(false)
+/** The server has no payout endpoints (404): the section is not shown. */
+const notOnServer = ref(false)
+
+/** null: not read yet. */
+const destinations = ref<PayoutDestination[] | null>(null)
+const destinationsFailed = ref(false)
+/** An address change whose result is unknown: until a later read answers, the list may be out of date. */
+const destinationsUnsure = ref(false)
+
+const requests = ref<PayoutRequest[]>([])
+const requestsLoaded = ref(false)
+const requestsFailed = ref(false)
+const requestsFailedMore = ref(false)
+const requestsLoading = ref(false)
+const nextCursor = ref<number | null>(null)
+/** A request or cancel whose result is unknown: until a later read answers, the open request is unknown. */
+const requestsUnsure = ref(false)
+
+let configSeq = 0
+let destinationsSeq = 0
+let requestsSeq = 0
+
+/** A read is current only while no payout write finished and the signed-in user did not change since it started. */
+function readTag(): { write: number; session: number } {
+  return { write: hosted.payoutSeq, session: hosted.session() }
+}
+function outdated(tag: { write: number; session: number }): boolean {
+  return tag.write !== hosted.payoutSeq || tag.session !== hosted.session()
+}
+
+function isNotFound(e: unknown): boolean {
+  return (e as Partial<ApiError> | undefined)?.status === 404
+}
+
+async function loadConfig(): Promise<void> {
+  const mine = ++configSeq
+  const tag = readTag()
+  try {
+    const c = await payoutsApi.config()
+    if (mine !== configSeq || outdated(tag)) return
+    config.value = c
+    configFailed.value = false
+    notOnServer.value = false
+  } catch (e) {
+    if (mine !== configSeq || outdated(tag)) return
+    notOnServer.value = isNotFound(e)
+    configFailed.value = !isNotFound(e)
+  }
+}
+
+async function loadDestinations(): Promise<void> {
+  const mine = ++destinationsSeq
+  const tag = readTag()
+  try {
+    const d = await payoutsApi.destinations()
+    if (mine !== destinationsSeq || outdated(tag)) return
+    destinations.value = d.items
+    destinationsFailed.value = false
+    destinationsUnsure.value = false
+  } catch {
+    if (mine !== destinationsSeq || outdated(tag)) return
+    destinationsFailed.value = true
+  }
+}
+
+async function loadRequests(more = false): Promise<void> {
+  const mine = ++requestsSeq
+  const tag = readTag()
+  requestsLoading.value = true
+  requestsFailedMore.value = more
+  try {
+    const page = await payoutsApi.list(more ? nextCursor.value : null, PAGE_SIZE)
+    if (mine !== requestsSeq || outdated(tag)) return
+    requests.value = more ? [...requests.value, ...page.items] : page.items
+    nextCursor.value = page.next_cursor
+    requestsFailed.value = false
+    if (!more) {
+      requestsLoaded.value = true
+      requestsUnsure.value = false
+      // The request whose answer was lost is on the server: it was created, nothing to retry.
+      const p = hosted.pendingPayout
+      if (p && page.items.some((r) => r.request_id === p.requestId)) hosted.pendingPayout = null
+    }
+  } catch {
+    if (mine !== requestsSeq || outdated(tag)) return
+    requestsFailed.value = true
+  } finally {
+    if (mine === requestsSeq) requestsLoading.value = false
+  }
+}
+
+function refreshAll(): void {
+  void loadConfig()
+  void loadDestinations()
+  void loadRequests(false)
+}
+
+// Any payout write finished (here, or on an earlier visit of this page): read everything again.
+watch(() => hosted.payoutSeq, refreshAll)
+
+onMounted(refreshAll)
+
+/* ---------- Derived ---------- */
+const requestsOpen = computed(() => config.value?.requests_open === true)
+const networks = computed(() => {
+  const list = config.value?.networks.filter((n) => (PAYOUT_NETWORKS as readonly string[]).includes(n)) ?? []
+  return list.length ? list : [...PAYOUT_NETWORKS]
+})
+const assets = computed(() => {
+  const list = config.value?.assets.filter((a) => (PAYOUT_ASSETS as readonly string[]).includes(a)) ?? []
+  return list.length ? list : [...PAYOUT_ASSETS]
+})
+const minUsd = computed(() => config.value?.min_usd ?? null)
+const maxUsd = computed(() => config.value?.max_usd ?? null)
+const capUsd = computed(() => config.value?.daily_cap_usd ?? null)
+
+/** Local time of the next 00:00 UTC (when the site-wide daily limit starts again). */
+const resetLocal = computed(() =>
+  new Intl.DateTimeFormat(intlLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }).format(nextUtcMidnight())
+)
+
+function destinationFor(network: string, asset: string): PayoutDestination | null {
+  return destinations.value?.find((d) => d.network === network && d.asset === asset) ?? null
+}
+
+/** usable from the server; unknown (absent) is neither usable nor cooling. */
+function destState(d: PayoutDestination): 'usable' | 'cooling' | 'unknown' {
+  if (d.usable === true) return 'usable'
+  if (d.usable === false) return 'cooling'
+  return 'unknown'
+}
+
+function usableFrom(d: PayoutDestination): string {
+  return whenWithRelative(d.usable_at, intlLocale(), t)
+}
+
+/** The request still in progress; null also while unknown (see requestsKnown). */
+const current = computed(() => openRequest(requests.value))
+/** Whether there is an open request is known: the first page was read, and no write since left it unknown. */
+const requestsKnown = computed(() => requestsLoaded.value && !requestsFailed.value && !requestsUnsure.value)
+
+function moneyText(v: string | null | undefined): string {
+  return usdExact(v)
+}
+
+function statusLabel(status: string): string {
+  return t(`payouts.status_${statusGroup(status)}`)
+}
+function statusTag(status: string): string {
+  const g = statusGroup(status)
+  if (g === 'paid') return 'tag-ok'
+  if (g === 'queued' || g === 'processing') return 'tag-warn'
+  if (g === 'review' || g === 'unknown') return 'tag-bad'
+  return 'tag-off'
+}
+function txUrl(r: PayoutRequest): string | null {
+  return explorerTxUrl(r.network, r.final_tx_id)
+}
+function when(iso: string | null): string {
+  return shortTime(iso, intlLocale())
+}
+
+function errorText(e: unknown, values: Record<string, unknown> = {}): string {
+  const key = payoutErrorKey(e)
+  const params = { min: usdExact(minUsd.value), max: usdExact(maxUsd.value), cap: usdExact(capUsd.value), reset: resetLocal.value, ...values }
+  return te(key) ? t(key, params) : t('payouts.errors.generic')
+}
+
+/* ---------- Guide ---------- */
+const guideOpen = ref(true)
+// Open while there is no address yet; once one is set it folds away (the owner can open it again).
+watch(
+  () => destinations.value?.length ?? null,
+  (n) => {
+    if (n !== null) guideOpen.value = n === 0
+  }
+)
+
+/* ---------- Address dialog (set / remove) ---------- */
+type AddressMode = 'set' | 'revoke'
+const addr = reactive({ open: false, mode: 'set' as AddressMode, network: 'arbitrum-one', asset: 'USDC', address: '', password: '', totp: '', error: '' })
+/** Bumped each time the dialog opens: an answer for an earlier opening never writes into this one. */
+let addrGen = 0
+const addrBusy = computed(() => hosted.payoutBusy === 'address' || hosted.payoutBusy === 'revoke')
+const addrTarget = computed(() => destinationFor(addr.network, addr.asset))
+
+function openSetAddress(network?: string, asset?: string): void {
+  if (hosted.payoutBusy) return
+  addrGen++
+  addr.mode = 'set'
+  addr.network = network ?? form.network
+  addr.asset = asset ?? form.asset
+  addr.address = ''
+  addr.password = ''
+  addr.totp = ''
+  addr.error = ''
+  addr.open = true
+}
+
+function openRevoke(d: PayoutDestination): void {
+  if (hosted.payoutBusy) return
+  addrGen++
+  addr.mode = 'revoke'
+  addr.network = d.network
+  addr.asset = d.asset
+  addr.address = d.address
+  addr.password = ''
+  addr.totp = ''
+  addr.error = ''
+  addr.open = true
+}
+
+function closeAddress(): void {
+  if (addrBusy.value) return
+  addr.open = false
+  addr.password = ''
+  addr.totp = ''
+}
+
+async function submitAddress(): Promise<void> {
+  if (!addr.open || hosted.payoutBusy) return
+  // One snapshot of what is sent; the answer is checked against it, never against the live form.
+  const snap = { mode: addr.mode, network: addr.network, asset: addr.asset, address: addr.address.trim(), password: addr.password, totp: addr.totp.trim() }
+  if (snap.mode === 'set' && !snap.address) {
+    addr.error = t('payouts.addressRequired')
+    return
+  }
+  if (!snap.password) {
+    addr.error = t('payouts.passwordRequired')
+    return
+  }
+  const gen = addrGen
+  const session = hosted.session()
+  addr.error = ''
+  hosted.payoutBusy = snap.mode === 'set' ? 'address' : 'revoke'
+  try {
+    if (snap.mode === 'set') {
+      const saved = await payoutsApi.setDestination({ network: snap.network, asset: snap.asset, address: snap.address, password: snap.password, totp_code: snap.totp })
+      if (session !== hosted.session()) return
+      app.notify('ok', saved?.usable_at ? t('payouts.saved', { time: whenWithRelative(saved.usable_at, intlLocale(), t) }) : t('payouts.savedNoTime'))
+    } else {
+      await payoutsApi.revokeDestination({ network: snap.network, asset: snap.asset, password: snap.password, totp_code: snap.totp })
+      if (session !== hosted.session()) return
+      app.notify('ok', t('payouts.removed'))
+    }
+    if (gen === addrGen) {
+      addr.open = false
+      addr.password = ''
+      addr.totp = ''
+    }
+  } catch (e) {
+    if (session !== hosted.session()) return
+    if (!definiteAddressError(e)) destinationsUnsure.value = true
+    const text = definiteAddressError(e) ? errorText(e, { asset: snap.asset, network: networkLabel(snap.network) }) : t('payouts.addressUnconfirmed')
+    if (gen === addrGen && addr.open) addr.error = text
+    else app.notify('error', text)
+  } finally {
+    if (session === hosted.session()) {
+      hosted.payoutBusy = null
+      hosted.notePayoutWritten()
+    }
+  }
+}
+
+/* ---------- Request form ---------- */
+const form = reactive({ network: 'arbitrum-one', asset: 'USDC', amount: '' })
+const formError = ref('')
+const formDest = computed(() => destinationFor(form.network, form.asset))
+const pending = computed(() => hosted.pendingPayout)
+const createBusy = computed(() => hosted.payoutBusy === 'create')
+
+const allAmount = computed(() => fillAllAmount(props.available, maxUsd.value))
+const allAllowed = computed(() => fillAllAllowed(allAmount.value, minUsd.value))
+
+/** Why the form cannot be sent right now ('' = it can). */
+const blocked = computed<string>(() => {
+  if (destinations.value === null) return destinationsFailed.value ? t('payouts.addressesUnknown') : t('payouts.checking')
+  if (destinationsUnsure.value) return t('payouts.checking')
+  const d = formDest.value
+  if (!d) return t('payouts.needAddress', { network: networkLabel(form.network), asset: form.asset })
+  const s = destState(d)
+  if (s === 'cooling') return t('payouts.needCooling', { time: usableFrom(d) })
+  if (s === 'unknown') return t('payouts.addressStateUnknown')
+  if (props.available === null) return t('payouts.availableUnknown')
+  if (minUsd.value === null || maxUsd.value === null) return t('payouts.limitsUnknown')
+  return ''
+})
+
+function fillAll(): void {
+  if (!allAllowed.value || allAmount.value === null) return
+  form.amount = allAmount.value
+  formError.value = ''
+}
+
+/** The submission waiting for confirmation (fixed when 申请提现 is clicked). */
+const confirmSnap = ref<PendingPayout | null>(null)
+
+function askSubmit(): void {
+  if (hosted.payoutBusy || pending.value || blocked.value) return
+  const checked = checkPayoutAmount(form.amount, { min: minUsd.value, max: maxUsd.value, available: props.available })
+  if ('problem' in checked) {
+    formError.value = t(`payouts.amount_${checked.problem}`, {
+      min: usdExact(minUsd.value),
+      max: usdExact(maxUsd.value),
+      available: usdExact(props.available)
+    })
+    return
+  }
+  formError.value = ''
+  confirmSnap.value = { requestId: newRequestId(), network: form.network, asset: form.asset, amount: checked.amount }
+}
+
+const confirmDest = computed(() => (confirmSnap.value ? destinationFor(confirmSnap.value.network, confirmSnap.value.asset) : null))
+
+function confirmBody(snap: PendingPayout): string {
+  return t('payouts.confirmBody', {
+    amount: usdExact(snap.amount),
+    asset: snap.asset,
+    network: networkLabel(snap.network),
+    address: confirmDest.value?.address ?? '—'
+  })
+}
+
+/** Sends one recorded submission; a lost answer keeps it for a retry with the same id and payload. */
+async function send(snap: PendingPayout): Promise<void> {
+  if (hosted.payoutBusy) return
+  const existing = hosted.pendingPayout
+  if (existing && existing.requestId !== snap.requestId) return
+  hosted.payoutBusy = 'create'
+  // Recorded before it is sent: whatever happens to this page, the next attempt replays exactly this.
+  hosted.pendingPayout = snap
+  const session = hosted.session()
+  formError.value = ''
+  try {
+    const res = await payoutsApi.create({ request_id: snap.requestId, network: snap.network, asset: snap.asset, amount: snap.amount })
+    if (session !== hosted.session()) return
+    if (hosted.pendingPayout?.requestId === snap.requestId) hosted.pendingPayout = null
+    form.amount = ''
+    app.notify('ok', t(res?.replayed ? 'payouts.replayed' : 'payouts.requested', { amount: usdExact(res?.amount ?? snap.amount) }))
+  } catch (e) {
+    if (session !== hosted.session()) return
+    if (definiteCreateError(e)) {
+      // Decided: nothing was created under this id (or it was used for something else) — never reuse it.
+      if (hosted.pendingPayout?.requestId === snap.requestId) hosted.pendingPayout = null
+      formError.value = errorText(e, { asset: snap.asset, network: networkLabel(snap.network) })
+    } else {
+      requestsUnsure.value = true
+      formError.value = t('payouts.unconfirmed')
+    }
+  } finally {
+    if (session === hosted.session()) {
+      confirmSnap.value = null
+      hosted.payoutBusy = null
+      hosted.notePayoutWritten()
+    }
+  }
+}
+
+function confirmSubmit(): void {
+  const snap = confirmSnap.value
+  if (snap) void send(snap)
+}
+
+function retryPending(): void {
+  const p = hosted.pendingPayout
+  if (p) void send(p)
+}
+
+/** Drops the unconfirmed submission: a new one gets a new id (the server still allows only one open request). */
+function discardPending(): void {
+  if (hosted.payoutBusy) return
+  hosted.pendingPayout = null
+  formError.value = ''
+  hosted.notePayoutWritten()
+}
+
+/* ---------- Cancel ---------- */
+const cancelTarget = ref<PayoutRequest | null>(null)
+const cancelBusy = computed(() => hosted.payoutBusy === 'cancel')
+
+async function confirmCancel(): Promise<void> {
+  const target = cancelTarget.value
+  if (!target || hosted.payoutBusy) return
+  const session = hosted.session()
+  hosted.payoutBusy = 'cancel'
+  try {
+    await payoutsApi.cancel(target.id)
+    if (session !== hosted.session()) return
+    app.notify('ok', t('payouts.cancelled', { amount: usdExact(target.amount) }))
+  } catch (e) {
+    if (session !== hosted.session()) return
+    if (!payoutErrorCode(e)) requestsUnsure.value = true
+    app.notify('error', payoutErrorCode(e) ? errorText(e, { network: networkLabel(target.network) }) : t('payouts.cancelUnconfirmed'))
+  } finally {
+    if (session === hosted.session()) {
+      cancelTarget.value = null
+      hosted.payoutBusy = null
+      hosted.notePayoutWritten()
+    }
+  }
+}
+
+function cancelBody(r: PayoutRequest): string {
+  return t('payouts.cancelBody', { amount: usdExact(r.amount) })
+}
+
+function addressPlaceholder(network: string): string {
+  return isSolana(network) ? t('payouts.addressPlaceholderSolana') : t('payouts.addressPlaceholderEvm')
+}
+</script>
+
+<template>
+  <section v-if="!notOnServer" class="mt-12" aria-labelledby="payouts-title" data-testid="payouts">
+    <h2 id="payouts-title" class="text-md font-semibold">{{ t('payouts.title') }}</h2>
+    <p class="mt-1 max-w-[70ch] text-xs text-ink-3">{{ t('payouts.lead') }}</p>
+    <p class="mt-1 max-w-[70ch] text-xs text-ink-3" data-testid="payouts-limits">
+      {{ t('payouts.limits', { min: moneyText(minUsd), max: moneyText(maxUsd), cap: moneyText(capUsd), reset: resetLocal }) }}
+    </p>
+    <p v-if="configFailed" class="mt-2 text-sm text-seal" role="alert" data-testid="payouts-config-error">
+      {{ t('payouts.configFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadConfig">{{ t('common.retry') }}</button>
+    </p>
+
+    <!-- Request: the open one, the form, or the notice that requests are not open yet -->
+    <div class="rule-double mt-4 pb-5">
+      <div v-if="!requestsKnown" class="pt-1 text-sm" data-testid="payouts-requests-unknown">
+        <p v-if="requestsFailed && !requestsLoaded" class="text-seal" role="alert">
+          {{ t('payouts.requestsFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadRequests(false)">{{ t('common.retry') }}</button>
+        </p>
+        <p v-else-if="requestsUnsure || requestsFailed" class="text-warn" role="status">
+          {{ t('payouts.requestsUnsure') }} <button type="button" class="btn btn-quiet btn-sm" :disabled="requestsLoading" @click="loadRequests(false)">{{ t('common.retry') }}</button>
+        </p>
+        <div v-else class="skeleton h-10" aria-hidden="true" />
+      </div>
+
+      <!-- One request in progress: shown instead of the form -->
+      <div v-else-if="current" class="pt-1" data-testid="payouts-open">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
+          <div>
+            <p class="label">{{ t('payouts.openTitle') }}</p>
+            <p class="num mt-1 text-2xl font-semibold" data-testid="payouts-open-amount">{{ moneyText(current.amount) }}</p>
+            <p class="mt-1 text-sm text-ink-2">
+              {{ current.asset || '—' }} · {{ networkLabel(current.network) }} ·
+              <span class="font-mono text-xs" :title="current.address">{{ shortAddress(current.address) }}</span>
+            </p>
+          </div>
+          <div class="flex flex-col items-start gap-1 sm:items-end">
+            <span class="tag" :class="statusTag(current.status)" :title="current.status" data-testid="payouts-open-status">{{ statusLabel(current.status) }}</span>
+            <span class="num text-xs text-ink-3" :title="dateTime(current.created_at, intlLocale())">{{ t('payouts.requestedAt', { time: when(current.created_at) }) }}</span>
+          </div>
+        </div>
+        <p class="mt-3 max-w-[70ch] text-sm text-ink-2" data-testid="payouts-open-hint">{{ t(`payouts.hint_${statusGroup(current.status)}`) }}</p>
+        <p class="mt-1 max-w-[70ch] text-xs text-ink-3">{{ t('payouts.oneAtATime') }}</p>
+        <button
+          v-if="canCancel(current.status)"
+          type="button"
+          class="btn btn-line btn-sm mt-3"
+          :disabled="hosted.payoutBusy !== null"
+          data-testid="payouts-cancel"
+          @click="cancelTarget = current"
+        >
+          {{ t('payouts.cancel') }}
+        </button>
+      </div>
+
+      <!-- Not open yet: addresses can still be set below -->
+      <p v-else-if="!requestsOpen" class="max-w-[70ch] border-l-2 border-warn bg-warn-wash px-3 py-2 text-sm text-ink" role="status" data-testid="payouts-not-open">
+        {{ config ? t('payouts.notOpen') : configFailed ? t('payouts.openUnknown') : t('payouts.checking') }}
+      </p>
+
+      <!-- An earlier request whose answer was lost: retry exactly that one -->
+      <div v-else-if="pending" class="pt-1 text-sm" data-testid="payouts-pending">
+        <p class="text-warn" role="status">
+          {{ t('payouts.pendingHint', { amount: usdExact(pending.amount), asset: pending.asset, network: networkLabel(pending.network) }) }}
+        </p>
+        <p v-if="formError" class="mt-2 text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}</p>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button type="button" class="btn btn-primary btn-sm" :disabled="hosted.payoutBusy !== null" data-testid="payouts-retry" @click="retryPending">
+            {{ createBusy ? t('payouts.submitting') : t('payouts.retrySame') }}
+          </button>
+          <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null" data-testid="payouts-discard" @click="discardPending">{{ t('payouts.discard') }}</button>
+        </div>
+      </div>
+
+      <!-- The form -->
+      <form v-else class="pt-1" novalidate data-testid="payouts-form" @submit.prevent="askSubmit">
+        <div class="flex flex-wrap items-end gap-x-4 gap-y-3">
+          <label class="block">
+            <span class="label">{{ t('payouts.network') }}</span>
+            <select v-model="form.network" class="field mt-1 h-9 w-[11rem]" :disabled="createBusy" data-testid="payouts-network">
+              <option v-for="n in networks" :key="n" :value="n">{{ networkLabel(n) }}</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="label">{{ t('payouts.asset') }}</span>
+            <select v-model="form.asset" class="field mt-1 h-9 w-[7rem]" :disabled="createBusy" data-testid="payouts-asset">
+              <option v-for="a in assets" :key="a" :value="a">{{ a }}</option>
+            </select>
+          </label>
+          <label class="block min-w-[12rem] flex-1">
+            <span class="label">{{ t('payouts.amountLabel') }}</span>
+            <span class="mt-1 flex items-center gap-2">
+              <input
+                v-model="form.amount"
+                type="text"
+                inputmode="decimal"
+                autocomplete="off"
+                class="field num h-9 min-w-0 flex-1"
+                :placeholder="allAllowed && allAmount ? allAmount : ''"
+                :aria-invalid="formError ? 'true' : undefined"
+                :disabled="createBusy"
+                data-testid="payouts-amount"
+              />
+              <button type="button" class="btn btn-line btn-sm shrink-0" :disabled="createBusy || !allAllowed" data-testid="payouts-all" @click="fillAll">
+                {{ t('payouts.all') }}
+              </button>
+            </span>
+          </label>
+        </div>
+        <p class="mt-2 text-xs text-ink-3" data-testid="payouts-form-hint">
+          {{ t('payouts.formHint', { available: usdExact(available), min: moneyText(minUsd), max: moneyText(maxUsd) }) }}
+          <span v-if="available !== null && allAmount !== null && !allAllowed" class="text-warn" data-testid="payouts-all-below-min">
+            {{ t('payouts.allBelowMin', { amount: usdExact(allAmount), min: moneyText(minUsd) }) }}
+          </span>
+        </p>
+        <p v-if="formDest && destState(formDest) === 'usable'" class="mt-1 text-xs text-ink-2" data-testid="payouts-form-dest">
+          {{ t('payouts.sendTo') }} <span class="font-mono" :title="formDest.address">{{ shortAddress(formDest.address) }}</span>
+        </p>
+        <p v-if="blocked" class="mt-2 text-sm text-warn" role="status" data-testid="payouts-blocked">
+          {{ blocked }}
+          <button v-if="!formDest && destinations !== null" type="button" class="btn btn-quiet btn-sm" :disabled="hosted.payoutBusy !== null" @click="openSetAddress(form.network, form.asset)">
+            {{ t('payouts.addAddress') }}
+          </button>
+        </p>
+        <p v-if="formError" class="mt-2 text-sm text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}</p>
+        <p class="mt-2 text-xs text-ink-3">{{ t('payouts.feeNote') }}</p>
+        <button type="submit" class="btn btn-primary btn-sm mt-3" :disabled="hosted.payoutBusy !== null || !!blocked" data-testid="payouts-submit">
+          {{ createBusy ? t('payouts.submitting') : t('payouts.submit') }}
+        </button>
+      </form>
+    </div>
+
+    <!-- Receiving addresses -->
+    <div class="mt-8 flex flex-wrap items-baseline justify-between gap-3">
+      <h3 class="text-sm font-semibold">{{ t('payouts.addressesTitle') }}</h3>
+      <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null" data-testid="payouts-add-address" @click="openSetAddress()">
+        {{ t('payouts.addAddress') }}
+      </button>
+    </div>
+
+    <details class="mt-3 max-w-[70ch] text-sm" :open="guideOpen" data-testid="payouts-guide" @toggle="guideOpen = ($event.target as HTMLDetailsElement).open">
+      <summary class="cursor-pointer text-ink-2">{{ t('payouts.guideTitle') }}</summary>
+      <ol class="mt-2 list-decimal space-y-1 pl-5 text-ink">
+        <li>{{ t('payouts.guide1') }}</li>
+        <li>{{ t('payouts.guide2') }}</li>
+        <li>{{ t('payouts.guide3') }}</li>
+      </ol>
+      <p class="mt-2 border-l-2 border-seal bg-seal-wash px-3 py-2 text-ink" data-testid="payouts-guide-warning">{{ t('payouts.guideWarn') }}</p>
+      <p class="mt-2 text-ink-2">{{ t('payouts.solanaNote') }}</p>
+      <p class="mt-2 text-ink-2">{{ t('payouts.coolingNote') }}</p>
+    </details>
+
+    <p v-if="destinationsFailed" class="mt-3 text-sm text-seal" role="alert" data-testid="payouts-addresses-error">
+      {{ destinations === null ? t('payouts.addressesFailed') : t('payouts.addressesRefreshFailed') }}
+      <button type="button" class="btn btn-quiet btn-sm" @click="loadDestinations">{{ t('common.retry') }}</button>
+    </p>
+    <p v-else-if="destinationsUnsure" class="mt-3 text-sm text-warn" role="status" data-testid="payouts-addresses-unsure">{{ t('payouts.addressesUnsure') }}</p>
+    <div v-if="destinations === null && !destinationsFailed" class="skeleton mt-3 h-10" aria-hidden="true" />
+    <p v-else-if="destinations !== null && !destinations.length" class="mt-3 border-y border-rule-soft py-6 text-center text-sm text-ink-2" data-testid="payouts-addresses-empty">
+      {{ t('payouts.addressesEmpty') }}
+    </p>
+    <ul v-else-if="destinations !== null" class="mt-3 border-t border-rule-strong" data-testid="payouts-addresses">
+      <li v-for="d in destinations" :key="d.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-rule-soft py-3" :data-testid="`payouts-address-${d.network}-${d.asset}`">
+        <div class="min-w-[9rem]">
+          <p class="text-sm font-medium">{{ d.asset }} · {{ networkLabel(d.network) }}</p>
+          <p class="mt-0.5 text-xs">
+            <span v-if="destState(d) === 'usable'" class="tag tag-ok">{{ t('payouts.usable') }}</span>
+            <template v-else-if="destState(d) === 'cooling'">
+              <span class="tag tag-warn">{{ t('payouts.coolingTag') }}</span>
+              <span class="num ml-1 text-ink-3" :title="dateTime(d.usable_at, intlLocale())" data-testid="payouts-usable-from">{{ t('payouts.usableFrom', { time: usableFrom(d) }) }}</span>
+            </template>
+            <span v-else class="text-ink-3">—</span>
+          </p>
+        </div>
+        <p class="w-full font-mono text-xs break-all text-ink-2 sm:w-auto sm:min-w-0 sm:flex-1" :title="d.address">{{ d.address || '—' }}</p>
+        <div class="flex shrink-0 gap-2">
+          <CopyButton v-if="d.address" :value="d.address" small />
+          <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null" :data-testid="`payouts-change-${d.network}-${d.asset}`" @click="openSetAddress(d.network, d.asset)">
+            {{ t('payouts.change') }}
+          </button>
+          <button type="button" class="btn btn-quiet btn-sm" :disabled="hosted.payoutBusy !== null" :data-testid="`payouts-remove-${d.network}-${d.asset}`" @click="openRevoke(d)">
+            {{ t('payouts.remove') }}
+          </button>
+        </div>
+      </li>
+    </ul>
+
+    <!-- History -->
+    <h3 class="mt-8 text-sm font-semibold">{{ t('payouts.historyTitle') }}</h3>
+    <p v-if="requestsLoaded && !requests.length" class="mt-3 border-y border-rule-soft py-6 text-center text-sm text-ink-2" data-testid="payouts-history-empty">
+      {{ t('payouts.historyEmpty') }}
+    </p>
+    <div v-else-if="requests.length" class="relative mt-3 overflow-x-auto">
+      <table class="ledger sm:min-w-[40rem]" data-testid="payouts-history">
+        <thead>
+          <tr>
+            <th class="w-[7.5rem]">{{ t('payouts.colTime') }}</th>
+            <th class="amount">{{ t('payouts.colAmount') }}</th>
+            <th class="hidden sm:table-cell">{{ t('payouts.colTo') }}</th>
+            <th>{{ t('payouts.colStatus') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="r in requests" :key="r.id" data-testid="payouts-row">
+            <td class="num whitespace-nowrap text-ink-2" :title="dateTime(r.created_at, intlLocale())">{{ when(r.created_at) }}</td>
+            <td class="amount num font-medium">{{ moneyText(r.amount) }}</td>
+            <td class="hidden sm:table-cell">
+              <span class="whitespace-nowrap">{{ r.asset || '—' }} · {{ networkLabel(r.network) }}</span>
+              <span class="block font-mono text-xs text-ink-3" :title="r.address">{{ shortAddress(r.address) }}</span>
+            </td>
+            <td>
+              <span class="tag" :class="statusTag(r.status)" :title="r.status" data-testid="payouts-row-status">{{ statusLabel(r.status) }}</span>
+              <a
+                v-if="statusGroup(r.status) === 'paid' && txUrl(r)"
+                :href="txUrl(r) ?? undefined"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="ml-2 text-xs text-blue underline-offset-2 hover:underline"
+                data-testid="payouts-row-tx"
+                >{{ t('payouts.viewTx') }}</a
+              >
+              <span v-else-if="statusGroup(r.status) === 'paid'" class="ml-2 font-mono text-xs text-ink-3" :title="r.final_tx_id ?? ''">{{ shortAddress(r.final_tx_id) }}</span>
+              <span v-if="statusGroup(r.status) === 'refunded' || statusGroup(r.status) === 'cancelled'" class="mt-0.5 block text-xs text-ink-3" data-testid="payouts-row-returned">
+                {{ t('payouts.returnedToAvailable') }}
+              </span>
+              <span v-if="r.paid_at || r.refunded_at || r.cancelled_at" class="num mt-0.5 block text-xs text-ink-3" :title="dateTime(r.paid_at ?? r.refunded_at ?? r.cancelled_at, intlLocale())">
+                {{ when(r.paid_at ?? r.refunded_at ?? r.cancelled_at) }}
+              </span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-if="nextCursor != null || (requestsFailed && requests.length)" class="flex items-center justify-center gap-3 pt-4">
+      <p v-if="requestsFailed && requests.length" class="text-sm text-seal" role="alert">{{ t('payouts.requestsFailed') }}</p>
+      <button type="button" class="btn btn-line btn-sm" :disabled="requestsLoading" data-testid="payouts-more" @click="loadRequests(requestsFailed ? requestsFailedMore : true)">
+        {{ requestsLoading ? t('hosted.loadingMore') : requestsFailed ? t('common.retry') : t('hosted.loadMore') }}
+      </button>
+    </div>
+
+    <!-- Confirm a request -->
+    <ConfirmDialog
+      :open="confirmSnap !== null"
+      :title="t('payouts.confirmTitle')"
+      :body="confirmSnap ? confirmBody(confirmSnap) : ''"
+      :confirm-label="createBusy ? t('payouts.submitting') : t('payouts.confirm')"
+      :busy="hosted.payoutBusy !== null"
+      @confirm="confirmSubmit"
+      @cancel="!createBusy && (confirmSnap = null)"
+    />
+
+    <!-- Cancel a queued request -->
+    <ConfirmDialog
+      :open="cancelTarget !== null"
+      :title="t('payouts.cancelTitle')"
+      :body="cancelTarget ? cancelBody(cancelTarget) : ''"
+      :confirm-label="cancelBusy ? t('payouts.cancelling') : t('payouts.cancelConfirm')"
+      danger
+      :busy="hosted.payoutBusy !== null"
+      @confirm="confirmCancel"
+      @cancel="!cancelBusy && (cancelTarget = null)"
+    />
+
+    <!-- Set / remove a receiving address -->
+    <ConfirmDialog
+      :open="addr.open"
+      :title="addr.mode === 'set' ? (addrTarget ? t('payouts.changeTitle') : t('payouts.addTitle')) : t('payouts.removeTitle')"
+      :confirm-label="addrBusy ? t('payouts.saving') : addr.mode === 'set' ? t('payouts.save') : t('payouts.removeConfirm')"
+      :danger="addr.mode === 'revoke'"
+      :busy="addrBusy"
+      @confirm="submitAddress"
+      @cancel="closeAddress"
+    >
+      <form class="mt-3 space-y-3 text-sm" novalidate data-testid="payouts-address-dialog" @submit.prevent="submitAddress">
+        <template v-if="addr.mode === 'set'">
+          <div class="flex gap-3">
+            <label class="block flex-1">
+              <span class="label">{{ t('payouts.network') }}</span>
+              <select v-model="addr.network" class="field mt-1 h-9 w-full" :disabled="addrBusy" data-testid="payouts-address-network">
+                <option v-for="n in networks" :key="n" :value="n">{{ networkLabel(n) }}</option>
+              </select>
+            </label>
+            <label class="block w-[7rem]">
+              <span class="label">{{ t('payouts.asset') }}</span>
+              <select v-model="addr.asset" class="field mt-1 h-9 w-full" :disabled="addrBusy" data-testid="payouts-address-asset">
+                <option v-for="a in assets" :key="a" :value="a">{{ a }}</option>
+              </select>
+            </label>
+          </div>
+          <p v-if="isSolana(addr.network)" class="text-xs text-warn" data-testid="payouts-solana-note">{{ t('payouts.solanaNoteShort', { asset: addr.asset }) }}</p>
+          <p v-if="addrTarget" class="text-xs text-ink-3">{{ t('payouts.replaces', { address: shortAddress(addrTarget.address) }) }}</p>
+          <label class="block">
+            <span class="label">{{ t('payouts.addressLabel', { network: networkLabel(addr.network), asset: addr.asset }) }}</span>
+            <input
+              v-model="addr.address"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              class="field mt-1 font-mono text-xs"
+              :placeholder="addressPlaceholder(addr.network)"
+              :disabled="addrBusy"
+              data-testid="payouts-address-input"
+            />
+          </label>
+          <p class="text-xs text-ink-3">{{ t('payouts.coolingNote') }}</p>
+        </template>
+        <p v-else class="text-ink-2" data-testid="payouts-remove-body">
+          {{ t('payouts.removeBody', { network: networkLabel(addr.network), asset: addr.asset, address: addr.address }) }}
+        </p>
+        <label class="block">
+          <span class="label">{{ t('payouts.password') }}</span>
+          <input v-model="addr.password" type="password" autocomplete="current-password" class="field mt-1" :disabled="addrBusy" data-testid="payouts-password" />
+        </label>
+        <label class="block">
+          <span class="label">{{ t('payouts.totp') }} <span class="text-ink-3">{{ t('payouts.totpHint') }}</span></span>
+          <input v-model="addr.totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" class="field num mt-1 w-[10rem]" :disabled="addrBusy" data-testid="payouts-totp" />
+        </label>
+        <p v-if="addr.mode === 'set'" class="text-xs text-seal">{{ t('payouts.wrongAddressWarn') }}</p>
+        <p v-if="addr.error" class="text-sm text-seal" role="alert" data-testid="payouts-address-error">{{ addr.error }}</p>
+      </form>
+    </ConfirmDialog>
+  </section>
+</template>

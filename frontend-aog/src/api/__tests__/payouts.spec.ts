@@ -1,0 +1,66 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const http = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn() }))
+vi.mock('../client', () => ({ api: http }))
+
+import { payoutsApi } from '../payouts'
+
+describe('payoutsApi', () => {
+  beforeEach(() => {
+    for (const f of Object.values(http)) f.mockReset()
+  })
+
+  it('config: requests_open only when true; unreadable amounts are unknown (null), never 0', async () => {
+    http.get.mockResolvedValue({ data: { requests_open: false, min_usd: '10.00', max_usd: '200.00', daily_cap_usd: '300.00', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDC', 'USDT'] } })
+    expect(await payoutsApi.config()).toEqual({ requests_open: false, min_usd: '10.00', max_usd: '200.00', daily_cap_usd: '300.00', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDC', 'USDT'] })
+    expect(http.get).toHaveBeenCalledWith('/hosted/payouts/config')
+    http.get.mockResolvedValue({ data: { requests_open: 'true', min_usd: 'x' } })
+    expect(await payoutsApi.config()).toEqual({ requests_open: false, min_usd: null, max_usd: null, daily_cap_usd: null, networks: [], assets: [] })
+  })
+
+  it('destinations: keeps the usable flag and time; absent ones are unknown; a missing list is unreadable', async () => {
+    http.get.mockResolvedValue({
+      data: {
+        items: [
+          { id: 3, network: 'solana-mainnet', asset: 'USDC', address: 'abc', token_account: 'ata', created_at: '2026-12-05T00:00:00Z', usable_at: '2026-12-06T00:00:00Z', usable: false },
+          { id: 4, network: 'arbitrum-one', asset: 'USDT', address: '0x1' }
+        ],
+        as_of: '2026-12-05T01:00:00Z'
+      }
+    })
+    const d = await payoutsApi.destinations()
+    expect(d.items[0]).toEqual({ id: 3, network: 'solana-mainnet', asset: 'USDC', address: 'abc', token_account: 'ata', created_at: '2026-12-05T00:00:00Z', usable_at: '2026-12-06T00:00:00Z', usable: false })
+    expect(d.items[1]).toMatchObject({ usable: null, usable_at: null, token_account: null })
+    http.get.mockResolvedValue({ data: {} })
+    await expect(payoutsApi.destinations()).rejects.toMatchObject({ code: 'MALFORMED' })
+    http.get.mockResolvedValue({ data: { items: [{ network: 'x' }] } })
+    await expect(payoutsApi.destinations()).rejects.toMatchObject({ code: 'MALFORMED' })
+  })
+
+  it('set / revoke send exactly the snapshot given', async () => {
+    http.put.mockResolvedValue({ data: { id: 9, network: 'arbitrum-one', asset: 'USDC', address: '0xA', token_account: null, created_at: '2026-12-05T00:00:00Z', usable_at: '2026-12-06T00:00:00Z', usable: false } })
+    const body = { network: 'arbitrum-one', asset: 'USDC', address: '0xA', password: 'pw', totp_code: '' }
+    expect((await payoutsApi.setDestination(body))?.usable_at).toBe('2026-12-06T00:00:00Z')
+    expect(http.put).toHaveBeenCalledWith('/hosted/payouts/destinations', body)
+    http.post.mockResolvedValue({ data: {} })
+    await payoutsApi.revokeDestination({ network: 'arbitrum-one', asset: 'USDC', password: 'pw', totp_code: '1' })
+    expect(http.post).toHaveBeenCalledWith('/hosted/payouts/destinations/revoke', { network: 'arbitrum-one', asset: 'USDC', password: 'pw', totp_code: '1' })
+  })
+
+  it('list pages by cursor; an absent amount is unknown; create carries the request id; cancel by id', async () => {
+    http.get.mockResolvedValue({ data: { items: [{ id: 5, request_id: 'r', network: 'arbitrum-one', asset: 'USDC', address: '0x1', status: 'paid', final_tx_id: '0xabc' }], next_cursor: 5 } })
+    const page = await payoutsApi.list(9, 20)
+    expect(http.get).toHaveBeenCalledWith('/hosted/payouts', { params: { limit: 20, cursor: 9 } })
+    expect(page.next_cursor).toBe(5)
+    expect(page.items[0]).toMatchObject({ amount: null, final_tx_id: '0xabc', paid_at: null, replayed: false })
+    http.get.mockResolvedValue({ data: { items: null } })
+    await expect(payoutsApi.list(null)).rejects.toMatchObject({ code: 'MALFORMED' })
+
+    http.post.mockResolvedValue({ data: { id: 6, request_id: 'u', network: 'arbitrum-one', asset: 'USDC', address: '0x1', amount: '12.50', status: 'queued', replayed: true } })
+    const created = await payoutsApi.create({ request_id: 'u', network: 'arbitrum-one', asset: 'USDC', amount: '12.5' })
+    expect(http.post).toHaveBeenCalledWith('/hosted/payouts', { request_id: 'u', network: 'arbitrum-one', asset: 'USDC', amount: '12.5' })
+    expect(created).toMatchObject({ amount: '12.50', replayed: true })
+    await payoutsApi.cancel(6)
+    expect(http.post).toHaveBeenLastCalledWith('/hosted/payouts/6/cancel')
+  })
+})

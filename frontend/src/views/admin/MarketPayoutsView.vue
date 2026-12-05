@@ -1,0 +1,492 @@
+<template>
+  <AppLayout>
+    <div class="space-y-6" data-testid="market-payouts">
+      <!-- Settings -->
+      <div class="card" data-testid="payout-settings">
+        <div class="flex flex-wrap items-center gap-3 border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+          <div class="min-w-[16rem] flex-1">
+            <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('market.payouts.settingsTitle') }}</h2>
+            <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('market.payouts.settingsDescription') }}</p>
+          </div>
+          <router-link to="/admin/market-earnings" class="btn btn-secondary btn-sm">{{ t('market.payouts.openEarnings') }}</router-link>
+        </div>
+        <p v-if="settingsError" class="flex items-center gap-3 px-6 pt-4 text-sm text-red-600" role="alert" data-testid="settings-error">
+          {{ settingsError }} <button type="button" class="btn btn-secondary btn-sm" :disabled="settingsLoading" @click="loadSettings">{{ t('market.retry') }}</button>
+        </p>
+        <p v-else-if="settingsUnsure" class="px-6 pt-4 text-sm text-amber-600" role="status" data-testid="settings-unsure">{{ t('market.payouts.settingsUnsure') }}</p>
+        <form class="px-6 py-4" novalidate data-testid="settings-form" @submit.prevent="askSave">
+          <fieldset :disabled="!settingsReady || saving" class="space-y-4">
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <label class="input-label mb-0">{{ t('market.payouts.enabled') }}</label>
+                <p class="input-hint">{{ t('market.payouts.enabledHint') }}</p>
+              </div>
+              <Toggle v-model="form.enabled" data-testid="settings-enabled" />
+            </div>
+            <div class="grid gap-4 sm:grid-cols-3">
+              <div>
+                <label class="input-label" for="payout-min">{{ t('market.payouts.min') }}</label>
+                <input id="payout-min" v-model.trim="form.min" type="text" inputmode="decimal" :class="['input', tried && problem === 'min' && 'input-error']" data-testid="settings-min" />
+              </div>
+              <div>
+                <label class="input-label" for="payout-max">{{ t('market.payouts.max') }}</label>
+                <input id="payout-max" v-model.trim="form.max" type="text" inputmode="decimal" :class="['input', tried && problem === 'max' && 'input-error']" data-testid="settings-max" />
+              </div>
+              <div>
+                <label class="input-label" for="payout-cap">{{ t('market.payouts.dailyCap') }}</label>
+                <input id="payout-cap" v-model.trim="form.cap" type="text" inputmode="decimal" :class="['input', tried && problem === 'cap' && 'input-error']" data-testid="settings-cap" />
+              </div>
+            </div>
+            <p class="input-hint">{{ t('market.payouts.amountsHint') }}</p>
+            <p v-if="tried && problem" class="text-sm text-red-600" role="alert" data-testid="settings-invalid">{{ t(`market.payouts.invalid_${problem}`) }}</p>
+            <p v-if="saveError" class="text-sm text-red-600" role="alert" data-testid="settings-save-error">{{ saveError }}</p>
+            <div class="flex justify-end">
+              <button type="submit" class="btn btn-primary" data-testid="settings-save">{{ saving ? t('market.payouts.saving') : t('common.save') }}</button>
+            </div>
+          </fieldset>
+        </form>
+      </div>
+
+      <!-- Requests -->
+      <div class="card" data-testid="payout-requests">
+        <div class="flex flex-wrap items-center gap-3 border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+          <div class="min-w-[16rem] flex-1">
+            <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('market.payouts.requestsTitle') }}</h2>
+            <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('market.payouts.requestsDescription') }}</p>
+          </div>
+          <form class="flex flex-wrap items-center gap-2" data-testid="requests-filter" @submit.prevent="applyFilter">
+            <select v-model="statusFilter" class="input w-40" :aria-label="t('market.payouts.statusFilter')" data-testid="status-filter" @change="applyFilter">
+              <option value="">{{ t('market.payouts.allStatuses') }}</option>
+              <option v-for="s in OWNER_PAYOUT_STATUSES" :key="s" :value="s">{{ statusLabel(s) }}</option>
+            </select>
+            <input
+              v-model.trim="ownerFilterText"
+              type="text"
+              inputmode="numeric"
+              class="input w-36"
+              :placeholder="t('market.earnings.ownerIdPlaceholder')"
+              data-testid="owner-filter-input"
+            />
+            <button type="submit" class="btn btn-secondary">{{ t('market.earnings.filter') }}</button>
+          </form>
+          <button class="btn btn-secondary" :disabled="requestsLoading" :title="t('common.refresh')" data-testid="refresh" @click="refreshAll">
+            <Icon name="refresh" size="md" :class="requestsLoading ? 'animate-spin' : ''" />
+          </button>
+        </div>
+        <p v-if="ownerFilterInvalid" class="px-6 pt-3 text-sm text-red-600" role="alert">{{ t('market.earnings.ownerIdInvalid') }}</p>
+        <p v-if="requestsError" class="flex items-center gap-3 px-6 pt-3 text-sm text-red-600" role="alert" data-testid="requests-error">
+          {{ requestsError }} <button type="button" class="btn btn-secondary btn-sm" @click="loadRequests(requestsFailedMore)">{{ t('market.retry') }}</button>
+        </p>
+        <div class="overflow-x-auto">
+          <DataTable :columns="requestColumns" :data="requests" :loading="requestsLoading && !requests.length" row-key="id">
+            <template #cell-id="{ row }">
+              <div class="whitespace-nowrap text-sm">
+                <div class="font-medium text-gray-900 dark:text-white">#{{ row.id }}</div>
+                <div class="text-xs text-gray-500">{{ time(row.created_at) }}</div>
+              </div>
+            </template>
+            <template #cell-owner="{ row }">
+              <div class="text-sm">
+                <div class="font-medium text-gray-900 dark:text-white">{{ row.owner_email || '—' }}</div>
+                <div class="text-xs text-gray-400">#{{ row.owner_user_id }}</div>
+              </div>
+            </template>
+            <template #cell-amount="{ row }"><span class="font-mono text-sm">{{ usd(row.amount) }}</span></template>
+            <template #cell-chain="{ row }">
+              <span class="whitespace-nowrap text-sm">{{ row.asset || '—' }} · {{ payoutNetworkLabel(row.network) }}</span>
+            </template>
+            <template #cell-address="{ row }">
+              <div class="flex items-center gap-1">
+                <span class="font-mono text-xs" :title="row.address">{{ shortPayoutAddress(row.address) }}</span>
+                <button
+                  v-if="row.address"
+                  type="button"
+                  class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-dark-700"
+                  :title="t('market.payouts.copyAddress')"
+                  :aria-label="t('market.payouts.copyAddress')"
+                  :data-testid="`copy-request-${row.id}`"
+                  @click="copyToClipboard(row.address)"
+                >
+                  <Icon name="copy" size="sm" />
+                </button>
+              </div>
+            </template>
+            <template #cell-status="{ row }">
+              <span :class="['badge', statusBadge(row.status)]" :title="row.status" data-testid="request-status">{{ statusLabel(row.status) }}</span>
+            </template>
+            <template #cell-quota="{ row }">
+              <div class="whitespace-nowrap text-xs text-gray-500">
+                <div data-testid="claimed-quota-day">{{ row.claimed_quota_day || '—' }}</div>
+                <div class="text-gray-400">{{ t('market.payouts.quotaDayAt', { day: row.quota_day || '—' }) }}</div>
+              </div>
+            </template>
+            <template #cell-tx="{ row }">
+              <a
+                v-if="payoutTxUrl(row.network, row.final_tx_id)"
+                :href="payoutTxUrl(row.network, row.final_tx_id) ?? undefined"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="font-mono text-xs text-primary-600 hover:underline dark:text-primary-400"
+                :title="row.final_tx_id ?? ''"
+                data-testid="request-tx"
+                >{{ shortPayoutAddress(row.final_tx_id) }}</a
+              >
+              <span v-else class="font-mono text-xs text-gray-500" :title="row.final_tx_id ?? ''">{{ shortPayoutAddress(row.final_tx_id) }}</span>
+            </template>
+            <template #cell-times="{ row }">
+              <div class="whitespace-nowrap text-xs text-gray-500">
+                <div>{{ t('market.payouts.updatedAt', { time: time(row.updated_at) }) }}</div>
+                <div v-if="row.paid_at">{{ t('market.payouts.paidAt', { time: time(row.paid_at) }) }}</div>
+                <div v-if="row.refunded_at">{{ t('market.payouts.refundedAt', { time: time(row.refunded_at) }) }}</div>
+                <div v-if="row.cancelled_at">{{ t('market.payouts.cancelledAt', { time: time(row.cancelled_at) }) }}</div>
+              </div>
+            </template>
+            <template #empty>
+              <div class="py-10 text-center text-sm text-gray-500" data-testid="requests-empty">{{ t('market.payouts.requestsEmpty') }}</div>
+            </template>
+          </DataTable>
+        </div>
+        <div v-if="requestsCursor != null" class="flex justify-center px-4 py-3">
+          <button class="btn btn-secondary btn-sm" :disabled="requestsLoading" data-testid="requests-more" @click="loadRequests(true)">
+            {{ requestsLoading ? t('common.loading') : t('market.earnings.loadMore') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Receiving addresses -->
+      <div class="card" data-testid="payout-destinations">
+        <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+          <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('market.payouts.destinationsTitle') }}</h2>
+          <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('market.payouts.destinationsDescription') }}</p>
+        </div>
+        <p v-if="destinationsError" class="flex items-center gap-3 px-6 pt-3 text-sm text-red-600" role="alert" data-testid="destinations-error">
+          {{ destinationsError }} <button type="button" class="btn btn-secondary btn-sm" @click="loadDestinations(destinationsFailedMore)">{{ t('market.retry') }}</button>
+        </p>
+        <div class="overflow-x-auto">
+          <DataTable :columns="destinationColumns" :data="destinations" :loading="destinationsLoading && !destinations.length" row-key="id">
+            <template #cell-owner="{ row }"><span class="text-sm">#{{ row.user_id }}</span></template>
+            <template #cell-chain="{ row }">
+              <span class="whitespace-nowrap text-sm">{{ row.asset || '—' }} · {{ payoutNetworkLabel(row.network) }}</span>
+            </template>
+            <template #cell-address="{ row }">
+              <div class="flex items-center gap-1">
+                <span class="font-mono text-xs" :title="row.address">{{ shortPayoutAddress(row.address) }}</span>
+                <button
+                  v-if="row.address"
+                  type="button"
+                  class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-dark-700"
+                  :title="t('market.payouts.copyAddress')"
+                  :aria-label="t('market.payouts.copyAddress')"
+                  @click="copyToClipboard(row.address)"
+                >
+                  <Icon name="copy" size="sm" />
+                </button>
+              </div>
+              <div v-if="row.token_account" class="font-mono text-xs text-gray-400" :title="row.token_account">
+                {{ t('market.payouts.tokenAccount', { account: shortPayoutAddress(row.token_account) }) }}
+              </div>
+            </template>
+            <template #cell-state="{ row }">
+              <span :class="['badge', destinationBadge(row)]" data-testid="destination-state">{{ t(`market.payouts.dest_${destinationState(row)}`) }}</span>
+            </template>
+            <template #cell-created_at="{ row }"><span class="whitespace-nowrap text-sm text-gray-500">{{ time(row.created_at) }}</span></template>
+            <template #cell-usable_at="{ row }"><span class="whitespace-nowrap text-sm text-gray-500">{{ time(row.usable_at) }}</span></template>
+            <template #cell-revoked_at="{ row }"><span class="whitespace-nowrap text-sm text-gray-500">{{ time(row.revoked_at) }}</span></template>
+            <template #empty>
+              <div class="py-10 text-center text-sm text-gray-500" data-testid="destinations-empty">{{ t('market.payouts.destinationsEmpty') }}</div>
+            </template>
+          </DataTable>
+        </div>
+        <div v-if="destinationsCursor != null" class="flex justify-center px-4 py-3">
+          <button class="btn btn-secondary btn-sm" :disabled="destinationsLoading" data-testid="destinations-more" @click="loadDestinations(true)">
+            {{ destinationsLoading ? t('common.loading') : t('market.earnings.loadMore') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <ConfirmDialog
+      :show="enableConfirm"
+      :title="t('market.payouts.enableConfirmTitle')"
+      :message="t('market.payouts.enableConfirmBody')"
+      :confirm-text="t('market.payouts.enableConfirm')"
+      danger
+      @confirm="confirmEnable"
+      @cancel="enableConfirm = false"
+    />
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+/**
+ * 号主提现 (owner payouts), admin side. Read-only lists of payout requests
+ * and receiving addresses, plus the payout settings. There is no pay /
+ * refund / status button: the payer program moves requests.
+ *
+ * Settings are never saved from defaults: the form is disabled until a read
+ * of the settings succeeded, and again after a save whose result is unknown
+ * until a later read answers. A read sent before a save finished is dropped
+ * (it could show the values from before the save). Turning payouts on asks
+ * for a confirmation: from then on the hot wallet pays queued requests.
+ */
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { adminAPI } from '@/api/admin'
+import {
+  OWNER_PAYOUT_STATUSES,
+  type AdminOwnerPayoutDestination,
+  type AdminOwnerPayoutRequest,
+  type OwnerPayoutSettings
+} from '@/api/admin/market'
+import { useClipboard } from '@/composables/useClipboard'
+import { useAppStore } from '@/stores/app'
+import { formatDateTime } from '@/utils/format'
+import { payoutAdminErrorCode, payoutAdminErrorText, payoutNetworkLabel, payoutSettingsProblem, payoutTxUrl, shortPayoutAddress } from '@/utils/payouts'
+import type { Column } from '@/components/common/types'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import DataTable from '@/components/common/DataTable.vue'
+import Toggle from '@/components/common/Toggle.vue'
+import Icon from '@/components/icons/Icon.vue'
+
+const PAGE = 50
+
+const { t, te } = useI18n()
+const appStore = useAppStore()
+const { copyToClipboard } = useClipboard()
+
+/* ---------- Helpers ---------- */
+function positiveId(text: string): number | null {
+  if (!/^\d{1,18}$/.test(text)) return null
+  const n = Number(text)
+  return Number.isSafeInteger(n) && n > 0 ? n : null
+}
+
+/** "$12.50" from an exact decimal string; "—" when absent or unreadable (never $0). */
+function usd(s: string | null | undefined): string {
+  if (typeof s !== 'string' || !/^\d+(\.\d+)?$/.test(s.trim())) return '—'
+  const [int, frac = ''] = s.trim().split('.')
+  return `$${int.replace(/^0+(?=\d)/, '')}.${frac.replace(/0+$/, '').padEnd(2, '0')}`
+}
+
+function time(v: string | null | undefined): string {
+  return v ? formatDateTime(v) : '—'
+}
+
+function statusLabel(s: string): string {
+  return te(`market.payouts.statuses.${s}`) ? t(`market.payouts.statuses.${s}`) : s || '—'
+}
+function statusBadge(s: string): string {
+  if (s === 'paid') return 'badge-success'
+  if (s === 'queued' || s === 'reserved' || s === 'signed' || s === 'confirming') return 'badge-warning'
+  if (s === 'review') return 'badge-danger'
+  return 'badge-gray'
+}
+
+function destinationState(d: AdminOwnerPayoutDestination): 'revoked' | 'cooling' | 'usable' | 'unknown' {
+  if (d.revoked_at) return 'revoked'
+  const at = d.usable_at ? Date.parse(d.usable_at) : NaN
+  if (Number.isNaN(at)) return 'unknown'
+  return at > Date.now() ? 'cooling' : 'usable'
+}
+function destinationBadge(d: AdminOwnerPayoutDestination): string {
+  const s = destinationState(d)
+  return s === 'usable' ? 'badge-success' : s === 'cooling' ? 'badge-warning' : 'badge-gray'
+}
+
+/* ---------- Settings ---------- */
+/** The last settings read (or save answer); null until one succeeded. */
+const settings = ref<OwnerPayoutSettings | null>(null)
+const settingsLoading = ref(false)
+const settingsError = ref('')
+/** A save whose result is unknown: the form stays disabled until a later read answers. */
+const settingsUnsure = ref(false)
+const saving = ref(false)
+const saveError = ref('')
+const tried = ref(false)
+const enableConfirm = ref(false)
+const form = reactive({ enabled: false, min: '', max: '', cap: '' })
+let settingsSeq = 0
+/** Bumped when a save finishes (any outcome): a read sent before is dropped. */
+let settingsWrites = 0
+
+/** Saving is possible only on values read from the server (never on defaults after a failed read). */
+const settingsReady = computed(() => settings.value !== null && !settingsError.value && !settingsUnsure.value && !settingsLoading.value)
+const problem = computed(() => payoutSettingsProblem(form))
+
+function showSettings(s: OwnerPayoutSettings): void {
+  settings.value = s
+  form.enabled = s.enabled
+  form.min = s.min_usd
+  form.max = s.max_usd
+  form.cap = s.daily_cap_usd
+}
+
+async function loadSettings(): Promise<void> {
+  const mine = ++settingsSeq
+  const writes = settingsWrites
+  settingsLoading.value = true
+  try {
+    const s = await adminAPI.market.payoutSettings()
+    if (mine !== settingsSeq || writes !== settingsWrites) return
+    showSettings(s)
+    settingsError.value = ''
+    settingsUnsure.value = false
+  } catch (e) {
+    if (mine !== settingsSeq || writes !== settingsWrites) return
+    // Always say that saving is off until a read succeeds; the server's reason follows when there is one.
+    const reason = payoutAdminErrorText(e, t, '')
+    settingsError.value = reason ? `${t('market.payouts.settingsLoadFailed')} (${reason})` : t('market.payouts.settingsLoadFailed')
+  } finally {
+    if (mine === settingsSeq) settingsLoading.value = false
+  }
+}
+
+function askSave(): void {
+  tried.value = true
+  saveError.value = ''
+  if (!settingsReady.value || saving.value || problem.value) return
+  // Turning payouts on: say what that means before sending.
+  if (form.enabled && settings.value?.enabled !== true) {
+    enableConfirm.value = true
+    return
+  }
+  void save({ enabled: form.enabled, min_usd: form.min, max_usd: form.max, daily_cap_usd: form.cap })
+}
+
+function confirmEnable(): void {
+  enableConfirm.value = false
+  if (!settingsReady.value || problem.value) return
+  void save({ enabled: form.enabled, min_usd: form.min, max_usd: form.max, daily_cap_usd: form.cap })
+}
+
+async function save(body: OwnerPayoutSettings): Promise<void> {
+  if (saving.value) return
+  saving.value = true
+  try {
+    const s = await adminAPI.market.updatePayoutSettings(body)
+    showSettings(s)
+    tried.value = false
+    appStore.showSuccess(t('market.payouts.saved'))
+  } catch (e) {
+    if (payoutAdminErrorCode(e) === 'OWNER_PAYOUT_INVALID_SETTINGS') {
+      saveError.value = payoutAdminErrorText(e, t, t('market.payouts.saveFailed'))
+    } else {
+      // Maybe saved, maybe not: nothing more can be saved until the values are read again.
+      settingsUnsure.value = true
+      saveError.value = t('market.payouts.saveUnconfirmed')
+    }
+  } finally {
+    saving.value = false
+    settingsWrites++
+    void loadSettings()
+    void loadRequests(false)
+  }
+}
+
+/* ---------- Requests ---------- */
+const requests = ref<AdminOwnerPayoutRequest[]>([])
+const requestsLoading = ref(false)
+const requestsError = ref('')
+const requestsCursor = ref<number | null>(null)
+const requestsFailedMore = ref(false)
+const statusFilter = ref('')
+const ownerFilterText = ref('')
+const ownerFilter = ref<number | undefined>(undefined)
+const ownerFilterInvalid = ref(false)
+let requestsSeq = 0
+
+const requestColumns = computed<Column[]>(() => [
+  { key: 'id', label: t('market.payouts.columns.request') },
+  { key: 'owner', label: t('market.payouts.columns.owner') },
+  { key: 'amount', label: t('market.payouts.columns.amount') },
+  { key: 'chain', label: t('market.payouts.columns.chain') },
+  { key: 'address', label: t('market.payouts.columns.address') },
+  { key: 'status', label: t('market.payouts.columns.status') },
+  { key: 'quota', label: t('market.payouts.columns.quotaDay') },
+  { key: 'tx', label: t('market.payouts.columns.tx') },
+  { key: 'times', label: t('market.payouts.columns.times') }
+])
+
+async function loadRequests(more: boolean): Promise<void> {
+  const mine = ++requestsSeq
+  const writes = settingsWrites
+  requestsLoading.value = true
+  requestsError.value = ''
+  requestsFailedMore.value = more
+  try {
+    const page = await adminAPI.market.payoutRequests({
+      ownerUserId: ownerFilter.value,
+      status: statusFilter.value || undefined,
+      cursor: more ? requestsCursor.value : null,
+      limit: PAGE
+    })
+    if (mine !== requestsSeq || writes !== settingsWrites) return
+    requests.value = more ? [...requests.value, ...page.items] : page.items
+    requestsCursor.value = page.next_cursor
+  } catch (e) {
+    if (mine !== requestsSeq || writes !== settingsWrites) return
+    requestsError.value = payoutAdminErrorText(e, t, t('market.payouts.loadFailed'))
+  } finally {
+    if (mine === requestsSeq) requestsLoading.value = false
+  }
+}
+
+function applyFilter(): void {
+  const text = ownerFilterText.value
+  const id = text ? positiveId(text) : null
+  ownerFilterInvalid.value = !!text && id === null
+  if (ownerFilterInvalid.value) return
+  ownerFilter.value = id ?? undefined
+  requests.value = []
+  requestsCursor.value = null
+  void loadRequests(false)
+  destinations.value = []
+  destinationsCursor.value = null
+  void loadDestinations(false)
+}
+
+/* ---------- Receiving addresses ---------- */
+const destinations = ref<AdminOwnerPayoutDestination[]>([])
+const destinationsLoading = ref(false)
+const destinationsError = ref('')
+const destinationsCursor = ref<number | null>(null)
+const destinationsFailedMore = ref(false)
+let destinationsSeq = 0
+
+const destinationColumns = computed<Column[]>(() => [
+  { key: 'owner', label: t('market.payouts.columns.owner') },
+  { key: 'chain', label: t('market.payouts.columns.chain') },
+  { key: 'address', label: t('market.payouts.columns.address') },
+  { key: 'state', label: t('market.payouts.columns.state') },
+  { key: 'created_at', label: t('market.payouts.columns.createdAt') },
+  { key: 'usable_at', label: t('market.payouts.columns.usableAt') },
+  { key: 'revoked_at', label: t('market.payouts.columns.revokedAt') }
+])
+
+async function loadDestinations(more: boolean): Promise<void> {
+  const mine = ++destinationsSeq
+  destinationsLoading.value = true
+  destinationsError.value = ''
+  destinationsFailedMore.value = more
+  try {
+    const page = await adminAPI.market.payoutDestinations({ ownerUserId: ownerFilter.value, cursor: more ? destinationsCursor.value : null, limit: PAGE })
+    if (mine !== destinationsSeq) return
+    destinations.value = more ? [...destinations.value, ...page.items] : page.items
+    destinationsCursor.value = page.next_cursor
+  } catch (e) {
+    if (mine !== destinationsSeq) return
+    destinationsError.value = payoutAdminErrorText(e, t, t('market.payouts.loadFailed'))
+  } finally {
+    if (mine === destinationsSeq) destinationsLoading.value = false
+  }
+}
+
+function refreshAll(): void {
+  void loadSettings()
+  void loadRequests(false)
+  void loadDestinations(false)
+}
+
+onMounted(refreshAll)
+</script>
