@@ -308,3 +308,30 @@ func TestSmartSwitchResaleSkipsSubscriptionCandidate(t *testing.T) {
 	require.Equal(t, int64(2), *result.Key.GroupID) // subscription candidate 1 skipped
 	require.Nil(t, result.Subscription)
 }
+
+// The resale rate is frozen at authentication; the DB re-read during smart
+// switching decides the resale mode (candidate filtering) but never changes the
+// rate carried to settlement.
+func TestSmartSwitchKeepsFrozenResaleRate(t *testing.T) {
+	svc, key, _ := smartFixture()
+	gid := int64(2) // standard base for a resale key
+	key.GroupID = &gid
+	key.Group = svc.groupRepo.(smartGroupRepo).groups[2]
+	snapRate, ok := ParseResaleRate("0.3")
+	require.True(t, ok)
+	key.ResaleRate = &snapRate
+
+	// The fresh row (DB re-read) carries a changed price 0.5.
+	fresh := *key
+	dbRate, ok := ParseResaleRate("0.5")
+	require.True(t, ok)
+	fresh.ResaleRate = &dbRate
+	svc.apiKeyRepo = smartKeyRepo{key: &fresh}
+
+	result, err := svc.SelectSmartSwitchGroup(context.Background(), key, "claude-sonnet", nil, &SubscriptionService{})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), *result.Key.GroupID) // subscription candidate 1 skipped (resale mode)
+	require.NotNil(t, result.Key.ResaleRate)
+	f, _ := result.Key.ResaleRate.Float64()
+	require.InDelta(t, 0.3, f, 1e-9) // frozen snapshot rate, not the DB 0.5
+}

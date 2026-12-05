@@ -156,6 +156,36 @@ func TestResaleUsageStatusFromAuthoritativeRow(t *testing.T) {
 	require.Equal(t, false, body["isValid"])
 }
 
+func TestResaleUsageStatusPrecedence(t *testing.T) {
+	past := time.Now().Add(-time.Hour)
+	// A disabled key stays disabled (and invalid) even when it is also expired
+	// or over quota — the admin status takes precedence.
+	t.Run("disabled and expired", func(t *testing.T) {
+		v := resaleDBView(0.3)
+		v.Status = service.StatusAPIKeyDisabled
+		v.ExpiresAt = &past
+		_, body := serveResaleUsage(t, &usageViewsRepoStub{authView: v}, &service.APIKey{ID: 100, UserID: 7, Status: service.StatusAPIKeyActive}, "")
+		require.Equal(t, service.StatusAPIKeyDisabled, body["status"])
+		require.Equal(t, false, body["isValid"])
+	})
+	t.Run("disabled and exhausted", func(t *testing.T) {
+		v := resaleDBView(0.3)
+		v.Status = service.StatusAPIKeyDisabled
+		v.Quota, v.QuotaUsed = 10, 10
+		_, body := serveResaleUsage(t, &usageViewsRepoStub{authView: v}, &service.APIKey{ID: 100, UserID: 7, Status: service.StatusAPIKeyActive}, "")
+		require.Equal(t, service.StatusAPIKeyDisabled, body["status"])
+		require.Equal(t, false, body["isValid"])
+	})
+	// An active key over quota is exhausted but still valid (mirrors the owner path).
+	t.Run("active and exhausted", func(t *testing.T) {
+		v := resaleDBView(0.3)
+		v.Quota, v.QuotaUsed = 10, 10
+		_, body := serveResaleUsage(t, &usageViewsRepoStub{authView: v}, &service.APIKey{ID: 100, UserID: 7, Status: service.StatusAPIKeyActive}, "")
+		require.Equal(t, service.StatusAPIKeyQuotaExhausted, body["status"])
+		require.Equal(t, true, body["isValid"])
+	})
+}
+
 func TestResaleUsageExpiresAtNullWhenUnset(t *testing.T) {
 	repo := &usageViewsRepoStub{authView: resaleDBView(0.3)}
 	_, body := serveResaleUsage(t, repo, resaleKey(), "")

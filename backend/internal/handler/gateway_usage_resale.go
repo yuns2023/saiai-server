@@ -140,13 +140,15 @@ func (h *GatewayHandler) resaleUsageDefault(c *gin.Context, apiKey *service.APIK
 	keyLimits := gin.H{"configured": view.Quota > 0 || hasRateLimit}
 	// status, isValid, expiry and the limits all come from the same
 	// authoritative row (not the auth snapshot), so they never disagree.
-	status := resaleStatus(view)
+	// isValid mirrors the owner path (usageQuotaLimited): it is based on the
+	// stored status, so a non-active admin status (e.g. disabled) is invalid
+	// even when the key is also expired or over quota.
 	resp := gin.H{
 		"usage_view": "resale",
-		"isValid": status == service.StatusAPIKeyActive ||
-			status == service.StatusAPIKeyQuotaExhausted ||
-			status == service.StatusAPIKeyExpired,
-		"status":     status,
+		"isValid": view.Status == service.StatusAPIKeyActive ||
+			view.Status == service.StatusAPIKeyQuotaExhausted ||
+			view.Status == service.StatusAPIKeyExpired,
+		"status":     resaleStatus(view),
 		"unit":       "USD",
 		"key_limits": keyLimits,
 	}
@@ -203,9 +205,17 @@ func (h *GatewayHandler) resaleUsageDefault(c *gin.Context, apiKey *service.APIK
 	c.JSON(http.StatusOK, resp)
 }
 
-// resaleStatus derives the buyer-facing key status from the authoritative row
-// (expiry and quota in buyer dollars take precedence over the stored status).
+// resaleStatus derives the buyer-facing key status from the authoritative row.
+// A non-active admin status (e.g. disabled, inactive) takes precedence and is
+// shown as-is; otherwise expiry, then quota (in buyer dollars), then the stored
+// status, matching the owner path's usageAPIKeyStatus for active keys.
 func resaleStatus(view *usagestats.APIKeyAuthoritativeUsage) string {
+	switch view.Status {
+	case service.StatusAPIKeyActive, service.StatusAPIKeyQuotaExhausted, service.StatusAPIKeyExpired:
+		// fall through to the time/quota-derived status below
+	default:
+		return view.Status
+	}
 	if view.ExpiresAt != nil && time.Now().After(*view.ExpiresAt) {
 		return service.StatusAPIKeyExpired
 	}

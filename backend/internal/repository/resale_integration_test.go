@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 
@@ -22,6 +23,29 @@ func decPtr(t *testing.T, s string) *decimal.Decimal {
 	return &v
 }
 
+// cleanupResaleRows hard-deletes committed rows (testEntClient does not roll
+// back) so suite-wide aggregates are not polluted. FK order: child rows first.
+func cleanupResaleRows(t *testing.T, userIDs, groupIDs, accountIDs, keyIDs []int64) {
+	t.Cleanup(func() {
+		bg := context.Background()
+		keys, users, groups, accounts := pq.Array(keyIDs), pq.Array(userIDs), pq.Array(groupIDs), pq.Array(accountIDs)
+		for _, stmt := range []struct {
+			q    string
+			args []any
+		}{
+			{"DELETE FROM usage_billing_dedup WHERE api_key_id = ANY($1)", []any{keys}},
+			{"DELETE FROM usage_settlement_events WHERE api_key_id = ANY($1)", []any{keys}},
+			{"DELETE FROM usage_logs WHERE api_key_id = ANY($1)", []any{keys}},
+			{"DELETE FROM api_keys WHERE id = ANY($1) OR user_id = ANY($2)", []any{keys, users}},
+			{"DELETE FROM accounts WHERE id = ANY($1)", []any{accounts}},
+			{"DELETE FROM groups WHERE id = ANY($1)", []any{groups}},
+			{"DELETE FROM users WHERE id = ANY($1)", []any{users}},
+		} {
+			_, _ = integrationDB.ExecContext(bg, stmt.q, stmt.args...)
+		}
+	})
+}
+
 // Migration 140: api_keys.resale_rate exists, old rows are NULL, and the CHECK
 // rejects 0 / 10.0001 / NaN on new writes while accepting values in (0, 10].
 func TestResaleMigration140CheckConstraint(t *testing.T) {
@@ -33,6 +57,7 @@ func TestResaleMigration140CheckConstraint(t *testing.T) {
 	var raw *string
 	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT resale_rate::text FROM api_keys WHERE id=$1", plain.ID).Scan(&raw))
 	require.Nil(t, raw)
+	cleanupResaleRows(t, []int64{user.ID}, nil, nil, []int64{plain.ID})
 
 	insert := func(val string) error {
 		_, err := integrationDB.ExecContext(ctx,
@@ -63,6 +88,7 @@ func TestResaleBulkMoveIntoSubscriptionRefused(t *testing.T) {
 	require.NoError(t, repo.Create(ctx, resaleK))
 	plainK := &service.APIKey{UserID: user.ID, Key: "TEST_ONLY_" + uuid.NewString(), Name: "plain", GroupID: &oldGroup.ID}
 	require.NoError(t, repo.Create(ctx, plainK))
+	cleanupResaleRows(t, []int64{user.ID}, []int64{oldGroup.ID, subGroup.ID}, nil, []int64{resaleK.ID, plainK.ID})
 
 	errRefused := errors.New("resale into subscription refused")
 	validate := func(target *service.Group, keys []service.APIKey) error {
@@ -95,6 +121,7 @@ func TestResaleUsageLogColumnsAndCounters(t *testing.T) {
 	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "TEST_ONLY_" + uuid.NewString(), Name: "resale-log", Quota: 100, RateLimit5h: 100, RateLimit1d: 100, RateLimit7d: 100})
 	account := mustCreateAccount(t, client, &service.Account{Name: "resale-log-" + uuid.NewString(), Type: service.AccountTypeOAuth, Platform: service.PlatformAnthropic})
 	usage := newUsageLogRepositoryWithSQL(client, integrationDB)
+	cleanupResaleRows(t, []int64{user.ID}, nil, []int64{account.ID}, []int64{key.ID})
 
 	rate, buyer := 0.3, 0.75
 	logWithCost := &service.UsageLog{UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID, RequestID: "TEST_ONLY_" + uuid.NewString(),
@@ -146,6 +173,7 @@ func TestResaleConcurrentOldClientPUTKeepsPrice(t *testing.T) {
 	user := mustCreateUser(t, client, &service.User{Email: "resale-put-" + uuid.NewString() + "@example.invalid", PasswordHash: "TEST_ONLY"})
 	created := &service.APIKey{UserID: user.ID, Key: "TEST_ONLY_" + uuid.NewString(), Name: "resale", ResaleRate: decPtr(t, "0.3")}
 	require.NoError(t, repo.Create(ctx, created))
+	cleanupResaleRows(t, []int64{user.ID}, nil, nil, []int64{created.ID})
 
 	// Two forms loaded at the same version.
 	stale, err := repo.GetByID(ctx, created.ID)

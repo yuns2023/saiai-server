@@ -155,8 +155,10 @@ func (s *APIKeyService) SelectSmartSwitchGroup(ctx context.Context, key *APIKey,
 	refreshed.QuotaUsed = fresh.QuotaUsed
 	refreshed.Status = fresh.Status
 	refreshed.ExpiresAt = fresh.ExpiresAt
-	refreshed.ResaleRate = fresh.ResaleRate
 	refreshed.SmartSwitchPaygUsed = fresh.SmartSwitchPaygUsed
+	// The resale rate stays frozen at authentication (used by settlement); the
+	// fresh row only decides the resale mode for candidate filtering below.
+	resaleMode := fresh.ResaleRate != nil
 	refreshed.SmartSwitch = fresh.SmartSwitch.Clone()
 	key = &refreshed
 	// These guards apply to the identity, never to individual candidates.
@@ -243,7 +245,7 @@ func (s *APIKeyService) SelectSmartSwitchGroup(ctx context.Context, key *APIKey,
 		// A resale key may never land on a subscription group. An admin can turn
 		// a candidate into a subscription group after the policy was validated,
 		// so the candidate is skipped here at selection time as well.
-		if group.IsSubscriptionType() && key.IsResale() {
+		if group.IsSubscriptionType() && resaleMode {
 			skipped = append(skipped, "resale_group_unsupported")
 			continue
 		}
