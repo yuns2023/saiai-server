@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
@@ -14,12 +15,13 @@ import (
 // key returns found=true with rate=nil.
 func (r *usageLogRepository) GetAPIKeyResaleRate(ctx context.Context, apiKeyID int64) (*float64, bool, error) {
 	var rate sql.NullFloat64
-	err := r.db.QueryRowContext(ctx,
+	// Use the shared executor (not r.db) so a transactional or alternative
+	// executor cannot nil-panic; the caller fails closed (503) on any error.
+	err := scanSingleRow(ctx, r.sql,
 		"SELECT resale_rate FROM api_keys WHERE id = $1 AND deleted_at IS NULL",
-		apiKeyID,
-	).Scan(&rate)
+		[]any{apiKeyID}, &rate)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, nil
 		}
 		return nil, false, err

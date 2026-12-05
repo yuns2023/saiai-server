@@ -275,10 +275,14 @@ func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey
 	}
 
 	// A resale key may list only its buyer rows, and never with group_id or
-	// billing_type (owner-scoped filters), even if a cursor restored them.
+	// billing_type (owner-scoped filters) — whether sent as a parameter (any
+	// value, including an empty one) or restored from a cursor.
 	if resale {
 		q.ResaleOnly = true
-		if q.GroupID > 0 || q.BillingType != nil {
+		query := c.Request.URL.Query()
+		_, hasGroup := query["group_id"]
+		_, hasBilling := query["billing_type"]
+		if hasGroup || hasBilling || q.GroupID > 0 || q.BillingType != nil {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", errResaleViewNotAvailable)
 			return
 		}
