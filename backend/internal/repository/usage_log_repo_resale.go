@@ -1,0 +1,118 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+)
+
+// GetAPIKeyResaleRate reads an API key's current resale_rate authoritatively.
+// found=false means the key row is missing (soft-deleted or gone); an ordinary
+// key returns found=true with rate=nil.
+func (r *usageLogRepository) GetAPIKeyResaleRate(ctx context.Context, apiKeyID int64) (*float64, bool, error) {
+	var rate sql.NullFloat64
+	err := r.db.QueryRowContext(ctx,
+		"SELECT resale_rate FROM api_keys WHERE id = $1 AND deleted_at IS NULL",
+		apiKeyID,
+	).Scan(&rate)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if !rate.Valid {
+		return nil, true, nil
+	}
+	v := rate.Float64
+	return &v, true, nil
+}
+
+// resaleSummaryColumns are the buyer-facing aggregates every resale summary
+// query selects: request count, token sums, the sum of buyer_cost, and a flag
+// that any counted row had a null buyer_cost (its amount is unknown).
+const resaleSummaryColumns = `
+	COUNT(*),
+	COALESCE(SUM(input_tokens), 0),
+	COALESCE(SUM(output_tokens), 0),
+	COALESCE(SUM(cache_creation_tokens), 0),
+	COALESCE(SUM(cache_read_tokens), 0),
+	COALESCE(SUM(buyer_cost), 0),
+	COUNT(*) FILTER (WHERE buyer_cost IS NULL) > 0`
+
+func (r *usageLogRepository) resaleSummary(ctx context.Context, query string, args []any) (usagestats.ResaleBuyerSummary, error) {
+	var s usagestats.ResaleBuyerSummary
+	if err := scanSingleRow(ctx, r.sql, query, args,
+		&s.Requests,
+		&s.InputTokens,
+		&s.OutputTokens,
+		&s.CacheCreationTokens,
+		&s.CacheReadTokens,
+		&s.ActualCost,
+		&s.Partial,
+	); err != nil {
+		return s, err
+	}
+	s.TotalTokens = s.InputTokens + s.OutputTokens + s.CacheCreationTokens + s.CacheReadTokens
+	return s, nil
+}
+
+// GetAPIKeyResaleUsage returns a resale key's buyer-facing today / total /
+// range summaries and per-model stats, all over rows with a non-null
+// resale_rate and summing buyer_cost. No owner cost ever appears.
+func (r *usageLogRepository) GetAPIKeyResaleUsage(ctx context.Context, apiKeyID int64, startTime, endTime time.Time) (*usagestats.ResaleBuyerUsage, error) {
+	out := &usagestats.ResaleBuyerUsage{}
+	base := "FROM usage_logs WHERE api_key_id = $1 AND resale_rate IS NOT NULL"
+
+	total, err := r.resaleSummary(ctx, "SELECT "+resaleSummaryColumns+" "+base, []any{apiKeyID})
+	if err != nil {
+		return nil, err
+	}
+	out.Total = total
+
+	today, err := r.resaleSummary(ctx, "SELECT "+resaleSummaryColumns+" "+base+" AND created_at >= $2", []any{apiKeyID, timezone.Today()})
+	if err != nil {
+		return nil, err
+	}
+	out.Today = today
+
+	rng, err := r.resaleSummary(ctx, "SELECT "+resaleSummaryColumns+" "+base+" AND created_at >= $2 AND created_at < $3", []any{apiKeyID, startTime, endTime})
+	if err != nil {
+		return nil, err
+	}
+	out.Range = rng
+
+	rows, err := r.sql.QueryContext(ctx,
+		"SELECT model, "+resaleSummaryColumns+" "+base+
+			" AND created_at >= $2 AND created_at < $3 GROUP BY model ORDER BY SUM(buyer_cost) DESC NULLS LAST, COUNT(*) DESC",
+		apiKeyID, startTime, endTime)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var m usagestats.ResaleBuyerModelStat
+		var partial bool
+		if err := rows.Scan(
+			&m.Model,
+			&m.Requests,
+			&m.InputTokens,
+			&m.OutputTokens,
+			&m.CacheCreationTokens,
+			&m.CacheReadTokens,
+			&m.ActualCost,
+			&partial,
+		); err != nil {
+			return nil, err
+		}
+		m.TotalTokens = m.InputTokens + m.OutputTokens + m.CacheCreationTokens + m.CacheReadTokens
+		out.ModelStats = append(out.ModelStats, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

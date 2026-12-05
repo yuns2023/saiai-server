@@ -3232,6 +3232,9 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 	}
 	conditions, args = appendSessionIDWhereCondition(conditions, args, "session_id", filters.SessionID)
 	conditions, args = appendRequestTypeOrStreamWhereCondition(conditions, args, filters.RequestType, filters.Stream)
+	if filters.ResaleOnly {
+		conditions = append(conditions, "resale_rate IS NOT NULL")
+	}
 	if filters.BillingType != nil {
 		conditions = append(conditions, fmt.Sprintf("billing_type = $%d", len(args)+1))
 		args = append(args, int16(*filters.BillingType))
@@ -3979,6 +3982,9 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 	}
 	conditions, args = appendSessionIDWhereCondition(conditions, args, "session_id", filters.SessionID)
 	conditions, args = appendRequestTypeOrStreamWhereCondition(conditions, args, filters.RequestType, filters.Stream)
+	if filters.ResaleOnly {
+		conditions = append(conditions, "resale_rate IS NOT NULL")
+	}
 	if filters.BillingType != nil {
 		conditions = append(conditions, fmt.Sprintf("billing_type = $%d", len(args)+1))
 		args = append(args, int16(*filters.BillingType))

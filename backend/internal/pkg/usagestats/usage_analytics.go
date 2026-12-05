@@ -41,6 +41,10 @@ type UsageAnalyticsQuery struct {
 	// selects records without one; the two are mutually exclusive.
 	ReasoningEffort        string
 	ReasoningEffortMissing bool
+	// ResaleOnly restricts results to rows produced in resale mode
+	// (usage_logs.resale_rate IS NOT NULL) — the buyer-visible rows of a resale
+	// key.
+	ResaleOnly bool
 }
 
 // UsageAnalyticsMetrics are summed from recorded usage, never re-priced.

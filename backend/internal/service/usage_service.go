@@ -340,6 +340,26 @@ func (s *UsageService) GetAPIKeyDashboardStats(ctx context.Context, apiKeyID int
 	return stats, nil
 }
 
+// GetAPIKeyResaleRate reads an API key's current resale_rate authoritatively
+// (found=false when the key row is missing; rate=nil for an ordinary key).
+func (s *UsageService) GetAPIKeyResaleRate(ctx context.Context, apiKeyID int64) (*float64, bool, error) {
+	rate, found, err := s.usageRepo.GetAPIKeyResaleRate(ctx, apiKeyID)
+	if err != nil {
+		return nil, false, fmt.Errorf("get api key resale rate: %w", err)
+	}
+	return rate, found, nil
+}
+
+// GetAPIKeyResaleUsage returns a resale key's buyer-facing summaries and model
+// stats (computed from usage_logs.buyer_cost over resale rows).
+func (s *UsageService) GetAPIKeyResaleUsage(ctx context.Context, apiKeyID int64, startTime, endTime time.Time) (*usagestats.ResaleBuyerUsage, error) {
+	usage, err := s.usageRepo.GetAPIKeyResaleUsage(ctx, apiKeyID, startTime, endTime)
+	if err != nil {
+		return nil, fmt.Errorf("get api key resale usage: %w", err)
+	}
+	return usage, nil
+}
+
 // GetUserUsageTrendByUserID returns per-user usage trend.
 func (s *UsageService) GetUserUsageTrendByUserID(ctx context.Context, userID int64, startTime, endTime time.Time, granularity string) ([]usagestats.TrendDataPoint, error) {
 	trend, err := s.usageRepo.GetUserUsageTrendByUserID(ctx, userID, startTime, endTime, granularity)

@@ -84,7 +84,7 @@ func (h *GatewayHandler) usageView(c *gin.Context, apiKey *service.APIKey, subje
 	case usageViewAnalytics:
 		h.usageAnalyticsView(c, apiKey, subject)
 	case usageViewRecords:
-		h.usageRecordsView(c, apiKey, subject)
+		h.usageRecordsView(c, apiKey, subject, false)
 	default:
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "invalid view, use analytics or records")
 	}
@@ -203,7 +203,7 @@ func openUsageRecordsCursor(secret, token string) (usageRecordsCursor, error) {
 	return cur, nil
 }
 
-func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey, subject middleware2.AuthSubject) {
+func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, resale bool) {
 	secret := ""
 	if h.cfg != nil {
 		secret = h.cfg.JWT.Secret
@@ -274,6 +274,16 @@ func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey
 		}
 	}
 
+	// A resale key may list only its buyer rows, and never with group_id or
+	// billing_type (owner-scoped filters), even if a cursor restored them.
+	if resale {
+		q.ResaleOnly = true
+		if q.GroupID > 0 || q.BillingType != nil {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", errResaleViewNotAvailable)
+			return
+		}
+	}
+
 	logs, err := h.usageService.ListUserUsageRecordsPage(c.Request.Context(), q, after, limit+1)
 	if err != nil {
 		h.usageViewServiceError(c, err, usageViewRecords)
@@ -283,15 +293,22 @@ func (h *GatewayHandler) usageRecordsView(c *gin.Context, apiKey *service.APIKey
 	if hasMore {
 		logs = logs[:limit]
 	}
-	records := make([]publicUsageRecord, 0, len(logs))
-	for i, base := range publicKeyUsageRecords(logs) {
-		var effort *string
-		if logs[i].ReasoningEffort != nil {
-			if v := strings.ToLower(strings.TrimSpace(*logs[i].ReasoningEffort)); v != "" {
-				effort = &v
+	var records any
+	if resale {
+		// The buyer whitelist: buyer_cost as actual_cost, no owner cost.
+		records = resaleBuyerRecords(logs)
+	} else {
+		rows := make([]publicUsageRecord, 0, len(logs))
+		for i, base := range publicKeyUsageRecords(logs) {
+			var effort *string
+			if logs[i].ReasoningEffort != nil {
+				if v := strings.ToLower(strings.TrimSpace(*logs[i].ReasoningEffort)); v != "" {
+					effort = &v
+				}
 			}
+			rows = append(rows, publicUsageRecord{publicKeyUsageRecord: base, ReasoningEffort: effort})
 		}
-		records = append(records, publicUsageRecord{publicKeyUsageRecord: base, ReasoningEffort: effort})
+		records = rows
 	}
 
 	var next *string

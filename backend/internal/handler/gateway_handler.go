@@ -1739,6 +1739,23 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 		return
 	}
 
+	// A resale key shows only buyer-facing amounts. The resale mode is decided
+	// from the authoritative store (not the possibly stale auth snapshot) so a
+	// cache miss can never fall back to the owner-facing response and leak the
+	// owner's balance. The snapshot mode is immutable, so only a key the
+	// snapshot already flags as resale needs the authoritative read.
+	if apiKey.ResaleRate != nil && h.usageService != nil {
+		rate, found, err := h.usageService.GetAPIKeyResaleRate(c.Request.Context(), apiKey.ID)
+		if err != nil || !found {
+			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "usage data is unavailable")
+			return
+		}
+		if rate != nil {
+			h.resaleUsage(c, apiKey, subject)
+			return
+		}
+	}
+
 	if h.usageView(c, apiKey, subject) {
 		return
 	}

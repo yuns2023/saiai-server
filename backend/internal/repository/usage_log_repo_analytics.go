@@ -224,6 +224,9 @@ func usageAnalyticsWhere(q usagestats.UsageAnalyticsQuery) (string, []any) {
 		args = append(args, q.Model)
 		where += fmt.Sprintf(" AND model = $%d", len(args))
 	}
+	if q.ResaleOnly {
+		where += " AND resale_rate IS NOT NULL"
+	}
 	if q.BillingType != nil {
 		args = append(args, int16(*q.BillingType))
 		where += fmt.Sprintf(" AND billing_type = $%d", len(args))
