@@ -82,8 +82,8 @@ func TestMarketEarningsHandlerJSONAndOwnerScope(t *testing.T) {
 	w := httptest.NewRecorder()
 	newEarningsRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/hosted/earnings", nil))
 	data := earningsData(t, w)
-	require.Equal(t, []string{"as_of", "available", "converted_total", "frozen", "min_convert"}, jsonKeys(t, data))
-	require.JSONEq(t, `{"frozen":"1.2","available":"3.5","converted_total":"2","min_convert":"2.5","as_of":"2027-01-15T08:00:00Z"}`, string(data))
+	require.Equal(t, []string{"as_of", "available", "converted_total", "frozen", "min_convert", "payout_total"}, jsonKeys(t, data))
+	require.JSONEq(t, `{"frozen":"1.2","available":"3.5","converted_total":"2","min_convert":"2.5","as_of":"2027-01-15T08:00:00Z","payout_total":"0"}`, string(data))
 
 	w = httptest.NewRecorder()
 	newEarningsRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/hosted/earnings/entries?cursor=50&limit=1", nil))
@@ -98,7 +98,7 @@ func TestMarketEarningsHandlerJSONAndOwnerScope(t *testing.T) {
 	require.Equal(t, int64(9), *page.NextCursor)
 	// No buyer, key, request, charged amount, cap or ledger references for
 	// owners; the sale's locked ask (free pricing) is a decimal string.
-	require.Equal(t, []string{"account_id", "amount", "ask_rate", "available_at", "created_at", "id", "kind", "model", "status"}, jsonKeys(t, page.Items[0]))
+	require.Equal(t, []string{"account_id", "amount", "ask_rate", "available_at", "created_at", "id", "kind", "model", "payout_request_id", "status"}, jsonKeys(t, page.Items[0]))
 	require.Contains(t, string(page.Items[0]), `"ask_rate":"0.35"`)
 	require.NotContains(t, string(page.Items[0]), "cap")
 

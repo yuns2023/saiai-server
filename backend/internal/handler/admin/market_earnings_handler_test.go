@@ -95,7 +95,7 @@ func TestAdminMarketEarningsHandlerJSON(t *testing.T) {
 		Items []json.RawMessage `json:"items"`
 	}
 	require.NoError(t, json.Unmarshal(data, &page))
-	require.Equal(t, []string{"accrued_total", "available", "converted_total", "email", "frozen", "owner_user_id", "reversed_total"}, adminKeys(t, page.Items[0]))
+	require.Equal(t, []string{"accrued_total", "available", "converted_total", "email", "frozen", "owner_user_id", "payout_total", "reversed_total"}, adminKeys(t, page.Items[0]))
 
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/market/earnings/entries?owner_user_id=7&limit=5", nil))
@@ -105,7 +105,7 @@ func TestAdminMarketEarningsHandlerJSON(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(data, &entries))
 	require.Equal(t, []string{"account_id", "admin_user_id", "amount", "ask_rate", "available_at", "convert_request_id", "created_at", "id", "kind",
-		"model", "note", "owner_user_id", "reverses_entry_id", "settlement_event_id", "status"}, adminKeys(t, entries.Items[0]))
+		"model", "note", "owner_user_id", "payout_request_id", "reverses_entry_id", "settlement_event_id", "status"}, adminKeys(t, entries.Items[0]))
 	require.Equal(t, []int64{7}, repo.listed)
 
 	w = httptest.NewRecorder()

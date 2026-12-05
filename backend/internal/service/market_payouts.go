@@ -1,0 +1,371 @@
+package service
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/chain"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/shopspring/decimal"
+)
+
+// Owner payouts (号主提现), BE-1: payout destinations, the payout request /
+// cancel data path and the balance formula. No signing and no chain
+// sending; see migrations/141_owner_payouts.sql for the persistence
+// contract shared with the payer (BE-2).
+//
+// Ledger: a request debits a payout entry (< 0) in the same transaction
+// that stores the request and reserves the site-wide daily quota; a
+// cancellation (queued only) credits one payout_refund entry and releases
+// the quota in one transaction. At database time t:
+//
+//	available = Σ accrue/reverse(available_at ≤ t) + Σ convert + Σ payout + Σ payout_refund
+//	frozen    = Σ accrue/reverse(available_at > t)            (unchanged)
+//
+// Create (owner): READ COMMITTED; wallet FOR UPDATE → t → idempotency by
+// (owner, request_id): same normalized payload (network, asset, requested
+// amount) = the original request, other payload = conflict → amount ("all"
+// floors available to cents) → minimum / maximum → available → owner active
+// → usable destination version (usable_at ≤ t, not revoked) → no other
+// open request → daily cap (UTC day of t, all networks and assets) → payout
+// entry + request + quota reservation.
+//
+// HTTP: every entry point that would create a payout debit hard-returns
+// ErrOwnerPayoutNotAvailable in BE-1 (a code decision, not the
+// owner_payout_enabled setting); destinations, listing and cancel work.
+
+// Payout networks and assets (chain.MainnetAssets only).
+const (
+	OwnerPayoutNetworkArbitrum = string(chain.ArbitrumOne)
+	OwnerPayoutNetworkSolana   = string(chain.SolanaMainnet)
+
+	// Request statuses (owner_payout_requests.status).
+	OwnerPayoutStatusQueued     = "queued"
+	OwnerPayoutStatusReserved   = "reserved"
+	OwnerPayoutStatusSigned     = "signed"
+	OwnerPayoutStatusConfirming = "confirming"
+	OwnerPayoutStatusReview     = "review"
+	OwnerPayoutStatusPaid       = "paid"
+	OwnerPayoutStatusRefunded   = "refunded"
+	OwnerPayoutStatusCancelled  = "cancelled"
+
+	// Ledger entry statuses of payout rows (GET earnings/entries).
+	OwnerEarningStatusPayoutPending = "payout_pending"
+	OwnerEarningStatusPaid          = "paid"
+	OwnerEarningStatusRefunded      = "refunded"
+	OwnerEarningStatusRefund        = "refund"
+
+	// OwnerPayoutRequestedAll is the requested amount of "withdraw all".
+	OwnerPayoutRequestedAll = "all"
+
+	// OwnerPayoutMaxCents bounds one request (DB CHECK).
+	OwnerPayoutMaxCents = 100000000
+	// OwnerPayoutUnitsPerCent: USDC / USDT have 6 decimals.
+	OwnerPayoutUnitsPerCent = 10000
+
+	OwnerPayoutListMaxLimit     = 100
+	OwnerPayoutListDefaultLimit = 20
+)
+
+// Settings (defaults in code; rows are not seeded).
+const (
+	SettingKeyOwnerPayoutEnabled     = "owner_payout_enabled"
+	SettingKeyOwnerPayoutMinUSD      = "owner_payout_min_usd"
+	SettingKeyOwnerPayoutMaxUSD      = "owner_payout_max_usd"
+	SettingKeyOwnerPayoutDailyCapUSD = "owner_payout_daily_cap_usd"
+)
+
+var (
+	DefaultOwnerPayoutMinUSD      = decimal.NewFromInt(10)
+	DefaultOwnerPayoutMaxUSD      = decimal.NewFromInt(200)
+	DefaultOwnerPayoutDailyCapUSD = decimal.NewFromInt(300)
+	ownerPayoutSettingFloor       = decimal.RequireFromString("0.01")
+	ownerPayoutSettingCeiling     = decimal.NewFromInt(100000)
+)
+
+var (
+	ErrOwnerPayoutUnavailable      = infraerrors.ServiceUnavailable("OWNER_PAYOUT_UNAVAILABLE", "owner payouts are unavailable")
+	ErrOwnerPayoutNotAvailable     = infraerrors.Forbidden("OWNER_PAYOUT_NOT_AVAILABLE", "payout requests are not open yet")
+	ErrOwnerPayoutInvalidAsset     = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_ASSET", "network must be arbitrum-one or solana-mainnet and asset USDC or USDT")
+	ErrOwnerPayoutInvalidAddress   = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_ADDRESS", "the address is not a valid address of this network")
+	ErrOwnerPayoutAddressChecksum  = infraerrors.BadRequest("OWNER_PAYOUT_ADDRESS_CHECKSUM", "the address mixes upper and lower case but fails its EIP-55 checksum; paste it again exactly as your wallet shows it")
+	ErrOwnerPayoutAddressForbidden = infraerrors.BadRequest("OWNER_PAYOUT_ADDRESS_FORBIDDEN", "this address cannot receive payouts (zero address, token contract, mint or program)")
+	ErrOwnerPayoutAddressNotWallet = infraerrors.BadRequest("OWNER_PAYOUT_ADDRESS_NOT_WALLET", "the address is not a wallet address (token account, mint, program or program-derived address)")
+	ErrOwnerPayoutTokenAccountMiss = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_MISSING", "this wallet has no token account for the asset yet; receive any amount of it first, or use Arbitrum One")
+	ErrOwnerPayoutTokenAccountBad  = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_INVALID", "the wallet's token account for the asset is not a valid token account")
+	ErrOwnerPayoutTokenAccountFrzn = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_FROZEN", "the wallet's token account for the asset is frozen")
+	ErrOwnerPayoutChainUnavailable = infraerrors.ServiceUnavailable("OWNER_PAYOUT_CHAIN_UNAVAILABLE", "the address cannot be checked on chain right now; try again later")
+	ErrOwnerPayoutPasswordNotSet   = infraerrors.BadRequest("OWNER_PAYOUT_PASSWORD_NOT_SET", "set an account password first (use password reset if you signed up with a third-party login)")
+	ErrOwnerPayoutTOTPRequired     = infraerrors.BadRequest("OWNER_PAYOUT_TOTP_REQUIRED", "your two-factor code is required")
+	ErrOwnerPayoutNoDestination    = infraerrors.NotFound("OWNER_PAYOUT_NO_DESTINATION", "no payout address is set for this network and asset")
+	ErrOwnerPayoutDestChanged      = infraerrors.Conflict("OWNER_PAYOUT_DESTINATION_CHANGED", "the payout address changed while the request was checked; try again")
+	ErrOwnerPayoutCooling          = infraerrors.Conflict("OWNER_PAYOUT_DESTINATION_COOLING", "a new payout address can be used 24 hours after it was set")
+	ErrOwnerPayoutInvalidAmount    = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_AMOUNT", "amount must be \"all\" or a positive number with at most 2 decimal places")
+	ErrOwnerPayoutInvalidRequestID = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_REQUEST_ID", "request_id must be a UUID")
+	ErrOwnerPayoutBelowMinimum     = infraerrors.BadRequest("OWNER_PAYOUT_BELOW_MINIMUM", "amount is below the minimum payout")
+	ErrOwnerPayoutAboveMaximum     = infraerrors.BadRequest("OWNER_PAYOUT_ABOVE_MAXIMUM", "amount is above the maximum payout")
+	ErrOwnerPayoutInsufficient     = infraerrors.Conflict("OWNER_PAYOUT_INSUFFICIENT", "amount exceeds the available earnings")
+	ErrOwnerPayoutConflict         = infraerrors.Conflict("OWNER_PAYOUT_REQUEST_CONFLICT", "request_id was already used with a different network, asset or amount")
+	ErrOwnerPayoutOpenRequest      = infraerrors.Conflict("OWNER_PAYOUT_OPEN_REQUEST", "you already have a payout in progress")
+	ErrOwnerPayoutDailyCap         = infraerrors.Conflict("OWNER_PAYOUT_DAILY_CAP", "today's site-wide payout limit (UTC day) is reached; try a smaller amount or tomorrow")
+	ErrOwnerPayoutOwnerDisabled    = infraerrors.Forbidden("OWNER_PAYOUT_OWNER_DISABLED", "your account cannot request payouts")
+	ErrOwnerPayoutNotFound         = infraerrors.NotFound("OWNER_PAYOUT_NOT_FOUND", "payout request not found")
+	ErrOwnerPayoutNetworkFrozen    = infraerrors.Conflict("OWNER_PAYOUT_NETWORK_FROZEN", "payouts on this network are frozen for reconciliation; try again later")
+	ErrOwnerPayoutNotCancellable   = infraerrors.Conflict("OWNER_PAYOUT_NOT_CANCELLABLE", "the payout is already being processed and can no longer be cancelled")
+	ErrOwnerPayoutInvalidQuery     = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_QUERY", "invalid cursor, limit, owner or status")
+	ErrOwnerPayoutInvalidSettings  = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_SETTINGS", "amounts must be 0.01–100000 with at most 2 decimals and min ≤ max ≤ daily cap")
+)
+
+// OwnerPayoutSettings is the parsed settings block.
+type OwnerPayoutSettings struct {
+	// Enabled: the payer master switch (BE-2); BE-1 never reads it to open
+	// requests.
+	Enabled     bool            `json:"enabled"`
+	MinUSD      decimal.Decimal `json:"min_usd"`
+	MaxUSD      decimal.Decimal `json:"max_usd"`
+	DailyCapUSD decimal.Decimal `json:"daily_cap_usd"`
+}
+
+func OwnerPayoutSettingKeys() []string {
+	return []string{SettingKeyOwnerPayoutEnabled, SettingKeyOwnerPayoutMinUSD, SettingKeyOwnerPayoutMaxUSD, SettingKeyOwnerPayoutDailyCapUSD}
+}
+
+func validOwnerPayoutSettingAmount(v decimal.Decimal) bool {
+	return !v.LessThan(ownerPayoutSettingFloor) && !v.GreaterThan(ownerPayoutSettingCeiling) && v.Equal(v.Truncate(2))
+}
+
+// ParseOwnerPayoutSettings: a missing or invalid value means its default.
+func ParseOwnerPayoutSettings(values map[string]string) OwnerPayoutSettings {
+	out := OwnerPayoutSettings{
+		Enabled:     values[SettingKeyOwnerPayoutEnabled] == "true",
+		MinUSD:      DefaultOwnerPayoutMinUSD,
+		MaxUSD:      DefaultOwnerPayoutMaxUSD,
+		DailyCapUSD: DefaultOwnerPayoutDailyCapUSD,
+	}
+	for _, f := range []struct {
+		key string
+		dst *decimal.Decimal
+	}{{SettingKeyOwnerPayoutMinUSD, &out.MinUSD}, {SettingKeyOwnerPayoutMaxUSD, &out.MaxUSD}, {SettingKeyOwnerPayoutDailyCapUSD, &out.DailyCapUSD}} {
+		if v, err := decimal.NewFromString(strings.TrimSpace(values[f.key])); err == nil && validOwnerPayoutSettingAmount(v) {
+			*f.dst = v
+		}
+	}
+	return out
+}
+
+// Validate checks an admin update: each amount 0.01–100000 with ≤ 2
+// decimals, min ≤ max ≤ daily cap.
+func (s OwnerPayoutSettings) Validate() error {
+	for _, v := range []decimal.Decimal{s.MinUSD, s.MaxUSD, s.DailyCapUSD} {
+		if !validOwnerPayoutSettingAmount(v) {
+			return ErrOwnerPayoutInvalidSettings
+		}
+	}
+	if s.MinUSD.GreaterThan(s.MaxUSD) || s.MaxUSD.GreaterThan(s.DailyCapUSD) {
+		return ErrOwnerPayoutInvalidSettings
+	}
+	return nil
+}
+
+// OwnerPayoutCents converts a ≤ 2-decimal USD amount to cents.
+func OwnerPayoutCents(usd decimal.Decimal) int64 {
+	return usd.Mul(decimal.NewFromInt(100)).Floor().IntPart()
+}
+
+// OwnerPayoutFloorCents floors an available balance to whole cents
+// ("withdraw all"); never rounds up, 0 for a non-positive balance.
+func OwnerPayoutFloorCents(available decimal.Decimal) int64 {
+	if !available.IsPositive() {
+		return 0
+	}
+	return available.Mul(decimal.NewFromInt(100)).Floor().IntPart()
+}
+
+// OwnerPayoutCentsDecimal is cents / 100.
+func OwnerPayoutCentsDecimal(cents int64) decimal.Decimal {
+	return decimal.New(cents, -2)
+}
+
+// OwnerPayoutAmount is a parsed amount: All, or Cents > 0.
+type OwnerPayoutAmount struct {
+	All   bool
+	Cents int64
+}
+
+// Requested is the normalized idempotency payload of the amount.
+func (a OwnerPayoutAmount) Requested() string {
+	if a.All {
+		return OwnerPayoutRequestedAll
+	}
+	return decimal.NewFromInt(a.Cents).String()
+}
+
+// ParseOwnerPayoutAmount accepts "all" or a plain positive decimal with at
+// most 2 decimal places; more digits are rejected, never rounded.
+func ParseOwnerPayoutAmount(raw string) (OwnerPayoutAmount, error) {
+	s := strings.TrimSpace(raw)
+	if strings.EqualFold(s, OwnerPayoutRequestedAll) {
+		return OwnerPayoutAmount{All: true}, nil
+	}
+	if s == "" || len(s) > maxRedeemPurchaseAmountChars || !redeemPurchaseAmountRe.MatchString(s) {
+		return OwnerPayoutAmount{}, ErrOwnerPayoutInvalidAmount
+	}
+	d, err := decimal.NewFromString(s)
+	if err != nil || !d.IsPositive() {
+		return OwnerPayoutAmount{}, ErrOwnerPayoutInvalidAmount
+	}
+	cents := d.Mul(decimal.NewFromInt(100))
+	if !cents.Equal(cents.Truncate(0)) || cents.GreaterThan(decimal.NewFromInt(OwnerPayoutMaxCents)) {
+		return OwnerPayoutAmount{}, ErrOwnerPayoutInvalidAmount
+	}
+	return OwnerPayoutAmount{Cents: cents.IntPart()}, nil
+}
+
+// OwnerPayoutAsset finds a whitelisted payout asset.
+func OwnerPayoutAsset(network, asset string) (chain.Asset, bool) {
+	for _, a := range chain.MainnetAssets() {
+		if string(a.Network) == network && a.Symbol == asset {
+			return a, true
+		}
+	}
+	return chain.Asset{}, false
+}
+
+// OwnerPayoutDestination is one immutable address version.
+type OwnerPayoutDestination struct {
+	ID           int64      `json:"id"`
+	UserID       int64      `json:"user_id"`
+	Network      string     `json:"network"`
+	Asset        string     `json:"asset"`
+	Address      string     `json:"address"`
+	TokenAccount *string    `json:"token_account"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UsableAt     time.Time  `json:"usable_at"`
+	RevokedAt    *time.Time `json:"revoked_at"`
+}
+
+// OwnerPayoutDestinationInput is a validated new version.
+type OwnerPayoutDestinationInput struct {
+	UserID       int64
+	Network      string
+	Asset        string
+	Address      string
+	TokenAccount *string
+}
+
+// OwnerPayoutCreateInput is a validated request. DestinationID is the
+// address version the service checked (Solana: wallet and ATA on chain);
+// the repository rejects the request when the current version differs.
+type OwnerPayoutCreateInput struct {
+	OwnerUserID   int64
+	RequestID     string
+	Network       string
+	Asset         string
+	Amount        OwnerPayoutAmount
+	DestinationID int64
+}
+
+// SamePayload reports whether a stored request has this input's normalized
+// idempotency payload (network, asset, requested amount).
+func (in OwnerPayoutCreateInput) SamePayload(r *OwnerPayoutRequest) bool {
+	return r.Network == in.Network && r.Asset == in.Asset && r.RequestedAmount == in.Amount.Requested()
+}
+
+// OwnerPayoutRequest is one stored request (admin shape).
+type OwnerPayoutRequest struct {
+	ID              int64           `json:"id"`
+	OwnerUserID     int64           `json:"owner_user_id"`
+	OwnerEmail      string          `json:"owner_email,omitempty"`
+	RequestID       string          `json:"request_id"`
+	RequestedAmount string          `json:"requested_amount"`
+	DestinationID   int64           `json:"destination_id"`
+	Network         string          `json:"network"`
+	Asset           string          `json:"asset"`
+	AssetContract   string          `json:"asset_contract"`
+	Address         string          `json:"address"`
+	TokenAccount    *string         `json:"token_account"`
+	AmountCents     int64           `json:"amount_cents"`
+	AmountUnits     int64           `json:"amount_units"`
+	Amount          decimal.Decimal `json:"-"`
+	AmountText      string          `json:"amount"`
+	Status          string          `json:"status"`
+	IntentVersion   int             `json:"intent_version"`
+	ClaimVersion    int64           `json:"claim_version"`
+	PayerAddress    *string         `json:"payer_address"`
+	KeyVersion      *int            `json:"key_version"`
+	QuotaDay        string          `json:"quota_day"`
+	ClaimedQuotaDay *string         `json:"claimed_quota_day"`
+	QuotaState      string          `json:"quota_state"`
+	PayoutEntryID   int64           `json:"payout_entry_id"`
+	RefundEntryID   *int64          `json:"refund_entry_id"`
+	FinalTxID       *string         `json:"final_tx_id"`
+	FeeNativeUnits  *string         `json:"fee_native_units"`
+	FeeAsset        *string         `json:"fee_asset"`
+	FeeUSD          *string         `json:"fee_usd"`
+	StatusReason    *string         `json:"status_reason"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+	PaidAt          *time.Time      `json:"paid_at"`
+	RefundedAt      *time.Time      `json:"refunded_at"`
+	CancelledAt     *time.Time      `json:"cancelled_at"`
+	// Replayed: an idempotent repeat returned the original (create) or the
+	// request was already cancelled (cancel).
+	Replayed bool `json:"replayed"`
+}
+
+// OwnerPayoutRequestQuery pages requests (keyset by id, newest first).
+// OwnerUserID 0 = every owner (admin); Status "" = any.
+type OwnerPayoutRequestQuery struct {
+	OwnerUserID int64
+	Status      string
+	BeforeID    int64
+	Limit       int
+}
+
+// OwnerPayoutDestinationQuery pages address versions (admin; includes
+// revoked versions). OwnerUserID 0 = every owner.
+type OwnerPayoutDestinationQuery struct {
+	OwnerUserID int64
+	BeforeID    int64
+	Limit       int
+}
+
+// OwnerPayoutRepository is the payout store (see the repository for the
+// transaction shapes).
+type OwnerPayoutRepository interface {
+	// CurrentDestinations returns the unrevoked versions of the user and the
+	// database time.
+	CurrentDestinations(ctx context.Context, userID int64) ([]OwnerPayoutDestination, time.Time, error)
+	// SetDestination revokes the current version of (user, network, asset)
+	// if any and inserts the new one, under the owner's wallet lock. Returns
+	// the new version and the revoked one (nil if none).
+	SetDestination(ctx context.Context, in OwnerPayoutDestinationInput) (*OwnerPayoutDestination, *OwnerPayoutDestination, error)
+	// RevokeDestination revokes the current version (ErrOwnerPayoutNoDestination
+	// when none).
+	RevokeDestination(ctx context.Context, userID int64, network, asset string) (*OwnerPayoutDestination, error)
+	// CurrentDestination returns the unrevoked version of (user, network,
+	// asset) (ErrOwnerPayoutNoDestination when none).
+	CurrentDestination(ctx context.Context, userID int64, network, asset string) (*OwnerPayoutDestination, error)
+	// GetPayoutRequestByKey returns the owner's request with this
+	// idempotency key (ErrOwnerPayoutNotFound when none).
+	GetPayoutRequestByKey(ctx context.Context, ownerUserID int64, requestID string) (*OwnerPayoutRequest, error)
+	CreatePayoutRequest(ctx context.Context, in OwnerPayoutCreateInput) (*OwnerPayoutRequest, error)
+	// UpdatePayoutSettings writes the settings rows and, when
+	// owner_payout_enabled changes, bumps every chain state_version in the
+	// same transaction.
+	UpdatePayoutSettings(ctx context.Context, values map[string]string) error
+	CancelPayoutRequest(ctx context.Context, ownerUserID, requestID int64) (*OwnerPayoutRequest, error)
+	ListPayoutRequests(ctx context.Context, q OwnerPayoutRequestQuery) ([]OwnerPayoutRequest, error)
+	ListDestinationVersions(ctx context.Context, q OwnerPayoutDestinationQuery) ([]OwnerPayoutDestination, error)
+}
+
+// IsOwnerPayoutStatus reports a known request status.
+func IsOwnerPayoutStatus(s string) bool {
+	switch s {
+	case OwnerPayoutStatusQueued, OwnerPayoutStatusReserved, OwnerPayoutStatusSigned, OwnerPayoutStatusConfirming,
+		OwnerPayoutStatusReview, OwnerPayoutStatusPaid, OwnerPayoutStatusRefunded, OwnerPayoutStatusCancelled:
+		return true
+	}
+	return false
+}

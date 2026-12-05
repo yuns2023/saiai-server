@@ -76,6 +76,14 @@ func RegisterUserRoutes(
 			hosted.GET("/earnings/entries", h.MarketEarnings.Entries)
 			hosted.GET("/earnings/daily", h.MarketEarnings.Daily)
 			hosted.POST("/earnings/convert", h.MarketEarnings.Convert)
+			// 号主提现（BE-1：地址、列表、撤销可用；创建提现在代码里关闭）
+			hosted.GET("/payouts/config", h.MarketPayouts.Config)
+			hosted.GET("/payouts/destinations", h.MarketPayouts.Destinations)
+			hosted.PUT("/payouts/destinations", h.MarketPayouts.SetDestination)
+			hosted.POST("/payouts/destinations/revoke", h.MarketPayouts.RevokeDestination)
+			hosted.GET("/payouts", h.MarketPayouts.List)
+			hosted.POST("/payouts", h.MarketPayouts.Create)
+			hosted.POST("/payouts/:id/cancel", h.MarketPayouts.Cancel)
 			// 自助上号（开关 hosted_self_onboard_enabled）
 			hosted.GET("/self-onboard/config", h.HostedSelfOnboard.Config)
 			hosted.POST("/applications/auth-url", h.HostedSelfOnboard.CreateAuthURL)
