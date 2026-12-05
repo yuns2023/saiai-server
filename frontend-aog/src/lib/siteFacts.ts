@@ -18,5 +18,25 @@ export const OWNER_SHARE_PERCENT = 100 - PLATFORM_CUT_PERCENT
 /** Days owner earnings are held before they can move to balance (`market_earning_freeze_days`). */
 export const EARNING_FREEZE_DAYS = 7
 
+/**
+ * Owner ask range on the buyer tiers (Pro/Standard, Max/Premium, Ultra), as a
+ * percentage of the official list price. Mirrors the groups' market_ask_min /
+ * market_ask_max (0.03 / 0.30 on ccyou since 2026-11-29). Not in the public
+ * settings; the logged-in key form reads the live range from the group.
+ */
+export const ASK_MIN_PERCENT = 3
+export const ASK_MAX_PERCENT = 30
+
+/** List-price amount used in the landing price example (USD). */
+export const PRICE_EXAMPLE_LIST_USD = 100
+
+/**
+ * Model multiplier for Fable models on the tiers that serve them (groups'
+ * model_rate_multipliers {"claude-fable-*": 2.5} since 2026-12-05). The
+ * logged-in pages show the live value from the group; this is for the
+ * signed-out landing page only.
+ */
+export const FABLE_RATE_MULTIPLIER = 2.5
+
 /** Date the public Terms were last revised (ISO, shown as-is). */
 export const TERMS_LAST_UPDATED = '2026-12-05'
