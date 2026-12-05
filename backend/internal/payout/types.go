@@ -57,6 +57,9 @@ const (
 	AttemptSucceeded = "succeeded"
 	AttemptFailed    = "failed"
 	AttemptExpired   = "expired"
+	// AttemptAbsentProven is never produced by this payer (v1): it needs
+	// positive evidence that the signature never landed.
+	AttemptAbsentProven = "absent_proven"
 )
 
 // Setting keys read by the payer (defaults mirror service.ParseOwnerPayoutSettings).
@@ -124,9 +127,11 @@ type Attempt struct {
 	LastBroadcastAt      *time.Time
 }
 
-// Final reports a frozen attempt outcome.
+// Final reports a frozen attempt outcome. expired (Solana: history
+// unknown) is not final: it is still tracked and may become succeeded,
+// failed or absent_proven; it never unlocks a refund or a new attempt.
 func (a Attempt) Final() bool {
-	return a.State == AttemptSucceeded || a.State == AttemptFailed || a.State == AttemptExpired
+	return a.State == AttemptSucceeded || a.State == AttemptFailed || a.State == AttemptAbsentProven
 }
 
 // PayerKey is the configured hot wallet of one network (public part only).

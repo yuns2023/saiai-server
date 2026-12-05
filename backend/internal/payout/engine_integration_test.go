@@ -105,6 +105,19 @@ func (f *fixture) exec(q string, args ...any) {
 	require.NoError(f.t, err, q)
 }
 
+// replica runs one statement with triggers bypassed (fixture surgery).
+func (f *fixture) replica(q string, args ...any) {
+	f.t.Helper()
+	tx, err := testDB.BeginTx(f.ctx, nil)
+	require.NoError(f.t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(f.ctx, "SET LOCAL session_replication_role = replica")
+	require.NoError(f.t, err)
+	_, err = tx.ExecContext(f.ctx, q, args...)
+	require.NoError(f.t, err, q)
+	require.NoError(f.t, tx.Commit())
+}
+
 func (f *fixture) setting(k, v string) {
 	f.exec(`INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, k, v)
 }
@@ -303,7 +316,7 @@ func (fakeVerifier) Verify(raw []byte, want payout.TxPlan) (payout.Verified, err
 		got.AmountUnits != want.AmountUnits || got.Nonce != want.Nonce || got.Blockhash != want.Blockhash || got.RequestID != want.RequestID {
 		return payout.Verified{}, errors.New("fake verify: mismatch")
 	}
-	v := payout.Verified{MaxFeeNative: big.NewInt(1000)}
+	v := payout.Verified{MaxFeeNative: big.NewInt(100_000)}
 	if want.Network == payout.NetworkArbitrum {
 		h := sha256.Sum256(raw)
 		v.TxID = "0x" + hex.EncodeToString(h[:])
@@ -535,7 +548,7 @@ func TestStoreTwoPayersRaceExactlyOneSigns(t *testing.T) {
 			<-start2
 			h := sha256.Sum256([]byte(fmt.Sprint("bytes-", k)))
 			_, err := f.store.PersistSigned(f.ctx, payout.PersistInput{Request: *r, Intent: *it, Key: key,
-				TxID: "0x" + hex.EncodeToString(h[:]), SignedTx: []byte(fmt.Sprint("bytes-", k))})
+				TxID: "0x" + hex.EncodeToString(h[:]), SignedTx: []byte(fmt.Sprint("bytes-", k)), MaxFeeNative: big.NewInt(1)})
 			errs <- err
 		}(k)
 	}
@@ -667,6 +680,11 @@ func TestEngineSolanaExpiredUnknownStaysReview(t *testing.T) {
 	require.Equal(t, 1, s.count())
 	require.Equal(t, payout.StatusReview, f.req(id).Status)
 	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_attempts`))
+	require.Len(t, c.sent(), 1, "an expired attempt is never rebroadcast")
+	// expired is not final: a later finalized success still settles it.
+	c.outcome = exact(5000)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(id).Status)
 
 	// Signature found after all (late status) → paid on a fresh request.
 	f2 := newFixture(t)
@@ -796,7 +814,7 @@ func TestEngineDailyCapAndGasBudget(t *testing.T) {
 	e2.Step(f2.ctx)
 	require.Equal(t, payout.StatusPaid, f2.req(id2).Status)
 	id3 := f2.request(payout.NetworkSolana, 1500, 0)
-	setup := payout.NetworkSetup{Chain: c2, Signer: solSigner(), Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(1_000_000), MaxDailyAttempts: 1, FeeAsset: "SOL"}
+	setup := payout.NetworkSetup{Chain: c2, Signer: solSigner(), Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(100_000), MaxDailyAttempts: 1, FeeAsset: "SOL"}
 	e3 := payout.NewEngine(f2.store, nil, payout.Config{StaleClaim: time.Nanosecond, Logf: t.Logf}, map[string]payout.NetworkSetup{payout.NetworkSolana: setup})
 	e3.Step(f2.ctx)
 	r3 := f2.req(id3)
@@ -834,8 +852,8 @@ func TestEngineDestinationIsHotWalletRejected(t *testing.T) {
 	id := f.request(payout.NetworkArbitrum, 1500, 0)
 	// Point the payer key at the destination address (simulates the hot
 	// wallet being entered as a payout address).
-	f.exec(`DELETE FROM owner_payout_payer_keys WHERE network = 'arbitrum-one'`)
-	f.exec(`DELETE FROM owner_payout_evm_senders`)
+	f.replica(`DELETE FROM owner_payout_payer_keys WHERE network = 'arbitrum-one'`)
+	f.replica(`DELETE FROM owner_payout_evm_senders`)
 	dest := lowerHex(evmDest)
 	f.exec(`INSERT INTO owner_payout_payer_keys (network, key_version, public_key) VALUES ('arbitrum-one', 1, $1)`, dest)
 	f.exec(`INSERT INTO owner_payout_evm_senders (chain_id, sender, next_nonce) VALUES (42161, $1, 7)`, dest)
@@ -1004,4 +1022,17 @@ func TestEngineHardCeilings(t *testing.T) {
 	require.Equal(t, payout.StatusQueued, r2.Status)
 	require.Contains(t, r2.StatusReason, "daily")
 	require.Equal(t, 0, ss.count())
+}
+
+func TestEngineFeeAboveSignedMaxFreezes(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkArbitrum, 1500, 0)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_attempts WHERE max_fee_native_units = 100000`))
+	c.outcome = exact(100_001)
+	e.Step(f.ctx)
+	require.NotEqual(t, payout.StatusPaid, f.req(id).Status)
+	require.True(t, f.frozen(payout.NetworkArbitrum))
 }

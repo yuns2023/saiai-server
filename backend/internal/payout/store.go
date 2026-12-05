@@ -36,7 +36,7 @@ var (
 	ErrGateClosed = errors.New("payout: signing is not authorized (disabled, paused, frozen or key changed)")
 	// ErrDailyCap: the site-wide UTC daily cap has no room for the request.
 	ErrDailyCap = errors.New("payout: the site-wide daily cap (UTC day) is reached")
-	// ErrGasBudget: the per-network daily attempt (gas) budget is used up.
+	// ErrGasBudget: the per-network daily gas budget is used up.
 	ErrGasBudget = errors.New("payout: the daily gas budget of this network is used up")
 )
 
@@ -509,8 +509,14 @@ func (s *Store) Claim(ctx context.Context, in ClaimInput) (*Request, *Intent, er
 	if err != nil {
 		return nil, nil, err
 	}
-	if strings.EqualFold(cur.Address, key.Address) || (cur.TokenAccount != "" && cur.TokenAccount == in.HotTokenAccount) {
-		return nil, nil, &NotReady{Reason: "destination is the payout hot wallet"}
+	var isPayerKey bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM owner_payout_payer_keys WHERE network = $1
+		AND CASE WHEN $1 = 'arbitrum-one' THEN lower(public_key) = lower($2) ELSE public_key = $2 END)`,
+		cur.Network, cur.Address).Scan(&isPayerKey); err != nil {
+		return nil, nil, err
+	}
+	if isPayerKey || sameAddress(cur.Network, cur.Address, key.Address) || (cur.TokenAccount != "" && cur.TokenAccount == in.HotTokenAccount) {
+		return nil, nil, &NotReady{Reason: "destination is a payout hot wallet"}
 	}
 	// 3. chain state → payer key → sender (share locks), checked here; the
 	// trigger repeats the chain state / key check on the update below.
@@ -737,8 +743,12 @@ type PersistInput struct {
 	Blockhash            string
 	LastValidBlockHeight uint64
 	ContextSlot          uint64
-	// MaxDailyAttempts bounds attempts per network per UTC day (gas budget).
-	MaxDailyAttempts int
+	// DailyGasBudget bounds, per network and UTC day, the sum over today's
+	// attempts of the actual fee (final) or the max fee (not final), this
+	// attempt's max fee included (nil = no check).
+	DailyGasBudget *big.Int
+	// MaxFeeNative is the worst-case fee of SignedTx when Sign is nil.
+	MaxFeeNative *big.Int
 	// HardDailyCents bounds the principal of attempts signed per UTC day
 	// across all networks (payer-side ceiling, 0 = no check).
 	HardDailyCents int64
@@ -746,7 +756,7 @@ type PersistInput struct {
 	// locks are held (so a pause committed before it is seen and a pause
 	// issued during it waits); it returns the verified tx id and the
 	// signed bytes. Otherwise TxID / SignedTx are used as given.
-	Sign func() (txID string, raw []byte, err error)
+	Sign func() (txID string, raw []byte, maxFee *big.Int, err error)
 }
 
 // PersistSigned stores the full signed bytes and advances the request to
@@ -779,19 +789,25 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 	if _, err := lockGateTx(ctx, tx, in.Key, itn.ChainStateVersion, "FOR SHARE"); err != nil {
 		return nil, err
 	}
-	var existing, today int
+	var existing int
+	var gasToday string
 	if err := tx.QueryRowContext(ctx, `SELECT
 			(SELECT count(*) FROM owner_payout_attempts WHERE intent_id = $1),
-			(SELECT count(*) FROM owner_payout_attempts WHERE network = $2
+			(SELECT COALESCE(sum(CASE WHEN state IN ('succeeded', 'failed') THEN fee_native_units ELSE max_fee_native_units END), 0)::text
+				FROM owner_payout_attempts WHERE network = $2
 				AND created_at >= ((clock_timestamp() AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC')`,
-		itn.ID, cur.Network).Scan(&existing, &today); err != nil {
+		itn.ID, cur.Network).Scan(&existing, &gasToday); err != nil {
 		return nil, err
 	}
 	if existing != 0 {
 		// v1 never re-signs: one intent, one signed transaction.
 		return nil, ErrBusy
 	}
-	if in.MaxDailyAttempts > 0 && today >= in.MaxDailyAttempts {
+	gasUsed, ok := new(big.Int).SetString(gasToday, 10)
+	if !ok {
+		return nil, errors.New("payout: gas budget sum is not an integer")
+	}
+	if in.DailyGasBudget != nil && gasUsed.Cmp(in.DailyGasBudget) >= 0 {
 		return nil, ErrGasBudget
 	}
 	if in.HardDailyCents > 0 {
@@ -809,20 +825,26 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 		return nil, err
 	}
 	if in.Sign != nil {
-		txID, raw, err := in.Sign()
+		txID, raw, maxFee, err := in.Sign()
 		if err != nil {
 			return nil, err
 		}
-		in.TxID, in.SignedTx = txID, raw
+		in.TxID, in.SignedTx, in.MaxFeeNative = txID, raw, maxFee
+	}
+	if in.MaxFeeNative == nil || in.MaxFeeNative.Sign() < 0 {
+		return nil, errors.New("payout: signed transaction has no max fee")
+	}
+	if in.DailyGasBudget != nil && new(big.Int).Add(gasUsed, in.MaxFeeNative).Cmp(in.DailyGasBudget) > 0 {
+		return nil, ErrGasBudget
 	}
 	var bh, lvbh, slot any
 	if cur.Network == NetworkSolana {
 		bh, lvbh, slot = in.Blockhash, int64(in.LastValidBlockHeight), int64(in.ContextSlot)
 	}
 	att, err := scanAttempt(tx.QueryRowContext(ctx, `INSERT INTO owner_payout_attempts
-			(intent_id, network, tx_id, signed_tx, solana_blockhash, solana_last_valid_block_height, solana_context_slot)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+attemptColumns,
-		itn.ID, cur.Network, in.TxID, in.SignedTx, bh, lvbh, slot).Scan)
+			(intent_id, network, tx_id, signed_tx, solana_blockhash, solana_last_valid_block_height, solana_context_slot, max_fee_native_units)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric) RETURNING `+attemptColumns,
+		itn.ID, cur.Network, in.TxID, in.SignedTx, bh, lvbh, slot, in.MaxFeeNative.String()).Scan)
 	if err != nil {
 		return nil, err
 	}
@@ -1384,4 +1406,13 @@ func (s *Store) ReviewAndFreeze(ctx context.Context, requestID int64, reason, ne
 		}
 	}
 	return tx.Commit()
+}
+
+// sameAddress compares addresses: case-insensitive on Arbitrum only,
+// exact on Solana (base58 is case-sensitive).
+func sameAddress(network, a, b string) bool {
+	if network == NetworkArbitrum {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }

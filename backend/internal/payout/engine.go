@@ -515,10 +515,10 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 	var raw []byte
 	var v Verified
 	errVerify := errors.New("verify")
-	sign := func() (string, []byte, error) {
+	sign := func() (string, []byte, *big.Int, error) {
 		r, err := ns.Signer.Sign(plan)
 		if err != nil {
-			return "", nil, fmt.Errorf("sign: %w", err)
+			return "", nil, nil, fmt.Errorf("sign: %w", err)
 		}
 		raw = r
 		if e.hookAfterSign != nil {
@@ -529,15 +529,15 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 			err = errors.New("worst-case fee is above the per-transaction cap")
 		}
 		if err != nil {
-			return "", nil, fmt.Errorf("%w: %v", errVerify, err)
+			return "", nil, nil, fmt.Errorf("%w: %v", errVerify, err)
 		}
 		v = vv
-		return vv.TxID, r, nil
+		return vv.TxID, r, vv.MaxFeeNative, nil
 	}
 	defer func() { wipe(raw) }()
 	att, err := e.store.PersistSigned(ctx, PersistInput{Request: *req, Intent: *intent, Key: key, Sign: sign,
 		Blockhash: plan.Blockhash, LastValidBlockHeight: plan.LastValidBlockHeight, ContextSlot: plan.ContextSlot,
-		MaxDailyAttempts: ns.MaxDailyAttempts, HardDailyCents: e.cfg.HardDailyCents})
+		DailyGasBudget: ns.dailyGasBudget(), HardDailyCents: e.cfg.HardDailyCents})
 	if err == nil && e.hookAfterPersist != nil {
 		err = e.hookAfterPersist()
 	}
@@ -748,8 +748,9 @@ func (e *Engine) handleInflight(ctx context.Context, ns *netState, key *PayerKey
 		if ns.Verifier == nil {
 			return fmt.Errorf("#%d: no verifier configured; not settling", req.ID)
 		}
-		if v, err := ns.Verifier.Verify(att.SignedTx, storedPlan(req, intent, &att)); err != nil || v.TxID != att.TxID ||
-			(ns.MaxTxFee != nil && v.MaxFeeNative != nil && v.MaxFeeNative.Cmp(ns.MaxTxFee) > 0) {
+		v, err := ns.Verifier.Verify(att.SignedTx, storedPlan(req, intent, &att))
+		if err != nil || v.TxID != att.TxID || v.MaxFeeNative == nil ||
+			(ns.MaxTxFee != nil && v.MaxFeeNative.Cmp(ns.MaxTxFee) > 0) {
 			e.freeze(ctx, ns, fmt.Sprintf("stored attempt %s of #%d does not verify against its request", att.TxID, req.ID), "")
 			return nil
 		}
@@ -758,8 +759,19 @@ func (e *Engine) handleInflight(ctx context.Context, ns *netState, key *PayerKey
 			_ = e.maybeStuck(ctx, req, RequestLine(req.ID, req.Network, req.Asset, req.AmountCents, req.Address), "chain unavailable")
 			return fmt.Errorf("outcome of #%d: %w", req.ID, err)
 		}
-		if (out.Kind == OutcomeFinalExact || out.Kind == OutcomeFinalFailed) && (out.Fee == nil || (ns.MaxTxFee != nil && out.Fee.Cmp(ns.MaxTxFee) > 0)) {
-			out = Outcome{Kind: OutcomeInsufficient, Reason: "reported fee is missing or above the transaction's fee cap"}
+		if out.Kind == OutcomeFinalExact || out.Kind == OutcomeFinalFailed || out.Kind == OutcomeFinalAnomalous {
+			if out.Fee == nil {
+				out = Outcome{Kind: OutcomeInsufficient, Reason: "final outcome without a fee"}
+			} else if out.Fee.Cmp(v.MaxFeeNative) > 0 {
+				// The chain charged more than the signed bytes allow: the
+				// evidence or the fee model is wrong. Stop and alert.
+				e.freeze(ctx, ns, fmt.Sprintf("attempt %s of #%d reports fee %s above its max fee %s", att.TxID, req.ID, out.Fee, v.MaxFeeNative), "")
+				return nil
+			}
+		}
+		if att.State == AttemptExpired && (out.Kind == OutcomeNotFinal || out.Kind == OutcomeExpiredUnknown) {
+			// Still unknown: stays in review, never rebroadcast.
+			continue
 		}
 		if done, err := e.applyOutcome(ctx, ns, key, req, intent, &att, out); done || err != nil {
 			return err
@@ -833,3 +845,11 @@ func (e *Engine) maybeStuck(ctx context.Context, req *Request, line, reason stri
 }
 
 func ns0(r *Request) string { return r.Network }
+
+// dailyGasBudget = MaxDailyAttempts × MaxTxFee (nil = unbounded).
+func (ns *netState) dailyGasBudget() *big.Int {
+	if ns.MaxDailyAttempts <= 0 || ns.MaxTxFee == nil {
+		return nil
+	}
+	return new(big.Int).Mul(big.NewInt(int64(ns.MaxDailyAttempts)), ns.MaxTxFee)
+}
