@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -44,47 +45,46 @@ func (r *communitySettingsRepo) SetMultiple(_ context.Context, values map[string
 	return nil
 }
 
+// communityURLCasesFile is the case list shared with frontend-aog's
+// safeCommunityUrl test: both sides must give the same answer for each input.
+const communityURLCasesFile = "../../../frontend-aog/src/lib/__tests__/communityUrlCases.json"
+
 func TestNormalizeCommunityURL(t *testing.T) {
-	ok := map[string]string{
-		"":                               "",
-		"   ":                            "",
-		"https://t.me/ccyou_dev":         "https://t.me/ccyou_dev",
-		"  https://t.me/+AbC-dEf_123  ":  "https://t.me/+AbC-dEf_123",
-		"https://t.me/ccyou?start=x#top": "https://t.me/ccyou?start=x#top",
-		"https://example.com:8443/group": "https://example.com:8443/group",
-		"https://" + strings.Repeat("a", CommunityURLMaxBytes-len("https://")): "https://" + strings.Repeat("a", CommunityURLMaxBytes-len("https://")),
+	raw, err := os.ReadFile(communityURLCasesFile)
+	require.NoError(t, err)
+	var cases struct {
+		Accept []struct {
+			In   string `json:"in"`
+			Want string `json:"want"`
+		} `json:"accept"`
+		Reject []string `json:"reject"`
 	}
-	for in, want := range ok {
+	require.NoError(t, json.Unmarshal(raw, &cases))
+	require.NotEmpty(t, cases.Accept)
+	require.NotEmpty(t, cases.Reject)
+
+	accept := map[string]string{
+		"":    "",
+		"   ": "",
+		// Exactly 512 bytes.
+		"https://t.me/" + strings.Repeat("a", CommunityURLMaxBytes-len("https://t.me/")): "https://t.me/" + strings.Repeat("a", CommunityURLMaxBytes-len("https://t.me/")),
+	}
+	for _, c := range cases.Accept {
+		accept[c.In] = c.Want
+	}
+	for in, want := range accept {
 		got, err := NormalizeCommunityURL(in)
 		require.NoError(t, err, "%q", in)
 		require.Equal(t, want, got, "%q", in)
 	}
 
-	bad := []string{
-		"http://t.me/ccyou",
-		"HTTPS://t.me/ccyou",
-		"javascript:alert(1)",
-		"javascript://t.me/%0aalert(1)",
-		"data:text/html,<script>alert(1)</script>",
-		"mailto:a@b.c",
-		"t.me/ccyou",
-		"//t.me/ccyou",
-		"https://user@t.me/ccyou",
-		"https://user:pw@t.me/ccyou",
-		"https://t.me\\@evil.example/x",
-		"https:///ccyou",
-		"https://",
-		"https://:443/x",
-		"https://t.me/cc you",
-		"https://t.me/cc\tyou",
-		"https://t.me/cc\nyou",
-		"https://t.me/cc\u00a0you",
-		"https://t.me/cc\u200byou",
-		"https://t.me/cc\x00you",
+	reject := append([]string{
+		// 513 bytes; and 263 characters that are 513 bytes (counted in bytes, not characters).
+		"https://t.me/" + strings.Repeat("a", CommunityURLMaxBytes-len("https://t.me/")+1),
+		"https://t.me/" + strings.Repeat("é", 250),
 		"https://t.me/\xff",
-		"https://" + strings.Repeat("a", CommunityURLMaxBytes-len("https://")+1),
-	}
-	for _, in := range bad {
+	}, cases.Reject...)
+	for _, in := range reject {
 		got, err := NormalizeCommunityURL(in)
 		require.Error(t, err, "%q must be rejected", in)
 		require.Empty(t, got)

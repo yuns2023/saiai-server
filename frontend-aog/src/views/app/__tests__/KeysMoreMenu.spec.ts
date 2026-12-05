@@ -150,15 +150,24 @@ describe('KeysView row: Connect first, the full key behind More', () => {
 
   it('a failed copy says so and does not claim it was copied', async () => {
     writeText.mockRejectedValue(new Error('denied'))
-    const exec = vi.fn().mockReturnValue(false)
+    // Like a browser, the fallback's textarea takes the focus while selected.
+    const exec = vi.fn(() => {
+      document.querySelector('textarea')?.focus()
+      return false
+    })
     Object.defineProperty(document, 'execCommand', { value: exec, configurable: true })
     const w = await mountKeys([key(1)])
     const notify = vi.spyOn(useAppStore(), 'notify')
     const m = await openMenu(w, 1)
+    ;(m.get('[data-testid=key-copy]').element as HTMLElement).focus()
     await m.get('[data-testid=key-copy]').trigger('click')
     await flushPromises()
-    expect(notify).toHaveBeenCalledWith('error', i18n.global.t('common.copyFailed'))
+    expect(exec).toHaveBeenCalledWith('copy')
+    expect(notify).toHaveBeenCalledWith('error', 'Copy failed. Choose “Show full key” and copy it by hand.')
     expect(w.get('[data-testid=key-copy]').text()).toBe('Copy full key')
+    // The menu keeps the keyboard focus on the item (the fallback's textarea does not take it away).
+    expect(menu(w, 1).exists()).toBe(true)
+    expect(document.activeElement).toBe(w.get('[data-testid=key-copy]').element)
   })
 
   it('Delete stays red and still asks first; cancelling deletes nothing', async () => {
@@ -268,5 +277,44 @@ describe('KeysView row: Connect first, the full key behind More', () => {
     await m.get('[data-testid=key-reveal]').trigger('click')
     await flushPromises()
     expect(w.get('[data-testid=key-full-note]').text()).toBe('只在查询用量或把 Key 转给别人时需要。接入 Claude Code 请用「接入」。')
+  })
+})
+
+describe('KeysView: a shown full key is forgotten when its row leaves the page', () => {
+  it('another page forgets it; coming back shows the masked key', async () => {
+    const w = await mountKeys([key(1)])
+    await (await openMenu(w, 1)).get('[data-testid=key-reveal]').trigger('click')
+    expect(w.find('[data-testid=key-full]').exists()).toBe(true)
+    api.list.mockResolvedValueOnce({ items: [key(2)], page: 2, pages: 2, total: 2 })
+    w.findComponent({ name: 'Pager' }).vm.$emit('go', 2)
+    await flushPromises()
+    expect(w.find('[data-testid=key-full]').exists()).toBe(false)
+    api.list.mockResolvedValueOnce({ items: [key(1)], page: 1, pages: 2, total: 2 })
+    w.findComponent({ name: 'Pager' }).vm.$emit('go', 1)
+    await flushPromises()
+    expect(w.find('[data-testid=key-full]').exists()).toBe(false)
+    expect(w.get('[data-testid=key-masked]').text()).not.toBe(FULL(1))
+  })
+
+  it('a failed page change keeps it (the row is still there)', async () => {
+    const w = await mountKeys([key(1)])
+    await (await openMenu(w, 1)).get('[data-testid=key-reveal]').trigger('click')
+    api.list.mockRejectedValueOnce({ status: 500, message: 'boom' })
+    w.findComponent({ name: 'Pager' }).vm.$emit('go', 2)
+    await flushPromises()
+    expect(w.get('[data-testid=key-full]').text()).toBe(FULL(1))
+  })
+
+  it('deleting a shown key forgets it, even when the reload after the delete fails', async () => {
+    const w = await mountKeys([key(1), key(2)])
+    await (await openMenu(w, 1)).get('[data-testid=key-reveal]').trigger('click')
+    await (await openMenu(w, 1)).get('[data-testid=key-delete]').trigger('click')
+    api.remove.mockResolvedValueOnce(undefined)
+    api.list.mockRejectedValueOnce({ status: 500, message: 'boom' })
+    await w.get('[data-testid=confirm-yes]').trigger('click')
+    await flushPromises()
+    const vm = w.vm as unknown as { revealed: Set<number> }
+    expect([...vm.revealed]).toEqual([])
+    expect(w.text()).not.toContain('k1')
   })
 })

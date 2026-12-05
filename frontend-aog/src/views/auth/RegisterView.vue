@@ -176,12 +176,15 @@ async function submit(): Promise<void> {
         <span v-if="confirm && !confirmOk" class="mt-1 block text-xs text-seal">{{ t('auth.passwordMismatch') }}</span>
       </label>
 
-      <label v-if="needInvite" class="block">
-        <span class="label">{{ t('auth.inviteCode') }}</span>
-        <input v-model="invite" class="field mt-1" autocomplete="off" required />
-        <InviteHint />
+      <div v-if="needInvite">
+        <label class="block">
+          <span class="label">{{ t('auth.inviteCode') }}</span>
+          <input v-model="invite" class="field mt-1" autocomplete="off" required />
+          <InviteHint />
+        </label>
+        <!-- Outside the label: the sentence is not part of the input's accessible name. -->
         <CommunityLink kind="register" class="mt-1 block text-xs text-ink-3" />
-      </label>
+      </div>
 
       <label v-if="promoOn" class="block">
         <span class="label">{{ t('auth.promoCode') }} <span class="text-ink-3">· {{ t('common.optional') }}</span></span>

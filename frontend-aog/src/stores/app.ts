@@ -88,16 +88,24 @@ export const useAppStore = defineStore('app', () => {
 })
 
 /**
- * Defense in depth over the server's own check: https only, a host, no user name / password, no spaces,
- * control characters or backslashes. Returns the value as stored, or null.
+ * Defense in depth over the server's own check (service.NormalizeCommunityURL, same rules and the same
+ * shared case list): at most 512 UTF-8 bytes; no spaces, control or invisible characters (zero-width, bidi
+ * marks, line/paragraph separators, BOM, soft hyphen) or backslashes; literal "https://", then a non-empty
+ * authority without "@"; a host that is ASCII letters, digits, "-" and "." once the browser has converted it;
+ * a port, when given, of 1-65535. Returns the value as stored (trimmed), or null.
  */
+const COMMUNITY_URL_BAD_CHAR = /[\s\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028\u2029\ufeff\\]/
 export function safeCommunityUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   const v = raw.trim()
-  if (!v.startsWith('https://') || v.length > 512 || /[\s\u0000-\u001f\u007f-\u009f\\]/.test(v)) return null
+  if (!v || new TextEncoder().encode(v).length > 512 || COMMUNITY_URL_BAD_CHAR.test(v) || !v.startsWith('https://')) return null
+  const authority = v.slice('https://'.length).split(/[/?#]/, 1)[0]
+  if (!authority || authority.includes('@')) return null
   try {
     const u = new URL(v)
-    return u.protocol === 'https:' && !!u.hostname && !u.username && !u.password ? v : null
+    if (u.protocol !== 'https:' || u.username || u.password || !/^[A-Za-z0-9.-]+$/.test(u.hostname)) return null
+    if (u.port && !(Number(u.port) >= 1 && Number(u.port) <= 65535)) return null
+    return v
   } catch {
     return null
   }

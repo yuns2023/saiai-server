@@ -1114,6 +1114,7 @@ export default {
     show: '显示完整 Key',
     hide: '隐藏完整 Key',
     copy: '复制完整 Key',
+    copyFailed: '复制失败。请选「显示完整 Key」后手动复制。',
     lookup: '查询用量',
     fullKeyNote: '只在{lookup}或把 Key 转给别人时需要。接入 Claude Code 请用「{connect}」。'
   }

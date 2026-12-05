@@ -42,6 +42,10 @@ describe('RegisterView', () => {
     const line = on.get('[data-testid=community-register]')
     expect(line.text()).toBe('No invitation code? Ask in our Telegram group.')
     expect(line.get('a').attributes()).toMatchObject({ href: url, target: '_blank', rel: 'noopener noreferrer' })
+    // Not inside the invitation <label>, so it is not part of the input's accessible name.
+    expect(line.element.closest('label')).toBeNull()
+    const input = on.get('input[autocomplete=off][required]')
+    expect(input.element.closest('label')!.textContent).not.toContain('Telegram')
 
     for (const extra of [{ community_url: '' }, { community_url: 'javascript:alert(1)' }, {}]) {
       const off = mountRegister({ invitation_code_enabled: true, ...extra })

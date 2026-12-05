@@ -1116,6 +1116,7 @@ const en: typeof zh = {
     show: 'Show full key',
     hide: 'Hide full key',
     copy: 'Copy full key',
+    copyFailed: 'Copy failed. Choose “Show full key” and copy it by hand.',
     lookup: 'lookup page',
     fullKeyNote: 'Only needed to check usage on the {lookup} or to give this key to someone. For Claude Code, use “{connect}” instead.'
   }

@@ -101,7 +101,7 @@ function pick(run: () => void): void {
 
 async function copy(): Promise<void> {
   if (!(await copyText(props.apiKey.key))) {
-    app.notify('error', t('common.copyFailed'))
+    app.notify('error', t('keyMenu.copyFailed'))
     return
   }
   copied.value = true

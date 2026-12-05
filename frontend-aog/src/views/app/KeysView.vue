@@ -160,6 +160,13 @@ async function loadKeys(p = page.value): Promise<void> {
   page.value = list.page || p
   pages.value = list.pages || 1
   total.value = list.total || 0
+  keepRevealed()
+}
+
+/** A shown full key stays shown only while its row is on the page (another page or a deleted key forgets it). */
+function keepRevealed(): void {
+  const listed = new Set(keys.value.map((k) => k.id))
+  if ([...revealed.value].some((id) => !listed.has(id))) revealed.value = new Set([...revealed.value].filter((id) => listed.has(id)))
 }
 
 async function load(): Promise<void> {
@@ -281,6 +288,7 @@ async function confirmDelete(): Promise<void> {
     await keysApi.remove(k.id)
     noteWrite(k.id, null)
     keys.value = keys.value.filter((x) => x.id !== k.id)
+    keepRevealed()
     await loadKeys(keys.value.length || page.value === 1 ? page.value : page.value - 1).catch(() => undefined)
     toDelete.value = null
     app.notify('ok', t('keys.deleted', { name: k.name }))

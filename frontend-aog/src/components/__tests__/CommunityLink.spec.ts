@@ -6,6 +6,8 @@ import { safeCommunityUrl, useAppStore } from '@/stores/app'
 import type { PublicSettings } from '@/types'
 import CommunityLink from '../CommunityLink.vue'
 import PublicLayout from '../PublicLayout.vue'
+// Shared with the backend test of service.NormalizeCommunityURL: both sides give the same answers.
+import shared from '@/lib/__tests__/communityUrlCases.json'
 
 const URL_OK = 'https://t.me/+AbC-dEf_123'
 
@@ -16,22 +18,10 @@ const UNSAFE: unknown[] = [
   '',
   '   ',
   42,
-  'http://t.me/ccyou',
-  'HTTPS://t.me/ccyou',
-  'javascript:alert(1)',
-  'data:text/html,<b>x</b>',
-  'mailto:a@b.c',
-  '//t.me/ccyou',
-  't.me/ccyou',
-  'https://user@t.me/ccyou',
-  'https://user:pw@t.me/ccyou',
-  'https://t.me\\@evil.example/x',
-  'https://t.me/cc you',
-  'https://t.me/cc\nyou',
-  'https://',
-  'https://' + 'a'.repeat(510)
+  'https://' + 'a'.repeat(510),
+  'https://t.me/' + 'é'.repeat(250), // 263 characters, 513 UTF-8 bytes
+  ...shared.reject
 ]
-
 function withSettings(s: Partial<PublicSettings> | null) {
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -44,11 +34,13 @@ describe('community link', () => {
     i18n.global.locale.value = 'en'
   })
 
-  it('safeCommunityUrl only passes plain https URLs with a host', () => {
-    expect(safeCommunityUrl(URL_OK)).toBe(URL_OK)
-    expect(safeCommunityUrl(`  ${URL_OK}  `)).toBe(URL_OK)
-    expect(safeCommunityUrl('https://t.me/ccyou?start=1#x')).toBe('https://t.me/ccyou?start=1#x')
-    for (const v of UNSAFE) expect(safeCommunityUrl(v), String(v)).toBeNull()
+  it('safeCommunityUrl gives the same answers as the server (shared case list)', () => {
+    expect(shared.accept.length).toBeGreaterThan(5)
+    expect(shared.reject.length).toBeGreaterThan(20)
+    for (const c of shared.accept) expect(safeCommunityUrl(c.in), c.in).toBe(c.want)
+    const exactly512 = 'https://t.me/' + 'a'.repeat(512 - 'https://t.me/'.length)
+    expect(safeCommunityUrl(exactly512)).toBe(exactly512)
+    for (const v of UNSAFE) expect(safeCommunityUrl(v), JSON.stringify(v)).toBeNull()
   })
 
   it('renders nothing (no empty anchor) for every sentence when the setting is absent, empty or unsafe', () => {
