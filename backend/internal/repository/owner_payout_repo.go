@@ -186,17 +186,21 @@ func (r *ownerPayoutRepository) RevokeDestination(ctx context.Context, userID in
 	return revoked, nil
 }
 
-func (r *ownerPayoutRepository) CurrentDestination(ctx context.Context, userID int64, network, asset string) (*service.OwnerPayoutDestination, error) {
-	d, err := scanOwnerPayoutDestination(r.db.QueryRowContext(ctx, `SELECT `+ownerPayoutDestinationColumns+`
+// CurrentDestination returns the unrevoked version and the database time
+// of the read (for a usability check by the database clock).
+func (r *ownerPayoutRepository) CurrentDestination(ctx context.Context, userID int64, network, asset string) (*service.OwnerPayoutDestination, time.Time, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+ownerPayoutDestinationColumns+`, clock_timestamp()
 		FROM owner_payout_destinations WHERE user_id = $1 AND network = $2 AND asset = $3 AND revoked_at IS NULL`,
-		userID, network, asset).Scan)
+		userID, network, asset)
+	var now time.Time
+	d, err := scanOwnerPayoutDestination(func(dest ...any) error { return row.Scan(append(dest, &now)...) })
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, service.ErrOwnerPayoutNoDestination
+		return nil, time.Time{}, service.ErrOwnerPayoutNoDestination
 	}
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return &d, nil
+	return &d, now, nil
 }
 
 func (r *ownerPayoutRepository) GetPayoutRequestByKey(ctx context.Context, ownerUserID int64, requestID string) (*service.OwnerPayoutRequest, error) {

@@ -147,6 +147,11 @@ export function nextUtcMidnight(now = Date.now()): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1))
 }
 
+/** The UTC day whose site-wide limit the request counts toward: the claimed day, else the request day; null = absent. */
+export function quotaDay(r: Pick<PayoutRequest, 'quota_day' | 'claimed_quota_day'>): string | null {
+  return r.claimed_quota_day ?? r.quota_day ?? null
+}
+
 /**
  * The later UTC day whose site-wide limit a waiting request (queued / reserved) counts toward: its claimed day, else
  * the day it was created on, when that day is after today (UTC). null = nothing to say (not waiting, day absent, or
@@ -154,7 +159,7 @@ export function nextUtcMidnight(now = Date.now()): Date {
  */
 export function laterQuotaDay(r: Pick<PayoutRequest, 'status' | 'quota_day' | 'claimed_quota_day'>, now = Date.now()): string | null {
   if (r.status !== 'queued' && r.status !== 'reserved') return null
-  const day = r.claimed_quota_day ?? r.quota_day
+  const day = quotaDay(r)
   if (!day) return null
   const today = new Date(now).toISOString().slice(0, 10)
   return day > today ? day : null

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/chain"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/mr-tron/base58"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -149,10 +150,18 @@ type payoutRepoStub struct {
 	// (0 = always), to simulate a commit between two lookups.
 	existingFrom int
 	lookups      int
+	// lookupErrFrom: the lookup (1-based) from which the key lookup fails
+	// (0 = never).
+	lookupErrFrom int
+	// now is the database time CurrentDestination reports.
+	now time.Time
 }
 
 func (r *payoutRepoStub) GetPayoutRequestByKey(_ context.Context, _ int64, requestID string) (*OwnerPayoutRequest, error) {
 	r.lookups++
+	if r.lookupErrFrom > 0 && r.lookups >= r.lookupErrFrom {
+		return nil, errors.New("db down")
+	}
 	if r.existing != nil && r.existing.RequestID == requestID && r.lookups >= r.existingFrom {
 		cp := *r.existing
 		return &cp, nil
@@ -160,11 +169,15 @@ func (r *payoutRepoStub) GetPayoutRequestByKey(_ context.Context, _ int64, reque
 	return nil, ErrOwnerPayoutNotFound
 }
 
-func (r *payoutRepoStub) CurrentDestination(context.Context, int64, string, string) (*OwnerPayoutDestination, error) {
+func (r *payoutRepoStub) CurrentDestination(context.Context, int64, string, string) (*OwnerPayoutDestination, time.Time, error) {
 	if r.dest == nil {
-		return nil, ErrOwnerPayoutNoDestination
+		return nil, time.Time{}, ErrOwnerPayoutNoDestination
 	}
-	return r.dest, nil
+	now := r.now
+	if now.IsZero() {
+		now = time.Unix(1_800_000_000, 0).UTC()
+	}
+	return r.dest, now, nil
 }
 
 func (r *payoutRepoStub) SetDestination(_ context.Context, in OwnerPayoutDestinationInput) (*OwnerPayoutDestination, *OwnerPayoutDestination, error) {
@@ -523,11 +536,56 @@ func TestOwnerPayoutCreateRequestRetryRacesOriginal(t *testing.T) {
 		require.Equal(t, 2, repo.lookups)
 		require.Empty(t, repo.creates)
 	}
-	// Nothing committed: the refusal stands.
+	// Nothing committed (the second lookup definitely misses): the refusal
+	// stands.
 	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
 	repo.dest = &OwnerPayoutDestination{ID: 42, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC"}
 	_, err := s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", "10", 41))
 	require.ErrorIs(t, err, ErrOwnerPayoutDestChanged)
+
+	// First lookup misses, the address is replaced, the second lookup
+	// fails: the outcome is unknown, so a retryable 5xx (the client keeps
+	// the request id), never DESTINATION_CHANGED.
+	s, repo, _, _ = newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
+	repo.dest = &OwnerPayoutDestination{ID: 42, Network: OwnerPayoutNetworkArbitrum, Asset: "USDC"}
+	repo.lookupErrFrom = 2
+	_, err = s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDC", "10", 41))
+	require.ErrorIs(t, err, ErrOwnerPayoutUnavailable)
+	require.NotErrorIs(t, err, ErrOwnerPayoutDestChanged)
+	require.GreaterOrEqual(t, infraerrors.Code(err), 500, "not a definite refusal")
+	require.Equal(t, 2, repo.lookups)
+	require.Empty(t, repo.creates)
+}
+
+// A version still cooling by the database clock is refused before any RPC
+// call (the repository re-checks under the lock).
+func TestOwnerPayoutCreateRequestCoolingBeforeRPC(t *testing.T) {
+	ctx := context.Background()
+	usdc, _ := OwnerPayoutAsset(OwnerPayoutNetworkSolana, "USDC")
+	wallet := solanaWallet("payout-wallet")
+	ata, err := chain.SolanaATA(wallet, usdc.Contract, chain.SolanaTokenProgram)
+	require.NoError(t, err)
+	goodATA := &chain.SolanaAccount{Owner: chain.SolanaTokenProgram, Data: tokenAccountData(t, usdc.Contract, wallet, chain.SolanaTokenAccountInitialized)}
+	now := time.Unix(1_800_000_000, 0).UTC()
+	for _, c := range []struct {
+		usableAt time.Time
+		want     error
+		rpc      int
+	}{{now.Add(time.Second), ErrOwnerPayoutDestChanged, 0}, {now, nil, 2}} {
+		sol := &fakeSolanaAccounts{accounts: map[string]*chain.SolanaAccount{ata: goodATA}}
+		s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), sol)
+		repo.now = now
+		repo.dest = &OwnerPayoutDestination{ID: 9, Network: OwnerPayoutNetworkSolana, Asset: "USDC", Address: wallet, TokenAccount: &ata, UsableAt: c.usableAt}
+		_, err := s.CreateRequest(ctx, 7, createReq("9f1c2b9e-6f00-4e43-9c5a-666666666666", OwnerPayoutNetworkSolana, "USDC", "10", 9))
+		if c.want == nil {
+			require.NoError(t, err)
+			require.Len(t, repo.creates, 1)
+		} else {
+			require.ErrorIs(t, err, c.want)
+			require.Empty(t, repo.creates)
+		}
+		require.Len(t, sol.calls, c.rpc)
+	}
 }
 
 func TestOwnerPayoutCreateInputSamePayload(t *testing.T) {

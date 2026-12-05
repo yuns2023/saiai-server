@@ -103,19 +103,22 @@ var (
 	ErrOwnerPayoutDestChanged      = infraerrors.Conflict("OWNER_PAYOUT_DESTINATION_CHANGED", "the payout address changed while the request was checked; try again")
 	ErrOwnerPayoutCooling          = infraerrors.Conflict("OWNER_PAYOUT_DESTINATION_COOLING", "a new payout address can be used 24 hours after it was set")
 	ErrOwnerPayoutInvalidAmount    = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_AMOUNT", "amount must be \"all\" or a positive number with at most 2 decimal places")
-	ErrOwnerPayoutInvalidRequestID = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_REQUEST_ID", "request_id must be a UUID")
-	ErrOwnerPayoutBelowMinimum     = infraerrors.BadRequest("OWNER_PAYOUT_BELOW_MINIMUM", "amount is below the minimum payout")
-	ErrOwnerPayoutAboveMaximum     = infraerrors.BadRequest("OWNER_PAYOUT_ABOVE_MAXIMUM", "amount is above the maximum payout")
-	ErrOwnerPayoutInsufficient     = infraerrors.Conflict("OWNER_PAYOUT_INSUFFICIENT", "amount exceeds the available earnings")
-	ErrOwnerPayoutConflict         = infraerrors.Conflict("OWNER_PAYOUT_REQUEST_CONFLICT", "request_id was already used with a different network, asset, amount or address version")
-	ErrOwnerPayoutOpenRequest      = infraerrors.Conflict("OWNER_PAYOUT_OPEN_REQUEST", "you already have a payout in progress")
-	ErrOwnerPayoutDailyCap         = infraerrors.Conflict("OWNER_PAYOUT_DAILY_CAP", "today's site-wide payout limit (UTC day) is reached; try a smaller amount or tomorrow")
-	ErrOwnerPayoutOwnerDisabled    = infraerrors.Forbidden("OWNER_PAYOUT_OWNER_DISABLED", "your account cannot request payouts")
-	ErrOwnerPayoutNotFound         = infraerrors.NotFound("OWNER_PAYOUT_NOT_FOUND", "payout request not found")
-	ErrOwnerPayoutNetworkFrozen    = infraerrors.Conflict("OWNER_PAYOUT_NETWORK_FROZEN", "payouts on this network are frozen for reconciliation; try again later")
-	ErrOwnerPayoutNotCancellable   = infraerrors.Conflict("OWNER_PAYOUT_NOT_CANCELLABLE", "the payout is already being processed and can no longer be cancelled")
-	ErrOwnerPayoutInvalidQuery     = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_QUERY", "invalid cursor, limit, owner or status")
-	ErrOwnerPayoutInvalidSettings  = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_SETTINGS", "amounts must be 0.01–100000 with at most 2 decimals and min ≤ max ≤ daily cap")
+	// ErrOwnerPayoutInvalidHTTPAmount: the same reason for POST
+	// /hosted/payouts, whose contract has no "all".
+	ErrOwnerPayoutInvalidHTTPAmount = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_AMOUNT", "amount must be a positive decimal with at most 2 decimal places (at most 32 characters)")
+	ErrOwnerPayoutInvalidRequestID  = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_REQUEST_ID", "request_id must be a UUID")
+	ErrOwnerPayoutBelowMinimum      = infraerrors.BadRequest("OWNER_PAYOUT_BELOW_MINIMUM", "amount is below the minimum payout")
+	ErrOwnerPayoutAboveMaximum      = infraerrors.BadRequest("OWNER_PAYOUT_ABOVE_MAXIMUM", "amount is above the maximum payout")
+	ErrOwnerPayoutInsufficient      = infraerrors.Conflict("OWNER_PAYOUT_INSUFFICIENT", "amount exceeds the available earnings")
+	ErrOwnerPayoutConflict          = infraerrors.Conflict("OWNER_PAYOUT_REQUEST_CONFLICT", "request_id was already used with a different network, asset, amount or address version")
+	ErrOwnerPayoutOpenRequest       = infraerrors.Conflict("OWNER_PAYOUT_OPEN_REQUEST", "you already have a payout in progress")
+	ErrOwnerPayoutDailyCap          = infraerrors.Conflict("OWNER_PAYOUT_DAILY_CAP", "today's site-wide payout limit (UTC day) is reached; try a smaller amount or tomorrow")
+	ErrOwnerPayoutOwnerDisabled     = infraerrors.Forbidden("OWNER_PAYOUT_OWNER_DISABLED", "your account cannot request payouts")
+	ErrOwnerPayoutNotFound          = infraerrors.NotFound("OWNER_PAYOUT_NOT_FOUND", "payout request not found")
+	ErrOwnerPayoutNetworkFrozen     = infraerrors.Conflict("OWNER_PAYOUT_NETWORK_FROZEN", "payouts on this network are frozen for reconciliation; try again later")
+	ErrOwnerPayoutNotCancellable    = infraerrors.Conflict("OWNER_PAYOUT_NOT_CANCELLABLE", "the payout is already being processed and can no longer be cancelled")
+	ErrOwnerPayoutInvalidQuery      = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_QUERY", "invalid cursor, limit, owner or status")
+	ErrOwnerPayoutInvalidSettings   = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_SETTINGS", "amounts must be 0.01–100000 with at most 2 decimals and min ≤ max ≤ daily cap")
 	// ErrOwnerPayoutInvalidRequest: the body is not the documented object
 	// (malformed or oversized JSON, an unknown or missing field, a value of
 	// the wrong type, destination_id not a positive integer).
@@ -358,7 +361,7 @@ type OwnerPayoutRepository interface {
 	RevokeDestination(ctx context.Context, userID int64, network, asset string, expectedID int64) (*OwnerPayoutDestination, error)
 	// CurrentDestination returns the unrevoked version of (user, network,
 	// asset) (ErrOwnerPayoutNoDestination when none).
-	CurrentDestination(ctx context.Context, userID int64, network, asset string) (*OwnerPayoutDestination, error)
+	CurrentDestination(ctx context.Context, userID int64, network, asset string) (*OwnerPayoutDestination, time.Time, error)
 	// GetPayoutRequestByKey returns the owner's request with this
 	// idempotency key (ErrOwnerPayoutNotFound when none).
 	GetPayoutRequestByKey(ctx context.Context, ownerUserID int64, requestID string) (*OwnerPayoutRequest, error)

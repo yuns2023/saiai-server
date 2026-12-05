@@ -13,6 +13,7 @@ import {
   isFinal,
   laterQuotaDay,
   networkLabel,
+  quotaDay,
   nextUtcMidnight,
   openRequest,
   payoutErrorKey,
@@ -121,6 +122,12 @@ describe('explorer links and labels', () => {
     }
     // Today is the UTC day, not the local one.
     expect(laterQuotaDay(r('queued', '2026-12-06', null), Date.parse('2026-12-06T00:00:01Z'))).toBeNull()
+  })
+
+  it('the quota day: claimed day, else request day, else unknown', () => {
+    expect(quotaDay({ quota_day: '2026-12-05', claimed_quota_day: '2026-12-06' })).toBe('2026-12-06')
+    expect(quotaDay({ quota_day: '2026-12-05', claimed_quota_day: null })).toBe('2026-12-05')
+    expect(quotaDay({ quota_day: null, claimed_quota_day: null })).toBeNull()
   })
 
   it('the next UTC midnight', () => {

@@ -1427,10 +1427,14 @@ func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
 	f := newPayoutFixture(t)
 	s := payoutOwner(t, f, "50")
 	svc := service.NewOwnerPayoutService(newPayoutRepo(), nil, nil, nil, nil, nil)
-	cur, err := newPayoutRepo().CurrentDestination(ctx, s.owner, service.OwnerPayoutNetworkArbitrum, "USDC")
+	cur, dbNow, err := newPayoutRepo().CurrentDestination(ctx, s.owner, service.OwnerPayoutNetworkArbitrum, "USDC")
 	require.NoError(t, err)
+	require.False(t, cur.UsableAt.After(dbNow))
+	// Another owner's version: positive, real, and certainly not this one.
+	foreign := payoutDestination(t, f.user(1), service.OwnerPayoutNetworkArbitrum, "USDC", payoutTestEVMAddress, nil, true)
+	require.NotEqual(t, cur.ID, foreign.ID)
 	req := service.OwnerPayoutCreateRequest{RequestID: uuid.NewString(), Network: service.OwnerPayoutNetworkArbitrum, Asset: "USDC", Amount: "20",
-		ExpectedDestinationID: cur.ID - 1}
+		ExpectedDestinationID: foreign.ID}
 
 	_, err = svc.CreateRequest(ctx, s.owner, req)
 	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged)
@@ -1438,9 +1442,18 @@ func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
 	view, err := svc.CreateRequest(ctx, s.owner, req)
 	require.NoError(t, err)
 	require.False(t, view.Replayed)
+	day := view.CreatedAt.UTC().Format(time.DateOnly)
+	nextDay := view.CreatedAt.UTC().AddDate(0, 0, 1).Format(time.DateOnly)
 	require.NotNil(t, view.QuotaDay)
-	require.Equal(t, time.Now().UTC().Format(time.DateOnly), *view.QuotaDay)
+	require.Equal(t, day, *view.QuotaDay)
 	require.Nil(t, view.ClaimedQuotaDay)
+
+	// A version still cooling by the database clock: refused by the
+	// pre-check (no chain call), nothing created.
+	cooling := payoutDestination(t, s.owner, service.OwnerPayoutNetworkArbitrum, "USDT", payoutTestEVMAddress, nil, false)
+	_, err = svc.CreateRequest(ctx, s.owner, service.OwnerPayoutCreateRequest{RequestID: uuid.NewString(), Network: service.OwnerPayoutNetworkArbitrum,
+		Asset: "USDT", Amount: "10", ExpectedDestinationID: cooling.ID})
+	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged)
 
 	// Replay: same payload = the stored request; another version = conflict.
 	again, err := svc.CreateRequest(ctx, s.owner, req)
@@ -1448,7 +1461,7 @@ func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
 	require.True(t, again.Replayed)
 	require.Equal(t, view.ID, again.ID)
 	other := req
-	other.ExpectedDestinationID = cur.ID + 1
+	other.ExpectedDestinationID = foreign.ID
 	_, err = svc.CreateRequest(ctx, s.owner, other)
 	require.ErrorIs(t, err, service.ErrOwnerPayoutConflict)
 
@@ -1459,11 +1472,11 @@ func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
 	page, err := svc.Requests(ctx, s.owner, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
-	require.Equal(t, time.Now().UTC().Format(time.DateOnly), *page.Items[0].QuotaDay)
-	require.Equal(t, time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly), *page.Items[0].ClaimedQuotaDay)
+	require.Equal(t, day, *page.Items[0].QuotaDay)
+	require.Equal(t, nextDay, *page.Items[0].ClaimedQuotaDay)
 	b, err := json.Marshal(page.Items[0])
 	require.NoError(t, err)
-	require.Contains(t, string(b), `"claimed_quota_day":"`+time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly)+`"`)
+	require.Contains(t, string(b), `"claimed_quota_day":"`+nextDay+`"`)
 }
 
 // Fix round 3: concurrent first PUTs of the switch from an empty settings

@@ -508,9 +508,17 @@ func (s *OwnerPayoutService) CreateRequest(ctx context.Context, ownerUserID int6
 		// The same submission may have committed meanwhile (a retry racing
 		// its original, then the address changed): answer it as a replay,
 		// never as a refusal of a payout that exists.
-		// A failed lookup keeps the original refusal.
-		if view, found, rerr := s.replayed(ctx, in); found {
+		// Only a lookup that definitely finds nothing lets the refusal stand;
+		// a failed lookup leaves the outcome open (retryable 5xx: the client
+		// keeps the request id and retries the same payload).
+		view, found, rerr := s.replayed(ctx, in)
+		switch {
+		case found:
 			return view, rerr
+		case rerr != nil:
+			logger.L().Warn("owner payout: replay lookup after a refused pre-check failed",
+				zap.Int64("owner_user_id", in.OwnerUserID), zap.Error(rerr))
+			return nil, ErrOwnerPayoutUnavailable
 		}
 		return nil, err
 	}
@@ -546,17 +554,18 @@ func (s *OwnerPayoutService) replayed(ctx context.Context, in OwnerPayoutCreateI
 // current one (a stale view never reaches the chain check or the debit);
 // Solana re-checks the wallet and canonical token account of exactly that
 // version (they may have been closed or frozen since the address was set;
-// no reader = fail closed). The repository repeats the version check, with
-// usability, under the wallet lock.
+// no reader = fail closed). A version not usable yet by the database clock
+// is refused before any RPC call. The repository repeats the version and
+// usability check under the wallet lock.
 func (s *OwnerPayoutService) checkExpectedDestination(ctx context.Context, asset chain.Asset, in OwnerPayoutCreateInput) error {
-	dest, err := s.repo.CurrentDestination(ctx, in.OwnerUserID, in.Network, in.Asset)
+	dest, now, err := s.repo.CurrentDestination(ctx, in.OwnerUserID, in.Network, in.Asset)
 	if errors.Is(err, ErrOwnerPayoutNoDestination) {
 		return ErrOwnerPayoutDestChanged
 	}
 	if err != nil {
 		return err
 	}
-	if dest.ID != in.ExpectedDestinationID {
+	if dest.ID != in.ExpectedDestinationID || dest.UsableAt.After(now) {
 		return ErrOwnerPayoutDestChanged
 	}
 	if asset.Network.Family() == chain.FamilySolana {

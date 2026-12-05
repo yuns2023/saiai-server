@@ -42,6 +42,7 @@ import {
   isSolana,
   laterQuotaDay,
   networkLabel,
+  quotaDay,
   nextUtcMidnight,
   openRequest,
   payoutErrorCode,
@@ -296,10 +297,13 @@ function txUrl(r: PayoutRequest): string | null {
 function when(iso: string | null): string {
   return shortTime(iso, intlLocale())
 }
-/** "计入 <date> (UTC) 额度，届时处理" for a waiting request counted on a later UTC day; '' otherwise. */
-function quotaLaterText(r: PayoutRequest): string {
-  const day = laterQuotaDay(r)
-  return day ? t('payouts.quotaLater', { date: day }) : ''
+/**
+ * The UTC day whose site-wide limit the request counts toward (claimed day, else request day; "—" when absent), with
+ * "届时处理" when a waiting request is counted on a later day.
+ */
+function quotaDayText(r: PayoutRequest): string {
+  const later = laterQuotaDay(r)
+  return later ? t('payouts.quotaLater', { date: later }) : t('payouts.quotaDay', { date: quotaDay(r) ?? '—' })
 }
 
 function errorText(e: unknown, values: Record<string, unknown> = {}): string {
@@ -779,7 +783,7 @@ function addressPlaceholder(network: string): string {
           </div>
         </div>
         <p class="mt-3 max-w-[70ch] text-sm text-ink-2" data-testid="payouts-open-hint">{{ t(`payouts.hint_${statusGroup(current.status)}`) }}</p>
-        <p v-if="quotaLaterText(current)" class="mt-1 max-w-[70ch] text-sm text-warn" data-testid="payouts-open-quota-day">{{ quotaLaterText(current) }}</p>
+        <p class="mt-1 max-w-[70ch] text-sm" :class="laterQuotaDay(current) ? 'text-warn' : 'text-ink-3'" data-testid="payouts-open-quota-day">{{ quotaDayText(current) }}</p>
         <p class="mt-1 max-w-[70ch] text-xs text-ink-3">{{ t('payouts.oneAtATime') }}</p>
         <button
           v-if="canCancel(current.status)"
@@ -953,7 +957,7 @@ function addressPlaceholder(network: string): string {
                 >{{ t('payouts.viewTx') }}</a
               >
               <span v-else-if="statusGroup(r.status) === 'paid'" class="ml-2 font-mono text-xs text-ink-3" :title="r.final_tx_id ?? ''">{{ shortAddress(r.final_tx_id) }}</span>
-              <span v-if="quotaLaterText(r)" class="mt-0.5 block text-xs text-warn" data-testid="payouts-row-quota-day">{{ quotaLaterText(r) }}</span>
+              <span class="mt-0.5 block text-xs" :class="laterQuotaDay(r) ? 'text-warn' : 'text-ink-3'" data-testid="payouts-row-quota-day">{{ quotaDayText(r) }}</span>
               <span v-if="statusGroup(r.status) === 'refunded' || statusGroup(r.status) === 'cancelled'" class="mt-0.5 block text-xs text-ink-3" data-testid="payouts-row-returned">
                 {{ t('payouts.returnedToAvailable') }}
               </span>

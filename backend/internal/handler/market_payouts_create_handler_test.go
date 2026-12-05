@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -127,6 +128,15 @@ func TestParseCreatePayoutRequest(t *testing.T) {
 		_, err := parsePayoutBody(c.body)
 		require.Equal(t, c.code, payoutErrCode(err), name)
 	}
+	// The HTTP contract has no "all": its message does not offer it.
+	_, err = parsePayoutBody(with("amount", "all"))
+	var appErr *infraerrors.ApplicationError
+	require.True(t, errors.As(err, &appErr))
+	require.NotContains(t, appErr.Message, "all")
+	_, err = parsePayoutBody(with("amount", "0"))
+	require.True(t, errors.As(err, &appErr))
+	require.NotContains(t, appErr.Message, "all")
+
 	// Exactly 32 characters is accepted.
 	_, err = parsePayoutBody(with("amount", strings.Repeat("0", 28)+"1.50"))
 	require.NoError(t, err)
@@ -146,11 +156,11 @@ func (r *createRepo) GetPayoutRequestByKey(context.Context, int64, string) (*ser
 	return nil, service.ErrOwnerPayoutNotFound
 }
 
-func (r *createRepo) CurrentDestination(context.Context, int64, string, string) (*service.OwnerPayoutDestination, error) {
+func (r *createRepo) CurrentDestination(context.Context, int64, string, string) (*service.OwnerPayoutDestination, time.Time, error) {
 	if r.dest == nil {
-		return nil, service.ErrOwnerPayoutNoDestination
+		return nil, time.Time{}, service.ErrOwnerPayoutNoDestination
 	}
-	return r.dest, nil
+	return r.dest, time.Now(), nil
 }
 
 func (r *createRepo) CreatePayoutRequest(_ context.Context, in service.OwnerPayoutCreateInput) (*service.OwnerPayoutRequest, error) {

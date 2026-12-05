@@ -754,22 +754,31 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.get('[data-testid=payouts-address-arbitrum-one-USDC]').text()).toContain('0x8ba1f109551bD432803012645Ac136ddd64DBA72')
   })
 
-  it('a waiting request counted on a later UTC day says so; absent days say nothing', async () => {
-    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
-    const today = new Date().toISOString().slice(0, 10)
-    setup({ requests: [req({ status: 'reserved', quota_day: today, claimed_quota_day: tomorrow })] })
-    let w = await mountIt()
-    expect(w.get('[data-testid=payouts-open-quota-day]').text()).toBe(`计入 ${tomorrow} (UTC) 额度，届时处理`)
-    expect(w.get('[data-testid=payouts-row-quota-day]').text()).toContain(tomorrow)
-    w.unmount()
-    for (const r of [req({ quota_day: null, claimed_quota_day: null }), req({ quota_day: today, claimed_quota_day: null }), req({ status: 'paid', claimed_quota_day: tomorrow })]) {
+  it('the quota day is always shown (claimed, else request day, else "—"); "届时处理" only for a later day', async () => {
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)
+    const cases: { r: PayoutRequest; text: string }[] = [
+      // Same day.
+      { r: req({ quota_day: day(0), claimed_quota_day: null }), text: `计入 ${day(0)} (UTC) 额度` },
+      // Requested yesterday, claimed today (moved to the claim day).
+      { r: req({ status: 'reserved', quota_day: day(-1), claimed_quota_day: day(0) }), text: `计入 ${day(0)} (UTC) 额度` },
+      // Both absent.
+      { r: req({ quota_day: null, claimed_quota_day: null }), text: '计入 — (UTC) 额度' },
+      // A waiting request counted on a later day.
+      { r: req({ status: 'reserved', quota_day: day(0), claimed_quota_day: day(1) }), text: `计入 ${day(1)} (UTC) 额度，届时处理` }
+    ]
+    for (const c of cases) {
       setActivePinia(createPinia())
-      setup({ requests: [r] })
-      w = await mountIt()
-      expect(w.find('[data-testid=payouts-open-quota-day]').exists()).toBe(false)
-      expect(w.find('[data-testid=payouts-row-quota-day]').exists()).toBe(false)
+      setup({ requests: [c.r] })
+      const w = await mountIt()
+      expect(w.get('[data-testid=payouts-open-quota-day]').text()).toBe(c.text)
+      expect(w.get('[data-testid=payouts-row-quota-day]').text()).toBe(c.text)
       w.unmount()
     }
+    // A final request keeps its day in the history, without "届时处理".
+    setActivePinia(createPinia())
+    setup({ requests: [req({ status: 'paid', quota_day: day(0), claimed_quota_day: day(1) })] })
+    const w = await mountIt()
+    expect(w.get('[data-testid=payouts-row-quota-day]').text()).toBe(`计入 ${day(1)} (UTC) 额度`)
   })
 
   it('a recorded submission without its address version cannot be retried (the server needs the version)', async () => {

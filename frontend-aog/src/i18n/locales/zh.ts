@@ -723,6 +723,7 @@ export default {
     requestedAt: '{time} 申请',
     oneAtATime: '同一时间只能有一笔提现。这笔到账、退回或取消后，才能申请新的。',
     hint_queued: '排队等待处理，现在还可以取消。',
+    quotaDay: '计入 {date} (UTC) 额度',
     quotaLater: '计入 {date} (UTC) 额度，届时处理',
     hint_processing: '正在处理，已经不能取消。',
     hint_review: '这笔转账需要人工核对，核对后会到账或把金额退回可用收益。',

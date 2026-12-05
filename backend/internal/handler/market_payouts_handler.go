@@ -119,10 +119,10 @@ func parseCreatePayoutRequest(c *gin.Context) (service.OwnerPayoutCreateRequest,
 	}
 	out.RequestID = id
 	if len(out.Amount) > payoutCreateAmountMaxChars || !payoutCreateAmountRe.MatchString(out.Amount) {
-		return out, service.ErrOwnerPayoutInvalidAmount
+		return out, service.ErrOwnerPayoutInvalidHTTPAmount
 	}
 	if _, err := service.ParseOwnerPayoutAmount(out.Amount); err != nil {
-		return out, err
+		return out, service.ErrOwnerPayoutInvalidHTTPAmount
 	}
 	return out, nil
 }

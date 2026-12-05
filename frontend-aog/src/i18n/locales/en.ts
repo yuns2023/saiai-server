@@ -725,6 +725,7 @@ const en: typeof zh = {
     requestedAt: 'Requested {time}',
     oneAtATime: 'You can have one payout at a time. Once this one is paid, returned or cancelled you can request another.',
     hint_queued: 'Waiting in line. You can still cancel it.',
+    quotaDay: 'Counts toward the {date} (UTC) limit',
     quotaLater: 'Counts toward the {date} (UTC) limit; processed then',
     hint_processing: 'Being processed. It can no longer be cancelled.',
     hint_review: 'This transfer needs a manual check. After the check it is either paid or the amount goes back to your available earnings.',
