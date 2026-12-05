@@ -235,6 +235,7 @@ export default {
       settingsLoadFailed: 'Could not load the payout settings; saving is disabled until they are read (defaults are never written).',
       changedElsewhere: 'The settings were changed by someone else and have been reloaded. Check them and save again.',
       checkFailed: 'Could not read the latest settings before saving; nothing was saved. Try again.',
+      saveSuperseded: 'The settings were read again before this save went out, so nothing was saved; check the current values and save again.',
       settingsUnsure: 'Checking the result of the last save.',
       enableConfirmTitle: 'Turn on automatic payouts?',
       enableConfirmBody: 'The payer program (once deployed) then sends queued payouts automatically from the hot wallet; on-chain transfers cannot be undone. Make sure the hot wallet balance, the limits and the address checks are ready.',

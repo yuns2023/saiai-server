@@ -260,6 +260,34 @@ describe('MarketPayoutsView', () => {
     expect(market.updatePayoutSettings).toHaveBeenCalledWith({ enabled: false, min_usd: '10.00', max_usd: '150', daily_cap_usd: '300.00' })
   })
 
+  it('a stale pre-save read ("on") answering after a refresh showed "off" never saves', async () => {
+    market.payoutSettings.mockResolvedValue({ ...SETTINGS, enabled: true })
+    const w = await mountView()
+    const check = deferred<typeof SETTINGS>()
+    market.payoutSettings.mockReturnValueOnce(check.promise)
+    await w.get('[data-testid=settings-max]').setValue('150')
+    await w.get('[data-testid=settings-form]').trigger('submit')
+    // Refresh is off while the save (and its check) runs.
+    expect((w.get('[data-testid=refresh]').element as HTMLButtonElement).disabled).toBe(true)
+    // A later settings read (e.g. after another visit's save) shows the payer off.
+    market.payoutSettings.mockResolvedValue({ ...SETTINGS, enabled: false })
+    await (w.vm as unknown as { loadSettings: () => Promise<void> }).loadSettings()
+    await flushPromises()
+    expect(w.get('[data-testid=settings-enabled]').attributes('aria-checked')).toBe('false')
+    // The old check answers "on" (same as the form had loaded): it is stale and must not PUT.
+    check.resolve({ ...SETTINGS, enabled: true })
+    await flushPromises()
+    expect(market.updatePayoutSettings).not.toHaveBeenCalled()
+    expect(w.get('[data-testid=settings-save-error]').text()).toBe('market.payouts.saveSuperseded')
+    expect(disabled(w)).toBe(false)
+  })
+
+  it('a paid row without paid_at shows "paid —"', async () => {
+    market.payoutRequests.mockResolvedValue({ items: [request(3, { status: 'paid', paid_at: null })], next_cursor: null })
+    const w = await mountView()
+    expect(w.get('[data-testid=request-paid-at]').text()).toContain('"time":"—"')
+  })
+
   it('the pre-save read failing saves nothing', async () => {
     const w = await mountView()
     market.payoutSettings.mockRejectedValueOnce({ status: 500, message: 'x' })

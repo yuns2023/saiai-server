@@ -35,6 +35,7 @@ vi.mock('@/api/payouts', async (importOriginal) => {
 import HostedView from '../HostedView.vue'
 import { hostedRouter } from './hostedTestRouter'
 import { useAuthStore } from '@/stores/auth'
+import { useHostedStore } from '@/stores/hosted'
 
 const SUMMARY: OwnerEarnings = { frozen: '1.5', available: '80.257', converted_total: '10', min_convert: '1', as_of: '2026-12-05T00:00:00Z', payout_total: '40' }
 
@@ -127,6 +128,29 @@ describe('HostedView 收益 + 提现到钱包', () => {
     await flushPromises()
     expect(again.get('[data-testid=earnings-total]').text()).toBe('—')
     expect(again.get('[data-testid=earnings-payout-total]').text()).toBe('—')
+  })
+
+  it('an open 转入余额 dialog: a payout write elsewhere makes available unknown — no "all", confirm off with the reason, submit re-checks', async () => {
+    const w = await mountView()
+    await w.get('[data-testid=earnings-convert]').trigger('click')
+    await w.get('[data-testid=earnings-amount]').setValue('5')
+    const next = deferred<OwnerEarnings>()
+    market.earnings.mockImplementation(() => next.promise)
+    // A payout write ends (e.g. on another visit of the payout section).
+    useHostedStore().notePayoutWritten()
+    await flushPromises()
+    expect(w.get('[data-testid=earnings-available-unsure]').text()).toContain('核对')
+    expect((w.get('[data-testid=earnings-all]').element as HTMLButtonElement).disabled).toBe(true)
+    const dialog = [...document.querySelectorAll('dialog')].find((d) => d.open)!
+    const confirm = dialog.querySelector('[data-testid=confirm-dialog-confirm]') as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    // Submitting the form anyway (Enter) is re-checked: nothing is sent.
+    dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(market.convert).not.toHaveBeenCalled()
+    next.resolve({ ...SUMMARY, available: '30.10' })
+    await flushPromises()
+    expect(confirm.disabled).toBe(false)
   })
 
   it('a payout write (any outcome) reads the earnings summary and the open ledger again; available is unknown until then', async () => {

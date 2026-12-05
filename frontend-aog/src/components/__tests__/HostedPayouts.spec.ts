@@ -247,7 +247,9 @@ describe('HostedPayouts (提现到钱包)', () => {
     const sent = payouts.create.mock.calls[0][0]
     expect(sent).toMatchObject({ network: 'arbitrum-one', asset: 'USDC', amount: '20.5' })
     expect(sent.request_id).toMatch(UUID_RE)
-    expect([payouts.config, payouts.destinations, payouts.list].map((f) => f.mock.calls.length)).toEqual(counts.map((n) => n + 1))
+    // Read again after the write (also when the record appeared and ended): at least once each.
+    const after = [payouts.config, payouts.destinations, payouts.list].map((f) => f.mock.calls.length)
+    after.forEach((n, i) => expect(n).toBeGreaterThan(counts[i]))
     expect(hosted.pendingPayout).toBeNull()
     expect(localStorage.getItem(PENDING_KEY)).toBeNull()
     // The new request is open: the form gives way to it.
@@ -290,23 +292,86 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(localStorage.getItem(PENDING_KEY)).toBeNull()
   })
 
-  it('the recorded address was replaced: no retry with that id; once the list shows no such request the record ends', async () => {
+  it('the recorded address was replaced (待核对): no retry with that id, a list without it clears nothing; only an explicit drop ends it', async () => {
     localStorage.setItem(PENDING_KEY, JSON.stringify({ requestId: '11111111-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '30', destinationId: 1, address: '0xOLD' }))
-    setup({ dests: [dest({ id: 2, address: '0xNEW' })] })
-    // The payout list cannot be read yet: whether the old request was stored is unknown.
-    payouts.list.mockRejectedValue({ status: 500, message: 'x' })
+    setup({ dests: [dest({ id: 2, address: '0xNEW' })], requests: [] })
     const w = await mountIt()
     expect(w.get('[data-testid=payouts-pending-address-changed]').text()).toContain('收款地址已变更，请先刷新提现记录确认上一笔是否已提交')
+    expect(w.get('[data-testid=payouts-pending-address-changed]').text()).toContain('待核对')
     expect((w.get('[data-testid=payouts-retry]').element as HTMLButtonElement).disabled).toBe(true)
-    expect(useHostedStore().pendingPayout).not.toBeNull()
-    // The list answers without that request: it was never stored.
-    payouts.list.mockResolvedValue({ items: [], next_cursor: null })
+    // The list (page 1) does not have it: that proves nothing — the record stays.
     await w.get('[data-testid=payouts-pending-refresh]').trigger('click')
     await flushPromises()
+    expect(useHostedStore().pendingPayout).not.toBeNull()
+    expect(localStorage.getItem(PENDING_KEY)).not.toBeNull()
+    // Explicit drop, after a confirmation.
+    await w.get('[data-testid=payouts-pending-discard]').trigger('click')
+    await confirmDialog('放弃这笔待定申请')
     expect(useHostedStore().pendingPayout).toBeNull()
     expect(localStorage.getItem(PENDING_KEY)).toBeNull()
     expect(payouts.create).not.toHaveBeenCalled()
+    await flushPromises()
     expect(w.find('[data-testid=payouts-form]').exists()).toBe(true)
+  })
+
+  it('a record restored from another tab while its POST may be in flight: no clear, no retry until fresh reads; a later page shows it → settled', async () => {
+    setup()
+    const w = await mountIt()
+    const rec = { requestId: '33333333-2222-4333-8444-555555555555', network: 'arbitrum-one', asset: 'USDC', amount: '30', destinationId: 1, address: '0x52908400098527886E0F7030069857D2E4169EE7' }
+    const dests = deferred<{ items: PayoutDestination[]; as_of: string }>()
+    const list = deferred<{ items: PayoutRequest[]; next_cursor: number | null }>()
+    payouts.destinations.mockReturnValueOnce(dests.promise)
+    payouts.list.mockReturnValueOnce(list.promise)
+    const reads = [payouts.destinations.mock.calls.length, payouts.list.mock.calls.length]
+    // Tab A records and sends; tab B (this one) hears about it.
+    localStorage.setItem(PENDING_KEY, JSON.stringify(rec))
+    window.dispatchEvent(new StorageEvent('storage', { key: PENDING_KEY }))
+    await flushPromises()
+    expect([payouts.destinations.mock.calls.length, payouts.list.mock.calls.length]).toEqual([reads[0] + 1, reads[1] + 1])
+    expect(w.get('[data-testid=payouts-pending]').exists()).toBe(true)
+    expect((w.get('[data-testid=payouts-retry]').element as HTMLButtonElement).disabled).toBe(true)
+    // Page 1 answers without that id (A's POST not stored yet): nothing is cleared.
+    dests.resolve({ items: [dest()], as_of: '2026-12-05T02:00:00Z' })
+    list.resolve({ items: [req({ id: 5, request_id: 'other', status: 'paid' })], next_cursor: 5 })
+    await flushPromises()
+    expect(useHostedStore().pendingPayout?.requestId).toBe(rec.requestId)
+    expect(localStorage.getItem(PENDING_KEY)).not.toBeNull()
+    expect(payouts.create).not.toHaveBeenCalled()
+    // Both fresh reads answered: a retry is now possible (same address).
+    expect((w.get('[data-testid=payouts-retry]').element as HTMLButtonElement).disabled).toBe(false)
+    // A later page has it: it was stored — settled without a retry.
+    payouts.list.mockResolvedValueOnce({ items: [req({ id: 4, request_id: rec.requestId, status: 'queued' })], next_cursor: null })
+    await w.get('[data-testid=payouts-more]').trigger('click')
+    await flushPromises()
+    expect(useHostedStore().pendingPayout).toBeNull()
+  })
+
+  it('two tabs starting at the same moment: the per-user lock lets only one generate and record a request id', async () => {
+    // A lock implementation that serialises callbacks per name, like navigator.locks.
+    const chains = new Map<string, Promise<unknown>>()
+    const request = vi.fn((name: string, fn: () => unknown) => {
+      const run = (chains.get(name) ?? Promise.resolve()).then(() => fn())
+      chains.set(name, run.catch(() => undefined))
+      return run
+    })
+    Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true })
+    try {
+      const make = (id: string) => () => ({ requestId: id, network: 'arbitrum-one', asset: 'USDC', amount: '30', destinationId: 1, address: '0x1' })
+      const tabA = useHostedStore(createPinia())
+      const tabB = useHostedStore(createPinia())
+      tabA.loadPendingPayout(OWNER_ID)
+      tabB.loadPendingPayout(OWNER_ID)
+      const [a, b] = await Promise.all([
+        tabA.beginPayout(make('44444444-2222-4333-8444-555555555555')),
+        tabB.beginPayout(make('55555555-2222-4333-8444-555555555555'))
+      ])
+      expect(request).toHaveBeenCalledWith(`ccyou-payout-${OWNER_ID}`, expect.any(Function))
+      expect([a.result, b.result]).toEqual(['started', 'pending'])
+      expect(b.record?.requestId).toBe('44444444-2222-4333-8444-555555555555')
+      expect(JSON.parse(localStorage.getItem(PENDING_KEY) ?? 'null').requestId).toBe('44444444-2222-4333-8444-555555555555')
+    } finally {
+      Reflect.deleteProperty(navigator, 'locks')
+    }
   })
 
   it('a retry waits for a fresh address list and names the current address', async () => {
@@ -318,6 +383,7 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.get('[data-testid=payouts-pending-waiting]').text()).toContain('收款地址读取失败')
     payouts.destinations.mockResolvedValue({ items: [dest()], as_of: '2026-12-05T02:00:00Z' })
     await w.get('[data-testid=payouts-pending-waiting] button').trigger('click')
+    await flushPromises()
     await flushPromises()
     expect((w.get('[data-testid=payouts-retry]').element as HTMLButtonElement).disabled).toBe(false)
     await w.get('[data-testid=payouts-retry]').trigger('click')
@@ -391,6 +457,13 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.get('[data-testid=payouts-not-open]').text()).toContain('暂时无法确认提现是否已开放')
     expect(w.get('[data-testid=payouts-options-unknown]').exists()).toBe(true)
     expect((w.get('[data-testid=payouts-add-address]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('open, but no network / coin list: the form is blocked and nothing can be sent', async () => {
+    setup({ config: { ...cfg(), networks: null } })
+    const w = await mountIt()
+    expect(w.get('[data-testid=payouts-blocked]').text()).toContain('暂时读不到支持的网络和币种')
+    expect((w.get('[data-testid=payouts-submit]').element as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('a paid request without paid_at shows "—"; a Solana address without a token account shows "—"', async () => {

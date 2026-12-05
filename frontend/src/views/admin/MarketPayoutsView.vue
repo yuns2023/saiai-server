@@ -69,7 +69,7 @@
             />
             <button type="submit" class="btn btn-secondary">{{ t('market.earnings.filter') }}</button>
           </form>
-          <button class="btn btn-secondary" :disabled="requestsLoading" :title="t('common.refresh')" data-testid="refresh" @click="refreshAll">
+          <button class="btn btn-secondary" :disabled="requestsLoading || saving" :title="t('common.refresh')" data-testid="refresh" @click="refreshAll">
             <Icon name="refresh" size="md" :class="requestsLoading ? 'animate-spin' : ''" />
           </button>
         </div>
@@ -136,7 +136,7 @@
             <template #cell-times="{ row }">
               <div class="whitespace-nowrap text-xs text-gray-500">
                 <div>{{ t('market.payouts.updatedAt', { time: time(row.updated_at) }) }}</div>
-                <div v-if="row.paid_at">{{ t('market.payouts.paidAt', { time: time(row.paid_at) }) }}</div>
+                <div v-if="row.status === 'paid' || row.paid_at" data-testid="request-paid-at">{{ t('market.payouts.paidAt', { time: time(row.paid_at) }) }}</div>
                 <div v-if="row.refunded_at">{{ t('market.payouts.refundedAt', { time: time(row.refunded_at) }) }}</div>
                 <div v-if="row.cancelled_at">{{ t('market.payouts.cancelledAt', { time: time(row.cancelled_at) }) }}</div>
               </div>
@@ -371,15 +371,27 @@ async function guardedSave(body: OwnerPayoutSettings, enableConfirmed: boolean):
   const base = settings.value
   if (payoutSettingsWrites.saving || !base || !settingsReady.value) return
   payoutSettingsWrites.saving = true
+  // The same read generation as every settings read: a read started later (a refresh, another save's re-read)
+  // makes this check stale, and a stale check never saves.
+  const mine = ++settingsSeq
+  const writes = payoutSettingsWrites.done
   let fresh: OwnerPayoutSettings
   try {
     fresh = await adminAPI.market.payoutSettings()
   } catch (e) {
     payoutSettingsWrites.saving = false
+    // The latest read: a refresh it superseded can no longer clear the loading flag.
+    if (mine === settingsSeq) settingsLoading.value = false
+    if (mine !== settingsSeq || writes !== payoutSettingsWrites.done) return
     saveError.value = payoutAdminErrorText(e, t, t('market.payouts.checkFailed'))
     return
   }
   payoutSettingsWrites.saving = false
+  if (mine === settingsSeq) settingsLoading.value = false
+  if (mine !== settingsSeq || writes !== payoutSettingsWrites.done) {
+    saveError.value = t('market.payouts.saveSuperseded')
+    return
+  }
   if (!sameSettings(fresh, base)) {
     showSettings(fresh)
     tried.value = false

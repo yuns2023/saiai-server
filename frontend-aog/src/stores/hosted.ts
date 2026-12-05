@@ -114,10 +114,17 @@ function storePendingConvert(userId: number, v: PendingConvert): boolean {
  * within the same moment could both start — an accepted limitation.
  */
 async function withConvertLock<T>(userId: number, fn: () => T): Promise<T> {
+  return withUserLock(`ccyou-market-convert-${userId}`, fn)
+}
+
+async function withUserLock<T>(name: string, fn: () => T): Promise<T> {
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
   if (!locks || typeof locks.request !== 'function') return fn()
-  return (await locks.request(`ccyou-market-convert-${userId}`, () => fn())) as T
+  return (await locks.request(name, () => fn())) as T
 }
+
+/** started: recorded (send it); pending: another record exists (shown instead); storage: not recorded; aborted: user changed. */
+export type BeginPayoutResult = 'started' | 'pending' | 'storage' | 'aborted'
 
 /** 'aborted': the user or session changed while waiting for the lock — nothing written. */
 export type BeginConvertResult = 'started' | 'pending' | 'unreadable' | 'storage' | 'aborted'
@@ -229,6 +236,24 @@ export const useHostedStore = defineStore('hosted', () => {
   function syncPendingPayout(): void {
     if (payoutOwner === null) return
     pendingPayout.value = readPendingPayout(payoutOwner)
+  }
+  /**
+   * Starts a new submission: under the per-user lock (shared by tabs), reads the stored record, and only when there is
+   * none generates the request id (make()) and records it. Two tabs can therefore never both start one.
+   */
+  async function beginPayout(make: () => PendingPayout): Promise<{ result: BeginPayoutResult; record: PendingPayout | null }> {
+    const owner = payoutOwner
+    if (owner === null) return { result: 'storage', record: null }
+    return withUserLock(`ccyou-payout-${owner}`, () => {
+      if (payoutOwner !== owner) return { result: 'aborted' as const, record: null }
+      const existing = readPendingPayout(owner)
+      if (existing) {
+        pendingPayout.value = existing
+        return { result: 'pending' as const, record: existing }
+      }
+      const v = make()
+      return recordPendingPayout(v) ? { result: 'started' as const, record: v } : { result: 'storage' as const, record: null }
+    })
   }
   /** Records a submission before it is sent; false when it could not be stored (then nothing may be sent). */
   function recordPendingPayout(v: PendingPayout): boolean {
@@ -630,5 +655,5 @@ export const useHostedStore = defineStore('hosted', () => {
     payoutOwner = null
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

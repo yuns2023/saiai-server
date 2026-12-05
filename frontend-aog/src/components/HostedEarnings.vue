@@ -97,6 +97,7 @@ function openDialog(): void {
 }
 
 function fillAll(): void {
+  if (props.unsure) return
   amount.value = maxAmount.value
   error.value = ''
 }
@@ -150,6 +151,11 @@ async function submit(): Promise<void> {
     return
   }
   let checkedAmount = ''
+  // A new transfer needs a trusted available figure (a payout may have changed it): checked again on submit.
+  if (!txn && props.unsure) {
+    error.value = t('earnings.availableUnsure')
+    return
+  }
   if (!txn) {
     const checked = checkConvertAmount(amount.value, props.earnings.min_convert, props.earnings.available)
     if ('problem' in checked) {
@@ -468,6 +474,7 @@ onMounted(() => {
       :body="t('earnings.convertBody')"
       :confirm-label="busy ? t('earnings.converting') : t('earnings.convertConfirm')"
       :busy="busy"
+      :confirm-disabled="!!unsure && !pending && !hosted.pendingUnreadable"
       @confirm="submit"
       @cancel="open = false"
     >
@@ -481,17 +488,18 @@ onMounted(() => {
               inputmode="decimal"
               autocomplete="off"
               class="field num h-9 flex-1"
-              :placeholder="usdExact(maxAmount)"
+              :placeholder="unsure ? '' : usdExact(maxAmount)"
               :aria-invalid="error ? 'true' : undefined"
               :disabled="busy || !!pending"
               data-testid="earnings-amount"
             />
-            <button type="button" class="btn btn-line btn-sm" :disabled="busy || !!pending" data-testid="earnings-all" @click="fillAll">{{ t('earnings.all') }}</button>
+            <button type="button" class="btn btn-line btn-sm" :disabled="busy || !!pending || unsure" data-testid="earnings-all" @click="fillAll">{{ t('earnings.all') }}</button>
           </span>
         </label>
         <p class="mt-2 text-xs text-ink-3">
-          {{ t('earnings.dialogHint', { available: usdExact(earnings.available), max: usdExact(maxAmount), min: usdExact(earnings.min_convert) }) }}
+          {{ t('earnings.dialogHint', { available: unsure ? '—' : usdExact(earnings.available), max: unsure ? '—' : usdExact(maxAmount), min: usdExact(earnings.min_convert) }) }}
         </p>
+        <p v-if="unsure && !pending" class="mt-2 text-xs text-warn" data-testid="earnings-available-unsure">{{ t('earnings.availableUnsure') }}</p>
         <div v-if="hosted.pendingUnreadable" class="mt-2 text-xs text-warn" data-testid="earnings-unreadable">
           <p>{{ t('earnings.unreadableHint') }}</p>
           <button type="button" class="btn btn-line btn-sm mt-2" :disabled="busy" data-testid="earnings-clear-unreadable" @click="clearUnreadable">{{ t('earnings.clearUnreadable') }}</button>

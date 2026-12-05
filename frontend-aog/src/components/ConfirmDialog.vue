@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 
-const props = defineProps<{ open: boolean; title: string; body?: string; confirmLabel: string; danger?: boolean; busy?: boolean }>()
+/** confirmDisabled: only the confirm button is off (the caller says why); cancel stays usable. */
+const props = defineProps<{ open: boolean; title: string; body?: string; confirmLabel: string; danger?: boolean; busy?: boolean; confirmDisabled?: boolean }>()
 const emit = defineEmits<{ confirm: []; cancel: [] }>()
 const dialog = ref<HTMLDialogElement | null>(null)
 
@@ -27,7 +28,7 @@ watch(
     </div>
     <div class="flex justify-end gap-2 border-t border-rule-soft px-5 py-3">
       <button type="button" class="btn btn-line" :disabled="busy" @click="emit('cancel')">{{ $t('common.cancel') }}</button>
-      <button type="button" class="btn" :class="danger ? 'btn-danger' : 'btn-primary'" :disabled="busy" @click="emit('confirm')">{{ confirmLabel }}</button>
+      <button type="button" class="btn" :class="danger ? 'btn-danger' : 'btn-primary'" :disabled="busy || confirmDisabled" data-testid="confirm-dialog-confirm" @click="emit('confirm')">{{ confirmLabel }}</button>
     </div>
   </dialog>
 </template>

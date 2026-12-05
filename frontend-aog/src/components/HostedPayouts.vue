@@ -76,6 +76,13 @@ const destinationsFailed = ref(false)
 const destinationsUnsure = ref(false)
 /** The payout write count when the list on screen was read (-1: never). */
 const destinationsReadAt = ref(-1)
+/**
+ * Bumped whenever the recorded unconfirmed payout appears, changes or ends (this tab, another tab, a reload): reads
+ * sent before are dropped, and the address list and the first page of requests must be read again before a retry.
+ */
+const localGen = ref(0)
+const destinationsGen = ref(-1)
+const requestsGen = ref(-1)
 
 const requests = ref<PayoutRequest[]>([])
 const requestsLoaded = ref(false)
@@ -93,11 +100,11 @@ let destinationsSeq = 0
 let requestsSeq = 0
 
 /** A read is current only while no payout write finished and the signed-in user did not change since it started. */
-function readTag(): { write: number; session: number } {
-  return { write: hosted.payoutSeq, session: hosted.session() }
+function readTag(): { write: number; session: number; gen: number } {
+  return { write: hosted.payoutSeq, session: hosted.session(), gen: localGen.value }
 }
-function outdated(tag: { write: number; session: number }): boolean {
-  return tag.write !== hosted.payoutSeq || tag.session !== hosted.session()
+function outdated(tag: { write: number; session: number; gen: number }): boolean {
+  return tag.write !== hosted.payoutSeq || tag.session !== hosted.session() || tag.gen !== localGen.value
 }
 
 function isNotFound(e: unknown): boolean {
@@ -128,6 +135,7 @@ async function loadDestinations(): Promise<void> {
     if (mine !== destinationsSeq || outdated(tag)) return
     destinations.value = d.items
     destinationsReadAt.value = tag.write
+    destinationsGen.value = tag.gen
     destinationsFailed.value = false
     destinationsUnsure.value = false
   } catch {
@@ -149,12 +157,14 @@ async function loadRequests(more = false): Promise<void> {
     requestsFailed.value = false
     if (!more) {
       requestsLoaded.value = true
+      requestsGen.value = tag.gen
       requestsUnsure.value = false
       firstPageFailed.value = false
-      // The request whose answer was lost is on the server: it was created, nothing to retry.
-      const p = hosted.pendingPayout
-      if (p && page.items.some((r) => r.request_id === p.requestId)) hosted.settlePendingPayout(p.requestId)
     }
+    // The request whose answer was lost is on the server (any page): it was created, nothing to retry. Its absence
+    // proves nothing (paging, or a request still in flight in another tab), so nothing is ever cleared for that.
+    const p = hosted.pendingPayout
+    if (p && page.items.some((r) => r.request_id === p.requestId)) hosted.settlePendingPayout(p.requestId)
   } catch {
     if (mine !== requestsSeq || outdated(tag)) return
     requestsFailed.value = true
@@ -172,6 +182,16 @@ function refreshAll(): void {
 
 // Any payout write finished (here, or on an earlier visit of this page): read everything again.
 watch(() => hosted.payoutSeq, refreshAll)
+// The recorded payout appeared, changed or ended (here, another tab via the storage event, or a sync): what was
+// read before no longer counts; read addresses and requests again before anything can be retried.
+watch(
+  () => hosted.pendingPayout?.requestId ?? null,
+  (now, prev) => {
+    if (now === prev) return
+    localGen.value++
+    refreshAll()
+  }
+)
 
 onMounted(refreshAll)
 
@@ -222,7 +242,12 @@ const resetLocal = computed(() =>
  * version of a network and coin, which may no longer be the one shown.
  */
 const destinationsFresh = computed(
-  () => destinations.value !== null && destinationsReadAt.value === hosted.payoutSeq && !destinationsFailed.value && !destinationsUnsure.value
+  () =>
+    destinations.value !== null &&
+    destinationsReadAt.value === hosted.payoutSeq &&
+    destinationsGen.value === localGen.value &&
+    !destinationsFailed.value &&
+    !destinationsUnsure.value
 )
 
 function destinationFor(network: string, asset: string): PayoutDestination | null {
@@ -243,7 +268,7 @@ function usableFrom(d: PayoutDestination): string {
 /** The request still in progress; null also while unknown (see requestsKnown). */
 const current = computed(() => openRequest(requests.value))
 /** Whether there is an open request is known: the first page was read, and no write since left it unknown. */
-const requestsKnown = computed(() => requestsLoaded.value && !firstPageFailed.value && !requestsUnsure.value)
+const requestsKnown = computed(() => requestsLoaded.value && requestsGen.value === localGen.value && !firstPageFailed.value && !requestsUnsure.value)
 
 function moneyText(v: string | null | undefined): string {
   return usdExact(v)
@@ -416,6 +441,7 @@ const allAllowed = computed(() => fillAllAllowed(allAmount.value, minUsd.value))
 const blocked = computed<string>(() => {
   // Only values from the latest successful reads may authorise a request (a failed refresh leaves them stale).
   if (configFailed.value || openUnknown.value) return t('payouts.limitsUnknown')
+  if (!optionsKnown.value) return t('payouts.optionsUnknown')
   if (!requestsOpen.value) return t('payouts.errors.OWNER_PAYOUT_NOT_AVAILABLE')
   if (!requestsKnown.value) return t('payouts.requestsUnsure')
   if (current.value) return t('payouts.errors.OWNER_PAYOUT_OPEN_REQUEST')
@@ -463,7 +489,8 @@ function askSubmit(): void {
   const d = formDest.value as PayoutDestination
   formError.value = ''
   confirmRetry.value = false
-  confirmSnap.value = { requestId: newRequestId(), network: form.network, asset: form.asset, amount: checked.amount, destinationId: d.id, address: d.address }
+  // The request id is generated only when it is sent, under the per-user lock (see send).
+  confirmSnap.value = { requestId: '', network: form.network, asset: form.asset, amount: checked.amount, destinationId: d.id, address: d.address }
 }
 
 function confirmBody(snap: PendingPayout): string {
@@ -474,27 +501,41 @@ function confirmBody(snap: PendingPayout): string {
 }
 
 /**
- * Sends one submission. It is recorded (localStorage, per user) before it is sent, so whatever happens to this
- * page the next attempt replays exactly this; it ends only with a definite answer or when it shows up in the list.
+ * Sends one submission. A new one gets its request id under the per-user lock, only when no other submission is
+ * recorded (another tab may have started one), and is recorded (localStorage) before it is sent, so whatever happens
+ * to this page the next attempt replays exactly this. It ends only with a definite answer or when it shows up in the
+ * payout list (or when the owner explicitly drops it, see discardPending).
  */
-async function send(snap: PendingPayout): Promise<void> {
+async function send(base: PendingPayout, retry: boolean): Promise<void> {
   if (hosted.payoutBusy) return
-  hosted.syncPendingPayout()
-  const existing = hosted.pendingPayout
-  if (existing && existing.requestId !== snap.requestId) {
-    // Another tab recorded one meanwhile: that one is shown (and retried), never a second.
-    confirmSnap.value = null
-    return
-  }
   hosted.payoutBusy = 'create'
   const session = hosted.session()
   formError.value = ''
-  if (!existing && !hosted.recordPendingPayout(snap)) {
-    // Not recorded = could not be retried safely: never send it.
-    hosted.payoutBusy = null
-    confirmSnap.value = null
-    formError.value = t('payouts.storageFailed')
-    return
+  let snap: PendingPayout
+  if (retry) {
+    hosted.syncPendingPayout()
+    if (hosted.pendingPayout?.requestId !== base.requestId) {
+      hosted.payoutBusy = null
+      confirmSnap.value = null
+      return
+    }
+    snap = base
+  } else {
+    let started: Awaited<ReturnType<typeof hosted.beginPayout>>
+    try {
+      started = await hosted.beginPayout(() => ({ ...base, requestId: newRequestId() }))
+    } catch {
+      started = { result: 'storage', record: null }
+    }
+    if (session !== hosted.session()) return
+    if (started.result !== 'started' || !started.record) {
+      hosted.payoutBusy = null
+      confirmSnap.value = null
+      // pending: another tab recorded one — it is shown (and checked) instead; nothing new is sent.
+      if (started.result === 'storage') formError.value = t('payouts.storageFailed')
+      return
+    }
+    snap = started.record
   }
   try {
     const res = await payoutsApi.create({ request_id: snap.requestId, network: snap.network, asset: snap.asset, amount: snap.amount })
@@ -536,18 +577,24 @@ function confirmSubmit(): void {
       confirmSnap.value = null
       return
     }
-    void send(snap)
+    void send(snap, true)
     return
   }
-  // Checked again on the latest reads: open, no open request, same usable address, amount within the limits.
+  // Checked again on the latest reads: open, no open request, offered network and coin, same usable address,
+  // amount within the limits.
   const d = destinationFor(snap.network, snap.asset)
-  const reason = blocked.value || (!d || d.id !== snap.destinationId || destState(d) !== 'usable' ? t('payouts.addressChangedConfirm') : '') || amountProblem(snap.amount)
+  const offered = networks.value.includes(snap.network) && assets.value.includes(snap.asset)
+  const reason =
+    blocked.value ||
+    (offered ? '' : t('payouts.optionsUnknown')) ||
+    (!d || d.id !== snap.destinationId || destState(d) !== 'usable' ? t('payouts.addressChangedConfirm') : '') ||
+    amountProblem(snap.amount)
   if (reason) {
     confirmSnap.value = null
     formError.value = reason
     return
   }
-  void send(snap)
+  void send(snap, false)
 }
 
 /**
@@ -561,20 +608,12 @@ const pendingAddressChanged = computed(() => {
   const d = destinationFor(p.network, p.asset)
   return !d || d.address !== p.address || (p.destinationId !== 0 && d.id !== p.destinationId) || destState(d) !== 'usable'
 })
-/** A retry is offered only on a fresh address list that still has the recorded address, usable. */
-const retryReady = computed(() => !!pending.value && destinationsFresh.value && !pendingAddressChanged.value && hosted.payoutBusy === null)
-
-// Address changed: once a list read after the last write shows no request with that id, the first attempt was not
-// stored — the record ends (a new request can then be made to the new address).
-watch(
-  () => [pendingAddressChanged.value, requestsKnown.value, requests.value] as const,
-  ([changed, known, list]) => {
-    const p = hosted.pendingPayout
-    if (!p || !changed || !known) return
-    if (list.some((r) => r.request_id === p.requestId)) return
-    hosted.settlePendingPayout(p.requestId)
-    app.notify('info', t('payouts.pendingDropped'))
-  }
+/**
+ * A retry is offered only after the address list and the first page of requests were read since the record last
+ * changed (and since the last payout write), and while the current usable address is the recorded one.
+ */
+const retryReady = computed(
+  () => !!pending.value && destinationsFresh.value && requestsKnown.value && !pendingAddressChanged.value && hosted.payoutBusy === null
 )
 
 /** Retry of the recorded submission: same id and payload, after a confirmation that names where it will go. */
@@ -583,6 +622,19 @@ function retryPending(): void {
   if (!p || !retryReady.value) return
   confirmRetry.value = true
   confirmSnap.value = p
+}
+
+/**
+ * 待核对: the address changed, so the recorded submission cannot be retried. Its absence from a list proves nothing
+ * (paging, or a request still in flight elsewhere), so only the owner ends it — explicitly, after a confirmation.
+ */
+const discardOpen = ref(false)
+function discardPending(): void {
+  discardOpen.value = false
+  const p = hosted.pendingPayout
+  if (!p || hosted.payoutBusy) return
+  hosted.settlePendingPayout(p.requestId)
+  formError.value = ''
 }
 
 function refreshRequests(): void {
@@ -647,13 +699,16 @@ function addressPlaceholder(network: string): string {
         <p class="text-warn" role="status">
           {{ t('payouts.pendingHint', { amount: usdExact(pending.amount), asset: pending.asset, network: networkLabel(pending.network) }) }}
         </p>
-        <p v-if="pendingAddressChanged" class="mt-2 text-seal" role="alert" data-testid="payouts-pending-address-changed">
-          {{ t('payouts.pendingAddressChanged') }}
-          <button type="button" class="btn btn-quiet btn-sm" :disabled="requestsLoading" data-testid="payouts-pending-refresh" @click="refreshRequests">{{ t('payouts.refreshRequests') }}</button>
-        </p>
-        <p v-else-if="!destinationsFresh" class="mt-2 text-ink-3" data-testid="payouts-pending-waiting">
-          {{ destinationsFailed ? t('payouts.addressesUnknown') : t('payouts.checking') }}
-          <button v-if="destinationsFailed" type="button" class="btn btn-quiet btn-sm" @click="loadDestinations">{{ t('common.retry') }}</button>
+        <div v-if="pendingAddressChanged" class="mt-2" data-testid="payouts-pending-address-changed">
+          <p class="text-seal" role="alert"><span class="tag tag-warn mr-1">{{ t('payouts.toCheck') }}</span>{{ t('payouts.pendingAddressChanged') }}</p>
+          <div class="mt-2 flex flex-wrap gap-2">
+            <button type="button" class="btn btn-line btn-sm" :disabled="requestsLoading" data-testid="payouts-pending-refresh" @click="refreshRequests">{{ t('payouts.refreshRequests') }}</button>
+            <button type="button" class="btn btn-quiet btn-sm" :disabled="hosted.payoutBusy !== null" data-testid="payouts-pending-discard" @click="discardOpen = true">{{ t('payouts.discardPending') }}</button>
+          </div>
+        </div>
+        <p v-else-if="!destinationsFresh || !requestsKnown" class="mt-2 text-ink-3" data-testid="payouts-pending-waiting">
+          {{ destinationsFailed ? t('payouts.addressesUnknown') : firstPageFailed ? t('payouts.requestsFailed') : t('payouts.checking') }}
+          <button v-if="destinationsFailed || firstPageFailed" type="button" class="btn btn-quiet btn-sm" @click="refreshRequests">{{ t('common.retry') }}</button>
         </p>
         <p v-if="formError" class="mt-2 text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}</p>
         <button type="button" class="btn btn-primary btn-sm mt-3" :disabled="!retryReady" data-testid="payouts-retry" @click="retryPending">
@@ -888,6 +943,18 @@ function addressPlaceholder(network: string): string {
       :busy="hosted.payoutBusy !== null"
       @confirm="confirmSubmit"
       @cancel="!createBusy && (confirmSnap = null)"
+    />
+
+    <!-- Drop an unconfirmed request that can no longer be retried (address changed) -->
+    <ConfirmDialog
+      :open="discardOpen"
+      :title="t('payouts.discardTitle')"
+      :body="pending ? t('payouts.discardBody', { amount: usdExact(pending.amount), asset: pending.asset, network: networkLabel(pending.network) }) : ''"
+      :confirm-label="t('payouts.discardConfirm')"
+      danger
+      :busy="hosted.payoutBusy !== null"
+      @confirm="discardPending"
+      @cancel="discardOpen = false"
     />
 
     <!-- Cancel a queued request -->
