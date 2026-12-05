@@ -856,6 +856,19 @@ func (c *SolanaChain) lateOutcome(ctx context.Context, req Request, intent Inten
 	if string(first.Meta.Err) != "null" {
 		return review("the transaction is not a success")
 	}
+	asset, ok := assetOf(req.Network, req.Asset)
+	if !ok {
+		return Outcome{}, errors.New("payout: request asset is not whitelisted")
+	}
+	hotATA, err := chain.SolanaATA(intent.Sender, asset.Contract, asset.TokenProgram)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if reason := solanaExactTransfer(first, asset, intent.Sender, hotATA, req); reason != "" {
+		ev["anomaly"] = reason
+		return review("success with unexpected effects: " + reason)
+	}
+	// Only an exact success on the first read earns the confirming read.
 	second, err := c.transaction(ctx, att.TxID)
 	if err != nil {
 		return Outcome{}, err
@@ -875,18 +888,6 @@ func (c *SolanaChain) lateOutcome(ctx context.Context, req Request, intent Inten
 	fee := new(big.Int).SetUint64(*tx.Meta.Fee)
 	ev["fee_lamports"] = fee.String()
 	ev["slot"] = *tx.Slot
-	asset, ok := assetOf(req.Network, req.Asset)
-	if !ok {
-		return Outcome{}, errors.New("payout: request asset is not whitelisted")
-	}
-	hotATA, err := chain.SolanaATA(intent.Sender, asset.Contract, asset.TokenProgram)
-	if err != nil {
-		return Outcome{}, err
-	}
-	if reason := solanaExactTransfer(tx, asset, intent.Sender, hotATA, req); reason != "" {
-		ev["anomaly"] = reason
-		return review("success with unexpected effects: " + reason)
-	}
 	ev["transfer"] = map[string]any{"mint": asset.Contract, "from": hotATA, "to": req.TokenAccount, "units": fmt.Sprint(req.AmountUnits)}
 	return Outcome{Kind: OutcomeFinalExact, Evidence: ev, Fee: fee}, nil
 }

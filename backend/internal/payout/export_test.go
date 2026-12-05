@@ -8,3 +8,6 @@ func SetTestHooks(e *Engine, afterClaim, afterSign func(), afterPersist func() e
 
 // SetSendHook runs between MarkBroadcasting and the gated send.
 func SetSendHook(e *Engine, h func(requestID, attemptID int64)) { e.hookBeforeSend = h }
+
+// SetFreezeErrHook makes every freeze write fail with the hook's error.
+func SetFreezeErrHook(e *Engine, h func() error) { e.hookFreezeErr = h }

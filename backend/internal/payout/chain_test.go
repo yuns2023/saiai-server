@@ -694,3 +694,23 @@ func TestSolanaLateLookupMalformedFirstReadNeedsNoSecondRead(t *testing.T) {
 	require.True(t, out.Review, "review (and the refund block) without waiting for the second read")
 	require.Equal(t, 1, n)
 }
+
+func TestSolanaLateLookupExtraMovementNeedsNoSecondRead(t *testing.T) {
+	f, c := solFake(t)
+	f.result("getSignatureStatuses", map[string]any{"context": map[string]any{"slot": 1}, "value": []any{nil}})
+	f.result("getBlockHeight", 1001)
+	extra := solTxResult(t, solReq(t), nil, -15_000_000, 15_000_000, true)
+	n := 0
+	f.on("getTransaction", func(json.RawMessage) (any, int) {
+		n++
+		if n == 1 {
+			return extra, 0
+		}
+		return nil, 504
+	})
+	out, err := c.Outcome(context.Background(), solReq(t), Intent{Sender: tSolPayer, EVMNonce: -1}, Attempt{TxID: tSolSig, SolanaLastValidBlock: 1000})
+	require.NoError(t, err)
+	require.Equal(t, OutcomeInsufficient, out.Kind)
+	require.True(t, out.Review, "review and the refund block without a second read")
+	require.Equal(t, 1, n)
+}

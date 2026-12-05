@@ -152,6 +152,7 @@ type Engine struct {
 	hookAfterSign    func()
 	hookAfterPersist func() error
 	hookBeforeSend   func(requestID, attemptID int64)
+	hookFreezeErr    func() error
 }
 
 // alive: the payer singleton lock is still held (always true without one).
@@ -294,7 +295,14 @@ func FrozenCode(codes []string) string {
 func (e *Engine) freeze(ctx context.Context, ns *netState, code, detail string, evmSender string) {
 	ns.ready, ns.holding, ns.readyReason = false, false, "frozen: "+code
 	e.logf("payer %s: freezing (%s): %s", ns.name, code, detail)
-	if err := e.store.Freeze(ctx, ns.name, code+": "+detail, evmSender); err != nil {
+	err := error(nil)
+	if e.hookFreezeErr != nil {
+		err = e.hookFreezeErr()
+	}
+	if err == nil {
+		err = e.store.Freeze(ctx, ns.name, code+": "+detail, evmSender)
+	}
+	if err != nil {
 		e.logf("payer %s: freeze failed (network stays not ready in this process): %v", ns.name, err)
 		e.notifier.Alert(ctx, AlertError, ns.name, "Payouts on "+ns.name+": a freeze could not be stored; this payer stopped signing on it")
 		return
@@ -332,41 +340,45 @@ type heightReader interface {
 	FinalizedBlockHeight(ctx context.Context) (uint64, error)
 }
 
-func (e *Engine) recoverNetwork(ctx context.Context, ns *netState, key PayerKey) error {
+// recoverNetwork returns stop=true when it froze (or tried to freeze) the
+// network: the caller ends this network's round at once — no in-flight
+// settlement, void or rebroadcast — whether or not the freeze write
+// succeeded.
+func (e *Engine) recoverNetwork(ctx context.Context, ns *netState, key PayerKey) (stop bool, err error) {
 	ns.holding = false // set again only while the start-up hold applies
 	if ns.name == NetworkSolana {
 		// During the hold, stored and re-verified attempts may still be
 		// rebroadcast (holding); only new signatures wait.
 		if e.now().Sub(e.started) < e.cfg.SolanaStartupHold {
 			ns.holding, ns.readyReason = true, "start-up hold (earlier signatures must expire first)"
-			return nil
+			return false, nil
 		}
 		if hr, ok := ns.Chain.(heightReader); ok {
 			h, err := hr.FinalizedBlockHeight(ctx)
 			if err != nil {
 				ns.readyReason = "start-up hold: block height unavailable"
-				return err
+				return false, err
 			}
 			if ns.startHeight == 0 {
 				ns.startHeight = h
 			}
 			if h <= ns.startHeight+e.cfg.SolanaHoldBlocks {
 				ns.holding, ns.readyReason = true, "start-up hold (earlier blockhashes must expire first)"
-				return nil
+				return false, nil
 			}
 		}
 	}
 	ok, code, reason, err := e.checkWallet(ctx, ns, key)
 	if err != nil {
 		ns.readyReason = "wallet check incomplete"
-		return err
+		return false, err
 	}
 	if !ok {
 		e.freeze(ctx, ns, code, reason, evmSenderOf(key))
-		return nil
+		return true, nil
 	}
 	ns.ready, ns.holding, ns.readyReason = true, false, ""
-	return nil
+	return false, nil
 }
 
 func evmSenderOf(key PayerKey) string {
@@ -530,17 +542,21 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 		ns.ready, ns.holding, ns.readyReason = false, false, "frozen"
 		e.notifier.Alert(ctx, AlertFrozen, ns.name, "Payouts on "+ns.name+" are FROZEN ("+FrozenCode(gate.FrozenCodes)+")")
 	} else if key != nil && !ns.ready {
-		if err := e.recoverNetwork(ctx, ns, *key); err != nil {
-			e.logf("payer %s: recovery check: %v", ns.name, err)
+		stop, rerr := e.recoverNetwork(ctx, ns, *key)
+		if rerr != nil {
+			e.logf("payer %s: recovery check: %v", ns.name, rerr)
+		}
+		if stop {
+			// The recovery check froze (or failed to freeze) the network:
+			// nothing else this round (no in-flight settlement, void or
+			// rebroadcast). Best-effort pause; the round ends either way.
+			if _, perr := e.store.SyncPause(ctx, ns.name, true); perr != nil {
+				e.logf("payer %s: pause after freeze failed: %v", ns.name, perr)
+			}
+			return nil
 		}
 		gate, err = e.store.ReadGate(ctx, ns.name)
 		if err != nil {
-			return err
-		}
-		if gate.Frozen && FrozenCode(gate.FrozenCodes) == FreezeDBRegressed {
-			// Regression found by the recovery check: nothing else this round
-			// (no in-flight settlement, void or rebroadcast).
-			_, err := e.store.SyncPause(ctx, ns.name, true)
 			return err
 		}
 	}

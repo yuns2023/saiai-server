@@ -1561,3 +1561,20 @@ func TestEngineRegressionInRecoveryEndsTheRound(t *testing.T) {
 	require.True(t, f.frozen(payout.NetworkSolana))
 	require.Equal(t, payout.StatusConfirming, f.req(id).Status, "not settled in the round that found the regression")
 }
+
+func TestEngineRegressionInRecoveryEndsTheRoundEvenIfFreezeFails(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	engineFor(f, c, s, nil).Step(f.ctx)
+	require.Equal(t, payout.StatusConfirming, f.req(id).Status)
+	c.outcome = exact(5000)
+	c.observe = true
+	c.extraSeen = []string{b58("gone2") + b58("z")}
+	e2 := engineFor(f, c, s, nil)
+	payout.SetFreezeErrHook(e2, func() error { return errors.New("injected: freeze write failed") })
+	e2.Step(f.ctx)
+	e2.Step(f.ctx)
+	require.False(t, f.frozen(payout.NetworkSolana), "the freeze write failed")
+	require.Equal(t, payout.StatusConfirming, f.req(id).Status, "still not settled: the recovery check ends the round itself")
+}
