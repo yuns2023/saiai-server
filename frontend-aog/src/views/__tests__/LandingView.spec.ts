@@ -49,6 +49,9 @@ describe('LandingView', () => {
       "Owners set the price in that range; your key's price cap is the highest owner price you accept. On the Max and Ultra plans, Fable models count 2.5×."
     )
     expect(en.find('[data-testid=landing-use]').text()).toContain('Prompts passed through as-is, nothing injected')
+    expect(en.find('[data-testid=landing-share]').text()).toContain('withdraw them to your wallet (USDT on Solana, from $10)')
+    i18n.global.locale.value = 'zh'
+    expect(mountLanding({ registration_enabled: true }).find('[data-testid=landing-share]').text()).toContain('或提现到你的钱包（Solana 上的 USDT，每笔 $10 起）')
   })
 
   it('shows one card for users and one for account owners', () => {
@@ -58,6 +61,8 @@ describe('LandingView', () => {
       expect(w.find('[data-testid=landing-use]').findAll('li')).toHaveLength(3)
       expect(w.find('[data-testid=landing-share]').findAll('li')).toHaveLength(3)
       expect(w.find('[data-testid=landing-share]').text()).toContain('80%')
+      expect(w.find('[data-testid=landing-share]').text()).toMatch(/USDT.*Solana|Solana.*USDT/)
+      expect(w.find('[data-testid=landing-share]').text()).toContain('$10')
       expect(w.text()).not.toMatch(/OpenAI|Gemini|Google|Codex/)
     }
   })
@@ -120,12 +125,13 @@ describe('LandingView', () => {
   it('advertises nothing that is not live yet', () => {
     for (const locale of ['zh', 'en'] as const) {
       i18n.global.locale.value = locale
+      // Withdrawal is live (owner payouts, USDT on Solana, 2026-12-06) and is stated on the owner card.
       // The footer "Status" link (shown only when the site turns the page on) is a plain
       // link, not a "status page" / uptime claim.
       for (const status_page_enabled of [false, true]) {
         const text = mountLanding({ registration_enabled: true, invitation_code_enabled: true, status_page_enabled }, true).text()
-        expect(text).not.toMatch(/等级|状态页|支付宝|微信支付|提现|保证|承诺/)
-        expect(text).not.toMatch(/loyalty|status page|Alipay|WeChat|withdraw|cash.?out|\bSLA\b|uptime/i)
+        expect(text).not.toMatch(/等级|状态页|支付宝|微信支付|保证|承诺/)
+        expect(text).not.toMatch(/loyalty|status page|Alipay|WeChat|cash.?out|\bSLA\b|uptime/i)
       }
     }
   })

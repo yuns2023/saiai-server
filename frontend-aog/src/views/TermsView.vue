@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import PublicLayout from '@/components/PublicLayout.vue'
-import { EARNING_FREEZE_DAYS, OWNER_SHARE_PERCENT, PLATFORM_CUT_PERCENT, TERMS_LAST_UPDATED } from '@/lib/siteFacts'
+import { EARNING_FREEZE_DAYS, OWNER_SHARE_PERCENT, PAYOUT_MIN_USD, PLATFORM_CUT_PERCENT, TERMS_LAST_UPDATED } from '@/lib/siteFacts'
 
 const { t } = useI18n()
 
 /** Figures come from siteFacts so they are stated once across the site. */
-const money = { share: OWNER_SHARE_PERCENT, cut: PLATFORM_CUT_PERCENT, days: EARNING_FREEZE_DAYS }
+const money = { share: OWNER_SHARE_PERCENT, cut: PLATFORM_CUT_PERCENT, days: EARNING_FREEZE_DAYS, min: PAYOUT_MIN_USD }
 
 const userPoints = ['terms.user1', 'terms.user2', 'terms.user3', 'terms.user4']
 const ownerPoints = ['terms.owner1', 'terms.owner2', 'terms.owner3']
