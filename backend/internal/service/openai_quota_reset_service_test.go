@@ -140,6 +140,12 @@ func TestCodexResetOutcomesAndRefreshFailures(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.code, result.Outcome)
 			require.Equal(t, tc.synced, result.QuotaSynced)
+			require.Equal(t, map[string]string{
+				"usage-failed":    "CODEX_RESET_UPSTREAM",
+				"missing-windows": "CODEX_USAGE_MISSING",
+				"db-failed":       "CODEX_RESET_SYNC_INTERNAL",
+			}[tc.name], result.SyncError)
+			require.NotContains(t, result.SyncError, "sensitive")
 			require.Equal(t, tc.cleared, repo.clears > 0)
 			if tc.code == "no_credit" {
 				require.Zero(t, usageCalls)
