@@ -704,7 +704,7 @@ onUnmounted(() => {
       </Transition>
     </div>
 
-    <p v-if="app.communityUrl" class="mt-4 text-sm text-ink-2"><CommunityLink kind="topup" /></p>
+    <p v-if="app.communityUrl" class="mt-4 inline-block border border-rule bg-blue-wash px-3.5 py-2 text-sm text-ink"><CommunityLink kind="topup" /></p>
 
     <div class="mt-8 grid gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <!-- Redeem -->

@@ -75,6 +75,9 @@ describe('community link', () => {
         expect(a.attributes('target')).toBe('_blank')
         expect(a.attributes('rel')).toBe('noopener noreferrer')
         expect(a.text()).toBe(locale === 'en' ? 'Telegram group' : 'Telegram 群')
+        // Inside a sentence the link stands out (icon + underline + weight); the footer link matches its neighbours.
+        expect(a.classes('community-link'), `${kind} styled`).toBe(kind !== 'link')
+        expect(a.find('svg[aria-hidden="true"]').exists(), `${kind} icon`).toBe(kind !== 'link')
       }
     }
   })
