@@ -72,10 +72,12 @@ describe('connect', () => {
       ['https://ccyou.example/%OS%', 'k'],
       ['https://ccyou.example/$env:USERNAME', 'k'],
       ['https://ccyou.example/a`b', 'k'],
+      ['https://ccyou.example/a!PATH!b', 'k'],
       ['https://ccyou.example', 'a"b'],
       ['https://ccyou.example', 'a$b'],
       ['https://ccyou.example', 'a%b%'],
-      ['https://ccyou.example', 'a`b']
+      ['https://ccyou.example', 'a`b'],
+      ['https://ccyou.example', 'a!b']
     ]) {
       expect(connectSnippet(root, key, 'powershell').command).toBeNull()
       expect(connectSnippet(root, key, 'unix').command).not.toBeNull()

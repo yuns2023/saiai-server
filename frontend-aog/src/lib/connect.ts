@@ -75,10 +75,10 @@ export function parseRoot(baseUrl: string): string | null {
 }
 
 /**
- * Safe inside the Windows line's "...": no quote that would close it, no %VAR% (CMD) or
- * $var / backtick (PowerShell) expansion, single line.
+ * Safe inside the Windows line's "...": no quote that would close it, no %VAR% or !VAR! (CMD,
+ * delayed expansion) or $var / backtick (PowerShell) expansion, single line.
  */
-const windowsSafe = (v: string) => !/["%$`\r\n]/.test(v)
+const windowsSafe = (v: string) => !/["%!$`\r\n]/.test(v)
 
 export interface ConnectSnippet {
   /** One-line AITP install + configure command; null when switched off or the inputs are unsafe. */
