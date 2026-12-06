@@ -219,7 +219,47 @@ type fakeChain struct {
 	identityErr  error
 	observe      bool // implement history observation (ObservedKnown)
 	observed     []string
-	extraSeen    []string // signatures the scan "matched to the ledger" in addition
+	extraSeen    []string               // signatures the scan "matched to the ledger" in addition
+	balances     *payout.WalletBalances // nil: the idle check reads zeros
+	balanceCalls int
+	balanceGate  chan struct{} // non-nil: Balances blocks until it is closed
+}
+
+func (c *fakeChain) Balances(context.Context, payout.PayerKey, string) (payout.WalletBalances, error) {
+	if c.balanceGate != nil {
+		<-c.balanceGate
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.balanceCalls++
+	if c.balances == nil {
+		return payout.WalletBalances{Token: big.NewInt(0), Native: big.NewInt(0)}, nil
+	}
+	return *c.balances, nil
+}
+
+func (c *fakeChain) balanceReads() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.balanceCalls
+}
+
+type sentTexts struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (s *sentTexts) Send(_ context.Context, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.msgs = append(s.msgs, text)
+	return nil
+}
+
+func (s *sentTexts) all() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.msgs...)
 }
 
 func (c *fakeChain) ObservedKnown(string) []string {
@@ -1577,4 +1617,92 @@ func TestEngineRegressionInRecoveryEndsTheRoundEvenIfFreezeFails(t *testing.T) {
 	e2.Step(f.ctx)
 	require.False(t, f.frozen(payout.NetworkSolana), "the freeze write failed")
 	require.Equal(t, payout.StatusConfirming, f.req(id).Status, "still not settled: the recovery check ends the round itself")
+}
+
+// The idle balance watch reads with the usable key of the latest round,
+// whether or not payouts are open or anything is queued, at most once per
+// interval; without a usable key, or after a failed RPC identity check, it
+// never reads; a blocked read never holds up a payout round.
+func TestEngineIdleBalanceCheck(t *testing.T) {
+	f := newFixture(t)
+	f.setting(payout.SettingEnabled, "false") // payouts closed, queue empty
+	build := func(c *fakeChain, s payout.Signer, sender payout.Sender, interval time.Duration) *payout.Engine {
+		setup := payout.NetworkSetup{Chain: c, Signer: s, Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(1_000_000), MaxDailyAttempts: 50,
+			FeeAsset: "SOL", Trusted: []string{solPayer}, LowToken: big.NewInt(50_000_000), LowNative: big.NewInt(5_000_000), BalanceAsset: "USDT"}
+		return payout.NewEngine(f.store, payout.NewNotifier(sender, t.Logf),
+			payout.Config{SolanaStartupHold: 0, StaleClaim: time.Nanosecond, SolanaRebroadcast: time.Nanosecond, BalanceCheckInterval: interval, Logf: t.Logf},
+			map[string]payout.NetworkSetup{payout.NetworkSolana: setup})
+	}
+
+	c, sender := newFakeChain(payout.NetworkSolana), &sentTexts{}
+	c.balances = &payout.WalletBalances{Token: big.NewInt(49_000_000), Native: big.NewInt(1_000_000_000)}
+	e := build(c, solSigner(), sender, 0)
+	payout.BalanceStep(f.ctx, e)
+	require.Equal(t, 0, c.balanceReads(), "no key before the first round")
+	e.Step(f.ctx)
+	require.Equal(t, 0, c.balanceReads(), "the payout round itself never reads balances")
+	payout.BalanceStep(f.ctx, e)
+	require.Equal(t, 1, c.balanceReads())
+	var low []string
+	for _, m := range sender.all() {
+		if strings.Contains(m, "is low") {
+			low = append(low, m)
+		}
+	}
+	require.Equal(t, []string{"Payout hot wallet on solana-mainnet is low: USDT 49.00 (alert below 50.00), SOL 1.0000 (alert below 0.0050); top up manually"}, low)
+	e.Step(f.ctx)
+	payout.BalanceStep(f.ctx, e)
+	require.Equal(t, 1, c.balanceReads(), "hourly, not per poll")
+	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_payout_requests`))
+
+	// No usable key (signing disabled): the wallet address is not trusted, no read.
+	c2 := newFakeChain(payout.NetworkSolana)
+	e2 := build(c2, nil, nil, time.Nanosecond)
+	e2.Step(f.ctx)
+	payout.BalanceStep(f.ctx, e2)
+	require.Equal(t, 0, c2.balanceReads())
+
+	// An RPC that failed its identity check (checked until it passes once)
+	// is never read through.
+	c3 := newFakeChain(payout.NetworkSolana)
+	c3.identityErr = errors.New("wrong genesis")
+	e3 := build(c3, solSigner(), nil, time.Nanosecond)
+	e3.Step(f.ctx)
+	payout.BalanceStep(f.ctx, e3)
+	require.Equal(t, 0, c3.balanceReads())
+	c3.identityErr = nil
+	e3.Step(f.ctx)
+	payout.BalanceStep(f.ctx, e3)
+	require.Equal(t, 1, c3.balanceReads())
+}
+
+// A balance read that never returns does not hold up a claim, a signature
+// or a broadcast.
+func TestEngineBlockedBalanceReadDoesNotBlockPayout(t *testing.T) {
+	f := newFixture(t)
+	id := f.request(payout.NetworkSolana, 1500, 0)
+	c, s := newFakeChain(payout.NetworkSolana), solSigner()
+	c.balanceGate = make(chan struct{})
+	setup := payout.NetworkSetup{Chain: c, Signer: s, Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(1_000_000), MaxDailyAttempts: 50,
+		FeeAsset: "SOL", Trusted: []string{solPayer}, LowToken: big.NewInt(50_000_000), LowNative: big.NewInt(5_000_000), BalanceAsset: "USDT"}
+	e := payout.NewEngine(f.store, nil, payout.Config{SolanaStartupHold: 0, StaleClaim: time.Nanosecond, SolanaRebroadcast: time.Nanosecond, Logf: t.Logf},
+		map[string]payout.NetworkSetup{payout.NetworkSolana: setup})
+	e.Step(f.ctx) // sets the key (start-up checks)
+	done := make(chan struct{})
+	go func() { payout.BalanceStep(f.ctx, e); close(done) }()
+	require.Eventually(t, func() bool {
+		for i := 0; i < 3 && len(c.sent()) == 0; i++ {
+			e.Step(f.ctx)
+		}
+		return len(c.sent()) > 0
+	}, 10*time.Second, 10*time.Millisecond)
+	require.Equal(t, payout.StatusConfirming, f.req(id).Status)
+	select {
+	case <-done:
+		t.Fatal("the balance read should still be blocked")
+	default:
+	}
+	close(c.balanceGate)
+	<-done
+	require.Equal(t, 1, c.balanceReads())
 }

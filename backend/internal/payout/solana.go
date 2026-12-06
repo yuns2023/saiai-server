@@ -264,6 +264,35 @@ func (c *SolanaChain) Preflight(ctx context.Context, req Request, key PayerKey) 
 	return pre, nil
 }
 
+// Balances implements BalanceReader: the hot wallet's canonical token
+// account of the asset and its SOL, both at confirmed commitment.
+func (c *SolanaChain) Balances(ctx context.Context, key PayerKey, symbol string) (WalletBalances, error) {
+	asset, ok := assetOf(NetworkSolana, symbol)
+	if !ok {
+		return WalletBalances{}, errors.New("payout: balance asset is not whitelisted")
+	}
+	hotATA, err := chain.SolanaATA(key.Address, asset.Contract, asset.TokenProgram)
+	if err != nil {
+		return WalletBalances{}, err
+	}
+	var b WalletBalances
+	ta, reason, err := c.tokenAccount(ctx, hotATA, asset.Contract, key.Address, solanaConfirmed)
+	if err != nil {
+		return WalletBalances{}, err
+	}
+	if reason != "" {
+		b.TokenNote = reason
+	} else {
+		b.Token = new(big.Int).SetUint64(ta.Amount)
+	}
+	lam, err := c.lamports(ctx, key.Address)
+	if err != nil {
+		return WalletBalances{}, err
+	}
+	b.Native = new(big.Int).SetUint64(lam)
+	return b, nil
+}
+
 func assetOf(network, symbol string) (chain.Asset, bool) {
 	for _, a := range chain.MainnetAssets() {
 		if string(a.Network) == network && a.Symbol == symbol {

@@ -239,6 +239,22 @@ type Preflight struct {
 	NativeBalance *big.Int
 }
 
+// WalletBalances is the hot wallet's balance of one payout asset and of
+// the fee coin, read without any request (idle low-funds check).
+type WalletBalances struct {
+	// Token is nil when the wallet's token account is missing or unusable;
+	// TokenNote then says why.
+	Token     *big.Int
+	TokenNote string
+	Native    *big.Int
+}
+
+// BalanceReader is implemented by chains that read the hot wallet's
+// balances on their own (read-only; never part of a claim).
+type BalanceReader interface {
+	Balances(ctx context.Context, key PayerKey, asset string) (WalletBalances, error)
+}
+
 // OutcomeKind is the five-way finality verdict plus the two cases that
 // mean "something else happened".
 type OutcomeKind int

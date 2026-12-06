@@ -340,7 +340,10 @@ func cmdRun(ctx context.Context) error {
 			}
 			continue
 		}
-		setup := payout.NetworkSetup{Chain: c, LowToken: big.NewInt(50_000_000)}
+		// The idle balance check reads USDT: the only payout asset owners can
+		// choose (service.OwnerPayoutOfferedAssets) and the only coin the hot
+		// wallets are funded with.
+		setup := payout.NetworkSetup{Chain: c, LowToken: big.NewInt(50_000_000), BalanceAsset: "USDT"}
 		if network == payout.NetworkArbitrum {
 			setup.MaxTxFee, setup.MaxDailyAttempts, setup.FeeAsset = payout.EVMMaxTxFeeWei, evmMax, "ETH"
 			setup.LowNative = big.NewInt(300_000_000_000_000) // 0.0003 ETH
