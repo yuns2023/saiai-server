@@ -15,7 +15,7 @@ describe('connect', () => {
     )
     // Windows: one line that runs the same when pasted into CMD or PowerShell.
     expect(connectSnippet('https://ccyou.example/v1', key, 'powershell').command).toBe(
-      'powershell -c "& ([scriptblock]::Create((irm https://aitp.lol/setup.ps1))) -BaseUrl \'https://ccyou.example\' -ApiKey \'sk-aaa_BBB-000\'"'
+      'powershell -c "irm https://aitp.lol/setup.ps1 | iex; Install-Aitp -BaseUrl \'https://ccyou.example\' -ApiKey \'sk-aaa_BBB-000\'"'
     )
   })
 
@@ -26,7 +26,7 @@ describe('connect', () => {
     )
     const win = connectSnippet('https://ccyou.example', key, 'powershell').command!
     expect(win).toBe(
-      'powershell -c "& ([scriptblock]::Create((irm https://aitp.lol/setup.ps1))) -BaseUrl \'https://ccyou.example\' -ApiKey \'sk-it\'\'s\'"'
+      'powershell -c "irm https://aitp.lol/setup.ps1 | iex; Install-Aitp -BaseUrl \'https://ccyou.example\' -ApiKey \'sk-it\'\'s\'"'
     )
     // The Windows line wraps the PowerShell code in one pair of double quotes, so none may appear inside.
     expect(win.slice(win.indexOf('"') + 1, -1)).not.toContain('"')
