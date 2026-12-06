@@ -1,8 +1,9 @@
 /**
  * Owner payouts (提现到钱包, /api/v1/hosted/payouts). The owner sends
- * available earnings to a receiving address of their own (Arbitrum One or
- * Solana; the coins offered come only from config.assets — USDT only since
- * 2026-12-06). Field names follow the server DTOs exactly:
+ * available earnings to a receiving address of their own (networks and
+ * coins offered come only from config.networks / config.assets — Solana
+ * USDT only since 2026-12-06; PAYOUT_NETWORKS is every known network, for
+ * labels and existing rows). Field names follow the server DTOs exactly:
  * - /payouts/config            → service.OwnerPayoutConfigView
  * - /payouts/destinations      → service.OwnerPayoutDestinationsView (PUT: one OwnerPayoutDestinationView)
  * - /payouts/destinations/revoke → service.OwnerPayoutDestination

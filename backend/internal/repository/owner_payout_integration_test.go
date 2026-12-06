@@ -1427,6 +1427,15 @@ func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
 	f := newPayoutFixture(t)
 	s := payoutOwner(t, f, "50")
 	svc := service.NewOwnerPayoutService(newPayoutRepo(), nil, nil, nil, nil, nil)
+	// Arbitrum One is not offered (Solana only since 2026-12-06): refused
+	// before any lookup. It is offered again below so this test keeps
+	// exercising the expected-version path without a Solana RPC.
+	_, err := svc.CreateRequest(ctx, s.owner, service.OwnerPayoutCreateRequest{RequestID: uuid.NewString(), Network: service.OwnerPayoutNetworkArbitrum,
+		Asset: "USDT", Amount: "20", ExpectedDestinationID: 1})
+	require.ErrorIs(t, err, service.ErrOwnerPayoutInvalidAsset)
+	prevNetworks := service.OwnerPayoutOfferedNetworks
+	service.OwnerPayoutOfferedNetworks = []string{service.OwnerPayoutNetworkArbitrum, service.OwnerPayoutNetworkSolana}
+	t.Cleanup(func() { service.OwnerPayoutOfferedNetworks = prevNetworks })
 	// The service only offers USDT (OwnerPayoutOfferedAssets).
 	payoutDestination(t, s.owner, service.OwnerPayoutNetworkArbitrum, "USDT", payoutTestEVMAddress, nil, true)
 	cur, dbNow, err := newPayoutRepo().CurrentDestination(ctx, s.owner, service.OwnerPayoutNetworkArbitrum, "USDT")

@@ -659,7 +659,7 @@ func (s *OwnerPayoutService) Config(ctx context.Context, requestsOpen bool) (*Ow
 		return nil, err
 	}
 	return &OwnerPayoutConfigView{RequestsOpen: requestsOpen, MinUSD: st.MinUSD.StringFixed(2), MaxUSD: st.MaxUSD.StringFixed(2),
-		DailyCapUSD: st.DailyCapUSD.StringFixed(2), Networks: []string{OwnerPayoutNetworkArbitrum, OwnerPayoutNetworkSolana},
+		DailyCapUSD: st.DailyCapUSD.StringFixed(2), Networks: slices.Clone(OwnerPayoutOfferedNetworks),
 		Assets: slices.Clone(OwnerPayoutOfferedAssets)}, nil
 }
 

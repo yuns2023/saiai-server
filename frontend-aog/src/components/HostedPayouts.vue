@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * 提现到钱包: send available earnings to a receiving address of my own
- * (Arbitrum One or Solana; coins only from config.assets — USDT only since
- * 2026-12-06). Three parts:
+ * (networks and coins only from config.networks / config.assets — Solana
+ * USDT only since 2026-12-06). Three parts:
  * - receiving addresses: one per network × coin, set or removed with the
  *   account password (and the two-factor code when it is on). A new or
  *   changed address can be used only after its cooling period (usable_at
@@ -327,7 +327,7 @@ watch(
 /* ---------- Address dialog (set / remove) ---------- */
 type AddressMode = 'set' | 'revoke'
 /** destId (remove): the address version shown in the dialog; nothing is removed if the current one differs. */
-const addr = reactive({ open: false, mode: 'set' as AddressMode, network: 'arbitrum-one', asset: '', address: '', destId: 0, password: '', totp: '', error: '' })
+const addr = reactive({ open: false, mode: 'set' as AddressMode, network: '', asset: '', address: '', destId: 0, password: '', totp: '', error: '' })
 /** Bumped each time the dialog opens: an answer for an earlier opening never writes into this one. */
 let addrGen = 0
 const addrBusy = computed(() => hosted.payoutBusy === 'address' || hosted.payoutBusy === 'revoke')
@@ -452,8 +452,11 @@ async function submitAddress(): Promise<void> {
 }
 
 /* ---------- Request form ---------- */
-/** asset: '' until the config lists the coins (the watch above picks the first offered one); never a built-in coin. */
-const form = reactive({ network: 'arbitrum-one', asset: '', amount: '' })
+/**
+ * network / asset: '' until the config lists them (the watch above picks the first offered one); never a built-in
+ * network or coin.
+ */
+const form = reactive({ network: '', asset: '', amount: '' })
 const formError = ref('')
 const formDest = computed(() => destinationFor(form.network, form.asset))
 const pending = computed(() => hosted.pendingPayout)
@@ -820,12 +823,16 @@ function addressPlaceholder(network: string): string {
       <!-- The form -->
       <form v-else class="pt-1" novalidate data-testid="payouts-form" @submit.prevent="askSubmit">
         <div class="flex flex-wrap items-end gap-x-4 gap-y-3">
-          <label class="block">
+          <label v-if="networks.length > 1" class="block">
             <span class="label">{{ t('payouts.network') }}</span>
             <select v-model="form.network" class="field mt-1 h-9 w-[11rem]" :disabled="createBusy" data-testid="payouts-network">
               <option v-for="n in networks" :key="n" :value="n">{{ networkLabel(n) }}</option>
             </select>
           </label>
+          <div v-else-if="networks.length === 1" class="block">
+            <span class="label">{{ t('payouts.network') }}</span>
+            <p class="mt-1 flex h-9 items-center text-sm font-medium" data-testid="payouts-network-fixed">{{ networkLabel(form.network) }}</p>
+          </div>
           <label v-if="assets.length > 1" class="block">
             <span class="label">{{ t('payouts.asset') }}</span>
             <select v-model="form.asset" class="field mt-1 h-9 w-[7rem]" :disabled="createBusy" data-testid="payouts-asset">
@@ -1043,12 +1050,16 @@ function addressPlaceholder(network: string): string {
       <form class="mt-3 space-y-3 text-sm" novalidate data-testid="payouts-address-dialog" @submit.prevent="submitAddress">
         <template v-if="addr.mode === 'set'">
           <div class="flex gap-3">
-            <label class="block flex-1">
+            <label v-if="networks.length > 1" class="block flex-1">
               <span class="label">{{ t('payouts.network') }}</span>
               <select v-model="addr.network" class="field mt-1 h-9 w-full" :disabled="addrBusy" data-testid="payouts-address-network">
                 <option v-for="n in networks" :key="n" :value="n">{{ networkLabel(n) }}</option>
               </select>
             </label>
+            <div v-else-if="networks.length === 1" class="block flex-1">
+              <span class="label">{{ t('payouts.network') }}</span>
+              <p class="mt-1 flex h-9 items-center text-sm font-medium" data-testid="payouts-address-network-fixed">{{ networkLabel(addr.network) }}</p>
+            </div>
             <label v-if="assets.length > 1" class="block w-[7rem]">
               <span class="label">{{ t('payouts.asset') }}</span>
               <select v-model="addr.asset" class="field mt-1 h-9 w-full" :disabled="addrBusy" data-testid="payouts-address-asset">
