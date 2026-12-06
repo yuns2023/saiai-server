@@ -26,8 +26,7 @@ const defaultShell: Shell = /Win/i.test(navigator.platform || navigator.userAgen
 const shell = ref<Shell>(defaultShell)
 const shells: Array<{ id: Shell; label: string }> = [
   { id: 'unix', label: 'macOS / Linux' },
-  { id: 'powershell', label: 'PowerShell' },
-  { id: 'cmd', label: 'CMD' }
+  { id: 'powershell', label: 'Windows' }
 ]
 
 const snippet = computed(() => connectSnippet(app.apiBaseUrl, props.apiKey, shell.value))
@@ -47,7 +46,7 @@ const monotonic = () => performance.now()
 /** Short command instead of the full one, wherever the full one-line command would be offered. */
 const codeMode = computed(() => app.aitpInstallCodeEnabled && !!snippet.value.command)
 
-/** A generated code is bound to (key id, script kind); CMD and PowerShell share the PowerShell script. */
+/** A generated code is bound to (key id, script kind). */
 interface CodeSlot {
   seq: number
   loading: boolean
@@ -252,15 +251,6 @@ async function generate(): Promise<void> {
         · {{ t('connect.uninstall') }} <code class="font-mono">{{ CLIENT.uninstallCommand }}</code>
       </p>
 
-      <details class="group mt-3" data-testid="connect-full">
-        <summary class="cursor-pointer select-none text-sm text-ink-2 hover:text-ink">{{ t('connect.codeFull') }}</summary>
-        <div class="mt-3">
-          <div class="flex justify-end">
-            <CopyButton :value="snippet.command ?? ''" small />
-          </div>
-          <pre class="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded border border-rule bg-shell px-3 py-2.5 font-mono text-xs leading-5 text-ink">{{ snippet.command }}</pre>
-        </div>
-      </details>
     </div>
 
     <div v-else-if="snippet.command" data-testid="connect-install">

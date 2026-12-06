@@ -258,14 +258,14 @@ export default {
     inviteTopUp: '去充值'
   },
   connect: {
-    shell: '终端类型',
+    shell: '系统',
     oneLine: '用 {client} 一键接入 Claude Code',
     oneLineHint: '在终端运行一次：安装 {client}，填好这个 Key 并在后台启动。',
     afterInstall: '装好后，在终端直接运行 claude 即可。',
     about: '{client} 是什么',
     uninstall: '卸载：',
     badBaseUrl: '本站的 API 地址配置有误，暂时无法生成一键命令，请联系管理员。',
-    noOneLine: '这个终端里无法安全生成 {client} 一键命令，请换一个终端类型。',
+    noOneLine: '无法为这个系统安全生成 {client} 一键命令。',
     unsupported: '这个 Key 的套餐不能用于 Claude Code。点“编辑”换一个套餐后再来接入。',
     codeLead: '生成一条一次性短命令，在终端运行一次即可安装 {client} 并填好这个 Key；命令里不含 Key 本身。',
     codeGenerate: '生成安装命令',
@@ -275,12 +275,11 @@ export default {
     codeExpiresAt: '有效至 {time}',
     codeOlderStillValid: '重新生成不会作废之前生成的命令，它们在过期前仍然有效。',
     codeExpired: '这条安装命令已过期，请重新生成。',
-    codeFull: '完整命令（不使用安装码）',
-    codeErrDisabled: '本站已关闭安装码，请展开下面的完整命令使用。',
-    codeErrRateLimited: '生成太频繁，请几分钟后再试；也可以展开下面的完整命令使用。',
+    codeErrDisabled: '本站已关闭安装码，请刷新页面后使用页面上的命令。',
+    codeErrRateLimited: '生成太频繁，请几分钟后再试。',
     codeErrBaseUrl: '本站的 API 地址未配置或配置有误，暂时无法生成安装码，请联系管理员。',
     codeErrKey: '这个 Key 已停用或过期，无法生成安装命令。',
-    codeErrFailed: '生成失败，请稍后重试；也可以展开下面的完整命令使用。'
+    codeErrFailed: '生成失败，请稍后重试。'
   },
   keys: {
     title: 'API Key',

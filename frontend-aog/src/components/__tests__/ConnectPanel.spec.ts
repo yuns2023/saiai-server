@@ -110,14 +110,13 @@ describe('ConnectPanel install codes', () => {
     expect(api.installCode).not.toHaveBeenCalled()
   })
 
-  it('switch on: generates a short command per shell and keeps the full command in a collapsed section', async () => {
+  it('switch on: generates a short command per system and never shows the key-bearing command', async () => {
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
     const w = mountPanel({ codes: true })
     expect(w.find('[data-testid=connect-install]').exists()).toBe(false)
-    const full = w.find('[data-testid=connect-full]')
-    expect(full.attributes('open')).toBeUndefined()
-    expect(full.text()).toContain('完整命令（不使用安装码）')
-    expect(full.find('pre').text()).toBe("curl -fsSL https://aitp.lol/setup.sh | bash -s -- --base-url 'https://ccyou.dev' --api-key 'sk-test'")
+    expect(w.find('[data-testid=connect-full]').exists()).toBe(false)
+    expect(w.text()).not.toContain(KEY)
+    expect(w.findAll('[role=tab]').map((t) => t.text())).toEqual(['macOS / Linux', 'Windows'])
     expect(w.find('[data-testid=connect-manual]').exists()).toBe(false)
 
     const button = w.find('[data-testid=connect-code-generate]')
@@ -133,20 +132,15 @@ describe('ConnectPanel install codes', () => {
     expect(w.find('[data-testid=connect-code-expiry]').text()).toMatch(/^有效至 \d{2}:\d{2}$/)
     expect(w.find('[data-testid=connect-code-generate]').text()).toBe('重新生成')
 
-    // PowerShell runs another script: the unix result is hidden until generated for it.
-    await pickShell(w, 'PowerShell')
+    // Windows runs another script: the unix result is hidden until generated for it.
+    await pickShell(w, 'Windows')
     expect(shortCommand(w).exists()).toBe(false)
     api.installCode.mockResolvedValueOnce(reply('0123456789AB'))
     await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(api.installCode).toHaveBeenLastCalledWith(5, 'powershell')
-    expect(shortCommand(w).text()).toBe(`irm ${origin()}/i/0123456789AB -Method Post | iex`)
-
-    // CMD runs the same PowerShell script, so it reuses that code.
-    await pickShell(w, 'CMD')
-    expect(shortCommand(w).text()).toBe(
-      `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm ${origin()}/i/0123456789AB -Method Post | iex"`
-    )
+    // One line for both CMD and PowerShell.
+    expect(shortCommand(w).text()).toBe(`powershell -c "irm ${origin()}/i/0123456789AB -Method Post | iex"`)
     expect(api.installCode).toHaveBeenCalledTimes(2)
 
     // Back on macOS / Linux, its own code is still bound there.
@@ -161,13 +155,13 @@ describe('ConnectPanel install codes', () => {
     const w = mountPanel({ codes: true })
 
     await w.find('[data-testid=connect-code-generate]').trigger('click')
-    await pickShell(w, 'PowerShell')
+    await pickShell(w, 'Windows')
     await w.find('[data-testid=connect-code-generate]').trigger('click')
     ps.resolve(reply('PPPPPPPPPPPP'))
     await flushPromises()
     unix.resolve(reply('VVVVVVVVVVVV'))
     await flushPromises()
-    expect(shortCommand(w).text()).toBe(`irm ${origin()}/i/PPPPPPPPPPPP -Method Post | iex`)
+    expect(shortCommand(w).text()).toBe(`powershell -c "irm ${origin()}/i/PPPPPPPPPPPP -Method Post | iex"`)
 
     // Within one selection, only the latest request counts.
     const first = deferred<InstallCodeResponse>()
@@ -332,14 +326,14 @@ describe('ConnectPanel install codes', () => {
     expect(shortCommand(w).exists()).toBe(true)
 
     api.installCode.mockResolvedValueOnce({ code: "abc'; rm -rf ~", expires_at: inTenMinutes() })
-    await pickShell(w, 'PowerShell')
+    await pickShell(w, 'Windows')
     await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(false)
     expect(w.find('[data-testid=connect-code-error]').exists()).toBe(true)
   })
 
-  it('shows API errors as text and keeps the full command usable', async () => {
+  it('shows API errors as text and still offers no key-bearing command', async () => {
     const cases: Array<[string | undefined, string]> = [
       ['AITP_INSTALL_CODE_RATE_LIMITED', '生成太频繁'],
       ['AITP_INSTALL_CODE_DISABLED', '本站已关闭安装码'],
@@ -353,7 +347,8 @@ describe('ConnectPanel install codes', () => {
       await w.find('[data-testid=connect-code-generate]').trigger('click')
       await flushPromises()
       expect(w.find('[data-testid=connect-code-error]').text()).toContain(text)
-      expect(w.find('[data-testid=connect-full] pre').text()).toContain("--api-key 'sk-test'")
+      expect(w.find('[data-testid=connect-full]').exists()).toBe(false)
+      expect(w.text()).not.toContain(KEY)
       w.unmount()
     }
 

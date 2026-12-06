@@ -9,7 +9,11 @@
 const shellQuote = (v: string) => `'${v.replace(/'/g, "'\\''")}'`
 const psQuote = (v: string) => `'${v.replace(/'/g, "''")}'`
 
-export type Shell = 'unix' | 'powershell' | 'cmd'
+/**
+ * unix = macOS / Linux (bash); powershell = Windows. The Windows line is wrapped in
+ * `powershell -c "..."`, so it runs the same when pasted into CMD or PowerShell.
+ */
+export type Shell = 'unix' | 'powershell'
 
 type InstallCommand = (root: string, key: string) => string
 
@@ -21,11 +25,10 @@ type InstallCommand = (root: string, key: string) => string
 const INSTALLER_BASE = 'https://aitp.lol'
 
 /**
- * PowerShell line. When the root contains no double quote or % (true for the admin's
- * api_base_url in practice) and the key is [A-Za-z0-9_-], cmd can wrap it in "..." unchanged.
+ * Windows line: `powershell -c "<ps>"`. Inside the double quotes CMD expands %VAR% and an outer
+ * PowerShell expands $ and the backtick, so every value put in must be windowsSafe.
  */
-const powershellInstall: InstallCommand = (root, key) =>
-  `& ([scriptblock]::Create((irm ${INSTALLER_BASE}/setup.ps1))) -BaseUrl ${psQuote(root)} -ApiKey ${psQuote(key)}`
+const windowsLine = (ps: string) => `powershell -c "${ps}"`
 
 /**
  * One-line install per shell. `root` is the gateway root without /v1. The installer installs aitp, then runs
@@ -35,8 +38,8 @@ const powershellInstall: InstallCommand = (root, key) =>
 const INSTALL: Record<Shell, InstallCommand> = {
   unix: (root, key) =>
     `curl -fsSL ${INSTALLER_BASE}/setup.sh | bash -s -- --base-url ${shellQuote(root)} --api-key ${shellQuote(key)}`,
-  powershell: powershellInstall,
-  cmd: (root, key) => `powershell -NoProfile -ExecutionPolicy Bypass -Command "${powershellInstall(root, key)}"`
+  powershell: (root, key) =>
+    windowsLine(`& ([scriptblock]::Create((irm ${INSTALLER_BASE}/setup.ps1))) -BaseUrl ${psQuote(root)} -ApiKey ${psQuote(key)}`)
 }
 
 export const CLIENT = {
@@ -71,8 +74,11 @@ export function parseRoot(baseUrl: string): string | null {
   return u.href.replace(/\/$/, '')
 }
 
-/** Safe inside cmd's "...": no quote that would close it, no %VAR% expansion, single line. */
-const cmdSafe = (v: string) => !/["%\r\n]/.test(v)
+/**
+ * Safe inside the Windows line's "...": no quote that would close it, no %VAR% (CMD) or
+ * $var / backtick (PowerShell) expansion, single line.
+ */
+const windowsSafe = (v: string) => !/["%$`\r\n]/.test(v)
 
 export interface ConnectSnippet {
   /** One-line AITP install + configure command; null when switched off or the inputs are unsafe. */
@@ -89,18 +95,18 @@ export interface ConnectOptions {
 export function connectSnippet(rawBaseUrl: string, apiKey: string, shell: Shell, options: ConnectOptions = {}): ConnectSnippet {
   const oneLine = options.oneLine ?? CLIENT.oneLineInstall
   const safeRoot = parseRoot(rawBaseUrl)
-  const keyOk = !/[\r\n]/.test(apiKey) && (shell !== 'cmd' || cmdSafe(apiKey))
-  const rootOk = safeRoot !== null && (shell !== 'cmd' || cmdSafe(safeRoot))
+  const keyOk = !/[\r\n]/.test(apiKey) && (shell !== 'powershell' || windowsSafe(apiKey))
+  const rootOk = safeRoot !== null && (shell !== 'powershell' || windowsSafe(safeRoot))
   return {
     command: oneLine && safeRoot !== null && rootOk && keyOk ? CLIENT.install[shell](safeRoot, apiKey) : null,
     badBaseUrl: safeRoot === null
   }
 }
 
-/** Script an install code redeems to: the CMD tab runs the PowerShell script. */
-export type InstallCodeKind = 'unix' | 'powershell'
+/** Script an install code redeems to (one per tab). */
+export type InstallCodeKind = Shell
 
-export const installCodeKind = (shell: Shell): InstallCodeKind => (shell === 'unix' ? 'unix' : 'powershell')
+export const installCodeKind = (shell: Shell): InstallCodeKind => shell
 
 /** One-time install codes: 12 Crockford base32 characters (the server's alphabet). */
 export const isInstallCode = (v: unknown): v is string => typeof v === 'string' && /^[0-9A-HJKMNP-TV-Z]{12}$/.test(v)
@@ -117,7 +123,6 @@ const plainOrigin = (v: string) => /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test
 export function installCodeCommand(shell: Shell, origin: string, code: string): string {
   const url = `${origin}/i/${code}`
   if (shell === 'unix') return `curl -fsSL -X POST ${plainOrigin(origin) ? url : shellQuote(url)} | bash`
-  const ps = `irm ${plainOrigin(origin) ? url : psQuote(url)} -Method Post | iex`
-  return shell === 'cmd' ? `powershell -NoProfile -ExecutionPolicy Bypass -Command "${ps}"` : ps
+  return windowsLine(`irm ${plainOrigin(origin) ? url : psQuote(url)} -Method Post | iex`)
 }
 
