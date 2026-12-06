@@ -23,7 +23,7 @@ import (
 const payoutTestRequestID = "9f1c2b9e-6f00-4e43-9c5a-111111111111"
 
 func validPayoutBody() map[string]any {
-	return map[string]any{"request_id": payoutTestRequestID, "network": "arbitrum-one", "asset": "USDC", "amount": "12.50", "destination_id": 41}
+	return map[string]any{"request_id": payoutTestRequestID, "network": "arbitrum-one", "asset": "USDT", "amount": "12.50", "destination_id": 41}
 }
 
 func jsonBody(t *testing.T, v any) string {
@@ -53,7 +53,7 @@ func payoutErrCode(err error) string {
 func TestParseCreatePayoutRequest(t *testing.T) {
 	got, err := parsePayoutBody(jsonBody(t, validPayoutBody()))
 	require.NoError(t, err)
-	require.Equal(t, service.OwnerPayoutCreateRequest{RequestID: payoutTestRequestID, Network: "arbitrum-one", Asset: "USDC", Amount: "12.50",
+	require.Equal(t, service.OwnerPayoutCreateRequest{RequestID: payoutTestRequestID, Network: "arbitrum-one", Asset: "USDT", Amount: "12.50",
 		ExpectedDestinationID: 41}, got)
 
 	upper := validPayoutBody()
@@ -122,7 +122,9 @@ func TestParseCreatePayoutRequest(t *testing.T) {
 		"request_id padded":       {with("request_id", " "+payoutTestRequestID), "OWNER_PAYOUT_INVALID_REQUEST_ID"},
 		"network unknown":         {with("network", "ethereum"), "OWNER_PAYOUT_INVALID_ASSET"},
 		"asset unknown":           {with("asset", "DAI"), "OWNER_PAYOUT_INVALID_ASSET"},
-		"asset lower case":        {with("asset", "usdc"), "OWNER_PAYOUT_INVALID_ASSET"},
+		"asset lower case":        {with("asset", "usdt"), "OWNER_PAYOUT_INVALID_ASSET"},
+		"asset USDC not offered":  {with("asset", "USDC"), "OWNER_PAYOUT_INVALID_ASSET"},
+		"solana USDC not offered": {strings.Replace(with("asset", "USDC"), `"arbitrum-one"`, `"solana-mainnet"`, 1), "OWNER_PAYOUT_INVALID_ASSET"},
 	}
 	for name, c := range cases {
 		_, err := parsePayoutBody(c.body)
@@ -167,6 +169,7 @@ func (r *createRepo) CreatePayoutRequest(_ context.Context, in service.OwnerPayo
 	r.creates = append(r.creates, in)
 	rec := r.stored
 	rec.RequestID = in.RequestID
+	rec.Network, rec.Asset = in.Network, in.Asset
 	return &rec, nil
 }
 
@@ -231,7 +234,7 @@ func requireDays(t *testing.T, raw json.RawMessage, quota, claimed any) {
 
 func TestMarketPayoutsCreateGateOpen(t *testing.T) {
 	day := "2026-12-06"
-	repo := &createRepo{dest: &service.OwnerPayoutDestination{ID: 41, Network: "arbitrum-one", Asset: "USDC", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"},
+	repo := &createRepo{dest: &service.OwnerPayoutDestination{ID: 41, Network: "arbitrum-one", Asset: "USDT", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"},
 		stored: storedPayout(&day)}
 	r := newOpenPayoutsRouter(t, repo, true)
 
@@ -245,6 +248,9 @@ func TestMarketPayoutsCreateGateOpen(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	requireDays(t, body.Data, "2026-12-05", "2026-12-06")
+	var created map[string]any
+	require.NoError(t, json.Unmarshal(body.Data, &created))
+	require.Equal(t, "USDT", created["asset"])
 
 	// A stale version is rejected before the repository write.
 	stale := validPayoutBody()
@@ -253,7 +259,7 @@ func TestMarketPayoutsCreateGateOpen(t *testing.T) {
 	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "OWNER_PAYOUT_DESTINATION_CHANGED")
 	// An invalid body never reaches the service.
-	w = serve(r, http.MethodPost, "/hosted/payouts", `{"request_id":"`+payoutTestRequestID+`","network":"arbitrum-one","asset":"USDC","amount":"10"}`)
+	w = serve(r, http.MethodPost, "/hosted/payouts", `{"request_id":"`+payoutTestRequestID+`","network":"arbitrum-one","asset":"USDT","amount":"10"}`)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Contains(t, w.Body.String(), "OWNER_PAYOUT_INVALID_REQUEST")
 	require.Len(t, repo.creates, 1)
@@ -266,7 +272,7 @@ func TestMarketPayoutsCreateGateOpen(t *testing.T) {
 // Closed (production): even a perfect body is answered NOT_AVAILABLE and
 // never parsed or passed on.
 func TestMarketPayoutsCreateClosedBeforeBody(t *testing.T) {
-	repo := &createRepo{dest: &service.OwnerPayoutDestination{ID: 41, Network: "arbitrum-one", Asset: "USDC"}, stored: storedPayout(nil)}
+	repo := &createRepo{dest: &service.OwnerPayoutDestination{ID: 41, Network: "arbitrum-one", Asset: "USDT"}, stored: storedPayout(nil)}
 	r := newOpenPayoutsRouter(t, repo, false)
 	for _, body := range []string{jsonBody(t, validPayoutBody()), `{"memo":1}`, ``} {
 		w := serve(r, http.MethodPost, "/hosted/payouts", body)

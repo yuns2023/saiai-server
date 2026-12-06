@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -86,14 +87,17 @@ var (
 )
 
 var (
-	ErrOwnerPayoutUnavailable      = infraerrors.ServiceUnavailable("OWNER_PAYOUT_UNAVAILABLE", "owner payouts are unavailable")
-	ErrOwnerPayoutNotAvailable     = infraerrors.Forbidden("OWNER_PAYOUT_NOT_AVAILABLE", "payout requests are not open yet")
-	ErrOwnerPayoutInvalidAsset     = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_ASSET", "network must be arbitrum-one or solana-mainnet and asset USDC or USDT")
+	ErrOwnerPayoutUnavailable  = infraerrors.ServiceUnavailable("OWNER_PAYOUT_UNAVAILABLE", "owner payouts are unavailable")
+	ErrOwnerPayoutNotAvailable = infraerrors.Forbidden("OWNER_PAYOUT_NOT_AVAILABLE", "payout requests are not open yet")
+	ErrOwnerPayoutInvalidAsset = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_ASSET", "network must be arbitrum-one or solana-mainnet and asset must be USDT")
+	// ErrOwnerPayoutUnknownAsset: same code (errors.Is-equal) for paths on
+	// existing state (revoke), which still accept every known asset.
+	ErrOwnerPayoutUnknownAsset     = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_ASSET", "network must be arbitrum-one or solana-mainnet and asset USDC or USDT")
 	ErrOwnerPayoutInvalidAddress   = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_ADDRESS", "the address is not a valid address of this network")
 	ErrOwnerPayoutAddressChecksum  = infraerrors.BadRequest("OWNER_PAYOUT_ADDRESS_CHECKSUM", "the address mixes upper and lower case but fails its EIP-55 checksum; paste it again exactly as your wallet shows it")
 	ErrOwnerPayoutAddressForbidden = infraerrors.BadRequest("OWNER_PAYOUT_ADDRESS_FORBIDDEN", "this address cannot receive payouts (zero address, token contract, mint or program)")
 	ErrOwnerPayoutAddressNotWallet = infraerrors.BadRequest("OWNER_PAYOUT_ADDRESS_NOT_WALLET", "the address is not a wallet address (token account, mint, program or program-derived address)")
-	ErrOwnerPayoutTokenAccountMiss = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_MISSING", "this wallet has no token account for the asset yet; receive any amount of it first, or use Arbitrum One")
+	ErrOwnerPayoutTokenAccountMiss = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_MISSING", "this wallet has no associated token account for USDT yet; receive any amount of USDT to it first, or use Arbitrum One")
 	ErrOwnerPayoutTokenAccountBad  = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_INVALID", "the wallet's token account for the asset is not a valid token account")
 	ErrOwnerPayoutTokenAccountFrzn = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_FROZEN", "the wallet's token account for the asset is frozen")
 	ErrOwnerPayoutChainUnavailable = infraerrors.ServiceUnavailable("OWNER_PAYOUT_CHAIN_UNAVAILABLE", "the address cannot be checked on chain right now; try again later")
@@ -230,7 +234,17 @@ func ParseOwnerPayoutAmount(raw string) (OwnerPayoutAmount, error) {
 	return OwnerPayoutAmount{Cents: cents.IntPart()}, nil
 }
 
-// OwnerPayoutAsset finds a whitelisted payout asset.
+// OwnerPayoutOfferedAssets are the asset symbols owners can choose for NEW
+// payout state (a new destination, a new request), on every payout network.
+// USDT only by user decision (2026-12-06): the payout hot wallets are funded
+// with USDT only, so a USDC destination would leave the payer "not ready"
+// for a network-wide reason and block that network's queue. Reading,
+// revoking, cancelling and the payer/settlement paths still accept every
+// known asset (OwnerPayoutAsset, chain.MainnetAssets).
+var OwnerPayoutOfferedAssets = []string{"USDT"}
+
+// OwnerPayoutAsset finds a known payout asset (any chain.MainnetAssets
+// row): for reading, revoking and settling existing state.
 func OwnerPayoutAsset(network, asset string) (chain.Asset, bool) {
 	for _, a := range chain.MainnetAssets() {
 		if string(a.Network) == network && a.Symbol == asset {
@@ -238,6 +252,16 @@ func OwnerPayoutAsset(network, asset string) (chain.Asset, bool) {
 		}
 	}
 	return chain.Asset{}, false
+}
+
+// OwnerPayoutOfferedAsset finds a known payout asset that is also offered
+// (OwnerPayoutOfferedAssets): for creating new owner payout state.
+func OwnerPayoutOfferedAsset(network, asset string) (chain.Asset, bool) {
+	a, ok := OwnerPayoutAsset(network, asset)
+	if !ok || !slices.Contains(OwnerPayoutOfferedAssets, a.Symbol) {
+		return chain.Asset{}, false
+	}
+	return a, true
 }
 
 // OwnerPayoutDestination is one immutable address version.

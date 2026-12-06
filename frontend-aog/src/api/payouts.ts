@@ -1,7 +1,8 @@
 /**
  * Owner payouts (提现到钱包, /api/v1/hosted/payouts). The owner sends
  * available earnings to a receiving address of their own (Arbitrum One or
- * Solana × USDC / USDT). Field names follow the server DTOs exactly:
+ * Solana; the coins offered come only from config.assets — USDT only since
+ * 2026-12-06). Field names follow the server DTOs exactly:
  * - /payouts/config            → service.OwnerPayoutConfigView
  * - /payouts/destinations      → service.OwnerPayoutDestinationsView (PUT: one OwnerPayoutDestinationView)
  * - /payouts/destinations/revoke → service.OwnerPayoutDestination
@@ -15,8 +16,6 @@ import { api } from './client'
 
 export const PAYOUT_NETWORKS = ['arbitrum-one', 'solana-mainnet'] as const
 export type PayoutNetwork = (typeof PAYOUT_NETWORKS)[number]
-export const PAYOUT_ASSETS = ['USDC', 'USDT'] as const
-export type PayoutAsset = (typeof PAYOUT_ASSETS)[number]
 
 /** owner_payout_requests.status (migration 141). */
 export const PAYOUT_STATUSES = ['queued', 'reserved', 'signed', 'confirming', 'review', 'paid', 'refunded', 'cancelled'] as const
