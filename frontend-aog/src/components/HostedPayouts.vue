@@ -563,6 +563,15 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
       return
     }
     snap = started.record
+    // The config may have been read again while the record was made: never send a network or coin it no longer
+    // offers. Not sent, so nothing exists on the server under this id: the record is dropped.
+    if (!offered(snap.network, snap.asset)) {
+      void hosted.settlePendingPayout(snap.requestId)
+      hosted.payoutBusy = null
+      confirmSnap.value = null
+      formError.value = t('payouts.optionsUnknown')
+      return
+    }
   }
   try {
     // destination_id: the address version confirmed with this submission (recorded with it, so a retry repeats it).
@@ -831,7 +840,7 @@ function addressPlaceholder(network: string): string {
               <option v-for="a in assets" :key="a" :value="a">{{ a }}</option>
             </select>
           </label>
-          <div v-else class="block">
+          <div v-else-if="assets.length === 1" class="block">
             <span class="label">{{ t('payouts.asset') }}</span>
             <p class="mt-1 flex h-9 items-center text-sm font-medium" data-testid="payouts-asset-fixed">{{ form.asset }}</p>
           </div>
@@ -1054,7 +1063,7 @@ function addressPlaceholder(network: string): string {
                 <option v-for="a in assets" :key="a" :value="a">{{ a }}</option>
               </select>
             </label>
-            <div v-else class="block w-[7rem]">
+            <div v-else-if="assets.length === 1" class="block w-[7rem]">
               <span class="label">{{ t('payouts.asset') }}</span>
               <p class="mt-1 flex h-9 items-center text-sm font-medium" data-testid="payouts-address-asset-fixed">{{ addr.asset }}</p>
             </div>
