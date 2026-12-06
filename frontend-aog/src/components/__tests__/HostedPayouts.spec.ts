@@ -206,9 +206,42 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.get('[data-testid=payouts-blocked]').text()).toContain('还没有 Solana USDT 的收款地址')
     payouts.revokeDestination.mockResolvedValue({ ...legacy, revoked_at: '2026-12-06T00:00:00Z' })
     await w.get('[data-testid=payouts-remove-arbitrum-one-USDT]').trigger('click')
+    expect(w.get('[data-testid=payouts-remove-body]').text()).toContain('已不再支持提现')
     await w.get('[data-testid=payouts-password]').setValue('pw')
     await confirmDialog('删除收款地址')
     expect(payouts.revokeDestination).toHaveBeenCalledWith({ network: 'arbitrum-one', asset: 'USDT', destination_id: 6, password: 'pw', totp_code: '' })
+  })
+
+  it('the config drops the network of an open "set address" dialog: the dialog closes and nothing is sent', async () => {
+    setup({ dests: [] })
+    const w = await mountIt()
+    const hosted = useHostedStore()
+    await w.get('[data-testid=payouts-add-address]').trigger('click')
+    expect((w.get('[data-testid=payouts-address-network]').element as HTMLSelectElement).value).toBe('arbitrum-one')
+    await w.get('[data-testid=payouts-address-input]').setValue('0x52908400098527886E0F7030069857D2E4169EE7')
+    payouts.config.mockResolvedValue(cfg({ networks: ['solana-mainnet'] }))
+    hosted.notePayoutWritten()
+    await flushPromises()
+    expect([...document.querySelectorAll('dialog')].some((d) => d.open)).toBe(false)
+    expect(payouts.setDestination).not.toHaveBeenCalled()
+    // Opened again: Solana, empty address.
+    await w.get('[data-testid=payouts-add-address]').trigger('click')
+    expect(w.get('[data-testid=payouts-address-network-fixed]').text()).toBe('Solana')
+    expect(input(w, 'payouts-address-input').value).toBe('')
+  })
+
+  it('a failed config refresh: no new address can be set on the older list', async () => {
+    setup({ dests: [] })
+    const w = await mountIt()
+    const hosted = useHostedStore()
+    payouts.config.mockRejectedValue({ status: 500, message: 'x' })
+    hosted.notePayoutWritten()
+    await flushPromises()
+    expect(w.get('[data-testid=payouts-config-error]').exists()).toBe(true)
+    expect((w.get('[data-testid=payouts-add-address]').element as HTMLButtonElement).disabled).toBe(true)
+    await w.get('[data-testid=payouts-add-address]').trigger('click')
+    expect([...document.querySelectorAll('dialog')].some((d) => d.open)).toBe(false)
+    expect(payouts.setDestination).not.toHaveBeenCalled()
   })
 
   it('before the config answers: no built-in network or coin is shown or offered', async () => {

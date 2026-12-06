@@ -230,6 +230,16 @@ const optionsKnown = computed(() => networks.value.length > 0 && assets.value.le
 watch([networks, assets], ([n, a]) => {
   if (n.length && !n.includes(form.network)) form.network = n[0]
   if (a.length && !a.includes(form.asset)) form.asset = a[0]
+  // An open "set address" dialog whose network or coin is no longer listed: closed and cleared (the address typed
+  // may be for another chain), never re-pointed. A remove dialog keeps its target.
+  if (addr.open && addr.mode === 'set' && !addrBusy.value && !listed(addr.network, addr.asset)) {
+    addrGen++
+    addr.open = false
+    addr.address = ''
+    addr.password = ''
+    addr.totp = ''
+    app.notify('error', t('payouts.optionsChanged'))
+  }
 })
 const minUsd = computed(() => config.value?.min_usd ?? null)
 const maxUsd = computed(() => config.value?.max_usd ?? null)
@@ -333,13 +343,20 @@ let addrGen = 0
 const addrBusy = computed(() => hosted.payoutBusy === 'address' || hosted.payoutBusy === 'revoke')
 const addrTarget = computed(() => destinationFor(addr.network, addr.asset))
 
-/** A new address only for an offered network and coin (an existing one of another coin can only be removed). */
-function offered(network: string, asset: string): boolean {
+/** The latest config that was read lists this network and coin. */
+function listed(network: string, asset: string): boolean {
   return networks.value.includes(network) && assets.value.includes(asset)
+}
+/**
+ * A new address only for a network and coin the latest config offers, and only while that config is current (a
+ * failed refresh leaves an older list); an existing one of another network or coin can only be removed.
+ */
+function offered(network: string, asset: string): boolean {
+  return !configFailed.value && listed(network, asset)
 }
 
 function openSetAddress(network?: string, asset?: string): void {
-  if (hosted.payoutBusy || !destinationsFresh.value || !optionsKnown.value) return
+  if (hosted.payoutBusy || !destinationsFresh.value || !optionsKnown.value || configFailed.value) return
   if (network !== undefined && asset !== undefined && !offered(network, asset)) return
   addrGen++
   addr.mode = 'set'
@@ -889,7 +906,7 @@ function addressPlaceholder(network: string): string {
     <!-- Receiving addresses -->
     <div class="mt-8 flex flex-wrap items-baseline justify-between gap-3">
       <h3 class="text-sm font-semibold">{{ t('payouts.addressesTitle') }}</h3>
-      <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh || !optionsKnown" data-testid="payouts-add-address" @click="openSetAddress()">
+      <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh || !optionsKnown || configFailed" data-testid="payouts-add-address" @click="openSetAddress()">
         {{ t('payouts.addAddress') }}
       </button>
     </div>
@@ -1089,7 +1106,7 @@ function addressPlaceholder(network: string): string {
           <p class="text-xs text-ink-3">{{ t('payouts.coolingNote') }}</p>
         </template>
         <p v-else class="text-ink-2" data-testid="payouts-remove-body">
-          {{ t('payouts.removeBody', { network: networkLabel(addr.network), asset: addr.asset, address: addr.address }) }}
+          {{ t(listed(addr.network, addr.asset) ? 'payouts.removeBody' : 'payouts.removeBodyRetired', { network: networkLabel(addr.network), asset: addr.asset, address: addr.address }) }}
         </p>
         <label class="block">
           <span class="label">{{ t('payouts.password') }}</span>
