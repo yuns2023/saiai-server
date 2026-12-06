@@ -38,8 +38,9 @@ const windowsLine = (ps: string) => `powershell -c "${ps}"`
 const INSTALL: Record<Shell, InstallCommand> = {
   unix: (root, key) =>
     `curl -fsSL ${INSTALLER_BASE}/setup.sh | bash -s -- --base-url ${shellQuote(root)} --api-key ${shellQuote(key)}`,
+  // setup.ps1 piped into iex only defines Install-Aitp (AITP 0.1.6+ on aitp.lol).
   powershell: (root, key) =>
-    windowsLine(`& ([scriptblock]::Create((irm ${INSTALLER_BASE}/setup.ps1))) -BaseUrl ${psQuote(root)} -ApiKey ${psQuote(key)}`)
+    windowsLine(`irm ${INSTALLER_BASE}/setup.ps1 | iex; Install-Aitp -BaseUrl ${psQuote(root)} -ApiKey ${psQuote(key)}`)
 }
 
 export const CLIENT = {
