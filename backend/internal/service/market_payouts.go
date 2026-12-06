@@ -131,8 +131,8 @@ var (
 
 // OwnerPayoutSettings is the parsed settings block.
 type OwnerPayoutSettings struct {
-	// Enabled: the payer master switch (BE-2); BE-1 never reads it to open
-	// requests.
+	// Enabled: the payout master switch: opens new requests
+	// (RequestsOpen) and lets the payer sign (chain state mirror).
 	Enabled     bool            `json:"enabled"`
 	MinUSD      decimal.Decimal `json:"min_usd"`
 	MaxUSD      decimal.Decimal `json:"max_usd"`

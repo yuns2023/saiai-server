@@ -605,7 +605,11 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
     }
   } catch (e) {
     if (session !== hosted.session()) return
-    if (definiteCreateError(e)) {
+    if (retry && payoutErrorCode(e) === 'OWNER_PAYOUT_NOT_AVAILABLE') {
+      // Payouts were closed after the first attempt: the gate answers before the body, so this says nothing about
+      // whether that attempt was stored. The record is kept (the list settles it, or a retry once open again).
+      formError.value = errorText(e, { asset: snap.asset, network: networkLabel(snap.network) })
+    } else if (definiteCreateError(e)) {
       // Decided: nothing was created under this id (or it was used for something else) — never reuse it.
       void hosted.settlePendingPayout(snap.requestId)
       formError.value = errorText(e, { asset: snap.asset, network: networkLabel(snap.network) })

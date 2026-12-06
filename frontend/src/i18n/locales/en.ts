@@ -219,7 +219,7 @@ export default {
       settingsTitle: 'Payout settings',
       settingsDescription: 'Minimum and maximum per payout, and the site-wide total per UTC day, across all networks and coins.',
       enabled: 'Payouts open',
-      enabledHint: 'Master switch of payouts: when on, owners can submit payouts and the payer sends queued payouts from the hot wallet to the owners\' addresses; when off, owners cannot submit new payouts and no new payment is sent; queued payouts can still be cancelled by their owners.',
+      enabledHint: 'Master switch of payouts: when on, owners can submit payouts and the payer sends queued payouts from the hot wallet to the owners\' addresses; when off, owners cannot submit new payouts and the payer signs no new transfer (one already sent may still arrive); queued payouts can still be cancelled by their owners.',
       min: 'Minimum per payout (USD)',
       max: 'Maximum per payout (USD)',
       dailyCap: 'Site-wide daily cap (USD, UTC day)',

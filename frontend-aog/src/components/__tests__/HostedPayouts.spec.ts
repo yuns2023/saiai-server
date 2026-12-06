@@ -794,6 +794,25 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.get('[data-testid=payouts-form-error]').text()).toContain('提现还没有开放')
   })
 
+  it('closed after an unconfirmed attempt: the retry answered NOT_AVAILABLE keeps the record (the gate never read it)', async () => {
+    setup()
+    const w = await mountIt()
+    payouts.create.mockResolvedValueOnce(null)
+    await w.get('[data-testid=payouts-amount]').setValue('30')
+    await w.get('[data-testid=payouts-form]').trigger('submit')
+    await flushPromises()
+    await confirmDialog('确认提现')
+    const first = payouts.create.mock.calls[0][0]
+    expect(useHostedStore().pendingPayout?.requestId).toBe(first.request_id)
+    payouts.create.mockRejectedValueOnce({ status: 403, reason: 'OWNER_PAYOUT_NOT_AVAILABLE', message: 'x' })
+    await w.get('[data-testid=payouts-retry]').trigger('click')
+    await confirmDialog('按同一笔重试')
+    expect(payouts.create).toHaveBeenCalledTimes(2)
+    expect(payouts.create.mock.calls[1][0]).toEqual(first)
+    expect(useHostedStore().pendingPayout?.requestId).toBe(first.request_id)
+    expect(JSON.parse(localStorage.getItem(PENDING_KEY) ?? 'null')).toMatchObject({ requestId: first.request_id })
+  })
+
   it('an open queued request replaces the form and can be cancelled; processing cannot', async () => {
     setup({ requests: [req()] })
     const w = await mountIt()
