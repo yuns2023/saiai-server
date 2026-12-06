@@ -105,7 +105,7 @@ func parseCreatePayoutRequest(c *gin.Context) (service.OwnerPayoutCreateRequest,
 	if err := json.Unmarshal(fields["destination_id"], &out.ExpectedDestinationID); err != nil || out.ExpectedDestinationID <= 0 {
 		return out, service.ErrOwnerPayoutInvalidRequest
 	}
-	asset, ok := service.OwnerPayoutAsset(out.Network, out.Asset)
+	asset, ok := service.OwnerPayoutOfferedAsset(out.Network, out.Asset)
 	if !ok {
 		return out, service.ErrOwnerPayoutInvalidAsset
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -299,7 +300,7 @@ func (s *OwnerPayoutService) SetDestination(ctx context.Context, userID int64, i
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
-	asset, ok := OwnerPayoutAsset(strings.TrimSpace(in.Network), strings.TrimSpace(in.Asset))
+	asset, ok := OwnerPayoutOfferedAsset(strings.TrimSpace(in.Network), strings.TrimSpace(in.Asset))
 	if !ok {
 		return nil, ErrOwnerPayoutInvalidAsset
 	}
@@ -482,7 +483,7 @@ func (s *OwnerPayoutService) CreateRequest(ctx context.Context, ownerUserID int6
 	if err := s.ready(); err != nil {
 		return nil, err
 	}
-	asset, ok := OwnerPayoutAsset(strings.TrimSpace(req.Network), strings.TrimSpace(req.Asset))
+	asset, ok := OwnerPayoutOfferedAsset(strings.TrimSpace(req.Network), strings.TrimSpace(req.Asset))
 	if !ok {
 		return nil, ErrOwnerPayoutInvalidAsset
 	}
@@ -659,7 +660,7 @@ func (s *OwnerPayoutService) Config(ctx context.Context, requestsOpen bool) (*Ow
 	}
 	return &OwnerPayoutConfigView{RequestsOpen: requestsOpen, MinUSD: st.MinUSD.StringFixed(2), MaxUSD: st.MaxUSD.StringFixed(2),
 		DailyCapUSD: st.DailyCapUSD.StringFixed(2), Networks: []string{OwnerPayoutNetworkArbitrum, OwnerPayoutNetworkSolana},
-		Assets: []string{"USDC", "USDT"}}, nil
+		Assets: slices.Clone(OwnerPayoutOfferedAssets)}, nil
 }
 
 type AdminOwnerPayoutRequestsPage struct {

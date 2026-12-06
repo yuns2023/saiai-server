@@ -1427,14 +1427,23 @@ func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
 	f := newPayoutFixture(t)
 	s := payoutOwner(t, f, "50")
 	svc := service.NewOwnerPayoutService(newPayoutRepo(), nil, nil, nil, nil, nil)
-	cur, dbNow, err := newPayoutRepo().CurrentDestination(ctx, s.owner, service.OwnerPayoutNetworkArbitrum, "USDC")
+	// The service only offers USDT (OwnerPayoutOfferedAssets).
+	payoutDestination(t, s.owner, service.OwnerPayoutNetworkArbitrum, "USDT", payoutTestEVMAddress, nil, true)
+	cur, dbNow, err := newPayoutRepo().CurrentDestination(ctx, s.owner, service.OwnerPayoutNetworkArbitrum, "USDT")
 	require.NoError(t, err)
 	require.False(t, cur.UsableAt.After(dbNow))
 	// Another owner's version: positive, real, and certainly not this one.
-	foreign := payoutDestination(t, f.user(1), service.OwnerPayoutNetworkArbitrum, "USDC", payoutTestEVMAddress, nil, true)
+	foreign := payoutDestination(t, f.user(1), service.OwnerPayoutNetworkArbitrum, "USDT", payoutTestEVMAddress, nil, true)
 	require.NotEqual(t, cur.ID, foreign.ID)
-	req := service.OwnerPayoutCreateRequest{RequestID: uuid.NewString(), Network: service.OwnerPayoutNetworkArbitrum, Asset: "USDC", Amount: "20",
+	req := service.OwnerPayoutCreateRequest{RequestID: uuid.NewString(), Network: service.OwnerPayoutNetworkArbitrum, Asset: "USDT", Amount: "20",
 		ExpectedDestinationID: foreign.ID}
+	// The same request for the fixture's USDC version: refused (not offered)
+	// before any lookup, nothing created.
+	fixtureUSDC, _, err := newPayoutRepo().CurrentDestination(ctx, s.owner, service.OwnerPayoutNetworkArbitrum, "USDC")
+	require.NoError(t, err)
+	_, err = svc.CreateRequest(ctx, s.owner, service.OwnerPayoutCreateRequest{RequestID: uuid.NewString(), Network: service.OwnerPayoutNetworkArbitrum,
+		Asset: "USDC", Amount: "20", ExpectedDestinationID: fixtureUSDC.ID})
+	require.ErrorIs(t, err, service.ErrOwnerPayoutInvalidAsset)
 
 	_, err = svc.CreateRequest(ctx, s.owner, req)
 	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged)
@@ -1450,8 +1459,13 @@ func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
 
 	// A version still cooling by the database clock: refused by the
 	// pre-check (no chain call), nothing created.
-	cooling := payoutDestination(t, s.owner, service.OwnerPayoutNetworkArbitrum, "USDT", payoutTestEVMAddress, nil, false)
-	_, err = svc.CreateRequest(ctx, s.owner, service.OwnerPayoutCreateRequest{RequestID: uuid.NewString(), Network: service.OwnerPayoutNetworkArbitrum,
+	solUSDT, ok := service.OwnerPayoutAsset(service.OwnerPayoutNetworkSolana, "USDT")
+	require.True(t, ok)
+	solWallet := "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+	solATA, err := chain.SolanaATA(solWallet, solUSDT.Contract, chain.SolanaTokenProgram)
+	require.NoError(t, err)
+	cooling := payoutDestination(t, s.owner, service.OwnerPayoutNetworkSolana, "USDT", solWallet, &solATA, false)
+	_, err = svc.CreateRequest(ctx, s.owner, service.OwnerPayoutCreateRequest{RequestID: uuid.NewString(), Network: service.OwnerPayoutNetworkSolana,
 		Asset: "USDT", Amount: "10", ExpectedDestinationID: cooling.ID})
 	require.ErrorIs(t, err, service.ErrOwnerPayoutDestChanged)
 
