@@ -206,27 +206,45 @@ func TestEngineIdleBalanceCheck(t *testing.T) {
 	require.Equal(t, 5, stub.calls)
 	require.Len(t, sender.all(), 1)
 
-	// SOL low, then a missing token account: alerts (one per hour per scope).
+	// SOL low: alert (one per hour per scope).
 	stub.set(WalletBalances{Token: big.NewInt(99_000_000), Native: big.NewInt(4_000_000)}, nil)
 	step(time.Hour)
 	msgs = sender.all()
 	require.Len(t, msgs, 2)
-	require.Contains(t, msgs[1], "USDT 99.00 (alert below 50.00), SOL 0.0040 (alert below 0.0050)")
+	require.Contains(t, msgs[1], "is low: USDT 99.00 (alert below 50.00), SOL 0.0040 (alert below 0.0050); top up manually")
+
+	// A missing token account: re-read after BalanceRetry, alerted only
+	// when the second read agrees, with a check-the-account action.
 	stub.set(WalletBalances{TokenNote: "token account does not exist", Native: big.NewInt(49_000_000)}, nil)
 	step(time.Hour)
+	require.Len(t, sender.all(), 2)
+	require.Contains(t, logs[len(logs)-1], "USDT unusable (token account does not exist)")
+	require.Contains(t, logs[len(logs)-1], "re-checking the token account")
+	calls := stub.calls
+	step(BalanceRetry - time.Second)
+	require.Equal(t, calls, stub.calls)
+	step(time.Second)
 	msgs = sender.all()
 	require.Len(t, msgs, 3)
-	require.Contains(t, msgs[2], "USDT unusable (token account does not exist)")
+	require.Equal(t, "Payout hot wallet on solana-mainnet needs attention: USDT unusable (token account does not exist) (alert below 50.00), SOL 0.0490 (alert below 0.0050); check the hot wallet's USDT token account (a top-up alone may not fix it)", msgs[2])
+	// Back to normal resets the streak: the next missing read waits again.
+	stub.set(WalletBalances{Token: big.NewInt(99_000_000), Native: big.NewInt(49_000_000)}, nil)
+	step(time.Hour)
+	stub.set(WalletBalances{TokenNote: "token account is frozen", Native: big.NewInt(1)}, nil)
+	step(2 * time.Hour)
+	msgs = sender.all()
+	require.Len(t, msgs, 4, "the first unusable read still alerts a low fee coin")
+	require.Contains(t, msgs[3], "is low: USDT ? (alert below 50.00), SOL 0.0000 (alert below 0.0050); top up manually")
 
 	// Unknown amounts without a note never alert.
 	stub.set(WalletBalances{}, nil)
-	step(time.Hour)
-	require.Len(t, sender.all(), 3)
+	step(2 * time.Hour)
+	require.Len(t, sender.all(), 4)
 	require.Contains(t, logs[len(logs)-1], "USDT ? (alert below 50.00), SOL ? (alert below 0.0050)")
 
 	// No asset configured: never read.
 	ns.BalanceAsset = ""
-	calls := stub.calls
+	calls = stub.calls
 	step(2 * time.Hour)
 	require.Equal(t, calls, stub.calls)
 }

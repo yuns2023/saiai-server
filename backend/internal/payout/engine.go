@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -115,8 +116,14 @@ type netState struct {
 	identityOK  bool   // the RPC serves the expected chain
 	startHeight uint64 // Solana finalized height at the first check (0 = not read)
 	holding     bool   // Solana start-up hold: rebroadcast of stored attempts only
-	// nextBalanceCheck: the idle balance check runs again from then on.
+	// balanceKey: the usable key of the latest round whose RPC passed the
+	// identity check (nil = none); written by the round, read by the
+	// balance watch.
+	balanceKey atomic.Pointer[PayerKey]
+	// Balance watch only (its own goroutine): next read, and consecutive
+	// reads that found the token account missing or unusable.
 	nextBalanceCheck time.Time
+	tokenNoteStreak  int
 	// remembered: every attempt this process persisted or settled, and every
 	// ledger-known signature the wallet history scan observed on chain. A
 	// database that loses one, re-owns it or regresses its request has gone
@@ -193,12 +200,19 @@ func NewEngine(store *Store, notifier *Notifier, cfg Config, nets map[string]Net
 
 func (e *Engine) logf(format string, args ...any) { e.cfg.Logf(format, args...) }
 
-// Run steps until ctx is done.
+// Run steps until ctx is done; the idle balance watch (watchBalances)
+// runs beside the rounds from the end of the first one.
 func (e *Engine) Run(ctx context.Context) {
 	t := time.NewTicker(e.cfg.PollInterval)
 	defer t.Stop()
+	watching := false
 	for {
 		e.safeStep(ctx)
+		if !watching {
+			// After the first round: it sets the usable keys the watch reads with.
+			watching = true
+			go e.watchBalances(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -529,16 +543,15 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 		// Never settle, sign or broadcast through an RPC that failed its
 		// chain identity check.
 		ns.ready, ns.holding, ns.readyReason = false, false, "RPC identity check failed"
+		ns.balanceKey.Store(nil)
 		if _, perr := e.store.SyncPause(ctx, ns.name, true); perr != nil {
 			return perr
 		}
 		return fmt.Errorf("RPC identity check: %w", err)
 	}
-	// Read-only, before any early return of the round (frozen, paused or
-	// idle): the hot wallet is watched whether or not anything is queued.
-	if key != nil {
-		e.checkBalances(ctx, ns, *key)
-	}
+	// The balance watch reads with this round's usable key (frozen, paused
+	// or idle alike); it never runs inside the round or its lock.
+	ns.balanceKey.Store(key)
 	// Database continuity before anything writes (in-flight handling
 	// included): a database that went back in time stops every write.
 	if len(ns.remembered) > 0 {
@@ -600,30 +613,90 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 
 // ------------------------------------------------------------ claim --
 
-// BalanceRetry bounds the wait after a failed idle balance read.
+// BalanceRetry bounds the wait after a failed idle balance read and the
+// re-check of a token account found missing or unusable.
 const BalanceRetry = 5 * time.Minute
 
+// balanceTick is how often the balance watch looks for a due network;
+// balanceReadTimeout bounds one network's read.
+const (
+	balanceTick        = 30 * time.Second
+	balanceReadTimeout = time.Minute
+)
+
+// watchBalances runs the idle balance check beside the payout rounds
+// until ctx is done. It holds no network lock and touches no database, so
+// a slow RPC never delays a claim, a broadcast or a settlement.
+func (e *Engine) watchBalances(ctx context.Context) {
+	t := time.NewTicker(balanceTick)
+	defer t.Stop()
+	for {
+		e.safeBalanceStep(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (e *Engine) safeBalanceStep(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			e.logf("payer: balance check panicked; continuing")
+		}
+	}()
+	e.balanceStep(ctx)
+}
+
+// balanceStep checks every network that has a usable key and is due.
+func (e *Engine) balanceStep(ctx context.Context) {
+	for _, ns := range e.nets {
+		if !e.alive() {
+			return
+		}
+		if key := ns.balanceKey.Load(); key != nil {
+			e.checkBalances(ctx, ns, *key)
+		}
+	}
+}
+
 // checkBalances reads the hot wallet balances once per
-// BalanceCheckInterval, logs them and alerts below the low-funds
-// thresholds. Read-only: a failed read is logged and retried sooner; it
+// BalanceCheckInterval (counted from the end of the previous read), logs
+// them and alerts below the low-funds thresholds. A token account found
+// missing or unusable is re-read after BalanceRetry and alerted only when
+// two reads in a row agree (a lagging RPC node can briefly miss a new
+// account). Read-only: a failed read is logged and retried sooner; it
 // never changes the network's state.
 func (e *Engine) checkBalances(ctx context.Context, ns *netState, key PayerKey) {
 	br, ok := ns.Chain.(BalanceReader)
-	if !ok || ns.BalanceAsset == "" {
+	if !ok || ns.BalanceAsset == "" || e.now().Before(ns.nextBalanceCheck) {
 		return
 	}
-	now := e.now()
-	if now.Before(ns.nextBalanceCheck) {
-		return
-	}
-	b, err := br.Balances(ctx, key, ns.BalanceAsset)
+	rctx, cancel := context.WithTimeout(ctx, balanceReadTimeout)
+	b, err := br.Balances(rctx, key, ns.BalanceAsset)
+	cancel()
+	done := e.now()
+	retry := done.Add(min(BalanceRetry, e.cfg.BalanceCheckInterval))
 	if err != nil {
-		ns.nextBalanceCheck = now.Add(min(BalanceRetry, e.cfg.BalanceCheckInterval))
+		ns.nextBalanceCheck = retry
 		e.logf("payer %s: hot wallet balance read failed: %v", ns.name, err)
 		return
 	}
-	ns.nextBalanceCheck = now.Add(e.cfg.BalanceCheckInterval)
-	e.logf("payer %s: hot wallet balance: %s", ns.name, ns.balanceText(ns.BalanceAsset, b.Token, b.TokenNote, b.Native))
+	text := ns.balanceText(ns.BalanceAsset, b.Token, b.TokenNote, b.Native)
+	if b.Token == nil && b.TokenNote != "" {
+		ns.tokenNoteStreak++
+		if ns.tokenNoteStreak < 2 {
+			ns.nextBalanceCheck = retry
+			e.logf("payer %s: hot wallet balance: %s; re-checking the token account", ns.name, text)
+			e.lowFunds(ctx, ns, ns.BalanceAsset, nil, "", b.Native) // the fee coin alone
+			return
+		}
+	} else {
+		ns.tokenNoteStreak = 0
+	}
+	ns.nextBalanceCheck = done.Add(e.cfg.BalanceCheckInterval)
+	e.logf("payer %s: hot wallet balance: %s", ns.name, text)
 	e.lowFunds(ctx, ns, ns.BalanceAsset, b.Token, b.TokenNote, b.Native)
 }
 
@@ -631,13 +704,21 @@ func (e *Engine) checkBalances(ctx context.Context, ns *netState, key PayerKey) 
 // account, tokenNote) or the fee coin is below its threshold; nil
 // balances without a note are unknown and never alert.
 func (e *Engine) lowFunds(ctx context.Context, ns *netState, asset string, token *big.Int, tokenNote string, native *big.Int) {
-	lowToken := ns.LowToken != nil && ((token != nil && token.Cmp(ns.LowToken) < 0) || (token == nil && tokenNote != ""))
+	lowToken := ns.LowToken != nil && token != nil && token.Cmp(ns.LowToken) < 0
+	unusable := token == nil && tokenNote != ""
 	lowNative := ns.LowNative != nil && native != nil && native.Cmp(ns.LowNative) < 0
-	if !lowToken && !lowNative {
+	if !lowToken && !unusable && !lowNative {
 		return
 	}
-	e.notifier.Alert(ctx, AlertLowFunds, ns.name, fmt.Sprintf("Payout hot wallet on %s is low: %s; top up manually",
-		ns.name, ns.balanceText(asset, token, tokenNote, native)))
+	head, act := "is low", "top up manually"
+	switch {
+	case unusable && (lowToken || lowNative):
+		head, act = "needs attention", "check the hot wallet's "+asset+" token account and top up manually"
+	case unusable:
+		head, act = "needs attention", "check the hot wallet's "+asset+" token account (a top-up alone may not fix it)"
+	}
+	e.notifier.Alert(ctx, AlertLowFunds, ns.name, fmt.Sprintf("Payout hot wallet on %s %s: %s; %s",
+		ns.name, head, ns.balanceText(asset, token, tokenNote, native), act))
 }
 
 // balanceText renders "USDT 49.00 (alert below 50.00), SOL 0.0040 (alert
