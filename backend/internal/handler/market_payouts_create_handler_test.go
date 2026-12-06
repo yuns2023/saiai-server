@@ -169,6 +169,7 @@ func (r *createRepo) CreatePayoutRequest(_ context.Context, in service.OwnerPayo
 	r.creates = append(r.creates, in)
 	rec := r.stored
 	rec.RequestID = in.RequestID
+	rec.Network, rec.Asset = in.Network, in.Asset
 	return &rec, nil
 }
 
@@ -247,6 +248,9 @@ func TestMarketPayoutsCreateGateOpen(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	requireDays(t, body.Data, "2026-12-05", "2026-12-06")
+	var created map[string]any
+	require.NoError(t, json.Unmarshal(body.Data, &created))
+	require.Equal(t, "USDT", created["asset"])
 
 	// A stale version is rejected before the repository write.
 	stale := validPayoutBody()

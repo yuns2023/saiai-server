@@ -374,6 +374,11 @@ func TestOwnerPayoutSetDestinationReauth(t *testing.T) {
 		require.Equal(t, 1, repo.revoked)
 		require.Equal(t, []int64{12}, repo.revokeID, "the expected version reaches the repository")
 		require.Len(t, email.sent, 1)
+		// An unknown pair keeps the same code with the revoke wording.
+		_, err = s.RevokeDestination(ctx, 7, OwnerPayoutNetworkArbitrum, "DAI", 12, OwnerPayoutReauth{Password: testPassword})
+		require.ErrorIs(t, err, ErrOwnerPayoutInvalidAsset)
+		require.Contains(t, err.Error(), "USDC or USDT")
+		require.Equal(t, 1, repo.revoked)
 	})
 	t.Run("revoke requires the expected version before re-authentication", func(t *testing.T) {
 		s, repo, totp, _ := newPayoutTestService(payoutTestUser(t, testPassword, true), nil)

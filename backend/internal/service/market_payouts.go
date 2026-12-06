@@ -87,14 +87,17 @@ var (
 )
 
 var (
-	ErrOwnerPayoutUnavailable      = infraerrors.ServiceUnavailable("OWNER_PAYOUT_UNAVAILABLE", "owner payouts are unavailable")
-	ErrOwnerPayoutNotAvailable     = infraerrors.Forbidden("OWNER_PAYOUT_NOT_AVAILABLE", "payout requests are not open yet")
-	ErrOwnerPayoutInvalidAsset     = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_ASSET", "network must be arbitrum-one or solana-mainnet and asset must be USDT")
+	ErrOwnerPayoutUnavailable  = infraerrors.ServiceUnavailable("OWNER_PAYOUT_UNAVAILABLE", "owner payouts are unavailable")
+	ErrOwnerPayoutNotAvailable = infraerrors.Forbidden("OWNER_PAYOUT_NOT_AVAILABLE", "payout requests are not open yet")
+	ErrOwnerPayoutInvalidAsset = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_ASSET", "network must be arbitrum-one or solana-mainnet and asset must be USDT")
+	// ErrOwnerPayoutUnknownAsset: same code (errors.Is-equal) for paths on
+	// existing state (revoke), which still accept every known asset.
+	ErrOwnerPayoutUnknownAsset     = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_ASSET", "network must be arbitrum-one or solana-mainnet and asset USDC or USDT")
 	ErrOwnerPayoutInvalidAddress   = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_ADDRESS", "the address is not a valid address of this network")
 	ErrOwnerPayoutAddressChecksum  = infraerrors.BadRequest("OWNER_PAYOUT_ADDRESS_CHECKSUM", "the address mixes upper and lower case but fails its EIP-55 checksum; paste it again exactly as your wallet shows it")
 	ErrOwnerPayoutAddressForbidden = infraerrors.BadRequest("OWNER_PAYOUT_ADDRESS_FORBIDDEN", "this address cannot receive payouts (zero address, token contract, mint or program)")
 	ErrOwnerPayoutAddressNotWallet = infraerrors.BadRequest("OWNER_PAYOUT_ADDRESS_NOT_WALLET", "the address is not a wallet address (token account, mint, program or program-derived address)")
-	ErrOwnerPayoutTokenAccountMiss = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_MISSING", "this wallet has no USDT token account yet; receive any amount of USDT to it first, or use Arbitrum One")
+	ErrOwnerPayoutTokenAccountMiss = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_MISSING", "this wallet has no associated token account for USDT yet; receive any amount of USDT to it first, or use Arbitrum One")
 	ErrOwnerPayoutTokenAccountBad  = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_INVALID", "the wallet's token account for the asset is not a valid token account")
 	ErrOwnerPayoutTokenAccountFrzn = infraerrors.BadRequest("OWNER_PAYOUT_TOKEN_ACCOUNT_FROZEN", "the wallet's token account for the asset is frozen")
 	ErrOwnerPayoutChainUnavailable = infraerrors.ServiceUnavailable("OWNER_PAYOUT_CHAIN_UNAVAILABLE", "the address cannot be checked on chain right now; try again later")

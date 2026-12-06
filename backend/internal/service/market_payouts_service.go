@@ -354,7 +354,7 @@ func (s *OwnerPayoutService) RevokeDestination(ctx context.Context, userID int64
 	}
 	asset, ok := OwnerPayoutAsset(strings.TrimSpace(network), strings.TrimSpace(assetSymbol))
 	if !ok {
-		return nil, ErrOwnerPayoutInvalidAsset
+		return nil, ErrOwnerPayoutUnknownAsset
 	}
 	if expectedID <= 0 {
 		return nil, ErrOwnerPayoutInvalidRequest
