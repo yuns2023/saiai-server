@@ -563,15 +563,6 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
       return
     }
     snap = started.record
-    // The config may have been read again while the record was made: never send a network or coin it no longer
-    // offers. Not sent, so nothing exists on the server under this id: the record is dropped.
-    if (!offered(snap.network, snap.asset)) {
-      void hosted.settlePendingPayout(snap.requestId)
-      hosted.payoutBusy = null
-      confirmSnap.value = null
-      formError.value = t('payouts.optionsUnknown')
-      return
-    }
   }
   try {
     // destination_id: the address version confirmed with this submission (recorded with it, so a retry repeats it).
@@ -612,10 +603,11 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
  */
 function newSubmissionProblem(snap: PendingPayout): string {
   const d = destinationFor(snap.network, snap.asset)
-  const offered = networks.value.includes(snap.network) && assets.value.includes(snap.asset)
+  // Checked under the lock before the record is published: a network or coin the latest config does not offer is
+  // refused here (a published record is never dropped for this reason; another tab may be reconciling it).
   return (
     blocked.value ||
-    (offered ? '' : t('payouts.optionsUnknown')) ||
+    (offered(snap.network, snap.asset) ? '' : t('payouts.optionsUnknown')) ||
     (!d || d.id !== snap.destinationId || destState(d) !== 'usable' ? t('payouts.addressChangedConfirm') : '') ||
     amountProblem(snap.amount)
   )

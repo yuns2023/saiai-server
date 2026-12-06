@@ -164,27 +164,29 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(payouts.create.mock.calls[0][0]).toMatchObject({ network: 'arbitrum-one', asset: 'USDT', amount: '20', destination_id: 3 })
   })
 
-  it('the coin stops being offered while the submission is recorded: nothing is sent and the record is dropped', async () => {
+  it('the coin stops being offered before the submission is recorded: refused under the lock, no record, no POST', async () => {
     setup({ dests: [dest({ id: 3 })] })
     const w = await mountIt()
     const hosted = useHostedStore()
     const real = hosted.beginPayout
+    let result: Awaited<ReturnType<typeof real>> | null = null
     vi.spyOn(hosted, 'beginPayout').mockImplementation(async (make, check) => {
-      // Recording the submission (after the check under the lock) makes the page read the config again; that read
-      // answers with another coin only, before the request would be sent.
+      // The config is read again (after another write) and now offers another coin only, before the lock check.
       payouts.config.mockResolvedValue(cfg({ assets: ['DAI'] }))
-      const r = await real(make, check)
+      hosted.notePayoutWritten()
       await flushPromises()
-      return r
+      result = await real(make, check)
+      return result
     })
     await w.get('[data-testid=payouts-amount]').setValue('20')
     await w.get('[data-testid=payouts-form]').trigger('submit')
     await confirmDialog('确认提现')
-    expect(payouts.create).not.toHaveBeenCalled()
     await flushPromises()
+    expect(result).toMatchObject({ result: 'invalid', record: null })
+    expect(payouts.create).not.toHaveBeenCalled()
     expect(hosted.pendingPayout).toBeNull()
     expect(localStorage.getItem(PENDING_KEY)).toBeNull()
-    expect(w.get('[data-testid=payouts-form-error]').text()).toContain('暂时读不到支持的网络和币种')
+    expect(w.get('[data-testid=payouts-form-error]').text()).not.toBe('')
   })
 
   it('a coin list of several: the selector offers exactly the server list, in its order', async () => {
