@@ -14,25 +14,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// payoutRequestsOpen: whether POST /hosted/payouts may create a payout
-// debit. BE-1 ships the data path but not the payer, so the entry point is
-// closed by code, independent of the owner_payout_enabled setting; BE-2
-// opens it together with the payer (and only after the new Convert formula
-// is the only one running).
-const payoutRequestsOpen = false
-
 // MarketPayoutsHandler serves the signed-in owner's payouts:
 // /api/v1/hosted/payouts[/config|/destinations|/destinations/revoke|/:id/cancel].
-// Every endpoint works on the caller's own rows only.
+// Every endpoint works on the caller's own rows only. Whether POST
+// /hosted/payouts may create a payout debit follows the admin switch
+// owner_payout_enabled (OwnerPayoutService.RequestsOpen), the same switch
+// that lets the payer sign: off = no new request and no signing; queued
+// requests stay cancellable.
 type MarketPayoutsHandler struct {
 	service *service.OwnerPayoutService
-	// requestsOpen is payoutRequestsOpen; unexported so that only this
-	// package's tests can open the gate on a handler they build.
-	requestsOpen bool
 }
 
 func NewMarketPayoutsHandler(s *service.OwnerPayoutService) *MarketPayoutsHandler {
-	return &MarketPayoutsHandler{service: s, requestsOpen: payoutRequestsOpen}
+	return &MarketPayoutsHandler{service: s}
 }
 
 type setPayoutDestinationRequest struct {
@@ -176,7 +170,7 @@ func (h *MarketPayoutsHandler) Config(c *gin.Context) {
 	if _, ok := earningsSubject(c); !ok {
 		return
 	}
-	view, err := h.service.Config(c.Request.Context(), h.requestsOpen)
+	view, err := h.service.Config(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -270,7 +264,7 @@ func (h *MarketPayoutsHandler) List(c *gin.Context) {
 // {request_id, network, asset, amount, destination_id}.
 //
 // Order: authentication → gate → body → service. The gate comes before the
-// body on purpose: while payoutRequestsOpen is false every signed-in caller
+// body on purpose: while the admin switch is off every signed-in caller
 // gets the same OWNER_PAYOUT_NOT_AVAILABLE whatever it sends, so neither
 // the parser nor the service (and no payout debit) is reachable over HTTP,
 // and the closed answer reveals nothing about the body rules.
@@ -279,7 +273,14 @@ func (h *MarketPayoutsHandler) Create(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !h.requestsOpen {
+	// A settings read failure answers that error (closed): never open by
+	// default.
+	open, err := h.service.RequestsOpen(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if !open {
 		response.ErrorFrom(c, service.ErrOwnerPayoutNotAvailable)
 		return
 	}

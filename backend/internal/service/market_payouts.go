@@ -33,9 +33,9 @@ import (
 // DESTINATION_CHANGED) → no other open request → daily cap (UTC day of t,
 // all networks and assets) → payout entry + request + quota reservation.
 //
-// HTTP: every entry point that would create a payout debit hard-returns
-// ErrOwnerPayoutNotAvailable in BE-1 (a code decision, not the
-// owner_payout_enabled setting); destinations, listing and cancel work.
+// HTTP: every entry point that would create a payout debit returns
+// ErrOwnerPayoutNotAvailable while the admin switch owner_payout_enabled is
+// off (RequestsOpen); destinations, listing and cancel always work.
 
 // Payout networks and assets (chain.MainnetAssets only).
 const (
@@ -131,8 +131,8 @@ var (
 
 // OwnerPayoutSettings is the parsed settings block.
 type OwnerPayoutSettings struct {
-	// Enabled: the payer master switch (BE-2); BE-1 never reads it to open
-	// requests.
+	// Enabled: the payout master switch: opens new requests
+	// (RequestsOpen) and lets the payer sign (chain state mirror).
 	Enabled     bool            `json:"enabled"`
 	MinUSD      decimal.Decimal `json:"min_usd"`
 	MaxUSD      decimal.Decimal `json:"max_usd"`

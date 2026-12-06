@@ -91,6 +91,18 @@ func (s *OwnerPayoutService) Settings(ctx context.Context) (OwnerPayoutSettings,
 	return ParseOwnerPayoutSettings(values), nil
 }
 
+// RequestsOpen: whether owners may create payout requests, i.e. the admin
+// switch owner_payout_enabled (missing row = off). The switch also gates
+// the payer's signing (chain state payouts_enabled mirror), so turning it
+// off stops new requests and new signatures together.
+func (s *OwnerPayoutService) RequestsOpen(ctx context.Context) (bool, error) {
+	st, err := s.Settings(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.Enabled, nil
+}
+
 // UpdateSettings validates and stores every payout setting (admin).
 func (s *OwnerPayoutService) UpdateSettings(ctx context.Context, in OwnerPayoutSettings) (OwnerPayoutSettings, error) {
 	if err := s.ready(); err != nil {
@@ -642,8 +654,8 @@ func (s *OwnerPayoutService) Requests(ctx context.Context, ownerUserID, cursor i
 
 // OwnerPayoutConfigView is GET /hosted/payouts/config.
 type OwnerPayoutConfigView struct {
-	// RequestsOpen: whether payout requests can be created (false in BE-1,
-	// a code constant independent of the settings).
+	// RequestsOpen: whether payout requests can be created (the admin
+	// switch owner_payout_enabled).
 	RequestsOpen bool     `json:"requests_open"`
 	MinUSD       string   `json:"min_usd"`
 	MaxUSD       string   `json:"max_usd"`
@@ -653,12 +665,12 @@ type OwnerPayoutConfigView struct {
 }
 
 // Config is the owner-facing payout configuration.
-func (s *OwnerPayoutService) Config(ctx context.Context, requestsOpen bool) (*OwnerPayoutConfigView, error) {
+func (s *OwnerPayoutService) Config(ctx context.Context) (*OwnerPayoutConfigView, error) {
 	st, err := s.Settings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &OwnerPayoutConfigView{RequestsOpen: requestsOpen, MinUSD: st.MinUSD.StringFixed(2), MaxUSD: st.MaxUSD.StringFixed(2),
+	return &OwnerPayoutConfigView{RequestsOpen: st.Enabled, MinUSD: st.MinUSD.StringFixed(2), MaxUSD: st.MaxUSD.StringFixed(2),
 		DailyCapUSD: st.DailyCapUSD.StringFixed(2), Networks: slices.Clone(OwnerPayoutOfferedNetworks),
 		Assets: slices.Clone(OwnerPayoutOfferedAssets)}, nil
 }

@@ -729,7 +729,7 @@ func TestOwnerPayoutOfferedAssets(t *testing.T) {
 	require.Equal(t, []string{"USDT"}, OwnerPayoutOfferedAssets)
 	require.Equal(t, []string{OwnerPayoutNetworkSolana}, OwnerPayoutOfferedNetworks)
 	s, _, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
-	cfg, err := s.Config(context.Background(), false)
+	cfg, err := s.Config(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, []string{"USDT"}, cfg.Assets)
 	require.Equal(t, []string{OwnerPayoutNetworkSolana}, cfg.Networks)
