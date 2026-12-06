@@ -4509,6 +4509,10 @@ func (s *OpenAIGatewayService) RecordChatGPTTurnUsage(ctx context.Context, input
 	}
 	totalCost := input.BasePriceUSD + input.ImageCostUSD
 	actualCost := totalCost * multiplier
+	if multiplier == 0 {
+		// Free: never let an overflowing configured price turn 0x into NaN.
+		actualCost = 0
+	}
 	if multiplier > 0 && !IsValidOpenAIChatGPTTurnPrice(actualCost) && !apiKey.Group.HostedChargeFree() {
 		return errors.New("record ChatGPT turn usage: effective fixed price is invalid")
 	}

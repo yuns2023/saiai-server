@@ -310,8 +310,9 @@ repriced from current settings. APIs identify native rows with
 `billing_unit=turn`, `token_usage_source=unknown`, and their `chat_tier`; the
 usage tables display one successful turn and unavailable token consumption,
 rather than interpreting placeholder zeros as measured usage.
-`actual_cost` applies the existing group/user rate multiplier. A configured
-0 rate (free group or per-user rate) settles the turn at $0 like token-billed
+`actual_cost` applies the existing group/user rate multiplier. An effective
+rate of 0 (a 0 group or per-user rate on an ordinary group, or a hosted group
+with a 0 fee; per-user rates never override a hosted fee) settles the turn at $0 like token-billed
 requests: the turn is still recorded, counted and deduplicated, and `total_cost`
 keeps the configured price. Subscription
 usage, wallet balance, API-key quota/rate limits, and request fingerprinting
