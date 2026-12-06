@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * 提现到钱包: send available earnings to a receiving address of my own
- * (Arbitrum One or Solana × USDC / USDT). Three parts:
+ * (Arbitrum One or Solana; coins only from config.assets — USDT only since
+ * 2026-12-06). Three parts:
  * - receiving addresses: one per network × coin, set or removed with the
  *   account password (and the two-factor code when it is on). A new or
  *   changed address can be used only after its cooling period (usable_at
@@ -24,7 +25,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiError } from '@/api/client'
-import { PAYOUT_ASSETS, PAYOUT_NETWORKS, payoutsApi, type PayoutConfig, type PayoutDestination, type PayoutRequest } from '@/api/payouts'
+import { PAYOUT_NETWORKS, payoutsApi, type PayoutConfig, type PayoutDestination, type PayoutRequest } from '@/api/payouts'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import { intlLocale } from '@/i18n'
@@ -223,7 +224,8 @@ const requestsOpen = computed(() => config.value?.requests_open === true)
 const openUnknown = computed(() => config.value === null || config.value.requests_open === null)
 /** Only the networks and coins the server listed (and this page knows); unknown lists offer nothing. */
 const networks = computed(() => (config.value?.networks ?? []).filter((n) => (PAYOUT_NETWORKS as readonly string[]).includes(n)))
-const assets = computed(() => (config.value?.assets ?? []).filter((a) => (PAYOUT_ASSETS as readonly string[]).includes(a)))
+/** Coins: exactly the server's list (no page-side whitelist: the server decides what is offered, USDT only now). */
+const assets = computed(() => (config.value?.assets ?? []).filter((a) => a !== ''))
 const optionsKnown = computed(() => networks.value.length > 0 && assets.value.length > 0)
 watch([networks, assets], ([n, a]) => {
   if (n.length && !n.includes(form.network)) form.network = n[0]
@@ -325,14 +327,20 @@ watch(
 /* ---------- Address dialog (set / remove) ---------- */
 type AddressMode = 'set' | 'revoke'
 /** destId (remove): the address version shown in the dialog; nothing is removed if the current one differs. */
-const addr = reactive({ open: false, mode: 'set' as AddressMode, network: 'arbitrum-one', asset: 'USDC', address: '', destId: 0, password: '', totp: '', error: '' })
+const addr = reactive({ open: false, mode: 'set' as AddressMode, network: 'arbitrum-one', asset: '', address: '', destId: 0, password: '', totp: '', error: '' })
 /** Bumped each time the dialog opens: an answer for an earlier opening never writes into this one. */
 let addrGen = 0
 const addrBusy = computed(() => hosted.payoutBusy === 'address' || hosted.payoutBusy === 'revoke')
 const addrTarget = computed(() => destinationFor(addr.network, addr.asset))
 
+/** A new address only for an offered network and coin (an existing one of another coin can only be removed). */
+function offered(network: string, asset: string): boolean {
+  return networks.value.includes(network) && assets.value.includes(asset)
+}
+
 function openSetAddress(network?: string, asset?: string): void {
   if (hosted.payoutBusy || !destinationsFresh.value || !optionsKnown.value) return
+  if (network !== undefined && asset !== undefined && !offered(network, asset)) return
   addrGen++
   addr.mode = 'set'
   addr.network = network ?? (networks.value.includes(form.network) ? form.network : networks.value[0])
@@ -371,6 +379,11 @@ async function submitAddress(): Promise<void> {
   const snap = { mode: addr.mode, network: addr.network, asset: addr.asset, address: addr.address.trim(), destId: addr.destId, password: addr.password, totp: addr.totp.trim() }
   if (snap.mode === 'set' && !snap.address) {
     addr.error = t('payouts.addressRequired')
+    return
+  }
+  // Never send a network or coin the latest config does not offer.
+  if (snap.mode === 'set' && !offered(snap.network, snap.asset)) {
+    addr.error = t('payouts.optionsUnknown')
     return
   }
   if (!snap.password) {
@@ -439,7 +452,8 @@ async function submitAddress(): Promise<void> {
 }
 
 /* ---------- Request form ---------- */
-const form = reactive({ network: 'arbitrum-one', asset: 'USDC', amount: '' })
+/** asset: '' until the config lists the coins (the watch above picks the first offered one); never a built-in coin. */
+const form = reactive({ network: 'arbitrum-one', asset: '', amount: '' })
 const formError = ref('')
 const formDest = computed(() => destinationFor(form.network, form.asset))
 const pending = computed(() => hosted.pendingPayout)
@@ -811,12 +825,16 @@ function addressPlaceholder(network: string): string {
               <option v-for="n in networks" :key="n" :value="n">{{ networkLabel(n) }}</option>
             </select>
           </label>
-          <label class="block">
+          <label v-if="assets.length > 1" class="block">
             <span class="label">{{ t('payouts.asset') }}</span>
             <select v-model="form.asset" class="field mt-1 h-9 w-[7rem]" :disabled="createBusy" data-testid="payouts-asset">
               <option v-for="a in assets" :key="a" :value="a">{{ a }}</option>
             </select>
           </label>
+          <div v-else class="block">
+            <span class="label">{{ t('payouts.asset') }}</span>
+            <p class="mt-1 flex h-9 items-center text-sm font-medium" data-testid="payouts-asset-fixed">{{ form.asset }}</p>
+          </div>
           <label class="block min-w-[12rem] flex-1">
             <span class="label">{{ t('payouts.amountLabel') }}</span>
             <span class="mt-1 flex items-center gap-2">
@@ -912,7 +930,7 @@ function addressPlaceholder(network: string): string {
         </div>
         <div class="flex shrink-0 gap-2">
           <CopyButton v-if="d.address" :value="d.address" small />
-          <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh || !optionsKnown" :data-testid="`payouts-change-${d.network}-${d.asset}`" @click="openSetAddress(d.network, d.asset)">
+          <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh || !optionsKnown || !offered(d.network, d.asset)" :data-testid="`payouts-change-${d.network}-${d.asset}`" @click="openSetAddress(d.network, d.asset)">
             {{ t('payouts.change') }}
           </button>
           <button type="button" class="btn btn-quiet btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh" :data-testid="`payouts-remove-${d.network}-${d.asset}`" @click="openRevoke(d)">
@@ -1030,12 +1048,16 @@ function addressPlaceholder(network: string): string {
                 <option v-for="n in networks" :key="n" :value="n">{{ networkLabel(n) }}</option>
               </select>
             </label>
-            <label class="block w-[7rem]">
+            <label v-if="assets.length > 1" class="block w-[7rem]">
               <span class="label">{{ t('payouts.asset') }}</span>
               <select v-model="addr.asset" class="field mt-1 h-9 w-full" :disabled="addrBusy" data-testid="payouts-address-asset">
                 <option v-for="a in assets" :key="a" :value="a">{{ a }}</option>
               </select>
             </label>
+            <div v-else class="block w-[7rem]">
+              <span class="label">{{ t('payouts.asset') }}</span>
+              <p class="mt-1 flex h-9 items-center text-sm font-medium" data-testid="payouts-address-asset-fixed">{{ addr.asset }}</p>
+            </div>
           </div>
           <p v-if="isSolana(addr.network)" class="text-xs text-warn" data-testid="payouts-solana-note">{{ t('payouts.solanaNoteShort', { asset: addr.asset }) }}</p>
           <p v-if="addrTarget" class="text-xs text-ink-3">{{ t('payouts.replaces', { address: shortAddress(addrTarget.address) }) }}</p>

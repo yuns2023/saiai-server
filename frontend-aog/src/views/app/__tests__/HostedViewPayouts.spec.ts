@@ -76,9 +76,9 @@ async function mountView() {
   })
   // No table by day on this server: the per-entry ledger is open from the start.
   market.daily.mockRejectedValue({ status: 404 })
-  payouts.config.mockResolvedValue({ requests_open: true, min_usd: '10.00', max_usd: '200.00', daily_cap_usd: '300.00', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDC', 'USDT'] })
+  payouts.config.mockResolvedValue({ requests_open: true, min_usd: '10.00', max_usd: '200.00', daily_cap_usd: '300.00', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDT'] })
   payouts.destinations.mockResolvedValue({
-    items: [{ id: 1, network: 'arbitrum-one', asset: 'USDC', address: '0x52908400098527886E0F7030069857D2E4169EE7', token_account: null, created_at: null, usable_at: '2026-12-01T00:00:00Z', usable: true }],
+    items: [{ id: 1, network: 'arbitrum-one', asset: 'USDT', address: '0x52908400098527886E0F7030069857D2E4169EE7', token_account: null, created_at: null, usable_at: '2026-12-01T00:00:00Z', usable: true }],
     as_of: '2026-12-05T00:00:00Z'
   })
   payouts.list.mockResolvedValue({ items: [], next_cursor: null })
