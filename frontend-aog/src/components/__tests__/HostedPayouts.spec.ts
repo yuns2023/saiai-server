@@ -244,6 +244,17 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(payouts.setDestination).not.toHaveBeenCalled()
   })
 
+  it('the config cannot be read: removing an address uses the plain text, never "no longer supported"', async () => {
+    setup({ dests: [dest({ id: 4, network: 'solana-mainnet', address: 'So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxxxxx', token_account: 'ata' })] })
+    payouts.config.mockRejectedValue({ status: 500, message: 'x' })
+    const w = await mountIt()
+    expect(w.get('[data-testid=payouts-config-error]').exists()).toBe(true)
+    await w.get('[data-testid=payouts-remove-solana-mainnet-USDT]').trigger('click')
+    const body = w.get('[data-testid=payouts-remove-body]').text()
+    expect(body).toContain('之后要提现到这个网络和币种，需要重新设置并重新冷却')
+    expect(body).not.toContain('已不再支持提现')
+  })
+
   it('before the config answers: no built-in network or coin is shown or offered', async () => {
     const later = deferred<PayoutConfig>()
     setup({ dests: [] })

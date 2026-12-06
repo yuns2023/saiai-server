@@ -348,6 +348,13 @@ function listed(network: string, asset: string): boolean {
   return networks.value.includes(network) && assets.value.includes(asset)
 }
 /**
+ * Retired: a current, readable config no longer lists it. While the config is unknown or its refresh failed nothing is
+ * called retired.
+ */
+function retired(network: string, asset: string): boolean {
+  return optionsKnown.value && !configFailed.value && !listed(network, asset)
+}
+/**
  * A new address only for a network and coin the latest config offers, and only while that config is current (a
  * failed refresh leaves an older list); an existing one of another network or coin can only be removed.
  */
@@ -1106,7 +1113,7 @@ function addressPlaceholder(network: string): string {
           <p class="text-xs text-ink-3">{{ t('payouts.coolingNote') }}</p>
         </template>
         <p v-else class="text-ink-2" data-testid="payouts-remove-body">
-          {{ t(listed(addr.network, addr.asset) ? 'payouts.removeBody' : 'payouts.removeBodyRetired', { network: networkLabel(addr.network), asset: addr.asset, address: addr.address }) }}
+          {{ t(retired(addr.network, addr.asset) ? 'payouts.removeBodyRetired' : 'payouts.removeBody', { network: networkLabel(addr.network), asset: addr.asset, address: addr.address }) }}
         </p>
         <label class="block">
           <span class="label">{{ t('payouts.password') }}</span>
