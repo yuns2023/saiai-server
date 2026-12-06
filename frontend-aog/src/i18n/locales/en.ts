@@ -260,14 +260,14 @@ const en: typeof zh = {
     inviteTopUp: 'Top up'
   },
   connect: {
-    shell: 'Terminal',
+    shell: 'System',
     oneLine: 'Connect Claude Code with {client} in one step',
     oneLineHint: 'Run once in a terminal: installs {client}, saves this key and starts it in the background.',
     afterInstall: 'Then just run claude in your terminal.',
     about: 'What is {client}?',
     uninstall: 'Uninstall:',
     badBaseUrl: 'This site\'s API address is misconfigured, so no one-line command can be generated. Contact the administrator.',
-    noOneLine: 'A {client} one-line command cannot be generated safely for this terminal. Pick another terminal type.',
+    noOneLine: 'A {client} one-line command cannot be generated safely for this system.',
     unsupported: 'This key\'s plan cannot be used with Claude Code. Choose another plan under Edit, then set it up.',
     codeLead: 'Generate a short one-time command. Run it once in a terminal to install {client} with this key; the command does not contain the key itself.',
     codeGenerate: 'Generate install command',
@@ -277,12 +277,11 @@ const en: typeof zh = {
     codeExpiresAt: 'Valid until {time}',
     codeOlderStillValid: 'Generating again does not revoke earlier commands; they stay valid until they expire.',
     codeExpired: 'This install command has expired. Generate a new one.',
-    codeFull: 'Full command (without an install code)',
-    codeErrDisabled: 'Install codes are turned off on this site. Use the full command below.',
-    codeErrRateLimited: 'Too many commands generated. Try again in a few minutes, or use the full command below.',
+    codeErrDisabled: 'Install codes are turned off on this site. Reload the page to get the command.',
+    codeErrRateLimited: 'Too many commands generated. Try again in a few minutes.',
     codeErrBaseUrl: 'This site\'s API address is missing or misconfigured, so no install code can be generated. Contact the administrator.',
     codeErrKey: 'This key is disabled or expired, so no install command can be generated.',
-    codeErrFailed: 'Could not generate a command. Try again later, or use the full command below.'
+    codeErrFailed: 'Could not generate a command. Try again later.'
   },
   keys: {
     title: 'API keys',

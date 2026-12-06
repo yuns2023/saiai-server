@@ -71,7 +71,7 @@ async function mountKeys(opts: { codes?: boolean; locale?: 'en' | 'zh'; items?: 
 }
 
 describe('KeysView first-time path', () => {
-  it('?new=1 opens the create form; after creating, the key is revealed and focus lands on the next step above the setup panel', async () => {
+  it('?new=1 opens the create form; after creating, focus lands on the next step above the setup panel', async () => {
     const w = await mountKeys({ items: [] })
     const form = w.get('form')
     expect(form.get('[data-testid=key-more]').attributes('aria-expanded')).toBe('false')
@@ -85,9 +85,10 @@ describe('KeysView first-time path', () => {
     const next = w.get('[data-testid=key-created-next]')
     expect(next.text()).toBe(i18n.global.t('keys.createdNextCode'))
     expect(document.activeElement).toBe(next.element)
-    // The real setup panel for this key is open: the button the line points at exists; the key is shown once.
+    // The real setup panel for this key is open: the button the line points at exists. With install codes on
+    // the panel shows no key-bearing command; the full key stays behind More → show full key.
     expect(w.find('[data-testid=connect-code-generate]').exists()).toBe(true)
-    expect(w.text()).toContain('TEST_ONLY_AOG_KEY_30')
+    expect(w.text()).not.toContain('TEST_ONLY_AOG_KEY_30')
   })
 
   it('without install codes the next step says to copy the command', async () => {
