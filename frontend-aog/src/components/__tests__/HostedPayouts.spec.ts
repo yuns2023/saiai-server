@@ -129,7 +129,7 @@ describe('HostedPayouts (提现到钱包)', () => {
   it('not open yet: a notice instead of the form, the limits from the server, address setup still usable', async () => {
     setup({ config: cfg({ requests_open: false }), dests: [] })
     const w = await mountIt()
-    expect(w.get('[data-testid=payouts-not-open]').text()).toContain('提现即将开放')
+    expect(w.get('[data-testid=payouts-not-open]').text()).toContain('提现暂未开放')
     expect(w.find('[data-testid=payouts-form]').exists()).toBe(false)
     const limits = w.get('[data-testid=payouts-limits]').text()
     expect(limits).toContain('$12.50')

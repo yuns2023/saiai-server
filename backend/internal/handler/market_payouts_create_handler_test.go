@@ -198,15 +198,12 @@ func (r *createRepo) RevokeDestination(_ context.Context, userID int64, network,
 	return &service.OwnerPayoutDestination{ID: expectedID, UserID: userID, Network: network, Asset: asset, Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"}, nil
 }
 
-// newOpenPayoutsRouter: the gate forced open on a handler built here (the
-// test-only hook is the unexported requestsOpen field).
+// newOpenPayoutsRouter: the admin switch owner_payout_enabled = open.
 func newOpenPayoutsRouter(t *testing.T, repo *createRepo, open bool) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	svc := service.NewOwnerPayoutService(repo, payoutsSettings{}, nil, nil, nil, nil)
+	svc := service.NewOwnerPayoutService(repo, payoutsSettings{off: !open}, nil, nil, nil, nil)
 	h := NewMarketPayoutsHandler(svc)
-	require.False(t, h.requestsOpen, "the constructor follows payoutRequestsOpen")
-	h.requestsOpen = open
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
@@ -279,10 +276,12 @@ func TestMarketPayoutsCreateGateOpen(t *testing.T) {
 	// Config reports the same gate.
 	w = serve(r, http.MethodGet, "/hosted/payouts/config", "")
 	require.Contains(t, w.Body.String(), `"requests_open":true`)
+	w = serve(newOpenPayoutsRouter(t, repo, false), http.MethodGet, "/hosted/payouts/config", "")
+	require.Contains(t, w.Body.String(), `"requests_open":false`)
 }
 
-// Closed (production): even a perfect body is answered NOT_AVAILABLE and
-// never parsed or passed on.
+// Closed (admin switch off): even a perfect body is answered NOT_AVAILABLE
+// and never parsed or passed on.
 func TestMarketPayoutsCreateClosedBeforeBody(t *testing.T) {
 	repo := &createRepo{dest: &service.OwnerPayoutDestination{ID: 41, Network: "arbitrum-one", Asset: "USDT"}, stored: storedPayout(nil)}
 	r := newOpenPayoutsRouter(t, repo, false)
@@ -295,7 +294,7 @@ func TestMarketPayoutsCreateClosedBeforeBody(t *testing.T) {
 
 	// Without a signed-in user: 401 before the gate.
 	gin.SetMode(gin.TestMode)
-	h := NewMarketPayoutsHandler(service.NewOwnerPayoutService(repo, payoutsSettings{}, nil, nil, nil, nil))
+	h := NewMarketPayoutsHandler(service.NewOwnerPayoutService(repo, payoutsSettings{}, nil, nil, nil, nil)) // switch on
 	anon := gin.New()
 	anon.POST("/hosted/payouts", h.Create)
 	w := serve(anon, http.MethodPost, "/hosted/payouts", jsonBody(t, validPayoutBody()))

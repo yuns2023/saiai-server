@@ -717,7 +717,7 @@ const en: typeof zh = {
     limits: 'Each payout is {min} to {max}. All payouts on the site together are limited to {cap} per UTC day; once that is used up, new requests wait for the next UTC day (from {reset} your local time).',
     configFailed: 'Could not load the payout settings.',
     checking: 'Checking…',
-    notOpen: 'Payouts open soon. You can set your receiving address below now: a new address can be used only after a cooling period, so setting it early lets you withdraw as soon as payouts open.',
+    notOpen: 'Payouts are not open right now. You can set your receiving address below now: a new address can be used only after a cooling period, so setting it early lets you withdraw as soon as payouts open.',
     openUnknown: 'Could not check whether payouts are open; try again later. You can still set a receiving address.',
     requestsFailed: 'Could not load your payouts.',
     requestsUnsure: 'Checking the latest payout status. A new payout can be requested once this is confirmed.',

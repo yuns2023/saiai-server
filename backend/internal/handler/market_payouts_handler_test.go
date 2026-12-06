@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,7 +28,7 @@ type payoutsRepo struct {
 }
 
 func (r *payoutsRepo) CreatePayoutRequest(context.Context, service.OwnerPayoutCreateInput) (*service.OwnerPayoutRequest, error) {
-	r.t.Fatal("POST /hosted/payouts reached the repository in BE-1")
+	r.t.Fatal("POST /hosted/payouts reached the repository while closed")
 	return nil, nil
 }
 
@@ -40,16 +42,28 @@ func (r *payoutsRepo) ListPayoutRequests(_ context.Context, q service.OwnerPayou
 	return []service.OwnerPayoutRequest{}, nil
 }
 
-type payoutsSettings struct{ service.SettingRepository }
+// payoutsSettings: the admin switch owner_payout_enabled (on unless off);
+// err fails every settings read.
+type payoutsSettings struct {
+	service.SettingRepository
+	off bool
+	err error
+}
 
-func (payoutsSettings) GetMultiple(context.Context, []string) (map[string]string, error) {
-	// Even with the payer switch on, BE-1 keeps requests closed.
-	return map[string]string{service.SettingKeyOwnerPayoutEnabled: "true"}, nil
+func (p payoutsSettings) GetMultiple(context.Context, []string) (map[string]string, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return map[string]string{service.SettingKeyOwnerPayoutEnabled: strconv.FormatBool(!p.off)}, nil
 }
 
 func newPayoutsRouter(repo *payoutsRepo, userID int64) *gin.Engine {
+	return newPayoutsRouterWith(repo, userID, payoutsSettings{off: true})
+}
+
+func newPayoutsRouterWith(repo *payoutsRepo, userID int64, settings payoutsSettings) *gin.Engine {
 	gin.SetMode(gin.TestMode)
-	svc := service.NewOwnerPayoutService(repo, payoutsSettings{}, nil, nil, nil, nil)
+	svc := service.NewOwnerPayoutService(repo, settings, nil, nil, nil, nil)
 	h := NewMarketPayoutsHandler(svc)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
@@ -63,8 +77,9 @@ func newPayoutsRouter(repo *payoutsRepo, userID int64) *gin.Engine {
 	return r
 }
 
-func TestMarketPayoutsCreateIsClosedInBE1(t *testing.T) {
-	require.False(t, payoutRequestsOpen, "BE-1 must not open payout requests")
+// The admin switch off (or unreadable): every create is NOT_AVAILABLE (or
+// the read error), whatever the body; nothing reaches the repository.
+func TestMarketPayoutsCreateClosedBySwitch(t *testing.T) {
 	repo := &payoutsRepo{t: t}
 	for _, body := range []string{
 		`{"request_id":"9f1c2b9e-6f00-4e43-9c5a-111111111111","network":"arbitrum-one","asset":"USDC","amount":"10","destination_id":3}`,
@@ -77,6 +92,13 @@ func TestMarketPayoutsCreateIsClosedInBE1(t *testing.T) {
 		newPayoutsRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/hosted/payouts", bytes.NewBufferString(body)))
 		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 		require.Contains(t, w.Body.String(), "OWNER_PAYOUT_NOT_AVAILABLE")
+
+		// An unreadable switch is closed too: the read error, never the body.
+		w = httptest.NewRecorder()
+		newPayoutsRouterWith(repo, 7, payoutsSettings{err: errors.New("settings down")}).ServeHTTP(w,
+			httptest.NewRequest(http.MethodPost, "/hosted/payouts", bytes.NewBufferString(body)))
+		require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+		require.NotContains(t, w.Body.String(), "OWNER_PAYOUT_INVALID_REQUEST")
 	}
 
 	w := httptest.NewRecorder()
