@@ -220,6 +220,42 @@ type fakeChain struct {
 	observe      bool // implement history observation (ObservedKnown)
 	observed     []string
 	extraSeen    []string // signatures the scan "matched to the ledger" in addition
+	balances     *payout.WalletBalances // nil: the idle check reads zeros
+	balanceCalls int
+}
+
+func (c *fakeChain) Balances(context.Context, payout.PayerKey, string) (payout.WalletBalances, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.balanceCalls++
+	if c.balances == nil {
+		return payout.WalletBalances{Token: big.NewInt(0), Native: big.NewInt(0)}, nil
+	}
+	return *c.balances, nil
+}
+
+func (c *fakeChain) balanceReads() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.balanceCalls
+}
+
+type sentTexts struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (s *sentTexts) Send(_ context.Context, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.msgs = append(s.msgs, text)
+	return nil
+}
+
+func (s *sentTexts) all() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.msgs...)
 }
 
 func (c *fakeChain) ObservedKnown(string) []string {
@@ -1577,4 +1613,39 @@ func TestEngineRegressionInRecoveryEndsTheRoundEvenIfFreezeFails(t *testing.T) {
 	e2.Step(f.ctx)
 	require.False(t, f.frozen(payout.NetworkSolana), "the freeze write failed")
 	require.Equal(t, payout.StatusConfirming, f.req(id).Status, "still not settled: the recovery check ends the round itself")
+}
+
+// The idle balance check runs in every round with a usable key, whether or
+// not payouts are open or anything is queued, at most once per interval;
+// without a usable key it never reads.
+func TestEngineIdleBalanceCheck(t *testing.T) {
+	f := newFixture(t)
+	f.setting(payout.SettingEnabled, "false") // payouts closed, queue empty
+	build := func(c *fakeChain, s payout.Signer, sender payout.Sender) *payout.Engine {
+		setup := payout.NetworkSetup{Chain: c, Signer: s, Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(1_000_000), MaxDailyAttempts: 50,
+			FeeAsset: "SOL", Trusted: []string{solPayer}, LowToken: big.NewInt(50_000_000), LowNative: big.NewInt(5_000_000), BalanceAsset: "USDT"}
+		return payout.NewEngine(f.store, payout.NewNotifier(sender, t.Logf), payout.Config{SolanaStartupHold: 0, Logf: t.Logf},
+			map[string]payout.NetworkSetup{payout.NetworkSolana: setup})
+	}
+
+	c, sender := newFakeChain(payout.NetworkSolana), &sentTexts{}
+	c.balances = &payout.WalletBalances{Token: big.NewInt(49_000_000), Native: big.NewInt(1_000_000_000)}
+	e := build(c, solSigner(), sender)
+	e.Step(f.ctx)
+	require.Equal(t, 1, c.balanceReads())
+	var low []string
+	for _, m := range sender.all() {
+		if strings.Contains(m, "is low") {
+			low = append(low, m)
+		}
+	}
+	require.Equal(t, []string{"Payout hot wallet on solana-mainnet is low: USDT 49.00 (alert below 50.00), SOL 1.0000 (alert below 0.0050); top up manually"}, low)
+	e.Step(f.ctx)
+	require.Equal(t, 1, c.balanceReads(), "hourly, not per poll")
+	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_payout_requests`))
+
+	// No usable key (signing disabled): the wallet address is not trusted, no read.
+	c2 := newFakeChain(payout.NetworkSolana)
+	build(c2, nil, nil).Step(f.ctx)
+	require.Equal(t, 0, c2.balanceReads())
 }

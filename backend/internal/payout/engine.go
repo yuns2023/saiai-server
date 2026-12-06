@@ -30,6 +30,9 @@ type NetworkSetup struct {
 	// Low-funds alert thresholds (token units, native units).
 	LowToken  *big.Int
 	LowNative *big.Int
+	// BalanceAsset is the asset symbol the idle balance check reads every
+	// Config.BalanceCheckInterval, queue or not ("" = no idle check).
+	BalanceAsset string
 }
 
 // Config tunes the engine.
@@ -58,7 +61,11 @@ type Config struct {
 	// start, so every blockhash a previous run could have signed with has
 	// expired before the wallet history check (default 300 > 150 validity).
 	SolanaHoldBlocks uint64
-	Logf             func(format string, args ...any)
+	// BalanceCheckInterval: how often the hot wallet balances are read and
+	// logged without any queued request (default 1h; a failed read is
+	// retried after at most BalanceRetry).
+	BalanceCheckInterval time.Duration
+	Logf                 func(format string, args ...any)
 	// Alive reports that the payer singleton lock is still held; when it
 	// returns false nothing is signed or broadcast (nil = always alive).
 	Alive func() bool
@@ -92,6 +99,9 @@ func (c *Config) defaults() {
 	if c.SolanaHoldBlocks == 0 {
 		c.SolanaHoldBlocks = 300
 	}
+	if c.BalanceCheckInterval <= 0 {
+		c.BalanceCheckInterval = time.Hour
+	}
 	if c.Logf == nil {
 		c.Logf = func(string, ...any) {}
 	}
@@ -105,6 +115,8 @@ type netState struct {
 	identityOK  bool   // the RPC serves the expected chain
 	startHeight uint64 // Solana finalized height at the first check (0 = not read)
 	holding     bool   // Solana start-up hold: rebroadcast of stored attempts only
+	// nextBalanceCheck: the idle balance check runs again from then on.
+	nextBalanceCheck time.Time
 	// remembered: every attempt this process persisted or settled, and every
 	// ledger-known signature the wallet history scan observed on chain. A
 	// database that loses one, re-owns it or regresses its request has gone
@@ -522,6 +534,11 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 		}
 		return fmt.Errorf("RPC identity check: %w", err)
 	}
+	// Read-only, before any early return of the round (frozen, paused or
+	// idle): the hot wallet is watched whether or not anything is queued.
+	if key != nil {
+		e.checkBalances(ctx, ns, *key)
+	}
 	// Database continuity before anything writes (in-flight handling
 	// included): a database that went back in time stops every write.
 	if len(ns.remembered) > 0 {
@@ -583,22 +600,86 @@ func (e *Engine) stepNetwork(ctx context.Context, ns *netState) error {
 
 // ------------------------------------------------------------ claim --
 
-func (e *Engine) lowFunds(ctx context.Context, ns *netState, pre *Preflight) {
-	if pre == nil {
+// BalanceRetry bounds the wait after a failed idle balance read.
+const BalanceRetry = 5 * time.Minute
+
+// checkBalances reads the hot wallet balances once per
+// BalanceCheckInterval, logs them and alerts below the low-funds
+// thresholds. Read-only: a failed read is logged and retried sooner; it
+// never changes the network's state.
+func (e *Engine) checkBalances(ctx context.Context, ns *netState, key PayerKey) {
+	br, ok := ns.Chain.(BalanceReader)
+	if !ok || ns.BalanceAsset == "" {
 		return
 	}
-	if (ns.LowToken != nil && pre.TokenBalance != nil && pre.TokenBalance.Cmp(ns.LowToken) < 0) ||
-		(ns.LowNative != nil && pre.NativeBalance != nil && pre.NativeBalance.Cmp(ns.LowNative) < 0) {
-		tok, nat := "?", "?"
-		if pre.TokenBalance != nil {
-			tok = pre.TokenBalance.String()
-		}
-		if pre.NativeBalance != nil {
-			nat = pre.NativeBalance.String()
-		}
-		e.notifier.Alert(ctx, AlertLowFunds, ns.name, fmt.Sprintf("Payout hot wallet on %s is low: token units %s, %s units %s (top up manually)",
-			ns.name, tok, ns.FeeAsset, nat))
+	now := e.now()
+	if now.Before(ns.nextBalanceCheck) {
+		return
 	}
+	b, err := br.Balances(ctx, key, ns.BalanceAsset)
+	if err != nil {
+		ns.nextBalanceCheck = now.Add(min(BalanceRetry, e.cfg.BalanceCheckInterval))
+		e.logf("payer %s: hot wallet balance read failed: %v", ns.name, err)
+		return
+	}
+	ns.nextBalanceCheck = now.Add(e.cfg.BalanceCheckInterval)
+	e.logf("payer %s: hot wallet balance: %s", ns.name, ns.balanceText(ns.BalanceAsset, b.Token, b.TokenNote, b.Native))
+	e.lowFunds(ctx, ns, ns.BalanceAsset, b.Token, b.TokenNote, b.Native)
+}
+
+// lowFunds alerts when the token balance (or a missing/unusable token
+// account, tokenNote) or the fee coin is below its threshold; nil
+// balances without a note are unknown and never alert.
+func (e *Engine) lowFunds(ctx context.Context, ns *netState, asset string, token *big.Int, tokenNote string, native *big.Int) {
+	lowToken := ns.LowToken != nil && ((token != nil && token.Cmp(ns.LowToken) < 0) || (token == nil && tokenNote != ""))
+	lowNative := ns.LowNative != nil && native != nil && native.Cmp(ns.LowNative) < 0
+	if !lowToken && !lowNative {
+		return
+	}
+	e.notifier.Alert(ctx, AlertLowFunds, ns.name, fmt.Sprintf("Payout hot wallet on %s is low: %s; top up manually",
+		ns.name, ns.balanceText(asset, token, tokenNote, native)))
+}
+
+// balanceText renders "USDT 49.00 (alert below 50.00), SOL 0.0040 (alert
+// below 0.0050)"; unknown amounts are "?".
+func (ns *netState) balanceText(asset string, token *big.Int, tokenNote string, native *big.Int) string {
+	tokDec := -1 // unknown asset: raw units
+	if a, found := assetOf(ns.name, asset); found {
+		tokDec = int(a.Decimals)
+	}
+	natDec := -1
+	switch ns.FeeAsset {
+	case "SOL":
+		natDec = 9
+	case "ETH":
+		natDec = 18
+	}
+	amount := func(v *big.Int, dec, shown int) string {
+		if v == nil {
+			return "?"
+		}
+		if dec < 0 {
+			return v.String() + " units"
+		}
+		return FormatUnits(v, dec, shown)
+	}
+	tok := amount(token, tokDec, 2)
+	if token == nil && tokenNote != "" {
+		tok = "unusable (" + tokenNote + ")"
+	}
+	s := asset + " " + tok
+	if ns.LowToken != nil {
+		s += " (alert below " + amount(ns.LowToken, tokDec, 2) + ")"
+	}
+	fee := ns.FeeAsset
+	if fee == "" {
+		fee = "fee coin"
+	}
+	s += ", " + fee + " " + amount(native, natDec, 4)
+	if ns.LowNative != nil {
+		s += " (alert below " + amount(ns.LowNative, natDec, 4) + ")"
+	}
+	return s
 }
 
 func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) error {
@@ -616,7 +697,9 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 	}
 	for _, c := range cands {
 		pre, err := ns.Chain.Preflight(ctx, c, key)
-		e.lowFunds(ctx, ns, pre)
+		if pre != nil {
+			e.lowFunds(ctx, ns, c.Asset, pre.TokenBalance, "", pre.NativeBalance)
+		}
 		if nr, isNR := AsNotReady(err); isNR {
 			_ = e.store.SetQueuedReason(ctx, c.ID, nr.Reason)
 			if nr.Global {

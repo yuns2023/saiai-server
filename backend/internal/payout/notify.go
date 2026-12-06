@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"strings"
 	"sync"
@@ -99,6 +100,29 @@ func ShortAddress(a string) string {
 		return a
 	}
 	return a[:6] + "…" + a[len(a)-4:]
+}
+
+// FormatUnits renders integer units of a coin with the given decimals,
+// truncated (never rounded up) to shown fraction digits: 49_999_999 with
+// decimals 6, shown 2 → "49.99".
+func FormatUnits(v *big.Int, decimals, shown int) string {
+	if v == nil {
+		return "?"
+	}
+	shown = max(0, min(shown, decimals))
+	a := new(big.Int).Abs(v)
+	a.Quo(a, new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals-shown)), nil))
+	s := a.String()
+	if shown > 0 {
+		if len(s) <= shown {
+			s = strings.Repeat("0", shown-len(s)+1) + s
+		}
+		s = s[:len(s)-shown] + "." + s[len(s)-shown:]
+	}
+	if v.Sign() < 0 {
+		s = "-" + s
+	}
+	return s
 }
 
 // FormatCents renders cents as dollars.

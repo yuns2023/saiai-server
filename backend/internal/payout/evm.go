@@ -128,6 +128,24 @@ func (c *EVMChain) balance(ctx context.Context, addr string) (*big.Int, error) {
 	return hexBigField(s)
 }
 
+// Balances implements BalanceReader: the hot wallet's token balance of the
+// asset and its ETH, at latest.
+func (c *EVMChain) Balances(ctx context.Context, key PayerKey, symbol string) (WalletBalances, error) {
+	asset, ok := assetOf(NetworkArbitrum, symbol)
+	if !ok {
+		return WalletBalances{}, errors.New("payout: balance asset is not whitelisted")
+	}
+	tok, err := c.tokenBalance(ctx, asset.Contract, key.Address)
+	if err != nil {
+		return WalletBalances{}, err
+	}
+	native, err := c.balance(ctx, key.Address)
+	if err != nil {
+		return WalletBalances{}, err
+	}
+	return WalletBalances{Token: tok, Native: native}, nil
+}
+
 func evmWord(addr string) string {
 	return strings.Repeat("0", 24) + strings.TrimPrefix(strings.ToLower(addr), "0x")
 }
