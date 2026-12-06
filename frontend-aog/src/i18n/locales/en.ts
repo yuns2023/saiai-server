@@ -1274,7 +1274,7 @@ const en: typeof zh = {
     user3: 'You use the official Claude Code client on Anthropic\'s API. We do not add prompts or swap the model.',
     user4: 'Keep your key private. Do not use the service for unlawful activity, or to attack or abuse the platform or Anthropic. We may suspend a key or account that abuses the service.',
     ownersTitle: 'For account owners',
-    owner1: 'You set your own price. When other buyers use your shared account, {share}% of what they are actually charged is credited to your earnings; the platform keeps {cut}%. Earnings are held for {days} days, then you can move them to your balance or withdraw them to your own wallet (USDT on Solana only, at least ${min} per payout).',
+    owner1: 'You set your own price. When other buyers use your shared account, {share}% of what they are actually charged is credited to your earnings; the platform keeps {cut}%. Earnings are held for {days} days, then you can move them to your balance or withdraw them to your own wallet (USDT on Solana only, at least ${min} per payout). See the owner payout page for current availability and limits.',
     owner2: 'Anthropic may limit or suspend any shared account. That risk is yours and is not compensated. When you add your account yourself, you can submit your own proxy, and authorization and all requests for that account require a working proxy. Each shared account serves a limited number of devices.',
     owner3: 'When your account goes down, buyers\' later requests move to another eligible account when capacity is available; a response already in progress may stop and need a retry.',
     change: 'These terms may change; the current version is always posted here with the "Last updated" date above.'
