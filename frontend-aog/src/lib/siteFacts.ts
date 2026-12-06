@@ -38,5 +38,12 @@ export const PRICE_EXAMPLE_LIST_USD = 100
  */
 export const FABLE_RATE_MULTIPLIER = 2.5
 
+/**
+ * Smallest owner payout in USD (`owner_payout_min_usd`, default and production
+ * value 10). Payouts go out as USDT on Solana only. The logged-in payout card
+ * reads the live limits; this is for the public pages.
+ */
+export const PAYOUT_MIN_USD = 10
+
 /** Date the public Terms were last revised (ISO, shown as-is). */
-export const TERMS_LAST_UPDATED = '2026-12-05'
+export const TERMS_LAST_UPDATED = '2026-12-06'

@@ -2,14 +2,14 @@
 import { useI18n } from 'vue-i18n'
 import CommunityLink from '@/components/CommunityLink.vue'
 import PublicLayout from '@/components/PublicLayout.vue'
-import { EARNING_FREEZE_DAYS, OWNER_SHARE_PERCENT } from '@/lib/siteFacts'
+import { EARNING_FREEZE_DAYS, OWNER_SHARE_PERCENT, PAYOUT_MIN_USD } from '@/lib/siteFacts'
 import { useAppStore } from '@/stores/app'
 
 const { t, locale } = useI18n()
 const app = useAppStore()
 
 /** Earnings answer reuses the single source for the share and the hold. */
-const money = { share: OWNER_SHARE_PERCENT, days: EARNING_FREEZE_DAYS }
+const money = { share: OWNER_SHARE_PERCENT, days: EARNING_FREEZE_DAYS, min: PAYOUT_MIN_USD }
 
 /** q1 explains the error messages a buyer sees in the terminal: its answer also points to the group (when set). */
 const userQa = [

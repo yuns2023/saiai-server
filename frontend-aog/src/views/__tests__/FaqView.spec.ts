@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import { useAppStore } from '@/stores/app'
 import type { PublicSettings } from '@/types'
-import { EARNING_FREEZE_DAYS, OWNER_SHARE_PERCENT } from '@/lib/siteFacts'
+import { EARNING_FREEZE_DAYS, OWNER_SHARE_PERCENT, PAYOUT_MIN_USD } from '@/lib/siteFacts'
 import FaqView from '../FaqView.vue'
 
 function mountFaq(extra: Partial<PublicSettings> = {}) {
@@ -14,7 +14,8 @@ function mountFaq(extra: Partial<PublicSettings> = {}) {
   return mount(FaqView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
 }
 
-const FORBIDDEN = /withdraw|cash.?out|refund|status page|Alipay|WeChat|\bSLA\b|loyalty|unchanged|提现|退款|状态页|支付宝/i
+// Withdrawal is allowed since owner payouts went live (USDT on Solana, 2026-12-06).
+const FORBIDDEN = /cash.?out|refund|status page|Alipay|WeChat|\bSLA\b|loyalty|unchanged|退款|状态页|支付宝/i
 
 describe('FaqView', () => {
   beforeEach(() => {
@@ -43,6 +44,18 @@ describe('FaqView', () => {
     const text = mountFaq().find('main').text()
     expect(text).toContain(`${OWNER_SHARE_PERCENT}%`)
     expect(text).toContain(`${EARNING_FREEZE_DAYS} days`)
+  })
+
+  it('states that earnings can be withdrawn as USDT on Solana, with the minimum from the single source', () => {
+    const en = mountFaq().find('main').text()
+    expect(en).toContain(`withdraw them to your own wallet`)
+    expect(en).toContain(`USDT on Solana only, at least $${PAYOUT_MIN_USD} per payout`)
+    i18n.global.locale.value = 'zh'
+    const zh = mountFaq().find('main').text()
+    expect(zh).toContain(`提现到你自己的钱包`)
+    expect(zh).toContain(`Solana 上的 USDT`)
+    expect(zh).toContain(`每笔最低 $${PAYOUT_MIN_USD}`)
+    expect(PAYOUT_MIN_USD).toBe(10)
   })
 
   it('makes no forbidden claim', () => {
