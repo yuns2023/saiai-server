@@ -90,8 +90,8 @@ func TestMarketPayoutsCreateIsClosedInBE1(t *testing.T) {
 	require.Equal(t, "10.00", body.Data.MinUSD)
 	require.Equal(t, "200.00", body.Data.MaxUSD)
 	require.Equal(t, "300.00", body.Data.DailyCapUSD)
-	require.Equal(t, []string{"arbitrum-one", "solana-mainnet"}, body.Data.Networks)
-	require.Equal(t, []string{"USDT"}, body.Data.Assets, "USDT only on every payout network")
+	require.Equal(t, []string{"solana-mainnet"}, body.Data.Networks, "Solana only")
+	require.Equal(t, []string{"USDT"}, body.Data.Assets, "USDT only")
 
 	// Cancel and list work on the caller's own rows.
 	w = httptest.NewRecorder()

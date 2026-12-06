@@ -214,7 +214,7 @@ export default {
     },
     payouts: {
       title: '号主提现',
-      description: '号主把可用收益提现到自己钱包（Arbitrum One / Solana，仅 USDT）的申请、收款地址和提现设置。此页只读，只能改设置；付款和退回由付款程序处理。',
+      description: '号主把可用收益提现到自己钱包（Solana，仅 USDT）的申请、收款地址和提现设置。此页只读，只能改设置；付款和退回由付款程序处理。',
       openEarnings: '查看共享收益',
       settingsTitle: '提现设置',
       settingsDescription: '每笔最低 / 最高金额与全站每个 UTC 日的合计上限，对所有网络和币种一起计算。',

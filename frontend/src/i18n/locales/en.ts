@@ -214,7 +214,7 @@ export default {
     },
     payouts: {
       title: 'Owner payouts',
-      description: 'Owners withdrawing available earnings to their own wallet (Arbitrum One / Solana, USDT only): requests, receiving addresses and settings. Read-only apart from the settings; the payer program pays and refunds.',
+      description: 'Owners withdrawing available earnings to their own wallet (Solana, USDT only): requests, receiving addresses and settings. Read-only apart from the settings; the payer program pays and refunds.',
       openEarnings: 'Sharing earnings',
       settingsTitle: 'Payout settings',
       settingsDescription: 'Minimum and maximum per payout, and the site-wide total per UTC day, across all networks and coins.',

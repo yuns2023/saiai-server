@@ -22,6 +22,16 @@ import (
 
 const payoutTestRequestID = "9f1c2b9e-6f00-4e43-9c5a-111111111111"
 
+// offerArbitrumForTest offers Arbitrum One again for one test (the EVM
+// path stays in the code; only the offer was dropped, 2026-12-06), so the
+// service-level tests below need no Solana RPC.
+func offerArbitrumForTest(t *testing.T) {
+	t.Helper()
+	prev := service.OwnerPayoutOfferedNetworks
+	service.OwnerPayoutOfferedNetworks = []string{service.OwnerPayoutNetworkArbitrum, service.OwnerPayoutNetworkSolana}
+	t.Cleanup(func() { service.OwnerPayoutOfferedNetworks = prev })
+}
+
 func validPayoutBody() map[string]any {
 	return map[string]any{"request_id": payoutTestRequestID, "network": "arbitrum-one", "asset": "USDT", "amount": "12.50", "destination_id": 41}
 }
@@ -51,6 +61,7 @@ func payoutErrCode(err error) string {
 }
 
 func TestParseCreatePayoutRequest(t *testing.T) {
+	offerArbitrumForTest(t)
 	got, err := parsePayoutBody(jsonBody(t, validPayoutBody()))
 	require.NoError(t, err)
 	require.Equal(t, service.OwnerPayoutCreateRequest{RequestID: payoutTestRequestID, Network: "arbitrum-one", Asset: "USDT", Amount: "12.50",
@@ -233,6 +244,7 @@ func requireDays(t *testing.T, raw json.RawMessage, quota, claimed any) {
 }
 
 func TestMarketPayoutsCreateGateOpen(t *testing.T) {
+	offerArbitrumForTest(t)
 	day := "2026-12-06"
 	repo := &createRepo{dest: &service.OwnerPayoutDestination{ID: 41, Network: "arbitrum-one", Asset: "USDT", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"},
 		stored: storedPayout(&day)}
@@ -346,4 +358,20 @@ func TestMarketPayoutsRevokeRequiresDestinationID(t *testing.T) {
 		require.Contains(t, w.Body.String(), "OWNER_PAYOUT_INVALID_REQUEST", body)
 	}
 	require.Empty(t, repo.revoked)
+}
+
+// Solana USDT only (the real offer): an Arbitrum One body is refused at
+// parse time with the asset code; a Solana USDT body parses.
+func TestParseCreatePayoutRequestSolanaOnly(t *testing.T) {
+	_, err := parsePayoutBody(jsonBody(t, validPayoutBody()))
+	require.Equal(t, "OWNER_PAYOUT_INVALID_ASSET", payoutErrCode(err))
+	sol := validPayoutBody()
+	sol["network"] = "solana-mainnet"
+	got, err := parsePayoutBody(jsonBody(t, sol))
+	require.NoError(t, err)
+	require.Equal(t, "solana-mainnet", got.Network)
+	require.Equal(t, "USDT", got.Asset)
+	sol["asset"] = "USDC"
+	_, err = parsePayoutBody(jsonBody(t, sol))
+	require.Equal(t, "OWNER_PAYOUT_INVALID_ASSET", payoutErrCode(err))
 }

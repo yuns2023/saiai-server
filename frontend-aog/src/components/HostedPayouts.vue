@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * 提现到钱包: send available earnings to a receiving address of my own
- * (Arbitrum One or Solana; coins only from config.assets — USDT only since
- * 2026-12-06). Three parts:
+ * (networks and coins only from config.networks / config.assets — Solana
+ * USDT only since 2026-12-06). Three parts:
  * - receiving addresses: one per network × coin, set or removed with the
  *   account password (and the two-factor code when it is on). A new or
  *   changed address can be used only after its cooling period (usable_at
@@ -230,6 +230,16 @@ const optionsKnown = computed(() => networks.value.length > 0 && assets.value.le
 watch([networks, assets], ([n, a]) => {
   if (n.length && !n.includes(form.network)) form.network = n[0]
   if (a.length && !a.includes(form.asset)) form.asset = a[0]
+  // An open "set address" dialog whose network or coin is no longer listed: closed and cleared (the address typed
+  // may be for another chain), never re-pointed. A remove dialog keeps its target.
+  if (addr.open && addr.mode === 'set' && !addrBusy.value && !listed(addr.network, addr.asset)) {
+    addrGen++
+    addr.open = false
+    addr.address = ''
+    addr.password = ''
+    addr.totp = ''
+    app.notify('error', t('payouts.optionsChanged'))
+  }
 })
 const minUsd = computed(() => config.value?.min_usd ?? null)
 const maxUsd = computed(() => config.value?.max_usd ?? null)
@@ -327,19 +337,33 @@ watch(
 /* ---------- Address dialog (set / remove) ---------- */
 type AddressMode = 'set' | 'revoke'
 /** destId (remove): the address version shown in the dialog; nothing is removed if the current one differs. */
-const addr = reactive({ open: false, mode: 'set' as AddressMode, network: 'arbitrum-one', asset: '', address: '', destId: 0, password: '', totp: '', error: '' })
+const addr = reactive({ open: false, mode: 'set' as AddressMode, network: '', asset: '', address: '', destId: 0, password: '', totp: '', error: '' })
 /** Bumped each time the dialog opens: an answer for an earlier opening never writes into this one. */
 let addrGen = 0
 const addrBusy = computed(() => hosted.payoutBusy === 'address' || hosted.payoutBusy === 'revoke')
 const addrTarget = computed(() => destinationFor(addr.network, addr.asset))
 
-/** A new address only for an offered network and coin (an existing one of another coin can only be removed). */
-function offered(network: string, asset: string): boolean {
+/** The latest config that was read lists this network and coin. */
+function listed(network: string, asset: string): boolean {
   return networks.value.includes(network) && assets.value.includes(asset)
+}
+/**
+ * Retired: a current, readable config no longer lists it. While the config is unknown or its refresh failed nothing is
+ * called retired.
+ */
+function retired(network: string, asset: string): boolean {
+  return optionsKnown.value && !configFailed.value && !listed(network, asset)
+}
+/**
+ * A new address only for a network and coin the latest config offers, and only while that config is current (a
+ * failed refresh leaves an older list); an existing one of another network or coin can only be removed.
+ */
+function offered(network: string, asset: string): boolean {
+  return !configFailed.value && listed(network, asset)
 }
 
 function openSetAddress(network?: string, asset?: string): void {
-  if (hosted.payoutBusy || !destinationsFresh.value || !optionsKnown.value) return
+  if (hosted.payoutBusy || !destinationsFresh.value || !optionsKnown.value || configFailed.value) return
   if (network !== undefined && asset !== undefined && !offered(network, asset)) return
   addrGen++
   addr.mode = 'set'
@@ -452,8 +476,11 @@ async function submitAddress(): Promise<void> {
 }
 
 /* ---------- Request form ---------- */
-/** asset: '' until the config lists the coins (the watch above picks the first offered one); never a built-in coin. */
-const form = reactive({ network: 'arbitrum-one', asset: '', amount: '' })
+/**
+ * network / asset: '' until the config lists them (the watch above picks the first offered one); never a built-in
+ * network or coin.
+ */
+const form = reactive({ network: '', asset: '', amount: '' })
 const formError = ref('')
 const formDest = computed(() => destinationFor(form.network, form.asset))
 const pending = computed(() => hosted.pendingPayout)
@@ -820,12 +847,16 @@ function addressPlaceholder(network: string): string {
       <!-- The form -->
       <form v-else class="pt-1" novalidate data-testid="payouts-form" @submit.prevent="askSubmit">
         <div class="flex flex-wrap items-end gap-x-4 gap-y-3">
-          <label class="block">
+          <label v-if="networks.length > 1" class="block">
             <span class="label">{{ t('payouts.network') }}</span>
             <select v-model="form.network" class="field mt-1 h-9 w-[11rem]" :disabled="createBusy" data-testid="payouts-network">
               <option v-for="n in networks" :key="n" :value="n">{{ networkLabel(n) }}</option>
             </select>
           </label>
+          <div v-else-if="networks.length === 1" class="block">
+            <span class="label">{{ t('payouts.network') }}</span>
+            <p class="mt-1 flex h-9 items-center text-sm font-medium" data-testid="payouts-network-fixed">{{ networkLabel(form.network) }}</p>
+          </div>
           <label v-if="assets.length > 1" class="block">
             <span class="label">{{ t('payouts.asset') }}</span>
             <select v-model="form.asset" class="field mt-1 h-9 w-[7rem]" :disabled="createBusy" data-testid="payouts-asset">
@@ -882,7 +913,7 @@ function addressPlaceholder(network: string): string {
     <!-- Receiving addresses -->
     <div class="mt-8 flex flex-wrap items-baseline justify-between gap-3">
       <h3 class="text-sm font-semibold">{{ t('payouts.addressesTitle') }}</h3>
-      <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh || !optionsKnown" data-testid="payouts-add-address" @click="openSetAddress()">
+      <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh || !optionsKnown || configFailed" data-testid="payouts-add-address" @click="openSetAddress()">
         {{ t('payouts.addAddress') }}
       </button>
     </div>
@@ -1043,12 +1074,16 @@ function addressPlaceholder(network: string): string {
       <form class="mt-3 space-y-3 text-sm" novalidate data-testid="payouts-address-dialog" @submit.prevent="submitAddress">
         <template v-if="addr.mode === 'set'">
           <div class="flex gap-3">
-            <label class="block flex-1">
+            <label v-if="networks.length > 1" class="block flex-1">
               <span class="label">{{ t('payouts.network') }}</span>
               <select v-model="addr.network" class="field mt-1 h-9 w-full" :disabled="addrBusy" data-testid="payouts-address-network">
                 <option v-for="n in networks" :key="n" :value="n">{{ networkLabel(n) }}</option>
               </select>
             </label>
+            <div v-else-if="networks.length === 1" class="block flex-1">
+              <span class="label">{{ t('payouts.network') }}</span>
+              <p class="mt-1 flex h-9 items-center text-sm font-medium" data-testid="payouts-address-network-fixed">{{ networkLabel(addr.network) }}</p>
+            </div>
             <label v-if="assets.length > 1" class="block w-[7rem]">
               <span class="label">{{ t('payouts.asset') }}</span>
               <select v-model="addr.asset" class="field mt-1 h-9 w-full" :disabled="addrBusy" data-testid="payouts-address-asset">
@@ -1078,7 +1113,7 @@ function addressPlaceholder(network: string): string {
           <p class="text-xs text-ink-3">{{ t('payouts.coolingNote') }}</p>
         </template>
         <p v-else class="text-ink-2" data-testid="payouts-remove-body">
-          {{ t('payouts.removeBody', { network: networkLabel(addr.network), asset: addr.asset, address: addr.address }) }}
+          {{ t(retired(addr.network, addr.asset) ? 'payouts.removeBodyRetired' : 'payouts.removeBody', { network: networkLabel(addr.network), asset: addr.asset, address: addr.address }) }}
         </p>
         <label class="block">
           <span class="label">{{ t('payouts.password') }}</span>

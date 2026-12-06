@@ -279,6 +279,7 @@ func tokenAccountData(t *testing.T, mint, owner string, state byte) []byte {
 const testPassword = "TEST_ONLY_" + "pass" + "word"
 
 func TestOwnerPayoutSetDestinationReauth(t *testing.T) {
+	offerArbitrumForTest(t)
 	ctx := context.Background()
 	evm := map[string]string{"network": OwnerPayoutNetworkArbitrum, "asset": "USDT", "address": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"}
 	req := func(password, code string) OwnerPayoutDestinationRequest {
@@ -473,6 +474,7 @@ func createReq(id, network, asset, amount string, destID int64) OwnerPayoutCreat
 }
 
 func TestOwnerPayoutCreateRequestValidation(t *testing.T) {
+	offerArbitrumForTest(t)
 	ctx := context.Background()
 	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
 	repo.dest = &OwnerPayoutDestination{ID: 41, Network: OwnerPayoutNetworkArbitrum, Asset: "USDT", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"}
@@ -508,6 +510,7 @@ func TestOwnerPayoutCreateRequestValidation(t *testing.T) {
 // anything else happens (no chain call, no create); a replay compares the
 // version as part of the payload.
 func TestOwnerPayoutCreateRequestExpectedDestination(t *testing.T) {
+	offerArbitrumForTest(t)
 	ctx := context.Background()
 	const id = "9f1c2b9e-6f00-4e43-9c5a-444444444444"
 	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
@@ -540,6 +543,7 @@ func ptrString(v string) *string { return &v }
 // pre-check. The answer is the stored request (same payload) or a conflict
 // (other payload), never DESTINATION_CHANGED for a payout that exists.
 func TestOwnerPayoutCreateRequestRetryRacesOriginal(t *testing.T) {
+	offerArbitrumForTest(t)
 	ctx := context.Background()
 	const id = "9f1c2b9e-6f00-4e43-9c5a-555555555555"
 	for _, c := range []struct {
@@ -707,26 +711,71 @@ func TestOwnerPayoutCreateRequestSolanaRecheck(t *testing.T) {
 	require.Empty(t, sol.calls)
 }
 
-// USDT only: the config offers exactly OwnerPayoutOfferedAssets on every
-// network, the offered lookup refuses USDC while the known-asset lookup
-// (reads, revoke, payer) still finds it.
+// offerArbitrumForTest offers Arbitrum One again for one test: the EVM
+// path stays in the code (only the offer was dropped, 2026-12-06), so the
+// tests written against it keep exercising it.
+func offerArbitrumForTest(t *testing.T) {
+	t.Helper()
+	prev := OwnerPayoutOfferedNetworks
+	OwnerPayoutOfferedNetworks = []string{OwnerPayoutNetworkArbitrum, OwnerPayoutNetworkSolana}
+	t.Cleanup(func() { OwnerPayoutOfferedNetworks = prev })
+}
+
+// Solana USDT only: the config offers exactly OwnerPayoutOfferedNetworks ×
+// OwnerPayoutOfferedAssets; the offered lookup refuses Arbitrum One and
+// USDC while the known-asset lookup (reads, revoke, payer) still finds
+// them.
 func TestOwnerPayoutOfferedAssets(t *testing.T) {
 	require.Equal(t, []string{"USDT"}, OwnerPayoutOfferedAssets)
+	require.Equal(t, []string{OwnerPayoutNetworkSolana}, OwnerPayoutOfferedNetworks)
 	s, _, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
 	cfg, err := s.Config(context.Background(), false)
 	require.NoError(t, err)
 	require.Equal(t, []string{"USDT"}, cfg.Assets)
-	require.Equal(t, []string{OwnerPayoutNetworkArbitrum, OwnerPayoutNetworkSolana}, cfg.Networks)
-	cfg.Assets[0] = "X"
+	require.Equal(t, []string{OwnerPayoutNetworkSolana}, cfg.Networks)
+	cfg.Assets[0], cfg.Networks[0] = "X", "Y"
 	require.Equal(t, []string{"USDT"}, OwnerPayoutOfferedAssets, "the view is a copy")
-	for _, network := range []string{OwnerPayoutNetworkArbitrum, OwnerPayoutNetworkSolana} {
-		_, ok := OwnerPayoutOfferedAsset(network, "USDT")
-		require.True(t, ok, network)
-		_, ok = OwnerPayoutOfferedAsset(network, "USDC")
-		require.False(t, ok, network)
-		_, ok = OwnerPayoutAsset(network, "USDC")
-		require.True(t, ok, network)
+	require.Equal(t, []string{OwnerPayoutNetworkSolana}, OwnerPayoutOfferedNetworks, "the view is a copy")
+	_, ok := OwnerPayoutOfferedAsset(OwnerPayoutNetworkSolana, "USDT")
+	require.True(t, ok)
+	for _, c := range [][2]string{{OwnerPayoutNetworkSolana, "USDC"}, {OwnerPayoutNetworkArbitrum, "USDT"}, {OwnerPayoutNetworkArbitrum, "USDC"}, {"ethereum", "USDT"}} {
+		_, ok := OwnerPayoutOfferedAsset(c[0], c[1])
+		require.False(t, ok, c)
 	}
-	_, ok := OwnerPayoutOfferedAsset("ethereum", "USDT")
-	require.False(t, ok)
+	for _, network := range []string{OwnerPayoutNetworkArbitrum, OwnerPayoutNetworkSolana} {
+		for _, asset := range []string{"USDC", "USDT"} {
+			_, ok := OwnerPayoutAsset(network, asset)
+			require.True(t, ok, network+" "+asset)
+		}
+	}
+}
+
+// Arbitrum One is not offered: a new address or request is refused before
+// re-authentication, any RPC and any write; removing an existing Arbitrum
+// address still works.
+func TestOwnerPayoutArbitrumNotOffered(t *testing.T) {
+	ctx := context.Background()
+	const evm = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+	sol := &fakeSolanaAccounts{}
+	s, repo, totp, email := newPayoutTestService(payoutTestUser(t, testPassword, true), sol)
+	_, err := s.SetDestination(ctx, 7, OwnerPayoutDestinationRequest{Network: OwnerPayoutNetworkArbitrum, Asset: "USDT", Address: evm,
+		OwnerPayoutReauth: OwnerPayoutReauth{Password: testPassword, TOTPCode: "123456"}})
+	require.ErrorIs(t, err, ErrOwnerPayoutInvalidAsset)
+	require.Contains(t, err.Error(), "solana-mainnet")
+	require.Empty(t, totp.codes, "no TOTP attempt is spent")
+	require.Empty(t, repo.set)
+	require.Empty(t, email.sent)
+
+	repo.dest = &OwnerPayoutDestination{ID: 41, Network: OwnerPayoutNetworkArbitrum, Asset: "USDT", Address: evm}
+	_, err = s.CreateRequest(ctx, 7, createReq("9f1c2b9e-6f00-4e43-9c5a-777777777777", OwnerPayoutNetworkArbitrum, "USDT", "10", 41))
+	require.ErrorIs(t, err, ErrOwnerPayoutInvalidAsset)
+	require.Zero(t, repo.lookups, "no replay lookup")
+	require.Empty(t, repo.creates)
+	require.Empty(t, sol.calls)
+
+	revoked, err := s.RevokeDestination(ctx, 7, OwnerPayoutNetworkArbitrum, "USDT", 12, OwnerPayoutReauth{Password: testPassword, TOTPCode: "123456"})
+	require.NoError(t, err)
+	require.NotNil(t, revoked)
+	require.Equal(t, 1, repo.revoked)
+	require.Equal(t, []int64{12}, repo.revokeID)
 }
