@@ -38,6 +38,9 @@ type countingUpstream struct {
 	calls   int
 	status  int
 	headers map[string]string
+	// seq: statuses (no extra headers) answered before falling back to
+	// status/headers, one per request.
+	seq []int
 }
 
 func (u *countingUpstream) count() int {
@@ -56,6 +59,10 @@ func (u *countingUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	u.calls++
 	status, headers := u.status, u.headers
+	if len(u.seq) > 0 {
+		status, headers = u.seq[0], nil
+		u.seq = u.seq[1:]
+	}
 	u.mu.Unlock()
 	_, _ = io.Copy(io.Discard, r.Body)
 	for k, v := range headers {
@@ -413,4 +420,52 @@ func TestCarpoolFull_ExhaustedAfterSelectionNamesModelLimit(t *testing.T) {
 	(&GatewayHandler{}).handleFailoverExhaustedAfterSelection(c, fs.LastFailoverErr, selErr, service.PlatformAnthropic, false)
 	require.Equal(t, http.StatusTooManyRequests, rec.Code)
 	require.Contains(t, rec.Body.String(), service.ClaudeOAuthCarpoolDevicesFullModelLimitedMessage("claude-fable-5-2", 3*time.Hour))
+}
+
+// Without market: local full registry + real 503; the 503 account is gone
+// after the backoff. One backoff, the second exhaustion ends at once.
+func TestCarpoolFull_FullThen503GoneEndsAfterOneBackoff(t *testing.T) {
+	t.Parallel()
+	sim := newCarpoolSim(t)
+	sim.addLocal(1, carpoolFullErr)
+	busy := sim.addUpstream(3, http.StatusServiceUnavailable, nil, false)
+	sim.onBackoff = func() { busy.gone = true }
+	start := time.Now()
+	out := sim.run(10, false)
+	require.True(t, out.exhausted)
+	require.Equal(t, 1, out.backoffs)
+	require.Less(t, time.Since(start), 2*singleAccountBackoffDelay, "no second 2 s wait")
+	require.Equal(t, http.StatusServiceUnavailable, out.fs.LastFailoverErr.StatusCode)
+	require.Equal(t, 1, sim.attempts[1])
+}
+
+// Without market: relay veto (403 + x-should-retry: false) + real 503; the
+// 503 account is gone after the backoff. One backoff, then the request ends.
+func TestCarpoolFull_RelayVetoThen503GoneEndsAfterOneBackoff(t *testing.T) {
+	t.Parallel()
+	sim := newCarpoolSim(t)
+	relay := sim.addUpstream(9001, http.StatusForbidden, noRetryFalse, true)
+	busy := sim.addUpstream(3, http.StatusServiceUnavailable, nil, false)
+	sim.onBackoff = func() { busy.gone = true }
+	start := time.Now()
+	out := sim.run(10, false)
+	require.True(t, out.exhausted)
+	require.Equal(t, 1, out.backoffs)
+	require.Less(t, time.Since(start), 2*singleAccountBackoffDelay, "no second 2 s wait")
+	require.Equal(t, http.StatusServiceUnavailable, out.fs.LastFailoverErr.StatusCode)
+	require.Equal(t, 1, relay.upstream.count())
+}
+
+// The refusal belongs to one response of one account: the next pool account
+// answering a 403 without the header keeps its same-account retry.
+func TestCarpoolFull_RefusalDoesNotCarryToNextAccount(t *testing.T) {
+	sim := newCarpoolSim(t)
+	first := sim.addUpstream(9001, http.StatusForbidden, noRetryFalse, true)
+	second := sim.addUpstream(9003, http.StatusOK, nil, true)
+	second.upstream.seq = []int{http.StatusForbidden}
+	out := sim.run(10, false)
+	require.Equal(t, int64(9003), out.successID)
+	require.Equal(t, 1, first.upstream.count())
+	require.Equal(t, 2, second.upstream.count(), "403 without the header, same-account retry, 200")
+	require.Empty(t, out.rec.Header().Get("x-should-retry"))
 }
