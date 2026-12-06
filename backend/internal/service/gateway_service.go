@@ -826,6 +826,11 @@ type UpstreamFailoverError struct {
 	// reselects without it, never switches to cache-read billing for it and
 	// never clears the exclusion set for a same-account backoff.
 	MarketInvalidated bool
+	// UpstreamRefusedRetry: a pool-mode account's upstream answered this
+	// request with 401/403 + `x-should-retry: false`. The handler keeps the
+	// account excluded for the rest of the request (also across a 503
+	// backoff); the switch is still counted as a real failure.
+	UpstreamRefusedRetry bool
 }
 
 func (e *UpstreamFailoverError) Error() string {
@@ -5325,6 +5330,43 @@ func shouldRetryGatewayHTTPOnSameAccount(ctx context.Context, c *gin.Context, st
 	return !ok || switchCount == 0
 }
 
+// upstreamSaysNoRetry reports whether this upstream response explicitly
+// refuses a retry of the same request: a 401/403 carrying
+// `x-should-retry: false` (another SAIAI site answers its own per-user device
+// limit like this, a retry on the same account cannot succeed). Only this
+// response's own header is read; it is never copied to the client.
+// Missing, `true` or any other value keeps the existing retry behavior.
+func upstreamSaysNoRetry(resp *http.Response) bool {
+	if resp == nil {
+		return false
+	}
+	if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(resp.Header.Get("x-should-retry")), "false")
+}
+
+// poolModeUpstreamVetoesSameAccountRetry: a pool-mode account's upstream
+// refused a retry (see upstreamSaysNoRetry). Both the inner HTTP retry loops
+// and the handler-level pool retry stop resending on this account; account
+// side effects and cross-account failover are unchanged.
+func poolModeUpstreamVetoesSameAccountRetry(account *Account, resp *http.Response) bool {
+	return account != nil && account.IsPoolMode() && upstreamSaysNoRetry(resp)
+}
+
+// gatewayPoolModeRetryableOnSameAccount: whether a failover error from this
+// response may be replayed on the same pool-mode account by the handler.
+func gatewayPoolModeRetryableOnSameAccount(account *Account, resp *http.Response) bool {
+	if account == nil || resp == nil {
+		return false
+	}
+	return !isSameAccountReplayExcludedStatus(resp.StatusCode) &&
+		!isGatewayHTTPSameAccountRetryStatus(resp.StatusCode) &&
+		account.IsPoolMode() &&
+		isPoolModeRetryableStatus(resp.StatusCode) &&
+		!upstreamSaysNoRetry(resp)
+}
+
 func (s *GatewayService) shouldRetryUpstreamError(account *Account, statusCode int) bool {
 	if isSameAccountReplayExcludedStatus(statusCode) {
 		return false
@@ -6235,7 +6277,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		if resp.StatusCode >= 400 && resp.StatusCode != 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
 			respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 			_ = resp.Body.Close()
-			if !s.shouldRetryUpstreamErrorBody(account, resp.StatusCode, respBody) {
+			if !s.shouldRetryUpstreamErrorBody(account, resp.StatusCode, respBody) || poolModeUpstreamVetoesSameAccountRetry(account, resp) {
 				resp.Body = io.NopCloser(bytes.NewReader(respBody))
 				break
 			}
@@ -6333,7 +6375,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 				return nil, &UpstreamFailoverError{
 					StatusCode:             resp.StatusCode,
 					ResponseBody:           respBody,
-					RetryableOnSameAccount: !isSameAccountReplayExcludedStatus(resp.StatusCode) && !isGatewayHTTPSameAccountRetryStatus(resp.StatusCode) && account.IsPoolMode() && isPoolModeRetryableStatus(resp.StatusCode),
+					RetryableOnSameAccount: gatewayPoolModeRetryableOnSameAccount(account, resp),
+					UpstreamRefusedRetry:   poolModeUpstreamVetoesSameAccountRetry(account, resp),
 				}
 			}
 			return s.handleRetryExhaustedError(ctx, resp, c, account)
@@ -6370,7 +6413,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		return nil, &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           respBody,
-			RetryableOnSameAccount: !isSameAccountReplayExcludedStatus(resp.StatusCode) && !isGatewayHTTPSameAccountRetryStatus(resp.StatusCode) && account.IsPoolMode() && isPoolModeRetryableStatus(resp.StatusCode),
+			RetryableOnSameAccount: gatewayPoolModeRetryableOnSameAccount(account, resp),
+			UpstreamRefusedRetry:   poolModeUpstreamVetoesSameAccountRetry(account, resp),
 		}
 	}
 	if resp.StatusCode >= 400 {
@@ -6610,6 +6654,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 
 		// 透传分支禁止 400 请求体降级重试（该重试会改写请求体）
 		if resp.StatusCode >= 400 && resp.StatusCode != 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
+			if poolModeUpstreamVetoesSameAccountRetry(account, resp) {
+				break
+			}
 			if attempt < maxRetryAttempts {
 				elapsed := time.Since(retryStart)
 				if elapsed >= maxRetryElapsed {
@@ -6691,7 +6738,8 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			return nil, &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
 				ResponseBody:           respBody,
-				RetryableOnSameAccount: !isSameAccountReplayExcludedStatus(resp.StatusCode) && !isGatewayHTTPSameAccountRetryStatus(resp.StatusCode) && account.IsPoolMode() && isPoolModeRetryableStatus(resp.StatusCode),
+				RetryableOnSameAccount: gatewayPoolModeRetryableOnSameAccount(account, resp),
+				UpstreamRefusedRetry:   poolModeUpstreamVetoesSameAccountRetry(account, resp),
 			}
 		}
 		return s.handleRetryExhaustedError(ctx, resp, c, account)
@@ -6726,7 +6774,8 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		return nil, &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           respBody,
-			RetryableOnSameAccount: !isSameAccountReplayExcludedStatus(resp.StatusCode) && !isGatewayHTTPSameAccountRetryStatus(resp.StatusCode) && account.IsPoolMode() && isPoolModeRetryableStatus(resp.StatusCode),
+			RetryableOnSameAccount: gatewayPoolModeRetryableOnSameAccount(account, resp),
+			UpstreamRefusedRetry:   poolModeUpstreamVetoesSameAccountRetry(account, resp),
 		}
 	}
 
@@ -7385,6 +7434,9 @@ func (s *GatewayService) executeBedrockUpstream(
 		}
 
 		if resp.StatusCode >= 400 && resp.StatusCode != 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
+			if poolModeUpstreamVetoesSameAccountRetry(account, resp) {
+				break
+			}
 			if attempt < maxRetryAttempts {
 				elapsed := time.Since(retryStart)
 				if elapsed >= maxRetryElapsed {
@@ -7463,7 +7515,8 @@ func (s *GatewayService) handleBedrockUpstreamErrors(
 			return nil, &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
 				ResponseBody:           respBody,
-				RetryableOnSameAccount: !isSameAccountReplayExcludedStatus(resp.StatusCode) && !isGatewayHTTPSameAccountRetryStatus(resp.StatusCode) && account.IsPoolMode() && isPoolModeRetryableStatus(resp.StatusCode),
+				RetryableOnSameAccount: gatewayPoolModeRetryableOnSameAccount(account, resp),
+				UpstreamRefusedRetry:   poolModeUpstreamVetoesSameAccountRetry(account, resp),
 			}
 		}
 		return s.handleRetryExhaustedError(ctx, resp, c, account)
@@ -7487,7 +7540,8 @@ func (s *GatewayService) handleBedrockUpstreamErrors(
 		return nil, &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           respBody,
-			RetryableOnSameAccount: !isSameAccountReplayExcludedStatus(resp.StatusCode) && !isGatewayHTTPSameAccountRetryStatus(resp.StatusCode) && account.IsPoolMode() && isPoolModeRetryableStatus(resp.StatusCode),
+			RetryableOnSameAccount: gatewayPoolModeRetryableOnSameAccount(account, resp),
+			UpstreamRefusedRetry:   poolModeUpstreamVetoesSameAccountRetry(account, resp),
 		}
 	}
 

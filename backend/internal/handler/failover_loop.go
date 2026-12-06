@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -50,12 +51,15 @@ type FailoverState struct {
 	// MarketInvalidatedSeen: a candidate was refused because its sharing
 	// mode or listing changed.
 	MarketInvalidatedSeen bool
-	// marketExcluded: those candidates; they stay excluded for the whole
-	// request (also across the 503 backoff that clears FailedAccountIDs).
-	marketExcluded map[int64]struct{}
+	// keptExcluded: candidates excluded for the whole request, also across
+	// the 503 backoff that clears FailedAccountIDs: market invalidations,
+	// local carpool "devices full" refusals (nothing was sent to either, so
+	// a backoff gives them nothing to recover from) and accounts whose
+	// upstream refused a retry (UpstreamRefusedRetry).
+	keptExcluded map[int64]struct{}
 	// backedOff: a 503 backoff cleared the exclusion set and no candidate
 	// was attempted since; a second exhaustion then ends the request (with
-	// market exclusions kept, the set is never empty again, so the "first
+	// kept exclusions, the set is never empty again, so the "first
 	// selection" exit would not stop it).
 	backedOff       bool
 	hasBoundSession bool
@@ -98,11 +102,7 @@ func (s *FailoverState) HandleFailoverError(
 		if s.LastFailoverErr == nil {
 			s.LastFailoverErr = failoverErr
 		}
-		if s.marketExcluded == nil {
-			s.marketExcluded = make(map[int64]struct{})
-		}
-		s.marketExcluded[accountID] = struct{}{}
-		s.FailedAccountIDs[accountID] = struct{}{}
+		s.excludeForRequest(accountID)
 		logger.FromContext(ctx).Info("gateway.failover_market_invalidated", zap.Int64("account_id", accountID))
 		return FailoverContinue
 	}
@@ -111,6 +111,22 @@ func (s *FailoverState) HandleFailoverError(
 	// 缓存计费判断
 	if needForceCacheBilling(s.hasBoundSession, failoverErr) {
 		s.ForceCacheBilling = true
+	}
+
+	// Local carpool admission refusal (this account's device registry is
+	// full; nothing was sent upstream). Matched only by the Go cause, never
+	// by message text: a relayed upstream 403/429 with the same wording is a
+	// real failure and keeps consuming the switch budget. Each such account
+	// is excluded for the whole request, so this is bounded by the group
+	// size and does not consume a switch, even once the budget is used up.
+	if errors.Is(failoverErr, service.ErrClaudeOAuthCarpoolDevicesFull) {
+		s.excludeForRequest(accountID)
+		logger.FromContext(ctx).Info("gateway.failover_carpool_devices_full",
+			zap.Int64("account_id", accountID),
+			zap.Int("switch_count", s.SwitchCount),
+			zap.Int("max_switches", s.MaxSwitches),
+		)
+		return FailoverContinue
 	}
 
 	// 同账号重试：对 RetryableOnSameAccount 的临时性错误，先在同一账号上重试
@@ -135,6 +151,11 @@ func (s *FailoverState) HandleFailoverError(
 
 	// 加入失败列表
 	s.FailedAccountIDs[accountID] = struct{}{}
+	// The upstream refused any retry of this request: never resend it to
+	// this account, also not after a 503 backoff.
+	if failoverErr.UpstreamRefusedRetry {
+		s.excludeForRequest(accountID)
+	}
 
 	// 检查是否耗尽
 	if s.SwitchCount >= s.MaxSwitches {
@@ -188,15 +209,26 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 			zap.Int("switch_count", s.SwitchCount),
 			zap.Int("max_switches", s.MaxSwitches),
 		)
-		// Candidates refused for their sharing mode stay excluded.
-		s.FailedAccountIDs = make(map[int64]struct{}, len(s.marketExcluded))
-		for id := range s.marketExcluded {
+		// Candidates refused for their sharing mode, a full carpool device
+		// registry or an upstream "no retry" stay excluded.
+		s.FailedAccountIDs = make(map[int64]struct{}, len(s.keptExcluded))
+		for id := range s.keptExcluded {
 			s.FailedAccountIDs[id] = struct{}{}
 		}
-		s.backedOff = len(s.marketExcluded) > 0
+		s.backedOff = len(s.keptExcluded) > 0
 		return FailoverContinue
 	}
 	return FailoverExhausted
+}
+
+// excludeForRequest excludes the account for the rest of the request,
+// including across a 503 backoff.
+func (s *FailoverState) excludeForRequest(accountID int64) {
+	if s.keptExcluded == nil {
+		s.keptExcluded = make(map[int64]struct{})
+	}
+	s.keptExcluded[accountID] = struct{}{}
+	s.FailedAccountIDs[accountID] = struct{}{}
 }
 
 // needForceCacheBilling 判断 failover 时是否需要强制缓存计费。

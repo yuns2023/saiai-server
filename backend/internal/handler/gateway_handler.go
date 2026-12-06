@@ -503,6 +503,12 @@ func (h *GatewayHandler) checkClaudeDeviceLimit(c *gin.Context, apiKey *service.
 	}
 	var limitErr *service.ClaudeDeviceLimitError
 	if errors.As(err, &limitErr) {
+		// Retrying the same request cannot free a device slot: tell
+		// clients (and relaying SAIAI sites in pool mode) not to retry.
+		// Only while headers are still writable (no SSE ping flushed yet).
+		if !streamStarted && !c.Writer.Written() {
+			c.Header("x-should-retry", "false")
+		}
 		h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ClientBrandFromGin(c).ClaudeDeviceLimitMessage(), streamStarted)
 		return false
 	}
