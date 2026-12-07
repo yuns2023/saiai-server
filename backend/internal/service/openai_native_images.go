@@ -92,6 +92,11 @@ func (s *OpenAIGatewayService) ForwardNativeCodexImage(
 		codexTransportPolicyFor(s.cfg, account, tlsfingerprint.RoleHTTP, req.Header.Get("User-Agent")))
 	if err != nil {
 		if nativeRelay {
+			if isOpenAIProviderAttemptBudgetError(err) {
+				// A local budget refusal never reached the next Gateway.
+				return nil, err
+			}
+			err = redactOpenAINativeRelayError(err, token)
 			safeErr := sanitizeUpstreamErrorMessage(err.Error())
 			setOpsUpstreamError(c, 0, safeErr, "")
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -102,6 +107,11 @@ func (s *OpenAIGatewayService) ForwardNativeCodexImage(
 		return nil, fmt.Errorf("native Codex image request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if nativeRelay {
+		// Nothing from the next hop may echo this hop's credential: headers
+		// reach the client, Ops (request id) and the usage result.
+		resp.Header = redactOpenAINativeRelayHeaders(resp.Header, token)
+	}
 	if nativeRelay && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		// The redirect policy returned the first response. It is neither an
 		// image nor billable: relay it once and stop.
@@ -111,18 +121,23 @@ func (s *OpenAIGatewayService) ForwardNativeCodexImage(
 		c.Status(resp.StatusCode)
 		_, _ = c.Writer.Write(payload)
 		if readErr != nil {
-			return nil, readErr
+			return nil, redactOpenAINativeRelayError(readErr, token)
 		}
 		return nil, fmt.Errorf("native Codex image relay redirect rejected: status %d", resp.StatusCode)
 	}
+	if nativeRelay && resp.StatusCode >= http.StatusBadRequest {
+		// Branch before the image reader so an oversized or truncated error
+		// body still keeps the next hop's status. Same boundary as relayed
+		// Responses errors: redacted, recorded, quota exhaustion mapped once.
+		errorBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		return s.handleNativeRelayErrorResponse(resp, c, account, redactOpenAINativeRelayToken(errorBody, token))
+	}
 	responseBody, err := s.readOpenAIImageResponse(resp.Body)
 	if err != nil {
+		if nativeRelay {
+			return nil, redactOpenAINativeRelayError(err, token)
+		}
 		return nil, err
-	}
-	if nativeRelay && resp.StatusCode >= http.StatusBadRequest {
-		// Same boundary as relayed Responses errors: never echo this hop's
-		// credential, record the relay status, map quota exhaustion once.
-		return s.handleNativeRelayErrorResponse(resp, c, account, redactOpenAINativeRelayToken(responseBody, token))
 	}
 	s.writeOpenAINativeResponseHeaders(c.Writer.Header(), resp.Header)
 	contentType := resp.Header.Get("Content-Type")
@@ -206,4 +221,36 @@ func redactOpenAINativeRelayToken(payload []byte, token string) []byte {
 		return payload
 	}
 	return bytes.ReplaceAll(payload, []byte(token), []byte("[REDACTED]"))
+}
+
+func redactOpenAINativeRelayHeaders(headers http.Header, token string) http.Header {
+	if token == "" || headers == nil {
+		return headers
+	}
+	redacted := make(http.Header, len(headers))
+	for name, values := range headers {
+		copied := make([]string, len(values))
+		for i, value := range values {
+			copied[i] = strings.ReplaceAll(value, token, "[REDACTED]")
+		}
+		redacted[name] = copied
+	}
+	return redacted
+}
+
+// openAINativeRelayRedactedError hides this hop's credential from the message
+// that reaches logs and Ops while keeping the cause for errors.Is/As.
+type openAINativeRelayRedactedError struct {
+	message string
+	cause   error
+}
+
+func (e *openAINativeRelayRedactedError) Error() string { return e.message }
+func (e *openAINativeRelayRedactedError) Unwrap() error { return e.cause }
+
+func redactOpenAINativeRelayError(err error, token string) error {
+	if err == nil || token == "" || !strings.Contains(err.Error(), token) {
+		return err
+	}
+	return &openAINativeRelayRedactedError{message: strings.ReplaceAll(err.Error(), token, "[REDACTED]"), cause: err}
 }

@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -217,4 +218,116 @@ func TestNativeCodexImageRelayHonoursAttemptBudgetRefusal(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, 0, upstream.callCount)
 	require.Equal(t, int64(0), cache.used)
+}
+
+type nativeImageRelayFailingBody struct{ sent bool }
+
+func (b *nativeImageRelayFailingBody) Read(p []byte) (int, error) {
+	if !b.sent {
+		b.sent = true
+		return copy(p, `{"error":{"message":"partial`), nil
+	}
+	return 0, errors.New("MOCK connection reset")
+}
+
+func (b *nativeImageRelayFailingBody) Close() error { return nil }
+
+func TestNativeCodexImageRelayRedactsHeadersAndRequestID(t *testing.T) {
+	for _, status := range []int{http.StatusFound, http.StatusTooManyRequests, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			svc, _ := attemptBudgetTestService(5)
+			c, recorder := auditOAuthPolicyContext("/v1/codex/images/generations")
+			c.Set("api_key", &APIKey{ID: 8})
+			header := http.Header{
+				"Content-Type": {"application/json"},
+				"Location":     {"https://other.example.test/?k=" + nativeImageRelayTestKey},
+				"X-Request-Id": {"req-" + nativeImageRelayTestKey},
+				"X-Codex-Diag": {"one", "echo " + nativeImageRelayTestKey},
+			}
+			body := `{"error":{"type":"rate_limit_error","message":"busy"}}`
+			if status == http.StatusOK {
+				body = `{"data":[{"b64_json":"TEST_ONLY"}],"usage":{"input_tokens":1,"output_tokens":2}}`
+			}
+			svc.httpUpstream = &httpUpstreamSequenceRecorder{responses: []*http.Response{nativeImageRelayTestResponse(status, header, body)}}
+			result, _ := svc.ForwardNativeCodexImage(context.Background(), c, nativeImageRelayTestAccount("https://gw.example.test"), OpenAIImageEndpointGenerations, []byte(`{}`), "gpt-image-2", "auto")
+			for name, values := range recorder.Header() {
+				for _, value := range values {
+					require.NotContains(t, value, nativeImageRelayTestKey, name)
+				}
+			}
+			require.Equal(t, []string{"one", "echo [REDACTED]"}, recorder.Header().Values("X-Codex-Diag"))
+			if status == http.StatusOK {
+				require.NotNil(t, result)
+				require.NotContains(t, result.RequestID, nativeImageRelayTestKey)
+				require.NotContains(t, result.ResponseHeaders.Get("X-Request-Id"), nativeImageRelayTestKey)
+			}
+			if events, ok := c.Get(OpsUpstreamErrorsKey); ok {
+				for _, event := range events.([]*OpsUpstreamErrorEvent) {
+					require.NotContains(t, event.UpstreamRequestID, nativeImageRelayTestKey)
+					require.NotContains(t, event.Message, nativeImageRelayTestKey)
+				}
+			}
+		})
+	}
+}
+
+func TestNativeCodexImageRelayKeepsStatusWhenErrorBodyFails(t *testing.T) {
+	svc, _ := attemptBudgetTestService(5)
+	c, recorder := auditOAuthPolicyContext("/v1/codex/images/generations")
+	c.Set("api_key", &APIKey{ID: 8})
+	svc.httpUpstream = &httpUpstreamSequenceRecorder{responses: []*http.Response{{StatusCode: http.StatusBadGateway,
+		Header: http.Header{"Content-Type": {"application/json"}}, Body: &nativeImageRelayFailingBody{}}}}
+	result, err := svc.ForwardNativeCodexImage(context.Background(), c, nativeImageRelayTestAccount("https://gw.example.test"), OpenAIImageEndpointGenerations, []byte(`{}`), "gpt-image-2", "auto")
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.Equal(t, http.StatusBadGateway, recorder.Code)
+	events, ok := c.Get(OpsUpstreamErrorsKey)
+	require.True(t, ok)
+	list := events.([]*OpsUpstreamErrorEvent)
+	require.Len(t, list, 1)
+	require.Equal(t, "relay_http_error", list[0].Kind)
+	require.Equal(t, http.StatusBadGateway, list[0].UpstreamStatusCode)
+}
+
+func TestNativeCodexImageRelayMapsQuotaExhaustion(t *testing.T) {
+	svc, _ := attemptBudgetTestService(5)
+	c, recorder := auditOAuthPolicyContext("/v1/codex/images/generations")
+	c.Set("api_key", &APIKey{ID: 8})
+	body := `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`
+	svc.httpUpstream = &httpUpstreamSequenceRecorder{responses: []*http.Response{nativeImageRelayTestResponse(http.StatusTooManyRequests,
+		http.Header{"Content-Type": {"application/json"}}, body)}}
+	_, err := svc.ForwardNativeCodexImage(context.Background(), c, nativeImageRelayTestAccount("https://gw.example.test"), OpenAIImageEndpointGenerations, []byte(`{}`), "gpt-image-2", "auto")
+	require.Error(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "saiai_upstream_capacity_unavailable")
+	events, _ := c.Get(OpsUpstreamErrorsKey)
+	require.Equal(t, http.StatusTooManyRequests, events.([]*OpsUpstreamErrorEvent)[0].UpstreamStatusCode)
+}
+
+func TestNativeCodexImageRelayRedactsTransportErrors(t *testing.T) {
+	svc, _ := attemptBudgetTestService(5)
+	c, _ := auditOAuthPolicyContext("/v1/codex/images/generations")
+	c.Set("api_key", &APIKey{ID: 8})
+	cause := errors.New("MOCK transport failure echoing " + nativeImageRelayTestKey)
+	svc.httpUpstream = &httpUpstreamSequenceRecorder{errs: []error{cause}}
+	_, err := svc.ForwardNativeCodexImage(context.Background(), c, nativeImageRelayTestAccount("https://gw.example.test"), OpenAIImageEndpointGenerations, []byte(`{}`), "gpt-image-2", "auto")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), nativeImageRelayTestKey)
+	require.ErrorIs(t, err, cause)
+	events, ok := c.Get(OpsUpstreamErrorsKey)
+	require.True(t, ok)
+	for _, event := range events.([]*OpsUpstreamErrorEvent) {
+		require.NotContains(t, event.Message, nativeImageRelayTestKey)
+	}
+}
+
+func TestNativeCodexImageRelayBudgetRefusalIsNotAnUpstreamFailure(t *testing.T) {
+	svc, _ := attemptBudgetTestService(5)
+	c, _ := auditOAuthPolicyContext("/v1/codex/images/generations")
+	c.Set("api_key", &APIKey{ID: 7})
+	svc.httpUpstream = &httpUpstreamSequenceRecorder{}
+	_, err := svc.ForwardNativeCodexImage(context.Background(), c, nativeImageRelayTestAccount("https://gw.example.test"), OpenAIImageEndpointGenerations, []byte(`{}`), "gpt-image-2", "auto")
+	require.ErrorIs(t, err, ErrOpenAIProviderAttemptBudgetAccountUnsupported)
+	_, ok := c.Get(OpsUpstreamErrorsKey)
+	require.False(t, ok)
 }

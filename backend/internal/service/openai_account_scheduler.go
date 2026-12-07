@@ -622,8 +622,9 @@ func (s *OpenAIGatewayService) SelectAccountWithScheduler(
 	return s.selectAccountWithScheduler(ctx, groupID, 0, false, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport)
 }
 
-// SelectChatGPTOAuthAccount filters native Chat and Codex Images account type
-// before scheduling acquires a slot or confirms a sticky. Responses continues
+// SelectChatGPTOAuthAccount filters native Chat account type before
+// scheduling acquires a slot or confirms a sticky (native Codex Images use
+// SelectCodexNativeImageAccount). Responses continues
 // to use the generic selector and may use either OAuth or API-key accounts.
 func (s *OpenAIGatewayService) SelectChatGPTOAuthAccount(
 	ctx context.Context,
