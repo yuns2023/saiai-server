@@ -10,8 +10,17 @@ import vueParser from 'vue-eslint-parser'
 
 export default [
   {
-    // Former .eslintignore (node_modules is ignored by default).
-    ignores: ['dist/', '.cache/', '.vite/', 'coverage/', 'vite.config.js', 'vite.config.d.ts']
+    // Former .eslintignore (any depth, as before) plus eslintrc's default of
+    // skipping dot-files; node_modules is ignored by default. coverage/ holds
+    // generated vitest reports.
+    ignores: [
+      '**/.*',
+      '!**/.eslintrc.*',
+      '**/dist/',
+      '**/coverage/',
+      '**/vite.config.js',
+      '**/vite.config.d.ts'
+    ]
   },
   {
     files: ['**/*.{vue,js,jsx,cjs,mjs,ts,tsx,cts,mts}']
@@ -28,6 +37,8 @@ export default [
         sourceType: 'module',
         extraFileExtensions: ['.vue']
       },
+      // globals 13.x is the set eslintrc's env used; newer majors add names
+      // that no-undef would then accept.
       globals: {
         ...globals.browser,
         ...globals.es2021,
@@ -48,6 +59,10 @@ export default [
       '@typescript-eslint/no-wrapper-object-types': 'off',
       '@typescript-eslint/ban-ts-comment': 'off',
       '@typescript-eslint/no-explicit-any': 'off',
+      // eslintrc's plugin:vue/vue3-essential applied these to every file;
+      // the flat preset scopes them to *.vue.
+      'vue/comment-directive': 'error',
+      'vue/jsx-uses-vars': 'error',
       'vue/multi-word-component-names': 'off',
       'vue/no-use-v-if-with-v-for': 'off'
     }
