@@ -1,7 +1,8 @@
 # Frontend toolchain
 
 The frontend uses Tailwind CSS 4 through `@tailwindcss/postcss` and
-TypeScript ESLint 8 with the existing ESLint 8 configuration. Use the pinned
+TypeScript ESLint 8 with ESLint 9 and its flat configuration
+(`frontend/eslint.config.js`). Use the pinned
 pnpm version from `frontend/package.json` and install with `--frozen-lockfile`.
 These development-tool migrations remove the unpatched `braces` dependency;
 they do not add audit exceptions or change Gateway authentication behavior.
