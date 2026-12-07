@@ -2165,6 +2165,7 @@ export interface InputModerationPolicy {
  enforcement_categories: string[]
  thresholds: Record<string, number>
  input_scope?: 'user_input' | 'full'
+ prefilter_mode?: '' | 'observe' | 'block'
 }
 export interface ModerationDiagnostics {
   input_chars: number

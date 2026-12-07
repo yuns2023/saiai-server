@@ -81,6 +81,13 @@ func ValidateInputModerationPolicy(p *InputModerationPolicy) error {
 	if p.InputScope != "" && p.InputScope != InputModerationScopeUserInput && p.InputScope != InputModerationScopeFull {
 		return fmt.Errorf("unsupported moderation input scope")
 	}
+	if p.PrefilterMode != nil {
+		switch *p.PrefilterMode {
+		case "", PrefilterModeObserve, PrefilterModeBlock:
+		default:
+			return fmt.Errorf("unsupported prefilter mode")
+		}
+	}
 	if p.RulesVersion != JevLegacyRulesVersion && p.RulesVersion != JevExpandedRulesVersion {
 		return fmt.Errorf("unsupported moderation rules version")
 	}
@@ -191,6 +198,7 @@ type ModerationDecisionSnapshot struct {
 	AutoEnforce       bool                   `json:"auto_enforce"`
 	ActionMode        string                 `json:"action_mode"`
 	GroupUpdatedAt    string                 `json:"group_updated_at"`
+	Prefilter         *PrefilterSnapshot     `json:"prefilter,omitempty"`
 }
 
 func moderationDecisionSnapshot(g *Group) *ModerationDecisionSnapshot {

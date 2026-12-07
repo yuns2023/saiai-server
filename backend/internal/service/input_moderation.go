@@ -634,17 +634,7 @@ func (s *InputModerationService) process(task InputModerationTask) (processErr e
 		if transition != nil {
 			event.Action = transition.Action
 			event.CountedAsStrike = !transition.Duplicate && (transition.Action == InputModerationActionWarning || transition.Action == InputModerationActionCooldown || transition.Action == InputModerationActionAutoDisabled)
-			if transition.BlockedUntil != nil && s.stateCache != nil {
-				if err := s.stateCache.SetUserCooldown(actionCtx, event.UserID, *transition.BlockedUntil); err != nil {
-					slog.Warn("input_moderation_cooldown_cache_set_failed", "user_id", event.UserID, "username", event.Username, "device_ref", event.DeviceRef, "error", err)
-				}
-			}
-			if transition.UserDisabled {
-				s.userService.InvalidateAuthCacheByUserID(actionCtx, event.UserID)
-				if s.stateCache != nil {
-					_ = s.stateCache.ClearUserCooldown(actionCtx, event.UserID)
-				}
-			}
+			s.applyTransitionEffects(actionCtx, event, transition)
 		}
 	}
 	if s.eventRepo != nil && !incidentApplied {
@@ -676,6 +666,25 @@ func (s *InputModerationService) process(task InputModerationTask) (processErr e
 		"turn_number", event.TurnNumber,
 	)
 	return nil
+}
+
+// applyTransitionEffects refreshes the cooldown cache and auth snapshot after
+// the database committed a strike transition.
+func (s *InputModerationService) applyTransitionEffects(ctx context.Context, event *InputModerationEvent, transition *InputModerationTransition) {
+	if transition == nil {
+		return
+	}
+	if transition.BlockedUntil != nil && s.stateCache != nil {
+		if err := s.stateCache.SetUserCooldown(ctx, event.UserID, *transition.BlockedUntil); err != nil {
+			slog.Warn("input_moderation_cooldown_cache_set_failed", "user_id", event.UserID, "username", event.Username, "device_ref", event.DeviceRef, "error", err)
+		}
+	}
+	if transition.UserDisabled {
+		s.userService.InvalidateAuthCacheByUserID(ctx, event.UserID)
+		if s.stateCache != nil {
+			_ = s.stateCache.ClearUserCooldown(ctx, event.UserID)
+		}
+	}
 }
 
 // GetActiveCooldown returns a temporary user-global block. Redis is only an

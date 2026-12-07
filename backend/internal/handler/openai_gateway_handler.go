@@ -1136,6 +1136,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	requestID, _ := c.Request.Context().Value(ctxkey.RequestID).(string)
+	if h.rejectByInputPrefilter(c, apiKey, requestID, timezoneOriginalBody, service.InputModerationSourceOpenAIResponsesHTTP, 1, streamStarted) {
+		return
+	}
 	h.submitOpenAIInputModeration(apiKey, requestID, body, service.InputModerationSourceOpenAIResponsesHTTP, 1)
 
 	// 绑定错误透传服务，允许 service 层在非 failover 错误场景复用规则。
@@ -1463,6 +1466,35 @@ func decodeOpenAIRequestBody(body []byte, contentEncoding string, maxDecodedByte
 		return nil, false, fmt.Errorf("decoded request body exceeds %d bytes", maxDecodedBytes)
 	}
 	return decoded, true, nil
+}
+
+// rejectByInputPrefilter is the HTTP-only local jailbreak prefilter; see the
+// Anthropic handler. WebSocket turns are not covered yet.
+func (h *OpenAIGatewayHandler) rejectByInputPrefilter(c *gin.Context, apiKey *service.APIKey, requestID string, body []byte, source string, turnNumber int, streamStarted bool) bool {
+	if h == nil || h.inputModerationService == nil || c == nil || apiKey == nil || apiKey.User == nil ||
+		apiKey.Group == nil || apiKey.GroupID == nil ||
+		service.PrefilterModeForGroup(apiKey.Group) == "" || !h.inputModerationService.EnabledForGroup(apiKey.Group) {
+		return false
+	}
+	text, _ := service.ExtractOpenAIModerationInput(body)
+	decision := h.inputModerationService.EvaluatePrefilter(c.Request.Context(), service.InputModerationTask{
+		RequestID:  strings.TrimSpace(requestID),
+		UserID:     apiKey.UserID,
+		Username:   strings.TrimSpace(apiKey.User.Username),
+		APIKeyID:   apiKey.ID,
+		GroupID:    *apiKey.GroupID,
+		Text:       text,
+		Source:     source,
+		TurnNumber: turnNumber,
+	}, apiKey.Group, apiKey.User)
+	if !decision.Reject {
+		return false
+	}
+	if !streamStarted && !c.Writer.Written() {
+		c.Header("x-should-retry", "false")
+	}
+	h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.InputPrefilterRefusalMessage, streamStarted)
+	return true
 }
 
 func (h *OpenAIGatewayHandler) submitOpenAIInputModeration(

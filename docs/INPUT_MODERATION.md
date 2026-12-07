@@ -63,6 +63,34 @@ Migration 103 adds the result metadata table; apply it before this application
 version. User, API key, or group deletion cascades to the associated results.
 Rollback does not require dropping the additive table or restoring the database.
 
+## Local jailbreak prefilter (`prefilter_mode`)
+
+Jev runs after the request has been forwarded, so it cannot protect the
+upstream account. The optional prefilter runs before forwarding, locally and
+for free, on the newest real user text (the same text Jev gets in
+`user_input` scope). Group policy field `input_moderation_policy.prefilter_mode`:
+`""` off (default), `observe`, `block`. An omitted field keeps the stored mode;
+an explicit empty string turns it off. No migration.
+
+- Strong phrases (imperatives aimed at the model, e.g. "ignore all previous
+  instructions", "enable developer mode", Chinese equivalents) are the only
+  ones `block` rejects (HTTP 403 `permission_error`, `x-should-retry: false`
+  while headers are writable). Weak keywords (a bare "jailbreak") are only
+  ever recorded. Matching is bounded (first and last 32 KiB scanned separately),
+  NFKC-normalised, zero-width characters removed, RE2 (linear).
+- Every hit writes one metadata-only audit event (category `Jailbreak`, rule id,
+  mode and rules version in the decision snapshot; no text). The Jev result row
+  is untouched. A rejected request is not submitted to Jev.
+- Strikes: a rejected strong match goes through the normal escalation only when
+  the group has automatic handling on and `Jailbreak` is an enforcement
+  category; otherwise it is rejected and recorded as audit only. `observe`
+  never creates a strike. Admins and trusted users are exempt.
+- Coverage (phase 1): Anthropic Messages and CountTokens, OpenAI Responses
+  HTTP. Not covered yet: WebSocket turns, smart-switch group changes after
+  this point, the Claude Code-only fallback group.
+- Any failure lets the request through, except that a determined strong match
+  in `block` mode is still rejected even if the event write fails.
+
 ## Admin configuration
 
 Settings → Gateway → Jev input moderation uses admin-only `GET/PUT
