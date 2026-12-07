@@ -93,17 +93,23 @@ const (
 
 // cryptoPayNetwork is one configured, validated network.
 type cryptoPayNetwork struct {
-	Network             chain.Network
-	Family              chain.Family
-	Label               string
-	Assets              []chain.Asset
+	Network chain.Network
+	Family  chain.Family
+	Label   string
+	// Assets are scanned and credited (1:1) on every inflow.
+	Assets []chain.Asset
+	// OfferedAssets are the subset shown to users and accepted for new
+	// orders. On mainnet it is USDT only; USDC stays in Assets so a user who
+	// still sends USDC to their fixed address is credited, not stranded.
+	OfferedAssets       []chain.Asset
 	FinalityHintMinutes int
 	ExplorerTxURL       string
 	ExplorerAddressURL  string
 }
 
-func (n *cryptoPayNetwork) asset(symbol string) (chain.Asset, bool) {
-	for _, a := range n.Assets {
+// offeredAsset looks a symbol up among the assets offered for new orders.
+func (n *cryptoPayNetwork) offeredAsset(symbol string) (chain.Asset, bool) {
+	for _, a := range n.OfferedAssets {
 		if strings.EqualFold(a.Symbol, symbol) {
 			return a, true
 		}
@@ -200,6 +206,7 @@ func buildCryptoPayEVMNetwork(network chain.Network, override string) (*cryptoPa
 		n.ExplorerTxURL = "https://arbiscan.io/tx/{tx}"
 		n.ExplorerAddressURL = "https://arbiscan.io/address/{addr}"
 		n.Assets = mainnetAssetsFor(network)
+		n.OfferedAssets = mainnetOfferedAssets(n.Assets)
 		return n, nil
 	case chain.ArbitrumSepolia:
 		n.Label = "Arbitrum Sepolia"
@@ -216,6 +223,7 @@ func buildCryptoPayEVMNetwork(network chain.Network, override string) (*cryptoPa
 		return nil, err
 	}
 	n.Assets = assets
+	n.OfferedAssets = assets
 	return n, nil
 }
 
@@ -230,6 +238,7 @@ func buildCryptoPaySolanaNetwork(network chain.Network, override string) (*crypt
 		n.ExplorerTxURL = "https://solscan.io/tx/{tx}"
 		n.ExplorerAddressURL = "https://solscan.io/account/{addr}"
 		n.Assets = mainnetAssetsFor(network)
+		n.OfferedAssets = mainnetOfferedAssets(n.Assets)
 		return n, nil
 	case chain.SolanaDevnet:
 		n.Label = "Solana Devnet"
@@ -246,7 +255,25 @@ func buildCryptoPaySolanaNetwork(network chain.Network, override string) (*crypt
 		return nil, err
 	}
 	n.Assets = assets
+	n.OfferedAssets = assets
 	return n, nil
+}
+
+// CryptoPayOfferedDepositSymbols are the mainnet assets offered for new
+// top-ups (2026-12-07 operator decision: USDT only). Every mainnet asset in
+// chain.MainnetAssets is still scanned and credited.
+var CryptoPayOfferedDepositSymbols = []string{"USDT"}
+
+func mainnetOfferedAssets(assets []chain.Asset) []chain.Asset {
+	var out []chain.Asset
+	for _, a := range assets {
+		for _, sym := range CryptoPayOfferedDepositSymbols {
+			if a.Symbol == sym {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }
 
 func mainnetAssetsFor(network chain.Network) []chain.Asset {

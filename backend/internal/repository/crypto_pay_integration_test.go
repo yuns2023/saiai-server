@@ -698,7 +698,7 @@ func TestCryptoPay_OrdersStatusAndUserLists(t *testing.T) {
 	_, err := env.svc.IngestObservations(ctx, []chain.Observation{early})
 	require.NoError(t, err)
 
-	order, err := env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDC", "1.01")
+	order, err := env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDT", "1.01")
 	require.NoError(t, err)
 	require.Equal(t, "pending", order.Status)
 	require.Equal(t, "1.01", order.Amount)
@@ -707,11 +707,13 @@ func TestCryptoPay_OrdersStatusAndUserLists(t *testing.T) {
 	require.NotNil(t, order.Deposits)
 	require.Empty(t, order.Deposits)
 
-	_, err = env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDC", "0.5")
+	_, err = env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDT", "0.5")
 	require.Error(t, err, "below min_amount")
 	_, err = env.svc.CreateOrder(ctx, user, "arbitrum-one", "DAI", "5")
 	require.Error(t, err)
-	_, err = env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDC", "1.001")
+	_, err = env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDC", "5")
+	require.Equal(t, "CRYPTO_PAY_ASSET_UNSUPPORTED", infraerrors.Reason(err), "USDC is scanned but no longer offered")
+	_, err = env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDT", "1.001")
 	require.Equal(t, service.CryptoPayReasonAmountInvalid, infraerrors.Reason(err), "orders allow at most 2 decimals")
 	_, err = env.svc.CreateOrder(ctx, user, "solana-devnet", "USDC", "5")
 	require.Equal(t, service.CryptoPayReasonNetworkUnsupported, infraerrors.Reason(err))
@@ -733,7 +735,7 @@ func TestCryptoPay_OrdersStatusAndUserLists(t *testing.T) {
 	fin := pending
 	fin.Finalized = true
 	second := evmObs(to, 505000, 51, true)
-	second.Asset = chain.MainnetAssets()[1] // USDT counts toward a USDC order too
+	second.Asset = chain.MainnetAssets()[1] // USDT; the first inflow is USDC (not offered, still credited)
 	_, err = env.svc.IngestObservations(ctx, []chain.Observation{fin, second})
 	require.NoError(t, err)
 	order, err = env.svc.GetUserOrder(ctx, user, order.ID)
@@ -769,7 +771,7 @@ func TestCryptoPay_OrdersStatusAndUserLists(t *testing.T) {
 
 	// Switch off → 503 CRYPTO_PAY_DISABLED; history stays readable.
 	env.set(t, service.SettingCryptoPayAllowNewAddresses, "false")
-	_, err = env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDC", "5")
+	_, err = env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDT", "5")
 	require.Equal(t, service.CryptoPayReasonDisabled, infraerrors.Reason(err))
 	require.Equal(t, 503, infraerrors.Code(err))
 	_, err = env.svc.GetUserOrder(ctx, user, order.ID)
@@ -785,7 +787,7 @@ func TestCryptoPay_WorkerScansWithCursorsAndCAS(t *testing.T) {
 	user := createCryptoUser(t)
 
 	env.evm.finalized = 900 // start height recorded at allocation
-	_, err := env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDC", "2")
+	_, err := env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDT", "2")
 	require.NoError(t, err)
 	to := evmAddressFor(t, env, user)
 	var start int64
@@ -1218,7 +1220,7 @@ func TestCryptoPay_OrderDepositsTruncatedAndSettingsAudit(t *testing.T) {
 	env := newCryptoEnv(t, false)
 	importTestEVMKeyset(t, env, "xpubTRUNC")
 	user := createCryptoUser(t)
-	order, err := env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDC", "5")
+	order, err := env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDT", "5")
 	require.NoError(t, err)
 	require.False(t, order.DepositsTruncated)
 	var addressID int64
@@ -1254,7 +1256,7 @@ func TestCryptoPay_SolanaStuckOverdueAccountDoesNotStarveActive(t *testing.T) {
 	stuck, err := env.svc.EnsureAddress(ctx, stuckUser, chain.SolanaMainnet) // inactive, overdue (never scanned)
 	require.NoError(t, err)
 	user := createCryptoUser(t)
-	_, err = env.svc.CreateOrder(ctx, user, "solana-mainnet", "USDC", "1") // active
+	_, err = env.svc.CreateOrder(ctx, user, "solana-mainnet", "USDT", "1") // active
 	require.NoError(t, err)
 	addr, err := env.svc.EnsureAddress(ctx, user, chain.SolanaMainnet)
 	require.NoError(t, err)
@@ -1287,7 +1289,7 @@ func TestCryptoPay_IngestPrefixCommittedThenTimeoutThenRetry(t *testing.T) {
 	importTestEVMKeyset(t, env, "xpubPREFIX")
 	user := createCryptoUser(t)
 	env.evm.finalized = 900
-	order, err := env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDC", "1")
+	order, err := env.svc.CreateOrder(ctx, user, "arbitrum-one", "USDT", "1")
 	require.NoError(t, err)
 	to := order.Address
 	first, second := evmObs(to, 1_000_000, 950, true), evmObs(to, 2_000_000, 960, true)
@@ -1409,7 +1411,7 @@ func TestCryptoPay_EVMAllocationRequiresScanner(t *testing.T) {
 		Enabled: true, EVMNetwork: "arbitrum-one", ScanIntervalSeconds: 30, ScanBatchTimeoutSeconds: 60, EVMBlocksPerScan: 2000, ScanUnitsPerPass: 20, ConfirmingUnitsPerPass: 5,
 	}, service.CryptoPayChainDeps{DeriveEVMAddress: fakeDeriveEVM}, nil, nil)
 	user := createCryptoUser(t)
-	_, err := noScanner.CreateOrder(ctx, user, "arbitrum-one", "USDC", "5")
+	_, err := noScanner.CreateOrder(ctx, user, "arbitrum-one", "USDT", "5")
 	require.Equal(t, service.CryptoPayReasonAddressUnavailable, infraerrors.Reason(err))
 	require.Equal(t, 0, countRows(t, `SELECT COUNT(*) FROM crypto_pay_addresses`))
 }

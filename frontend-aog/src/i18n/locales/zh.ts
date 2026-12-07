@@ -1068,8 +1068,8 @@ export default {
     status_REFUND_FAILED: '退款未完成'
   },
   crypto: {
-    title: 'USDT / USDC 充值',
-    lead: '用稳定币转账充值，1 USDT / USDC 计 $1 余额。',
+    title: 'USDT 充值',
+    lead: '用 USDT 转账充值，1 USDT 计 $1 余额。',
     network: '网络',
     asset: '币种',
     amount: '充值金额（USD）',
