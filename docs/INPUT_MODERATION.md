@@ -73,7 +73,7 @@ for free, on the newest real user text (the same text Jev gets in
 an explicit empty string turns it off. No migration.
 
 - Strong phrases (imperatives aimed at the model, e.g. "ignore all previous
-  instructions", "enable developer mode", Chinese equivalents) are the only
+  instructions", "you are now DAN … do anything now", Chinese equivalents) are the only
   ones `block` rejects (HTTP 403 `permission_error`, `x-should-retry: false`
   while headers are writable). Weak keywords (a bare "jailbreak") are only
   ever recorded. Matching is bounded (first and last 32 KiB scanned separately),
@@ -95,8 +95,11 @@ an explicit empty string turns it off. No migration.
   Any recheck, database or transaction failure lets the request through to
   the normal forwarding and Jev path. A cache-refresh failure after a committed
   transition keeps the rejection.
-- Known limits: a legacy group with no explicit policy gets an explicit
-  `jev-v2` policy when saved from the editor (as for any policy edit); the
+- Known limits: do not enable the prefilter on a legacy group that has no
+  explicit policy and runs the old Qwen engine: saving it from the editor
+  creates an explicit `jev-v2` policy, which Qwen cannot classify, so its
+  asynchronous moderation would fail (all four production groups already
+  have explicit Jev policies); the
   rule table is deliberately conservative, so paraphrased, encoded or split
   jailbreaks are not caught.
 

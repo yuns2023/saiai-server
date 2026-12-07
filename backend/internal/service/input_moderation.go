@@ -31,6 +31,7 @@ const (
 	InputModerationActionAlreadyInactive     = "already_inactive"
 	InputModerationActionCategoryNotSelected = "category_not_selected"
 	InputModerationActionIgnoredAdmin        = "ignored_admin"
+	InputModerationActionIgnoredTrusted      = "ignored_trusted"
 	InputModerationActionStaleUserState      = "stale_user_state"
 	InputModerationActionCooldown            = "cooldown"
 	InputModerationActionDuplicateIgnored    = "duplicate_ignored"

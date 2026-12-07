@@ -183,12 +183,12 @@ func (r *inputModerationRepository) ApplyInputModerationIncident(
 	// Status changes do not modify referenced keys.
 	var role, status string
 	var userUpdatedAt time.Time
-	var userDeleted bool
+	var userDeleted, userTrusted bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT role, status, updated_at, deleted_at IS NOT NULL
+		SELECT role, status, updated_at, deleted_at IS NOT NULL, is_trusted
 		FROM users
 		WHERE id = $1
-		FOR NO KEY UPDATE`, event.UserID).Scan(&role, &status, &userUpdatedAt, &userDeleted); err != nil {
+		FOR NO KEY UPDATE`, event.UserID).Scan(&role, &status, &userUpdatedAt, &userDeleted, &userTrusted); err != nil {
 		return nil, fmt.Errorf("lock input moderation user: %w", err)
 	}
 	// A user soft-deleted while the job was in flight gets no evidence and no
@@ -212,6 +212,10 @@ func (r *inputModerationRepository) ApplyInputModerationIncident(
 	}
 	if role == service.RoleAdmin {
 		return finishWithoutStrike(service.InputModerationActionIgnoredAdmin)
+	}
+	// Trust granted after the worker/handler read the user must not strike.
+	if userTrusted {
+		return finishWithoutStrike(service.InputModerationActionIgnoredTrusted)
 	}
 	if status != service.StatusActive || userDeleted {
 		return finishWithoutStrike(service.InputModerationActionAlreadyInactive)
