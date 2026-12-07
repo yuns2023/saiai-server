@@ -27,8 +27,11 @@ type OpenAIAccountScheduleRequest struct {
 	PreviousResponseID  string
 	RequestedModel      string
 	RequiredAccountType string
-	RequiredTransport   OpenAIUpstreamTransport
-	ExcludedIDs         map[int64]struct{}
+	// RequireCodexNativeImage admits only accounts that can serve native Codex
+	// image requests: OpenAI OAuth or a Codex native relay API key.
+	RequireCodexNativeImage bool
+	RequiredTransport       OpenAIUpstreamTransport
+	ExcludedIDs             map[int64]struct{}
 }
 
 type OpenAIAccountScheduleDecision struct {
@@ -263,7 +266,7 @@ func (s *defaultOpenAIAccountScheduler) trySessionStickyAccount(
 		drop()
 		return nil
 	}
-	if req.RequiredAccountType != "" && account.Type != req.RequiredAccountType {
+	if !accountMatchesRequiredCapability(account, req) {
 		// A sticky from a different protocol is not an eligible reservation.
 		// Leave the other protocol's binding intact and continue selection.
 		return nil
@@ -529,10 +532,22 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 }
 
 func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatible(account *Account, req OpenAIAccountScheduleRequest) bool {
-	if account == nil || (req.RequiredAccountType != "" && account.Type != req.RequiredAccountType) {
+	if account == nil || !accountMatchesRequiredCapability(account, req) {
 		return false
 	}
 	return s.isAccountTransportCompatible(account, req.RequiredTransport)
+}
+
+// accountMatchesRequiredCapability checks the account type and protocol
+// constraints of a schedule request.
+func accountMatchesRequiredCapability(account *Account, req OpenAIAccountScheduleRequest) bool {
+	if req.RequiredAccountType != "" && account.Type != req.RequiredAccountType {
+		return false
+	}
+	if req.RequireCodexNativeImage && !account.IsOpenAICodexNativeImageCapable() {
+		return false
+	}
+	return true
 }
 
 func (s *defaultOpenAIAccountScheduler) isAccountTransportCompatible(account *Account, requiredTransport OpenAIUpstreamTransport) bool {
@@ -627,6 +642,35 @@ func (s *OpenAIGatewayService) SelectChatGPTOAuthAccount(
 	if err != nil || selection == nil || selection.Account == nil || !selection.Account.IsOpenAIOAuth() {
 		// Retain a defensive ownership boundary for custom schedulers and
 		// selections returned alongside an error; rejected reservations are ours.
+		if selection != nil && selection.ReleaseFunc != nil {
+			selection.ReleaseFunc()
+		}
+		if err == nil {
+			err = ErrNoAvailableAccounts
+		}
+		return nil, decision, err
+	}
+	return selection, decision, nil
+}
+
+// SelectCodexNativeImageAccount selects an account for native Codex image
+// requests: an OpenAI OAuth account, or a Codex native relay API key that
+// forwards the request to another Gateway. It calls the scheduler directly;
+// the legacy load-aware fallback does not know this capability.
+func (s *OpenAIGatewayService) SelectCodexNativeImageAccount(
+	ctx context.Context,
+	groupID *int64,
+	requestedModel string,
+) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	scheduler := s.getOpenAIAccountScheduler()
+	if scheduler == nil {
+		return nil, OpenAIAccountScheduleDecision{}, ErrNoAvailableAccounts
+	}
+	selection, decision, err := scheduler.Select(ctx, OpenAIAccountScheduleRequest{
+		GroupID: groupID, RequestedModel: requestedModel,
+		RequireCodexNativeImage: true, RequiredTransport: OpenAIUpstreamTransportHTTPSSE,
+	})
+	if err != nil || selection == nil || selection.Account == nil || !selection.Account.IsOpenAICodexNativeImageCapable() {
 		if selection != nil && selection.ReleaseFunc != nil {
 			selection.ReleaseFunc()
 		}

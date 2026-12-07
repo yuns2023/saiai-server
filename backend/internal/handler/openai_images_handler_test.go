@@ -18,12 +18,14 @@ func TestOpenAIImagesUsageRecordsActualProviderEndpoint(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
 		name, path, accountType, upstreamPath string
-		native                                bool
+		native, relay                         bool
 	}{
-		{"native_generation", "/v1/codex/images/generations", service.AccountTypeOAuth, "/backend-api/codex/images/generations", true},
-		{"native_edit", "/v1/codex/images/edits", service.AccountTypeOAuth, "/backend-api/codex/images/edits", true},
-		{"api_key_custom_base", "/v1/images/generations", service.AccountTypeAPIKey, "/custom/v1/images/generations", false},
-		{"oauth_compatibility", "/v1/images/generations", service.AccountTypeOAuth, "/backend-api/codex/responses", false},
+		{"native_generation", "/v1/codex/images/generations", service.AccountTypeOAuth, "/backend-api/codex/images/generations", true, false},
+		{"native_edit", "/v1/codex/images/edits", service.AccountTypeOAuth, "/backend-api/codex/images/edits", true, false},
+		{"native_relay_generation", "/v1/codex/images/generations", service.AccountTypeAPIKey, "/custom/v1/codex/images/generations", true, true},
+		{"native_relay_edit", "/v1/codex/images/edits", service.AccountTypeAPIKey, "/custom/v1/codex/images/edits", true, true},
+		{"api_key_custom_base", "/v1/images/generations", service.AccountTypeAPIKey, "/custom/v1/images/generations", false, false},
+		{"oauth_compatibility", "/v1/images/generations", service.AccountTypeOAuth, "/backend-api/codex/responses", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			groupID := int64(17)
@@ -31,6 +33,9 @@ func TestOpenAIImagesUsageRecordsActualProviderEndpoint(t *testing.T) {
 				Status: service.StatusActive, Schedulable: true, Concurrency: 1,
 				Credentials: map[string]any{"access_token": "TEST_ONLY_OAUTH", "chatgpt_account_id": "TEST_ONLY_ACCOUNT",
 					"api_key": "TEST_ONLY_API_KEY", "base_url": "https://images.example.test/custom/v1"}}
+			if tc.relay {
+				account.Extra = map[string]any{"openai_upstream_protocol": service.OpenAIUpstreamProtocolCodexNativeRelayV1}
+			}
 			responseBody := `{"data":[{"b64_json":"TEST_ONLY"}],"usage":{"input_tokens":5,"output_tokens":21}}`
 			if !tc.native && tc.accountType == service.AccountTypeOAuth {
 				responseBody = "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"image_generation_call\",\"result\":\"TEST_ONLY\"}],\"tool_usage\":{\"image_gen\":{\"input_tokens\":5,\"output_tokens\":21}}}}\n\n"
@@ -59,7 +64,7 @@ func TestOpenAIImagesUsageRecordsActualProviderEndpoint(t *testing.T) {
 				Group: &service.Group{ID: groupID, Platform: service.PlatformOpenAI, RateMultiplier: 1}, User: &service.User{ID: 21}})
 			c.Set(string(servermiddleware.ContextKeyUser), servermiddleware.AuthSubject{UserID: 21})
 			switch {
-			case tc.name == "native_edit":
+			case tc.name == "native_edit" || tc.name == "native_relay_edit":
 				h.CodexImagesEdits(c)
 			case tc.native:
 				h.CodexImagesGenerations(c)
@@ -76,6 +81,11 @@ func TestOpenAIImagesUsageRecordsActualProviderEndpoint(t *testing.T) {
 			require.Empty(t, slots.active)
 			if tc.native || tc.accountType == service.AccountTypeAPIKey {
 				require.Equal(t, body, upstream.body)
+			}
+			if tc.relay {
+				require.Equal(t, "Bearer TEST_ONLY_API_KEY", upstream.req.Header.Get("Authorization"))
+				require.Equal(t, "images.example.test", upstream.req.URL.Host)
+				require.Equal(t, 21, usageRepo.logs[0].OutputTokens)
 			}
 		})
 	}
