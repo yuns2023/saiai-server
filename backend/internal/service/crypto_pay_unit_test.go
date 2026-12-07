@@ -124,6 +124,17 @@ func TestParseCryptoPayNetworks(t *testing.T) {
 	require.Equal(t, "0xaf88d065e77c8cc2239327c5edb3a432268e5831", nets[0].Assets[0].Contract)
 	require.Equal(t, chain.SolanaMainnet, nets[1].Network)
 	require.Equal(t, chain.SolanaTokenProgram, nets[1].Assets[0].TokenProgram)
+	// Mainnet: USDC and USDT are both scanned/credited; only USDT is offered.
+	for _, n := range nets {
+		require.Len(t, n.Assets, 2, n.Network)
+		require.Len(t, n.OfferedAssets, 1, n.Network)
+		require.Equal(t, "USDT", n.OfferedAssets[0].Symbol, n.Network)
+		_, ok := n.offeredAsset("usdc")
+		require.False(t, ok, n.Network)
+		usdt, ok := n.offeredAsset("usdt")
+		require.True(t, ok, n.Network)
+		require.Equal(t, "USDT", usdt.Symbol)
+	}
 
 	// Fail-closed: any invalid value disables the WHOLE feature, not just that network.
 	nets, warns = parseCryptoPayNetworks(config.CryptoPayConfig{Enabled: true, ScanIntervalSeconds: 30, ScanBatchTimeoutSeconds: 60, EVMBlocksPerScan: 2000, ScanUnitsPerPass: 20, SolanaPageSize: 200, ConfirmingUnitsPerPass: 5, EVMNetwork: "arbitrum-one",
@@ -152,6 +163,7 @@ func TestParseCryptoPayNetworks(t *testing.T) {
 	require.Len(t, nets, 1)
 	require.Equal(t, "USDC", nets[0].Assets[0].Symbol)
 	require.Equal(t, "0x75faf114eafb1bdbe2f0316df893fd58ce46aa4d", nets[0].Assets[0].Contract)
+	require.Equal(t, nets[0].Assets, nets[0].OfferedAssets, "testnet offers every configured asset")
 
 	for _, bad := range []string{"DAI:0x75faf114eafb1bdbe2f0316df893fd58ce46aa4d:6", "USDC:0x1234:6", "USDC:0x75faf114eafb1bdbe2f0316df893fd58ce46aa4d:18", "USDC"} {
 		nets, warns = parseCryptoPayNetworks(config.CryptoPayConfig{Enabled: true, ScanIntervalSeconds: 30, ScanBatchTimeoutSeconds: 60, EVMBlocksPerScan: 2000, ScanUnitsPerPass: 20, SolanaPageSize: 200, ConfirmingUnitsPerPass: 5, EVMNetwork: "arbitrum-sepolia", EVMAssets: bad})
@@ -234,6 +246,18 @@ func TestCryptoPayUserConfigDisabledHasEmptyNetworks(t *testing.T) {
 	require.Equal(t, "arbitrum-one", cfg.Networks[0].Network)
 	require.Equal(t, "https://arbiscan.io/tx/{tx}", cfg.Networks[0].ExplorerTxURL)
 	require.Equal(t, 20, cfg.Networks[0].FinalityHintMinutes)
+	for _, n := range cfg.Networks {
+		require.Equal(t, []CryptoPayAssetInfo{{Symbol: "USDT", Contract: map[string]string{
+			"arbitrum-one":   "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9",
+			"solana-mainnet": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+		}[n.Network]}}, n.Assets, "mainnet config offers USDT only")
+	}
+	// A new USDC order is refused before any database access (db is nil here).
+	for _, network := range []string{"arbitrum-one", "solana-mainnet"} {
+		_, err = svc.CreateOrder(context.Background(), 1, network, "USDC", "10")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "CRYPTO_PAY_ASSET_UNSUPPORTED")
+	}
 	require.Equal(t, "https://solscan.io/account/{addr}", cfg.Networks[1].ExplorerAddressURL)
 	require.Equal(t, 1, cfg.Networks[1].FinalityHintMinutes)
 

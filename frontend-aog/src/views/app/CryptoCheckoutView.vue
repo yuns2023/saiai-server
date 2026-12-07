@@ -78,10 +78,17 @@ const creditedFull = computed(() => !!order.value && isPositive(order.value.amou
 const lastCreditedAt = computed(() => order.value?.deposits.find((d) => d.credited_at)?.credited_at ?? null)
 const hasHeld = computed(() => !!order.value?.deposits.some((d) => d.status === 'held'))
 const hasOrphaned = computed(() => !!order.value?.deposits.some((d) => d.status === 'orphaned'))
-/** The fixed per-chain address accepts every whitelisted asset on that chain. */
+/** Assets currently offered on this chain (the fixed address accepts them all). */
+const offeredAssets = computed(() => net.value?.assets.map((a) => a.symbol).filter(Boolean) ?? [])
 const acceptedAssets = computed(() => {
-  const list = net.value?.assets.map((a) => a.symbol).filter(Boolean) ?? []
+  const list = offeredAssets.value
   return (list.length ? list : [order.value?.asset ?? '']).join(t('crypto.assetsOr'))
+})
+/** What to send: the order's asset, unless it is no longer offered (old USDC orders). */
+const sendAsset = computed(() => {
+  const asset = order.value?.asset ?? ''
+  const list = offeredAssets.value
+  return !list.length || list.includes(asset) ? asset : list.join(t('crypto.assetsOr'))
 })
 const addressUrl = computed(() => (order.value ? explorerUrl(net.value?.explorer_address_url, 'addr', order.value.address) : ''))
 
@@ -276,7 +283,7 @@ onUnmounted(() => {
       <div v-else class="mt-8 grid gap-10 lg:grid-cols-[minmax(0,1fr)_auto]">
         <section aria-labelledby="send-title" class="min-w-0">
           <h2 id="send-title" class="text-md font-semibold">
-            {{ t('crypto.sendTo', { amount: usd(order.amount), asset: order.asset, network: networkLabel }) }}
+            {{ t('crypto.sendTo', { amount: usd(order.amount), asset: sendAsset, network: networkLabel }) }}
           </h2>
           <div class="label mt-4">{{ t('crypto.address') }}</div>
           <div class="mt-1 flex flex-wrap items-start gap-2 sm:flex-nowrap">

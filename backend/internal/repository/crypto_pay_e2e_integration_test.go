@@ -136,7 +136,7 @@ func TestCryptoPayE2E_ArbitrumRealScannerCreditsExactly(t *testing.T) {
 	_, err := svc.ImportEVMKeyset(ctx, "arbitrum-one", testAccountXpub(t), "admin:e2e")
 	require.NoError(t, err)
 	user := createCryptoUser(t)
-	order, err := svc.CreateOrder(ctx, user, "arbitrum-one", "USDC", "1.23")
+	order, err := svc.CreateOrder(ctx, user, "arbitrum-one", "USDT", "1.23")
 	require.NoError(t, err)
 	require.Equal(t, "0x9858effd232b4033e47d90003d41ec34ecaeda94", order.Address, "index 0 of the test xpub")
 	var start int64
@@ -223,7 +223,7 @@ func TestCryptoPayE2E_SolanaRealScannerCreditsExactly(t *testing.T) {
 	_, err = svc.ImportSolanaKeyset(ctx, raw, "admin:e2e")
 	require.NoError(t, err)
 	user := createCryptoUser(t)
-	order, err := svc.CreateOrder(ctx, user, "solana-mainnet", "USDC", "1")
+	order, err := svc.CreateOrder(ctx, user, "solana-mainnet", "USDT", "1")
 	require.NoError(t, err)
 	require.Equal(t, m.Entries[0].Address, order.Address)
 	mu.Lock()

@@ -1070,8 +1070,8 @@ const en: typeof zh = {
     status_REFUND_FAILED: 'Refund incomplete'
   },
   crypto: {
-    title: 'Top up with USDT / USDC',
-    lead: 'Pay with stablecoins; 1 USDT / USDC adds $1 of balance.',
+    title: 'Top up with USDT',
+    lead: 'Pay with USDT; 1 USDT adds $1 of balance.',
     network: 'Network',
     asset: 'Token',
     amount: 'Amount (USD)',

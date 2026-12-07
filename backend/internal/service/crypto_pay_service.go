@@ -239,7 +239,7 @@ func (s *CryptoPayService) GetUserConfig(ctx context.Context) (*CryptoPayUserCon
 			Network: string(n.Network), Label: n.Label, Assets: []CryptoPayAssetInfo{},
 			FinalityHintMinutes: n.FinalityHintMinutes, ExplorerTxURL: n.ExplorerTxURL, ExplorerAddressURL: n.ExplorerAddressURL,
 		}
-		for _, a := range n.Assets {
+		for _, a := range n.OfferedAssets {
 			info.Assets = append(info.Assets, CryptoPayAssetInfo{Symbol: a.Symbol, Contract: a.Contract})
 		}
 		out.Networks = append(out.Networks, info)
@@ -261,7 +261,7 @@ func (s *CryptoPayService) CreateOrder(ctx context.Context, userID int64, networ
 	if !ok {
 		return nil, infraerrors.BadRequest(CryptoPayReasonNetworkUnsupported, "unsupported network")
 	}
-	asset, ok := n.asset(strings.TrimSpace(assetSymbol))
+	asset, ok := n.offeredAsset(strings.TrimSpace(assetSymbol))
 	if !ok {
 		return nil, infraerrors.BadRequest("CRYPTO_PAY_ASSET_UNSUPPORTED", "unsupported asset")
 	}

@@ -153,6 +153,18 @@ describe('CryptoCheckoutView', () => {
     i18n.global.locale.value = 'zh'
   })
 
+  it('old USDC order on a USDT-only chain: keeps the order asset, guides to USDT', async () => {
+    api.config.mockResolvedValue({
+      ...config,
+      networks: config.networks.map((n) => ({ ...n, assets: n.assets.filter((a) => a.symbol === 'USDT') }))
+    })
+    const w = await mountView(order())
+    expect(w.text()).toContain('USDC · Arbitrum')
+    expect(w.text()).toContain('向此地址发送 $10.00 USDT（Arbitrum）')
+    expect(w.find('[data-testid=crypto-warning]').text()).toContain('只能转入 Arbitrum 链上的 USDT')
+    expect(w.find('[data-testid=crypto-warning]').text()).not.toContain('USDC')
+  })
+
   it('shows hours when more than an hour is left', async () => {
     const w = await mountView(order({ expires_at: new Date(NOW + 3 * 3600_000 - 1000).toISOString() }))
     expect(w.find('[data-testid=crypto-countdown]').text()).toBe('2:59:59')
