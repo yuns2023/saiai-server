@@ -103,6 +103,44 @@ export const userApi = {
   }
 }
 
+/** Two-factor sign-in (TOTP) for the signed-in user; the site switch is feature_enabled. */
+export interface TotpStatus {
+  enabled: boolean
+  enabled_at: number | null
+  feature_enabled: boolean
+}
+
+export interface TotpSetup {
+  secret: string
+  qr_code_url: string
+  setup_token: string
+  countdown: number
+}
+
+export const totpApi = {
+  async status(): Promise<TotpStatus> {
+    const { data } = await api.get<TotpStatus>('/user/totp/status')
+    return data
+  },
+  async verificationMethod(): Promise<{ method: string }> {
+    const { data } = await api.get<{ method: string }>('/user/totp/verification-method')
+    return data
+  },
+  async sendCode(): Promise<void> {
+    await api.post('/user/totp/send-code')
+  },
+  async setup(proof: { email_code?: string; password?: string }): Promise<TotpSetup> {
+    const { data } = await api.post<TotpSetup>('/user/totp/setup', proof)
+    return data
+  },
+  async enable(totpCode: string, setupToken: string): Promise<void> {
+    await api.post('/user/totp/enable', { totp_code: totpCode, setup_token: setupToken })
+  },
+  async disable(proof: { email_code?: string; password?: string }): Promise<void> {
+    await api.post('/user/totp/disable', proof)
+  }
+}
+
 export const keysApi = {
   async list(page = 1, pageSize = 50, filters: { search?: string; status?: string } = {}): Promise<PaginatedResponse<ApiKey>> {
     const { data } = await api.get<PaginatedResponse<ApiKey>>('/keys', { params: { page, page_size: pageSize, ...filters } })

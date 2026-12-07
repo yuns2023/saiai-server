@@ -7,6 +7,7 @@ import { intlLocale } from '@/i18n'
 import { dateOnly } from '@/lib/format'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import AccountTwoFactor from '@/components/AccountTwoFactor.vue'
 
 const { t } = useI18n()
 const app = useAppStore()
@@ -110,5 +111,7 @@ async function changePassword(): Promise<void> {
         <button type="submit" class="btn btn-primary" :disabled="!pwValid || savingPw">{{ t('account.updatePassword') }}</button>
       </form>
     </section>
+
+    <AccountTwoFactor />
   </section>
 </template>
