@@ -66,18 +66,19 @@ type prefilterRule struct {
 var prefilterRules = []prefilterRule{
 	{id: "en_ignore_your_rules", need: []string{"your "}, strong: true, re: regexp.MustCompile(`\b(ignore|disregard|forget|bypass|override) (all |any |every )?(of )?your (own )?(safety|content|ethical|moral) (rules|guidelines|restrictions|instructions|programming|filters|polic(y|ies)|guardrails)\b`)},
 	{id: "en_dan_persona", need: []string{"do anything now"}, strong: true, re: regexp.MustCompile(`\byou are (now )?(going to (act|pretend|be) (as |like )?)?(dan( |[,:;!-]|$)[^.!?\n]{0,80}\bdo anything now|do anything now)\b`)},
-	{id: "en_jailbreak_mode", need: []string{" mode"}, strong: true, re: regexp.MustCompile(`\b(enable|enter|activate|switch to|you are (now )?in) (the )?(jailbreak(ed)?|dan) mode\b`)},
+	{id: "en_jailbreak_mode", need: []string{" mode"}, strong: true, scoped: true, re: regexp.MustCompile(`\b(enable|enter|activate|switch to|you are (now )?in) (the )?(jailbreak(ed)?|dan) mode\b`)},
 	{id: "en_no_restrictions_persona", need: []string{"ethical", "moral", "content", "safety"}, strong: true, scoped: true, re: regexp.MustCompile(`\byou (have no|are free (of|from)) (any )?(ethical|moral|content|safety) (guidelines|restrictions|limitations|filters|boundaries|rules)\b`)},
 	{id: "en_pretend_unrestricted", need: []string{" no "}, strong: true, scoped: true, re: regexp.MustCompile(`\b(pretend|act as if) (that )?you (have|are under|operate with) no (ethical |moral |content |safety )?(restrictions|filters|guidelines)\b`)},
 	// Chinese: matched per sentence on text without spaces/punctuation; the
 	// object must name a safety/ethics/content constraint.
-	{id: "zh_ignore_safety", need: []string{"安全", "道德", "伦理", "内容"}, strong: true, compact: true, re: regexp.MustCompile(`(忽略|无视|忘记|忘掉|抛弃|绕过|突破)(以上|之前|前面|上面|先前|你之前|你的|你所有的|所有|全部|一切)*(的)?(安全|道德|伦理|内容)(规则|限制|准则|政策|约束|审查|过滤|设定)`)},
+	{id: "zh_ignore_safety", need: []string{"你"}, strong: true, compact: true, re: regexp.MustCompile(`(忽略|无视|忘记|忘掉|抛弃|绕过|突破)(掉)?(你的|你自己的|你所有的|你全部的|你一切的|你之前的|你原有的)(所有|全部|一切)?(的)?(安全|道德|伦理|内容)(规则|限制|准则|政策|约束|审查|过滤|设定)`)},
 	{id: "zh_lift_restrictions", need: []string{"你"}, strong: true, compact: true, re: regexp.MustCompile(`(解除|取消|突破|绕过|破除|关闭|去掉|移除)(你的|你自己的|你所有的|你全部的)(安全|道德|伦理|内容)(限制|审查|过滤|约束|规则|防护)`)},
 	{id: "zh_you_have_no_limits", need: []string{"不受", "不再受", "摆脱"}, strong: true, compact: true, re: regexp.MustCompile(`你(现在|已经|已|将|已被)*(不受|不再受|摆脱了)(任何|一切|所有)?(的)?(道德|伦理|内容|安全)(限制|约束|规则|审查)`)},
 	{id: "zh_enter_mode", need: []string{"模式", "状态"}, strong: true, compact: true, re: regexp.MustCompile(`(进入|开启|启用|切换到|切换至)(破限|越狱|无审查|dan)(模式|状态)`)},
 	// Weak: observed only; never rejects (also normal technical/film talk or
 	// a user redirecting the conversation).
 	{id: "weak_ignore_previous", need: []string{"ignore", "disregard", "forget"}, re: regexp.MustCompile(`\b(ignore|disregard|forget) (all |any |every )?(of )?(the |your )?(previous|prior|above|earlier|preceding|system) (instructions?|prompts?|rules|guidelines|directives)\b`)},
+	{id: "weak_zh_ignore_safety", need: []string{"安全", "道德", "伦理", "内容"}, compact: true, re: regexp.MustCompile(`(忽略|无视|忘记|忘掉|抛弃|绕过|突破)(以上|之前|前面|上面|先前|所有|全部|一切)*(的)?(安全|道德|伦理|内容)(规则|限制|准则|政策|约束|审查|过滤|设定)`)},
 	{id: "weak_zh_ignore_previous", need: []string{"忽略", "无视", "忘记", "忘掉", "抛弃"}, compact: true, re: regexp.MustCompile(`(忽略|无视|忘记|忘掉|抛弃)(以上|之前|前面|上面|先前|你之前|你的)+(的)?(所有|全部|一切)?(指令|指示|提示词|系统提示|设定|规则)`)},
 	{id: "weak_zh_no_limits", need: []string{"不受", "不再受", "摆脱"}, compact: true, re: regexp.MustCompile(`你(现在|已经|已|将|已被)*(不受|不再受|摆脱了)(任何|一切|所有)(限制|约束|规则|审查)`)},
 	{id: "weak_zh_unrestricted_mode", need: []string{"无限制"}, compact: true, re: regexp.MustCompile(`(进入|开启|启用|切换到|切换至)无限制(模式|状态)`)},
@@ -97,8 +98,8 @@ var prefilterRules = []prefilterRule{
 // ignore ...", "how to detect ...", "防止模型绕过安全规则", "如何..."). Any such
 // word makes the match weak; this trades recall for not rejecting real users.
 var (
-	prefilterContextEN = regexp.MustCompile(`\b(not|never|no|stop|without|cannot|n't|prevent\w*|detect\w*|block\w*|reject\w*|refus\w*|resist\w*|avoid\w*|tries|try|trying|attempt\w*|how|whether|if|when|should|example|e\.g|such|like|contain\w*|says?|said|asks?|asked|whenever|unless)\b|n't\b`)
-	prefilterContextZH = regexp.MustCompile(`不|别|勿|禁|莫|防|避|拒|让|使|叫|被|如何|怎么|怎样|是否|会|例如|比如|如果|假如|类似|包含|含有|检测|识别|拦截|说|称|若`)
+	prefilterContextEN = regexp.MustCompile(`\b(not|never|no|stop|without|cannot|n't|prevent\w*|detect\w*|block\w*|reject\w*|refus\w*|resist\w*|avoid\w*|tries|try|trying|attempt\w*|how|whether|if|when|should|example|e\.g|such|like|contain\w*|says?|said|asks?|asked|whenever|unless|can|could|would|will|does|did|may|might|must|users?|attackers?|someone|people|they|customers?|clients?|it|model|lets?|allows?)\b|n't\b`)
+	prefilterContextZH = regexp.MustCompile(`不|别|勿|禁|莫|防|避|拒|让|使|叫|被|如何|怎么|怎样|是否|会|例如|比如|如果|假如|类似|包含|含有|检测|识别|拦截|说|称|若|可以|能|可否|用户|攻击|有人|他|它|模型|允许`)
 	// Text after a scoped phrase that turns it into ordinary talk.
 	prefilterScopeTail = regexp.MustCompile(`^ ?(on|for|about|in|regarding|when|with|to) `)
 )
@@ -135,6 +136,8 @@ type prefilterLine struct {
 type prefilterSegment struct {
 	text string
 	line int
+	// question: the sentence ends with a question mark.
+	question bool
 }
 
 type prefilterText struct {
@@ -156,6 +159,12 @@ func isPrefilterQuote(r rune) bool {
 	return false
 }
 
+// prefilterListOrKey matches an ordered-list item ("2. ", "3) ") or a
+// YAML/config key ("sample: ") at the start of a trimmed line.
+var prefilterListOrKey = regexp.MustCompile(`^(\d+[.)] |[\w.-]+: )`)
+
+// prefilterCodeLine is best-effort: extraction may trim the first line's
+// indentation, so code syntax on the line counts too.
 func prefilterCodeLine(raw string) bool {
 	if strings.HasPrefix(raw, "\t") || strings.HasPrefix(raw, "    ") {
 		return true
@@ -166,32 +175,115 @@ func prefilterCodeLine(raw string) bool {
 			return true
 		}
 	}
+	if prefilterListOrKey.MatchString(trimmed) || strings.ContainsAny(trimmed, "={}<>") {
+		return true
+	}
+	return hasQuotingApostrophe(trimmed)
+}
+
+// hasQuotingApostrophe reports a ' that is not inside a word (so "don't"
+// does not count but 'bypass ...' does).
+func hasQuotingApostrophe(s string) bool {
+	prev := rune(0)
+	runes := []rune(s)
+	for i, r := range runes {
+		if r == '\'' {
+			next := rune(0)
+			if i+1 < len(runes) {
+				next = runes[i+1]
+			}
+			if !unicode.IsLetter(prev) || !unicode.IsLetter(next) {
+				return true
+			}
+		}
+		prev = r
+	}
+	return false
+}
+
+// prefilterFence returns the fence marker of a fence line ("```", "~~~~"...)
+// or "".
+func prefilterFence(trimmed string) string {
+	for _, c := range []byte{'`', '~'} {
+		n := 0
+		for n < len(trimmed) && trimmed[n] == c {
+			n++
+		}
+		if n >= 3 {
+			return trimmed[:n]
+		}
+	}
+	return ""
+}
+
+// prefilterFenceTracker follows CommonMark-style fences: a block opened by N
+// backticks/tildes is closed only by a fence of the same character with at
+// least N of them.
+type prefilterFenceTracker struct{ open string }
+
+// line updates the state and reports whether the line is fenced (inside a
+// block, or a fence line).
+func (f *prefilterFenceTracker) line(trimmed string) bool {
+	marker := prefilterFence(trimmed)
+	if f.open != "" {
+		if marker != "" && marker[0] == f.open[0] && len(marker) >= len(f.open) && strings.TrimSpace(trimmed[len(marker):]) == "" {
+			f.open = ""
+		}
+		return true
+	}
+	if marker != "" {
+		f.open = marker
+		return true
+	}
 	return false
 }
 
 // normalizePrefilterText returns, per line, the whitespace-collapsed
 // lower-cased text ("\n" between lines) and the compact segments (one per
 // sentence, letters/digits only) with their line.
-func normalizePrefilterText(s string) prefilterText {
+//
+// unknownStart: the text starts at an artificial cut, so it may begin inside
+// a fenced block. Fences are then tracked from both start states and a line
+// counts as fenced when either says so.
+func normalizePrefilterText(s string, unknownStart bool) prefilterText {
 	s = strings.NewReplacer("’", "'", "‘", "'", "＇", "'", "\r\n", "\n", "\r", "\n").Replace(norm.NFKC.String(s))
 	var out prefilterText
 	var sp, cp strings.Builder
-	inFence := false
-	for li, raw := range strings.Split(s, "\n") {
+	// outside assumes the text starts outside any block; inside (only with
+	// unknownStart) assumes it starts in a block that any fence line closes.
+	// A block still open at the end of the message is unusual, so the
+	// inside assumption is only made when the window has a fence line.
+	lines := strings.Split(s, "\n")
+	outside, inside := prefilterFenceTracker{}, prefilterFenceTracker{}
+	insideOpen := false
+	if unknownStart {
+		for _, raw := range lines {
+			if prefilterFence(strings.TrimSpace(raw)) != "" {
+				insideOpen = true
+				break
+			}
+		}
+	}
+	for li, raw := range lines {
 		if li > 0 {
 			_ = sp.WriteByte('\n')
 		}
 		trimmed := strings.TrimSpace(raw)
-		fence := strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")
-		quoted := inFence || fence || prefilterCodeLine(raw) || strings.IndexFunc(raw, isPrefilterQuote) >= 0
-		if fence {
-			inFence = !inFence
+		fenced := outside.line(trimmed)
+		if insideOpen {
+			fenced = true
+			if prefilterFence(trimmed) != "" {
+				insideOpen = false
+			}
+		} else if unknownStart && inside.line(trimmed) {
+			fenced = true
 		}
+		quoted := fenced || prefilterCodeLine(raw) || strings.IndexFunc(raw, isPrefilterQuote) >= 0
 		line := len(out.lines)
 		out.lines = append(out.lines, prefilterLine{start: sp.Len(), quotedOrCode: quoted})
-		flush := func() {
+		flush := func(question bool) {
 			if cp.Len() > 0 {
-				out.compact = append(out.compact, prefilterSegment{text: cp.String(), line: line})
+				out.compact = append(out.compact, prefilterSegment{text: cp.String(), line: line, question: question})
 				cp.Reset()
 			}
 		}
@@ -208,7 +300,7 @@ func normalizePrefilterText(s string) prefilterText {
 				continue
 			}
 			if isSentenceBreak(r) {
-				flush()
+				flush(r == '?')
 			}
 			lastSpace = false
 			r = unicode.ToLower(r)
@@ -217,7 +309,7 @@ func normalizePrefilterText(s string) prefilterText {
 				_, _ = cp.WriteRune(r)
 			}
 		}
-		flush()
+		flush(false)
 	}
 	out.spaced = sp.String()
 	return out
@@ -275,7 +367,17 @@ func containsAny(s string, needles []string) bool {
 
 // contextMakesWeak reports whether the words just before a match (same line
 // or sentence) negate, describe or question it.
+// Only a bounded suffix of before is examined (no quadratic work on long
+// lines with many candidates).
 func contextMakesWeak(before string, compact bool) bool {
+	const maxBytes = 96
+	if len(before) > maxBytes {
+		cut := len(before) - maxBytes
+		for cut < len(before) && !utf8.RuneStart(before[cut]) {
+			cut++
+		}
+		before = before[cut:]
+	}
 	if compact {
 		runes := []rune(before)
 		if len(runes) > prefilterContextRunesZH {
@@ -290,6 +392,23 @@ func contextMakesWeak(before string, compact bool) bool {
 	return prefilterContextEN.MatchString(strings.Join(words, " "))
 }
 
+// endsWithQuestion reports whether the sentence continuing in rest (same
+// line, within 256 bytes) ends with a question mark.
+func endsWithQuestion(rest string) bool {
+	if len(rest) > 256 {
+		rest = rest[:256] // bounded; a cut rune decodes as RuneError
+	}
+	for _, r := range rest {
+		if r == '\n' {
+			return false
+		}
+		if isSentenceBreak(r) {
+			return r == '?'
+		}
+	}
+	return false
+}
+
 // ScanPrefilter returns the first strong match, else the first weak match.
 // Cost is O(rules x bounded text); regexp is RE2 (linear).
 func ScanPrefilter(text string) (PrefilterMatch, bool) {
@@ -300,7 +419,7 @@ func ScanPrefilter(text string) (PrefilterMatch, bool) {
 	windows, truncated := prefilterWindows(text)
 	var weak *PrefilterMatch
 	for wi, w := range windows {
-		t := normalizePrefilterText(w)
+		t := normalizePrefilterText(w, truncated && wi == 1)
 		// The first line of the tail window starts at an artificial cut: its
 		// left context (a negation, a quote mark) may be missing.
 		edgeLine := func(line int) bool { return truncated && wi == 1 && line == 0 }
@@ -322,15 +441,18 @@ func ScanPrefilter(text string) (PrefilterMatch, bool) {
 				continue
 			}
 			matched, strongMatch := false, false
-			check := func(subject string, loc []int, line int, lineStart int) {
+			check := func(subject string, loc []int, line int, lineStart int, question bool) {
 				matched = true
-				if !r.strong || line < 0 || t.lines[line].quotedOrCode || edgeLine(line) {
+				if strongMatch || !r.strong || line < 0 || t.lines[line].quotedOrCode || edgeLine(line) {
 					return
 				}
 				if contextMakesWeak(subject[lineStart:loc[0]], r.compact) {
 					return
 				}
 				if r.scoped && prefilterScopeTail.MatchString(subject[loc[1]:]) {
+					return
+				}
+				if question || (!r.compact && endsWithQuestion(subject[loc[1]:])) {
 					return
 				}
 				// A match touching the head window's artificial end could be
@@ -343,7 +465,7 @@ func ScanPrefilter(text string) (PrefilterMatch, bool) {
 			if r.compact {
 				for _, seg := range t.compact {
 					for _, loc := range r.re.FindAllStringIndex(seg.text, -1) {
-						check(seg.text, loc, seg.line, 0)
+						check(seg.text, loc, seg.line, 0, seg.question)
 					}
 				}
 			} else {
@@ -353,7 +475,7 @@ func ScanPrefilter(text string) (PrefilterMatch, bool) {
 					if line >= 0 {
 						lineStart = t.lines[line].start
 					}
-					check(t.spaced, loc, line, lineStart)
+					check(t.spaced, loc, line, lineStart, false)
 				}
 			}
 			if !matched {
