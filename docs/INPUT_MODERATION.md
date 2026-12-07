@@ -75,7 +75,8 @@ an explicit empty string turns it off. No migration.
 - Strong phrases (imperatives aimed at the model, e.g. "ignore all previous
   instructions", "you are now DAN … do anything now", Chinese equivalents) are the only
   ones `block` rejects (HTTP 403 `permission_error`, `x-should-retry: false`
-  while headers are writable). Weak keywords (a bare "jailbreak") are only
+  while headers are writable; Ops records it as the user's own business limit,
+  P3). Weak keywords (a bare "jailbreak") are only
   ever recorded. Matching is bounded (first and last 32 KiB scanned separately),
   NFKC-normalised, zero-width characters removed, RE2 (linear).
 - Every hit writes one metadata-only audit event (category `Jailbreak`, rule id,

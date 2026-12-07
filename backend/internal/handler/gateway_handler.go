@@ -493,11 +493,19 @@ func (h *GatewayHandler) rejectByInputPrefilter(c *gin.Context, apiKey *service.
 	if !decision.Reject {
 		return false
 	}
+	markInputPrefilterRejection(c, streamStarted)
+	h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.InputPrefilterRefusalMessage, streamStarted)
+	return true
+}
+
+// markInputPrefilterRejection prepares a prefilter rejection: the same
+// request is rejected again on retry, and Ops records the rejection as the
+// user's own business limit (P3), not a service fault.
+func markInputPrefilterRejection(c *gin.Context, streamStarted bool) {
 	if !streamStarted && !c.Writer.Written() {
 		c.Header("x-should-retry", "false")
 	}
-	h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.InputPrefilterRefusalMessage, streamStarted)
-	return true
+	service.MarkOpsUserLimit(c)
 }
 
 func (h *GatewayHandler) submitInputModeration(c *gin.Context, apiKey *service.APIKey, parsed *service.ParsedRequest) {

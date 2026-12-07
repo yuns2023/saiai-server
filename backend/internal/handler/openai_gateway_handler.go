@@ -1490,9 +1490,7 @@ func (h *OpenAIGatewayHandler) rejectByInputPrefilter(c *gin.Context, apiKey *se
 	if !decision.Reject {
 		return false
 	}
-	if !streamStarted && !c.Writer.Written() {
-		c.Header("x-should-retry", "false")
-	}
+	markInputPrefilterRejection(c, streamStarted)
 	h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.InputPrefilterRefusalMessage, streamStarted)
 	return true
 }
