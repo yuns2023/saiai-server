@@ -1,9 +1,30 @@
+<script lang="ts">
+/**
+ * An account write (turn on / turn off) still in flight when its card unmounted. A card mounted later waits for it
+ * before reading the status, so returning to the page mid-write never shows the state from before the write.
+ */
+let inflightWrite: Promise<void> | null = null
+
+function trackWrite<T>(p: Promise<T>): Promise<T> {
+  const done = p.then(
+    () => undefined,
+    () => undefined
+  )
+  inflightWrite = done
+  void done.then(() => {
+    if (inflightWrite === done) inflightWrite = null
+  })
+  return p
+}
+</script>
+
 <script setup lang="ts">
 /**
  * Two-factor sign-in (TOTP) on the account page. Hidden unless the site switch (feature_enabled) is on.
  * Turning it on: prove identity (email code or password, as the site requires) → scan the key → confirm a code.
- * Turning it off: prove identity. Every write ends with a fresh status read; a status read that started
- * before a later read or write is dropped, so a slow answer never paints an old state.
+ * Turning it off: prove identity. Every write ends with a fresh status read, during which the old state and its
+ * buttons are hidden; a read overtaken by a later read is dropped; while a request is in flight the flow cannot be
+ * cancelled or restarted, so its result is always applied (or, when unknown, re-read).
  */
 import QRCode from 'qrcode'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
@@ -21,6 +42,8 @@ type Flow = { kind: 'enable' | 'disable'; step: 'verify' | 'scan' }
 type Setup = { secret: string; qr: string; token: string; expiresAt: number }
 
 const RESEND_MS = 60_000
+/** Latest instant a JS Date can hold, in seconds. */
+const MAX_DATE_S = 8.64e12
 
 const { t, te } = useI18n()
 const app = useAppStore()
@@ -40,9 +63,11 @@ const resendAt = ref(0)
 const now = ref(Date.now())
 
 let seq = 0
+let alive = true
 let ticker: number | undefined
 
-const visible = computed(() => state.value !== 'ready' || status.value?.feature_enabled === true)
+/** Nothing shows until a status read says the site switch is on (or a read failed and needs a retry). */
+const visible = computed(() => state.value === 'failed' || status.value?.feature_enabled === true)
 const enabledSince = computed(() => {
   const at = status.value?.enabled_at
   return typeof at === 'number' && at > 0 ? dateOnly(new Date(at * 1000).toISOString(), intlLocale()) : ''
@@ -57,23 +82,35 @@ function parseStatus(raw: unknown): TotpStatus | null {
   const s = raw as Partial<TotpStatus> | null
   if (!s || typeof s !== 'object' || typeof s.enabled !== 'boolean' || typeof s.feature_enabled !== 'boolean') return null
   const at = s.enabled_at
-  if (at !== null && at !== undefined && typeof at !== 'number') return null
+  if (at !== null && at !== undefined && !(typeof at === 'number' && Number.isFinite(at) && at >= 0 && at <= MAX_DATE_S)) return null
   return { enabled: s.enabled, feature_enabled: s.feature_enabled, enabled_at: at ?? null }
+}
+
+function current(mine: number): boolean {
+  return alive && mine === seq
 }
 
 async function load(): Promise<void> {
   const mine = ++seq
+  state.value = 'loading'
   try {
-    const [rawStatus, rawMethod] = await Promise.all([totpApi.status(), totpApi.verificationMethod()])
-    if (mine !== seq) return
-    const parsed = parseStatus(rawStatus)
-    const m = rawMethod?.method
-    if (!parsed || (m !== 'email' && m !== 'password')) throw new Error('malformed')
+    if (inflightWrite) await inflightWrite
+    if (!current(mine)) return
+    const parsed = parseStatus(await totpApi.status())
+    if (!current(mine)) return
+    if (!parsed) throw new Error('malformed status')
+    let m: Method | null = null
+    if (parsed.feature_enabled) {
+      const raw = (await totpApi.verificationMethod())?.method
+      if (!current(mine)) return
+      if (raw !== 'email' && raw !== 'password') throw new Error('malformed method')
+      m = raw
+    }
     status.value = parsed
     method.value = m
     state.value = 'ready'
   } catch {
-    if (mine === seq) state.value = 'failed'
+    if (current(mine)) state.value = 'failed'
   }
 }
 
@@ -93,6 +130,10 @@ function errorText(e: unknown): string {
   return reasonOf(e) && te(key) ? t(key) : t('account.totp.errors.generic')
 }
 
+function receiptOk(r: unknown): boolean {
+  return !!r && typeof r === 'object' && (r as { success?: unknown }).success === true
+}
+
 function clearInputs(): void {
   emailCode.value = ''
   password.value = ''
@@ -100,6 +141,7 @@ function clearInputs(): void {
 }
 
 function start(kind: Flow['kind']): void {
+  if (busy.value) return
   clearInputs()
   setup.value = null
   error.value = ''
@@ -113,22 +155,12 @@ function cancel(): void {
   flow.value = null
 }
 
-/** The write's flow was cancelled or replaced while it was in flight. */
-function stale(f: Flow): boolean {
-  return flow.value !== f
-}
-
-async function settle(f: Flow, okKey: string): Promise<void> {
-  if (stale(f)) return
+/** Leaves the flow and shows the state the server reports now, with an optional message under it. */
+async function reread(message = ''): Promise<void> {
+  if (!alive) return
   cancel()
-  app.notify('ok', t(okKey))
   await load()
-}
-
-async function unknownOutcome(): Promise<void> {
-  cancel()
-  error.value = t('account.totp.unknown')
-  await load()
+  if (alive) error.value = message
 }
 
 async function sendCode(): Promise<void> {
@@ -136,63 +168,80 @@ async function sendCode(): Promise<void> {
   busy.value = true
   error.value = ''
   try {
-    await totpApi.sendCode()
+    const r = await totpApi.sendCode()
+    if (!alive) return
+    if (!receiptOk(r)) {
+      error.value = t('account.totp.errors.generic')
+      return
+    }
     resendAt.value = Date.now() + RESEND_MS
     now.value = Date.now()
     app.notify('ok', t('account.totp.codeSent'))
   } catch (e) {
-    error.value = errorText(e)
+    if (alive) error.value = errorText(e)
   } finally {
     busy.value = false
   }
 }
 
+/** Reasons that mean the account, the site switch or the verification method changed elsewhere. */
+const CHANGED_ELSEWHERE = ['TOTP_NOT_ENABLED', 'TOTP_ALREADY_ENABLED', 'TOTP_NOT_SETUP', 'VERIFY_CODE_REQUIRED', 'PASSWORD_REQUIRED', 'EMAIL_VERIFY_NOT_ENABLED']
+
 async function submitProof(): Promise<void> {
   const f = flow.value
   if (!f || f.step !== 'verify' || busy.value || !proofReady.value) return
-  const proof = method.value === 'email' ? { email_code: emailCode.value.trim() } : { password: password.value }
+  const byEmail = method.value === 'email'
+  const proof = byEmail ? { email_code: emailCode.value.trim() } : { password: password.value }
   busy.value = true
   error.value = ''
   try {
     if (f.kind === 'enable') {
       const res = await totpApi.setup(proof)
-      if (stale(f)) return
+      if (!alive) return
       const ok = res && typeof res.secret === 'string' && res.secret && typeof res.qr_code_url === 'string' && res.qr_code_url
         && typeof res.setup_token === 'string' && res.setup_token && typeof res.countdown === 'number' && res.countdown > 0
       if (!ok) {
-        error.value = t('account.totp.errors.generic')
+        setupUnclear(byEmail)
         return
       }
       const qr = await QRCode.toDataURL(res.qr_code_url, { width: 200, margin: 1, color: { dark: '#14203a', light: '#ffffff' } }).catch(() => '')
-      if (stale(f)) return
+      if (!alive) return
       setup.value = { secret: res.secret, qr, token: res.setup_token, expiresAt: Date.now() + res.countdown * 1000 }
       now.value = Date.now()
       emailCode.value = ''
       password.value = ''
       flow.value = { kind: 'enable', step: 'scan' }
     } else {
-      ++seq
-      await totpApi.disable(proof)
-      await settle(f, 'account.totp.turnedOff')
+      const r = await trackWrite(totpApi.disable(proof))
+      if (!alive) return
+      if (receiptOk(r)) {
+        app.notify('ok', t('account.totp.turnedOff'))
+        await reread()
+      } else {
+        await reread(t('account.totp.unknown'))
+      }
     }
   } catch (e) {
-    if (stale(f)) return
-    if (f.kind === 'disable' && !definite(e)) {
-      await unknownOutcome()
-      return
-    }
+    if (!alive) return
     const reason = reasonOf(e)
-    if (reason === 'TOTP_NOT_ENABLED' || reason === 'TOTP_ALREADY_ENABLED' || reason === 'TOTP_NOT_SETUP') {
-      // The account or site changed elsewhere: leave the flow and show the current state.
-      cancel()
+    if (f.kind === 'disable' && !definite(e)) {
+      await reread(t('account.totp.unknown'))
+    } else if (CHANGED_ELSEWHERE.includes(reason)) {
+      await reread(errorText(e))
+    } else if (f.kind === 'enable' && !definite(e)) {
+      setupUnclear(byEmail)
+    } else {
       error.value = errorText(e)
-      await load()
-      return
     }
-    error.value = errorText(e)
   } finally {
     busy.value = false
   }
+}
+
+/** The setup answer was lost or malformed. The server checks (and spends) the email code before it answers. */
+function setupUnclear(byEmail: boolean): void {
+  if (byEmail) emailCode.value = ''
+  error.value = byEmail ? t('account.totp.errors.setupUnclearEmail') : t('account.totp.errors.generic')
 }
 
 async function confirmEnable(): Promise<void> {
@@ -202,25 +251,29 @@ async function confirmEnable(): Promise<void> {
   const code = totpCode.value.trim()
   busy.value = true
   error.value = ''
-  ++seq
   try {
-    await totpApi.enable(code, s.token)
-    await settle(f, 'account.totp.turnedOn')
+    const r = await trackWrite(totpApi.enable(code, s.token))
+    if (!alive) return
+    if (receiptOk(r)) {
+      app.notify('ok', t('account.totp.turnedOn'))
+      await reread()
+    } else {
+      await reread(t('account.totp.unknown'))
+    }
   } catch (e) {
-    if (stale(f)) return
+    if (!alive) return
     const reason = reasonOf(e)
     if (!definite(e)) {
-      await unknownOutcome()
+      await reread(t('account.totp.unknown'))
     } else if (reason === 'TOTP_SETUP_EXPIRED') {
+      busy.value = false
       start('enable')
       error.value = t('account.totp.errors.TOTP_SETUP_EXPIRED')
     } else if (reason === 'TOTP_INVALID_CODE') {
       totpCode.value = ''
       error.value = errorText(e)
     } else {
-      cancel()
-      error.value = errorText(e)
-      await load()
+      await reread(errorText(e))
     }
   } finally {
     busy.value = false
@@ -235,8 +288,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (ticker !== undefined) window.clearInterval(ticker)
+  alive = false
   ++seq
+  if (ticker !== undefined) window.clearInterval(ticker)
 })
 </script>
 
@@ -303,11 +357,11 @@ onUnmounted(() => {
           <input v-model="totpCode" class="field mt-1" inputmode="numeric" autocomplete="one-time-code" maxlength="6" />
         </label>
         <p class="text-xs text-ink-3">
-          {{ setupExpired ? t('account.totp.setupExpired') : t('account.totp.finishWithin', { min: setupMinutes }) }}
+          {{ setupExpired && !busy ? t('account.totp.setupExpired') : t('account.totp.finishWithin', { min: setupMinutes }) }}
         </p>
         <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}</p>
         <div class="flex gap-2">
-          <button v-if="setupExpired" type="button" class="btn btn-primary" @click="start('enable')">{{ t('account.totp.startAgain') }}</button>
+          <button v-if="setupExpired && !busy" type="button" class="btn btn-primary" @click="start('enable')">{{ t('account.totp.startAgain') }}</button>
           <button v-else type="submit" class="btn btn-primary" :disabled="busy || !codeReady">{{ t('account.totp.confirmOn') }}</button>
           <button type="button" class="btn btn-line" :disabled="busy" @click="cancel">{{ t('common.cancel') }}</button>
         </div>

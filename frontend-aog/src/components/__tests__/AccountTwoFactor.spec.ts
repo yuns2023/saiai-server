@@ -43,10 +43,22 @@ describe('AccountTwoFactor', () => {
     api.verificationMethod.mockResolvedValue({ method: 'email' })
   })
 
-  it('renders nothing while the site switch is off', async () => {
+  it('renders nothing while loading or while the site switch is off, without asking for the method', async () => {
     api.status.mockResolvedValue({ ...off, feature_enabled: false })
-    const w = await mountCard()
+    api.verificationMethod.mockRejectedValue({ status: 500, message: 'boom' })
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'en'
+    const w = mount(AccountTwoFactor, { global: { plugins: [i18n], stubs: { CopyButton: true } } })
     expect(w.find('[data-testid=account-totp]').exists()).toBe(false)
+    await flushPromises()
+    expect(w.find('[data-testid=account-totp]').exists()).toBe(false)
+    expect(api.verificationMethod).not.toHaveBeenCalled()
+  })
+
+  it('rejects an out-of-range enabled_at as a failed read', async () => {
+    api.status.mockResolvedValue({ enabled: true, enabled_at: 1e20, feature_enabled: true })
+    const w = await mountCard()
+    expect(w.text()).toContain('Could not load the two-factor status.')
   })
 
   it('treats a malformed status as a failed read with a retry', async () => {
@@ -60,9 +72,9 @@ describe('AccountTwoFactor', () => {
 
   it('turns it on with an email code, then a code from the app', async () => {
     api.status.mockResolvedValueOnce(off).mockResolvedValueOnce(on)
-    api.sendCode.mockResolvedValue(undefined)
+    api.sendCode.mockResolvedValue({ success: true })
     api.setup.mockResolvedValue(setupRes)
-    api.enable.mockResolvedValue(undefined)
+    api.enable.mockResolvedValue({ success: true })
     const w = await mountCard()
 
     await button(w, 'Turn on').trigger('click')
@@ -89,7 +101,7 @@ describe('AccountTwoFactor', () => {
   it('asks for the password when the site has no email codes, and turns it off', async () => {
     api.verificationMethod.mockResolvedValue({ method: 'password' })
     api.status.mockResolvedValueOnce(on).mockResolvedValueOnce(off)
-    api.disable.mockResolvedValue(undefined)
+    api.disable.mockResolvedValue({ success: true })
     const w = await mountCard()
 
     await button(w, 'Turn off').trigger('click')
@@ -150,24 +162,107 @@ describe('AccountTwoFactor', () => {
     expect(w.get('[data-testid=totp-state]').text()).toMatch(/^On since /)
   })
 
-  it('drops a status read that was overtaken by a write', async () => {
+  it('drops a status read that was overtaken by a later read', async () => {
     let resolveSlow: (v: unknown) => void = () => {}
     api.status
-      .mockResolvedValueOnce(on)
+      .mockResolvedValueOnce(off)
       .mockImplementationOnce(() => new Promise((r) => (resolveSlow = r)))
       .mockResolvedValueOnce(off)
-    api.disable.mockResolvedValue(undefined)
-    api.verificationMethod.mockResolvedValue({ method: 'password' })
     const w = await mountCard()
-    // A manual re-read that hangs, then a write that finishes first.
-    ;(w.vm as unknown as { $: { setupState: { load: () => Promise<void> } } }).$.setupState.load()
-    await button(w, 'Turn off').trigger('click')
-    await w.get('input[type=password]').setValue('pw')
-    await w.get('form').trigger('submit')
+    const load = (w.vm as unknown as { $: { setupState: { load: () => Promise<void> } } }).$.setupState.load
+    void load()
+    void load()
     await flushPromises()
     expect(w.get('[data-testid=totp-state]').text()).toBe('Off')
     resolveSlow(on)
     await flushPromises()
     expect(w.get('[data-testid=totp-state]').text()).toBe('Off')
+  })
+
+  it('treats a 2xx without success:true as an unknown outcome and re-reads', async () => {
+    api.verificationMethod.mockResolvedValue({ method: 'password' })
+    api.status.mockResolvedValueOnce(on).mockResolvedValueOnce(on)
+    api.disable.mockResolvedValue({})
+    const w = await mountCard()
+    await button(w, 'Turn off').trigger('click')
+    await w.get('input[type=password]').setValue('pw')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.status).toHaveBeenCalledTimes(2)
+    expect(w.text()).toContain('Could not confirm the result.')
+    expect(w.text()).not.toContain('Two-factor sign-in is off')
+  })
+
+  it('hides the old state and its buttons while re-reading after a write', async () => {
+    let resolveRead: (v: unknown) => void = () => {}
+    api.verificationMethod.mockResolvedValue({ method: 'password' })
+    api.status.mockResolvedValueOnce(on).mockImplementationOnce(() => new Promise((r) => (resolveRead = r)))
+    api.disable.mockResolvedValue({ success: true })
+    const w = await mountCard()
+    await button(w, 'Turn off').trigger('click')
+    await w.get('input[type=password]').setValue('pw')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.find('[data-testid=totp-state]').exists()).toBe(false)
+    expect(w.findAll('button').some((b) => b.text() === 'Turn off')).toBe(false)
+    expect(w.text()).toContain('Loading…')
+    resolveRead(off)
+    await flushPromises()
+    expect(w.get('[data-testid=totp-state]').text()).toBe('Off')
+  })
+
+  it('clears a possibly spent email code when the setup answer is lost', async () => {
+    api.status.mockResolvedValue(off)
+    api.setup.mockRejectedValue({ status: 0, code: 'NETWORK', message: 'network' })
+    const w = await mountCard()
+    await button(w, 'Turn on').trigger('click')
+    await w.get('input[autocomplete=one-time-code]').setValue('123456')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.text()).toContain('The email code may already be used')
+    expect((w.get('input[autocomplete=one-time-code]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('does not offer "Start again" while the confirming request is in flight', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveEnable: (v: unknown) => void = () => {}
+      api.status.mockResolvedValueOnce(off).mockResolvedValueOnce(on)
+      api.setup.mockResolvedValue({ ...setupRes, countdown: 1 })
+      api.enable.mockImplementation(() => new Promise((r) => (resolveEnable = r)))
+      const w = await mountCard()
+      await button(w, 'Turn on').trigger('click')
+      await w.get('input[autocomplete=one-time-code]').setValue('123456')
+      await w.get('form').trigger('submit')
+      await flushPromises()
+      await w.get('input[autocomplete=one-time-code]').setValue('654321')
+      await w.get('form').trigger('submit')
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(w.findAll('button').some((b) => b.text() === 'Start again')).toBe(false)
+      resolveEnable({ success: true })
+      await flushPromises()
+      expect(w.get('[data-testid=totp-state]').text()).toMatch(/^On since /)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a card mounted while a write is in flight waits for it before reading', async () => {
+    let resolveDisable: (v: unknown) => void = () => {}
+    api.verificationMethod.mockResolvedValue({ method: 'password' })
+    api.status.mockResolvedValueOnce(on).mockResolvedValue(off)
+    api.disable.mockImplementation(() => new Promise((r) => (resolveDisable = r)))
+    const first = await mountCard()
+    await button(first, 'Turn off').trigger('click')
+    await first.get('input[type=password]').setValue('pw')
+    await first.get('form').trigger('submit')
+    await flushPromises()
+    first.unmount()
+    const second = await mountCard()
+    expect(api.status).toHaveBeenCalledTimes(1)
+    resolveDisable({ success: true })
+    await flushPromises()
+    expect(api.status).toHaveBeenCalledTimes(2)
+    expect(second.get('[data-testid=totp-state]').text()).toBe('Off')
   })
 })

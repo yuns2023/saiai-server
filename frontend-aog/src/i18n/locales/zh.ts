@@ -1250,7 +1250,7 @@ export default {
       emailCode: '邮件验证码',
       sendCode: '发送验证码',
       resendIn: '{s} 秒后可重发',
-      codeSent: '验证码已发送，请查收邮件。',
+      codeSent: '已请求发送验证码，请查看最新的一封邮件。',
       provePassword: '先确认是你本人：输入登录密码',
       continue: '继续',
       confirmOff: '关闭两步验证',
@@ -1267,19 +1267,20 @@ export default {
       turnedOff: '两步验证已关闭',
       unknown: '没能确认结果，上面的状态已重新读取。',
       errors: {
+        setupUnclearEmail: '没能确认结果。邮件验证码可能已经用掉，请重新发送后再试。',
         generic: '出错了，请再试一次。',
         TOTP_INVALID_CODE: '验证码不对。请确认手机时间准确，再输入当前的验证码。',
         TOTP_SETUP_EXPIRED: '本次设置已过期，请重新开始。',
-        TOTP_TOO_MANY_ATTEMPTS: '错误次数太多，请 15 分钟后再试。',
+        TOTP_TOO_MANY_ATTEMPTS: '错误次数太多，请稍后再试。',
         TOTP_ALREADY_ENABLED: '两步验证已经是开启状态。',
         TOTP_NOT_SETUP: '两步验证已经是关闭状态。',
         TOTP_NOT_ENABLED: '本站目前没有开放两步验证。',
         INVALID_VERIFY_CODE: '邮件验证码不对或已过期。',
         VERIFY_CODE_MAX_ATTEMPTS: '邮件验证码错误次数太多，请重新发送。',
-        VERIFY_CODE_REQUIRED: '请输入邮件验证码。',
-        PASSWORD_REQUIRED: '请输入登录密码。',
+        VERIFY_CODE_REQUIRED: '本站确认身份的方式刚刚变了，请重新开始。',
+        PASSWORD_REQUIRED: '本站确认身份的方式刚刚变了，请重新开始。',
         PASSWORD_INCORRECT: '密码不对。',
-        EMAIL_VERIFY_NOT_ENABLED: '本站没有开启邮件验证码，请刷新页面。'
+        EMAIL_VERIFY_NOT_ENABLED: '本站确认身份的方式刚刚变了，请重新开始。'
       }
     }
   },

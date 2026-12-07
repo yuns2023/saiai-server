@@ -126,18 +126,22 @@ export const totpApi = {
     const { data } = await api.get<{ method: string }>('/user/totp/verification-method')
     return data
   },
-  async sendCode(): Promise<void> {
-    await api.post('/user/totp/send-code')
+  /** Write receipts are returned as-is; callers check success === true. */
+  async sendCode(): Promise<unknown> {
+    const { data } = await api.post<unknown>('/user/totp/send-code')
+    return data
   },
   async setup(proof: { email_code?: string; password?: string }): Promise<TotpSetup> {
     const { data } = await api.post<TotpSetup>('/user/totp/setup', proof)
     return data
   },
-  async enable(totpCode: string, setupToken: string): Promise<void> {
-    await api.post('/user/totp/enable', { totp_code: totpCode, setup_token: setupToken })
+  async enable(totpCode: string, setupToken: string): Promise<unknown> {
+    const { data } = await api.post<unknown>('/user/totp/enable', { totp_code: totpCode, setup_token: setupToken })
+    return data
   },
-  async disable(proof: { email_code?: string; password?: string }): Promise<void> {
-    await api.post('/user/totp/disable', proof)
+  async disable(proof: { email_code?: string; password?: string }): Promise<unknown> {
+    const { data } = await api.post<unknown>('/user/totp/disable', proof)
+    return data
   }
 }
 

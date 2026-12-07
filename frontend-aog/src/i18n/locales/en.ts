@@ -1252,7 +1252,7 @@ const en: typeof zh = {
       emailCode: 'Email code',
       sendCode: 'Send code',
       resendIn: 'Resend in {s}s',
-      codeSent: 'Code sent. Check your inbox.',
+      codeSent: 'Code requested. Check the newest email from us.',
       provePassword: 'First confirm it is you: enter your password',
       continue: 'Continue',
       confirmOff: 'Turn off two-factor sign-in',
@@ -1269,19 +1269,20 @@ const en: typeof zh = {
       turnedOff: 'Two-factor sign-in is off',
       unknown: 'Could not confirm the result. The status above was read again.',
       errors: {
+        setupUnclearEmail: 'Could not confirm the result. The email code may already be used: send a new one, then try again.',
         generic: 'Something went wrong. Try again.',
         TOTP_INVALID_CODE: 'That code is wrong. Check that your phone clock is right, then enter the current code.',
         TOTP_SETUP_EXPIRED: 'This setup expired. Start again.',
-        TOTP_TOO_MANY_ATTEMPTS: 'Too many wrong codes. Wait 15 minutes, then try again.',
+        TOTP_TOO_MANY_ATTEMPTS: 'Too many wrong codes. Try again later.',
         TOTP_ALREADY_ENABLED: 'Two-factor sign-in is already on.',
         TOTP_NOT_SETUP: 'Two-factor sign-in is already off.',
         TOTP_NOT_ENABLED: 'Two-factor sign-in is not available on this site right now.',
         INVALID_VERIFY_CODE: 'The email code is wrong or expired.',
         VERIFY_CODE_MAX_ATTEMPTS: 'Too many wrong email codes. Send a new code.',
-        VERIFY_CODE_REQUIRED: 'Enter the email code.',
-        PASSWORD_REQUIRED: 'Enter your password.',
+        VERIFY_CODE_REQUIRED: 'The site\'s way of confirming it is you just changed. Start again.',
+        PASSWORD_REQUIRED: 'The site\'s way of confirming it is you just changed. Start again.',
         PASSWORD_INCORRECT: 'The password is wrong.',
-        EMAIL_VERIFY_NOT_ENABLED: 'Email codes are off on this site. Reload the page.'
+        EMAIL_VERIFY_NOT_ENABLED: 'The site\'s way of confirming it is you just changed. Start again.'
       }
     }
   },
