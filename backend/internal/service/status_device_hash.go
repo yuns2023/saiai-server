@@ -91,9 +91,14 @@ func IsOpsDependencyFailure(c *gin.Context) bool {
 }
 
 // FormatStatusAvailabilitySince formats a collection start for
-// SettingKeyStatusAvailabilitySince (RFC 3339, UTC, whole seconds).
+// SettingKeyStatusAvailabilitySince (RFC 3339, UTC, whole seconds rounded
+// up: a start is never earlier than the moment it was taken).
 func FormatStatusAvailabilitySince(t time.Time) string {
-	return t.UTC().Truncate(time.Second).Format(time.RFC3339)
+	u := t.UTC()
+	if r := u.Truncate(time.Second); !r.Equal(u) {
+		u = r.Add(time.Second)
+	}
+	return u.Format(time.RFC3339)
 }
 
 func cloneStringPtr(v *string) *string {

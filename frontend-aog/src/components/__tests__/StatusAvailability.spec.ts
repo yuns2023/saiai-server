@@ -58,8 +58,9 @@ function queue(...replies: Reply[]) {
 const mountIt = () => mount(StatusAvailability, { global: { plugins: [i18n] } })
 const bars = (w: ReturnType<typeof mountIt>, kind: 'hours' | 'days') => w.findAll(`[data-test="bars-${kind}"] [data-test="bar"]`)
 
+enableAutoUnmount(afterEach)
+
 describe('StatusAvailability', () => {
-  enableAutoUnmount(afterEach)
   beforeEach(() => {
     i18n.global.locale.value = 'en'
     fetchMock = vi.fn()
@@ -244,4 +245,80 @@ describe('parseAvailability', () => {
       expect(parseAvailability(raw)).toBeNull()
     })
   }
+})
+
+describe('StatusAvailability selection and freshness', () => {
+  beforeEach(() => {
+    i18n.global.locale.value = 'en'
+    fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date('2026-12-07T10:33:00Z'))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('a pinned period follows its start when the window moves, and is released when it leaves', async () => {
+    // Next answer one hour later: every hour shifts left by one.
+    const later = {
+      generated_at: '2026-12-07T11:30:00Z',
+      coverage_start: '2026-11-01T00:00:00Z',
+      tiers: [{
+        id: 12, name: 'Max',
+        hours: Array.from({ length: 24 }, (_, i) => bucket(HOUR0 + (i + 1) * 3_600_000, { partial: i === 23, ...(i === 21 ? closedOk : {}) })),
+        days: tier().days
+      }]
+    }
+    queue(ok(snapshot()), ok(later))
+    const w = mountIt()
+    await flushPromises()
+    await bars(w, 'hours')[22].trigger('pointerdown')
+    await bars(w, 'hours')[22].trigger('focus')
+    await bars(w, 'hours')[22].trigger('pointerup')
+    await bars(w, 'hours')[22].trigger('click')
+    expect(bars(w, 'hours')[22].attributes('aria-pressed')).toBe('true')
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await flushPromises()
+    // 09:00 is now index 21 and still pinned.
+    expect(bars(w, 'hours')[21].attributes('aria-pressed')).toBe('true')
+    expect(w.find('[data-test="availability-detail"]').text()).toContain('2026-12-07 09:00–10:00 UTC')
+  })
+
+  it('pointer focus before a click on another bar moves the pin instead of releasing it', async () => {
+    queue(ok(snapshot()))
+    const w = mountIt()
+    await flushPromises()
+    await bars(w, 'hours')[22].trigger('click')
+    const other = bars(w, 'hours')[21]
+    await other.trigger('pointerdown')
+    await other.trigger('focus')
+    await other.trigger('pointerup')
+    await other.trigger('click')
+    expect(bars(w, 'hours')[21].attributes('aria-pressed')).toBe('true')
+    expect(w.find('[data-test="availability-detail"]').text()).toContain('Major degradation')
+  })
+
+  it('an older answer never replaces a newer chart', async () => {
+    const older = snapshot({ generated_at: '2026-12-07T10:20:00Z', tiers: [] })
+    queue(ok(snapshot()), ok(older))
+    const w = mountIt()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await flushPromises()
+    expect(bars(w, 'hours')).toHaveLength(24)
+    expect(w.find('[data-test="availability-generated"]').text()).toContain('10:30')
+  })
+
+  it('rejects a current period that is not marked partial, or misplaced periods', () => {
+    const closedCurrent = snapshot({ tiers: [tier({ hours: { 23: { partial: false, ...closedOk } } })] })
+    expect(parseAvailability(closedCurrent)).toBeNull()
+    const shifted = snapshot({ generated_at: '2026-12-07T11:30:00Z' })
+    expect(parseAvailability(shifted)).toBeNull()
+    const missingRate = snapshot({ tiers: [tier({ hours: { 22: { ...closedOk, error_pct: null } } })] })
+    expect(parseAvailability(missingRate)).toBeNull()
+    const halfLatency = snapshot({ tiers: [tier({ hours: { 22: { ...closedOk, latency_p95_ms: null } } })] })
+    expect(parseAvailability(halfLatency)).toBeNull()
+  })
 })

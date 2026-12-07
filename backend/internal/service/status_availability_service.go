@@ -61,6 +61,7 @@ const (
 	statusAvailabilityLatencySamples = 20
 	statusAvailabilityOKRatio        = 0.99
 	statusAvailabilityDegradedRatio  = 0.95
+	statusAvailabilityRatioEpsilon   = 1e-9
 )
 
 // StatusAvailability is one answer of the availability section.
@@ -232,17 +233,35 @@ func (s *StatusAvailabilityService) loadSettings(ctx context.Context) (*statusAv
 			return cached, nil
 		}
 	}
+	// The read, the parse and the publish all run inside the flight: a
+	// waiter never publishes an older result over a newer one.
 	ch := s.settingsSF.DoChan("settings", func() (any, error) {
+		s.settingsMu.Lock()
+		cached := s.settingsCache
+		s.settingsMu.Unlock()
+		if cached != nil {
+			if age := s.now().Sub(cached.loadedAt); age >= 0 && age < statusSettingsTTL {
+				return cached, nil
+			}
+		}
 		readCtx, cancel := context.WithTimeout(context.Background(), statusSettingsReadTimeout)
 		defer cancel()
-		return s.settingRepo.GetMultiple(readCtx, []string{
+		readAt := s.now()
+		values, err := s.settingRepo.GetMultiple(readCtx, []string{
 			SettingKeyStatusPageEnabled, SettingKeyStatusAvailabilityEnabled,
 			SettingKeyOpsMonitoringEnabled, SettingKeyStatusAvailabilitySince,
 		})
+		if err != nil {
+			return nil, err
+		}
+		st := s.parseSettings(values, readAt)
+		s.settingsMu.Lock()
+		s.settingsCache = st
+		s.settingsMu.Unlock()
+		return st, nil
 	})
 	timer := time.NewTimer(statusSettingsReadTimeout)
 	defer timer.Stop()
-	var values map[string]string
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -252,36 +271,51 @@ func (s *StatusAvailabilityService) loadSettings(ctx context.Context) (*statusAv
 		if res.Err != nil {
 			return nil, res.Err
 		}
-		v, ok := res.Val.(map[string]string)
-		if !ok {
+		st, ok := res.Val.(*statusAvailabilitySettings)
+		if !ok || st == nil {
 			return nil, errors.New("status availability settings: unexpected result")
 		}
-		values = v
+		return st, nil
 	}
+}
+
+func (s *StatusAvailabilityService) parseSettings(values map[string]string, loadedAt time.Time) *statusAvailabilitySettings {
 	st := &statusAvailabilitySettings{
 		enabled:  values[SettingKeyStatusPageEnabled] == "true" && values[SettingKeyStatusAvailabilityEnabled] == "true",
-		loadedAt: now,
+		loadedAt: loadedAt,
 	}
 	// Collection: the config hard switch and the Ops monitoring switch (a
 	// missing key is the site default, on). Anything else is no_data.
 	st.inputs.collecting = (s.cfg == nil || s.cfg.Ops.Enabled) && !isFalseSettingValue(values[SettingKeyOpsMonitoringEnabled])
 	if raw := strings.TrimSpace(values[SettingKeyStatusAvailabilitySince]); raw != "" {
-		if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
 			st.inputs.since = t.UTC()
 		} else {
 			s.warn("status_availability.since_invalid", err)
 		}
 	}
-	s.settingsMu.Lock()
-	s.settingsCache = st
-	s.settingsMu.Unlock()
-	return st, nil
+	return st
 }
 
 // currentSnapshot returns the cached answer when it is valid for these
 // inputs, else refreshes once per process (singleflight; the refresh has its
 // own timeout, not the request's).
 func (s *StatusAvailabilityService) currentSnapshot(ctx context.Context, inputs statusAvailabilityInputs) (*statusAvailabilitySnapshot, error) {
+	snap, err := s.flightSnapshot(ctx, inputs)
+	if err != nil || snap.inputs.equal(inputs) {
+		return snap, err
+	}
+	// The flight this request joined ran for other inputs (a switch changed
+	// in between): once more for these inputs.
+	snap, err = s.flightSnapshot(ctx, inputs)
+	if err != nil || snap.inputs.equal(inputs) {
+		return snap, err
+	}
+	// Still not for these inputs: never their numbers.
+	return s.noDataSnapshot(snap, inputs), nil
+}
+
+func (s *StatusAvailabilityService) flightSnapshot(ctx context.Context, inputs statusAvailabilityInputs) (*statusAvailabilitySnapshot, error) {
 	if snap := s.validSnapshot(inputs); snap != nil {
 		return snap, nil
 	}
@@ -303,11 +337,6 @@ func (s *StatusAvailabilityService) currentSnapshot(ctx context.Context, inputs 
 		snap, ok := res.Val.(*statusAvailabilitySnapshot)
 		if res.Err != nil || !ok || snap == nil {
 			return nil, ErrStatusUnavailable
-		}
-		if !snap.inputs.equal(inputs) {
-			// A flight started for other inputs (a switch changed in
-			// between): never serve its numbers for these inputs.
-			return s.noDataSnapshot(snap, inputs), nil
 		}
 		return snap, nil
 	}
@@ -341,7 +370,9 @@ func (s *StatusAvailabilityService) refresh(ctx context.Context, inputs statusAv
 	}
 	if err != nil {
 		s.warn("status_availability.refresh_failed", err)
-		return s.failedSnapshot(asOf, inputs)
+		// Trust and backoff run from when the failure is seen (a slow read
+		// must not stretch the trust window or use up its own backoff).
+		return s.failedSnapshot(s.now(), inputs)
 	}
 	snap := &statusAvailabilitySnapshot{
 		answer:    buildStatusAvailability(asOf, inputs, data),
@@ -537,10 +568,12 @@ func statusAvailabilityBucket(start time.Time, partial bool, inputs statusAvaila
 		return b
 	}
 	ratio := acc.success / total
+	// The weights are sums of fractions: an exact 99% or 95% may come out a
+	// few ulps short, so the cut-offs allow a tiny tolerance.
 	switch {
-	case ratio >= statusAvailabilityOKRatio:
+	case ratio >= statusAvailabilityOKRatio-statusAvailabilityRatioEpsilon:
 		b.State = StatusAvailabilityOK
-	case ratio >= statusAvailabilityDegradedRatio:
+	case ratio >= statusAvailabilityDegradedRatio-statusAvailabilityRatioEpsilon:
 		b.State = StatusAvailabilityDegraded
 	default:
 		b.State = StatusAvailabilityMajor

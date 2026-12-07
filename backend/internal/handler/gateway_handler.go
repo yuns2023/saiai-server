@@ -3074,7 +3074,8 @@ func billingErrorResponse(c *gin.Context, err error) (status int, code, message 
 		c.Header("x-should-retry", "false")
 	} else if status == http.StatusForbidden && isBillingBusinessRejection(err) {
 		c.Header("x-should-retry", "false")
-	} else if status == http.StatusForbidden && isBillingDependencyFailure(err) {
+	} else if status == http.StatusForbidden && isBillingDependencyFailure(err) &&
+		!errors.Is(err, context.Canceled) && (c.Request == nil || c.Request.Context().Err() == nil) {
 		// A raw (non-application) or 5xx error reached the generic 403:
 		// an internal failure for Ops and the public availability.
 		service.MarkOpsDependencyFailure(c)

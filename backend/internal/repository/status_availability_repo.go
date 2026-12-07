@@ -44,7 +44,7 @@ func NewStatusAvailabilityReader(sqlDB *sql.DB) service.StatusAvailabilityReader
 //     rejection is phase 'request').
 const (
 	statusAvailabilityCapacitySQL = `e.status_code = 429 AND e.error_phase IS DISTINCT FROM 'internal'`
-	statusAvailabilityFailureSQL  = `(e.status_code >= 500
+	statusAvailabilityFailureSQL  = `(e.status_code BETWEEN 500 AND 599
 		OR (e.status_code = 429 AND e.error_phase = 'internal')
 		OR (e.status_code = 403 AND e.error_type = 'billing_error' AND e.error_phase = 'internal'))`
 	statusAvailabilityEndpoint = "/v1/messages"

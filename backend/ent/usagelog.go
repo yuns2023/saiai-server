@@ -45,7 +45,7 @@ type UsageLog struct {
 	// RequestBodyBytes holds the value of the "request_body_bytes" field.
 	RequestBodyBytes *int64 `json:"request_body_bytes,omitempty"`
 	// DeviceHash holds the value of the "device_hash" field.
-	DeviceHash *string `json:"device_hash,omitempty"`
+	DeviceHash *string `json:"-"`
 	// AccountOwnerUserID holds the value of the "account_owner_user_id" field.
 	AccountOwnerUserID *int64 `json:"account_owner_user_id,omitempty"`
 	// ClientAttestation holds the value of the "client_attestation" field.
@@ -674,10 +674,7 @@ func (_m *UsageLog) String() string {
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteString(", ")
-	if v := _m.DeviceHash; v != nil {
-		builder.WriteString("device_hash=")
-		builder.WriteString(*v)
-	}
+	builder.WriteString("device_hash=<sensitive>")
 	builder.WriteString(", ")
 	if v := _m.AccountOwnerUserID; v != nil {
 		builder.WriteString("account_owner_user_id=")

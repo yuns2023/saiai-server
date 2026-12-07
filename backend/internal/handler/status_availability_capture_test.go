@@ -3,9 +3,11 @@
 package handler
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -136,6 +138,7 @@ func TestBillingDependencyFailureMarked(t *testing.T) {
 	}{
 		{"raw database error", errors.New("pq: canceling statement due to statement timeout"), http.StatusForbidden, "internal"},
 		{"insufficient balance", service.ErrInsufficientBalance, http.StatusForbidden, "request"},
+		{"client canceled the billing read", fmt.Errorf("read balance: %w", context.Canceled), http.StatusForbidden, "request"},
 		{"billing service unavailable", service.ErrBillingServiceUnavailable, http.StatusServiceUnavailable, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

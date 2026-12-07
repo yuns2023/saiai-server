@@ -162,6 +162,9 @@ function parseBucket(raw: unknown): AvailabilityBucket | null {
   const state = (AVAILABILITY_STATES.includes(raw.state) ? raw.state : 'no_data') as AvailabilityState
   // A partial or no-data bucket never shows a number, whatever was sent.
   const numbers = !raw.partial && state !== 'no_data'
+  // A closed colored bucket carries all three rates; latency comes as a pair.
+  if (numbers && (s === null || c === null || e === null)) return null
+  if ((p50 === null) !== (p95 === null)) return null
   return {
     start: raw.start,
     partial: raw.partial,
@@ -174,19 +177,27 @@ function parseBucket(raw: unknown): AvailabilityBucket | null {
   }
 }
 
-function parseBuckets(raw: unknown, n: number): AvailabilityBucket[] | null {
+const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
+
+/** The bucket starts the contract implies for generated_at: oldest first, the last one is the current UTC hour / day. */
+function expectedStarts(generatedAt: string, n: number, step: number): number[] {
+  const last = Math.floor(Date.parse(generatedAt) / step) * step
+  return Array.from({ length: n }, (_, i) => last - (n - 1 - i) * step)
+}
+
+function parseBuckets(raw: unknown, generatedAt: string, n: number, step: number): AvailabilityBucket[] | null {
   if (!Array.isArray(raw) || raw.length !== n) return null
+  const starts = expectedStarts(generatedAt, n, step)
   const out: AvailabilityBucket[] = []
-  for (const b of raw) {
+  for (const [i, b] of raw.entries()) {
     const parsed = parseBucket(b)
     if (!parsed) return null
+    // Exactly the expected period, and only the current one is partial: a
+    // mislabelled current period can never show numbers.
+    if (Date.parse(parsed.start) !== starts[i] || parsed.partial !== (i === n - 1)) return null
     out.push(parsed)
   }
-  // Oldest first, strictly increasing; only the newest bucket may be partial.
-  for (let i = 1; i < out.length; i++) {
-    if (Date.parse(out[i].start) <= Date.parse(out[i - 1].start)) return null
-  }
-  if (out.slice(0, -1).some((b) => b.partial)) return null
   return out
 }
 
@@ -197,8 +208,8 @@ export function parseAvailability(raw: unknown): AvailabilitySnapshot | null {
   const tiers: AvailabilityTier[] = []
   for (const t of raw.tiers) {
     if (!isObj(t) || typeof t.id !== 'number' || typeof t.name !== 'string') return null
-    const hours = parseBuckets(t.hours, AVAILABILITY_HOURS)
-    const days = parseBuckets(t.days, AVAILABILITY_DAYS)
+    const hours = parseBuckets(t.hours, raw.generated_at, AVAILABILITY_HOURS, HOUR_MS)
+    const days = parseBuckets(t.days, raw.generated_at, AVAILABILITY_DAYS, DAY_MS)
     if (!hours || !days) return null
     tiers.push({ id: t.id, name: t.name, hours, days })
   }

@@ -533,3 +533,66 @@ func TestStatusDeviceHash(t *testing.T) {
 	require.Nil(t, StatusDeviceHash(`{"device_id":"","session_id":"s"}`))
 	require.Nil(t, StatusDeviceHash("not-metadata"))
 }
+
+// Exact cut-offs keep their color despite float sums: 19 successes + 1
+// failure per device minute is exactly 95% (degraded, not major); 99 + 1 is
+// exactly 99% (ok).
+func TestStatusAvailabilityExactThresholds(t *testing.T) {
+	h := availabilityHourStart(22)
+	for _, tc := range []struct {
+		s, f  int64
+		state string
+		pct   float64
+	}{{19, 1, StatusAvailabilityDegraded, 95}, {99, 1, StatusAvailabilityOK, 99}} {
+		out := buildStatusAvailability(availabilityAsOf, availabilityCollecting(), availabilityData(
+			devMinutes(12, "a", true, h, 23, tc.s, 0, tc.f),
+			devMinutes(12, "b", true, h, 23, tc.s, 0, tc.f),
+			devMinutes(12, "c", true, h, 23, tc.s, 0, tc.f),
+		))
+		b := out.Tiers[0].Hours[22]
+		require.Equal(t, tc.state, b.State)
+		requirePct(t, tc.pct, b.SuccessPct, "success")
+	}
+}
+
+// A read that fails slowly is judged at the time the failure is seen: the
+// last good answer is not served past 10 minutes of age.
+type slowFailReader struct {
+	now   *time.Time
+	calls int
+}
+
+func (r *slowFailReader) LoadStatusAvailability(_ context.Context, q StatusAvailabilityQuery) (*StatusAvailabilityData, error) {
+	r.calls++
+	if r.calls == 1 {
+		return availabilityHealthyData(), nil
+	}
+	*r.now = r.now.Add(10 * time.Second) // the failing read takes 10 s
+	return nil, errors.New("timeout")
+}
+
+func TestStatusAvailabilitySlowFailureTrustWindow(t *testing.T) {
+	values := availabilityOnSettings()
+	repo := &availabilitySettingsRepo{values: values}
+	cfg := &config.Config{}
+	cfg.Ops.Enabled = true
+	now := availabilityAsOf
+	reader := &slowFailReader{now: &now}
+	svc := NewStatusAvailabilityService(repo, reader, cfg)
+	svc.now = func() time.Time { return now }
+	_, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	// Starts at 9m55s, fails at 10m05s: no longer trusted.
+	now = availabilityAsOf.Add(9*time.Minute + 55*time.Second)
+	_, err = svc.Get(context.Background())
+	require.ErrorIs(t, err, ErrStatusUnavailable)
+	// The backoff runs from the failure: no new read right after it.
+	_, err = svc.Get(context.Background())
+	require.ErrorIs(t, err, ErrStatusUnavailable)
+	require.Equal(t, 2, reader.calls)
+}
+
+func TestFormatStatusAvailabilitySinceRoundsUp(t *testing.T) {
+	require.Equal(t, "2026-12-07T10:00:01Z", FormatStatusAvailabilitySince(time.Date(2026, 12, 7, 10, 0, 0, 400, time.UTC)))
+	require.Equal(t, "2026-12-07T10:00:00Z", FormatStatusAvailabilitySince(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)))
+}

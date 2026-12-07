@@ -10,9 +10,10 @@
 -- a Messages request. Never shown in any API response.
 --
 -- status_availability_since: the site's collection start (RFC 3339 UTC, the
--- time of this migration). Rows written before it have no device column, so
--- buckets that start before it are shown as "not enough data". Inserted only
--- when absent (a re-run keeps the original start).
+-- time of this migration rounded up to the next second). Rows written before
+-- it have no device column, so buckets that start before it are shown as
+-- "not enough data". Inserted only when absent (a re-run keeps the original
+-- start).
 --
 -- New nullable columns without defaults: catalog-only changes, no table
 -- rewrite and no backfill. The ACCESS EXCLUSIVE locks of the two ALTERs are
@@ -26,5 +27,6 @@ ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS device_hash TEXT;
 ALTER TABLE ops_error_logs ADD COLUMN IF NOT EXISTS device_hash TEXT;
 
 INSERT INTO settings (key, value, updated_at)
-VALUES ('status_availability_since', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), NOW())
+VALUES ('status_availability_since',
+    to_char(date_trunc('second', NOW() AT TIME ZONE 'UTC') + INTERVAL '1 second', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), NOW())
 ON CONFLICT (key) DO NOTHING;

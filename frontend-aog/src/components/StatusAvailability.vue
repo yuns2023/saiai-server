@@ -42,7 +42,7 @@ function expire(): void {
   if (data.value && Date.now() - Date.parse(data.value.generated_at) > CLEAR_AFTER_MS) {
     data.value = null
     failed.value = false
-    selected.value = null
+    clearSelection()
     phase.value = 'error'
   }
 }
@@ -58,15 +58,17 @@ async function load(): Promise<void> {
   busy.value = false
   now.value = Date.now()
   if (res.kind === 'ok') {
-    data.value = res.data
+    // Never replace newer data with an older answer (another replica, a
+    // cache): keep the fresher one.
+    if (!data.value || Date.parse(res.data.generated_at) >= Date.parse(data.value.generated_at)) data.value = res.data
     failed.value = false
     phase.value = 'ok'
-    // A tier or bucket that is gone cannot stay selected.
-    if (selected.value && !findBucket(selected.value)) selected.value = null
+    // A tier or period that is gone cannot stay selected.
+    if (selected.value && !findBucket(selected.value)) clearSelection()
   } else if (res.kind === 'disabled') {
     data.value = null
     failed.value = false
-    selected.value = null
+    clearSelection()
     phase.value = 'disabled'
   } else if (data.value) {
     failed.value = true
@@ -116,50 +118,76 @@ onBeforeUnmount(() => {
 // ---- selection (hover / focus / tap) ----
 
 type Kind = 'hours' | 'days'
+/** A period is identified by its start, never by its position (the window moves every hour). */
 interface Selection {
   tier: number
   kind: Kind
-  index: number
+  start: string
 }
 const selected = ref<Selection | null>(null)
 /** A tapped bar stays selected until another bar is chosen or it is tapped again. */
-const pinned = ref(false)
+const pin = ref<Selection | null>(null)
+const pinned = computed(() => pin.value !== null)
+/** A pointer press focuses the bar before its click: that focus is not a keyboard move. */
+let pressing = false
+
+function clearSelection(): void {
+  selected.value = null
+  pin.value = null
+}
+
+function same(a: Selection | null, b: Selection): boolean {
+  return !!a && a.tier === b.tier && a.kind === b.kind && a.start === b.start
+}
 
 function findBucket(s: Selection): AvailabilityBucket | undefined {
-  return data.value?.tiers.find((x) => x.id === s.tier)?.[s.kind][s.index]
+  return data.value?.tiers.find((x) => x.id === s.tier)?.[s.kind].find((b) => b.start === s.start)
 }
 
-function isSelected(tier: AvailabilityTier, kind: Kind, index: number): boolean {
+function isSelected(tier: AvailabilityTier, kind: Kind, b: AvailabilityBucket): boolean {
   const s = selected.value
-  return !!s && s.tier === tier.id && s.kind === kind && s.index === index
+  return !!s && s.tier === tier.id && s.kind === kind && s.start === b.start
 }
 
-function hover(tier: AvailabilityTier, kind: Kind, index: number): void {
-  if (!pinned.value) selected.value = { tier: tier.id, kind, index }
+function hover(tier: AvailabilityTier, kind: Kind, b: AvailabilityBucket): void {
+  if (!pinned.value) selected.value = { tier: tier.id, kind, start: b.start }
 }
 
 function leave(): void {
   if (!pinned.value) selected.value = null
 }
 
-function focusBar(tier: AvailabilityTier, kind: Kind, index: number): void {
-  selected.value = { tier: tier.id, kind, index }
+function press(): void {
+  pressing = true
 }
 
-function tap(tier: AvailabilityTier, kind: Kind, index: number): void {
-  if (pinned.value && isSelected(tier, kind, index)) {
-    pinned.value = false
-    selected.value = null
+function release(): void {
+  pressing = false
+}
+
+function focusBar(tier: AvailabilityTier, kind: Kind, b: AvailabilityBucket): void {
+  if (pressing) return
+  // Keyboard focus moves the details along; a pin moves with it.
+  const sel = { tier: tier.id, kind, start: b.start }
+  selected.value = sel
+  if (pin.value) pin.value = sel
+}
+
+function tap(tier: AvailabilityTier, kind: Kind, b: AvailabilityBucket): void {
+  pressing = false
+  const sel = { tier: tier.id, kind, start: b.start }
+  if (same(pin.value, sel)) {
+    clearSelection()
     return
   }
-  pinned.value = true
-  selected.value = { tier: tier.id, kind, index }
+  pin.value = sel
+  selected.value = sel
 }
 
 function detailFor(tier: AvailabilityTier): { range: string; bucket: AvailabilityBucket } | null {
   const s = selected.value
   if (!s || s.tier !== tier.id) return null
-  const bucket = tier[s.kind][s.index]
+  const bucket = tier[s.kind].find((b) => b.start === s.start)
   if (!bucket) return null
   return { range: rangeLabel(s.kind, bucket), bucket }
 }
@@ -293,19 +321,22 @@ const LEGEND: AvailabilityState[] = ['ok', 'degraded', 'major', 'no_data']
           <p class="text-xs text-ink-2">{{ t(`status.availability.${kind}`) }}</p>
           <div class="bars mt-1.5" role="group" :aria-label="`${tier.name} · ${t(`status.availability.${kind}`)}`" :data-test="`bars-${kind}`">
             <button
-              v-for="(b, i) in tier[kind]"
+              v-for="b in tier[kind]"
               :key="b.start"
               type="button"
               class="bar"
-              :class="[STATE_CLASS[b.state], { 'is-partial': b.partial, 'is-selected': isSelected(tier, kind, i) }]"
+              :class="[STATE_CLASS[b.state], { 'is-partial': b.partial, 'is-selected': isSelected(tier, kind, b) }]"
               :aria-label="barLabel(kind, b)"
-              :aria-pressed="pinned && isSelected(tier, kind, i) ? 'true' : 'false'"
+              :aria-pressed="pinned && isSelected(tier, kind, b) ? 'true' : 'false'"
               :data-state="b.state"
               :data-partial="b.partial || undefined"
               data-test="bar"
-              @mouseenter="hover(tier, kind, i)"
-              @focus="focusBar(tier, kind, i)"
-              @click="tap(tier, kind, i)"
+              @mouseenter="hover(tier, kind, b)"
+              @pointerdown="press"
+              @pointerup="release"
+              @pointercancel="release"
+              @focus="focusBar(tier, kind, b)"
+              @click="tap(tier, kind, b)"
             />
           </div>
           <p class="num mt-1 flex justify-between text-2xs text-ink-3" aria-hidden="true">
