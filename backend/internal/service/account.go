@@ -928,6 +928,12 @@ func (a *Account) IsOpenAICodexNativeRelay() bool {
 	return a.GetOpenAIUpstreamProtocol() == OpenAIUpstreamProtocolCodexNativeRelayV1
 }
 
+// IsOpenAICodexNativeImageCapable reports whether the account can serve the
+// native Codex image endpoints: directly (OAuth) or through a native relay.
+func (a *Account) IsOpenAICodexNativeImageCapable() bool {
+	return a != nil && (a.IsOpenAIOAuth() || a.IsOpenAICodexNativeRelay())
+}
+
 func (a *Account) GetOpenAIBaseURL() string {
 	if !a.IsOpenAI() {
 		return ""

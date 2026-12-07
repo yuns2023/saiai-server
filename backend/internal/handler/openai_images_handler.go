@@ -129,7 +129,7 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, endpoint string, nativeCod
 	for {
 		var selection *service.AccountSelectionResult
 		if nativeCodex {
-			selection, _, err = h.gatewayService.SelectChatGPTOAuthAccount(c.Request.Context(), apiKey.GroupID, "", model)
+			selection, _, err = h.gatewayService.SelectCodexNativeImageAccount(c.Request.Context(), apiKey.GroupID, model)
 		} else {
 			selection, _, err = h.gatewayService.SelectAccountWithScheduler(
 				c.Request.Context(), apiKey.GroupID, "", "", model, failedAccountIDs, service.OpenAIUpstreamTransportHTTPSSE)
