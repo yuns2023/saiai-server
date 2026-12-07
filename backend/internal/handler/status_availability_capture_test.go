@@ -253,3 +253,146 @@ func TestSlotStoreFailureCarriesReason(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, entry.StatusCode)
 	require.Equal(t, service.OpsErrorSourceGatewayDependency, entry.ErrorSource)
 }
+
+// A slot acquire that failed only because the client hung up (the slot
+// store call returned "context canceled") is a client disconnect: never a
+// P1, a capacity rejection or a dependency failure, on either gateway
+// handler.
+func TestConcurrencyErrorAfterClientCancel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	claude := &GatewayHandler{}
+	openai := &OpenAIGatewayHandler{}
+	for _, tc := range []struct {
+		name string
+		err  error
+		slot string
+	}{
+		{"user slot read canceled", context.Canceled, "user"},
+		{"store call canceled", &slotStoreError{err: context.Canceled}, "user"},
+		{"account slot read canceled", fmt.Errorf("acquire: %w", context.Canceled), "account"},
+	} {
+		for _, handler := range []struct {
+			name   string
+			handle func(*gin.Context, error, string)
+		}{
+			{"claude", func(c *gin.Context, err error, slot string) { claude.handleConcurrencyError(c, err, slot, false) }},
+			{"openai", func(c *gin.Context, err error, slot string) { openai.handleConcurrencyError(c, err, slot, false) }},
+		} {
+			t.Run(handler.name+"/"+tc.name, func(t *testing.T) {
+				prepareOpsLogFilterTestQueue(t)
+				// Logged only with ignore_context_canceled off.
+				repo := &opsLogFilterSettingsStub{values: map[string]string{
+					service.SettingKeyOpsAdvancedSettings: `{"ignore_context_canceled":false}`,
+				}}
+				ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+				r := gin.New()
+				r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
+					handler.handle(c, tc.err, tc.slot)
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("{}")).WithContext(ctx))
+				require.EqualValues(t, 1, OpsErrorLogEnqueuedTotal())
+				entry := (<-opsErrorLogQueue).entry
+				require.Equal(t, http.StatusTooManyRequests, entry.StatusCode)
+				require.True(t, entry.IsBusinessLimited)
+				require.Equal(t, "request", entry.ErrorPhase)
+				require.Equal(t, "P3", entry.Severity)
+				require.NotEqual(t, service.OpsErrorSourceGatewayDependency, entry.ErrorSource)
+			})
+		}
+	}
+}
+
+// Not client cancels although the client is gone by classification time:
+// a slot store failure, a ping write error and a deadline keep the
+// classification they had before (with the cancel filter on, the row stays).
+func TestConcurrencyErrorClientGoneButOtherCause(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	claude := &GatewayHandler{}
+	for _, tc := range []struct {
+		name  string
+		err   error
+		slot  string
+		phase string
+	}{
+		{"store refused", &slotStoreError{err: errors.New("redis: connection refused")}, "account", "routing"},
+		{"ping write to gone client", errors.New("write: broken pipe"), "user", "request"},
+		{"deadline", context.DeadlineExceeded, "user", "request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prepareOpsLogFilterTestQueue(t)
+			repo := &opsLogFilterSettingsStub{values: map[string]string{
+				service.SettingKeyOpsAdvancedSettings: `{"ignore_context_canceled":true}`,
+			}}
+			ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			r := gin.New()
+			r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
+				claude.handleConcurrencyError(c, tc.err, tc.slot, false)
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("{}")).WithContext(ctx))
+			require.EqualValues(t, 1, OpsErrorLogEnqueuedTotal())
+			entry := (<-opsErrorLogQueue).entry
+			require.False(t, entry.IsBusinessLimited)
+			require.Equal(t, tc.phase, entry.ErrorPhase)
+		})
+	}
+}
+
+// A real upstream failure recorded before failover keeps the row even when
+// the next account's slot acquire is then canceled by the client.
+func TestConcurrencyClientCancelAfterUpstreamFailureKept(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &OpenAIGatewayHandler{}
+	for _, message := range []string{"upstream overloaded", "proxy: context canceled"} {
+		for _, ignore := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/ignore=%v", message, ignore), func(t *testing.T) {
+				prepareOpsLogFilterTestQueue(t)
+				repo := &opsLogFilterSettingsStub{values: map[string]string{
+					service.SettingKeyOpsAdvancedSettings: fmt.Sprintf(`{"ignore_context_canceled":%v}`, ignore),
+				}}
+				ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+				r := gin.New()
+				r.POST("/v1/responses", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
+					c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{{Platform: "openai", AccountID: 7, UpstreamStatusCode: 503, Kind: "failover", Message: message}})
+					h.handleConcurrencyError(c, context.Canceled, "account", false)
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader("{}")).WithContext(ctx))
+				require.EqualValues(t, 1, OpsErrorLogEnqueuedTotal())
+				entry := (<-opsErrorLogQueue).entry
+				require.False(t, entry.IsBusinessLimited)
+			})
+		}
+	}
+}
+
+// With the request still live, a non-limit acquire error keeps its old
+// classification: the marker needs the client to be gone.
+func TestConcurrencyErrorLiveRequestNotClientCanceled(t *testing.T) {
+	h := &OpenAIGatewayHandler{}
+	entry := serveOpsMarked(t, func(c *gin.Context) { h.handleConcurrencyError(c, context.Canceled, "user", false) })
+	require.False(t, entry.IsBusinessLimited)
+}
+
+// ignore_context_canceled on drops the row.
+func TestConcurrencyErrorAfterClientCancelSkipped(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prepareOpsLogFilterTestQueue(t)
+	repo := &opsLogFilterSettingsStub{values: map[string]string{
+		service.SettingKeyOpsAdvancedSettings: `{"ignore_context_canceled":true}`,
+	}}
+	ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := &OpenAIGatewayHandler{}
+	r := gin.New()
+	r.POST("/v1/responses", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
+		h.handleConcurrencyError(c, context.Canceled, "user", false)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader("{}")).WithContext(ctx))
+	require.EqualValues(t, 0, OpsErrorLogEnqueuedTotal())
+}

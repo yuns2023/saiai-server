@@ -983,7 +983,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		}
 
 		// Skip logging if the error should be filtered based on settings
-		if shouldSkipOpsErrorLog(settingsCtx, ops, parsed.Message, string(body), c.Request.URL.Path, localAuthReason, opsClientCanceledUpstream(c)) {
+		if shouldSkipOpsErrorLog(settingsCtx, ops, parsed.Message, string(body), c.Request.URL.Path, localAuthReason, opsClientCanceledUpstream(c) || opsClientCanceledLocal(c)) {
 			return
 		}
 
@@ -1028,6 +1028,12 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		if service.IsOpsUserLimit(c) {
 			// The gateway rejected the request for the user's or Key's own
 			// concurrency, limit or quota (see service.OpsUserLimitKey).
+			phase = "request"
+			isBusinessLimited = true
+		}
+		if opsClientCanceledLocal(c) {
+			// Logged only with ignore_context_canceled off: the client hung up
+			// before the gateway answered (see service.OpsClientCanceledKey).
 			phase = "request"
 			isBusinessLimited = true
 		}
@@ -1708,6 +1714,28 @@ func opsClientCanceledUpstream(c *gin.Context) bool {
 		if events, ok := v.([]*service.OpsUpstreamErrorEvent); ok {
 			for _, event := range events {
 				if event != nil && !strings.Contains(strings.ToLower(event.Message), opsErrContextCanceled) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// opsClientCanceledLocal reports a gateway rejection marked as written only
+// because the client hung up (service.OpsClientCanceledKey), provided no
+// real upstream failure was recorded earlier in the request: a 503 before
+// failover followed by a canceled slot acquire on the next account keeps its
+// row and classification. An event with an upstream HTTP status is a real
+// answer whatever its message says.
+func opsClientCanceledLocal(c *gin.Context) bool {
+	if !service.IsOpsClientCanceled(c) {
+		return false
+	}
+	if v, ok := c.Get(service.OpsUpstreamErrorsKey); ok {
+		if events, ok := v.([]*service.OpsUpstreamErrorEvent); ok {
+			for _, event := range events {
+				if event != nil && (event.UpstreamStatusCode > 0 || !strings.Contains(strings.ToLower(event.Message), opsErrContextCanceled)) {
 					return false
 				}
 			}
