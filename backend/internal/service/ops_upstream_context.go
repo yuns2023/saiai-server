@@ -61,6 +61,14 @@ const (
 	// instead of reading the 429 rate_limit_error as an upstream limit.
 	OpsRoutingRateLimitedKey = "ops_routing_rate_limited"
 
+	// OpsClientCanceledKey marks a gateway rejection written only because the
+	// client had already hung up (for example while its concurrency slot was
+	// being acquired): the 429 "Concurrency limit exceeded" answer reaches
+	// nobody and no limit was reached. Ops treats it like any other client
+	// disconnect (skipped under ignore_context_canceled, otherwise a request
+	// phase business limit outside the SLA and the public availability).
+	OpsClientCanceledKey = "ops_client_canceled"
+
 	// Success request-body capture is opt-in and API-key scoped. When enabled,
 	// gateway services may attach a sanitized snapshot of the final upstream
 	// request for post-rewrite debugging.
@@ -639,6 +647,23 @@ func MarkOpsUserLimit(c *gin.Context) {
 	if c != nil {
 		c.Set(OpsUserLimitKey, true)
 	}
+}
+
+// MarkOpsClientCanceled sets OpsClientCanceledKey on c (see there).
+func MarkOpsClientCanceled(c *gin.Context) {
+	if c != nil {
+		c.Set(OpsClientCanceledKey, true)
+	}
+}
+
+// IsOpsClientCanceled reports whether MarkOpsClientCanceled was called on c.
+func IsOpsClientCanceled(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	v, ok := c.Get(OpsClientCanceledKey)
+	marked, _ := v.(bool)
+	return ok && marked
 }
 
 // MarkOpsRoutingRateLimited sets OpsRoutingRateLimitedKey on c (see there).

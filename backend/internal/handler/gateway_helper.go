@@ -167,6 +167,14 @@ func concurrencyLimitSlotType(err error, fallback string) string {
 func markOpsUserConcurrency(c *gin.Context, err error, slotType string) {
 	var concurrencyErr *ConcurrencyError
 	if !errors.As(err, &concurrencyErr) {
+		// The acquire call itself returned the cancellation of a request the
+		// client hung up on: no limit was reached and the slot store did not
+		// fail, so Ops records a client disconnect. A store failure (even one
+		// that coincides with the hang-up), a ping write error or a deadline
+		// keeps its classification.
+		if errors.Is(err, context.Canceled) && c != nil && c.Request != nil && errors.Is(c.Request.Context().Err(), context.Canceled) {
+			service.MarkOpsClientCanceled(c)
+		}
 		return
 	}
 	switch concurrencyLimitSlotType(err, slotType) {
