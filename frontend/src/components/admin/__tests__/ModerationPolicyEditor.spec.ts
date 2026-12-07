@@ -51,6 +51,18 @@ describe('ModerationPolicyEditor', () => {
   await wrapper.setProps({ modelValue: policy })
   expect((wrapper.get('[data-testid="moderation-scope"]').element as HTMLSelectElement).value).toBe('full')
  })
+ it('defaults the prefilter off and sends an explicit empty string to turn it off again', async () => {
+  const base = { rules_version: 'jev-expanded-v1', audit_categories: ['PII'], enforcement_categories: ['PII'], thresholds: { PII: 95 } }
+  const wrapper = mount(ModerationPolicyEditor, { props: { modelValue: base as any, legacyCategories: [], minConfidence: 90 } })
+  await flushPromises()
+  expect((wrapper.get('[data-testid="moderation-prefilter"]').element as HTMLSelectElement).value).toBe('')
+  await wrapper.get('[data-testid="moderation-prefilter"]').setValue('block')
+  const blocked = wrapper.emitted('update:modelValue')![0][0] as any
+  expect(blocked).toEqual({ ...base, prefilter_mode: 'block' })
+  await wrapper.setProps({ modelValue: blocked })
+  await wrapper.get('[data-testid="moderation-prefilter"]').setValue('')
+  expect((wrapper.emitted('update:modelValue')![1][0] as any).prefilter_mode).toBe('')
+ })
  it('preserves policy on catalog failure and offers retry', async () => {
   mocks.get.mockRejectedValueOnce(new Error('TEST_ONLY'))
   const wrapper = mount(ModerationPolicyEditor, { props: { legacyCategories: [], minConfidence: 90 } })

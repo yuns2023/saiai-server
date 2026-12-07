@@ -1695,6 +1695,12 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		if policy.InputScope == "" && group.InputModerationPolicy != nil {
 			policy.InputScope = group.InputModerationPolicy.InputScope
 		}
+		// Same for prefilter_mode: omitted keeps the stored value, an explicit
+		// "" turns the prefilter off.
+		if policy.PrefilterMode == nil && group.InputModerationPolicy != nil && group.InputModerationPolicy.PrefilterMode != nil {
+			mode := *group.InputModerationPolicy.PrefilterMode
+			policy.PrefilterMode = &mode
+		}
 		group.InputModerationPolicy = &policy
 	}
 	if input.InputModerationMinConfidence != nil {

@@ -16,6 +16,14 @@
         </select>
       </label>
       <p class="input-hint">{{ t('admin.groups.inputModeration.policy.scopeHint') }}</p>
+      <label class="input-label">{{ t('admin.groups.inputModeration.policy.prefilter') }}
+        <select :value="prefilterMode" class="input mt-1" data-testid="moderation-prefilter" @change="changePrefilter(($event.target as HTMLSelectElement).value)">
+          <option value="">{{ t('admin.groups.inputModeration.policy.prefilterOff') }}</option>
+          <option value="observe">{{ t('admin.groups.inputModeration.policy.prefilterObserve') }}</option>
+          <option value="block">{{ t('admin.groups.inputModeration.policy.prefilterBlock') }}</option>
+        </select>
+      </label>
+      <p class="input-hint">{{ t('admin.groups.inputModeration.policy.prefilterHint') }}</p>
       <p v-if="unsupportedLegacy.length" class="text-sm text-amber-700">{{ t('admin.groups.inputModeration.policy.unsupported') }} {{ unsupportedLegacy.join(', ') }}</p>
       <div class="overflow-x-auto">
         <table class="w-full text-left text-sm">
@@ -47,6 +55,7 @@ const catalog = ref<Awaited<ReturnType<typeof getJevCategories>>>()
 const loadFailed = ref(false)
 const version = computed(() => props.modelValue?.rules_version ?? catalog.value?.legacy_version)
 const scope = computed(() => props.modelValue?.input_scope === 'full' ? 'full' : 'user_input')
+const prefilterMode = computed(() => props.modelValue?.prefilter_mode === 'observe' || props.modelValue?.prefilter_mode === 'block' ? props.modelValue.prefilter_mode : '')
 const visibleCategories = computed(() => catalog.value?.categories.filter(c => version.value === catalog.value?.expanded_version || c.legacy) ?? [])
 const unsupportedLegacy = computed(() => props.modelValue ? [] : props.legacyCategories.filter(id => !catalog.value?.categories.some(c => c.legacy && c.id.toLowerCase() === id.toLowerCase())))
 function audited(id: string) { return props.modelValue ? (props.modelValue.audit_categories ?? []).includes(id) : !!catalog.value?.categories.find(c => c.id === id)?.legacy }
@@ -68,6 +77,12 @@ function changeVersion(value: string) {
 function changeScope(value: string) {
   const p = current()
   p.input_scope = value === 'full' ? 'full' : 'user_input'
+  emit('update:modelValue', p)
+}
+function changePrefilter(value: string) {
+  const p = current()
+  // An explicit empty string turns the prefilter off; omitting the key would keep the stored mode.
+  p.prefilter_mode = value === 'observe' || value === 'block' ? value : ''
   emit('update:modelValue', p)
 }
 function toggleAudit(id: string) {

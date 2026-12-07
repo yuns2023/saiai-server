@@ -464,6 +464,53 @@ func (h *GatewayHandler) clearSuccessOnlyStickyOnFailure(ctx context.Context, gr
 	}
 }
 
+// rejectByInputPrefilter runs the local synchronous jailbreak prefilter before
+// the request is forwarded. It returns true when the response was written.
+// Any internal failure lets the request through.
+func (h *GatewayHandler) rejectByInputPrefilter(c *gin.Context, apiKey *service.APIKey, parsed *service.ParsedRequest, streamStarted bool) bool {
+	if h == nil || h.inputModerationService == nil || c == nil || c.Request == nil ||
+		apiKey == nil || apiKey.User == nil || apiKey.Group == nil || apiKey.GroupID == nil ||
+		service.PrefilterModeForGroup(apiKey.Group) == "" || !h.inputModerationService.EnabledForGroup(apiKey.Group) ||
+		apiKey.User.IsAdmin() || apiKey.User.IsTrusted {
+		// Exempt per the auth snapshot: skip extraction (the service re-reads
+		// the user before any rejection anyway).
+		return false
+	}
+	text, _ := service.ExtractAnthropicModerationInput(parsed)
+	requestID, _ := c.Request.Context().Value(ctxkey.RequestID).(string)
+	deviceRef := ""
+	if parsed != nil {
+		if identity := service.ParseMetadataUserID(strings.TrimSpace(parsed.MetadataUserID)); identity != nil {
+			deviceRef = service.ClaudeDeviceLogRef(identity.DeviceID)
+		}
+	}
+	decision := h.inputModerationService.EvaluatePrefilter(c.Request.Context(), service.InputModerationTask{
+		RequestID: strings.TrimSpace(requestID),
+		UserID:    apiKey.UserID,
+		Username:  strings.TrimSpace(apiKey.User.Username),
+		DeviceRef: deviceRef,
+		APIKeyID:  apiKey.ID,
+		GroupID:   *apiKey.GroupID,
+		Text:      text,
+	}, apiKey.Group, apiKey.User)
+	if !decision.Reject {
+		return false
+	}
+	markInputPrefilterRejection(c, streamStarted)
+	h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.InputPrefilterRefusalMessage, streamStarted)
+	return true
+}
+
+// markInputPrefilterRejection prepares a prefilter rejection: the same
+// request is rejected again on retry, and Ops records the rejection as the
+// user's own business limit (P3), not a service fault.
+func markInputPrefilterRejection(c *gin.Context, streamStarted bool) {
+	if !streamStarted && !c.Writer.Written() {
+		c.Header("x-should-retry", "false")
+	}
+	service.MarkOpsUserLimit(c)
+}
+
 func (h *GatewayHandler) submitInputModeration(c *gin.Context, apiKey *service.APIKey, parsed *service.ParsedRequest) {
 	if h == nil || h.inputModerationService == nil || c == nil || c.Request == nil ||
 		apiKey == nil || apiKey.User == nil || apiKey.Group == nil || apiKey.GroupID == nil ||
@@ -659,6 +706,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			return
 		}
 		h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", err.Error(), streamStarted)
+		return
+	}
+	if h.rejectByInputPrefilter(c, apiKey, parsedReq, streamStarted) {
 		return
 	}
 	h.submitInputModeration(c, apiKey, parsedReq)
@@ -2748,6 +2798,9 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 			return
 		}
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	if h.rejectByInputPrefilter(c, apiKey, parsedReq, false) {
 		return
 	}
 	h.submitInputModeration(c, apiKey, parsedReq)
