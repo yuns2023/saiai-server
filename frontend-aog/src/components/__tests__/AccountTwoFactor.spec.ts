@@ -265,4 +265,17 @@ describe('AccountTwoFactor', () => {
     expect(api.status).toHaveBeenCalledTimes(2)
     expect(second.get('[data-testid=totp-state]').text()).toBe('Off')
   })
+
+  it('re-reads the method when sending a code says email codes are off', async () => {
+    api.status.mockResolvedValue(off)
+    api.verificationMethod.mockResolvedValueOnce({ method: 'email' }).mockResolvedValueOnce({ method: 'password' })
+    api.sendCode.mockRejectedValue({ status: 400, reason: 'EMAIL_VERIFY_NOT_ENABLED', message: 'off' })
+    const w = await mountCard()
+    await button(w, 'Turn on').trigger('click')
+    await button(w, 'Send code').trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('just changed. Start again.')
+    await button(w, 'Turn on').trigger('click')
+    expect(w.find('input[type=password]').exists()).toBe(true)
+  })
 })

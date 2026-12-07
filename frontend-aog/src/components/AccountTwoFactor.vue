@@ -163,6 +163,9 @@ async function reread(message = ''): Promise<void> {
   if (alive) error.value = message
 }
 
+/** Reasons that mean the account, the site switch or the verification method changed elsewhere. */
+const CHANGED_ELSEWHERE = ['TOTP_NOT_ENABLED', 'TOTP_ALREADY_ENABLED', 'TOTP_NOT_SETUP', 'VERIFY_CODE_REQUIRED', 'PASSWORD_REQUIRED', 'EMAIL_VERIFY_NOT_ENABLED']
+
 async function sendCode(): Promise<void> {
   if (busy.value || resendLeft.value > 0) return
   busy.value = true
@@ -178,14 +181,17 @@ async function sendCode(): Promise<void> {
     now.value = Date.now()
     app.notify('ok', t('account.totp.codeSent'))
   } catch (e) {
-    if (alive) error.value = errorText(e)
+    if (!alive) return
+    if (CHANGED_ELSEWHERE.includes(reasonOf(e))) {
+      busy.value = false
+      await reread(errorText(e))
+      return
+    }
+    error.value = errorText(e)
   } finally {
     busy.value = false
   }
 }
-
-/** Reasons that mean the account, the site switch or the verification method changed elsewhere. */
-const CHANGED_ELSEWHERE = ['TOTP_NOT_ENABLED', 'TOTP_ALREADY_ENABLED', 'TOTP_NOT_SETUP', 'VERIFY_CODE_REQUIRED', 'PASSWORD_REQUIRED', 'EMAIL_VERIFY_NOT_ENABLED']
 
 async function submitProof(): Promise<void> {
   const f = flow.value
