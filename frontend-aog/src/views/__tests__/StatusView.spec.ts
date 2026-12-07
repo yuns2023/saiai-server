@@ -45,7 +45,7 @@ function mountStatus() {
   const pinia = createPinia()
   setActivePinia(pinia)
   useAppStore().settings = { site_name: 'CCYou.dev' } as PublicSettings
-  return mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
+  return mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub, StatusAvailability: true } } })
 }
 
 const chips = (w: ReturnType<typeof mountStatus>) => w.findAll('[data-test="chip"]').map((c) => [c.attributes('data-state'), c.text()])
@@ -155,7 +155,7 @@ describe('StatusView', () => {
     const auth = useAuthStore()
     auth.token = 'tok'
     auth.user = { id: 1, email: 'a@b.c' } as User
-    mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
+    mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub, StatusAvailability: true } } })
     await flushPromises()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
@@ -422,10 +422,11 @@ describe('StatusView availability section', () => {
     return { w, fetchByUrl }
   }
 
-  it('is not read when the public settings have no status page', async () => {
+  it('is probed once /status answers, even when the page was opened before the status page was switched on', async () => {
     const { w, fetchByUrl } = mountWith({})
     await flushPromises()
-    expect(fetchByUrl.mock.calls.map((c) => c[0])).toEqual([expect.stringMatching(/\/status$/)])
+    await flushPromises()
+    expect(fetchByUrl.mock.calls.some((c) => String(c[0]).endsWith('/status/availability'))).toBe(true)
     expect(w.find('[data-test="availability"]').exists()).toBe(false)
     w.unmount()
   })
