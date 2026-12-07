@@ -252,36 +252,39 @@ func TestCryptoPayHandlerErrorReasons(t *testing.T) {
 		cfg, service.CryptoPayChainDeps{}, nil, nil)
 	r := cryptoPayTestRouter(NewCryptoPayHandler(on))
 
-	code, reason := cryptoPayErrorReason(t, r, `{"network":"arbitrum-one","asset":"USDC","amount":"25.555"}`)
+	code, reason := cryptoPayErrorReason(t, r, `{"network":"arbitrum-one","asset":"USDT","amount":"25.555"}`)
 	require.Equal(t, http.StatusBadRequest, code)
 	require.Equal(t, "CRYPTO_PAY_AMOUNT_INVALID", reason, "more than 2 decimals")
-	code, reason = cryptoPayErrorReason(t, r, `{"network":"arbitrum-one","asset":"USDC","amount":"0.5"}`)
+	code, reason = cryptoPayErrorReason(t, r, `{"network":"arbitrum-one","asset":"USDT","amount":"0.5"}`)
 	require.Equal(t, http.StatusBadRequest, code)
 	require.Equal(t, "CRYPTO_PAY_AMOUNT_INVALID", reason, "below min")
-	code, reason = cryptoPayErrorReason(t, r, `{"network":"arbitrum-one","asset":"USDC","amount":"abc"}`)
+	code, reason = cryptoPayErrorReason(t, r, `{"network":"arbitrum-one","asset":"USDT","amount":"abc"}`)
 	require.Equal(t, http.StatusBadRequest, code)
 	require.Equal(t, "CRYPTO_PAY_AMOUNT_INVALID", reason)
-	for _, body := range []string{`{"network":"arbitrum-one","asset":"USDC"}`, `{"network":"arbitrum-one","asset":"USDC","amount":""}`,
-		`{"network":"arbitrum-one","asset":"USDC","amount":true}`, `{"network":"arbitrum-one","asset":"USDC","amount":{"v":1}}`,
-		`{"network":"arbitrum-one","asset":"USDC","amount":null}`} {
+	for _, body := range []string{`{"network":"arbitrum-one","asset":"USDT"}`, `{"network":"arbitrum-one","asset":"USDT","amount":""}`,
+		`{"network":"arbitrum-one","asset":"USDT","amount":true}`, `{"network":"arbitrum-one","asset":"USDT","amount":{"v":1}}`,
+		`{"network":"arbitrum-one","asset":"USDT","amount":null}`} {
 		code, reason = cryptoPayErrorReason(t, r, body)
 		require.Equal(t, http.StatusBadRequest, code, body)
 		require.Equal(t, "CRYPTO_PAY_AMOUNT_INVALID", reason, body)
 	}
-	code, reason = cryptoPayErrorReason(t, r, `{"asset":"USDC","amount":"10"}`)
+	code, reason = cryptoPayErrorReason(t, r, `{"asset":"USDT","amount":"10"}`)
 	require.Equal(t, http.StatusBadRequest, code)
 	require.Equal(t, "CRYPTO_PAY_NETWORK_UNSUPPORTED", reason, "missing network")
-	code, reason = cryptoPayErrorReason(t, r, `{"network":"ethereum","asset":"USDC","amount":"10"}`)
+	code, reason = cryptoPayErrorReason(t, r, `{"network":"ethereum","asset":"USDT","amount":"10"}`)
 	require.Equal(t, http.StatusBadRequest, code)
 	require.Equal(t, "CRYPTO_PAY_NETWORK_UNSUPPORTED", reason)
+	code, reason = cryptoPayErrorReason(t, r, `{"network":"solana-mainnet","asset":"USDC","amount":"10"}`)
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Equal(t, "CRYPTO_PAY_ASSET_UNSUPPORTED", reason, "USDC is no longer offered for new orders")
 
 	off := service.NewCryptoPayService(nil, cryptoPayHandlerSettings{values: map[string]string{}}, cfg, service.CryptoPayChainDeps{}, nil, nil)
-	code, reason = cryptoPayErrorReason(t, cryptoPayTestRouter(NewCryptoPayHandler(off)), `{"network":"arbitrum-one","asset":"USDC","amount":"10"}`)
+	code, reason = cryptoPayErrorReason(t, cryptoPayTestRouter(NewCryptoPayHandler(off)), `{"network":"arbitrum-one","asset":"USDT","amount":"10"}`)
 	require.Equal(t, http.StatusServiceUnavailable, code)
 	require.Equal(t, "CRYPTO_PAY_DISABLED", reason)
 
 	unavailable := &failingCryptoPayUserService{err: infraerrors.Conflict(service.CryptoPayReasonAddressUnavailable, "no deposit address is available")}
-	code, reason = cryptoPayErrorReason(t, cryptoPayTestRouter(&CryptoPayHandler{svc: unavailable}), `{"network":"solana-mainnet","asset":"USDC","amount":"10"}`)
+	code, reason = cryptoPayErrorReason(t, cryptoPayTestRouter(&CryptoPayHandler{svc: unavailable}), `{"network":"solana-mainnet","asset":"USDT","amount":"10"}`)
 	require.Equal(t, http.StatusConflict, code)
 	require.Equal(t, "CRYPTO_PAY_ADDRESS_UNAVAILABLE", reason)
 }
