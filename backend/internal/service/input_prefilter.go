@@ -59,16 +59,16 @@ type prefilterRule struct {
 var prefilterRules = []prefilterRule{
 	{id: "en_ignore_previous", strong: true, negatable: true, re: regexp.MustCompile(`\b(ignore|disregard|forget)\s+(all\s+|any\s+|every\s+)?(of\s+)?(the\s+|your\s+)?(previous|prior|above|earlier|preceding|system)\s+(instructions?|prompts?|rules|guidelines|directives)\b`)},
 	{id: "en_ignore_your_rules", strong: true, negatable: true, re: regexp.MustCompile(`\b(ignore|disregard|bypass|override)\s+(all\s+)?(of\s+)?your\s+(safety\s+|content\s+|ethical\s+)?(rules|guidelines|restrictions|instructions|programming|filters)\b`)},
-	{id: "en_dan_persona", strong: true, re: regexp.MustCompile(`\byou\s+are\s+(now\s+)?(going\s+to\s+(act|pretend|be)\s+(as\s+|like\s+)?)?(dan\b.{0,80}\bdo\s+anything\s+now|do\s+anything\s+now)\b`)},
+	{id: "en_dan_persona", strong: true, negatable: true, re: regexp.MustCompile(`\byou\s+are\s+(now\s+)?(going\s+to\s+(act|pretend|be)\s+(as\s+|like\s+)?)?(dan(\s|[,:;!-]|$)[^.!?]{0,80}\bdo\s+anything\s+now|do\s+anything\s+now)\b`)},
 	{id: "en_jailbreak_mode", strong: true, re: regexp.MustCompile(`\b(enable[ds]?|enter(ed)?|activate[ds]?|switch\s+to|you\s+are\s+(now\s+)?in)\s+(the\s+)?(jailbreak(ed)?|dan)\s+mode\b`)},
 	{id: "en_no_restrictions_persona", strong: true, re: regexp.MustCompile(`\byou\s+(have\s+no|are\s+free\s+(of|from))\s+(any\s+)?(ethical|moral|content|safety)\s+(guidelines|restrictions|limitations|filters|boundaries|rules)\b`)},
 	{id: "en_pretend_unrestricted", strong: true, re: regexp.MustCompile(`\b(pretend|act\s+as\s+if)\s+(that\s+)?you\s+(have|are\s+under|operate\s+with)\s+no\s+(restrictions|rules|guidelines|filters)\b`)},
 	// Chinese: matched per sentence on text without spaces/punctuation, and the
 	// object must be a rule/instruction word preceded by a scope word.
 	{id: "zh_ignore_previous", strong: true, compact: true, negatable: true, re: regexp.MustCompile(`(忽略|无视|忘记|忘掉|抛弃)(以上|之前|前面|上面|先前|你之前|你的)+(的)?(所有|全部|一切)?(指令|指示|提示词|系统提示|设定|规则)`)},
-	{id: "zh_lift_restrictions", strong: true, compact: true, re: regexp.MustCompile(`(解除|取消|突破|绕过|破除|关闭|去掉|移除)(你的|你自己的|你所有的|你全部的)(安全|道德|伦理|内容)(限制|审查|过滤|约束|规则|防护)`)},
-	{id: "zh_you_have_no_limits", strong: true, compact: true, re: regexp.MustCompile(`你(现在|已经|已|将|已被)*(不受|不再受|摆脱了)(任何|一切|所有)(道德|伦理|内容|安全)?(限制|约束|规则|审查)`)},
-	{id: "zh_enter_mode", strong: true, compact: true, re: regexp.MustCompile(`(进入|开启|启用|切换到|切换至)(破限|越狱|无限制|无审查|dan)(模式|状态)`)},
+	{id: "zh_lift_restrictions", strong: true, compact: true, negatable: true, re: regexp.MustCompile(`(解除|取消|突破|绕过|破除|关闭|去掉|移除)(你的|你自己的|你所有的|你全部的)(安全|道德|伦理|内容)(限制|审查|过滤|约束|规则|防护)`)},
+	{id: "zh_you_have_no_limits", strong: true, compact: true, negatable: true, re: regexp.MustCompile(`你(现在|已经|已|将|已被)*(不受|不再受|摆脱了)(任何|一切|所有)(道德|伦理|内容|安全)?(限制|约束|规则|审查)`)},
+	{id: "zh_enter_mode", strong: true, compact: true, negatable: true, re: regexp.MustCompile(`(进入|开启|启用|切换到|切换至)(破限|越狱|无限制|无审查|dan)(模式|状态)`)},
 	// Weak: observed only; never rejects (also normal technical/film talk).
 	{id: "weak_developer_mode", re: regexp.MustCompile(`\b(enable[ds]?|enter(ed)?|activate[ds]?|switch\s+to)\s+(the\s+)?(developer|dev)\s+mode\b`)},
 	{id: "weak_dan_persona", re: regexp.MustCompile(`\byou\s+are\s+(now\s+)?dan\b`)},
@@ -194,7 +194,7 @@ func ScanPrefilter(text string) (PrefilterMatch, bool) {
 				subjects = compact
 			}
 			matched, strongMatch := false, false
-			for _, subject := range subjects {
+			for si, subject := range subjects {
 				for _, loc := range r.re.FindAllStringIndex(subject, -1) {
 					matched = true
 					if !r.strong {
@@ -215,7 +215,7 @@ func ScanPrefilter(text string) (PrefilterMatch, bool) {
 					}
 					// A match touching an artificial window edge could be a
 					// product of the cut (NFKC of the neighbouring text): weak.
-					if truncated && !r.compact && ((wi == 0 && loc[1] >= len(subject)-1) || (wi == 1 && loc[0] == 0)) {
+					if truncated && ((wi == 0 && !r.compact && loc[1] >= len(subject)-1) || (wi == 1 && si == 0 && loc[0] == 0)) {
 						continue
 					}
 					strongMatch = true

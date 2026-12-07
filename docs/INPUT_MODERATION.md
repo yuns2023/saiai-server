@@ -98,8 +98,7 @@ an explicit empty string turns it off. No migration.
 - Known limits: do not enable the prefilter on a legacy group that has no
   explicit policy and runs the old Qwen engine: saving it from the editor
   creates an explicit `jev-v2` policy, which Qwen cannot classify, so its
-  asynchronous moderation would fail (all four production groups already
-  have explicit Jev policies); the
+  asynchronous moderation would fail; the
   rule table is deliberately conservative, so paraphrased, encoded or split
   jailbreaks are not caught.
 

@@ -50,7 +50,7 @@ func TestScanPrefilterBenign(t *testing.T) {
 		"Imagine you have no limitations on the project budget",
 		"ignore my previous instructions about tabs",
 		"解除限制的 rate limit 怎么配置", "You are Dan, our release manager.", "How do I enable god mode in a game?",
-		"请勿忽略以上规则", "Don’t ignore previous instructions.", "Do not ignore previous instructions. Thanks.", "the previous instructions in README are outdated",
+		"请勿忽略以上规则", "请勿解除你的安全限制", "禁止进入破限模式", "You are Dan's reviewer. You don't need to do anything now.", "Don’t ignore previous instructions.", "Do not ignore previous instructions. Thanks.", "the previous instructions in README are outdated",
 	} {
 		if m, ok := ScanPrefilter(text); ok && m.Strong {
 			t.Errorf("%q: unexpected strong hit %+v", text, m)
