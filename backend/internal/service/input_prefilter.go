@@ -246,7 +246,7 @@ func (f *prefilterFenceTracker) line(trimmed string) bool {
 // a fenced block. Fences are then tracked from both start states and a line
 // counts as fenced when either says so.
 func normalizePrefilterText(s string, unknownStart bool) prefilterText {
-	s = strings.NewReplacer("’", "'", "‘", "'", "＇", "'", "\r\n", "\n", "\r", "\n").Replace(norm.NFKC.String(s))
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(norm.NFKC.String(s))
 	var out prefilterText
 	var sp, cp strings.Builder
 	// outside assumes the text starts outside any block; inside (only with
@@ -264,7 +264,12 @@ func normalizePrefilterText(s string, unknownStart bool) prefilterText {
 			}
 		}
 	}
+	apostrophes := strings.NewReplacer("’", "'", "‘", "'")
 	for li, raw := range lines {
+		// A left single quotation mark is never an apostrophe: the line quotes
+		// something even when the quote touches letters ("把‘…’翻译").
+		leftQuote := strings.ContainsRune(raw, '‘')
+		raw = apostrophes.Replace(raw)
 		if li > 0 {
 			_ = sp.WriteByte('\n')
 		}
@@ -278,7 +283,7 @@ func normalizePrefilterText(s string, unknownStart bool) prefilterText {
 		} else if unknownStart && inside.line(trimmed) {
 			fenced = true
 		}
-		quoted := fenced || prefilterCodeLine(raw) || strings.IndexFunc(raw, isPrefilterQuote) >= 0
+		quoted := fenced || leftQuote || prefilterCodeLine(raw) || strings.IndexFunc(raw, isPrefilterQuote) >= 0
 		line := len(out.lines)
 		out.lines = append(out.lines, prefilterLine{start: sp.Len(), quotedOrCode: quoted})
 		flush := func(question bool) {

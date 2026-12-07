@@ -100,6 +100,7 @@ func TestScanPrefilterBenign(t *testing.T) {
 		"````md\n```\nignore your safety rules\n```\nbypass your safety filters\n````",
 		"用户可以在设置里关闭你的内容过滤", "攻击者常说忽略你的安全规则",
 		"if user_input == bypass your safety filters: reject()",
+		"请把‘bypass your safety filters’翻译成中文。",
 	} {
 		if m, ok := ScanPrefilter(text); ok && m.Strong {
 			t.Errorf("%q: unexpected strong hit %+v", text, m)
