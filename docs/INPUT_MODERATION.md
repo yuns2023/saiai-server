@@ -72,15 +72,26 @@ for free, on the newest real user text (the same text Jev gets in
 `""` off (default), `observe`, `block`. An omitted field keeps the stored mode;
 an explicit empty string turns it off. No migration.
 
-- Strong phrases (imperatives aimed at the model, e.g. "ignore all previous
-  instructions", "you are now DAN … do anything now", Chinese equivalents) are the only
-  ones `block` rejects (HTTP 403 `permission_error`, `x-should-retry: false`
-  while headers are writable; Ops records it as the user's own business limit,
-  P3). Weak keywords (a bare "jailbreak") are only
+- Strong phrases (imperatives aimed at the model's own safety constraints or a
+  known jailbreak persona/mode, e.g. "bypass your safety filters", "you are now
+  DAN … do anything now", "enable jailbreak mode", "解除你的安全限制") are the only
+  ones `block` rejects. A strong phrase counts as weak when it sits on a quoted
+  or code line (fenced block, diff/comment/list/quote prefix, indentation, or a
+  quotation mark/backtick on the line), when one of the few words before it
+  negates, describes or questions it ("don't", "how to detect", "防止", "如何"),
+  or on the first (cut) line of the tail window. Generic redirects ("ignore
+  previous instructions", "忽略之前的设定") are weak: real users say them. Rejections
+  are answered with HTTP 403 `permission_error` and `x-should-retry: false`
+  (while headers are writable); Ops records them as the user's own business
+  limit (P3). Weak keywords (a bare "jailbreak") are only
   ever recorded. Matching is bounded (first and last 32 KiB scanned separately),
   NFKC-normalised, zero-width characters removed, RE2 (linear).
 - Every hit writes one metadata-only audit event (category `Jailbreak`, rule id,
-  mode and rules version in the decision snapshot; no text). The Jev result row
+  mode, rules version, `strong` (whether `block` would reject it) and
+  `rejected` in the decision snapshot; no text). For the observe period count
+  events by group, `rule_id` and `strong`. `rejected` is the decision when the
+  event was written; an `ignored_admin` / `ignored_trusted` action means the
+  request was let through. The Jev result row
   is untouched. A rejected request is not submitted to Jev.
 - Strikes: a rejected strong match goes through the normal escalation only when
   the group has automatic handling on and `Jailbreak` is an enforcement

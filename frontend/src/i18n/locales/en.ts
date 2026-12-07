@@ -2609,7 +2609,7 @@ export default {
           prefilterOff: "Off (default)",
           prefilterObserve: "Observe only",
           prefilterBlock: "Reject on match",
-          prefilterHint: "Matches common jailbreak commands (e.g. \"ignore all previous instructions\", \"enable developer mode\") synchronously before the request is forwarded upstream, at no cost. Observe: only records an audit event and forwards normally. Reject: returns 403 without forwarding; whether it counts as a strike follows this group's automatic handling and the Jailbreak enforcement setting. HTTP requests only (WebSocket not covered yet); weak keywords (e.g. a bare \"jailbreak\") are only ever recorded.",
+          prefilterHint: "Matches common jailbreak commands synchronously before the request is forwarded upstream, at no cost. Only strong rules aimed at the model's own safety constraints can reject (e.g. \"bypass your safety filters\", \"enable jailbreak mode\"); \"ignore previous instructions\", \"enable developer mode\", quoted or code text and negated or questioning sentences are only recorded. Off by default; start with Observe. Observe: only records an audit event and forwards normally. Reject: returns 403 without forwarding; whether it counts as a strike follows this group's automatic handling and the Jailbreak enforcement setting. HTTP requests only (WebSocket not covered yet); weak keywords (e.g. a bare \"jailbreak\") are only ever recorded.",
           enforcementHint: "Enforcement requires group automatic action, a selected enforcement category and a threshold hit. Empty enforcement selection means no penalties.",
           loadFailed: "Could not load categories. Existing policy is preserved.",
         },
