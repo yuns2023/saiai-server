@@ -139,6 +139,11 @@ func (s *OpenAIGatewayService) ForwardNativeCodexImage(
 		}
 		return nil, err
 	}
+	if nativeRelay {
+		// The next hop's body reaches the client too; same raw-byte rule as
+		// the Responses relay error path.
+		responseBody = redactOpenAINativeRelayToken(responseBody, token)
+	}
 	s.writeOpenAINativeResponseHeaders(c.Writer.Header(), resp.Header)
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {
@@ -217,7 +222,7 @@ func buildOpenAINativeImageRelayURL(base, endpoint string) (*url.URL, error) {
 }
 
 func redactOpenAINativeRelayToken(payload []byte, token string) []byte {
-	if token == "" {
+	if token == "" || !bytes.Contains(payload, []byte(token)) {
 		return payload
 	}
 	return bytes.ReplaceAll(payload, []byte(token), []byte("[REDACTED]"))

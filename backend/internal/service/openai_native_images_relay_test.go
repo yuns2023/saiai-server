@@ -246,7 +246,7 @@ func TestNativeCodexImageRelayRedactsHeadersAndRequestID(t *testing.T) {
 			}
 			body := `{"error":{"type":"rate_limit_error","message":"busy"}}`
 			if status == http.StatusOK {
-				body = `{"data":[{"b64_json":"TEST_ONLY"}],"usage":{"input_tokens":1,"output_tokens":2}}`
+				body = `{"data":[{"b64_json":"TEST_ONLY"}],"diag":"` + nativeImageRelayTestKey + `","usage":{"input_tokens":1,"output_tokens":2}}`
 			}
 			svc.httpUpstream = &httpUpstreamSequenceRecorder{responses: []*http.Response{nativeImageRelayTestResponse(status, header, body)}}
 			result, _ := svc.ForwardNativeCodexImage(context.Background(), c, nativeImageRelayTestAccount("https://gw.example.test"), OpenAIImageEndpointGenerations, []byte(`{}`), "gpt-image-2", "auto")
@@ -256,6 +256,7 @@ func TestNativeCodexImageRelayRedactsHeadersAndRequestID(t *testing.T) {
 				}
 			}
 			require.Equal(t, []string{"one", "echo [REDACTED]"}, recorder.Header().Values("X-Codex-Diag"))
+			require.NotContains(t, recorder.Body.String(), nativeImageRelayTestKey)
 			if status == http.StatusOK {
 				require.NotNil(t, result)
 				require.NotContains(t, result.RequestID, nativeImageRelayTestKey)
