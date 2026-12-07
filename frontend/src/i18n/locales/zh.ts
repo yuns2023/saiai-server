@@ -6043,6 +6043,9 @@ export default {
         statusPage: '公开状态页',
         statusPageHint:
           '开启后，/status 页面和 GET /api/v1/status 按自由定价套餐显示当前能否接入新设备（不显示数量、价格或账号信息）。关闭时该地址返回 404。',
+        statusAvailability: '状态页可用性历史',
+        statusAvailabilityHint:
+          '开启后（且状态页已开启），/status 还按自由定价套餐显示近 24 小时和近 30 天（UTC）的成功率、满员被拒率和故障率（按设备、按分钟加权）以及首个响应事件延迟，不显示数量或账号信息。关闭时 GET /api/v1/status/availability 返回 404。',
         keyResale: 'Key 转卖倍率',
         keyResaleHint:
           '开启后，Key 主人可新建转卖 Key：对方用它查用量时只看到买家金额（标准价 × 模型倍数 × 转卖倍率），看不到主人的余额。关闭时拒绝新建转卖 Key，已有的转卖 Key 继续可用。',

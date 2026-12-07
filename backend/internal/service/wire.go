@@ -651,6 +651,7 @@ var ProviderSet = wire.NewSet(
 	NewRedeemPurchaseService,
 	NewAITPInstallCodeService,
 	NewStatusPageService,
+	NewStatusAvailabilityService,
 	ProvideStatusWindowStatsReader,
 	NewPromoService,
 	NewUsageService,

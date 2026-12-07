@@ -44,6 +44,8 @@ type UsageLog struct {
 	StopReason *string `json:"stop_reason,omitempty"`
 	// RequestBodyBytes holds the value of the "request_body_bytes" field.
 	RequestBodyBytes *int64 `json:"request_body_bytes,omitempty"`
+	// DeviceHash holds the value of the "device_hash" field.
+	DeviceHash *string `json:"device_hash,omitempty"`
 	// AccountOwnerUserID holds the value of the "account_owner_user_id" field.
 	AccountOwnerUserID *int64 `json:"account_owner_user_id,omitempty"`
 	// ClientAttestation holds the value of the "client_attestation" field.
@@ -215,7 +217,7 @@ func (*UsageLog) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullFloat64)
 		case usagelog.FieldID, usagelog.FieldUserID, usagelog.FieldAPIKeyID, usagelog.FieldAccountID, usagelog.FieldRequestBodyBytes, usagelog.FieldAccountOwnerUserID, usagelog.FieldClientAttestation, usagelog.FieldGroupID, usagelog.FieldSubscriptionID, usagelog.FieldInputTokens, usagelog.FieldOutputTokens, usagelog.FieldCacheCreationTokens, usagelog.FieldCacheReadTokens, usagelog.FieldCacheCreation5mTokens, usagelog.FieldCacheCreation1hTokens, usagelog.FieldBillingType, usagelog.FieldDurationMs, usagelog.FieldFirstTokenMs, usagelog.FieldImageCount:
 			values[i] = new(sql.NullInt64)
-		case usagelog.FieldRequestID, usagelog.FieldSessionID, usagelog.FieldModel, usagelog.FieldUpstreamModel, usagelog.FieldStopReason, usagelog.FieldUserAgent, usagelog.FieldIPAddress, usagelog.FieldImageSize, usagelog.FieldMediaType:
+		case usagelog.FieldRequestID, usagelog.FieldSessionID, usagelog.FieldModel, usagelog.FieldUpstreamModel, usagelog.FieldStopReason, usagelog.FieldDeviceHash, usagelog.FieldUserAgent, usagelog.FieldIPAddress, usagelog.FieldImageSize, usagelog.FieldMediaType:
 			values[i] = new(sql.NullString)
 		case usagelog.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
@@ -305,6 +307,13 @@ func (_m *UsageLog) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.RequestBodyBytes = new(int64)
 				*_m.RequestBodyBytes = value.Int64
+			}
+		case usagelog.FieldDeviceHash:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field device_hash", values[i])
+			} else if value.Valid {
+				_m.DeviceHash = new(string)
+				*_m.DeviceHash = value.String
 			}
 		case usagelog.FieldAccountOwnerUserID:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -663,6 +672,11 @@ func (_m *UsageLog) String() string {
 	if v := _m.RequestBodyBytes; v != nil {
 		builder.WriteString("request_body_bytes=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.DeviceHash; v != nil {
+		builder.WriteString("device_hash=")
+		builder.WriteString(*v)
 	}
 	builder.WriteString(", ")
 	if v := _m.AccountOwnerUserID; v != nil {

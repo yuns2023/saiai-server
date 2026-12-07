@@ -99,6 +99,21 @@ func MarketAskReasonAnswer(reason string) (errType, message string, noRetry bool
 	return "api_error", "No available accounts: " + reason, false
 }
 
+// MarketAskReasonIsProductRefusal reports whether an ask-tier refusal
+// reason is a confirmed product decision (market or free pricing closed by
+// the site, an unpriced model, the key inactive or moved) rather than a
+// failure: Ops logs it as a business limit and the public availability does
+// not count it. Unconfirmed reasons (a switch never read, a price lookup that
+// failed) and unknown ones stay failures.
+func MarketAskReasonIsProductRefusal(reason string) bool {
+	switch reason {
+	case marketRefusalMarketDisabled, marketRefusalFreePricingDisabled, marketRefusalNotPriced,
+		marketRefusalKeyInactive, marketRefusalKeyMoved:
+		return true
+	}
+	return false
+}
+
 var (
 	// ErrMarketNoSellerUnderCap: after every gate of the ask selection passed
 	// (market on, free pricing on, priced model, cap present), no buyer

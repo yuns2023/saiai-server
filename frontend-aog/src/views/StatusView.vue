@@ -2,8 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PublicLayout from '@/components/PublicLayout.vue'
+import StatusAvailability from '@/components/StatusAvailability.vue'
 import { fetchStatus, type StatusSnapshot, type TierState } from '@/api/status'
 import { intlLocale } from '@/i18n'
+import { useAppStore } from '@/stores/app'
 
 const REFRESH_MS = 60_000
 /** A sample older than this is never shown as current, even when it came back in a 200. */
@@ -12,6 +14,7 @@ const STALE_AFTER_MS = 5 * 60_000
 const CLOCK_MS = 30_000
 
 const { t } = useI18n()
+const app = useAppStore()
 
 /** loading: first read pending; ok: `data` holds a verified snapshot; disabled: 404; error: first read failed. */
 const phase = ref<'loading' | 'ok' | 'disabled' | 'error'>('loading')
@@ -220,6 +223,9 @@ const noticeWindow = computed(() => {
           </p>
           <p data-test="footnote">{{ t('status.footnote') }}</p>
         </div>
+
+        <!-- Availability history (its own switch; the server answers 404 while it is off). -->
+        <StatusAvailability v-if="app.statusAvailabilityEnabled" />
       </template>
     </main>
   </PublicLayout>

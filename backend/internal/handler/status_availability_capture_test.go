@@ -1,0 +1,201 @@
+//go:build unit
+
+package handler
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+const availabilityTestDeviceID = "TEST_ONLY_DEVICE_0001"
+
+func availabilityTestDeviceHash() string {
+	sum := sha256.Sum256([]byte(availabilityTestDeviceID))
+	return hex.EncodeToString(sum[:])
+}
+
+// entrypointBody plus an inbound metadata.user_id carrying a device id.
+func availabilityBodyWithDevice() string {
+	body := entrypointBody("cli")
+	meta := `"metadata":{"user_id":"{\"device_id\":\"  ` + availabilityTestDeviceID + `  \",\"account_uuid\":\"\",\"session_id\":\"9f3c1c55-0000-4000-8000-000000000001\"}"},`
+	return strings.Replace(body, `{"model":`, `{`+meta+`"model":`, 1)
+}
+
+// The served request's usage row carries the inbound device hash (copied
+// before the enqueue); a request without a device id stores NULL.
+func TestMessagesUsageCarriesDeviceHash(t *testing.T) {
+	groups := map[int64]*service.Group{entrypointGroupA: anthropicGroup(entrypointGroupA, service.ClaudeEntrypointPolicyOff)}
+	h := newEntrypointHarness(t, groups, entrypointGroupA)
+	rec := h.serve(t, h.key(entrypointGroupA), entrypointT3CodeUA, availabilityBodyWithDevice(), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = h.serve(t, h.key(entrypointGroupA), entrypointT3CodeUA, entrypointBody("cli"), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rows := h.usageRows()
+	require.Len(t, rows, 2)
+	require.NotNil(t, rows[0].DeviceHash)
+	require.Equal(t, availabilityTestDeviceHash(), *rows[0].DeviceHash)
+	require.Nil(t, rows[1].DeviceHash)
+}
+
+// A gateway rejection logged by Ops carries the same hash.
+func TestMessagesOpsErrorCarriesDeviceHash(t *testing.T) {
+	groups := map[int64]*service.Group{entrypointGroupA: anthropicGroup(entrypointGroupA, service.ClaudeEntrypointPolicyOff)}
+	h := newEntrypointHarness(t, groups, entrypointGroupA)
+	resetAt := time.Now().Add(time.Hour)
+	h.lab.accounts[0].RateLimitResetAt = &resetAt
+
+	prepareOpsLogFilterTestQueue(t)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	r := gin.New()
+	apiKey := h.key(entrypointGroupA)
+	r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
+		c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: h.user.ID, Concurrency: h.user.Concurrency})
+		h.handler.Messages(c)
+	})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(availabilityBodyWithDevice()))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", entrypointT3CodeUA)
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+	entry := (<-opsErrorLogQueue).entry
+	require.NotNil(t, entry.DeviceHash)
+	require.Equal(t, availabilityTestDeviceHash(), *entry.DeviceHash)
+	// The whole tier rate limited: a capacity rejection (429, not
+	// business-limited, not an internal phase).
+	require.False(t, entry.IsBusinessLimited)
+	require.Equal(t, "routing", entry.ErrorPhase)
+}
+
+// serveOpsMarked runs one gin handler through the Ops logger and returns
+// the logged row.
+func serveOpsMarked(t *testing.T, handle func(*gin.Context)) *service.OpsInsertErrorLogInput {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	prepareOpsLogFilterTestQueue(t)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	r := gin.New()
+	r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), handle)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("{}")))
+	require.EqualValues(t, 1, OpsErrorLogEnqueuedTotal())
+	return (<-opsErrorLogQueue).entry
+}
+
+// The 429 "concurrency limit" text has three sources: a full user / Key
+// slot (business), a full account slot (capacity) and a failed slot store
+// (failure).
+func TestConcurrencyErrorClassification(t *testing.T) {
+	h := &GatewayHandler{}
+	for _, tc := range []struct {
+		name     string
+		err      error
+		slot     string
+		business bool
+		phase    string
+	}{
+		{"user slot full", &ConcurrencyError{SlotType: "user", IsTimeout: true}, "user", true, "request"},
+		{"api key slot full", &ConcurrencyError{SlotType: slotTypeAPIKey}, "user", true, "request"},
+		{"account slot full", &ConcurrencyError{SlotType: "account", IsTimeout: true}, "account", false, "routing"},
+		{"slot store failure (user)", errors.New("redis: connection refused"), "user", false, "internal"},
+		{"slot store failure (account)", errors.New("redis: i/o timeout"), "account", false, "internal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := serveOpsMarked(t, func(c *gin.Context) { h.handleConcurrencyError(c, tc.err, tc.slot, false) })
+			require.Equal(t, http.StatusTooManyRequests, entry.StatusCode)
+			require.Equal(t, tc.business, entry.IsBusinessLimited)
+			require.Equal(t, tc.phase, entry.ErrorPhase)
+			if tc.phase == "internal" {
+				require.Equal(t, "platform", entry.ErrorOwner)
+				require.Equal(t, "P1", entry.Severity)
+			}
+		})
+	}
+}
+
+func TestBillingDependencyFailureMarked(t *testing.T) {
+	h := &GatewayHandler{}
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		phase  string
+	}{
+		{"raw database error", errors.New("pq: canceling statement due to statement timeout"), http.StatusForbidden, "internal"},
+		{"insufficient balance", service.ErrInsufficientBalance, http.StatusForbidden, "request"},
+		{"billing service unavailable", service.ErrBillingServiceUnavailable, http.StatusServiceUnavailable, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := serveOpsMarked(t, func(c *gin.Context) {
+				status, code, message := billingErrorResponse(c, tc.err)
+				h.handleStreamingAwareError(c, status, code, message, false)
+			})
+			require.Equal(t, tc.status, entry.StatusCode)
+			if tc.phase != "" {
+				require.Equal(t, tc.phase, entry.ErrorPhase)
+			}
+			if tc.phase == "internal" {
+				require.Equal(t, "platform", entry.ErrorOwner)
+				require.Equal(t, "billing_error", entry.ErrorType)
+				require.False(t, entry.IsBusinessLimited)
+			}
+		})
+	}
+	require.True(t, isBillingDependencyFailure(errors.New("raw")))
+	require.False(t, isBillingDependencyFailure(service.ErrInsufficientBalance))
+	require.False(t, isBillingDependencyFailure(service.ErrSubscriptionNotFound))
+	require.False(t, isBillingDependencyFailure(nil))
+}
+
+// Confirmed market product refusals are business-limited; unconfirmed
+// reasons (a switch or a price that could not be read) stay failures.
+func TestMarketAskReasonClassification(t *testing.T) {
+	h := &GatewayHandler{}
+	for reason, business := range map[string]bool{
+		"market_disabled":       true,
+		"free_pricing_disabled": true,
+		"not_priced":            true,
+		"key_inactive":          true,
+		"key_moved":             true,
+		"market_state_unknown":  false,
+		"price_unavailable":     false,
+		"something_else":        false,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			entry := serveOpsMarked(t, func(c *gin.Context) { h.writeMarketAskReason(c, reason, false) })
+			require.Equal(t, http.StatusServiceUnavailable, entry.StatusCode)
+			require.Equal(t, business, entry.IsBusinessLimited)
+		})
+	}
+}
+
+// The user's own wait queue and the user's device limit are business
+// limits; a device validation failure is not.
+func TestUserLimitMarkersAreBusiness(t *testing.T) {
+	entry := serveOpsMarked(t, func(c *gin.Context) {
+		service.MarkOpsUserLimit(c)
+		(&GatewayHandler{}).errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Too many pending requests, please retry later")
+	})
+	require.True(t, entry.IsBusinessLimited)
+	// Without the marker the same text is a capacity rejection (an account
+	// wait queue).
+	entry = serveOpsMarked(t, func(c *gin.Context) {
+		(&GatewayHandler{}).errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Too many pending requests, please retry later")
+	})
+	require.False(t, entry.IsBusinessLimited)
+	require.NotEqual(t, "internal", entry.ErrorPhase)
+	require.Nil(t, entry.DeviceHash, "no parsed body, no device")
+}

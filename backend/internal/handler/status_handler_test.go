@@ -59,7 +59,7 @@ func statusHandlerRouter(t *testing.T, values map[string]string, supply *statusH
 	repo := &statusHandlerSettings{values: values}
 	svc := service.NewStatusPageService(repo, service.NewSettingService(repo, &config.Config{}), supply, statusHandlerRooms{}, nil, &config.Config{})
 	r := gin.New()
-	r.GET("/api/v1/status", NewStatusHandler(svc).Get)
+	r.GET("/api/v1/status", NewStatusHandler(svc, nil).Get)
 	return r
 }
 

@@ -100,6 +100,11 @@ func RequestBodyBytes(v int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldRequestBodyBytes, v))
 }
 
+// DeviceHash applies equality check predicate on the "device_hash" field. It's identical to DeviceHashEQ.
+func DeviceHash(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldDeviceHash, v))
+}
+
 // AccountOwnerUserID applies equality check predicate on the "account_owner_user_id" field. It's identical to AccountOwnerUserIDEQ.
 func AccountOwnerUserID(v int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldAccountOwnerUserID, v))
@@ -758,6 +763,81 @@ func RequestBodyBytesIsNil() predicate.UsageLog {
 // RequestBodyBytesNotNil applies the NotNil predicate on the "request_body_bytes" field.
 func RequestBodyBytesNotNil() predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldNotNull(FieldRequestBodyBytes))
+}
+
+// DeviceHashEQ applies the EQ predicate on the "device_hash" field.
+func DeviceHashEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldDeviceHash, v))
+}
+
+// DeviceHashNEQ applies the NEQ predicate on the "device_hash" field.
+func DeviceHashNEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldDeviceHash, v))
+}
+
+// DeviceHashIn applies the In predicate on the "device_hash" field.
+func DeviceHashIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldDeviceHash, vs...))
+}
+
+// DeviceHashNotIn applies the NotIn predicate on the "device_hash" field.
+func DeviceHashNotIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldDeviceHash, vs...))
+}
+
+// DeviceHashGT applies the GT predicate on the "device_hash" field.
+func DeviceHashGT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldDeviceHash, v))
+}
+
+// DeviceHashGTE applies the GTE predicate on the "device_hash" field.
+func DeviceHashGTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldDeviceHash, v))
+}
+
+// DeviceHashLT applies the LT predicate on the "device_hash" field.
+func DeviceHashLT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldDeviceHash, v))
+}
+
+// DeviceHashLTE applies the LTE predicate on the "device_hash" field.
+func DeviceHashLTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldDeviceHash, v))
+}
+
+// DeviceHashContains applies the Contains predicate on the "device_hash" field.
+func DeviceHashContains(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContains(FieldDeviceHash, v))
+}
+
+// DeviceHashHasPrefix applies the HasPrefix predicate on the "device_hash" field.
+func DeviceHashHasPrefix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasPrefix(FieldDeviceHash, v))
+}
+
+// DeviceHashHasSuffix applies the HasSuffix predicate on the "device_hash" field.
+func DeviceHashHasSuffix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasSuffix(FieldDeviceHash, v))
+}
+
+// DeviceHashIsNil applies the IsNil predicate on the "device_hash" field.
+func DeviceHashIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldDeviceHash))
+}
+
+// DeviceHashNotNil applies the NotNil predicate on the "device_hash" field.
+func DeviceHashNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldDeviceHash))
+}
+
+// DeviceHashEqualFold applies the EqualFold predicate on the "device_hash" field.
+func DeviceHashEqualFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEqualFold(FieldDeviceHash, v))
+}
+
+// DeviceHashContainsFold applies the ContainsFold predicate on the "device_hash" field.
+func DeviceHashContainsFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContainsFold(FieldDeviceHash, v))
 }
 
 // AccountOwnerUserIDEQ applies the EQ predicate on the "account_owner_user_id" field.

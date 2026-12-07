@@ -903,8 +903,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 					}
 					return ""
 				}(),
-				Stream:    stream,
-				UserAgent: c.GetHeader("User-Agent"),
+				Stream:     stream,
+				UserAgent:  c.GetHeader("User-Agent"),
+				DeviceHash: service.OpsDeviceHash(c),
 
 				ErrorPhase: "upstream",
 				ErrorType:  "upstream_error",
@@ -1030,6 +1031,14 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			phase = "request"
 			isBusinessLimited = true
 		}
+		dependencyFailure := service.IsOpsDependencyFailure(c)
+		if dependencyFailure {
+			// One of the gateway's own dependencies failed behind a
+			// limit-looking answer (see service.OpsDependencyFailureKey): an
+			// internal platform failure, never a business limit.
+			phase = "internal"
+			isBusinessLimited = false
+		}
 
 		errorOwner := classifyOpsErrorOwner(phase, parsed.Message)
 		errorSource := classifyOpsErrorSource(phase, parsed.Message)
@@ -1047,8 +1056,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 				}
 				return ""
 			}(),
-			Stream:    stream,
-			UserAgent: c.GetHeader("User-Agent"),
+			Stream:     stream,
+			UserAgent:  c.GetHeader("User-Agent"),
+			DeviceHash: service.OpsDeviceHash(c),
 
 			ErrorPhase:        phase,
 			ErrorType:         normalizedType,
@@ -1070,6 +1080,10 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		}
 		if localFailure {
 			entry.ErrorSource = "gateway"
+		}
+		if dependencyFailure {
+			entry.Severity = "P1"
+			entry.IsRetryable = true
 		}
 		if v, ok := c.Get(opsGatewayErrorDetailKey); ok {
 			if detail, ok := v.(string); ok && strings.TrimSpace(detail) != "" {

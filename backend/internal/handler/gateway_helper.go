@@ -175,6 +175,22 @@ func markOpsUserConcurrency(c *gin.Context, err error, slotType string) {
 	}
 }
 
+// markOpsConcurrencyDependencyFailure marks a slot acquire that failed for
+// a reason other than a full slot or an expired wait (a slot store error)
+// as an internal failure for Ops and the public availability: its client
+// answer is the same 429 "concurrency limit" text, but no limit was reached.
+// A request the client already abandoned is left unmarked.
+func markOpsConcurrencyDependencyFailure(c *gin.Context, err error) {
+	var concurrencyErr *ConcurrencyError
+	if err == nil || errors.As(err, &concurrencyErr) || errors.Is(err, context.Canceled) {
+		return
+	}
+	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
+		return
+	}
+	service.MarkOpsDependencyFailure(c)
+}
+
 func (e *ConcurrencyError) Error() string {
 	if e.IsTimeout {
 		return fmt.Sprintf("timeout waiting for %s concurrency slot", e.SlotType)

@@ -224,6 +224,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ClientSetupCommand:                   settings.ClientSetupCommand,
 		AITPInstallCodeEnabled:               settings.AITPInstallCodeEnabled,
 		StatusPageEnabled:                    settings.StatusPageEnabled,
+		StatusAvailabilityEnabled:            settings.StatusAvailabilityEnabled,
 		CommunityURL:                         settings.CommunityURL,
 		KeyResaleEnabled:                     settings.KeyResaleEnabled,
 	})
@@ -363,6 +364,8 @@ type UpdateSettingsRequest struct {
 	AITPInstallCodeEnabled *bool `json:"aitp_install_code_enabled"`
 	// Public status page switch; nil = keep the stored value.
 	StatusPageEnabled *bool `json:"status_page_enabled"`
+	// Availability section of the status page; nil = keep the stored value.
+	StatusAvailabilityEnabled *bool `json:"status_availability_enabled"`
 	// Community link (Telegram group, https only, "" clears); nil = keep the stored value.
 	CommunityURL *string `json:"community_url"`
 	// Per-key resale price switch; nil = keep the stored value.
@@ -771,6 +774,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if req.StatusPageEnabled != nil {
 		statusPageEnabled = *req.StatusPageEnabled
 	}
+	statusAvailabilityEnabled := previousSettings.StatusAvailabilityEnabled
+	if req.StatusAvailabilityEnabled != nil {
+		statusAvailabilityEnabled = *req.StatusAvailabilityEnabled
+	}
 	if req.KeyResaleEnabled != nil {
 		keyResaleEnabled = *req.KeyResaleEnabled
 	}
@@ -840,31 +847,36 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.PricingModelAliases
 		}(),
-		EnableModelFallback:         req.EnableModelFallback,
-		FallbackModelAnthropic:      req.FallbackModelAnthropic,
-		FallbackModelOpenAI:         req.FallbackModelOpenAI,
-		FallbackModelGemini:         req.FallbackModelGemini,
-		FallbackModelAntigravity:    req.FallbackModelAntigravity,
-		EnableIdentityPatch:         req.EnableIdentityPatch,
-		IdentityPatchPrompt:         req.IdentityPatchPrompt,
-		MinClaudeCodeVersion:        req.MinClaudeCodeVersion,
-		MaxClaudeCodeVersion:        req.MaxClaudeCodeVersion,
-		CodexVersionGateEnabled:     codexGateEnabled,
-		CodexMinVersion:             codexMinVersion,
-		CodexMaxVersion:             codexMaxVersion,
-		AllowUngroupedKeyScheduling: req.AllowUngroupedKeyScheduling,
-		BackendModeEnabled:          req.BackendModeEnabled,
-		MaintenanceModeEnabled:      maintenanceEnabled,
-		MaintenanceMessage:          maintenanceMessage,
-		ClientBrandName:             clientBrandName,
-		ClientSetupCommand:          clientSetupCommand,
-		AITPInstallCodeEnabled:      aitpInstallCodeEnabled,
-		StatusPageEnabled:           statusPageEnabled,
-		StatusPageEnabledWrite:      req.StatusPageEnabled != nil,
-		CommunityURL:                communityURL,
-		CommunityURLWrite:           req.CommunityURL != nil,
-		KeyResaleEnabled:            keyResaleEnabled,
-		KeyResaleEnabledWrite:       req.KeyResaleEnabled != nil,
+		EnableModelFallback:            req.EnableModelFallback,
+		FallbackModelAnthropic:         req.FallbackModelAnthropic,
+		FallbackModelOpenAI:            req.FallbackModelOpenAI,
+		FallbackModelGemini:            req.FallbackModelGemini,
+		FallbackModelAntigravity:       req.FallbackModelAntigravity,
+		EnableIdentityPatch:            req.EnableIdentityPatch,
+		IdentityPatchPrompt:            req.IdentityPatchPrompt,
+		MinClaudeCodeVersion:           req.MinClaudeCodeVersion,
+		MaxClaudeCodeVersion:           req.MaxClaudeCodeVersion,
+		CodexVersionGateEnabled:        codexGateEnabled,
+		CodexMinVersion:                codexMinVersion,
+		CodexMaxVersion:                codexMaxVersion,
+		AllowUngroupedKeyScheduling:    req.AllowUngroupedKeyScheduling,
+		BackendModeEnabled:             req.BackendModeEnabled,
+		MaintenanceModeEnabled:         maintenanceEnabled,
+		MaintenanceMessage:             maintenanceMessage,
+		ClientBrandName:                clientBrandName,
+		ClientSetupCommand:             clientSetupCommand,
+		AITPInstallCodeEnabled:         aitpInstallCodeEnabled,
+		StatusPageEnabled:              statusPageEnabled,
+		StatusPageEnabledWrite:         req.StatusPageEnabled != nil,
+		StatusAvailabilityEnabled:      statusAvailabilityEnabled,
+		StatusAvailabilityEnabledWrite: req.StatusAvailabilityEnabled != nil,
+		// Ops monitoring switched back on: the off period logged no
+		// errors, so the availability collection restarts now.
+		StatusAvailabilityRestart: req.OpsMonitoringEnabled != nil && *req.OpsMonitoringEnabled && !previousSettings.OpsMonitoringEnabled,
+		CommunityURL:              communityURL,
+		CommunityURLWrite:         req.CommunityURL != nil,
+		KeyResaleEnabled:          keyResaleEnabled,
+		KeyResaleEnabledWrite:     req.KeyResaleEnabled != nil,
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled
@@ -1015,6 +1027,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ClientSetupCommand:                   updatedSettings.ClientSetupCommand,
 		AITPInstallCodeEnabled:               updatedSettings.AITPInstallCodeEnabled,
 		StatusPageEnabled:                    updatedSettings.StatusPageEnabled,
+		StatusAvailabilityEnabled:            updatedSettings.StatusAvailabilityEnabled,
 		CommunityURL:                         updatedSettings.CommunityURL,
 		KeyResaleEnabled:                     updatedSettings.KeyResaleEnabled,
 	})
@@ -1152,6 +1165,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.StatusPageEnabled != after.StatusPageEnabled {
 		changed = append(changed, "status_page_enabled")
+	}
+	if before.StatusAvailabilityEnabled != after.StatusAvailabilityEnabled {
+		changed = append(changed, "status_availability_enabled")
 	}
 	if before.CommunityURL != after.CommunityURL {
 		changed = append(changed, "community_url")

@@ -297,6 +297,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyMaintenanceMessage,
 		SettingKeyAITPInstallCodeEnabled,
 		SettingKeyStatusPageEnabled,
+		SettingKeyStatusAvailabilityEnabled,
 		SettingKeyCommunityURL,
 		SettingKeyKeyResaleEnabled,
 	}
@@ -353,6 +354,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		MaintenanceMessage:               maintenanceMessage(settings[SettingKeyMaintenanceMessage]),
 		AITPInstallCodeEnabled:           settings[SettingKeyAITPInstallCodeEnabled] == "true",
 		StatusPageEnabled:                settings[SettingKeyStatusPageEnabled] == "true",
+		StatusAvailabilityEnabled:        settings[SettingKeyStatusAvailabilityEnabled] == "true",
 		CommunityURL:                     communityURLFromStored(settings[SettingKeyCommunityURL]),
 		KeyResaleEnabled:                 settings[SettingKeyKeyResaleEnabled] == "true",
 	}, nil
@@ -416,6 +418,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		MaintenanceMessage               string          `json:"maintenance_message,omitempty"`
 		AITPInstallCodeEnabled           bool            `json:"aitp_install_code_enabled"`
 		StatusPageEnabled                bool            `json:"status_page_enabled"`
+		StatusAvailabilityEnabled        bool            `json:"status_availability_enabled"`
 		CommunityURL                     string          `json:"community_url"`
 		KeyResaleEnabled                 bool            `json:"key_resale_enabled"`
 		Version                          string          `json:"version,omitempty"`
@@ -452,6 +455,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		MaintenanceMessage:               maintenanceMessage(settings.MaintenanceMessage),
 		AITPInstallCodeEnabled:           settings.AITPInstallCodeEnabled,
 		StatusPageEnabled:                settings.StatusPageEnabled,
+		StatusAvailabilityEnabled:        settings.StatusAvailabilityEnabled,
 		CommunityURL:                     settings.CommunityURL,
 		KeyResaleEnabled:                 settings.KeyResaleEnabled,
 		Version:                          s.version,
@@ -727,6 +731,12 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 	updates[SettingKeyAITPInstallCodeEnabled] = strconv.FormatBool(settings.AITPInstallCodeEnabled)
 	if settings.StatusPageEnabledWrite {
 		updates[SettingKeyStatusPageEnabled] = strconv.FormatBool(settings.StatusPageEnabled)
+	}
+	if settings.StatusAvailabilityEnabledWrite {
+		updates[SettingKeyStatusAvailabilityEnabled] = strconv.FormatBool(settings.StatusAvailabilityEnabled)
+	}
+	if settings.StatusAvailabilityRestart && settings.OpsMonitoringEnabled {
+		updates[SettingKeyStatusAvailabilitySince] = FormatStatusAvailabilitySince(time.Now())
 	}
 	if settings.KeyResaleEnabledWrite {
 		updates[SettingKeyKeyResaleEnabled] = strconv.FormatBool(settings.KeyResaleEnabled)
@@ -1092,6 +1102,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		ClientSetupCommand:               strings.TrimSpace(settings[SettingKeyClientSetupCommand]),
 		AITPInstallCodeEnabled:           settings[SettingKeyAITPInstallCodeEnabled] == "true",
 		StatusPageEnabled:                settings[SettingKeyStatusPageEnabled] == "true",
+		StatusAvailabilityEnabled:        settings[SettingKeyStatusAvailabilityEnabled] == "true",
 		CommunityURL:                     communityURLFromStored(settings[SettingKeyCommunityURL]),
 		KeyResaleEnabled:                 settings[SettingKeyKeyResaleEnabled] == "true",
 	}

@@ -105,6 +105,11 @@ func (h *GatewayHandler) writeMarketAskReason(c *gin.Context, reason string, str
 		c.Writer.Header().Del("Retry-After")
 		c.Header("x-should-retry", "false")
 	}
+	if service.MarketAskReasonIsProductRefusal(reason) {
+		// A confirmed product refusal, not a service failure (Ops business
+		// limit; not counted by the public availability).
+		service.MarkOpsUserLimit(c)
+	}
 	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, errType, message, streamStarted)
 }
 

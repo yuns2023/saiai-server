@@ -330,6 +330,17 @@ const (
 	// its own admin route so an ordinary settings save never writes it.
 	SettingKeyStatusPageEnabled = "status_page_enabled"
 	SettingKeyStatusNotice      = "status_notice"
+	// Public availability section of the status page
+	// GET /api/v1/status/availability (see status_availability_service.go).
+	// Default off: the route answers 404 (also while status_page_enabled is
+	// off).
+	SettingKeyStatusAvailabilityEnabled = "status_availability_enabled"
+	// SettingKeyStatusAvailabilitySince: the site's collection start of the
+	// device-weighted availability (RFC 3339 UTC), written once by migration
+	// 143 (the device_hash columns) and moved forward when Ops monitoring is
+	// switched back on. Never written by an ordinary settings save; buckets
+	// starting before it are shown as "not enough data".
+	SettingKeyStatusAvailabilitySince = "status_availability_since"
 	// Per-key resale price. Default off: creating a resale key is refused
 	// (existing resale keys keep serving in resale mode).
 	SettingKeyKeyResaleEnabled = "key_resale_enabled"

@@ -102,6 +102,23 @@ describe('admin settings: public status page', () => {
     expect(settingsApi.updateStatusNotice).not.toHaveBeenCalled()
   })
 
+  it('sends the availability switch only when it changed', async () => {
+    settingsApi.getSettings.mockResolvedValue({ ...storedSettings(true), status_availability_enabled: false })
+    settingsApi.updateSettings.mockImplementation(async (payload) => ({ ...storedSettings(true), status_availability_enabled: false, ...payload }))
+    const w = await mountView()
+    const box = w.find('[data-testid=status-availability-enabled]')
+    expect((box.element as HTMLInputElement).checked).toBe(false)
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(settingsApi.updateSettings.mock.calls[0][0]).not.toHaveProperty('status_availability_enabled')
+    await box.setValue(true)
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(settingsApi.updateSettings.mock.calls[1][0]).toMatchObject({ status_availability_enabled: true })
+    expect(en.admin.settings.site.statusAvailability).toBeTruthy()
+    expect(zh.admin.settings.site.statusAvailabilityHint).toBeTruthy()
+  })
+
   it('publishes a notice with its window in UTC, then clears it', async () => {
     settingsApi.getSettings.mockResolvedValue(storedSettings(false))
     const saved = { text: 'Planned work', starts_at: new Date('2026-12-05T08:00').toISOString().replace('.000', ''), ends_at: null }

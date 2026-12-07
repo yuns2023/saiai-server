@@ -109,3 +109,122 @@ export async function fetchStatus(): Promise<StatusResult> {
     clearTimeout(timer)
   }
 }
+
+/* ---------------------------------------------------------------------------
+ * Availability section (GET /api/v1/status/availability): per public tier, 24
+ * UTC hourly and 30 UTC daily buckets, oldest first. Same bare fetch as above.
+ * ------------------------------------------------------------------------- */
+
+export type AvailabilityState = 'ok' | 'degraded' | 'major' | 'no_data'
+
+export interface AvailabilityBucket {
+  /** RFC 3339 UTC start of the hour / day. */
+  start: string
+  /** The current hour / today: the state only, every number null. */
+  partial: boolean
+  /** Unrecognised server values are already mapped to "no_data". */
+  state: AvailabilityState
+  success_pct: number | null
+  capacity_pct: number | null
+  error_pct: number | null
+  latency_p50_ms: number | null
+  latency_p95_ms: number | null
+}
+
+export interface AvailabilityTier {
+  id: number
+  name: string
+  hours: AvailabilityBucket[]
+  days: AvailabilityBucket[]
+}
+
+export interface AvailabilitySnapshot {
+  generated_at: string
+  /** The site's collection start; null = no data collected yet. */
+  coverage_start: string | null
+  tiers: AvailabilityTier[]
+}
+
+export type AvailabilityResult = { kind: 'ok'; data: AvailabilitySnapshot } | { kind: 'disabled' } | { kind: 'error' }
+
+export const AVAILABILITY_HOURS = 24
+export const AVAILABILITY_DAYS = 30
+const AVAILABILITY_STATES: readonly string[] = ['ok', 'degraded', 'major', 'no_data']
+
+const pctOrNull = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100)
+const msOrNull = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0)
+
+function parseBucket(raw: unknown): AvailabilityBucket | null {
+  if (!isObj(raw) || !isTime(raw.start) || typeof raw.partial !== 'boolean' || typeof raw.state !== 'string') return null
+  const { success_pct: s, capacity_pct: c, error_pct: e, latency_p50_ms: p50, latency_p95_ms: p95 } = raw
+  // Every number field is part of the contract (null when absent), never omitted.
+  if (!pctOrNull(s) || !pctOrNull(c) || !pctOrNull(e) || !msOrNull(p50) || !msOrNull(p95)) return null
+  const state = (AVAILABILITY_STATES.includes(raw.state) ? raw.state : 'no_data') as AvailabilityState
+  // A partial or no-data bucket never shows a number, whatever was sent.
+  const numbers = !raw.partial && state !== 'no_data'
+  return {
+    start: raw.start,
+    partial: raw.partial,
+    state,
+    success_pct: numbers ? s : null,
+    capacity_pct: numbers ? c : null,
+    error_pct: numbers ? e : null,
+    latency_p50_ms: numbers ? p50 : null,
+    latency_p95_ms: numbers ? p95 : null
+  }
+}
+
+function parseBuckets(raw: unknown, n: number): AvailabilityBucket[] | null {
+  if (!Array.isArray(raw) || raw.length !== n) return null
+  const out: AvailabilityBucket[] = []
+  for (const b of raw) {
+    const parsed = parseBucket(b)
+    if (!parsed) return null
+    out.push(parsed)
+  }
+  // Oldest first, strictly increasing; only the newest bucket may be partial.
+  for (let i = 1; i < out.length; i++) {
+    if (Date.parse(out[i].start) <= Date.parse(out[i - 1].start)) return null
+  }
+  if (out.slice(0, -1).some((b) => b.partial)) return null
+  return out
+}
+
+/** Validates the `data` payload; null when anything required is missing or mistyped. */
+export function parseAvailability(raw: unknown): AvailabilitySnapshot | null {
+  if (!isObj(raw) || !isTime(raw.generated_at) || !Array.isArray(raw.tiers)) return null
+  if (!('coverage_start' in raw) || !timeOrNull(raw.coverage_start)) return null
+  const tiers: AvailabilityTier[] = []
+  for (const t of raw.tiers) {
+    if (!isObj(t) || typeof t.id !== 'number' || typeof t.name !== 'string') return null
+    const hours = parseBuckets(t.hours, AVAILABILITY_HOURS)
+    const days = parseBuckets(t.days, AVAILABILITY_DAYS)
+    if (!hours || !days) return null
+    tiers.push({ id: t.id, name: t.name, hours, days })
+  }
+  return { generated_at: raw.generated_at, coverage_start: raw.coverage_start, tiers }
+}
+
+export async function fetchAvailability(): Promise<AvailabilityResult> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  try {
+    const res = await fetch(`${API_BASE_URL.replace(/\/+$/, '')}/status/availability`, {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: ctrl.signal
+    })
+    if (res.status === 404) return { kind: 'disabled' }
+    if (res.status !== 200) return { kind: 'error' }
+    const body: unknown = await res.json()
+    if (!isObj(body) || body.code !== 0) return { kind: 'error' }
+    const data = parseAvailability(body.data)
+    return data ? { kind: 'ok', data } : { kind: 'error' }
+  } catch {
+    return { kind: 'error' }
+  } finally {
+    clearTimeout(timer)
+  }
+}

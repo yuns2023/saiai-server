@@ -178,6 +178,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					retryAfter = 1
 				}
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
+				// The user's own moderation cooldown (a business limit for Ops).
+				service.MarkOpsUserLimit(c)
 				AbortWithError(c, 429, "INPUT_MODERATION_COOLDOWN", "User access is temporarily suspended")
 				return
 			}

@@ -61,6 +61,8 @@ func TestMaintenanceModeBlocksBusinessRequestsAndKeepsRecoveryRoutes(t *testing.
 	r.GET("/api/v1/settings/public", func(c *gin.Context) { c.Status(http.StatusOK) })
 	r.GET("/api/v1/status", func(c *gin.Context) { c.Status(http.StatusOK) })
 	r.GET("/api/v1/status/extra", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.GET("/api/v1/status/availability", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.GET("/api/v1/status/availability/extra", func(c *gin.Context) { c.Status(http.StatusOK) })
 	r.GET("/api/v1/admin/settings", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	for _, path := range []string{
@@ -104,8 +106,15 @@ func TestMaintenanceModeBlocksBusinessRequestsAndKeepsRecoveryRoutes(t *testing.
 	if statusSub.Code != http.StatusServiceUnavailable {
 		t.Errorf("/api/v1/status/extra status=%d, want 503", statusSub.Code)
 	}
+	// The availability section: its exact path only (closed history stays
+	// readable during maintenance).
+	availabilitySub := httptest.NewRecorder()
+	r.ServeHTTP(availabilitySub, httptest.NewRequest(http.MethodGet, "/api/v1/status/availability/extra", nil))
+	if availabilitySub.Code != http.StatusServiceUnavailable {
+		t.Errorf("/api/v1/status/availability/extra status=%d, want 503", availabilitySub.Code)
+	}
 
-	for _, path := range []string{"/health", "/api/v1/settings/public", "/api/v1/status", "/api/v1/admin/settings"} {
+	for _, path := range []string{"/health", "/api/v1/settings/public", "/api/v1/status", "/api/v1/status/availability", "/api/v1/admin/settings"} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK {

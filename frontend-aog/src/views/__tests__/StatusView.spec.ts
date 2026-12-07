@@ -399,3 +399,44 @@ describe('StatusView', () => {
     }
   })
 })
+
+describe('StatusView availability section', () => {
+  beforeEach(() => {
+    i18n.global.locale.value = 'en'
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function mountWith(settings: Partial<PublicSettings>) {
+    const fetchByUrl = vi.fn((url: string) =>
+      url.endsWith('/status/availability')
+        ? respond({ status: 404, body: { code: 404 } })
+        : respond(ok(snapshot()))
+    )
+    vi.stubGlobal('fetch', fetchByUrl)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAppStore().settings = { site_name: 'CCYou.dev', ...settings } as PublicSettings
+    const w = mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
+    return { w, fetchByUrl }
+  }
+
+  it('is not read while the public switch is off', async () => {
+    const { w, fetchByUrl } = mountWith({ status_page_enabled: true })
+    await flushPromises()
+    expect(fetchByUrl.mock.calls.map((c) => c[0])).toEqual([expect.stringMatching(/\/status$/)])
+    expect(w.find('[data-test="availability"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('is read when on, and a 404 renders nothing', async () => {
+    const { w, fetchByUrl } = mountWith({ status_page_enabled: true, status_availability_enabled: true })
+    await flushPromises()
+    await flushPromises()
+    expect(fetchByUrl.mock.calls.some((c) => String(c[0]).endsWith('/status/availability'))).toBe(true)
+    expect(w.find('[data-test="availability"]').exists()).toBe(false)
+    expect(w.findAll('[data-test="tier"]')).toHaveLength(4)
+    w.unmount()
+  })
+})

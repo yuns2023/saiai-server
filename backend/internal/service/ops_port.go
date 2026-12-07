@@ -84,6 +84,9 @@ type OpsInsertErrorLogInput struct {
 	RequestPath string
 	Stream      bool
 	UserAgent   string
+	// DeviceHash: StatusDeviceHash of the request's inbound device id
+	// (Messages only; nil = none). Public availability statistics only.
+	DeviceHash *string
 
 	ErrorPhase        string
 	ErrorType         string
