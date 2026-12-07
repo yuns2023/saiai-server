@@ -2679,7 +2679,7 @@ export default {
         noHit: 'No moderation result recorded',
  unavailable: 'Moderation information unavailable',
         asyncHint: 'Historical or unmoderated requests may have no status. This does not imply a passed review.',
- actions: { warning: 'Warning', cooldown: 'Cooldown', auto_disabled: 'Disabled', audit: 'Audit only', duplicate_ignored: 'Duplicate ignored', category_not_selected: 'Category not selected', ignored_admin: 'Admin exempt', already_inactive: 'Already inactive', stale_user_state: 'State reset' },
+ actions: { warning: 'Warning', cooldown: 'Cooldown', auto_disabled: 'Disabled', audit: 'Audit only', duplicate_ignored: 'Duplicate ignored', category_not_selected: 'Category not selected', ignored_admin: 'Admin exempt', ignored_trusted: 'Trusted user exempt', already_inactive: 'Already inactive', stale_user_state: 'State reset' },
  counted: 'Counted',
 
  minConfidence: 'Minimum score (%)', warnThenCooldown: 'Warn, then temporarily cool down', warnThenDisable: 'Warn, then disable user',

@@ -2764,7 +2764,7 @@ export default {
         noHit: '未记录审核状态',
  unavailable: '审核信息暂不可用',
         asyncHint: '旧记录或未启用审核的请求可能没有状态，不能据此判断审核是否通过。',
- actions: { warning: '告警', cooldown: '临时冷却', auto_disabled: '已停用', audit: '仅记录', duplicate_ignored: '重复未计次', category_not_selected: '分类未选中', ignored_admin: '管理员豁免', already_inactive: '用户已停用', stale_user_state: '状态已重置' },
+ actions: { warning: '告警', cooldown: '临时冷却', auto_disabled: '已停用', audit: '仅记录', duplicate_ignored: '重复未计次', category_not_selected: '分类未选中', ignored_admin: '管理员豁免', ignored_trusted: '可信用户豁免', already_inactive: '用户已停用', stale_user_state: '状态已重置' },
  counted: '已计次',
 
  minConfidence: '最低命中分数（%）', warnThenCooldown: '累计命中后告警并临时冷却', warnThenDisable: '累计命中后停用用户',

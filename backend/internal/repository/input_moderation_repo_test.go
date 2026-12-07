@@ -131,7 +131,7 @@ func TestApplyInputModerationIncidentCooldownThenDisable(t *testing.T) {
 				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11))
 			mock.ExpectQuery("SELECT role, status, updated_at").
 				WithArgs(int64(1)).
-				WillReturnRows(sqlmock.NewRows([]string{"role", "status", "updated_at", "deleted"}).AddRow(service.RoleUser, service.StatusActive, now.Add(-time.Minute), false))
+				WillReturnRows(sqlmock.NewRows([]string{"role", "status", "updated_at", "deleted", "is_trusted"}).AddRow(service.RoleUser, service.StatusActive, now.Add(-time.Minute), false, false))
 			mock.ExpectExec("INSERT INTO user_input_risk_states").
 				WithArgs(int64(1)).
 				WillReturnResult(sqlmock.NewResult(0, 1))
@@ -185,7 +185,7 @@ func TestApplyInputModerationIncidentDeduplicatesSameContent(t *testing.T) {
 
 	mock.ExpectBegin()
 	mock.ExpectQuery("INSERT INTO input_moderation_events").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(12))
-	mock.ExpectQuery("SELECT role, status, updated_at").WillReturnRows(sqlmock.NewRows([]string{"role", "status", "updated_at", "deleted"}).AddRow(service.RoleUser, service.StatusActive, now.Add(-time.Minute), false))
+	mock.ExpectQuery("SELECT role, status, updated_at").WillReturnRows(sqlmock.NewRows([]string{"role", "status", "updated_at", "deleted", "is_trusted"}).AddRow(service.RoleUser, service.StatusActive, now.Add(-time.Minute), false, false))
 	mock.ExpectExec("INSERT INTO user_input_risk_states").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery("SELECT strike_count, strike_window_started_at, blocked_until, last_incident_at, reset_at").WillReturnRows(sqlmock.NewRows([]string{"strike_count", "strike_window_started_at", "blocked_until", "last_incident_at", "reset_at"}).AddRow(1, now.Add(-time.Hour), now.Add(29*time.Minute), now.Add(-time.Minute), nil))
 	mock.ExpectQuery("SELECT clock_timestamp").WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(now))
@@ -242,7 +242,7 @@ func TestApplyInputModerationIncidentIgnoresJobQueuedBeforeManualReset(t *testin
 
 	mock.ExpectBegin()
 	mock.ExpectQuery("INSERT INTO input_moderation_events").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(13))
-	mock.ExpectQuery("SELECT role, status, updated_at").WillReturnRows(sqlmock.NewRows([]string{"role", "status", "updated_at", "deleted"}).AddRow(service.RoleUser, service.StatusActive, resetAt, false))
+	mock.ExpectQuery("SELECT role, status, updated_at").WillReturnRows(sqlmock.NewRows([]string{"role", "status", "updated_at", "deleted", "is_trusted"}).AddRow(service.RoleUser, service.StatusActive, resetAt, false, false))
 	mock.ExpectExec("INSERT INTO user_input_risk_states").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery("SELECT strike_count, strike_window_started_at, blocked_until, last_incident_at, reset_at").WillReturnRows(sqlmock.NewRows([]string{"strike_count", "strike_window_started_at", "blocked_until", "last_incident_at", "reset_at"}).AddRow(0, nil, nil, nil, resetAt))
 	mock.ExpectExec("UPDATE input_moderation_events SET action").WillReturnResult(sqlmock.NewResult(0, 1))
@@ -255,6 +255,43 @@ func TestApplyInputModerationIncidentIgnoresJobQueuedBeforeManualReset(t *testin
 
 	require.NoError(t, err)
 	require.Equal(t, service.InputModerationActionStaleUserState, transition.Action)
+	require.Zero(t, transition.StrikeCount)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestApplyInputModerationIncidentIgnoresTrustedUser(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	now := time.Unix(1000, 0).UTC()
+
+	// Trust read inside the transaction wins over a stale snapshot: no risk
+	// state row, no strike, no disable.
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO input_moderation_events").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(14))
+	mock.ExpectQuery("SELECT role, status, updated_at, deleted_at IS NOT NULL, is_trusted").
+		WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"role", "status", "updated_at", "deleted", "is_trusted"}).AddRow(service.RoleUser, service.StatusActive, now.Add(-time.Minute), false, true))
+	mock.ExpectExec("UPDATE input_moderation_events SET action").
+		WithArgs(int64(14), service.InputModerationActionIgnoredTrusted).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	repo := NewInputModerationRepository(db)
+	transition, err := repo.ApplyInputModerationIncident(context.Background(), &service.InputModerationEvent{
+		JobID: "00000000-0000-4000-8000-000000000005", UserID: 1, APIKeyID: 2, GroupID: 3,
+		InputHash: "hash", Safety: service.InputModerationSafetyUnsafe,
+		Categories: []string{"Jailbreak"}, Action: service.InputModerationActionAudit,
+		EnqueuedAt: now.Add(-time.Second), CreatedAt: now,
+	}, service.InputModerationEscalationPolicy{
+		ActionMode: service.InputModerationActionModeImmediateDisable, DisableAfterHits: 1,
+		Cooldown: 30 * time.Minute, StrikeWindow: 24 * time.Hour, DedupeWindow: 5 * time.Minute,
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, service.InputModerationActionIgnoredTrusted, transition.Action)
+	require.False(t, transition.UserDisabled)
+	require.Nil(t, transition.BlockedUntil)
 	require.Zero(t, transition.StrikeCount)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

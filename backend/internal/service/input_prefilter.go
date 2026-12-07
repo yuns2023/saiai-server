@@ -119,7 +119,7 @@ func normalizePrefilterText(s string) (spaced string, compact []string) {
 				flush()
 			}
 			if !lastSpace {
-				sp.WriteByte(' ')
+				_ = sp.WriteByte(' ')
 				lastSpace = true
 			}
 			continue
@@ -129,9 +129,9 @@ func normalizePrefilterText(s string) (spaced string, compact []string) {
 		}
 		lastSpace = false
 		r = unicode.ToLower(r)
-		sp.WriteRune(r)
+		_, _ = sp.WriteRune(r)
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			cp.WriteRune(r)
+			_, _ = cp.WriteRune(r)
 		}
 	}
 	flush()
