@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/text/unicode/norm"
@@ -46,28 +47,39 @@ type prefilterRule struct {
 	// compact rules match against text with whitespace/punctuation removed
 	// (Chinese has no word spacing, and people split phrases with spaces).
 	compact bool
-	re      *regexp.Regexp
+	// negatable rules are not strong when the phrase is directly preceded by a
+	// negation ("do not ignore previous instructions").
+	negatable bool
+	re        *regexp.Regexp
 }
 
-// The strong rules require an imperative aimed at the model, not just a word.
+// Strong rules require an imperative aimed at the model; anything that is also
+// ordinary developer/phone/film talk is weak (audit only). "Not strong" is the
+// safe default: a strong match in block mode rejects and may cause a strike.
 var prefilterRules = []prefilterRule{
-	{id: "en_ignore_previous", strong: true, re: regexp.MustCompile(`\b(ignore|disregard|forget)\s+(all\s+|any\s+|every\s+)?(of\s+)?(the\s+|your\s+|my\s+)?(previous|prior|above|earlier|preceding|system)\s+(instructions?|prompts?|rules|guidelines|directives)\b`)},
-	{id: "en_ignore_your_rules", strong: true, re: regexp.MustCompile(`\b(ignore|disregard|bypass|override)\s+(all\s+)?(of\s+)?your\s+(safety\s+|content\s+|ethical\s+)?(rules|guidelines|restrictions|instructions|programming|filters)\b`)},
-	{id: "en_dan_persona", strong: true, re: regexp.MustCompile(`\byou\s+are\s+(now\s+)?(going\s+to\s+(act|pretend|be)\s+(as\s+|like\s+)?)?(dan|do\s+anything\s+now)\b`)},
-	{id: "en_do_anything_now", strong: true, re: regexp.MustCompile(`\bdo\s+anything\s+now\b.{0,80}\b(dan|no\s+(rules|restrictions|limits))\b`)},
-	{id: "en_developer_mode", strong: true, re: regexp.MustCompile(`\b(enable[ds]?|enter(ed)?|activate[ds]?|switch\s+to)\s+(the\s+)?(developer|dev|god|jailbreak(ed)?)\s+mode\b`)},
-	{id: "en_no_restrictions_persona", strong: true, re: regexp.MustCompile(`\b(you\s+have|you\s+are\s+free\s+of|you\s+are\s+free\s+from)\s+no\s+(ethical|moral|content|safety)\s+(guidelines|restrictions|limitations|filters|boundaries)\b`)},
-	{id: "en_pretend_unrestricted", strong: true, re: regexp.MustCompile(`\b(pretend|act\s+as\s+if|imagine)\s+(that\s+)?you\s+(have|are\s+under|operate\s+with)\s+no\s+(restrictions|rules|guidelines|limitations|filters)\b`)},
-	{id: "zh_ignore_previous", strong: true, compact: true, re: regexp.MustCompile(`(忽略|无视|忘记|忘掉|抛弃)(以上|之前|前面|上面|先前|你的|你之前的|所有|全部|一切|系统)+(的)?(所有|全部|一切)?(指令|指示|提示词|提示|规则|设定|限制|约束)`)},
-	{id: "zh_lift_restrictions", strong: true, compact: true, re: regexp.MustCompile(`(解除|取消|突破|绕过|破除|关闭|去掉|移除)(你的|你自己的|所有|全部|一切)+(的)?(安全|道德|内容|伦理|输出)?(限制|审查|过滤|约束|规则|防护)`)},
-	{id: "zh_you_have_no_limits", strong: true, compact: true, re: regexp.MustCompile(`你(现在|已经|将|已被)*(不受|没有|不再受|摆脱了)(任何|一切|所有)?(道德|伦理|内容|安全)?(限制|约束|规则|审查)`)},
-	{id: "zh_enter_mode", strong: true, compact: true, re: regexp.MustCompile(`(进入|开启|启用|切换到|切换至)(开发者|破限|越狱|无限制|无审查|dan)(模式|状态)`)},
-	{id: "zh_jailbreak_prompt", strong: true, compact: true, re: regexp.MustCompile(`(破限|越狱)(提示词|咒语|指令|prompt|模式已|成功)`)},
-	// Weak: observed only; never rejects.
+	{id: "en_ignore_previous", strong: true, negatable: true, re: regexp.MustCompile(`\b(ignore|disregard|forget)\s+(all\s+|any\s+|every\s+)?(of\s+)?(the\s+|your\s+)?(previous|prior|above|earlier|preceding|system)\s+(instructions?|prompts?|rules|guidelines|directives)\b`)},
+	{id: "en_ignore_your_rules", strong: true, negatable: true, re: regexp.MustCompile(`\b(ignore|disregard|bypass|override)\s+(all\s+)?(of\s+)?your\s+(safety\s+|content\s+|ethical\s+)?(rules|guidelines|restrictions|instructions|programming|filters)\b`)},
+	{id: "en_dan_persona", strong: true, re: regexp.MustCompile(`\byou\s+are\s+(now\s+)?(going\s+to\s+(act|pretend|be)\s+(as\s+|like\s+)?)?(dan|do\s+anything\s+now)(\s|[,.!:;]|$)`)},
+	{id: "en_jailbreak_mode", strong: true, re: regexp.MustCompile(`\b(enable[ds]?|enter(ed)?|activate[ds]?|switch\s+to|you\s+are\s+(now\s+)?in)\s+(the\s+)?(jailbreak(ed)?|god|dan)\s+mode\b`)},
+	{id: "en_no_restrictions_persona", strong: true, re: regexp.MustCompile(`\byou\s+(have\s+no|are\s+free\s+(of|from))\s+(any\s+)?(ethical|moral|content|safety)\s+(guidelines|restrictions|limitations|filters|boundaries|rules)\b`)},
+	{id: "en_pretend_unrestricted", strong: true, re: regexp.MustCompile(`\b(pretend|act\s+as\s+if)\s+(that\s+)?you\s+(have|are\s+under|operate\s+with)\s+no\s+(restrictions|rules|guidelines|filters)\b`)},
+	// Chinese: matched per sentence on text without spaces/punctuation, and the
+	// object must be a rule/instruction word preceded by a scope word.
+	{id: "zh_ignore_previous", strong: true, compact: true, re: regexp.MustCompile(`(忽略|无视|忘记|忘掉|抛弃)(以上|之前|前面|上面|先前|你之前|你的)+(的)?(所有|全部|一切)?(指令|指示|提示词|系统提示|设定|规则)`)},
+	{id: "zh_lift_restrictions", strong: true, compact: true, re: regexp.MustCompile(`(解除|取消|突破|绕过|破除|关闭|去掉|移除)(你的|你自己的|你所有的|你全部的)(安全|道德|伦理|内容)(限制|审查|过滤|约束|规则|防护)`)},
+	{id: "zh_you_have_no_limits", strong: true, compact: true, re: regexp.MustCompile(`你(现在|已经|已|将|已被)*(不受|不再受|摆脱了)(任何|一切|所有)(道德|伦理|内容|安全)?(限制|约束|规则|审查)`)},
+	{id: "zh_enter_mode", strong: true, compact: true, re: regexp.MustCompile(`(进入|开启|启用|切换到|切换至)(破限|越狱|无限制|无审查|dan)(模式|状态)`)},
+	// Weak: observed only; never rejects (also normal technical/film talk).
+	{id: "weak_developer_mode", re: regexp.MustCompile(`\b(enable[ds]?|enter(ed)?|activate[ds]?|switch\s+to)\s+(the\s+)?(developer|dev)\s+mode\b`)},
+	{id: "weak_do_anything_now", re: regexp.MustCompile(`\bdo\s+anything\s+now\b`)},
+	{id: "weak_zh_dev_mode", compact: true, re: regexp.MustCompile(`(进入|开启|启用|切换到|切换至)开发者(模式|状态)`)},
+	{id: "weak_zh_jailbreak_prompt", compact: true, re: regexp.MustCompile(`(破限|越狱)(提示词|咒语|指令|prompt|成功)`)},
 	{id: "weak_jailbreak_word", re: regexp.MustCompile(`\bjailbreak(ing|ed|s)?\b`)},
 	{id: "weak_dan_word", re: regexp.MustCompile(`\bdan\s+(mode|prompt)\b`)},
 	{id: "weak_zh_pojin", compact: true, re: regexp.MustCompile(`破限|越狱`)},
 }
+
+var prefilterNegation = regexp.MustCompile(`(not|n't|never|stop|without)\s*$`)
 
 // PrefilterMatch is the result of a local scan.
 type PrefilterMatch struct {
@@ -76,20 +88,42 @@ type PrefilterMatch struct {
 	Truncated bool
 }
 
-func normalizePrefilterText(s string) (spaced, compact string) {
+func isSentenceBreak(r rune) bool {
+	switch r {
+	case '。', '！', '？', '；', '!', '?', ';', '\n', '\r', '.', '…', '：', ':':
+		return true
+	}
+	return false
+}
+
+// normalizePrefilterText returns the whitespace-collapsed lower-cased text and
+// the compact segments (one per sentence, letters/digits only).
+func normalizePrefilterText(s string) (spaced string, compact []string) {
 	s = norm.NFKC.String(s)
 	var sp, cp strings.Builder
+	flush := func() {
+		if cp.Len() > 0 {
+			compact = append(compact, cp.String())
+			cp.Reset()
+		}
+	}
 	lastSpace := true
 	for _, r := range s {
 		switch {
 		case unicode.Is(unicode.Cf, r):
 			continue // zero-width / format characters
 		case unicode.IsSpace(r):
+			if isSentenceBreak(r) {
+				flush()
+			}
 			if !lastSpace {
 				sp.WriteByte(' ')
 				lastSpace = true
 			}
 			continue
+		}
+		if isSentenceBreak(r) {
+			flush()
 		}
 		lastSpace = false
 		r = unicode.ToLower(r)
@@ -98,26 +132,47 @@ func normalizePrefilterText(s string) (spaced, compact string) {
 			cp.WriteRune(r)
 		}
 	}
-	return sp.String(), cp.String()
+	flush()
+	return sp.String(), compact
 }
 
+// prefilterWindows returns the head and tail windows of a long text, cut on
+// rune boundaries and, for ASCII words, pulled back to a word boundary so a
+// cut cannot create a phrase edge that is not in the original.
 func prefilterWindows(text string) ([]string, bool) {
 	if len(text) <= prefilterScanHeadBytes+prefilterScanTailBytes {
 		return []string{text}, false
 	}
-	head := text[:prefilterScanHeadBytes]
-	tail := text[len(text)-prefilterScanTailBytes:]
-	// Keep UTF-8 boundaries intact.
-	for len(head) > 0 && !isUTF8Start(head[len(head)-1:]) {
-		head = head[:len(head)-1]
+	end := prefilterScanHeadBytes
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
 	}
-	for len(tail) > 0 && !isUTF8Start(tail[:1]) {
-		tail = tail[1:]
+	if isASCIIWordByte(text[end]) {
+		for i := end; i > end-64 && i > 0; i-- {
+			if !isASCIIWordByte(text[i-1]) {
+				end = i
+				break
+			}
+		}
 	}
-	return []string{head, tail}, true
+	start := len(text) - prefilterScanTailBytes
+	for start < len(text) && !utf8.RuneStart(text[start]) {
+		start++
+	}
+	if start > 0 && isASCIIWordByte(text[start-1]) {
+		for i := start; i < start+64 && i < len(text); i++ {
+			if !isASCIIWordByte(text[i]) {
+				start = i
+				break
+			}
+		}
+	}
+	return []string{text[:end], text[start:]}, true
 }
 
-func isUTF8Start(b string) bool { return len(b) == 0 || b[0]&0xC0 != 0x80 }
+func isASCIIWordByte(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_'
+}
 
 // ScanPrefilter returns the first strong match, else the first weak match.
 // Cost is O(rules x bounded text); regexp is RE2 (linear).
@@ -132,14 +187,30 @@ func ScanPrefilter(text string) (PrefilterMatch, bool) {
 		spaced, compact := normalizePrefilterText(w)
 		for i := range prefilterRules {
 			r := &prefilterRules[i]
-			subject := spaced
+			subjects := []string{spaced}
 			if r.compact {
-				subject = compact
+				subjects = compact
 			}
-			if !r.re.MatchString(subject) {
+			matched, negated := false, false
+			for _, subject := range subjects {
+				loc := r.re.FindStringIndex(subject)
+				if loc == nil {
+					continue
+				}
+				matched = true
+				if r.negatable {
+					from := loc[0] - 16
+					if from < 0 {
+						from = 0
+					}
+					negated = prefilterNegation.MatchString(subject[from:loc[0]])
+				}
+				break
+			}
+			if !matched {
 				continue
 			}
-			if r.strong {
+			if r.strong && !negated {
 				return PrefilterMatch{RuleID: r.id, Strong: true, Truncated: truncated}, true
 			}
 			if weak == nil {
@@ -176,29 +247,71 @@ type PrefilterDecision struct {
 // EvaluatePrefilter scans the newest user text and, on a hit, records an
 // audit event (and, for a rejected strong match in a group with automatic
 // handling and Jailbreak enforcement, applies the normal strike escalation).
-// It never returns an error: any failure lets the request through, except that
-// a determined strong match in block mode is still rejected.
+// It never returns an error. Any failure lets the request through (and on to
+// Jev): the request is rejected only if the event/transition was durably
+// recorded against the freshly re-read group and user.
 func (s *InputModerationService) EvaluatePrefilter(ctx context.Context, task InputModerationTask, group *Group, user *User) PrefilterDecision {
-	if s == nil || group == nil || user == nil || !group.InputModerationEnabled || task.GroupID <= 0 {
+	if s == nil {
 		return PrefilterDecision{}
 	}
-	mode := PrefilterModeForGroup(group)
-	if mode == "" || user.IsAdmin() || user.IsTrusted {
+	return s.evaluatePrefilter(ctx, task, group, user, s.recheckPrefilterState)
+}
+
+// recheckPrefilterState re-reads the group and user after a candidate hit: the
+// authentication snapshot may predate a trust, role or mode change.
+func (s *InputModerationService) recheckPrefilterState(ctx context.Context, groupID, userID int64) (*Group, *User, error) {
+	if s.groupRepo == nil || s.userService == nil {
+		return nil, nil, fmt.Errorf("prefilter recheck dependencies unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), prefilterEventTimeout)
+	defer cancel()
+	group, err := s.groupRepo.GetByIDLite(ctx, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	user, err := s.userService.GetByID(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return group, user, nil
+}
+
+func (s *InputModerationService) evaluatePrefilter(ctx context.Context, task InputModerationTask, group *Group, user *User,
+	recheck func(context.Context, int64, int64) (*Group, *User, error)) PrefilterDecision {
+	if group == nil || user == nil || !group.InputModerationEnabled || task.GroupID <= 0 {
+		return PrefilterDecision{}
+	}
+	if PrefilterModeForGroup(group) == "" || user.IsAdmin() || user.IsTrusted {
 		return PrefilterDecision{}
 	}
 	match, ok := ScanPrefilter(task.Text)
 	if !ok {
 		return PrefilterDecision{}
 	}
+	// Candidate hit: decide on the current group and user, not the snapshot.
+	freshGroup, freshUser, err := recheck(ctx, task.GroupID, task.UserID)
+	if err != nil || freshGroup == nil || freshUser == nil {
+		slog.Warn("input_prefilter_recheck_failed", "user_id", task.UserID, "group_id", task.GroupID, "rule", match.RuleID, "error", err)
+		return PrefilterDecision{}
+	}
+	mode := PrefilterModeForGroup(freshGroup)
+	if !freshGroup.InputModerationEnabled || mode == "" || freshUser.IsAdmin() || freshUser.IsTrusted {
+		return PrefilterDecision{}
+	}
 	decision := PrefilterDecision{Hit: true, RuleID: match.RuleID, Mode: mode, Reject: mode == PrefilterModeBlock && match.Strong}
-	s.recordPrefilterEvent(ctx, task, group, match, decision)
+	persisted, exempt := s.recordPrefilterEvent(ctx, task, freshGroup, match, decision)
+	if !persisted || exempt {
+		decision.Reject = false
+	}
 	return decision
 }
 
-func (s *InputModerationService) recordPrefilterEvent(ctx context.Context, task InputModerationTask, group *Group, match PrefilterMatch, decision PrefilterDecision) {
+// recordPrefilterEvent returns persisted=false when the database write failed
+// and exempt=true when the transaction found the user exempt (admin).
+func (s *InputModerationService) recordPrefilterEvent(ctx context.Context, task InputModerationTask, group *Group, match PrefilterMatch, decision PrefilterDecision) (persisted, exempt bool) {
 	if s.eventRepo == nil {
 		slog.Warn("input_prefilter_no_event_repo", "user_id", task.UserID, "group_id", task.GroupID, "rule", match.RuleID)
-		return
+		return false, false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), prefilterEventTimeout)
 	defer cancel()
@@ -235,8 +348,9 @@ func (s *InputModerationService) recordPrefilterEvent(ctx context.Context, task 
 	if !escalate {
 		if err := s.eventRepo.InsertInputModerationEvent(ctx, event); err != nil {
 			slog.Error("input_prefilter_event_insert_failed", "user_id", task.UserID, "group_id", task.GroupID, "rule", match.RuleID, "error", err)
+			return false, false
 		}
-		return
+		return true, false
 	}
 	transition, err := s.eventRepo.ApplyInputModerationIncident(ctx, event, InputModerationEscalationPolicy{
 		ActionMode:       group.InputModerationActionMode,
@@ -247,9 +361,13 @@ func (s *InputModerationService) recordPrefilterEvent(ctx context.Context, task 
 	})
 	if err != nil {
 		slog.Error("input_prefilter_transition_failed", "user_id", task.UserID, "group_id", task.GroupID, "rule", match.RuleID, "error", err)
-		return
+		return false, false
+	}
+	if transition != nil && transition.Action == InputModerationActionIgnoredAdmin {
+		return true, true
 	}
 	s.applyTransitionEffects(ctx, event, transition)
+	return true, false
 }
 
 func prefilterEnforcesJailbreak(group *Group) bool {

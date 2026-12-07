@@ -88,8 +88,17 @@ an explicit empty string turns it off. No migration.
 - Coverage (phase 1): Anthropic Messages and CountTokens, OpenAI Responses
   HTTP. Not covered yet: WebSocket turns, smart-switch group changes after
   this point, the Claude Code-only fallback group.
-- Any failure lets the request through, except that a determined strong match
-  in `block` mode is still rejected even if the event write fails.
+- Fail-open: the request is rejected only after a candidate match was
+  re-checked against the freshly read group and user (not the authentication
+  snapshot; admins, trusted users and a group switched to observe/off are not
+  rejected or struck) **and** the audit event/transition was durably written.
+  Any recheck, database or transaction failure lets the request through to
+  the normal forwarding and Jev path. A cache-refresh failure after a committed
+  transition keeps the rejection.
+- Known limits: a legacy group with no explicit policy gets an explicit
+  `jev-v2` policy when saved from the editor (as for any policy edit); the
+  rule table is deliberately conservative, so paraphrased, encoded or split
+  jailbreaks are not caught.
 
 ## Admin configuration
 
