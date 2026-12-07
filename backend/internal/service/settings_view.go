@@ -131,6 +131,13 @@ type SystemSettings struct {
 	// only when the save carried it, so a save that omitted it never writes
 	// back a value read before another admin changed it.
 	StatusPageEnabledWrite bool `json:"-"`
+	// The availability section of the status page
+	// (/api/v1/status/availability) is served (default off = 404).
+	StatusAvailabilityEnabled bool
+	// StatusAvailabilityEnabledWrite (transient): UpdateSettings writes the
+	// switch only when the save carried it (same reason as
+	// StatusPageEnabledWrite).
+	StatusAvailabilityEnabledWrite bool `json:"-"`
 	// Community link (https only, "" = hidden; see community_url.go).
 	CommunityURL string
 	// CommunityURLWrite (transient): UpdateSettings writes the link only when
@@ -184,9 +191,12 @@ type PublicSettings struct {
 	MaintenanceMessage     string
 	AITPInstallCodeEnabled bool
 	StatusPageEnabled      bool
-	CommunityURL           string
-	KeyResaleEnabled       bool
-	Version                string
+	// StatusAvailabilityEnabled: the status page shows its availability
+	// section (/api/v1/status/availability).
+	StatusAvailabilityEnabled bool
+	CommunityURL              string
+	KeyResaleEnabled          bool
+	Version                   string
 }
 
 // APIEndpoint is a trusted, administrator-configured public gateway entrypoint

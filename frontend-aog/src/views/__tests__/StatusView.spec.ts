@@ -45,7 +45,7 @@ function mountStatus() {
   const pinia = createPinia()
   setActivePinia(pinia)
   useAppStore().settings = { site_name: 'CCYou.dev' } as PublicSettings
-  return mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
+  return mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub, StatusAvailability: true } } })
 }
 
 const chips = (w: ReturnType<typeof mountStatus>) => w.findAll('[data-test="chip"]').map((c) => [c.attributes('data-state'), c.text()])
@@ -155,7 +155,7 @@ describe('StatusView', () => {
     const auth = useAuthStore()
     auth.token = 'tok'
     auth.user = { id: 1, email: 'a@b.c' } as User
-    mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
+    mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub, StatusAvailability: true } } })
     await flushPromises()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
@@ -397,5 +397,56 @@ describe('StatusView', () => {
       expect(w.text()).not.toMatch(/\bSLA\b|uptime|guarantee|保证|承诺|可用率/i)
       w.unmount()
     }
+  })
+})
+
+describe('StatusView availability section', () => {
+  beforeEach(() => {
+    i18n.global.locale.value = 'en'
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function mountWith(settings: Partial<PublicSettings>) {
+    const fetchByUrl = vi.fn((url: string) =>
+      url.endsWith('/status/availability')
+        ? respond({ status: 404, body: { code: 404 } })
+        : respond(ok(snapshot()))
+    )
+    vi.stubGlobal('fetch', fetchByUrl)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAppStore().settings = { site_name: 'CCYou.dev', ...settings } as PublicSettings
+    const w = mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
+    return { w, fetchByUrl }
+  }
+
+  it('is probed once /status answers, even when the page was opened before the status page was switched on', async () => {
+    const { w, fetchByUrl } = mountWith({})
+    await flushPromises()
+    await flushPromises()
+    expect(fetchByUrl.mock.calls.some((c) => String(c[0]).endsWith('/status/availability'))).toBe(true)
+    expect(w.find('[data-test="availability"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('is probed while its public switch is off (so switching it on needs no reload); a 404 shows nothing', async () => {
+    const { w, fetchByUrl } = mountWith({ status_page_enabled: true })
+    await flushPromises()
+    await flushPromises()
+    expect(fetchByUrl.mock.calls.some((c) => String(c[0]).endsWith('/status/availability'))).toBe(true)
+    expect(w.find('[data-test="availability"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('is read when on, and a 404 renders nothing', async () => {
+    const { w, fetchByUrl } = mountWith({ status_page_enabled: true, status_availability_enabled: true })
+    await flushPromises()
+    await flushPromises()
+    expect(fetchByUrl.mock.calls.some((c) => String(c[0]).endsWith('/status/availability'))).toBe(true)
+    expect(w.find('[data-test="availability"]').exists()).toBe(false)
+    expect(w.findAll('[data-test="tier"]')).toHaveLength(4)
+    w.unmount()
   })
 })

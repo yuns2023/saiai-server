@@ -127,6 +127,8 @@ export interface SystemSettings {
   aitp_install_code_enabled: boolean
   // Public status page GET /api/v1/status (default off = 404)
   status_page_enabled: boolean
+  // Availability section of the status page GET /api/v1/status/availability (default off = 404)
+  status_availability_enabled: boolean
   // Per-key resale price (default off; creating a resale key is refused while off)
   key_resale_enabled: boolean
   // Community link (Telegram group) shown on ccyou; https only, '' = hidden
@@ -237,6 +239,7 @@ export interface UpdateSettingsRequest {
   client_setup_command?: string
   aitp_install_code_enabled?: boolean
   status_page_enabled?: boolean
+  status_availability_enabled?: boolean
   key_resale_enabled?: boolean
   community_url?: string
   hosted_self_onboard_enabled?: boolean

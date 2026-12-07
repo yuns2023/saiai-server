@@ -24,10 +24,15 @@ func NewStatusSupplyReader(sqlDB *sql.DB) service.StatusSupplyReader {
 
 // statusTierPredicate: live Anthropic free-pricing (ask) market tiers that a
 // new ordinary buyer can pick (public, standard, no level requirement);
-// inactive tiers are kept (shown closed).
+// inactive tiers are kept (shown closed). Shared with the availability
+// section (status_availability_repo.go), with statusTierOrder: both list the
+// same tiers in the same order.
 const statusTierPredicate = `g.deleted_at IS NULL AND g.platform = 'anthropic'
 	AND g.market_tier AND g.market_pricing = 'ask'
 	AND NOT g.is_exclusive AND g.subscription_type = 'standard' AND g.required_level_id IS NULL`
+
+// statusTierOrder: the Key form's tier order (sort_order, id).
+const statusTierOrder = `g.sort_order ASC, g.id ASC`
 
 func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListings bool) (*service.StatusSupply, error) {
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -43,7 +48,7 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 			g.market_ask_min::text, g.market_ask_max::text, g.market_ask_step::text
 		FROM groups g
 		WHERE `+statusTierPredicate+`
-		ORDER BY g.sort_order ASC, g.id ASC`)
+		ORDER BY `+statusTierOrder)
 	if err != nil {
 		return nil, err
 	}

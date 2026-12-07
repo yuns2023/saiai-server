@@ -1231,6 +1231,20 @@
                   <span class="toggle-slider"></span>
                 </label>
               </div>
+              <div class="mt-4 flex items-center justify-between gap-4 border-t border-gray-200 pt-4 dark:border-dark-700">
+                <div>
+                  <h3 class="text-sm font-medium text-gray-900 dark:text-white">
+                    {{ t('admin.settings.site.statusAvailability') }}
+                  </h3>
+                  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t('admin.settings.site.statusAvailabilityHint') }}
+                  </p>
+                </div>
+                <label class="toggle">
+                  <input v-model="form.status_availability_enabled" type="checkbox" data-testid="status-availability-enabled" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
               <StatusNoticeSettings class="mt-4 border-t border-gray-200 pt-4 dark:border-dark-700" />
             </div>
 
@@ -2070,6 +2084,7 @@ const form = reactive<SettingsForm>({
   client_setup_command: '',
   aitp_install_code_enabled: false,
   status_page_enabled: false,
+  status_availability_enabled: false,
   key_resale_enabled: false,
   community_url: '',
   hosted_self_onboard_enabled: false,
@@ -2103,8 +2118,10 @@ const marketLastRead = reactive({} as Record<MarketNumberKey, number>)
 const marketEnabledLastRead = ref(false)
 // The status page switch as last returned by the server: a save sends it only when changed.
 const statusPageLastRead = ref(false)
+const statusAvailabilityLastRead = ref(false)
 function rememberStatusPage() {
   statusPageLastRead.value = form.status_page_enabled
+  statusAvailabilityLastRead.value = form.status_availability_enabled
 }
 // The resale switch as last returned by the server: a save sends it only when changed.
 const keyResaleLastRead = ref(false)
@@ -2650,6 +2667,9 @@ async function saveSettings() {
       aitp_install_code_enabled: form.aitp_install_code_enabled,
       // Only when edited here: the server keeps an omitted switch (a stale tab never writes it back).
       ...(form.status_page_enabled !== statusPageLastRead.value ? { status_page_enabled: form.status_page_enabled } : {}),
+      ...(form.status_availability_enabled !== statusAvailabilityLastRead.value
+        ? { status_availability_enabled: form.status_availability_enabled }
+        : {}),
       // Same for the resale switch: an unchanged value is never sent back.
       ...(form.key_resale_enabled !== keyResaleLastRead.value ? { key_resale_enabled: form.key_resale_enabled } : {}),
       // Same for the community link: an untouched field is never sent, so it is never cleared by a save.

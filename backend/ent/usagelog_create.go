@@ -120,6 +120,20 @@ func (_c *UsageLogCreate) SetNillableRequestBodyBytes(v *int64) *UsageLogCreate 
 	return _c
 }
 
+// SetDeviceHash sets the "device_hash" field.
+func (_c *UsageLogCreate) SetDeviceHash(v string) *UsageLogCreate {
+	_c.mutation.SetDeviceHash(v)
+	return _c
+}
+
+// SetNillableDeviceHash sets the "device_hash" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableDeviceHash(v *string) *UsageLogCreate {
+	if v != nil {
+		_c.SetDeviceHash(*v)
+	}
+	return _c
+}
+
 // SetAccountOwnerUserID sets the "account_owner_user_id" field.
 func (_c *UsageLogCreate) SetAccountOwnerUserID(v int64) *UsageLogCreate {
 	_c.mutation.SetAccountOwnerUserID(v)
@@ -1005,6 +1019,10 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 		_spec.SetField(usagelog.FieldRequestBodyBytes, field.TypeInt64, value)
 		_node.RequestBodyBytes = &value
 	}
+	if value, ok := _c.mutation.DeviceHash(); ok {
+		_spec.SetField(usagelog.FieldDeviceHash, field.TypeString, value)
+		_node.DeviceHash = &value
+	}
 	if value, ok := _c.mutation.AccountOwnerUserID(); ok {
 		_spec.SetField(usagelog.FieldAccountOwnerUserID, field.TypeInt64, value)
 		_node.AccountOwnerUserID = &value
@@ -1447,6 +1465,24 @@ func (u *UsageLogUpsert) AddRequestBodyBytes(v int64) *UsageLogUpsert {
 // ClearRequestBodyBytes clears the value of the "request_body_bytes" field.
 func (u *UsageLogUpsert) ClearRequestBodyBytes() *UsageLogUpsert {
 	u.SetNull(usagelog.FieldRequestBodyBytes)
+	return u
+}
+
+// SetDeviceHash sets the "device_hash" field.
+func (u *UsageLogUpsert) SetDeviceHash(v string) *UsageLogUpsert {
+	u.Set(usagelog.FieldDeviceHash, v)
+	return u
+}
+
+// UpdateDeviceHash sets the "device_hash" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateDeviceHash() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldDeviceHash)
+	return u
+}
+
+// ClearDeviceHash clears the value of the "device_hash" field.
+func (u *UsageLogUpsert) ClearDeviceHash() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldDeviceHash)
 	return u
 }
 
@@ -2412,6 +2448,27 @@ func (u *UsageLogUpsertOne) UpdateRequestBodyBytes() *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) ClearRequestBodyBytes() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearRequestBodyBytes()
+	})
+}
+
+// SetDeviceHash sets the "device_hash" field.
+func (u *UsageLogUpsertOne) SetDeviceHash(v string) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetDeviceHash(v)
+	})
+}
+
+// UpdateDeviceHash sets the "device_hash" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateDeviceHash() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateDeviceHash()
+	})
+}
+
+// ClearDeviceHash clears the value of the "device_hash" field.
+func (u *UsageLogUpsertOne) ClearDeviceHash() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearDeviceHash()
 	})
 }
 
@@ -3666,6 +3723,27 @@ func (u *UsageLogUpsertBulk) UpdateRequestBodyBytes() *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) ClearRequestBodyBytes() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearRequestBodyBytes()
+	})
+}
+
+// SetDeviceHash sets the "device_hash" field.
+func (u *UsageLogUpsertBulk) SetDeviceHash(v string) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetDeviceHash(v)
+	})
+}
+
+// UpdateDeviceHash sets the "device_hash" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateDeviceHash() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateDeviceHash()
+	})
+}
+
+// ClearDeviceHash clears the value of the "device_hash" field.
+func (u *UsageLogUpsertBulk) ClearDeviceHash() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearDeviceHash()
 	})
 }
 

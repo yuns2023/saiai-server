@@ -101,6 +101,9 @@ func RegisterAuthRoutes(
 	// notice and "unknown" instead of failing closed.
 	statusLimiter := middleware.NewLocalIPRateLimiter(60, time.Minute)
 	v1.GET("/status", statusLimiter.Middleware(), h.Status.Get)
+	// Availability section of the status page: the same limiter instance
+	// (one per-IP budget for the whole page).
+	v1.GET("/status/availability", statusLimiter.Middleware(), h.Status.Availability)
 
 	// 需要认证的当前用户信息
 	authenticated := v1.Group("")

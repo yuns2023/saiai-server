@@ -186,6 +186,7 @@ export interface PublicSettings {
   aitp_install_code_enabled?: boolean
   /** Public /status page is linked (absent on older servers = off). */
   status_page_enabled?: boolean
+  status_availability_enabled?: boolean
   /** Community link (Telegram group); '' or absent (older servers) = shown nowhere. */
   community_url?: string
   /** New keys may be created for resale (absent on older servers = off). Existing resale keys keep working when off. */

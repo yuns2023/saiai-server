@@ -66,6 +66,14 @@ func (UsageLog) Fields() []ent.Field {
 		field.Int64("request_body_bytes").
 			Optional().
 			Nillable(),
+		// DeviceHash is the lowercase hex SHA-256 of the trimmed inbound
+		// metadata.user_id device_id of a Messages request (migration 143;
+		// public availability statistics weight per device and minute).
+		// NULL = no device id or not collected. Never returned by any API.
+		field.String("device_hash").
+			Optional().
+			Nillable().
+			Sensitive(),
 		// AccountOwnerUserID snapshots accounts.owner_user_id as seen by the
 		// usage INSERT statement (read from accounts inside the INSERT, never
 		// from cached account objects). NULL = platform account or a row

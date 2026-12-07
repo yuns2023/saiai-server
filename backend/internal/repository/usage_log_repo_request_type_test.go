@@ -96,6 +96,7 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			sql.NullString{}, // not a market sale
 			nil,              // resale_rate (ordinary key)
 			nil,              // buyer_cost (ordinary key)
+			sql.NullString{}, // no device id
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
 
@@ -184,6 +185,7 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			sql.NullString{}, // not a market sale
 			nil,              // resale_rate (ordinary key)
 			nil,              // buyer_cost (ordinary key)
+			sql.NullString{}, // no device id
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
 

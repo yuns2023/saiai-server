@@ -37176,6 +37176,7 @@ type UsageLogMutation struct {
 	stop_reason                         *string
 	request_body_bytes                  *int64
 	addrequest_body_bytes               *int64
+	device_hash                         *string
 	account_owner_user_id               *int64
 	addaccount_owner_user_id            *int64
 	client_attestation                  *int16
@@ -37800,6 +37801,55 @@ func (m *UsageLogMutation) ResetRequestBodyBytes() {
 	m.request_body_bytes = nil
 	m.addrequest_body_bytes = nil
 	delete(m.clearedFields, usagelog.FieldRequestBodyBytes)
+}
+
+// SetDeviceHash sets the "device_hash" field.
+func (m *UsageLogMutation) SetDeviceHash(s string) {
+	m.device_hash = &s
+}
+
+// DeviceHash returns the value of the "device_hash" field in the mutation.
+func (m *UsageLogMutation) DeviceHash() (r string, exists bool) {
+	v := m.device_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeviceHash returns the old "device_hash" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldDeviceHash(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeviceHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeviceHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeviceHash: %w", err)
+	}
+	return oldValue.DeviceHash, nil
+}
+
+// ClearDeviceHash clears the value of the "device_hash" field.
+func (m *UsageLogMutation) ClearDeviceHash() {
+	m.device_hash = nil
+	m.clearedFields[usagelog.FieldDeviceHash] = struct{}{}
+}
+
+// DeviceHashCleared returns if the "device_hash" field was cleared in this mutation.
+func (m *UsageLogMutation) DeviceHashCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldDeviceHash]
+	return ok
+}
+
+// ResetDeviceHash resets all changes to the "device_hash" field.
+func (m *UsageLogMutation) ResetDeviceHash() {
+	m.device_hash = nil
+	delete(m.clearedFields, usagelog.FieldDeviceHash)
 }
 
 // SetAccountOwnerUserID sets the "account_owner_user_id" field.
@@ -40200,7 +40250,7 @@ func (m *UsageLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageLogMutation) Fields() []string {
-	fields := make([]string, 0, 50)
+	fields := make([]string, 0, 51)
 	if m.smart_switch != nil {
 		fields = append(fields, usagelog.FieldSmartSwitch)
 	}
@@ -40230,6 +40280,9 @@ func (m *UsageLogMutation) Fields() []string {
 	}
 	if m.request_body_bytes != nil {
 		fields = append(fields, usagelog.FieldRequestBodyBytes)
+	}
+	if m.device_hash != nil {
+		fields = append(fields, usagelog.FieldDeviceHash)
 	}
 	if m.account_owner_user_id != nil {
 		fields = append(fields, usagelog.FieldAccountOwnerUserID)
@@ -40379,6 +40432,8 @@ func (m *UsageLogMutation) Field(name string) (ent.Value, bool) {
 		return m.StopReason()
 	case usagelog.FieldRequestBodyBytes:
 		return m.RequestBodyBytes()
+	case usagelog.FieldDeviceHash:
+		return m.DeviceHash()
 	case usagelog.FieldAccountOwnerUserID:
 		return m.AccountOwnerUserID()
 	case usagelog.FieldClientAttestation:
@@ -40488,6 +40543,8 @@ func (m *UsageLogMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldStopReason(ctx)
 	case usagelog.FieldRequestBodyBytes:
 		return m.OldRequestBodyBytes(ctx)
+	case usagelog.FieldDeviceHash:
+		return m.OldDeviceHash(ctx)
 	case usagelog.FieldAccountOwnerUserID:
 		return m.OldAccountOwnerUserID(ctx)
 	case usagelog.FieldClientAttestation:
@@ -40646,6 +40703,13 @@ func (m *UsageLogMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetRequestBodyBytes(v)
+		return nil
+	case usagelog.FieldDeviceHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeviceHash(v)
 		return nil
 	case usagelog.FieldAccountOwnerUserID:
 		v, ok := value.(int64)
@@ -41323,6 +41387,9 @@ func (m *UsageLogMutation) ClearedFields() []string {
 	if m.FieldCleared(usagelog.FieldRequestBodyBytes) {
 		fields = append(fields, usagelog.FieldRequestBodyBytes)
 	}
+	if m.FieldCleared(usagelog.FieldDeviceHash) {
+		fields = append(fields, usagelog.FieldDeviceHash)
+	}
 	if m.FieldCleared(usagelog.FieldAccountOwnerUserID) {
 		fields = append(fields, usagelog.FieldAccountOwnerUserID)
 	}
@@ -41402,6 +41469,9 @@ func (m *UsageLogMutation) ClearField(name string) error {
 		return nil
 	case usagelog.FieldRequestBodyBytes:
 		m.ClearRequestBodyBytes()
+		return nil
+	case usagelog.FieldDeviceHash:
+		m.ClearDeviceHash()
 		return nil
 	case usagelog.FieldAccountOwnerUserID:
 		m.ClearAccountOwnerUserID()
@@ -41491,6 +41561,9 @@ func (m *UsageLogMutation) ResetField(name string) error {
 		return nil
 	case usagelog.FieldRequestBodyBytes:
 		m.ResetRequestBodyBytes()
+		return nil
+	case usagelog.FieldDeviceHash:
+		m.ResetDeviceHash()
 		return nil
 	case usagelog.FieldAccountOwnerUserID:
 		m.ResetAccountOwnerUserID()

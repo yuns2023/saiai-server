@@ -5886,6 +5886,9 @@ export default {
         statusPage: 'Public status page',
         statusPageHint:
           'When on, /status and GET /api/v1/status show, per free-pricing plan, whether a new device can be added right now (no counts, prices or account details). Off: the address answers 404.',
+        statusAvailability: 'Availability history on the status page',
+        statusAvailabilityHint:
+          'When on (and the status page is on), /status also shows 24 hourly and 30 daily UTC bars of the success, no-free-slot and failure rates per free-pricing plan, weighted per device and minute, with first-response latency. No counts or account details. Off: GET /api/v1/status/availability answers 404.',
         keyResale: 'Per-key resale price',
         keyResaleHint:
           'When on, a key owner can create a resale key: the buyer checks usage with it and sees only the buyer amount (standard price × model rate × resale rate), never the owner\'s balance. Off: creating a resale key is refused; existing resale keys keep working.',

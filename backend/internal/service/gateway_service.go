@@ -9788,6 +9788,7 @@ type RecordUsageInput struct {
 	IPAddress          string                // 请求的客户端 IP 地址
 	RequestPayloadHash string                // 请求体语义哈希，用于降低 request_id 误复用时的静默误去重风险
 	RequestBodyBytes   *int64                // 客户端入站请求体字节数（读取后立即冻结，仅管理员诊断；nil 表示未知）
+	DeviceHash         *string               // 入站 metadata.user_id 设备 ID 的哈希（StatusDeviceHash，入队前冻结；nil 表示无设备 ID）
 	ForceCacheBilling  bool                  // 强制缓存计费：将 input_tokens 转为 cache_read 计费（用于粘性会话切换）
 	APIKeyService      APIKeyQuotaUpdater    // 可选：用于更新API Key配额
 	ClientAttestation  *int16                // SAIAI 客户端校验状态（请求级）；最终分组策略为 off 时不落库
@@ -10423,6 +10424,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		UpstreamModel:              optionalNonEqualStringPtr(result.UpstreamModel, result.Model),
 		StopReason:                 result.StopReason,
 		RequestBodyBytes:           cloneInt64Ptr(input.RequestBodyBytes),
+		DeviceHash:                 cloneStringPtr(input.DeviceHash),
 		ClientAttestation:          ClientAttestationForUsage(input.ClientAttestation, apiKey),
 		ClientEntrypoint:           input.ClientEntrypoint,
 		ReasoningEffort:            result.ReasoningEffort,

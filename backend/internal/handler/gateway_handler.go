@@ -509,6 +509,8 @@ func (h *GatewayHandler) checkClaudeDeviceLimit(c *gin.Context, apiKey *service.
 		if !streamStarted && !c.Writer.Written() {
 			c.Header("x-should-retry", "false")
 		}
+		// The user's own device limit (a business limit for Ops).
+		service.MarkOpsUserLimit(c)
 		h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ClientBrandFromGin(c).ClaudeDeviceLimitMessage(), streamStarted)
 		return false
 	}
@@ -590,6 +592,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
 	}
+	// The inbound device (public availability statistics): frozen now from
+	// the client's own metadata.user_id, before any rewrite; the usage tasks
+	// copy it before the enqueue and the Ops logger reads it from c.
+	deviceHash := service.StatusDeviceHash(parsedReq.MetadataUserID)
+	service.SetOpsDeviceHash(c, deviceHash)
 	reqModel := parsedReq.Model
 	reqStream := parsedReq.Stream
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
@@ -685,6 +692,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		// On error, allow request to proceed
 	} else if !canWait {
 		reqLog.Info("gateway.user_wait_queue_full", zap.Int("max_wait", maxWait))
+		// The user's own wait queue (a business limit for Ops).
+		service.MarkOpsUserLimit(c)
 		h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Too many pending requests, please retry later")
 		return
 	}
@@ -975,6 +984,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
 					RequestBodyBytes:   requestBodyBytes,
+					DeviceHash:         deviceHash,
 					ForceCacheBilling:  fs.ForceCacheBilling,
 					APIKeyService:      h.apiKeyService,
 				}); err != nil {
@@ -1521,6 +1531,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
 					RequestBodyBytes:   requestBodyBytes,
+					DeviceHash:         deviceHash,
 					ForceCacheBilling:  fs.ForceCacheBilling,
 					APIKeyService:      h.apiKeyService,
 				}); err != nil {
@@ -2344,6 +2355,7 @@ func calculateSubscriptionRemaining(group *service.Group, sub *service.UserSubsc
 // handleConcurrencyError handles concurrency-related errors with proper 429 response
 func (h *GatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotType string, streamStarted bool) {
 	markOpsUserConcurrency(c, err, slotType)
+	markOpsConcurrencyDependencyFailure(c, err)
 	h.handleStreamingAwareError(c, http.StatusTooManyRequests, "rate_limit_error",
 		fmt.Sprintf("Concurrency limit exceeded for %s, please retry later", concurrencyLimitSlotType(err, slotType)), streamStarted)
 }
@@ -3062,8 +3074,29 @@ func billingErrorResponse(c *gin.Context, err error) (status int, code, message 
 		c.Header("x-should-retry", "false")
 	} else if status == http.StatusForbidden && isBillingBusinessRejection(err) {
 		c.Header("x-should-retry", "false")
+	} else if status == http.StatusForbidden && isBillingDependencyFailure(err) &&
+		!errors.Is(err, context.Canceled) && (c.Request == nil || c.Request.Context().Err() == nil) {
+		// A raw (non-application) or 5xx error reached the generic 403:
+		// an internal failure for Ops and the public availability.
+		service.MarkOpsDependencyFailure(c)
 	}
 	return status, code, message
+}
+
+// isBillingDependencyFailure reports whether a billing check error that
+// billingErrorDetails maps to the generic 403 billing_error is an
+// infrastructure failure rather than a rejection: an error that is not an
+// application error (a database or cache error passed through), or an
+// application error with a 5xx code.
+func isBillingDependencyFailure(err error) bool {
+	if err == nil || isBillingBusinessRejection(err) {
+		return false
+	}
+	var appErr *pkgerrors.ApplicationError
+	if !errors.As(err, &appErr) {
+		return true
+	}
+	return appErr.Code >= http.StatusInternalServerError
 }
 
 func isBillingBusinessRejection(err error) bool {

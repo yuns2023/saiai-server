@@ -202,6 +202,26 @@ func (_u *UsageLogUpdate) ClearRequestBodyBytes() *UsageLogUpdate {
 	return _u
 }
 
+// SetDeviceHash sets the "device_hash" field.
+func (_u *UsageLogUpdate) SetDeviceHash(v string) *UsageLogUpdate {
+	_u.mutation.SetDeviceHash(v)
+	return _u
+}
+
+// SetNillableDeviceHash sets the "device_hash" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableDeviceHash(v *string) *UsageLogUpdate {
+	if v != nil {
+		_u.SetDeviceHash(*v)
+	}
+	return _u
+}
+
+// ClearDeviceHash clears the value of the "device_hash" field.
+func (_u *UsageLogUpdate) ClearDeviceHash() *UsageLogUpdate {
+	_u.mutation.ClearDeviceHash()
+	return _u
+}
+
 // SetAccountOwnerUserID sets the "account_owner_user_id" field.
 func (_u *UsageLogUpdate) SetAccountOwnerUserID(v int64) *UsageLogUpdate {
 	_u.mutation.ResetAccountOwnerUserID()
@@ -1219,6 +1239,12 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.RequestBodyBytesCleared() {
 		_spec.ClearField(usagelog.FieldRequestBodyBytes, field.TypeInt64)
 	}
+	if value, ok := _u.mutation.DeviceHash(); ok {
+		_spec.SetField(usagelog.FieldDeviceHash, field.TypeString, value)
+	}
+	if _u.mutation.DeviceHashCleared() {
+		_spec.ClearField(usagelog.FieldDeviceHash, field.TypeString)
+	}
 	if value, ok := _u.mutation.AccountOwnerUserID(); ok {
 		_spec.SetField(usagelog.FieldAccountOwnerUserID, field.TypeInt64, value)
 	}
@@ -1790,6 +1816,26 @@ func (_u *UsageLogUpdateOne) AddRequestBodyBytes(v int64) *UsageLogUpdateOne {
 // ClearRequestBodyBytes clears the value of the "request_body_bytes" field.
 func (_u *UsageLogUpdateOne) ClearRequestBodyBytes() *UsageLogUpdateOne {
 	_u.mutation.ClearRequestBodyBytes()
+	return _u
+}
+
+// SetDeviceHash sets the "device_hash" field.
+func (_u *UsageLogUpdateOne) SetDeviceHash(v string) *UsageLogUpdateOne {
+	_u.mutation.SetDeviceHash(v)
+	return _u
+}
+
+// SetNillableDeviceHash sets the "device_hash" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableDeviceHash(v *string) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetDeviceHash(*v)
+	}
+	return _u
+}
+
+// ClearDeviceHash clears the value of the "device_hash" field.
+func (_u *UsageLogUpdateOne) ClearDeviceHash() *UsageLogUpdateOne {
+	_u.mutation.ClearDeviceHash()
 	return _u
 }
 
@@ -2839,6 +2885,12 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if _u.mutation.RequestBodyBytesCleared() {
 		_spec.ClearField(usagelog.FieldRequestBodyBytes, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.DeviceHash(); ok {
+		_spec.SetField(usagelog.FieldDeviceHash, field.TypeString, value)
+	}
+	if _u.mutation.DeviceHashCleared() {
+		_spec.ClearField(usagelog.FieldDeviceHash, field.TypeString)
 	}
 	if value, ok := _u.mutation.AccountOwnerUserID(); ok {
 		_spec.SetField(usagelog.FieldAccountOwnerUserID, field.TypeInt64, value)

@@ -90,6 +90,7 @@ var usageLogInsertArgTypes = [...]string{
 	"text",
 	"numeric",
 	"numeric",
+	"text",
 }
 
 // dateFormatWhitelist 将 granularity 参数映射为 PostgreSQL TO_CHAR 格式字符串，防止外部输入直接拼入 SQL
@@ -362,6 +363,7 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 			market_pricing_mode,
 			resale_rate,
 			buyer_cost,
+			device_hash,
 			account_owner_user_id
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
@@ -369,7 +371,7 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 			$10, $11, $12, $13,
 			$14, $15,
 			$16, $17, $18, $19, $20, $21, $22, $23,
-			$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56,
+			$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57,
 			(SELECT a.owner_user_id FROM accounts a WHERE a.id = $3)
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
@@ -811,7 +813,8 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 			request_body_bytes,
 			market_pricing_mode,
 			resale_rate,
-			buyer_cost
+			buyer_cost,
+			device_hash
 		) AS (VALUES `)
 
 	args := make([]any, 0, len(keys)*(len(usageLogInsertArgTypes)+1))
@@ -899,6 +902,7 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 				market_pricing_mode,
 				resale_rate,
 				buyer_cost,
+				device_hash,
 				account_owner_user_id
 			)
 			SELECT
@@ -958,6 +962,7 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 				market_pricing_mode,
 				resale_rate,
 				buyer_cost,
+				device_hash,
 				(SELECT a.owner_user_id FROM accounts a WHERE a.id = input.account_id)
 			FROM input
 			ON CONFLICT (request_id, api_key_id) DO NOTHING
@@ -1056,7 +1061,8 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			request_body_bytes,
 			market_pricing_mode,
 			resale_rate,
-			buyer_cost
+			buyer_cost,
+			device_hash
 		) AS (VALUES `)
 
 	args := make([]any, 0, len(preparedList)*len(usageLogInsertArgTypes))
@@ -1141,6 +1147,7 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			market_pricing_mode,
 			resale_rate,
 			buyer_cost,
+			device_hash,
 			account_owner_user_id
 		)
 		SELECT
@@ -1200,6 +1207,7 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			market_pricing_mode,
 			resale_rate,
 			buyer_cost,
+			device_hash,
 			(SELECT a.owner_user_id FROM accounts a WHERE a.id = input.account_id)
 		FROM input
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
@@ -1267,6 +1275,7 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			market_pricing_mode,
 			resale_rate,
 			buyer_cost,
+			device_hash,
 			account_owner_user_id
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
@@ -1274,7 +1283,7 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			$10, $11, $12, $13,
 			$14, $15,
 			$16, $17, $18, $19, $20, $21, $22, $23,
-			$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56,
+			$24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57,
 			(SELECT a.owner_user_id FROM accounts a WHERE a.id = $3)
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
@@ -1378,8 +1387,18 @@ func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {
 			nullString(log.MarketPricingMode),
 			log.ResaleRate,
 			log.BuyerCost,
+			usageLogDeviceHash(log.DeviceHash),
 		},
 	}
+}
+
+// usageLogDeviceHash: the request's device hash, SQL NULL (never "") when
+// absent.
+func usageLogDeviceHash(v *string) sql.NullString {
+	if v == nil || strings.TrimSpace(*v) == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: strings.TrimSpace(*v), Valid: true}
 }
 
 func usageLogFactorOrOne(value *float64) float64 {

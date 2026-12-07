@@ -127,6 +127,8 @@ type SystemSettings struct {
 	// One-time AITP install codes on the Key page (default off).
 	AITPInstallCodeEnabled bool `json:"aitp_install_code_enabled"`
 	StatusPageEnabled      bool `json:"status_page_enabled"`
+	// Availability section of the public status page (default off).
+	StatusAvailabilityEnabled bool `json:"status_availability_enabled"`
 	// Community link (Telegram group, https only); "" = hidden.
 	CommunityURL string `json:"community_url"`
 	// Per-key resale price toggle (default off).
@@ -171,6 +173,7 @@ type PublicSettings struct {
 	MaintenanceMessage               string           `json:"maintenance_message"`
 	AITPInstallCodeEnabled           bool             `json:"aitp_install_code_enabled"`
 	StatusPageEnabled                bool             `json:"status_page_enabled"`
+	StatusAvailabilityEnabled        bool             `json:"status_availability_enabled"`
 	CommunityURL                     string           `json:"community_url"`
 	KeyResaleEnabled                 bool             `json:"key_resale_enabled"`
 	Version                          string           `json:"version"`

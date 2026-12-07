@@ -53,6 +53,7 @@ var ProviderSet = wire.NewSet(
 	NewMarketListingRepository,
 	NewMarketDispatchStore,
 	NewStatusSupplyReader,
+	NewStatusAvailabilityReader,
 	NewOwnerEarningRepository,
 	NewOwnerPayoutRepository,
 	NewScheduledTestPlanRepository,   // 定时测试计划仓储

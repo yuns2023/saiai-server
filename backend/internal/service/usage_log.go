@@ -119,6 +119,11 @@ type UsageLog struct {
 	// WebSocket the turn's response.create message). Admin diagnostics only;
 	// never used for billing. Nil means unknown; 0 means a genuinely empty body.
 	RequestBodyBytes *int64
+	// DeviceHash is the lowercase hex SHA-256 of the trimmed inbound
+	// metadata.user_id device_id (StatusDeviceHash), captured on the request
+	// before the async enqueue. Public availability statistics only; never
+	// returned by any API. Nil = no device id (SQL NULL).
+	DeviceHash *string
 	// AccountOwnerUserID is the hosted owner snapshot read from accounts by the
 	// usage INSERT statement itself (see usage_log_repo). Read-only on this
 	// struct: inserts ignore any value set here. Nil = platform account or a

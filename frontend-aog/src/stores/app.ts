@@ -36,6 +36,8 @@ export const useAppStore = defineStore('app', () => {
   const aitpInstallCodeEnabled = computed(() => settings.value?.aitp_install_code_enabled === true)
   /** Public status page switch; anything but true (missing, old server) hides the link. */
   const statusPageEnabled = computed(() => settings.value?.status_page_enabled === true)
+  /** The status page also shows its availability section (the server still answers 404 when off). */
+  const statusAvailabilityEnabled = computed(() => statusPageEnabled.value && settings.value?.status_availability_enabled === true)
   /** Community link (Telegram group): only a plain https URL is linked; anything else (absent, '', other schemes) shows nothing. */
   const communityUrl = computed(() => safeCommunityUrl(settings.value?.community_url))
   /** New keys may be created for resale; anything but true (missing, old server) is off. */
@@ -87,6 +89,7 @@ export const useAppStore = defineStore('app', () => {
     apiBaseUrl,
     aitpInstallCodeEnabled,
     statusPageEnabled,
+    statusAvailabilityEnabled,
     communityUrl,
     keyResaleEnabled,
     loadSettings,

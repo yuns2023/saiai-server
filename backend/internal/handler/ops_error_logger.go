@@ -903,8 +903,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 					}
 					return ""
 				}(),
-				Stream:    stream,
-				UserAgent: c.GetHeader("User-Agent"),
+				Stream:     stream,
+				UserAgent:  c.GetHeader("User-Agent"),
+				DeviceHash: service.OpsDeviceHash(c),
 
 				ErrorPhase: "upstream",
 				ErrorType:  "upstream_error",
@@ -1030,6 +1031,14 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			phase = "request"
 			isBusinessLimited = true
 		}
+		dependencyFailure := service.IsOpsDependencyFailure(c)
+		if dependencyFailure {
+			// One of the gateway's own dependencies failed behind a
+			// limit-looking answer (see service.OpsDependencyFailureKey): an
+			// internal platform failure, never a business limit.
+			phase = "internal"
+			isBusinessLimited = false
+		}
 
 		errorOwner := classifyOpsErrorOwner(phase, parsed.Message)
 		errorSource := classifyOpsErrorSource(phase, parsed.Message)
@@ -1047,8 +1056,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 				}
 				return ""
 			}(),
-			Stream:    stream,
-			UserAgent: c.GetHeader("User-Agent"),
+			Stream:     stream,
+			UserAgent:  c.GetHeader("User-Agent"),
+			DeviceHash: service.OpsDeviceHash(c),
 
 			ErrorPhase:        phase,
 			ErrorType:         normalizedType,
@@ -1168,6 +1178,17 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		applyOpsNativeChatUpstreamClassification(entry)
 		if !localFailure {
 			applyOpsRelayedUpstreamClassification(entry, c.GetInt(service.OpsUpstreamBodyRelayedKey))
+		}
+		if dependencyFailure {
+			// Applied last, whatever the body looked like: the persisted
+			// marker the public availability reads (error_source), plus an
+			// internal platform P1 for Ops.
+			entry.ErrorSource = service.OpsErrorSourceGatewayDependency
+			entry.ErrorPhase = "internal"
+			entry.ErrorOwner = "platform"
+			entry.IsBusinessLimited = false
+			entry.Severity = "P1"
+			entry.IsRetryable = true
 		}
 
 		// Persist only a minimal, whitelisted set of request headers to improve retry fidelity.

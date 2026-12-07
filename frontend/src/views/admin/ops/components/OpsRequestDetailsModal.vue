@@ -206,7 +206,8 @@ function getErrorOriginDetail(row: OpsRequestDetail): string {
   if (source === 'upstream_ws') {
     return t('admin.ops.requestDetails.originDetail.upstream_ws')
   }
-  if (source === 'gateway') {
+  // gateway_dependency: one of the gateway's own dependencies failed (status availability marker).
+  if (source === 'gateway' || source === 'gateway_dependency') {
     return t('admin.ops.requestDetails.originDetail.gateway')
   }
   if (source === 'client_request') {

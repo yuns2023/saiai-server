@@ -57,5 +57,6 @@ func isMaintenanceAllowedPath(path string) bool {
 	return path == "/api/event_logging/batch" ||
 		path == "/api/v1/settings/public" ||
 		path == "/api/v1/status" ||
+		path == "/api/v1/status/availability" ||
 		(path == "/api/v1/admin/settings" || strings.HasPrefix(path, "/api/v1/admin/settings/"))
 }
