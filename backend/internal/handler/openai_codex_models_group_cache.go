@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -295,10 +296,9 @@ func (h *OpenAIGatewayHandler) startCodexModelsManifestRefresh(f codexModelsMani
 	// (validator-free) headers too.
 	f.headers, f.ifNoneMatch = f.sharedHeaders, ""
 	// The result channel is buffered; not reading it does not leak.
-	_ = h.codexModelsManifestFlight.DoChan(f.flightKey(), func() (result any, err error) {
-		if done := h.codexModelsManifestRefreshDone; done != nil {
-			defer done()
-		}
+	var ran atomic.Bool
+	results := h.codexModelsManifestFlight.DoChan(f.flightKey(), func() (result any, err error) {
+		ran.Store(true)
 		// A panic escaping a DoChan function would end the process.
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -309,6 +309,18 @@ func (h *OpenAIGatewayHandler) startCodexModelsManifestRefresh(f codexModelsMani
 		}()
 		return h.refreshCodexModelsManifest(f, storedAt), nil
 	})
+	// Signal a refresh this call ran, and only after the flight is over:
+	// singleflight forgets the key before it delivers the result, so a
+	// request made after done() starts a new fetch instead of joining the
+	// finished refresh.
+	if done := h.codexModelsManifestRefreshDone; done != nil {
+		go func() {
+			<-results
+			if ran.Load() {
+				done()
+			}
+		}()
+	}
 }
 
 func (h *OpenAIGatewayHandler) refreshCodexModelsManifest(f codexModelsManifestFetch, storedAt time.Time) codexModelsManifestFetchResult {
