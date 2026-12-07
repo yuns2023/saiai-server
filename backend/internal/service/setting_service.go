@@ -735,9 +735,6 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 	if settings.StatusAvailabilityEnabledWrite {
 		updates[SettingKeyStatusAvailabilityEnabled] = strconv.FormatBool(settings.StatusAvailabilityEnabled)
 	}
-	if settings.StatusAvailabilityRestart && settings.OpsMonitoringEnabled {
-		updates[SettingKeyStatusAvailabilitySince] = FormatStatusAvailabilitySince(time.Now())
-	}
 	if settings.KeyResaleEnabledWrite {
 		updates[SettingKeyKeyResaleEnabled] = strconv.FormatBool(settings.KeyResaleEnabled)
 	}

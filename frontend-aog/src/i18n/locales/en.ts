@@ -1417,8 +1417,8 @@ const en: typeof zh = {
         '"No free slot / crowded" means the platform had no room at that moment: device slots full, seller or account queues full, or the plan rate limited (including upstream rate limits).',
         'Not counted: your own limits (your device limit, balance, concurrency, plan or key limits), other request errors (4xx), and token counting.',
         'Colors use the success rate: 99% and above normal, 95–99% degraded, below 95% major degradation. A period is shown only with at least 3 observed device identifiers and enough device minutes; the current hour and today show their color only.',
-        'Latency is per request: the time until the first response event from upstream after the gateway forwarded the request (queueing and account selection not included), p50 / p95 of successful requests.',
-        'Based on the requests the gateway recorded; a stream that broke after it started, or a missing log entry, may not be counted.'
+        'Latency is per request: from the start of the gateway forwarding stage to the first response event from upstream (earlier queueing and routing not included), p50 / p95 of successful requests.',
+        'Based on the requests the gateway recorded; a stream that broke after it started, or a missing log entry, may not be counted. While error monitoring is off every period shows "not enough data"; periods that include such a gap may read greener afterwards.'
       ]
     }
   },

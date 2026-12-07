@@ -33,20 +33,22 @@ func NewStatusAvailabilityReader(sqlDB *sql.DB) service.StatusAvailabilityReader
 // Final outcome classes of an ops_error_logs row (only the final status of
 // the request; a Recovered row has a final status < 400 and matches none).
 // Business-limited rows (the user's own limits, confirmed product refusals)
-// are never counted.
+// are never counted. Only the explicit marker moves a 429 / 403 into
+// failure (error_source = service.OpsErrorSourceGatewayDependency, written
+// by the Ops logger when MarkOpsDependencyFailure fired); nothing derived
+// from the response body (phase, type) is read.
 //
-//   - capacity: a 429 that is not a gateway dependency failure (no free
-//     device slot, seller / account queue full, the whole tier rate limited,
-//     upstream rate limits relayed to the client);
-//   - failure: any 5xx, a 429 written for a failed slot store (error_phase
-//     'internal', service.OpsDependencyFailureKey), and the generic 403
-//     billing_error of a failed billing read (the same marker; a billing
-//     rejection is phase 'request').
+//   - capacity: every other non-business final 429 (no free device slot,
+//     seller / account queue full, the whole tier rate limited, upstream
+//     rate limits relayed to the client);
+//   - failure: any 5xx, and a marked 429 (failed slot store) or 403 (failed
+//     billing read);
+//   - other 4xx: not counted.
 const (
-	statusAvailabilityCapacitySQL = `e.status_code = 429 AND e.error_phase IS DISTINCT FROM 'internal'`
+	statusAvailabilityMarkerSQL   = `e.error_source = '` + service.OpsErrorSourceGatewayDependency + `'`
+	statusAvailabilityCapacitySQL = `(e.status_code = 429 AND e.error_source IS DISTINCT FROM '` + service.OpsErrorSourceGatewayDependency + `')`
 	statusAvailabilityFailureSQL  = `(e.status_code BETWEEN 500 AND 599
-		OR (e.status_code = 429 AND e.error_phase = 'internal')
-		OR (e.status_code = 403 AND e.error_type = 'billing_error' AND e.error_phase = 'internal'))`
+		OR (e.status_code IN (403, 429) AND ` + statusAvailabilityMarkerSQL + `))`
 	statusAvailabilityEndpoint = "/v1/messages"
 )
 
@@ -112,7 +114,7 @@ func (r *statusAvailabilityRepository) LoadStatusAvailability(ctx context.Contex
 			AND NOT e.is_business_limited
 			AND e.group_id = ANY($4)
 			AND (e.device_hash IS NOT NULL OR e.api_key_id IS NOT NULL)
-			AND ((`+statusAvailabilityCapacitySQL+`) OR `+statusAvailabilityFailureSQL+`)
+			AND (`+statusAvailabilityCapacitySQL+` OR `+statusAvailabilityFailureSQL+`)
 		GROUP BY 1, 2, 3, 4`,
 		q.From, q.To, statusAvailabilityEndpoint, pq.Array(groupIDs)); err != nil {
 		return nil, err

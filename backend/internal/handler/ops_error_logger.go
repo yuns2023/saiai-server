@@ -1081,10 +1081,6 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		if localFailure {
 			entry.ErrorSource = "gateway"
 		}
-		if dependencyFailure {
-			entry.Severity = "P1"
-			entry.IsRetryable = true
-		}
 		if v, ok := c.Get(opsGatewayErrorDetailKey); ok {
 			if detail, ok := v.(string); ok && strings.TrimSpace(detail) != "" {
 				entry.ErrorMessage = strings.TrimSpace(entry.ErrorMessage + " [" + strings.TrimSpace(detail) + "]")
@@ -1182,6 +1178,17 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		applyOpsNativeChatUpstreamClassification(entry)
 		if !localFailure {
 			applyOpsRelayedUpstreamClassification(entry, c.GetInt(service.OpsUpstreamBodyRelayedKey))
+		}
+		if dependencyFailure {
+			// Applied last, whatever the body looked like: the persisted
+			// marker the public availability reads (error_source), plus an
+			// internal platform P1 for Ops.
+			entry.ErrorSource = service.OpsErrorSourceGatewayDependency
+			entry.ErrorPhase = "internal"
+			entry.ErrorOwner = "platform"
+			entry.IsBusinessLimited = false
+			entry.Severity = "P1"
+			entry.IsRetryable = true
 		}
 
 		// Persist only a minimal, whitelisted set of request headers to improve retry fidelity.

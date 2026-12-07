@@ -30,6 +30,12 @@ const (
 	// a business limit), and the public availability counts it as a failure,
 	// not as a capacity rejection.
 	OpsDependencyFailureKey = "ops_dependency_failure"
+
+	// OpsErrorSourceGatewayDependency is ops_error_logs.error_source of a row
+	// marked with OpsDependencyFailureKey: the only value the public
+	// availability reads to count a 429 / 403 as a failure (never derived
+	// from the response body).
+	OpsErrorSourceGatewayDependency = "gateway_dependency"
 )
 
 // StatusDeviceHash returns the device hash of an inbound metadata.user_id,

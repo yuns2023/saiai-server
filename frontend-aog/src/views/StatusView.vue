@@ -224,8 +224,9 @@ const noticeWindow = computed(() => {
           <p data-test="footnote">{{ t('status.footnote') }}</p>
         </div>
 
-        <!-- Availability history (its own switch; the server answers 404 while it is off). -->
-        <StatusAvailability v-if="app.statusAvailabilityEnabled" />
+        <!-- Availability history: probed whenever the status page is on (its own switch is checked by the server: a 404
+             keeps it hidden, and it appears once switched on without a reload). -->
+        <StatusAvailability v-if="app.statusPageEnabled" :expected="app.statusAvailabilityEnabled" />
       </template>
     </main>
   </PublicLayout>

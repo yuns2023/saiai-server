@@ -175,14 +175,23 @@ func markOpsUserConcurrency(c *gin.Context, err error, slotType string) {
 	}
 }
 
-// markOpsConcurrencyDependencyFailure marks a slot acquire that failed for
-// a reason other than a full slot or an expired wait (a slot store error)
-// as an internal failure for Ops and the public availability: its client
-// answer is the same 429 "concurrency limit" text, but no limit was reached.
-// A request the client already abandoned is left unmarked.
+// slotStoreError: the concurrency slot store failed while acquiring (its
+// reason is carried from where the acquire call itself failed, never
+// inferred from other errors such as a failed SSE ping write).
+type slotStoreError struct{ err error }
+
+func (e *slotStoreError) Error() string { return e.err.Error() }
+func (e *slotStoreError) Unwrap() error { return e.err }
+
+// markOpsConcurrencyDependencyFailure marks a slot acquire whose store call
+// failed (slotStoreError) as an internal failure for Ops and the public
+// availability: its client answer is the same 429 "concurrency limit" text,
+// but no limit was reached. Any other error (a ping write to a gone client,
+// a missing flusher) stays unmarked, and so does a request the client
+// already abandoned.
 func markOpsConcurrencyDependencyFailure(c *gin.Context, err error) {
-	var concurrencyErr *ConcurrencyError
-	if err == nil || errors.As(err, &concurrencyErr) || errors.Is(err, context.Canceled) {
+	var storeErr *slotStoreError
+	if err == nil || !errors.As(err, &storeErr) || errors.Is(err, context.Canceled) {
 		return
 	}
 	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
@@ -329,7 +338,7 @@ func (h *ConcurrencyHelper) AcquireAccountSlotWithWait(c *gin.Context, accountID
 	// Try to acquire immediately
 	releaseFunc, acquired, err := h.TryAcquireAccountSlot(ctx, accountID, maxConcurrency)
 	if err != nil {
-		return nil, err
+		return nil, &slotStoreError{err: err}
 	}
 
 	if acquired {
@@ -364,7 +373,11 @@ func (h *ConcurrencyHelper) waitForAcquire(c *gin.Context, slotType string, acqu
 	blockedBy := slotType
 	acquireSlot := func() (*service.AcquireResult, error) {
 		result, err := acquire(ctx)
-		if err == nil && !result.Acquired {
+		if err != nil {
+			// The slot store itself failed (not a full slot).
+			return result, &slotStoreError{err: err}
+		}
+		if !result.Acquired {
 			blockedBy = slotType
 			if result.APIKeyFull {
 				blockedBy = slotTypeAPIKey

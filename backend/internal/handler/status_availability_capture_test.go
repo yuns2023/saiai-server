@@ -112,8 +112,11 @@ func TestConcurrencyErrorClassification(t *testing.T) {
 		{"user slot full", &ConcurrencyError{SlotType: "user", IsTimeout: true}, "user", true, "request"},
 		{"api key slot full", &ConcurrencyError{SlotType: slotTypeAPIKey}, "user", true, "request"},
 		{"account slot full", &ConcurrencyError{SlotType: "account", IsTimeout: true}, "account", false, "routing"},
-		{"slot store failure (user)", errors.New("redis: connection refused"), "user", false, "internal"},
-		{"slot store failure (account)", errors.New("redis: i/o timeout"), "account", false, "internal"},
+		{"slot store failure (user)", &slotStoreError{err: errors.New("redis: connection refused")}, "user", false, "internal"},
+		{"slot store failure (account)", &slotStoreError{err: errors.New("redis: i/o timeout")}, "account", false, "internal"},
+		// Not a store failure: a ping write to a gone client is never a
+		// dependency failure (stays an unmarked 429).
+		{"ping write failure", errors.New("write: broken pipe"), "user", false, "request"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := serveOpsMarked(t, func(c *gin.Context) { h.handleConcurrencyError(c, tc.err, tc.slot, false) })
@@ -123,8 +126,32 @@ func TestConcurrencyErrorClassification(t *testing.T) {
 			if tc.phase == "internal" {
 				require.Equal(t, "platform", entry.ErrorOwner)
 				require.Equal(t, "P1", entry.Severity)
+				require.Equal(t, service.OpsErrorSourceGatewayDependency, entry.ErrorSource)
+			} else {
+				require.NotEqual(t, service.OpsErrorSourceGatewayDependency, entry.ErrorSource)
 			}
 		})
+	}
+}
+
+// The dependency marker survives any body shape: a marked billing 403 with
+// an unparseable body is still marked; an unmarked 429 with an empty or
+// non-JSON body is never marked (the public availability counts it as a
+// capacity rejection).
+func TestDependencyMarkerIndependentOfBody(t *testing.T) {
+	entry := serveOpsMarked(t, func(c *gin.Context) {
+		service.MarkOpsDependencyFailure(c)
+		c.Data(http.StatusForbidden, "text/plain", []byte("<html>billing down"))
+	})
+	require.Equal(t, http.StatusForbidden, entry.StatusCode)
+	require.Equal(t, service.OpsErrorSourceGatewayDependency, entry.ErrorSource)
+	require.False(t, entry.IsBusinessLimited)
+	for _, body := range []string{"", "not json", `{"error":`} {
+		entry = serveOpsMarked(t, func(c *gin.Context) {
+			c.Data(http.StatusTooManyRequests, "text/plain", []byte(body))
+		})
+		require.Equal(t, http.StatusTooManyRequests, entry.StatusCode, body)
+		require.NotEqual(t, service.OpsErrorSourceGatewayDependency, entry.ErrorSource, body)
 	}
 }
 
@@ -153,7 +180,10 @@ func TestBillingDependencyFailureMarked(t *testing.T) {
 			if tc.phase == "internal" {
 				require.Equal(t, "platform", entry.ErrorOwner)
 				require.Equal(t, "billing_error", entry.ErrorType)
+				require.Equal(t, service.OpsErrorSourceGatewayDependency, entry.ErrorSource)
 				require.False(t, entry.IsBusinessLimited)
+			} else {
+				require.NotEqual(t, service.OpsErrorSourceGatewayDependency, entry.ErrorSource)
 			}
 		})
 	}
@@ -201,4 +231,25 @@ func TestUserLimitMarkersAreBusiness(t *testing.T) {
 	require.False(t, entry.IsBusinessLimited)
 	require.NotEqual(t, "internal", entry.ErrorPhase)
 	require.Nil(t, entry.DeviceHash, "no parsed body, no device")
+}
+
+type failingSlotCache struct{ helperConcurrencyCacheStub }
+
+func (f *failingSlotCache) AcquireAccountSlot(context.Context, int64, int, string) (bool, error) {
+	return false, errors.New("redis: connection refused")
+}
+
+// A failing slot store reaches handleConcurrencyError as a slotStoreError
+// (the reason is carried from the acquire call) and is marked.
+func TestSlotStoreFailureCarriesReason(t *testing.T) {
+	helper := NewConcurrencyHelper(service.NewConcurrencyService(&failingSlotCache{}), SSEPingFormatNone, time.Second)
+	entry := serveOpsMarked(t, func(c *gin.Context) {
+		streamStarted := false
+		_, err := helper.AcquireAccountSlotWithWait(c, 1, 1, false, &streamStarted)
+		var storeErr *slotStoreError
+		require.ErrorAs(t, err, &storeErr)
+		(&GatewayHandler{}).handleConcurrencyError(c, err, "account", false)
+	})
+	require.Equal(t, http.StatusTooManyRequests, entry.StatusCode)
+	require.Equal(t, service.OpsErrorSourceGatewayDependency, entry.ErrorSource)
 }

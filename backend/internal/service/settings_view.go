@@ -138,10 +138,6 @@ type SystemSettings struct {
 	// switch only when the save carried it (same reason as
 	// StatusPageEnabledWrite).
 	StatusAvailabilityEnabledWrite bool `json:"-"`
-	// StatusAvailabilityRestart (transient): the save switches Ops monitoring
-	// back on; UpdateSettings moves the availability collection start to now
-	// (the off period logged no errors, so its buckets would look too green).
-	StatusAvailabilityRestart bool `json:"-"`
 	// Community link (https only, "" = hidden; see community_url.go).
 	CommunityURL string
 	// CommunityURLWrite (transient): UpdateSettings writes the link only when

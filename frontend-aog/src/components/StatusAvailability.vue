@@ -12,11 +12,17 @@ import { intlLocale } from '@/i18n'
 
 /** The server recomputes every 5 minutes; reading more often shows nothing new. */
 const REFRESH_MS = 5 * 60_000
-/** Older data is labelled out of date. */
-const STALE_AFTER_MS = 15 * 60_000
-/** Older data is no longer shown at all (refreshes kept failing). */
-const CLEAR_AFTER_MS = 30 * 60_000
+/** Older data is labelled out of date (one server cache period plus a minute). */
+const STALE_AFTER_MS = 6 * 60_000
+/** The server's catalog trust window: older data (tier names included) is never shown, whatever the reason. */
+const CLEAR_AFTER_MS = 10 * 60_000
 const CLOCK_MS = 30_000
+
+const props = defineProps<{
+  /** The public settings say the section is on: show the skeleton / errors before the first answer. When false,
+   *  nothing is drawn until a real answer arrives (a 404 then keeps it hidden, so no empty section flashes). */
+  expected: boolean
+}>()
 
 const { t, tm, rt } = useI18n()
 
@@ -35,16 +41,23 @@ let seq = 0
 let lastAttempt = 0
 let timer: number | undefined
 let clock: number | undefined
+let expiry: number | undefined
 let alive = true
 
-/** Data past the display limit is dropped: an old chart never stays on screen. */
+/** Data past the trust window is dropped (names, bars, details): an old chart never stays on screen. */
 function expire(): void {
-  if (data.value && Date.now() - Date.parse(data.value.generated_at) > CLEAR_AFTER_MS) {
-    data.value = null
-    failed.value = false
-    clearSelection()
-    phase.value = 'error'
+  window.clearTimeout(expiry)
+  if (!data.value) return
+  const left = Date.parse(data.value.generated_at) + CLEAR_AFTER_MS - Date.now()
+  if (left > 0) {
+    // Exactly at the deadline, not on the next clock tick.
+    expiry = window.setTimeout(expire, left + 1)
+    return
   }
+  data.value = null
+  failed.value = false
+  clearSelection()
+  phase.value = 'error'
 }
 
 /** One read; an older read that answers after a newer one was issued is dropped. */
@@ -111,6 +124,7 @@ onBeforeUnmount(() => {
   alive = false
   seq++
   window.clearTimeout(timer)
+  window.clearTimeout(expiry)
   window.clearInterval(clock)
   document.removeEventListener('visibilitychange', onVisibility)
 })
@@ -278,7 +292,7 @@ const LEGEND: AvailabilityState[] = ['ok', 'degraded', 'major', 'no_data']
 </script>
 
 <template>
-  <section v-if="phase !== 'disabled'" class="av-root mt-12" data-test="availability">
+  <section v-if="phase === 'ok' || (props.expected && phase !== 'disabled')" class="av-root mt-12" data-test="availability">
     <h2 class="rule-double pb-2.5 text-lg font-semibold">{{ t('status.availability.title') }}</h2>
 
     <div v-if="phase === 'loading'" class="mt-4 space-y-2" role="status" aria-busy="true" data-test="availability-loading">

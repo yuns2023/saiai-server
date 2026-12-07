@@ -422,10 +422,19 @@ describe('StatusView availability section', () => {
     return { w, fetchByUrl }
   }
 
-  it('is not read while the public switch is off', async () => {
-    const { w, fetchByUrl } = mountWith({ status_page_enabled: true })
+  it('is not read when the public settings have no status page', async () => {
+    const { w, fetchByUrl } = mountWith({})
     await flushPromises()
     expect(fetchByUrl.mock.calls.map((c) => c[0])).toEqual([expect.stringMatching(/\/status$/)])
+    expect(w.find('[data-test="availability"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('is probed while its public switch is off (so switching it on needs no reload); a 404 shows nothing', async () => {
+    const { w, fetchByUrl } = mountWith({ status_page_enabled: true })
+    await flushPromises()
+    await flushPromises()
+    expect(fetchByUrl.mock.calls.some((c) => String(c[0]).endsWith('/status/availability'))).toBe(true)
     expect(w.find('[data-test="availability"]').exists()).toBe(false)
     w.unmount()
   })

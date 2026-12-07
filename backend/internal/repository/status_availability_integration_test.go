@@ -132,6 +132,12 @@ func TestStatusAvailabilityDeviceHashWritten(t *testing.T) {
 	require.Nil(t, readDeviceHash(t, "ops_error_logs", three.RequestID))
 }
 
+// marked: the Ops logger's dependency-failure marker.
+func marked(in *service.OpsInsertErrorLogInput) *service.OpsInsertErrorLogInput {
+	in.ErrorSource = service.OpsErrorSourceGatewayDependency
+	return in
+}
+
 type availabilityMinuteKey struct {
 	group  int64
 	device string
@@ -180,11 +186,15 @@ func TestStatusAvailabilityReadClassifiesRealisticRows(t *testing.T) {
 		af.opsRow(tier, "/v1/messages/count_tokens", &devB, at, 429, "routing", "rate_limit_error", false, true),
 		af.opsRow(tier, "/v1/models", &devB, at, 503, "routing", "api_error", false, false),
 		// Counted for device B: a 500 failure, a no-free-device 429
-		// (capacity), a failed slot store 429 (failure), a failed billing
-		// read 403 (failure) and a billing rejection 403 (not counted).
+		// (capacity), an unmarked 429 whose body did not parse (phase
+		// internal, api_error: still capacity), a marked slot-store 429
+		// (failure), a marked billing 403 with an unparseable body
+		// (failure), and unmarked 403s (not counted, whatever their phase).
 		af.opsRow(tier, "/v1/messages", &devB, at, 500, "internal", "api_error", false, false),
 		af.opsRow(tier, "/v1/messages", &devB, at, 429, "upstream", "rate_limit_error", false, false),
-		af.opsRow(tier, "/v1/messages", &devB, at, 429, "internal", "rate_limit_error", false, false),
+		af.opsRow(tier, "/v1/messages", &devB, at, 429, "internal", "api_error", false, false),
+		marked(af.opsRow(tier, "/v1/messages", &devB, at, 429, "internal", "rate_limit_error", false, false)),
+		marked(af.opsRow(tier, "/v1/messages", &devB, at, 403, "internal", "api_error", false, false)),
 		af.opsRow(tier, "/v1/messages", &devB, at, 403, "internal", "billing_error", false, false),
 		af.opsRow(tier, "/v1/messages", &devB, at, 403, "request", "billing_error", false, false),
 		// NULL device: the Key fallback (a capacity 429).
@@ -235,7 +245,7 @@ func TestStatusAvailabilityReadClassifiesRealisticRows(t *testing.T) {
 	}
 	keyDev := "k:" + itoa(int(af.keyID))
 	require.Equal(t, &counts{hashed: true, minute: minute, success: 2}, got[availabilityMinuteKey{tier, devA}])
-	require.Equal(t, &counts{hashed: true, minute: minute, capacity: 1, failure: 3}, got[availabilityMinuteKey{tier, devB}])
+	require.Equal(t, &counts{hashed: true, minute: minute, capacity: 2, failure: 3}, got[availabilityMinuteKey{tier, devB}])
 	require.Equal(t, &counts{hashed: false, minute: minute, success: 1, capacity: 1}, got[availabilityMinuteKey{tier, keyDev}])
 	keys := make([]string, 0, len(got))
 	for k := range got {

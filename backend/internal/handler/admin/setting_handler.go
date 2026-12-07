@@ -870,13 +870,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		StatusPageEnabledWrite:         req.StatusPageEnabled != nil,
 		StatusAvailabilityEnabled:      statusAvailabilityEnabled,
 		StatusAvailabilityEnabledWrite: req.StatusAvailabilityEnabled != nil,
-		// Ops monitoring switched back on: the off period logged no
-		// errors, so the availability collection restarts now.
-		StatusAvailabilityRestart: req.OpsMonitoringEnabled != nil && *req.OpsMonitoringEnabled && !previousSettings.OpsMonitoringEnabled,
-		CommunityURL:              communityURL,
-		CommunityURLWrite:         req.CommunityURL != nil,
-		KeyResaleEnabled:          keyResaleEnabled,
-		KeyResaleEnabledWrite:     req.KeyResaleEnabled != nil,
+		CommunityURL:                   communityURL,
+		CommunityURLWrite:              req.CommunityURL != nil,
+		KeyResaleEnabled:               keyResaleEnabled,
+		KeyResaleEnabledWrite:          req.KeyResaleEnabled != nil,
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled

@@ -55,7 +55,7 @@ function queue(...replies: Reply[]) {
   for (const r of replies) fetchMock.mockImplementationOnce(() => respond(r))
 }
 
-const mountIt = () => mount(StatusAvailability, { global: { plugins: [i18n] } })
+const mountIt = (expected = true) => mount(StatusAvailability, { props: { expected }, global: { plugins: [i18n] } })
 const bars = (w: ReturnType<typeof mountIt>, kind: 'hours' | 'days') => w.findAll(`[data-test="bars-${kind}"] [data-test="bar"]`)
 
 enableAutoUnmount(afterEach)
@@ -140,7 +140,7 @@ describe('StatusAvailability', () => {
   })
 
   it('a 404 clears the section, and keeps probing so re-enabling recovers', async () => {
-    queue(ok(snapshot()), { status: 404, body: { code: 404 } }, ok(snapshot()))
+    queue(ok(snapshot()), { status: 404, body: { code: 404 } }, ok(snapshot({ generated_at: '2026-12-07T10:42:00Z' })))
     const w = mountIt()
     await flushPromises()
     expect(bars(w, 'hours')).toHaveLength(24)
@@ -153,28 +153,68 @@ describe('StatusAvailability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
-  it('a failed refresh keeps the old chart with its own time, then clears it past 30 minutes', async () => {
-    queue(ok(snapshot()), 'network', 'network', 'network', 'network', 'network', 'network')
+  it('a failed refresh keeps the old chart with its own time, then clears everything at 10 minutes', async () => {
+    queue(ok(snapshot()), 'network', 'network', 'network')
     const w = mountIt()
     await flushPromises()
-    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await vi.advanceTimersByTimeAsync(5 * 60_000) // 10:38, data from 10:30
     await flushPromises()
     expect(w.find('[data-test="availability-stale"]').text()).toContain('Refresh failed — data from')
     expect(w.find('[data-test="availability-stale"]').text()).toContain('2026-12-07 10:30')
     expect(w.find('[data-test="availability-tier"]').classes()).toContain('is-stale')
     expect(bars(w, 'hours')).toHaveLength(24)
-    // generated_at + 30 min = 11:00; now 10:38 → keep; at 11:03 → cleared.
-    await vi.advanceTimersByTimeAsync(25 * 60_000)
-    await flushPromises()
-    expect(bars(w, 'hours')).toHaveLength(0)
+    // 10:40:00 = generated_at + 10 min: cleared at the deadline, not on a later tick.
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000)
+    expect(w.findAll('[data-test="availability-tier"]')).toHaveLength(0)
+    expect(w.text()).not.toContain('Max')
     expect(w.find('[data-test="availability-error"]').exists()).toBe(true)
   })
 
-  it('a 200 older than 15 minutes is labelled out of date', async () => {
-    queue(ok(snapshot({ generated_at: '2026-12-07T10:10:00Z' })))
+  it('a 503 at minute 11 removes all tier names', async () => {
+    vi.setSystemTime(new Date('2026-12-07T10:30:30Z'))
+    queue(ok(snapshot()), { status: 503, body: { code: 503, reason: 'STATUS_UNAVAILABLE' } }, { status: 503, body: { code: 503 } })
+    const w = mountIt()
+    await flushPromises()
+    expect(w.text()).toContain('Max')
+    // Hidden tab: no reads, no clock; shown again at 10:41.
+    let state: DocumentVisibilityState = 'hidden'
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+    vi.setSystemTime(new Date('2026-12-07T10:41:00Z'))
+    state = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(w.text()).not.toContain('Max')
+    expect(w.findAll('[data-test="bar"]')).toHaveLength(0)
+    expect(w.find('[data-test="availability-detail"]').exists()).toBe(false)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+  })
+
+  it('a 200 older than 6 minutes is labelled out of date; one older than 10 minutes is not shown', async () => {
+    queue(ok(snapshot({ generated_at: '2026-12-07T10:26:00Z' })))
     const w = mountIt()
     await flushPromises()
     expect(w.find('[data-test="availability-stale"]').text()).toContain('out of date')
+    w.unmount()
+    queue(ok(snapshot({ generated_at: '2026-12-07T10:20:00Z' })))
+    const w2 = mountIt()
+    await flushPromises()
+    expect(w2.findAll('[data-test="availability-tier"]')).toHaveLength(0)
+  })
+
+  it('not expected by the public settings: nothing is drawn before an answer, and a 404 keeps it hidden', async () => {
+    let release!: (r: Response) => void
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((res) => (release = res)))
+    queue(ok(snapshot()))
+    const w = mountIt(false)
+    await flushPromises()
+    expect(w.find('[data-test="availability"]').exists()).toBe(false)
+    release(new Response(JSON.stringify({ code: 404 }), { status: 404 }))
+    await flushPromises()
+    expect(w.find('[data-test="availability"]').exists()).toBe(false)
+    // Switched on later: the next poll shows it without a reload.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await flushPromises()
+    expect(bars(w, 'hours')).toHaveLength(24)
   })
 
   it('refreshes every 5 minutes only while the tab is visible', async () => {
@@ -308,7 +348,8 @@ describe('StatusAvailability selection and freshness', () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000)
     await flushPromises()
     expect(bars(w, 'hours')).toHaveLength(24)
-    expect(w.find('[data-test="availability-generated"]').text()).toContain('10:30')
+    // 10:38: the kept 10:30 answer (now labelled out of date), not the 10:20 one.
+    expect(w.find('[data-test="availability-stale"]').text()).toContain('10:30')
   })
 
   it('rejects a current period that is not marked partial, or misplaced periods', () => {
