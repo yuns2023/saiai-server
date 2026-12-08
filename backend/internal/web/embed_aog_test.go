@@ -195,35 +195,47 @@ func TestFrontendServer_AOGMode_HashedAssetCacheHeaders(t *testing.T) {
 		for _, m := range []string{http.MethodGet, http.MethodHead} {
 			w := do(m, p, nil)
 			assert.Equal(t, http.StatusOK, w.Code, m+" "+p)
-			assert.Equal(t, aogImmutableCacheControl, w.Header().Get("Cache-Control"), m+" "+p)
+			assert.Equal(t, aogImmutableCacheControl, w.Result().Header.Get("Cache-Control"), m+" "+p)
 		}
 	}
 	assert.Equal(t, "hashed-js", do(http.MethodGet, "/_aog/index-BxMCnAmB.js", nil).Body.String())
 
 	// Other methods and partial responses never get the long-lived header.
-	assert.Empty(t, do(http.MethodPost, "/_aog/index-BxMCnAmB.js", nil).Header().Get("Cache-Control"))
+	assert.Empty(t, do(http.MethodPost, "/_aog/index-BxMCnAmB.js", nil).Result().Header.Get("Cache-Control"))
 	ranged := do(http.MethodGet, "/_aog/index-BxMCnAmB.js", map[string]string{"Range": "bytes=0-1"})
 	assert.Equal(t, http.StatusPartialContent, ranged.Code)
-	assert.Empty(t, ranged.Header().Get("Cache-Control"))
+	assert.Empty(t, ranged.Result().Header.Get("Cache-Control"))
+	unsatisfiable := do(http.MethodGet, "/_aog/index-BxMCnAmB.js", map[string]string{"Range": "bytes=100-200"})
+	assert.Equal(t, http.StatusRequestedRangeNotSatisfiable, unsatisfiable.Code)
+	assert.Empty(t, unsatisfiable.Result().Header.Get("Cache-Control"))
+
+	// Conditional requests: a 304 keeps the header; an If-Range mismatch falls
+	// back to the full 200, which gets it too.
+	notModified := do(http.MethodGet, "/_aog/index-BxMCnAmB.js", map[string]string{"If-None-Match": "*"})
+	assert.Equal(t, http.StatusNotModified, notModified.Code)
+	assert.Equal(t, aogImmutableCacheControl, notModified.Result().Header.Get("Cache-Control"))
+	ifRange := do(http.MethodGet, "/_aog/index-BxMCnAmB.js", map[string]string{"Range": "bytes=0-1", "If-Range": `"other"`})
+	assert.Equal(t, http.StatusOK, ifRange.Code)
+	assert.Equal(t, aogImmutableCacheControl, ifRange.Result().Header.Get("Cache-Control"))
 
 	// Fixed-name public files and non-hashed names keep the default (no header).
 	for _, p := range []string{"/_aog/favicon.svg", "/_aog/app-123.js"} {
 		w := do(http.MethodGet, p, nil)
 		assert.Equal(t, http.StatusOK, w.Code, p)
-		assert.Empty(t, w.Header().Get("Cache-Control"), p)
+		assert.Empty(t, w.Result().Header.Get("Cache-Control"), p)
 	}
 
 	// Classic files are untouched in aog mode.
-	assert.Empty(t, do(http.MethodGet, "/assets/index-abc.js", nil).Header().Get("Cache-Control"))
+	assert.Empty(t, do(http.MethodGet, "/assets/index-abc.js", nil).Result().Header.Get("Cache-Control"))
 
 	// A missing asset (e.g. an old tab asking for a chunk the deploy removed)
 	// is a 404 that nothing may cache.
 	for _, p := range []string{"/_aog/index-Zz000000.js", "/_aog/missing.js", "/assets/missing.js"} {
 		w := do(http.MethodGet, p, nil)
 		assert.Equal(t, http.StatusNotFound, w.Code, p)
-		assert.Equal(t, "no-store", w.Header().Get("Cache-Control"), p)
+		assert.Equal(t, "no-store", w.Result().Header.Get("Cache-Control"), p)
 	}
 
 	// HTML stays revalidated on every load.
-	assert.Equal(t, "no-cache", do(http.MethodGet, "/dashboard", nil).Header().Get("Cache-Control"))
+	assert.Equal(t, "no-cache", do(http.MethodGet, "/dashboard", nil).Result().Header.Get("Cache-Control"))
 }

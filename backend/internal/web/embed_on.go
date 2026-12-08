@@ -255,7 +255,8 @@ func (s *FrontendServer) serveAOGMode(c *gin.Context, reqPath string) {
 		serveBundleFile(c, classic, name)
 	case routeAOGAsset:
 		if isAOGHashedAsset(name) && (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) {
-			c.Writer = &immutableOnSuccessWriter{ResponseWriter: c.Writer}
+			serveBundleFileTo(c, &immutableOnSuccessWriter{ResponseWriter: c.Writer}, s.aog, name)
+			return
 		}
 		serveBundleFile(c, s.aog, name)
 	default:
@@ -269,9 +270,10 @@ func (s *FrontendServer) serveAOGMode(c *gin.Context, reqPath string) {
 
 // immutableOnSuccessWriter adds the long-lived Cache-Control header to a
 // hashed AOG file only when the file server answers 200 or 304 (never on an
-// error or a partial/range response).
+// error or a partial/range response). It is handed only to the file server
+// for one call (serveBundleFileTo); c.Writer itself is never replaced.
 type immutableOnSuccessWriter struct {
-	gin.ResponseWriter
+	http.ResponseWriter
 	decided bool
 }
 
@@ -292,13 +294,6 @@ func (w *immutableOnSuccessWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
-func (w *immutableOnSuccessWriter) WriteString(s string) (int, error) {
-	if !w.decided {
-		w.WriteHeader(http.StatusOK)
-	}
-	return w.ResponseWriter.WriteString(s)
-}
-
 func (s *FrontendServer) classicBundle() *uiBundle {
 	return &uiBundle{distFS: s.distFS, fileServer: s.fileServer, baseHTML: s.baseHTML, cache: s.cache}
 }
@@ -306,12 +301,18 @@ func (s *FrontendServer) classicBundle() *uiBundle {
 // serveBundleFile serves exactly the cleaned file name, independent of any
 // ".." or duplicate slashes in the original request path.
 func serveBundleFile(c *gin.Context, bundle *uiBundle, name string) {
+	serveBundleFileTo(c, c.Writer, bundle, name)
+}
+
+// serveBundleFileTo is serveBundleFile writing through w (a wrapper of
+// c.Writer that only the file server sees).
+func serveBundleFileTo(c *gin.Context, w http.ResponseWriter, bundle *uiBundle, name string) {
 	req := c.Request.Clone(c.Request.Context())
 	u := *c.Request.URL
 	u.Path = "/" + name
 	u.RawPath = ""
 	req.URL = &u
-	bundle.fileServer.ServeHTTP(c.Writer, req)
+	bundle.fileServer.ServeHTTP(w, req)
 	c.Abort()
 }
 

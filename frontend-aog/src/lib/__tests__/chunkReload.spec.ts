@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { isChunkLoadError, reloadForNewBuild } from '../chunkReload'
+import { clearChunkReloadMark, isChunkLoadError, reloadForNewBuild } from '../chunkReload'
 
 describe('isChunkLoadError', () => {
   it('recognises failed dynamic imports in each browser', () => {
@@ -18,9 +18,11 @@ describe('isChunkLoadError', () => {
 describe('reloadForNewBuild', () => {
   const assign = vi.fn()
   const reload = vi.fn()
+  const setLocation = (path: string) =>
+    vi.stubGlobal('location', Object.assign(new URL(path, 'https://ccyou.dev'), { assign, reload }))
   beforeEach(() => {
     sessionStorage.clear()
-    vi.stubGlobal('location', { ...window.location, assign, reload })
+    setLocation('/dashboard')
   })
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -28,13 +30,29 @@ describe('reloadForNewBuild', () => {
     reload.mockReset()
   })
 
-  it('reloads once, then stays put inside the guard window', () => {
-    expect(reloadForNewBuild('/keys', 1_000_000)).toBe(true)
-    expect(assign).toHaveBeenCalledWith('/keys')
-    expect(reloadForNewBuild('/keys', 1_005_000)).toBe(false)
+  it('opens the navigation target once, until a navigation succeeds', () => {
+    expect(reloadForNewBuild('/keys?tab=1')).toBe(true)
+    expect(assign).toHaveBeenCalledWith('https://ccyou.dev/keys?tab=1')
+    // The full page load fails again (slow outage): no second reload, however late.
+    expect(reloadForNewBuild('/keys?tab=1')).toBe(false)
     expect(assign).toHaveBeenCalledTimes(1)
-    expect(reloadForNewBuild(undefined, 1_011_000)).toBe(true)
+    clearChunkReloadMark()
+    expect(reloadForNewBuild('/billing')).toBe(true)
+    expect(assign).toHaveBeenCalledTimes(2)
+  })
+
+  it('reloads in place when the target is the current document', () => {
+    setLocation('/oauth/callback?state=x#access_token=t')
+    expect(reloadForNewBuild('/oauth/callback?state=x#access_token=t')).toBe(true)
     expect(reload).toHaveBeenCalledTimes(1)
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('never leaves the origin', () => {
+    expect(reloadForNewBuild('//evil.example/x')).toBe(false)
+    expect(reloadForNewBuild('https://evil.example/')).toBe(false)
+    expect(assign).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
   })
 
   it('does nothing without sessionStorage (no loop guard)', () => {
