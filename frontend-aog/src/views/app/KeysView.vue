@@ -202,7 +202,7 @@ function formError(e: unknown, fallback: string, unknown: string): KeyFormError 
   if (!isRejected(e)) return { field: null, text: unknown }
   const reason = errorReason(e)
   const resale = resaleErrorCode(e)
-  if (resale) return { field: 'resale', text: t(`keys.resale.errors.${resale}`, { min: RESALE_RATE_MIN, max: RESALE_RATE_MAX }) }
+  if (resale) return { field: 'resale', code: resale, text: t(`keys.resale.errors.${resale}`, { min: RESALE_RATE_MIN, max: RESALE_RATE_MAX }) }
   if (reason === 'API_KEY_NAME_TOO_LONG') return { field: 'name', text: t('keys.errors.nameTooLong', { max: metaInt(e, 'max') ?? KEY_NAME_MAX }) }
   if (reason === 'API_KEY_MAX_CONCURRENCY_INVALID') {
     const max = metaInt(e, 'max')
@@ -592,7 +592,8 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
       <h2 class="mb-4 text-md font-semibold">{{ t('keys.new') }}</h2>
       <p v-if="pendingCreate" class="mb-4 text-sm text-warn" role="status" data-testid="key-create-pending-warn">{{ t('keys.createPendingWarn') }}</p>
       <p v-if="!loading && !groups.length" class="text-sm text-ink-2">{{ t('keys.noGroups') }}</p>
-      <KeyForm v-else-if="!loading" :groups="groups" :rates="rates" :busy="busy" :error="createError" :resale-enabled="app.keyResaleEnabled" :user-discount="userDiscount" @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
+      <!-- Kept mounted while the page reads again (e.g. 重试 after a failed list read): the draft, a resale pick included, survives. -->
+      <KeyForm v-else-if="groups.length" :groups="groups" :rates="rates" :busy="busy" :error="createError" :resale-enabled="app.keyResaleEnabled" :user-discount="userDiscount" @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
     </div>
 
     <div v-if="pendingCreate" class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn" role="status" data-testid="key-create-pending">

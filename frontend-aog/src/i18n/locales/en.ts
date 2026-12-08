@@ -430,7 +430,7 @@ const en: typeof zh = {
       capPercent: '= {pct} of list price',
       capHint: 'Only accounts priced at or below your max price serve this key. You are charged at the matched price, times any model multiplier that applies.',
       capDefaultNote: 'By default this key accepts every owner price in this plan. New sessions try lower prices first; a higher price with a free slot may also serve. You can lower the max price.',
-      capAboveMax: 'Above this plan\'s highest owner price ({max}). For now it works the same as {max}; if the plan\'s range is raised later, this key accepts the higher prices too.',
+      capAboveMax: 'Above this plan\'s highest owner price ({max}). For now it works the same as {max}; if the plan\'s range is raised later, this key accepts prices up to {cap}.',
       capShown: 'max price {cap}×',
       capMissing: 'no max price',
       capTooLow: 'max price {cap}× too low (lowest {min}×); raise it',

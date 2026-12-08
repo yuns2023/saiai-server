@@ -207,7 +207,7 @@ describe('above the plan maximum', () => {
     const w = mountForm({ locale: 'zh' })
     await w.get('[data-testid=key-cap-input]').setValue('0.5')
     expect(w.get('[data-testid=key-cap-above-max]').text()).toBe(
-      '高于本套餐的号主定价上限 0.30：目前和填 0.30 效果一样；以后套餐上限调高，这个 Key 也会接受更高的定价。'
+      '高于本套餐的号主定价上限 0.30：目前和填 0.30 效果一样；以后套餐上限调高，这个 Key 会接受不高于 0.50 的定价。'
     )
     expect(w.find('[data-testid=key-cap-error]').exists()).toBe(false)
     expect(submitBtn(w).disabled).toBe(false)
@@ -325,16 +325,33 @@ describe('resale choice under 可选限制', () => {
     const first = await submit(w)
     expect(first?.resale_rate).toBe('0.3')
     expect(first?.group_id).toBe(1)
-    await w.setProps({ error: { field: 'resale', text: 'Invalid resale multiple.' } })
+    await w.setProps({ error: { field: 'resale', code: 'KEY_RESALE_RATE_INVALID', text: 'Invalid resale multiple.' } })
     expect(limitsVisible(w)).toBe(true)
     expect(w.get('[data-testid=key-resale] [data-testid=key-server-error]').text()).toBe('Invalid resale multiple.')
     expect(submitBtn(w).disabled).toBe(true)
     await w.get('form').trigger('submit')
     expect(w.emitted('submit')).toHaveLength(1)
+    // The same multiple written differently is still the same request.
+    await w.get('[data-testid=key-resale-input]').setValue('0.30')
+    expect(submitBtn(w).disabled).toBe(true)
     // Changing the multiple (or the plan, or the mode) lifts the block; the new snapshot is what is sent.
     await w.get('[data-testid=key-resale-input]').setValue('0.4')
     expect(submitBtn(w).disabled).toBe(false)
     expect((await submit(w))?.resale_rate).toBe('0.4')
+  })
+
+  it('"resale turned off" never locks the form: sending again is allowed (the settings read decides)', async () => {
+    const w = mountForm({ resaleEnabled: true })
+    await w.get('[data-testid=key-mode-resale]').setValue(true)
+    await w.get('[data-testid=key-resale-input]').setValue('0.3')
+    await submit(w)
+    await w.setProps({ error: { field: 'resale', code: 'KEY_RESALE_DISABLED', text: 'Resale is turned off.' } })
+    expect(limitsVisible(w)).toBe(true)
+    expect(submitBtn(w).disabled).toBe(false)
+    // Still off after the read: blocked with its own reason, and never sent as a normal key.
+    await w.setProps({ resaleEnabled: false })
+    expect(w.get('[data-testid=key-resale-blocked]').isVisible()).toBe(true)
+    expect(submitBtn(w).disabled).toBe(true)
   })
 
   it('a resale refusal while "Use it myself" is picked still opens the section so the choice is visible', async () => {

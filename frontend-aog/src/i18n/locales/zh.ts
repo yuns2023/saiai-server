@@ -428,7 +428,7 @@ export default {
       capPercent: '= 官方价的 {pct}',
       capHint: '只用定价不高于最高价的号。扣费按成交价和适用的模型倍率计算。',
       capDefaultNote: '默认接受本套餐全部号主报价。新会话先试低价，有空位的较高报价也可能成交。你可以调低最高价。',
-      capAboveMax: '高于本套餐的号主定价上限 {max}：目前和填 {max} 效果一样；以后套餐上限调高，这个 Key 也会接受更高的定价。',
+      capAboveMax: '高于本套餐的号主定价上限 {max}：目前和填 {max} 效果一样；以后套餐上限调高，这个 Key 会接受不高于 {cap} 的定价。',
       capShown: '最高价 {cap} 倍',
       capMissing: '未设最高价',
       capTooLow: '最高价 {cap} 倍过低（最低 {min} 倍），请调高',

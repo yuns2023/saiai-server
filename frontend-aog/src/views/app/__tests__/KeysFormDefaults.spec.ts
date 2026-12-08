@@ -82,6 +82,38 @@ describe('KeysView key form defaults', () => {
     expect(api.update.mock.calls[0][1]).not.toHaveProperty('market_max_rate')
   })
 
+  it('a list read that failed and is retried keeps the open form and its resale pick (no silent normal key)', async () => {
+    api.list.mockReset()
+    api.available.mockReset().mockResolvedValue([max])
+    api.rates.mockReset().mockResolvedValue({})
+    api.create.mockReset().mockResolvedValue(key({ id: 30 }))
+    setActivePinia(createPinia())
+    const { useAppStore } = await import('@/stores/app')
+    useAppStore().settings = { key_resale_enabled: true } as never
+    i18n.global.locale.value = 'zh'
+    api.list.mockRejectedValueOnce({ status: 0, message: 'offline' })
+    const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: true, ConnectPanel: true } } })
+    await flushPromises()
+    // Groups loaded, list failed: open the form and pick resale.
+    const openBtn = w.findAll('button').find((b) => b.text().includes('新建 Key'))
+    if (openBtn) await openBtn.trigger('click')
+    let form = w.findAll('form')[0]
+    await form.get('[data-testid=key-mode-resale]').setValue(true)
+    await form.get('[data-testid=key-resale-input]').setValue('0.3')
+    let resolveList!: (v: unknown) => void
+    api.list.mockReturnValueOnce(new Promise((r) => (resolveList = r)))
+    await w.findAll('button').find((b) => b.text() === '重试')!.trigger('click')
+    expect(w.findAll('form')).toHaveLength(1)
+    resolveList({ items: [], page: 1, pages: 1, total: 0 })
+    await flushPromises()
+    form = w.findAll('form')[0]
+    expect((form.get('[data-testid=key-mode-resale]').element as HTMLInputElement).checked).toBe(true)
+    expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.3')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(api.create.mock.calls[0][0]).toMatchObject({ resale_rate: '0.3' })
+  })
+
   it('the model example says it leaves the user discount out only when the user has one', async () => {
     for (const [discount, labelled] of [[0.9, true], [1, false], [undefined, false]] as const) {
       const w = await mountKeys([], discount)

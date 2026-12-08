@@ -52,6 +52,8 @@ export interface KeyFormValue {
 export interface KeyFormError {
   field: 'name' | 'max_concurrency' | 'ip' | 'cap' | 'resale' | null
   text: string
+  /** The server's reason code, when known (a resale refusal uses it to decide what must change before sending again). */
+  code?: string
 }
 
 const props = defineProps<{
@@ -300,13 +302,21 @@ const resaleErrorShownInBlock = computed(() => props.error?.field === 'resale' &
 
 /** What the last submit carried for resale: a refusal of it stays in force until one of these changes. */
 const lastSent = ref<{ group_id: number | null; mode: 'self' | 'resale'; resale: string } | null>(null)
+/** The multiple as compared with the refused one: normalised when valid ("0.30" = "0.3"), else as typed. */
+function resaleKey(): string {
+  const c = checkResaleRate(resaleInput.value)
+  return 'rate' in c ? c.rate : resaleInput.value.trim()
+}
 /**
  * The server refused the resale part of the last submit and nothing it depends on (plan, mode, multiple) has
  * changed since: sending the same again is blocked, with the refusal on screen in the open section.
  */
 const resaleRefused = computed(() => {
   const s = lastSent.value
-  return props.error?.field === 'resale' && !!s && s.group_id === form.group_id && s.mode === mode.value && s.resale === resaleInput.value.trim()
+  // KEY_RESALE_DISABLED is settled by the settings read it triggers: switch still off → resaleBlocked says so;
+  // back on → sending again is the "try again later" the message offers.
+  if (props.error?.field !== 'resale' || props.error.code === 'KEY_RESALE_DISABLED' || !s) return false
+  return s.group_id === form.group_id && s.mode === mode.value && s.resale === resaleKey()
 })
 /**
  * The resale choice must be on screen: editing a resale key, resale picked (also when it can no longer apply),
@@ -368,7 +378,7 @@ function submit(): void {
   // A new resale key always sends its multiple; an existing one only when it changed; a normal key never.
   const rc = resaleCheck.value
   const resale = rc && 'rate' in rc && (!editingResale || !samePrice(rc.rate, storedResale.value)) ? rc.rate : null
-  lastSent.value = { group_id: form.group_id, mode: mode.value, resale: resaleInput.value.trim() }
+  lastSent.value = { group_id: form.group_id, mode: mode.value, resale: resaleKey() }
   const out: KeyFormValue = { ...form, name: form.name.trim(), market_max_rate: send, resale_rate: resale }
   for (const k of Object.keys(rules) as Array<keyof typeof rules>) out[k] = readNum(form[k], rules[k]).value
   emit('submit', out)
@@ -449,7 +459,7 @@ function submit(): void {
       <p v-if="capError" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-cap-error">{{ capError }}</p>
       <p v-else-if="error?.field === 'cap'" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
       <p v-if="capAboveMax && askRange" :id="`${uid}-cap-above`" class="mt-1 max-w-2xl text-xs text-warn" data-testid="key-cap-above-max">
-        {{ t('keys.market.capAboveMax', { max: priceText(askRange.max) }) }}
+        {{ t('keys.market.capAboveMax', { max: priceText(askRange.max), cap: priceText(capValue) }) }}
       </p>
     </div>
 

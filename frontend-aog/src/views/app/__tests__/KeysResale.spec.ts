@@ -355,8 +355,8 @@ describe('KeysView resale: server refusals', () => {
     const form = await openCreate(w)
     await pickResale(form, '0.3')
     await submit(form)
-    // The refused request cannot be sent again unchanged; the multiple is typed again.
-    await form.get('[data-testid=key-resale-input]').setValue('0.30')
+    // The refused request cannot be sent again unchanged; another multiple is typed.
+    await form.get('[data-testid=key-resale-input]').setValue('0.4')
     await submit(form)
     expect(api.available).toHaveBeenCalledTimes(3)
     // Newer read: Max is now a subscription plan. Older read (still wallet) finishes after it.
