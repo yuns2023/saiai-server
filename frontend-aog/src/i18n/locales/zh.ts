@@ -1098,6 +1098,7 @@ export default {
     subsTitle: '我的订阅',
     subGroup: '套餐',
     sub5h: '5 小时',
+    returnFailed: '没能读取订单记录，暂时确认不了订单 {no}。',
     returnMissing: '没有找到订单 {no}。如果已经付款，稍后刷新本页或在下方订单记录中查看。',
     subDaily: '今日已用',
     subWeekly: '本周已用',

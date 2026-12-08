@@ -34,9 +34,10 @@ vi.mock('@/api', async (importOriginal) => {
     paymentAPI: pay
   }
 })
+const routeState = vi.hoisted(() => ({ query: {} as Record<string, string> }))
 vi.mock('vue-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-router')>()
-  return { ...actual, useRoute: () => ({ query: {} }), useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }
+  return { ...actual, useRoute: () => routeState, useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }
 })
 
 import BillingView from '../BillingView.vue'
@@ -138,6 +139,7 @@ async function redeemCode(w: Awaited<ReturnType<typeof mountView>>, value: strin
 enableAutoUnmount(afterEach)
 
 beforeEach(() => {
+  routeState.query = {}
   crypto.config.mockReset().mockResolvedValue(disabledCrypto)
   crypto.deposits.mockReset().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
   redeem.redeem.mockReset()
@@ -467,6 +469,110 @@ describe('BillingView "just bought" block: unconfirmed writes and the page-1 loo
     await flushPromises()
     expect(w.find('[data-testid=purchase-done-paused]').exists()).toBe(false)
     expect(w.find('[data-testid=purchase-done]').attributes('data-status')).toBe('revoked')
+  })
+})
+
+describe('BillingView last-round residuals', () => {
+  async function buy(w: Awaited<ReturnType<typeof mountView>>) {
+    await w.find('[data-testid=purchase-form]').trigger('submit')
+    await w.find('[data-testid=dialog] [data-testid=dialog-confirm]').trigger('click')
+    await flushPromises()
+  }
+  async function pausedAfterRedeem() {
+    purchaseApi.purchase.mockResolvedValue(purchaseRow(9, 'unused'))
+    const w = await mountView()
+    purchaseApi.overview.mockResolvedValue(overview([purchaseRow(9, 'unused')]))
+    await buy(w)
+    redeem.redeem.mockRejectedValue({ status: 504, message: 'gateway timeout' })
+    purchaseApi.overview.mockRejectedValueOnce({ status: 500, message: 'x' })
+    await redeemCode(w, purchaseRow(9, 'unused').code)
+    expect(w.find('[data-testid=purchase-done-paused]').exists()).toBe(true)
+    return w
+  }
+
+  it('(a) hiding the block does not lift the pause: the row still offers no copy / revoke, and the block shows paused again', async () => {
+    const w = await pausedAfterRedeem()
+    await w.findAll('[data-testid=purchase-done] button').find((b) => b.text() === i18n.global.t('purchase.doneHide'))!.trigger('click')
+    expect(w.find('[data-testid=purchase-done]').exists()).toBe(false)
+    expect(w.find('[data-testid=purchase-revoke-9]').exists()).toBe(false)
+    // The same purchase comes back (a replay of that request): still paused.
+    purchaseApi.purchase.mockResolvedValue(purchaseRow(9, 'unused'))
+    purchaseApi.overview.mockRejectedValueOnce({ status: 500, message: 'x' })
+    await buy(w)
+    expect(w.find('[data-testid=purchase-done-paused]').exists()).toBe(true)
+    expect(w.find('[data-testid=purchase-done-code]').exists()).toBe(false)
+  })
+
+  it('(b) a revoke dialog opened before the pause cannot submit for that code', async () => {
+    purchaseApi.purchase.mockResolvedValue(purchaseRow(9, 'unused'))
+    const w = await mountView()
+    purchaseApi.overview.mockResolvedValue(overview([purchaseRow(9, 'unused')]))
+    await buy(w)
+    await w.find('[data-testid=purchase-revoke-9]').trigger('click')
+    expect(w.find('[data-testid=dialog-danger]').exists()).toBe(true)
+    redeem.redeem.mockRejectedValue({ status: 504, message: 'gateway timeout' })
+    purchaseApi.overview.mockRejectedValueOnce({ status: 500, message: 'x' })
+    await redeemCode(w, purchaseRow(9, 'unused').code)
+    await w.find('[data-testid=dialog-danger] [data-testid=dialog-confirm]').trigger('click')
+    await flushPromises()
+    expect(purchaseApi.revoke).not.toHaveBeenCalled()
+  })
+
+  it('(d) 重试 after a failed page change retries that page', async () => {
+    pay.getConfig.mockResolvedValue(payOn)
+    pay.listMyOrders.mockResolvedValueOnce({ items: [orderRow(1)], total: 30, page: 1, page_size: 10, pages: 3 })
+    const w = await mountView()
+    pay.listMyOrders.mockRejectedValueOnce({ status: 0, code: 'NETWORK' })
+    w.find('[data-testid=orders-section]').findComponent({ name: 'Pager' }).vm.$emit('go', 3)
+    await flushPromises()
+    pay.listMyOrders.mockResolvedValueOnce({ items: [orderRow(3)], total: 30, page: 3, page_size: 10, pages: 3 })
+    await w.find('[data-testid=orders-error] button').trigger('click')
+    await flushPromises()
+    expect(pay.listMyOrders).toHaveBeenLastCalledWith(3, 10)
+    expect(w.find('[data-testid=orders-section]').text()).toContain('T3')
+  })
+
+  it('(e) back from payment with the order reads failing: a failed state with 重试, never "not found"; a later read clears it', async () => {
+    routeState.query = { out_trade_no: 'T7' }
+    pay.getConfig.mockResolvedValue(payOn)
+    pay.listMyOrders.mockRejectedValue({ status: 0, code: 'NETWORK' })
+    const w = await mountView()
+    expect(w.find('[data-testid=return-failed]').text()).toContain('T7')
+    expect(w.text()).not.toContain('没有找到订单')
+    pay.listMyOrders.mockReset().mockResolvedValue({ items: [{ ...orderRow(7), out_trade_no: 'T7' }], total: 1, page: 1, page_size: 50, pages: 1 })
+    await w.find('[data-testid=return-failed] button').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=return-failed]').exists()).toBe(false)
+    expect(w.text()).not.toContain('没有找到订单')
+  })
+
+  it('(e) the failed notice also clears when the orders list later shows that order', async () => {
+    routeState.query = { out_trade_no: 'T7' }
+    pay.getConfig.mockResolvedValue(payOn)
+    pay.listMyOrders.mockRejectedValue({ status: 0, code: 'NETWORK' })
+    const w = await mountView()
+    expect(w.find('[data-testid=return-failed]').exists()).toBe(true)
+    pay.listMyOrders.mockReset().mockResolvedValue({ items: [{ ...orderRow(7), out_trade_no: 'T7' }], total: 1, page: 1, page_size: 10, pages: 1 })
+    await w.find('[data-testid=orders-error] button').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=return-failed]').exists()).toBe(false)
+  })
+
+  it('(f) a same-id retry answered 409 conflict keeps the request id and the unknown state', async () => {
+    const w = await mountView()
+    await w.find('[data-testid=purchase-form]').trigger('submit')
+    purchaseApi.purchase.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await w.find('[data-testid=dialog] [data-testid=dialog-confirm]').trigger('click')
+    await flushPromises()
+    const id = purchaseApi.purchase.mock.calls[0][1]
+    purchaseApi.purchase.mockRejectedValueOnce({ status: 409, reason: 'REDEEM_PURCHASE_REQUEST_CONFLICT', message: 'conflict' })
+    await w.find('[data-testid=purchase-retry]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=purchase-unknown]').exists()).toBe(true)
+    purchaseApi.purchase.mockResolvedValueOnce(purchaseRow(9, 'unused'))
+    await w.find('[data-testid=purchase-retry]').trigger('click')
+    await flushPromises()
+    expect(purchaseApi.purchase.mock.calls[2][1]).toBe(id)
   })
 })
 

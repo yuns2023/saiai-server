@@ -67,7 +67,7 @@ async function redeem(): Promise<void> {
     // history again; when the history cannot be read either, say so instead of leaving a list to "check".
     if (!isRejected(e) || errorReason(e) === 'REDEEM_CODE_LOCKED') {
       // No definite answer for the code just bought here: stop offering it until a read after this says.
-      if (bought.value?.code === value) pauseBought()
+      if (bought.value?.code === value) pauseBought(bought.value.id)
       const shown = redeemError.value
       // The code may be one bought here: its row (and the "just bought" block) is read again too.
       const [, hist] = await Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs(), loadPurchases()])
@@ -269,13 +269,16 @@ function validity(p: SubscriptionPlan): string {
 
 /** Pager / 重试: a failure is shown in the orders section, never thrown at the click handler. */
 function goOrders(p?: number): void {
-  void loadOrders(p).catch(() => undefined)
+  void loadOrders(p ?? ordersWanted).catch(() => undefined)
 }
 
 /** Only the latest order-list read may write (a check after an unanswered order must not lose to an older read). */
 let ordersSeq = 0
+/** The page last asked for: 重试 after a failed page change retries that page, not the last one shown. */
+let ordersWanted = 1
 async function loadOrders(p = ordersPage.value): Promise<void> {
   const seq = ++ordersSeq
+  ordersWanted = p
   let res
   try {
     res = await paymentAPI.listMyOrders(p, 10)
@@ -291,6 +294,12 @@ async function loadOrders(p = ordersPage.value): Promise<void> {
   ordersPage.value = res.page || p
   ordersPages.value = res.pages || 1
   ordersTotal.value = res.total || 0
+  // A return notice that a later read can answer: the order is listed now.
+  const pendingNo = returnFailed.value || returnMissing.value
+  if (pendingNo && orders.value.some((o) => o.out_trade_no === pendingNo)) {
+    returnFailed.value = ''
+    returnMissing.value = ''
+  }
 }
 
 let pollInFlight = false
@@ -387,23 +396,38 @@ async function cancelOrder(): Promise<void> {
   }
 }
 
+/** Back from the payment provider: the order was looked for and is not there. */
 const returnMissing = ref('')
+/** Back from the payment provider, but the order records could not be read: not known, never "not found". */
+const returnFailed = ref('')
 
-/** Look for a returning order beyond the first page of history (bounded). */
-async function findOrder(tradeNo: string): Promise<PaymentOrder | null> {
+/** Look for a returning order beyond the first page of history (bounded); `failed` when a read did not answer. */
+async function findOrder(tradeNo: string): Promise<{ order: PaymentOrder | null; failed: boolean }> {
   const hit = orders.value.find((o) => o.out_trade_no === tradeNo)
-  if (hit) return hit
+  if (hit) return { order: hit, failed: false }
   for (let p = 1; p <= 5; p++) {
     try {
       const res = await paymentAPI.listMyOrders(p, 50)
       const found = (res.items ?? []).find((o) => o.out_trade_no === tradeNo)
-      if (found) return found
+      if (found) return { order: found, failed: false }
       if (p >= (res.pages || 1)) break
     } catch {
-      break
+      return { order: null, failed: true }
     }
   }
-  return null
+  return { order: null, failed: false }
+}
+
+/** Shows the returning order, or says it is missing / could not be read (重试 runs this again). */
+async function lookUpReturn(tradeNo: string): Promise<void> {
+  const { order: back, failed } = await findOrder(tradeNo)
+  returnFailed.value = failed ? tradeNo : ''
+  returnMissing.value = !back && !failed ? tradeNo : ''
+  if (!back) return
+  await showOrder(back)
+  if (!orderLive.value) await check()
+  const { out_trade_no: _consumed, trade_no: _t, trade_status: _s, sign: _sig, sign_type: _st, ...rest } = route.query
+  router.replace({ query: rest })
 }
 
 /* ---------- Subscriptions ---------- */
@@ -456,17 +480,7 @@ async function loadPayment(): Promise<void> {
       planId.value = plans.value[0]?.id ?? null
       // Returning from the payment provider (/purchase?out_trade_no=…).
       const tradeNo = typeof route.query.out_trade_no === 'string' ? route.query.out_trade_no.trim() : ''
-      if (tradeNo) {
-        const back = await findOrder(tradeNo)
-        if (back) {
-          await showOrder(back)
-          if (!orderLive.value) await check()
-          const { out_trade_no: _consumed, trade_no: _t, trade_status: _s, sign: _sig, sign_type: _st, ...rest } = route.query
-          router.replace({ query: rest })
-        } else {
-          returnMissing.value = tradeNo
-        }
-      }
+      if (tradeNo) await lookUpReturn(tradeNo)
     }
   } catch {
     config.value = null
@@ -784,21 +798,25 @@ function reconcileBought(items: RedeemPurchase[]): boolean {
  * revoke ("结果未确认") until a purchase-list read issued after that write finds the purchase; if that read
  * fails (or does not find it) the block stays paused with 重试.
  */
-const boughtPause = ref<null | 'checking' | 'failed'>(null)
-function pauseBought(): void {
-  boughtPause.value = 'checking'
+const pause = ref<{ id: number; state: 'checking' | 'failed' } | null>(null)
+/** The pause is keyed by purchase id, not by the block: hiding the block (or showing it again) does not lift it. */
+const boughtPause = computed(() => (pause.value && bought.value?.id === pause.value.id ? pause.value.state : null))
+function isPaused(id: number | undefined): boolean {
+  return !!pause.value && pause.value.id === id
+}
+function pauseBought(id: number): void {
+  pause.value = { id, state: 'checking' }
   // Reads already in flight were issued before the write: none of them may settle the pause.
   purchasesSeq++
 }
 function settleBoughtPause(found: boolean): void {
-  if (boughtPause.value) boughtPause.value = found ? null : 'failed'
+  if (pause.value) pause.value = found ? null : { ...pause.value, state: 'failed' }
 }
 function hideBought(): void {
   bought.value = null
-  boughtPause.value = null
 }
 function retryBoughtCheck(): void {
-  if (boughtPause.value) boughtPause.value = 'checking'
+  if (pause.value) pause.value = { ...pause.value, state: 'checking' }
   void loadPurchases()
 }
 
@@ -819,18 +837,21 @@ async function loadPurchases(p = purchasesPage.value): Promise<void> {
     purchasesFailed.value = false
     // The "just bought" block follows the list: once its code shows revoked / used there (or a lost answer turned
     // out unused), it says so instead of offering the code as fresh.
-    const found = reconcileBought(purchases.value)
-    // Not on this page (the list was paged on): look it up on page 1, where the newest purchase is listed. That
-    // read counts only while it is still the latest list read and the block still shows the same purchase.
+    reconcileBought(purchases.value)
+    // The purchase to follow: the paused one (even with the block hidden), else a non-final block.
     const b = bought.value
-    const needed = b && (boughtPause.value || (b.status !== 'used' && b.status !== 'revoked'))
-    if (b && needed && !found && (res.pagination?.page || p) !== 1) {
-      const id = b.id
-      const current = () => seq === purchasesSeq && bought.value?.id === id
+    const id = pause.value?.id ?? (b && b.status !== 'used' && b.status !== 'revoked' ? b.id : null)
+    const found = id !== null && purchases.value.some((x) => x.id === id)
+    // Not on this page (the list was paged on): look it up on page 1, where the newest purchase is listed. That
+    // read counts only while it is still the latest list read and the same purchase is still followed.
+    if (id !== null && !found && (res.pagination?.page || p) !== 1) {
+      const current = () => seq === purchasesSeq && (pause.value?.id ?? bought.value?.id) === id
       redeemPurchaseApi
         .overview(1, PURCHASE_PAGE_SIZE)
         .then((first) => {
-          if (current()) settleBoughtPause(reconcileBought(first.items ?? []))
+          if (!current()) return
+          reconcileBought(first.items ?? [])
+          settleBoughtPause((first.items ?? []).some((x) => x.id === id))
         })
         .catch(() => {
           if (current()) settleBoughtPause(false)
@@ -866,6 +887,7 @@ function openPurchaseConfirm(): void {
 async function confirmPurchase(): Promise<void> {
   const current = intent.value
   if (!current || purchasing.value) return
+  const wasUnknown = outcomeUnknown.value
   purchasing.value = true
   try {
     const res = await redeemPurchaseApi.purchase(current.amount, current.id)
@@ -873,7 +895,6 @@ async function confirmPurchase(): Promise<void> {
     intent.value = null
     outcomeUnknown.value = false
     bought.value = res
-    boughtPause.value = null
   } catch (e) {
     if (isOutcomeUnknown(e)) {
       outcomeUnknown.value = true
@@ -887,8 +908,9 @@ async function confirmPurchase(): Promise<void> {
       else outcomeUnknown.value = false
       purchaseError.value = purchaseErrorText(e, t('purchase.failed'))
     }
-    // Only a definite conflict drops the request id; an unanswered attempt keeps it for the same-id retry.
-    if (isRejected(e) && (e as Partial<ApiError>)?.reason === 'REDEEM_PURCHASE_REQUEST_CONFLICT') intent.value = null
+    // Only a definite conflict on a first attempt drops the request id; an unanswered attempt keeps it for the
+    // same-id retry, and a conflict on that retry keeps it too (the original is still unknown: no new id).
+    if (isRejected(e) && (e as Partial<ApiError>)?.reason === 'REDEEM_PURCHASE_REQUEST_CONFLICT' && !wasUnknown) intent.value = null
   } finally {
     confirmOpen.value = false
     purchasing.value = false
@@ -901,17 +923,21 @@ async function confirmPurchase(): Promise<void> {
 async function confirmRevoke(): Promise<void> {
   const p = toRevoke.value
   if (!p || revoking.value) return
+  // The dialog may have been opened before a redeem / revoke of this code became unconfirmed: refuse at submit.
+  if (isPaused(p.id)) {
+    app.notify('info', t('purchase.boughtUnsure'))
+    toRevoke.value = null
+    return
+  }
   revoking.value = true
   try {
     await redeemPurchaseApi.revoke(p.id)
     app.notify('ok', t('purchase.revoked', { amount: money(p.amount) }))
-    if (bought.value?.id === p.id) {
-      bought.value = null
-      boughtPause.value = null
-    }
+    if (bought.value?.id === p.id) bought.value = null
+    if (isPaused(p.id)) pause.value = null
   } catch (e) {
     app.notify('error', isRejected(e) ? purchaseErrorText(e, t('purchase.revokeFailed')) : t('purchase.revokeUnknown'))
-    if (!isRejected(e) && bought.value?.id === p.id) pauseBought()
+    if (!isRejected(e) && bought.value?.id === p.id) pauseBought(p.id)
   } finally {
     toRevoke.value = null
     revoking.value = false
@@ -1015,6 +1041,10 @@ onUnmounted(() => {
           <p v-if="returnMissing" class="mt-3 rounded border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn wrap-anywhere" role="status">
             {{ t('billing.returnMissing', { no: returnMissing }) }}
           </p>
+          <p v-if="returnFailed" class="mt-3 text-sm text-seal wrap-anywhere" role="alert" data-testid="return-failed">
+            {{ t('billing.returnFailed', { no: returnFailed }) }}
+            <button type="button" class="btn btn-quiet btn-sm" @click="lookUpReturn(returnFailed)">{{ t('common.retry') }}</button>
+          </p>
 
           <div v-if="loadingPay" class="mt-4 space-y-3"><div class="skeleton h-10" /><div class="skeleton h-10" /></div>
 
@@ -1079,9 +1109,9 @@ onUnmounted(() => {
                 <label class="flex cursor-pointer items-start gap-3 py-3">
                   <input v-model="planId" type="radio" name="plan" :value="p.id" class="mt-1 accent-[var(--blue)]" />
                   <span class="min-w-0 flex-1">
-                    <span class="flex items-baseline justify-between gap-3">
+                    <span class="flex flex-wrap items-baseline justify-between gap-x-3">
                       <span class="min-w-0 font-medium wrap-anywhere">{{ p.name }}</span>
-                      <span class="num shrink-0">
+                      <span class="num min-w-0 wrap-anywhere">
                         <s v-if="p.original_price && p.original_price > p.price" class="mr-1.5 text-xs text-ink-3">{{ currency(p.original_price, p.currency, intlLocale()) }}</s>
                         {{ currency(p.price, p.currency, intlLocale()) }}
                       </span>
@@ -1454,7 +1484,7 @@ onUnmounted(() => {
                 <td class="amount num">{{ money(p.amount) }}</td>
                 <td class="amount">
                   <!-- No copy / revoke for the just-bought code while its last redeem / revoke is unconfirmed. -->
-                <div v-if="p.status === 'unused' && !(boughtPause && bought?.id === p.id)" class="flex flex-col items-end gap-1 sm:flex-row sm:justify-end">
+                <div v-if="p.status === 'unused' && !isPaused(p.id)" class="flex flex-col items-end gap-1 sm:flex-row sm:justify-end">
                     <CopyButton :value="p.code" small />
                     <button type="button" class="btn btn-quiet btn-sm !text-seal hover:!bg-seal-wash" :data-testid="`purchase-revoke-${p.id}`" @click="toRevoke = p">
                       {{ t('purchase.revoke') }}
@@ -1497,10 +1527,12 @@ onUnmounted(() => {
       :confirm-label="t('purchase.revoke')"
       danger
       :busy="revoking"
+      :confirm-disabled="!!toRevoke && isPaused(toRevoke.id)"
       @confirm="confirmRevoke"
       @cancel="toRevoke = null"
     >
       <code v-if="toRevoke" class="mt-3 block break-all rounded bg-shell px-3 py-2 font-mono text-xs">{{ toRevoke.code }}</code>
+      <p v-if="toRevoke && isPaused(toRevoke.id)" class="mt-2 text-sm text-warn" data-testid="revoke-paused">{{ t('purchase.boughtUnsure') }}</p>
     </ConfirmDialog>
 
     <!-- Orders -->

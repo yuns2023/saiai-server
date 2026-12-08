@@ -1100,6 +1100,7 @@ const en: typeof zh = {
     subsTitle: 'My subscriptions',
     subGroup: 'Plan',
     sub5h: '5 hours',
+    returnFailed: 'Could not load the order records, so order {no} cannot be checked yet.',
     returnMissing: 'Order {no} was not found. If you paid, refresh in a moment or check the orders below.',
     subDaily: 'Today',
     subWeekly: 'This week',
