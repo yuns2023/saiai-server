@@ -74,9 +74,12 @@ an explicit empty string turns it off. No migration.
 
 The prefilter is independent of `input_moderation_enabled`: it runs whenever
 `prefilter_mode` is `observe`/`block`, also on a group whose asynchronous
-moderation is off (and on a site with no moderation engine configured). With
-moderation off no text goes to any engine and no result row is written; only
-prefilter hits write events. The group editor shows just the prefilter selector
+moderation is off (and on a site with no moderation engine configured). The
+prefilter by itself never submits an asynchronous job, sends text to an engine
+or creates a result row; only its hits write events (shown in the usage table
+as "local prefilter hit"). Right after asynchronous moderation is switched off,
+work already under way finishes as before (a stale auth snapshot, an open
+WebSocket, queued jobs). The group editor shows just the prefilter selector
 while moderation is off.
 
 - Strong phrases (imperatives aimed at the model's own safety constraints or a
