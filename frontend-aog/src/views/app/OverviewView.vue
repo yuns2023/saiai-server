@@ -69,7 +69,9 @@ const inviteLine = computed(() => {
   if (!app.settings?.user_invite_enabled || !d?.enabled) return null
   if (!d.eligible) return { text: t('overview.inviteLocked'), to: '/billing', link: t('overview.inviteTopUp') }
   const view = { to: '/invites', link: t('overview.inviteView') }
-  const weekLeft = d.max_per_week > 0 ? Math.max(0, d.max_per_week - (d.created_this_week || 0)) : null
+  // No count when the answer lacks created_this_week (unknown is never "all left").
+  const weekKnown = typeof d.created_this_week === 'number' && Number.isFinite(d.created_this_week)
+  const weekLeft = d.max_per_week > 0 && weekKnown ? Math.max(0, d.max_per_week - d.created_this_week) : null
   if (d.weekly_limit_reached || weekLeft === 0) return { text: t('overview.inviteWeekDone'), ...view }
   if (!d.can_create) return { text: t('overview.inviteBlocked'), ...view }
   const text = weekLeft === null ? t('overview.inviteOpen') : t('overview.inviteWeekLeft', { n: weekLeft })

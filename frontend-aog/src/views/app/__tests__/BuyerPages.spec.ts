@@ -250,6 +250,15 @@ describe('OverviewView order', () => {
     expect(w.text()).not.toContain(i18n.global.t('overview.firstRunTitle'))
   })
 
+  it('reads the key count again on every visit (a key created elsewhere meanwhile is never missed)', async () => {
+    const first = await mountOverview({ keys: 0 })
+    expect(first.text()).toContain(i18n.global.t('overview.firstRunTitle'))
+    first.unmount()
+    const again = await mountOverview({ keys: 1 })
+    expect(again.get('[data-testid=overview-key-count]').text()).toBe('1')
+    expect(again.text()).not.toContain(i18n.global.t('overview.firstRunTitle'))
+  })
+
   it('an unreadable key count shows — (never 0) and makes no first-run or no-call claim', async () => {
     const w = await mountOverview({ keys: 'fail' })
     expect(w.get('[data-testid=overview-key-count]').text()).toBe('—')

@@ -239,4 +239,22 @@ describe('KeyLookupView resale keys', () => {
     expect(w.get('[data-testid=lookup-remaining]').text()).toBe('$3.00')
     expect(w.text()).toContain('Account balance')
   })
+
+  it('the result tables (normal and resale) sit in a horizontal scroll container, so the page never widens', async () => {
+    const r = await lookup(resale())
+    const resaleTables = r.findAll('table.ledger')
+    expect(resaleTables.length).toBe(2)
+    for (const t of resaleTables) expect(t.element.closest('.overflow-x-auto')).not.toBeNull()
+    r.unmount()
+    const n = await lookup({
+      isValid: true,
+      status: 'active',
+      mode: 'unrestricted',
+      remaining: 3,
+      recent_usage: { records: [{ created_at: '2026-12-05T02:00:00Z', model: 'claude-fable-5', total_tokens: 15, actual_cost: 0.0045 }], pagination: { total: 1, page: 1, page_size: 10, pages: 1 } }
+    })
+    const tables = n.findAll('table.ledger')
+    expect(tables.length).toBe(1)
+    expect(tables[0].element.closest('.overflow-x-auto')).not.toBeNull()
+  })
 })

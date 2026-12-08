@@ -1126,6 +1126,7 @@ const en: typeof zh = {
     status_REFUND_FAILED: 'Refund incomplete'
   },
   crypto: {
+    configFailed: 'Could not load the stablecoin top-up settings.',
     title: 'Top up with USDT',
     lead: 'Pay with USDT; 1 USDT adds $1 of balance.',
     network: 'Network',

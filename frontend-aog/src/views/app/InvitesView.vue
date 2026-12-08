@@ -24,11 +24,15 @@ const busy = ref(false)
 const toRevoke = ref<UserInviteCode | null>(null)
 const justCreated = ref('')
 
-/** Codes still allowed in the rolling 7 days; null when the site sets no weekly cap. */
-const weekLeft = computed(() => {
+/**
+ * Codes still allowed in the rolling 7 days; null when the site sets no weekly cap; '—' when that is not known
+ * (the answer lacks created_this_week, or the latest read failed and the numbers on hand may be out of date).
+ */
+const weekLeft = computed<number | '—' | null>(() => {
   const d = data.value
   if (!d || !(d.max_per_week > 0)) return null
-  return Math.max(0, d.max_per_week - (d.created_this_week || 0))
+  if (failed.value || typeof d.created_this_week !== 'number' || !Number.isFinite(d.created_this_week)) return '—'
+  return Math.max(0, d.max_per_week - d.created_this_week)
 })
 const pages = computed(() => data.value?.pagination?.pages || 1)
 const total = computed(() => data.value?.pagination?.total || 0)
@@ -144,8 +148,9 @@ function statusTag(c: UserInviteCode): { cls: string; text: string } {
     </div>
 
     <div v-if="data" class="rule-double mt-6 flex flex-wrap items-center gap-x-6 gap-y-1 pb-3 text-sm" data-testid="invite-summary">
-      <span class="num">{{ t('invites.unusedOf', { n: data.unused, max: data.max_unused }) }}</span>
-      <span class="num">{{ data.max_total > 0 ? t('invites.invitedOf', { n: data.invited, max: data.max_total }) : t('invites.invited', { n: data.invited }) }}</span>
+      <!-- After a failed read the counts on hand may be out of date (a create or revoke may have landed): "—". -->
+      <span class="num">{{ t('invites.unusedOf', { n: failed ? '—' : data.unused, max: data.max_unused }) }}</span>
+      <span class="num">{{ data.max_total > 0 ? t('invites.invitedOf', { n: failed ? '—' : data.invited, max: data.max_total }) : t('invites.invited', { n: failed ? '—' : data.invited }) }}</span>
       <span v-if="weekLeft !== null" class="num" data-testid="invite-week-left">{{ t('invites.weekLeft', { n: weekLeft, max: data.max_per_week }) }}</span>
     </div>
     <p v-if="blocker" class="mt-3 text-sm text-ink-2" role="status" data-testid="invite-blocker">

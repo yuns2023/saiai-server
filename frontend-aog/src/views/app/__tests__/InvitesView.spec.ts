@@ -50,6 +50,30 @@ describe('InvitesView weekly cap', () => {
     expect(w.find('[data-testid=invite-week-left]').text()).toBe('本周还可生成 3 个（滚动 7 天，上限 5）')
   })
 
+  it('an answer without created_this_week shows "—", never the full cap', async () => {
+    const over = { ...base, max_per_week: 5 } as Partial<UserInviteOverview>
+    delete (over as Record<string, unknown>).created_this_week
+    api.overview.mockResolvedValue(over)
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(InvitesView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: true } } })
+    await flushPromises()
+    const line = w.find('[data-testid=invite-week-left]').text()
+    expect(line).toContain('—')
+    expect(line).not.toContain('5 个')
+  })
+
+  it('after a failed re-read the counts on hand show "—" (a write may have landed meanwhile)', async () => {
+    const w = await mountView({ max_per_week: 5, created_this_week: 2 })
+    api.overview.mockRejectedValueOnce({ status: 0, code: 'NETWORK' })
+    api.create.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await w.findAll('button').find((b) => b.text().includes('生成邀请码'))!.trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=invite-week-left]').text()).not.toContain('3 个')
+    expect(w.find('[data-testid=invite-week-left]').text()).toContain('—')
+    expect(w.find('[data-testid=invite-summary]').text()).toContain('未使用 — / 5')
+  })
+
   it('explains a reached weekly cap', async () => {
     const w = await mountView({ max_per_week: 2, created_this_week: 2, weekly_limit_reached: true, can_create: false })
     expect(w.find('[data-testid=invite-week-left]').text()).toContain('0')
