@@ -283,4 +283,20 @@ describe('admin settings: hosted self-onboarding', () => {
     expect(zh.nav.hostedApplications).toBe('托管申请')
     expect(zh.admin.accounts.identityUnknown).toBe('身份未知')
   })
+
+  it('the automatic approval switch shows the stored value and is sent only when changed here', async () => {
+    settingsApi.getSettings.mockResolvedValue(stored({ hosted_self_onboard_auto_approve_enabled: true }))
+    settingsApi.updateSettings.mockImplementation(async (payload) => ({ ...stored({ hosted_self_onboard_auto_approve_enabled: true }), ...payload }))
+    const w = await mountView()
+    const box = w.get('[data-testid=hosted-self-onboard-auto-approve]')
+    expect((box.element as HTMLInputElement).checked).toBe(true)
+    // Untouched: not sent, so a page opened before someone else changed it never writes the old value back.
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(settingsApi.updateSettings.mock.calls[0][0]).not.toHaveProperty('hosted_self_onboard_auto_approve_enabled')
+    await box.setValue(false)
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(settingsApi.updateSettings.mock.calls[1][0]).toMatchObject({ hosted_self_onboard_auto_approve_enabled: false })
+  })
 })

@@ -1,0 +1,87 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import AccountPlanKindModal from '../AccountPlanKindModal.vue'
+import type { Account } from '@/types'
+
+const api = vi.hoisted(() => ({
+  market: { getListing: vi.fn(), putListing: vi.fn(), revokeListing: vi.fn() },
+  accounts: { getById: vi.fn() },
+  hostedApplications: { setAccountPlanKind: vi.fn() }
+}))
+const store = vi.hoisted(() => ({ showSuccess: vi.fn() }))
+vi.mock('@/api/admin', () => ({ adminAPI: api }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => store }))
+vi.mock('@/api/client', () => ({ apiClient: {} }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, p?: Record<string, unknown>) => (p ? `${key}:${JSON.stringify(p)}` : key), te: () => true }) }))
+
+const mountModal = async (account: Partial<Account> = {}) => {
+  const w = mount(AccountPlanKindModal, {
+    props: { show: true, account: { id: 11, name: 'acct', platform: 'anthropic', owner_user_id: 7, claude_plan_kind: null, ...account } as Account },
+    global: { stubs: { BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' } } }
+  })
+  await flushPromises()
+  return w
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  api.accounts.getById.mockResolvedValue({ id: 11, claude_plan_kind: 'pro' })
+  api.market.getListing.mockResolvedValue({ account_id: 11, owner_user_id: 7, listing: { plan: 'pro' } })
+})
+
+describe('AccountPlanKindModal', () => {
+  it('starts from the stored value (read fresh, not the row) and saves conditionally on it, never touching the listing', async () => {
+    api.hostedApplications.setAccountPlanKind.mockResolvedValue({ account_id: 11, claude_plan_kind: 'team_standard' })
+    const w = await mountModal({ claude_plan_kind: null })
+    expect((w.get('[data-testid=plan-kind-pro]').element as HTMLInputElement).checked).toBe(true)
+    expect(w.get('[data-testid=plan-kind-save]').attributes('disabled')).toBeDefined()
+    await w.get('[data-testid=plan-kind-team_standard]').setValue(true)
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.hostedApplications.setAccountPlanKind).toHaveBeenCalledWith(11, 'team_standard', 'pro')
+    expect(api.market.putListing).not.toHaveBeenCalled()
+    expect(api.market.revokeListing).not.toHaveBeenCalled()
+    expect(w.emitted('updated')?.[0]).toEqual([11, 'team_standard'])
+    expect(w.emitted('close')).toBeTruthy()
+  })
+
+  it('can clear the label (未标注 = null)', async () => {
+    api.hostedApplications.setAccountPlanKind.mockResolvedValue({ account_id: 11, claude_plan_kind: null })
+    const w = await mountModal()
+    await w.get('[data-testid=plan-kind-none]').setValue(true)
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.hostedApplications.setAccountPlanKind).toHaveBeenCalledWith(11, null, 'pro')
+  })
+
+  it('warns when the kind sells as another plan than the listing', async () => {
+    const w = await mountModal()
+    expect(w.find('[data-testid=plan-kind-mismatch]').exists()).toBe(false)
+    await w.get('[data-testid=plan-kind-team_premium]').setValue(true)
+    expect(w.get('[data-testid=plan-kind-mismatch]').text()).toContain('"plan":"max","listing":"pro"')
+  })
+
+  it('an account without an owner can be labelled; the listing is not read', async () => {
+    const w = await mountModal({ owner_user_id: null })
+    expect(api.market.getListing).not.toHaveBeenCalled()
+    expect(w.find('[data-testid=plan-kind-form]').exists()).toBe(true)
+  })
+
+  it('a conflict shows the new stored value and asks to choose again', async () => {
+    api.hostedApplications.setAccountPlanKind.mockRejectedValueOnce({ status: 409, reason: 'ACCOUNT_PLAN_KIND_CONFLICT', message: 'x' })
+    const w = await mountModal()
+    api.accounts.getById.mockResolvedValue({ id: 11, claude_plan_kind: 'ultra' })
+    await w.get('[data-testid=plan-kind-max]').setValue(true)
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.get('[data-testid=plan-kind-error]').text()).toBe('admin.accounts.planKind.errors.ACCOUNT_PLAN_KIND_CONFLICT')
+    expect(w.get('[data-testid=plan-kind-current]').text()).toContain('Ultra')
+    expect(w.emitted('updated')?.[0]).toEqual([11, 'ultra'])
+    expect(w.emitted('close')).toBeFalsy()
+    // The next save is conditional on the new stored value.
+    api.hostedApplications.setAccountPlanKind.mockResolvedValue({ account_id: 11, claude_plan_kind: 'max' })
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.hostedApplications.setAccountPlanKind).toHaveBeenLastCalledWith(11, 'max', 'ultra')
+  })
+})

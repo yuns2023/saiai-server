@@ -21,4 +21,13 @@ describe('AccountActionMenu sharing entry', () => {
     // The market is Anthropic only: no entry for an owned OpenAI account.
     expect(mountMenu({ owner_user_id: 7, platform: 'openai', type: 'oauth' }).find('[data-testid=menu-market]').exists()).toBe(false)
   })
+
+  it('offers 账号类型 on every Claude account, with or without an owner', async () => {
+    const w = mountMenu({ owner_user_id: null })
+    await w.get('[data-testid=menu-plan-kind]').trigger('click')
+    expect(w.emitted('plan-kind')?.[0]?.[0]).toMatchObject({ id: 1 })
+    expect(w.emitted('close')).toBeTruthy()
+    expect(mountMenu({ owner_user_id: 7 }).find('[data-testid=menu-plan-kind]').exists()).toBe(true)
+    expect(mountMenu({ platform: 'openai', type: 'oauth' }).find('[data-testid=menu-plan-kind]').exists()).toBe(false)
+  })
 })
