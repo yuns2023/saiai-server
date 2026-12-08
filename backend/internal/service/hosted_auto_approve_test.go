@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
 	"github.com/stretchr/testify/require"
 )
 
@@ -190,8 +191,13 @@ func TestHostedConfigAutoApproveEnabled(t *testing.T) {
 func TestHostedAutoApproveSettingRoundTrip(t *testing.T) {
 	require.False(t, ParseHostedSelfOnboardSettings(map[string]string{}).AutoApproveEnabled)
 	require.True(t, ParseHostedSelfOnboardSettings(map[string]string{SettingKeyHostedSelfOnboardAutoApproveEnabled: "true"}).AutoApproveEnabled)
+	// Written only when the request carried the switch: a save of other
+	// settings from a stale read never writes it back.
 	updates := map[string]string{}
 	hostedSelfOnboardSettingUpdates(&SystemSettings{HostedSelfOnboard: HostedSelfOnboardSettings{AutoApproveEnabled: true}}, updates)
+	require.NotContains(t, updates, SettingKeyHostedSelfOnboardAutoApproveEnabled)
+	require.Contains(t, updates, SettingKeyHostedSelfOnboardEnabled)
+	hostedSelfOnboardSettingUpdates(&SystemSettings{HostedSelfOnboard: HostedSelfOnboardSettings{AutoApproveEnabled: true}, HostedSelfOnboardAutoApproveWrite: true}, updates)
 	require.Equal(t, "true", updates[SettingKeyHostedSelfOnboardAutoApproveEnabled])
 	require.Contains(t, HostedSelfOnboardSettingKeys(), SettingKeyHostedSelfOnboardAutoApproveEnabled)
 }
@@ -210,4 +216,29 @@ func TestHostedSetAccountPlanKindValidates(t *testing.T) {
 	require.Equal(t, good, *stored)
 	_, err = h.svc.SetAccountPlanKind(context.Background(), 1, 0, nil, &good)
 	require.Error(t, err)
+}
+
+// exchangeHook runs a function during the code exchange.
+type exchangeHook struct {
+	*hostedFakeOAuth
+	during func()
+}
+
+func (e *exchangeHook) ExchangeCodeForToken(ctx context.Context, code, verifier, state, proxyURL string, isSetupToken bool) (*oauth.TokenResponse, error) {
+	e.during()
+	return e.hostedFakeOAuth.ExchangeCodeForToken(ctx, code, verifier, state, proxyURL, isSetupToken)
+}
+
+// The switch turned on while the code was being exchanged: the stored
+// application is still approved automatically (read again after storing).
+func TestHostedAutoApproveSwitchReadAfterStoring(t *testing.T) {
+	h := newHostedHarness(t)
+	h.svc.oauthClient = &exchangeHook{hostedFakeOAuth: h.oauth, during: func() {
+		h.settings.values[SettingKeyHostedSelfOnboardAutoApproveEnabled] = "true"
+	}}
+	h.pendingFromCreate(func() string { return HostedApplicationStatusPending })
+	app, err := h.submitWithProxy(t)
+	require.NoError(t, err)
+	require.Len(t, h.repo.approves, 1)
+	require.Equal(t, HostedApplicationStatusApproved, app.Status)
 }

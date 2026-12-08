@@ -80,8 +80,13 @@ func TestSetAccountPlanKindHandler(t *testing.T) {
 	require.Nil(t, data["claude_plan_kind"])
 	require.Equal(t, "max", *repo.expected)
 
+	// A missing key is never read as null (clear / was unlabelled).
+	for _, body := range []string{`{"expected":"max"}`, `{"kind":"pro"}`, `{}`, `{"kind":1,"expected":null}`} {
+		w, _ = do(body)
+		require.Equal(t, http.StatusBadRequest, w.Code, body)
+	}
 	// Unknown kind → 400; conflict → 409 with its own reason.
-	w, _ = do(`{"kind":"enterprise"}`)
+	w, _ = do(`{"kind":"enterprise","expected":null}`)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	repo.err = service.ErrAccountPlanKindConflict
 	w, out = do(`{"kind":"pro","expected":null}`)

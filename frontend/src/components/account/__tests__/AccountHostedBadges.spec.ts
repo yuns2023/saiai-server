@@ -27,9 +27,10 @@ describe('AccountHostedBadges', () => {
     expect(kind({ platform: 'anthropic', claude_plan_kind: 'team_standard', owner_user_id: null }).text()).toBe('Team Standard')
     expect(kind({ platform: 'anthropic', claude_plan_kind: null, self_onboarded: true }).text()).toBe('admin.accounts.planKind.unknown')
     expect(kind({ platform: 'anthropic', claude_plan_kind: null, owner_user_id: 7 }).text()).toBe('admin.accounts.planKind.unknown')
-    // Not hosted, another platform, or an older server (no field): no kind badge.
+    // An absent field on a hosted Claude account is unknown, not hidden.
+    expect(kind({ platform: 'anthropic', self_onboarded: true }).text()).toBe('admin.accounts.planKind.unknown')
+    // Not hosted or another platform: no kind badge.
     expect(kind({ platform: 'anthropic', claude_plan_kind: null, owner_user_id: null }).exists()).toBe(false)
     expect(kind({ platform: 'openai', claude_plan_kind: null, owner_user_id: 7 }).exists()).toBe(false)
-    expect(kind({ platform: 'anthropic', self_onboarded: true }).exists()).toBe(false)
   })
 })

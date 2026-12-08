@@ -24,6 +24,7 @@ import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hostedApi, type HostedApplication, type PlanKind, type SelfOnboardAuthUrl, type SelfOnboardConfig } from '@/api'
 import { PLAN_KINDS, planKindName } from '@/lib/hosted'
+import { useHostedStore } from '@/stores/hosted'
 import CopyButton from './CopyButton.vue'
 import {
   checkDisplayName,
@@ -45,9 +46,11 @@ import {
  * (not loaded or failed; never read as zero). At max_pending no new link can
  * be generated or submitted.
  */
-const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean }>()
+/** applications: my applications as last read (the receipt follows its entry there once the list has it). */
+const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean; applications?: HostedApplication[] }>()
 const emit = defineEmits<{ submitted: [app: HostedApplication]; pendingLimit: []; refresh: [] }>()
 const { t, te } = useI18n()
+const hosted = useHostedStore()
 
 /* ---------- Step 0: the risk, acknowledged before anything is created ---------- */
 const riskAccepted = ref(false)
@@ -156,9 +159,15 @@ const correlationId = ref('')
 /** The answer of the last successful submission (kept until a new link is generated). */
 const receipt = ref<HostedApplication | null>(null)
 const done = computed(() => receipt.value !== null)
+/** The receipt as the list now knows it (the list is the source of truth once it has the application). */
+const receiptNow = computed<HostedApplication | null>(() => {
+  const r = receipt.value
+  if (!r) return null
+  return props.applications?.find((x) => x.id === r.id && !x.result_pending) ?? r
+})
 /** What the receipt says: activated, waiting for review, another final state, or not confirmed yet. */
 const receiptText = computed(() => {
-  const r = receipt.value
+  const r = receiptNow.value
   if (!r) return ''
   if (r.result_pending) return t('onboard.receiptUnknown')
   if (r.status === 'approved') return t('onboard.receiptApproved')
@@ -166,7 +175,26 @@ const receiptText = computed(() => {
   const status = te(`onboard.apps.status_${r.status}`) ? t(`onboard.apps.status_${r.status}`) : r.status
   return t('onboard.receiptOther', { status })
 })
-const receiptTone = computed(() => (receipt.value?.status === 'approved' && !receipt.value.result_pending ? 'text-ok' : 'text-ink-2'))
+const receiptTone = computed(() => (receiptNow.value?.status === 'approved' && !receiptNow.value.result_pending ? 'text-ok' : 'text-ink-2'))
+
+/**
+ * A submission may have been stored (and approved at once) even when its answer never reached this form: the form
+ * was closed meanwhile, or the request failed without a definite reason. The lists are then read again — by the page
+ * while the form is on screen, else through the store (the request is never sent again: it is not idempotent).
+ */
+function outcomeMayHaveChanged(): void {
+  if (alive) emit('refresh')
+  else {
+    hosted.fetchApplications(true).catch(() => undefined)
+    hosted.reload().catch(() => undefined)
+  }
+}
+
+/** Failures that do not prove nothing was stored: no stable code (network, 5xx) or the service was unavailable. */
+function uncertainFailure(e: unknown): boolean {
+  const code = onboardErrorCode(e)
+  return code === null || code === 'SELF_ONBOARD_UNAVAILABLE'
+}
 
 async function submit(): Promise<void> {
   if (!acknowledged.value || submitting.value || linking.value || pendingFull.value) return
@@ -189,7 +217,10 @@ async function submit(): Promise<void> {
   newLinkNeeded.value = false
   try {
     const app = await hostedApi.submitApplication(body)
-    if (!alive) return
+    if (!alive) {
+      outcomeMayHaveChanged()
+      return
+    }
     dropLink()
     displayName.value = ''
     planKind.value = ''
@@ -201,6 +232,7 @@ async function submit(): Promise<void> {
     acknowledged.value = false
     emit('submitted', app)
   } catch (e) {
+    if (uncertainFailure(e)) outcomeMayHaveChanged()
     if (!alive) return
     error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
     correlationId.value = onboardCorrelationId(e)
@@ -236,7 +268,7 @@ onUnmounted(() => {
       <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ t('onboard.riskBody') }}</p>
       <p v-if="done" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
         {{ receiptText }} {{ t('onboard.riskAgain') }}
-        <button v-if="receipt?.result_pending" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
+        <button v-if="receiptNow?.result_pending" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
       </p>
       <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">{{ t('onboard.pendingFull', { n: config.max_pending }) }}</p>
       <label class="mt-4 flex cursor-pointer items-start gap-2 text-sm">

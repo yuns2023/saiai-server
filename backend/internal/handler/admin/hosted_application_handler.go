@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -104,11 +105,28 @@ func (h *HostedApplicationHandler) Approve(c *gin.Context) {
 	})
 }
 
-// hostedAccountPlanKindRequest: kind and expected are a kind or null
-// (unlabelled); expected is the value the administrator saw.
-type hostedAccountPlanKindRequest struct {
-	Kind     *string `json:"kind"`
-	Expected *string `json:"expected"`
+// parseAccountPlanKindBody reads {"kind": <kind|null>, "expected": <kind|null>}:
+// expected is the value the administrator saw. Both keys must be present (a
+// missing key is never read as "clear" or "was unlabelled"); null is explicit.
+func parseAccountPlanKindBody(c *gin.Context) (kind, expected *string, ok bool) {
+	var raw map[string]json.RawMessage
+	if err := c.ShouldBindJSON(&raw); err != nil {
+		return nil, nil, false
+	}
+	read := func(key string) (*string, bool) {
+		v, present := raw[key]
+		if !present {
+			return nil, false
+		}
+		var out *string
+		if err := json.Unmarshal(v, &out); err != nil {
+			return nil, false
+		}
+		return out, true
+	}
+	kind, okKind := read("kind")
+	expected, okExpected := read("expected")
+	return kind, expected, okKind && okExpected
 }
 
 // AccountPlanKindResult is PUT /admin/accounts/:id/claude-plan-kind.
@@ -127,12 +145,12 @@ func (h *HostedApplicationHandler) SetAccountPlanKind(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrAccountNotFound)
 		return
 	}
-	var req hostedAccountPlanKindRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	kind, expected, ok := parseAccountPlanKindBody(c)
+	if !ok {
 		response.ErrorFrom(c, service.ErrSelfOnboardInvalidInput)
 		return
 	}
-	stored, err := h.service.SetAccountPlanKind(c.Request.Context(), adminSubjectID(c), accountID, req.Expected, req.Kind)
+	stored, err := h.service.SetAccountPlanKind(c.Request.Context(), adminSubjectID(c), accountID, expected, kind)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

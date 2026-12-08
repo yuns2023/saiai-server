@@ -390,4 +390,26 @@ describe('HostedView self-onboarding', () => {
     const w = await mountView({ accounts: [account({ account_id: 12, claude_plan_kind: 'team_premium', market_plan: 'pro', market_status: 'listed' })] })
     expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('账号类型：Team Premium · 按 Pro/Standard 售卖')
   })
+
+  it('first account from the default tab: the receipt stays on screen while the page reads again', async () => {
+    hosted.listOwnedAccounts.mockResolvedValue([])
+    const w = await mountView({ config: AUTO })
+    expect(w.find('[data-testid=onboard]').exists()).toBe(true)
+    let accounts: (v: OwnedAccount[]) => void = () => undefined
+    hosted.listOwnedAccounts.mockReturnValue(new Promise<OwnedAccount[]>((r) => (accounts = r)))
+    await submitForm(w, application({ id: 9, status: 'pending' }))
+    // While the accounts read is out, the form and its receipt are still there.
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('等待管理员审核')
+    accounts([])
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('等待管理员审核')
+  })
+
+  it('an unknown outcome is not counted as pending until the list says so', async () => {
+    const w = await mountView({ config: { ...AUTO, max_pending: 1 }, query: { tab: 'add' } })
+    hosted.listApplications.mockReturnValue(new Promise(() => undefined)) // the list read after submitting stays out
+    await submitForm(w, application({ id: 9, status: 'pending', result_pending: true }))
+    expect(w.find('[data-testid=app-9]').exists()).toBe(false)
+    expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(false)
+  })
 })

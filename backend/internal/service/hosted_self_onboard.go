@@ -582,12 +582,27 @@ func (s *HostedSelfOnboardService) Submit(ctx context.Context, userID int64, in 
 		zap.String("stage", "submitted"), zap.Int64("user_id", userID), zap.Int64("application_id", app.ID),
 		zap.String("correlation_id", correlationID))
 
-	// 8. Automatic approval: only with the user's own proxy and the switch on
-	// (both re-checked inside the approval transaction).
-	if proxyInput != nil && cfg.AutoApproveEnabled {
+	// 8. Automatic approval: only with the user's own proxy and the switch on.
+	// The switch is read again now (it may have changed during the exchange)
+	// and once more inside the approval transaction. Nothing here can fail
+	// the submission: the application is stored.
+	if proxyInput != nil && s.autoApproveOn(ctx, cfg) {
 		return s.autoApprove(ctx, app, correlationID), nil
 	}
 	return app, nil
+}
+
+// autoApproveOn re-reads the switches after the application was stored; a
+// failed read falls back to the value read at the start of the submission
+// (the approval transaction has the final say either way).
+func (s *HostedSelfOnboardService) autoApproveOn(ctx context.Context, start HostedSelfOnboardSettings) bool {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostedAutoApproveReadTimeout)
+	defer cancel()
+	cfg, err := s.Settings(readCtx)
+	if err != nil {
+		return start.Enabled && start.AutoApproveEnabled
+	}
+	return cfg.Enabled && cfg.AutoApproveEnabled
 }
 
 const (

@@ -24,6 +24,11 @@ type SystemSettings struct {
 
 	// Hosted self-onboarding (setting_hosted_self_onboard.go).
 	HostedSelfOnboard HostedSelfOnboardSettings
+	// HostedSelfOnboardAutoApproveWrite: the request carried
+	// hosted_self_onboard_auto_approve_enabled. Only then is the switch
+	// written, so a concurrent save of other settings (stale read) can never
+	// turn it back on (or off).
+	HostedSelfOnboardAutoApproveWrite bool
 
 	// Sharing market (setting_market.go). nil = not loaded; UpdateSettings
 	// then leaves the stored values alone.

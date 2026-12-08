@@ -14,11 +14,11 @@ const props = defineProps<{
 }>()
 const { t } = useI18n()
 
-/** The kind's name; '' = not labelled; null = no kind badge (not a hosted Claude account, or an older server). */
+/** The kind's name; '' = not labelled (also when the field is absent); null = no kind badge (not a hosted Claude account). */
 const kind = computed<string | null>(() => {
   const a = props.account
   if (a.claude_plan_kind) return planKindName(a.claude_plan_kind) || a.claude_plan_kind
-  if (a.claude_plan_kind === null && a.platform === 'anthropic' && (a.self_onboarded || a.owner_user_id)) return ''
+  if (a.platform === 'anthropic' && (a.self_onboarded || a.owner_user_id)) return ''
   return null
 })
 </script>

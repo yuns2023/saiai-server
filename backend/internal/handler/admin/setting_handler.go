@@ -903,6 +903,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 
 	redeemPurchase.apply(settings)
 	settings.HostedSelfOnboard = hostedSelfOnboard
+	settings.HostedSelfOnboardAutoApproveWrite = req.HostedSelfOnboardAutoApproveEnabled != nil
 	// Only a request that carries market fields writes the market block, so
 	// an unrelated settings save (stale read) cannot flip the switch back.
 	if req.present() {

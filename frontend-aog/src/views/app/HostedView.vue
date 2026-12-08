@@ -401,15 +401,25 @@ function loadApplications(fresh = false): void {
  * after the submission, so one sent before it cannot bring back the older state.
  */
 function onSubmitted(a: HostedApplication): void {
-  hosted.noteApplication(a)
+  // The form (and its receipt) stays on screen while the page reads again, also when 添加新号 was only the default tab.
+  wantTab.value = 'add'
+  // An answer whose outcome is not confirmed is no list entry: the list read below decides (and the pending count).
+  if (!a.result_pending) hosted.noteApplication(a)
   loadApplications(true)
   refreshAfterSubmit(a.account_id)
 }
 
+/** Reads the accounts again in the background (no loading state: the page and the form stay as they are). */
 function refreshAfterSubmit(accountId: number | null): void {
-  void loadAccounts(true).then(() => {
-    if (accountId !== null && hosted.accounts.some((x) => x.current && x.account_id === accountId)) hosted.notifyListingChanged(accountId)
-  })
+  hosted
+    .reload()
+    .then(() => {
+      listFailed.value = false
+      if (accountId !== null && hosted.accounts.some((x) => x.current && x.account_id === accountId)) hosted.notifyListingChanged(accountId)
+    })
+    .catch(() => {
+      listFailed.value = true
+    })
 }
 
 /** 刷新状态 on a receipt whose outcome is not confirmed: the list (and the accounts) decide. */
@@ -667,6 +677,7 @@ onMounted(() => {
         :config="hosted.onboard"
         :pending-count="pendingCount"
         :pending-loading="!appsLoaded && !appsFailed"
+        :applications="applications"
         @submitted="onSubmitted"
         @refresh="onRefreshSubmitted"
         @pending-limit="loadApplications(true)"

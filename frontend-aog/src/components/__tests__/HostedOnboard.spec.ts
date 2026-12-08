@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import type { HostedApplication, SelfOnboardConfig } from '@/api'
 
-const hosted = vi.hoisted(() => ({ createAuthUrl: vi.fn(), submitApplication: vi.fn() }))
+const hosted = vi.hoisted(() => ({ createAuthUrl: vi.fn(), submitApplication: vi.fn(), listApplications: vi.fn(), listOwnedAccounts: vi.fn() }))
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
   return { ...actual, hostedApi: hosted }
@@ -66,6 +66,8 @@ describe('HostedOnboard', () => {
   beforeEach(() => {
     hosted.createAuthUrl.mockReset()
     hosted.submitApplication.mockReset()
+    hosted.listApplications.mockReset().mockResolvedValue([])
+    hosted.listOwnedAccounts.mockReset().mockResolvedValue([])
   })
 
   it('asks to accept the sharing risk before anything can be created; the box must be ticked to continue', async () => {
@@ -615,5 +617,43 @@ describe('HostedOnboard', () => {
     await acceptRisk(w)
     await generate(w)
     expect(w.find('[data-testid=onboard-done]').exists()).toBe(false)
+  })
+
+  it('the receipt follows the application once the list has it (an unknown outcome becomes the real one)', async () => {
+    const w = await mountForm(config({ auto_approve_enabled: true }))
+    await generate(w)
+    hosted.submitApplication.mockResolvedValueOnce({ ...APP, id: 9, status: 'pending', result_pending: true })
+    await fillAndSubmit(w)
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('自动开通的结果还没确认')
+    await w.setProps({ applications: [{ ...APP, id: 9, status: 'approved', account_id: 31 }] })
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('已开通')
+    expect(w.find('[data-testid=onboard-refresh]').exists()).toBe(false)
+  })
+
+  it('a failure that does not prove nothing was stored asks the page to read again; a definite one does not', async () => {
+    const w = await mountForm(config({ auto_approve_enabled: true }))
+    await generate(w)
+    hosted.submitApplication.mockRejectedValueOnce({ status: 0, message: 'timeout' })
+    await fillAndSubmit(w)
+    expect(w.emitted('refresh')).toHaveLength(1)
+    await generate(w)
+    hosted.submitApplication.mockRejectedValueOnce({ status: 400, reason: 'SELF_ONBOARD_EXCHANGE_FAILED', message: 'x' })
+    await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.emitted('refresh')).toHaveLength(1)
+  })
+
+  it('an answer that arrives after the form was closed still makes the lists read again (through the store)', async () => {
+    const w = await mountForm(config({ auto_approve_enabled: true }))
+    await generate(w)
+    let answer: (a: HostedApplication) => void = () => undefined
+    hosted.submitApplication.mockReturnValue(new Promise<HostedApplication>((r) => (answer = r)))
+    await fillAndSubmit(w)
+    w.unmount()
+    answer({ ...APP, status: 'approved', account_id: 31 })
+    await flushPromises()
+    expect(hosted.listApplications).toHaveBeenCalled()
+    expect(hosted.listOwnedAccounts).toHaveBeenCalled()
   })
 })

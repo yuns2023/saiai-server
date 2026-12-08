@@ -449,3 +449,41 @@ func TestMigration144Checks(t *testing.T) {
 	require.NoError(t, scanSingleRow(ctx, client, "SELECT COUNT(*) FROM settings WHERE key=$1", []any{service.SettingKeyHostedSelfOnboardAutoApproveEnabled}, &n))
 	require.Equal(t, 1, n)
 }
+
+// Second application of an owner who already has a hosted group (reused
+// group), with and without a tier of its plan: only the owner may use the
+// group, and nothing enters a market tier before the owner shares.
+func TestHostedAutoApproveReusedOwnerGroup(t *testing.T) {
+	ctx := context.Background()
+	f := newHostedFixture(t)
+	var tiers []int64
+	cleanupMarketRows(t, f, &tiers)
+	setAutoApproveSwitch(t, strPtr("true"))
+	require.Zero(t, liveTierCount(t, "ultra"), "test assumes no live ultra tier")
+	owner := f.user(t)
+	other := f.user(t)
+	tier := liveTier(t, "pro", &tiers)
+
+	first := f.submitKind(t, owner.ID, service.HostedPlanKindPro, hostedAutoProxy)
+	res1, err := f.repo.Approve(ctx, autoParams(first.ID))
+	require.NoError(t, err)
+	second := f.submitKind(t, owner.ID, service.HostedPlanKindUltra, hostedAutoProxy)
+	res2, err := f.repo.Approve(ctx, autoParams(second.ID))
+	require.NoError(t, err)
+	require.Equal(t, res1.GroupID, res2.GroupID, "the owner's group is reused")
+	require.True(t, res2.Application.AutoApproved)
+
+	require.Equal(t, 1, hostedCountRows(t, "SELECT COUNT(*) FROM account_market_listings WHERE account_id=$1 AND plan='pro'", res1.AccountID))
+	require.Zero(t, hostedCountRows(t, "SELECT COUNT(*) FROM account_market_listings WHERE account_id=$1", res2.AccountID))
+	// Only the owner is allowed on the group; the other user is not.
+	require.Equal(t, 1, hostedCountRows(t, "SELECT COUNT(*) FROM user_allowed_groups WHERE group_id=$1", res1.GroupID))
+	require.Zero(t, hostedCountRows(t, "SELECT COUNT(*) FROM user_allowed_groups WHERE group_id=$1 AND user_id=$2", res1.GroupID, other.ID))
+	var exclusive bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT is_exclusive FROM groups WHERE id=$1", res1.GroupID).Scan(&exclusive))
+	require.True(t, exclusive)
+	// No market membership (tier binding) for either account before the owner shares.
+	require.Zero(t, hostedCountRows(t, "SELECT COUNT(*) FROM account_groups WHERE group_id=$1", tier))
+	for _, id := range []int64{res1.AccountID, res2.AccountID} {
+		require.Equal(t, 1, hostedCountRows(t, "SELECT COUNT(*) FROM account_groups WHERE account_id=$1", id), "only the owner group")
+	}
+}

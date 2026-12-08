@@ -133,5 +133,7 @@ func hostedSelfOnboardSettingUpdates(settings *SystemSettings, updates map[strin
 	updates[SettingKeyHostedSelfOnboardDefaultDeviceLimit] = strconv.Itoa(parsed.DefaultDeviceLimit)
 	updates[SettingKeyHostedSelfOnboardDefaultAdmissionsPerCycle] = strconv.Itoa(parsed.DefaultAdmissionsPerCycle)
 	updates[SettingKeyHostedSelfOnboardDefaultIntervalHours] = strconv.Itoa(parsed.DefaultIntervalHours)
-	updates[SettingKeyHostedSelfOnboardAutoApproveEnabled] = strconv.FormatBool(parsed.AutoApproveEnabled)
+	if settings.HostedSelfOnboardAutoApproveWrite {
+		updates[SettingKeyHostedSelfOnboardAutoApproveEnabled] = strconv.FormatBool(parsed.AutoApproveEnabled)
+	}
 }

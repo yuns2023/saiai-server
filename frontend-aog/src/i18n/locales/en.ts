@@ -914,7 +914,7 @@ const en: typeof zh = {
     proxyTitleRequired: 'Proxy (required)',
     proxyWhy: 'We recommend your own proxy: Claude then sees your own exit IP, the same as where you normally use it. The site never connects to your account directly from its servers; without a proxy, the site\'s proxy is used.',
     proxyWhyRequired: 'This site has no shared proxy, so your own proxy is required. The site never connects to your account directly from its servers.',
-    proxyWhyAuto: 'Use your own proxy: the account is then activated automatically right after you submit (usually within seconds); the application status shows the result.',
+    proxyWhyAuto: 'With your own proxy we try to activate the account automatically after you submit (usually within seconds); the application status shows the result.',
     proxyEmptyManual: 'You can leave it empty to authorise through the site proxy; an administrator then reviews it before activation.',
     kindTitle: 'Plan (required)',
     kindHint: 'For a Team seat choose Team Standard or Team Premium. Shown for information only; the site cannot verify it, so please choose the real one.',
