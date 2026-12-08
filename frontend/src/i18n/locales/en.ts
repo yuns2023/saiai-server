@@ -2618,6 +2618,7 @@ export default {
           pending: "Review pending",
           passed: "Passed",
           flagged: "Risk detected",
+          prefilter: "Local prefilter hit",
           skipped: "Skipped",
           failed: "Review failed",
         },

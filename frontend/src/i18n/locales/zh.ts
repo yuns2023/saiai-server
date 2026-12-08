@@ -2703,6 +2703,7 @@ export default {
           pending: "审核中",
           passed: "审核通过",
           flagged: "命中风险",
+          prefilter: "本地预过滤命中",
           skipped: "无需审核",
           failed: "审核失败",
         },
