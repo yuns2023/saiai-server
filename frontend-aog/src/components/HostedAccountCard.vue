@@ -17,7 +17,7 @@ import HostedAccountMenu from '@/components/HostedAccountMenu.vue'
 import HostedMarket from '@/components/HostedMarket.vue'
 import { intlLocale } from '@/i18n'
 import { cost, count, dateTime, moneyExact, moneySmart, shortTime } from '@/lib/format'
-import { accountEmailLine, accountTitle, showsEarning, windowEarning } from '@/lib/hosted'
+import { accountEmailLine, accountTitle, planKindName, sellPlanName, showsEarning, windowEarning } from '@/lib/hosted'
 import { useHostedStore } from '@/stores/hosted'
 
 /** At or above this utilization the bar turns amber. */
@@ -55,6 +55,17 @@ const subtitle = computed(() => {
   const type = a.value.type ? TYPE_NAMES[a.value.type] ?? a.value.type : ''
   const id = t('hosted.idRef', { id: a.value.account_id })
   return [email.value, title.value.endsWith(id) ? '' : id, platform, type].filter(Boolean).join(' · ')
+})
+
+/**
+ * "账号类型：Team Standard · 按 Pro/Standard 售卖": the real plan I declared (未标注 when not set or unknown to this
+ * server) and, only when the account has a listing, the 套餐 that listing actually sells under (never derived from
+ * the kind). Current accounts only.
+ */
+const kindLine = computed(() => {
+  const kind = planKindName(a.value.claude_plan_kind) || t('hosted.kindUnknown')
+  const plan = sellPlanName(a.value.market_plan)
+  return [t('hosted.kindLine', { kind }), plan ? t('hosted.kindSells', { plan }) : ''].filter(Boolean).join(' · ')
 })
 
 function statusLabel(s: string): string {
@@ -146,6 +157,7 @@ function earningTitle(s: HostedUsageSummary | null): string {
           <span v-if="a.current && a.withdraw_requested" class="tag tag-off" data-testid="hosted-withdraw-requested">{{ t('hosted.withdrawRequested') }}</span>
         </div>
         <p v-if="subtitle" class="mt-0.5 break-all text-xs text-ink-3" data-testid="hosted-subtitle">{{ subtitle }}</p>
+        <p v-if="a.current" class="mt-0.5 text-xs text-ink-2" data-testid="hosted-kind">{{ kindLine }}</p>
         <p v-if="hasOwnerControls && a.withdraw_requested" class="mt-1 text-xs text-ink-2" data-testid="hosted-withdraw-pending">{{ t('hosted.withdrawPendingHint') }}</p>
       </div>
       <HostedAccountMenu

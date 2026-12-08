@@ -67,7 +67,15 @@ export interface OwnedAccount {
   upstream_email?: string | null
   /** Sharing listing status; null = no listing (never shared) or a past account. Absent (undefined) = older server: unknown. */
   market_status?: OwnedMarketStatus | string | null
+  /** The real Claude plan I declared (a label: never shown to buyers); null = not labelled. Absent from older servers (unknown). */
+  claude_plan_kind?: PlanKind | string | null
+  /** The 套餐 the listing sells under (e.g. "pro"); null = no listing. Absent from older servers (unknown). */
+  market_plan?: string | null
 }
+
+/** The real plan of a Claude account, declared by its owner (Team seats: team_standard / team_premium). */
+export type PlanKind = 'pro' | 'team_standard' | 'max' | 'team_premium' | 'ultra'
+
 
 /** Self-onboarding: submit my own Claude account (setup-token) for hosting; an administrator approves. */
 export interface SelfOnboardConfig {
@@ -75,6 +83,8 @@ export interface SelfOnboardConfig {
   /** false: the site has no exchange proxy, so my own proxy is required. */
   exchange_proxy_configured: boolean
   max_pending: number
+  /** Applications with my own proxy are approved automatically right after submission (absent from older servers: false). */
+  auto_approve_enabled: boolean
 }
 
 export interface SelfOnboardAuthUrl {
@@ -100,6 +110,8 @@ export interface SelfOnboardSubmit {
   code: string
   display_name: string
   proxy?: SelfOnboardProxy
+  /** The real plan of the account (required). */
+  plan_kind: PlanKind
 }
 
 export type ApplicationStatus = 'pending' | 'approved' | 'rejected' | 'cancelled' | 'expired'
@@ -115,6 +127,10 @@ export interface HostedApplication {
   account_id: number | null
   created_at: string
   reviewed_at: string | null
+  /** The kind I declared; null on applications from before kinds (shown as 未标注). Absent from older servers. */
+  plan_kind?: PlanKind | string | null
+  /** Submit answer only: stored, but whether the automatic approval went through is not known yet (the list decides). */
+  result_pending?: boolean
 }
 
 export interface OwnerState {
@@ -172,7 +188,8 @@ export const hostedApi = {
     return {
       enabled: data?.enabled === true,
       exchange_proxy_configured: data?.exchange_proxy_configured === true,
-      max_pending: typeof data?.max_pending === 'number' ? data.max_pending : 3
+      max_pending: typeof data?.max_pending === 'number' ? data.max_pending : 3,
+      auto_approve_enabled: data?.auto_approve_enabled === true
     }
   },
   async createAuthUrl(): Promise<SelfOnboardAuthUrl> {

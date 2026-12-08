@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { hostedApi, type HostedApplication } from '@/api'
 import { intlLocale } from '@/i18n'
 import { dateTime, shortTime } from '@/lib/format'
+import { planKindName } from '@/lib/hosted'
 import { onboardErrorKey } from '@/lib/selfOnboard'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from './ConfirmDialog.vue'
@@ -66,6 +67,7 @@ async function confirmCancel(): Promise<void> {
           </div>
           <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-3">
             <span v-if="a.upstream_email" class="min-w-0 truncate">{{ a.upstream_email }}</span>
+            <span data-testid="app-kind">{{ t('onboard.apps.kind') }}: {{ planKindName(a.plan_kind) || t('onboard.apps.kindUnknown') }}</span>
             <span class="min-w-0 truncate" data-testid="app-proxy">
               {{ t('onboard.apps.proxy') }}: <span class="font-mono">{{ a.proxy_display || t('onboard.apps.proxyNone') }}</span>
             </span>

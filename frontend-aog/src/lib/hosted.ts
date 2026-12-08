@@ -1,4 +1,4 @@
-import type { HostedUsageSummary, OwnedAccount } from '@/api/hosted'
+import type { HostedUsageSummary, OwnedAccount, PlanKind } from '@/api/hosted'
 import { isZeroDecimal, parseDecimal, rate, sumDecimals } from './format'
 import { fromUnits, groupAskRange, isAskGroup, priceText, rateUnits } from './market'
 
@@ -143,6 +143,25 @@ export function planName(slug: string | null | undefined): string {
   const s = clean(slug)
   if (!s) return ''
   return PLAN_NAMES[s.toLowerCase()] ?? s.charAt(0).toUpperCase() + s.slice(1)
+}
+
+/** The five real plans, in the order the owner picks from. */
+export const PLAN_KINDS: readonly PlanKind[] = ['pro', 'team_standard', 'max', 'team_premium', 'ultra']
+
+const PLAN_KIND_NAMES: Record<string, string> = { pro: 'Pro', team_standard: 'Team Standard', max: 'Max', team_premium: 'Team Premium', ultra: 'Ultra' }
+
+/** A declared kind for people ("Team Standard"); '' when absent or unknown (the caller shows 未标注). */
+export function planKindName(kind: string | null | undefined): string {
+  return (kind && PLAN_KIND_NAMES[kind]) || ''
+}
+
+const SELL_PLAN_NAMES: Record<string, string> = { pro: 'Pro/Standard', max: 'Max/Premium', ultra: 'Ultra' }
+
+/** The 套餐 a listing sells under, named like its tiers: pro → Pro/Standard, max → Max/Premium; '' when none. */
+export function sellPlanName(slug: string | null | undefined): string {
+  const s = clean(slug)
+  if (!s) return ''
+  return SELL_PLAN_NAMES[s.toLowerCase()] ?? planName(s)
 }
 
 const DEC_RE = /^(\d+)(?:\.(\d+))?$/

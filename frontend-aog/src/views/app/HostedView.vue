@@ -395,9 +395,27 @@ function loadApplications(fresh = false): void {
   hosted.fetchApplications(fresh).catch(() => undefined)
 }
 
+/**
+ * A submission answered (possibly approved at once, or with an outcome still unknown): the answer is shown at
+ * once, then my applications, my accounts and the new account's sharing view are read again — each read starts
+ * after the submission, so one sent before it cannot bring back the older state.
+ */
 function onSubmitted(a: HostedApplication): void {
   hosted.noteApplication(a)
   loadApplications(true)
+  refreshAfterSubmit(a.account_id)
+}
+
+function refreshAfterSubmit(accountId: number | null): void {
+  void loadAccounts(true).then(() => {
+    if (accountId !== null && hosted.accounts.some((x) => x.current && x.account_id === accountId)) hosted.notifyListingChanged(accountId)
+  })
+}
+
+/** 刷新状态 on a receipt whose outcome is not confirmed: the list (and the accounts) decide. */
+function onRefreshSubmitted(): void {
+  loadApplications(true)
+  refreshAfterSubmit(null)
 }
 
 /** `updated` is the server's answer for a cancel; null when it failed (state unknown). */
@@ -650,6 +668,7 @@ onMounted(() => {
         :pending-count="pendingCount"
         :pending-loading="!appsLoaded && !appsFailed"
         @submitted="onSubmitted"
+        @refresh="onRefreshSubmitted"
         @pending-limit="loadApplications(true)"
       />
     </div>
