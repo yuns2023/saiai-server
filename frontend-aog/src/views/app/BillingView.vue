@@ -66,6 +66,8 @@ async function redeem(): Promise<void> {
     // An unanswered redeem may have been credited (and REDEEM_CODE_LOCKED is one in progress): read balance and
     // history again; when the history cannot be read either, say so instead of leaving a list to "check".
     if (!isRejected(e) || errorReason(e) === 'REDEEM_CODE_LOCKED') {
+      // No definite answer for the code just bought here: stop offering it until a read after this says.
+      if (bought.value?.code === value) pauseBought()
       const shown = redeemError.value
       // The code may be one bought here: its row (and the "just bought" block) is read again too.
       const [, hist] = await Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs(), loadPurchases()])
@@ -202,6 +204,8 @@ const orders = ref<PaymentOrder[]>([])
 const ordersPage = ref(1)
 const ordersPages = ref(1)
 const ordersTotal = ref(0)
+/** The latest order-list read failed: the section says so with 重试 (never "no orders"). */
+const ordersFailed = ref(false)
 const loadingPay = ref(true)
 const payLoadFailed = ref(false)
 let poll: number | undefined
@@ -263,6 +267,11 @@ function validity(p: SubscriptionPlan): string {
   return t(`billing.validity_${p.validity_unit}`, { n: p.validity_days })
 }
 
+/** Pager / 重试: a failure is shown in the orders section, never thrown at the click handler. */
+function goOrders(p?: number): void {
+  void loadOrders(p).catch(() => undefined)
+}
+
 /** Only the latest order-list read may write (a check after an unanswered order must not lose to an older read). */
 let ordersSeq = 0
 async function loadOrders(p = ordersPage.value): Promise<void> {
@@ -273,9 +282,11 @@ async function loadOrders(p = ordersPage.value): Promise<void> {
   } catch (e) {
     // An overtaken read's failure is not news: the newer read decides (and reports its own failure).
     if (seq !== ordersSeq) return
+    ordersFailed.value = true
     throw e
   }
   if (seq !== ordersSeq) return
+  ordersFailed.value = false
   orders.value = res.items ?? []
   ordersPage.value = res.page || p
   ordersPages.value = res.pages || 1
@@ -439,7 +450,8 @@ async function loadPayment(): Promise<void> {
     methodId.value = usableMethods.value[0]?.id ?? ''
     amount.value = Math.min(Math.max(50, res.config.min_amount), res.config.max_amount)
     if (res.config.enabled) {
-      const [ps] = await Promise.all([paymentAPI.listPlans(), loadOrders(1)])
+      // A failed order list shows in its own section (failed + 重试); it does not fail the payment form.
+      const [ps] = await Promise.all([paymentAPI.listPlans(), loadOrders(1).catch(() => undefined)])
       plans.value = (ps ?? []).filter((p) => p.for_sale)
       planId.value = plans.value[0]?.id ?? null
       // Returning from the payment provider (/purchase?out_trade_no=…).
@@ -680,6 +692,8 @@ const purchaseQuick = computed(() => {
 })
 /** Why the button is off; the server re-checks everything under the account lock. */
 const purchaseBlocker = computed(() => {
+  // The last purchase got no answer: settle it (same request id) before a new one replaces that id.
+  if (outcomeUnknown.value && intent.value) return t('purchase.pendingUnknown')
   const c = purchaseConfig.value
   const v = purchaseAmountValue.value
   if (!c || !v) return ''
@@ -754,11 +768,38 @@ function purchaseErrorText(e: unknown, fallback: string): string {
  * The "just bought" block takes the listed state of its purchase. Used and revoked are final: a list that still
  * says unused (read before the change) never turns them back into a code to copy.
  */
-function reconcileBought(items: RedeemPurchase[]): void {
+function reconcileBought(items: RedeemPurchase[]): boolean {
   const b = bought.value
-  if (!b || b.status === 'used' || b.status === 'revoked') return
+  if (!b) return false
   const listed = items.find((x) => x.id === b.id)
-  if (listed && listed.status !== b.status) bought.value = listed
+  if (!listed) return false
+  // Any listed state (unknown included) replaces a non-final one; only a read issued after the last write gets
+  // here (purchasesSeq), so it is never older than what the block shows.
+  if (b.status !== 'used' && b.status !== 'revoked' && listed.status !== b.status) bought.value = listed
+  return true
+}
+
+/**
+ * A redeem or revoke of the just-bought code ended without a definite answer: the block offers no code, copy or
+ * revoke ("结果未确认") until a purchase-list read issued after that write finds the purchase; if that read
+ * fails (or does not find it) the block stays paused with 重试.
+ */
+const boughtPause = ref<null | 'checking' | 'failed'>(null)
+function pauseBought(): void {
+  boughtPause.value = 'checking'
+  // Reads already in flight were issued before the write: none of them may settle the pause.
+  purchasesSeq++
+}
+function settleBoughtPause(found: boolean): void {
+  if (boughtPause.value) boughtPause.value = found ? null : 'failed'
+}
+function hideBought(): void {
+  bought.value = null
+  boughtPause.value = null
+}
+function retryBoughtCheck(): void {
+  if (boughtPause.value) boughtPause.value = 'checking'
+  void loadPurchases()
 }
 
 /** Only the latest list request may write (pagination clicks can overlap). */
@@ -778,14 +819,24 @@ async function loadPurchases(p = purchasesPage.value): Promise<void> {
     purchasesFailed.value = false
     // The "just bought" block follows the list: once its code shows revoked / used there (or a lost answer turned
     // out unused), it says so instead of offering the code as fresh.
-    reconcileBought(purchases.value)
-    // Not on this page (the list was paged on): look it up on page 1, where the newest purchase is listed.
+    const found = reconcileBought(purchases.value)
+    // Not on this page (the list was paged on): look it up on page 1, where the newest purchase is listed. That
+    // read counts only while it is still the latest list read and the block still shows the same purchase.
     const b = bought.value
-    if (b && b.status !== 'used' && b.status !== 'revoked' && (res.pagination?.page || p) !== 1 && !purchases.value.some((x) => x.id === b.id)) {
+    const needed = b && (boughtPause.value || (b.status !== 'used' && b.status !== 'revoked'))
+    if (b && needed && !found && (res.pagination?.page || p) !== 1) {
+      const id = b.id
+      const current = () => seq === purchasesSeq && bought.value?.id === id
       redeemPurchaseApi
         .overview(1, PURCHASE_PAGE_SIZE)
-        .then((first) => reconcileBought(first.items ?? []))
-        .catch(() => undefined)
+        .then((first) => {
+          if (current()) settleBoughtPause(reconcileBought(first.items ?? []))
+        })
+        .catch(() => {
+          if (current()) settleBoughtPause(false)
+        })
+    } else {
+      settleBoughtPause(found)
     }
     if (!purchaseAmountPicked && res.config.enabled) {
       purchaseAmountPicked = true
@@ -795,12 +846,15 @@ async function loadPurchases(p = purchasesPage.value): Promise<void> {
     if (seq !== purchasesSeq) return
     // Unknown is not "none": show the failure with a retry instead of hiding the section.
     purchasesFailed.value = true
+    settleBoughtPause(false)
   }
 }
 
 function openPurchaseConfirm(): void {
   const v = purchaseAmountValue.value
   if (!v || purchasing.value || purchaseBlocker.value) return
+  // Never replace the request id of a purchase whose outcome is unknown (purchaseBlocker says so too).
+  if (outcomeUnknown.value && intent.value) return
   if (!intent.value || intent.value.amount !== v) {
     intent.value = { id: newRequestId(), amount: v }
     outcomeUnknown.value = false
@@ -819,6 +873,7 @@ async function confirmPurchase(): Promise<void> {
     intent.value = null
     outcomeUnknown.value = false
     bought.value = res
+    boughtPause.value = null
   } catch (e) {
     if (isOutcomeUnknown(e)) {
       outcomeUnknown.value = true
@@ -850,9 +905,13 @@ async function confirmRevoke(): Promise<void> {
   try {
     await redeemPurchaseApi.revoke(p.id)
     app.notify('ok', t('purchase.revoked', { amount: money(p.amount) }))
-    if (bought.value?.id === p.id) bought.value = null
+    if (bought.value?.id === p.id) {
+      bought.value = null
+      boughtPause.value = null
+    }
   } catch (e) {
     app.notify('error', isRejected(e) ? purchaseErrorText(e, t('purchase.revokeFailed')) : t('purchase.revokeUnknown'))
+    if (!isRejected(e) && bought.value?.id === p.id) pauseBought()
   } finally {
     toRevoke.value = null
     revoking.value = false
@@ -879,9 +938,10 @@ onUnmounted(() => {
     <h1 id="billing-title" class="text-lg font-semibold tracking-tight">{{ t('billing.title') }}</h1>
 
     <div class="rule-double mt-5 flex flex-wrap items-end justify-between gap-6 pb-5">
-      <div>
+      <!-- A very large balance wraps at 320 px instead of widening the page (never truncated: it is money). -->
+      <div class="min-w-0 max-w-full">
         <div class="label">{{ t('overview.balance') }}</div>
-        <div class="num mt-1 text-figure font-semibold leading-none tracking-tight">{{ money(auth.user?.balance) }}</div>
+        <div class="num mt-1 text-figure font-semibold leading-none tracking-tight wrap-anywhere" data-testid="billing-balance">{{ money(auth.user?.balance) }}</div>
       </div>
       <Transition name="fade">
         <div v-if="credited" class="flex items-center gap-4" role="status">
@@ -1020,13 +1080,13 @@ onUnmounted(() => {
                   <input v-model="planId" type="radio" name="plan" :value="p.id" class="mt-1 accent-[var(--blue)]" />
                   <span class="min-w-0 flex-1">
                     <span class="flex items-baseline justify-between gap-3">
-                      <span class="font-medium">{{ p.name }}</span>
-                      <span class="num">
+                      <span class="min-w-0 font-medium wrap-anywhere">{{ p.name }}</span>
+                      <span class="num shrink-0">
                         <s v-if="p.original_price && p.original_price > p.price" class="mr-1.5 text-xs text-ink-3">{{ currency(p.original_price, p.currency, intlLocale()) }}</s>
                         {{ currency(p.price, p.currency, intlLocale()) }}
                       </span>
                     </span>
-                    <span class="mt-0.5 block text-xs text-ink-3">{{ validity(p) }}<template v-if="p.description"> · {{ p.description }}</template></span>
+                    <span class="mt-0.5 block text-xs text-ink-3 wrap-anywhere">{{ validity(p) }}<template v-if="p.description"> · {{ p.description }}</template></span>
                   </span>
                 </label>
               </li>
@@ -1245,12 +1305,16 @@ onUnmounted(() => {
           <div v-if="bought" class="mt-6 border-t border-rule-strong pt-4" role="status" data-testid="purchase-done" :data-status="bought.status">
             <div class="flex items-baseline justify-between gap-3">
               <span class="flex items-center gap-2 text-sm font-medium">
-                {{ bought.status === 'unused' ? t('purchase.doneTitle') : t('purchase.doneOtherTitle') }}
-                <span v-if="bought.status !== 'unused'" class="tag" :class="purchaseTag(bought)">{{ t(`purchase.status_${bought.status}`) }}</span>
+                {{ bought.status === 'unused' && !boughtPause ? t('purchase.doneTitle') : t('purchase.doneOtherTitle') }}
+                <span v-if="bought.status !== 'unused' && !boughtPause" class="tag" :class="purchaseTag(bought)">{{ t(`purchase.status_${bought.status}`) }}</span>
               </span>
               <span class="num text-lg font-semibold">{{ money(bought.amount) }}</span>
             </div>
-            <template v-if="bought.status === 'unused'">
+            <p v-if="boughtPause" class="mt-2 text-sm text-warn" data-testid="purchase-done-paused">
+              {{ t('purchase.boughtUnsure') }}
+              <button v-if="boughtPause === 'failed'" type="button" class="btn btn-quiet btn-sm" @click="retryBoughtCheck">{{ t('common.retry') }}</button>
+            </p>
+            <template v-else-if="bought.status === 'unused'">
               <div class="mt-3 flex items-center gap-2 rounded bg-shell px-3 py-2">
                 <code class="min-w-0 flex-1 break-all font-mono text-sm" data-testid="purchase-done-code">{{ bought.code }}</code>
                 <CopyButton :value="bought.code" small />
@@ -1260,7 +1324,7 @@ onUnmounted(() => {
             <p v-else class="mt-2 text-sm" :class="bought.status === 'unknown' ? 'text-warn' : 'text-ink-2'" data-testid="purchase-done-state">
               {{ boughtStateText(bought) }}
             </p>
-            <button type="button" class="btn btn-quiet btn-sm mt-1 -ml-2" @click="bought = null">{{ t('purchase.doneHide') }}</button>
+            <button type="button" class="btn btn-quiet btn-sm mt-1 -ml-2" @click="hideBought">{{ t('purchase.doneHide') }}</button>
           </div>
         </section>
       </div>
@@ -1389,7 +1453,8 @@ onUnmounted(() => {
                 </td>
                 <td class="amount num">{{ money(p.amount) }}</td>
                 <td class="amount">
-                  <div v-if="p.status === 'unused'" class="flex flex-col items-end gap-1 sm:flex-row sm:justify-end">
+                  <!-- No copy / revoke for the just-bought code while its last redeem / revoke is unconfirmed. -->
+                <div v-if="p.status === 'unused' && !(boughtPause && bought?.id === p.id)" class="flex flex-col items-end gap-1 sm:flex-row sm:justify-end">
                     <CopyButton :value="p.code" small />
                     <button type="button" class="btn btn-quiet btn-sm !text-seal hover:!bg-seal-wash" :data-testid="`purchase-revoke-${p.id}`" @click="toRevoke = p">
                       {{ t('purchase.revoke') }}
@@ -1442,7 +1507,10 @@ onUnmounted(() => {
     <!-- After the payment block finished loading: before that the order list is not read yet (not "no orders"). -->
     <section v-if="config?.enabled && !loadingPay && !payLoadFailed" class="mt-12" aria-labelledby="orders-title" data-testid="orders-section">
       <h2 id="orders-title" class="text-md font-semibold">{{ t('billing.orders') }}</h2>
-      <p v-if="!orders.length" class="mt-3 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('billing.noOrders') }}</p>
+      <p v-if="ordersFailed" class="mt-3 border-t border-rule-strong py-4 text-sm text-seal" role="alert" data-testid="orders-error">
+        {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="goOrders()">{{ t('common.retry') }}</button>
+      </p>
+      <p v-else-if="!orders.length" class="mt-3 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('billing.noOrders') }}</p>
       <template v-else>
         <div class="relative overflow-x-auto">
           <table class="ledger mt-3 min-w-[36rem]">
@@ -1468,7 +1536,7 @@ onUnmounted(() => {
             </tbody>
           </table>
         </div>
-        <Pager :page="ordersPage" :pages="ordersPages" :total="ordersTotal" @go="loadOrders" />
+        <Pager :page="ordersPage" :pages="ordersPages" :total="ordersTotal" @go="goOrders" />
       </template>
     </section>
   </section>

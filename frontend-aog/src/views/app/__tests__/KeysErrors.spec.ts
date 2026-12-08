@@ -234,6 +234,20 @@ describe('KeysView: failed writes', () => {
     expect(w.text()).not.toContain('must be at most')
   })
 
+  it('every key write outcome (done, refused, unknown) tells other pages the keys changed', async () => {
+    const w = await mountKeys([key(3)])
+    const app = useAppStore()
+    const before = app.dataVersion.keys
+    api.create.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await (await openCreate(w)).trigger('submit')
+    await flushPromises()
+    expect(app.dataVersion.keys).toBe(before + 1)
+    api.create.mockRejectedValueOnce({ status: 400, reason: 'API_KEY_NAME_TOO_LONG', metadata: { max: '100' }, message: 'x' })
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(app.dataVersion.keys).toBe(before + 2)
+  })
+
   it('create with no answer: a pending note stays (with refresh) until dismissed; a new same-name key is only a hint', async () => {
     const w = await mountKeys([key(3, { name: '我的 Key' })])
     const notify = vi.spyOn(useAppStore(), 'notify')

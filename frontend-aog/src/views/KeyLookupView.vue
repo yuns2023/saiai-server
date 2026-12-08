@@ -175,6 +175,8 @@ const resalePartial = computed(() => resaleRange.value?.partial === true)
 
 /** null = the answer has no such list (unknown, shown as "—"); [] = none in this period. */
 const resaleModels = computed(() => (Array.isArray(resale.value?.model_stats) ? resale.value!.model_stats! : null))
+/** Normal key: null = the answer has no record list (unknown, "—"); [] = none in this period. */
+const normalRecords = computed(() => (Array.isArray(result.value?.recent_usage?.records) ? result.value!.recent_usage!.records : null))
 const resaleRecords = computed(() => (Array.isArray(resale.value?.recent_usage?.records) ? resale.value!.recent_usage!.records : null))
 
 /** A failed lookup, already said in the user's language. */
@@ -296,7 +298,7 @@ async function lookup(): Promise<void> {
             <dd class="num mt-0.5 text-md">{{ count(rangeTotals?.requests, intlLocale()) }}</dd>
           </div>
         </dl>
-        <p v-if="planText || result.expires_at" class="mt-3 text-sm text-ink-2" data-testid="lookup-plan">
+        <p v-if="planText || result.expires_at" class="mt-3 text-sm text-ink-2 wrap-anywhere" data-testid="lookup-plan">
           <template v-if="planText">{{ planText }}</template>
           <template v-if="result.expires_at">{{ planText ? ' · ' : '' }}{{ t('keys.expires') }} {{ dateOnly(result.expires_at, intlLocale()) }}</template>
         </p>
@@ -305,7 +307,9 @@ async function lookup(): Promise<void> {
         </p>
 
         <h2 class="mt-8 text-md font-semibold">{{ t('overview.recent') }}</h2>
-        <p v-if="!result.recent_usage?.records?.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('usage.empty') }}</p>
+        <!-- Like a resale key: an answer without the list is unknown ("—"), an empty list is "no records". -->
+        <p v-if="normalRecords === null" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-records-unknown">—</p>
+        <p v-else-if="!normalRecords.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-records-empty">{{ t('usage.empty') }}</p>
         <div v-else class="relative mt-2 overflow-x-auto">
           <table class="ledger">
             <thead>
@@ -317,7 +321,7 @@ async function lookup(): Promise<void> {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(r, i) in result.recent_usage.records" :key="i">
+              <tr v-for="(r, i) in normalRecords" :key="i">
                 <td class="num whitespace-nowrap text-ink-2">{{ shortTime(r.created_at, intlLocale()) }}</td>
                 <td class="max-w-[14rem] truncate font-mono text-xs leading-5">{{ r.model }}</td>
                 <td class="amount num text-ink-2">{{ compact(r.total_tokens, intlLocale()) }}</td>

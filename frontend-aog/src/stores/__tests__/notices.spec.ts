@@ -82,14 +82,31 @@ describe('notices store', () => {
     expect(s.banner).toBeNull()
   })
 
-  it('a failed mark-read lets the next read show the notice again', async () => {
+  it('a refused mark-read lets the next read show the notice again', async () => {
     const s = useNoticesStore()
     api.list.mockResolvedValue([notice(1)])
     await s.load()
-    api.markRead.mockRejectedValueOnce({ status: 500 })
+    api.markRead.mockRejectedValueOnce({ status: 404, message: 'not found' })
     await s.markRead(1)
     await s.load()
     expect(s.banner?.id).toBe(1)
+  })
+
+  it('an unanswered mark-read (504) stays read: a list GET issued before it and answered after does not bring the banner back', async () => {
+    const s = useNoticesStore()
+    api.list.mockResolvedValueOnce([notice(1)])
+    await s.load()
+    const old = deferred<UserAnnouncement[]>()
+    api.list.mockReturnValueOnce(old.promise)
+    const pending = s.load()
+    api.markRead.mockRejectedValueOnce({ status: 504, message: 'gateway timeout' })
+    await s.markRead(1)
+    old.resolve([notice(1)])
+    await pending
+    expect(s.banner).toBeNull()
+    api.list.mockResolvedValueOnce([notice(1)])
+    await s.load()
+    expect(s.banner).toBeNull()
   })
 
   it('overlapping reads share one request, so both callers continue with the list that was written', async () => {

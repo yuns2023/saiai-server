@@ -133,6 +133,22 @@ describe('InvitesView failed writes', () => {
     expect(w.text()).not.toContain('not found')
   })
 
+  it('create and revoke tell other pages the invitation codes changed, whatever the outcome', async () => {
+    const { w } = await mountWithCode()
+    const { useAppStore } = await import('@/stores/app')
+    const app = useAppStore()
+    const before = app.dataVersion.invites
+    api.create.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await w.findAll('button').find((b) => b.text().includes('生成邀请码'))!.trigger('click')
+    await flushPromises()
+    expect(app.dataVersion.invites).toBe(before + 1)
+    api.revoke.mockResolvedValueOnce(undefined)
+    await w.findAll('button').find((b) => b.text() === '作废')!.trigger('click')
+    await w.get('[data-testid=confirm-yes]').trigger('click')
+    await flushPromises()
+    expect(app.dataVersion.invites).toBe(before + 2)
+  })
+
   it('a daily limit adds the wait from Retry-After', async () => {
     const { w, notify } = await mountWithCode()
     api.create.mockRejectedValueOnce({ status: 429, reason: 'USER_INVITE_DAILY_LIMIT', message: 'too many', retryAfter: 7200 })

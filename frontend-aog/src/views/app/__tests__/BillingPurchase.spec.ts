@@ -133,10 +133,14 @@ describe('BillingView buy a redeem code', () => {
     await w.find('[data-testid=dialog-confirm]').trigger('click')
     await flushPromises()
     expect(w.find('[data-testid=purchase-unknown]').exists()).toBe(true)
+    // While it is unknown the form offers no new purchase (it would replace the request id); the retry does.
+    expect(w.find('[data-testid=purchase-blocker]').text()).toBe('上一笔购买还没确认，先点「重试确认」。')
+    expect(w.find('[data-testid=purchase-submit]').attributes('disabled')).toBeDefined()
+    await w.find('[data-testid=purchase-form]').trigger('submit')
+    expect(w.find('[data-testid=dialog]').exists()).toBe(false)
     const done = { ...row(9, 'unused'), amount: 12.5, replayed: true }
     purchaseApi.purchase.mockResolvedValueOnce(done)
-    await w.find('[data-testid=purchase-form]').trigger('submit')
-    await w.find('[data-testid=dialog-confirm]').trigger('click')
+    await w.find('[data-testid=purchase-retry]').trigger('click')
     await flushPromises()
 
     expect(purchaseApi.purchase).toHaveBeenCalledTimes(2)

@@ -108,6 +108,7 @@ async function create(): Promise<void> {
     await load(isRejected(e) ? page.value : 1).catch(() => undefined)
   } finally {
     busy.value = false
+    app.noteDataChanged('invites')
   }
 }
 
@@ -126,6 +127,7 @@ async function confirmRevoke(): Promise<void> {
     await load().catch(() => undefined)
   } finally {
     busy.value = false
+    app.noteDataChanged('invites')
   }
 }
 

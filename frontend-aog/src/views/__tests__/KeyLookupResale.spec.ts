@@ -240,6 +240,16 @@ describe('KeyLookupView resale keys', () => {
     expect(w.text()).toContain('Account balance')
   })
 
+  it('a normal key whose answer has no recent_usage shows "—", not "no records"; an empty list says none', async () => {
+    const base = { isValid: true, status: 'active', mode: 'unrestricted', remaining: 3 }
+    const w = await lookup(base, 'zh')
+    expect(w.find('[data-testid=lookup-records-unknown]').text()).toBe('—')
+    expect(w.find('[data-testid=lookup-records-empty]').exists()).toBe(false)
+    w.unmount()
+    const e = await lookup({ ...base, recent_usage: { records: [], pagination: { total: 0, page: 1, page_size: 10, pages: 0 } } }, 'zh')
+    expect(e.find('[data-testid=lookup-records-empty]').exists()).toBe(true)
+  })
+
   it('the result tables (normal and resale) sit in a horizontal scroll container, so the page never widens', async () => {
     const r = await lookup(resale())
     const resaleTables = r.findAll('table.ledger')

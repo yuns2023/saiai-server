@@ -2,7 +2,7 @@
  * Stablecoin top-up (/api/v1/crypto-pay). Every amount is a decimal string;
  * compare and format with '@/lib/decimal', never Number arithmetic.
  */
-import { api } from './client'
+import { api, type ApiError } from './client'
 
 export interface CryptoPayAsset {
   symbol: string
@@ -90,7 +90,11 @@ export const CRYPTO_PAY_NETWORK_UNSUPPORTED = 'CRYPTO_PAY_NETWORK_UNSUPPORTED'
 export const cryptoPayApi = {
   async config(): Promise<CryptoPayConfig> {
     const { data } = await api.get<CryptoPayConfig>('/crypto-pay/config')
-    return { ...data, networks: data?.networks ?? [] }
+    // An answer that does not say whether the feature is on is not "off": it is a failed read (the page offers 重试).
+    if (!data || typeof data !== 'object' || typeof data.enabled !== 'boolean') {
+      throw { status: 200, code: 'MALFORMED', message: 'crypto-pay config without enabled' } satisfies ApiError
+    }
+    return { ...data, networks: Array.isArray(data.networks) ? data.networks : [] }
   },
   async createOrder(input: CreateCryptoOrderInput): Promise<CryptoOrder> {
     const { data } = await api.post<CryptoOrder>('/crypto-pay/orders', input)

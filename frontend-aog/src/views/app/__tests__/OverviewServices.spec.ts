@@ -144,6 +144,19 @@ describe('OverviewView account service lines', () => {
     expect(text).not.toContain('5 个')
   })
 
+  it('a key or invitation write that finishes after the page opened makes it read those figures again', async () => {
+    const w = await mountOverview()
+    expect(w.find('[data-testid=overview-key-count]').text()).toBe('1')
+    api.keys.list.mockResolvedValueOnce({ items: [], total: 2, page: 1, page_size: 1, pages: 1 })
+    useAppStore().noteDataChanged('keys')
+    await flushPromises()
+    expect(w.find('[data-testid=overview-key-count]').text()).toBe('2')
+    api.invites.overview.mockResolvedValueOnce(invites({ created_this_week: 4 }))
+    useAppStore().noteDataChanged('invites')
+    await flushPromises()
+    expect(w.find('[data-testid=overview-invites]').text()).toContain('近 7 天还可生成 1 个邀请码')
+  })
+
   it('without a weekly cap says codes can be generated', async () => {
     api.invites.overview.mockResolvedValue(invites({ max_per_week: 0, created_this_week: 0 }))
     const w = await mountOverview()

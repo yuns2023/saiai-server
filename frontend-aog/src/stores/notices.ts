@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { announcementsApi } from '@/api'
+import { isRejected } from '@/api/client'
 import type { UserAnnouncement } from '@/types'
 
 export const useNoticesStore = defineStore('notices', () => {
@@ -24,7 +25,7 @@ export const useNoticesStore = defineStore('notices', () => {
   /**
    * Notices marked read in this session (the write in flight or confirmed), with the time used locally. A list
    * read that was issued before the write landed still says unread; these stay read whatever order the answers
-   * come in. A failed write drops its id, so the notice shows again on the next read.
+   * come in. A refused write drops its id, so the notice shows again on the next read; an unanswered one keeps it.
    */
   const readHere = new Map<number, string>()
 
@@ -70,9 +71,10 @@ export const useNoticesStore = defineStore('notices', () => {
     items.value = withLocalReads(items.value)
     try {
       await announcementsApi.markRead(id)
-    } catch {
-      // Read state is cosmetic; a failed write just shows it again next load.
-      if (issuedIn === generation) readHere.delete(id)
+    } catch (e) {
+      // Read state is cosmetic. Refused: nothing was written, so the next read shows it again. No answer (network,
+      // 5xx, 504): it may well have been written; it stays read here, and no list read can bring it back.
+      if (issuedIn === generation && isRejected(e)) readHere.delete(id)
     }
   }
 

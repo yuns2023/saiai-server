@@ -70,6 +70,15 @@ export const useAppStore = defineStore('app', () => {
     toasts.value = toasts.value.filter((t) => t.id !== id)
   }
 
+  /**
+   * Bumped when a write to keys / invitation codes finishes with any outcome (done, refused, unknown). Pages that
+   * show figures derived from them (the overview) read again, even if they were opened while the write was running.
+   */
+  const dataVersion = ref({ keys: 0, invites: 0 })
+  function noteDataChanged(kind: 'keys' | 'invites'): void {
+    dataVersion.value = { ...dataVersion.value, [kind]: dataVersion.value[kind] + 1 }
+  }
+
   function setTheme(pref: ThemePref): void {
     theme.value = pref
     if (pref === 'system') localStorage.removeItem(THEME_KEY)
@@ -93,6 +102,8 @@ export const useAppStore = defineStore('app', () => {
     communityUrl,
     keyResaleEnabled,
     loadSettings,
+    dataVersion,
+    noteDataChanged,
     notify,
     dismiss,
     setTheme

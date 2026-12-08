@@ -1199,6 +1199,8 @@ const en: typeof zh = {
     notFound: 'Order not found.'
   },
   purchase: {
+    boughtUnsure: 'Result not confirmed yet. Check again after a refresh.',
+    pendingUnknown: 'Your last purchase is not confirmed yet. Retry it first.',
     title: 'Buy a redeem code',
     lead: 'Spend balance on a redeem code to give away or to pay for someone. Anyone, you included, can redeem it; unused codes can be revoked and the amount goes back to your balance.',
     off: 'Buying redeem codes is paused on this site. Your codes are listed below; unused ones can still be revoked.',
