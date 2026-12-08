@@ -329,7 +329,9 @@ type InputModerationUsageRef struct {
 }
 
 func CaptureInputModerationUsageRef(ctx context.Context, key *APIKey, source string, turn int) *InputModerationUsageRef {
-	if ctx == nil || key == nil || key.Group == nil || !key.Group.InputModerationEnabled {
+	// The prefilter writes events on its own (also with moderation off); the
+	// reference lets the usage row show them.
+	if ctx == nil || key == nil || key.Group == nil || (!key.Group.InputModerationEnabled && !PrefilterEnabledForGroup(key.Group)) {
 		return nil
 	}
 	id, _ := ctx.Value(ctxkey.RequestID).(string)

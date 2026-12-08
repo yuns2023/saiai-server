@@ -63,6 +63,25 @@ describe('ModerationPolicyEditor', () => {
   await wrapper.get('[data-testid="moderation-prefilter"]').setValue('')
   expect((wrapper.emitted('update:modelValue')![1][0] as any).prefilter_mode).toBe('')
  })
+ it('prefilter-only mode (moderation off) edits just the prefilter and keeps the rest of the policy', async () => {
+  const base = { rules_version: 'jev-expanded-v1', audit_categories: ['PII'], enforcement_categories: ['PII'], thresholds: { PII: 95 }, input_scope: 'full' }
+  const wrapper = mount(ModerationPolicyEditor, { props: { modelValue: base as any, legacyCategories: [], minConfidence: 90, prefilterOnly: true } })
+  await flushPromises()
+  expect(wrapper.find('[data-testid="moderation-scope"]').exists()).toBe(false)
+  expect(wrapper.find('[data-category="PII"]').exists()).toBe(false)
+  expect(wrapper.find('[data-testid="moderation-prefilter-standalone"]').exists()).toBe(true)
+  await wrapper.get('[data-testid="moderation-prefilter"]').setValue('observe')
+  expect(wrapper.emitted('update:modelValue')![0][0]).toEqual({ ...base, prefilter_mode: 'observe' })
+ })
+ it('prefilter-only mode on a group without a policy does not emit until the mode is changed', async () => {
+  const wrapper = mount(ModerationPolicyEditor, { props: { modelValue: null, legacyCategories: ['PII'], minConfidence: 90, prefilterOnly: true } })
+  await flushPromises()
+  expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  await wrapper.get('[data-testid="moderation-prefilter"]').setValue('observe')
+  const policy = wrapper.emitted('update:modelValue')![0][0] as any
+  expect(policy.prefilter_mode).toBe('observe')
+  expect(policy.rules_version).toBe('jev-v2')
+ })
  it('preserves policy on catalog failure and offers retry', async () => {
   mocks.get.mockRejectedValueOnce(new Error('TEST_ONLY'))
   const wrapper = mount(ModerationPolicyEditor, { props: { legacyCategories: [], minConfidence: 90 } })

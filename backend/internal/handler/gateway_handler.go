@@ -470,8 +470,8 @@ func (h *GatewayHandler) clearSuccessOnlyStickyOnFailure(ctx context.Context, gr
 func (h *GatewayHandler) rejectByInputPrefilter(c *gin.Context, apiKey *service.APIKey, parsed *service.ParsedRequest, streamStarted bool) bool {
 	if h == nil || h.inputModerationService == nil || c == nil || c.Request == nil ||
 		apiKey == nil || apiKey.User == nil || apiKey.Group == nil || apiKey.GroupID == nil ||
-		service.PrefilterModeForGroup(apiKey.Group) == "" || !h.inputModerationService.EnabledForGroup(apiKey.Group) ||
-		apiKey.User.IsAdmin() || apiKey.User.IsTrusted {
+		!service.PrefilterEnabledForGroup(apiKey.Group) || apiKey.User.IsAdmin() || apiKey.User.IsTrusted {
+		// Independent of input_moderation_enabled (see PrefilterEnabledForGroup).
 		// Exempt per the auth snapshot: skip extraction (the service re-reads
 		// the user before any rejection anyway).
 		return false

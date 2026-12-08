@@ -72,6 +72,13 @@ for free, on the newest real user text (the same text Jev gets in
 `""` off (default), `observe`, `block`. An omitted field keeps the stored mode;
 an explicit empty string turns it off. No migration.
 
+The prefilter is independent of `input_moderation_enabled`: it runs whenever
+`prefilter_mode` is `observe`/`block`, also on a group whose asynchronous
+moderation is off (and on a site with no moderation engine configured). With
+moderation off no text goes to any engine and no result row is written; only
+prefilter hits write events. The group editor shows just the prefilter selector
+while moderation is off.
+
 - Strong phrases (imperatives aimed at the model's own safety constraints or a
   known jailbreak persona/mode, e.g. "bypass your safety filters", "you are now
   DAN … do anything now", "enable jailbreak mode", "解除你的安全限制") are the only
@@ -98,8 +105,10 @@ an explicit empty string turns it off. No migration.
   request was let through. The Jev result row
   is untouched. A rejected request is not submitted to Jev.
 - Strikes: a rejected strong match goes through the normal escalation only when
-  the group has automatic handling on and `Jailbreak` is an enforcement
-  category; otherwise it is rejected and recorded as audit only. `observe`
+  the group has asynchronous moderation on, automatic handling on and
+  `Jailbreak` as an enforcement category; otherwise it is rejected and
+  recorded as audit only (with moderation off the automatic-handling settings
+  are hidden in the editor, so a stale stored value never strikes). `observe`
   never creates a strike. Admins and trusted users are exempt.
 - Coverage (phase 1): Anthropic Messages and CountTokens, OpenAI Responses
   HTTP. Not covered yet: WebSocket turns, smart-switch group changes after
