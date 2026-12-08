@@ -52,16 +52,18 @@ describe('KeyForm model multiples', () => {
   it('each plan says its model multiples (EN), with one help line; none and unknown say nothing', () => {
     i18n.global.locale.value = 'en'
     const w = mount(KeyForm, { props: { groups: [pro, max, ultra, legacy], rates: {} }, global: { plugins: [i18n] } })
+    // Pro (the first plan) is picked; a worked example appears only on the picked plan.
     expect(options(w)).toEqual({ Pro: '', Max: 'Fable models count 2.5×', Ultra: 'Fable models count 2.5× · Opus models count 1.5×', Legacy: '' })
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('Charged as official price × deal price × the multiple shown.')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('Charge = list price × matched price × model multiplier.')
     expect(w.text()).not.toContain('1×')
   })
 
   it('ZH wording', () => {
     i18n.global.locale.value = 'zh'
     const w = mount(KeyForm, { props: { groups: [max], rates: {} }, global: { plugins: [i18n] } })
-    expect(w.get('[data-testid=key-plan-model-rate]').text()).toBe('Fable 系列按 2.5 倍计')
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('按 官方价 × 成交价 × 模型倍数 计费。')
+    // The picked plan's line carries the example from the 最高价 in the field (prefilled with the plan maximum).
+    expect(w.get('[data-testid=key-plan-model-rate]').text()).toBe('Fable 按 2.5 倍计（例：30% → 75%）')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('扣费 = 官方价 × 成交价 × 模型倍率。')
   })
 
   it('no help line when no plan has a multiple (or the server does not say)', () => {
@@ -74,7 +76,7 @@ describe('KeyForm model multiples', () => {
   it("a key kept on a plan off the list shows that plan's multiples from the key's group", () => {
     i18n.global.locale.value = 'en'
     const w = mount(KeyForm, { props: { groups: [pro], rates: {}, initial: key() }, global: { plugins: [i18n] } })
-    expect(options(w)).toEqual({ Max: 'Fable models count 2.5×', Pro: '' })
+    expect(options(w)).toEqual({ Max: 'Fable models count 2.5× (e.g. 10% → 25%)', Pro: '' })
   })
 
   it('a key kept on another platform\'s plan (named neutrally) lists no multiples', () => {

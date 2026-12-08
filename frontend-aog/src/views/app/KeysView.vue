@@ -53,6 +53,14 @@ const listEmpty = computed(() => !loading.value && !failed.value && !keys.value.
 
 const groupById = computed(() => new Map(groups.value.map((g) => [g.id, g])))
 /**
+ * The user's access level carries a pay-as-you-go discount: the key form's model-multiplier example then says it
+ * leaves the discount out. (A per-user override is not visible to the user; the example only ever overstates.)
+ */
+const userDiscount = computed(() => {
+  const d = auth.user?.effective_level?.payg_discount_multiplier
+  return typeof d === 'number' && Number.isFinite(d) && d >= 0 && d < 1
+})
+/**
  * A key bound to a group of another platform (created before the site went
  * Claude Code only, or by an admin) is listed neutrally, without setup steps.
  * An unknown platform keeps the setup steps, as before.
@@ -584,7 +592,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
       <h2 class="mb-4 text-md font-semibold">{{ t('keys.new') }}</h2>
       <p v-if="pendingCreate" class="mb-4 text-sm text-warn" role="status" data-testid="key-create-pending-warn">{{ t('keys.createPendingWarn') }}</p>
       <p v-if="!loading && !groups.length" class="text-sm text-ink-2">{{ t('keys.noGroups') }}</p>
-      <KeyForm v-else-if="!loading" :groups="groups" :rates="rates" :busy="busy" :error="createError" :resale-enabled="app.keyResaleEnabled" @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
+      <KeyForm v-else-if="!loading" :groups="groups" :rates="rates" :busy="busy" :error="createError" :resale-enabled="app.keyResaleEnabled" :user-discount="userDiscount" @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
     </div>
 
     <div v-if="pendingCreate" class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn" role="status" data-testid="key-create-pending">
@@ -692,7 +700,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
             />
           </div>
           <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="app.keyResaleEnabled" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
+            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="app.keyResaleEnabled" :user-discount="userDiscount" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
           </div>
         </li>
       </ul>
