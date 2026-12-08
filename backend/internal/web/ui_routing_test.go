@@ -1,6 +1,8 @@
 package web
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -92,5 +94,40 @@ func TestClassifyAOGPath(t *testing.T) {
 		route, name := classify(tc.path)
 		assert.Equal(t, tc.route, route, tc.path)
 		assert.Equal(t, tc.name, name, tc.path)
+	}
+}
+
+func TestIsAOGHashedAsset(t *testing.T) {
+	for name, want := range map[string]bool{
+		"_aog/index-BxMCnAmB.js":          true,
+		"_aog/index-D_9x-Qa1.css":         true,
+		"_aog/KeysView-a1B2c3D4.js":       true,
+		"_aog/inter-latin-AbCdEfGh.woff2": true,
+		"_aog/favicon.svg":                false,
+		"_aog/favicon-16.png":             false,
+		"_aog/favicon-32.png":             false,
+		"_aog/favicon-small.svg":          false,
+		"_aog/apple-touch-icon.png":       false,
+		"_aog/app-123.js":                 false,
+		"_aog/index-BxMCnAmB.js.map2":     false,
+		"_aog/sub/index-BxMCnAmB.js":      false,
+		"assets/index-BxMCnAmB.js":        false,
+	} {
+		assert.Equal(t, want, isAOGHashedAsset(name), name)
+	}
+}
+
+// Files under frontend-aog/public/_aog are copied verbatim with fixed names;
+// a long-lived cache on one of them could never be refreshed.
+func TestAOGPublicFilesAreNotHashed(t *testing.T) {
+	dir := filepath.Join("..", "..", "..", "frontend-aog", "public", "_aog")
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		t.Skip("frontend-aog/public/_aog not present")
+	}
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
+	for _, e := range entries {
+		assert.False(t, isAOGHashedAsset("_aog/"+e.Name()), e.Name())
 	}
 }

@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -58,6 +59,23 @@ const (
 	// routeNotFound: a request inside an asset namespace that has no file.
 	routeNotFound
 )
+
+// aogHashedAsset matches the content-hashed files Vite writes under /_aog/:
+// <name>-<8-char base64url hash>.<ext> (e.g. _aog/index-BxMCnAmB.js). Their
+// bytes never change under the same name, so browsers may keep them forever.
+// Files copied from frontend-aog/public/_aog (favicon.svg, favicon-16.png …)
+// keep fixed names and must not match; TestAOGPublicFilesAreNotHashed guards
+// that.
+var aogHashedAsset = regexp.MustCompile(`^_aog/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf|svg|png|jpe?g|webp|gif|avif)$`)
+
+// aogImmutableCacheControl is sent with hashed AOG build files.
+const aogImmutableCacheControl = "public, max-age=31536000, immutable"
+
+// isAOGHashedAsset reports whether a cleaned, slash-free AOG asset name is a
+// content-hashed build file.
+func isAOGHashedAsset(name string) bool {
+	return aogHashedAsset.MatchString(name)
+}
 
 // isClassicOwnedPage reports whether a page path belongs to the classic SPA
 // in aog mode. The classic router applies the same rule (keep in sync with

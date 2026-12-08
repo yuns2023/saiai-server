@@ -254,11 +254,49 @@ func (s *FrontendServer) serveAOGMode(c *gin.Context, reqPath string) {
 	case routeClassicAsset:
 		serveBundleFile(c, classic, name)
 	case routeAOGAsset:
+		if isAOGHashedAsset(name) && (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) {
+			c.Writer = &immutableOnSuccessWriter{ResponseWriter: c.Writer}
+		}
 		serveBundleFile(c, s.aog, name)
 	default:
+		// A missing asset must not be cached anywhere: after a deploy or a
+		// rollback the same URL may exist again.
+		c.Header("Cache-Control", "no-store")
 		c.String(http.StatusNotFound, "Not Found")
 		c.Abort()
 	}
+}
+
+// immutableOnSuccessWriter adds the long-lived Cache-Control header to a
+// hashed AOG file only when the file server answers 200 or 304 (never on an
+// error or a partial/range response).
+type immutableOnSuccessWriter struct {
+	gin.ResponseWriter
+	decided bool
+}
+
+func (w *immutableOnSuccessWriter) WriteHeader(code int) {
+	if !w.decided {
+		w.decided = true
+		if code == http.StatusOK || code == http.StatusNotModified {
+			w.Header().Set("Cache-Control", aogImmutableCacheControl)
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *immutableOnSuccessWriter) Write(b []byte) (int, error) {
+	if !w.decided {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *immutableOnSuccessWriter) WriteString(s string) (int, error) {
+	if !w.decided {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.WriteString(s)
 }
 
 func (s *FrontendServer) classicBundle() *uiBundle {

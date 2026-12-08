@@ -3,6 +3,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { i18n } from '@/i18n'
 import { postLoginTarget } from '@/lib/redirect'
+import { isChunkLoadError, reloadForNewBuild } from '@/lib/chunkReload'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -80,6 +81,16 @@ router.beforeEach((to) => {
   }
   return true
 })
+
+// An open tab from the previous build may ask for a chunk the new build removed: load the new build once.
+router.onError((err, to) => {
+  if (isChunkLoadError(err)) reloadForNewBuild(to.fullPath)
+})
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    if (reloadForNewBuild()) event.preventDefault()
+  })
+}
 
 router.afterEach((to) => {
   const app = useAppStore()
