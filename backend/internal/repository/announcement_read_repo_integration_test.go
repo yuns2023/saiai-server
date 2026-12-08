@@ -57,11 +57,13 @@ func TestAPIKeyName_RuneLimitMatchesColumn(t *testing.T) {
 	_, err = client.APIKey.Create().SetUserID(user.ID).SetKey("sk-name-" + uuid.NewString()).SetName(name + "中").Save(ctx)
 	require.ErrorContains(t, err, `validator failed for field "APIKey.name"`)
 
-	// users.username and proxies.username/password are VARCHAR(100) too.
+	// users.username is VARCHAR(100) too; proxies.username/password are
+	// VARCHAR(100) with a 255-byte cap (85 CJK characters).
 	_, err = client.User.UpdateOneID(user.ID).SetUsername(name).Save(ctx)
 	require.NoError(t, err)
+	cred := strings.Repeat("中", 85)
 	p, err := client.Proxy.Create().SetName("p").SetProtocol("http").SetHost("127.0.0.1").SetPort(8080).
-		SetUsername(name).SetPassword(name).Save(ctx)
+		SetUsername(cred).SetPassword(strings.Repeat("a", 100)).Save(ctx)
 	require.NoError(t, err)
-	require.Equal(t, name, *p.Username)
+	require.Equal(t, cred, *p.Username)
 }

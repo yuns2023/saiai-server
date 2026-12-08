@@ -1254,11 +1254,39 @@ func init() {
 	// proxyDescUsername is the schema descriptor for username field.
 	proxyDescUsername := proxyFields[4].Descriptor()
 	// proxy.UsernameValidator is a validator for the "username" field. It is called by the builders before save.
-	proxy.UsernameValidator = proxyDescUsername.Validators[0].(func(string) error)
+	proxy.UsernameValidator = func() func(string) error {
+		validators := proxyDescUsername.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(username string) error {
+			for _, fn := range fns {
+				if err := fn(username); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
 	// proxyDescPassword is the schema descriptor for password field.
 	proxyDescPassword := proxyFields[5].Descriptor()
 	// proxy.PasswordValidator is a validator for the "password" field. It is called by the builders before save.
-	proxy.PasswordValidator = proxyDescPassword.Validators[0].(func(string) error)
+	proxy.PasswordValidator = func() func(string) error {
+		validators := proxyDescPassword.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(password string) error {
+			for _, fn := range fns {
+				if err := fn(password); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
 	// proxyDescStatus is the schema descriptor for status field.
 	proxyDescStatus := proxyFields[6].Descriptor()
 	// proxy.DefaultStatus holds the default value on creation for the status field.

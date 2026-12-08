@@ -154,15 +154,23 @@ func TestAPIContract_KeyMaxConcurrencyMetadata(t *testing.T) {
 
 // The generated ent validators count characters for the VARCHAR(100) columns
 // a user or owner can fill: key name, username, proxy username/password.
+// Proxy credentials also keep the 255-byte limit of hosted self-onboarding.
 func TestEntValidators_CountRunes(t *testing.T) {
 	ok, tooLong := strings.Repeat("中", 100), strings.Repeat("中", 101)
 	for name, fn := range map[string]func(string) error{
-		"api_keys.name":    apikey.NameValidator,
-		"users.username":   user.UsernameValidator,
-		"proxies.username": proxy.UsernameValidator,
-		"proxies.password": proxy.PasswordValidator,
+		"api_keys.name":  apikey.NameValidator,
+		"users.username": user.UsernameValidator,
 	} {
 		require.NoError(t, fn(ok), name)
 		require.Error(t, fn(tooLong), name)
+	}
+	for name, fn := range map[string]func(string) error{
+		"proxies.username": proxy.UsernameValidator,
+		"proxies.password": proxy.PasswordValidator,
+	} {
+		require.NoError(t, fn(strings.Repeat("a", 100)), name)
+		require.NoError(t, fn(strings.Repeat("中", 85)), name) // 255 bytes, 85 characters
+		require.Error(t, fn(strings.Repeat("a", 101)), name)  // 101 characters
+		require.Error(t, fn(strings.Repeat("中", 86)), name)   // 258 bytes
 	}
 }
