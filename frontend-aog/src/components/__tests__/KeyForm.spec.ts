@@ -43,7 +43,7 @@ describe('KeyForm numeric fields', () => {
 
   it('blocks submit for negative or fractional values where integers are required', async () => {
     const w = mountForm()
-    await w.find('input[maxlength="100"]').setValue('k')
+    await w.find('[data-testid=key-name]').setValue('k')
     const inputs = w.findAll('input[type=number]')
     await inputs[2].setValue('2.5') // max concurrency
     await w.find('form').trigger('submit')
@@ -100,5 +100,38 @@ describe('KeyForm group picker', () => {
     expect(options).toContain('我的托管号 · 托管服务费 1.2× 标准价')
     expect(options).toContain('我的托管号 · 自有账号托管 · 不扣费')
     expect(options.some((o) => o.startsWith('Mine'))).toBe(false)
+  })
+})
+
+describe('KeyForm name length (characters, as the server counts)', () => {
+  it('accepts 100 CJK characters and 51 emoji; 101 characters shows the field error and blocks submit', async () => {
+    i18n.global.locale.value = 'zh'
+    const w = mountForm()
+    const name = w.get('[data-testid=key-name]')
+    expect(name.attributes('maxlength')).toBeUndefined() // the native limit counts UTF-16 units
+    await name.setValue('中'.repeat(100))
+    expect(w.find('[data-testid=key-name-error]').exists()).toBe(false)
+    await w.find('form').trigger('submit')
+    expect((w.emitted('submit')![0] as [KeyFormValue])[0].name).toBe('中'.repeat(100))
+
+    await name.setValue('😀'.repeat(51)) // 102 UTF-16 units, 51 characters
+    expect(w.find('[data-testid=key-name-error]').exists()).toBe(false)
+
+    await name.setValue('中'.repeat(101))
+    expect(w.get('[data-testid=key-name-error]').text()).toBe('名称最多 100 个字符。')
+    expect(name.attributes('aria-invalid')).toBe('true')
+    await w.find('form').trigger('submit')
+    expect(w.emitted('submit')).toHaveLength(1)
+    expect(w.get('button[type=submit]').attributes('disabled')).toBeDefined()
+    i18n.global.locale.value = 'en'
+  })
+
+  it('a server refusal for the name is said under the name field', () => {
+    const w = mount(KeyForm, {
+      props: { groups: [group], rates: {}, error: { field: 'name', text: 'The name can have at most 100 characters.' } },
+      global: { plugins: [i18n] }
+    })
+    expect(w.get('[data-testid=key-name-error]').text()).toBe('The name can have at most 100 characters.')
+    expect(w.find('[data-testid=key-server-error]').exists()).toBe(false)
   })
 })

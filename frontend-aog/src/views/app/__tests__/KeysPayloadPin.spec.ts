@@ -86,7 +86,7 @@ describe('KeysView request bodies (pinned)', () => {
   it('create with only a name on a fixed-price group sends { name, group_id }', async () => {
     const w = await mountKeys()
     const form = await openCreate(w)
-    await form.get('input[maxlength="100"]').setValue('only-name')
+    await form.get('[data-testid=key-name]').setValue('only-name')
     await pickGroup(form, 4)
     await form.trigger('submit')
     await flushPromises()
@@ -97,7 +97,7 @@ describe('KeysView request bodies (pinned)', () => {
   it('create with a max price and every limit sends exactly these fields', async () => {
     const w = await mountKeys()
     const form = await openCreate(w)
-    await form.get('input[maxlength="100"]').setValue('  full  ')
+    await form.get('[data-testid=key-name]').setValue('  full  ')
     await pickGroup(form, 12)
     await form.get('[data-testid=key-cap-input]').setValue('0.1000')
     await openLimits(form)
@@ -131,7 +131,7 @@ describe('KeysView request bodies (pinned)', () => {
   it('create with zero / empty limits omits them', async () => {
     const w = await mountKeys()
     const form = await openCreate(w)
-    await form.get('input[maxlength="100"]').setValue('zeros')
+    await form.get('[data-testid=key-name]').setValue('zeros')
     await pickGroup(form, 12)
     await form.get('[data-testid=key-cap-input]').setValue('0.3')
     await openLimits(form)
@@ -147,7 +147,7 @@ describe('KeysView request bodies (pinned)', () => {
     const w = await mountKeys([key()])
     await w.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click')
     let form = w.get('form')
-    await form.get('input[maxlength="100"]').setValue('renamed')
+    await form.get('[data-testid=key-name]').setValue('renamed')
     await form.trigger('submit')
     await flushPromises()
     expect(api.update.mock.calls[0][0]).toBe(9)

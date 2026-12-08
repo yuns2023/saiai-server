@@ -10,7 +10,7 @@ import InviteHint from '@/components/InviteHint.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { authApi } from '@/api'
-import { errorMessage } from '@/api/client'
+import { errorMessage, writeErrorMessage } from '@/api/client'
 import { postLoginTarget } from '@/lib/redirect'
 
 const { t } = useI18n()
@@ -111,7 +111,8 @@ async function submit(): Promise<void> {
     if (target.fullPage) window.location.assign(target.path)
     else await router.replace(target.path)
   } catch (e) {
-    error.value = errorMessage(e, t('auth.registerFailed'))
+    // No answer or a server failure: the account may exist now; signing in tells.
+    error.value = writeErrorMessage(e, { rejected: t('auth.registerFailed'), unknown: t('auth.registerUnknown') })
     turnstileToken.value = ''
     turnstile.value?.reset()
   } finally {

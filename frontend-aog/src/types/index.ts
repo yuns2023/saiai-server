@@ -583,6 +583,8 @@ export interface ApiKey {
   quota: number // Quota limit in USD (0 = unlimited)
   quota_used: number // Used quota amount in USD
   expires_at: string | null // Expiration time (null = never expires)
+  /** expires_at has passed by the server's clock; status keeps its stored value. Absent on older servers. */
+  expired?: boolean
   max_concurrency: number // Max concurrent requests of this key (account concurrency still applies)
   /** 最高价 for an ask tier (decimal string, a multiple of the standard price); null = none. Stored but unused on other groups. */
   market_max_rate?: string | null

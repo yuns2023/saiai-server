@@ -41,6 +41,7 @@ vi.mock('vue-router', async (importOriginal) => {
 })
 
 import BillingView from '../BillingView.vue'
+import { redeemApi } from '@/api'
 
 const enabled: CryptoPayConfig = {
   enabled: true,
@@ -193,6 +194,22 @@ describe('BillingView stablecoin top-up', () => {
     expect(w.find('[data-testid=crypto-topup] [role=alert]').text()).toContain('金额不正确')
   })
 
+  it('an untagged 409 / 503 is not claimed as "address unavailable" / "closed"; a 503 is an unknown outcome', async () => {
+    crypto.config.mockResolvedValue(enabled)
+    crypto.createOrder.mockRejectedValueOnce({ status: 409, message: 'conflict from somewhere' })
+    const w = await mountView()
+    await w.find('[data-testid=crypto-topup] form').trigger('submit')
+    await flushPromises()
+    const alert = () => w.find('[data-testid=crypto-topup] [role=alert]').text()
+    expect(alert()).toBe(i18n.global.t('crypto.orderFailed'))
+    crypto.createOrder.mockRejectedValueOnce({ status: 503, message: 'Service Unavailable' })
+    await w.find('[data-testid=crypto-topup] form').trigger('submit')
+    await flushPromises()
+    expect(alert()).toBe(i18n.global.t('crypto.orderUnknown'))
+    expect(alert()).not.toContain('暂未开放')
+    expect(alert()).not.toContain('暂时无法分配')
+  })
+
   it('blocks invalid amounts and explains an unavailable address', async () => {
     crypto.config.mockResolvedValue(enabled)
     crypto.createOrder.mockRejectedValue({ status: 409, reason: 'CRYPTO_PAY_ADDRESS_UNAVAILABLE', message: 'x' })
@@ -207,5 +224,33 @@ describe('BillingView stablecoin top-up', () => {
     await flushPromises()
     expect(w.find('[data-testid=crypto-topup] [role=alert]').text()).toContain('暂时无法分配充值地址')
     expect(push).not.toHaveBeenCalled()
+  })
+})
+
+describe('BillingView redeem failures', () => {
+  beforeEach(() => {
+    crypto.config.mockReset().mockResolvedValue(disabled)
+    crypto.deposits.mockReset().mockResolvedValue(emptyPage)
+  })
+
+  it('a refusal is translated by reason; no answer says it may have been credited and reads history again', async () => {
+    const w = await mountView()
+    const redeem = vi.mocked(redeemApi.redeem)
+    const history = vi.mocked(redeemApi.history)
+    const form = w.findAll('form').find((f) => f.find('input').exists() && f.text().includes(i18n.global.t('billing.redeem')))!
+    await form.get('input').setValue('CODE-1')
+    redeem.mockRejectedValueOnce({ status: 409, reason: 'REDEEM_CODE_USED', message: 'redeem code already used' })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(w.text()).toContain('这个兑换码已被使用。')
+    expect(w.text()).not.toContain('already used')
+
+    const reads = history.mock.calls.length
+    await form.get('input').setValue('CODE-2')
+    redeem.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(w.text()).toContain(i18n.global.t('billing.redeemUnknown'))
+    expect(history.mock.calls.length).toBeGreaterThan(reads)
   })
 })

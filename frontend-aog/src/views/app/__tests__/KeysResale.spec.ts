@@ -368,7 +368,7 @@ describe('KeysView resale: server refusals', () => {
 
   it('other refusals keep their own handling (concurrency next to its field)', async () => {
     const { w } = await mountKeys()
-    api.create.mockRejectedValueOnce({ status: 400, reason: 'API_KEY_MAX_CONCURRENCY_INVALID', message: 'must be between 1 and 20' })
+    api.create.mockRejectedValueOnce({ status: 400, reason: 'API_KEY_MAX_CONCURRENCY_INVALID', message: 'must be between 1 and 20', metadata: { max: '20' } })
     const form = await openCreate(w)
     await pickResale(form, '0.3')
     await submit(form)
@@ -494,7 +494,7 @@ describe('KeysView resale: edit', () => {
     await submit(form)
     expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.5')
     expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · 0.5×')
-    await form.get('input[maxlength="100"]').setValue('renamed')
+    await form.get('[data-testid=key-name]').setValue('renamed')
     api.update.mockResolvedValueOnce(key({ name: 'renamed', resale_rate: '0.5000' }))
     await submit(form)
     const req = api.update.mock.calls[1][1]

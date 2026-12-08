@@ -31,7 +31,7 @@ import {
   type SubscriptionPlan,
   type SubscriptionSummary
 } from '@/api'
-import { errorMessage, type ApiError } from '@/api/client'
+import { errorMessage, errorReason, isOutcomeUnknown, isRejected, writeErrorMessage, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { currency, dateOnly, dateTime, money } from '@/lib/format'
 import { compareDecimal, normaliseAmount, usd } from '@/lib/decimal'
@@ -61,8 +61,10 @@ async function redeem(): Promise<void> {
   try {
     res = await redeemApi.redeem(value)
   } catch (e) {
-    redeemError.value = errorMessage(e, t('billing.redeemFailed'))
+    redeemError.value = writeErrorMessage(e, { rejected: t('billing.redeemFailed'), unknown: t('billing.redeemUnknown') })
     redeeming.value = false
+    // An unanswered redeem may have been credited (and REDEEM_CODE_LOCKED is one in progress): read balance and history again.
+    if (!isRejected(e) || errorReason(e) === 'REDEEM_CODE_LOCKED') void Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs()])
     return
   }
   code.value = ''
@@ -265,8 +267,10 @@ async function pay(): Promise<void> {
       is_mobile: /mobile/i.test(navigator.userAgent)
     })
   } catch (e) {
-    app.notify('error', errorMessage(e, t('billing.orderFailed')))
+    app.notify('error', writeErrorMessage(e, { rejected: t('billing.orderFailed'), unknown: t('billing.orderUnknown') }))
     paying.value = false
+    // An unanswered order may exist: the order list is read again so it can be checked before paying twice.
+    if (!isRejected(e)) await loadOrders(1).catch(() => undefined)
     return
   }
   // The order exists from here on; later failures must not read as "order failed".
@@ -319,7 +323,9 @@ async function cancelOrder(): Promise<void> {
     await paymentAPI.cancelOrder(order.value.id)
     await check()
   } catch (e) {
-    app.notify('error', errorMessage(e, t('billing.cancelFailed')))
+    app.notify('error', writeErrorMessage(e, { rejected: t('billing.cancelFailed'), unknown: t('billing.cancelUnknown') }))
+    // Refused or unanswered, the order's real state is read again.
+    await check()
   }
 }
 
@@ -485,7 +491,7 @@ async function createCryptoOrder(): Promise<void> {
     await router.push({ name: 'crypto-checkout', params: { id: String(o.id) } })
   } catch (e) {
     const reason = cryptoOrderError(e)
-    cryptoError.value = reason ? t(`crypto.${reason}`) : errorMessage(e, t('crypto.orderFailed'))
+    cryptoError.value = reason ? t(`crypto.${reason}`) : writeErrorMessage(e, { rejected: t('crypto.orderFailed'), unknown: t('crypto.orderUnknown') })
   } finally {
     cryptoCreating.value = false
   }
@@ -643,8 +649,7 @@ async function confirmPurchase(): Promise<void> {
     outcomeUnknown.value = false
     bought.value = res
   } catch (e) {
-    const status = (e as Partial<ApiError>)?.status ?? 0
-    outcomeUnknown.value = status === 0 || status >= 500
+    outcomeUnknown.value = isOutcomeUnknown(e)
     purchaseError.value = outcomeUnknown.value ? '' : purchaseErrorText(e, t('purchase.failed'))
     if ((e as Partial<ApiError>)?.reason === 'REDEEM_PURCHASE_REQUEST_CONFLICT') intent.value = null
   } finally {
@@ -665,7 +670,7 @@ async function confirmRevoke(): Promise<void> {
     app.notify('ok', t('purchase.revoked', { amount: money(p.amount) }))
     if (bought.value?.id === p.id) bought.value = null
   } catch (e) {
-    app.notify('error', purchaseErrorText(e, t('purchase.revokeFailed')))
+    app.notify('error', isRejected(e) ? purchaseErrorText(e, t('purchase.revokeFailed')) : t('purchase.revokeUnknown'))
   } finally {
     toRevoke.value = null
     revoking.value = false

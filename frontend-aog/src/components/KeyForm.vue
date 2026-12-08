@@ -20,6 +20,7 @@ import { checkCap, groupAskRange, isAskGroup, priceText, samePrice } from '@/lib
 import { isAllowedPlatform } from '@/lib/platforms'
 import { modelRateItems } from '@/lib/modelRates'
 import { checkResaleRate, isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleExample, resaleGroupUnsupported, resaleRateText } from '@/lib/resale'
+import { codePointLength, KEY_NAME_MAX } from '@/lib/textLength'
 
 export interface KeyFormValue {
   name: string
@@ -46,7 +47,7 @@ export interface KeyFormValue {
 
 /** A refused save, said in the form: next to its field when the server names one, else above the buttons. */
 export interface KeyFormError {
-  field: 'max_concurrency' | 'ip' | 'cap' | 'resale' | null
+  field: 'name' | 'max_concurrency' | 'ip' | 'cap' | 'resale' | null
   text: string
 }
 
@@ -236,10 +237,17 @@ const exampleText = computed(() => {
 /** A server refusal about resale is said in the resale block when it is on screen, else above the buttons. */
 const resaleErrorShownInBlock = computed(() => props.error?.field === 'resale' && (resaleActive.value || !!resaleBlocked.value))
 
+/** The name as the server counts it (characters, not UTF-16 units; the native maxlength would cut early). */
+const nameTooLong = computed(() => codePointLength(form.name.trim()) > KEY_NAME_MAX)
+/** Said under the name field: the form's own check, or the server's refusal (field 'name'). */
+const nameError = computed(() =>
+  nameTooLong.value ? t('keys.errors.nameTooLong', { max: KEY_NAME_MAX }) : props.error?.field === 'name' ? props.error.text : ''
+)
+
 const valid = computed(
   () =>
     form.name.trim().length > 0 &&
-    form.name.trim().length <= 100 &&
+    !nameTooLong.value &&
     badFields.value.length === 0 &&
     (!capCheck.value || 'cap' in capCheck.value) &&
     (!resaleCheck.value || 'rate' in resaleCheck.value) &&
@@ -279,7 +287,17 @@ function submit(): void {
   <form ref="formEl" class="space-y-5" novalidate @submit.prevent="submit">
     <label class="block max-w-md">
       <span class="label">{{ t('keys.name') }}</span>
-      <input v-model="form.name" class="field mt-1" maxlength="100" required autofocus :placeholder="t('keys.namePlaceholder')" />
+      <input
+        v-model="form.name"
+        class="field mt-1"
+        required
+        autofocus
+        :placeholder="t('keys.namePlaceholder')"
+        :aria-invalid="nameError ? 'true' : undefined"
+        :aria-describedby="nameError ? `${uid}-name-error` : undefined"
+        data-testid="key-name"
+      />
+      <span v-if="nameError" :id="`${uid}-name-error`" class="mt-1 block text-xs text-seal" role="alert" data-testid="key-name-error">{{ nameError }}</span>
     </label>
 
     <fieldset data-testid="key-plan">

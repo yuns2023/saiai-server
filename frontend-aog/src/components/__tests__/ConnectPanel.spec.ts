@@ -15,7 +15,7 @@ import { useAppStore } from '@/stores/app'
 
 const KEY = 'sk-test'
 
-function mountPanel(opts: { supported?: boolean; codes?: boolean; keyId?: number } = {}) {
+function mountPanel(opts: { supported?: boolean; codes?: boolean; keyId?: number; keyExpired?: boolean } = {}) {
   setActivePinia(createPinia())
   if (opts.codes !== undefined) {
     useAppStore().$patch({
@@ -23,7 +23,7 @@ function mountPanel(opts: { supported?: boolean; codes?: boolean; keyId?: number
     })
   }
   return mount(ConnectPanel, {
-    props: { apiKey: KEY, apiKeyId: opts.keyId ?? 5, supported: opts.supported },
+    props: { apiKey: KEY, apiKeyId: opts.keyId ?? 5, supported: opts.supported, keyExpired: opts.keyExpired },
     global: { plugins: [i18n] }
   })
 }
@@ -369,5 +369,31 @@ describe('ConnectPanel install codes', () => {
     await w.vm.$nextTick()
     expect(w.find('[data-testid=connect-code]').exists()).toBe(false)
     expect(w.find('[data-testid=connect-no-oneline]').exists()).toBe(true)
+  })
+})
+
+describe('ConnectPanel for an expired key', () => {
+  it('offers no install command to generate or copy (codes on or off) and says why', async () => {
+    for (const codes of [true, false]) {
+      const w = mountPanel({ codes, keyExpired: true })
+      expect(w.get('[data-testid=connect-expired]').text()).toBe(i18n.global.t('connect.expired'))
+      expect(w.find('[data-testid=connect-code-generate]').exists()).toBe(false)
+      expect(w.find('[data-testid=connect-install]').exists()).toBe(false)
+      expect(w.find('pre').exists()).toBe(false)
+      expect(w.text()).not.toContain(KEY)
+      expect(api.installCode).not.toHaveBeenCalled()
+      w.unmount()
+    }
+  })
+
+  it('a key that expires while open hides a generated command', async () => {
+    api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
+    const w = mountPanel({ codes: true })
+    await w.find('[data-testid=connect-code-generate]').trigger('click')
+    await flushPromises()
+    expect(shortCommand(w).exists()).toBe(true)
+    await w.setProps({ keyExpired: true })
+    expect(shortCommand(w).exists()).toBe(false)
+    expect(w.find('[data-testid=connect-expired]').exists()).toBe(true)
   })
 })

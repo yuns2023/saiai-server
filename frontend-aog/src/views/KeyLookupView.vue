@@ -12,6 +12,7 @@ import { useAppStore } from '@/stores/app'
 import { intlLocale } from '@/i18n'
 import { compact, cost, count, dateOnly, daysAgo, money, shortTime, ymd } from '@/lib/format'
 import { feeRate } from '@/lib/hosted'
+import { keyLookupErrorText } from '@/lib/keyLookupError'
 import type { ResaleUsageResponse, ResaleWindowLimit } from '@/types'
 
 interface Totals {
@@ -176,10 +177,11 @@ const resalePartial = computed(() => resaleRange.value?.partial === true)
 const resaleModels = computed(() => (Array.isArray(resale.value?.model_stats) ? resale.value!.model_stats! : null))
 const resaleRecords = computed(() => (Array.isArray(resale.value?.recent_usage?.records) ? resale.value!.recent_usage!.records : null))
 
-/** NOT_AVAILABLE_FOR_RESALE_KEY (a view a resale key does not offer), in any envelope shape. */
-function notForResale(body: unknown): boolean {
-  const b = (body ?? {}) as { code?: unknown; reason?: unknown; error?: { code?: unknown; type?: unknown; reason?: unknown } }
-  return [b.code, b.reason, b.error?.code, b.error?.type, b.error?.reason].includes('NOT_AVAILABLE_FOR_RESALE_KEY')
+/** A failed lookup, already said in the user's language. */
+class LookupFailed extends Error {
+  constructor(readonly text: string) {
+    super(text)
+  }
 }
 
 async function lookup(): Promise<void> {
@@ -192,17 +194,26 @@ async function lookup(): Promise<void> {
   const end = new Date()
   const start = asked === 'today' ? end : daysAgo(asked === '7d' ? 6 : 29)
   const params = new URLSearchParams({ start_date: ymd(start), end_date: ymd(end), records_page: '1', records_page_size: '10' })
+  let res: Response
   try {
-    const res = await fetch(`/v1/usage?${params}`, {
+    res = await fetch(`/v1/usage?${params}`, {
       headers: { Authorization: `Bearer ${k}` },
       cache: 'no-store',
       referrerPolicy: 'no-referrer'
     })
-    const body = await res.json().catch(() => null)
-    if (!res.ok) {
-      if (notForResale(body)) throw new Error(t('lookup.resale.notAvailable'))
-      throw new Error(body?.error?.message || body?.message || t('lookup.failed', { status: res.status }))
+  } catch {
+    // No answer (offline, blocked): never the browser's exception text.
+    if (seq === lookupSeq) {
+      result.value = null
+      resale.value = null
+      error.value = keyLookupErrorText(t, 0, null)
+      busy.value = false
     }
+    return
+  }
+  try {
+    const body = await res.json().catch(() => null)
+    if (!res.ok) throw new LookupFailed(keyLookupErrorText(t, res.status, body, res.headers?.get?.('Retry-After')))
     if (seq !== lookupSeq) return
     resultRange.value = asked
     if (body && typeof body === 'object' && (body as { usage_view?: unknown }).usage_view === 'resale') {
@@ -216,7 +227,8 @@ async function lookup(): Promise<void> {
     if (seq !== lookupSeq) return
     result.value = null
     resale.value = null
-    error.value = (e as Error).message || t('lookup.failedGeneric')
+    // Only our own translated text; any other exception (an unexpected body) gets the generic line.
+    error.value = e instanceof LookupFailed ? e.text : t('lookup.failedGeneric')
   } finally {
     if (seq === lookupSeq) busy.value = false
   }
