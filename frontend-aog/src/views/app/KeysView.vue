@@ -686,6 +686,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
               :api-key-id="k.id"
               :supported="keySupported(k)"
               :key-expired="keyExpired(k)"
+              :key-disabled="k.status === 'inactive'"
               :just-created="justCreated === k.id"
               :spends-wallet="keyUsesWallet(k)"
             />

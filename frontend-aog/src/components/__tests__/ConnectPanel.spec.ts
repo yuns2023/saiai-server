@@ -345,7 +345,7 @@ describe('ConnectPanel install codes', () => {
   it('shows API errors as text and still offers no key-bearing command', async () => {
     const cases: Array<[string | undefined, string]> = [
       ['AITP_INSTALL_CODE_RATE_LIMITED', '生成太频繁'],
-      ['AITP_INSTALL_CODE_DISABLED', '本站已关闭安装命令'],
+      ['AITP_INSTALL_CODE_DISABLED', '本站已关闭一次性安装命令。刷新页面后可以复制完整命令。'],
       ['AITP_INSTALL_CODE_BASE_URL_INVALID', 'API 地址未配置或配置有误'],
       ['AITP_INSTALL_CODE_KEY_UNUSABLE', '已停用或过期'],
       [undefined, '生成失败']

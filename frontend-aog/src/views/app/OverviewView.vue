@@ -42,7 +42,9 @@ const firstRun = computed(() => !loading.value && keyCount.value === 0)
  * usable key of the account is known to be paid from the wallet (all keys read; none a subscription plan, free
  * self-use of my hosting or unknown). A mixed or partly read list keeps the plain line.
  */
-const zeroBalance = computed(() => zeroBalanceHint(auth.user, balanceFresh.value, accountNeedsWallet(keyPage.value, keyCount.value, auth.user)))
+const zeroBalance = computed(() =>
+  zeroBalanceHint(auth.user, balanceFresh.value, accountNeedsWallet(keyPage.value, keyCount.value, auth.user), auth.runMode)
+)
 const latestNotices = computed(() => notices.items.slice(0, 3))
 
 /** 充值 → 新建 Key → 安装命令, each with a link to its page. */
@@ -137,7 +139,7 @@ async function load(): Promise<void> {
     usageApi.stats({ start_date: ymd(monthStart), end_date: ymd(now) }),
     usageApi.query({ page: 1, page_size: 8 }),
     keysApi.list(1, KEY_PAGE),
-    auth.refreshUser()
+    auth.refreshUserAdopted()
   ])
   if (mine !== loadSeq) return
   const [d, m, r, k, me] = results
@@ -148,7 +150,8 @@ async function load(): Promise<void> {
   recentFailed.value = r.status === 'rejected'
   keyCount.value = k.status === 'fulfilled' ? (k.value.total ?? null) : null
   keyPage.value = k.status === 'fulfilled' ? (k.value.items ?? []) : []
-  balanceFresh.value = me.status === 'fulfilled'
+  // Only a read the store adopted (not one dropped after an account switch elsewhere) makes the balance fresh.
+  balanceFresh.value = me.status === 'fulfilled' && me.value === true
   failed.value = results.slice(0, 3).every((x) => x.status === 'rejected')
   loading.value = false
 }

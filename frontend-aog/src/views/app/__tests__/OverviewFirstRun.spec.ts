@@ -25,7 +25,7 @@ import { useAuthStore } from '@/stores/auth'
 const standard = { id: 1, name: 'Pro', platform: 'anthropic', rate_multiplier: 1, hosted_usage_enabled: false, subscription_type: 'standard' } as Group
 const freeHosted = { ...standard, id: 2, rate_multiplier: 0, hosted_usage_enabled: true } as Group
 const subPlan = { ...standard, id: 3, subscription_type: 'subscription' } as Group
-const USER = { id: 5, email: 'a@b.c', username: 'a', balance: 10 } as User
+const USER = { id: 5, email: 'a@b.c', username: 'a', balance: 10, run_mode: 'standard' } as User
 
 function key(id: number, group: Group): ApiKey {
   return { id, user_id: 5, name: `k${id}`, key: `sk-test-${id}`, group_id: group.id, group, status: 'active' } as unknown as ApiKey
@@ -40,7 +40,7 @@ function deferred<T>() {
 
 enableAutoUnmount(afterEach)
 
-async function mountOverview(opts: { keys?: ApiKey[]; total?: number; me?: Partial<User> | 'fail'; stored?: Partial<User>; locale?: 'zh' | 'en' } = {}) {
+async function mountOverview(opts: { keys?: ApiKey[]; total?: number; me?: Partial<User> | 'fail'; mePromise?: Promise<User>; stored?: Partial<User>; locale?: 'zh' | 'en' } = {}) {
   const items = opts.keys ?? []
   api.list.mockReset().mockResolvedValue({ items, total: opts.total ?? items.length, page: 1, page_size: 20, pages: 1 })
   api.dashboard.mockReset().mockResolvedValue({ today_actual_cost: 0, today_requests: 0 })
@@ -48,6 +48,7 @@ async function mountOverview(opts: { keys?: ApiKey[]; total?: number; me?: Parti
   api.query.mockReset().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 8, pages: 0 })
   if (opts.me === 'fail') api.me.mockReset().mockRejectedValue({ status: 0, code: 'NETWORK' })
   else api.me.mockReset().mockResolvedValue({ ...USER, ...opts.me })
+  if (opts.mePromise) api.me.mockReturnValueOnce(opts.mePromise)
   api.invites.mockReset().mockResolvedValue(null)
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -68,7 +69,7 @@ describe('Overview first-run steps', () => {
     const w = await mountOverview()
     const steps = [1, 2, 3].map((n) => w.get(`[data-testid=overview-step-${n}]`))
     expect(steps.map((s) => s.text())).toEqual([
-      '1充值：USDT 转账或兑换码。 去充值',
+      '1充值。 去充值',
       '2新建 API Key。 新建 Key',
       '3复制安装命令，在终端运行一次，然后运行 claude。 去接入'
     ])
@@ -79,7 +80,7 @@ describe('Overview first-run steps', () => {
 
   it('English steps in the same order', async () => {
     const w = await mountOverview({ locale: 'en' })
-    expect(w.get('[data-testid=overview-step-1]').text()).toContain('Top up: send USDT or enter a redeem code.')
+    expect(w.get('[data-testid=overview-step-1]').text()).toContain('Top up.')
     expect(w.get('[data-testid=overview-step-2]').text()).toContain('Create an API key.')
     expect(w.get('[data-testid=overview-step-3]').text()).toContain('Copy the install command, run it once in a terminal, then run claude.')
   })
@@ -159,6 +160,25 @@ describe('Overview zero-balance hint (in place of the no-requests line)', () => 
     w.unmount()
     const partial = await mountOverview({ keys: [key(1, standard)], total: 21, me: { balance: 0 } })
     expect(partial.find(hint).exists()).toBe(false)
+  })
+
+  it('the server runs in simple mode (no balance gate) or does not say: no hint', async () => {
+    for (const run_mode of ['simple', undefined]) {
+      const w = await mountOverview({ keys: [key(1, standard)], me: { balance: 0, run_mode } as Partial<User> })
+      expect(w.find(hint).exists(), String(run_mode)).toBe(false)
+      w.unmount()
+    }
+  })
+
+  it('a balance read the store dropped (the session token changed while it ran) is not fresh', async () => {
+    localStorage.setItem('auth_token', 'tok-A')
+    const slowMe = deferred<User>()
+    const w = await mountOverview({ keys: [key(1, standard)], mePromise: slowMe.promise, stored: { balance: 0 } })
+    localStorage.setItem('auth_token', 'tok-B') // another tab signed in as someone else
+    slowMe.resolve({ ...USER, balance: 0 })
+    await flushPromises()
+    expect(w.find(hint).exists()).toBe(false)
+    localStorage.removeItem('auth_token')
   })
 
   it('keys of another account (a tab switched accounts meanwhile): no hint', async () => {

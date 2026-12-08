@@ -173,7 +173,7 @@ describe('RegisterView fields', () => {
     expect(w.get('[role=alert]').text()).toBe('这个邮箱已注册，请直接登录。')
   })
 
-  it('the code was changed while the submit ran: the refusal of the old code is not pinned to the new one', async () => {
+  it('the code was changed while the submit ran: the refusal of the old code is dropped (not pinned to the new one, not a page error)', async () => {
     const pending = deferred<unknown>()
     api.register.mockReturnValueOnce(pending.promise)
     const { w } = await mountRegister({ invitation_code_enabled: true })
@@ -184,7 +184,20 @@ describe('RegisterView fields', () => {
     pending.reject({ status: 400, reason: 'INVITATION_CODE_INVALID', message: 'x' })
     await flushPromises()
     expect(w.find('[data-testid=register-invite-error]').exists()).toBe(false)
-    expect(w.get('[role=alert]').text()).toBe('邀请码无效或已被使用。')
+    expect(w.find('[role=alert]').exists()).toBe(false)
+  })
+
+  it('no answer or a server failure keeps the unknown-outcome text above the button, even with an invitation reason', async () => {
+    for (const err of [{ status: 0, code: 'NETWORK' }, { status: 503, reason: 'INVITATION_CODE_INVALID', message: 'x' }]) {
+      api.register.mockRejectedValueOnce(err)
+      const { w } = await mountRegister({ invitation_code_enabled: true })
+      await fill(w, { invite: 'X' })
+      await w.get('form').trigger('submit')
+      await flushPromises()
+      expect(w.find('[data-testid=register-invite-error]').exists(), JSON.stringify(err)).toBe(false)
+      expect(w.get('[role=alert]').text()).toBe('没有收到服务器的确认，账号可能已经注册成功。请先试着登录。')
+      w.unmount()
+    }
   })
 })
 

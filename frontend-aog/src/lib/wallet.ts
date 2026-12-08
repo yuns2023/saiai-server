@@ -1,11 +1,12 @@
 /**
  * The zero-balance hint ("余额为 $0.00，充值后才能使用。"): said only when it is known to be true.
  *
- * Mirrors the gateway's balance gate (backend APIKeyAuth): a request is refused for balance when the key's group
- * is billed from the wallet (subscription_type "standard"), the group is not an owner's free hosting group
- * (HostedChargeFree: hosted and rate 0) and the user's balance is <= 0. Anything this page cannot tell for sure
- * (no group, a field missing, smart switching to other groups) counts as "does not spend the wallet": a missing
- * hint is better than a false one.
+ * Mirrors the gateway's balance gate (backend APIKeyAuth): in run mode "standard" a request is refused for balance
+ * when the key's group is billed from the wallet (subscription_type "standard"), the group is not an owner's free
+ * hosting group (HostedChargeFree: hosting enabled and rate 0, among other conditions) and the user's balance is
+ * <= 0. Run mode "simple" (or not known) skips the gate. Anything this page cannot tell for sure (no group, smart
+ * switching to other groups, another account) counts as "does not spend the wallet": a missing hint is better than
+ * a false one.
  */
 import type { ApiKey, Group, User } from '@/types'
 
@@ -38,9 +39,11 @@ export function keySpendsWallet(
   // Subscription plans are paid by the subscription; an absent type (older answer) is unknown.
   if (group.subscription_type !== 'standard') return false
   if (subscribed(user, group.id)) return false
-  if (typeof group.hosted_usage_enabled !== 'boolean' || typeof group.rate_multiplier !== 'number') return false
-  // An owner's hosting group at rate 0 is free self-use.
-  return !(group.hosted_usage_enabled && group.rate_multiplier === 0)
+  // Free self-use needs hosting on AND rate 0; either field ruling it out is enough to know the wallet pays.
+  if (group.hosted_usage_enabled === false) return true
+  if (typeof group.rate_multiplier === 'number' && Number.isFinite(group.rate_multiplier) && group.rate_multiplier > 0) return true
+  // Hosting on (or unknown) at rate 0 (or unknown): possibly free.
+  return false
 }
 
 /** A key that can serve requests now: active and not expired by the server's word. */
@@ -64,11 +67,17 @@ export function accountNeedsWallet(
 }
 
 /**
- * Show the hint: the balance was read successfully for this view (`fresh`), it is <= 0 (the gateway refuses at
- * <= 0), and the key (or one of the keys) is known to spend the wallet.
+ * Show the hint: the server runs in "standard" mode (balance checked at all), the balance was read and adopted for
+ * this view (`fresh`), it is <= 0 (the gateway refuses at <= 0), and the key (or the account) is known to spend the
+ * wallet.
  */
-export function zeroBalanceHint(user: Pick<User, 'balance'> | null | undefined, fresh: boolean, spendsWallet: boolean): boolean {
-  if (!fresh || !spendsWallet) return false
+export function zeroBalanceHint(
+  user: Pick<User, 'balance'> | null | undefined,
+  fresh: boolean,
+  spendsWallet: boolean,
+  runMode: 'standard' | 'simple' | null | undefined
+): boolean {
+  if (runMode !== 'standard' || !fresh || !spendsWallet) return false
   const b = knownBalance(user)
   return b !== null && b <= 0
 }

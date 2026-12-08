@@ -44,11 +44,30 @@ describe('keySpendsWallet (mirrors the gateway balance gate)', () => {
     // Fields missing (older answer).
     const { subscription_type: _s, ...noType } = standard
     expect(keySpendsWallet(key(), noType as Group, ME)).toBe(false)
+    // Hosting flag missing but a known rate above 0: free is ruled out, the wallet pays.
     const { hosted_usage_enabled: _h, ...noHosted } = standard
-    expect(keySpendsWallet(key(), noHosted as Group, ME)).toBe(false)
+    expect(keySpendsWallet(key(), noHosted as Group, ME)).toBe(true)
     // Smart switching may serve it from other plans.
     expect(keySpendsWallet(key({ smart_switch: { enabled: true, group_ids: [2], payg_confirmed: true, version: 1 } }), standard, ME)).toBe(false)
     expect(keySpendsWallet(key({ smart_switch: { enabled: false, group_ids: [], payg_confirmed: false, version: 1 } }), standard, ME)).toBe(true)
+  })
+})
+
+describe('keySpendsWallet: free self-use needs hosting on AND rate 0 (either field rules it out)', () => {
+  const g = (over: Record<string, unknown>) => ({ ...standard, ...over }) as Group
+  it('hosting off: the wallet pays whatever the rate says', () => {
+    expect(keySpendsWallet(key(), g({ hosted_usage_enabled: false, rate_multiplier: 0 }), ME)).toBe(true)
+    expect(keySpendsWallet(key(), g({ hosted_usage_enabled: false, rate_multiplier: undefined }), ME)).toBe(true)
+  })
+  it('a known rate above 0: the wallet pays whatever the hosting flag says', () => {
+    expect(keySpendsWallet(key(), g({ hosted_usage_enabled: true, rate_multiplier: 0.5 }), ME)).toBe(true)
+    expect(keySpendsWallet(key(), g({ hosted_usage_enabled: undefined, rate_multiplier: 0.5 }), ME)).toBe(true)
+  })
+  it('neither rules free out: no', () => {
+    expect(keySpendsWallet(key(), g({ hosted_usage_enabled: true, rate_multiplier: 0 }), ME)).toBe(false)
+    expect(keySpendsWallet(key(), g({ hosted_usage_enabled: undefined, rate_multiplier: 0 }), ME)).toBe(false)
+    expect(keySpendsWallet(key(), g({ hosted_usage_enabled: true, rate_multiplier: undefined }), ME)).toBe(false)
+    expect(keySpendsWallet(key(), g({ hosted_usage_enabled: undefined, rate_multiplier: NaN }), ME)).toBe(false)
   })
 })
 
@@ -90,15 +109,19 @@ describe('accountNeedsWallet (overview: the whole account)', () => {
 
 describe('zeroBalanceHint', () => {
   it('only on a fresh read of a balance <= 0, for a key known to spend the wallet', () => {
-    expect(zeroBalanceHint({ balance: 0 }, true, true)).toBe(true)
-    expect(zeroBalanceHint({ balance: -0.01 }, true, true)).toBe(true)
-    expect(zeroBalanceHint({ balance: 0.01 }, true, true)).toBe(false)
+    expect(zeroBalanceHint({ balance: 0 }, true, true, 'standard')).toBe(true)
+    expect(zeroBalanceHint({ balance: -0.01 }, true, true, 'standard')).toBe(true)
+    expect(zeroBalanceHint({ balance: 0.01 }, true, true, 'standard')).toBe(false)
     // Not read (yet, or the read failed): unknown, even if a stored copy says 0.
-    expect(zeroBalanceHint({ balance: 0 }, false, true)).toBe(false)
+    expect(zeroBalanceHint({ balance: 0 }, false, true, 'standard')).toBe(false)
     // The key does not spend the wallet.
-    expect(zeroBalanceHint({ balance: 0 }, true, false)).toBe(false)
+    expect(zeroBalanceHint({ balance: 0 }, true, false, 'standard')).toBe(false)
     // Absent balance.
-    expect(zeroBalanceHint({} as User, true, true)).toBe(false)
-    expect(zeroBalanceHint(null, true, true)).toBe(false)
+    expect(zeroBalanceHint({} as User, true, true, 'standard')).toBe(false)
+    expect(zeroBalanceHint(null, true, true, 'standard')).toBe(false)
+    // Simple run mode skips the balance gate; an unknown mode says nothing either.
+    expect(zeroBalanceHint({ balance: 0 }, true, true, 'simple')).toBe(false)
+    expect(zeroBalanceHint({ balance: 0 }, true, true, null)).toBe(false)
+    expect(zeroBalanceHint({ balance: 0 }, true, true, undefined)).toBe(false)
   })
 })

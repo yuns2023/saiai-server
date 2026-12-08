@@ -125,9 +125,12 @@ async function submit(): Promise<void> {
     else await router.replace(target.path)
   } catch (e) {
     const text = writeErrorMessage(e, { rejected: t('auth.registerFailed'), unknown: t('auth.registerUnknown') })
-    // A refused invitation code is said under its field, while the field still holds that code.
-    if (needInvite.value && isRejected(e) && errorReason(e).startsWith('INVITATION_CODE_') && invite.value.trim() === sentInvite) inviteError.value = text
-    // No answer or a server failure: the account may exist now; signing in tells.
+    if (needInvite.value && isRejected(e) && errorReason(e).startsWith('INVITATION_CODE_')) {
+      // A refused invitation code is said under its field while the field still holds that code; once the user
+      // has typed another one, the refusal of the old code is moot and dropped.
+      if (invite.value.trim() === sentInvite) inviteError.value = text
+    }
+    // Any other refusal; or no answer / a server failure: the account may exist now, signing in tells.
     else error.value = text
     turnstileToken.value = ''
     turnstile.value?.reset()

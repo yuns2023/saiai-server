@@ -15,9 +15,9 @@ import ConnectPanel from '../ConnectPanel.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
-const USER = { id: 5, email: 'a@b.c', username: 'a', balance: 10 } as User
+const USER = { id: 5, email: 'a@b.c', username: 'a', balance: 10, run_mode: 'standard' } as User
 
-function mountPanel(opts: { codes?: boolean; justCreated?: boolean; spendsWallet?: boolean; stored?: Partial<User>; locale?: 'zh' | 'en' } = {}) {
+function mountPanel(opts: { codes?: boolean; justCreated?: boolean; spendsWallet?: boolean; keyDisabled?: boolean; stored?: Partial<User>; locale?: 'zh' | 'en' } = {}) {
   setActivePinia(createPinia())
   useAppStore().$patch({ settings: { api_base_url: 'https://ccyou.dev/v1', aitp_install_code_enabled: opts.codes ?? true } as unknown as PublicSettings })
   const auth = useAuthStore()
@@ -25,7 +25,7 @@ function mountPanel(opts: { codes?: boolean; justCreated?: boolean; spendsWallet
   auth.user = { ...USER, ...opts.stored } as User
   i18n.global.locale.value = opts.locale ?? 'zh'
   return mount(ConnectPanel, {
-    props: { apiKey: 'sk-test', apiKeyId: 5, justCreated: opts.justCreated, spendsWallet: opts.spendsWallet },
+    props: { apiKey: 'sk-test', apiKeyId: 5, justCreated: opts.justCreated, spendsWallet: opts.spendsWallet, keyDisabled: opts.keyDisabled },
     global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub } }
   })
 }
@@ -154,6 +154,29 @@ describe('ConnectPanel zero-balance hint', () => {
     expect(w.find(hint).exists()).toBe(false)
   })
 
+  it('simple run mode (no balance gate) or a mode the server did not state: no hint', async () => {
+    for (const run_mode of ['simple', undefined]) {
+      api.me.mockResolvedValueOnce({ ...USER, balance: 0, run_mode } as User)
+      const w = mountPanel({ spendsWallet: true })
+      await flushPromises()
+      expect(w.find(hint).exists(), String(run_mode)).toBe(false)
+      w.unmount()
+    }
+  })
+
+  it('a read the store dropped (the session token changed while it ran, e.g. another tab switched accounts): not fresh', async () => {
+    localStorage.setItem('auth_token', 'tok-A')
+    let release!: (u: User) => void
+    api.me.mockReturnValueOnce(new Promise<User>((r) => (release = r)))
+    const w = mountPanel({ spendsWallet: true, stored: { balance: 0 } })
+    await flushPromises()
+    localStorage.setItem('auth_token', 'tok-B')
+    release({ ...USER, balance: 0 })
+    await flushPromises()
+    expect(w.find(hint).exists()).toBe(false)
+    localStorage.removeItem('auth_token')
+  })
+
   it('an expired or unsupported key shows its note, never the hint', async () => {
     api.me.mockResolvedValue({ ...USER, balance: 0 })
     setActivePinia(createPinia())
@@ -167,5 +190,61 @@ describe('ConnectPanel zero-balance hint', () => {
       expect(w.find(hint).exists(), JSON.stringify(props)).toBe(false)
       w.unmount()
     }
+  })
+})
+
+describe('ConnectPanel on a key switched off while open', () => {
+  const reply = (code: string) => ({ code, expires_at: new Date(Date.now() + 600_000).toISOString() }) as InstallCodeResponse
+
+  it('a shown command disappears with every install action, and the panel says why (codes on)', async () => {
+    api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
+    const w = mountPanel()
+    await w.get('[data-testid=connect-code-generate]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=connect-code-command]').exists()).toBe(true)
+    await w.setProps({ keyDisabled: true })
+    expect(w.find('pre').exists()).toBe(false)
+    expect(w.find('[data-testid=connect-code-generate]').exists()).toBe(false)
+    expect(w.findAll('button').some((b) => b.text().includes('复制'))).toBe(false)
+    expect(w.get('[data-testid=connect-disabled]').text()).toBe('这个 Key 已停用，不能接入。在「更多」里启用后再生成安装命令。')
+    // Enabled again: the old command does not come back; a new one must be generated.
+    await w.setProps({ keyDisabled: false })
+    expect(w.find('[data-testid=connect-code-command]').exists()).toBe(false)
+    expect(w.get('[data-testid=connect-code-generate]').text()).toBe('生成安装命令')
+  })
+
+  it('codes off: the full command and its copy button go too', async () => {
+    const w = mountPanel({ codes: false })
+    expect(w.find('[data-testid=connect-install] pre').exists()).toBe(true)
+    await w.setProps({ keyDisabled: true })
+    expect(w.find('pre').exists()).toBe(false)
+    expect(w.find('[data-testid=connect-install]').exists()).toBe(false)
+  })
+
+  it('a generate answer that arrives after the key was switched off shows nothing, even once enabled again', async () => {
+    let release!: (v: InstallCodeResponse) => void
+    api.installCode.mockReturnValueOnce(new Promise<InstallCodeResponse>((r) => (release = r)))
+    const w = mountPanel()
+    await w.get('[data-testid=connect-code-generate]').trigger('click')
+    await w.setProps({ keyDisabled: true })
+    release(reply('Q7M2K9XW4TRB'))
+    await flushPromises()
+    await w.setProps({ keyDisabled: false })
+    await flushPromises()
+    expect(w.find('[data-testid=connect-code-command]').exists()).toBe(false)
+    expect(w.text()).not.toContain('Q7M2K9XW4TRB')
+  })
+
+  it('opened on a disabled key: no install actions at all', () => {
+    const w = mountPanel({ keyDisabled: true })
+    expect(w.find('[data-testid=connect-code-generate]').exists()).toBe(false)
+    expect(w.find('pre').exists()).toBe(false)
+  })
+})
+
+describe('ConnectPanel validity minutes', () => {
+  it('the lead takes the minutes from the same constant as the countdown (zh and en)', () => {
+    expect(mountPanel().get('[data-testid=connect-code-lead]').text()).toBe('命令只能用一次，10 分钟内有效，里面不含 Key。')
+    expect(mountPanel({ locale: 'en' }).get('[data-testid=connect-code-lead]').text()).toBe('The command works once, for 10 minutes, and does not contain the key.')
   })
 })

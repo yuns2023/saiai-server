@@ -37,8 +37,8 @@ function key(id: number, over: Partial<ApiKey> = {}): ApiKey {
 
 /** Shows the props KeysView hands to the panel. */
 const ConnectStub = defineComponent({
-  props: { apiKeyId: Number, spendsWallet: Boolean, justCreated: Boolean, keyExpired: Boolean },
-  setup: (p) => () => h('div', { 'data-testid': `connect-stub-${p.apiKeyId}`, 'data-wallet': String(p.spendsWallet) })
+  props: { apiKeyId: Number, spendsWallet: Boolean, justCreated: Boolean, keyExpired: Boolean, keyDisabled: Boolean },
+  setup: (p) => () => h('div', { 'data-testid': `connect-stub-${p.apiKeyId}`, 'data-wallet': String(p.spendsWallet), 'data-disabled': String(p.keyDisabled) })
 })
 
 enableAutoUnmount(afterEach)
@@ -113,6 +113,22 @@ describe('KeysView 接入 button', () => {
     expect(b.attributes('title')).toBe('已停用，启用后才能接入。')
     expect(w.get('[data-testid=key-connect-off-1]').text()).toBe('已停用，启用后才能接入。')
     expect(b.attributes('aria-describedby')).toBe('key-connect-off-1')
+  })
+
+  it('switched off via 更多 while its panel is open: the panel is told, the row shows the reason, 接入 still closes it', async () => {
+    const w = await mountKeys([key(1)])
+    await w.get('[data-testid=key-connect-1]').trigger('click')
+    expect(w.get('[data-testid=connect-stub-1]').attributes('data-disabled')).toBe('false')
+    api.update.mockResolvedValueOnce(key(1, { status: 'inactive' }))
+    w.findComponent({ name: 'KeyMoreMenu' }).vm.$emit('toggle')
+    await flushPromises()
+    expect(w.get('[data-testid=connect-stub-1]').attributes('data-disabled')).toBe('true')
+    expect(w.get('[data-testid=key-connect-off-1]').text()).toBe('已停用，启用后才能接入。')
+    const b = w.get('[data-testid=key-connect-1]')
+    expect(b.attributes('disabled')).toBeUndefined()
+    await b.trigger('click')
+    expect(w.find('[data-testid=connect-stub-1]').exists()).toBe(false)
+    expect(w.get('[data-testid=key-connect-1]').attributes('disabled')).toBeDefined()
   })
 
   it('en reasons', async () => {
