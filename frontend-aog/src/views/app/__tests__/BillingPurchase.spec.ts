@@ -380,7 +380,7 @@ describe('BillingView buy a redeem code', () => {
     ])
     const w = await mountView()
     const rows = w.findAll('table.ledger tbody tr').filter((r) => r.findAll('td').length === 3)
-    const cells = rows.map((r) => r.findAll('td').slice(1).map((c) => c.text()))
+    const cells = rows.map((r) => r.findAll('td').slice(1).map((c, i) => (i === 0 ? c.find('span').text() : c.text())))
     expect(cells).toEqual([
       ['注册邀请码', '—'],
       ['收益转入', '+$2.50'],
@@ -401,7 +401,7 @@ describe('BillingView buy a redeem code', () => {
     history.mockResolvedValue([row(1, 'admin_sub_adjust', 30), row(2, 'admin_sub_adjust', -2.5), row(3, 'admin_sub_revoke', -0.5), row(4, 'admin_sub_reset', 5), row(5, 'admin_sub_reset', 0)])
     const w = await mountView()
     const rows = w.findAll('table.ledger tbody tr').filter((r) => r.findAll('td').length === 3)
-    expect(rows.map((r) => r.findAll('td').slice(1).map((c) => c.text()))).toEqual([
+    expect(rows.map((r) => r.findAll('td').slice(1).map((c, i) => (i === 0 ? c.find('span').text() : c.text())))).toEqual([
       ['管理员调整订阅', '+30 天'],
       ['管理员调整订阅', '−2.5 天'],
       ['管理员撤销订阅', '剩余 0.5 天'],

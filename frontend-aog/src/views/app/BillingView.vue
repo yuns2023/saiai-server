@@ -885,21 +885,28 @@ onUnmounted(() => {
           {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadHistory">{{ t('common.retry') }}</button>
         </p>
         <p v-else-if="!history.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="redeem-history-empty">{{ t('billing.noRedeem') }}</p>
-        <!-- The scroll container never widens the page (the form above stays in view at 320 px). -->
-        <div v-else class="overflow-x-auto">
+        <!-- The scroll container never widens the page (the form above stays in view at 320 px). `relative` makes it
+             the containing block of absolutely positioned bits (sr-only text, the copy button's note), so they are
+             clipped with the table instead of sticking out past the page edge. Below sm the time moves under the
+             code, so the amount stays in view on a phone. -->
+        <div v-else class="relative overflow-x-auto">
           <table class="ledger mt-2" data-testid="redeem-history">
             <thead>
               <tr>
-                <th>{{ t('billing.when') }}</th>
-                <th>{{ t('billing.code') }}</th>
+                <th class="hidden sm:table-cell">{{ t('billing.when') }}</th>
+                <!-- The hidden time column stays :first-child below sm, so drop the indent here. -->
+                <th class="max-sm:!pl-0">{{ t('billing.code') }}</th>
                 <th class="amount">{{ t('billing.value') }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="h in history.slice(0, 8)" :key="h.id">
-                <td class="num whitespace-nowrap text-ink-2">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</td>
-                <td v-if="historyRecordLabel(h)" class="text-sm" data-testid="history-record">{{ historyRecordLabel(h) }}</td>
-                <td v-else class="max-w-[9rem] truncate font-mono text-xs leading-5">{{ h.code }}</td>
+                <td class="num hidden whitespace-nowrap text-ink-2 sm:table-cell">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</td>
+                <td class="min-w-0 max-sm:!pl-0">
+                  <span v-if="historyRecordLabel(h)" class="text-sm" data-testid="history-record">{{ historyRecordLabel(h) }}</span>
+                  <span v-else class="block max-w-[9rem] truncate font-mono text-xs leading-5">{{ h.code }}</span>
+                  <span class="num mt-0.5 block whitespace-nowrap text-xs text-ink-3 sm:hidden">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</span>
+                </td>
                 <td class="amount num">{{ historyValue(h) }}</td>
               </tr>
             </tbody>
@@ -1231,7 +1238,7 @@ onUnmounted(() => {
       <p v-if="subsFailed" class="mt-3 border-t border-rule-strong py-4 text-sm text-seal" role="alert" data-testid="subs-error">
         {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadSubs">{{ t('common.retry') }}</button>
       </p>
-      <div v-else-if="subs" class="overflow-x-auto">
+      <div v-else-if="subs" class="relative overflow-x-auto">
         <table class="ledger mt-3">
           <thead>
             <tr>
@@ -1268,7 +1275,7 @@ onUnmounted(() => {
       </p>
       <p v-else-if="!deposits.length" class="mt-3 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('crypto.noDeposits') }}</p>
       <template v-else>
-        <div class="overflow-x-auto">
+        <div class="relative overflow-x-auto">
           <table class="ledger mt-3">
             <thead>
               <tr>
@@ -1312,7 +1319,7 @@ onUnmounted(() => {
       </p>
       <p v-else-if="!purchases.length" class="mt-3 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('purchase.none') }}</p>
       <template v-else>
-        <div class="overflow-x-auto">
+        <div class="relative overflow-x-auto">
           <table class="ledger mt-3">
             <thead>
               <tr>
@@ -1402,7 +1409,7 @@ onUnmounted(() => {
       <h2 id="orders-title" class="text-md font-semibold">{{ t('billing.orders') }}</h2>
       <p v-if="!orders.length" class="mt-3 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('billing.noOrders') }}</p>
       <template v-else>
-        <div class="overflow-x-auto">
+        <div class="relative overflow-x-auto">
           <table class="ledger mt-3 min-w-[36rem]">
             <thead>
               <tr>

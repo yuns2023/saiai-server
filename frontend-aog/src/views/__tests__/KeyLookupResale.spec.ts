@@ -244,7 +244,7 @@ describe('KeyLookupView resale keys', () => {
     const r = await lookup(resale())
     const resaleTables = r.findAll('table.ledger')
     expect(resaleTables.length).toBe(2)
-    for (const t of resaleTables) expect(t.element.closest('.overflow-x-auto')).not.toBeNull()
+    for (const t of resaleTables) expect(t.element.closest('.overflow-x-auto')?.classList.contains('relative')).toBe(true)
     r.unmount()
     const n = await lookup({
       isValid: true,
@@ -255,6 +255,6 @@ describe('KeyLookupView resale keys', () => {
     })
     const tables = n.findAll('table.ledger')
     expect(tables.length).toBe(1)
-    expect(tables[0].element.closest('.overflow-x-auto')).not.toBeNull()
+    expect(tables[0].element.closest('.overflow-x-auto')?.classList.contains('relative')).toBe(true)
   })
 })

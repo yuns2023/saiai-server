@@ -351,6 +351,7 @@ describe('BillingView never widens the page', () => {
     const w = await mountView()
     const tables = w.findAll('table.ledger')
     expect(tables.length).toBe(5)
-    for (const t of tables) expect(t.element.closest('.overflow-x-auto')).not.toBeNull()
+    // relative: an absolutely positioned child (sr-only text, the copy button's note) is clipped too, not left outside.
+    for (const t of tables) expect(t.element.closest('.overflow-x-auto')?.classList.contains('relative')).toBe(true)
   })
 })

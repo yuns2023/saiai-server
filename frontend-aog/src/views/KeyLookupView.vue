@@ -275,8 +275,9 @@ async function lookup(): Promise<void> {
       <p class="mt-2 text-xs text-ink-3">{{ t('lookup.privacy') }}</p>
       <p v-if="error" class="mt-4 text-sm text-seal" role="alert">{{ error }}</p>
 
+      <!-- Phones (320 px): a narrower gap, and a long amount ($14.04359847) wraps inside its cell instead of running past the edge. -->
       <section v-if="result" class="mt-8" aria-live="polite">
-        <dl class="rule-double grid grid-cols-2 gap-x-8 gap-y-4 border-t border-rule-strong py-4 sm:grid-cols-4">
+        <dl class="rule-double grid grid-cols-2 gap-x-4 gap-y-4 border-t border-rule-strong py-4 wrap-anywhere sm:grid-cols-4 sm:gap-x-8">
           <div>
             <dt class="label">{{ t('lookup.status') }}</dt>
             <dd class="mt-0.5"><span class="tag" :class="statusView.cls">{{ statusView.text }}</span></dd>
@@ -305,7 +306,7 @@ async function lookup(): Promise<void> {
 
         <h2 class="mt-8 text-md font-semibold">{{ t('overview.recent') }}</h2>
         <p v-if="!result.recent_usage?.records?.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('usage.empty') }}</p>
-        <div v-else class="mt-2 overflow-x-auto">
+        <div v-else class="relative mt-2 overflow-x-auto">
           <table class="ledger">
             <thead>
               <tr>
@@ -328,7 +329,7 @@ async function lookup(): Promise<void> {
       </section>
 
       <section v-else-if="resale" class="mt-8" aria-live="polite" data-testid="lookup-resale">
-        <dl class="rule-double grid grid-cols-2 gap-x-8 gap-y-4 border-t border-rule-strong py-4 sm:grid-cols-4">
+        <dl class="rule-double grid grid-cols-2 gap-x-4 gap-y-4 border-t border-rule-strong py-4 wrap-anywhere sm:grid-cols-4 sm:gap-x-8">
           <div>
             <dt class="label">{{ t('lookup.status') }}</dt>
             <dd class="mt-0.5"><span class="tag" :class="statusView.cls">{{ statusView.text }}</span></dd>
@@ -368,7 +369,7 @@ async function lookup(): Promise<void> {
         <h2 class="mt-8 text-md font-semibold">{{ t('lookup.resale.byModel') }}</h2>
         <p v-if="resaleModels === null" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-models-unknown">—</p>
         <p v-else-if="!resaleModels.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-models-empty">{{ t('usage.empty') }}</p>
-        <div v-else class="mt-2 overflow-x-auto">
+        <div v-else class="relative mt-2 overflow-x-auto">
           <table class="ledger" data-testid="lookup-models">
             <thead>
               <tr>
@@ -392,7 +393,7 @@ async function lookup(): Promise<void> {
         <h2 class="mt-8 text-md font-semibold">{{ t('overview.recent') }}</h2>
         <p v-if="resaleRecords === null" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-records-unknown">—</p>
         <p v-else-if="!resaleRecords.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-records-empty">{{ t('usage.empty') }}</p>
-        <div v-else class="mt-2 overflow-x-auto">
+        <div v-else class="relative mt-2 overflow-x-auto">
           <table class="ledger" data-testid="lookup-records">
             <thead>
               <tr>
