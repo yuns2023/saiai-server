@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -31,7 +32,13 @@ var (
 	ErrAPIKeyInvalidChars       = infraerrors.BadRequest("API_KEY_INVALID_CHARS", "api key can only contain letters, numbers, underscores, and hyphens")
 	ErrAPIKeyRateLimited        = infraerrors.TooManyRequests("API_KEY_RATE_LIMITED", "too many failed attempts, please try again later")
 	ErrInvalidIPPattern         = infraerrors.BadRequest("INVALID_IP_PATTERN", "invalid IP or CIDR pattern")
-	ErrAPIKeyMaxConcurrency     = infraerrors.BadRequest("API_KEY_MAX_CONCURRENCY_INVALID", fmt.Sprintf("max_concurrency must be between 1 and %d", MaxAPIKeyMaxConcurrency))
+	// metadata.max carries the upper bound so clients never parse the message.
+	ErrAPIKeyMaxConcurrency = infraerrors.BadRequest("API_KEY_MAX_CONCURRENCY_INVALID", fmt.Sprintf("max_concurrency must be between 1 and %d", MaxAPIKeyMaxConcurrency)).
+				WithMetadata(map[string]string{"max": strconv.Itoa(MaxAPIKeyMaxConcurrency)})
+	// ErrAPIKeyNameTooLong: api_keys.name is VARCHAR(100) characters;
+	// metadata.max carries the limit.
+	ErrAPIKeyNameTooLong = infraerrors.BadRequest("API_KEY_NAME_TOO_LONG", fmt.Sprintf("name must be at most %d characters", MaxAPIKeyNameRunes)).
+				WithMetadata(map[string]string{"max": strconv.Itoa(MaxAPIKeyNameRunes)})
 	// ErrAPIKeyExpired        = infraerrors.Forbidden("API_KEY_EXPIRED", "api key has expired")
 	ErrAPIKeyExpired = infraerrors.Forbidden("API_KEY_EXPIRED", "api key 已过期")
 	// ErrAPIKeyQuotaExhausted = infraerrors.TooManyRequests("API_KEY_QUOTA_EXHAUSTED", "api key quota exhausted")
@@ -50,6 +57,18 @@ const (
 	// MaxAPIKeyMaxConcurrency matches the api_keys_max_concurrency_range check.
 	MaxAPIKeyMaxConcurrency = 1000
 )
+
+// MaxAPIKeyNameRunes is the api_keys.name limit in characters (VARCHAR(100)).
+const MaxAPIKeyNameRunes = 100
+
+// ValidateAPIKeyName rejects names the database cannot store with a 400
+// instead of letting the ent validator turn them into a 500.
+func ValidateAPIKeyName(name string) error {
+	if utf8.RuneCountInString(name) > MaxAPIKeyNameRunes {
+		return ErrAPIKeyNameTooLong
+	}
+	return nil
+}
 
 func validAPIKeyMaxConcurrency(v *int) bool {
 	return v == nil || (*v >= 1 && *v <= MaxAPIKeyMaxConcurrency)
@@ -410,6 +429,9 @@ func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group 
 
 // Create 创建API Key
 func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIKeyRequest) (*APIKey, error) {
+	if err := ValidateAPIKeyName(req.Name); err != nil {
+		return nil, err
+	}
 	if !validAPIKeyMaxConcurrency(req.MaxConcurrency) {
 		return nil, ErrAPIKeyMaxConcurrency
 	}
@@ -640,6 +662,11 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	// 验证所有权
 	if apiKey.UserID != userID {
 		return nil, ErrInsufficientPerms
+	}
+	if req.Name != nil {
+		if err := ValidateAPIKeyName(*req.Name); err != nil {
+			return nil, err
+		}
 	}
 	if !validAPIKeyMaxConcurrency(req.MaxConcurrency) {
 		return nil, ErrAPIKeyMaxConcurrency

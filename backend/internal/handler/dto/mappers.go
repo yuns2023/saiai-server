@@ -96,6 +96,7 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		Quota:               k.Quota,
 		QuotaUsed:           k.QuotaUsed,
 		ExpiresAt:           k.ExpiresAt,
+		Expired:             k.IsExpired(),
 		MaxConcurrency:      k.MaxConcurrency,
 		CreatedAt:           k.CreatedAt,
 		UpdatedAt:           k.UpdatedAt,

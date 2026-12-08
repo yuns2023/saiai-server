@@ -67,8 +67,9 @@ func (User) Fields() []ent.Field {
 			Default(domain.StatusActive),
 
 		// Optional profile fields (added later; default '' in DB migration)
+		// VARCHAR(100) counts characters (MaxRuneLen, not byte MaxLen).
 		field.String("username").
-			MaxLen(100).
+			MaxRuneLen(100).
 			Default(""),
 		// wechat field migrated to user_attribute_values (see migration 019)
 		field.String("notes").

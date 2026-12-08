@@ -38,8 +38,10 @@ func (APIKey) Fields() []ent.Field {
 			MaxLen(128).
 			NotEmpty().
 			Unique(),
+		// VARCHAR(100) counts characters; MaxLen would count bytes and
+		// reject 34+ CJK characters with a 500.
 		field.String("name").
-			MaxLen(100).
+			MaxRuneLen(100).
 			NotEmpty(),
 		field.Int64("group_id").
 			Optional().

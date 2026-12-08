@@ -171,6 +171,12 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
+	// Reject before the idempotency wrapper and ent: a stable 400 reason,
+	// never a validator 500.
+	if err := service.ValidateAPIKeyName(req.Name); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 
 	svcReq := service.CreateAPIKeyRequest{
 		SmartSwitch:    req.SmartSwitch,
@@ -225,6 +231,12 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
+	}
+	if req.Name != "" {
+		if err := service.ValidateAPIKeyName(req.Name); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
 	}
 
 	svcReq := service.UpdateAPIKeyRequest{
