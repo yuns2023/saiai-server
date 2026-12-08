@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
 import { useNoticesStore } from '@/stores/notices'
 import { invitesApi, keysApi, usageApi, type DashboardStats } from '@/api'
+import { getToken } from '@/api/session'
 import { intlLocale } from '@/i18n'
 import { count, dateTime, money, moneySmart, ymd } from '@/lib/format'
 import { allCurrentShared, hostedCounts, sevenDayEarnings } from '@/lib/hosted'
@@ -130,6 +131,8 @@ const KEY_PAGE = 20
 let loadSeq = 0
 async function load(): Promise<void> {
   const mine = ++loadSeq
+  // The session that issues this round's reads: the balance and the key list must both belong to it.
+  const issuedToken = getToken()
   loading.value = true
   failed.value = false
   const now = new Date()
@@ -151,7 +154,9 @@ async function load(): Promise<void> {
   keyCount.value = k.status === 'fulfilled' ? (k.value.total ?? null) : null
   keyPage.value = k.status === 'fulfilled' ? (k.value.items ?? []) : []
   // Only a read the store adopted (not one dropped after an account switch elsewhere) makes the balance fresh.
-  balanceFresh.value = me.status === 'fulfilled' && me.value === true
+  // The stored session must still be the one that issued both reads (another tab may have switched accounts
+  // after the balance answered but before the key list did).
+  balanceFresh.value = me.status === 'fulfilled' && me.value === true && getToken() === issuedToken
   failed.value = results.slice(0, 3).every((x) => x.status === 'rejected')
   loading.value = false
 }

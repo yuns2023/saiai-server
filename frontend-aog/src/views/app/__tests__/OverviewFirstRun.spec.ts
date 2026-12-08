@@ -40,9 +40,10 @@ function deferred<T>() {
 
 enableAutoUnmount(afterEach)
 
-async function mountOverview(opts: { keys?: ApiKey[]; total?: number; me?: Partial<User> | 'fail'; mePromise?: Promise<User>; stored?: Partial<User>; locale?: 'zh' | 'en' } = {}) {
+async function mountOverview(opts: { keys?: ApiKey[]; total?: number; me?: Partial<User> | 'fail'; mePromise?: Promise<User>; keysPromise?: Promise<unknown>; stored?: Partial<User>; locale?: 'zh' | 'en' } = {}) {
   const items = opts.keys ?? []
   api.list.mockReset().mockResolvedValue({ items, total: opts.total ?? items.length, page: 1, page_size: 20, pages: 1 })
+  if (opts.keysPromise) api.list.mockReturnValueOnce(opts.keysPromise)
   api.dashboard.mockReset().mockResolvedValue({ today_actual_cost: 0, today_requests: 0 })
   api.stats.mockReset().mockResolvedValue({ total_actual_cost: 0 })
   api.query.mockReset().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 8, pages: 0 })
@@ -178,6 +179,27 @@ describe('Overview zero-balance hint (in place of the no-requests line)', () => 
     slowMe.resolve({ ...USER, balance: 0 })
     await flushPromises()
     expect(w.find(hint).exists()).toBe(false)
+    localStorage.removeItem('auth_token')
+  })
+
+  it('the balance answered (adopted) but the session changed before the key list did: no hint', async () => {
+    localStorage.setItem('auth_token', 'tok-A')
+    const slowKeys = deferred<unknown>()
+    const w = await mountOverview({ keys: [key(1, standard)], me: { balance: 0 }, keysPromise: slowKeys.promise })
+    // /auth/me (A, $0) is adopted while the key list is still out; then another tab signs in as B.
+    expect(api.me).toHaveBeenCalledTimes(1)
+    localStorage.setItem('auth_token', 'tok-B')
+    slowKeys.resolve({ items: [key(1, standard)], total: 1, page: 1, page_size: 20, pages: 1 })
+    await flushPromises()
+    expect(w.find('[data-testid=overview-key-count]').text()).toBe('1')
+    expect(w.find(hint).exists()).toBe(false)
+    localStorage.removeItem('auth_token')
+  })
+
+  it('same session throughout (token set and unchanged): the hint shows', async () => {
+    localStorage.setItem('auth_token', 'tok-A')
+    const w = await mountOverview({ keys: [key(1, standard)], me: { balance: 0 } })
+    expect(w.find(hint).exists()).toBe(true)
     localStorage.removeItem('auth_token')
   })
 
