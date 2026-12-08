@@ -16,7 +16,11 @@ function diagnosticValue(name: string, value: unknown) {
   if (Array.isArray(value)) return value.map(item => categoryLabel(String(item))).join(', ')
   return value
 }
-const status = computed(() => props.row.moderation_result?.status ?? 'flagged')
+// Without a Jev result, events only from the local prefilter (it also runs with
+// asynchronous moderation off) are a local rule hit, not an engine verdict.
+const prefilterOnly = computed(() => !props.row.moderation_result && !!props.row.moderation_events?.length &&
+  props.row.moderation_events.every(event => (event.model_version ?? '').startsWith('prefilter-')))
+const status = computed(() => props.row.moderation_result?.status ?? (prefilterOnly.value ? 'prefilter' : 'flagged'))
 const highestRisk = computed(() => {
   if (status.value !== 'passed') return null
   const scores = Object.values(props.row.moderation_result?.scores ?? {})
@@ -42,7 +46,7 @@ const categories = computed(() => {
     class="max-w-[280px] space-y-1 rounded text-left text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
     :aria-label="t('admin.groups.inputModeration.viewDetails')" aria-haspopup="dialog" :aria-expanded="open" @click.stop="open = true">
     <span class="block underline decoration-dotted underline-offset-4"
-      :class="status === 'passed' ? 'text-emerald-600 dark:text-emerald-400' : status === 'flagged' ? 'text-amber-700 dark:text-amber-300' : 'text-gray-500'">
+      :class="status === 'passed' ? 'text-emerald-600 dark:text-emerald-400' : status === 'flagged' || status === 'prefilter' ? 'text-amber-700 dark:text-amber-300' : 'text-gray-500'">
       {{ status === 'passed' && ['chunked_input', 'joint_context_skipped'].includes(row.moderation_result?.reason ?? '') ? t('admin.groups.inputModeration.chunkedPassed') : t('admin.groups.inputModeration.statuses.' + status) }}
       <span v-if="highestRisk !== null" data-testid="highest-risk"> · {{ t('admin.groups.inputModeration.highestRisk') }} {{ (highestRisk * 100).toFixed(1) }}%</span>
     </span>

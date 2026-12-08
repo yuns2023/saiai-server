@@ -125,3 +125,23 @@ it('shows evidence status and offers the viewer only for events with stored evid
  expect(wrapper.findAll('[data-testid=moderation-evidence]')).toHaveLength(1)
  wrapper.unmount()
 })
+
+it('labels events from the local prefilter alone as a local hit, not an engine verdict', () => {
+ const statuses = (source: typeof zh | typeof en) => ({ admin: { groups: { inputModeration: {
+   viewDetails: () => source.admin.groups.inputModeration.viewDetails,
+   statuses: { flagged: () => source.admin.groups.inputModeration.statuses.flagged, prefilter: () => source.admin.groups.inputModeration.statuses.prefilter }
+ } } } })
+ const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: statuses(zh), en: statuses(en) } })
+ const event = { categories: ['Jailbreak'], scores: {}, min_confidence: 90, action: 'audit', counted_as_strike: false, model_version: 'prefilter-v2' }
+ const mountRow = (events: AdminUsageLog['moderation_events']) => mount(ModerationResultCell, {
+   props: { row: { moderation_result: null, moderation_events: events } as unknown as AdminUsageLog },
+   global: { plugins: [i18n], stubs: { BaseDialog: true } }
+ })
+ let wrapper = mountRow([event])
+ expect(wrapper.text()).toContain('本地预过滤命中')
+ expect(wrapper.text()).not.toContain('命中风险')
+ wrapper.unmount()
+ wrapper = mountRow([event, { ...event, model_version: 'jev-v2' }])
+ expect(wrapper.text()).toContain('命中风险')
+ wrapper.unmount()
+})

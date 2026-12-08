@@ -948,6 +948,9 @@
             </div>
             <ModerationPolicyEditor v-model="createForm.input_moderation_policy" :legacy-categories="createForm.input_moderation_categories" :min-confidence="createForm.input_moderation_min_confidence" />
           </div>
+          <div v-else class="mt-4">
+            <ModerationPolicyEditor v-model="createForm.input_moderation_policy" prefilter-only :legacy-categories="createForm.input_moderation_categories" :min-confidence="createForm.input_moderation_min_confidence" />
+          </div>
         </div>
 
         <!-- 无效请求兜底（仅 anthropic 平台，且非订阅分组） -->
@@ -1852,6 +1855,9 @@
               </div>
             </div>
             <ModerationPolicyEditor v-model="editForm.input_moderation_policy" :legacy-categories="editForm.input_moderation_categories" :min-confidence="editForm.input_moderation_min_confidence" />
+          </div>
+          <div v-else class="mt-4">
+            <ModerationPolicyEditor v-model="editForm.input_moderation_policy" prefilter-only :legacy-categories="editForm.input_moderation_categories" :min-confidence="editForm.input_moderation_min_confidence" />
           </div>
         </div>
 

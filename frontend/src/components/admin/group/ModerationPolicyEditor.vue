@@ -2,6 +2,7 @@
   <div class="space-y-3" data-testid="moderation-policy-editor">
     <p v-if="loadFailed" role="alert">{{ t('admin.groups.inputModeration.policy.loadFailed') }} <button type="button" class="btn btn-secondary" @click="load">{{ t('admin.settings.jev.retry') }}</button></p>
     <template v-else-if="catalog">
+      <template v-if="!prefilterOnly">
       <label class="input-label">{{ t('admin.groups.inputModeration.policy.version') }}
         <select :value="version" class="input mt-1" @change="changeVersion(($event.target as HTMLSelectElement).value)">
           <option :value="catalog.legacy_version">{{ t('admin.groups.inputModeration.policy.legacy') }}</option>
@@ -16,6 +17,7 @@
         </select>
       </label>
       <p class="input-hint">{{ t('admin.groups.inputModeration.policy.scopeHint') }}</p>
+      </template>
       <label class="input-label">{{ t('admin.groups.inputModeration.policy.prefilter') }}
         <select :value="prefilterMode" class="input mt-1" data-testid="moderation-prefilter" @change="changePrefilter(($event.target as HTMLSelectElement).value)">
           <option value="">{{ t('admin.groups.inputModeration.policy.prefilterOff') }}</option>
@@ -24,6 +26,8 @@
         </select>
       </label>
       <p class="input-hint">{{ t('admin.groups.inputModeration.policy.prefilterHint') }}</p>
+      <p v-if="prefilterOnly" class="input-hint" data-testid="moderation-prefilter-standalone">{{ t('admin.groups.inputModeration.policy.prefilterStandaloneHint') }}</p>
+      <template v-if="!prefilterOnly">
       <p v-if="unsupportedLegacy.length" class="text-sm text-amber-700">{{ t('admin.groups.inputModeration.policy.unsupported') }} {{ unsupportedLegacy.join(', ') }}</p>
       <div class="overflow-x-auto">
         <table class="w-full text-left text-sm">
@@ -39,6 +43,7 @@
         </table>
       </div>
       <p class="input-hint">{{ t('admin.groups.inputModeration.policy.enforcementHint') }}</p>
+      </template>
     </template>
     <p v-else role="status">{{ t('common.loading') }}</p>
   </div>
@@ -48,7 +53,9 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getJevCategories } from '@/api/admin/settings'
 import type { InputModerationPolicy } from '@/types'
-const props = defineProps<{ modelValue?: InputModerationPolicy | null; legacyCategories: string[]; minConfidence: number }>()
+// prefilterOnly: asynchronous moderation is off; only the local prefilter (which
+// runs independently of it) is editable, the rest of the policy is kept as is.
+const props = defineProps<{ modelValue?: InputModerationPolicy | null; legacyCategories: string[]; minConfidence: number; prefilterOnly?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: InputModerationPolicy] }>()
 const { t, locale } = useI18n()
 const catalog = ref<Awaited<ReturnType<typeof getJevCategories>>>()

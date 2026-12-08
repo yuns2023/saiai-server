@@ -500,6 +500,14 @@ func ScanPrefilter(text string) (PrefilterMatch, bool) {
 	return PrefilterMatch{}, false
 }
 
+// PrefilterEnabledForGroup reports whether the local prefilter runs for the
+// group. It depends only on prefilter_mode, not on input_moderation_enabled:
+// the prefilter sends nothing to the moderation engine and writes no result
+// row, so it can run on a group whose asynchronous moderation is off.
+func PrefilterEnabledForGroup(g *Group) bool {
+	return g != nil && g.ID > 0 && PrefilterModeForGroup(g) != ""
+}
+
 // PrefilterModeForGroup returns the configured mode ("" when off or unknown).
 func PrefilterModeForGroup(g *Group) string {
 	if g == nil || g.InputModerationPolicy == nil || g.InputModerationPolicy.PrefilterMode == nil {
@@ -521,8 +529,10 @@ type PrefilterDecision struct {
 }
 
 // EvaluatePrefilter scans the newest user text and, on a hit, records an
-// audit event (and, for a rejected strong match in a group with automatic
-// handling and Jailbreak enforcement, applies the normal strike escalation).
+// audit event (and, for a rejected strong match in a group with asynchronous
+// moderation and automatic handling on and Jailbreak enforced, applies the
+// normal strike escalation). It runs whenever prefilter_mode is observe/block,
+// whether or not asynchronous moderation is enabled.
 // It never returns an error. Any failure lets the request through (and on to
 // Jev): the request is rejected only if the event/transition was durably
 // recorded against the freshly re-read group and user.
@@ -554,7 +564,7 @@ func (s *InputModerationService) recheckPrefilterState(ctx context.Context, grou
 
 func (s *InputModerationService) evaluatePrefilter(ctx context.Context, task InputModerationTask, group *Group, user *User,
 	recheck func(context.Context, int64, int64) (*Group, *User, error)) PrefilterDecision {
-	if group == nil || user == nil || !group.InputModerationEnabled || task.GroupID <= 0 {
+	if group == nil || user == nil || task.GroupID <= 0 {
 		return PrefilterDecision{}
 	}
 	if PrefilterModeForGroup(group) == "" || user.IsAdmin() || user.IsTrusted {
@@ -571,7 +581,7 @@ func (s *InputModerationService) evaluatePrefilter(ctx context.Context, task Inp
 		return PrefilterDecision{}
 	}
 	mode := PrefilterModeForGroup(freshGroup)
-	if !freshGroup.InputModerationEnabled || mode == "" || freshUser.IsAdmin() || freshUser.IsTrusted {
+	if mode == "" || freshUser.IsAdmin() || freshUser.IsTrusted {
 		return PrefilterDecision{}
 	}
 	decision := PrefilterDecision{Hit: true, RuleID: match.RuleID, Mode: mode, Reject: mode == PrefilterModeBlock && match.Strong}
@@ -617,8 +627,12 @@ func (s *InputModerationService) recordPrefilterEvent(ctx context.Context, task 
 		EnqueuedAt:       time.Now().UTC(),
 		CreatedAt:        time.Now().UTC(),
 	}
-	escalate := decision.Reject && group.InputModerationAutoDisableUser && prefilterEnforcesJailbreak(group)
-	if decision.Reject && group.InputModerationAutoDisableUser && !escalate {
+	// Strikes belong to the group's automatic handling, which is part of the
+	// asynchronous moderation settings (hidden in the editor while it is off):
+	// with asynchronous moderation off a block-mode rejection is audit only.
+	autoHandling := group.InputModerationEnabled && group.InputModerationAutoDisableUser
+	escalate := decision.Reject && autoHandling && prefilterEnforcesJailbreak(group)
+	if decision.Reject && autoHandling && !escalate {
 		event.Action = InputModerationActionCategoryNotSelected
 	}
 	if !escalate {
