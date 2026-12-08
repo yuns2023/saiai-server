@@ -117,6 +117,8 @@ export default {
       planNoTier: '没有可用档位',
       planRequired: '请选择套餐。',
       planPreview: '保存后生效。',
+      kind: '号主自报类型：{kind}（账号菜单「账号类型」可修改）',
+      kindMismatch: '号主自报 {kind}，对应套餐是 {plan}；当前选择与之不同。',
       regrantHint: '已撤销：保存套餐会重新开通共享，号主仍要自己切换到共享。',
       derivedTiers: '可出售的档位（由套餐决定）',
       derivedTiersNone: '选择套餐后显示。',
@@ -3076,6 +3078,23 @@ export default {
       inProgress: '进行中',
       inProgressHint: '当前有请求正在处理；下方时间为最近一次已完成请求。',
       selfOnboarded: '自助托管',
+      planKind: {
+        menu: '账号类型',
+        title: '账号类型',
+        current: '当前：{kind}',
+        unknown: '未标注',
+        badgeHint: '号主自报的真实账号类型（仅展示，无法核实；买家看不到，不影响售卖和路由）',
+        hint: '只改这个标注：不改共享套餐、档位、成员关系和切换冷却。要改售卖套餐请用「共享设置」。Team 席位选 Team Standard / Team Premium。',
+        mismatch: '{kind} 对应套餐 {plan}，但这个号现在按 {listing} 售卖；如需一致，请到「共享设置」修改套餐。',
+        listingUnknown: '共享设置读取失败，无法比对售卖套餐。',
+        loadFailed: '读取账号失败',
+        saveFailed: '保存账号类型失败',
+        saved: '账号类型已保存',
+        errors: {
+          ACCOUNT_PLAN_KIND_CONFLICT: '账号类型已被其他人修改，已显示最新值，请重新选择后保存。',
+          ACCOUNT_NOT_FOUND: '账号不存在或不是 Claude 账号。'
+        }
+      },
       errors: {
         upstreamAccountAlreadyExists: '该 Claude 号已存在（上游身份重复）',
         selfOnboardedRequiresProxy: '自助托管的号必须保留代理，不能改成直连。',
@@ -4577,6 +4596,11 @@ export default {
     hostedApplications: {
       title: '托管申请',
       description: '用户自助提交的 Claude 号（setup-token）。批准后会建账号并放进号主的专属托管分组；账号必须走代理，没有直连选项。',
+      kindLine: '类型：{kind}',
+      kindUnknown: '未标注',
+      autoApproved: '自动通过',
+      autoApprovedHint: '申请人填了自己的代理，提交后由系统按默认值自动批准（无审核人）。',
+      kindPlanMismatch: '申请人自报 {kind}，对应套餐是 {plan}；当前选择与之不同（类型只用于展示，仍可这样批准）。',
       settingsLoadFailed: '读取系统设置失败：重试成功前不能批准（仍可驳回）。',
       proxiesLoadFailed: '代理列表读取失败。',
       retry: '重试',
@@ -5947,6 +5971,8 @@ export default {
         description: '允许登录用户在用户端（AOG 界面）「我的托管号」页提交自己的 Claude 号（setup-token），由管理员在「托管申请」页审核。每个号主自动建一个专属托管分组。',
         enabled: '开放自助上号',
         enabledHint: '关闭后用户端入口隐藏、不能生成授权链接或提交，管理员不能批准；已有申请仍可查看、取消和驳回。',
+        autoApprove: '填写自己代理的申请自动通过',
+        autoApproveHint: '开启后，填了自己代理的申请在提交后立即按下方默认值自动批准（不分账号类型；代理与其他号重复也照样通过）；若有与申请人自报类型对应套餐的共享档位，同时授予共享资格（号主默认自用）。没填代理（使用兑换用代理）的申请仍需人工审核。需同时开放自助上号。',
         exchangeProxy: '兑换用代理',
         exchangeProxyHint: '申请人没填自己的代理时，用这个代理兑换授权码。不设置时申请人必须自带代理；服务器从不直连。',
         exchangeProxyNone: '不设置（申请人必须自带代理）',

@@ -302,9 +302,10 @@
     <HostedOwnerAssignDialog :requests="ownerAssignRequests" @close="closeOwnerAssign" @updated="handleOwnerUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
-    <AccountActionMenu :show="menu.show" :account="menu.acc" :position="menu.pos" @close="menu.show = false" @stats="handleViewStats" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @clear-quota-snapshot="handleClearQuotaSnapshot" @quota-window-restart="handleQuotaWindowRestart" @reset-quota="handleResetQuota" @codex-reset="handleCodexReset" @set-owner="handleSetOwner" @market="handleMarket" />
+    <AccountActionMenu :show="menu.show" :account="menu.acc" :position="menu.pos" @close="menu.show = false" @stats="handleViewStats" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @clear-quota-snapshot="handleClearQuotaSnapshot" @quota-window-restart="handleQuotaWindowRestart" @reset-quota="handleResetQuota" @codex-reset="handleCodexReset" @set-owner="handleSetOwner" @market="handleMarket" @plan-kind="handlePlanKind" />
     <AccountOwnerModal :show="showOwner" :account="ownerAcc" @close="closeOwnerModal" @updated="handleOwnerUpdated" />
     <AccountMarketModal :show="showMarket" :account="marketAcc" @close="closeMarketModal" @updated="handleMarketUpdated" />
+    <AccountPlanKindModal :show="showPlanKind" :account="planKindAcc" @close="closePlanKindModal" @updated="handlePlanKindUpdated" />
     <CodexResetModal :show="showCodexReset" :account="codexResetAcc" @close="showCodexReset = false" @updated="reload" />
     <QuotaWindowRestartModal :show="showQuotaWindowRestart" :account="quotaWindowRestartAcc" @close="showQuotaWindowRestart = false" @updated="usageManualRefreshToken += 1" />
     <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
@@ -353,6 +354,7 @@ import ReAuthAccountModal from '@/components/admin/account/ReAuthAccountModal.vu
 import AccountStatsModal from '@/components/admin/account/AccountStatsModal.vue'
 import AccountOwnerModal from '@/components/admin/account/AccountOwnerModal.vue'
 import AccountMarketModal from '@/components/admin/account/AccountMarketModal.vue'
+import AccountPlanKindModal from '@/components/admin/account/AccountPlanKindModal.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
@@ -416,6 +418,8 @@ const showOwner = ref(false)
 const ownerAcc = ref<Account | null>(null)
 const showMarket = ref(false)
 const marketAcc = ref<Account | null>(null)
+const showPlanKind = ref(false)
+const planKindAcc = ref<Account | null>(null)
 const edAcc = ref<Account | null>(null)
 const tempUnschedAcc = ref<Account | null>(null)
 const deletingAcc = ref<Account | null>(null)
@@ -775,7 +779,8 @@ const isAnyModalOpen = computed(() => {
     showStats.value ||
     showErrorPassthrough.value ||
     showOwner.value ||
-    showMarket.value
+    showMarket.value ||
+    showPlanKind.value
   )
 })
 
@@ -1427,6 +1432,14 @@ const closeOwnerAssign = () => {
 const closeOwnerModal = () => { showOwner.value = false; ownerAcc.value = null }
 const handleMarket = (account: Account) => { marketAcc.value = account; showMarket.value = true }
 const closeMarketModal = () => { showMarket.value = false; marketAcc.value = null }
+const handlePlanKind = (account: Account) => { planKindAcc.value = account; showPlanKind.value = true }
+const closePlanKindModal = () => { showPlanKind.value = false; planKindAcc.value = null }
+// Only the kind changed (a label): patch it onto the row; a list poll already in flight may have read the old value.
+const handlePlanKindUpdated = (accountId: number, kind: string | null) => {
+  resetAutoRefreshCache()
+  const current = accounts.value.find(account => account.id === accountId)
+  if (current) patchAccountInList({ ...current, claude_plan_kind: kind })
+}
 // Saving a plan or revoking can end a listing: re-read so the groups tag follows.
 const handleMarketUpdated = async (view: AdminMarketListingView) => {
   // A list poll already in flight may have read the row before the save: drop it.

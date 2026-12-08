@@ -20,6 +20,8 @@ export interface HostedApplication {
   account_id: number | null
   created_at: string
   reviewed_at: string | null
+  /** The real plan the applicant declared; null on applications from before kinds. */
+  plan_kind?: string | null
 }
 
 /** List rows: the application plus admin-only applicant and proxy details. */
@@ -30,6 +32,8 @@ export interface AdminHostedApplication extends HostedApplication {
   proxy_host: string
   proxy_port: number
   has_proxy_auth: boolean
+  /** Approved by the system right after submission (no reviewer). */
+  auto_approved?: boolean
 }
 
 export type ApproveProxyMode = 'existing' | 'submitted'
@@ -71,6 +75,14 @@ export const hostedApplicationsAPI = {
   },
   async reject(id: number, reason: string): Promise<AdminHostedApplication> {
     const { data } = await apiClient.post<AdminHostedApplication>(`/admin/hosted-applications/${id}/reject`, { reason })
+    return data
+  },
+  /**
+   * The account's owner-declared kind (label only: listing, membership and cooldown untouched), written only while
+   * it still equals `expected` (the value the admin saw; 409 ACCOUNT_PLAN_KIND_CONFLICT otherwise). null clears it.
+   */
+  async setAccountPlanKind(accountId: number, kind: string | null, expected: string | null): Promise<{ account_id: number; claude_plan_kind: string | null }> {
+    const { data } = await apiClient.put<{ account_id: number; claude_plan_kind: string | null }>(`/admin/accounts/${accountId}/claude-plan-kind`, { kind, expected })
     return data
   }
 }

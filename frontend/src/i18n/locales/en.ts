@@ -117,6 +117,8 @@ export default {
       planNoTier: 'no live tier',
       planRequired: 'Pick a plan.',
       planPreview: 'Applies after saving.',
+      kind: 'Owner-declared plan: {kind} (change it under Account plan in the account menu)',
+      kindMismatch: 'The owner declared {kind}, which sells as {plan}; the plan chosen here differs.',
       regrantHint: 'Revoked: saving a plan enables sharing again; the owner still switches to shared themselves.',
       derivedTiers: 'Tiers it can be sold in (from the plan)',
       derivedTiersNone: 'Shown once a plan is picked.',
@@ -2999,6 +3001,23 @@ export default {
       inProgress: 'In progress',
       inProgressHint: 'A request is currently in progress; the timestamp below is the last completed request.',
       selfOnboarded: 'Self-onboarded',
+      planKind: {
+        menu: 'Account plan',
+        title: 'Account plan',
+        current: 'Current: {kind}',
+        unknown: 'not set',
+        badgeHint: 'The real plan declared by the owner (a label: cannot be verified, never shown to buyers, no effect on selling or routing)',
+        hint: 'Changes this label only: the sharing plan, tiers, membership and switch cooldown stay as they are. Change the selling plan in Sharing settings. For a Team seat choose Team Standard or Team Premium.',
+        mismatch: '{kind} sells as {plan}, but this account is sold as {listing}; change the plan in Sharing settings to match.',
+        listingUnknown: 'Could not read the sharing settings to compare the selling plan.',
+        loadFailed: 'Failed to load the account',
+        saveFailed: 'Failed to save the account plan',
+        saved: 'Account plan saved',
+        errors: {
+          ACCOUNT_PLAN_KIND_CONFLICT: 'Someone else changed the account plan; the current value is shown, choose again and save.',
+          ACCOUNT_NOT_FOUND: 'The account does not exist or is not a Claude account.'
+        }
+      },
       errors: {
         upstreamAccountAlreadyExists: 'This Claude account already exists (duplicate upstream identity)',
         selfOnboardedRequiresProxy: 'A self-onboarded hosted account must keep a proxy; it cannot be switched to direct.',
@@ -4421,6 +4440,11 @@ export default {
     hostedApplications: {
       title: 'Hosting Applications',
       description: 'Claude accounts (setup-token) submitted by users. Approving creates the account in the owner\'s own hosted group; it always goes through a proxy, never direct.',
+      kindLine: 'Plan: {kind}',
+      kindUnknown: 'not set',
+      autoApproved: 'Auto-approved',
+      autoApprovedHint: 'The applicant gave their own proxy; the system approved it right after submission with the defaults (no reviewer).',
+      kindPlanMismatch: 'The applicant declared {kind}, which sells as {plan}; the plan chosen here differs (the type is only a label, approving like this is allowed).',
       settingsLoadFailed: 'Could not read the system settings: approval is unavailable until a retry succeeds (rejecting still works).',
       proxiesLoadFailed: 'Could not load the proxy list.',
       retry: 'Retry',
@@ -5784,6 +5808,8 @@ export default {
         description: 'Signed-in users submit their own Claude account (setup-token) on the hosted page of the user UI (AOG); administrators review it under Hosting Applications. Each owner gets an own hosted group automatically.',
         enabled: 'Open self-onboarding',
         enabledHint: 'When off, the user entry is hidden, links and submissions are refused and admins cannot approve; existing applications can still be viewed, cancelled and rejected.',
+        autoApprove: 'Approve applications with their own proxy automatically',
+        autoApproveHint: 'When on, an application that carries the applicant\'s own proxy is approved right after submission with the defaults below (any plan; a proxy shared with other accounts is fine). If a market tier of the plan matching the declared type exists, sharing is granted too (the owner starts in self use). Applications without their own proxy (exchange proxy) still need manual review. Self-onboarding must be open as well.',
         exchangeProxy: 'Exchange proxy',
         exchangeProxyHint: 'Used to exchange the code when the applicant gives no proxy. When unset, applicants must bring their own proxy; the server never connects directly.',
         exchangeProxyNone: 'None (applicants must bring a proxy)',

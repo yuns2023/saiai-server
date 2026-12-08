@@ -969,6 +969,8 @@ export interface Account {
   owner_withdraw_requested_at?: string | null
   /** Submitted by its owner through hosted self-onboarding (always behind a proxy). */
   self_onboarded?: boolean
+  /** Owner-declared real Claude plan (label only, never shown to buyers); null = not labelled. Absent from older servers. */
+  claude_plan_kind?: string | null
 
   // Rate limit & scheduling fields
   schedulable: boolean
