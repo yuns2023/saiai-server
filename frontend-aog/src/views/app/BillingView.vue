@@ -70,14 +70,21 @@ async function redeem(): Promise<void> {
       // The code may be one bought here: its row (and the "just bought" block) is read again too.
       const [, hist] = await Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs(), loadPurchases()])
       if (hist.status === 'fulfilled' && !hist.value && redeemError.value === shown) redeemError.value = `${shown}${t('billing.recheckFailed')}`
+    } else {
+      // A refusal writes nothing, but it can say a code bought here is already used elsewhere: read that list again.
+      await loadPurchases()
     }
     return
   }
-  code.value = ''
+  // Only clear the field if it still holds the code just redeemed (it may have been edited while waiting).
+  if (code.value.trim() === value) code.value = ''
   credited.value = { text: redeemSummary(res.type, res.value), at: new Date().toISOString() }
   redeeming.value = false
-  // The code is already credited; a failed refresh only means stale numbers. A code bought here is now used:
-  // its row and the "just bought" block follow.
+  // The code just bought here is now used, whatever page the purchase list shows.
+  if (bought.value && bought.value.code === value && bought.value.status === 'unused') {
+    bought.value = { ...bought.value, status: 'used', used_at: new Date().toISOString() }
+  }
+  // The code is already credited; a failed refresh only means stale numbers.
   await Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs(), loadPurchases()])
 }
 
@@ -150,7 +157,7 @@ function historyValue(h: RedeemHistoryItem): string {
   if (h.type === 'invitation') return '—'
   if (h.type === 'balance') return money(h.value)
   if (h.type === 'concurrency') return `+${h.value}`
-  if (h.type === 'subscription') return `${h.group?.name ?? ''} · ${t('billing.days', { n: h.validity_days ?? 0 })}`
+  if (h.type === 'subscription') return `${h.group?.name ?? ''} · ${t('billing.days', { n: h.validity_days ?? '—' })}`
   return String(h.value)
 }
 
@@ -260,7 +267,14 @@ function validity(p: SubscriptionPlan): string {
 let ordersSeq = 0
 async function loadOrders(p = ordersPage.value): Promise<void> {
   const seq = ++ordersSeq
-  const res = await paymentAPI.listMyOrders(p, 10)
+  let res
+  try {
+    res = await paymentAPI.listMyOrders(p, 10)
+  } catch (e) {
+    // An overtaken read's failure is not news: the newer read decides (and reports its own failure).
+    if (seq !== ordersSeq) return
+    throw e
+  }
   if (seq !== ordersSeq) return
   orders.value = res.items ?? []
   ordersPage.value = res.page || p
@@ -465,6 +479,8 @@ const depositsPage = ref(1)
 const depositsPages = ref(1)
 const depositsTotal = ref(0)
 const depositsFailed = ref(false)
+/** At least one deposits read answered: before that the list is not known (skeleton, never "no deposits"). */
+const depositsRead = ref(false)
 
 const cryptoEnabled = computed(() => !!cryptoConfig.value?.enabled && cryptoConfig.value.networks.length > 0)
 const cryptoNet = computed(() => cryptoConfig.value?.networks.find((n) => n.network === cryptoNetwork.value) ?? null)
@@ -542,6 +558,7 @@ async function loadDeposits(p = depositsPage.value): Promise<void> {
     depositsPages.value = pageCount(res)
     depositsTotal.value = res.total || 0
     depositsFailed.value = false
+    depositsRead.value = true
   } catch {
     if (seq !== depositsSeq) return
     // Unknown is not "none": show the failure with a retry instead of an empty list.
@@ -733,6 +750,17 @@ function purchaseErrorText(e: unknown, fallback: string): string {
   }
 }
 
+/**
+ * The "just bought" block takes the listed state of its purchase. Used and revoked are final: a list that still
+ * says unused (read before the change) never turns them back into a code to copy.
+ */
+function reconcileBought(items: RedeemPurchase[]): void {
+  const b = bought.value
+  if (!b || b.status === 'used' || b.status === 'revoked') return
+  const listed = items.find((x) => x.id === b.id)
+  if (listed && listed.status !== b.status) bought.value = listed
+}
+
 /** Only the latest list request may write (pagination clicks can overlap). */
 let purchasesSeq = 0
 let purchaseAmountPicked = false
@@ -750,9 +778,15 @@ async function loadPurchases(p = purchasesPage.value): Promise<void> {
     purchasesFailed.value = false
     // The "just bought" block follows the list: once its code shows revoked / used there (or a lost answer turned
     // out unused), it says so instead of offering the code as fresh.
+    reconcileBought(purchases.value)
+    // Not on this page (the list was paged on): look it up on page 1, where the newest purchase is listed.
     const b = bought.value
-    const listed = b ? purchases.value.find((x) => x.id === b.id) : undefined
-    if (b && listed && listed.status !== b.status) bought.value = listed
+    if (b && b.status !== 'used' && b.status !== 'revoked' && (res.pagination?.page || p) !== 1 && !purchases.value.some((x) => x.id === b.id)) {
+      redeemPurchaseApi
+        .overview(1, PURCHASE_PAGE_SIZE)
+        .then((first) => reconcileBought(first.items ?? []))
+        .catch(() => undefined)
+    }
     if (!purchaseAmountPicked && res.config.enabled) {
       purchaseAmountPicked = true
       if (!purchaseAmountValue.value) purchaseAmount.value = String(res.config.min_amount)
@@ -886,8 +920,8 @@ onUnmounted(() => {
         </p>
         <p v-else-if="!history.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="redeem-history-empty">{{ t('billing.noRedeem') }}</p>
         <!-- The scroll container never widens the page (the form above stays in view at 320 px). `relative` makes it
-             the containing block of absolutely positioned bits (sr-only text, the copy button's note), so they are
-             clipped with the table instead of sticking out past the page edge. Below sm the time moves under the
+             the containing block of absolutely positioned children (the sr-only header text), so they are clipped
+             with the table instead of sticking out past the page edge. Below sm the time moves under the
              code, so the amount stays in view on a phone. -->
         <div v-else class="relative overflow-x-auto">
           <table class="ledger mt-2" data-testid="redeem-history">
@@ -918,7 +952,7 @@ onUnmounted(() => {
         <!-- Pay -->
         <section v-if="showNativePay" aria-labelledby="pay-title">
           <h2 id="pay-title" class="text-md font-semibold">{{ t('billing.payTitle') }}</h2>
-          <p v-if="returnMissing" class="mt-3 rounded border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn" role="status">
+          <p v-if="returnMissing" class="mt-3 rounded border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn wrap-anywhere" role="status">
             {{ t('billing.returnMissing', { no: returnMissing }) }}
           </p>
 
@@ -1025,7 +1059,7 @@ onUnmounted(() => {
             <!-- Active order -->
             <div v-if="order" class="mt-6 border border-rule p-4">
               <div class="flex items-baseline justify-between gap-3 text-sm">
-                <span class="text-ink-2">{{ t('billing.order') }} <span class="num font-mono text-xs">{{ order.out_trade_no || `#${order.id}` }}</span></span>
+                <span class="min-w-0 text-ink-2 wrap-anywhere">{{ t('billing.order') }} <span class="num font-mono text-xs">{{ order.out_trade_no || `#${order.id}` }}</span></span>
                 <span class="tag" :class="statusTag(order.status)">{{ t(`billing.status_${order.status}`) }}</span>
               </div>
               <div v-if="orderLive" class="mt-4 flex flex-col items-center gap-3 text-center">
@@ -1273,6 +1307,7 @@ onUnmounted(() => {
       <p v-if="depositsFailed" class="mt-3 border-t border-rule-strong py-4 text-sm text-seal" role="alert" data-testid="crypto-deposits-error">
         {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadDeposits()">{{ t('common.retry') }}</button>
       </p>
+      <div v-else-if="!depositsRead" class="mt-3 space-y-2" data-testid="crypto-deposits-loading"><div class="skeleton h-8" /><div class="skeleton h-8" /></div>
       <p v-else-if="!deposits.length" class="mt-3 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('crypto.noDeposits') }}</p>
       <template v-else>
         <div class="relative overflow-x-auto">

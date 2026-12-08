@@ -15,8 +15,12 @@ export const useNoticesStore = defineStore('notices', () => {
 
   /** Bumped by reset(); a list fetched for a previous account is discarded. */
   let generation = 0
-  /** Only the latest list read may write (a retry can overlap the shell's first read). */
-  let loadSeq = 0
+  /**
+   * The read in flight. A second load() while one runs (the shell and /notices both read on first open) joins it,
+   * so every caller continues with the list that is actually written. Mark-read writes issued meanwhile are kept
+   * by readHere, so joining an earlier read never brings a notice back.
+   */
+  let inflight: { gen: number; promise: Promise<void> } | null = null
   /**
    * Notices marked read in this session (the write in flight or confirmed), with the time used locally. A list
    * read that was issued before the write landed still says unread; these stay read whatever order the answers
@@ -28,24 +32,31 @@ export const useNoticesStore = defineStore('notices', () => {
     return list.map((a) => (!a.read_at && readHere.has(a.id) ? { ...a, read_at: readHere.get(a.id)! } : a))
   }
 
-  async function load(): Promise<void> {
+  function load(): Promise<void> {
+    if (inflight && inflight.gen === generation) return inflight.promise
     const issuedIn = generation
-    const seq = ++loadSeq
-    try {
-      const list = await announcementsApi.list()
-      if (issuedIn !== generation || seq !== loadSeq) return
-      items.value = withLocalReads(list)
-      failed.value = false
-    } catch (e) {
-      if (issuedIn === generation && seq === loadSeq) failed.value = true
-      throw e
-    } finally {
-      if (issuedIn === generation && seq === loadSeq) loaded.value = true
-    }
+    let promise: Promise<void> | null = null
+    promise = (async () => {
+      try {
+        const list = await announcementsApi.list()
+        if (issuedIn !== generation) return
+        items.value = withLocalReads(list)
+        failed.value = false
+      } catch (e) {
+        if (issuedIn === generation) failed.value = true
+        throw e
+      } finally {
+        if (issuedIn === generation) loaded.value = true
+        if (inflight?.promise === promise) inflight = null
+      }
+    })()
+    inflight = { gen: issuedIn, promise }
+    return promise
   }
 
   function reset(): void {
     generation++
+    inflight = null
     items.value = []
     loaded.value = false
     failed.value = false

@@ -53,12 +53,13 @@ const blocker = computed(() => {
 let seq = 0
 async function load(p = page.value): Promise<void> {
   const mine = ++seq
-  failed.value = false
   try {
     const res = await invitesApi.overview(p, PAGE_SIZE)
     if (mine !== seq) return
     data.value = res
     page.value = res.pagination?.page || p
+    // Cleared only by an answer: while a retry is pending the counts on hand stay "—" (they may be out of date).
+    failed.value = false
   } catch {
     if (mine === seq) failed.value = true
   } finally {
@@ -177,7 +178,7 @@ function statusTag(c: UserInviteCode): { cls: string; text: string } {
             <span class="tag shrink-0" :class="statusTag(c).cls">{{ statusTag(c).text }}</span>
             <code class="min-w-0 truncate font-mono text-xs" :class="c.status === 'unused' ? 'text-ink' : 'text-ink-3 line-through decoration-ink-3/40'">{{ c.code }}</code>
           </div>
-          <div class="text-xs text-ink-3">
+          <div class="min-w-0 text-xs text-ink-3 wrap-anywhere">
             <template v-if="c.status === 'used' && c.invitee_email">{{ t('invites.usedBy', { email: c.invitee_email }) }} · {{ shortTime(c.used_at, intlLocale()) }}</template>
             <template v-else>{{ t('invites.createdAt', { time: shortTime(c.created_at, intlLocale()) }) }}</template>
           </div>

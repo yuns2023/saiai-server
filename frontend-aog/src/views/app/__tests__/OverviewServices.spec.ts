@@ -134,14 +134,14 @@ describe('OverviewView account service lines', () => {
     expect(links(w, 'overview-invites')).toEqual(['/invites'])
   })
 
-  it('an answer without created_this_week gives no count (never "5 left")', async () => {
+  it('an answer without created_this_week says the count is unknown (never "5 left")', async () => {
     const res = invites()
     delete (res as Partial<UserInviteOverview>).created_this_week
     api.invites.overview.mockResolvedValue(res)
     const w = await mountOverview()
     const text = w.find('[data-testid=overview-invites]').text()
-    expect(text).toContain('可以生成邀请码')
-    expect(text).not.toContain('还可生成')
+    expect(text).toContain('近 7 天还可生成 — 个邀请码')
+    expect(text).not.toContain('5 个')
   })
 
   it('without a weekly cap says codes can be generated', async () => {

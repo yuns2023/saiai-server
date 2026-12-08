@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted } from 'vue'
+import { nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { intlLocale } from '@/i18n'
@@ -11,10 +11,19 @@ const { t } = useI18n()
 const route = useRoute()
 const notices = useNoticesStore()
 
-/** What opening the page does; 重试 after a failed read does the same. */
+let gone = false
+onUnmounted(() => {
+  gone = true
+})
+
+/**
+ * What opening the page does; 重试 after a failed read does the same. The store shares one read between the
+ * shell and this page, so the list marked read here is the one on screen. Nothing is marked once the page is left.
+ */
 async function open(): Promise<void> {
   await notices.load().catch(() => undefined)
   await nextTick()
+  if (gone) return
   const anchor = /^#n\d+$/.test(route.hash) ? route.hash.slice(1) : ''
   if (anchor) document.getElementById(anchor)?.scrollIntoView({ block: 'start' })
   // Opening the page counts as reading what is on it.
@@ -49,9 +58,18 @@ onMounted(open)
 </template>
 
 <style scoped>
+.prose-notice {
+  /* A long URL or identifier wraps instead of widening the page at 320 px. */
+  overflow-wrap: anywhere;
+}
 .prose-notice :deep(p) {
   margin: 0.5em 0;
   max-width: 70ch;
+}
+.prose-notice :deep(pre) {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: normal;
 }
 .prose-notice :deep(a) {
   color: var(--blue);

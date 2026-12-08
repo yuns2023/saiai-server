@@ -74,6 +74,22 @@ describe('InvitesView weekly cap', () => {
     expect(w.find('[data-testid=invite-summary]').text()).toContain('未使用 — / 5')
   })
 
+  it('while a retry after a failed read is pending, the counts stay "—"', async () => {
+    const w = await mountView({ max_per_week: 5, created_this_week: 2 })
+    api.overview.mockRejectedValueOnce({ status: 0, code: 'NETWORK' })
+    api.revoke.mockReset()
+    api.create.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await w.findAll('button').find((b) => b.text().includes('生成邀请码'))!.trigger('click')
+    await flushPromises()
+    let answer!: (v: unknown) => void
+    api.overview.mockReturnValueOnce(new Promise((r) => (answer = r)))
+    await w.find('[role=alert] button').trigger('click')
+    expect(w.find('[data-testid=invite-week-left]').text()).toContain('—')
+    answer({ ...base, max_per_week: 5, created_this_week: 3 })
+    await flushPromises()
+    expect(w.find('[data-testid=invite-week-left]').text()).toContain('2 个')
+  })
+
   it('explains a reached weekly cap', async () => {
     const w = await mountView({ max_per_week: 2, created_this_week: 2, weekly_limit_reached: true, can_create: false })
     expect(w.find('[data-testid=invite-week-left]').text()).toContain('0')

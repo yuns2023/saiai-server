@@ -92,17 +92,32 @@ describe('notices store', () => {
     expect(s.banner?.id).toBe(1)
   })
 
-  it('only the latest of two overlapping reads writes', async () => {
+  it('overlapping reads share one request, so both callers continue with the list that was written', async () => {
     const s = useNoticesStore()
     const first = deferred<UserAnnouncement[]>()
     api.list.mockReturnValueOnce(first.promise)
     const a = s.load()
-    api.list.mockResolvedValueOnce([notice(2)])
-    await s.load()
-    first.reject({ status: 0 })
-    await a.catch(() => undefined)
-    expect(s.failed).toBe(false)
+    const b = s.load()
+    expect(api.list).toHaveBeenCalledTimes(1)
+    first.resolve([notice(2)])
+    await Promise.all([a, b])
     expect(s.items.map((n) => n.id)).toEqual([2])
+    api.list.mockResolvedValueOnce([])
+    await s.load()
+    expect(api.list).toHaveBeenCalledTimes(2)
+  })
+
+  it('a read in flight for the previous account is not joined after reset', async () => {
+    const s = useNoticesStore()
+    const old = deferred<UserAnnouncement[]>()
+    api.list.mockReturnValueOnce(old.promise)
+    const a = s.load()
+    s.reset()
+    api.list.mockResolvedValueOnce([notice(5)])
+    await s.load()
+    old.resolve([notice(1)])
+    await a
+    expect(s.items.map((n) => n.id)).toEqual([5])
   })
 
   it('reset forgets the reads of the previous account', async () => {
@@ -135,6 +150,20 @@ describe('NoticesView', () => {
     expect(w.find('[data-testid=notices-error]').exists()).toBe(false)
     expect(w.text()).toContain('Notice 3')
     expect(api.markRead).toHaveBeenCalledWith(3)
+  })
+
+  it('first open of /notices with the shell reading too: the page marks read the list it shows', async () => {
+    const shared = deferred<UserAnnouncement[]>()
+    api.list.mockReturnValueOnce(shared.promise)
+    i18n.global.locale.value = 'zh'
+    const w = mount(NoticesView, { global: { plugins: [i18n] } })
+    // The shell's onMounted runs after the page's (child first) and calls load() too.
+    useNoticesStore().load().catch(() => undefined)
+    shared.resolve([notice(4)])
+    await flushPromises()
+    expect(w.text()).toContain('Notice 4')
+    expect(api.markRead).toHaveBeenCalledWith(4)
+    expect(useNoticesStore().banner).toBeNull()
   })
 
   it('an answered empty list says there are none', async () => {

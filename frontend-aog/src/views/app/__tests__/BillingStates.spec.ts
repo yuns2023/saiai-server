@@ -334,6 +334,105 @@ describe('BillingView "just bought" block follows the purchase list', () => {
   })
 })
 
+describe('BillingView "just bought" block: paging, refusals and final states', () => {
+  async function buy(w: Awaited<ReturnType<typeof mountView>>) {
+    await w.find('[data-testid=purchase-form]').trigger('submit')
+    await w.find('[data-testid=dialog] [data-testid=dialog-confirm]').trigger('click')
+    await flushPromises()
+  }
+  const paged = (items: RedeemPurchase[], page: number): RedeemPurchaseOverview => ({ ...overview(items), pagination: { total: 20, page, page_size: 10, pages: 2 } })
+
+  it('redeeming the bought code while the list shows page 2 still marks the block used', async () => {
+    purchaseApi.purchase.mockResolvedValue(purchaseRow(9, 'unused'))
+    const w = await mountView()
+    purchaseApi.overview.mockResolvedValue(paged([purchaseRow(9, 'unused')], 1))
+    await buy(w)
+    purchaseApi.overview.mockResolvedValue(paged([purchaseRow(1, 'used')], 2))
+    w.find('[data-testid=purchases-section]').findComponent({ name: 'Pager' }).vm.$emit('go', 2)
+    await flushPromises()
+    redeem.redeem.mockResolvedValue({ type: 'balance', value: 10 })
+    await redeemCode(w, purchaseRow(9, 'unused').code)
+    expect(w.find('[data-testid=purchase-done]').attributes('data-status')).toBe('used')
+    expect(w.find('[data-testid=purchase-done-code]').exists()).toBe(false)
+  })
+
+  it('a refused redeem (code used elsewhere) reads the purchase list again and the block follows it', async () => {
+    purchaseApi.purchase.mockResolvedValue(purchaseRow(9, 'unused'))
+    const w = await mountView()
+    purchaseApi.overview.mockResolvedValue(overview([purchaseRow(9, 'unused')]))
+    await buy(w)
+    const reads = purchaseApi.overview.mock.calls.length
+    redeem.redeem.mockRejectedValue({ status: 400, reason: 'REDEEM_CODE_USED', message: 'used' })
+    purchaseApi.overview.mockResolvedValue(overview([purchaseRow(9, 'used')]))
+    await redeemCode(w, purchaseRow(9, 'unused').code)
+    expect(purchaseApi.overview.mock.calls.length).toBeGreaterThan(reads)
+    expect(w.find('[data-testid=purchase-done]').attributes('data-status')).toBe('used')
+  })
+
+  it('a used / revoked block is final: a list read that still says unused does not offer the code again', async () => {
+    purchaseApi.purchase.mockResolvedValue(purchaseRow(9, 'revoked'))
+    const w = await mountView()
+    purchaseApi.overview.mockResolvedValue(overview([purchaseRow(9, 'unused')]))
+    await buy(w)
+    expect(w.find('[data-testid=purchase-done]').attributes('data-status')).toBe('revoked')
+    expect(w.find('[data-testid=purchase-done-code]').exists()).toBe(false)
+  })
+
+  it('the bought code is looked up on page 1 when the list is on another page', async () => {
+    purchaseApi.purchase.mockResolvedValue(purchaseRow(9, 'unused'))
+    const w = await mountView()
+    purchaseApi.overview.mockResolvedValue(paged([purchaseRow(9, 'unused')], 1))
+    await buy(w)
+    purchaseApi.overview.mockImplementation(async (p: number) => (p === 1 ? paged([purchaseRow(9, 'revoked')], 1) : paged([purchaseRow(1, 'used')], 2)))
+    w.find('[data-testid=purchases-section]').findComponent({ name: 'Pager' }).vm.$emit('go', 2)
+    await flushPromises()
+    expect(w.find('[data-testid=purchase-done]').attributes('data-status')).toBe('revoked')
+  })
+
+  it('the field is cleared after a redeem only if it still holds that code', async () => {
+    let answer!: (v: unknown) => void
+    redeem.redeem.mockReturnValueOnce(new Promise((r) => (answer = r)))
+    const w = await mountView()
+    await w.find('#redeem-code').setValue('CODE-A')
+    await w.find('form').trigger('submit')
+    await w.find('#redeem-code').setValue('CODE-B')
+    answer({ type: 'balance', value: 1 })
+    await flushPromises()
+    expect((w.find('#redeem-code').element as HTMLInputElement).value).toBe('CODE-B')
+  })
+})
+
+describe('BillingView deposits and orders', () => {
+  it('deposits: a skeleton until the list answered, never "no deposits" before', async () => {
+    crypto.config.mockResolvedValue(enabledCrypto)
+    crypto.deposits.mockReturnValue(new Promise(() => undefined))
+    const w = await mountView()
+    expect(w.find('[data-testid=crypto-deposits-loading]').exists()).toBe(true)
+    expect(w.text()).not.toContain('还没有稳定币到账')
+  })
+
+  it("orders: an overtaken read's failure is not reported", async () => {
+    pay.getConfig.mockResolvedValue(payOn)
+    pay.listMyOrders.mockResolvedValueOnce({ items: [orderRow(1)], total: 30, page: 1, page_size: 10, pages: 3 })
+    setActivePinia(createPinia())
+    useAuthStore().user = { id: 7, email: 'a@example.com', balance: 100 } as never
+    i18n.global.locale.value = 'zh'
+    const errorHandler = vi.fn()
+    const w = mount(BillingView, { global: { plugins: [i18n], config: { errorHandler }, stubs: { RouterLink: true, Pager: true, ConfirmDialog: DialogStub } } })
+    await flushPromises()
+    const old = deferred<unknown>()
+    pay.listMyOrders.mockReturnValueOnce(old.promise).mockResolvedValueOnce({ items: [orderRow(3)], total: 30, page: 3, page_size: 10, pages: 3 })
+    const pager = w.find('[data-testid=orders-section]').findComponent({ name: 'Pager' })
+    pager.vm.$emit('go', 2)
+    pager.vm.$emit('go', 3)
+    await flushPromises()
+    old.reject({ status: 0, code: 'NETWORK' })
+    await flushPromises()
+    expect(errorHandler).not.toHaveBeenCalled()
+    expect(w.find('[data-testid=orders-section]').text()).toContain('T3')
+  })
+})
+
 describe('BillingView never widens the page', () => {
   it('every ledger table sits in a horizontal scroll container', async () => {
     crypto.config.mockResolvedValue(enabledCrypto)
