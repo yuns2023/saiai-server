@@ -904,7 +904,7 @@ export default {
     code: '授权码',
     codePlaceholder: '粘贴授权码',
     codeNeedsLink: '请先生成授权链接',
-    step3: '名称和代理',
+    step3: '名称、类型和代理',
     displayName: '名称',
     displayNamePlaceholder: '例如：我的 Max 号',
     displayNameHint: '只有你和管理员看得到，最多 64 个字。',

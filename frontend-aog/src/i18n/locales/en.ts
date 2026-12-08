@@ -906,7 +906,7 @@ const en: typeof zh = {
     code: 'Authorisation code',
     codePlaceholder: 'Paste the code',
     codeNeedsLink: 'Generate a link first',
-    step3: 'Name and proxy',
+    step3: 'Name, plan and proxy',
     displayName: 'Name',
     displayNamePlaceholder: 'e.g. My Max account',
     displayNameHint: 'Only you and administrators see it; up to 64 characters.',
