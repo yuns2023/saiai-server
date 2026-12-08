@@ -46,8 +46,7 @@ import {
  * (not loaded or failed; never read as zero). At max_pending no new link can
  * be generated or submitted.
  */
-/** applications: my applications as last read (the receipt follows its entry there once the list has it). */
-const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean; applications?: HostedApplication[] }>()
+const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean }>()
 const emit = defineEmits<{ submitted: [app: HostedApplication]; pendingLimit: []; refresh: [] }>()
 const { t, te } = useI18n()
 const hosted = useHostedStore()
@@ -111,6 +110,7 @@ async function generate(): Promise<void> {
   correlationId.value = ''
   newLinkNeeded.value = false
   receipt.value = null
+  uncertain.value = false
   // The old link is replaced either way; its code must not be reused.
   dropLink()
   code.value = ''
@@ -158,18 +158,25 @@ const newLinkNeeded = ref(false)
 const correlationId = ref('')
 /** The answer of the last successful submission (kept until a new link is generated). */
 const receipt = ref<HostedApplication | null>(null)
-const done = computed(() => receipt.value !== null)
-/** The receipt as the list now knows it (the list is the source of truth once it has the application). */
+/** The store's read generation when that answer arrived: only a list read started after it may replace the receipt. */
+let receiptSeq = 0
+/** The request failed without proving that nothing was stored (network, timeout, 5xx without a code). */
+const uncertain = ref(false)
+const done = computed(() => receipt.value !== null || uncertain.value)
+/** The receipt as my applications now say (only a list read that started after the answer counts). */
 const receiptNow = computed<HostedApplication | null>(() => {
   const r = receipt.value
   if (!r) return null
-  return props.applications?.find((x) => x.id === r.id && !x.result_pending) ?? r
+  if (hosted.appsReadSeq < receiptSeq) return r
+  return hosted.applications.find((x) => x.id === r.id && !x.result_pending) ?? r
 })
+/** Not confirmed yet: offer 刷新状态. */
+const receiptUnknown = computed(() => (receiptNow.value ? receiptNow.value.result_pending === true : uncertain.value))
 /** What the receipt says: activated, waiting for review, another final state, or not confirmed yet. */
 const receiptText = computed(() => {
   const r = receiptNow.value
-  if (!r) return ''
-  if (r.result_pending) return t('onboard.receiptUnknown')
+  if (!r) return uncertain.value ? t('onboard.receiptUncertain') : ''
+  if (r.result_pending) return t('onboard.receiptUnknown', { id: r.id })
   if (r.status === 'approved') return t('onboard.receiptApproved')
   if (r.status === 'pending') return t('onboard.submitted')
   const status = te(`onboard.apps.status_${r.status}`) ? t(`onboard.apps.status_${r.status}`) : r.status
@@ -196,10 +203,18 @@ function uncertainFailure(e: unknown): boolean {
   return code === null || code === 'SELF_ONBOARD_UNAVAILABLE'
 }
 
+/** No answer at all (network error, timeout) or a server error without a code: the outcome is unknown. */
+function noAnswer(e: unknown): boolean {
+  if (onboardErrorCode(e) !== null) return false
+  const status = (e as { status?: unknown } | null)?.status
+  return status === 0 || (typeof status === 'number' && status >= 500)
+}
+
 async function submit(): Promise<void> {
   if (!acknowledged.value || submitting.value || linking.value || pendingFull.value) return
   tried.value = true
   receipt.value = null
+  uncertain.value = false
   if (!linkLive.value || hasProblems.value || !link.value || !planKind.value) return
   // A snapshot of this submission: nothing typed while it is out changes what is sent.
   const body = {
@@ -217,6 +232,8 @@ async function submit(): Promise<void> {
   newLinkNeeded.value = false
   try {
     const app = await hostedApi.submitApplication(body)
+    // Every answer moves the read generation: a list read sent before it cannot replace the receipt.
+    hosted.noteApplicationsChanged()
     if (!alive) {
       outcomeMayHaveChanged()
       return
@@ -231,10 +248,17 @@ async function submit(): Promise<void> {
     riskAccepted.value = false
     acknowledged.value = false
     emit('submitted', app)
+    // After the page noted the answer: reads issued from here on may update the receipt.
+    receiptSeq = hosted.applicationsSeq()
   } catch (e) {
-    if (uncertainFailure(e)) outcomeMayHaveChanged()
+    if (uncertainFailure(e)) {
+      hosted.noteApplicationsChanged()
+      outcomeMayHaveChanged()
+    }
     if (!alive) return
-    error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
+    // Maybe stored (and even approved): say so instead of only an error; the list decides.
+    if (noAnswer(e)) uncertain.value = true
+    else error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
     correlationId.value = onboardCorrelationId(e)
     // The server counted more pending applications than the page knew: refresh the list (and the limit state).
     if (onboardErrorCode(e) === 'SELF_ONBOARD_PENDING_LIMIT') emit('pendingLimit')
@@ -268,7 +292,7 @@ onUnmounted(() => {
       <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ t('onboard.riskBody') }}</p>
       <p v-if="done" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
         {{ receiptText }} {{ t('onboard.riskAgain') }}
-        <button v-if="receiptNow?.result_pending" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
+        <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
       </p>
       <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">{{ t('onboard.pendingFull', { n: config.max_pending }) }}</p>
       <label class="mt-4 flex cursor-pointer items-start gap-2 text-sm">
@@ -288,7 +312,7 @@ onUnmounted(() => {
           <h3 class="text-sm font-semibold"><span class="num text-ink-3">1</span> · {{ t('onboard.step1') }}</h3>
           <div class="min-w-0">
             <p class="text-sm text-ink-2">{{ t('onboard.step1Lead') }}</p>
-            <p v-if="done" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">{{ receiptText }} {{ t('onboard.riskAgain') }}</p>
+            <p v-if="done && !uncertain" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">{{ receiptText }} {{ t('onboard.riskAgain') }}</p>
       <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">
               {{ t('onboard.pendingFull', { n: config.max_pending }) }}
             </p>
@@ -458,7 +482,10 @@ onUnmounted(() => {
                 {{ t('onboard.correlation') }} <span class="font-mono select-all">{{ correlationId }}</span>
               </span>
             </p>
-            <p v-else-if="done" class="mt-3 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">{{ receiptText }}</p>
+            <p v-else-if="done" class="mt-3 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
+              {{ receiptText }}<template v-if="uncertain && newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
+              <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
+            </p>
           </div>
         </li>
       </ol>

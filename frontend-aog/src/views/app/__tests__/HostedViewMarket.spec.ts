@@ -267,14 +267,19 @@ describe('HostedView sharing market', () => {
     expect(blocked.find('[data-testid=hosted-tab-earnings]').exists()).toBe(false)
   })
 
+  it('the share area names the declared kind next to the plan the listing sells under (never derived from it)', async () => {
+    const w = await mountView({ accounts: [account({ claude_plan_kind: 'team_standard' })], views: { 11: view() } })
+    expect(card(w).get('[data-testid=market-plan]').text()).toBe('套餐：Max/Premium · 账号类型：Team Standard')
+  })
+
   it('自用 with one tier: plan name, cooldown rule once on top; 开始共享 asks first and sends {listed:true} without group_id', async () => {
     const win = (key: string, utilization: number | null) => ({ key, utilization, resets_at: null, expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null })
     const w = await mountView({ views: { 11: view({ upstream_windows: [win('five_hour', 41.6), win('seven_day', null)] }) } })
     const block = card(w)
     expect(block.get('[data-testid=market-state]').text()).toBe('自用')
     expect(block.get('[data-testid=market-mode-hint]').text()).toBe('只有你自己的 Key 使用这个号。')
-    // The 套餐 slug reads as a name.
-    expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Max')
+    // The 套餐 slug reads like the card (Max/Premium); an account without a declared kind says 未标注.
+    expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Max/Premium · 账号类型：未标注')
     // The upstream windows are on the account card already: no second 上游用量 line here.
     expect(block.find('[data-testid=market-upstream]').exists()).toBe(false)
     expect(block.text()).not.toContain('上游用量')

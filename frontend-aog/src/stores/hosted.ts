@@ -391,6 +391,8 @@ export const useHostedStore = defineStore('hosted', () => {
   const appsAnswered = ref(false)
   /** Bumped by a local change: a read issued before it cannot undo it. */
   let appsSeq = 0
+  /** The appsSeq value the shown list was read at (a read only lands while appsSeq is still the one it started at). */
+  const appsReadSeq = ref(0)
   /** Bumped whenever an applications read answers (either way). */
   let appsAnswers = 0
 
@@ -412,6 +414,7 @@ export const useHostedStore = defineStore('hosted', () => {
         (list) => {
           if (current()) {
             applications.value = list
+            appsReadSeq.value = issuedSeq
             appsLoaded.value = true
             appsFailed.value = false
             hasApplications.value = list.length > 0
@@ -447,6 +450,16 @@ export const useHostedStore = defineStore('hosted', () => {
     appsSeq++
     applications.value = [a, ...applications.value.filter((x) => x.id !== a.id)]
     hasApplications.value = true
+  }
+
+  /** A change of mine whose result is not known yet: reads issued before it are not taken (the list stays as it is). */
+  function noteApplicationsChanged(): void {
+    appsSeq++
+  }
+
+  /** The current read generation: a list read that lands with appsReadSeq ≥ this value started after now. */
+  function applicationsSeq(): number {
+    return appsSeq
   }
 
   /** Background check: fetches only when due; never rejects. */
@@ -672,5 +685,5 @@ export const useHostedStore = defineStore('hosted', () => {
     payoutOwner = null
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, noteApplicationsChanged, applicationsSeq, appsReadSeq, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

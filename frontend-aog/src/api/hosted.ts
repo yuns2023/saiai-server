@@ -169,6 +169,9 @@ export interface OwnedUsageQuery {
   cursor?: string | null
 }
 
+/** Submitting an application waits longer than the default 30 s (code exchange + automatic approval + read-back). */
+export const SUBMIT_TIMEOUT_MS = 60_000
+
 export const hostedApi = {
   async listOwnedAccounts(): Promise<OwnedAccount[]> {
     const { data } = await api.get<{ items: OwnedAccount[] | null }>('/hosted/owned-accounts')
@@ -197,7 +200,8 @@ export const hostedApi = {
     return data
   },
   async submitApplication(req: SelfOnboardSubmit): Promise<HostedApplication> {
-    const { data } = await api.post<HostedApplication>('/hosted/applications', req)
+    // The server may exchange the code (≤ 20 s), check the proxy and approve automatically (≤ 10 s) before answering.
+    const { data } = await api.post<HostedApplication>('/hosted/applications', req, { timeout: SUBMIT_TIMEOUT_MS })
     return data
   },
   async listApplications(): Promise<HostedApplication[]> {

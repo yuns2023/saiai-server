@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/ent"
@@ -76,8 +77,11 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 
 	now := time.Now()
 	builders := make([]*ent.SettingCreate, 0, len(settings))
-	for key, value := range settings {
-		builders = append(builders, r.client.Setting.Create().SetKey(key).SetValue(value).SetUpdatedAt(now))
+	// Rows are written (and locked) in ascending key order, the order readers
+	// that lock several settings rows use (e.g. the hosted approval), so a
+	// batch save and such a reader never deadlock.
+	for _, key := range sortedSettingKeys(settings) {
+		builders = append(builders, r.client.Setting.Create().SetKey(key).SetValue(settings[key]).SetUpdatedAt(now))
 	}
 	return r.client.Setting.
 		CreateBulk(builders...).
@@ -150,4 +154,15 @@ func updateSettingValueLocked(ctx context.Context, client *ent.Client, key strin
 		return nil
 	}
 	return client.Setting.UpdateOne(current).SetValue(next).SetUpdatedAt(now).Exec(ctx)
+}
+
+// sortedSettingKeys returns the keys in ascending byte order (PostgreSQL's
+// ORDER BY key COLLATE "C").
+func sortedSettingKeys(settings map[string]string) []string {
+	keys := make([]string, 0, len(settings))
+	for k := range settings {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

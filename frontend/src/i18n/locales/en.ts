@@ -3013,6 +3013,7 @@ export default {
         loadFailed: 'Failed to load the account',
         saveFailed: 'Failed to save the account plan',
         saved: 'Account plan saved',
+        conflictReloadFailed: 'Someone else changed the account plan, but the current value could not be read; reload it before saving.',
         errors: {
           ACCOUNT_PLAN_KIND_CONFLICT: 'Someone else changed the account plan; the current value is shown, choose again and save.',
           ACCOUNT_NOT_FOUND: 'The account does not exist or is not a Claude account.'

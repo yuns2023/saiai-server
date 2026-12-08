@@ -26,13 +26,16 @@
         {{ t('admin.accounts.planKind.mismatch', { kind: planKindName(choice), plan: marketPlanForKind(choice), listing: listingPlan }) }}
       </p>
       <p v-else-if="listingUnknown" class="text-xs text-gray-500" data-testid="plan-kind-listing-unknown">{{ t('admin.accounts.planKind.listingUnknown') }}</p>
-      <p v-if="error" role="alert" class="text-sm text-red-600" data-testid="plan-kind-error">{{ error }}</p>
+      <p v-if="error" role="alert" class="text-sm text-red-600" data-testid="plan-kind-error">
+        {{ error }}
+        <button v-if="needsReload" type="button" class="btn btn-secondary btn-sm ml-2" :disabled="busy" data-testid="plan-kind-reload" @click="load">{{ t('market.retry') }}</button>
+      </p>
     </form>
 
     <template #footer>
       <div class="flex justify-end gap-3">
         <button type="button" class="btn btn-secondary" :disabled="busy" @click="close">{{ t('common.cancel') }}</button>
-        <button type="submit" form="plan-kind-form" class="btn btn-primary" :disabled="busy || !loaded || unchanged" data-testid="plan-kind-save">
+        <button type="submit" form="plan-kind-form" class="btn btn-primary" :disabled="busy || !loaded || unchanged || needsReload" data-testid="plan-kind-save">
           {{ busy ? t('common.saving') : t('common.save') }}
         </button>
       </div>
@@ -74,6 +77,8 @@ const choice = ref<string>('')
 /** The listing's plan ('' = no listing); null = unknown (no owner, or the read failed). */
 const listingPlan = ref<string | null>(null)
 const listingUnknown = ref(false)
+/** A conflict whose latest value could not be read: nothing can be saved until it is (it becomes `expected`). */
+const needsReload = ref(false)
 let seq = 0
 
 const options = computed(() => [
@@ -111,6 +116,7 @@ async function load(): Promise<void> {
   loadError.value = ''
   error.value = ''
   loaded.value = false
+  needsReload.value = false
   try {
     const [fresh] = await Promise.all([adminAPI.accounts.getById(a.id), readListingPlan(a, mine)])
     if (mine !== seq) return
@@ -127,7 +133,7 @@ async function load(): Promise<void> {
 
 async function save(): Promise<void> {
   const a = props.account
-  if (!a || !loaded.value || busy.value || unchanged.value) return
+  if (!a || !loaded.value || busy.value || unchanged.value || needsReload.value) return
   const mine = seq
   // This submission's values: nothing picked while it is out changes what is sent.
   const kind = choice.value || null
@@ -144,7 +150,7 @@ async function save(): Promise<void> {
   } catch (err) {
     if (mine !== seq) return
     error.value = errorText(err, t('admin.accounts.planKind.saveFailed'))
-    // Changed by someone else (or unknown): show the stored value again; the admin chooses again.
+    // Changed by someone else: show the stored value; the admin chooses again.
     const reason = (err as { reason?: unknown } | null)?.reason
     if (reason === 'ACCOUNT_PLAN_KIND_CONFLICT') {
       try {
@@ -153,7 +159,10 @@ async function save(): Promise<void> {
         stored.value = fresh.claude_plan_kind ?? null
         emit('updated', a.id, stored.value)
       } catch {
-        // Keep the message; the next save is conditional again.
+        if (mine !== seq) return
+        // The latest value is unknown: say so, and save nothing until it is read.
+        needsReload.value = true
+        error.value = t('admin.accounts.planKind.conflictReloadFailed')
       }
     }
   } finally {

@@ -3090,6 +3090,7 @@ export default {
         loadFailed: '读取账号失败',
         saveFailed: '保存账号类型失败',
         saved: '账号类型已保存',
+        conflictReloadFailed: '账号类型已被其他人修改，但读取最新值失败；请重新读取后再保存。',
         errors: {
           ACCOUNT_PLAN_KIND_CONFLICT: '账号类型已被其他人修改，已显示最新值，请重新选择后保存。',
           ACCOUNT_NOT_FOUND: '账号不存在或不是 Claude 账号。'

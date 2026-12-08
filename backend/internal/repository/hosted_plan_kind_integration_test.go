@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"sync"
 	"testing"
 	"time"
 
@@ -485,5 +486,43 @@ func TestHostedAutoApproveReusedOwnerGroup(t *testing.T) {
 	require.Zero(t, hostedCountRows(t, "SELECT COUNT(*) FROM account_groups WHERE group_id=$1", tier))
 	for _, id := range []int64{res1.AccountID, res2.AccountID} {
 		require.Equal(t, 1, hostedCountRows(t, "SELECT COUNT(*) FROM account_groups WHERE account_id=$1", id), "only the owner group")
+	}
+}
+
+// A batch settings save that writes both switches and automatic approvals run
+// at the same time: they lock the rows in the same order, so neither side
+// fails with a deadlock.
+func TestHostedAutoApproveVersusSettingsSaveNoDeadlock(t *testing.T) {
+	ctx := context.Background()
+	f := newHostedFixture(t)
+	var tiers []int64
+	cleanupMarketRows(t, f, &tiers)
+	setAutoApproveSwitch(t, strPtr("true"))
+	owner := f.user(t)
+	settings := &settingRepository{client: integrationEntClient}
+	for round := 0; round < 3; round++ {
+		app := f.submitKind(t, owner.ID, service.HostedPlanKindPro, hostedAutoProxy)
+		var wg sync.WaitGroup
+		var approveErr error
+		saveErrs := make([]error, 5)
+		wg.Add(1 + len(saveErrs))
+		go func() {
+			defer wg.Done()
+			_, approveErr = f.repo.Approve(ctx, autoParams(app.ID))
+		}()
+		for i := range saveErrs {
+			go func(i int) {
+				defer wg.Done()
+				saveErrs[i] = settings.SetMultiple(ctx, map[string]string{
+					service.SettingKeyHostedSelfOnboardEnabled:            "true",
+					service.SettingKeyHostedSelfOnboardAutoApproveEnabled: "true",
+				})
+			}(i)
+		}
+		wg.Wait()
+		require.NoError(t, approveErr, "round %d", round)
+		for _, err := range saveErrs {
+			require.NoError(t, err, "round %d", round)
+		}
 	}
 }

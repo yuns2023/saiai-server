@@ -11,6 +11,7 @@ vi.mock('@/api', async (importOriginal) => {
 })
 
 import HostedOnboard from '../HostedOnboard.vue'
+import { useHostedStore } from '@/stores/hosted'
 
 const LINK = { session_id: 's-1', auth_url: 'https://claude.ai/oauth/authorize?x=1', expires_at: '' }
 const APP: HostedApplication = {
@@ -494,7 +495,7 @@ describe('HostedOnboard', () => {
   it('never shows the server message text for an unknown failure', async () => {
     const w = await mountForm()
     await generate(w)
-    hosted.submitApplication.mockRejectedValue({ status: 500, message: 'dial tcp 10.1.2.3:1080: refused' })
+    hosted.submitApplication.mockRejectedValue({ status: 400, message: 'dial tcp 10.1.2.3:1080: refused' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
     await pickKind(w)
@@ -502,6 +503,14 @@ describe('HostedOnboard', () => {
     await flushPromises()
     expect(w.get('[data-testid=onboard-error]').text()).not.toContain('10.1.2.3')
     expect(w.get('[data-testid=onboard-error]').text()).toContain('操作失败')
+    // A 5xx without a code may have stored the application: an unconfirmed receipt, never the server text.
+    await generate(w)
+    hosted.submitApplication.mockRejectedValue({ status: 500, message: 'dial tcp 10.1.2.3:1080: refused' })
+    await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.text()).not.toContain('10.1.2.3')
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('提交结果未确认')
   })
 
   it('rejects a malformed code without sending it', async () => {
@@ -619,29 +628,38 @@ describe('HostedOnboard', () => {
     expect(w.find('[data-testid=onboard-done]').exists()).toBe(false)
   })
 
-  it('the receipt follows the application once the list has it (an unknown outcome becomes the real one)', async () => {
+  it('the receipt follows the application once a list read started after the answer has it', async () => {
     const w = await mountForm(config({ auto_approve_enabled: true }))
     await generate(w)
     hosted.submitApplication.mockResolvedValueOnce({ ...APP, id: 9, status: 'pending', result_pending: true })
     await fillAndSubmit(w)
-    expect(w.get('[data-testid=onboard-done]').text()).toContain('自动开通的结果还没确认')
-    await w.setProps({ applications: [{ ...APP, id: 9, status: 'approved', account_id: 31 }] })
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('已提交（申请 #9）。自动开通的结果还没确认')
+    hosted.listApplications.mockResolvedValueOnce([{ ...APP, id: 9, status: 'approved', account_id: 31 }])
+    await useHostedStore().fetchApplications(true)
+    await flushPromises()
     expect(w.get('[data-testid=onboard-done]').text()).toContain('已开通')
     expect(w.find('[data-testid=onboard-refresh]').exists()).toBe(false)
   })
 
-  it('a failure that does not prove nothing was stored asks the page to read again; a definite one does not', async () => {
+  it('no answer (network, timeout): an unconfirmed receipt with 刷新状态 instead of only an error, and a re-read', async () => {
     const w = await mountForm(config({ auto_approve_enabled: true }))
     await generate(w)
-    hosted.submitApplication.mockRejectedValueOnce({ status: 0, message: 'timeout' })
+    hosted.submitApplication.mockRejectedValueOnce({ status: 0, message: 'timeout of 60000ms exceeded' })
     await fillAndSubmit(w)
     expect(w.emitted('refresh')).toHaveLength(1)
+    expect(w.find('[data-testid=onboard-error]').exists()).toBe(false)
+    const done = w.get('[data-testid=onboard-done]')
+    expect(done.text()).toContain('提交结果未确认，请稍后在「我的托管申请」里查看。')
+    await done.get('[data-testid=onboard-refresh]').trigger('click')
+    expect(w.emitted('refresh')).toHaveLength(2)
     await generate(w)
     hosted.submitApplication.mockRejectedValueOnce({ status: 400, reason: 'SELF_ONBOARD_EXCHANGE_FAILED', message: 'x' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('form').trigger('submit')
     await flushPromises()
-    expect(w.emitted('refresh')).toHaveLength(1)
+    expect(w.emitted('refresh')).toHaveLength(2)
+    expect(w.get('[data-testid=onboard-error]').text()).toContain('授权失败')
+    expect(w.find('[data-testid=onboard-done]').exists()).toBe(false)
   })
 
   it('an answer that arrives after the form was closed still makes the lists read again (through the store)', async () => {

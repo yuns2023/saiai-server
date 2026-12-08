@@ -58,7 +58,8 @@ describe('hostedApi', () => {
     expect(http.post).toHaveBeenLastCalledWith('/hosted/applications/auth-url')
     const body = { session_id: 's', code: 'a#b', display_name: 'n', proxy: { protocol: 'socks5h' as const, host: 'h', port: 1 }, plan_kind: 'team_standard' as const }
     await hostedApi.submitApplication(body)
-    expect(http.post).toHaveBeenLastCalledWith('/hosted/applications', body)
+    // Longer than the default 30 s: the server may exchange the code and approve before answering.
+    expect(http.post).toHaveBeenLastCalledWith('/hosted/applications', body, { timeout: 60_000 })
     await hostedApi.cancelApplication(7)
     expect(http.post).toHaveBeenLastCalledWith('/hosted/applications/7/cancel')
     for (const action of ['pause', 'resume', 'withdraw'] as const) {

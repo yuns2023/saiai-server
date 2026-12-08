@@ -586,8 +586,15 @@ func (s *HostedSelfOnboardService) Submit(ctx context.Context, userID int64, in 
 	// The switch is read again now (it may have changed during the exchange)
 	// and once more inside the approval transaction. Nothing here can fail
 	// the submission: the application is stored.
-	if proxyInput != nil && s.autoApproveOn(ctx, cfg) {
-		return s.autoApprove(ctx, app, correlationID), nil
+	if proxyInput != nil {
+		if s.autoApproveOn(ctx, cfg) {
+			return s.autoApprove(ctx, app, correlationID), nil
+		}
+		// The switch was on when the submission started: report the
+		// application as it is now (an administrator may already have acted).
+		if cfg.AutoApproveEnabled {
+			return s.readBackApplication(ctx, app, correlationID), nil
+		}
 	}
 	return app, nil
 }
@@ -638,6 +645,13 @@ func (s *HostedSelfOnboardService) autoApprove(reqCtx context.Context, app *Host
 		zap.String("reason", hostedAutoApproveFallbackReason(ctx, err)),
 		zap.String("correlation_id", correlationID))
 
+	return s.readBackApplication(reqCtx, app, correlationID)
+}
+
+// readBackApplication reads a stored application by id (bounded, not
+// cancelled with the request); when that fails, the stored snapshot is
+// returned with ResultPending set (the applicant's list decides).
+func (s *HostedSelfOnboardService) readBackApplication(reqCtx context.Context, app *HostedApplication, correlationID string) *HostedApplication {
 	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(reqCtx), hostedAutoApproveReadTimeout)
 	defer cancelRead()
 	current, readErr := s.repo.Get(readCtx, app.ID)

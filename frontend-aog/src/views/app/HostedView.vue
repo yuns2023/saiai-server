@@ -404,7 +404,9 @@ function onSubmitted(a: HostedApplication): void {
   // The form (and its receipt) stays on screen while the page reads again, also when 添加新号 was only the default tab.
   wantTab.value = 'add'
   // An answer whose outcome is not confirmed is no list entry: the list read below decides (and the pending count).
-  if (!a.result_pending) hosted.noteApplication(a)
+  // A read sent before the submission must not show the application as still pending either.
+  if (a.result_pending) hosted.noteApplicationsChanged()
+  else hosted.noteApplication(a)
   loadApplications(true)
   refreshAfterSubmit(a.account_id)
 }
@@ -677,7 +679,6 @@ onMounted(() => {
         :config="hosted.onboard"
         :pending-count="pendingCount"
         :pending-loading="!appsLoaded && !appsFailed"
-        :applications="applications"
         @submitted="onSubmitted"
         @refresh="onRefreshSubmitted"
         @pending-limit="loadApplications(true)"

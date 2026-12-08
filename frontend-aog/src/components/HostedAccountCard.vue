@@ -241,7 +241,7 @@ function earningTitle(s: HostedUsageSummary | null): string {
 
     <!-- How it is used: 自用 | 共享 (and the price while shared) -->
     <template v-if="a.current">
-      <HostedMarket v-if="marketView" :view="marketView" :apply="applyMarket" :rank-stale="rankStale" @reload="emit('reloadMarket')" />
+      <HostedMarket v-if="marketView" :view="marketView" :apply="applyMarket" :rank-stale="rankStale" :kind="a.claude_plan_kind" @reload="emit('reloadMarket')" />
       <p v-else-if="marketFailed" class="mt-4 text-sm text-seal" role="alert" :data-testid="`market-error-${a.account_id}`">
         {{ t('market.loadFailed') }}
         <button type="button" class="btn btn-quiet btn-sm" @click="emit('reloadMarket')">{{ t('common.retry') }}</button>

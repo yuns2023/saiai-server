@@ -32,6 +32,7 @@ vi.mock('@/api/market', () => {
 })
 
 import HostedView from '../HostedView.vue'
+import { useHostedStore } from '@/stores/hosted'
 import { hostedRouter } from './hostedTestRouter'
 
 function account(over: Partial<OwnedAccount> = {}): OwnedAccount {
@@ -411,5 +412,47 @@ describe('HostedView self-onboarding', () => {
     await submitForm(w, application({ id: 9, status: 'pending', result_pending: true }))
     expect(w.find('[data-testid=app-9]').exists()).toBe(false)
     expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(false)
+  })
+
+  it('an unknown outcome drops a list read sent before the submission (it cannot show the old pending state)', async () => {
+    const w = await mountView({ config: AUTO, query: { tab: 'add' } })
+    let before: (v: HostedApplication[]) => void = () => undefined
+    hosted.listApplications.mockReturnValueOnce(new Promise<HostedApplication[]>((r) => (before = r)))
+    // A list read sent before the submission (e.g. a background refresh) is still out.
+    void useHostedStore().fetchApplications(true).catch(() => undefined)
+    hosted.listApplications.mockReturnValue(new Promise(() => undefined))
+    await submitForm(w, application({ id: 9, status: 'pending', result_pending: true }))
+    before([application({ id: 9, status: 'pending' })])
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('自动开通的结果还没确认')
+  })
+
+  it('order: an old list read lands (pending) → the answer is unknown → the new read fails ⇒ still unconfirmed', async () => {
+    const w = await mountView({ config: AUTO, query: { tab: 'add' } })
+    // A read sent while the submission is out lands first and already sees the stored row as pending.
+    let old: (v: HostedApplication[]) => void = () => undefined
+    hosted.listApplications.mockReturnValueOnce(new Promise<HostedApplication[]>((r) => (old = r)))
+    void useHostedStore().fetchApplications(true).catch(() => undefined)
+    let answer: (a: HostedApplication) => void = () => undefined
+    hosted.submitApplication.mockReturnValueOnce(new Promise<HostedApplication>((r) => (answer = r)))
+    await acceptRisk(w)
+    hosted.createAuthUrl.mockResolvedValue({ session_id: 's-1', auth_url: 'https://claude.ai/x', expires_at: new Date(Date.now() + 600_000).toISOString() })
+    await w.get('[data-testid=onboard-generate]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
+    await w.get('[data-testid=onboard-name]').setValue('Team 号')
+    await w.get('[data-testid=onboard-kind-team_standard]').setValue(true)
+    await w.get('[data-testid=onboard-proxy-host]').setValue('proxy.example.com')
+    await w.get('[data-testid=onboard-proxy-port]').setValue('1080')
+    await w.get('form').trigger('submit')
+    old([application({ id: 9, status: 'pending' })])
+    await flushPromises()
+    // The answer: stored, outcome unknown; the read after it fails.
+    hosted.listApplications.mockRejectedValue({ status: 500, message: 'x' })
+    answer(application({ id: 9, status: 'pending', result_pending: true }))
+    await flushPromises()
+    const done = w.get('[data-testid=onboard-done]')
+    expect(done.text()).toContain('已提交（申请 #9）。自动开通的结果还没确认')
+    expect(done.find('[data-testid=onboard-refresh]').exists()).toBe(true)
   })
 })

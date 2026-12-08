@@ -242,3 +242,32 @@ func TestHostedAutoApproveSwitchReadAfterStoring(t *testing.T) {
 	require.Len(t, h.repo.approves, 1)
 	require.Equal(t, HostedApplicationStatusApproved, app.Status)
 }
+
+// The switch was on when the submission started and off once it was stored:
+// no automatic approval, and the answer is the application as read back
+// (unknown when that read fails).
+func TestHostedAutoApproveSwitchOffAfterStoringReadsBack(t *testing.T) {
+	for _, readFails := range []bool{false, true} {
+		h := newHostedHarness(t)
+		h.settings.values[SettingKeyHostedSelfOnboardAutoApproveEnabled] = "true"
+		h.svc.oauthClient = &exchangeHook{hostedFakeOAuth: h.oauth, during: func() {
+			h.settings.values[SettingKeyHostedSelfOnboardAutoApproveEnabled] = "false"
+		}}
+		h.repo.getFn = func(_ context.Context, id int64) (*HostedApplication, error) {
+			if readFails {
+				return nil, errors.New("database unavailable")
+			}
+			return &HostedApplication{ID: id, Status: HostedApplicationStatusRejected}, nil
+		}
+		app, err := h.submitWithProxy(t)
+		require.NoError(t, err)
+		require.Empty(t, h.repo.approves)
+		if readFails {
+			require.True(t, app.ResultPending)
+			require.Equal(t, HostedApplicationStatusPending, app.Status)
+		} else {
+			require.False(t, app.ResultPending)
+			require.Equal(t, HostedApplicationStatusRejected, app.Status, "read back, not the insert snapshot")
+		}
+	}
+}

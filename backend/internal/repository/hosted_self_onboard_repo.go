@@ -388,6 +388,27 @@ func (r *hostedApplicationRepository) SetOwnerAccountState(ctx context.Context, 
 	return state, nil
 }
 
+// lockSettingValuesTx reads settings rows under FOR SHARE, locking them in
+// ascending byte order of the key (COLLATE "C", the order of
+// sortedSettingKeys; LockRows runs above the sort). Missing keys are absent
+// from the map.
+func lockSettingValuesTx(ctx context.Context, q sqlQueryer, keys []string) (map[string]string, error) {
+	rows, err := q.QueryContext(ctx, "SELECT key, value FROM settings WHERE key = ANY($1) ORDER BY key COLLATE \"C\" FOR SHARE", pq.Array(keys))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]string, len(keys))
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
 // SetAccountPlanKind is a field-level conditional update of
 // accounts.claude_plan_kind (see the interface). Nothing else of the account
 // changes (no listing, membership, owner or scheduler state): the kind is a
@@ -468,27 +489,27 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		return nil, service.ErrSelfOnboardInvalidState
 	}
 
-	// Re-read the switch under a share lock: a concurrent settings save
+	// Re-read the switches under a share lock: a concurrent settings save
 	// (row update) waits for this approval, and an approval that started
-	// before "off" was saved cannot create an account after it.
-	var enabled string
-	if err := scanSingleRow(ctx, txc, "SELECT value FROM settings WHERE key = $1 FOR SHARE",
-		[]any{service.SettingKeyHostedSelfOnboardEnabled}, &enabled); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	// before "off" was saved cannot create an account after it. One
+	// statement, rows locked in key order — the order the batch settings
+	// upsert writes them in (settingRepository.SetMultiple) — so the two can
+	// never wait on each other in a cycle. A missing row is off.
+	keys := []string{service.SettingKeyHostedSelfOnboardEnabled}
+	if auto {
+		keys = append(keys, service.SettingKeyHostedSelfOnboardAutoApproveEnabled)
+	}
+	switches, err := lockSettingValuesTx(ctx, txc, keys)
+	if err != nil {
 		return nil, err
 	}
-	if enabled != "true" {
+	if switches[service.SettingKeyHostedSelfOnboardEnabled] != "true" {
 		return nil, service.ErrSelfOnboardDisabled
 	}
 	if auto {
-		// The automatic approval's own switch, under a share lock like the
-		// master switch above (a missing row is off), and the user's own
-		// proxy on the locked row: otherwise the application stays pending.
-		var autoEnabled string
-		if err := scanSingleRow(ctx, txc, "SELECT value FROM settings WHERE key = $1 FOR SHARE",
-			[]any{service.SettingKeyHostedSelfOnboardAutoApproveEnabled}, &autoEnabled); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if autoEnabled != "true" {
+		// The automatic approval's own switch and the user's own proxy on the
+		// locked row: otherwise the application stays pending.
+		if switches[service.SettingKeyHostedSelfOnboardAutoApproveEnabled] != "true" {
 			return nil, service.ErrSelfOnboardAutoApproveOff.WithMetadata(map[string]string{"detail": "switch_off"})
 		}
 		if !app.HasProxy() {
