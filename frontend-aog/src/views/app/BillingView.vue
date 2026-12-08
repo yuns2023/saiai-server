@@ -66,17 +66,28 @@ async function redeem(): Promise<void> {
     // An unanswered redeem may have been credited (and REDEEM_CODE_LOCKED is one in progress): read balance and
     // history again; when the history cannot be read either, say so instead of leaving a list to "check".
     if (!isRejected(e) || errorReason(e) === 'REDEEM_CODE_LOCKED') {
+      // No definite answer for the code just bought here: stop offering it until a read after this says.
+      if (bought.value?.code === value) pauseBought(bought.value.id)
       const shown = redeemError.value
-      const [, hist] = await Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs()])
+      // The code may be one bought here: its row (and the "just bought" block) is read again too.
+      const [, hist] = await Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs(), loadPurchases()])
       if (hist.status === 'fulfilled' && !hist.value && redeemError.value === shown) redeemError.value = `${shown}${t('billing.recheckFailed')}`
+    } else {
+      // A refusal writes nothing, but it can say a code bought here is already used elsewhere: read that list again.
+      await loadPurchases()
     }
     return
   }
-  code.value = ''
+  // Only clear the field if it still holds the code just redeemed (it may have been edited while waiting).
+  if (code.value.trim() === value) code.value = ''
   credited.value = { text: redeemSummary(res.type, res.value), at: new Date().toISOString() }
   redeeming.value = false
+  // The code just bought here is now used, whatever page the purchase list shows.
+  if (bought.value && bought.value.code === value && bought.value.status === 'unused') {
+    bought.value = { ...bought.value, status: 'used', used_at: new Date().toISOString() }
+  }
   // The code is already credited; a failed refresh only means stale numbers.
-  await Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs()])
+  await Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs(), loadPurchases()])
 }
 
 function redeemSummary(type: string, value: number): string {
@@ -148,16 +159,32 @@ function historyValue(h: RedeemHistoryItem): string {
   if (h.type === 'invitation') return '—'
   if (h.type === 'balance') return money(h.value)
   if (h.type === 'concurrency') return `+${h.value}`
-  if (h.type === 'subscription') return `${h.group?.name ?? ''} · ${t('billing.days', { n: h.validity_days ?? 0 })}`
+  if (h.type === 'subscription') return `${h.group?.name ?? ''} · ${t('billing.days', { n: h.validity_days ?? '—' })}`
   return String(h.value)
 }
 
-/** Reads the redeem history; a failed read keeps the last list (never turns it into "no records"). */
+/** Not read yet (skeleton), read, or the last read failed (failed line with retry, never "no records"). */
+const historyState = ref<'loading' | 'ok' | 'failed'>('loading')
+/** Only the latest history read may write (a read issued before a redeem must not land after the refresh). */
+let historySeq = 0
+
+/**
+ * Reads the redeem history. False only when this, the latest read, failed; a read overtaken by a newer one
+ * leaves the verdict to that one.
+ */
 async function loadHistory(): Promise<boolean> {
+  const seq = ++historySeq
+  // A retry after a failure shows the skeleton; a refresh of a list on screen keeps it until the answer.
+  if (historyState.value === 'failed') historyState.value = 'loading'
   try {
-    history.value = await redeemApi.history()
+    const list = await redeemApi.history()
+    if (seq !== historySeq) return true
+    history.value = list ?? []
+    historyState.value = 'ok'
     return true
   } catch {
+    if (seq !== historySeq) return true
+    historyState.value = 'failed'
     return false
   }
 }
@@ -177,6 +204,8 @@ const orders = ref<PaymentOrder[]>([])
 const ordersPage = ref(1)
 const ordersPages = ref(1)
 const ordersTotal = ref(0)
+/** The latest order-list read failed: the section says so with 重试 (never "no orders"). */
+const ordersFailed = ref(false)
 const loadingPay = ref(true)
 const payLoadFailed = ref(false)
 let poll: number | undefined
@@ -238,16 +267,39 @@ function validity(p: SubscriptionPlan): string {
   return t(`billing.validity_${p.validity_unit}`, { n: p.validity_days })
 }
 
+/** Pager / 重试: a failure is shown in the orders section, never thrown at the click handler. */
+function goOrders(p?: number): void {
+  void loadOrders(p ?? ordersWanted).catch(() => undefined)
+}
+
 /** Only the latest order-list read may write (a check after an unanswered order must not lose to an older read). */
 let ordersSeq = 0
+/** The page last asked for: 重试 after a failed page change retries that page, not the last one shown. */
+let ordersWanted = 1
 async function loadOrders(p = ordersPage.value): Promise<void> {
   const seq = ++ordersSeq
-  const res = await paymentAPI.listMyOrders(p, 10)
+  ordersWanted = p
+  let res
+  try {
+    res = await paymentAPI.listMyOrders(p, 10)
+  } catch (e) {
+    // An overtaken read's failure is not news: the newer read decides (and reports its own failure).
+    if (seq !== ordersSeq) return
+    ordersFailed.value = true
+    throw e
+  }
   if (seq !== ordersSeq) return
+  ordersFailed.value = false
   orders.value = res.items ?? []
   ordersPage.value = res.page || p
   ordersPages.value = res.pages || 1
   ordersTotal.value = res.total || 0
+  // A return notice that a later read can answer: the order is listed now.
+  const pendingNo = returnFailed.value || returnMissing.value
+  if (pendingNo && orders.value.some((o) => o.out_trade_no === pendingNo)) {
+    returnFailed.value = ''
+    returnMissing.value = ''
+  }
 }
 
 let pollInFlight = false
@@ -344,28 +396,48 @@ async function cancelOrder(): Promise<void> {
   }
 }
 
+/** Back from the payment provider: the order was looked for and is not there. */
 const returnMissing = ref('')
+/** Back from the payment provider, but the order records could not be read: not known, never "not found". */
+const returnFailed = ref('')
 
-/** Look for a returning order beyond the first page of history (bounded). */
-async function findOrder(tradeNo: string): Promise<PaymentOrder | null> {
+/** Look for a returning order beyond the first page of history (bounded); `failed` when a read did not answer. */
+async function findOrder(tradeNo: string): Promise<{ order: PaymentOrder | null; failed: boolean }> {
   const hit = orders.value.find((o) => o.out_trade_no === tradeNo)
-  if (hit) return hit
+  if (hit) return { order: hit, failed: false }
   for (let p = 1; p <= 5; p++) {
     try {
       const res = await paymentAPI.listMyOrders(p, 50)
       const found = (res.items ?? []).find((o) => o.out_trade_no === tradeNo)
-      if (found) return found
+      if (found) return { order: found, failed: false }
       if (p >= (res.pages || 1)) break
     } catch {
-      break
+      return { order: null, failed: true }
     }
   }
-  return null
+  return { order: null, failed: false }
+}
+
+/** Shows the returning order, or says it is missing / could not be read (重试 runs this again). */
+async function lookUpReturn(tradeNo: string): Promise<void> {
+  const { order: back, failed } = await findOrder(tradeNo)
+  returnFailed.value = failed ? tradeNo : ''
+  returnMissing.value = !back && !failed ? tradeNo : ''
+  if (!back) return
+  await showOrder(back)
+  if (!orderLive.value) await check()
+  const { out_trade_no: _consumed, trade_no: _t, trade_status: _s, sign: _sig, sign_type: _st, ...rest } = route.query
+  router.replace({ query: rest })
 }
 
 /* ---------- Subscriptions ---------- */
 const subs = ref<SubscriptionSummary | null>(null)
-/** "$used / $limit"; no limit configured → just the amount used. */
+const subsFailed = ref(false)
+/**
+ * "$used / $limit"; no limit configured → just the amount used. An absent used amount is $0.00 on purpose: the
+ * server tags every *_used_usd `omitempty` (backend/internal/handler/subscription_handler.go), so it leaves out
+ * exactly the zeros and an absent value cannot mean "unknown" there.
+ */
 function usedOf(used: number | undefined, limit: number | undefined): string {
   const u = money(used ?? 0)
   return limit ? `${u} / ${money(limit)}` : u
@@ -376,8 +448,20 @@ function daysLeft(iso: string | undefined): number | null {
   return Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 86_400_000))
 }
 
+/** Only the latest summary read may write (a read issued before a redeem / payment must not land last). */
+let subsSeq = 0
 async function loadSubs(): Promise<void> {
-  subs.value = await subscriptionsApi.summary().catch(() => null)
+  const seq = ++subsSeq
+  try {
+    const res = await subscriptionsApi.summary()
+    if (seq !== subsSeq) return
+    subs.value = res
+    subsFailed.value = false
+  } catch {
+    if (seq !== subsSeq) return
+    // Unknown is not "no subscription": the section says the read failed instead of disappearing.
+    subsFailed.value = true
+  }
 }
 
 async function loadPayment(): Promise<void> {
@@ -390,22 +474,13 @@ async function loadPayment(): Promise<void> {
     methodId.value = usableMethods.value[0]?.id ?? ''
     amount.value = Math.min(Math.max(50, res.config.min_amount), res.config.max_amount)
     if (res.config.enabled) {
-      const [ps] = await Promise.all([paymentAPI.listPlans(), loadOrders(1)])
+      // A failed order list shows in its own section (failed + 重试); it does not fail the payment form.
+      const [ps] = await Promise.all([paymentAPI.listPlans(), loadOrders(1).catch(() => undefined)])
       plans.value = (ps ?? []).filter((p) => p.for_sale)
       planId.value = plans.value[0]?.id ?? null
       // Returning from the payment provider (/purchase?out_trade_no=…).
       const tradeNo = typeof route.query.out_trade_no === 'string' ? route.query.out_trade_no.trim() : ''
-      if (tradeNo) {
-        const back = await findOrder(tradeNo)
-        if (back) {
-          await showOrder(back)
-          if (!orderLive.value) await check()
-          const { out_trade_no: _consumed, trade_no: _t, trade_status: _s, sign: _sig, sign_type: _st, ...rest } = route.query
-          router.replace({ query: rest })
-        } else {
-          returnMissing.value = tradeNo
-        }
-      }
+      if (tradeNo) await lookUpReturn(tradeNo)
     }
   } catch {
     config.value = null
@@ -417,6 +492,8 @@ async function loadPayment(): Promise<void> {
 
 /* ---------- Stablecoin (independent of the native payment switch) ---------- */
 const cryptoConfig = ref<CryptoPayConfig | null>(null)
+/** The config read: pending, answered (on or off), or failed. Only an answer may say stablecoins are not offered. */
+const cryptoState = ref<'loading' | 'ok' | 'failed'>('loading')
 const cryptoNetwork = ref('')
 const cryptoAsset = ref('')
 /** Kept as a string: amounts never go through Number. */
@@ -428,6 +505,8 @@ const depositsPage = ref(1)
 const depositsPages = ref(1)
 const depositsTotal = ref(0)
 const depositsFailed = ref(false)
+/** At least one deposits read answered: before that the list is not known (skeleton, never "no deposits"). */
+const depositsRead = ref(false)
 
 const cryptoEnabled = computed(() => !!cryptoConfig.value?.enabled && cryptoConfig.value.networks.length > 0)
 const cryptoNet = computed(() => cryptoConfig.value?.networks.find((n) => n.network === cryptoNetwork.value) ?? null)
@@ -439,8 +518,16 @@ const cryptoQuick = computed(() => {
   const c = cryptoConfig.value
   return c ? ['10', '50', '100', '200'].filter((v) => normaliseAmount(v, c.min_amount, c.max_amount) !== null) : []
 })
-/** Native payment block: hidden only when it has nothing to offer and stablecoins are on. */
-const showNativePay = computed(() => loadingPay.value || payLoadFailed.value || !!config.value?.enabled || !!externalUrl.value || !cryptoEnabled.value)
+/**
+ * Native payment block: shown when it has something to offer (or is loading / failed). With nothing to offer it
+ * says "no online payment" only once the stablecoin config answered "off"; while that is pending or failed the
+ * stablecoin section speaks instead.
+ */
+const showNativePay = computed(
+  () => loadingPay.value || payLoadFailed.value || !!config.value?.enabled || !!externalUrl.value || (cryptoState.value === 'ok' && !cryptoEnabled.value)
+)
+/** The stablecoin section: the form when offered, else a skeleton / failed line while that is not known. */
+const showCrypto = computed(() => cryptoState.value !== 'ok' || cryptoEnabled.value)
 
 watch(cryptoNet, (n) => {
   if (!n?.assets.some((a) => a.symbol === cryptoAsset.value)) cryptoAsset.value = n?.assets[0]?.symbol ?? ''
@@ -465,14 +552,22 @@ function shortHash(hash: string): string {
   return hash.length > 16 ? `${hash.slice(0, 8)}…${hash.slice(-6)}` : hash
 }
 
+let cryptoSeq = 0
 async function loadCrypto(): Promise<void> {
+  const seq = ++cryptoSeq
+  cryptoState.value = 'loading'
   try {
     const c = await cryptoPayApi.config()
+    if (seq !== cryptoSeq) return
     cryptoConfig.value = c
-    cryptoNetwork.value = c.networks[0]?.network ?? ''
+    cryptoNetwork.value = c.networks?.[0]?.network ?? ''
     if (normaliseAmount(cryptoAmount.value, c.min_amount, c.max_amount) === null) cryptoAmount.value = c.min_amount
+    cryptoState.value = 'ok'
   } catch {
+    if (seq !== cryptoSeq) return
+    // Unknown is not "not offered": the section stays, with the failure and a retry.
     cryptoConfig.value = null
+    cryptoState.value = 'failed'
   }
 }
 
@@ -489,6 +584,7 @@ async function loadDeposits(p = depositsPage.value): Promise<void> {
     depositsPages.value = pageCount(res)
     depositsTotal.value = res.total || 0
     depositsFailed.value = false
+    depositsRead.value = true
   } catch {
     if (seq !== depositsSeq) return
     // Unknown is not "none": show the failure with a retry instead of an empty list.
@@ -610,6 +706,8 @@ const purchaseQuick = computed(() => {
 })
 /** Why the button is off; the server re-checks everything under the account lock. */
 const purchaseBlocker = computed(() => {
+  // The last purchase got no answer: settle it (same request id) before a new one replaces that id.
+  if (outcomeUnknown.value && intent.value) return t('purchase.pendingUnknown')
   const c = purchaseConfig.value
   const v = purchaseAmountValue.value
   if (!c || !v) return ''
@@ -680,6 +778,48 @@ function purchaseErrorText(e: unknown, fallback: string): string {
   }
 }
 
+/**
+ * The "just bought" block takes the listed state of its purchase. Used and revoked are final: a list that still
+ * says unused (read before the change) never turns them back into a code to copy.
+ */
+function reconcileBought(items: RedeemPurchase[]): boolean {
+  const b = bought.value
+  if (!b) return false
+  const listed = items.find((x) => x.id === b.id)
+  if (!listed) return false
+  // Any listed state (unknown included) replaces a non-final one; only a read issued after the last write gets
+  // here (purchasesSeq), so it is never older than what the block shows.
+  if (b.status !== 'used' && b.status !== 'revoked' && listed.status !== b.status) bought.value = listed
+  return true
+}
+
+/**
+ * A redeem or revoke of the just-bought code ended without a definite answer: the block offers no code, copy or
+ * revoke ("结果未确认") until a purchase-list read issued after that write finds the purchase; if that read
+ * fails (or does not find it) the block stays paused with 重试.
+ */
+const pause = ref<{ id: number; state: 'checking' | 'failed' } | null>(null)
+/** The pause is keyed by purchase id, not by the block: hiding the block (or showing it again) does not lift it. */
+const boughtPause = computed(() => (pause.value && bought.value?.id === pause.value.id ? pause.value.state : null))
+function isPaused(id: number | undefined): boolean {
+  return !!pause.value && pause.value.id === id
+}
+function pauseBought(id: number): void {
+  pause.value = { id, state: 'checking' }
+  // Reads already in flight were issued before the write: none of them may settle the pause.
+  purchasesSeq++
+}
+function settleBoughtPause(found: boolean): void {
+  if (pause.value) pause.value = found ? null : { ...pause.value, state: 'failed' }
+}
+function hideBought(): void {
+  bought.value = null
+}
+function retryBoughtCheck(): void {
+  if (pause.value) pause.value = { ...pause.value, state: 'checking' }
+  void loadPurchases()
+}
+
 /** Only the latest list request may write (pagination clicks can overlap). */
 let purchasesSeq = 0
 let purchaseAmountPicked = false
@@ -695,6 +835,30 @@ async function loadPurchases(p = purchasesPage.value): Promise<void> {
     purchasesPages.value = res.pagination?.pages || 1
     purchasesTotal.value = res.pagination?.total || 0
     purchasesFailed.value = false
+    // The "just bought" block follows the list: once its code shows revoked / used there (or a lost answer turned
+    // out unused), it says so instead of offering the code as fresh.
+    reconcileBought(purchases.value)
+    // The purchase to follow: the paused one (even with the block hidden), else a non-final block.
+    const b = bought.value
+    const id = pause.value?.id ?? (b && b.status !== 'used' && b.status !== 'revoked' ? b.id : null)
+    const found = id !== null && purchases.value.some((x) => x.id === id)
+    // Not on this page (the list was paged on): look it up on page 1, where the newest purchase is listed. That
+    // read counts only while it is still the latest list read and the same purchase is still followed.
+    if (id !== null && !found && (res.pagination?.page || p) !== 1) {
+      const current = () => seq === purchasesSeq && (pause.value?.id ?? bought.value?.id) === id
+      redeemPurchaseApi
+        .overview(1, PURCHASE_PAGE_SIZE)
+        .then((first) => {
+          if (!current()) return
+          reconcileBought(first.items ?? [])
+          settleBoughtPause((first.items ?? []).some((x) => x.id === id))
+        })
+        .catch(() => {
+          if (current()) settleBoughtPause(false)
+        })
+    } else {
+      settleBoughtPause(found)
+    }
     if (!purchaseAmountPicked && res.config.enabled) {
       purchaseAmountPicked = true
       if (!purchaseAmountValue.value) purchaseAmount.value = String(res.config.min_amount)
@@ -703,12 +867,15 @@ async function loadPurchases(p = purchasesPage.value): Promise<void> {
     if (seq !== purchasesSeq) return
     // Unknown is not "none": show the failure with a retry instead of hiding the section.
     purchasesFailed.value = true
+    settleBoughtPause(false)
   }
 }
 
 function openPurchaseConfirm(): void {
   const v = purchaseAmountValue.value
   if (!v || purchasing.value || purchaseBlocker.value) return
+  // Never replace the request id of a purchase whose outcome is unknown (purchaseBlocker says so too).
+  if (outcomeUnknown.value && intent.value) return
   if (!intent.value || intent.value.amount !== v) {
     intent.value = { id: newRequestId(), amount: v }
     outcomeUnknown.value = false
@@ -720,6 +887,7 @@ function openPurchaseConfirm(): void {
 async function confirmPurchase(): Promise<void> {
   const current = intent.value
   if (!current || purchasing.value) return
+  const wasUnknown = outcomeUnknown.value
   purchasing.value = true
   try {
     const res = await redeemPurchaseApi.purchase(current.amount, current.id)
@@ -740,8 +908,9 @@ async function confirmPurchase(): Promise<void> {
       else outcomeUnknown.value = false
       purchaseError.value = purchaseErrorText(e, t('purchase.failed'))
     }
-    // Only a definite conflict drops the request id; an unanswered attempt keeps it for the same-id retry.
-    if (isRejected(e) && (e as Partial<ApiError>)?.reason === 'REDEEM_PURCHASE_REQUEST_CONFLICT') intent.value = null
+    // Only a definite conflict on a first attempt drops the request id; an unanswered attempt keeps it for the
+    // same-id retry, and a conflict on that retry keeps it too (the original is still unknown: no new id).
+    if (isRejected(e) && (e as Partial<ApiError>)?.reason === 'REDEEM_PURCHASE_REQUEST_CONFLICT' && !wasUnknown) intent.value = null
   } finally {
     confirmOpen.value = false
     purchasing.value = false
@@ -754,13 +923,21 @@ async function confirmPurchase(): Promise<void> {
 async function confirmRevoke(): Promise<void> {
   const p = toRevoke.value
   if (!p || revoking.value) return
+  // The dialog may have been opened before a redeem / revoke of this code became unconfirmed: refuse at submit.
+  if (isPaused(p.id)) {
+    app.notify('info', t('purchase.boughtUnsure'))
+    toRevoke.value = null
+    return
+  }
   revoking.value = true
   try {
     await redeemPurchaseApi.revoke(p.id)
     app.notify('ok', t('purchase.revoked', { amount: money(p.amount) }))
     if (bought.value?.id === p.id) bought.value = null
+    if (isPaused(p.id)) pause.value = null
   } catch (e) {
     app.notify('error', isRejected(e) ? purchaseErrorText(e, t('purchase.revokeFailed')) : t('purchase.revokeUnknown'))
+    if (!isRejected(e) && bought.value?.id === p.id) pauseBought(p.id)
   } finally {
     toRevoke.value = null
     revoking.value = false
@@ -787,9 +964,10 @@ onUnmounted(() => {
     <h1 id="billing-title" class="text-lg font-semibold tracking-tight">{{ t('billing.title') }}</h1>
 
     <div class="rule-double mt-5 flex flex-wrap items-end justify-between gap-6 pb-5">
-      <div>
+      <!-- A very large balance wraps at 320 px instead of widening the page (never truncated: it is money). -->
+      <div class="min-w-0 max-w-full">
         <div class="label">{{ t('overview.balance') }}</div>
-        <div class="num mt-1 text-figure font-semibold leading-none tracking-tight">{{ money(auth.user?.balance) }}</div>
+        <div class="num mt-1 text-figure font-semibold leading-none tracking-tight wrap-anywhere" data-testid="billing-balance">{{ money(auth.user?.balance) }}</div>
       </div>
       <Transition name="fade">
         <div v-if="credited" class="flex items-center gap-4" role="status">
@@ -802,11 +980,11 @@ onUnmounted(() => {
     <p v-if="app.communityUrl" class="mt-4 inline-block border border-rule bg-blue-wash px-3.5 py-2 text-sm text-ink"><CommunityLink kind="topup" /></p>
 
     <div class="mt-8 grid gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-      <!-- Redeem -->
-      <section aria-labelledby="redeem-title">
+      <!-- Redeem (min-w-0: a grid item never grows past its column) -->
+      <section class="min-w-0" aria-labelledby="redeem-title">
         <h2 id="redeem-title" class="text-md font-semibold">{{ t('billing.redeemTitle') }}</h2>
         <p class="mt-1 text-sm text-ink-2">{{ t('billing.redeemLead') }}</p>
-        <form class="mt-4 flex gap-2" novalidate @submit.prevent="redeem">
+        <form class="mt-4 flex min-w-0 gap-2" novalidate @submit.prevent="redeem">
           <label class="sr-only" for="redeem-code">{{ t('billing.redeemCode') }}</label>
           <input
             id="redeem-code"
@@ -822,32 +1000,50 @@ onUnmounted(() => {
         <p v-if="redeemError" class="mt-2 text-sm text-seal" role="alert">{{ redeemError }}</p>
 
         <h3 class="mt-8 text-sm font-medium">{{ t('billing.redeemHistory') }}</h3>
-        <p v-if="!history.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('billing.noRedeem') }}</p>
-        <table v-else class="ledger mt-2">
-          <thead>
-            <tr>
-              <th>{{ t('billing.when') }}</th>
-              <th>{{ t('billing.code') }}</th>
-              <th class="amount">{{ t('billing.value') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="h in history.slice(0, 8)" :key="h.id">
-              <td class="num whitespace-nowrap text-ink-2">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</td>
-              <td v-if="historyRecordLabel(h)" class="text-sm" data-testid="history-record">{{ historyRecordLabel(h) }}</td>
-              <td v-else class="max-w-[9rem] truncate font-mono text-xs leading-5">{{ h.code }}</td>
-              <td class="amount num">{{ historyValue(h) }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div v-if="historyState === 'loading'" class="mt-2 space-y-2" data-testid="redeem-history-loading"><div class="skeleton h-8" /><div class="skeleton h-8" /></div>
+        <p v-else-if="historyState === 'failed'" class="mt-2 border-t border-rule-strong py-4 text-sm text-seal" role="alert" data-testid="redeem-history-error">
+          {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadHistory">{{ t('common.retry') }}</button>
+        </p>
+        <p v-else-if="!history.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="redeem-history-empty">{{ t('billing.noRedeem') }}</p>
+        <!-- The scroll container never widens the page (the form above stays in view at 320 px). `relative` makes it
+             the containing block of absolutely positioned children (the sr-only header text), so they are clipped
+             with the table instead of sticking out past the page edge. Below sm the time moves under the
+             code, so the amount stays in view on a phone. -->
+        <div v-else class="relative overflow-x-auto">
+          <table class="ledger mt-2" data-testid="redeem-history">
+            <thead>
+              <tr>
+                <th class="hidden sm:table-cell">{{ t('billing.when') }}</th>
+                <!-- The hidden time column stays :first-child below sm, so drop the indent here. -->
+                <th class="max-sm:!pl-0">{{ t('billing.code') }}</th>
+                <th class="amount">{{ t('billing.value') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="h in history.slice(0, 8)" :key="h.id">
+                <td class="num hidden whitespace-nowrap text-ink-2 sm:table-cell">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</td>
+                <td class="min-w-0 max-sm:!pl-0">
+                  <span v-if="historyRecordLabel(h)" class="text-sm" data-testid="history-record">{{ historyRecordLabel(h) }}</span>
+                  <span v-else class="block max-w-[9rem] truncate font-mono text-xs leading-5">{{ h.code }}</span>
+                  <span class="num mt-0.5 block whitespace-nowrap text-xs text-ink-3 sm:hidden">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</span>
+                </td>
+                <td class="amount num">{{ historyValue(h) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
-      <div class="space-y-12">
+      <div class="min-w-0 space-y-12">
         <!-- Pay -->
         <section v-if="showNativePay" aria-labelledby="pay-title">
           <h2 id="pay-title" class="text-md font-semibold">{{ t('billing.payTitle') }}</h2>
-          <p v-if="returnMissing" class="mt-3 rounded border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn" role="status">
+          <p v-if="returnMissing" class="mt-3 rounded border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn wrap-anywhere" role="status">
             {{ t('billing.returnMissing', { no: returnMissing }) }}
+          </p>
+          <p v-if="returnFailed" class="mt-3 text-sm text-seal wrap-anywhere" role="alert" data-testid="return-failed">
+            {{ t('billing.returnFailed', { no: returnFailed }) }}
+            <button type="button" class="btn btn-quiet btn-sm" @click="lookUpReturn(returnFailed)">{{ t('common.retry') }}</button>
           </p>
 
           <div v-if="loadingPay" class="mt-4 space-y-3"><div class="skeleton h-10" /><div class="skeleton h-10" /></div>
@@ -913,14 +1109,14 @@ onUnmounted(() => {
                 <label class="flex cursor-pointer items-start gap-3 py-3">
                   <input v-model="planId" type="radio" name="plan" :value="p.id" class="mt-1 accent-[var(--blue)]" />
                   <span class="min-w-0 flex-1">
-                    <span class="flex items-baseline justify-between gap-3">
-                      <span class="font-medium">{{ p.name }}</span>
-                      <span class="num">
+                    <span class="flex flex-wrap items-baseline justify-between gap-x-3">
+                      <span class="min-w-0 font-medium wrap-anywhere">{{ p.name }}</span>
+                      <span class="num min-w-0 wrap-anywhere">
                         <s v-if="p.original_price && p.original_price > p.price" class="mr-1.5 text-xs text-ink-3">{{ currency(p.original_price, p.currency, intlLocale()) }}</s>
                         {{ currency(p.price, p.currency, intlLocale()) }}
                       </span>
                     </span>
-                    <span class="mt-0.5 block text-xs text-ink-3">{{ validity(p) }}<template v-if="p.description"> · {{ p.description }}</template></span>
+                    <span class="mt-0.5 block text-xs text-ink-3 wrap-anywhere">{{ validity(p) }}<template v-if="p.description"> · {{ p.description }}</template></span>
                   </span>
                 </label>
               </li>
@@ -953,7 +1149,7 @@ onUnmounted(() => {
             <!-- Active order -->
             <div v-if="order" class="mt-6 border border-rule p-4">
               <div class="flex items-baseline justify-between gap-3 text-sm">
-                <span class="text-ink-2">{{ t('billing.order') }} <span class="num font-mono text-xs">{{ order.out_trade_no || `#${order.id}` }}</span></span>
+                <span class="min-w-0 text-ink-2 wrap-anywhere">{{ t('billing.order') }} <span class="num font-mono text-xs">{{ order.out_trade_no || `#${order.id}` }}</span></span>
                 <span class="tag" :class="statusTag(order.status)">{{ t(`billing.status_${order.status}`) }}</span>
               </div>
               <div v-if="orderLive" class="mt-4 flex flex-col items-center gap-3 text-center">
@@ -976,99 +1172,105 @@ onUnmounted(() => {
         </section>
 
         <!-- Stablecoin -->
-        <section v-if="cryptoEnabled && cryptoConfig" aria-labelledby="crypto-title" data-testid="crypto-topup">
+        <section v-if="showCrypto" aria-labelledby="crypto-title" data-testid="crypto-topup" :data-state="cryptoState">
           <h2 id="crypto-title" class="text-md font-semibold">{{ t('crypto.title') }}</h2>
-          <p class="mt-1 text-sm text-ink-2">{{ t('crypto.lead') }}</p>
-          <form class="mt-4" novalidate @submit.prevent="createCryptoOrder">
-            <span class="label">{{ t('crypto.network') }}</span>
-            <div role="group" class="mt-1 flex rounded border border-rule p-0.5" :aria-label="t('crypto.network')">
-              <button
-                v-for="n in cryptoConfig.networks"
-                :key="n.network"
-                type="button"
-                class="h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150"
-                :class="cryptoNetwork === n.network ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
-                :aria-pressed="cryptoNetwork === n.network"
-                @click="cryptoNetwork = n.network"
-              >
-                {{ n.label || n.network }}
-              </button>
-            </div>
+          <div v-if="cryptoState === 'loading'" class="mt-4 space-y-3" data-testid="crypto-loading"><div class="skeleton h-10" /><div class="skeleton h-10" /></div>
+          <p v-else-if="cryptoState === 'failed' || !cryptoConfig" class="mt-3 text-sm text-seal" role="alert" data-testid="crypto-config-error">
+            {{ t('crypto.configFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadCrypto">{{ t('common.retry') }}</button>
+          </p>
+          <template v-else>
+            <p class="mt-1 text-sm text-ink-2">{{ t('crypto.lead') }}</p>
+            <form class="mt-4" novalidate @submit.prevent="createCryptoOrder">
+              <span class="label">{{ t('crypto.network') }}</span>
+              <div role="group" class="mt-1 flex rounded border border-rule p-0.5" :aria-label="t('crypto.network')">
+                <button
+                  v-for="n in cryptoConfig.networks"
+                  :key="n.network"
+                  type="button"
+                  class="h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150"
+                  :class="cryptoNetwork === n.network ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
+                  :aria-pressed="cryptoNetwork === n.network"
+                  @click="cryptoNetwork = n.network"
+                >
+                  {{ n.label || n.network }}
+                </button>
+              </div>
 
-            <span class="label mt-4 block">{{ t('crypto.asset') }}</span>
-            <div role="group" class="mt-1 flex rounded border border-rule p-0.5" :aria-label="t('crypto.asset')">
-              <button
-                v-for="a in cryptoNet?.assets ?? []"
-                :key="a.symbol"
-                type="button"
-                class="h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150"
-                :class="cryptoAsset === a.symbol ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
-                :aria-pressed="cryptoAsset === a.symbol"
-                @click="cryptoAsset = a.symbol"
-              >
-                {{ a.symbol }}
-              </button>
-            </div>
+              <span class="label mt-4 block">{{ t('crypto.asset') }}</span>
+              <div role="group" class="mt-1 flex rounded border border-rule p-0.5" :aria-label="t('crypto.asset')">
+                <button
+                  v-for="a in cryptoNet?.assets ?? []"
+                  :key="a.symbol"
+                  type="button"
+                  class="h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150"
+                  :class="cryptoAsset === a.symbol ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
+                  :aria-pressed="cryptoAsset === a.symbol"
+                  @click="cryptoAsset = a.symbol"
+                >
+                  {{ a.symbol }}
+                </button>
+              </div>
 
-            <label class="mt-4 block">
-              <span class="label">{{ t('crypto.amount') }}</span>
-              <input
-                v-model.trim="cryptoAmount"
-                class="field num mt-1"
-                type="text"
-                inputmode="decimal"
-                autocomplete="off"
-                :aria-invalid="!cryptoAmountValue ? 'true' : undefined"
-                data-testid="crypto-amount-input"
-              />
-            </label>
-            <span class="mt-1 block text-xs text-ink-3">{{ t('crypto.amountRange', { min: `$${cryptoConfig.min_amount}`, max: `$${cryptoConfig.max_amount}` }) }}</span>
-            <div v-if="cryptoQuick.length" class="mt-2 flex flex-wrap gap-2">
-              <button
-                v-for="q in cryptoQuick"
-                :key="q"
-                type="button"
-                class="btn btn-sm num"
-                :class="cryptoAmountValue === q ? 'btn-primary' : 'btn-line'"
-                @click="cryptoAmount = q"
-              >
-                ${{ q }}
-              </button>
-            </div>
+              <label class="mt-4 block">
+                <span class="label">{{ t('crypto.amount') }}</span>
+                <input
+                  v-model.trim="cryptoAmount"
+                  class="field num mt-1"
+                  type="text"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  :aria-invalid="!cryptoAmountValue ? 'true' : undefined"
+                  data-testid="crypto-amount-input"
+                />
+              </label>
+              <span class="mt-1 block text-xs text-ink-3">{{ t('crypto.amountRange', { min: `$${cryptoConfig.min_amount}`, max: `$${cryptoConfig.max_amount}` }) }}</span>
+              <div v-if="cryptoQuick.length" class="mt-2 flex flex-wrap gap-2">
+                <button
+                  v-for="q in cryptoQuick"
+                  :key="q"
+                  type="button"
+                  class="btn btn-sm num"
+                  :class="cryptoAmountValue === q ? 'btn-primary' : 'btn-line'"
+                  @click="cryptoAmount = q"
+                >
+                  ${{ q }}
+                </button>
+              </div>
 
-            <button
-              type="submit"
-              class="btn btn-primary mt-5 h-10 w-full"
-              :disabled="cryptoCreating || !cryptoAmountValue || !cryptoAsset"
-              data-testid="crypto-submit"
-            >
-              {{ cryptoCreating ? t('crypto.creating') : t('crypto.submit') }}
-            </button>
-            <p v-if="cryptoError" class="mt-2 text-sm text-seal" role="alert">{{ cryptoError }}</p>
-            <div v-if="cryptoUnknown" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-unknown">
-              <p data-testid="crypto-unknown-text">
-                {{
-                  cryptoUnknown.state === 'found'
-                    ? t('crypto.orderFoundIntro')
-                    : cryptoUnknown.state === 'unread'
-                      ? t('crypto.orderUnknownUnread')
-                      : cryptoUnknown.state === 'none'
-                        ? t('crypto.orderUnknown')
-                        : t('crypto.orderChecking')
-                }}
-              </p>
-              <ul v-if="cryptoUnknown.candidates.length" class="mt-1 space-y-1">
-                <li v-for="c in cryptoUnknown.candidates" :key="c.id" :data-testid="`crypto-candidate-${c.id}`">
-                  <span class="num">{{ t('crypto.orderLine', { id: c.id, amount: c.amount, asset: cryptoUnknown.asset, time: dateTime(c.created_at, intlLocale()) }) }}</span>
-                  <span v-if="!c.sameAmount" class="text-ink-2" data-testid="crypto-candidate-other"> · {{ t('crypto.maybeNotThis') }}</span>
-                  · <RouterLink :to="{ name: 'crypto-checkout', params: { id: String(c.id) } }">{{ t('crypto.openOrder') }}</RouterLink>
-                </li>
-              </ul>
-              <button type="button" class="btn btn-line btn-sm mt-2" :disabled="cryptoUnknown.state === 'checking'" data-testid="crypto-recheck" @click="recheckCryptoOrder">
-                {{ t('crypto.recheck') }}
+              <button
+                type="submit"
+                class="btn btn-primary mt-5 h-10 w-full"
+                :disabled="cryptoCreating || !cryptoAmountValue || !cryptoAsset"
+                data-testid="crypto-submit"
+              >
+                {{ cryptoCreating ? t('crypto.creating') : t('crypto.submit') }}
               </button>
-            </div>
-          </form>
+              <p v-if="cryptoError" class="mt-2 text-sm text-seal" role="alert">{{ cryptoError }}</p>
+              <div v-if="cryptoUnknown" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-unknown">
+                <p data-testid="crypto-unknown-text">
+                  {{
+                    cryptoUnknown.state === 'found'
+                      ? t('crypto.orderFoundIntro')
+                      : cryptoUnknown.state === 'unread'
+                        ? t('crypto.orderUnknownUnread')
+                        : cryptoUnknown.state === 'none'
+                          ? t('crypto.orderUnknown')
+                          : t('crypto.orderChecking')
+                  }}
+                </p>
+                <ul v-if="cryptoUnknown.candidates.length" class="mt-1 space-y-1">
+                  <li v-for="c in cryptoUnknown.candidates" :key="c.id" :data-testid="`crypto-candidate-${c.id}`">
+                    <span class="num">{{ t('crypto.orderLine', { id: c.id, amount: c.amount, asset: cryptoUnknown.asset, time: dateTime(c.created_at, intlLocale()) }) }}</span>
+                    <span v-if="!c.sameAmount" class="text-ink-2" data-testid="crypto-candidate-other"> · {{ t('crypto.maybeNotThis') }}</span>
+                    · <RouterLink :to="{ name: 'crypto-checkout', params: { id: String(c.id) } }">{{ t('crypto.openOrder') }}</RouterLink>
+                  </li>
+                </ul>
+                <button type="button" class="btn btn-line btn-sm mt-2" :disabled="cryptoUnknown.state === 'checking'" data-testid="crypto-recheck" @click="recheckCryptoOrder">
+                  {{ t('crypto.recheck') }}
+                </button>
+              </div>
+            </form>
+          </template>
         </section>
 
         <!-- Buy a redeem code -->
@@ -1133,12 +1335,16 @@ onUnmounted(() => {
           <div v-if="bought" class="mt-6 border-t border-rule-strong pt-4" role="status" data-testid="purchase-done" :data-status="bought.status">
             <div class="flex items-baseline justify-between gap-3">
               <span class="flex items-center gap-2 text-sm font-medium">
-                {{ bought.status === 'unused' ? t('purchase.doneTitle') : t('purchase.doneOtherTitle') }}
-                <span v-if="bought.status !== 'unused'" class="tag" :class="purchaseTag(bought)">{{ t(`purchase.status_${bought.status}`) }}</span>
+                {{ bought.status === 'unused' && !boughtPause ? t('purchase.doneTitle') : t('purchase.doneOtherTitle') }}
+                <span v-if="bought.status !== 'unused' && !boughtPause" class="tag" :class="purchaseTag(bought)">{{ t(`purchase.status_${bought.status}`) }}</span>
               </span>
               <span class="num text-lg font-semibold">{{ money(bought.amount) }}</span>
             </div>
-            <template v-if="bought.status === 'unused'">
+            <p v-if="boughtPause" class="mt-2 text-sm text-warn" data-testid="purchase-done-paused">
+              {{ t('purchase.boughtUnsure') }}
+              <button v-if="boughtPause === 'failed'" type="button" class="btn btn-quiet btn-sm" @click="retryBoughtCheck">{{ t('common.retry') }}</button>
+            </p>
+            <template v-else-if="bought.status === 'unused'">
               <div class="mt-3 flex items-center gap-2 rounded bg-shell px-3 py-2">
                 <code class="min-w-0 flex-1 break-all font-mono text-sm" data-testid="purchase-done-code">{{ bought.code }}</code>
                 <CopyButton :value="bought.code" small />
@@ -1148,40 +1354,45 @@ onUnmounted(() => {
             <p v-else class="mt-2 text-sm" :class="bought.status === 'unknown' ? 'text-warn' : 'text-ink-2'" data-testid="purchase-done-state">
               {{ boughtStateText(bought) }}
             </p>
-            <button type="button" class="btn btn-quiet btn-sm mt-1 -ml-2" @click="bought = null">{{ t('purchase.doneHide') }}</button>
+            <button type="button" class="btn btn-quiet btn-sm mt-1 -ml-2" @click="hideBought">{{ t('purchase.doneHide') }}</button>
           </div>
         </section>
       </div>
     </div>
 
     <!-- Subscriptions -->
-    <section v-if="subs && subs.subscriptions.length" class="mt-12" aria-labelledby="subs-title">
+    <section v-if="subsFailed || subs?.subscriptions?.length" class="mt-12" aria-labelledby="subs-title" data-testid="subs-section">
       <h2 id="subs-title" class="text-md font-semibold">{{ t('billing.subsTitle') }}</h2>
-      <table class="ledger mt-3">
-        <thead>
-          <tr>
-            <th>{{ t('billing.subGroup') }}</th>
-            <th class="amount">{{ t('billing.sub5h') }}</th>
-            <th class="amount">{{ t('billing.subDaily') }}</th>
-            <th class="amount">{{ t('billing.subWeekly') }}</th>
-            <th class="amount">{{ t('billing.subMonthly') }}</th>
-            <th class="amount">{{ t('billing.subExpires') }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="s in subs.subscriptions" :key="s.id">
-            <td>{{ s.group_name }}</td>
-            <td class="amount num">{{ usedOf(s.five_hour_used_usd, s.five_hour_limit_usd) }}</td>
-            <td class="amount num">{{ usedOf(s.daily_used_usd, s.daily_limit_usd) }}</td>
-            <td class="amount num">{{ usedOf(s.weekly_used_usd, s.weekly_limit_usd) }}</td>
-            <td class="amount num">{{ usedOf(s.monthly_used_usd, s.monthly_limit_usd) }}</td>
-            <td class="amount num text-ink-2">
-              {{ s.expires_at ? dateOnly(s.expires_at, intlLocale()) : '—' }}
-              <span v-if="daysLeft(s.expires_at) != null" class="text-xs text-ink-3">· {{ t('billing.daysLeft', { n: daysLeft(s.expires_at) }) }}</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <p v-if="subsFailed" class="mt-3 border-t border-rule-strong py-4 text-sm text-seal" role="alert" data-testid="subs-error">
+        {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadSubs">{{ t('common.retry') }}</button>
+      </p>
+      <div v-else-if="subs" class="relative overflow-x-auto">
+        <table class="ledger mt-3">
+          <thead>
+            <tr>
+              <th>{{ t('billing.subGroup') }}</th>
+              <th class="amount">{{ t('billing.sub5h') }}</th>
+              <th class="amount">{{ t('billing.subDaily') }}</th>
+              <th class="amount">{{ t('billing.subWeekly') }}</th>
+              <th class="amount">{{ t('billing.subMonthly') }}</th>
+              <th class="amount">{{ t('billing.subExpires') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in subs.subscriptions" :key="s.id">
+              <td>{{ s.group_name }}</td>
+              <td class="amount num">{{ usedOf(s.five_hour_used_usd, s.five_hour_limit_usd) }}</td>
+              <td class="amount num">{{ usedOf(s.daily_used_usd, s.daily_limit_usd) }}</td>
+              <td class="amount num">{{ usedOf(s.weekly_used_usd, s.weekly_limit_usd) }}</td>
+              <td class="amount num">{{ usedOf(s.monthly_used_usd, s.monthly_limit_usd) }}</td>
+              <td class="amount num text-ink-2">
+                {{ s.expires_at ? dateOnly(s.expires_at, intlLocale()) : '—' }}
+                <span v-if="daysLeft(s.expires_at) != null" class="text-xs text-ink-3">· {{ t('billing.daysLeft', { n: daysLeft(s.expires_at) }) }}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <!-- Stablecoin deposits: shown whenever the feature is on or there is history -->
@@ -1190,9 +1401,10 @@ onUnmounted(() => {
       <p v-if="depositsFailed" class="mt-3 border-t border-rule-strong py-4 text-sm text-seal" role="alert" data-testid="crypto-deposits-error">
         {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadDeposits()">{{ t('common.retry') }}</button>
       </p>
+      <div v-else-if="!depositsRead" class="mt-3 space-y-2" data-testid="crypto-deposits-loading"><div class="skeleton h-8" /><div class="skeleton h-8" /></div>
       <p v-else-if="!deposits.length" class="mt-3 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('crypto.noDeposits') }}</p>
       <template v-else>
-        <div class="overflow-x-auto">
+        <div class="relative overflow-x-auto">
           <table class="ledger mt-3">
             <thead>
               <tr>
@@ -1236,50 +1448,53 @@ onUnmounted(() => {
       </p>
       <p v-else-if="!purchases.length" class="mt-3 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('purchase.none') }}</p>
       <template v-else>
-        <table class="ledger mt-3">
-          <thead>
-            <tr>
-              <th class="hidden md:table-cell">{{ t('purchase.when') }}</th>
-              <!-- The hidden time column stays :first-child below md, so drop the indent here. -->
-              <th class="max-md:!pl-0">{{ t('purchase.code') }}</th>
-              <th class="hidden sm:table-cell">{{ t('purchase.status') }}</th>
-              <th class="amount">{{ t('purchase.face') }}</th>
-              <th class="amount"><span class="sr-only">{{ t('purchase.actions') }}</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="p in purchases" :key="p.id" :data-testid="`purchase-row-${p.id}`">
-              <td class="num hidden whitespace-nowrap text-ink-2 md:table-cell">{{ dateTime(p.created_at, intlLocale()) }}</td>
-              <td class="min-w-0 max-md:!pl-0">
-                <code
-                  class="block max-w-[11rem] truncate font-mono text-xs leading-5 sm:max-w-[16rem] lg:max-w-none"
-                  :class="p.status === 'unused' ? 'text-ink' : 'text-ink-3 line-through decoration-ink-3/40'"
-                  :title="p.code"
-                >{{ p.code }}</code>
-                <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-3 sm:hidden">
+        <div class="relative overflow-x-auto">
+          <table class="ledger mt-3">
+            <thead>
+              <tr>
+                <th class="hidden md:table-cell">{{ t('purchase.when') }}</th>
+                <!-- The hidden time column stays :first-child below md, so drop the indent here. -->
+                <th class="max-md:!pl-0">{{ t('purchase.code') }}</th>
+                <th class="hidden sm:table-cell">{{ t('purchase.status') }}</th>
+                <th class="amount">{{ t('purchase.face') }}</th>
+                <th class="amount"><span class="sr-only">{{ t('purchase.actions') }}</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="p in purchases" :key="p.id" :data-testid="`purchase-row-${p.id}`">
+                <td class="num hidden whitespace-nowrap text-ink-2 md:table-cell">{{ dateTime(p.created_at, intlLocale()) }}</td>
+                <td class="min-w-0 max-md:!pl-0">
+                  <code
+                    class="block max-w-[11rem] truncate font-mono text-xs leading-5 sm:max-w-[16rem] lg:max-w-none"
+                    :class="p.status === 'unused' ? 'text-ink' : 'text-ink-3 line-through decoration-ink-3/40'"
+                    :title="p.code"
+                  >{{ p.code }}</code>
+                  <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-3 sm:hidden">
+                    <span class="tag" :class="purchaseTag(p)">{{ t(`purchase.status_${p.status}`) }}</span>
+                    <span class="num whitespace-nowrap">{{ dateTime(p.created_at, intlLocale()) }}</span>
+                  </span>
+                  <span class="mt-0.5 hidden text-xs text-ink-3 sm:block md:hidden num">{{ dateTime(p.created_at, intlLocale()) }}</span>
+                </td>
+                <td class="hidden sm:table-cell">
                   <span class="tag" :class="purchaseTag(p)">{{ t(`purchase.status_${p.status}`) }}</span>
-                  <span class="num whitespace-nowrap">{{ dateTime(p.created_at, intlLocale()) }}</span>
-                </span>
-                <span class="mt-0.5 hidden text-xs text-ink-3 sm:block md:hidden num">{{ dateTime(p.created_at, intlLocale()) }}</span>
-              </td>
-              <td class="hidden sm:table-cell">
-                <span class="tag" :class="purchaseTag(p)">{{ t(`purchase.status_${p.status}`) }}</span>
-                <span v-if="p.status === 'used' && p.used_at" class="num mt-1 block whitespace-nowrap text-xs text-ink-3">{{ t('purchase.usedAt', { time: dateTime(p.used_at, intlLocale()) }) }}</span>
-                <span v-else-if="p.status === 'revoked' && p.revoked_at" class="num mt-1 block whitespace-nowrap text-xs text-ink-3">{{ t('purchase.revokedAt', { time: dateTime(p.revoked_at, intlLocale()) }) }}</span>
-                <span v-else-if="p.status === 'unknown'" class="mt-1 block text-xs text-warn">{{ t('purchase.unknownHint') }}</span>
-              </td>
-              <td class="amount num">{{ money(p.amount) }}</td>
-              <td class="amount">
-                <div v-if="p.status === 'unused'" class="flex flex-col items-end gap-1 sm:flex-row sm:justify-end">
-                  <CopyButton :value="p.code" small />
-                  <button type="button" class="btn btn-quiet btn-sm !text-seal hover:!bg-seal-wash" :data-testid="`purchase-revoke-${p.id}`" @click="toRevoke = p">
-                    {{ t('purchase.revoke') }}
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                  <span v-if="p.status === 'used' && p.used_at" class="num mt-1 block whitespace-nowrap text-xs text-ink-3">{{ t('purchase.usedAt', { time: dateTime(p.used_at, intlLocale()) }) }}</span>
+                  <span v-else-if="p.status === 'revoked' && p.revoked_at" class="num mt-1 block whitespace-nowrap text-xs text-ink-3">{{ t('purchase.revokedAt', { time: dateTime(p.revoked_at, intlLocale()) }) }}</span>
+                  <span v-else-if="p.status === 'unknown'" class="mt-1 block text-xs text-warn">{{ t('purchase.unknownHint') }}</span>
+                </td>
+                <td class="amount num">{{ money(p.amount) }}</td>
+                <td class="amount">
+                  <!-- No copy / revoke for the just-bought code while its last redeem / revoke is unconfirmed. -->
+                <div v-if="p.status === 'unused' && !isPaused(p.id)" class="flex flex-col items-end gap-1 sm:flex-row sm:justify-end">
+                    <CopyButton :value="p.code" small />
+                    <button type="button" class="btn btn-quiet btn-sm !text-seal hover:!bg-seal-wash" :data-testid="`purchase-revoke-${p.id}`" @click="toRevoke = p">
+                      {{ t('purchase.revoke') }}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <Pager :page="purchasesPage" :pages="purchasesPages" :total="purchasesTotal" :busy="revoking" @go="loadPurchases" />
       </template>
     </section>
@@ -1312,18 +1527,24 @@ onUnmounted(() => {
       :confirm-label="t('purchase.revoke')"
       danger
       :busy="revoking"
+      :confirm-disabled="!!toRevoke && isPaused(toRevoke.id)"
       @confirm="confirmRevoke"
       @cancel="toRevoke = null"
     >
       <code v-if="toRevoke" class="mt-3 block break-all rounded bg-shell px-3 py-2 font-mono text-xs">{{ toRevoke.code }}</code>
+      <p v-if="toRevoke && isPaused(toRevoke.id)" class="mt-2 text-sm text-warn" data-testid="revoke-paused">{{ t('purchase.boughtUnsure') }}</p>
     </ConfirmDialog>
 
     <!-- Orders -->
-    <section v-if="config?.enabled" class="mt-12" aria-labelledby="orders-title">
+    <!-- After the payment block finished loading: before that the order list is not read yet (not "no orders"). -->
+    <section v-if="config?.enabled && !loadingPay && !payLoadFailed" class="mt-12" aria-labelledby="orders-title" data-testid="orders-section">
       <h2 id="orders-title" class="text-md font-semibold">{{ t('billing.orders') }}</h2>
-      <p v-if="!orders.length" class="mt-3 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('billing.noOrders') }}</p>
+      <p v-if="ordersFailed" class="mt-3 border-t border-rule-strong py-4 text-sm text-seal" role="alert" data-testid="orders-error">
+        {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="goOrders()">{{ t('common.retry') }}</button>
+      </p>
+      <p v-else-if="!orders.length" class="mt-3 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('billing.noOrders') }}</p>
       <template v-else>
-        <div class="overflow-x-auto">
+        <div class="relative overflow-x-auto">
           <table class="ledger mt-3 min-w-[36rem]">
             <thead>
               <tr>
@@ -1347,7 +1568,7 @@ onUnmounted(() => {
             </tbody>
           </table>
         </div>
-        <Pager :page="ordersPage" :pages="ordersPages" :total="ordersTotal" @go="loadOrders" />
+        <Pager :page="ordersPage" :pages="ordersPages" :total="ordersTotal" @go="goOrders" />
       </template>
     </section>
   </section>

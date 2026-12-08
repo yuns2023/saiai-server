@@ -69,7 +69,9 @@ const inviteLine = computed(() => {
   if (!app.settings?.user_invite_enabled || !d?.enabled) return null
   if (!d.eligible) return { text: t('overview.inviteLocked'), to: '/billing', link: t('overview.inviteTopUp') }
   const view = { to: '/invites', link: t('overview.inviteView') }
-  const weekLeft = d.max_per_week > 0 ? Math.max(0, d.max_per_week - (d.created_this_week || 0)) : null
+  // With a weekly cap but no created_this_week in the answer the count is unknown: "—", never "all left".
+  const created = d.created_this_week
+  const weekLeft = !(d.max_per_week > 0) ? null : typeof created === 'number' && Number.isFinite(created) ? Math.max(0, d.max_per_week - created) : '—'
   if (d.weekly_limit_reached || weekLeft === 0) return { text: t('overview.inviteWeekDone'), ...view }
   if (!d.can_create) return { text: t('overview.inviteBlocked'), ...view }
   const text = weekLeft === null ? t('overview.inviteOpen') : t('overview.inviteWeekLeft', { n: weekLeft })
@@ -92,6 +94,11 @@ async function loadInvites(on: boolean | undefined): Promise<void> {
   invitesPending.value = false
 }
 watch(() => app.settings?.user_invite_enabled, loadInvites, { immediate: true })
+// An invitation code created / revoked elsewhere (any outcome, even after this page opened): read the line again.
+watch(
+  () => app.dataVersion.invites,
+  () => loadInvites(app.settings?.user_invite_enabled)
+)
 
 /** Each load is numbered: an older round that answers late never writes over a newer one. */
 let loadSeq = 0
@@ -121,6 +128,8 @@ async function load(): Promise<void> {
 }
 
 onMounted(load)
+// A key created / changed / deleted elsewhere (any outcome, even after this page opened): read the figures again.
+watch(() => app.dataVersion.keys, load)
 </script>
 
 <template>

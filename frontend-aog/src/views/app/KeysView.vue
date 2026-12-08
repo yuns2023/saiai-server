@@ -400,6 +400,7 @@ async function create(v: KeyFormValue): Promise<void> {
     }
   } finally {
     busy.value = false
+    app.noteDataChanged('keys')
   }
 }
 
@@ -435,6 +436,7 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
     refreshAfterFailedWrite(e)
   } finally {
     busy.value = false
+    app.noteDataChanged('keys')
   }
 }
 
@@ -451,6 +453,8 @@ async function toggle(k: ApiKey): Promise<void> {
     app.notify('error', saveError(e, t('common.saveFailed')))
     // Refused or not, the list is read again: an unanswered change may have been applied.
     void loadKeys().catch(() => undefined)
+  } finally {
+    app.noteDataChanged('keys')
   }
 }
 
@@ -473,6 +477,7 @@ async function confirmDelete(): Promise<void> {
     void loadKeys().catch(() => undefined)
   } finally {
     busy.value = false
+    app.noteDataChanged('keys')
   }
 }
 

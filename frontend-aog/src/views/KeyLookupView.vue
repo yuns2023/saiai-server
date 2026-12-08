@@ -175,6 +175,8 @@ const resalePartial = computed(() => resaleRange.value?.partial === true)
 
 /** null = the answer has no such list (unknown, shown as "—"); [] = none in this period. */
 const resaleModels = computed(() => (Array.isArray(resale.value?.model_stats) ? resale.value!.model_stats! : null))
+/** Normal key: null = the answer has no record list (unknown, "—"); [] = none in this period. */
+const normalRecords = computed(() => (Array.isArray(result.value?.recent_usage?.records) ? result.value!.recent_usage!.records : null))
 const resaleRecords = computed(() => (Array.isArray(resale.value?.recent_usage?.records) ? resale.value!.recent_usage!.records : null))
 
 /** A failed lookup, already said in the user's language. */
@@ -275,8 +277,9 @@ async function lookup(): Promise<void> {
       <p class="mt-2 text-xs text-ink-3">{{ t('lookup.privacy') }}</p>
       <p v-if="error" class="mt-4 text-sm text-seal" role="alert">{{ error }}</p>
 
+      <!-- Phones (320 px): a narrower gap, and a long amount ($14.04359847) wraps inside its cell instead of running past the edge. -->
       <section v-if="result" class="mt-8" aria-live="polite">
-        <dl class="rule-double grid grid-cols-2 gap-x-8 gap-y-4 border-t border-rule-strong py-4 sm:grid-cols-4">
+        <dl class="rule-double grid grid-cols-2 gap-x-4 gap-y-4 border-t border-rule-strong py-4 wrap-anywhere sm:grid-cols-4 sm:gap-x-8">
           <div>
             <dt class="label">{{ t('lookup.status') }}</dt>
             <dd class="mt-0.5"><span class="tag" :class="statusView.cls">{{ statusView.text }}</span></dd>
@@ -295,7 +298,7 @@ async function lookup(): Promise<void> {
             <dd class="num mt-0.5 text-md">{{ count(rangeTotals?.requests, intlLocale()) }}</dd>
           </div>
         </dl>
-        <p v-if="planText || result.expires_at" class="mt-3 text-sm text-ink-2" data-testid="lookup-plan">
+        <p v-if="planText || result.expires_at" class="mt-3 text-sm text-ink-2 wrap-anywhere" data-testid="lookup-plan">
           <template v-if="planText">{{ planText }}</template>
           <template v-if="result.expires_at">{{ planText ? ' · ' : '' }}{{ t('keys.expires') }} {{ dateOnly(result.expires_at, intlLocale()) }}</template>
         </p>
@@ -304,29 +307,33 @@ async function lookup(): Promise<void> {
         </p>
 
         <h2 class="mt-8 text-md font-semibold">{{ t('overview.recent') }}</h2>
-        <p v-if="!result.recent_usage?.records?.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3">{{ t('usage.empty') }}</p>
-        <table v-else class="ledger mt-2">
-          <thead>
-            <tr>
-              <th>{{ t('charge.time') }}</th>
-              <th>{{ t('charge.model') }}</th>
-              <th class="amount">{{ t('charge.tokens') }}</th>
-              <th class="amount">{{ t('charge.amount') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(r, i) in result.recent_usage.records" :key="i">
-              <td class="num whitespace-nowrap text-ink-2">{{ shortTime(r.created_at, intlLocale()) }}</td>
-              <td class="max-w-[14rem] truncate font-mono text-xs leading-5">{{ r.model }}</td>
-              <td class="amount num text-ink-2">{{ compact(r.total_tokens, intlLocale()) }}</td>
-              <td class="amount num">{{ cost(r.actual_cost) }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <!-- Like a resale key: an answer without the list is unknown ("—"), an empty list is "no records". -->
+        <p v-if="normalRecords === null" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-records-unknown">—</p>
+        <p v-else-if="!normalRecords.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-records-empty">{{ t('usage.empty') }}</p>
+        <div v-else class="relative mt-2 overflow-x-auto">
+          <table class="ledger">
+            <thead>
+              <tr>
+                <th>{{ t('charge.time') }}</th>
+                <th>{{ t('charge.model') }}</th>
+                <th class="amount">{{ t('charge.tokens') }}</th>
+                <th class="amount">{{ t('charge.amount') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(r, i) in normalRecords" :key="i">
+                <td class="num whitespace-nowrap text-ink-2">{{ shortTime(r.created_at, intlLocale()) }}</td>
+                <td class="max-w-[14rem] truncate font-mono text-xs leading-5">{{ r.model }}</td>
+                <td class="amount num text-ink-2">{{ compact(r.total_tokens, intlLocale()) }}</td>
+                <td class="amount num">{{ cost(r.actual_cost) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section v-else-if="resale" class="mt-8" aria-live="polite" data-testid="lookup-resale">
-        <dl class="rule-double grid grid-cols-2 gap-x-8 gap-y-4 border-t border-rule-strong py-4 sm:grid-cols-4">
+        <dl class="rule-double grid grid-cols-2 gap-x-4 gap-y-4 border-t border-rule-strong py-4 wrap-anywhere sm:grid-cols-4 sm:gap-x-8">
           <div>
             <dt class="label">{{ t('lookup.status') }}</dt>
             <dd class="mt-0.5"><span class="tag" :class="statusView.cls">{{ statusView.text }}</span></dd>
@@ -366,7 +373,8 @@ async function lookup(): Promise<void> {
         <h2 class="mt-8 text-md font-semibold">{{ t('lookup.resale.byModel') }}</h2>
         <p v-if="resaleModels === null" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-models-unknown">—</p>
         <p v-else-if="!resaleModels.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-models-empty">{{ t('usage.empty') }}</p>
-        <table v-else class="ledger mt-2" data-testid="lookup-models">
+        <div v-else class="relative mt-2 overflow-x-auto">
+          <table class="ledger" data-testid="lookup-models">
             <thead>
               <tr>
                 <th>{{ t('charge.model') }}</th>
@@ -384,28 +392,31 @@ async function lookup(): Promise<void> {
               </tr>
             </tbody>
           </table>
+        </div>
 
         <h2 class="mt-8 text-md font-semibold">{{ t('overview.recent') }}</h2>
         <p v-if="resaleRecords === null" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-records-unknown">—</p>
         <p v-else-if="!resaleRecords.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="lookup-records-empty">{{ t('usage.empty') }}</p>
-        <table v-else class="ledger mt-2" data-testid="lookup-records">
-          <thead>
-            <tr>
-              <th>{{ t('charge.time') }}</th>
-              <th>{{ t('charge.model') }}</th>
-              <th class="amount">{{ t('charge.tokens') }}</th>
-              <th class="amount">{{ t('charge.amount') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(r, i) in resaleRecords" :key="i">
-              <td class="num whitespace-nowrap text-ink-2">{{ shortTime(r.created_at, intlLocale()) }}</td>
-              <td class="max-w-[14rem] truncate font-mono text-xs leading-5">{{ r.model }}</td>
-              <td class="amount num text-ink-2">{{ compact(num(r.total_tokens), intlLocale()) }}</td>
-              <td class="amount num">{{ buyerMoney(r.actual_cost) }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div v-else class="relative mt-2 overflow-x-auto">
+          <table class="ledger" data-testid="lookup-records">
+            <thead>
+              <tr>
+                <th>{{ t('charge.time') }}</th>
+                <th>{{ t('charge.model') }}</th>
+                <th class="amount">{{ t('charge.tokens') }}</th>
+                <th class="amount">{{ t('charge.amount') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(r, i) in resaleRecords" :key="i">
+                <td class="num whitespace-nowrap text-ink-2">{{ shortTime(r.created_at, intlLocale()) }}</td>
+                <td class="max-w-[14rem] truncate font-mono text-xs leading-5">{{ r.model }}</td>
+                <td class="amount num text-ink-2">{{ compact(num(r.total_tokens), intlLocale()) }}</td>
+                <td class="amount num">{{ buyerMoney(r.actual_cost) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
     </main>
   </div>

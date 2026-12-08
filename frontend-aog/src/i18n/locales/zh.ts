@@ -1098,6 +1098,7 @@ export default {
     subsTitle: '我的订阅',
     subGroup: '套餐',
     sub5h: '5 小时',
+    returnFailed: '没能读取订单记录，暂时确认不了订单 {no}。',
     returnMissing: '没有找到订单 {no}。如果已经付款，稍后刷新本页或在下方订单记录中查看。',
     subDaily: '今日已用',
     subWeekly: '本周已用',
@@ -1124,6 +1125,7 @@ export default {
     status_REFUND_FAILED: '退款未完成'
   },
   crypto: {
+    configFailed: '没能读取稳定币充值设置。',
     title: 'USDT 充值',
     lead: '用 USDT 转账充值，1 USDT 计 $1 余额。',
     network: '网络',
@@ -1196,6 +1198,8 @@ export default {
     notFound: '没有找到这个订单。'
   },
   purchase: {
+    boughtUnsure: '结果未确认，刷新后再看。',
+    pendingUnknown: '上一笔购买还没确认，先点「重试确认」。',
     title: '购买兑换码',
     lead: '用余额买一个兑换码，送人或替别人付款。任何人（包括你自己）都能兑换；没用过的可以撤回，面额退回余额。',
     off: '本站暂停了购买兑换码。下方是你买过的码，未使用的仍可撤回。',

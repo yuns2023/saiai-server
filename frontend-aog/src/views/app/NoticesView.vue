@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted } from 'vue'
+import { nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { intlLocale } from '@/i18n'
@@ -11,38 +11,65 @@ const { t } = useI18n()
 const route = useRoute()
 const notices = useNoticesStore()
 
-onMounted(async () => {
+let gone = false
+onUnmounted(() => {
+  gone = true
+})
+
+/**
+ * What opening the page does; 重试 after a failed read does the same. The store shares one read between the
+ * shell and this page, so the list marked read here is the one on screen. Nothing is marked once the page is left.
+ */
+async function open(): Promise<void> {
   await notices.load().catch(() => undefined)
   await nextTick()
+  if (gone) return
   const anchor = /^#n\d+$/.test(route.hash) ? route.hash.slice(1) : ''
   if (anchor) document.getElementById(anchor)?.scrollIntoView({ block: 'start' })
   // Opening the page counts as reading what is on it.
   for (const n of notices.unread) notices.markRead(n.id)
-})
+}
+
+onMounted(open)
 </script>
 
 <template>
   <section aria-labelledby="notices-page-title" class="max-w-3xl">
     <h1 id="notices-page-title" class="text-lg font-semibold tracking-tight">{{ t('nav.notices') }}</h1>
     <div v-if="!notices.loaded" class="mt-6 space-y-3"><div v-for="i in 3" :key="i" class="skeleton h-16" /></div>
-    <p v-else-if="!notices.items.length" class="mt-6 border-t border-rule-strong py-8 text-sm text-ink-2">{{ t('notices.empty') }}</p>
-    <ol v-else class="mt-5 border-t border-rule-strong">
-      <li v-for="n in notices.items" :id="`n${n.id}`" :key="n.id" class="scroll-mt-6 border-b border-rule py-5">
-        <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <h2 class="text-md font-semibold">{{ n.title }}</h2>
-          <time class="num text-xs text-ink-3" :datetime="n.starts_at || n.created_at">{{ dateTime(n.starts_at || n.created_at, intlLocale()) }}</time>
-        </div>
-        <!-- eslint-disable-next-line vue/no-v-html -- sanitized with DOMPurify -->
-        <div class="prose-notice mt-2 text-sm leading-relaxed text-ink-2" v-html="renderMarkdown(n.content)" />
-      </li>
-    </ol>
+    <template v-else>
+      <!-- A failed read is said as such; notices read earlier (if any) stay listed below it, never "no notices". -->
+      <p v-if="notices.failed" class="mt-6 text-sm text-seal" role="alert" data-testid="notices-error">
+        {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="open">{{ t('common.retry') }}</button>
+      </p>
+      <p v-if="!notices.items.length && !notices.failed" class="mt-6 border-t border-rule-strong py-8 text-sm text-ink-2" data-testid="notices-empty">{{ t('notices.empty') }}</p>
+      <ol v-else-if="notices.items.length" class="mt-5 border-t border-rule-strong">
+        <li v-for="n in notices.items" :id="`n${n.id}`" :key="n.id" class="scroll-mt-6 border-b border-rule py-5">
+          <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <h2 class="text-md font-semibold">{{ n.title }}</h2>
+            <time class="num text-xs text-ink-3" :datetime="n.starts_at || n.created_at">{{ dateTime(n.starts_at || n.created_at, intlLocale()) }}</time>
+          </div>
+          <!-- eslint-disable-next-line vue/no-v-html -- sanitized with DOMPurify -->
+          <div class="prose-notice mt-2 text-sm leading-relaxed text-ink-2" v-html="renderMarkdown(n.content)" />
+        </li>
+      </ol>
+    </template>
   </section>
 </template>
 
 <style scoped>
+.prose-notice {
+  /* A long URL or identifier wraps instead of widening the page at 320 px. */
+  overflow-wrap: anywhere;
+}
 .prose-notice :deep(p) {
   margin: 0.5em 0;
   max-width: 70ch;
+}
+.prose-notice :deep(pre) {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: normal;
 }
 .prose-notice :deep(a) {
   color: var(--blue);

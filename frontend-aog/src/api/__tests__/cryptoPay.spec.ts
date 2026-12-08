@@ -19,6 +19,13 @@ describe('cryptoPayApi', () => {
     expect(c.min_amount).toBe('1')
   })
 
+  it('an answer without enabled (e.g. data {}) is a failed read, never "off"', async () => {
+    for (const data of [{}, null, { enabled: 'yes' }]) {
+      http.get.mockResolvedValueOnce({ data })
+      await expect(cryptoPayApi.config()).rejects.toMatchObject({ code: 'MALFORMED' })
+    }
+  })
+
   it('POST /crypto-pay/orders sends the amount as a string', async () => {
     http.post.mockResolvedValue({ data: { id: 7 } })
     await cryptoPayApi.createOrder({ network: 'arbitrum-one', asset: 'USDC', amount: '10.5' })
