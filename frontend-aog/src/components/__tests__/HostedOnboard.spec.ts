@@ -26,7 +26,7 @@ const APP: HostedApplication = {
 }
 
 function config(over: Partial<SelfOnboardConfig> = {}): SelfOnboardConfig {
-  return { enabled: true, exchange_proxy_configured: true, max_pending: 3, ...over }
+  return { enabled: true, exchange_proxy_configured: true, max_pending: 3, auto_approve_enabled: false, ...over }
 }
 
 /** Mounted and (by default) past the risk screen, as an owner who accepted it. */
@@ -49,6 +49,11 @@ async function generate(w: Awaited<ReturnType<typeof mountForm>>) {
   hosted.createAuthUrl.mockResolvedValue({ ...LINK, expires_at: new Date(Date.now() + 10 * 60_000).toISOString() })
   await w.get('[data-testid=onboard-generate]').trigger('click')
   await flushPromises()
+}
+
+/** The real plan (required); Max unless told otherwise. */
+async function pickKind(w: Awaited<ReturnType<typeof mountForm>>, kind = 'max') {
+  await w.get(`[data-testid=onboard-kind-${kind}]`).setValue(true)
 }
 
 function code(w: Awaited<ReturnType<typeof mountForm>>): HTMLInputElement {
@@ -192,6 +197,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockResolvedValue(APP)
     await w.get('[data-testid=onboard-code]').setValue(' abc#xyz ')
     await w.get('[data-testid=onboard-name]').setValue('我的 Max 号')
+    await pickKind(w)
     await w.get('[data-testid=onboard-proxy-protocol]').setValue('http')
     await w.get('[data-testid=onboard-proxy-host]').setValue('proxy.example.com')
     await w.get('[data-testid=onboard-proxy-port]').setValue('8080')
@@ -204,7 +210,8 @@ describe('HostedOnboard', () => {
       session_id: 's-1',
       code: 'abc#xyz',
       display_name: '我的 Max 号',
-      proxy: { protocol: 'http', host: 'proxy.example.com', port: 8080, username: 'u', password: 'p' }
+      proxy: { protocol: 'http', host: 'proxy.example.com', port: 8080, username: 'u', password: 'p' },
+      plan_kind: 'max'
     })
     expect(w.emitted('submitted')?.[0]).toEqual([APP])
     // Done is said on the risk screen, which comes back for the next account.
@@ -224,6 +231,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockRejectedValueOnce({ status: 400, reason: 'SELF_ONBOARD_EXCHANGE_FAILED', message: 'x' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(w.find('[data-testid=onboard-risk]').exists()).toBe(false)
@@ -233,6 +241,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockResolvedValueOnce(APP)
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
     const links = hosted.createAuthUrl.mock.calls.length
@@ -255,9 +264,10 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockResolvedValue(APP)
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
-    expect(hosted.submitApplication.mock.calls[0][0]).toEqual({ session_id: 's-1', code: 'abc#xyz', display_name: 'n', proxy: undefined })
+    expect(hosted.submitApplication.mock.calls[0][0]).toEqual({ session_id: 's-1', code: 'abc#xyz', display_name: 'n', proxy: undefined, plan_kind: 'max' })
   })
 
   it('requires a proxy when the site has no exchange proxy', async () => {
@@ -267,6 +277,7 @@ describe('HostedOnboard', () => {
     await generate(w)
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(hosted.submitApplication).not.toHaveBeenCalled()
@@ -280,6 +291,7 @@ describe('HostedOnboard', () => {
     await generate(w)
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('[data-testid=onboard-proxy-host]').setValue('proxy.example.com')
     await w.get('[data-testid=onboard-proxy-port]').setValue('70000')
     await w.get('[data-testid=onboard-proxy-username]').setValue('u')
@@ -296,6 +308,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockRejectedValue({ status: 400, code: 400, reason: 'SELF_ONBOARD_SESSION_INVALID', message: 'x' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('我的号')
+    await pickKind(w)
     await w.get('[data-testid=onboard-proxy-host]').setValue('proxy.example.com')
     await w.get('[data-testid=onboard-proxy-port]').setValue('1080')
     await w.get('[data-testid=onboard-proxy-username]').setValue('u')
@@ -335,6 +348,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockReturnValue(new Promise((r) => { finish = r }))
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(code(w).disabled).toBe(true)
@@ -352,6 +366,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockRejectedValue({ status: 400, reason: 'SELF_ONBOARD_EXCHANGE_FAILED', metadata: { correlation_id: '9f2c4e1ab03d7781' } })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(w.get('[data-testid=onboard-error]').text()).toContain('授权失败，请重新生成链接')
@@ -366,6 +381,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockRejectedValue({ status: 400, reason: 'SELF_ONBOARD_PROXY_INVALID' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('[data-testid=onboard-proxy-host]').setValue('10.0.0.1')
     await w.get('[data-testid=onboard-proxy-port]').setValue('1080')
     await w.get('form').trigger('submit')
@@ -382,6 +398,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockRejectedValue({ status: 400, reason: 'SELF_ONBOARD_PROXY_UNAVAILABLE' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('[data-testid=onboard-proxy-host]').setValue('proxy.example.com')
     await w.get('[data-testid=onboard-proxy-port]').setValue('1080')
     await w.get('[data-testid=onboard-proxy-username]').setValue('u')
@@ -400,6 +417,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockRejectedValue({ status: 409, reason: 'SELF_ONBOARD_PENDING_LIMIT' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(w.find('[data-testid=onboard-link]').exists()).toBe(false)
@@ -432,6 +450,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockRejectedValue({ status: 409, reason: 'SELF_ONBOARD_PENDING_LIMIT' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(w.emitted('pendingLimit')).toHaveLength(1)
@@ -442,6 +461,7 @@ describe('HostedOnboard', () => {
     await generate(w)
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.setProps({ pendingCount: 3 })
     expect((w.get('[data-testid=onboard-submit]').element as HTMLButtonElement).disabled).toBe(true)
     await w.get('form').trigger('submit')
@@ -455,6 +475,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockRejectedValueOnce({ status: 429, reason: 'SELF_ONBOARD_PENDING_LIMIT' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(w.get('[data-testid=onboard-error]').text()).toContain('你已有 3 个待审核的申请')
@@ -474,6 +495,7 @@ describe('HostedOnboard', () => {
     hosted.submitApplication.mockRejectedValue({ status: 500, message: 'dial tcp 10.1.2.3:1080: refused' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(w.get('[data-testid=onboard-error]').text()).not.toContain('10.1.2.3')
@@ -485,9 +507,113 @@ describe('HostedOnboard', () => {
     await generate(w)
     await w.get('[data-testid=onboard-code]').setValue('just-a-code')
     await w.get('[data-testid=onboard-name]').setValue('n')
+    await pickKind(w)
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(hosted.submitApplication).not.toHaveBeenCalled()
     expect(w.text()).toContain('授权码格式不对')
+  })
+
+  /* ---------- Real plan + automatic approval ---------- */
+
+  async function fillAndSubmit(w: Awaited<ReturnType<typeof mountForm>>, kind: string | null = 'team_standard', withProxy = true) {
+    await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
+    await w.get('[data-testid=onboard-name]').setValue('n')
+    if (kind) await pickKind(w, kind)
+    if (withProxy) {
+      await w.get('[data-testid=onboard-proxy-host]').setValue('proxy.example.com')
+      await w.get('[data-testid=onboard-proxy-port]').setValue('1080')
+    }
+    await w.get('form').trigger('submit')
+    await flushPromises()
+  }
+
+  it('requires the real plan: five choices, the Team hint, nothing sent without one', async () => {
+    const w = await mountForm()
+    await generate(w)
+    const kinds = w.get('[data-testid=onboard-kind]')
+    expect(kinds.text()).toContain('Team 席位选 Team Standard / Team Premium')
+    for (const [k, name] of [['pro', 'Pro'], ['team_standard', 'Team Standard'], ['max', 'Max'], ['team_premium', 'Team Premium'], ['ultra', 'Ultra']]) {
+      expect(kinds.get(`[data-testid=onboard-kind-${k}]`).element.closest('label')?.textContent?.trim()).toBe(name)
+    }
+    await fillAndSubmit(w, null)
+    expect(hosted.submitApplication).not.toHaveBeenCalled()
+    expect(w.get('[data-testid=onboard-kind-error]').text()).toBe('请选择账号类型。')
+    expect(code(w).value).toBe('abc#xyz')
+    await pickKind(w, 'team_premium')
+    hosted.submitApplication.mockResolvedValue(APP)
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(hosted.submitApplication.mock.calls[0][0].plan_kind).toBe('team_premium')
+  })
+
+  it('sends the plan picked when submitting, not one changed while the request is out', async () => {
+    const w = await mountForm()
+    await generate(w)
+    let answer: (a: HostedApplication) => void = () => undefined
+    hosted.submitApplication.mockReturnValue(new Promise<HostedApplication>((r) => (answer = r)))
+    await fillAndSubmit(w, 'ultra')
+    await pickKind(w, 'pro')
+    answer(APP)
+    await flushPromises()
+    expect(hosted.submitApplication).toHaveBeenCalledTimes(1)
+    expect(hosted.submitApplication.mock.calls[0][0].plan_kind).toBe('ultra')
+  })
+
+  it('explains the proxy by the automatic approval and the site proxy', async () => {
+    const cases: Array<[Partial<SelfOnboardConfig>, string[], string[]]> = [
+      // Auto on, site proxy available: own proxy → automatic, empty → manual review.
+      [{ auto_approve_enabled: true }, ['提交后会尝试自动开通（通常几秒），结果以申请状态为准', '可留空，使用平台代理换取授权，需人工审核后开通'], ['必须填写你自己的代理']],
+      // Auto on, no site proxy: own proxy required, never "leave empty".
+      [{ auto_approve_enabled: true, exchange_proxy_configured: false }, ['提交后会尝试自动开通', '必须填写你自己的代理'], ['可留空']],
+      // Auto off: today's text only.
+      [{}, ['建议填你自己的代理'], ['自动开通', '可留空']],
+      [{ exchange_proxy_configured: false }, ['必须填写你自己的代理'], ['自动开通', '可留空']]
+    ]
+    for (const [over, has, hasNot] of cases) {
+      const w = await mountForm(config(over))
+      const text = w.get('[data-testid=onboard-proxy]').text()
+      for (const x of has) expect(text, JSON.stringify(over)).toContain(x)
+      for (const x of hasNot) expect(text, JSON.stringify(over)).not.toContain(x)
+      w.unmount()
+    }
+  })
+
+  it('keeps the answer as a receipt: activated, waiting, another state, or unknown with a refresh', async () => {
+    const cases: Array<[HostedApplication, string, boolean]> = [
+      [{ ...APP, status: 'approved', account_id: 31, plan_kind: 'team_standard' }, '已开通：这个号已放进「我的号」。', false],
+      [{ ...APP, status: 'pending' }, '已提交，等待管理员审核。', false],
+      [{ ...APP, status: 'rejected' }, '已提交，当前状态：已驳回。', false],
+      [{ ...APP, status: 'pending', result_pending: true }, '自动开通的结果还没确认', true]
+    ]
+    for (const [answer, text, refresh] of cases) {
+      const w = await mountForm(config({ auto_approve_enabled: true }))
+      await generate(w)
+      hosted.submitApplication.mockResolvedValueOnce(answer)
+      await fillAndSubmit(w)
+      expect(w.emitted('submitted')?.[0]).toEqual([answer])
+      const done = w.get('[data-testid=onboard-done]')
+      expect(done.text()).toContain(text)
+      expect(done.text()).not.toContain(answer.status === 'approved' ? '等待管理员审核' : '已开通')
+      expect(w.find('[data-testid=onboard-refresh]').exists()).toBe(refresh)
+      if (refresh) {
+        await w.get('[data-testid=onboard-refresh]').trigger('click')
+        expect(w.emitted('refresh')).toHaveLength(1)
+        // The receipt stays after asking for a refresh.
+        expect(w.find('[data-testid=onboard-done]').exists()).toBe(true)
+      }
+      w.unmount()
+    }
+  })
+
+  it('a new link clears the last receipt', async () => {
+    const w = await mountForm(config({ auto_approve_enabled: true }))
+    await generate(w)
+    hosted.submitApplication.mockResolvedValueOnce({ ...APP, status: 'approved', account_id: 31 })
+    await fillAndSubmit(w)
+    expect(w.find('[data-testid=onboard-done]').exists()).toBe(true)
+    await acceptRisk(w)
+    await generate(w)
+    expect(w.find('[data-testid=onboard-done]').exists()).toBe(false)
   })
 })
