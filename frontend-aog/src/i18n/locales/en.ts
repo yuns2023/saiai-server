@@ -365,7 +365,7 @@ const en: typeof zh = {
     never: 'never',
     expires: 'Expires',
     connect: 'Set up',
-    connectOffInactive: 'Disabled. Enable it under More to set it up.',
+    connectOffInactive: 'Disabled. Enable it to set it up.',
     connectOffExpired: 'Expired. It can no longer be set up.',
     disable: 'Disable',
     enable: 'Enable',

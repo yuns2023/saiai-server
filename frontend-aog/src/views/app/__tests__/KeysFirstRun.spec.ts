@@ -110,8 +110,8 @@ describe('KeysView 接入 button', () => {
     const b = w.get('[data-testid=key-connect-1]')
     expect(b.attributes('disabled')).toBeDefined()
     expect(b.classes()).toContain('btn-line')
-    expect(b.attributes('title')).toBe('已停用，在「更多」里启用后才能接入。')
-    expect(w.get('[data-testid=key-connect-off-1]').text()).toBe('已停用，在「更多」里启用后才能接入。')
+    expect(b.attributes('title')).toBe('已停用，启用后才能接入。')
+    expect(w.get('[data-testid=key-connect-off-1]').text()).toBe('已停用，启用后才能接入。')
     expect(b.attributes('aria-describedby')).toBe('key-connect-off-1')
   })
 
@@ -119,7 +119,7 @@ describe('KeysView 接入 button', () => {
     const w = await mountKeys([key(1, { status: 'inactive' }), key(2, { expired: true })])
     i18n.global.locale.value = 'en'
     await flushPromises()
-    expect(w.get('[data-testid=key-connect-off-1]').text()).toBe('Disabled. Enable it under More to set it up.')
+    expect(w.get('[data-testid=key-connect-off-1]').text()).toBe('Disabled. Enable it to set it up.')
     expect(w.get('[data-testid=key-connect-off-2]').text()).toBe('Expired. It can no longer be set up.')
   })
 })

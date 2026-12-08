@@ -363,7 +363,7 @@ export default {
     never: '从未',
     expires: '到期',
     connect: '接入',
-    connectOffInactive: '已停用，在「更多」里启用后才能接入。',
+    connectOffInactive: '已停用，启用后才能接入。',
     connectOffExpired: '已过期，不能接入。',
     disable: '停用',
     enable: '启用',
