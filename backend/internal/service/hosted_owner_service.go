@@ -90,14 +90,19 @@ type OwnedHostedAccount struct {
 	// e-mail, and the status of the owner's sharing listing
 	// (listed | unlisted | revoked; null = never configured). They come from
 	// the same statement that decides the account is current.
-	ApplicationName *string    `json:"application_name"`
-	UpstreamEmail   *string    `json:"upstream_email"`
-	MarketStatus    *string    `json:"market_status"`
-	Platform        *string    `json:"platform"`
-	Type            *string    `json:"type"`
-	Status          *string    `json:"status"`
-	UpdatedAt       *time.Time `json:"updated_at"`
-	Stale           bool       `json:"stale"`
+	ApplicationName *string `json:"application_name"`
+	UpstreamEmail   *string `json:"upstream_email"`
+	MarketStatus    *string `json:"market_status"`
+	// ClaudePlanKind / MarketPlan (current accounts only): the owner-declared
+	// real plan (label, null = not labelled) and the plan the listing sells
+	// under (null = no listing of the owner).
+	ClaudePlanKind *string    `json:"claude_plan_kind"`
+	MarketPlan     *string    `json:"market_plan"`
+	Platform       *string    `json:"platform"`
+	Type           *string    `json:"type"`
+	Status         *string    `json:"status"`
+	UpdatedAt      *time.Time `json:"updated_at"`
+	Stale          bool       `json:"stale"`
 	// OwnerPaused / WithdrawRequested: the owner's own pause and removal
 	// request (false for past accounts).
 	OwnerPaused       bool                   `json:"owner_paused"`
@@ -165,6 +170,8 @@ type HostedOwnerCurrentAccount struct {
 	ApplicationName *string
 	UpstreamEmail   *string
 	MarketStatus    *string
+	ClaudePlanKind  *string
+	MarketPlan      *string
 }
 
 // HostedOwnerEarningTotals are one account's owner earnings in the card
@@ -303,6 +310,8 @@ func (s *HostedOwnerService) ListOwnedAccounts(ctx context.Context, userID int64
 				ApplicationName:   label.ApplicationName,
 				UpstreamEmail:     label.UpstreamEmail,
 				MarketStatus:      label.MarketStatus,
+				ClaudePlanKind:    label.ClaudePlanKind,
+				MarketPlan:        label.MarketPlan,
 				Platform:          &platform,
 				Type:              &accountType,
 				Status:            &status,

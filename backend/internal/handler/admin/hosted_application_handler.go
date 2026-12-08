@@ -104,6 +104,42 @@ func (h *HostedApplicationHandler) Approve(c *gin.Context) {
 	})
 }
 
+// hostedAccountPlanKindRequest: kind and expected are a kind or null
+// (unlabelled); expected is the value the administrator saw.
+type hostedAccountPlanKindRequest struct {
+	Kind     *string `json:"kind"`
+	Expected *string `json:"expected"`
+}
+
+// AccountPlanKindResult is PUT /admin/accounts/:id/claude-plan-kind.
+type AccountPlanKindResult struct {
+	AccountID      int64   `json:"account_id"`
+	ClaudePlanKind *string `json:"claude_plan_kind"`
+}
+
+// SetAccountPlanKind handles PUT /api/v1/admin/accounts/:id/claude-plan-kind:
+// the account's owner-declared kind (label only), conditioned on the value
+// the administrator saw (409 ACCOUNT_PLAN_KIND_CONFLICT when it changed).
+func (h *HostedApplicationHandler) SetAccountPlanKind(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.ErrorFrom(c, service.ErrAccountNotFound)
+		return
+	}
+	var req hostedAccountPlanKindRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorFrom(c, service.ErrSelfOnboardInvalidInput)
+		return
+	}
+	stored, err := h.service.SetAccountPlanKind(c.Request.Context(), adminSubjectID(c), accountID, req.Expected, req.Kind)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, AccountPlanKindResult{AccountID: accountID, ClaudePlanKind: stored})
+}
+
 type hostedRejectRequest struct {
 	Reason string `json:"reason"`
 }

@@ -287,6 +287,8 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		accounts.POST("/sync/crs/preview", h.Admin.Account.PreviewFromCRS)
 		accounts.PUT("/:id", h.Admin.Account.Update)
 		accounts.PUT("/:id/owner", h.Admin.Account.SetOwner)
+		// Owner-declared real plan kind (label only; field-level, conditional).
+		accounts.PUT("/:id/claude-plan-kind", h.Admin.HostedApplication.SetAccountPlanKind)
 		// 共享市场：允许档位与号主保障参数（P3a）
 		accounts.GET("/:id/market-listing", h.Admin.MarketListing.Get)
 		accounts.PUT("/:id/market-listing", h.Admin.MarketListing.Put)

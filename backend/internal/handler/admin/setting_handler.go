@@ -268,6 +268,7 @@ type UpdateSettingsRequest struct {
 	HostedSelfOnboardDefaultDeviceLimit        *int     `json:"hosted_self_onboard_default_device_limit"`
 	HostedSelfOnboardDefaultAdmissionsPerCycle *int     `json:"hosted_self_onboard_default_admissions_per_cycle"`
 	HostedSelfOnboardDefaultIntervalHours      *int     `json:"hosted_self_onboard_default_interval_hours"`
+	HostedSelfOnboardAutoApproveEnabled        *bool    `json:"hosted_self_onboard_auto_approve_enabled"`
 
 	// Sharing market (P3a); nil = keep the stored value.
 	marketSettingsRequest

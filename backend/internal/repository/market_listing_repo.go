@@ -993,6 +993,24 @@ func CreateApprovedMarketListingTx(ctx context.Context, q sqlQueryer, exec sqlEx
 	return insertMarketListingEventTx(ctx, exec, accountID, service.MarketListingActionAdminConfigure, service.MarketListingActorAdmin, adminUserID)
 }
 
+// createAutoApprovedMarketListingTx is the listing creation of an automatic
+// self-onboard approval: like CreateApprovedMarketListingTx (same locks, same
+// 自用 row), but a plan without a live, active anthropic tier creates no
+// listing (and is no error), and the event is the system's.
+func createAutoApprovedMarketListingTx(ctx context.Context, q sqlQueryer, exec sqlExecutor, accountID, ownerUserID int64, plan string) error {
+	tiers, err := lockMarketPlanTiersTx(ctx, q, plan, service.PlatformAnthropic, 0)
+	if err != nil {
+		return err
+	}
+	if len(tiers) == 0 {
+		return nil
+	}
+	if err := insertMarketListingRowTx(ctx, exec, accountID, ownerUserID, plan); err != nil {
+		return err
+	}
+	return insertMarketListingEventTx(ctx, exec, accountID, service.MarketListingActionAdminConfigure, service.MarketListingActorSystem, 0)
+}
+
 func (r *marketListingRepository) AdminRevoke(ctx context.Context, accountID, adminUserID int64) (*service.MarketListing, error) {
 	if accountID <= 0 {
 		return nil, service.ErrAccountNotFound

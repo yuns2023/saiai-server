@@ -15,6 +15,9 @@ func resolveHostedSelfOnboardSettings(req *UpdateSettingsRequest, prev *service.
 	if req.HostedSelfOnboardEnabled != nil {
 		v.Enabled = *req.HostedSelfOnboardEnabled
 	}
+	if req.HostedSelfOnboardAutoApproveEnabled != nil {
+		v.AutoApproveEnabled = *req.HostedSelfOnboardAutoApproveEnabled
+	}
 	if req.HostedSelfOnboardExchangeProxyID != nil {
 		if *req.HostedSelfOnboardExchangeProxyID < 0 {
 			return v, "hosted_self_onboard_exchange_proxy_id must be 0 (none) or a proxy id"
@@ -62,6 +65,9 @@ func diffHostedSelfOnboardSettings(before, after *service.SystemSettings) []stri
 	var changed []string
 	if b.Enabled != a.Enabled {
 		changed = append(changed, "hosted_self_onboard_enabled")
+	}
+	if b.AutoApproveEnabled != a.AutoApproveEnabled {
+		changed = append(changed, "hosted_self_onboard_auto_approve_enabled")
 	}
 	if b.ExchangeProxyID != a.ExchangeProxyID {
 		changed = append(changed, "hosted_self_onboard_exchange_proxy_id")

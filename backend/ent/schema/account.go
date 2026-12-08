@@ -132,6 +132,15 @@ func (Account) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			SchemaType(map[string]string{dialect.Postgres: "timestamptz"}),
+		// claude_plan_kind: the owner-declared real Claude plan (pro |
+		// team_standard | max | team_premium | ultra), a label only (CHECK in
+		// migration 144). Written by the hosted approval and the admin "set
+		// account type" (conditional field update); never by the generic
+		// whole-row Update.
+		field.String("claude_plan_kind").
+			MaxLen(32).
+			Optional().
+			Nillable(),
 
 		// priority: 账户优先级，数值越小优先级越高
 		// 调度器会优先使用高优先级的账户

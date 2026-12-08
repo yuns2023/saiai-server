@@ -18,6 +18,11 @@ type HostedApplication struct {
 	AccountID     *int64     `json:"account_id"`
 	CreatedAt     time.Time  `json:"created_at"`
 	ReviewedAt    *time.Time `json:"reviewed_at"`
+	// PlanKind: the kind the applicant declared; null on older applications.
+	PlanKind *string `json:"plan_kind"`
+	// ResultPending (submit answer only): stored, but the outcome of the
+	// automatic approval could not be read back; the list is authoritative.
+	ResultPending bool `json:"result_pending,omitempty"`
 }
 
 // HostedApplicationList is GET /hosted/applications.
@@ -34,6 +39,8 @@ type AdminHostedApplication struct {
 	ProxyHost     string `json:"proxy_host"`
 	ProxyPort     int    `json:"proxy_port"`
 	HasProxyAuth  bool   `json:"has_proxy_auth"`
+	// AutoApproved: approved by the system right after submission.
+	AutoApproved bool `json:"auto_approved"`
 }
 
 // AdminHostedApproveResult is POST /admin/hosted-applications/:id/approve.
@@ -47,7 +54,7 @@ func HostedApplicationFromService(a *service.HostedApplication) HostedApplicatio
 	if a == nil {
 		return HostedApplication{}
 	}
-	return HostedApplication{
+	out := HostedApplication{
 		ID:            a.ID,
 		Status:        a.Status,
 		DisplayName:   a.DisplayName,
@@ -57,7 +64,13 @@ func HostedApplicationFromService(a *service.HostedApplication) HostedApplicatio
 		AccountID:     copyInt64Pointer(a.AccountID),
 		CreatedAt:     a.CreatedAt,
 		ReviewedAt:    a.ReviewedAt,
+		ResultPending: a.ResultPending,
 	}
+	if a.PlanKind != "" {
+		kind := a.PlanKind
+		out.PlanKind = &kind
+	}
+	return out
 }
 
 func HostedApplicationListFromService(items []service.HostedApplication) HostedApplicationList {
@@ -80,6 +93,7 @@ func AdminHostedApplicationFromService(a *service.HostedApplication) AdminHosted
 		ProxyHost:         a.ProxyHost,
 		ProxyPort:         a.ProxyPort,
 		HasProxyAuth:      a.HasProxyAuth,
+		AutoApproved:      a.AutoApproved,
 	}
 }
 
@@ -94,6 +108,7 @@ type HostedSelfOnboardSettings struct {
 	HostedSelfOnboardDefaultDeviceLimit        int     `json:"hosted_self_onboard_default_device_limit"`
 	HostedSelfOnboardDefaultAdmissionsPerCycle int     `json:"hosted_self_onboard_default_admissions_per_cycle"`
 	HostedSelfOnboardDefaultIntervalHours      int     `json:"hosted_self_onboard_default_interval_hours"`
+	HostedSelfOnboardAutoApproveEnabled        bool    `json:"hosted_self_onboard_auto_approve_enabled"`
 }
 
 func HostedSelfOnboardSettingsFromService(s *service.SystemSettings) HostedSelfOnboardSettings {
@@ -107,5 +122,6 @@ func HostedSelfOnboardSettingsFromService(s *service.SystemSettings) HostedSelfO
 		HostedSelfOnboardDefaultDeviceLimit:        in.DefaultDeviceLimit,
 		HostedSelfOnboardDefaultAdmissionsPerCycle: in.DefaultAdmissionsPerCycle,
 		HostedSelfOnboardDefaultIntervalHours:      in.DefaultIntervalHours,
+		HostedSelfOnboardAutoApproveEnabled:        in.AutoApproveEnabled,
 	}
 }

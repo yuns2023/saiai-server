@@ -63,6 +63,10 @@ type Account struct {
 	// in-flight requests are not interrupted.
 	OwnerPausedAt            *time.Time
 	OwnerWithdrawRequestedAt *time.Time
+	// ClaudePlanKind is the owner-declared real Claude plan (a label, see
+	// HostedPlanKind*); nil = not labelled. Never written by the generic
+	// whole-row Update.
+	ClaudePlanKind *string
 
 	Schedulable bool
 
