@@ -247,6 +247,9 @@ type Account struct {
 	OwnerWithdrawRequestedAt *time.Time `json:"owner_withdraw_requested_at"`
 	SelfOnboarded            bool       `json:"self_onboarded"`
 	IdentityUnknown          bool       `json:"identity_unknown"`
+	// ClaudePlanKind: the owner-declared real Claude plan (label only;
+	// admin views). null = not labelled.
+	ClaudePlanKind *string `json:"claude_plan_kind"`
 
 	// OwnerUserID / OwnerEmail: hosted owner (admin views only).
 	OwnerUserID            *int64     `json:"owner_user_id"`

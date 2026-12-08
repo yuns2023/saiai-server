@@ -225,6 +225,20 @@ func (_c *AccountCreate) SetNillableOwnerWithdrawRequestedAt(v *time.Time) *Acco
 	return _c
 }
 
+// SetClaudePlanKind sets the "claude_plan_kind" field.
+func (_c *AccountCreate) SetClaudePlanKind(v string) *AccountCreate {
+	_c.mutation.SetClaudePlanKind(v)
+	return _c
+}
+
+// SetNillableClaudePlanKind sets the "claude_plan_kind" field if the given value is not nil.
+func (_c *AccountCreate) SetNillableClaudePlanKind(v *string) *AccountCreate {
+	if v != nil {
+		_c.SetClaudePlanKind(*v)
+	}
+	return _c
+}
+
 // SetPriority sets the "priority" field.
 func (_c *AccountCreate) SetPriority(v int) *AccountCreate {
 	_c.mutation.SetPriority(v)
@@ -686,6 +700,11 @@ func (_c *AccountCreate) check() error {
 	if _, ok := _c.mutation.SelfOnboarded(); !ok {
 		return &ValidationError{Name: "self_onboarded", err: errors.New(`ent: missing required field "Account.self_onboarded"`)}
 	}
+	if v, ok := _c.mutation.ClaudePlanKind(); ok {
+		if err := account.ClaudePlanKindValidator(v); err != nil {
+			return &ValidationError{Name: "claude_plan_kind", err: fmt.Errorf(`ent: validator failed for field "Account.claude_plan_kind": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.Priority(); !ok {
 		return &ValidationError{Name: "priority", err: errors.New(`ent: missing required field "Account.priority"`)}
 	}
@@ -804,6 +823,10 @@ func (_c *AccountCreate) createSpec() (*Account, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.OwnerWithdrawRequestedAt(); ok {
 		_spec.SetField(account.FieldOwnerWithdrawRequestedAt, field.TypeTime, value)
 		_node.OwnerWithdrawRequestedAt = &value
+	}
+	if value, ok := _c.mutation.ClaudePlanKind(); ok {
+		_spec.SetField(account.FieldClaudePlanKind, field.TypeString, value)
+		_node.ClaudePlanKind = &value
 	}
 	if value, ok := _c.mutation.Priority(); ok {
 		_spec.SetField(account.FieldPriority, field.TypeInt, value)
@@ -1269,6 +1292,24 @@ func (u *AccountUpsert) UpdateOwnerWithdrawRequestedAt() *AccountUpsert {
 // ClearOwnerWithdrawRequestedAt clears the value of the "owner_withdraw_requested_at" field.
 func (u *AccountUpsert) ClearOwnerWithdrawRequestedAt() *AccountUpsert {
 	u.SetNull(account.FieldOwnerWithdrawRequestedAt)
+	return u
+}
+
+// SetClaudePlanKind sets the "claude_plan_kind" field.
+func (u *AccountUpsert) SetClaudePlanKind(v string) *AccountUpsert {
+	u.Set(account.FieldClaudePlanKind, v)
+	return u
+}
+
+// UpdateClaudePlanKind sets the "claude_plan_kind" field to the value that was provided on create.
+func (u *AccountUpsert) UpdateClaudePlanKind() *AccountUpsert {
+	u.SetExcluded(account.FieldClaudePlanKind)
+	return u
+}
+
+// ClearClaudePlanKind clears the value of the "claude_plan_kind" field.
+func (u *AccountUpsert) ClearClaudePlanKind() *AccountUpsert {
+	u.SetNull(account.FieldClaudePlanKind)
 	return u
 }
 
@@ -1921,6 +1962,27 @@ func (u *AccountUpsertOne) UpdateOwnerWithdrawRequestedAt() *AccountUpsertOne {
 func (u *AccountUpsertOne) ClearOwnerWithdrawRequestedAt() *AccountUpsertOne {
 	return u.Update(func(s *AccountUpsert) {
 		s.ClearOwnerWithdrawRequestedAt()
+	})
+}
+
+// SetClaudePlanKind sets the "claude_plan_kind" field.
+func (u *AccountUpsertOne) SetClaudePlanKind(v string) *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.SetClaudePlanKind(v)
+	})
+}
+
+// UpdateClaudePlanKind sets the "claude_plan_kind" field to the value that was provided on create.
+func (u *AccountUpsertOne) UpdateClaudePlanKind() *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.UpdateClaudePlanKind()
+	})
+}
+
+// ClearClaudePlanKind clears the value of the "claude_plan_kind" field.
+func (u *AccountUpsertOne) ClearClaudePlanKind() *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.ClearClaudePlanKind()
 	})
 }
 
@@ -2790,6 +2852,27 @@ func (u *AccountUpsertBulk) UpdateOwnerWithdrawRequestedAt() *AccountUpsertBulk 
 func (u *AccountUpsertBulk) ClearOwnerWithdrawRequestedAt() *AccountUpsertBulk {
 	return u.Update(func(s *AccountUpsert) {
 		s.ClearOwnerWithdrawRequestedAt()
+	})
+}
+
+// SetClaudePlanKind sets the "claude_plan_kind" field.
+func (u *AccountUpsertBulk) SetClaudePlanKind(v string) *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.SetClaudePlanKind(v)
+	})
+}
+
+// UpdateClaudePlanKind sets the "claude_plan_kind" field to the value that was provided on create.
+func (u *AccountUpsertBulk) UpdateClaudePlanKind() *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.UpdateClaudePlanKind()
+	})
+}
+
+// ClearClaudePlanKind clears the value of the "claude_plan_kind" field.
+func (u *AccountUpsertBulk) ClearClaudePlanKind() *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.ClearClaudePlanKind()
 	})
 }
 

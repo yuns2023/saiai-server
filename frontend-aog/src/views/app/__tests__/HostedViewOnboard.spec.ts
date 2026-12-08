@@ -32,6 +32,7 @@ vi.mock('@/api/market', () => {
 })
 
 import HostedView from '../HostedView.vue'
+import { useHostedStore } from '@/stores/hosted'
 import { hostedRouter } from './hostedTestRouter'
 
 function account(over: Partial<OwnedAccount> = {}): OwnedAccount {
@@ -66,8 +67,9 @@ function application(over: Partial<HostedApplication> = {}): HostedApplication {
   }
 }
 
-const ON: SelfOnboardConfig = { enabled: true, exchange_proxy_configured: true, max_pending: 3 }
-const OFF: SelfOnboardConfig = { enabled: false, exchange_proxy_configured: false, max_pending: 3 }
+const ON: SelfOnboardConfig = { enabled: true, exchange_proxy_configured: true, max_pending: 3, auto_approve_enabled: false }
+const OFF: SelfOnboardConfig = { enabled: false, exchange_proxy_configured: false, max_pending: 3, auto_approve_enabled: false }
+const AUTO: SelfOnboardConfig = { ...ON, auto_approve_enabled: true }
 
 async function mountView(opts: { accounts?: OwnedAccount[]; apps?: HostedApplication[]; config?: SelfOnboardConfig; query?: Record<string, string> } = {}) {
   hosted.listOwnedAccounts.mockResolvedValue(opts.accounts ?? [])
@@ -304,5 +306,153 @@ describe('HostedView self-onboarding', () => {
     await openMore(w, 7)
     expect(w.find('[data-testid=hosted-view-usage-7]').exists()).toBe(true)
     expect(w.find('[data-testid=hosted-owner-7]').exists()).toBe(false)
+  })
+
+  /* ---------- Real plan + automatic approval ---------- */
+
+  async function submitForm(w: ReturnType<typeof mount>, answer: HostedApplication) {
+    await acceptRisk(w)
+    hosted.createAuthUrl.mockResolvedValue({ session_id: 's-1', auth_url: 'https://claude.ai/x', expires_at: new Date(Date.now() + 600_000).toISOString() })
+    await w.get('[data-testid=onboard-generate]').trigger('click')
+    await flushPromises()
+    hosted.submitApplication.mockResolvedValue(answer)
+    await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
+    await w.get('[data-testid=onboard-name]').setValue('Team 号')
+    await w.get('[data-testid=onboard-kind-team_standard]').setValue(true)
+    await w.get('[data-testid=onboard-proxy-host]').setValue('proxy.example.com')
+    await w.get('[data-testid=onboard-proxy-port]').setValue('1080')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+  }
+
+  it('an automatically approved submission shows at once and brings the new account in, after a list read sent before it', async () => {
+    // The first accounts read is still out when the submission answers (sent before it: empty).
+    let oldList: (v: OwnedAccount[]) => void = () => undefined
+    hosted.listOwnedAccounts.mockReturnValueOnce(new Promise<OwnedAccount[]>((r) => (oldList = r)))
+    hosted.listApplications.mockResolvedValue([])
+    hosted.selfOnboardConfig.mockResolvedValue(AUTO)
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(HostedView, { global: { plugins: [i18n, await hostedRouter({ tab: 'add' })] }, attachTo: document.body })
+    await flushPromises()
+
+    const approved = application({ id: 5, status: 'approved', account_id: 31, plan_kind: 'team_standard', display_name: 'Team 号', reviewed_at: '2026-12-08T01:00:00Z' })
+    const reads = hosted.listOwnedAccounts.mock.calls.length
+    hosted.listOwnedAccounts.mockResolvedValue([account({ account_id: 31, claude_plan_kind: 'team_standard', market_plan: 'pro', market_status: 'unlisted' })])
+    hosted.listApplications.mockResolvedValue([approved])
+    await submitForm(w, approved)
+    expect(hosted.submitApplication.mock.calls[0][0]).toMatchObject({ plan_kind: 'team_standard', proxy: { host: 'proxy.example.com', port: 1080 } })
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('已开通')
+    expect(w.get('[data-testid=app-5]').text()).toContain('已通过')
+    expect(w.get('[data-testid=app-5] [data-testid=app-kind]').text()).toBe('类型: Team Standard')
+    // An approved application does not count towards the pending limit.
+    expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(false)
+
+    // The read sent before the submission answers late with the old (empty) list: it is not the last word.
+    oldList([])
+    await flushPromises()
+    expect(hosted.listOwnedAccounts.mock.calls.length).toBeGreaterThan(reads)
+    await w.get('[data-testid=hosted-tab-accounts]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid=hosted-account-31] [data-testid=hosted-kind]').text()).toBe('账号类型：Team Standard · 按 Pro/Standard 售卖')
+  })
+
+  it('an unknown outcome keeps the receipt and 刷新状态 reads the applications and accounts again', async () => {
+    const w = await mountView({ config: AUTO, query: { tab: 'add' } })
+    const unknown = application({ id: 6, status: 'pending', result_pending: true })
+    await submitForm(w, unknown)
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('自动开通的结果还没确认')
+    const apps = hosted.listApplications.mock.calls.length
+    const accs = hosted.listOwnedAccounts.mock.calls.length
+    hosted.listApplications.mockResolvedValue([application({ id: 6, status: 'approved', account_id: 40 })])
+    await w.get('[data-testid=onboard-refresh]').trigger('click')
+    await flushPromises()
+    expect(hosted.listApplications.mock.calls.length).toBeGreaterThan(apps)
+    expect(hosted.listOwnedAccounts.mock.calls.length).toBeGreaterThan(accs)
+    expect(w.get('[data-testid=app-6]').text()).toContain('已通过')
+    expect(w.find('[data-testid=onboard-done]').exists()).toBe(true)
+  })
+
+  it('applications and cards say 未标注 when the kind is unknown (old rows, older servers), never hide it', async () => {
+    const w = await mountView({
+      accounts: [account({ account_id: 12, claude_plan_kind: null, market_plan: null }), account({ account_id: 13 })],
+      apps: [application({ id: 1, plan_kind: null }), application({ id: 2, status: 'rejected' })],
+      config: ON
+    })
+    expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('账号类型：未标注')
+    expect(w.get('[data-testid=hosted-account-13] [data-testid=hosted-kind]').text()).toBe('账号类型：未标注')
+    await w.get('[data-testid=hosted-tab-add]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid=app-1] [data-testid=app-kind]').text()).toBe('类型: 未标注')
+    expect(w.get('[data-testid=app-2] [data-testid=app-kind]').text()).toBe('类型: 未标注')
+  })
+
+  it('the card names the plan the listing really sells under, not one derived from the kind', async () => {
+    const w = await mountView({ accounts: [account({ account_id: 12, claude_plan_kind: 'team_premium', market_plan: 'pro', market_status: 'listed' })] })
+    expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('账号类型：Team Premium · 按 Pro/Standard 售卖')
+  })
+
+  it('first account from the default tab: the receipt stays on screen while the page reads again', async () => {
+    hosted.listOwnedAccounts.mockResolvedValue([])
+    const w = await mountView({ config: AUTO })
+    expect(w.find('[data-testid=onboard]').exists()).toBe(true)
+    let accounts: (v: OwnedAccount[]) => void = () => undefined
+    hosted.listOwnedAccounts.mockReturnValue(new Promise<OwnedAccount[]>((r) => (accounts = r)))
+    await submitForm(w, application({ id: 9, status: 'pending' }))
+    // While the accounts read is out, the form and its receipt are still there.
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('等待管理员审核')
+    accounts([])
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('等待管理员审核')
+  })
+
+  it('an unknown outcome is not counted as pending until the list says so', async () => {
+    const w = await mountView({ config: { ...AUTO, max_pending: 1 }, query: { tab: 'add' } })
+    hosted.listApplications.mockReturnValue(new Promise(() => undefined)) // the list read after submitting stays out
+    await submitForm(w, application({ id: 9, status: 'pending', result_pending: true }))
+    expect(w.find('[data-testid=app-9]').exists()).toBe(false)
+    expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(false)
+  })
+
+  it('an unknown outcome drops a list read sent before the submission (it cannot show the old pending state)', async () => {
+    const w = await mountView({ config: AUTO, query: { tab: 'add' } })
+    let before: (v: HostedApplication[]) => void = () => undefined
+    hosted.listApplications.mockReturnValueOnce(new Promise<HostedApplication[]>((r) => (before = r)))
+    // A list read sent before the submission (e.g. a background refresh) is still out.
+    void useHostedStore().fetchApplications(true).catch(() => undefined)
+    hosted.listApplications.mockReturnValue(new Promise(() => undefined))
+    await submitForm(w, application({ id: 9, status: 'pending', result_pending: true }))
+    before([application({ id: 9, status: 'pending' })])
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('自动开通的结果还没确认')
+  })
+
+  it('order: an old list read lands (pending) → the answer is unknown → the new read fails ⇒ still unconfirmed', async () => {
+    const w = await mountView({ config: AUTO, query: { tab: 'add' } })
+    // A read sent while the submission is out lands first and already sees the stored row as pending.
+    let old: (v: HostedApplication[]) => void = () => undefined
+    hosted.listApplications.mockReturnValueOnce(new Promise<HostedApplication[]>((r) => (old = r)))
+    void useHostedStore().fetchApplications(true).catch(() => undefined)
+    let answer: (a: HostedApplication) => void = () => undefined
+    hosted.submitApplication.mockReturnValueOnce(new Promise<HostedApplication>((r) => (answer = r)))
+    await acceptRisk(w)
+    hosted.createAuthUrl.mockResolvedValue({ session_id: 's-1', auth_url: 'https://claude.ai/x', expires_at: new Date(Date.now() + 600_000).toISOString() })
+    await w.get('[data-testid=onboard-generate]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
+    await w.get('[data-testid=onboard-name]').setValue('Team 号')
+    await w.get('[data-testid=onboard-kind-team_standard]').setValue(true)
+    await w.get('[data-testid=onboard-proxy-host]').setValue('proxy.example.com')
+    await w.get('[data-testid=onboard-proxy-port]').setValue('1080')
+    await w.get('form').trigger('submit')
+    old([application({ id: 9, status: 'pending' })])
+    await flushPromises()
+    // The answer: stored, outcome unknown; the read after it fails.
+    hosted.listApplications.mockRejectedValue({ status: 500, message: 'x' })
+    answer(application({ id: 9, status: 'pending', result_pending: true }))
+    await flushPromises()
+    const done = w.get('[data-testid=onboard-done]')
+    expect(done.text()).toContain('已提交（申请 #9）。自动开通的结果还没确认')
+    expect(done.find('[data-testid=onboard-refresh]').exists()).toBe(true)
   })
 })

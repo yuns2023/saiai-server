@@ -303,7 +303,7 @@ describe('HostedView tabs', () => {
       expect(block.get('[data-testid=market-ask-current-range]').text()).toContain('区间 0.03–0.30，步长 0.01')
       expect(block.get('[data-testid=market-rank]').text()).toBe('价格排名：第 2 / 共 7（1 为最便宜）')
       expect(block.get('[data-testid=market-rank]').attributes('title')).toContain('不代表实际接单顺序')
-      expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Pro')
+      expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Pro/Standard · 账号类型：未标注')
     })
 
     it('改价 reads the listing first (fresh rank) and shows what $1 of standard usage pays me as I type', async () => {

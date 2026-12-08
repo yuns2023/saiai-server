@@ -292,7 +292,7 @@ func (r *hostedOwnerRepository) ListCurrentOwnedAccounts(ctx context.Context, ow
 		       NULLIF(btrim(app.display_name), ''),
 		       CASE WHEN jsonb_typeof(a.extra->'email_address') = 'string'
 		            THEN NULLIF(btrim(a.extra->>'email_address'), '') END,
-		       l.status
+		       l.status, a.claude_plan_kind, l.plan
 		FROM accounts a
 		LEFT JOIN LATERAL (
 			SELECT h.display_name
@@ -314,13 +314,16 @@ func (r *hostedOwnerRepository) ListCurrentOwnedAccounts(ctx context.Context, ow
 		var (
 			item                     service.HostedOwnerCurrentAccount
 			name, email, marketState sql.NullString
+			kind, marketPlan         sql.NullString
 		)
-		if err := rows.Scan(&item.AccountID, &name, &email, &marketState); err != nil {
+		if err := rows.Scan(&item.AccountID, &name, &email, &marketState, &kind, &marketPlan); err != nil {
 			return nil, err
 		}
 		item.ApplicationName = nullStringPtr(name)
 		item.UpstreamEmail = nullStringPtr(email)
 		item.MarketStatus = nullStringPtr(marketState)
+		item.ClaudePlanKind = nullStringPtr(kind)
+		item.MarketPlan = nullStringPtr(marketPlan)
 		out = append(out, item)
 	}
 	return out, rows.Err()

@@ -2296,6 +2296,7 @@ func accountEntityToService(m *dbent.Account) *service.Account {
 		SelfOnboarded:            m.SelfOnboarded,
 		OwnerPausedAt:            m.OwnerPausedAt,
 		OwnerWithdrawRequestedAt: m.OwnerWithdrawRequestedAt,
+		ClaudePlanKind:           copyStringPtr(m.ClaudePlanKind),
 		Status:                   m.Status,
 		ErrorMessage:             derefString(m.ErrorMessage),
 		ErrorAt:                  m.ErrorAt,

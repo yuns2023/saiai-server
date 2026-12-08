@@ -321,4 +321,16 @@ describe('AccountMarketModal', () => {
     expect(w.find('[data-testid=market-form]').exists()).toBe(false)
     expect(w.get('[data-testid=market-load-error]').text()).toContain('boom')
   })
+
+  it('shows the owner-declared kind and warns when the chosen plan is not the one it sells as', async () => {
+    market.getListing.mockResolvedValue(view({ listing: listing({ plan: 'max' }) }))
+    const w = await mountModal({ claude_plan_kind: 'team_premium' })
+    expect(w.get('[data-testid=market-kind]').text()).toContain('Team Premium')
+    expect(w.find('[data-testid=market-kind-mismatch]').exists()).toBe(false)
+    await w.get('[data-testid=market-plan]').setValue('pro')
+    expect(w.get('[data-testid=market-kind-mismatch]').text()).toContain('"plan":"max"')
+    const unlabelled = await mountModal({ claude_plan_kind: null })
+    expect(unlabelled.get('[data-testid=market-kind]').text()).toContain('admin.accounts.planKind.unknown')
+    expect(unlabelled.find('[data-testid=market-kind-mismatch]').exists()).toBe(false)
+  })
 })

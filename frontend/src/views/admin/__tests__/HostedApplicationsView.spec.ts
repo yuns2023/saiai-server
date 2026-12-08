@@ -449,4 +449,65 @@ describe('Hosting applications (admin)', () => {
     await flushPromises()
     expect(list).toHaveBeenLastCalledWith(1, 20, { status: '' })
   })
+
+  describe('declared plan kind + automatic approval', () => {
+    const planSelect = (w: Awaited<ReturnType<typeof mountView>>) => w.get('[data-testid=market-plan-select]')
+    const teamPremium = { ...withProxy, id: 11, plan_kind: 'team_premium' }
+
+    it('shows the kind (未标注 for old rows) and an 自动通过 badge from auto_approved', async () => {
+      list.mockResolvedValue({
+        items: [structuredClone(teamPremium), structuredClone(withoutProxy), { ...approvedRow, plan_kind: 'pro', auto_approved: true }, { ...approvedRow, id: 4, auto_approved: false }],
+        total: 4, page: 1, page_size: 20, pages: 1
+      })
+      const w = await mountView()
+      expect(row(w, 11).get('[data-testid=app-kind]').text()).toContain('"kind":"Team Premium"')
+      expect(row(w, 2).get('[data-testid=app-kind]').text()).toContain('admin.hostedApplications.kindUnknown')
+      expect(row(w, 3).get('[data-testid=auto-approved]').text()).toBe('admin.hostedApplications.autoApproved')
+      expect(row(w, 4).find('[data-testid=auto-approved]').exists()).toBe(false)
+      expect(row(w, 11).find('[data-testid=auto-approved]').exists()).toBe(false)
+    })
+
+    it('preselects the plan of the kind once the tiers are read, keeps the empty option and a manual choice', async () => {
+      list.mockResolvedValue({ items: [structuredClone(teamPremium)], total: 1, page: 1, page_size: 20, pages: 1 })
+      let resolveGroups!: (v: unknown) => void
+      groupsGetAll.mockReturnValueOnce(new Promise((r) => (resolveGroups = r)))
+      const w = await mountView()
+      await row(w, 11).get('[data-testid=approve]').trigger('click')
+      expect(w.get('[data-testid=approve-kind]').text()).toContain('Team Premium')
+      expect((planSelect(w).element as HTMLSelectElement).value).toBe('')
+      resolveGroups(structuredClone(planGroups))
+      await flushPromises()
+      // Team Premium sells as max.
+      expect((planSelect(w).element as HTMLSelectElement).value).toBe('max')
+      expect(w.find('[data-testid=approve-kind-mismatch]').exists()).toBe(false)
+      // 不开通共享 is still a choice; picking it is kept, also when the tiers are read again.
+      await planSelect(w).setValue('')
+      await flushPromises()
+      groupsGetAll.mockResolvedValue(structuredClone(planGroups))
+      await w.get('[data-testid=refresh]').trigger('click')
+      await flushPromises()
+      expect((planSelect(w).element as HTMLSelectElement).value).toBe('')
+      // Another plan: allowed, with a warning.
+      await planSelect(w).setValue('pro')
+      await flushPromises()
+      expect(w.get('[data-testid=approve-kind-mismatch]').text()).toContain('"plan":"max"')
+      approve.mockResolvedValue({ application: { ...teamPremium, status: 'approved', account_id: 91 }, account_id: 91, group_id: 15 })
+      await w.get('[data-testid=approve-dialog]').trigger('submit')
+      await flushPromises()
+      expect(approve).toHaveBeenCalledWith(11, expect.objectContaining({ market_plan: 'pro' }))
+    })
+
+    it('does not preselect a plan that has no live tier, nor for applications without a kind', async () => {
+      list.mockResolvedValue({ items: [{ ...withProxy, id: 12, plan_kind: 'ultra' }, structuredClone(withProxy)], total: 2, page: 1, page_size: 20, pages: 1 })
+      const w = await mountView()
+      await row(w, 12).get('[data-testid=approve]').trigger('click')
+      await flushPromises()
+      expect((planSelect(w).element as HTMLSelectElement).value).toBe('')
+      await w.get('.dialog button.btn-secondary').trigger('click')
+      await row(w, 1).get('[data-testid=approve]').trigger('click')
+      await flushPromises()
+      expect((planSelect(w).element as HTMLSelectElement).value).toBe('')
+      expect(w.get('[data-testid=approve-kind]').text()).toContain('admin.hostedApplications.kindUnknown')
+    })
+  })
 })

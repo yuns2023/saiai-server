@@ -39,6 +39,7 @@
             <div class="max-w-[14rem] whitespace-normal text-sm [overflow-wrap:anywhere]">
               <div class="font-medium text-gray-900 dark:text-white">{{ row.display_name }}</div>
               <div v-if="row.upstream_email" class="text-xs text-gray-500 dark:text-dark-400">{{ row.upstream_email }}</div>
+              <div class="text-xs text-gray-500 dark:text-dark-400" data-testid="app-kind">{{ kindText(row.plan_kind) }}</div>
             </div>
           </template>
 
@@ -57,6 +58,7 @@
           <template #cell-status="{ row }">
             <div class="min-w-[10rem] whitespace-normal">
             <span :class="['badge', statusBadge(row.status)]" data-testid="status-badge">{{ statusLabel(row.status) }}</span>
+            <span v-if="row.auto_approved" class="badge badge-primary ml-1" :title="t('admin.hostedApplications.autoApprovedHint')" data-testid="auto-approved">{{ t('admin.hostedApplications.autoApproved') }}</span>
             <div v-if="row.reviewed_at" class="mt-1 text-xs text-gray-500 dark:text-dark-400">{{ formatDateTime(row.reviewed_at) }}</div>
             <div
               v-if="row.status === 'rejected' && row.reject_reason"
@@ -122,6 +124,7 @@
           <div class="text-xs text-gray-500 dark:text-dark-400">
             {{ approveTarget.upstream_email }} · {{ t('admin.hostedApplications.applicant') }} {{ approveTarget.user_email || `#${approveTarget.user_id}` }}
           </div>
+          <div class="mt-1 text-xs text-gray-700 dark:text-gray-300" data-testid="approve-kind">{{ kindText(approveTarget.plan_kind) }}</div>
         </div>
 
         <fieldset>
@@ -202,6 +205,9 @@
             @change="planPicked = true"
           />
           <p class="input-hint">{{ t('admin.hostedApplications.marketPlanHint') }}</p>
+          <p v-if="kindMismatch" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="approve-kind-mismatch">
+            {{ t('admin.hostedApplications.kindPlanMismatch', { kind: planKindName(approveTarget?.plan_kind), plan: marketPlanForKind(approveTarget?.plan_kind) }) }}
+          </p>
           <p v-if="planState === 'loading'" class="mt-1 text-xs text-gray-500 dark:text-dark-400" data-testid="plan-groups-loading">
             {{ t('admin.hostedApplications.marketPlanLoading') }}
           </p>
@@ -264,7 +270,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
@@ -280,6 +286,7 @@ import {
 } from '@/api/admin/hostedApplications'
 import type { AdminGroup, Proxy } from '@/types'
 import { marketPlanOptions } from '@/utils/market'
+import { kindPlanMismatch, marketPlanForKind, planKindName } from '@/utils/planKind'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatDateTime } from '@/utils/format'
 import type { Column } from '@/components/common/types'
@@ -326,6 +333,11 @@ const columns = computed<Column[]>(() => [
   { key: 'status', label: t('admin.hostedApplications.columns.status') },
   { key: 'actions', label: t('admin.hostedApplications.columns.actions') }
 ])
+
+/** 「类型：Team Standard」, or 未标注 for applications from before kinds. */
+function kindText(kind: string | null | undefined): string {
+  return t('admin.hostedApplications.kindLine', { kind: planKindName(kind) || t('admin.hostedApplications.kindUnknown') })
+}
 
 function statusLabel(status: string): string {
   const key = `admin.hostedApplications.statuses.${status}`
@@ -446,6 +458,24 @@ const planBlocked = computed(() => planState.value === 'loading' || (planState.v
 /** The chosen 套餐 is no longer offered (tiers changed, or the group read failed): the admin picks again. */
 const planGone = computed(() => !!approveForm.market_plan && !planOptions.value.some((o) => o.value === approveForm.market_plan))
 
+/**
+ * The 套餐 of the declared kind is picked once per dialog, after the tier list is read and only when it is offered;
+ * a choice the admin made (including 不开通共享) is never overwritten, and a later tier refresh does not pick again.
+ */
+const planPreselected = ref(false)
+watch(
+  () => [approveTarget.value?.id ?? null, planState.value] as const,
+  ([id, state]) => {
+    if (id === null || state !== 'loaded' || planPreselected.value || planPicked.value) return
+    planPreselected.value = true
+    const plan = marketPlanForKind(approveTarget.value?.plan_kind)
+    if (plan && planOptions.value.some((o) => o.value === plan)) approveForm.market_plan = plan
+  },
+  { immediate: true }
+)
+/** The chosen 套餐 is not the one the declared kind sells as (allowed: the kind is only a label). */
+const kindMismatch = computed(() => !!approveTarget.value && kindPlanMismatch(approveTarget.value.plan_kind, approveForm.market_plan))
+
 const proxyOptions = computed(() => proxies.value.map((p) => ({ value: p.id, label: `${p.name} · ${p.protocol}://${p.host}:${p.port}` })))
 
 type NumberKey = keyof typeof APPROVE_LIMITS
@@ -473,6 +503,7 @@ function openApprove(row: AdminHostedApplication) {
     market_plan: ''
   })
   planPicked.value = false
+  planPreselected.value = false
   tried.value = false
   approveResult.value = null
   approveTarget.value = row

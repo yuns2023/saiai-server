@@ -25,7 +25,7 @@ import { marketApi, type MarketTierOption, type OwnerMarketUpdate, type OwnerMar
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import { rate, whenWithRelative } from '@/lib/format'
-import { ownerPerDollar, planName, sharePercent } from '@/lib/hosted'
+import { ownerPerDollar, planKindName, sellPlanName, sharePercent } from '@/lib/hosted'
 import {
   checkAsk,
   errorAskRange,
@@ -65,6 +65,8 @@ const props = defineProps<{
   apply: (view: OwnerMarketView) => boolean
   /** Another account's listing changed and this view has not been read since: its tier rank may be stale (hidden). */
   rankStale?: boolean
+  /** The real plan I declared for the account (a label); null / absent = 未标注. */
+  kind?: string | null
 }>()
 const emit = defineEmits<{ reload: [] }>()
 const hosted = useHostedStore()
@@ -693,7 +695,9 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       <span v-if="state === 'shared' && view.selected_group_id != null" class="text-xs text-ink-2" data-testid="market-current-tier">
         {{ t('market.currentTier', { tier: tierName(view.selected_group_id) }) }}
       </span>
-      <span v-if="state !== 'notGranted' && view.plan" class="text-xs text-ink-3" data-testid="market-plan">{{ t('market.plan', { plan: planName(view.plan) }) }}</span>
+      <span v-if="state !== 'notGranted' && view.plan" class="text-xs text-ink-3" data-testid="market-plan">
+        {{ t('market.plan', { plan: sellPlanName(view.plan) }) }} · {{ t('hosted.kindLine', { kind: planKindName(kind) || t('hosted.kindUnknown') }) }}
+      </span>
     </div>
 
     <template v-if="state === 'notGranted'">

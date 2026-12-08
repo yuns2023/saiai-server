@@ -13,10 +13,18 @@
  * again every time the form is mounted (the 添加新号 tab opened again, a page
  * reload) and after every successful submission (the next account starts
  * over; a failed attempt keeps it). Nothing about it is sent to the server.
+ *
+ * The owner also declares the account's real plan (required; a label the
+ * site cannot verify). With the site's automatic approval on, an application
+ * that carries the owner's own proxy is activated right after submission:
+ * the answer is kept as a receipt (activated / waiting for review / another
+ * state / not confirmed yet, with a refresh) until the next link.
  */
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { hostedApi, type HostedApplication, type SelfOnboardAuthUrl, type SelfOnboardConfig } from '@/api'
+import { hostedApi, type HostedApplication, type PlanKind, type SelfOnboardAuthUrl, type SelfOnboardConfig } from '@/api'
+import { PLAN_KINDS, planKindName } from '@/lib/hosted'
+import { useHostedStore } from '@/stores/hosted'
 import CopyButton from './CopyButton.vue'
 import {
   checkDisplayName,
@@ -39,8 +47,9 @@ import {
  * be generated or submitted.
  */
 const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean }>()
-const emit = defineEmits<{ submitted: [app: HostedApplication]; pendingLimit: [] }>()
-const { t } = useI18n()
+const emit = defineEmits<{ submitted: [app: HostedApplication]; pendingLimit: []; refresh: [] }>()
+const { t, te } = useI18n()
+const hosted = useHostedStore()
 
 /* ---------- Step 0: the risk, acknowledged before anything is created ---------- */
 const riskAccepted = ref(false)
@@ -55,6 +64,7 @@ async function acknowledge(): Promise<void> {
 }
 
 const proxyRequired = computed(() => !props.config.exchange_proxy_configured)
+const autoApprove = computed(() => props.config.auto_approve_enabled === true)
 const pendingFull = computed(() => props.pendingCount !== null && props.config.max_pending > 0 && props.pendingCount >= props.config.max_pending)
 
 /* ---------- Step 1: authorisation link ---------- */
@@ -99,7 +109,8 @@ async function generate(): Promise<void> {
   error.value = ''
   correlationId.value = ''
   newLinkNeeded.value = false
-  done.value = false
+  receipt.value = null
+  uncertain.value = false
   // The old link is replaced either way; its code must not be reused.
   dropLink()
   code.value = ''
@@ -118,6 +129,7 @@ async function generate(): Promise<void> {
 /* ---------- Steps 2–3: code, name, proxy ---------- */
 const code = ref('')
 const displayName = ref('')
+const planKind = ref<PlanKind | ''>('')
 const proxy = reactive(emptyProxy())
 /** Field problems are shown once the user tried to submit. */
 const tried = ref(false)
@@ -129,8 +141,9 @@ watch(linkLive, (live) => {
 
 const codeProblem = computed(() => (normalizeAuthCode(code.value) ? '' : 'codeInvalid'))
 const nameProblem = computed(() => checkDisplayName(displayName.value))
+const kindProblem = computed(() => (planKind.value ? '' : 'kindRequired'))
 const proxyProblems = computed(() => checkProxy(proxy, proxyRequired.value))
-const hasProblems = computed(() => !!codeProblem.value || !!nameProblem.value || Object.keys(proxyProblems.value).length > 0)
+const hasProblems = computed(() => !!codeProblem.value || !!nameProblem.value || !!kindProblem.value || Object.keys(proxyProblems.value).length > 0)
 
 function proxyMsg(field: ProxyField): string {
   const key = proxyProblems.value[field]
@@ -143,18 +156,73 @@ const error = ref('')
 const newLinkNeeded = ref(false)
 /** Server log id of a failed exchange, shown so the user can quote it to an admin. */
 const correlationId = ref('')
-const done = ref(false)
+/** The answer of the last successful submission (kept until a new link is generated). */
+const receipt = ref<HostedApplication | null>(null)
+/** The store's read generation when that answer arrived: only a list read started after it may replace the receipt. */
+let receiptSeq = 0
+/** The request failed without proving that nothing was stored (network, timeout, 5xx without a code). */
+const uncertain = ref(false)
+const done = computed(() => receipt.value !== null || uncertain.value)
+/** The receipt as my applications now say (only a list read that started after the answer counts). */
+const receiptNow = computed<HostedApplication | null>(() => {
+  const r = receipt.value
+  if (!r) return null
+  if (hosted.appsReadSeq < receiptSeq) return r
+  return hosted.applications.find((x) => x.id === r.id && !x.result_pending) ?? r
+})
+/** Not confirmed yet: offer 刷新状态. */
+const receiptUnknown = computed(() => (receiptNow.value ? receiptNow.value.result_pending === true : uncertain.value))
+/** What the receipt says: activated, waiting for review, another final state, or not confirmed yet. */
+const receiptText = computed(() => {
+  const r = receiptNow.value
+  if (!r) return uncertain.value ? t('onboard.receiptUncertain') : ''
+  if (r.result_pending) return t('onboard.receiptUnknown', { id: r.id })
+  if (r.status === 'approved') return t('onboard.receiptApproved')
+  if (r.status === 'pending') return t('onboard.submitted')
+  const status = te(`onboard.apps.status_${r.status}`) ? t(`onboard.apps.status_${r.status}`) : r.status
+  return t('onboard.receiptOther', { status })
+})
+const receiptTone = computed(() => (receiptNow.value?.status === 'approved' && !receiptNow.value.result_pending ? 'text-ok' : 'text-ink-2'))
+
+/**
+ * A submission may have been stored (and approved at once) even when its answer never reached this form: the form
+ * was closed meanwhile, or the request failed without a definite reason. The lists are then read again — by the page
+ * while the form is on screen, else through the store (the request is never sent again: it is not idempotent).
+ */
+function outcomeMayHaveChanged(): void {
+  if (alive) emit('refresh')
+  else {
+    hosted.fetchApplications(true).catch(() => undefined)
+    hosted.reload().catch(() => undefined)
+  }
+}
+
+/** Failures that do not prove nothing was stored: no stable code (network, 5xx) or the service was unavailable. */
+function uncertainFailure(e: unknown): boolean {
+  const code = onboardErrorCode(e)
+  return code === null || code === 'SELF_ONBOARD_UNAVAILABLE'
+}
+
+/** No answer at all (network error, timeout) or a server error without a code: the outcome is unknown. */
+function noAnswer(e: unknown): boolean {
+  if (onboardErrorCode(e) !== null) return false
+  const status = (e as { status?: unknown } | null)?.status
+  return status === 0 || (typeof status === 'number' && status >= 500)
+}
 
 async function submit(): Promise<void> {
   if (!acknowledged.value || submitting.value || linking.value || pendingFull.value) return
   tried.value = true
-  done.value = false
-  if (!linkLive.value || hasProblems.value || !link.value) return
+  receipt.value = null
+  uncertain.value = false
+  if (!linkLive.value || hasProblems.value || !link.value || !planKind.value) return
+  // A snapshot of this submission: nothing typed while it is out changes what is sent.
   const body = {
     session_id: link.value.session_id,
     code: normalizeAuthCode(code.value),
     display_name: displayName.value.trim(),
-    proxy: proxyPayload(proxy)
+    proxy: proxyPayload(proxy),
+    plan_kind: planKind.value
   }
   // The code is single use and secret: never keep it, whatever happens next.
   code.value = ''
@@ -164,19 +232,33 @@ async function submit(): Promise<void> {
   newLinkNeeded.value = false
   try {
     const app = await hostedApi.submitApplication(body)
-    if (!alive) return
+    // Every answer moves the read generation: a list read sent before it cannot replace the receipt.
+    hosted.noteApplicationsChanged()
+    if (!alive) {
+      outcomeMayHaveChanged()
+      return
+    }
     dropLink()
     displayName.value = ''
+    planKind.value = ''
     Object.assign(proxy, emptyProxy())
     tried.value = false
-    done.value = true
+    receipt.value = app
     // The next account starts over, risk acknowledgement included (a failed attempt keeps it).
     riskAccepted.value = false
     acknowledged.value = false
     emit('submitted', app)
+    // After the page noted the answer: reads issued from here on may update the receipt.
+    receiptSeq = hosted.applicationsSeq()
   } catch (e) {
+    if (uncertainFailure(e)) {
+      hosted.noteApplicationsChanged()
+      outcomeMayHaveChanged()
+    }
     if (!alive) return
-    error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
+    // Maybe stored (and even approved): say so instead of only an error; the list decides.
+    if (noAnswer(e)) uncertain.value = true
+    else error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
     correlationId.value = onboardCorrelationId(e)
     // The server counted more pending applications than the page knew: refresh the list (and the limit state).
     if (onboardErrorCode(e) === 'SELF_ONBOARD_PENDING_LIMIT') emit('pendingLimit')
@@ -208,7 +290,10 @@ onUnmounted(() => {
     <div v-if="!acknowledged" class="mt-4 max-w-[70ch] border-t border-rule-strong pt-5" role="group" aria-labelledby="onboard-risk-title" data-testid="onboard-risk">
       <h3 id="onboard-risk-title" class="text-sm font-semibold">{{ t('onboard.riskTitle') }}</h3>
       <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ t('onboard.riskBody') }}</p>
-      <p v-if="done" class="mt-2 text-sm text-ok" role="status" data-testid="onboard-done">{{ t('onboard.submitted') }} {{ t('onboard.riskAgain') }}</p>
+      <p v-if="done" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
+        {{ receiptText }} {{ t('onboard.riskAgain') }}
+        <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
+      </p>
       <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">{{ t('onboard.pendingFull', { n: config.max_pending }) }}</p>
       <label class="mt-4 flex cursor-pointer items-start gap-2 text-sm">
         <input v-model="riskAccepted" type="checkbox" class="mt-1 accent-[var(--blue)]" data-testid="onboard-risk-accept" />
@@ -227,7 +312,7 @@ onUnmounted(() => {
           <h3 class="text-sm font-semibold"><span class="num text-ink-3">1</span> · {{ t('onboard.step1') }}</h3>
           <div class="min-w-0">
             <p class="text-sm text-ink-2">{{ t('onboard.step1Lead') }}</p>
-            <p v-if="done" class="mt-2 text-sm text-ok" role="status" data-testid="onboard-done">{{ t('onboard.submitted') }} {{ t('onboard.riskAgain') }}</p>
+            <p v-if="done && !uncertain" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">{{ receiptText }} {{ t('onboard.riskAgain') }}</p>
       <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">
               {{ t('onboard.pendingFull', { n: config.max_pending }) }}
             </p>
@@ -289,9 +374,26 @@ onUnmounted(() => {
               {{ tried && nameProblem ? t(`onboard.check.${nameProblem}`) : t('onboard.displayNameHint') }}
             </p>
 
+            <fieldset class="mt-6" data-testid="onboard-kind">
+              <legend class="text-sm font-semibold">{{ t('onboard.kindTitle') }}</legend>
+              <p class="mt-1 text-sm text-ink-2" data-testid="onboard-kind-hint">{{ t('onboard.kindHint') }}</p>
+              <div class="mt-3 flex flex-wrap gap-x-5 gap-y-2" role="radiogroup" :aria-invalid="tried && kindProblem ? 'true' : undefined">
+                <label v-for="k in PLAN_KINDS" :key="k" class="flex cursor-pointer items-center gap-2 text-sm">
+                  <input v-model="planKind" type="radio" name="onboard-plan-kind" :value="k" class="accent-[var(--blue)]" :data-testid="`onboard-kind-${k}`" />
+                  <span>{{ planKindName(k) }}</span>
+                </label>
+              </div>
+              <p v-if="tried && kindProblem" class="mt-1 text-xs text-seal" data-testid="onboard-kind-error">{{ t(`onboard.check.${kindProblem}`) }}</p>
+            </fieldset>
+
             <fieldset class="mt-6" data-testid="onboard-proxy">
               <legend class="text-sm font-semibold">{{ proxyRequired ? t('onboard.proxyTitleRequired') : t('onboard.proxyTitle') }}</legend>
-              <p class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-why">{{ proxyRequired ? t('onboard.proxyWhyRequired') : t('onboard.proxyWhy') }}</p>
+              <template v-if="autoApprove">
+                <p class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-why">{{ t('onboard.proxyWhyAuto') }}</p>
+                <p v-if="!proxyRequired" class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-manual">{{ t('onboard.proxyEmptyManual') }}</p>
+                <p v-else class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-required">{{ t('onboard.proxyWhyRequired') }}</p>
+              </template>
+              <p v-else class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-why">{{ proxyRequired ? t('onboard.proxyWhyRequired') : t('onboard.proxyWhy') }}</p>
               <div class="mt-3 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-3 sm:grid-cols-[8rem_minmax(0,1fr)_6.5rem]">
                 <label class="block">
                   <span class="label">{{ t('onboard.protocol') }}</span>
@@ -380,7 +482,10 @@ onUnmounted(() => {
                 {{ t('onboard.correlation') }} <span class="font-mono select-all">{{ correlationId }}</span>
               </span>
             </p>
-            <p v-else-if="done" class="mt-3 text-sm text-ok" role="status" data-testid="onboard-done">{{ t('onboard.submitted') }}</p>
+            <p v-else-if="done" class="mt-3 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
+              {{ receiptText }}<template v-if="uncertain && newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
+              <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
+            </p>
           </div>
         </li>
       </ol>

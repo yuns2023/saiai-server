@@ -53,6 +53,8 @@ type Account struct {
 	OwnerPausedAt *time.Time `json:"owner_paused_at,omitempty"`
 	// OwnerWithdrawRequestedAt holds the value of the "owner_withdraw_requested_at" field.
 	OwnerWithdrawRequestedAt *time.Time `json:"owner_withdraw_requested_at,omitempty"`
+	// ClaudePlanKind holds the value of the "claude_plan_kind" field.
+	ClaudePlanKind *string `json:"claude_plan_kind,omitempty"`
 	// Priority holds the value of the "priority" field.
 	Priority int `json:"priority,omitempty"`
 	// RateMultiplier holds the value of the "rate_multiplier" field.
@@ -183,7 +185,7 @@ func (*Account) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullFloat64)
 		case account.FieldID, account.FieldProxyID, account.FieldConcurrency, account.FieldLoadFactor, account.FieldOwnerUserID, account.FieldPriority:
 			values[i] = new(sql.NullInt64)
-		case account.FieldName, account.FieldNotes, account.FieldPlatform, account.FieldType, account.FieldUpstreamAccountUUID, account.FieldStatus, account.FieldErrorMessage, account.FieldTempUnschedulableReason, account.FieldSessionWindowStatus:
+		case account.FieldName, account.FieldNotes, account.FieldPlatform, account.FieldType, account.FieldUpstreamAccountUUID, account.FieldClaudePlanKind, account.FieldStatus, account.FieldErrorMessage, account.FieldTempUnschedulableReason, account.FieldSessionWindowStatus:
 			values[i] = new(sql.NullString)
 		case account.FieldCreatedAt, account.FieldUpdatedAt, account.FieldDeletedAt, account.FieldOwnerPausedAt, account.FieldOwnerWithdrawRequestedAt, account.FieldErrorAt, account.FieldLastUsedAt, account.FieldExpiresAt, account.FieldRateLimitedAt, account.FieldRateLimitResetAt, account.FieldOverloadUntil, account.FieldTempUnschedulableUntil, account.FieldSessionWindowStart, account.FieldSessionWindowEnd:
 			values[i] = new(sql.NullTime)
@@ -321,6 +323,13 @@ func (_m *Account) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.OwnerWithdrawRequestedAt = new(time.Time)
 				*_m.OwnerWithdrawRequestedAt = value.Time
+			}
+		case account.FieldClaudePlanKind:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field claude_plan_kind", values[i])
+			} else if value.Valid {
+				_m.ClaudePlanKind = new(string)
+				*_m.ClaudePlanKind = value.String
 			}
 		case account.FieldPriority:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -573,6 +582,11 @@ func (_m *Account) String() string {
 	if v := _m.OwnerWithdrawRequestedAt; v != nil {
 		builder.WriteString("owner_withdraw_requested_at=")
 		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.ClaudePlanKind; v != nil {
+		builder.WriteString("claude_plan_kind=")
+		builder.WriteString(*v)
 	}
 	builder.WriteString(", ")
 	builder.WriteString("priority=")

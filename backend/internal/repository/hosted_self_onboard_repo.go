@@ -41,6 +41,7 @@ const hostedApplicationColumns = `
 	COALESCE(a.proxy_protocol, ''), COALESCE(a.proxy_host, ''), COALESCE(a.proxy_port, 0),
 	COALESCE(a.proxy_username, '') <> '',
 	a.account_id, a.group_id, a.reviewed_by, a.reviewed_at, COALESCE(a.reject_reason, ''),
+	COALESCE(a.plan_kind, ''), a.auto_approved,
 	a.created_at, a.updated_at`
 
 const hostedApplicationFrom = `
@@ -58,6 +59,7 @@ func scanHostedApplication(row rowScanner) (*service.HostedApplication, error) {
 		&app.UpstreamAccountUUID, &app.UpstreamOrgUUID, &app.UpstreamEmail,
 		&app.ProxyProtocol, &app.ProxyHost, &app.ProxyPort, &app.HasProxyAuth,
 		&accountID, &groupID, &reviewedBy, &reviewedAt, &app.RejectReason,
+		&app.PlanKind, &app.AutoApproved,
 		&app.CreatedAt, &app.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -127,7 +129,7 @@ func (r *hostedApplicationRepository) CountPending(ctx context.Context, userID i
 }
 
 func (r *hostedApplicationRepository) CreatePending(ctx context.Context, in *service.HostedApplicationCreate) (*service.HostedApplication, error) {
-	if in == nil || in.UserID <= 0 || len(in.Credentials) == 0 {
+	if in == nil || in.UserID <= 0 || len(in.Credentials) == 0 || (in.PlanKind != "" && !service.ValidHostedPlanKind(in.PlanKind)) {
 		return nil, service.ErrSelfOnboardInvalidInput
 	}
 	credentials, err := json.Marshal(in.Credentials)
@@ -201,11 +203,11 @@ func (r *hostedApplicationRepository) CreatePending(ctx context.Context, in *ser
 	if err := scanSingleRow(ctx, tx, `
 		INSERT INTO hosted_account_applications (
 			user_id, status, display_name, platform, upstream_account_uuid, upstream_org_uuid, upstream_email,
-			credentials, proxy_protocol, proxy_host, proxy_port, proxy_username, proxy_password)
-		VALUES ($1, 'pending', $2, $3, $4::uuid, NULLIF($5, ''), NULLIF($6, ''), $7::jsonb, $8, $9, $10, $11, $12)
+			credentials, proxy_protocol, proxy_host, proxy_port, proxy_username, proxy_password, plan_kind)
+		VALUES ($1, 'pending', $2, $3, $4::uuid, NULLIF($5, ''), NULLIF($6, ''), $7::jsonb, $8, $9, $10, $11, $12, NULLIF($13, ''))
 		RETURNING id`,
 		[]any{in.UserID, in.DisplayName, in.Platform, in.UpstreamAccountUUID, in.UpstreamOrgUUID, in.UpstreamEmail,
-			string(credentials), proxyProtocol, proxyHost, proxyPort, proxyUsername, proxyPassword},
+			string(credentials), proxyProtocol, proxyHost, proxyPort, proxyUsername, proxyPassword, in.PlanKind},
 		&id); err != nil {
 		if isUniqueViolation(err, "hosted_account_applications_pending_upstream_key") {
 			return nil, service.ErrSelfOnboardAlreadyHosted
@@ -386,6 +388,60 @@ func (r *hostedApplicationRepository) SetOwnerAccountState(ctx context.Context, 
 	return state, nil
 }
 
+// lockSettingValuesTx reads settings rows under FOR SHARE, locking them in
+// ascending byte order of the key (COLLATE "C", the order of
+// sortedSettingKeys; LockRows runs above the sort). Missing keys are absent
+// from the map.
+func lockSettingValuesTx(ctx context.Context, q sqlQueryer, keys []string) (map[string]string, error) {
+	rows, err := q.QueryContext(ctx, "SELECT key, value FROM settings WHERE key = ANY($1) ORDER BY key COLLATE \"C\" FOR SHARE", pq.Array(keys))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]string, len(keys))
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
+// SetAccountPlanKind is a field-level conditional update of
+// accounts.claude_plan_kind (see the interface). Nothing else of the account
+// changes (no listing, membership, owner or scheduler state): the kind is a
+// label no scheduling path reads.
+func (r *hostedApplicationRepository) SetAccountPlanKind(ctx context.Context, accountID int64, expected, kind *string) (*string, error) {
+	if accountID <= 0 {
+		return nil, service.ErrAccountNotFound
+	}
+	var stored sql.NullString
+	err := scanSingleRow(ctx, r.db, `
+		UPDATE accounts SET claude_plan_kind = $3, updated_at = NOW()
+		WHERE id = $1 AND platform = $4 AND deleted_at IS NULL
+		  AND claude_plan_kind IS NOT DISTINCT FROM $2
+		RETURNING claude_plan_kind`,
+		[]any{accountID, nullableString(expected), nullableString(kind), service.PlatformAnthropic}, &stored)
+	if err == nil {
+		return nullStringPtr(stored), nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	var live bool
+	if err := scanSingleRow(ctx, r.db,
+		"SELECT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND platform = $2 AND deleted_at IS NULL)",
+		[]any{accountID, service.PlatformAnthropic}, &live); err != nil {
+		return nil, err
+	}
+	if !live {
+		return nil, service.ErrAccountNotFound
+	}
+	return nil, service.ErrAccountPlanKindConflict
+}
+
 // Approve is the approval unit of work, one transaction:
 // lock application → (approved: replay) → lock applicant → identity check →
 // build spec → owner group (get/verify or create) → proxy (existing or
@@ -395,6 +451,10 @@ func (r *hostedApplicationRepository) SetOwnerAccountState(ctx context.Context, 
 func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.HostedApproveParams) (*service.HostedApproveResult, error) {
 	if p.ApplicationID <= 0 || p.Build == nil {
 		return nil, service.ErrSelfOnboardNotFound
+	}
+	auto := p.Source == service.HostedApproveSourceAuto
+	if auto && (p.AdminUserID != 0 || !p.UseSubmitted) {
+		return nil, errors.New("hosted automatic approval runs without an administrator and with the submitted proxy")
 	}
 	if dbent.TxFromContext(ctx) != nil {
 		return nil, errors.New("hosted approval must not run inside a caller transaction")
@@ -429,16 +489,32 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		return nil, service.ErrSelfOnboardInvalidState
 	}
 
-	// Re-read the switch under a share lock: a concurrent settings save
+	// Re-read the switches under a share lock: a concurrent settings save
 	// (row update) waits for this approval, and an approval that started
-	// before "off" was saved cannot create an account after it.
-	var enabled string
-	if err := scanSingleRow(ctx, txc, "SELECT value FROM settings WHERE key = $1 FOR SHARE",
-		[]any{service.SettingKeyHostedSelfOnboardEnabled}, &enabled); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	// before "off" was saved cannot create an account after it. One
+	// statement, rows locked in key order — the order the batch settings
+	// upsert writes them in (settingRepository.SetMultiple) — so the two can
+	// never wait on each other in a cycle. A missing row is off.
+	keys := []string{service.SettingKeyHostedSelfOnboardEnabled}
+	if auto {
+		keys = append(keys, service.SettingKeyHostedSelfOnboardAutoApproveEnabled)
+	}
+	switches, err := lockSettingValuesTx(ctx, txc, keys)
+	if err != nil {
 		return nil, err
 	}
-	if enabled != "true" {
+	if switches[service.SettingKeyHostedSelfOnboardEnabled] != "true" {
 		return nil, service.ErrSelfOnboardDisabled
+	}
+	if auto {
+		// The automatic approval's own switch and the user's own proxy on the
+		// locked row: otherwise the application stays pending.
+		if switches[service.SettingKeyHostedSelfOnboardAutoApproveEnabled] != "true" {
+			return nil, service.ErrSelfOnboardAutoApproveOff.WithMetadata(map[string]string{"detail": "switch_off"})
+		}
+		if !app.HasProxy() {
+			return nil, service.ErrSelfOnboardAutoApproveOff.WithMetadata(map[string]string{"detail": "no_proxy"})
+		}
 	}
 
 	var userStatus string
@@ -515,6 +591,11 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		proxyID = p.ExistingProxyID
 	}
 
+	var planKind *string
+	if service.ValidHostedPlanKind(app.PlanKind) {
+		kind := app.PlanKind
+		planKind = &kind
+	}
 	account, err := txc.Account.Create().
 		SetName(spec.Name).
 		SetPlatform(service.PlatformAnthropic).
@@ -529,6 +610,7 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		SetAutoPauseOnExpired(true).
 		SetUpstreamAccountUUID(app.UpstreamAccountUUID).
 		SetSelfOnboarded(true).
+		SetNillableClaudePlanKind(planKind).
 		Save(ctx)
 	if err != nil {
 		if isUpstreamIdentityConflict(err) {
@@ -552,7 +634,16 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 	if _, err := setAccountOwnerTx(ctx, txc, accountID, &ownerID, p.AdminUserID); err != nil {
 		return nil, err
 	}
-	if p.MarketPlan != "" {
+	if auto {
+		// The plan of the declared kind, only while a live, active tier of it
+		// exists (locked like the admin path); none → approved without a
+		// listing (an administrator can grant sharing later).
+		if plan := service.MarketPlanForKind(app.PlanKind); plan != "" {
+			if err := createAutoApprovedMarketListingTx(ctx, txc, txc, accountID, ownerID, plan); err != nil {
+				return nil, err
+			}
+		}
+	} else if p.MarketPlan != "" {
 		// Same transaction, after the account and its owner history: the
 		// listing starts as 自用 (unlisted) with the plan; an unknown plan
 		// aborts the whole approval.
@@ -575,8 +666,8 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 	res, err := txc.ExecContext(ctx, `
 		UPDATE hosted_account_applications
 		SET status = 'approved', account_id = $2, group_id = $3, reviewed_by = $4, reviewed_at = NOW(),
-		    credentials = NULL, proxy_password = NULL, updated_at = NOW()
-		WHERE id = $1 AND status = 'pending'`, app.ID, accountID, groupID, admin)
+		    auto_approved = $5, credentials = NULL, proxy_password = NULL, updated_at = NOW()
+		WHERE id = $1 AND status = 'pending'`, app.ID, accountID, groupID, admin, auto)
 	if err != nil {
 		return nil, err
 	}
@@ -613,7 +704,7 @@ func lockHostedApplication(ctx context.Context, q sqlQueryer, id int64) (*servic
 		       COALESCE(a.upstream_org_uuid, ''), COALESCE(a.upstream_email, ''), a.credentials,
 		       COALESCE(a.proxy_protocol, ''), COALESCE(a.proxy_host, ''), COALESCE(a.proxy_port, 0),
 		       COALESCE(a.proxy_username, ''), COALESCE(a.proxy_password, ''),
-		       a.account_id, a.group_id, a.created_at, a.updated_at
+		       a.account_id, a.group_id, COALESCE(a.plan_kind, ''), a.created_at, a.updated_at
 		FROM hosted_account_applications a
 		WHERE a.id = $1
 		FOR UPDATE`, id)
@@ -636,7 +727,7 @@ func lockHostedApplication(ctx context.Context, q sqlQueryer, id int64) (*servic
 	if err := rows.Scan(&app.Status, &app.UserID, &app.UserEmail, &app.DisplayName, &app.Platform, &app.UpstreamAccountUUID,
 		&app.UpstreamOrgUUID, &app.UpstreamEmail, &credentials,
 		&app.ProxyProtocol, &app.ProxyHost, &app.ProxyPort, &app.ProxyUsername, &app.ProxyPassword,
-		&accountID, &groupID, &app.CreatedAt, &app.UpdatedAt); err != nil {
+		&accountID, &groupID, &app.PlanKind, &app.CreatedAt, &app.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if err := rows.Err(); err != nil {

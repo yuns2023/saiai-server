@@ -22,6 +22,10 @@
               <Icon name="users" size="sm" class="text-emerald-600" />
               {{ t('market.account.menu') }}
             </button>
+            <button v-if="account.platform === 'anthropic'" data-testid="menu-plan-kind" @click="$emit('plan-kind', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+              <Icon name="badge" size="sm" class="text-gray-500" />
+              {{ t('admin.accounts.planKind.menu') }}
+            </button>
             <template v-if="!isRetiredPlatform && (account.type === 'oauth' || account.type === 'setup-token')">
               <button @click="$emit('reauth', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-blue-600 hover:bg-gray-100 dark:hover:bg-dark-700">
                 <Icon name="link" size="sm" />
@@ -67,7 +71,7 @@ import { Icon } from '@/components/icons'
 import type { Account } from '@/types'
 
 const props = defineProps<{ show: boolean; account: Account | null; position: { top: number; left: number } | null }>()
-const emit = defineEmits(['close', 'stats', 'reauth', 'refresh-token', 'recover-state', 'clear-quota-snapshot', 'quota-window-restart', 'reset-quota', 'codex-reset', 'set-owner', 'market'])
+const emit = defineEmits(['close', 'stats', 'reauth', 'refresh-token', 'recover-state', 'clear-quota-snapshot', 'quota-window-restart', 'reset-quota', 'codex-reset', 'set-owner', 'market', 'plan-kind'])
 const { t } = useI18n()
 const isRetiredPlatform = computed(() => props.account?.platform === 'antigravity' || props.account?.platform === 'sora')
 const isRateLimited = computed(() => {

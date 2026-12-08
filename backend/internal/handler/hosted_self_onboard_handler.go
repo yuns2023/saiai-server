@@ -71,6 +71,7 @@ type hostedSubmitRequest struct {
 	Code        string              `json:"code"`
 	DisplayName string              `json:"display_name"`
 	Proxy       *hostedProxyRequest `json:"proxy"`
+	PlanKind    string              `json:"plan_kind"`
 }
 
 // Submit handles POST /api/v1/hosted/applications.
@@ -84,7 +85,7 @@ func (h *HostedSelfOnboardHandler) Submit(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrSelfOnboardInvalidInput)
 		return
 	}
-	in := service.HostedSubmitInput{SessionID: req.SessionID, Code: req.Code, DisplayName: req.DisplayName}
+	in := service.HostedSubmitInput{SessionID: req.SessionID, Code: req.Code, DisplayName: req.DisplayName, PlanKind: req.PlanKind}
 	if req.Proxy != nil {
 		in.Proxy = &service.HostedProxyInput{
 			Protocol: req.Proxy.Protocol,

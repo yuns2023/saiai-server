@@ -145,8 +145,17 @@ type HostedApplication struct {
 	ReviewedBy          *int64
 	ReviewedAt          *time.Time
 	RejectReason        string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	// PlanKind: the kind the applicant declared (HostedPlanKind*); "" on
+	// applications submitted before kinds existed.
+	PlanKind string
+	// AutoApproved: approved by the system right after submission.
+	AutoApproved bool
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	// ResultPending (Submit only, not stored): the application was stored but
+	// the outcome of its automatic approval could not be read back; the
+	// applicant's list is the source of truth.
+	ResultPending bool
 }
 
 // HasProxy reports whether the applicant submitted a proxy.
@@ -170,6 +179,7 @@ type HostedApplicationCreate struct {
 	UpstreamEmail       string
 	Credentials         map[string]any
 	Proxy               *HostedProxyInput
+	PlanKind            string
 	MaxPending          int
 }
 
@@ -212,7 +222,25 @@ type HostedApproveParams struct {
 	// sharing listing (unlisted = 自用, this plan, no reservations) in the
 	// same transaction; the plan must name a live, active market tier.
 	MarketPlan string
+	// Source: HostedApproveSourceAdmin (default, "") or
+	// HostedApproveSourceAuto. An automatic approval (AdminUserID must be 0)
+	// re-reads both switches under share locks after locking the pending
+	// row, requires the locked row to carry a submitted proxy, ignores
+	// MarketPlan and derives the plan from the locked row's kind: the listing
+	// is created only when a live, active market tier of that plan exists
+	// (else the account is approved without one). It writes auto_approved and
+	// uses the system actor for the listing event.
+	Source string
 }
+
+const (
+	HostedApproveSourceAdmin = "admin"
+	HostedApproveSourceAuto  = "auto"
+)
+
+// ErrSelfOnboardAutoApproveOff: the automatic approval found a switch off, or
+// no submitted proxy, on the locked row; the application stays pending.
+var ErrSelfOnboardAutoApproveOff = infraerrors.Conflict("SELF_ONBOARD_AUTO_APPROVE_OFF", "automatic approval does not apply")
 
 // HostedApproveResult is the approval outcome (also returned on replays).
 type HostedApproveResult struct {
@@ -257,6 +285,11 @@ type HostedApplicationRepository interface {
 	// SetOwnerAccountState applies an owner action to an account the user
 	// currently owns (owner_user_id = user AND not deleted).
 	SetOwnerAccountState(ctx context.Context, ownerUserID, accountID int64, action string) (*HostedOwnedAccountState, error)
+	// SetAccountPlanKind sets accounts.claude_plan_kind of a live anthropic
+	// account to kind (nil clears it) only while it still equals expected
+	// (nil = unlabelled); ErrAccountPlanKindConflict otherwise. Field-level:
+	// listing, membership, owner and cooldown are untouched.
+	SetAccountPlanKind(ctx context.Context, accountID int64, expected, kind *string) (*string, error)
 }
 
 // HostedProxyTester probes a proxy after it was created (latency cache).
@@ -324,6 +357,9 @@ type HostedSelfOnboardConfig struct {
 	Enabled                 bool `json:"enabled"`
 	ExchangeProxyConfigured bool `json:"exchange_proxy_configured"`
 	MaxPending              int  `json:"max_pending"`
+	// AutoApproveEnabled: an application with the user's own proxy is
+	// approved right after submission when nothing stands in the way.
+	AutoApproveEnabled bool `json:"auto_approve_enabled"`
 }
 
 func (s *HostedSelfOnboardService) Config(ctx context.Context) (*HostedSelfOnboardConfig, error) {
@@ -331,7 +367,7 @@ func (s *HostedSelfOnboardService) Config(ctx context.Context) (*HostedSelfOnboa
 	if err != nil {
 		return nil, ErrSelfOnboardUnavailable.WithCause(err)
 	}
-	out := &HostedSelfOnboardConfig{Enabled: cfg.Enabled, MaxPending: HostedSelfOnboardMaxPending}
+	out := &HostedSelfOnboardConfig{Enabled: cfg.Enabled, MaxPending: HostedSelfOnboardMaxPending, AutoApproveEnabled: cfg.Enabled && cfg.AutoApproveEnabled}
 	if cfg.Enabled && cfg.ExchangeProxyID > 0 {
 		if _, err := s.platformExchangeProxyURL(ctx, cfg.ExchangeProxyID); err == nil {
 			out.ExchangeProxyConfigured = true
@@ -402,6 +438,8 @@ type HostedSubmitInput struct {
 	Code        string
 	DisplayName string
 	Proxy       *HostedProxyInput
+	// PlanKind: the real plan the applicant declares (required, HostedPlanKind*).
+	PlanKind string
 }
 
 // Submit validates everything that needs no upstream call, consumes the
@@ -429,6 +467,9 @@ func (s *HostedSelfOnboardService) Submit(ctx context.Context, userID int64, in 
 	}
 	displayName, ok := normalizeHostedDisplayName(in.DisplayName)
 	if !ok {
+		return nil, ErrSelfOnboardInvalidInput
+	}
+	if !ValidHostedPlanKind(in.PlanKind) {
 		return nil, ErrSelfOnboardInvalidInput
 	}
 	var proxyInput *HostedProxyInput
@@ -526,6 +567,7 @@ func (s *HostedSelfOnboardService) Submit(ctx context.Context, userID int64, in 
 		UpstreamEmail:       token.Email,
 		Credentials:         token.Credentials,
 		Proxy:               proxyInput,
+		PlanKind:            in.PlanKind,
 		MaxPending:          HostedSelfOnboardMaxPending,
 	})
 	if err != nil {
@@ -539,7 +581,106 @@ func (s *HostedSelfOnboardService) Submit(ctx context.Context, userID int64, in 
 	s.log(ctx).Info("hosted self-onboard application submitted",
 		zap.String("stage", "submitted"), zap.Int64("user_id", userID), zap.Int64("application_id", app.ID),
 		zap.String("correlation_id", correlationID))
+
+	// 8. Automatic approval: only with the user's own proxy and the switch on.
+	// The switch is read again now (it may have changed during the exchange)
+	// and once more inside the approval transaction. Nothing here can fail
+	// the submission: the application is stored.
+	if proxyInput != nil {
+		if s.autoApproveOn(ctx, cfg) {
+			return s.autoApprove(ctx, app, correlationID), nil
+		}
+		// The switch was on when the submission started: report the
+		// application as it is now (an administrator may already have acted).
+		if cfg.AutoApproveEnabled {
+			return s.readBackApplication(ctx, app, correlationID), nil
+		}
+	}
 	return app, nil
+}
+
+// autoApproveOn re-reads the switches after the application was stored; a
+// failed read falls back to the value read at the start of the submission
+// (the approval transaction has the final say either way).
+func (s *HostedSelfOnboardService) autoApproveOn(ctx context.Context, start HostedSelfOnboardSettings) bool {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostedAutoApproveReadTimeout)
+	defer cancel()
+	cfg, err := s.Settings(readCtx)
+	if err != nil {
+		return start.Enabled && start.AutoApproveEnabled
+	}
+	return cfg.Enabled && cfg.AutoApproveEnabled
+}
+
+const (
+	// hostedAutoApproveTimeout bounds the automatic approval (DNS re-check,
+	// lock waits and the transaction) after the application was stored.
+	hostedAutoApproveTimeout = 10 * time.Second
+	// hostedAutoApproveReadTimeout bounds the read-back after a failure.
+	hostedAutoApproveReadTimeout = 3 * time.Second
+)
+
+// autoApprove approves a just-stored application through the admin approval
+// path (site default template, plan from the declared kind) and returns the
+// application as it really is afterwards: approved by this call or by an
+// administrator's replay, or still pending / rejected / cancelled. It never
+// moves a row back to pending. When the outcome cannot be read, the stored
+// application is returned with ResultPending set. It runs on a context of its
+// own (bounded, not cancelled with the request): a client that gave up does
+// not abort a half-way approval, and the applicant's list shows the result.
+func (s *HostedSelfOnboardService) autoApprove(reqCtx context.Context, app *HostedApplication, correlationID string) *HostedApplication {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), hostedAutoApproveTimeout)
+	defer cancel()
+	result, err := s.approve(ctx, 0, app.ID, HostedApproveRequest{ProxyMode: HostedApproveProxySubmitted}, HostedApproveSourceAuto)
+	if err == nil && result != nil && result.Application != nil {
+		if !result.Replayed {
+			s.log(ctx).Info("hosted application auto-approved",
+				zap.Int64("application_id", app.ID), zap.Int64("user_id", app.UserID),
+				zap.Int64("account_id", result.AccountID), zap.String("correlation_id", correlationID))
+		}
+		return result.Application
+	}
+	s.log(reqCtx).Warn("hosted application auto-approve fell back",
+		zap.Int64("application_id", app.ID), zap.Int64("user_id", app.UserID),
+		zap.String("reason", hostedAutoApproveFallbackReason(ctx, err)),
+		zap.String("correlation_id", correlationID))
+
+	return s.readBackApplication(reqCtx, app, correlationID)
+}
+
+// readBackApplication reads a stored application by id (bounded, not
+// cancelled with the request); when that fails, the stored snapshot is
+// returned with ResultPending set (the applicant's list decides).
+func (s *HostedSelfOnboardService) readBackApplication(reqCtx context.Context, app *HostedApplication, correlationID string) *HostedApplication {
+	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(reqCtx), hostedAutoApproveReadTimeout)
+	defer cancelRead()
+	current, readErr := s.repo.Get(readCtx, app.ID)
+	if readErr != nil || current == nil {
+		s.log(reqCtx).Warn("hosted application auto-approve result unknown",
+			zap.Int64("application_id", app.ID), zap.String("correlation_id", correlationID))
+		pending := *app
+		pending.ResultPending = true
+		return &pending
+	}
+	return current
+}
+
+// hostedAutoApproveFallbackReason is a stable reason code for the log (never
+// an error text, which could carry upstream or proxy details).
+func hostedAutoApproveFallbackReason(ctx context.Context, err error) string {
+	if err == nil {
+		return "no_result"
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if reason := infraerrors.FromError(err).Reason; reason != "" && reason != infraerrors.UnknownReason {
+		if detail := infraerrors.FromError(err).Metadata["detail"]; detail != "" {
+			return reason + ":" + detail
+		}
+		return reason
+	}
+	return "internal"
 }
 
 func (s *HostedSelfOnboardService) ListMine(ctx context.Context, userID int64) ([]HostedApplication, error) {
@@ -574,6 +715,35 @@ func (s *HostedSelfOnboardService) SetOwnedAccountState(ctx context.Context, use
 	s.log(ctx).Info("hosted owner account action",
 		zap.String("action", action), zap.Int64("user_id", userID), zap.Int64("account_id", accountID))
 	return state, nil
+}
+
+// SetAccountPlanKind is the administrator's "set account type" (label only:
+// selling, routing and the listing are unchanged). kind and expected are a
+// HostedPlanKind* value or nil (unlabelled).
+func (s *HostedSelfOnboardService) SetAccountPlanKind(ctx context.Context, adminUserID, accountID int64, expected, kind *string) (*string, error) {
+	if accountID <= 0 {
+		return nil, ErrAccountNotFound
+	}
+	for _, v := range []*string{expected, kind} {
+		if v != nil && !ValidHostedPlanKind(*v) {
+			return nil, ErrSelfOnboardInvalidInput
+		}
+	}
+	stored, err := s.repo.SetAccountPlanKind(ctx, accountID, expected, kind)
+	if err != nil {
+		return nil, err
+	}
+	s.log(ctx).Info("hosted account plan kind set",
+		zap.Int64("account_id", accountID), zap.Int64("admin_user_id", adminUserID),
+		zap.String("kind", derefStr(kind)), zap.String("previous", derefStr(expected)))
+	return stored, nil
+}
+
+func derefStr(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
 }
 
 // ListAdmin lists applications for review (no secrets).
@@ -674,6 +844,13 @@ func ValidateHostedApproveInput(in HostedApproveInput) error {
 // HostedApplicationRepository.Approve). Re-approving an approved application
 // returns the stored result.
 func (s *HostedSelfOnboardService) Approve(ctx context.Context, adminUserID, id int64, req HostedApproveRequest) (*HostedApproveResult, error) {
+	return s.approve(ctx, adminUserID, id, req, HostedApproveSourceAdmin)
+}
+
+// approve is the one approval path of administrators and of the automatic
+// approval (source HostedApproveSourceAuto: no administrator, the plan comes
+// from the locked application's kind, see HostedApproveParams.Source).
+func (s *HostedSelfOnboardService) approve(ctx context.Context, adminUserID, id int64, req HostedApproveRequest, source string) (*HostedApproveResult, error) {
 	if id <= 0 {
 		return nil, ErrSelfOnboardNotFound
 	}
@@ -688,8 +865,10 @@ func (s *HostedSelfOnboardService) Approve(ctx context.Context, adminUserID, id 
 	if err := ValidateHostedApproveInput(in); err != nil {
 		return nil, err
 	}
-	params := HostedApproveParams{ApplicationID: id, AdminUserID: adminUserID}
-	if plan := req.MarketPlan; plan != "" {
+	params := HostedApproveParams{ApplicationID: id, AdminUserID: adminUserID, Source: source}
+	if source == HostedApproveSourceAuto {
+		params.AdminUserID = 0
+	} else if plan := req.MarketPlan; plan != "" {
 		if !ValidMarketPlan(plan) {
 			return nil, ErrMarketPlanInvalid
 		}
@@ -720,12 +899,13 @@ func (s *HostedSelfOnboardService) Approve(ctx context.Context, adminUserID, id 
 			checkedHost = current.ProxyHost
 		}
 	}
-	now := s.now()
 	params.Build = func(app *HostedApplicationSecrets) (*HostedApprovedAccountSpec, error) {
 		if params.UseSubmitted && (!app.HasProxy() || app.ProxyHost != checkedHost) {
 			return nil, ErrSelfOnboardProxyRequired
 		}
-		return buildHostedApprovedAccount(app, in, cfg, now)
+		// The clock is read on the locked row: a long lock wait cannot stretch
+		// the token validity check.
+		return buildHostedApprovedAccount(app, in, cfg, s.now())
 	}
 	result, err := s.repo.Approve(ctx, params)
 	if err != nil {
@@ -744,7 +924,8 @@ func (s *HostedSelfOnboardService) Approve(ctx context.Context, adminUserID, id 
 			}()
 		}
 		s.log(ctx).Info("hosted application approved",
-			zap.Int64("application_id", id), zap.Int64("admin_user_id", adminUserID),
+			zap.Int64("application_id", id), zap.Int64("admin_user_id", params.AdminUserID),
+			zap.String("source", source),
 			zap.Int64("account_id", result.AccountID), zap.Int64("group_id", result.GroupID))
 	}
 	return result, nil

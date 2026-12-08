@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -102,6 +103,59 @@ func (h *HostedApplicationHandler) Approve(c *gin.Context) {
 		AccountID:   result.AccountID,
 		GroupID:     result.GroupID,
 	})
+}
+
+// parseAccountPlanKindBody reads {"kind": <kind|null>, "expected": <kind|null>}:
+// expected is the value the administrator saw. Both keys must be present (a
+// missing key is never read as "clear" or "was unlabelled"); null is explicit.
+func parseAccountPlanKindBody(c *gin.Context) (kind, expected *string, ok bool) {
+	var raw map[string]json.RawMessage
+	if err := c.ShouldBindJSON(&raw); err != nil {
+		return nil, nil, false
+	}
+	read := func(key string) (*string, bool) {
+		v, present := raw[key]
+		if !present {
+			return nil, false
+		}
+		var out *string
+		if err := json.Unmarshal(v, &out); err != nil {
+			return nil, false
+		}
+		return out, true
+	}
+	kind, okKind := read("kind")
+	expected, okExpected := read("expected")
+	return kind, expected, okKind && okExpected
+}
+
+// AccountPlanKindResult is PUT /admin/accounts/:id/claude-plan-kind.
+type AccountPlanKindResult struct {
+	AccountID      int64   `json:"account_id"`
+	ClaudePlanKind *string `json:"claude_plan_kind"`
+}
+
+// SetAccountPlanKind handles PUT /api/v1/admin/accounts/:id/claude-plan-kind:
+// the account's owner-declared kind (label only), conditioned on the value
+// the administrator saw (409 ACCOUNT_PLAN_KIND_CONFLICT when it changed).
+func (h *HostedApplicationHandler) SetAccountPlanKind(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.ErrorFrom(c, service.ErrAccountNotFound)
+		return
+	}
+	kind, expected, ok := parseAccountPlanKindBody(c)
+	if !ok {
+		response.ErrorFrom(c, service.ErrSelfOnboardInvalidInput)
+		return
+	}
+	stored, err := h.service.SetAccountPlanKind(c.Request.Context(), adminSubjectID(c), accountID, expected, kind)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, AccountPlanKindResult{AccountID: accountID, ClaudePlanKind: stored})
 }
 
 type hostedRejectRequest struct {

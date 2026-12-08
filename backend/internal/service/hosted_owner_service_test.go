@@ -231,7 +231,7 @@ func TestHostedOwnerJSONAllowlists(t *testing.T) {
 		sort.Strings(out)
 		return out
 	}
-	require.Equal(t, []string{"account_id", "application_name", "current", "display_name", "last_24h", "last_7d", "market_status", "owner_paused", "platform", "stale", "status", "type", "updated_at", "upstream_email", "windows", "withdraw_requested"},
+	require.Equal(t, []string{"account_id", "application_name", "claude_plan_kind", "current", "display_name", "last_24h", "last_7d", "market_plan", "market_status", "owner_paused", "platform", "stale", "status", "type", "updated_at", "upstream_email", "windows", "withdraw_requested"},
 		keysOf(OwnedHostedAccount{}))
 	require.Equal(t, []string{"others_requests", "others_standard_cost", "owner_earning", "self_requests", "self_service_fee", "self_standard_cost"},
 		keysOf(HostedOwnerUsageTotals{}))

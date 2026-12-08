@@ -599,6 +599,7 @@ func TestAPIContracts(t *testing.T) {
 						"redeem_purchase_window_max_count": 20,
 						"home_content": "",
 						"hosted_self_fee_rate": 0.1,
+						"hosted_self_onboard_auto_approve_enabled": false,
 						"hosted_self_onboard_default_admissions_per_cycle": 1,
 						"hosted_self_onboard_default_concurrency": 3,
 						"hosted_self_onboard_default_device_limit": 5,

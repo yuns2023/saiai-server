@@ -16,6 +16,10 @@ const (
 	SettingKeyHostedSelfOnboardDefaultDeviceLimit        = "hosted_self_onboard_default_device_limit"
 	SettingKeyHostedSelfOnboardDefaultAdmissionsPerCycle = "hosted_self_onboard_default_admissions_per_cycle"
 	SettingKeyHostedSelfOnboardDefaultIntervalHours      = "hosted_self_onboard_default_interval_hours"
+	// SettingKeyHostedSelfOnboardAutoApproveEnabled: applications that carry
+	// the user's own proxy are approved right after submission (default off;
+	// a missing row is off).
+	SettingKeyHostedSelfOnboardAutoApproveEnabled = "hosted_self_onboard_auto_approve_enabled"
 )
 
 const (
@@ -43,6 +47,7 @@ type HostedSelfOnboardSettings struct {
 	DefaultDeviceLimit        int
 	DefaultAdmissionsPerCycle int
 	DefaultIntervalHours      int
+	AutoApproveEnabled        bool
 }
 
 // HostedSelfOnboardSettingKeys are the settings rows of the feature.
@@ -56,6 +61,7 @@ func HostedSelfOnboardSettingKeys() []string {
 		SettingKeyHostedSelfOnboardDefaultDeviceLimit,
 		SettingKeyHostedSelfOnboardDefaultAdmissionsPerCycle,
 		SettingKeyHostedSelfOnboardDefaultIntervalHours,
+		SettingKeyHostedSelfOnboardAutoApproveEnabled,
 	}
 }
 
@@ -70,6 +76,7 @@ func ParseHostedSelfOnboardSettings(values map[string]string) HostedSelfOnboardS
 		DefaultDeviceLimit:        parseBoundedIntSetting(values[SettingKeyHostedSelfOnboardDefaultDeviceLimit], 1, MaxHostedSelfOnboardCarpoolDeviceLimitValue, DefaultHostedSelfOnboardDeviceLimit),
 		DefaultAdmissionsPerCycle: DefaultHostedSelfOnboardAdmissionsPerCycle,
 		DefaultIntervalHours:      parseBoundedIntSetting(values[SettingKeyHostedSelfOnboardDefaultIntervalHours], 1, MaxHostedSelfOnboardCarpoolIntervalHours, DefaultHostedSelfOnboardIntervalHours),
+		AutoApproveEnabled:        values[SettingKeyHostedSelfOnboardAutoApproveEnabled] == "true",
 	}
 	if id, err := strconv.ParseInt(strings.TrimSpace(values[SettingKeyHostedSelfOnboardExchangeProxyID]), 10, 64); err == nil && id > 0 {
 		out.ExchangeProxyID = id
@@ -115,6 +122,7 @@ func hostedSelfOnboardSettingUpdates(settings *SystemSettings, updates map[strin
 		SettingKeyHostedSelfOnboardDefaultDeviceLimit:        strconv.Itoa(in.DefaultDeviceLimit),
 		SettingKeyHostedSelfOnboardDefaultAdmissionsPerCycle: strconv.Itoa(in.DefaultAdmissionsPerCycle),
 		SettingKeyHostedSelfOnboardDefaultIntervalHours:      strconv.Itoa(in.DefaultIntervalHours),
+		SettingKeyHostedSelfOnboardAutoApproveEnabled:        strconv.FormatBool(in.AutoApproveEnabled),
 	}
 	parsed := ParseHostedSelfOnboardSettings(stored)
 	updates[SettingKeyHostedSelfOnboardEnabled] = strconv.FormatBool(parsed.Enabled)
@@ -125,4 +133,7 @@ func hostedSelfOnboardSettingUpdates(settings *SystemSettings, updates map[strin
 	updates[SettingKeyHostedSelfOnboardDefaultDeviceLimit] = strconv.Itoa(parsed.DefaultDeviceLimit)
 	updates[SettingKeyHostedSelfOnboardDefaultAdmissionsPerCycle] = strconv.Itoa(parsed.DefaultAdmissionsPerCycle)
 	updates[SettingKeyHostedSelfOnboardDefaultIntervalHours] = strconv.Itoa(parsed.DefaultIntervalHours)
+	if settings.HostedSelfOnboardAutoApproveWrite {
+		updates[SettingKeyHostedSelfOnboardAutoApproveEnabled] = strconv.FormatBool(parsed.AutoApproveEnabled)
+	}
 }

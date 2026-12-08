@@ -144,6 +144,8 @@ export interface SystemSettings {
   hosted_self_onboard_default_device_limit: number
   hosted_self_onboard_default_admissions_per_cycle: number
   hosted_self_onboard_default_interval_hours: number
+  /** Applications with the applicant's own proxy are approved right after submission (default off). */
+  hosted_self_onboard_auto_approve_enabled: boolean
   // Sharing market. The PUT writes only the market keys present; an explicit 0 is kept.
   /** Master switch: off stops new listings and sales; earnings stay visible and convertible. */
   market_enabled: boolean
@@ -250,6 +252,8 @@ export interface UpdateSettingsRequest {
   hosted_self_onboard_default_device_limit?: number
   hosted_self_onboard_default_admissions_per_cycle?: number
   hosted_self_onboard_default_interval_hours?: number
+  /** Sent only when changed on this page: the server keeps the stored value when it is absent. */
+  hosted_self_onboard_auto_approve_enabled?: boolean
   market_enabled?: boolean
   market_platform_cut_rate?: number
   market_earning_freeze_days?: number

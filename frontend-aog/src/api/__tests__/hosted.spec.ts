@@ -41,19 +41,25 @@ describe('hostedApi', () => {
 
   it('self-onboarding config defaults to off', async () => {
     http.get.mockResolvedValue({ data: null })
-    expect(await hostedApi.selfOnboardConfig()).toEqual({ enabled: false, exchange_proxy_configured: false, max_pending: 3 })
+    expect(await hostedApi.selfOnboardConfig()).toEqual({ enabled: false, exchange_proxy_configured: false, max_pending: 3, auto_approve_enabled: false })
     expect(http.get).toHaveBeenCalledWith('/hosted/self-onboard/config')
     http.get.mockResolvedValue({ data: { enabled: true, exchange_proxy_configured: true, max_pending: 2 } })
-    expect(await hostedApi.selfOnboardConfig()).toEqual({ enabled: true, exchange_proxy_configured: true, max_pending: 2 })
+    expect(await hostedApi.selfOnboardConfig()).toEqual({ enabled: true, exchange_proxy_configured: true, max_pending: 2, auto_approve_enabled: false })
+    // Only an explicit true turns the automatic approval on.
+    http.get.mockResolvedValue({ data: { enabled: true, exchange_proxy_configured: true, max_pending: 2, auto_approve_enabled: 'true' } })
+    expect((await hostedApi.selfOnboardConfig()).auto_approve_enabled).toBe(false)
+    http.get.mockResolvedValue({ data: { enabled: true, exchange_proxy_configured: true, max_pending: 2, auto_approve_enabled: true } })
+    expect((await hostedApi.selfOnboardConfig()).auto_approve_enabled).toBe(true)
   })
 
   it('posts to the application endpoints of the contract', async () => {
     http.post.mockResolvedValue({ data: { id: 1 } })
     await hostedApi.createAuthUrl()
     expect(http.post).toHaveBeenLastCalledWith('/hosted/applications/auth-url')
-    const body = { session_id: 's', code: 'a#b', display_name: 'n', proxy: { protocol: 'socks5h' as const, host: 'h', port: 1 } }
+    const body = { session_id: 's', code: 'a#b', display_name: 'n', proxy: { protocol: 'socks5h' as const, host: 'h', port: 1 }, plan_kind: 'team_standard' as const }
     await hostedApi.submitApplication(body)
-    expect(http.post).toHaveBeenLastCalledWith('/hosted/applications', body)
+    // Longer than the default 30 s: the server may exchange the code and approve before answering.
+    expect(http.post).toHaveBeenLastCalledWith('/hosted/applications', body, { timeout: 60_000 })
     await hostedApi.cancelApplication(7)
     expect(http.post).toHaveBeenLastCalledWith('/hosted/applications/7/cancel')
     for (const action of ['pause', 'resume', 'withdraw'] as const) {

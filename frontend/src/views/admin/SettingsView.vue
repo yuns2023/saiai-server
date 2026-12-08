@@ -910,6 +910,13 @@
               </div>
               <Toggle v-model="form.hosted_self_onboard_enabled" data-testid="hosted-self-onboard-enabled" />
             </div>
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <label class="font-medium text-gray-900 dark:text-white">{{ t('admin.settings.hostedSelfOnboard.autoApprove') }}</label>
+                <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('admin.settings.hostedSelfOnboard.autoApproveHint') }}</p>
+              </div>
+              <Toggle v-model="form.hosted_self_onboard_auto_approve_enabled" data-testid="hosted-self-onboard-auto-approve" />
+            </div>
             <div class="grid gap-4 md:grid-cols-2">
               <div>
                 <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -2095,6 +2102,7 @@ const form = reactive<SettingsForm>({
   hosted_self_onboard_default_device_limit: 5,
   hosted_self_onboard_default_admissions_per_cycle: 1,
   hosted_self_onboard_default_interval_hours: 24,
+  hosted_self_onboard_auto_approve_enabled: false,
   market_enabled: false,
   market_platform_cut_rate: 0.2,
   market_earning_freeze_days: 7,
@@ -2127,7 +2135,11 @@ function rememberStatusPage() {
 const keyResaleLastRead = ref(false)
 function rememberKeyResale() {
   keyResaleLastRead.value = form.key_resale_enabled
+  hostedAutoApproveLastRead.value = form.hosted_self_onboard_auto_approve_enabled === true
 }
+// The automatic approval switch as last returned by the server: sent only when changed here, so a
+// tab opened before someone turned it on (or off) never writes the old value back.
+const hostedAutoApproveLastRead = ref(false)
 // The community link as last returned by the server: a save sends it only when edited here.
 const communityUrlLastRead = ref('')
 function rememberCommunityUrl() {
@@ -2682,6 +2694,9 @@ async function saveSettings() {
       hosted_self_onboard_default_device_limit: form.hosted_self_onboard_default_device_limit,
       hosted_self_onboard_default_admissions_per_cycle: form.hosted_self_onboard_default_admissions_per_cycle,
       hosted_self_onboard_default_interval_hours: form.hosted_self_onboard_default_interval_hours,
+      ...(form.hosted_self_onboard_auto_approve_enabled !== hostedAutoApproveLastRead.value
+        ? { hosted_self_onboard_auto_approve_enabled: form.hosted_self_onboard_auto_approve_enabled }
+        : {}),
       // Only the market keys edited here: the server keeps omitted ones, so a stale tab never writes old values back.
       ...marketChanges()
     }

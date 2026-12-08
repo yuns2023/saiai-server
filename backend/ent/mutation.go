@@ -3817,6 +3817,7 @@ type AccountMutation struct {
 	self_onboarded              *bool
 	owner_paused_at             *time.Time
 	owner_withdraw_requested_at *time.Time
+	claude_plan_kind            *string
 	priority                    *int
 	addpriority                 *int
 	rate_multiplier             *float64
@@ -4732,6 +4733,55 @@ func (m *AccountMutation) OwnerWithdrawRequestedAtCleared() bool {
 func (m *AccountMutation) ResetOwnerWithdrawRequestedAt() {
 	m.owner_withdraw_requested_at = nil
 	delete(m.clearedFields, account.FieldOwnerWithdrawRequestedAt)
+}
+
+// SetClaudePlanKind sets the "claude_plan_kind" field.
+func (m *AccountMutation) SetClaudePlanKind(s string) {
+	m.claude_plan_kind = &s
+}
+
+// ClaudePlanKind returns the value of the "claude_plan_kind" field in the mutation.
+func (m *AccountMutation) ClaudePlanKind() (r string, exists bool) {
+	v := m.claude_plan_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClaudePlanKind returns the old "claude_plan_kind" field's value of the Account entity.
+// If the Account object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AccountMutation) OldClaudePlanKind(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClaudePlanKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClaudePlanKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClaudePlanKind: %w", err)
+	}
+	return oldValue.ClaudePlanKind, nil
+}
+
+// ClearClaudePlanKind clears the value of the "claude_plan_kind" field.
+func (m *AccountMutation) ClearClaudePlanKind() {
+	m.claude_plan_kind = nil
+	m.clearedFields[account.FieldClaudePlanKind] = struct{}{}
+}
+
+// ClaudePlanKindCleared returns if the "claude_plan_kind" field was cleared in this mutation.
+func (m *AccountMutation) ClaudePlanKindCleared() bool {
+	_, ok := m.clearedFields[account.FieldClaudePlanKind]
+	return ok
+}
+
+// ResetClaudePlanKind resets all changes to the "claude_plan_kind" field.
+func (m *AccountMutation) ResetClaudePlanKind() {
+	m.claude_plan_kind = nil
+	delete(m.clearedFields, account.FieldClaudePlanKind)
 }
 
 // SetPriority sets the "priority" field.
@@ -5875,7 +5925,7 @@ func (m *AccountMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AccountMutation) Fields() []string {
-	fields := make([]string, 0, 35)
+	fields := make([]string, 0, 36)
 	if m.created_at != nil {
 		fields = append(fields, account.FieldCreatedAt)
 	}
@@ -5926,6 +5976,9 @@ func (m *AccountMutation) Fields() []string {
 	}
 	if m.owner_withdraw_requested_at != nil {
 		fields = append(fields, account.FieldOwnerWithdrawRequestedAt)
+	}
+	if m.claude_plan_kind != nil {
+		fields = append(fields, account.FieldClaudePlanKind)
 	}
 	if m.priority != nil {
 		fields = append(fields, account.FieldPriority)
@@ -6023,6 +6076,8 @@ func (m *AccountMutation) Field(name string) (ent.Value, bool) {
 		return m.OwnerPausedAt()
 	case account.FieldOwnerWithdrawRequestedAt:
 		return m.OwnerWithdrawRequestedAt()
+	case account.FieldClaudePlanKind:
+		return m.ClaudePlanKind()
 	case account.FieldPriority:
 		return m.Priority()
 	case account.FieldRateMultiplier:
@@ -6102,6 +6157,8 @@ func (m *AccountMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldOwnerPausedAt(ctx)
 	case account.FieldOwnerWithdrawRequestedAt:
 		return m.OldOwnerWithdrawRequestedAt(ctx)
+	case account.FieldClaudePlanKind:
+		return m.OldClaudePlanKind(ctx)
 	case account.FieldPriority:
 		return m.OldPriority(ctx)
 	case account.FieldRateMultiplier:
@@ -6265,6 +6322,13 @@ func (m *AccountMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetOwnerWithdrawRequestedAt(v)
+		return nil
+	case account.FieldClaudePlanKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClaudePlanKind(v)
 		return nil
 	case account.FieldPriority:
 		v, ok := value.(int)
@@ -6521,6 +6585,9 @@ func (m *AccountMutation) ClearedFields() []string {
 	if m.FieldCleared(account.FieldOwnerWithdrawRequestedAt) {
 		fields = append(fields, account.FieldOwnerWithdrawRequestedAt)
 	}
+	if m.FieldCleared(account.FieldClaudePlanKind) {
+		fields = append(fields, account.FieldClaudePlanKind)
+	}
 	if m.FieldCleared(account.FieldErrorMessage) {
 		fields = append(fields, account.FieldErrorMessage)
 	}
@@ -6594,6 +6661,9 @@ func (m *AccountMutation) ClearField(name string) error {
 		return nil
 	case account.FieldOwnerWithdrawRequestedAt:
 		m.ClearOwnerWithdrawRequestedAt()
+		return nil
+	case account.FieldClaudePlanKind:
+		m.ClearClaudePlanKind()
 		return nil
 	case account.FieldErrorMessage:
 		m.ClearErrorMessage()
@@ -6689,6 +6759,9 @@ func (m *AccountMutation) ResetField(name string) error {
 		return nil
 	case account.FieldOwnerWithdrawRequestedAt:
 		m.ResetOwnerWithdrawRequestedAt()
+		return nil
+	case account.FieldClaudePlanKind:
+		m.ResetClaudePlanKind()
 		return nil
 	case account.FieldPriority:
 		m.ResetPriority()

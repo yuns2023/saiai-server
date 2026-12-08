@@ -49,6 +49,8 @@ const (
 	FieldOwnerPausedAt = "owner_paused_at"
 	// FieldOwnerWithdrawRequestedAt holds the string denoting the owner_withdraw_requested_at field in the database.
 	FieldOwnerWithdrawRequestedAt = "owner_withdraw_requested_at"
+	// FieldClaudePlanKind holds the string denoting the claude_plan_kind field in the database.
+	FieldClaudePlanKind = "claude_plan_kind"
 	// FieldPriority holds the string denoting the priority field in the database.
 	FieldPriority = "priority"
 	// FieldRateMultiplier holds the string denoting the rate_multiplier field in the database.
@@ -157,6 +159,7 @@ var Columns = []string{
 	FieldSelfOnboarded,
 	FieldOwnerPausedAt,
 	FieldOwnerWithdrawRequestedAt,
+	FieldClaudePlanKind,
 	FieldPriority,
 	FieldRateMultiplier,
 	FieldPaygDiscountMultiplier,
@@ -227,6 +230,8 @@ var (
 	DefaultConcurrency int
 	// DefaultSelfOnboarded holds the default value on creation for the "self_onboarded" field.
 	DefaultSelfOnboarded bool
+	// ClaudePlanKindValidator is a validator for the "claude_plan_kind" field. It is called by the builders before save.
+	ClaudePlanKindValidator func(string) error
 	// DefaultPriority holds the default value on creation for the "priority" field.
 	DefaultPriority int
 	// DefaultRateMultiplier holds the default value on creation for the "rate_multiplier" field.
@@ -326,6 +331,11 @@ func ByOwnerPausedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByOwnerWithdrawRequestedAt orders the results by the owner_withdraw_requested_at field.
 func ByOwnerWithdrawRequestedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldOwnerWithdrawRequestedAt, opts...).ToFunc()
+}
+
+// ByClaudePlanKind orders the results by the claude_plan_kind field.
+func ByClaudePlanKind(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldClaudePlanKind, opts...).ToFunc()
 }
 
 // ByPriority orders the results by the priority field.
