@@ -112,7 +112,7 @@ describe('KeysView: expired keys', () => {
     ['browser clock right', 0]
   ] as const) {
     it(`expiry follows the server clock (${label}): flips at expires_at by server time, then confirms with backoff`, async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
       const server = Date.parse('2026-12-08T10:00:00Z')
       vi.setSystemTime(server + skewMs) // the browser clock
       noteServerDate(new Date(server).toUTCString())
@@ -152,8 +152,23 @@ describe('KeysView: expired keys', () => {
     })
   }
 
+  it('a browser clock moved back 1 h after the answer does not delay the expiry (monotonic elapsed time)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    const server = Date.parse('2026-12-08T10:00:00Z')
+    vi.setSystemTime(server)
+    noteServerDate(new Date(server).toUTCString())
+    const w = await mountKeys([key(1, { expires_at: '2026-12-08T10:02:00Z', expired: false })])
+    vi.setSystemTime(Date.now() - 3600_000) // the user (or NTP) sets the clock back an hour
+    vi.advanceTimersByTime(119_000)
+    await flushPromises()
+    expect(w.findAll('.tag').map((t) => t.text())).toEqual(['启用'])
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    expect(w.findAll('.tag').map((t) => t.text())).toEqual(['已过期'])
+  })
+
   it('a failed read at the expiry keeps the local "expired" view', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
     const server = Date.parse('2026-12-08T10:00:00Z')
     vi.setSystemTime(server)
     noteServerDate(new Date(server).toUTCString())
@@ -167,7 +182,7 @@ describe('KeysView: expired keys', () => {
   })
 
   it('the expiry confirmation never supersedes a page change in flight, and stops when the page is left', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
     const server = Date.parse('2026-12-08T10:00:00Z')
     vi.setSystemTime(server)
     noteServerDate(new Date(server).toUTCString())
@@ -219,7 +234,7 @@ describe('KeysView: failed writes', () => {
     expect(w.text()).not.toContain('must be at most')
   })
 
-  it('create with no answer: a pending note stays (with refresh) through an empty read; it clears once the key shows up', async () => {
+  it('create with no answer: a pending note stays (with refresh) until dismissed; a new same-name key is only a hint', async () => {
     const w = await mountKeys([key(3, { name: '我的 Key' })])
     const notify = vi.spyOn(useAppStore(), 'notify')
     // The POST commits after the list read was answered: the first read is empty of the new key.
@@ -241,16 +256,20 @@ describe('KeysView: failed writes', () => {
     await flushPromises()
     expect(notify).toHaveBeenLastCalledWith('error', text)
     expect(w.find('[data-testid=key-create-pending]').exists()).toBe(true)
-    // A same-name key that existed before the attempt does not clear it; the new one does.
+    // A same-name key that existed before the attempt is no hint; a newer one is only a hint, the note stays.
     api.list.mockResolvedValue(page([key(3, { name: '我的 Key' })]))
     await w.get('[data-testid=key-create-pending-refresh]').trigger('click')
     await flushPromises()
-    expect(w.find('[data-testid=key-create-pending]').exists()).toBe(true)
+    expect(w.find('[data-testid=key-create-pending-hint]').exists()).toBe(false)
     api.list.mockResolvedValue(page([key(9, { name: '我的 Key' }), key(3, { name: '我的 Key' })]))
     await w.get('[data-testid=key-create-pending-refresh]').trigger('click')
     await flushPromises()
-    expect(w.find('[data-testid=key-create-pending]').exists()).toBe(false)
+    expect(w.find('[data-testid=key-create-pending]').exists()).toBe(true)
+    expect(w.get('[data-testid=key-create-pending-hint]').text()).toBe(i18n.global.t('keys.createPendingHint'))
     expect(w.text()).toContain('我的 Key')
+    // Only the user closes it.
+    await w.get('[data-testid=key-create-pending-dismiss]').trigger('click')
+    expect(w.find('[data-testid=key-create-pending]').exists()).toBe(false)
   })
 
   it('the pending note can be dismissed; a failed refresh says so', async () => {

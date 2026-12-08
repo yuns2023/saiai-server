@@ -75,19 +75,20 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
 })
 
 /**
- * Server clock estimate: server − client milliseconds, from the Date header of the latest answer (1 s
- * resolution). 0 until an answer with a readable Date arrives. Used where the browser clock must not decide
+ * Server clock estimate: the Date header of the latest answer (1 s resolution) plus the monotonic time elapsed
+ * since it was received, so neither a wrong browser clock nor a clock change afterwards moves it. Before any
+ * answer with a readable Date it falls back to the browser clock. Used where the browser clock must not decide
  * (a key's expiry).
  */
-let serverClockOffset = 0
-export function noteServerDate(header: unknown, receivedAt = Date.now()): void {
+let serverAnchor: { serverMs: number; perfMs: number } | null = null
+export function noteServerDate(header: unknown, receivedPerf = performance.now()): void {
   if (typeof header !== 'string' || !header) return
   const at = Date.parse(header)
-  if (!Number.isNaN(at)) serverClockOffset = at - receivedAt
+  if (!Number.isNaN(at)) serverAnchor = { serverMs: at, perfMs: receivedPerf }
 }
 /** Now by the server's clock (estimate). */
 export function serverNow(): number {
-  return Date.now() + serverClockOffset
+  return serverAnchor ? serverAnchor.serverMs + (performance.now() - serverAnchor.perfMs) : Date.now()
 }
 
 api.interceptors.response.use(

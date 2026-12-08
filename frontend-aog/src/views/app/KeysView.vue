@@ -301,15 +301,15 @@ onBeforeUnmount(() => {
 
 /**
  * A create that got no answer: the key may exist, or may still appear (the POST can commit after a list read
- * was answered). The note stays, with a refresh, until it is dismissed or a read shows a key with that name
- * that is newer than every key seen before the attempt; meanwhile the form warns that creating again may make
- * a second key. One empty read proves nothing.
+ * was answered). The note stays, with a refresh, until the user dismisses it; meanwhile the form warns that
+ * creating again may make a second key. A same-name key newer than every key seen before the attempt is only
+ * mentioned as a hint (another tab may have created it). One empty read proves nothing.
  */
-const pendingCreate = ref<{ name: string; afterId: number } | null>(null)
+const pendingCreate = ref<{ name: string; afterId: number; sameNameSeen: boolean } | null>(null)
 let maxSeenId = 0
 function settlePendingCreate(): void {
   const p = pendingCreate.value
-  if (p && keys.value.some((k) => k.name === p.name && k.id > p.afterId)) pendingCreate.value = null
+  if (p && !p.sameNameSeen && keys.value.some((k) => k.name === p.name && k.id > p.afterId)) pendingCreate.value = { ...p, sameNameSeen: true }
 }
 const pendingRefreshing = ref(false)
 async function refreshPending(): Promise<void> {
@@ -395,7 +395,7 @@ async function create(v: KeyFormValue): Promise<void> {
     if (isRejected(e)) refreshAfterFailedWrite(e)
     else {
       // A key created without an answer is listed first: keep a note (see pendingCreate) and read page 1.
-      pendingCreate.value = { name: v.name, afterId: maxSeenId }
+      pendingCreate.value = { name: v.name, afterId: maxSeenId, sameNameSeen: false }
       void refreshPending()
     }
   } finally {
@@ -542,7 +542,10 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
     </div>
 
     <div v-if="pendingCreate" class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn" role="status" data-testid="key-create-pending">
-      <span class="min-w-0 flex-1">{{ t('keys.createPending', { name: pendingCreate.name }) }}</span>
+      <span class="min-w-0 flex-1">
+        {{ t('keys.createPending', { name: pendingCreate.name }) }}
+        <template v-if="pendingCreate.sameNameSeen"><br /><span data-testid="key-create-pending-hint">{{ t('keys.createPendingHint') }}</span></template>
+      </span>
       <button type="button" class="btn btn-line btn-sm" :disabled="pendingRefreshing" data-testid="key-create-pending-refresh" @click="refreshPending">{{ t('keys.refreshList') }}</button>
       <button type="button" class="btn btn-quiet btn-sm" data-testid="key-create-pending-dismiss" @click="pendingCreate = null">{{ t('common.dismiss') }}</button>
     </div>

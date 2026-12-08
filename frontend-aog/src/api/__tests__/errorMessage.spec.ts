@@ -102,7 +102,7 @@ describe('server clock and rate-limit text', () => {
   it('serverNow follows the Date header offset', async () => {
     const { noteServerDate, serverNow } = await import('../client')
     const now = Date.now()
-    noteServerDate(new Date(now + 3600_000).toUTCString(), now)
+    noteServerDate(new Date(now + 3600_000).toUTCString(), performance.now())
     expect(Math.abs(serverNow() - (Date.now() + 3600_000))).toBeLessThan(2000)
     noteServerDate('not a date')
     expect(Math.abs(serverNow() - (Date.now() + 3600_000))).toBeLessThan(2000)

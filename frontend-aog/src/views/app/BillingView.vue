@@ -501,7 +501,7 @@ async function createCryptoOrder(): Promise<void> {
   if (!cryptoEnabled.value || !cryptoNet.value || !cryptoAsset.value || !amountValue || cryptoCreating.value) return
   cryptoCreating.value = true
   cryptoError.value = ''
-  cryptoFound.value = null
+  cryptoUnknown.value = null
   const network = cryptoNet.value.network
   const asset = cryptoAsset.value
   const startedAt = serverNow()
@@ -511,7 +511,8 @@ async function createCryptoOrder(): Promise<void> {
   } catch (e) {
     if (isOutcomeUnknown(e)) {
       // No definite answer (a reason on a 5xx included): the order may exist. Look for it before saying anything.
-      await findUnconfirmedCryptoOrder(network, asset, startedAt)
+      cryptoUnknown.value = { network, asset, amount: amountValue, startedAt, state: 'checking', candidates: [] }
+      await recheckCryptoOrder()
     } else {
       const reason = cryptoOrderError(e)
       cryptoError.value = reason ? t(`crypto.${reason}`) : errorMessage(e, t('crypto.orderFailed'))
@@ -527,22 +528,37 @@ async function createCryptoOrder(): Promise<void> {
   }
 }
 
-/** A pending order found after an unanswered create (shown with a link instead of an error). */
-const cryptoFound = ref<{ id: number } | null>(null)
+/**
+ * An order creation that got no definite answer. The pending orders for that network / asset created around the
+ * attempt (server clock, 2 min slack) are listed with amount and time, so the user can tell whether one is this
+ * order; one with another amount is marked "may not be this one". 重新核对 reads the orders again (the order may
+ * commit after the first read). Only the latest check may write.
+ */
+interface CryptoUnknown {
+  network: string
+  asset: string
+  amount: string
+  startedAt: number
+  state: 'checking' | 'none' | 'found' | 'unread'
+  candidates: Array<{ id: number; amount: string; created_at: string; sameAmount: boolean }>
+}
+const cryptoUnknown = ref<CryptoUnknown | null>(null)
 let cryptoCheckSeq = 0
-async function findUnconfirmedCryptoOrder(network: string, asset: string, startedAt: number): Promise<void> {
+async function recheckCryptoOrder(): Promise<void> {
+  const u = cryptoUnknown.value
+  if (!u) return
   const seq = ++cryptoCheckSeq
+  cryptoUnknown.value = { ...u, state: 'checking' }
   try {
     const res = await cryptoPayApi.myOrders(1, 10)
-    if (seq !== cryptoCheckSeq) return
-    // Newest pending order for this network / asset created around this attempt (server clock, 2 min slack).
-    const hit = (res.items ?? []).find(
-      (x) => x.status === 'pending' && x.network === network && x.asset === asset && Date.parse(x.created_at) >= startedAt - 120_000
-    )
-    if (hit) cryptoFound.value = { id: hit.id }
-    else cryptoError.value = t('crypto.orderUnknown')
+    if (seq !== cryptoCheckSeq || !cryptoUnknown.value) return
+    const candidates = (res.items ?? [])
+      .filter((x) => x.status === 'pending' && x.network === u.network && x.asset === u.asset && Date.parse(x.created_at) >= u.startedAt - 120_000)
+      .map((x) => ({ id: x.id, amount: x.amount, created_at: x.created_at, sameAmount: compareDecimal(x.amount, u.amount) === 0 }))
+      .sort((a, b) => Number(b.sameAmount) - Number(a.sameAmount))
+    cryptoUnknown.value = { ...u, state: candidates.length ? 'found' : 'none', candidates }
   } catch {
-    if (seq === cryptoCheckSeq) cryptoError.value = t('crypto.orderUnknownUnread')
+    if (seq === cryptoCheckSeq && cryptoUnknown.value) cryptoUnknown.value = { ...u, state: 'unread', candidates: [] }
   }
 }
 
@@ -718,7 +734,9 @@ async function confirmPurchase(): Promise<void> {
     } else {
       // A refusal of a retry clears the earlier unknown only when the server checked this request_id first and
       // found nothing (the refusals after its replay step); a 429, an untagged 409, a malformed request do not.
-      if (outcomeUnknown.value && !PURCHASE_NOTHING_WRITTEN.includes(errorReason(e))) outcomeUnknown.value = true
+      const status = (e as Partial<ApiError> | undefined)?.status
+      // Any 429 only says this attempt was limited (even with a window reason): the original stays unknown.
+      if (outcomeUnknown.value && (status === 429 || !PURCHASE_NOTHING_WRITTEN.includes(errorReason(e)))) outcomeUnknown.value = true
       else outcomeUnknown.value = false
       purchaseError.value = purchaseErrorText(e, t('purchase.failed'))
     }
@@ -1027,10 +1045,29 @@ onUnmounted(() => {
               {{ cryptoCreating ? t('crypto.creating') : t('crypto.submit') }}
             </button>
             <p v-if="cryptoError" class="mt-2 text-sm text-seal" role="alert">{{ cryptoError }}</p>
-            <p v-if="cryptoFound" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-found">
-              {{ t('crypto.orderFound', { id: cryptoFound.id }) }}
-              <RouterLink :to="{ name: 'crypto-checkout', params: { id: String(cryptoFound.id) } }" data-testid="crypto-found-link">{{ t('crypto.openOrder') }}</RouterLink>
-            </p>
+            <div v-if="cryptoUnknown" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-unknown">
+              <p data-testid="crypto-unknown-text">
+                {{
+                  cryptoUnknown.state === 'found'
+                    ? t('crypto.orderFoundIntro')
+                    : cryptoUnknown.state === 'unread'
+                      ? t('crypto.orderUnknownUnread')
+                      : cryptoUnknown.state === 'none'
+                        ? t('crypto.orderUnknown')
+                        : t('crypto.orderChecking')
+                }}
+              </p>
+              <ul v-if="cryptoUnknown.candidates.length" class="mt-1 space-y-1">
+                <li v-for="c in cryptoUnknown.candidates" :key="c.id" :data-testid="`crypto-candidate-${c.id}`">
+                  <span class="num">{{ t('crypto.orderLine', { id: c.id, amount: c.amount, asset: cryptoUnknown.asset, time: dateTime(c.created_at, intlLocale()) }) }}</span>
+                  <span v-if="!c.sameAmount" class="text-ink-2" data-testid="crypto-candidate-other"> · {{ t('crypto.maybeNotThis') }}</span>
+                  · <RouterLink :to="{ name: 'crypto-checkout', params: { id: String(c.id) } }">{{ t('crypto.openOrder') }}</RouterLink>
+                </li>
+              </ul>
+              <button type="button" class="btn btn-line btn-sm mt-2" :disabled="cryptoUnknown.state === 'checking'" data-testid="crypto-recheck" @click="recheckCryptoOrder">
+                {{ t('crypto.recheck') }}
+              </button>
+            </div>
           </form>
         </section>
 

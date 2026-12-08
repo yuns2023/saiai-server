@@ -256,6 +256,7 @@ describe('BillingView buy a redeem code', () => {
     expect(w.find('[data-testid=purchase-retry]').exists()).toBe(true)
     for (const e of [
       { status: 429, message: 'rate limited' },
+      { status: 429, reason: 'REDEEM_PURCHASE_WINDOW_COUNT_LIMIT', message: 'limit' },
       { status: 409, message: 'in progress' },
       { status: 0, code: 'NETWORK', message: 'network' },
       { status: 500, reason: 'REDEEM_PURCHASE_DISABLED', message: 'x' },

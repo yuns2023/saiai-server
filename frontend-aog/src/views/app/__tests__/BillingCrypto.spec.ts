@@ -200,41 +200,59 @@ describe('BillingView stablecoin top-up', () => {
     crypto.myOrders.mockReset().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
     crypto.createOrder.mockRejectedValueOnce({ status: 409, message: 'conflict from somewhere' })
     const w = await mountView()
+    await w.find('[data-testid=crypto-amount-input]').setValue('10')
     const submit = async () => {
       await w.find('[data-testid=crypto-topup] form').trigger('submit')
       await flushPromises()
     }
-    const alert = () => w.find('[data-testid=crypto-topup] [role=alert]')
     await submit()
-    expect(alert().text()).toBe(i18n.global.t('crypto.orderFailed'))
+    expect(w.find('[data-testid=crypto-topup] [role=alert]').text()).toBe(i18n.global.t('crypto.orderFailed'))
     expect(crypto.myOrders).not.toHaveBeenCalled()
 
     crypto.createOrder.mockRejectedValueOnce({ status: 503, message: 'Service Unavailable' })
     await submit()
+    const note = () => w.find('[data-testid=crypto-unknown-text]').text()
     expect(crypto.myOrders).toHaveBeenCalledTimes(1)
-    expect(alert().text()).toBe(i18n.global.t('crypto.orderUnknown'))
-    expect(alert().text()).not.toMatch(/再试|暂未开放|暂时无法分配/)
+    expect(note()).toBe(i18n.global.t('crypto.orderUnknown'))
+    expect(note()).not.toMatch(/再试|暂未开放|暂时无法分配/)
 
-    // A 502 carrying a reason is still unknown (not "amount wrong"); a pending order created meanwhile is shown.
+    // The order commits after that first read: 重新核对 reads the orders again and lists it with amount and time.
+    const now = new Date().toISOString()
     crypto.myOrders.mockResolvedValueOnce({
       items: [
-        { id: 77, network: 'arbitrum-one', asset: 'USDC', status: 'pending', created_at: new Date().toISOString() },
-        { id: 76, network: 'arbitrum-one', asset: 'USDC', status: 'pending', created_at: '2020-01-01T00:00:00Z' }
+        { id: 78, network: 'arbitrum-one', asset: 'USDC', amount: '10', status: 'pending', created_at: now },
+        { id: 77, network: 'arbitrum-one', asset: 'USDC', amount: '1', status: 'pending', created_at: now },
+        { id: 70, network: 'arbitrum-one', asset: 'USDC', amount: '1', status: 'pending', created_at: '2020-01-01T00:00:00Z' },
+        { id: 71, network: 'solana-mainnet', asset: 'USDC', amount: '1', status: 'pending', created_at: now }
       ],
-      total: 2,
+      total: 4,
       page: 1,
       page_size: 10
     })
+    await w.get('[data-testid=crypto-recheck]').trigger('click')
+    await flushPromises()
+    expect(crypto.myOrders).toHaveBeenCalledTimes(2)
+    expect(note()).toBe(i18n.global.t('crypto.orderFoundIntro'))
+    const items = w.findAll('[data-testid^=crypto-candidate-]').filter((x) => /^crypto-candidate-\d+$/.test(x.attributes('data-testid') ?? ''))
+    expect(items.map((x) => x.attributes('data-testid'))).toEqual(['crypto-candidate-78', 'crypto-candidate-77']) // same amount first
+    expect(w.get('[data-testid=crypto-candidate-78]').text()).toContain('#78 · 10 USDC')
+    expect(w.find('[data-testid=crypto-candidate-78] [data-testid=crypto-candidate-other]').exists()).toBe(false)
+    // A 1 USDC order from a minute ago must not look like this 10 USDC one.
+    expect(w.get('[data-testid=crypto-candidate-77]').text()).toContain('#77 · 1 USDC')
+    expect(w.get('[data-testid=crypto-candidate-77] [data-testid=crypto-candidate-other]').text()).toContain('可能不是这笔')
+
+    // A 502 carrying a reason is still unknown (not "amount wrong").
     crypto.createOrder.mockRejectedValueOnce({ status: 502, reason: 'CRYPTO_PAY_AMOUNT_INVALID', message: 'bad' })
     await submit()
-    expect(w.find('[data-testid=crypto-found]').text()).toContain('#77')
     expect(w.text()).not.toContain('金额不正确')
+    expect(w.find('[data-testid=crypto-unknown]').exists()).toBe(true)
 
-    // The orders cannot be read either: said as such.
+    // The orders cannot be read either: said as such, with the recheck still offered.
     crypto.myOrders.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
     crypto.createOrder.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
     await submit()
-    expect(alert().text()).toBe(i18n.global.t('crypto.orderUnknownUnread'))
+    expect(note()).toBe(i18n.global.t('crypto.orderUnknownUnread'))
+    expect(w.find('[data-testid=crypto-recheck]').exists()).toBe(true)
     expect(push).not.toHaveBeenCalled()
   })
 
