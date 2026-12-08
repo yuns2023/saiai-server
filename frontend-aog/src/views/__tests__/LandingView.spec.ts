@@ -70,7 +70,9 @@ describe('LandingView', () => {
   it('sends signed-out visitors to sign-up, then on to the page their card names', () => {
     const to = (sel: string, settings: Partial<PublicSettings>, signedIn = false) =>
       mountLanding(settings, signedIn).find(sel).findComponent(RouterLinkStub).props('to')
-    expect(to('[data-testid=landing-use]', { registration_enabled: true })).toEqual({ path: '/register', query: { redirect: '/keys' } })
+    // A new buyer starts on the overview (its first steps), so sign-up carries no redirect; signing in still goes to /keys.
+    expect(to('[data-testid=landing-use]', { registration_enabled: true })).toEqual({ path: '/register' })
+    expect(to('[data-testid=landing-use]', { registration_enabled: false })).toEqual({ path: '/login', query: { redirect: '/keys' } })
     expect(to('[data-testid=landing-share]', { registration_enabled: true })).toEqual({ path: '/register', query: { redirect: '/hosted' } })
     expect(to('[data-testid=landing-share]', { registration_enabled: false })).toEqual({ path: '/login', query: { redirect: '/hosted' } })
     expect(to('[data-testid=landing-use]', { registration_enabled: true }, true)).toBe('/keys')

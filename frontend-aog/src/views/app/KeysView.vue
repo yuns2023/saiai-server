@@ -18,12 +18,15 @@ import { isAllowedPlatform } from '@/lib/platforms'
 import { modelRateShort } from '@/lib/modelRates'
 import { isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleRateText } from '@/lib/resale'
 import { KEY_NAME_MAX } from '@/lib/textLength'
+import { keySpendsWallet } from '@/lib/wallet'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
 import type { ApiKey, CreateApiKeyRequest, Group, UpdateApiKeyRequest } from '@/types'
 
 const { t } = useI18n()
 const app = useAppStore()
+const auth = useAuthStore()
 const hosted = useHostedStore()
 const route = useRoute()
 const router = useRouter()
@@ -44,6 +47,9 @@ const revealed = ref<Set<number>>(new Set())
 const busy = ref(false)
 const toDelete = ref<ApiKey | null>(null)
 const justCreated = ref<number | null>(null)
+
+/** Loaded, readable and no key at all (page 1 empty, total 0): the empty state with its one 新建 Key button. */
+const listEmpty = computed(() => !loading.value && !failed.value && !keys.value.length && !creating.value)
 
 const groupById = computed(() => new Map(groups.value.map((g) => [g.id, g])))
 /**
@@ -96,6 +102,40 @@ const allShared = computed(() => (hosted.failed || hosted.listingUnsure ? null :
 function keyOnHosted(k: ApiKey): boolean {
   const g = keyGroup(k)
   return !!g && isHostedGroup({ hosted_usage_enabled: g.hosted_usage_enabled ?? groupById.value.get(g.id)?.hosted_usage_enabled })
+}
+
+/**
+ * Requests on this key are known to be paid from the wallet (the connect panel then says when the balance is
+ * <= 0). The key's group may omit a flag the plan list has; anything still unknown means "not known to".
+ */
+function keyUsesWallet(k: ApiKey): boolean {
+  const g = keyGroup(k)
+  if (!g) return false
+  const listed = groupById.value.get(g.id)
+  const merged = {
+    ...g,
+    hosted_usage_enabled: g.hosted_usage_enabled ?? listed?.hosted_usage_enabled,
+    subscription_type: g.subscription_type ?? listed?.subscription_type
+  }
+  return keySpendsWallet(k, merged, auth.user)
+}
+
+/**
+ * 接入 on a row: a disabled or expired key cannot be set up, so the button is off with the reason beside it
+ * (not an error after the click). While its panel is open the button stays usable, to close it.
+ */
+function connectOff(k: ApiKey): string {
+  if (keyExpired(k)) return t('keys.connectOffExpired')
+  if (k.status === 'inactive') return t('keys.connectOffInactive')
+  return ''
+}
+
+/**
+ * 接入 is the primary button only where setting up is the likely next step: a key never used (last_used_at is
+ * also touched by the public usage lookup, so this is emphasis only, never "connected") or just created here.
+ */
+function connectPrimary(k: ApiKey): boolean {
+  return !connectOff(k) && (!k.last_used_at || justCreated.value === k.id)
 }
 
 /** The per-model multiples of the key's plan ("Fable 2.5×"); "" when it has none or the server does not say. */
@@ -534,7 +574,8 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
         <h1 id="keys-title" class="text-lg font-semibold tracking-tight">{{ t('keys.title') }}</h1>
         <p class="mt-1 text-sm text-ink-2">{{ t('keys.lead') }}</p>
       </div>
-      <button v-if="!creating" type="button" class="btn btn-primary" :disabled="loading || !groups.length" @click="creating = true">
+      <!-- An empty list has its own 新建 Key button below: one is enough. -->
+      <button v-if="!creating && !listEmpty" type="button" class="btn btn-primary" :disabled="loading || !groups.length" @click="creating = true">
         <Icon name="plus" :size="16" />{{ t('keys.new') }}
       </button>
     </div>
@@ -562,9 +603,11 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
       <div v-else-if="loading" class="space-y-3 pt-2">
         <div v-for="i in 3" :key="i" class="skeleton h-10" />
       </div>
-      <div v-else-if="!keys.length && !creating" class="border-y border-rule py-10 text-center">
+      <div v-else-if="listEmpty" class="border-y border-rule py-10 text-center" data-testid="keys-empty">
         <p class="text-sm text-ink-2">{{ t('keys.empty') }}</p>
-        <button type="button" class="btn btn-primary mt-4" :disabled="!groups.length" @click="creating = true">{{ t('keys.new') }}</button>
+        <button type="button" class="btn btn-primary mt-4" :disabled="!groups.length" @click="creating = true">
+          <Icon name="plus" :size="16" />{{ t('keys.new') }}
+        </button>
       </div>
 
       <ul v-else class="border-t border-rule-strong">
@@ -617,17 +660,36 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
             </dl>
 
             <div class="flex flex-wrap items-center gap-1 md:justify-end">
-              <button type="button" class="btn btn-primary btn-sm" :aria-expanded="connecting === k.id" :data-testid="`key-connect-${k.id}`" @click="openRow('connect', k.id)">
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="connectPrimary(k) ? 'btn-primary' : 'btn-line'"
+                :aria-expanded="connecting === k.id"
+                :disabled="!!connectOff(k) && connecting !== k.id"
+                :title="connectOff(k) || undefined"
+                :aria-describedby="connectOff(k) ? `key-connect-off-${k.id}` : undefined"
+                :data-testid="`key-connect-${k.id}`"
+                @click="openRow('connect', k.id)"
+              >
                 {{ t('keys.connect') }}
                 <Icon name="chevronDown" :size="14" class="transition-transform" :class="connecting === k.id && 'rotate-180'" />
               </button>
               <button type="button" class="btn btn-quiet btn-sm" :aria-expanded="editing === k.id" @click="openRow('edit', k.id)">{{ t('common.edit') }}</button>
               <KeyMoreMenu :api-key="k" :revealed="revealed.has(k.id)" @reveal="reveal(k.id)" @toggle="toggle(k)" @delete="toDelete = k" />
+              <p v-if="connectOff(k)" :id="`key-connect-off-${k.id}`" class="w-0 min-w-full text-xs text-ink-3 md:text-right" :data-testid="`key-connect-off-${k.id}`">{{ connectOff(k) }}</p>
             </div>
           </div>
 
           <div v-if="connecting === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <ConnectPanel :api-key="k.key" :api-key-id="k.id" :supported="keySupported(k)" :key-expired="keyExpired(k)" :just-created="justCreated === k.id" />
+            <ConnectPanel
+              :api-key="k.key"
+              :api-key-id="k.id"
+              :supported="keySupported(k)"
+              :key-expired="keyExpired(k)"
+              :key-disabled="k.status === 'inactive'"
+              :just-created="justCreated === k.id"
+              :spends-wallet="keyUsesWallet(k)"
+            />
           </div>
           <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
             <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="app.keyResaleEnabled" @submit="save(k, $event)" @cancel="editing = null; editError = null" />

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 /** How to point Claude Code at this key: one AITP command (no manual environment-variable setup). */
-import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { keysApi } from '@/api'
 import { errorMessage, isRejected, rateLimitText, unknownOutcomeMessage, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
+import { money } from '@/lib/format'
+import { zeroBalanceHint } from '@/lib/wallet'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import {
   CLIENT,
   connectSnippet,
@@ -21,14 +24,60 @@ import CopyButton from './CopyButton.vue'
  * justCreated: the key was just created here; the panel opens with the next step, worded by what it can offer.
  * keyExpired: the server says the key has expired. No install command is generated or offered for copying (the
  * gateway would refuse the key); copying the raw key stays in the 更多 menu.
+ * keyDisabled: the key is switched off (停用). Like an expired key: no install command is generated, shown or
+ * copied, and an answer that arrives after it was switched off is dropped.
+ * spendsWallet: requests on this key are known to be paid from the wallet (lib/wallet keySpendsWallet). Only then
+ * is the balance read again when the panel opens, and a balance <= 0 is said above the command.
  */
-const props = withDefaults(defineProps<{ apiKey: string; apiKeyId: number; supported?: boolean; keyExpired?: boolean; justCreated?: boolean }>(), {
-  supported: true,
-  keyExpired: false,
-  justCreated: false
-})
+const props = withDefaults(
+  defineProps<{
+    apiKey: string
+    apiKeyId: number
+    supported?: boolean
+    keyExpired?: boolean
+    keyDisabled?: boolean
+    justCreated?: boolean
+    spendsWallet?: boolean
+  }>(),
+  {
+    supported: true,
+    keyExpired: false,
+    keyDisabled: false,
+    justCreated: false,
+    spendsWallet: false
+  }
+)
 const { t } = useI18n()
 const app = useAppStore()
+const auth = useAuthStore()
+
+/**
+ * The balance, read again for this panel. Until that read has answered, or when it failed, nothing is said about
+ * the balance (unknown is never $0.00); a later successful read anywhere (the 60 s refresh) keeps it current.
+ */
+const balanceFresh = ref(false)
+let balanceSeq = 0
+async function readBalance(): Promise<void> {
+  const mine = ++balanceSeq
+  try {
+    // Only a read the store adopted counts (one dropped after an account switch in another tab does not).
+    const adopted = await auth.refreshUserAdopted()
+    if (!disposed && mine === balanceSeq) balanceFresh.value = adopted
+  } catch {
+    if (!disposed && mine === balanceSeq) balanceFresh.value = false
+  }
+}
+onMounted(() => {
+  if (props.spendsWallet) void readBalance()
+})
+// The plan list can arrive after the panel opened: read once the key is known to spend the wallet.
+watch(
+  () => props.spendsWallet,
+  (on) => {
+    if (on && !balanceFresh.value) void readBalance()
+  }
+)
+const zeroBalance = computed(() => zeroBalanceHint(auth.user, balanceFresh.value, props.spendsWallet, auth.runMode))
 
 const defaultShell: Shell = /Win/i.test(navigator.platform || navigator.userAgent) ? 'powershell' : 'unix'
 const shell = ref<Shell>(defaultShell)
@@ -48,7 +97,8 @@ const snippet = computed(() => connectSnippet(app.apiBaseUrl, props.apiKey, shel
  * monotonic clock in system sleep) says 10 minutes have passed; a wrong but steady wall
  * clock changes neither.
  */
-const CODE_TTL_MS = 10 * 60 * 1000
+const CODE_TTL_MINUTES = 10
+const CODE_TTL_MS = CODE_TTL_MINUTES * 60 * 1000
 const monotonic = () => performance.now()
 
 /** Short command instead of the full one, wherever the full one-line command would be offered. */
@@ -64,19 +114,28 @@ interface CodeSlot {
   /** Wall-clock deadline, also shown as "valid until". */
   expiresAt: number
   error: string
+  /** This code replaced an earlier one shown here: say that the earlier one still works. */
+  replaced: boolean
 }
 const slots = ref<Record<string, CodeSlot>>({})
 let requestSeq = 0
 const slotKey = (keyId: number, kind: InstallCodeKind) => `${keyId}:${kind}`
 const current = computed<CodeSlot | undefined>(() => slots.value[slotKey(props.apiKeyId, installCodeKind(shell.value))])
 
-// Another key: drop every result (an in-flight response then finds no slot and is ignored).
+/** The key cannot be used now (expired or switched off): nothing to install. */
+const unusable = computed(() => props.keyExpired || props.keyDisabled)
+
+// Another key, or this key became unusable: drop every result (an in-flight response then finds no slot and is
+// ignored, so no command appears after the key was switched off or expired).
 watch(
   () => props.apiKeyId,
   () => {
     slots.value = {}
   }
 )
+watch(unusable, (off) => {
+  if (off) slots.value = {}
+})
 
 const now = ref(monotonic())
 const wallNow = ref(Date.now())
@@ -139,7 +198,7 @@ const expiresText = computed(() =>
 
 /** The next step after creating a key: only points at a button or command the panel really shows. */
 const nextStep = computed(() => {
-  if (!props.supported || props.keyExpired) return t('keys.createdNextNone')
+  if (!props.supported || unusable.value) return t('keys.createdNextNone')
   if (codeMode.value) return t('keys.createdNextCode')
   if (snippet.value.command) return t('keys.createdNext')
   return t('keys.createdNextNone')
@@ -163,7 +222,7 @@ function codeErrorText(e: unknown): string {
 }
 
 async function generate(): Promise<void> {
-  if (props.keyExpired) return
+  if (unusable.value) return
   const keyId = props.apiKeyId
   const requestShell = shell.value
   const key = slotKey(keyId, installCodeKind(requestShell))
@@ -173,20 +232,36 @@ async function generate(): Promise<void> {
   const previous = slots.value[key]
   slots.value = {
     ...slots.value,
-    [key]: { seq, loading: true, code: previous?.code ?? null, deadline: previous?.deadline ?? 0, expiresAt: previous?.expiresAt ?? 0, error: '' }
+    [key]: {
+      seq,
+      loading: true,
+      code: previous?.code ?? null,
+      deadline: previous?.deadline ?? 0,
+      expiresAt: previous?.expiresAt ?? 0,
+      error: '',
+      replaced: previous?.replaced ?? false
+    }
   }
   // Only the latest request of the same (key, kind), on a still mounted panel, may write its
   // slot; other slots are never touched.
   const stillCurrent = () => !disposed && slots.value[key]?.seq === seq
   try {
     const res = await keysApi.installCode(keyId, requestShell)
-    if (!stillCurrent()) return
+    if (!stillCurrent() || unusable.value) return
     if (!isInstallCode(res?.code)) throw new Error('unexpected install code')
     tick()
     startTicker()
     slots.value = {
       ...slots.value,
-      [key]: { seq, loading: false, code: res.code, deadline: startedMono + CODE_TTL_MS, expiresAt: startedWall + CODE_TTL_MS, error: '' }
+      [key]: {
+        seq,
+        loading: false,
+        code: res.code,
+        deadline: startedMono + CODE_TTL_MS,
+        expiresAt: startedWall + CODE_TTL_MS,
+        error: '',
+        replaced: !!previous?.code || !!previous?.replaced
+      }
     }
   } catch (e) {
     if (!stillCurrent()) return
@@ -194,7 +269,15 @@ async function generate(): Promise<void> {
     const prev = slots.value[key]
     slots.value = {
       ...slots.value,
-      [key]: { seq, loading: false, code: prev?.code ?? null, deadline: prev?.deadline ?? 0, expiresAt: prev?.expiresAt ?? 0, error: codeErrorText(e) }
+      [key]: {
+        seq,
+        loading: false,
+        code: prev?.code ?? null,
+        deadline: prev?.deadline ?? 0,
+        expiresAt: prev?.expiresAt ?? 0,
+        error: codeErrorText(e),
+        replaced: prev?.replaced ?? false
+      }
     }
   }
 }
@@ -212,7 +295,12 @@ async function generate(): Promise<void> {
   </p>
   <p v-if="!supported" class="text-sm text-ink-2" data-testid="connect-unsupported">{{ t('connect.unsupported') }}</p>
   <p v-else-if="keyExpired" class="text-sm text-ink-2" data-testid="connect-expired">{{ t('connect.expired') }}</p>
+  <p v-else-if="keyDisabled" class="text-sm text-ink-2" data-testid="connect-disabled">{{ t('connect.disabled') }}</p>
   <div v-else class="space-y-5">
+    <p v-if="zeroBalance" class="text-sm text-warn" role="status" data-testid="connect-zero-balance">
+      {{ t('connect.zeroBalance', { balance: money(auth.user?.balance) }) }}
+      <RouterLink to="/billing">{{ t('connect.zeroBalanceGo') }}</RouterLink>
+    </p>
     <div role="tablist" :aria-label="t('connect.shell')" class="flex gap-1 border-b border-rule">
       <button
         v-for="s in shells"
@@ -230,7 +318,7 @@ async function generate(): Promise<void> {
 
     <div v-if="codeMode" data-testid="connect-code">
       <h3 class="text-sm font-medium">{{ t('connect.oneLine', { client: CLIENT.displayName }) }}</h3>
-      <p class="mt-1.5 text-xs text-ink-3">{{ t('connect.codeLead', { client: CLIENT.displayName }) }}</p>
+      <p class="mt-1.5 text-xs text-ink-3" data-testid="connect-code-lead">{{ t('connect.codeLead', { minutes: CODE_TTL_MINUTES }) }}</p>
 
       <div v-if="shortCommand" class="mt-3" data-testid="connect-code-command">
         <div class="flex items-baseline justify-between gap-3">
@@ -238,7 +326,7 @@ async function generate(): Promise<void> {
           <CopyButton :value="shortCommand" :guard="shortCommandStillValid" small />
         </div>
         <pre class="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded border border-rule bg-shell px-3 py-2.5 font-mono text-xs leading-5 text-ink">{{ shortCommand }}</pre>
-        <p class="mt-2 text-xs text-ink-3">{{ t('connect.codeValidity') }} {{ t('connect.codeOlderStillValid') }}</p>
+        <p v-if="current?.replaced" class="mt-2 text-xs text-ink-3" data-testid="connect-code-older">{{ t('connect.codeOlderStillValid') }}</p>
       </div>
       <p v-else-if="expired" class="mt-3 text-sm text-ink-2" data-testid="connect-code-expired">{{ t('connect.codeExpired') }}</p>
 
@@ -256,8 +344,9 @@ async function generate(): Promise<void> {
       </div>
       <p v-if="current?.error" class="mt-2 text-sm text-seal" role="alert" data-testid="connect-code-error">{{ current.error }}</p>
 
-      <p class="mt-3 text-sm text-ink">{{ t('connect.afterInstall') }}</p>
-      <p class="mt-1.5 text-xs text-ink-3">
+      <!-- The "Key 已创建" line above already says to run claude. -->
+      <p v-if="!justCreated" class="mt-3 text-sm text-ink" data-testid="connect-after-install">{{ t('connect.afterInstall') }}</p>
+      <p class="text-xs text-ink-3" :class="justCreated ? 'mt-3' : 'mt-1.5'" data-testid="connect-hint">
         {{ t('connect.oneLineHint', { client: CLIENT.displayName }) }}
         <a :href="CLIENT.repoUrl" target="_blank" rel="noopener noreferrer">{{ t('connect.about', { client: CLIENT.displayName }) }}</a>
         · {{ t('connect.uninstall') }} <code class="font-mono">{{ CLIENT.uninstallCommand }}</code>
@@ -271,8 +360,8 @@ async function generate(): Promise<void> {
         <CopyButton :value="snippet.command" small />
       </div>
       <pre class="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded border border-rule bg-shell px-3 py-2.5 font-mono text-xs leading-5 text-ink">{{ snippet.command }}</pre>
-      <p class="mt-2 text-sm text-ink">{{ t('connect.afterInstall') }}</p>
-      <p class="mt-1.5 text-xs text-ink-3">
+      <p v-if="!justCreated" class="mt-2 text-sm text-ink" data-testid="connect-after-install">{{ t('connect.afterInstall') }}</p>
+      <p class="text-xs text-ink-3" :class="justCreated ? 'mt-2' : 'mt-1.5'" data-testid="connect-hint">
         {{ t('connect.oneLineHint', { client: CLIENT.displayName }) }}
         <a :href="CLIENT.repoUrl" target="_blank" rel="noopener noreferrer">{{ t('connect.about', { client: CLIENT.displayName }) }}</a>
         · {{ t('connect.uninstall') }} <code class="font-mono">{{ CLIENT.uninstallCommand }}</code>

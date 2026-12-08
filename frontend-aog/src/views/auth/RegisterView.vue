@@ -10,7 +10,7 @@ import InviteHint from '@/components/InviteHint.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { authApi } from '@/api'
-import { writeErrorMessage } from '@/api/client'
+import { errorReason, isRejected, writeErrorMessage } from '@/api/client'
 import { postLoginTarget } from '@/lib/redirect'
 
 const { t } = useI18n()
@@ -39,6 +39,9 @@ const busy = ref(false)
 const sending = ref(false)
 const countdown = ref(0)
 const error = ref('')
+/** A refused invitation code (INVITATION_CODE_*), said under that field; cleared once the field is edited. */
+const inviteError = ref('')
+/** 已发送到 {email}: the address the code went to, under the code field. */
 const notice = ref('')
 let tick: number | undefined
 
@@ -75,10 +78,14 @@ async function sendCode(): Promise<void> {
     return
   }
   error.value = ''
+  // Only this attempt's answer may say where a code went (a failed resend must not keep the old receipt).
+  notice.value = ''
   sending.value = true
+  // The address as sent: the field may change while the request runs.
+  const to = email.value.trim()
   try {
-    const res = await authApi.sendVerifyCode(email.value.trim(), turnstileToken.value || undefined)
-    notice.value = t('auth.codeSent', { email: email.value.trim() })
+    const res = await authApi.sendVerifyCode(to, turnstileToken.value || undefined)
+    notice.value = t('auth.codeSent', { email: to })
     startCountdown(res.countdown || 60)
   } catch (e) {
     // No answer: the mail may have gone out; say to check the inbox before sending again.
@@ -98,22 +105,33 @@ async function submit(): Promise<void> {
     return
   }
   error.value = ''
+  inviteError.value = ''
   busy.value = true
+  // This submit's values: fields edited while it runs belong to the next one.
+  const sentInvite = invite.value.trim()
+  const redirect = route.query.redirect
   try {
     await auth.register({
       email: email.value.trim(),
       password: password.value,
       verify_code: needCode.value ? verifyCode.value.trim() : undefined,
-      invitation_code: invite.value.trim() || undefined,
+      invitation_code: sentInvite || undefined,
       promo_code: promoOn.value && promo.value.trim() ? promo.value.trim() : undefined,
       turnstile_token: turnstileToken.value || undefined
     })
-    const target = postLoginTarget(route.query.redirect, auth.isAdmin)
+    // A new account starts on the overview, where the first steps are; an allowed explicit redirect still wins.
+    const target = postLoginTarget(redirect, auth.isAdmin)
     if (target.fullPage) window.location.assign(target.path)
     else await router.replace(target.path)
   } catch (e) {
-    // No answer or a server failure: the account may exist now; signing in tells.
-    error.value = writeErrorMessage(e, { rejected: t('auth.registerFailed'), unknown: t('auth.registerUnknown') })
+    const text = writeErrorMessage(e, { rejected: t('auth.registerFailed'), unknown: t('auth.registerUnknown') })
+    if (needInvite.value && isRejected(e) && errorReason(e).startsWith('INVITATION_CODE_')) {
+      // A refused invitation code is said under its field while the field still holds that code; once the user
+      // has typed another one, the refusal of the old code is moot and dropped.
+      if (invite.value.trim() === sentInvite) inviteError.value = text
+    }
+    // Any other refusal; or no answer / a server failure: the account may exist now, signing in tells.
+    else error.value = text
     turnstileToken.value = ''
     turnstile.value?.reset()
   } finally {
@@ -123,10 +141,32 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <AuthFrame :title="t('auth.register')" :lead="enabled ? t('auth.registerLead') : undefined">
+  <AuthFrame :title="t('auth.register')">
     <p v-if="!enabled" class="text-sm text-ink-2">{{ t('auth.registerClosed') }}</p>
 
     <form v-else class="space-y-4" novalidate @submit.prevent="submit">
+      <!-- First: it is the gate, so a visitor without one finds out before filling in the rest. -->
+      <div v-if="needInvite">
+        <label class="block">
+          <span class="label">{{ t('auth.inviteCode') }}</span>
+          <input
+            v-model="invite"
+            class="field mt-1"
+            autocomplete="off"
+            required
+            :autofocus="!invite"
+            :aria-invalid="inviteError ? 'true' : undefined"
+            :aria-describedby="inviteError ? 'register-invite-error' : undefined"
+            data-testid="register-invite"
+            @input="inviteError = ''"
+          />
+          <InviteHint />
+        </label>
+        <p v-if="inviteError" id="register-invite-error" class="mt-1 text-xs text-seal" role="alert" data-testid="register-invite-error">{{ inviteError }}</p>
+        <!-- Outside the label: the sentence is not part of the input's accessible name. -->
+        <CommunityLink kind="register" class="mt-1 block text-xs text-ink-3" />
+      </div>
+
       <label class="block">
         <span class="label">{{ t('auth.email') }}</span>
         <input
@@ -137,20 +177,24 @@ async function submit(): Promise<void> {
           inputmode="email"
           :aria-invalid="email && !emailOk ? 'true' : undefined"
           required
-          autofocus
+          :autofocus="!needInvite || !!invite"
+          data-testid="register-email"
         />
         <span v-if="suffixes.length" class="mt-1 block text-xs text-ink-3">{{ t('auth.emailSuffixHint', { list: suffixes.join(' / ') }) }}</span>
       </label>
 
-      <label v-if="needCode" class="block">
-        <span class="label">{{ t('auth.verifyCode') }}</span>
-        <span class="mt-1 flex gap-2">
-          <input v-model="verifyCode" class="field num" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required />
-          <button type="button" class="btn btn-line h-10 shrink-0" :disabled="!emailOk || sending || countdown > 0" @click="sendCode">
-            {{ countdown > 0 ? t('auth.resendIn', { s: countdown }) : sending ? t('auth.sending') : t('auth.sendCode') }}
-          </button>
-        </span>
-      </label>
+      <div v-if="needCode">
+        <label class="block">
+          <span class="label">{{ t('auth.verifyCode') }}</span>
+          <span class="mt-1 flex gap-2">
+            <input v-model="verifyCode" class="field num" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required data-testid="register-code" />
+            <button type="button" class="btn btn-line h-10 shrink-0" :disabled="!emailOk || sending || countdown > 0" @click="sendCode">
+              {{ countdown > 0 ? t('auth.resendIn', { s: countdown }) : sending ? t('auth.sending') : t('auth.sendCode') }}
+            </button>
+          </span>
+        </label>
+        <p v-if="notice" class="mt-1 text-xs text-ok" role="status" data-testid="register-code-sent">{{ notice }}</p>
+      </div>
 
       <label class="block">
         <span class="label">{{ t('auth.password') }}</span>
@@ -178,23 +222,12 @@ async function submit(): Promise<void> {
         <span v-if="confirm && !confirmOk" class="mt-1 block text-xs text-seal">{{ t('auth.passwordMismatch') }}</span>
       </label>
 
-      <div v-if="needInvite">
-        <label class="block">
-          <span class="label">{{ t('auth.inviteCode') }}</span>
-          <input v-model="invite" class="field mt-1" autocomplete="off" required />
-          <InviteHint />
-        </label>
-        <!-- Outside the label: the sentence is not part of the input's accessible name. -->
-        <CommunityLink kind="register" class="mt-1 block text-xs text-ink-3" />
-      </div>
-
       <label v-if="promoOn" class="block">
         <span class="label">{{ t('auth.promoCode') }} <span class="text-ink-3">· {{ t('common.optional') }}</span></span>
         <input v-model="promo" class="field mt-1" autocomplete="off" />
       </label>
 
       <TurnstileBox v-if="turnstileKey" ref="turnstile" :site-key="turnstileKey" @verify="turnstileToken = $event" @expire="turnstileToken = ''" />
-      <p v-if="notice && !error" class="text-sm text-ok" role="status">{{ notice }}</p>
       <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}</p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || !ready">
         {{ busy ? t('auth.creating') : t('auth.createAccount') }}
@@ -206,7 +239,7 @@ async function submit(): Promise<void> {
       </i18n-t>
     </form>
 
-    <SocialSignIn v-if="enabled" :redirect="route.query.redirect" />
+    <SocialSignIn v-if="enabled" :redirect="route.query.redirect" register />
 
     <p class="mt-6 border-t border-rule-soft pt-4 text-sm text-ink-2">
       {{ t('auth.haveAccount') }} <RouterLink :to="{ path: '/login', query: route.query.redirect ? { redirect: route.query.redirect } : {} }">{{ t('auth.signIn') }}</RouterLink>

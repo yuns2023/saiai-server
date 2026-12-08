@@ -43,8 +43,13 @@ const headline = computed(() =>
     .map((part) => ({ text: part, keep: KEEP_PATTERN.test(part) }))
 )
 
-/** Signed-out visitors go to sign-up (or sign-in while registration is closed), then on to the page they picked. */
-const entry = (target: string) => ({ path: canRegister.value ? '/register' : '/login', query: { redirect: target } })
+/**
+ * Signed-out visitors go to sign-up (or sign-in while registration is closed), then on to the page they picked.
+ * firstRun: a new account starts on the overview (no redirect), where the first steps are; signing in still
+ * goes on to `target`.
+ */
+const entry = (target: string, firstRun = false) =>
+  canRegister.value && firstRun ? { path: '/register' } : { path: canRegister.value ? '/register' : '/login', query: { redirect: target } }
 
 /** The two kinds of visitor, one card each: what they get, and where to start. */
 const roles = computed(() => [
@@ -53,7 +58,7 @@ const roles = computed(() => [
     title: 'landing.useTitle',
     points: ['landing.use1', 'landing.use2', 'landing.use3'],
     cta: auth.isAuthenticated ? 'landing.useCtaSignedIn' : 'landing.useCta',
-    to: auth.isAuthenticated ? '/keys' : entry('/keys'),
+    to: auth.isAuthenticated ? '/keys' : entry('/keys', true),
     primary: true
   },
   {

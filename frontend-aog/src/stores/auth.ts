@@ -10,9 +10,18 @@ import { useNoticesStore } from './notices'
 const USER_REFRESH_MS = 60_000
 const TOKEN_REFRESH_BUFFER_MS = 120_000
 
+function knownRunMode(v: unknown): 'standard' | 'simple' | null {
+  return v === 'standard' || v === 'simple' ? v : null
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
   const token = ref<string | null>(null)
+  /**
+   * The server's run mode from the last adopted /auth/me (or sign-in) answer; null until one says. In "simple"
+   * mode the gateway skips every balance check, so balance hints need this to be "standard".
+   */
+  const runMode = ref<'standard' | 'simple' | null>(null)
   /** Bumped on every sign-in and sign-out; late responses from an older session are dropped. */
   let generation = 0
   /** Order of /auth/me reads: an older read answering late must not overwrite a newer one (e.g. the balance). */
@@ -63,6 +72,7 @@ export const useAuthStore = defineStore('auth', () => {
     stopTimers()
     token.value = null
     user.value = null
+    runMode.value = null
   }
   window.addEventListener(SESSION_EXPIRED_EVENT, dropLocalState)
 
@@ -82,9 +92,10 @@ export const useAuthStore = defineStore('auth', () => {
     useNoticesStore().reset()
     useHostedStore().reset()
     saveTokens(response.access_token, response.refresh_token, response.expires_in)
-    const { run_mode: _runMode, ...rest } = response.user
+    const { run_mode: mode, ...rest } = response.user
     token.value = response.access_token
     user.value = rest
+    runMode.value = knownRunMode(mode)
     saveUser(rest)
     startTimers()
   }
@@ -126,11 +137,12 @@ export const useAuthStore = defineStore('auth', () => {
       throw e
     }
     if (issuedIn !== generation) return
-    const { run_mode: _runMode, ...rest } = me
+    const { run_mode: mode, ...rest } = me
     // A refreshUser issued after this read already answered: keep it, but still start the session.
     if (seq > meApplied) {
       meApplied = seq
       user.value = rest
+      runMode.value = knownRunMode(mode)
       saveUser(rest)
     }
     startTimers()
@@ -140,19 +152,35 @@ export const useAuthStore = defineStore('auth', () => {
     adopt(await authApi.completeOAuthRegistration(provider, pendingToken, invitationCode))
   }
 
-  async function refreshUser(): Promise<User> {
+  /**
+   * Reads /auth/me. `adopted` is true when the store's user now comes from this read or from a newer one of the
+   * same session; false when the answer was dropped: signed out or switched here, or the stored session token
+   * changed while it ran (another tab switched accounts or refreshed the token), so it may describe someone else.
+   */
+  async function readMe(): Promise<{ user: User; adopted: boolean }> {
     const issuedIn = generation
+    const issuedToken = getToken()
     const seq = ++meIssued
     const me = await authApi.me()
-    const { run_mode: _runMode, ...rest } = me
+    const { run_mode: mode, ...rest } = me
     // Signed out or switched account meanwhile: keep the newer state.
-    if (issuedIn !== generation || !token.value) return rest
+    if (issuedIn !== generation || !token.value || getToken() !== issuedToken) return { user: rest, adopted: false }
     // A newer read already answered: keep it (callers still get this answer).
-    if (seq < meApplied) return rest
+    if (seq < meApplied) return { user: rest, adopted: true }
     meApplied = seq
     user.value = rest
+    runMode.value = knownRunMode(mode)
     saveUser(rest)
-    return rest
+    return { user: rest, adopted: true }
+  }
+
+  async function refreshUser(): Promise<User> {
+    return (await readMe()).user
+  }
+
+  /** Reads /auth/me; true when the store adopted it (see readMe), so views may treat the store's user as fresh. */
+  async function refreshUserAdopted(): Promise<boolean> {
+    return (await readMe()).adopted
   }
 
   async function logout(): Promise<void> {
@@ -164,6 +192,7 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     user,
     token,
+    runMode,
     isAuthenticated,
     isAdmin,
     restore,
@@ -173,6 +202,7 @@ export const useAuthStore = defineStore('auth', () => {
     adoptTokens,
     completeOAuthRegistration,
     refreshUser,
+    refreshUserAdopted,
     logout
   }
 })

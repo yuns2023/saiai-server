@@ -8,10 +8,12 @@ import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
 import { useNoticesStore } from '@/stores/notices'
 import { invitesApi, keysApi, usageApi, type DashboardStats } from '@/api'
+import { getToken } from '@/api/session'
 import { intlLocale } from '@/i18n'
 import { count, dateTime, money, moneySmart, ymd } from '@/lib/format'
 import { allCurrentShared, hostedCounts, sevenDayEarnings } from '@/lib/hosted'
-import type { UsageLog, UserInviteOverview } from '@/types'
+import { accountNeedsWallet, zeroBalanceHint } from '@/lib/wallet'
+import type { ApiKey, UsageLog, UserInviteOverview } from '@/types'
 
 const { t } = useI18n()
 const app = useAppStore()
@@ -23,12 +25,35 @@ const stats = ref<DashboardStats | null>(null)
 const monthCost = ref<number | null>(null)
 const recent = ref<UsageLog[]>([])
 const keyCount = ref<number | null>(null)
+/** The newest keys (one page), to tell whether any of them spends the wallet. */
+const keyPage = ref<ApiKey[]>([])
+/** The balance was read successfully in the latest round (unknown is never $0.00). */
+const balanceFresh = ref(false)
 const loading = ref(true)
 const failed = ref(false)
 const recentFailed = ref(false)
 
 const user = computed(() => auth.user)
+
+/** First run: the key list was read and is empty. The steps then carry the only 新建 Key link. */
+const firstRun = computed(() => !loading.value && keyCount.value === 0)
+
+/**
+ * 「余额为 $0.00，充值后才能使用。」 in place of the no-requests line: the balance read this round is <= 0 and every
+ * usable key of the account is known to be paid from the wallet (all keys read; none a subscription plan, free
+ * self-use of my hosting or unknown). A mixed or partly read list keeps the plain line.
+ */
+const zeroBalance = computed(() =>
+  zeroBalanceHint(auth.user, balanceFresh.value, accountNeedsWallet(keyPage.value, keyCount.value, auth.user), auth.runMode)
+)
 const latestNotices = computed(() => notices.items.slice(0, 3))
+
+/** 充值 → 新建 Key → 安装命令, each with a link to its page. */
+const firstRunSteps = [
+  { text: 'overview.firstRun1', link: 'overview.firstRun1Go', to: '/billing' },
+  { text: 'overview.firstRun2', link: 'overview.newKey', to: { path: '/keys', query: { new: '1' } } },
+  { text: 'overview.firstRun3', link: 'overview.firstRun3Go', to: '/keys' }
+]
 
 /** Hosted accounts in my name now; the shell keeps the store fresh, so this follows it. */
 const hostedCurrent = computed(() => hosted.accounts.filter((a) => a.current).length)
@@ -100,10 +125,14 @@ watch(
   () => loadInvites(app.settings?.user_invite_enabled)
 )
 
+const KEY_PAGE = 20
+
 /** Each load is numbered: an older round that answers late never writes over a newer one. */
 let loadSeq = 0
 async function load(): Promise<void> {
   const mine = ++loadSeq
+  // The session that issues this round's reads: the balance and the key list must both belong to it.
+  const issuedToken = getToken()
   loading.value = true
   failed.value = false
   const now = new Date()
@@ -112,17 +141,22 @@ async function load(): Promise<void> {
     usageApi.dashboard(),
     usageApi.stats({ start_date: ymd(monthStart), end_date: ymd(now) }),
     usageApi.query({ page: 1, page_size: 8 }),
-    keysApi.list(1, 1),
-    auth.refreshUser()
+    keysApi.list(1, KEY_PAGE),
+    auth.refreshUserAdopted()
   ])
   if (mine !== loadSeq) return
-  const [d, m, r, k] = results
+  const [d, m, r, k, me] = results
   // A part that failed this round shows "—", never the value of an earlier round.
   stats.value = d.status === 'fulfilled' ? d.value : null
   monthCost.value = m.status === 'fulfilled' ? m.value.total_actual_cost : null
   if (r.status === 'fulfilled') recent.value = r.value.items
   recentFailed.value = r.status === 'rejected'
   keyCount.value = k.status === 'fulfilled' ? (k.value.total ?? null) : null
+  keyPage.value = k.status === 'fulfilled' ? (k.value.items ?? []) : []
+  // Only a read the store adopted (not one dropped after an account switch elsewhere) makes the balance fresh.
+  // The stored session must still be the one that issued both reads (another tab may have switched accounts
+  // after the balance answered but before the key list did).
+  balanceFresh.value = me.status === 'fulfilled' && me.value === true && getToken() === issuedToken
   failed.value = results.slice(0, 3).every((x) => x.status === 'rejected')
   loading.value = false
 }
@@ -139,7 +173,7 @@ watch(() => app.dataVersion.keys, load)
       <h1 id="overview-title" class="text-lg font-semibold tracking-tight">{{ t('overview.title') }}</h1>
       <div class="flex gap-2">
         <RouterLink to="/billing" class="btn btn-line no-underline">{{ t('overview.topUp') }}</RouterLink>
-        <RouterLink :to="{ path: '/keys', query: { new: '1' } }" class="btn btn-primary no-underline">
+        <RouterLink v-if="!firstRun" :to="{ path: '/keys', query: { new: '1' } }" class="btn btn-primary no-underline" data-testid="overview-new-key">
           <Icon name="plus" :size="16" />{{ t('overview.newKey') }}
         </RouterLink>
       </div>
@@ -166,9 +200,7 @@ watch(() => app.dataVersion.keys, load)
               <span v-if="loading" class="skeleton inline-block h-5 w-10 align-middle" />
               <template v-else>
                 <span class="num" data-testid="overview-key-count">{{ keyCount === null ? '—' : count(keyCount, intlLocale()) }}</span>
-                <RouterLink :to="keyCount === 0 ? { path: '/keys', query: { new: '1' } } : '/keys'" class="text-sm" data-testid="overview-keys-link">
-                  {{ keyCount === 0 ? t('overview.keysCreate') : t('overview.keysManage') }}
-                </RouterLink>
+                <RouterLink v-if="keyCount !== 0" to="/keys" class="text-sm" data-testid="overview-keys-link">{{ t('overview.keysManage') }}</RouterLink>
               </template>
             </dd>
           </div>
@@ -176,15 +208,15 @@ watch(() => app.dataVersion.keys, load)
       </div>
     </div>
 
-    <!-- First run: no key yet -->
-    <div v-if="!loading && keyCount === 0" class="border-b border-rule py-6">
+    <!-- First run: no key yet. Top up first: a key on a $0.00 balance is refused at the first request. -->
+    <div v-if="firstRun" class="border-b border-rule py-6" data-testid="overview-first-run">
       <h2 class="text-md font-semibold">{{ t('overview.firstRunTitle') }}</h2>
-      <ol class="mt-3 space-y-1.5 text-sm text-ink-2">
-        <li><span class="num mr-2 text-ink-3">1</span>{{ t('overview.firstRun1') }}</li>
-        <li><span class="num mr-2 text-ink-3">2</span>{{ t('overview.firstRun2') }}</li>
-        <li><span class="num mr-2 text-ink-3">3</span>{{ t('overview.firstRun3') }}</li>
+      <ol class="mt-3 space-y-2 text-sm text-ink-2">
+        <li v-for="(step, i) in firstRunSteps" :key="step.text" class="flex gap-2" :data-testid="`overview-step-${i + 1}`">
+          <span class="num shrink-0 text-ink-3">{{ i + 1 }}</span>
+          <span class="min-w-0">{{ t(step.text) }} <RouterLink :to="step.to" class="whitespace-nowrap">{{ t(step.link) }}</RouterLink></span>
+        </li>
       </ol>
-      <RouterLink :to="{ path: '/keys', query: { new: '1' } }" class="btn btn-primary mt-4 no-underline">{{ t('overview.firstRunCta') }}</RouterLink>
     </div>
 
     <!-- Recent calls -->
@@ -214,7 +246,15 @@ watch(() => app.dataVersion.keys, load)
         <p v-if="failed || recentFailed" class="py-6 text-sm text-seal" role="alert">
           {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="load">{{ t('common.retry') }}</button>
         </p>
-        <!-- Keys but no call yet: the next step is running the setup command. -->
+        <!-- Keys but no request yet: a balance known to be <= 0 is the blocker; else the next step is setting up a key. -->
+        <p
+          v-else-if="!loading && !recent.length && keyCount !== null && keyCount > 0 && zeroBalance"
+          class="border-b border-rule-soft py-8 text-sm text-warn"
+          role="status"
+          data-testid="overview-zero-balance"
+        >
+          {{ t('connect.zeroBalance', { balance: money(user?.balance) }) }} <RouterLink to="/billing">{{ t('connect.zeroBalanceGo') }}</RouterLink>
+        </p>
         <p v-else-if="!loading && !recent.length && keyCount !== null && keyCount > 0" class="border-b border-rule-soft py-8 text-sm text-ink-2" data-testid="overview-no-calls">
           {{ t('overview.noCallsYet') }} <RouterLink to="/keys">{{ t('overview.noCallsGo') }}</RouterLink>
         </p>
