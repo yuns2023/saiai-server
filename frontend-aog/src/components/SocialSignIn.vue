@@ -4,16 +4,19 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { oauthStartUrl, type SocialProvider } from '@/lib/oauth'
 
-/** "Sign in with Google / GitHub" buttons; renders nothing unless the site enabled a provider. */
-const props = defineProps<{ redirect?: unknown }>()
+/**
+ * "Sign in with Google / GitHub" buttons; renders nothing unless the site enabled a provider.
+ * register: on the sign-up page the buttons read 用 Google 继续 (they sign in or create the account).
+ */
+const props = defineProps<{ redirect?: unknown; register?: boolean }>()
 const { t } = useI18n()
 const app = useAppStore()
 
 const providers = computed(() => {
   const s = app.settings
   const list: Array<{ id: SocialProvider; label: string }> = []
-  if (s?.google_oauth_enabled) list.push({ id: 'google', label: t('auth.continueWithGoogle') })
-  if (s?.github_oauth_enabled) list.push({ id: 'github', label: t('auth.continueWithGitHub') })
+  if (s?.google_oauth_enabled) list.push({ id: 'google', label: t(props.register ? 'auth.registerWithGoogle' : 'auth.continueWithGoogle') })
+  if (s?.github_oauth_enabled) list.push({ id: 'github', label: t(props.register ? 'auth.registerWithGitHub' : 'auth.continueWithGitHub') })
   return list
 })
 </script>

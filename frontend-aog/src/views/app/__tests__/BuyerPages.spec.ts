@@ -236,11 +236,14 @@ describe('OverviewView order', () => {
     expect(w.find('[data-testid=overview-hosted]').exists()).toBe(true)
   })
 
-  it('no key yet: count 0 links to the create form and the first-run steps come before recent calls', async () => {
+  it('no key yet: count 0, and the first-run steps (with the one 新建 Key link) come before recent requests', async () => {
     const w = await mountOverview({ keys: 0 })
     expect(w.get('[data-testid=overview-key-count]').text()).toBe('0')
-    expect(w.get('[data-testid=overview-keys-link]').findComponent(RouterLinkStub).props('to')).toEqual({ path: '/keys', query: { new: '1' } })
+    // The steps carry the only link to the create form.
+    expect(w.find('[data-testid=overview-keys-link]').exists()).toBe(false)
+    expect(w.find('[data-testid=overview-new-key]').exists()).toBe(false)
     expect(w.text()).toContain(i18n.global.t('overview.firstRunTitle'))
+    expect(order(w, ['overview-first-run', 'overview-recent'])).toEqual(['overview-first-run', 'overview-recent'])
     expect(w.find('[data-testid=overview-no-calls]').exists()).toBe(false)
   })
 

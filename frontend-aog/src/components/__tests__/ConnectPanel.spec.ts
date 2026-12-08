@@ -126,11 +126,20 @@ describe('ConnectPanel install codes', () => {
     expect(api.installCode).toHaveBeenCalledWith(5, 'unix')
     expect(shortCommand(w).text()).toBe(`curl -fsSL -X POST ${origin()}/i/Q7M2K9XW4TRB | bash`)
     expect(shortCommand(w).text()).not.toContain(KEY)
-    const block = w.find('[data-testid=connect-code-command]').text()
-    expect(block).toContain('10 分钟内有效，只能使用一次；用过或过期后请重新生成')
-    expect(block).toContain('之前生成的命令')
+    // One explanation around the command: the lead says once, 10 minutes and no key inside.
+    expect(w.get('[data-testid=connect-code-lead]').text()).toBe('命令只能用一次，10 分钟内有效，里面不含 Key。')
+    // A first command replaced nothing: no "earlier commands" line yet.
+    expect(w.find('[data-testid=connect-code-older]').exists()).toBe(false)
     expect(w.find('[data-testid=connect-code-expiry]').text()).toMatch(/^有效至 \d{2}:\d{2}$/)
     expect(w.find('[data-testid=connect-code-generate]').text()).toBe('重新生成')
+    // Generating again: the earlier command still works until it expires, and that is said.
+    api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRC'))
+    await w.find('[data-testid=connect-code-generate]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid=connect-code-older]').text()).toBe('之前生成的命令在过期前仍然有效。')
+    api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
+    await w.find('[data-testid=connect-code-generate]').trigger('click')
+    await flushPromises()
 
     // Windows runs another script: the unix result is hidden until generated for it.
     await pickShell(w, 'Windows')
@@ -141,7 +150,7 @@ describe('ConnectPanel install codes', () => {
     expect(api.installCode).toHaveBeenLastCalledWith(5, 'powershell')
     // One line for both CMD and PowerShell.
     expect(shortCommand(w).text()).toBe(`powershell -c "irm ${origin()}/i/0123456789AB -Method Post | iex"`)
-    expect(api.installCode).toHaveBeenCalledTimes(2)
+    expect(api.installCode).toHaveBeenCalledTimes(4)
 
     // Back on macOS / Linux, its own code is still bound there.
     await pickShell(w, 'macOS / Linux')
@@ -336,7 +345,7 @@ describe('ConnectPanel install codes', () => {
   it('shows API errors as text and still offers no key-bearing command', async () => {
     const cases: Array<[string | undefined, string]> = [
       ['AITP_INSTALL_CODE_RATE_LIMITED', '生成太频繁'],
-      ['AITP_INSTALL_CODE_DISABLED', '本站已关闭安装码'],
+      ['AITP_INSTALL_CODE_DISABLED', '本站已关闭安装命令'],
       ['AITP_INSTALL_CODE_BASE_URL_INVALID', 'API 地址未配置或配置有误'],
       ['AITP_INSTALL_CODE_KEY_UNUSABLE', '已停用或过期'],
       [undefined, '生成失败']

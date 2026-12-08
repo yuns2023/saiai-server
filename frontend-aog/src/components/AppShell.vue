@@ -6,6 +6,7 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
 import { useNoticesStore } from '@/stores/notices'
+import CommunityLink from './CommunityLink.vue'
 import Icon from './Icon.vue'
 import PrefsMenu from './PrefsMenu.vue'
 
@@ -117,6 +118,12 @@ async function signOut(): Promise<void> {
       </nav>
 
       <div class="border-t border-rule px-3 py-3">
+        <!-- Where to look when something fails: one quiet line; each item only when it exists on this site. -->
+        <nav :aria-label="t('nav.help')" class="mb-2 px-2 text-xs text-ink-3" data-testid="nav-help">
+          <template v-if="app.statusPageEnabled"><RouterLink to="/status" class="text-ink-2 hover:text-ink">{{ t('status.footerLink') }}</RouterLink> · </template>
+          <RouterLink to="/faq" class="text-ink-2 hover:text-ink">{{ t('faq.footerLink') }}</RouterLink>
+          <template v-if="app.communityUrl"> · <CommunityLink kind="link" class="text-ink-2 hover:text-ink" /></template>
+        </nav>
         <PrefsMenu compact />
         <div class="mt-2 flex items-center justify-between gap-2 px-2">
           <span class="min-w-0 truncate text-xs text-ink-3" :title="auth.user?.email">{{ auth.user?.email }}</span>

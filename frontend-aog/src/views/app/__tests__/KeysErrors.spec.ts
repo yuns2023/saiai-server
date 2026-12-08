@@ -84,7 +84,7 @@ afterEach(() => {
 })
 
 describe('KeysView: expired keys', () => {
-  it('shows 已过期 (not 启用) from the server field, keeps other states next to it, and disables only the install command', async () => {
+  it('shows 已过期 (not 启用) from the server field, keeps other states next to it, and disables only 接入 (with the reason)', async () => {
     const w = await mountKeys([
       key(1, { expired: true, expires_at: '2026-12-01T00:00:00Z' }),
       key(2, { status: 'inactive', expired: true, expires_at: '2026-12-01T00:00:00Z' }),
@@ -96,8 +96,18 @@ describe('KeysView: expired keys', () => {
     expect(tags(2)).toEqual(['已过期', '停用'])
     expect(tags(3)).toEqual(['额度用完'])
     expect(tags(4)).toEqual(['启用'])
-    await w.get('[data-testid=key-connect-1]').trigger('click')
-    expect(w.get('[data-testid=connect-stub-1]').attributes('data-key-expired')).toBe('true')
+    // An expired key cannot be set up: 接入 is off, and why is said next to it (also as its title), before any click.
+    const connect1 = w.get('[data-testid=key-connect-1]')
+    expect(connect1.attributes('disabled')).toBeDefined()
+    expect(connect1.attributes('title')).toBe('已过期，不能接入。')
+    expect(w.get('[data-testid=key-connect-off-1]').text()).toBe('已过期，不能接入。')
+    expect(connect1.attributes('aria-describedby')).toBe('key-connect-off-1')
+    // Expired and disabled: the expiry is the reason that counts (enabling it would not help).
+    expect(w.get('[data-testid=key-connect-off-2]').text()).toBe('已过期，不能接入。')
+    // Quota used up: setting up stays possible (raising the quota makes it work).
+    expect(w.get('[data-testid=key-connect-3]').attributes('disabled')).toBeUndefined()
+    await connect1.trigger('click')
+    expect(w.find('[data-testid=connect-stub-1]').exists()).toBe(false)
     await w.get('[data-testid=key-connect-4]').trigger('click')
     expect(w.get('[data-testid=connect-stub-4]').attributes('data-key-expired')).toBe('false')
     // Edit and the More menu (copy the raw key, usage) stay available.
@@ -177,8 +187,26 @@ describe('KeysView: expired keys', () => {
     vi.advanceTimersByTime(31_000 + 5000)
     await flushPromises()
     expect(w.findAll('.tag').map((t) => t.text())).toEqual(['已过期'])
+    expect(w.get('[data-testid=key-connect-1]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid=key-connect-off-1]').text()).toBe('已过期，不能接入。')
+  })
+
+  it('a key that expires while its panel is open: the panel says so and 接入 still closes it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    const server = Date.parse('2026-12-08T10:00:00Z')
+    vi.setSystemTime(server)
+    noteServerDate(new Date(server).toUTCString())
+    const w = await mountKeys([key(1, { expires_at: '2026-12-08T10:00:30Z', expired: false })])
     await w.get('[data-testid=key-connect-1]').trigger('click')
+    expect(w.get('[data-testid=connect-stub-1]').attributes('data-key-expired')).toBe('false')
+    vi.advanceTimersByTime(31_000)
+    await flushPromises()
     expect(w.get('[data-testid=connect-stub-1]').attributes('data-key-expired')).toBe('true')
+    const connect = w.get('[data-testid=key-connect-1]')
+    expect(connect.attributes('disabled')).toBeUndefined()
+    await connect.trigger('click')
+    expect(w.find('[data-testid=connect-stub-1]').exists()).toBe(false)
+    expect(w.get('[data-testid=key-connect-1]').attributes('disabled')).toBeDefined()
   })
 
   it('the expiry confirmation never supersedes a page change in flight, and stops when the page is left', async () => {
@@ -211,8 +239,8 @@ describe('KeysView: expired keys', () => {
   it('a stored status expired reads 已过期 even when the date check says not expired', async () => {
     const w = await mountKeys([key(1, { status: 'expired', expired: false })])
     expect(w.findAll('.tag').map((t) => t.text())).toEqual(['已过期'])
-    await w.get('[data-testid=key-connect-1]').trigger('click')
-    expect(w.get('[data-testid=connect-stub-1]').attributes('data-key-expired')).toBe('true')
+    expect(w.get('[data-testid=key-connect-1]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid=key-connect-off-1]').text()).toBe('已过期，不能接入。')
   })
 
   it('an older server without the field: expires_at in the past still reads 已过期', async () => {
