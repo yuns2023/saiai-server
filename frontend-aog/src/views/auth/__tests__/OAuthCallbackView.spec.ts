@@ -136,6 +136,17 @@ describe('OAuthCallbackView', () => {
     expect(wrapper.find('[role=alert]').text()).toContain('重新发起 GitHub 登录')
   })
 
+  it('a 5xx on registration (even with an invitation reason) is unknown: sign in again, never "fix the code"', async () => {
+    api.exchangeOAuthHandoff.mockResolvedValue({ kind: 'invitation', pending_oauth_token: pending })
+    api.completeOAuthRegistration.mockRejectedValueOnce({ status: 500, code: 500, reason: 'INVITATION_CODE_INVALID', message: 'x' })
+    const { wrapper } = await mountAt('github', `#code=${code}`)
+    await wrapper.find('input[autocomplete="off"]').setValue('INVITE-OK')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.find('[role=alert]').text()).toBe('没有收到服务器的确认，账号可能已经创建。请重新用 GitHub 登录。')
+  })
+
   it('explains errors from the backend', async () => {
     const { wrapper } = await mountAt('github', '#error=email_not_verified&error_message=OAUTH_EMAIL_NOT_VERIFIED')
     expect(wrapper.find('[role=alert]').text()).toContain('GitHub 账号没有已验证的主邮箱')

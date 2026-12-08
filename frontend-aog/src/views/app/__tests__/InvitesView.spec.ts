@@ -79,7 +79,7 @@ describe('InvitesView failed writes', () => {
   it('revoke: USER_INVITE_NOT_FOUND is translated; no answer says to check the list; both read the list again', async () => {
     const { w, notify } = await mountWithCode()
     for (const [e, text] of [
-      [{ status: 404, reason: 'USER_INVITE_NOT_FOUND', message: 'unused invitation code not found' }, '这个邀请码已经用掉或作废了。'],
+      [{ status: 404, reason: 'USER_INVITE_NOT_FOUND', message: 'unused invitation code not found' }, '没有找到这个未使用的邀请码。'],
       [{ status: 503, message: 'Service Unavailable' }, i18n.global.t('invites.revokeUnknown')]
     ] as const) {
       const reads = api.overview.mock.calls.length
@@ -91,6 +91,18 @@ describe('InvitesView failed writes', () => {
       expect(api.overview.mock.calls.length).toBeGreaterThan(reads)
     }
     expect(w.text()).not.toContain('not found')
+  })
+
+  it('a daily limit adds the wait from Retry-After', async () => {
+    const { w, notify } = await mountWithCode()
+    api.create.mockRejectedValueOnce({ status: 429, reason: 'USER_INVITE_DAILY_LIMIT', message: 'too many', retryAfter: 7200 })
+    await w.findAll('button').find((b) => b.text().includes('生成邀请码'))!.trigger('click')
+    await flushPromises()
+    expect(notify).toHaveBeenLastCalledWith('error', '今天生成的邀请码太多了。2 小时后可以再试。')
+    api.create.mockRejectedValueOnce({ status: 429, reason: 'USER_INVITE_DAILY_LIMIT', message: 'too many' })
+    await w.findAll('button').find((b) => b.text().includes('生成邀请码'))!.trigger('click')
+    await flushPromises()
+    expect(notify).toHaveBeenLastCalledWith('error', i18n.global.t('invites.limitDaily'))
   })
 
   it('create with no answer says a code may have been generated', async () => {

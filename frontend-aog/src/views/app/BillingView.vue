@@ -31,7 +31,7 @@ import {
   type SubscriptionPlan,
   type SubscriptionSummary
 } from '@/api'
-import { errorMessage, errorReason, isOutcomeUnknown, isRejected, writeErrorMessage, type ApiError } from '@/api/client'
+import { errorMessage, errorReason, isOutcomeUnknown, isRejected, rateLimitText, serverNow, writeErrorMessage, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { currency, dateOnly, dateTime, money } from '@/lib/format'
 import { compareDecimal, normaliseAmount, usd } from '@/lib/decimal'
@@ -238,8 +238,12 @@ function validity(p: SubscriptionPlan): string {
   return t(`billing.validity_${p.validity_unit}`, { n: p.validity_days })
 }
 
+/** Only the latest order-list read may write (a check after an unanswered order must not lose to an older read). */
+let ordersSeq = 0
 async function loadOrders(p = ordersPage.value): Promise<void> {
+  const seq = ++ordersSeq
   const res = await paymentAPI.listMyOrders(p, 10)
+  if (seq !== ordersSeq) return
   orders.value = res.items ?? []
   ordersPage.value = res.page || p
   ordersPages.value = res.pages || 1
@@ -497,12 +501,21 @@ async function createCryptoOrder(): Promise<void> {
   if (!cryptoEnabled.value || !cryptoNet.value || !cryptoAsset.value || !amountValue || cryptoCreating.value) return
   cryptoCreating.value = true
   cryptoError.value = ''
+  cryptoFound.value = null
+  const network = cryptoNet.value.network
+  const asset = cryptoAsset.value
+  const startedAt = serverNow()
   let o
   try {
-    o = await cryptoPayApi.createOrder({ network: cryptoNet.value.network, asset: cryptoAsset.value, amount: amountValue })
+    o = await cryptoPayApi.createOrder({ network, asset, amount: amountValue })
   } catch (e) {
-    const reason = cryptoOrderError(e)
-    cryptoError.value = reason ? t(`crypto.${reason}`) : writeErrorMessage(e, { rejected: t('crypto.orderFailed'), unknown: t('crypto.orderUnknown') })
+    if (isOutcomeUnknown(e)) {
+      // No definite answer (a reason on a 5xx included): the order may exist. Look for it before saying anything.
+      await findUnconfirmedCryptoOrder(network, asset, startedAt)
+    } else {
+      const reason = cryptoOrderError(e)
+      cryptoError.value = reason ? t(`crypto.${reason}`) : errorMessage(e, t('crypto.orderFailed'))
+    }
     cryptoCreating.value = false
     return
   }
@@ -511,6 +524,25 @@ async function createCryptoOrder(): Promise<void> {
     await router.push({ name: 'crypto-checkout', params: { id: String(o.id) } })
   } finally {
     cryptoCreating.value = false
+  }
+}
+
+/** A pending order found after an unanswered create (shown with a link instead of an error). */
+const cryptoFound = ref<{ id: number } | null>(null)
+let cryptoCheckSeq = 0
+async function findUnconfirmedCryptoOrder(network: string, asset: string, startedAt: number): Promise<void> {
+  const seq = ++cryptoCheckSeq
+  try {
+    const res = await cryptoPayApi.myOrders(1, 10)
+    if (seq !== cryptoCheckSeq) return
+    // Newest pending order for this network / asset created around this attempt (server clock, 2 min slack).
+    const hit = (res.items ?? []).find(
+      (x) => x.status === 'pending' && x.network === network && x.asset === asset && Date.parse(x.created_at) >= startedAt - 120_000
+    )
+    if (hit) cryptoFound.value = { id: hit.id }
+    else cryptoError.value = t('crypto.orderUnknown')
+  } catch {
+    if (seq === cryptoCheckSeq) cryptoError.value = t('crypto.orderUnknownUnread')
   }
 }
 
@@ -589,6 +621,20 @@ function purchaseTag(p: RedeemPurchase): string {
   return 'tag-off'
 }
 
+/**
+ * Refusals the server returns only after looking up the request_id and finding no purchase for it
+ * (RedeemPurchaseService.purchaseOnce: replay → switch → range → 24 h window → balance), so nothing was
+ * written for this request.
+ */
+const PURCHASE_NOTHING_WRITTEN = [
+  'REDEEM_PURCHASE_DISABLED',
+  'REDEEM_PURCHASE_AMOUNT_BELOW_MIN',
+  'REDEEM_PURCHASE_AMOUNT_ABOVE_MAX',
+  'REDEEM_PURCHASE_WINDOW_COUNT_LIMIT',
+  'REDEEM_PURCHASE_WINDOW_AMOUNT_LIMIT',
+  'INSUFFICIENT_BALANCE'
+]
+
 function purchaseErrorText(e: unknown, fallback: string): string {
   const c = purchaseConfig.value
   switch ((e as Partial<ApiError>)?.reason) {
@@ -600,9 +646,9 @@ function purchaseErrorText(e: unknown, fallback: string): string {
     case 'REDEEM_PURCHASE_AMOUNT_ABOVE_MAX':
       return t('purchase.err_range', { min: money(c?.min_amount), max: money(c?.max_amount) })
     case 'REDEEM_PURCHASE_WINDOW_AMOUNT_LIMIT':
-      return t('purchase.err_windowAmount')
+      return rateLimitText(e, t('purchase.err_windowAmountCause'), t('purchase.err_windowAmount'))
     case 'REDEEM_PURCHASE_WINDOW_COUNT_LIMIT':
-      return t('purchase.err_windowCount')
+      return rateLimitText(e, t('purchase.err_windowCountCause'), t('purchase.err_windowCount'))
     case 'INSUFFICIENT_BALANCE':
       return t('purchase.err_balance')
     case 'REDEEM_PURCHASE_REQUEST_CONFLICT':
@@ -666,8 +712,16 @@ async function confirmPurchase(): Promise<void> {
     outcomeUnknown.value = false
     bought.value = res
   } catch (e) {
-    outcomeUnknown.value = isOutcomeUnknown(e)
-    purchaseError.value = outcomeUnknown.value ? '' : purchaseErrorText(e, t('purchase.failed'))
+    if (isOutcomeUnknown(e)) {
+      outcomeUnknown.value = true
+      purchaseError.value = ''
+    } else {
+      // A refusal of a retry clears the earlier unknown only when the server checked this request_id first and
+      // found nothing (the refusals after its replay step); a 429, an untagged 409, a malformed request do not.
+      if (outcomeUnknown.value && !PURCHASE_NOTHING_WRITTEN.includes(errorReason(e))) outcomeUnknown.value = true
+      else outcomeUnknown.value = false
+      purchaseError.value = purchaseErrorText(e, t('purchase.failed'))
+    }
     // Only a definite conflict drops the request id; an unanswered attempt keeps it for the same-id retry.
     if (isRejected(e) && (e as Partial<ApiError>)?.reason === 'REDEEM_PURCHASE_REQUEST_CONFLICT') intent.value = null
   } finally {
@@ -973,6 +1027,10 @@ onUnmounted(() => {
               {{ cryptoCreating ? t('crypto.creating') : t('crypto.submit') }}
             </button>
             <p v-if="cryptoError" class="mt-2 text-sm text-seal" role="alert">{{ cryptoError }}</p>
+            <p v-if="cryptoFound" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-found">
+              {{ t('crypto.orderFound', { id: cryptoFound.id }) }}
+              <RouterLink :to="{ name: 'crypto-checkout', params: { id: String(cryptoFound.id) } }" data-testid="crypto-found-link">{{ t('crypto.openOrder') }}</RouterLink>
+            </p>
           </form>
         </section>
 

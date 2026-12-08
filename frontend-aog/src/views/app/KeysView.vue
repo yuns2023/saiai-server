@@ -9,7 +9,7 @@ import KeyForm, { type KeyFormError, type KeyFormValue } from '@/components/KeyF
 import KeyMoreMenu from '@/components/KeyMoreMenu.vue'
 import Pager from '@/components/Pager.vue'
 import { groupsApi, keysApi } from '@/api'
-import { errorMessage, errorReason, isRejected, writeErrorMessage, type ApiError } from '@/api/client'
+import { errorMessage, errorReason, isRejected, serverNow, writeErrorMessage, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { dateOnly, maskKey, money, moneySmart, shortTime } from '@/lib/format'
 import { allCurrentShared, groupLabel, groupRateText, isHostedGroup } from '@/lib/hosted'
@@ -211,7 +211,7 @@ async function loadKeys(p = page.value): Promise<void> {
     listReads--
   }
   if (seq !== listSeq) return // a newer page request superseded this one
-  nowMs.value = Date.now()
+  nowMs.value = serverNow()
   keys.value = list.items.flatMap((k) => {
     const w = localWrites.get(k.id)
     if (!w || w.seq < seq) return [k]
@@ -220,40 +220,40 @@ async function loadKeys(p = page.value): Promise<void> {
   page.value = list.page || p
   pages.value = list.pages || 1
   total.value = list.total || 0
+  for (const k of keys.value) maxSeenId = Math.max(maxSeenId, k.id)
+  settlePendingCreate()
   keepRevealed()
   scheduleExpiryCheck()
 }
 
-/** Wall clock for the older-server fallback in keyExpired; moved on by the expiry check. */
-const nowMs = ref(Date.now())
+/** Now by the server's clock (Date header estimate), for expires_at; moved on by the reads and the expiry timer. */
+const nowMs = ref(serverNow())
 
 /**
- * Expired, as the server says (`expired`, its clock). An older server without the field: the stored status or
- * expires_at against this clock.
+ * Expired: the server says so (`expired`, or the stored status the gateway also refuses), or expires_at has
+ * passed by the server's clock as estimated here. The browser clock alone never decides; a server answer of
+ * `expired: false` read before the expiry time does not keep a key usable after it.
  */
 function keyExpired(k: ApiKey): boolean {
-  // A stored status 'expired' is refused by the gateway as well, whatever the date says.
-  if (k.status === 'expired') return true
-  if (typeof k.expired === 'boolean') return k.expired
+  if (k.status === 'expired' || k.expired === true) return true
   const at = k.expires_at ? Date.parse(k.expires_at) : NaN
   return !Number.isNaN(at) && at <= nowMs.value
 }
 
 /**
- * A key on the page that expires while it is open must not keep showing 启用: the list is read again around
- * the soonest expires_at (the server's clock decides). This clock may be off either way, so from 15 minutes
- * before that time (by this clock) until the server says "expired", the list is read at most a minute apart;
- * earlier, one timer waits until that window (capped at a day). A read already in flight (a page change) is
- * never superseded: the check waits for it. Nothing runs after the page is left.
+ * The soonest expires_at on the page (server clock) gets one timer: at that moment the row reads 已过期 and the
+ * install command is withdrawn at once; then the list is read again to confirm, backing off 5 s, 30 s, 2 min,
+ * 10 min while the server still answers `expired: false` or the read fails (the local "expired" view stays).
+ * A read in flight (a page change) is never superseded; nothing runs after the page is left.
  */
-const SKEW_WINDOW_MS = 15 * 60 * 1000
+const CONFIRM_BACKOFF_MS = [5_000, 30_000, 120_000, 600_000]
 let expiryTimer: number | undefined
+let confirmTimer: number | undefined
 let disposed = false
 function scheduleExpiryCheck(): void {
   window.clearTimeout(expiryTimer)
   expiryTimer = undefined
   if (disposed) return
-  const now = Date.now()
   let soonest = Infinity
   for (const k of keys.value) {
     const at = k.expires_at ? Date.parse(k.expires_at) : NaN
@@ -261,22 +261,67 @@ function scheduleExpiryCheck(): void {
     soonest = Math.min(soonest, at)
   }
   if (soonest === Infinity) return
-  const left = soonest - now
-  const delay = left > SKEW_WINDOW_MS ? Math.min(left - SKEW_WINDOW_MS, 24 * 3600 * 1000) : Math.max(1000, Math.min(left + 1000, 60_000))
+  const delay = Math.min(Math.max(soonest - serverNow() + 500, 1000), 24 * 3600 * 1000)
   expiryTimer = window.setTimeout(() => {
     expiryTimer = undefined
     if (disposed) return
-    if (listReads > 0) {
-      expiryTimer = window.setTimeout(scheduleExpiryCheck, 5000)
-      return
-    }
-    void loadKeys().catch(() => scheduleExpiryCheck())
+    nowMs.value = serverNow()
+    if (nowMs.value < soonest) return scheduleExpiryCheck() // a capped (day-long) wait, or the estimate moved
+    confirmExpiry(0)
+    scheduleExpiryCheck()
   }, delay)
+}
+
+/** A key past its time here that the last answer still called not expired (the server has not confirmed yet). */
+function expiryUnconfirmed(): boolean {
+  return keys.value.some((k) => k.expired === false && k.status !== 'expired' && keyExpired(k))
+}
+
+function confirmExpiry(step: number): void {
+  window.clearTimeout(confirmTimer)
+  confirmTimer = undefined
+  if (disposed || step >= CONFIRM_BACKOFF_MS.length) return
+  confirmTimer = window.setTimeout(async () => {
+    confirmTimer = undefined
+    if (disposed) return
+    if (listReads > 0) return confirmExpiry(step) // never supersede a page change; try again after the same wait
+    try {
+      await loadKeys()
+    } catch {
+      // Keep the local "expired" view; try again later.
+    }
+    if (expiryUnconfirmed()) confirmExpiry(step + 1)
+  }, CONFIRM_BACKOFF_MS[step])
 }
 onBeforeUnmount(() => {
   disposed = true
   window.clearTimeout(expiryTimer)
+  window.clearTimeout(confirmTimer)
 })
+
+/**
+ * A create that got no answer: the key may exist, or may still appear (the POST can commit after a list read
+ * was answered). The note stays, with a refresh, until it is dismissed or a read shows a key with that name
+ * that is newer than every key seen before the attempt; meanwhile the form warns that creating again may make
+ * a second key. One empty read proves nothing.
+ */
+const pendingCreate = ref<{ name: string; afterId: number } | null>(null)
+let maxSeenId = 0
+function settlePendingCreate(): void {
+  const p = pendingCreate.value
+  if (p && keys.value.some((k) => k.name === p.name && k.id > p.afterId)) pendingCreate.value = null
+}
+const pendingRefreshing = ref(false)
+async function refreshPending(): Promise<void> {
+  pendingRefreshing.value = true
+  try {
+    await loadKeys(1)
+  } catch {
+    app.notify('error', t('keys.recheckFailed'))
+  } finally {
+    pendingRefreshing.value = false
+  }
+}
 
 /** A shown full key stays shown only while its row is on the page (another page or a deleted key forgets it). */
 function keepRevealed(): void {
@@ -348,8 +393,11 @@ async function create(v: KeyFormValue): Promise<void> {
     createError.value = formError(e, t('keys.createFailed'), t('keys.createUnknown'))
     app.notify('error', createError.value.text)
     if (isRejected(e)) refreshAfterFailedWrite(e)
-    // A key created without an answer is listed first: read page 1, and say so if that read fails too.
-    else void loadKeys(1).catch(() => app.notify('error', t('keys.recheckFailed')))
+    else {
+      // A key created without an answer is listed first: keep a note (see pendingCreate) and read page 1.
+      pendingCreate.value = { name: v.name, afterId: maxSeenId }
+      void refreshPending()
+    }
   } finally {
     busy.value = false
   }
@@ -488,8 +536,15 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
 
     <div v-if="creating" class="rule-double mt-6 border-t border-rule-strong pb-6 pt-5">
       <h2 class="mb-4 text-md font-semibold">{{ t('keys.new') }}</h2>
+      <p v-if="pendingCreate" class="mb-4 text-sm text-warn" role="status" data-testid="key-create-pending-warn">{{ t('keys.createPendingWarn') }}</p>
       <p v-if="!loading && !groups.length" class="text-sm text-ink-2">{{ t('keys.noGroups') }}</p>
       <KeyForm v-else-if="!loading" :groups="groups" :rates="rates" :busy="busy" :error="createError" :resale-enabled="app.keyResaleEnabled" @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
+    </div>
+
+    <div v-if="pendingCreate" class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn" role="status" data-testid="key-create-pending">
+      <span class="min-w-0 flex-1">{{ t('keys.createPending', { name: pendingCreate.name }) }}</span>
+      <button type="button" class="btn btn-line btn-sm" :disabled="pendingRefreshing" data-testid="key-create-pending-refresh" @click="refreshPending">{{ t('keys.refreshList') }}</button>
+      <button type="button" class="btn btn-quiet btn-sm" data-testid="key-create-pending-dismiss" @click="pendingCreate = null">{{ t('common.dismiss') }}</button>
     </div>
 
     <div class="mt-6">

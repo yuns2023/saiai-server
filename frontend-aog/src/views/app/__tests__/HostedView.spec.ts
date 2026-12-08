@@ -142,12 +142,22 @@ describe('HostedView', () => {
 
   it('labels every status the server sends (quota_exhausted too); an unknown one reads 其他状态, never the raw code', async () => {
     const w = await mountView([
-      { ...current, account_id: 21, status: 'quota_exhausted' },
+      {
+        ...current,
+        account_id: 21,
+        status: 'quota_exhausted',
+        windows: [
+          ...current.windows,
+          { key: 'seven_day_opus', utilization: 10, resets_at: null, expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null }
+        ]
+      },
       { ...current, account_id: 22, status: 'brand_new_state' as OwnedAccount['status'] }
     ], {})
     const tag21 = w.get('[data-testid=hosted-account-21] [data-testid=hosted-status]')
     expect(tag21.text()).toBe('额度用完')
     expect(tag21.classes()).toContain('tag-warn')
+    // An older answer may still send seven_day_opus: it keeps its label.
+    expect(w.get('[data-testid=hosted-account-21] [data-testid=hosted-window-seven_day_opus]').text()).toContain('7 天 Opus')
     const tag22 = w.get('[data-testid=hosted-account-22] [data-testid=hosted-status]')
     expect(tag22.text()).toBe('其他状态')
     expect(w.text()).not.toContain('quota_exhausted')

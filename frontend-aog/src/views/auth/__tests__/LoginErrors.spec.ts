@@ -75,3 +75,26 @@ describe('LoginView errors', () => {
     expect(w.get('[role=alert]').text()).toBe(i18n.global.t('auth.serverFailed'))
   })
 })
+
+describe('ForgotPasswordView', () => {
+  it('no answer: the mail may have been sent, check the inbox first; a refusal is translated', async () => {
+    const { authApi } = await import('@/api')
+    const forgot = vi.spyOn(authApi, 'forgotPassword')
+    const { useAppStore } = await import('@/stores/app')
+    const { default: ForgotPasswordView } = await import('../ForgotPasswordView.vue')
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    useAppStore().$patch({ settings: { password_reset_enabled: true } as never })
+    const w = mount(ForgotPasswordView, { global: { plugins: [i18n], stubs: { RouterLink: true, TurnstileBox: true, AuthFrame: { template: '<div><slot /></div>' } } } })
+    await flushPromises()
+    await w.get('input[type=email]').setValue('a@example.com')
+    forgot.mockRejectedValueOnce({ status: 502, message: 'Bad Gateway' })
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.get('[role=alert]').text()).toBe(i18n.global.t('auth.mailUnknown'))
+    forgot.mockRejectedValueOnce({ status: 403, reason: 'PASSWORD_RESET_DISABLED', message: 'password reset is not enabled' })
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.get('[role=alert]').text()).toBe('本站没有开启自助找回密码。')
+  })
+})

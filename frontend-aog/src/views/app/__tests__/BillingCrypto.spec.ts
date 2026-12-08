@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import type { CryptoPayConfig } from '@/api'
 
-const crypto = vi.hoisted(() => ({ config: vi.fn(), deposits: vi.fn(), createOrder: vi.fn() }))
+const crypto = vi.hoisted(() => ({ config: vi.fn(), deposits: vi.fn(), createOrder: vi.fn(), myOrders: vi.fn() }))
 const push = vi.hoisted(() => vi.fn())
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
@@ -195,20 +195,47 @@ describe('BillingView stablecoin top-up', () => {
     expect(w.find('[data-testid=crypto-topup] [role=alert]').text()).toContain('金额不正确')
   })
 
-  it('an untagged 409 / 503 is not claimed as "address unavailable" / "closed"; a 503 is an unknown outcome', async () => {
+  it('an untagged 409 is a generic refusal; no answer (503, 502 + a reason) looks for the order and never says "try again"', async () => {
     crypto.config.mockResolvedValue(enabled)
+    crypto.myOrders.mockReset().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
     crypto.createOrder.mockRejectedValueOnce({ status: 409, message: 'conflict from somewhere' })
     const w = await mountView()
-    await w.find('[data-testid=crypto-topup] form').trigger('submit')
-    await flushPromises()
-    const alert = () => w.find('[data-testid=crypto-topup] [role=alert]').text()
-    expect(alert()).toBe(i18n.global.t('crypto.orderFailed'))
+    const submit = async () => {
+      await w.find('[data-testid=crypto-topup] form').trigger('submit')
+      await flushPromises()
+    }
+    const alert = () => w.find('[data-testid=crypto-topup] [role=alert]')
+    await submit()
+    expect(alert().text()).toBe(i18n.global.t('crypto.orderFailed'))
+    expect(crypto.myOrders).not.toHaveBeenCalled()
+
     crypto.createOrder.mockRejectedValueOnce({ status: 503, message: 'Service Unavailable' })
-    await w.find('[data-testid=crypto-topup] form').trigger('submit')
-    await flushPromises()
-    expect(alert()).toBe(i18n.global.t('crypto.orderUnknown'))
-    expect(alert()).not.toContain('暂未开放')
-    expect(alert()).not.toContain('暂时无法分配')
+    await submit()
+    expect(crypto.myOrders).toHaveBeenCalledTimes(1)
+    expect(alert().text()).toBe(i18n.global.t('crypto.orderUnknown'))
+    expect(alert().text()).not.toMatch(/再试|暂未开放|暂时无法分配/)
+
+    // A 502 carrying a reason is still unknown (not "amount wrong"); a pending order created meanwhile is shown.
+    crypto.myOrders.mockResolvedValueOnce({
+      items: [
+        { id: 77, network: 'arbitrum-one', asset: 'USDC', status: 'pending', created_at: new Date().toISOString() },
+        { id: 76, network: 'arbitrum-one', asset: 'USDC', status: 'pending', created_at: '2020-01-01T00:00:00Z' }
+      ],
+      total: 2,
+      page: 1,
+      page_size: 10
+    })
+    crypto.createOrder.mockRejectedValueOnce({ status: 502, reason: 'CRYPTO_PAY_AMOUNT_INVALID', message: 'bad' })
+    await submit()
+    expect(w.find('[data-testid=crypto-found]').text()).toContain('#77')
+    expect(w.text()).not.toContain('金额不正确')
+
+    // The orders cannot be read either: said as such.
+    crypto.myOrders.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    crypto.createOrder.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await submit()
+    expect(alert().text()).toBe(i18n.global.t('crypto.orderUnknownUnread'))
+    expect(push).not.toHaveBeenCalled()
   })
 
   it('blocks invalid amounts and explains an unavailable address', async () => {

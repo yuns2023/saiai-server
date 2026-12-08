@@ -245,6 +245,37 @@ describe('BillingView buy a redeem code', () => {
     expect(done.find('[data-testid=purchase-done-state]').exists()).toBe(false)
   })
 
+  it('after an unknown outcome, a retry that is limited / in progress / unanswered keeps the same-request retry; only a refusal after the replay check clears it', async () => {
+    purchaseApi.overview.mockResolvedValue(overview(true))
+    const w = await mountView(10)
+    await w.find('[data-testid=purchase-amount]').setValue('10')
+    await w.find('[data-testid=purchase-form]').trigger('submit')
+    purchaseApi.purchase.mockRejectedValueOnce({ status: 504, message: 'timeout' })
+    await w.find('[data-testid=dialog-confirm]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=purchase-retry]').exists()).toBe(true)
+    for (const e of [
+      { status: 429, message: 'rate limited' },
+      { status: 409, message: 'in progress' },
+      { status: 0, code: 'NETWORK', message: 'network' },
+      { status: 500, reason: 'REDEEM_PURCHASE_DISABLED', message: 'x' },
+      { status: 400, reason: 'REDEEM_PURCHASE_INVALID_REQUEST_ID', message: 'x' }
+    ]) {
+      purchaseApi.purchase.mockRejectedValueOnce(e)
+      await w.find('[data-testid=purchase-retry]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=purchase-retry]').exists(), JSON.stringify(e)).toBe(true)
+    }
+    const ids = new Set(purchaseApi.purchase.mock.calls.map((c) => JSON.stringify(c)))
+    expect(ids.size).toBe(1) // every attempt is the same request
+    // The server looked the request up and refused after it (balance): nothing was written, the retry goes.
+    purchaseApi.purchase.mockRejectedValueOnce({ status: 400, reason: 'INSUFFICIENT_BALANCE', message: 'insufficient balance' })
+    await w.find('[data-testid=purchase-retry]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=purchase-retry]').exists()).toBe(false)
+    expect(w.find('[data-testid=purchase-error]').text()).toBe(i18n.global.t('purchase.err_balance'))
+  })
+
   it('a definite refusal offers no blind retry', async () => {
     purchaseApi.overview.mockResolvedValue(overview(true))
     purchaseApi.purchase.mockRejectedValueOnce({ status: 429, reason: 'REDEEM_PURCHASE_WINDOW_COUNT_LIMIT', message: 'limit' })

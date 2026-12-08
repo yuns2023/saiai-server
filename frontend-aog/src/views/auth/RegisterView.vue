@@ -10,7 +10,7 @@ import InviteHint from '@/components/InviteHint.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { authApi } from '@/api'
-import { errorMessage, writeErrorMessage } from '@/api/client'
+import { writeErrorMessage } from '@/api/client'
 import { postLoginTarget } from '@/lib/redirect'
 
 const { t } = useI18n()
@@ -81,7 +81,8 @@ async function sendCode(): Promise<void> {
     notice.value = t('auth.codeSent', { email: email.value.trim() })
     startCountdown(res.countdown || 60)
   } catch (e) {
-    error.value = errorMessage(e, t('auth.sendCodeFailed'))
+    // No answer: the mail may have gone out; say to check the inbox before sending again.
+    error.value = writeErrorMessage(e, { rejected: t('auth.sendCodeFailed'), unknown: t('auth.mailUnknown') })
   } finally {
     turnstileToken.value = ''
     turnstile.value?.reset()

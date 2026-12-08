@@ -137,7 +137,11 @@ async function submitInvite(): Promise<void> {
     await go()
   } catch (e) {
     const reason = (e as { reason?: string } | undefined)?.reason
-    if (reason === 'INVITATION_CODE_INVALID' || reason === 'INVITATION_CODE_REQUIRED') {
+    if (!isRejected(e)) {
+      // No definite answer (a reason on a 5xx included): the account may exist now; signing in again tells.
+      stage.value = 'error'
+      errorText.value = t('auth.oauthErrors.registerUnknown', { provider: providerName.value })
+    } else if (reason === 'INVITATION_CODE_INVALID' || reason === 'INVITATION_CODE_REQUIRED') {
       // Rejected before the session was used: fix the code and retry.
       formError.value = errorMessage(e, t('auth.registerFailed'))
     } else {

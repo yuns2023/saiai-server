@@ -3,7 +3,7 @@
 import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { keysApi } from '@/api'
-import { errorMessage, type ApiError } from '@/api/client'
+import { errorMessage, isRejected, rateLimitText, unknownOutcomeMessage, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { useAppStore } from '@/stores/app'
 import {
@@ -146,11 +146,13 @@ const nextStep = computed(() => {
 })
 
 function codeErrorText(e: unknown): string {
+  // No definite answer (a reason on a 5xx included): generic; generating again is harmless.
+  if (!isRejected(e)) return unknownOutcomeMessage(e, t('connect.codeErrFailed'))
   switch ((e as Partial<ApiError> | undefined)?.reason) {
     case 'AITP_INSTALL_CODE_DISABLED':
       return t('connect.codeErrDisabled')
     case 'AITP_INSTALL_CODE_RATE_LIMITED':
-      return t('connect.codeErrRateLimited')
+      return rateLimitText(e, t('connect.codeErrRateLimitedCause'), t('connect.codeErrRateLimited'))
     case 'AITP_INSTALL_CODE_BASE_URL_INVALID':
       return t('connect.codeErrBaseUrl')
     case 'AITP_INSTALL_CODE_KEY_UNUSABLE':

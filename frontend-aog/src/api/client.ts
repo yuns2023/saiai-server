@@ -74,8 +74,25 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   return config
 })
 
+/**
+ * Server clock estimate: server − client milliseconds, from the Date header of the latest answer (1 s
+ * resolution). 0 until an answer with a readable Date arrives. Used where the browser clock must not decide
+ * (a key's expiry).
+ */
+let serverClockOffset = 0
+export function noteServerDate(header: unknown, receivedAt = Date.now()): void {
+  if (typeof header !== 'string' || !header) return
+  const at = Date.parse(header)
+  if (!Number.isNaN(at)) serverClockOffset = at - receivedAt
+}
+/** Now by the server's clock (estimate). */
+export function serverNow(): number {
+  return Date.now() + serverClockOffset
+}
+
 api.interceptors.response.use(
   (response: AxiosResponse) => {
+    noteServerDate(response.headers?.['date'])
     const body = response.data as { code?: number; message?: string; reason?: unknown; metadata?: unknown; data?: unknown } | undefined
     if (body && typeof body === 'object' && 'code' in body) {
       if (body.code === 0) {
@@ -100,6 +117,7 @@ api.interceptors.response.use(
       return Promise.reject({ status: 0, code: 'NETWORK', message: 'network' } satisfies ApiError)
     }
 
+    noteServerDate(error.response.headers?.['date'])
     const original = error.config as SessionTagged | undefined
     const { status } = error.response
     const data = (typeof error.response.data === 'object' && error.response.data !== null ? error.response.data : {}) as Record<string, any>
@@ -261,6 +279,16 @@ export function errorMessage(err: unknown, fallback: string): string {
     return `${cause}${wait}`
   }
   return known ? t(`apiErrors.${reason}`) : fallback
+}
+
+/**
+ * A rate-limit refusal with its own wording: `cause` plus the wait from Retry-After when the server sent one,
+ * else `withoutWait` (the full localized text, which already says when to try again).
+ */
+export function rateLimitText(err: unknown, cause: string, withoutWait: string): string {
+  const e = err as Partial<ApiError> | undefined
+  if (typeof e?.retryAfter === 'number' && e.retryAfter > 0) return `${cause}${i18n.global.t('apiErrors.retryAfter', { wait: waitText(e.retryAfter) })}`
+  return withoutWait
 }
 
 /**

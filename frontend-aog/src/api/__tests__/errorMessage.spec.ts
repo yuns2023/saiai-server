@@ -97,3 +97,23 @@ describe('Retry-After', () => {
     expect(errorMessage(err, 'x')).toBe('Too many requests. You can try again in 45 s.')
   })
 })
+
+describe('server clock and rate-limit text', () => {
+  it('serverNow follows the Date header offset', async () => {
+    const { noteServerDate, serverNow } = await import('../client')
+    const now = Date.now()
+    noteServerDate(new Date(now + 3600_000).toUTCString(), now)
+    expect(Math.abs(serverNow() - (Date.now() + 3600_000))).toBeLessThan(2000)
+    noteServerDate('not a date')
+    expect(Math.abs(serverNow() - (Date.now() + 3600_000))).toBeLessThan(2000)
+    noteServerDate(new Date().toUTCString())
+    expect(Math.abs(serverNow() - Date.now())).toBeLessThan(2000)
+  })
+
+  it('rateLimitText: cause + wait with Retry-After, else the full text', async () => {
+    const { rateLimitText } = await import('../client')
+    i18n.global.locale.value = 'en'
+    expect(rateLimitText({ status: 429, retryAfter: 90 }, 'Too many.', 'Too many. Try later.')).toBe('Too many. You can try again in 2 min.')
+    expect(rateLimitText({ status: 429 }, 'Too many.', 'Too many. Try later.')).toBe('Too many. Try later.')
+  })
+})

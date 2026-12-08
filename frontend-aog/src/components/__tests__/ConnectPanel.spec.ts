@@ -372,6 +372,20 @@ describe('ConnectPanel install codes', () => {
   })
 })
 
+describe('ConnectPanel install-code errors', () => {
+  it('a rate limit adds the Retry-After wait; a 5xx with a reason is generic', async () => {
+    const w = mountPanel({ codes: true })
+    api.installCode.mockRejectedValueOnce({ status: 429, reason: 'AITP_INSTALL_CODE_RATE_LIMITED', message: 'x', retryAfter: 120 })
+    await w.find('[data-testid=connect-code-generate]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid=connect-code-error]').text()).toBe('生成太频繁。2 分钟后可以再试。')
+    api.installCode.mockRejectedValueOnce({ status: 503, reason: 'AITP_INSTALL_CODE_DISABLED', message: 'x' })
+    await w.find('[data-testid=connect-code-generate]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid=connect-code-error]').text()).toBe(i18n.global.t('connect.codeErrFailed'))
+  })
+})
+
 describe('ConnectPanel for an expired key', () => {
   it('offers no install command to generate or copy (codes on or off) and says why', async () => {
     for (const codes of [true, false]) {

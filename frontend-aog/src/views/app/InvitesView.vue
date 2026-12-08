@@ -6,7 +6,7 @@ import CopyButton from '@/components/CopyButton.vue'
 import Icon from '@/components/Icon.vue'
 import Pager from '@/components/Pager.vue'
 import { invitesApi } from '@/api'
-import { errorMessage, isRejected, type ApiError } from '@/api/client'
+import { errorMessage, isRejected, rateLimitText, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { shortTime } from '@/lib/format'
 import { useAppStore } from '@/stores/app'
@@ -80,9 +80,9 @@ function reasonText(e: unknown, fallback: string, unknown: string): string {
     case 'USER_INVITE_TOTAL_LIMIT':
       return t('invites.limitTotal')
     case 'USER_INVITE_DAILY_LIMIT':
-      return t('invites.limitDaily')
+      return rateLimitText(e, t('invites.limitDailyCause'), t('invites.limitDaily'))
     case 'USER_INVITE_WEEKLY_LIMIT':
-      return t('invites.limitWeekly')
+      return rateLimitText(e, t('invites.limitWeeklyCause'), t('invites.limitWeekly'))
     case 'USER_INVITE_NOT_FOUND':
       return t('invites.notFound')
     default:

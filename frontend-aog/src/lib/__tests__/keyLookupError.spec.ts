@@ -38,5 +38,12 @@ describe('keyLookupErrorText', () => {
     // A known code keeps its own text even on a 429; the nested error.code wins over a top-level reason.
     expect(keyLookupErrorText(t, 429, { code: 'API_KEY_DISABLED', message: RAW }, '20')).toBe('This key is disabled.')
     expect(keyLookupErrorText(t, 401, { reason: 'GROUP_INACTIVE', error: { code: 'INVALID_API_KEY' } })).toBe('No such key. Check that you copied all of it.')
+    // error.code before error.type
+    expect(keyLookupErrorText(t, 403, { error: { code: 'GROUP_INACTIVE', type: 'authentication_error' } })).toBe('The plan this key is bound to is disabled.')
+    // Own entries only: inherited names never match.
+    for (const v of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(keyLookupErrorText(t, 403, { code: v, error: { type: v } })).toBe("This key can't be looked up right now.")
+    }
+    expect(keyLookupErrorText(t, 401, { code: 'USER_NOT_FOUND' })).toBe(i18n.global.t('lookup.errors.userNotFound'))
   })
 })
