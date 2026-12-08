@@ -30,7 +30,7 @@ const subPlan = { ...standard, id: 3, name: 'Sub', subscription_type: 'subscript
 
 function key(id: number, over: Partial<ApiKey> = {}): ApiKey {
   return {
-    id, name: `k${id}`, key: `sk-test-${id}-abcdefghijkl`, group_id: 1, group: standard, status: 'active', quota: 0, quota_used: 0,
+    id, user_id: 5, name: `k${id}`, key: `sk-test-${id}-abcdefghijkl`, group_id: 1, group: standard, status: 'active', quota: 0, quota_used: 0,
     ip_whitelist: [], ip_blacklist: [], expires_at: null, expired: false, last_used_at: null, ...over
   } as unknown as ApiKey
 }
@@ -137,6 +137,8 @@ describe('KeysView hands the panel whether the key spends the wallet', () => {
     expect(await walletFlag(key(3, { group_id: 3, group: subPlan }))).toBe('false')
     expect(await walletFlag(key(4), { subscriptions: [{ group_id: 1, status: 'active' } as UserSubscription] })).toBe('false')
     expect(await walletFlag(key(5, { group_id: 99, group: undefined }))).toBe('false')
+    // Signed in as another account than the listed keys' owner (another tab switched): no.
+    expect(await walletFlag(key(7), { id: 6 })).toBe('false')
   })
 
   it('the key\'s group without the hosting flag takes it from the plan list (free hosting stays "no")', async () => {

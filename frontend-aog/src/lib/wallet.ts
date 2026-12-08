@@ -21,15 +21,17 @@ function subscribed(user: Pick<User, 'subscriptions'> | null | undefined, groupI
 }
 
 /**
- * Requests on this key are paid from the wallet balance, as far as the data on hand says for sure.
+ * Requests on this key are paid from the wallet balance of `user`, as far as the data on hand says for sure.
  * `group` is the key's own group (KeysView merges the plan list's flags into it); a group that is not the key's
- * (k.group_id) counts as unknown.
+ * (k.group_id) counts as unknown. The key must belong to `user`, the account whose balance was read (another tab
+ * may have switched accounts while this page still lists the old account's keys).
  */
 export function keySpendsWallet(
-  key: Pick<ApiKey, 'group_id' | 'smart_switch'>,
+  key: Pick<ApiKey, 'user_id' | 'group_id' | 'smart_switch'>,
   group: Pick<Group, 'id' | 'subscription_type' | 'hosted_usage_enabled' | 'rate_multiplier'> | null | undefined,
-  user: Pick<User, 'subscriptions'> | null | undefined
+  user: Pick<User, 'id' | 'subscriptions'> | null | undefined
 ): boolean {
+  if (key.user_id == null || user?.id == null || key.user_id !== user.id) return false
   if (key.group_id == null || !group || group.id !== key.group_id) return false
   // Smart switching may serve the key from other groups (subscriptions included): unknown.
   if (key.smart_switch?.enabled) return false
@@ -39,6 +41,26 @@ export function keySpendsWallet(
   if (typeof group.hosted_usage_enabled !== 'boolean' || typeof group.rate_multiplier !== 'number') return false
   // An owner's hosting group at rate 0 is free self-use.
   return !(group.hosted_usage_enabled && group.rate_multiplier === 0)
+}
+
+/** A key that can serve requests now: active and not expired by the server's word. */
+function usable(key: Pick<ApiKey, 'status' | 'expired'>): boolean {
+  return key.status === 'active' && key.expired !== true
+}
+
+/**
+ * For the whole account (the overview): every key is known, at least one can serve requests, and every key that
+ * can is paid from the wallet. A free self-use key, a key this page cannot judge, or keys not read (more than one
+ * page) leave the account possibly usable without a top-up: false.
+ */
+export function accountNeedsWallet(
+  keys: Array<Pick<ApiKey, 'user_id' | 'group_id' | 'smart_switch' | 'status' | 'expired' | 'group'>>,
+  total: number | null,
+  user: Pick<User, 'id' | 'subscriptions'> | null | undefined
+): boolean {
+  if (total === null || keys.length < total) return false
+  const live = keys.filter(usable)
+  return live.length > 0 && live.every((k) => keySpendsWallet(k, k.group && k.group.id === k.group_id ? k.group : undefined, user))
 }
 
 /**

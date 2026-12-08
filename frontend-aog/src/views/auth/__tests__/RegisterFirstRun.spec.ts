@@ -115,6 +115,24 @@ describe('RegisterView fields', () => {
     expect(inOrder([w.get('[data-testid=register-code]').element, notice.element, w.findAll('input[type=password]')[0].element])).toBe(true)
   })
 
+  it('a failed resend drops the earlier receipt (only this attempt says where a code went)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    api.sendVerifyCode.mockResolvedValueOnce({ countdown: 1 }).mockRejectedValueOnce({ status: 0, code: 'NETWORK' })
+    const { w } = await mountRegister({ email_verify_enabled: true })
+    await w.get('[data-testid=register-email]').setValue('first@ccyou.local')
+    const send = () => w.findAll('button').find((b) => b.text() === '发送验证码')!
+    await send().trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid=register-code-sent]').text()).toBe('已发送到 first@ccyou.local。')
+    vi.advanceTimersByTime(1500)
+    await flushPromises()
+    await send().trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=register-code-sent]').exists()).toBe(false)
+    expect(w.get('[role=alert]').text()).not.toBe('')
+    vi.useRealTimers()
+  })
+
   it('a refused invitation code is said under its field (in the page language), not as a page error', async () => {
     api.register.mockRejectedValueOnce({ status: 400, reason: 'INVITATION_CODE_INVALID', message: 'invalid or used invitation code' })
     const { w } = await mountRegister({ invitation_code_enabled: true })

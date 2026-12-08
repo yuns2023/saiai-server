@@ -11,7 +11,7 @@ import { invitesApi, keysApi, usageApi, type DashboardStats } from '@/api'
 import { intlLocale } from '@/i18n'
 import { count, dateTime, money, moneySmart, ymd } from '@/lib/format'
 import { allCurrentShared, hostedCounts, sevenDayEarnings } from '@/lib/hosted'
-import { keySpendsWallet, zeroBalanceHint } from '@/lib/wallet'
+import { accountNeedsWallet, zeroBalanceHint } from '@/lib/wallet'
 import type { ApiKey, UsageLog, UserInviteOverview } from '@/types'
 
 const { t } = useI18n()
@@ -38,16 +38,11 @@ const user = computed(() => auth.user)
 const firstRun = computed(() => !loading.value && keyCount.value === 0)
 
 /**
- * 「余额为 $0.00，充值后才能使用。」 in place of the no-requests line: the balance read this round is <= 0 and one of
- * the newest keys is known to be paid from the wallet (not a subscription plan, not free self-use of my hosting).
+ * 「余额为 $0.00，充值后才能使用。」 in place of the no-requests line: the balance read this round is <= 0 and every
+ * usable key of the account is known to be paid from the wallet (all keys read; none a subscription plan, free
+ * self-use of my hosting or unknown). A mixed or partly read list keeps the plain line.
  */
-const zeroBalance = computed(() =>
-  zeroBalanceHint(
-    auth.user,
-    balanceFresh.value,
-    keyPage.value.some((k) => keySpendsWallet(k, k.group && k.group.id === k.group_id ? k.group : undefined, auth.user))
-  )
-)
+const zeroBalance = computed(() => zeroBalanceHint(auth.user, balanceFresh.value, accountNeedsWallet(keyPage.value, keyCount.value, auth.user)))
 const latestNotices = computed(() => notices.items.slice(0, 3))
 
 /** 充值 → 新建 Key → 安装命令, each with a link to its page. */

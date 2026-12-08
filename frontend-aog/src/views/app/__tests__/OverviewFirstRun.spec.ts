@@ -28,7 +28,7 @@ const subPlan = { ...standard, id: 3, subscription_type: 'subscription' } as Gro
 const USER = { id: 5, email: 'a@b.c', username: 'a', balance: 10 } as User
 
 function key(id: number, group: Group): ApiKey {
-  return { id, name: `k${id}`, key: `sk-test-${id}`, group_id: group.id, group, status: 'active' } as unknown as ApiKey
+  return { id, user_id: 5, name: `k${id}`, key: `sk-test-${id}`, group_id: group.id, group, status: 'active' } as unknown as ApiKey
 }
 
 function deferred<T>() {
@@ -141,12 +141,28 @@ describe('Overview zero-balance hint (in place of the no-requests line)', () => 
     expect(subscribed.find(hint).exists()).toBe(false)
   })
 
-  it('one wallet key among free ones is enough; a key without its group says nothing', async () => {
+  it('a usable free self-use key next to a paid one: the account works without a top-up, so no hint', async () => {
     const mixed = await mountOverview({ keys: [key(2, freeHosted), key(1, standard)], me: { balance: 0 } })
-    expect(mixed.find(hint).exists()).toBe(true)
+    expect(mixed.find(hint).exists()).toBe(false)
+    expect(mixed.find(noCalls).exists()).toBe(true)
     mixed.unmount()
+    // A disabled free key does not count.
+    const off = { ...key(2, freeHosted), status: 'inactive' } as ApiKey
+    const w = await mountOverview({ keys: [off, key(1, standard)], me: { balance: 0 } })
+    expect(w.find(hint).exists()).toBe(true)
+  })
+
+  it('a key without its group, or more keys than were read: no hint', async () => {
     const bare = { ...key(1, standard), group: undefined } as ApiKey
     const w = await mountOverview({ keys: [bare], me: { balance: 0 } })
+    expect(w.find(hint).exists()).toBe(false)
+    w.unmount()
+    const partial = await mountOverview({ keys: [key(1, standard)], total: 21, me: { balance: 0 } })
+    expect(partial.find(hint).exists()).toBe(false)
+  })
+
+  it('keys of another account (a tab switched accounts meanwhile): no hint', async () => {
+    const w = await mountOverview({ keys: [key(1, standard)], me: { id: 6, balance: 0 } })
     expect(w.find(hint).exists()).toBe(false)
   })
 

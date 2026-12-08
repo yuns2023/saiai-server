@@ -78,6 +78,8 @@ async function sendCode(): Promise<void> {
     return
   }
   error.value = ''
+  // Only this attempt's answer may say where a code went (a failed resend must not keep the old receipt).
+  notice.value = ''
   sending.value = true
   // The address as sent: the field may change while the request runs.
   const to = email.value.trim()
