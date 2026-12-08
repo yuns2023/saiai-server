@@ -5,7 +5,7 @@ import AuthFrame from '@/components/AuthFrame.vue'
 import TurnstileBox from '@/components/TurnstileBox.vue'
 import { useAppStore } from '@/stores/app'
 import { authApi } from '@/api'
-import { errorMessage } from '@/api/client'
+import { writeErrorMessage } from '@/api/client'
 
 const { t } = useI18n()
 const app = useAppStore()
@@ -29,7 +29,7 @@ async function submit(): Promise<void> {
     await authApi.forgotPassword(email.value.trim(), turnstileToken.value || undefined)
     sent.value = true
   } catch (e) {
-    error.value = errorMessage(e, t('auth.forgotFailed'))
+    error.value = writeErrorMessage(e, { rejected: t('auth.forgotFailed'), unknown: t('auth.mailUnknown') })
   } finally {
     busy.value = false
   }

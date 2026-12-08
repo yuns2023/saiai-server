@@ -30,7 +30,7 @@ import QRCode from 'qrcode'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { totpApi, type TotpStatus } from '@/api'
-import type { ApiError } from '@/api/client'
+import { rateLimitText, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { dateOnly } from '@/lib/format'
 import { useAppStore } from '@/stores/app'
@@ -126,6 +126,9 @@ function definite(e: unknown): boolean {
 }
 
 function errorText(e: unknown): string {
+  if (reasonOf(e) === 'TOTP_TOO_MANY_ATTEMPTS') {
+    return rateLimitText(e, t('account.totp.errors.TOTP_TOO_MANY_ATTEMPTS'), t('account.totp.errors.TOTP_TOO_MANY_ATTEMPTS') + t('apiErrors.tryLater'))
+  }
   const key = `account.totp.errors.${reasonOf(e)}`
   return reasonOf(e) && te(key) ? t(key) : t('account.totp.errors.generic')
 }

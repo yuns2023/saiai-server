@@ -68,8 +68,9 @@ const kindLine = computed(() => {
   return [t('hosted.kindLine', { kind }), plan ? t('hosted.kindSells', { plan }) : ''].filter(Boolean).join(' · ')
 })
 
+/** A status this page has no label for (a newer server) reads 其他状态, never the raw code. */
 function statusLabel(s: string): string {
-  return te(`hosted.status_${s}`) ? t(`hosted.status_${s}`) : s
+  return /^[a-z0-9_]{1,64}$/.test(s) && te(`hosted.status_${s}`) ? t(`hosted.status_${s}`) : t('hosted.statusOther')
 }
 
 /**
@@ -83,7 +84,7 @@ const ownerStateHidesStatus = computed(
 
 function statusTag(s: string): string {
   if (s === 'available') return 'tag-ok'
-  if (s === 'rate_limited' || s === 'temporarily_unavailable') return 'tag-warn'
+  if (s === 'rate_limited' || s === 'temporarily_unavailable' || s === 'quota_exhausted') return 'tag-warn'
   if (s === 'needs_attention') return 'tag-bad'
   return 'tag-off'
 }
@@ -91,8 +92,9 @@ function statusTag(s: string): string {
 /** Only servers with self-onboarding report the owner flags (and take the actions). */
 const hasOwnerControls = computed(() => a.value.current && typeof a.value.owner_paused === 'boolean')
 
+/** A limit window this page has no label for reads 其他额度, never the raw key. */
 function windowLabel(key: string): string {
-  return te(`hosted.window_${key}`) ? t(`hosted.window_${key}`) : key
+  return /^[a-z0-9_]{1,64}$/.test(key) && te(`hosted.window_${key}`) ? t(`hosted.window_${key}`) : t('hosted.windowOther')
 }
 
 function known(u: number | null): u is number {

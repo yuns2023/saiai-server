@@ -203,11 +203,23 @@ describe('KeysView row: Connect first, the full key behind More', () => {
     await more(w, 1).trigger('click')
 
     const notify = vi.spyOn(useAppStore(), 'notify')
-    api.update.mockRejectedValueOnce({ status: 500, message: 'boom' })
+    // A refusal: the localized fallback (never the server's text); the row keeps what the server has.
+    api.list.mockResolvedValue({ items: [key(1, 'inactive')], page: 1, pages: 1, total: 1 })
+    api.update.mockRejectedValueOnce({ status: 400, reason: 'SOMETHING_NEW', message: 'boom' })
     await (await openMenu(w, 1)).get('[data-testid=key-toggle]').trigger('click')
     await flushPromises()
-    expect(notify).toHaveBeenCalledWith('error', 'boom')
+    expect(notify).toHaveBeenLastCalledWith('error', i18n.global.t('common.saveFailed'))
     expect(w.text()).toContain(i18n.global.t('keys.status_inactive'))
+    // No answer: it may have been applied; it says to check, and the list is read again (the server's state wins).
+    const reads = api.list.mock.calls.length
+    api.list.mockResolvedValue({ items: [key(1, 'active')], page: 1, pages: 1, total: 1 })
+    api.update.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await (await openMenu(w, 1)).get('[data-testid=key-toggle]').trigger('click')
+    await flushPromises()
+    expect(notify).toHaveBeenLastCalledWith('error', i18n.global.t('keys.saveUnknown'))
+    expect(api.list.mock.calls.length).toBeGreaterThan(reads)
+    expect(w.get('[data-testid=key-tag-active]').text()).toBe(i18n.global.t('keys.status_active'))
+    expect(w.text()).not.toContain('boom')
   })
 
   it('no toggle for a key that is expired or out of quota; Delete is still there', async () => {

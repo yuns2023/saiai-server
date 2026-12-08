@@ -36,7 +36,7 @@ describe('KeyForm: the default view asks only name, plan and max price', () => {
     expect(b.attributes('aria-controls')).toBe(limits(w).attributes('id'))
     expect(limits(w).isVisible()).toBe(false)
     // Visible by default: the name, the plan radios and (first plan is priced by owners) the max price.
-    expect(w.get('input[maxlength="100"]').isVisible()).toBe(true)
+    expect(w.get('[data-testid=key-name]').isVisible()).toBe(true)
     expect(w.findAll('input[type=radio]').every((r) => r.isVisible())).toBe(true)
     expect(w.get('[data-testid=key-cap-input]').isVisible()).toBe(true)
     // Every limit field is inside the collapsed region, none outside it.
@@ -71,12 +71,12 @@ describe('KeyForm: the default view asks only name, plan and max price', () => {
 
   it('a new key starts with a usable name (one less decision); EN and ZH', async () => {
     const w = mountForm(undefined, [fixed])
-    expect((w.get('input[maxlength="100"]').element as HTMLInputElement).value).toBe('My key')
+    expect((w.get('[data-testid=key-name]').element as HTMLInputElement).value).toBe('My key')
     await w.get('form').trigger('submit')
     expect((w.emitted('submit')![0] as [KeyFormValue])[0].name).toBe('My key')
     w.unmount()
     const z = mountForm(undefined, [fixed], 'zh')
-    expect((z.get('input[maxlength="100"]').element as HTMLInputElement).value).toBe('我的 Key')
+    expect((z.get('[data-testid=key-name]').element as HTMLInputElement).value).toBe('我的 Key')
   })
 
   it('an invalid value in the limits opens them and is never hidden', async () => {
@@ -133,7 +133,7 @@ describe('KeyForm editing', () => {
   it('a key without limits opens collapsed and saves unchanged values', async () => {
     const w = mountForm(key())
     expect(toggle(w).attributes('aria-expanded')).toBe('false')
-    expect((w.get('input[maxlength="100"]').element as HTMLInputElement).value).toBe('laptop')
+    expect((w.get('[data-testid=key-name]').element as HTMLInputElement).value).toBe('laptop')
     expect((w.get('input[type=radio][value="4"]').element as HTMLInputElement).checked).toBe(true)
     // No expiry field when editing (as before).
     expect(limits(w).findAll('input[type=number]')).toHaveLength(5)
@@ -156,7 +156,7 @@ describe('KeyForm editing', () => {
 
   it('a key without a name (null from the server) opens with an empty name, not "null" or the default', () => {
     const w = mountForm(key({ name: null as unknown as string }))
-    expect((w.get('input[maxlength="100"]').element as HTMLInputElement).value).toBe('')
+    expect((w.get('[data-testid=key-name]').element as HTMLInputElement).value).toBe('')
   })
 
   it('the collapsed hint does not list expiry when editing (it cannot be changed there)', () => {

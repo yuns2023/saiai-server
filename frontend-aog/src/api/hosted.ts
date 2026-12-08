@@ -5,6 +5,7 @@
  */
 import { api } from './client'
 
+/** Every status hosted_account_service.go can send (hostedAccountStatus + quota_exhausted from a fresh full window). */
 export type HostedAccountStatus =
   | 'available'
   | 'needs_attention'
@@ -12,8 +13,12 @@ export type HostedAccountStatus =
   | 'expired'
   | 'rate_limited'
   | 'temporarily_unavailable'
+  | 'quota_exhausted'
 
-/** One rate-limit window; keys seen today: five_hour, seven_day, seven_day_sonnet, seven_day_opus. */
+/**
+ * One rate-limit window. Keys the server sends: five_hour, seven_day, seven_day_sonnet, seven_day_fable (Claude),
+ * five_hour, seven_day (OpenAI). Any other key is shown with a generic label, never raw.
+ */
 export interface HostedWindow {
   key: string
   /** Percent 0–100, may exceed 100. */

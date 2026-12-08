@@ -5,7 +5,7 @@
  * - on 401 refreshes once (single flight) and replays queued requests
  */
 import axios, { type AxiosError, type AxiosInstance, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
-import { getLocale } from '@/i18n'
+import { getLocale, i18n } from '@/i18n'
 import { timezone } from '@/lib/format'
 import { clearSession, getRefreshToken, getToken, readUser, saveTokens } from './session'
 
@@ -18,6 +18,12 @@ export interface ApiError {
   reason?: string
   /** Extra string details from the envelope (e.g. correlation_id), when present. */
   metadata?: Record<string, string>
+  /** Seconds from a Retry-After header (429 / 503), when the server sent one. */
+  retryAfter?: number
+  /**
+   * The server's own text. Kept for logs and tests only: it is English, may
+   * come from an upstream, and is never shown (see errorMessage).
+   */
   message: string
   error?: unknown
 }
@@ -68,8 +74,26 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   return config
 })
 
+/**
+ * Server clock estimate: the Date header of the latest answer (1 s resolution) plus the monotonic time elapsed
+ * since it was received, so neither a wrong browser clock nor a clock change afterwards moves it. Before any
+ * answer with a readable Date it falls back to the browser clock. Used where the browser clock must not decide
+ * (a key's expiry).
+ */
+let serverAnchor: { serverMs: number; perfMs: number } | null = null
+export function noteServerDate(header: unknown, receivedPerf = performance.now()): void {
+  if (typeof header !== 'string' || !header) return
+  const at = Date.parse(header)
+  if (!Number.isNaN(at)) serverAnchor = { serverMs: at, perfMs: receivedPerf }
+}
+/** Now by the server's clock (estimate). */
+export function serverNow(): number {
+  return serverAnchor ? serverAnchor.serverMs + (performance.now() - serverAnchor.perfMs) : Date.now()
+}
+
 api.interceptors.response.use(
   (response: AxiosResponse) => {
+    noteServerDate(response.headers?.['date'])
     const body = response.data as { code?: number; message?: string; reason?: unknown; metadata?: unknown; data?: unknown } | undefined
     if (body && typeof body === 'object' && 'code' in body) {
       if (body.code === 0) {
@@ -90,9 +114,11 @@ api.interceptors.response.use(
     if (error.code === 'ERR_CANCELED' || axios.isCancel(error)) return Promise.reject(error)
     if (error instanceof SessionChanged) return Promise.reject(SESSION_EXPIRED)
     if (!error.response) {
+      // No answer at all (offline, timeout, connection reset): the request may or may not have arrived.
       return Promise.reject({ status: 0, code: 'NETWORK', message: 'network' } satisfies ApiError)
     }
 
+    noteServerDate(error.response.headers?.['date'])
     const original = error.config as SessionTagged | undefined
     const { status } = error.response
     const data = (typeof error.response.data === 'object' && error.response.data !== null ? error.response.data : {}) as Record<string, any>
@@ -108,6 +134,7 @@ api.interceptors.response.use(
       code: data.code,
       reason: typeof data.reason === 'string' ? data.reason : undefined,
       metadata: stringMap(data.metadata),
+      retryAfter: retryAfterSeconds(error.response.headers?.['retry-after']),
       error: data.error,
       message: data.message || data.detail || error.message
     } satisfies ApiError)
@@ -193,8 +220,92 @@ function expireSession(): void {
   }
 }
 
+/** Retry-After as whole seconds (delta-seconds or an HTTP date); undefined when absent or unreadable. */
+export function retryAfterSeconds(v: unknown, now = Date.now()): number | undefined {
+  if (typeof v !== 'string' || !v.trim()) return undefined
+  const raw = v.trim()
+  if (/^\d+$/.test(raw)) return Number(raw)
+  const at = Date.parse(raw)
+  if (Number.isNaN(at)) return undefined
+  return Math.max(0, Math.ceil((at - now) / 1000))
+}
+
+/** The structured reason of an API failure ('' when there is none). */
+export function errorReason(err: unknown): string {
+  const r = (err as Partial<ApiError> | undefined)?.reason
+  return typeof r === 'string' ? r : ''
+}
+
+/**
+ * The server answered and refused the request (a 4xx other than 408): nothing was written, the user can act on
+ * it. Everything else (no answer, timeout, 5xx with or without a reason) is outcome unknown for a write.
+ */
+export function isRejected(err: unknown): boolean {
+  const e = err as Partial<ApiError> | undefined
+  if (e?.code === 'SESSION_EXPIRED') return true
+  const s = e?.status
+  return typeof s === 'number' && s >= 400 && s < 500 && s !== 408
+}
+
+/** A write whose result is not known: it may or may not have been applied (see isRejected). */
+export function isOutcomeUnknown(err: unknown): boolean {
+  return !isRejected(err)
+}
+
+/** "30 秒" / "5 分钟" for a wait in seconds, in the current locale. */
+function waitText(seconds: number): string {
+  const { t } = i18n.global
+  if (seconds < 60) return t('apiErrors.waitSeconds', { n: Math.max(1, seconds) })
+  if (seconds < 3600) return t('apiErrors.waitMinutes', { n: Math.ceil(seconds / 60) })
+  return t('apiErrors.waitHours', { n: Math.ceil(seconds / 3600) })
+}
+
+/**
+ * Text for a failed API call, in the user's language. The server's own message is never shown (it is English
+ * and may come from an upstream): a known structured reason is translated through apiErrors.*, the session
+ * expiry and a rate limit are said as such, anything else gets the call site's fallback. For a rate limit the
+ * wait from Retry-After is added when the server sent one.
+ */
 export function errorMessage(err: unknown, fallback: string): string {
   const e = err as Partial<ApiError> | undefined
-  if (e && typeof e.message === 'string' && e.message && e.message !== 'network') return e.message
-  return fallback
+  const { t, te } = i18n.global
+  if (e?.code === 'SESSION_EXPIRED') return t('auth.sessionExpired')
+  if (e?.status === 0 && e.code === 'NETWORK') return t('apiErrors.network')
+  const reason = errorReason(err)
+  const known = !!reason && /^[A-Z0-9_]{1,80}$/.test(reason) && te(`apiErrors.${reason}`)
+  if (e?.status === 429) {
+    // A rate limit only says this attempt was limited: the cause, then when to try again.
+    const cause = known ? t(`apiErrors.${reason}`) : t('apiErrors.tooManyRequests')
+    const wait = typeof e.retryAfter === 'number' && e.retryAfter > 0 ? t('apiErrors.retryAfter', { wait: waitText(e.retryAfter) }) : t('apiErrors.tryLater')
+    return `${cause}${wait}`
+  }
+  return known ? t(`apiErrors.${reason}`) : fallback
+}
+
+/**
+ * A rate-limit refusal with its own wording: `cause` plus the wait from Retry-After when the server sent one,
+ * else `withoutWait` (the full localized text, which already says when to try again).
+ */
+export function rateLimitText(err: unknown, cause: string, withoutWait: string): string {
+  const e = err as Partial<ApiError> | undefined
+  if (typeof e?.retryAfter === 'number' && e.retryAfter > 0) return `${cause}${i18n.global.t('apiErrors.retryAfter', { wait: waitText(e.retryAfter) })}`
+  return withoutWait
+}
+
+/**
+ * Text for a request that got no definite answer (see isRejected): the network text when nothing came back,
+ * else `fallback`. A reason on a 5xx is not trusted to describe the outcome.
+ */
+export function unknownOutcomeMessage(err: unknown, fallback: string): string {
+  const e = err as Partial<ApiError> | undefined
+  return e?.status === 0 && e.code === 'NETWORK' ? i18n.global.t('apiErrors.network') : fallback
+}
+
+/**
+ * Text for a failed write. A refusal (isRejected) is said like errorMessage(err, rejected); an unknown outcome
+ * gets `unknown`, which must tell the user how to check the result (refresh a list, look at records), never to
+ * simply retry an operation that is not idempotent.
+ */
+export function writeErrorMessage(err: unknown, texts: { rejected: string; unknown: string }): string {
+  return isRejected(err) ? errorMessage(err, texts.rejected) : texts.unknown
 }

@@ -8,7 +8,7 @@ import SocialSignIn from '@/components/SocialSignIn.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { needs2FA } from '@/api'
-import { errorMessage } from '@/api/client'
+import { errorMessage, errorReason, isRejected, unknownOutcomeMessage } from '@/api/client'
 import { postLoginTarget } from '@/lib/redirect'
 
 const { t } = useI18n()
@@ -60,7 +60,8 @@ async function submit(): Promise<void> {
     }
     await go()
   } catch (e) {
-    error.value = errorMessage(e, t('auth.loginFailed'))
+    // A server failure is not a wrong password: only a refusal gets the "check your email and password" fallback.
+    error.value = isRejected(e) ? errorMessage(e, t('auth.loginFailed')) : unknownOutcomeMessage(e, t('auth.serverFailed'))
     turnstileToken.value = ''
     turnstile.value?.reset()
   } finally {
@@ -76,7 +77,12 @@ async function submitCode(): Promise<void> {
     await auth.login2FA(tempToken.value, code.value.trim())
     await go()
   } catch (e) {
-    error.value = errorMessage(e, t('auth.codeFailed'))
+    error.value = isRejected(e) ? errorMessage(e, t('auth.codeFailed')) : unknownOutcomeMessage(e, t('auth.serverFailed'))
+    // The two-step session is gone (a definite 400): back to the password step, the message says why.
+    if (isRejected(e) && errorReason(e) === 'TOTP_LOGIN_SESSION_INVALID') {
+      tempToken.value = ''
+      code.value = ''
+    }
   } finally {
     busy.value = false
   }

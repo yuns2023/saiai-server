@@ -38,7 +38,7 @@ const current: OwnedAccount = {
   stale: true,
   windows: [
     { key: 'five_hour', utilization: 58, resets_at: '2026-11-16T06:00:00Z', expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null },
-    { key: 'seven_day_opus', utilization: 120, resets_at: '2026-11-20T00:00:00Z', expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null },
+    { key: 'seven_day_fable', utilization: 120, resets_at: '2026-11-20T00:00:00Z', expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null },
     { key: 'weird_window', utilization: 5, resets_at: null, expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null }
   ],
   last_24h: summary,
@@ -140,6 +140,30 @@ describe('HostedView', () => {
     expect(hist.find('[data-testid=hosted-windows]').exists()).toBe(false)
   })
 
+  it('labels every status the server sends (quota_exhausted too); an unknown one reads 其他状态, never the raw code', async () => {
+    const w = await mountView([
+      {
+        ...current,
+        account_id: 21,
+        status: 'quota_exhausted',
+        windows: [
+          ...current.windows,
+          { key: 'seven_day_opus', utilization: 10, resets_at: null, expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null }
+        ]
+      },
+      { ...current, account_id: 22, status: 'brand_new_state' as OwnedAccount['status'] }
+    ], {})
+    const tag21 = w.get('[data-testid=hosted-account-21] [data-testid=hosted-status]')
+    expect(tag21.text()).toBe('额度用完')
+    expect(tag21.classes()).toContain('tag-warn')
+    // An older answer may still send seven_day_opus: it keeps its label.
+    expect(w.get('[data-testid=hosted-account-21] [data-testid=hosted-window-seven_day_opus]').text()).toContain('7 天 Opus')
+    const tag22 = w.get('[data-testid=hosted-account-22] [data-testid=hosted-status]')
+    expect(tag22.text()).toBe('其他状态')
+    expect(w.text()).not.toContain('quota_exhausted')
+    expect(w.text()).not.toContain('brand_new_state')
+  })
+
   it('labels status, kind and windows, and says an old sample quietly', async () => {
     const w = await mountView([current], {})
     const card = w.find('[data-testid=hosted-account-12]')
@@ -147,10 +171,12 @@ describe('HostedView', () => {
     expect(card.get('[data-testid=hosted-subtitle]').text()).toBe('Claude · Setup Token')
     expect(card.find('[data-testid=hosted-window-five_hour]').text()).toContain('5 小时')
     expect(card.find('[data-testid=hosted-window-five_hour]').text()).toContain('58%')
-    expect(card.find('[data-testid=hosted-window-seven_day_opus]').text()).toContain('7 天 Opus')
-    expect(card.find('[data-testid=hosted-window-seven_day_opus]').text()).toContain('120%')
-    expect(card.find('[data-testid=hosted-window-seven_day_opus] [role=meter] > span').attributes('style')).toContain('width: 100%')
-    expect(card.find('[data-testid=hosted-window-weird_window]').text()).toContain('weird_window')
+    expect(card.find('[data-testid=hosted-window-seven_day_fable]').text()).toContain('7 天 Fable')
+    expect(card.find('[data-testid=hosted-window-seven_day_fable]').text()).toContain('120%')
+    expect(card.find('[data-testid=hosted-window-seven_day_fable] [role=meter] > span').attributes('style')).toContain('width: 100%')
+    // A window this page has no label for reads 其他额度, never the raw key.
+    expect(card.find('[data-testid=hosted-window-weird_window]').text()).toContain('其他额度')
+    expect(card.find('[data-testid=hosted-window-weird_window]').text()).not.toContain('weird_window')
     // Stale: no warning badge, a quiet "（较早）" next to the sample time.
     expect(card.get('[data-testid=hosted-sampled]').text()).toMatch(/^更新于 \d{2}:\d{2}（较早）/)
     expect(card.find('.tag-warn').exists()).toBe(false)

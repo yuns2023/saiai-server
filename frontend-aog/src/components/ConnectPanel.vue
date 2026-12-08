@@ -3,7 +3,7 @@
 import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { keysApi } from '@/api'
-import { errorMessage, type ApiError } from '@/api/client'
+import { errorMessage, isRejected, rateLimitText, unknownOutcomeMessage, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { useAppStore } from '@/stores/app'
 import {
@@ -17,8 +17,16 @@ import {
 } from '@/lib/connect'
 import CopyButton from './CopyButton.vue'
 
-/** justCreated: the key was just created here; the panel opens with the next step, worded by what it can offer. */
-const props = withDefaults(defineProps<{ apiKey: string; apiKeyId: number; supported?: boolean; justCreated?: boolean }>(), { supported: true, justCreated: false })
+/**
+ * justCreated: the key was just created here; the panel opens with the next step, worded by what it can offer.
+ * keyExpired: the server says the key has expired. No install command is generated or offered for copying (the
+ * gateway would refuse the key); copying the raw key stays in the 更多 menu.
+ */
+const props = withDefaults(defineProps<{ apiKey: string; apiKeyId: number; supported?: boolean; keyExpired?: boolean; justCreated?: boolean }>(), {
+  supported: true,
+  keyExpired: false,
+  justCreated: false
+})
 const { t } = useI18n()
 const app = useAppStore()
 
@@ -131,18 +139,20 @@ const expiresText = computed(() =>
 
 /** The next step after creating a key: only points at a button or command the panel really shows. */
 const nextStep = computed(() => {
-  if (!props.supported) return t('keys.createdNextNone')
+  if (!props.supported || props.keyExpired) return t('keys.createdNextNone')
   if (codeMode.value) return t('keys.createdNextCode')
   if (snippet.value.command) return t('keys.createdNext')
   return t('keys.createdNextNone')
 })
 
 function codeErrorText(e: unknown): string {
+  // No definite answer (a reason on a 5xx included): generic; generating again is harmless.
+  if (!isRejected(e)) return unknownOutcomeMessage(e, t('connect.codeErrFailed'))
   switch ((e as Partial<ApiError> | undefined)?.reason) {
     case 'AITP_INSTALL_CODE_DISABLED':
       return t('connect.codeErrDisabled')
     case 'AITP_INSTALL_CODE_RATE_LIMITED':
-      return t('connect.codeErrRateLimited')
+      return rateLimitText(e, t('connect.codeErrRateLimitedCause'), t('connect.codeErrRateLimited'))
     case 'AITP_INSTALL_CODE_BASE_URL_INVALID':
       return t('connect.codeErrBaseUrl')
     case 'AITP_INSTALL_CODE_KEY_UNUSABLE':
@@ -153,6 +163,7 @@ function codeErrorText(e: unknown): string {
 }
 
 async function generate(): Promise<void> {
+  if (props.keyExpired) return
   const keyId = props.apiKeyId
   const requestShell = shell.value
   const key = slotKey(keyId, installCodeKind(requestShell))
@@ -200,6 +211,7 @@ async function generate(): Promise<void> {
     {{ nextStep }}
   </p>
   <p v-if="!supported" class="text-sm text-ink-2" data-testid="connect-unsupported">{{ t('connect.unsupported') }}</p>
+  <p v-else-if="keyExpired" class="text-sm text-ink-2" data-testid="connect-expired">{{ t('connect.expired') }}</p>
   <div v-else class="space-y-5">
     <div role="tablist" :aria-label="t('connect.shell')" class="flex gap-1 border-b border-rule">
       <button

@@ -31,7 +31,7 @@ import {
   type SubscriptionPlan,
   type SubscriptionSummary
 } from '@/api'
-import { errorMessage, type ApiError } from '@/api/client'
+import { errorMessage, errorReason, isOutcomeUnknown, isRejected, rateLimitText, serverNow, writeErrorMessage, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { currency, dateOnly, dateTime, money } from '@/lib/format'
 import { compareDecimal, normaliseAmount, usd } from '@/lib/decimal'
@@ -61,8 +61,15 @@ async function redeem(): Promise<void> {
   try {
     res = await redeemApi.redeem(value)
   } catch (e) {
-    redeemError.value = errorMessage(e, t('billing.redeemFailed'))
+    redeemError.value = writeErrorMessage(e, { rejected: t('billing.redeemFailed'), unknown: t('billing.redeemUnknown') })
     redeeming.value = false
+    // An unanswered redeem may have been credited (and REDEEM_CODE_LOCKED is one in progress): read balance and
+    // history again; when the history cannot be read either, say so instead of leaving a list to "check".
+    if (!isRejected(e) || errorReason(e) === 'REDEEM_CODE_LOCKED') {
+      const shown = redeemError.value
+      const [, hist] = await Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs()])
+      if (hist.status === 'fulfilled' && !hist.value && redeemError.value === shown) redeemError.value = `${shown}${t('billing.recheckFailed')}`
+    }
     return
   }
   code.value = ''
@@ -145,8 +152,14 @@ function historyValue(h: RedeemHistoryItem): string {
   return String(h.value)
 }
 
-async function loadHistory(): Promise<void> {
-  history.value = await redeemApi.history().catch(() => [])
+/** Reads the redeem history; a failed read keeps the last list (never turns it into "no records"). */
+async function loadHistory(): Promise<boolean> {
+  try {
+    history.value = await redeemApi.history()
+    return true
+  } catch {
+    return false
+  }
 }
 
 /* ---------- Payment ---------- */
@@ -225,8 +238,12 @@ function validity(p: SubscriptionPlan): string {
   return t(`billing.validity_${p.validity_unit}`, { n: p.validity_days })
 }
 
+/** Only the latest order-list read may write (a check after an unanswered order must not lose to an older read). */
+let ordersSeq = 0
 async function loadOrders(p = ordersPage.value): Promise<void> {
+  const seq = ++ordersSeq
   const res = await paymentAPI.listMyOrders(p, 10)
+  if (seq !== ordersSeq) return
   orders.value = res.items ?? []
   ordersPage.value = res.page || p
   ordersPages.value = res.pages || 1
@@ -265,8 +282,10 @@ async function pay(): Promise<void> {
       is_mobile: /mobile/i.test(navigator.userAgent)
     })
   } catch (e) {
-    app.notify('error', errorMessage(e, t('billing.orderFailed')))
+    app.notify('error', writeErrorMessage(e, { rejected: t('billing.orderFailed'), unknown: t('billing.orderUnknown') }))
     paying.value = false
+    // An unanswered order may exist: the order list is read again so it can be checked before paying twice.
+    if (!isRejected(e)) await loadOrders(1).catch(() => app.notify('error', t('billing.ordersRecheckFailed')))
     return
   }
   // The order exists from here on; later failures must not read as "order failed".
@@ -319,7 +338,9 @@ async function cancelOrder(): Promise<void> {
     await paymentAPI.cancelOrder(order.value.id)
     await check()
   } catch (e) {
-    app.notify('error', errorMessage(e, t('billing.cancelFailed')))
+    app.notify('error', writeErrorMessage(e, { rejected: t('billing.cancelFailed'), unknown: t('billing.cancelUnknown') }))
+    // Refused or unanswered, the order's real state is read again.
+    await check()
   }
 }
 
@@ -480,14 +501,64 @@ async function createCryptoOrder(): Promise<void> {
   if (!cryptoEnabled.value || !cryptoNet.value || !cryptoAsset.value || !amountValue || cryptoCreating.value) return
   cryptoCreating.value = true
   cryptoError.value = ''
+  cryptoUnknown.value = null
+  const network = cryptoNet.value.network
+  const asset = cryptoAsset.value
+  const startedAt = serverNow()
+  let o
   try {
-    const o = await cryptoPayApi.createOrder({ network: cryptoNet.value.network, asset: cryptoAsset.value, amount: amountValue })
-    await router.push({ name: 'crypto-checkout', params: { id: String(o.id) } })
+    o = await cryptoPayApi.createOrder({ network, asset, amount: amountValue })
   } catch (e) {
-    const reason = cryptoOrderError(e)
-    cryptoError.value = reason ? t(`crypto.${reason}`) : errorMessage(e, t('crypto.orderFailed'))
+    if (isOutcomeUnknown(e)) {
+      // No definite answer (a reason on a 5xx included): the order may exist. Look for it before saying anything.
+      cryptoUnknown.value = { network, asset, amount: amountValue, startedAt, state: 'checking', candidates: [] }
+      await recheckCryptoOrder()
+    } else {
+      const reason = cryptoOrderError(e)
+      cryptoError.value = reason ? t(`crypto.${reason}`) : errorMessage(e, t('crypto.orderFailed'))
+    }
+    cryptoCreating.value = false
+    return
+  }
+  // The order exists from here on; a failed navigation is not a failed order.
+  try {
+    await router.push({ name: 'crypto-checkout', params: { id: String(o.id) } })
   } finally {
     cryptoCreating.value = false
+  }
+}
+
+/**
+ * An order creation that got no definite answer. The pending orders for that network / asset created around the
+ * attempt (server clock, 2 min slack) are listed with amount and time, so the user can tell whether one is this
+ * order; one with another amount is marked "may not be this one". 重新核对 reads the orders again (the order may
+ * commit after the first read). Only the latest check may write.
+ */
+interface CryptoUnknown {
+  network: string
+  asset: string
+  amount: string
+  startedAt: number
+  state: 'checking' | 'none' | 'found' | 'unread'
+  candidates: Array<{ id: number; amount: string; created_at: string; sameAmount: boolean }>
+}
+const cryptoUnknown = ref<CryptoUnknown | null>(null)
+let cryptoCheckSeq = 0
+async function recheckCryptoOrder(): Promise<void> {
+  const u = cryptoUnknown.value
+  if (!u) return
+  const seq = ++cryptoCheckSeq
+  cryptoUnknown.value = { ...u, state: 'checking' }
+  try {
+    const res = await cryptoPayApi.myOrders(1, 10)
+    if (seq !== cryptoCheckSeq || !cryptoUnknown.value) return
+    const candidates = (res.items ?? [])
+      .filter((x) => x.status === 'pending' && x.network === u.network && x.asset === u.asset && Date.parse(x.created_at) >= u.startedAt - 120_000)
+      .map((x) => ({ id: x.id, amount: x.amount, created_at: x.created_at, sameAmount: compareDecimal(x.amount, u.amount) === 0 }))
+      .sort((a, b) => Number(b.sameAmount) - Number(a.sameAmount))
+    cryptoUnknown.value = { ...u, state: candidates.length ? 'found' : 'none', candidates }
+  } catch {
+    if (seq === cryptoCheckSeq && cryptoUnknown.value) cryptoUnknown.value = { ...u, state: 'unread', candidates: [] }
   }
 }
 
@@ -566,6 +637,20 @@ function purchaseTag(p: RedeemPurchase): string {
   return 'tag-off'
 }
 
+/**
+ * Refusals the server returns only after looking up the request_id and finding no purchase for it
+ * (RedeemPurchaseService.purchaseOnce: replay → switch → range → 24 h window → balance), so nothing was
+ * written for this request.
+ */
+const PURCHASE_NOTHING_WRITTEN = [
+  'REDEEM_PURCHASE_DISABLED',
+  'REDEEM_PURCHASE_AMOUNT_BELOW_MIN',
+  'REDEEM_PURCHASE_AMOUNT_ABOVE_MAX',
+  'REDEEM_PURCHASE_WINDOW_COUNT_LIMIT',
+  'REDEEM_PURCHASE_WINDOW_AMOUNT_LIMIT',
+  'INSUFFICIENT_BALANCE'
+]
+
 function purchaseErrorText(e: unknown, fallback: string): string {
   const c = purchaseConfig.value
   switch ((e as Partial<ApiError>)?.reason) {
@@ -577,9 +662,9 @@ function purchaseErrorText(e: unknown, fallback: string): string {
     case 'REDEEM_PURCHASE_AMOUNT_ABOVE_MAX':
       return t('purchase.err_range', { min: money(c?.min_amount), max: money(c?.max_amount) })
     case 'REDEEM_PURCHASE_WINDOW_AMOUNT_LIMIT':
-      return t('purchase.err_windowAmount')
+      return rateLimitText(e, t('purchase.err_windowAmountCause'), t('purchase.err_windowAmount'))
     case 'REDEEM_PURCHASE_WINDOW_COUNT_LIMIT':
-      return t('purchase.err_windowCount')
+      return rateLimitText(e, t('purchase.err_windowCountCause'), t('purchase.err_windowCount'))
     case 'INSUFFICIENT_BALANCE':
       return t('purchase.err_balance')
     case 'REDEEM_PURCHASE_REQUEST_CONFLICT':
@@ -643,10 +728,20 @@ async function confirmPurchase(): Promise<void> {
     outcomeUnknown.value = false
     bought.value = res
   } catch (e) {
-    const status = (e as Partial<ApiError>)?.status ?? 0
-    outcomeUnknown.value = status === 0 || status >= 500
-    purchaseError.value = outcomeUnknown.value ? '' : purchaseErrorText(e, t('purchase.failed'))
-    if ((e as Partial<ApiError>)?.reason === 'REDEEM_PURCHASE_REQUEST_CONFLICT') intent.value = null
+    if (isOutcomeUnknown(e)) {
+      outcomeUnknown.value = true
+      purchaseError.value = ''
+    } else {
+      // A refusal of a retry clears the earlier unknown only when the server checked this request_id first and
+      // found nothing (the refusals after its replay step); a 429, an untagged 409, a malformed request do not.
+      const status = (e as Partial<ApiError> | undefined)?.status
+      // Any 429 only says this attempt was limited (even with a window reason): the original stays unknown.
+      if (outcomeUnknown.value && (status === 429 || !PURCHASE_NOTHING_WRITTEN.includes(errorReason(e)))) outcomeUnknown.value = true
+      else outcomeUnknown.value = false
+      purchaseError.value = purchaseErrorText(e, t('purchase.failed'))
+    }
+    // Only a definite conflict drops the request id; an unanswered attempt keeps it for the same-id retry.
+    if (isRejected(e) && (e as Partial<ApiError>)?.reason === 'REDEEM_PURCHASE_REQUEST_CONFLICT') intent.value = null
   } finally {
     confirmOpen.value = false
     purchasing.value = false
@@ -665,7 +760,7 @@ async function confirmRevoke(): Promise<void> {
     app.notify('ok', t('purchase.revoked', { amount: money(p.amount) }))
     if (bought.value?.id === p.id) bought.value = null
   } catch (e) {
-    app.notify('error', purchaseErrorText(e, t('purchase.revokeFailed')))
+    app.notify('error', isRejected(e) ? purchaseErrorText(e, t('purchase.revokeFailed')) : t('purchase.revokeUnknown'))
   } finally {
     toRevoke.value = null
     revoking.value = false
@@ -950,6 +1045,29 @@ onUnmounted(() => {
               {{ cryptoCreating ? t('crypto.creating') : t('crypto.submit') }}
             </button>
             <p v-if="cryptoError" class="mt-2 text-sm text-seal" role="alert">{{ cryptoError }}</p>
+            <div v-if="cryptoUnknown" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-unknown">
+              <p data-testid="crypto-unknown-text">
+                {{
+                  cryptoUnknown.state === 'found'
+                    ? t('crypto.orderFoundIntro')
+                    : cryptoUnknown.state === 'unread'
+                      ? t('crypto.orderUnknownUnread')
+                      : cryptoUnknown.state === 'none'
+                        ? t('crypto.orderUnknown')
+                        : t('crypto.orderChecking')
+                }}
+              </p>
+              <ul v-if="cryptoUnknown.candidates.length" class="mt-1 space-y-1">
+                <li v-for="c in cryptoUnknown.candidates" :key="c.id" :data-testid="`crypto-candidate-${c.id}`">
+                  <span class="num">{{ t('crypto.orderLine', { id: c.id, amount: c.amount, asset: cryptoUnknown.asset, time: dateTime(c.created_at, intlLocale()) }) }}</span>
+                  <span v-if="!c.sameAmount" class="text-ink-2" data-testid="crypto-candidate-other"> · {{ t('crypto.maybeNotThis') }}</span>
+                  · <RouterLink :to="{ name: 'crypto-checkout', params: { id: String(c.id) } }">{{ t('crypto.openOrder') }}</RouterLink>
+                </li>
+              </ul>
+              <button type="button" class="btn btn-line btn-sm mt-2" :disabled="cryptoUnknown.state === 'checking'" data-testid="crypto-recheck" @click="recheckCryptoOrder">
+                {{ t('crypto.recheck') }}
+              </button>
+            </div>
           </form>
         </section>
 

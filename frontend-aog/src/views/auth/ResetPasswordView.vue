@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AuthFrame from '@/components/AuthFrame.vue'
 import { authApi } from '@/api'
-import { errorMessage } from '@/api/client'
+import { writeErrorMessage } from '@/api/client'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -25,7 +25,8 @@ async function submit(): Promise<void> {
     await authApi.resetPassword(email.value, token.value, password.value)
     done.value = true
   } catch (e) {
-    error.value = errorMessage(e, t('auth.resetFailed'))
+    // The link is single-use: after an unanswered reset the new password may already be set.
+    error.value = writeErrorMessage(e, { rejected: t('auth.resetFailed'), unknown: t('auth.resetUnknown') })
   } finally {
     busy.value = false
   }

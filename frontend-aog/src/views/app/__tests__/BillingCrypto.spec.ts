@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import type { CryptoPayConfig } from '@/api'
 
-const crypto = vi.hoisted(() => ({ config: vi.fn(), deposits: vi.fn(), createOrder: vi.fn() }))
+const crypto = vi.hoisted(() => ({ config: vi.fn(), deposits: vi.fn(), createOrder: vi.fn(), myOrders: vi.fn() }))
 const push = vi.hoisted(() => vi.fn())
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
@@ -41,6 +41,8 @@ vi.mock('vue-router', async (importOriginal) => {
 })
 
 import BillingView from '../BillingView.vue'
+import { redeemApi } from '@/api'
+import { useAuthStore } from '@/stores/auth'
 
 const enabled: CryptoPayConfig = {
   enabled: true,
@@ -193,6 +195,67 @@ describe('BillingView stablecoin top-up', () => {
     expect(w.find('[data-testid=crypto-topup] [role=alert]').text()).toContain('金额不正确')
   })
 
+  it('an untagged 409 is a generic refusal; no answer (503, 502 + a reason) looks for the order and never says "try again"', async () => {
+    crypto.config.mockResolvedValue(enabled)
+    crypto.myOrders.mockReset().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
+    crypto.createOrder.mockRejectedValueOnce({ status: 409, message: 'conflict from somewhere' })
+    const w = await mountView()
+    await w.find('[data-testid=crypto-amount-input]').setValue('10')
+    const submit = async () => {
+      await w.find('[data-testid=crypto-topup] form').trigger('submit')
+      await flushPromises()
+    }
+    await submit()
+    expect(w.find('[data-testid=crypto-topup] [role=alert]').text()).toBe(i18n.global.t('crypto.orderFailed'))
+    expect(crypto.myOrders).not.toHaveBeenCalled()
+
+    crypto.createOrder.mockRejectedValueOnce({ status: 503, message: 'Service Unavailable' })
+    await submit()
+    const note = () => w.find('[data-testid=crypto-unknown-text]').text()
+    expect(crypto.myOrders).toHaveBeenCalledTimes(1)
+    expect(note()).toBe(i18n.global.t('crypto.orderUnknown'))
+    expect(note()).not.toMatch(/再试|暂未开放|暂时无法分配/)
+
+    // The order commits after that first read: 重新核对 reads the orders again and lists it with amount and time.
+    const now = new Date().toISOString()
+    crypto.myOrders.mockResolvedValueOnce({
+      items: [
+        { id: 78, network: 'arbitrum-one', asset: 'USDC', amount: '10', status: 'pending', created_at: now },
+        { id: 77, network: 'arbitrum-one', asset: 'USDC', amount: '1', status: 'pending', created_at: now },
+        { id: 70, network: 'arbitrum-one', asset: 'USDC', amount: '1', status: 'pending', created_at: '2020-01-01T00:00:00Z' },
+        { id: 71, network: 'solana-mainnet', asset: 'USDC', amount: '1', status: 'pending', created_at: now }
+      ],
+      total: 4,
+      page: 1,
+      page_size: 10
+    })
+    await w.get('[data-testid=crypto-recheck]').trigger('click')
+    await flushPromises()
+    expect(crypto.myOrders).toHaveBeenCalledTimes(2)
+    expect(note()).toBe(i18n.global.t('crypto.orderFoundIntro'))
+    const items = w.findAll('[data-testid^=crypto-candidate-]').filter((x) => /^crypto-candidate-\d+$/.test(x.attributes('data-testid') ?? ''))
+    expect(items.map((x) => x.attributes('data-testid'))).toEqual(['crypto-candidate-78', 'crypto-candidate-77']) // same amount first
+    expect(w.get('[data-testid=crypto-candidate-78]').text()).toContain('#78 · 10 USDC')
+    expect(w.find('[data-testid=crypto-candidate-78] [data-testid=crypto-candidate-other]').exists()).toBe(false)
+    // A 1 USDC order from a minute ago must not look like this 10 USDC one.
+    expect(w.get('[data-testid=crypto-candidate-77]').text()).toContain('#77 · 1 USDC')
+    expect(w.get('[data-testid=crypto-candidate-77] [data-testid=crypto-candidate-other]').text()).toContain('可能不是这笔')
+
+    // A 502 carrying a reason is still unknown (not "amount wrong").
+    crypto.createOrder.mockRejectedValueOnce({ status: 502, reason: 'CRYPTO_PAY_AMOUNT_INVALID', message: 'bad' })
+    await submit()
+    expect(w.text()).not.toContain('金额不正确')
+    expect(w.find('[data-testid=crypto-unknown]').exists()).toBe(true)
+
+    // The orders cannot be read either: said as such, with the recheck still offered.
+    crypto.myOrders.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    crypto.createOrder.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await submit()
+    expect(note()).toBe(i18n.global.t('crypto.orderUnknownUnread'))
+    expect(w.find('[data-testid=crypto-recheck]').exists()).toBe(true)
+    expect(push).not.toHaveBeenCalled()
+  })
+
   it('blocks invalid amounts and explains an unavailable address', async () => {
     crypto.config.mockResolvedValue(enabled)
     crypto.createOrder.mockRejectedValue({ status: 409, reason: 'CRYPTO_PAY_ADDRESS_UNAVAILABLE', message: 'x' })
@@ -207,5 +270,48 @@ describe('BillingView stablecoin top-up', () => {
     await flushPromises()
     expect(w.find('[data-testid=crypto-topup] [role=alert]').text()).toContain('暂时无法分配充值地址')
     expect(push).not.toHaveBeenCalled()
+  })
+})
+
+describe('BillingView redeem failures', () => {
+  beforeEach(() => {
+    crypto.config.mockReset().mockResolvedValue(disabled)
+    crypto.deposits.mockReset().mockResolvedValue(emptyPage)
+  })
+
+  it('a refusal is translated by reason; no answer says it may have been credited and reads history again', async () => {
+    const w = await mountView()
+    vi.spyOn(useAuthStore(), 'refreshUser').mockResolvedValue(undefined as never)
+    const redeem = vi.mocked(redeemApi.redeem)
+    const history = vi.mocked(redeemApi.history)
+    const form = w.findAll('form').find((f) => f.find('input').exists() && f.text().includes(i18n.global.t('billing.redeem')))!
+    await form.get('input').setValue('CODE-1')
+    redeem.mockRejectedValueOnce({ status: 409, reason: 'REDEEM_CODE_USED', message: 'redeem code already used' })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(w.text()).toContain('这个兑换码已被使用。')
+    expect(w.text()).not.toContain('already used')
+
+    const reads = history.mock.calls.length
+    await form.get('input').setValue('CODE-2')
+    redeem.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(w.text()).toContain(i18n.global.t('billing.redeemUnknown'))
+    expect(history.mock.calls.length).toBeGreaterThan(reads)
+
+    // The history cannot be read either: said, and the last list is kept (not "no records").
+    history.mockResolvedValueOnce([{ id: 1, code: 'OLD-1', type: 'balance', value: 5, used_at: '2026-12-01T00:00:00Z' }] as never)
+    await form.get('input').setValue('CODE-3')
+    redeem.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await form.trigger('submit')
+    await flushPromises()
+    history.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await form.get('input').setValue('CODE-4')
+    redeem.mockRejectedValueOnce({ status: 504, message: 'timeout' })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(w.get('[role=alert]').text()).toBe(i18n.global.t('billing.redeemUnknown') + i18n.global.t('billing.recheckFailed'))
+    expect(w.text()).not.toContain(i18n.global.t('billing.noRedeem'))
   })
 })

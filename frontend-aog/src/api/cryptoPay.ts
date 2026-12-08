@@ -130,7 +130,11 @@ export function pageCount(p: { total: number; page_size: number }): number {
   return p.page_size > 0 ? Math.max(1, Math.ceil(p.total / p.page_size)) : 1
 }
 
-/** Maps an order-creation failure to a known reason (by structured reason/code, then HTTP status). */
+/**
+ * Maps an order-creation failure to a known reason, by structured reason/code only. A bare 409 or 503 can mean
+ * anything (a proxy, an outage), so it is not claimed as "address unavailable" / "closed": null, and the caller
+ * says it generically.
+ */
 export function cryptoOrderError(err: unknown): 'addressUnavailable' | 'disabled' | 'amountInvalid' | 'networkUnsupported' | null {
   const e = (err ?? {}) as { status?: number; code?: unknown; reason?: unknown }
   const tag = typeof e.reason === 'string' ? e.reason : typeof e.code === 'string' ? e.code : ''
@@ -138,7 +142,5 @@ export function cryptoOrderError(err: unknown): 'addressUnavailable' | 'disabled
   if (tag === CRYPTO_PAY_DISABLED) return 'disabled'
   if (tag === CRYPTO_PAY_AMOUNT_INVALID) return 'amountInvalid'
   if (tag === CRYPTO_PAY_NETWORK_UNSUPPORTED) return 'networkUnsupported'
-  if (!tag && e.status === 409) return 'addressUnavailable'
-  if (!tag && e.status === 503) return 'disabled'
   return null
 }

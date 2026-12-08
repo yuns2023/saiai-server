@@ -6,7 +6,7 @@ import CopyButton from '@/components/CopyButton.vue'
 import Icon from '@/components/Icon.vue'
 import Pager from '@/components/Pager.vue'
 import { invitesApi } from '@/api'
-import { errorMessage, type ApiError } from '@/api/client'
+import { errorMessage, isRejected, rateLimitText, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { shortTime } from '@/lib/format'
 import { useAppStore } from '@/stores/app'
@@ -67,7 +67,9 @@ function signupLink(code: string): string {
   return `${window.location.origin}/register?invite=${encodeURIComponent(code)}`
 }
 
-function reasonText(e: unknown, fallback: string): string {
+/** A failed write: a refusal says why; no answer or a server failure may have been applied (`unknown`). */
+function reasonText(e: unknown, fallback: string, unknown: string): string {
+  if (!isRejected(e)) return unknown
   switch ((e as Partial<ApiError>)?.reason) {
     case 'USER_INVITE_DISABLED':
       return t('invites.disabled')
@@ -78,9 +80,11 @@ function reasonText(e: unknown, fallback: string): string {
     case 'USER_INVITE_TOTAL_LIMIT':
       return t('invites.limitTotal')
     case 'USER_INVITE_DAILY_LIMIT':
-      return t('invites.limitDaily')
+      return rateLimitText(e, t('invites.limitDailyCause'), t('invites.limitDaily'))
     case 'USER_INVITE_WEEKLY_LIMIT':
-      return t('invites.limitWeekly')
+      return rateLimitText(e, t('invites.limitWeeklyCause'), t('invites.limitWeekly'))
+    case 'USER_INVITE_NOT_FOUND':
+      return t('invites.notFound')
     default:
       return errorMessage(e, fallback)
   }
@@ -94,8 +98,9 @@ async function create(): Promise<void> {
     await load(1)
     app.notify('ok', t('invites.created'))
   } catch (e) {
-    app.notify('error', reasonText(e, t('invites.createFailed')))
-    await load().catch(() => undefined)
+    app.notify('error', reasonText(e, t('invites.createFailed'), t('invites.createUnknown')))
+    // A new code is listed first: an unanswered create is checked on page 1.
+    await load(isRejected(e) ? page.value : 1).catch(() => undefined)
   } finally {
     busy.value = false
   }
@@ -112,7 +117,7 @@ async function confirmRevoke(): Promise<void> {
     app.notify('ok', t('invites.revoked'))
   } catch (e) {
     toRevoke.value = null
-    app.notify('error', reasonText(e, t('invites.revokeFailed')))
+    app.notify('error', reasonText(e, t('invites.revokeFailed'), t('invites.revokeUnknown')))
     await load().catch(() => undefined)
   } finally {
     busy.value = false

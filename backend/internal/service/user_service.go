@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strconv"
 	"time"
+	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -14,7 +16,13 @@ var (
 	ErrUserNotFound      = infraerrors.NotFound("USER_NOT_FOUND", "user not found")
 	ErrPasswordIncorrect = infraerrors.BadRequest("PASSWORD_INCORRECT", "current password is incorrect")
 	ErrInsufficientPerms = infraerrors.Forbidden("INSUFFICIENT_PERMISSIONS", "insufficient permissions")
+	// ErrUsernameTooLong: users.username is VARCHAR(100) characters.
+	ErrUsernameTooLong = infraerrors.BadRequest("USERNAME_TOO_LONG", fmt.Sprintf("username must be at most %d characters", MaxUsernameRunes)).
+				WithMetadata(map[string]string{"max": strconv.Itoa(MaxUsernameRunes)})
 )
+
+// MaxUsernameRunes is the users.username limit in characters.
+const MaxUsernameRunes = 100
 
 // Balance adjustment operations accepted by UserRepository.AdjustBalance.
 const (
@@ -150,6 +158,9 @@ func (s *UserService) GetProfile(ctx context.Context, userID int64) (*User, erro
 
 // UpdateProfile 更新用户资料
 func (s *UserService) UpdateProfile(ctx context.Context, userID int64, req UpdateProfileRequest) (*User, error) {
+	if req.Username != nil && utf8.RuneCountInString(*req.Username) > MaxUsernameRunes {
+		return nil, ErrUsernameTooLong
+	}
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)

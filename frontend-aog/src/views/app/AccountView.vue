@@ -2,7 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { userApi } from '@/api'
-import { errorMessage } from '@/api/client'
+import { errorReason, isRejected, writeErrorMessage } from '@/api/client'
+import { codePointLength, USERNAME_MAX } from '@/lib/textLength'
 import { intlLocale } from '@/i18n'
 import { dateOnly } from '@/lib/format'
 import { useAppStore } from '@/stores/app'
@@ -20,16 +21,37 @@ watch(
 )
 const savingName = ref(false)
 const nameChanged = computed(() => username.value.trim() !== (auth.user?.username ?? ''))
+/** Counted like the server (characters); the native maxlength would count UTF-16 units. */
+const nameTooLong = computed(() => codePointLength(username.value.trim()) > USERNAME_MAX)
+/** A refusal of the last save, said under the field (cleared when the name is edited). */
+const nameServerError = ref('')
+watch(username, () => (nameServerError.value = ''))
+const nameError = computed(() => (nameTooLong.value ? t('account.usernameTooLong', { max: USERNAME_MAX }) : nameServerError.value))
 
 async function saveName(): Promise<void> {
-  if (!nameChanged.value || savingName.value) return
+  if (!nameChanged.value || nameTooLong.value || savingName.value) return
   savingName.value = true
+  nameServerError.value = ''
   try {
-    await userApi.updateProfile(username.value.trim())
-    await auth.refreshUser()
+    try {
+      await userApi.updateProfile(username.value.trim())
+    } catch (e) {
+      if (isRejected(e) && errorReason(e) === 'USERNAME_TOO_LONG') {
+        nameServerError.value = t('account.usernameTooLong', { max: USERNAME_MAX })
+        return
+      }
+      app.notify('error', writeErrorMessage(e, { rejected: t('common.saveFailed'), unknown: t('account.saveUnknown') }))
+      // An unanswered save may have been applied: read the profile again (quietly).
+      if (!isRejected(e)) await auth.refreshUser().catch(() => undefined)
+      return
+    }
+    // Saved. A failed re-read afterwards is said separately; it never turns the save into a failure.
     app.notify('ok', t('common.saved'))
-  } catch (e) {
-    app.notify('error', errorMessage(e, t('common.saveFailed')))
+    try {
+      await auth.refreshUser()
+    } catch {
+      app.notify('error', t('account.refreshFailed'))
+    }
   } finally {
     savingName.value = false
   }
@@ -51,7 +73,7 @@ async function changePassword(): Promise<void> {
     oldPw.value = newPw.value = confirmPw.value = ''
     app.notify('ok', t('account.passwordChanged'))
   } catch (e) {
-    pwError.value = errorMessage(e, t('account.passwordFailed'))
+    pwError.value = writeErrorMessage(e, { rejected: t('account.passwordFailed'), unknown: t('account.passwordUnknown') })
   } finally {
     savingPw.value = false
   }
@@ -78,10 +100,18 @@ async function changePassword(): Promise<void> {
       <form class="mt-3 flex max-w-md items-end gap-2" novalidate @submit.prevent="saveName">
         <label class="block flex-1">
           <span class="label">{{ t('account.username') }}</span>
-          <input v-model="username" class="field mt-1" maxlength="100" autocomplete="nickname" />
+          <input
+            v-model="username"
+            class="field mt-1"
+            autocomplete="nickname"
+            :aria-invalid="nameError ? 'true' : undefined"
+            :aria-describedby="nameError ? 'account-name-error' : undefined"
+            data-testid="account-username"
+          />
         </label>
-        <button type="submit" class="btn btn-line h-10" :disabled="!nameChanged || savingName">{{ t('common.save') }}</button>
+        <button type="submit" class="btn btn-line h-10" :disabled="!nameChanged || nameTooLong || savingName">{{ t('common.save') }}</button>
       </form>
+      <p v-if="nameError" id="account-name-error" class="mt-1 text-xs text-seal" role="alert" data-testid="account-username-error">{{ nameError }}</p>
     </section>
 
     <section class="mt-10" aria-labelledby="pw-title">

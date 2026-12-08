@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import AuthFrame from '@/components/AuthFrame.vue'
 import InviteHint from '@/components/InviteHint.vue'
 import { useAuthStore } from '@/stores/auth'
-import { errorMessage } from '@/api/client'
+import { errorMessage, isRejected, unknownOutcomeMessage } from '@/api/client'
 import { postLoginTarget } from '@/lib/redirect'
 import { isSocialProvider, outcomeFromExchange, parseOAuthFragment, takeOAuthFragment, type OAuthCallbackResult } from '@/lib/oauth'
 import { authApi } from '@/api'
@@ -116,7 +116,13 @@ async function submitCode(): Promise<void> {
     await auth.login2FA(tempToken, code.value.trim())
     await go()
   } catch (e) {
-    formError.value = errorMessage(e, t('auth.codeFailed'))
+    if (isRejected(e) && (e as { reason?: string } | undefined)?.reason === 'TOTP_LOGIN_SESSION_INVALID') {
+      // The two-step session is gone: this sign-in cannot be finished, start it again.
+      stage.value = 'error'
+      errorText.value = t('auth.oauthErrors.TOTP_LOGIN_SESSION_INVALID', { provider: providerName.value })
+    } else {
+      formError.value = isRejected(e) ? errorMessage(e, t('auth.codeFailed')) : unknownOutcomeMessage(e, t('auth.serverFailed'))
+    }
   } finally {
     busy.value = false
   }
@@ -131,7 +137,11 @@ async function submitInvite(): Promise<void> {
     await go()
   } catch (e) {
     const reason = (e as { reason?: string } | undefined)?.reason
-    if (reason === 'INVITATION_CODE_INVALID' || reason === 'INVITATION_CODE_REQUIRED') {
+    if (!isRejected(e)) {
+      // No definite answer (a reason on a 5xx included): the account may exist now; signing in again tells.
+      stage.value = 'error'
+      errorText.value = t('auth.oauthErrors.registerUnknown', { provider: providerName.value })
+    } else if (reason === 'INVITATION_CODE_INVALID' || reason === 'INVITATION_CODE_REQUIRED') {
       // Rejected before the session was used: fix the code and retry.
       formError.value = errorMessage(e, t('auth.registerFailed'))
     } else {

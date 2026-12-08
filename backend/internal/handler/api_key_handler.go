@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -100,10 +101,7 @@ func (h *APIKeyHandler) List(c *gin.Context) {
 
 	// Parse filter parameters
 	var filters service.APIKeyListFilters
-	if search := strings.TrimSpace(c.Query("search")); search != "" {
-		if len(search) > 100 {
-			search = search[:100]
-		}
+	if search := apiKeySearchTerm(c.Query("search")); search != "" {
 		filters.Search = search
 	}
 	filters.Status = c.Query("status")
@@ -125,6 +123,17 @@ func (h *APIKeyHandler) List(c *gin.Context) {
 		out = append(out, *dto.APIKeyFromService(&keys[i]))
 	}
 	response.Paginated(c, out, result.Total, page, pageSize)
+}
+
+// apiKeySearchTerm trims the key list search and keeps at most 100
+// characters (a name is up to 100 characters; cutting bytes could split a
+// UTF-8 character and make a full CJK name unsearchable).
+func apiKeySearchTerm(raw string) string {
+	search := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(search) > service.MaxAPIKeyNameRunes {
+		search = string([]rune(search)[:service.MaxAPIKeyNameRunes])
+	}
+	return search
 }
 
 // GetByID handles getting a single API key
@@ -169,6 +178,12 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 	var req CreateAPIKeyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	// Reject before the idempotency wrapper and ent: a stable 400 reason,
+	// never a validator 500.
+	if err := service.ValidateAPIKeyName(req.Name); err != nil {
+		response.ErrorFrom(c, err)
 		return
 	}
 
@@ -225,6 +240,12 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
+	}
+	if req.Name != "" {
+		if err := service.ValidateAPIKeyName(req.Name); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
 	}
 
 	svcReq := service.UpdateAPIKeyRequest{

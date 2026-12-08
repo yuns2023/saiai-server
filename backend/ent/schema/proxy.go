@@ -41,12 +41,17 @@ func (Proxy) Fields() []ent.Field {
 			MaxLen(255).
 			NotEmpty(),
 		field.Int("port"),
+		// username/password are VARCHAR(100) (characters). Hosted
+		// self-onboarding accepts up to 100 runes and 255 bytes; keep both
+		// limits here. MaxRuneLen last: the column size stays 100.
 		field.String("username").
-			MaxLen(100).
+			MaxLen(255).
+			MaxRuneLen(100).
 			Optional().
 			Nillable(),
 		field.String("password").
-			MaxLen(100).
+			MaxLen(255).
+			MaxRuneLen(100).
 			Optional().
 			Nillable(),
 		field.String("status").

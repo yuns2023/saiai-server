@@ -119,7 +119,7 @@ describe('KeysView first-time path', () => {
   it('a refused limit (concurrency 1001) opens the limits in the form and keeps the message there, not only in a toast', async () => {
     const w = await mountKeys({ items: [] })
     const notify = vi.spyOn(useAppStore(), 'notify')
-    api.create.mockRejectedValueOnce({ status: 400, reason: 'API_KEY_MAX_CONCURRENCY_INVALID', message: 'max_concurrency must be between 1 and 1000' })
+    api.create.mockRejectedValueOnce({ status: 400, reason: 'API_KEY_MAX_CONCURRENCY_INVALID', message: 'max_concurrency must be between 1 and 1000', metadata: { max: '1000' } })
     const form = w.get('form')
     await form.get('[data-testid=key-cap-input]').setValue('0.1')
     await form.get('[data-testid=key-more]').trigger('click')
@@ -142,10 +142,16 @@ describe('KeysView first-time path', () => {
     const w = await mountKeys()
     w.findAll('form').length && (await w.findAll('button').find((b) => b.text() === 'Cancel')!.trigger('click'))
     await w.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click')
+    // A refusal without a known reason: the localized fallback, never the server's text.
+    api.update.mockRejectedValueOnce({ status: 400, reason: 'SOMETHING_NEW', message: 'boom' })
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.get('form [data-testid=key-server-error]').text()).toBe(i18n.global.t('common.saveFailed'))
+    // No answer / a server failure: it may have been saved, so it says to check, not to retry.
     api.update.mockRejectedValueOnce({ status: 500, message: 'boom' })
     await w.get('form').trigger('submit')
     await flushPromises()
-    expect(w.get('form [data-testid=key-server-error]').text()).toBe('boom')
+    expect(w.get('form [data-testid=key-server-error]').text()).toBe(i18n.global.t('keys.saveUnknown'))
     // Opening another row's action clears it.
     await w.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click')
     await w.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click')

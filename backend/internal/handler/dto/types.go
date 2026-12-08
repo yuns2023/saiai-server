@@ -68,17 +68,20 @@ type APIKey struct {
 	MarketMaxRate *string `json:"market_max_rate"`
 	// ResaleRate: the per-key resale price (decimal string "0.3000", null =
 	// ordinary key). Read-only; admin edits never write it.
-	ResaleRate     *string    `json:"resale_rate"`
-	Status         string     `json:"status"`
-	IPWhitelist    []string   `json:"ip_whitelist"`
-	IPBlacklist    []string   `json:"ip_blacklist"`
-	LastUsedAt     *time.Time `json:"last_used_at"`
-	Quota          float64    `json:"quota"`      // Quota limit in USD (0 = unlimited)
-	QuotaUsed      float64    `json:"quota_used"` // Used quota amount in USD
-	ExpiresAt      *time.Time `json:"expires_at"` // Expiration time (nil = never expires)
-	MaxConcurrency int        `json:"max_concurrency"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ResaleRate  *string    `json:"resale_rate"`
+	Status      string     `json:"status"`
+	IPWhitelist []string   `json:"ip_whitelist"`
+	IPBlacklist []string   `json:"ip_blacklist"`
+	LastUsedAt  *time.Time `json:"last_used_at"`
+	Quota       float64    `json:"quota"`      // Quota limit in USD (0 = unlimited)
+	QuotaUsed   float64    `json:"quota_used"` // Used quota amount in USD
+	ExpiresAt   *time.Time `json:"expires_at"` // Expiration time (nil = never expires)
+	// Expired: expires_at has passed by the server clock (APIKey.IsExpired).
+	// Status keeps its stored value; the gateway rejects expired keys.
+	Expired        bool      `json:"expired"`
+	MaxConcurrency int       `json:"max_concurrency"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 
 	// Rate limit fields
 	RateLimit5h   float64    `json:"rate_limit_5h"`

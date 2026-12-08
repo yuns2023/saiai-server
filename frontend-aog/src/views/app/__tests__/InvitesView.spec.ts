@@ -56,3 +56,60 @@ describe('InvitesView weekly cap', () => {
     expect(w.find('[data-testid=invite-blocker]').text()).toContain('最近 7 天')
   })
 })
+
+describe('InvitesView failed writes', () => {
+  const code = { code: 'INV-1', status: 'unused', created_at: '2026-12-01T00:00:00Z' }
+  const DialogStub = {
+    props: ['open'],
+    emits: ['confirm', 'cancel'],
+    template: '<button v-if="open" data-testid="confirm-yes" @click="$emit(\'confirm\')">yes</button>'
+  }
+
+  async function mountWithCode() {
+    api.overview.mockReset().mockResolvedValue({ ...base, codes: [code], pagination: { total: 1, page: 1, page_size: 20, pages: 1 } })
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const { useAppStore } = await import('@/stores/app')
+    const notify = vi.spyOn(useAppStore(), 'notify')
+    const w = mount(InvitesView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: true, ConfirmDialog: DialogStub, CopyButton: true } } })
+    await flushPromises()
+    return { w, notify }
+  }
+
+  it('revoke: USER_INVITE_NOT_FOUND is translated; no answer says to check the list; both read the list again', async () => {
+    const { w, notify } = await mountWithCode()
+    for (const [e, text] of [
+      [{ status: 404, reason: 'USER_INVITE_NOT_FOUND', message: 'unused invitation code not found' }, '没有找到这个未使用的邀请码。'],
+      [{ status: 503, message: 'Service Unavailable' }, i18n.global.t('invites.revokeUnknown')]
+    ] as const) {
+      const reads = api.overview.mock.calls.length
+      api.revoke.mockRejectedValueOnce(e)
+      await w.findAll('button').find((b) => b.text() === '作废')!.trigger('click')
+      await w.get('[data-testid=confirm-yes]').trigger('click')
+      await flushPromises()
+      expect(notify).toHaveBeenLastCalledWith('error', text)
+      expect(api.overview.mock.calls.length).toBeGreaterThan(reads)
+    }
+    expect(w.text()).not.toContain('not found')
+  })
+
+  it('a daily limit adds the wait from Retry-After', async () => {
+    const { w, notify } = await mountWithCode()
+    api.create.mockRejectedValueOnce({ status: 429, reason: 'USER_INVITE_DAILY_LIMIT', message: 'too many', retryAfter: 7200 })
+    await w.findAll('button').find((b) => b.text().includes('生成邀请码'))!.trigger('click')
+    await flushPromises()
+    expect(notify).toHaveBeenLastCalledWith('error', '今天生成的邀请码太多了。2 小时后可以再试。')
+    api.create.mockRejectedValueOnce({ status: 429, reason: 'USER_INVITE_DAILY_LIMIT', message: 'too many' })
+    await w.findAll('button').find((b) => b.text().includes('生成邀请码'))!.trigger('click')
+    await flushPromises()
+    expect(notify).toHaveBeenLastCalledWith('error', i18n.global.t('invites.limitDaily'))
+  })
+
+  it('create with no answer says a code may have been generated', async () => {
+    const { w, notify } = await mountWithCode()
+    api.create.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await w.findAll('button').find((b) => b.text().includes('生成邀请码'))!.trigger('click')
+    await flushPromises()
+    expect(notify).toHaveBeenLastCalledWith('error', i18n.global.t('invites.createUnknown'))
+  })
+})

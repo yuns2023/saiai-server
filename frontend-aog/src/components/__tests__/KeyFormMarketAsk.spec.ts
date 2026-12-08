@@ -55,7 +55,7 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
 
   it('is required and not below the tier minimum; the value is sent as a normalised string', async () => {
     const w = mountForm()
-    await w.find('input[maxlength="100"]').setValue('k')
+    await w.find('[data-testid=key-name]').setValue('k')
     await w.get('input[type=radio][value="7"]').setValue(true)
     await w.find('form').trigger('submit')
     expect(w.emitted('submit')).toBeUndefined()
@@ -86,7 +86,7 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
   it('a stored 最高价 below a raised tier minimum is flagged at once and blocks the save (even a rename)', async () => {
     const w = mountForm(key({ market_max_rate: '0.1500' }))
     expect(w.get('[data-testid=key-cap-error]').text()).toBe('最高价不能低于这个套餐的最低价 0.20。')
-    await w.find('input[maxlength="100"]').setValue('renamed')
+    await w.find('[data-testid=key-name]').setValue('renamed')
     await w.find('form').trigger('submit')
     expect(w.emitted('submit')).toBeUndefined()
   })
@@ -144,7 +144,7 @@ describe('KeysView 最高价 presence on save', () => {
     api.create.mockResolvedValue(key({ id: 20 }))
     await w.findAll('button').find((b) => b.text().includes('新建 Key'))!.trigger('click')
     const form = w.findAll('form')[0]
-    await form.find('input[maxlength="100"]').setValue('new')
+    await form.find('[data-testid=key-name]').setValue('new')
     await form.get('input[type=radio][value="7"]').setValue(true)
     await form.get('[data-testid=key-cap-input]').setValue('0.3')
     await form.trigger('submit')
@@ -170,7 +170,7 @@ describe('KeysView 最高价 presence on save', () => {
     await (await menuItem(w, '停用')).trigger('click')
     await flushPromises()
     api.update.mockResolvedValueOnce(key({ market_max_rate: '0.3000', name: 'renamed' }))
-    await w.find('form input[maxlength="100"]').setValue('renamed')
+    await w.find('form [data-testid=key-name]').setValue('renamed')
     await w.find('form').trigger('submit')
     await flushPromises()
     const body = api.update.mock.calls[api.update.mock.calls.length - 1][1]

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -9,7 +9,7 @@ import KeyForm, { type KeyFormError, type KeyFormValue } from '@/components/KeyF
 import KeyMoreMenu from '@/components/KeyMoreMenu.vue'
 import Pager from '@/components/Pager.vue'
 import { groupsApi, keysApi } from '@/api'
-import { errorMessage, type ApiError } from '@/api/client'
+import { errorMessage, errorReason, isRejected, serverNow, writeErrorMessage, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { dateOnly, maskKey, money, moneySmart, shortTime } from '@/lib/format'
 import { allCurrentShared, groupLabel, groupRateText, isHostedGroup } from '@/lib/hosted'
@@ -17,6 +17,7 @@ import { capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText, priceText }
 import { isAllowedPlatform } from '@/lib/platforms'
 import { modelRateShort } from '@/lib/modelRates'
 import { isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleRateText } from '@/lib/resale'
+import { KEY_NAME_MAX } from '@/lib/textLength'
 import { useAppStore } from '@/stores/app'
 import { useHostedStore } from '@/stores/hosted'
 import type { ApiKey, CreateApiKeyRequest, Group, UpdateApiKeyRequest } from '@/types'
@@ -116,8 +117,12 @@ function capText(k: ApiKey): { text: string; bad: boolean } {
   return { text: t('keys.market.capShown', { cap: priceText(k.market_max_rate) }), bad: false }
 }
 
-/** A refused save: the plain text of a free-pricing code, else the server message. */
+/**
+ * A failed status change: a refusal says why (a free-pricing code, else the translated reason); no answer or a
+ * server failure may still have been applied, so it says to check the list (reloaded by the caller).
+ */
 function saveError(e: unknown, fallback: string): string {
+  if (!isRejected(e)) return t('keys.saveUnknown')
   return keyMarketErrorText(e, t) || errorMessage(e, fallback)
 }
 
@@ -135,12 +140,24 @@ function resaleErrorCode(e: unknown): ResaleErrorCode | null {
   return null
 }
 
-function formError(e: unknown, fallback: string): KeyFormError {
-  const reason = (e as Partial<ApiError> | undefined)?.reason
+/** metadata[name] when it is a plain positive integer (a trusted server value, never parsed out of a message). */
+function metaInt(e: unknown, name: string): string | null {
+  const v = (e as Partial<ApiError> | undefined)?.metadata?.[name]
+  return typeof v === 'string' && /^[1-9]\d{0,6}$/.test(v) ? v : null
+}
+
+/**
+ * A failed create or save, said in the form. No answer or a server failure (outcome unknown) gets `unknown`:
+ * the write may have gone through, so it never just says "try again".
+ */
+function formError(e: unknown, fallback: string, unknown: string): KeyFormError {
+  if (!isRejected(e)) return { field: null, text: unknown }
+  const reason = errorReason(e)
   const resale = resaleErrorCode(e)
   if (resale) return { field: 'resale', text: t(`keys.resale.errors.${resale}`, { min: RESALE_RATE_MIN, max: RESALE_RATE_MAX }) }
+  if (reason === 'API_KEY_NAME_TOO_LONG') return { field: 'name', text: t('keys.errors.nameTooLong', { max: metaInt(e, 'max') ?? KEY_NAME_MAX }) }
   if (reason === 'API_KEY_MAX_CONCURRENCY_INVALID') {
-    const max = /between 1 and (\d+)/.exec((e as Partial<ApiError>).message ?? '')?.[1]
+    const max = metaInt(e, 'max')
     return { field: 'max_concurrency', text: max ? t('keys.errors.concurrencyRange', { max }) : t('keys.errors.concurrency') }
   }
   if (reason === 'INVALID_IP_PATTERN') return { field: 'ip', text: t('keys.errors.ip') }
@@ -180,12 +197,21 @@ function noteWrite(id: number, key: ApiKey | null): void {
   localWrites.set(id, { seq: listSeq, key })
 }
 
+/** List reads in flight; the background expiry check never supersedes one (it would drop a page change). */
+let listReads = 0
 async function loadKeys(p = page.value): Promise<void> {
   const seq = ++listSeq
   // Writes noted before this read are already in its answer, and any older read is dropped below.
   localWrites.clear()
-  const list = await keysApi.list(p, PAGE_SIZE)
+  listReads++
+  let list
+  try {
+    list = await keysApi.list(p, PAGE_SIZE)
+  } finally {
+    listReads--
+  }
   if (seq !== listSeq) return // a newer page request superseded this one
+  nowMs.value = serverNow()
   keys.value = list.items.flatMap((k) => {
     const w = localWrites.get(k.id)
     if (!w || w.seq < seq) return [k]
@@ -194,7 +220,107 @@ async function loadKeys(p = page.value): Promise<void> {
   page.value = list.page || p
   pages.value = list.pages || 1
   total.value = list.total || 0
+  for (const k of keys.value) maxSeenId = Math.max(maxSeenId, k.id)
+  settlePendingCreate()
   keepRevealed()
+  scheduleExpiryCheck()
+}
+
+/** Now by the server's clock (Date header estimate), for expires_at; moved on by the reads and the expiry timer. */
+const nowMs = ref(serverNow())
+
+/**
+ * Expired: the server says so (`expired`, or the stored status the gateway also refuses), or expires_at has
+ * passed by the server's clock as estimated here. The browser clock alone never decides; a server answer of
+ * `expired: false` read before the expiry time does not keep a key usable after it.
+ */
+function keyExpired(k: ApiKey): boolean {
+  if (k.status === 'expired' || k.expired === true) return true
+  const at = k.expires_at ? Date.parse(k.expires_at) : NaN
+  return !Number.isNaN(at) && at <= nowMs.value
+}
+
+/**
+ * The soonest expires_at on the page (server clock) gets one timer: at that moment the row reads 已过期 and the
+ * install command is withdrawn at once; then the list is read again to confirm, backing off 5 s, 30 s, 2 min,
+ * 10 min while the server still answers `expired: false` or the read fails (the local "expired" view stays).
+ * A read in flight (a page change) is never superseded; nothing runs after the page is left.
+ */
+const CONFIRM_BACKOFF_MS = [5_000, 30_000, 120_000, 600_000]
+let expiryTimer: number | undefined
+let confirmTimer: number | undefined
+let disposed = false
+function scheduleExpiryCheck(): void {
+  window.clearTimeout(expiryTimer)
+  expiryTimer = undefined
+  if (disposed) return
+  let soonest = Infinity
+  for (const k of keys.value) {
+    const at = k.expires_at ? Date.parse(k.expires_at) : NaN
+    if (Number.isNaN(at) || keyExpired(k)) continue
+    soonest = Math.min(soonest, at)
+  }
+  if (soonest === Infinity) return
+  const delay = Math.min(Math.max(soonest - serverNow() + 500, 1000), 24 * 3600 * 1000)
+  expiryTimer = window.setTimeout(() => {
+    expiryTimer = undefined
+    if (disposed) return
+    nowMs.value = serverNow()
+    if (nowMs.value < soonest) return scheduleExpiryCheck() // a capped (day-long) wait, or the estimate moved
+    confirmExpiry(0)
+    scheduleExpiryCheck()
+  }, delay)
+}
+
+/** A key past its time here that the last answer still called not expired (the server has not confirmed yet). */
+function expiryUnconfirmed(): boolean {
+  return keys.value.some((k) => k.expired === false && k.status !== 'expired' && keyExpired(k))
+}
+
+function confirmExpiry(step: number): void {
+  window.clearTimeout(confirmTimer)
+  confirmTimer = undefined
+  if (disposed || step >= CONFIRM_BACKOFF_MS.length) return
+  confirmTimer = window.setTimeout(async () => {
+    confirmTimer = undefined
+    if (disposed) return
+    if (listReads > 0) return confirmExpiry(step) // never supersede a page change; try again after the same wait
+    try {
+      await loadKeys()
+    } catch {
+      // Keep the local "expired" view; try again later.
+    }
+    if (expiryUnconfirmed()) confirmExpiry(step + 1)
+  }, CONFIRM_BACKOFF_MS[step])
+}
+onBeforeUnmount(() => {
+  disposed = true
+  window.clearTimeout(expiryTimer)
+  window.clearTimeout(confirmTimer)
+})
+
+/**
+ * A create that got no answer: the key may exist, or may still appear (the POST can commit after a list read
+ * was answered). The note stays, with a refresh, until the user dismisses it; meanwhile the form warns that
+ * creating again may make a second key. A same-name key newer than every key seen before the attempt is only
+ * mentioned as a hint (another tab may have created it). One empty read proves nothing.
+ */
+const pendingCreate = ref<{ name: string; afterId: number; sameNameSeen: boolean } | null>(null)
+let maxSeenId = 0
+function settlePendingCreate(): void {
+  const p = pendingCreate.value
+  if (p && !p.sameNameSeen && keys.value.some((k) => k.name === p.name && k.id > p.afterId)) pendingCreate.value = { ...p, sameNameSeen: true }
+}
+const pendingRefreshing = ref(false)
+async function refreshPending(): Promise<void> {
+  pendingRefreshing.value = true
+  try {
+    await loadKeys(1)
+  } catch {
+    app.notify('error', t('keys.recheckFailed'))
+  } finally {
+    pendingRefreshing.value = false
+  }
 }
 
 /** A shown full key stays shown only while its row is on the page (another page or a deleted key forgets it). */
@@ -251,6 +377,7 @@ async function create(v: KeyFormValue): Promise<void> {
     // Newest first: show page 1 so the new key is the row we open below.
     await loadKeys(1).catch(() => (keys.value = [key, ...keys.value]))
     if (!keys.value.some((k) => k.id === key.id)) keys.value = [key, ...keys.value]
+    scheduleExpiryCheck()
     creating.value = false
     justCreated.value = key.id
     // 接入 shows what is needed; the full key stays hidden (it is in the 更多 menu).
@@ -262,9 +389,15 @@ async function create(v: KeyFormValue): Promise<void> {
     await nextTick()
     document.getElementById(`key-next-${key.id}`)?.focus()
   } catch (e) {
-    createError.value = formError(e, t('keys.createFailed'))
+    // No Idempotency-Key is sent: after an unknown outcome the user checks the reloaded list, never blind-retries.
+    createError.value = formError(e, t('keys.createFailed'), t('keys.createUnknown'))
     app.notify('error', createError.value.text)
-    refreshAfterFailedWrite(e)
+    if (isRejected(e)) refreshAfterFailedWrite(e)
+    else {
+      // A key created without an answer is listed first: keep a note (see pendingCreate) and read page 1.
+      pendingCreate.value = { name: v.name, afterId: maxSeenId, sameNameSeen: false }
+      void refreshPending()
+    }
   } finally {
     busy.value = false
   }
@@ -296,7 +429,7 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
     app.notify('ok', t('common.saved'))
   } catch (e) {
     // Only the form this answer belongs to shows it (another row may have been opened meanwhile).
-    const err = formError(e, t('common.saveFailed'))
+    const err = formError(e, t('common.saveFailed'), t('keys.saveUnknown'))
     if (editing.value === k.id) editError.value = err
     app.notify('error', err.text)
     refreshAfterFailedWrite(e)
@@ -316,6 +449,8 @@ async function toggle(k: ApiKey): Promise<void> {
   } catch (e) {
     // A key on an ask tier whose 最高价 is below the tier minimum is refused even for a status change.
     app.notify('error', saveError(e, t('common.saveFailed')))
+    // Refused or not, the list is read again: an unanswered change may have been applied.
+    void loadKeys().catch(() => undefined)
   }
 }
 
@@ -332,7 +467,10 @@ async function confirmDelete(): Promise<void> {
     toDelete.value = null
     app.notify('ok', t('keys.deleted', { name: k.name }))
   } catch (e) {
-    app.notify('error', errorMessage(e, t('keys.deleteFailed')))
+    app.notify('error', writeErrorMessage(e, { rejected: t('keys.deleteFailed'), unknown: t('keys.deleteUnknown') }))
+    toDelete.value = null
+    // An unanswered delete may have gone through; a refused one (already deleted) also changes the list.
+    void loadKeys().catch(() => undefined)
   } finally {
     busy.value = false
   }
@@ -345,17 +483,31 @@ function reveal(id: number): void {
   revealed.value = next
 }
 
-function statusTag(k: ApiKey): { cls: string; text: string } {
+/**
+ * The tags of a key row. Expiry comes from the server (`expired`, its own clock); the stored status keeps its
+ * meaning and is shown next to it, except 启用, which an expired key is not.
+ */
+function statusTags(k: ApiKey): Array<{ cls: string; text: string; id: string }> {
+  const out: Array<{ cls: string; text: string; id: string }> = []
+  const expired = keyExpired(k)
+  if (expired) out.push({ cls: 'tag-bad', text: t('keys.status_expired'), id: 'expired' })
   switch (k.status) {
     case 'active':
-      return { cls: 'tag-ok', text: t('keys.status_active') }
+      if (!expired) out.push({ cls: 'tag-ok', text: t('keys.status_active'), id: 'active' })
+      break
     case 'inactive':
-      return { cls: 'tag-off', text: t('keys.status_inactive') }
+      out.push({ cls: 'tag-off', text: t('keys.status_inactive'), id: 'inactive' })
+      break
     case 'quota_exhausted':
-      return { cls: 'tag-warn', text: t('keys.status_quota_exhausted') }
+      out.push({ cls: 'tag-warn', text: t('keys.status_quota_exhausted'), id: 'quota_exhausted' })
+      break
+    case 'expired':
+      if (!expired) out.push({ cls: 'tag-bad', text: t('keys.status_expired'), id: 'expired' })
+      break
     default:
-      return { cls: 'tag-bad', text: t('keys.status_expired') }
+      out.push({ cls: 'tag-off', text: t('keys.status_unknown'), id: 'unknown' })
   }
+  return out
 }
 
 function openRow(kind: 'edit' | 'connect', id: number): void {
@@ -384,8 +536,18 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
 
     <div v-if="creating" class="rule-double mt-6 border-t border-rule-strong pb-6 pt-5">
       <h2 class="mb-4 text-md font-semibold">{{ t('keys.new') }}</h2>
+      <p v-if="pendingCreate" class="mb-4 text-sm text-warn" role="status" data-testid="key-create-pending-warn">{{ t('keys.createPendingWarn') }}</p>
       <p v-if="!loading && !groups.length" class="text-sm text-ink-2">{{ t('keys.noGroups') }}</p>
       <KeyForm v-else-if="!loading" :groups="groups" :rates="rates" :busy="busy" :error="createError" :resale-enabled="app.keyResaleEnabled" @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
+    </div>
+
+    <div v-if="pendingCreate" class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn" role="status" data-testid="key-create-pending">
+      <span class="min-w-0 flex-1">
+        {{ t('keys.createPending', { name: pendingCreate.name }) }}
+        <template v-if="pendingCreate.sameNameSeen"><br /><span data-testid="key-create-pending-hint">{{ t('keys.createPendingHint') }}</span></template>
+      </span>
+      <button type="button" class="btn btn-line btn-sm" :disabled="pendingRefreshing" data-testid="key-create-pending-refresh" @click="refreshPending">{{ t('keys.refreshList') }}</button>
+      <button type="button" class="btn btn-quiet btn-sm" data-testid="key-create-pending-dismiss" @click="pendingCreate = null">{{ t('common.dismiss') }}</button>
     </div>
 
     <div class="mt-6">
@@ -406,7 +568,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
             <div class="min-w-0">
               <div class="flex items-center gap-2">
                 <span class="truncate font-medium">{{ k.name }}</span>
-                <span class="tag" :class="statusTag(k).cls">{{ statusTag(k).text }}</span>
+                <span v-for="tag in statusTags(k)" :key="tag.id" class="tag" :class="tag.cls" :data-testid="`key-tag-${tag.id}`">{{ tag.text }}</span>
               </div>
               <div class="mt-0.5 text-xs text-ink-3">
                 <span data-testid="key-group-name">{{ keySupported(k) ? keyGroupName(k) : t('keys.otherGroup') }}</span>
@@ -460,7 +622,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
           </div>
 
           <div v-if="connecting === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <ConnectPanel :api-key="k.key" :api-key-id="k.id" :supported="keySupported(k)" :just-created="justCreated === k.id" />
+            <ConnectPanel :api-key="k.key" :api-key-id="k.id" :supported="keySupported(k)" :key-expired="keyExpired(k)" :just-created="justCreated === k.id" />
           </div>
           <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
             <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="app.keyResaleEnabled" @submit="save(k, $event)" @cancel="editing = null; editError = null" />

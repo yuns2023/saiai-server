@@ -63,12 +63,15 @@ describe('helpers', () => {
     expect(pageCount({ total: 0, page_size: 10 })).toBe(1)
     expect(pageCount({ total: 21, page_size: 10 })).toBe(3)
   })
-  it('cryptoOrderError maps reasons and statuses', () => {
+  it('cryptoOrderError maps tagged reasons only', () => {
     expect(cryptoOrderError({ status: 409, reason: 'CRYPTO_PAY_ADDRESS_UNAVAILABLE' })).toBe('addressUnavailable')
     expect(cryptoOrderError({ status: 503, reason: 'CRYPTO_PAY_DISABLED' })).toBe('disabled')
     expect(cryptoOrderError({ status: 400, reason: 'CRYPTO_PAY_AMOUNT_INVALID' })).toBe('amountInvalid')
     expect(cryptoOrderError({ status: 400, reason: 'CRYPTO_PAY_NETWORK_UNSUPPORTED' })).toBe('networkUnsupported')
-    expect(cryptoOrderError({ status: 409 })).toBe('addressUnavailable')
+    // An untagged 409 / 503 (a proxy, an outage) is not claimed as "address unavailable" / "closed".
+    expect(cryptoOrderError({ status: 409 })).toBeNull()
+    expect(cryptoOrderError({ status: 503 })).toBeNull()
+    expect(cryptoOrderError({ status: 503, code: 503 })).toBeNull()
     expect(cryptoOrderError({ status: 400, reason: 'OTHER' })).toBeNull()
     expect(cryptoOrderError(undefined)).toBeNull()
   })
