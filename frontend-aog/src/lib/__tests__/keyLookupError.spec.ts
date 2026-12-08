@@ -35,5 +35,8 @@ describe('keyLookupErrorText', () => {
     i18n.global.locale.value = 'en'
     expect(keyLookupErrorText(t, 429, { code: 'INPUT_MODERATION_COOLDOWN', message: RAW }, '20')).toBe('Too many lookups. Try again in 20 s.')
     expect(keyLookupErrorText(t, 429, { error: { type: 'rate_limit_error', message: RAW } }, null)).toBe('Too many lookups. Try again later.')
+    // A known code keeps its own text even on a 429; the nested error.code wins over a top-level reason.
+    expect(keyLookupErrorText(t, 429, { code: 'API_KEY_DISABLED', message: RAW }, '20')).toBe('This key is disabled.')
+    expect(keyLookupErrorText(t, 401, { reason: 'GROUP_INACTIVE', error: { code: 'INVALID_API_KEY' } })).toBe('No such key. Check that you copied all of it.')
   })
 })

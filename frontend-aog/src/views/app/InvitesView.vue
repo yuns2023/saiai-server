@@ -99,7 +99,8 @@ async function create(): Promise<void> {
     app.notify('ok', t('invites.created'))
   } catch (e) {
     app.notify('error', reasonText(e, t('invites.createFailed'), t('invites.createUnknown')))
-    await load().catch(() => undefined)
+    // A new code is listed first: an unanswered create is checked on page 1.
+    await load(isRejected(e) ? page.value : 1).catch(() => undefined)
   } finally {
     busy.value = false
   }

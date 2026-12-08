@@ -37,7 +37,8 @@ export function keyLookupErrorText(t: T, status: number, body: unknown, retryAft
   const b = (body && typeof body === 'object' ? body : {}) as { code?: unknown; reason?: unknown; error?: { code?: unknown; type?: unknown; reason?: unknown } }
   const err = b.error && typeof b.error === 'object' ? b.error : {}
   let id = ''
-  for (const c of [str(b.code), str(b.reason), str(err.code), str(err.reason), str(err.type)]) {
+  // Top-level code, then the nested error.code / error.type, then the other reason fields.
+  for (const c of [str(b.code), str(err.code), str(err.type), str(b.reason), str(err.reason)]) {
     if (c && CODES[c]) {
       id = CODES[c]
       break
@@ -51,7 +52,7 @@ export function keyLookupErrorText(t: T, status: number, body: unknown, retryAft
     else if (status >= 500) id = 'server'
   }
   if (id === 'notForResale') return t('lookup.resale.notAvailable')
-  if (id === 'rateLimited' || status === 429) {
+  if (id === 'rateLimited') {
     const wait = retryAfterSeconds(retryAfter ?? undefined)
     return wait && wait > 0 ? t('lookup.errors.rateLimitedWait', { n: wait }) : t('lookup.errors.rateLimited')
   }

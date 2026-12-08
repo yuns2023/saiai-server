@@ -104,20 +104,63 @@ describe('KeysView: expired keys', () => {
     expect(row1.find('[data-testid=key-more-1]').exists()).toBe(true)
   })
 
-  it('reads the list again when a listed key reaches its expiry, so the row does not stay 启用', async () => {
+  it('reads the list again around a key expiry (one timer until 15 min before, then at most a minute apart)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.setSystemTime(new Date('2026-12-08T10:00:00Z'))
-    const soon = key(1, { expires_at: '2026-12-08T10:05:00Z', expired: false })
+    const soon = key(1, { expires_at: '2026-12-08T10:30:00Z', expired: false })
     const w = await mountKeys([soon])
     expect(w.findAll('.tag').map((t) => t.text())).toEqual(['启用'])
-    api.list.mockResolvedValue(page([{ ...soon, expired: true }]))
     const reads = api.list.mock.calls.length
-    vi.advanceTimersByTime(4 * 60 * 1000)
+    vi.advanceTimersByTime(14 * 60 * 1000)
     expect(api.list.mock.calls.length).toBe(reads)
     vi.advanceTimersByTime(61 * 1000)
     await flushPromises()
-    expect(api.list.mock.calls.length).toBe(reads + 1)
+    expect(api.list.mock.calls.length).toBe(reads + 1) // inside the skew window
+    vi.advanceTimersByTime(60 * 1000)
+    await flushPromises()
+    expect(api.list.mock.calls.length).toBe(reads + 2)
+    // The server says expired (whatever this clock says): the row flips and the checks stop.
+    api.list.mockResolvedValue(page([{ ...soon, expired: true }]))
+    vi.advanceTimersByTime(60 * 1000)
+    await flushPromises()
     expect(w.findAll('.tag').map((t) => t.text())).toEqual(['已过期'])
+    const after = api.list.mock.calls.length
+    vi.advanceTimersByTime(60 * 60 * 1000)
+    await flushPromises()
+    expect(api.list.mock.calls.length).toBe(after)
+  })
+
+  it('the expiry check never supersedes a page change in flight, and stops when the page is left', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(new Date('2026-12-08T10:00:00Z'))
+    const soon = key(1, { expires_at: '2026-12-08T10:00:30Z', expired: false })
+    const w = await mountKeys([soon])
+    let release!: (v: unknown) => void
+    api.list.mockImplementationOnce(() => new Promise((r) => (release = r)))
+    const reads = api.list.mock.calls.length
+    w.findComponent({ name: 'Pager' }).vm.$emit('go', 2)
+    await flushPromises()
+    const afterPageReq = api.list.mock.calls.length
+    expect(afterPageReq).toBe(reads + 1)
+    vi.advanceTimersByTime(60 * 1000)
+    await flushPromises()
+    // A page read is in flight: no extra (superseding) list read.
+    expect(api.list.mock.calls.length).toBe(afterPageReq)
+    release(page([key(5)]))
+    await flushPromises()
+    expect(w.text()).toContain('k5')
+    w.unmount()
+    const n = api.list.mock.calls.length
+    vi.advanceTimersByTime(24 * 3600 * 1000)
+    await flushPromises()
+    expect(api.list.mock.calls.length).toBe(n)
+  })
+
+  it('a stored status expired reads 已过期 even when the date check says not expired', async () => {
+    const w = await mountKeys([key(1, { status: 'expired', expired: false })])
+    expect(w.findAll('.tag').map((t) => t.text())).toEqual(['已过期'])
+    await w.get('[data-testid=key-connect-1]').trigger('click')
+    expect(w.get('[data-testid=connect-stub-1]').attributes('data-key-expired')).toBe('true')
   })
 
   it('an older server without the field: expires_at in the past still reads 已过期', async () => {
@@ -153,6 +196,7 @@ describe('KeysView: failed writes', () => {
     expect(w.get('form [data-testid=key-server-error]').text()).toBe(text)
     expect(text).not.toMatch(/重试/)
     expect(api.list.mock.calls.length).toBeGreaterThan(reads)
+    expect(api.list).toHaveBeenLastCalledWith(1, 20) // a new key is listed first
     expect(w.text()).toContain('我的 Key')
     // A 502 / 504 / 5xx with a reason is the same: unknown.
     for (const e of [{ status: 502, message: 'bad gateway' }, { status: 500, reason: 'X', message: 'boom' }]) {

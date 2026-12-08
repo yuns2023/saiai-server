@@ -264,6 +264,15 @@ export function errorMessage(err: unknown, fallback: string): string {
 }
 
 /**
+ * Text for a request that got no definite answer (see isRejected): the network text when nothing came back,
+ * else `fallback`. A reason on a 5xx is not trusted to describe the outcome.
+ */
+export function unknownOutcomeMessage(err: unknown, fallback: string): string {
+  const e = err as Partial<ApiError> | undefined
+  return e?.status === 0 && e.code === 'NETWORK' ? i18n.global.t('apiErrors.network') : fallback
+}
+
+/**
  * Text for a failed write. A refusal (isRejected) is said like errorMessage(err, rejected); an unknown outcome
  * gets `unknown`, which must tell the user how to check the result (refresh a list, look at records), never to
  * simply retry an operation that is not idempotent.

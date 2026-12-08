@@ -42,6 +42,7 @@ vi.mock('vue-router', async (importOriginal) => {
 
 import BillingView from '../BillingView.vue'
 import { redeemApi } from '@/api'
+import { useAuthStore } from '@/stores/auth'
 
 const enabled: CryptoPayConfig = {
   enabled: true,
@@ -235,6 +236,7 @@ describe('BillingView redeem failures', () => {
 
   it('a refusal is translated by reason; no answer says it may have been credited and reads history again', async () => {
     const w = await mountView()
+    vi.spyOn(useAuthStore(), 'refreshUser').mockResolvedValue(undefined as never)
     const redeem = vi.mocked(redeemApi.redeem)
     const history = vi.mocked(redeemApi.history)
     const form = w.findAll('form').find((f) => f.find('input').exists() && f.text().includes(i18n.global.t('billing.redeem')))!
@@ -252,5 +254,19 @@ describe('BillingView redeem failures', () => {
     await flushPromises()
     expect(w.text()).toContain(i18n.global.t('billing.redeemUnknown'))
     expect(history.mock.calls.length).toBeGreaterThan(reads)
+
+    // The history cannot be read either: said, and the last list is kept (not "no records").
+    history.mockResolvedValueOnce([{ id: 1, code: 'OLD-1', type: 'balance', value: 5, used_at: '2026-12-01T00:00:00Z' }] as never)
+    await form.get('input').setValue('CODE-3')
+    redeem.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await form.trigger('submit')
+    await flushPromises()
+    history.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await form.get('input').setValue('CODE-4')
+    redeem.mockRejectedValueOnce({ status: 504, message: 'timeout' })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(w.get('[role=alert]').text()).toBe(i18n.global.t('billing.redeemUnknown') + i18n.global.t('billing.recheckFailed'))
+    expect(w.text()).not.toContain(i18n.global.t('billing.noRedeem'))
   })
 })

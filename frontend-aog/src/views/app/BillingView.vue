@@ -63,8 +63,13 @@ async function redeem(): Promise<void> {
   } catch (e) {
     redeemError.value = writeErrorMessage(e, { rejected: t('billing.redeemFailed'), unknown: t('billing.redeemUnknown') })
     redeeming.value = false
-    // An unanswered redeem may have been credited (and REDEEM_CODE_LOCKED is one in progress): read balance and history again.
-    if (!isRejected(e) || errorReason(e) === 'REDEEM_CODE_LOCKED') void Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs()])
+    // An unanswered redeem may have been credited (and REDEEM_CODE_LOCKED is one in progress): read balance and
+    // history again; when the history cannot be read either, say so instead of leaving a list to "check".
+    if (!isRejected(e) || errorReason(e) === 'REDEEM_CODE_LOCKED') {
+      const shown = redeemError.value
+      const [, hist] = await Promise.allSettled([auth.refreshUser(), loadHistory(), loadSubs()])
+      if (hist.status === 'fulfilled' && !hist.value && redeemError.value === shown) redeemError.value = `${shown}${t('billing.recheckFailed')}`
+    }
     return
   }
   code.value = ''
@@ -147,8 +152,14 @@ function historyValue(h: RedeemHistoryItem): string {
   return String(h.value)
 }
 
-async function loadHistory(): Promise<void> {
-  history.value = await redeemApi.history().catch(() => [])
+/** Reads the redeem history; a failed read keeps the last list (never turns it into "no records"). */
+async function loadHistory(): Promise<boolean> {
+  try {
+    history.value = await redeemApi.history()
+    return true
+  } catch {
+    return false
+  }
 }
 
 /* ---------- Payment ---------- */
@@ -270,7 +281,7 @@ async function pay(): Promise<void> {
     app.notify('error', writeErrorMessage(e, { rejected: t('billing.orderFailed'), unknown: t('billing.orderUnknown') }))
     paying.value = false
     // An unanswered order may exist: the order list is read again so it can be checked before paying twice.
-    if (!isRejected(e)) await loadOrders(1).catch(() => undefined)
+    if (!isRejected(e)) await loadOrders(1).catch(() => app.notify('error', t('billing.ordersRecheckFailed')))
     return
   }
   // The order exists from here on; later failures must not read as "order failed".
@@ -486,12 +497,18 @@ async function createCryptoOrder(): Promise<void> {
   if (!cryptoEnabled.value || !cryptoNet.value || !cryptoAsset.value || !amountValue || cryptoCreating.value) return
   cryptoCreating.value = true
   cryptoError.value = ''
+  let o
   try {
-    const o = await cryptoPayApi.createOrder({ network: cryptoNet.value.network, asset: cryptoAsset.value, amount: amountValue })
-    await router.push({ name: 'crypto-checkout', params: { id: String(o.id) } })
+    o = await cryptoPayApi.createOrder({ network: cryptoNet.value.network, asset: cryptoAsset.value, amount: amountValue })
   } catch (e) {
     const reason = cryptoOrderError(e)
     cryptoError.value = reason ? t(`crypto.${reason}`) : writeErrorMessage(e, { rejected: t('crypto.orderFailed'), unknown: t('crypto.orderUnknown') })
+    cryptoCreating.value = false
+    return
+  }
+  // The order exists from here on; a failed navigation is not a failed order.
+  try {
+    await router.push({ name: 'crypto-checkout', params: { id: String(o.id) } })
   } finally {
     cryptoCreating.value = false
   }
@@ -651,7 +668,8 @@ async function confirmPurchase(): Promise<void> {
   } catch (e) {
     outcomeUnknown.value = isOutcomeUnknown(e)
     purchaseError.value = outcomeUnknown.value ? '' : purchaseErrorText(e, t('purchase.failed'))
-    if ((e as Partial<ApiError>)?.reason === 'REDEEM_PURCHASE_REQUEST_CONFLICT') intent.value = null
+    // Only a definite conflict drops the request id; an unanswered attempt keeps it for the same-id retry.
+    if (isRejected(e) && (e as Partial<ApiError>)?.reason === 'REDEEM_PURCHASE_REQUEST_CONFLICT') intent.value = null
   } finally {
     confirmOpen.value = false
     purchasing.value = false

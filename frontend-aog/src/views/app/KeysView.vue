@@ -197,12 +197,21 @@ function noteWrite(id: number, key: ApiKey | null): void {
   localWrites.set(id, { seq: listSeq, key })
 }
 
+/** List reads in flight; the background expiry check never supersedes one (it would drop a page change). */
+let listReads = 0
 async function loadKeys(p = page.value): Promise<void> {
   const seq = ++listSeq
   // Writes noted before this read are already in its answer, and any older read is dropped below.
   localWrites.clear()
-  const list = await keysApi.list(p, PAGE_SIZE)
+  listReads++
+  let list
+  try {
+    list = await keysApi.list(p, PAGE_SIZE)
+  } finally {
+    listReads--
+  }
   if (seq !== listSeq) return // a newer page request superseded this one
+  nowMs.value = Date.now()
   keys.value = list.items.flatMap((k) => {
     const w = localWrites.get(k.id)
     if (!w || w.seq < seq) return [k]
@@ -223,35 +232,51 @@ const nowMs = ref(Date.now())
  * expires_at against this clock.
  */
 function keyExpired(k: ApiKey): boolean {
-  if (typeof k.expired === 'boolean') return k.expired
+  // A stored status 'expired' is refused by the gateway as well, whatever the date says.
   if (k.status === 'expired') return true
+  if (typeof k.expired === 'boolean') return k.expired
   const at = k.expires_at ? Date.parse(k.expires_at) : NaN
   return !Number.isNaN(at) && at <= nowMs.value
 }
 
 /**
- * A key on the page that expires while it is open must not keep showing 启用: the list is read again just
- * after the soonest expires_at (the server decides). When this clock is already past it but the server still
- * said "not expired" (clock skew), it checks again a minute later. Timers are capped at a day.
+ * A key on the page that expires while it is open must not keep showing 启用: the list is read again around
+ * the soonest expires_at (the server's clock decides). This clock may be off either way, so from 15 minutes
+ * before that time (by this clock) until the server says "expired", the list is read at most a minute apart;
+ * earlier, one timer waits until that window (capped at a day). A read already in flight (a page change) is
+ * never superseded: the check waits for it. Nothing runs after the page is left.
  */
+const SKEW_WINDOW_MS = 15 * 60 * 1000
 let expiryTimer: number | undefined
+let disposed = false
 function scheduleExpiryCheck(): void {
   window.clearTimeout(expiryTimer)
   expiryTimer = undefined
+  if (disposed) return
   const now = Date.now()
-  let next = Infinity
+  let soonest = Infinity
   for (const k of keys.value) {
     const at = k.expires_at ? Date.parse(k.expires_at) : NaN
     if (Number.isNaN(at) || keyExpired(k)) continue
-    next = Math.min(next, at > now ? at - now + 1000 : 60_000)
+    soonest = Math.min(soonest, at)
   }
-  if (next === Infinity) return
+  if (soonest === Infinity) return
+  const left = soonest - now
+  const delay = left > SKEW_WINDOW_MS ? Math.min(left - SKEW_WINDOW_MS, 24 * 3600 * 1000) : Math.max(1000, Math.min(left + 1000, 60_000))
   expiryTimer = window.setTimeout(() => {
-    nowMs.value = Date.now()
+    expiryTimer = undefined
+    if (disposed) return
+    if (listReads > 0) {
+      expiryTimer = window.setTimeout(scheduleExpiryCheck, 5000)
+      return
+    }
     void loadKeys().catch(() => scheduleExpiryCheck())
-  }, Math.min(next, 24 * 3600 * 1000))
+  }, delay)
 }
-onBeforeUnmount(() => window.clearTimeout(expiryTimer))
+onBeforeUnmount(() => {
+  disposed = true
+  window.clearTimeout(expiryTimer)
+})
 
 /** A shown full key stays shown only while its row is on the page (another page or a deleted key forgets it). */
 function keepRevealed(): void {
@@ -307,6 +332,7 @@ async function create(v: KeyFormValue): Promise<void> {
     // Newest first: show page 1 so the new key is the row we open below.
     await loadKeys(1).catch(() => (keys.value = [key, ...keys.value]))
     if (!keys.value.some((k) => k.id === key.id)) keys.value = [key, ...keys.value]
+    scheduleExpiryCheck()
     creating.value = false
     justCreated.value = key.id
     // 接入 shows what is needed; the full key stays hidden (it is in the 更多 menu).
@@ -321,7 +347,9 @@ async function create(v: KeyFormValue): Promise<void> {
     // No Idempotency-Key is sent: after an unknown outcome the user checks the reloaded list, never blind-retries.
     createError.value = formError(e, t('keys.createFailed'), t('keys.createUnknown'))
     app.notify('error', createError.value.text)
-    refreshAfterFailedWrite(e)
+    if (isRejected(e)) refreshAfterFailedWrite(e)
+    // A key created without an answer is listed first: read page 1, and say so if that read fails too.
+    else void loadKeys(1).catch(() => app.notify('error', t('keys.recheckFailed')))
   } finally {
     busy.value = false
   }
