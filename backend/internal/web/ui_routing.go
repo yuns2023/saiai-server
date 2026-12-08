@@ -68,9 +68,6 @@ const (
 // that.
 var aogHashedAsset = regexp.MustCompile(`^_aog/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf|svg|png|jpe?g|webp|gif|avif)$`)
 
-// aogImmutableCacheControl is sent with hashed AOG build files.
-const aogImmutableCacheControl = "public, max-age=31536000, immutable"
-
 // isAOGHashedAsset reports whether a cleaned, slash-free AOG asset name is a
 // content-hashed build file.
 func isAOGHashedAsset(name string) bool {

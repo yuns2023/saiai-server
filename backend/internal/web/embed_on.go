@@ -268,6 +268,10 @@ func (s *FrontendServer) serveAOGMode(c *gin.Context, reqPath string) {
 	}
 }
 
+// aogImmutableCacheControl is sent with hashed AOG build files (see
+// isAOGHashedAsset in ui_routing.go).
+const aogImmutableCacheControl = "public, max-age=31536000, immutable"
+
 // immutableOnSuccessWriter adds the long-lived Cache-Control header to a
 // hashed AOG file only when the file server answers 200 or 304 (never on an
 // error or a partial/range response). It is handed only to the file server
