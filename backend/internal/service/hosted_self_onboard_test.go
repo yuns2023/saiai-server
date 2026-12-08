@@ -110,6 +110,11 @@ type hostedFakeRepo struct {
 	approves  []HostedApproveParams
 	states    []string
 	getApp    *HostedApplication
+	// getFn, when set, answers Get (after getApp is used for nothing).
+	getFn func(ctx context.Context, id int64) (*HostedApplication, error)
+	// approveFn, when set, answers Approve.
+	approveFn func(ctx context.Context, p HostedApproveParams) (*HostedApproveResult, error)
+	kindSets  [][3]*string
 }
 
 func (r *hostedFakeRepo) CountPending(context.Context, int64) (int, error) { return r.pending, nil }
@@ -129,7 +134,10 @@ func (r *hostedFakeRepo) CreatePending(_ context.Context, in *HostedApplicationC
 func (r *hostedFakeRepo) ListByUser(context.Context, int64, int) ([]HostedApplication, error) {
 	return []HostedApplication{}, nil
 }
-func (r *hostedFakeRepo) Get(context.Context, int64) (*HostedApplication, error) {
+func (r *hostedFakeRepo) Get(ctx context.Context, id int64) (*HostedApplication, error) {
+	if r.getFn != nil {
+		return r.getFn(ctx, id)
+	}
 	if r.getApp == nil {
 		return nil, ErrSelfOnboardNotFound
 	}
@@ -146,14 +154,22 @@ func (r *hostedFakeRepo) Reject(_ context.Context, _, id int64, reason string) (
 	r.rejected = append(r.rejected, id)
 	return &HostedApplication{ID: id, Status: HostedApplicationStatusRejected, RejectReason: reason}, nil
 }
-func (r *hostedFakeRepo) Approve(_ context.Context, p HostedApproveParams) (*HostedApproveResult, error) {
+func (r *hostedFakeRepo) Approve(ctx context.Context, p HostedApproveParams) (*HostedApproveResult, error) {
 	r.approves = append(r.approves, p)
+	if r.approveFn != nil {
+		return r.approveFn(ctx, p)
+	}
 	return &HostedApproveResult{Application: &HostedApplication{ID: p.ApplicationID, Status: HostedApplicationStatusApproved}, AccountID: 1, GroupID: 2}, nil
 }
 func (r *hostedFakeRepo) ExpirePending(context.Context, time.Time, int) (int64, error) { return 0, nil }
 func (r *hostedFakeRepo) SetOwnerAccountState(_ context.Context, _, id int64, action string) (*HostedOwnedAccountState, error) {
 	r.states = append(r.states, action)
 	return &HostedOwnedAccountState{AccountID: id, OwnerPaused: action == HostedOwnerActionPause}, nil
+}
+
+func (r *hostedFakeRepo) SetAccountPlanKind(_ context.Context, _ int64, expected, kind *string) (*string, error) {
+	r.kindSets = append(r.kindSets, [3]*string{expected, kind, nil})
+	return kind, nil
 }
 
 type hostedFakeOAuth struct {
@@ -256,7 +272,7 @@ func hostedReason(err error) string {
 func TestHostedSubmitHappyPathUsesPlatformProxyAndNeverReturnsToken(t *testing.T) {
 	h := newHostedHarness(t)
 	sid, code := h.authorize(t, 5)
-	app, err := h.svc.Submit(context.Background(), 5, HostedSubmitInput{SessionID: sid, Code: code, DisplayName: "  my claude  "})
+	app, err := h.svc.Submit(context.Background(), 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: code, DisplayName: "  my claude  "})
 	require.NoError(t, err)
 	require.Equal(t, "my claude", app.DisplayName)
 	require.Equal(t, "socks5h://203.0.113.9:1080", h.oauth.proxyURL, "no user proxy → platform exchange proxy")
@@ -269,7 +285,7 @@ func TestHostedSubmitHappyPathUsesPlatformProxyAndNeverReturnsToken(t *testing.T
 	require.Equal(t, HostedSelfOnboardMaxPending, created.MaxPending)
 
 	// The session is single-use.
-	_, err = h.svc.Submit(context.Background(), 5, HostedSubmitInput{SessionID: sid, Code: code, DisplayName: "x"})
+	_, err = h.svc.Submit(context.Background(), 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: code, DisplayName: "x"})
 	require.Equal(t, "SELF_ONBOARD_SESSION_INVALID", hostedReason(err))
 	require.Equal(t, 1, h.oauth.calls)
 }
@@ -277,7 +293,7 @@ func TestHostedSubmitHappyPathUsesPlatformProxyAndNeverReturnsToken(t *testing.T
 func TestHostedSubmitUserProxyResolvedAndUsed(t *testing.T) {
 	h := newHostedHarness(t)
 	sid, code := h.authorize(t, 5)
-	_, err := h.svc.Submit(context.Background(), 5, HostedSubmitInput{SessionID: sid, Code: code, DisplayName: "n",
+	_, err := h.svc.Submit(context.Background(), 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: code, DisplayName: "n",
 		Proxy: &HostedProxyInput{Protocol: "SOCKS5H", Host: "Proxy.Example.com.", Port: 1080, Username: "u", Password: "p@ss"}})
 	require.NoError(t, err)
 	require.Equal(t, "socks5h://u:p%40ss@proxy.example.com:1080", h.oauth.proxyURL)
@@ -290,22 +306,22 @@ func TestHostedSubmitSessionChecks(t *testing.T) {
 	ctx := context.Background()
 
 	// Another user cannot use (or burn) the session.
-	_, err := h.svc.Submit(ctx, 6, HostedSubmitInput{SessionID: sid, Code: code, DisplayName: "n"})
+	_, err := h.svc.Submit(ctx, 6, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: code, DisplayName: "n"})
 	require.Equal(t, "SELF_ONBOARD_SESSION_INVALID", hostedReason(err))
 	// Wrong state: refused, session kept.
-	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{SessionID: sid, Code: "authcode123#otherstate", DisplayName: "n"})
+	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: "authcode123#otherstate", DisplayName: "n"})
 	require.Equal(t, "SELF_ONBOARD_SESSION_INVALID", hostedReason(err))
 	require.Zero(t, h.oauth.calls)
 	// Expired.
 	h.now = h.now.Add(10*time.Minute + time.Second)
-	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{SessionID: sid, Code: code, DisplayName: "n"})
+	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: code, DisplayName: "n"})
 	require.Equal(t, "SELF_ONBOARD_SESSION_INVALID", hostedReason(err))
 	require.Zero(t, h.oauth.calls)
 
 	// Malformed pasted codes never reach the store.
 	counted := h.store.submit
 	for _, bad := range []string{"", "nostate", "#state", "code#", "co de#state", "code#st\nate", "a#b#c"} {
-		_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{SessionID: "abc", Code: bad, DisplayName: "n"})
+		_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: "abc", Code: bad, DisplayName: "n"})
 		require.Equal(t, "SELF_ONBOARD_SESSION_INVALID", hostedReason(err), bad)
 	}
 	require.Equal(t, counted, h.store.submit, "format errors are not counted")
@@ -344,7 +360,7 @@ func TestHostedSubmitChecksBeforeConsumingSession(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHostedHarness(t)
 			sid, code := h.authorize(t, 5)
-			in := HostedSubmitInput{SessionID: sid, Code: code, DisplayName: "n"}
+			in := HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: code, DisplayName: "n"}
 			tc.setup(h, &in)
 			_, err := h.svc.Submit(ctx, 5, in)
 			require.Equal(t, tc.reason, hostedReason(err))
@@ -359,7 +375,7 @@ func TestHostedSubmitExchangeFailureIsGeneric(t *testing.T) {
 	h := newHostedHarness(t)
 	h.oauth.err = errors.New(`token exchange failed: status 400, body: {"error":"invalid_grant","secret":"` + hostedTestAccessToken + `"}`)
 	sid, code := h.authorize(t, 5)
-	_, err := h.svc.Submit(context.Background(), 5, HostedSubmitInput{SessionID: sid, Code: code, DisplayName: "n"})
+	_, err := h.svc.Submit(context.Background(), 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: code, DisplayName: "n"})
 	appErr := infraerrors.FromError(err)
 	require.Equal(t, "SELF_ONBOARD_EXCHANGE_FAILED", appErr.Reason)
 	require.NotEmpty(t, appErr.Metadata["correlation_id"])
@@ -369,7 +385,7 @@ func TestHostedSubmitExchangeFailureIsGeneric(t *testing.T) {
 	require.NotContains(t, string(raw), hostedTestAccessToken)
 	require.Empty(t, h.repo.created)
 	// The session was consumed: a retry needs a new link.
-	_, err = h.svc.Submit(context.Background(), 5, HostedSubmitInput{SessionID: sid, Code: code, DisplayName: "n"})
+	_, err = h.svc.Submit(context.Background(), 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: code, DisplayName: "n"})
 	require.Equal(t, "SELF_ONBOARD_SESSION_INVALID", hostedReason(err))
 }
 
@@ -424,7 +440,7 @@ func TestHostedSubmitIdentityMissingCreatesNothing(t *testing.T) {
 	h := newHostedHarness(t)
 	h.oauth.resp.Account = nil
 	sid, code := h.authorize(t, 5)
-	_, err := h.svc.Submit(context.Background(), 5, HostedSubmitInput{SessionID: sid, Code: code, DisplayName: "n"})
+	_, err := h.svc.Submit(context.Background(), 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: code, DisplayName: "n"})
 	require.Equal(t, "SELF_ONBOARD_IDENTITY_MISSING", hostedReason(err))
 	require.Empty(t, h.repo.created)
 }
@@ -497,7 +513,7 @@ func TestHostedSwitchOffMatrix(t *testing.T) {
 
 	_, err := h.svc.CreateAuthURL(ctx, 5)
 	require.Equal(t, "SELF_ONBOARD_DISABLED", hostedReason(err))
-	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{SessionID: "abc", Code: "a#b", DisplayName: "n"})
+	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: "abc", Code: "a#b", DisplayName: "n"})
 	require.Equal(t, "SELF_ONBOARD_DISABLED", hostedReason(err))
 	_, err = h.svc.Approve(ctx, 1, 3, HostedApproveRequest{ProxyMode: HostedApproveProxyExisting, ProxyID: 7})
 	require.Equal(t, "SELF_ONBOARD_DISABLED", hostedReason(err))
@@ -705,7 +721,7 @@ func TestOwnerPauseBlocksScheduling(t *testing.T) {
 func TestHostedApplicationDTOFreeOfSecrets(t *testing.T) {
 	h := newHostedHarness(t)
 	sid, code := h.authorize(t, 5)
-	app, err := h.svc.Submit(context.Background(), 5, HostedSubmitInput{SessionID: sid, Code: code, DisplayName: "n",
+	app, err := h.svc.Submit(context.Background(), 5, HostedSubmitInput{PlanKind: HostedPlanKindPro, SessionID: sid, Code: code, DisplayName: "n",
 		Proxy: &HostedProxyInput{Protocol: "http", Host: "proxy.example.com", Port: 8080, Username: "u", Password: "proxy-secret-pw"}})
 	require.NoError(t, err)
 	raw, err := json.Marshal(app)

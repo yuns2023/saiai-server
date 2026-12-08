@@ -28,7 +28,8 @@ type ownedAccountsRepo struct {
 func (r *ownedAccountsRepo) ListCurrentOwnedAccounts(_ context.Context, owner int64, _ int) ([]service.HostedOwnerCurrentAccount, error) {
 	r.owners = append(r.owners, owner)
 	name, email, status := "Work Max", "up@example.invalid", service.MarketListingStatusListed
-	return []service.HostedOwnerCurrentAccount{{AccountID: 5, ApplicationName: &name, UpstreamEmail: &email, MarketStatus: &status},
+	kind, plan := service.HostedPlanKindTeamStandard, "pro"
+	return []service.HostedOwnerCurrentAccount{{AccountID: 5, ApplicationName: &name, UpstreamEmail: &email, MarketStatus: &status, ClaudePlanKind: &kind, MarketPlan: &plan},
 		{AccountID: 6}}, nil
 }
 
@@ -97,7 +98,7 @@ func TestOwnedAccountsHandlerLabelsAndEarningsJSON(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(data, &list))
 	require.Len(t, list.Items, 3)
-	itemKeys := []string{"account_id", "application_name", "current", "display_name", "last_24h", "last_7d", "market_status",
+	itemKeys := []string{"account_id", "application_name", "claude_plan_kind", "current", "display_name", "last_24h", "last_7d", "market_plan", "market_status",
 		"owner_paused", "platform", "stale", "status", "type", "updated_at", "upstream_email", "windows", "withdraw_requested"}
 	totalsKeys := []string{"others_requests", "others_standard_cost", "owner_earning", "self_requests", "self_service_fee", "self_standard_cost"}
 	for _, item := range list.Items {
@@ -117,6 +118,8 @@ func TestOwnedAccountsHandlerLabelsAndEarningsJSON(t *testing.T) {
 		ApplicationName *string `json:"application_name"`
 		UpstreamEmail   *string `json:"upstream_email"`
 		MarketStatus    *string `json:"market_status"`
+		ClaudePlanKind  *string `json:"claude_plan_kind"`
+		MarketPlan      *string `json:"market_plan"`
 		Last24h         struct {
 			OwnerEarning json.RawMessage `json:"owner_earning"`
 		} `json:"last_24h"`
@@ -134,6 +137,8 @@ func TestOwnedAccountsHandlerLabelsAndEarningsJSON(t *testing.T) {
 	require.Equal(t, "Work Max", *cards[0].ApplicationName)
 	require.Equal(t, "up@example.invalid", *cards[0].UpstreamEmail)
 	require.Equal(t, "listed", *cards[0].MarketStatus)
+	require.Equal(t, "team_standard", *cards[0].ClaudePlanKind)
+	require.Equal(t, "pro", *cards[0].MarketPlan)
 	require.JSONEq(t, `"0.032"`, string(cards[0].Last24h.OwnerEarning))
 	require.JSONEq(t, `"1.28"`, string(cards[0].Last7d.OwnerEarning))
 	// Current without labels: explicit nulls, earning "0".
