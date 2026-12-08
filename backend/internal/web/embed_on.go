@@ -254,11 +254,48 @@ func (s *FrontendServer) serveAOGMode(c *gin.Context, reqPath string) {
 	case routeClassicAsset:
 		serveBundleFile(c, classic, name)
 	case routeAOGAsset:
+		if isAOGHashedAsset(name) && (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) {
+			serveBundleFileTo(c, &immutableOnSuccessWriter{ResponseWriter: c.Writer}, s.aog, name)
+			return
+		}
 		serveBundleFile(c, s.aog, name)
 	default:
+		// A missing asset must not be cached anywhere: after a deploy or a
+		// rollback the same URL may exist again.
+		c.Header("Cache-Control", "no-store")
 		c.String(http.StatusNotFound, "Not Found")
 		c.Abort()
 	}
+}
+
+// aogImmutableCacheControl is sent with hashed AOG build files (see
+// isAOGHashedAsset in ui_routing.go).
+const aogImmutableCacheControl = "public, max-age=31536000, immutable"
+
+// immutableOnSuccessWriter adds the long-lived Cache-Control header to a
+// hashed AOG file only when the file server answers 200 or 304 (never on an
+// error or a partial/range response). It is handed only to the file server
+// for one call (serveBundleFileTo); c.Writer itself is never replaced.
+type immutableOnSuccessWriter struct {
+	http.ResponseWriter
+	decided bool
+}
+
+func (w *immutableOnSuccessWriter) WriteHeader(code int) {
+	if !w.decided {
+		w.decided = true
+		if code == http.StatusOK || code == http.StatusNotModified {
+			w.Header().Set("Cache-Control", aogImmutableCacheControl)
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *immutableOnSuccessWriter) Write(b []byte) (int, error) {
+	if !w.decided {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
 }
 
 func (s *FrontendServer) classicBundle() *uiBundle {
@@ -268,12 +305,18 @@ func (s *FrontendServer) classicBundle() *uiBundle {
 // serveBundleFile serves exactly the cleaned file name, independent of any
 // ".." or duplicate slashes in the original request path.
 func serveBundleFile(c *gin.Context, bundle *uiBundle, name string) {
+	serveBundleFileTo(c, c.Writer, bundle, name)
+}
+
+// serveBundleFileTo is serveBundleFile writing through w (a wrapper of
+// c.Writer that only the file server sees).
+func serveBundleFileTo(c *gin.Context, w http.ResponseWriter, bundle *uiBundle, name string) {
 	req := c.Request.Clone(c.Request.Context())
 	u := *c.Request.URL
 	u.Path = "/" + name
 	u.RawPath = ""
 	req.URL = &u
-	bundle.fileServer.ServeHTTP(c.Writer, req)
+	bundle.fileServer.ServeHTTP(w, req)
 	c.Abort()
 }
 

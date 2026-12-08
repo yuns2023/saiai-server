@@ -3,6 +3,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { i18n } from '@/i18n'
 import { postLoginTarget } from '@/lib/redirect'
+import { clearChunkReloadMark, isChunkLoadError, reloadForNewBuild } from '@/lib/chunkReload'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -81,7 +82,14 @@ router.beforeEach((to) => {
   return true
 })
 
-router.afterEach((to) => {
+// An open tab from the previous build may ask for a page chunk the new build removed: open the target page as
+// a full page once. Only route navigations load chunks lazily, so this is the single place that recovers.
+router.onError((err, to) => {
+  if (isChunkLoadError(err)) reloadForNewBuild(to.fullPath)
+})
+
+router.afterEach((to, _from, failure) => {
+  if (!failure) clearChunkReloadMark()
   const app = useAppStore()
   const key = to.meta.title
   const label = key ? i18n.global.t(key) : ''
