@@ -61,6 +61,7 @@ const en: typeof zh = {
     empty: 'No notices yet.'
   },
   auth: {
+    signOutClearFailed: 'Could not clear the sign-in data on this device. Close the browser or clear this site\'s data.',
     signIn: 'Sign in',
     register: 'Create account',
     forgotTitle: 'Reset your password',

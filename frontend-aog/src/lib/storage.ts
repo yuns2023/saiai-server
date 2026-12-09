@@ -19,10 +19,12 @@ export function writeStored(key: string, value: string): void {
   }
 }
 
-export function removeStored(key: string): void {
+/** False when the removal failed (storage blocked): the value may still be there. */
+export function removeStored(key: string): boolean {
   try {
     localStorage.removeItem(key)
+    return true
   } catch {
-    // nothing to remove
+    return false
   }
 }

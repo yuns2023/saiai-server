@@ -59,6 +59,7 @@ export default {
     empty: '暂无公告。'
   },
   auth: {
+    signOutClearFailed: '没能清除本机登录信息，请关闭浏览器或清除本站数据。',
     signIn: '登录',
     register: '注册',
     forgotTitle: '找回密码',

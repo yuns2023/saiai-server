@@ -16,8 +16,21 @@ export function getToken(): string | null {
   return readStored(SESSION_KEYS.token)
 }
 
+/**
+ * The refresh token this tab last saw (stored or read). Sign-out revokes it on the server even when storage is
+ * blocked at that moment; the stored value still wins when it can be read (it is the current one).
+ */
+let heldRefresh: string | null = null
+
 export function getRefreshToken(): string | null {
-  return readStored(SESSION_KEYS.refresh)
+  const v = readStored(SESSION_KEYS.refresh)
+  if (v) heldRefresh = v
+  return v
+}
+
+/** For sign-out: the stored refresh token, else the one held in memory. */
+export function refreshTokenForLogout(): string | null {
+  return getRefreshToken() ?? heldRefresh
 }
 
 export function getExpiresAt(): number | null {
@@ -29,7 +42,10 @@ export function getExpiresAt(): number | null {
 
 export function saveTokens(access: string, refresh?: string, expiresInSeconds?: number): void {
   writeStored(SESSION_KEYS.token, access)
-  if (refresh) writeStored(SESSION_KEYS.refresh, refresh)
+  if (refresh) {
+    heldRefresh = refresh
+    writeStored(SESSION_KEYS.refresh, refresh)
+  }
   if (expiresInSeconds) writeStored(SESSION_KEYS.expiresAt, String(Date.now() + expiresInSeconds * 1000))
 }
 
@@ -47,9 +63,9 @@ export function readUser<T>(): T | null {
   }
 }
 
-export function clearSession(): void {
-  removeStored(SESSION_KEYS.token)
-  removeStored(SESSION_KEYS.refresh)
-  removeStored(SESSION_KEYS.user)
-  removeStored(SESSION_KEYS.expiresAt)
+/** False when storage refused a removal: the stored credentials may still sign this browser in after a reload. */
+export function clearSession(): boolean {
+  heldRefresh = null
+  const results = [SESSION_KEYS.token, SESSION_KEYS.refresh, SESSION_KEYS.user, SESSION_KEYS.expiresAt].map((k) => removeStored(k))
+  return results.every(Boolean)
 }

@@ -2,8 +2,10 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { authApi, needs2FA, type LoginResult } from '@/api'
 import { refreshAccessToken, SESSION_EXPIRED_EVENT } from '@/api/client'
-import { clearSession, getExpiresAt, getRefreshToken, getToken, readUser, saveTokens, saveUser } from '@/api/session'
+import { clearSession, getExpiresAt, getRefreshToken, getToken, readUser, refreshTokenForLogout, saveTokens, saveUser } from '@/api/session'
 import type { AuthResponse, RegisterRequest, User } from '@/types'
+import { i18n } from '@/i18n'
+import { useAppStore } from './app'
 import { useHostedStore } from './hosted'
 import { useNoticesStore } from './notices'
 
@@ -184,9 +186,12 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout(): Promise<void> {
-    await authApi.logout(getRefreshToken())
-    clearSession()
+    // The token this tab holds is revoked even if storage cannot be read right now.
+    await authApi.logout(refreshTokenForLogout())
+    const cleared = clearSession()
     dropLocalState()
+    // Never pretend: credentials left in storage would sign this account in again on the next load.
+    if (!cleared) useAppStore().notify('error', i18n.global.t('auth.signOutClearFailed'), 12000)
   }
 
   return {
