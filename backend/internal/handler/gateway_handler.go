@@ -743,8 +743,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	} else if !canWait {
 		reqLog.Info("gateway.user_wait_queue_full", zap.Int("max_wait", maxWait))
 		// The user's own wait queue (a business limit for Ops).
-		service.MarkOpsUserLimit(c)
-		h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Too many pending requests, please retry later")
+		h.writeUserWaitQueueFull(c)
 		return
 	}
 	if err == nil && canWait {
@@ -2406,8 +2405,20 @@ func calculateSubscriptionRemaining(group *service.Group, sub *service.UserSubsc
 func (h *GatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotType string, streamStarted bool) {
 	markOpsUserConcurrency(c, err, slotType)
 	markOpsConcurrencyDependencyFailure(c, err)
+	if retryAfter := concurrencyLimitRetryAfter(err, slotType); retryAfter > 0 && !streamStarted && !c.Writer.Written() {
+		c.Header("Retry-After", strconv.Itoa(retryAfter))
+	}
 	h.handleStreamingAwareError(c, http.StatusTooManyRequests, "rate_limit_error",
 		fmt.Sprintf("Concurrency limit exceeded for %s, please retry later", concurrencyLimitSlotType(err, slotType)), streamStarted)
+}
+
+// writeUserWaitQueueFull answers a request refused before any wait because
+// the user's own wait queue is full: a business limit for Ops, with the same
+// short Retry-After as a full user / API key slot.
+func (h *GatewayHandler) writeUserWaitQueueFull(c *gin.Context) {
+	service.MarkOpsUserLimit(c)
+	c.Header("Retry-After", strconv.Itoa(concurrencyLimitRetryAfterSeconds))
+	h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Too many pending requests, please retry later")
 }
 
 // allAccountsRateLimitedNoRetryWait is the wait beyond which the "all

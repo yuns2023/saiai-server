@@ -161,6 +161,32 @@ func concurrencyLimitSlotType(err error, fallback string) string {
 	return fallback
 }
 
+// concurrencyLimitRetryAfterSeconds is the Retry-After sent with a 429 for
+// the user's own concurrency limit (user or API key slot, or the user's wait
+// queue). The gateway already waited up to maxConcurrencyWait for a slot, and
+// Claude Code otherwise retries at once, re-uploading the whole request body
+// about every 30 s; Retry-After 30 spaces those retries out (measured: Claude
+// Code waits that long between tries and keeps retrying). It must stay short:
+// a long Retry-After makes Claude Code give up after one try.
+const concurrencyLimitRetryAfterSeconds = 30
+
+// concurrencyLimitRetryAfter returns the Retry-After seconds for a
+// concurrency error, or 0 for none: only a user or API key slot that was
+// really full (ConcurrencyError) gets one. Account slots (another account may
+// be free on the next try) and slot store failures (no limit was reached)
+// keep the bare 429.
+func concurrencyLimitRetryAfter(err error, slotType string) int {
+	var concurrencyErr *ConcurrencyError
+	if !errors.As(err, &concurrencyErr) {
+		return 0
+	}
+	switch concurrencyLimitSlotType(err, slotType) {
+	case "user", slotTypeAPIKey:
+		return concurrencyLimitRetryAfterSeconds
+	}
+	return 0
+}
+
 // markOpsUserConcurrency marks a user or API Key slot that was really full
 // (or its wait timed out) as the user's own limit for Ops. Slot store failures
 // arrive here with the same client text and stay platform errors.
