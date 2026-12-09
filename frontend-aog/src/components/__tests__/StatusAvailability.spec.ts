@@ -159,7 +159,7 @@ describe('StatusAvailability', () => {
     await flushPromises()
     await vi.advanceTimersByTimeAsync(5 * 60_000) // 10:38, data from 10:30
     await flushPromises()
-    expect(w.find('[data-test="availability-stale"]').text()).toContain('Refresh failed — data from')
+    expect(w.find('[data-test="availability-stale"]').text()).toContain('Refresh failed; data from')
     expect(w.find('[data-test="availability-stale"]').text()).toContain('2026-12-07 10:30')
     expect(w.find('[data-test="availability-tier"]').classes()).toContain('is-stale')
     expect(bars(w, 'hours')).toHaveLength(24)

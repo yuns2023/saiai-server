@@ -240,7 +240,7 @@ watch(() => app.dataVersion.keys, load)
             <template v-else>{{ money(monthCost) }}</template>
           </dd>
         </div>
-        <div>{{ t('overview.recentHint') }}</div>
+        <div>{{ t('charge.rowHint') }}</div>
       </dl>
       <div class="mt-3">
         <p v-if="failed || recentFailed" class="py-6 text-sm text-seal" role="alert">

@@ -18,6 +18,8 @@ import { computed, reactive, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey, Group } from '@/types'
 import Icon from './Icon.vue'
+import CommunityLink from './CommunityLink.vue'
+import { useAdminContact } from '@/lib/contact'
 import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup } from '@/lib/hosted'
 import { checkCap, groupAskRange, isAskGroup, listPercent, listPercentTimes, priceText, rateUnits, samePrice } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
@@ -76,6 +78,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ submit: [value: KeyFormValue]; cancel: []; 'retry-rates': []; 'recheck-resale': [] }>()
 const { t } = useI18n()
+const needsAdmin = useAdminContact()
 
 const k = props.initial
 const uid = useId()
@@ -137,17 +140,11 @@ const rules: Record<'quota' | 'expires_in_days' | 'max_concurrency' | 'rate_limi
 const badFields = computed(() => (Object.keys(rules) as Array<keyof typeof rules>).filter((k) => !readNum(form[k], rules[k]).ok))
 
 /**
- * What a plan costs, in plain words. An ask plan: its owners' price range as percents of the list price
+ * What a plan costs, in plain words. An ask plan: its owners' price range as percents of the official price
  * ("号主定价：官方价的 3%–30%"); fixed and hosted plans keep their own wording (no percent).
  */
 function planPrice(g: Group): string {
-  if (isAskGroup(g)) {
-    const r = groupAskRange(g)
-    const lo = r && listPercent(r.min)
-    const hi = r && listPercent(r.max)
-    return lo && hi ? t('keys.market.planRange', { min: lo, max: hi }) : t('keys.market.askGroupRateNoRange')
-  }
-  if (isHostedGroup(g)) return groupRateText(g, props.rates, t)
+  if (isAskGroup(g) || isHostedGroup(g)) return groupRateText(g, props.rates, t)
   const r = groupRate(g, props.rates)
   // An unreadable rate is said as unknown, never as a number.
   return t('keys.planFixed', { rate: typeof r === 'number' && Number.isFinite(r) ? feeRate(r) : '—' })
@@ -186,7 +183,7 @@ const currentOtherRates = computed(() => {
   if (!currentOther.value || !g || g.id !== currentOther.value.id || (g.platform && !isAllowedPlatform(g.platform))) return ''
   return planModelRates(g)
 })
-/** The one-line help under the plans, only when some plan has a model multiple. */
+/** Some plan has a model multiple (else no plan line mentions one). */
 const anyModelRates = computed(() => !!currentOtherRates.value || props.groups.some((g) => planModelRates(g) !== ''))
 
 /* ---------- 最高价 (ask tiers) ---------- */
@@ -239,7 +236,9 @@ const capError = computed(() => {
   const r = askRange.value
   // The example is the plan's own maximum, never a number above it; without a range there is no example.
   if (c.problem === 'invalid' && !r) return t('keys.market.cap_invalidNoExample')
-  return t(`keys.market.cap_${c.problem}`, { min: priceText(r?.min), max: priceText(r?.max) })
+  // Below the minimum says what the server's refusal says (one text for both).
+  const key = c.problem === 'belowMin' ? 'keys.market.errors.MARKET_CAP_BELOW_MIN' : `keys.market.cap_${c.problem}`
+  return t(key, { min: priceText(r?.min), max: priceText(r?.max) })
 })
 /** The field as a percent of the list price ("= 官方价的 14%"); nothing for an empty, malformed or 0 value. */
 const capPercent = computed(() => (askGroup.value ? listPercent(capInput.value) : null))
@@ -471,8 +470,9 @@ function submit(): void {
           </span>
         </label>
       </div>
-      <p v-if="anyModelRates" class="mt-1.5 max-w-2xl text-xs text-ink-3" data-testid="key-model-rate-help">{{ t('keys.modelRateHelp') }}</p>
-      <p v-if="planMissing" class="mt-1.5 text-xs text-seal" role="alert" data-testid="key-plan-missing">{{ planMissingText }}</p>
+      <!-- A pre-discount example for owner-priced plans only: the final charge (user / account discounts) is in the usage detail. -->
+      <p v-if="askGroup && anyModelRates" class="mt-1.5 max-w-2xl text-xs text-ink-3" data-testid="key-model-rate-help">{{ t('keys.modelRateHelp') }}</p>
+      <p v-if="planMissing" class="mt-1.5 text-xs text-seal" role="alert" data-testid="key-plan-missing">{{ planMissingText }}<CommunityLink v-if="!groups.length" kind="admin" /></p>
     </fieldset>
 
     <div v-if="askGroup" data-testid="key-cap">
@@ -573,7 +573,7 @@ function submit(): void {
           <p v-if="exampleText" class="num mt-0.5 text-xs text-ink-3" data-testid="key-resale-example">{{ exampleText }}</p>
           <p v-if="resaleError" :id="`${uid}-resale-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-resale-error">{{ resaleError }}</p>
           <p v-else-if="resaleErrorShownInBlock" :id="`${uid}-resale-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error?.text }}</p>
-          <p v-if="resaleGroupError" class="mt-1 text-xs text-seal" role="alert" data-testid="key-resale-group-error">{{ t('keys.resale.groupUnsupported') }}</p>
+          <p v-if="resaleGroupError" class="mt-1 text-xs text-seal" role="alert" data-testid="key-resale-group-error">{{ t('keys.resale.errors.KEY_RESALE_GROUP_UNSUPPORTED') }}</p>
         </div>
         <div class="grid gap-4 sm:grid-cols-3">
           <label class="block">
@@ -606,17 +606,14 @@ function submit(): void {
           <label class="block">
             <span class="label">{{ t('keys.limit5h') }}</span>
             <input v-model.number="form.rate_limit_5h" :aria-invalid="badFields.includes('rate_limit_5h') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
-            <span v-if="resaleActive" class="mt-1 block text-xs text-ink-3" data-testid="key-limit-buyer">{{ t('keys.resale.buyerAmount') }}</span>
           </label>
           <label class="block">
             <span class="label">{{ t('keys.limit1d') }}</span>
             <input v-model.number="form.rate_limit_1d" :aria-invalid="badFields.includes('rate_limit_1d') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
-            <span v-if="resaleActive" class="mt-1 block text-xs text-ink-3" data-testid="key-limit-buyer">{{ t('keys.resale.buyerAmount') }}</span>
           </label>
           <label class="block">
             <span class="label">{{ t('keys.limit7d') }}</span>
             <input v-model.number="form.rate_limit_7d" :aria-invalid="badFields.includes('rate_limit_7d') ? 'true' : undefined" class="field num mt-1" type="number" min="0" step="0.01" placeholder="0" />
-            <span v-if="resaleActive" class="mt-1 block text-xs text-ink-3" data-testid="key-limit-buyer">{{ t('keys.resale.buyerAmount') }}</span>
           </label>
         </div>
         <div class="grid gap-4 sm:grid-cols-2">
@@ -634,7 +631,7 @@ function submit(): void {
     </div>
 
     <p v-if="badFields.length || badInput" class="text-sm text-seal" role="alert">{{ t('keys.invalidNumbers') }}</p>
-    <p v-if="error && (error.field === null || (resaleRefusalShown && !resaleErrorShownInBlock))" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
+    <p v-if="error && (error.field === null || (resaleRefusalShown && !resaleErrorShownInBlock))" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}<CommunityLink v-if="needsAdmin(error.text)" kind="admin" /></p>
     <p v-if="ratesBlock" class="text-sm" :class="ratesBlock === 'failed' ? 'text-seal' : 'text-ink-2'" :role="ratesBlock === 'failed' ? 'alert' : 'status'" data-testid="key-rates-state">
       {{ ratesBlock === 'failed' ? t('keys.ratesFailed') : t('keys.ratesLoading') }}
       <button v-if="ratesBlock === 'failed'" type="button" class="btn btn-quiet btn-sm" data-testid="key-rates-retry" @click="emit('retry-rates')">{{ t('common.retry') }}</button>

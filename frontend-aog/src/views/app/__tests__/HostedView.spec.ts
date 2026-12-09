@@ -122,7 +122,7 @@ describe('HostedView', () => {
 
   it('shows the explanatory note', async () => {
     const w = await mountView([current], {})
-    expect(w.find('[data-testid=hosted-note]').text()).toBe('这里是你名下的托管号：额度、用量和用途。其他用户的请求只显示用量，不显示其身份；标准价值按本站模型价格计算，仅供参考。')
+    expect(w.find('[data-testid=hosted-note]').text()).toBe('其他用户的请求只显示用量，不显示身份。标准价值按本站价格表计算。')
   })
 
   it('renders current accounts first and past ones in their own section', async () => {

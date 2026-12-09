@@ -207,7 +207,7 @@ describe('BillingView buy a redeem code', () => {
   const replayCases: Array<[RedeemPurchase['status'], string]> = [
     ['revoked', '这次购买已撤回，面额已退回余额。'],
     ['used', '这张码已被兑换。'],
-    ['unknown', '请联系客服核对']
+    ['unknown', '这笔购买需要人工核对。请联系站点管理员。']
   ]
   for (const [status, text] of replayCases) {
     it(`a replayed ${status} purchase is reported as such, without handing out the code`, async () => {

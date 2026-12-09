@@ -3,14 +3,17 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AuthFrame from '@/components/AuthFrame.vue'
+import CommunityLink from '@/components/CommunityLink.vue'
 import InviteHint from '@/components/InviteHint.vue'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage, isRejected, unknownOutcomeMessage } from '@/api/client'
 import { postLoginTarget } from '@/lib/redirect'
+import { useAdminContact } from '@/lib/contact'
 import { isSocialProvider, outcomeFromExchange, parseOAuthFragment, takeOAuthFragment, type OAuthCallbackResult } from '@/lib/oauth'
 import { authApi } from '@/api'
 
 const { t, te } = useI18n()
+const needsAdmin = useAdminContact()
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
@@ -167,7 +170,7 @@ async function submitInvite(): Promise<void> {
         <span class="label">{{ t('auth.twoFactorCode') }}</span>
         <input v-model="code" class="field num mt-1 tracking-[0.3em]" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus />
       </label>
-      <p v-if="formError" class="text-sm text-seal" role="alert">{{ formError }}</p>
+      <p v-if="formError" class="text-sm text-seal" role="alert">{{ formError }}<CommunityLink v-if="needsAdmin(formError)" kind="admin" /></p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || code.trim().length < 6">{{ t('auth.verify') }}</button>
     </form>
 
@@ -177,14 +180,14 @@ async function submitInvite(): Promise<void> {
         <input v-model="invite" class="field mt-1" autocomplete="off" required autofocus />
         <InviteHint />
       </label>
-      <p v-if="formError" class="text-sm text-seal" role="alert">{{ formError }}</p>
+      <p v-if="formError" class="text-sm text-seal" role="alert">{{ formError }}<CommunityLink v-if="needsAdmin(formError)" kind="admin" /></p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || !invite.trim()">
         {{ busy ? t('auth.creating') : t('auth.createAccount') }}
       </button>
       <p class="text-xs text-ink-3">{{ t('auth.oauthInviteExpiry') }}</p>
     </form>
 
-    <p v-else class="text-sm text-seal" role="alert">{{ errorText }}</p>
+    <p v-else class="text-sm text-seal" role="alert">{{ errorText }}<CommunityLink v-if="needsAdmin(errorText)" kind="admin" /></p>
 
     <p v-if="stage !== 'working'" class="mt-6 border-t border-rule-soft pt-4 text-sm text-ink-2">
       <RouterLink to="/login">{{ t('auth.backToSignIn') }}</RouterLink>

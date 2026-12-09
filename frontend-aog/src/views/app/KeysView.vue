@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import CommunityLink from '@/components/CommunityLink.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ConnectPanel from '@/components/ConnectPanel.vue'
 import Icon from '@/components/Icon.vue'
@@ -13,7 +14,7 @@ import { errorMessage, errorReason, isRejected, serverNow, writeErrorMessage, ty
 import { intlLocale } from '@/i18n'
 import { dateOnly, maskKey, money, moneySmart, shortTime } from '@/lib/format'
 import { allCurrentShared, groupLabel, groupRateText, isHostedGroup } from '@/lib/hosted'
-import { capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText, priceText } from '@/lib/market'
+import { askPercent, capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 import { modelRateShort } from '@/lib/modelRates'
 import { isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleRateText } from '@/lib/resale'
@@ -160,9 +161,9 @@ function keyOnAsk(k: ApiKey): boolean {
 function capText(k: ApiKey): { text: string; bad: boolean } {
   if (!k.market_max_rate) return { text: t('keys.market.capMissing'), bad: true }
   if (capBelowMin(k.market_max_rate, keyGroup(k))) {
-    return { text: t('keys.market.capTooLow', { cap: priceText(k.market_max_rate), min: priceText(groupAskRange(keyGroup(k))?.min) }), bad: true }
+    return { text: t('keys.market.capTooLow', { cap: askPercent(k.market_max_rate), min: askPercent(groupAskRange(keyGroup(k))?.min) }), bad: true }
   }
-  return { text: t('keys.market.capShown', { cap: priceText(k.market_max_rate) }), bad: false }
+  return { text: t('keys.market.capShown', { cap: askPercent(k.market_max_rate) }), bad: false }
 }
 
 /**
@@ -632,12 +633,12 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
       </button>
     </div>
     <!-- Why 新建 Key is disabled: no plan is offered (a failed read says so on its own line below). -->
-    <p v-if="!creating && !loading && !failed && !groups.length" class="mt-2 text-sm text-ink-2" data-testid="keys-no-groups">{{ t('keys.noGroups') }}</p>
+    <p v-if="!creating && !loading && !failed && !groups.length" class="mt-2 text-sm text-ink-2" data-testid="keys-no-groups">{{ t('keys.noGroups') }}<CommunityLink kind="admin" /></p>
 
     <div v-if="creating" class="rule-double mt-6 border-t border-rule-strong pb-6 pt-5">
       <h2 class="mb-4 text-md font-semibold">{{ t('keys.new') }}</h2>
       <p v-if="pendingCreate" class="mb-4 text-sm text-warn" role="status" data-testid="key-create-pending-warn">{{ t('keys.createPendingWarn') }}</p>
-      <p v-if="!loading && !groups.length && !createFormShown" class="text-sm text-ink-2">{{ t('keys.noGroups') }}</p>
+      <p v-if="!loading && !groups.length && !createFormShown" class="text-sm text-ink-2">{{ t('keys.noGroups') }}<CommunityLink kind="admin" /></p>
       <KeyForm
         v-else-if="createFormShown"
         :groups="groups"

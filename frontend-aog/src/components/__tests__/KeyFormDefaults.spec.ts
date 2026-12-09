@@ -6,6 +6,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { i18n } from '@/i18n'
 import KeyForm, { type KeyFormError, type KeyFormValue } from '../KeyForm.vue'
 import type { ApiKey, Group } from '@/types'
@@ -41,7 +42,8 @@ function mountForm(
       error: opts.error ?? null,
       userDiscount: opts.userDiscount
     },
-    global: { plugins: [i18n] },
+    // KeyForm sits in KeysView, which has the stores (the no-plan line links the help channel).
+    global: { plugins: [i18n, createPinia()] },
     attachTo: document.body
   })
 }
@@ -161,7 +163,7 @@ describe('最高价 when editing a key: never overwritten', () => {
 describe('default note above the button', () => {
   it('shown only while the default applies (ZH and EN wording; never "the most you pay")', async () => {
     const w = mountForm({ locale: 'zh' })
-    expect(note(w).text()).toBe('默认接受本套餐全部号主报价。新会话先试低价，有空位的较高报价也可能成交。你可以调低最高价。')
+    expect(note(w).text()).toBe('默认接受本套餐全部号主定价。新会话先试低价，有空位的较高定价也可能成交。你可以调低最高价。')
     await w.get('[data-testid=key-cap-input]').setValue('0.2')
     expect(note(w).exists()).toBe(false)
     const en = mountForm()
@@ -193,11 +195,11 @@ describe('percent of the list price beside the field', () => {
     }
     i18n.global.locale.value = 'en'
     await w.get('[data-testid=key-cap-input]').setValue('0.07')
-    expect(pct().text()).toBe('= 7% of list price')
+    expect(pct().text()).toBe('= 7% of the official price')
   })
 
-  it('the unit reads "× list price" / 「× 官方价」', () => {
-    expect(mountForm().get('[data-testid=key-cap]').text()).toContain('× list price')
+  it('the unit reads "× official price" / 「× 官方价」', () => {
+    expect(mountForm().get('[data-testid=key-cap]').text()).toContain('× official price')
     expect(mountForm({ locale: 'zh' }).get('[data-testid=key-cap]').text()).toContain('× 官方价')
   })
 })
@@ -246,13 +248,13 @@ describe('plan lines say what differs', () => {
     // Without a usable 最高价 there is no example (never "0%").
     await w.get('[data-testid=key-cap-input]').setValue('abc')
     expect(line(w, 'Max/Premium')).toBe('Max/Premium 号主定价：官方价的 3%–30% · Fable 按 2.5 倍计')
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('扣费 = 官方价 × 成交价 × 模型倍率。')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('折前示例：标准价 × 成交价 × 模型倍率（标准价按本站价格表计算）；最终扣费以用量明细为准。')
   })
 
   it('the multiple comes from the plan data, not from the plan name', async () => {
     const w = mountForm({ groups: [{ ...max, model_rate_multipliers: { 'claude-fable-*': 3 } } as Group, { ...pro, name: 'Max lookalike' } as Group] })
-    expect(line(w, 'Max/Premium')).toBe('Max/Premium Owner prices: 3%–30% of list price · Fable models count 3× (e.g. 30% → 90%)')
-    expect(line(w, 'Max lookalike')).toBe('Max lookalike Owner prices: 3%–30% of list price')
+    expect(line(w, 'Max/Premium')).toBe('Max/Premium Owner price: 3%–30% of the official price · Fable models count ×3 (e.g. 30% → 90%)')
+    expect(line(w, 'Max lookalike')).toBe('Max lookalike Owner price: 3%–30% of the official price')
   })
 
   it('the example says it leaves the user discount out when one applies', async () => {
@@ -294,16 +296,16 @@ describe('resale choice under 可选限制', () => {
     expect(limitsVisible(w)).toBe(true)
     expect(w.get('[data-testid=key-more]').attributes('aria-expanded')).toBe('true')
     // The missing multiple is said at once.
-    expect(w.get('[data-testid=key-resale-error]').text()).toBe('Enter the resale multiple, e.g. 0.3.')
+    expect(w.get('[data-testid=key-resale-error]').text()).toBe('Enter a resale price, e.g. 0.3.')
     expect(submitBtn(w).disabled).toBe(true)
-    expect(w.get('[data-testid=key-resale]').text()).toContain('× list price')
+    expect(w.get('[data-testid=key-resale]').text()).toContain('× standard price')
   })
 
   it('editing a resale key: the section is open with the resale block shown', () => {
     const w = mountForm({ initial: key({ resale_rate: '0.3000' }), resaleEnabled: true })
     expect(limitsVisible(w)).toBe(true)
     expect(w.get('[data-testid=key-resale]').isVisible()).toBe(true)
-    expect(w.get('[data-testid=key-resale-mode]').text()).toBe('For resale · 0.3×')
+    expect(w.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price: standard price ×0.3')
   })
 
   it('a resale plan that can no longer apply keeps the section open with the block, and blocks the save', async () => {
@@ -452,7 +454,7 @@ describe('independent review fixes', () => {
     expect(w.get('[data-testid=key-resale-blocked]').text()).toContain('请先重新选择套餐；这个 Key 仍按转卖创建。')
     expect(await submit(w)).toBeUndefined()
     await w.setProps({ groups: [] })
-    expect(w.get('[data-testid=key-plan-missing]').text()).toBe('当前没有可用的套餐，请联系管理员。')
+    expect(w.get('[data-testid=key-plan-missing]').text()).toBe('当前没有可用的套餐。请联系站点管理员。')
     expect(submitBtn(w).disabled).toBe(true)
     await w.setProps({ groups: [pro, max] })
     expect(w.find('[data-testid=key-plan-missing]').exists()).toBe(false)
@@ -509,7 +511,7 @@ describe('confirm-round fixes', () => {
     expect(submitBtn(w).disabled).toBe(false)
     expect(await submit(w)).toMatchObject({ name: 'renamed', group_id: null, market_max_rate: null })
     const n = mountForm({ groups: [], locale: 'zh' })
-    expect(n.get('[data-testid=key-plan-missing]').text()).toBe('当前没有可用的套餐，请联系管理员。')
+    expect(n.get('[data-testid=key-plan-missing]').text()).toBe('当前没有可用的套餐。请联系站点管理员。')
     expect(await submit(n)).toBeUndefined()
   })
 

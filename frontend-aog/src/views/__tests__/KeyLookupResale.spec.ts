@@ -76,8 +76,8 @@ describe('KeyLookupView resale keys', () => {
     expect(w.get('[data-testid=lookup-remaining]').text()).toBe('$6.00')
     expect(w.get('[data-testid=lookup-total-line]').text()).toBe('$4.00 of $10.00 used · $6.00 left')
     expect(w.get('[data-testid=lookup-range-amount]').text()).toBe('$1.2345')
-    expect(w.text()).toContain('Total limit left')
-    expect(w.text()).toContain('Amount in range')
+    expect(w.text()).toContain('Spending limit left')
+    expect(w.text()).toContain('Amount')
     const windows = w.findAll('[data-testid=lookup-windows] li').map((li) => li.text())
     expect(windows[0]).toContain('5-hour')
     expect(windows[0]).toContain('$0.50 of $2.00 used · $1.50 left')
@@ -89,7 +89,7 @@ describe('KeyLookupView resale keys', () => {
 
   it('without a total limit says so (never $0)', async () => {
     const w = await lookup(resale({ key_limits: { configured: false }, quota: undefined, remaining: undefined }))
-    expect(w.get('[data-testid=lookup-remaining]').text()).toBe('No total limit set')
+    expect(w.get('[data-testid=lookup-remaining]').text()).toBe('No spending limit set')
     expect(w.find('[data-testid=lookup-total-line]').exists()).toBe(false)
     expect(w.find('[data-testid=lookup-windows]').exists()).toBe(false)
     const zh = await lookup(resale({ key_limits: { configured: false } }), 'zh')
@@ -146,7 +146,7 @@ describe('KeyLookupView resale keys', () => {
     expect(zh.get('[data-testid=lookup-lead]').text()).toBe('查看这个 Key 的用量和额度。')
     zh.unmount()
     const normal = await lookup({ isValid: true, status: 'active', mode: 'unrestricted', billing: { type: 'wallet', balance: 1, balance_visible: true } })
-    expect(normal.get('[data-testid=lookup-lead]').text()).toBe('No sign-in needed. Paste an API key to see its balance and recent calls.')
+    expect(normal.get('[data-testid=lookup-lead]').text()).toBe('No sign-in needed. Paste an API key to see its balance and recent requests.')
   })
 
   it('never shows balance, billing, plan or hosting text, even when the answer carries such fields', async () => {
@@ -181,20 +181,20 @@ describe('KeyLookupView resale keys', () => {
     expect(w.get('[data-testid=lookup-range-amount]').text()).toBe('—')
     expect(w.get('[data-testid=lookup-models-unknown]').text()).toBe('—')
     expect(w.get('[data-testid=lookup-records-unknown]').text()).toBe('—')
-    expect(w.text()).not.toContain('No calls in this period.')
-    expect(w.text()).not.toContain('No total limit set')
+    expect(w.text()).not.toContain('No requests in this period.')
+    expect(w.text()).not.toContain('No spending limit set')
     expect(w.text()).not.toContain('$5')
   })
 
-  it('"No total limit set" only when the answer says so; {} or configured missing stays unknown', async () => {
+  it('"No spending limit set" only when the answer says so; {} or configured missing stays unknown', async () => {
     const win = [{ window: '5h', limit: 2, used: 0, remaining: 2 }]
     const cases: [unknown, string][] = [
       [{}, '—'],
       [{ windows: win }, '—'],
       [{ configured: true }, '—'],
       [{ configured: true, windows: [] }, '—'],
-      [{ configured: false }, 'No total limit set'],
-      [{ configured: true, windows: win }, 'No total limit set'],
+      [{ configured: false }, 'No spending limit set'],
+      [{ configured: true, windows: win }, 'No spending limit set'],
       [{ configured: true, total: { limit: 10, used: 1, remaining: 9 } }, '$9.00']
     ]
     for (const [key_limits, want] of cases) {
@@ -204,11 +204,11 @@ describe('KeyLookupView resale keys', () => {
     }
   })
 
-  it('key_limits without a total (explicitly none) says "No total limit set"; empty lists show the empty state', async () => {
+  it('key_limits without a total (explicitly none) says "No spending limit set"; empty lists show the empty state', async () => {
     const w = await lookup(resale({ key_limits: { configured: false }, model_stats: [], recent_usage: { records: [] } }))
-    expect(w.get('[data-testid=lookup-remaining]').text()).toBe('No total limit set')
-    expect(w.get('[data-testid=lookup-models-empty]').text()).toBe('No calls in this period.')
-    expect(w.get('[data-testid=lookup-records-empty]').text()).toBe('No calls in this period.')
+    expect(w.get('[data-testid=lookup-remaining]').text()).toBe('No spending limit set')
+    expect(w.get('[data-testid=lookup-models-empty]').text()).toBe('No requests in this period.')
+    expect(w.get('[data-testid=lookup-records-empty]').text()).toBe('No requests in this period.')
     expect(w.find('[data-testid=lookup-models-unknown]').exists()).toBe(false)
     expect(w.find('[data-testid=lookup-records-unknown]').exists()).toBe(false)
   })

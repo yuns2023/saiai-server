@@ -144,7 +144,7 @@ function go(p: number): void {
 <template>
   <section aria-labelledby="usage-title">
     <h1 id="usage-title" class="text-lg font-semibold tracking-tight">{{ t('usage.title') }}</h1>
-    <p class="mt-1 text-sm text-ink-2">{{ t('usage.lead') }}</p>
+    <p class="mt-1 text-sm text-ink-2">{{ t('charge.rowHint') }}</p>
 
     <!-- Filters -->
     <div class="mt-6 flex flex-wrap items-end gap-x-6 gap-y-3">

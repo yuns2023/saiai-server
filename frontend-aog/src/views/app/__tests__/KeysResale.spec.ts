@@ -118,9 +118,9 @@ describe('KeysView resale: create', () => {
     expect(api.create).not.toHaveBeenCalled()
     expect(form.get('[data-testid=key-resale-error]').text()).toBe('At most 4 decimal places.')
     await form.get('[data-testid=key-resale-input]').setValue('12')
-    expect(form.get('[data-testid=key-resale-error]').text()).toBe('The multiple must be from 0.0001 to 10.')
+    expect(form.get('[data-testid=key-resale-error]').text()).toBe('The resale price must be from 0.0001 to 10.')
     await form.get('[data-testid=key-resale-input]').setValue('')
-    expect(form.get('[data-testid=key-resale-error]').text()).toBe('Enter the resale multiple, e.g. 0.3.')
+    expect(form.get('[data-testid=key-resale-error]').text()).toBe('Enter a resale price, e.g. 0.3.')
   })
 
   it('switch off (false or absent on an older server): no choice, nothing sent', async () => {
@@ -204,7 +204,7 @@ describe('KeysView resale: create', () => {
     expect(form.findAll('[data-testid=key-limit-buyer]')).toHaveLength(0)
     await pickResale(form, '0.3')
     expect(form.get('[data-testid=key-resale-help]').text()).toBe(
-      "The buyer's amount = site standard price × model multiple × this multiple. They see only that amount: never your balance or your own price. We don't handle payment between you and the buyer. To end a handover, disable the key."
+      "The buyer's amount = standard price × model multiplier × resale price. They see only that amount: never your balance or your matched price. We don't handle payment between you and the buyer. To end a handover, disable the key."
     )
     expect(form.get('[data-testid=key-resale-example]').text()).toBe('e.g. $100 at standard price → $30 (Fable models: $75)')
     await pickGroup(form, 6)
@@ -212,8 +212,9 @@ describe('KeysView resale: create', () => {
     await form.get('[data-testid=key-resale-input]').setValue('abc')
     expect(form.find('[data-testid=key-resale-example]').exists()).toBe(false)
     const labels = form.findAll('[data-testid=key-limit-buyer]')
-    expect(labels).toHaveLength(4)
-    expect(labels.every((l) => l.text() === 'This limit counts the amount shown to the buyer.')).toBe(true)
+    // Said once, under the spending limit, for all four limits.
+    expect(labels).toHaveLength(1)
+    expect(labels[0].text()).toBe('The spending limit and the limits count the amount shown to the buyer.')
   })
 
   it('choosing resale opens the limits with the total-limit advice; "Use it myself" does not force them open; advice does not block', async () => {
@@ -226,7 +227,7 @@ describe('KeysView resale: create', () => {
     expect(form.find('[data-testid=key-resale-cap-hint]').exists()).toBe(false)
     await pickResale(form, '0.3')
     expect(limits()).toBe(true)
-    expect(form.get('[data-testid=key-resale-cap-hint]').text()).toBe('Set a total limit: without one, the holder can spend until your balance runs out.')
+    expect(form.get('[data-testid=key-resale-cap-hint]').text()).toBe('Set a spending limit: without one, the holder can spend until your balance runs out.')
     // Advice only: create without a total limit still goes through.
     await submit(form)
     expect(api.create.mock.calls[0][0]).toStrictEqual({ name: 'My key', group_id: 4, resale_rate: '0.3' })
@@ -252,10 +253,10 @@ describe('KeysView resale: create', () => {
     expect(form.get('[data-testid=key-mode]').text()).toContain('转卖或转交给别人')
     await pickResale(form, '0.3')
     expect(form.get('[data-testid=key-resale-help]').text()).toBe(
-      '对方看到的金额 = 本站标准价 × 模型倍数 × 这个倍数。对方只看到这个金额，看不到你的余额和你的成交价。你们之间的收款我们不参与。结束转交请停用这个 Key。'
+      '对方看到的金额 = 标准价 × 模型倍率 × 转卖价。对方只看到这个金额，看不到你的余额和你的成交价。你们之间的收款我们不参与。结束转交请停用这个 Key。'
     )
     expect(form.get('[data-testid=key-resale-example]').text()).toBe('例：标准价 $100 → $30（Fable 系列：$75）')
-    expect(form.get('[data-testid=key-limit-buyer]').text()).toBe('这个额度按对方看到的金额计。')
+    expect(form.get('[data-testid=key-limit-buyer]').text()).toBe('总额度和限额都按对方看到的金额计。')
   })
 
   it('the request uses the values as submitted, even if the form changes while it is in flight', async () => {
@@ -276,7 +277,7 @@ describe('KeysView resale: create', () => {
 
 describe('KeysView resale: server refusals', () => {
   const cases: [string, string][] = [
-    ['KEY_RESALE_RATE_INVALID', 'Invalid resale multiple: enter a number from 0.0001 to 10 with at most 4 decimal places.'],
+    ['KEY_RESALE_RATE_INVALID', 'Invalid resale price: enter a number from 0.0001 to 10 with at most 4 decimal places.'],
     ['KEY_RESALE_GROUP_UNSUPPORTED', 'A key for resale cannot use a subscription plan. Pick another plan.'],
     ['KEY_RESALE_MODE_IMMUTABLE', "A key's mode is fixed when it is created. To end a handover, disable the key; for a new buyer, create a new key."]
   ]
@@ -343,7 +344,7 @@ describe('KeysView resale: server refusals', () => {
     api.list.mockResolvedValueOnce({ items: [created], page: 1, pages: 1, total: 1 })
     await submit(form)
     expect(api.list).toHaveBeenCalledTimes(2)
-    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale 0.3×')
+    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price: standard price ×0.3')
   })
 
   it('plan reads after two refusals finishing out of order: the older answer does not overwrite the newer', async () => {
@@ -389,7 +390,7 @@ describe('KeysView resale: edit', () => {
     const { w } = await mountKeys({ items: [key({ resale_rate: '0.3000' })] })
     const form = await openEdit(w)
     expect(form.find('[data-testid=key-mode]').exists()).toBe(false)
-    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · 0.3×')
+    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price: standard price ×0.3')
     expect(form.get('[data-testid=key-resale-change-note]').text()).toBe('Requests accepted after the new price takes effect use it; past records keep their price.')
     expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.3')
     // Retyping the same value (another spelling) is not a change.
@@ -406,7 +407,7 @@ describe('KeysView resale: edit', () => {
     await form.get('[data-testid=key-resale-input]').setValue('0.45')
     await submit(form)
     expect(api.update.mock.calls[0][1].resale_rate).toBe('0.45')
-    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale 0.45×')
+    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price: standard price ×0.45')
   })
 
   it('an emptied multiple is refused in the form (never sent as null)', async () => {
@@ -415,7 +416,7 @@ describe('KeysView resale: edit', () => {
     await form.get('[data-testid=key-resale-input]').setValue('')
     await submit(form)
     expect(api.update).not.toHaveBeenCalled()
-    expect(form.get('[data-testid=key-resale-error]').text()).toBe('Enter the resale multiple, e.g. 0.3.')
+    expect(form.get('[data-testid=key-resale-error]').text()).toBe('Enter a resale price, e.g. 0.3.')
   })
 
   it('a resale key cannot be moved to a subscription plan in the form', async () => {
@@ -468,7 +469,7 @@ describe('KeysView resale: edit', () => {
     await form.get('[data-testid=key-resale-input]').setValue('0.5')
     api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
     await submit(form)
-    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale 0.5×')
+    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price: standard price ×0.5')
   })
 
   it('after an unanswered change and a read showing the new price, typing the old price back is sent (compared with the stored price)', async () => {
@@ -479,7 +480,7 @@ describe('KeysView resale: edit', () => {
     api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
     await submit(form)
     // The form is still open; it now shows and compares with what the server has.
-    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · 0.5×')
+    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price: standard price ×0.5')
     expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.5')
     await form.get('[data-testid=key-resale-input]').setValue('0.3')
     api.update.mockResolvedValueOnce(key({ resale_rate: '0.3000' }))
@@ -496,7 +497,7 @@ describe('KeysView resale: edit', () => {
     api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
     await submit(form)
     expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.5')
-    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · 0.5×')
+    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price: standard price ×0.5')
     await form.get('[data-testid=key-name]').setValue('renamed')
     api.update.mockResolvedValueOnce(key({ name: 'renamed', resale_rate: '0.5000' }))
     await submit(form)
@@ -543,7 +544,7 @@ describe('KeysView resale: edit', () => {
     old.resolve({ items: [key({ resale_rate: '0.3000' })], page: 1, pages: 1, total: 1 })
     await pending
     await flushPromises()
-    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale 0.45×')
+    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price: standard price ×0.45')
   })
 })
 
@@ -551,10 +552,10 @@ describe('KeysView resale: row meta', () => {
   it('resale keys say their multiple; normal keys say nothing (EN and ZH)', async () => {
     const items = [key({ id: 1, name: 'a', resale_rate: '0.3000' }), key({ id: 2, name: 'b', resale_rate: null }), key({ id: 3, name: 'c', resale_rate: '1.2500' })]
     const { w } = await mountKeys({ items })
-    expect(w.findAll('[data-testid=key-resale-meta]').map((x) => x.text())).toEqual(['Resale 0.3×', 'Resale 1.25×'])
+    expect(w.findAll('[data-testid=key-resale-meta]').map((x) => x.text())).toEqual(['Resale price: standard price ×0.3', 'Resale price: standard price ×1.25'])
     w.unmount()
     const zh = await mountKeys({ items, locale: 'zh' })
-    expect(zh.w.findAll('[data-testid=key-resale-meta]').map((x) => x.text())).toEqual(['转卖 0.3×', '转卖 1.25×'])
+    expect(zh.w.findAll('[data-testid=key-resale-meta]').map((x) => x.text())).toEqual(['转卖价：标准价 ×0.3', '转卖价：标准价 ×1.25'])
   })
 
   it('the used / cap text of a resale key says it is in buyer amounts; normal keys unchanged (EN and ZH)', async () => {
@@ -571,6 +572,6 @@ describe('KeysView resale: row meta', () => {
     const { w } = await mountKeys({ items: [key({ resale_rate: '0.3000' })] })
     expect(w.get('[data-testid=key-group-name]').text()).toBe('Max')
     expect(w.get('[data-testid=key-model-rate]').text()).toBe('Fable 2.5×')
-    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale 0.3×')
+    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price: standard price ×0.3')
   })
 })

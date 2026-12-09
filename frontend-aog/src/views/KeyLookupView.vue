@@ -100,12 +100,36 @@ const hostedView = computed(() => {
   return fee > 0 ? { free: false, text: t('lookup.hostedFee', { rate: feeRate(fee) }) } : { free: true, text: t('keys.hostedFree') }
 })
 
+/** The two fixed Chinese planName labels the server sends (gateway_handler attachUsageBillingDetails). */
+const SERVER_PLAN_WALLET = '钱包余额'
+const SERVER_PLAN_HOSTED = '自有账号托管'
+
+/** A trimmed string, '' for anything else (absent, number, object). */
+function text(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : ''
+}
+
+/**
+ * The plan in the page's language. A hosted key (usage_basis standard_reference, or the server's fixed hosted
+ * label) and a wallet key (the server's fixed wallet label, or no name at all on a wallet key) are named in the
+ * page's language. "wallet" alone says only how the key pays (a hosting fee is paid from the wallet too), so any
+ * other server name is kept, as is a subscription plan's own name (the name the keys page shows).
+ */
+function planLabel(r: LookupResult): string {
+  const name = text(r.planName)
+  if (r.billing_mode === 'subscription' || r.billing?.type === 'subscription') return name || text(r.billing?.plan_name)
+  if (r.usage_basis === 'standard_reference' || name === SERVER_PLAN_HOSTED) return t('lookup.planHosted')
+  if (name === SERVER_PLAN_WALLET) return t('lookup.planWallet')
+  if (!name && (r.billing_mode === 'balance' || r.billing?.type === 'wallet')) return t('lookup.planWallet')
+  return name
+}
+
 /** Plan line under the totals; skipped when the billing cell already says "not charged". */
 const planText = computed(() => {
   const r = result.value
   if (!r) return ''
   if (r.billing?.charge_exempt && !r.quota) return ''
-  return hostedView.value?.text ?? r.planName ?? ''
+  return hostedView.value?.text ?? planLabel(r)
 })
 
 /** Which pot the remaining number belongs to. */

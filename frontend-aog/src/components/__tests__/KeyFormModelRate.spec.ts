@@ -53,8 +53,8 @@ describe('KeyForm model multiples', () => {
     i18n.global.locale.value = 'en'
     const w = mount(KeyForm, { props: { groups: [pro, max, ultra, legacy], rates: {} }, global: { plugins: [i18n] } })
     // Pro (the first plan) is picked; a worked example appears only on the picked plan.
-    expect(options(w)).toEqual({ Pro: '', Max: 'Fable models count 2.5×', Ultra: 'Fable models count 2.5× · Opus models count 1.5×', Legacy: '' })
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('Charge = list price × matched price × model multiplier.')
+    expect(options(w)).toEqual({ Pro: '', Max: 'Fable models count ×2.5', Ultra: 'Fable models count ×2.5 · Opus models count ×1.5', Legacy: '' })
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe("Before discounts: standard price × matched price × model multiplier (the standard price comes from this site's price table). The final charge is in the usage details.")
     expect(w.text()).not.toContain('1×')
   })
 
@@ -63,7 +63,7 @@ describe('KeyForm model multiples', () => {
     const w = mount(KeyForm, { props: { groups: [max], rates: {} }, global: { plugins: [i18n] } })
     // The picked plan's line carries the example from the 最高价 in the field (prefilled with the plan maximum).
     expect(w.get('[data-testid=key-plan-model-rate]').text()).toBe('Fable 按 2.5 倍计（例：30% → 75%）')
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('扣费 = 官方价 × 成交价 × 模型倍率。')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('折前示例：标准价 × 成交价 × 模型倍率（标准价按本站价格表计算）；最终扣费以用量明细为准。')
   })
 
   it('no help line when no plan has a multiple (or the server does not say)', () => {
@@ -73,10 +73,19 @@ describe('KeyForm model multiples', () => {
     expect(w.find('[data-testid=key-model-rate-help]').exists()).toBe(false)
   })
 
+  it('the pre-discount example shows only while an owner-priced plan is picked', async () => {
+    i18n.global.locale.value = 'en'
+    const fixed = { id: 13, name: 'Fixed', platform: 'anthropic', rate_multiplier: 0.8, model_rate_multipliers: { 'claude-fable-*': 2.5 } } as unknown as Group
+    const w = mount(KeyForm, { props: { groups: [fixed, max], rates: {} }, global: { plugins: [i18n] } })
+    expect(w.find('[data-testid=key-model-rate-help]').exists()).toBe(false)
+    await w.get('input[type=radio][value="10"]').setValue(true)
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toContain('Before discounts')
+  })
+
   it("a key kept on a plan off the list shows that plan's multiples from the key's group", () => {
     i18n.global.locale.value = 'en'
     const w = mount(KeyForm, { props: { groups: [pro], rates: {}, initial: key() }, global: { plugins: [i18n] } })
-    expect(options(w)).toEqual({ Max: 'Fable models count 2.5× (e.g. 10% → 25%)', Pro: '' })
+    expect(options(w)).toEqual({ Max: 'Fable models count ×2.5 (e.g. 10% → 25%)', Pro: '' })
   })
 
   it('a key kept on another platform\'s plan (named neutrally) lists no multiples', () => {
@@ -163,7 +172,7 @@ describe('Keys list model multiples', () => {
 })
 
 describe('ChargeTable model rate (EN)', () => {
-  it('a Fable line itemises "Model rate ×2.5"; a 1× line has no model rate', async () => {
+  it('a Fable line itemises "Model multiplier ×2.5"; a 1× line has no model multiplier', async () => {
     i18n.global.locale.value = 'en'
     const base = {
       user_id: 1, api_key_id: 1, request_id: 'r', group_id: 10, subscription_id: null,
@@ -177,7 +186,7 @@ describe('ChargeTable model rate (EN)', () => {
       { ...base, id: 2, model: 'claude-opus-4-7', model_rate_multiplier: 1, actual_cost: 0.00045 }
     ] as unknown as UsageLog[]
     const w = mount(ChargeTable, { props: { rows }, global: { plugins: [i18n] } })
-    const modelRate = () => w.findAll('dl > div').find((d) => d.find('dt').exists() && d.find('dt').text() === 'Model rate')
+    const modelRate = () => w.findAll('dl > div').find((d) => d.find('dt').exists() && d.find('dt').text() === 'Model multiplier')
     await w.findAll('tbody tr')[0].trigger('click')
     expect(modelRate()?.find('dd').text()).toBe('×2.5')
     await w.findAll('tbody tr')[0].trigger('click')

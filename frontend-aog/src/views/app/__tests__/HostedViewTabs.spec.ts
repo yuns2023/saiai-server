@@ -149,7 +149,7 @@ describe('HostedView tabs', () => {
   describe('which tab, and what loads', () => {
     it('an owner lands on 我的号; hidden tabs read nothing until shown', async () => {
       const w = await mountView({ onboard: true })
-      expect(tabNames(w)).toEqual(['我的号', '收益', '调用记录', '添加新号'])
+      expect(tabNames(w)).toEqual(['我的号', '收益', '请求记录', '添加新号'])
       expect(selectedTab(w)).toBe('我的号')
       expect(w.find('[data-testid=hosted-account-8]').exists()).toBe(true)
       // Not shown: no calls, no table by day, no ledger, no form.
@@ -159,7 +159,7 @@ describe('HostedView tabs', () => {
 
       await w.get('[data-testid=hosted-tab-usage]').trigger('click')
       await flushPromises()
-      expect(selectedTab(w)).toBe('调用记录')
+      expect(selectedTab(w)).toBe('请求记录')
       expect(hosted.listOwnedAccountUsage).toHaveBeenCalledTimes(1)
       expect(router.currentRoute.value.query).toEqual({ tab: 'usage', account: '8' })
       // The cards (and their timers) are gone while another tab is shown.
@@ -190,7 +190,7 @@ describe('HostedView tabs', () => {
       w.unmount()
 
       const u = await mountView({ accounts: [account(), past], query: { account: '5' } })
-      expect(selectedTab(u)).toBe('调用记录')
+      expect(selectedTab(u)).toBe('请求记录')
       expect((u.get('[data-testid=hosted-usage-account]').element as HTMLSelectElement).value).toBe('5')
       expect(hosted.listOwnedAccountUsage.mock.calls.at(-1)?.[0]).toBe(5)
       // The list: current first, past ones marked.
@@ -202,7 +202,7 @@ describe('HostedView tabs', () => {
       expect(selectedTab(w)).toBe('我的号')
       w.unmount()
       const u = await mountView({ query: { tab: 'usage', account: '999' } })
-      expect(selectedTab(u)).toBe('调用记录')
+      expect(selectedTab(u)).toBe('请求记录')
       expect(hosted.listOwnedAccountUsage.mock.calls.at(-1)?.[0]).toBe(8)
       u.unmount()
       // 添加新号 asked for while self-onboarding is off and there is no application: the default instead.
@@ -216,7 +216,7 @@ describe('HostedView tabs', () => {
       await openMore(w, 9)
       await w.get('[data-testid=hosted-view-usage-9]').trigger('click')
       await flushPromises()
-      expect(selectedTab(w)).toBe('调用记录')
+      expect(selectedTab(w)).toBe('请求记录')
       expect(hosted.listOwnedAccountUsage.mock.calls.at(-1)?.[0]).toBe(9)
       expect(router.currentRoute.value.query).toEqual({ tab: 'usage', account: '9' })
       router.back()
@@ -299,11 +299,11 @@ describe('HostedView tabs', () => {
     it('the price says its unit, my share from the server and its allowed range; the rank of that price', async () => {
       const w = await mountView()
       const block = w.get('[data-testid=market-8]')
-      expect(block.get('[data-testid=market-ask-current]').text()).toContain('当前卖价 0.04 × 标准价 · 你实得 80%（按当前费率预计）')
-      expect(block.get('[data-testid=market-ask-current-range]').text()).toContain('区间 0.03–0.30，步长 0.01')
+      expect(block.get('[data-testid=market-ask-current]').text()).toContain('当前卖价 官方价的 4% · 你实得 80%（按当前费率预计）')
+      expect(block.get('[data-testid=market-ask-current-range]').text()).toContain('区间：官方价的 3%–30%')
       expect(block.get('[data-testid=market-rank]').text()).toBe('价格排名：第 2 / 共 7（1 为最便宜）')
-      expect(block.get('[data-testid=market-rank]').attributes('title')).toContain('不代表实际接单顺序')
-      expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Pro/Standard · 账号类型：未标注')
+      expect(block.get('[data-testid=market-rank]').attributes('title')).toContain('不代表实际分配请求的顺序')
+      expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Pro/Standard · 订阅类型：未标注')
     })
 
     it('改价 reads the listing first (fresh rank) and shows what $1 of standard usage pays me as I type', async () => {

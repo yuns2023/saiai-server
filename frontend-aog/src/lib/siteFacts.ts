@@ -31,10 +31,13 @@ export const ASK_MAX_PERCENT = 30
 export const PRICE_EXAMPLE_LIST_USD = 100
 
 /**
- * Model multiplier for Fable models on the tiers that serve them (groups'
- * model_rate_multipliers {"claude-fable-*": 2.5} since 2026-12-05). The
- * logged-in pages show the live value from the group; this is for the
- * signed-out landing page only.
+ * Model multiplier for Fable models (groups' model_rate_multipliers
+ * {"claude-fable-*": 2.5}; on all three buyer tiers, Pro/Standard, Max/Premium
+ * and Ultra, checked in the production database 2026-12-08). No public endpoint
+ * the signed-out landing page reads carries per-plan multipliers, so this is
+ * the single source there, and the landing text names no plan: a plan list
+ * typed into the copy would drift from the groups. The logged-in pages show
+ * the live value from each group.
  */
 export const FABLE_RATE_MULTIPLIER = 2.5
 
@@ -46,4 +49,4 @@ export const FABLE_RATE_MULTIPLIER = 2.5
 export const PAYOUT_MIN_USD = 10
 
 /** Date the public Terms were last revised (ISO, shown as-is). */
-export const TERMS_LAST_UPDATED = '2026-12-06'
+export const TERMS_LAST_UPDATED = '2026-12-09'

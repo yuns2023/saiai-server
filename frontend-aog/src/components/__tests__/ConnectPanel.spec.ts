@@ -87,7 +87,7 @@ describe('ConnectPanel', () => {
     await w.vm.$nextTick()
     expect(w.find('[data-testid=connect-install]').exists()).toBe(false)
     expect(w.find('[data-testid=connect-no-oneline]').exists()).toBe(true)
-    expect(w.find('[data-testid=connect-no-oneline]').text()).toBe('本站的 API 地址配置有误，暂时无法生成一键命令，请联系管理员。')
+    expect(w.find('[data-testid=connect-no-oneline]').text()).toBe('本站的 API 地址配置有误，暂时无法生成一键命令。请联系站点管理员。')
     expect(w.find('[data-testid=connect-manual]').exists()).toBe(false)
     expect(w.text()).not.toContain('ANTHROPIC_')
   })

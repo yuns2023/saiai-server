@@ -166,7 +166,7 @@ describe('BillingView stablecoin config: loading / failed / off', () => {
     const w = await mountView()
     const err = w.find('[data-testid=crypto-config-error]')
     expect(err.exists()).toBe(true)
-    expect(err.text()).toContain('没能读取稳定币充值设置')
+    expect(err.text()).toContain('没能读取 USDT 充值设置')
     expect(w.text()).not.toContain('本站暂未开通在线支付')
     expect(w.find('[data-testid=crypto-submit]').exists()).toBe(false)
     crypto.config.mockResolvedValueOnce(enabledCrypto)

@@ -489,7 +489,7 @@ describe('HostedOnboard', () => {
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('form').trigger('submit')
     await flushPromises()
-    expect(w.get('[data-testid=onboard-error]').text()).toContain('该 Claude 号已在托管中或审核中，请联系管理员')
+    expect(w.get('[data-testid=onboard-error]').text()).toContain('这个 Claude 号已在托管中或审核中。请联系站点管理员。')
   })
 
   it('never shows the server message text for an unknown failure', async () => {
@@ -502,7 +502,7 @@ describe('HostedOnboard', () => {
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(w.get('[data-testid=onboard-error]').text()).not.toContain('10.1.2.3')
-    expect(w.get('[data-testid=onboard-error]').text()).toContain('操作失败')
+    expect(w.get('[data-testid=onboard-error]').text()).toContain('没有成功，请再试一次。')
     // A 5xx without a code may have stored the application: an unconfirmed receipt, never the server text.
     await generate(w)
     hosted.submitApplication.mockRejectedValue({ status: 500, message: 'dial tcp 10.1.2.3:1080: refused' })
@@ -549,7 +549,7 @@ describe('HostedOnboard', () => {
     }
     await fillAndSubmit(w, null)
     expect(hosted.submitApplication).not.toHaveBeenCalled()
-    expect(w.get('[data-testid=onboard-kind-error]').text()).toBe('请选择账号类型。')
+    expect(w.get('[data-testid=onboard-kind-error]').text()).toBe('请选择订阅类型。')
     expect(code(w).value).toBe('abc#xyz')
     await pickKind(w, 'team_premium')
     hosted.submitApplication.mockResolvedValue(APP)

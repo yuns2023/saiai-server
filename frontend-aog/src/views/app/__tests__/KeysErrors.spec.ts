@@ -93,9 +93,9 @@ describe('KeysView: expired keys', () => {
     ])
     const tags = (id: number) => w.findAll('li').filter((li) => li.find(`[data-testid=key-connect-${id}]`).exists())[0].findAll('.tag').map((t) => t.text())
     expect(tags(1)).toEqual(['已过期'])
-    expect(tags(2)).toEqual(['已过期', '停用'])
+    expect(tags(2)).toEqual(['已过期', '已停用'])
     expect(tags(3)).toEqual(['额度用完'])
-    expect(tags(4)).toEqual(['启用'])
+    expect(tags(4)).toEqual(['可用'])
     // An expired key cannot be set up: 接入 is off, and why is said next to it (also as its title), before any click.
     const connect1 = w.get('[data-testid=key-connect-1]')
     expect(connect1.attributes('disabled')).toBeDefined()
@@ -129,12 +129,12 @@ describe('KeysView: expired keys', () => {
       const soon = key(1, { expires_at: '2026-12-08T10:05:00Z', expired: false })
       const w = await mountKeys([soon])
       const tags = () => w.findAll('.tag').map((t) => t.text())
-      expect(tags()).toEqual(['启用'])
+      expect(tags()).toEqual(['可用'])
       const reads = api.list.mock.calls.length
       // Just before the expiry by server time: unchanged, no read.
       vi.advanceTimersByTime(5 * 60 * 1000 - 2000)
       await flushPromises()
-      expect(tags()).toEqual(['启用'])
+      expect(tags()).toEqual(['可用'])
       expect(api.list.mock.calls.length).toBe(reads)
       // At the expiry: 已过期 at once (install command withdrawn), before any read.
       vi.advanceTimersByTime(3000)
@@ -171,7 +171,7 @@ describe('KeysView: expired keys', () => {
     vi.setSystemTime(Date.now() - 3600_000) // the user (or NTP) sets the clock back an hour
     vi.advanceTimersByTime(119_000)
     await flushPromises()
-    expect(w.findAll('.tag').map((t) => t.text())).toEqual(['启用'])
+    expect(w.findAll('.tag').map((t) => t.text())).toEqual(['可用'])
     vi.advanceTimersByTime(2000)
     await flushPromises()
     expect(w.findAll('.tag').map((t) => t.text())).toEqual(['已过期'])

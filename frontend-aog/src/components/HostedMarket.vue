@@ -22,12 +22,16 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marketApi, type MarketTierOption, type OwnerMarketUpdate, type OwnerMarketView } from '@/api/market'
+import CommunityLink from '@/components/CommunityLink.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import { rate, whenWithRelative } from '@/lib/format'
 import { ownerPerDollar, planKindName, sellPlanName, sharePercent } from '@/lib/hosted'
+import { useAdminContact } from '@/lib/contact'
 import {
+  askPercent,
   checkAsk,
+  listPercent,
   errorAskRange,
   errorNextAskChangeAt,
   errorNextSwitchAt,
@@ -99,6 +103,7 @@ function clearCooldownTimer(): void {
 }
 const { t } = useI18n()
 const app = useAppStore()
+const needsAdmin = useAdminContact()
 
 const state = computed(() => shareState(props.view))
 const closed = computed(() => marketClosed(props.view))
@@ -114,9 +119,9 @@ const reasons = computed(() => [
 ])
 /** Shared while the market is closed and switching back is open now (no cooldown applies). */
 const closedCanLeave = computed(() => state.value === 'shared' && closed.value && props.view.can_unlist)
-/** What the mode line says: a shared account that takes no orders now (paused, market closed) says so. */
+/** What the mode line says (self-use: nothing beyond the pressed 自用): a shared account that takes no orders now (paused, market closed) says so. */
 const modeHintKey = computed(() => {
-  if (state.value !== 'shared') return 'market.selfUseHint'
+  if (state.value !== 'shared') return ''
   if (paused.value) return 'market.sharedPausedHint'
   // A free-price listing takes no orders while free pricing is closed.
   if (closed.value || (listedAsk.value && !freeOpen.value)) return 'market.sharedIdleHint'
@@ -182,8 +187,15 @@ const askInput = ref('')
 /** Show the problem of the typed price (after typing, or a share attempt). */
 const askTouched = ref(false)
 
+/** The range next to a price input: multiples and the step, as the owner types them. */
 function rangeText(r: AskRange | null): string {
   return r ? t('market.askRange', { min: priceText(r.min), max: priceText(r.max), step: priceText(r.step) }) : t('market.askRangeUnknown')
+}
+/** The range on a read-only price line, in the same unit as the price beside it (percent of the official price). */
+function rangePercentText(r: AskRange | null): string {
+  const lo = r && listPercent(r.min)
+  const hi = r && listPercent(r.max)
+  return lo && hi ? t('market.askRangePercent', { min: lo, max: hi }) : t('market.askRangeUnknown')
 }
 
 function askProblemText(problem: AskProblem, r: AskRange | null): string {
@@ -535,7 +547,7 @@ function ask(direction: Direction): void {
   const body = buildBody(direction)
   asked = { version: props.view.version, body, tier: shownTier(direction) }
   confirmTier.value = direction === 'share' && sellTier.value ? tierLabel(sellTier.value) : ''
-  confirmAsk.value = body.listed && body.ask_rate ? priceText(body.ask_rate) : ''
+  confirmAsk.value = body.listed && body.ask_rate ? askPercent(body.ask_rate) : ''
   confirming.value = direction
 }
 
@@ -571,7 +583,7 @@ async function confirmSwitch(): Promise<void> {
 }
 
 function doneText(action: Action, body: OwnerMarketUpdate): string {
-  if (action === 'ask') return t('market.askChanged', { ask: body.listed && body.ask_rate ? priceText(body.ask_rate) : '' })
+  if (action === 'ask') return t('market.askChanged', { pct: body.listed && body.ask_rate ? askPercent(body.ask_rate) : '—' })
   return t(action === 'share' ? 'market.sharedDone' : 'market.selfUseDone')
 }
 
@@ -701,19 +713,19 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     </div>
 
     <template v-if="state === 'notGranted'">
-      <p class="mt-1 text-xs text-ink-3" data-testid="market-not-granted">{{ t('market.notGranted') }}</p>
+      <p class="mt-1 text-xs text-ink-3" data-testid="market-not-granted">{{ t('market.notGranted') }}<CommunityLink kind="admin" /></p>
       <p v-if="closed" class="mt-1 text-xs text-ink-3" data-testid="market-closed">{{ t('market.marketClosed') }}</p>
     </template>
 
     <template v-else>
-      <p class="mt-2 text-xs text-ink-2" data-testid="market-mode-hint">{{ t(modeHintKey) }}</p>
+      <p v-if="modeHintKey" class="mt-2 text-xs text-ink-2" data-testid="market-mode-hint">{{ t(modeHintKey) }}</p>
       <!-- Listed at my own price: the price, its range, 改价 and its rank -->
       <div v-if="listedAsk" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid="market-ask-current">
         <span class="text-ink-2">
           {{ t('market.currentAsk') }}
-          <span class="num font-medium text-ink" data-testid="market-ask-rate">{{ t('market.askTimes', { ask: priceText(view.ask_rate) }) }}</span>
+          <span class="num font-medium text-ink" data-testid="market-ask-rate">{{ t('market.askTimes', { pct: askPercent(view.ask_rate) }) }}</span>
           · <span data-testid="market-owner-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</span>
-          <span class="text-xs text-ink-3" data-testid="market-ask-current-range"> · {{ rangeText(currentRange) }}</span>
+          <span class="text-xs text-ink-3" data-testid="market-ask-current-range"> · {{ rangePercentText(currentRange) }}</span>
         </span>
         <button type="button" class="btn btn-line btn-sm" :disabled="busy || !canReprice || repriceOpening" data-testid="market-ask-change" @click="openReprice">{{ t('market.reprice') }}</button>
         <span v-if="nextAskAt && askLocked" class="text-xs text-ink-3" data-testid="market-next-ask">{{ t('market.nextAskChange', { time: when(nextAskAt) }) }}</span>
@@ -730,7 +742,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       </p>
       <p v-if="closed" class="mt-1 text-xs text-warn" data-testid="market-closed">{{ closedCanLeave ? t('market.marketClosedShared') : t('market.marketClosed') }}</p>
       <ul v-if="reasons.length" class="mt-2 space-y-0.5 text-xs text-warn" data-testid="market-reasons">
-        <li v-for="r in reasons" :key="r">· {{ r }}</li>
+        <li v-for="r in reasons" :key="r">· {{ r }}<CommunityLink v-if="needsAdmin(r)" kind="admin" /></li>
       </ul>
 
       <fieldset v-if="needsPick && tiers.length" class="mt-3" :disabled="busy">
@@ -784,7 +796,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       <span v-if="nextSwitchShown && view.next_switch_at" data-testid="market-next-switch">{{ t('market.nextSwitch', { time: when(view.next_switch_at) }) }}</span>
       <span v-if="reshareRuleShown" data-testid="market-cooldown-rule">{{ t('market.cooldownRuleReshare', { hours: cooldown }) }}</span>
     </p>
-    <p v-if="errorText" class="mt-2 text-sm text-seal" role="alert" data-testid="market-error">{{ errorText }}</p>
+    <p v-if="errorText" class="mt-2 text-sm text-seal" role="alert" data-testid="market-error">{{ errorText }}<CommunityLink v-if="needsAdmin(errorText)" kind="admin" /></p>
 
     <ConfirmDialog
       :open="confirming !== null"
@@ -797,7 +809,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     >
       <p v-if="confirming === 'share' && confirmTier" class="mt-2 text-sm text-ink" data-testid="market-confirm-tier">{{ t('market.sellTier', { tier: confirmTier }) }}</p>
       <template v-if="confirming === 'share' && confirmAsk">
-        <p class="mt-1 text-sm text-ink" data-testid="market-confirm-ask">{{ t('market.confirmAsk', { ask: confirmAsk }) }}</p>
+        <p class="mt-1 text-sm text-ink" data-testid="market-confirm-ask">{{ t('market.confirmAsk', { pct: confirmAsk }) }}</p>
         <p class="mt-1 text-xs text-ink-3" data-testid="market-confirm-ask-note">{{ t('market.confirmAskNote') }}</p>
       </template>
     </ConfirmDialog>
@@ -825,11 +837,13 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
             data-testid="market-reprice-input"
             @input="repriceError = ''"
           />
+          <span class="ml-2 text-xs text-ink-3" data-testid="market-reprice-unit">{{ t('market.askUnit') }}</span>
+          <span class="mt-1 block text-xs text-ink-3" data-testid="market-reprice-range">{{ rangeText(currentRange) }}</span>
         </label>
         <p v-if="newPerDollar && sharePct" class="mt-2 text-sm text-ink" data-testid="market-reprice-per-dollar">
           {{ t('market.perDollar', { amount: newPerDollar }) }}
         </p>
-        <p class="mt-2 text-xs text-ink-3">{{ t('market.currentAsk') }} {{ priceText(view.ask_rate) }} · {{ rangeText(currentRange) }}</p>
+        <p class="mt-2 text-xs text-ink-3" data-testid="market-reprice-current">{{ t('market.currentAsk') }} {{ t('market.askTimes', { pct: askPercent(view.ask_rate) }) }}</p>
         <p class="mt-1 text-xs text-ink-3" data-testid="market-reprice-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</p>
         <p v-if="rankShown" class="mt-1 text-xs text-ink-3" data-testid="market-reprice-rank">
           {{ t('market.rank', { rank: view.ask_rank, total: view.ask_rank_total }) }} · {{ t('market.rankHint') }}

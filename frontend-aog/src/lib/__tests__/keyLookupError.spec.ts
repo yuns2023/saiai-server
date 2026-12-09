@@ -11,7 +11,7 @@ describe('keyLookupErrorText', () => {
     const cases: Array<[number, unknown, string]> = [
       [401, { code: 'INVALID_API_KEY', message: RAW, error: { code: 'INVALID_API_KEY', type: 'authentication_error', message: RAW } }, '没有这个 Key，请检查是否复制完整。'],
       [401, { code: 'API_KEY_DISABLED', message: RAW }, '这个 Key 已停用。'],
-      [401, { code: 'USER_INACTIVE', message: RAW }, '这个 Key 所属的账号已停用。'],
+      [401, { code: 'USER_INACTIVE', message: RAW }, '这个 Key 所属的账户已停用。'],
       [403, { code: 'GROUP_INACTIVE', message: RAW }, '这个 Key 绑定的套餐已停用。'],
       [403, { code: 'ACCESS_DENIED', message: RAW }, '这个 Key 设置了 IP 名单，当前网络不在允许范围内。'],
       // Top-level code wins over a conflicting error.type.

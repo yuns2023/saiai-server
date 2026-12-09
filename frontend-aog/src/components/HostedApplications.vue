@@ -67,10 +67,11 @@ async function confirmCancel(): Promise<void> {
           </div>
           <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-3">
             <span v-if="a.upstream_email" class="min-w-0 truncate">{{ a.upstream_email }}</span>
-            <span data-testid="app-kind">{{ t('onboard.apps.kind') }}: {{ planKindName(a.plan_kind) || t('onboard.apps.kindUnknown') }}</span>
-            <span class="min-w-0 truncate" data-testid="app-proxy">
-              {{ t('onboard.apps.proxy') }}: <span class="font-mono">{{ a.proxy_display || t('onboard.apps.proxyNone') }}</span>
-            </span>
+            <span data-testid="app-kind">{{ t('onboard.apps.kind', { kind: planKindName(a.plan_kind) || t('onboard.apps.kindUnknown') }) }}</span>
+            <!-- The colon is in the message: full-width in Chinese, ": " in English. -->
+            <i18n-t keypath="onboard.apps.proxy" tag="span" scope="global" class="min-w-0 truncate" data-testid="app-proxy">
+              <template #proxy><span class="font-mono">{{ a.proxy_display || t('onboard.apps.proxyNone') }}</span></template>
+            </i18n-t>
             <span :title="dateTime(a.created_at, intlLocale())">{{ t('onboard.apps.submittedAt', { time: shortTime(a.created_at, intlLocale()) }) }}</span>
             <span v-if="a.reviewed_at" :title="dateTime(a.reviewed_at, intlLocale())">{{ t('onboard.apps.reviewedAt', { time: shortTime(a.reviewed_at, intlLocale()) }) }}</span>
           </div>
@@ -78,7 +79,6 @@ async function confirmCancel(): Promise<void> {
             {{ t('onboard.apps.rejectReason', { reason: a.reject_reason }) }}
           </p>
           <p v-else-if="a.status === 'approved'" class="mt-2 text-sm text-ink-2">{{ t('onboard.apps.approvedNote') }}</p>
-          <p v-else-if="a.status === 'pending'" class="mt-2 text-sm text-ink-2">{{ t('onboard.apps.pendingNote') }}</p>
           <p v-else-if="a.status === 'expired'" class="mt-2 text-sm text-ink-2">{{ t('onboard.apps.expiredNote') }}</p>
         </div>
         <button

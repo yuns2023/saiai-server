@@ -155,7 +155,7 @@ describe('HostedView sharing market', () => {
     const w = await mountView()
     expect(market.getListing).toHaveBeenCalledWith(11)
     expect(card(w).get('[data-testid=market-state]').text()).toBe('未开通')
-    expect(card(w).get('[data-testid=market-not-granted]').text()).toBe('未开通共享，请联系管理员')
+    expect(card(w).get('[data-testid=market-not-granted]').text()).toBe('这个号还没开通共享。请联系站点管理员。')
     expect(card(w).find('[data-testid=market-share]').exists()).toBe(false)
     expect(card(w).find('[data-testid=market-self-use]').exists()).toBe(false)
     expect(card(w).find('[data-testid=market-closed]').exists()).toBe(false)
@@ -167,13 +167,31 @@ describe('HostedView sharing market', () => {
     expect(w.find('[data-testid=hosted-rule-no-cooldown]').exists()).toBe(false)
   })
 
+  it('dead ends that need an administrator link the Telegram group when the site has one', async () => {
+    const w = await mountView({ views: { 11: NOT_CONFIGURED } })
+    const appStore = (await import('@/stores/app')).useAppStore()
+    appStore.settings = { ...(appStore.settings ?? {}), community_url: 'https://t.me/+group' } as NonNullable<typeof appStore.settings>
+    await flushPromises()
+    const line = card(w).get('[data-testid=market-not-granted]')
+    expect(line.text()).toBe('这个号还没开通共享。到 Telegram 群找管理员。')
+    expect(line.get('a').attributes('href')).toBe('https://t.me/+group')
+    const w2 = await mountView({ views: { 11: view({ can_list: false, unavailable_reasons: ['not_carpool', 'proxy_unavailable'] }) } })
+    const app2 = (await import('@/stores/app')).useAppStore()
+    app2.settings = { ...(app2.settings ?? {}), community_url: 'https://t.me/+group' } as NonNullable<typeof app2.settings>
+    await flushPromises()
+    const items = card(w2).findAll('[data-testid=market-reasons] li')
+    expect(items.map((li) => li.text())).toEqual(['· 这个号的设置暂不支持共享。到 Telegram 群找管理员。', '· 代理不可用'])
+    expect(items[0].find('a').exists()).toBe(true)
+    expect(items[1].find('a').exists()).toBe(false)
+  })
+
   it('no plan and revoked also say 未开通, with no reason list', async () => {
     for (const v of [
       view({ plan: null, can_list: false, unavailable_reasons: ['no_plan'] }),
       view({ status: 'revoked', can_list: false, unavailable_reasons: ['not_configured'] })
     ]) {
       const w = await mountView({ views: { 11: v } })
-      expect(card(w).get('[data-testid=market-not-granted]').text()).toBe('未开通共享，请联系管理员')
+      expect(card(w).get('[data-testid=market-not-granted]').text()).toBe('这个号还没开通共享。请联系站点管理员。')
       expect(card(w).find('[data-testid=market-reasons]').exists()).toBe(false)
       w.unmount()
     }
@@ -242,7 +260,7 @@ describe('HostedView sharing market', () => {
     const w = await mountView({ query: EARNINGS_TAB })
     expect(market.entries).toHaveBeenCalledWith(null, 1)
     expect(w.find('[data-testid=earnings]').exists()).toBe(true)
-    expect(w.get('[data-testid=earnings-row]').text()).toContain('冲正')
+    expect(w.get('[data-testid=earnings-row]').text()).toContain('扣回')
   })
 
   it('earnings visibility is its own: earnings alone show it (card 未开通); a shared account shows it with zero earnings; 自用 that cannot share does not', async () => {
@@ -269,7 +287,7 @@ describe('HostedView sharing market', () => {
 
   it('the share area names the declared kind next to the plan the listing sells under (never derived from it)', async () => {
     const w = await mountView({ accounts: [account({ claude_plan_kind: 'team_standard' })], views: { 11: view() } })
-    expect(card(w).get('[data-testid=market-plan]').text()).toBe('套餐：Max/Premium · 账号类型：Team Standard')
+    expect(card(w).get('[data-testid=market-plan]').text()).toBe('套餐：Max/Premium · 订阅类型：Team Standard')
   })
 
   it('自用 with one tier: plan name, cooldown rule once on top; 开始共享 asks first and sends {listed:true} without group_id', async () => {
@@ -277,9 +295,10 @@ describe('HostedView sharing market', () => {
     const w = await mountView({ views: { 11: view({ upstream_windows: [win('five_hour', 41.6), win('seven_day', null)] }) } })
     const block = card(w)
     expect(block.get('[data-testid=market-state]').text()).toBe('自用')
-    expect(block.get('[data-testid=market-mode-hint]').text()).toBe('只有你自己的 Key 使用这个号。')
+    // 自用 needs no line under the pressed 自用 button.
+    expect(block.find('[data-testid=market-mode-hint]').exists()).toBe(false)
     // The 套餐 slug reads like the card (Max/Premium); an account without a declared kind says 未标注.
-    expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Max/Premium · 账号类型：未标注')
+    expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Max/Premium · 订阅类型：未标注')
     // The upstream windows are on the account card already: no second 上游用量 line here.
     expect(block.find('[data-testid=market-upstream]').exists()).toBe(false)
     expect(block.text()).not.toContain('上游用量')
@@ -584,7 +603,7 @@ describe('HostedView sharing market', () => {
 
   it('shared on a closed market with switching back open: says it takes no orders and may switch back now; no cooldown line', async () => {
     const w = await mountView({ views: { 11: { ...SHARED, market_enabled: false, next_switch_at: NEXT, unavailable_reasons: ['market_disabled'] } } })
-    expect(card(w).get('[data-testid=market-closed]').text()).toBe('共享市场已关闭，当前不接单；可立即切回自用（不受冷却限制）')
+    expect(card(w).get('[data-testid=market-closed]').text()).toBe('共享市场已关闭，当前不接新请求；可立即切回自用（不受冷却限制）')
     expect(card(w).get('[data-testid=market-mode-hint]').text()).not.toContain('买家按标价使用')
     expect(card(w).find('[data-testid=market-cooldown-rule]').exists()).toBe(false)
     expect(card(w).find('[data-testid=market-next-switch]').exists()).toBe(false)
@@ -593,7 +612,7 @@ describe('HostedView sharing market', () => {
 
   it('shared but paused: "已暂停，当前不接单" instead of "买家按标价使用这个号"', async () => {
     const w = await mountView({ views: { 11: { ...SHARED, unavailable_reasons: ['owner_paused'] } } })
-    expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接单；共享期间你自己的 Key 不能用它。')
+    expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接新请求；共享期间你自己的 Key 不能用它。')
     expect(card(w).find('[data-testid=market-reasons]').exists()).toBe(false)
   })
 
@@ -675,7 +694,7 @@ describe('HostedView sharing market', () => {
     const w = await mountView({ views: { 11: view({ can_list: false, unavailable_reasons: ['unlimited_devices', 'max_sessions_enabled', 'protection_invalid'] }) } })
     const items = card(w).findAll('[data-testid=market-reasons] li')
     expect(items).toHaveLength(1)
-    expect(items[0].text()).toBe('· 账号设置暂不支持共享，请联系管理员')
+    expect(items[0].text()).toBe('· 这个号的设置暂不支持共享。请联系站点管理员。')
     expect(card(w).text()).not.toMatch(/设备|会话|并发|预留/)
     w.unmount()
     const w2 = await mountView({ views: { 11: view() } })
@@ -683,7 +702,7 @@ describe('HostedView sharing market', () => {
     await card(w2).get('[data-testid=market-share]').trigger('click')
     await card(w2).get('dialog .btn-primary').trigger('click')
     await flushPromises()
-    expect(card(w2).get('[data-testid=market-error]').text()).toBe('这个号暂时不能共享：账号设置暂不支持共享，请联系管理员')
+    expect(card(w2).get('[data-testid=market-error]').text()).toBe('这个号暂时不能共享：这个号的设置暂不支持共享。请联系站点管理员。')
   })
 
   it('two accounts: a failed read stays on its own line; the other card and the earnings tab still show', async () => {
@@ -812,7 +831,7 @@ describe('HostedView sharing market', () => {
     resolve({ id: 11, owner_paused: true, withdraw_requested: false })
     await flushPromises()
     expect(market.getListing.mock.calls.length).toBeGreaterThan(before)
-    expect(again.get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接单；共享期间你自己的 Key 不能用它。')
+    expect(again.get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接新请求；共享期间你自己的 Key 不能用它。')
     again.unmount()
   })
 
@@ -841,9 +860,9 @@ describe('HostedView sharing market', () => {
     expect(market.getListing).toHaveBeenCalledTimes(2)
     expect(await attempt({ status: 409, reason: 'MARKET_ACCOUNT_NOT_ELIGIBLE', metadata: { reason: 'switch_cooldown' }, message: 'x' })).toBe('这个号暂时不能共享：刚切换过，暂时不能再切换')
     expect(await attempt({ status: 409, reason: 'MARKET_DISABLED', message: 'x' })).toContain('共享市场暂未开放')
-    expect(await attempt({ status: 400, reason: 'MARKET_SOMETHING_NEW', message: 'x' })).toBe('操作失败，请稍后再试。')
+    expect(await attempt({ status: 400, reason: 'MARKET_SOMETHING_NEW', message: 'x' })).toBe('没有成功，请再试一次。')
     // A bare 429 (not the cooldown) is not reported as one.
-    expect(await attempt({ status: 429, message: 'slow down' })).toBe('操作失败，请稍后再试。')
+    expect(await attempt({ status: 429, message: 'slow down' })).toBe('没有成功，请再试一次。')
   })
 
   it('earnings ledger: no buyer identity, account named «托管号 #id», keyset load more', async () => {
