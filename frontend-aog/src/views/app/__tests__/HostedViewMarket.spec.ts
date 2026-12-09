@@ -120,6 +120,10 @@ function freshPinia(): void {
   setActivePinia(createPinia())
   i18n.global.locale.value = 'zh'
   useAuthStore().user = { id: OWNER_ID, username: 'o', email: 'o@example.com', role: 'user', balance: 0, concurrency: 1, status: 'active', allowed_groups: null, created_at: '', updated_at: '' }
+  // The signed-in account as every tab of the browser sees it (shared storage).
+  localStorage.setItem('auth_user', JSON.stringify({ id: OWNER_ID }))
+  // No real /auth/me from these tests (a transfer re-reads the balance).
+  vi.spyOn(useAuthStore(), 'refreshUser').mockResolvedValue({} as never)
 }
 
 /** Opens an account card's 更多 menu (its rare actions are only in there). */
@@ -364,6 +368,25 @@ describe('HostedView sharing market', () => {
     await block.get('dialog .btn-primary').trigger('click')
     await flushPromises()
     expect(market.setListing).toHaveBeenCalledWith(11, { listed: true, group_id: 4 })
+  })
+
+  it('a tier picked in the open share dialog stays picked across a re-read of the same tiers (no silent reset to the old tier)', async () => {
+    // Self-use, last listed in tier 4: the dialog preselects 4; the owner picks 3.
+    const w = await mountView({ views: { 11: view({ allowed_tiers: TWO_TIERS, selected_group_id: 4 }) } })
+    const block = card(w)
+    await block.get('[data-testid=market-share]').trigger('click')
+    expect((block.get('[data-testid=market-tier-4] input').element as HTMLInputElement).checked).toBe(true)
+    await block.get('[data-testid=market-tier-3] input').setValue(true)
+    // A re-read with the same tiers (a new answer object) lands while the dialog is open.
+    market.getListing.mockResolvedValueOnce(view({ allowed_tiers: TWO_TIERS.map((x) => ({ ...x })), selected_group_id: 4 }))
+    useHostedStore().notifyListingChanged(11)
+    await flushPromises()
+    expect(dialogOpen()).toBe(true)
+    expect((block.get('[data-testid=market-tier-3] input').element as HTMLInputElement).checked).toBe(true)
+    market.setListing.mockResolvedValue({ ...SHARED, selected_group_id: 3, allowed_tiers: TWO_TIERS })
+    await block.get('dialog .btn-primary').trigger('click')
+    await flushPromises()
+    expect(market.setListing).toHaveBeenCalledWith(11, { listed: true, group_id: 3 })
   })
 
   it('共享中: 切回自用 asks first (buyers move, cooldown) and sends {listed:false}; off while can_unlist is false', async () => {
@@ -1110,6 +1133,35 @@ describe('HostedView sharing market', () => {
       expect(market.convert).toHaveBeenCalledTimes(2)
       expect(market.convert.mock.calls[1]).toEqual(market.convert.mock.calls[0])
       expect(document.querySelector('[data-testid=earnings] dialog')?.hasAttribute('open')).toBe(false)
+    })
+
+    it('no automatic replay as another account: a 502 after another tab signed in as someone else sends nothing and clears nothing', async () => {
+      const { w, auth } = await openDialog()
+      await w.get('[data-testid=earnings-amount]').setValue('2')
+      let fail!: (e: unknown) => void
+      market.convert.mockReturnValueOnce(new Promise((_, r) => (fail = r)))
+      await confirm(w)
+      await flushPromises()
+      const refreshes = (auth.refreshUser as unknown as { mock: { calls: unknown[] } }).mock.calls.length
+      // Another tab signs in as user 8 (shared storage): the next request would carry 8's token.
+      localStorage.setItem('auth_user', JSON.stringify({ id: 8 }))
+      fail({ status: 502, message: 'bad gateway' })
+      await flushPromises()
+      expect(market.convert).toHaveBeenCalledTimes(1)
+      expect(w.get('[data-testid=earnings-convert-error]').text()).toContain('结果未确认')
+      // The record of user 7 stays for when 7 is signed in again; no balance read as the other account.
+      expect(JSON.parse(localStorage.getItem(`ccyou.market.pendingConvert.${OWNER_ID}`) ?? 'null')?.amount).toBe('2')
+      expect((auth.refreshUser as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(refreshes)
+    })
+
+    it('an unknown replay also reads the balance again (not left at the value before the write)', async () => {
+      const { w, auth } = await openDialog()
+      await w.get('[data-testid=earnings-amount]').setValue('2')
+      market.convert.mockRejectedValueOnce({ status: 503, message: 'x' }).mockRejectedValueOnce({ status: 503, message: 'x' })
+      await confirm(w)
+      await flushPromises()
+      expect(w.get('[data-testid=earnings-convert-error]').text()).toContain('结果未确认')
+      expect(auth.refreshUser).toHaveBeenCalled()
     })
 
     it('no automatic replay when the record was settled elsewhere while the first request was out', async () => {

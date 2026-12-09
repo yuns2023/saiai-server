@@ -661,7 +661,8 @@ describe('HostedOnboard', () => {
     await useHostedStore().fetchApplications(true)
     await flushPromises()
     expect(done().text()).toContain('申请记录里还没有这次提交。刚才的请求可能还在处理')
-    // 刷新状态: the page reads again; this time the application is there (activated): the receipt says so.
+    // 刷新状态: the page reads again; one application with the same name and plan, made within two minutes, is there.
+    // It is only a candidate: named with its status for the owner to check, never this submission's receipt.
     await done().get('[data-testid=onboard-refresh]').trigger('click')
     expect(w.emitted('refresh')).toHaveLength(2)
     expect(done().text()).toContain('结果未知，正在核对…')
@@ -672,10 +673,15 @@ describe('HostedOnboard', () => {
     ])
     await useHostedStore().fetchApplications(true)
     await flushPromises()
-    expect(done().text()).toContain('已开通')
-    expect(w.find('[data-testid=onboard-refresh]').exists()).toBe(false)
-    // Found: the page is told like for an answer (it refreshes the account list and the dashboard line).
-    expect(w.emitted('submitted')?.[0]?.[0]).toMatchObject({ id: 12, status: 'approved' })
+    expect(done().text()).toContain('申请记录里有一条同名申请 #12（状态：已通过，提交于')
+    expect(done().text()).toContain('请确认是不是这次提交。')
+    expect(done().text()).not.toContain('已开通')
+    expect(w.find('[data-testid=onboard-go-accounts]').exists()).toBe(false)
+    expect(w.find('[data-testid=onboard-view-apps]').exists()).toBe(true)
+    expect(w.find('[data-testid=onboard-refresh]').exists()).toBe(true)
+    // Not taken as the answer: the page is not told "submitted", the form is not cleared.
+    expect(w.emitted('submitted')).toBeUndefined()
+    expect((w.get('[data-testid=onboard-name]').element as HTMLInputElement).value).toBe('n')
     expect(hosted.submitApplication).toHaveBeenCalledTimes(1)
   })
 
@@ -715,7 +721,9 @@ describe('HostedOnboard', () => {
     ])
     await useHostedStore().fetchApplications(true)
     await flushPromises()
-    expect(w.get('[data-testid=onboard-done]').text()).toContain('申请记录里还没有这次提交')
+    // Two candidates: cannot tell (never "not in the list yet"), with the way to 申请记录.
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('申请记录里有几条可能是这次提交的申请，无法确定是哪一条，请查看申请记录。')
+    expect(w.find('[data-testid=onboard-view-apps]').exists()).toBe(true)
     expect(w.emitted('submitted')).toBeUndefined()
     // 刷新状态 on a server answering 404 (no list): the check ends instead of spinning.
     await w.get('[data-testid=onboard-refresh]').trigger('click')
@@ -723,6 +731,24 @@ describe('HostedOnboard', () => {
     await useHostedStore().fetchApplications(true).catch(() => undefined)
     await flushPromises()
     expect(w.get('[data-testid=onboard-done]').text()).toContain('申请记录里还没有这次提交')
+  })
+
+  it('the candidate window is bounded on both sides; an application without a plan cannot be compared', async () => {
+    const w = await mountForm(config({ auto_approve_enabled: true }))
+    await generate(w)
+    hosted.submitApplication.mockRejectedValueOnce({ status: 502, message: 'bad gateway' })
+    await fillAndSubmit(w)
+    // Made three minutes after the submission (e.g. a later submit in another tab): not a candidate.
+    hosted.listApplications.mockResolvedValueOnce([{ ...APP, id: 31, display_name: 'n', plan_kind: 'team_standard', status: 'approved', created_at: new Date(Date.now() + 180_000).toISOString() }])
+    await useHostedStore().fetchApplications(true)
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('申请记录里还没有这次提交')
+    // Same name, no plan to compare: cannot tell.
+    await w.get('[data-testid=onboard-refresh]').trigger('click')
+    hosted.listApplications.mockResolvedValueOnce([{ ...APP, id: 32, display_name: 'n', plan_kind: null, created_at: new Date().toISOString() }])
+    await useHostedStore().fetchApplications(true)
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('无法确定是哪一条')
   })
 
   it('English: the outcome check', async () => {

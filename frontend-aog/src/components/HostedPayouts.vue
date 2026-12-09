@@ -128,19 +128,27 @@ const addrCheck = ref<{
   destId: number
   prevId: number | null
   write: number
-  state: 'checking' | 'saved' | 'removed' | 'absent' | 'unchanged' | 'present' | 'failed'
+  state: 'checking' | 'saved' | 'removed' | 'replaced' | 'absent' | 'unchanged' | 'present' | 'failed'
   usableAt: string | null
+  /** The address now current for that network and coin when the removed version was replaced (from another tab). */
+  current: string | null
 } | null>(null)
 function resolveAddrCheck(list: PayoutDestination[], write: number): void {
   const c = addrCheck.value
-  if (!c || write < c.write || c.state === 'saved' || c.state === 'removed') return
+  // A save shown as done stays done; a removal is read again on every list (another tab may set a new address).
+  if (!c || write < c.write || c.state === 'saved') return
   if (c.mode === 'set') {
     const d = list.find((x) => x.network === c.network && x.asset === c.asset && x.address === c.address)
     if (d && d.id !== c.prevId) {
       c.state = 'saved'
       c.usableAt = d.usable_at ?? null
     } else c.state = d ? 'unchanged' : 'absent'
-  } else c.state = list.some((x) => x.id === c.destId) ? 'present' : 'removed'
+  } else if (list.some((x) => x.id === c.destId)) c.state = 'present'
+  else {
+    const now = list.find((x) => x.network === c.network && x.asset === c.asset)
+    c.state = now ? 'replaced' : 'removed'
+    c.current = now ? now.address : null
+  }
 }
 const addrCheckText = computed(() => {
   const c = addrCheck.value
@@ -152,6 +160,8 @@ const addrCheckText = computed(() => {
       return c.usableAt ? t('payouts.saved', { time: whenWithRelative(c.usableAt, intlLocale(), t) }) : t('payouts.savedNoTime')
     case 'removed':
       return t('payouts.removed')
+    case 'replaced':
+      return t('payouts.revokeCheckReplaced', { address: shortAddress(c.current ?? '') })
     case 'absent':
       return t('payouts.addressCheckAbsent')
     case 'unchanged':
@@ -554,7 +564,7 @@ async function submitAddress(): Promise<void> {
       // Maybe stored: never sent again (a second version would restart the cooling period). The list read after
       // this write (finally below) decides what the section says.
       destinationsUnsure.value = true
-      addrCheck.value = { mode: snap.mode, network: snap.network, asset: snap.asset, address: snap.address, destId: snap.destId, prevId, write: hosted.payoutSeq + 1, state: 'checking', usableAt: null }
+      addrCheck.value = { mode: snap.mode, network: snap.network, asset: snap.asset, address: snap.address, destId: snap.destId, prevId, write: hosted.payoutSeq + 1, state: 'checking', usableAt: null, current: null }
       if (gen === addrGen) {
         addr.open = false
         addr.password = ''

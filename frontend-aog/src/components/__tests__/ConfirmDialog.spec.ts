@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { i18n } from '@/i18n'
@@ -62,6 +62,30 @@ describe('ConfirmDialog', () => {
     await w.setProps({ busy: false })
     pressEsc(d)
     expect(w.emitted('cancel')).toHaveLength(1)
+  })
+
+  it('opens through showModal when open turns true: named, cancelled by Esc, focus back on the opener when it closes', async () => {
+    const opener = document.createElement('button')
+    opener.textContent = '停止托管'
+    document.body.appendChild(opener)
+    opener.focus()
+    const shown = vi.spyOn(HTMLDialogElement.prototype, 'showModal')
+    const w = mount(ConfirmDialog, { props: { open: false, title: '停止托管「A」？', body: '提交后不能撤销。', confirmLabel: 'OK' }, attachTo: document.body, global: { plugins: [i18n] } })
+    const d = w.get('dialog').element as HTMLDialogElement
+    expect(d.open).toBe(false)
+    await w.setProps({ open: true })
+    expect(shown).toHaveBeenCalledTimes(1)
+    expect(d.open).toBe(true)
+    expect(document.getElementById(d.getAttribute('aria-labelledby') ?? '')?.textContent).toBe('停止托管「A」？')
+    // Focus moves into the dialog (the browser does it on showModal; done by hand here).
+    ;(w.get('[data-testid=confirm-dialog-dismiss]').element as HTMLButtonElement).focus()
+    pressEsc(d)
+    expect(w.emitted('cancel')).toHaveLength(1)
+    await w.setProps({ open: false })
+    expect(d.open).toBe(false)
+    expect(document.activeElement).toBe(opener)
+    shown.mockRestore()
+    opener.remove()
   })
 
   it('is named by its title and described by its body (aria-labelledby / aria-describedby); no body, no description', async () => {

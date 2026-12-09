@@ -24,15 +24,18 @@
  * state / not confirmed yet, with a refresh) until the next link.
  *
  * A submission that got no answer (network, timeout, a 5xx without a code) may have been stored and even
- * activated. The form says 「结果未知，正在核对…」 while my applications are read again, then shows what the list
- * says: the new application (by name, plan and time) becomes the receipt; without it the form says it is not in
- * the list yet and offers 刷新状态 (never "failed": the request may still be running). It is never sent again.
+ * activated. The form says 「结果未知，正在核对…」 while my applications are read again, then says what the list
+ * offers: no candidate (not in the list yet, 刷新状态), one candidate by name, plan and time (named with its status for
+ * the owner to check, never taken as this submission's receipt), or several (cannot tell). Never "failed" (the
+ * request may still be running), and it is never sent again.
  */
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { serverNow } from '@/api/client'
 import { hostedApi, type HostedApplication, type PlanKind, type SelfOnboardAuthUrl, type SelfOnboardConfig } from '@/api'
 import { PLAN_KINDS, planKindName } from '@/lib/hosted'
+import { shortTime } from '@/lib/format'
+import { intlLocale } from '@/i18n'
 import { useHostedStore } from '@/stores/hosted'
 import CommunityLink from './CommunityLink.vue'
 import CopyButton from './CopyButton.vue'
@@ -178,35 +181,42 @@ let receiptSeq = 0
 const uncertain = ref(false)
 /**
  * The check after an unknown outcome: what was sent (name, plan, when), the applications already known before it, and
- * the read generation it waits for (a list read issued at or after `seq`). checking → found (the receipt), absent or
- * failed (the read did not answer).
+ * the read generation it waits for (a list read issued at or after `seq`). Without an id from the server the list can
+ * only offer candidates (same name, created within two minutes either side of the submission, not known before):
+ * none; exactly one with the same plan (shown as a candidate to check, never as this submission's receipt); several,
+ * or one without a plan to compare (cannot tell); failed (the read did not answer).
  */
-const check = ref<{ seq: number; name: string; kind: string; sentAt: number; known: Set<number>; state: 'checking' | 'absent' | 'failed' } | null>(null)
-/** The new application in a list read after the check started; null when it is not there. */
-function findSubmitted(c: NonNullable<typeof check.value>): HostedApplication | null {
-  // Two minutes of slack for the clocks; an application known before the submission never counts, and two
-  // candidates (another tab submitted the same name meanwhile) are not told apart: none is taken.
-  const found = hosted.applications.filter(
-    (a) => !c.known.has(a.id) && a.display_name === c.name && (a.plan_kind ?? '') === c.kind && Date.parse(a.created_at) >= c.sentAt - 120_000
-  )
-  return found.length === 1 ? found[0] : null
+type CheckState = 'checking' | 'none' | 'one' | 'several' | 'failed'
+const check = ref<{ seq: number; name: string; kind: string; sentAt: number; known: Set<number>; state: CheckState; candidate: HostedApplication | null } | null>(null)
+/** Two minutes either side of the submission, for the clocks. */
+const CANDIDATE_WINDOW_MS = 120_000
+function candidates(c: NonNullable<typeof check.value>): { state: 'none' | 'one' | 'several'; candidate: HostedApplication | null } {
+  const near = hosted.applications.filter((a) => {
+    const at = Date.parse(a.created_at)
+    return !c.known.has(a.id) && a.display_name === c.name && Number.isFinite(at) && Math.abs(at - c.sentAt) <= CANDIDATE_WINDOW_MS
+  })
+  const unknownKind = near.some((a) => !a.plan_kind)
+  const same = near.filter((a) => a.plan_kind === c.kind)
+  if (unknownKind || same.length > 1) return { state: 'several', candidate: null }
+  return same.length === 1 ? { state: 'one', candidate: same[0] } : { state: 'none', candidate: null }
 }
 watch(
   () => [hosted.appsReadSeq, hosted.appsFailedSeq, hosted.applications] as const,
   ([readSeq, failedSeq]) => {
     const c = check.value
     if (!c || !uncertain.value) return
-    // Any list read issued after the check started decides (also a later one, after "not in the list yet").
+    // Any list read issued after the check started decides (also a later one).
     if (readSeq >= c.seq) {
-      const found = findSubmitted(c)
-      if (found) {
-        check.value = null
-        uncertain.value = false
-        accept(found)
-      } else c.state = 'absent'
+      const r = candidates(c)
+      c.state = r.state
+      c.candidate = r.candidate
     } else if (failedSeq >= c.seq && c.state === 'checking') c.state = 'failed'
   }
 )
+/** The 申请记录 section of the page (the candidates are listed there). */
+function showApplications(): void {
+  document.getElementById('apps-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 /** 刷新状态 while the outcome is unknown: the page reads the list again, and the check waits for that read. */
 function refreshStatus(): void {
   if (check.value && uncertain.value) {
@@ -229,20 +239,30 @@ const receiptNow = computed<HostedApplication | null>(() => {
 const authMsg = computed(() => proxyMsg('auth') || proxyMsg('username') || proxyMsg('password'))
 /** Not confirmed yet: offer 刷新状态. */
 const receiptUnknown = computed(() => (receiptNow.value ? receiptNow.value.result_pending === true : uncertain.value))
+/** A status this page has no label for (a newer server) reads 其他状态, never the raw code. */
+function statusLabel(s: string): string {
+  return /^[a-z0-9_]{1,64}$/.test(s) && te(`onboard.apps.status_${s}`) ? t(`onboard.apps.status_${s}`) : t('onboard.apps.statusOther')
+}
+/** Candidates to check by hand: the receipt offers a way to 申请记录. */
+const showCandidates = computed(() => uncertain.value && (check.value?.state === 'one' || check.value?.state === 'several'))
 /** What the receipt says: activated, waiting for review, another final state, or not confirmed yet. */
 const receiptText = computed(() => {
   const r = receiptNow.value
   if (!r) {
     if (!uncertain.value) return ''
-    const state = check.value?.state
-    return state === 'checking' ? t('common.outcomeChecking') : state === 'absent' ? t('onboard.receiptAbsent') : t('onboard.receiptUncertain')
+    const c = check.value
+    if (c?.state === 'checking') return t('common.outcomeChecking')
+    if (c?.state === 'none') return t('onboard.receiptAbsent')
+    if (c?.state === 'several') return t('onboard.receiptAmbiguous')
+    if (c?.state === 'one' && c.candidate) {
+      return t('onboard.receiptCandidate', { id: c.candidate.id, status: statusLabel(c.candidate.status), time: shortTime(c.candidate.created_at, intlLocale()) })
+    }
+    return t('onboard.receiptUncertain')
   }
   if (r.result_pending) return t('onboard.receiptUnknown', { id: r.id })
   if (r.status === 'approved') return t('onboard.receiptApproved')
   if (r.status === 'pending') return t('onboard.submitted')
-  // A status this page has no label for (a newer server) reads 其他状态, never the raw code.
-  const status = /^[a-z0-9_]{1,64}$/.test(r.status) && te(`onboard.apps.status_${r.status}`) ? t(`onboard.apps.status_${r.status}`) : t('onboard.apps.statusOther')
-  return t('onboard.receiptOther', { status })
+  return t('onboard.receiptOther', { status: statusLabel(r.status) })
 })
 /** Activated (confirmed): the receipt offers the next step, 我的号. */
 const receiptApproved = computed(() => receiptNow.value?.status === 'approved' && !receiptNow.value.result_pending)
@@ -331,7 +351,7 @@ async function submit(): Promise<void> {
     // Maybe stored (and even approved): say so instead of only an error; a list read issued from here decides.
     if (alive && noAnswer(e)) {
       uncertain.value = true
-      check.value = { seq: hosted.applicationsSeq(), name: body.display_name, kind: body.plan_kind, sentAt, known, state: 'checking' }
+      check.value = { seq: hosted.applicationsSeq(), name: body.display_name, kind: body.plan_kind, sentAt, known, state: 'checking', candidate: null }
     }
     if (uncertainFailure(e)) outcomeMayHaveChanged()
     if (!alive) return
@@ -372,6 +392,7 @@ onUnmounted(() => {
       <p v-if="done" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
         {{ receiptText }} {{ t('onboard.riskAgain') }}
         <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="refreshStatus">{{ t('onboard.refreshStatus') }}</button>
+          <button v-if="showCandidates" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-view-apps" @click="showApplications">{{ t('onboard.viewApplications') }}</button>
         <template v-if="receiptApproved">
           <button type="button" class="btn btn-line btn-sm" :disabled="goState === 'loading'" data-testid="onboard-go-accounts" @click="emit('goAccounts', receiptNow?.account_id ?? null)">{{ goState === 'failed' ? t('common.retry') : t('onboard.goAccounts') }}</button>
           <span v-if="goState === 'loading'" class="text-xs text-ink-3" data-testid="onboard-go-loading">{{ t('onboard.goAccountsLoading') }}</span>
@@ -572,6 +593,7 @@ onUnmounted(() => {
         <p v-else-if="done" class="mt-3 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
           {{ receiptText }}<template v-if="uncertain && newLinkNeeded && check?.state !== 'checking'"> {{ t('onboard.newLinkNeeded') }}</template>
           <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="refreshStatus">{{ t('onboard.refreshStatus') }}</button>
+          <button v-if="showCandidates" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-view-apps" @click="showApplications">{{ t('onboard.viewApplications') }}</button>
         </p>
       </div>
     </form>

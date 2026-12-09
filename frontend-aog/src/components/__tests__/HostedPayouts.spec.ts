@@ -1043,6 +1043,22 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.get('[data-testid=payouts-address-check]').text()).not.toContain('重新设置')
   })
 
+  it('an address removal without an answer, while another tab set a new address: "replaced", re-read on every list', async () => {
+    setup({ dests: [dest({ id: 4 })] })
+    const w = await mountIt()
+    payouts.revokeDestination.mockRejectedValueOnce({ status: 504, message: 'gateway timeout' })
+    payouts.destinations.mockResolvedValueOnce({ items: [], as_of: 'x' })
+    await w.get('[data-testid=payouts-remove-arbitrum-one-USDT]').trigger('click')
+    await w.get('[data-testid=payouts-password]').setValue('pw')
+    await confirmDialog('删除收款地址')
+    expect(w.get('[data-testid=payouts-address-check]').text()).toBe('收款地址已删除。')
+    // A later read shows a new address for that network and coin: the line follows it.
+    payouts.destinations.mockResolvedValueOnce({ items: [dest({ id: 9, address: '0x1111111111111111111111111111111111111111' })], as_of: 'x' })
+    await useHostedStore().notePayoutWritten()
+    await flushPromises()
+    expect(w.get('[data-testid=payouts-address-check]').text()).toContain('这个网络和币种已换成新的收款地址')
+  })
+
   it('an address removal without an answer: removed, or still there (with a refresh), or the list unreadable', async () => {
     for (const [after, text] of [
       [{ items: [] as PayoutDestination[], as_of: 'x' }, '收款地址已删除。'],

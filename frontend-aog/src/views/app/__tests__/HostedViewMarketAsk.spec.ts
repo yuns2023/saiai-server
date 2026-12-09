@@ -241,6 +241,18 @@ describe('HostedView free pricing (自由价)', () => {
     expect(card(w).get('[data-testid=market-next-ask]').text()).toBe(`下次可改价：${when('2099-01-01T00:00:00Z')}`)
   })
 
+  it('the multipliers are read again every time a price dialog opens (a change by an administrator shows up)', async () => {
+    const w = await mountView(view())
+    const reads = groups.available.mock.calls.length
+    await openShare(w)
+    expect(card(w).get('[data-testid=market-share-model-rates]').text()).toBe('模型倍率：Fable 按 2.5 倍计')
+    await card(w).findAll('dialog')[0].get('[data-testid=confirm-dialog-dismiss]').trigger('click')
+    groups.available.mockResolvedValue([{ id: 7, name: 'T3-自由', platform: 'anthropic', model_rate_multipliers: { 'claude-fable-*': 3 } }])
+    await openShare(w)
+    expect(groups.available.mock.calls.length).toBe(reads + 2)
+    expect(card(w).get('[data-testid=market-share-model-rates]').text()).toBe('模型倍率：Fable 按 3 倍计')
+  })
+
   it('the Fable note: no multipliers in the group says nothing; an unreadable group list says it in general words', async () => {
     groups.available.mockResolvedValue([{ id: 7, name: 'T3-自由', platform: 'anthropic', model_rate_multipliers: {} }])
     const none = await mountView(view())

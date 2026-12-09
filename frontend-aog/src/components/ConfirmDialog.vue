@@ -8,6 +8,7 @@ import { computed, ref, useId, watch } from 'vue'
  * dismissLabel: the dismiss button's text (default 取消); a dialog whose confirm cancels something says 返回 here,
  * so it never shows two "cancel" buttons.
  * busy: both buttons are off and Esc does not close it (the same rule as the buttons).
+ * Closing returns focus to what had it when the dialog opened.
  */
 const props = defineProps<{
   open: boolean
@@ -26,11 +27,22 @@ const titleId = `${uid}-title`
 const bodyId = `${uid}-body`
 const describedBy = computed(() => (props.body ? bodyId : undefined))
 
+/** What had focus when the dialog opened: focus goes back there when it closes (also where the browser does not). */
+let opener: HTMLElement | null = null
+
 watch(
   () => props.open,
   (open) => {
-    if (open && !dialog.value?.open) dialog.value?.showModal()
-    if (!open && dialog.value?.open) dialog.value.close()
+    if (open && !dialog.value?.open) {
+      opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+      dialog.value?.showModal()
+    }
+    if (!open && dialog.value?.open) {
+      dialog.value.close()
+      const back = opener
+      opener = null
+      if (back?.isConnected && !dialog.value.contains(back)) back.focus()
+    }
   }
 )
 

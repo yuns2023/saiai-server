@@ -662,13 +662,15 @@ export const useHostedStore = defineStore('hosted', () => {
 
   /**
    * Per-model multipliers (model_rate_multipliers) of the groups I can bind, by group id: the price dialogs name a
-   * tier's multipliers (the Fable note) from its group. null: not read yet or the read failed (the dialogs then say
-   * so in general words, never "1×"); a group missing from the answer is unknown too. Read once per sign-in.
+   * tier's multipliers (the Fable note) from its group. null: not read yet or the last read failed (the dialogs then
+   * say so in general words, never "1×"); a group missing from the answer, or a value that is not a plain object, is
+   * unknown too. Read again every time a price dialog opens (an administrator may change them at any time); a read
+   * already in flight is shared.
    */
   const groupModelRates = ref<Record<number, Record<string, number> | undefined> | null>(null)
   let groupRatesInflight: Promise<void> | null = null
-  function ensureGroupModelRates(): void {
-    if (groupModelRates.value !== null || groupRatesInflight) return
+  function loadGroupModelRates(): void {
+    if (groupRatesInflight) return
     const issuedIn = generation
     groupRatesInflight = groupsApi
       .available()
@@ -678,7 +680,10 @@ export const useHostedStore = defineStore('hosted', () => {
         const readable = (m: unknown) => (m && typeof m === 'object' && !Array.isArray(m) ? (m as Record<string, number>) : undefined)
         groupModelRates.value = Object.fromEntries(list.map((g) => [g.id, readable(g.model_rate_multipliers)]))
       })
-      .catch(() => undefined)
+      .catch(() => {
+        // A failed re-read does not keep an older answer as if it were current.
+        if (issuedIn === generation) groupModelRates.value = null
+      })
       .finally(() => {
         if (issuedIn === generation) groupRatesInflight = null
       })
@@ -733,5 +738,5 @@ export const useHostedStore = defineStore('hosted', () => {
     groupRatesInflight = null
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, noteApplicationsChanged, applicationsSeq, appsReadSeq, appsFailedSeq, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, configFailed, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, groupModelRates, ensureGroupModelRates, convertCheckSeq, noteConvertUnknown, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, noteApplicationsChanged, applicationsSeq, appsReadSeq, appsFailedSeq, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, configFailed, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, groupModelRates, loadGroupModelRates, convertCheckSeq, noteConvertUnknown, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

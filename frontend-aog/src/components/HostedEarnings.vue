@@ -29,6 +29,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marketApi, type OwnerEarningEntry, type OwnerEarnings } from '@/api/market'
 import { isOutcomeUnknown } from '@/api/client'
+import { readUser } from '@/api/session'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import HostedEarningsDaily from '@/components/HostedEarningsDaily.vue'
@@ -149,6 +150,8 @@ function showPending(): void {
 
 async function submit(): Promise<void> {
   if (!open.value || hosted.convertBusy) return
+  // The account this transfer is confirmed for: an automatic replay only ever goes out as that account.
+  const owner = auth.user?.id ?? null
   // Storage is the source of truth: another tab may have started or settled a conversion.
   hosted.syncPendingConvert()
   if (hosted.pendingUnreadable) {
@@ -228,14 +231,22 @@ async function submit(): Promise<void> {
       }
       txn = fresh
     }
-    await send(txn, session)
+    await send(txn, session, owner)
   } finally {
     if (hosted.session() === session) hosted.convertBusy = false
   }
 }
 
 /** Sends a recorded conversion; settles it only on a definite answer. */
-async function send(current: { requestId: string; amount: string }, session: number): Promise<void> {
+/**
+ * The account signed in now, in this tab and in shared storage (another tab may have signed in as someone else: the
+ * next request would carry that account's token), is still `owner`.
+ */
+function stillOwner(owner: number | null): boolean {
+  return owner !== null && auth.user?.id === owner && readUser<{ id?: unknown }>()?.id === owner
+}
+
+async function send(current: { requestId: string; amount: string }, session: number, owner: number | null): Promise<void> {
   dialogTxn.value = current.requestId
   // Only the callback of the conversion still recorded may settle it (the watches then refresh every mounted page).
   // false: the local record could not be removed — kept, a retry replays the same id (safe).
@@ -260,20 +271,35 @@ async function send(current: { requestId: string; amount: string }, session: num
         error.value = te(key) ? t(key) : t('market.errors.generic')
         return
       }
-      if (replays > 0 && maybeCommitted(e)) {
-        // It may have gone through: say so, have every figure read again, and ask the server with the same id.
-        replays--
-        error.value = t('common.outcomeChecking')
-        hosted.noteConvertUnknown()
-        // Another tab or visit may have settled (or replaced) this record meanwhile: then nothing is sent again.
-        hosted.syncPendingConvert()
-        const now = hosted.pendingConvert
-        if (hosted.session() !== session || !now || now.requestId !== current.requestId || now.amount !== current.amount) return
-        continue
+      if (!maybeCommitted(e)) {
+        error.value = t('earnings.unconfirmed')
+        return
       }
-      error.value = t('earnings.unconfirmed')
-      if (maybeCommitted(e)) hosted.noteConvertUnknown()
-      return
+      // It may have gone through. A replay goes out only as the account that confirmed it (the server keys the
+      // request id per account): signed in as someone else meanwhile, nothing is sent, nothing is cleared.
+      if (!stillOwner(owner)) {
+        error.value = t('earnings.unconfirmed')
+        return
+      }
+      // Every figure is read again (the summary here, the balance everywhere).
+      hosted.noteConvertUnknown()
+      auth.refreshUser().catch(() => undefined)
+      if (replays <= 0) {
+        error.value = t('earnings.unconfirmed')
+        return
+      }
+      // Say so, then ask the server with the same id.
+      replays--
+      error.value = t('common.outcomeChecking')
+      // Another tab or visit may have settled (or replaced) this record meanwhile: then nothing is sent again.
+      hosted.syncPendingConvert()
+      const now = hosted.pendingConvert
+      if (hosted.session() !== session || !now || now.requestId !== current.requestId || now.amount !== current.amount) return
+      if (!stillOwner(owner)) {
+        error.value = t('earnings.unconfirmed')
+        return
+      }
+      continue
     }
   }
   if (hosted.session() !== session) return

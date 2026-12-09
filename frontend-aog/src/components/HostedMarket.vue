@@ -190,13 +190,19 @@ const error = ref('')
 const cooldownHit = ref(false)
 const cooldownAt = ref<string | null>(null)
 
-// Preselect the current tier, else the only pickable one.
+/** The current tier when it can be picked, else the only pickable one, else none. */
+function preselect(): void {
+  const sel = props.view.selected_group_id
+  if (sel != null && pickable.value.some((x) => x.group_id === sel)) choice.value = sel
+  else if (choice.value == null || !pickable.value.some((x) => x.group_id === choice.value)) choice.value = pickable.value.length === 1 ? pickable.value[0].group_id : null
+}
+// Preselect on every new view, except while the share dialog is open: a tier the owner picked there stays picked
+// across re-reads as long as it can still be picked (the dialog preselects once, when it opens).
 watch(
   () => [props.view.selected_group_id, props.view.version, props.view.allowed_tiers] as const,
   () => {
-    const sel = props.view.selected_group_id
-    if (sel != null && pickable.value.some((x) => x.group_id === sel)) choice.value = sel
-    else if (choice.value == null || !pickable.value.some((x) => x.group_id === choice.value)) choice.value = pickable.value.length === 1 ? pickable.value[0].group_id : null
+    if (confirming.value === 'share' && choice.value != null && pickable.value.some((x) => x.group_id === choice.value)) return
+    preselect()
   },
   { immediate: true }
 )
@@ -389,7 +395,7 @@ async function openReprice(): Promise<void> {
   }
   if (!adopted || hosted.session() !== session || !mounted || busy.value || !canReprice.value) return
   repriceAsked = { version: props.view.version, tier: tierKey(currentTier.value) }
-  hosted.ensureGroupModelRates()
+  hosted.loadGroupModelRates()
   const current = checkAsk(props.view.ask_rate ?? '', null)
   newAsk.value = 'ask' in current ? current.ask : ''
   repriceError.value = ''
@@ -615,9 +621,10 @@ function ask(direction: Direction): void {
   if (busy.value || !stillAllowed(direction)) return
   asked = { version: props.view.version, tiers: tiersKey(), body: direction === 'self' ? buildBody('self') : null }
   if (direction === 'share') {
+    preselect()
     askInput.value = ''
     askTouched.value = false
-    hosted.ensureGroupModelRates()
+    hosted.loadGroupModelRates()
   }
   error.value = ''
   confirming.value = direction
