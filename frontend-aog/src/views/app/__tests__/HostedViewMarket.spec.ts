@@ -1148,10 +1148,47 @@ describe('HostedView sharing market', () => {
       fail({ status: 502, message: 'bad gateway' })
       await flushPromises()
       expect(market.convert).toHaveBeenCalledTimes(1)
-      expect(w.get('[data-testid=earnings-convert-error]').text()).toContain('结果未确认')
+      expect(w.get('[data-testid=earnings-convert-error]').text()).toContain('当前登录的账号已变化')
       // The record of user 7 stays for when 7 is signed in again; no balance read as the other account.
       expect(JSON.parse(localStorage.getItem(`ccyou.market.pendingConvert.${OWNER_ID}`) ?? 'null')?.amount).toBe('2')
       expect((auth.refreshUser as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(refreshes)
+    })
+
+    it('a manual retry after another tab signed in as someone else sends nothing and keeps the record', async () => {
+      const { w } = await openDialog()
+      await w.get('[data-testid=earnings-amount]').setValue('2')
+      let fail!: (e: unknown) => void
+      market.convert.mockReturnValueOnce(new Promise((_, r) => (fail = r)))
+      await confirm(w)
+      await flushPromises()
+      // Tab B signs in as user 8; A's first answer is a 502 and the automatic replay is blocked.
+      localStorage.setItem('auth_user', JSON.stringify({ id: 8 }))
+      fail({ status: 502, message: 'bad gateway' })
+      await flushPromises()
+      expect(market.convert).toHaveBeenCalledTimes(1)
+      // The owner clicks 确认转入 again on A: nothing goes out with B's token, the record of 7 stays.
+      market.convert.mockResolvedValue({ entry_id: 1, request_id: 'x', amount: '2', created_at: 'x', replayed: false })
+      await confirm(w)
+      await flushPromises()
+      expect(market.convert).toHaveBeenCalledTimes(1)
+      expect(w.get('[data-testid=earnings-convert-error]').text()).toBe('当前登录的账号已变化，这笔转入没有再发出。请刷新页面后再核对。')
+      expect(JSON.parse(localStorage.getItem(`ccyou.market.pendingConvert.${OWNER_ID}`) ?? 'null')?.amount).toBe('2')
+      // Signed in as 7 again: the retry goes out with the same id.
+      localStorage.setItem('auth_user', JSON.stringify({ id: OWNER_ID }))
+      await confirm(w)
+      await flushPromises()
+      expect(market.convert).toHaveBeenCalledTimes(2)
+      expect(market.convert.mock.calls[1]).toEqual(market.convert.mock.calls[0])
+    })
+
+    it('a first send never goes out as another account either', async () => {
+      const { w } = await openDialog()
+      await w.get('[data-testid=earnings-amount]').setValue('2')
+      localStorage.setItem('auth_user', JSON.stringify({ id: 8 }))
+      await confirm(w)
+      await flushPromises()
+      expect(market.convert).not.toHaveBeenCalled()
+      expect(w.get('[data-testid=earnings-convert-error]').text()).toContain('当前登录的账号已变化')
     })
 
     it('an unknown replay also reads the balance again (not left at the value before the write)', async () => {

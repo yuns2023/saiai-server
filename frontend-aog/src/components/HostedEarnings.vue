@@ -258,6 +258,12 @@ async function send(current: { requestId: string; amount: string }, session: num
   // One automatic replay of the same request when the first answer may hide a committed transfer.
   let replays = 1
   for (;;) {
+    // Every POST (the first, the automatic replay, a manual retry) goes out only as the account that confirmed it:
+    // another tab signed in as someone else would send it with that account's token. Nothing is sent or cleared.
+    if (!stillOwner(owner)) {
+      error.value = t('earnings.ownerChanged')
+      return
+    }
     try {
       res = await marketApi.convert(current.amount, current.requestId)
       break
@@ -278,7 +284,7 @@ async function send(current: { requestId: string; amount: string }, session: num
       // It may have gone through. A replay goes out only as the account that confirmed it (the server keys the
       // request id per account): signed in as someone else meanwhile, nothing is sent, nothing is cleared.
       if (!stillOwner(owner)) {
-        error.value = t('earnings.unconfirmed')
+        error.value = t('earnings.ownerChanged')
         return
       }
       // Every figure is read again (the summary here, the balance everywhere).
@@ -295,10 +301,6 @@ async function send(current: { requestId: string; amount: string }, session: num
       hosted.syncPendingConvert()
       const now = hosted.pendingConvert
       if (hosted.session() !== session || !now || now.requestId !== current.requestId || now.amount !== current.amount) return
-      if (!stillOwner(owner)) {
-        error.value = t('earnings.unconfirmed')
-        return
-      }
       continue
     }
   }

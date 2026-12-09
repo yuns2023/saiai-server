@@ -766,6 +766,7 @@ export default {
     clearFailed: '清除失败，请重试。',
     storageFailed: '无法保存转换记录，请检查浏览器存储（如隐私模式、存储已满）后重试。未发送任何请求。',
     unconfirmed: '结果未确认，可重试：再点「确认转入」会按同一笔（同一金额）重试，不会重复转入。',
+    ownerChanged: '当前登录的账号已变化，这笔转入没有再发出。请刷新页面后再核对。',
     showMoreDays: '显示近 {days} 天',
     showFewerDays: '只看近 {days} 天',
     dayAccounts: '{date} 各号明细',

@@ -768,6 +768,7 @@ const en: typeof zh = {
     clearFailed: 'Could not clear it; try again.',
     storageFailed: 'Could not save the transfer record; check the browser storage (private mode, storage full) and try again. Nothing was sent.',
     unconfirmed: 'Outcome not confirmed; you can retry: Move replays the same transfer (same amount) and never moves twice.',
+    ownerChanged: 'The signed-in account has changed, so this transfer was not sent again. Reload the page, then check it.',
     showMoreDays: 'Show the last {days} days',
     showFewerDays: 'Show the last {days} days only',
     dayAccounts: 'Accounts on {date}',
