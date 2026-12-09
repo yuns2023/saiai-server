@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -54,23 +55,33 @@ func TestOwnerPayoutSettings(t *testing.T) {
 	s := ParseOwnerPayoutSettings(nil)
 	require.False(t, s.Enabled)
 	require.True(t, s.MinUSD.Equal(decimal.NewFromInt(10)))
-	require.True(t, s.MaxUSD.Equal(decimal.NewFromInt(200)))
-	require.True(t, s.DailyCapUSD.Equal(decimal.NewFromInt(300)))
+	require.True(t, s.ApprovalThresholdUSD.Equal(decimal.NewFromInt(200)))
+	require.Equal(t, []string{SettingKeyOwnerPayoutEnabled, SettingKeyOwnerPayoutMinUSD, SettingKeyOwnerPayoutApprovalThreshold}, OwnerPayoutSettingKeys(),
+		"the retired max / daily cap keys are never read")
 	s = ParseOwnerPayoutSettings(map[string]string{SettingKeyOwnerPayoutEnabled: "true", SettingKeyOwnerPayoutMinUSD: "12.5",
-		SettingKeyOwnerPayoutMaxUSD: "1.234", SettingKeyOwnerPayoutDailyCapUSD: "-1"})
+		SettingKeyOwnerPayoutApprovalThreshold: "1.234", "owner_payout_max_usd": "50", "owner_payout_daily_cap_usd": "60"})
 	require.True(t, s.Enabled)
 	require.True(t, s.MinUSD.Equal(decimal.RequireFromString("12.5")))
-	require.True(t, s.MaxUSD.Equal(decimal.NewFromInt(200)), "invalid → default")
-	require.True(t, s.DailyCapUSD.Equal(decimal.NewFromInt(300)), "invalid → default")
+	require.True(t, s.ThresholdUnreadable, "an unreadable stored threshold stops new requests")
+	s = ParseOwnerPayoutSettings(map[string]string{SettingKeyOwnerPayoutApprovalThreshold: ""})
+	require.True(t, s.ThresholdUnreadable)
+	s = ParseOwnerPayoutSettings(map[string]string{SettingKeyOwnerPayoutMinUSD: "12"})
+	require.False(t, s.ThresholdUnreadable)
+	require.True(t, s.ApprovalThresholdUSD.Equal(decimal.NewFromInt(200)), "a missing row is the default")
+	s = ParseOwnerPayoutSettings(map[string]string{SettingKeyOwnerPayoutApprovalThreshold: "350.5"})
+	require.True(t, s.ApprovalThresholdUSD.Equal(decimal.RequireFromString("350.5")))
 	require.NoError(t, ParseOwnerPayoutSettings(nil).Validate())
+	ok := ParseOwnerPayoutSettings(nil)
+	ok.MinUSD, ok.ApprovalThresholdUSD = decimal.NewFromInt(50), decimal.NewFromInt(50)
+	require.NoError(t, ok.Validate(), "min = threshold is allowed")
 	bad := ParseOwnerPayoutSettings(nil)
 	bad.MinUSD = decimal.NewFromInt(201)
+	require.ErrorIs(t, bad.Validate(), ErrOwnerPayoutInvalidSettings, "min above the threshold")
+	bad = ParseOwnerPayoutSettings(nil)
+	bad.ApprovalThresholdUSD = decimal.RequireFromString("100.001")
 	require.ErrorIs(t, bad.Validate(), ErrOwnerPayoutInvalidSettings)
 	bad = ParseOwnerPayoutSettings(nil)
-	bad.DailyCapUSD = decimal.NewFromInt(199)
-	require.ErrorIs(t, bad.Validate(), ErrOwnerPayoutInvalidSettings)
-	bad = ParseOwnerPayoutSettings(nil)
-	bad.MaxUSD = decimal.RequireFromString("100.001")
+	bad.ApprovalThresholdUSD = decimal.NewFromInt(100001)
 	require.ErrorIs(t, bad.Validate(), ErrOwnerPayoutInvalidSettings)
 }
 
@@ -155,6 +166,13 @@ type payoutRepoStub struct {
 	lookupErrFrom int
 	// now is the database time CurrentDestination reports.
 	now time.Time
+	// decisions: approve / reject calls that reached the repository.
+	decisions []OwnerPayoutDecisionInput
+}
+
+func (r *payoutRepoStub) DecidePayoutRequest(_ context.Context, in OwnerPayoutDecisionInput) (*OwnerPayoutRequest, error) {
+	r.decisions = append(r.decisions, in)
+	return &OwnerPayoutRequest{ID: in.RequestID, Status: OwnerPayoutStatusQueued, ApprovalDecision: &in.Decision}, nil
 }
 
 func (r *payoutRepoStub) GetPayoutRequestByKey(_ context.Context, _ int64, requestID string) (*OwnerPayoutRequest, error) {
@@ -196,7 +214,7 @@ func (r *payoutRepoStub) RevokeDestination(_ context.Context, userID int64, netw
 func (r *payoutRepoStub) CreatePayoutRequest(_ context.Context, in OwnerPayoutCreateInput) (*OwnerPayoutRequest, error) {
 	r.creates = append(r.creates, in)
 	return &OwnerPayoutRequest{ID: 5, RequestID: in.RequestID, Network: in.Network, Asset: in.Asset, AmountCents: in.Amount.Cents, Status: OwnerPayoutStatusQueued,
-		DestinationID: in.ExpectedDestinationID, QuotaDay: "2026-12-05"}, nil
+		DestinationID: in.ExpectedDestinationID}, nil
 }
 
 type payoutUsers struct{ user *User }
@@ -481,9 +499,8 @@ func TestOwnerPayoutCreateRequestValidation(t *testing.T) {
 	view, err := s.CreateRequest(ctx, 7, createReq("9F1C2B9E-6F00-4E43-9C5A-111111111111", OwnerPayoutNetworkArbitrum, "USDT", "12.50", 41))
 	require.NoError(t, err)
 	require.Equal(t, "12.50", view.Amount)
-	require.NotNil(t, view.QuotaDay)
-	require.Equal(t, "2026-12-05", *view.QuotaDay)
-	require.Nil(t, view.ClaimedQuotaDay)
+	require.Equal(t, OwnerPayoutStatusQueued, view.Status)
+	require.True(t, view.CanCancel)
 	require.Equal(t, OwnerPayoutCreateInput{OwnerUserID: 7, RequestID: "9f1c2b9e-6f00-4e43-9c5a-111111111111", Network: OwnerPayoutNetworkArbitrum,
 		Asset: "USDT", Amount: OwnerPayoutAmount{Cents: 1250}, ExpectedDestinationID: 41}, repo.creates[0])
 	for _, c := range []struct {
@@ -525,12 +542,11 @@ func TestOwnerPayoutCreateRequestExpectedDestination(t *testing.T) {
 	// Replay of a stored request: same version = the stored one; another
 	// version = conflict (never re-pointed).
 	repo.existing = &OwnerPayoutRequest{ID: 3, RequestID: id, Network: OwnerPayoutNetworkArbitrum, Asset: "USDT", RequestedAmount: "1000",
-		DestinationID: 41, AmountCents: 1000, QuotaDay: "2026-12-04", ClaimedQuotaDay: ptrString("2026-12-05")}
+		DestinationID: 41, AmountCents: 1000, Status: OwnerPayoutStatusPendingApproval}
 	view, err := s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDT", "10", 41))
 	require.NoError(t, err)
 	require.True(t, view.Replayed)
-	require.Equal(t, "2026-12-04", *view.QuotaDay)
-	require.Equal(t, "2026-12-05", *view.ClaimedQuotaDay)
+	require.Equal(t, OwnerPayoutViewStatusProcessing, view.Status, "a replay is projected like any read")
 	_, err = s.CreateRequest(ctx, 7, createReq(id, OwnerPayoutNetworkArbitrum, "USDT", "10", 42))
 	require.ErrorIs(t, err, ErrOwnerPayoutConflict)
 	require.Empty(t, repo.creates)
@@ -634,13 +650,85 @@ func TestOwnerPayoutCreateInputSamePayload(t *testing.T) {
 	}
 }
 
-func TestOwnerPayoutRequestViewDays(t *testing.T) {
-	v := ownerPayoutRequestView(&OwnerPayoutRequest{QuotaDay: "2026-12-04"})
-	require.Equal(t, "2026-12-04", *v.QuotaDay)
-	require.Nil(t, v.ClaimedQuotaDay)
-	v = ownerPayoutRequestView(&OwnerPayoutRequest{QuotaDay: "", ClaimedQuotaDay: ptrString("12/05/2026")})
-	require.Nil(t, v.QuotaDay, "absent")
-	require.Nil(t, v.ClaimedQuotaDay, "unreadable is absent, never a wrong day")
+// The owner never sees the approval step: pending_approval is a neutral
+// "processing" that can still be cancelled, a rejection reads as returned
+// to available earnings, and nothing about the threshold, the decision,
+// its note or its author is in the view.
+func TestOwnerPayoutRequestViewProjection(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0).UTC()
+	rejected, approved := OwnerPayoutDecisionRejected, OwnerPayoutDecisionApproved
+	threshold, note := "200.00", "too large for a first payout"
+	admin := int64(9)
+	for _, c := range []struct {
+		name      string
+		in        OwnerPayoutRequest
+		status    string
+		canCancel bool
+	}{
+		{"pending", OwnerPayoutRequest{Status: OwnerPayoutStatusPendingApproval}, OwnerPayoutViewStatusProcessing, true},
+		{"queued", OwnerPayoutRequest{Status: OwnerPayoutStatusQueued}, OwnerPayoutStatusQueued, true},
+		{"approved, queued", OwnerPayoutRequest{Status: OwnerPayoutStatusQueued, ApprovalDecision: &approved}, OwnerPayoutStatusQueued, true},
+		{"reserved", OwnerPayoutRequest{Status: OwnerPayoutStatusReserved}, OwnerPayoutStatusReserved, false},
+		{"signed", OwnerPayoutRequest{Status: OwnerPayoutStatusSigned}, OwnerPayoutStatusSigned, false},
+		{"review", OwnerPayoutRequest{Status: OwnerPayoutStatusReview}, OwnerPayoutStatusReview, false},
+		{"paid", OwnerPayoutRequest{Status: OwnerPayoutStatusPaid}, OwnerPayoutStatusPaid, false},
+		{"owner cancelled", OwnerPayoutRequest{Status: OwnerPayoutStatusCancelled, CancelledAt: &at}, OwnerPayoutStatusCancelled, false},
+		{"rejected", OwnerPayoutRequest{Status: OwnerPayoutStatusCancelled, CancelledAt: &at, ApprovalDecision: &rejected}, OwnerPayoutStatusRefunded, false},
+	} {
+		c.in.ApprovalThresholdAtCreate, c.in.DecisionNote, c.in.DecidedByAdminID, c.in.DecidedByAdminEmail = &threshold, &note, &admin, "admin@example.com"
+		v := ownerPayoutRequestView(&c.in)
+		require.Equal(t, c.status, v.Status, c.name)
+		require.Equal(t, c.canCancel, v.CanCancel, c.name)
+		raw, err := json.Marshal(v)
+		require.NoError(t, err)
+		for _, leak := range []string{"threshold", "approv", "decision", "decided", "note", "admin", "quota", "200.00", "pending", "reject", "review_"} {
+			require.NotContains(t, strings.ToLower(string(raw)), leak, c.name)
+		}
+		if c.name == "rejected" {
+			require.Equal(t, &at, v.RefundedAt)
+			require.Nil(t, v.CancelledAt)
+		}
+	}
+}
+
+func TestOwnerPayoutConfigOnlyMinimum(t *testing.T) {
+	s := &OwnerPayoutService{}
+	v, err := s.Config(context.Background())
+	require.NoError(t, err)
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"requests_open":false,"min_usd":"10.00","networks":["solana-mainnet"],"assets":["USDT"]}`, string(raw))
+}
+
+func TestOwnerPayoutDecideValidation(t *testing.T) {
+	ctx := context.Background()
+	s, repo, _, _ := newPayoutTestService(payoutTestUser(t, testPassword, false), nil)
+	long := strings.Repeat("长", OwnerPayoutDecisionNoteMaxChars+1)
+	exact := strings.Repeat("长", OwnerPayoutDecisionNoteMaxChars)
+	blank := "  \t "
+	for _, c := range []struct {
+		admin, id int64
+		decision  string
+		note      *string
+		want      error
+	}{
+		{0, 5, OwnerPayoutDecisionApproved, nil, ErrOwnerPayoutInvalidDecision},
+		{9, 0, OwnerPayoutDecisionApproved, nil, ErrOwnerPayoutNotFound},
+		{9, 5, "maybe", nil, ErrOwnerPayoutInvalidDecision},
+		{9, 5, OwnerPayoutDecisionRejected, &long, ErrOwnerPayoutInvalidDecision},
+	} {
+		_, err := s.DecideRequest(ctx, c.admin, c.id, c.decision, c.note)
+		require.ErrorIs(t, err, c.want)
+	}
+	require.Empty(t, repo.decisions)
+	_, err := s.DecideRequest(ctx, 9, 5, OwnerPayoutDecisionRejected, &exact)
+	require.NoError(t, err)
+	_, err = s.DecideRequest(ctx, 9, 5, OwnerPayoutDecisionApproved, &blank)
+	require.NoError(t, err)
+	require.Len(t, repo.decisions, 2)
+	require.Equal(t, exact, *repo.decisions[0].Note)
+	require.Nil(t, repo.decisions[1].Note, "a blank note is no note")
+	require.Equal(t, int64(9), repo.decisions[1].AdminUserID)
 }
 
 // B1: a Solana request re-checks the wallet and its canonical ATA before the

@@ -9,9 +9,10 @@
  *   from the server, shown in local time). The platform creates nothing on
  *   chain: a Solana address must already hold a token account for the coin.
  * - the request form: one open request per owner (the server refuses a
- *   second one), amount with at most 2 decimals (never rounded), 提取全部 =
- *   min(available, max single) floored to cents. While the server has not
- *   opened payout requests, a notice takes the form's place.
+ *   second one), amount with at most 2 decimals (never rounded) and at least
+ *   the minimum (the only limit shown; there is no maximum), 提取全部 =
+ *   available floored to cents. While the server has not opened payout
+ *   requests, a notice takes the form's place.
  * - the history, newest first, with the explorer link once paid.
  * The root is `#payouts` (the earnings summary's 提现 button moves here); `present` says whether the section
  * is shown (false on a server without withdrawals). The two-step code field in the address dialog is left out
@@ -48,9 +49,7 @@ import {
   fillAllAmount,
   isFinal,
   isSolana,
-  laterQuotaDay,
   networkLabel,
-  nextUtcMidnight,
   openRequest,
   payoutErrorCode,
   payoutErrorKey,
@@ -277,13 +276,6 @@ watch([networks, assets], ([n, a]) => {
   }
 })
 const minUsd = computed(() => config.value?.min_usd ?? null)
-const maxUsd = computed(() => config.value?.max_usd ?? null)
-const capUsd = computed(() => config.value?.daily_cap_usd ?? null)
-
-/** Local time of the next 00:00 UTC (when the site-wide daily limit starts again). */
-const resetLocal = computed(() =>
-  new Intl.DateTimeFormat(intlLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }).format(nextUtcMidnight())
-)
 
 /**
  * The address list on screen was read after the last payout write (and that read worked). Every action that
@@ -345,18 +337,20 @@ function when(iso: string | null): string {
   return shortTime(iso, intlLocale())
 }
 /**
- * The later UTC day whose site-wide limit a waiting request counts toward; null for everything else. The server
- * books a request on the UTC day it is made and moves it to the day the payer picks it up (never ahead of the
- * database's today), so a day after "today" here only shows when this browser's clock is behind: the line then
- * says which day it counts on, and nothing more. Finished requests say nothing about quota days.
+ * The hint under the open request. "Processing" says whether it can still be cancelled (the server decides; a
+ * request can be processing and still cancellable). Nothing names a limit or a reason.
  */
-const openLaterDay = computed(() => (current.value?.status === 'queued' ? laterQuotaDay(current.value) : null))
+function openHint(r: PayoutRequest): string {
+  const g = statusGroup(r.status)
+  if (g === 'processing' && canCancel(r)) return t('payouts.hint_processingCancellable')
+  return t(`payouts.hint_${g}`)
+}
 
 function errorText(e: unknown, values: Record<string, unknown> = {}): string {
   let key = payoutErrorKey(e)
   // "Set one with Forgot password" only where the sign-in page offers it; else an administrator has to help.
   if (key === 'payouts.errors.OWNER_PAYOUT_PASSWORD_NOT_SET' && !app.settings?.password_reset_enabled) key = 'payouts.errors.OWNER_PAYOUT_PASSWORD_NOT_SET_NO_RESET'
-  const params = { min: usdExact(minUsd.value), max: usdExact(maxUsd.value), cap: usdExact(capUsd.value), reset: resetLocal.value, ...values }
+  const params = { min: usdExact(minUsd.value), ...values }
   return te(key) ? t(key, params) : t('payouts.errors.generic')
 }
 
@@ -529,7 +523,7 @@ const formDest = computed(() => destinationFor(form.network, form.asset))
 const pending = computed(() => hosted.pendingPayout)
 const createBusy = computed(() => hosted.payoutBusy === 'create')
 
-const allAmount = computed(() => fillAllAmount(props.available, maxUsd.value))
+const allAmount = computed(() => fillAllAmount(props.available))
 const allAllowed = computed(() => fillAllAllowed(allAmount.value, minUsd.value))
 /** Available is known and under the minimum: one sentence instead of a form that cannot be sent. */
 const belowMin = computed(
@@ -558,7 +552,7 @@ const blocked = computed<string>(() => {
   if (s === 'cooling') return t('payouts.needCooling', { time: usableFrom(d) })
   if (s === 'unknown') return t('payouts.addressStateUnknown')
   if (props.available === null) return t('payouts.availableUnknown')
-  if (minUsd.value === null || maxUsd.value === null) return t('payouts.limitsUnknown')
+  if (minUsd.value === null) return t('payouts.limitsUnknown')
   return ''
 })
 
@@ -573,11 +567,11 @@ const confirmSnap = ref<PendingPayout | null>(null)
 /** The confirmation is for a retry of a recorded submission (same id and payload). */
 const confirmRetry = ref(false)
 
-/** The amount problem of `amount` against the latest limits and available figure ('' = fine). */
+/** The amount problem of `amount` against the latest minimum and available figure ('' = fine). */
 function amountProblem(amount: string): string {
-  const checked = checkPayoutAmount(amount, { min: minUsd.value, max: maxUsd.value, available: props.available })
+  const checked = checkPayoutAmount(amount, { min: minUsd.value, available: props.available })
   if (!('problem' in checked)) return ''
-  return t(`payouts.amount_${checked.problem}`, { min: usdExact(minUsd.value), max: usdExact(maxUsd.value), available: availableCents.value })
+  return t(`payouts.amount_${checked.problem}`, { min: usdExact(minUsd.value), available: availableCents.value })
 }
 
 function askSubmit(): void {
@@ -590,7 +584,7 @@ function askSubmit(): void {
     formError.value = problem
     return
   }
-  const checked = checkPayoutAmount(form.amount, { min: minUsd.value, max: maxUsd.value, available: props.available }) as { amount: string }
+  const checked = checkPayoutAmount(form.amount, { min: minUsd.value, available: props.available }) as { amount: string }
   const d = formDest.value as PayoutDestination
   formError.value = ''
   confirmRetry.value = false
@@ -683,7 +677,7 @@ async function send(base: PendingPayout, retry: boolean): Promise<void> {
 
 /**
  * Why a new submission no longer holds on the latest reads ('' = it does): open, no open request, offered network
- * and coin, same usable address version, amount within the limits and the available figure.
+ * and coin, same usable address version, amount at least the minimum and within the available figure.
  */
 function newSubmissionProblem(snap: PendingPayout): string {
   const d = destinationFor(snap.network, snap.asset)
@@ -793,8 +787,10 @@ async function confirmCancel(): Promise<void> {
   try {
     const res = await payoutsApi.cancel(target.id)
     if (session !== hosted.session()) return
-    // Only a readable "cancelled" answer for this request says the money went back.
+    // Only a readable "cancelled" (or, if it was not sent meanwhile, "refunded") answer for this request says the
+    // money went back.
     if (res?.id === target.id && res.status === 'cancelled') app.notify('ok', t('payouts.cancelled', { amount: usdExact(res.amount) }))
+    else if (res?.id === target.id && statusGroup(res.status) === 'refunded') app.notify('ok', t('payouts.returned', { amount: usdExact(res.amount) }))
     else app.notify('error', t('payouts.cancelUnconfirmed'))
   } catch (e) {
     if (session !== hosted.session()) return
@@ -823,10 +819,7 @@ function addressPlaceholder(network: string): string {
 <template>
   <section v-if="!notOnServer" id="payouts" class="mt-10 scroll-mt-4" aria-labelledby="payouts-title" data-testid="payouts">
     <h2 id="payouts-title" tabindex="-1" class="text-md font-semibold focus:outline-none">{{ t('payouts.title') }}</h2>
-    <p class="mt-1 max-w-[70ch] text-xs text-ink-3" data-testid="payouts-lead">{{ t('payouts.lead', { min: moneyText(minUsd), max: moneyText(maxUsd) }) }}</p>
-    <p class="mt-1 max-w-[70ch] text-xs text-ink-3" data-testid="payouts-limits">
-      {{ t('payouts.limits', { cap: moneyText(capUsd), reset: resetLocal }) }}
-    </p>
+    <p class="mt-1 max-w-[70ch] text-xs text-ink-3" data-testid="payouts-lead">{{ t('payouts.lead', { min: moneyText(minUsd) }) }}</p>
     <p v-if="configFailed" class="mt-2 text-sm text-seal" role="alert" data-testid="payouts-config-error">
       {{ t('payouts.configFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadConfig">{{ t('common.retry') }}</button>
     </p>
@@ -881,11 +874,10 @@ function addressPlaceholder(network: string): string {
             <span class="num text-xs text-ink-3" :title="dateTime(current.created_at, intlLocale())">{{ t('payouts.requestedAt', { time: when(current.created_at) }) }}</span>
           </div>
         </div>
-        <p class="mt-3 max-w-[70ch] text-sm text-ink-2" data-testid="payouts-open-hint">{{ t(`payouts.hint_${statusGroup(current.status)}`) }}</p>
-        <p v-if="openLaterDay" class="mt-1 max-w-[70ch] text-sm text-warn" data-testid="payouts-open-quota-day">{{ t('payouts.quotaLater', { date: openLaterDay }) }}</p>
+        <p class="mt-3 max-w-[70ch] text-sm text-ink-2" data-testid="payouts-open-hint">{{ openHint(current) }}</p>
         <p class="mt-1 max-w-[70ch] text-xs text-ink-3">{{ t('payouts.oneAtATime') }}</p>
         <button
-          v-if="canCancel(current.status)"
+          v-if="canCancel(current)"
           type="button"
           class="btn btn-line btn-sm mt-3"
           :disabled="hosted.payoutBusy !== null"

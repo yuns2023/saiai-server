@@ -6,9 +6,10 @@
  * - /admin/market/earnings[/entries|/reverse]: per-owner earnings, the ledger
  *   and the reverse of frozen earnings (service.AdminOwnerEarningsPage …).
  * - /admin/market/payouts[/destinations|/settings]: owner payouts (号主提现),
- *   read-only lists of requests and receiving addresses, and the payout
- *   settings (service.AdminOwnerPayoutRequestsPage, AdminOwnerPayoutDestinationsPage,
- *   handler payoutSettingsBody). There is no pay / refund / status endpoint.
+ *   lists of requests and receiving addresses, the payout settings
+ *   (service.AdminOwnerPayoutRequestsPage, AdminOwnerPayoutDestinationsPage,
+ *   handler payoutSettingsBody), and approve / reject of a request above the
+ *   approval threshold. There is no pay / refund / other status endpoint.
  * Field names follow the server DTO json tags; amounts are exact decimal strings.
  */
 import { apiClient } from '../client'
@@ -131,8 +132,12 @@ export interface ReverseEarningsResult {
 
 /* ---------- Owner payouts ---------- */
 
-/** owner_payout_requests.status (migration 141). */
-export const OWNER_PAYOUT_STATUSES = ['queued', 'reserved', 'signed', 'confirming', 'review', 'paid', 'refunded', 'cancelled'] as const
+/** owner_payout_requests.status (migrations 141, 145: pending_approval waits for an administrator). */
+export const OWNER_PAYOUT_STATUSES = ['pending_approval', 'queued', 'reserved', 'signed', 'confirming', 'review', 'paid', 'refunded', 'cancelled'] as const
+
+/** An administrator's decision on a request above the approval threshold. */
+export type OwnerPayoutDecision = 'approved' | 'rejected'
+
 
 /** One payout request (service.OwnerPayoutRequest, admin shape). Unreadable / absent values are null (shown "—"). */
 export interface AdminOwnerPayoutRequest {
@@ -149,9 +154,15 @@ export interface AdminOwnerPayoutRequest {
   /** Exact amount ("12.50"). */
   amount: string | null
   status: string
-  quota_day: string | null
-  /** The UTC day the payer counted it on, once claimed. */
-  claimed_quota_day: string | null
+  /** The approval threshold in force when it was created ("200.00"); null = before approvals existed (or unreadable). */
+  approval_threshold_at_create: string | null
+  /** null = no decision (or unreadable). */
+  approval_decision: OwnerPayoutDecision | null
+  decided_by_admin_id: number | null
+  /** The deciding administrator's email; null when none or the user is gone. */
+  decided_by_admin_email: string | null
+  decided_at: string | null
+  decision_note: string | null
   final_tx_id: string | null
   created_at: string | null
   updated_at: string | null
@@ -187,12 +198,15 @@ export interface AdminOwnerPayoutDestinationsPage {
   next_cursor: number | null
 }
 
-/** Amounts are decimal strings with at most 2 decimals; every field is required on PUT. */
+/**
+ * Amounts are decimal strings with at most 2 decimals; every field is required on PUT (and nothing else: the
+ * former max_usd / daily_cap_usd are refused). A request strictly above approval_threshold_usd waits for an
+ * administrator; owners never see the threshold.
+ */
 export interface OwnerPayoutSettings {
   enabled: boolean
   min_usd: string
-  max_usd: string
-  daily_cap_usd: string
+  approval_threshold_usd: string
 }
 
 function optString(v: unknown): string | null {
@@ -228,8 +242,12 @@ function normalisePayoutRequest(r: Record<string, unknown>): AdminOwnerPayoutReq
     token_account: optString(r.token_account),
     amount: optAmount(r.amount),
     status: typeof r.status === 'string' ? r.status : '',
-    quota_day: optString(r.quota_day),
-    claimed_quota_day: optString(r.claimed_quota_day),
+    approval_threshold_at_create: optAmount(r.approval_threshold_at_create),
+    approval_decision: r.approval_decision === 'approved' || r.approval_decision === 'rejected' ? r.approval_decision : null,
+    decided_by_admin_id: optId(r.decided_by_admin_id),
+    decided_by_admin_email: optString(r.decided_by_admin_email),
+    decided_at: optString(r.decided_at),
+    decision_note: optString(r.decision_note),
     final_tx_id: optString(r.final_tx_id),
     created_at: optString(r.created_at),
     updated_at: optString(r.updated_at),
@@ -258,8 +276,8 @@ function normalisePayoutDestination(d: Record<string, unknown>): AdminOwnerPayou
 /** A settings answer must carry every field: an unreadable one is an error, never a default. */
 function normalisePayoutSettings(d: Record<string, unknown> | null | undefined): OwnerPayoutSettings {
   const amount = (v: unknown) => optAmount(v)
-  const out = { enabled: d?.enabled, min_usd: amount(d?.min_usd), max_usd: amount(d?.max_usd), daily_cap_usd: amount(d?.daily_cap_usd) }
-  if (typeof out.enabled !== 'boolean' || out.min_usd === null || out.max_usd === null || out.daily_cap_usd === null) {
+  const out = { enabled: d?.enabled, min_usd: amount(d?.min_usd), approval_threshold_usd: amount(d?.approval_threshold_usd) }
+  if (typeof out.enabled !== 'boolean' || out.min_usd === null || out.approval_threshold_usd === null) {
     throw { status: 0, code: 'MALFORMED', message: 'unreadable payout settings' }
   }
   return out as OwnerPayoutSettings
@@ -340,10 +358,22 @@ export const marketAPI = {
     const { data } = await apiClient.get<Record<string, unknown>>('/admin/market/payouts/settings')
     return normalisePayoutSettings(data)
   },
-  /** Every field is sent (the server requires all four). */
+  /** Exactly the three fields are sent (the server requires all of them and refuses any other). */
   async updatePayoutSettings(body: OwnerPayoutSettings): Promise<OwnerPayoutSettings> {
-    const { data } = await apiClient.put<Record<string, unknown>>('/admin/market/payouts/settings', body)
+    const { enabled, min_usd, approval_threshold_usd } = body
+    const { data } = await apiClient.put<Record<string, unknown>>('/admin/market/payouts/settings', { enabled, min_usd, approval_threshold_usd })
     return normalisePayoutSettings(data)
+  },
+  /**
+   * Approve (→ queued, paid automatically) or reject (→ cancelled, refunded to the owner) a request waiting for
+   * approval. The same decision again returns the stored request (replayed); the opposite one, or a request that is
+   * no longer waiting, is a 409. The answer is the request as it is now.
+   */
+  async decidePayout(id: number, decision: OwnerPayoutDecision): Promise<AdminOwnerPayoutRequest & { replayed: boolean }> {
+    const path = `/admin/market/payouts/${encodeURIComponent(String(id))}/${decision === 'approved' ? 'approve' : 'reject'}`
+    const { data } = await apiClient.post<Record<string, unknown>>(path, {})
+    if (!data || typeof data !== 'object' || typeof data.id !== 'number') throw { status: 0, code: 'MALFORMED', message: 'unreadable payout decision' }
+    return { ...normalisePayoutRequest(data), replayed: data.replayed === true }
   }
 }
 

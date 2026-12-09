@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -22,6 +23,9 @@ const (
 	AlertReview    = "review"
 	AlertStuck     = "stuck"
 	AlertLowFunds  = "low_funds"
+	// AlertShortfall: a queued request is larger than the hot wallet's
+	// balance (scope = network/asset/#id).
+	AlertShortfall = "shortfall"
 	AlertDisabled  = "chain_disabled"
 	AlertFrozen    = "chain_frozen"
 	AlertError     = "payer_error"
@@ -45,6 +49,53 @@ type Notifier struct {
 	mu   sync.Mutex
 	last map[string]time.Time
 	once map[string]bool
+
+	// queue: set by StartAsync; alerts and events are then sent from a
+	// bounded queue by one background sender, so a slow or failing channel
+	// never holds up a payout round. pending counts queued + in-progress.
+	queue   chan string
+	pending sync.WaitGroup
+}
+
+// StartAsync makes Alert and Event non-blocking: they enqueue (up to size
+// messages) and one goroutine sends them in order, each send bounded by
+// 15 s. A message that does not fit is dropped and its dedupe entry
+// forgotten, so the next occurrence is sent. Deliver stays synchronous
+// (its callers keep their own durable record). Call it once, before use.
+func (n *Notifier) StartAsync(size int) {
+	if n.sender == nil || n.queue != nil {
+		return
+	}
+	if size <= 0 {
+		size = 256
+	}
+	n.queue = make(chan string, size)
+	go func() {
+		for text := range n.queue {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			if err := n.sender.Send(ctx, text); err != nil {
+				n.logf("notify: send failed: %v", err)
+			}
+			cancel()
+			n.pending.Done()
+		}
+	}()
+}
+
+// Flush waits until every queued message was sent (or failed), at most d.
+// It reports whether the queue drained.
+func (n *Notifier) Flush(d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		n.pending.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
 }
 
 // NewNotifier wraps a sender (nil = log only).
@@ -65,7 +116,7 @@ func (n *Notifier) Event(ctx context.Context, kind string, requestID int64, text
 	}
 	n.once[k] = true
 	n.mu.Unlock()
-	n.deliver(ctx, text)
+	n.send(ctx, text, func() { n.mu.Lock(); delete(n.once, k); n.mu.Unlock() })
 }
 
 // Alert sends at most once per AlertInterval per (kind, network scope).
@@ -79,19 +130,43 @@ func (n *Notifier) Alert(ctx context.Context, kind, scope, text string) {
 	}
 	n.last[k] = n.now()
 	n.mu.Unlock()
-	n.deliver(ctx, text)
+	n.send(ctx, text, func() { n.mu.Lock(); delete(n.last, k); n.mu.Unlock() })
 }
 
-func (n *Notifier) deliver(ctx context.Context, text string) {
+// send delivers now, or enqueues after StartAsync (forget runs when the
+// queue is full and the message is dropped).
+func (n *Notifier) send(ctx context.Context, text string, forget func()) {
+	if n.queue == nil {
+		if err := n.Deliver(ctx, text); err != nil && !errors.Is(err, ErrNoSender) {
+			n.logf("notify: send failed: %v", err)
+		}
+		return
+	}
+	n.logf("notify: %s", text)
+	n.pending.Add(1)
+	select {
+	case n.queue <- text:
+	default:
+		n.pending.Done()
+		forget()
+		n.logf("notify: queue full; message dropped (sent again on its next occurrence)")
+	}
+}
+
+// ErrNoSender: no channel is configured; the message was only logged.
+var ErrNoSender = errors.New("notify: no sender configured (logged only)")
+
+// Deliver sends one message now, without dedupe, and reports the send
+// error (the caller keeps its own durable record). Without a sender the
+// message is only logged and ErrNoSender is returned (not delivered).
+func (n *Notifier) Deliver(ctx context.Context, text string) error {
 	n.logf("notify: %s", text)
 	if n.sender == nil {
-		return
+		return ErrNoSender
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := n.sender.Send(ctx, text); err != nil {
-		n.logf("notify: send failed: %v", err)
-	}
+	return n.sender.Send(ctx, text)
 }
 
 // ShortAddress renders head…tail of an address.

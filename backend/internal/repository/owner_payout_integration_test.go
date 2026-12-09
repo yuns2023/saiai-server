@@ -4,7 +4,6 @@ package repository
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,8 +38,7 @@ var payoutTestTxHash = "0x" + strings.Repeat("0", 62)
 var payoutTestKeyVersion = 900001
 
 // newPayoutFixture registers its cleanup after the market fixture's, so it
-// runs first: payout rows reference ledger entries. The daily quota of the
-// test requests that still hold it is released.
+// runs first: payout rows reference ledger entries.
 func newPayoutFixture(t *testing.T) *mktFixture {
 	t.Helper()
 	f := newMktFixture(t)
@@ -53,11 +51,6 @@ func newPayoutFixture(t *testing.T) *mktFixture {
 		}
 		defer func() { _ = tx.Rollback() }()
 		_, _ = tx.ExecContext(bg, "SET LOCAL session_replication_role = replica")
-		_, _ = tx.ExecContext(bg, `
-			UPDATE owner_payout_daily_quota q SET committed_cents = q.committed_cents - s.cents
-			FROM (SELECT COALESCE(claimed_quota_day, quota_day) AS day, SUM(amount_cents) AS cents FROM owner_payout_requests
-				WHERE owner_user_id = ANY($1) AND quota_state <> 'released' GROUP BY 1) s
-			WHERE q.day = s.day`, users)
 		_, _ = tx.ExecContext(bg, `DELETE FROM owner_payout_attempts WHERE intent_id IN (SELECT i.id FROM owner_payout_intents i
 			JOIN owner_payout_requests r ON r.id = i.request_id WHERE r.owner_user_id = ANY($1))`, users)
 		_, _ = tx.ExecContext(bg, `DELETE FROM owner_payout_intents WHERE request_id IN (SELECT id FROM owner_payout_requests WHERE owner_user_id = ANY($1))`, users)
@@ -72,13 +65,11 @@ func newPayoutRepo() *ownerPayoutRepository {
 	return &ownerPayoutRepository{db: integrationDB}
 }
 
-// payoutDefaults: min 10, max 200 and a cap far above anything the tests
-// reserve.
+// payoutDefaults: min 10, approval threshold 200 (no maximum, no daily cap).
 func payoutDefaults(t *testing.T) {
 	t.Helper()
 	setMarketSetting(t, service.SettingKeyOwnerPayoutMinUSD, "10")
-	setMarketSetting(t, service.SettingKeyOwnerPayoutMaxUSD, "200")
-	setMarketSetting(t, service.SettingKeyOwnerPayoutDailyCapUSD, "100000")
+	setMarketSetting(t, service.SettingKeyOwnerPayoutApprovalThreshold, "200")
 	setMarketSetting(t, service.SettingKeyMarketMinConvertUSD, "1")
 }
 
@@ -147,16 +138,25 @@ func payoutBalances(t *testing.T, owner int64) *service.OwnerEarningBalances {
 	return b
 }
 
-func todayQuota(t *testing.T) int64 {
+// payoutLedgerCounts: the owner's payout / payout_refund ledger entries and
+// the intents of the owner's requests.
+func payoutLedgerCounts(t *testing.T, owner int64) (payouts, refunds, intents int) {
 	t.Helper()
-	var c sql.NullInt64
-	err := integrationDB.QueryRowContext(context.Background(),
-		`SELECT committed_cents FROM owner_payout_daily_quota WHERE day = (clock_timestamp() AT TIME ZONE 'UTC')::date`).Scan(&c)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0
-	}
+	require.NoError(t, integrationDB.QueryRowContext(context.Background(), `SELECT
+			count(*) FILTER (WHERE kind = 'payout'), count(*) FILTER (WHERE kind = 'payout_refund'),
+			(SELECT count(*) FROM owner_payout_intents i JOIN owner_payout_requests r ON r.id = i.request_id WHERE r.owner_user_id = $1)
+		FROM owner_earning_entries WHERE owner_user_id = $1`, owner).Scan(&payouts, &refunds, &intents))
+	return payouts, refunds, intents
+}
+
+// approvePending / rejectPending: an administrator's decision through the
+// repository.
+func approvePending(t *testing.T, id int64) *service.OwnerPayoutRequest {
+	t.Helper()
+	rec, err := newPayoutRepo().DecidePayoutRequest(context.Background(), service.OwnerPayoutDecisionInput{AdminUserID: 1, RequestID: id,
+		Decision: service.OwnerPayoutDecisionApproved})
 	require.NoError(t, err)
-	return c.Int64
+	return rec
 }
 
 // payerKey makes the network claimable: an active payer key, an unpaused
@@ -187,10 +187,10 @@ func payerKey(t *testing.T, network, publicKey string) int {
 }
 
 // claimSQL simulates the payer's claim: a conditional update of a queued
-// request (claim and intent versions + 1, payer bound, quota claimed).
+// request (claim and intent versions + 1, payer bound; no quota since
+// migration 145).
 const claimSQL = `UPDATE owner_payout_requests SET status = 'reserved', claim_version = claim_version + 1,
-	intent_version = intent_version + 1, payer_address = $2, key_version = $3, reserved_at = clock_timestamp(),
-	quota_state = 'claimed', claimed_quota_day = quota_day
+	intent_version = intent_version + 1, payer_address = $2, key_version = $3, reserved_at = clock_timestamp()
 	WHERE id = $1 AND status = 'queued'`
 
 func requirePQCodeOf(t *testing.T, err error, code string, msg ...any) {
@@ -210,7 +210,6 @@ func TestOwnerPayoutCreateIdempotencyAndCancel(t *testing.T) {
 	s := payoutOwner(t, f, "30", "20")
 	seedAccrue(t, s, "7", time.Now().Add(time.Hour)) // frozen: never paid out
 	repo := newPayoutRepo()
-	quota0 := todayQuota(t)
 
 	in := payoutInput(s.owner, "20")
 	rec, err := repo.CreatePayoutRequest(ctx, in)
@@ -223,8 +222,12 @@ func TestOwnerPayoutCreateIdempotencyAndCancel(t *testing.T) {
 	require.Equal(t, payoutTestEVMAddress, rec.Address)
 	require.Equal(t, "0xaf88d065e77c8cc2239327c5edb3a432268e5831", rec.AssetContract)
 	require.Equal(t, "2000", rec.RequestedAmount)
-	require.Equal(t, time.Now().UTC().Format(time.DateOnly), rec.QuotaDay)
-	require.Equal(t, quota0+2000, todayQuota(t))
+	require.Equal(t, "200.00", *rec.ApprovalThresholdAtCreate)
+	require.Nil(t, rec.ApprovalDecision)
+	var quotaNulls bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT quota_day IS NULL AND quota_state IS NULL AND claimed_quota_day IS NULL
+		FROM owner_payout_requests WHERE id = $1`, rec.ID).Scan(&quotaNulls))
+	require.True(t, quotaNulls, "no daily quota since migration 145")
 	b := payoutBalances(t, s.owner)
 	require.True(t, b.Available.Equal(dec(t, "30")), b.Available.String())
 	require.True(t, b.Frozen.Equal(dec(t, "7")))
@@ -253,15 +256,13 @@ func TestOwnerPayoutCreateIdempotencyAndCancel(t *testing.T) {
 	_, err = repo.CreatePayoutRequest(ctx, payoutInput(s.owner, "10"))
 	require.ErrorIs(t, err, service.ErrOwnerPayoutOpenRequest)
 
-	// Cancel: refund + quota release; a repeat returns it.
+	// Cancel: refund; a repeat returns it.
 	cancelled, err := repo.CancelPayoutRequest(ctx, s.owner, rec.ID)
 	require.NoError(t, err)
 	require.False(t, cancelled.Replayed)
 	require.Equal(t, service.OwnerPayoutStatusCancelled, cancelled.Status)
 	require.NotNil(t, cancelled.RefundEntryID)
 	require.NotNil(t, cancelled.CancelledAt)
-	require.Equal(t, "released", cancelled.QuotaState)
-	require.Equal(t, quota0, todayQuota(t))
 	b = payoutBalances(t, s.owner)
 	require.True(t, b.Available.Equal(dec(t, "50")), b.Available.String())
 	require.True(t, b.PayoutNet.IsZero())
@@ -276,9 +277,8 @@ func TestOwnerPayoutCreateIdempotencyAndCancel(t *testing.T) {
 	require.True(t, again.Replayed)
 	require.Equal(t, service.OwnerPayoutStatusCancelled, again.Status)
 
-	// Withdraw all floors the available sum to cents, then checks min/max.
+	// Withdraw all floors the available sum to cents (no maximum).
 	seedAccrue(t, s, "0.009", time.Now().Add(-time.Hour)) // available 50.009
-	setMarketSetting(t, service.SettingKeyOwnerPayoutMaxUSD, "50")
 	all, err := repo.CreatePayoutRequest(ctx, payoutInput(s.owner, "all"))
 	require.NoError(t, err)
 	require.Equal(t, int64(5000), all.AmountCents)
@@ -287,17 +287,10 @@ func TestOwnerPayoutCreateIdempotencyAndCancel(t *testing.T) {
 	require.True(t, b.Available.Equal(dec(t, "0.009")), b.Available.String())
 	_, err = repo.CancelPayoutRequest(ctx, s.owner, all.ID)
 	require.NoError(t, err)
-	setMarketSetting(t, service.SettingKeyOwnerPayoutMaxUSD, "50.00")
-	seedAccrue(t, s, "1", time.Now().Add(-time.Hour)) // 51.009 floors to 51.00 > max
-	_, err = repo.CreatePayoutRequest(ctx, payoutInput(s.owner, "all"))
-	require.ErrorIs(t, err, service.ErrOwnerPayoutAboveMaximum)
-	setMarketSetting(t, service.SettingKeyOwnerPayoutMaxUSD, "200")
 
-	// Minimum, maximum and available.
+	// Minimum and available (there is no maximum any more).
 	_, err = repo.CreatePayoutRequest(ctx, payoutInput(s.owner, "9.99"))
 	require.ErrorIs(t, err, service.ErrOwnerPayoutBelowMinimum)
-	_, err = repo.CreatePayoutRequest(ctx, payoutInput(s.owner, "200.01"))
-	require.ErrorIs(t, err, service.ErrOwnerPayoutAboveMaximum)
 	_, err = repo.CreatePayoutRequest(ctx, payoutInput(s.owner, "51.01"))
 	require.ErrorIs(t, err, service.ErrOwnerPayoutInsufficient)
 
@@ -489,40 +482,27 @@ func TestOwnerPayoutCreateWaitingBehindReverseAcrossMaturity(t *testing.T) {
 	require.Zero(t, n)
 }
 
-// Two owners racing for the last room of the site-wide daily cap: exactly
-// one gets it; a cancellation gives the room back.
-func TestOwnerPayoutDailyCapAcrossOwners(t *testing.T) {
+// No site-wide daily cap any more: concurrent requests of several owners
+// all go through, whatever their total (the old $300 day is exceeded).
+func TestOwnerPayoutNoDailyCapAcrossOwners(t *testing.T) {
 	ctx := context.Background()
 	payoutDefaults(t)
 	f := newPayoutFixture(t)
-	a := payoutOwner(t, f, "50")
-	b := payoutOwner(t, f, "50")
-	used := todayQuota(t)
-	setMarketSetting(t, service.SettingKeyOwnerPayoutDailyCapUSD, service.OwnerPayoutCentsDecimal(used+3000).StringFixed(2))
-	owners := []int64{a.owner, b.owner}
-	results := make([]*service.OwnerPayoutRequest, 2)
-	errs := runConcurrently(2, func(i int) error {
-		rec, err := newPayoutRepo().CreatePayoutRequest(ctx, payoutInput(owners[i], "20"))
-		results[i] = rec
+	owners := make([]int64, 3)
+	for i := range owners {
+		owners[i] = payoutOwner(t, f, "150").owner
+	}
+	errs := runConcurrently(3, func(i int) error {
+		_, err := newPayoutRepo().CreatePayoutRequest(ctx, payoutInput(owners[i], "150"))
 		return err
 	})
-	winner := -1
-	for i, err := range errs {
-		if err == nil {
-			require.Equal(t, -1, winner, "only one fits")
-			winner = i
-			continue
-		}
-		require.ErrorIs(t, err, service.ErrOwnerPayoutDailyCap)
+	for _, err := range errs {
+		require.NoError(t, err)
 	}
-	require.NotEqual(t, -1, winner)
-	require.Equal(t, used+2000, todayQuota(t))
-	loser := owners[1-winner]
-	_, err := newPayoutRepo().CreatePayoutRequest(ctx, payoutInput(loser, "10"))
-	require.NoError(t, err, "the remaining $10 still fits")
-	_, err = newPayoutRepo().CancelPayoutRequest(ctx, owners[winner], results[winner].ID)
-	require.NoError(t, err)
-	require.Equal(t, used+1000, todayQuota(t))
+	var total int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COALESCE(sum(amount_cents), 0) FROM owner_payout_requests
+		WHERE owner_user_id = ANY($1) AND status = 'queued'`, pq.Array(owners)).Scan(&total))
+	require.Equal(t, int64(45000), total)
 }
 
 // Cancel and the payer's claim race on a queued request: exactly one wins.
@@ -564,14 +544,12 @@ func TestOwnerPayoutCancelVsClaim(t *testing.T) {
 			var refunds int
 			require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT count(*) FROM owner_earning_entries WHERE owner_user_id = $1 AND kind = 'payout_refund'", s.owner).Scan(&refunds))
 			require.Zero(t, refunds)
-			// Void the claim before signing: queued again, cancellable; the
-			// quota is released on the claimed day.
+			// Void the claim before signing: queued again, cancellable.
 			_, err := integrationDB.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'queued', payer_address = NULL, key_version = NULL WHERE id = $1`, rec.ID)
 			require.NoError(t, err)
-			quota := todayQuota(t)
 			_, err = newPayoutRepo().CancelPayoutRequest(ctx, s.owner, rec.ID)
 			require.NoError(t, err)
-			require.Equal(t, quota-2000, todayQuota(t))
+			require.True(t, payoutBalances(t, s.owner).Available.Equal(dec(t, "20")))
 		}
 	}
 
@@ -595,7 +573,7 @@ func TestOwnerPayoutCancelVsClaim(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var waiting bool
 		err := integrationDB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-			WHERE wait_event_type = 'Lock' AND query LIKE '%UPDATE owner_payout_requests%cancelled%')`).Scan(&waiting)
+			WHERE wait_event_type = 'Lock' AND query LIKE '%owner_payout_requests r%FOR UPDATE OF r%')`).Scan(&waiting)
 		return err == nil && waiting
 	}, 10*time.Second, 20*time.Millisecond, "cancel waits for the claimed row")
 	require.NoError(t, claim.Commit())
@@ -655,13 +633,14 @@ func TestOwnerPayoutLedgerGuards(t *testing.T) {
 		VALUES ($1, 'reverse', -20, $2, NOW())`, s.owner, rec.PayoutEntryID), "23514")
 	requirePQCodeOf(t, step("request: change amount", `UPDATE owner_payout_requests SET amount_cents = 1, amount_units = 10000, amount = 0.01 WHERE id = $1`, rec.ID), "23001")
 	requirePQCodeOf(t, step("request: change address", `UPDATE owner_payout_requests SET address = '0x0000000000000000000000000000000000000001' WHERE id = $1`, rec.ID), "23001")
-	requirePQCodeOf(t, step("request: queued to paid", `UPDATE owner_payout_requests SET status = 'paid', final_tx_id = 'x', final_evidence = '{}', paid_at = NOW(), quota_state = 'claimed', claimed_quota_day = quota_day WHERE id = $1`, rec.ID), "23514")
+	requirePQCodeOf(t, step("request: queued to paid", `UPDATE owner_payout_requests SET status = 'paid', final_tx_id = 'x', final_evidence = '{}', paid_at = NOW() WHERE id = $1`, rec.ID), "23514")
 	requirePQCodeOf(t, step("request: queued to refunded", `UPDATE owner_payout_requests SET status = 'refunded', refunded_at = NOW() WHERE id = $1`, rec.ID), "23514")
 	requirePQCodeOf(t, step("request: delete", `DELETE FROM owner_payout_requests WHERE id = $1`, rec.ID), "23001")
 	requirePQCodeOf(t, step("request: forged created_at", `INSERT INTO owner_payout_requests (owner_user_id, request_id, requested_amount, destination_id,
-		network, asset, asset_contract, address, amount_cents, amount_units, amount, quota_day, payout_entry_id, created_at, updated_at)
+		network, asset, asset_contract, address, amount_cents, amount_units, amount, approval_threshold_cents_at_create, payout_entry_id, created_at, updated_at)
 		SELECT owner_user_id, $2, requested_amount, destination_id, network, asset, asset_contract, address, amount_cents, amount_units, amount,
-			(NOW() - INTERVAL '3 days')::date, payout_entry_id, NOW() - INTERVAL '3 days', NOW() FROM owner_payout_requests WHERE id = $1`, rec.ID, uuid.NewString()), "23514")
+			20000, payout_entry_id, NOW() - INTERVAL '3 days', NOW() FROM owner_payout_requests WHERE id = $1`, rec.ID, uuid.NewString()), "23514")
+	requirePQCodeOf(t, step("request: retired quota day is immutable", `UPDATE owner_payout_requests SET quota_day = created_at::date, quota_state = 'reserved' WHERE id = $1`, rec.ID), "23001")
 	require.NoError(t, tx.Rollback())
 
 	// Cancel through the repository, then: a second refund is a duplicate;
@@ -685,9 +664,9 @@ func TestOwnerPayoutLedgerGuards(t *testing.T) {
 	var entryID int64
 	require.NoError(t, tx.QueryRowContext(ctx, `INSERT INTO owner_earning_entries (owner_user_id, kind, amount) VALUES ($1, 'payout', -10) RETURNING id`, cooling.owner).Scan(&entryID))
 	_, err = tx.ExecContext(ctx, `INSERT INTO owner_payout_requests (owner_user_id, request_id, requested_amount, destination_id, network, asset,
-		asset_contract, address, amount_cents, amount_units, amount, quota_day, payout_entry_id, created_at, updated_at)
+		asset_contract, address, amount_cents, amount_units, amount, approval_threshold_cents_at_create, payout_entry_id, created_at, updated_at)
 		VALUES ($1, $2, '1000', $3, 'arbitrum-one', 'USDT', '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9', $4, 1000, 10000000, 10,
-			(clock_timestamp() AT TIME ZONE 'UTC')::date, $5, clock_timestamp(), clock_timestamp())`,
+			20000, $5, clock_timestamp(), clock_timestamp())`,
 		cooling.owner, uuid.NewString(), coolDest.ID, payoutTestEVMAddress, entryID)
 	requirePQCodeOf(t, err, "23514", "cooling destination")
 }
@@ -732,7 +711,7 @@ func signTx(t *testing.T, requestID int64, attemptSQL string, args ...any) (int6
 }
 
 // finishTx: request → paid (or refunded with its refund entry) + intent
-// closed + quota released for refunds, one transaction.
+// closed, one transaction.
 func finishTx(t *testing.T, requestID int64, paidTx string) error {
 	t.Helper()
 	ctx := context.Background()
@@ -751,12 +730,8 @@ func finishTx(t *testing.T, requestID int64, paidTx string) error {
 			requestID).Scan(&refundID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'refunded', refund_entry_id = $2, refunded_at = clock_timestamp(),
-			quota_state = 'released' WHERE id = $1`, requestID, refundID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_daily_quota q SET committed_cents = q.committed_cents - r.amount_cents
-			FROM owner_payout_requests r WHERE r.id = $1 AND q.day = COALESCE(r.claimed_quota_day, r.quota_day)`, requestID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'refunded', refund_entry_id = $2, refunded_at = clock_timestamp()
+			WHERE id = $1`, requestID, refundID); err != nil {
 			return err
 		}
 	}
@@ -1420,7 +1395,7 @@ func TestOwnerPayoutRevokeExpectedVersion(t *testing.T) {
 
 // The service path as POST /hosted/payouts drives it with the gate open:
 // the expected version decides, replays compare it, and the owner view
-// carries the quota days.
+// carries no quota day.
 func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
 	ctx := context.Background()
 	payoutDefaults(t)
@@ -1460,11 +1435,7 @@ func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
 	view, err := svc.CreateRequest(ctx, s.owner, req)
 	require.NoError(t, err)
 	require.False(t, view.Replayed)
-	day := view.CreatedAt.UTC().Format(time.DateOnly)
-	nextDay := view.CreatedAt.UTC().AddDate(0, 0, 1).Format(time.DateOnly)
-	require.NotNil(t, view.QuotaDay)
-	require.Equal(t, day, *view.QuotaDay)
-	require.Nil(t, view.ClaimedQuotaDay)
+	require.True(t, view.CanCancel)
 
 	// A version still cooling by the database clock: refused by the
 	// pre-check (no chain call), nothing created.
@@ -1488,18 +1459,12 @@ func TestOwnerPayoutServiceCreateExpectedDestination(t *testing.T) {
 	_, err = svc.CreateRequest(ctx, s.owner, other)
 	require.ErrorIs(t, err, service.ErrOwnerPayoutConflict)
 
-	// The claimed day reaches the owner list as YYYY-MM-DD.
-	withTriggersOff(t, `UPDATE owner_payout_requests SET quota_state = 'claimed', claimed_quota_day = quota_day + 1 WHERE id = $1`, view.ID)
-	// Back to the quota day it holds, so the fixture cleanup releases it.
-	defer withTriggersOff(t, `UPDATE owner_payout_requests SET quota_state = 'reserved', claimed_quota_day = NULL WHERE id = $1`, view.ID)
 	page, err := svc.Requests(ctx, s.owner, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
-	require.Equal(t, day, *page.Items[0].QuotaDay)
-	require.Equal(t, nextDay, *page.Items[0].ClaimedQuotaDay)
 	b, err := json.Marshal(page.Items[0])
 	require.NoError(t, err)
-	require.Contains(t, string(b), `"claimed_quota_day":"`+nextDay+`"`)
+	require.NotContains(t, string(b), "quota")
 }
 
 // Fix round 3: concurrent first PUTs of the switch from an empty settings
@@ -1526,8 +1491,7 @@ func TestOwnerPayoutSettingsSwitchConcurrentFirstWrite(t *testing.T) {
 		errs := runConcurrently(2, func(i int) error {
 			vals := map[string]string{service.SettingKeyOwnerPayoutEnabled: "true", service.SettingKeyOwnerPayoutMinUSD: "10"}
 			if i == 1 {
-				vals[service.SettingKeyOwnerPayoutMaxUSD] = "200"
-				vals[service.SettingKeyOwnerPayoutDailyCapUSD] = "100000"
+				vals[service.SettingKeyOwnerPayoutApprovalThreshold] = "200"
 			}
 			return newPayoutRepo().UpdatePayoutSettings(ctx, vals)
 		})
@@ -1616,12 +1580,10 @@ func TestOwnerPayoutCancelRejectedWhileNetworkFrozen(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM owner_payout_chain_state WHERE network = 'arbitrum-one'`)
 	})
-	quota := todayQuota(t)
 	_, err = newPayoutRepo().CancelPayoutRequest(ctx, s.owner, rec.ID)
 	require.ErrorIs(t, err, service.ErrOwnerPayoutNetworkFrozen)
 	b := payoutBalances(t, s.owner)
 	require.True(t, b.PayoutNet.Equal(dec(t, "20")), "no refund while frozen")
-	require.Equal(t, quota, todayQuota(t), "quota still held")
 	// Unfrozen after reconciliation: the cancel goes through.
 	_, err = integrationDB.ExecContext(ctx, `UPDATE owner_payout_chain_state SET frozen_at = NULL, frozen_reason = NULL WHERE network = 'arbitrum-one'`)
 	require.NoError(t, err)

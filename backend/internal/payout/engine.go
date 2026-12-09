@@ -52,11 +52,6 @@ type Config struct {
 	// Rebroadcast interval of a not-final attempt.
 	EVMRebroadcast    time.Duration // default 60s
 	SolanaRebroadcast time.Duration // default 10s
-	// Payer-side ceilings (from the payer's own configuration, never the
-	// database): one payout and the site-wide UTC day, in cents. Database
-	// settings can only tighten them. Defaults $200 / $300.
-	HardMaxCents   int64
-	HardDailyCents int64
 	// SolanaHoldBlocks: after start, Solana signing waits until the
 	// finalized block height has advanced this far past the height seen at
 	// start, so every blockhash a previous run could have signed with has
@@ -91,12 +86,6 @@ func (c *Config) defaults() {
 	if c.SolanaRebroadcast <= 0 {
 		c.SolanaRebroadcast = 10 * time.Second
 	}
-	if c.HardMaxCents <= 0 {
-		c.HardMaxCents = 20000
-	}
-	if c.HardDailyCents <= 0 {
-		c.HardDailyCents = 30000
-	}
 	if c.SolanaHoldBlocks == 0 {
 		c.SolanaHoldBlocks = 300
 	}
@@ -116,6 +105,9 @@ type netState struct {
 	identityOK  bool   // the RPC serves the expected chain
 	startHeight uint64 // Solana finalized height at the first check (0 = not read)
 	holding     bool   // Solana start-up hold: rebroadcast of stored attempts only
+	// queueResume: the queued request id the claim scan resumes after (0 =
+	// from the oldest): the last candidate it skipped for its own reason.
+	queueResume int64
 	// balanceKey: the usable key of the latest round whose RPC passed the
 	// identity check (nil = none); written by the round, read by the
 	// balance watch.
@@ -162,9 +154,9 @@ type Engine struct {
 	now      func() time.Time
 	started  time.Time
 
-	mu         sync.Mutex
-	lastSeenID int64
-	seenInit   bool
+	mu sync.Mutex
+	// unsentPending: request notices already logged as undelivered.
+	unsentPending map[int64]bool
 
 	// Test hooks (nil in production).
 	hookAfterClaim   func()
@@ -183,7 +175,7 @@ func NewEngine(store *Store, notifier *Notifier, cfg Config, nets map[string]Net
 	if notifier == nil {
 		notifier = NewNotifier(nil, cfg.Logf)
 	}
-	e := &Engine{store: store, notifier: notifier, cfg: cfg, now: time.Now}
+	e := &Engine{store: store, notifier: notifier, cfg: cfg, now: time.Now, unsentPending: map[int64]bool{}}
 	e.started = e.now()
 	for _, name := range []string{NetworkArbitrum, NetworkSolana} {
 		n, ok := nets[name]
@@ -234,7 +226,7 @@ func (e *Engine) safeStep(ctx context.Context) {
 
 // Step runs one round: notifications, then every network.
 func (e *Engine) Step(ctx context.Context) {
-	e.notifyNew(ctx)
+	e.notifyRequests(ctx)
 	for _, ns := range e.nets {
 		if err := e.stepNetwork(ctx, ns); err != nil {
 			e.logf("payer %s: %v", ns.name, err)
@@ -244,24 +236,74 @@ func (e *Engine) Step(ctx context.Context) {
 	e.alertStuck(ctx)
 }
 
-func (e *Engine) notifyNew(ctx context.Context) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if !e.seenInit {
-		id, err := e.store.MaxRequestID(ctx)
-		if err != nil {
+// noticeBatch / noticeBudget bound one round's request notices: they are
+// sent synchronously (the marker is written only after a successful send)
+// inside the payout round, so a slow channel delays a round by at most
+// about noticeBudget plus one send; a failed or missing channel stops the
+// batch at the first one.
+const (
+	noticeBatch  = 5
+	noticeBudget = 20 * time.Second
+)
+
+// notifyRequests announces every request created from migration 145 on,
+// once delivered (at least once: a crash between the send and the mark
+// repeats it, a failed send is retried next round). The text says what the
+// request is now, so an administrator is never asked to approve one that
+// was already decided, cancelled or paid. Without a configured sender
+// nothing is marked: the notices go out once a channel is configured (the
+// log says so once per request per process).
+func (e *Engine) notifyRequests(ctx context.Context) {
+	if !e.alive() {
+		return
+	}
+	list, err := e.store.UnnotifiedRequests(ctx, noticeBatch)
+	if err != nil {
+		e.logf("payer: unannounced requests read failed: %v", err)
+		return
+	}
+	start := e.now()
+	for _, q := range list {
+		if e.now().Sub(start) > noticeBudget {
 			return
 		}
-		e.lastSeenID, e.seenInit = id, true
-		return
+		if err := e.notifier.Deliver(ctx, RequestNotice(q)); err != nil {
+			e.mu.Lock()
+			first := !e.unsentPending[q.ID]
+			e.unsentPending[q.ID] = true
+			e.mu.Unlock()
+			if first || !errors.Is(err, ErrNoSender) {
+				e.logf("payer: notice of #%d not delivered (retried next round): %v", q.ID, err)
+			}
+			return
+		}
+		if err := e.store.MarkNotified(ctx, q.ID); err != nil {
+			e.logf("payer: notice of #%d sent but not recorded (it will be sent again): %v", q.ID, err)
+			return
+		}
 	}
-	list, err := e.store.QueuedSince(ctx, e.lastSeenID)
-	if err != nil {
-		return
-	}
-	for _, q := range list {
-		e.lastSeenID = q.ID
-		e.notifier.Event(ctx, NoticeQueued, q.ID, "New payout request "+RequestLine(q.ID, q.Network, q.Asset, q.AmountCents, q.Address))
+}
+
+// RequestNotice is the operator message of a new request as it is now.
+func RequestNotice(q QueuedNotice) string {
+	line := "New payout request " + RequestLine(q.ID, q.Network, q.Asset, q.AmountCents, q.Address)
+	above := q.AmountCents > q.ThresholdCents
+	review := fmt.Sprintf("above the %s review threshold", FormatCents(q.ThresholdCents))
+	switch {
+	case q.Status == StatusPendingApproval:
+		return line + "; waiting for approval (" + review + "): approve or reject it in the admin backend (提现管理)"
+	case q.Decision == "rejected":
+		return line + " (" + review + "): already rejected, the amount went back to the owner"
+	case q.Decision == "approved":
+		return line + " (" + review + "): already approved, now " + q.Status
+	case above && q.Status == StatusCancelled:
+		return line + " (" + review + "): cancelled by the owner before a decision"
+	case q.Status == StatusCancelled:
+		return line + ": already cancelled by the owner"
+	case q.Status == StatusQueued:
+		return line
+	default:
+		return line + ": now " + q.Status
 	}
 }
 
@@ -772,58 +814,123 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 		e.freeze(ctx, ns, code, reason, evmSenderOf(key))
 		return nil
 	}
-	cands, err := e.store.QueuedCandidates(ctx, ns.name, 100)
-	if err != nil {
-		return err
-	}
-	for _, c := range cands {
-		pre, err := ns.Chain.Preflight(ctx, c, key)
-		if pre != nil {
-			e.lowFunds(ctx, ns, c.Asset, pre.TokenBalance, "", pre.NativeBalance)
-		}
-		if nr, isNR := AsNotReady(err); isNR {
-			_ = e.store.SetQueuedReason(ctx, c.ID, nr.Reason)
-			if nr.Global {
-				return nil
-			}
-			continue
-		}
+	// Every queued request, oldest first, page by page: one the hot wallet
+	// cannot pay yet (alerted with the gap) is skipped, never blocking the
+	// ones behind it. The first claim ends the round (one in flight per
+	// network). Progress is kept per network across rounds while nothing is
+	// claimed: ns.queueResume is the last request this scan skipped for its
+	// own reason; a claim and the end of the queue reset it to the oldest.
+	// A round that stops early (an RPC
+	// error, a network-wide wait, a busy claim, the maxQueuedScan bound)
+	// resumes after it next time, so it retries the candidate it stopped on
+	// and never starts over at the unpayable head; at the end of the queue
+	// the next round starts from the oldest again.
+	after := ns.queueResume
+	for scanned := 0; scanned < maxQueuedScan; {
+		cands, err := e.store.QueuedCandidatesAfter(ctx, ns.name, after, queuedPage)
 		if err != nil {
 			return err
 		}
-		req, intent, err := e.store.Claim(ctx, ClaimInput{Request: c, Key: key, HotTokenAccount: pre.SourceTokenAcct,
-			NonceLatest: pre.NonceLatest, NoncePending: pre.NoncePending, NonceFinalized: pre.NonceFinalized,
-			HardMaxCents: e.cfg.HardMaxCents, HardDailyCents: e.cfg.HardDailyCents})
-		var nm *ErrNonceMismatch
-		switch {
-		case err == nil:
-		case errors.As(err, &nm):
-			if nm.ChainAhead {
-				e.freeze(ctx, ns, FreezeNonceUnknown, nm.Error(), key.Address)
+		for _, c := range cands {
+			if scanned >= maxQueuedScan {
 				return nil
 			}
-			return err
-		case errors.Is(err, ErrDailyCap):
-			_ = e.store.SetQueuedReason(ctx, c.ID, "the site-wide daily payout cap (UTC day) is reached; waits for the next UTC day")
-			return nil
-		case errors.Is(err, ErrBusy), errors.Is(err, ErrGateClosed):
-			return nil
-		default:
+			scanned++
+			pre, err := ns.Chain.Preflight(ctx, c, key)
+			if pre != nil {
+				e.lowFunds(ctx, ns, c.Asset, pre.TokenBalance, "", pre.NativeBalance)
+				e.shortfall(ctx, ns, c, pre.TokenBalance)
+			}
 			if nr, isNR := AsNotReady(err); isNR {
 				_ = e.store.SetQueuedReason(ctx, c.ID, nr.Reason)
 				if nr.Global {
 					return nil
 				}
+				ns.queueResume, after = c.ID, c.ID
 				continue
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			req, intent, err := e.store.Claim(ctx, ClaimInput{Request: c, Key: key, HotTokenAccount: pre.SourceTokenAcct,
+				NonceLatest: pre.NonceLatest, NoncePending: pre.NoncePending, NonceFinalized: pre.NonceFinalized})
+			var nm *ErrNonceMismatch
+			switch {
+			case err == nil:
+			case errors.As(err, &nm):
+				if nm.ChainAhead {
+					e.freeze(ctx, ns, FreezeNonceUnknown, nm.Error(), key.Address)
+					return nil
+				}
+				return err
+			case errors.Is(err, ErrBusy), errors.Is(err, ErrGateClosed):
+				return nil
+			default:
+				if nr, isNR := AsNotReady(err); isNR {
+					_ = e.store.SetQueuedReason(ctx, c.ID, nr.Reason)
+					if nr.Global {
+						return nil
+					}
+					ns.queueResume, after = c.ID, c.ID
+					continue
+				}
+				return err
+			}
+			// A claim restarts the next scan from the oldest queued request,
+			// so a row that became queued behind the position (approved,
+			// voided, re-queued) is reached: each claim costs at most
+			// ceil(queue / maxQueuedScan) rounds plus the rounds an RPC error
+			// stops early, and the position only carries a scan that has not
+			// claimed anything yet.
+			ns.queueResume = 0
+			if e.hookAfterClaim != nil {
+				e.hookAfterClaim()
+			}
+			return e.signAndPersist(ctx, ns, key, req, intent)
 		}
-		if e.hookAfterClaim != nil {
-			e.hookAfterClaim()
+		if len(cands) < queuedPage {
+			// End of the queue: the next round starts from the oldest.
+			ns.queueResume = 0
+			return nil
 		}
-		return e.signAndPersist(ctx, ns, key, req, intent)
 	}
 	return nil
+}
+
+// queuedPage / maxQueuedScan: candidates read per page, and at most per
+// round (each one costs a chain preflight).
+const (
+	queuedPage    = 100
+	maxQueuedScan = 1000
+)
+
+// shortfall alerts when a queued request is larger than the hot wallet's
+// balance of its asset (it waits for a top-up), once per AlertInterval per
+// request and asset. An unknown balance never alerts.
+func (e *Engine) shortfall(ctx context.Context, ns *netState, r Request, token *big.Int) {
+	if token == nil || r.AmountUnits <= 0 {
+		return
+	}
+	need := big.NewInt(r.AmountUnits)
+	if token.Cmp(need) >= 0 {
+		return
+	}
+	dec := 6
+	if a, ok := assetOf(r.Network, r.Asset); ok {
+		dec = int(a.Decimals)
+	}
+	gap := new(big.Int).Sub(need, token)
+	// Shown in cents, rounded UP: a gap below one cent never reads "0.00".
+	if dec > 2 {
+		unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(dec-2)), nil)
+		if rem := new(big.Int).Mod(gap, unit); rem.Sign() > 0 {
+			gap.Add(gap, new(big.Int).Sub(unit, rem))
+		}
+	}
+	e.notifier.Alert(ctx, AlertShortfall, fmt.Sprintf("%s/%s/#%d", ns.name, r.Asset, r.ID),
+		fmt.Sprintf("Payout %s waits: the hot wallet holds %s %s, %s short; top up the hot wallet on %s",
+			RequestLine(r.ID, r.Network, r.Asset, r.AmountCents, r.Address), r.Asset, FormatUnits(token, dec, 2),
+			FormatUnits(gap, dec, 2), ns.name))
 }
 
 func (e *Engine) voidClaim(ctx context.Context, req *Request, reason string) {
@@ -907,7 +1014,7 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 	defer func() { wipe(raw) }()
 	att, err := e.store.PersistSigned(ctx, PersistInput{Request: *req, Intent: *intent, Key: key, Sign: sign,
 		Blockhash: plan.Blockhash, LastValidBlockHeight: plan.LastValidBlockHeight, ContextSlot: plan.ContextSlot,
-		DailyGasBudget: ns.dailyGasBudget(), MaxDailyAttempts: ns.MaxDailyAttempts, HardDailyCents: e.cfg.HardDailyCents})
+		DailyGasBudget: ns.dailyGasBudget(), MaxDailyAttempts: ns.MaxDailyAttempts})
 	if err == nil && e.hookAfterPersist != nil {
 		err = e.hookAfterPersist()
 	}
@@ -939,11 +1046,9 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 				reason = "payouts were paused before signing; claim released"
 			case errors.Is(err, ErrGasBudget):
 				reason = "the network's daily gas budget is used up; claim released"
-			case errors.Is(err, ErrDailyCap):
-				reason = "the payer's daily payout ceiling is reached; waits for the next UTC day"
 			}
 			e.voidClaim(ctx, req, reason)
-			if errors.Is(err, ErrGateClosed) || errors.Is(err, ErrBusy) || errors.Is(err, ErrGasBudget) || errors.Is(err, ErrDailyCap) {
+			if errors.Is(err, ErrGateClosed) || errors.Is(err, ErrBusy) || errors.Is(err, ErrGasBudget) {
 				return nil
 			}
 			return fmt.Errorf("persist #%d: %w", req.ID, err)
@@ -966,7 +1071,7 @@ func wipe(b []byte) {
 
 func (e *Engine) buildPlan(ctx context.Context, ns *netState, key PayerKey, req *Request, intent *Intent, pre *Preflight) (TxPlan, error) {
 	if req.AmountUnits <= 0 || req.PayerAddress != key.Address || intent.Sender != key.Address ||
-		req.AmountCents > e.cfg.HardMaxCents || req.AmountUnits != req.AmountCents*10000 {
+		req.AmountUnits != req.AmountCents*10000 {
 		return TxPlan{}, errors.New("payout: plan precondition failed")
 	}
 	if asset, ok := assetOf(req.Network, req.Asset); !ok || asset.Contract != req.AssetContract {

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/chain"
@@ -112,10 +113,9 @@ func (s *OwnerPayoutService) UpdateSettings(ctx context.Context, in OwnerPayoutS
 		return OwnerPayoutSettings{}, err
 	}
 	if err := s.repo.UpdatePayoutSettings(ctx, map[string]string{
-		SettingKeyOwnerPayoutEnabled:     strconv.FormatBool(in.Enabled),
-		SettingKeyOwnerPayoutMinUSD:      in.MinUSD.String(),
-		SettingKeyOwnerPayoutMaxUSD:      in.MaxUSD.String(),
-		SettingKeyOwnerPayoutDailyCapUSD: in.DailyCapUSD.String(),
+		SettingKeyOwnerPayoutEnabled:           strconv.FormatBool(in.Enabled),
+		SettingKeyOwnerPayoutMinUSD:            in.MinUSD.String(),
+		SettingKeyOwnerPayoutApprovalThreshold: in.ApprovalThresholdUSD.String(),
 	}); err != nil {
 		return OwnerPayoutSettings{}, err
 	}
@@ -433,46 +433,55 @@ func ownerPayoutRevokeNoticeBody(d *OwnerPayoutDestination) string {
 		html.EscapeString(d.Network), html.EscapeString(d.Asset), html.EscapeString(d.Address))
 }
 
-// OwnerPayoutRequestView is the owner's view of a request.
+// OwnerPayoutRequestView is the owner's view of a request. It never says
+// anything about the approval threshold, a review by an administrator, the
+// decision, its note or its author:
+//   - pending_approval is shown as "processing" (a neutral 处理中);
+//   - a rejected request (cancelled with decision rejected) is shown as
+//     "refunded": the amount is back in available earnings (RefundedAt =
+//     the time it was returned, CancelledAt nil).
+//
+// CanCancel is the server's answer to "may the owner cancel it now"
+// (pending approval or queued: nothing claimed yet).
 type OwnerPayoutRequestView struct {
-	ID        int64   `json:"id"`
-	RequestID string  `json:"request_id"`
-	Network   string  `json:"network"`
-	Asset     string  `json:"asset"`
-	Address   string  `json:"address"`
-	Amount    string  `json:"amount"`
-	Status    string  `json:"status"`
-	FinalTxID *string `json:"final_tx_id"`
-	// QuotaDay: the UTC day (YYYY-MM-DD) whose site-wide quota the request
-	// reserved when it was created; ClaimedQuotaDay: the UTC day the payer
-	// counted it on when it claimed it (moved there if later). null = absent
-	// (not claimed yet).
-	QuotaDay        *string    `json:"quota_day"`
-	ClaimedQuotaDay *string    `json:"claimed_quota_day"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
-	PaidAt          *time.Time `json:"paid_at"`
-	RefundedAt      *time.Time `json:"refunded_at"`
-	CancelledAt     *time.Time `json:"cancelled_at"`
-	Replayed        bool       `json:"replayed"`
+	ID          int64      `json:"id"`
+	RequestID   string     `json:"request_id"`
+	Network     string     `json:"network"`
+	Asset       string     `json:"asset"`
+	Address     string     `json:"address"`
+	Amount      string     `json:"amount"`
+	Status      string     `json:"status"`
+	CanCancel   bool       `json:"can_cancel"`
+	FinalTxID   *string    `json:"final_tx_id"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	PaidAt      *time.Time `json:"paid_at"`
+	RefundedAt  *time.Time `json:"refunded_at"`
+	CancelledAt *time.Time `json:"cancelled_at"`
+	Replayed    bool       `json:"replayed"`
 }
 
-// ownerPayoutDay returns a YYYY-MM-DD day, nil when absent or unreadable.
-func ownerPayoutDay(day string) *string {
-	if _, err := time.Parse(time.DateOnly, day); err != nil {
-		return nil
-	}
-	return &day
+// OwnerPayoutViewStatusProcessing is the owner-facing status of a request
+// waiting for an administrator.
+const OwnerPayoutViewStatusProcessing = "processing"
+
+// OwnerPayoutCancellable reports a status the owner may cancel (nothing
+// claimed yet).
+func OwnerPayoutCancellable(status string) bool {
+	return status == OwnerPayoutStatusPendingApproval || status == OwnerPayoutStatusQueued
 }
 
 func ownerPayoutRequestView(r *OwnerPayoutRequest) *OwnerPayoutRequestView {
 	v := &OwnerPayoutRequestView{ID: r.ID, RequestID: r.RequestID, Network: r.Network, Asset: r.Asset, Address: r.Address,
-		Amount: OwnerPayoutCentsDecimal(r.AmountCents).StringFixed(2), Status: r.Status, FinalTxID: r.FinalTxID,
-		QuotaDay:  ownerPayoutDay(r.QuotaDay),
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, PaidAt: r.PaidAt, RefundedAt: r.RefundedAt, CancelledAt: r.CancelledAt,
-		Replayed: r.Replayed}
-	if r.ClaimedQuotaDay != nil {
-		v.ClaimedQuotaDay = ownerPayoutDay(*r.ClaimedQuotaDay)
+		Amount: OwnerPayoutCentsDecimal(r.AmountCents).StringFixed(2), Status: r.Status, CanCancel: OwnerPayoutCancellable(r.Status),
+		FinalTxID: r.FinalTxID, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, PaidAt: r.PaidAt, RefundedAt: r.RefundedAt,
+		CancelledAt: r.CancelledAt, Replayed: r.Replayed}
+	switch {
+	case r.Status == OwnerPayoutStatusPendingApproval:
+		v.Status = OwnerPayoutViewStatusProcessing
+	case r.Status == OwnerPayoutStatusCancelled && r.ApprovalDecision != nil && *r.ApprovalDecision == OwnerPayoutDecisionRejected:
+		v.Status = OwnerPayoutStatusRefunded
+		v.RefundedAt, v.CancelledAt = r.CancelledAt, nil
 	}
 	return v
 }
@@ -593,7 +602,8 @@ func (s *OwnerPayoutService) checkExpectedDestination(ctx context.Context, asset
 	return nil
 }
 
-// CancelRequest cancels the owner's queued request (refund + quota release).
+// CancelRequest cancels the owner's request while nothing is claimed
+// (pending approval or queued) and refunds it.
 func (s *OwnerPayoutService) CancelRequest(ctx context.Context, ownerUserID, id int64) (*OwnerPayoutRequestView, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
@@ -658,21 +668,53 @@ type OwnerPayoutConfigView struct {
 	// switch owner_payout_enabled).
 	RequestsOpen bool     `json:"requests_open"`
 	MinUSD       string   `json:"min_usd"`
-	MaxUSD       string   `json:"max_usd"`
-	DailyCapUSD  string   `json:"daily_cap_usd"`
 	Networks     []string `json:"networks"`
 	Assets       []string `json:"assets"`
 }
 
-// Config is the owner-facing payout configuration.
+// Config is the owner-facing payout configuration: the minimum only (no
+// cap, no approval threshold).
 func (s *OwnerPayoutService) Config(ctx context.Context) (*OwnerPayoutConfigView, error) {
 	st, err := s.Settings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &OwnerPayoutConfigView{RequestsOpen: st.Enabled, MinUSD: st.MinUSD.StringFixed(2), MaxUSD: st.MaxUSD.StringFixed(2),
-		DailyCapUSD: st.DailyCapUSD.StringFixed(2), Networks: slices.Clone(OwnerPayoutOfferedNetworks),
-		Assets: slices.Clone(OwnerPayoutOfferedAssets)}, nil
+	return &OwnerPayoutConfigView{RequestsOpen: st.Enabled, MinUSD: st.MinUSD.StringFixed(2),
+		Networks: slices.Clone(OwnerPayoutOfferedNetworks), Assets: slices.Clone(OwnerPayoutOfferedAssets)}, nil
+}
+
+// DecideRequest is an administrator's approve / reject of a request waiting
+// for approval (see OwnerPayoutRepository.DecidePayoutRequest). note is
+// optional (trimmed; empty = none; at most 500 characters).
+func (s *OwnerPayoutService) DecideRequest(ctx context.Context, adminUserID, id int64, decision string, note *string) (*OwnerPayoutRequest, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if id <= 0 {
+		return nil, ErrOwnerPayoutNotFound
+	}
+	if adminUserID <= 0 || (decision != OwnerPayoutDecisionApproved && decision != OwnerPayoutDecisionRejected) {
+		return nil, ErrOwnerPayoutInvalidDecision
+	}
+	var cleaned *string
+	if note != nil {
+		v := strings.TrimSpace(*note)
+		if utf8.RuneCountInString(v) > OwnerPayoutDecisionNoteMaxChars || !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+			return nil, ErrOwnerPayoutInvalidDecision
+		}
+		if v != "" {
+			cleaned = &v
+		}
+	}
+	rec, err := s.repo.DecidePayoutRequest(ctx, OwnerPayoutDecisionInput{AdminUserID: adminUserID, RequestID: id, Decision: decision, Note: cleaned})
+	if err != nil {
+		return nil, err
+	}
+	if !rec.Replayed {
+		logger.L().Info("owner payout "+decision, zap.Int64("admin_user_id", adminUserID), zap.Int64("payout_id", rec.ID),
+			zap.Int64("owner_user_id", rec.OwnerUserID), zap.Int64("amount_cents", rec.AmountCents))
+	}
+	return rec, nil
 }
 
 type AdminOwnerPayoutRequestsPage struct {

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/lib/pq"
-	"github.com/shopspring/decimal"
 )
 
 // Store is the payer's Postgres access. Every state change is one READ
@@ -38,8 +37,6 @@ var (
 	// ErrGateClosed: payouts are disabled, the network is paused or frozen,
 	// the payer key is not the active key, or the EVM sender is frozen.
 	ErrGateClosed = errors.New("payout: signing is not authorized (disabled, paused, frozen or key changed)")
-	// ErrDailyCap: the site-wide UTC daily cap has no room for the request.
-	ErrDailyCap = errors.New("payout: the site-wide daily cap (UTC day) is reached")
 	// ErrRefundBlocked: the request carries the permanent auto refund block.
 	ErrRefundBlocked = errors.New("payout: automatic refund is blocked for this request; a person must resolve it")
 	// ErrNetworkFrozen: refunds wait while the network is frozen.
@@ -65,9 +62,10 @@ func (e *ErrNonceMismatch) Error() string {
 
 // ---------------------------------------------------------------- reads --
 
+// The retired quota columns (migration 145; NULL on new rows) are not read.
 const requestColumns = `id, owner_user_id, destination_id, network, asset, asset_contract, address, COALESCE(token_account, ''),
 	amount_cents, amount_units, status, intent_version, claim_version, COALESCE(payer_address, ''), COALESCE(key_version, 0),
-	quota_day::text, quota_state, COALESCE(claimed_quota_day::text, ''), COALESCE(status_reason, ''), created_at, updated_at,
+	COALESCE(status_reason, ''), created_at, updated_at,
 	reserved_at, signed_at, review_at, auto_refund_blocked_at IS NOT NULL`
 
 func scanRequest(scan func(...any) error) (*Request, error) {
@@ -75,7 +73,7 @@ func scanRequest(scan func(...any) error) (*Request, error) {
 	var reserved, signed, review sql.NullTime
 	if err := scan(&r.ID, &r.OwnerUserID, &r.DestinationID, &r.Network, &r.Asset, &r.AssetContract, &r.Address, &r.TokenAccount,
 		&r.AmountCents, &r.AmountUnits, &r.Status, &r.IntentVersion, &r.ClaimVersion, &r.PayerAddress, &r.KeyVersion,
-		&r.QuotaDay, &r.QuotaState, &r.ClaimedQuotaDay, &r.StatusReason, &r.CreatedAt, &r.UpdatedAt,
+		&r.StatusReason, &r.CreatedAt, &r.UpdatedAt,
 		&reserved, &signed, &review, &r.AutoRefundBlocked); err != nil {
 		return nil, err
 	}
@@ -117,8 +115,16 @@ func (s *Store) Inflight(ctx context.Context, network string) (*Request, error) 
 
 // QueuedCandidates returns queued requests of a network, oldest first.
 func (s *Store) QueuedCandidates(ctx context.Context, network string, limit int) ([]Request, error) {
+	return s.QueuedCandidatesAfter(ctx, network, 0, limit)
+}
+
+// QueuedCandidatesAfter returns queued requests of a network with an id
+// above afterID, oldest first (keyset pages: a request the hot wallet
+// cannot pay yet never hides the ones after it). Only queued rows: a
+// request waiting for approval (pending_approval) is never a candidate.
+func (s *Store) QueuedCandidatesAfter(ctx context.Context, network string, afterID int64, limit int) ([]Request, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+requestColumns+` FROM owner_payout_requests
-		WHERE network = $1 AND status = 'queued' ORDER BY id LIMIT $2`, network, limit)
+		WHERE network = $1 AND status = 'queued' AND id > $2 ORDER BY id LIMIT $3`, network, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +220,6 @@ type Gate struct {
 	ActiveKey        string
 	SenderRow        bool // EVM: allocator row of the active key
 	SenderFrozen     bool
-	DailyCapCents    int64
 }
 
 // Open reports whether new signing / broadcasting with key is authorized.
@@ -237,7 +242,7 @@ func (s *Store) ReadGate(ctx context.Context, network string) (Gate, error) {
 	if err != nil {
 		return g, err
 	}
-	g.Enabled, g.DailyCapCents = settings.enabled, settings.dailyCapCents
+	g.Enabled = settings.enabled
 	var frozenAt sql.NullTime
 	var reason sql.NullString
 	var mirrored bool
@@ -276,33 +281,18 @@ func (s *Store) ReadGate(ctx context.Context, network string) (Gate, error) {
 	return g, nil
 }
 
+// payerSettings: the master switch is the only setting the payer reads
+// (there is no principal cap since migration 145: the hot wallet balance
+// is the ceiling).
 type payerSettings struct {
-	enabled       bool
-	dailyCapCents int64
-}
-
-var (
-	defaultDailyCapUSD = decimal.NewFromInt(300)
-	settingFloor       = decimal.RequireFromString("0.01")
-	settingCeiling     = decimal.NewFromInt(100000)
-)
-
-// parseDailyCapCents mirrors service.ParseOwnerPayoutSettings: a missing
-// or invalid value means the default ($300).
-func parseDailyCapCents(raw string) int64 {
-	v := defaultDailyCapUSD
-	if d, err := decimal.NewFromString(strings.TrimSpace(raw)); err == nil &&
-		!d.LessThan(settingFloor) && !d.GreaterThan(settingCeiling) && d.Equal(d.Truncate(2)) {
-		v = d
-	}
-	return v.Mul(decimal.NewFromInt(100)).Floor().IntPart()
+	enabled bool
 }
 
 // readSettings reads the payer settings; lock = "" or "FOR SHARE". A
 // share lock serializes with an admin update of the same rows.
 func readSettings(ctx context.Context, q queryer, lock string) (payerSettings, error) {
 	rows, err := q.QueryContext(ctx, `SELECT key, value FROM settings WHERE key = ANY($1) ORDER BY key `+lock,
-		pq.Array([]string{SettingEnabled, SettingDailyCapUSD}))
+		pq.Array([]string{SettingEnabled}))
 	if err != nil {
 		return payerSettings{}, err
 	}
@@ -318,7 +308,7 @@ func readSettings(ctx context.Context, q queryer, lock string) (payerSettings, e
 	if err := rows.Err(); err != nil {
 		return payerSettings{}, err
 	}
-	return payerSettings{enabled: values[SettingEnabled] == "true", dailyCapCents: parseDailyCapCents(values[SettingDailyCapUSD])}, nil
+	return payerSettings{enabled: values[SettingEnabled] == "true"}, nil
 }
 
 // anyVersionBroadcast: the only broadcast exception to "not paused": a
@@ -536,16 +526,14 @@ type ClaimInput struct {
 	// EVM: the sender nonce the chain reports; the allocated nonce must
 	// equal all three.
 	NonceLatest, NoncePending, NonceFinalized uint64
-	// Payer-side ceilings from the payer's own configuration (never from
-	// the database): one request, and the site-wide UTC day. Settings can
-	// only tighten them.
-	HardMaxCents, HardDailyCents int64
 }
 
 // Claim moves a queued request to reserved with a new claim / intent
-// version, allocates the EVM nonce, inserts the intent and claims the
-// request's amount on today's UTC quota day, all in one transaction.
-// Per-request blockers return *NotReady (the request stays queued).
+// version, allocates the EVM nonce and inserts the intent, all in one
+// transaction. There is no principal cap (single or daily): the hot wallet
+// balance is the ceiling (Preflight). Per-request blockers return
+// *NotReady (the request stays queued). Only a queued request is claimed:
+// one waiting for approval is not (conditional update on status).
 func (s *Store) Claim(ctx context.Context, in ClaimInput) (*Request, *Intent, error) {
 	req, key := in.Request, in.Key
 	if req.Network != key.Network {
@@ -565,9 +553,10 @@ func (s *Store) Claim(ctx context.Context, in ClaimInput) (*Request, *Intent, er
 	if cur.Status != StatusQueued || cur.ClaimVersion != req.ClaimVersion || cur.IntentVersion != req.IntentVersion {
 		return nil, nil, ErrBusy
 	}
-	// Payer-side ceilings (configured outside the database).
-	if in.HardMaxCents <= 0 || cur.AmountCents > in.HardMaxCents || cur.AmountUnits != cur.AmountCents*10000 {
-		return nil, nil, &NotReady{Reason: "amount is above the payer's single-payout ceiling"}
+	// The token units must be exactly the cents (6-decimal stablecoins);
+	// the database CHECK says so too.
+	if err := checkAmountUnits(cur); err != nil {
+		return nil, nil, err
 	}
 	if asset, ok := assetOf(cur.Network, cur.Asset); !ok || asset.Contract != cur.AssetContract {
 		return nil, nil, &NotReady{Reason: "asset is not a whitelisted payout asset"}
@@ -669,18 +658,6 @@ func (s *Store) Claim(ctx context.Context, in ClaimInput) (*Request, *Intent, er
 	if err != nil {
 		return nil, nil, err
 	}
-	// 7. quota: count the amount on today's UTC day (database clock).
-	st, err := readSettings(ctx, tx, "")
-	if err != nil {
-		return nil, nil, err
-	}
-	capCents := st.dailyCapCents
-	if in.HardDailyCents < capCents {
-		capCents = in.HardDailyCents
-	}
-	if err := claimQuotaTx(ctx, tx, claimed, capCents); err != nil {
-		return nil, nil, err
-	}
 	// The master switch was checked on the chain state row (payouts_enabled
 	// mirror, share-locked in step 3); the claim trigger re-checks it.
 
@@ -711,62 +688,13 @@ func expectedNonceTx(ctx context.Context, q queryer, sender string, next int64) 
 	return next, nil
 }
 
-// claimQuotaTx moves the request's amount to today's UTC quota day
-// (database clock), within the cap; days are locked in ascending order.
-func claimQuotaTx(ctx context.Context, tx *sql.Tx, r *Request, capCents int64) error {
-	var today string
-	if err := tx.QueryRowContext(ctx, `SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date::text`).Scan(&today); err != nil {
-		return err
+// checkAmountUnits: a request's token units equal its cents × 10^4 (USDC
+// and USDT have 6 decimals) and are positive.
+func checkAmountUnits(r *Request) error {
+	if r.AmountCents <= 0 || r.AmountUnits != r.AmountCents*10000 {
+		return &NotReady{Reason: "amount units do not match the amount"}
 	}
-	eff := r.QuotaDay
-	if r.ClaimedQuotaDay != "" {
-		eff = r.ClaimedQuotaDay
-	}
-	switch {
-	case eff == today:
-	case eff > today:
-		return &NotReady{Reason: "quota day is in the future (database clock moved back?)", Global: true}
-	default:
-		if _, err := tx.ExecContext(ctx, `INSERT INTO owner_payout_daily_quota (day) VALUES ($1::date) ON CONFLICT (day) DO NOTHING`, today); err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT day FROM owner_payout_daily_quota WHERE day IN ($1::date, $2::date) ORDER BY day FOR UPDATE`, eff, today)
-		if err != nil {
-			return err
-		}
-		locked := 0
-		for rows.Next() {
-			locked++
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if locked != 2 {
-			return fmt.Errorf("payout %d: quota day %s has no row", r.ID, eff)
-		}
-		res, err := tx.ExecContext(ctx, `UPDATE owner_payout_daily_quota SET committed_cents = committed_cents - $2, updated_at = clock_timestamp()
-			WHERE day = $1::date AND committed_cents >= $2`, eff, r.AmountCents)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return fmt.Errorf("payout %d: quota day %s cannot release %d cents", r.ID, eff, r.AmountCents)
-		}
-		res, err = tx.ExecContext(ctx, `UPDATE owner_payout_daily_quota SET committed_cents = committed_cents + $2, updated_at = clock_timestamp()
-			WHERE day = $1::date AND committed_cents + $2 <= $3`, today, r.AmountCents, capCents)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return ErrDailyCap
-		}
-	}
-	_, err := tx.ExecContext(ctx, `UPDATE owner_payout_requests SET quota_state = 'claimed', claimed_quota_day = $2::date WHERE id = $1`, r.ID, today)
-	return err
+	return nil
 }
 
 // SetQueuedReason records why a queued request waits (no state change).
@@ -778,8 +706,7 @@ func (s *Store) SetQueuedReason(ctx context.Context, id int64, reason string) er
 
 // VoidClaim voids the claim of a reserved request that has no attempt:
 // the intent becomes voided (its EVM nonce reusable) and the request
-// returns to queued (cancellable) with a reason. The quota stays claimed
-// on its day.
+// returns to queued (cancellable) with a reason.
 func (s *Store) VoidClaim(ctx context.Context, requestID int64, claimVersion int64, reason string) error {
 	tx, err := s.db.BeginTx(ctx, txRC)
 	if err != nil {
@@ -833,9 +760,6 @@ type PersistInput struct {
 	MaxDailyAttempts int
 	// MaxFeeNative is the worst-case fee of SignedTx when Sign is nil.
 	MaxFeeNative *big.Int
-	// HardDailyCents bounds the principal of attempts signed per UTC day
-	// across all networks (payer-side ceiling, 0 = no check).
-	HardDailyCents int64
 	// Sign, when set, is called after every check passed and while the
 	// locks are held (so a pause committed before it is seen and a pause
 	// issued during it waits); it returns the verified tx id and the
@@ -881,9 +805,10 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 	if err != nil {
 		return nil, err
 	}
-	// One lock for every network: the site-wide daily ceiling and the
-	// attempt that consumes it are serialized across payers / networks.
-	// One timestamp is used for counting and for the attempt's created_at.
+	// One lock for every network: the per-network daily attempt count and
+	// gas budget and the attempt that consumes them are serialized across
+	// payers. One timestamp is used for counting and for the attempt's
+	// created_at. (There is no principal cap since migration 145.)
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('owner_payout_payer'), hashtext('daily_ceiling'))`); err != nil {
 		return nil, err
 	}
@@ -894,15 +819,11 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 	dayStart := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
 	var existing, attemptsToday int
 	var gasToday string
-	var signedToday int64
 	if err := tx.QueryRowContext(ctx, `SELECT
 			(SELECT count(*) FROM owner_payout_attempts WHERE intent_id = $1),
 			(SELECT count(*) FROM owner_payout_attempts WHERE network = $2 AND created_at >= $3),
-			(SELECT COALESCE(sum(max_fee_native_units), 0)::text FROM owner_payout_attempts WHERE network = $2 AND created_at >= $3),
-			(SELECT COALESCE(sum(r.amount_cents), 0) FROM owner_payout_attempts a
-				JOIN owner_payout_intents i ON i.id = a.intent_id JOIN owner_payout_requests r ON r.id = i.request_id
-				WHERE a.created_at >= $3)`,
-		itn.ID, cur.Network, dayStart).Scan(&existing, &attemptsToday, &gasToday, &signedToday); err != nil {
+			(SELECT COALESCE(sum(max_fee_native_units), 0)::text FROM owner_payout_attempts WHERE network = $2 AND created_at >= $3)`,
+		itn.ID, cur.Network, dayStart).Scan(&existing, &attemptsToday, &gasToday); err != nil {
 		return nil, err
 	}
 	if existing != 0 {
@@ -919,9 +840,6 @@ func (s *Store) PersistSigned(ctx context.Context, in PersistInput) (*Attempt, e
 	if (in.MaxDailyAttempts > 0 && attemptsToday >= in.MaxDailyAttempts) ||
 		(in.DailyGasBudget != nil && gasUsed.Cmp(in.DailyGasBudget) >= 0) {
 		return nil, ErrGasBudget
-	}
-	if in.HardDailyCents > 0 && signedToday+cur.AmountCents > in.HardDailyCents {
-		return nil, ErrDailyCap
 	}
 
 	if err := s.checkSingletonTx(ctx, tx); err != nil {
@@ -1177,8 +1095,8 @@ func (s *Store) MarkPaid(ctx context.Context, requestID, attemptID int64, out Ou
 
 // SettleFailed records a final failed attempt (no transfer, fee charged)
 // and, when every attempt of the request is failed, refunds the request in
-// the same transaction: one payout_refund entry, status refunded, quota
-// released, intent closed. Lock order: wallet → request → intent → quota.
+// the same transaction: one payout_refund entry, status refunded, intent
+// closed. Lock order: wallet → request → intent.
 func (s *Store) SettleFailed(ctx context.Context, ownerUserID, requestID, attemptID int64, out Outcome) (bool, error) {
 	if out.Kind != OutcomeFinalFailed || out.Fee == nil {
 		return false, errors.New("payout: SettleFailed needs a final failed outcome with its fee")
@@ -1246,24 +1164,18 @@ func (s *Store) SettleFailed(ctx context.Context, ownerUserID, requestID, attemp
 		RETURNING id`, cur.ID, ownerUserID).Scan(&refundID); err != nil {
 		return false, err
 	}
-	var quotaDay string
-	var cents int64
-	if err := tx.QueryRowContext(ctx, `UPDATE owner_payout_requests SET status = 'refunded', refund_entry_id = $2, quota_state = 'released',
+	res, err := tx.ExecContext(ctx, `UPDATE owner_payout_requests SET status = 'refunded', refund_entry_id = $2,
 			refunded_at = clock_timestamp(), status_reason = $3
-		WHERE id = $1 RETURNING COALESCE(claimed_quota_day, quota_day)::text, amount_cents`,
-		cur.ID, refundID, "the payout transaction failed on chain (no transfer); the amount is back in available earnings").Scan(&quotaDay, &cents); err != nil {
-		return false, err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_intents SET state = 'closed', closed_at = clock_timestamp() WHERE id = $1`, itn.ID); err != nil {
-		return false, err
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE owner_payout_daily_quota SET committed_cents = committed_cents - $2, updated_at = clock_timestamp()
-		WHERE day = $1::date AND committed_cents >= $2`, quotaDay, cents)
+		WHERE id = $1 AND status IN ('signed', 'confirming', 'review')`,
+		cur.ID, refundID, "the payout transaction failed on chain (no transfer); the amount is back in available earnings")
 	if err != nil {
 		return false, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return false, fmt.Errorf("payout %d: quota day %s cannot release %d cents", cur.ID, quotaDay, cents)
+		return false, fmt.Errorf("payout %d: refund update affected %d rows", cur.ID, n)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE owner_payout_intents SET state = 'closed', closed_at = clock_timestamp() WHERE id = $1`, itn.ID); err != nil {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
@@ -1392,26 +1304,30 @@ func (s *Store) TryLockNetwork(ctx context.Context, network string) (func(), boo
 
 // ------------------------------------------------------ notifications --
 
-// QueuedNotice is one new queued request for the operator channel.
+// QueuedNotice is one request to announce on the operator channel, as it
+// is now.
 type QueuedNotice struct {
 	ID          int64
 	Network     string
 	Asset       string
 	AmountCents int64
 	Address     string
+	Status      string
+	// ThresholdCents: the approval threshold snapshotted at create.
+	ThresholdCents int64
+	// Decision: the administrator's decision ("" = none).
+	Decision string
 }
 
-// MaxRequestID is the highest request id (0 when none).
-func (s *Store) MaxRequestID(ctx context.Context) (int64, error) {
-	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(max(id), 0) FROM owner_payout_requests`).Scan(&id)
-	return id, err
-}
-
-// QueuedSince lists requests created after afterID that are still queued.
-func (s *Store) QueuedSince(ctx context.Context, afterID int64) ([]QueuedNotice, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, network, asset, amount_cents, address FROM owner_payout_requests
-		WHERE id > $1 ORDER BY id LIMIT 100`, afterID)
+// UnnotifiedRequests lists the requests (from migration 145 on) whose
+// "new payout request" notice was not delivered yet, whatever their status
+// now, oldest first. Durable: a payer restart, a failed send or a commit
+// that lands after a later id loses nothing.
+func (s *Store) UnnotifiedRequests(ctx context.Context, limit int) ([]QueuedNotice, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, network, asset, amount_cents, address, status,
+			approval_threshold_cents_at_create, COALESCE(approval_decision, '')
+		FROM owner_payout_requests WHERE notified_at IS NULL AND approval_threshold_cents_at_create IS NOT NULL
+		ORDER BY id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1419,12 +1335,20 @@ func (s *Store) QueuedSince(ctx context.Context, afterID int64) ([]QueuedNotice,
 	var out []QueuedNotice
 	for rows.Next() {
 		var q QueuedNotice
-		if err := rows.Scan(&q.ID, &q.Network, &q.Asset, &q.AmountCents, &q.Address); err != nil {
+		if err := rows.Scan(&q.ID, &q.Network, &q.Asset, &q.AmountCents, &q.Address, &q.Status, &q.ThresholdCents, &q.Decision); err != nil {
 			return nil, err
 		}
 		out = append(out, q)
 	}
 	return out, rows.Err()
+}
+
+// MarkNotified records that the notice of a request was delivered (once;
+// the trigger stamps the time; allowed in any status).
+func (s *Store) MarkNotified(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE owner_payout_requests SET notified_at = clock_timestamp()
+		WHERE id = $1 AND notified_at IS NULL`, id)
+	return err
 }
 
 // Unresolved is the oldest request that needs attention.

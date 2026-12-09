@@ -11,11 +11,12 @@ describe('payoutsApi', () => {
   })
 
   it('config: requests_open, amounts and option lists the server did not send are unknown (null), never closed / 0 / all', async () => {
+    // An older server still sending caps: they are not kept (the page shows the minimum only).
     http.get.mockResolvedValue({ data: { requests_open: false, min_usd: '10.00', max_usd: '200.00', daily_cap_usd: '300.00', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDC', 'USDT'] } })
-    expect(await payoutsApi.config()).toEqual({ requests_open: false, min_usd: '10.00', max_usd: '200.00', daily_cap_usd: '300.00', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDC', 'USDT'] })
+    expect(await payoutsApi.config()).toEqual({ requests_open: false, min_usd: '10.00', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDC', 'USDT'] })
     expect(http.get).toHaveBeenCalledWith('/hosted/payouts/config')
     http.get.mockResolvedValue({ data: { requests_open: 'true', min_usd: 'x' } })
-    expect(await payoutsApi.config()).toEqual({ requests_open: null, min_usd: null, max_usd: null, daily_cap_usd: null, networks: null, assets: null })
+    expect(await payoutsApi.config()).toEqual({ requests_open: null, min_usd: null, networks: null, assets: null })
   })
 
   it('destinations: keeps the usable flag and time; absent ones are unknown; a missing list is unreadable', async () => {
@@ -52,7 +53,8 @@ describe('payoutsApi', () => {
     const page = await payoutsApi.list(9, 20)
     expect(http.get).toHaveBeenCalledWith('/hosted/payouts', { params: { limit: 20, cursor: 9 } })
     expect(page.next_cursor).toBe(5)
-    expect(page.items[0]).toMatchObject({ amount: null, final_tx_id: '0xabc', paid_at: null, quota_day: null, claimed_quota_day: null, replayed: false })
+    expect(page.items[0]).toMatchObject({ amount: null, final_tx_id: '0xabc', paid_at: null, can_cancel: null, replayed: false })
+    expect(page.items[0]).not.toHaveProperty('quota_day')
     http.get.mockResolvedValue({ data: { items: null } })
     await expect(payoutsApi.list(null)).rejects.toMatchObject({ code: 'MALFORMED' })
 
@@ -64,25 +66,14 @@ describe('payoutsApi', () => {
     expect(http.post).toHaveBeenLastCalledWith('/hosted/payouts/6/cancel')
   })
 
-  it('quota days: YYYY-MM-DD kept; absent or unreadable is null (never a guessed day)', async () => {
-    const row = { id: 5, request_id: 'r', network: 'arbitrum-one', asset: 'USDC', address: '0x1', status: 'queued' }
+  it('can_cancel: the server boolean kept, anything else unknown (null); quota days are not read', async () => {
+    const row = { id: 5, request_id: 'r', network: 'solana-mainnet', asset: 'USDT', address: 'a', status: 'processing', quota_day: '2026-12-05' }
     http.get.mockResolvedValue({
-      data: {
-        items: [
-          { ...row, quota_day: '2026-12-05', claimed_quota_day: '2026-12-06' },
-          { ...row, id: 4, quota_day: '12/05/2026', claimed_quota_day: '' },
-          { ...row, id: 3, quota_day: 20261205, claimed_quota_day: null },
-          { ...row, id: 2, quota_day: '2027-02-30', claimed_quota_day: '2026-13-01' }
-        ],
-        next_cursor: null
-      }
+      data: { items: [{ ...row, can_cancel: true }, { ...row, id: 4, can_cancel: false }, { ...row, id: 3, can_cancel: 'yes' }, { ...row, id: 2 }], next_cursor: null }
     })
     const page = await payoutsApi.list(null)
-    expect(page.items.map((r) => [r.quota_day, r.claimed_quota_day])).toEqual([
-      ['2026-12-05', '2026-12-06'],
-      [null, null],
-      [null, null],
-      [null, null]
-    ])
+    expect(page.items.map((r) => r.can_cancel)).toEqual([true, false, null, null])
+    expect(page.items.map((r) => r.status)).toEqual(['processing', 'processing', 'processing', 'processing'])
+    for (const r of page.items) expect(Object.keys(r)).not.toContain('quota_day')
   })
 })

@@ -297,7 +297,8 @@ func (h *MarketPayoutsHandler) Create(c *gin.Context) {
 	response.Success(c, view)
 }
 
-// Cancel handles POST /api/v1/hosted/payouts/:id/cancel (queued only).
+// Cancel handles POST /api/v1/hosted/payouts/:id/cancel (while nothing is
+// claimed: shown to the owner as can_cancel).
 func (h *MarketPayoutsHandler) Cancel(c *gin.Context) {
 	userID, ok := earningsSubject(c)
 	if !ok {

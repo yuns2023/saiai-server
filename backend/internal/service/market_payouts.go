@@ -17,9 +17,9 @@ import (
 // contract shared with the payer (BE-2).
 //
 // Ledger: a request debits a payout entry (< 0) in the same transaction
-// that stores the request and reserves the site-wide daily quota; a
-// cancellation (queued only) credits one payout_refund entry and releases
-// the quota in one transaction. At database time t:
+// that stores the request; a cancellation (owner: pending approval or
+// queued) or an administrator's rejection (pending approval) credits one
+// payout_refund entry in one transaction. At database time t:
 //
 //	available = Σ accrue/reverse(available_at ≤ t) + Σ convert + Σ payout + Σ payout_refund
 //	frozen    = Σ accrue/reverse(available_at > t)            (unchanged)
@@ -27,11 +27,16 @@ import (
 // Create (owner): READ COMMITTED; wallet FOR UPDATE → t → idempotency by
 // (owner, request_id): same normalized payload (network, asset, requested
 // amount, expected destination version) = the original request, other
-// payload = conflict → amount ("all" floors available to cents) → minimum /
-// maximum → available → owner active → the expected destination version is
-// the current usable one (not revoked, usable_at ≤ t; otherwise
-// DESTINATION_CHANGED) → no other open request → daily cap (UTC day of t,
-// all networks and assets) → payout entry + request + quota reservation.
+// payload = conflict → amount ("all" floors available to cents) → minimum
+// → available → owner active → the expected destination version is the
+// current usable one (not revoked, usable_at ≤ t; otherwise
+// DESTINATION_CHANGED) → no other open request → payout entry + request.
+// There is no maximum and no daily cap (2026-12-09): the hot wallet
+// balance is the ceiling. A request strictly above the approval threshold
+// (owner_payout_approval_threshold_usd, snapshotted on the row) starts
+// pending_approval and waits for an administrator (approve → queued, reject
+// → cancelled with a refund); any other starts queued and is paid
+// automatically. Owners never see the threshold or the review step.
 //
 // HTTP: every entry point that would create a payout debit returns
 // ErrOwnerPayoutNotAvailable while the admin switch owner_payout_enabled is
@@ -43,14 +48,15 @@ const (
 	OwnerPayoutNetworkSolana   = string(chain.SolanaMainnet)
 
 	// Request statuses (owner_payout_requests.status).
-	OwnerPayoutStatusQueued     = "queued"
-	OwnerPayoutStatusReserved   = "reserved"
-	OwnerPayoutStatusSigned     = "signed"
-	OwnerPayoutStatusConfirming = "confirming"
-	OwnerPayoutStatusReview     = "review"
-	OwnerPayoutStatusPaid       = "paid"
-	OwnerPayoutStatusRefunded   = "refunded"
-	OwnerPayoutStatusCancelled  = "cancelled"
+	OwnerPayoutStatusPendingApproval = "pending_approval"
+	OwnerPayoutStatusQueued          = "queued"
+	OwnerPayoutStatusReserved        = "reserved"
+	OwnerPayoutStatusSigned          = "signed"
+	OwnerPayoutStatusConfirming      = "confirming"
+	OwnerPayoutStatusReview          = "review"
+	OwnerPayoutStatusPaid            = "paid"
+	OwnerPayoutStatusRefunded        = "refunded"
+	OwnerPayoutStatusCancelled       = "cancelled"
 
 	// Ledger entry statuses of payout rows (GET earnings/entries).
 	OwnerEarningStatusPayoutPending = "payout_pending"
@@ -70,20 +76,27 @@ const (
 	OwnerPayoutListDefaultLimit = 20
 )
 
-// Settings (defaults in code; rows are not seeded).
+// Settings (defaults in code; rows are not seeded). The former owner_payout_max_usd / owner_payout_daily_cap_usd rows are no
+// longer read (caps removed 2026-12-09); old rows stay in settings.
 const (
-	SettingKeyOwnerPayoutEnabled     = "owner_payout_enabled"
-	SettingKeyOwnerPayoutMinUSD      = "owner_payout_min_usd"
-	SettingKeyOwnerPayoutMaxUSD      = "owner_payout_max_usd"
-	SettingKeyOwnerPayoutDailyCapUSD = "owner_payout_daily_cap_usd"
+	SettingKeyOwnerPayoutEnabled           = "owner_payout_enabled"
+	SettingKeyOwnerPayoutMinUSD            = "owner_payout_min_usd"
+	SettingKeyOwnerPayoutApprovalThreshold = "owner_payout_approval_threshold_usd"
 )
 
 var (
-	DefaultOwnerPayoutMinUSD      = decimal.NewFromInt(10)
-	DefaultOwnerPayoutMaxUSD      = decimal.NewFromInt(200)
-	DefaultOwnerPayoutDailyCapUSD = decimal.NewFromInt(300)
-	ownerPayoutSettingFloor       = decimal.RequireFromString("0.01")
-	ownerPayoutSettingCeiling     = decimal.NewFromInt(100000)
+	DefaultOwnerPayoutMinUSD               = decimal.NewFromInt(10)
+	DefaultOwnerPayoutApprovalThresholdUSD = decimal.NewFromInt(200)
+	ownerPayoutSettingFloor                = decimal.RequireFromString("0.01")
+	ownerPayoutSettingCeiling              = decimal.NewFromInt(100000)
+)
+
+// Approval decisions (owner_payout_requests.approval_decision).
+const (
+	OwnerPayoutDecisionApproved = "approved"
+	OwnerPayoutDecisionRejected = "rejected"
+	// OwnerPayoutDecisionNoteMaxChars bounds the optional note (DB CHECK).
+	OwnerPayoutDecisionNoteMaxChars = 500
 )
 
 var (
@@ -112,17 +125,19 @@ var (
 	ErrOwnerPayoutInvalidHTTPAmount = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_AMOUNT", "amount must be a positive decimal with at most 2 decimal places (at most 32 characters)")
 	ErrOwnerPayoutInvalidRequestID  = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_REQUEST_ID", "request_id must be a UUID")
 	ErrOwnerPayoutBelowMinimum      = infraerrors.BadRequest("OWNER_PAYOUT_BELOW_MINIMUM", "amount is below the minimum payout")
-	ErrOwnerPayoutAboveMaximum      = infraerrors.BadRequest("OWNER_PAYOUT_ABOVE_MAXIMUM", "amount is above the maximum payout")
 	ErrOwnerPayoutInsufficient      = infraerrors.Conflict("OWNER_PAYOUT_INSUFFICIENT", "amount exceeds the available earnings")
 	ErrOwnerPayoutConflict          = infraerrors.Conflict("OWNER_PAYOUT_REQUEST_CONFLICT", "request_id was already used with a different network, asset, amount or address version")
 	ErrOwnerPayoutOpenRequest       = infraerrors.Conflict("OWNER_PAYOUT_OPEN_REQUEST", "you already have a payout in progress")
-	ErrOwnerPayoutDailyCap          = infraerrors.Conflict("OWNER_PAYOUT_DAILY_CAP", "today's site-wide payout limit (UTC day) is reached; try a smaller amount or tomorrow")
 	ErrOwnerPayoutOwnerDisabled     = infraerrors.Forbidden("OWNER_PAYOUT_OWNER_DISABLED", "your account cannot request payouts")
 	ErrOwnerPayoutNotFound          = infraerrors.NotFound("OWNER_PAYOUT_NOT_FOUND", "payout request not found")
 	ErrOwnerPayoutNetworkFrozen     = infraerrors.Conflict("OWNER_PAYOUT_NETWORK_FROZEN", "payouts on this network are frozen for reconciliation; try again later")
 	ErrOwnerPayoutNotCancellable    = infraerrors.Conflict("OWNER_PAYOUT_NOT_CANCELLABLE", "the payout is already being processed and can no longer be cancelled")
 	ErrOwnerPayoutInvalidQuery      = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_QUERY", "invalid cursor, limit, owner or status")
-	ErrOwnerPayoutInvalidSettings   = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_SETTINGS", "amounts must be 0.01–100000 with at most 2 decimals and min ≤ max ≤ daily cap")
+	ErrOwnerPayoutInvalidSettings   = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_SETTINGS", "send exactly enabled, min_usd and approval_threshold_usd; amounts 0.01–100000 with at most 2 decimals and min ≤ approval threshold")
+	// Administrator approval (pending_approval requests).
+	ErrOwnerPayoutNotPendingApproval = infraerrors.Conflict("OWNER_PAYOUT_NOT_PENDING_APPROVAL", "the payout is not waiting for approval (the owner cancelled it, or it never needed one)")
+	ErrOwnerPayoutDecisionConflict   = infraerrors.Conflict("OWNER_PAYOUT_DECISION_CONFLICT", "the opposite decision was already made on this payout")
+	ErrOwnerPayoutInvalidDecision    = infraerrors.BadRequest("OWNER_PAYOUT_INVALID_DECISION", "the body must be empty or {\"note\": string} with at most 500 characters")
 	// ErrOwnerPayoutInvalidRequest: the body is not the documented object
 	// (malformed or oversized JSON, an unknown or missing field, a value of
 	// the wrong type, destination_id not a positive integer).
@@ -133,14 +148,20 @@ var (
 type OwnerPayoutSettings struct {
 	// Enabled: the payout master switch: opens new requests
 	// (RequestsOpen) and lets the payer sign (chain state mirror).
-	Enabled     bool            `json:"enabled"`
-	MinUSD      decimal.Decimal `json:"min_usd"`
-	MaxUSD      decimal.Decimal `json:"max_usd"`
-	DailyCapUSD decimal.Decimal `json:"daily_cap_usd"`
+	Enabled bool            `json:"enabled"`
+	MinUSD  decimal.Decimal `json:"min_usd"`
+	// ApprovalThresholdUSD: a request strictly above it waits for an
+	// administrator. Never shown to owners.
+	ApprovalThresholdUSD decimal.Decimal `json:"approval_threshold_usd"`
+	// ThresholdUnreadable: a threshold row exists but cannot be read
+	// (written outside the admin API). New requests are refused until an
+	// administrator saves the settings again (ApprovalThresholdUSD then
+	// holds the default, for the form only); never routed by a guess.
+	ThresholdUnreadable bool `json:"-"`
 }
 
 func OwnerPayoutSettingKeys() []string {
-	return []string{SettingKeyOwnerPayoutEnabled, SettingKeyOwnerPayoutMinUSD, SettingKeyOwnerPayoutMaxUSD, SettingKeyOwnerPayoutDailyCapUSD}
+	return []string{SettingKeyOwnerPayoutEnabled, SettingKeyOwnerPayoutMinUSD, SettingKeyOwnerPayoutApprovalThreshold}
 }
 
 func validOwnerPayoutSettingAmount(v decimal.Decimal) bool {
@@ -150,31 +171,40 @@ func validOwnerPayoutSettingAmount(v decimal.Decimal) bool {
 // ParseOwnerPayoutSettings: a missing or invalid value means its default.
 func ParseOwnerPayoutSettings(values map[string]string) OwnerPayoutSettings {
 	out := OwnerPayoutSettings{
-		Enabled:     values[SettingKeyOwnerPayoutEnabled] == "true",
-		MinUSD:      DefaultOwnerPayoutMinUSD,
-		MaxUSD:      DefaultOwnerPayoutMaxUSD,
-		DailyCapUSD: DefaultOwnerPayoutDailyCapUSD,
+		Enabled:              values[SettingKeyOwnerPayoutEnabled] == "true",
+		MinUSD:               DefaultOwnerPayoutMinUSD,
+		ApprovalThresholdUSD: DefaultOwnerPayoutApprovalThresholdUSD,
 	}
 	for _, f := range []struct {
 		key string
 		dst *decimal.Decimal
-	}{{SettingKeyOwnerPayoutMinUSD, &out.MinUSD}, {SettingKeyOwnerPayoutMaxUSD, &out.MaxUSD}, {SettingKeyOwnerPayoutDailyCapUSD, &out.DailyCapUSD}} {
+	}{{SettingKeyOwnerPayoutMinUSD, &out.MinUSD}, {SettingKeyOwnerPayoutApprovalThreshold, &out.ApprovalThresholdUSD}} {
 		if v, err := decimal.NewFromString(strings.TrimSpace(values[f.key])); err == nil && validOwnerPayoutSettingAmount(v) {
 			*f.dst = v
 		}
 	}
+	// Only a missing threshold row means the default; one that exists but
+	// cannot be read stops new requests (see ThresholdUnreadable).
+	if raw, ok := values[SettingKeyOwnerPayoutApprovalThreshold]; ok {
+		if v, err := decimal.NewFromString(strings.TrimSpace(raw)); err != nil || !validOwnerPayoutSettingAmount(v) {
+			out.ThresholdUnreadable = true
+		}
+	}
+	// A stored minimum above the threshold (written outside the admin API)
+	// is left as is: every request then waits for approval, the cautious
+	// direction; the admin form refuses to save it until fixed.
 	return out
 }
 
 // Validate checks an admin update: each amount 0.01–100000 with ≤ 2
-// decimals, min ≤ max ≤ daily cap.
+// decimals, min ≤ approval threshold.
 func (s OwnerPayoutSettings) Validate() error {
-	for _, v := range []decimal.Decimal{s.MinUSD, s.MaxUSD, s.DailyCapUSD} {
+	for _, v := range []decimal.Decimal{s.MinUSD, s.ApprovalThresholdUSD} {
 		if !validOwnerPayoutSettingAmount(v) {
 			return ErrOwnerPayoutInvalidSettings
 		}
 	}
-	if s.MinUSD.GreaterThan(s.MaxUSD) || s.MaxUSD.GreaterThan(s.DailyCapUSD) {
+	if s.MinUSD.GreaterThan(s.ApprovalThresholdUSD) {
 		return ErrOwnerPayoutInvalidSettings
 	}
 	return nil
@@ -340,9 +370,6 @@ type OwnerPayoutRequest struct {
 	ClaimVersion    int64           `json:"claim_version"`
 	PayerAddress    *string         `json:"payer_address"`
 	KeyVersion      *int            `json:"key_version"`
-	QuotaDay        string          `json:"quota_day"`
-	ClaimedQuotaDay *string         `json:"claimed_quota_day"`
-	QuotaState      string          `json:"quota_state"`
 	PayoutEntryID   int64           `json:"payout_entry_id"`
 	RefundEntryID   *int64          `json:"refund_entry_id"`
 	FinalTxID       *string         `json:"final_tx_id"`
@@ -355,9 +382,31 @@ type OwnerPayoutRequest struct {
 	PaidAt          *time.Time      `json:"paid_at"`
 	RefundedAt      *time.Time      `json:"refunded_at"`
 	CancelledAt     *time.Time      `json:"cancelled_at"`
-	// Replayed: an idempotent repeat returned the original (create) or the
-	// request was already cancelled (cancel).
+	// Approval (administrators only; never in the owner view).
+	// ApprovalThresholdAtCreate: the threshold snapshotted when the request
+	// was created ("200.00"); nil for requests created before approvals
+	// existed (never routed to approval).
+	ApprovalThresholdAtCreate *string    `json:"approval_threshold_at_create"`
+	ApprovalDecision          *string    `json:"approval_decision"`
+	DecidedByAdminID          *int64     `json:"decided_by_admin_id"`
+	DecidedByAdminEmail       string     `json:"decided_by_admin_email"`
+	DecidedAt                 *time.Time `json:"decided_at"`
+	DecisionNote              *string    `json:"decision_note"`
+	// NotifiedAt: when the payer delivered the "new payout request" notice
+	// (nil = not yet, or a request from before migration 145).
+	NotifiedAt *time.Time `json:"notified_at"`
+	// Replayed: an idempotent repeat returned the original (create), the
+	// request was already cancelled (cancel) or the same decision was
+	// already stored (approve / reject).
 	Replayed bool `json:"replayed"`
+}
+
+// OwnerPayoutDecisionInput is an administrator's approve / reject.
+type OwnerPayoutDecisionInput struct {
+	AdminUserID int64
+	RequestID   int64
+	Decision    string // OwnerPayoutDecisionApproved | OwnerPayoutDecisionRejected
+	Note        *string
 }
 
 // OwnerPayoutRequestQuery pages requests (keyset by id, newest first).
@@ -403,6 +452,12 @@ type OwnerPayoutRepository interface {
 	// same transaction.
 	UpdatePayoutSettings(ctx context.Context, values map[string]string) error
 	CancelPayoutRequest(ctx context.Context, ownerUserID, requestID int64) (*OwnerPayoutRequest, error)
+	// DecidePayoutRequest approves (pending_approval → queued) or rejects
+	// (pending_approval → cancelled + refund) a request. The same decision
+	// again returns the stored request (Replayed); the opposite decision is
+	// ErrOwnerPayoutDecisionConflict; a request that is not waiting for
+	// approval and has no decision is ErrOwnerPayoutNotPendingApproval.
+	DecidePayoutRequest(ctx context.Context, in OwnerPayoutDecisionInput) (*OwnerPayoutRequest, error)
 	ListPayoutRequests(ctx context.Context, q OwnerPayoutRequestQuery) ([]OwnerPayoutRequest, error)
 	ListDestinationVersions(ctx context.Context, q OwnerPayoutDestinationQuery) ([]OwnerPayoutDestination, error)
 }
@@ -410,7 +465,7 @@ type OwnerPayoutRepository interface {
 // IsOwnerPayoutStatus reports a known request status.
 func IsOwnerPayoutStatus(s string) bool {
 	switch s {
-	case OwnerPayoutStatusQueued, OwnerPayoutStatusReserved, OwnerPayoutStatusSigned, OwnerPayoutStatusConfirming,
+	case OwnerPayoutStatusPendingApproval, OwnerPayoutStatusQueued, OwnerPayoutStatusReserved, OwnerPayoutStatusSigned, OwnerPayoutStatusConfirming,
 		OwnerPayoutStatusReview, OwnerPayoutStatusPaid, OwnerPayoutStatusRefunded, OwnerPayoutStatusCancelled:
 		return true
 	}

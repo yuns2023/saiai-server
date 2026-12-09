@@ -572,11 +572,13 @@ func registerSettlementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		market.GET("/earnings/entries", h.Admin.MarketEarnings.Entries)
 		market.POST("/earnings/reverse", h.Admin.MarketEarnings.Reverse)
 		market.GET("/admissions/:id", h.Admin.MarketEarnings.SaleAudit)
-		// 号主提现：只读列表 + 设置（没有标记已付/退款入口）
+		// 号主提现：列表 + 设置 + 超过审核线的提现批准/拒绝（没有标记已付/退款入口）
 		market.GET("/payouts", h.Admin.MarketPayouts.Requests)
 		market.GET("/payouts/destinations", h.Admin.MarketPayouts.Destinations)
 		market.GET("/payouts/settings", h.Admin.MarketPayouts.GetSettings)
 		market.PUT("/payouts/settings", h.Admin.MarketPayouts.PutSettings)
+		market.POST("/payouts/:id/approve", h.Admin.MarketPayouts.Approve)
+		market.POST("/payouts/:id/reject", h.Admin.MarketPayouts.Reject)
 	}
 }
 
