@@ -1181,6 +1181,24 @@ describe('HostedView sharing market', () => {
       expect(market.convert.mock.calls[1]).toEqual(market.convert.mock.calls[0])
     })
 
+    it('this tab\'s user moved to another account (a refresh read the other tab\'s token) while the store mirrors 7\'s record: a manual retry sends nothing', async () => {
+      const { w, auth } = await openDialog()
+      await w.get('[data-testid=earnings-amount]').setValue('2')
+      market.convert.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'x' }).mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'x' })
+      await confirm(w)
+      await flushPromises()
+      expect(market.convert).toHaveBeenCalledTimes(2)
+      // Tab B signed in as 8; A's /auth/me refresh adopted 8 (memory and storage). The store still mirrors 7's record.
+      localStorage.setItem('auth_user', JSON.stringify({ id: 8 }))
+      auth.user = { ...(auth.user as NonNullable<typeof auth.user>), id: 8 }
+      market.convert.mockResolvedValue({ entry_id: 1, request_id: 'x', amount: '2', created_at: 'x', replayed: false })
+      await confirm(w)
+      await flushPromises()
+      expect(market.convert).toHaveBeenCalledTimes(2)
+      expect(w.get('[data-testid=earnings-convert-error]').text()).toBe('当前登录的账号已变化，这笔转入没有再发出。请刷新页面后再核对。')
+      expect(JSON.parse(localStorage.getItem(`ccyou.market.pendingConvert.${OWNER_ID}`) ?? 'null')?.amount).toBe('2')
+    })
+
     it('a first send never goes out as another account either', async () => {
       const { w } = await openDialog()
       await w.get('[data-testid=earnings-amount]').setValue('2')

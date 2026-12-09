@@ -554,6 +554,11 @@ export const useHostedStore = defineStore('hosted', () => {
     syncPendingConvert()
   }
 
+  /** The account whose transfer record this store mirrors (and under which a new one is written); null: none. */
+  function pendingOwnerId(): number | null {
+    return pendingOwner
+  }
+
   /** Reads the stored record again (another tab may have started or settled one). */
   function syncPendingConvert(): void {
     const stored: StoredConvert = pendingOwner !== null ? readPendingConvert(pendingOwner) : { state: 'absent' }
@@ -738,5 +743,5 @@ export const useHostedStore = defineStore('hosted', () => {
     groupRatesInflight = null
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, noteApplicationsChanged, applicationsSeq, appsReadSeq, appsFailedSeq, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, configFailed, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, groupModelRates, loadGroupModelRates, convertCheckSeq, noteConvertUnknown, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, noteApplicationsChanged, applicationsSeq, appsReadSeq, appsFailedSeq, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, configFailed, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, pendingOwnerId, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, groupModelRates, loadGroupModelRates, convertCheckSeq, noteConvertUnknown, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

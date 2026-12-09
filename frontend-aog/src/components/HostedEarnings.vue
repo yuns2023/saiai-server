@@ -150,12 +150,17 @@ function showPending(): void {
 
 async function submit(): Promise<void> {
   if (!open.value || hosted.convertBusy) return
-  // The account this transfer is confirmed for: an automatic replay only ever goes out as that account.
-  const owner = auth.user?.id ?? null
+  // The account whose record is sent (or written, for a new transfer): every POST goes out only as that account.
+  // Not the signed-in user of this tab, which a refresh may have moved to another account signed in elsewhere.
+  const owner = hosted.pendingOwnerId()
   // Storage is the source of truth: another tab may have started or settled a conversion.
   hosted.syncPendingConvert()
   if (hosted.pendingUnreadable) {
     error.value = t('earnings.unreadable')
+    return
+  }
+  if (!stillOwner(owner)) {
+    error.value = t('earnings.ownerChanged')
     return
   }
   if (dialogTxn.value !== null && hosted.pendingConvert?.requestId !== dialogTxn.value) {
