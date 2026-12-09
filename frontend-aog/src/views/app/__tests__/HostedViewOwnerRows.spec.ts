@@ -29,9 +29,11 @@ const market = vi.hoisted(() => ({
   convert: vi.fn()
 }))
 const payouts = vi.hoisted(() => ({ config: vi.fn(), destinations: vi.fn(), list: vi.fn() }))
+// The share / 改价 dialogs read my groups for the tier's model multipliers (none here).
+const groupsMock = vi.hoisted(() => ({ available: vi.fn(async () => [] as unknown[]), rates: vi.fn(async () => ({})) }))
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
-  return { ...actual, hostedApi: hosted }
+  return { ...actual, hostedApi: hosted, groupsApi: groupsMock }
 })
 vi.mock('@/api/payouts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/payouts')>()
@@ -338,11 +340,11 @@ describe('HostedView owner rows and panels', () => {
       expect(w.get('[data-testid=hosted-attention-line]').text()).toBe('2 个号需要处理 →')
     })
 
-    it('a deep-link target whose owner moved into a field of the same card keeps that focus when the list starts folding', async () => {
+    it('a deep-link target whose owner moved into a control of the same card keeps that focus when the list starts folding', async () => {
       const two = [account({ account_id: 12, application_name: 'A' }), account({ account_id: 13, application_name: 'B', market_status: 'unlisted' })]
       const w = await mountView({ accounts: two, views: { 12: shared(12), 13: selfUse(13) }, query: { tab: 'accounts', focus: '13' } })
       await flushPromises()
-      const input = w.get('[data-testid=market-13] [data-testid=market-ask-input]').element as HTMLInputElement
+      const input = w.get('[data-testid=market-13] [data-testid=market-share]').element as HTMLButtonElement
       input.focus()
       expect(document.activeElement).toBe(input)
       const { useHostedStore } = await import('@/stores/hosted')
@@ -418,10 +420,12 @@ describe('HostedView owner rows and panels', () => {
       expect(w.get('[data-testid=market-ask-rate]').text()).toBe('官方价的 4%')
     })
 
-    it('a self-use account that takes requests keeps its price form (range under the field)', async () => {
+    it('a self-use account that takes requests offers 共享; the price form is in its dialog (range under the field)', async () => {
       const w = await mountView({ accounts: [account({ account_id: 12, market_status: 'unlisted' })], views: { 12: selfUse(12) } })
+      expect(w.find('[data-testid=market-ask-input]').exists()).toBe(false)
+      await w.get('[data-testid=market-share]').trigger('click')
       expect(w.find('[data-testid=market-ask-input]').exists()).toBe(true)
-      expect(w.get('[data-testid=market-ask-hint]').text()).toBe('区间 0.03–0.30，步长 0.01')
+      expect(w.get('[data-testid=market-ask-range]').text()).toBe('可填 0.03–0.30，每档 0.01')
     })
   })
 

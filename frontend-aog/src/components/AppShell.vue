@@ -191,9 +191,13 @@ async function signOut(): Promise<void> {
     <div v-if="drawerOpen" class="fixed inset-0 z-30 bg-[rgb(11_18_32/0.35)] lg:hidden" @click="closeDrawer()" />
 
     <!-- Rail -->
+    <!-- Below lg the open drawer is modal (the page is inert): it is a named dialog then. -->
     <aside
       id="app-rail"
       ref="rail"
+      :role="pageInert ? 'dialog' : undefined"
+      :aria-modal="pageInert ? 'true' : undefined"
+      :aria-label="pageInert ? t('nav.menu') : undefined"
       :inert="railInert || undefined"
       data-testid="app-rail"
       class="fixed inset-y-0 left-0 z-40 flex w-52 flex-col border-r border-rule bg-shell transition-transform duration-200 ease-out lg:sticky lg:top-0 lg:h-dvh lg:translate-x-0"

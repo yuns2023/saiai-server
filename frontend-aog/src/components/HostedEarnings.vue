@@ -19,17 +19,24 @@
  * business error that decides this very request (see DEFINITE_ERRORS); only
  * then can a new one start. The request in flight is tracked in the store, so
  * a second mount cannot send another.
+ *
+ * An answer that may hide a committed transfer (5xx, network, timeout) says 「结果未知，正在核对…」, has the page
+ * read the summary again, and replays the same request once (same id and amount: the server answers "already
+ * done" or does it now, never twice); the dialog then says what happened. Only if that replay is unknown too does
+ * it fall back to "not confirmed, retry the same one".
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marketApi, type OwnerEarningEntry, type OwnerEarnings } from '@/api/market'
+import { isOutcomeUnknown } from '@/api/client'
+import { readUser } from '@/api/session'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import HostedEarningsDaily from '@/components/HostedEarningsDaily.vue'
 import HostedExactToggle from '@/components/HostedExactToggle.vue'
 import { dateTime, moneyCents, moneyExact, moneySmart, shortTime, sumDecimals } from '@/lib/format'
 import { accountLabelById } from '@/lib/hosted'
-import { canConvert, checkConvertAmount, floorToCents, marketErrorKey, newRequestId, priceText, usdExact } from '@/lib/market'
+import { askPercent, canConvert, checkConvertAmount, floorToCents, marketErrorKey, newRequestId, usdExact } from '@/lib/market'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
@@ -119,8 +126,16 @@ const DEFINITE_ERRORS: ReadonlySet<string> = new Set([
   'MARKET_EARNING_INVALID_REQUEST_ID'
 ])
 
+/** No answer, or a server error: the transfer may have been made (a 4xx refusal or 429 is not that). */
+function maybeCommitted(e: unknown): boolean {
+  const status = (e as { status?: unknown } | null)?.status
+  return isOutcomeUnknown(e) && (status === 0 || status === undefined || status === 408 || (typeof status === 'number' && status >= 500))
+}
+
+/** A 5xx is never a decision, whatever reason it carries: only a 4xx with one of these reasons is. */
 function definite(e: unknown): boolean {
-  const x = (e ?? {}) as { reason?: unknown; code?: unknown }
+  const x = (e ?? {}) as { reason?: unknown; code?: unknown; status?: unknown }
+  if (typeof x.status !== 'number' || x.status < 400 || x.status >= 500) return false
   return [x.reason, x.code].some((v) => typeof v === 'string' && DEFINITE_ERRORS.has(v))
 }
 
@@ -135,10 +150,17 @@ function showPending(): void {
 
 async function submit(): Promise<void> {
   if (!open.value || hosted.convertBusy) return
+  // The account whose record is sent (or written, for a new transfer): every POST goes out only as that account.
+  // Not the signed-in user of this tab, which a refresh may have moved to another account signed in elsewhere.
+  const owner = hosted.pendingOwnerId()
   // Storage is the source of truth: another tab may have started or settled a conversion.
   hosted.syncPendingConvert()
   if (hosted.pendingUnreadable) {
     error.value = t('earnings.unreadable')
+    return
+  }
+  if (!stillOwner(owner)) {
+    error.value = t('earnings.ownerChanged')
     return
   }
   if (dialogTxn.value !== null && hosted.pendingConvert?.requestId !== dialogTxn.value) {
@@ -214,14 +236,22 @@ async function submit(): Promise<void> {
       }
       txn = fresh
     }
-    await send(txn, session)
+    await send(txn, session, owner)
   } finally {
     if (hosted.session() === session) hosted.convertBusy = false
   }
 }
 
 /** Sends a recorded conversion; settles it only on a definite answer. */
-async function send(current: { requestId: string; amount: string }, session: number): Promise<void> {
+/**
+ * The account signed in now, in this tab and in shared storage (another tab may have signed in as someone else: the
+ * next request would carry that account's token), is still `owner`.
+ */
+function stillOwner(owner: number | null): boolean {
+  return owner !== null && auth.user?.id === owner && readUser<{ id?: unknown }>()?.id === owner
+}
+
+async function send(current: { requestId: string; amount: string }, session: number, owner: number | null): Promise<void> {
   dialogTxn.value = current.requestId
   // Only the callback of the conversion still recorded may settle it (the watches then refresh every mounted page).
   // false: the local record could not be removed — kept, a retry replays the same id (safe).
@@ -230,26 +260,61 @@ async function send(current: { requestId: string; amount: string }, session: num
     return hosted.settleConvert(current.requestId)
   }
   let res
-  try {
-    res = await marketApi.convert(current.amount, current.requestId)
-  } catch (e) {
-    if (hosted.session() !== session) return
-    const key = marketErrorKey(e)
-    if (definite(e)) {
-      // Decided: nothing was converted under this id, or (conflict) it was already used — never reuse it.
-      await settle()
-      amount.value = ''
-      error.value = te(key) ? t(key) : t('market.errors.generic')
-    } else {
-      error.value = t('earnings.unconfirmed')
+  // One automatic replay of the same request when the first answer may hide a committed transfer.
+  let replays = 1
+  for (;;) {
+    // Every POST (the first, the automatic replay, a manual retry) goes out only as the account that confirmed it:
+    // another tab signed in as someone else would send it with that account's token. Nothing is sent or cleared.
+    if (!stillOwner(owner)) {
+      error.value = t('earnings.ownerChanged')
+      return
     }
-    return
+    try {
+      res = await marketApi.convert(current.amount, current.requestId)
+      break
+    } catch (e) {
+      if (hosted.session() !== session) return
+      const key = marketErrorKey(e)
+      if (definite(e)) {
+        // Decided: nothing was converted under this id, or (conflict) it was already used — never reuse it.
+        await settle()
+        amount.value = ''
+        error.value = te(key) ? t(key) : t('market.errors.generic')
+        return
+      }
+      if (!maybeCommitted(e)) {
+        error.value = t('earnings.unconfirmed')
+        return
+      }
+      // It may have gone through. A replay goes out only as the account that confirmed it (the server keys the
+      // request id per account): signed in as someone else meanwhile, nothing is sent, nothing is cleared.
+      if (!stillOwner(owner)) {
+        error.value = t('earnings.ownerChanged')
+        return
+      }
+      // Every figure is read again (the summary here, the balance everywhere).
+      hosted.noteConvertUnknown()
+      auth.refreshUser().catch(() => undefined)
+      if (replays <= 0) {
+        error.value = t('earnings.unconfirmed')
+        return
+      }
+      // Say so, then ask the server with the same id.
+      replays--
+      error.value = t('common.outcomeChecking')
+      // Another tab or visit may have settled (or replaced) this record meanwhile: then nothing is sent again.
+      hosted.syncPendingConvert()
+      const now = hosted.pendingConvert
+      if (hosted.session() !== session || !now || now.requestId !== current.requestId || now.amount !== current.amount) return
+      continue
+    }
   }
   if (hosted.session() !== session) return
   const cleaned = await settle()
   // Signed out or switched user while waiting for the lock: nothing for the old user.
   if (hosted.session() !== session) return
   open.value = false
+  error.value = ''
   app.notify('ok', t('earnings.converted', { amount: usdExact(res.amount) }) + (cleaned ? '' : t('earnings.notCleaned')))
   // The balance shown everywhere (also when this page was left meanwhile).
   auth.refreshUser().catch(() => undefined)
@@ -269,6 +334,14 @@ async function clearUnreadable(): Promise<void> {
 // the ledger if it is open (a closed one is read when it opens).
 watch(
   () => hosted.settledSeq,
+  () => {
+    if (detailsOpen.value) void reloadEntries()
+  }
+)
+
+// A transfer answered with an unknown outcome: the ledger may already hold it.
+watch(
+  () => hosted.convertCheckSeq,
   () => {
     if (detailsOpen.value) void reloadEntries()
   }
@@ -475,7 +548,7 @@ onMounted(() => {
                 <td class="num whitespace-nowrap text-ink-2" :title="dateTime(r.created_at, intlLocale())">{{ when(r.created_at) }}</td>
                 <td class="whitespace-nowrap">
                   {{ kindLabel(r.kind) }}
-                  <span v-if="r.ask_rate" class="num block text-xs text-ink-3" data-testid="earnings-ask-rate">{{ t('earnings.askRate', { ask: priceText(r.ask_rate) }) }}</span>
+                  <span v-if="r.ask_rate" class="num block text-xs text-ink-3" data-testid="earnings-ask-rate">{{ t('earnings.askRate', { ask: t('market.askTimes', { pct: askPercent(r.ask_rate) }) }) }}</span>
                 </td>
                 <td class="hidden max-w-[14rem] truncate whitespace-nowrap text-ink-2 sm:table-cell" data-testid="earnings-row-account">{{ r.account_id != null ? accountName(r.account_id) : '—' }}</td>
                 <td class="hidden max-w-[12rem] truncate font-mono text-xs leading-5 sm:table-cell" :title="r.model ?? ''">{{ r.model || '—' }}</td>

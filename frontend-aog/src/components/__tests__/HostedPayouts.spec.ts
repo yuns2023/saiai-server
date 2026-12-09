@@ -862,6 +862,34 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(JSON.parse(localStorage.getItem(PENDING_KEY) ?? 'null')).toMatchObject({ requestId: first.request_id })
   })
 
+  it('the cancel dialog offers 返回 and 取消提现 (never two "cancel" buttons); Esc does nothing while the cancel is out', async () => {
+    setup({ requests: [req()] })
+    const w = await mountIt()
+    await w.get('[data-testid=payouts-cancel]').trigger('click')
+    const d = [...document.querySelectorAll('dialog')].find((x) => x.open) as HTMLDialogElement
+    expect(document.getElementById(d.getAttribute('aria-labelledby') ?? '')?.textContent).toBe('取消这笔提现？')
+    expect(d.querySelector('[data-testid=confirm-dialog-dismiss]')?.textContent).toBe('返回')
+    expect(d.querySelector('[data-testid=confirm-dialog-confirm]')?.textContent).toBe('取消提现')
+    const later = deferred<PayoutRequest>()
+    payouts.cancel.mockReturnValueOnce(later.promise)
+    ;(d.querySelector('[data-testid=confirm-dialog-confirm]') as HTMLButtonElement).click()
+    await flushPromises()
+    d.dispatchEvent(new Event('cancel', { cancelable: true }))
+    await flushPromises()
+    expect(d.open).toBe(true)
+    later.resolve(req({ status: 'cancelled' }))
+    await flushPromises()
+    expect(d.open).toBe(false)
+    w.unmount()
+    // English.
+    setup({ requests: [req()] })
+    const en = await mountIt('120.456', 'en')
+    await en.get('[data-testid=payouts-cancel]').trigger('click')
+    const e = [...document.querySelectorAll('dialog')].find((x) => x.open) as HTMLDialogElement
+    expect(e.querySelector('[data-testid=confirm-dialog-dismiss]')?.textContent).toBe('Keep it')
+    expect(e.querySelector('[data-testid=confirm-dialog-confirm]')?.textContent).toBe('Cancel withdrawal')
+  })
+
   it('an open queued request replaces the form and can be cancelled; processing cannot', async () => {
     setup({ requests: [req()] })
     const w = await mountIt()
@@ -961,9 +989,10 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.find('[data-testid=payouts]').exists()).toBe(false)
   })
 
-  it('an address save without an answer closes the dialog (no second Save) and marks the list unsure until read', async () => {
+  it('an address save without an answer closes the dialog (no second Save), says "结果未知，正在核对…", then what the list shows', async () => {
     setup({ dests: [] })
     const w = await mountIt()
+    const notify = vi.spyOn(useAppStore(), 'notify')
     payouts.setDestination.mockRejectedValue({ status: 0, code: 'NETWORK', message: 'network' })
     const later = deferred<{ items: PayoutDestination[]; as_of: string }>()
     await w.get('[data-testid=payouts-add-address]').trigger('click')
@@ -972,10 +1001,83 @@ describe('HostedPayouts (提现到钱包)', () => {
     payouts.destinations.mockReturnValueOnce(later.promise)
     await confirmDialog('设置收款地址')
     expect([...document.querySelectorAll('dialog')].some((d) => d.open)).toBe(false)
-    expect(w.get('[data-testid=payouts-addresses-unsure]').exists()).toBe(true)
-    later.resolve({ items: [dest({ usable: false })], as_of: '2026-12-05T02:00:00Z' })
+    // Never "failed": the outcome is checked against the list read after the write.
+    expect(notify).toHaveBeenCalledWith('info', '结果未知，正在核对…')
+    expect(notify).not.toHaveBeenCalledWith('error', expect.anything())
+    expect(w.get('[data-testid=payouts-address-check]').text()).toBe('结果未知，正在核对…')
+    later.resolve({ items: [dest({ usable: false, usable_at: '2099-01-01T00:00:00Z' })], as_of: '2026-12-05T02:00:00Z' })
     await flushPromises()
+    // The address is in the list: it was saved (with its cooling time), said as the real outcome.
+    expect(w.get('[data-testid=payouts-address-check]').text()).toBe(`收款地址已保存，${whenWithRelative('2099-01-01T00:00:00Z', intlLocale(), i18n.global.t)} 起可用于提现。`)
+    expect(w.find('[data-testid=payouts-address-check-refresh]').exists()).toBe(false)
     expect(w.find('[data-testid=payouts-addresses-unsure]').exists()).toBe(false)
+    expect(payouts.setDestination).toHaveBeenCalledTimes(1)
+  })
+
+  it('an address save with a 5xx that the list does not show: "not in the list yet", a refresh, never a second Save', async () => {
+    setup({ dests: [] })
+    const w = await mountIt()
+    payouts.setDestination.mockRejectedValueOnce({ status: 502, message: 'bad gateway' })
+    await w.get('[data-testid=payouts-add-address]').trigger('click')
+    await w.get('[data-testid=payouts-address-input]').setValue('0x52908400098527886E0F7030069857D2E4169EE7')
+    await w.get('[data-testid=payouts-password]').setValue('pw')
+    await confirmDialog('设置收款地址')
+    expect(w.get('[data-testid=payouts-address-check]').text()).toBe('列表里还没有这个地址。刚才的请求可能还在处理：稍后刷新再看，确认没有再重新设置。 刷新收款地址')
+    // The refresh re-reads; once the late write shows up, the line says it was saved.
+    payouts.destinations.mockResolvedValueOnce({ items: [dest({ usable: false, usable_at: null })], as_of: 'x' })
+    await w.get('[data-testid=payouts-address-check-refresh]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid=payouts-address-check]').text()).toBe('收款地址已保存，冷却期过后可用于提现。')
+    expect(payouts.setDestination).toHaveBeenCalledTimes(1)
+  })
+
+  it('saving the current address again without an answer, read back as the same version: "unchanged", never "set it again"', async () => {
+    setup({ dests: [dest({ id: 4 })] })
+    const w = await mountIt()
+    payouts.setDestination.mockRejectedValueOnce({ status: 502, message: 'bad gateway' })
+    await w.get('[data-testid=payouts-add-address]').trigger('click')
+    await w.get('[data-testid=payouts-address-input]').setValue('0x52908400098527886E0F7030069857D2E4169EE7')
+    await w.get('[data-testid=payouts-password]').setValue('pw')
+    await confirmDialog('收款地址')
+    expect(w.get('[data-testid=payouts-address-check]').text()).toContain('这个地址还是列表里原来那一版，这次保存还没有生效。')
+    expect(w.get('[data-testid=payouts-address-check]').text()).not.toContain('重新设置')
+  })
+
+  it('an address removal without an answer, while another tab set a new address: "replaced", re-read on every list', async () => {
+    setup({ dests: [dest({ id: 4 })] })
+    const w = await mountIt()
+    payouts.revokeDestination.mockRejectedValueOnce({ status: 504, message: 'gateway timeout' })
+    payouts.destinations.mockResolvedValueOnce({ items: [], as_of: 'x' })
+    await w.get('[data-testid=payouts-remove-arbitrum-one-USDT]').trigger('click')
+    await w.get('[data-testid=payouts-password]').setValue('pw')
+    await confirmDialog('删除收款地址')
+    expect(w.get('[data-testid=payouts-address-check]').text()).toBe('收款地址已删除。')
+    // A later read shows a new address for that network and coin: the line follows it.
+    payouts.destinations.mockResolvedValueOnce({ items: [dest({ id: 9, address: '0x1111111111111111111111111111111111111111' })], as_of: 'x' })
+    await useHostedStore().notePayoutWritten()
+    await flushPromises()
+    expect(w.get('[data-testid=payouts-address-check]').text()).toContain('这个网络和币种已换成新的收款地址')
+  })
+
+  it('an address removal without an answer: removed, or still there (with a refresh), or the list unreadable', async () => {
+    for (const [after, text] of [
+      [{ items: [] as PayoutDestination[], as_of: 'x' }, '收款地址已删除。'],
+      [{ items: [dest({ id: 4 })], as_of: 'x' }, '这个地址还在列表里。刚才的请求可能还在处理：稍后刷新再看，还在的话再删除。 刷新收款地址'],
+      [null, '没有读到收款地址列表，结果仍未知。刷新列表核对后，再决定是否重新操作。 刷新收款地址']
+    ] as const) {
+      setup({ dests: [dest({ id: 4 })] })
+      const w = await mountIt()
+      payouts.revokeDestination.mockRejectedValueOnce({ status: 504, message: 'gateway timeout' })
+      if (after) payouts.destinations.mockResolvedValueOnce(after)
+      else payouts.destinations.mockRejectedValueOnce({ status: 503, message: 'x' })
+      await w.get('[data-testid=payouts-remove-arbitrum-one-USDT]').trigger('click')
+      await w.get('[data-testid=payouts-password]').setValue('pw')
+      await confirmDialog('删除收款地址')
+      expect(w.get('[data-testid=payouts-address-check]').text()).toBe(text)
+      expect(payouts.revokeDestination).toHaveBeenCalledTimes(1)
+      payouts.revokeDestination.mockReset()
+      w.unmount()
+    }
   })
 
   it('removing an address sends the version shown; a newer version on the server (DESTINATION_CHANGED) is reported and the list re-read', async () => {

@@ -25,6 +25,10 @@
  * older state nor clear an "unknown" marker. A request whose answer was lost
  * is kept (hosted.pendingPayout) and retried with the same request id and
  * payload; a double click cannot send two (hosted.payoutBusy).
+ * An address set or removal whose answer was lost (5xx, network) is not
+ * idempotent and is never sent again: the section says 「结果未知，正在核对…」,
+ * reads the list, and then says what the list shows (saved / removed, or not
+ * there yet with a refresh: the request may still be running).
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -110,6 +114,64 @@ const destinations = ref<PayoutDestination[] | null>(null)
 const destinationsFailed = ref(false)
 /** An address change whose result is unknown: until a later read answers, the list may be out of date. */
 const destinationsUnsure = ref(false)
+/**
+ * An address change answered with an unknown outcome, checked against the first list read sent after it (`write`:
+ * the payout write count that read must carry). What was asked (mode, network, coin, address, the version removed)
+ * and the version current before it; state: checking, then saved / removed, absent / present (not done as far as
+ * the list shows, the request may still be running) or failed (the list read failed).
+ */
+const addrCheck = ref<{
+  mode: 'set' | 'revoke'
+  network: string
+  asset: string
+  address: string
+  destId: number
+  prevId: number | null
+  write: number
+  state: 'checking' | 'saved' | 'removed' | 'replaced' | 'absent' | 'unchanged' | 'present' | 'failed'
+  usableAt: string | null
+  /** The address now current for that network and coin when the removed version was replaced (from another tab). */
+  current: string | null
+} | null>(null)
+function resolveAddrCheck(list: PayoutDestination[], write: number): void {
+  const c = addrCheck.value
+  // A save shown as done stays done; a removal is read again on every list (another tab may set a new address).
+  if (!c || write < c.write || c.state === 'saved') return
+  if (c.mode === 'set') {
+    const d = list.find((x) => x.network === c.network && x.asset === c.asset && x.address === c.address)
+    if (d && d.id !== c.prevId) {
+      c.state = 'saved'
+      c.usableAt = d.usable_at ?? null
+    } else c.state = d ? 'unchanged' : 'absent'
+  } else if (list.some((x) => x.id === c.destId)) c.state = 'present'
+  else {
+    const now = list.find((x) => x.network === c.network && x.asset === c.asset)
+    c.state = now ? 'replaced' : 'removed'
+    c.current = now ? now.address : null
+  }
+}
+const addrCheckText = computed(() => {
+  const c = addrCheck.value
+  if (!c) return ''
+  switch (c.state) {
+    case 'checking':
+      return t('common.outcomeChecking')
+    case 'saved':
+      return c.usableAt ? t('payouts.saved', { time: whenWithRelative(c.usableAt, intlLocale(), t) }) : t('payouts.savedNoTime')
+    case 'removed':
+      return t('payouts.removed')
+    case 'replaced':
+      return t('payouts.revokeCheckReplaced', { address: shortAddress(c.current ?? '') })
+    case 'absent':
+      return t('payouts.addressCheckAbsent')
+    case 'unchanged':
+      return t('payouts.addressCheckUnchanged')
+    case 'present':
+      return t('payouts.revokeCheckPresent')
+    default:
+      return t('payouts.addressCheckFailed')
+  }
+})
 /** The payout write count when the list on screen was read (-1: never). */
 const destinationsReadAt = ref(-1)
 /**
@@ -175,9 +237,11 @@ async function loadDestinations(): Promise<void> {
     destinationsGen.value = tag.gen
     destinationsFailed.value = false
     destinationsUnsure.value = false
+    resolveAddrCheck(d.items, tag.write)
   } catch {
     if (mine !== destinationsSeq || outdated(tag)) return
     destinationsFailed.value = true
+    if (addrCheck.value?.state === 'checking' && tag.write >= addrCheck.value.write) addrCheck.value.state = 'failed'
   }
 }
 
@@ -463,6 +527,8 @@ async function submitAddress(): Promise<void> {
   const gen = addrGen
   const session = hosted.session()
   addr.error = ''
+  addrCheck.value = null
+  const prevId = destinationFor(snap.network, snap.asset)?.id ?? null
   hosted.payoutBusy = snap.mode === 'set' ? 'address' : 'revoke'
   try {
     if (snap.mode === 'set') {
@@ -495,14 +561,16 @@ async function submitAddress(): Promise<void> {
       if (gen === addrGen && addr.open) addr.error = text
       else app.notify('error', text)
     } else {
-      // Maybe stored: never offer the same Save again (a second version would restart the cooling period).
+      // Maybe stored: never sent again (a second version would restart the cooling period). The list read after
+      // this write (finally below) decides what the section says.
       destinationsUnsure.value = true
+      addrCheck.value = { mode: snap.mode, network: snap.network, asset: snap.asset, address: snap.address, destId: snap.destId, prevId, write: hosted.payoutSeq + 1, state: 'checking', usableAt: null, current: null }
       if (gen === addrGen) {
         addr.open = false
         addr.password = ''
         addr.totp = ''
       }
-      app.notify('error', t('payouts.addressUnconfirmed'))
+      app.notify('info', t('common.outcomeChecking'))
     }
   } finally {
     if (session === hosted.session()) {
@@ -982,7 +1050,17 @@ function addressPlaceholder(network: string): string {
       {{ destinations === null ? t('payouts.addressesFailed') : t('payouts.addressesRefreshFailed') }}
       <button type="button" class="btn btn-quiet btn-sm" @click="loadDestinations">{{ t('common.retry') }}</button>
     </p>
-    <p v-else-if="destinationsUnsure" class="mt-3 text-sm text-warn" role="status" data-testid="payouts-addresses-unsure">{{ t('payouts.addressesUnsure') }}</p>
+    <p
+      v-if="addrCheck"
+      class="mt-3 text-sm"
+      :class="addrCheck.state === 'saved' || addrCheck.state === 'removed' ? 'text-ok' : 'text-warn'"
+      role="status"
+      data-testid="payouts-address-check"
+    >
+      {{ addrCheckText }}
+      <button v-if="addrCheck.state === 'absent' || addrCheck.state === 'unchanged' || addrCheck.state === 'present' || addrCheck.state === 'failed'" type="button" class="btn btn-quiet btn-sm max-sm:min-h-11" data-testid="payouts-address-check-refresh" @click="loadDestinations">{{ t('payouts.refreshAddresses') }}</button>
+    </p>
+    <p v-else-if="destinationsUnsure && !destinationsFailed" class="mt-3 text-sm text-warn" role="status" data-testid="payouts-addresses-unsure">{{ t('payouts.addressesUnsure') }}</p>
     <p v-if="destinations !== null && !destinationsFresh" class="mt-1 text-xs text-ink-3" data-testid="payouts-addresses-stale">{{ t('payouts.addressesStale') }}</p>
     <p v-if="config && !optionsKnown" class="mt-1 text-xs text-warn" data-testid="payouts-options-unknown">{{ t('payouts.optionsUnknown') }}</p>
     <div v-if="destinations === null && !destinationsFailed" class="skeleton mt-3 h-10" aria-hidden="true" />
@@ -1102,6 +1180,7 @@ function addressPlaceholder(network: string): string {
       :title="t('payouts.cancelTitle')"
       :body="cancelTarget ? cancelBody(cancelTarget) : ''"
       :confirm-label="cancelBusy ? t('payouts.cancelling') : t('payouts.cancelConfirm')"
+      :dismiss-label="t('common.keepIt')"
       danger
       :busy="hosted.payoutBusy !== null"
       @confirm="confirmCancel"

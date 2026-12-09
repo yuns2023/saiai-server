@@ -14,9 +14,11 @@ const hosted = vi.hoisted(() => ({
   setOwnerState: vi.fn()
 }))
 const market = vi.hoisted(() => ({ getListing: vi.fn(), setListing: vi.fn(), earnings: vi.fn(), entries: vi.fn(), convert: vi.fn(), daily: vi.fn() }))
+// The 改价 dialog reads my groups for the tier's model multipliers (none here).
+const groupsMock = vi.hoisted(() => ({ available: vi.fn(async () => [] as unknown[]), rates: vi.fn(async () => ({})) }))
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
-  return { ...actual, hostedApi: hosted }
+  return { ...actual, hostedApi: hosted, groupsApi: groupsMock }
 })
 // The 提现到钱包 section reads its own endpoints; here the server has none (404), so it stays hidden.
 vi.mock('@/api/payouts', async (importOriginal) => {
@@ -314,7 +316,7 @@ describe('HostedView tabs', () => {
       expect(block.get('[data-testid=market-ask-current]').text()).toContain('当前卖价 官方价的 4%')
       expect(block.find('[data-testid=market-owner-share]').exists()).toBe(false)
       expect(block.find('[data-testid=market-ask-current-range]').exists()).toBe(false)
-      expect(block.get('[data-testid=market-rank]').text()).toBe('价格排名：第 2 / 共 7（1 为最便宜）')
+      expect(block.get('[data-testid=market-rank]').text()).toBe('价格排第 2，共 7 个（第 1 最便宜）')
       expect(block.get('[data-testid=market-rank]').attributes('title')).toContain('不代表实际分配请求的顺序')
       // The account list names no listing plan here: the plan is said in the mode line (once; never with the kind again).
       expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Pro/Standard')
@@ -328,13 +330,14 @@ describe('HostedView tabs', () => {
       await w.get('[data-testid=market-ask-change]').trigger('click')
       await flushPromises()
       expect(market.getListing.mock.calls.length).toBe(before + 1)
-      expect(w.get('[data-testid=market-reprice-rank]').text()).toContain('价格排名：第 1 / 共 6（1 为最便宜）')
-      expect(w.get('[data-testid=market-rank]').text()).toBe('价格排名：第 1 / 共 6（1 为最便宜）')
-      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('每 $1 标准用量你实得 $0.032')
+      expect(w.get('[data-testid=market-reprice-rank]').text()).toContain('价格排第 1，共 6 个（第 1 最便宜）')
+      expect(w.get('[data-testid=market-rank]').text()).toBe('价格排第 1，共 6 个（第 1 最便宜）')
+      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 $0.032')
       await w.get('[data-testid=market-reprice-input]').setValue('0.05')
-      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('每 $1 标准用量你实得 $0.04')
+      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 $0.04')
+      // An invalid price: "—", never a made-up or $0 figure.
       await w.get('[data-testid=market-reprice-input]').setValue('abc')
-      expect(w.find('[data-testid=market-reprice-per-dollar]').exists()).toBe(false)
+      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 —')
     })
 
     it('after an accepted switch or price change the account list is read again (keys / overview follow)', async () => {
@@ -382,7 +385,8 @@ describe('HostedView tabs', () => {
       market.getListing.mockResolvedValueOnce(oldView as OwnerMarketView)
       await w.get('[data-testid=market-ask-change]').trigger('click')
       await flushPromises()
-      expect(w.find('[data-testid=market-reprice-per-dollar]').exists()).toBe(false)
+      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 —')
+      expect(w.get('[data-testid=market-reprice-rank]').text()).toContain('价格排名：—')
     })
   })
 
@@ -624,7 +628,7 @@ describe('HostedView tabs', () => {
       const b = account({ account_id: 9, display_name: '托管号 #9', upstream_email: 'b@example.com' })
       const views: Record<number, OwnerMarketView> = { 8: view({ ask_rank: 1, ask_rank_total: 2 }), 9: view({ account_id: 9, ask_rate: '0.0500', ask_rank: 2, ask_rank_total: 2 }) }
       const w = await mountView({ accounts: [account(), b], views })
-      expect(w.get('[data-testid=market-9] [data-testid=market-rank]').text()).toBe('价格排名：第 2 / 共 2（1 为最便宜）')
+      expect(w.get('[data-testid=market-9] [data-testid=market-rank]').text()).toBe('价格排第 2，共 2 个（第 1 最便宜）')
       // Reprice A above B.
       await w.get('[data-testid=market-8] [data-testid=market-ask-change]').trigger('click')
       await flushPromises()
@@ -642,7 +646,7 @@ describe('HostedView tabs', () => {
       expect(w.find('[data-testid=market-9] [data-testid=market-rank]').exists()).toBe(false)
       resolveB(view({ account_id: 9, ask_rate: '0.0500', ask_rank: 1, ask_rank_total: 2 }))
       await flushPromises()
-      expect(w.get('[data-testid=market-9] [data-testid=market-rank]').text()).toBe('价格排名：第 1 / 共 2（1 为最便宜）')
+      expect(w.get('[data-testid=market-9] [data-testid=market-rank]').text()).toBe('价格排第 1，共 2 个（第 1 最便宜）')
     })
 
     it('pausing one account re-reads the other accounts\' views (a paused account is no rank candidate)', async () => {
@@ -734,12 +738,14 @@ describe('HostedView tabs', () => {
       const w = await mountView()
       await w.get('[data-testid=market-ask-change]').trigger('click')
       await flushPromises()
+      // Off the grid, then just above the range: the percent reads what was typed, the per-$1 figure waits ("—").
       await w.get('[data-testid=market-reprice-input]').setValue('0.035')
-      expect(w.find('[data-testid=market-reprice-per-dollar]').exists()).toBe(false)
+      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 —')
+      expect(w.get('[data-testid=market-reprice-percent]').text()).toBe('= 官方价的 3.5%')
       await w.get('[data-testid=market-reprice-input]').setValue('0.31')
-      expect(w.find('[data-testid=market-reprice-per-dollar]').exists()).toBe(false)
+      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 —')
       await w.get('[data-testid=market-reprice-input]').setValue('0.05')
-      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('每 $1 标准用量你实得 $0.04')
+      expect(w.get('[data-testid=market-reprice-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 $0.04')
     })
 
     it('applications are read once on mount (the store and the page share the request)', async () => {
