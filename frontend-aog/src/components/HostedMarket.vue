@@ -1,12 +1,14 @@
 <script setup lang="ts">
 /**
  * 共享出售 for one owned account: 自用 (not on the market) or 共享中, its
- * 套餐 and tier, when the next switch is allowed and the switch itself
+ * tier (when the 套餐 has several), when the next switch is allowed and the switch itself
  * (confirmed first), shown as one 自用 | 共享 choice: the pressed side is the
  * current state, the other side is the switch. An account without a 套餐 says
- * 未开通; a closed market says so on its own line. The page states the rules
- * once at its top (one line + the owner terms); this block keeps only what is
+ * 未开通 (已停止共享 when an administrator revoked it); a closed market says so on its own line. The page states
+ * the rules once at its top (one line + the owner terms); this block keeps only what is
  * particular to this account. The upstream 5h / 7d usage is on the account card already.
+ * A card whose account cannot take requests (needs attention, paused, stopping: `blocked`, said by the card
+ * itself) shows no price form and no 共享 switch in self-use; a shared one can still go back to 自用.
  * Free pricing (自由价): sharing into an ask tier needs my sell price (checked
  * here against the tier's range and grid; the server decides); while listed
  * there the card shows the current price, my share at the current cut ("—"
@@ -26,12 +28,11 @@ import CommunityLink from '@/components/CommunityLink.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import { rate, whenWithRelative } from '@/lib/format'
-import { ownerPerDollar, planKindName, sellPlanName, sharePercent } from '@/lib/hosted'
+import { ownerPerDollar, sellPlanName, sharePercent } from '@/lib/hosted'
 import { useAdminContact } from '@/lib/contact'
 import {
   askPercent,
   checkAsk,
-  listPercent,
   errorAskRange,
   errorNextAskChangeAt,
   errorNextSwitchAt,
@@ -69,8 +70,10 @@ const props = defineProps<{
   apply: (view: OwnerMarketView) => boolean
   /** Another account's listing changed and this view has not been read since: its tier rank may be stale (hidden). */
   rankStale?: boolean
-  /** The real plan I declared for the account (a label); null / absent = 未标注. */
-  kind?: string | null
+  /** The card says why the account takes no requests (needs attention, paused, stopping): no way to start sharing here. */
+  blocked?: boolean
+  /** The card's type line already names the 套餐 the listing sells under. */
+  planShown?: boolean
 }>()
 const emit = defineEmits<{ reload: [] }>()
 const hosted = useHostedStore()
@@ -106,26 +109,36 @@ const app = useAppStore()
 const needsAdmin = useAdminContact()
 
 const state = computed(() => shareState(props.view))
+/** Not granted because an administrator revoked the listing (said as such, not as "not enabled yet"). */
+const revoked = computed(() => state.value === 'notGranted' && props.view.status === 'revoked')
 const closed = computed(() => marketClosed(props.view))
 /** The owner paused the account: a shared one takes no orders now (said in the mode line). */
 const paused = computed(() => props.view.unavailable_reasons.includes('owner_paused'))
+/** Reasons the card says itself (with its tag and one sentence) when it is blocked. */
+const CARD_REASONS: readonly string[] = ['owner_paused', 'withdraw_requested', 'account_inactive']
+/** Self-use on an account that takes no requests: no price form, no 共享 switch (the card says why). */
+const blockedSelf = computed(() => state.value === 'selfUse' && props.blocked === true)
 /** Reason texts, each once (several configuration reasons share one neutral text); a shared card says "paused" itself. */
 const reasons = computed(() => [
   ...new Set(
     visibleReasons(props.view)
       .filter((r) => !(state.value === 'shared' && r === 'owner_paused'))
+      .filter((r) => !(props.blocked && CARD_REASONS.includes(r)))
       .map((r) => t(reasonKey(r)))
   )
 ])
 /** Shared while the market is closed and switching back is open now (no cooldown applies). */
 const closedCanLeave = computed(() => state.value === 'shared' && closed.value && props.view.can_unlist)
-/** What the mode line says (self-use: nothing beyond the pressed 自用): a shared account that takes no orders now (paused, market closed) says so. */
+/**
+ * What the mode line says: only a shared account that takes no requests now (paused, market closed) says so.
+ * What sharing means (buyers use it, my own keys cannot) is said once at the top of the page.
+ */
 const modeHintKey = computed(() => {
   if (state.value !== 'shared') return ''
   if (paused.value) return 'market.sharedPausedHint'
-  // A free-price listing takes no orders while free pricing is closed.
+  // A free-price listing takes no requests while free pricing is closed.
   if (closed.value || (listedAsk.value && !freeOpen.value)) return 'market.sharedIdleHint'
-  return listedAsk.value ? 'market.sharedAskHint' : 'market.sharedHint'
+  return ''
 })
 const tiers = computed(() => props.view.allowed_tiers)
 const pickable = computed(() => pickableTiers(props.view))
@@ -191,12 +204,6 @@ const askTouched = ref(false)
 function rangeText(r: AskRange | null): string {
   return r ? t('market.askRange', { min: priceText(r.min), max: priceText(r.max), step: priceText(r.step) }) : t('market.askRangeUnknown')
 }
-/** The range on a read-only price line, in the same unit as the price beside it (percent of the official price). */
-function rangePercentText(r: AskRange | null): string {
-  const lo = r && listPercent(r.min)
-  const hi = r && listPercent(r.max)
-  return lo && hi ? t('market.askRangePercent', { min: lo, max: hi }) : t('market.askRangeUnknown')
-}
 
 function askProblemText(problem: AskProblem, r: AskRange | null): string {
   if (problem === 'range' || problem === 'grid') return t(`market.ask_${problem}`, { range: rangeText(r) })
@@ -206,6 +213,7 @@ function askProblemText(problem: AskProblem, r: AskRange | null): string {
 const canShare = computed(
   () =>
     props.view.can_list &&
+    !blockedSelf.value &&
     (!needsPick.value || (choice.value != null && pickable.value.some((x) => x.group_id === choice.value))) &&
     (!sellIsAsk.value || (freeOpen.value && sellAskCheck.value !== null && 'ask' in sellAskCheck.value))
 )
@@ -217,7 +225,7 @@ const canSelfUse = computed(() => props.view.can_unlist)
  */
 const reshareRuleShown = computed(() => cooldown.value > 0 && state.value === 'shared' && props.view.can_unlist && listedAsk.value && !freeOpen.value)
 /** The next-switch time explains a wait; while shared with 切回自用 open there is none to explain. */
-const nextSwitchShown = computed(() => !!props.view.next_switch_at && !(state.value === 'shared' && props.view.can_unlist))
+const nextSwitchShown = computed(() => !!props.view.next_switch_at && !(state.value === 'shared' && props.view.can_unlist) && !blockedSelf.value)
 /** The switch this card offers is open now. */
 const switchOpen = computed(() => (state.value === 'shared' ? props.view.can_unlist : state.value === 'selfUse' && props.view.can_list))
 
@@ -656,12 +664,12 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
 </script>
 
 <template>
-  <div class="mt-5 border-t border-rule-soft pt-4" :data-testid="`market-${view.account_id}`">
+  <div class="mt-3 border-y border-rule-soft py-3" :data-testid="`market-${view.account_id}`">
     <!-- 自用 | 共享: the pressed side is the current state; the other side is the switch (confirmed first) -->
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
       <h4 :id="`market-title-${view.account_id}`" class="text-sm font-semibold">{{ t('market.sectionTitle') }}</h4>
       <!-- Sharing at my own price: the price comes first (also in the tab order), then 共享 -->
-      <label v-if="state === 'selfUse' && sellIsAsk && freeOpen" class="flex items-center gap-2">
+      <label v-if="state === 'selfUse' && sellIsAsk && freeOpen && !blockedSelf" class="flex items-center gap-2">
         <span class="text-sm text-ink-2">{{ t('market.askLabel') }}</span>
         <input
           v-model="askInput"
@@ -677,12 +685,13 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
         />
         <span class="text-xs text-ink-3" data-testid="market-ask-unit">{{ t('market.askUnit') }}</span>
       </label>
-      <span v-if="state === 'notGranted'" class="tag tag-off" data-testid="market-state">{{ t('market.state_notGranted') }}</span>
+      <span v-if="state === 'notGranted'" class="tag tag-off" data-testid="market-state">{{ t(revoked ? 'market.state_revoked' : 'market.state_notGranted') }}</span>
+      <span v-else-if="blockedSelf" class="tag tag-off" data-testid="market-state">{{ t('market.state_selfUse') }}</span>
       <div v-else role="group" :aria-labelledby="`market-title-${view.account_id}`" class="flex rounded border border-rule p-0.5" data-testid="market-mode">
         <button
           v-if="state === 'shared'"
           type="button"
-          class="h-8 rounded-[3px] px-3 text-sm text-ink-2 transition-colors duration-150 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:text-ink-2"
+          class="h-8 rounded-[3px] px-3 text-sm text-ink-2 transition-colors duration-150 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:text-ink-2 max-sm:h-11 max-sm:px-4"
           :aria-pressed="false"
           :disabled="busy || !canSelfUse"
           data-testid="market-self-use"
@@ -690,12 +699,12 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
         >
           {{ t('market.segSelf') }}
         </button>
-        <span v-else class="inline-flex h-8 items-center rounded-[3px] bg-blue px-3 text-sm text-on-blue" aria-current="true" data-testid="market-state">{{ t('market.state_selfUse') }}</span>
-        <span v-if="state === 'shared'" class="inline-flex h-8 items-center rounded-[3px] bg-blue px-3 text-sm text-on-blue" aria-current="true" data-testid="market-state">{{ t('market.state_shared') }}</span>
+        <span v-else class="inline-flex h-8 items-center rounded-[3px] bg-blue px-3 text-sm text-on-blue max-sm:h-11 max-sm:px-4" aria-current="true" data-testid="market-state">{{ t('market.state_selfUse') }}</span>
+        <span v-if="state === 'shared'" class="inline-flex h-8 items-center rounded-[3px] bg-blue px-3 text-sm text-on-blue max-sm:h-11 max-sm:px-4" aria-current="true" data-testid="market-state">{{ t('market.state_shared') }}</span>
         <button
           v-else
           type="button"
-          class="h-8 rounded-[3px] px-3 text-sm text-ink-2 transition-colors duration-150 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:text-ink-2"
+          class="h-8 rounded-[3px] px-3 text-sm text-ink-2 transition-colors duration-150 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:text-ink-2 max-sm:h-11 max-sm:px-4"
           :aria-pressed="false"
           :disabled="busy || !canShare"
           data-testid="market-share"
@@ -704,16 +713,20 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
           {{ t('market.segShare') }}
         </button>
       </div>
-      <span v-if="state === 'shared' && view.selected_group_id != null" class="text-xs text-ink-2" data-testid="market-current-tier">
+      <!--
+        The tier: when the 套餐 has several, when it is gone from it, or when it is a fixed price (its rate is the price).
+        One own-price tier is the 套餐 itself (on the card's type line) and its price is on the line below.
+      -->
+      <span v-if="state === 'shared' && view.selected_group_id != null && (tiers.length > 1 || !currentTier || !isAskTier(currentTier))" class="text-xs text-ink-2" data-testid="market-current-tier">
         {{ t('market.currentTier', { tier: tierName(view.selected_group_id) }) }}
       </span>
-      <span v-if="state !== 'notGranted' && view.plan" class="text-xs text-ink-3" data-testid="market-plan">
-        {{ t('market.plan', { plan: sellPlanName(view.plan) }) }} · {{ t('hosted.kindLine', { kind: planKindName(kind) || t('hosted.kindUnknown') }) }}
+      <span v-if="state !== 'notGranted' && view.plan && !planShown" class="text-xs text-ink-3" data-testid="market-plan">
+        {{ t('market.plan', { plan: sellPlanName(view.plan) }) }}
       </span>
     </div>
 
     <template v-if="state === 'notGranted'">
-      <p class="mt-1 text-xs text-ink-3" data-testid="market-not-granted">{{ t('market.notGranted') }}<CommunityLink kind="admin" /></p>
+      <p class="mt-1 text-xs text-ink-2" data-testid="market-not-granted">{{ t(revoked ? 'market.revoked' : 'market.notGranted') }}<CommunityLink kind="admin" /></p>
       <p v-if="closed" class="mt-1 text-xs text-ink-3" data-testid="market-closed">{{ t('market.marketClosed') }}</p>
     </template>
 
@@ -724,17 +737,15 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
         <span class="text-ink-2">
           {{ t('market.currentAsk') }}
           <span class="num font-medium text-ink" data-testid="market-ask-rate">{{ t('market.askTimes', { pct: askPercent(view.ask_rate) }) }}</span>
-          · <span data-testid="market-owner-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</span>
-          <span class="text-xs text-ink-3" data-testid="market-ask-current-range"> · {{ rangePercentText(currentRange) }}</span>
         </span>
-        <button type="button" class="btn btn-line btn-sm" :disabled="busy || !canReprice || repriceOpening" data-testid="market-ask-change" @click="openReprice">{{ t('market.reprice') }}</button>
+        <button type="button" class="btn btn-line btn-sm max-sm:min-h-11" :disabled="busy || !canReprice || repriceOpening" data-testid="market-ask-change" @click="openReprice">{{ t('market.reprice') }}</button>
         <span v-if="nextAskAt && askLocked" class="text-xs text-ink-3" data-testid="market-next-ask">{{ t('market.nextAskChange', { time: when(nextAskAt) }) }}</span>
         <span v-if="!freeOpen" class="text-xs text-ink-3" data-testid="market-ask-closed">{{ t('market.freePricingClosedListed') }}</span>
       </div>
       <p v-if="rankShown" class="mt-1 text-xs text-ink-2" :title="t('market.rankHint')" data-testid="market-rank">
         {{ t('market.rank', { rank: view.ask_rank, total: view.ask_rank_total }) }}
       </p>
-      <p v-if="state === 'selfUse' && !needsPick && sellTier && (!(sellIsAsk && freeOpen) || !sellTier.available || sellTier.admin_member)" class="mt-1 text-xs text-ink-2" data-testid="market-sell-tier">
+      <p v-if="state === 'selfUse' && !blockedSelf && !needsPick && sellTier && (!(sellIsAsk && freeOpen) || !sellTier.available || sellTier.admin_member)" class="mt-1 text-xs text-ink-2" data-testid="market-sell-tier">
         {{ t('market.sellTier', { tier: tierLabel(sellTier) }) }}
         <span v-if="!sellTier.available" class="text-ink-3">· {{ t('market.tierGone') }}</span>
         <span v-else-if="sellTier.admin_member" class="text-ink-3">· {{ t('market.tierAdminMember') }}</span>
@@ -745,7 +756,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
         <li v-for="r in reasons" :key="r">· {{ r }}<CommunityLink v-if="needsAdmin(r)" kind="admin" /></li>
       </ul>
 
-      <fieldset v-if="needsPick && tiers.length" class="mt-3" :disabled="busy">
+      <fieldset v-if="needsPick && tiers.length && !blockedSelf" class="mt-3" :disabled="busy">
         <legend class="label">{{ t('market.pickTier') }}</legend>
         <div class="mt-1 flex flex-wrap gap-2" role="radiogroup" :aria-label="t('market.pickTier')">
           <label
@@ -775,16 +786,13 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
         </div>
       </fieldset>
 
-      <!-- Sharing at my own price: its range, what it pays me, and its problem -->
-      <div v-if="sellIsAsk && freeOpen" class="mt-1 max-w-[34rem]" data-testid="market-ask-form">
+      <!-- Sharing at my own price: its range under the field, what a valid price pays me, and its problem -->
+      <div v-if="sellIsAsk && freeOpen && !blockedSelf" class="mt-1 max-w-[34rem]" data-testid="market-ask-form">
         <p :id="`market-ask-hint-${view.account_id}`" class="mt-1 text-xs text-ink-3" data-testid="market-ask-hint">{{ rangeText(sellRange) }}</p>
-        <p class="mt-1 text-xs text-ink-2" data-testid="market-ask-share">
-          <span v-if="sellPerDollar && sharePct" data-testid="market-ask-per-dollar">{{ t('market.perDollar', { amount: sellPerDollar }) }} · </span>{{ t('market.ownerShare', { pct: sharePct || '—' }) }}
-        </p>
         <p v-if="sellAskError" class="mt-1 text-xs text-seal" role="alert" data-testid="market-ask-error">{{ sellAskError }}</p>
-        <p v-else-if="!sellPerDollar" class="mt-1 text-xs text-ink-3" data-testid="market-ask-next">{{ t('market.askThenShare') }}</p>
+        <p v-else-if="sellPerDollar && sharePct" class="mt-1 text-xs text-ink-2" data-testid="market-ask-per-dollar">{{ t('market.perDollar', { amount: sellPerDollar }) }}</p>
       </div>
-      <p v-if="needsPick && view.can_list && choice == null && pickable.length > 1" class="mt-2 text-xs text-ink-3">{{ t('market.pickFirst') }}</p>
+      <p v-if="needsPick && view.can_list && choice == null && pickable.length > 1 && !blockedSelf" class="mt-2 text-xs text-ink-3">{{ t('market.pickFirst') }}</p>
     </template>
 
     <!--

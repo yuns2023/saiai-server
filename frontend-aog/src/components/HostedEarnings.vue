@@ -1,9 +1,10 @@
 <script setup lang="ts">
 /**
  * 共享收益: what my shared accounts earned — one summary (available now, on
- * hold, total earned with what was moved to balance),
- * the conversion of available earnings into ordinary balance, the table by
- * day and account, and (behind 逐条明细) the per-entry ledger. The ledger
+ * hold, total earned with what was moved to balance) with 转入余额 and a 提现
+ * anchor, then the default slot (the page puts 提现到钱包 there: the actions
+ * come before the history), the table by day, and (behind 逐条明细) the
+ * per-entry ledger. The ledger
  * names only my own account, model and (free-price tiers) the sell price of
  * the sale — never a buyer. The summary is in cents, ledger amounts in smart
  * precision (2 decimals, 4 significant digits below a cent); the exact value
@@ -36,7 +37,8 @@ import { useHostedStore } from '@/stores/hosted'
 const PAGE_SIZE = 20
 
 /** unsure: a payout changed (or may have changed) available and the summary was not read since: shown "—", no new transfer. */
-const props = defineProps<{ earnings: OwnerEarnings; unsure?: boolean }>()
+/** withdrawAnchor: the 提现到钱包 section (id "payouts") is on the page: the summary offers a button to it. */
+const props = defineProps<{ earnings: OwnerEarnings; unsure?: boolean; withdrawAnchor?: boolean }>()
 const { t, te } = useI18n()
 const app = useAppStore()
 const auth = useAuthStore()
@@ -352,11 +354,19 @@ function reloadEntries(): Promise<void> {
   return loadEntries(false)
 }
 
+/** A kind or status this page has no label for (a newer server) gets a neutral one, never the raw code. */
 function kindLabel(k: string): string {
-  return te(`earnings.kind_${k}`) ? t(`earnings.kind_${k}`) : k
+  return /^[a-z0-9_]{1,64}$/.test(k) && te(`earnings.kind_${k}`) ? t(`earnings.kind_${k}`) : t('earnings.kindOther')
 }
 function statusLabel(s: string): string {
-  return te(`earnings.status_${s}`) ? t(`earnings.status_${s}`) : s
+  return /^[a-z0-9_]{1,64}$/.test(s) && te(`earnings.status_${s}`) ? t(`earnings.status_${s}`) : t('earnings.statusOther')
+}
+
+/** 提现 next to 转入余额: moves to the withdrawal section (keyboard focus on its heading). */
+function goWithdraw(): void {
+  const heading = document.getElementById('payouts-title')
+  document.getElementById('payouts')?.scrollIntoView?.({ block: 'start' })
+  heading?.focus?.()
 }
 function statusTag(s: string): string {
   if (s === 'available' || s === 'paid') return 'tag-ok'
@@ -401,14 +411,21 @@ onMounted(() => {
         </div>
       </dl>
       <div class="flex flex-col items-start gap-1 sm:items-end">
-        <button type="button" class="btn btn-primary btn-sm" :disabled="!convertible || busy" data-testid="earnings-convert" @click="openDialog">
-          {{ t('earnings.convert') }}
-        </button>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn btn-primary btn-sm max-sm:min-h-11" :disabled="!convertible || busy" data-testid="earnings-convert" @click="openDialog">
+            {{ t('earnings.convert') }}
+          </button>
+          <button v-if="withdrawAnchor" type="button" class="btn btn-line btn-sm max-sm:min-h-11" data-testid="earnings-withdraw" @click="goWithdraw">
+            {{ t('earnings.withdraw') }}
+          </button>
+        </div>
         <span class="text-xs text-ink-3">{{ t('earnings.minHint', { min: usdExact(earnings.min_convert) }) }}</span>
       </div>
     </div>
 
-    <div class="mt-3"><HostedExactToggle testid="earnings-exact" /></div>
+    <slot />
+
+    <div class="mt-10"><HostedExactToggle testid="earnings-exact" /></div>
 
     <HostedEarningsDaily v-if="!dailyUnavailable" @unavailable="onDailyUnavailable" />
 
@@ -511,7 +528,7 @@ onMounted(() => {
           </span>
         </label>
         <p class="mt-2 text-xs text-ink-3">
-          {{ t('earnings.dialogHint', { available: unsure ? '—' : usdExact(earnings.available), max: unsure ? '—' : usdExact(maxAmount), min: usdExact(earnings.min_convert) }) }}
+          {{ t('earnings.dialogHint', { max: unsure ? '—' : usdExact(maxAmount), min: usdExact(earnings.min_convert) }) }}
         </p>
         <p v-if="unsure && !pending" class="mt-2 text-xs text-warn" data-testid="earnings-available-unsure">{{ t('earnings.availableUnsure') }}</p>
         <div v-if="hosted.pendingUnreadable" class="mt-2 text-xs text-warn" data-testid="earnings-unreadable">

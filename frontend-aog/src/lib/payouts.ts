@@ -132,6 +132,15 @@ export function fillAllAmount(available: string | null, max: string | null): str
   return fromUnits(a < hi ? a : hi, 2)
 }
 
+/**
+ * Available earnings, floored to whole cents, are under the per-withdrawal minimum: no withdrawal is possible now
+ * (the form gives way to one sentence). False when either figure is unknown (unknown is never "too little").
+ */
+export function belowPayoutMin(available: string | null, min: string | null): boolean {
+  if (units(available) === null || units(min) === null) return false
+  return (units(floorToCents(available)) as bigint) < (units(min) as bigint)
+}
+
 /** The 提取全部 amount is a valid payout (≥ min and > 0). False when it or min is unknown. */
 export function fillAllAllowed(all: string | null, min: string | null): boolean {
   const v = units(all)

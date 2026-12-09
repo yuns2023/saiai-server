@@ -18,6 +18,12 @@ vi.mock('@/api/payouts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/payouts')>()
   return { ...actual, payoutsApi: payouts }
 })
+// Two-step verification status (read when the address dialog opens): unknown by default (the code field stays).
+const totp = vi.hoisted(() => ({ status: vi.fn() }))
+vi.mock('@/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api')>()
+  return { ...actual, totpApi: { ...actual.totpApi, status: totp.status } }
+})
 
 import HostedPayouts from '../HostedPayouts.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -117,6 +123,8 @@ describe('HostedPayouts (提现到钱包)', () => {
     setActivePinia(createPinia())
     localStorage.clear()
     for (const f of Object.values(payouts)) f.mockReset()
+    totp.status.mockReset()
+    totp.status.mockRejectedValue({ status: 0, message: 'offline' })
     HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
       this.open = true
     }
@@ -133,11 +141,14 @@ describe('HostedPayouts (提现到钱包)', () => {
     const w = await mountIt()
     expect(w.get('[data-testid=payouts-not-open]').text()).toContain('提现暂未开放')
     expect(w.find('[data-testid=payouts-form]').exists()).toBe(false)
+    // Per-withdrawal range and the fee in the lead (said once); the site-wide limit with its local reset time.
+    const lead = w.get('[data-testid=payouts-lead]').text()
+    expect(lead).toContain('每笔 $12.50–$150.00')
+    expect(lead).toContain('手续费平台出')
     const limits = w.get('[data-testid=payouts-limits]').text()
-    expect(limits).toContain('$12.50')
-    expect(limits).toContain('$150.00')
     expect(limits).toContain('$275.00')
-    expect(limits).toContain('UTC')
+    expect(limits).toContain('你的本地时间')
+    expect(limits).not.toContain('UTC')
     expect(w.get('[data-testid=payouts-addresses-empty]').text()).toContain('还没有设置收款地址')
     // The guide (numbered steps + the warning) is open while there is no address.
     expect(w.get('[data-testid=payouts-guide]').attributes('open')).toBeDefined()
@@ -419,10 +430,16 @@ describe('HostedPayouts (提现到钱包)', () => {
     await w.get('[data-testid=payouts-all]').trigger('click')
     expect(input(w, 'payouts-amount').value).toBe('37.01')
     w.unmount()
+    // Under the minimum: one sentence instead of a form that cannot be sent (the address section stays).
     w = await mountIt('12.499')
-    expect((w.get('[data-testid=payouts-all]').element as HTMLButtonElement).disabled).toBe(true)
-    expect(w.get('[data-testid=payouts-all-below-min]').text()).toContain('$12.49')
-    expect(w.get('[data-testid=payouts-all-below-min]').text()).toContain('$12.50')
+    expect(w.find('[data-testid=payouts-form]').exists()).toBe(false)
+    expect(w.get('[data-testid=payouts-all-below-min]').text()).toBe('可用收益满 $12.50 才能提现，现在是 $12.49。')
+    expect(w.find('[data-testid=payouts-addresses]').exists()).toBe(true)
+    w.unmount()
+    // Exactly the minimum: the form.
+    w = await mountIt('12.50')
+    expect(w.find('[data-testid=payouts-all-below-min]').exists()).toBe(false)
+    expect(w.find('[data-testid=payouts-form]').exists()).toBe(true)
   })
 
   it('more than 2 decimals is refused, never rounded; nothing is sent', async () => {
@@ -850,7 +867,7 @@ describe('HostedPayouts (提现到钱包)', () => {
     setup({ requests: [req()] })
     const w = await mountIt()
     expect(w.find('[data-testid=payouts-form]').exists()).toBe(false)
-    expect(w.get('[data-testid=payouts-open]').text()).toContain('同一时间只能有一笔提现')
+    expect(w.get('[data-testid=payouts-open]').text()).toContain('同时只能有一笔')
     expect(w.get('[data-testid=payouts-open-amount]').text()).toBe('$40.00')
     payouts.cancel.mockResolvedValue(req({ status: 'cancelled' }))
     payouts.list.mockResolvedValue({ items: [req({ status: 'cancelled', cancelled_at: '2026-12-05T02:00:00Z' })], next_cursor: null })
@@ -924,7 +941,7 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.get('[data-testid=payouts-limits]').text()).not.toContain('$0')
     expect(w.get('[data-testid=payouts-history]').text()).toContain('—')
     expect(w.get('[data-testid=payouts-blocked]').text()).toContain('暂时无法确认这个收款地址是否可用')
-    expect(w.get('[data-testid=payouts-form-hint]').text()).toContain('现在可用 —')
+    expect(w.get('[data-testid=payouts-form-hint]').text()).toBe('可用 —。')
     expect((w.get('[data-testid=payouts-all]').element as HTMLButtonElement).disabled).toBe(true)
     expect((w.get('[data-testid=payouts-submit]').element as HTMLButtonElement).disabled).toBe(true)
   })
@@ -977,31 +994,35 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.get('[data-testid=payouts-address-arbitrum-one-USDT]').text()).toContain('0x8ba1f109551bD432803012645Ac136ddd64DBA72')
   })
 
-  it('the quota day is always shown (claimed, else request day, else "—"); "届时处理" only for a later day', async () => {
+  it('quota days: never on history rows; on the open request only when it counts on a later UTC day', async () => {
     const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)
-    const cases: { r: PayoutRequest; text: string }[] = [
-      // Same day.
-      { r: req({ quota_day: day(0), claimed_quota_day: null }), text: `计入 ${day(0)}（UTC）额度` },
-      // Requested yesterday, claimed today (moved to the claim day).
-      { r: req({ status: 'reserved', quota_day: day(-1), claimed_quota_day: day(0) }), text: `计入 ${day(0)}（UTC）额度` },
-      // Both absent.
-      { r: req({ quota_day: null, claimed_quota_day: null }), text: '计入 —（UTC）额度' },
-      // A waiting request counted on a later day.
-      { r: req({ status: 'reserved', quota_day: day(0), claimed_quota_day: day(1) }), text: `计入 ${day(1)}（UTC）额度，届时处理` }
-    ]
-    for (const c of cases) {
+    for (const r of [
+      req({ quota_day: day(0), claimed_quota_day: null }),
+      req({ status: 'reserved', quota_day: day(-1), claimed_quota_day: day(0) }),
+      req({ quota_day: null, claimed_quota_day: null })
+    ]) {
       setActivePinia(createPinia())
-      setup({ requests: [c.r] })
+      setup({ requests: [r] })
       const w = await mountIt()
-      expect(w.get('[data-testid=payouts-open-quota-day]').text()).toBe(c.text)
-      expect(w.get('[data-testid=payouts-row-quota-day]').text()).toBe(c.text)
+      expect(w.find('[data-testid=payouts-open]').exists()).toBe(true)
+      expect(w.find('[data-testid=payouts-open-quota-day]').exists()).toBe(false)
+      expect(w.find('[data-testid=payouts-row-quota-day]').exists()).toBe(false)
+      expect(w.text()).not.toContain('额度')
       w.unmount()
     }
-    // A final request keeps its day in the history, without "届时处理".
+    // A waiting request counted on a later day (only when this browser's clock is behind the server's).
+    setActivePinia(createPinia())
+    setup({ requests: [req({ status: 'reserved', quota_day: day(0), claimed_quota_day: day(1) })] })
+    let w = await mountIt()
+    expect(w.get('[data-testid=payouts-open-quota-day]').text()).toBe(`计入 ${day(1)}（UTC）的全站提现额度`)
+    expect(w.find('[data-testid=payouts-row-quota-day]').exists()).toBe(false)
+    w.unmount()
+    // A final request says nothing about its quota day.
     setActivePinia(createPinia())
     setup({ requests: [req({ status: 'paid', quota_day: day(0), claimed_quota_day: day(1) })] })
-    const w = await mountIt()
-    expect(w.get('[data-testid=payouts-row-quota-day]').text()).toBe(`计入 ${day(1)}（UTC）额度`)
+    w = await mountIt()
+    expect(w.find('[data-testid=payouts-row-quota-day]').exists()).toBe(false)
+    expect(w.get('[data-testid=payouts-history]').text()).not.toContain('UTC')
   })
 
   it('a recorded submission without its address version cannot be retried (the server needs the version)', async () => {
@@ -1034,5 +1055,108 @@ describe('HostedPayouts (提现到钱包)', () => {
     const w = await mountIt('120', 'en')
     expect(w.get('[data-testid=payouts]').text()).not.toMatch(/[‘’“”　-〿㐀-鿿＀-￯]/)
     expect(w.get('[data-testid=payouts-guide]').text()).toContain('Phantom')
+  })
+  describe('owner-page polish (batch 4a)', () => {
+    it('the summary of a single offer: no section 设置 button once that network and coin has an address (its row has 更换)', async () => {
+      setup({ config: cfg({ networks: ['solana-mainnet'] }), dests: [dest({ network: 'solana-mainnet', address: 'So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxxxxx' })] })
+      const w = await mountIt()
+      expect(w.find('[data-testid=payouts-add-address]').exists()).toBe(false)
+      expect(w.find('[data-testid=payouts-change-solana-mainnet-USDT]').exists()).toBe(true)
+      w.unmount()
+      // No address yet: the button is there, and the guide is open.
+      setup({ config: cfg({ networks: ['solana-mainnet'] }), dests: [] })
+      const empty = await mountIt()
+      expect(empty.find('[data-testid=payouts-add-address]').exists()).toBe(true)
+      expect(empty.get('[data-testid=payouts-guide]').attributes('open')).toBeDefined()
+      expect(empty.get('[data-testid=payouts-guide] summary').text()).toBe('怎么得到收款地址')
+      // The guide no longer repeats the token-account and cooling notes (they are in the dialog).
+      expect(empty.get('[data-testid=payouts-guide]').text()).not.toMatch(/代币账户|冷却/)
+    })
+
+    it('change mode says only that it replaces (and cools again); set mode says the cooling; notes sit under the field, the warning in amber', async () => {
+      setup({ config: cfg({ networks: ['solana-mainnet'] }), dests: [dest({ network: 'solana-mainnet', address: 'So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxxxxx' })] })
+      const w = await mountIt()
+      await w.get('[data-testid=payouts-change-solana-mainnet-USDT]').trigger('click')
+      await flushPromises()
+      const dialog = w.get('[data-testid=payouts-address-dialog]')
+      expect(dialog.get('[data-testid=payouts-replaces]').text()).toContain('新地址要重新冷却')
+      expect(dialog.find('[data-testid=payouts-cooling-note]').exists()).toBe(false)
+      // Field, then the token-account note, then the standing warning (amber, not the red of a rejected input).
+      const order = [...dialog.element.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid'))
+      expect(order.indexOf('payouts-address-input')).toBeLessThan(order.indexOf('payouts-solana-note'))
+      expect(order.indexOf('payouts-solana-note')).toBeLessThan(order.indexOf('payouts-wrong-address-warn'))
+      const warn = dialog.get('[data-testid=payouts-wrong-address-warn]')
+      expect(warn.classes()).toContain('border-warn')
+      expect(warn.classes()).not.toContain('text-seal')
+      expect(dialog.get('[data-testid=payouts-solana-note]').text()).toBe('这个地址要已经开通 USDT（有 USDT 代币账户），平台不会替你开通。最简单的办法：先往这个地址转入任意金额的 Solana USDT。')
+      w.unmount()
+
+      setup({ config: cfg({ networks: ['solana-mainnet'] }), dests: [] })
+      const fresh = await mountIt()
+      await fresh.get('[data-testid=payouts-add-address]').trigger('click')
+      await flushPromises()
+      expect(fresh.find('[data-testid=payouts-replaces]').exists()).toBe(false)
+      expect(fresh.get('[data-testid=payouts-cooling-note]').text()).toContain('冷却期')
+    })
+
+    it('the two-step code field shows unless the account status says it is off; a TOTP_REQUIRED answer brings it back', async () => {
+      // Unknown (status read failed): the field stays.
+      setup({ dests: [] })
+      let w = await mountIt()
+      await w.get('[data-testid=payouts-add-address]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=payouts-totp]').exists()).toBe(true)
+      w.unmount()
+      // On: stays.
+      totp.status.mockResolvedValue({ enabled: true, enabled_at: 1, feature_enabled: true })
+      setup({ dests: [] })
+      w = await mountIt()
+      await w.get('[data-testid=payouts-add-address]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=payouts-totp]').exists()).toBe(true)
+      w.unmount()
+      // Off: no field.
+      totp.status.mockResolvedValue({ enabled: false, enabled_at: null, feature_enabled: true })
+      setup({ dests: [] })
+      w = await mountIt()
+      await w.get('[data-testid=payouts-add-address]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=payouts-totp]').exists()).toBe(false)
+      // The server asks for a code anyway (status changed meanwhile): the field comes back.
+      payouts.setDestination.mockRejectedValue({ status: 400, reason: 'OWNER_PAYOUT_TOTP_REQUIRED', message: 'x' })
+      await w.get('[data-testid=payouts-address-input]').setValue('0x52908400098527886E0F7030069857D2E4169EE7')
+      await w.get('[data-testid=payouts-password]').setValue('pw')
+      await confirmDialog('设置收款地址')
+      expect(w.get('[data-testid=payouts-address-error]').text()).toContain('两步验证码')
+      expect(w.find('[data-testid=payouts-totp]').exists()).toBe(true)
+    })
+
+    it('fee said once (lead), no fee note under the form; the amount input is narrow; the confirm says full amount', async () => {
+      setup()
+      const w = await mountIt()
+      expect(w.get('[data-testid=payouts-lead]').text()).toContain('手续费平台出')
+      expect(w.get('[data-testid=payouts-form]').text()).not.toContain('手续费')
+      expect(w.get('[data-testid=payouts-amount]').classes()).toContain('w-[10rem]')
+      expect(w.get('[data-testid=payouts-form-hint]').text()).toBe('可用 $120.45。')
+      await w.get('[data-testid=payouts-amount]').setValue('20')
+      await w.get('[data-testid=payouts-form]').trigger('submit')
+      await flushPromises()
+      const dialog = [...document.querySelectorAll('dialog')].find((d) => d.open)
+      expect(dialog?.textContent).toContain('全额到账。排队时可以取消，开始处理后不能取消。')
+      expect(dialog?.textContent).not.toContain('手续费')
+    })
+
+    it('says that the section is present (for the summary\'s 提现 button), and not on a server without withdrawals', async () => {
+      setup()
+      const w = await mountIt()
+      expect(w.emitted('present')?.at(-1)).toEqual([true])
+      expect(w.get('#payouts').exists()).toBe(true)
+      w.unmount()
+      payouts.config.mockRejectedValue({ status: 404, message: 'nf' })
+      payouts.destinations.mockRejectedValue({ status: 404, message: 'nf' })
+      payouts.list.mockRejectedValue({ status: 404, message: 'nf' })
+      const gone = await mountIt()
+      expect(gone.emitted('present')?.at(-1)).toEqual([false])
+    })
   })
 })

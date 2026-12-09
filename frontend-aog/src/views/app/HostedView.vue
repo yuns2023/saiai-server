@@ -1,27 +1,30 @@
 <script setup lang="ts">
 /**
  * 我的托管号: upstream accounts that belong to the signed-in user, in tabs:
- * - 我的号: one card per account (current, then past ones): status, limit
- *   windows, my own use, other users' use and what those sales earned me, the
- *   自用 | 共享 choice with the price, and a 更多 menu (查看调用记录, pause /
- *   resume, 申请停止托管 = take it off the platform). On top: the rules in one
- *   line (cooldown from the real setting) with a link to the owner terms, and
- *   the earnings summary (available / on hold) when the 收益 tab exists.
- * - 收益: summary and transfer to balance, the table by day and account, the
- *   per-entry ledger behind 逐条明细, and 提现到钱包 (payouts to my own wallet).
+ * - 我的号: one card per account (current, then past ones): status, the
+ *   自用 | 共享 choice with the price, limit windows, my own use, buyers' use
+ *   and what those sales earned me, and a 更多 menu (查看调用记录, pause /
+ *   resume, 申请停止托管 = take it off the platform). With 3 or more accounts
+ *   each one is a statement line that unfolds (keyed by account id, so the
+ *   choice survives re-reads and reorders). On top: how many accounts need
+ *   attention (a button to the first one), the rules in one line (cooldown from
+ *   the real setting) with a link to the owner terms, and the earnings summary
+ *   (available / on hold) when the 收益 tab exists.
+ * - 收益: summary with 转入余额 and a 提现 anchor, 提现到钱包 (withdrawals to my
+ *   own wallet), the table by day, and the per-entry ledger behind 逐条明细.
  * - 调用记录: the calls on one account (picked in a list). Other users' calls
  *   carry usage only — never their key name or what they were charged.
- * - 添加新号: my applications and, while self-onboarding is open, the form.
+ * - 添加新号: while self-onboarding is open, the form; my applications below it.
  *
  * `?tab=` and `?account=` (the account whose calls to show) open a tab
- * directly and win over the default: 我的号 when I have any account, else
+ * directly and win over the default; `?focus=` (with 我的号) unfolds that account and moves to it: 我的号 when I have any account, else
  * 收益 when there is earnings history (or a transfer to settle), else 添加新号.
  * Only the tab on screen is mounted, so hidden tabs read and poll nothing.
  *
  * The earnings summary is read here (it decides whether 收益 shows) and read
  * again after every settled transfer, wherever it was settled.
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { hostedApi, type HostedApplication, type OwnedAccount } from '@/api'
@@ -36,6 +39,7 @@ import HostedOnboard from '@/components/HostedOnboard.vue'
 import HostedPayouts from '@/components/HostedPayouts.vue'
 import HostedUsagePanel from '@/components/HostedUsagePanel.vue'
 import { moneyCents, moneyExact } from '@/lib/format'
+import { attentionAccounts } from '@/lib/hosted'
 import { hasEarnings, isAskTier, pickableTiers, shareState, sharesOrCanShare } from '@/lib/market'
 import { onboardErrorKey } from '@/lib/selfOnboard'
 import { useAppStore } from '@/stores/app'
@@ -66,6 +70,38 @@ const sections = computed(() =>
     { id: 'history', title: t('hosted.history'), items: hosted.accounts.filter((a) => !a.current) }
   ].filter((s) => s.items.length)
 )
+
+/* ---------- Folded statement lines (3 or more accounts) ---------- */
+/** From this many accounts on, each one is a statement line that unfolds; fewer stay open. */
+const COLLAPSE_AT = 3
+const collapsible = computed(() => hosted.accounts.length >= COLLAPSE_AT)
+/** The accounts unfolded by the owner, by id: kept across re-reads and reorders; an account that is gone drops out. */
+const expanded = ref<Record<number, true>>({})
+watch(
+  () => hosted.accounts.map((a) => a.account_id),
+  (ids) => {
+    const keep = Object.keys(expanded.value).map(Number).filter((id) => ids.includes(id))
+    if (keep.length !== Object.keys(expanded.value).length) expanded.value = Object.fromEntries(keep.map((id) => [id, true as const]))
+  }
+)
+function toggleAccount(id: number): void {
+  if (expanded.value[id]) {
+    const { [id]: _gone, ...rest } = expanded.value
+    expanded.value = rest
+  } else expanded.value = { ...expanded.value, [id]: true }
+}
+
+/** Current accounts that need attention, in list order: the line on top leads to the first one. */
+const attention = computed(() => attentionAccounts(hosted.accounts))
+/** Unfolds an account and moves to it (keyboard focus on its line, or on the card when nothing folds). */
+async function focusAccount(id: number): Promise<void> {
+  if (!hosted.accounts.some((a) => a.account_id === id)) return
+  if (collapsible.value && !expanded.value[id]) expanded.value = { ...expanded.value, [id]: true }
+  await nextTick()
+  const target = document.getElementById(`hosted-row-toggle-${id}`) ?? document.getElementById(`hosted-account-${id}`)
+  target?.scrollIntoView?.({ block: 'start' })
+  target?.focus?.()
+}
 
 /** fresh: the list must be read after this call (e.g. right after an owner action), never reuse one in flight. */
 async function loadAccounts(fresh = false): Promise<void> {
@@ -339,6 +375,8 @@ const summaryUnsure = computed(
 const payoutUnsure = computed(
   () => hosted.pendingPayout !== null || hosted.payoutBusy === 'create' || hosted.payoutBusy === 'cancel' || okAtChange.value < payoutChangedAt.value
 )
+/** The 提现到钱包 section is on this server (it hides itself on a 404): the summary offers a 提现 anchor to it. */
+const payoutsShown = ref(true)
 /** Available for a payout: only from a summary read after the last transfer / payout change (else null = unknown). */
 const freshAvailable = computed(() => (summaryUnsure.value || !earnings.value ? null : earnings.value.available))
 /** The page's 显示完整金额和时间 switch shows the summary in full too. */
@@ -509,6 +547,21 @@ const activeTab = computed<Tab | null>(() => {
   return defaultTab.value
 })
 
+/** `?focus=<id>` (the dashboard's attention line): unfold and move to that account once the list has it. */
+const wantFocus = computed(() => parseAccount(route.query.focus))
+let focusedFor: number | null = null
+watch(
+  () => [wantFocus.value, hosted.accounts.length, activeTab.value] as const,
+  ([id, , tab]) => {
+    if (id === null) focusedFor = null
+    else if (tab === 'accounts' && id !== focusedFor && hosted.accounts.some((a) => a.account_id === id)) {
+      focusedFor = id
+      void focusAccount(id)
+    }
+  },
+  { flush: 'post' }
+)
+
 function tabLabel(x: Tab): string {
   return t(`hosted.tab${x.charAt(0).toUpperCase()}${x.slice(1)}`)
 }
@@ -589,7 +642,7 @@ onMounted(() => {
         role="tab"
         :aria-selected="activeTab === x"
         :aria-controls="activeTab === x ? `hosted-panel-${x}` : undefined"
-        class="-mb-px shrink-0 border-b-2 px-3 py-2 text-sm transition-colors duration-150"
+        class="-mb-px shrink-0 border-b-2 px-3 py-2 text-sm transition-colors duration-150 max-sm:min-h-11"
         :class="activeTab === x ? 'border-blue font-medium text-blue' : 'border-transparent text-ink-2 hover:text-ink'"
         :data-testid="`hosted-tab-${x}`"
         @click="openTab(x)"
@@ -600,6 +653,13 @@ onMounted(() => {
 
     <!-- 我的号 -->
     <div v-if="activeTab === 'accounts' && hosted.accounts.length" id="hosted-panel-accounts" :role="showTabBar ? 'tabpanel' : undefined" :aria-labelledby="showTabBar ? 'hosted-tab-accounts' : undefined" data-testid="hosted-panel-accounts">
+      <!-- What needs doing first: accounts that stopped taking requests, with a way to the first one -->
+      <p v-if="attention.length" class="mt-5 max-w-[75ch] border-l-2 border-seal bg-seal-wash px-3 py-2 text-sm text-ink" role="status" data-testid="hosted-attention-line">
+        <button type="button" class="font-medium text-seal underline-offset-2 hover:underline max-sm:min-h-11" :data-testid="`hosted-attention-go-${attention[0].account_id}`" @click="focusAccount(attention[0].account_id)">
+          {{ t('hosted.attentionLine', { n: attention.length }, attention.length) }} →
+        </button>
+      </p>
+
       <!-- The rules: one line here, the rest in the owner terms -->
       <p v-if="showRules" class="mt-5 max-w-[75ch] text-sm text-ink-2" data-testid="hosted-rules">
         <template v-if="marketRules">
@@ -637,6 +697,9 @@ onMounted(() => {
             :market-failed="a.current && marketFailed[a.account_id] === true"
             :apply-market="setMarketView"
             :rank-stale="rankStale[a.account_id] === true"
+            :collapsible="collapsible"
+            :expanded="expanded[a.account_id] === true"
+            @toggle="toggleAccount(a.account_id)"
             @reload-market="loadMarketView(a.account_id)"
             @view-usage="viewUsage(a)"
             @owner="(action) => ownerAction(a, action)"
@@ -652,8 +715,10 @@ onMounted(() => {
         {{ earnings ? t('earnings.refreshFailed') : t('earnings.loadFailed') }}
         <button type="button" class="btn btn-quiet btn-sm" @click="loadEarnings">{{ t('common.retry') }}</button>
       </p>
-      <HostedEarnings v-if="earnings" :earnings="earnings" :unsure="payoutUnsure" />
-      <HostedPayouts v-if="earnings" :available="freshAvailable" />
+      <!-- Summary, then 提现 (the reason most owners open this tab), then the history -->
+      <HostedEarnings v-if="earnings" :earnings="earnings" :unsure="payoutUnsure" :withdraw-anchor="payoutsShown">
+        <HostedPayouts :available="freshAvailable" @present="(v) => (payoutsShown = v)" />
+      </HostedEarnings>
       <div v-else-if="!earningsSettled" class="mt-6 space-y-3" aria-hidden="true">
         <div class="skeleton h-16" />
       </div>
@@ -669,10 +734,7 @@ onMounted(() => {
 
     <!-- 添加新号 -->
     <div v-else-if="activeTab === 'add'" id="hosted-panel-add" :role="showTabBar ? 'tabpanel' : undefined" :aria-labelledby="showTabBar ? 'hosted-tab-add' : undefined" data-testid="hosted-panel-add">
-      <p v-if="appsFailed" class="mt-8 text-sm text-seal" role="alert" data-testid="apps-error">
-        {{ t('onboard.apps.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadApplications(true)">{{ t('common.retry') }}</button>
-      </p>
-      <HostedApplications v-if="applications.length" :items="applications" @changed="onApplicationChanged" />
+      <!-- The form first (what the tab is for), my applications below it -->
       <HostedOnboard
         v-if="onboardEnabled && hosted.onboard"
         :config="hosted.onboard"
@@ -681,7 +743,12 @@ onMounted(() => {
         @submitted="onSubmitted"
         @refresh="onRefreshSubmitted"
         @pending-limit="loadApplications(true)"
+        @go-accounts="openTab('accounts')"
       />
+      <p v-if="appsFailed" class="mt-8 text-sm text-seal" role="alert" data-testid="apps-error">
+        {{ t('onboard.apps.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadApplications(true)">{{ t('common.retry') }}</button>
+      </p>
+      <HostedApplications v-if="applications.length" :items="applications" @changed="onApplicationChanged" />
     </div>
 
     <ConfirmDialog

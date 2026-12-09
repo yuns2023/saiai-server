@@ -148,8 +148,8 @@ export function planName(slug: string | null | undefined): string {
   return PLAN_NAMES[s.toLowerCase()] ?? s.charAt(0).toUpperCase() + s.slice(1)
 }
 
-/** The five real plans, in the order the owner picks from. */
-export const PLAN_KINDS: readonly PlanKind[] = ['pro', 'team_standard', 'max', 'team_premium', 'ultra']
+/** The five real plans, in the order the owner picks from: the individual plans first, then the Team seats. */
+export const PLAN_KINDS: readonly PlanKind[] = ['pro', 'max', 'ultra', 'team_standard', 'team_premium']
 
 const PLAN_KIND_NAMES: Record<string, string> = { pro: 'Pro', team_standard: 'Team Standard', max: 'Max', team_premium: 'Team Premium', ultra: 'Ultra' }
 
@@ -212,6 +212,16 @@ export function showsEarning(a: Pick<OwnedAccount, 'current' | 'market_status'>,
   const e = windowEarning(s)
   if (e === null) return true
   return !(isZeroDecimal(e) && a.current && a.market_status === null)
+}
+
+/** A current account that stopped taking requests until an administrator fixes it (status needs_attention). */
+export function needsAttention(a: Pick<OwnedAccount, 'current' | 'status'>): boolean {
+  return a.current && a.status === 'needs_attention'
+}
+
+/** The current accounts that need attention, in list order (the first one is where the attention line leads). */
+export function attentionAccounts<T extends Pick<OwnedAccount, 'current' | 'status'>>(list: readonly T[]): T[] {
+  return list.filter(needsAttention)
 }
 
 type OwnerFlags = Pick<OwnedAccount, 'current' | 'market_status' | 'owner_paused' | 'withdraw_requested'>

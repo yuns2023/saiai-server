@@ -122,7 +122,7 @@ describe('HostedView self-onboarding', () => {
     const w = await mountView()
     expect(w.get('[data-testid=hosted-empty]').text()).toContain('可以在「添加新号」提交自己的 Claude 号')
     expect(w.find('[data-testid=onboard]').exists()).toBe(true)
-    expect(w.get('[data-testid=onboard-fee]').text()).toContain('站点设置')
+    expect(w.get('[data-testid=onboard-fee]').text()).toContain('倍率由本站设定')
     expect(w.find('[data-testid=apps]').exists()).toBe(false)
   })
 
@@ -150,8 +150,18 @@ describe('HostedView self-onboarding', () => {
       application({ id: 5, status: 'expired', created_at: '2026-11-14T01:00:00Z' })
     ]
     const w = await mountView({ apps })
+    const ids = () => w.findAll('[data-testid^=app-]').map((r) => r.attributes('data-testid') ?? '').filter((id) => /^app-\d+$/.test(id))
+    // The form comes first, the applications below it; approved and cancelled ones fold behind one button.
+    const panel = w.get('[data-testid=hosted-panel-add]').element
+    expect(panel.firstElementChild?.getAttribute('data-testid')).toBe('onboard')
+    expect(ids()).toEqual(['app-1', 'app-3', 'app-5'])
+    const more = w.get('[data-testid=apps-show-done]')
+    expect(more.text()).toBe('显示已通过和已取消的申请（2）')
+    expect(more.attributes('aria-expanded')).toBe('false')
+    await more.trigger('click')
+    expect(ids()).toEqual(['app-1', 'app-2', 'app-3', 'app-4', 'app-5'])
+    expect(w.get('[data-testid=apps-show-done]').text()).toBe('收起已通过的申请')
     const rows = w.findAll('[data-testid^=app-]').filter((r) => /^app-\d+$/.test(r.attributes('data-testid') ?? ''))
-    expect(rows.map((r) => r.attributes('data-testid'))).toEqual(['app-1', 'app-2', 'app-3', 'app-4', 'app-5'])
     expect(rows.map((r) => r.get('[data-testid=app-status]').text())).toEqual(['待审核', '已通过', '已驳回', '已取消', '已过期'])
     expect(w.get('[data-testid=app-1]').get('[data-testid=app-proxy]').text()).toBe('代理：socks5h://proxy.example.com:1080')
     expect(w.get('[data-testid=app-2]').get('[data-testid=app-proxy]').text()).toContain('使用站点代理')
@@ -173,6 +183,14 @@ describe('HostedView self-onboarding', () => {
     expect(w.get('[data-testid=app-1]').get('[data-testid=app-status]').text()).toBe('已取消')
   })
 
+  it('applications: an approved one carries no note (the tag says it); only approved ones folded says 已通过', async () => {
+    const w = await mountView({ apps: [application({ id: 2, status: 'approved', account_id: 12 })] })
+    expect(w.find('[data-testid=app-2]').exists()).toBe(false)
+    expect(w.get('[data-testid=apps-show-done]').text()).toBe('显示已通过的申请（1）')
+    await w.get('[data-testid=apps-show-done]').trigger('click')
+    expect(w.get('[data-testid=app-2]').text()).not.toContain('见「我的号」')
+  })
+
   it('shows the cancelled state right away, even if the refresh is slow', async () => {
     const w = await mountView({ apps: [application({ id: 1, status: 'pending' })] })
     hosted.cancelApplication.mockResolvedValue(application({ id: 1, status: 'cancelled' }))
@@ -182,8 +200,10 @@ describe('HostedView self-onboarding', () => {
     const dialog = document.querySelector('dialog[open]') as HTMLDialogElement
     ;([...dialog.querySelectorAll('button')].find((b) => b.textContent?.includes('确认取消申请')) as HTMLButtonElement).click()
     await flushPromises()
-    expect(w.get('[data-testid=app-1]').get('[data-testid=app-status]').text()).toBe('已取消')
+    // Cancelled: folded away with the approved ones, still reachable.
     expect(w.find('[data-testid=app-cancel-1]').exists()).toBe(false)
+    await w.get('[data-testid=apps-show-done]').trigger('click')
+    expect(w.get('[data-testid=app-1]').get('[data-testid=app-status]').text()).toBe('已取消')
   })
 
   it('offers a retry when the list fails, also with the switch off', async () => {
@@ -257,7 +277,7 @@ describe('HostedView self-onboarding', () => {
     expect(row().find('[data-testid=hosted-view-usage-12]').exists()).toBe(true)
     expect(row().find('[data-testid=hosted-pause]').exists()).toBe(false)
     expect(row().find('[data-testid=hosted-withdraw]').exists()).toBe(false)
-    expect(row().text()).toContain('等待管理员把它从本站移除')
+    expect(row().get('[data-testid=hosted-withdraw-pending]').text()).toBe('不再接新请求，等管理员从本站移除。')
   })
 
   it('keeps a real problem status next to the owner label', async () => {
@@ -342,7 +362,9 @@ describe('HostedView self-onboarding', () => {
     hosted.listApplications.mockResolvedValue([approved])
     await submitForm(w, approved)
     expect(hosted.submitApplication.mock.calls[0][0]).toMatchObject({ plan_kind: 'team_standard', proxy: { host: 'proxy.example.com', port: 1080 } })
-    expect(w.get('[data-testid=onboard-done]').text()).toContain('已开通')
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('已开通。下一步：到「我的号」定卖价并共享')
+    expect(w.find('[data-testid=onboard-go-accounts]').exists()).toBe(true)
+    await w.get('[data-testid=apps-show-done]').trigger('click')
     expect(w.get('[data-testid=app-5]').text()).toContain('已通过')
     expect(w.get('[data-testid=app-5] [data-testid=app-kind]').text()).toBe('订阅类型：Team Standard')
     // An approved application does not count towards the pending limit.
@@ -354,7 +376,7 @@ describe('HostedView self-onboarding', () => {
     expect(hosted.listOwnedAccounts.mock.calls.length).toBeGreaterThan(reads)
     await w.get('[data-testid=hosted-tab-accounts]').trigger('click')
     await flushPromises()
-    expect(w.get('[data-testid=hosted-account-31] [data-testid=hosted-kind]').text()).toBe('订阅类型：Team Standard · 按 Pro/Standard 售卖')
+    expect(w.get('[data-testid=hosted-account-31] [data-testid=hosted-kind]').text()).toBe('Team Standard 订阅 · 在 Pro/Standard 套餐出售')
   })
 
   it('an unknown outcome keeps the receipt and 刷新状态 reads the applications and accounts again', async () => {
@@ -369,6 +391,7 @@ describe('HostedView self-onboarding', () => {
     await flushPromises()
     expect(hosted.listApplications.mock.calls.length).toBeGreaterThan(apps)
     expect(hosted.listOwnedAccounts.mock.calls.length).toBeGreaterThan(accs)
+    await w.get('[data-testid=apps-show-done]').trigger('click')
     expect(w.get('[data-testid=app-6]').text()).toContain('已通过')
     expect(w.find('[data-testid=onboard-done]').exists()).toBe(true)
   })
@@ -379,8 +402,8 @@ describe('HostedView self-onboarding', () => {
       apps: [application({ id: 1, plan_kind: null }), application({ id: 2, status: 'rejected' })],
       config: ON
     })
-    expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('订阅类型：未标注')
-    expect(w.get('[data-testid=hosted-account-13] [data-testid=hosted-kind]').text()).toBe('订阅类型：未标注')
+    expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('订阅类型未标注')
+    expect(w.get('[data-testid=hosted-account-13] [data-testid=hosted-kind]').text()).toBe('订阅类型未标注')
     await w.get('[data-testid=hosted-tab-add]').trigger('click')
     await flushPromises()
     expect(w.get('[data-testid=app-1] [data-testid=app-kind]').text()).toBe('订阅类型：未标注')
@@ -389,7 +412,7 @@ describe('HostedView self-onboarding', () => {
 
   it('the card names the plan the listing really sells under, not one derived from the kind', async () => {
     const w = await mountView({ accounts: [account({ account_id: 12, claude_plan_kind: 'team_premium', market_plan: 'pro', market_status: 'listed' })] })
-    expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('订阅类型：Team Premium · 按 Pro/Standard 售卖')
+    expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('Team Premium 订阅 · 在 Pro/Standard 套餐出售')
   })
 
   it('first account from the default tab: the receipt stays on screen while the page reads again', async () => {

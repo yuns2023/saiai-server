@@ -253,7 +253,7 @@ describe('HostedView owner layout', () => {
       expect(document.activeElement).toBe(w.get('[data-testid=hosted-more-12]').element)
     })
 
-    it('a listed price whose range is unknown still says so (never hidden)', async () => {
+    it('a listed card says its price only: no range line, also when the range is unknown (it lives where the price is edited)', async () => {
       // The listed tier is no longer in the plan's list: its range is unknown.
       const w = await mountView('en')
       w.unmount()
@@ -262,7 +262,8 @@ describe('HostedView owner layout', () => {
       router = await hostedRouter()
       const again = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
       await flushPromises()
-      expect(again.get('[data-testid=market-ask-current-range]').text()).toContain('price range set by the site')
+      expect(again.get('[data-testid=market-ask-rate]').text()).toBe('4% of the official price')
+      expect(again.find('[data-testid=market-ask-current-range]').exists()).toBe(false)
     })
 
     it('one own-price tier that is gone: its reason still shows next to the price form', async () => {
@@ -311,7 +312,7 @@ describe('HostedView owner layout', () => {
       router = await hostedRouter()
       const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
       await flushPromises()
-      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe('Shared accounts serve other users.')
+      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe("A shared account serves buyers; your own keys can't use it meanwhile.")
     })
   })
 
@@ -351,7 +352,7 @@ describe('HostedView owner layout', () => {
       expect(reads()).toBeGreaterThan(before)
     })
 
-    it('my share from the server shows on the card even while the price is locked, in the price form and in the reprice dialog', async () => {
+    it('my share is said where the price is set (reprice dialog), not on every card; the price form shows what $1 pays', async () => {
       // mountView sets up every other mock; then remount with a listing whose price is locked for now.
       const setup = await mountView('zh')
       setup.unmount()
@@ -361,7 +362,7 @@ describe('HostedView owner layout', () => {
       const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
       await flushPromises()
       expect((w.get('[data-testid=market-ask-change]').element as HTMLButtonElement).disabled).toBe(true)
-      expect(w.get('[data-testid=market-owner-share]').text()).toBe('你实得 80%（按当前费率预计）')
+      expect(w.find('[data-testid=market-owner-share]').exists()).toBe(false)
       w.unmount()
 
       // Price form (self use, own-price tier): the share, and what $1 pays once a valid price is typed; unknown share = "—".
@@ -372,16 +373,18 @@ describe('HostedView owner layout', () => {
       router = await hostedRouter()
       const f = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
       await flushPromises()
-      expect(f.get('[data-testid=market-ask-share]').text()).toBe('你实得 80%（按当前费率预计）')
+      expect(f.find('[data-testid=market-ask-per-dollar]').exists()).toBe(false)
       await f.get('[data-testid=market-ask-input]').setValue('0.05')
-      expect(f.get('[data-testid=market-ask-share]').text()).toBe('每 $1 标准用量你实得 $0.04 · 你实得 80%（按当前费率预计）')
+      expect(f.get('[data-testid=market-ask-per-dollar]').text()).toBe('每 $1 标准用量你实得 $0.04')
       f.unmount()
       market.getListing.mockImplementation(() => Promise.resolve(selfUse({ owner_share_rate: null })))
       setActivePinia(createPinia())
       router = await hostedRouter()
       const g = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
       await flushPromises()
-      expect(g.get('[data-testid=market-ask-share]').text()).toBe('你实得 —（按当前费率预计）')
+      // Unknown share: no made-up per-$1 figure.
+      await g.get('[data-testid=market-ask-input]').setValue('0.05')
+      expect(g.find('[data-testid=market-ask-per-dollar]').exists()).toBe(false)
       g.unmount()
 
       // Reprice dialog.
@@ -491,13 +494,13 @@ describe('HostedView owner layout', () => {
     }
 
     it('"your price" only when what can actually be picked is own-price: a live fixed option + a disabled own-price one is neutral', async () => {
-      expect(await rulesFor(selfUse([fixed, { ...ask, available: false }]))).toBe('Shared accounts serve other users.')
+      expect(await rulesFor(selfUse([fixed, { ...ask, available: false }]))).toBe("A shared account serves buyers; your own keys can't use it meanwhile.")
       // Mixed (both pickable): neutral too.
-      expect(await rulesFor(selfUse([fixed, ask]))).toBe('Shared accounts serve other users.')
+      expect(await rulesFor(selfUse([fixed, ask]))).toBe("A shared account serves buyers; your own keys can't use it meanwhile.")
       // Own price closed site-wide: neutral.
-      expect(await rulesFor({ ...selfUse([ask]), free_pricing_enabled: false })).toBe('Shared accounts serve other users.')
+      expect(await rulesFor({ ...selfUse([ask]), free_pricing_enabled: false })).toBe("A shared account serves buyers; your own keys can't use it meanwhile.")
       // Only an own-price option, open: "your price".
-      expect(await rulesFor(selfUse([ask]))).toBe('Shared accounts serve buyers at your price.')
+      expect(await rulesFor(selfUse([ask]))).toBe("A shared account serves buyers at your price; your own keys can't use it meanwhile.")
     })
   })
 
@@ -553,11 +556,11 @@ describe('HostedView owner layout', () => {
       const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
       await flushPromises()
       expect(w.find('[data-testid=market-error-13]').exists()).toBe(true)
-      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe('Shared accounts serve other users.')
+      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe("A shared account serves buyers; your own keys can't use it meanwhile.")
       market.getListing.mockImplementation((id: number) => Promise.resolve(view({ account_id: id })))
       await w.get('[data-testid=market-error-13] button').trigger('click')
       await flushPromises()
-      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe('Shared accounts serve buyers at your price.')
+      expect(w.get('[data-testid=hosted-rule-share]').text()).toBe("A shared account serves buyers at your price; your own keys can't use it meanwhile.")
     })
   })
 
@@ -566,7 +569,7 @@ describe('HostedView owner layout', () => {
       const w = await mountView('en')
       expect(w.text()).not.toMatch(NOT_ENGLISH)
       const rules = w.get('[data-testid=hosted-rules]')
-      expect(rules.text()).toBe('Shared accounts serve buyers at your price. You can switch between self-use and shared once every 24 hours. Terms for account owners')
+      expect(rules.text()).toBe("A shared account serves buyers at your price; your own keys can't use it meanwhile. You can switch between self-use and shared once every 24 hours. Terms for account owners")
       const link = rules.get('[data-testid=hosted-terms-link]')
       expect(link.attributes('href')).toBe('/terms')
       expect(link.text()).toBe('Terms for account owners')
@@ -577,7 +580,7 @@ describe('HostedView owner layout', () => {
       expect(block.get('[data-testid=market-state]').text()).toBe('Shared')
       expect(block.get('[data-testid=market-self-use]').text()).toBe('Self-use')
       expect(block.get('[data-testid=market-ask-current]').text()).toContain('Your price 4% of the official price')
-      expect(block.get('[data-testid=market-ask-current-range]').text()).toContain('price range 3%–30% of the official price')
+      expect(block.find('[data-testid=market-ask-current-range]').exists()).toBe(false)
       // The earnings line on top: available and on hold, never 0 for an unknown.
       expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('$23.40')
       expect(w.get('[data-testid=hosted-earnings-frozen]').text()).toBe('$11.82')

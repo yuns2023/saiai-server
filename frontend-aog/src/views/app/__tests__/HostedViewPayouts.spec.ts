@@ -180,7 +180,8 @@ describe('HostedView 收益 + 提现到钱包', () => {
 
   it('a payout write (any outcome) reads the earnings summary and the open ledger again; available is unknown until then', async () => {
     const w = await mountView()
-    expect(w.get('[data-testid=payouts-form-hint]').text()).toContain('$80.257')
+    // Available in cents (floored: what can be withdrawn), never ten decimals.
+    expect(w.get('[data-testid=payouts-form-hint]').text()).toBe('可用 $80.25。')
     const summaries = market.earnings.mock.calls.length
     const ledgers = market.entries.mock.calls.length
     // Every summary read after the write answers together, later.
@@ -198,7 +199,7 @@ describe('HostedView 收益 + 提现到钱包', () => {
     expect(market.earnings.mock.calls.length).toBeGreaterThan(summaries)
     expect(market.entries.mock.calls.length).toBeGreaterThan(ledgers)
     // Until the new summary answers, the available figure is not offered for a payout.
-    expect(w.get('[data-testid=payouts-form-hint]').text()).toContain('现在可用 —')
+    expect(w.get('[data-testid=payouts-form-hint]').text()).toBe('可用 —。')
     expect((w.get('[data-testid=payouts-all]').element as HTMLButtonElement).disabled).toBe(true)
     // The earnings card shares that trust state: no stale figure, no transfer to balance.
     expect(w.get('[data-testid=earnings-available]').text()).toBe('—')

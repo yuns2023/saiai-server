@@ -168,7 +168,8 @@ describe('HostedView', () => {
     const w = await mountView([current], {})
     const card = w.find('[data-testid=hosted-account-12]')
     expect(card.find('[data-testid=hosted-status]').text()).toBe('正常')
-    expect(card.get('[data-testid=hosted-subtitle]').text()).toBe('Claude · Setup Token')
+    // No e-mail and the title is 托管号 #12 already: no subtitle (platform and type are the same on every account).
+    expect(card.find('[data-testid=hosted-subtitle]').exists()).toBe(false)
     expect(card.find('[data-testid=hosted-window-five_hour]').text()).toContain('5 小时')
     expect(card.find('[data-testid=hosted-window-five_hour]').text()).toContain('58%')
     expect(card.find('[data-testid=hosted-window-seven_day_fable]').text()).toContain('7 天 Fable')
@@ -177,17 +178,17 @@ describe('HostedView', () => {
     // A window this page has no label for reads 其他额度, never the raw key.
     expect(card.find('[data-testid=hosted-window-weird_window]').text()).toContain('其他额度')
     expect(card.find('[data-testid=hosted-window-weird_window]').text()).not.toContain('weird_window')
-    // Stale: no warning badge, a quiet "（较早）" next to the sample time.
-    expect(card.get('[data-testid=hosted-sampled]').text()).toMatch(/^更新于 \d{2}:\d{2}（较早）/)
+    // Stale: no warning badge, a quiet "可能已过时" next to the sample time.
+    expect(card.get('[data-testid=hosted-sampled]').text()).toMatch(/^更新于 \d{2}:\d{2}，可能已过时$/)
     expect(card.find('.tag-warn').exists()).toBe(false)
     const stats = card.find('[data-testid=hosted-stats]').text()
     expect(stats).toContain('近 24 小时')
     expect(stats).toContain('近 7 天')
-    expect(stats).toContain('3 次 · $1.23')
-    // Other users' use is a count and its standard value — not income.
-    expect(card.findAll('[data-testid=hosted-others-value]').map((x) => x.text())).toEqual(['标准价值 $0.7000', '标准价值 $0.7000'])
+    expect(stats).toContain('3 次 · 标准价 $1.23')
+    // Buyers' use is a count and its standard price — not income.
+    expect(card.findAll('[data-testid=hosted-others-value]').map((x) => x.text())).toEqual(['标准价 $0.7000', '标准价 $0.7000'])
     // An older server sends no earning: unknown, "—" (never a made-up $0, never hidden).
-    expect(card.findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 —', '你的收益 —'])
+    expect(card.findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你赚 —', '你赚 —'])
   })
 
   it('shows my service fee next to my own usage, only when the server reports it', async () => {
@@ -195,7 +196,7 @@ describe('HostedView', () => {
     const fees = w.find('[data-testid=hosted-account-12]').findAll('[data-testid=hosted-self-fee]').map((f) => f.text())
     expect(fees).toEqual(['服务费 $0.2500', '服务费 $0.2500'])
     // Standard-price numbers stay as they were.
-    expect(w.find('[data-testid=hosted-account-12] [data-testid=hosted-self]').text()).toContain('3 次 · $1.23')
+    expect(w.find('[data-testid=hosted-account-12] [data-testid=hosted-self]').text()).toContain('3 次 · 标准价 $1.23')
     // Older servers send no fee: nothing is shown rather than a made-up $0.
     expect(w.find('[data-testid=hosted-account-7] [data-testid=hosted-self-fee]').exists()).toBe(false)
   })

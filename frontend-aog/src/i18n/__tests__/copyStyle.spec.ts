@@ -105,7 +105,17 @@ const REMOVED: Record<string, string> = {
   'market.reason_unlimited_devices': 'market.reason_settings',
   'market.reason_max_sessions_enabled': 'market.reason_settings',
   'market.reason_not_setup_token': 'market.reason_settings',
-  'market.reason_not_carpool': 'market.reason_settings'
+  'market.reason_not_carpool': 'market.reason_settings',
+  'market.sharedHint': 'hosted.rulesShareFixed',
+  'market.sharedAskHint': 'hosted.rulesShare',
+  'market.askThenShare': '(the disabled 共享 next to the empty price says it)',
+  'payouts.feeNote': 'payouts.lead',
+  'payouts.solanaNote': 'payouts.solanaNoteShort',
+  'payouts.quotaDay': '(finished requests say nothing about quota days)',
+  'onboard.apps.approvedNote': '(the 已通过 tag says it)',
+  'onboard.step4': '(the 提交 button needs no step)',
+  'earnings.frozenPart': '(hold state lives in the summary and the ledger)',
+  'earnings.availablePart': '(hold state lives in the summary and the ledger)'
 }
 
 /**
