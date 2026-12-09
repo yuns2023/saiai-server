@@ -5,13 +5,16 @@ import { useI18n } from 'vue-i18n'
 import AuthFrame from '@/components/AuthFrame.vue'
 import TurnstileBox from '@/components/TurnstileBox.vue'
 import SocialSignIn from '@/components/SocialSignIn.vue'
+import CommunityLink from '@/components/CommunityLink.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { needs2FA } from '@/api'
 import { errorMessage, errorReason, isRejected, unknownOutcomeMessage } from '@/api/client'
 import { postLoginTarget } from '@/lib/redirect'
+import { useAdminContact } from '@/lib/contact'
 
 const { t } = useI18n()
+const needsAdmin = useAdminContact()
 const auth = useAuthStore()
 const app = useAppStore()
 const route = useRoute()
@@ -108,7 +111,7 @@ async function submitCode(): Promise<void> {
         <input v-model="password" class="field mt-1" type="password" autocomplete="current-password" required />
       </label>
       <TurnstileBox v-if="turnstileKey" ref="turnstile" :site-key="turnstileKey" @verify="turnstileToken = $event" @expire="turnstileToken = ''" />
-      <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}</p>
+      <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}<CommunityLink v-if="needsAdmin(error)" kind="admin" /></p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || !email || !password">
         {{ busy ? t('auth.signingIn') : t('auth.signIn') }}
       </button>
@@ -119,7 +122,7 @@ async function submitCode(): Promise<void> {
         <span class="label">{{ t('auth.twoFactorCode') }}</span>
         <input v-model="code" class="field num mt-1 tracking-[0.3em]" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus />
       </label>
-      <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}</p>
+      <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}<CommunityLink v-if="needsAdmin(error)" kind="admin" /></p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || code.trim().length < 6">{{ t('auth.verify') }}</button>
       <button type="button" class="btn btn-quiet w-full" @click="tempToken = ''; code = ''">{{ t('common.back') }}</button>
     </form>

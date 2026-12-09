@@ -78,7 +78,6 @@ async function confirmCancel(): Promise<void> {
             {{ t('onboard.apps.rejectReason', { reason: a.reject_reason }) }}
           </p>
           <p v-else-if="a.status === 'approved'" class="mt-2 text-sm text-ink-2">{{ t('onboard.apps.approvedNote') }}</p>
-          <p v-else-if="a.status === 'pending'" class="mt-2 text-sm text-ink-2">{{ t('onboard.apps.pendingNote') }}</p>
           <p v-else-if="a.status === 'expired'" class="mt-2 text-sm text-ink-2">{{ t('onboard.apps.expiredNote') }}</p>
         </div>
         <button

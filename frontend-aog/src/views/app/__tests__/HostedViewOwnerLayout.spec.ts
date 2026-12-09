@@ -576,7 +576,7 @@ describe('HostedView owner layout', () => {
       const block = w.get('[data-testid=market-12]')
       expect(block.get('[data-testid=market-state]').text()).toBe('Shared')
       expect(block.get('[data-testid=market-self-use]').text()).toBe('Self-use')
-      expect(block.get('[data-testid=market-ask-current]').text()).toContain('Your price 0.04× standard price')
+      expect(block.get('[data-testid=market-ask-current]').text()).toContain('Your price 4% of the official price')
       expect(block.get('[data-testid=market-ask-current-range]').text()).toContain('price range 0.03–0.30, steps of 0.01')
       // The earnings line on top: available and on hold, never 0 for an unknown.
       expect(w.get('[data-testid=hosted-earnings-available]').text()).toBe('$23.40')

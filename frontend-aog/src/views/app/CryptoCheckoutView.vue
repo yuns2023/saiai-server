@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
+import CommunityLink from '@/components/CommunityLink.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import Icon from '@/components/Icon.vue'
 import SealStamp from '@/components/SealStamp.vue'
@@ -276,7 +277,7 @@ onUnmounted(() => {
       </p>
 
       <p v-if="!addressOk" class="mt-8 rounded border border-seal/40 bg-seal-wash px-3 py-2 text-sm text-seal" role="alert" data-testid="crypto-no-address">
-        {{ t('crypto.noAddress') }}
+        {{ t('crypto.noAddress') }}<CommunityLink kind="admin" />
       </p>
 
       <!-- Where to send -->
@@ -306,7 +307,6 @@ onUnmounted(() => {
           <h3 class="mt-6 text-sm font-medium">{{ t('crypto.noteTitle') }}</h3>
           <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-2">
             <li>{{ t('crypto.notePartial') }}</li>
-            <li>{{ t('crypto.noteChain') }}</li>
             <li>{{ t('crypto.noteExchange') }}</li>
             <li>
               {{ net ? t('crypto.noteFinality', { network: networkLabel, n: net.finality_hint_minutes }) : t('crypto.noteFinalityGeneric') }}

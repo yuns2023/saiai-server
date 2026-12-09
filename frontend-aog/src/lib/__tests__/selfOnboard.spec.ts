@@ -133,7 +133,7 @@ describe('error codes', () => {
       expect(zh.onboard.errors[code], code).toBeTruthy()
       expect(en.onboard.errors[code], code).toBeTruthy()
     }
-    expect(zh.onboard.errors.SELF_ONBOARD_ALREADY_HOSTED).toBe('该 Claude 号已在托管中或审核中，请联系管理员。')
+    expect(zh.onboard.errors.SELF_ONBOARD_ALREADY_HOSTED).toBe('这个 Claude 号已在托管中或审核中。')
     expect(onboardErrorKey({ status: 0, code: 'NETWORK' })).toBe('network')
     expect(onboardErrorKey({ status: 429 })).toBe('SELF_ONBOARD_RATE_LIMITED')
     expect(onboardErrorKey({ status: 500, message: 'upstream said something' })).toBe('generic')

@@ -177,9 +177,9 @@ describe('StatusView', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(chips(w)).toHaveLength(4)
     const stale = w.find('[data-test="stale"]').text()
-    expect(stale).toMatch(/^Refresh failed — last checked .*\.$/)
+    expect(stale).toMatch(/^Refresh failed; last checked .*\.$/)
     // Same snapshot time as before (only the relative part ages).
-    const abs = (s: string) => s.replace(/^(Checked at|Refresh failed — last checked) /, '').replace(/ \(.*$/, '')
+    const abs = (s: string) => s.replace(/^(Checked at|Refresh failed; last checked) /, '').replace(/ \(.*$/, '')
     expect(abs(stale)).toBe(abs(before))
     expect(stale).toContain('4 min ago')
     // No current-looking (green) state survives a failed refresh.
@@ -278,7 +278,7 @@ describe('StatusView', () => {
         vi.advanceTimersByTime(60_000)
         await flushPromises()
       }
-      expect(w.find('[data-test="stale"]').text()).toMatch(/^This check is out of date — last checked .*1[01] min ago/)
+      expect(w.find('[data-test="stale"]').text()).toMatch(/^This check is out of date; last checked .*1[01] min ago/)
       expect(w.find('[data-test="checked"]').exists()).toBe(false)
       for (const c of w.findAll('[data-test="chip"]')) {
         expect(c.classes()).not.toContain('tag-ok')

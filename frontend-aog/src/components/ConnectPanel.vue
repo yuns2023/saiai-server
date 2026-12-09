@@ -7,6 +7,7 @@ import { errorMessage, isRejected, rateLimitText, unknownOutcomeMessage, type Ap
 import { intlLocale } from '@/i18n'
 import { money } from '@/lib/format'
 import { zeroBalanceHint } from '@/lib/wallet'
+import { useAdminContact } from '@/lib/contact'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -18,6 +19,7 @@ import {
   type InstallCodeKind,
   type Shell
 } from '@/lib/connect'
+import CommunityLink from './CommunityLink.vue'
 import CopyButton from './CopyButton.vue'
 
 /**
@@ -48,6 +50,7 @@ const props = withDefaults(
   }
 )
 const { t } = useI18n()
+const needsAdmin = useAdminContact()
 const app = useAppStore()
 const auth = useAuthStore()
 
@@ -342,7 +345,7 @@ async function generate(): Promise<void> {
           {{ current?.loading ? t('connect.codeGenerating') : current?.code ? t('connect.codeRegenerate') : t('connect.codeGenerate') }}
         </button>
       </div>
-      <p v-if="current?.error" class="mt-2 text-sm text-seal" role="alert" data-testid="connect-code-error">{{ current.error }}</p>
+      <p v-if="current?.error" class="mt-2 text-sm text-seal" role="alert" data-testid="connect-code-error">{{ current.error }}<CommunityLink v-if="needsAdmin(current.error)" kind="admin" /></p>
 
       <!-- The "Key 已创建" line above already says to run claude. -->
       <p v-if="!justCreated" class="mt-3 text-sm text-ink" data-testid="connect-after-install">{{ t('connect.afterInstall') }}</p>
@@ -369,7 +372,8 @@ async function generate(): Promise<void> {
     </div>
 
     <p v-if="!snippet.command && CLIENT.oneLineInstall" class="text-sm text-ink-2" data-testid="connect-no-oneline">
-      {{ snippet.badBaseUrl ? t('connect.badBaseUrl') : t('connect.noOneLine', { client: CLIENT.displayName }) }}
+      <template v-if="snippet.badBaseUrl">{{ t('connect.badBaseUrl') }}<CommunityLink kind="admin" /></template>
+      <template v-else>{{ t('connect.noOneLine', { client: CLIENT.displayName }) }}</template>
     </p>
 
   </div>

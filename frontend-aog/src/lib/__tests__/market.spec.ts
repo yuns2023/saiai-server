@@ -46,9 +46,12 @@ function view(over: Partial<OwnerMarketView> = {}): OwnerMarketView {
 
 describe('market reasons', () => {
   it('maps every documented reason to its own text and anything else to the generic one', () => {
+    // Settings only an administrator can change share one text (it sends the owner to an administrator).
+    const settings = ['protection_invalid', 'not_setup_token', 'not_carpool', 'unlimited_devices', 'max_sessions_enabled']
     for (const r of KNOWN_REASONS) {
-      expect(reasonKey(r)).toBe(`market.reason_${r}`)
-      expect((zh.market as Record<string, unknown>)[`reason_${r}`]).toBeTypeOf('string')
+      const key = settings.includes(r) ? 'market.reason_settings' : `market.reason_${r}`
+      expect(reasonKey(r)).toBe(key)
+      expect((zh.market as Record<string, unknown>)[key.slice('market.'.length)]).toBeTypeOf('string')
     }
     expect(reasonKey('needs_warmup_sample')).toBe('market.reason_other')
     expect(reasonKey('')).toBe('market.reason_other')

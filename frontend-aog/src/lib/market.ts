@@ -38,9 +38,21 @@ export const KNOWN_REASONS = [
   'account_inactive'
 ] as const
 
+/**
+ * Account settings only an administrator can change (and owners never see the details of): one text that sends
+ * the owner to an administrator.
+ */
+const SETTINGS_REASONS: readonly string[] = ['protection_invalid', 'not_setup_token', 'not_carpool', 'unlimited_devices', 'max_sessions_enabled']
+
 /** i18n key for a reason code; unknown codes get the generic text (never the raw code alone). */
 export function reasonKey(code: string): string {
+  if (SETTINGS_REASONS.includes(code)) return 'market.reason_settings'
   return (KNOWN_REASONS as readonly string[]).includes(code) ? `market.reason_${code}` : 'market.reason_other'
+}
+
+/** An owner's sell price as a percent of the official price ("0.14" → "14%"); the plain price when unreadable. */
+export function askPercent(ask: string | null | undefined): string {
+  return listPercent(ask, { allowZero: true }) ?? priceText(ask)
 }
 
 export function shareState(v: OwnerMarketView): ShareState {

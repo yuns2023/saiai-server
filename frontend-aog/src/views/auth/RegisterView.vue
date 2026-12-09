@@ -12,8 +12,10 @@ import { useAppStore } from '@/stores/app'
 import { authApi } from '@/api'
 import { errorReason, isRejected, writeErrorMessage } from '@/api/client'
 import { postLoginTarget } from '@/lib/redirect'
+import { useAdminContact } from '@/lib/contact'
 
 const { t } = useI18n()
+const needsAdmin = useAdminContact()
 const auth = useAuthStore()
 const app = useAppStore()
 const route = useRoute()
@@ -142,7 +144,7 @@ async function submit(): Promise<void> {
 
 <template>
   <AuthFrame :title="t('auth.register')">
-    <p v-if="!enabled" class="text-sm text-ink-2">{{ t('auth.registerClosed') }}</p>
+    <p v-if="!enabled" class="text-sm text-ink-2">{{ t('auth.registerClosed') }}<CommunityLink kind="admin" /></p>
 
     <form v-else class="space-y-4" novalidate @submit.prevent="submit">
       <!-- First: it is the gate, so a visitor without one finds out before filling in the rest. -->
@@ -228,7 +230,7 @@ async function submit(): Promise<void> {
       </label>
 
       <TurnstileBox v-if="turnstileKey" ref="turnstile" :site-key="turnstileKey" @verify="turnstileToken = $event" @expire="turnstileToken = ''" />
-      <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}</p>
+      <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}<CommunityLink v-if="needsAdmin(error)" kind="admin" /></p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || !ready">
         {{ busy ? t('auth.creating') : t('auth.createAccount') }}
       </button>

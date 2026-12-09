@@ -1,6 +1,6 @@
 import type { HostedUsageSummary, OwnedAccount, PlanKind } from '@/api/hosted'
 import { isZeroDecimal, parseDecimal, rate, sumDecimals } from './format'
-import { fromUnits, groupAskRange, isAskGroup, priceText, rateUnits } from './market'
+import { fromUnits, groupAskRange, isAskGroup, listPercent, rateUnits } from './market'
 
 /**
  * Date range for the hosted-account usage API: local calendar days in the UI,
@@ -95,13 +95,16 @@ export function groupLabel(g: { name?: string; hosted_usage_enabled?: boolean } 
 
 /**
  * What a group costs, for key lists and pickers: "×0.8", the hosting fee / "not charged" for hosted
- * groups, or the sellers' price range of a free-price (ask) tier: there the price is the seller's, so
- * neither the group rate nor a user override applies.
+ * groups, or the sellers' price range of a free-price (ask) tier as percents of the official price
+ * ("号主定价：官方价的 3%–30%"): there the price is the seller's, so neither the group rate nor a user
+ * override applies.
  */
 export function groupRateText(g: RatedGroup, overrides: Record<number, number>, t: Translate): string {
   if (isAskGroup(g)) {
     const r = groupAskRange(g)
-    return r ? t('keys.market.askGroupRate', { min: priceText(r.min), max: priceText(r.max) }) : t('keys.market.askGroupRateNoRange', {})
+    const lo = r && listPercent(r.min)
+    const hi = r && listPercent(r.max)
+    return lo && hi ? t('keys.market.askGroupRate', { min: lo, max: hi }) : t('keys.market.askGroupRateNoRange', {})
   }
   const r = groupRate(g, overrides)
   if (!isHostedGroup(g)) return rate(r)

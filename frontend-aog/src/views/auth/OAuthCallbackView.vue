@@ -3,14 +3,17 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AuthFrame from '@/components/AuthFrame.vue'
+import CommunityLink from '@/components/CommunityLink.vue'
 import InviteHint from '@/components/InviteHint.vue'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage, isRejected, unknownOutcomeMessage } from '@/api/client'
 import { postLoginTarget } from '@/lib/redirect'
+import { useAdminContact } from '@/lib/contact'
 import { isSocialProvider, outcomeFromExchange, parseOAuthFragment, takeOAuthFragment, type OAuthCallbackResult } from '@/lib/oauth'
 import { authApi } from '@/api'
 
 const { t, te } = useI18n()
+const needsAdmin = useAdminContact()
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
@@ -184,7 +187,7 @@ async function submitInvite(): Promise<void> {
       <p class="text-xs text-ink-3">{{ t('auth.oauthInviteExpiry') }}</p>
     </form>
 
-    <p v-else class="text-sm text-seal" role="alert">{{ errorText }}</p>
+    <p v-else class="text-sm text-seal" role="alert">{{ errorText }}<CommunityLink v-if="needsAdmin(errorText)" kind="admin" /></p>
 
     <p v-if="stage !== 'working'" class="mt-6 border-t border-rule-soft pt-4 text-sm text-ink-2">
       <RouterLink to="/login">{{ t('auth.backToSignIn') }}</RouterLink>

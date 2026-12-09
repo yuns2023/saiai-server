@@ -49,7 +49,7 @@ describe('FaqView', () => {
   it('states that earnings can be withdrawn as USDT on Solana, with the minimum from the single source', () => {
     const en = mountFaq().find('main').text()
     expect(en).toContain(`withdraw them to your own wallet`)
-    expect(en).toContain(`USDT on Solana only, at least $${PAYOUT_MIN_USD} per payout`)
+    expect(en).toContain(`USDT on Solana only, at least $${PAYOUT_MIN_USD} per withdrawal`)
     i18n.global.locale.value = 'zh'
     const zh = mountFaq().find('main').text()
     expect(zh).toContain(`提现到你自己的钱包`)

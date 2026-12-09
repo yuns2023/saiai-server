@@ -25,7 +25,9 @@ import { useI18n } from 'vue-i18n'
 import { hostedApi, type HostedApplication, type PlanKind, type SelfOnboardAuthUrl, type SelfOnboardConfig } from '@/api'
 import { PLAN_KINDS, planKindName } from '@/lib/hosted'
 import { useHostedStore } from '@/stores/hosted'
+import CommunityLink from './CommunityLink.vue'
 import CopyButton from './CopyButton.vue'
+import { useAdminContact } from '@/lib/contact'
 import {
   checkDisplayName,
   checkProxy,
@@ -49,6 +51,7 @@ import {
 const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean }>()
 const emit = defineEmits<{ submitted: [app: HostedApplication]; pendingLimit: []; refresh: [] }>()
 const { t, te } = useI18n()
+const needsAdmin = useAdminContact()
 const hosted = useHostedStore()
 
 /* ---------- Step 0: the risk, acknowledged before anything is created ---------- */
@@ -477,9 +480,9 @@ onUnmounted(() => {
               <span v-if="!linkLive && !error" class="text-xs text-ink-3">{{ t('onboard.codeNeedsLink') }}</span>
             </div>
             <p v-if="error" class="mt-3 text-sm text-seal" role="alert" data-testid="onboard-error">
-              {{ error }}<template v-if="newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
+              {{ error }}<CommunityLink v-if="needsAdmin(error)" kind="admin" /><template v-if="newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
               <span v-if="correlationId" class="mt-1 block text-xs text-ink-3" data-testid="onboard-correlation">
-                {{ t('onboard.correlation') }} <span class="font-mono select-all">{{ correlationId }}</span>
+                <CommunityLink kind="correlation" /> <span class="font-mono select-all">{{ correlationId }}</span>
               </span>
             </p>
             <p v-else-if="done" class="mt-3 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">

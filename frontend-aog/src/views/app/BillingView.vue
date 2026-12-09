@@ -37,8 +37,10 @@ import { currency, dateOnly, dateTime, money } from '@/lib/format'
 import { compareDecimal, normaliseAmount, usd } from '@/lib/decimal'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { useAdminContact } from '@/lib/contact'
 
 const { t } = useI18n()
+const needsAdmin = useAdminContact()
 const app = useAppStore()
 const auth = useAuthStore()
 const route = useRoute()
@@ -714,7 +716,7 @@ const purchaseBlocker = computed(() => {
   if (c.remaining_count_24h <= 0) return t('purchase.noCount')
   if (compareDecimal(v, c.remaining_amount_24h.toFixed(2)) > 0) return t('purchase.overRemaining')
   const balance = auth.user?.balance
-  if (balance != null && Number(v) - balance > 1e-9) return t('purchase.overBalance')
+  if (balance != null && Number(v) - balance > 1e-9) return t('purchase.err_balance')
   return ''
 })
 const balanceAfter = computed(() => {
@@ -1160,7 +1162,7 @@ onUnmounted(() => {
                   <button v-if="order.status === 'PENDING'" type="button" class="btn btn-quiet" @click="cancelOrder">{{ t('billing.cancelOrder') }}</button>
                 </div>
               </div>
-              <p v-else-if="order.status === 'FAILED'" class="mt-3 text-sm text-seal">{{ t('billing.fulfilFailed') }}</p>
+              <p v-else-if="order.status === 'FAILED'" class="mt-3 text-sm text-seal">{{ t('billing.fulfilFailed') }}<CommunityLink kind="admin" /></p>
             </div>
           </template>
 
@@ -1245,7 +1247,7 @@ onUnmounted(() => {
               >
                 {{ cryptoCreating ? t('crypto.creating') : t('crypto.submit') }}
               </button>
-              <p v-if="cryptoError" class="mt-2 text-sm text-seal" role="alert">{{ cryptoError }}</p>
+              <p v-if="cryptoError" class="mt-2 text-sm text-seal" role="alert">{{ cryptoError }}<CommunityLink v-if="needsAdmin(cryptoError)" kind="admin" /></p>
               <div v-if="cryptoUnknown" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-unknown">
                 <p data-testid="crypto-unknown-text">
                   {{
@@ -1352,7 +1354,7 @@ onUnmounted(() => {
               <p class="mt-2 text-xs text-ink-3">{{ t('purchase.doneNote') }}</p>
             </template>
             <p v-else class="mt-2 text-sm" :class="bought.status === 'unknown' ? 'text-warn' : 'text-ink-2'" data-testid="purchase-done-state">
-              {{ boughtStateText(bought) }}
+              {{ boughtStateText(bought) }}<CommunityLink v-if="needsAdmin(boughtStateText(bought))" kind="admin" />
             </p>
             <button type="button" class="btn btn-quiet btn-sm mt-1 -ml-2" @click="hideBought">{{ t('purchase.doneHide') }}</button>
           </div>
@@ -1479,7 +1481,7 @@ onUnmounted(() => {
                   <span class="tag" :class="purchaseTag(p)">{{ t(`purchase.status_${p.status}`) }}</span>
                   <span v-if="p.status === 'used' && p.used_at" class="num mt-1 block whitespace-nowrap text-xs text-ink-3">{{ t('purchase.usedAt', { time: dateTime(p.used_at, intlLocale()) }) }}</span>
                   <span v-else-if="p.status === 'revoked' && p.revoked_at" class="num mt-1 block whitespace-nowrap text-xs text-ink-3">{{ t('purchase.revokedAt', { time: dateTime(p.revoked_at, intlLocale()) }) }}</span>
-                  <span v-else-if="p.status === 'unknown'" class="mt-1 block text-xs text-warn">{{ t('purchase.unknownHint') }}</span>
+                  <span v-else-if="p.status === 'unknown'" class="mt-1 block text-xs text-warn">{{ t('purchase.unknownHint') }}<CommunityLink kind="admin" /></span>
                 </td>
                 <td class="amount num">{{ money(p.amount) }}</td>
                 <td class="amount">

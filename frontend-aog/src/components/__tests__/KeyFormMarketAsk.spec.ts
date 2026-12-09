@@ -117,8 +117,8 @@ describe('KeysView 最高价 presence on save', () => {
 
   it('lists the 最高价 of a key on an ask tier (or that it has none)', async () => {
     const w = await mountKeys([key(), key({ id: 10, market_max_rate: null }), key({ id: 11, group_id: 2, group: normal })])
-    expect(w.findAll('[data-testid=key-group-rate]').map((x) => x.text())).toEqual(['标准价 0.20–0.60 倍', '标准价 0.20–0.60 倍', '×0.8'])
-    expect(w.findAll('[data-testid=key-cap-shown]').map((x) => x.text())).toEqual(['最高价 0.40 倍', '未设最高价'])
+    expect(w.findAll('[data-testid=key-group-rate]').map((x) => x.text())).toEqual(['号主定价：官方价的 20%–60%', '号主定价：官方价的 20%–60%', '×0.8'])
+    expect(w.findAll('[data-testid=key-cap-shown]').map((x) => x.text())).toEqual(['最高价：官方价的 40%', '未设最高价'])
   })
 
   it('create sends market_max_rate; an unchanged cap is omitted on update (keep), a changed one is sent', async () => {
@@ -157,7 +157,7 @@ describe('KeysView 最高价 presence on save', () => {
 
   it('a 最高价 below the tier minimum is flagged in the list; a refused status change gets the plain text', async () => {
     const w = await mountKeys([key({ market_max_rate: '0.1500' })])
-    expect(w.get('[data-testid=key-cap-shown]').text()).toBe('最高价 0.15 倍过低（最低 0.20 倍），请调高')
+    expect(w.get('[data-testid=key-cap-shown]').text()).toBe('最高价（官方价的 15%）低于本套餐最低定价（官方价的 20%），请调高')
     const notify = vi.spyOn(useAppStore(), 'notify')
     api.update.mockRejectedValueOnce({ status: 400, reason: 'MARKET_CAP_BELOW_MIN', message: 'x', metadata: { min: '0.2000' } })
     await (await menuItem(w, '停用')).trigger('click')

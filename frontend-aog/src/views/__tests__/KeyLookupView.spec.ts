@@ -6,10 +6,10 @@ import KeyLookupView from '../KeyLookupView.vue'
 
 const fetchMock = vi.fn()
 
-async function lookup(body: Record<string, unknown>) {
+async function lookup(body: Record<string, unknown>, locale: 'zh' | 'en' = 'zh') {
   fetchMock.mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve(body) })
   setActivePinia(createPinia())
-  i18n.global.locale.value = 'zh'
+  i18n.global.locale.value = locale
   const w = mount(KeyLookupView, { global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub } } })
   await w.find('input').setValue('sk-test')
   await w.find('form').trigger('submit')
@@ -64,7 +64,7 @@ describe('KeyLookupView hosted keys', () => {
       quota: { limit: 10, used: 4, remaining: 6 },
       usage
     })
-    expect(w.text()).toContain('Key 剩余额度')
+    expect(w.text()).toContain('总额度剩余')
     expect(w.find('[data-testid=lookup-remaining]').text()).toBe('$6.00')
     expect(w.find('[data-testid=lookup-plan]').text()).toBe('自有账号托管 · 不扣费')
   })
@@ -99,5 +99,22 @@ describe('KeyLookupView hosted keys', () => {
     expect(w.find('[data-testid=lookup-remaining]').text()).toBe('$3.00')
     expect(w.find('[data-testid=lookup-hosted-standard]').exists()).toBe(false)
     expect(w.text()).not.toContain('托管')
+  })
+
+  // The server's planName is a fixed Chinese label for wallet and hosted keys; English says it in English.
+  it('names the plan in the page language; a subscription keeps its own name; unknown shapes fall back to the server text', async () => {
+    const wallet = { isValid: true, status: 'active', mode: 'unrestricted', billing_mode: 'balance', planName: '钱包余额', billing: { type: 'wallet', available: true, balance_visible: true, balance: 3 }, usage }
+    expect((await lookup(wallet, 'en')).get('[data-testid=lookup-plan]').text()).toBe('Wallet balance')
+    expect((await lookup(wallet, 'zh')).get('[data-testid=lookup-plan]').text()).toBe('钱包余额')
+    const hostedNoFee = { isValid: true, status: 'active', mode: 'unrestricted', billing_mode: 'balance', planName: '自有账号托管', usage_basis: 'standard_reference', billing: { type: 'wallet', available: true, balance_visible: true, balance: 3 }, usage }
+    expect((await lookup(hostedNoFee, 'en')).get('[data-testid=lookup-plan]').text()).toBe('Own-account hosting')
+    const charged = { ...hostedNoFee, hosted_fee_rate: 1.2 }
+    const en = await lookup(charged, 'en')
+    expect(en.get('[data-testid=lookup-plan]').text()).toBe('Own-account hosting · fee 1.2× standard price')
+    expect(en.find('main').text()).not.toMatch(/[\u4e00-\u9fff]/)
+    const sub = { isValid: true, status: 'active', mode: 'unrestricted', billing_mode: 'subscription', planName: 'Team Max', billing: { type: 'subscription', plan_name: 'Team Max', available: true }, usage }
+    expect((await lookup(sub, 'en')).get('[data-testid=lookup-plan]').text()).toBe('Team Max')
+    const unknown = { isValid: true, status: 'active', mode: 'unrestricted', planName: 'Legacy plan', usage }
+    expect((await lookup(unknown, 'en')).get('[data-testid=lookup-plan]').text()).toBe('Legacy plan')
   })
 })

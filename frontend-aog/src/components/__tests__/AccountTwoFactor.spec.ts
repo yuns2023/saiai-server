@@ -58,13 +58,13 @@ describe('AccountTwoFactor', () => {
   it('rejects an out-of-range enabled_at as a failed read', async () => {
     api.status.mockResolvedValue({ enabled: true, enabled_at: 1e20, feature_enabled: true })
     const w = await mountCard()
-    expect(w.text()).toContain('Could not load the two-factor status.')
+    expect(w.text()).toContain('Could not load the two-step verification status.')
   })
 
   it('treats a malformed status as a failed read with a retry', async () => {
     api.status.mockResolvedValueOnce({ enabled: 'yes', feature_enabled: true }).mockResolvedValueOnce(off)
     const w = await mountCard()
-    expect(w.text()).toContain('Could not load the two-factor status.')
+    expect(w.text()).toContain('Could not load the two-step verification status.')
     await button(w, 'Retry').trigger('click')
     await flushPromises()
     expect(w.get('[data-testid=totp-state]').text()).toBe('Off')

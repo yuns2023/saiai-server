@@ -252,7 +252,7 @@ describe('OverviewView account service lines', () => {
         owned: [shared(8), shared(9, { last_7d: sum('0.5') }), account({ account_id: 3, current: false, status: null, market_status: null, last_7d: sum('-0.25') })]
       })
       expect(w.get('[data-testid=overview-hosted-counts]').text()).toBe('共享中 2 · 自用 0')
-      expect(w.get('[data-testid=overview-hosted-earning]').text()).toBe('我的号近 7 天出售收益（含冲正） $1.50')
+      expect(w.get('[data-testid=overview-hosted-earning]').text()).toBe('我的号近 7 天出售收益（含扣回） $1.50')
       expect(w.get('[data-testid=overview-all-shared]').text()).toBe('你名下的 2 个托管号都在共享中')
       expect(links(w, 'overview-hosted')).toEqual([{ path: '/hosted', query: { tab: 'accounts' } }])
     })
@@ -275,7 +275,7 @@ describe('OverviewView account service lines', () => {
 
     it('an account without the earning, or a failed list read, shows — (never $0.00)', async () => {
       const w = await mountOverview({ inviteSetting: false, owned: [shared(8), shared(9, { last_7d: sum() })] })
-      expect(w.get('[data-testid=overview-hosted-earning]').text()).toBe('我的号近 7 天出售收益（含冲正） —')
+      expect(w.get('[data-testid=overview-hosted-earning]').text()).toBe('我的号近 7 天出售收益（含扣回） —')
       w.unmount()
       const f = await mountOverview({ inviteSetting: false, owned: [shared(8)] })
       useHostedStore().failed = true
@@ -288,7 +288,7 @@ describe('OverviewView account service lines', () => {
       const w = await mountOverview({ inviteSetting: false, owned: [account(), account({ account_id: 13 })] })
       expect(w.get('[data-testid=overview-hosted]').text()).not.toContain('当前')
       expect(w.find('[data-testid=overview-hosted-counts]').exists()).toBe(false)
-      expect(w.get('[data-testid=overview-hosted-earning]').text()).toBe('我的号近 7 天出售收益（含冲正） —')
+      expect(w.get('[data-testid=overview-hosted-earning]').text()).toBe('我的号近 7 天出售收益（含扣回） —')
       expect(w.find('[data-testid=overview-all-shared]').exists()).toBe(false)
     })
 

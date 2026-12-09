@@ -4,6 +4,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import { safeCommunityUrl, useAppStore } from '@/stores/app'
 import type { PublicSettings } from '@/types'
+import { defineComponent, h } from 'vue'
+import { useAdminContact } from '@/lib/contact'
 import CommunityLink from '../CommunityLink.vue'
 import PublicLayout from '../PublicLayout.vue'
 // Shared with the backend test of service.NormalizeCommunityURL: both sides give the same answers.
@@ -79,6 +81,67 @@ describe('community link', () => {
         expect(a.classes('community-link'), `${kind} styled`).toBe(kind !== 'link')
         expect(a.find('svg[aria-hidden="true"]').exists(), `${kind} icon`).toBe(kind !== 'link')
       }
+    }
+  })
+
+  it('admin and correlation never render empty: the group link when set, else the site contact, else a plain line', () => {
+    const want = {
+      admin: {
+        link: ['Ask an administrator in our Telegram group.', '到 Telegram 群找管理员。'],
+        contact: ['Contact the site administrator (help@example.com).', '请联系站点管理员（help@example.com）。'],
+        none: ['Contact the site administrator.', '请联系站点管理员。']
+      },
+      correlation: {
+        link: ['When you ask an administrator in our Telegram group, quote this reference:', '到 Telegram 群找管理员时，报这个编号：'],
+        contact: ['When you contact the site administrator (help@example.com), quote this reference:', '联系站点管理员（help@example.com）时，报这个编号：'],
+        none: ['When you contact the site administrator, quote this reference:', '联系站点管理员时，报这个编号：']
+      }
+    } as const
+    for (const [kind, cases] of Object.entries(want) as ['admin' | 'correlation', (typeof want)['admin']][]) {
+      for (const [i, locale] of (['en', 'zh'] as const).entries()) {
+        i18n.global.locale.value = locale
+        const on = mount(CommunityLink, { props: { kind }, global: { plugins: [withSettings({ community_url: URL_OK, contact_info: 'help@example.com' }), i18n] } })
+        expect(on.text(), `${kind} ${locale} link`).toBe(cases.link[i])
+        expect(on.get('a').attributes('href')).toBe(URL_OK)
+        expect(on.get('a').attributes('rel')).toBe('noopener noreferrer')
+        // Without a usable group link: the public contact when there is one, never an anchor.
+        for (const bad of UNSAFE.slice(0, 6)) {
+          const off = mount(CommunityLink, { props: { kind }, global: { plugins: [withSettings({ community_url: bad as string, contact_info: ' help@example.com ' }), i18n] } })
+          expect(off.find('a').exists(), `${kind} ${locale} ${String(bad)}`).toBe(false)
+          expect(off.text(), `${kind} ${locale} contact`).toBe(cases.contact[i])
+        }
+        for (const settings of [{}, { contact_info: '   ' }, null]) {
+          const bare = mount(CommunityLink, { props: { kind }, global: { plugins: [withSettings(settings as Partial<PublicSettings> | null), i18n] } })
+          expect(bare.find('a').exists()).toBe(false)
+          expect(bare.text(), `${kind} ${locale} none`).toBe(cases.none[i])
+        }
+      }
+    }
+  })
+
+  it('admin follows the sentence it ends without a gap in Chinese and with one space in English', () => {
+    for (const [locale, text] of [['zh', '本站暂未开放注册。到 Telegram 群找管理员。'], ['en', 'Sign-up is closed on this site. Ask an administrator in our Telegram group.']] as const) {
+      i18n.global.locale.value = locale
+      const Host = defineComponent({ setup: () => () => h('p', [i18n.global.t('auth.registerClosed'), h(CommunityLink, { kind: 'admin' })]) })
+      const w = mount(Host, { global: { plugins: [withSettings({ community_url: URL_OK }), i18n] } })
+      expect(w.element.textContent, locale).toBe(text)
+    }
+  })
+
+  it('useAdminContact: true for the admin-only messages (also after a prefix), false for others and empty', () => {
+    for (const locale of ['zh', 'en'] as const) {
+      i18n.global.locale.value = locale
+      let needs: ReturnType<typeof useAdminContact> = () => false
+      mount(defineComponent({ setup: () => { needs = useAdminContact(); return () => h('i') } }), { global: { plugins: [i18n] } })
+      const t = i18n.global.t
+      expect(needs(t('keys.noGroups')), locale).toBe(true)
+      expect(needs(t('market.errors.MARKET_INVALID_PARAMS'))).toBe(true)
+      expect(needs(t('market.errors.MARKET_ACCOUNT_NOT_ELIGIBLE') + t('market.reasonSep') + t('market.reason_settings'))).toBe(true)
+      expect(needs(t('purchase.unknownHint'))).toBe(true)
+      expect(needs(t('market.errors.generic'))).toBe(false)
+      expect(needs(t('market.errors.MARKET_ACCOUNT_NOT_ELIGIBLE') + t('market.reasonSep') + t('market.reason_proxy_unavailable'))).toBe(false)
+      expect(needs('')).toBe(false)
+      expect(needs(null)).toBe(false)
     }
   })
 

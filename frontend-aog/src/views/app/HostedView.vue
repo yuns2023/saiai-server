@@ -62,8 +62,8 @@ const listFailed = ref(false)
 
 const sections = computed(() =>
   [
-    { id: 'current', title: t('hosted.current'), lead: '', items: hosted.accounts.filter((a) => a.current) },
-    { id: 'history', title: t('hosted.history'), lead: t('hosted.historyLead'), items: hosted.accounts.filter((a) => !a.current) }
+    { id: 'current', title: t('hosted.current'), items: hosted.accounts.filter((a) => a.current) },
+    { id: 'history', title: t('hosted.history'), items: hosted.accounts.filter((a) => !a.current) }
   ].filter((s) => s.items.length)
 )
 
@@ -628,7 +628,6 @@ onMounted(() => {
           <h2 :id="`hosted-${sec.id}-title`" class="text-md font-semibold">{{ sec.title }}</h2>
           <HostedExactToggle v-if="sec.id === sections[0]?.id" testid="accounts-exact" />
         </div>
-        <p v-if="sec.lead" class="mt-1 text-xs text-ink-3">{{ sec.lead }}</p>
         <ul class="mt-3 border-t border-rule-strong">
           <HostedAccountCard
             v-for="a in sec.items"

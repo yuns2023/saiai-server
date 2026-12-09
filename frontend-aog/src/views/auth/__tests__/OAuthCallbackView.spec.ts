@@ -144,7 +144,7 @@ describe('OAuthCallbackView', () => {
     await wrapper.find('form').trigger('submit')
     await flushPromises()
     expect(wrapper.find('form').exists()).toBe(false)
-    expect(wrapper.find('[role=alert]').text()).toBe('没有收到服务器的确认，账号可能已经创建。请重新用 GitHub 登录。')
+    expect(wrapper.find('[role=alert]').text()).toBe('没有收到服务器的确认，账户可能已经创建。请重新用 GitHub 登录。')
   })
 
   it('explains errors from the backend', async () => {
@@ -152,7 +152,7 @@ describe('OAuthCallbackView', () => {
     expect(wrapper.find('[role=alert]').text()).toContain('GitHub 账号没有已验证的主邮箱')
 
     const disabled = await mountAt('google', '#error=login_failed&error_message=USER_NOT_ACTIVE')
-    expect(disabled.wrapper.find('[role=alert]').text()).toContain('该账号已停用')
+    expect(disabled.wrapper.find('[role=alert]').text()).toContain('这个账户已停用。')
     expect(api.exchangeOAuthHandoff).not.toHaveBeenCalled()
   })
 

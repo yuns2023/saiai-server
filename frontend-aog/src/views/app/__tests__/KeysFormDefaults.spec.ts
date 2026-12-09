@@ -169,7 +169,7 @@ describe('KeysView: independent review fixes', () => {
     await retry(w)
     await flushPromises()
     form = w.findAll('form')[0]
-    expect(form.get('[data-testid=key-plan-missing]').text()).toBe('当前没有可用的套餐，请联系管理员。')
+    expect(form.get('[data-testid=key-plan-missing]').text()).toBe('当前没有可用的套餐。请联系站点管理员。')
     expect((form.get('button[type=submit]').element as HTMLButtonElement).disabled).toBe(true)
     // Retry 2: everything back.
     api.available.mockResolvedValueOnce([max])
@@ -241,7 +241,7 @@ describe('KeysView: independent review fixes', () => {
     api.available.mockResolvedValue([])
     api.list.mockResolvedValue({ items: [key()], page: 1, pages: 1, total: 1 })
     const w = await mountRaw()
-    expect(w.get('[data-testid=keys-no-groups]').text()).toBe('当前没有可用的套餐，请联系管理员。')
+    expect(w.get('[data-testid=keys-no-groups]').text()).toBe('当前没有可用的套餐。请联系站点管理员。')
     reset()
     api.available.mockResolvedValue([])
     api.list.mockResolvedValue({ items: [], page: 1, pages: 1, total: 0 })

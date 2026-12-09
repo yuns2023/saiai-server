@@ -120,7 +120,7 @@ describe('free pricing helpers (buyer side)', () => {
     expect(isAskGroup({})).toBe(false)
     expect(groupAskRange(askGroup)).toEqual(RANGE)
     expect(groupAskRange({ ...askGroup, market_pricing: 'fixed' })).toBeNull()
-    expect(groupRateText(askGroup, { 7: 0.5 }, t)).toBe('keys.market.askGroupRate:{"min":"0.20","max":"0.60"}')
+    expect(groupRateText(askGroup, { 7: 0.5 }, t)).toBe('keys.market.askGroupRate:{"min":"20%","max":"60%"}')
     expect(groupRateText({ ...askGroup, market_ask_min: null }, {}, t)).toBe('keys.market.askGroupRateNoRange:{}')
     expect(groupRateText({ id: 1, rate_multiplier: 0.8 }, {}, t)).toBe('×0.8')
   })

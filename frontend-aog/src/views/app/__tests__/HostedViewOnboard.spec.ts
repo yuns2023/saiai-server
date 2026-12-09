@@ -129,7 +129,7 @@ describe('HostedView self-onboarding', () => {
   it('switch off: no form, the old empty text', async () => {
     const w = await mountView({ config: OFF })
     expect(w.find('[data-testid=onboard]').exists()).toBe(false)
-    expect(w.get('[data-testid=hosted-empty]').text()).toContain('管理员把上游账号归属到你之后')
+    expect(w.get('[data-testid=hosted-empty]').text()).toContain('管理员把你的 Claude 号分配给你之后')
   })
 
   it('a server without self-onboarding counts as off', async () => {
@@ -242,7 +242,7 @@ describe('HostedView self-onboarding', () => {
     const dialog = document.querySelector('dialog[open]') as HTMLDialogElement
     expect(dialog.textContent).toContain('申请停止托管这个号？')
     // Says it takes the account off the platform, and that it is not "stop sharing".
-    expect(dialog.textContent).toContain('从本站平台撤走')
+    expect(dialog.textContent).toContain('从本站撤走')
     expect(dialog.textContent).toContain('切回自用')
     expect(dialog.textContent).toContain('不能撤销')
     hosted.setOwnerState.mockResolvedValueOnce({ id: 12, owner_paused: false, withdraw_requested: true })
@@ -344,7 +344,7 @@ describe('HostedView self-onboarding', () => {
     expect(hosted.submitApplication.mock.calls[0][0]).toMatchObject({ plan_kind: 'team_standard', proxy: { host: 'proxy.example.com', port: 1080 } })
     expect(w.get('[data-testid=onboard-done]').text()).toContain('已开通')
     expect(w.get('[data-testid=app-5]').text()).toContain('已通过')
-    expect(w.get('[data-testid=app-5] [data-testid=app-kind]').text()).toBe('类型: Team Standard')
+    expect(w.get('[data-testid=app-5] [data-testid=app-kind]').text()).toBe('订阅类型: Team Standard')
     // An approved application does not count towards the pending limit.
     expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(false)
 
@@ -354,7 +354,7 @@ describe('HostedView self-onboarding', () => {
     expect(hosted.listOwnedAccounts.mock.calls.length).toBeGreaterThan(reads)
     await w.get('[data-testid=hosted-tab-accounts]').trigger('click')
     await flushPromises()
-    expect(w.get('[data-testid=hosted-account-31] [data-testid=hosted-kind]').text()).toBe('账号类型：Team Standard · 按 Pro/Standard 售卖')
+    expect(w.get('[data-testid=hosted-account-31] [data-testid=hosted-kind]').text()).toBe('订阅类型：Team Standard · 按 Pro/Standard 售卖')
   })
 
   it('an unknown outcome keeps the receipt and 刷新状态 reads the applications and accounts again', async () => {
@@ -379,17 +379,17 @@ describe('HostedView self-onboarding', () => {
       apps: [application({ id: 1, plan_kind: null }), application({ id: 2, status: 'rejected' })],
       config: ON
     })
-    expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('账号类型：未标注')
-    expect(w.get('[data-testid=hosted-account-13] [data-testid=hosted-kind]').text()).toBe('账号类型：未标注')
+    expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('订阅类型：未标注')
+    expect(w.get('[data-testid=hosted-account-13] [data-testid=hosted-kind]').text()).toBe('订阅类型：未标注')
     await w.get('[data-testid=hosted-tab-add]').trigger('click')
     await flushPromises()
-    expect(w.get('[data-testid=app-1] [data-testid=app-kind]').text()).toBe('类型: 未标注')
-    expect(w.get('[data-testid=app-2] [data-testid=app-kind]').text()).toBe('类型: 未标注')
+    expect(w.get('[data-testid=app-1] [data-testid=app-kind]').text()).toBe('订阅类型: 未标注')
+    expect(w.get('[data-testid=app-2] [data-testid=app-kind]').text()).toBe('订阅类型: 未标注')
   })
 
   it('the card names the plan the listing really sells under, not one derived from the kind', async () => {
     const w = await mountView({ accounts: [account({ account_id: 12, claude_plan_kind: 'team_premium', market_plan: 'pro', market_status: 'listed' })] })
-    expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('账号类型：Team Premium · 按 Pro/Standard 售卖')
+    expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-kind]').text()).toBe('订阅类型：Team Premium · 按 Pro/Standard 售卖')
   })
 
   it('first account from the default tab: the receipt stays on screen while the page reads again', async () => {

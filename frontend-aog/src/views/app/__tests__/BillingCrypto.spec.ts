@@ -118,7 +118,7 @@ describe('BillingView stablecoin top-up', () => {
     const w = await mountView()
     const err = w.find('[data-testid=crypto-deposits-error]')
     expect(err.exists()).toBe(true)
-    expect(w.text()).not.toContain('还没有稳定币到账')
+    expect(w.text()).not.toContain('还没有到账')
     await err.find('button').trigger('click')
     await flushPromises()
     expect(w.find('[data-testid=crypto-deposits-error]').exists()).toBe(false)
@@ -175,7 +175,7 @@ describe('BillingView stablecoin top-up', () => {
     expect(form.exists()).toBe(true)
     // Native payment is off, so its "not available" line gives way to the stablecoin form.
     expect(w.text()).not.toContain('本站暂未开通在线支付')
-    expect(w.find('[data-testid=crypto-deposits-section]').text()).toContain('还没有稳定币到账')
+    expect(w.find('[data-testid=crypto-deposits-section]').text()).toContain('还没有到账')
 
     await form.findAll('button').find((b) => b.text() === 'Solana')!.trigger('click')
     await form.findAll('button').find((b) => b.text() === 'USDT')!.trigger('click')

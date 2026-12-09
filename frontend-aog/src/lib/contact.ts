@@ -1,0 +1,41 @@
+/**
+ * Messages that end where only an administrator can help. The text says the cause; the view puts the contact
+ * sentence (<CommunityLink kind="admin" />: the Telegram group when community_url is set, else the site
+ * contact) right after it. Views that show these keys as fixed text add the component directly; views that
+ * show an error string built elsewhere ask `needsAdmin(text)`.
+ */
+import { useI18n } from 'vue-i18n'
+
+export const ADMIN_CONTACT_KEYS = [
+  'auth.registerClosed',
+  'auth.resetDisabled',
+  'auth.oauthErrors.USER_NOT_ACTIVE',
+  'apiErrors.USER_NOT_ACTIVE',
+  'apiErrors.USER_INACTIVE',
+  'connect.badBaseUrl',
+  'connect.codeErrBaseUrl',
+  'keys.noGroups',
+  'market.notGranted',
+  'market.reason_settings',
+  'market.errors.MARKET_INVALID_PARAMS',
+  'payouts.errors.OWNER_PAYOUT_OWNER_DISABLED',
+  'onboard.errors.SELF_ONBOARD_IDENTITY_MISSING',
+  'onboard.errors.SELF_ONBOARD_ALREADY_HOSTED',
+  'billing.fulfilFailed',
+  'crypto.addressUnavailable',
+  'crypto.noAddress',
+  'purchase.unknownHint'
+] as const
+
+/**
+ * Whether a shown message ends with one of the admin-only messages, in the current language. Matching the
+ * end of the text also covers a reason appended to a prefix ("这个号暂时不能共享：<reason>"). A false match only
+ * adds a help link, never hides anything.
+ */
+export function useAdminContact(): (text: string | null | undefined) => boolean {
+  const { t } = useI18n()
+  return (text) => {
+    const s = typeof text === 'string' ? text.trim() : ''
+    return s !== '' && ADMIN_CONTACT_KEYS.some((k) => s.endsWith(t(k)))
+  }
+}

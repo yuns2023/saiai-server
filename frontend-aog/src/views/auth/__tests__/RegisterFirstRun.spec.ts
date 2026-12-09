@@ -195,7 +195,7 @@ describe('RegisterView fields', () => {
       await w.get('form').trigger('submit')
       await flushPromises()
       expect(w.find('[data-testid=register-invite-error]').exists(), JSON.stringify(err)).toBe(false)
-      expect(w.get('[role=alert]').text()).toBe('没有收到服务器的确认，账号可能已经注册成功。请先试着登录。')
+      expect(w.get('[role=alert]').text()).toBe('没有收到服务器的确认，账户可能已经注册成功。请先试着登录。')
       w.unmount()
     }
   })

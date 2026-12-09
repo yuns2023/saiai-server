@@ -100,12 +100,26 @@ const hostedView = computed(() => {
   return fee > 0 ? { free: false, text: t('lookup.hostedFee', { rate: feeRate(fee) }) } : { free: true, text: t('keys.hostedFree') }
 })
 
+/**
+ * The plan in the page's language. The server's planName is a fixed Chinese label for wallet keys (钱包余额)
+ * and own-account hosting (自有账号托管), so those are named from the structured fields; a subscription plan
+ * keeps its own name (the name the keys page shows too). The server's text is used only when nothing else says
+ * what the key is.
+ */
+function planLabel(r: LookupResult): string {
+  const name = typeof r.planName === 'string' ? r.planName.trim() : ''
+  if (r.billing_mode === 'subscription' || r.billing?.type === 'subscription') return name
+  if (r.usage_basis === 'standard_reference') return t('lookup.planHosted')
+  if (r.billing_mode === 'balance' || r.billing?.type === 'wallet') return t('lookup.planWallet')
+  return name
+}
+
 /** Plan line under the totals; skipped when the billing cell already says "not charged". */
 const planText = computed(() => {
   const r = result.value
   if (!r) return ''
   if (r.billing?.charge_exempt && !r.quota) return ''
-  return hostedView.value?.text ?? r.planName ?? ''
+  return hostedView.value?.text ?? planLabel(r)
 })
 
 /** Which pot the remaining number belongs to. */

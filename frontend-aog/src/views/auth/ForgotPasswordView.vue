@@ -3,11 +3,14 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AuthFrame from '@/components/AuthFrame.vue'
 import TurnstileBox from '@/components/TurnstileBox.vue'
+import CommunityLink from '@/components/CommunityLink.vue'
 import { useAppStore } from '@/stores/app'
 import { authApi } from '@/api'
 import { writeErrorMessage } from '@/api/client'
+import { useAdminContact } from '@/lib/contact'
 
 const { t } = useI18n()
+const needsAdmin = useAdminContact()
 const app = useAppStore()
 const email = ref('')
 const busy = ref(false)
@@ -38,7 +41,7 @@ async function submit(): Promise<void> {
 
 <template>
   <AuthFrame :title="t('auth.forgotTitle')" :lead="enabled && !sent ? t('auth.forgotLead') : undefined">
-    <p v-if="!enabled" class="text-sm text-ink-2">{{ t('auth.resetDisabled') }}</p>
+    <p v-if="!enabled" class="text-sm text-ink-2">{{ t('auth.resetDisabled') }}<CommunityLink kind="admin" /></p>
     <p v-else-if="sent" class="text-sm text-ink" role="status">{{ t('auth.forgotSent', { email: email.trim() }) }}</p>
     <form v-else class="space-y-4" novalidate @submit.prevent="submit">
       <label class="block">
@@ -46,7 +49,7 @@ async function submit(): Promise<void> {
         <input v-model="email" class="field mt-1" type="email" autocomplete="email" required autofocus />
       </label>
       <TurnstileBox v-if="turnstileKey" :site-key="turnstileKey" @verify="turnstileToken = $event" @expire="turnstileToken = ''" />
-      <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}</p>
+      <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}<CommunityLink v-if="needsAdmin(error)" kind="admin" /></p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || !email.trim()">{{ t('auth.sendResetLink') }}</button>
     </form>
     <p class="mt-6 border-t border-rule-soft pt-4 text-sm"><RouterLink to="/login">{{ t('auth.backToSignIn') }}</RouterLink></p>

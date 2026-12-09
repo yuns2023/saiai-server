@@ -104,7 +104,7 @@ describe('KeyForm: the default view asks only name, plan and max price', () => {
     expect((input.attributes('aria-describedby') ?? '').split(' ')).toContain(w.get('[data-testid=key-cap-error]').attributes('id'))
     await input.setValue('')
     // Plans are named with their price in plain words; no market jargon.
-    expect(w.findAll('[data-testid=key-plan-price]').map((p) => p.text())).toEqual(['Owner prices: 3%–30% of list price', 'Fixed price: 1× the standard price'])
+    expect(w.findAll('[data-testid=key-plan-price]').map((p) => p.text())).toEqual(['Owner price: 3%–30% of the official price', 'Fixed price: 1× the standard price'])
     expect(w.text()).not.toMatch(/\b(ask|tier|group|rate factor|free price)\b/i)
     // A fixed-price plan needs no max price.
     await w.get('input[type=radio][value="4"]').setValue(true)
@@ -160,7 +160,7 @@ describe('KeyForm editing', () => {
 
   it('the collapsed hint does not list expiry when editing (it cannot be changed there)', () => {
     const w = mountForm(key())
-    expect(w.text()).toContain('Spending caps, concurrency and IP lists.')
+    expect(w.text()).toContain('Spending limit, concurrency and IP lists.')
     expect(w.text()).not.toMatch(/expiry/i)
     w.unmount()
     expect(mountForm().text()).toContain('expiry')

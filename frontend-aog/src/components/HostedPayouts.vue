@@ -26,10 +26,12 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiError } from '@/api/client'
 import { PAYOUT_NETWORKS, payoutsApi, type PayoutConfig, type PayoutDestination, type PayoutRequest } from '@/api/payouts'
+import CommunityLink from '@/components/CommunityLink.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import { intlLocale } from '@/i18n'
 import { dateTime, shortTime, whenWithRelative } from '@/lib/format'
+import { useAdminContact } from '@/lib/contact'
 import { newRequestId, usdExact } from '@/lib/market'
 import {
   canCancel,
@@ -60,6 +62,7 @@ const PAGE_SIZE = 20
 /** available: the earnings summary's available figure, null while it is being re-read or unknown. */
 const props = defineProps<{ available: string | null }>()
 const { t, te } = useI18n()
+const needsAdmin = useAdminContact()
 const app = useAppStore()
 const hosted = useHostedStore()
 const auth = useAuthStore()
@@ -796,7 +799,7 @@ function addressPlaceholder(network: string): string {
           {{ destinationsFailed ? t('payouts.addressesUnknown') : firstPageFailed ? t('payouts.requestsFailed') : t('payouts.checking') }}
           <button v-if="destinationsFailed || firstPageFailed" type="button" class="btn btn-quiet btn-sm" @click="refreshRequests">{{ t('common.retry') }}</button>
         </p>
-        <p v-if="formError" class="mt-2 text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}</p>
+        <p v-if="formError" class="mt-2 text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}<CommunityLink v-if="needsAdmin(formError)" kind="admin" /></p>
         <button type="button" class="btn btn-primary btn-sm mt-3" :disabled="!retryReady" data-testid="payouts-retry" @click="retryPending">
           {{ createBusy ? t('payouts.submitting') : t('payouts.retrySame') }}
         </button>
@@ -906,7 +909,7 @@ function addressPlaceholder(network: string): string {
             {{ t('payouts.addAddress') }}
           </button>
         </p>
-        <p v-if="formError" class="mt-2 text-sm text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}</p>
+        <p v-if="formError" class="mt-2 text-sm text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}<CommunityLink v-if="needsAdmin(formError)" kind="admin" /></p>
         <p class="mt-2 text-xs text-ink-3">{{ t('payouts.feeNote') }}</p>
         <button type="submit" class="btn btn-primary btn-sm mt-3" :disabled="hosted.payoutBusy !== null || !!blocked" data-testid="payouts-submit">
           {{ createBusy ? t('payouts.submitting') : t('payouts.submit') }}
