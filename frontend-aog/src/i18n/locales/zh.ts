@@ -437,6 +437,8 @@ export default {
       capHint: '只用定价不高于最高价的号。扣费按成交价和适用的模型倍率计算。',
       capDefaultNote: '默认接受本套餐全部号主定价。新会话先试低价，有空位的较高定价也可能成交。你可以调低最高价。',
       capAboveMax: '高于本套餐的号主定价上限 {max}：目前和填 {max} 效果一样；以后套餐上限调高，这个 Key 会接受不高于 {cap} 的定价。',
+      supply: '按这个最高价，现在：{state}',
+      supplyReference: '按 {pct} 档参考，现在：{state}',
       capShown: '最高价：官方价的 {cap}',
       capMissing: '未设最高价',
       capTooLow: '最高价（官方价的 {cap}）低于本套餐最低定价（官方价的 {min}），请调高',
@@ -1473,6 +1475,16 @@ export default {
     noticeFromTo: '{from} 至 {to}',
     noticeFrom: '自 {from} 起',
     noticeUntil: '至 {to}',
+    ladder: {
+      label: '{name}：按最高价',
+      step: '最高价 官方价的 {pct}',
+      state: {
+        ample: '充足',
+        tight: '紧张',
+        none: '没有空号'
+      },
+      note: '按普通新设备估算；个别模型另有限制。'
+    },
     availability: {
       title: '可用性',
       loading: '正在加载可用性',

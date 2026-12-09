@@ -22,7 +22,10 @@ func NewStatusHandler(status *service.StatusPageService, availability *service.S
 }
 
 // StatusResponse is the contract of GET /api/v1/status: public tier names
-// and states only (no counts, reasons, prices, reset times or account ids).
+// and states only (no counts, reasons, owner prices, reset times or account
+// ids). A tier's price_steps are 最高价 caps from the tier's configuration
+// (never owners' prices) with a state each; the field is absent when there
+// is no ladder (maintenance, an older server, a tier without a valid range).
 type StatusResponse struct {
 	GeneratedAt string            `json:"generated_at"`
 	Maintenance StatusMaintenance `json:"maintenance"`
@@ -42,9 +45,28 @@ type StatusNoticeView struct {
 }
 
 type StatusTierView struct {
-	ID    int64  `json:"id"`
-	Name  string `json:"name"`
-	State string `json:"state"`
+	ID         int64                 `json:"id"`
+	Name       string                `json:"name"`
+	State      string                `json:"state"`
+	PriceSteps []StatusPriceStepView `json:"price_steps,omitempty"`
+}
+
+// StatusPriceStepView is one ladder step: a cap ("0.1500", 4 decimals) and
+// ample | tight | none | unknown.
+type StatusPriceStepView struct {
+	MaxRate string `json:"max_rate"`
+	State   string `json:"state"`
+}
+
+func statusPriceSteps(in []service.StatusPriceStep) []StatusPriceStepView {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]StatusPriceStepView, 0, len(in))
+	for _, s := range in {
+		out = append(out, StatusPriceStepView{MaxRate: s.MaxRate.StringFixed(4), State: s.State})
+	}
+	return out
 }
 
 func statusTime(t time.Time) string {
@@ -83,7 +105,7 @@ func (h *StatusHandler) Get(c *gin.Context) {
 		}
 	}
 	for _, t := range page.Tiers {
-		out.Tiers = append(out.Tiers, StatusTierView{ID: t.ID, Name: t.Name, State: t.State})
+		out.Tiers = append(out.Tiers, StatusTierView{ID: t.ID, Name: t.Name, State: t.State, PriceSteps: statusPriceSteps(t.PriceSteps)})
 	}
 	response.Success(c, out)
 }

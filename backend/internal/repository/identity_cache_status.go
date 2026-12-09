@@ -147,11 +147,8 @@ func statusDeviceRoomFromReplies(q service.StatusDeviceRoomQuery, count *redis.I
 	if err != nil {
 		return unknown
 	}
-	if n >= int64(q.Limit) {
-		return service.StatusDeviceRoom{Known: true, Room: false}
-	}
-	if !statusUsesBudget(q.Policy) {
-		return service.StatusDeviceRoom{Known: true, Room: true}
+	if !statusUsesBudget(q.Policy) || n >= int64(q.Limit) {
+		return service.StatusDeviceRoom{Known: true, Room: carpoolMarketNewDeviceFits(n, q.Limit, nil, q.Policy)}
 	}
 	if budgetCmd == nil {
 		return unknown
@@ -164,6 +161,5 @@ func statusDeviceRoomFromReplies(q service.StatusDeviceRoomQuery, count *redis.I
 	if err != nil {
 		return unknown
 	}
-	room := budget.Generation == q.Policy.Generation && budget.Used < budget.Quota
-	return service.StatusDeviceRoom{Known: true, Room: room}
+	return service.StatusDeviceRoom{Known: true, Room: carpoolMarketNewDeviceFits(n, q.Limit, budget, q.Policy)}
 }

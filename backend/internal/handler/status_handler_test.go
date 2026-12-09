@@ -137,11 +137,27 @@ func TestStatusHandlerContractShape(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data["tiers"], &tiers))
 	require.Len(t, tiers, 2)
 	for _, tier := range tiers {
-		require.Equal(t, []string{"id", "name", "state"}, statusKeys(t, tier), "no counts, reasons, prices or account ids")
+		require.Equal(t, []string{"id", "name", "price_steps", "state"}, statusKeys(t, tier), "no counts, reasons, owner prices or account ids")
+		var steps []map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(tier["price_steps"], &steps))
+		for _, st := range steps {
+			require.Equal(t, []string{"max_rate", "state"}, statusKeys(t, st), "a step is a cap and a state only")
+		}
 	}
-	require.JSONEq(t, `[{"id":12,"name":"Max","state":"available"},{"id":13,"name":"Pro","state":"closed"}]`, string(data["tiers"]))
-	require.NotContains(t, w.Body.String(), "0.35", "no prices")
+	// The steps are the tier's configured grid (0.30–0.60 by 0.05: lowest,
+	// highest, about 1/3 and 2/3), never the owner's 0.35.
+	require.JSONEq(t, `[
+		{"id":12,"name":"Max","state":"available","price_steps":[
+			{"max_rate":"0.3000","state":"none"},{"max_rate":"0.4000","state":"tight"},
+			{"max_rate":"0.5000","state":"tight"},{"max_rate":"0.6000","state":"tight"}]},
+		{"id":13,"name":"Pro","state":"closed","price_steps":[
+			{"max_rate":"0.3000","state":"none"},{"max_rate":"0.4000","state":"none"},
+			{"max_rate":"0.5000","state":"none"},{"max_rate":"0.6000","state":"none"}]}]`, string(data["tiers"]))
+	require.NotContains(t, w.Body.String(), "0.35", "no owner prices")
 	require.NotContains(t, w.Body.String(), `77`, "no account ids")
+	for _, word := range []string{"count", "confirmed", "pending", "lower", "upper", "account", "owner"} {
+		require.NotContains(t, w.Body.String(), word, "no counts or bounds")
+	}
 }
 
 func TestStatusHandlerNoticeAndMaintenance(t *testing.T) {
@@ -167,6 +183,7 @@ func TestStatusHandlerNoticeAndMaintenance(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
 	require.JSONEq(t, `{"active":true,"message":"Upgrading"}`, string(env.Data.Maintenance))
 	require.JSONEq(t, `{"text":"<b>Planned</b> work","starts_at":"`+start.Format(time.RFC3339)+`","ends_at":null}`, string(env.Data.Notice))
+	// Maintenance: no supply check, so no price ladder at all (absent = no data).
 	require.JSONEq(t, `[{"id":12,"name":"Max","state":"closed"},{"id":13,"name":"Pro","state":"closed"}]`, string(env.Data.Tiers))
 	require.NotContains(t, w.Body.String(), "<b>", "text is JSON-escaped, rendered escaped by the page")
 }

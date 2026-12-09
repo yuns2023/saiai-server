@@ -263,7 +263,9 @@ func TestStatusTierStates(t *testing.T) {
 	}
 }
 
-func TestStatusStopsScanningAtFirstAvailable(t *testing.T) {
+// Every step is decided (ample) after the first batch: the rest is never
+// read (status_price_ladder_test.go covers reading past the first seller).
+func TestStatusStopsScanningOnceEveryStepIsDecided(t *testing.T) {
 	tier := statusTestTier(1)
 	for id := int64(1); id <= 200; id++ {
 		tier.Listings = append(tier.Listings, statusTestListing(statusTestAccount(id)))
@@ -278,7 +280,7 @@ func TestStatusStopsScanningAtFirstAvailable(t *testing.T) {
 	page, err := svc.Get(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, StatusTierAvailable, page.Tiers[0].State)
-	require.Len(t, rooms.asked, statusRoomBatchSize, "one batch, then the tier is decided")
+	require.Len(t, rooms.asked, statusRoomBatchSize, "one batch, then every step is decided")
 }
 
 // slowRooms answers after the scan budget: the first batch's results arrive

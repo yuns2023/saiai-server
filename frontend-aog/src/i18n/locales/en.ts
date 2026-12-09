@@ -439,6 +439,8 @@ const en: typeof zh = {
       capHint: 'Only accounts priced at or below your max price serve this key. You are charged at the matched price, times any model multiplier that applies.',
       capDefaultNote: 'By default this key accepts every owner price in this plan. New sessions try lower prices first; a higher price with a free slot may also serve. You can lower the max price.',
       capAboveMax: 'Above this plan\'s highest owner price ({max}). For now it works the same as {max}; if the plan\'s range is raised later, this key accepts prices up to {cap}.',
+      supply: 'At this max price, now: {state}',
+      supplyReference: 'Based on the {pct} step, now: {state}',
       capShown: 'max price: {cap} of the official price',
       capMissing: 'no max price',
       capTooLow: 'max price ({cap} of the official price) is below this plan\'s lowest owner price ({min}); raise it',
@@ -1475,6 +1477,16 @@ const en: typeof zh = {
     noticeFromTo: 'From {from} to {to}',
     noticeFrom: 'From {from}',
     noticeUntil: 'Until {to}',
+    ladder: {
+      label: '{name}: by max price',
+      step: 'Max price {pct} of the official price',
+      state: {
+        ample: 'plenty of room',
+        tight: 'little room',
+        none: 'no free account'
+      },
+      note: 'Estimated for an ordinary new device; some models have their own limits.'
+    },
     availability: {
       title: 'Availability',
       loading: 'Loading availability',
