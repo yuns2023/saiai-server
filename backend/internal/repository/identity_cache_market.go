@@ -109,9 +109,7 @@ func (c *identityCache) GetOrCreateCarpoolDeviceMarket(ctx context.Context, acco
 					budget.BuyerUsed = budget.Used
 					budget.MarketClassified = true
 				}
-				if budget.Generation != policy.Generation || budget.Used >= budget.Quota {
-					allowed = false
-				}
+				allowed = carpoolMarketNewDeviceFits(count, limit, budget, policy)
 			}
 			if !allowed {
 				if err := recordCarpoolOverflowTx(ctx, tx, overflowKey, field, trimmed, hints, nowUnix); err != nil {
@@ -168,6 +166,23 @@ func (c *identityCache) GetOrCreateCarpoolDeviceMarket(ctx context.Context, acco
 		return nil, err
 	}
 	return nil, redis.TxFailedErr
+}
+
+// carpoolMarketNewDeviceFits is the new-device decision of the market device
+// admission, shared with the status page's read-only view
+// (statusDeviceRoomFromReplies): total recorded devices < limit, and with a
+// cycle budget (Admissions > 0) the budget — as carpoolAdmissionBudgetFromRaw
+// applied it to the current policy — is of the policy's generation with
+// Used < Quota. The buyer/owner class bookkeeping (BuyerUsed,
+// MarketClassified) never decides.
+func carpoolMarketNewDeviceFits(count int64, limit int, budget *carpoolAdmissionBudget, policy *service.CarpoolAdmissionPolicy) bool {
+	if limit <= 0 || count >= int64(limit) {
+		return false
+	}
+	if policy == nil || policy.Admissions <= 0 {
+		return true
+	}
+	return budget != nil && budget.Generation == policy.Generation && budget.Used < budget.Quota
 }
 
 // recordCarpoolOverflowTx mirrors the rejected-device bookkeeping of

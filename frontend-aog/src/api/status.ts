@@ -7,14 +7,31 @@
  * credential-less fetch that unwraps the { code, message, data } envelope.
  */
 import { API_BASE_URL } from './client'
+import { rateUnits } from '@/lib/market'
 
 export type TierState = 'available' | 'busy' | 'closed' | 'unknown'
+
+/** A price-ladder step's state: ≥ 3 accounts could take a new device / 1–2 / none / not verified. */
+export type StepState = 'ample' | 'tight' | 'none' | 'unknown'
+
+/** One step of a plan's price ladder: a 最高价 from the plan's configuration (never an owner's price). */
+export interface PriceStep {
+  /** Decimal multiple of the official price, e.g. "0.1500". */
+  max_rate: string
+  /** Unrecognised server values are already mapped to "unknown". */
+  state: StepState
+}
 
 export interface StatusTier {
   id: number
   name: string
   /** Unrecognised server values are already mapped to "unknown". */
   state: TierState
+  /**
+   * The plan's price ladder, ascending; absent = no data (maintenance, an older server, a plan without a valid
+   * price range, or a ladder this client cannot read). Never an empty array.
+   */
+  price_steps?: PriceStep[]
 }
 
 export interface StatusNotice {
@@ -35,6 +52,7 @@ export interface StatusSnapshot {
 export type StatusResult = { kind: 'ok'; data: StatusSnapshot } | { kind: 'disabled' } | { kind: 'error' }
 
 const STATES: readonly string[] = ['available', 'busy', 'closed', 'unknown']
+const STEP_STATES: readonly string[] = ['ample', 'tight', 'none', 'unknown']
 const TIMEOUT_MS = 15_000
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -54,6 +72,25 @@ function isTime(v: unknown): v is string {
 }
 /** Present and either null or a time (the contract always sends both window ends). */
 const timeOrNull = (v: unknown): v is string | null => v === null || isTime(v)
+
+/**
+ * A tier's ladder, or undefined (no data). The ladder is optional: a malformed one is dropped on its own (the
+ * plan shows "—"), it never takes the rest of the page down. Steps must be strictly ascending positive rates.
+ */
+function parseSteps(raw: unknown): PriceStep[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out: PriceStep[] = []
+  let last = -1
+  for (const st of raw) {
+    if (!isObj(st) || typeof st.max_rate !== 'string' || typeof st.state !== 'string') return undefined
+    // A market rate as the server writes it (≤ 6 integer digits, ≤ 4 decimals), positive and ascending.
+    const u = rateUnits(st.max_rate)
+    if (u === null || u <= 0 || u <= last) return undefined
+    last = u
+    out.push({ max_rate: st.max_rate, state: (STEP_STATES.includes(st.state) ? st.state : 'unknown') as StepState })
+  }
+  return out
+}
 
 /** Validates the `data` payload; null when anything required is missing or mistyped. */
 export function parseSnapshot(raw: unknown): StatusSnapshot | null {
@@ -75,7 +112,11 @@ export function parseSnapshot(raw: unknown): StatusSnapshot | null {
     if (!isObj(t) || typeof t.id !== 'number' || typeof t.name !== 'string' || typeof t.state !== 'string') return null
     // Contract: during maintenance every tier is closed; anything else is a response we cannot trust.
     if (m.active && t.state !== 'closed') return null
-    tiers.push({ id: t.id, name: t.name, state: (STATES.includes(t.state) ? t.state : 'unknown') as TierState })
+    const tier: StatusTier = { id: t.id, name: t.name, state: (STATES.includes(t.state) ? t.state : 'unknown') as TierState }
+    // No supply check runs in maintenance: a ladder sent with it is ignored.
+    const steps = m.active ? undefined : parseSteps(t.price_steps)
+    if (steps) tier.price_steps = steps
+    tiers.push(tier)
   }
 
   return {

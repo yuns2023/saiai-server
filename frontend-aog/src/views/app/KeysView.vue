@@ -43,6 +43,12 @@ const loading = ref(true)
 const failed = ref(false)
 const creating = ref(route.query.new === '1')
 const editing = ref<number | null>(null)
+/**
+ * Bumped on every open / close of an edit form (sync): a save answer only closes or annotates the form it came
+ * from. Save A, then open B (or close and reopen A): A's late answer leaves the newer form alone.
+ */
+let editSession = 0
+watch(editing, () => editSession++, { flush: 'sync' })
 const connecting = ref<number | null>(null)
 const revealed = ref<Set<number>>(new Set())
 const busy = ref(false)
@@ -498,6 +504,8 @@ async function create(v: KeyFormValue): Promise<void> {
 }
 
 async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
+  const session = editSession
+  const sameForm = () => editing.value === k.id && editSession === session
   busy.value = true
   editError.value = null
   try {
@@ -519,12 +527,12 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
     const updated = await keysApi.update(k.id, req)
     noteWrite(k.id, updated)
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
-    editing.value = null
+    if (sameForm()) editing.value = null
     app.notify('ok', t('common.saved'))
   } catch (e) {
     // Only the form this answer belongs to shows it (another row may have been opened meanwhile).
     const err = formError(e, t('common.saveFailed'), t('keys.saveUnknown'))
-    if (editing.value === k.id) editError.value = err
+    if (sameForm()) editError.value = err
     app.notify('error', err.text)
     refreshAfterFailedWrite(e)
   } finally {

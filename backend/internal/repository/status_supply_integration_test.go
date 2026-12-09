@@ -174,17 +174,17 @@ func TestStatusDeviceRoomReaderBudgetRules(t *testing.T) {
 	}
 	got := cache.ReadStatusDeviceRoom(ctx, queries)
 	want := []service.StatusDeviceRoom{
-		{Known: true, Room: true},
-		{Known: true, Room: false},
-		{Known: true, Room: true},
-		{Known: true, Room: false},
-		{Known: true, Room: true},
-		{Known: true, Room: false},
-		{Known: true, Room: true},
-		{Known: false},
-		{Known: false},
-		{Known: true, Room: true},
-		{Known: true, Room: false},
+		{Known: true, Room: true, LeasesKnown: true},
+		{Known: true, Room: false, LeasesKnown: true},
+		{Known: true, Room: true, LeasesKnown: true},
+		{Known: true, Room: false, LeasesKnown: true},
+		{Known: true, Room: true, LeasesKnown: true},
+		{Known: true, Room: false, LeasesKnown: true},
+		{Known: true, Room: true, LeasesKnown: true},
+		{Known: false, LeasesKnown: true},
+		{Known: false, LeasesKnown: true},
+		{Known: true, Room: true, LeasesKnown: true},
+		{Known: true, Room: false, LeasesKnown: true},
 	}
 	require.Equal(t, want, got)
 
@@ -228,12 +228,12 @@ func TestStatusDeviceRoomReaderRPMAndWindowCost(t *testing.T) {
 		{AccountID: base + 6, Limit: 3, WindowCostNeeded: true},                  // NaN cost: unknown
 	}
 	got := cache.ReadStatusDeviceRoom(ctx, queries)
-	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, RPM: 7, RPMKnown: true, WindowCost: 12.5, WindowCostHit: true, WindowCostKnown: true}, got[0])
-	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, RPMKnown: true, WindowCostKnown: true}, got[1])
-	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true}, got[2])
-	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true}, got[3])
-	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true}, got[4])
-	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true}, got[5])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, RPM: 7, RPMKnown: true, WindowCost: 12.5, WindowCostHit: true, WindowCostKnown: true}, got[0])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, RPMKnown: true, WindowCostKnown: true}, got[1])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true}, got[2])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true}, got[3])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true}, got[4])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true}, got[5])
 
 	// Read-only: no counter or cost key was created for the empty account.
 	n, err := rdb.Exists(ctx, rpmKey(base+2), windowCostKey(base+2)).Result()
@@ -281,4 +281,41 @@ func TestStatusDeviceRoomReaderStopsAfterTimeExpiresBudget(t *testing.T) {
 	got := cache.ReadStatusDeviceRoom(ctx, []service.StatusDeviceRoomQuery{{AccountID: 972_000_001, Limit: 3, RPMNeeded: true}})
 	require.Equal(t, []service.StatusDeviceRoom{{}}, got, "no reads after the budget: unknown, never zero devices")
 	require.Zero(t, pipelines.Load(), "the registry batch is not started after TIME used up the budget")
+}
+
+func TestStatusDeviceRoomReaderCountsLiveLeasesReadOnly(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	cache := &identityCache{rdb: rdb, statusSlotTTLSeconds: 600}
+	const base = int64(973_000_000)
+	now, err := rdb.Time(ctx).Result()
+	require.NoError(t, err)
+	at := func(age int64) float64 { return float64(now.Unix() - age) }
+	add := func(key string, age int64, member string) {
+		require.NoError(t, rdb.ZAdd(ctx, key, redis.Z{Score: at(age), Member: member}).Err())
+	}
+	// base+1: one live buyer lease (both sets), one owner lease (total only),
+	// one lease exactly at the TTL (expired: the acquire script trims it).
+	add(accountSlotKey(base+1), 5, "buyer-live")
+	add(accountBuyerSlotKey(base+1), 5, "buyer-live")
+	add(accountSlotKey(base+1), 30, "owner-live")
+	add(accountSlotKey(base+1), 600, "expired")
+	add(accountBuyerSlotKey(base+1), 600, "expired")
+	// base+3: the buyer set is not a sorted set: unknown, never zero.
+	require.NoError(t, rdb.Set(ctx, accountBuyerSlotKey(base+3), "x", 0).Err())
+
+	got := cache.ReadStatusDeviceRoom(ctx, []service.StatusDeviceRoomQuery{
+		{AccountID: base + 1, Limit: 3}, {AccountID: base + 2, Limit: 3}, {AccountID: base + 3, Limit: 3},
+	})
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, Leases: 2, BuyerLeases: 1, LeasesKnown: true}, got[0])
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true}, got[1], "no lease set: 0, known")
+	require.False(t, got[2].LeasesKnown)
+
+	// Nothing trimmed or created.
+	n, err := rdb.ZCard(ctx, accountSlotKey(base+1)).Result()
+	require.NoError(t, err)
+	require.EqualValues(t, 3, n, "the expired member is still there")
+	n, err = rdb.Exists(ctx, accountSlotKey(base+2), accountBuyerSlotKey(base+2)).Result()
+	require.NoError(t, err)
+	require.Zero(t, n)
 }

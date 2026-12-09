@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,9 +30,10 @@ import (
 // Redis reads. It never calls the scheduler or the device admission and never
 // writes anything (no slots, sessions, device or refusal records).
 //
-// What the page does not judge: the buyer's own key (max price, balance,
-// model), per-request limits (concurrency slots, RPM, window cost) and
-// model-specific limits.
+// Each tier also carries a price ladder (status_price_ladder.go): the same
+// judgement per 最高价 step, from the same reads. What the page does not
+// judge: the rest of the buyer's own key (balance, model), concurrency slots
+// and model-specific limits.
 
 // Status tier states (contract: unknown values render as unknown).
 const (
@@ -72,11 +74,14 @@ type StatusPage struct {
 	Tiers       []StatusTier
 }
 
-// StatusTier is one public tier (group id and name only).
+// StatusTier is one public tier (group id and name only). PriceSteps is its
+// price ladder (status_price_ladder.go), from the same check as State; nil =
+// no ladder (maintenance, or a tier without a valid ask range).
 type StatusTier struct {
-	ID    int64
-	Name  string
-	State string
+	ID         int64
+	Name       string
+	State      string
+	PriceSteps []StatusPriceStep
 }
 
 // StatusSupply is the database part of a check (one snapshot).
@@ -142,6 +147,11 @@ type StatusDeviceRoomQuery struct {
 	// the cached 5h window cost.
 	RPMNeeded        bool
 	WindowCostNeeded bool
+	// TotalMax / BuyerMax: the two concurrency limits the buyer dispatch
+	// passes to the buyer lease (MarketSelection.Concurrency and
+	// BuyerMaxConcurrency, see statusBuyerSlotFree).
+	TotalMax int
+	BuyerMax int
 }
 
 // StatusDeviceRoom is the answer; Known=false when a read failed (connection
@@ -159,6 +169,12 @@ type StatusDeviceRoom struct {
 	WindowCost      float64
 	WindowCostHit   bool
 	WindowCostKnown bool
+	// Leases / BuyerLeases: the account's live (unexpired at Redis TIME)
+	// total and buyer concurrency leases, counted without trimming;
+	// LeasesKnown=false on a failed read.
+	Leases      int
+	BuyerLeases int
+	LeasesKnown bool
 }
 
 // StatusWindowStatsReader reads an account's window usage (the usage log
@@ -452,6 +468,10 @@ func (s *StatusPageService) failedSnapshot(now time.Time, maintenance bool) *sta
 	snap.tiers = make([]StatusTier, len(good.tiers))
 	for i, t := range good.tiers {
 		snap.tiers[i] = StatusTier{ID: t.ID, Name: t.Name, State: state}
+		if !maintenance {
+			// The steps are configuration; their grades are not re-served.
+			snap.tiers[i].PriceSteps = statusStepsWithState(t.PriceSteps, StatusStepUnknown)
+		}
 	}
 	// Never re-stamped: the last verified check (else the sample time of the
 	// data the tier list came from).
@@ -495,8 +515,29 @@ const (
 // evaluateStatusListing applies the buyer admission's account checks to one
 // listing (EvaluateMarketAdmission buyer branch, the cached buyer selection
 // and the 5h new-session gate) without a buyer key: the buyer's max price is
-// ignored on purpose.
+// judged by the price ladder, per step.
 func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now time.Time, guard NewSessionQuotaGuardPolicy) statusListingVerdict {
+	// Listing quote valid in the tier's range and grid (evaluateMarketAskQuote):
+	// judged first, from the listing row alone, so that an account whose facts
+	// were not read is still placed on the ladder by its (known) ask.
+	if l.AskRate == nil || tier.AskRange == nil || !tier.AskRange.Valid() || !tier.AskRange.Allows(*l.AskRate) {
+		return statusListingUnable
+	}
+	// Exclusions decided by the listing row alone (membership source, plan,
+	// owner status, latest ownership event) come before the account facts:
+	// a listing they exclude never adds to the upper bounds.
+	if !l.MarketMember {
+		return statusListingUnable
+	}
+	if l.ListingPlan == nil || tier.Plan == nil || *l.ListingPlan != *tier.Plan {
+		return statusListingUnable
+	}
+	if l.OwnerUserStatus != StatusActive {
+		return statusListingUnable
+	}
+	if l.LatestOwnerEventOwner == nil || *l.LatestOwnerEventOwner != l.ListingOwnerUserID {
+		return statusListingUnable
+	}
 	if l.AccountUnreadable {
 		return statusListingUnknown
 	}
@@ -510,19 +551,12 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 	if !accountAllowsUser(context.Background(), acc) {
 		return statusListingUnable
 	}
-	if acc.Platform != PlatformAnthropic || !l.MarketMember {
-		return statusListingUnable
-	}
-	if l.ListingPlan == nil || tier.Plan == nil || *l.ListingPlan != *tier.Plan {
+	// Pinned-mode accounts are not carpool: MarketAccountIneligibleReason
+	// below refuses them, as classifyMarketCandidateInGroup does.
+	if acc.Platform != PlatformAnthropic {
 		return statusListingUnable
 	}
 	if acc.OwnerUserID == nil || *acc.OwnerUserID != l.ListingOwnerUserID {
-		return statusListingUnable
-	}
-	if l.OwnerUserStatus != StatusActive {
-		return statusListingUnable
-	}
-	if l.LatestOwnerEventOwner == nil || *l.LatestOwnerEventOwner != l.ListingOwnerUserID {
 		return statusListingUnable
 	}
 	if MarketAccountIneligibleReason(acc) != "" {
@@ -534,11 +568,6 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 		return statusListingUnable
 	}
 	if acc.Concurrency <= 0 {
-		return statusListingUnable
-	}
-	// Listing quote valid in the tier's range and grid (the buyer's cap is
-	// not judged here).
-	if l.AskRate == nil || tier.AskRange == nil || !tier.AskRange.Valid() || !tier.AskRange.Allows(*l.AskRate) {
 		return statusListingUnable
 	}
 	if shouldRejectNewSessionForHighFiveHourUsageWithPolicy(acc, now, guard) {
@@ -559,12 +588,24 @@ func statusDeviceRoomQuery(acc *Account) StatusDeviceRoomQuery {
 		// when configured on the account.
 		RPMNeeded:        acc.GetBaseRPM() > 0,
 		WindowCostNeeded: acc.GetWindowCostLimit() > 0,
+		// marketBuyerSelection: no owner reservation, the buyer cap is the
+		// whole account (Concurrency == BuyerMaxConcurrency).
+		TotalMax: acc.Concurrency,
+		BuyerMax: acc.Concurrency,
 	}
 	if acc.IsClaudeOAuthCarpoolAutoExpandEnabled() {
 		p := acc.CarpoolAdmissionPolicy()
 		q.Policy = &p
 	}
 	return q
+}
+
+// statusBuyerSlotFree is the buyer lease condition of acquireBuyerScript
+// (concurrency_cache_market.go): both limits ≥ 1, live total leases < the
+// total limit and live buyer leases < the buyer limit. An account at either
+// limit takes no new buyer request right now.
+func statusBuyerSlotFree(total, buyer, totalMax, buyerMax int) bool {
+	return totalMax >= 1 && buyerMax >= 1 && total < totalMax && buyer < buyerMax
 }
 
 type statusTierTally struct {
@@ -592,6 +633,8 @@ type statusCandidate struct {
 	tier    int
 	account *Account
 	query   StatusDeviceRoomQuery
+	// bucket: the ladder step of the account's ask (-1 without a ladder).
+	bucket int
 }
 
 type statusOutcome int
@@ -600,17 +643,24 @@ const (
 	statusOutcomeUnknown statusOutcome = iota
 	statusOutcomeRoom
 	statusOutcomeBlocked
+	// statusOutcomeSkipped: deciding needs a further read (the usage log)
+	// that can no longer change any published answer; the candidate stays
+	// undetermined (in the upper bounds) without counting as a read error.
+	statusOutcomeSkipped
 )
 
-// evaluate decides every tier; readErrors reports unknowns caused by failed
-// reads (or the scan budget); verified reports that the check decided at
-// least one seller from successful reads (or had nothing to read).
+// evaluate decides every tier and its price ladder from one pass: each
+// account's dynamic facts are read at most once whatever the number of
+// steps. readErrors reports unknowns (tier or step) caused by failed reads
+// (or the scan budget); verified reports that the check decided at least
+// one seller from successful reads (or had nothing to read).
 func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) ([]StatusTier, bool, bool) {
 	now := s.now()
 	guard := newSessionQuotaGuardPolicyFromConfig(s.cfg)
 	tallies := make([]statusTierTally, len(supply.Tiers))
 	open := make([]bool, len(supply.Tiers))
-	var candidates []statusCandidate
+	ladders := make([]*statusLadder, len(supply.Tiers))
+	perTier := make([][]statusCandidate, len(supply.Tiers))
 	readErrors := false
 	listings, decided := 0, 0
 	// Simple run mode never dispatches to listed accounts.
@@ -618,20 +668,30 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 	marketOpen := supply.MarketEnabled && supply.FreePricingEnabled && !simple
 	for i := range supply.Tiers {
 		tier := &supply.Tiers[i]
+		ladder := newStatusLadder(tier.AskRange)
+		ladders[i] = ladder
 		// Closed: market or free pricing off, or the tier inactive.
 		if supply.SwitchesUnread && tier.Active && !simple {
 			open[i] = true
 			tallies[i].unknown = true
+			if ladder != nil {
+				ladder.unknownAll = true
+			}
 			readErrors = true
 			continue
 		}
 		if !marketOpen || !tier.Active {
+			// Nothing can be sold: every step is none.
 			continue
 		}
 		open[i] = true
 		if supply.ListingsReadError != nil {
-			// The catalog was read, its listings were not: unknown.
+			// The catalog was read, its listings were not: no finite upper
+			// bound, every step unknown.
 			tallies[i].unknown = true
+			if ladder != nil {
+				ladder.unknownAll = true
+			}
 			readErrors = true
 			continue
 		}
@@ -646,23 +706,39 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 				tallies[i].listed = true
 				tallies[i].unknown = true
 				readErrors = true
+				// The ask is valid (judged first): undetermined at its step.
+				if b := ladder.bucket(*l.AskRate); b >= 0 {
+					ladder.pending[b]++
+				}
 			case statusListingCandidate:
 				tallies[i].listed = true
-				candidates = append(candidates, statusCandidate{tier: i, account: l.Account, query: statusDeviceRoomQuery(l.Account)})
+				b := ladder.bucket(*l.AskRate)
+				if b >= 0 {
+					ladder.pending[b]++
+				}
+				perTier[i] = append(perTier[i], statusCandidate{tier: i, account: l.Account, query: statusDeviceRoomQuery(l.Account), bucket: b})
 			}
 		}
 	}
 
+	// needed: a candidate is read only while its outcome can still change
+	// something published (the tier state, or a step at or above its own).
+	needed := func(c statusCandidate) bool {
+		if ladder := ladders[c.tier]; ladder != nil && c.bucket >= 0 {
+			return ladder.undecidedFrom(c.bucket)
+		}
+		return !tallies[c.tier].available
+	}
+	candidates := statusScanOrder(perTier)
 	if len(candidates) > 0 {
 		scanCtx, cancel := context.WithTimeout(ctx, s.scanBudget)
 		defer cancel()
 		for start := 0; start < len(candidates); {
-			// Tiers already confirmed available need no more reads.
 			batch := make([]statusCandidate, 0, statusRoomBatchSize)
 			for start < len(candidates) && len(batch) < statusRoomBatchSize {
 				c := candidates[start]
 				start++
-				if !tallies[c.tier].available {
+				if needed(c) {
 					batch = append(batch, c)
 				}
 			}
@@ -670,12 +746,15 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 				break
 			}
 			if scanCtx.Err() != nil {
-				// Out of budget: whatever is still undecided is unknown.
+				// Out of budget: whatever is still needed stays undecided
+				// (pending in the upper bounds, unknown for its tier).
 				for _, c := range batch {
 					tallies[c.tier].unknown = true
 				}
 				for _, c := range candidates[start:] {
-					tallies[c.tier].unknown = true
+					if needed(c) {
+						tallies[c.tier].unknown = true
+					}
 				}
 				readErrors = true
 				break
@@ -691,13 +770,27 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 				if read {
 					r = results[k]
 				}
-				switch s.candidateOutcome(scanCtx, c, r, read) {
+				ladder := ladders[c.tier]
+				// Earlier results of this batch may have decided every
+				// step this candidate could change: its per-account usage
+				// log read (window-cost cache miss) is then skipped.
+				switch s.candidateOutcome(scanCtx, c, r, read, needed(c)) {
 				case statusOutcomeRoom:
 					decided++
 					tallies[c.tier].available = true
+					if ladder != nil && c.bucket >= 0 {
+						ladder.pending[c.bucket]--
+						ladder.confirmed[c.bucket]++
+					}
 				case statusOutcomeBlocked:
 					decided++
+					if ladder != nil && c.bucket >= 0 {
+						ladder.pending[c.bucket]--
+					}
+				case statusOutcomeSkipped:
+					// Stays pending; nothing it could change is open.
 				default:
+					// Stays pending: counted in the upper bounds only.
 					tallies[c.tier].unknown = true
 					readErrors = true
 				}
@@ -706,25 +799,56 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 	}
 
 	out := make([]StatusTier, len(supply.Tiers))
+	anyUnknown := false
 	for i, t := range supply.Tiers {
 		state := StatusTierClosed
 		if open[i] {
 			state = statusTierState(tallies[i])
 		}
-		out[i] = StatusTier{ID: t.GroupID, Name: t.Name, State: state}
-	}
-	verified := supply.ListingsReadError == nil && (listings == 0 || decided > 0)
-	// readErrors only matters when it changed a tier's answer.
-	if readErrors {
-		readErrors = false
-		for i := range out {
-			if out[i].State == StatusTierUnknown {
-				readErrors = true
-				break
+		out[i] = StatusTier{ID: t.GroupID, Name: t.Name, State: state, PriceSteps: ladders[i].states()}
+		if state == StatusTierUnknown {
+			anyUnknown = true
+		}
+		for _, st := range out[i].PriceSteps {
+			if st.State == StatusStepUnknown {
+				anyUnknown = true
 			}
 		}
 	}
-	return out, readErrors, verified
+	verified := supply.ListingsReadError == nil && (listings == 0 || decided > 0)
+	// readErrors only matters when it changed an answer (a tier or a step):
+	// those are retried soon, not held for the full snapshot TTL.
+	return out, readErrors && anyUnknown, verified
+}
+
+// statusScanOrder interleaves the tiers' candidates (one of each tier in
+// turn, so one large tier cannot spend the whole scan budget), each tier's
+// by ascending ladder step: the cheapest steps are decided first, and every
+// account read also counts for each step above its own. Exhausted tiers
+// leave the rotation (linear in the number of candidates).
+func statusScanOrder(perTier [][]statusCandidate) []statusCandidate {
+	total := 0
+	active := make([][]statusCandidate, 0, len(perTier))
+	for _, cs := range perTier {
+		if len(cs) == 0 {
+			continue
+		}
+		sort.SliceStable(cs, func(a, b int) bool { return cs[a].bucket < cs[b].bucket })
+		total += len(cs)
+		active = append(active, cs)
+	}
+	out := make([]statusCandidate, 0, total)
+	for len(active) > 0 {
+		next := active[:0]
+		for _, cs := range active {
+			out = append(out, cs[0])
+			if len(cs) > 1 {
+				next = append(next, cs[1:])
+			}
+		}
+		active = next
+	}
+	return out
 }
 
 // readRooms runs the registry reads and stops waiting at the scan budget:
@@ -749,11 +873,12 @@ func (s *StatusPageService) readRooms(ctx context.Context, queries []StatusDevic
 	}
 }
 
-// candidateOutcome combines the registry room with the gateway's
-// new-session RPM and window-cost gates (a new device is a new session:
-// sticky-only counts as blocked). Any confirmed block decides "blocked";
-// otherwise any unread value is unknown.
-func (s *StatusPageService) candidateOutcome(ctx context.Context, c statusCandidate, r StatusDeviceRoom, read bool) statusOutcome {
+// candidateOutcome combines the registry room with the buyer concurrency
+// lease limits and the gateway's new-session RPM and window-cost gates (a
+// new device is a new session: sticky-only counts as blocked). Any confirmed
+// block decides "blocked"; otherwise any unread value is unknown. mayReadMore
+// = false: a usage-log read would no longer change any answer (skipped).
+func (s *StatusPageService) candidateOutcome(ctx context.Context, c statusCandidate, r StatusDeviceRoom, read, mayReadMore bool) statusOutcome {
 	if !read {
 		return statusOutcomeUnknown
 	}
@@ -761,6 +886,11 @@ func (s *StatusPageService) candidateOutcome(ctx context.Context, c statusCandid
 	if !r.Known {
 		unknown = true
 	} else if !r.Room {
+		return statusOutcomeBlocked
+	}
+	if !r.LeasesKnown || r.Leases < 0 || r.BuyerLeases < 0 {
+		unknown = true
+	} else if !statusBuyerSlotFree(r.Leases, r.BuyerLeases, c.query.TotalMax, c.query.BuyerMax) {
 		return statusOutcomeBlocked
 	}
 	acc := c.account
@@ -776,6 +906,9 @@ func (s *StatusPageService) candidateOutcome(ctx context.Context, c statusCandid
 		if known && !r.WindowCostHit {
 			if unknown {
 				return statusOutcomeUnknown
+			}
+			if !mayReadMore {
+				return statusOutcomeSkipped
 			}
 			cost, known = s.readWindowCost(ctx, acc)
 		}

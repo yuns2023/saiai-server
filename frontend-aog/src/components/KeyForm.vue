@@ -26,6 +26,7 @@ import { isAllowedPlatform } from '@/lib/platforms'
 import { modelRateItems } from '@/lib/modelRates'
 import { checkResaleRate, isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleExample, resaleGroupUnsupported, resaleRateText } from '@/lib/resale'
 import { codePointLength, KEY_NAME_MAX } from '@/lib/textLength'
+import { NO_DATA, planSupply, useStatusRead } from '@/lib/statusLadder'
 
 export interface KeyFormValue {
   name: string
@@ -251,6 +252,27 @@ const capAboveMax = computed(() => {
 })
 /** The default still applies: a new key, the field not edited and equal to the plan maximum. */
 const capIsDefault = computed(() => !k && !capEdited.value && askGroup.value && !!askRange.value && samePrice(capValue.value, askRange.value.max))
+
+/*
+ * What this 最高价 finds right now, from the public status page's price ladder (the same anonymous read for
+ * everyone). Read when the form opens and when that read expires; typing and changing plan recompute from it,
+ * matched on the plan's group id and checked against the plan's price range the form shows; a read still out
+ * when the plan changes is not used. Anything unverifiable (empty or invalid field, a plan the page does not
+ * list, a ladder of another range, the page switched off, a failed or stale read) says "—"; 没有空号 is said only
+ * for the cap itself or, named as such, for a cheaper step. It never blocks creating or saving.
+ */
+const { result: statusRead, now: statusNow, receivedAt: statusAt } = useStatusRead(
+  () => props.groups.some((g) => isAskGroup(g)) || isAskGroup(k?.group),
+  () => form.group_id
+)
+const capSupplyText = computed(() => {
+  const s = planSupply(statusRead.value, form.group_id, capValue.value, askRange.value, statusNow.value, statusAt.value)
+  if (s.kind === 'maintenance') return t('keys.market.supply', { state: t('status.maintenanceTitle') })
+  if (s.kind === 'exact') return t('keys.market.supply', { state: t(`status.ladder.state.${s.state}`) })
+  if (s.kind === 'reference' && s.state === 'none') return t('keys.market.supplyReferenceNone', { pct: listPercent(s.step) ?? NO_DATA })
+  if (s.kind === 'reference') return t('keys.market.supplyReference', { pct: listPercent(s.step) ?? NO_DATA, state: t(`status.ladder.state.${s.state}`) })
+  return t('keys.market.supply', { state: NO_DATA })
+})
 
 /* ---------- Resale ---------- */
 /** Editing a key created for resale: its mode is fixed, only the multiple can change. */
@@ -488,7 +510,7 @@ function submit(): void {
             required
             :aria-invalid="capError || error?.field === 'cap' ? 'true' : undefined"
             :aria-describedby="
-              [`${uid}-cap-hint`, capAboveMax && `${uid}-cap-above`, (capError || error?.field === 'cap') && `${uid}-cap-error`].filter(Boolean).join(' ')
+              [`${uid}-cap-hint`, `${uid}-cap-supply`, capAboveMax && `${uid}-cap-above`, (capError || error?.field === 'cap') && `${uid}-cap-error`].filter(Boolean).join(' ')
             "
             data-testid="key-cap-input"
             @input="capEdited = true"
@@ -498,6 +520,10 @@ function submit(): void {
         </span>
       </label>
       <p :id="`${uid}-cap-hint`" class="mt-1.5 max-w-2xl text-xs text-ink-2">{{ t('keys.market.capHint') }}</p>
+      <p :id="`${uid}-cap-supply`" class="mt-1 max-w-2xl text-xs text-ink-2" data-testid="key-cap-supply">
+        <span class="block" data-testid="key-cap-supply-line">{{ capSupplyText }}</span>
+        <span class="block text-ink-3" data-testid="key-cap-supply-note">{{ t('status.ladder.note') }}</span>
+      </p>
       <p v-if="capError" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-cap-error">{{ capError }}</p>
       <p v-else-if="error?.field === 'cap'" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
       <p v-if="capAboveMax && askRange" :id="`${uid}-cap-above`" class="mt-1 max-w-2xl text-xs text-warn" data-testid="key-cap-above-max">

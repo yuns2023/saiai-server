@@ -247,17 +247,24 @@ type concurrencyCache struct {
 // slotTTLMinutes: 槽位过期时间（分钟），0 或负数使用默认值 15 分钟
 // waitQueueTTLSeconds: 等待队列过期时间（秒），0 或负数使用 slot TTL
 func NewConcurrencyCache(rdb *redis.Client, slotTTLMinutes int, waitQueueTTLSeconds int) service.ConcurrencyCache {
-	if slotTTLMinutes <= 0 {
-		slotTTLMinutes = defaultSlotTTLMinutes
-	}
+	slotTTLSeconds := concurrencySlotTTLSeconds(slotTTLMinutes)
 	if waitQueueTTLSeconds <= 0 {
-		waitQueueTTLSeconds = slotTTLMinutes * 60
+		waitQueueTTLSeconds = slotTTLSeconds
 	}
 	return &concurrencyCache{
 		rdb:                 rdb,
-		slotTTLSeconds:      slotTTLMinutes * 60,
+		slotTTLSeconds:      slotTTLSeconds,
 		waitQueueTTLSeconds: waitQueueTTLSeconds,
 	}
+}
+
+// concurrencySlotTTLSeconds is the slot TTL of a configured minute value (0
+// or negative = the default), shared with the status page's lease count.
+func concurrencySlotTTLSeconds(slotTTLMinutes int) int {
+	if slotTTLMinutes <= 0 {
+		slotTTLMinutes = defaultSlotTTLMinutes
+	}
+	return slotTTLMinutes * 60
 }
 
 // Helper functions for key generation

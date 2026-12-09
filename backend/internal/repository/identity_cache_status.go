@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
 )
@@ -14,9 +15,21 @@ import (
 var _ service.StatusDeviceRoomReader = (*identityCache)(nil)
 
 // NewStatusDeviceRoomReader is the read-only device registry view of the
-// status page (same keys as the identity cache).
-func NewStatusDeviceRoomReader(rdb *redis.Client) service.StatusDeviceRoomReader {
-	return &identityCache{rdb: rdb}
+// status page (same keys as the identity cache and the concurrency cache;
+// the slot TTL is the concurrency cache's, from the same setting).
+func NewStatusDeviceRoomReader(rdb *redis.Client, cfg *config.Config) service.StatusDeviceRoomReader {
+	minutes := 0
+	if cfg != nil {
+		minutes = cfg.Gateway.ConcurrencySlotTTLMinutes
+	}
+	return &identityCache{rdb: rdb, statusSlotTTLSeconds: concurrencySlotTTLSeconds(minutes)}
+}
+
+// statusLeaseFloor is the exclusive ZCOUNT lower bound of the live leases at
+// Redis time now: acquireBuyerScript trims scores <= now - ttl, so a lease is
+// live iff its score > now - ttl.
+func statusLeaseFloor(nowUnix int64, ttlSeconds int) string {
+	return "(" + strconv.FormatInt(nowUnix-int64(ttlSeconds), 10)
 }
 
 // ReadStatusDeviceRoom answers, for the public status page, whether each
@@ -26,7 +39,9 @@ func NewStatusDeviceRoomReader(rdb *redis.Client) service.StatusDeviceRoomReader
 // Used < Quota, see readCarpoolAdmissionBudget) — with reads only: one
 // MULTI/EXEC per batch (HLEN + GET of each account read in one atomic step),
 // no WATCH, no write, no overflow record. On request it also reads the
-// current-minute RPM counter and the cached window cost, read-only.
+// current-minute RPM counter and the cached window cost, and always the
+// account's live total and buyer concurrency leases (ZCOUNT above the TTL
+// floor at Redis TIME, no trimming), read-only.
 //
 // A missing hash is zero devices and a missing budget a fresh cycle (known);
 // a failed command, a timeout or a budget that does not decode is unknown,
@@ -36,22 +51,26 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 	if len(queries) == 0 {
 		return out
 	}
-	// RPM counters are keyed by the Redis server's minute (RPMCacheImpl);
-	// without TIME the RPM values are unknown.
-	minute, haveMinute := int64(0), false
-	for _, q := range queries {
-		if q.RPMNeeded {
-			if t, err := c.rdb.Time(ctx).Result(); err == nil {
-				minute, haveMinute = t.Unix()/60, true
-			}
-			break
-		}
+	// RPM counters are keyed by the Redis server's minute (RPMCacheImpl) and
+	// leases are live by the Redis server's clock (acquireBuyerScript): one
+	// TIME for the batch; without it the RPM values and lease counts are
+	// unknown.
+	nowUnix, haveTime := int64(0), false
+	if t, err := c.rdb.Time(ctx).Result(); err == nil {
+		nowUnix, haveTime = t.Unix(), true
+	}
+	minute := nowUnix / 60
+	ttl := c.statusSlotTTLSeconds
+	if ttl <= 0 {
+		ttl = concurrencySlotTTLSeconds(0)
 	}
 	type pending struct {
 		count  *redis.IntCmd
 		budget *redis.StringCmd
 		rpm    *redis.StringCmd
 		cost   *redis.StringCmd
+		total  *redis.IntCmd
+		buyer  *redis.IntCmd
 	}
 	// TIME may have used up the caller's budget: start nothing after it.
 	if ctx.Err() != nil {
@@ -64,8 +83,15 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 			if statusUsesBudget(q.Policy) {
 				cmds[i].budget = pipe.Get(ctx, carpoolAdmissionBudgetKey(q.AccountID))
 			}
-			if q.RPMNeeded && haveMinute {
+			if q.RPMNeeded && haveTime {
 				cmds[i].rpm = pipe.Get(ctx, fmt.Sprintf("%s%d:%d", rpmKeyPrefix, q.AccountID, minute))
+			}
+			if haveTime {
+				// Live leases only, counted without trimming (the
+				// acquire script's ZREMRANGEBYSCORE is a write).
+				floor := statusLeaseFloor(nowUnix, ttl)
+				cmds[i].total = pipe.ZCount(ctx, accountSlotKey(q.AccountID), floor, "+inf")
+				cmds[i].buyer = pipe.ZCount(ctx, accountBuyerSlotKey(q.AccountID), floor, "+inf")
 			}
 			if q.WindowCostNeeded {
 				cmds[i].cost = pipe.Get(ctx, windowCostKey(q.AccountID))
@@ -89,8 +115,26 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 		if q.WindowCostNeeded && cmds[i].cost != nil {
 			out[i].WindowCost, out[i].WindowCostHit, out[i].WindowCostKnown = statusFloatReply(cmds[i].cost)
 		}
+		out[i].Leases, out[i].BuyerLeases, out[i].LeasesKnown = statusLeaseReplies(cmds[i].total, cmds[i].buyer)
 	}
 	return out
+}
+
+// statusLeaseReplies: the live total and buyer lease counts; a missing set is
+// 0 (known), a failed or unsent command unknown.
+func statusLeaseReplies(total, buyer *redis.IntCmd) (int, int, bool) {
+	if total == nil || buyer == nil {
+		return 0, 0, false
+	}
+	t, err := total.Result()
+	if err != nil {
+		return 0, 0, false
+	}
+	b, err := buyer.Result()
+	if err != nil {
+		return 0, 0, false
+	}
+	return int(t), int(b), true
 }
 
 // statusIntReply: a missing counter is 0 (known); a failed or non-integer
@@ -147,11 +191,8 @@ func statusDeviceRoomFromReplies(q service.StatusDeviceRoomQuery, count *redis.I
 	if err != nil {
 		return unknown
 	}
-	if n >= int64(q.Limit) {
-		return service.StatusDeviceRoom{Known: true, Room: false}
-	}
-	if !statusUsesBudget(q.Policy) {
-		return service.StatusDeviceRoom{Known: true, Room: true}
+	if !statusUsesBudget(q.Policy) || n >= int64(q.Limit) {
+		return service.StatusDeviceRoom{Known: true, Room: carpoolMarketNewDeviceFits(n, q.Limit, nil, q.Policy)}
 	}
 	if budgetCmd == nil {
 		return unknown
@@ -164,6 +205,5 @@ func statusDeviceRoomFromReplies(q service.StatusDeviceRoomQuery, count *redis.I
 	if err != nil {
 		return unknown
 	}
-	room := budget.Generation == q.Policy.Generation && budget.Used < budget.Quota
-	return service.StatusDeviceRoom{Known: true, Room: room}
+	return service.StatusDeviceRoom{Known: true, Room: carpoolMarketNewDeviceFits(n, q.Limit, budget, q.Policy)}
 }
