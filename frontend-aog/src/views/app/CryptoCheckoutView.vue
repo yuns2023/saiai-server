@@ -236,7 +236,7 @@ onUnmounted(() => {
   <section aria-labelledby="checkout-title">
     <RouterLink to="/billing" class="text-sm no-underline">{{ t('crypto.back') }}</RouterLink>
     <h1 id="checkout-title" class="mt-3 text-lg font-semibold tracking-tight">
-      {{ t('crypto.checkoutTitle') }}
+      {{ sendAsset ? t('crypto.checkoutTitle', { asset: sendAsset }) : t('crypto.checkoutTitleGeneric') }}
       <span v-if="order" class="num ml-1 text-sm font-normal text-ink-3">{{ t('crypto.order', { id: order.id }) }}</span>
     </h1>
 

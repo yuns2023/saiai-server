@@ -170,7 +170,7 @@ async function submitInvite(): Promise<void> {
         <span class="label">{{ t('auth.twoFactorCode') }}</span>
         <input v-model="code" class="field num mt-1 tracking-[0.3em]" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus />
       </label>
-      <p v-if="formError" class="text-sm text-seal" role="alert">{{ formError }}</p>
+      <p v-if="formError" class="text-sm text-seal" role="alert">{{ formError }}<CommunityLink v-if="needsAdmin(formError)" kind="admin" /></p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || code.trim().length < 6">{{ t('auth.verify') }}</button>
     </form>
 
@@ -180,7 +180,7 @@ async function submitInvite(): Promise<void> {
         <input v-model="invite" class="field mt-1" autocomplete="off" required autofocus />
         <InviteHint />
       </label>
-      <p v-if="formError" class="text-sm text-seal" role="alert">{{ formError }}</p>
+      <p v-if="formError" class="text-sm text-seal" role="alert">{{ formError }}<CommunityLink v-if="needsAdmin(formError)" kind="admin" /></p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || !invite.trim()">
         {{ busy ? t('auth.creating') : t('auth.createAccount') }}
       </button>

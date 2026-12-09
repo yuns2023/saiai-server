@@ -344,7 +344,7 @@ describe('KeysView resale: server refusals', () => {
     api.list.mockResolvedValueOnce({ items: [created], page: 1, pages: 1, total: 1 })
     await submit(form)
     expect(api.list).toHaveBeenCalledTimes(2)
-    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price ×0.3')
+    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price: standard price ×0.3')
   })
 
   it('plan reads after two refusals finishing out of order: the older answer does not overwrite the newer', async () => {
@@ -390,7 +390,7 @@ describe('KeysView resale: edit', () => {
     const { w } = await mountKeys({ items: [key({ resale_rate: '0.3000' })] })
     const form = await openEdit(w)
     expect(form.find('[data-testid=key-mode]').exists()).toBe(false)
-    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price ×0.3')
+    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price: standard price ×0.3')
     expect(form.get('[data-testid=key-resale-change-note]').text()).toBe('Requests accepted after the new price takes effect use it; past records keep their price.')
     expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.3')
     // Retyping the same value (another spelling) is not a change.
@@ -407,7 +407,7 @@ describe('KeysView resale: edit', () => {
     await form.get('[data-testid=key-resale-input]').setValue('0.45')
     await submit(form)
     expect(api.update.mock.calls[0][1].resale_rate).toBe('0.45')
-    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price ×0.45')
+    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price: standard price ×0.45')
   })
 
   it('an emptied multiple is refused in the form (never sent as null)', async () => {
@@ -469,7 +469,7 @@ describe('KeysView resale: edit', () => {
     await form.get('[data-testid=key-resale-input]').setValue('0.5')
     api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
     await submit(form)
-    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price ×0.5')
+    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price: standard price ×0.5')
   })
 
   it('after an unanswered change and a read showing the new price, typing the old price back is sent (compared with the stored price)', async () => {
@@ -480,7 +480,7 @@ describe('KeysView resale: edit', () => {
     api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
     await submit(form)
     // The form is still open; it now shows and compares with what the server has.
-    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price ×0.5')
+    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price: standard price ×0.5')
     expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.5')
     await form.get('[data-testid=key-resale-input]').setValue('0.3')
     api.update.mockResolvedValueOnce(key({ resale_rate: '0.3000' }))
@@ -497,7 +497,7 @@ describe('KeysView resale: edit', () => {
     api.list.mockResolvedValueOnce({ items: [key({ resale_rate: '0.5000' })], page: 1, pages: 1, total: 1 })
     await submit(form)
     expect((form.get('[data-testid=key-resale-input]').element as HTMLInputElement).value).toBe('0.5')
-    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price ×0.5')
+    expect(form.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price: standard price ×0.5')
     await form.get('[data-testid=key-name]').setValue('renamed')
     api.update.mockResolvedValueOnce(key({ name: 'renamed', resale_rate: '0.5000' }))
     await submit(form)
@@ -544,7 +544,7 @@ describe('KeysView resale: edit', () => {
     old.resolve({ items: [key({ resale_rate: '0.3000' })], page: 1, pages: 1, total: 1 })
     await pending
     await flushPromises()
-    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price ×0.45')
+    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price: standard price ×0.45')
   })
 })
 
@@ -552,10 +552,10 @@ describe('KeysView resale: row meta', () => {
   it('resale keys say their multiple; normal keys say nothing (EN and ZH)', async () => {
     const items = [key({ id: 1, name: 'a', resale_rate: '0.3000' }), key({ id: 2, name: 'b', resale_rate: null }), key({ id: 3, name: 'c', resale_rate: '1.2500' })]
     const { w } = await mountKeys({ items })
-    expect(w.findAll('[data-testid=key-resale-meta]').map((x) => x.text())).toEqual(['Resale price ×0.3', 'Resale price ×1.25'])
+    expect(w.findAll('[data-testid=key-resale-meta]').map((x) => x.text())).toEqual(['Resale price: standard price ×0.3', 'Resale price: standard price ×1.25'])
     w.unmount()
     const zh = await mountKeys({ items, locale: 'zh' })
-    expect(zh.w.findAll('[data-testid=key-resale-meta]').map((x) => x.text())).toEqual(['转卖价 ×0.3', '转卖价 ×1.25'])
+    expect(zh.w.findAll('[data-testid=key-resale-meta]').map((x) => x.text())).toEqual(['转卖价：标准价 ×0.3', '转卖价：标准价 ×1.25'])
   })
 
   it('the used / cap text of a resale key says it is in buyer amounts; normal keys unchanged (EN and ZH)', async () => {
@@ -572,6 +572,6 @@ describe('KeysView resale: row meta', () => {
     const { w } = await mountKeys({ items: [key({ resale_rate: '0.3000' })] })
     expect(w.get('[data-testid=key-group-name]').text()).toBe('Max')
     expect(w.get('[data-testid=key-model-rate]').text()).toBe('Fable 2.5×')
-    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price ×0.3')
+    expect(w.get('[data-testid=key-resale-meta]').text()).toBe('Resale price: standard price ×0.3')
   })
 })

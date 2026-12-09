@@ -108,7 +108,7 @@ const hostedView = computed(() => {
  */
 function planLabel(r: LookupResult): string {
   const name = typeof r.planName === 'string' ? r.planName.trim() : ''
-  if (r.billing_mode === 'subscription' || r.billing?.type === 'subscription') return name
+  if (r.billing_mode === 'subscription' || r.billing?.type === 'subscription') return name || (r.billing?.plan_name ?? '').trim()
   if (r.usage_basis === 'standard_reference') return t('lookup.planHosted')
   if (r.billing_mode === 'balance' || r.billing?.type === 'wallet') return t('lookup.planWallet')
   return name

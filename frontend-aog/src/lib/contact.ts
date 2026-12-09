@@ -12,6 +12,8 @@ export const ADMIN_CONTACT_KEYS = [
   'auth.oauthErrors.USER_NOT_ACTIVE',
   'apiErrors.USER_NOT_ACTIVE',
   'apiErrors.USER_INACTIVE',
+  'apiErrors.REGISTRATION_DISABLED',
+  'apiErrors.PASSWORD_RESET_DISABLED',
   'connect.badBaseUrl',
   'connect.codeErrBaseUrl',
   'keys.noGroups',
@@ -24,18 +26,20 @@ export const ADMIN_CONTACT_KEYS = [
   'billing.fulfilFailed',
   'crypto.addressUnavailable',
   'crypto.noAddress',
-  'purchase.unknownHint'
+  'purchase.unknownHint',
+  'purchase.err_inactive'
 ] as const
 
 /**
- * Whether a shown message ends with one of the admin-only messages, in the current language. Matching the
- * end of the text also covers a reason appended to a prefix ("这个号暂时不能共享：<reason>"). A false match only
- * adds a help link, never hides anything.
+ * Whether a shown message ends with one of the admin-only messages, in any of the site's languages (an error
+ * kept on screen keeps the language it was shown in after the language is switched). Matching the end of the
+ * text also covers a reason appended to a prefix ("这个号暂时不能共享：<reason>"). A false match only adds a help
+ * link, never hides anything.
  */
 export function useAdminContact(): (text: string | null | undefined) => boolean {
-  const { t } = useI18n()
+  const { t, availableLocales } = useI18n()
   return (text) => {
     const s = typeof text === 'string' ? text.trim() : ''
-    return s !== '' && ADMIN_CONTACT_KEYS.some((k) => s.endsWith(t(k)))
+    return s !== '' && ADMIN_CONTACT_KEYS.some((k) => availableLocales.some((locale) => s.endsWith(t(k, {}, { locale }))))
   }
 }

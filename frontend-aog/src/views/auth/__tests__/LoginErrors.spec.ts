@@ -95,6 +95,6 @@ describe('ForgotPasswordView', () => {
     forgot.mockRejectedValueOnce({ status: 403, reason: 'PASSWORD_RESET_DISABLED', message: 'password reset is not enabled' })
     await w.get('form').trigger('submit')
     await flushPromises()
-    expect(w.get('[role=alert]').text()).toBe('本站没有开启自助找回密码。')
+    expect(w.get('[role=alert]').text()).toBe('本站没有开启自助找回密码。请联系站点管理员。')
   })
 })

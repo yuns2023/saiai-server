@@ -47,7 +47,7 @@ describe('LandingView', () => {
       "The official Claude Code client, connected straight to Anthropic's API. Usage that costs $100 at Anthropic's official price costs $3–$30 here."
     )
     expect(en.find('[data-testid=landing-price-note]').text()).toBe(
-      "Owners set the price in that range; your key's max price is the highest owner price you accept. Fable models count 2.5×."
+      "Owners set the price in that range; your key's max price is the highest owner price you accept. Fable models count ×2.5."
     )
     expect(en.find('[data-testid=landing-use]').text()).toContain('Prompts passed through as-is, nothing injected')
     expect(en.find('[data-testid=landing-share]').text()).toContain('withdraw them to your wallet (USDT on Solana, from $10)')

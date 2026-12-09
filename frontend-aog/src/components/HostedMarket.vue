@@ -829,6 +829,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
             data-testid="market-reprice-input"
             @input="repriceError = ''"
           />
+          <span class="ml-2 text-xs text-ink-3" data-testid="market-reprice-unit">{{ t('market.askUnit') }}</span>
         </label>
         <p v-if="newPerDollar && sharePct" class="mt-2 text-sm text-ink" data-testid="market-reprice-per-dollar">
           {{ t('market.perDollar', { amount: newPerDollar }) }}

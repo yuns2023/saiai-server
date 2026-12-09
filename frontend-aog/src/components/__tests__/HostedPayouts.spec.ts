@@ -948,13 +948,13 @@ describe('HostedPayouts (提现到钱包)', () => {
     const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)
     const cases: { r: PayoutRequest; text: string }[] = [
       // Same day.
-      { r: req({ quota_day: day(0), claimed_quota_day: null }), text: `计入 ${day(0)} (UTC) 额度` },
+      { r: req({ quota_day: day(0), claimed_quota_day: null }), text: `计入 ${day(0)}（UTC）额度` },
       // Requested yesterday, claimed today (moved to the claim day).
-      { r: req({ status: 'reserved', quota_day: day(-1), claimed_quota_day: day(0) }), text: `计入 ${day(0)} (UTC) 额度` },
+      { r: req({ status: 'reserved', quota_day: day(-1), claimed_quota_day: day(0) }), text: `计入 ${day(0)}（UTC）额度` },
       // Both absent.
-      { r: req({ quota_day: null, claimed_quota_day: null }), text: '计入 — (UTC) 额度' },
+      { r: req({ quota_day: null, claimed_quota_day: null }), text: '计入 —（UTC）额度' },
       // A waiting request counted on a later day.
-      { r: req({ status: 'reserved', quota_day: day(0), claimed_quota_day: day(1) }), text: `计入 ${day(1)} (UTC) 额度，届时处理` }
+      { r: req({ status: 'reserved', quota_day: day(0), claimed_quota_day: day(1) }), text: `计入 ${day(1)}（UTC）额度，届时处理` }
     ]
     for (const c of cases) {
       setActivePinia(createPinia())
@@ -968,7 +968,7 @@ describe('HostedPayouts (提现到钱包)', () => {
     setActivePinia(createPinia())
     setup({ requests: [req({ status: 'paid', quota_day: day(0), claimed_quota_day: day(1) })] })
     const w = await mountIt()
-    expect(w.get('[data-testid=payouts-row-quota-day]').text()).toBe(`计入 ${day(1)} (UTC) 额度`)
+    expect(w.get('[data-testid=payouts-row-quota-day]').text()).toBe(`计入 ${day(1)}（UTC）额度`)
   })
 
   it('a recorded submission without its address version cannot be retried (the server needs the version)', async () => {

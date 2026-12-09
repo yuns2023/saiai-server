@@ -128,6 +128,8 @@ describe('CryptoCheckoutView', () => {
     expect(w.find('[data-testid=crypto-address]').text()).toBe('0x1111111111111111111111111111111111111111')
     expect(w.find('[data-testid=crypto-qr]').attributes('src')).toBe('data:image/png;base64,QR:0x1111111111111111111111111111111111111111#1')
     expect(w.text()).toContain('向此地址发送 $10.00 USDC（Arbitrum）')
+    // The title names the asset the page asks for, never a fixed one.
+    expect(w.get('h1').text()).toContain('USDC 付款')
     expect(w.text()).toContain('Arbitrum 约 20 分钟')
     expect(w.find('[data-testid=crypto-warning]').text()).toContain('只能转入 Arbitrum 链上的 USDC 或 USDT')
     expect(w.find('a[href="https://arbiscan.io/address/0x1111111111111111111111111111111111111111"]').exists()).toBe(true)
@@ -161,6 +163,7 @@ describe('CryptoCheckoutView', () => {
     const w = await mountView(order())
     expect(w.text()).toContain('USDC · Arbitrum')
     expect(w.text()).toContain('向此地址发送 $10.00 USDT（Arbitrum）')
+    expect(w.get('h1').text()).toContain('USDT 付款')
     expect(w.find('[data-testid=crypto-warning]').text()).toContain('只能转入 Arbitrum 链上的 USDT')
     expect(w.find('[data-testid=crypto-warning]').text()).not.toContain('USDC')
   })

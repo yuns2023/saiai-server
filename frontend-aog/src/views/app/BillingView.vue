@@ -1321,7 +1321,7 @@ onUnmounted(() => {
             >
               {{ purchasing ? t('purchase.buying') : t('purchase.buy') }}
             </button>
-            <p v-if="purchaseError" class="mt-2 text-sm text-seal" role="alert" data-testid="purchase-error">{{ purchaseError }}</p>
+            <p v-if="purchaseError" class="mt-2 text-sm text-seal" role="alert" data-testid="purchase-error">{{ purchaseError }}<CommunityLink v-if="needsAdmin(purchaseError)" kind="admin" /></p>
           </form>
           <p v-else class="mt-3 text-sm text-ink-2">{{ t('purchase.off') }}</p>
 

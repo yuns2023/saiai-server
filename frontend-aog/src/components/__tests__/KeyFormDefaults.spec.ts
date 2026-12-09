@@ -253,7 +253,7 @@ describe('plan lines say what differs', () => {
 
   it('the multiple comes from the plan data, not from the plan name', async () => {
     const w = mountForm({ groups: [{ ...max, model_rate_multipliers: { 'claude-fable-*': 3 } } as Group, { ...pro, name: 'Max lookalike' } as Group] })
-    expect(line(w, 'Max/Premium')).toBe('Max/Premium Owner price: 3%–30% of the official price · Fable models count 3× (e.g. 30% → 90%)')
+    expect(line(w, 'Max/Premium')).toBe('Max/Premium Owner price: 3%–30% of the official price · Fable models count ×3 (e.g. 30% → 90%)')
     expect(line(w, 'Max lookalike')).toBe('Max lookalike Owner price: 3%–30% of the official price')
   })
 
@@ -305,7 +305,7 @@ describe('resale choice under 可选限制', () => {
     const w = mountForm({ initial: key({ resale_rate: '0.3000' }), resaleEnabled: true })
     expect(limitsVisible(w)).toBe(true)
     expect(w.get('[data-testid=key-resale]').isVisible()).toBe(true)
-    expect(w.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price ×0.3')
+    expect(w.get('[data-testid=key-resale-mode]').text()).toBe('For resale · resale price: standard price ×0.3')
   })
 
   it('a resale plan that can no longer apply keeps the section open with the block, and blocks the save', async () => {

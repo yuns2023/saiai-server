@@ -50,9 +50,9 @@ export function reasonKey(code: string): string {
   return (KNOWN_REASONS as readonly string[]).includes(code) ? `market.reason_${code}` : 'market.reason_other'
 }
 
-/** An owner's sell price as a percent of the official price ("0.14" → "14%"); the plain price when unreadable. */
+/** An owner's sell price or a max price as a percent of the official price ("0.14" → "14%"); "—" when absent or unreadable. */
 export function askPercent(ask: string | null | undefined): string {
-  return listPercent(ask, { allowZero: true }) ?? priceText(ask)
+  return listPercent(ask, { allowZero: true }) ?? '—'
 }
 
 export function shareState(v: OwnerMarketView): ShareState {

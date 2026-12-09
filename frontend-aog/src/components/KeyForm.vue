@@ -19,6 +19,7 @@ import { useI18n } from 'vue-i18n'
 import type { ApiKey, Group } from '@/types'
 import Icon from './Icon.vue'
 import CommunityLink from './CommunityLink.vue'
+import { useAdminContact } from '@/lib/contact'
 import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup } from '@/lib/hosted'
 import { checkCap, groupAskRange, isAskGroup, listPercent, listPercentTimes, priceText, rateUnits, samePrice } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
@@ -77,6 +78,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ submit: [value: KeyFormValue]; cancel: []; 'retry-rates': []; 'recheck-resale': [] }>()
 const { t } = useI18n()
+const needsAdmin = useAdminContact()
 
 const k = props.initial
 const uid = useId()
@@ -628,7 +630,7 @@ function submit(): void {
     </div>
 
     <p v-if="badFields.length || badInput" class="text-sm text-seal" role="alert">{{ t('keys.invalidNumbers') }}</p>
-    <p v-if="error && (error.field === null || (resaleRefusalShown && !resaleErrorShownInBlock))" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
+    <p v-if="error && (error.field === null || (resaleRefusalShown && !resaleErrorShownInBlock))" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}<CommunityLink v-if="needsAdmin(error.text)" kind="admin" /></p>
     <p v-if="ratesBlock" class="text-sm" :class="ratesBlock === 'failed' ? 'text-seal' : 'text-ink-2'" :role="ratesBlock === 'failed' ? 'alert' : 'status'" data-testid="key-rates-state">
       {{ ratesBlock === 'failed' ? t('keys.ratesFailed') : t('keys.ratesLoading') }}
       <button v-if="ratesBlock === 'failed'" type="button" class="btn btn-quiet btn-sm" data-testid="key-rates-retry" @click="emit('retry-rates')">{{ t('common.retry') }}</button>

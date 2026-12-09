@@ -142,6 +142,9 @@ describe('community link', () => {
       expect(needs(t('market.errors.MARKET_ACCOUNT_NOT_ELIGIBLE') + t('market.reasonSep') + t('market.reason_proxy_unavailable'))).toBe(false)
       expect(needs('')).toBe(false)
       expect(needs(null)).toBe(false)
+      // An error shown before a language switch keeps its language; it still gets the link.
+      const other = locale === 'zh' ? 'en' : 'zh'
+      expect(needs(t('keys.noGroups', {}, { locale: other })), `${other} text in ${locale}`).toBe(true)
     }
   })
 

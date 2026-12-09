@@ -480,7 +480,7 @@ onUnmounted(() => {
               <span v-if="!linkLive && !error" class="text-xs text-ink-3">{{ t('onboard.codeNeedsLink') }}</span>
             </div>
             <p v-if="error" class="mt-3 text-sm text-seal" role="alert" data-testid="onboard-error">
-              {{ error }}<CommunityLink v-if="needsAdmin(error)" kind="admin" /><template v-if="newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
+              {{ error }}<CommunityLink v-if="needsAdmin(error) && !correlationId" kind="admin" /><template v-if="newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
               <span v-if="correlationId" class="mt-1 block text-xs text-ink-3" data-testid="onboard-correlation">
                 <CommunityLink kind="correlation" /> <span class="font-mono select-all">{{ correlationId }}</span>
               </span>
