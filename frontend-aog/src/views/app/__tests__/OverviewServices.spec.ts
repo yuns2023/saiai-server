@@ -308,5 +308,44 @@ describe('OverviewView account service lines', () => {
       expect(w.find('[data-testid=overview-hosted-counts]').exists()).toBe(false)
       expect(w.get('[data-testid=overview-hosted]').text()).not.toContain('当前')
     })
+    it('accounts that need attention lead the line, linking to the first one on 我的号; a failed read says unknown', async () => {
+      const w = await mountOverview({
+        inviteSetting: false,
+        owned: [shared(8), shared(9, { status: 'needs_attention' }), shared(10, { status: 'needs_attention' }), account({ account_id: 3, current: false, status: 'needs_attention' })]
+      })
+      const line = w.get('[data-testid=overview-hosted-attention]')
+      // Past accounts never count.
+      expect(line.text()).toBe('2 个号需要处理 →')
+      expect(line.findComponent(RouterLinkStub).props('to')).toEqual({ path: '/hosted', query: { tab: 'accounts', focus: '9' } })
+      expect(line.classes()).toContain('max-sm:min-h-11')
+      // First in the line.
+      expect(w.get('[data-testid=overview-hosted] dd').element.firstElementChild?.getAttribute('data-testid')).toBe('overview-hosted-attention')
+      // A failed list read is unknown, never "none".
+      useHostedStore().failed = true
+      await flushPromises()
+      expect(w.find('[data-testid=overview-hosted-attention]').exists()).toBe(false)
+      expect(w.get('[data-testid=overview-hosted-attention-unknown]').text()).toBe('需处理的号：—（号列表没有读到）')
+    })
+
+    it('no account needs attention: no line; a current account without a status: unknown', async () => {
+      const w = await mountOverview({ inviteSetting: false, owned: [shared(8)] })
+      expect(w.find('[data-testid=overview-hosted-attention]').exists()).toBe(false)
+      expect(w.find('[data-testid=overview-hosted-attention-unknown]').exists()).toBe(false)
+      w.unmount()
+      const u = await mountOverview({ inviteSetting: false, owned: [shared(8, { status: null })] })
+      expect(u.find('[data-testid=overview-hosted-attention-unknown]').exists()).toBe(true)
+      u.unmount()
+      // Only past accounts on hand and the re-read failed: unknown too (the failure is checked first).
+      const p = await mountOverview({ inviteSetting: false, owned: [account({ account_id: 3, current: false, status: null })] })
+      useHostedStore().failed = true
+      await flushPromises()
+      expect(p.find('[data-testid=overview-hosted-attention-unknown]').exists()).toBe(true)
+    })
+
+    it('the attention line in English counts one account as one', async () => {
+      const w = await mountOverview({ inviteSetting: false, owned: [shared(9, { status: 'needs_attention' })], locale: 'en' })
+      expect(w.get('[data-testid=overview-hosted-attention]').text()).toBe('1 account needs attention →')
+      i18n.global.locale.value = 'zh'
+    })
   })
 })

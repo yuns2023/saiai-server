@@ -1,5 +1,9 @@
 <script setup lang="ts">
-/** 我的托管申请: my self-onboarding applications, newest first; a pending one can be cancelled. */
+/**
+ * 申请记录: my self-onboarding applications, newest first; a pending one can be cancelled. Those still worth
+ * reading (pending, rejected with a reason, expired) are listed; approved and cancelled ones fold behind one
+ * button (an approved account is under 我的号 anyway).
+ */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hostedApi, type HostedApplication } from '@/api'
@@ -16,9 +20,20 @@ const { t, te } = useI18n()
 const app = useAppStore()
 
 const sorted = computed(() => [...props.items].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id))
+/** Folded by default: approved (the account is on 我的号) and cancelled (my own doing). */
+function done(a: HostedApplication): boolean {
+  return a.status === 'approved' || a.status === 'cancelled'
+}
+const showDone = ref(false)
+const hiddenCount = computed(() => sorted.value.filter(done).length)
+const shown = computed(() => (showDone.value ? sorted.value : sorted.value.filter((a) => !done(a))))
+const doneLabel = computed(() =>
+  t(sorted.value.some((a) => a.status === 'cancelled') ? 'onboard.apps.showDoneCancelled' : 'onboard.apps.showDone', { n: hiddenCount.value })
+)
 
+/** A status this page has no label for (a newer server) reads 其他状态, never the raw code. */
 function statusLabel(s: string): string {
-  return te(`onboard.apps.status_${s}`) ? t(`onboard.apps.status_${s}`) : s
+  return /^[a-z0-9_]{1,64}$/.test(s) && te(`onboard.apps.status_${s}`) ? t(`onboard.apps.status_${s}`) : t('onboard.apps.statusOther')
 }
 
 function statusTag(s: string): string {
@@ -53,9 +68,9 @@ async function confirmCancel(): Promise<void> {
 <template>
   <section class="mt-12" aria-labelledby="apps-title" data-testid="apps">
     <h2 id="apps-title" class="text-md font-semibold">{{ t('onboard.apps.title') }}</h2>
-    <ul class="mt-3 border-t border-rule-strong">
+    <ul v-if="shown.length" class="mt-3 border-t border-rule-strong">
       <li
-        v-for="a in sorted"
+        v-for="a in shown"
         :key="a.id"
         class="flex flex-wrap items-start gap-x-6 gap-y-2 border-b border-rule-soft px-3 py-4"
         :data-testid="`app-${a.id}`"
@@ -78,7 +93,6 @@ async function confirmCancel(): Promise<void> {
           <p v-if="a.status === 'rejected' && a.reject_reason" class="mt-2 max-w-[70ch] text-sm text-ink" data-testid="app-reason">
             {{ t('onboard.apps.rejectReason', { reason: a.reject_reason }) }}
           </p>
-          <p v-else-if="a.status === 'approved'" class="mt-2 text-sm text-ink-2">{{ t('onboard.apps.approvedNote') }}</p>
           <p v-else-if="a.status === 'expired'" class="mt-2 text-sm text-ink-2">{{ t('onboard.apps.expiredNote') }}</p>
         </div>
         <button
@@ -93,6 +107,16 @@ async function confirmCancel(): Promise<void> {
         </button>
       </li>
     </ul>
+    <button
+      v-if="hiddenCount > 0"
+      type="button"
+      class="btn btn-quiet btn-sm mt-2 max-sm:min-h-11"
+      :aria-expanded="showDone"
+      data-testid="apps-show-done"
+      @click="showDone = !showDone"
+    >
+      {{ showDone ? t('onboard.apps.hideDone') : doneLabel }}
+    </button>
 
     <ConfirmDialog
       :open="!!target"

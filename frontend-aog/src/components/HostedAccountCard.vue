@@ -1,23 +1,31 @@
 <script setup lang="ts">
 /**
- * One account on 我的号, answering at a glance: its name and status, its limit
- * windows, my own use and other users' use with what those sales earned me,
- * and how it is used now (自用 | 共享, with the price while shared). Rare
- * actions (查看调用记录, pause / resume, 申请停止托管 = take it off the
- * platform) live in its 更多 menu. Other users' use is a count and its
- * standard value only — the standard value is what the requests are worth at
- * list price, not income. The page states the rules once on top (one line and
- * a link to the owner terms); the card keeps only this account's own state.
+ * One account on 我的号, in this order: its name and state tags (with the 更多 menu), the e-mail and #id, one
+ * type line, what needs doing (a problem, a pause, a pending stop), how it is used now (自用 | 共享 with the
+ * price), its limit windows, then my own use and buyers' use with what those sales earned me. The rules are
+ * said once at the top of the tab, never on each card.
+ *
+ * With 3 or more accounts the page shows each one as a collapsed statement line (`collapsible`): name, state,
+ * price, 5 小时 / 7 天 and the 7-day earning, a button that unfolds the card (`expanded`, owned by the page and
+ * keyed by account id). The line reads only the props the page passes (the same account and sharing view the
+ * card shows), so it can never disagree with the unfolded card. The card body stays mounted while folded
+ * (v-show): a price being typed or a confirmation in flight survives folding.
+ *
+ * Buyers' use is a count and its standard price only, never income; the earning is "—" when the server did not
+ * send one, never $0.
  */
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { HostedUsageSummary, HostedWindow, OwnedAccount } from '@/api'
 import type { OwnerMarketView } from '@/api/market'
+import CommunityLink from '@/components/CommunityLink.vue'
 import HostedAccountMenu from '@/components/HostedAccountMenu.vue'
 import HostedMarket from '@/components/HostedMarket.vue'
+import Icon from '@/components/Icon.vue'
 import { intlLocale } from '@/i18n'
 import { cost, count, dateTime, moneyExact, moneySmart, shortTime } from '@/lib/format'
-import { accountEmailLine, accountTitle, planKindName, sellPlanName, showsEarning, windowEarning } from '@/lib/hosted'
+import { accountEmailLine, accountTitle, needsAttention, othersKnownZero, planKindName, selfKnownZero, sellPlanName, showsEarning, windowEarning } from '@/lib/hosted'
+import { shareState, sharedPricePercent } from '@/lib/market'
 import { useHostedStore } from '@/stores/hosted'
 
 /** At or above this utilization the bar turns amber. */
@@ -31,12 +39,17 @@ const props = defineProps<{
   applyMarket: (v: OwnerMarketView) => boolean
   /** Another account's listing changed and this one's view has not been read since. */
   rankStale?: boolean
+  /** Shown as a statement line that unfolds (the page has 3 or more accounts). */
+  collapsible?: boolean
+  /** Unfolded (only read while collapsible). */
+  expanded?: boolean
 }>()
 const emit = defineEmits<{
   reloadMarket: []
   viewUsage: []
   owner: [action: 'pause' | 'resume']
   withdraw: []
+  toggle: []
 }>()
 
 const { t, te } = useI18n()
@@ -45,27 +58,23 @@ const hosted = useHostedStore()
 const a = computed(() => props.account)
 const title = computed(() => accountTitle(a.value, t))
 const email = computed(() => accountEmailLine(a.value, t))
+const bodyOpen = computed(() => !props.collapsible || props.expanded === true)
+const bodyId = computed(() => `hosted-card-body-${a.value.account_id}`)
 
-const PLATFORM_NAMES: Record<string, string> = { anthropic: 'Claude', openai: 'OpenAI', gemini: 'Gemini' }
-const TYPE_NAMES: Record<string, string> = { oauth: 'OAuth', 'setup-token': 'Setup Token', apikey: 'API Key', upstream: 'Upstream', bedrock: 'Bedrock' }
-
-/** "amanda@… · #8 · Claude · Setup Token" (no #8 again under a title that is 托管号 #8). */
+/** "amanda@… · #8" (no #8 again under a title that is 托管号 #8). */
 const subtitle = computed(() => {
-  const platform = a.value.platform ? PLATFORM_NAMES[a.value.platform] ?? a.value.platform : ''
-  const type = a.value.type ? TYPE_NAMES[a.value.type] ?? a.value.type : ''
   const id = t('hosted.idRef', { id: a.value.account_id })
-  return [email.value, title.value.endsWith(id) ? '' : id, platform, type].filter(Boolean).join(' · ')
+  return [email.value, title.value.endsWith(id) ? '' : id].filter(Boolean).join(' · ')
 })
 
 /**
- * "账号类型：Team Standard · 按 Pro/Standard 售卖": the real plan I declared (未标注 when not set or unknown to this
- * server) and, only when the account has a listing, the 套餐 that listing actually sells under (never derived from
- * the kind). Current accounts only.
+ * "Max 订阅 · 在 Max/Premium 套餐出售": the real plan I declared and, only when the account has a listing, the 套餐
+ * that listing sells under (never derived from the kind). Current accounts only.
  */
 const kindLine = computed(() => {
-  const kind = planKindName(a.value.claude_plan_kind) || t('hosted.kindUnknown')
+  const kind = planKindName(a.value.claude_plan_kind)
   const plan = sellPlanName(a.value.market_plan)
-  return [t('hosted.kindLine', { kind }), plan ? t('hosted.kindSells', { plan }) : ''].filter(Boolean).join(' · ')
+  return [kind ? t('hosted.kindLine', { kind }) : t('hosted.kindLineUnknown'), plan ? t('hosted.kindSells', { plan }) : ''].filter(Boolean).join(' · ')
 })
 
 /** A status this page has no label for (a newer server) reads 其他状态, never the raw code. */
@@ -91,17 +100,20 @@ function statusTag(s: string): string {
 
 /** Only servers with self-onboarding report the owner flags (and take the actions). */
 const hasOwnerControls = computed(() => a.value.current && typeof a.value.owner_paused === 'boolean')
+const attention = computed(() => needsAttention(a.value))
+const paused = computed(() => hasOwnerControls.value && a.value.owner_paused === true && a.value.withdraw_requested !== true)
+const stopping = computed(() => hasOwnerControls.value && a.value.withdraw_requested === true)
 
 /** A limit window this page has no label for reads 其他额度, never the raw key. */
 function windowLabel(key: string): string {
   return /^[a-z0-9_]{1,64}$/.test(key) && te(`hosted.window_${key}`) ? t(`hosted.window_${key}`) : t('hosted.windowOther')
 }
 
-function known(u: number | null): u is number {
+function known(u: number | null | undefined): u is number {
   return u != null && Number.isFinite(u)
 }
 
-function pct(u: number | null): string {
+function pct(u: number | null | undefined): string {
   return known(u) ? `${Math.round(u)}%` : '—'
 }
 
@@ -116,24 +128,62 @@ function meterTone(w: HostedWindow): { track: string; fill: string } {
   return { track: 'bg-blue-wash', fill: 'bg-blue' }
 }
 
+/* ---------- The statement line (folded) ---------- */
+
+/** 共享中 / 自用 / 未开通 / 已停止共享, from the sharing view; '' while there is none (unknown is not "self-use"). */
+const modeLabel = computed(() => {
+  const v = a.value.current ? props.marketView : null
+  if (!v) return ''
+  const s = shareState(v)
+  if (s === 'notGranted') return t(v.status === 'revoked' ? 'market.state_revoked' : 'market.state_notGranted')
+  return t(s === 'shared' ? 'market.state_shared' : 'market.state_selfUse')
+})
+/** 「官方价的 14%」 (my price) or 「官方价的 160%」 (a fixed tier) while shared; "—" when unreadable; '' when not shared. */
+const rowPrice = computed(() => {
+  const v = a.value.current ? props.marketView : null
+  if (!v || shareState(v) !== 'shared') return ''
+  return t('market.askTimes', { pct: sharedPricePercent(v) })
+})
+/** "5 小时 42% · 7 天 80%": the two main windows; a window the server did not send reads "—". */
+const rowLimits = computed(() => {
+  if (!a.value.current) return ''
+  return ['five_hour', 'seven_day']
+    .map((k) => `${windowLabel(k)} ${pct(a.value.windows.find((w) => w.key === k)?.utilization)}`)
+    .join(' · ')
+})
+/** The 7-day earning ("—" when unreadable); '' on an account that was never shared (nothing to earn). */
+const rowEarning = computed(() => {
+  if (!showsEarning(a.value, a.value.last_7d)) return ''
+  return t('hosted.rowEarning7d', { amount: earningText(a.value.last_7d ?? null) })
+})
+
+/* ---------- Usage ---------- */
+
 const periods = computed<Array<{ key: string; label: string; s: HostedUsageSummary | null }>>(() => [
   { key: '24h', label: t('hosted.last24h'), s: a.value.last_24h },
   { key: '7d', label: t('hosted.last7d'), s: a.value.last_7d }
 ])
 
+/**
+ * My own column: dropped on a shared account where every value of both periods is a known zero (requests, standard
+ * cost, fee); a missing or unreadable value keeps it (unknown is shown as "—", never dropped as if it were 0).
+ */
+const showSelf = computed(() => !(a.value.current && a.value.market_status === 'listed' && periods.value.every((p) => selfKnownZero(p.s))))
+/**
+ * Buyers' column: dropped on a current account that was never shared (market_status null) only when every value of
+ * both periods is a known zero (requests, standard cost, earning); anything reported or unknown keeps it.
+ */
+const showOthers = computed(() => !(a.value.current && a.value.market_status === null && periods.value.every((p) => othersKnownZero(p.s))))
+
 function requests(n: number | null | undefined): string {
   return n == null ? '—' : t('hosted.requests', { n: count(n, intlLocale()) })
 }
-
-/** Earnings in full on this card (tapped: phones have no hover for the exact value), or everything in full (the page's switch). */
-const exactEarning = ref(false)
-const exact = computed(() => exactEarning.value || hosted.showExact)
 
 /** "—" when the server did not send a readable earning (unknown, never shown as $0). */
 function earningText(s: HostedUsageSummary | null): string {
   const e = windowEarning(s)
   if (e === null) return '—'
-  return exact.value ? moneyExact(e) : moneySmart(e)
+  return hosted.showExact ? moneyExact(e) : moneySmart(e)
 }
 
 /** A moment: short ("14:20", "12/03 16:00"), or in full with the page's switch (the title has it too). */
@@ -141,113 +191,155 @@ function when(iso: string | null): string {
   return hosted.showExact ? dateTime(iso, intlLocale()) : shortTime(iso, intlLocale())
 }
 
-function earningTitle(s: HostedUsageSummary | null): string {
-  return t('hosted.earningTitle', { amount: moneyExact(windowEarning(s)) })
+function earningTitle(s: HostedUsageSummary | null): string | undefined {
+  return windowEarning(s) === null ? undefined : t('hosted.earningTitle', { amount: moneyExact(windowEarning(s)) })
 }
 </script>
 
-
 <template>
-  <li class="border-b border-rule-soft px-3 py-5" :data-testid="`hosted-account-${a.account_id}`">
-    <!-- Name and status, with the 更多 menu on the right -->
+  <li
+    :id="`hosted-account-${a.account_id}`"
+    tabindex="-1"
+    class="scroll-mt-4 border-b border-rule-soft px-3 focus:outline-none"
+    :class="collapsible && !expanded ? 'py-1' : 'py-5'"
+    :data-testid="`hosted-account-${a.account_id}`"
+  >
+    <!-- Name and state, with the 更多 menu on the right (unfolded only) -->
     <div class="flex items-start justify-between gap-3">
-      <div class="min-w-0">
+      <h3 v-if="collapsible" :id="`hosted-name-${a.account_id}`" class="min-w-0 flex-1 text-base font-medium">
+        <button
+          type="button"
+          class="flex min-h-11 w-full min-w-0 items-start gap-2 rounded py-2 text-left hover:text-blue focus-visible:outline-2 focus-visible:outline-blue"
+          :aria-expanded="expanded === true"
+          :aria-controls="bodyId"
+          :id="`hosted-row-toggle-${a.account_id}`"
+          :data-testid="`hosted-row-toggle-${a.account_id}`"
+          @click="emit('toggle')"
+        >
+          <Icon :name="expanded ? 'chevronDown' : 'chevronRight'" :size="16" class="mt-1 shrink-0 text-ink-3" />
+          <span class="min-w-0 flex-1">
+            <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span class="min-w-0 truncate" :title="title" data-testid="hosted-title">{{ title }}</span>
+              <span v-if="a.status && !ownerStateHidesStatus" class="tag" :class="statusTag(a.status)" data-testid="hosted-status">{{ statusLabel(a.status) }}</span>
+              <span v-if="a.current && a.owner_paused" class="tag tag-warn" data-testid="hosted-owner-paused">{{ t('hosted.ownerPaused') }}</span>
+              <span v-if="a.current && a.withdraw_requested" class="tag tag-off" data-testid="hosted-withdraw-requested">{{ t('hosted.withdrawRequested') }}</span>
+              <span v-if="!expanded && modeLabel" class="text-sm font-normal text-ink-2" data-testid="hosted-row-mode">{{ modeLabel }}</span>
+            </span>
+            <!-- The statement line: price, limits, 7-day earning (folded only) -->
+            <span v-if="!expanded" class="mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5 text-xs font-normal text-ink-2" data-testid="hosted-row-facts">
+              <span v-if="rowPrice" class="num" data-testid="hosted-row-price">{{ rowPrice }}</span>
+              <span v-if="rowLimits" class="num" data-testid="hosted-row-limits">{{ rowLimits }}</span>
+              <span v-if="rowEarning" class="num font-medium text-ink" data-testid="hosted-row-earning">{{ rowEarning }}</span>
+            </span>
+          </span>
+        </button>
+      </h3>
+      <div v-else class="min-w-0">
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
           <h3 :id="`hosted-name-${a.account_id}`" class="min-w-0 truncate text-base font-medium" :title="title" data-testid="hosted-title">{{ title }}</h3>
           <span v-if="a.status && !ownerStateHidesStatus" class="tag" :class="statusTag(a.status)" data-testid="hosted-status">{{ statusLabel(a.status) }}</span>
           <span v-if="a.current && a.owner_paused" class="tag tag-warn" data-testid="hosted-owner-paused">{{ t('hosted.ownerPaused') }}</span>
           <span v-if="a.current && a.withdraw_requested" class="tag tag-off" data-testid="hosted-withdraw-requested">{{ t('hosted.withdrawRequested') }}</span>
         </div>
-        <p v-if="subtitle" class="mt-0.5 break-all text-xs text-ink-3" data-testid="hosted-subtitle">{{ subtitle }}</p>
-        <p v-if="a.current" class="mt-0.5 text-xs text-ink-2" data-testid="hosted-kind">{{ kindLine }}</p>
-        <p v-if="hasOwnerControls && a.withdraw_requested" class="mt-1 text-xs text-ink-2" data-testid="hosted-withdraw-pending">{{ t('hosted.withdrawPendingHint') }}</p>
       </div>
       <HostedAccountMenu
+        v-if="bodyOpen"
         :account="a"
         :owner-controls="hasOwnerControls"
         :busy="hosted.ownerBusy !== null"
+        :class="collapsible ? 'mt-1.5' : ''"
         @view-usage="emit('viewUsage')"
         @owner="(action) => emit('owner', action)"
         @withdraw="emit('withdraw')"
       />
     </div>
 
-    <div class="mt-4 grid min-w-0 gap-x-10 gap-y-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
-      <!-- Limit windows (current accounts only) -->
-      <div v-if="a.current" class="min-w-0 space-y-3" data-testid="hosted-windows">
-        <div v-for="w in a.windows" :key="w.key" :data-testid="`hosted-window-${w.key}`">
-          <div class="flex items-baseline justify-between gap-3 text-sm">
-            <span class="text-ink-2">{{ windowLabel(w.key) }}</span>
-            <span class="num">{{ pct(w.utilization) }}</span>
+    <div v-show="bodyOpen" :id="bodyId" :class="collapsible ? 'pb-4' : ''" :data-testid="`hosted-card-body-${a.account_id}`">
+      <p v-if="subtitle" class="mt-0.5 break-words text-xs text-ink-3" data-testid="hosted-subtitle">{{ subtitle }}</p>
+      <p v-if="a.current" class="mt-0.5 text-xs text-ink-2" data-testid="hosted-kind">{{ kindLine }}</p>
+
+      <!-- What needs doing: a problem (with the contact and the #id to quote), a pause, a pending stop -->
+      <div v-if="attention" class="mt-3 max-w-[70ch] border-l-2 border-seal bg-seal-wash px-3 py-2 text-sm text-ink" data-testid="hosted-attention-hint">
+        <p>{{ t('hosted.needsAttentionHint') }}</p>
+        <p class="mt-1 text-xs text-ink-2"><CommunityLink kind="correlation" /> <span class="font-mono select-all">{{ t('hosted.idRef', { id: a.account_id }) }}</span></p>
+      </div>
+      <p v-if="paused" class="mt-2 text-sm text-ink-2" data-testid="hosted-paused-hint">{{ t('hosted.pausedHint') }}</p>
+      <p v-if="stopping" class="mt-2 text-sm text-ink-2" data-testid="hosted-withdraw-pending">{{ t('hosted.withdrawPendingHint') }}</p>
+
+      <!-- How it is used: 自用 | 共享 (and the price while shared) -->
+      <template v-if="a.current">
+        <HostedMarket
+          v-if="marketView"
+          :view="marketView"
+          :apply="applyMarket"
+          :rank-stale="rankStale"
+          :blocked="attention || paused || stopping"
+          :plan-shown="!!sellPlanName(a.market_plan)"
+          @reload="emit('reloadMarket')"
+        />
+        <p v-else-if="marketFailed" class="mt-4 text-sm text-seal" role="alert" :data-testid="`market-error-${a.account_id}`">
+          {{ t('market.loadFailed') }}
+          <button type="button" class="btn btn-quiet btn-sm" @click="emit('reloadMarket')">{{ t('common.retry') }}</button>
+        </p>
+      </template>
+
+      <div class="mt-4 grid min-w-0 gap-x-10 gap-y-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
+        <!-- Limit windows (current accounts only) -->
+        <div v-if="a.current" class="min-w-0 space-y-3" data-testid="hosted-windows">
+          <div v-for="w in a.windows" :key="w.key" :data-testid="`hosted-window-${w.key}`">
+            <div class="flex items-baseline justify-between gap-3 text-sm">
+              <span class="text-ink-2">{{ windowLabel(w.key) }}</span>
+              <span class="num">{{ pct(w.utilization) }}</span>
+            </div>
+            <div
+              v-if="known(w.utilization)"
+              class="mt-1 h-2 overflow-hidden rounded-full"
+              :class="meterTone(w).track"
+              role="meter"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              :aria-valuenow="Math.min(100, Math.max(0, w.utilization))"
+              :aria-valuetext="pct(w.utilization)"
+              :aria-label="windowLabel(w.key)"
+            >
+              <span class="block h-full rounded-full" :class="meterTone(w).fill" :style="{ width: fillWidth(w) }" />
+            </div>
+            <div v-else class="mt-1 h-2 rounded-full bg-rule-soft" aria-hidden="true" />
+            <p class="mt-0.5 text-xs text-ink-3">
+              <template v-if="w.expired">{{ t('hosted.windowExpired') }}</template>
+              <span v-else-if="w.resets_at" :title="dateTime(w.resets_at, intlLocale())">{{ t('hosted.resetsAt', { time: when(w.resets_at) }) }}</span>
+            </p>
           </div>
-          <div
-            v-if="known(w.utilization)"
-            class="mt-1 h-2 overflow-hidden rounded-full"
-            :class="meterTone(w).track"
-            role="meter"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            :aria-valuenow="Math.min(100, Math.max(0, w.utilization))"
-            :aria-valuetext="pct(w.utilization)"
-            :aria-label="windowLabel(w.key)"
-          >
-            <span class="block h-full rounded-full" :class="meterTone(w).fill" :style="{ width: fillWidth(w) }" />
-          </div>
-          <div v-else class="mt-1 h-2 rounded-full bg-rule-soft" aria-hidden="true" />
-          <p class="mt-0.5 text-xs text-ink-3">
-            <template v-if="w.expired">{{ t('hosted.windowExpired') }}</template>
-            <span v-else-if="w.resets_at" :title="dateTime(w.resets_at, intlLocale())">{{ t('hosted.resetsAt', { time: when(w.resets_at) }) }}</span>
+          <p v-if="!a.windows.length" class="text-sm text-ink-3">{{ t('hosted.noWindows') }}</p>
+          <!-- An old sample is said quietly next to its time, not as a warning badge. -->
+          <p v-if="a.updated_at || a.stale" class="text-xs text-ink-3" data-testid="hosted-sampled">
+            <span v-if="a.updated_at" :title="dateTime(a.updated_at, intlLocale())" :data-testid="a.stale ? 'hosted-stale' : undefined">
+              {{ a.stale ? t('hosted.sampledAtOld', { time: when(a.updated_at) }) : t('hosted.sampledAt', { time: when(a.updated_at) }) }}
+            </span>
+            <span v-else data-testid="hosted-stale">{{ t('hosted.staleOnly') }}</span>
           </p>
         </div>
-        <p v-if="!a.windows.length" class="text-sm text-ink-3">{{ t('hosted.noWindows') }}</p>
-        <!-- An old sample is said quietly next to its time, not as a warning badge. -->
-        <p v-if="a.updated_at || a.stale" class="text-xs text-ink-3" data-testid="hosted-sampled">
-          <span v-if="a.updated_at" :title="dateTime(a.updated_at, intlLocale())">
-            {{ a.stale ? t('hosted.sampledAtOld', { time: when(a.updated_at) }) : t('hosted.sampledAt', { time: when(a.updated_at) }) }}
-          </span>
-          <span v-else>{{ t('hosted.staleOnly') }}</span>
-          <span v-if="a.stale" class="sr-only" data-testid="hosted-stale">{{ t('hosted.staleOnly') }}</span>
-        </p>
-      </div>
 
-      <!-- My own use and other users' use (with what those sales earned me) -->
-      <div class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_minmax(0,1.3fr)] content-start gap-x-4 gap-y-2 text-sm" data-testid="hosted-stats">
-        <span />
-        <span class="label">{{ t('hosted.self') }}</span>
-        <span class="label">{{ t('hosted.others') }}</span>
-        <template v-for="p in periods" :key="p.key">
-          <span class="whitespace-nowrap text-ink-2">{{ p.label }}</span>
-          <span class="num" data-testid="hosted-self">
-            <span class="whitespace-nowrap">{{ requests(p.s?.self_requests) }} · {{ cost(p.s?.self_standard_cost) }}</span>
-            <span v-if="p.s?.self_service_fee != null" class="block text-xs text-ink-3" data-testid="hosted-self-fee">
-              {{ t('hosted.serviceFee', { amount: cost(p.s.self_service_fee) }) }}
+        <!-- My own use and buyers' use (with what those sales earned me): one line per cell, empty columns dropped -->
+        <div
+          class="grid min-w-0 content-start gap-x-4 gap-y-2 text-sm"
+          :class="showSelf && showOthers ? 'grid-cols-[auto_minmax(0,1fr)_minmax(0,1.3fr)]' : 'grid-cols-[auto_minmax(0,1fr)]'"
+          data-testid="hosted-stats"
+        >
+          <span />
+          <span v-if="showSelf" class="label">{{ t('hosted.self') }}</span>
+          <span v-if="showOthers" class="label">{{ t('hosted.others') }}</span>
+          <template v-for="p in periods" :key="p.key">
+            <span class="whitespace-nowrap text-ink-2">{{ p.label }}</span>
+            <span v-if="showSelf" class="num min-w-0 break-words" data-testid="hosted-self">
+              {{ requests(p.s?.self_requests) }} · {{ t('hosted.othersValue', { amount: cost(p.s?.self_standard_cost) }) }}<template v-if="p.s?.self_service_fee != null"> · <span class="text-ink-3" data-testid="hosted-self-fee">{{ t('hosted.serviceFee', { amount: cost(p.s.self_service_fee) }) }}</span></template>
             </span>
-          </span>
-          <span class="num" data-testid="hosted-others">
-            <span class="whitespace-nowrap">{{ requests(p.s?.others_requests) }}</span> <span class="whitespace-nowrap text-xs text-ink-3"><span aria-hidden="true">· </span><span data-testid="hosted-others-value">{{ t('hosted.othersValue', { amount: cost(p.s?.others_standard_cost) }) }}</span></span>
-            <button
-              v-if="showsEarning(a, p.s)"
-              type="button"
-              class="block text-left font-medium text-ink"
-              :title="windowEarning(p.s) === null ? undefined : earningTitle(p.s)"
-              :aria-pressed="exactEarning"
-              data-testid="hosted-earning"
-              @click="exactEarning = !exactEarning"
-            >
-              {{ t('hosted.earning', { amount: earningText(p.s) }) }}
-            </button>
-          </span>
-        </template>
+            <span v-if="showOthers" class="num min-w-0 break-words" data-testid="hosted-others">
+              {{ requests(p.s?.others_requests) }} · <span data-testid="hosted-others-value">{{ t('hosted.othersValue', { amount: cost(p.s?.others_standard_cost) }) }}</span><template v-if="showsEarning(a, p.s)"> · <span class="font-medium text-ink" :title="earningTitle(p.s)" data-testid="hosted-earning">{{ t('hosted.earning', { amount: earningText(p.s) }) }}</span></template>
+            </span>
+          </template>
+        </div>
       </div>
     </div>
-
-    <!-- How it is used: 自用 | 共享 (and the price while shared) -->
-    <template v-if="a.current">
-      <HostedMarket v-if="marketView" :view="marketView" :apply="applyMarket" :rank-stale="rankStale" :kind="a.claude_plan_kind" @reload="emit('reloadMarket')" />
-      <p v-else-if="marketFailed" class="mt-4 text-sm text-seal" role="alert" :data-testid="`market-error-${a.account_id}`">
-        {{ t('market.loadFailed') }}
-        <button type="button" class="btn btn-quiet btn-sm" @click="emit('reloadMarket')">{{ t('common.retry') }}</button>
-      </p>
-    </template>
   </li>
 </template>

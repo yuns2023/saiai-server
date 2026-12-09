@@ -13,6 +13,9 @@
  *   min(available, max single) floored to cents. While the server has not
  *   opened payout requests, a notice takes the form's place.
  * - the history, newest first, with the explorer link once paid.
+ * The root is `#payouts` (the earnings summary's 提现 button moves here); `present` says whether the section
+ * is shown (false on a server without withdrawals). The two-step code field in the address dialog is left out
+ * only when the account status says two-step verification is off (unknown: it stays).
  *
  * Every write (address set / removed, request, cancel) ends — success, error
  * or unknown — with hosted.notePayoutWritten(): this section re-reads config,
@@ -30,10 +33,12 @@ import CommunityLink from '@/components/CommunityLink.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyButton from '@/components/CopyButton.vue'
 import { intlLocale } from '@/i18n'
+import { totpApi } from '@/api'
 import { dateTime, shortTime, whenWithRelative } from '@/lib/format'
 import { useAdminContact } from '@/lib/contact'
-import { newRequestId, usdExact } from '@/lib/market'
+import { floorToCents, newRequestId, units, usdExact } from '@/lib/market'
 import {
+  belowPayoutMin,
   canCancel,
   checkPayoutAmount,
   definiteAddressError,
@@ -45,7 +50,6 @@ import {
   isSolana,
   laterQuotaDay,
   networkLabel,
-  quotaDay,
   nextUtcMidnight,
   openRequest,
   payoutErrorCode,
@@ -61,6 +65,7 @@ const PAGE_SIZE = 20
 
 /** available: the earnings summary's available figure, null while it is being re-read or unknown. */
 const props = defineProps<{ available: string | null }>()
+const emit = defineEmits<{ present: [shown: boolean] }>()
 const { t, te } = useI18n()
 const needsAdmin = useAdminContact()
 const app = useAppStore()
@@ -72,8 +77,34 @@ hosted.loadPendingPayout(auth.user?.id)
 /* ---------- Reads ---------- */
 const config = ref<PayoutConfig | null>(null)
 const configFailed = ref(false)
+/** The payout write count when the config on screen was read (-1: never): a config read before the last write is not current. */
+const configReadAt = ref(-1)
 /** The server has no payout endpoints (404): the section is not shown. */
 const notOnServer = ref(false)
+watch(notOnServer, (gone) => emit('present', !gone), { immediate: true })
+
+/** Two-step verification is known to be off for this account (status read): the code field is left out. */
+const totpOff = ref(false)
+/** The server asked for a two-step code anyway: the field shows from then on. */
+const totpForced = ref(false)
+let totpSeq = 0
+async function loadTotp(): Promise<void> {
+  const mine = ++totpSeq
+  // Unknown until this read answers (two-step verification may have been turned on elsewhere): the field shows.
+  totpOff.value = false
+  try {
+    const s = await totpApi.status()
+    if (mine === totpSeq) totpOff.value = s?.enabled === false
+  } catch {
+    // Unknown: the field stays.
+    if (mine === totpSeq) totpOff.value = false
+  }
+}
+const showTotp = computed(() => !totpOff.value || totpForced.value)
+// A code typed before the field went away is never sent: clear it when the field hides.
+watch(showTotp, (shown) => {
+  if (!shown) addr.totp = ''
+})
 
 /** null: not read yet. */
 const destinations = ref<PayoutDestination[] | null>(null)
@@ -124,6 +155,7 @@ async function loadConfig(): Promise<void> {
     const c = await payoutsApi.config()
     if (mine !== configSeq || outdated(tag)) return
     config.value = c
+    configReadAt.value = tag.write
     configFailed.value = false
     notOnServer.value = false
   } catch (e) {
@@ -313,13 +345,12 @@ function when(iso: string | null): string {
   return shortTime(iso, intlLocale())
 }
 /**
- * The UTC day whose site-wide limit the request counts toward (claimed day, else request day; "—" when absent), with
- * "届时处理" when a waiting request is counted on a later day.
+ * The later UTC day whose site-wide limit a waiting request counts toward; null for everything else. The server
+ * books a request on the UTC day it is made and moves it to the day the payer picks it up (never ahead of the
+ * database's today), so a day after "today" here only shows when this browser's clock is behind: the line then
+ * says which day it counts on, and nothing more. Finished requests say nothing about quota days.
  */
-function quotaDayText(r: PayoutRequest): string {
-  const later = laterQuotaDay(r)
-  return later ? t('payouts.quotaLater', { date: later }) : t('payouts.quotaDay', { date: quotaDay(r) ?? '—' })
-}
+const openLaterDay = computed(() => (current.value?.status === 'queued' ? laterQuotaDay(current.value) : null))
 
 function errorText(e: unknown, values: Record<string, unknown> = {}): string {
   let key = payoutErrorKey(e)
@@ -379,6 +410,9 @@ function openSetAddress(network?: string, asset?: string): void {
   addr.totp = ''
   addr.error = ''
   addr.open = true
+  // Asked again for this opening: an earlier "the server wants a code" does not carry over.
+  totpForced.value = false
+  void loadTotp()
 }
 
 function openRevoke(d: PayoutDestination): void {
@@ -393,6 +427,9 @@ function openRevoke(d: PayoutDestination): void {
   addr.totp = ''
   addr.error = ''
   addr.open = true
+  // Asked again for this opening: an earlier "the server wants a code" does not carry over.
+  totpForced.value = false
+  void loadTotp()
 }
 
 function closeAddress(): void {
@@ -405,7 +442,7 @@ function closeAddress(): void {
 async function submitAddress(): Promise<void> {
   if (!addr.open || hosted.payoutBusy) return
   // One snapshot of what is sent; the answer is checked against it, never against the live form.
-  const snap = { mode: addr.mode, network: addr.network, asset: addr.asset, address: addr.address.trim(), destId: addr.destId, password: addr.password, totp: addr.totp.trim() }
+  const snap = { mode: addr.mode, network: addr.network, asset: addr.asset, address: addr.address.trim(), destId: addr.destId, password: addr.password, totp: showTotp.value ? addr.totp.trim() : '' }
   if (snap.mode === 'set' && !snap.address) {
     addr.error = t('payouts.addressRequired')
     return
@@ -459,6 +496,7 @@ async function submitAddress(): Promise<void> {
   } catch (e) {
     if (session !== hosted.session()) return
     if (definiteAddressError(e)) {
+      if (payoutErrorCode(e) === 'OWNER_PAYOUT_TOTP_REQUIRED') totpForced.value = true
       const text = errorText(e, { asset: snap.asset, network: networkLabel(snap.network) })
       if (gen === addrGen && addr.open) addr.error = text
       else app.notify('error', text)
@@ -493,6 +531,16 @@ const createBusy = computed(() => hosted.payoutBusy === 'create')
 
 const allAmount = computed(() => fillAllAmount(props.available, maxUsd.value))
 const allAllowed = computed(() => fillAllAllowed(allAmount.value, minUsd.value))
+/** Available is known and under the minimum: one sentence instead of a form that cannot be sent. */
+const belowMin = computed(
+  () => !configFailed.value && !openUnknown.value && configReadAt.value === hosted.payoutSeq && belowPayoutMin(props.available, minUsd.value)
+)
+/** Available in cents for the form hint; "—" when unknown or unreadable (never "$0.00" for an unknown). */
+const availableCents = computed(() => (units(props.available) === null ? '—' : usdExact(floorToCents(props.available))))
+/** The only network × coin on offer already has an address: its row has 更换, the section needs no 设置 button. */
+const addAddressShown = computed(
+  () => !(networks.value.length === 1 && assets.value.length === 1 && destinationFor(networks.value[0], assets.value[0]) !== null)
+)
 
 /** Why the form cannot be sent right now ('' = it can). */
 const blocked = computed<string>(() => {
@@ -529,7 +577,7 @@ const confirmRetry = ref(false)
 function amountProblem(amount: string): string {
   const checked = checkPayoutAmount(amount, { min: minUsd.value, max: maxUsd.value, available: props.available })
   if (!('problem' in checked)) return ''
-  return t(`payouts.amount_${checked.problem}`, { min: usdExact(minUsd.value), max: usdExact(maxUsd.value), available: usdExact(props.available) })
+  return t(`payouts.amount_${checked.problem}`, { min: usdExact(minUsd.value), max: usdExact(maxUsd.value), available: availableCents.value })
 }
 
 function askSubmit(): void {
@@ -773,11 +821,11 @@ function addressPlaceholder(network: string): string {
 </script>
 
 <template>
-  <section v-if="!notOnServer" class="mt-12" aria-labelledby="payouts-title" data-testid="payouts">
-    <h2 id="payouts-title" class="text-md font-semibold">{{ t('payouts.title') }}</h2>
-    <p class="mt-1 max-w-[70ch] text-xs text-ink-3">{{ t('payouts.lead') }}</p>
+  <section v-if="!notOnServer" id="payouts" class="mt-10 scroll-mt-4" aria-labelledby="payouts-title" data-testid="payouts">
+    <h2 id="payouts-title" tabindex="-1" class="text-md font-semibold focus:outline-none">{{ t('payouts.title') }}</h2>
+    <p class="mt-1 max-w-[70ch] text-xs text-ink-3" data-testid="payouts-lead">{{ t('payouts.lead', { min: moneyText(minUsd), max: moneyText(maxUsd) }) }}</p>
     <p class="mt-1 max-w-[70ch] text-xs text-ink-3" data-testid="payouts-limits">
-      {{ t('payouts.limits', { min: moneyText(minUsd), max: moneyText(maxUsd), cap: moneyText(capUsd), reset: resetLocal }) }}
+      {{ t('payouts.limits', { cap: moneyText(capUsd), reset: resetLocal }) }}
     </p>
     <p v-if="configFailed" class="mt-2 text-sm text-seal" role="alert" data-testid="payouts-config-error">
       {{ t('payouts.configFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadConfig">{{ t('common.retry') }}</button>
@@ -829,12 +877,12 @@ function addressPlaceholder(network: string): string {
             </p>
           </div>
           <div class="flex flex-col items-start gap-1 sm:items-end">
-            <span class="tag" :class="statusTag(current.status)" :title="current.status" data-testid="payouts-open-status">{{ statusLabel(current.status) }}</span>
+            <span class="tag" :class="statusTag(current.status)" data-testid="payouts-open-status">{{ statusLabel(current.status) }}</span>
             <span class="num text-xs text-ink-3" :title="dateTime(current.created_at, intlLocale())">{{ t('payouts.requestedAt', { time: when(current.created_at) }) }}</span>
           </div>
         </div>
         <p class="mt-3 max-w-[70ch] text-sm text-ink-2" data-testid="payouts-open-hint">{{ t(`payouts.hint_${statusGroup(current.status)}`) }}</p>
-        <p class="mt-1 max-w-[70ch] text-sm" :class="laterQuotaDay(current) ? 'text-warn' : 'text-ink-3'" data-testid="payouts-open-quota-day">{{ quotaDayText(current) }}</p>
+        <p v-if="openLaterDay" class="mt-1 max-w-[70ch] text-sm text-warn" data-testid="payouts-open-quota-day">{{ t('payouts.quotaLater', { date: openLaterDay }) }}</p>
         <p class="mt-1 max-w-[70ch] text-xs text-ink-3">{{ t('payouts.oneAtATime') }}</p>
         <button
           v-if="canCancel(current.status)"
@@ -851,6 +899,11 @@ function addressPlaceholder(network: string): string {
       <!-- Not open yet: addresses can still be set below -->
       <p v-else-if="!requestsOpen" class="max-w-[70ch] border-l-2 border-warn bg-warn-wash px-3 py-2 text-sm text-ink" role="status" data-testid="payouts-not-open">
         {{ !openUnknown ? t('payouts.notOpen') : configFailed || config ? t('payouts.openUnknown') : t('payouts.checking') }}
+      </p>
+
+      <!-- Not enough to withdraw: one sentence instead of a form that cannot be sent -->
+      <p v-else-if="belowMin" class="pt-1 text-sm text-ink-2" role="status" data-testid="payouts-all-below-min">
+        {{ t('payouts.allBelowMin', { min: moneyText(minUsd), amount: usdExact(floorToCents(available)) }) }}
       </p>
 
       <!-- The form -->
@@ -876,7 +929,7 @@ function addressPlaceholder(network: string): string {
             <span class="label">{{ t('payouts.asset') }}</span>
             <p class="mt-1 flex h-9 items-center text-sm font-medium" data-testid="payouts-asset-fixed">{{ form.asset }}</p>
           </div>
-          <label class="block min-w-[12rem] flex-1">
+          <label class="block">
             <span class="label">{{ t('payouts.amountLabel') }}</span>
             <span class="mt-1 flex items-center gap-2">
               <input
@@ -884,7 +937,7 @@ function addressPlaceholder(network: string): string {
                 type="text"
                 inputmode="decimal"
                 autocomplete="off"
-                class="field num h-9 min-w-0 flex-1"
+                class="field num h-9 w-[10rem] min-w-0"
                 :placeholder="allAllowed && allAmount ? allAmount : ''"
                 :aria-invalid="formError ? 'true' : undefined"
                 :disabled="createBusy"
@@ -897,10 +950,7 @@ function addressPlaceholder(network: string): string {
           </label>
         </div>
         <p class="mt-2 text-xs text-ink-3" data-testid="payouts-form-hint">
-          {{ t('payouts.formHint', { available: usdExact(available), min: moneyText(minUsd), max: moneyText(maxUsd) }) }}
-          <span v-if="available !== null && allAmount !== null && !allAllowed" class="text-warn" data-testid="payouts-all-below-min">
-            {{ t('payouts.allBelowMin', { amount: usdExact(allAmount), min: moneyText(minUsd) }) }}
-          </span>
+          {{ t('payouts.formHint', { available: availableCents }) }}
         </p>
         <p v-if="formDest && destState(formDest) === 'usable'" class="mt-1 text-xs text-ink-2" data-testid="payouts-form-dest">
           {{ t('payouts.sendTo') }} <span class="font-mono" :title="formDest.address">{{ shortAddress(formDest.address) }}</span>
@@ -912,7 +962,6 @@ function addressPlaceholder(network: string): string {
           </button>
         </p>
         <p v-if="formError" class="mt-2 text-sm text-seal" role="alert" data-testid="payouts-form-error">{{ formError }}<CommunityLink v-if="needsAdmin(formError)" kind="admin" /></p>
-        <p class="mt-2 text-xs text-ink-3">{{ t('payouts.feeNote') }}</p>
         <button type="submit" class="btn btn-primary btn-sm mt-3" :disabled="hosted.payoutBusy !== null || !!blocked" data-testid="payouts-submit">
           {{ createBusy ? t('payouts.submitting') : t('payouts.submit') }}
         </button>
@@ -922,7 +971,7 @@ function addressPlaceholder(network: string): string {
     <!-- Receiving addresses -->
     <div class="mt-8 flex flex-wrap items-baseline justify-between gap-3">
       <h3 class="text-sm font-semibold">{{ t('payouts.addressesTitle') }}</h3>
-      <button type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh || !optionsKnown || configFailed" data-testid="payouts-add-address" @click="openSetAddress()">
+      <button v-if="addAddressShown" type="button" class="btn btn-line btn-sm" :disabled="hosted.payoutBusy !== null || !destinationsFresh || !optionsKnown || configFailed" data-testid="payouts-add-address" @click="openSetAddress()">
         {{ t('payouts.addAddress') }}
       </button>
     </div>
@@ -935,8 +984,6 @@ function addressPlaceholder(network: string): string {
         <li>{{ t('payouts.guide3') }}</li>
       </ol>
       <p class="mt-2 border-l-2 border-seal bg-seal-wash px-3 py-2 text-ink" data-testid="payouts-guide-warning">{{ t('payouts.guideWarn') }}</p>
-      <p class="mt-2 text-ink-2">{{ t('payouts.solanaNote') }}</p>
-      <p class="mt-2 text-ink-2">{{ t('payouts.coolingNote') }}</p>
     </details>
 
     <p v-if="destinationsFailed" class="mt-3 text-sm text-seal" role="alert" data-testid="payouts-addresses-error">
@@ -1005,7 +1052,7 @@ function addressPlaceholder(network: string): string {
               <span class="block font-mono text-xs text-ink-3" :title="r.address">{{ shortAddress(r.address) }}</span>
             </td>
             <td>
-              <span class="tag" :class="statusTag(r.status)" :title="r.status" data-testid="payouts-row-status">{{ statusLabel(r.status) }}</span>
+              <span class="tag" :class="statusTag(r.status)" data-testid="payouts-row-status">{{ statusLabel(r.status) }}</span>
               <a
                 v-if="statusGroup(r.status) === 'paid' && txUrl(r)"
                 :href="txUrl(r) ?? undefined"
@@ -1016,7 +1063,6 @@ function addressPlaceholder(network: string): string {
                 >{{ t('payouts.viewTx') }}</a
               >
               <span v-else-if="statusGroup(r.status) === 'paid'" class="ml-2 font-mono text-xs text-ink-3" :title="r.final_tx_id ?? ''">{{ shortAddress(r.final_tx_id) }}</span>
-              <span class="mt-0.5 block text-xs" :class="laterQuotaDay(r) ? 'text-warn' : 'text-ink-3'" data-testid="payouts-row-quota-day">{{ quotaDayText(r) }}</span>
               <span v-if="statusGroup(r.status) === 'refunded' || statusGroup(r.status) === 'cancelled'" class="mt-0.5 block text-xs text-ink-3" data-testid="payouts-row-returned">
                 {{ t('payouts.returnedToAvailable') }}
               </span>
@@ -1104,8 +1150,6 @@ function addressPlaceholder(network: string): string {
               <p class="mt-1 flex h-9 items-center text-sm font-medium" data-testid="payouts-address-asset-fixed">{{ addr.asset }}</p>
             </div>
           </div>
-          <p v-if="isSolana(addr.network)" class="text-xs text-warn" data-testid="payouts-solana-note">{{ t('payouts.solanaNoteShort', { asset: addr.asset }) }}</p>
-          <p v-if="addrTarget" class="text-xs text-ink-3">{{ t('payouts.replaces', { address: shortAddress(addrTarget.address) }) }}</p>
           <label class="block">
             <span class="label">{{ t('payouts.addressLabel', { network: networkLabel(addr.network), asset: addr.asset }) }}</span>
             <input
@@ -1119,7 +1163,12 @@ function addressPlaceholder(network: string): string {
               data-testid="payouts-address-input"
             />
           </label>
-          <p class="text-xs text-ink-3">{{ t('payouts.coolingNote') }}</p>
+          <!-- Under the field: what the address must have, then the standing warning in amber (red means "rejected") -->
+          <p v-if="isSolana(addr.network)" class="text-xs text-ink-2" data-testid="payouts-solana-note">{{ t('payouts.solanaNoteShort', { asset: addr.asset }) }}</p>
+          <p class="border-l-2 border-warn bg-warn-wash px-3 py-2 text-xs text-ink" data-testid="payouts-wrong-address-warn">{{ t('payouts.wrongAddressWarn') }}</p>
+          <!-- Changing: the replace line says the new one cools again; setting: the cooling note -->
+          <p v-if="addrTarget" class="text-xs text-ink-3" data-testid="payouts-replaces">{{ t('payouts.replaces', { address: shortAddress(addrTarget.address) }) }}</p>
+          <p v-else class="text-xs text-ink-3" data-testid="payouts-cooling-note">{{ t('payouts.coolingNote') }}</p>
         </template>
         <p v-else class="text-ink-2" data-testid="payouts-remove-body">
           {{ t(retired(addr.network, addr.asset) ? 'payouts.removeBodyRetired' : 'payouts.removeBody', { network: networkLabel(addr.network), asset: addr.asset, address: addr.address }) }}
@@ -1128,11 +1177,10 @@ function addressPlaceholder(network: string): string {
           <span class="label">{{ t('payouts.password') }}</span>
           <input v-model="addr.password" type="password" autocomplete="current-password" class="field mt-1" :disabled="addrBusy" data-testid="payouts-password" />
         </label>
-        <label class="block">
+        <label v-if="showTotp" class="block">
           <span class="label">{{ t('payouts.totp') }} <span class="text-ink-3">{{ t('payouts.totpHint') }}</span></span>
           <input v-model="addr.totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" class="field num mt-1 w-[10rem]" :disabled="addrBusy" data-testid="payouts-totp" />
         </label>
-        <p v-if="addr.mode === 'set'" class="text-xs text-seal">{{ t('payouts.wrongAddressWarn') }}</p>
         <p v-if="addr.error" class="text-sm text-seal" role="alert" data-testid="payouts-address-error">{{ addr.error }}<CommunityLink v-if="needsAdmin(addr.error)" kind="admin" /></p>
       </form>
     </ConfirmDialog>

@@ -111,11 +111,12 @@ describe('HostedOnboard', () => {
     try {
       const body = w.get('[data-testid=onboard-risk-body]').text()
       expect(body).toContain('Anthropic may limit or suspend any account that is shared.')
-      expect(body).toContain('we never connect to your account from our servers directly')
-      expect(body).toContain('you can use your own proxy')
+      expect(body).toContain("That risk is yours; we don't compensate for it.")
+      expect(body).toContain('we never connect to your account directly from our servers')
+      expect(body).toContain('requests can go through your own proxy')
       expect(body).toContain('each account serves a limited number of devices')
-      // No unconditional promise to buyers.
-      expect(body).toContain("buyers' later requests can move to another eligible account when one is available")
+      // No promise to buyers here (it is in the terms and the FAQ).
+      expect(body).not.toContain('buyers')
       expect(body).not.toContain("aren't affected")
       expect(w.get('[data-testid=onboard-risk]').text()).not.toMatch(/[\u2018\u2019\u201c\u201d\u3400-\u9fff]/)
       expect(w.get('[data-testid=onboard-risk]').text()).toContain('I understand and accept this risk')
@@ -275,8 +276,8 @@ describe('HostedOnboard', () => {
 
   it('requires a proxy when the site has no exchange proxy', async () => {
     const w = await mountForm(config({ exchange_proxy_configured: false }))
-    expect(w.get('[data-testid=onboard-proxy]').text()).toContain('代理（必填）')
-    expect(w.get('[data-testid=onboard-proxy-why]').text()).toContain('必须填写你自己的代理')
+    expect(w.get('[data-testid=onboard-step-proxy] h3').text()).toContain('代理（必填）')
+    expect(w.get('[data-testid=onboard-proxy-why]').text()).toBe('本站没有公共代理，也从不用服务器直连你的账号。')
     await generate(w)
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('[data-testid=onboard-name]').setValue('n')
@@ -574,12 +575,12 @@ describe('HostedOnboard', () => {
   it('explains the proxy by the automatic approval and the site proxy', async () => {
     const cases: Array<[Partial<SelfOnboardConfig>, string[], string[]]> = [
       // Auto on, site proxy available: own proxy → automatic, empty → manual review.
-      [{ auto_approve_enabled: true }, ['提交后会尝试自动开通（通常几秒），结果以申请状态为准', '可留空，使用平台代理换取授权，需人工审核后开通'], ['必须填写你自己的代理']],
-      // Auto on, no site proxy: own proxy required, never "leave empty".
-      [{ auto_approve_enabled: true, exchange_proxy_configured: false }, ['提交后会尝试自动开通', '必须填写你自己的代理'], ['可留空']],
+      [{ auto_approve_enabled: true }, ['提交后会尝试自动开通（通常几秒），结果以申请状态为准', '可留空，使用平台代理换取授权，需人工审核后开通'], ['本站没有公共代理']],
+      // Auto on, no site proxy: own proxy required (one paragraph), never "leave empty".
+      [{ auto_approve_enabled: true, exchange_proxy_configured: false }, ['本站没有公共代理，也从不用服务器直连你的账号。提交后通常几秒内自动开通，结果以申请状态为准。'], ['可留空']],
       // Auto off: today's text only.
       [{}, ['建议填你自己的代理'], ['自动开通', '可留空']],
-      [{ exchange_proxy_configured: false }, ['必须填写你自己的代理'], ['自动开通', '可留空']]
+      [{ exchange_proxy_configured: false }, ['本站没有公共代理'], ['自动开通', '可留空']]
     ]
     for (const [over, has, hasNot] of cases) {
       const w = await mountForm(config(over))
@@ -592,7 +593,7 @@ describe('HostedOnboard', () => {
 
   it('keeps the answer as a receipt: activated, waiting, another state, or unknown with a refresh', async () => {
     const cases: Array<[HostedApplication, string, boolean]> = [
-      [{ ...APP, status: 'approved', account_id: 31, plan_kind: 'team_standard' }, '已开通：这个号已放进「我的号」。', false],
+      [{ ...APP, status: 'approved', account_id: 31, plan_kind: 'team_standard' }, '已开通。下一步：到「我的号」定卖价并共享，或者直接用你的 Key 自用。', false],
       [{ ...APP, status: 'pending' }, '已提交，等待管理员审核。', false],
       [{ ...APP, status: 'rejected' }, '已提交，当前状态：已驳回。', false],
       [{ ...APP, status: 'pending', result_pending: true }, '自动开通的结果还没确认', true]
@@ -649,7 +650,7 @@ describe('HostedOnboard', () => {
     expect(w.emitted('refresh')).toHaveLength(1)
     expect(w.find('[data-testid=onboard-error]').exists()).toBe(false)
     const done = w.get('[data-testid=onboard-done]')
-    expect(done.text()).toContain('提交结果未确认，请稍后在「我的托管申请」里查看。')
+    expect(done.text()).toContain('提交结果未确认，请稍后在「申请记录」里查看。')
     await done.get('[data-testid=onboard-refresh]').trigger('click')
     expect(w.emitted('refresh')).toHaveLength(2)
     await generate(w)
@@ -673,5 +674,80 @@ describe('HostedOnboard', () => {
     await flushPromises()
     expect(hosted.listApplications).toHaveBeenCalled()
     expect(hosted.listOwnedAccounts).toHaveBeenCalled()
+  })
+  describe('order and copy (batch 4a)', () => {
+    it('steps: name and subscription type, proxy, then authorisation (link + code); submit has no step number', async () => {
+      const w = await mountForm()
+      const steps = w.findAll('[data-testid^=onboard-step-]').map((x) => x.attributes('data-testid'))
+      expect(steps).toEqual(['onboard-step-name', 'onboard-step-proxy', 'onboard-step-auth', 'onboard-step-submit'])
+      expect(w.findAll('ol > li h3').map((h) => h.text())).toEqual(['1 · 名称和订阅类型', '2 · 代理（推荐）', '3 · 授权'])
+      expect(w.get('[data-testid=onboard-step-submit]').text()).not.toMatch(/^\d/)
+      expect(w.get('[data-testid=onboard-submit]').text()).toBe('提交')
+      // The countdown is announced before the link exists.
+      expect(w.get('[data-testid=onboard-step-auth]').text()).toContain('生成后开始倒计时')
+      expect(w.find('[data-testid=onboard-countdown]').exists()).toBe(false)
+      // The generate button comes after the name and proxy fields in the tab order.
+      const order = [...w.element.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid'))
+      expect(order.indexOf('onboard-name')).toBeLessThan(order.indexOf('onboard-proxy-host'))
+      expect(order.indexOf('onboard-proxy-host')).toBeLessThan(order.indexOf('onboard-generate'))
+      expect(order.indexOf('onboard-generate')).toBeLessThan(order.indexOf('onboard-code'))
+    })
+
+    it('plan kinds: the individual plans first, then the Team seats', async () => {
+      const w = await mountForm()
+      expect(w.findAll('[data-testid^=onboard-kind-]').map((x) => x.attributes('data-testid')).filter((id) => /^onboard-kind-[a-z_]+$/.test(id ?? '') && id !== 'onboard-kind-hint' && id !== 'onboard-kind-error')).toEqual([
+        'onboard-kind-pro',
+        'onboard-kind-max',
+        'onboard-kind-ultra',
+        'onboard-kind-team_standard',
+        'onboard-kind-team_premium'
+      ])
+    })
+
+    it('what is needed is said before the risk is accepted (own proxy only when the site has none)', async () => {
+      const w = await mountForm(config({ exchange_proxy_configured: false }), 0, false)
+      expect(w.get('[data-testid=onboard-need]').text()).toBe('需要准备：能登录这个 Claude 号的浏览器，和一个你自己的代理（socks5 或 http）。')
+      w.unmount()
+      const v = await mountForm(config(), 0, false)
+      expect(v.get('[data-testid=onboard-need]').text()).toBe('需要准备：能登录这个 Claude 号的浏览器。')
+      expect(v.get('[data-testid=onboard-risk] h3').text()).toBe('风险')
+    })
+
+    it('the username / password rule is shown only as an error', async () => {
+      const w = await mountForm()
+      expect(w.find('[data-testid=onboard-auth-hint]').exists()).toBe(false)
+      await w.get('[data-testid=onboard-proxy-host]').setValue('proxy.example.com')
+      await w.get('[data-testid=onboard-proxy-port]').setValue('1080')
+      await w.get('[data-testid=onboard-proxy-username]').setValue('u')
+      await generate(w)
+      await w.get('form').trigger('submit')
+      await flushPromises()
+      expect(w.get('[data-testid=onboard-auth-hint]').text()).toBe('用户名和密码要么都填，要么都不填。')
+      expect(w.get('[data-testid=onboard-auth-hint]').classes()).toContain('text-seal')
+    })
+
+    it('an activated account: the receipt says the next step and offers 我的号', async () => {
+      const w = await mountForm(config({ auto_approve_enabled: true }))
+      await generate(w)
+      hosted.submitApplication.mockResolvedValueOnce({ ...APP, status: 'approved', account_id: 31 })
+      await fillAndSubmit(w)
+      expect(w.get('[data-testid=onboard-done]').text()).toContain('下一步：到「我的号」定卖价并共享')
+      await w.get('[data-testid=onboard-go-accounts]').trigger('click')
+      // With the new account's id: the page reads the list for it before switching.
+      expect(w.emitted('goAccounts')).toEqual([[31]])
+      await w.setProps({ goState: 'loading' })
+      expect(w.get('[data-testid=onboard-go-loading]').text()).toBe('正在读取「我的号」…')
+      expect((w.get('[data-testid=onboard-go-accounts]').element as HTMLButtonElement).disabled).toBe(true)
+      await w.setProps({ goState: 'failed' })
+      expect(w.get('[data-testid=onboard-go-failed]').text()).toBe('「我的号」没有读到。')
+      expect(w.get('[data-testid=onboard-go-accounts]').text()).toBe('重试')
+      w.unmount()
+      // Waiting for review: no such button.
+      const p = await mountForm(config({ auto_approve_enabled: true }))
+      await generate(p)
+      hosted.submitApplication.mockResolvedValueOnce({ ...APP, status: 'pending' })
+      await fillAndSubmit(p)
+      expect(p.find('[data-testid=onboard-go-accounts]').exists()).toBe(false)
+    })
   })
 })

@@ -185,14 +185,17 @@ describe('HostedView sharing market', () => {
     expect(items[1].find('a').exists()).toBe(false)
   })
 
-  it('no plan and revoked also say 未开通, with no reason list', async () => {
-    for (const v of [
-      view({ plan: null, can_list: false, unavailable_reasons: ['no_plan'] }),
-      view({ status: 'revoked', can_list: false, unavailable_reasons: ['not_configured'] })
-    ]) {
+  it('no plan says 未开通; revoked says an administrator stopped it; neither has a reason list or a form', async () => {
+    for (const [v, tag, text] of [
+      [view({ plan: null, can_list: false, unavailable_reasons: ['no_plan'] }), '未开通', '这个号还没开通共享。请联系站点管理员。'],
+      [view({ status: 'revoked', can_list: false, unavailable_reasons: ['not_configured'] }), '已停止共享', '管理员已停止这个号的共享。请联系站点管理员。']
+    ] as const) {
       const w = await mountView({ views: { 11: v } })
-      expect(card(w).get('[data-testid=market-not-granted]').text()).toBe('这个号还没开通共享。请联系站点管理员。')
+      expect(card(w).get('[data-testid=market-state]').text()).toBe(tag)
+      expect(card(w).get('[data-testid=market-not-granted]').text()).toBe(text)
       expect(card(w).find('[data-testid=market-reasons]').exists()).toBe(false)
+      expect(card(w).find('[data-testid=market-ask-input]').exists()).toBe(false)
+      expect(card(w).find('[data-testid=market-share]').exists()).toBe(false)
       w.unmount()
     }
   })
@@ -285,9 +288,14 @@ describe('HostedView sharing market', () => {
     expect(blocked.find('[data-testid=hosted-tab-earnings]').exists()).toBe(false)
   })
 
-  it('the share area names the declared kind next to the plan the listing sells under (never derived from it)', async () => {
+  it('the declared kind is on the type line once; the share area names only the plan (never derived from the kind)', async () => {
     const w = await mountView({ accounts: [account({ claude_plan_kind: 'team_standard' })], views: { 11: view() } })
-    expect(card(w).get('[data-testid=market-plan]').text()).toBe('套餐：Max/Premium · 订阅类型：Team Standard')
+    expect(card(w).get('[data-testid=market-plan]').text()).toBe('套餐：Max/Premium')
+    expect(w.get('[data-testid=hosted-account-11] [data-testid=hosted-kind]').text()).toBe('Team Standard 订阅')
+    // The listing's plan on the account list: said on the type line, not again in the share area.
+    const w2 = await mountView({ accounts: [account({ claude_plan_kind: 'team_standard', market_plan: 'max' })], views: { 11: view() } })
+    expect(w2.get('[data-testid=hosted-account-11] [data-testid=hosted-kind]').text()).toBe('Team Standard 订阅 · 在 Max/Premium 套餐出售')
+    expect(card(w2).find('[data-testid=market-plan]').exists()).toBe(false)
   })
 
   it('自用 with one tier: plan name, cooldown rule once on top; 开始共享 asks first and sends {listed:true} without group_id', async () => {
@@ -298,14 +306,14 @@ describe('HostedView sharing market', () => {
     // 自用 needs no line under the pressed 自用 button.
     expect(block.find('[data-testid=market-mode-hint]').exists()).toBe(false)
     // The 套餐 slug reads like the card (Max/Premium); an account without a declared kind says 未标注.
-    expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Max/Premium · 订阅类型：未标注')
+    expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Max/Premium')
     // The upstream windows are on the account card already: no second 上游用量 line here.
     expect(block.find('[data-testid=market-upstream]').exists()).toBe(false)
     expect(block.text()).not.toContain('上游用量')
     // The rules (cooldown from the real setting) are one line on top of the page, with the owner terms.
     expect(block.find('[data-testid=market-cooldown-rule]').exists()).toBe(false)
     expect(block.find('[data-testid=hosted-rules]').exists()).toBe(false)
-    expect(w.get('[data-testid=hosted-rules-cooldown]').text()).toBe('共享 / 自用每 24 小时可切换一次。')
+    expect(w.get('[data-testid=hosted-rules-cooldown]').text()).toBe('自用和共享每 24 小时只能切换一次。')
     expect(w.findAll('[data-testid=hosted-rules]')).toHaveLength(1)
     expect(w.get('[data-testid=hosted-rules] [data-testid=hosted-terms-link]').attributes('href')).toBe('/terms')
     expect(block.find('[data-testid=market-next-switch]').exists()).toBe(false)
@@ -330,7 +338,7 @@ describe('HostedView sharing market', () => {
     expect(market.setListing).toHaveBeenCalledWith(11, { listed: true })
     expect(dialogOpen()).toBe(false)
     expect(card(w).get('[data-testid=market-state]').text()).toBe('共享中')
-    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('出售方式：T2-Max ×1.6')
+    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('出售方式：T2-Max · 官方价的 160%')
     expect(card(w).get('[data-testid=market-next-switch]').text()).toBe(`下次可切换：${when(NEXT)}`)
     expect(card(w).get('[data-testid=market-self-use]').attributes('disabled')).toBeDefined()
   })
@@ -353,7 +361,9 @@ describe('HostedView sharing market', () => {
     const w = await mountView({ views: { 11: SHARED } })
     const block = card(w)
     expect(block.get('[data-testid=market-state]').text()).toBe('共享中')
-    expect(block.get('[data-testid=market-mode-hint]').text()).toContain('共享期间你自己的 Key 不能用它')
+    // What sharing means is said once on top of the page, not on the card.
+    expect(block.find('[data-testid=market-mode-hint]').exists()).toBe(false)
+    expect(w.get('[data-testid=hosted-rule-share]').text()).toContain('这期间你自己的 Key 用不了它')
     expect(block.find('[data-testid=market-share]').exists()).toBe(false)
     await block.get('[data-testid=market-self-use]').trigger('click')
     expect(block.get('dialog').text()).toContain('切回后，这个号不再接新的市场请求；进行中的请求会正常完成。切换后 24 小时内不能再共享。')
@@ -612,7 +622,7 @@ describe('HostedView sharing market', () => {
 
   it('shared but paused: "已暂停，当前不接单" instead of "买家按标价使用这个号"', async () => {
     const w = await mountView({ views: { 11: { ...SHARED, unavailable_reasons: ['owner_paused'] } } })
-    expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接新请求；共享期间你自己的 Key 不能用它。')
+    expect(card(w).get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接新请求。')
     expect(card(w).find('[data-testid=market-reasons]').exists()).toBe(false)
   })
 
@@ -680,7 +690,7 @@ describe('HostedView sharing market', () => {
       views: { 11: { ...SHARED, plan: null, market_enabled: false, allowed_tiers: [], unavailable_reasons: ['no_plan', 'market_disabled'] } }
     })
     expect(card(w).get('[data-testid=market-state]').text()).toBe('共享中')
-    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('出售方式：#4')
+    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('出售方式：#4 · 官方价的 —')
     expect(card(w).get('[data-testid=market-closed]').exists()).toBe(true)
     market.setListing.mockResolvedValueOnce(view({ version: 4, plan: null, allowed_tiers: [], can_list: false, unavailable_reasons: ['no_plan'] }))
     await card(w).get('[data-testid=market-self-use]').trigger('click')
@@ -831,7 +841,7 @@ describe('HostedView sharing market', () => {
     resolve({ id: 11, owner_paused: true, withdraw_requested: false })
     await flushPromises()
     expect(market.getListing.mock.calls.length).toBeGreaterThan(before)
-    expect(again.get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接新请求；共享期间你自己的 Key 不能用它。')
+    expect(again.get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接新请求。')
     again.unmount()
   })
 
@@ -844,7 +854,12 @@ describe('HostedView sharing market', () => {
     expect(reasons).toContain('你已暂停这个号')
     expect(reasons).toContain('暂时不满足共享条件')
     expect(reasons).not.toContain('brand_new_reason')
-    expect(w.get('[data-testid=market-share]').attributes('disabled')).toBeDefined()
+    // The sharing view says paused while the account list does not (yet): no way to start sharing, the reason stays listed.
+    expect(w.find('[data-testid=market-share]').exists()).toBe(false)
+    expect(w.find('[data-testid=market-ask-input]').exists()).toBe(false)
+    w.unmount()
+    const v = await mountView({ views: { 11: view({ can_list: false, unavailable_reasons: ['proxy_unavailable'] }) } })
+    expect(v.get('[data-testid=market-share]').attributes('disabled')).toBeDefined()
   })
 
   it('409 / 400 / unknown errors show plain messages and the state is read again', async () => {

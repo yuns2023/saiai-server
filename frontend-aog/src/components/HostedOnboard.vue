@@ -1,8 +1,11 @@
 <script setup lang="ts">
 /**
- * 托管我的 Claude 号: generate a setup-token authorisation link, paste the
- * `code#state` claude.ai shows, name the account, optionally give a proxy and
- * submit it for review. The code is never kept: the field is cleared after
+ * 添加 Claude 号: name the account and declare its plan, give a proxy, then
+ * generate a setup-token authorisation link, paste the `code#state` claude.ai
+ * shows and submit. The authorisation comes last because its link counts down
+ * (the lead says so before it is generated); what is needed (a browser signed in
+ * to the account, the owner's own proxy when the site has none) is said before
+ * the risk is acknowledged. The code is never kept: the field is cleared after
  * every submission and whenever its link expires or is replaced. A failure
  * that used up the link asks for a new one and keeps the name and the proxy
  * address (not its password).
@@ -48,8 +51,9 @@ import {
  * (not loaded or failed; never read as zero). At max_pending no new link can
  * be generated or submitted.
  */
-const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean }>()
-const emit = defineEmits<{ submitted: [app: HostedApplication]; pendingLimit: []; refresh: [] }>()
+/** goState: the page is reading 我的号 for 去「我的号」 (loading), or that read failed (failed: a retry is offered). */
+const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean; goState?: 'idle' | 'loading' | 'failed' }>()
+const emit = defineEmits<{ submitted: [app: HostedApplication]; pendingLimit: []; refresh: []; goAccounts: [accountId: number | null] }>()
 const { t, te } = useI18n()
 const needsAdmin = useAdminContact()
 const hosted = useHostedStore()
@@ -173,6 +177,8 @@ const receiptNow = computed<HostedApplication | null>(() => {
   if (hosted.appsReadSeq < receiptSeq) return r
   return hosted.applications.find((x) => x.id === r.id && !x.result_pending) ?? r
 })
+/** The username / password pair problem (shown only after a submit attempt). */
+const authMsg = computed(() => proxyMsg('auth') || proxyMsg('username') || proxyMsg('password'))
 /** Not confirmed yet: offer 刷新状态. */
 const receiptUnknown = computed(() => (receiptNow.value ? receiptNow.value.result_pending === true : uncertain.value))
 /** What the receipt says: activated, waiting for review, another final state, or not confirmed yet. */
@@ -182,9 +188,12 @@ const receiptText = computed(() => {
   if (r.result_pending) return t('onboard.receiptUnknown', { id: r.id })
   if (r.status === 'approved') return t('onboard.receiptApproved')
   if (r.status === 'pending') return t('onboard.submitted')
-  const status = te(`onboard.apps.status_${r.status}`) ? t(`onboard.apps.status_${r.status}`) : r.status
+  // A status this page has no label for (a newer server) reads 其他状态, never the raw code.
+  const status = /^[a-z0-9_]{1,64}$/.test(r.status) && te(`onboard.apps.status_${r.status}`) ? t(`onboard.apps.status_${r.status}`) : t('onboard.apps.statusOther')
   return t('onboard.receiptOther', { status })
 })
+/** Activated (confirmed): the receipt offers the next step, 我的号. */
+const receiptApproved = computed(() => receiptNow.value?.status === 'approved' && !receiptNow.value.result_pending)
 const receiptTone = computed(() => (receiptNow.value?.status === 'approved' && !receiptNow.value.result_pending ? 'text-ok' : 'text-ink-2'))
 
 /**
@@ -284,18 +293,24 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="mt-12" aria-labelledby="onboard-title" data-testid="onboard">
+  <section class="mt-8" aria-labelledby="onboard-title" data-testid="onboard">
     <h2 id="onboard-title" class="text-md font-semibold">{{ t('onboard.title') }}</h2>
     <p class="mt-1 max-w-[70ch] text-sm text-ink-2">{{ t('onboard.lead') }}</p>
     <p class="mt-1 max-w-[70ch] text-sm text-ink-2" data-testid="onboard-fee">{{ t('onboard.fee') }}</p>
 
-    <!-- 0. The risk: acknowledged before the first step -->
+    <!-- 0. What is needed and the risk: acknowledged before anything is created -->
     <div v-if="!acknowledged" class="mt-4 max-w-[70ch] border-t border-rule-strong pt-5" role="group" aria-labelledby="onboard-risk-title" data-testid="onboard-risk">
-      <h3 id="onboard-risk-title" class="text-sm font-semibold">{{ t('onboard.riskTitle') }}</h3>
+      <p class="text-sm text-ink" data-testid="onboard-need">{{ proxyRequired ? t('onboard.need') : t('onboard.needNoProxy') }}</p>
+      <h3 id="onboard-risk-title" class="mt-4 text-sm font-semibold">{{ t('onboard.riskTitle') }}</h3>
       <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ t('onboard.riskBody') }}</p>
       <p v-if="done" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
         {{ receiptText }} {{ t('onboard.riskAgain') }}
         <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
+        <template v-if="receiptApproved">
+          <button type="button" class="btn btn-line btn-sm" :disabled="goState === 'loading'" data-testid="onboard-go-accounts" @click="emit('goAccounts', receiptNow?.account_id ?? null)">{{ goState === 'failed' ? t('common.retry') : t('onboard.goAccounts') }}</button>
+          <span v-if="goState === 'loading'" class="text-xs text-ink-3" data-testid="onboard-go-loading">{{ t('onboard.goAccountsLoading') }}</span>
+          <span v-else-if="goState === 'failed'" class="text-xs text-seal" role="alert" data-testid="onboard-go-failed">{{ t('onboard.goAccountsFailed') }}</span>
+        </template>
       </p>
       <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">{{ t('onboard.pendingFull', { n: config.max_pending }) }}</p>
       <label class="mt-4 flex cursor-pointer items-start gap-2 text-sm">
@@ -309,57 +324,21 @@ onUnmounted(() => {
     </div>
 
     <form v-else ref="formTop" tabindex="-1" class="mt-4 border-t border-rule-strong focus:outline-none" novalidate data-testid="onboard-form" @submit.prevent="submit">
+      <p v-if="done && !uncertain" class="mt-4 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
+        {{ receiptText }} {{ t('onboard.riskAgain') }}
+        <template v-if="receiptApproved">
+          <button type="button" class="btn btn-line btn-sm" :disabled="goState === 'loading'" data-testid="onboard-go-accounts" @click="emit('goAccounts', receiptNow?.account_id ?? null)">{{ goState === 'failed' ? t('common.retry') : t('onboard.goAccounts') }}</button>
+          <span v-if="goState === 'loading'" class="text-xs text-ink-3" data-testid="onboard-go-loading">{{ t('onboard.goAccountsLoading') }}</span>
+          <span v-else-if="goState === 'failed'" class="text-xs text-seal" role="alert" data-testid="onboard-go-failed">{{ t('onboard.goAccountsFailed') }}</span>
+        </template>
+      </p>
+      <p v-if="pendingFull" class="mt-4 text-sm text-warn" role="status" data-testid="onboard-pending-full">
+        {{ t('onboard.pendingFull', { n: config.max_pending }) }}
+      </p>
       <ol>
-        <!-- 1. Link -->
-        <li class="grid gap-x-6 gap-y-2 border-b border-rule-soft py-5 md:grid-cols-[12rem_minmax(0,1fr)]">
-          <h3 class="text-sm font-semibold"><span class="num text-ink-3">1</span> · {{ t('onboard.step1') }}</h3>
-          <div class="min-w-0">
-            <p class="text-sm text-ink-2">{{ t('onboard.step1Lead') }}</p>
-            <p v-if="done && !uncertain" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">{{ receiptText }} {{ t('onboard.riskAgain') }}</p>
-      <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">
-              {{ t('onboard.pendingFull', { n: config.max_pending }) }}
-            </p>
-            <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-              <button type="button" class="btn" :class="link ? 'btn-line' : 'btn-primary'" :disabled="linking || submitting || pendingFull || pendingLoading" data-testid="onboard-generate" @click="generate">
-                {{ linking ? t('onboard.generating') : link ? t('onboard.regenerate') : t('onboard.generate') }}
-              </button>
-              <template v-if="link && linkLive">
-                <!-- Copy only (no link to open here): the owner opens it in the browser they use for Claude. -->
-                <CopyButton :value="link.auth_url" :label="t('onboard.copyLink')" :guard="linkStillValid" data-testid="onboard-link" />
-                <span class="num text-sm text-ink-2" data-testid="onboard-countdown">{{ t('onboard.expiresIn', { time: countdown }) }}</span>
-              </template>
-              <span v-else-if="link" class="text-sm text-seal" role="alert" data-testid="onboard-expired">{{ t('onboard.linkExpired') }}</span>
-            </div>
-          </div>
-        </li>
-
-        <!-- 2. Code -->
-        <li class="grid gap-x-6 gap-y-2 border-b border-rule-soft py-5 md:grid-cols-[12rem_minmax(0,1fr)]">
-          <h3 class="text-sm font-semibold"><span class="num text-ink-3">2</span> · {{ t('onboard.step2') }}</h3>
-          <div class="min-w-0">
-            <p class="text-sm text-ink-2">{{ t('onboard.step2Lead') }}</p>
-            <label class="mt-3 block max-w-[36rem]">
-              <span class="label">{{ t('onboard.code') }}</span>
-              <input
-                v-model="code"
-                type="text"
-                class="field mt-1 font-mono text-xs"
-                autocomplete="off"
-                autocapitalize="off"
-                spellcheck="false"
-                :disabled="!linkLive || submitting"
-                :placeholder="linkLive ? t('onboard.codePlaceholder') : t('onboard.codeNeedsLink')"
-                :aria-invalid="tried && linkLive && codeProblem ? 'true' : undefined"
-                data-testid="onboard-code"
-              />
-            </label>
-            <p v-if="tried && linkLive && codeProblem" class="mt-1 text-xs text-seal">{{ t(`onboard.check.${codeProblem}`) }}</p>
-          </div>
-        </li>
-
-        <!-- 3. Name and proxy -->
-        <li class="grid gap-x-6 gap-y-2 border-b border-rule-soft py-5 md:grid-cols-[12rem_minmax(0,1fr)]">
-          <h3 class="text-sm font-semibold"><span class="num text-ink-3">3</span> · {{ t('onboard.step3') }}</h3>
+        <!-- 1. Name and subscription type -->
+        <li class="grid gap-x-6 gap-y-2 border-b border-rule-soft py-5 md:grid-cols-[12rem_minmax(0,1fr)]" data-testid="onboard-step-name">
+          <h3 class="text-sm font-semibold"><span class="num text-ink-3">1</span> · {{ t('onboard.stepName') }}</h3>
           <div class="min-w-0 max-w-[36rem]">
             <label class="block">
               <span class="label">{{ t('onboard.displayName') }}</span>
@@ -381,117 +360,154 @@ onUnmounted(() => {
               <legend class="text-sm font-semibold">{{ t('onboard.kindTitle') }}</legend>
               <p class="mt-1 text-sm text-ink-2" data-testid="onboard-kind-hint">{{ t('onboard.kindHint') }}</p>
               <div class="mt-3 flex flex-wrap gap-x-5 gap-y-2" role="radiogroup" :aria-invalid="tried && kindProblem ? 'true' : undefined">
-                <label v-for="k in PLAN_KINDS" :key="k" class="flex cursor-pointer items-center gap-2 text-sm">
+                <label v-for="k in PLAN_KINDS" :key="k" class="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:min-h-0">
                   <input v-model="planKind" type="radio" name="onboard-plan-kind" :value="k" class="accent-[var(--blue)]" :data-testid="`onboard-kind-${k}`" />
                   <span>{{ planKindName(k) }}</span>
                 </label>
               </div>
               <p v-if="tried && kindProblem" class="mt-1 text-xs text-seal" data-testid="onboard-kind-error">{{ t(`onboard.check.${kindProblem}`) }}</p>
             </fieldset>
-
-            <fieldset class="mt-6" data-testid="onboard-proxy">
-              <legend class="text-sm font-semibold">{{ proxyRequired ? t('onboard.proxyTitleRequired') : t('onboard.proxyTitle') }}</legend>
-              <template v-if="autoApprove">
-                <p class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-why">{{ t('onboard.proxyWhyAuto') }}</p>
-                <p v-if="!proxyRequired" class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-manual">{{ t('onboard.proxyEmptyManual') }}</p>
-                <p v-else class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-required">{{ t('onboard.proxyWhyRequired') }}</p>
-              </template>
-              <p v-else class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-why">{{ proxyRequired ? t('onboard.proxyWhyRequired') : t('onboard.proxyWhy') }}</p>
-              <div class="mt-3 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-3 sm:grid-cols-[8rem_minmax(0,1fr)_6.5rem]">
-                <label class="block">
-                  <span class="label">{{ t('onboard.protocol') }}</span>
-                  <select v-model="proxy.protocol" class="field mt-1" data-testid="onboard-proxy-protocol">
-                    <option v-for="p in PROXY_PROTOCOLS" :key="p" :value="p">{{ p }}</option>
-                  </select>
-                </label>
-                <label class="block">
-                  <span class="label">{{ t('onboard.host') }}</span>
-                  <input
-                    v-model="proxy.host"
-                    type="text"
-                    class="field mt-1"
-                    autocomplete="off"
-                    autocapitalize="off"
-                    spellcheck="false"
-                    :placeholder="t('onboard.hostPlaceholder')"
-                    :aria-invalid="proxyMsg('host') ? 'true' : undefined"
-                    data-testid="onboard-proxy-host"
-                  />
-                </label>
-                <label class="col-span-2 block sm:col-span-1">
-                  <span class="label">{{ t('onboard.port') }}</span>
-                  <input
-                    v-model="proxy.port"
-                    type="text"
-                    inputmode="numeric"
-                    class="field num mt-1"
-                    autocomplete="off"
-                    placeholder="1080"
-                    :aria-invalid="proxyMsg('port') ? 'true' : undefined"
-                    data-testid="onboard-proxy-port"
-                  />
-                </label>
-              </div>
-              <p v-if="proxyMsg('host') || proxyMsg('port') || proxyMsg('protocol')" class="mt-1 text-xs text-seal" data-testid="onboard-proxy-error">
-                {{ proxyMsg('host') || proxyMsg('port') || proxyMsg('protocol') }}
-              </p>
-              <div class="mt-3 grid gap-3 sm:grid-cols-2">
-                <label class="block">
-                  <span class="label">{{ t('onboard.username') }}</span>
-                  <input
-                    v-model="proxy.username"
-                    type="text"
-                    class="field mt-1"
-                    autocomplete="off"
-                    autocapitalize="off"
-                    spellcheck="false"
-                    :aria-invalid="proxyMsg('auth') || proxyMsg('username') ? 'true' : undefined"
-                    data-testid="onboard-proxy-username"
-                  />
-                </label>
-                <label class="block">
-                  <span class="label">{{ t('onboard.password') }}</span>
-                  <input
-                    v-model="proxy.password"
-                    type="password"
-                    class="field mt-1"
-                    autocomplete="new-password"
-                    :aria-invalid="proxyMsg('auth') || proxyMsg('password') ? 'true' : undefined"
-                    data-testid="onboard-proxy-password"
-                  />
-                </label>
-              </div>
-              <p class="mt-1 text-xs" :class="proxyMsg('auth') || proxyMsg('username') || proxyMsg('password') ? 'text-seal' : 'text-ink-3'" data-testid="onboard-auth-hint">
-                {{ proxyMsg('auth') || proxyMsg('username') || proxyMsg('password') || t('onboard.authHint') }}
-              </p>
-            </fieldset>
           </div>
         </li>
 
-        <!-- 4. Submit -->
-        <li class="grid gap-x-6 gap-y-2 py-5 md:grid-cols-[12rem_minmax(0,1fr)]">
-          <h3 class="text-sm font-semibold"><span class="num text-ink-3">4</span> · {{ t('onboard.step4') }}</h3>
-          <div class="min-w-0">
-            <p class="text-sm text-ink-2">{{ t('onboard.submitLead') }}</p>
-            <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-              <button type="submit" class="btn btn-primary" :disabled="submitting || !linkLive || pendingFull" data-testid="onboard-submit">
-                {{ submitting ? t('onboard.submitting') : t('onboard.submit') }}
-              </button>
-              <span v-if="!linkLive && !error" class="text-xs text-ink-3">{{ t('onboard.codeNeedsLink') }}</span>
+        <!-- 2. Proxy -->
+        <li class="grid gap-x-6 gap-y-2 border-b border-rule-soft py-5 md:grid-cols-[12rem_minmax(0,1fr)]" data-testid="onboard-step-proxy">
+          <h3 id="onboard-proxy-title" class="text-sm font-semibold"><span class="num text-ink-3">2</span> · {{ proxyRequired ? t('onboard.proxyTitleRequired') : t('onboard.proxyTitle') }}</h3>
+          <fieldset class="min-w-0 max-w-[36rem]" aria-labelledby="onboard-proxy-title" data-testid="onboard-proxy">
+            <template v-if="autoApprove">
+              <p v-if="proxyRequired" class="text-sm text-ink-2" data-testid="onboard-proxy-why">{{ t('onboard.proxyWhyRequiredAuto') }}</p>
+              <template v-else>
+                <p class="text-sm text-ink-2" data-testid="onboard-proxy-why">{{ t('onboard.proxyWhyAuto') }}</p>
+                <p class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-manual">{{ t('onboard.proxyEmptyManual') }}</p>
+              </template>
+            </template>
+            <p v-else class="text-sm text-ink-2" data-testid="onboard-proxy-why">{{ proxyRequired ? t('onboard.proxyWhyRequired') : t('onboard.proxyWhy') }}</p>
+            <div class="mt-3 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-3 sm:grid-cols-[8rem_minmax(0,1fr)_6.5rem]">
+              <label class="block">
+                <span class="label">{{ t('onboard.protocol') }}</span>
+                <select v-model="proxy.protocol" class="field mt-1" data-testid="onboard-proxy-protocol">
+                  <option v-for="p in PROXY_PROTOCOLS" :key="p" :value="p">{{ p }}</option>
+                </select>
+              </label>
+              <label class="block">
+                <span class="label">{{ t('onboard.host') }}</span>
+                <input
+                  v-model="proxy.host"
+                  type="text"
+                  class="field mt-1"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  :placeholder="t('onboard.hostPlaceholder')"
+                  :aria-invalid="proxyMsg('host') ? 'true' : undefined"
+                  data-testid="onboard-proxy-host"
+                />
+              </label>
+              <label class="col-span-2 block sm:col-span-1">
+                <span class="label">{{ t('onboard.port') }}</span>
+                <input
+                  v-model="proxy.port"
+                  type="text"
+                  inputmode="numeric"
+                  class="field num mt-1"
+                  autocomplete="off"
+                  placeholder="1080"
+                  :aria-invalid="proxyMsg('port') ? 'true' : undefined"
+                  data-testid="onboard-proxy-port"
+                />
+              </label>
             </div>
-            <p v-if="error" class="mt-3 text-sm text-seal" role="alert" data-testid="onboard-error">
-              {{ error }}<CommunityLink v-if="needsAdmin(error) && !correlationId" kind="admin" /><template v-if="newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
-              <span v-if="correlationId" class="mt-1 block text-xs text-ink-3" data-testid="onboard-correlation">
-                <CommunityLink kind="correlation" /> <span class="font-mono select-all">{{ correlationId }}</span>
-              </span>
+            <p v-if="proxyMsg('host') || proxyMsg('port') || proxyMsg('protocol')" class="mt-1 text-xs text-seal" data-testid="onboard-proxy-error">
+              {{ proxyMsg('host') || proxyMsg('port') || proxyMsg('protocol') }}
             </p>
-            <p v-else-if="done" class="mt-3 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
-              {{ receiptText }}<template v-if="uncertain && newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
-              <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
-            </p>
+            <div class="mt-3 grid gap-3 sm:grid-cols-2">
+              <label class="block">
+                <span class="label">{{ t('onboard.username') }}</span>
+                <input
+                  v-model="proxy.username"
+                  type="text"
+                  class="field mt-1"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  :aria-invalid="proxyMsg('auth') || proxyMsg('username') ? 'true' : undefined"
+                  data-testid="onboard-proxy-username"
+                />
+              </label>
+              <label class="block">
+                <span class="label">{{ t('onboard.password') }}</span>
+                <input
+                  v-model="proxy.password"
+                  type="password"
+                  class="field mt-1"
+                  autocomplete="new-password"
+                  :aria-invalid="proxyMsg('auth') || proxyMsg('password') ? 'true' : undefined"
+                  data-testid="onboard-proxy-password"
+                />
+              </label>
+            </div>
+            <!-- The labels already say 选填; the pair rule is said only when it is broken. -->
+            <p v-if="authMsg" class="mt-1 text-xs text-seal" data-testid="onboard-auth-hint">{{ authMsg }}</p>
+          </fieldset>
+        </li>
+
+        <!-- 3. Authorise: the link (its countdown starts when generated) and the code -->
+        <li class="grid gap-x-6 gap-y-2 border-b border-rule-soft py-5 md:grid-cols-[12rem_minmax(0,1fr)]" data-testid="onboard-step-auth">
+          <h3 class="text-sm font-semibold"><span class="num text-ink-3">3</span> · {{ t('onboard.stepAuth') }}</h3>
+          <div class="min-w-0">
+            <p class="max-w-[70ch] text-sm text-ink-2">{{ t('onboard.step1Lead') }}</p>
+            <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+              <button type="button" class="btn" :class="link ? 'btn-line' : 'btn-primary'" :disabled="linking || submitting || pendingFull || pendingLoading" data-testid="onboard-generate" @click="generate">
+                {{ linking ? t('onboard.generating') : link ? t('onboard.regenerate') : t('onboard.generate') }}
+              </button>
+              <template v-if="link && linkLive">
+                <!-- Copy only (no link to open here): the owner opens it in the browser they use for Claude. -->
+                <CopyButton :value="link.auth_url" :label="t('onboard.copyLink')" :guard="linkStillValid" data-testid="onboard-link" />
+                <span class="num text-sm text-ink-2" data-testid="onboard-countdown">{{ t('onboard.expiresIn', { time: countdown }) }}</span>
+              </template>
+              <span v-else-if="link" class="text-sm text-seal" role="alert" data-testid="onboard-expired">{{ t('onboard.linkExpired') }}</span>
+            </div>
+            <p class="mt-4 max-w-[70ch] text-sm text-ink-2">{{ t('onboard.step2Lead') }}</p>
+            <label class="mt-3 block max-w-[36rem]">
+              <span class="label">{{ t('onboard.code') }}</span>
+              <input
+                v-model="code"
+                type="text"
+                class="field mt-1 font-mono text-xs"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                :disabled="!linkLive || submitting"
+                :placeholder="linkLive ? t('onboard.codePlaceholder') : t('onboard.codeNeedsLink')"
+                :aria-invalid="tried && linkLive && codeProblem ? 'true' : undefined"
+                data-testid="onboard-code"
+              />
+            </label>
+            <p v-if="tried && linkLive && codeProblem" class="mt-1 text-xs text-seal">{{ t(`onboard.check.${codeProblem}`) }}</p>
           </div>
         </li>
       </ol>
+
+      <!-- Submit (no step of its own) -->
+      <div class="py-5 md:pl-[13.5rem]" data-testid="onboard-step-submit">
+        <p class="max-w-[70ch] text-sm text-ink-2">{{ t('onboard.submitLead') }}</p>
+        <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <button type="submit" class="btn btn-primary" :disabled="submitting || !linkLive || pendingFull" data-testid="onboard-submit">
+            {{ submitting ? t('onboard.submitting') : t('onboard.submit') }}
+          </button>
+          <span v-if="!linkLive && !error" class="text-xs text-ink-3">{{ t('onboard.codeNeedsLink') }}</span>
+        </div>
+        <p v-if="error" class="mt-3 text-sm text-seal" role="alert" data-testid="onboard-error">
+          {{ error }}<CommunityLink v-if="needsAdmin(error) && !correlationId" kind="admin" /><template v-if="newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
+          <span v-if="correlationId" class="mt-1 block text-xs text-ink-3" data-testid="onboard-correlation">
+            <CommunityLink kind="correlation" /> <span class="font-mono select-all">{{ correlationId }}</span>
+          </span>
+        </p>
+        <p v-else-if="done" class="mt-3 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
+          {{ receiptText }}<template v-if="uncertain && newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
+          <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
+        </p>
+      </div>
     </form>
   </section>
 </template>

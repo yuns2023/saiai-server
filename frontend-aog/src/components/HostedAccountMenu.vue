@@ -130,7 +130,7 @@ onUnmounted(() => {
     <button
       ref="button"
       type="button"
-      class="btn btn-quiet btn-sm text-ink-2"
+      class="btn btn-quiet btn-sm text-ink-2 max-sm:min-h-11"
       aria-haspopup="menu"
       :aria-expanded="open"
       :aria-controls="open ? menuId : undefined"
@@ -153,7 +153,7 @@ onUnmounted(() => {
       <button
         type="button"
         role="menuitem"
-        class="block w-full px-3 py-2 text-left text-sm text-ink hover:bg-blue-wash focus:bg-blue-wash focus:outline-none"
+        class="block w-full px-3 py-2 text-left max-sm:min-h-11 text-sm text-ink hover:bg-blue-wash focus:bg-blue-wash focus:outline-none"
         :data-testid="`hosted-view-usage-${account.account_id}`"
         @click="pick(() => emit('viewUsage'))"
       >
@@ -164,7 +164,7 @@ onUnmounted(() => {
           v-if="account.owner_paused"
           type="button"
           role="menuitem"
-          class="block w-full px-3 py-2 text-left text-sm text-ink hover:bg-blue-wash focus:bg-blue-wash focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          class="block w-full px-3 py-2 text-left max-sm:min-h-11 text-sm text-ink hover:bg-blue-wash focus:bg-blue-wash focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="busy"
           data-testid="hosted-resume"
           @click="pick(() => emit('owner', 'resume'))"
@@ -176,7 +176,7 @@ onUnmounted(() => {
           v-else
           type="button"
           role="menuitem"
-          class="block w-full px-3 py-2 text-left text-sm text-ink hover:bg-blue-wash focus:bg-blue-wash focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          class="block w-full px-3 py-2 text-left max-sm:min-h-11 text-sm text-ink hover:bg-blue-wash focus:bg-blue-wash focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="busy"
           data-testid="hosted-pause"
           @click="pick(() => emit('owner', 'pause'))"
@@ -187,7 +187,7 @@ onUnmounted(() => {
         <button
           type="button"
           role="menuitem"
-          class="block w-full px-3 py-2 text-left text-sm text-seal hover:bg-seal-wash focus:bg-seal-wash focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          class="block w-full px-3 py-2 text-left max-sm:min-h-11 text-sm text-seal hover:bg-seal-wash focus:bg-seal-wash focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="busy"
           data-testid="hosted-withdraw"
           @click="pick(() => emit('withdraw'))"

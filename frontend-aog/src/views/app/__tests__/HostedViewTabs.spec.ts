@@ -96,6 +96,15 @@ function day(over: Partial<OwnerEarningDay> = {}): OwnerEarningDay {
 
 let router: Router
 
+/** The table by day shows the last 7 local days: pin "today" to 2026-12-01 (only Date is faked). */
+function atDec1(): void {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
+}
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 async function mountView(
   opts: { accounts?: OwnedAccount[]; views?: Record<number, OwnerMarketView>; earnings?: OwnerEarnings; query?: Record<string, string>; onboard?: boolean } = {}
 ) {
@@ -256,16 +265,18 @@ describe('HostedView tabs', () => {
       })
       const titles = w.findAll('[data-testid=hosted-title]').map((x) => x.text())
       expect(titles).toEqual(['主力 Max', 'amanda@example.com', '托管号 #10'])
+      // E-mail and #id only (platform and type are the same on every account); no #10 again under 托管号 #10.
       const subs = w.findAll('[data-testid=hosted-subtitle]').map((x) => x.text())
-      expect(subs).toEqual(['amanda@example.com · #8 · Claude · Setup Token', '#9 · Claude · Setup Token', 'Claude · Setup Token'])
+      expect(subs).toEqual(['amanda@example.com · #8', '#9'])
+      expect(w.get('[data-testid=hosted-subtitle]').classes()).toContain('break-words')
     })
 
-    it('other users: count and standard value (secondary), then what the sales earned me', async () => {
+    it('buyers: count and standard price, then what the sales earned me', async () => {
       const w = await mountView()
       const card = w.get('[data-testid=hosted-account-8]')
-      expect(card.findAll('[data-testid=hosted-others-value]').map((x) => x.text())).toEqual(['标准价值 $64.56', '标准价值 $64.56'])
+      expect(card.findAll('[data-testid=hosted-others-value]').map((x) => x.text())).toEqual(['标准价 $64.56', '标准价 $64.56'])
       const earned = card.findAll('[data-testid=hosted-earning]')
-      expect(earned.map((x) => x.text())).toEqual(['你的收益 $2.82', '你的收益 $3.10'])
+      expect(earned.map((x) => x.text())).toEqual(['你赚 $2.82', '你赚 $3.10'])
       expect(earned[0].attributes('title')).toContain('$2.8195555')
     })
 
@@ -288,22 +299,26 @@ describe('HostedView tabs', () => {
       })
       const earned = (id: number) => w.get(`[data-testid=hosted-account-${id}]`).findAll('[data-testid=hosted-earning]').map((x) => x.text())
       // Just switched back to self use: $0.00 is said.
-      expect(earned(8)).toEqual(['你的收益 $0.00', '你的收益 -$0.25'])
-      expect(earned(9)).toEqual(['你的收益 $0.00', '你的收益 $0.00'])
-      expect(earned(10)).toEqual(['你的收益 $0.00', '你的收益 $0.00'])
+      expect(earned(8)).toEqual(['你赚 $0.00', '你赚 -$0.25'])
+      expect(earned(9)).toEqual(['你赚 $0.00', '你赚 $0.00'])
+      expect(earned(10)).toEqual(['你赚 $0.00', '你赚 $0.00'])
       // Current and never configured: hidden. A past account with null: shown.
       expect(earned(11)).toEqual([])
-      expect(earned(5)).toEqual(['你的收益 $0.00', '你的收益 $0.00'])
+      expect(earned(5)).toEqual(['你赚 $0.00', '你赚 $0.00'])
     })
 
-    it('the price says its unit, my share from the server and its allowed range; the rank of that price', async () => {
+    it('the card says the price as a percent of the official price and its rank; share and range stay in the price dialog', async () => {
       const w = await mountView()
       const block = w.get('[data-testid=market-8]')
-      expect(block.get('[data-testid=market-ask-current]').text()).toContain('当前卖价 官方价的 4% · 你实得 80%（按当前费率预计）')
-      expect(block.get('[data-testid=market-ask-current-range]').text()).toContain('区间：官方价的 3%–30%')
+      // The card says the price; my share and the range live where the price is edited (改价), not on every card.
+      expect(block.get('[data-testid=market-ask-current]').text()).toContain('当前卖价 官方价的 4%')
+      expect(block.find('[data-testid=market-owner-share]').exists()).toBe(false)
+      expect(block.find('[data-testid=market-ask-current-range]').exists()).toBe(false)
       expect(block.get('[data-testid=market-rank]').text()).toBe('价格排名：第 2 / 共 7（1 为最便宜）')
       expect(block.get('[data-testid=market-rank]').attributes('title')).toContain('不代表实际分配请求的顺序')
-      expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Pro/Standard · 订阅类型：未标注')
+      // The account list names no listing plan here: the plan is said in the mode line (once; never with the kind again).
+      expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Pro/Standard')
+      expect(w.get('[data-testid=hosted-account-8] [data-testid=hosted-kind]').text()).toBe('订阅类型未标注')
     })
 
     it('改价 reads the listing first (fresh rank) and shows what $1 of standard usage pays me as I type', async () => {
@@ -339,11 +354,12 @@ describe('HostedView tabs', () => {
         views: { 8: view({ cooldown_hours: 12 }), 9: view({ account_id: 9, cooldown_hours: 12 }) }
       })
       expect(w.findAll('[data-testid=hosted-rules]')).toHaveLength(1)
-      expect(w.get('[data-testid=hosted-rules-cooldown]').text()).toContain('每 12 小时可切换一次')
+      expect(w.get('[data-testid=hosted-rules-cooldown]').text()).toBe('自用和共享每 12 小时只能切换一次。')
       expect(w.findAll('[data-testid=hosted-terms-link]')).toHaveLength(1)
       expect(w.get('[data-testid=hosted-terms-link]').attributes('href')).toBe('/terms')
       expect(w.findAll('[data-testid=hosted-rules-cooldown]')).toHaveLength(1)
-      expect(w.get('[data-testid=market-8] [data-testid=market-mode-hint]').text()).not.toContain('12 小时')
+      // A card that takes requests normally repeats no rule.
+      expect(w.find('[data-testid=market-8] [data-testid=market-mode-hint]').exists()).toBe(false)
       expect(w.find('[data-testid=hosted-owner-8]').exists()).toBe(false)
       await openMore(w, 8)
       expect(w.get('[data-testid=hosted-owner-8]').text()).toContain('申请停止托管')
@@ -358,10 +374,9 @@ describe('HostedView tabs', () => {
       const { owner_share_rate: _s, ask_rank: _r, ask_rank_total: _t, ...oldView } = view()
       const w = await mountView({ accounts: [old], views: { 8: oldView as OwnerMarketView } })
       expect(w.get('[data-testid=hosted-title]').text()).toBe('托管号 #8')
-      expect(w.get('[data-testid=hosted-subtitle]').text()).toBe('Claude · Setup Token')
-      expect(w.findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 —', '你的收益 —'])
-      // No share from an older server: said as unknown, never a made-up figure.
-      expect(w.get('[data-testid=market-owner-share]').text()).toBe('你实得 —（按当前费率预计）')
+      expect(w.find('[data-testid=hosted-subtitle]').exists()).toBe(false)
+      expect(w.findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你赚 —', '你赚 —'])
+      // No share from an older server: never a made-up figure.
       expect(w.get('[data-testid=market-ask-current]').text()).not.toContain('80%')
       expect(w.find('[data-testid=market-rank]').exists()).toBe(false)
       market.getListing.mockResolvedValueOnce(oldView as OwnerMarketView)
@@ -381,15 +396,30 @@ describe('HostedView tabs', () => {
           day({ date: '2026-11-30', account_id: 8, sales: 3, standard_cost: '1.5', amount: '0.0048', frozen_amount: '0.0048', available_amount: '0' })
         ]
       })
+      atDec1()
       const w = await mountView({ accounts: [account({ application_name: '主力 Max' })], query: { tab: 'earnings' } })
+      // One line per day (sum over accounts), newest first; no hold columns (the summary and ledger carry hold state).
       const rows = w.findAll('[data-testid=earnings-daily-row]')
-      expect(rows.map((r) => r.get('[data-testid=earnings-daily-account]').text())).toEqual(['主力 Max', '托管号 #42', '主力 Max'])
-      expect(rows.map((r) => r.get('[data-testid=earnings-daily-frozen]').text())).toEqual(['$0.0048', '$0.00', '$0.00'])
-      expect(rows.map((r) => r.get('[data-testid=earnings-daily-available]').text())).toEqual(['$0.00', '$0.00', '-$0.25'])
-      // Phones: the split is under the amount, not behind a hover.
-      expect(rows[2].findAll('[data-testid=earnings-daily-split] > span').map((x) => x.text())).toEqual(['冻结中 $0.00', '已解冻 -$0.25'])
+      expect(rows.map((r) => r.get('button').text())).toEqual(['11/30', '11/29'])
+      expect(rows.map((r) => r.get('[data-testid=earnings-daily-amount]').text())).toEqual(['$0.0048', '-$0.25'])
+      expect(w.find('[data-testid=earnings-daily-frozen]').exists()).toBe(false)
+      expect(w.get('[data-testid=earnings-daily-table]').text()).not.toMatch(/冻结中|已解冻/)
+      expect(rows[0].findAll('td')[1].text()).toBe('4')
       expect(rows[0].get('[data-testid=earnings-daily-amount]').attributes('title')).toBe('完整金额 $0.0048')
-      expect(w.get('[data-testid=earnings-daily-total-amount]').text()).toContain('-$0.25 ')
+      // A day unfolds into its accounts (by id; one not in my list as 托管号 #id).
+      const toggle = w.get('[data-testid=earnings-daily-toggle-2026-11-30]')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      const accountRows = () => w.findAll('[data-testid=earnings-daily-day]')[0].findAll('[data-testid=earnings-daily-account-row]')
+      expect(accountRows().every((r) => !r.isVisible())).toBe(true)
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+      expect(accountRows().map((r) => [r.get('[data-testid=earnings-daily-account]').text(), r.get('[data-testid=earnings-daily-account-amount]').text()])).toEqual([
+        ['主力 Max', '$0.0048'],
+        ['托管号 #42', '$0.00']
+      ])
+      expect(accountRows().every((r) => r.isVisible())).toBe(true)
+      expect(toggle.attributes('aria-controls')).toBe(accountRows().map((r) => r.attributes('id')).join(' '))
+      expect(w.get('[data-testid=earnings-daily-total-amount]').text()).toBe('-$0.25')
       expect(w.get('[data-testid=earnings-daily-total-amount]').attributes('title')).toBe('完整金额 -$0.2452')
       expect(w.get('[data-testid=earnings-daily-total]').text()).toContain('4')
       // 显示完整金额 shows every amount in full.
@@ -402,10 +432,11 @@ describe('HostedView tabs', () => {
       const w = await mountView({ query: { tab: 'earnings' } })
       expect(w.get('[data-testid=earnings-frozen]').text()).toBe('$2.82')
       expect(w.get('[data-testid=earnings-summary]').text()).not.toMatch(/下一笔|解冻时间/)
-      expect(w.get('[data-testid=earnings-daily-empty]').text()).toBe('近 30 天没有出售收益。')
+      expect(w.get('[data-testid=earnings-daily-empty]').text()).toBe('近 7 天没有出售收益。')
     })
 
     it('a failed table offers a retry; an older server without it shows the ledger directly', async () => {
+      atDec1()
       market.daily.mockRejectedValueOnce({ status: 500, message: 'boom' })
       const w = await mountView({ query: { tab: 'earnings' } })
       expect(w.get('[data-testid=earnings-daily-error]').text()).toContain('按天收益读取失败')
@@ -556,12 +587,13 @@ describe('HostedView tabs', () => {
   })
 
   describe('exact amounts without hover', () => {
-    it('a card earning shows its exact value when tapped', async () => {
+    it('a card earning is plain text (no hidden tap target); the page switch shows it in full', async () => {
       const w = await mountView()
       const earned = w.get('[data-testid=hosted-account-8]').findAll('[data-testid=hosted-earning]')
-      expect(earned[0].text()).toBe('你的收益 $2.82')
-      await earned[0].trigger('click')
-      expect(w.get('[data-testid=hosted-account-8]').findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 $2.8195555', '你的收益 $3.10'])
+      expect(earned[0].text()).toBe('你赚 $2.82')
+      expect(earned[0].element.tagName).toBe('SPAN')
+      await w.get('[data-testid=accounts-exact]').setValue(true)
+      expect(w.get('[data-testid=hosted-account-8]').findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你赚 $2.8195555', '你赚 $3.10'])
     })
 
     it('table totals add up more than 10 decimals exactly; a column with an unreadable value totals —', async () => {
@@ -569,14 +601,15 @@ describe('HostedView tabs', () => {
         as_of: 'x',
         items: [day({ amount: '1.00000000001', frozen_amount: '1.00000000001', standard_cost: 'n/a' }), day({ date: '2026-11-29', amount: '0.5', frozen_amount: '0.5' })]
       })
+      atDec1()
       const w = await mountView({ query: { tab: 'earnings' } })
       expect(w.get('[data-testid=earnings-daily-total-amount]').attributes('title')).toBe('完整金额 $1.50000000001')
       const total = w.get('[data-testid=earnings-daily-total]').findAll('td').map((c) => c.text())
-      // 标准价值 cannot be read in one row: its total is unknown, not that row counted as 0.
-      // Cells: 合计 (2 columns), 成交 (+ phone 标准价值), 标准价值, 收益, …
-      expect(total[1]).toContain('—')
+      // 标准价 cannot be read in one row: its total is unknown, not that row counted as 0.
+      // Cells: 合计, 成交数, 标准价, 收益.
+      expect(total[1]).toBe('6')
       expect(total[2]).toBe('—')
-      expect(total[3]).toContain('$1.50')
+      expect(total[3]).toBe('$1.50')
     })
   })
 
@@ -660,14 +693,15 @@ describe('HostedView tabs', () => {
       delete (a.last_24h as Partial<HostedUsageSummary>).owner_earning
       delete (a.last_7d as Partial<HostedUsageSummary>).owner_earning
       const w = await mountView({ accounts: [a] })
-      expect(w.findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你的收益 —', '你的收益 —'])
+      expect(w.findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你赚 —', '你赚 —'])
     })
 
     it('table by day: a row without a count shows and totals "—"; an answer without items is an error, not "no sales"', async () => {
       market.daily.mockResolvedValueOnce({ as_of: 'x', items: [day({ sales: null }), day({ date: '2026-11-29', sales: 2 })] })
+      atDec1()
       const w = await mountView({ query: { tab: 'earnings' } })
       const rows = w.findAll('[data-testid=earnings-daily-row]')
-      expect(rows[0].findAll('td')[2].text()).toContain('—')
+      expect(rows[0].findAll('td')[1].text()).toBe('—')
       expect(w.get('[data-testid=earnings-daily-total]').findAll('td')[1].text()).toContain('—')
       w.unmount()
       market.daily.mockRejectedValueOnce({ status: 0, code: 'MALFORMED', message: 'unreadable' })
@@ -680,6 +714,7 @@ describe('HostedView tabs', () => {
       const a = account({ updated_at: '2026-12-01T03:04:05Z', windows: [{ key: 'five_hour', utilization: 10, resets_at: '2026-12-01T05:06:07Z', expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null }] })
       hosted.listOwnedAccountUsage.mockResolvedValue({ items: [{ created_at: '2026-12-01T01:02:03Z', model: 'm', input_tokens: 1, output_tokens: 1, cache_creation_tokens: 0, cache_read_tokens: 0, standard_cost: 0.01, is_self: false, api_key_name: null, charged: null }], next_cursor: null })
       market.daily.mockResolvedValue({ as_of: 'x', items: [day()] })
+      atDec1()
       const w = await mountView({ accounts: [a] })
       expect(w.get('[data-testid=hosted-window-five_hour]').text()).not.toContain(':07')
       await w.get('[data-testid=accounts-exact]').setValue(true)

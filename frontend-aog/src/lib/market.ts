@@ -58,6 +58,22 @@ export function askPercent(ask: string | null | undefined): string {
   return listPercent(ask) ?? '—'
 }
 
+/** A tier's fixed rate (a multiple of the official price, a number from the server) as a percent; null when unreadable. */
+export function ratePercent(rate: number | null | undefined): string | null {
+  return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 ? listPercent(rate.toFixed(4)) : null
+}
+
+/**
+ * What a shared listing sells at, as a percent of the official price ("14%", "160%"): my own price on an own-price
+ * tier (or whenever the server sends one), else the fixed rate of the selected tier. "—" when it cannot be read
+ * (never hidden, never "0%"). One formatter for the folded line and the open card.
+ */
+export function sharedPricePercent(v: OwnerMarketView): string {
+  const tier = v.allowed_tiers.find((x) => x.group_id === v.selected_group_id) ?? null
+  if (v.ask_rate || !tier || isAskTier(tier)) return askPercent(v.ask_rate)
+  return ratePercent(tier.rate_multiplier) ?? '—'
+}
+
 export function shareState(v: OwnerMarketView): ShareState {
   if (v.mode === 'shared' || v.status === 'listed') return 'shared'
   if (v.status !== 'unlisted' || !v.plan || v.unavailable_reasons.includes('no_plan') || v.unavailable_reasons.includes('not_configured')) return 'notGranted'

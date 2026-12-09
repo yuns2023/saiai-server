@@ -11,7 +11,7 @@ import { invitesApi, keysApi, usageApi, type DashboardStats } from '@/api'
 import { getToken } from '@/api/session'
 import { intlLocale } from '@/i18n'
 import { count, dateTime, money, moneySmart, ymd } from '@/lib/format'
-import { allCurrentShared, hostedCounts, sevenDayEarnings } from '@/lib/hosted'
+import { allCurrentShared, attentionState, hostedCounts, sevenDayEarnings } from '@/lib/hosted'
 import { accountNeedsWallet, zeroBalanceHint } from '@/lib/wallet'
 import type { ApiKey, UsageLog, UserInviteOverview } from '@/types'
 
@@ -73,6 +73,11 @@ const countsText = computed(() => {
   if (c.stopping) parts.push(t('overview.hostedStopping', { n: c.stopping }))
   return parts.join(' · ')
 })
+/**
+ * Accounts that need attention, led with and linking to the first; unknown after a failed list read (said as "—", with
+ * the way to 我的号), never dropped as if none did.
+ */
+const attention = computed(() => attentionState(hosted.accounts, hosted.failed))
 /** 「你名下的 N 个托管号都在共享中」, only when every current account is listed and neither paused nor stopping. */
 const allShared = computed(() => (listCurrent.value ? allCurrentShared(hosted.accounts) : null))
 /**
@@ -273,6 +278,14 @@ watch(() => app.dataVersion.keys, load)
       <div v-if="hosted.hasAny" class="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-baseline sm:gap-x-3" data-testid="overview-hosted">
         <dt class="label">{{ t('nav.hosted') }}</dt>
         <dd class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <RouterLink
+            v-if="attention.kind === 'some'"
+            :to="{ path: '/hosted', query: { tab: 'accounts', focus: String(attention.first) } }"
+            class="inline-flex items-center font-medium text-seal max-sm:min-h-11"
+            data-testid="overview-hosted-attention"
+            >{{ t('hosted.attentionLine', { n: attention.count }, attention.count) }} →</RouterLink
+          >
+          <span v-else-if="attention.kind === 'unknown'" class="text-ink-2" data-testid="overview-hosted-attention-unknown">{{ t('hosted.attentionUnknown') }}</span>
           <span v-if="countsText" data-testid="overview-hosted-counts">{{ countsText }}</span>
           <!-- Current accounts whose sharing state is unknown (older server, failed or outdated list): no count at all. -->
           <span v-else-if="hostedCurrent === 0">{{ t('overview.hostedPast') }}</span>

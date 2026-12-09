@@ -148,8 +148,8 @@ export function planName(slug: string | null | undefined): string {
   return PLAN_NAMES[s.toLowerCase()] ?? s.charAt(0).toUpperCase() + s.slice(1)
 }
 
-/** The five real plans, in the order the owner picks from. */
-export const PLAN_KINDS: readonly PlanKind[] = ['pro', 'team_standard', 'max', 'team_premium', 'ultra']
+/** The five real plans, in the order the owner picks from: the individual plans first, then the Team seats. */
+export const PLAN_KINDS: readonly PlanKind[] = ['pro', 'max', 'ultra', 'team_standard', 'team_premium']
 
 const PLAN_KIND_NAMES: Record<string, string> = { pro: 'Pro', team_standard: 'Team Standard', max: 'Max', team_premium: 'Team Premium', ultra: 'Ultra' }
 
@@ -212,6 +212,51 @@ export function showsEarning(a: Pick<OwnedAccount, 'current' | 'market_status'>,
   const e = windowEarning(s)
   if (e === null) return true
   return !(isZeroDecimal(e) && a.current && a.market_status === null)
+}
+
+/** A current account that stopped taking requests until an administrator fixes it (status needs_attention). */
+export function needsAttention(a: Pick<OwnedAccount, 'current' | 'status'>): boolean {
+  return a.current && a.status === 'needs_attention'
+}
+
+/** The current accounts that need attention, in list order (the first one is where the attention line leads). */
+export function attentionAccounts<T extends Pick<OwnedAccount, 'current' | 'status'>>(list: readonly T[]): T[] {
+  return list.filter(needsAttention)
+}
+
+/**
+ * How many accounts need attention, as far as the list on hand can tell: unknown when the last list read failed or a
+ * current account came without a status (never read as "none"); none when no current account needs it (past
+ * accounts never count); else the count and the first one (where the line leads).
+ */
+export type AttentionState = { kind: 'unknown' } | { kind: 'none' } | { kind: 'some'; count: number; first: number }
+export function attentionState(list: readonly Pick<OwnedAccount, 'account_id' | 'current' | 'status'>[], failed: boolean): AttentionState {
+  // A failed read first: the list on hand (even one with only past accounts) cannot say there is nothing to do.
+  if (failed) return { kind: 'unknown' }
+  const current = list.filter((a) => a.current)
+  if (!current.length) return { kind: 'none' }
+  if (current.some((a) => typeof a.status !== 'string' || a.status === '')) return { kind: 'unknown' }
+  const hit = current.filter(needsAttention)
+  return hit.length ? { kind: 'some', count: hit.length, first: hit[0].account_id } : { kind: 'none' }
+}
+
+/** Exactly zero as sent (a number 0, or a decimal string of zero); a missing or unreadable value is not zero. */
+function knownZero(v: unknown): boolean {
+  if (typeof v === 'number') return v === 0
+  if (typeof v === 'string') return isZeroDecimal(v)
+  return false
+}
+
+/** My own use in a period is a known zero: every value the column shows (requests, standard cost, fee) sent as zero; a missing fee is unknown. */
+export function selfKnownZero(s: HostedUsageSummary | null | undefined): boolean {
+  if (!s) return false
+  return knownZero(s.self_requests) && knownZero(s.self_standard_cost) && knownZero(s.self_service_fee)
+}
+
+/** Buyers' use in a period is a known zero: no requests, no standard cost, and an earning sent as zero (absent = unknown). */
+export function othersKnownZero(s: HostedUsageSummary | null | undefined): boolean {
+  if (!s) return false
+  return knownZero(s.others_requests) && knownZero(s.others_standard_cost) && knownZero(s.owner_earning)
 }
 
 type OwnerFlags = Pick<OwnedAccount, 'current' | 'market_status' | 'owner_paused' | 'withdraw_requested'>
