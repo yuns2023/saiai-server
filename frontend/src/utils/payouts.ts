@@ -43,22 +43,44 @@ export function payoutSettingCents(v: string): number | null {
   return cents >= 1 && cents <= 10_000_000 ? cents : null
 }
 
-export type PayoutSettingsProblem = 'min' | 'max' | 'cap' | 'order' | null
+export type PayoutSettingsProblem = 'min' | 'threshold' | 'order' | null
 
-/** Mirrors service.OwnerPayoutSettings.Validate: each amount valid, min ≤ max ≤ daily cap. */
-export function payoutSettingsProblem(form: { min: string; max: string; cap: string }): PayoutSettingsProblem {
+/** Mirrors service.OwnerPayoutSettings.Validate: each amount valid, min ≤ approval threshold. */
+export function payoutSettingsProblem(form: { min: string; threshold: string }): PayoutSettingsProblem {
   const min = payoutSettingCents(form.min)
   if (min === null) return 'min'
-  const max = payoutSettingCents(form.max)
-  if (max === null) return 'max'
-  const cap = payoutSettingCents(form.cap)
-  if (cap === null) return 'cap'
-  return min <= max && max <= cap ? null : 'order'
+  const threshold = payoutSettingCents(form.threshold)
+  if (threshold === null) return 'threshold'
+  return min <= threshold ? null : 'order'
 }
 
 /* ---------- Errors ---------- */
 
-export const PAYOUT_ADMIN_ERROR_CODES = ['OWNER_PAYOUT_INVALID_SETTINGS', 'OWNER_PAYOUT_INVALID_QUERY', 'OWNER_PAYOUT_UNAVAILABLE'] as const
+export const PAYOUT_ADMIN_ERROR_CODES = [
+  'OWNER_PAYOUT_INVALID_SETTINGS',
+  'OWNER_PAYOUT_INVALID_QUERY',
+  'OWNER_PAYOUT_UNAVAILABLE',
+  'OWNER_PAYOUT_NOT_FOUND',
+  'OWNER_PAYOUT_NOT_PENDING_APPROVAL',
+  'OWNER_PAYOUT_DECISION_CONFLICT',
+  'OWNER_PAYOUT_NETWORK_FROZEN',
+  'OWNER_PAYOUT_INVALID_DECISION'
+] as const
+
+/** A decision answered with one of these was not applied (nothing changed by this click). */
+const DEFINITE_DECISION: ReadonlySet<string> = new Set([
+  'OWNER_PAYOUT_NOT_FOUND',
+  'OWNER_PAYOUT_NOT_PENDING_APPROVAL',
+  'OWNER_PAYOUT_DECISION_CONFLICT',
+  'OWNER_PAYOUT_NETWORK_FROZEN',
+  'OWNER_PAYOUT_INVALID_DECISION'
+])
+
+/** An approve / reject answer that says for sure nothing was applied (a 4xx with a known reason). */
+export function definiteDecisionError(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status
+  return typeof status === 'number' && status >= 400 && status < 500 && DEFINITE_DECISION.has(payoutAdminErrorCode(err))
+}
 
 export function payoutAdminErrorCode(err: unknown): string {
   const e = (err ?? {}) as { reason?: unknown; code?: unknown }

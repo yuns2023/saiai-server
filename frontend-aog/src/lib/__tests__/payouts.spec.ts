@@ -11,10 +11,7 @@ import {
   fillAllAllowed,
   fillAllAmount,
   isFinal,
-  laterQuotaDay,
   networkLabel,
-  quotaDay,
-  nextUtcMidnight,
   openRequest,
   payoutErrorKey,
   shortAddress,
@@ -22,10 +19,10 @@ import {
 } from '../payouts'
 import type { PayoutRequest } from '@/api/payouts'
 
-const LIMITS = { min: '10.00', max: '200.00', available: '57.239' }
+const LIMITS = { min: '10.00', available: '57.239' }
 
 describe('payout amount', () => {
-  it('accepts up to 2 decimals within min / max / available, normalised', () => {
+  it('accepts up to 2 decimals within min / available, normalised', () => {
     expect(checkPayoutAmount('10', LIMITS)).toEqual({ amount: '10' })
     expect(checkPayoutAmount(' 012.50 ', LIMITS)).toEqual({ amount: '12.5' })
     expect(checkPayoutAmount('57.23', LIMITS)).toEqual({ amount: '57.23' })
@@ -37,7 +34,10 @@ describe('payout amount', () => {
     for (const bad of ['', 'abc', '1e2', '-5', '0', '0.00', '12.', '.5', '1,000']) expect(checkPayoutAmount(bad, LIMITS)).toEqual({ problem: 'invalid' })
     expect(checkPayoutAmount('9.99', LIMITS)).toEqual({ problem: 'belowMin' })
     expect(checkPayoutAmount('57.24', LIMITS)).toEqual({ problem: 'aboveAvailable' })
-    expect(checkPayoutAmount('200.01', { ...LIMITS, available: '1000' })).toEqual({ problem: 'aboveMax' })
+    // No maximum: anything up to the available figure.
+    expect(checkPayoutAmount('200.01', { ...LIMITS, available: '1000' })).toEqual({ amount: '200.01' })
+    expect(checkPayoutAmount('1000000', { ...LIMITS, available: '1000000.009' })).toEqual({ amount: '1000000' })
+    expect(checkPayoutAmount('1000000.01', { ...LIMITS, available: '1000000.009' })).toEqual({ problem: 'aboveAvailable' })
     // Longer than the server parses: refused before anything else.
     expect(checkPayoutAmount(`${'0'.repeat(30)}12.5`, LIMITS)).toEqual({ problem: 'invalid' })
     expect(checkPayoutAmount(`${'0'.repeat(27)}12.5`, LIMITS)).toEqual({ amount: '12.5' })
@@ -46,16 +46,17 @@ describe('payout amount', () => {
   it('an unknown limit or availability makes any amount uncheckable', () => {
     expect(checkPayoutAmount('20', { ...LIMITS, available: null })).toEqual({ problem: 'unknown' })
     expect(checkPayoutAmount('20', { ...LIMITS, min: null })).toEqual({ problem: 'unknown' })
-    expect(checkPayoutAmount('20', { ...LIMITS, max: 'x' })).toEqual({ problem: 'unknown' })
+    expect(checkPayoutAmount('20', { ...LIMITS, min: 'x' })).toEqual({ problem: 'unknown' })
   })
 
-  it('提取全部 = min(available, max) floored to cents; below min is not allowed', () => {
-    expect(fillAllAmount('250.129', '200.00')).toBe('200.00')
-    expect(fillAllAmount('37.019999', '200.00')).toBe('37.01')
-    expect(fillAllAmount('9.999', '200.00')).toBe('9.99')
-    expect(fillAllAmount('-3', '200.00')).toBe('0.00')
-    expect(fillAllAmount(null, '200.00')).toBeNull()
-    expect(fillAllAmount('10', null)).toBeNull()
+  it('提取全部 = available floored to cents (no maximum); below min is not allowed', () => {
+    expect(fillAllAmount('250.129')).toBe('250.12')
+    expect(fillAllAmount('1000000.009')).toBe('1000000.00')
+    expect(fillAllAmount('37.019999')).toBe('37.01')
+    expect(fillAllAmount('9.999')).toBe('9.99')
+    expect(fillAllAmount('-3')).toBe('0.00')
+    expect(fillAllAmount(null)).toBeNull()
+    expect(fillAllAmount('abc')).toBeNull()
     expect(fillAllAllowed('9.99', '10.00')).toBe(false)
     expect(fillAllAllowed('10.00', '10.00')).toBe(true)
     expect(fillAllAllowed('0.00', '0.01')).toBe(false)
@@ -64,9 +65,10 @@ describe('payout amount', () => {
 })
 
 describe('payout status', () => {
-  it('maps every server state; cancel only while queued', () => {
-    expect(['queued', 'reserved', 'signed', 'confirming', 'review', 'paid', 'refunded', 'cancelled', 'new_state'].map(statusGroup)).toEqual([
+  it('maps every server state; cancel as the server says (else only while queued)', () => {
+    expect(['queued', 'processing', 'reserved', 'signed', 'confirming', 'review', 'paid', 'refunded', 'cancelled', 'new_state'].map(statusGroup)).toEqual([
       'queued',
+      'processing',
       'processing',
       'processing',
       'processing',
@@ -76,7 +78,12 @@ describe('payout status', () => {
       'cancelled',
       'unknown'
     ])
-    expect(['queued', 'reserved', 'review'].map(canCancel)).toEqual([true, false, false])
+    // An older server sends no can_cancel: only queued.
+    expect(['queued', 'reserved', 'review'].map((status) => canCancel({ status, can_cancel: null }))).toEqual([true, false, false])
+    // The server decides: a "processing" request may still be cancellable, a queued one may not be any more.
+    expect(canCancel({ status: 'processing', can_cancel: true })).toBe(true)
+    expect(canCancel({ status: 'queued', can_cancel: false })).toBe(false)
+    expect(canCancel(null)).toBe(false)
     expect(['paid', 'refunded', 'cancelled'].every(isFinal)).toBe(true)
   })
 
@@ -105,34 +112,6 @@ describe('explorer links and labels', () => {
     expect(networkLabel('other')).toBe('other')
     expect(shortAddress('0x52908400098527886E0F7030069857D2E4169EE7')).toBe('0x5290…9EE7')
     expect(shortAddress('')).toBe('—')
-  })
-
-  it('a waiting request counted on a later UTC day names that day; otherwise nothing', () => {
-    const now = Date.parse('2026-12-05T23:30:00Z')
-    const r = (status: string, quota_day: string | null, claimed_quota_day: string | null) => ({ status, quota_day, claimed_quota_day })
-    expect(laterQuotaDay(r('queued', '2026-12-05', '2026-12-06'), now)).toBe('2026-12-06')
-    expect(laterQuotaDay(r('reserved', '2026-12-06', null), now)).toBe('2026-12-06')
-    // The claimed day wins over the request day.
-    expect(laterQuotaDay(r('queued', '2026-12-07', '2026-12-05'), now)).toBeNull()
-    expect(laterQuotaDay(r('queued', '2026-12-05', '2026-12-05'), now)).toBeNull()
-    expect(laterQuotaDay(r('queued', '2026-12-04', null), now)).toBeNull()
-    expect(laterQuotaDay(r('queued', null, null), now)).toBeNull()
-    for (const s of ['signed', 'confirming', 'review', 'paid', 'cancelled', 'refunded', 'weird']) {
-      expect(laterQuotaDay(r(s, '2026-12-05', '2026-12-06'), now)).toBeNull()
-    }
-    // Today is the UTC day, not the local one.
-    expect(laterQuotaDay(r('queued', '2026-12-06', null), Date.parse('2026-12-06T00:00:01Z'))).toBeNull()
-  })
-
-  it('the quota day: claimed day, else request day, else unknown', () => {
-    expect(quotaDay({ quota_day: '2026-12-05', claimed_quota_day: '2026-12-06' })).toBe('2026-12-06')
-    expect(quotaDay({ quota_day: '2026-12-05', claimed_quota_day: null })).toBe('2026-12-05')
-    expect(quotaDay({ quota_day: null, claimed_quota_day: null })).toBeNull()
-  })
-
-  it('the next UTC midnight', () => {
-    expect(nextUtcMidnight(Date.parse('2026-12-05T23:59:59Z')).toISOString()).toBe('2026-12-06T00:00:00.000Z')
-    expect(nextUtcMidnight(Date.parse('2026-12-31T00:00:00Z')).toISOString()).toBe('2027-01-01T00:00:00.000Z')
   })
 })
 

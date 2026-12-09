@@ -18,18 +18,18 @@ import { api } from './client'
 export const PAYOUT_NETWORKS = ['arbitrum-one', 'solana-mainnet'] as const
 export type PayoutNetwork = (typeof PAYOUT_NETWORKS)[number]
 
-/** owner_payout_requests.status (migration 141). */
-export const PAYOUT_STATUSES = ['queued', 'reserved', 'signed', 'confirming', 'review', 'paid', 'refunded', 'cancelled'] as const
+/**
+ * Request statuses as the owner sees them (migration 141, and 145: a request waiting beyond the queue is sent as
+ * "processing", one the platform did not send as "refunded").
+ */
+export const PAYOUT_STATUSES = ['queued', 'processing', 'reserved', 'signed', 'confirming', 'review', 'paid', 'refunded', 'cancelled'] as const
 export type PayoutStatus = (typeof PAYOUT_STATUSES)[number]
 
 export interface PayoutConfig {
   /** Payout requests can be created now; null = the server did not say (unknown, never "closed" or "open"). */
   requests_open: boolean | null
-  /** Decimal strings; null = unknown. */
+  /** The smallest withdrawal (decimal string); null = unknown. There is no maximum. */
   min_usd: string | null
-  max_usd: string | null
-  /** Site-wide total per UTC day (all networks and assets). */
-  daily_cap_usd: string | null
   /** null = not sent or unreadable (unknown): no option is offered then. */
   networks: string[] | null
   assets: string[] | null
@@ -65,6 +65,8 @@ export interface PayoutRequest {
   /** Exact amount sent ("12.50"); null = unknown. */
   amount: string | null
   status: PayoutStatus | string
+  /** The server says the owner may cancel it now; null = not sent (an older server: only queued is cancellable). */
+  can_cancel: boolean | null
   /** The final transaction (EVM hash / Solana signature) once paid. */
   final_tx_id: string | null
   created_at: string | null
@@ -72,10 +74,6 @@ export interface PayoutRequest {
   paid_at: string | null
   refunded_at: string | null
   cancelled_at: string | null
-  /** UTC day (YYYY-MM-DD) whose site-wide quota the request reserved when created; null = absent. */
-  quota_day: string | null
-  /** UTC day (YYYY-MM-DD) the payer moved the quota to when it claimed the request; null = not claimed (or absent). */
-  claimed_quota_day: string | null
   /** The same request id was already used: the original is returned, nothing new happened. */
   replayed: boolean
 }
@@ -127,22 +125,11 @@ function amount(v: unknown): string | null {
 function time(v: unknown): string | null {
   return typeof v === 'string' && v && !Number.isNaN(Date.parse(v)) ? v : null
 }
-const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
-/** A YYYY-MM-DD day; anything else is unknown (null). */
-function day(v: unknown): string | null {
-  if (typeof v !== 'string' || !DAY_RE.test(v)) return null
-  // Date.parse rolls impossible days over (2027-02-30 → 03-02): the day must survive the round trip.
-  const t = Date.parse(`${v}T00:00:00Z`)
-  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === v ? v : null
-}
-
 function normaliseConfig(d: Partial<Record<keyof PayoutConfig, unknown>> | null | undefined): PayoutConfig {
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null)
   return {
     requests_open: typeof d?.requests_open === 'boolean' ? d.requests_open : null,
     min_usd: amount(d?.min_usd),
-    max_usd: amount(d?.max_usd),
-    daily_cap_usd: amount(d?.daily_cap_usd),
     networks: list(d?.networks),
     assets: list(d?.assets)
   }
@@ -172,14 +159,13 @@ export function normaliseRequest(r: Record<string, unknown> | null | undefined):
     address: str(r.address),
     amount: amount(r.amount),
     status: str(r.status),
+    can_cancel: typeof r.can_cancel === 'boolean' ? r.can_cancel : null,
     final_tx_id: optStr(r.final_tx_id),
     created_at: time(r.created_at),
     updated_at: time(r.updated_at),
     paid_at: time(r.paid_at),
     refunded_at: time(r.refunded_at),
     cancelled_at: time(r.cancelled_at),
-    quota_day: day(r.quota_day),
-    claimed_quota_day: day(r.claimed_quota_day),
     replayed: r.replayed === true
   }
 }

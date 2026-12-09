@@ -40,13 +40,19 @@ export function explorerTxUrl(network: string | null | undefined, txId: string |
 
 /* ---------- Status ---------- */
 
-/** What the owner sees: queued (cancellable), processing, review, paid, returned to available, or unknown. */
+/**
+ * What the owner sees: queued, processing, review, paid, returned to available, or unknown. The server shows a request
+ * that waits for its turn beyond the queue as "processing" (it may still be cancellable: see canCancel), and one it
+ * did not send as "refunded"; the page never names a reason or a limit for either.
+ */
 export type PayoutStatusGroup = 'queued' | 'processing' | 'review' | 'paid' | 'refunded' | 'cancelled' | 'unknown'
 
 export function statusGroup(status: string | null | undefined): PayoutStatusGroup {
   switch (status) {
     case 'queued':
       return 'queued'
+    case 'processing':
+    case 'pending_approval':
     case 'reserved':
     case 'signed':
     case 'confirming':
@@ -78,8 +84,14 @@ export function openRequest(items: readonly PayoutRequest[]): PayoutRequest | nu
   return items.find((r) => !isFinal(r.status)) ?? null
 }
 
-export function canCancel(status: string | null | undefined): boolean {
-  return status === 'queued'
+/**
+ * The owner may cancel it now: the server's can_cancel when it sent one; from an older server (no can_cancel) only a
+ * queued request.
+ */
+export function canCancel(r: Pick<PayoutRequest, 'status' | 'can_cancel'> | null | undefined): boolean {
+  if (!r) return false
+  if (typeof r.can_cancel === 'boolean') return r.can_cancel
+  return r.status === 'queued'
 }
 
 /* ---------- Amount ---------- */
@@ -89,16 +101,17 @@ const ZERO = BigInt(0)
 /** Longest amount text the server parses (service.maxRedeemPurchaseAmountChars). */
 export const MAX_AMOUNT_CHARS = 32
 
-export type PayoutAmountProblem = 'invalid' | 'decimals' | 'belowMin' | 'aboveMax' | 'aboveAvailable' | 'unknown'
+export type PayoutAmountProblem = 'invalid' | 'decimals' | 'belowMin' | 'aboveAvailable' | 'unknown'
 
 /**
  * Checks a typed payout amount: a positive plain decimal with at most 2 places (more are refused,
- * never rounded), within [min, max] and ≤ available. Any limit that is unknown (null) makes the
- * amount uncheckable ('unknown'). Returns the normalised amount ("12.5") or the problem.
+ * never rounded), at least min and ≤ available. There is no maximum. An unknown (null) min or
+ * available makes the amount uncheckable ('unknown'). Returns the normalised amount ("12.5") or the
+ * problem.
  */
 export function checkPayoutAmount(
   input: string,
-  limits: { min: string | null; max: string | null; available: string | null }
+  limits: { min: string | null; available: string | null }
 ): { amount: string } | { problem: PayoutAmountProblem } {
   const s = input.trim()
   // The server refuses anything longer than this before parsing it.
@@ -111,25 +124,18 @@ export function checkPayoutAmount(
   const v = units(amount) as bigint
   if (v <= ZERO) return { problem: 'invalid' }
   const lo = units(limits.min)
-  const hi = units(limits.max)
   const avail = units(limits.available)
-  if (lo === null || hi === null || avail === null) return { problem: 'unknown' }
+  if (lo === null || avail === null) return { problem: 'unknown' }
   if (v < lo) return { problem: 'belowMin' }
-  if (v > hi) return { problem: 'aboveMax' }
   if (v > avail) return { problem: 'aboveAvailable' }
   return { amount }
 }
 
-/**
- * 提取全部: min(available, max single) rounded DOWN to whole cents, at 2 decimals ("200.00"); null
- * when available or max is unknown.
- */
-export function fillAllAmount(available: string | null, max: string | null): string | null {
-  if (units(available) === null || units(max) === null) return null
+/** 提取全部: available rounded DOWN to whole cents, at 2 decimals ("250.00"); null when available is unknown. */
+export function fillAllAmount(available: string | null): string | null {
+  if (units(available) === null) return null
   // floorToCents: whole cents, "0" for nothing (or a negative balance).
-  const a = units(floorToCents(available)) as bigint
-  const hi = units(floorToCents(max)) as bigint
-  return fromUnits(a < hi ? a : hi, 2)
+  return fromUnits(units(floorToCents(available)) as bigint, 2)
 }
 
 /**
@@ -146,32 +152,6 @@ export function fillAllAllowed(all: string | null, min: string | null): boolean 
   const v = units(all)
   const lo = units(min)
   return v !== null && lo !== null && v > ZERO && v >= lo
-}
-
-/* ---------- Time ---------- */
-
-/** The next 00:00 UTC after `now`: when the site-wide daily limit starts again. */
-export function nextUtcMidnight(now = Date.now()): Date {
-  const d = new Date(now)
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1))
-}
-
-/** The UTC day whose site-wide limit the request counts toward: the claimed day, else the request day; null = absent. */
-export function quotaDay(r: Pick<PayoutRequest, 'quota_day' | 'claimed_quota_day'>): string | null {
-  return r.claimed_quota_day ?? r.quota_day ?? null
-}
-
-/**
- * The later UTC day whose site-wide limit a waiting request (queued / reserved) counts toward: its claimed day, else
- * the day it was created on, when that day is after today (UTC). null = nothing to say (not waiting, day absent, or
- * not later than today).
- */
-export function laterQuotaDay(r: Pick<PayoutRequest, 'status' | 'quota_day' | 'claimed_quota_day'>, now = Date.now()): string | null {
-  if (r.status !== 'queued' && r.status !== 'reserved') return null
-  const day = quotaDay(r)
-  if (!day) return null
-  const today = new Date(now).toISOString().slice(0, 10)
-  return day > today ? day : null
 }
 
 /* ---------- Errors ---------- */
@@ -197,11 +177,9 @@ export const PAYOUT_ERROR_CODES = [
   'OWNER_PAYOUT_INVALID_AMOUNT',
   'OWNER_PAYOUT_INVALID_REQUEST_ID',
   'OWNER_PAYOUT_BELOW_MINIMUM',
-  'OWNER_PAYOUT_ABOVE_MAXIMUM',
   'OWNER_PAYOUT_INSUFFICIENT',
   'OWNER_PAYOUT_REQUEST_CONFLICT',
   'OWNER_PAYOUT_OPEN_REQUEST',
-  'OWNER_PAYOUT_DAILY_CAP',
   'OWNER_PAYOUT_OWNER_DISABLED',
   'OWNER_PAYOUT_NOT_FOUND',
   'OWNER_PAYOUT_NETWORK_FROZEN',
@@ -251,11 +229,9 @@ const DEFINITE_CREATE: ReadonlySet<string> = new Set([
   'OWNER_PAYOUT_INVALID_REQUEST_ID',
   'OWNER_PAYOUT_INVALID_REQUEST',
   'OWNER_PAYOUT_BELOW_MINIMUM',
-  'OWNER_PAYOUT_ABOVE_MAXIMUM',
   'OWNER_PAYOUT_INSUFFICIENT',
   'OWNER_PAYOUT_REQUEST_CONFLICT',
   'OWNER_PAYOUT_OPEN_REQUEST',
-  'OWNER_PAYOUT_DAILY_CAP',
   'OWNER_PAYOUT_OWNER_DISABLED',
   'OWNER_PAYOUT_NO_DESTINATION',
   'OWNER_PAYOUT_DESTINATION_CHANGED',

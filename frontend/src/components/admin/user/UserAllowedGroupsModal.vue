@@ -96,6 +96,14 @@
                   </span>
                 </div>
               </div>
+              <!-- A rate on an unticked exclusive group does nothing: the user still cannot use the group. -->
+              <p
+                v-if="!config.isSelected && config.customRate !== null"
+                class="mt-2 text-xs text-amber-600 dark:text-amber-400"
+                :data-testid="`exclusive-rate-unticked-${config.groupId}`"
+              >
+                {{ t('admin.users.exclusiveRateUnticked') }}
+              </p>
             </div>
           </div>
         </div>

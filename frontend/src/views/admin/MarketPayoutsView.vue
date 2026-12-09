@@ -23,18 +23,22 @@
               </div>
               <Toggle v-model="form.enabled" data-testid="settings-enabled" />
             </div>
-            <div class="grid gap-4 sm:grid-cols-3">
+            <div class="grid gap-4 sm:grid-cols-2">
               <div>
                 <label class="input-label" for="payout-min">{{ t('market.payouts.min') }}</label>
                 <input id="payout-min" v-model.trim="form.min" type="text" inputmode="decimal" :class="['input', tried && problem === 'min' && 'input-error']" data-testid="settings-min" />
               </div>
               <div>
-                <label class="input-label" for="payout-max">{{ t('market.payouts.max') }}</label>
-                <input id="payout-max" v-model.trim="form.max" type="text" inputmode="decimal" :class="['input', tried && problem === 'max' && 'input-error']" data-testid="settings-max" />
-              </div>
-              <div>
-                <label class="input-label" for="payout-cap">{{ t('market.payouts.dailyCap') }}</label>
-                <input id="payout-cap" v-model.trim="form.cap" type="text" inputmode="decimal" :class="['input', tried && problem === 'cap' && 'input-error']" data-testid="settings-cap" />
+                <label class="input-label" for="payout-threshold">{{ t('market.payouts.threshold') }}</label>
+                <input
+                  id="payout-threshold"
+                  v-model.trim="form.threshold"
+                  type="text"
+                  inputmode="decimal"
+                  :class="['input', tried && problem === 'threshold' && 'input-error']"
+                  data-testid="settings-threshold"
+                />
+                <p class="input-hint">{{ t('market.payouts.thresholdHint') }}</p>
               </div>
             </div>
             <p class="input-hint">{{ t('market.payouts.amountsHint') }}</p>
@@ -53,6 +57,15 @@
           <div class="min-w-[16rem] flex-1">
             <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('market.payouts.requestsTitle') }}</h2>
             <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('market.payouts.requestsDescription') }}</p>
+            <button
+              v-if="pendingCount !== 0"
+              type="button"
+              class="mt-2 text-sm font-medium text-amber-600 hover:underline"
+              data-testid="pending-count"
+              @click="showPending"
+            >
+              {{ t('market.payouts.pendingCount', { n: pendingCount === null ? '—' : pendingCount >= PAGE ? `${PAGE}+` : pendingCount }) }}
+            </button>
           </div>
           <form class="flex flex-wrap items-center gap-2" data-testid="requests-filter" @submit.prevent="applyFilter">
             <select v-model="statusFilter" class="input w-40" :aria-label="t('market.payouts.statusFilter')" data-testid="status-filter" @change="applyFilter">
@@ -112,12 +125,33 @@
               </div>
             </template>
             <template #cell-status="{ row }">
-              <span :class="['badge', statusBadge(row.status)]" :title="row.status" data-testid="request-status">{{ statusLabel(row.status) }}</span>
+              <span :class="['badge', statusBadge(row.status)]" :title="row.status" data-testid="request-status">{{ requestStatusLabel(row) }}</span>
             </template>
-            <template #cell-quota="{ row }">
-              <div class="whitespace-nowrap text-xs text-gray-500">
-                <div data-testid="claimed-quota-day">{{ row.claimed_quota_day || '—' }}</div>
-                <div class="text-gray-400">{{ t('market.payouts.quotaDayAt', { day: row.quota_day || '—' }) }}</div>
+            <template #cell-decision="{ row }">
+              <div class="whitespace-nowrap text-xs text-gray-500" :data-testid="`decision-${row.id}`">
+                <div v-if="row.status === 'pending_approval'" class="flex gap-2">
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    :disabled="decisionBusy"
+                    :data-testid="`approve-${row.id}`"
+                    @click="askDecision(row, 'approved')"
+                  >
+                    {{ deciding === row.id ? t('market.payouts.deciding') : t('market.payouts.approve') }}
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" :disabled="decisionBusy" :data-testid="`reject-${row.id}`" @click="askDecision(row, 'rejected')">
+                    {{ t('market.payouts.reject') }}
+                  </button>
+                </div>
+                <template v-else-if="row.approval_decision">
+                  <div class="font-medium text-gray-700 dark:text-gray-300" data-testid="decision-by">
+                    {{ t('market.payouts.decisionBy', { decision: t(`market.payouts.decision_${row.approval_decision}`), admin: decidedBy(row) }) }}
+                  </div>
+                  <div>{{ t('market.payouts.decisionAt', { time: time(row.decided_at) }) }}</div>
+                  <div v-if="row.decision_note" class="max-w-[14rem] whitespace-normal break-words" :title="row.decision_note">{{ row.decision_note }}</div>
+                </template>
+                <div v-else>—</div>
+                <div v-if="row.approval_threshold_at_create" class="text-gray-400">{{ t('market.payouts.thresholdAt', { amount: usd(row.approval_threshold_at_create) }) }}</div>
               </div>
             </template>
             <template #cell-tx="{ row }">
@@ -211,6 +245,15 @@
     </div>
 
     <ConfirmDialog
+      :show="decisionTarget !== null"
+      :title="decisionTarget ? t(decisionTarget.decision === 'approved' ? 'market.payouts.approveTitle' : 'market.payouts.rejectTitle') : ''"
+      :message="decisionTarget ? decisionMessage(decisionTarget) : ''"
+      :confirm-text="decisionTarget ? t(decisionTarget.decision === 'approved' ? 'market.payouts.approveConfirm' : 'market.payouts.rejectConfirm') : ''"
+      :danger="decisionTarget?.decision === 'approved'"
+      @confirm="confirmDecision"
+      @cancel="decisionTarget = null"
+    />
+    <ConfirmDialog
       :show="enableConfirm"
       :title="t('market.payouts.enableConfirmTitle')"
       :message="t('market.payouts.enableConfirmBody')"
@@ -224,9 +267,16 @@
 
 <script setup lang="ts">
 /**
- * 号主提现 (owner payouts), admin side. Read-only lists of payout requests
- * and receiving addresses, plus the payout settings. There is no pay /
- * refund / status button: the payer program moves requests.
+ * 号主提现 (owner payouts), admin side. Lists of payout requests and
+ * receiving addresses, the payout settings (enabled, minimum, review
+ * threshold; there is no cap), and approve / reject of a request above the
+ * threshold (待审核). There is no pay / refund / other status button: the
+ * payer program moves requests.
+ *
+ * A decision is confirmed on a snapshot of the row (amount and address as
+ * shown); one at a time (also across visits of the page); whatever the
+ * answer (done, 409, unknown) the page reads the queue, the pending count and
+ * the settings again, and a read sent before it is dropped.
  *
  * Settings are never saved from defaults: the form is disabled until a read
  * of the settings succeeded, and again after a save whose result is unknown
@@ -241,13 +291,22 @@ import {
   OWNER_PAYOUT_STATUSES,
   type AdminOwnerPayoutDestination,
   type AdminOwnerPayoutRequest,
+  type OwnerPayoutDecision,
   type OwnerPayoutSettings
 } from '@/api/admin/market'
 import { useClipboard } from '@/composables/useClipboard'
 import { payoutSettingsWrites } from '@/composables/payoutSettingsWrites'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime } from '@/utils/format'
-import { payoutAdminErrorCode, payoutAdminErrorText, payoutNetworkLabel, payoutSettingsProblem, payoutTxUrl, shortPayoutAddress } from '@/utils/payouts'
+import {
+  definiteDecisionError,
+  payoutAdminErrorCode,
+  payoutAdminErrorText,
+  payoutNetworkLabel,
+  payoutSettingsProblem,
+  payoutTxUrl,
+  shortPayoutAddress
+} from '@/utils/payouts'
 import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -282,9 +341,14 @@ function time(v: string | null | undefined): string {
 function statusLabel(s: string): string {
   return te(`market.payouts.statuses.${s}`) ? t(`market.payouts.statuses.${s}`) : s || '—'
 }
+/** A rejection is a cancelled request with decision "rejected": named as such, not "cancelled by owner". */
+function requestStatusLabel(r: AdminOwnerPayoutRequest): string {
+  if (r.status === 'cancelled' && r.approval_decision === 'rejected') return t('market.payouts.statuses.rejected')
+  return statusLabel(r.status)
+}
 function statusBadge(s: string): string {
   if (s === 'paid') return 'badge-success'
-  if (s === 'queued' || s === 'reserved' || s === 'signed' || s === 'confirming') return 'badge-warning'
+  if (s === 'pending_approval' || s === 'queued' || s === 'reserved' || s === 'signed' || s === 'confirming') return 'badge-warning'
   if (s === 'review') return 'badge-danger'
   return 'badge-gray'
 }
@@ -315,7 +379,7 @@ const tried = ref(false)
 const enableConfirm = ref(false)
 /** What Save was pressed with, waiting for the enable confirmation; dropped if newer settings are read meanwhile. */
 const pendingSave = ref<{ body: OwnerPayoutSettings; readSeq: number } | null>(null)
-const form = reactive({ enabled: false, min: '', max: '', cap: '' })
+const form = reactive({ enabled: false, min: '', threshold: '' })
 let settingsSeq = 0
 /** Settings reads applied so far (a confirmation is valid only on the values it was asked on). */
 let settingsApplied = 0
@@ -329,8 +393,7 @@ function showSettings(s: OwnerPayoutSettings): void {
   settings.value = s
   form.enabled = s.enabled
   form.min = s.min_usd
-  form.max = s.max_usd
-  form.cap = s.daily_cap_usd
+  form.threshold = s.approval_threshold_usd
 }
 
 async function loadSettings(): Promise<void> {
@@ -359,11 +422,11 @@ function askSave(): void {
   tried.value = true
   saveError.value = ''
   if (!settingsReady.value || saving.value || problem.value) return
-  void guardedSave({ enabled: form.enabled, min_usd: form.min, max_usd: form.max, daily_cap_usd: form.cap }, false)
+  void guardedSave({ enabled: form.enabled, min_usd: form.min, approval_threshold_usd: form.threshold }, false)
 }
 
 function sameSettings(a: OwnerPayoutSettings, b: OwnerPayoutSettings): boolean {
-  return a.enabled === b.enabled && a.min_usd === b.min_usd && a.max_usd === b.max_usd && a.daily_cap_usd === b.daily_cap_usd
+  return a.enabled === b.enabled && a.min_usd === b.min_usd && a.approval_threshold_usd === b.approval_threshold_usd
 }
 
 /**
@@ -456,6 +519,7 @@ watch(
   () => {
     void loadSettings()
     void loadRequests(false)
+    void loadPendingCount()
   }
 )
 
@@ -478,7 +542,7 @@ const requestColumns = computed<Column[]>(() => [
   { key: 'chain', label: t('market.payouts.columns.chain') },
   { key: 'address', label: t('market.payouts.columns.address') },
   { key: 'status', label: t('market.payouts.columns.status') },
-  { key: 'quota', label: t('market.payouts.columns.quotaDay') },
+  { key: 'decision', label: t('market.payouts.columns.decision') },
   { key: 'tx', label: t('market.payouts.columns.tx') },
   { key: 'times', label: t('market.payouts.columns.times') }
 ])
@@ -504,6 +568,71 @@ async function loadRequests(more: boolean): Promise<void> {
     requestsError.value = payoutAdminErrorText(e, t, t('market.payouts.loadFailed'))
   } finally {
     if (mine === requestsSeq) requestsLoading.value = false
+  }
+}
+
+/* ---------- Pending review ---------- */
+/** Requests waiting for a decision (up to PAGE counted); null = unknown (shown "—", never 0). */
+const pendingCount = ref<number | null>(null)
+let pendingSeq = 0
+
+async function loadPendingCount(): Promise<void> {
+  const mine = ++pendingSeq
+  const writes = payoutSettingsWrites.done
+  try {
+    const page = await adminAPI.market.payoutRequests({ status: 'pending_approval', limit: PAGE })
+    if (mine !== pendingSeq || writes !== payoutSettingsWrites.done) return
+    pendingCount.value = page.items.length
+  } catch {
+    if (mine !== pendingSeq || writes !== payoutSettingsWrites.done) return
+    pendingCount.value = null
+  }
+}
+
+function showPending(): void {
+  statusFilter.value = 'pending_approval'
+  applyFilter()
+}
+
+/** The decision waiting for confirmation, on a snapshot of the row as shown when the button was pressed. */
+const decisionTarget = ref<{ row: AdminOwnerPayoutRequest; decision: OwnerPayoutDecision } | null>(null)
+/** A decision in flight (also one started on an earlier visit): every approve / reject button is disabled. */
+const deciding = computed(() => payoutSettingsWrites.deciding)
+const decisionBusy = computed(() => payoutSettingsWrites.deciding !== null)
+
+function decidedBy(r: AdminOwnerPayoutRequest): string {
+  return r.decided_by_admin_email || (r.decided_by_admin_id != null ? `#${r.decided_by_admin_id}` : '—')
+}
+
+function askDecision(row: AdminOwnerPayoutRequest, decision: OwnerPayoutDecision): void {
+  if (decisionBusy.value || decisionTarget.value) return
+  decisionTarget.value = { row: { ...row }, decision }
+}
+
+function decisionMessage(target: { row: AdminOwnerPayoutRequest; decision: OwnerPayoutDecision }): string {
+  const r = target.row
+  const values = { id: r.id, amount: usd(r.amount), asset: r.asset || '—', network: payoutNetworkLabel(r.network), address: r.address || '—' }
+  return t(target.decision === 'approved' ? 'market.payouts.approveBody' : 'market.payouts.rejectBody', values)
+}
+
+async function confirmDecision(): Promise<void> {
+  const target = decisionTarget.value
+  decisionTarget.value = null
+  if (!target || payoutSettingsWrites.deciding !== null) return
+  const { row, decision } = target
+  payoutSettingsWrites.deciding = row.id
+  try {
+    const res = await adminAPI.market.decidePayout(row.id, decision)
+    if (res.replayed) appStore.showInfo(t('market.payouts.decidedBefore', { id: row.id }))
+    else appStore.showSuccess(t(decision === 'approved' ? 'market.payouts.approved' : 'market.payouts.rejected', { id: row.id }))
+  } catch (e) {
+    // A known 4xx: nothing was applied by this click (the list says what the request is now); anything else may or
+    // may not have been applied.
+    appStore.showError(definiteDecisionError(e) ? payoutAdminErrorText(e, t, t('market.payouts.decisionUnconfirmed')) : t('market.payouts.decisionUnconfirmed'))
+  } finally {
+    payoutSettingsWrites.deciding = null
+    // The page on screen (this one, or a later visit) reads the queue, the count and the settings again.
+    payoutSettingsWrites.done++
   }
 }
 
@@ -561,6 +690,7 @@ function refreshAll(): void {
   void loadSettings()
   void loadRequests(false)
   void loadDestinations(false)
+  void loadPendingCount()
 }
 
 /** false once the page is left: an in-flight pre-save check of this page is dropped (it never sends the PUT). */

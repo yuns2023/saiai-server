@@ -40,7 +40,7 @@ const SIG = '5'.repeat(88)
 
 function cfg(over: Partial<PayoutConfig> = {}): PayoutConfig {
   // Not the code defaults: the page must show what the server sends.
-  return { requests_open: true, min_usd: '12.50', max_usd: '150.00', daily_cap_usd: '275.00', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDT'], ...over }
+  return { requests_open: true, min_usd: '12.50', networks: ['arbitrum-one', 'solana-mainnet'], assets: ['USDT'], ...over }
 }
 
 function dest(over: Partial<PayoutDestination> = {}): PayoutDestination {
@@ -66,14 +66,13 @@ function req(over: Partial<PayoutRequest> = {}): PayoutRequest {
     address: '0x52908400098527886E0F7030069857D2E4169EE7',
     amount: '40.00',
     status: 'queued',
+    can_cancel: null,
     final_tx_id: null,
     created_at: '2026-12-05T01:00:00Z',
     updated_at: '2026-12-05T01:00:00Z',
     paid_at: null,
     refunded_at: null,
     cancelled_at: null,
-    quota_day: '2026-12-05',
-    claimed_quota_day: null,
     replayed: false,
     ...over
   }
@@ -136,19 +135,16 @@ describe('HostedPayouts (提现到钱包)', () => {
     i18n.global.locale.value = 'zh'
   })
 
-  it('not open yet: a notice instead of the form, the limits from the server, address setup still usable', async () => {
+  it('not open yet: a notice instead of the form, the minimum from the server, address setup still usable', async () => {
     setup({ config: cfg({ requests_open: false }), dests: [] })
     const w = await mountIt()
     expect(w.get('[data-testid=payouts-not-open]').text()).toContain('提现暂未开放')
     expect(w.find('[data-testid=payouts-form]').exists()).toBe(false)
-    // Per-withdrawal range and the fee in the lead (said once); the site-wide limit with its local reset time.
+    // The minimum and the fee in the lead (said once); no maximum and no daily limit anywhere.
     const lead = w.get('[data-testid=payouts-lead]').text()
-    expect(lead).toContain('每笔 $12.50–$150.00')
+    expect(lead).toContain('每笔最少 $12.50')
     expect(lead).toContain('手续费平台出')
-    const limits = w.get('[data-testid=payouts-limits]').text()
-    expect(limits).toContain('$275.00')
-    expect(limits).toContain('你的本地时间')
-    expect(limits).not.toContain('UTC')
+    expect(w.find('[data-testid=payouts-limits]').exists()).toBe(false)
     expect(w.get('[data-testid=payouts-addresses-empty]').text()).toContain('还没有设置收款地址')
     // The guide (numbered steps + the warning) is open while there is no address.
     expect(w.get('[data-testid=payouts-guide]').attributes('open')).toBeDefined()
@@ -420,11 +416,15 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(notify).toHaveBeenCalledWith('ok', expect.stringContaining(whenWithRelative(usableAt, intlLocale(), i18n.global.t)))
   })
 
-  it('提取全部: min(available, max single) floored to cents; below the minimum it is disabled and says why', async () => {
+  it('提取全部: available floored to cents (no maximum); below the minimum it is disabled and says why', async () => {
     setup()
     let w = await mountIt('250.129')
     await w.get('[data-testid=payouts-all]').trigger('click')
-    expect(input(w, 'payouts-amount').value).toBe('150.00')
+    expect(input(w, 'payouts-amount').value).toBe('250.12')
+    w.unmount()
+    w = await mountIt('1000000.009')
+    await w.get('[data-testid=payouts-all]').trigger('click')
+    expect(input(w, 'payouts-amount').value).toBe('1000000.00')
     w.unmount()
     w = await mountIt('37.019')
     await w.get('[data-testid=payouts-all]').trigger('click')
@@ -770,7 +770,7 @@ describe('HostedPayouts (提现到钱包)', () => {
     await flushPromises()
     await confirmDialog('确认提现')
     expect(useHostedStore().pendingPayout).not.toBeNull()
-    payouts.create.mockRejectedValueOnce({ status: 503, reason: 'OWNER_PAYOUT_DAILY_CAP', message: 'x' })
+    payouts.create.mockRejectedValueOnce({ status: 503, reason: 'OWNER_PAYOUT_INSUFFICIENT', message: 'x' })
     await w.get('[data-testid=payouts-retry]').trigger('click')
     await confirmDialog('按同一笔重试')
     expect(useHostedStore().pendingPayout).not.toBeNull()
@@ -821,15 +821,14 @@ describe('HostedPayouts (提现到钱包)', () => {
     setup()
     const w = await mountIt()
     const hosted = useHostedStore()
-    payouts.create.mockRejectedValue({ status: 409, reason: 'OWNER_PAYOUT_DAILY_CAP', message: 'x' })
+    payouts.create.mockRejectedValue({ status: 409, reason: 'OWNER_PAYOUT_INSUFFICIENT', message: 'x' })
     await w.get('[data-testid=payouts-amount]').setValue('30')
     await w.get('[data-testid=payouts-form]').trigger('submit')
     await flushPromises()
     await confirmDialog('确认提现')
     expect(hosted.pendingPayout).toBeNull()
     const text = w.get('[data-testid=payouts-form-error]').text()
-    expect(text).toContain('全站提现额度已用完')
-    expect(text).toContain('下一个 UTC 日')
+    expect(text).toContain('超过可用收益')
   })
 
   it('the endpoint still closed (403 OWNER_PAYOUT_NOT_AVAILABLE) is a definite answer', async () => {
@@ -934,11 +933,11 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.find('[data-testid=payouts-form]').exists()).toBe(true)
   })
 
-  it('absent values are unknown ("—"), never 0; unknown limits or availability block the form', async () => {
-    setup({ config: cfg({ min_usd: null, max_usd: null, daily_cap_usd: null }), dests: [dest({ usable: null })], requests: [req({ status: 'paid', amount: null })] })
+  it('absent values are unknown ("—"), never 0; an unknown minimum or availability blocks the form', async () => {
+    setup({ config: cfg({ min_usd: null }), dests: [dest({ usable: null })], requests: [req({ status: 'paid', amount: null })] })
     const w = await mountIt(null)
-    expect(w.get('[data-testid=payouts-limits]').text()).toContain('—')
-    expect(w.get('[data-testid=payouts-limits]').text()).not.toContain('$0')
+    expect(w.get('[data-testid=payouts-lead]').text()).toContain('—')
+    expect(w.get('[data-testid=payouts-lead]').text()).not.toContain('$0')
     expect(w.get('[data-testid=payouts-history]').text()).toContain('—')
     expect(w.get('[data-testid=payouts-blocked]').text()).toContain('暂时无法确认这个收款地址是否可用')
     expect(w.get('[data-testid=payouts-form-hint]').text()).toBe('可用 —。')
@@ -994,41 +993,85 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.get('[data-testid=payouts-address-arbitrum-one-USDT]').text()).toContain('0x8ba1f109551bD432803012645Ac136ddd64DBA72')
   })
 
-  it('quota days: never on history rows; on the open request only when it counts on a later UTC day', async () => {
-    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)
-    for (const r of [
-      req({ quota_day: day(0), claimed_quota_day: null }),
-      req({ status: 'reserved', quota_day: day(-1), claimed_quota_day: day(0) }),
-      req({ quota_day: null, claimed_quota_day: null })
-    ]) {
-      setActivePinia(createPinia())
-      setup({ requests: [r] })
-      const w = await mountIt()
-      expect(w.find('[data-testid=payouts-open]').exists()).toBe(true)
-      expect(w.find('[data-testid=payouts-open-quota-day]').exists()).toBe(false)
-      expect(w.find('[data-testid=payouts-row-quota-day]').exists()).toBe(false)
-      expect(w.text()).not.toContain('额度')
-      w.unmount()
+  it('a request waiting beyond the queue: a neutral 处理中 that can still be cancelled; nothing names a limit or a review', async () => {
+    setup({ requests: [req({ status: 'processing', can_cancel: true, amount: '250.00' })] })
+    const w = await mountIt('500')
+    expect(w.get('[data-testid=payouts-open-status]').text()).toBe('处理中')
+    expect(w.get('[data-testid=payouts-open-hint]').text()).toBe('正在处理，开始转账前还可以取消。')
+    expect(w.find('[data-testid=payouts-cancel]').exists()).toBe(true)
+    // Cancelled from there: the answer and every view are read again.
+    payouts.cancel.mockResolvedValue(req({ status: 'cancelled', amount: '250.00', can_cancel: false }))
+    payouts.list.mockResolvedValue({ items: [req({ status: 'cancelled', amount: '250.00', can_cancel: false, cancelled_at: '2026-12-05T02:00:00Z' })], next_cursor: null })
+    const reads = [payouts.config, payouts.destinations, payouts.list].map((f) => f.mock.calls.length)
+    await w.get('[data-testid=payouts-cancel]').trigger('click')
+    await confirmDialog('取消这笔提现')
+    expect(payouts.cancel).toHaveBeenCalledWith(7)
+    ;[payouts.config, payouts.destinations, payouts.list].forEach((f, i) => expect(f.mock.calls.length).toBeGreaterThan(reads[i]))
+    expect(w.find('[data-testid=payouts-open]').exists()).toBe(false)
+    w.unmount()
+    // Once the transfer starts the server says no more cancel.
+    setActivePinia(createPinia())
+    setup({ requests: [req({ status: 'processing', can_cancel: false })] })
+    const p = await mountIt()
+    expect(p.get('[data-testid=payouts-open-hint]').text()).toBe('正在处理，已经不能取消。')
+    expect(p.find('[data-testid=payouts-cancel]').exists()).toBe(false)
+    p.unmount()
+    // A queued request the server no longer lets the owner cancel (claimed meanwhile): no button.
+    setActivePinia(createPinia())
+    setup({ requests: [req({ status: 'queued', can_cancel: false })] })
+    const q = await mountIt()
+    expect(q.find('[data-testid=payouts-cancel]').exists()).toBe(false)
+  })
+
+  it('a request the platform did not send reads as returned to available earnings; the cancel answer says so too', async () => {
+    setup({ requests: [req({ id: 4, status: 'refunded', amount: '250.00', refunded_at: '2026-12-05T03:00:00Z' })] })
+    const w = await mountIt()
+    expect(w.get('[data-testid=payouts-row-status]').text()).toBe('已退回')
+    expect(w.get('[data-testid=payouts-row-returned]').text()).toContain('已退回可用收益')
+    expect(w.get('[data-testid=payouts-row-final-at]').text()).not.toBe('—')
+    w.unmount()
+    // The owner cancels while it was not sent meanwhile: the answer is "refunded", said as returned, never an error.
+    setActivePinia(createPinia())
+    setup({ requests: [req({ status: 'processing', can_cancel: true, amount: '250.00' })] })
+    const c = await mountIt()
+    const notify = vi.spyOn(useAppStore(), 'notify')
+    payouts.cancel.mockResolvedValue(req({ status: 'refunded', amount: '250.00', replayed: true }))
+    await c.get('[data-testid=payouts-cancel]').trigger('click')
+    await confirmDialog('取消这笔提现')
+    expect(notify).toHaveBeenCalledWith('ok', '这笔提现没有发出，$250.00 已退回可用收益。')
+  })
+
+  it('no cap, threshold, review or quota text ever renders for the owner (zh and en, every state)', async () => {
+    const states = [
+      req({ status: 'processing', can_cancel: true, amount: '250.00' }),
+      req({ status: 'processing', can_cancel: false, amount: '250.00' }),
+      req({ status: 'queued', can_cancel: true }),
+      req({ status: 'refunded', amount: '250.00', refunded_at: '2026-12-05T03:00:00Z' })
+    ]
+    const forbidden = {
+      zh: ['上限', '最多', '限额', '额度', '审核', '审批', '批准', '拒绝', '阈值', '超过 $', 'UTC'],
+      en: ['maximum', 'limit', 'cap', 'review', 'approv', 'reject', 'threshold', 'UTC', 'at most']
     }
-    // A waiting request counted on a later day (only when this browser's clock is behind the server's).
-    setActivePinia(createPinia())
-    setup({ requests: [req({ status: 'queued', quota_day: day(0), claimed_quota_day: day(1) })] })
-    let w = await mountIt()
-    expect(w.get('[data-testid=payouts-open-quota-day]').text()).toBe(`计入 ${day(1)}（UTC）的全站提现额度`)
-    expect(w.find('[data-testid=payouts-row-quota-day]').exists()).toBe(false)
-    w.unmount()
-    // Already being processed (reserved shows as 处理中): no quota line.
-    setActivePinia(createPinia())
-    setup({ requests: [req({ status: 'reserved', quota_day: day(0), claimed_quota_day: day(1) })] })
-    w = await mountIt()
-    expect(w.find('[data-testid=payouts-open-quota-day]').exists()).toBe(false)
-    w.unmount()
-    // A final request says nothing about its quota day.
-    setActivePinia(createPinia())
-    setup({ requests: [req({ status: 'paid', quota_day: day(0), claimed_quota_day: day(1) })] })
-    w = await mountIt()
-    expect(w.find('[data-testid=payouts-row-quota-day]').exists()).toBe(false)
-    expect(w.get('[data-testid=payouts-history]').text()).not.toContain('UTC')
+    for (const locale of ['zh', 'en'] as const) {
+      for (const r of states) {
+        setActivePinia(createPinia())
+        setup({ requests: [r, req({ id: 2, status: 'paid', final_tx_id: TX, paid_at: '2026-12-04T03:00:00Z' })] })
+        const w = await mountIt('500', locale)
+        const text = w.text()
+        for (const word of forbidden[locale]) expect(text.toLowerCase(), `${locale} ${r.status} ${word}`).not.toContain(word.toLowerCase())
+        w.unmount()
+      }
+      // The empty form too (a large amount typed: only "more than available" can be said).
+      setActivePinia(createPinia())
+      setup()
+      const f = await mountIt('500', locale)
+      await f.get('[data-testid=payouts-amount]').setValue('100000')
+      await f.get('[data-testid=payouts-form]').trigger('submit')
+      await flushPromises()
+      const text = f.text()
+      for (const word of forbidden[locale]) expect(text.toLowerCase(), `${locale} form ${word}`).not.toContain(word.toLowerCase())
+      f.unmount()
+    }
   })
 
   it('a recorded submission without its address version cannot be retried (the server needs the version)', async () => {
@@ -1148,7 +1191,7 @@ describe('HostedPayouts (提现到钱包)', () => {
       await w.get('[data-testid=payouts-form]').trigger('submit')
       await flushPromises()
       const dialog = [...document.querySelectorAll('dialog')].find((d) => d.open)
-      expect(dialog?.textContent).toContain('全额到账。排队时可以取消，开始处理后不能取消。')
+      expect(dialog?.textContent).toContain('全额到账。开始转账前可以取消。')
       expect(dialog?.textContent).not.toContain('手续费')
     })
 
