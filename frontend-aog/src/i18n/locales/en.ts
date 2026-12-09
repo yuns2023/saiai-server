@@ -576,7 +576,7 @@ const en: typeof zh = {
     kindLineUnknown: 'Subscription type not set',
     attentionLine: '{n} account needs attention | {n} accounts need attention',
     needsAttentionHint: 'Something is wrong with this account and it is not taking requests.',
-    pausedHint: 'Takes no new requests and can\'t be shared until you resume it from More.',
+    pausedHint: 'Takes no new requests and can\'t start sharing until you resume it from More.',
     rowEarning7d: '{amount} in 7 days'
   },
   market: {
@@ -1042,7 +1042,7 @@ const en: typeof zh = {
       loadFailed: 'Could not load your hosting applications.',
       showDone: 'Show approved applications ({n})',
       showDoneCancelled: 'Show approved and cancelled applications ({n})',
-      hideDone: 'Hide approved applications',
+      hideDone: 'Hide these applications',
       statusOther: 'Other state'
     },
     need: 'You need: a browser signed in to that Claude account, and a proxy of your own (socks5 or http).',

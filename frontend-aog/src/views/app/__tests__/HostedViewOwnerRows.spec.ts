@@ -300,6 +300,14 @@ describe('HostedView owner rows and panels', () => {
       expect(w.get('[data-testid=hosted-attention-line]').text()).toBe('1 account needs attention →')
     })
 
+    it('a failed list read claims no count (same as the dashboard)', async () => {
+      const w = await mountView({ accounts: accounts() })
+      const { useHostedStore } = await import('@/stores/hosted')
+      useHostedStore().failed = true
+      await flushPromises()
+      expect(w.find('[data-testid=hosted-attention-line]').exists()).toBe(false)
+    })
+
     it('no account needs attention: no line', async () => {
       const w = await mountView({ accounts: three() })
       expect(w.find('[data-testid=hosted-attention-line]').exists()).toBe(false)
@@ -312,7 +320,7 @@ describe('HostedView owner rows and panels', () => {
         accounts: [account({ account_id: 12, owner_paused: true, market_status: 'unlisted' }), account({ account_id: 13, withdraw_requested: true, market_status: 'unlisted' })],
         views: { 12: selfUse(12, { can_list: false, unavailable_reasons: ['owner_paused'] }), 13: selfUse(13, { can_list: false, unavailable_reasons: ['withdraw_requested'] }) }
       })
-      expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-paused-hint]').text()).toBe('恢复之前不接新请求，也不能共享。在「更多」里恢复。')
+      expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-paused-hint]').text()).toBe('恢复之前不接新请求，也不能开始共享。在「更多」里恢复。')
       expect(w.get('[data-testid=hosted-account-13] [data-testid=hosted-withdraw-pending]').text()).toBe('不再接新请求，等管理员从本站移除。')
       for (const id of [12, 13]) {
         const block = w.get(`[data-testid=market-${id}]`)
@@ -332,6 +340,9 @@ describe('HostedView owner rows and panels', () => {
       })
       expect((w.get('[data-testid=market-self-use]').element as HTMLButtonElement).disabled).toBe(false)
       expect(w.get('[data-testid=market-mode-hint]').text()).toBe('共享中，但已暂停，当前不接新请求。')
+      // No price form on a blocked card: no 改价 either.
+      expect(w.find('[data-testid=market-ask-change]').exists()).toBe(false)
+      expect(w.get('[data-testid=market-ask-rate]').text()).toBe('官方价的 4%')
     })
 
     it('a self-use account that takes requests keeps its price form (range under the field)', async () => {
@@ -344,7 +355,7 @@ describe('HostedView owner rows and panels', () => {
   describe('usage grid', () => {
     it('shared with no own use: no 自用 column; never shared: no 买家 column; one line per cell', async () => {
       const w = await mountView({
-        accounts: [account({ account_id: 12 }), account({ account_id: 13, market_status: null, last_24h: { self_requests: 2, self_standard_cost: 1, self_service_fee: 0.1, others_requests: 0, others_standard_cost: 0, owner_earning: '0' } })],
+        accounts: [account({ account_id: 12 }), account({ account_id: 13, market_status: null, last_24h: { self_requests: 2, self_standard_cost: 1, self_service_fee: 0.1, others_requests: 0, others_standard_cost: 0, owner_earning: '0' }, last_7d: { self_requests: 2, self_standard_cost: 1, self_service_fee: 0.1, others_requests: 0, others_standard_cost: 0, owner_earning: '0' } })],
         views: { 12: shared(12), 13: selfUse(13) }
       })
       const a = w.get('[data-testid=hosted-account-12] [data-testid=hosted-stats]')
@@ -353,6 +364,15 @@ describe('HostedView owner rows and panels', () => {
       const b = w.get('[data-testid=hosted-account-13] [data-testid=hosted-stats]')
       expect(b.find('[data-testid=hosted-others]').exists()).toBe(false)
       expect(b.findAll('[data-testid=hosted-self]')[0].text()).toBe('2 次 · 标准价 $1.00 · 服务费 $0.1000')
+    })
+
+    it('a period the server left out never breaks the card; buyers reported on a never-shared account are shown', async () => {
+      const a = account({ account_id: 12, market_status: null, last_7d: { self_requests: 0, self_standard_cost: 0, others_requests: 3, others_standard_cost: 1, owner_earning: '0' } })
+      delete (a as Partial<OwnedAccount>).last_24h
+      const w = await mountView({ accounts: [a], views: { 12: selfUse(12) } })
+      const stats = w.get('[data-testid=hosted-account-12] [data-testid=hosted-stats]')
+      expect(stats.findAll('[data-testid=hosted-self]')[0].text()).toContain('—')
+      expect(stats.findAll('[data-testid=hosted-others]')[1].text()).toContain('3 次')
     })
   })
 

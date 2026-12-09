@@ -23,9 +23,9 @@ import HostedAccountMenu from '@/components/HostedAccountMenu.vue'
 import HostedMarket from '@/components/HostedMarket.vue'
 import Icon from '@/components/Icon.vue'
 import { intlLocale } from '@/i18n'
-import { cost, count, dateTime, moneyCents, moneyExact, moneySmart, shortTime } from '@/lib/format'
+import { cost, count, dateTime, moneyExact, moneySmart, shortTime } from '@/lib/format'
 import { accountEmailLine, accountTitle, needsAttention, planKindName, sellPlanName, showsEarning, windowEarning } from '@/lib/hosted'
-import { askPercent, shareState } from '@/lib/market'
+import { askPercent, isAskTier, shareState } from '@/lib/market'
 import { useHostedStore } from '@/stores/hosted'
 
 /** At or above this utilization the bar turns amber. */
@@ -141,12 +141,14 @@ const modeLabel = computed(() => {
 /** 「官方价的 14%」 while shared at my own price; '' otherwise (a fixed tier has no price of mine). */
 const rowPrice = computed(() => {
   const v = a.value.current ? props.marketView : null
-  if (!v || shareState(v) !== 'shared' || !v.ask_rate) return ''
-  return t('market.askTimes', { pct: askPercent(v.ask_rate) })
+  if (!v || shareState(v) !== 'shared') return ''
+  const tier = v.allowed_tiers.find((x) => x.group_id === v.selected_group_id) ?? null
+  // Listed at my own price: the price, "—" when the server did not send it (never hidden, never 0%).
+  return v.ask_rate || isAskTier(tier) ? t('market.askTimes', { pct: askPercent(v.ask_rate) }) : ''
 })
 /** "5 小时 42% · 7 天 80%": the two main windows; a window the server did not send reads "—". */
 const rowLimits = computed(() => {
-  if (!a.value.current || !a.value.windows.length) return ''
+  if (!a.value.current) return ''
   return ['five_hour', 'seven_day']
     .map((k) => `${windowLabel(k)} ${pct(a.value.windows.find((w) => w.key === k)?.utilization)}`)
     .join(' · ')
@@ -154,7 +156,7 @@ const rowLimits = computed(() => {
 /** The 7-day earning ("—" when unreadable); '' on an account that was never shared (nothing to earn). */
 const rowEarning = computed(() => {
   if (!showsEarning(a.value, a.value.last_7d)) return ''
-  return t('hosted.rowEarning7d', { amount: moneyCents(windowEarning(a.value.last_7d)) })
+  return t('hosted.rowEarning7d', { amount: earningText(a.value.last_7d ?? null) })
 })
 
 /* ---------- Usage ---------- */
@@ -166,10 +168,15 @@ const periods = computed<Array<{ key: string; label: string; s: HostedUsageSumma
 
 /** My own column: dropped on a shared account where both periods are a known zero (no own use possible meanwhile). */
 const showSelf = computed(
-  () => !(a.value.current && a.value.market_status === 'listed' && periods.value.every((p) => p.s !== null && p.s.self_requests === 0))
+  () => !(a.value.current && a.value.market_status === 'listed' && periods.value.every((p) => p.s != null && p.s.self_requests === 0))
 )
-/** Buyers' column: dropped on a current account that was never shared (market_status null: no listing ever). */
-const showOthers = computed(() => !(a.value.current && a.value.market_status === null))
+/**
+ * Buyers' column: dropped on a current account that was never shared (market_status null: no listing ever) and whose
+ * periods say a known zero of buyers' requests (anything the server did report is shown).
+ */
+const showOthers = computed(
+  () => !(a.value.current && a.value.market_status === null && periods.value.every((p) => p.s != null && p.s.others_requests === 0))
+)
 
 function requests(n: number | null | undefined): string {
   return n == null ? '—' : t('hosted.requests', { n: count(n, intlLocale()) })

@@ -1012,10 +1012,16 @@ describe('HostedPayouts (提现到钱包)', () => {
     }
     // A waiting request counted on a later day (only when this browser's clock is behind the server's).
     setActivePinia(createPinia())
-    setup({ requests: [req({ status: 'reserved', quota_day: day(0), claimed_quota_day: day(1) })] })
+    setup({ requests: [req({ status: 'queued', quota_day: day(0), claimed_quota_day: day(1) })] })
     let w = await mountIt()
     expect(w.get('[data-testid=payouts-open-quota-day]').text()).toBe(`计入 ${day(1)}（UTC）的全站提现额度`)
     expect(w.find('[data-testid=payouts-row-quota-day]').exists()).toBe(false)
+    w.unmount()
+    // Already being processed (reserved shows as 处理中): no quota line.
+    setActivePinia(createPinia())
+    setup({ requests: [req({ status: 'reserved', quota_day: day(0), claimed_quota_day: day(1) })] })
+    w = await mountIt()
+    expect(w.find('[data-testid=payouts-open-quota-day]').exists()).toBe(false)
     w.unmount()
     // A final request says nothing about its quota day.
     setActivePinia(createPinia())

@@ -36,7 +36,7 @@ import { intlLocale } from '@/i18n'
 import { totpApi } from '@/api'
 import { dateTime, shortTime, whenWithRelative } from '@/lib/format'
 import { useAdminContact } from '@/lib/contact'
-import { floorToCents, newRequestId, usdExact } from '@/lib/market'
+import { floorToCents, newRequestId, units, usdExact } from '@/lib/market'
 import {
   belowPayoutMin,
   canCancel,
@@ -88,6 +88,8 @@ const totpForced = ref(false)
 let totpSeq = 0
 async function loadTotp(): Promise<void> {
   const mine = ++totpSeq
+  // Unknown until this read answers (two-step verification may have been turned on elsewhere): the field shows.
+  totpOff.value = false
   try {
     const s = await totpApi.status()
     if (mine === totpSeq) totpOff.value = s?.enabled === false
@@ -341,7 +343,7 @@ function when(iso: string | null): string {
  * database's today), so a day after "today" here only shows when this browser's clock is behind: the line then
  * says which day it counts on, and nothing more. Finished requests say nothing about quota days.
  */
-const openLaterDay = computed(() => (current.value ? laterQuotaDay(current.value) : null))
+const openLaterDay = computed(() => (current.value?.status === 'queued' ? laterQuotaDay(current.value) : null))
 
 function errorText(e: unknown, values: Record<string, unknown> = {}): string {
   let key = payoutErrorKey(e)
@@ -519,7 +521,9 @@ const createBusy = computed(() => hosted.payoutBusy === 'create')
 const allAmount = computed(() => fillAllAmount(props.available, maxUsd.value))
 const allAllowed = computed(() => fillAllAllowed(allAmount.value, minUsd.value))
 /** Available is known and under the minimum: one sentence instead of a form that cannot be sent. */
-const belowMin = computed(() => belowPayoutMin(props.available, minUsd.value))
+const belowMin = computed(() => !configFailed.value && !openUnknown.value && belowPayoutMin(props.available, minUsd.value))
+/** Available in cents for the form hint; "—" when unknown or unreadable (never "$0.00" for an unknown). */
+const availableCents = computed(() => (units(props.available) === null ? '—' : usdExact(floorToCents(props.available))))
 /** The only network × coin on offer already has an address: its row has 更换, the section needs no 设置 button. */
 const addAddressShown = computed(
   () => !(networks.value.length === 1 && assets.value.length === 1 && destinationFor(networks.value[0], assets.value[0]) !== null)
@@ -560,7 +564,7 @@ const confirmRetry = ref(false)
 function amountProblem(amount: string): string {
   const checked = checkPayoutAmount(amount, { min: minUsd.value, max: maxUsd.value, available: props.available })
   if (!('problem' in checked)) return ''
-  return t(`payouts.amount_${checked.problem}`, { min: usdExact(minUsd.value), max: usdExact(maxUsd.value), available: usdExact(props.available) })
+  return t(`payouts.amount_${checked.problem}`, { min: usdExact(minUsd.value), max: usdExact(maxUsd.value), available: availableCents.value })
 }
 
 function askSubmit(): void {
@@ -860,7 +864,7 @@ function addressPlaceholder(network: string): string {
             </p>
           </div>
           <div class="flex flex-col items-start gap-1 sm:items-end">
-            <span class="tag" :class="statusTag(current.status)" :title="current.status" data-testid="payouts-open-status">{{ statusLabel(current.status) }}</span>
+            <span class="tag" :class="statusTag(current.status)" data-testid="payouts-open-status">{{ statusLabel(current.status) }}</span>
             <span class="num text-xs text-ink-3" :title="dateTime(current.created_at, intlLocale())">{{ t('payouts.requestedAt', { time: when(current.created_at) }) }}</span>
           </div>
         </div>
@@ -933,7 +937,7 @@ function addressPlaceholder(network: string): string {
           </label>
         </div>
         <p class="mt-2 text-xs text-ink-3" data-testid="payouts-form-hint">
-          {{ t('payouts.formHint', { available: available === null ? '—' : usdExact(floorToCents(available)) }) }}
+          {{ t('payouts.formHint', { available: availableCents }) }}
         </p>
         <p v-if="formDest && destState(formDest) === 'usable'" class="mt-1 text-xs text-ink-2" data-testid="payouts-form-dest">
           {{ t('payouts.sendTo') }} <span class="font-mono" :title="formDest.address">{{ shortAddress(formDest.address) }}</span>
@@ -1035,7 +1039,7 @@ function addressPlaceholder(network: string): string {
               <span class="block font-mono text-xs text-ink-3" :title="r.address">{{ shortAddress(r.address) }}</span>
             </td>
             <td>
-              <span class="tag" :class="statusTag(r.status)" :title="r.status" data-testid="payouts-row-status">{{ statusLabel(r.status) }}</span>
+              <span class="tag" :class="statusTag(r.status)" data-testid="payouts-row-status">{{ statusLabel(r.status) }}</span>
               <a
                 v-if="statusGroup(r.status) === 'paid' && txUrl(r)"
                 :href="txUrl(r) ?? undefined"

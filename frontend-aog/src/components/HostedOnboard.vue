@@ -187,7 +187,8 @@ const receiptText = computed(() => {
   if (r.result_pending) return t('onboard.receiptUnknown', { id: r.id })
   if (r.status === 'approved') return t('onboard.receiptApproved')
   if (r.status === 'pending') return t('onboard.submitted')
-  const status = te(`onboard.apps.status_${r.status}`) ? t(`onboard.apps.status_${r.status}`) : r.status
+  // A status this page has no label for (a newer server) reads 其他状态, never the raw code.
+  const status = /^[a-z0-9_]{1,64}$/.test(r.status) && te(`onboard.apps.status_${r.status}`) ? t(`onboard.apps.status_${r.status}`) : t('onboard.apps.statusOther')
   return t('onboard.receiptOther', { status })
 })
 /** Activated (confirmed): the receipt offers the next step, 我的号. */

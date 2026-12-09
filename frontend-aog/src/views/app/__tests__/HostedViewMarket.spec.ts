@@ -854,7 +854,12 @@ describe('HostedView sharing market', () => {
     expect(reasons).toContain('你已暂停这个号')
     expect(reasons).toContain('暂时不满足共享条件')
     expect(reasons).not.toContain('brand_new_reason')
-    expect(w.get('[data-testid=market-share]').attributes('disabled')).toBeDefined()
+    // The sharing view says paused while the account list does not (yet): no way to start sharing, the reason stays listed.
+    expect(w.find('[data-testid=market-share]').exists()).toBe(false)
+    expect(w.find('[data-testid=market-ask-input]').exists()).toBe(false)
+    w.unmount()
+    const v = await mountView({ views: { 11: view({ can_list: false, unavailable_reasons: ['proxy_unavailable'] }) } })
+    expect(v.get('[data-testid=market-share]').attributes('disabled')).toBeDefined()
   })
 
   it('409 / 400 / unknown errors show plain messages and the state is read again', async () => {

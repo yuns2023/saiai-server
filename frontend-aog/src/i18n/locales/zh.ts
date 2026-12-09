@@ -574,7 +574,7 @@ export default {
     kindLineUnknown: '订阅类型未标注',
     attentionLine: '{n} 个号需要处理',
     needsAttentionHint: '这个号出了问题，现在接不了请求。',
-    pausedHint: '恢复之前不接新请求，也不能共享。在「更多」里恢复。',
+    pausedHint: '恢复之前不接新请求，也不能开始共享。在「更多」里恢复。',
     rowEarning7d: '近 7 天赚 {amount}'
   },
   market: {
@@ -1040,7 +1040,7 @@ export default {
       loadFailed: '托管申请加载失败。',
       showDone: '显示已通过的申请（{n}）',
       showDoneCancelled: '显示已通过和已取消的申请（{n}）',
-      hideDone: '收起已通过的申请',
+      hideDone: '收起这些申请',
       statusOther: '其他状态'
     },
     need: '需要准备：能登录这个 Claude 号的浏览器，和一个你自己的代理（socks5 或 http）。',

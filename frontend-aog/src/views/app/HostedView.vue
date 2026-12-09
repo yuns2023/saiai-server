@@ -92,15 +92,17 @@ function toggleAccount(id: number): void {
 }
 
 /** Current accounts that need attention, in list order: the line on top leads to the first one. */
-const attention = computed(() => attentionAccounts(hosted.accounts))
-/** Unfolds an account and moves to it (keyboard focus on its line, or on the card when nothing folds). */
-async function focusAccount(id: number): Promise<void> {
-  if (!hosted.accounts.some((a) => a.account_id === id)) return
+const attention = computed(() => (hosted.failed ? [] : attentionAccounts(hosted.accounts)))
+/** Unfolds an account and moves to it (keyboard focus on its line, or on the card when nothing folds); false: not on screen. */
+async function focusAccount(id: number): Promise<boolean> {
+  if (!hosted.accounts.some((a) => a.account_id === id)) return false
   if (collapsible.value && !expanded.value[id]) expanded.value = { ...expanded.value, [id]: true }
   await nextTick()
   const target = document.getElementById(`hosted-row-toggle-${id}`) ?? document.getElementById(`hosted-account-${id}`)
-  target?.scrollIntoView?.({ block: 'start' })
-  target?.focus?.()
+  if (!target) return false
+  target.scrollIntoView?.({ block: 'start' })
+  target.focus?.()
+  return true
 }
 
 /** fresh: the list must be read after this call (e.g. right after an owner action), never reuse one in flight. */
@@ -547,19 +549,23 @@ const activeTab = computed<Tab | null>(() => {
   return defaultTab.value
 })
 
-/** `?focus=<id>` (the dashboard's attention line): unfold and move to that account once the list has it. */
+/**
+ * `?focus=<id>` (the dashboard's attention line): unfold and move to that account once it is on screen — tried at
+ * once (the list may be cached) and again whenever the list or the tab changes, until it worked once for that id.
+ */
 const wantFocus = computed(() => parseAccount(route.query.focus))
 let focusedFor: number | null = null
 watch(
-  () => [wantFocus.value, hosted.accounts.length, activeTab.value] as const,
+  () => [wantFocus.value, hosted.accounts.map((a) => a.account_id).join(','), activeTab.value] as const,
   ([id, , tab]) => {
     if (id === null) focusedFor = null
-    else if (tab === 'accounts' && id !== focusedFor && hosted.accounts.some((a) => a.account_id === id)) {
-      focusedFor = id
-      void focusAccount(id)
+    else if (tab === 'accounts' && id !== focusedFor) {
+      void focusAccount(id).then((ok) => {
+        if (ok && wantFocus.value === id) focusedFor = id
+      })
     }
   },
-  { flush: 'post' }
+  { flush: 'post', immediate: true }
 )
 
 function tabLabel(x: Tab): string {

@@ -192,7 +192,7 @@ onMounted(load)
               </td>
               <td class="amount num align-middle text-ink-2">{{ sales(d.sales) }}</td>
               <td class="amount num hidden align-middle text-ink-2 sm:table-cell" :title="exactTitle(d.standard)">{{ money(d.standard) }}</td>
-              <td class="amount num align-middle font-medium" :title="exactTitle(d.amount)" data-testid="earnings-daily-amount">{{ money(d.amount) }}</td>
+              <td class="amount num align-middle font-medium" :class="exact ? 'break-all whitespace-normal' : ''" :title="exactTitle(d.amount)" data-testid="earnings-daily-amount">{{ money(d.amount) }}</td>
             </tr>
             <tr
               v-for="x in d.accounts"
@@ -205,7 +205,11 @@ onMounted(load)
               <td class="truncate pl-6 text-ink-2" :title="accountName(x.account_id)" data-testid="earnings-daily-account">{{ accountName(x.account_id) }}</td>
               <td class="amount num text-ink-3">{{ sales(x.sales) }}</td>
               <td class="amount num hidden text-ink-3 sm:table-cell" :title="exactTitle(x.standard_cost)">{{ money(x.standard_cost) }}</td>
-              <td class="amount num text-ink-2" :title="exactTitle(x.amount)" data-testid="earnings-daily-account-amount">{{ money(x.amount) }}</td>
+              <td class="amount num text-ink-2" :class="exact ? 'break-all whitespace-normal' : ''" :title="exactTitle(x.amount)">
+                <span data-testid="earnings-daily-account-amount">{{ money(x.amount) }}</span>
+                <!-- Phones: the standard price under the amount (its column is hidden). -->
+                <span class="block text-ink-3 sm:hidden" data-testid="earnings-daily-account-standard-m">{{ t('hosted.othersValue', { amount: money(x.standard_cost) }) }}</span>
+              </td>
             </tr>
           </tbody>
           <tfoot>
@@ -213,7 +217,7 @@ onMounted(load)
               <td>{{ t('earnings.total') }}</td>
               <td class="amount num">{{ sales(totals.sales) }}</td>
               <td class="amount num hidden sm:table-cell" :title="exactTitle(totals.standard)">{{ money(totals.standard) }}</td>
-              <td class="amount num" :title="exactTitle(totals.amount)" data-testid="earnings-daily-total-amount">{{ money(totals.amount) }}</td>
+              <td class="amount num" :class="exact ? 'break-all whitespace-normal' : ''" :title="exactTitle(totals.amount)" data-testid="earnings-daily-total-amount">{{ money(totals.amount) }}</td>
             </tr>
           </tfoot>
         </template>

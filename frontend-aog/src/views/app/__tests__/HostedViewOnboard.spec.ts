@@ -160,7 +160,7 @@ describe('HostedView self-onboarding', () => {
     expect(more.attributes('aria-expanded')).toBe('false')
     await more.trigger('click')
     expect(ids()).toEqual(['app-1', 'app-2', 'app-3', 'app-4', 'app-5'])
-    expect(w.get('[data-testid=apps-show-done]').text()).toBe('收起已通过的申请')
+    expect(w.get('[data-testid=apps-show-done]').text()).toBe('收起这些申请')
     const rows = w.findAll('[data-testid^=app-]').filter((r) => /^app-\d+$/.test(r.attributes('data-testid') ?? ''))
     expect(rows.map((r) => r.get('[data-testid=app-status]').text())).toEqual(['待审核', '已通过', '已驳回', '已取消', '已过期'])
     expect(w.get('[data-testid=app-1]').get('[data-testid=app-proxy]').text()).toBe('代理：socks5h://proxy.example.com:1080')

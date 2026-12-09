@@ -117,7 +117,9 @@ const paused = computed(() => props.view.unavailable_reasons.includes('owner_pau
 /** Reasons the card says itself (with its tag and one sentence) when it is blocked. */
 const CARD_REASONS: readonly string[] = ['owner_paused', 'withdraw_requested', 'account_inactive']
 /** Self-use on an account that takes no requests: no price form, no 共享 switch (the card says why). */
-const blockedSelf = computed(() => state.value === 'selfUse' && props.blocked === true)
+const blockedSelf = computed(
+  () => state.value === 'selfUse' && (props.blocked === true || props.view.unavailable_reasons.some((r) => CARD_REASONS.includes(r)))
+)
 /** Reason texts, each once (several configuration reasons share one neutral text); a shared card says "paused" itself. */
 const reasons = computed(() => [
   ...new Set(
@@ -289,7 +291,7 @@ watch(
 )
 /** 改价 can be offered: listed in a known ask tier, free pricing open, not too soon. */
 const canReprice = computed(
-  () => listedAsk.value && isAskTier(currentTier.value) && freeOpen.value && !closed.value && !askLocked.value && props.view.selected_group_id != null
+  () => !props.blocked && listedAsk.value && isAskTier(currentTier.value) && freeOpen.value && !closed.value && !askLocked.value && props.view.selected_group_id != null
 )
 
 const repricing = ref(false)
@@ -738,7 +740,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
           {{ t('market.currentAsk') }}
           <span class="num font-medium text-ink" data-testid="market-ask-rate">{{ t('market.askTimes', { pct: askPercent(view.ask_rate) }) }}</span>
         </span>
-        <button type="button" class="btn btn-line btn-sm max-sm:min-h-11" :disabled="busy || !canReprice || repriceOpening" data-testid="market-ask-change" @click="openReprice">{{ t('market.reprice') }}</button>
+        <button v-if="!blocked" type="button" class="btn btn-line btn-sm max-sm:min-h-11" :disabled="busy || !canReprice || repriceOpening" data-testid="market-ask-change" @click="openReprice">{{ t('market.reprice') }}</button>
         <span v-if="nextAskAt && askLocked" class="text-xs text-ink-3" data-testid="market-next-ask">{{ t('market.nextAskChange', { time: when(nextAskAt) }) }}</span>
         <span v-if="!freeOpen" class="text-xs text-ink-3" data-testid="market-ask-closed">{{ t('market.freePricingClosedListed') }}</span>
       </div>
