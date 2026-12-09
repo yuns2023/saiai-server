@@ -47,7 +47,7 @@ const en: typeof zh = {
   },
   prefs: {
     language: 'Switch language',
-    languageFailed: 'The language did not switch. Try again in a moment.',
+    languageFailed: 'The language did not switch. Reload the page and try again.',
     theme: 'Switch appearance',
     themeNow: 'Appearance: {mode}. Click to change.',
     theme_system: 'System',

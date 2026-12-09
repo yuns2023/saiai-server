@@ -122,8 +122,9 @@ function historyRecordLabel(h: RedeemHistoryItem): string {
   return key ? t(key) : ''
 }
 
-/** "+$1.00" / "−$1.00" (a true minus sign, like the purchase lines). */
-function signedMoney(v: number): string {
+/** "+$1.00" / "−$1.00" (a true minus sign, like the purchase lines); "—" when the value is missing. */
+function signedMoney(v: number | null | undefined): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '—'
   return `${v < 0 ? '−' : '+'}${money(Math.abs(v))}`
 }
 

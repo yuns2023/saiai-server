@@ -554,6 +554,21 @@ describe('CryptoCheckoutView', () => {
       expect(w.get('[data-testid=crypto-received]').text()).toBe('$10.00')
     })
 
+    it('a missing "received" figure is not taken as equal to credited: the line stays with "—"', async () => {
+      const w = await mountView(order({ received_amount: undefined as unknown as string }))
+      expect(w.get('[data-testid=crypto-received]').text()).toBe('—')
+    })
+
+    it('an opened address does not carry over to the next order', async () => {
+      const w = await mountView(order({ status: 'paid', received_amount: '10', credited_amount: '10' }))
+      await w.get('[data-testid=crypto-address-toggle]').trigger('click')
+      expect(hidden(w)).toBe(false)
+      api.getOrder.mockResolvedValue(order({ id: 8, status: 'paid', received_amount: '10', credited_amount: '10' }))
+      routeHolder.route.params.id = '8'
+      await flushPromises()
+      expect(hidden(w)).toBe(true)
+    })
+
     it('English', async () => {
       i18n.global.locale.value = 'en'
       const w = await mountView(order())

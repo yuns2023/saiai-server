@@ -16,8 +16,8 @@
   /* 5.90:1 on paper, 5.31 on shell, 5.00 on blue-wash: tertiary text passes 4.5:1 on every light ground. */
   --ink-3: #5a647e;
   --rule: #d9dee7;
-  /* Boundary of a field or outlined control (3.29:1 on paper); --rule stays the hairline for tables. */
-  --field-line: #858ea2;
+  /* Boundary of a field or outlined control: 3.70:1 on paper, 3.33 on shell, 3.14 on blue-wash; --rule stays the hairline for tables. */
+  --field-line: #7d8598;
   --rule-soft: #eceff4;
   --rule-strong: #14203a;
   --blue: #1d4e89;
@@ -43,7 +43,7 @@
   --ink-2: #aab3c6;
   --ink-3: #8a94aa;
   --rule: #26324a;
-  --field-line: #5f6c88;
+  --field-line: #66738f;
   --rule-soft: #1a2438;
   --rule-strong: #e6eaf2;
   --blue: #86abde;

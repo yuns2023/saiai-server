@@ -1,7 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
-import { router } from './router'
+import { refreshTitle, router } from './router'
 import { i18n, prepareInitialLocale } from './i18n'
 import { applyTheme, useAppStore } from './stores/app'
 import { useAuthStore } from './stores/auth'
@@ -22,6 +22,6 @@ useAuthStore().restore()
 // which sign-up fields (verification code, invite, Turnstile) to show.
 const settingsReady = window.__APP_CONFIG__ ? Promise.resolve() : useAppStore().loadSettings().then(() => undefined)
 // The first paint is in the visitor's language: wait for that one language chunk (sets <html lang> too).
-const localeReady = prepareInitialLocale()
+const localeReady = prepareInitialLocale().then(refreshTitle)
 app.use(router)
 Promise.allSettled([settingsReady, localeReady]).finally(() => app.mount('#app'))

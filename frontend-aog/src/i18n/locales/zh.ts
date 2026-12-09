@@ -45,7 +45,7 @@ export default {
   },
   prefs: {
     language: '切换语言',
-    languageFailed: '语言没能切换，请稍后再试。',
+    languageFailed: '语言没能切换。请刷新页面后再试。',
     theme: '切换外观',
     themeNow: '外观：{mode}，点击切换',
     theme_system: '跟随系统',

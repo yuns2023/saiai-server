@@ -1,4 +1,5 @@
 import { createI18n } from 'vue-i18n'
+import { isChunkLoadError, reloadForNewBuild } from '@/lib/chunkReload'
 
 export type LocaleCode = 'zh' | 'en'
 
@@ -80,9 +81,10 @@ export async function prepareInitialLocale(): Promise<void> {
     try {
       await loadLocale(other)
       i18n.global.locale.value = other
-    } catch {
-      // Neither chunk answered (offline right after the entry loaded): mount anyway, the router's chunk recovery
-      // and the next switch get another chance.
+    } catch (e) {
+      // Neither chunk answered. A build replaced under this page (404 for both): load the page once more, as the
+      // router does for a missing page chunk (never twice in a row). Otherwise (offline) mount anyway.
+      if (isChunkLoadError(e)) reloadForNewBuild(window.location.pathname + window.location.search + window.location.hash)
     }
   }
   document.documentElement.lang = htmlLang(getLocale())

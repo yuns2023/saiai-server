@@ -41,7 +41,7 @@ let wideNow = false
 const listeners: Array<(e: MediaQueryListEvent) => void> = []
 function stubMatchMedia(): void {
   window.matchMedia = vi.fn((query: string) => ({
-    matches: query.includes('min-width: 1024px') ? wideNow : false,
+    matches: query.includes('min-width: 64rem') ? wideNow : false,
     media: query,
     onchange: null,
     addEventListener: (_: string, fn: (e: MediaQueryListEvent) => void) => listeners.push(fn),
@@ -186,6 +186,7 @@ describe('AppShell details', () => {
 
   it('keeps the hosted entry place while ownership is unknown when it was shown last time', async () => {
     localStorage.setItem('aog:shell:5', JSON.stringify({ hosted: true }))
+    api.selfOnboardConfig.mockResolvedValue({ enabled: false })
     let answer!: (v: unknown[]) => void
     api.listOwnedAccounts.mockImplementation(() => new Promise((r) => (answer = r)))
     const w = await mountShell()

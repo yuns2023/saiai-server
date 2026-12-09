@@ -89,6 +89,11 @@ router.onError((err, to) => {
   if (isChunkLoadError(err)) reloadForNewBuild(to.fullPath)
 })
 
+/** Also called once the first language chunk is in (main.ts): a navigation that finished before it had no messages. */
+export function refreshTitle(): void {
+  setTitle(router.currentRoute.value)
+}
+
 function setTitle(to: RouteLocationNormalized): void {
   const app = useAppStore()
   const key = to.meta.title

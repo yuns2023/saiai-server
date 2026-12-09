@@ -21,8 +21,9 @@ const drawerOpen = ref(false)
 const menuButton = ref<HTMLButtonElement | null>(null)
 const rail = ref<HTMLElement | null>(null)
 
-/** At lg (1024 px) and up the rail is always on screen; below it is a drawer. */
-const wideQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 1024px)') : null
+/** At lg (64rem, 1024 px by default) and up the rail is always on screen; below it is a drawer. */
+// Same condition as Tailwind's lg (64rem), so the two never disagree under a larger default font size.
+const wideQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 64rem)') : null
 const wide = ref(wideQuery?.matches ?? false)
 function onWideChange(e: MediaQueryListEvent): void {
   wide.value = e.matches
@@ -84,18 +85,31 @@ function remember(part: 'banner' | 'hosted', on: boolean): void {
 }
 const bannerExpected = memory.banner
 const hostedExpected = memory.hosted
-const reserveBanner = computed(() => bannerExpected && !notices.loaded)
-const reserveHosted = computed(() => hostedExpected && !hosted.loaded && !hosted.showEntry)
+/** A reserve never outstays this: a source that keeps failing must not leave an empty row for good. */
+const RESERVE_MAX_MS = 5000
+const reserveTimedOut = ref(false)
+const reserveTimer = window.setTimeout(() => (reserveTimedOut.value = true), RESERVE_MAX_MS)
+/**
+ * The entry is known to be absent: the owned-accounts list answered with none, the self-onboarding config
+ * answered "off" and the applications list answered with none. Anything else (pending, failed) is unknown.
+ */
+const hostedKnownAbsent = computed(
+  () => hosted.loaded && !hosted.failed && !hosted.hasAny && hosted.onboard !== null && hosted.onboard.enabled !== true && hosted.hasApplications === false
+)
+const reserveBanner = computed(() => bannerExpected && !notices.loaded && !reserveTimedOut.value)
+const reserveHosted = computed(() => hostedExpected && !hosted.showEntry && !hostedKnownAbsent.value && !reserveTimedOut.value)
+// Only answers are remembered: a failed read keeps the last known state.
 watch(
-  () => [notices.loaded, !!notices.banner] as const,
-  ([loaded, has]) => {
-    if (loaded) remember('banner', has)
+  () => [notices.loaded && !notices.failed, !!notices.banner] as const,
+  ([answered, has]) => {
+    if (answered) remember('banner', has)
   }
 )
 watch(
-  () => [hosted.loaded, hosted.showEntry] as const,
-  ([loaded, show]) => {
-    if (loaded || show) remember('hosted', show)
+  () => [hosted.showEntry, hostedKnownAbsent.value] as const,
+  ([show, absent]) => {
+    if (show) remember('hosted', true)
+    else if (absent) remember('hosted', false)
   }
 )
 
@@ -144,6 +158,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   document.removeEventListener('keydown', onKeydown)
   wideQuery?.removeEventListener('change', onWideChange)
+  window.clearTimeout(reserveTimer)
 })
 
 async function signOut(): Promise<void> {
@@ -192,7 +207,7 @@ async function signOut(): Promise<void> {
         <ul class="space-y-0.5">
           <li v-for="item in nav" :key="item.to">
             <!-- The hosted entry's place, kept while its answer is pending (it was shown last time in this tab). -->
-            <div v-if="item.to === '/billing' && reserveHosted" class="mb-0.5 flex h-9 items-center px-2.5" aria-hidden="true" data-testid="nav-hosted-reserve">
+            <div v-if="item.to === '/billing' && reserveHosted" class="touch-target mb-0.5 flex h-9 items-center px-2.5" aria-hidden="true" data-testid="nav-hosted-reserve">
               <div class="skeleton h-3 w-24" />
             </div>
             <RouterLink

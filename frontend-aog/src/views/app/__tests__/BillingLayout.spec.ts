@@ -111,6 +111,14 @@ describe('BillingView layout', () => {
     expect(w.get('[data-testid=redeem-history]').text()).toContain('+$8.00')
   })
 
+  it('a balance row without a value shows "—", never "+$0.00"', async () => {
+    history.mockResolvedValue([{ id: 2, code: 'Y', type: 'balance', value: null, status: 'used', used_at: '2026-12-01T00:00:00Z', created_at: '2026-12-01T00:00:00Z' }])
+    const w = await mountView()
+    const row = w.get('[data-testid=redeem-history] tbody tr')
+    expect(row.text()).toContain('—')
+    expect(row.text()).not.toContain('$0.00')
+  })
+
   it('the Telegram line sits under the top-up form, not above the page', async () => {
     const w = await mountView()
     const line = w.get('[data-testid=billing-topup]').find('a[href="https://t.me/ccyou"]')

@@ -15,6 +15,8 @@ const nextLocale = computed<LocaleCode>(() => (locale.value === 'zh' ? 'en' : 'z
 const switching = ref(false)
 
 async function switchLocale(): Promise<void> {
+  // One switch at a time: the target is read from the language on screen, so a second click would ask again.
+  if (switching.value) return
   switching.value = true
   try {
     if ((await setLocale(nextLocale.value)) === 'failed') app.notify('error', t('prefs.languageFailed'))

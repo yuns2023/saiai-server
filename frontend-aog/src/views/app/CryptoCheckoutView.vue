@@ -108,7 +108,13 @@ const sendAmount = computed(() => usd(order.value?.amount).replace(/^\$/, ''))
 const settled = computed(() => displayStatus.value !== 'pending')
 const addressOpen = ref(false)
 /** "Received on chain" is its own line only when it differs from what is credited (held for review, or not yet booked). */
-const receivedDiffers = computed(() => !!order.value && compareDecimal(order.value.received_amount, order.value.credited_amount) !== 0)
+const receivedDiffers = computed(() => {
+  if (!order.value) return false
+  // A missing figure is not "equal": the line stays and shows "—".
+  const got = toUnits(order.value.received_amount)
+  const credited = toUnits(order.value.credited_amount)
+  return got === null || credited === null || got !== credited
+})
 const addressUrl = computed(() => (order.value ? explorerUrl(net.value?.explorer_address_url, 'addr', order.value.address) : ''))
 
 function txUrl(hash: string): string {
@@ -222,6 +228,7 @@ watch(
 
 watch(orderId, () => {
   generation++
+  addressOpen.value = false
   order.value = null
   loading.value = true
   loadError.value = ''

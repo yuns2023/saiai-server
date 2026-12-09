@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { nextTick } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { i18n } from '@/i18n'
 import zh from '@/i18n/locales/zh'
 import en from '@/i18n/locales/en'
-import { router } from '../index'
+import { refreshTitle, router } from '../index'
 
 /** The message at a dotted path ("crypto.checkoutTitleGeneric"), or undefined. */
 function at(tree: object, path: string): unknown {
@@ -21,5 +24,21 @@ describe('route titles', () => {
         expect(msg as string, `${name} ${key}`).not.toMatch(/\{[^}]*\}/)
       }
     }
+  })
+})
+
+describe('tab title and language', () => {
+  it('follows a language switch and is rewritten on demand (first language chunk in after the first navigation)', async () => {
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    await router.push('/faq')
+    expect(document.title).toBe(`${zh.faq.title} · CCYou.dev`)
+    i18n.global.locale.value = 'en'
+    await nextTick()
+    expect(document.title).toBe(`${en.faq.title} · CCYou.dev`)
+    document.title = 'faq.title · CCYou.dev'
+    refreshTitle()
+    expect(document.title).toBe(`${en.faq.title} · CCYou.dev`)
+    i18n.global.locale.value = 'zh'
   })
 })

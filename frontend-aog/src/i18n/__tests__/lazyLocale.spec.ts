@@ -74,7 +74,7 @@ describe('lazy locales', () => {
     expect(m.isLocaleLoaded('en')).toBe(false)
   })
 
-  it('first paint: a failed chunk shows the other language instead of raw keys', async () => {
+  it('first paint: a failed chunk shows the other language instead of raw keys (no page reload)', async () => {
     control.zh = 'fail'
     const m = await fresh('zh')
     await m.prepareInitialLocale()
@@ -83,6 +83,19 @@ describe('lazy locales', () => {
     expect(document.documentElement.lang).toBe('en')
     // The visitor's choice is kept: the next visit or switch tries Chinese again.
     expect(localStorage.getItem('sub2api_locale')).toBe('zh')
+    expect(sessionStorage.getItem('aog:chunk-reload')).toBeNull()
+  })
+
+  it('first paint: both chunks missing (a new build replaced this one) loads the page once more', async () => {
+    control.zh = 'fail'
+    control.en = 'fail'
+    // The browser's message for a missing chunk does not survive the module mock, so the classifier is stubbed.
+    const reload = vi.fn(() => true)
+    vi.doMock('@/lib/chunkReload', () => ({ isChunkLoadError: () => true, reloadForNewBuild: reload }))
+    const m = await fresh('zh')
+    await m.prepareInitialLocale()
+    expect(reload).toHaveBeenCalledWith(window.location.pathname + window.location.search + window.location.hash)
+    vi.doUnmock('@/lib/chunkReload')
   })
 
   it('switch loads the other language on demand, then stores it and sets <html lang>', async () => {
@@ -161,7 +174,7 @@ describe('language switch button', () => {
     const button = w.get('[data-testid=prefs-language]')
     expect(button.text()).toContain('English')
     await button.trigger('click')
-    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('error', '语言没能切换，请稍后再试。'))
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('error', '语言没能切换。请刷新页面后再试。'))
     await flushPromises()
     expect(button.text()).toContain('English')
     expect(button.attributes('aria-busy')).toBeUndefined()

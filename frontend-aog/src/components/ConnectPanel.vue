@@ -340,7 +340,7 @@ async function generate(): Promise<void> {
       </button>
     </div>
 
-    <div :id="`connect-panel-${apiKeyId}`" role="tabpanel" :aria-labelledby="`connect-tab-${apiKeyId}-${shell}`" class="space-y-5" data-testid="connect-tabpanel">
+    <div :id="`connect-panel-${apiKeyId}`" role="tabpanel" :aria-labelledby="`connect-tab-${apiKeyId}-${shell}`" :tabindex="codeMode || snippet.command ? undefined : 0" class="space-y-5" data-testid="connect-tabpanel">
       <div v-if="codeMode" data-testid="connect-code">
         <h3 class="text-sm font-medium">{{ t('connect.oneLine', { client: CLIENT.displayName }) }}</h3>
         <p class="mt-1.5 text-xs text-ink-3" data-testid="connect-code-lead">{{ t('connect.codeLead', { minutes: CODE_TTL_MINUTES }) }}</p>
