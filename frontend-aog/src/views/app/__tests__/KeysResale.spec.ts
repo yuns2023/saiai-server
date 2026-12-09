@@ -355,7 +355,10 @@ describe('KeysView resale: server refusals', () => {
     const form = await openCreate(w)
     await pickResale(form, '0.3')
     await submit(form)
+    // A plan refusal is lifted only by another plan: the second refusal comes for Pro, then Max is picked again.
+    await pickGroup(form, 6)
     await submit(form)
+    await pickGroup(form, 4)
     expect(api.available).toHaveBeenCalledTimes(3)
     // Newer read: Max is now a subscription plan. Older read (still wallet) finishes after it.
     newer.resolve([{ ...wallet, subscription_type: 'subscription' }, sub, plain])

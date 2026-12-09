@@ -90,22 +90,21 @@ describe('KeyForm: the default view asks only name, plan and max price', () => {
     expect(w.emitted('submit')).toBeUndefined()
   })
 
-  it('max price: one plain sentence tied to the input, plan range, no recommended value prefilled', async () => {
+  it('max price: one plain sentence tied to the input, prefilled with the plan maximum, range said once on the plan line', async () => {
     const w = mountForm()
     const input = w.get('[data-testid=key-cap-input]')
-    expect((input.element as HTMLInputElement).value).toBe('')
+    expect((input.element as HTMLInputElement).value).toBe('0.3')
     const described = (input.attributes('aria-describedby') ?? '').split(' ')
     expect(w.get(`#${described[0]}`).text()).toBe(
-      "Only accounts at or below your max price can serve this key. The charge uses the matched account's rate and any applicable model multiplier."
+      'Only accounts priced at or below your max price serve this key. You are charged at the matched price, times any model multiplier that applies.'
     )
-    // The range (and, once shown, the error) are tied to the input too.
-    expect(described[1]).toBe(w.get('[data-testid=key-cap-range]').attributes('id'))
-    expect(w.get('[data-testid=key-cap-range]').text()).toBe('Owners in this plan can set prices from 0.03× to 0.30×.')
+    expect(w.find('[data-testid=key-cap-range]').exists()).toBe(false)
+    // Once shown, the error is tied to the input too.
     await input.setValue('0.01')
     expect((input.attributes('aria-describedby') ?? '').split(' ')).toContain(w.get('[data-testid=key-cap-error]').attributes('id'))
     await input.setValue('')
     // Plans are named with their price in plain words; no market jargon.
-    expect(w.findAll('[data-testid=key-plan-price]').map((p) => p.text())).toEqual(['Owners price accounts from 0.03× to 0.30× the standard price', 'Fixed price: 1× the standard price'])
+    expect(w.findAll('[data-testid=key-plan-price]').map((p) => p.text())).toEqual(['Owner prices: 3%–30% of list price', 'Fixed price: 1× the standard price'])
     expect(w.text()).not.toMatch(/\b(ask|tier|group|rate factor|free price)\b/i)
     // A fixed-price plan needs no max price.
     await w.get('input[type=radio][value="4"]').setValue(true)

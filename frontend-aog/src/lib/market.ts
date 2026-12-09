@@ -97,10 +97,15 @@ export interface AskRange {
   step: string
 }
 
+/** Null also when the bounds make no range: min or step not above 0, or max below min (never shown or prefilled). */
 export function tierAskRange(t: Pick<MarketTierOption, 'ask_min' | 'ask_max' | 'ask_step'> | null | undefined): AskRange | null {
   if (!t) return null
   const r = { min: t.ask_min ?? '', max: t.ask_max ?? '', step: t.ask_step ?? '' }
-  return rateUnits(r.min) !== null && rateUnits(r.max) !== null && rateUnits(r.step) !== null ? r : null
+  const min = rateUnits(r.min)
+  const max = rateUnits(r.max)
+  const step = rateUnits(r.step)
+  if (min === null || max === null || step === null) return null
+  return min > 0 && step > 0 && max >= min ? r : null
 }
 
 /** Prices are multiples of the standard price with at most 4 decimals, counted here in units of 0.0001. */
@@ -129,6 +134,44 @@ export function priceText(s: string | null | undefined): string {
   const u = rateUnits(s)
   if (u === null) return typeof s === 'string' && s.trim() ? s.trim() : '—'
   return unitsText(u, 2)
+}
+
+/** "1234" hundredths of a percent → "12.34"; trailing zeros trimmed ("700" → "7"). */
+function hundredthsText(h: bigint): string {
+  const int = h / BigInt(100)
+  const frac = (h % BigInt(100)).toString().padStart(2, '0').replace(/0+$/, '')
+  return frac ? `${int}.${frac}` : String(int)
+}
+
+/**
+ * A multiple of the list price as a percent of it, exactly (decimal units, never floats): "0.07" / "0.0700" →
+ * "7%", "0.1234" → "12.34%", "0.0001" → "0.01%", "1.5" → "150%". Null (no percent shown) for anything that is
+ * not a plain non-negative decimal with at most 4 places ("", "abc", "1e3", "-0.1", "0.12345"), and for 0 unless
+ * `allowZero` (a 0 price is not valid for a 最高价, so it never reads "0%").
+ */
+export function listPercent(s: string | null | undefined, opts: { allowZero?: boolean } = {}): string | null {
+  const u = rateUnits(s)
+  if (u === null || (u === 0 && !opts.allowZero)) return null
+  // 1 unit = 0.0001 = 0.01%: units are hundredths of a percent.
+  return `${hundredthsText(BigInt(u))}%`
+}
+
+/**
+ * The percent of the list price a request on a model with this multiple costs at `price` (both decimal, ≤ 4
+ * places): "0.14" × "2.5" → "35%". Exact (BigInt); trailing zeros trimmed. Null when either is unreadable or
+ * the price or the multiple is 0.
+ */
+export function listPercentTimes(price: string | null | undefined, multiple: string | null | undefined): string | null {
+  const p = rateUnits(price)
+  const m = rateUnits(multiple)
+  // A multiple of 0 (a free model) gets no example either: never "→ 0%".
+  if (p === null || m === null || p === 0 || m === 0) return null
+  // p·m is in 1e-8 of the list price; 1% = 1e6 of those. Keep every digit (at most 6 places of a percent).
+  const prod = BigInt(p) * BigInt(m)
+  const UNIT_PCT = BigInt(1_000_000)
+  const int = prod / UNIT_PCT
+  const frac = (prod % UNIT_PCT).toString().padStart(6, '0').replace(/0+$/, '')
+  return `${int}${frac ? `.${frac}` : ''}%`
 }
 
 export type AskProblem = 'empty' | 'invalid' | 'decimals' | 'range' | 'grid'

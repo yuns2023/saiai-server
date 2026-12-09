@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -52,6 +52,14 @@ const justCreated = ref<number | null>(null)
 const listEmpty = computed(() => !loading.value && !failed.value && !keys.value.length && !creating.value)
 
 const groupById = computed(() => new Map(groups.value.map((g) => [g.id, g])))
+/**
+ * The user's access level carries a pay-as-you-go discount: the key form's model-multiplier example then says it
+ * leaves the discount out. (A per-user override is not visible to the user; the example only ever overstates.)
+ */
+const userDiscount = computed(() => {
+  const d = auth.user?.effective_level?.payg_discount_multiplier
+  return typeof d === 'number' && Number.isFinite(d) && d >= 0 && d < 1
+})
 /**
  * A key bound to a group of another platform (created before the site went
  * Claude Code only, or by an admin) is listed neutrally, without setup steps.
@@ -194,7 +202,7 @@ function formError(e: unknown, fallback: string, unknown: string): KeyFormError 
   if (!isRejected(e)) return { field: null, text: unknown }
   const reason = errorReason(e)
   const resale = resaleErrorCode(e)
-  if (resale) return { field: 'resale', text: t(`keys.resale.errors.${resale}`, { min: RESALE_RATE_MIN, max: RESALE_RATE_MAX }) }
+  if (resale) return { field: 'resale', code: resale, text: t(`keys.resale.errors.${resale}`, { min: RESALE_RATE_MIN, max: RESALE_RATE_MAX }) }
   if (reason === 'API_KEY_NAME_TOO_LONG') return { field: 'name', text: t('keys.errors.nameTooLong', { max: metaInt(e, 'max') ?? KEY_NAME_MAX }) }
   if (reason === 'API_KEY_MAX_CONCURRENCY_INVALID') {
     const max = metaInt(e, 'max')
@@ -214,10 +222,54 @@ function formError(e: unknown, fallback: string, unknown: string): KeyFormError 
  */
 function refreshAfterFailedWrite(e: unknown): void {
   const code = resaleErrorCode(e)
-  if (code === 'KEY_RESALE_DISABLED') void app.loadSettings(true)
+  if (code === 'KEY_RESALE_DISABLED') void app.recheckResale()
   if (code === 'KEY_RESALE_GROUP_UNSUPPORTED') void loadGroups().catch(() => undefined)
   void loadKeys().catch(() => undefined)
 }
+
+/**
+ * After KEY_RESALE_DISABLED the store holds resale off until a fresh settings read succeeds (app.resaleHold:
+ * 'checking' / 'failed'); the forms say so and offer to check again. The store is the one source, so the hold
+ * survives leaving and re-entering this page.
+ */
+const resaleOn = computed(() => app.keyResaleEnabled)
+
+/**
+ * The user's own plan rates (fixed and hosted plans show them). Creating waits for them: a failed read is said
+ * with 重试 instead of creating a key while the page shows the plan's default rate.
+ */
+const ratesState = ref<'loading' | 'ok' | 'failed'>('loading')
+/** Rates reads in flight: only the latest one may store its values or its state (an older answer is dropped). */
+let ratesSeq = 0
+async function loadRates(): Promise<void> {
+  const seq = ++ratesSeq
+  ratesState.value = 'loading'
+  try {
+    const rs = await groupsApi.rates()
+    if (seq !== ratesSeq) return
+    rates.value = rs
+    ratesState.value = 'ok'
+  } catch {
+    if (seq === ratesSeq) ratesState.value = 'failed'
+  }
+}
+
+/**
+ * The create form, once shown, stays mounted while the page reads again (重试, a plan list that comes back
+ * empty or without the picked plan): its draft (name, max price, resale pick and multiple) is never rebuilt
+ * as a fresh "Use it myself" form. The form itself blocks creating while no listed plan is picked.
+ */
+const createFormShown = ref(false)
+watch(
+  () => creating.value && groups.value.length > 0,
+  (v) => {
+    if (v) createFormShown.value = true
+  },
+  { immediate: true }
+)
+watch(creating, (v) => {
+  if (!v) createFormShown.value = false
+})
 
 /** Plan list reads in flight: only the latest one may store its answer (an older one finishing later is dropped). */
 let groupsSeq = 0
@@ -373,8 +425,8 @@ async function load(): Promise<void> {
   loading.value = true
   failed.value = false
   try {
-    const [, , rs] = await Promise.all([loadKeys(), loadGroups(), groupsApi.rates().catch(() => ({}))])
-    rates.value = rs
+    // The rates read is settled on its own (stored even when the list read fails; its failure is said in the form).
+    await Promise.all([loadKeys(), loadGroups(), loadRates()])
   } catch {
     failed.value = true
   } finally {
@@ -579,12 +631,26 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
         <Icon name="plus" :size="16" />{{ t('keys.new') }}
       </button>
     </div>
+    <!-- Why 新建 Key is disabled: no plan is offered (a failed read says so on its own line below). -->
+    <p v-if="!creating && !loading && !failed && !groups.length" class="mt-2 text-sm text-ink-2" data-testid="keys-no-groups">{{ t('keys.noGroups') }}</p>
 
     <div v-if="creating" class="rule-double mt-6 border-t border-rule-strong pb-6 pt-5">
       <h2 class="mb-4 text-md font-semibold">{{ t('keys.new') }}</h2>
       <p v-if="pendingCreate" class="mb-4 text-sm text-warn" role="status" data-testid="key-create-pending-warn">{{ t('keys.createPendingWarn') }}</p>
-      <p v-if="!loading && !groups.length" class="text-sm text-ink-2">{{ t('keys.noGroups') }}</p>
-      <KeyForm v-else-if="!loading" :groups="groups" :rates="rates" :busy="busy" :error="createError" :resale-enabled="app.keyResaleEnabled" @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
+      <p v-if="!loading && !groups.length && !createFormShown" class="text-sm text-ink-2">{{ t('keys.noGroups') }}</p>
+      <KeyForm
+        v-else-if="createFormShown"
+        :groups="groups"
+        :rates="rates"
+        :rates-state="ratesState"
+        :busy="busy"
+        :error="createError"
+        :resale-enabled="resaleOn"
+        :resale-hold="app.resaleHold"
+        :user-discount="userDiscount"
+        @retry-rates="loadRates"
+        @recheck-resale="app.recheckResale"
+        @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
     </div>
 
     <div v-if="pendingCreate" class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn" role="status" data-testid="key-create-pending">
@@ -692,7 +758,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
             />
           </div>
           <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="app.keyResaleEnabled" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
+            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="resaleOn" :resale-hold="app.resaleHold" :user-discount="userDiscount" @recheck-resale="app.recheckResale" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
           </div>
         </li>
       </ul>

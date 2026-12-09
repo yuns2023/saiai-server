@@ -53,6 +53,14 @@ describe('copy style', () => {
     })
   }
 
+  // Rule 7: the key's 最高价 limits the owner price accepted, not the amount paid.
+  it('never calls the max price the most you pay', () => {
+    const hits = [...messages(en), ...messages(zh)].filter(([, text]) =>
+      /最多愿意付|愿意付的价格|最多付|the most you (will |would )?pay|most you are willing to pay/i.test(text)
+    )
+    expect(hits).toEqual([])
+  })
+
   it('catches the shapes it is meant to catch', () => {
     const hit = (text: string) => BANNED.some((b) => b.pattern.test(text))
     for (const bad of ['A seamless setup', 'Unlock Claude', 'Not just cheaper, but faster', 'Not just 2.5× cheaper, but faster', 'Done!', '无缝接入', '这不是代理，而是官方接口', '一站式平台', '马上开始！']) {

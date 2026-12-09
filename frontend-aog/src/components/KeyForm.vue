@@ -2,9 +2,12 @@
 /**
  * Create or edit a key. The default view asks only what a buyer decides: a name, a plan (group) and, on a
  * free-price (ask) plan, the 最高价 (only accounts priced at or below it serve the key; it pays the account's
- * own price). Every key limit (spending cap, expiry, concurrency, 5h / daily / 7-day caps, IP lists) sits in
- * the collapsed "Optional limits" section; it opens by itself when editing a key that has limits set or
- * when a value in it is invalid. Collapsing only hides it (v-show): its values are still submitted.
+ * own price). A new key's 最高价 starts at the plan maximum (accept every owner price; new sessions still try
+ * lower prices first) and says so above the button while that default applies. Every key limit (spending cap,
+ * expiry, concurrency, 5h / daily / 7-day caps, IP lists) and the resale choice sit in the collapsed "Optional
+ * limits" section; it opens by itself when editing a key that has limits set or is a resale key, when resale
+ * is picked or refused, or when a value in it is invalid. Collapsing only hides it (v-show): its values are
+ * still submitted. A disabled 创建 / 保存 always has its reason on screen.
  *
  * Resale: when the site allows it (`resaleEnabled`) a new key on a non-subscription plan is either for the
  * owner's own use or for resale at a multiple of the standard price. The mode is fixed at creation; editing a
@@ -16,7 +19,7 @@ import { useI18n } from 'vue-i18n'
 import type { ApiKey, Group } from '@/types'
 import Icon from './Icon.vue'
 import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup } from '@/lib/hosted'
-import { checkCap, groupAskRange, isAskGroup, priceText, samePrice } from '@/lib/market'
+import { checkCap, groupAskRange, isAskGroup, listPercent, listPercentTimes, priceText, rateUnits, samePrice } from '@/lib/market'
 import { isAllowedPlatform } from '@/lib/platforms'
 import { modelRateItems } from '@/lib/modelRates'
 import { checkResaleRate, isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleExample, resaleGroupUnsupported, resaleRateText } from '@/lib/resale'
@@ -49,6 +52,8 @@ export interface KeyFormValue {
 export interface KeyFormError {
   field: 'name' | 'max_concurrency' | 'ip' | 'cap' | 'resale' | null
   text: string
+  /** The server's reason code, when known (a resale refusal uses it to decide what must change before sending again). */
+  code?: string
 }
 
 const props = defineProps<{
@@ -59,8 +64,17 @@ const props = defineProps<{
   error?: KeyFormError | null
   /** The site lets new keys be created for resale (public setting key_resale_enabled). */
   resaleEnabled?: boolean
+  /** A user discount applies to this user's charges: the model-multiplier example says it leaves it out. */
+  userDiscount?: boolean
+  /**
+   * The user's plan rates (shown on fixed and hosted plans) for a new key: creating waits while they load and
+   * says so when the read failed (with 重试). Absent = ready (an edit, or a caller without that read).
+   */
+  ratesState?: 'loading' | 'ok' | 'failed'
+  /** After a "resale turned off" refusal, the settings are being read again ('checking') or that read failed. */
+  resaleHold?: 'checking' | 'failed' | null
 }>()
-const emit = defineEmits<{ submit: [value: KeyFormValue]; cancel: [] }>()
+const emit = defineEmits<{ submit: [value: KeyFormValue]; cancel: []; 'retry-rates': []; 'recheck-resale': [] }>()
 const { t } = useI18n()
 
 const k = props.initial
@@ -122,11 +136,16 @@ const rules: Record<'quota' | 'expires_in_days' | 'max_concurrency' | 'rate_limi
 }
 const badFields = computed(() => (Object.keys(rules) as Array<keyof typeof rules>).filter((k) => !readNum(form[k], rules[k]).ok))
 
-/** What a plan costs, in plain words (an ask plan: its owners' price range; hosted: the hosting wording). */
+/**
+ * What a plan costs, in plain words. An ask plan: its owners' price range as percents of the list price
+ * ("号主定价：官方价的 3%–30%"); fixed and hosted plans keep their own wording (no percent).
+ */
 function planPrice(g: Group): string {
   if (isAskGroup(g)) {
     const r = groupAskRange(g)
-    return r ? t('keys.market.planRange', { min: priceText(r.min), max: priceText(r.max) }) : t('keys.market.askGroupRateNoRange')
+    const lo = r && listPercent(r.min)
+    const hi = r && listPercent(r.max)
+    return lo && hi ? t('keys.market.planRange', { min: lo, max: hi }) : t('keys.market.askGroupRateNoRange')
   }
   if (isHostedGroup(g)) return groupRateText(g, props.rates, t)
   const r = groupRate(g, props.rates)
@@ -135,12 +154,30 @@ function planPrice(g: Group): string {
 }
 
 /**
- * Per-model multiples of a plan ("Fable models count 2.5×"), from its model_rate_multipliers; "" when it has
- * none or the server does not say (older server): unknown is never shown as 1×.
+ * Per-model multiples of a plan ("Fable 按 2.5 倍计"), from its model_rate_multipliers; "" when it has none or
+ * the server does not say (older server): unknown is never shown as 1×. On the picked ask plan each multiple
+ * carries a worked example from the 最高价 now in the field ("例：14% → 35%"), computed exactly.
  */
+function planModelParts(g: Partial<Group> | null | undefined): { line: string; example: string }[] {
+  const cap = g && g.id === form.group_id && isAskGroup(g) ? effectiveCap(capValue.value, groupAskRange(g)?.max) : null
+  const from = cap ? listPercent(cap) : null
+  return modelRateItems(g?.model_rate_multipliers).map((i) => {
+    const line = t('keys.modelRate', { name: i.label, rate: i.num })
+    // A free model (multiple 0) keeps its line; it gets no example (never "→ 0%").
+    const to = from && i.rate > 0 ? listPercentTimes(cap, i.num) : null
+    return { line, example: from && to ? t(props.userDiscount ? 'keys.modelRateExampleDiscount' : 'keys.modelRateExample', { from, to }) : '' }
+  })
+}
+/** The highest owner price the key can meet: its 最高价, or the plan maximum when the 最高价 is above it. */
+function effectiveCap(cap: string | null, max: string | null | undefined): string | null {
+  const c = rateUnits(cap)
+  const hi = rateUnits(max)
+  if (c === null) return null
+  return hi !== null && c > hi ? (max as string) : cap
+}
 function planModelRates(g: Partial<Group> | null | undefined): string {
-  return modelRateItems(g?.model_rate_multipliers)
-    .map((i) => t('keys.modelRate', { name: i.label, rate: i.num }))
+  return planModelParts(g)
+    .map((p) => p.line + p.example)
     .join(' · ')
 }
 /** The key's own group when it is kept as a neutral option (not in `groups`); none for another platform (named neutrally too). */
@@ -166,14 +203,55 @@ function storedCap(v: string | null | undefined): string {
 /** The 最高价 as the form opened (later replacements of the key object do not move it). */
 const openedCap = k?.market_max_rate ?? null
 const capInput = ref(storedCap(openedCap))
-/** A stored 最高价 is checked at once: one below a raised tier minimum blocks every save until it is raised. */
-const capTouched = ref(!!k?.market_max_rate)
+/**
+ * The user typed in the 最高价 field (clearing it counts). Only this stops the default from following the plan:
+ * a stored value or a submit never sets it.
+ */
+const capEdited = ref(false)
+/**
+ * A new key's 最高价 defaults to the picked plan's maximum while the user has not edited it: it follows a change
+ * of plan, and a plan read that arrives later for the same plan. The plan id and its maximum are read together
+ * and the id is checked again when applying, so a range belonging to a plan no longer picked never fills the
+ * field. Editing a key never fills it (its stored value, or its missing one, stays as it is).
+ */
+watch(
+  () => {
+    const id = form.group_id
+    const g = pickedGroup.value
+    return { id, max: g && g.id === id ? (groupAskRange(g)?.max ?? null) : null }
+  },
+  ({ id, max }) => {
+    if (k || capEdited.value || id !== form.group_id) return
+    capInput.value = max ? storedCap(max) : ''
+  },
+  { immediate: true }
+)
+/** Every problem is said at once (also a stored value below a raised tier minimum): a disabled button always has its reason on screen. */
 const capCheck = computed(() => (askGroup.value ? checkCap(capInput.value, askRange.value?.min) : null))
+/** The valid 最高价 now in the field (normalised), or null. */
+const capValue = computed(() => {
+  const c = capCheck.value
+  return c && 'cap' in c ? c.cap : null
+})
 const capError = computed(() => {
   const c = capCheck.value
-  if (!c || !('problem' in c) || !capTouched.value) return ''
-  return t(`keys.market.cap_${c.problem}`, { min: priceText(askRange.value?.min) })
+  if (!c || !('problem' in c)) return ''
+  const r = askRange.value
+  // The example is the plan's own maximum, never a number above it; without a range there is no example.
+  if (c.problem === 'invalid' && !r) return t('keys.market.cap_invalidNoExample')
+  return t(`keys.market.cap_${c.problem}`, { min: priceText(r?.min), max: priceText(r?.max) })
 })
+/** The field as a percent of the list price ("= 官方价的 14%"); nothing for an empty, malformed or 0 value. */
+const capPercent = computed(() => (askGroup.value ? listPercent(capInput.value) : null))
+/** Above the plan maximum: allowed (said, never blocked or cut). */
+const capAboveMax = computed(() => {
+  const r = askRange.value
+  const v = rateUnits(capValue.value)
+  const hi = rateUnits(r?.max)
+  return v !== null && hi !== null && v > hi
+})
+/** The default still applies: a new key, the field not edited and equal to the plan maximum. */
+const capIsDefault = computed(() => !k && !capEdited.value && askGroup.value && !!askRange.value && samePrice(capValue.value, askRange.value.max))
 
 /* ---------- Resale ---------- */
 /** Editing a key created for resale: its mode is fixed, only the multiple can change. */
@@ -198,7 +276,6 @@ watch(
     if (!resaleEdited.value) resaleInput.value = resaleRateText(v)
   }
 )
-const resaleTouched = ref(false)
 const groupBlocksResale = computed(() => resaleGroupUnsupported(pickedGroup.value))
 /** The choice is offered: a new key, the site switch on, a plan that can carry resale keys. */
 const resaleOffered = computed(() => !k && props.resaleEnabled === true && !!pickedGroup.value && !groupBlocksResale.value)
@@ -207,13 +284,15 @@ const resaleOffered = computed(() => !k && props.resaleEnabled === true && !!pic
  * blocked until the owner picks an eligible plan or explicitly switches to "Use it myself": a key meant to be
  * handed over must never be created as a normal key (its holder would see the owner's balance).
  */
-const resaleBlocked = computed<'subscription' | 'off' | null>(() => {
+const resaleBlocked = computed<'subscription' | 'off' | 'plan' | null>(() => {
   if (k || mode.value !== 'resale' || resaleOffered.value) return null
-  return props.resaleEnabled !== true ? 'off' : 'subscription'
+  if (props.resaleEnabled !== true) return 'off'
+  return pickedGroup.value ? 'subscription' : 'plan'
 })
 /** The new key will be created for resale. */
 const creatingResale = computed(() => resaleOffered.value && mode.value === 'resale')
-// Picking resale for a new key opens the limits (a total limit is advised there); "Use it myself" never forces them open.
+// Picking resale for a new key opens the limits (a total limit is advised there) and they stay open after
+// switching back to "Use it myself"; "Use it myself" alone never opens them.
 watch(mode, (m) => {
   if (m === 'resale' && !k) more.value = true
 })
@@ -222,7 +301,7 @@ const resaleActive = computed(() => creatingResale.value || editingResale)
 const resaleCheck = computed(() => (resaleActive.value ? checkResaleRate(resaleInput.value) : null))
 const resaleError = computed(() => {
   const c = resaleCheck.value
-  if (!c || !('problem' in c) || !resaleTouched.value) return ''
+  if (!c || !('problem' in c)) return ''
   return t(`keys.resale.rate_${c.problem}`, { min: RESALE_RATE_MIN, max: RESALE_RATE_MAX })
 })
 /** A resale key cannot move to a subscription plan (the server refuses it too). */
@@ -234,25 +313,88 @@ const exampleText = computed(() => {
   const models = e.models.map((m) => t('keys.resale.exampleModel', { name: m.label, amount: m.amount })).join(t('keys.resale.exampleSep'))
   return models ? t('keys.resale.exampleWithModels', { base: e.base, amount: e.amount, models }) : t('keys.resale.example', { base: e.base, amount: e.amount })
 })
+
+/** What the last submit carried for resale: a refusal of it stays in force until one of these changes. */
+const lastSent = ref<{ group_id: number | null; mode: 'self' | 'resale'; resale: string } | null>(null)
+/** The multiple as compared with the refused one: normalised when valid ("0.30" = "0.3"), else as typed. */
+function resaleKey(): string {
+  const c = checkResaleRate(resaleInput.value)
+  return 'rate' in c ? c.rate : resaleInput.value.trim()
+}
+/**
+ * A resale refusal still applies until the field it is about changes (or a new key is switched to "Use it
+ * myself"): KEY_RESALE_GROUP_UNSUPPORTED → the plan; KEY_RESALE_RATE_INVALID → the multiple (normalised, so
+ * "0.30" is still "0.3"); KEY_RESALE_DISABLED → until a fresh settings read says resale is on (the page keeps
+ * `resaleEnabled` false meanwhile); anything else → plan, mode and multiple all unchanged. The message and the
+ * block on sending follow this one rule. A refusal this form did not send (no snapshot) is shown, not enforced.
+ */
+const resaleRefusalShown = computed(() => {
+  const e = props.error
+  if (e?.field !== 'resale') return false
+  const s = lastSent.value
+  if (!s) return true
+  if (!k && s.mode === 'resale' && mode.value !== 'resale') return false
+  switch (e.code) {
+    case 'KEY_RESALE_DISABLED':
+      return props.resaleEnabled !== true
+    case 'KEY_RESALE_GROUP_UNSUPPORTED':
+      return s.group_id === form.group_id
+    case 'KEY_RESALE_RATE_INVALID':
+      return s.resale === resaleKey()
+    default:
+      return s.group_id === form.group_id && s.mode === mode.value && s.resale === resaleKey()
+  }
+})
+const resaleRefused = computed(() => resaleRefusalShown.value && !!lastSent.value)
 /** A server refusal about resale is said in the resale block when it is on screen, else above the buttons. */
-const resaleErrorShownInBlock = computed(() => props.error?.field === 'resale' && (resaleActive.value || !!resaleBlocked.value))
+const resaleErrorShownInBlock = computed(() => resaleRefusalShown.value && (resaleActive.value || !!resaleBlocked.value))
+/**
+ * The resale choice must be on screen: editing a resale key, resale picked (also when it can no longer apply),
+ * or a resale refusal. Folding it away could otherwise hide that a key meant for handover would be created as
+ * a normal key.
+ */
+const resaleForcesOpen = computed(() => editingResale || (!k && mode.value === 'resale') || !!resaleBlocked.value || props.error?.field === 'resale')
 
 /** The name as the server counts it (characters, not UTF-16 units; the native maxlength would cut early). */
 const nameTooLong = computed(() => codePointLength(form.name.trim()) > KEY_NAME_MAX)
+const nameEmpty = computed(() => form.name.trim().length === 0)
 /** Said under the name field: the form's own check, or the server's refusal (field 'name'). */
 const nameError = computed(() =>
-  nameTooLong.value ? t('keys.errors.nameTooLong', { max: KEY_NAME_MAX }) : props.error?.field === 'name' ? props.error.text : ''
+  nameEmpty.value
+    ? t('keys.errors.nameEmpty')
+    : nameTooLong.value
+      ? t('keys.errors.nameTooLong', { max: KEY_NAME_MAX })
+      : props.error?.field === 'name'
+        ? props.error.text
+        : ''
 )
 
+/**
+ * The picked plan is not on the list (it went away on a later read, or no plan is offered now); an edited key's
+ * own plan kept as a neutral option counts as listed. Creating or saving waits for a plan picked again.
+ */
+const planMissing = computed(() => {
+  // A new key needs a plan; an existing key never bound to one (group_id null) can still be saved as it is.
+  if (form.group_id == null) return !k
+  return !props.groups.some((g) => g.id === form.group_id) && !(currentOther.value && currentOther.value.id === form.group_id)
+})
+const planMissingText = computed(() => (props.groups.length ? t('keys.pickPlanAgain') : t('keys.noGroups')))
+/** A new key waits for the user's plan rates (shown on fixed and hosted plans) before it can be created. */
+const ratesBlock = computed(() => (!k && (props.ratesState === 'loading' || props.ratesState === 'failed') ? props.ratesState : null))
+
+/** Every condition here has its own message on screen while it holds (the button is never silently disabled). */
 const valid = computed(
   () =>
-    form.name.trim().length > 0 &&
+    !nameEmpty.value &&
     !nameTooLong.value &&
     badFields.value.length === 0 &&
     (!capCheck.value || 'cap' in capCheck.value) &&
     (!resaleCheck.value || 'rate' in resaleCheck.value) &&
     !resaleGroupError.value &&
-    !resaleBlocked.value
+    !resaleBlocked.value &&
+    !resaleRefused.value &&
+    !planMissing.value &&
+    !ratesBlock.value
 )
 
 const formEl = ref<HTMLFormElement | null>(null)
@@ -262,21 +404,22 @@ function syncBadInput(): void {
   badInput.value = !!formEl.value && Array.from(formEl.value.querySelectorAll<HTMLInputElement>('input[type=number]')).some((i) => i.validity.badInput)
 }
 /** Every numeric field is an optional limit: while one is invalid (also a stored one) the section stays open. */
-const limitsShown = computed(
-  () => more.value || badFields.value.length > 0 || badInput.value || props.error?.field === 'max_concurrency' || props.error?.field === 'ip'
+/** Something in the section must stay on screen: the toggle cannot fold it then (it is shown disabled). */
+const limitsForced = computed(
+  () => resaleForcesOpen.value || badFields.value.length > 0 || badInput.value || props.error?.field === 'max_concurrency' || props.error?.field === 'ip'
 )
+const limitsShown = computed(() => more.value || limitsForced.value)
 
 function submit(): void {
   // A half-typed number ("1e") reports value "" with validity.badInput; treat it as invalid, not as cleared.
   syncBadInput()
-  capTouched.value = true
-  resaleTouched.value = true
   if (badInput.value || !valid.value || props.busy) return
   const cap = capCheck.value
   const send = cap && 'cap' in cap && (!k || !samePrice(cap.cap, openedCap)) ? cap.cap : null
   // A new resale key always sends its multiple; an existing one only when it changed; a normal key never.
   const rc = resaleCheck.value
   const resale = rc && 'rate' in rc && (!editingResale || !samePrice(rc.rate, storedResale.value)) ? rc.rate : null
+  lastSent.value = { group_id: form.group_id, mode: mode.value, resale: resaleKey() }
   const out: KeyFormValue = { ...form, name: form.name.trim(), market_max_rate: send, resale_rate: resale }
   for (const k of Object.keys(rules) as Array<keyof typeof rules>) out[k] = readNum(form[k], rules[k]).value
   emit('submit', out)
@@ -316,17 +459,26 @@ function submit(): void {
         >
           <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="g.id" class="translate-y-0.5" />
           <span class="text-sm font-medium">{{ groupLabel(g, t) }}</span>
-          <span class="text-xs text-ink-2" data-testid="key-plan-price">{{ planPrice(g) }}</span>
-          <span v-if="planModelRates(g)" class="basis-full text-xs text-ink-2 sm:pl-[1.5625rem]" data-testid="key-plan-model-rate">{{ planModelRates(g) }}</span>
+          <!-- Under the name on phones (all plans alike), beside it from sm up; the worked example never breaks inside. -->
+          <span class="min-w-0 basis-full text-xs text-ink-2 sm:basis-auto">
+            <span data-testid="key-plan-price">{{ planPrice(g) }}</span>
+            <template v-if="planModelParts(g).length">
+              ·
+              <span class="num" data-testid="key-plan-model-rate"
+                ><template v-for="(p, i) in planModelParts(g)" :key="i">{{ i ? ' · ' : '' }}{{ p.line }}<span v-if="p.example" class="whitespace-nowrap">{{ p.example }}</span></template></span
+              >
+            </template>
+          </span>
         </label>
       </div>
       <p v-if="anyModelRates" class="mt-1.5 max-w-2xl text-xs text-ink-3" data-testid="key-model-rate-help">{{ t('keys.modelRateHelp') }}</p>
+      <p v-if="planMissing" class="mt-1.5 text-xs text-seal" role="alert" data-testid="key-plan-missing">{{ planMissingText }}</p>
     </fieldset>
 
     <div v-if="askGroup" data-testid="key-cap">
       <label class="block">
         <span class="label">{{ t('keys.market.capLabel') }} <span class="text-seal">*</span></span>
-        <span class="mt-1 flex items-center gap-2">
+        <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
           <input
             v-model="capInput"
             class="field num w-32"
@@ -335,63 +487,22 @@ function submit(): void {
             autocomplete="off"
             required
             :aria-invalid="capError || error?.field === 'cap' ? 'true' : undefined"
-            :aria-describedby="[`${uid}-cap-hint`, askRange && `${uid}-cap-range`, (capError || error?.field === 'cap') && `${uid}-cap-error`].filter(Boolean).join(' ')"
+            :aria-describedby="
+              [`${uid}-cap-hint`, capAboveMax && `${uid}-cap-above`, (capError || error?.field === 'cap') && `${uid}-cap-error`].filter(Boolean).join(' ')
+            "
             data-testid="key-cap-input"
-            @input="capTouched = true"
+            @input="capEdited = true"
           />
           <span class="text-sm text-ink-2">{{ t('keys.market.capUnit') }}</span>
+          <span v-if="capPercent" class="num text-sm text-ink-3" data-testid="key-cap-percent">{{ t('keys.market.capPercent', { pct: capPercent }) }}</span>
         </span>
       </label>
       <p :id="`${uid}-cap-hint`" class="mt-1.5 max-w-2xl text-xs text-ink-2">{{ t('keys.market.capHint') }}</p>
-      <p v-if="askRange" :id="`${uid}-cap-range`" class="mt-0.5 text-xs text-ink-3" data-testid="key-cap-range">{{ t('keys.market.capRange', { min: priceText(askRange.min), max: priceText(askRange.max) }) }}</p>
       <p v-if="capError" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-cap-error">{{ capError }}</p>
       <p v-else-if="error?.field === 'cap'" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
-    </div>
-
-    <fieldset v-if="resaleOffered" data-testid="key-mode">
-      <legend class="label">{{ t('keys.resale.modeLabel') }}</legend>
-      <div class="mt-1 flex flex-wrap gap-x-6 gap-y-1">
-        <label class="flex cursor-pointer items-center gap-2 text-sm">
-          <input v-model="mode" type="radio" :name="`${uid}-mode`" value="self" data-testid="key-mode-self" />{{ t('keys.resale.modeSelf') }}
-        </label>
-        <label class="flex cursor-pointer items-center gap-2 text-sm">
-          <input v-model="mode" type="radio" :name="`${uid}-mode`" value="resale" data-testid="key-mode-resale" />{{ t('keys.resale.modeResale') }}
-        </label>
-      </div>
-    </fieldset>
-    <div v-else-if="resaleBlocked" class="max-w-2xl" data-testid="key-resale-blocked">
-      <p class="text-sm text-seal" role="alert">{{ t(`keys.resale.blocked_${resaleBlocked}`) }}</p>
-      <button type="button" class="btn btn-line btn-sm mt-2" data-testid="key-resale-use-self" @click="mode = 'self'">{{ t('keys.resale.useSelfInstead') }}</button>
-      <p v-if="resaleErrorShownInBlock" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error?.text }}</p>
-    </div>
-
-    <div v-if="resaleActive" data-testid="key-resale">
-      <p v-if="editingResale" class="text-sm font-medium" data-testid="key-resale-mode">{{ t('keys.resale.modeFixed', { rate: resaleRateText(storedResale) }) }}</p>
-      <label class="block" :class="editingResale && 'mt-3'">
-        <span class="label">{{ t('keys.resale.rateLabel') }} <span class="text-seal">*</span></span>
-        <span class="mt-1 flex items-center gap-2">
-          <input
-            v-model="resaleInput"
-            class="field num w-32"
-            type="text"
-            inputmode="decimal"
-            autocomplete="off"
-            required
-            :placeholder="t('keys.resale.ratePlaceholder')"
-            :aria-invalid="resaleError || resaleErrorShownInBlock ? 'true' : undefined"
-            :aria-describedby="[`${uid}-resale-help`, (resaleError || resaleErrorShownInBlock) && `${uid}-resale-error`].filter(Boolean).join(' ')"
-            data-testid="key-resale-input"
-            @input="resaleTouched = true; resaleEdited = true"
-          />
-          <span class="text-sm text-ink-2">{{ t('keys.resale.rateUnit') }}</span>
-        </span>
-      </label>
-      <p v-if="editingResale" class="mt-1.5 max-w-2xl text-xs text-ink-2" data-testid="key-resale-change-note">{{ t('keys.resale.changeNote') }}</p>
-      <p :id="`${uid}-resale-help`" class="mt-1.5 max-w-2xl text-xs text-ink-2" data-testid="key-resale-help">{{ t('keys.resale.help') }}</p>
-      <p v-if="exampleText" class="num mt-0.5 text-xs text-ink-3" data-testid="key-resale-example">{{ exampleText }}</p>
-      <p v-if="resaleError" :id="`${uid}-resale-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-resale-error">{{ resaleError }}</p>
-      <p v-else-if="resaleErrorShownInBlock" :id="`${uid}-resale-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error?.text }}</p>
-      <p v-if="resaleGroupError" class="mt-1 text-xs text-seal" role="alert" data-testid="key-resale-group-error">{{ t('keys.resale.groupUnsupported') }}</p>
+      <p v-if="capAboveMax && askRange" :id="`${uid}-cap-above`" class="mt-1 max-w-2xl text-xs text-warn" data-testid="key-cap-above-max">
+        {{ t('keys.market.capAboveMax', { max: priceText(askRange.max), cap: priceText(capValue) }) }}
+      </p>
     </div>
 
     <div>
@@ -400,13 +511,70 @@ function submit(): void {
         class="btn btn-quiet btn-sm -ml-2"
         :aria-expanded="limitsShown"
         :aria-controls="moreId"
+        :disabled="limitsForced"
         data-testid="key-more"
         @click="more = !limitsShown"
       >
         <Icon name="chevronRight" :size="14" class="transition-transform duration-150" :class="limitsShown && 'rotate-90'" />{{ t('keys.moreLimits') }}
       </button>
-      <p v-if="!limitsShown" class="mt-0.5 text-xs text-ink-3">{{ initial ? t('keys.moreLimitsHintEdit') : t('keys.moreLimitsHint') }}</p>
+      <p v-if="!limitsShown" class="mt-0.5 text-xs text-ink-3">
+        {{ initial ? t('keys.moreLimitsHintEdit') : resaleOffered ? t('keys.moreLimitsHintResale') : t('keys.moreLimitsHint') }}
+      </p>
+      <!-- A new key while resale is held (e.g. reopened after a cancel): the choice is missing, so say why, outside the fold. -->
+      <p v-if="!initial && resaleHold && !resaleBlocked" class="mt-1 max-w-2xl text-xs text-ink-2" data-testid="key-resale-hold">
+        {{ resaleHold === 'checking' ? t('keys.resale.holdChecking') : t('keys.resale.holdFailed') }}
+        <button v-if="resaleHold === 'failed'" type="button" class="btn btn-quiet btn-sm" data-testid="key-resale-recheck" @click="emit('recheck-resale')">{{ t('common.retry') }}</button>
+      </p>
       <div v-show="limitsShown" :id="moreId" @input="syncBadInput" class="mt-3 space-y-4" data-testid="key-limits">
+        <fieldset v-if="resaleOffered" data-testid="key-mode">
+          <legend class="label">{{ t('keys.resale.modeLabel') }}</legend>
+          <div class="mt-1 flex flex-wrap gap-x-6 gap-y-1">
+            <label class="flex cursor-pointer items-center gap-2 text-sm">
+              <input v-model="mode" type="radio" :name="`${uid}-mode`" value="self" data-testid="key-mode-self" />{{ t('keys.resale.modeSelf') }}
+            </label>
+            <label class="flex cursor-pointer items-center gap-2 text-sm">
+              <input v-model="mode" type="radio" :name="`${uid}-mode`" value="resale" data-testid="key-mode-resale" />{{ t('keys.resale.modeResale') }}
+            </label>
+          </div>
+        </fieldset>
+        <div v-else-if="resaleBlocked" class="max-w-2xl" data-testid="key-resale-blocked">
+          <!-- While the settings are read again after a "turned off" refusal, the switch is not known yet. -->
+          <p v-if="resaleBlocked === 'off' && resaleHold" class="text-sm text-seal" role="alert" data-testid="key-resale-hold">
+            {{ resaleHold === 'checking' ? t('keys.resale.holdChecking') : t('keys.resale.holdFailed') }}
+            <button v-if="resaleHold === 'failed'" type="button" class="btn btn-quiet btn-sm" data-testid="key-resale-recheck" @click="emit('recheck-resale')">{{ t('common.retry') }}</button>
+          </p>
+          <p v-else class="text-sm text-seal" role="alert">{{ t(`keys.resale.blocked_${resaleBlocked}`) }}</p>
+          <button type="button" class="btn btn-line btn-sm mt-2" data-testid="key-resale-use-self" @click="mode = 'self'">{{ t('keys.resale.useSelfInstead') }}</button>
+          <p v-if="resaleErrorShownInBlock" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error?.text }}</p>
+        </div>
+        <div v-if="resaleActive" data-testid="key-resale">
+          <p v-if="editingResale" class="text-sm font-medium" data-testid="key-resale-mode">{{ t('keys.resale.modeFixed', { rate: resaleRateText(storedResale) }) }}</p>
+          <label class="block" :class="editingResale && 'mt-3'">
+            <span class="label">{{ t('keys.resale.rateLabel') }} <span class="text-seal">*</span></span>
+            <span class="mt-1 flex items-center gap-2">
+              <input
+                v-model="resaleInput"
+                class="field num w-32"
+                type="text"
+                inputmode="decimal"
+                autocomplete="off"
+                required
+                :placeholder="t('keys.resale.ratePlaceholder')"
+                :aria-invalid="resaleError || resaleErrorShownInBlock ? 'true' : undefined"
+                :aria-describedby="[`${uid}-resale-help`, (resaleError || resaleErrorShownInBlock) && `${uid}-resale-error`].filter(Boolean).join(' ')"
+                data-testid="key-resale-input"
+                @input="resaleEdited = true"
+              />
+              <span class="text-sm text-ink-2">{{ t('keys.resale.rateUnit') }}</span>
+            </span>
+          </label>
+          <p v-if="editingResale" class="mt-1.5 max-w-2xl text-xs text-ink-2" data-testid="key-resale-change-note">{{ t('keys.resale.changeNote') }}</p>
+          <p :id="`${uid}-resale-help`" class="mt-1.5 max-w-2xl text-xs text-ink-2" data-testid="key-resale-help">{{ t('keys.resale.help') }}</p>
+          <p v-if="exampleText" class="num mt-0.5 text-xs text-ink-3" data-testid="key-resale-example">{{ exampleText }}</p>
+          <p v-if="resaleError" :id="`${uid}-resale-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-resale-error">{{ resaleError }}</p>
+          <p v-else-if="resaleErrorShownInBlock" :id="`${uid}-resale-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error?.text }}</p>
+          <p v-if="resaleGroupError" class="mt-1 text-xs text-seal" role="alert" data-testid="key-resale-group-error">{{ t('keys.resale.groupUnsupported') }}</p>
+        </div>
         <div class="grid gap-4 sm:grid-cols-3">
           <label class="block">
             <span class="label">{{ t('keys.quota') }} <span class="text-ink-3">· {{ t('keys.quotaHint') }}</span></span>
@@ -466,9 +634,15 @@ function submit(): void {
     </div>
 
     <p v-if="badFields.length || badInput" class="text-sm text-seal" role="alert">{{ t('keys.invalidNumbers') }}</p>
-    <p v-if="error && (error.field === null || (error.field === 'resale' && !resaleErrorShownInBlock))" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
+    <p v-if="error && (error.field === null || (resaleRefusalShown && !resaleErrorShownInBlock))" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
+    <p v-if="ratesBlock" class="text-sm" :class="ratesBlock === 'failed' ? 'text-seal' : 'text-ink-2'" :role="ratesBlock === 'failed' ? 'alert' : 'status'" data-testid="key-rates-state">
+      {{ ratesBlock === 'failed' ? t('keys.ratesFailed') : t('keys.ratesLoading') }}
+      <button v-if="ratesBlock === 'failed'" type="button" class="btn btn-quiet btn-sm" data-testid="key-rates-retry" @click="emit('retry-rates')">{{ t('common.retry') }}</button>
+    </p>
+    <p v-if="capIsDefault" class="max-w-2xl text-xs text-ink-2" data-testid="key-cap-default-note">{{ t('keys.market.capDefaultNote') }}</p>
     <div class="flex gap-2 pt-1">
-      <button type="submit" class="btn btn-primary" :disabled="busy || !valid">{{ initial ? t('common.save') : t('keys.create') }}</button>
+      <!-- busy is page-wide (another row may be saving): the button says so instead of going grey without a word. -->
+      <button type="submit" class="btn btn-primary" :disabled="busy || !valid">{{ busy ? t('keys.busySaving') : initial ? t('common.save') : t('keys.create') }}</button>
       <button type="button" class="btn btn-line" :disabled="busy" @click="emit('cancel')">{{ t('common.cancel') }}</button>
     </div>
   </form>
