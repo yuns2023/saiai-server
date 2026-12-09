@@ -61,7 +61,8 @@ Environment (values are never printed):
   PAYER_SOLANA_KEY_FILE  PAYER_SOLANA_EXPECTED_ADDRESS  PAYER_SOLANA_KEY_VERSION
   PAYER_TELEGRAM_BOT_TOKEN_FILE  PAYER_TELEGRAM_CHAT_ID
   PAYER_POLL_INTERVAL (15s)  PAYER_EVM_DAILY_MAX_TX (30)  PAYER_SOLANA_DAILY_MAX_TX (50)
-  PAYER_MAX_SINGLE_USD (≤200)  PAYER_MAX_DAILY_USD (≤300)  platform ceilings; may only be lowered
+  (no principal cap: the hot wallet balance is the ceiling; requests above the
+   admin approval threshold are paid only after an administrator approved them)
   PAYER_EVM_TRUSTED_ADDRESSES / PAYER_SOLANA_TRUSTED_ADDRESSES   retired payer keys (comma separated)
 Secret files: regular file, mode 0400 or 0600, owned by the process user.
 `
@@ -392,17 +393,17 @@ func cmdRun(ctx context.Context) error {
 	}
 	notifier := payout.NewNotifier(sender, log.Printf)
 	notifier.Alert(ctx, "started", "all", fmt.Sprintf("Payout payer started (%d networks)", len(nets)))
-	// Platform limits chosen by the user: may only be lowered.
-	maxSingle, err := envInt("PAYER_MAX_SINGLE_USD", 200, 1, 200)
-	if err != nil {
-		return err
-	}
-	maxDaily, err := envInt("PAYER_MAX_DAILY_USD", 300, 1, 300)
-	if err != nil {
-		return err
+	// No principal caps since 2026-12-09 (user decision): the hot wallet
+	// balance is the ceiling, and requests above the admin's approval
+	// threshold reach this payer only after an approval. The former cap
+	// variables are ignored (said once, so a stale deploy file is visible).
+	for _, name := range []string{"PAYER_MAX_SINGLE_USD", "PAYER_MAX_DAILY_USD"} {
+		if env(name) != "" {
+			log.Printf("%s is set but no longer used (payout caps were removed; the approval threshold is an admin setting)", name)
+		}
 	}
 	eng := payout.NewEngine(store, notifier, payout.Config{PollInterval: poll, SolanaStartupHold: 3 * time.Minute, Logf: log.Printf,
-		HardMaxCents: int64(maxSingle) * 100, HardDailyCents: int64(maxDaily) * 100, Alive: single.Alive}, nets)
+		Alive: single.Alive}, nets)
 	eng.Run(ctx)
 	if !single.Alive() {
 		return errors.New("payer singleton lock lost; exited")

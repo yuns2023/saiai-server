@@ -18,8 +18,9 @@ import (
 // Lock order (every writer, see migration 141): owner_earning_wallets row →
 // owner_payout_destinations / owner_payout_requests rows of that owner →
 // owner_payout_intents row → owner_payout_chain_state row →
-// owner_payout_evm_senders row → owner_payout_daily_quota rows (ascending
-// date). Create, cancel and every destination change hold the owner's
+// owner_payout_evm_senders row (owner_payout_daily_quota is retired since
+// migration 145). Create, cancel, an approval decision and every
+// destination change hold the owner's
 // wallet lock, so a destination cannot be revoked or replaced while a
 // request reads it. A path that updates an intent locks its request row
 // first (SELECT ... FOR UPDATE); the guard triggers re-lock it as a
@@ -284,29 +285,41 @@ func (r *ownerPayoutRepository) ListDestinationVersions(ctx context.Context, q s
 	return out, rows.Err()
 }
 
+// The retired quota columns (quota_day, quota_state, claimed_quota_day;
+// NULL on rows from migration 145 on) are not read.
 const ownerPayoutRequestColumns = `r.id, r.owner_user_id, COALESCE(u.email, ''), r.request_id, r.requested_amount, r.destination_id,
 	r.network, r.asset, r.asset_contract, r.address, r.token_account, r.amount_cents, r.amount_units, r.amount::text,
 	r.status, r.intent_version, r.claim_version, r.payer_address, r.key_version,
-	to_char(r.quota_day, 'YYYY-MM-DD'), to_char(r.claimed_quota_day, 'YYYY-MM-DD'), r.quota_state,
 	r.payout_entry_id, r.refund_entry_id, r.final_tx_id, r.fee_native_units::text, r.fee_asset, r.fee_usd::text,
-	r.status_reason, r.created_at, r.updated_at, r.paid_at, r.refunded_at, r.cancelled_at`
+	r.status_reason, r.created_at, r.updated_at, r.paid_at, r.refunded_at, r.cancelled_at,
+	r.approval_threshold_cents_at_create, r.approval_decision, r.decided_by_admin_id, COALESCE(da.email, ''),
+	r.decided_at, r.decision_note, r.approval_notified_at`
 
-const ownerPayoutRequestFrom = ` FROM owner_payout_requests r LEFT JOIN users u ON u.id = r.owner_user_id`
+const ownerPayoutRequestFrom = ` FROM owner_payout_requests r LEFT JOIN users u ON u.id = r.owner_user_id
+	LEFT JOIN users da ON da.id = r.decided_by_admin_id`
 
 func scanOwnerPayoutRequest(scan func(...any) error) (*service.OwnerPayoutRequest, error) {
 	var p service.OwnerPayoutRequest
 	var amount string
-	var tokenAccount, payer, finalTx, feeUnits, feeAsset, feeUSD, reason, claimedDay sql.NullString
+	var tokenAccount, payer, finalTx, feeUnits, feeAsset, feeUSD, reason, decision, note sql.NullString
 	var keyVersion sql.NullInt32
-	var refundID sql.NullInt64
-	var paidAt, refundedAt, cancelledAt sql.NullTime
+	var refundID, thresholdCents, decidedBy sql.NullInt64
+	var paidAt, refundedAt, cancelledAt, decidedAt, notifiedAt sql.NullTime
 	if err := scan(&p.ID, &p.OwnerUserID, &p.OwnerEmail, &p.RequestID, &p.RequestedAmount, &p.DestinationID,
 		&p.Network, &p.Asset, &p.AssetContract, &p.Address, &tokenAccount, &p.AmountCents, &p.AmountUnits, &amount,
-		&p.Status, &p.IntentVersion, &p.ClaimVersion, &payer, &keyVersion, &p.QuotaDay, &claimedDay, &p.QuotaState,
+		&p.Status, &p.IntentVersion, &p.ClaimVersion, &payer, &keyVersion,
 		&p.PayoutEntryID, &refundID, &finalTx, &feeUnits, &feeAsset, &feeUSD,
-		&reason, &p.CreatedAt, &p.UpdatedAt, &paidAt, &refundedAt, &cancelledAt); err != nil {
+		&reason, &p.CreatedAt, &p.UpdatedAt, &paidAt, &refundedAt, &cancelledAt,
+		&thresholdCents, &decision, &decidedBy, &p.DecidedByAdminEmail, &decidedAt, &note, &notifiedAt); err != nil {
 		return nil, err
 	}
+	if thresholdCents.Valid {
+		v := service.OwnerPayoutCentsDecimal(thresholdCents.Int64).StringFixed(2)
+		p.ApprovalThresholdAtCreate = &v
+	}
+	p.ApprovalDecision = nullStringPtr(decision)
+	p.DecidedByAdminID = nullInt64Ptr(decidedBy)
+	p.DecisionNote = nullStringPtr(note)
 	d, err := decimal.NewFromString(amount)
 	if err != nil {
 		return nil, fmt.Errorf("parse payout amount: %w", err)
@@ -325,11 +338,10 @@ func scanOwnerPayoutRequest(scan func(...any) error) (*service.OwnerPayoutReques
 	p.FeeAsset = nullStringPtr(feeAsset)
 	p.FeeUSD = nullStringPtr(feeUSD)
 	p.StatusReason = nullStringPtr(reason)
-	p.ClaimedQuotaDay = nullStringPtr(claimedDay)
 	for _, f := range []struct {
 		src sql.NullTime
 		dst **time.Time
-	}{{paidAt, &p.PaidAt}, {refundedAt, &p.RefundedAt}, {cancelledAt, &p.CancelledAt}} {
+	}{{paidAt, &p.PaidAt}, {refundedAt, &p.RefundedAt}, {cancelledAt, &p.CancelledAt}, {decidedAt, &p.DecidedAt}, {notifiedAt, &p.ApprovalNotifiedAt}} {
 		if f.src.Valid {
 			v := f.src.Time
 			*f.dst = &v
@@ -383,8 +395,11 @@ func loadOwnerPayoutSettingsTx(ctx context.Context, q sqlQueryer) (service.Owner
 }
 
 // CreatePayoutRequest: wallet lock → t → idempotency → settings → amount →
-// min / max → available → owner active → destination → open request →
-// daily quota → payout entry + request, one READ COMMITTED transaction.
+// min → available → owner active → destination → open request → payout
+// entry + request, one READ COMMITTED transaction. No maximum and no daily
+// cap; the request starts pending_approval when its amount is strictly
+// above the approval threshold read in this transaction (snapshotted on the
+// row, where the database re-checks the routing), queued otherwise.
 func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in service.OwnerPayoutCreateInput) (*service.OwnerPayoutRequest, error) {
 	tx, err := r.db.BeginTx(ctx, walletTxOptions)
 	if err != nil {
@@ -427,23 +442,20 @@ func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in serv
 	if minCents := service.OwnerPayoutCents(settings.MinUSD); cents < minCents {
 		return nil, service.ErrOwnerPayoutBelowMinimum.WithMetadata(map[string]string{"min_usd": settings.MinUSD.StringFixed(2)})
 	}
-	if maxCents := service.OwnerPayoutCents(settings.MaxUSD); cents > maxCents {
-		return nil, service.ErrOwnerPayoutAboveMaximum.WithMetadata(map[string]string{"max_usd": settings.MaxUSD.StringFixed(2)})
-	}
 	amount := service.OwnerPayoutCentsDecimal(cents)
 	if amount.GreaterThan(balances.Available) {
 		return nil, service.ErrOwnerPayoutInsufficient.WithMetadata(map[string]string{"available": balances.Available.String()})
 	}
 
-	var status string
-	err = tx.QueryRowContext(ctx, `SELECT status FROM users WHERE id = $1 AND deleted_at IS NULL`, in.OwnerUserID).Scan(&status)
+	var userStatus string
+	err = tx.QueryRowContext(ctx, `SELECT status FROM users WHERE id = $1 AND deleted_at IS NULL`, in.OwnerUserID).Scan(&userStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrOwnerPayoutOwnerDisabled
 	}
 	if err != nil {
 		return nil, err
 	}
-	if status != service.StatusActive {
+	if userStatus != service.StatusActive {
 		return nil, service.ErrOwnerPayoutOwnerDisabled
 	}
 
@@ -472,38 +484,21 @@ func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in serv
 
 	var open bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM owner_payout_requests
-		WHERE owner_user_id = $1 AND status IN ('queued', 'reserved', 'signed', 'confirming', 'review'))`, in.OwnerUserID).Scan(&open); err != nil {
+		WHERE owner_user_id = $1 AND status IN ('pending_approval', 'queued', 'reserved', 'signed', 'confirming', 'review'))`,
+		in.OwnerUserID).Scan(&open); err != nil {
 		return nil, err
 	}
 	if open {
 		return nil, service.ErrOwnerPayoutOpenRequest
 	}
 
-	// Site-wide daily cap: the UTC day of t, reserved in this transaction.
-	day := t.UTC().Format(time.DateOnly)
-	capCents := service.OwnerPayoutCents(settings.DailyCapUSD)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO owner_payout_daily_quota (day) VALUES ($1::date) ON CONFLICT (day) DO NOTHING`, day); err != nil {
-		return nil, err
-	}
-	var committed int64
-	err = tx.QueryRowContext(ctx, `
-		UPDATE owner_payout_daily_quota SET committed_cents = committed_cents + $2, updated_at = clock_timestamp()
-		WHERE day = $1::date AND committed_cents + $2 <= $3
-		RETURNING committed_cents`, day, cents, capCents).Scan(&committed)
-	if errors.Is(err, sql.ErrNoRows) {
-		var used int64
-		if qerr := tx.QueryRowContext(ctx, `SELECT committed_cents FROM owner_payout_daily_quota WHERE day = $1::date`, day).Scan(&used); qerr != nil {
-			return nil, qerr
-		}
-		remaining := capCents - used
-		if remaining < 0 {
-			remaining = 0
-		}
-		return nil, service.ErrOwnerPayoutDailyCap.WithMetadata(map[string]string{
-			"remaining_usd": service.OwnerPayoutCentsDecimal(remaining).StringFixed(2), "day": day})
-	}
-	if err != nil {
-		return nil, err
+	// Approval routing: strictly above the threshold waits for an
+	// administrator. The snapshot never changes, whatever the setting does
+	// later.
+	thresholdCents := service.OwnerPayoutCents(settings.ApprovalThresholdUSD)
+	status := service.OwnerPayoutStatusQueued
+	if cents > thresholdCents {
+		status = service.OwnerPayoutStatusPendingApproval
 	}
 
 	var entryID int64
@@ -519,13 +514,13 @@ func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in serv
 	var id int64
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO owner_payout_requests (owner_user_id, request_id, requested_amount, destination_id, network, asset,
-			asset_contract, address, token_account, amount_cents, amount_units, amount, quota_day, payout_entry_id,
-			created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::numeric, $13::date, $14, $15, $15)
+			asset_contract, address, token_account, amount_cents, amount_units, amount, status,
+			approval_threshold_cents_at_create, payout_entry_id, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::numeric, $13, $14, $15, $16, $16)
 		RETURNING id`,
 		in.OwnerUserID, in.RequestID, requested, dest.ID, dest.Network, dest.Asset,
 		asset.Contract, dest.Address, nullableStringPtr(dest.TokenAccount), cents, cents*service.OwnerPayoutUnitsPerCent, amount.String(),
-		day, entryID, t).Scan(&id)
+		status, thresholdCents, entryID, t).Scan(&id)
 	if isUniqueViolation(err, "owner_payout_requests_open_key") {
 		return nil, service.ErrOwnerPayoutOpenRequest
 	}
@@ -542,16 +537,11 @@ func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in serv
 	return rec, nil
 }
 
-// CancelPayoutRequest: wallet lock → the owner's request → refund entry →
-// conditional update (status still queued; a concurrent claim makes it
-// affect no row and the whole transaction rolls back) → quota release on
-// the effective quota day, one transaction. Cancelling an already cancelled
-// request returns it.
-//
-// Quota contract for the payer: while quota_state <> 'released' the amount
-// is counted exactly once, on COALESCE(claimed_quota_day, quota_day). A
-// claim on a later UTC day moves it (decrement the request day, increment
-// the claimed day within the cap) in the claim transaction.
+// CancelPayoutRequest: wallet lock → the owner's request → refund (see
+// refundUnclaimedTx), one transaction. The owner may cancel while nothing
+// is claimed: pending approval or queued (also after an approval, until
+// the payer claims it). Cancelling an already cancelled request returns it
+// (Replayed), whoever cancelled it.
 func (r *ownerPayoutRepository) CancelPayoutRequest(ctx context.Context, ownerUserID, requestID int64) (*service.OwnerPayoutRequest, error) {
 	tx, err := r.db.BeginTx(ctx, walletTxOptions)
 	if err != nil {
@@ -561,7 +551,7 @@ func (r *ownerPayoutRepository) CancelPayoutRequest(ctx context.Context, ownerUs
 	if _, err := lockOwnerWalletsTx(ctx, tx, []int64{ownerUserID}); err != nil {
 		return nil, err
 	}
-	cur, err := getOwnerPayoutRequestTx(ctx, tx, `r.id = $1 AND r.owner_user_id = $2`, requestID, ownerUserID)
+	cur, err := getOwnerPayoutRequestTx(ctx, tx, `r.id = $1 AND r.owner_user_id = $2 FOR UPDATE OF r`, requestID, ownerUserID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrOwnerPayoutNotFound
 	}
@@ -572,55 +562,158 @@ func (r *ownerPayoutRepository) CancelPayoutRequest(ctx context.Context, ownerUs
 		cur.Replayed = true
 		return cur, nil
 	}
-	if cur.Status != service.OwnerPayoutStatusQueued {
+	if !service.OwnerPayoutCancellable(cur.Status) {
 		return nil, service.ErrOwnerPayoutNotCancellable
 	}
+	if err := refundUnclaimedTx(ctx, tx, cur, nil); err != nil {
+		if errors.Is(err, errOwnerPayoutMoved) {
+			return nil, service.ErrOwnerPayoutNotCancellable
+		}
+		return nil, err
+	}
+	out, err := getOwnerPayoutRequestTx(ctx, tx, `r.id = $1`, requestID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// errOwnerPayoutMoved: the conditional update found the request no longer
+// in the status read (a concurrent claim or decision).
+var errOwnerPayoutMoved = errors.New("owner payout request moved on")
+
+// ownerPayoutRejection is the audit written with a rejection.
+type ownerPayoutRejection struct {
+	adminUserID int64
+	note        *string
+}
+
+// refundUnclaimedTx returns an unclaimed request's amount to the owner:
+// one payout_refund entry and the move to cancelled, in the caller's
+// transaction, which holds the owner's wallet lock and the request row
+// (lock order wallet → request, as every writer). The update is
+// conditional on the status the caller read (a concurrent claim makes it
+// affect no row: errOwnerPayoutMoved, the caller rolls back). reject != nil
+// writes the rejection audit with the same update (pending_approval only).
+// The refund semantics are exactly the owner cancel's for both; a frozen
+// network refuses both (ErrOwnerPayoutNetworkFrozen).
+func refundUnclaimedTx(ctx context.Context, tx *sql.Tx, cur *service.OwnerPayoutRequest, reject *ownerPayoutRejection) error {
+	if reject != nil && cur.Status != service.OwnerPayoutStatusPendingApproval {
+		return errOwnerPayoutMoved
+	}
 	var refundID int64
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		INSERT INTO owner_earning_entries (owner_user_id, kind, amount, reverses_entry_id)
 		SELECT p.owner_user_id, 'payout_refund', -p.amount, p.id
 		FROM owner_earning_entries p
 		WHERE p.id = $1 AND p.kind = 'payout' AND p.owner_user_id = $2
-		RETURNING id`, cur.PayoutEntryID, ownerUserID).Scan(&refundID)
+		RETURNING id`, cur.PayoutEntryID, cur.OwnerUserID).Scan(&refundID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w: refund of payout entry %d", errOwnerEarningGuard, cur.PayoutEntryID)
+		return fmt.Errorf("%w: refund of payout entry %d", errOwnerEarningGuard, cur.PayoutEntryID)
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	// The amount is counted on the effective quota day (the claimed day if
-	// the payer moved it, else the request day) until released; read it
-	// from the row this update locks.
-	var quotaDay string
-	var cents int64
-	err = tx.QueryRowContext(ctx, `
-		UPDATE owner_payout_requests
-		SET status = 'cancelled', refund_entry_id = $3, quota_state = 'released', cancelled_at = clock_timestamp()
-		WHERE id = $1 AND owner_user_id = $2 AND status = 'queued' AND quota_state <> 'released'
-		RETURNING COALESCE(claimed_quota_day, quota_day)::text, amount_cents`, requestID, ownerUserID, refundID).Scan(&quotaDay, &cents)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, service.ErrOwnerPayoutNotCancellable
+	var res sql.Result
+	if reject == nil {
+		res, err = tx.ExecContext(ctx, `
+			UPDATE owner_payout_requests SET status = 'cancelled', refund_entry_id = $3, cancelled_at = clock_timestamp()
+			WHERE id = $1 AND owner_user_id = $2 AND status = $4`, cur.ID, cur.OwnerUserID, refundID, cur.Status)
+	} else {
+		res, err = tx.ExecContext(ctx, `
+			UPDATE owner_payout_requests SET status = 'cancelled', refund_entry_id = $3, cancelled_at = clock_timestamp(),
+				approval_decision = 'rejected', decided_by_admin_id = $4, decided_at = clock_timestamp(), decision_note = $5
+			WHERE id = $1 AND owner_user_id = $2 AND status = 'pending_approval' AND approval_decision IS NULL`,
+			cur.ID, cur.OwnerUserID, refundID, reject.adminUserID, nullableStringPtr(reject.note))
 	}
 	if isConstraintError(err, "owner_payout_network_frozen") {
-		return nil, service.ErrOwnerPayoutNetworkFrozen
+		return service.ErrOwnerPayoutNetworkFrozen
 	}
 	if err != nil {
-		return nil, err
-	}
-	res, err := tx.ExecContext(ctx, `
-		UPDATE owner_payout_daily_quota SET committed_cents = committed_cents - $2, updated_at = clock_timestamp()
-		WHERE day = $1::date AND committed_cents >= $2`, quotaDay, cents)
-	if err != nil {
-		return nil, err
+		return err
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if n != 1 {
-		return nil, fmt.Errorf("owner payout %d: daily quota %s cannot release %d cents", requestID, quotaDay, cents)
+		return errOwnerPayoutMoved
 	}
-	out, err := getOwnerPayoutRequestTx(ctx, tx, `r.id = $1`, requestID)
+	return nil
+}
+
+// DecidePayoutRequest: the request's owner (immutable, read first) →
+// wallet lock → request row FOR UPDATE → decision, one transaction (the
+// lock order of a cancel). Approve: pending_approval → queued with the
+// audit. Reject: pending_approval → cancelled with the audit and the
+// owner-cancel refund. Repeating the decision stored on the row returns the
+// row as it is now (Replayed, whatever happened since: paid, cancelled by
+// the owner after an approval, ...); the opposite decision is
+// ErrOwnerPayoutDecisionConflict; no decision and not pending approval
+// (the owner cancelled it, or it never needed one) is
+// ErrOwnerPayoutNotPendingApproval. The refund block / manual refund
+// columns of migration 142 are never touched.
+func (r *ownerPayoutRepository) DecidePayoutRequest(ctx context.Context, in service.OwnerPayoutDecisionInput) (*service.OwnerPayoutRequest, error) {
+	if in.Decision != service.OwnerPayoutDecisionApproved && in.Decision != service.OwnerPayoutDecisionRejected || in.AdminUserID <= 0 {
+		return nil, service.ErrOwnerPayoutInvalidDecision
+	}
+	var ownerUserID int64
+	err := r.db.QueryRowContext(ctx, `SELECT owner_user_id FROM owner_payout_requests WHERE id = $1`, in.RequestID).Scan(&ownerUserID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrOwnerPayoutNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	tx, err := r.db.BeginTx(ctx, walletTxOptions)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := lockOwnerWalletsTx(ctx, tx, []int64{ownerUserID}); err != nil {
+		return nil, err
+	}
+	cur, err := getOwnerPayoutRequestTx(ctx, tx, `r.id = $1 FOR UPDATE OF r`, in.RequestID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrOwnerPayoutNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if cur.ApprovalDecision != nil {
+		if *cur.ApprovalDecision != in.Decision {
+			return nil, service.ErrOwnerPayoutDecisionConflict
+		}
+		cur.Replayed = true
+		return cur, nil
+	}
+	if cur.Status != service.OwnerPayoutStatusPendingApproval {
+		return nil, service.ErrOwnerPayoutNotPendingApproval
+	}
+	if in.Decision == service.OwnerPayoutDecisionApproved {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE owner_payout_requests SET status = 'queued', approval_decision = 'approved', decided_by_admin_id = $2,
+				decided_at = clock_timestamp(), decision_note = $3
+			WHERE id = $1 AND status = 'pending_approval' AND approval_decision IS NULL`,
+			cur.ID, in.AdminUserID, nullableStringPtr(in.Note))
+		if err != nil {
+			return nil, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return nil, err
+		} else if n != 1 {
+			return nil, service.ErrOwnerPayoutNotPendingApproval
+		}
+	} else if err := refundUnclaimedTx(ctx, tx, cur, &ownerPayoutRejection{adminUserID: in.AdminUserID, note: in.Note}); err != nil {
+		if errors.Is(err, errOwnerPayoutMoved) {
+			return nil, service.ErrOwnerPayoutNotPendingApproval
+		}
+		return nil, err
+	}
+	out, err := getOwnerPayoutRequestTx(ctx, tx, `r.id = $1`, cur.ID)
 	if err != nil {
 		return nil, err
 	}

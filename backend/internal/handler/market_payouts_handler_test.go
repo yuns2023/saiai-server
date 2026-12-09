@@ -110,8 +110,9 @@ func TestMarketPayoutsCreateClosedBySwitch(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	require.False(t, body.Data.RequestsOpen)
 	require.Equal(t, "10.00", body.Data.MinUSD)
-	require.Equal(t, "200.00", body.Data.MaxUSD)
-	require.Equal(t, "300.00", body.Data.DailyCapUSD)
+	require.NotContains(t, w.Body.String(), "max_usd", "no cap is ever shown to owners")
+	require.NotContains(t, w.Body.String(), "daily_cap_usd")
+	require.NotContains(t, w.Body.String(), "threshold")
 	require.Equal(t, []string{"solana-mainnet"}, body.Data.Networks, "Solana only")
 	require.Equal(t, []string{"USDT"}, body.Data.Assets, "USDT only")
 

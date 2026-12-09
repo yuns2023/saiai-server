@@ -22,6 +22,9 @@ const (
 	AlertReview    = "review"
 	AlertStuck     = "stuck"
 	AlertLowFunds  = "low_funds"
+	// AlertShortfall: a queued request is larger than the hot wallet's
+	// balance (scope = network/asset/#id).
+	AlertShortfall = "shortfall"
 	AlertDisabled  = "chain_disabled"
 	AlertFrozen    = "chain_frozen"
 	AlertError     = "payer_error"
@@ -83,15 +86,22 @@ func (n *Notifier) Alert(ctx context.Context, kind, scope, text string) {
 }
 
 func (n *Notifier) deliver(ctx context.Context, text string) {
+	if err := n.Deliver(ctx, text); err != nil {
+		n.logf("notify: send failed: %v", err)
+	}
+}
+
+// Deliver sends one message now, without dedupe, and reports the send
+// error (the caller keeps its own durable record). Without a sender the
+// log line is the delivery (nil).
+func (n *Notifier) Deliver(ctx context.Context, text string) error {
 	n.logf("notify: %s", text)
 	if n.sender == nil {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := n.sender.Send(ctx, text); err != nil {
-		n.logf("notify: send failed: %v", err)
-	}
+	return n.sender.Send(ctx, text)
 }
 
 // ShortAddress renders head…tail of an address.

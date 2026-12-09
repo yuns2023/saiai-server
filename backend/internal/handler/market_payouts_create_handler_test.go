@@ -223,28 +223,39 @@ func serve(r *gin.Engine, method, path, body string) *httptest.ResponseRecorder 
 	return w
 }
 
-func storedPayout(claimed *string) service.OwnerPayoutRequest {
-	return service.OwnerPayoutRequest{ID: 5, OwnerUserID: 7, RequestID: payoutTestRequestID, Network: "arbitrum-one", Asset: "USDC",
-		Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", AmountCents: 1250, Status: service.OwnerPayoutStatusQueued,
-		DestinationID: 41, QuotaDay: "2026-12-05", ClaimedQuotaDay: claimed}
+func storedPayout(status string) service.OwnerPayoutRequest {
+	threshold, note, admin := "200.00", "checked", int64(3)
+	r := service.OwnerPayoutRequest{ID: 5, OwnerUserID: 7, RequestID: payoutTestRequestID, Network: "arbitrum-one", Asset: "USDC",
+		Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", AmountCents: 25000, Status: status,
+		DestinationID: 41, ApprovalThresholdAtCreate: &threshold}
+	if status != service.OwnerPayoutStatusPendingApproval {
+		approved := service.OwnerPayoutDecisionApproved
+		r.ApprovalDecision, r.DecisionNote, r.DecidedByAdminID, r.DecidedByAdminEmail = &approved, &note, &admin, "admin@example.com"
+	}
+	return r
 }
 
-// requireDays checks the raw JSON of one owner request view.
-func requireDays(t *testing.T, raw json.RawMessage, quota, claimed any) {
+// requireOwnerView checks the raw JSON of one owner request view: the
+// projected status, can_cancel, and nothing about quotas or the approval.
+func requireOwnerView(t *testing.T, raw json.RawMessage, status string, canCancel bool) {
 	t.Helper()
 	var m map[string]any
 	require.NoError(t, json.Unmarshal(raw, &m))
-	require.Contains(t, m, "quota_day")
-	require.Contains(t, m, "claimed_quota_day")
-	require.Equal(t, quota, m["quota_day"])
-	require.Equal(t, claimed, m["claimed_quota_day"])
+	require.Equal(t, status, m["status"])
+	require.Equal(t, canCancel, m["can_cancel"])
+	for k := range m {
+		for _, leak := range []string{"quota", "threshold", "approv", "decision", "decided", "note", "admin"} {
+			require.NotContains(t, k, leak)
+		}
+	}
+	require.NotContains(t, string(raw), "200.00")
+	require.NotContains(t, string(raw), "checked")
 }
 
 func TestMarketPayoutsCreateGateOpen(t *testing.T) {
 	offerArbitrumForTest(t)
-	day := "2026-12-06"
 	repo := &createRepo{dest: &service.OwnerPayoutDestination{ID: 41, Network: "arbitrum-one", Asset: "USDT", Address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"},
-		stored: storedPayout(&day)}
+		stored: storedPayout(service.OwnerPayoutStatusPendingApproval)}
 	r := newOpenPayoutsRouter(t, repo, true)
 
 	w := serve(r, http.MethodPost, "/hosted/payouts", jsonBody(t, validPayoutBody()))
@@ -256,7 +267,7 @@ func TestMarketPayoutsCreateGateOpen(t *testing.T) {
 		Data json.RawMessage `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	requireDays(t, body.Data, "2026-12-05", "2026-12-06")
+	requireOwnerView(t, body.Data, service.OwnerPayoutViewStatusProcessing, true)
 	var created map[string]any
 	require.NoError(t, json.Unmarshal(body.Data, &created))
 	require.Equal(t, "USDT", created["asset"])
@@ -283,7 +294,7 @@ func TestMarketPayoutsCreateGateOpen(t *testing.T) {
 // Closed (admin switch off): even a perfect body is answered NOT_AVAILABLE
 // and never parsed or passed on.
 func TestMarketPayoutsCreateClosedBeforeBody(t *testing.T) {
-	repo := &createRepo{dest: &service.OwnerPayoutDestination{ID: 41, Network: "arbitrum-one", Asset: "USDT"}, stored: storedPayout(nil)}
+	repo := &createRepo{dest: &service.OwnerPayoutDestination{ID: 41, Network: "arbitrum-one", Asset: "USDT"}, stored: storedPayout(service.OwnerPayoutStatusQueued)}
 	r := newOpenPayoutsRouter(t, repo, false)
 	for _, body := range []string{jsonBody(t, validPayoutBody()), `{"memo":1}`, ``} {
 		w := serve(r, http.MethodPost, "/hosted/payouts", body)
@@ -301,16 +312,21 @@ func TestMarketPayoutsCreateClosedBeforeBody(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, w.Code)
 }
 
-// Every handler that serializes the owner request view carries the days
-// (null when absent).
-func TestMarketPayoutsRequestViewDaysInJSON(t *testing.T) {
-	for _, claimed := range []*string{nil, ptrStr("2026-12-06")} {
-		repo := &createRepo{stored: storedPayout(claimed)}
+// Every handler that serializes the owner request view projects it the
+// same way (pending approval = processing and cancellable) and carries no
+// quota or approval field; the config carries the minimum only.
+func TestMarketPayoutsRequestViewInJSON(t *testing.T) {
+	for _, c := range []struct {
+		stored    string
+		status    string
+		canCancel bool
+	}{
+		{service.OwnerPayoutStatusPendingApproval, service.OwnerPayoutViewStatusProcessing, true},
+		{service.OwnerPayoutStatusQueued, service.OwnerPayoutStatusQueued, true},
+		{service.OwnerPayoutStatusSigned, service.OwnerPayoutStatusSigned, false},
+	} {
+		repo := &createRepo{stored: storedPayout(c.stored)}
 		r := newOpenPayoutsRouter(t, repo, false)
-		var want any
-		if claimed != nil {
-			want = *claimed
-		}
 
 		w := serve(r, http.MethodGet, "/hosted/payouts", "")
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -321,7 +337,7 @@ func TestMarketPayoutsRequestViewDaysInJSON(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
 		require.Len(t, page.Data.Items, 1)
-		requireDays(t, page.Data.Items[0], "2026-12-05", want)
+		requireOwnerView(t, page.Data.Items[0], c.status, c.canCancel)
 
 		w = serve(r, http.MethodPost, "/hosted/payouts/5/cancel", "")
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -329,15 +345,14 @@ func TestMarketPayoutsRequestViewDaysInJSON(t *testing.T) {
 			Data json.RawMessage `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &one))
-		requireDays(t, one.Data, "2026-12-05", want)
+		requireOwnerView(t, one.Data, c.status, c.canCancel)
 	}
-	// A stored row without a quota day: null, never "".
-	stored := storedPayout(nil)
-	stored.QuotaDay = ""
-	r := newOpenPayoutsRouter(t, &createRepo{stored: stored}, false)
-	w := serve(r, http.MethodGet, "/hosted/payouts", "")
-	require.Contains(t, w.Body.String(), `"quota_day":null`)
-	require.Contains(t, w.Body.String(), `"claimed_quota_day":null`)
+	w := serve(newOpenPayoutsRouter(t, &createRepo{}, true), http.MethodGet, "/hosted/payouts/config", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	for _, gone := range []string{"max_usd", "daily_cap_usd", "threshold", "approval"} {
+		require.NotContains(t, w.Body.String(), gone)
+	}
+	require.Contains(t, w.Body.String(), `"min_usd":"10.00"`)
 }
 
 func ptrStr(v string) *string { return &v }

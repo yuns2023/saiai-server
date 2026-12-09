@@ -52,11 +52,6 @@ type Config struct {
 	// Rebroadcast interval of a not-final attempt.
 	EVMRebroadcast    time.Duration // default 60s
 	SolanaRebroadcast time.Duration // default 10s
-	// Payer-side ceilings (from the payer's own configuration, never the
-	// database): one payout and the site-wide UTC day, in cents. Database
-	// settings can only tighten them. Defaults $200 / $300.
-	HardMaxCents   int64
-	HardDailyCents int64
 	// SolanaHoldBlocks: after start, Solana signing waits until the
 	// finalized block height has advanced this far past the height seen at
 	// start, so every blockhash a previous run could have signed with has
@@ -90,12 +85,6 @@ func (c *Config) defaults() {
 	}
 	if c.SolanaRebroadcast <= 0 {
 		c.SolanaRebroadcast = 10 * time.Second
-	}
-	if c.HardMaxCents <= 0 {
-		c.HardMaxCents = 20000
-	}
-	if c.HardDailyCents <= 0 {
-		c.HardDailyCents = 30000
 	}
 	if c.SolanaHoldBlocks == 0 {
 		c.SolanaHoldBlocks = 300
@@ -235,6 +224,7 @@ func (e *Engine) safeStep(ctx context.Context) {
 // Step runs one round: notifications, then every network.
 func (e *Engine) Step(ctx context.Context) {
 	e.notifyNew(ctx)
+	e.notifyPendingApprovals(ctx)
 	for _, ns := range e.nets {
 		if err := e.stepNetwork(ctx, ns); err != nil {
 			e.logf("payer %s: %v", ns.name, err)
@@ -261,7 +251,43 @@ func (e *Engine) notifyNew(ctx context.Context) {
 	}
 	for _, q := range list {
 		e.lastSeenID = q.ID
+		if q.Status == StatusPendingApproval || (q.ThresholdCents >= 0 && q.AmountCents > q.ThresholdCents) {
+			// Created above its approval threshold: announced (durably) by
+			// notifyPendingApprovals, never here, whatever it is now.
+			continue
+		}
 		e.notifier.Event(ctx, NoticeQueued, q.ID, "New payout request "+RequestLine(q.ID, q.Network, q.Asset, q.AmountCents, q.Address))
+	}
+}
+
+// pendingNoticeBatch bounds one round's pending-approval notices.
+const pendingNoticeBatch = 20
+
+// notifyPendingApprovals tells the operator about every request waiting
+// for approval whose notice was not delivered yet, and marks it delivered
+// only after the send succeeded (at least once: a crash between the send
+// and the mark repeats the message, a failed send is retried next round).
+// Without a configured sender the log line counts as delivered.
+func (e *Engine) notifyPendingApprovals(ctx context.Context) {
+	if !e.alive() {
+		return
+	}
+	list, err := e.store.PendingApprovalsToNotify(ctx, pendingNoticeBatch)
+	if err != nil {
+		e.logf("payer: pending approvals read failed: %v", err)
+		return
+	}
+	for _, q := range list {
+		text := fmt.Sprintf("Payout waiting for approval %s (above the %s review threshold); approve or reject it in the admin backend (提现管理)",
+			RequestLine(q.ID, q.Network, q.Asset, q.AmountCents, q.Address), FormatCents(q.ThresholdCents))
+		if err := e.notifier.Deliver(ctx, text); err != nil {
+			e.logf("payer: pending approval notice of #%d not delivered (retried next round): %v", q.ID, err)
+			return
+		}
+		if _, err := e.store.MarkApprovalNotified(ctx, q.ID); err != nil {
+			e.logf("payer: pending approval notice of #%d sent but not recorded (it will be sent again): %v", q.ID, err)
+			return
+		}
 	}
 }
 
@@ -772,43 +798,24 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 		e.freeze(ctx, ns, code, reason, evmSenderOf(key))
 		return nil
 	}
-	cands, err := e.store.QueuedCandidates(ctx, ns.name, 100)
-	if err != nil {
-		return err
-	}
-	for _, c := range cands {
-		pre, err := ns.Chain.Preflight(ctx, c, key)
-		if pre != nil {
-			e.lowFunds(ctx, ns, c.Asset, pre.TokenBalance, "", pre.NativeBalance)
-		}
-		if nr, isNR := AsNotReady(err); isNR {
-			_ = e.store.SetQueuedReason(ctx, c.ID, nr.Reason)
-			if nr.Global {
-				return nil
-			}
-			continue
-		}
+	// Every queued request, oldest first, page by page: one the hot wallet
+	// cannot pay yet (alerted with the gap) is skipped, never blocking the
+	// ones behind it. The first claim ends the round (one in flight per
+	// network).
+	after := int64(0)
+	for scanned := 0; scanned < maxQueuedScan; {
+		cands, err := e.store.QueuedCandidatesAfter(ctx, ns.name, after, queuedPage)
 		if err != nil {
 			return err
 		}
-		req, intent, err := e.store.Claim(ctx, ClaimInput{Request: c, Key: key, HotTokenAccount: pre.SourceTokenAcct,
-			NonceLatest: pre.NonceLatest, NoncePending: pre.NoncePending, NonceFinalized: pre.NonceFinalized,
-			HardMaxCents: e.cfg.HardMaxCents, HardDailyCents: e.cfg.HardDailyCents})
-		var nm *ErrNonceMismatch
-		switch {
-		case err == nil:
-		case errors.As(err, &nm):
-			if nm.ChainAhead {
-				e.freeze(ctx, ns, FreezeNonceUnknown, nm.Error(), key.Address)
-				return nil
+		for _, c := range cands {
+			after = c.ID
+			scanned++
+			pre, err := ns.Chain.Preflight(ctx, c, key)
+			if pre != nil {
+				e.lowFunds(ctx, ns, c.Asset, pre.TokenBalance, "", pre.NativeBalance)
+				e.shortfall(ctx, ns, c, pre.TokenBalance)
 			}
-			return err
-		case errors.Is(err, ErrDailyCap):
-			_ = e.store.SetQueuedReason(ctx, c.ID, "the site-wide daily payout cap (UTC day) is reached; waits for the next UTC day")
-			return nil
-		case errors.Is(err, ErrBusy), errors.Is(err, ErrGateClosed):
-			return nil
-		default:
 			if nr, isNR := AsNotReady(err); isNR {
 				_ = e.store.SetQueuedReason(ctx, c.ID, nr.Reason)
 				if nr.Global {
@@ -816,14 +823,71 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 				}
 				continue
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			req, intent, err := e.store.Claim(ctx, ClaimInput{Request: c, Key: key, HotTokenAccount: pre.SourceTokenAcct,
+				NonceLatest: pre.NonceLatest, NoncePending: pre.NoncePending, NonceFinalized: pre.NonceFinalized})
+			var nm *ErrNonceMismatch
+			switch {
+			case err == nil:
+			case errors.As(err, &nm):
+				if nm.ChainAhead {
+					e.freeze(ctx, ns, FreezeNonceUnknown, nm.Error(), key.Address)
+					return nil
+				}
+				return err
+			case errors.Is(err, ErrBusy), errors.Is(err, ErrGateClosed):
+				return nil
+			default:
+				if nr, isNR := AsNotReady(err); isNR {
+					_ = e.store.SetQueuedReason(ctx, c.ID, nr.Reason)
+					if nr.Global {
+						return nil
+					}
+					continue
+				}
+				return err
+			}
+			if e.hookAfterClaim != nil {
+				e.hookAfterClaim()
+			}
+			return e.signAndPersist(ctx, ns, key, req, intent)
 		}
-		if e.hookAfterClaim != nil {
-			e.hookAfterClaim()
+		if len(cands) < queuedPage {
+			return nil
 		}
-		return e.signAndPersist(ctx, ns, key, req, intent)
 	}
 	return nil
+}
+
+// queuedPage / maxQueuedScan: candidates read per page, and at most per
+// round (each one costs a chain preflight).
+const (
+	queuedPage    = 100
+	maxQueuedScan = 1000
+)
+
+// shortfall alerts when a queued request is larger than the hot wallet's
+// balance of its asset (it waits for a top-up), once per AlertInterval per
+// request and asset. An unknown balance never alerts.
+func (e *Engine) shortfall(ctx context.Context, ns *netState, r Request, token *big.Int) {
+	if token == nil || r.AmountUnits <= 0 {
+		return
+	}
+	need := big.NewInt(r.AmountUnits)
+	if token.Cmp(need) >= 0 {
+		return
+	}
+	dec := 6
+	if a, ok := assetOf(r.Network, r.Asset); ok {
+		dec = int(a.Decimals)
+	}
+	gap := new(big.Int).Sub(need, token)
+	e.notifier.Alert(ctx, AlertShortfall, fmt.Sprintf("%s/%s/#%d", ns.name, r.Asset, r.ID),
+		fmt.Sprintf("Payout %s waits: the hot wallet holds %s %s, %s short; top up the hot wallet on %s",
+			RequestLine(r.ID, r.Network, r.Asset, r.AmountCents, r.Address), r.Asset, FormatUnits(token, dec, 2),
+			FormatUnits(gap, dec, 2), ns.name))
 }
 
 func (e *Engine) voidClaim(ctx context.Context, req *Request, reason string) {
@@ -907,7 +971,7 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 	defer func() { wipe(raw) }()
 	att, err := e.store.PersistSigned(ctx, PersistInput{Request: *req, Intent: *intent, Key: key, Sign: sign,
 		Blockhash: plan.Blockhash, LastValidBlockHeight: plan.LastValidBlockHeight, ContextSlot: plan.ContextSlot,
-		DailyGasBudget: ns.dailyGasBudget(), MaxDailyAttempts: ns.MaxDailyAttempts, HardDailyCents: e.cfg.HardDailyCents})
+		DailyGasBudget: ns.dailyGasBudget(), MaxDailyAttempts: ns.MaxDailyAttempts})
 	if err == nil && e.hookAfterPersist != nil {
 		err = e.hookAfterPersist()
 	}
@@ -939,11 +1003,9 @@ func (e *Engine) signAndPersist(ctx context.Context, ns *netState, key PayerKey,
 				reason = "payouts were paused before signing; claim released"
 			case errors.Is(err, ErrGasBudget):
 				reason = "the network's daily gas budget is used up; claim released"
-			case errors.Is(err, ErrDailyCap):
-				reason = "the payer's daily payout ceiling is reached; waits for the next UTC day"
 			}
 			e.voidClaim(ctx, req, reason)
-			if errors.Is(err, ErrGateClosed) || errors.Is(err, ErrBusy) || errors.Is(err, ErrGasBudget) || errors.Is(err, ErrDailyCap) {
+			if errors.Is(err, ErrGateClosed) || errors.Is(err, ErrBusy) || errors.Is(err, ErrGasBudget) {
 				return nil
 			}
 			return fmt.Errorf("persist #%d: %w", req.ID, err)
@@ -966,7 +1028,7 @@ func wipe(b []byte) {
 
 func (e *Engine) buildPlan(ctx context.Context, ns *netState, key PayerKey, req *Request, intent *Intent, pre *Preflight) (TxPlan, error) {
 	if req.AmountUnits <= 0 || req.PayerAddress != key.Address || intent.Sender != key.Address ||
-		req.AmountCents > e.cfg.HardMaxCents || req.AmountUnits != req.AmountCents*10000 {
+		req.AmountUnits != req.AmountCents*10000 {
 		return TxPlan{}, errors.New("payout: plan precondition failed")
 	}
 	if asset, ok := assetOf(req.Network, req.Asset); !ok || asset.Contract != req.AssetContract {

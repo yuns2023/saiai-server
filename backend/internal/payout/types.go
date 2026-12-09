@@ -17,8 +17,11 @@
 // control flow.
 //
 // Lock order (shared with BE-1): owner_earning_wallets → request →
-// intent → chain state → payer key → nonce allocator (evm_senders) →
-// quota days (ascending date). The admin switch is read from the
+// intent → chain state → payer key → nonce allocator (evm_senders). The
+// daily quota is retired (migration 145): no principal cap, the hot wallet
+// balance is the ceiling; requests above the approval threshold reach the
+// payer only after an administrator approved them (pending_approval →
+// queued). The admin switch is read from the
 // payouts_enabled mirror on the chain state row; the settings row is only
 // share-locked when the payer creates a chain state row (settings → chain
 // state, the same order as the switch itself).
@@ -41,16 +44,18 @@ const (
 	ArbitrumChainID = 42161
 )
 
-// Request statuses.
+// Request statuses. StatusPendingApproval: waits for an administrator
+// (migration 145); never claimed, never in flight.
 const (
-	StatusQueued     = "queued"
-	StatusReserved   = "reserved"
-	StatusSigned     = "signed"
-	StatusConfirming = "confirming"
-	StatusReview     = "review"
-	StatusPaid       = "paid"
-	StatusRefunded   = "refunded"
-	StatusCancelled  = "cancelled"
+	StatusPendingApproval = "pending_approval"
+	StatusQueued          = "queued"
+	StatusReserved        = "reserved"
+	StatusSigned          = "signed"
+	StatusConfirming      = "confirming"
+	StatusReview          = "review"
+	StatusPaid            = "paid"
+	StatusRefunded        = "refunded"
+	StatusCancelled       = "cancelled"
 )
 
 // Attempt states.
@@ -65,38 +70,35 @@ const (
 	AttemptAbsentProven = "absent_proven"
 )
 
-// Setting keys read by the payer (defaults mirror service.ParseOwnerPayoutSettings).
+// Setting keys read by the payer (the master switch only; there is no
+// principal cap since migration 145).
 const (
-	SettingEnabled     = "owner_payout_enabled"
-	SettingDailyCapUSD = "owner_payout_daily_cap_usd"
+	SettingEnabled = "owner_payout_enabled"
 )
 
 // Request is the payer's view of one owner_payout_requests row.
 type Request struct {
-	ID              int64
-	OwnerUserID     int64
-	DestinationID   int64
-	Network         string
-	Asset           string
-	AssetContract   string
-	Address         string
-	TokenAccount    string // Solana only
-	AmountCents     int64
-	AmountUnits     int64
-	Status          string
-	IntentVersion   int
-	ClaimVersion    int64
-	PayerAddress    string
-	KeyVersion      int
-	QuotaDay        string
-	QuotaState      string
-	ClaimedQuotaDay string
-	StatusReason    string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	ReservedAt      *time.Time
-	SignedAt        *time.Time
-	ReviewAt        *time.Time
+	ID            int64
+	OwnerUserID   int64
+	DestinationID int64
+	Network       string
+	Asset         string
+	AssetContract string
+	Address       string
+	TokenAccount  string // Solana only
+	AmountCents   int64
+	AmountUnits   int64
+	Status        string
+	IntentVersion int
+	ClaimVersion  int64
+	PayerAddress  string
+	KeyVersion    int
+	StatusReason  string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	ReservedAt    *time.Time
+	SignedAt      *time.Time
+	ReviewAt      *time.Time
 	// AutoRefundBlocked: the permanent "no automatic refund" marker
 	// (migration 142) is set.
 	AutoRefundBlocked bool

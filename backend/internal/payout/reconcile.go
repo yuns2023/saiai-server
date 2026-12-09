@@ -74,12 +74,7 @@ func (r *Reconcile) dbChecks(ctx context.Context, bad func(string, ...any)) erro
 		name string
 		sql  string
 	}{
-		{"quota day committed_cents differs from its requests", `
-			WITH s AS (SELECT COALESCE(claimed_quota_day, quota_day) AS day, SUM(amount_cents) AS cents
-				FROM owner_payout_requests WHERE quota_state <> 'released' GROUP BY 1)
-			SELECT COALESCE(q.day, s.day)::text || ' ledger=' || COALESCE(q.committed_cents, 0) || ' requests=' || COALESCE(s.cents, 0)
-			FROM owner_payout_daily_quota q FULL JOIN s ON s.day = q.day
-			WHERE COALESCE(q.committed_cents, 0) <> COALESCE(s.cents, 0)`},
+		// (The daily quota is retired since migration 145: no quota check.)
 		{"request payout entry differs", `
 			SELECT '#' || r.id FROM owner_payout_requests r LEFT JOIN owner_earning_entries e ON e.id = r.payout_entry_id
 			WHERE e.id IS NULL OR e.kind <> 'payout' OR e.owner_user_id <> r.owner_user_id OR e.amount <> -r.amount`},

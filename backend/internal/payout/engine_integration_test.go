@@ -93,7 +93,6 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(func() { resetDB(t) })
 	f := &fixture{t: t, ctx: context.Background(), store: payout.NewStore(testDB)}
 	f.setting(payout.SettingEnabled, "true")
-	f.setting(payout.SettingDailyCapUSD, "100000")
 	f.exec(`INSERT INTO owner_payout_payer_keys (network, key_version, public_key) VALUES ('arbitrum-one', 1, $1), ('solana-mainnet', 1, $2)`, evmPayer, solPayer)
 	f.exec(`INSERT INTO owner_payout_chain_state (network, payouts_enabled) VALUES ('arbitrum-one', TRUE), ('solana-mainnet', TRUE)`)
 	f.exec(`INSERT INTO owner_payout_evm_senders (chain_id, sender, next_nonce) VALUES (42161, $1, 7)`, evmPayer)
@@ -129,9 +128,30 @@ func (f *fixture) setting(k, v string) {
 }
 
 // request inserts a queued request (owner, usable destination, payout
-// entry, quota) with triggers bypassed, as BE-1 would have created it;
-// createdAgo shifts its creation (and quota day) into the past.
+// entry; no quota since migration 145, a threshold snapshot far above it)
+// with triggers bypassed, as the server would have created it; createdAgo
+// shifts its creation into the past.
 func (f *fixture) request(network string, cents int64, createdAgo time.Duration) int64 {
+	f.t.Helper()
+	return f.requestAs(network, cents, createdAgo, payout.StatusQueued, 100000000)
+}
+
+// pending inserts a request waiting for approval (above a $200 snapshot).
+func (f *fixture) pending(network string, cents int64) int64 {
+	f.t.Helper()
+	require.Greater(f.t, cents, int64(20000))
+	return f.requestAs(network, cents, 0, payout.StatusPendingApproval, 20000)
+}
+
+// approve is an administrator's approval (pending_approval → queued with
+// the audit), as the server writes it.
+func (f *fixture) approve(id int64) {
+	f.t.Helper()
+	f.exec(`UPDATE owner_payout_requests SET status = 'queued', approval_decision = 'approved', decided_by_admin_id = 1,
+		decided_at = clock_timestamp() WHERE id = $1 AND status = 'pending_approval'`, id)
+}
+
+func (f *fixture) requestAs(network string, cents int64, createdAgo time.Duration, status string, thresholdCents int64) int64 {
 	f.t.Helper()
 	tx, err := testDB.BeginTx(f.ctx, nil)
 	require.NoError(f.t, err)
@@ -154,15 +174,12 @@ func (f *fixture) request(network string, cents int64, createdAgo time.Duration)
 		uid, amount).Scan(&entryID))
 	var id int64
 	require.NoError(f.t, tx.QueryRowContext(f.ctx, `INSERT INTO owner_payout_requests (owner_user_id, request_id, requested_amount, destination_id, network, asset,
-			asset_contract, address, token_account, amount_cents, amount_units, amount, quota_day, payout_entry_id, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, 'USDC', $6, $7, $8, $9, $13, $10::numeric,
-			((clock_timestamp() - $11::interval) AT TIME ZONE 'UTC')::date, $12, clock_timestamp() - $11::interval, clock_timestamp() - $11::interval)
+			asset_contract, address, token_account, amount_cents, amount_units, amount, status, approval_threshold_cents_at_create,
+			payout_entry_id, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, 'USDC', $6, $7, $8, $9, $13, $10::numeric, $14, $15,
+			$12, clock_timestamp() - $11::interval, clock_timestamp() - $11::interval)
 		RETURNING id`, uid, uuid.NewString(), fmt.Sprint(cents), destID, network, contract, addr, tokenAcct, cents, amount,
-		fmt.Sprintf("%d seconds", int64(createdAgo.Seconds())), entryID, cents*10000).Scan(&id))
-	_, err = tx.ExecContext(f.ctx, `INSERT INTO owner_payout_daily_quota (day, committed_cents)
-		SELECT quota_day, amount_cents FROM owner_payout_requests WHERE id = $1
-		ON CONFLICT (day) DO UPDATE SET committed_cents = owner_payout_daily_quota.committed_cents + EXCLUDED.committed_cents`, id)
-	require.NoError(f.t, err)
+		fmt.Sprintf("%d seconds", int64(createdAgo.Seconds())), entryID, cents*10000, status, thresholdCents).Scan(&id))
 	require.NoError(f.t, tx.Commit())
 	return id
 }
@@ -221,6 +238,9 @@ type fakeChain struct {
 	observed     []string
 	extraSeen    []string               // signatures the scan "matched to the ledger" in addition
 	balances     *payout.WalletBalances // nil: the idle check reads zeros
+	// tokenBalance: the hot wallet's token units seen by Preflight (nil =
+	// plenty); a request above it waits (NotReady), as the real chains do.
+	tokenBalance *big.Int
 	balanceCalls int
 	balanceGate  chan struct{} // non-nil: Balances blocks until it is closed
 }
@@ -288,6 +308,12 @@ func (c *fakeChain) Preflight(_ context.Context, req payout.Request, _ payout.Pa
 	n := c.preCalls
 	c.mu.Unlock()
 	pre := &payout.Preflight{TokenBalance: big.NewInt(1e12), NativeBalance: big.NewInt(1e18)}
+	if c.tokenBalance != nil {
+		pre.TokenBalance = new(big.Int).Set(c.tokenBalance)
+		if big.NewInt(req.AmountUnits).Cmp(c.tokenBalance) > 0 {
+			return pre, &payout.NotReady{Reason: "hot wallet " + req.Asset + " balance is below the payout amount; waiting for a manual top-up"}
+		}
+	}
 	if c.preflightErr != nil {
 		if err := c.preflightErr(n); err != nil {
 			return pre, err
@@ -431,7 +457,6 @@ func TestEngineEVMHappyPath(t *testing.T) {
 	e.Step(f.ctx) // recovery + claim + sign + persist + first broadcast
 	r := f.req(id)
 	require.Equal(t, payout.StatusConfirming, r.Status)
-	require.Equal(t, "claimed", r.QuotaState)
 	atts := f.attempts(id)
 	require.Len(t, atts, 1)
 	require.Equal(t, payout.AttemptBroadcast, atts[0].State)
@@ -584,8 +609,7 @@ func TestStoreTwoPayersRaceExactlyOneSigns(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			r, i, err := f.store.Claim(f.ctx, payout.ClaimInput{Request: queued, Key: key, NonceLatest: 7, NoncePending: 7, NonceFinalized: 7,
-				HardMaxCents: 20000, HardDailyCents: 30000})
+			r, i, err := f.store.Claim(f.ctx, payout.ClaimInput{Request: queued, Key: key, NonceLatest: 7, NoncePending: 7, NonceFinalized: 7})
 			results <- res{r, i, err}
 		}()
 	}
@@ -734,7 +758,7 @@ func TestEngineSolanaExpiredUnknownStaysReview(t *testing.T) {
 	e.Step(f.ctx)
 	r := f.req(id)
 	require.Equal(t, payout.StatusReview, r.Status)
-	require.Equal(t, "claimed", r.QuotaState, "money and quota stay held")
+	require.Zero(t, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`), "the money stays held")
 	atts := f.attempts(id)
 	require.Equal(t, payout.AttemptExpired, atts[0].State)
 	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`))
@@ -809,12 +833,16 @@ func TestEngineFinalFailedRefundsOnlyWhenProven(t *testing.T) {
 	e.Step(f.ctx)
 	r := f.req(id)
 	require.Equal(t, payout.StatusRefunded, r.Status)
-	require.Equal(t, "released", r.QuotaState)
 	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_earning_entries e JOIN owner_payout_requests r ON r.refund_entry_id = e.id
 		WHERE r.id = $1 AND e.kind = 'payout_refund' AND e.amount = 25.00`, id))
 	require.Equal(t, payout.AttemptFailed, f.attempts(id)[0].State)
-	require.Equal(t, 0, f.count(`SELECT COALESCE(sum(committed_cents), 0) FROM owner_payout_daily_quota`))
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`), "refunded once")
 	require.Equal(t, 1, s.count())
+	// Later rounds never refund it again.
+	e.Step(f.ctx)
+	e.Step(f.ctx)
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`))
+	require.Equal(t, payout.StatusRefunded, f.req(id).Status)
 }
 
 func TestEngineAnomalousSuccessGoesToReview(t *testing.T) {
@@ -848,27 +876,19 @@ func TestEngineVerificationFailureDiscardsSignature(t *testing.T) {
 	require.Empty(t, c.sent())
 }
 
-func TestEngineDailyCapAndGasBudget(t *testing.T) {
-	// Created yesterday, claimed today with the cap already used: waits.
+func TestEngineNoPrincipalCapButGasBudget(t *testing.T) {
+	// Created yesterday, claimed today, with a former cap setting and quota
+	// row that would have refused it: no principal cap any more.
 	f := newFixture(t)
-	f.setting(payout.SettingDailyCapUSD, "20")
+	f.setting("owner_payout_daily_cap_usd", "20")
+	f.setting("owner_payout_max_usd", "10")
 	f.exec(`INSERT INTO owner_payout_daily_quota (day, committed_cents) VALUES ((clock_timestamp() AT TIME ZONE 'UTC')::date, 1000)`)
 	id := f.request(payout.NetworkArbitrum, 1500, 26*time.Hour)
 	c := newFakeChain(payout.NetworkArbitrum)
 	engineFor(f, c, evmSigner(), nil).Step(f.ctx)
 	r := f.req(id)
-	require.Equal(t, payout.StatusQueued, r.Status)
-	require.Contains(t, r.StatusReason, "daily payout cap")
-	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_payout_intents`))
-
-	// Room today: the amount moves from the request day to today.
-	f.setting(payout.SettingDailyCapUSD, "100")
-	engineFor(f, c, evmSigner(), nil).Step(f.ctx)
-	r = f.req(id)
 	require.Equal(t, payout.StatusConfirming, r.Status)
-	require.NotEqual(t, r.QuotaDay, r.ClaimedQuotaDay)
-	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_daily_quota WHERE day = $1::date AND committed_cents = 0`, r.QuotaDay))
-	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_daily_quota WHERE day = $1::date AND committed_cents = 2500`, r.ClaimedQuotaDay))
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_daily_quota WHERE committed_cents = 1000`), "the retired quota table is not written")
 
 	// Gas budget: one attempt per day allowed and already used.
 	f2 := newFixture(t)
@@ -961,15 +981,16 @@ func TestReconcileDBChecks(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, n, "%v", lines)
 
-	// Break the quota invariant and the chain view: two mismatches.
-	f.exec(`UPDATE owner_payout_daily_quota SET committed_cents = committed_cents + 1`)
+	// The retired quota table is no longer checked (a stray row is not a
+	// mismatch); breaking the chain view is one.
+	f.exec(`INSERT INTO owner_payout_daily_quota (day, committed_cents) VALUES ('2026-01-01', 12345)`)
 	c.outcome = func(payout.Attempt) (payout.Outcome, error) {
 		return payout.Outcome{Kind: payout.OutcomeFinalFailed, Fee: big.NewInt(1)}, nil
 	}
 	lines = nil
 	n, err = rec.Run(f.ctx)
 	require.NoError(t, err)
-	require.Equal(t, 2, n, "%v", lines)
+	require.Equal(t, 1, n, "%v", lines)
 }
 
 func TestEnginePausedSignedAttemptIsTrackedNotBroadcast(t *testing.T) {
@@ -1063,34 +1084,34 @@ func TestEngineFrozenNetworkKeepsStaleClaim(t *testing.T) {
 	require.Equal(t, payout.StatusReserved, f.req(id).Status, "a frozen network never releases a claim back to cancellable")
 }
 
-func TestEngineHardCeilings(t *testing.T) {
+// No principal ceiling in the payer any more (2026-12-09): one payout above
+// the old $200 single ceiling and a UTC day above the old $300 total are
+// paid with the mock chain, including a request created on the previous
+// UTC day.
+func TestEngineNoCeilings(t *testing.T) {
 	f := newFixture(t)
-	f.setting(payout.SettingDailyCapUSD, "100000")
-	id := f.request(payout.NetworkArbitrum, 20001, 0)
+	big1 := f.request(payout.NetworkArbitrum, 20001, 26*time.Hour) // $200.01, created yesterday (UTC)
 	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
-	engineFor(f, c, s, nil).Step(f.ctx)
-	r := f.req(id)
-	require.Equal(t, payout.StatusQueued, r.Status)
-	require.Contains(t, r.StatusReason, "ceiling")
-	require.Equal(t, 0, s.count())
+	e := engineFor(f, c, s, nil)
+	e.Step(f.ctx)
+	c.outcome = exact(1)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(big1).Status)
 
-	f2 := newFixture(t)
-	f2.setting(payout.SettingDailyCapUSD, "100000")
-	ids := []int64{f2.request(payout.NetworkArbitrum, 20000, 0)}
-	c2 := newFakeChain(payout.NetworkArbitrum)
-	e2 := engineFor(f2, c2, evmSigner(), nil)
-	e2.Step(f2.ctx)
-	c2.outcome = exact(1)
-	e2.Step(f2.ctx)
-	require.Equal(t, payout.StatusPaid, f2.req(ids[0]).Status)
-	id2 := f2.request(payout.NetworkSolana, 15000, 0) // 200 + 150 > 300 today
-	sc := newFakeChain(payout.NetworkSolana)
-	ss := solSigner()
-	engineFor(f2, sc, ss, nil).Step(f2.ctx)
-	r2 := f2.req(id2)
-	require.Equal(t, payout.StatusQueued, r2.Status)
-	require.Contains(t, r2.StatusReason, "daily")
-	require.Equal(t, 0, ss.count())
+	big2 := f.request(payout.NetworkSolana, 25000, 0) // + $250 today: $450 > $300
+	sc, ss := newFakeChain(payout.NetworkSolana), solSigner()
+	es := engineFor(f, sc, ss, nil)
+	es.Step(f.ctx)
+	sc.outcome = exact(5000)
+	es.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(big2).Status)
+	big3 := f.request(payout.NetworkArbitrum, 100000000, 0) // the $1,000,000 per-request maximum
+	c.nonce = 8                                             // big1 used nonce 7
+	e.Step(f.ctx)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(big3).Status)
+	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_earning_entries WHERE kind = 'payout_refund'`))
+	require.Equal(t, 3, f.count(`SELECT count(*) FROM owner_payout_requests WHERE status = 'paid'`))
 }
 
 func TestEngineFeeAboveSignedMaxFreezes(t *testing.T) {
@@ -1106,7 +1127,10 @@ func TestEngineFeeAboveSignedMaxFreezes(t *testing.T) {
 	require.True(t, f.frozen(payout.NetworkArbitrum))
 }
 
-func TestStoreDailyCeilingSerializedAcrossNetworks(t *testing.T) {
+// Two networks persist their signed attempts concurrently: no principal
+// ceiling refuses either (the advisory lock still serializes the per-network
+// gas budget counting).
+func TestStoreNoDailyCeilingAcrossNetworks(t *testing.T) {
 	f := newFixture(t)
 	f.exec(`UPDATE owner_payout_chain_state SET signing_paused = FALSE`)
 	evmID := f.request(payout.NetworkArbitrum, 7500, 0)
@@ -1121,7 +1145,7 @@ func TestStoreDailyCeilingSerializedAcrossNetworks(t *testing.T) {
 	}
 	var cl []claimed
 	for _, id := range []int64{evmID, solID} {
-		in := payout.ClaimInput{Request: *f.req(id), Key: keys[id], HotTokenAccount: hotATA, HardMaxCents: 20000, HardDailyCents: 30000}
+		in := payout.ClaimInput{Request: *f.req(id), Key: keys[id], HotTokenAccount: hotATA}
 		if id == evmID {
 			in.NonceLatest, in.NoncePending, in.NonceFinalized = 7, 7, 7
 		}
@@ -1147,26 +1171,17 @@ func TestStoreDailyCeilingSerializedAcrossNetworks(t *testing.T) {
 				txID = base58.Encode(h[:])
 			}
 			_, err := f.store.PersistSigned(f.ctx, payout.PersistInput{Request: *c.r, Intent: *c.i, Key: keys[c.r.ID], TxID: txID, SignedTx: raw,
-				MaxFeeNative: big.NewInt(1), HardDailyCents: 10000, Blockhash: blockhash, LastValidBlockHeight: 1000, ContextSlot: 900})
+				MaxFeeNative: big.NewInt(1), Blockhash: blockhash, LastValidBlockHeight: 1000, ContextSlot: 900})
 			errs <- err
 		}(k, c)
 	}
 	close(start)
 	wg.Wait()
 	close(errs)
-	ok, capped := 0, 0
 	for err := range errs {
-		switch {
-		case err == nil:
-			ok++
-		case errors.Is(err, payout.ErrDailyCap):
-			capped++
-		default:
-			t.Fatalf("unexpected: %v", err)
-		}
+		require.NoError(t, err)
 	}
-	require.Equal(t, 1, ok)
-	require.Equal(t, 1, capped)
+	require.Equal(t, 2, f.count(`SELECT count(*) FROM owner_payout_requests WHERE status = 'signed'`))
 }
 
 func TestEngineDetectsDatabaseRegressionWhileRunning(t *testing.T) {
@@ -1182,7 +1197,7 @@ func TestEngineDetectsDatabaseRegressionWhileRunning(t *testing.T) {
 	f.replica(`DELETE FROM owner_payout_attempts`)
 	f.replica(`DELETE FROM owner_payout_intents`)
 	f.replica(`UPDATE owner_payout_requests SET status = 'queued', final_tx_id = NULL, final_evidence = NULL, paid_at = NULL,
-		fee_native_units = NULL, fee_asset = NULL, quota_state = 'claimed' WHERE id = $1`, id)
+		fee_native_units = NULL, fee_asset = NULL WHERE id = $1`, id)
 	e.Step(f.ctx)
 	e.Step(f.ctx)
 	require.Equal(t, 1, s.count(), "never signed twice")
@@ -1364,7 +1379,7 @@ func TestEngineRemembersObservedHistory(t *testing.T) {
 	f.replica(`DELETE FROM owner_payout_attempts`)
 	f.replica(`DELETE FROM owner_payout_intents`)
 	f.replica(`UPDATE owner_payout_requests SET status = 'queued', final_tx_id = NULL, final_evidence = NULL, paid_at = NULL,
-		fee_native_units = NULL, fee_asset = NULL, quota_state = 'claimed' WHERE id = $1`, id)
+		fee_native_units = NULL, fee_asset = NULL WHERE id = $1`, id)
 	e2.Step(f.ctx)
 	require.Equal(t, 1, s.count())
 	require.True(t, f.frozen(payout.NetworkSolana))
@@ -1416,8 +1431,9 @@ func TestStoreFreezeKeepsEveryCause(t *testing.T) {
 }
 
 // manualRefund is the operator procedure documented in the PR body: under
-// the wallet → request → intent → quota lock order, record the attempt's
-// evidence (absent_proven) if needed, authorize, refund.
+// the wallet → request → intent lock order, record the attempt's evidence
+// (absent_proven) if needed, authorize, refund. (Since migration 145 there
+// is no quota to release: the quota columns are frozen.)
 func manualRefund(t *testing.T, f *fixture, id int64, note string, absentProven bool) error {
 	return manualRefundTx(t, f, id, note, absentProven, true)
 }
@@ -1428,7 +1444,6 @@ func manualRefundTx(t *testing.T, f *fixture, id int64, note string, absentProve
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	var owner, cents int64
-	var day string
 	if err := tx.QueryRowContext(f.ctx, `SELECT owner_user_id FROM owner_payout_requests WHERE id = $1`, id).Scan(&owner); err != nil {
 		return err
 	}
@@ -1438,8 +1453,8 @@ func manualRefundTx(t *testing.T, f *fixture, id int64, note string, absentProve
 	if _, err := tx.ExecContext(f.ctx, `SELECT 1 FROM owner_earning_wallets WHERE user_id = $1 FOR UPDATE`, owner); err != nil {
 		return err
 	}
-	if err := tx.QueryRowContext(f.ctx, `SELECT amount_cents, COALESCE(claimed_quota_day, quota_day)::text FROM owner_payout_requests
-		WHERE id = $1 FOR UPDATE`, id).Scan(&cents, &day); err != nil {
+	if err := tx.QueryRowContext(f.ctx, `SELECT amount_cents FROM owner_payout_requests
+		WHERE id = $1 FOR UPDATE`, id).Scan(&cents); err != nil {
 		return err
 	}
 	if absentProven {
@@ -1459,16 +1474,12 @@ func manualRefundTx(t *testing.T, f *fixture, id int64, note string, absentProve
 	if _, err := tx.ExecContext(f.ctx, `WITH e AS (
 			INSERT INTO owner_earning_entries (owner_user_id, kind, amount, reverses_entry_id)
 			SELECT owner_user_id, 'payout_refund', amount, payout_entry_id FROM owner_payout_requests WHERE id = $1 RETURNING id)
-		UPDATE owner_payout_requests SET status = 'refunded', refund_entry_id = (SELECT id FROM e), quota_state = 'released',
+		UPDATE owner_payout_requests SET status = 'refunded', refund_entry_id = (SELECT id FROM e),
 			refunded_at = clock_timestamp() WHERE id = $1`, id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(f.ctx, `UPDATE owner_payout_intents SET state = 'closed', closed_at = clock_timestamp()
 		WHERE request_id = $1 AND state = 'active'`, id); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(f.ctx, `UPDATE owner_payout_daily_quota SET committed_cents = committed_cents - $2
-		WHERE day = $1::date`, day, cents); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1705,4 +1716,151 @@ func TestEngineBlockedBalanceReadDoesNotBlockPayout(t *testing.T) {
 	close(c.balanceGate)
 	<-done
 	require.Equal(t, 1, c.balanceReads())
+}
+
+// ---- approval above the threshold (migration 145) ----
+
+func engineWithSender(f *fixture, c *fakeChain, s *fakeSigner, sender payout.Sender) *payout.Engine {
+	setup := payout.NetworkSetup{Chain: c, Signer: s, Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(1_000_000), MaxDailyAttempts: 500, FeeAsset: "ETH",
+		Trusted: []string{evmPayer, solPayer}}
+	if c.network == payout.NetworkSolana {
+		setup.FeeAsset = "SOL"
+	}
+	return payout.NewEngine(f.store, payout.NewNotifier(sender, f.t.Logf),
+		payout.Config{StaleClaim: time.Nanosecond, EVMRebroadcast: time.Nanosecond, SolanaRebroadcast: time.Nanosecond, Logf: f.t.Logf},
+		map[string]payout.NetworkSetup{c.network: setup})
+}
+
+// flakySender fails its first `fail` sends.
+type flakySender struct {
+	sentTexts
+	fail int
+}
+
+func (s *flakySender) Send(ctx context.Context, text string) error {
+	s.mu.Lock()
+	if s.fail > 0 {
+		s.fail--
+		s.mu.Unlock()
+		return errors.New("telegram: http 502")
+	}
+	s.mu.Unlock()
+	return s.sentTexts.Send(ctx, text)
+}
+
+func matching(msgs []string, sub string) []string {
+	var out []string
+	for _, m := range msgs {
+		if strings.Contains(m, sub) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// A request waiting for approval is never claimed; once approved it is
+// paid like any queued request.
+func TestEnginePendingApprovalIsPaidOnlyAfterApproval(t *testing.T) {
+	f := newFixture(t)
+	id := f.pending(payout.NetworkArbitrum, 25000)
+	c, s := newFakeChain(payout.NetworkArbitrum), evmSigner()
+	e := engineFor(f, c, s, nil)
+	for i := 0; i < 3; i++ {
+		e.Step(f.ctx)
+	}
+	require.Equal(t, payout.StatusPendingApproval, f.req(id).Status)
+	require.Zero(t, f.count(`SELECT count(*) FROM owner_payout_intents`))
+	require.Zero(t, s.count())
+	cands, err := f.store.QueuedCandidates(f.ctx, payout.NetworkArbitrum, 100)
+	require.NoError(t, err)
+	require.Empty(t, cands)
+
+	f.approve(id)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusConfirming, f.req(id).Status)
+	c.outcome = exact(1)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(id).Status)
+	require.Equal(t, 1, s.count())
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_intents WHERE request_id = $1`, id))
+}
+
+// The pending-approval notice is durable: it survives failed sends and a
+// payer restart, is marked only after a successful send, and is never
+// repeated once marked. The generic "new request" notice skips it.
+func TestEnginePendingApprovalNotice(t *testing.T) {
+	f := newFixture(t)
+	early := f.pending(payout.NetworkArbitrum, 30000) // created while no payer ran
+	c := newFakeChain(payout.NetworkArbitrum)
+	sender := &flakySender{fail: 2}
+	e := engineWithSender(f, c, evmSigner(), sender)
+	e.Step(f.ctx) // send fails
+	e.Step(f.ctx) // send fails
+	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_payout_requests WHERE approval_notified_at IS NOT NULL`))
+	// A restart loses nothing.
+	e = engineWithSender(f, c, evmSigner(), sender)
+	e.Step(f.ctx)
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_requests WHERE id = $1 AND approval_notified_at IS NOT NULL`, early))
+	waiting := matching(sender.all(), "waiting for approval")
+	require.Len(t, waiting, 1)
+	require.Contains(t, waiting[0], fmt.Sprintf("#%d arbitrum-one USDC 300.00", early))
+	require.Contains(t, waiting[0], "200.00")
+
+	// A new pending request and a new small one while the payer runs: the
+	// pending one gets the approval notice only, the small one the usual
+	// "new request" notice.
+	late := f.pending(payout.NetworkArbitrum, 20001)
+	small := f.request(payout.NetworkSolana, 1500, 0)
+	e.Step(f.ctx)
+	e.Step(f.ctx)
+	e = engineWithSender(f, c, evmSigner(), sender) // and again after a restart
+	e.Step(f.ctx)
+	all := sender.all()
+	require.Len(t, matching(all, "waiting for approval"), 2)
+	require.Len(t, matching(all, fmt.Sprintf("#%d ", late)), 1, "%v", all)
+	require.Len(t, matching(all, fmt.Sprintf("New payout request #%d ", small)), 1, "%v", all)
+	require.Empty(t, matching(all, fmt.Sprintf("New payout request #%d ", late)))
+	require.Empty(t, matching(all, fmt.Sprintf("New payout request #%d ", early)))
+	// Approved afterwards: no further notice of it.
+	f.approve(late)
+	e.Step(f.ctx)
+	require.Len(t, matching(sender.all(), fmt.Sprintf("#%d ", late)), 1)
+}
+
+// A queued request larger than the hot wallet's balance waits with an
+// alert that names the gap (once per hour per request and asset), and never
+// blocks the payable requests behind it — even more than a page of them.
+func TestEngineShortfallAlertAndNoStarvation(t *testing.T) {
+	f := newFixture(t)
+	var unpayable []int64
+	for i := 0; i < 101; i++ {
+		unpayable = append(unpayable, f.request(payout.NetworkArbitrum, 50000, 0))
+	}
+	payable := f.request(payout.NetworkArbitrum, 5000, 0)
+	c := newFakeChain(payout.NetworkArbitrum)
+	c.tokenBalance = big.NewInt(120_000_000) // $120
+	sender := &sentTexts{}
+	e := engineWithSender(f, c, evmSigner(), sender)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusConfirming, f.req(payable).Status, "the 102nd request is reached")
+	r := f.req(unpayable[0])
+	require.Equal(t, payout.StatusQueued, r.Status)
+	require.Contains(t, r.StatusReason, "below the payout amount")
+	first := matching(sender.all(), fmt.Sprintf("Payout #%d ", unpayable[0]))
+	require.Len(t, first, 1)
+	require.Contains(t, first[0], "holds USDC 120.00, 380.00 short")
+	require.Len(t, matching(sender.all(), " short; top up"), 101)
+
+	c.outcome = exact(1)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusPaid, f.req(payable).Status)
+	e.Step(f.ctx)
+	require.Len(t, matching(sender.all(), fmt.Sprintf("Payout #%d ", unpayable[0])), 1, "deduped")
+
+	// Topped up: the oldest is paid next.
+	c.tokenBalance = big.NewInt(1e12)
+	c.nonce = 8 // the paid transaction used nonce 7
+	c.outcome = newFakeChain(payout.NetworkArbitrum).outcome
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusConfirming, f.req(unpayable[0]).Status)
 }
