@@ -91,6 +91,22 @@ const shells: Array<{ id: Shell; label: string }> = [
 
 const snippet = computed(() => connectSnippet(app.apiBaseUrl, props.apiKey, shell.value))
 
+/** Shell tabs: one tab stop (the selected tab); arrows, Home and End move and select (WAI-ARIA tabs pattern). */
+const tabButtons = ref<HTMLButtonElement[]>([])
+function onTabKey(e: KeyboardEvent, index: number): void {
+  const last = shells.length - 1
+  const to =
+    e.key === 'ArrowRight' ? (index === last ? 0 : index + 1)
+    : e.key === 'ArrowLeft' ? (index === 0 ? last : index - 1)
+    : e.key === 'Home' ? 0
+    : e.key === 'End' ? last
+    : null
+  if (to === null) return
+  e.preventDefault()
+  shell.value = shells[to].id
+  tabButtons.value[to]?.focus()
+}
+
 // ---- one-time install codes (admin switch; off = the panel exactly as before) ----
 
 /**
@@ -304,77 +320,83 @@ async function generate(): Promise<void> {
       {{ t('connect.zeroBalance', { balance: money(auth.user?.balance) }) }}
       <RouterLink to="/billing">{{ t('connect.zeroBalanceGo') }}</RouterLink>
     </p>
-    <div role="tablist" :aria-label="t('connect.shell')" class="flex gap-1 border-b border-rule">
+    <div role="tablist" :aria-label="t('connect.shell')" class="flex gap-1 border-b border-rule" data-testid="connect-tabs">
       <button
-        v-for="s in shells"
+        v-for="(s, i) in shells"
+        :id="`connect-tab-${apiKeyId}-${s.id}`"
         :key="s.id"
+        ref="tabButtons"
         type="button"
         role="tab"
         :aria-selected="shell === s.id"
-        class="-mb-px border-b-2 px-3 py-2 text-sm transition-colors duration-150"
+        :aria-controls="`connect-panel-${apiKeyId}`"
+        :tabindex="shell === s.id ? 0 : -1"
+        class="touch-target -mb-px border-b-2 px-3 py-2 text-sm transition-colors duration-150"
         :class="shell === s.id ? 'border-blue text-blue' : 'border-transparent text-ink-2 hover:text-ink'"
         @click="shell = s.id"
+        @keydown="onTabKey($event, i)"
       >
         {{ s.label }}
       </button>
     </div>
 
-    <div v-if="codeMode" data-testid="connect-code">
-      <h3 class="text-sm font-medium">{{ t('connect.oneLine', { client: CLIENT.displayName }) }}</h3>
-      <p class="mt-1.5 text-xs text-ink-3" data-testid="connect-code-lead">{{ t('connect.codeLead', { minutes: CODE_TTL_MINUTES }) }}</p>
-
-      <div v-if="shortCommand" class="mt-3" data-testid="connect-code-command">
-        <div class="flex items-baseline justify-between gap-3">
-          <p class="text-xs text-ink-2" data-testid="connect-code-expiry">{{ t('connect.codeExpiresAt', { time: expiresText }) }}</p>
-          <CopyButton :value="shortCommand" :guard="shortCommandStillValid" small />
-        </div>
-        <pre class="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded border border-rule bg-shell px-3 py-2.5 font-mono text-xs leading-5 text-ink">{{ shortCommand }}</pre>
-        <p v-if="current?.replaced" class="mt-2 text-xs text-ink-3" data-testid="connect-code-older">{{ t('connect.codeOlderStillValid') }}</p>
-      </div>
-      <p v-else-if="expired" class="mt-3 text-sm text-ink-2" data-testid="connect-code-expired">{{ t('connect.codeExpired') }}</p>
-
-      <div class="mt-3">
-        <button
-          type="button"
-          class="btn btn-sm"
-          :class="shortCommand ? 'btn-line' : 'btn-primary'"
-          :disabled="current?.loading"
-          data-testid="connect-code-generate"
-          @click="generate"
-        >
-          {{ current?.loading ? t('connect.codeGenerating') : current?.code ? t('connect.codeRegenerate') : t('connect.codeGenerate') }}
-        </button>
-      </div>
-      <p v-if="current?.error" class="mt-2 text-sm text-seal" role="alert" data-testid="connect-code-error">{{ current.error }}<CommunityLink v-if="needsAdmin(current.error)" kind="admin" /></p>
-
-      <!-- The "Key 已创建" line above already says to run claude. -->
-      <p v-if="!justCreated" class="mt-3 text-sm text-ink" data-testid="connect-after-install">{{ t('connect.afterInstall') }}</p>
-      <p class="text-xs text-ink-3" :class="justCreated ? 'mt-3' : 'mt-1.5'" data-testid="connect-hint">
-        {{ t('connect.oneLineHint', { client: CLIENT.displayName }) }}
-        <a :href="CLIENT.repoUrl" target="_blank" rel="noopener noreferrer">{{ t('connect.about', { client: CLIENT.displayName }) }}</a>
-        · {{ t('connect.uninstall') }} <code class="font-mono">{{ CLIENT.uninstallCommand }}</code>
-      </p>
-
-    </div>
-
-    <div v-else-if="snippet.command" data-testid="connect-install">
-      <div class="flex items-baseline justify-between gap-3">
+    <div :id="`connect-panel-${apiKeyId}`" role="tabpanel" :aria-labelledby="`connect-tab-${apiKeyId}-${shell}`" :tabindex="codeMode || snippet.command ? undefined : 0" class="space-y-5" data-testid="connect-tabpanel">
+      <div v-if="codeMode" data-testid="connect-code">
         <h3 class="text-sm font-medium">{{ t('connect.oneLine', { client: CLIENT.displayName }) }}</h3>
-        <CopyButton :value="snippet.command" small />
+        <p class="mt-1.5 text-xs text-ink-3" data-testid="connect-code-lead">{{ t('connect.codeLead', { minutes: CODE_TTL_MINUTES }) }}</p>
+
+        <div v-if="shortCommand" class="mt-3" data-testid="connect-code-command">
+          <div class="flex items-baseline justify-between gap-3">
+            <p class="text-xs text-ink-2" data-testid="connect-code-expiry">{{ t('connect.codeExpiresAt', { time: expiresText }) }}</p>
+            <CopyButton :value="shortCommand" :guard="shortCommandStillValid" small />
+          </div>
+          <pre class="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded border border-rule bg-shell px-3 py-2.5 font-mono text-xs leading-5 text-ink">{{ shortCommand }}</pre>
+          <p v-if="current?.replaced" class="mt-2 text-xs text-ink-3" data-testid="connect-code-older">{{ t('connect.codeOlderStillValid') }}</p>
+        </div>
+        <p v-else-if="expired" class="mt-3 text-sm text-ink-2" data-testid="connect-code-expired">{{ t('connect.codeExpired') }}</p>
+
+        <div class="mt-3">
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="shortCommand ? 'btn-line' : 'btn-primary'"
+            :disabled="current?.loading"
+            data-testid="connect-code-generate"
+            @click="generate"
+          >
+            {{ current?.loading ? t('connect.codeGenerating') : current?.code ? t('connect.codeRegenerate') : t('connect.codeGenerate') }}
+          </button>
+        </div>
+        <p v-if="current?.error" class="mt-2 text-sm text-seal" role="alert" data-testid="connect-code-error">{{ current.error }}<CommunityLink v-if="needsAdmin(current.error)" kind="admin" /></p>
+
+        <!-- The "Key 已创建" line above already says to run claude. -->
+        <p v-if="!justCreated" class="mt-3 text-sm text-ink" data-testid="connect-after-install">{{ t('connect.afterInstall') }}</p>
+        <p class="text-xs text-ink-3" :class="justCreated ? 'mt-3' : 'mt-1.5'" data-testid="connect-hint">
+          {{ t('connect.oneLineHint', { client: CLIENT.displayName }) }}
+          <a :href="CLIENT.repoUrl" target="_blank" rel="noopener noreferrer">{{ t('connect.about', { client: CLIENT.displayName }) }}</a>
+          · {{ t('connect.uninstall') }} <code class="font-mono">{{ CLIENT.uninstallCommand }}</code>
+        </p>
+
       </div>
-      <pre class="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded border border-rule bg-shell px-3 py-2.5 font-mono text-xs leading-5 text-ink">{{ snippet.command }}</pre>
-      <p v-if="!justCreated" class="mt-2 text-sm text-ink" data-testid="connect-after-install">{{ t('connect.afterInstall') }}</p>
-      <p class="text-xs text-ink-3" :class="justCreated ? 'mt-2' : 'mt-1.5'" data-testid="connect-hint">
-        {{ t('connect.oneLineHint', { client: CLIENT.displayName }) }}
-        <a :href="CLIENT.repoUrl" target="_blank" rel="noopener noreferrer">{{ t('connect.about', { client: CLIENT.displayName }) }}</a>
-        · {{ t('connect.uninstall') }} <code class="font-mono">{{ CLIENT.uninstallCommand }}</code>
+
+      <div v-else-if="snippet.command" data-testid="connect-install">
+        <div class="flex items-baseline justify-between gap-3">
+          <h3 class="text-sm font-medium">{{ t('connect.oneLine', { client: CLIENT.displayName }) }}</h3>
+          <CopyButton :value="snippet.command" small />
+        </div>
+        <pre class="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded border border-rule bg-shell px-3 py-2.5 font-mono text-xs leading-5 text-ink">{{ snippet.command }}</pre>
+        <p v-if="!justCreated" class="mt-2 text-sm text-ink" data-testid="connect-after-install">{{ t('connect.afterInstall') }}</p>
+        <p class="text-xs text-ink-3" :class="justCreated ? 'mt-2' : 'mt-1.5'" data-testid="connect-hint">
+          {{ t('connect.oneLineHint', { client: CLIENT.displayName }) }}
+          <a :href="CLIENT.repoUrl" target="_blank" rel="noopener noreferrer">{{ t('connect.about', { client: CLIENT.displayName }) }}</a>
+          · {{ t('connect.uninstall') }} <code class="font-mono">{{ CLIENT.uninstallCommand }}</code>
+        </p>
+      </div>
+
+      <p v-if="!snippet.command && CLIENT.oneLineInstall" class="text-sm text-ink-2" data-testid="connect-no-oneline">
+        <template v-if="snippet.badBaseUrl">{{ t('connect.badBaseUrl') }}<CommunityLink kind="admin" /></template>
+        <template v-else>{{ t('connect.noOneLine', { client: CLIENT.displayName }) }}</template>
       </p>
     </div>
-
-    <p v-if="!snippet.command && CLIENT.oneLineInstall" class="text-sm text-ink-2" data-testid="connect-no-oneline">
-      <template v-if="snippet.badBaseUrl">{{ t('connect.badBaseUrl') }}<CommunityLink kind="admin" /></template>
-      <template v-else>{{ t('connect.noOneLine', { client: CLIENT.displayName }) }}</template>
-    </p>
-
   </div>
 </template>

@@ -133,7 +133,8 @@ onUnmounted(() => {
   if (closeOpenMenu === closeQuiet) closeOpenMenu = null
 })
 
-const itemClass = 'flex w-full items-center gap-2 px-3 py-2 text-left text-sm focus:outline-none'
+// Focus keeps the ring (main.css, [role=menuitem]): the tint alone looks the same as hover.
+const itemClass = 'touch-target flex w-full items-center gap-2 px-3 py-2 text-left text-sm'
 const plain = 'text-ink hover:bg-blue-wash focus:bg-blue-wash'
 const danger = 'text-seal hover:bg-seal-wash focus:bg-seal-wash'
 </script>

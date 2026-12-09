@@ -148,12 +148,12 @@ function go(p: number): void {
 
     <!-- Filters -->
     <div class="mt-6 flex flex-wrap items-end gap-x-6 gap-y-3">
-      <div role="group" :aria-label="t('usage.range')" class="flex rounded border border-rule p-0.5">
+      <div role="group" :aria-label="t('usage.range')" class="flex rounded border border-field-line p-0.5">
         <button
           v-for="r in ranges"
           :key="r.id"
           type="button"
-          class="h-8 rounded-[3px] px-3 text-sm transition-colors duration-150"
+          class="touch-target h-8 rounded-[3px] px-3 text-sm transition-colors duration-150"
           :class="range === r.id ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
           :aria-pressed="range === r.id"
           @click="applyRange(r.id)"

@@ -127,7 +127,7 @@ describe('CryptoCheckoutView', () => {
     expect(w.find('[data-testid=crypto-amount]').text()).toBe('$10.00')
     expect(w.find('[data-testid=crypto-address]').text()).toBe('0x1111111111111111111111111111111111111111')
     expect(w.find('[data-testid=crypto-qr]').attributes('src')).toBe('data:image/png;base64,QR:0x1111111111111111111111111111111111111111#1')
-    expect(w.text()).toContain('向此地址发送 $10.00 USDC（Arbitrum）')
+    expect(w.text()).toContain('向此地址发送 10.00 USDC（Arbitrum）')
     // The title names the asset the page asks for, never a fixed one.
     expect(w.get('h1').text()).toContain('USDC 付款')
     expect(w.text()).toContain('Arbitrum 约 20 分钟')
@@ -162,7 +162,7 @@ describe('CryptoCheckoutView', () => {
     })
     const w = await mountView(order())
     expect(w.text()).toContain('USDC · Arbitrum')
-    expect(w.text()).toContain('向此地址发送 $10.00 USDT（Arbitrum）')
+    expect(w.text()).toContain('向此地址发送 10.00 USDT（Arbitrum）')
     // The page asks for another asset than the order's: neutral title, never "USDT 付款" next to a USDC order.
     expect(w.get('h1').text()).toContain('订单付款')
     expect(w.find('[data-testid=crypto-warning]').text()).toContain('只能转入 Arbitrum 链上的 USDT')
@@ -177,7 +177,9 @@ describe('CryptoCheckoutView', () => {
   it('confirming: observed but not final', async () => {
     const w = await mountView(order({ confirming_amount: '10', deposits: [deposit()] }))
     expect(w.find('[data-testid=crypto-confirming]').text()).toBe('$10.00')
-    expect(w.find('[data-testid=crypto-received]').text()).toBe('$0.00')
+    // Nothing final yet: "received on chain" equals "credited" ($0), so it is not a line of its own.
+    expect(w.find('[data-testid=crypto-received]').exists()).toBe(false)
+    expect(w.find('[data-testid=crypto-credited]').text()).toBe('$0.00')
     expect(w.find('[data-testid=crypto-status]').text()).toBe('待付款')
     const table = w.find('[data-testid=crypto-deposits]')
     expect(table.text()).toContain('确认中')
@@ -491,5 +493,87 @@ describe('CryptoCheckoutView', () => {
     expect(w.find('[data-testid=crypto-load-error]').text()).toContain('没有找到这个订单')
     await vi.advanceTimersByTimeAsync(60_000)
     expect(api.getOrder).toHaveBeenCalledTimes(1)
+  })
+
+  describe('per order state (review issue 7)', () => {
+    const hidden = (w: Awaited<ReturnType<typeof mountView>>) => (w.get('[data-testid=crypto-send]').attributes('style') ?? '').includes('display: none')
+
+    it('pending: pay-to block open, three notes, two states plus the gap, amount column', async () => {
+      const w = await mountView(order({ confirming_amount: '4', deposits: [deposit({ amount: '4' })] }))
+      expect(w.find('[data-testid=crypto-address-toggle]').exists()).toBe(false)
+      expect(hidden(w)).toBe(false)
+      const notes = w.findAll('[data-testid=crypto-send] ul li').map((li) => li.text())
+      expect(notes).toEqual([
+        '按实际到账金额入账：可以分多次付，也可以多付。交易所提现通常有最低金额并可能收取手续费，实际到账可能少于提现金额。',
+        '链上最终确认后入账（Arbitrum 约 20 分钟）。',
+        '这是你在 Arbitrum 上的固定充值地址：订单过期后到账也会入账，以后可以继续使用。'
+      ])
+      const progress = w.get('[data-testid=crypto-progress]').findAll('dt').map((d) => d.text())
+      expect(progress).toEqual(['确认中', '已入账'])
+      expect(w.find('[data-testid=crypto-remaining]').text()).toBe('还差 $10.00')
+      expect(w.get('[data-testid=crypto-deposits] thead').text()).toContain('金额')
+      expect(w.text()).not.toContain('已到账')
+    })
+
+    it('paid: the address, QR and notes fold behind one line; opening it shows them', async () => {
+      const credited = deposit({ status: 'credited', credited_at: new Date(NOW).toISOString() })
+      const w = await mountView(order({ status: 'paid', received_amount: '10', credited_amount: '10', deposits: [credited] }))
+      const toggle = w.get('[data-testid=crypto-address-toggle]')
+      expect(toggle.text()).toBe('付款地址和说明')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      expect(toggle.attributes('aria-controls')).toBe('crypto-send')
+      expect(hidden(w)).toBe(true)
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+      expect(hidden(w)).toBe(false)
+      expect(w.get('[data-testid=crypto-address]').text()).toBe('0x1111111111111111111111111111111111111111')
+    })
+
+    it('expired: folded too (late transfers are still credited, the address is one click away)', async () => {
+      const w = await mountView(order({ expires_at: new Date(NOW - 1000).toISOString() }))
+      expect(w.find('[data-testid=crypto-status]').text()).toBe('已过期')
+      expect(w.find('[data-testid=crypto-expired]').exists()).toBe(true)
+      expect(hidden(w)).toBe(true)
+      expect(w.find('[data-testid=crypto-address-toggle]').exists()).toBe(true)
+    })
+
+    it('a pending order folds once it is paid (polling), never the other way round', async () => {
+      const w = await mountView(order())
+      expect(hidden(w)).toBe(false)
+      api.getOrder.mockResolvedValue(order({ status: 'paid', received_amount: '10', credited_amount: '10' }))
+      await vi.advanceTimersByTimeAsync(5_000)
+      await flushPromises()
+      expect(hidden(w)).toBe(true)
+    })
+
+    it('received on chain but not credited (held for review): its own line between the two states', async () => {
+      const held = deposit({ status: 'held' })
+      const w = await mountView(order({ received_amount: '10', credited_amount: '0', deposits: [held] }))
+      const progress = w.get('[data-testid=crypto-progress]').findAll('dt').map((d) => d.text())
+      expect(progress).toEqual(['确认中', '链上已收到', '已入账'])
+      expect(w.get('[data-testid=crypto-received]').text()).toBe('$10.00')
+    })
+
+    it('a missing "received" figure is not taken as equal to credited: the line stays with "—"', async () => {
+      const w = await mountView(order({ received_amount: undefined as unknown as string }))
+      expect(w.get('[data-testid=crypto-received]').text()).toBe('—')
+    })
+
+    it('an opened address does not carry over to the next order', async () => {
+      const w = await mountView(order({ status: 'paid', received_amount: '10', credited_amount: '10' }))
+      await w.get('[data-testid=crypto-address-toggle]').trigger('click')
+      expect(hidden(w)).toBe(false)
+      api.getOrder.mockResolvedValue(order({ id: 8, status: 'paid', received_amount: '10', credited_amount: '10' }))
+      routeHolder.route.params.id = '8'
+      await flushPromises()
+      expect(hidden(w)).toBe(true)
+    })
+
+    it('English', async () => {
+      i18n.global.locale.value = 'en'
+      const w = await mountView(order())
+      expect(w.text()).toContain('Send 10.00 USDC (Arbitrum) to this address')
+      expect(w.get('[data-testid=crypto-progress]').findAll('dt').map((d) => d.text())).toEqual(['Confirming', 'Credited'])
+    })
   })
 })

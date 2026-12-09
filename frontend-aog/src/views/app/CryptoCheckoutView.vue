@@ -99,6 +99,22 @@ const title = computed(() => {
   const asset = order.value?.asset ?? ''
   return asset && displayStatus.value === 'pending' && sendAsset.value === asset ? t('crypto.checkoutTitle', { asset }) : t('crypto.checkoutTitleGeneric')
 })
+/** "30.00 USDT", not "$30.00 USDT": one unit in the pay-to line. */
+const sendAmount = computed(() => usd(order.value?.amount).replace(/^\$/, ''))
+/**
+ * Paid or expired: nothing more is asked of the visitor, so the address, QR code and notes fold away behind one
+ * line (late transfers are still credited, so the address stays one click away).
+ */
+const settled = computed(() => displayStatus.value !== 'pending')
+const addressOpen = ref(false)
+/** "Received on chain" is its own line only when it differs from what is credited (held for review, or not yet booked). */
+const receivedDiffers = computed(() => {
+  if (!order.value) return false
+  // A missing figure is not "equal": the line stays and shows "—".
+  const got = toUnits(order.value.received_amount)
+  const credited = toUnits(order.value.credited_amount)
+  return got === null || credited === null || got !== credited
+})
 const addressUrl = computed(() => (order.value ? explorerUrl(net.value?.explorer_address_url, 'addr', order.value.address) : ''))
 
 function txUrl(hash: string): string {
@@ -212,6 +228,7 @@ watch(
 
 watch(orderId, () => {
   generation++
+  addressOpen.value = false
   order.value = null
   loading.value = true
   loadError.value = ''
@@ -288,63 +305,76 @@ onUnmounted(() => {
         {{ t('crypto.noAddress') }}<CommunityLink kind="admin" />
       </p>
 
-      <!-- Where to send -->
-      <div v-else class="mt-8 grid gap-10 lg:grid-cols-[minmax(0,1fr)_auto]">
-        <section aria-labelledby="send-title" class="min-w-0">
-          <h2 id="send-title" class="text-md font-semibold">
-            {{ t('crypto.sendTo', { amount: usd(order.amount), asset: sendAsset, network: networkLabel }) }}
-          </h2>
-          <div class="label mt-4">{{ t('crypto.address') }}</div>
-          <div class="mt-1 flex flex-wrap items-start gap-2 sm:flex-nowrap">
-            <code class="min-w-0 flex-1 break-all rounded border border-rule bg-shell px-3 py-2 font-mono text-sm leading-6 text-ink" data-testid="crypto-address">{{ order.address }}</code>
-            <CopyButton :value="order.address" class="h-10 shrink-0" />
-          </div>
-          <a v-if="addressUrl" :href="addressUrl" target="_blank" rel="noopener noreferrer" class="mt-2 inline-flex items-center gap-1 text-sm">
-            {{ t('crypto.viewAddress') }} <Icon name="external" :size="14" />
-          </a>
-          <div class="mt-5 flex justify-center lg:hidden">
-            <img v-if="qr" :src="qr" :alt="t('crypto.qrAlt')" width="200" height="200" class="rounded border border-rule bg-white p-2" />
+      <!-- Where to send (folded once the order is paid or expired) -->
+      <template v-else>
+        <p v-if="settled" class="mt-8">
+          <button
+            type="button"
+            class="touch-target -ml-1 inline-flex items-center gap-1.5 rounded px-1 text-sm text-ink-2 hover:text-ink"
+            :aria-expanded="addressOpen"
+            aria-controls="crypto-send"
+            data-testid="crypto-address-toggle"
+            @click="addressOpen = !addressOpen"
+          >
+            {{ t('crypto.showAddress') }}
+            <Icon name="chevronDown" :size="16" class="transition-transform duration-150" :class="addressOpen && 'rotate-180'" />
+          </button>
+        </p>
+        <div v-show="!settled || addressOpen" id="crypto-send" class="grid gap-10 lg:grid-cols-[minmax(0,1fr)_auto]" :class="settled ? 'mt-4' : 'mt-8'" data-testid="crypto-send">
+          <section aria-labelledby="send-title" class="min-w-0">
+            <h2 id="send-title" class="text-md font-semibold">
+              {{ t('crypto.sendTo', { amount: sendAmount, asset: sendAsset, network: networkLabel }) }}
+            </h2>
+            <div class="label mt-4">{{ t('crypto.address') }}</div>
+            <div class="mt-1 flex flex-wrap items-start gap-2 sm:flex-nowrap">
+              <code class="min-w-0 flex-1 break-all rounded border border-rule bg-shell px-3 py-2 font-mono text-sm leading-6 text-ink" data-testid="crypto-address">{{ order.address }}</code>
+              <CopyButton :value="order.address" class="h-10 shrink-0" />
+            </div>
+            <a v-if="addressUrl" :href="addressUrl" target="_blank" rel="noopener noreferrer" class="mt-2 inline-flex items-center gap-1 text-sm">
+              {{ t('crypto.viewAddress') }} <Icon name="external" :size="14" />
+            </a>
+            <div class="mt-5 flex justify-center lg:hidden">
+              <img v-if="qr" :src="qr" :alt="t('crypto.qrAlt')" width="200" height="200" class="rounded border border-rule bg-white p-2" />
+              <div v-else class="skeleton h-[200px] w-[200px]" />
+            </div>
+
+            <div class="mt-5 rounded border border-seal/40 bg-seal-wash px-3 py-2.5 text-sm" role="note" data-testid="crypto-warning">
+              <p class="font-semibold text-seal">{{ t('crypto.warnTitle', { assets: acceptedAssets, network: networkLabel }) }}</p>
+              <p class="mt-0.5 text-ink">{{ t('crypto.warnBody') }}</p>
+            </div>
+
+            <h3 class="mt-6 text-sm font-medium">{{ t('crypto.noteTitle') }}</h3>
+            <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-2">
+              <li>{{ t('crypto.notePartial') }}</li>
+              <li>
+                {{ net ? t('crypto.noteFinality', { network: networkLabel, n: net.finality_hint_minutes }) : t('crypto.noteFinalityGeneric') }}
+              </li>
+              <li>{{ t('crypto.noteAddress', { network: networkLabel }) }}</li>
+            </ul>
+          </section>
+
+          <div class="hidden lg:block">
+            <img v-if="qr" :src="qr" :alt="t('crypto.qrAlt')" width="200" height="200" class="rounded border border-rule bg-white p-2" data-testid="crypto-qr" />
             <div v-else class="skeleton h-[200px] w-[200px]" />
           </div>
-
-          <div class="mt-5 rounded border border-seal/40 bg-seal-wash px-3 py-2.5 text-sm" role="note" data-testid="crypto-warning">
-            <p class="font-semibold text-seal">{{ t('crypto.warnTitle', { assets: acceptedAssets, network: networkLabel }) }}</p>
-            <p class="mt-0.5 text-ink">{{ t('crypto.warnBody') }}</p>
-          </div>
-
-          <h3 class="mt-6 text-sm font-medium">{{ t('crypto.noteTitle') }}</h3>
-          <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-2">
-            <li>{{ t('crypto.notePartial') }}</li>
-            <li>{{ t('crypto.noteExchange') }}</li>
-            <li>
-              {{ net ? t('crypto.noteFinality', { network: networkLabel, n: net.finality_hint_minutes }) : t('crypto.noteFinalityGeneric') }}
-            </li>
-            <li>{{ t('crypto.noteLate') }}</li>
-            <li>{{ t('crypto.noteAddress', { network: networkLabel }) }}</li>
-          </ul>
-        </section>
-
-        <div class="hidden lg:block">
-          <img v-if="qr" :src="qr" :alt="t('crypto.qrAlt')" width="200" height="200" class="rounded border border-rule bg-white p-2" data-testid="crypto-qr" />
-          <div v-else class="skeleton h-[200px] w-[200px]" />
         </div>
-      </div>
+      </template>
 
-      <!-- Progress -->
+      <!-- Progress: two states and the gap (还差); "received on chain" only when it is not all credited yet. -->
       <section class="mt-12" aria-labelledby="progress-title">
         <h2 id="progress-title" class="text-md font-semibold">{{ t('crypto.progress') }}</h2>
         <dl class="mt-3 border-t border-rule-strong text-sm" data-testid="crypto-progress">
           <div class="flex items-baseline justify-between gap-4 border-b border-rule-soft py-2.5">
-            <dt class="text-ink-2">{{ t('crypto.received') }}</dt>
-            <dd class="num font-semibold" data-testid="crypto-received">{{ usd(order.received_amount) }}</dd>
-          </div>
-          <div class="flex items-baseline justify-between gap-4 border-b border-rule-soft py-2.5">
             <dt class="text-ink-2">{{ t('crypto.confirming') }}</dt>
             <dd class="num" :class="isPositive(order.confirming_amount) ? 'text-warn' : 'text-ink-3'" data-testid="crypto-confirming">{{ usd(order.confirming_amount) }}</dd>
           </div>
+          <div v-if="receivedDiffers" class="flex items-baseline justify-between gap-4 border-b border-rule-soft py-2.5">
+            <dt class="text-ink-2">{{ t('crypto.received') }}</dt>
+            <dd class="num" data-testid="crypto-received">{{ usd(order.received_amount) }}</dd>
+          </div>
           <div class="flex items-baseline justify-between gap-4 border-b border-rule-soft py-2.5">
             <dt class="text-ink-2">{{ t('crypto.credited') }}</dt>
-            <dd class="num" :class="isPositive(order.credited_amount) ? 'text-ok' : 'text-ink-3'" data-testid="crypto-credited">{{ usd(order.credited_amount) }}</dd>
+            <dd class="num font-semibold" :class="isPositive(order.credited_amount) ? 'text-ok' : 'text-ink-3'" data-testid="crypto-credited">{{ usd(order.credited_amount) }}</dd>
           </div>
         </dl>
         <p v-if="paidFull" class="mt-3 text-sm text-ok" data-testid="crypto-paid-full">{{ t('crypto.paidFull') }}</p>
@@ -364,7 +394,7 @@ onUnmounted(() => {
                 <th>{{ t('crypto.when') }}</th>
                 <th class="hidden sm:table-cell">{{ t('crypto.tx') }}</th>
                 <th>{{ t('billing.status') }}</th>
-                <th class="amount">{{ t('crypto.received') }}</th>
+                <th class="amount">{{ t('crypto.depositAmount') }}</th>
               </tr>
             </thead>
             <tbody>

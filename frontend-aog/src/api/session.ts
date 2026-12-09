@@ -3,6 +3,8 @@
  * Same keys and formats as frontend/src/api/auth.ts + stores/auth.ts so a login
  * in either app is valid in the other. token_expires_at is epoch milliseconds.
  */
+import { readStored, removeStored, writeStored } from '@/lib/storage'
+
 export const SESSION_KEYS = {
   token: 'auth_token',
   refresh: 'refresh_token',
@@ -11,32 +13,48 @@ export const SESSION_KEYS = {
 } as const
 
 export function getToken(): string | null {
-  return localStorage.getItem(SESSION_KEYS.token)
+  return readStored(SESSION_KEYS.token)
 }
 
+/**
+ * The refresh token this tab last saw (stored or read). Sign-out revokes it on the server even when storage is
+ * blocked at that moment; the stored value still wins when it can be read (it is the current one).
+ */
+let heldRefresh: string | null = null
+
 export function getRefreshToken(): string | null {
-  return localStorage.getItem(SESSION_KEYS.refresh)
+  const v = readStored(SESSION_KEYS.refresh)
+  if (v) heldRefresh = v
+  return v
+}
+
+/** For sign-out: the stored refresh token, else the one held in memory. */
+export function refreshTokenForLogout(): string | null {
+  return getRefreshToken() ?? heldRefresh
 }
 
 export function getExpiresAt(): number | null {
-  const raw = localStorage.getItem(SESSION_KEYS.expiresAt)
+  const raw = readStored(SESSION_KEYS.expiresAt)
   if (!raw) return null
   const n = parseInt(raw, 10)
   return Number.isFinite(n) ? n : null
 }
 
 export function saveTokens(access: string, refresh?: string, expiresInSeconds?: number): void {
-  localStorage.setItem(SESSION_KEYS.token, access)
-  if (refresh) localStorage.setItem(SESSION_KEYS.refresh, refresh)
-  if (expiresInSeconds) localStorage.setItem(SESSION_KEYS.expiresAt, String(Date.now() + expiresInSeconds * 1000))
+  writeStored(SESSION_KEYS.token, access)
+  if (refresh) {
+    heldRefresh = refresh
+    writeStored(SESSION_KEYS.refresh, refresh)
+  }
+  if (expiresInSeconds) writeStored(SESSION_KEYS.expiresAt, String(Date.now() + expiresInSeconds * 1000))
 }
 
 export function saveUser(user: unknown): void {
-  localStorage.setItem(SESSION_KEYS.user, JSON.stringify(user))
+  writeStored(SESSION_KEYS.user, JSON.stringify(user))
 }
 
 export function readUser<T>(): T | null {
-  const raw = localStorage.getItem(SESSION_KEYS.user)
+  const raw = readStored(SESSION_KEYS.user)
   if (!raw) return null
   try {
     return JSON.parse(raw) as T
@@ -45,9 +63,9 @@ export function readUser<T>(): T | null {
   }
 }
 
-export function clearSession(): void {
-  localStorage.removeItem(SESSION_KEYS.token)
-  localStorage.removeItem(SESSION_KEYS.refresh)
-  localStorage.removeItem(SESSION_KEYS.user)
-  localStorage.removeItem(SESSION_KEYS.expiresAt)
+/** False when storage refused a removal: the stored credentials may still sign this browser in after a reload. */
+export function clearSession(): boolean {
+  heldRefresh = null
+  const results = [SESSION_KEYS.token, SESSION_KEYS.refresh, SESSION_KEYS.user, SESSION_KEYS.expiresAt].map((k) => removeStored(k))
+  return results.every(Boolean)
 }

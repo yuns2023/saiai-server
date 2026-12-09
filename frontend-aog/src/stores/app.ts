@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { authApi } from '@/api'
 import type { PublicSettings } from '@/types'
+import { readStored, removeStored, writeStored } from '@/lib/storage'
 
 export type ToastKind = 'ok' | 'error' | 'info'
 export interface Toast {
@@ -105,8 +106,8 @@ export const useAppStore = defineStore('app', () => {
 
   function setTheme(pref: ThemePref): void {
     theme.value = pref
-    if (pref === 'system') localStorage.removeItem(THEME_KEY)
-    else localStorage.setItem(THEME_KEY, pref)
+    if (pref === 'system') removeStored(THEME_KEY)
+    else writeStored(THEME_KEY, pref)
     applyTheme(pref)
   }
 
@@ -168,7 +169,7 @@ export function safeCommunityUrl(raw: unknown): string | null {
 }
 
 function readTheme(): ThemePref {
-  const saved = localStorage.getItem(THEME_KEY)
+  const saved = readStored(THEME_KEY)
   return saved === 'light' || saved === 'dark' ? saved : 'system'
 }
 
@@ -176,4 +177,7 @@ function readTheme(): ThemePref {
 export function applyTheme(pref: ThemePref = readTheme()): void {
   const dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.toggle('dark', dark)
+  // Native controls (radios, date pickers) follow the app theme even when the OS theme differs (main.css says the
+  // same; the inline value also covers the first paint before the stylesheet applies).
+  document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
 }

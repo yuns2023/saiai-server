@@ -136,7 +136,7 @@ describe('StatusAvailability', () => {
     await w.find('[data-test="availability-tier"]').trigger('mouseleave')
     expect(w.find('[data-test="availability-partial-note"]').exists()).toBe(true)
     await current.trigger('click')
-    expect(w.find('[data-test="availability-detail"]').text()).toContain('Hover, tap or focus')
+    expect(w.find('[data-test="availability-detail"]').text()).toContain('Hover over or tap a bar')
   })
 
   it('a 404 clears the section, and keeps probing so re-enabling recovers', async () => {
@@ -361,5 +361,36 @@ describe('StatusAvailability selection and freshness', () => {
     expect(parseAvailability(missingRate)).toBeNull()
     const halfLatency = snapshot({ tiers: [tier({ hours: { 22: { ...closedOk, latency_p95_ms: null } } })] })
     expect(parseAvailability(halfLatency)).toBeNull()
+  })
+
+  it('one tab stop per row; arrows, Home and End move along it and show the details (audit P2-7)', async () => {
+    queue(ok(snapshot()))
+    const w = mount(StatusAvailability, { props: { expected: true }, global: { plugins: [i18n] }, attachTo: document.body })
+    await flushPromises()
+    const stops = (kind: 'hours' | 'days') => bars(w, kind).filter((b) => b.attributes('tabindex') === '0')
+    // Nothing selected: the newest period of each row is its only stop.
+    expect(stops('hours')).toHaveLength(1)
+    expect(stops('days')).toHaveLength(1)
+    expect(bars(w, 'hours').at(-1)!.attributes('tabindex')).toBe('0')
+    expect(bars(w, 'days').at(-1)!.attributes('tabindex')).toBe('0')
+
+    const last = bars(w, 'hours').at(-1)!
+    ;(last.element as HTMLElement).focus()
+    await last.trigger('keydown', { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(bars(w, 'hours')[22].element)
+    await flushPromises()
+    // The stop follows the selection, still one per row.
+    expect(stops('hours')).toHaveLength(1)
+    expect(bars(w, 'hours')[22].attributes('tabindex')).toBe('0')
+    expect(w.find('[data-test="availability-detail"]').text()).toContain('99.5')
+    await bars(w, 'hours')[22].trigger('keydown', { key: 'Home' })
+    expect(document.activeElement).toBe(bars(w, 'hours')[0].element)
+    await bars(w, 'hours')[0].trigger('keydown', { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(bars(w, 'hours')[0].element)
+    await bars(w, 'hours')[0].trigger('keydown', { key: 'End' })
+    expect(document.activeElement).toBe(bars(w, 'hours')[23].element)
+    // The days row keeps its own stop.
+    expect(stops('days')).toHaveLength(1)
+    w.unmount()
   })
 })

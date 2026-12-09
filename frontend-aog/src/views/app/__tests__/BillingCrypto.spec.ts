@@ -177,7 +177,10 @@ describe('BillingView stablecoin top-up', () => {
     expect(w.text()).not.toContain('本站暂未开通在线支付')
     expect(w.find('[data-testid=crypto-deposits-section]').text()).toContain('还没有到账')
 
-    await form.findAll('button').find((b) => b.text() === 'Solana')!.trigger('click')
+    // Each network says how long it takes to be credited (the order page's finality figure).
+    expect(form.get('[data-testid=crypto-network-solana-mainnet]').text()).toBe('Solana约 1 分钟到账')
+    expect(form.get('[data-testid=crypto-network-arbitrum-one]').text()).toBe('Arbitrum约 20 分钟到账')
+    await form.get('[data-testid=crypto-network-solana-mainnet]').trigger('click')
     await form.findAll('button').find((b) => b.text() === 'USDT')!.trigger('click')
     await form.find('[data-testid=crypto-amount-input]').setValue('25.50')
     await form.find('form').trigger('submit')

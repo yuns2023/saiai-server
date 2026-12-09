@@ -1,7 +1,8 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { watch } from 'vue'
+import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
-import { i18n } from '@/i18n'
+import { getLocale, i18n, isLocaleLoaded } from '@/i18n'
 import { postLoginTarget } from '@/lib/redirect'
 import { clearChunkReloadMark, isChunkLoadError, reloadForNewBuild } from '@/lib/chunkReload'
 
@@ -88,10 +89,23 @@ router.onError((err, to) => {
   if (isChunkLoadError(err)) reloadForNewBuild(to.fullPath)
 })
 
-router.afterEach((to, _from, failure) => {
-  if (!failure) clearChunkReloadMark()
+/** Also called once the first language chunk is in (main.ts): a navigation that finished before it had no messages. */
+export function refreshTitle(): void {
+  setTitle(router.currentRoute.value)
+}
+
+function setTitle(to: RouteLocationNormalized): void {
   const app = useAppStore()
   const key = to.meta.title
-  const label = key ? i18n.global.t(key) : ''
+  // Until the language file is in, the site name alone (never "nav.billing · …").
+  const label = key && isLocaleLoaded(getLocale()) ? i18n.global.t(key) : ''
   document.title = label && to.name !== 'landing' ? `${label} · ${app.siteName}` : app.siteName
+}
+
+router.afterEach((to, _from, failure) => {
+  if (!failure) clearChunkReloadMark()
+  setTitle(to)
 })
+
+// The tab title follows a language switch too, not only the next navigation.
+watch(i18n.global.locale, () => setTitle(router.currentRoute.value))
