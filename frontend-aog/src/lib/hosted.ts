@@ -231,9 +231,11 @@ export function attentionAccounts<T extends Pick<OwnedAccount, 'current' | 'stat
  */
 export type AttentionState = { kind: 'unknown' } | { kind: 'none' } | { kind: 'some'; count: number; first: number }
 export function attentionState(list: readonly Pick<OwnedAccount, 'account_id' | 'current' | 'status'>[], failed: boolean): AttentionState {
+  // A failed read first: the list on hand (even one with only past accounts) cannot say there is nothing to do.
+  if (failed) return { kind: 'unknown' }
   const current = list.filter((a) => a.current)
   if (!current.length) return { kind: 'none' }
-  if (failed || current.some((a) => typeof a.status !== 'string' || a.status === '')) return { kind: 'unknown' }
+  if (current.some((a) => typeof a.status !== 'string' || a.status === '')) return { kind: 'unknown' }
   const hit = current.filter(needsAttention)
   return hit.length ? { kind: 'some', count: hit.length, first: hit[0].account_id } : { kind: 'none' }
 }
@@ -245,10 +247,10 @@ function knownZero(v: unknown): boolean {
   return false
 }
 
-/** My own use in a period is a known zero: no requests, no standard cost, and no fee other than a known zero (a fee older servers do not send is not counted). */
+/** My own use in a period is a known zero: every value the column shows (requests, standard cost, fee) sent as zero; a missing fee is unknown. */
 export function selfKnownZero(s: HostedUsageSummary | null | undefined): boolean {
   if (!s) return false
-  return knownZero(s.self_requests) && knownZero(s.self_standard_cost) && (s.self_service_fee == null || knownZero(s.self_service_fee))
+  return knownZero(s.self_requests) && knownZero(s.self_standard_cost) && knownZero(s.self_service_fee)
 }
 
 /** Buyers' use in a period is a known zero: no requests, no standard cost, and an earning sent as zero (absent = unknown). */

@@ -334,6 +334,12 @@ describe('OverviewView account service lines', () => {
       w.unmount()
       const u = await mountOverview({ inviteSetting: false, owned: [shared(8, { status: null })] })
       expect(u.find('[data-testid=overview-hosted-attention-unknown]').exists()).toBe(true)
+      u.unmount()
+      // Only past accounts on hand and the re-read failed: unknown too (the failure is checked first).
+      const p = await mountOverview({ inviteSetting: false, owned: [account({ account_id: 3, current: false, status: null })] })
+      useHostedStore().failed = true
+      await flushPromises()
+      expect(p.find('[data-testid=overview-hosted-attention-unknown]').exists()).toBe(true)
     })
 
     it('the attention line in English counts one account as one', async () => {

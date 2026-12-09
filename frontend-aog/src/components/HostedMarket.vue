@@ -47,6 +47,7 @@ import {
   pickableTiers,
   priceText,
   ratePercent,
+  sharedPricePercent,
   reasonKey,
   samePrice,
   shareState,
@@ -513,7 +514,8 @@ function pricingText(tier: MarketTierOption): string {
 /** 「T2-Max · 官方价的 160%」 for a fixed tier (its rate is the price, said like every other price on the page). */
 function tierName(id: number | null): string {
   const tier = tiers.value.find((x) => x.group_id === id)
-  if (!tier) return id != null ? `#${id}` : '—'
+  // Gone from the plan: its price is unknown here (or my own, when the server still sends it), never left unsaid.
+  if (!tier) return id != null ? `#${id} · ${t('market.askTimes', { pct: sharedPricePercent(props.view) })}` : '—'
   return isAskTier(tier) ? `${tier.name} · ${t('market.askShort')}` : `${tier.name} · ${t('market.askTimes', { pct: ratePercent(tier.rate_multiplier) ?? '—' })}`
 }
 

@@ -211,6 +211,9 @@ describe('HostedView owner rows and panels', () => {
       expect(toggle(w, 14).get('[data-testid=hosted-row-price]').text()).toBe('官方价的 —')
       await toggle(w, 12).trigger('click')
       expect(w.get('[data-testid=market-12] [data-testid=market-current-tier]').text()).toBe('出售方式：T2-Max · 官方价的 160%')
+      // The tier is gone from the plan: the open card says the price is unknown too, like the line.
+      await toggle(w, 14).trigger('click')
+      expect(w.get('[data-testid=market-14] [data-testid=market-current-tier]').text()).toBe('出售方式：#7 · 官方价的 —')
     })
 
     it('unfolded state is kept by account id across a re-read that reorders the list; a gone account drops it; a new one comes folded', async () => {
@@ -335,6 +338,29 @@ describe('HostedView owner rows and panels', () => {
       expect(w.get('[data-testid=hosted-attention-line]').text()).toBe('2 个号需要处理 →')
     })
 
+    it('a deep-link target whose owner moved into a field of the same card keeps that focus when the list starts folding', async () => {
+      const two = [account({ account_id: 12, application_name: 'A' }), account({ account_id: 13, application_name: 'B', market_status: 'unlisted' })]
+      const w = await mountView({ accounts: two, views: { 12: shared(12), 13: selfUse(13) }, query: { tab: 'accounts', focus: '13' } })
+      await flushPromises()
+      const input = w.get('[data-testid=market-13] [data-testid=market-ask-input]').element as HTMLInputElement
+      input.focus()
+      expect(document.activeElement).toBe(input)
+      const { useHostedStore } = await import('@/stores/hosted')
+      hosted.listOwnedAccounts.mockResolvedValue([...two, account({ account_id: 14, application_name: 'C' })])
+      await useHostedStore().reload()
+      await flushPromises()
+      expect(toggle(w, 13).attributes('aria-expanded')).toBe('true')
+      expect(document.activeElement).toBe(input)
+    })
+
+    it('a cached list of only past accounts with a failed re-read is unknown, not "none"', async () => {
+      const w = await mountView({ accounts: [account({ account_id: 9, current: false, status: null })] })
+      const { useHostedStore } = await import('@/stores/hosted')
+      useHostedStore().failed = true
+      await flushPromises()
+      expect(w.find('[data-testid=hosted-attention-unknown]').exists()).toBe(true)
+    })
+
     it('a current account without a status makes the count unknown (never "none")', async () => {
       const w = await mountView({ accounts: [account({ account_id: 12, status: null }), account({ account_id: 13 })] })
       expect(w.find('[data-testid=hosted-attention-line]').exists()).toBe(false)
@@ -424,6 +450,16 @@ describe('HostedView owner rows and panels', () => {
       expect(others).toHaveLength(2)
       expect(w.get('[data-testid=hosted-account-12]').findAll('[data-testid=hosted-earning]').map((x) => x.text())).toEqual(['你赚 —', '你赚 —'])
       expect(w.get('[data-testid=hosted-account-13] [data-testid=hosted-stats]').findAll('[data-testid=hosted-self]')).toHaveLength(2)
+    })
+
+    it('a missing fee is unknown too: the 自用 column stays when one period does not send it', async () => {
+      const c = account({
+        account_id: 12,
+        last_24h: { self_requests: 0, self_standard_cost: 0, others_requests: 1, others_standard_cost: 1, owner_earning: '0.1' },
+        last_7d: { self_requests: 0, self_standard_cost: 0, self_service_fee: 0, others_requests: 1, others_standard_cost: 1, owner_earning: '0.1' }
+      })
+      const w = await mountView({ accounts: [c], views: { 12: shared(12) } })
+      expect(w.get('[data-testid=hosted-account-12] [data-testid=hosted-stats]').findAll('[data-testid=hosted-self]')).toHaveLength(2)
     })
 
     it('a period the server left out never breaks the card; buyers reported on a never-shared account are shown', async () => {
@@ -554,6 +590,21 @@ describe('HostedView owner rows and panels', () => {
       w.findComponent(HostedOnboard).vm.$emit('goAccounts', 31)
       await flushPromises()
       expect(w.find('[data-testid=hosted-panel-accounts]').exists()).toBe(true)
+    })
+
+    it('the owner moves to another tab while 我的号 is being read: the late answer does not pull them back', async () => {
+      const w = await mountView({ accounts: [], query: { tab: 'add' } })
+      let resolve!: (v: OwnedAccount[]) => void
+      hosted.listOwnedAccounts.mockReturnValueOnce(new Promise<OwnedAccount[]>((r) => (resolve = r)))
+      w.findComponent(HostedOnboard).vm.$emit('goAccounts', 31)
+      await flushPromises()
+      await w.get('[data-testid=hosted-tab-earnings]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=hosted-panel-earnings]').exists()).toBe(true)
+      resolve([account({ account_id: 31 })])
+      await flushPromises()
+      expect(w.find('[data-testid=hosted-panel-earnings]').exists()).toBe(true)
+      expect(router.currentRoute.value.query.tab).toBe('earnings')
     })
 
     it('already in the list: straight to 我的号', async () => {

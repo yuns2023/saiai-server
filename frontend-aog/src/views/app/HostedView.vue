@@ -98,6 +98,8 @@ function toggleAccount(id: number): void {
 const attention = computed(() => attentionState(hosted.accounts, hosted.failed || listFailed.value))
 /** The account a link or the attention line moved to: kept unfolded, and focused again if the list starts folding. */
 const focusTarget = ref<number | null>(null)
+/** The element that move put the focus on (only while focus is still there is it moved again). */
+let focusedEl: HTMLElement | null = null
 /**
  * Unfolds an account and moves to it (keyboard focus on its line, or on the card when nothing folds); false: not on
  * screen. The unfold is recorded even while nothing folds, so a list that grows past the threshold keeps it open.
@@ -111,19 +113,22 @@ async function focusAccount(id: number): Promise<boolean> {
   if (!target) return false
   target.scrollIntoView?.({ block: 'start' })
   target.focus?.()
+  focusedEl = target
   return true
 }
 
-// The list started folding (2 → 3 accounts) while the target of a link or of the attention line had focus (or nothing
-// else did): its card became a line, so the focus moves to that line's toggle.
+// The list started folding (2 → 3 accounts) while the focus was still where a link or the attention line put it (or
+// nowhere): its card became a line, so the focus moves to that line's toggle. Focus the owner moved on (a field in
+// the same card included) is never taken away.
 watch(collapsible, async (now) => {
   const id = focusTarget.value
   if (!now || id === null) return
-  const card = document.getElementById(`hosted-account-${id}`)
   const active = document.activeElement
-  if (active && active !== document.body && !(card && card.contains(active))) return
+  if (active && active !== document.body && active !== focusedEl) return
   await nextTick()
-  document.getElementById(`hosted-row-toggle-${id}`)?.focus?.()
+  const toggle = document.getElementById(`hosted-row-toggle-${id}`)
+  toggle?.focus?.()
+  focusedEl = toggle
 })
 
 /** fresh: the list must be read after this call (e.g. right after an owner action), never reuse one in flight. */
@@ -504,7 +509,7 @@ function goAccounts(accountId: number | null): void {
     .reload()
     .then(() => {
       listFailed.value = false
-      if (goTarget.value !== accountId) return
+      if (goTarget.value !== accountId || activeTab.value !== 'add') return
       if (hosted.accounts.some((x) => x.current && x.account_id === accountId)) finishGo()
       else goState.value = 'failed'
     })
@@ -520,15 +525,6 @@ function finishGo(): void {
   openTab('accounts')
   if (id !== null) void focusAccount(id)
 }
-// The account arrived through another read (the one after the submission): go now.
-watch(
-  () => hosted.accounts.map((a) => a.account_id).join(','),
-  () => {
-    const id = goTarget.value
-    if (id !== null && goState.value !== 'idle' && hosted.accounts.some((x) => x.current && x.account_id === id)) finishGo()
-  }
-)
-
 /** 刷新状态 on a receipt whose outcome is not confirmed: the list (and the accounts) decide. */
 function onRefreshSubmitted(): void {
   loadApplications(true)
@@ -631,6 +627,26 @@ watch(
     }
   },
   { flush: 'post', immediate: true }
+)
+
+// The account arrived through another read (the one after the submission): go now — only while the owner is still
+// on the receipt (添加新号).
+watch(
+  () => hosted.accounts.map((a) => a.account_id).join(','),
+  () => {
+    const id = goTarget.value
+    if (id !== null && goState.value !== 'idle' && activeTab.value === 'add' && hosted.accounts.some((x) => x.current && x.account_id === id)) finishGo()
+  }
+)
+// The owner went elsewhere (another tab, another address) while 我的号 was being read: the go-to is dropped, so a late
+// answer never pulls them away from what they are doing.
+watch(
+  () => [activeTab.value, route.fullPath] as const,
+  () => {
+    if (goTarget.value === null && goState.value === 'idle') return
+    goTarget.value = null
+    goState.value = 'idle'
+  }
 )
 
 function tabLabel(x: Tab): string {

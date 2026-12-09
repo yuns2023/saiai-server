@@ -690,7 +690,7 @@ describe('HostedView sharing market', () => {
       views: { 11: { ...SHARED, plan: null, market_enabled: false, allowed_tiers: [], unavailable_reasons: ['no_plan', 'market_disabled'] } }
     })
     expect(card(w).get('[data-testid=market-state]').text()).toBe('共享中')
-    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('出售方式：#4')
+    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('出售方式：#4 · 官方价的 —')
     expect(card(w).get('[data-testid=market-closed]').exists()).toBe(true)
     market.setListing.mockResolvedValueOnce(view({ version: 4, plan: null, allowed_tiers: [], can_list: false, unavailable_reasons: ['no_plan'] }))
     await card(w).get('[data-testid=market-self-use]').trigger('click')
