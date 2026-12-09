@@ -500,3 +500,30 @@ describe('independent review fixes', () => {
     expect((n.get('[data-testid=key-more]').element as HTMLButtonElement).disabled).toBe(false)
   })
 })
+
+describe('confirm-round fixes', () => {
+  it('an existing key never bound to a plan can still be saved with no plan listed; a new key with no plan is still blocked', async () => {
+    const w = mountForm({ groups: [], initial: key({ group_id: null, group: null, market_max_rate: null }) as ApiKey })
+    await w.get('[data-testid=key-name]').setValue('renamed')
+    expect(w.find('[data-testid=key-plan-missing]').exists()).toBe(false)
+    expect(submitBtn(w).disabled).toBe(false)
+    expect(await submit(w)).toMatchObject({ name: 'renamed', group_id: null, market_max_rate: null })
+    const n = mountForm({ groups: [], locale: 'zh' })
+    expect(n.get('[data-testid=key-plan-missing]').text()).toBe('当前没有可用的套餐，请联系管理员。')
+    expect(await submit(n)).toBeUndefined()
+  })
+
+  it('a fresh form while resale is held says why the choice is missing (outside the fold) and offers 重试 after a failed read', async () => {
+    const w = mountForm({ resaleEnabled: false, locale: 'zh' })
+    await w.setProps({ resaleHold: 'failed' } as never)
+    expect(w.find('[data-testid=key-mode]').exists()).toBe(false)
+    const hold = w.get('[data-testid=key-resale-hold]')
+    expect(hold.isVisible()).toBe(true)
+    expect(w.get('[data-testid=key-limits]').element.contains(hold.element)).toBe(false)
+    expect(hold.text()).toContain('没能确认本站是否开放转卖')
+    await w.get('[data-testid=key-resale-recheck]').trigger('click')
+    expect(w.emitted('recheck-resale')).toHaveLength(1)
+    // A normal key can still be created meanwhile.
+    expect(submitBtn(w).disabled).toBe(false)
+  })
+})

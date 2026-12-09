@@ -249,3 +249,110 @@ describe('KeysView: independent review fixes', () => {
     expect(empty.get('[data-testid=keys-no-groups]').exists()).toBe(true)
   })
 })
+
+describe('KeysView: confirm-round fixes', () => {
+  function deferred<T>() {
+    let resolve!: (v: T) => void
+    let reject!: (e: unknown) => void
+    const promise = new Promise<T>((r, j) => ((resolve = r), (reject = j)))
+    return { promise, resolve, reject }
+  }
+  const fixedPlan = { id: 4, name: 'Claude', platform: 'anthropic', rate_multiplier: 1 } as Group
+  function reset() {
+    for (const f of Object.values(api)) f.mockReset()
+    api.rates.mockResolvedValue({})
+    api.create.mockResolvedValue(key({ id: 30 }))
+  }
+  const mountView = () => mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: true, ConnectPanel: true } } })
+  const openNew = async (w: VueWrapper) => {
+    await w.findAll('button').find((x) => x.text().includes('新建 Key'))!.trigger('click')
+    return w.findAll('form')[0]
+  }
+
+  it('a KEY_RESALE_DISABLED hold lives in the store: leaving and re-entering the page does not bring resale back; a cancelled and reopened form says why and retries', async () => {
+    reset()
+    api.available.mockResolvedValue([max])
+    api.list.mockResolvedValue({ items: [], page: 1, pages: 1, total: 0 })
+    setActivePinia(createPinia())
+    const { useAppStore } = await import('@/stores/app')
+    const app = useAppStore()
+    app.settings = { key_resale_enabled: true } as never
+    i18n.global.locale.value = 'zh'
+    const w = mountView()
+    await flushPromises()
+    let form = await openNew(w)
+    await form.get('[data-testid=key-mode-resale]').setValue(true)
+    await form.get('[data-testid=key-resale-input]').setValue('0.3')
+    api.create.mockRejectedValueOnce({ status: 403, reason: 'KEY_RESALE_DISABLED', message: 'x' })
+    const read = deferred<unknown>()
+    api.settings.mockReturnValueOnce(read.promise)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(app.resaleHold).toBe('checking')
+    // Leave the page and come back while the read is still running: the cached "on" is not adopted.
+    w.unmount()
+    const again = mountView()
+    await flushPromises()
+    form = await openNew(again)
+    expect(form.find('[data-testid=key-mode]').exists()).toBe(false)
+    expect(form.get('[data-testid=key-resale-hold]').text()).toBe('正在重新确认本站是否开放转卖…')
+    read.reject({ status: 0 })
+    await flushPromises()
+    expect(app.resaleHold).toBe('failed')
+    // Cancel and reopen: still says why, with 重试.
+    await form.findAll('button').find((b) => b.text() === '取消')!.trigger('click')
+    form = await openNew(again)
+    expect(form.get('[data-testid=key-resale-hold]').text()).toContain('没能确认本站是否开放转卖')
+    api.settings.mockResolvedValueOnce({ key_resale_enabled: true })
+    await form.get('[data-testid=key-resale-recheck]').trigger('click')
+    await flushPromises()
+    expect(app.resaleHold).toBeNull()
+    expect(form.find('[data-testid=key-mode]').exists()).toBe(true)
+    again.unmount()
+  })
+
+  it('only the latest rates read stores its values and its state (older answers, early or late, are dropped)', async () => {
+    reset()
+    api.available.mockResolvedValue([fixedPlan, max])
+    const a = deferred<Record<number, number>>()
+    const b = deferred<Record<number, number>>()
+    api.rates.mockReset().mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise)
+    api.list.mockRejectedValueOnce({ status: 0 }).mockResolvedValue({ items: [], page: 1, pages: 1, total: 0 })
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mountView()
+    await flushPromises()
+    // The list failed while rates A is still out; the form is opened, then 重试 starts rates B.
+    const form = await openNew(w)
+    await w.findAll('button').find((x) => x.text() === '重试')!.trigger('click')
+    await flushPromises()
+    // A answers first: dropped, creating still waits for B.
+    a.resolve({ 4: 0.5 })
+    await flushPromises()
+    expect(form.get('[data-testid=key-rates-state]').text()).toBe('正在读取你的套餐倍率…')
+    expect((form.get('button[type=submit]').element as HTMLButtonElement).disabled).toBe(true)
+    b.resolve({ 4: 0.9 })
+    await flushPromises()
+    expect(form.find('[data-testid=key-rates-state]').exists()).toBe(false)
+    expect(form.findAll('[data-testid=key-plan-price]')[0].text()).toBe('固定价：标准价的 0.9 倍')
+
+    // Late order: B answers, then an older failure arrives and must not overwrite it.
+    reset()
+    api.available.mockResolvedValue([fixedPlan, max])
+    const a2 = deferred<Record<number, number>>()
+    const b2 = deferred<Record<number, number>>()
+    api.rates.mockReset().mockReturnValueOnce(a2.promise).mockReturnValueOnce(b2.promise)
+    api.list.mockRejectedValueOnce({ status: 0 }).mockResolvedValue({ items: [], page: 1, pages: 1, total: 0 })
+    setActivePinia(createPinia())
+    const w2 = mountView()
+    await flushPromises()
+    const form2 = await openNew(w2)
+    await w2.findAll('button').find((x) => x.text() === '重试')!.trigger('click')
+    b2.resolve({ 4: 0.9 })
+    await flushPromises()
+    a2.reject({ status: 0 })
+    await flushPromises()
+    expect(form2.find('[data-testid=key-rates-state]').exists()).toBe(false)
+    expect(form2.findAll('[data-testid=key-plan-price]')[0].text()).toBe('固定价：标准价的 0.9 倍')
+  })
+})

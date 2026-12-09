@@ -373,7 +373,11 @@ const nameError = computed(() =>
  * The picked plan is not on the list (it went away on a later read, or no plan is offered now); an edited key's
  * own plan kept as a neutral option counts as listed. Creating or saving waits for a plan picked again.
  */
-const planMissing = computed(() => !props.groups.some((g) => g.id === form.group_id) && !(currentOther.value && currentOther.value.id === form.group_id))
+const planMissing = computed(() => {
+  // A new key needs a plan; an existing key never bound to one (group_id null) can still be saved as it is.
+  if (form.group_id == null) return !k
+  return !props.groups.some((g) => g.id === form.group_id) && !(currentOther.value && currentOther.value.id === form.group_id)
+})
 const planMissingText = computed(() => (props.groups.length ? t('keys.pickPlanAgain') : t('keys.noGroups')))
 /** A new key waits for the user's plan rates (shown on fixed and hosted plans) before it can be created. */
 const ratesBlock = computed(() => (!k && (props.ratesState === 'loading' || props.ratesState === 'failed') ? props.ratesState : null))
@@ -515,6 +519,11 @@ function submit(): void {
       </button>
       <p v-if="!limitsShown" class="mt-0.5 text-xs text-ink-3">
         {{ initial ? t('keys.moreLimitsHintEdit') : resaleOffered ? t('keys.moreLimitsHintResale') : t('keys.moreLimitsHint') }}
+      </p>
+      <!-- A new key while resale is held (e.g. reopened after a cancel): the choice is missing, so say why, outside the fold. -->
+      <p v-if="!initial && resaleHold && !resaleBlocked" class="mt-1 max-w-2xl text-xs text-ink-2" data-testid="key-resale-hold">
+        {{ resaleHold === 'checking' ? t('keys.resale.holdChecking') : t('keys.resale.holdFailed') }}
+        <button v-if="resaleHold === 'failed'" type="button" class="btn btn-quiet btn-sm" data-testid="key-resale-recheck" @click="emit('recheck-resale')">{{ t('common.retry') }}</button>
       </p>
       <div v-show="limitsShown" :id="moreId" @input="syncBadInput" class="mt-3 space-y-4" data-testid="key-limits">
         <fieldset v-if="resaleOffered" data-testid="key-mode">

@@ -40,8 +40,21 @@ export const useAppStore = defineStore('app', () => {
   const statusAvailabilityEnabled = computed(() => statusPageEnabled.value && settings.value?.status_availability_enabled === true)
   /** Community link (Telegram group): only a plain https URL is linked; anything else (absent, '', other schemes) shows nothing. */
   const communityUrl = computed(() => safeCommunityUrl(settings.value?.community_url))
-  /** New keys may be created for resale; anything but true (missing, old server) is off. */
-  const keyResaleEnabled = computed(() => settings.value?.key_resale_enabled === true)
+  /**
+   * After a key save was refused with KEY_RESALE_DISABLED the cached setting is stale: resale counts as off for
+   * every page until a fresh settings read succeeds ('checking' while it runs, 'failed' when it did not answer).
+   * Kept here, not in a page, so leaving and re-entering a page never adopts the stale "on" again.
+   */
+  const resaleHold = ref<'checking' | 'failed' | null>(null)
+  /** New keys may be created for resale; anything but true (missing, old server) is off, and so is a held switch. */
+  const keyResaleEnabled = computed(() => settings.value?.key_resale_enabled === true && resaleHold.value === null)
+
+  /** Holds resale off and reads the settings again (KEY_RESALE_DISABLED); any successful read lifts the hold. */
+  async function recheckResale(): Promise<void> {
+    resaleHold.value = 'checking'
+    await readSettings()
+    if (resaleHold.value === 'checking') resaleHold.value = 'failed'
+  }
 
   /** Reads of the public settings in flight: only the latest one may store its answer (an older one finishing later is dropped). */
   let settingsSeq = 0
@@ -62,6 +75,8 @@ export const useAppStore = defineStore('app', () => {
       if (seq !== settingsSeq) return false
       settings.value = fresh
       settingsFailed.value = false
+      // A fresh answer is what a held resale switch waits for (whichever caller asked).
+      resaleHold.value = null
       return true
     } catch {
       if (seq === settingsSeq) settingsFailed.value = !settings.value
@@ -110,6 +125,8 @@ export const useAppStore = defineStore('app', () => {
     statusAvailabilityEnabled,
     communityUrl,
     keyResaleEnabled,
+    resaleHold,
+    recheckResale,
     loadSettings,
     readSettings,
     dataVersion,
