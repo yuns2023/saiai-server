@@ -275,8 +275,9 @@
  *
  * A decision is confirmed on a snapshot of the row (amount and address as
  * shown); one at a time (also across visits of the page); whatever the
- * answer (done, 409, unknown) the page reads the queue, the pending count and
- * the settings again, and a read sent before it is dropped.
+ * answer (done, 409, unknown) the page reads the queue and the pending count
+ * again (not the settings: an unsaved edit stays), and a read sent before it
+ * is dropped.
  *
  * Settings are never saved from defaults: the form is disabled until a read
  * of the settings succeeded, and again after a save whose result is unknown
@@ -522,6 +523,19 @@ watch(
     void loadPendingCount()
   }
 )
+// A decision re-reads the queue and the count only (never the settings: an unsaved edit of the form stays).
+watch(
+  () => payoutSettingsWrites.decided,
+  () => {
+    void loadRequests(false)
+    void loadPendingCount()
+  }
+)
+
+/** The write generation the queue and the count depend on (settings saves and decisions). */
+function queueWrites(): string {
+  return `${payoutSettingsWrites.done}/${payoutSettingsWrites.decided}`
+}
 
 /* ---------- Requests ---------- */
 const requests = ref<AdminOwnerPayoutRequest[]>([])
@@ -549,7 +563,7 @@ const requestColumns = computed<Column[]>(() => [
 
 async function loadRequests(more: boolean): Promise<void> {
   const mine = ++requestsSeq
-  const writes = payoutSettingsWrites.done
+  const writes = queueWrites()
   requestsLoading.value = true
   requestsError.value = ''
   requestsFailedMore.value = more
@@ -560,11 +574,11 @@ async function loadRequests(more: boolean): Promise<void> {
       cursor: more ? requestsCursor.value : null,
       limit: PAGE
     })
-    if (mine !== requestsSeq || writes !== payoutSettingsWrites.done) return
+    if (mine !== requestsSeq || writes !== queueWrites()) return
     requests.value = more ? [...requests.value, ...page.items] : page.items
     requestsCursor.value = page.next_cursor
   } catch (e) {
-    if (mine !== requestsSeq || writes !== payoutSettingsWrites.done) return
+    if (mine !== requestsSeq || writes !== queueWrites()) return
     requestsError.value = payoutAdminErrorText(e, t, t('market.payouts.loadFailed'))
   } finally {
     if (mine === requestsSeq) requestsLoading.value = false
@@ -578,19 +592,21 @@ let pendingSeq = 0
 
 async function loadPendingCount(): Promise<void> {
   const mine = ++pendingSeq
-  const writes = payoutSettingsWrites.done
+  const writes = queueWrites()
   try {
     const page = await adminAPI.market.payoutRequests({ status: 'pending_approval', limit: PAGE })
-    if (mine !== pendingSeq || writes !== payoutSettingsWrites.done) return
+    if (mine !== pendingSeq || writes !== queueWrites()) return
     pendingCount.value = page.items.length
   } catch {
-    if (mine !== pendingSeq || writes !== payoutSettingsWrites.done) return
+    if (mine !== pendingSeq || writes !== queueWrites()) return
     pendingCount.value = null
   }
 }
 
 function showPending(): void {
+  // The count is site-wide: so is the list it opens.
   statusFilter.value = 'pending_approval'
+  ownerFilterText.value = ''
   applyFilter()
 }
 
@@ -623,7 +639,9 @@ async function confirmDecision(): Promise<void> {
   payoutSettingsWrites.deciding = row.id
   try {
     const res = await adminAPI.market.decidePayout(row.id, decision)
-    if (res.replayed) appStore.showInfo(t('market.payouts.decidedBefore', { id: row.id }))
+    // Only an answer about this request carrying this decision confirms it.
+    if (res.id !== row.id || res.approval_decision !== decision) appStore.showError(t('market.payouts.decisionUnconfirmed'))
+    else if (res.replayed) appStore.showInfo(t('market.payouts.decidedBefore', { id: row.id }))
     else appStore.showSuccess(t(decision === 'approved' ? 'market.payouts.approved' : 'market.payouts.rejected', { id: row.id }))
   } catch (e) {
     // A known 4xx: nothing was applied by this click (the list says what the request is now); anything else may or
@@ -631,8 +649,8 @@ async function confirmDecision(): Promise<void> {
     appStore.showError(definiteDecisionError(e) ? payoutAdminErrorText(e, t, t('market.payouts.decisionUnconfirmed')) : t('market.payouts.decisionUnconfirmed'))
   } finally {
     payoutSettingsWrites.deciding = null
-    // The page on screen (this one, or a later visit) reads the queue, the count and the settings again.
-    payoutSettingsWrites.done++
+    // The page on screen (this one, or a later visit) reads the queue and the count again.
+    payoutSettingsWrites.decided++
   }
 }
 

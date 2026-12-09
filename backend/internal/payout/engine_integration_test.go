@@ -1864,3 +1864,47 @@ func TestEngineShortfallAlertAndNoStarvation(t *testing.T) {
 	e.Step(f.ctx)
 	require.Equal(t, payout.StatusConfirming, f.req(unpayable[0]).Status)
 }
+
+// A shortfall below one cent reads as 0.01, never 0.00.
+func TestEngineShortfallBelowOneCent(t *testing.T) {
+	f := newFixture(t)
+	tiny := f.request(payout.NetworkArbitrum, 1000, 0)
+	c := newFakeChain(payout.NetworkArbitrum)
+	c.tokenBalance = big.NewInt(9_999_999)
+	sender := &sentTexts{}
+	engineWithSender(f, c, evmSigner(), sender).Step(f.ctx)
+	msgs := matching(sender.all(), fmt.Sprintf("Payout #%d ", tiny))
+	require.Len(t, msgs, 1)
+	require.Contains(t, msgs[0], "holds USDC 9.99, 0.01 short")
+}
+
+// More than one round's scan of unpayable requests: the next round goes on
+// from where the last one stopped, so a payable request behind them is paid.
+func TestEngineQueueScanResumesAcrossRounds(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < payout.MaxQueuedScanForTest+50; i++ {
+		f.request(payout.NetworkArbitrum, 50000, 0)
+	}
+	payable := f.request(payout.NetworkArbitrum, 5000, 0)
+	c := newFakeChain(payout.NetworkArbitrum)
+	c.tokenBalance = big.NewInt(120_000_000)
+	e := engineFor(f, c, evmSigner(), nil)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusQueued, f.req(payable).Status, "past this round's scan")
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusConfirming, f.req(payable).Status)
+}
+
+// Without a notification channel the pending-approval notice is not marked
+// delivered: it goes out once a channel is configured.
+func TestEnginePendingApprovalNoticeWaitsForAChannel(t *testing.T) {
+	f := newFixture(t)
+	id := f.pending(payout.NetworkArbitrum, 30000)
+	c := newFakeChain(payout.NetworkArbitrum)
+	engineFor(f, c, evmSigner(), nil).Step(f.ctx) // no sender
+	require.Zero(t, f.count(`SELECT count(*) FROM owner_payout_requests WHERE approval_notified_at IS NOT NULL`))
+	sender := &sentTexts{}
+	engineWithSender(f, c, evmSigner(), sender).Step(f.ctx)
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_requests WHERE id = $1 AND approval_notified_at IS NOT NULL`, id))
+	require.Len(t, matching(sender.all(), "waiting for approval"), 1)
+}

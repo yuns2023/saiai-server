@@ -364,6 +364,8 @@ describe('MarketPayoutsView', () => {
     expect(confirm).toContain('"id":5')
     const answer = deferred<Record<string, unknown>>()
     market.decidePayout.mockReturnValue(answer.promise)
+    // An unsaved edit of the settings survives the decision.
+    await w.get('[data-testid=settings-threshold]').setValue('150')
     const reads = [market.payoutSettings, market.payoutRequests].map((f) => f.mock.calls.length)
     await w.get('[data-testid=confirm-yes]').trigger('click')
     // In flight: every decision button is off, and another click asks nothing.
@@ -377,8 +379,9 @@ describe('MarketPayoutsView', () => {
     expect(market.decidePayout).toHaveBeenCalledWith(5, 'approved')
     expect(appStore.showSuccess).toHaveBeenCalledWith('market.payouts.approved:{"id":5}')
     const after = [market.payoutSettings, market.payoutRequests].map((f) => f.mock.calls.length)
-    expect(after[0]).toBeGreaterThan(reads[0])
+    expect(after[0]).toBe(reads[0])
     expect(after[1]).toBeGreaterThanOrEqual(reads[1] + 2) // the queue and the pending count
+    expect((w.get('[data-testid=settings-threshold]').element as HTMLInputElement).value).toBe('150')
     // The count opens the pending filter.
     await w.get('[data-testid=pending-count]').trigger('click')
     await flushPromises()
@@ -431,5 +434,24 @@ describe('MarketPayoutsView', () => {
     await w.get('[data-testid=confirm-yes]').trigger('click')
     await flushPromises()
     expect(appStore.showInfo).toHaveBeenCalledWith('market.payouts.decidedBefore:{"id":5}')
+    // An answer about another request, or without this decision, confirms nothing.
+    for (const bad of [{ ...request(9, { approval_decision: 'approved' }), replayed: false }, { ...request(5, { approval_decision: null }), replayed: false }]) {
+      market.decidePayout.mockResolvedValueOnce(bad)
+      await w.get('[data-testid=approve-5]').trigger('click')
+      await w.get('[data-testid=confirm-yes]').trigger('click')
+      await flushPromises()
+      expect(appStore.showError).toHaveBeenLastCalledWith('market.payouts.decisionUnconfirmed')
+    }
+    expect(appStore.showSuccess).not.toHaveBeenCalled()
+  })
+
+  it('the pending count is site-wide: opening it clears the owner filter', async () => {
+    const w = await mountView()
+    await w.get('[data-testid=owner-filter-input]').setValue('7')
+    await w.get('[data-testid=requests-filter]').trigger('submit')
+    await flushPromises()
+    await w.get('[data-testid=pending-count]').trigger('click')
+    await flushPromises()
+    expect(market.payoutRequests).toHaveBeenLastCalledWith({ ownerUserId: undefined, status: 'pending_approval', cursor: null, limit: 50 })
   })
 })

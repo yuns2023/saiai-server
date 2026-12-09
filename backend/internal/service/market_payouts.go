@@ -178,6 +178,15 @@ func ParseOwnerPayoutSettings(values map[string]string) OwnerPayoutSettings {
 			*f.dst = v
 		}
 	}
+	// A threshold row that exists but cannot be read (written outside the
+	// admin API) never relaxes review: every request then waits for an
+	// administrator (and the admin form shows the value to fix). Only a
+	// missing row means the default.
+	if raw, ok := values[SettingKeyOwnerPayoutApprovalThreshold]; ok {
+		if v, err := decimal.NewFromString(strings.TrimSpace(raw)); err != nil || !validOwnerPayoutSettingAmount(v) {
+			out.ApprovalThresholdUSD = ownerPayoutSettingFloor
+		}
+	}
 	// A stored minimum above the threshold (written outside the admin API)
 	// is left as is: every request then waits for approval, the cautious
 	// direction; the admin form refuses to save it until fixed.

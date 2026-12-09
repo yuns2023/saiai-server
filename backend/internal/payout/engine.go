@@ -105,6 +105,9 @@ type netState struct {
 	identityOK  bool   // the RPC serves the expected chain
 	startHeight uint64 // Solana finalized height at the first check (0 = not read)
 	holding     bool   // Solana start-up hold: rebroadcast of stored attempts only
+	// queueResume: the queued request id the claim scan resumes after (0 =
+	// from the oldest); set when a round stopped at maxQueuedScan.
+	queueResume int64
 	// balanceKey: the usable key of the latest round whose RPC passed the
 	// identity check (nil = none); written by the round, read by the
 	// balance watch.
@@ -154,6 +157,8 @@ type Engine struct {
 	mu         sync.Mutex
 	lastSeenID int64
 	seenInit   bool
+	// unsentPending: pending-approval notices already logged as undelivered.
+	unsentPending map[int64]bool
 
 	// Test hooks (nil in production).
 	hookAfterClaim   func()
@@ -172,7 +177,7 @@ func NewEngine(store *Store, notifier *Notifier, cfg Config, nets map[string]Net
 	if notifier == nil {
 		notifier = NewNotifier(nil, cfg.Logf)
 	}
-	e := &Engine{store: store, notifier: notifier, cfg: cfg, now: time.Now}
+	e := &Engine{store: store, notifier: notifier, cfg: cfg, now: time.Now, unsentPending: map[int64]bool{}}
 	e.started = e.now()
 	for _, name := range []string{NetworkArbitrum, NetworkSolana} {
 		n, ok := nets[name]
@@ -260,14 +265,18 @@ func (e *Engine) notifyNew(ctx context.Context) {
 	}
 }
 
-// pendingNoticeBatch bounds one round's pending-approval notices.
-const pendingNoticeBatch = 20
+// pendingNoticeBatch bounds one round's pending-approval notices (they are
+// sent inside the payout round; a failed or missing channel stops the batch
+// at the first one).
+const pendingNoticeBatch = 5
 
 // notifyPendingApprovals tells the operator about every request waiting
 // for approval whose notice was not delivered yet, and marks it delivered
 // only after the send succeeded (at least once: a crash between the send
 // and the mark repeats the message, a failed send is retried next round).
-// Without a configured sender the log line counts as delivered.
+// Without a configured sender nothing is marked: the notice goes out once a
+// channel is configured (the log line says so, once per request per
+// process).
 func (e *Engine) notifyPendingApprovals(ctx context.Context) {
 	if !e.alive() {
 		return
@@ -281,7 +290,13 @@ func (e *Engine) notifyPendingApprovals(ctx context.Context) {
 		text := fmt.Sprintf("Payout waiting for approval %s (above the %s review threshold); approve or reject it in the admin backend (提现管理)",
 			RequestLine(q.ID, q.Network, q.Asset, q.AmountCents, q.Address), FormatCents(q.ThresholdCents))
 		if err := e.notifier.Deliver(ctx, text); err != nil {
-			e.logf("payer: pending approval notice of #%d not delivered (retried next round): %v", q.ID, err)
+			e.mu.Lock()
+			first := !e.unsentPending[q.ID]
+			e.unsentPending[q.ID] = true
+			e.mu.Unlock()
+			if first || !errors.Is(err, ErrNoSender) {
+				e.logf("payer: pending approval notice of #%d not delivered (retried next round): %v", q.ID, err)
+			}
 			return
 		}
 		if _, err := e.store.MarkApprovalNotified(ctx, q.ID); err != nil {
@@ -802,8 +817,16 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 	// cannot pay yet (alerted with the gap) is skipped, never blocking the
 	// ones behind it. The first claim ends the round (one in flight per
 	// network).
-	after := int64(0)
-	for scanned := 0; scanned < maxQueuedScan; {
+	// A round reads at most maxQueuedScan candidates; when it stops there the
+	// next round goes on from where it stopped (and starts over at the end),
+	// so every queued request is reached however long the unpayable head is.
+	after := ns.queueResume
+	ns.queueResume = 0
+	for scanned := 0; ; {
+		if scanned >= maxQueuedScan {
+			ns.queueResume = after
+			return nil
+		}
 		cands, err := e.store.QueuedCandidatesAfter(ctx, ns.name, after, queuedPage)
 		if err != nil {
 			return err
@@ -858,7 +881,6 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 			return nil
 		}
 	}
-	return nil
 }
 
 // queuedPage / maxQueuedScan: candidates read per page, and at most per
@@ -884,6 +906,13 @@ func (e *Engine) shortfall(ctx context.Context, ns *netState, r Request, token *
 		dec = int(a.Decimals)
 	}
 	gap := new(big.Int).Sub(need, token)
+	// Shown in cents, rounded UP: a gap below one cent never reads "0.00".
+	if dec > 2 {
+		unit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(dec-2)), nil)
+		if rem := new(big.Int).Mod(gap, unit); rem.Sign() > 0 {
+			gap.Add(gap, new(big.Int).Sub(unit, rem))
+		}
+	}
 	e.notifier.Alert(ctx, AlertShortfall, fmt.Sprintf("%s/%s/#%d", ns.name, r.Asset, r.ID),
 		fmt.Sprintf("Payout %s waits: the hot wallet holds %s %s, %s short; top up the hot wallet on %s",
 			RequestLine(r.ID, r.Network, r.Asset, r.AmountCents, r.Address), r.Asset, FormatUnits(token, dec, 2),

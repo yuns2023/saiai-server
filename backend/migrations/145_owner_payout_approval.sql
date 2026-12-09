@@ -44,10 +44,10 @@
 --
 -- Replaces: the status CHECK, the quota CHECK, the open-slot index, the
 -- request guard trigger function and the request commit check. Adds the
--- columns and the approval CHECK. owner_payout_requests is small (ccyou.dev
--- had no payout row when this was written); the ACCESS EXCLUSIVE lock of
--- the ALTERs is held until this migration commits, lock_timeout bounds the
--- wait.
+-- columns and the approval CHECK. The CHECKs are validated and the index
+-- rebuilt over the whole request table (plan the window by its size); the
+-- ACCESS EXCLUSIVE lock of the ALTERs is held until this migration commits,
+-- lock_timeout bounds the wait.
 --
 -- ROLLBACK CONSTRAINT: once a pending_approval row or a row without a
 -- quota day exists, never roll the server or the payer back below this
@@ -109,6 +109,9 @@ ALTER TABLE owner_payout_requests
             OR amount_cents <= approval_threshold_cents_at_create OR approval_decision IS NOT DISTINCT FROM 'approved')
         AND (approval_notified_at IS NULL
             OR (approval_threshold_cents_at_create IS NOT NULL AND amount_cents > approval_threshold_cents_at_create))
+        -- Exactly two row shapes: an older row (quota, no snapshot) or a row
+        -- from this migration on (snapshot, no quota).
+        AND ((approval_threshold_cents_at_create IS NULL) = (quota_day IS NOT NULL))
     );
 
 -- One open request per owner: pending_approval holds the slot too.

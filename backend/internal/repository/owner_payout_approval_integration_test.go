@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -305,6 +306,8 @@ func TestOwnerPayoutApprovalGuards(t *testing.T) {
 		`UPDATE owner_payout_requests SET status = 'queued', approval_decision = 'approved' WHERE id = $1`,
 		`UPDATE owner_payout_requests SET status = 'queued', approval_decision = 'approved', decided_by_admin_id = 1 WHERE id = $1`,
 		`UPDATE owner_payout_requests SET approval_threshold_cents_at_create = 30000 WHERE id = $1`,
+		// A new row passed off as an old one (no snapshot, no quota): refused.
+		`UPDATE owner_payout_requests SET approval_threshold_cents_at_create = NULL, status = 'queued' WHERE id = $1`,
 	} {
 		tx, err := integrationDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
@@ -406,6 +409,19 @@ func TestOwnerPayoutApprovalRaces(t *testing.T) {
 				return claim(rec.ID)
 			}
 		})
+		// Every call ends with success or a business refusal, never a
+		// database error (deadlock, aborted transaction).
+		allowed := []error{service.ErrOwnerPayoutDecisionConflict, service.ErrOwnerPayoutNotPendingApproval, service.ErrOwnerPayoutNotCancellable, payout.ErrBusy}
+		for i, err := range errs {
+			if err == nil {
+				continue
+			}
+			ok := false
+			for _, a := range allowed {
+				ok = ok || errors.Is(err, a)
+			}
+			require.True(t, ok, "round %d call %d: %v", round, i, err)
+		}
 		status := requestStatus(t, rec.ID)
 		var decision *string
 		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT approval_decision FROM owner_payout_requests WHERE id = $1`, rec.ID).Scan(&decision))

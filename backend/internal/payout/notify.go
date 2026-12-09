@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -86,18 +87,21 @@ func (n *Notifier) Alert(ctx context.Context, kind, scope, text string) {
 }
 
 func (n *Notifier) deliver(ctx context.Context, text string) {
-	if err := n.Deliver(ctx, text); err != nil {
+	if err := n.Deliver(ctx, text); err != nil && !errors.Is(err, ErrNoSender) {
 		n.logf("notify: send failed: %v", err)
 	}
 }
 
+// ErrNoSender: no channel is configured; the message was only logged.
+var ErrNoSender = errors.New("notify: no sender configured (logged only)")
+
 // Deliver sends one message now, without dedupe, and reports the send
 // error (the caller keeps its own durable record). Without a sender the
-// log line is the delivery (nil).
+// message is only logged and ErrNoSender is returned (not delivered).
 func (n *Notifier) Deliver(ctx context.Context, text string) error {
 	n.logf("notify: %s", text)
 	if n.sender == nil {
-		return nil
+		return ErrNoSender
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
