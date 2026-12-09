@@ -360,3 +360,143 @@ describe('resale choice under 可选限制', () => {
     expect(w.get('[data-testid=key-mode]').isVisible()).toBe(true)
   })
 })
+
+describe('independent review fixes', () => {
+  const line = (w: W, name: string) => {
+    const o = w.findAll('[data-testid=key-plan-option]').find((x) => x.find('span.font-medium').text() === name)!
+    return `${o.find('span.font-medium').text()} ${o.find('span.min-w-0').text().replace(/\s+/g, ' ').trim()}`
+  }
+  async function refuse(w: W, code: string) {
+    await w.setProps({ error: { field: 'resale', code, text: `refused ${code}` } })
+  }
+  async function resaleSent(w: W, rate = '0.3') {
+    await w.get('[data-testid=key-mode-resale]').setValue(true)
+    await w.get('[data-testid=key-resale-input]').setValue(rate)
+    expect((await submit(w))?.resale_rate).toBe(rate)
+  }
+  const refusalText = (w: W) => w.findAll('[data-testid=key-server-error]').map((e) => e.text())
+
+  it('KEY_RESALE_GROUP_UNSUPPORTED: only another plan (or "Use it myself") lifts it; a new multiple does not', async () => {
+    const w = mountForm({ resaleEnabled: true })
+    await resaleSent(w)
+    await refuse(w, 'KEY_RESALE_GROUP_UNSUPPORTED')
+    await w.get('[data-testid=key-resale-input]').setValue('0.4')
+    expect(submitBtn(w).disabled).toBe(true)
+    expect(refusalText(w)).toContain('refused KEY_RESALE_GROUP_UNSUPPORTED')
+    await pick(w, 2)
+    expect(submitBtn(w).disabled).toBe(false)
+    expect(refusalText(w)).not.toContain('refused KEY_RESALE_GROUP_UNSUPPORTED')
+    await pick(w, 1)
+    await w.get('[data-testid=key-mode-self]').setValue(true)
+    expect(submitBtn(w).disabled).toBe(false)
+    expect(refusalText(w)).toEqual([])
+  })
+
+  it('KEY_RESALE_RATE_INVALID: only another multiple (or "Use it myself") lifts it; another plan does not', async () => {
+    const w = mountForm({ resaleEnabled: true })
+    await resaleSent(w)
+    await refuse(w, 'KEY_RESALE_RATE_INVALID')
+    await pick(w, 2)
+    expect(submitBtn(w).disabled).toBe(true)
+    expect(refusalText(w)).toContain('refused KEY_RESALE_RATE_INVALID')
+    await w.get('[data-testid=key-resale-input]').setValue('0.30')
+    expect(submitBtn(w).disabled).toBe(true)
+    await w.get('[data-testid=key-resale-input]').setValue('0.4')
+    expect(submitBtn(w).disabled).toBe(false)
+    expect(refusalText(w)).toEqual([])
+  })
+
+  it('KEY_RESALE_DISABLED: blocked while the page holds resale off (checking / failed with 重试); lifted only when it says on', async () => {
+    const w = mountForm({ resaleEnabled: true, locale: 'zh' })
+    await resaleSent(w)
+    await refuse(w, 'KEY_RESALE_DISABLED')
+    await w.setProps({ resaleEnabled: false, resaleHold: 'checking' })
+    expect(w.get('[data-testid=key-resale-hold]').text()).toBe('正在重新确认本站是否开放转卖…')
+    expect(submitBtn(w).disabled).toBe(true)
+    await w.setProps({ resaleHold: 'failed' })
+    expect(w.get('[data-testid=key-resale-hold]').text()).toContain('没能确认本站是否开放转卖')
+    await w.get('[data-testid=key-resale-recheck]').trigger('click')
+    expect(w.emitted('recheck-resale')).toHaveLength(1)
+    expect(submitBtn(w).disabled).toBe(true)
+    // A successful read says on: the refusal is gone and the same request may be sent again.
+    await w.setProps({ resaleEnabled: true, resaleHold: null })
+    expect(refusalText(w)).toEqual([])
+    expect((await submit(w))?.resale_rate).toBe('0.3')
+  })
+
+  it('a free model (multiple 0) keeps its line but gets no "→ 0%" example', async () => {
+    const free = { ...max, id: 8, name: 'Free', model_rate_multipliers: { 'claude-fable-*': 2.5, 'claude-haiku-*': 0 } } as unknown as Group
+    const w = mountForm({ groups: [free], locale: 'zh' })
+    expect(line(w, 'Free')).toBe('Free 号主定价：官方价的 3%–30% · Fable 按 2.5 倍计（例：30% → 75%） · Haiku 按 0 倍计')
+    expect(w.text()).not.toContain('0%）')
+  })
+
+  it('a max price above the plan maximum: the example uses the price the key can actually meet; the field and the request keep the typed value', async () => {
+    const w = mountForm({ locale: 'zh' })
+    await pick(w, 2)
+    await w.get('[data-testid=key-cap-input]').setValue('1')
+    expect(line(w, 'Max/Premium')).toBe('Max/Premium 号主定价：官方价的 3%–30% · Fable 按 2.5 倍计（例：30% → 75%）')
+    expect(w.get('[data-testid=key-cap-percent]').text()).toBe('= 官方价的 100%')
+    expect((w.get('[data-testid=key-cap-input]').element as HTMLInputElement).value).toBe('1')
+    expect((await submit(w))?.market_max_rate).toBe('1')
+  })
+
+  it('the picked plan going away blocks creating with "pick again"; an empty list says no plan; picking again restores the draft', async () => {
+    const w = mountForm({ resaleEnabled: true, locale: 'zh' })
+    await pick(w, 2)
+    await w.get('[data-testid=key-cap-input]').setValue('0.2')
+    await w.get('[data-testid=key-mode-resale]').setValue(true)
+    await w.get('[data-testid=key-resale-input]').setValue('0.3')
+    await w.setProps({ groups: [pro, wide] })
+    expect(w.get('[data-testid=key-plan-missing]').text()).toBe('这个套餐已不在列表里，请重新选择套餐。')
+    expect(w.get('[data-testid=key-resale-blocked]').text()).toContain('请先重新选择套餐；这个 Key 仍按转卖创建。')
+    expect(await submit(w)).toBeUndefined()
+    await w.setProps({ groups: [] })
+    expect(w.get('[data-testid=key-plan-missing]').text()).toBe('当前没有可用的套餐，请联系管理员。')
+    expect(submitBtn(w).disabled).toBe(true)
+    await w.setProps({ groups: [pro, max] })
+    expect(w.find('[data-testid=key-plan-missing]').exists()).toBe(false)
+    const v = await submit(w)
+    expect(v).toMatchObject({ group_id: 2, market_max_rate: '0.2', resale_rate: '0.3' })
+  })
+
+  it('an edited key on a plan off the list (kept as its own option) is not "missing"', () => {
+    const gone = { ...pro, id: 40, name: 'Gone' } as Group
+    const w = mountForm({ groups: [pro], initial: key({ group_id: 40, group: gone }) })
+    expect(w.find('[data-testid=key-plan-missing]').exists()).toBe(false)
+    expect(submitBtn(w).disabled).toBe(false)
+  })
+
+  it('a new key waits for the plan rates: loading says so, a failure offers 重试; an edit is not held', async () => {
+    const w = mountForm({ locale: 'zh' })
+    await w.setProps({ ratesState: 'loading' })
+    expect(w.get('[data-testid=key-rates-state]').text()).toBe('正在读取你的套餐倍率…')
+    expect(submitBtn(w).disabled).toBe(true)
+    await w.setProps({ ratesState: 'failed' })
+    expect(w.get('[data-testid=key-rates-state]').text()).toContain('没能读取你的套餐倍率，暂时不能创建。')
+    await w.get('[data-testid=key-rates-retry]').trigger('click')
+    expect(w.emitted('retry-rates')).toHaveLength(1)
+    await w.setProps({ ratesState: 'ok' })
+    expect(w.find('[data-testid=key-rates-state]').exists()).toBe(false)
+    expect(submitBtn(w).disabled).toBe(false)
+    const edit = mountForm({ initial: key() })
+    await edit.setProps({ ratesState: 'failed' })
+    expect(edit.find('[data-testid=key-rates-state]').exists()).toBe(false)
+  })
+
+  it('a page-wide save in progress says so on the button', async () => {
+    const w = mountForm({ locale: 'zh' })
+    await w.setProps({ busy: true })
+    expect(w.get('button[type=submit]').text()).toBe('正在保存…')
+    expect(submitBtn(w).disabled).toBe(true)
+  })
+
+  it('the 可选限制 toggle is disabled while the section is held open (no dead control)', async () => {
+    const w = mountForm({ initial: key({ resale_rate: '0.3000' }) })
+    const t = w.get('[data-testid=key-more]')
+    expect((t.element as HTMLButtonElement).disabled).toBe(true)
+    expect(t.attributes('aria-expanded')).toBe('true')
+    const n = mountForm()
+    expect((n.get('[data-testid=key-more]').element as HTMLButtonElement).disabled).toBe(false)
+  })
+})

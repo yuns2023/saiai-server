@@ -66,8 +66,15 @@ const props = defineProps<{
   resaleEnabled?: boolean
   /** A user discount applies to this user's charges: the model-multiplier example says it leaves it out. */
   userDiscount?: boolean
+  /**
+   * The user's plan rates (shown on fixed and hosted plans) for a new key: creating waits while they load and
+   * says so when the read failed (with 重试). Absent = ready (an edit, or a caller without that read).
+   */
+  ratesState?: 'loading' | 'ok' | 'failed'
+  /** After a "resale turned off" refusal, the settings are being read again ('checking') or that read failed. */
+  resaleHold?: 'checking' | 'failed' | null
 }>()
-const emit = defineEmits<{ submit: [value: KeyFormValue]; cancel: [] }>()
+const emit = defineEmits<{ submit: [value: KeyFormValue]; cancel: []; 'retry-rates': []; 'recheck-resale': [] }>()
 const { t } = useI18n()
 
 const k = props.initial
@@ -152,13 +159,21 @@ function planPrice(g: Group): string {
  * carries a worked example from the 最高价 now in the field ("例：14% → 35%"), computed exactly.
  */
 function planModelParts(g: Partial<Group> | null | undefined): { line: string; example: string }[] {
-  const cap = g && g.id === form.group_id && isAskGroup(g) ? capValue.value : null
+  const cap = g && g.id === form.group_id && isAskGroup(g) ? effectiveCap(capValue.value, groupAskRange(g)?.max) : null
   const from = cap ? listPercent(cap) : null
   return modelRateItems(g?.model_rate_multipliers).map((i) => {
     const line = t('keys.modelRate', { name: i.label, rate: i.num })
-    const to = from ? listPercentTimes(cap, i.num) : null
+    // A free model (multiple 0) keeps its line; it gets no example (never "→ 0%").
+    const to = from && i.rate > 0 ? listPercentTimes(cap, i.num) : null
     return { line, example: from && to ? t(props.userDiscount ? 'keys.modelRateExampleDiscount' : 'keys.modelRateExample', { from, to }) : '' }
   })
+}
+/** The highest owner price the key can meet: its 最高价, or the plan maximum when the 最高价 is above it. */
+function effectiveCap(cap: string | null, max: string | null | undefined): string | null {
+  const c = rateUnits(cap)
+  const hi = rateUnits(max)
+  if (c === null) return null
+  return hi !== null && c > hi ? (max as string) : cap
 }
 function planModelRates(g: Partial<Group> | null | undefined): string {
   return planModelParts(g)
@@ -269,9 +284,10 @@ const resaleOffered = computed(() => !k && props.resaleEnabled === true && !!pic
  * blocked until the owner picks an eligible plan or explicitly switches to "Use it myself": a key meant to be
  * handed over must never be created as a normal key (its holder would see the owner's balance).
  */
-const resaleBlocked = computed<'subscription' | 'off' | null>(() => {
+const resaleBlocked = computed<'subscription' | 'off' | 'plan' | null>(() => {
   if (k || mode.value !== 'resale' || resaleOffered.value) return null
-  return props.resaleEnabled !== true ? 'off' : 'subscription'
+  if (props.resaleEnabled !== true) return 'off'
+  return pickedGroup.value ? 'subscription' : 'plan'
 })
 /** The new key will be created for resale. */
 const creatingResale = computed(() => resaleOffered.value && mode.value === 'resale')
@@ -297,8 +313,6 @@ const exampleText = computed(() => {
   const models = e.models.map((m) => t('keys.resale.exampleModel', { name: m.label, amount: m.amount })).join(t('keys.resale.exampleSep'))
   return models ? t('keys.resale.exampleWithModels', { base: e.base, amount: e.amount, models }) : t('keys.resale.example', { base: e.base, amount: e.amount })
 })
-/** A server refusal about resale is said in the resale block when it is on screen, else above the buttons. */
-const resaleErrorShownInBlock = computed(() => props.error?.field === 'resale' && (resaleActive.value || !!resaleBlocked.value))
 
 /** What the last submit carried for resale: a refusal of it stays in force until one of these changes. */
 const lastSent = ref<{ group_id: number | null; mode: 'self' | 'resale'; resale: string } | null>(null)
@@ -308,16 +322,32 @@ function resaleKey(): string {
   return 'rate' in c ? c.rate : resaleInput.value.trim()
 }
 /**
- * The server refused the resale part of the last submit and nothing it depends on (plan, mode, multiple) has
- * changed since: sending the same again is blocked, with the refusal on screen in the open section.
+ * A resale refusal still applies until the field it is about changes (or a new key is switched to "Use it
+ * myself"): KEY_RESALE_GROUP_UNSUPPORTED → the plan; KEY_RESALE_RATE_INVALID → the multiple (normalised, so
+ * "0.30" is still "0.3"); KEY_RESALE_DISABLED → until a fresh settings read says resale is on (the page keeps
+ * `resaleEnabled` false meanwhile); anything else → plan, mode and multiple all unchanged. The message and the
+ * block on sending follow this one rule. A refusal this form did not send (no snapshot) is shown, not enforced.
  */
-const resaleRefused = computed(() => {
+const resaleRefusalShown = computed(() => {
+  const e = props.error
+  if (e?.field !== 'resale') return false
   const s = lastSent.value
-  // KEY_RESALE_DISABLED is settled by the settings read it triggers: switch still off → resaleBlocked says so;
-  // back on → sending again is the "try again later" the message offers.
-  if (props.error?.field !== 'resale' || props.error.code === 'KEY_RESALE_DISABLED' || !s) return false
-  return s.group_id === form.group_id && s.mode === mode.value && s.resale === resaleKey()
+  if (!s) return true
+  if (!k && s.mode === 'resale' && mode.value !== 'resale') return false
+  switch (e.code) {
+    case 'KEY_RESALE_DISABLED':
+      return props.resaleEnabled !== true
+    case 'KEY_RESALE_GROUP_UNSUPPORTED':
+      return s.group_id === form.group_id
+    case 'KEY_RESALE_RATE_INVALID':
+      return s.resale === resaleKey()
+    default:
+      return s.group_id === form.group_id && s.mode === mode.value && s.resale === resaleKey()
+  }
 })
+const resaleRefused = computed(() => resaleRefusalShown.value && !!lastSent.value)
+/** A server refusal about resale is said in the resale block when it is on screen, else above the buttons. */
+const resaleErrorShownInBlock = computed(() => resaleRefusalShown.value && (resaleActive.value || !!resaleBlocked.value))
 /**
  * The resale choice must be on screen: editing a resale key, resale picked (also when it can no longer apply),
  * or a resale refusal. Folding it away could otherwise hide that a key meant for handover would be created as
@@ -339,6 +369,15 @@ const nameError = computed(() =>
         : ''
 )
 
+/**
+ * The picked plan is not on the list (it went away on a later read, or no plan is offered now); an edited key's
+ * own plan kept as a neutral option counts as listed. Creating or saving waits for a plan picked again.
+ */
+const planMissing = computed(() => !props.groups.some((g) => g.id === form.group_id) && !(currentOther.value && currentOther.value.id === form.group_id))
+const planMissingText = computed(() => (props.groups.length ? t('keys.pickPlanAgain') : t('keys.noGroups')))
+/** A new key waits for the user's plan rates (shown on fixed and hosted plans) before it can be created. */
+const ratesBlock = computed(() => (!k && (props.ratesState === 'loading' || props.ratesState === 'failed') ? props.ratesState : null))
+
 /** Every condition here has its own message on screen while it holds (the button is never silently disabled). */
 const valid = computed(
   () =>
@@ -349,7 +388,9 @@ const valid = computed(
     (!resaleCheck.value || 'rate' in resaleCheck.value) &&
     !resaleGroupError.value &&
     !resaleBlocked.value &&
-    !resaleRefused.value
+    !resaleRefused.value &&
+    !planMissing.value &&
+    !ratesBlock.value
 )
 
 const formEl = ref<HTMLFormElement | null>(null)
@@ -359,15 +400,11 @@ function syncBadInput(): void {
   badInput.value = !!formEl.value && Array.from(formEl.value.querySelectorAll<HTMLInputElement>('input[type=number]')).some((i) => i.validity.badInput)
 }
 /** Every numeric field is an optional limit: while one is invalid (also a stored one) the section stays open. */
-const limitsShown = computed(
-  () =>
-    more.value ||
-    resaleForcesOpen.value ||
-    badFields.value.length > 0 ||
-    badInput.value ||
-    props.error?.field === 'max_concurrency' ||
-    props.error?.field === 'ip'
+/** Something in the section must stay on screen: the toggle cannot fold it then (it is shown disabled). */
+const limitsForced = computed(
+  () => resaleForcesOpen.value || badFields.value.length > 0 || badInput.value || props.error?.field === 'max_concurrency' || props.error?.field === 'ip'
 )
+const limitsShown = computed(() => more.value || limitsForced.value)
 
 function submit(): void {
   // A half-typed number ("1e") reports value "" with validity.badInput; treat it as invalid, not as cleared.
@@ -431,6 +468,7 @@ function submit(): void {
         </label>
       </div>
       <p v-if="anyModelRates" class="mt-1.5 max-w-2xl text-xs text-ink-3" data-testid="key-model-rate-help">{{ t('keys.modelRateHelp') }}</p>
+      <p v-if="planMissing" class="mt-1.5 text-xs text-seal" role="alert" data-testid="key-plan-missing">{{ planMissingText }}</p>
     </fieldset>
 
     <div v-if="askGroup" data-testid="key-cap">
@@ -469,6 +507,7 @@ function submit(): void {
         class="btn btn-quiet btn-sm -ml-2"
         :aria-expanded="limitsShown"
         :aria-controls="moreId"
+        :disabled="limitsForced"
         data-testid="key-more"
         @click="more = !limitsShown"
       >
@@ -490,7 +529,12 @@ function submit(): void {
           </div>
         </fieldset>
         <div v-else-if="resaleBlocked" class="max-w-2xl" data-testid="key-resale-blocked">
-          <p class="text-sm text-seal" role="alert">{{ t(`keys.resale.blocked_${resaleBlocked}`) }}</p>
+          <!-- While the settings are read again after a "turned off" refusal, the switch is not known yet. -->
+          <p v-if="resaleBlocked === 'off' && resaleHold" class="text-sm text-seal" role="alert" data-testid="key-resale-hold">
+            {{ resaleHold === 'checking' ? t('keys.resale.holdChecking') : t('keys.resale.holdFailed') }}
+            <button v-if="resaleHold === 'failed'" type="button" class="btn btn-quiet btn-sm" data-testid="key-resale-recheck" @click="emit('recheck-resale')">{{ t('common.retry') }}</button>
+          </p>
+          <p v-else class="text-sm text-seal" role="alert">{{ t(`keys.resale.blocked_${resaleBlocked}`) }}</p>
           <button type="button" class="btn btn-line btn-sm mt-2" data-testid="key-resale-use-self" @click="mode = 'self'">{{ t('keys.resale.useSelfInstead') }}</button>
           <p v-if="resaleErrorShownInBlock" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error?.text }}</p>
         </div>
@@ -581,10 +625,15 @@ function submit(): void {
     </div>
 
     <p v-if="badFields.length || badInput" class="text-sm text-seal" role="alert">{{ t('keys.invalidNumbers') }}</p>
-    <p v-if="error && (error.field === null || (error.field === 'resale' && !resaleErrorShownInBlock))" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
+    <p v-if="error && (error.field === null || (resaleRefusalShown && !resaleErrorShownInBlock))" class="text-sm text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
+    <p v-if="ratesBlock" class="text-sm" :class="ratesBlock === 'failed' ? 'text-seal' : 'text-ink-2'" :role="ratesBlock === 'failed' ? 'alert' : 'status'" data-testid="key-rates-state">
+      {{ ratesBlock === 'failed' ? t('keys.ratesFailed') : t('keys.ratesLoading') }}
+      <button v-if="ratesBlock === 'failed'" type="button" class="btn btn-quiet btn-sm" data-testid="key-rates-retry" @click="emit('retry-rates')">{{ t('common.retry') }}</button>
+    </p>
     <p v-if="capIsDefault" class="max-w-2xl text-xs text-ink-2" data-testid="key-cap-default-note">{{ t('keys.market.capDefaultNote') }}</p>
     <div class="flex gap-2 pt-1">
-      <button type="submit" class="btn btn-primary" :disabled="busy || !valid">{{ initial ? t('common.save') : t('keys.create') }}</button>
+      <!-- busy is page-wide (another row may be saving): the button says so instead of going grey without a word. -->
+      <button type="submit" class="btn btn-primary" :disabled="busy || !valid">{{ busy ? t('keys.busySaving') : initial ? t('common.save') : t('keys.create') }}</button>
       <button type="button" class="btn btn-line" :disabled="busy" @click="emit('cancel')">{{ t('common.cancel') }}</button>
     </div>
   </form>

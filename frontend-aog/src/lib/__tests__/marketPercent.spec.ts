@@ -48,13 +48,15 @@ describe('listPercentTimes (model multiplier example)', () => {
     expect(listPercentTimes('0.1234', '2.5')).toBe('30.85%')
     expect(listPercentTimes('0.0001', '1.5')).toBe('0.015%')
     expect(listPercentTimes('0.1234', '1.0001')).toBe('12.341234%')
-    expect(listPercentTimes('0.03', '0')).toBe('0%')
   })
 
   it('nothing when either side is unreadable or the price is 0', () => {
     expect(listPercentTimes('', '2.5')).toBeNull()
     expect(listPercentTimes('abc', '2.5')).toBeNull()
     expect(listPercentTimes('0', '2.5')).toBeNull()
+    // A free model (multiple 0): no example, never "→ 0%".
+    expect(listPercentTimes('0.03', '0')).toBeNull()
+    expect(listPercentTimes('0.03', '0.0000')).toBeNull()
     expect(listPercentTimes('0.14', '1e+21')).toBeNull()
     expect(listPercentTimes('0.14', null)).toBeNull()
   })

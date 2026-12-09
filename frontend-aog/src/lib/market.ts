@@ -159,12 +159,13 @@ export function listPercent(s: string | null | undefined, opts: { allowZero?: bo
 /**
  * The percent of the list price a request on a model with this multiple costs at `price` (both decimal, ≤ 4
  * places): "0.14" × "2.5" → "35%". Exact (BigInt); trailing zeros trimmed. Null when either is unreadable or
- * the price is 0.
+ * the price or the multiple is 0.
  */
 export function listPercentTimes(price: string | null | undefined, multiple: string | null | undefined): string | null {
   const p = rateUnits(price)
   const m = rateUnits(multiple)
-  if (p === null || m === null || p === 0) return null
+  // A multiple of 0 (a free model) gets no example either: never "→ 0%".
+  if (p === null || m === null || p === 0 || m === 0) return null
   // p·m is in 1e-8 of the list price; 1% = 1e6 of those. Keep every digit (at most 6 places of a percent).
   const prod = BigInt(p) * BigInt(m)
   const UNIT_PCT = BigInt(1_000_000)

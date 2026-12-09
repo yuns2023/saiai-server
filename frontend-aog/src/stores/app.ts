@@ -47,17 +47,26 @@ export const useAppStore = defineStore('app', () => {
   let settingsSeq = 0
   async function loadSettings(force = false): Promise<PublicSettings | null> {
     if (settings.value && !force) return settings.value
+    await readSettings()
+    return settings.value
+  }
+
+  /**
+   * Reads the public settings now. True only when this read answered and its answer was stored (a failed read,
+   * or one superseded by a newer read, is false: the caller cannot tell from it what the server says now).
+   */
+  async function readSettings(): Promise<boolean> {
     const seq = ++settingsSeq
     try {
       const fresh = await authApi.publicSettings()
-      if (seq !== settingsSeq) return settings.value
+      if (seq !== settingsSeq) return false
       settings.value = fresh
       settingsFailed.value = false
+      return true
     } catch {
-      if (seq !== settingsSeq) return settings.value
-      settingsFailed.value = !settings.value
+      if (seq === settingsSeq) settingsFailed.value = !settings.value
+      return false
     }
-    return settings.value
   }
 
   function notify(kind: ToastKind, text: string, ms = kind === 'error' ? 6000 : 3200): void {
@@ -102,6 +111,7 @@ export const useAppStore = defineStore('app', () => {
     communityUrl,
     keyResaleEnabled,
     loadSettings,
+    readSettings,
     dataVersion,
     noteDataChanged,
     notify,

@@ -10,11 +10,12 @@ import { i18n } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
 import type { ApiKey, Group, User } from '@/types'
 
-const api = vi.hoisted(() => ({ list: vi.fn(), available: vi.fn(), rates: vi.fn(), create: vi.fn(), update: vi.fn() }))
+const api = vi.hoisted(() => ({ list: vi.fn(), available: vi.fn(), rates: vi.fn(), create: vi.fn(), update: vi.fn(), settings: vi.fn() }))
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
   return {
     ...actual,
+    authApi: { ...actual.authApi, publicSettings: api.settings },
     keysApi: { list: api.list, create: api.create, update: api.update, remove: vi.fn() },
     groupsApi: { available: api.available, rates: api.rates }
   }
@@ -121,5 +122,130 @@ describe('KeysView key form defaults', () => {
       expect(form.get('[data-testid=key-plan-model-rate]').text()).toBe(labelled ? 'Fable 按 2.5 倍计（例：30% → 75%，未计用户折扣）' : 'Fable 按 2.5 倍计（例：30% → 75%）')
       w.unmount()
     }
+  })
+})
+
+describe('KeysView: independent review fixes', () => {
+  function deferred<T>() {
+    let resolve!: (v: T) => void
+    let reject!: (e: unknown) => void
+    const promise = new Promise<T>((r, j) => ((resolve = r), (reject = j)))
+    return { promise, resolve, reject }
+  }
+  async function mountRaw(settings: Record<string, unknown> = { key_resale_enabled: true }) {
+    setActivePinia(createPinia())
+    const { useAppStore } = await import('@/stores/app')
+    useAppStore().settings = settings as never
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: true, ConnectPanel: true } } })
+    await flushPromises()
+    return w
+  }
+  const retry = (w: VueWrapper) => w.findAll('button').find((b) => b.text() === '重试')!.trigger('click')
+  const openNew = async (w: VueWrapper) => {
+    const b = w.findAll('button').find((x) => x.text().includes('新建 Key'))
+    if (b) await b.trigger('click')
+    return w.findAll('form')[0]
+  }
+  function reset() {
+    for (const f of Object.values(api)) f.mockReset()
+    api.rates.mockResolvedValue({})
+    api.create.mockResolvedValue(key({ id: 30 }))
+  }
+
+  it('the draft (resale pick included) survives a retry whose plan list comes back empty; creating waits for a plan', async () => {
+    reset()
+    api.available.mockResolvedValueOnce([max])
+    api.list.mockRejectedValueOnce({ status: 0 })
+    const w = await mountRaw()
+    let form = await openNew(w)
+    await form.get('[data-testid=key-name]').setValue('给小李')
+    await form.get('[data-testid=key-cap-input]').setValue('0.2')
+    await form.get('[data-testid=key-mode-resale]').setValue(true)
+    await form.get('[data-testid=key-resale-input]').setValue('0.3')
+    // Retry 1: still failing, and no plan offered right now.
+    api.available.mockResolvedValueOnce([])
+    api.list.mockRejectedValueOnce({ status: 0 })
+    await retry(w)
+    await flushPromises()
+    form = w.findAll('form')[0]
+    expect(form.get('[data-testid=key-plan-missing]').text()).toBe('当前没有可用的套餐，请联系管理员。')
+    expect((form.get('button[type=submit]').element as HTMLButtonElement).disabled).toBe(true)
+    // Retry 2: everything back.
+    api.available.mockResolvedValueOnce([max])
+    api.list.mockResolvedValueOnce({ items: [], page: 1, pages: 1, total: 0 })
+    await retry(w)
+    await flushPromises()
+    form = w.findAll('form')[0]
+    await form.trigger('submit')
+    await flushPromises()
+    expect(api.create.mock.calls[0][0]).toStrictEqual({ name: '给小李', group_id: 12, market_max_rate: '0.2', resale_rate: '0.3' })
+  })
+
+  it('after KEY_RESALE_DISABLED, resale stays held until a settings read succeeds and says on', async () => {
+    reset()
+    api.available.mockResolvedValue([max])
+    api.list.mockResolvedValue({ items: [], page: 1, pages: 1, total: 0 })
+    const w = await mountRaw()
+    const form = await openNew(w)
+    await form.get('[data-testid=key-mode-resale]').setValue(true)
+    await form.get('[data-testid=key-resale-input]').setValue('0.3')
+    api.create.mockRejectedValueOnce({ status: 403, reason: 'KEY_RESALE_DISABLED', message: 'x' })
+    const read = deferred<unknown>()
+    api.settings.mockReturnValueOnce(read.promise)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(w.get('[data-testid=key-resale-hold]').text()).toBe('正在重新确认本站是否开放转卖…')
+    expect((w.get('form button[type=submit]').element as HTMLButtonElement).disabled).toBe(true)
+    read.reject({ status: 0 })
+    await flushPromises()
+    expect(w.get('[data-testid=key-resale-hold]').text()).toContain('没能确认本站是否开放转卖')
+    expect((w.get('form button[type=submit]').element as HTMLButtonElement).disabled).toBe(true)
+    // Checking again succeeds and resale is on: the same request may go out again.
+    api.settings.mockResolvedValueOnce({ key_resale_enabled: true })
+    await w.get('[data-testid=key-resale-recheck]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=key-resale-hold]').exists()).toBe(false)
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledTimes(2)
+    expect(api.create.mock.calls[1][0]).toMatchObject({ resale_rate: '0.3' })
+  })
+
+  it('creating waits for the plan rates; a failed rates read says so with 重试; rates are kept even when the list read fails', async () => {
+    reset()
+    api.available.mockResolvedValue([max])
+    api.list.mockResolvedValue({ items: [], page: 1, pages: 1, total: 0 })
+    api.rates.mockReset().mockRejectedValueOnce({ status: 0 })
+    const w = await mountRaw()
+    const form = await openNew(w)
+    expect(form.get('[data-testid=key-rates-state]').text()).toContain('没能读取你的套餐倍率')
+    expect((form.get('button[type=submit]').element as HTMLButtonElement).disabled).toBe(true)
+    api.rates.mockResolvedValueOnce({ 12: 0.9 })
+    await form.get('[data-testid=key-rates-retry]').trigger('click')
+    await flushPromises()
+    expect(form.find('[data-testid=key-rates-state]').exists()).toBe(false)
+    expect((form.get('button[type=submit]').element as HTMLButtonElement).disabled).toBe(false)
+
+    reset()
+    api.available.mockResolvedValue([max])
+    api.list.mockRejectedValueOnce({ status: 0 })
+    api.rates.mockReset().mockResolvedValueOnce({ 12: 0.9 })
+    const w2 = await mountRaw()
+    const form2 = await openNew(w2)
+    expect(form2.find('[data-testid=key-rates-state]').exists()).toBe(false)
+  })
+
+  it('no plan offered: the reason 新建 Key is disabled is said', async () => {
+    reset()
+    api.available.mockResolvedValue([])
+    api.list.mockResolvedValue({ items: [key()], page: 1, pages: 1, total: 1 })
+    const w = await mountRaw()
+    expect(w.get('[data-testid=keys-no-groups]').text()).toBe('当前没有可用的套餐，请联系管理员。')
+    reset()
+    api.available.mockResolvedValue([])
+    api.list.mockResolvedValue({ items: [], page: 1, pages: 1, total: 0 })
+    const empty = await mountRaw()
+    expect(empty.get('[data-testid=keys-no-groups]').exists()).toBe(true)
   })
 })
