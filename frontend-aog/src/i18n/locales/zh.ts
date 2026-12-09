@@ -439,6 +439,7 @@ export default {
       capAboveMax: '高于本套餐的号主定价上限 {max}：目前和填 {max} 效果一样；以后套餐上限调高，这个 Key 会接受不高于 {cap} 的定价。',
       supply: '按这个最高价，现在：{state}',
       supplyReference: '按 {pct} 档参考，现在：{state}',
+      supplyReferenceNone: '按 {pct} 档参考，现在：没有空号；更高的最高价可能有。',
       capShown: '最高价：官方价的 {cap}',
       capMissing: '未设最高价',
       capTooLow: '最高价（官方价的 {cap}）低于本套餐最低定价（官方价的 {min}），请调高',

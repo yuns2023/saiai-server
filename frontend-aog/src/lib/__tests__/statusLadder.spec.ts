@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseSnapshot, type PriceStep, type StatusResult } from '@/api/status'
-import { capSupply, LADDER_STALE_AFTER_MS, planSupply } from '../statusLadder'
+import { capSupply, LADDER_STALE_AFTER_MS, ladderExpiresAt, planSupply } from '../statusLadder'
 
 const ladder = (...pairs: [string, PriceStep['state']][]): PriceStep[] => pairs.map(([max_rate, state]) => ({ max_rate, state }))
 
@@ -27,10 +27,10 @@ describe('capSupply', () => {
     expect(capSupply(ladder(['0.0300', 'none'], ['0.1000', 'none'], ['0.3000', 'tight']), '0.05')).toEqual({ kind: 'exact', state: 'none' })
   })
 
-  it('between steps of different states: the highest step below, only when it has room', () => {
+  it('between steps of different states: the highest step below, as a reference', () => {
     expect(capSupply(steps, '0.17')).toEqual({ kind: 'reference', step: '0.1500', state: 'tight' })
-    // A cheaper step's "none" is never claimed for a higher cap.
-    expect(capSupply(steps, '0.05')).toEqual({ kind: 'unknown' })
+    // A cheaper step's "none" is only ever named as that step's.
+    expect(capSupply(steps, '0.05')).toEqual({ kind: 'reference', step: '0.0300', state: 'none' })
     // An unknown step below, or an unknown step above with room below.
     expect(capSupply(ladder(['0.0300', 'unknown'], ['0.1000', 'ample']), '0.05')).toEqual({ kind: 'unknown' })
     expect(capSupply(ladder(['0.0300', 'tight'], ['0.1000', 'unknown']), '0.05')).toEqual({ kind: 'reference', step: '0.0300', state: 'tight' })
@@ -73,11 +73,18 @@ describe('planSupply', () => {
     expect(at(ok(), 8, '0.15')).toEqual({ kind: 'exact', state: 'none' })
   })
 
-  it('reads the highest owner price the cap meets on the grid', () => {
-    // 3.5% only meets the 3% sellers: exactly the 3% step.
-    expect(at(ok(), 7, '0.035')).toEqual({ kind: 'exact', state: 'none' })
-    expect(at(ok(), 7, '0.1599')).toEqual({ kind: 'exact', state: 'tight' })
+  it('compares the cap as typed with the published steps (never snapped to the form grid)', () => {
+    expect(at(ok(), 7, '0.035')).toEqual({ kind: 'reference', step: '0.0300', state: 'none' })
+    expect(at(ok(), 7, '0.1599')).toEqual({ kind: 'reference', step: '0.1500', state: 'tight' })
     expect(at(ok(), 7, '0.17')).toEqual({ kind: 'reference', step: '0.1500', state: 'tight' })
+    // Same ends (5%–25%), the form still has a 5% grid, the snapshot a 1% one: a real 6% seller may exist, so
+    // 6% is never "none" from the 5% step.
+    const fine = ladder(['0.0500', 'none'], ['0.1000', 'tight'], ['0.1500', 'tight'], ['0.2000', 'tight'], ['0.2500', 'tight'])
+    const r = { min: '0.0500', max: '0.2500', step: '0.0500' }
+    const res = ok({ tiers: [{ id: 7, name: 'Max', state: 'available', price_steps: fine }] })
+    expect(at(res, 7, '0.06', r)).toEqual({ kind: 'reference', step: '0.0500', state: 'none' })
+    expect(at(res, 7, '0.05', r)).toEqual({ kind: 'exact', state: 'none' })
+    expect(at(res, 7, '0.12', r)).toEqual({ kind: 'exact', state: 'tight' })
     expect(at(ok(), 7, '5')).toEqual({ kind: 'exact', state: 'ample' })
     // Off-grid maximum: the highest valid ask is 0.27 on a 0.04 grid.
     const offGrid = { min: '0.0300', max: '0.3000', step: '0.0400' }
@@ -111,7 +118,7 @@ describe('planSupply', () => {
   })
 
   it('an answer held longer than the limit is not shown, maintenance included (a tab back after hours)', () => {
-    const maint = ok({ maintenance: { active: true, message: '' } })
+    const maint = ok({ maintenance: { active: true, message: '' }, generated_at: '2026-12-09T08:00:00Z' })
     expect(at(maint, 7, '0.15', range, now + LADDER_STALE_AFTER_MS, now)).toEqual({ kind: 'maintenance' })
     expect(at(maint, 7, '0.15', range, now + LADDER_STALE_AFTER_MS + 1, now)).toEqual({ kind: 'unknown' })
   })
@@ -161,5 +168,16 @@ describe('parseSnapshot price_steps', () => {
   it('a ladder sent with maintenance is ignored', () => {
     const s = parseSnapshot(base({ price_steps: [{ max_rate: '0.0300', state: 'ample' }] }, true))
     expect(s?.tiers[0].price_steps).toBeUndefined()
+  })
+})
+
+describe('ladderExpiresAt', () => {
+  it('is the earlier of receipt and sample time plus the limit; nothing for no answer', () => {
+    const res: StatusResult = { kind: 'ok', data: { generated_at: '2026-12-09T07:59:00Z', maintenance: { active: false, message: '' }, notice: null, tiers: [] } }
+    const gen = Date.parse('2026-12-09T07:59:00Z')
+    expect(ladderExpiresAt(res, gen + 30_000)).toBe(gen + LADDER_STALE_AFTER_MS)
+    expect(ladderExpiresAt(res, gen - 30_000)).toBe(gen - 30_000 + LADDER_STALE_AFTER_MS)
+    expect(ladderExpiresAt({ kind: 'error' }, gen)).toBeNull()
+    expect(ladderExpiresAt(null, gen)).toBeNull()
   })
 })

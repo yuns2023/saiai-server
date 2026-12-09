@@ -433,7 +433,7 @@ func TestStatusLadderReadsDoNotGrowWithSteps(t *testing.T) {
 				a.Extra["window_cost_limit"] = 50.0
 			}))
 			// Blocked: nothing decides early, every account must be read.
-			answers[id] = StatusDeviceRoom{Known: true, Room: false, RPMKnown: true, WindowCostKnown: true, WindowCostHit: true}
+			answers[id] = StatusDeviceRoom{Known: true, Room: false, LeasesKnown: true, RPMKnown: true, WindowCostKnown: true, WindowCostHit: true}
 		}
 		page, rooms, fake := runLadder(t, openSupply(tier), answers)
 		require.Len(t, page.Tiers[0].PriceSteps, wantSteps[i])
@@ -529,4 +529,101 @@ func TestStatusScanOrderInterleavesTiersCheapestFirst(t *testing.T) {
 	// (same step keeps the database order).
 	require.Equal(t, []int64{2, 5, 7, 4, 6, 3, 1}, ids)
 	require.Empty(t, statusScanOrder([][]statusCandidate{nil, nil}))
+}
+
+// ---- buyer concurrency leases (acquireBuyerScript's two limits) ----
+
+func TestStatusBuyerSlotFreeMirrorsTheAcquireScript(t *testing.T) {
+	cases := []struct {
+		total, buyer, totalMax, buyerMax int
+		want                             bool
+	}{
+		{0, 0, 1, 1, true},
+		{1, 1, 1, 1, false}, // C=1 with one live buyer lease
+		{1, 0, 1, 1, false}, // C=1 with one live owner/platform lease
+		{1, 1, 2, 2, true},
+		{2, 1, 2, 2, false},
+		{1, 1, 2, 1, false}, // a reservation (R=1) would leave no buyer slot
+		{0, 0, 0, 0, false}, // no capacity
+	}
+	for _, tc := range cases {
+		require.Equal(t, tc.want, statusBuyerSlotFree(tc.total, tc.buyer, tc.totalMax, tc.buyerMax), "%+v", tc)
+	}
+	// The query passes the limits buyer dispatch uses: Concurrency for both
+	// (marketBuyerSelection: no owner reservation).
+	a := statusTestAccount(1)
+	a.Concurrency = 3
+	q := statusDeviceRoomQuery(a)
+	require.Equal(t, 3, q.TotalMax)
+	require.Equal(t, 3, q.BuyerMax)
+}
+
+func TestStatusLadderBuyerConcurrency(t *testing.T) {
+	leases := func(total, buyer int) StatusDeviceRoom {
+		return StatusDeviceRoom{Known: true, Room: true, Leases: total, BuyerLeases: buyer, LeasesKnown: true}
+	}
+	one := func(a *Account, _ *StatusSupplyListing) { a.Concurrency = 1 }
+	cases := []struct {
+		name  string
+		room  StatusDeviceRoom
+		want  []string
+		state string
+	}{
+		{"C=1, one live lease, device slot free: no new buyer request fits", leases(1, 1), []string{"none", "none", "none", "none", "none"}, StatusTierBusy},
+		{"C=1, an owner lease fills the total", leases(1, 0), []string{"none", "none", "none", "none", "none"}, StatusTierBusy},
+		{"C=1, no live lease (an expired one is not counted by the reader)", leases(0, 0), []string{"none", "tight", "tight", "tight", "tight"}, StatusTierAvailable},
+		{"lease count unreadable: undetermined", StatusDeviceRoom{Known: true, Room: true}, []string{"none", "unknown", "unknown", "unknown", "unknown"}, StatusTierUnknown},
+		{"registry full beats an unreadable lease count", StatusDeviceRoom{Known: true, Room: false}, []string{"none", "none", "none", "none", "none"}, StatusTierBusy},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page, _, _ := runLadder(t, openSupply(ladderTier(ladderListing(11, "0.10", one))), map[int64]StatusDeviceRoom{11: tc.room})
+			require.Equal(t, tc.want, ladderStates(page.Tiers[0].PriceSteps))
+			require.Equal(t, tc.state, page.Tiers[0].State, "the plan state uses the same predicate")
+		})
+	}
+}
+
+func TestStatusUnreadableAccountExcludedByItsListingRow(t *testing.T) {
+	unreadable := func(_ *Account, l *StatusSupplyListing) { l.Account = nil; l.AccountUnreadable = true }
+	for name, mut := range map[string]func(*Account, *StatusSupplyListing){
+		"no market membership": func(_ *Account, l *StatusSupplyListing) { l.MarketMember = false },
+		"plan mismatch":        func(_ *Account, l *StatusSupplyListing) { p := "pro"; l.ListingPlan = &p },
+		"owner inactive":       func(_ *Account, l *StatusSupplyListing) { l.OwnerUserStatus = "disabled" },
+		"ownership moved":      func(_ *Account, l *StatusSupplyListing) { o := int64(9); l.LatestOwnerEventOwner = &o },
+	} {
+		t.Run(name, func(t *testing.T) {
+			page, _, _ := runLadder(t, openSupply(ladderTier(ladderListing(11, "0.10", mut, unreadable))), nil)
+			require.Equal(t, []string{"none", "none", "none", "none", "none"}, ladderStates(page.Tiers[0].PriceSteps), "never in the upper bound")
+			require.Equal(t, StatusTierBusy, page.Tiers[0].State)
+		})
+	}
+}
+
+func TestStatusSkipsUsageLogReadThatCannotChangeAnything(t *testing.T) {
+	withCost := func(a *Account, _ *StatusSupplyListing) { a.Extra["window_cost_limit"] = 50.0 }
+	miss := StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, WindowCostKnown: true}
+	run := func(cheap StatusDeviceRoom) ([]string, int32) {
+		tier := ladderTier(
+			ladderListing(1, "0.03"), ladderListing(2, "0.03"), ladderListing(3, "0.03"),
+			ladderListing(4, "0.30", withCost),
+		)
+		stats := &statusWindowStatsFake{cost: 1}
+		fake := &statusSupplyFake{supply: openSupply(tier)}
+		rooms := &statusRoomsFake{answers: map[int64]StatusDeviceRoom{1: cheap, 2: cheap, 3: cheap, 4: miss}}
+		repo := &statusSettingsRepo{values: map[string]string{SettingKeyStatusPageEnabled: "true"}}
+		svc := NewStatusPageService(repo, NewSettingService(repo, &config.Config{}), fake, rooms, stats, &config.Config{})
+		page, err := svc.Get(context.Background())
+		require.NoError(t, err)
+		return ladderStates(page.Tiers[0].PriceSteps), stats.calls.Load()
+	}
+	// Three cheap sellers in the same batch already make every step ample:
+	// the pricier seller's usage-log read is skipped (it stays undecided).
+	states, calls := run(roomYes)
+	require.Equal(t, []string{"ample", "ample", "ample", "ample", "ample"}, states)
+	require.Zero(t, calls)
+	// Cheap sellers blocked: the 30% step depends on it, so it is read.
+	states, calls = run(roomFull)
+	require.Equal(t, []string{"none", "none", "none", "none", "tight"}, states)
+	require.EqualValues(t, 1, calls)
 }

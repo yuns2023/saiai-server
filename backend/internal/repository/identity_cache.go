@@ -115,6 +115,9 @@ func pinnedAccountKey(groupID, accountID int64) string {
 
 type identityCache struct {
 	rdb *redis.Client
+	// statusSlotTTLSeconds: the concurrency slot TTL the status page's
+	// read-only lease count uses (0 = the concurrency cache's default).
+	statusSlotTTLSeconds int
 }
 
 const carpoolDeviceWriteMaxRetries = 16

@@ -84,3 +84,21 @@ func TestStatusDeviceRoomMatchesMarketAdmission(t *testing.T) {
 }
 
 func statusRawBudget(s string) *string { return &s }
+
+func TestStatusLeaseCountReadOnlyRules(t *testing.T) {
+	// The acquire script trims scores <= now - ttl: a lease exactly at the
+	// TTL is expired, one second younger is live.
+	require.Equal(t, "(1000", statusLeaseFloor(1600, 600))
+
+	total, buyer, known := statusLeaseReplies(redis.NewIntResult(2, nil), redis.NewIntResult(1, nil))
+	require.True(t, known)
+	require.Equal(t, 2, total)
+	require.Equal(t, 1, buyer)
+	_, _, known = statusLeaseReplies(redis.NewIntResult(0, errors.New("WRONGTYPE")), redis.NewIntResult(0, nil))
+	require.False(t, known, "a failed count is unknown, never zero leases")
+	_, _, known = statusLeaseReplies(nil, nil)
+	require.False(t, known, "no Redis TIME: not counted, unknown")
+
+	require.Equal(t, 15*60, concurrencySlotTTLSeconds(0), "same default as the concurrency cache")
+	require.Equal(t, 5*60, concurrencySlotTTLSeconds(5))
+}

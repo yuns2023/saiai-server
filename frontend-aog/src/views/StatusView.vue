@@ -35,6 +35,15 @@ let seq = 0
 let lastAttempt = 0
 let timer: number | undefined
 let clock: number | undefined
+let expiry: number | undefined
+
+/** Re-evaluate freshness exactly when the shown sample turns 5 minutes old (not on the next 30 s clock tick). */
+function scheduleExpiry(): void {
+  window.clearTimeout(expiry)
+  if (!data.value) return
+  const left = Date.parse(data.value.generated_at) + STALE_AFTER_MS - Date.now()
+  if (left >= 0) expiry = window.setTimeout(() => (now.value = Date.now()), left + 1)
+}
 let alive = true
 
 /** One read; an older read that answers after a newer one was issued is dropped. */
@@ -61,6 +70,7 @@ async function load(): Promise<void> {
   } else {
     phase.value = 'error'
   }
+  scheduleExpiry()
 }
 
 function visible(): boolean {
@@ -98,6 +108,7 @@ onBeforeUnmount(() => {
   alive = false
   seq++
   window.clearTimeout(timer)
+  window.clearTimeout(expiry)
   window.clearInterval(clock)
   document.removeEventListener('visibilitychange', onVisibility)
 })

@@ -273,7 +273,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	aitpInstallCodeService := service.NewAITPInstallCodeService(settingService, apiKeyRepository, userRepository, aitpInstallCodeStore)
 	aitpInstallCodeHandler := handler.NewAITPInstallCodeHandler(aitpInstallCodeService)
 	statusSupplyReader := repository.NewStatusSupplyReader(db)
-	statusDeviceRoomReader := repository.NewStatusDeviceRoomReader(redisClient)
+	statusDeviceRoomReader := repository.NewStatusDeviceRoomReader(redisClient, configConfig)
 	statusWindowStatsReader := service.ProvideStatusWindowStatsReader(usageLogRepository)
 	statusPageService := service.NewStatusPageService(settingRepository, settingService, statusSupplyReader, statusDeviceRoomReader, statusWindowStatsReader, configConfig)
 	statusAvailabilityReader := repository.NewStatusAvailabilityReader(db)

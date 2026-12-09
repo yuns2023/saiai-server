@@ -441,6 +441,7 @@ const en: typeof zh = {
       capAboveMax: 'Above this plan\'s highest owner price ({max}). For now it works the same as {max}; if the plan\'s range is raised later, this key accepts prices up to {cap}.',
       supply: 'At this max price, now: {state}',
       supplyReference: 'Based on the {pct} step, now: {state}',
+      supplyReferenceNone: 'Based on the {pct} step, now: no account available; a higher max price may find one.',
       capShown: 'max price: {cap} of the official price',
       capMissing: 'no max price',
       capTooLow: 'max price ({cap} of the official price) is below this plan\'s lowest owner price ({min}); raise it',
@@ -1483,7 +1484,7 @@ const en: typeof zh = {
       state: {
         ample: 'plenty of room',
         tight: 'little room',
-        none: 'no free account'
+        none: 'no account available'
       },
       note: 'Estimated for an ordinary new device; some models have their own limits.',
       priceNote: 'The max price limits the owner price only; charges also apply the model multiplier (Fable models ×{fable}).'

@@ -48,7 +48,7 @@ type statusHandlerRooms struct{}
 func (statusHandlerRooms) ReadStatusDeviceRoom(_ context.Context, q []service.StatusDeviceRoomQuery) []service.StatusDeviceRoom {
 	out := make([]service.StatusDeviceRoom, len(q))
 	for i := range out {
-		out[i] = service.StatusDeviceRoom{Known: true, Room: true}
+		out[i] = service.StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true}
 	}
 	return out
 }

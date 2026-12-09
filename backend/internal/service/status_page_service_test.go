@@ -158,8 +158,8 @@ func newStatusTestService(t *testing.T, supply *statusSupplyFake, rooms *statusR
 }
 
 var (
-	roomYes   = StatusDeviceRoom{Known: true, Room: true}
-	roomFull  = StatusDeviceRoom{Known: true, Room: false}
+	roomYes   = StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true}
+	roomFull  = StatusDeviceRoom{Known: true, Room: false, LeasesKnown: true}
 	roomError = StatusDeviceRoom{}
 )
 
@@ -292,7 +292,7 @@ func (r *slowRooms) ReadStatusDeviceRoom(ctx context.Context, queries []StatusDe
 	<-ctx.Done()
 	out := make([]StatusDeviceRoom, len(queries))
 	for i := range out {
-		out[i] = StatusDeviceRoom{Known: true, Room: true} // late: must not count
+		out[i] = StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true} // late: must not count
 	}
 	return out
 }
@@ -705,20 +705,20 @@ func TestStatusRPMAndWindowCostGates(t *testing.T) {
 		want   string
 		dbRead bool
 	}{
-		{name: "rpm under base", setup: withRPM, room: StatusDeviceRoom{Known: true, Room: true, RPM: 3, RPMKnown: true}, want: StatusTierAvailable},
-		{name: "rpm at base (sticky only)", setup: withRPM, room: StatusDeviceRoom{Known: true, Room: true, RPM: 10, RPMKnown: true}, want: StatusTierBusy},
-		{name: "rpm unreadable", setup: withRPM, room: StatusDeviceRoom{Known: true, Room: true}, want: StatusTierUnknown},
+		{name: "rpm under base", setup: withRPM, room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, RPM: 3, RPMKnown: true}, want: StatusTierAvailable},
+		{name: "rpm at base (sticky only)", setup: withRPM, room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, RPM: 10, RPMKnown: true}, want: StatusTierBusy},
+		{name: "rpm unreadable", setup: withRPM, room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true}, want: StatusTierUnknown},
 		{name: "rpm blocked beats unknown device", setup: withRPM, room: StatusDeviceRoom{RPM: 99, RPMKnown: true}, want: StatusTierBusy},
-		{name: "cost cached under limit", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, WindowCost: 10, WindowCostHit: true, WindowCostKnown: true}, want: StatusTierAvailable},
-		{name: "cost cached in sticky reserve", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, WindowCost: 50, WindowCostHit: true, WindowCostKnown: true}, want: StatusTierBusy},
-		{name: "cost unreadable", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true}, want: StatusTierUnknown},
-		{name: "cost miss read from usage log", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, WindowCostKnown: true},
+		{name: "cost cached under limit", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, WindowCost: 10, WindowCostHit: true, WindowCostKnown: true}, want: StatusTierAvailable},
+		{name: "cost cached in sticky reserve", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, WindowCost: 50, WindowCostHit: true, WindowCostKnown: true}, want: StatusTierBusy},
+		{name: "cost unreadable", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true}, want: StatusTierUnknown},
+		{name: "cost miss read from usage log", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, WindowCostKnown: true},
 			stats: &statusWindowStatsFake{cost: 60}, want: StatusTierBusy, dbRead: true},
-		{name: "cost miss usage log under limit", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, WindowCostKnown: true},
+		{name: "cost miss usage log under limit", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, WindowCostKnown: true},
 			stats: &statusWindowStatsFake{cost: 1}, want: StatusTierAvailable, dbRead: true},
-		{name: "cost miss usage log fails", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, WindowCostKnown: true},
+		{name: "cost miss usage log fails", setup: withCost, room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, WindowCostKnown: true},
 			stats: &statusWindowStatsFake{err: errors.New("db")}, want: StatusTierUnknown, dbRead: true},
-		{name: "device full skips the usage log", setup: withCost, room: StatusDeviceRoom{Known: true, Room: false, WindowCostKnown: true},
+		{name: "device full skips the usage log", setup: withCost, room: StatusDeviceRoom{Known: true, Room: false, LeasesKnown: true, WindowCostKnown: true},
 			stats: &statusWindowStatsFake{cost: 1}, want: StatusTierBusy},
 	}
 	for _, tc := range cases {
@@ -935,11 +935,11 @@ func TestStatusReadCapAndCorruptCounters(t *testing.T) {
 		room  StatusDeviceRoom
 		stats *statusWindowStatsFake
 	}{
-		"negative rpm": {setup: func(a *Account) { a.Extra["base_rpm"] = 10 }, room: StatusDeviceRoom{Known: true, Room: true, RPM: -5, RPMKnown: true}},
+		"negative rpm": {setup: func(a *Account) { a.Extra["base_rpm"] = 10 }, room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, RPM: -5, RPMKnown: true}},
 		"negative cached cost": {setup: func(a *Account) { a.Extra["window_cost_limit"] = 50.0 },
-			room: StatusDeviceRoom{Known: true, Room: true, WindowCost: -1, WindowCostHit: true, WindowCostKnown: true}},
+			room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, WindowCost: -1, WindowCostHit: true, WindowCostKnown: true}},
 		"NaN usage-log cost": {setup: func(a *Account) { a.Extra["window_cost_limit"] = 50.0 },
-			room: StatusDeviceRoom{Known: true, Room: true, WindowCostKnown: true}, stats: &statusWindowStatsFake{cost: math.NaN()}},
+			room: StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, WindowCostKnown: true}, stats: &statusWindowStatsFake{cost: math.NaN()}},
 	} {
 		a := statusTestAccount(11)
 		tc.setup(a)

@@ -256,15 +256,20 @@ const capIsDefault = computed(() => !k && !capEdited.value && askGroup.value && 
 /*
  * What this 最高价 finds right now, from the public status page's price ladder (the same anonymous read for
  * everyone). Read when the form opens and when that read expires; typing and changing plan recompute from it,
- * matched on the plan's group id and checked against the plan's price range the form shows. Anything
- * unverifiable (empty or invalid field, a plan the page does not list, a ladder of another range, the page
- * switched off, a failed or stale read) says "—", never 没有空号. It never blocks creating or saving.
+ * matched on the plan's group id and checked against the plan's price range the form shows; a read still out
+ * when the plan changes is not used. Anything unverifiable (empty or invalid field, a plan the page does not
+ * list, a ladder of another range, the page switched off, a failed or stale read) says "—"; 没有空号 is said only
+ * for the cap itself or, named as such, for a cheaper step. It never blocks creating or saving.
  */
-const { result: statusRead, now: statusNow, receivedAt: statusAt } = useStatusRead(() => props.groups.some((g) => isAskGroup(g)) || isAskGroup(k?.group))
+const { result: statusRead, now: statusNow, receivedAt: statusAt } = useStatusRead(
+  () => props.groups.some((g) => isAskGroup(g)) || isAskGroup(k?.group),
+  () => form.group_id
+)
 const capSupplyText = computed(() => {
   const s = planSupply(statusRead.value, form.group_id, capValue.value, askRange.value, statusNow.value, statusAt.value)
   if (s.kind === 'maintenance') return t('keys.market.supply', { state: t('status.maintenanceTitle') })
   if (s.kind === 'exact') return t('keys.market.supply', { state: t(`status.ladder.state.${s.state}`) })
+  if (s.kind === 'reference' && s.state === 'none') return t('keys.market.supplyReferenceNone', { pct: listPercent(s.step) ?? NO_DATA })
   if (s.kind === 'reference') return t('keys.market.supplyReference', { pct: listPercent(s.step) ?? NO_DATA, state: t(`status.ladder.state.${s.state}`) })
   return t('keys.market.supply', { state: NO_DATA })
 })

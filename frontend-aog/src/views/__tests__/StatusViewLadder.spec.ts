@@ -110,7 +110,7 @@ describe('StatusView price ladder', () => {
     const w = mountStatus()
     await flushPromises()
     expect(rows(w)).toEqual([
-      'Max price 3% of the official price · no free account',
+      'Max price 3% of the official price · no account available',
       'Max price 10% of the official price · little room',
       'Max price 15% of the official price · little room',
       'Max price 20% of the official price · plenty of room',
@@ -150,6 +150,19 @@ describe('StatusView price ladder', () => {
       expect(r.get('[data-test="step-state"]').text()).toBe('—')
       expect(r.get('[data-test="step-state"]').classes()).toContain('text-ink-3')
     }
+  })
+
+  it('turns "—" exactly when the sample reaches 5 minutes, not on the next clock tick', async () => {
+    // Every refresh answers with the same 07:00 sample.
+    queue(...Array.from({ length: 8 }, () => ok(snapshot())))
+    const w = mountStatus()
+    await flushPromises()
+    expect(rows(w)[1]).toBe('最高价 官方价的 10% · 紧张')
+    // Sampled 07:00, now 07:01: four minutes left; the 30 s clock would tick at 07:05:00.5 at the earliest.
+    await vi.advanceTimersByTimeAsync(4 * 60_000)
+    expect(rows(w)[1]).toBe('最高价 官方价的 10% · 紧张')
+    await vi.advanceTimersByTimeAsync(2)
+    expect(w.findAll('[data-test="step-state"]').map((s) => s.text())).toEqual(['—', '—', '—', '—', '—'])
   })
 
   it('a sample older than 5 minutes shows every step as "—"', async () => {
