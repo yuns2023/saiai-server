@@ -577,7 +577,8 @@ const en: typeof zh = {
     attentionLine: '{n} account needs attention | {n} accounts need attention',
     needsAttentionHint: 'Something is wrong with this account and it is not taking requests.',
     pausedHint: 'Takes no new requests and can\'t start sharing until you resume it from More.',
-    rowEarning7d: '{amount} in 7 days'
+    rowEarning7d: 'Earned in 7 days: {amount}',
+    attentionUnknown: 'Accounts needing attention: unknown (the account list could not be read)'
   },
   market: {
     sectionTitle: 'Mode',
@@ -1050,7 +1051,9 @@ const en: typeof zh = {
     proxyWhyRequiredAuto: 'This site has no shared proxy and never connects to your account directly from its servers. After you submit, activation is usually automatic within seconds; the application status shows the result.',
     stepName: 'Name and subscription type',
     stepAuth: 'Authorize',
-    goAccounts: 'Go to My accounts'
+    goAccounts: 'Go to My accounts',
+    goAccountsLoading: 'Loading My accounts…',
+    goAccountsFailed: 'My accounts could not be loaded.'
   },
   billing: {
     title: 'Top up',

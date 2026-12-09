@@ -51,8 +51,9 @@ import {
  * (not loaded or failed; never read as zero). At max_pending no new link can
  * be generated or submitted.
  */
-const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean }>()
-const emit = defineEmits<{ submitted: [app: HostedApplication]; pendingLimit: []; refresh: []; goAccounts: [] }>()
+/** goState: the page is reading 我的号 for 去「我的号」 (loading), or that read failed (failed: a retry is offered). */
+const props = defineProps<{ config: SelfOnboardConfig; pendingCount: number | null; pendingLoading?: boolean; goState?: 'idle' | 'loading' | 'failed' }>()
+const emit = defineEmits<{ submitted: [app: HostedApplication]; pendingLimit: []; refresh: []; goAccounts: [accountId: number | null] }>()
 const { t, te } = useI18n()
 const needsAdmin = useAdminContact()
 const hosted = useHostedStore()
@@ -305,7 +306,11 @@ onUnmounted(() => {
       <p v-if="done" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
         {{ receiptText }} {{ t('onboard.riskAgain') }}
         <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
-        <button v-if="receiptApproved" type="button" class="btn btn-line btn-sm" data-testid="onboard-go-accounts" @click="emit('goAccounts')">{{ t('onboard.goAccounts') }}</button>
+        <template v-if="receiptApproved">
+          <button type="button" class="btn btn-line btn-sm" :disabled="goState === 'loading'" data-testid="onboard-go-accounts" @click="emit('goAccounts', receiptNow?.account_id ?? null)">{{ goState === 'failed' ? t('common.retry') : t('onboard.goAccounts') }}</button>
+          <span v-if="goState === 'loading'" class="text-xs text-ink-3" data-testid="onboard-go-loading">{{ t('onboard.goAccountsLoading') }}</span>
+          <span v-else-if="goState === 'failed'" class="text-xs text-seal" role="alert" data-testid="onboard-go-failed">{{ t('onboard.goAccountsFailed') }}</span>
+        </template>
       </p>
       <p v-if="pendingFull" class="mt-2 text-sm text-warn" role="status" data-testid="onboard-pending-full">{{ t('onboard.pendingFull', { n: config.max_pending }) }}</p>
       <label class="mt-4 flex cursor-pointer items-start gap-2 text-sm">
@@ -321,7 +326,11 @@ onUnmounted(() => {
     <form v-else ref="formTop" tabindex="-1" class="mt-4 border-t border-rule-strong focus:outline-none" novalidate data-testid="onboard-form" @submit.prevent="submit">
       <p v-if="done && !uncertain" class="mt-4 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
         {{ receiptText }} {{ t('onboard.riskAgain') }}
-        <button v-if="receiptApproved" type="button" class="btn btn-line btn-sm" data-testid="onboard-go-accounts" @click="emit('goAccounts')">{{ t('onboard.goAccounts') }}</button>
+        <template v-if="receiptApproved">
+          <button type="button" class="btn btn-line btn-sm" :disabled="goState === 'loading'" data-testid="onboard-go-accounts" @click="emit('goAccounts', receiptNow?.account_id ?? null)">{{ goState === 'failed' ? t('common.retry') : t('onboard.goAccounts') }}</button>
+          <span v-if="goState === 'loading'" class="text-xs text-ink-3" data-testid="onboard-go-loading">{{ t('onboard.goAccountsLoading') }}</span>
+          <span v-else-if="goState === 'failed'" class="text-xs text-seal" role="alert" data-testid="onboard-go-failed">{{ t('onboard.goAccountsFailed') }}</span>
+        </template>
       </p>
       <p v-if="pendingFull" class="mt-4 text-sm text-warn" role="status" data-testid="onboard-pending-full">
         {{ t('onboard.pendingFull', { n: config.max_pending }) }}

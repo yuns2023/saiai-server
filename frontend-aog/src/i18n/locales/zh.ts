@@ -575,7 +575,8 @@ export default {
     attentionLine: '{n} 个号需要处理',
     needsAttentionHint: '这个号出了问题，现在接不了请求。',
     pausedHint: '恢复之前不接新请求，也不能开始共享。在「更多」里恢复。',
-    rowEarning7d: '近 7 天赚 {amount}'
+    rowEarning7d: '近 7 天赚 {amount}',
+    attentionUnknown: '需处理的号：—（号列表没有读到）'
   },
   market: {
     sectionTitle: '用途',
@@ -1048,7 +1049,9 @@ export default {
     proxyWhyRequiredAuto: '本站没有公共代理，也从不用服务器直连你的账号。提交后通常几秒内自动开通，结果以申请状态为准。',
     stepName: '名称和订阅类型',
     stepAuth: '授权',
-    goAccounts: '去「我的号」'
+    goAccounts: '去「我的号」',
+    goAccountsLoading: '正在读取「我的号」…',
+    goAccountsFailed: '「我的号」没有读到。'
   },
   billing: {
     title: '充值',

@@ -46,6 +46,7 @@ import {
   marketErrorKey,
   pickableTiers,
   priceText,
+  ratePercent,
   reasonKey,
   samePrice,
   shareState,
@@ -509,10 +510,11 @@ function pricingText(tier: MarketTierOption): string {
   return r ? t('market.askPrice', { range: rangeText(r) }) : t('market.askPriceNoRange')
 }
 
+/** 「T2-Max · 官方价的 160%」 for a fixed tier (its rate is the price, said like every other price on the page). */
 function tierName(id: number | null): string {
   const tier = tiers.value.find((x) => x.group_id === id)
   if (!tier) return id != null ? `#${id}` : '—'
-  return isAskTier(tier) ? `${tier.name} · ${t('market.askShort')}` : `${tier.name} ${rate(tier.rate_multiplier)}`
+  return isAskTier(tier) ? `${tier.name} · ${t('market.askShort')}` : `${tier.name} · ${t('market.askTimes', { pct: ratePercent(tier.rate_multiplier) ?? '—' })}`
 }
 
 const confirmBody = computed(() => {

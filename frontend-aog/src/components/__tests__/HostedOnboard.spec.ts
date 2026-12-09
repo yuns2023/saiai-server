@@ -733,7 +733,14 @@ describe('HostedOnboard', () => {
       await fillAndSubmit(w)
       expect(w.get('[data-testid=onboard-done]').text()).toContain('下一步：到「我的号」定卖价并共享')
       await w.get('[data-testid=onboard-go-accounts]').trigger('click')
-      expect(w.emitted('goAccounts')).toHaveLength(1)
+      // With the new account's id: the page reads the list for it before switching.
+      expect(w.emitted('goAccounts')).toEqual([[31]])
+      await w.setProps({ goState: 'loading' })
+      expect(w.get('[data-testid=onboard-go-loading]').text()).toBe('正在读取「我的号」…')
+      expect((w.get('[data-testid=onboard-go-accounts]').element as HTMLButtonElement).disabled).toBe(true)
+      await w.setProps({ goState: 'failed' })
+      expect(w.get('[data-testid=onboard-go-failed]').text()).toBe('「我的号」没有读到。')
+      expect(w.get('[data-testid=onboard-go-accounts]').text()).toBe('重试')
       w.unmount()
       // Waiting for review: no such button.
       const p = await mountForm(config({ auto_approve_enabled: true }))

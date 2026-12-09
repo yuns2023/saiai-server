@@ -338,7 +338,7 @@ describe('HostedView sharing market', () => {
     expect(market.setListing).toHaveBeenCalledWith(11, { listed: true })
     expect(dialogOpen()).toBe(false)
     expect(card(w).get('[data-testid=market-state]').text()).toBe('共享中')
-    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('出售方式：T2-Max ×1.6')
+    expect(card(w).get('[data-testid=market-current-tier]').text()).toBe('出售方式：T2-Max · 官方价的 160%')
     expect(card(w).get('[data-testid=market-next-switch]').text()).toBe(`下次可切换：${when(NEXT)}`)
     expect(card(w).get('[data-testid=market-self-use]').attributes('disabled')).toBeDefined()
   })

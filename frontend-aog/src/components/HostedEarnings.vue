@@ -437,7 +437,7 @@ onMounted(() => {
         type="button"
         class="btn btn-line btn-sm"
         :aria-expanded="detailsOpen"
-        aria-controls="earnings-ledger"
+        :aria-controls="detailsOpen ? 'earnings-ledger' : undefined"
         data-testid="earnings-details-toggle"
         @click="toggleDetails"
       >

@@ -1152,6 +1152,47 @@ describe('HostedPayouts (提现到钱包)', () => {
       expect(dialog?.textContent).not.toContain('手续费')
     })
 
+    it('below the minimum replaces the form only on a config read after the last write (a new minimum may lower it)', async () => {
+      setup({ config: cfg({ min_usd: '10.00' }) })
+      const w = await mountIt('8.00')
+      expect(w.get('[data-testid=payouts-all-below-min]').text()).toBe('可用收益满 $10.00 才能提现，现在是 $8.00。')
+      // A write: everything is read again; the config answers last.
+      const next = deferred<PayoutConfig>()
+      payouts.config.mockReturnValue(next.promise)
+      useHostedStore().notePayoutWritten()
+      await flushPromises()
+      expect(w.find('[data-testid=payouts-all-below-min]').exists()).toBe(false)
+      next.resolve(cfg({ min_usd: '5.00' }))
+      await flushPromises()
+      expect(w.find('[data-testid=payouts-all-below-min]').exists()).toBe(false)
+      expect(w.find('[data-testid=payouts-form]').exists()).toBe(true)
+    })
+
+    it('a two-step code typed before the status says "off" is cleared and never sent; "the server wants a code" lasts one opening', async () => {
+      const status = deferred<{ enabled: boolean; enabled_at: number | null; feature_enabled: boolean }>()
+      totp.status.mockReturnValue(status.promise)
+      setup({ dests: [] })
+      const w = await mountIt()
+      await w.get('[data-testid=payouts-add-address]').trigger('click')
+      await w.get('[data-testid=payouts-totp]').setValue('123456')
+      status.resolve({ enabled: false, enabled_at: null, feature_enabled: true })
+      await flushPromises()
+      expect(w.find('[data-testid=payouts-totp]').exists()).toBe(false)
+      payouts.setDestination.mockRejectedValue({ status: 400, reason: 'OWNER_PAYOUT_TOTP_REQUIRED', message: 'x' })
+      await w.get('[data-testid=payouts-address-input]').setValue('0x52908400098527886E0F7030069857D2E4169EE7')
+      await w.get('[data-testid=payouts-password]').setValue('pw')
+      await confirmDialog('设置收款地址')
+      expect(payouts.setDestination.mock.calls[0][0].totp_code).toBe('')
+      expect(w.find('[data-testid=payouts-totp]').exists()).toBe(true)
+      // Closed and opened again: asked again (the status still says off: no field).
+      totp.status.mockResolvedValue({ enabled: false, enabled_at: null, feature_enabled: true })
+      ;([...document.querySelectorAll('dialog')].find((d) => d.open)?.querySelector('.btn-line') as HTMLButtonElement | null)?.click()
+      await flushPromises()
+      await w.get('[data-testid=payouts-add-address]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=payouts-totp]').exists()).toBe(false)
+    })
+
     it('says that the section is present (for the summary\'s 提现 button), and not on a server without withdrawals', async () => {
       setup()
       const w = await mountIt()

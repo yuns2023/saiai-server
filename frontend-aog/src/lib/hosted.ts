@@ -224,6 +224,39 @@ export function attentionAccounts<T extends Pick<OwnedAccount, 'current' | 'stat
   return list.filter(needsAttention)
 }
 
+/**
+ * How many accounts need attention, as far as the list on hand can tell: unknown when the last list read failed or a
+ * current account came without a status (never read as "none"); none when no current account needs it (past
+ * accounts never count); else the count and the first one (where the line leads).
+ */
+export type AttentionState = { kind: 'unknown' } | { kind: 'none' } | { kind: 'some'; count: number; first: number }
+export function attentionState(list: readonly Pick<OwnedAccount, 'account_id' | 'current' | 'status'>[], failed: boolean): AttentionState {
+  const current = list.filter((a) => a.current)
+  if (!current.length) return { kind: 'none' }
+  if (failed || current.some((a) => typeof a.status !== 'string' || a.status === '')) return { kind: 'unknown' }
+  const hit = current.filter(needsAttention)
+  return hit.length ? { kind: 'some', count: hit.length, first: hit[0].account_id } : { kind: 'none' }
+}
+
+/** Exactly zero as sent (a number 0, or a decimal string of zero); a missing or unreadable value is not zero. */
+function knownZero(v: unknown): boolean {
+  if (typeof v === 'number') return v === 0
+  if (typeof v === 'string') return isZeroDecimal(v)
+  return false
+}
+
+/** My own use in a period is a known zero: no requests, no standard cost, and no fee other than a known zero (a fee older servers do not send is not counted). */
+export function selfKnownZero(s: HostedUsageSummary | null | undefined): boolean {
+  if (!s) return false
+  return knownZero(s.self_requests) && knownZero(s.self_standard_cost) && (s.self_service_fee == null || knownZero(s.self_service_fee))
+}
+
+/** Buyers' use in a period is a known zero: no requests, no standard cost, and an earning sent as zero (absent = unknown). */
+export function othersKnownZero(s: HostedUsageSummary | null | undefined): boolean {
+  if (!s) return false
+  return knownZero(s.others_requests) && knownZero(s.others_standard_cost) && knownZero(s.owner_earning)
+}
+
 type OwnerFlags = Pick<OwnedAccount, 'current' | 'market_status' | 'owner_paused' | 'withdraw_requested'>
 
 /**

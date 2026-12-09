@@ -77,6 +77,8 @@ hosted.loadPendingPayout(auth.user?.id)
 /* ---------- Reads ---------- */
 const config = ref<PayoutConfig | null>(null)
 const configFailed = ref(false)
+/** The payout write count when the config on screen was read (-1: never): a config read before the last write is not current. */
+const configReadAt = ref(-1)
 /** The server has no payout endpoints (404): the section is not shown. */
 const notOnServer = ref(false)
 watch(notOnServer, (gone) => emit('present', !gone), { immediate: true })
@@ -99,6 +101,10 @@ async function loadTotp(): Promise<void> {
   }
 }
 const showTotp = computed(() => !totpOff.value || totpForced.value)
+// A code typed before the field went away is never sent: clear it when the field hides.
+watch(showTotp, (shown) => {
+  if (!shown) addr.totp = ''
+})
 
 /** null: not read yet. */
 const destinations = ref<PayoutDestination[] | null>(null)
@@ -149,6 +155,7 @@ async function loadConfig(): Promise<void> {
     const c = await payoutsApi.config()
     if (mine !== configSeq || outdated(tag)) return
     config.value = c
+    configReadAt.value = tag.write
     configFailed.value = false
     notOnServer.value = false
   } catch (e) {
@@ -403,6 +410,8 @@ function openSetAddress(network?: string, asset?: string): void {
   addr.totp = ''
   addr.error = ''
   addr.open = true
+  // Asked again for this opening: an earlier "the server wants a code" does not carry over.
+  totpForced.value = false
   void loadTotp()
 }
 
@@ -418,6 +427,8 @@ function openRevoke(d: PayoutDestination): void {
   addr.totp = ''
   addr.error = ''
   addr.open = true
+  // Asked again for this opening: an earlier "the server wants a code" does not carry over.
+  totpForced.value = false
   void loadTotp()
 }
 
@@ -431,7 +442,7 @@ function closeAddress(): void {
 async function submitAddress(): Promise<void> {
   if (!addr.open || hosted.payoutBusy) return
   // One snapshot of what is sent; the answer is checked against it, never against the live form.
-  const snap = { mode: addr.mode, network: addr.network, asset: addr.asset, address: addr.address.trim(), destId: addr.destId, password: addr.password, totp: addr.totp.trim() }
+  const snap = { mode: addr.mode, network: addr.network, asset: addr.asset, address: addr.address.trim(), destId: addr.destId, password: addr.password, totp: showTotp.value ? addr.totp.trim() : '' }
   if (snap.mode === 'set' && !snap.address) {
     addr.error = t('payouts.addressRequired')
     return
@@ -521,7 +532,9 @@ const createBusy = computed(() => hosted.payoutBusy === 'create')
 const allAmount = computed(() => fillAllAmount(props.available, maxUsd.value))
 const allAllowed = computed(() => fillAllAllowed(allAmount.value, minUsd.value))
 /** Available is known and under the minimum: one sentence instead of a form that cannot be sent. */
-const belowMin = computed(() => !configFailed.value && !openUnknown.value && belowPayoutMin(props.available, minUsd.value))
+const belowMin = computed(
+  () => !configFailed.value && !openUnknown.value && configReadAt.value === hosted.payoutSeq && belowPayoutMin(props.available, minUsd.value)
+)
 /** Available in cents for the form hint; "—" when unknown or unreadable (never "$0.00" for an unknown). */
 const availableCents = computed(() => (units(props.available) === null ? '—' : usdExact(floorToCents(props.available))))
 /** The only network × coin on offer already has an address: its row has 更换, the section needs no 设置 button. */

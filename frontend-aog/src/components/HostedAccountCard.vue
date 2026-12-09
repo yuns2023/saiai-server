@@ -24,8 +24,8 @@ import HostedMarket from '@/components/HostedMarket.vue'
 import Icon from '@/components/Icon.vue'
 import { intlLocale } from '@/i18n'
 import { cost, count, dateTime, moneyExact, moneySmart, shortTime } from '@/lib/format'
-import { accountEmailLine, accountTitle, needsAttention, planKindName, sellPlanName, showsEarning, windowEarning } from '@/lib/hosted'
-import { askPercent, isAskTier, shareState } from '@/lib/market'
+import { accountEmailLine, accountTitle, needsAttention, othersKnownZero, planKindName, selfKnownZero, sellPlanName, showsEarning, windowEarning } from '@/lib/hosted'
+import { shareState, sharedPricePercent } from '@/lib/market'
 import { useHostedStore } from '@/stores/hosted'
 
 /** At or above this utilization the bar turns amber. */
@@ -138,13 +138,11 @@ const modeLabel = computed(() => {
   if (s === 'notGranted') return t(v.status === 'revoked' ? 'market.state_revoked' : 'market.state_notGranted')
   return t(s === 'shared' ? 'market.state_shared' : 'market.state_selfUse')
 })
-/** 「官方价的 14%」 while shared at my own price; '' otherwise (a fixed tier has no price of mine). */
+/** 「官方价的 14%」 (my price) or 「官方价的 160%」 (a fixed tier) while shared; "—" when unreadable; '' when not shared. */
 const rowPrice = computed(() => {
   const v = a.value.current ? props.marketView : null
   if (!v || shareState(v) !== 'shared') return ''
-  const tier = v.allowed_tiers.find((x) => x.group_id === v.selected_group_id) ?? null
-  // Listed at my own price: the price, "—" when the server did not send it (never hidden, never 0%).
-  return v.ask_rate || isAskTier(tier) ? t('market.askTimes', { pct: askPercent(v.ask_rate) }) : ''
+  return t('market.askTimes', { pct: sharedPricePercent(v) })
 })
 /** "5 小时 42% · 7 天 80%": the two main windows; a window the server did not send reads "—". */
 const rowLimits = computed(() => {
@@ -166,17 +164,16 @@ const periods = computed<Array<{ key: string; label: string; s: HostedUsageSumma
   { key: '7d', label: t('hosted.last7d'), s: a.value.last_7d }
 ])
 
-/** My own column: dropped on a shared account where both periods are a known zero (no own use possible meanwhile). */
-const showSelf = computed(
-  () => !(a.value.current && a.value.market_status === 'listed' && periods.value.every((p) => p.s != null && p.s.self_requests === 0))
-)
 /**
- * Buyers' column: dropped on a current account that was never shared (market_status null: no listing ever) and whose
- * periods say a known zero of buyers' requests (anything the server did report is shown).
+ * My own column: dropped on a shared account where every value of both periods is a known zero (requests, standard
+ * cost, fee); a missing or unreadable value keeps it (unknown is shown as "—", never dropped as if it were 0).
  */
-const showOthers = computed(
-  () => !(a.value.current && a.value.market_status === null && periods.value.every((p) => p.s != null && p.s.others_requests === 0))
-)
+const showSelf = computed(() => !(a.value.current && a.value.market_status === 'listed' && periods.value.every((p) => selfKnownZero(p.s))))
+/**
+ * Buyers' column: dropped on a current account that was never shared (market_status null) only when every value of
+ * both periods is a known zero (requests, standard cost, earning); anything reported or unknown keeps it.
+ */
+const showOthers = computed(() => !(a.value.current && a.value.market_status === null && periods.value.every((p) => othersKnownZero(p.s))))
 
 function requests(n: number | null | undefined): string {
   return n == null ? '—' : t('hosted.requests', { n: count(n, intlLocale()) })

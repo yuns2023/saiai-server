@@ -39,7 +39,7 @@ import HostedOnboard from '@/components/HostedOnboard.vue'
 import HostedPayouts from '@/components/HostedPayouts.vue'
 import HostedUsagePanel from '@/components/HostedUsagePanel.vue'
 import { moneyCents, moneyExact } from '@/lib/format'
-import { attentionAccounts } from '@/lib/hosted'
+import { attentionState } from '@/lib/hosted'
 import { hasEarnings, isAskTier, pickableTiers, shareState, sharesOrCanShare } from '@/lib/market'
 import { onboardErrorKey } from '@/lib/selfOnboard'
 import { useAppStore } from '@/stores/app'
@@ -91,12 +91,21 @@ function toggleAccount(id: number): void {
   } else expanded.value = { ...expanded.value, [id]: true }
 }
 
-/** Current accounts that need attention, in list order: the line on top leads to the first one. */
-const attention = computed(() => (hosted.failed ? [] : attentionAccounts(hosted.accounts)))
-/** Unfolds an account and moves to it (keyboard focus on its line, or on the card when nothing folds); false: not on screen. */
+/**
+ * How many current accounts need attention: unknown after a failed list read (said with a re-read, never dropped as
+ * if none did), none, or the count with the first one (where the line leads).
+ */
+const attention = computed(() => attentionState(hosted.accounts, hosted.failed || listFailed.value))
+/** The account a link or the attention line moved to: kept unfolded, and focused again if the list starts folding. */
+const focusTarget = ref<number | null>(null)
+/**
+ * Unfolds an account and moves to it (keyboard focus on its line, or on the card when nothing folds); false: not on
+ * screen. The unfold is recorded even while nothing folds, so a list that grows past the threshold keeps it open.
+ */
 async function focusAccount(id: number): Promise<boolean> {
   if (!hosted.accounts.some((a) => a.account_id === id)) return false
-  if (collapsible.value && !expanded.value[id]) expanded.value = { ...expanded.value, [id]: true }
+  if (!expanded.value[id]) expanded.value = { ...expanded.value, [id]: true }
+  focusTarget.value = id
   await nextTick()
   const target = document.getElementById(`hosted-row-toggle-${id}`) ?? document.getElementById(`hosted-account-${id}`)
   if (!target) return false
@@ -104,6 +113,18 @@ async function focusAccount(id: number): Promise<boolean> {
   target.focus?.()
   return true
 }
+
+// The list started folding (2 → 3 accounts) while the target of a link or of the attention line had focus (or nothing
+// else did): its card became a line, so the focus moves to that line's toggle.
+watch(collapsible, async (now) => {
+  const id = focusTarget.value
+  if (!now || id === null) return
+  const card = document.getElementById(`hosted-account-${id}`)
+  const active = document.activeElement
+  if (active && active !== document.body && !(card && card.contains(active))) return
+  await nextTick()
+  document.getElementById(`hosted-row-toggle-${id}`)?.focus?.()
+})
 
 /** fresh: the list must be read after this call (e.g. right after an owner action), never reuse one in flight. */
 async function loadAccounts(fresh = false): Promise<void> {
@@ -464,6 +485,50 @@ function refreshAfterSubmit(accountId: number | null): void {
     })
 }
 
+/**
+ * 去「我的号」 on an activated receipt: the new account may not be in the list yet (still being read, or its read
+ * failed). The receipt stays; the page reads the list (when it does not have the account) and switches to 我的号 only
+ * once the account is there, moving to it. A failed read is said next to the receipt with a retry.
+ */
+const goTarget = ref<number | null>(null)
+const goState = ref<'idle' | 'loading' | 'failed'>('idle')
+function goAccounts(accountId: number | null): void {
+  if (accountId === null || hosted.accounts.some((x) => x.current && x.account_id === accountId)) {
+    goTarget.value = accountId
+    finishGo()
+    return
+  }
+  goTarget.value = accountId
+  goState.value = 'loading'
+  hosted
+    .reload()
+    .then(() => {
+      listFailed.value = false
+      if (goTarget.value !== accountId) return
+      if (hosted.accounts.some((x) => x.current && x.account_id === accountId)) finishGo()
+      else goState.value = 'failed'
+    })
+    .catch(() => {
+      listFailed.value = true
+      if (goTarget.value === accountId) goState.value = 'failed'
+    })
+}
+function finishGo(): void {
+  const id = goTarget.value
+  goTarget.value = null
+  goState.value = 'idle'
+  openTab('accounts')
+  if (id !== null) void focusAccount(id)
+}
+// The account arrived through another read (the one after the submission): go now.
+watch(
+  () => hosted.accounts.map((a) => a.account_id).join(','),
+  () => {
+    const id = goTarget.value
+    if (id !== null && goState.value !== 'idle' && hosted.accounts.some((x) => x.current && x.account_id === id)) finishGo()
+  }
+)
+
 /** 刷新状态 on a receipt whose outcome is not confirmed: the list (and the accounts) decide. */
 function onRefreshSubmitted(): void {
   loadApplications(true)
@@ -660,10 +725,15 @@ onMounted(() => {
     <!-- 我的号 -->
     <div v-if="activeTab === 'accounts' && hosted.accounts.length" id="hosted-panel-accounts" :role="showTabBar ? 'tabpanel' : undefined" :aria-labelledby="showTabBar ? 'hosted-tab-accounts' : undefined" data-testid="hosted-panel-accounts">
       <!-- What needs doing first: accounts that stopped taking requests, with a way to the first one -->
-      <p v-if="attention.length" class="mt-5 max-w-[75ch] border-l-2 border-seal bg-seal-wash px-3 py-2 text-sm text-ink" role="status" data-testid="hosted-attention-line">
-        <button type="button" class="font-medium text-seal underline-offset-2 hover:underline max-sm:min-h-11" :data-testid="`hosted-attention-go-${attention[0].account_id}`" @click="focusAccount(attention[0].account_id)">
-          {{ t('hosted.attentionLine', { n: attention.length }, attention.length) }} →
+      <p v-if="attention.kind === 'some'" class="mt-5 max-w-[75ch] border-l-2 border-seal bg-seal-wash px-3 py-2 text-sm text-ink" role="status" data-testid="hosted-attention-line">
+        <button type="button" class="font-medium text-seal underline-offset-2 hover:underline max-sm:min-h-11" :data-testid="`hosted-attention-go-${attention.first}`" @click="focusAccount(attention.first)">
+          {{ t('hosted.attentionLine', { n: attention.count }, attention.count) }} →
         </button>
+      </p>
+      <!-- The list could not be read (or a status is missing): unknown, said with a re-read, never as "nothing to do" -->
+      <p v-else-if="attention.kind === 'unknown'" class="mt-5 max-w-[75ch] text-sm text-ink-2" role="status" data-testid="hosted-attention-unknown">
+        {{ t('hosted.attentionUnknown') }}
+        <button type="button" class="btn btn-quiet btn-sm max-sm:min-h-11" :disabled="loading" @click="loadAccounts(true)">{{ t('common.retry') }}</button>
       </p>
 
       <!-- The rules: one line here, the rest in the owner terms -->
@@ -749,7 +819,8 @@ onMounted(() => {
         @submitted="onSubmitted"
         @refresh="onRefreshSubmitted"
         @pending-limit="loadApplications(true)"
-        @go-accounts="openTab('accounts')"
+        :go-state="goState"
+        @go-accounts="goAccounts"
       />
       <p v-if="appsFailed" class="mt-8 text-sm text-seal" role="alert" data-testid="apps-error">
         {{ t('onboard.apps.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadApplications(true)">{{ t('common.retry') }}</button>
