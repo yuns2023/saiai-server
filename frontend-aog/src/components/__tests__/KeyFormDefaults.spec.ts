@@ -248,7 +248,7 @@ describe('plan lines say what differs', () => {
     // Without a usable 最高价 there is no example (never "0%").
     await w.get('[data-testid=key-cap-input]').setValue('abc')
     expect(line(w, 'Max/Premium')).toBe('Max/Premium 号主定价：官方价的 3%–30% · Fable 按 2.5 倍计')
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('扣费 = 标准价 × 成交价 × 模型倍率（标准价按本站价格表计算）。')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('折前示例：标准价 × 成交价 × 模型倍率（标准价按本站价格表计算）；最终扣费以用量明细为准。')
   })
 
   it('the multiple comes from the plan data, not from the plan name', async () => {

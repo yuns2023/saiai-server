@@ -153,7 +153,7 @@ describe('HostedView self-onboarding', () => {
     const rows = w.findAll('[data-testid^=app-]').filter((r) => /^app-\d+$/.test(r.attributes('data-testid') ?? ''))
     expect(rows.map((r) => r.attributes('data-testid'))).toEqual(['app-1', 'app-2', 'app-3', 'app-4', 'app-5'])
     expect(rows.map((r) => r.get('[data-testid=app-status]').text())).toEqual(['待审核', '已通过', '已驳回', '已取消', '已过期'])
-    expect(w.get('[data-testid=app-1]').get('[data-testid=app-proxy]').text()).toContain('socks5h://proxy.example.com:1080')
+    expect(w.get('[data-testid=app-1]').get('[data-testid=app-proxy]').text()).toBe('代理：socks5h://proxy.example.com:1080')
     expect(w.get('[data-testid=app-2]').get('[data-testid=app-proxy]').text()).toContain('使用站点代理')
     expect(w.get('[data-testid=app-3]').get('[data-testid=app-reason]').text()).toBe('驳回原因：代理连不上')
     // Only the pending one can be cancelled.
@@ -344,7 +344,7 @@ describe('HostedView self-onboarding', () => {
     expect(hosted.submitApplication.mock.calls[0][0]).toMatchObject({ plan_kind: 'team_standard', proxy: { host: 'proxy.example.com', port: 1080 } })
     expect(w.get('[data-testid=onboard-done]').text()).toContain('已开通')
     expect(w.get('[data-testid=app-5]').text()).toContain('已通过')
-    expect(w.get('[data-testid=app-5] [data-testid=app-kind]').text()).toBe('订阅类型: Team Standard')
+    expect(w.get('[data-testid=app-5] [data-testid=app-kind]').text()).toBe('订阅类型：Team Standard')
     // An approved application does not count towards the pending limit.
     expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(false)
 
@@ -383,8 +383,8 @@ describe('HostedView self-onboarding', () => {
     expect(w.get('[data-testid=hosted-account-13] [data-testid=hosted-kind]').text()).toBe('订阅类型：未标注')
     await w.get('[data-testid=hosted-tab-add]').trigger('click')
     await flushPromises()
-    expect(w.get('[data-testid=app-1] [data-testid=app-kind]').text()).toBe('订阅类型: 未标注')
-    expect(w.get('[data-testid=app-2] [data-testid=app-kind]').text()).toBe('订阅类型: 未标注')
+    expect(w.get('[data-testid=app-1] [data-testid=app-kind]').text()).toBe('订阅类型：未标注')
+    expect(w.get('[data-testid=app-2] [data-testid=app-kind]').text()).toBe('订阅类型：未标注')
   })
 
   it('the card names the plan the listing really sells under, not one derived from the kind', async () => {

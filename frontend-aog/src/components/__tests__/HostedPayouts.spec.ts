@@ -22,6 +22,8 @@ vi.mock('@/api/payouts', async (importOriginal) => {
 import HostedPayouts from '../HostedPayouts.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
+import { useAppStore } from '@/stores/app'
+import type { PublicSettings } from '@/types'
 
 const OWNER_ID = 7
 const PENDING_KEY = `ccyou.payouts.pending.${OWNER_ID}`
@@ -326,6 +328,37 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(w.get('[data-testid=payouts-usable-from]').text()).toContain(local)
     expect(w.get('[data-testid=payouts-blocked]').text()).toContain(local)
     expect((w.get('[data-testid=payouts-submit]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('an address change refused because the account may not withdraw ends with the admin contact', async () => {
+    setup({ dests: [] })
+    const w = await mountIt()
+    payouts.setDestination.mockRejectedValue({ status: 403, reason: 'OWNER_PAYOUT_OWNER_DISABLED', message: 'x' })
+    await w.get('[data-testid=payouts-add-address]').trigger('click')
+    await w.get('[data-testid=payouts-address-network]').setValue('solana-mainnet')
+    await w.get('[data-testid=payouts-address-input]').setValue('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxxxxx')
+    await w.get('[data-testid=payouts-password]').setValue('pw')
+    await confirmDialog('设置收款地址')
+    expect(w.get('[data-testid=payouts-address-error]').text()).toBe('你的账户暂时不能提现。请联系站点管理员。')
+  })
+
+  it('no password yet: points at Forgot password only where the site offers it, else at an administrator', async () => {
+    for (const [reset, want] of [
+      [true, '你的账户还没有登录密码（用第三方登录注册的账户没有）。请先在登录页用「忘记密码」设置一个密码。'],
+      [false, '你的账户还没有登录密码（用第三方登录注册的账户没有），本站也没有开启自助找回密码。请联系站点管理员。']
+    ] as const) {
+      setup({ dests: [] })
+      const w = await mountIt()
+      useAppStore().settings = { password_reset_enabled: reset } as PublicSettings
+      payouts.setDestination.mockRejectedValue({ status: 400, reason: 'OWNER_PAYOUT_PASSWORD_NOT_SET', message: 'x' })
+      await w.get('[data-testid=payouts-add-address]').trigger('click')
+      await w.get('[data-testid=payouts-address-network]').setValue('solana-mainnet')
+      await w.get('[data-testid=payouts-address-input]').setValue('So1anaWa11etAddre55xxxxxxxxxxxxxxxxxxxxxxx')
+      await w.get('[data-testid=payouts-password]').setValue('pw')
+      await confirmDialog('设置收款地址')
+      expect(w.get('[data-testid=payouts-address-error]').text(), String(reset)).toBe(want)
+      w.unmount()
+    }
   })
 
   it('Solana without a token account: the server reason is explained for that coin; one snapshot is sent; everything is read again', async () => {

@@ -67,7 +67,10 @@ Short UI strings fail in their own ways. Before adding one:
 ## Glossary
 
 One term per concept, in both languages. CI fails on the replaced words
-(`copyStyle.spec.ts`, "one term per concept").
+(`copyStyle.spec.ts`, "one term per concept"). The check reads only what a
+person sees: `{placeholders}` count as a value, and URLs, `code` spans and
+model ids (`claude-…`, `gpt-…`) are skipped. English words match whole words
+only, so "capacity", "recall" and `{cap}` never count as "cap" or "call".
 
 | Concept | zh | en | Not |
 |---|---|---|---|

@@ -4,7 +4,7 @@
  * unreadable shows no percent (never "0%"). And ask ranges that make no range are refused.
  */
 import { describe, expect, it } from 'vitest'
-import { groupAskRange, listPercent, listPercentTimes, tierAskRange } from '../market'
+import { askPercent, groupAskRange, listPercent, listPercentTimes, tierAskRange } from '../market'
 
 describe('listPercent', () => {
   it('converts exactly', () => {
@@ -80,5 +80,14 @@ describe('tierAskRange rejects bounds that make no range', () => {
   })
   it('a group with such bounds has no range (so nothing is prefilled from it)', () => {
     expect(groupAskRange({ market_pricing: 'ask', market_ask_min: '0.3', market_ask_max: '0.03', market_ask_step: '0.01' })).toBeNull()
+  })
+})
+
+// Display entry point for owner prices and max prices (both must be above 0).
+describe('askPercent', () => {
+  it('percent for a price above 0; "—" for 0, absent, negative or unreadable (never "0%" or raw text)', () => {
+    expect(askPercent('0.14')).toBe('14%')
+    expect(askPercent('0.0001')).toBe('0.01%')
+    for (const v of ['0', '0.0000', '', '  ', null, undefined, '-0.1', 'abc', '1e3', '0.12345']) expect(askPercent(v), String(v)).toBe('—')
   })
 })

@@ -91,6 +91,14 @@ const sendAsset = computed(() => {
   const list = offeredAssets.value
   return !list.length || list.includes(asset) ? asset : list.join(t('crypto.assetsOr'))
 })
+/**
+ * "Pay with <asset>" only while the order waits for payment and the page asks for the order's own asset; a paid or
+ * expired order, an old order whose asset is no longer offered, or one still loading gets the neutral title.
+ */
+const title = computed(() => {
+  const asset = order.value?.asset ?? ''
+  return asset && displayStatus.value === 'pending' && sendAsset.value === asset ? t('crypto.checkoutTitle', { asset }) : t('crypto.checkoutTitleGeneric')
+})
 const addressUrl = computed(() => (order.value ? explorerUrl(net.value?.explorer_address_url, 'addr', order.value.address) : ''))
 
 function txUrl(hash: string): string {
@@ -236,7 +244,7 @@ onUnmounted(() => {
   <section aria-labelledby="checkout-title">
     <RouterLink to="/billing" class="text-sm no-underline">{{ t('crypto.back') }}</RouterLink>
     <h1 id="checkout-title" class="mt-3 text-lg font-semibold tracking-tight">
-      {{ sendAsset ? t('crypto.checkoutTitle', { asset: sendAsset }) : t('crypto.checkoutTitleGeneric') }}
+      {{ title }}
       <span v-if="order" class="num ml-1 text-sm font-normal text-ink-3">{{ t('crypto.order', { id: order.id }) }}</span>
     </h1>
 

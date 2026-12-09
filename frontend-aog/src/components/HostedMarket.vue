@@ -31,6 +31,7 @@ import { useAdminContact } from '@/lib/contact'
 import {
   askPercent,
   checkAsk,
+  listPercent,
   errorAskRange,
   errorNextAskChangeAt,
   errorNextSwitchAt,
@@ -186,8 +187,15 @@ const askInput = ref('')
 /** Show the problem of the typed price (after typing, or a share attempt). */
 const askTouched = ref(false)
 
+/** The range next to a price input: multiples and the step, as the owner types them. */
 function rangeText(r: AskRange | null): string {
   return r ? t('market.askRange', { min: priceText(r.min), max: priceText(r.max), step: priceText(r.step) }) : t('market.askRangeUnknown')
+}
+/** The range on a read-only price line, in the same unit as the price beside it (percent of the official price). */
+function rangePercentText(r: AskRange | null): string {
+  const lo = r && listPercent(r.min)
+  const hi = r && listPercent(r.max)
+  return lo && hi ? t('market.askRangePercent', { min: lo, max: hi }) : t('market.askRangeUnknown')
 }
 
 function askProblemText(problem: AskProblem, r: AskRange | null): string {
@@ -717,7 +725,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
           {{ t('market.currentAsk') }}
           <span class="num font-medium text-ink" data-testid="market-ask-rate">{{ t('market.askTimes', { pct: askPercent(view.ask_rate) }) }}</span>
           · <span data-testid="market-owner-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</span>
-          <span class="text-xs text-ink-3" data-testid="market-ask-current-range"> · {{ rangeText(currentRange) }}</span>
+          <span class="text-xs text-ink-3" data-testid="market-ask-current-range"> · {{ rangePercentText(currentRange) }}</span>
         </span>
         <button type="button" class="btn btn-line btn-sm" :disabled="busy || !canReprice || repriceOpening" data-testid="market-ask-change" @click="openReprice">{{ t('market.reprice') }}</button>
         <span v-if="nextAskAt && askLocked" class="text-xs text-ink-3" data-testid="market-next-ask">{{ t('market.nextAskChange', { time: when(nextAskAt) }) }}</span>
@@ -830,11 +838,12 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
             @input="repriceError = ''"
           />
           <span class="ml-2 text-xs text-ink-3" data-testid="market-reprice-unit">{{ t('market.askUnit') }}</span>
+          <span class="mt-1 block text-xs text-ink-3" data-testid="market-reprice-range">{{ rangeText(currentRange) }}</span>
         </label>
         <p v-if="newPerDollar && sharePct" class="mt-2 text-sm text-ink" data-testid="market-reprice-per-dollar">
           {{ t('market.perDollar', { amount: newPerDollar }) }}
         </p>
-        <p class="mt-2 text-xs text-ink-3">{{ t('market.currentAsk') }} {{ t('market.askTimes', { pct: askPercent(view.ask_rate) }) }} · {{ rangeText(currentRange) }}</p>
+        <p class="mt-2 text-xs text-ink-3" data-testid="market-reprice-current">{{ t('market.currentAsk') }} {{ t('market.askTimes', { pct: askPercent(view.ask_rate) }) }}</p>
         <p class="mt-1 text-xs text-ink-3" data-testid="market-reprice-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</p>
         <p v-if="rankShown" class="mt-1 text-xs text-ink-3" data-testid="market-reprice-rank">
           {{ t('market.rank', { rank: view.ask_rank, total: view.ask_rank_total }) }} · {{ t('market.rankHint') }}

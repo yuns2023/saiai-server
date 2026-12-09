@@ -41,7 +41,7 @@ const routes: RouteRecordRaw[] = [
     path: '/billing/crypto/:id(\\d+)',
     name: 'crypto-checkout',
     component: () => import('@/views/app/CryptoCheckoutView.vue'),
-    meta: { title: 'crypto.checkoutTitle', auth: true }
+    meta: { title: 'crypto.checkoutTitleGeneric', auth: true }
   },
   { path: '/invites', name: 'invites', component: () => import('@/views/app/InvitesView.vue'), meta: { title: 'nav.invites', auth: true } },
   { path: '/account', name: 'account', component: () => import('@/views/app/AccountView.vue'), meta: { title: 'nav.account', auth: true } },

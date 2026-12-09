@@ -116,5 +116,19 @@ describe('KeyLookupView hosted keys', () => {
     expect((await lookup(sub, 'en')).get('[data-testid=lookup-plan]').text()).toBe('Team Max')
     const unknown = { isValid: true, status: 'active', mode: 'unrestricted', planName: 'Legacy plan', usage }
     expect((await lookup(unknown, 'en')).get('[data-testid=lookup-plan]').text()).toBe('Legacy plan')
+    // "wallet" says only how the key pays: the server's hosted label (no usage_basis, no fee) stays hosted.
+    const walletPaidHosted = { isValid: true, status: 'active', mode: 'unrestricted', billing_mode: 'balance', billing: { type: 'wallet' }, planName: '自有账号托管', usage }
+    expect((await lookup(walletPaidHosted, 'en')).get('[data-testid=lookup-plan]').text()).toBe('Own-account hosting')
+    expect((await lookup(walletPaidHosted, 'zh')).get('[data-testid=lookup-plan]').text()).toBe('自有账号托管')
+    // Any other server name on a wallet key is kept; a wallet key without a name says wallet.
+    const named = { isValid: true, status: 'active', mode: 'unrestricted', billing_mode: 'balance', billing: { type: 'wallet' }, planName: 'Team pool', usage }
+    expect((await lookup(named, 'en')).get('[data-testid=lookup-plan]').text()).toBe('Team pool')
+    const unnamed = { isValid: true, status: 'active', mode: 'unrestricted', billing_mode: 'balance', billing: { type: 'wallet', balance_visible: true, balance: 1 }, usage }
+    expect((await lookup(unnamed, 'en')).get('[data-testid=lookup-plan]').text()).toBe('Wallet balance')
+    // A non-string nested plan name never breaks the render.
+    const odd = { isValid: true, status: 'active', mode: 'unrestricted', billing_mode: 'subscription', billing: { type: 'subscription', plan_name: 42 }, usage }
+    const w = await lookup(odd, 'en')
+    expect(w.find('[data-testid=lookup-plan]').exists()).toBe(false)
+    expect(w.find('[data-testid=lookup-remaining]').exists()).toBe(true)
   })
 })

@@ -300,7 +300,7 @@ describe('HostedView tabs', () => {
       const w = await mountView()
       const block = w.get('[data-testid=market-8]')
       expect(block.get('[data-testid=market-ask-current]').text()).toContain('当前卖价 官方价的 4% · 你实得 80%（按当前费率预计）')
-      expect(block.get('[data-testid=market-ask-current-range]').text()).toContain('区间 0.03–0.30，步长 0.01')
+      expect(block.get('[data-testid=market-ask-current-range]').text()).toContain('区间：官方价的 3%–30%')
       expect(block.get('[data-testid=market-rank]').text()).toBe('价格排名：第 2 / 共 7（1 为最便宜）')
       expect(block.get('[data-testid=market-rank]').attributes('title')).toContain('不代表实际分配请求的顺序')
       expect(block.get('[data-testid=market-plan]').text()).toBe('套餐：Pro/Standard · 订阅类型：未标注')

@@ -183,7 +183,7 @@ const currentOtherRates = computed(() => {
   if (!currentOther.value || !g || g.id !== currentOther.value.id || (g.platform && !isAllowedPlatform(g.platform))) return ''
   return planModelRates(g)
 })
-/** The one-line help under the plans, only when some plan has a model multiple. */
+/** Some plan has a model multiple (else no plan line mentions one). */
 const anyModelRates = computed(() => !!currentOtherRates.value || props.groups.some((g) => planModelRates(g) !== ''))
 
 /* ---------- 最高价 (ask tiers) ---------- */
@@ -470,7 +470,8 @@ function submit(): void {
           </span>
         </label>
       </div>
-      <p v-if="anyModelRates" class="mt-1.5 max-w-2xl text-xs text-ink-3" data-testid="key-model-rate-help">{{ t('keys.modelRateHelp') }}</p>
+      <!-- A pre-discount example for owner-priced plans only: the final charge (user / account discounts) is in the usage detail. -->
+      <p v-if="askGroup && anyModelRates" class="mt-1.5 max-w-2xl text-xs text-ink-3" data-testid="key-model-rate-help">{{ t('keys.modelRateHelp') }}</p>
       <p v-if="planMissing" class="mt-1.5 text-xs text-seal" role="alert" data-testid="key-plan-missing">{{ planMissingText }}<CommunityLink v-if="!groups.length" kind="admin" /></p>
     </fieldset>
 

@@ -322,7 +322,9 @@ function quotaDayText(r: PayoutRequest): string {
 }
 
 function errorText(e: unknown, values: Record<string, unknown> = {}): string {
-  const key = payoutErrorKey(e)
+  let key = payoutErrorKey(e)
+  // "Set one with Forgot password" only where the sign-in page offers it; else an administrator has to help.
+  if (key === 'payouts.errors.OWNER_PAYOUT_PASSWORD_NOT_SET' && !app.settings?.password_reset_enabled) key = 'payouts.errors.OWNER_PAYOUT_PASSWORD_NOT_SET_NO_RESET'
   const params = { min: usdExact(minUsd.value), max: usdExact(maxUsd.value), cap: usdExact(capUsd.value), reset: resetLocal.value, ...values }
   return te(key) ? t(key, params) : t('payouts.errors.generic')
 }
@@ -1131,7 +1133,7 @@ function addressPlaceholder(network: string): string {
           <input v-model="addr.totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" class="field num mt-1 w-[10rem]" :disabled="addrBusy" data-testid="payouts-totp" />
         </label>
         <p v-if="addr.mode === 'set'" class="text-xs text-seal">{{ t('payouts.wrongAddressWarn') }}</p>
-        <p v-if="addr.error" class="text-sm text-seal" role="alert" data-testid="payouts-address-error">{{ addr.error }}</p>
+        <p v-if="addr.error" class="text-sm text-seal" role="alert" data-testid="payouts-address-error">{{ addr.error }}<CommunityLink v-if="needsAdmin(addr.error)" kind="admin" /></p>
       </form>
     </ConfirmDialog>
   </section>

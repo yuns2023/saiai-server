@@ -21,6 +21,7 @@ export const ADMIN_CONTACT_KEYS = [
   'market.reason_settings',
   'market.errors.MARKET_INVALID_PARAMS',
   'payouts.errors.OWNER_PAYOUT_OWNER_DISABLED',
+  'payouts.errors.OWNER_PAYOUT_PASSWORD_NOT_SET_NO_RESET',
   'onboard.errors.SELF_ONBOARD_IDENTITY_MISSING',
   'onboard.errors.SELF_ONBOARD_ALREADY_HOSTED',
   'billing.fulfilFailed',

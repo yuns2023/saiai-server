@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { useAppStore } from '@/stores/app'
+import { useAdminContact } from '@/lib/contact'
+import CommunityLink from './CommunityLink.vue'
 import Icon from './Icon.vue'
 
 const app = useAppStore()
+/** An error only an administrator can resolve keeps its contact line in the toast too (the block that showed it may be gone). */
+const needsAdmin = useAdminContact()
 </script>
 
 <template>
@@ -16,7 +20,7 @@ const app = useAppStore()
         :class="t.kind === 'error' ? 'border-seal text-seal' : t.kind === 'ok' ? 'border-ok text-ink' : 'border-rule text-ink'"
       >
         <Icon v-if="t.kind === 'ok'" name="check" class="mt-0.5 text-ok" />
-        <span class="min-w-0 break-words">{{ t.text }}</span>
+        <span class="min-w-0 break-words" data-testid="toast-text">{{ t.text }}<CommunityLink v-if="t.kind === 'error' && needsAdmin(t.text)" kind="admin" /></span>
         <button type="button" class="ml-1 mt-0.5 text-ink-3 hover:text-ink" :aria-label="$t('common.close')" @click="app.dismiss(t.id)">
           <Icon name="close" :size="14" />
         </button>

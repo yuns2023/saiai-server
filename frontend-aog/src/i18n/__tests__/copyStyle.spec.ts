@@ -39,7 +39,7 @@ const BANNED: { pattern: RegExp; why: string }[] = [
 
 /**
  * One term per concept (docs/AOG_COPY_STYLE.md, glossary). Each pattern is a synonym that once sat next to the
- * chosen term; reintroducing it fails here. `{placeholders}` become a plain token before matching ("{cap}" is a value).
+ * chosen term; reintroducing it fails here. Matched against visibleText() (below).
  */
 const GLOSSARY_ZH: { pattern: RegExp; use: string }[] = [
   { pattern: /冲正/, use: '扣回' },
@@ -108,7 +108,17 @@ const REMOVED: Record<string, string> = {
   'market.reason_not_carpool': 'market.reason_settings'
 }
 
-const noPlaceholders = (text: string) => text.replace(/\{[^}]*\}/g, 'X')
+/**
+ * The words a reader sees: `{placeholders}` become a plain token ("{cap}" is a value, not the word), and URLs,
+ * `code` spans and model ids (claude-…, gpt-…) are dropped, so "https://x/cap" or "claude-cap-1" never match.
+ * Patterns then match whole words only (\b…\b): "capacity" and "recall" are not "cap" and "call".
+ */
+const visibleText = (text: string) =>
+  text
+    .replace(/\{[^}]*\}/g, 'X')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/`[^`]*`/g, ' ')
+    .replace(/\b(?:claude|gpt|gemini|o\d)-[\w.*-]+/gi, ' ')
 
 /** Every message in a locale tree with its path ("landing.sub"). */
 function messages(tree: object, prefix = ''): [string, string][] {
@@ -138,7 +148,7 @@ describe('copy style', () => {
   for (const [name, tree, rules] of [['zh', zh, GLOSSARY_ZH], ['en', en, GLOSSARY_EN]] as const) {
     it(`${name} uses one term per concept (glossary)`, () => {
       const hits = messages(tree).flatMap(([path, text]) =>
-        rules.filter((r) => r.pattern.test(noPlaceholders(text))).map((r) => `${path}: ${r.pattern} → ${r.use}`)
+        rules.filter((r) => r.pattern.test(visibleText(text))).map((r) => `${path}: ${r.pattern} → ${r.use}`)
       )
       expect(hits).toEqual([])
     })
@@ -177,8 +187,8 @@ describe('copy style', () => {
   })
 
   it('the glossary and contact checks catch what they are meant to catch', () => {
-    const zhHit = (text: string) => GLOSSARY_ZH.some((r) => r.pattern.test(noPlaceholders(text)))
-    const enHit = (text: string) => GLOSSARY_EN.some((r) => r.pattern.test(noPlaceholders(text)))
+    const zhHit = (text: string) => GLOSSARY_ZH.some((r) => r.pattern.test(visibleText(text)))
+    const enHit = (text: string) => GLOSSARY_EN.some((r) => r.pattern.test(visibleText(text)))
     for (const bad of ['期间管理员可能因异常冲正', '最高报价', '最近调用', '当前不接单', '稳定币付款', '生成安装码', '模型倍数', '转卖倍数', '额度上限（USD）', '实扣', '刷新失败——当前是']) {
       expect(zhHit(bad), bad).toBe(true)
     }
@@ -188,7 +198,7 @@ describe('copy style', () => {
     for (const bad of ['Deal price', 'Model rate', 'Resale multiple', "your key's price cap", 'Spending cap (USD)', 'Cap reached', 'recent calls', 'no install code', 'Two-factor sign-in', 'Stablecoin deposits', '14% of list price', 'Request payout', 'Something went wrong.', 'Refresh failed — data from {time}.', 'Checked – clear it']) {
       expect(enHit(bad), bad).toBe(true)
     }
-    for (const ok of ['Matched price', 'Model multiplier', 'Resale price', 'max price', 'Spending limit (USD)', 'Limit reached', 'recent requests', 'install command', 'Two-step verification', 'USDT deposits', '14% of the official price', 'Withdraw', 'That did not work; try again.', 'Each withdrawal is {min} to {max}', '{min}–{max} per order', 'limited to {cap} per UTC day']) {
+    for (const ok of ['Matched price', 'Model multiplier', 'Resale price', 'max price', 'Spending limit (USD)', 'Limit reached', 'recent requests', 'install command', 'Two-step verification', 'USDT deposits', '14% of the official price', 'Withdraw', 'That did not work; try again.', 'Each withdrawal is {min} to {max}', '{min}–{max} per order', 'limited to {cap} per UTC day', 'No free slot / crowded (capacity)', 'recall the plans', 'Pick a plan', 'See https://example.com/cap/calls', 'Use `cap` in code', 'claude-cap-1 and gpt-call-2 models']) {
       expect(enHit(ok), ok).toBe(false)
     }
     expect(CONTACT_ZH.test('请联系管理员。')).toBe(true)

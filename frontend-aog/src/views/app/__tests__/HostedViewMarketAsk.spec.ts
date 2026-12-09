@@ -249,6 +249,11 @@ describe('HostedView free pricing (自由价)', () => {
     expect(dialog?.textContent).toContain('新卖价只影响之后的请求。改价不算共享/自用切换，不受「每 24 小时只能切换一次」的限制。')
     const input = card(w).get('[data-testid=market-reprice-input]')
     expect((input.element as HTMLInputElement).value).toBe('0.35')
+    // Next to the input: its unit and the range in multiples; the read-only current price in percent, no range.
+    expect(card(w).get('[data-testid=market-reprice-unit]').text()).toBe('× 官方价')
+    expect(card(w).get('[data-testid=market-reprice-range]').text()).toMatch(/^区间 0\.\d+–0\.\d+，步长 0\.\d+$/)
+    expect(card(w).get('[data-testid=market-reprice-current]').text()).toBe('当前卖价 官方价的 35%')
+    expect(card(w).get('[data-testid=market-ask-current-range]').text()).toMatch(/区间：官方价的 \d+%–\d+%/)
 
     const confirm = () => card(w).findAll('dialog')[1].get('.btn-primary').trigger('click')
     await confirm()
