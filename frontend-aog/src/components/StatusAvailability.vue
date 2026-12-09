@@ -198,6 +198,33 @@ function tap(tier: AvailabilityTier, kind: Kind, b: AvailabilityBucket): void {
   selected.value = sel
 }
 
+/**
+ * One tab stop per row of bars (WAI-ARIA roving tabindex): the selected bar when the selection is in this row,
+ * else the newest period. Arrows, Home and End move along the row; focusing a bar shows its details.
+ */
+function isTabStop(tier: AvailabilityTier, kind: Kind, b: AvailabilityBucket): boolean {
+  const s = selected.value
+  const row = tier[kind]
+  if (s && s.tier === tier.id && s.kind === kind && row.some((x) => x.start === s.start)) return s.start === b.start
+  return row[row.length - 1]?.start === b.start
+}
+
+function barKey(e: KeyboardEvent): void {
+  const bar = e.currentTarget as HTMLElement
+  const bars = Array.from(bar.parentElement?.querySelectorAll<HTMLElement>('[data-test="bar"]') ?? [])
+  const i = bars.indexOf(bar)
+  const last = bars.length - 1
+  const to =
+    e.key === 'ArrowRight' ? Math.min(i + 1, last)
+    : e.key === 'ArrowLeft' ? Math.max(i - 1, 0)
+    : e.key === 'Home' ? 0
+    : e.key === 'End' ? last
+    : null
+  if (to === null || i < 0) return
+  e.preventDefault()
+  bars[to]?.focus()
+}
+
 function detailFor(tier: AvailabilityTier): { range: string; bucket: AvailabilityBucket } | null {
   const s = selected.value
   if (!s || s.tier !== tier.id) return null
@@ -342,9 +369,11 @@ const LEGEND: AvailabilityState[] = ['ok', 'degraded', 'major', 'no_data']
               :class="[STATE_CLASS[b.state], { 'is-partial': b.partial, 'is-selected': isSelected(tier, kind, b) }]"
               :aria-label="barLabel(kind, b)"
               :aria-pressed="pinned && isSelected(tier, kind, b) ? 'true' : 'false'"
+              :tabindex="isTabStop(tier, kind, b) ? 0 : -1"
               :data-state="b.state"
               :data-partial="b.partial || undefined"
               data-test="bar"
+              @keydown="barKey"
               @mouseenter="hover(tier, kind, b)"
               @pointerdown="press"
               @pointerup="release"
@@ -405,7 +434,8 @@ const LEGEND: AvailabilityState[] = ['ok', 'degraded', 'major', 'no_data']
  * (legend, details, aria-label). */
 .av-root {
   --av-ok: #1d7347;
-  --av-degraded: #d9a11c;
+  /* 3.29:1 on paper (was #d9a11c, 2.32:1): graphics need 3:1. */
+  --av-degraded: #b7850f;
   --av-major: #b8262c;
 }
 :global(.dark .av-root) {
@@ -429,6 +459,12 @@ const LEGEND: AvailabilityState[] = ['ok', 'degraded', 'major', 'no_data']
   border-radius: 2px;
   background: var(--fill);
   cursor: pointer;
+}
+/* Touch screens: taller bars (the width is set by the number of periods). */
+@media (pointer: coarse) {
+  .bars {
+    height: 2.75rem;
+  }
 }
 .bar:focus-visible {
   outline: 2px solid var(--focus);

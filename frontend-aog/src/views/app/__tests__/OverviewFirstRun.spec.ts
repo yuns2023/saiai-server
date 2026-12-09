@@ -232,3 +232,32 @@ describe('Overview zero-balance hint (in place of the no-requests line)', () => 
     expect(w.find(hint).exists()).toBe(false)
   })
 })
+
+describe('Overview first paint (audit P2-11)', () => {
+  it('one placeholder below the receipt until the first round answers; the sections then arrive together', async () => {
+    const keys = deferred<unknown>()
+    const w = await mountOverview({ keysPromise: keys.promise })
+    expect(w.find('[data-testid=overview-loading]').attributes('aria-busy')).toBe('true')
+    for (const id of ['overview-first-run', 'overview-recent', 'overview-identity']) expect(w.find(`[data-testid=${id}]`).exists(), id).toBe(false)
+    // The receipt header is already there (balance from the session, skeletons for the figures).
+    expect(w.find('[data-testid=overview-balance]').exists()).toBe(true)
+    keys.resolve({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    await flushPromises()
+    expect(w.find('[data-testid=overview-loading]').exists()).toBe(false)
+    expect(w.find('[data-testid=overview-first-run]').exists()).toBe(true)
+    expect(w.find('[data-testid=overview-recent]').exists()).toBe(true)
+  })
+
+  it('a later round (a key changed elsewhere) keeps the page instead of the placeholder', async () => {
+    const w = await mountOverview({ keys: [key(1, standard)] })
+    const again = deferred<unknown>()
+    api.list.mockReturnValueOnce(again.promise)
+    useAppStore().noteDataChanged('keys')
+    await nextTick()
+    expect(w.find('[data-testid=overview-loading]').exists()).toBe(false)
+    expect(w.find('[data-testid=overview-recent]').exists()).toBe(true)
+    again.resolve({ items: [key(1, standard)], total: 1, page: 1, page_size: 20, pages: 1 })
+    await flushPromises()
+  })
+})
+

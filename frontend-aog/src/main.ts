@@ -2,7 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import { router } from './router'
-import { i18n, getLocale } from './i18n'
+import { i18n, prepareInitialLocale } from './i18n'
 import { applyTheme, useAppStore } from './stores/app'
 import { useAuthStore } from './stores/auth'
 import { captureOAuthFragmentAtStartup } from './lib/oauth'
@@ -12,7 +12,6 @@ import './styles/main.css'
 captureOAuthFragmentAtStartup()
 
 applyTheme()
-document.documentElement.lang = getLocale() === 'zh' ? 'zh-CN' : 'en'
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme())
 
 const app = createApp(App)
@@ -22,5 +21,7 @@ useAuthStore().restore()
 // Injected by the server; when that failed, ask the API before deciding
 // which sign-up fields (verification code, invite, Turnstile) to show.
 const settingsReady = window.__APP_CONFIG__ ? Promise.resolve() : useAppStore().loadSettings().then(() => undefined)
+// The first paint is in the visitor's language: wait for that one language chunk (sets <html lang> too).
+const localeReady = prepareInitialLocale()
 app.use(router)
-settingsReady.finally(() => app.mount('#app'))
+Promise.allSettled([settingsReady, localeReady]).finally(() => app.mount('#app'))

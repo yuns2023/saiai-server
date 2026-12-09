@@ -1,6 +1,4 @@
 import { createI18n } from 'vue-i18n'
-import zh from './locales/zh'
-import en from './locales/en'
 
 export type LocaleCode = 'zh' | 'en'
 
@@ -13,14 +11,48 @@ function initialLocale(): LocaleCode {
   return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
 }
 
+type Messages = Record<string, unknown>
+
+/**
+ * Each language is its own chunk, so a visitor downloads only the one on screen. main.ts waits for the active
+ * one before mounting (no flash of raw keys); the other is fetched when the visitor switches.
+ */
+const loaders: Record<LocaleCode, () => Promise<{ default: Messages }>> = {
+  zh: () => import('./locales/zh'),
+  en: () => import('./locales/en')
+}
+
 export const i18n = createI18n({
   legacy: false,
   // English is the primary copy; a missing key must never fall back to Chinese
-  // for a foreign visitor.
+  // for a foreign visitor. (Both files carry every key: parity.spec.ts.)
   fallbackLocale: 'en',
   locale: initialLocale(),
-  messages: { zh, en }
+  messages: {}
 })
+
+const loaded = new Set<LocaleCode>()
+const inflight = new Map<LocaleCode, Promise<void>>()
+
+/** Fetches one language's messages (once; concurrent callers share the request, a failed one is retried next time). */
+export function loadLocale(code: LocaleCode): Promise<void> {
+  if (loaded.has(code)) return Promise.resolve()
+  let pending = inflight.get(code)
+  if (!pending) {
+    pending = loaders[code]()
+      .then((mod) => {
+        i18n.global.setLocaleMessage(code, mod.default as never)
+        loaded.add(code)
+      })
+      .finally(() => inflight.delete(code))
+    inflight.set(code, pending)
+  }
+  return pending
+}
+
+export function isLocaleLoaded(code: LocaleCode): boolean {
+  return loaded.has(code)
+}
 
 export function getLocale(): LocaleCode {
   return i18n.global.locale.value as LocaleCode
@@ -31,8 +63,48 @@ export function intlLocale(): string {
   return getLocale() === 'zh' ? 'zh-CN' : 'en-US'
 }
 
-export function setLocale(code: LocaleCode): void {
+function htmlLang(code: LocaleCode): string {
+  return code === 'zh' ? 'zh-CN' : 'en'
+}
+
+/**
+ * Before the first mount: load the language to show. If its chunk fails, show the other language rather than raw
+ * keys (the visitor's choice is kept in storage, so the next switch or visit tries it again).
+ */
+export async function prepareInitialLocale(): Promise<void> {
+  const wanted = getLocale()
+  try {
+    await loadLocale(wanted)
+  } catch {
+    const other: LocaleCode = wanted === 'zh' ? 'en' : 'zh'
+    try {
+      await loadLocale(other)
+      i18n.global.locale.value = other
+    } catch {
+      // Neither chunk answered (offline right after the entry loaded): mount anyway, the router's chunk recovery
+      // and the next switch get another chance.
+    }
+  }
+  document.documentElement.lang = htmlLang(getLocale())
+}
+
+/** Only the latest switch may apply: switching back while the other language is still loading must win. */
+let switchSeq = 0
+
+/**
+ * Switches the language once its messages are loaded. 'failed': the chunk did not load and the current language
+ * stays on screen (the caller tells the visitor; the next switch tries again). 'superseded': a later switch won.
+ */
+export async function setLocale(code: LocaleCode): Promise<'done' | 'failed' | 'superseded'> {
+  const seq = ++switchSeq
+  try {
+    await loadLocale(code)
+  } catch {
+    return seq === switchSeq ? 'failed' : 'superseded'
+  }
+  if (seq !== switchSeq) return 'superseded'
   i18n.global.locale.value = code
   localStorage.setItem(LOCALE_KEY, code)
-  document.documentElement.lang = code === 'zh' ? 'zh-CN' : 'en'
+  document.documentElement.lang = htmlLang(code)
+  return 'done'
 }

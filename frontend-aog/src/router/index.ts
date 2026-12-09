@@ -1,4 +1,5 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { watch } from 'vue'
+import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { i18n } from '@/i18n'
@@ -88,10 +89,17 @@ router.onError((err, to) => {
   if (isChunkLoadError(err)) reloadForNewBuild(to.fullPath)
 })
 
-router.afterEach((to, _from, failure) => {
-  if (!failure) clearChunkReloadMark()
+function setTitle(to: RouteLocationNormalized): void {
   const app = useAppStore()
   const key = to.meta.title
   const label = key ? i18n.global.t(key) : ''
   document.title = label && to.name !== 'landing' ? `${label} · ${app.siteName}` : app.siteName
+}
+
+router.afterEach((to, _from, failure) => {
+  if (!failure) clearChunkReloadMark()
+  setTitle(to)
 })
+
+// The tab title follows a language switch too, not only the next navigation.
+watch(i18n.global.locale, () => setTitle(router.currentRoute.value))

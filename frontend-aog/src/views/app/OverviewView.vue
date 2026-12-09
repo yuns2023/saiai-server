@@ -30,6 +30,12 @@ const keyPage = ref<ApiKey[]>([])
 /** The balance was read successfully in the latest round (unknown is never $0.00). */
 const balanceFresh = ref(false)
 const loading = ref(true)
+/**
+ * The first round has answered. Until then everything below the receipt is one placeholder of about its usual
+ * height: the first-run steps, the requests table and the lines under it arrive together instead of pushing
+ * each other down one by one (layout shift, audit P2-11). Later rounds keep the page as it is.
+ */
+const firstAnswer = ref(false)
 const failed = ref(false)
 const recentFailed = ref(false)
 
@@ -164,6 +170,7 @@ async function load(): Promise<void> {
   balanceFresh.value = me.status === 'fulfilled' && me.value === true && getToken() === issuedToken
   failed.value = results.slice(0, 3).every((x) => x.status === 'rejected')
   loading.value = false
+  firstAnswer.value = true
 }
 
 onMounted(load)
@@ -213,129 +220,139 @@ watch(() => app.dataVersion.keys, load)
       </div>
     </div>
 
-    <!-- First run: no key yet. Top up first: a key on a $0.00 balance is refused at the first request. -->
-    <div v-if="firstRun" class="border-b border-rule py-6" data-testid="overview-first-run">
-      <h2 class="text-md font-semibold">{{ t('overview.firstRunTitle') }}</h2>
-      <ol class="mt-3 space-y-2 text-sm text-ink-2">
-        <li v-for="(step, i) in firstRunSteps" :key="step.text" class="flex gap-2" :data-testid="`overview-step-${i + 1}`">
-          <span class="num shrink-0 text-ink-3">{{ i + 1 }}</span>
-          <span class="min-w-0">{{ t(step.text) }} <RouterLink :to="step.to" class="whitespace-nowrap">{{ t(step.link) }}</RouterLink></span>
-        </li>
-      </ol>
+    <div v-if="!firstAnswer" class="mt-9" aria-busy="true" data-testid="overview-loading">
+      <div class="skeleton h-5 w-28" />
+      <div class="skeleton mt-3 h-3 w-64 max-w-full" />
+      <div class="mt-4 space-y-3 border-t border-rule-strong pt-3">
+        <div v-for="i in 8" :key="i" class="skeleton h-8" />
+      </div>
     </div>
 
-    <!-- Recent calls -->
-    <section class="mt-9" aria-labelledby="recent-title" data-testid="overview-recent">
-      <div class="flex items-baseline justify-between">
-        <h2 id="recent-title" class="text-md font-semibold">{{ t('overview.recent') }}</h2>
-        <RouterLink to="/usage" class="text-sm">{{ t('overview.allUsage') }}</RouterLink>
+    <template v-else>
+      <!-- First run: no key yet. Top up first: a key on a $0.00 balance is refused at the first request. -->
+      <div v-if="firstRun" class="border-b border-rule py-6" data-testid="overview-first-run">
+        <h2 class="text-md font-semibold">{{ t('overview.firstRunTitle') }}</h2>
+        <ol class="mt-3 space-y-2 text-sm text-ink-2">
+          <li v-for="(step, i) in firstRunSteps" :key="step.text" class="flex gap-2" :data-testid="`overview-step-${i + 1}`">
+            <span class="num shrink-0 text-ink-3">{{ i + 1 }}</span>
+            <span class="min-w-0">{{ t(step.text) }} <RouterLink :to="step.to" class="whitespace-nowrap">{{ t(step.link) }}</RouterLink></span>
+          </li>
+        </ol>
       </div>
-      <dl class="mt-1 flex flex-wrap gap-x-6 gap-y-0.5 text-xs text-ink-3" data-testid="overview-secondary">
-        <div class="flex gap-1.5">
-          <dt>{{ t('overview.todayRequests') }}</dt>
-          <dd class="num text-ink-2">
-            <span v-if="loading" class="skeleton inline-block h-3 w-8 align-middle" />
-            <template v-else>{{ count(stats?.today_requests, intlLocale()) }}</template>
-          </dd>
-        </div>
-        <div class="flex gap-1.5">
-          <dt>{{ t('overview.monthSpend') }}</dt>
-          <dd class="num text-ink-2">
-            <span v-if="loading" class="skeleton inline-block h-3 w-12 align-middle" />
-            <template v-else>{{ money(monthCost) }}</template>
-          </dd>
-        </div>
-        <div>{{ t('charge.rowHint') }}</div>
-      </dl>
-      <div class="mt-3">
-        <p v-if="failed || recentFailed" class="py-6 text-sm text-seal" role="alert">
-          {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="load">{{ t('common.retry') }}</button>
-        </p>
-        <!-- Keys but no request yet: a balance known to be <= 0 is the blocker; else the next step is setting up a key. -->
-        <p
-          v-else-if="!loading && !recent.length && keyCount !== null && keyCount > 0 && zeroBalance"
-          class="border-b border-rule-soft py-8 text-sm text-warn"
-          role="status"
-          data-testid="overview-zero-balance"
-        >
-          {{ t('connect.zeroBalance', { balance: money(user?.balance) }) }} <RouterLink to="/billing">{{ t('connect.zeroBalanceGo') }}</RouterLink>
-        </p>
-        <p v-else-if="!loading && !recent.length && keyCount !== null && keyCount > 0" class="border-b border-rule-soft py-8 text-sm text-ink-2" data-testid="overview-no-calls">
-          {{ t('overview.noCallsYet') }} <RouterLink to="/keys">{{ t('overview.noCallsGo') }}</RouterLink>
-        </p>
-        <p v-else-if="!loading && !recent.length" class="border-b border-rule-soft py-8 text-sm text-ink-2">{{ t('overview.noCharges') }}</p>
-        <ChargeTable v-else :rows="recent" :loading="loading" />
-      </div>
-    </section>
 
-    <!-- Account services: lines that only exist for some accounts. -->
-    <!-- Phones: one aligned label column (wrappers dissolve into the grid); wider: one inline line. -->
-    <dl
-      v-if="hosted.hasAny || inviteLine || invitesPending"
-      class="mt-9 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 border-y border-rule-soft py-3 text-sm sm:flex sm:flex-wrap sm:gap-x-10"
-      data-testid="overview-services"
-    >
-      <div v-if="hosted.hasAny" class="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-baseline sm:gap-x-3" data-testid="overview-hosted">
-        <dt class="label">{{ t('nav.hosted') }}</dt>
-        <dd class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <RouterLink
-            v-if="attention.kind === 'some'"
-            :to="{ path: '/hosted', query: { tab: 'accounts', focus: String(attention.first) } }"
-            class="inline-flex items-center font-medium text-seal max-sm:min-h-11"
-            data-testid="overview-hosted-attention"
-            >{{ t('hosted.attentionLine', { n: attention.count }, attention.count) }} →</RouterLink
+      <!-- Recent calls -->
+      <section class="mt-9" aria-labelledby="recent-title" data-testid="overview-recent">
+        <div class="flex items-baseline justify-between">
+          <h2 id="recent-title" class="text-md font-semibold">{{ t('overview.recent') }}</h2>
+          <RouterLink to="/usage" class="text-sm">{{ t('overview.allUsage') }}</RouterLink>
+        </div>
+        <dl class="mt-1 flex flex-wrap gap-x-6 gap-y-0.5 text-xs text-ink-3" data-testid="overview-secondary">
+          <div class="flex gap-1.5">
+            <dt>{{ t('overview.todayRequests') }}</dt>
+            <dd class="num text-ink-2">
+              <span v-if="loading" class="skeleton inline-block h-3 w-8 align-middle" />
+              <template v-else>{{ count(stats?.today_requests, intlLocale()) }}</template>
+            </dd>
+          </div>
+          <div class="flex gap-1.5">
+            <dt>{{ t('overview.monthSpend') }}</dt>
+            <dd class="num text-ink-2">
+              <span v-if="loading" class="skeleton inline-block h-3 w-12 align-middle" />
+              <template v-else>{{ money(monthCost) }}</template>
+            </dd>
+          </div>
+          <div>{{ t('charge.rowHint') }}</div>
+        </dl>
+        <div class="mt-3">
+          <p v-if="failed || recentFailed" class="py-6 text-sm text-seal" role="alert">
+            {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="load">{{ t('common.retry') }}</button>
+          </p>
+          <!-- Keys but no request yet: a balance known to be <= 0 is the blocker; else the next step is setting up a key. -->
+          <p
+            v-else-if="!loading && !recent.length && keyCount !== null && keyCount > 0 && zeroBalance"
+            class="border-b border-rule-soft py-8 text-sm text-warn"
+            role="status"
+            data-testid="overview-zero-balance"
           >
-          <span v-else-if="attention.kind === 'unknown'" class="text-ink-2" data-testid="overview-hosted-attention-unknown">{{ t('hosted.attentionUnknown') }}</span>
-          <span v-if="countsText" data-testid="overview-hosted-counts">{{ countsText }}</span>
-          <!-- Current accounts whose sharing state is unknown (older server, failed or outdated list): no count at all. -->
-          <span v-else-if="hostedCurrent === 0">{{ t('overview.hostedPast') }}</span>
-          <span class="text-ink-2" data-testid="overview-hosted-earning">
-            {{ t('overview.hostedEarning7d') }} <span class="num text-ink">{{ earning7d }}</span>
-          </span>
-          <span v-if="allShared !== null" class="text-warn" data-testid="overview-all-shared">{{ t('overview.hostedAllShared', { n: allShared }) }}</span>
-          <RouterLink v-if="allShared !== null" :to="{ path: '/hosted', query: { tab: 'accounts' } }">{{ t('overview.hostedViewAccounts') }}</RouterLink>
-          <RouterLink v-else to="/hosted">{{ hostedCurrent > 0 ? t('overview.hostedGo') : t('overview.hostedGoPast') }}</RouterLink>
-        </dd>
-      </div>
-      <div v-if="inviteLine || invitesPending" class="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-baseline sm:gap-x-3" data-testid="overview-invites">
-        <dt class="label">{{ t('overview.invites') }}</dt>
-        <dd class="flex flex-wrap items-baseline gap-x-3" :aria-busy="!inviteLine">
-          <template v-if="inviteLine">
-            <span>{{ inviteLine.text }}</span>
-            <RouterLink :to="inviteLine.to">{{ inviteLine.link }}</RouterLink>
-          </template>
-          <span v-else class="skeleton inline-block h-4 w-40 align-middle"><span class="sr-only">{{ t('overview.inviteLoading') }}</span></span>
-        </dd>
-      </div>
-    </dl>
+            {{ t('connect.zeroBalance', { balance: money(user?.balance) }) }} <RouterLink to="/billing">{{ t('connect.zeroBalanceGo') }}</RouterLink>
+          </p>
+          <p v-else-if="!loading && !recent.length && keyCount !== null && keyCount > 0" class="border-b border-rule-soft py-8 text-sm text-ink-2" data-testid="overview-no-calls">
+            {{ t('overview.noCallsYet') }} <RouterLink to="/keys">{{ t('overview.noCallsGo') }}</RouterLink>
+          </p>
+          <p v-else-if="!loading && !recent.length" class="border-b border-rule-soft py-8 text-sm text-ink-2">{{ t('overview.noCharges') }}</p>
+          <ChargeTable v-else :rows="recent" :loading="loading" />
+        </div>
+      </section>
 
-    <!-- Notices -->
-    <section v-if="latestNotices.length" class="mt-10" aria-labelledby="notices-title">
-      <div class="flex items-baseline justify-between">
-        <h2 id="notices-title" class="text-md font-semibold">{{ t('nav.notices') }}</h2>
-        <RouterLink to="/notices" class="text-sm">{{ t('common.viewAll') }}</RouterLink>
-      </div>
-      <ul class="mt-3 border-t border-rule-strong">
-        <li v-for="n in latestNotices" :key="n.id" class="flex items-baseline gap-4 border-b border-rule-soft py-2.5 text-sm">
-          <span class="num w-[9.5rem] shrink-0 text-xs text-ink-3">{{ dateTime(n.starts_at || n.created_at, intlLocale()) }}</span>
-          <RouterLink :to="{ path: '/notices', hash: `#n${n.id}` }" class="min-w-0 flex-1 truncate text-ink no-underline hover:text-blue" :class="!n.read_at && 'font-medium'">
-            {{ n.title }}
-          </RouterLink>
-          <span v-if="!n.read_at" class="tag tag-bad">{{ t('notices.new') }}</span>
-        </li>
-      </ul>
-    </section>
+      <!-- Account services: lines that only exist for some accounts. -->
+      <!-- Phones: one aligned label column (wrappers dissolve into the grid); wider: one inline line. -->
+      <dl
+        v-if="hosted.hasAny || inviteLine || invitesPending"
+        class="mt-9 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 border-y border-rule-soft py-3 text-sm sm:flex sm:flex-wrap sm:gap-x-10"
+        data-testid="overview-services"
+      >
+        <div v-if="hosted.hasAny" class="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-baseline sm:gap-x-3" data-testid="overview-hosted">
+          <dt class="label">{{ t('nav.hosted') }}</dt>
+          <dd class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <RouterLink
+              v-if="attention.kind === 'some'"
+              :to="{ path: '/hosted', query: { tab: 'accounts', focus: String(attention.first) } }"
+              class="inline-flex items-center font-medium text-seal max-sm:min-h-11"
+              data-testid="overview-hosted-attention"
+              >{{ t('hosted.attentionLine', { n: attention.count }, attention.count) }} →</RouterLink
+            >
+            <span v-else-if="attention.kind === 'unknown'" class="text-ink-2" data-testid="overview-hosted-attention-unknown">{{ t('hosted.attentionUnknown') }}</span>
+            <span v-if="countsText" data-testid="overview-hosted-counts">{{ countsText }}</span>
+            <!-- Current accounts whose sharing state is unknown (older server, failed or outdated list): no count at all. -->
+            <span v-else-if="hostedCurrent === 0">{{ t('overview.hostedPast') }}</span>
+            <span class="text-ink-2" data-testid="overview-hosted-earning">
+              {{ t('overview.hostedEarning7d') }} <span class="num text-ink">{{ earning7d }}</span>
+            </span>
+            <span v-if="allShared !== null" class="text-warn" data-testid="overview-all-shared">{{ t('overview.hostedAllShared', { n: allShared }) }}</span>
+            <RouterLink v-if="allShared !== null" :to="{ path: '/hosted', query: { tab: 'accounts' } }">{{ t('overview.hostedViewAccounts') }}</RouterLink>
+            <RouterLink v-else to="/hosted">{{ hostedCurrent > 0 ? t('overview.hostedGo') : t('overview.hostedGoPast') }}</RouterLink>
+          </dd>
+        </div>
+        <div v-if="inviteLine || invitesPending" class="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-baseline sm:gap-x-3" data-testid="overview-invites">
+          <dt class="label">{{ t('overview.invites') }}</dt>
+          <dd class="flex flex-wrap items-baseline gap-x-3" :aria-busy="!inviteLine">
+            <template v-if="inviteLine">
+              <span>{{ inviteLine.text }}</span>
+              <RouterLink :to="inviteLine.to">{{ inviteLine.link }}</RouterLink>
+            </template>
+            <span v-else class="skeleton inline-block h-4 w-40 align-middle"><span class="sr-only">{{ t('overview.inviteLoading') }}</span></span>
+          </dd>
+        </div>
+      </dl>
 
-    <!-- Who is signed in: reference only, so it comes last. -->
-    <dl class="mt-10 flex flex-wrap gap-x-8 gap-y-1 border-t border-rule-soft pt-3 text-xs text-ink-3" data-testid="overview-identity">
-      <div v-if="user?.username" class="flex gap-2">
-        <dt>{{ t('overview.holder') }}</dt>
-        <dd class="truncate text-ink-2">{{ user.username }}</dd>
-      </div>
-      <div class="flex min-w-0 gap-2">
-        <dt>{{ t('overview.signedInAs') }}</dt>
-        <dd class="truncate text-ink-2">{{ user?.email }}</dd>
-      </div>
-    </dl>
+      <!-- Notices -->
+      <section v-if="latestNotices.length" class="mt-10" aria-labelledby="notices-title">
+        <div class="flex items-baseline justify-between">
+          <h2 id="notices-title" class="text-md font-semibold">{{ t('nav.notices') }}</h2>
+          <RouterLink to="/notices" class="text-sm">{{ t('common.viewAll') }}</RouterLink>
+        </div>
+        <ul class="mt-3 border-t border-rule-strong">
+          <li v-for="n in latestNotices" :key="n.id" class="flex items-baseline gap-4 border-b border-rule-soft py-2.5 text-sm">
+            <span class="num w-[9.5rem] shrink-0 text-xs text-ink-3">{{ dateTime(n.starts_at || n.created_at, intlLocale()) }}</span>
+            <RouterLink :to="{ path: '/notices', hash: `#n${n.id}` }" class="min-w-0 flex-1 truncate text-ink no-underline hover:text-blue" :class="!n.read_at && 'font-medium'">
+              {{ n.title }}
+            </RouterLink>
+            <span v-if="!n.read_at" class="tag tag-bad">{{ t('notices.new') }}</span>
+          </li>
+        </ul>
+      </section>
+
+      <!-- Who is signed in: reference only, so it comes last. -->
+      <dl class="mt-10 flex flex-wrap gap-x-8 gap-y-1 border-t border-rule-soft pt-3 text-xs text-ink-3" data-testid="overview-identity">
+        <div v-if="user?.username" class="flex min-w-0 gap-2">
+          <dt>{{ t('overview.holder') }}</dt>
+          <dd class="min-w-0 truncate text-ink-2" :title="user.username">{{ user.username }}</dd>
+        </div>
+        <div class="flex min-w-0 gap-2">
+          <dt>{{ t('overview.signedInAs') }}</dt>
+          <dd class="min-w-0 truncate text-ink-2">{{ user?.email }}</dd>
+        </div>
+      </dl>
+    </template>
   </section>
 </template>

@@ -6,6 +6,7 @@ import QRCode from 'qrcode'
 import CommunityLink from '@/components/CommunityLink.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyButton from '@/components/CopyButton.vue'
+import Icon from '@/components/Icon.vue'
 import Pager from '@/components/Pager.vue'
 import SealStamp from '@/components/SealStamp.vue'
 import {
@@ -159,7 +160,8 @@ function historyValue(h: RedeemHistoryItem): string {
   if (h.type === 'admin_sub_reset') return resetText(h.value)
   // An invitation carries no value.
   if (h.type === 'invitation') return '—'
-  if (h.type === 'balance') return money(h.value)
+  // Every money line carries its sign, like the purchase and refund lines.
+  if (h.type === 'balance') return signedMoney(h.value)
   if (h.type === 'concurrency') return `+${h.value}`
   if (h.type === 'subscription') return `${h.group?.name ?? ''} · ${t('billing.days', { n: h.validity_days ?? '—' })}`
   return String(h.value)
@@ -209,6 +211,8 @@ const ordersTotal = ref(0)
 /** The latest order-list read failed: the section says so with 重试 (never "no orders"). */
 const ordersFailed = ref(false)
 const loadingPay = ref(true)
+/** The payment config answered (or failed) at least once: a retry then shows its skeleton in place. */
+const payAnswered = ref(false)
 const payLoadFailed = ref(false)
 let poll: number | undefined
 
@@ -489,6 +493,7 @@ async function loadPayment(): Promise<void> {
     payLoadFailed.value = true
   } finally {
     loadingPay.value = false
+    payAnswered.value = true
   }
 }
 
@@ -521,12 +526,16 @@ const cryptoQuick = computed(() => {
   return c ? ['10', '50', '100', '200'].filter((v) => normaliseAmount(v, c.min_amount, c.max_amount) !== null) : []
 })
 /**
- * Native payment block: shown when it has something to offer (or is loading / failed). With nothing to offer it
+ * Native payment block: shown once its config answered with something to offer (or failed). No placeholder while
+ * it loads: on a site without it (ccyou.dev) a skeleton that then vanishes moved the USDT form. With nothing to offer it
  * says "no online payment" only once the stablecoin config answered "off"; while that is pending or failed the
  * stablecoin section speaks instead.
  */
 const showNativePay = computed(
-  () => loadingPay.value || payLoadFailed.value || !!config.value?.enabled || !!externalUrl.value || (cryptoState.value === 'ok' && !cryptoEnabled.value)
+  () =>
+    loadingPay.value
+      ? payAnswered.value
+      : payLoadFailed.value || !!config.value?.enabled || !!externalUrl.value || (cryptoState.value === 'ok' && !cryptoEnabled.value)
 )
 /** The stablecoin section: the form when offered, else a skeleton / failed line while that is not known. */
 const showCrypto = computed(() => cryptoState.value !== 'ok' || cryptoEnabled.value)
@@ -706,6 +715,17 @@ const purchaseQuick = computed(() => {
   const c = purchaseConfig.value
   return c ? ['10', '50', '100'].filter((v) => normaliseAmount(v, String(c.min_amount), String(c.max_amount)) !== null) : []
 })
+/** The purchase form is folded until opened; it opens by itself when a result or an unknown outcome needs it. */
+const purchaseOpen = ref(false)
+/**
+ * The visitor chose an amount (typed, picked or tried to buy). Before that the prefilled amount is not their
+ * choice, so "余额不足" is not shown for it (it would greet every new user with an empty balance).
+ */
+const purchaseTouched = ref(false)
+function pickPurchaseAmount(q: string): void {
+  purchaseAmount.value = q
+  purchaseTouched.value = true
+}
 /** Why the button is off; the server re-checks everything under the account lock. */
 const purchaseBlocker = computed(() => {
   // The last purchase got no answer: settle it (same request id) before a new one replaces that id.
@@ -716,7 +736,7 @@ const purchaseBlocker = computed(() => {
   if (c.remaining_count_24h <= 0) return t('purchase.noCount')
   if (compareDecimal(v, c.remaining_amount_24h.toFixed(2)) > 0) return t('purchase.overRemaining')
   const balance = auth.user?.balance
-  if (balance != null && Number(v) - balance > 1e-9) return t('purchase.err_balance')
+  if (purchaseTouched.value && balance != null && Number(v) - balance > 1e-9) return t('purchase.err_balance')
   return ''
 })
 const balanceAfter = computed(() => {
@@ -874,6 +894,7 @@ async function loadPurchases(p = purchasesPage.value): Promise<void> {
 }
 
 function openPurchaseConfirm(): void {
+  purchaseTouched.value = true
   const v = purchaseAmountValue.value
   if (!v || purchasing.value || purchaseBlocker.value) return
   // Never replace the request id of a purchase whose outcome is unknown (purchaseBlocker says so too).
@@ -979,66 +1000,123 @@ onUnmounted(() => {
       </Transition>
     </div>
 
-    <p v-if="app.communityUrl" class="mt-4 inline-block border border-rule bg-blue-wash px-3.5 py-2 text-sm text-ink"><CommunityLink kind="topup" /></p>
-
     <div class="mt-8 grid gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-      <!-- Redeem (min-w-0: a grid item never grows past its column) -->
-      <section class="min-w-0" aria-labelledby="redeem-title">
-        <h2 id="redeem-title" class="text-md font-semibold">{{ t('billing.redeemTitle') }}</h2>
-        <p class="mt-1 text-sm text-ink-2">{{ t('billing.redeemLead') }}</p>
-        <form class="mt-4 flex min-w-0 gap-2" novalidate @submit.prevent="redeem">
-          <label class="sr-only" for="redeem-code">{{ t('billing.redeemCode') }}</label>
-          <input
-            id="redeem-code"
-            v-model="code"
-            class="field font-mono"
-            autocomplete="off"
-            spellcheck="false"
-            :placeholder="t('billing.redeemPlaceholder')"
-            :aria-invalid="redeemError ? 'true' : undefined"
-          />
-          <button type="submit" class="btn btn-primary h-10 shrink-0" :disabled="redeeming || !code.trim()">{{ t('billing.redeem') }}</button>
-        </form>
-        <p v-if="redeemError" class="mt-2 text-sm text-seal" role="alert">{{ redeemError }}</p>
+      <!-- Top-up first, USDT before any other method: most visitors open this page to add balance.
+           (min-w-0: a grid item never grows past its column) -->
+      <div class="min-w-0" data-testid="billing-topup">
+        <!-- Stablecoin -->
+        <section v-if="showCrypto" class="mt-12 first:mt-0" aria-labelledby="crypto-title" data-testid="crypto-topup" :data-state="cryptoState">
+          <h2 id="crypto-title" class="text-md font-semibold">{{ t('crypto.title') }}</h2>
+          <!-- About the form's height (lead, networks, amount, quick amounts, button), so nothing below jumps when it arrives. -->
+          <div v-if="cryptoState === 'loading'" class="mt-4 h-[18.3rem] space-y-3" data-testid="crypto-loading">
+            <div class="skeleton h-4 w-2/3" /><div class="skeleton h-11" /><div class="skeleton h-10" /><div class="skeleton h-8 w-1/2" /><div class="skeleton h-10" />
+          </div>
+          <p v-else-if="cryptoState === 'failed' || !cryptoConfig" class="mt-3 text-sm text-seal" role="alert" data-testid="crypto-config-error">
+            {{ t('crypto.configFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadCrypto">{{ t('common.retry') }}</button>
+          </p>
+          <template v-else>
+            <p class="mt-1 text-sm text-ink-2">{{ t('crypto.lead') }}</p>
+            <form class="mt-4" novalidate @submit.prevent="createCryptoOrder">
+              <span class="label">{{ t('crypto.network') }}</span>
+              <div role="group" class="mt-1 flex rounded border border-field-line p-0.5" :aria-label="t('crypto.network')">
+                <button
+                  v-for="n in cryptoConfig.networks"
+                  :key="n.network"
+                  type="button"
+                  class="touch-target flex min-h-8 min-w-0 flex-1 flex-col items-center justify-center rounded-[3px] px-2 py-1 text-sm leading-tight transition-colors duration-150"
+                  :class="cryptoNetwork === n.network ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
+                  :aria-pressed="cryptoNetwork === n.network"
+                  :data-testid="`crypto-network-${n.network}`"
+                  @click="cryptoNetwork = n.network"
+                >
+                  <span>{{ n.label || n.network }}</span>
+                  <!-- How long until it is credited, from the same figure as the order page's note. -->
+                  <span v-if="n.finality_hint_minutes > 0" class="text-2xs opacity-80" data-testid="crypto-network-eta">{{ t('crypto.eta', { n: n.finality_hint_minutes }) }}</span>
+                </button>
+              </div>
 
-        <h3 class="mt-8 text-sm font-medium">{{ t('billing.redeemHistory') }}</h3>
-        <div v-if="historyState === 'loading'" class="mt-2 space-y-2" data-testid="redeem-history-loading"><div class="skeleton h-8" /><div class="skeleton h-8" /></div>
-        <p v-else-if="historyState === 'failed'" class="mt-2 border-t border-rule-strong py-4 text-sm text-seal" role="alert" data-testid="redeem-history-error">
-          {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadHistory">{{ t('common.retry') }}</button>
-        </p>
-        <p v-else-if="!history.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="redeem-history-empty">{{ t('billing.noRedeem') }}</p>
-        <!-- The scroll container never widens the page (the form above stays in view at 320 px). `relative` makes it
-             the containing block of absolutely positioned children (the sr-only header text), so they are clipped
-             with the table instead of sticking out past the page edge. Below sm the time moves under the
-             code, so the amount stays in view on a phone. -->
-        <div v-else class="relative overflow-x-auto">
-          <table class="ledger mt-2" data-testid="redeem-history">
-            <thead>
-              <tr>
-                <th class="hidden sm:table-cell">{{ t('billing.when') }}</th>
-                <!-- The hidden time column stays :first-child below sm, so drop the indent here. -->
-                <th class="max-sm:!pl-0">{{ t('billing.code') }}</th>
-                <th class="amount">{{ t('billing.value') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="h in history.slice(0, 8)" :key="h.id">
-                <td class="num hidden whitespace-nowrap text-ink-2 sm:table-cell">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</td>
-                <td class="min-w-0 max-sm:!pl-0">
-                  <span v-if="historyRecordLabel(h)" class="text-sm" data-testid="history-record">{{ historyRecordLabel(h) }}</span>
-                  <span v-else class="block max-w-[9rem] truncate font-mono text-xs leading-5">{{ h.code }}</span>
-                  <span class="num mt-0.5 block whitespace-nowrap text-xs text-ink-3 sm:hidden">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</span>
-                </td>
-                <td class="amount num">{{ historyValue(h) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+              <!-- Only when there is a choice: one full-width selected button says nothing the title does not. -->
+              <template v-if="(cryptoNet?.assets.length ?? 0) > 1">
+                <span class="label mt-4 block">{{ t('crypto.asset') }}</span>
+                <div role="group" class="mt-1 flex rounded border border-field-line p-0.5" :aria-label="t('crypto.asset')" data-testid="crypto-assets">
+                  <button
+                    v-for="a in cryptoNet?.assets ?? []"
+                    :key="a.symbol"
+                    type="button"
+                    class="touch-target h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150"
+                    :class="cryptoAsset === a.symbol ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
+                    :aria-pressed="cryptoAsset === a.symbol"
+                    @click="cryptoAsset = a.symbol"
+                  >
+                    {{ a.symbol }}
+                  </button>
+                </div>
+              </template>
 
-      <div class="min-w-0 space-y-12">
+              <label class="mt-4 block">
+                <span class="label">{{ t('crypto.amount') }}</span>
+                <input
+                  v-model.trim="cryptoAmount"
+                  class="field num mt-1"
+                  type="text"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  :aria-invalid="!cryptoAmountValue ? 'true' : undefined"
+                  data-testid="crypto-amount-input"
+                />
+              </label>
+              <span class="mt-1 block text-xs text-ink-3">{{ t('crypto.amountRange', { min: `$${cryptoConfig.min_amount}`, max: `$${cryptoConfig.max_amount}` }) }}</span>
+              <div v-if="cryptoQuick.length" class="mt-2 flex flex-wrap gap-2">
+                <button
+                  v-for="q in cryptoQuick"
+                  :key="q"
+                  type="button"
+                  class="btn btn-sm num"
+                  :class="cryptoAmountValue === q ? 'btn-primary' : 'btn-line'"
+                  @click="cryptoAmount = q"
+                >
+                  ${{ q }}
+                </button>
+              </div>
+
+              <button
+                type="submit"
+                class="btn btn-primary mt-5 h-10 w-full"
+                :disabled="cryptoCreating || !cryptoAmountValue || !cryptoAsset"
+                data-testid="crypto-submit"
+              >
+                {{ cryptoCreating ? t('crypto.creating') : t('crypto.submit') }}
+              </button>
+              <p v-if="cryptoError" class="mt-2 text-sm text-seal" role="alert">{{ cryptoError }}<CommunityLink v-if="needsAdmin(cryptoError)" kind="admin" /></p>
+              <div v-if="cryptoUnknown" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-unknown">
+                <p data-testid="crypto-unknown-text">
+                  {{
+                    cryptoUnknown.state === 'found'
+                      ? t('crypto.orderFoundIntro')
+                      : cryptoUnknown.state === 'unread'
+                        ? t('crypto.orderUnknownUnread')
+                        : cryptoUnknown.state === 'none'
+                          ? t('crypto.orderUnknown')
+                          : t('crypto.orderChecking')
+                  }}
+                </p>
+                <ul v-if="cryptoUnknown.candidates.length" class="mt-1 space-y-1">
+                  <li v-for="c in cryptoUnknown.candidates" :key="c.id" :data-testid="`crypto-candidate-${c.id}`">
+                    <span class="num">{{ t('crypto.orderLine', { id: c.id, amount: c.amount, asset: cryptoUnknown.asset, time: dateTime(c.created_at, intlLocale()) }) }}</span>
+                    <span v-if="!c.sameAmount" class="text-ink-2" data-testid="crypto-candidate-other"> · {{ t('crypto.maybeNotThis') }}</span>
+                    · <RouterLink :to="{ name: 'crypto-checkout', params: { id: String(c.id) } }">{{ t('crypto.openOrder') }}</RouterLink>
+                  </li>
+                </ul>
+                <button type="button" class="btn btn-line btn-sm mt-2" :disabled="cryptoUnknown.state === 'checking'" data-testid="crypto-recheck" @click="recheckCryptoOrder">
+                  {{ t('crypto.recheck') }}
+                </button>
+              </div>
+            </form>
+          </template>
+        </section>
+
         <!-- Pay -->
-        <section v-if="showNativePay" aria-labelledby="pay-title">
+        <section v-if="showNativePay" class="mt-12 first:mt-0" aria-labelledby="pay-title">
           <h2 id="pay-title" class="text-md font-semibold">{{ t('billing.payTitle') }}</h2>
           <p v-if="returnMissing" class="mt-3 rounded border border-warn/40 bg-warn-wash px-3 py-2 text-sm text-warn wrap-anywhere" role="status">
             {{ t('billing.returnMissing', { no: returnMissing }) }}
@@ -1055,10 +1133,10 @@ onUnmounted(() => {
           </p>
 
           <template v-else-if="config?.enabled">
-            <div role="group" class="mt-4 flex rounded border border-rule p-0.5" :aria-label="t('billing.payTitle')">
+            <div role="group" class="mt-4 flex rounded border border-field-line p-0.5" :aria-label="t('billing.payTitle')">
               <button
                 type="button"
-                class="h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150"
+                class="touch-target h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150"
                 :class="mode === 'balance' ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
                 :aria-pressed="mode === 'balance'"
                 @click="mode = 'balance'"
@@ -1067,7 +1145,7 @@ onUnmounted(() => {
               </button>
               <button
                 type="button"
-                class="h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150 disabled:opacity-40"
+                class="touch-target h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150 disabled:opacity-40"
                 :class="mode === 'subscription' ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
                 :aria-pressed="mode === 'subscription'"
                 :disabled="!plans.length"
@@ -1172,157 +1250,96 @@ onUnmounted(() => {
           </div>
           <p v-else class="mt-3 text-sm text-ink-2">{{ t('billing.payOff') }}</p>
         </section>
+        <p v-if="app.communityUrl" class="mt-6 inline-block border border-rule bg-blue-wash px-3.5 py-2 text-sm text-ink"><CommunityLink kind="topup" /></p>
+      </div>
 
-        <!-- Stablecoin -->
-        <section v-if="showCrypto" aria-labelledby="crypto-title" data-testid="crypto-topup" :data-state="cryptoState">
-          <h2 id="crypto-title" class="text-md font-semibold">{{ t('crypto.title') }}</h2>
-          <div v-if="cryptoState === 'loading'" class="mt-4 space-y-3" data-testid="crypto-loading"><div class="skeleton h-10" /><div class="skeleton h-10" /></div>
-          <p v-else-if="cryptoState === 'failed' || !cryptoConfig" class="mt-3 text-sm text-seal" role="alert" data-testid="crypto-config-error">
-            {{ t('crypto.configFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadCrypto">{{ t('common.retry') }}</button>
-          </p>
-          <template v-else>
-            <p class="mt-1 text-sm text-ink-2">{{ t('crypto.lead') }}</p>
-            <form class="mt-4" novalidate @submit.prevent="createCryptoOrder">
-              <span class="label">{{ t('crypto.network') }}</span>
-              <div role="group" class="mt-1 flex rounded border border-rule p-0.5" :aria-label="t('crypto.network')">
-                <button
-                  v-for="n in cryptoConfig.networks"
-                  :key="n.network"
-                  type="button"
-                  class="h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150"
-                  :class="cryptoNetwork === n.network ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
-                  :aria-pressed="cryptoNetwork === n.network"
-                  @click="cryptoNetwork = n.network"
-                >
-                  {{ n.label || n.network }}
-                </button>
-              </div>
-
-              <span class="label mt-4 block">{{ t('crypto.asset') }}</span>
-              <div role="group" class="mt-1 flex rounded border border-rule p-0.5" :aria-label="t('crypto.asset')">
-                <button
-                  v-for="a in cryptoNet?.assets ?? []"
-                  :key="a.symbol"
-                  type="button"
-                  class="h-8 flex-1 rounded-[3px] text-sm transition-colors duration-150"
-                  :class="cryptoAsset === a.symbol ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
-                  :aria-pressed="cryptoAsset === a.symbol"
-                  @click="cryptoAsset = a.symbol"
-                >
-                  {{ a.symbol }}
-                </button>
-              </div>
-
-              <label class="mt-4 block">
-                <span class="label">{{ t('crypto.amount') }}</span>
-                <input
-                  v-model.trim="cryptoAmount"
-                  class="field num mt-1"
-                  type="text"
-                  inputmode="decimal"
-                  autocomplete="off"
-                  :aria-invalid="!cryptoAmountValue ? 'true' : undefined"
-                  data-testid="crypto-amount-input"
-                />
-              </label>
-              <span class="mt-1 block text-xs text-ink-3">{{ t('crypto.amountRange', { min: `$${cryptoConfig.min_amount}`, max: `$${cryptoConfig.max_amount}` }) }}</span>
-              <div v-if="cryptoQuick.length" class="mt-2 flex flex-wrap gap-2">
-                <button
-                  v-for="q in cryptoQuick"
-                  :key="q"
-                  type="button"
-                  class="btn btn-sm num"
-                  :class="cryptoAmountValue === q ? 'btn-primary' : 'btn-line'"
-                  @click="cryptoAmount = q"
-                >
-                  ${{ q }}
-                </button>
-              </div>
-
-              <button
-                type="submit"
-                class="btn btn-primary mt-5 h-10 w-full"
-                :disabled="cryptoCreating || !cryptoAmountValue || !cryptoAsset"
-                data-testid="crypto-submit"
-              >
-                {{ cryptoCreating ? t('crypto.creating') : t('crypto.submit') }}
-              </button>
-              <p v-if="cryptoError" class="mt-2 text-sm text-seal" role="alert">{{ cryptoError }}<CommunityLink v-if="needsAdmin(cryptoError)" kind="admin" /></p>
-              <div v-if="cryptoUnknown" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-unknown">
-                <p data-testid="crypto-unknown-text">
-                  {{
-                    cryptoUnknown.state === 'found'
-                      ? t('crypto.orderFoundIntro')
-                      : cryptoUnknown.state === 'unread'
-                        ? t('crypto.orderUnknownUnread')
-                        : cryptoUnknown.state === 'none'
-                          ? t('crypto.orderUnknown')
-                          : t('crypto.orderChecking')
-                  }}
-                </p>
-                <ul v-if="cryptoUnknown.candidates.length" class="mt-1 space-y-1">
-                  <li v-for="c in cryptoUnknown.candidates" :key="c.id" :data-testid="`crypto-candidate-${c.id}`">
-                    <span class="num">{{ t('crypto.orderLine', { id: c.id, amount: c.amount, asset: cryptoUnknown.asset, time: dateTime(c.created_at, intlLocale()) }) }}</span>
-                    <span v-if="!c.sameAmount" class="text-ink-2" data-testid="crypto-candidate-other"> · {{ t('crypto.maybeNotThis') }}</span>
-                    · <RouterLink :to="{ name: 'crypto-checkout', params: { id: String(c.id) } }">{{ t('crypto.openOrder') }}</RouterLink>
-                  </li>
-                </ul>
-                <button type="button" class="btn btn-line btn-sm mt-2" :disabled="cryptoUnknown.state === 'checking'" data-testid="crypto-recheck" @click="recheckCryptoOrder">
-                  {{ t('crypto.recheck') }}
-                </button>
-              </div>
-            </form>
-          </template>
+      <div class="min-w-0">
+        <!-- Redeem -->
+        <section aria-labelledby="redeem-title" data-testid="billing-redeem">
+        <h2 id="redeem-title" class="text-md font-semibold">{{ t('billing.redeemTitle') }}</h2>
+        <p class="mt-1 text-sm text-ink-2">{{ t('billing.redeemLead') }}</p>
+        <form class="mt-4 flex min-w-0 gap-2" novalidate @submit.prevent="redeem">
+          <label class="sr-only" for="redeem-code">{{ t('billing.redeemCode') }}</label>
+          <input
+            id="redeem-code"
+            v-model="code"
+            class="field font-mono"
+            autocomplete="off"
+            spellcheck="false"
+            :placeholder="t('billing.redeemPlaceholder')"
+            :aria-invalid="redeemError ? 'true' : undefined"
+          />
+          <button type="submit" class="btn btn-primary h-10 shrink-0" :disabled="redeeming || !code.trim()">{{ t('billing.redeem') }}</button>
+        </form>
+        <p v-if="redeemError" class="mt-2 text-sm text-seal" role="alert">{{ redeemError }}</p>
         </section>
 
         <!-- Buy a redeem code -->
-        <section v-if="showPurchase" aria-labelledby="purchase-title" data-testid="redeem-purchase">
-          <h2 id="purchase-title" class="text-md font-semibold">{{ t('purchase.title') }}</h2>
-          <p class="mt-1 text-sm text-ink-2">{{ t('purchase.lead') }}</p>
+        <section v-if="showPurchase" class="mt-12" aria-labelledby="purchase-title" data-testid="redeem-purchase">
+          <!-- A side task: folded behind its heading until asked for (results and unknown outcomes stay outside). -->
+          <h2 id="purchase-title" class="text-md font-semibold">
+            <button
+              v-if="purchaseConfig?.enabled"
+              type="button"
+              class="touch-target -ml-1 inline-flex items-center gap-1.5 rounded px-1 text-left hover:text-blue"
+              :aria-expanded="purchaseOpen"
+              aria-controls="purchase-body"
+              data-testid="purchase-toggle"
+              @click="purchaseOpen = !purchaseOpen"
+            >
+              {{ t('purchase.title') }}
+              <Icon name="chevronDown" :size="16" class="text-ink-3 transition-transform duration-150" :class="purchaseOpen && 'rotate-180'" />
+            </button>
+            <template v-else>{{ t('purchase.title') }}</template>
+          </h2>
 
           <p v-if="!purchaseConfig" class="mt-3 text-sm text-seal" role="alert">
             {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadPurchases()">{{ t('common.retry') }}</button>
           </p>
-          <form v-else-if="purchaseConfig.enabled" class="mt-4" novalidate data-testid="purchase-form" @submit.prevent="openPurchaseConfirm">
-            <label class="block">
-              <span class="label">{{ t('purchase.amount') }}</span>
-              <input
-                v-model.trim="purchaseAmount"
-                class="field num mt-1"
-                type="text"
-                inputmode="decimal"
-                autocomplete="off"
-                :aria-invalid="!purchaseAmountValue ? 'true' : undefined"
-                data-testid="purchase-amount"
-              />
-            </label>
-            <span class="mt-1 block text-xs text-ink-3">
-              {{ t('purchase.range', { min: money(purchaseConfig.min_amount), max: money(purchaseConfig.max_amount) }) }} ·
-              <span data-testid="purchase-remaining">{{ t('purchase.remaining', { amount: money(purchaseConfig.remaining_amount_24h), count: purchaseConfig.remaining_count_24h }) }}</span>
-            </span>
-            <div v-if="purchaseQuick.length" class="mt-2 flex flex-wrap gap-2">
+          <div v-else-if="purchaseConfig.enabled" v-show="purchaseOpen" id="purchase-body" data-testid="purchase-body">
+            <p class="mt-1 text-sm text-ink-2">{{ t('purchase.lead') }}</p>
+            <form class="mt-4" novalidate data-testid="purchase-form" @submit.prevent="openPurchaseConfirm">
+              <label class="block">
+                <span class="label">{{ t('purchase.amount') }}</span>
+                <input
+                  v-model.trim="purchaseAmount"
+                  class="field num mt-1"
+                  type="text"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  :aria-invalid="!purchaseAmountValue ? 'true' : undefined"
+                  data-testid="purchase-amount"
+                  @input="purchaseTouched = true"
+                />
+              </label>
+              <span class="mt-1 block text-xs text-ink-3">
+                {{ t('purchase.range', { min: money(purchaseConfig.min_amount), max: money(purchaseConfig.max_amount) }) }} ·
+                <span data-testid="purchase-remaining">{{ t('purchase.remaining', { amount: money(purchaseConfig.remaining_amount_24h), count: purchaseConfig.remaining_count_24h }) }}</span>
+              </span>
+              <div v-if="purchaseQuick.length" class="mt-2 flex flex-wrap gap-2">
+                <button
+                  v-for="q in purchaseQuick"
+                  :key="q"
+                  type="button"
+                  class="btn btn-sm num"
+                  :class="purchaseAmountValue === q ? 'btn-primary' : 'btn-line'"
+                  @click="pickPurchaseAmount(q)"
+                >
+                  ${{ q }}
+                </button>
+              </div>
+              <p v-if="purchaseBlocker" class="mt-3 text-sm text-ink-2" role="status" data-testid="purchase-blocker">{{ purchaseBlocker }}</p>
               <button
-                v-for="q in purchaseQuick"
-                :key="q"
-                type="button"
-                class="btn btn-sm num"
-                :class="purchaseAmountValue === q ? 'btn-primary' : 'btn-line'"
-                @click="purchaseAmount = q"
+                type="submit"
+                class="btn btn-primary mt-5 h-10 w-full"
+                :disabled="purchasing || !purchaseAmountValue || !!purchaseBlocker"
+                data-testid="purchase-submit"
               >
-                ${{ q }}
+                {{ purchasing ? t('purchase.buying') : t('purchase.buy') }}
               </button>
-            </div>
-            <p v-if="purchaseBlocker" class="mt-3 text-sm text-ink-2" role="status" data-testid="purchase-blocker">{{ purchaseBlocker }}</p>
-            <button
-              type="submit"
-              class="btn btn-primary mt-5 h-10 w-full"
-              :disabled="purchasing || !purchaseAmountValue || !!purchaseBlocker"
-              data-testid="purchase-submit"
-            >
-              {{ purchasing ? t('purchase.buying') : t('purchase.buy') }}
-            </button>
-            <p v-if="purchaseError" class="mt-2 text-sm text-seal" role="alert" data-testid="purchase-error">{{ purchaseError }}<CommunityLink v-if="needsAdmin(purchaseError)" kind="admin" /></p>
-          </form>
+              <p v-if="purchaseError" class="mt-2 text-sm text-seal" role="alert" data-testid="purchase-error">{{ purchaseError }}<CommunityLink v-if="needsAdmin(purchaseError)" kind="admin" /></p>
+            </form>
+          </div>
           <p v-else class="mt-3 text-sm text-ink-2">{{ t('purchase.off') }}</p>
 
           <!-- Outside the form on purpose: still offered if buying was switched off meanwhile. -->
@@ -1361,6 +1378,43 @@ onUnmounted(() => {
         </section>
       </div>
     </div>
+
+    <!-- Balance history: redeemed codes, purchases and refunds, earnings and administrator changes -->
+    <section class="mt-12" aria-labelledby="history-title" data-testid="history-section">
+      <h2 id="history-title" class="text-md font-semibold">{{ t('billing.redeemHistory') }}</h2>
+      <div v-if="historyState === 'loading'" class="mt-2 space-y-2" data-testid="redeem-history-loading"><div class="skeleton h-8" /><div class="skeleton h-8" /></div>
+      <p v-else-if="historyState === 'failed'" class="mt-2 border-t border-rule-strong py-4 text-sm text-seal" role="alert" data-testid="redeem-history-error">
+        {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadHistory">{{ t('common.retry') }}</button>
+      </p>
+      <p v-else-if="!history.length" class="mt-2 border-t border-rule-strong py-4 text-sm text-ink-3" data-testid="redeem-history-empty">{{ t('billing.noRedeem') }}</p>
+      <!-- The scroll container never widens the page (the form above stays in view at 320 px). `relative` makes it
+           the containing block of absolutely positioned children (the sr-only header text), so they are clipped
+           with the table instead of sticking out past the page edge. Below sm the time moves under the
+           code, so the amount stays in view on a phone. -->
+      <div v-else class="relative overflow-x-auto">
+        <table class="ledger mt-2" data-testid="redeem-history">
+          <thead>
+            <tr>
+              <th class="hidden sm:table-cell">{{ t('billing.when') }}</th>
+              <!-- The hidden time column stays :first-child below sm, so drop the indent here. -->
+              <th class="max-sm:!pl-0">{{ t('billing.code') }}</th>
+              <th class="amount">{{ t('billing.value') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="h in history.slice(0, 8)" :key="h.id">
+              <td class="num hidden whitespace-nowrap text-ink-2 sm:table-cell">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</td>
+              <td class="min-w-0 max-sm:!pl-0">
+                <span v-if="historyRecordLabel(h)" class="text-sm" data-testid="history-record">{{ historyRecordLabel(h) }}</span>
+                <span v-else class="block max-w-[9rem] truncate font-mono text-xs leading-5">{{ h.code }}</span>
+                <span class="num mt-0.5 block whitespace-nowrap text-xs text-ink-3 sm:hidden">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</span>
+              </td>
+              <td class="amount num">{{ historyValue(h) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
     <!-- Subscriptions -->
     <section v-if="subsFailed || subs?.subscriptions?.length" class="mt-12" aria-labelledby="subs-title" data-testid="subs-section">
@@ -1414,7 +1468,7 @@ onUnmounted(() => {
                 <th class="hidden sm:table-cell">{{ t('crypto.network') }}</th>
                 <th class="hidden sm:table-cell">{{ t('crypto.tx') }}</th>
                 <th>{{ t('billing.status') }}</th>
-                <th class="amount">{{ t('crypto.received') }}</th>
+                <th class="amount">{{ t('crypto.depositAmount') }}</th>
               </tr>
             </thead>
             <tbody>

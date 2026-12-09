@@ -176,4 +176,7 @@ function readTheme(): ThemePref {
 export function applyTheme(pref: ThemePref = readTheme()): void {
   const dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.toggle('dark', dark)
+  // Native controls (radios, date pickers) follow the app theme even when the OS theme differs (main.css says the
+  // same; the inline value also covers the first paint before the stylesheet applies).
+  document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
 }
