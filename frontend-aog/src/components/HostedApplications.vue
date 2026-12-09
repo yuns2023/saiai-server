@@ -45,6 +45,8 @@ function statusTag(s: string): string {
 
 const target = ref<HostedApplication | null>(null)
 const busy = ref(false)
+/** The application the cancel dialog names: its name, else its number. */
+const targetName = computed(() => target.value?.display_name?.trim() || (target.value ? `#${target.value.id}` : ''))
 
 async function confirmCancel(): Promise<void> {
   const a = target.value
@@ -120,9 +122,10 @@ async function confirmCancel(): Promise<void> {
 
     <ConfirmDialog
       :open="!!target"
-      :title="t('onboard.apps.cancelTitle')"
+      :title="t('onboard.apps.cancelTitle', { name: targetName })"
       :body="t('onboard.apps.cancelBody')"
       :confirm-label="t('onboard.apps.cancelConfirm')"
+      :dismiss-label="t('common.keepIt')"
       danger
       :busy="busy"
       @confirm="confirmCancel"

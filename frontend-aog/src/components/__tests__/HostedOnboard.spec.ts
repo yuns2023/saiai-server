@@ -511,7 +511,8 @@ describe('HostedOnboard', () => {
     await w.get('form').trigger('submit')
     await flushPromises()
     expect(w.text()).not.toContain('10.1.2.3')
-    expect(w.get('[data-testid=onboard-done]').text()).toContain('提交结果未确认')
+    // Never "failed": the outcome is being checked against my applications.
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('结果未知，正在核对…')
   })
 
   it('rejects a malformed code without sending it', async () => {
@@ -642,25 +643,75 @@ describe('HostedOnboard', () => {
     expect(w.find('[data-testid=onboard-refresh]').exists()).toBe(false)
   })
 
-  it('no answer (network, timeout): an unconfirmed receipt with 刷新状态 instead of only an error, and a re-read', async () => {
+  it('no answer (network, timeout): "结果未知，正在核对…", a re-read, then what the list says; never sent again', async () => {
     const w = await mountForm(config({ auto_approve_enabled: true }))
     await generate(w)
+    // An application already in my list (same name) is never taken for this one.
+    hosted.listApplications.mockResolvedValueOnce([{ ...APP, id: 3, display_name: 'n', plan_kind: 'team_standard', created_at: '2026-01-01T00:00:00Z' }])
+    await useHostedStore().fetchApplications(true)
     hosted.submitApplication.mockRejectedValueOnce({ status: 0, message: 'timeout of 60000ms exceeded' })
     await fillAndSubmit(w)
     expect(w.emitted('refresh')).toHaveLength(1)
     expect(w.find('[data-testid=onboard-error]').exists()).toBe(false)
+    const done = () => w.get('[data-testid=onboard-done]')
+    expect(done().text()).toContain('结果未知，正在核对…')
+    // The page's re-read (issued after the failure) has nothing new: not in the list yet (the request may still be
+    // running), with 刷新状态.
+    hosted.listApplications.mockResolvedValueOnce([{ ...APP, id: 3, display_name: 'n', plan_kind: 'team_standard', created_at: '2026-01-01T00:00:00Z' }])
+    await useHostedStore().fetchApplications(true)
+    await flushPromises()
+    expect(done().text()).toContain('申请记录里还没有这次提交。刚才的请求可能还在处理')
+    // 刷新状态: the page reads again; this time the application is there (activated): the receipt says so.
+    await done().get('[data-testid=onboard-refresh]').trigger('click')
+    expect(w.emitted('refresh')).toHaveLength(2)
+    expect(done().text()).toContain('结果未知，正在核对…')
+    const created = new Date().toISOString()
+    hosted.listApplications.mockResolvedValueOnce([
+      { ...APP, id: 12, display_name: 'n', plan_kind: 'team_standard', status: 'approved', account_id: 31, created_at: created },
+      { ...APP, id: 3, display_name: 'n', plan_kind: 'team_standard', created_at: '2026-01-01T00:00:00Z' }
+    ])
+    await useHostedStore().fetchApplications(true)
+    await flushPromises()
+    expect(done().text()).toContain('已开通')
+    expect(w.find('[data-testid=onboard-refresh]').exists()).toBe(false)
+    // Found: the page is told like for an answer (it refreshes the account list and the dashboard line).
+    expect(w.emitted('submitted')?.[0]?.[0]).toMatchObject({ id: 12, status: 'approved' })
+    expect(hosted.submitApplication).toHaveBeenCalledTimes(1)
+  })
+
+  it('no answer and the re-read fails: still unknown (never "failed"), with 刷新状态', async () => {
+    const w = await mountForm(config({ auto_approve_enabled: true }))
+    await generate(w)
+    hosted.submitApplication.mockRejectedValueOnce({ status: 502, message: 'bad gateway' })
+    await fillAndSubmit(w)
+    hosted.listApplications.mockRejectedValueOnce({ status: 503, message: 'x' })
+    await useHostedStore().fetchApplications(true).catch(() => undefined)
+    await flushPromises()
     const done = w.get('[data-testid=onboard-done]')
     expect(done.text()).toContain('提交结果未确认，请稍后在「申请记录」里查看。')
-    await done.get('[data-testid=onboard-refresh]').trigger('click')
-    expect(w.emitted('refresh')).toHaveLength(2)
+    expect(done.find('[data-testid=onboard-refresh]').exists()).toBe(true)
+    // A refusal that proves nothing was stored is an error, not a receipt.
     await generate(w)
     hosted.submitApplication.mockRejectedValueOnce({ status: 400, reason: 'SELF_ONBOARD_EXCHANGE_FAILED', message: 'x' })
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('form').trigger('submit')
     await flushPromises()
-    expect(w.emitted('refresh')).toHaveLength(2)
+    expect(w.emitted('refresh')).toHaveLength(1)
     expect(w.get('[data-testid=onboard-error]').text()).toContain('授权失败')
     expect(w.find('[data-testid=onboard-done]').exists()).toBe(false)
+  })
+
+  it('English: the outcome check', async () => {
+    const w = await mountForm(config({ auto_approve_enabled: true }))
+    i18n.global.locale.value = 'en'
+    await generate(w)
+    hosted.submitApplication.mockRejectedValueOnce({ status: 0, message: 'timeout' })
+    await fillAndSubmit(w)
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('Result unknown; checking…')
+    await useHostedStore().fetchApplications(true)
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('This submission is not in your applications yet.')
+    i18n.global.locale.value = 'zh'
   })
 
   it('an answer that arrives after the form was closed still makes the lists read again (through the store)', async () => {

@@ -19,17 +19,23 @@
  * business error that decides this very request (see DEFINITE_ERRORS); only
  * then can a new one start. The request in flight is tracked in the store, so
  * a second mount cannot send another.
+ *
+ * An answer that may hide a committed transfer (5xx, network, timeout) says 「结果未知，正在核对…」, has the page
+ * read the summary again, and replays the same request once (same id and amount: the server answers "already
+ * done" or does it now, never twice); the dialog then says what happened. Only if that replay is unknown too does
+ * it fall back to "not confirmed, retry the same one".
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marketApi, type OwnerEarningEntry, type OwnerEarnings } from '@/api/market'
+import { isOutcomeUnknown } from '@/api/client'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import HostedEarningsDaily from '@/components/HostedEarningsDaily.vue'
 import HostedExactToggle from '@/components/HostedExactToggle.vue'
 import { dateTime, moneyCents, moneyExact, moneySmart, shortTime, sumDecimals } from '@/lib/format'
 import { accountLabelById } from '@/lib/hosted'
-import { canConvert, checkConvertAmount, floorToCents, marketErrorKey, newRequestId, priceText, usdExact } from '@/lib/market'
+import { askPercent, canConvert, checkConvertAmount, floorToCents, marketErrorKey, newRequestId, usdExact } from '@/lib/market'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
@@ -118,6 +124,12 @@ const DEFINITE_ERRORS: ReadonlySet<string> = new Set([
   'MARKET_EARNING_BELOW_MINIMUM',
   'MARKET_EARNING_INVALID_REQUEST_ID'
 ])
+
+/** No answer, or a server error: the transfer may have been made (a 4xx refusal or 429 is not that). */
+function maybeCommitted(e: unknown): boolean {
+  const status = (e as { status?: unknown } | null)?.status
+  return isOutcomeUnknown(e) && (status === 0 || status === undefined || status === 408 || (typeof status === 'number' && status >= 500))
+}
 
 function definite(e: unknown): boolean {
   const x = (e ?? {}) as { reason?: unknown; code?: unknown }
@@ -230,26 +242,40 @@ async function send(current: { requestId: string; amount: string }, session: num
     return hosted.settleConvert(current.requestId)
   }
   let res
-  try {
-    res = await marketApi.convert(current.amount, current.requestId)
-  } catch (e) {
-    if (hosted.session() !== session) return
-    const key = marketErrorKey(e)
-    if (definite(e)) {
-      // Decided: nothing was converted under this id, or (conflict) it was already used — never reuse it.
-      await settle()
-      amount.value = ''
-      error.value = te(key) ? t(key) : t('market.errors.generic')
-    } else {
+  // One automatic replay of the same request when the first answer may hide a committed transfer.
+  let replays = 1
+  for (;;) {
+    try {
+      res = await marketApi.convert(current.amount, current.requestId)
+      break
+    } catch (e) {
+      if (hosted.session() !== session) return
+      const key = marketErrorKey(e)
+      if (definite(e)) {
+        // Decided: nothing was converted under this id, or (conflict) it was already used — never reuse it.
+        await settle()
+        amount.value = ''
+        error.value = te(key) ? t(key) : t('market.errors.generic')
+        return
+      }
+      if (replays > 0 && maybeCommitted(e)) {
+        // It may have gone through: say so, have every figure read again, and ask the server with the same id.
+        replays--
+        error.value = t('common.outcomeChecking')
+        hosted.noteConvertUnknown()
+        continue
+      }
       error.value = t('earnings.unconfirmed')
+      if (maybeCommitted(e)) hosted.noteConvertUnknown()
+      return
     }
-    return
   }
   if (hosted.session() !== session) return
   const cleaned = await settle()
   // Signed out or switched user while waiting for the lock: nothing for the old user.
   if (hosted.session() !== session) return
   open.value = false
+  error.value = ''
   app.notify('ok', t('earnings.converted', { amount: usdExact(res.amount) }) + (cleaned ? '' : t('earnings.notCleaned')))
   // The balance shown everywhere (also when this page was left meanwhile).
   auth.refreshUser().catch(() => undefined)
@@ -269,6 +295,14 @@ async function clearUnreadable(): Promise<void> {
 // the ledger if it is open (a closed one is read when it opens).
 watch(
   () => hosted.settledSeq,
+  () => {
+    if (detailsOpen.value) void reloadEntries()
+  }
+)
+
+// A transfer answered with an unknown outcome: the ledger may already hold it.
+watch(
+  () => hosted.convertCheckSeq,
   () => {
     if (detailsOpen.value) void reloadEntries()
   }
@@ -475,7 +509,7 @@ onMounted(() => {
                 <td class="num whitespace-nowrap text-ink-2" :title="dateTime(r.created_at, intlLocale())">{{ when(r.created_at) }}</td>
                 <td class="whitespace-nowrap">
                   {{ kindLabel(r.kind) }}
-                  <span v-if="r.ask_rate" class="num block text-xs text-ink-3" data-testid="earnings-ask-rate">{{ t('earnings.askRate', { ask: priceText(r.ask_rate) }) }}</span>
+                  <span v-if="r.ask_rate" class="num block text-xs text-ink-3" data-testid="earnings-ask-rate">{{ t('earnings.askRate', { ask: t('market.askTimes', { pct: askPercent(r.ask_rate) }) }) }}</span>
                 </td>
                 <td class="hidden max-w-[14rem] truncate whitespace-nowrap text-ink-2 sm:table-cell" data-testid="earnings-row-account">{{ r.account_id != null ? accountName(r.account_id) : '—' }}</td>
                 <td class="hidden max-w-[12rem] truncate font-mono text-xs leading-5 sm:table-cell" :title="r.model ?? ''">{{ r.model || '—' }}</td>

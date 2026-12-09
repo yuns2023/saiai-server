@@ -22,9 +22,15 @@
  * that carries the owner's own proxy is activated right after submission:
  * the answer is kept as a receipt (activated / waiting for review / another
  * state / not confirmed yet, with a refresh) until the next link.
+ *
+ * A submission that got no answer (network, timeout, a 5xx without a code) may have been stored and even
+ * activated. The form says 「结果未知，正在核对…」 while my applications are read again, then shows what the list
+ * says: the new application (by name, plan and time) becomes the receipt; without it the form says it is not in
+ * the list yet and offers 刷新状态 (never "failed": the request may still be running). It is never sent again.
  */
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { serverNow } from '@/api/client'
 import { hostedApi, type HostedApplication, type PlanKind, type SelfOnboardAuthUrl, type SelfOnboardConfig } from '@/api'
 import { PLAN_KINDS, planKindName } from '@/lib/hosted'
 import { useHostedStore } from '@/stores/hosted'
@@ -118,6 +124,7 @@ async function generate(): Promise<void> {
   newLinkNeeded.value = false
   receipt.value = null
   uncertain.value = false
+  check.value = null
   // The old link is replaced either way; its code must not be reused.
   dropLink()
   code.value = ''
@@ -169,6 +176,43 @@ const receipt = ref<HostedApplication | null>(null)
 let receiptSeq = 0
 /** The request failed without proving that nothing was stored (network, timeout, 5xx without a code). */
 const uncertain = ref(false)
+/**
+ * The check after an unknown outcome: what was sent (name, plan, when), the applications already known before it, and
+ * the read generation it waits for (a list read issued at or after `seq`). checking → found (the receipt), absent or
+ * failed (the read did not answer).
+ */
+const check = ref<{ seq: number; name: string; kind: string; sentAt: number; known: Set<number>; state: 'checking' | 'absent' | 'failed' } | null>(null)
+/** The new application in a list read after the check started; null when it is not there. */
+function findSubmitted(c: NonNullable<typeof check.value>): HostedApplication | null {
+  // Two minutes of slack for the clocks; an application known before the submission never counts.
+  return hosted.applications.find((a) => !c.known.has(a.id) && a.display_name === c.name && (a.plan_kind ?? '') === c.kind && Date.parse(a.created_at) >= c.sentAt - 120_000) ?? null
+}
+watch(
+  () => [hosted.appsReadSeq, hosted.appsFailedSeq] as const,
+  ([readSeq, failedSeq]) => {
+    const c = check.value
+    if (!c || !uncertain.value) return
+    // Any list read issued after the check started decides (also a later one, after "not in the list yet").
+    if (readSeq >= c.seq) {
+      const found = findSubmitted(c)
+      if (found) {
+        check.value = null
+        uncertain.value = false
+        accept(found)
+      } else c.state = 'absent'
+    } else if (failedSeq >= c.seq && c.state === 'checking') c.state = 'failed'
+  }
+)
+/** 刷新状态 while the outcome is unknown: the page reads the list again, and the check waits for that read. */
+function refreshStatus(): void {
+  if (check.value && uncertain.value) {
+    // Only a read issued from now on answers this check (an older one could not see a late write).
+    hosted.noteApplicationsChanged()
+    check.value.seq = hosted.applicationsSeq()
+    check.value.state = 'checking'
+  }
+  emit('refresh')
+}
 const done = computed(() => receipt.value !== null || uncertain.value)
 /** The receipt as my applications now say (only a list read that started after the answer counts). */
 const receiptNow = computed<HostedApplication | null>(() => {
@@ -184,7 +228,11 @@ const receiptUnknown = computed(() => (receiptNow.value ? receiptNow.value.resul
 /** What the receipt says: activated, waiting for review, another final state, or not confirmed yet. */
 const receiptText = computed(() => {
   const r = receiptNow.value
-  if (!r) return uncertain.value ? t('onboard.receiptUncertain') : ''
+  if (!r) {
+    if (!uncertain.value) return ''
+    const state = check.value?.state
+    return state === 'checking' ? t('common.outcomeChecking') : state === 'absent' ? t('onboard.receiptAbsent') : t('onboard.receiptUncertain')
+  }
   if (r.result_pending) return t('onboard.receiptUnknown', { id: r.id })
   if (r.status === 'approved') return t('onboard.receiptApproved')
   if (r.status === 'pending') return t('onboard.submitted')
@@ -222,11 +270,29 @@ function noAnswer(e: unknown): boolean {
   return status === 0 || (typeof status === 'number' && status >= 500)
 }
 
+/** A stored application (the answer, or found by the check after an unknown outcome): the receipt, the form starts over. */
+function accept(app: HostedApplication): void {
+  dropLink()
+  displayName.value = ''
+  planKind.value = ''
+  Object.assign(proxy, emptyProxy())
+  tried.value = false
+  receipt.value = app
+  // The next account starts over, risk acknowledgement included (a failed attempt keeps it).
+  riskAccepted.value = false
+  acknowledged.value = false
+  newLinkNeeded.value = false
+  emit('submitted', app)
+  // After the page noted the answer: reads issued from here on may update the receipt.
+  receiptSeq = hosted.applicationsSeq()
+}
+
 async function submit(): Promise<void> {
   if (!acknowledged.value || submitting.value || linking.value || pendingFull.value) return
   tried.value = true
   receipt.value = null
   uncertain.value = false
+  check.value = null
   if (!linkLive.value || hasProblems.value || !link.value || !planKind.value) return
   // A snapshot of this submission: nothing typed while it is out changes what is sent.
   const body = {
@@ -242,6 +308,9 @@ async function submit(): Promise<void> {
   error.value = ''
   correlationId.value = ''
   newLinkNeeded.value = false
+  // What the check after an unknown outcome looks for: applications known now are not this one.
+  const known = new Set(hosted.applications.map((a) => a.id))
+  const sentAt = serverNow()
   try {
     const app = await hostedApi.submitApplication(body)
     // Every answer moves the read generation: a list read sent before it cannot replace the receipt.
@@ -250,27 +319,18 @@ async function submit(): Promise<void> {
       outcomeMayHaveChanged()
       return
     }
-    dropLink()
-    displayName.value = ''
-    planKind.value = ''
-    Object.assign(proxy, emptyProxy())
-    tried.value = false
-    receipt.value = app
-    // The next account starts over, risk acknowledgement included (a failed attempt keeps it).
-    riskAccepted.value = false
-    acknowledged.value = false
-    emit('submitted', app)
-    // After the page noted the answer: reads issued from here on may update the receipt.
-    receiptSeq = hosted.applicationsSeq()
+    accept(app)
   } catch (e) {
-    if (uncertainFailure(e)) {
-      hosted.noteApplicationsChanged()
-      outcomeMayHaveChanged()
+    if (uncertainFailure(e)) hosted.noteApplicationsChanged()
+    // Maybe stored (and even approved): say so instead of only an error; a list read issued from here decides.
+    if (alive && noAnswer(e)) {
+      uncertain.value = true
+      check.value = { seq: hosted.applicationsSeq(), name: body.display_name, kind: body.plan_kind, sentAt, known, state: 'checking' }
     }
+    if (uncertainFailure(e)) outcomeMayHaveChanged()
     if (!alive) return
-    // Maybe stored (and even approved): say so instead of only an error; the list decides.
-    if (noAnswer(e)) uncertain.value = true
-    else error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
+    // No answer: the receipt line says what the check finds.
+    if (!noAnswer(e)) error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
     correlationId.value = onboardCorrelationId(e)
     // The server counted more pending applications than the page knew: refresh the list (and the limit state).
     if (onboardErrorCode(e) === 'SELF_ONBOARD_PENDING_LIMIT') emit('pendingLimit')
@@ -305,7 +365,7 @@ onUnmounted(() => {
       <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ t('onboard.riskBody') }}</p>
       <p v-if="done" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
         {{ receiptText }} {{ t('onboard.riskAgain') }}
-        <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
+        <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="refreshStatus">{{ t('onboard.refreshStatus') }}</button>
         <template v-if="receiptApproved">
           <button type="button" class="btn btn-line btn-sm" :disabled="goState === 'loading'" data-testid="onboard-go-accounts" @click="emit('goAccounts', receiptNow?.account_id ?? null)">{{ goState === 'failed' ? t('common.retry') : t('onboard.goAccounts') }}</button>
           <span v-if="goState === 'loading'" class="text-xs text-ink-3" data-testid="onboard-go-loading">{{ t('onboard.goAccountsLoading') }}</span>
@@ -505,7 +565,7 @@ onUnmounted(() => {
         </p>
         <p v-else-if="done" class="mt-3 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
           {{ receiptText }}<template v-if="uncertain && newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
-          <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="emit('refresh')">{{ t('onboard.refreshStatus') }}</button>
+          <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="refreshStatus">{{ t('onboard.refreshStatus') }}</button>
         </p>
       </div>
     </form>

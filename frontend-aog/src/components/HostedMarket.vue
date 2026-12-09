@@ -9,13 +9,13 @@
  * particular to this account. The upstream 5h / 7d usage is on the account card already.
  * A card whose account cannot take requests (needs attention, paused, stopping: `blocked`, said by the card
  * itself) shows no price form and no 共享 switch in self-use; a shared one can still go back to 自用.
- * Free pricing (自由价): sharing into an ask tier needs my sell price (checked
- * here against the tier's range and grid; the server decides); while listed
- * there the card shows the current price, my share at the current cut ("—"
- * when the server does not say), its allowed range and the 同档报价排名 of
- * that price, and offers 改价 (not a 共享 / 自用 switch, but
- * limited by its own minimum interval; the dialog reads the listing first so
- * its rank is current).
+ * Sharing opens one dialog that holds the whole decision: the tier (when the 套餐 has several), the sell price of
+ * an ask tier (a multiplier, with its live 「= 官方价的 N%」, what it pays me per $1, the range and step, my current
+ * share and the model multipliers of the tier). The dialog may open whenever the server allows sharing (can_list);
+ * its confirm is on only with a chosen tier and a valid price, and what it sends is the tier and price frozen at
+ * that click. While listed at my own price the card shows the price and its rank and offers 改价 (not a 共享 / 自用
+ * switch, but limited by its own minimum interval; the dialog reads the listing first so its rank is current, and
+ * shows the same price lines plus the rank with its caveat).
  * The parent owns the view; this component sends the switch and hands the
  * server's answer back (`updated`), or asks for a fresh read (`reload`).
  * After an accepted change the hosted-account list is read again, so pages
@@ -27,8 +27,9 @@ import { marketApi, type MarketTierOption, type OwnerMarketUpdate, type OwnerMar
 import CommunityLink from '@/components/CommunityLink.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
-import { rate, whenWithRelative } from '@/lib/format'
+import { whenWithRelative } from '@/lib/format'
 import { ownerPerDollar, sellPlanName, sharePercent } from '@/lib/hosted'
+import { modelRateItems } from '@/lib/modelRates'
 import { useAdminContact } from '@/lib/contact'
 import {
   askPercent,
@@ -42,6 +43,8 @@ import {
   isAskTier,
   isCooldownError,
   isTierRequiredError,
+  listPercent,
+  listPercentTimes,
   marketClosed,
   marketErrorKey,
   pickableTiers,
@@ -76,6 +79,8 @@ const props = defineProps<{
   blocked?: boolean
   /** The card's type line already names the 套餐 the listing sells under. */
   planShown?: boolean
+  /** The account's name as the card titles it; the confirmations name it. */
+  name?: string
 }>()
 const emit = defineEmits<{ reload: [] }>()
 const hosted = useHostedStore()
@@ -151,11 +156,13 @@ const freeOpen = computed(() => props.view.free_pricing_enabled === true)
 const cooldown = computed(() => props.view.cooldown_hours)
 /** "80%" of what buyers pay at the current cut; '' when the server does not say (older servers). */
 const sharePct = computed(() => sharePercent(props.view.owner_share_rate))
-/** "$0.032" per $1 of standard usage at this sell price and the current cut; '' when either is unknown. */
+/** "$0.032" per $1 of official-price usage at this sell price and the current cut; "—" when either is unknown or the price is invalid. */
 function perDollar(ask: string | null | undefined): string {
   const v = ownerPerDollar(ask, props.view.owner_share_rate)
-  return v ? `$${v}` : ''
+  return v ? `$${v}` : '—'
 }
+/** The name in the confirmation titles: the card's title, else 托管号 #id. */
+const accountName = computed(() => props.name || t('hosted.accountRef', { id: props.view.account_id }))
 
 /**
  * The server asked for an explicit tier (MARKET_TIER_REQUIRED): the picker shows even if one tier is
@@ -167,11 +174,15 @@ const needsPick = computed(() => state.value === 'selfUse' && (tiers.value.lengt
 const choice = ref<number | null>(null)
 const confirming = ref<Direction | null>(null)
 /**
- * What the owner confirms: the body built when the dialog opened, the listing version it was built
- * from and the tier (id + rate) shown. If the view changes meanwhile (new version, tier swapped or
- * repriced, permission lost), nothing is sent.
+ * The open confirmation: the listing version it opened on, the tiers as they were then (id, pricing, range, rate)
+ * and, for 切回自用, the body. If the view changes meanwhile (new version, a tier swapped or repriced, permission
+ * lost), nothing is sent.
  */
-let asked: { version: number; body: OwnerMarketUpdate; tier: { id: number; rate: number; pricing: string; range: string } | null } | null = null
+let asked: { version: number; tiers: string; body: OwnerMarketUpdate | null } | null = null
+/** The tiers of the view, as one comparable text. */
+function tiersKey(): string {
+  return tiers.value.map((x) => `${tierKey(x)}:${x.rate_multiplier}:${x.available}:${x.admin_member}`).join('|')
+}
 /** This card's own switch is in flight (the dialog then stays open; Esc does not hide it). */
 const sending = ref(false)
 const error = ref('')
@@ -204,21 +215,28 @@ const askInput = ref('')
 /** Show the problem of the typed price (after typing, or a share attempt). */
 const askTouched = ref(false)
 
-/** The range next to a price input: multiples and the step, as the owner types them. */
+/** The range under a price input: multiples and the step, as the owner types them. */
 function rangeText(r: AskRange | null): string {
   return r ? t('market.askRange', { min: priceText(r.min), max: priceText(r.max), step: priceText(r.step) }) : t('market.askRangeUnknown')
 }
 
+/** Too many decimals is off the grid too (the step is at most 4 places): one text says how to fix both. */
 function askProblemText(problem: AskProblem, r: AskRange | null): string {
-  if (problem === 'range' || problem === 'grid') return t(`market.ask_${problem}`, { range: rangeText(r) })
+  if (problem === 'range' || problem === 'grid' || problem === 'decimals') return t(`market.ask_${problem === 'decimals' ? 'grid' : problem}`, { range: rangeText(r) })
   return t(`market.ask_${problem}`)
 }
 
-const canShare = computed(
+/**
+ * The share dialog may open: the account is in self-use, the server allows sharing now and some tier can take the
+ * listing (the dialog then asks for the tier and the price; with no tier left there is nothing it could send).
+ */
+const canShare = computed(() => state.value === 'selfUse' && props.view.can_list && !blockedSelf.value && pickable.value.length > 0)
+/** The share dialog may be confirmed: a tier that can be picked and, for an ask tier, a valid price while free pricing is open. */
+const canSubmitShare = computed(
   () =>
-    props.view.can_list &&
-    !blockedSelf.value &&
-    (!needsPick.value || (choice.value != null && pickable.value.some((x) => x.group_id === choice.value))) &&
+    canShare.value &&
+    !!sellTier.value &&
+    pickable.value.some((x) => x.group_id === sellTier.value?.group_id) &&
     (!sellIsAsk.value || (freeOpen.value && sellAskCheck.value !== null && 'ask' in sellAskCheck.value))
 )
 /** 切回自用 depends on can_unlist alone (never on next_switch_at or the reasons). */
@@ -250,11 +268,40 @@ const sellAskError = computed(() => {
   if (!c || !('problem' in c) || !askTouched.value) return ''
   return askProblemText(c.problem, sellRange.value)
 })
-/** What the typed sell price would pay me per $1 of standard usage (only for a valid price). */
-const sellPerDollar = computed(() => {
+/** The typed sell price, normalised, when it is valid for the picked tier; null otherwise. */
+const sellAsk = computed(() => {
   const c = sellAskCheck.value
-  return c && 'ask' in c ? perDollar(c.ask) : ''
+  return c && 'ask' in c ? c.ask : null
 })
+/** 「= 官方价的 14%」 next to the field: the typed number read as a percent, "—" until it reads as a price. */
+function typedPercent(input: string): string {
+  const c = checkAsk(input, null)
+  return 'ask' in c ? (listPercent(c.ask) ?? '—') : '—'
+}
+
+/* ---------- Model multipliers of a tier (the Fable note) ---------- */
+
+/**
+ * The tier's per-model multipliers as lines ("Fable 按 2.5 倍计（例：14% → 35%）", the example from `price` when it is
+ * valid): [] when the tier's group has none; null when they are unknown (not read, the read failed, the group is not
+ * among mine, an older server): the dialog then says in general words that some models count more.
+ */
+function modelLines(groupId: number | null | undefined, price: string | null): string[] | null {
+  const all = hosted.groupModelRates
+  if (groupId == null || all === null) return null
+  const map = all[groupId]
+  if (map === undefined) return null
+  const from = price ? listPercent(price) : null
+  return modelRateItems(map).map((i) => {
+    const to = from && i.rate > 0 ? listPercentTimes(price, i.num) : null
+    return t('keys.modelRate', { name: i.label, rate: i.num }) + (from && to ? t('keys.modelRateExample', { from, to }) : '')
+  })
+}
+/** The price a fixed tier sells at (its rate as a decimal string), for the multiplier example. */
+function fixedPrice(tier: MarketTierOption | null): string | null {
+  return tier && !isAskTier(tier) && Number.isFinite(tier.rate_multiplier) && tier.rate_multiplier > 0 ? tier.rate_multiplier.toFixed(4) : null
+}
+const shareModelLines = computed(() => modelLines(sellTier.value?.group_id, sellIsAsk.value ? sellAsk.value : fixedPrice(sellTier.value)))
 
 /* ---------- While listed in an ask tier: current price and 改价 ---------- */
 
@@ -303,11 +350,14 @@ const newAsk = ref('')
 const repriceError = ref('')
 /** The price change being confirmed: the listing version, tier and range it was opened for. */
 let repriceAsked: { version: number; tier: string } | null = null
-/** What the typed new price would pay me per $1 of standard usage (only for a price the confirm would accept). */
-const newPerDollar = computed(() => {
+/** The typed new price, normalised, when the confirm would accept it; null otherwise. */
+const newAskValid = computed(() => {
   const c = checkAsk(newAsk.value, currentRange.value)
-  return 'ask' in c ? perDollar(c.ask) : ''
+  return 'ask' in c ? c.ask : null
 })
+/** What the typed new price would pay me per $1 of official-price usage ("—" until it is valid). */
+const newPerDollar = computed(() => perDollar(newAskValid.value))
+const repriceModelLines = computed(() => modelLines(props.view.selected_group_id, newAskValid.value))
 
 function tierKey(tier: MarketTierOption | null): string {
   return JSON.stringify(tier ? { id: tier.group_id, pricing: tier.pricing ?? 'fixed', min: tier.ask_min ?? null, max: tier.ask_max ?? null, step: tier.ask_step ?? null } : null)
@@ -339,6 +389,7 @@ async function openReprice(): Promise<void> {
   }
   if (!adopted || hosted.session() !== session || !mounted || busy.value || !canReprice.value) return
   repriceAsked = { version: props.view.version, tier: tierKey(currentTier.value) }
+  hosted.ensureGroupModelRates()
   const current = checkAsk(props.view.ask_rate ?? '', null)
   newAsk.value = 'ask' in current ? current.ask : ''
   repriceError.value = ''
@@ -499,24 +550,38 @@ watch(
   }
 )
 
+/** Why a tier cannot take a listing now ('' when it can): gone, an admin binding, or own price while free pricing is closed. */
+function tierProblem(tier: MarketTierOption): string {
+  if (!tier.available) return t('market.tierGone')
+  if (tier.admin_member) return t('market.tierAdminMember')
+  if (isAskTier(tier) && !freeOpen.value) return t('market.freePricingClosed')
+  return ''
+}
+
+/** The model-multiplier note of a price dialog: the tier's lines, nothing when it has none, general words when unknown. */
+function modelNote(lines: string[] | null): string {
+  if (lines === null) return t('market.modelRateUnknown')
+  return lines.length ? t('market.modelRates', { list: lines.join(' · ') }) : ''
+}
+
 /** A tier the owner cannot pick: gone, an admin binding, or an ask tier while free pricing is closed. */
 function unpickable(tier: MarketTierOption): boolean {
   return !pickable.value.some((x) => x.group_id === tier.group_id)
 }
 
-/** A tier's price: 「固定价 ×1.6」 or 「自由价（区间 0.20–0.60，步长 0.05）」. */
+/** A tier's price: 「固定价：官方价的 160%」, or for an ask tier the range the owner fills in (「可填 0.20–0.60，每档 0.05」). */
 function pricingText(tier: MarketTierOption): string {
-  if (!isAskTier(tier)) return t('market.fixedPrice', { rate: rate(tier.rate_multiplier) })
-  const r = tierAskRange(tier)
-  return r ? t('market.askPrice', { range: rangeText(r) }) : t('market.askPriceNoRange')
+  if (!isAskTier(tier)) return t('market.fixedPrice', { pct: ratePercent(tier.rate_multiplier) ?? '—' })
+  return rangeText(tierAskRange(tier))
 }
 
-/** 「T2-Max · 官方价的 160%」 for a fixed tier (its rate is the price, said like every other price on the page). */
+/** 「T2-Max · 官方价的 160%」 for a fixed tier (its rate is the price, said like every other price on the page); an ask tier by its name. */
 function tierName(id: number | null): string {
   const tier = tiers.value.find((x) => x.group_id === id)
   // Gone from the plan: its price is unknown here (or my own, when the server still sends it), never left unsaid.
   if (!tier) return id != null ? `#${id} · ${t('market.askTimes', { pct: sharedPricePercent(props.view) })}` : '—'
-  return isAskTier(tier) ? `${tier.name} · ${t('market.askShort')}` : `${tier.name} · ${t('market.askTimes', { pct: ratePercent(tier.rate_multiplier) ?? '—' })}`
+  // An own-price tier: its name only (my price is on the line below).
+  return isAskTier(tier) ? tier.name : `${tier.name} · ${t('market.askTimes', { pct: ratePercent(tier.rate_multiplier) ?? '—' })}`
 }
 
 const confirmBody = computed(() => {
@@ -529,39 +594,32 @@ const repriceBody = computed(() => (cooldown.value > 0 ? t('market.repriceBody',
 /** 同档报价排名 of the current price, when the server reports one (listed at a free price) and it is not stale. */
 const rankShown = computed(() => listedAsk.value && !props.rankStale && props.view.ask_rank != null && props.view.ask_rank_total != null)
 
-function tierLabel(tier: MarketTierOption): string {
-  return `${tier.name} · ${pricingText(tier)}`
-}
-
+/** What a switch sends, from the dialog as it is now (share: the picked tier and the typed price). */
 function buildBody(direction: Direction): OwnerMarketUpdate {
   if (direction === 'self') return { listed: false }
   // An ask tier always names its group and carries the sell price.
-  const c = sellAskCheck.value
-  if (sellIsAsk.value && sellTier.value) return c && 'ask' in c ? { listed: true, group_id: sellTier.value.group_id, ask_rate: c.ask } : { listed: true, group_id: sellTier.value.group_id }
+  if (sellIsAsk.value && sellTier.value) return sellAsk.value ? { listed: true, group_id: sellTier.value.group_id, ask_rate: sellAsk.value } : { listed: true, group_id: sellTier.value.group_id }
   return needsPick.value && choice.value != null ? { listed: true, group_id: choice.value } : { listed: true }
 }
 
 /** The switch is still allowed by the view on screen (the dialog may have stayed open across a re-read). */
 function stillAllowed(direction: Direction): boolean {
-  return direction === 'self' ? state.value === 'shared' && canSelfUse.value : state.value === 'selfUse' && canShare.value
+  return direction === 'self' ? state.value === 'shared' && canSelfUse.value : canShare.value
 }
 
-function shownTier(direction: Direction): { id: number; rate: number; pricing: string; range: string } | null {
-  const tier = direction === 'share' ? sellTier.value : null
-  return tier ? { id: tier.group_id, rate: tier.rate_multiplier, pricing: tier.pricing ?? 'fixed', range: tierKey(tier) } : null
-}
-
-/** The tier and sell price named in the open confirmation (as they were when the dialog opened). */
-const confirmTier = ref('')
-const confirmAsk = ref('')
-
+/**
+ * Opens a confirmation. 切回自用: what it sends is fixed now. 共享: the dialog holds the tier and the price; it
+ * remembers only the listing version it opened on (a write elsewhere meanwhile closes it at confirm).
+ */
 function ask(direction: Direction): void {
-  if (direction === 'share' && sellIsAsk.value) askTouched.value = true
   if (busy.value || !stillAllowed(direction)) return
-  const body = buildBody(direction)
-  asked = { version: props.view.version, body, tier: shownTier(direction) }
-  confirmTier.value = direction === 'share' && sellTier.value ? tierLabel(sellTier.value) : ''
-  confirmAsk.value = body.listed && body.ask_rate ? askPercent(body.ask_rate) : ''
+  asked = { version: props.view.version, tiers: tiersKey(), body: direction === 'self' ? buildBody('self') : null }
+  if (direction === 'share') {
+    askInput.value = ''
+    askTouched.value = false
+    hosted.ensureGroupModelRates()
+  }
+  error.value = ''
   confirming.value = direction
 }
 
@@ -571,15 +629,22 @@ function cancelConfirm(): void {
   asked = null
 }
 
+/**
+ * Confirms the open switch. Sharing freezes the tier and price on screen at this click (the snapshot) and sends
+ * exactly that; the fields are off while it is out. Nothing is sent when the listing changed since the dialog
+ * opened, or (sharing) when the dialog does not hold a valid choice.
+ */
 async function confirmSwitch(): Promise<void> {
   const direction = confirming.value
   const pending = asked
-  if (!direction || !pending) return
-  // The listing changed while the dialog was open: what was confirmed may no longer be what would be sent.
-  const tierNow = shownTier(direction)
-  const tierChanged = JSON.stringify(tierNow) !== JSON.stringify(pending.tier)
-  const now = buildBody(direction)
-  if (tierChanged || props.view.version !== pending.version || !stillAllowed(direction) || JSON.stringify(now) !== JSON.stringify(pending.body)) {
+  if (!direction || !pending || sending.value) return
+  if (direction === 'share' && !canSubmitShare.value) {
+    askTouched.value = true
+    return
+  }
+  const snapshot = direction === 'share' ? buildBody('share') : pending.body
+  const tierChanged = direction === 'share' && tiersKey() !== pending.tiers
+  if (!snapshot || tierChanged || props.view.version !== pending.version || !stillAllowed(direction)) {
     confirming.value = null
     asked = null
     error.value = t(tierChanged ? 'market.tierChangedReconfirm' : 'market.changedReconfirm')
@@ -588,7 +653,7 @@ async function confirmSwitch(): Promise<void> {
   }
   sending.value = true
   try {
-    await send(direction, pending.body)
+    await send(direction, snapshot)
   } finally {
     sending.value = false
     confirming.value = null
@@ -671,26 +736,9 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
 
 <template>
   <div class="mt-3 border-y border-rule-soft py-3" :data-testid="`market-${view.account_id}`">
-    <!-- 自用 | 共享: the pressed side is the current state; the other side is the switch (confirmed first) -->
+    <!-- 自用 | 共享: the pressed side is the current state; the other side opens its confirmation -->
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
       <h4 :id="`market-title-${view.account_id}`" class="text-sm font-semibold">{{ t('market.sectionTitle') }}</h4>
-      <!-- Sharing at my own price: the price comes first (also in the tab order), then 共享 -->
-      <label v-if="state === 'selfUse' && sellIsAsk && freeOpen && !blockedSelf" class="flex items-center gap-2">
-        <span class="text-sm text-ink-2">{{ t('market.askLabel') }}</span>
-        <input
-          v-model="askInput"
-          type="text"
-          inputmode="decimal"
-          autocomplete="off"
-          class="field num h-9 w-24"
-          :aria-invalid="sellAskError ? 'true' : undefined"
-          :aria-describedby="`market-ask-hint-${view.account_id}`"
-          :disabled="busy"
-          data-testid="market-ask-input"
-          @input="askTouched = true"
-        />
-        <span class="text-xs text-ink-3" data-testid="market-ask-unit">{{ t('market.askUnit') }}</span>
-      </label>
       <span v-if="state === 'notGranted'" class="tag tag-off" data-testid="market-state">{{ t(revoked ? 'market.state_revoked' : 'market.state_notGranted') }}</span>
       <span v-else-if="blockedSelf" class="tag tag-off" data-testid="market-state">{{ t('market.state_selfUse') }}</span>
       <div v-else role="group" :aria-labelledby="`market-title-${view.account_id}`" class="flex rounded border border-rule p-0.5" data-testid="market-mode">
@@ -738,7 +786,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
 
     <template v-else>
       <p v-if="modeHintKey" class="mt-2 text-xs text-ink-2" data-testid="market-mode-hint">{{ t(modeHintKey) }}</p>
-      <!-- Listed at my own price: the price, its range, 改价 and its rank -->
+      <!-- Listed at my own price: the price, 改价 and its rank -->
       <div v-if="listedAsk" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid="market-ask-current">
         <span class="text-ink-2">
           {{ t('market.currentAsk') }}
@@ -751,54 +799,14 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       <p v-if="rankShown" class="mt-1 text-xs text-ink-2" :title="t('market.rankHint')" data-testid="market-rank">
         {{ t('market.rank', { rank: view.ask_rank, total: view.ask_rank_total }) }}
       </p>
-      <p v-if="state === 'selfUse' && !blockedSelf && !needsPick && sellTier && (!(sellIsAsk && freeOpen) || !sellTier.available || sellTier.admin_member)" class="mt-1 text-xs text-ink-2" data-testid="market-sell-tier">
-        {{ t('market.sellTier', { tier: tierLabel(sellTier) }) }}
-        <span v-if="!sellTier.available" class="text-ink-3">· {{ t('market.tierGone') }}</span>
-        <span v-else-if="sellTier.admin_member" class="text-ink-3">· {{ t('market.tierAdminMember') }}</span>
-        <span v-else-if="sellIsAsk && !freeOpen" class="text-ink-3">· {{ t('market.freePricingClosed') }}</span>
+      <!-- Self-use whose only tier cannot take a listing now: said here, so a disabled confirm is not the first news -->
+      <p v-if="state === 'selfUse' && !blockedSelf && !needsPick && sellTier && tierProblem(sellTier)" class="mt-1 text-xs text-ink-2" data-testid="market-sell-tier">
+        {{ t('market.sellTier', { tier: sellTier.name }) }} <span class="text-ink-3">· {{ tierProblem(sellTier) }}</span>
       </p>
       <p v-if="closed" class="mt-1 text-xs text-warn" data-testid="market-closed">{{ closedCanLeave ? t('market.marketClosedShared') : t('market.marketClosed') }}</p>
       <ul v-if="reasons.length" class="mt-2 space-y-0.5 text-xs text-warn" data-testid="market-reasons">
         <li v-for="r in reasons" :key="r">· {{ r }}<CommunityLink v-if="needsAdmin(r)" kind="admin" /></li>
       </ul>
-
-      <fieldset v-if="needsPick && tiers.length && !blockedSelf" class="mt-3" :disabled="busy">
-        <legend class="label">{{ t('market.pickTier') }}</legend>
-        <div class="mt-1 flex flex-wrap gap-2" role="radiogroup" :aria-label="t('market.pickTier')">
-          <label
-            v-for="tier in tiers"
-            :key="tier.group_id"
-            class="flex cursor-pointer items-center gap-2 rounded border px-3 py-1.5 text-sm"
-            :class="[
-              choice === tier.group_id ? 'border-blue bg-blue-wash' : 'border-rule',
-              unpickable(tier) ? 'cursor-not-allowed opacity-60' : ''
-            ]"
-            :data-testid="`market-tier-${tier.group_id}`"
-          >
-            <input
-              v-model="choice"
-              type="radio"
-              :name="`market-tier-${view.account_id}`"
-              :value="tier.group_id"
-              :disabled="unpickable(tier)"
-              class="accent-[var(--blue)]"
-            />
-            <span>{{ tier.name }}</span>
-            <span class="num text-ink-2" :data-testid="`market-tier-price-${tier.group_id}`">{{ pricingText(tier) }}</span>
-            <span v-if="!tier.available" class="text-xs text-ink-3">{{ t('market.tierGone') }}</span>
-            <span v-else-if="tier.admin_member" class="text-xs text-ink-3">{{ t('market.tierAdminMember') }}</span>
-            <span v-else-if="isAskTier(tier) && !freeOpen" class="text-xs text-ink-3">{{ t('market.freePricingClosed') }}</span>
-          </label>
-        </div>
-      </fieldset>
-
-      <!-- Sharing at my own price: its range under the field, what a valid price pays me, and its problem -->
-      <div v-if="sellIsAsk && freeOpen && !blockedSelf" class="mt-1 max-w-[34rem]" data-testid="market-ask-form">
-        <p :id="`market-ask-hint-${view.account_id}`" class="mt-1 text-xs text-ink-3" data-testid="market-ask-hint">{{ rangeText(sellRange) }}</p>
-        <p v-if="sellAskError" class="mt-1 text-xs text-seal" role="alert" data-testid="market-ask-error">{{ sellAskError }}</p>
-        <p v-else-if="sellPerDollar && sharePct" class="mt-1 text-xs text-ink-2" data-testid="market-ask-per-dollar">{{ t('market.perDollar', { amount: sellPerDollar }) }}</p>
-      </div>
-      <p v-if="needsPick && view.can_list && choice == null && pickable.length > 1 && !blockedSelf" class="mt-2 text-xs text-ink-3">{{ t('market.pickFirst') }}</p>
     </template>
 
     <!--
@@ -814,56 +822,110 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
 
     <ConfirmDialog
       :open="confirming !== null"
-      :title="confirming === 'self' ? t('market.confirmSelfTitle') : t('market.confirmShareTitle')"
+      :title="confirming === 'self' ? t('market.confirmSelfTitle', { name: accountName }) : t('market.confirmShareTitle', { name: accountName })"
       :body="confirmBody"
       :confirm-label="confirming === 'self' ? t('market.backToSelf') : t('market.startShare')"
       :busy="busy"
+      :confirm-disabled="confirming === 'share' && !canSubmitShare"
       @confirm="confirmSwitch"
       @cancel="cancelConfirm"
     >
-      <p v-if="confirming === 'share' && confirmTier" class="mt-2 text-sm text-ink" data-testid="market-confirm-tier">{{ t('market.sellTier', { tier: confirmTier }) }}</p>
-      <template v-if="confirming === 'share' && confirmAsk">
-        <p class="mt-1 text-sm text-ink" data-testid="market-confirm-ask">{{ t('market.confirmAsk', { pct: confirmAsk }) }}</p>
-        <p class="mt-1 text-xs text-ink-3" data-testid="market-confirm-ask-note">{{ t('market.confirmAskNote') }}</p>
-      </template>
+      <!-- Sharing: the whole decision in one place (tier, price and what it means), confirmed as shown -->
+      <div v-if="confirming === 'share'" class="mt-4 space-y-2 text-sm" data-testid="market-share-form">
+        <fieldset v-if="needsPick && tiers.length" :disabled="busy">
+          <legend class="label">{{ t('market.pickTier') }}</legend>
+          <div class="mt-1 flex flex-col gap-2" role="radiogroup" :aria-label="t('market.pickTier')">
+            <label
+              v-for="tier in tiers"
+              :key="tier.group_id"
+              class="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 rounded border px-3 py-1.5 text-sm max-sm:min-h-11"
+              :class="[choice === tier.group_id ? 'border-blue bg-blue-wash' : 'border-rule', unpickable(tier) ? 'cursor-not-allowed opacity-60' : '']"
+              :data-testid="`market-tier-${tier.group_id}`"
+            >
+              <input v-model="choice" type="radio" :name="`market-tier-${view.account_id}`" :value="tier.group_id" :disabled="unpickable(tier)" class="accent-[var(--blue)]" />
+              <span>{{ tier.name }}</span>
+              <span class="num text-ink-2" :data-testid="`market-tier-price-${tier.group_id}`">{{ pricingText(tier) }}</span>
+              <span v-if="tierProblem(tier)" class="text-xs text-ink-3">{{ tierProblem(tier) }}</span>
+            </label>
+          </div>
+        </fieldset>
+        <p v-else-if="sellTier && !isAskTier(sellTier)" class="text-ink" data-testid="market-share-fixed">{{ t('market.fixedPrice', { pct: ratePercent(sellTier.rate_multiplier) ?? '—' }) }}</p>
+        <p v-if="!needsPick && sellTier && tierProblem(sellTier)" class="text-xs text-warn" data-testid="market-share-tier-problem">{{ tierProblem(sellTier) }}</p>
+        <p v-if="needsPick && choice == null" class="text-xs text-ink-3" data-testid="market-pick-first">{{ t('market.pickFirst') }}</p>
+
+        <form v-if="sellIsAsk && freeOpen" novalidate data-testid="market-ask-form" @submit.prevent="confirmSwitch">
+          <label class="block">
+            <span class="label">{{ t('market.askLabel') }}</span>
+            <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <input
+                v-model="askInput"
+                type="text"
+                inputmode="decimal"
+                autocomplete="off"
+                class="field num h-9 w-28 max-sm:h-11"
+                :aria-invalid="sellAskError ? 'true' : undefined"
+                :aria-describedby="`market-ask-range-${view.account_id}${sellAskError ? ` market-ask-error-${view.account_id}` : ''}`"
+                :disabled="busy"
+                data-testid="market-ask-input"
+                @input="askTouched = true"
+              />
+              <span class="text-xs text-ink-3" data-testid="market-ask-unit">{{ t('market.askUnit') }}</span>
+              <span class="num font-medium text-ink" aria-live="polite" data-testid="market-ask-percent">{{ t('market.askEquals', { pct: typedPercent(askInput) }) }}</span>
+            </span>
+          </label>
+          <p :id="`market-ask-range-${view.account_id}`" class="mt-1 text-xs text-ink-3" data-testid="market-ask-range">{{ rangeText(sellRange) }}</p>
+          <p v-if="sellAskError" :id="`market-ask-error-${view.account_id}`" class="mt-1 text-xs text-seal" role="alert" data-testid="market-ask-error">{{ sellAskError }}</p>
+        </form>
+        <template v-if="sellTier && (!sellIsAsk || freeOpen)">
+          <p class="text-ink" data-testid="market-ask-per-dollar">{{ t('market.perDollar', { amount: perDollar(sellIsAsk ? sellAsk : fixedPrice(sellTier)) }) }}</p>
+          <p class="text-xs text-ink-2" data-testid="market-share-owner-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</p>
+        </template>
+        <p v-if="modelNote(shareModelLines)" class="text-xs text-ink-2" data-testid="market-share-model-rates">{{ modelNote(shareModelLines) }}</p>
+        <p v-if="sellIsAsk && freeOpen" class="text-xs text-ink-3" data-testid="market-confirm-ask-note">{{ t('market.confirmAskNote') }}</p>
+      </div>
     </ConfirmDialog>
 
     <ConfirmDialog
       :open="repricing"
-      :title="t('market.repriceTitle')"
+      :title="t('market.repriceTitle', { name: accountName })"
       :body="repriceBody"
       :confirm-label="t('market.repriceConfirm')"
       :busy="busy || sending"
       @confirm="confirmReprice"
       @cancel="cancelReprice"
     >
-      <form class="mt-4" novalidate data-testid="market-reprice-form" @submit.prevent="confirmReprice">
-        <label class="block">
-          <span class="label">{{ t('market.askNewLabel') }}</span>
-          <input
-            v-model="newAsk"
-            type="text"
-            inputmode="decimal"
-            autocomplete="off"
-            class="field num mt-1 h-9 w-40"
-            :aria-invalid="repriceError ? 'true' : undefined"
-            :disabled="busy || sending"
-            data-testid="market-reprice-input"
-            @input="repriceError = ''"
-          />
-          <span class="ml-2 text-xs text-ink-3" data-testid="market-reprice-unit">{{ t('market.askUnit') }}</span>
-          <span class="mt-1 block text-xs text-ink-3" data-testid="market-reprice-range">{{ rangeText(currentRange) }}</span>
-        </label>
-        <p v-if="newPerDollar && sharePct" class="mt-2 text-sm text-ink" data-testid="market-reprice-per-dollar">
-          {{ t('market.perDollar', { amount: newPerDollar }) }}
-        </p>
-        <p class="mt-2 text-xs text-ink-3" data-testid="market-reprice-current">{{ t('market.currentAsk') }} {{ t('market.askTimes', { pct: askPercent(view.ask_rate) }) }}</p>
-        <p class="mt-1 text-xs text-ink-3" data-testid="market-reprice-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</p>
-        <p v-if="rankShown" class="mt-1 text-xs text-ink-3" data-testid="market-reprice-rank">
-          {{ t('market.rank', { rank: view.ask_rank, total: view.ask_rank_total }) }} · {{ t('market.rankHint') }}
-        </p>
-        <p v-if="repriceError" class="mt-2 text-sm text-seal" role="alert" data-testid="market-reprice-error">{{ repriceError }}</p>
-      </form>
+      <div class="mt-4 space-y-2 text-sm">
+        <form novalidate data-testid="market-reprice-form" @submit.prevent="confirmReprice">
+          <label class="block">
+            <span class="label">{{ t('market.askNewLabel') }}</span>
+            <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <input
+                v-model="newAsk"
+                type="text"
+                inputmode="decimal"
+                autocomplete="off"
+                class="field num h-9 w-28 max-sm:h-11"
+                :aria-invalid="repriceError ? 'true' : undefined"
+                :aria-describedby="`market-reprice-range-${view.account_id}${repriceError ? ` market-reprice-error-${view.account_id}` : ''}`"
+                :disabled="busy || sending"
+                data-testid="market-reprice-input"
+                @input="repriceError = ''"
+              />
+              <span class="text-xs text-ink-3" data-testid="market-reprice-unit">{{ t('market.askUnit') }}</span>
+              <span class="num font-medium text-ink" aria-live="polite" data-testid="market-reprice-percent">{{ t('market.askEquals', { pct: typedPercent(newAsk) }) }}</span>
+            </span>
+          </label>
+          <p :id="`market-reprice-range-${view.account_id}`" class="mt-1 text-xs text-ink-3" data-testid="market-reprice-range">{{ rangeText(currentRange) }}</p>
+          <p v-if="repriceError" :id="`market-reprice-error-${view.account_id}`" class="mt-1 text-sm text-seal" role="alert" data-testid="market-reprice-error">{{ repriceError }}</p>
+        </form>
+        <p class="text-ink" data-testid="market-reprice-per-dollar">{{ t('market.perDollar', { amount: newPerDollar }) }}</p>
+        <p class="text-xs text-ink-2" data-testid="market-reprice-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</p>
+        <div class="text-xs" data-testid="market-reprice-rank">
+          <p class="text-ink-2">{{ rankShown ? t('market.rank', { rank: view.ask_rank, total: view.ask_rank_total }) : t('market.rankUnknown', { rank: '—' }) }}</p>
+          <p class="text-ink-3" data-testid="market-reprice-rank-hint">{{ t('market.rankHint') }}</p>
+        </div>
+        <p v-if="modelNote(repriceModelLines)" class="text-xs text-ink-2" data-testid="market-reprice-model-rates">{{ modelNote(repriceModelLines) }}</p>
+      </div>
     </ConfirmDialog>
   </div>
 </template>

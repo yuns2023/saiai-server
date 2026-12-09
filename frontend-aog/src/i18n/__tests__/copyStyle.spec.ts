@@ -120,7 +120,13 @@ const REMOVED: Record<string, string> = {
   'onboard.apps.approvedNote': '(the 已通过 tag says it)',
   'onboard.step4': '(the 提交 button needs no step)',
   'earnings.frozenPart': '(hold state lives in the summary and the ledger)',
-  'earnings.availablePart': '(hold state lives in the summary and the ledger)'
+  'earnings.availablePart': '(hold state lives in the summary and the ledger)',
+  'market.askShort': '(the tier name says it; the price is in the share dialog)',
+  'market.askPrice': 'market.askRange',
+  'market.askPriceNoRange': 'market.askRangeUnknown',
+  'market.ask_decimals': 'market.ask_grid',
+  'market.confirmAsk': 'market.askEquals',
+  'payouts.addressUnconfirmed': 'payouts.addressCheckAbsent'
 }
 
 /**

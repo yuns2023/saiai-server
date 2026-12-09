@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { hostedApi, type HostedApplication, type OwnedAccount, type OwnerState, type SelfOnboardConfig } from '@/api'
+import { groupsApi, hostedApi, type HostedApplication, type OwnedAccount, type OwnerState, type SelfOnboardConfig } from '@/api'
 
 export interface PendingConvert {
   requestId: string
@@ -397,6 +397,8 @@ export const useHostedStore = defineStore('hosted', () => {
   const appsReadSeq = ref(0)
   /** Bumped whenever an applications read answers (either way). */
   let appsAnswers = 0
+  /** The appsSeq value of the last read that failed (a read that failed after a change of mine has a value ≥ that change). */
+  const appsFailedSeq = ref(-1)
 
   /**
    * Reads my self-onboarding applications into the store (list, loaded / failed, hasApplications). A call
@@ -431,7 +433,10 @@ export const useHostedStore = defineStore('hosted', () => {
               appsLoaded.value = true
               appsFailed.value = false
               hasApplications.value = false
-            } else appsFailed.value = true
+            } else {
+              appsFailed.value = true
+              appsFailedSeq.value = issuedSeq
+            }
           }
           throw e
         }
@@ -654,6 +659,37 @@ export const useHostedStore = defineStore('hosted', () => {
     })
   }
 
+  /**
+   * Per-model multipliers (model_rate_multipliers) of the groups I can bind, by group id: the price dialogs name a
+   * tier's multipliers (the Fable note) from its group. null: not read yet or the read failed (the dialogs then say
+   * so in general words, never "1×"); a group missing from the answer is unknown too. Read once per sign-in.
+   */
+  const groupModelRates = ref<Record<number, Record<string, number> | undefined> | null>(null)
+  let groupRatesInflight: Promise<void> | null = null
+  function ensureGroupModelRates(): void {
+    if (groupModelRates.value !== null || groupRatesInflight) return
+    const issuedIn = generation
+    groupRatesInflight = groupsApi
+      .available()
+      .then((list) => {
+        if (issuedIn !== generation) return
+        groupModelRates.value = Object.fromEntries(list.map((g) => [g.id, g.model_rate_multipliers]))
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (issuedIn === generation) groupRatesInflight = null
+      })
+  }
+
+  /**
+   * Bumped when a transfer to balance answered with an unknown outcome (5xx, network): the page reads the earnings
+   * summary again so every figure reflects what the server did, whatever it was.
+   */
+  const convertCheckSeq = ref(0)
+  function noteConvertUnknown(): void {
+    convertCheckSeq.value++
+  }
+
   function reset(): void {
     generation++
     inflight = null
@@ -690,7 +726,9 @@ export const useHostedStore = defineStore('hosted', () => {
     // Memory only: the stored submission stays for when this user signs in again.
     pendingPayout.value = null
     payoutOwner = null
+    groupModelRates.value = null
+    groupRatesInflight = null
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, noteApplicationsChanged, applicationsSeq, appsReadSeq, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, configFailed, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, noteApplicationsChanged, applicationsSeq, appsReadSeq, appsFailedSeq, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, configFailed, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, groupModelRates, ensureGroupModelRates, convertCheckSeq, noteConvertUnknown, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

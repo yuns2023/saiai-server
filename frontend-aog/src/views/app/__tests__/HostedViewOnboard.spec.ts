@@ -175,8 +175,11 @@ describe('HostedView self-onboarding', () => {
     await flushPromises()
     expect(hosted.cancelApplication).not.toHaveBeenCalled()
     const dialog = document.querySelector('dialog[open]') as HTMLDialogElement
-    expect(dialog.textContent).toContain('取消这个申请？')
-    const confirm = [...dialog.querySelectorAll('button')].find((b) => b.textContent?.includes('确认取消申请')) as HTMLButtonElement
+    // Named, and no two "cancel" buttons: 返回 keeps it, 取消申请 cancels it.
+    expect(dialog.querySelector('[data-testid=confirm-dialog-title]')?.textContent).toBe('取消申请「申请 1」？')
+    expect(dialog.querySelector('[data-testid=confirm-dialog-dismiss]')?.textContent).toBe('返回')
+    const confirm = dialog.querySelector('[data-testid=confirm-dialog-confirm]') as HTMLButtonElement
+    expect(confirm.textContent).toBe('取消申请')
     confirm.click()
     await flushPromises()
     expect(hosted.cancelApplication).toHaveBeenCalledWith(1)
@@ -198,7 +201,7 @@ describe('HostedView self-onboarding', () => {
     await w.get('[data-testid=app-cancel-1]').trigger('click')
     await flushPromises()
     const dialog = document.querySelector('dialog[open]') as HTMLDialogElement
-    ;([...dialog.querySelectorAll('button')].find((b) => b.textContent?.includes('确认取消申请')) as HTMLButtonElement).click()
+    ;(dialog.querySelector('[data-testid=confirm-dialog-confirm]') as HTMLButtonElement).click()
     await flushPromises()
     // Cancelled: folded away with the approved ones, still reachable.
     expect(w.find('[data-testid=app-cancel-1]').exists()).toBe(false)
@@ -260,9 +263,10 @@ describe('HostedView self-onboarding', () => {
     await flushPromises()
     expect(hosted.setOwnerState).toHaveBeenCalledTimes(2)
     const dialog = document.querySelector('dialog[open]') as HTMLDialogElement
-    expect(dialog.textContent).toContain('申请停止托管这个号？')
-    // Says it takes the account off the platform, and that it is not "stop sharing".
-    expect(dialog.textContent).toContain('从本站撤走')
+    expect(dialog.querySelector('[data-testid=confirm-dialog-title]')?.textContent).toBe('停止托管「托管号 #12」？')
+    // Leads with what cannot be undone, says it takes the account off the site, and that it is not "stop sharing".
+    expect(dialog.textContent).toContain('提交后不能撤销。')
+    expect(dialog.textContent).toContain('从本站移除')
     expect(dialog.textContent).toContain('切回自用')
     expect(dialog.textContent).toContain('不能撤销')
     hosted.setOwnerState.mockResolvedValueOnce({ id: 12, owner_paused: false, withdraw_requested: true })
@@ -302,7 +306,7 @@ describe('HostedView self-onboarding', () => {
     await w.get('[data-testid=app-cancel-1]').trigger('click')
     await flushPromises()
     const dialog = document.querySelector('dialog[open]') as HTMLDialogElement
-    ;([...dialog.querySelectorAll('button')].find((b) => b.textContent?.includes('确认取消申请')) as HTMLButtonElement).click()
+    ;(dialog.querySelector('[data-testid=confirm-dialog-confirm]') as HTMLButtonElement).click()
     await flushPromises()
     expect(w.find('[data-testid=onboard-pending-full]').exists()).toBe(false)
     expect((w.get('[data-testid=onboard-generate]').element as HTMLButtonElement).disabled).toBe(false)

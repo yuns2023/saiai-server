@@ -275,6 +275,7 @@ function earningTitle(s: HostedUsageSummary | null): string | undefined {
           :rank-stale="rankStale"
           :blocked="attention || paused || stopping"
           :plan-shown="!!sellPlanName(a.market_plan)"
+          :name="title"
           @reload="emit('reloadMarket')"
         />
         <p v-else-if="marketFailed" class="mt-4 text-sm text-seal" role="alert" :data-testid="`market-error-${a.account_id}`">

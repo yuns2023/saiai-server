@@ -23,9 +23,11 @@ const market = vi.hoisted(() => ({
   daily: vi.fn(),
   convert: vi.fn()
 }))
+// The share / 改价 dialogs read my groups for the tier's model multipliers (none here).
+const groupsMock = vi.hoisted(() => ({ available: vi.fn(async () => [] as unknown[]), rates: vi.fn(async () => ({})) }))
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
-  return { ...actual, hostedApi: hosted }
+  return { ...actual, hostedApi: hosted, groupsApi: groupsMock }
 })
 // The 提现到钱包 section reads its own endpoints; here the server has none (404), so it stays hidden.
 vi.mock('@/api/payouts', async (importOriginal) => {
@@ -207,7 +209,7 @@ describe('HostedView owner layout', () => {
       await flushPromises()
       expect(hosted.setOwnerState).toHaveBeenCalledTimes(2)
       const dialog = document.querySelector('dialog[open]') as HTMLDialogElement
-      expect(dialog.textContent).toContain('申请停止托管这个号？')
+      expect(dialog.querySelector('[data-testid=confirm-dialog-title]')?.textContent).toBe('停止托管「Max main」？')
       hosted.setOwnerState.mockResolvedValueOnce({ id: 12, owner_paused: false, withdraw_requested: true })
       ;([...dialog.querySelectorAll('button')].find((b) => b.textContent?.includes('确认停止托管')) as HTMLButtonElement).click()
       await flushPromises()
@@ -373,18 +375,23 @@ describe('HostedView owner layout', () => {
       router = await hostedRouter()
       const f = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
       await flushPromises()
-      expect(f.find('[data-testid=market-ask-per-dollar]').exists()).toBe(false)
+      // The price is set in the share dialog: before a valid price the per-$1 line says "—", never $0.
+      await f.get('[data-testid=market-share]').trigger('click')
+      expect(f.get('[data-testid=market-ask-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 —')
+      expect(f.get('[data-testid=market-share-owner-share]').text()).toBe('你得成交额的 80%（当前分成）')
       await f.get('[data-testid=market-ask-input]').setValue('0.05')
-      expect(f.get('[data-testid=market-ask-per-dollar]').text()).toBe('每 $1 标准用量你实得 $0.04')
+      expect(f.get('[data-testid=market-ask-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 $0.04')
       f.unmount()
       market.getListing.mockImplementation(() => Promise.resolve(selfUse({ owner_share_rate: null })))
       setActivePinia(createPinia())
       router = await hostedRouter()
       const g = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
       await flushPromises()
-      // Unknown share: no made-up per-$1 figure.
+      // Unknown share: no made-up per-$1 figure ("—"), and the share line says "—" too.
+      await g.get('[data-testid=market-share]').trigger('click')
       await g.get('[data-testid=market-ask-input]').setValue('0.05')
-      expect(g.find('[data-testid=market-ask-per-dollar]').exists()).toBe(false)
+      expect(g.get('[data-testid=market-ask-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 —')
+      expect(g.get('[data-testid=market-share-owner-share]').text()).toBe('你得成交额的 —（当前分成）')
       g.unmount()
 
       // Reprice dialog.
@@ -392,7 +399,7 @@ describe('HostedView owner layout', () => {
       const r = await mountView('zh')
       await r.get('[data-testid=market-ask-change]').trigger('click')
       await flushPromises()
-      expect(r.get('[data-testid=market-reprice-share]').text()).toBe('你实得 80%（按当前费率预计）')
+      expect(r.get('[data-testid=market-reprice-share]').text()).toBe('你得成交额的 80%（当前分成）')
     })
 
     it('earnings line: a recorded (unsettled) or unreadable transfer shows "—" (never the old Available)', async () => {

@@ -39,7 +39,7 @@ import HostedOnboard from '@/components/HostedOnboard.vue'
 import HostedPayouts from '@/components/HostedPayouts.vue'
 import HostedUsagePanel from '@/components/HostedUsagePanel.vue'
 import { moneyCents, moneyExact } from '@/lib/format'
-import { attentionState } from '@/lib/hosted'
+import { accountTitle, attentionState } from '@/lib/hosted'
 import { hasEarnings, isAskTier, pickableTiers, shareState, sharesOrCanShare } from '@/lib/market'
 import { onboardErrorKey } from '@/lib/selfOnboard'
 import { useAppStore } from '@/stores/app'
@@ -345,6 +345,8 @@ function transferChanged(): void {
   void loadEarnings()
 }
 watch(() => hosted.settledSeq, transferChanged)
+// A transfer answered with an unknown outcome (it is being checked or replayed): the summary is read again too.
+watch(() => hosted.convertCheckSeq, transferChanged)
 // A payout write finished (address, request or cancel; success, error or unknown), or an unconfirmed payout was
 // settled: available may have changed.
 /** changeSeq at the last payout change (-1: none): until a summary read sent after it answers, available is unknown. */
@@ -856,7 +858,7 @@ onMounted(() => {
 
     <ConfirmDialog
       :open="!!withdrawTarget"
-      :title="t('hosted.withdrawTitle')"
+      :title="withdrawTarget ? t('hosted.withdrawTitle', { name: accountTitle(withdrawTarget, t) }) : ''"
       :body="t('hosted.withdrawBody')"
       :confirm-label="t('hosted.withdrawConfirm')"
       danger
