@@ -1805,7 +1805,7 @@ func (h *OpenAIGatewayHandler) acquireResponsesUserSlot(
 		// 按现有降级语义：等待计数异常时放行后续抢槽流程
 	} else if !canWait {
 		reqLog.Info("openai.user_wait_queue_full", zap.Int("max_wait", maxWait))
-		h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Too many pending requests, please retry later")
+		h.writeUserWaitQueueFull(c)
 		return nil, false
 	}
 
@@ -2817,8 +2817,24 @@ func openAIWSUserSlotFullReason(apiKeyFull bool) string {
 // handleConcurrencyError handles concurrency-related errors with proper 429 response
 func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotType string, streamStarted bool) {
 	markOpsUserConcurrency(c, err, slotType)
-	h.handleStreamingAwareError(c, http.StatusTooManyRequests, "rate_limit_error",
-		fmt.Sprintf("Concurrency limit exceeded for %s, please retry later", concurrencyLimitSlotType(err, slotType)), streamStarted)
+	h.writeError(c, gatewayErrorEnvelope{
+		Status:     http.StatusTooManyRequests,
+		Type:       "rate_limit_error",
+		Message:    fmt.Sprintf("Concurrency limit exceeded for %s, please retry later", concurrencyLimitSlotType(err, slotType)),
+		RetryAfter: concurrencyLimitRetryAfter(err, slotType),
+	}, streamStarted)
+}
+
+// writeUserWaitQueueFull answers a request refused before any wait because
+// the user's own wait queue is full, with the same short Retry-After as a
+// full user / API key slot.
+func (h *OpenAIGatewayHandler) writeUserWaitQueueFull(c *gin.Context) {
+	h.writeError(c, gatewayErrorEnvelope{
+		Status:     http.StatusTooManyRequests,
+		Type:       "rate_limit_error",
+		Message:    "Too many pending requests, please retry later",
+		RetryAfter: concurrencyLimitRetryAfterSeconds,
+	}, false)
 }
 
 func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
