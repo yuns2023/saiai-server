@@ -137,6 +137,11 @@ func TestMarketPayoutsDecision(t *testing.T) {
 		{"/p/12/approve", `{"note":1}`, "OWNER_PAYOUT_INVALID_DECISION"},
 		{"/p/12/approve", `{"admin_id":9}`, "OWNER_PAYOUT_INVALID_DECISION"},
 		{"/p/12/approve", `not json`, "OWNER_PAYOUT_INVALID_DECISION"},
+		{"/p/12/approve", `null`, "OWNER_PAYOUT_INVALID_DECISION"},
+		{"/p/12/approve", ` null `, "OWNER_PAYOUT_INVALID_DECISION"},
+		{"/p/12/approve", `[]`, "OWNER_PAYOUT_INVALID_DECISION"},
+		{"/p/12/approve", `"note"`, "OWNER_PAYOUT_INVALID_DECISION"},
+		{"/p/12/reject", `{"note":["x"]}`, "OWNER_PAYOUT_INVALID_DECISION"},
 		{"/p/12/reject", `{"note":"` + strings.Repeat("x", 501) + `"}`, "OWNER_PAYOUT_INVALID_DECISION"},
 	} {
 		w := post(c.path, c.body)

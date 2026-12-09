@@ -28,9 +28,14 @@
 -- migration 142 belong to on-chain review only; a decision never writes
 -- them, and the 'review' status stays the on-chain anomaly state.
 --
--- approval_notified_at: set once by the payer after the pending-approval
--- Telegram message was delivered (delivery is at least once: the payer
--- re-sends every pending_approval row whose marker is still NULL).
+-- notified_at: set once by the payer after the "new payout request"
+-- Telegram message of the request was delivered, whatever its status by
+-- then (a request may already be approved, cancelled or paid when the
+-- message goes out; the message says so). Delivery is at least once: the
+-- payer re-sends every request from this migration on (snapshot NOT NULL)
+-- whose marker is still NULL, so neither a payer restart, a failed send nor
+-- an out-of-order commit loses one. Setting it is the only change allowed
+-- on a final row. Older rows (snapshot NULL) are never announced.
 --
 -- Daily quota retired: requests created from now on have no quota day or
 -- state (NULL, no default) and owner_payout_daily_quota is no longer read
@@ -49,9 +54,18 @@
 -- ACCESS EXCLUSIVE lock of the ALTERs is held until this migration commits,
 -- lock_timeout bounds the wait.
 --
--- ROLLBACK CONSTRAINT: once a pending_approval row or a row without a
--- quota day exists, never roll the server or the payer back below this
--- version (an old binary cannot read such a row).
+-- ROLLBACK: once this migration has committed, deploying the previous
+-- server / payer image alone does NOT restore the previous payout service:
+-- the schema stays 145 (an old server would insert rows without the
+-- snapshot, which the guard refuses; an old payer cannot scan rows without
+-- a quota day and its quota writes are refused). Two cases:
+--   * no request was created since 145: a schema revert is possible (a new
+--     migration that restores the 141 status / quota CHECKs, open-key index,
+--     guard and commit-check functions and drops the 145 columns), then the
+--     old images;
+--   * requests exist since 145 (pending_approval or without a quota day):
+--     do not go back. Fix forward; if payouts must stop, turn the admin
+--     switch off (no new request, no signing) and stop the payer.
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
@@ -62,7 +76,7 @@ ALTER TABLE owner_payout_requests
     ADD COLUMN IF NOT EXISTS decided_by_admin_id BIGINT,
     ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS decision_note TEXT,
-    ADD COLUMN IF NOT EXISTS approval_notified_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ,
     ALTER COLUMN quota_day DROP NOT NULL,
     ALTER COLUMN quota_state DROP NOT NULL,
     ALTER COLUMN quota_state DROP DEFAULT;
@@ -107,8 +121,7 @@ ALTER TABLE owner_payout_requests
         -- without one = the owner cancelled while it waited).
         AND (status IN ('pending_approval', 'cancelled') OR approval_threshold_cents_at_create IS NULL
             OR amount_cents <= approval_threshold_cents_at_create OR approval_decision IS NOT DISTINCT FROM 'approved')
-        AND (approval_notified_at IS NULL
-            OR (approval_threshold_cents_at_create IS NOT NULL AND amount_cents > approval_threshold_cents_at_create))
+        AND (notified_at IS NULL OR approval_threshold_cents_at_create IS NOT NULL)
         -- Exactly two row shapes: an older row (quota, no snapshot) or a row
         -- from this migration on (snapshot, no quota).
         AND ((approval_threshold_cents_at_create IS NULL) = (quota_day IS NOT NULL))
@@ -132,6 +145,7 @@ DECLARE
     entry owner_earning_entries%ROWTYPE;
     dest  owner_payout_destinations%ROWTYPE;
     chain owner_payout_chain_state%ROWTYPE;
+    marked owner_payout_requests%ROWTYPE;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'owner_payout_requests rows are never deleted' USING ERRCODE = 'restrict_violation';
@@ -142,7 +156,7 @@ BEGIN
             OR NEW.approval_threshold_cents_at_create IS NULL
             OR NEW.quota_day IS NOT NULL OR NEW.quota_state IS NOT NULL OR NEW.claimed_quota_day IS NOT NULL
             OR NEW.approval_decision IS NOT NULL OR NEW.decided_by_admin_id IS NOT NULL OR NEW.decided_at IS NOT NULL
-            OR NEW.decision_note IS NOT NULL OR NEW.approval_notified_at IS NOT NULL
+            OR NEW.decision_note IS NOT NULL OR NEW.notified_at IS NOT NULL
             OR NEW.refund_entry_id IS NOT NULL OR NEW.intent_version <> 0 OR NEW.claim_version <> 0
             OR NEW.payer_address IS NOT NULL OR NEW.key_version IS NOT NULL
             OR NEW.final_tx_id IS NOT NULL OR NEW.final_evidence IS NOT NULL
@@ -179,6 +193,20 @@ BEGIN
     END IF;
 
     -- UPDATE (holds this request row)
+    -- The notification marker: set once (stamped with the database clock),
+    -- in any status, final included, and only on its own.
+    IF OLD.notified_at IS NOT NULL AND NEW.notified_at IS DISTINCT FROM OLD.notified_at THEN
+        RAISE EXCEPTION 'payout request %: the notification marker is permanent', OLD.id USING ERRCODE = 'restrict_violation';
+    END IF;
+    IF OLD.notified_at IS NULL AND NEW.notified_at IS NOT NULL THEN
+        marked := NEW;
+        marked.notified_at := NULL;
+        IF marked IS DISTINCT FROM OLD THEN
+            RAISE EXCEPTION 'payout request %: the notification marker is set on its own', OLD.id USING ERRCODE = 'check_violation';
+        END IF;
+        NEW.notified_at := clock_timestamp();
+        RETURN NEW;
+    END IF;
     IF OLD.status IN ('paid', 'refunded', 'cancelled') THEN
         RAISE EXCEPTION 'payout request % is final (%)', OLD.id, OLD.status USING ERRCODE = 'restrict_violation';
     END IF;
@@ -224,17 +252,6 @@ BEGIN
     END IF;
     IF OLD.status = 'pending_approval' AND NEW.status = 'queued' AND NEW.approval_decision IS DISTINCT FROM 'approved' THEN
         RAISE EXCEPTION 'payout request % is queued only by an approval', OLD.id USING ERRCODE = 'check_violation';
-    END IF;
-    -- Pending-approval notification marker: once, while pending, stamped.
-    IF OLD.approval_notified_at IS NOT NULL THEN
-        IF NEW.approval_notified_at IS DISTINCT FROM OLD.approval_notified_at THEN
-            RAISE EXCEPTION 'payout request %: the approval notification marker is permanent', OLD.id USING ERRCODE = 'restrict_violation';
-        END IF;
-    ELSIF NEW.approval_notified_at IS NOT NULL THEN
-        IF OLD.status <> 'pending_approval' OR NEW.status <> 'pending_approval' THEN
-            RAISE EXCEPTION 'payout request %: only a pending approval is marked notified', OLD.id USING ERRCODE = 'check_violation';
-        END IF;
-        NEW.approval_notified_at := clock_timestamp();
     END IF;
     -- A claim is a new claim (both versions advance) by an active payer key
     -- on an unpaused, unfrozen network; the chain state row is shared-locked

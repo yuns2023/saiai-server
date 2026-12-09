@@ -111,6 +111,44 @@ func TestOwnerPayoutApprovalRouting(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrOwnerPayoutInvalidAmount, "33 characters")
 	approved := approvePending(t, bigRec.ID)
 	require.Equal(t, service.OwnerPayoutStatusQueued, approved.Status)
+
+	// "all" is held to the same per-request bound as a typed amount, before
+	// anything is written: exactly 100000000 cents passes, one more cent
+	// (from the floored balance) is INVALID_AMOUNT with no ledger entry.
+	allMax := payoutOwner(t, f, "1000000.009")
+	allMaxRec, err := repo.CreatePayoutRequest(ctx, payoutInput(allMax.owner, "all"))
+	require.NoError(t, err)
+	require.Equal(t, int64(100000000), allMaxRec.AmountCents)
+	over := payoutOwner(t, f, "1000000.01")
+	_, err = repo.CreatePayoutRequest(ctx, payoutInput(over.owner, "all"))
+	require.ErrorIs(t, err, service.ErrOwnerPayoutInvalidAmount)
+	payouts, _, _ := payoutLedgerCounts(t, over.owner)
+	require.Zero(t, payouts, "no ledger entry written")
+	require.True(t, payoutBalances(t, over.owner).Available.Equal(dec(t, "1000000.01")))
+}
+
+// A stored threshold that cannot be read (written outside the admin API)
+// stops new requests before any debit; it is never replaced by a guess.
+func TestOwnerPayoutUnreadableThresholdRefusesCreate(t *testing.T) {
+	ctx := context.Background()
+	payoutDefaults(t)
+	f := newPayoutFixture(t)
+	repo := newPayoutRepo()
+	for _, bad := range []string{"abc", "", "0", "100000.01", "1.234"} {
+		setMarketSetting(t, service.SettingKeyOwnerPayoutApprovalThreshold, bad)
+		for _, amount := range []string{"0.01", "10", "250"} {
+			s := payoutOwner(t, f, "300")
+			_, err := repo.CreatePayoutRequest(ctx, payoutInput(s.owner, amount))
+			require.ErrorIs(t, err, service.ErrOwnerPayoutUnavailable, "%q %s", bad, amount)
+			payouts, _, _ := payoutLedgerCounts(t, s.owner)
+			require.Zero(t, payouts, "%q %s: no debit", bad, amount)
+		}
+	}
+	setMarketSetting(t, service.SettingKeyOwnerPayoutApprovalThreshold, "200")
+	s := payoutOwner(t, f, "300")
+	rec, err := repo.CreatePayoutRequest(ctx, payoutInput(s.owner, "250"))
+	require.NoError(t, err)
+	require.Equal(t, service.OwnerPayoutStatusPendingApproval, rec.Status)
 }
 
 // Approve / reject / owner cancel, their idempotency and conflicts, the
@@ -318,12 +356,24 @@ func TestOwnerPayoutApprovalGuards(t *testing.T) {
 		_ = tx.Rollback()
 	}
 
-	// The notification marker: once, while pending, stamped by the database.
-	require.NoError(t, exec(`UPDATE owner_payout_requests SET approval_notified_at = '2000-01-01' WHERE id = $1`, rec.ID))
+	// The notification marker: once, on its own, stamped by the database.
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET notified_at = now(), status_reason = 'x' WHERE id = $1`, rec.ID), "23514",
+		"the marker never rides along with another change")
+	require.NoError(t, exec(`UPDATE owner_payout_requests SET notified_at = '2000-01-01' WHERE id = $1`, rec.ID))
 	var stamped time.Time
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT approval_notified_at FROM owner_payout_requests WHERE id = $1`, rec.ID).Scan(&stamped))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT notified_at FROM owner_payout_requests WHERE id = $1`, rec.ID).Scan(&stamped))
 	require.True(t, stamped.After(time.Now().Add(-time.Hour)))
-	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET approval_notified_at = NULL WHERE id = $1`, rec.ID), "23001")
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET notified_at = NULL WHERE id = $1`, rec.ID), "23001")
+	// It can still be set on a final row (cancelled before the payer's scan),
+	// and only it.
+	fin := payoutOwner(t, f, "300")
+	finRec, err := newPayoutRepo().CreatePayoutRequest(ctx, payoutInput(fin.owner, "250"))
+	require.NoError(t, err)
+	_, err = newPayoutRepo().CancelPayoutRequest(ctx, fin.owner, finRec.ID)
+	require.NoError(t, err)
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET notified_at = now(), status_reason = 'x' WHERE id = $1`, finRec.ID), "23514")
+	require.NoError(t, exec(`UPDATE owner_payout_requests SET notified_at = now() WHERE id = $1`, finRec.ID))
+	requirePQCodeOf(t, exec(`UPDATE owner_payout_requests SET status_reason = 'x' WHERE id = $1`, finRec.ID), "23001", "otherwise still frozen")
 
 	// After the approval the decision is permanent.
 	approvePending(t, rec.ID)

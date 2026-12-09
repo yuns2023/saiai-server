@@ -106,7 +106,7 @@ type netState struct {
 	startHeight uint64 // Solana finalized height at the first check (0 = not read)
 	holding     bool   // Solana start-up hold: rebroadcast of stored attempts only
 	// queueResume: the queued request id the claim scan resumes after (0 =
-	// from the oldest); set when a round stopped at maxQueuedScan.
+	// from the oldest): the last candidate it skipped for its own reason.
 	queueResume int64
 	// balanceKey: the usable key of the latest round whose RPC passed the
 	// identity check (nil = none); written by the round, read by the
@@ -154,10 +154,8 @@ type Engine struct {
 	now      func() time.Time
 	started  time.Time
 
-	mu         sync.Mutex
-	lastSeenID int64
-	seenInit   bool
-	// unsentPending: pending-approval notices already logged as undelivered.
+	mu sync.Mutex
+	// unsentPending: request notices already logged as undelivered.
 	unsentPending map[int64]bool
 
 	// Test hooks (nil in production).
@@ -228,8 +226,7 @@ func (e *Engine) safeStep(ctx context.Context) {
 
 // Step runs one round: notifications, then every network.
 func (e *Engine) Step(ctx context.Context) {
-	e.notifyNew(ctx)
-	e.notifyPendingApprovals(ctx)
+	e.notifyRequests(ctx)
 	for _, ns := range e.nets {
 		if err := e.stepNetwork(ctx, ns); err != nil {
 			e.logf("payer %s: %v", ns.name, err)
@@ -239,70 +236,74 @@ func (e *Engine) Step(ctx context.Context) {
 	e.alertStuck(ctx)
 }
 
-func (e *Engine) notifyNew(ctx context.Context) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if !e.seenInit {
-		id, err := e.store.MaxRequestID(ctx)
-		if err != nil {
-			return
-		}
-		e.lastSeenID, e.seenInit = id, true
-		return
-	}
-	list, err := e.store.QueuedSince(ctx, e.lastSeenID)
-	if err != nil {
-		return
-	}
-	for _, q := range list {
-		e.lastSeenID = q.ID
-		if q.Status == StatusPendingApproval || (q.ThresholdCents >= 0 && q.AmountCents > q.ThresholdCents) {
-			// Created above its approval threshold: announced (durably) by
-			// notifyPendingApprovals, never here, whatever it is now.
-			continue
-		}
-		e.notifier.Event(ctx, NoticeQueued, q.ID, "New payout request "+RequestLine(q.ID, q.Network, q.Asset, q.AmountCents, q.Address))
-	}
-}
+// noticeBatch / noticeBudget bound one round's request notices: they are
+// sent synchronously (the marker is written only after a successful send)
+// inside the payout round, so a slow channel delays a round by at most
+// about noticeBudget plus one send; a failed or missing channel stops the
+// batch at the first one.
+const (
+	noticeBatch  = 5
+	noticeBudget = 20 * time.Second
+)
 
-// pendingNoticeBatch bounds one round's pending-approval notices (they are
-// sent inside the payout round; a failed or missing channel stops the batch
-// at the first one).
-const pendingNoticeBatch = 5
-
-// notifyPendingApprovals tells the operator about every request waiting
-// for approval whose notice was not delivered yet, and marks it delivered
-// only after the send succeeded (at least once: a crash between the send
-// and the mark repeats the message, a failed send is retried next round).
-// Without a configured sender nothing is marked: the notice goes out once a
-// channel is configured (the log line says so, once per request per
-// process).
-func (e *Engine) notifyPendingApprovals(ctx context.Context) {
+// notifyRequests announces every request created from migration 145 on,
+// once delivered (at least once: a crash between the send and the mark
+// repeats it, a failed send is retried next round). The text says what the
+// request is now, so an administrator is never asked to approve one that
+// was already decided, cancelled or paid. Without a configured sender
+// nothing is marked: the notices go out once a channel is configured (the
+// log says so once per request per process).
+func (e *Engine) notifyRequests(ctx context.Context) {
 	if !e.alive() {
 		return
 	}
-	list, err := e.store.PendingApprovalsToNotify(ctx, pendingNoticeBatch)
+	list, err := e.store.UnnotifiedRequests(ctx, noticeBatch)
 	if err != nil {
-		e.logf("payer: pending approvals read failed: %v", err)
+		e.logf("payer: unannounced requests read failed: %v", err)
 		return
 	}
+	start := e.now()
 	for _, q := range list {
-		text := fmt.Sprintf("Payout waiting for approval %s (above the %s review threshold); approve or reject it in the admin backend (提现管理)",
-			RequestLine(q.ID, q.Network, q.Asset, q.AmountCents, q.Address), FormatCents(q.ThresholdCents))
-		if err := e.notifier.Deliver(ctx, text); err != nil {
+		if e.now().Sub(start) > noticeBudget {
+			return
+		}
+		if err := e.notifier.Deliver(ctx, RequestNotice(q)); err != nil {
 			e.mu.Lock()
 			first := !e.unsentPending[q.ID]
 			e.unsentPending[q.ID] = true
 			e.mu.Unlock()
 			if first || !errors.Is(err, ErrNoSender) {
-				e.logf("payer: pending approval notice of #%d not delivered (retried next round): %v", q.ID, err)
+				e.logf("payer: notice of #%d not delivered (retried next round): %v", q.ID, err)
 			}
 			return
 		}
-		if _, err := e.store.MarkApprovalNotified(ctx, q.ID); err != nil {
-			e.logf("payer: pending approval notice of #%d sent but not recorded (it will be sent again): %v", q.ID, err)
+		if err := e.store.MarkNotified(ctx, q.ID); err != nil {
+			e.logf("payer: notice of #%d sent but not recorded (it will be sent again): %v", q.ID, err)
 			return
 		}
+	}
+}
+
+// RequestNotice is the operator message of a new request as it is now.
+func RequestNotice(q QueuedNotice) string {
+	line := "New payout request " + RequestLine(q.ID, q.Network, q.Asset, q.AmountCents, q.Address)
+	above := q.AmountCents > q.ThresholdCents
+	review := fmt.Sprintf("above the %s review threshold", FormatCents(q.ThresholdCents))
+	switch {
+	case q.Status == StatusPendingApproval:
+		return line + "; waiting for approval (" + review + "): approve or reject it in the admin backend (提现管理)"
+	case q.Decision == "rejected":
+		return line + " (" + review + "): already rejected, the amount went back to the owner"
+	case q.Decision == "approved":
+		return line + " (" + review + "): already approved, now " + q.Status
+	case above && q.Status == StatusCancelled:
+		return line + " (" + review + "): cancelled by the owner before a decision"
+	case q.Status == StatusCancelled:
+		return line + ": already cancelled by the owner"
+	case q.Status == StatusQueued:
+		return line
+	default:
+		return line + ": now " + q.Status
 	}
 }
 
@@ -816,23 +817,23 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 	// Every queued request, oldest first, page by page: one the hot wallet
 	// cannot pay yet (alerted with the gap) is skipped, never blocking the
 	// ones behind it. The first claim ends the round (one in flight per
-	// network).
-	// A round reads at most maxQueuedScan candidates; when it stops there the
-	// next round goes on from where it stopped (and starts over at the end),
-	// so every queued request is reached however long the unpayable head is.
+	// network). Progress is kept per network across rounds:
+	// ns.queueResume is the last request this scan skipped for its own
+	// reason. A round that stops early (an RPC
+	// error, a network-wide wait, a busy claim, the maxQueuedScan bound)
+	// resumes after it next time, so it retries the candidate it stopped on
+	// and never starts over at the unpayable head; at the end of the queue
+	// the next round starts from the oldest again.
 	after := ns.queueResume
-	ns.queueResume = 0
-	for scanned := 0; ; {
-		if scanned >= maxQueuedScan {
-			ns.queueResume = after
-			return nil
-		}
+	for scanned := 0; scanned < maxQueuedScan; {
 		cands, err := e.store.QueuedCandidatesAfter(ctx, ns.name, after, queuedPage)
 		if err != nil {
 			return err
 		}
 		for _, c := range cands {
-			after = c.ID
+			if scanned >= maxQueuedScan {
+				return nil
+			}
 			scanned++
 			pre, err := ns.Chain.Preflight(ctx, c, key)
 			if pre != nil {
@@ -844,6 +845,7 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 				if nr.Global {
 					return nil
 				}
+				ns.queueResume, after = c.ID, c.ID
 				continue
 			}
 			if err != nil {
@@ -868,19 +870,26 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 					if nr.Global {
 						return nil
 					}
+					ns.queueResume, after = c.ID, c.ID
 					continue
 				}
 				return err
 			}
+			// The position stays before the claimed request: if its claim is
+			// voided it is retried first next round; once paid it is no
+			// longer queued.
 			if e.hookAfterClaim != nil {
 				e.hookAfterClaim()
 			}
 			return e.signAndPersist(ctx, ns, key, req, intent)
 		}
 		if len(cands) < queuedPage {
+			// End of the queue: the next round starts from the oldest.
+			ns.queueResume = 0
 			return nil
 		}
 	}
+	return nil
 }
 
 // queuedPage / maxQueuedScan: candidates read per page, and at most per

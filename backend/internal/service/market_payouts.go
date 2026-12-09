@@ -153,6 +153,11 @@ type OwnerPayoutSettings struct {
 	// ApprovalThresholdUSD: a request strictly above it waits for an
 	// administrator. Never shown to owners.
 	ApprovalThresholdUSD decimal.Decimal `json:"approval_threshold_usd"`
+	// ThresholdUnreadable: a threshold row exists but cannot be read
+	// (written outside the admin API). New requests are refused until an
+	// administrator saves the settings again (ApprovalThresholdUSD then
+	// holds the default, for the form only); never routed by a guess.
+	ThresholdUnreadable bool `json:"-"`
 }
 
 func OwnerPayoutSettingKeys() []string {
@@ -178,13 +183,11 @@ func ParseOwnerPayoutSettings(values map[string]string) OwnerPayoutSettings {
 			*f.dst = v
 		}
 	}
-	// A threshold row that exists but cannot be read (written outside the
-	// admin API) never relaxes review: every request then waits for an
-	// administrator (and the admin form shows the value to fix). Only a
-	// missing row means the default.
+	// Only a missing threshold row means the default; one that exists but
+	// cannot be read stops new requests (see ThresholdUnreadable).
 	if raw, ok := values[SettingKeyOwnerPayoutApprovalThreshold]; ok {
 		if v, err := decimal.NewFromString(strings.TrimSpace(raw)); err != nil || !validOwnerPayoutSettingAmount(v) {
-			out.ApprovalThresholdUSD = ownerPayoutSettingFloor
+			out.ThresholdUnreadable = true
 		}
 	}
 	// A stored minimum above the threshold (written outside the admin API)
@@ -389,9 +392,9 @@ type OwnerPayoutRequest struct {
 	DecidedByAdminEmail       string     `json:"decided_by_admin_email"`
 	DecidedAt                 *time.Time `json:"decided_at"`
 	DecisionNote              *string    `json:"decision_note"`
-	// ApprovalNotifiedAt: when the payer delivered the pending-approval
-	// notice (nil = not yet, or not needed).
-	ApprovalNotifiedAt *time.Time `json:"approval_notified_at"`
+	// NotifiedAt: when the payer delivered the "new payout request" notice
+	// (nil = not yet, or a request from before migration 145).
+	NotifiedAt *time.Time `json:"notified_at"`
 	// Replayed: an idempotent repeat returned the original (create), the
 	// request was already cancelled (cancel) or the same decision was
 	// already stored (approve / reject).

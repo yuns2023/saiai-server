@@ -202,8 +202,14 @@ func (h *MarketPayoutsHandler) decide(c *gin.Context, decision string) {
 			response.ErrorFrom(c, service.ErrOwnerPayoutInvalidDecision)
 			return
 		}
-		if len(bytes.TrimSpace(raw)) > 0 {
-			dec := json.NewDecoder(bytes.NewReader(raw))
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+			// A body, when present, is one JSON object (never null, an
+			// array or a bare value).
+			if trimmed[0] != '{' {
+				response.ErrorFrom(c, service.ErrOwnerPayoutInvalidDecision)
+				return
+			}
+			dec := json.NewDecoder(bytes.NewReader(trimmed))
 			dec.DisallowUnknownFields()
 			var extra json.RawMessage
 			if dec.Decode(&body) != nil || dec.Decode(&extra) != io.EOF {

@@ -392,6 +392,11 @@ func cmdRun(ctx context.Context) error {
 		poll = d
 	}
 	notifier := payout.NewNotifier(sender, log.Printf)
+	// Alerts and events go out from a bounded queue: a slow or failing
+	// Telegram never holds up a payout round. (The durable request notices
+	// are sent and recorded by the engine itself.)
+	notifier.StartAsync(256)
+	defer notifier.Flush(30 * time.Second)
 	notifier.Alert(ctx, "started", "all", fmt.Sprintf("Payout payer started (%d networks)", len(nets)))
 	// No principal caps since 2026-12-09 (user decision): the hot wallet
 	// balance is the ceiling, and requests above the admin's approval

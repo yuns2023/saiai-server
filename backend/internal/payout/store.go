@@ -1304,7 +1304,8 @@ func (s *Store) TryLockNetwork(ctx context.Context, network string) (func(), boo
 
 // ------------------------------------------------------ notifications --
 
-// QueuedNotice is one new request for the operator channel.
+// QueuedNotice is one request to announce on the operator channel, as it
+// is now.
 type QueuedNotice struct {
 	ID          int64
 	Network     string
@@ -1312,36 +1313,29 @@ type QueuedNotice struct {
 	AmountCents int64
 	Address     string
 	Status      string
-	// ThresholdCents: the approval threshold snapshotted at create (-1 =
-	// none, a request from before approvals existed).
+	// ThresholdCents: the approval threshold snapshotted at create.
 	ThresholdCents int64
+	// Decision: the administrator's decision ("" = none).
+	Decision string
 }
 
-// MaxRequestID is the highest request id (0 when none).
-func (s *Store) MaxRequestID(ctx context.Context) (int64, error) {
-	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(max(id), 0) FROM owner_payout_requests`).Scan(&id)
-	return id, err
-}
-
-// QueuedSince lists the requests created after afterID (any status; the
-// caller decides which to announce), oldest first.
-func (s *Store) QueuedSince(ctx context.Context, afterID int64) ([]QueuedNotice, error) {
+// UnnotifiedRequests lists the requests (from migration 145 on) whose
+// "new payout request" notice was not delivered yet, whatever their status
+// now, oldest first. Durable: a payer restart, a failed send or a commit
+// that lands after a later id loses nothing.
+func (s *Store) UnnotifiedRequests(ctx context.Context, limit int) ([]QueuedNotice, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, network, asset, amount_cents, address, status,
-			COALESCE(approval_threshold_cents_at_create, -1)
-		FROM owner_payout_requests WHERE id > $1 ORDER BY id LIMIT 100`, afterID)
+			approval_threshold_cents_at_create, COALESCE(approval_decision, '')
+		FROM owner_payout_requests WHERE notified_at IS NULL AND approval_threshold_cents_at_create IS NOT NULL
+		ORDER BY id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
-	return scanNotices(rows)
-}
-
-func scanNotices(rows *sql.Rows) ([]QueuedNotice, error) {
 	defer func() { _ = rows.Close() }()
 	var out []QueuedNotice
 	for rows.Next() {
 		var q QueuedNotice
-		if err := rows.Scan(&q.ID, &q.Network, &q.Asset, &q.AmountCents, &q.Address, &q.Status, &q.ThresholdCents); err != nil {
+		if err := rows.Scan(&q.ID, &q.Network, &q.Asset, &q.AmountCents, &q.Address, &q.Status, &q.ThresholdCents, &q.Decision); err != nil {
 			return nil, err
 		}
 		out = append(out, q)
@@ -1349,31 +1343,12 @@ func scanNotices(rows *sql.Rows) ([]QueuedNotice, error) {
 	return out, rows.Err()
 }
 
-// PendingApprovalsToNotify lists the requests waiting for approval whose
-// notification was not delivered yet (durable: survives a payer restart or
-// a failed send), oldest first.
-func (s *Store) PendingApprovalsToNotify(ctx context.Context, limit int) ([]QueuedNotice, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, network, asset, amount_cents, address, status,
-			COALESCE(approval_threshold_cents_at_create, -1)
-		FROM owner_payout_requests WHERE status = 'pending_approval' AND approval_notified_at IS NULL
-		ORDER BY id LIMIT $1`, limit)
-	if err != nil {
-		return nil, err
-	}
-	return scanNotices(rows)
-}
-
-// MarkApprovalNotified records that the pending-approval notice of a
-// request was delivered (once; the trigger stamps the time). A request
-// decided meanwhile is left alone (false).
-func (s *Store) MarkApprovalNotified(ctx context.Context, id int64) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE owner_payout_requests SET approval_notified_at = clock_timestamp()
-		WHERE id = $1 AND status = 'pending_approval' AND approval_notified_at IS NULL`, id)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+// MarkNotified records that the notice of a request was delivered (once;
+// the trigger stamps the time; allowed in any status).
+func (s *Store) MarkNotified(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE owner_payout_requests SET notified_at = clock_timestamp()
+		WHERE id = $1 AND notified_at IS NULL`, id)
+	return err
 }
 
 // Unresolved is the oldest request that needs attention.

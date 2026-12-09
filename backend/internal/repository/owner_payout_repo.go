@@ -293,7 +293,7 @@ const ownerPayoutRequestColumns = `r.id, r.owner_user_id, COALESCE(u.email, ''),
 	r.payout_entry_id, r.refund_entry_id, r.final_tx_id, r.fee_native_units::text, r.fee_asset, r.fee_usd::text,
 	r.status_reason, r.created_at, r.updated_at, r.paid_at, r.refunded_at, r.cancelled_at,
 	r.approval_threshold_cents_at_create, r.approval_decision, r.decided_by_admin_id, COALESCE(da.email, ''),
-	r.decided_at, r.decision_note, r.approval_notified_at`
+	r.decided_at, r.decision_note, r.notified_at`
 
 const ownerPayoutRequestFrom = ` FROM owner_payout_requests r LEFT JOIN users u ON u.id = r.owner_user_id
 	LEFT JOIN users da ON da.id = r.decided_by_admin_id`
@@ -341,7 +341,7 @@ func scanOwnerPayoutRequest(scan func(...any) error) (*service.OwnerPayoutReques
 	for _, f := range []struct {
 		src sql.NullTime
 		dst **time.Time
-	}{{paidAt, &p.PaidAt}, {refundedAt, &p.RefundedAt}, {cancelledAt, &p.CancelledAt}, {decidedAt, &p.DecidedAt}, {notifiedAt, &p.ApprovalNotifiedAt}} {
+	}{{paidAt, &p.PaidAt}, {refundedAt, &p.RefundedAt}, {cancelledAt, &p.CancelledAt}, {decidedAt, &p.DecidedAt}, {notifiedAt, &p.NotifiedAt}} {
 		if f.src.Valid {
 			v := f.src.Time
 			*f.dst = &v
@@ -431,6 +431,11 @@ func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in serv
 	if err != nil {
 		return nil, err
 	}
+	if settings.ThresholdUnreadable {
+		// Never route by a guess: no request (and no debit) until an
+		// administrator saves the settings again.
+		return nil, fmt.Errorf("%w: the stored approval threshold cannot be read", service.ErrOwnerPayoutUnavailable)
+	}
 	balances, err := ownerEarningBalancesAt(ctx, tx, in.OwnerUserID, t)
 	if err != nil {
 		return nil, err
@@ -438,6 +443,11 @@ func (r *ownerPayoutRepository) CreatePayoutRequest(ctx context.Context, in serv
 	cents := in.Amount.Cents
 	if in.Amount.All {
 		cents = service.OwnerPayoutFloorCents(balances.Available)
+		// The same bound as a typed amount (ParseOwnerPayoutAmount, DB
+		// CHECK), checked before anything is written.
+		if cents > service.OwnerPayoutMaxCents {
+			return nil, service.ErrOwnerPayoutInvalidAmount
+		}
 	}
 	if minCents := service.OwnerPayoutCents(settings.MinUSD); cents < minCents {
 		return nil, service.ErrOwnerPayoutBelowMinimum.WithMetadata(map[string]string{"min_usd": settings.MinUSD.StringFixed(2)})

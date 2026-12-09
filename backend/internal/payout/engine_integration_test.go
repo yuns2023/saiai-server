@@ -153,9 +153,17 @@ func (f *fixture) approve(id int64) {
 
 func (f *fixture) requestAs(network string, cents int64, createdAgo time.Duration, status string, thresholdCents int64) int64 {
 	f.t.Helper()
+	id, commit := f.requestTx(network, cents, createdAgo, status, thresholdCents)
+	commit()
+	return id
+}
+
+// requestTx inserts the request in a transaction the caller commits later
+// (an id taken before a later id commits).
+func (f *fixture) requestTx(network string, cents int64, createdAgo time.Duration, status string, thresholdCents int64) (int64, func()) {
+	f.t.Helper()
 	tx, err := testDB.BeginTx(f.ctx, nil)
 	require.NoError(f.t, err)
-	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(f.ctx, "SET LOCAL session_replication_role = replica")
 	require.NoError(f.t, err)
 	var uid int64
@@ -180,8 +188,7 @@ func (f *fixture) requestAs(network string, cents int64, createdAgo time.Duratio
 			$12, clock_timestamp() - $11::interval, clock_timestamp() - $11::interval)
 		RETURNING id`, uid, uuid.NewString(), fmt.Sprint(cents), destID, network, contract, addr, tokenAcct, cents, amount,
 		fmt.Sprintf("%d seconds", int64(createdAgo.Seconds())), entryID, cents*10000, status, thresholdCents).Scan(&id))
-	require.NoError(f.t, tx.Commit())
-	return id
+	return id, func() { require.NoError(f.t, tx.Commit()) }
 }
 
 func (f *fixture) req(id int64) *payout.Request {
@@ -308,15 +315,15 @@ func (c *fakeChain) Preflight(_ context.Context, req payout.Request, _ payout.Pa
 	n := c.preCalls
 	c.mu.Unlock()
 	pre := &payout.Preflight{TokenBalance: big.NewInt(1e12), NativeBalance: big.NewInt(1e18)}
+	if c.preflightErr != nil {
+		if err := c.preflightErr(n); err != nil {
+			return pre, err
+		}
+	}
 	if c.tokenBalance != nil {
 		pre.TokenBalance = new(big.Int).Set(c.tokenBalance)
 		if big.NewInt(req.AmountUnits).Cmp(c.tokenBalance) > 0 {
 			return pre, &payout.NotReady{Reason: "hot wallet " + req.Asset + " balance is below the payout amount; waiting for a manual top-up"}
-		}
-	}
-	if c.preflightErr != nil {
-		if err := c.preflightErr(n); err != nil {
-			return pre, err
 		}
 	}
 	if c.network == payout.NetworkArbitrum {
@@ -1785,46 +1792,64 @@ func TestEnginePendingApprovalIsPaidOnlyAfterApproval(t *testing.T) {
 	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_intents WHERE request_id = $1`, id))
 }
 
-// The pending-approval notice is durable: it survives failed sends and a
-// payer restart, is marked only after a successful send, and is never
-// repeated once marked. The generic "new request" notice skips it.
-func TestEnginePendingApprovalNotice(t *testing.T) {
+// Every request created from migration 145 on is announced once
+// delivered, whatever happens around it: created while the payer was
+// stopped, a first send that fails, a commit that lands after a later id,
+// a decision made before the first scan. The text says what the request
+// is now. Nothing is announced twice once recorded.
+func TestEngineRequestNotices(t *testing.T) {
 	f := newFixture(t)
-	early := f.pending(payout.NetworkArbitrum, 30000) // created while no payer ran
+	early := f.pending(payout.NetworkArbitrum, 30000)    // created while no payer ran
+	small := f.request(payout.NetworkSolana, 1500, 0)    // too
+	approved := f.pending(payout.NetworkArbitrum, 25000) // approved before the payer's first scan
+	f.approve(approved)
 	c := newFakeChain(payout.NetworkArbitrum)
-	sender := &flakySender{fail: 2}
+	sender := &flakySender{fail: 1}
 	e := engineWithSender(f, c, evmSigner(), sender)
-	e.Step(f.ctx) // send fails
-	e.Step(f.ctx) // send fails
-	require.Equal(t, 0, f.count(`SELECT count(*) FROM owner_payout_requests WHERE approval_notified_at IS NOT NULL`))
-	// A restart loses nothing.
+	e.Step(f.ctx) // the first send fails: nothing recorded
+	require.Zero(t, f.count(`SELECT count(*) FROM owner_payout_requests WHERE notified_at IS NOT NULL`))
+	e = engineWithSender(f, c, evmSigner(), sender) // a restart loses nothing
+	e.Step(f.ctx)
+	require.Equal(t, 3, f.count(`SELECT count(*) FROM owner_payout_requests WHERE notified_at IS NOT NULL`))
+	all := sender.all()
+	require.Len(t, matching(all, fmt.Sprintf("#%d ", early)), 1, "%v", all)
+	require.Contains(t, matching(all, fmt.Sprintf("#%d ", early))[0], "arbitrum-one USDC 300.00")
+	require.Contains(t, matching(all, fmt.Sprintf("#%d ", early))[0], "waiting for approval (above the 200.00 review threshold)")
+	require.Contains(t, matching(all, fmt.Sprintf("#%d ", approved))[0], "already approved, now ")
+	require.NotContains(t, matching(all, fmt.Sprintf("#%d ", approved))[0], "waiting for approval")
+	require.True(t, strings.HasPrefix(matching(all, fmt.Sprintf("#%d ", small))[0], fmt.Sprintf("New payout request #%d solana-mainnet USDC 15.00", small)))
+
+	// An id taken first but committed after a later one: announced once it
+	// commits.
+	first, commitFirst := f.requestTx(payout.NetworkSolana, 1600, 0, payout.StatusQueued, 100000000)
+	second := f.request(payout.NetworkSolana, 1700, 0)
+	require.Greater(t, second, first)
+	e.Step(f.ctx)
+	require.Len(t, matching(sender.all(), fmt.Sprintf("#%d ", second)), 1)
+	commitFirst()
+	e.Step(f.ctx)
+	require.Len(t, matching(sender.all(), fmt.Sprintf("#%d ", first)), 1)
+
+	// Cancelled (here: rejected) before the scan: said so, a final row is
+	// still recorded.
+	rejected := f.pending(payout.NetworkSolana, 40000)
+	f.exec(`WITH e AS (INSERT INTO owner_earning_entries (owner_user_id, kind, amount, reverses_entry_id)
+			SELECT owner_user_id, 'payout_refund', amount, payout_entry_id FROM owner_payout_requests WHERE id = $1 RETURNING id)
+		UPDATE owner_payout_requests SET status = 'cancelled', cancelled_at = clock_timestamp(), refund_entry_id = (SELECT id FROM e),
+			approval_decision = 'rejected', decided_by_admin_id = 1, decided_at = clock_timestamp() WHERE id = $1`, rejected)
+	e.Step(f.ctx)
+	require.Contains(t, matching(sender.all(), fmt.Sprintf("#%d ", rejected))[0], "already rejected")
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_requests WHERE id = $1 AND notified_at IS NOT NULL`, rejected))
+
+	// Many more rounds and a restart: each request announced exactly once.
+	for i := 0; i < 3; i++ {
+		e.Step(f.ctx)
+	}
 	e = engineWithSender(f, c, evmSigner(), sender)
 	e.Step(f.ctx)
-	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_requests WHERE id = $1 AND approval_notified_at IS NOT NULL`, early))
-	waiting := matching(sender.all(), "waiting for approval")
-	require.Len(t, waiting, 1)
-	require.Contains(t, waiting[0], fmt.Sprintf("#%d arbitrum-one USDC 300.00", early))
-	require.Contains(t, waiting[0], "200.00")
-
-	// A new pending request and a new small one while the payer runs: the
-	// pending one gets the approval notice only, the small one the usual
-	// "new request" notice.
-	late := f.pending(payout.NetworkArbitrum, 20001)
-	small := f.request(payout.NetworkSolana, 1500, 0)
-	e.Step(f.ctx)
-	e.Step(f.ctx)
-	e = engineWithSender(f, c, evmSigner(), sender) // and again after a restart
-	e.Step(f.ctx)
-	all := sender.all()
-	require.Len(t, matching(all, "waiting for approval"), 2)
-	require.Len(t, matching(all, fmt.Sprintf("#%d ", late)), 1, "%v", all)
-	require.Len(t, matching(all, fmt.Sprintf("New payout request #%d ", small)), 1, "%v", all)
-	require.Empty(t, matching(all, fmt.Sprintf("New payout request #%d ", late)))
-	require.Empty(t, matching(all, fmt.Sprintf("New payout request #%d ", early)))
-	// Approved afterwards: no further notice of it.
-	f.approve(late)
-	e.Step(f.ctx)
-	require.Len(t, matching(sender.all(), fmt.Sprintf("#%d ", late)), 1)
+	for _, id := range []int64{early, small, approved, first, second, rejected} {
+		require.Len(t, matching(sender.all(), fmt.Sprintf("#%d ", id)), 1, "#%d", id)
+	}
 }
 
 // A queued request larger than the hot wallet's balance waits with an
@@ -1902,9 +1927,85 @@ func TestEnginePendingApprovalNoticeWaitsForAChannel(t *testing.T) {
 	id := f.pending(payout.NetworkArbitrum, 30000)
 	c := newFakeChain(payout.NetworkArbitrum)
 	engineFor(f, c, evmSigner(), nil).Step(f.ctx) // no sender
-	require.Zero(t, f.count(`SELECT count(*) FROM owner_payout_requests WHERE approval_notified_at IS NOT NULL`))
+	require.Zero(t, f.count(`SELECT count(*) FROM owner_payout_requests WHERE notified_at IS NOT NULL`))
 	sender := &sentTexts{}
 	engineWithSender(f, c, evmSigner(), sender).Step(f.ctx)
-	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_requests WHERE id = $1 AND approval_notified_at IS NOT NULL`, id))
+	require.Equal(t, 1, f.count(`SELECT count(*) FROM owner_payout_requests WHERE id = $1 AND notified_at IS NOT NULL`, id))
 	require.Len(t, matching(sender.all(), "waiting for approval"), 1)
+}
+
+// A periodic RPC rate limit (here: every 100th preflight fails) never
+// starves the payable request behind a long unpayable head: each round goes
+// on from the last candidate it finished with.
+func TestEngineQueueScanSurvivesRateLimits(t *testing.T) {
+	f := newFixture(t)
+	for i := 0; i < 150; i++ {
+		f.request(payout.NetworkArbitrum, 50000, 0)
+	}
+	payable := f.request(payout.NetworkArbitrum, 5000, 0)
+	c := newFakeChain(payout.NetworkArbitrum)
+	c.tokenBalance = big.NewInt(120_000_000)
+	c.preflightErr = func(n int) error {
+		if n%100 == 0 {
+			return errors.New("rpc: 429 too many requests")
+		}
+		return nil
+	}
+	e := engineFor(f, c, evmSigner(), nil)
+	for i := 0; i < 5 && f.req(payable).Status == payout.StatusQueued; i++ {
+		e.Step(f.ctx)
+	}
+	require.Equal(t, payout.StatusConfirming, f.req(payable).Status)
+}
+
+// Alerts go out from a bounded queue: a stalled channel never holds up a
+// round (the payable request is claimed at once), the per-request dedupe
+// holds, and a dropped alert is sent on its next occurrence.
+func TestEngineAlertsDoNotBlockTheRound(t *testing.T) {
+	f := newFixture(t)
+	var unpayable []int64
+	for i := 0; i < 20; i++ {
+		unpayable = append(unpayable, f.request(payout.NetworkArbitrum, 50000, 0))
+	}
+	payable := f.request(payout.NetworkArbitrum, 5000, 0)
+	c := newFakeChain(payout.NetworkArbitrum)
+	c.tokenBalance = big.NewInt(120_000_000)
+	sender := &blockingSender{release: make(chan struct{})}
+	n := payout.NewNotifier(sender, t.Logf)
+	n.StartAsync(4)
+	setup := payout.NetworkSetup{Chain: c, Signer: evmSigner(), Verifier: fakeVerifier{}, MaxTxFee: big.NewInt(1_000_000), MaxDailyAttempts: 500,
+		FeeAsset: "ETH", Trusted: []string{evmPayer}}
+	e := payout.NewEngine(f.store, n, payout.Config{StaleClaim: time.Nanosecond, EVMRebroadcast: time.Nanosecond, Logf: t.Logf},
+		map[string]payout.NetworkSetup{payout.NetworkArbitrum: setup})
+	f.exec(`UPDATE owner_payout_requests SET notified_at = now()`) // only the alerts here
+	start := time.Now()
+	e.Step(f.ctx)
+	require.Less(t, time.Since(start), 10*time.Second, "the round never waits on the channel")
+	require.Equal(t, payout.StatusConfirming, f.req(payable).Status)
+	close(sender.release)
+	require.True(t, n.Flush(10*time.Second))
+	sent := len(matching(sender.all(), " short; top up"))
+	require.Greater(t, sent, 0)
+	require.Less(t, sent, len(unpayable), "the queue is bounded: the rest were dropped")
+	// The dropped ones are sent on their next occurrence; the sent ones are
+	// deduped for the hour.
+	c.outcome = exact(1)
+	e.Step(f.ctx) // settles the payable request
+	e.Step(f.ctx) // scans the unpayable ones again
+	require.True(t, n.Flush(10*time.Second))
+	e.Step(f.ctx)
+	require.True(t, n.Flush(10*time.Second))
+	for _, id := range unpayable {
+		require.LessOrEqual(t, len(matching(sender.all(), fmt.Sprintf("Payout #%d ", id))), 1, "#%d deduped", id)
+	}
+}
+
+type blockingSender struct {
+	sentTexts
+	release chan struct{}
+}
+
+func (s *blockingSender) Send(ctx context.Context, text string) error {
+	<-s.release
+	return s.sentTexts.Send(ctx, text)
 }
