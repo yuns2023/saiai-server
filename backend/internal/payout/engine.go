@@ -817,9 +817,10 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 	// Every queued request, oldest first, page by page: one the hot wallet
 	// cannot pay yet (alerted with the gap) is skipped, never blocking the
 	// ones behind it. The first claim ends the round (one in flight per
-	// network). Progress is kept per network across rounds:
-	// ns.queueResume is the last request this scan skipped for its own
-	// reason. A round that stops early (an RPC
+	// network). Progress is kept per network across rounds while nothing is
+	// claimed: ns.queueResume is the last request this scan skipped for its
+	// own reason; a claim and the end of the queue reset it to the oldest.
+	// A round that stops early (an RPC
 	// error, a network-wide wait, a busy claim, the maxQueuedScan bound)
 	// resumes after it next time, so it retries the candidate it stopped on
 	// and never starts over at the unpayable head; at the end of the queue
@@ -875,9 +876,13 @@ func (e *Engine) claimAndSign(ctx context.Context, ns *netState, key PayerKey) e
 				}
 				return err
 			}
-			// The position stays before the claimed request: if its claim is
-			// voided it is retried first next round; once paid it is no
-			// longer queued.
+			// A claim restarts the next scan from the oldest queued request,
+			// so a row that became queued behind the position (approved,
+			// voided, re-queued) is reached: each claim costs at most
+			// ceil(queue / maxQueuedScan) rounds plus the rounds an RPC error
+			// stops early, and the position only carries a scan that has not
+			// claimed anything yet.
+			ns.queueResume = 0
 			if e.hookAfterClaim != nil {
 				e.hookAfterClaim()
 			}

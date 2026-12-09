@@ -2009,3 +2009,53 @@ func (s *blockingSender) Send(ctx context.Context, text string) error {
 	<-s.release
 	return s.sentTexts.Send(ctx, text)
 }
+
+// A request that becomes queued behind the scan position (here: approved
+// after the payer skipped a later unaffordable one) is reached within a
+// bounded number of rounds, even while newer payable requests keep
+// arriving: a claim restarts the scan from the oldest.
+func TestEngineApprovedBehindTheScanPositionIsReached(t *testing.T) {
+	f := newFixture(t)
+	c := newFakeChain(payout.NetworkSolana)
+	c.tokenBalance = big.NewInt(1_000_000_000) // $1,000
+	c.outcome = exact(5000)
+	e := engineFor(f, c, solSigner(), nil)
+	early := f.pending(payout.NetworkSolana, 25000)      // #40: $250, waiting for approval
+	tooBig := f.request(payout.NetworkSolana, 200000, 0) // #41: $2,000, unaffordable
+	first := f.request(payout.NetworkSolana, 5000, 0)    // #42: payable
+	e.Step(f.ctx)                                        // skips #41, claims #42
+	require.Equal(t, payout.StatusQueued, f.req(tooBig).Status)
+	require.NotEqual(t, payout.StatusQueued, f.req(first).Status)
+	f.approve(early)
+	claimedEarly := false
+	for round := 0; round < 12 && !claimedEarly; round++ {
+		f.request(payout.NetworkSolana, 5000, 0) // newer payable requests keep arriving
+		e.Step(f.ctx)
+		claimedEarly = f.req(early).Status != payout.StatusQueued
+	}
+	require.True(t, claimedEarly, "the approved request behind the position is claimed")
+	require.Equal(t, payout.StatusQueued, f.req(tooBig).Status)
+}
+
+// A claim voided after the scan moved on (a crash between claim and
+// signing, then the stale claim voided) is claimed again before the newer
+// requests behind it.
+func TestEngineVoidedClaimIsRetriedFirst(t *testing.T) {
+	f := newFixture(t)
+	c := newFakeChain(payout.NetworkSolana)
+	c.tokenBalance = big.NewInt(100_000_000) // $100
+	tooBig := f.request(payout.NetworkSolana, 50000, 0)
+	voided := f.request(payout.NetworkSolana, 5000, 0)
+	newer := f.request(payout.NetworkSolana, 5000, 0)
+	e := engineFor(f, c, solSigner(), nil)
+	payout.SetTestHooks(e, func() { panic("crash after claim") }, nil, nil)
+	require.Panics(t, func() { e.Step(f.ctx) })
+	require.Equal(t, payout.StatusReserved, f.req(voided).Status)
+	payout.SetTestHooks(e, nil, nil, nil)
+	e.Step(f.ctx) // the stale claim is voided
+	require.Equal(t, payout.StatusQueued, f.req(voided).Status)
+	e.Step(f.ctx)
+	require.Equal(t, payout.StatusConfirming, f.req(voided).Status)
+	require.Equal(t, payout.StatusQueued, f.req(newer).Status)
+	require.Equal(t, payout.StatusQueued, f.req(tooBig).Status)
+}
