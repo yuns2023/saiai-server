@@ -24,7 +24,7 @@
  * The earnings summary is read here (it decides whether 收益 shows) and read
  * again after every settled transfer, wherever it was settled.
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { hostedApi, type HostedApplication, type OwnedAccount } from '@/api'
@@ -497,6 +497,13 @@ function refreshAfterSubmit(accountId: number | null): void {
  */
 const goTarget = ref<number | null>(null)
 const goState = ref<'idle' | 'loading' | 'failed'>('idle')
+/** This page was left: a read it started never moves the page (or a later visit of it) anywhere. */
+let disposed = false
+onBeforeUnmount(() => {
+  disposed = true
+  goTarget.value = null
+  goState.value = 'idle'
+})
 function goAccounts(accountId: number | null): void {
   if (accountId === null || hosted.accounts.some((x) => x.current && x.account_id === accountId)) {
     goTarget.value = accountId
@@ -508,17 +515,20 @@ function goAccounts(accountId: number | null): void {
   hosted
     .reload()
     .then(() => {
+      if (disposed) return
       listFailed.value = false
       if (goTarget.value !== accountId || activeTab.value !== 'add') return
       if (hosted.accounts.some((x) => x.current && x.account_id === accountId)) finishGo()
       else goState.value = 'failed'
     })
     .catch(() => {
+      if (disposed) return
       listFailed.value = true
       if (goTarget.value === accountId) goState.value = 'failed'
     })
 }
 function finishGo(): void {
+  if (disposed) return
   const id = goTarget.value
   goTarget.value = null
   goState.value = 'idle'

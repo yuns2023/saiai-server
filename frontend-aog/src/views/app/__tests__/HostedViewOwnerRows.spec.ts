@@ -607,6 +607,26 @@ describe('HostedView owner rows and panels', () => {
       expect(router.currentRoute.value.query.tab).toBe('earnings')
     })
 
+    it('the page is left while 我的号 is being read: the late answer never moves a later visit', async () => {
+      const w = await mountView({ accounts: [], query: { tab: 'add' } })
+      let resolve!: (v: OwnedAccount[]) => void
+      hosted.listOwnedAccounts.mockReturnValueOnce(new Promise<OwnedAccount[]>((r) => (resolve = r)))
+      w.findComponent(HostedOnboard).vm.$emit('goAccounts', 31)
+      await flushPromises()
+      w.unmount()
+      // A fresh visit on 收益 (same store and router state as the app would keep).
+      await router.replace({ path: '/hosted', query: { tab: 'earnings' } })
+      const again = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+      await flushPromises()
+      expect(again.find('[data-testid=hosted-panel-earnings]').exists()).toBe(true)
+      const replace = vi.spyOn(router, 'replace')
+      resolve([account({ account_id: 31 })])
+      await flushPromises()
+      expect(again.find('[data-testid=hosted-panel-earnings]').exists()).toBe(true)
+      expect(router.currentRoute.value.query.tab).toBe('earnings')
+      expect(replace).not.toHaveBeenCalled()
+    })
+
     it('already in the list: straight to 我的号', async () => {
       const w = await mountView({ accounts: [account({ account_id: 31 })], query: { tab: 'add' } })
       w.findComponent(HostedOnboard).vm.$emit('goAccounts', 31)
