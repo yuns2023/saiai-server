@@ -82,7 +82,7 @@ describe('StatusView price ladder', () => {
       '最高价 官方价的 30% · —'
     ])
     expect(w.findAll('[data-test="tier"]')[0].get('[data-test="ladder"]').attributes('aria-label')).toBe('Max：按最高价')
-    expect(w.get('[data-test="ladder-note"]').text()).toBe('按普通新设备估算；个别模型另有限制。')
+    expect(w.get('[data-test="ladder-note"]').text()).toBe('按普通新设备估算；个别模型另有限制。 最高价只限制号主定价；扣费还要乘模型倍率，Fable 系列按 2.5 倍计。')
     // No counts, no owner prices: only configured caps and states are drawn.
     expect(w.text()).not.toMatch(/\d+ ?(个|accounts?)/)
   })
@@ -116,7 +116,9 @@ describe('StatusView price ladder', () => {
       'Max price 20% of the official price · plenty of room',
       'Max price 30% of the official price · —'
     ])
-    expect(w.get('[data-test="ladder-note"]').text()).toBe('Estimated for an ordinary new device; some models have their own limits.')
+    expect(w.get('[data-test="ladder-note"]').text()).toBe(
+      'Estimated for an ordinary new device; some models have their own limits. The max price limits the owner price only; charges also apply the model multiplier (Fable models ×2.5).'
+    )
   })
 
   it('404: the page is off, no ladder', async () => {
@@ -135,17 +137,26 @@ describe('StatusView price ladder', () => {
     expect(w.find('[data-test="step"]').exists()).toBe(false)
   })
 
-  it('a failed refresh greys the old steps with the chips', async () => {
+  it('a failed refresh shows every step as "—": an old 没有空号 is never read as current', async () => {
     queue(ok(snapshot()), 'network')
     const w = mountStatus()
     await flushPromises()
     expect(w.get('[data-test="step"]').attributes('data-stale')).toBeUndefined()
+    expect(rows(w)[0]).toBe('最高价 官方价的 3% · 没有空号')
     await vi.advanceTimersByTimeAsync(60_000)
     await flushPromises()
     for (const r of w.findAll('[data-test="step"]')) {
       expect(r.attributes('data-stale')).toBe('true')
+      expect(r.get('[data-test="step-state"]').text()).toBe('—')
       expect(r.get('[data-test="step-state"]').classes()).toContain('text-ink-3')
     }
+  })
+
+  it('a sample older than 5 minutes shows every step as "—"', async () => {
+    queue(ok(snapshot({ generated_at: '2026-12-09T06:50:00Z' })))
+    const w = mountStatus()
+    await flushPromises()
+    expect(w.findAll('[data-test="step-state"]').map((s) => s.text())).toEqual(['—', '—', '—', '—', '—'])
   })
 
   it('a malformed ladder is dropped for that plan only', async () => {

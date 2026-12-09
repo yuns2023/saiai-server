@@ -510,3 +510,23 @@ func TestStatusLadderResponseHasNoCounts(t *testing.T) {
 		require.False(t, st.MaxRate.Equal(ladderDec("0.12")))
 	}
 }
+
+func TestStatusScanOrderInterleavesTiersCheapestFirst(t *testing.T) {
+	c := func(tier, bucket int, id int64) statusCandidate {
+		return statusCandidate{tier: tier, bucket: bucket, account: &Account{ID: id}}
+	}
+	perTier := [][]statusCandidate{
+		{c(0, 4, 1), c(0, 0, 2), c(0, 2, 3), c(0, 0, 4)},
+		nil,
+		{c(2, 1, 5)},
+		{c(3, 3, 6), c(3, 0, 7)},
+	}
+	var ids []int64
+	for _, x := range statusScanOrder(perTier) {
+		ids = append(ids, x.account.ID)
+	}
+	// Round 1: each tier's cheapest; then the large tier alone, by step
+	// (same step keeps the database order).
+	require.Equal(t, []int64{2, 5, 7, 4, 6, 3, 1}, ids)
+	require.Empty(t, statusScanOrder([][]statusCandidate{nil, nil}))
+}

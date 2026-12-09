@@ -7,6 +7,7 @@ import { fetchStatus, type StatusSnapshot, type StepState, type TierState } from
 import { intlLocale } from '@/i18n'
 import { listPercent } from '@/lib/market'
 import { NO_DATA, stepStateKey } from '@/lib/statusLadder'
+import { FABLE_RATE_MULTIPLIER } from '@/lib/siteFacts'
 import { useAppStore } from '@/stores/app'
 
 const REFRESH_MS = 60_000
@@ -223,7 +224,8 @@ const noticeWindow = computed(() => {
                   <span class="dot" aria-hidden="true" />{{ stale ? t('status.lastState', { state: t(`status.state.${tier.state}`) }) : t(`status.state.${tier.state}`) }}
                 </span>
               </div>
-              <!-- Price ladder: each 最高价 step and what it finds now (from the same check as the chip). No ladder sent = nothing drawn. -->
+              <!-- Price ladder: each 最高价 step and what it finds now (from the same check as the chip). No ladder sent = nothing drawn.
+                   A failed refresh or an old sample shows every step as "—": an old 没有空号 / 充足 is never read as current. -->
               <ul v-if="tier.price_steps?.length" class="mt-2 space-y-1 text-xs" :aria-label="t('status.ladder.label', { name: tier.name })" data-test="ladder">
                 <li
                   v-for="step in tier.price_steps"
@@ -235,7 +237,7 @@ const noticeWindow = computed(() => {
                 >
                   <span class="num min-w-0 text-ink-2 [overflow-wrap:anywhere]" data-test="step-cap">{{ t('status.ladder.step', { pct: listPercent(step.max_rate) ?? NO_DATA }) }}</span>
                   <span class="leader min-w-3 flex-1" aria-hidden="true" />
-                  <span class="shrink-0 font-medium" :class="stale ? 'text-ink-3' : STEP_CLASS[step.state]" data-test="step-state">{{ stepLabel(step.state) }}</span>
+                  <span class="shrink-0 font-medium" :class="stale ? 'text-ink-3' : STEP_CLASS[step.state]" data-test="step-state">{{ stale ? NO_DATA : stepLabel(step.state) }}</span>
                 </li>
               </ul>
             </li>
@@ -252,7 +254,7 @@ const noticeWindow = computed(() => {
             </button>
           </p>
           <p data-test="footnote">{{ t('status.footnote') }}</p>
-          <p v-if="hasLadder" data-test="ladder-note">{{ t('status.ladder.note') }}</p>
+          <p v-if="hasLadder" data-test="ladder-note">{{ t('status.ladder.note') }} {{ t('status.ladder.priceNote', { fable: FABLE_RATE_MULTIPLIER }) }}</p>
         </div>
 
         <!-- Availability history: probed whenever /status itself answered (this block only renders with its data);

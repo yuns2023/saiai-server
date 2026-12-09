@@ -785,21 +785,30 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 
 // statusScanOrder interleaves the tiers' candidates (one of each tier in
 // turn, so one large tier cannot spend the whole scan budget), each tier's
-// in ascending ask: the cheapest steps are decided first, and every account
-// read also counts for each step above its own.
+// by ascending ladder step: the cheapest steps are decided first, and every
+// account read also counts for each step above its own. Exhausted tiers
+// leave the rotation (linear in the number of candidates).
 func statusScanOrder(perTier [][]statusCandidate) []statusCandidate {
 	total := 0
+	active := make([][]statusCandidate, 0, len(perTier))
 	for _, cs := range perTier {
+		if len(cs) == 0 {
+			continue
+		}
 		sort.SliceStable(cs, func(a, b int) bool { return cs[a].bucket < cs[b].bucket })
 		total += len(cs)
+		active = append(active, cs)
 	}
 	out := make([]statusCandidate, 0, total)
-	for k := 0; len(out) < total; k++ {
-		for _, cs := range perTier {
-			if k < len(cs) {
-				out = append(out, cs[k])
+	for len(active) > 0 {
+		next := active[:0]
+		for _, cs := range active {
+			out = append(out, cs[0])
+			if len(cs) > 1 {
+				next = append(next, cs[1:])
 			}
 		}
+		active = next
 	}
 	return out
 }

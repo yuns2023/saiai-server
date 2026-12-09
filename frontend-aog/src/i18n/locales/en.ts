@@ -1485,7 +1485,8 @@ const en: typeof zh = {
         tight: 'little room',
         none: 'no free account'
       },
-      note: 'Estimated for an ordinary new device; some models have their own limits.'
+      note: 'Estimated for an ordinary new device; some models have their own limits.',
+      priceNote: 'The max price limits the owner price only; charges also apply the model multiplier (Fable models ×{fable}).'
     },
     availability: {
       title: 'Availability',

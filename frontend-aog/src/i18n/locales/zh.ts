@@ -1483,7 +1483,8 @@ export default {
         tight: '紧张',
         none: '没有空号'
       },
-      note: '按普通新设备估算；个别模型另有限制。'
+      note: '按普通新设备估算；个别模型另有限制。',
+      priceNote: '最高价只限制号主定价；扣费还要乘模型倍率，Fable 系列按 {fable} 倍计。'
     },
     availability: {
       title: '可用性',

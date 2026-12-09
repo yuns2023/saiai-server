@@ -111,6 +111,9 @@ describe('KeyForm: what this 最高价 finds now', () => {
     expect(line(w)).toBe('按 15% 档参考，现在：紧张')
     await typeCap(w, '0.03')
     expect(line(w)).toBe('按这个最高价，现在：没有空号')
+    // 3.5% only meets the 3% sellers: exactly that step.
+    await typeCap(w, '0.035')
+    expect(line(w)).toBe('按这个最高价，现在：没有空号')
     // Between a "none" step and a "tight" one: never 没有空号.
     await typeCap(w, '0.05')
     expect(line(w)).toBe('按这个最高价，现在：—')
@@ -202,6 +205,18 @@ describe('KeyForm: what this 最高价 finds now', () => {
     await pick(w, 7)
     await flushPromises()
     expect(line(w)).toBe('按这个最高价，现在：正在维护')
+  })
+
+  it('a ladder of another price range (one side not yet updated) says "—"', async () => {
+    status.fetch.mockResolvedValue(okResult())
+    const raised = { ...askA, market_ask_max: '0.4000' } as Group
+    const w = mountForm([fixed, raised, askB])
+    await pick(w, 7)
+    await flushPromises()
+    await typeCap(w, '0.4')
+    expect(line(w)).toBe('按这个最高价，现在：—')
+    await typeCap(w, '0.15')
+    expect(line(w)).toBe('按这个最高价，现在：—')
   })
 
   it('a plan the page does not list says "—"', async () => {

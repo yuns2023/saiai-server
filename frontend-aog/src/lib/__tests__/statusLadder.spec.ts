@@ -50,6 +50,7 @@ describe('capSupply', () => {
 
 describe('planSupply', () => {
   const now = Date.parse('2026-12-09T08:00:00Z')
+  const range = { min: '0.0300', max: '0.3000', step: '0.0100' }
   const ok = (over: Record<string, unknown> = {}): StatusResult => ({
     kind: 'ok',
     data: {
@@ -64,26 +65,55 @@ describe('planSupply', () => {
       ...over
     }
   })
+  const at = (res: StatusResult | null, id: number | null, cap: string | null, r: typeof range | null = range, t = now, got = now) =>
+    planSupply(res, id, cap, r, t, got)
 
   it('matches the plan on its group id, never its name', () => {
-    expect(planSupply(ok(), 7, '0.15', now)).toEqual({ kind: 'exact', state: 'tight' })
-    expect(planSupply(ok(), 8, '0.15', now)).toEqual({ kind: 'exact', state: 'none' })
+    expect(at(ok(), 7, '0.15')).toEqual({ kind: 'exact', state: 'tight' })
+    expect(at(ok(), 8, '0.15')).toEqual({ kind: 'exact', state: 'none' })
+  })
+
+  it('reads the highest owner price the cap meets on the grid', () => {
+    // 3.5% only meets the 3% sellers: exactly the 3% step.
+    expect(at(ok(), 7, '0.035')).toEqual({ kind: 'exact', state: 'none' })
+    expect(at(ok(), 7, '0.1599')).toEqual({ kind: 'exact', state: 'tight' })
+    expect(at(ok(), 7, '0.17')).toEqual({ kind: 'reference', step: '0.1500', state: 'tight' })
+    expect(at(ok(), 7, '5')).toEqual({ kind: 'exact', state: 'ample' })
+    // Off-grid maximum: the highest valid ask is 0.27 on a 0.04 grid.
+    const offGrid = { min: '0.0300', max: '0.3000', step: '0.0400' }
+    const l = ladder(['0.0300', 'none'], ['0.0700', 'tight'], ['0.1500', 'tight'], ['0.1900', 'ample'], ['0.2700', 'ample'])
+    expect(at(ok({ tiers: [{ id: 7, name: 'Max', state: 'available', price_steps: l }] }), 7, '0.30', offGrid)).toEqual({ kind: 'exact', state: 'ample' })
+    expect(at(ok({ tiers: [{ id: 7, name: 'Max', state: 'available', price_steps: l }] }), 7, '0.10', offGrid)).toEqual({ kind: 'exact', state: 'tight' })
+  })
+
+  it('a ladder that does not span the range the form shows is unknown (one of them is out of date)', () => {
+    // The plan maximum was raised to 40%: the ladder still ends at 30%.
+    expect(at(ok(), 7, '0.40', { min: '0.0300', max: '0.4000', step: '0.0100' })).toEqual({ kind: 'unknown' })
+    expect(at(ok(), 7, '0.15', { min: '0.0500', max: '0.3000', step: '0.0100' })).toEqual({ kind: 'unknown' })
+    expect(at(ok(), 7, '0.15', null)).toEqual({ kind: 'unknown' })
   })
 
   it('a plan the page does not list, or lists without a ladder: unknown', () => {
-    expect(planSupply(ok(), 42, '0.15', now)).toEqual({ kind: 'unknown' })
-    expect(planSupply(ok(), 9, '0.15', now)).toEqual({ kind: 'unknown' })
-    expect(planSupply(ok(), null, '0.15', now)).toEqual({ kind: 'unknown' })
+    expect(at(ok(), 42, '0.15')).toEqual({ kind: 'unknown' })
+    expect(at(ok(), 9, '0.15')).toEqual({ kind: 'unknown' })
+    expect(at(ok(), null, '0.15')).toEqual({ kind: 'unknown' })
+    expect(at(ok(), 7, null)).toEqual({ kind: 'unknown' })
   })
 
   it('maintenance says maintenance; disabled, failed, not yet read and stale say unknown', () => {
-    expect(planSupply(ok({ maintenance: { active: true, message: '' } }), 7, '0.15', now)).toEqual({ kind: 'maintenance' })
-    expect(planSupply({ kind: 'disabled' }, 7, '0.15', now)).toEqual({ kind: 'unknown' })
-    expect(planSupply({ kind: 'error' }, 7, '0.15', now)).toEqual({ kind: 'unknown' })
-    expect(planSupply(null, 7, '0.15', now)).toEqual({ kind: 'unknown' })
+    expect(at(ok({ maintenance: { active: true, message: '' } }), 7, '0.15')).toEqual({ kind: 'maintenance' })
+    expect(at({ kind: 'disabled' }, 7, '0.15')).toEqual({ kind: 'unknown' })
+    expect(at({ kind: 'error' }, 7, '0.15')).toEqual({ kind: 'unknown' })
+    expect(at(null, 7, '0.15')).toEqual({ kind: 'unknown' })
     const gen = Date.parse('2026-12-09T07:59:00Z')
-    expect(planSupply(ok(), 7, '0.15', gen + LADDER_STALE_AFTER_MS)).toEqual({ kind: 'exact', state: 'tight' })
-    expect(planSupply(ok(), 7, '0.15', gen + LADDER_STALE_AFTER_MS + 1)).toEqual({ kind: 'unknown' })
+    expect(at(ok(), 7, '0.15', range, gen + LADDER_STALE_AFTER_MS, gen + LADDER_STALE_AFTER_MS)).toEqual({ kind: 'exact', state: 'tight' })
+    expect(at(ok(), 7, '0.15', range, gen + LADDER_STALE_AFTER_MS + 1, gen + LADDER_STALE_AFTER_MS)).toEqual({ kind: 'unknown' })
+  })
+
+  it('an answer held longer than the limit is not shown, maintenance included (a tab back after hours)', () => {
+    const maint = ok({ maintenance: { active: true, message: '' } })
+    expect(at(maint, 7, '0.15', range, now + LADDER_STALE_AFTER_MS, now)).toEqual({ kind: 'maintenance' })
+    expect(at(maint, 7, '0.15', range, now + LADDER_STALE_AFTER_MS + 1, now)).toEqual({ kind: 'unknown' })
   })
 })
 
