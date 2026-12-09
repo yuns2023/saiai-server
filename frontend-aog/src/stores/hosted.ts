@@ -430,6 +430,7 @@ export const useHostedStore = defineStore('hosted', () => {
             if ((e as { status?: unknown } | null)?.status === 404) {
               // No self-onboarding on this server: no applications.
               applications.value = []
+              appsReadSeq.value = issuedSeq
               appsLoaded.value = true
               appsFailed.value = false
               hasApplications.value = false
@@ -673,7 +674,9 @@ export const useHostedStore = defineStore('hosted', () => {
       .available()
       .then((list) => {
         if (issuedIn !== generation) return
-        groupModelRates.value = Object.fromEntries(list.map((g) => [g.id, g.model_rate_multipliers]))
+        // Anything but a plain object (absent, null) is unknown, never "no multipliers".
+        const readable = (m: unknown) => (m && typeof m === 'object' && !Array.isArray(m) ? (m as Record<string, number>) : undefined)
+        groupModelRates.value = Object.fromEntries(list.map((g) => [g.id, readable(g.model_rate_multipliers)]))
       })
       .catch(() => undefined)
       .finally(() => {

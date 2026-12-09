@@ -253,24 +253,26 @@ describe('HostedView free pricing (自由价)', () => {
     expect(failed.get('[data-testid=market-11] [data-testid=market-share-model-rates]').text()).toBe('部分模型另按模型倍率计，各套餐的倍率见 Key 页。')
   })
 
-  it('a tier change while the share dialog is open sends nothing and asks to confirm again', async () => {
+  it('a tier change while the share dialog is open closes it at once, sends nothing and asks to confirm again', async () => {
     const w = await mountView(view())
     await openShare(w)
     await card(w).get('[data-testid=market-ask-input]').setValue('0.55')
-    market.getListing.mockResolvedValueOnce(view({ allowed_tiers: [{ ...ASK, ask_max: '0.5000' }] }))
+    // A re-read that changes nothing about the tiers leaves the dialog alone.
+    market.getListing.mockResolvedValueOnce(view())
     const { useHostedStore } = await import('@/stores/hosted')
     useHostedStore().notifyListingChanged(11)
     await flushPromises()
-    // The dialog follows the new range at once: 0.55 is out of it now and cannot be confirmed.
-    expect(card(w).get('[data-testid=market-ask-range]').text()).toBe('可填 0.20–0.50，每档 0.05')
-    expect((shareConfirm(w).element as HTMLButtonElement).disabled).toBe(true)
-    // A price valid under the new range is still not sent: the tiers changed since the dialog opened.
-    await card(w).get('[data-testid=market-ask-input]').setValue('0.45')
-    await shareConfirm(w).trigger('click')
+    expect(openDialog()).not.toBeNull()
+    // The range changes: the dialog closes and says why.
+    market.getListing.mockResolvedValueOnce(view({ allowed_tiers: [{ ...ASK, ask_max: '0.5000' }] }))
+    useHostedStore().notifyListingChanged(11)
     await flushPromises()
-    expect(market.setListing).not.toHaveBeenCalled()
     expect(openDialog()).toBeNull()
+    expect(market.setListing).not.toHaveBeenCalled()
     expect(card(w).get('[data-testid=market-error]').text()).toBe('出售方式已变化，请重新确认。')
+    // Opened again: the new range.
+    await openShare(w)
+    expect(card(w).get('[data-testid=market-ask-range]').text()).toBe('可填 0.20–0.50，每档 0.05')
   })
 
   it('free pricing closed with one ask tier: no price input, the share button stays off', async () => {

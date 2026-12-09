@@ -184,11 +184,15 @@ const uncertain = ref(false)
 const check = ref<{ seq: number; name: string; kind: string; sentAt: number; known: Set<number>; state: 'checking' | 'absent' | 'failed' } | null>(null)
 /** The new application in a list read after the check started; null when it is not there. */
 function findSubmitted(c: NonNullable<typeof check.value>): HostedApplication | null {
-  // Two minutes of slack for the clocks; an application known before the submission never counts.
-  return hosted.applications.find((a) => !c.known.has(a.id) && a.display_name === c.name && (a.plan_kind ?? '') === c.kind && Date.parse(a.created_at) >= c.sentAt - 120_000) ?? null
+  // Two minutes of slack for the clocks; an application known before the submission never counts, and two
+  // candidates (another tab submitted the same name meanwhile) are not told apart: none is taken.
+  const found = hosted.applications.filter(
+    (a) => !c.known.has(a.id) && a.display_name === c.name && (a.plan_kind ?? '') === c.kind && Date.parse(a.created_at) >= c.sentAt - 120_000
+  )
+  return found.length === 1 ? found[0] : null
 }
 watch(
-  () => [hosted.appsReadSeq, hosted.appsFailedSeq] as const,
+  () => [hosted.appsReadSeq, hosted.appsFailedSeq, hosted.applications] as const,
   ([readSeq, failedSeq]) => {
     const c = check.value
     if (!c || !uncertain.value) return
@@ -260,14 +264,16 @@ function outcomeMayHaveChanged(): void {
 /** Failures that do not prove nothing was stored: no stable code (network, 5xx) or the service was unavailable. */
 function uncertainFailure(e: unknown): boolean {
   const code = onboardErrorCode(e)
-  return code === null || code === 'SELF_ONBOARD_UNAVAILABLE'
+  return code === null || code === 'SELF_ONBOARD_UNAVAILABLE' || noAnswer(e)
 }
 
 /** No answer at all (network error, timeout) or a server error without a code: the outcome is unknown. */
 function noAnswer(e: unknown): boolean {
-  if (onboardErrorCode(e) !== null) return false
   const status = (e as { status?: unknown } | null)?.status
-  return status === 0 || (typeof status === 'number' && status >= 500)
+  // A 5xx decides nothing, whatever code it carries (it may come after the application was stored).
+  if (typeof status === 'number' && status >= 500) return true
+  if (onboardErrorCode(e) !== null) return false
+  return status === 0
 }
 
 /** A stored application (the answer, or found by the check after an unknown outcome): the receipt, the form starts over. */
@@ -564,7 +570,7 @@ onUnmounted(() => {
           </span>
         </p>
         <p v-else-if="done" class="mt-3 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
-          {{ receiptText }}<template v-if="uncertain && newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
+          {{ receiptText }}<template v-if="uncertain && newLinkNeeded && check?.state !== 'checking'"> {{ t('onboard.newLinkNeeded') }}</template>
           <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="refreshStatus">{{ t('onboard.refreshStatus') }}</button>
         </p>
       </div>

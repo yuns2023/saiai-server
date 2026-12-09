@@ -128,7 +128,7 @@ const addrCheck = ref<{
   destId: number
   prevId: number | null
   write: number
-  state: 'checking' | 'saved' | 'removed' | 'absent' | 'present' | 'failed'
+  state: 'checking' | 'saved' | 'removed' | 'absent' | 'unchanged' | 'present' | 'failed'
   usableAt: string | null
 } | null>(null)
 function resolveAddrCheck(list: PayoutDestination[], write: number): void {
@@ -139,7 +139,7 @@ function resolveAddrCheck(list: PayoutDestination[], write: number): void {
     if (d && d.id !== c.prevId) {
       c.state = 'saved'
       c.usableAt = d.usable_at ?? null
-    } else c.state = 'absent'
+    } else c.state = d ? 'unchanged' : 'absent'
   } else c.state = list.some((x) => x.id === c.destId) ? 'present' : 'removed'
 }
 const addrCheckText = computed(() => {
@@ -154,6 +154,8 @@ const addrCheckText = computed(() => {
       return t('payouts.removed')
     case 'absent':
       return t('payouts.addressCheckAbsent')
+    case 'unchanged':
+      return t('payouts.addressCheckUnchanged')
     case 'present':
       return t('payouts.revokeCheckPresent')
     default:
@@ -1046,7 +1048,7 @@ function addressPlaceholder(network: string): string {
       data-testid="payouts-address-check"
     >
       {{ addrCheckText }}
-      <button v-if="addrCheck.state === 'absent' || addrCheck.state === 'present' || addrCheck.state === 'failed'" type="button" class="btn btn-quiet btn-sm max-sm:min-h-11" data-testid="payouts-address-check-refresh" @click="loadDestinations">{{ t('payouts.refreshAddresses') }}</button>
+      <button v-if="addrCheck.state === 'absent' || addrCheck.state === 'unchanged' || addrCheck.state === 'present' || addrCheck.state === 'failed'" type="button" class="btn btn-quiet btn-sm max-sm:min-h-11" data-testid="payouts-address-check-refresh" @click="loadDestinations">{{ t('payouts.refreshAddresses') }}</button>
     </p>
     <p v-else-if="destinationsUnsure && !destinationsFailed" class="mt-3 text-sm text-warn" role="status" data-testid="payouts-addresses-unsure">{{ t('payouts.addressesUnsure') }}</p>
     <p v-if="destinations !== null && !destinationsFresh" class="mt-1 text-xs text-ink-3" data-testid="payouts-addresses-stale">{{ t('payouts.addressesStale') }}</p>

@@ -891,6 +891,7 @@ const en: typeof zh = {
     saved: 'Receiving address saved. It can be used from {time}.',
     savedNoTime: 'Receiving address saved. It can be used after the cooling period.',
     addressCheckAbsent: 'The address is not in the list yet. The request may still be in progress: refresh in a moment, and set it again only if it is still missing.',
+    addressCheckUnchanged: 'The list still has the earlier version of this address; this save has not taken effect yet. The request may still be in progress: refresh in a moment.',
     revokeCheckPresent: 'The address is still in the list. The request may still be in progress: refresh in a moment, and remove it again only if it is still there.',
     addressCheckFailed: 'Could not read the address list, so the result is still unknown. Refresh the list and check it before trying again.',
     refreshAddresses: 'Refresh addresses',

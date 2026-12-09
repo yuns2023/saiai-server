@@ -623,6 +623,17 @@ function ask(direction: Direction): void {
   confirming.value = direction
 }
 
+/**
+ * The tiers change while the share dialog is open (a re-read): what the owner was choosing from is gone, so the
+ * dialog closes at once and says so (nothing is sent; the owner opens it again on the new tiers).
+ */
+watch(tiers, () => {
+  if (confirming.value !== 'share' || !asked || sending.value || tiersKey() === asked.tiers) return
+  confirming.value = null
+  asked = null
+  error.value = t('market.tierChangedReconfirm')
+})
+
 function cancelConfirm(): void {
   if (sending.value) return
   confirming.value = null
@@ -876,10 +887,9 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
           <p :id="`market-ask-range-${view.account_id}`" class="mt-1 text-xs text-ink-3" data-testid="market-ask-range">{{ rangeText(sellRange) }}</p>
           <p v-if="sellAskError" :id="`market-ask-error-${view.account_id}`" class="mt-1 text-xs text-seal" role="alert" data-testid="market-ask-error">{{ sellAskError }}</p>
         </form>
-        <template v-if="sellTier && (!sellIsAsk || freeOpen)">
-          <p class="text-ink" data-testid="market-ask-per-dollar">{{ t('market.perDollar', { amount: perDollar(sellIsAsk ? sellAsk : fixedPrice(sellTier)) }) }}</p>
-          <p class="text-xs text-ink-2" data-testid="market-share-owner-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</p>
-        </template>
+        <!-- Always said: "—" until a tier (and, for an own price, a valid price) is chosen -->
+        <p class="text-ink" data-testid="market-ask-per-dollar">{{ t('market.perDollar', { amount: perDollar(!sellTier ? null : sellIsAsk ? (freeOpen ? sellAsk : null) : fixedPrice(sellTier)) }) }}</p>
+        <p class="text-xs text-ink-2" data-testid="market-share-owner-share">{{ t('market.ownerShare', { pct: sharePct || '—' }) }}</p>
         <p v-if="modelNote(shareModelLines)" class="text-xs text-ink-2" data-testid="market-share-model-rates">{{ modelNote(shareModelLines) }}</p>
         <p v-if="sellIsAsk && freeOpen" class="text-xs text-ink-3" data-testid="market-confirm-ask-note">{{ t('market.confirmAskNote') }}</p>
       </div>

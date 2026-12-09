@@ -539,6 +539,8 @@ function finishGo(): void {
 }
 /** 刷新状态 on a receipt whose outcome is not confirmed: the list (and the accounts) decide. */
 function onRefreshSubmitted(): void {
+  // The form (and its check) stays on screen while the page reads again, also when 添加新号 was only the default tab.
+  wantTab.value = 'add'
   loadApplications(true)
   refreshAfterSubmit(null)
 }

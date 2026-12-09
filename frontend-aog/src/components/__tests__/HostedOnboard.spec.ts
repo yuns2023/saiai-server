@@ -701,6 +701,30 @@ describe('HostedOnboard', () => {
     expect(w.find('[data-testid=onboard-done]').exists()).toBe(false)
   })
 
+  it('a 5xx with a code is unknown too; two new applications of the same name are not told apart; a 404 list ends the check', async () => {
+    const w = await mountForm(config({ auto_approve_enabled: true }))
+    await generate(w)
+    hosted.submitApplication.mockRejectedValueOnce({ status: 503, reason: 'SELF_ONBOARD_UNAVAILABLE', message: 'x' })
+    await fillAndSubmit(w)
+    expect(w.find('[data-testid=onboard-error]').exists()).toBe(false)
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('结果未知，正在核对…')
+    const now = new Date().toISOString()
+    hosted.listApplications.mockResolvedValueOnce([
+      { ...APP, id: 21, display_name: 'n', plan_kind: 'team_standard', created_at: now },
+      { ...APP, id: 22, display_name: 'n', plan_kind: 'team_standard', created_at: now }
+    ])
+    await useHostedStore().fetchApplications(true)
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('申请记录里还没有这次提交')
+    expect(w.emitted('submitted')).toBeUndefined()
+    // 刷新状态 on a server answering 404 (no list): the check ends instead of spinning.
+    await w.get('[data-testid=onboard-refresh]').trigger('click')
+    hosted.listApplications.mockRejectedValueOnce({ status: 404, message: 'x' })
+    await useHostedStore().fetchApplications(true).catch(() => undefined)
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('申请记录里还没有这次提交')
+  })
+
   it('English: the outcome check', async () => {
     const w = await mountForm(config({ auto_approve_enabled: true }))
     i18n.global.locale.value = 'en'

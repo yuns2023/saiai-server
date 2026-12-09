@@ -1031,6 +1031,18 @@ describe('HostedPayouts (提现到钱包)', () => {
     expect(payouts.setDestination).toHaveBeenCalledTimes(1)
   })
 
+  it('saving the current address again without an answer, read back as the same version: "unchanged", never "set it again"', async () => {
+    setup({ dests: [dest({ id: 4 })] })
+    const w = await mountIt()
+    payouts.setDestination.mockRejectedValueOnce({ status: 502, message: 'bad gateway' })
+    await w.get('[data-testid=payouts-add-address]').trigger('click')
+    await w.get('[data-testid=payouts-address-input]').setValue('0x52908400098527886E0F7030069857D2E4169EE7')
+    await w.get('[data-testid=payouts-password]').setValue('pw')
+    await confirmDialog('收款地址')
+    expect(w.get('[data-testid=payouts-address-check]').text()).toContain('这个地址还是列表里原来那一版，这次保存还没有生效。')
+    expect(w.get('[data-testid=payouts-address-check]').text()).not.toContain('重新设置')
+  })
+
   it('an address removal without an answer: removed, or still there (with a refresh), or the list unreadable', async () => {
     for (const [after, text] of [
       [{ items: [] as PayoutDestination[], as_of: 'x' }, '收款地址已删除。'],

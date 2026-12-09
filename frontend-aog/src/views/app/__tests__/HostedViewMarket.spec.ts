@@ -351,9 +351,11 @@ describe('HostedView sharing market', () => {
   it('several tiers: a picker, the button waits for a choice, the PUT names the tier', async () => {
     const w = await mountView({ views: { 11: view({ allowed_tiers: TWO_TIERS }) } })
     const block = card(w)
-    // The dialog opens without a choice; its confirm waits for one.
+    // The dialog opens without a choice; its confirm waits for one; the money lines say "—" until then.
     expect(block.get('[data-testid=market-share]').attributes('disabled')).toBeUndefined()
     await block.get('[data-testid=market-share]').trigger('click')
+    expect(block.get('[data-testid=market-ask-per-dollar]').text()).toBe('买家按官方价每用 $1，你得 —')
+    expect(block.find('[data-testid=market-share-owner-share]').exists()).toBe(true)
     expect(block.get('[data-testid=market-tier-3]').text()).toContain('官方价的 120%')
     expect(block.get('dialog .btn-primary').attributes('disabled')).toBeDefined()
     await block.get('[data-testid=market-tier-4] input').setValue(true)
@@ -502,8 +504,8 @@ describe('HostedView sharing market', () => {
     market.getListing.mockResolvedValueOnce(view({ allowed_tiers: [{ group_id: 5, name: 'T2-Max-B', rate_multiplier: 1.9, available: true, admin_member: false }] }))
     useHostedStore().notifyListingChanged(11)
     await flushPromises()
-    // The dialog shows the tier as it is now; confirming what changed under the owner's eyes still sends nothing.
-    expect(card(w).get('dialog [data-testid=market-share-fixed]').text()).toBe('固定价：官方价的 190%')
+    // The dialog closes at once (what the owner was confirming is gone); nothing is sent.
+    expect(dialogOpen()).toBe(false)
     await card(w).get('dialog .btn-primary').trigger('click')
     await flushPromises()
     expect(market.setListing).not.toHaveBeenCalled()
@@ -1095,6 +1097,33 @@ describe('HostedView sharing market', () => {
       expect(w.get('[data-testid=earnings-convert-error]').text()).toContain('可用收益不足')
       expect(w.find('[data-testid=earnings-pending]').exists()).toBe(false)
       expect(localStorage.getItem(`ccyou.market.pendingConvert.${OWNER_ID}`)).toBeNull()
+    })
+
+    it('a 5xx carrying a business reason decides nothing: it is replayed with the same id like any 5xx', async () => {
+      const { w } = await openDialog()
+      await w.get('[data-testid=earnings-amount]').setValue('2')
+      market.convert
+        .mockRejectedValueOnce({ status: 500, reason: 'MARKET_EARNING_INSUFFICIENT', message: 'x' })
+        .mockResolvedValueOnce({ entry_id: 3, request_id: 'r', amount: '2', created_at: 'x', replayed: true })
+      await confirm(w)
+      await flushPromises()
+      expect(market.convert).toHaveBeenCalledTimes(2)
+      expect(market.convert.mock.calls[1]).toEqual(market.convert.mock.calls[0])
+      expect(document.querySelector('[data-testid=earnings] dialog')?.hasAttribute('open')).toBe(false)
+    })
+
+    it('no automatic replay when the record was settled elsewhere while the first request was out', async () => {
+      const { w } = await openDialog()
+      await w.get('[data-testid=earnings-amount]').setValue('2')
+      let fail!: (e: unknown) => void
+      market.convert.mockReturnValueOnce(new Promise((_, r) => (fail = r)))
+      await confirm(w)
+      await flushPromises()
+      // Another tab got the answer and settled it.
+      localStorage.removeItem(`ccyou.market.pendingConvert.${OWNER_ID}`)
+      fail({ status: 504, message: 'timeout' })
+      await flushPromises()
+      expect(market.convert).toHaveBeenCalledTimes(1)
     })
 
     it('a retry dialog whose conversion was settled elsewhere never sends a new one', async () => {

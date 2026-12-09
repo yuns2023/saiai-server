@@ -889,6 +889,7 @@ export default {
     saved: '收款地址已保存，{time} 起可用于提现。',
     savedNoTime: '收款地址已保存，冷却期过后可用于提现。',
     addressCheckAbsent: '列表里还没有这个地址。刚才的请求可能还在处理：稍后刷新再看，确认没有再重新设置。',
+    addressCheckUnchanged: '这个地址还是列表里原来那一版，这次保存还没有生效。刚才的请求可能还在处理：稍后刷新再看。',
     revokeCheckPresent: '这个地址还在列表里。刚才的请求可能还在处理：稍后刷新再看，还在的话再删除。',
     addressCheckFailed: '没有读到收款地址列表，结果仍未知。刷新列表核对后，再决定是否重新操作。',
     refreshAddresses: '刷新收款地址',

@@ -131,8 +131,10 @@ function maybeCommitted(e: unknown): boolean {
   return isOutcomeUnknown(e) && (status === 0 || status === undefined || status === 408 || (typeof status === 'number' && status >= 500))
 }
 
+/** A 5xx is never a decision, whatever reason it carries: only a 4xx with one of these reasons is. */
 function definite(e: unknown): boolean {
-  const x = (e ?? {}) as { reason?: unknown; code?: unknown }
+  const x = (e ?? {}) as { reason?: unknown; code?: unknown; status?: unknown }
+  if (typeof x.status !== 'number' || x.status < 400 || x.status >= 500) return false
   return [x.reason, x.code].some((v) => typeof v === 'string' && DEFINITE_ERRORS.has(v))
 }
 
@@ -263,6 +265,10 @@ async function send(current: { requestId: string; amount: string }, session: num
         replays--
         error.value = t('common.outcomeChecking')
         hosted.noteConvertUnknown()
+        // Another tab or visit may have settled (or replaced) this record meanwhile: then nothing is sent again.
+        hosted.syncPendingConvert()
+        const now = hosted.pendingConvert
+        if (hosted.session() !== session || !now || now.requestId !== current.requestId || now.amount !== current.amount) return
         continue
       }
       error.value = t('earnings.unconfirmed')
