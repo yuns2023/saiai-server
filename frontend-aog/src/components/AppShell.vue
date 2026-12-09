@@ -6,6 +6,8 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useHostedStore } from '@/stores/hosted'
 import { useNoticesStore } from '@/stores/notices'
+import { getToken } from '@/api/session'
+import { readStored, writeStored } from '@/lib/storage'
 import CommunityLink from './CommunityLink.vue'
 import Icon from './Icon.vue'
 import PrefsMenu from './PrefsMenu.vue'
@@ -61,34 +63,32 @@ function onKeydown(e: KeyboardEvent): void {
 
 /*
  * Shell parts that arrive with a late answer (the notice banner, the hosted-accounts entry) would push the page
- * down once they appear. The last known answer for this user (this browser) reserves their space until the fresh
- * one is in; a different answer then still moves the page once, as before.
+ * down once they appear. The last known answer for the signed-in user (this browser) reserves their space while
+ * the fresh read is in flight; a definite failure or a confirmed absence releases it. A different answer then
+ * still moves the page once, as before.
  */
-const SHELL_MEMORY = `aog:shell:${auth.user?.id ?? 0}`
-function readMemory(): { banner: boolean; hosted: boolean } {
+type ShellMemory = { banner: boolean; hosted: boolean }
+const memoryKey = computed(() => `aog:shell:${auth.user?.id ?? 0}`)
+function readMemory(key: string): ShellMemory {
   try {
-    const v = JSON.parse(localStorage.getItem(SHELL_MEMORY) || '{}') as { banner?: unknown; hosted?: unknown }
+    const v = JSON.parse(readStored(key) || '{}') as { banner?: unknown; hosted?: unknown }
     return { banner: v.banner === true, hosted: v.hosted === true }
   } catch {
     return { banner: false, hosted: false }
   }
 }
-const memory = readMemory()
-function remember(part: 'banner' | 'hosted', on: boolean): void {
-  if (memory[part] === on) return
-  memory[part] = on
-  try {
-    localStorage.setItem(SHELL_MEMORY, JSON.stringify(memory))
-  } catch {
-    // no storage: nothing is reserved next time
-  }
+/** What the last visit of this user said; follows the user if the account changes under a mounted shell. */
+const expected = ref<ShellMemory>(readMemory(memoryKey.value))
+watch(memoryKey, (key) => (expected.value = readMemory(key)))
+function remember(part: keyof ShellMemory, on: boolean): void {
+  // An answer read with another session (the account was switched in another tab, which changes the stored token)
+  // may describe someone else: it is not written into this user's memory.
+  if (!auth.token || getToken() !== auth.token) return
+  const key = memoryKey.value
+  const current = readMemory(key)
+  if (current[part] === on) return
+  writeStored(key, JSON.stringify({ ...current, [part]: on }))
 }
-const bannerExpected = memory.banner
-const hostedExpected = memory.hosted
-/** A reserve never outstays this: a source that keeps failing must not leave an empty row for good. */
-const RESERVE_MAX_MS = 5000
-const reserveTimedOut = ref(false)
-const reserveTimer = window.setTimeout(() => (reserveTimedOut.value = true), RESERVE_MAX_MS)
 /**
  * The entry is known to be absent: the owned-accounts list answered with none, the self-onboarding config
  * answered "off" and the applications list answered with none. Anything else (pending, failed) is unknown.
@@ -96,8 +96,11 @@ const reserveTimer = window.setTimeout(() => (reserveTimedOut.value = true), RES
 const hostedKnownAbsent = computed(
   () => hosted.loaded && !hosted.failed && !hosted.hasAny && hosted.onboard !== null && hosted.onboard.enabled !== true && hosted.hasApplications === false
 )
-const reserveBanner = computed(() => bannerExpected && !notices.loaded && !reserveTimedOut.value)
-const reserveHosted = computed(() => hostedExpected && !hosted.showEntry && !hostedKnownAbsent.value && !reserveTimedOut.value)
+/** A source of the hosted entry failed: nothing more is coming, so the reserved row goes. */
+const hostedReadFailed = computed(() => hosted.failed || hosted.configFailed || hosted.appsFailed)
+// `notices.loaded` turns true on an answer and on a failure alike: the reserve lasts exactly as long as the read.
+const reserveBanner = computed(() => expected.value.banner && !notices.loaded)
+const reserveHosted = computed(() => expected.value.hosted && !hosted.showEntry && !hostedKnownAbsent.value && !hostedReadFailed.value)
 // Only answers are remembered: a failed read keeps the last known state.
 watch(
   () => [notices.loaded && !notices.failed, !!notices.banner] as const,
@@ -158,7 +161,6 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   document.removeEventListener('keydown', onKeydown)
   wideQuery?.removeEventListener('change', onWideChange)
-  window.clearTimeout(reserveTimer)
 })
 
 async function signOut(): Promise<void> {
@@ -170,7 +172,8 @@ async function signOut(): Promise<void> {
 <template>
   <div class="min-h-dvh bg-paper lg:grid lg:grid-cols-[13rem_1fr]">
     <!-- Mobile bar -->
-    <header class="sticky top-0 z-30 flex h-12 items-center justify-between border-b border-rule bg-shell px-4 lg:hidden">
+    <!-- Inert under the open drawer too: Shift+Tab from the drawer must not reach the covered page header. -->
+    <header :inert="pageInert || undefined" data-testid="app-header" class="sticky top-0 z-30 flex h-12 items-center justify-between border-b border-rule bg-shell px-4 lg:hidden">
       <RouterLink to="/dashboard" class="font-semibold text-ink no-underline">{{ app.siteName }}</RouterLink>
       <button
         ref="menuButton"
@@ -196,11 +199,22 @@ async function signOut(): Promise<void> {
       class="fixed inset-y-0 left-0 z-40 flex w-52 flex-col border-r border-rule bg-shell transition-transform duration-200 ease-out lg:sticky lg:top-0 lg:h-dvh lg:translate-x-0"
       :class="drawerOpen ? 'translate-x-0' : '-translate-x-full'"
     >
-      <div class="px-5 pb-4 pt-5">
-        <RouterLink to="/dashboard" class="flex items-center gap-2 text-ink no-underline">
+      <div class="flex items-center justify-between gap-2 pb-4 pl-5 pr-3 pt-5">
+        <RouterLink to="/dashboard" class="flex min-w-0 items-center gap-2 text-ink no-underline">
           <img v-if="app.siteLogo" :src="app.siteLogo" alt="" class="h-6 w-6 rounded-sm object-contain" />
-          <span class="text-md font-semibold tracking-tight">{{ app.siteName }}</span>
+          <span class="truncate text-md font-semibold tracking-tight">{{ app.siteName }}</span>
         </RouterLink>
+        <!-- The header (and its menu button) is inert while the drawer is open: closing happens here, Esc or the scrim. -->
+        <button
+          v-if="drawerOpen && !wide"
+          type="button"
+          class="btn btn-quiet btn-sm shrink-0 text-ink"
+          :aria-label="t('common.close')"
+          data-testid="drawer-close"
+          @click="closeDrawer()"
+        >
+          <Icon name="close" />
+        </button>
       </div>
 
       <nav class="flex-1 overflow-y-auto px-3" :aria-label="t('nav.main')">

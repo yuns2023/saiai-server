@@ -1,5 +1,5 @@
 import { createI18n } from 'vue-i18n'
-import { isChunkLoadError, reloadForNewBuild } from '@/lib/chunkReload'
+import { readStored, writeStored } from '@/lib/storage'
 
 export type LocaleCode = 'zh' | 'en'
 
@@ -7,7 +7,7 @@ export type LocaleCode = 'zh' | 'en'
 const LOCALE_KEY = 'sub2api_locale'
 
 function initialLocale(): LocaleCode {
-  const saved = localStorage.getItem(LOCALE_KEY)
+  const saved = readStored(LOCALE_KEY)
   if (saved === 'zh' || saved === 'en') return saved
   return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
 }
@@ -69,11 +69,54 @@ function htmlLang(code: LocaleCode): string {
 }
 
 /**
- * Before the first mount: load the language to show. If its chunk fails, show the other language rather than raw
- * keys (the visitor's choice is kept in storage, so the next switch or visit tries it again).
+ * One automatic reload for missing language files at first paint (a build replaced under this page). Its own mark,
+ * not the router's: a page chunk that loads clears the router's mark on every boot, which would allow a reload loop.
+ * Cleared only once a language actually loaded.
  */
-export async function prepareInitialLocale(): Promise<void> {
+const LOCALE_RELOAD_KEY = 'aog:locale-reload'
+
+function readReloadMark(): boolean {
+  try {
+    return sessionStorage.getItem(LOCALE_RELOAD_KEY) !== null
+  } catch {
+    // No sessionStorage: without the mark a reload could loop, so count it as used.
+    return true
+  }
+}
+
+function setReloadMark(): boolean {
+  try {
+    sessionStorage.setItem(LOCALE_RELOAD_KEY, '1')
+    return true
+  } catch {
+    return false
+  }
+}
+
+function clearReloadMark(): void {
+  try {
+    sessionStorage.removeItem(LOCALE_RELOAD_KEY)
+  } catch {
+    // nothing to clear
+  }
+}
+
+export interface InitialLocaleOptions {
+  /** False while state lives only in this document (an OAuth handoff taken off the address bar): never reload. */
+  allowReload?: boolean
+  /** Injected in tests. */
+  reload?: () => void
+}
+
+/**
+ * Before the first mount: load the language to show. If its chunk fails, show the other language rather than raw
+ * keys (the visitor's choice is kept in storage, so the next switch or visit tries it again). Resolves to:
+ * 'ready' (messages loaded, mount), 'reloading' (one automatic reload started; do not mount) or 'failed' (no
+ * language loaded and no reload: the caller shows its built-in retry, never an app full of raw keys).
+ */
+export async function prepareInitialLocale(opts: InitialLocaleOptions = {}): Promise<'ready' | 'reloading' | 'failed'> {
   const wanted = getLocale()
+  let ok = true
   try {
     await loadLocale(wanted)
   } catch {
@@ -81,13 +124,20 @@ export async function prepareInitialLocale(): Promise<void> {
     try {
       await loadLocale(other)
       i18n.global.locale.value = other
-    } catch (e) {
-      // Neither chunk answered. A build replaced under this page (404 for both): load the page once more, as the
-      // router does for a missing page chunk (never twice in a row). Otherwise (offline) mount anyway.
-      if (isChunkLoadError(e)) reloadForNewBuild(window.location.pathname + window.location.search + window.location.hash)
+    } catch {
+      ok = false
     }
   }
-  document.documentElement.lang = htmlLang(getLocale())
+  if (ok) {
+    clearReloadMark()
+    document.documentElement.lang = htmlLang(getLocale())
+    return 'ready'
+  }
+  if (opts.allowReload !== false && !readReloadMark() && setReloadMark()) {
+    ;(opts.reload ?? (() => window.location.reload()))()
+    return 'reloading'
+  }
+  return 'failed'
 }
 
 /** Only the latest switch may apply: switching back while the other language is still loading must win. */
@@ -106,7 +156,8 @@ export async function setLocale(code: LocaleCode): Promise<'done' | 'failed' | '
   }
   if (seq !== switchSeq) return 'superseded'
   i18n.global.locale.value = code
-  localStorage.setItem(LOCALE_KEY, code)
+  // Not remembered when storage is off; the page still switches.
+  writeStored(LOCALE_KEY, code)
   document.documentElement.lang = htmlLang(code)
   return 'done'
 }

@@ -260,4 +260,3 @@ describe('Overview first paint (audit P2-11)', () => {
     await flushPromises()
   })
 })
-

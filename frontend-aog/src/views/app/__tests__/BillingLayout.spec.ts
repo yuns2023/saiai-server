@@ -4,6 +4,7 @@
  * "余额不足" for an amount the visitor did not choose.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, nextTick } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
@@ -69,7 +70,7 @@ function overview(enabled = true) {
   }
 }
 
-async function mountView(balance = 0, locale: 'zh' | 'en' = 'zh') {
+async function mountView(balance = 0, locale: 'zh' | 'en' = 'zh', attach = false) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const auth = useAuthStore()
@@ -78,10 +79,24 @@ async function mountView(balance = 0, locale: 'zh' | 'en' = 'zh') {
   vi.spyOn(auth, 'refreshUser').mockResolvedValue(undefined as never)
   useAppStore().settings = { community_url: 'https://t.me/ccyou' } as PublicSettings
   i18n.global.locale.value = locale
-  const w = mount(BillingView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: true, Pager: true } } })
+  const w = mount(BillingView, { attachTo: attach ? document.body : undefined, global: { plugins: [pinia, i18n], stubs: { RouterLink: true, Pager: true, ConfirmDialog: DialogStub } } })
   await flushPromises()
   return w
 }
+
+const DialogStub = defineComponent({
+  props: { open: Boolean, title: String, body: String, confirmLabel: String, danger: Boolean, busy: Boolean },
+  emits: ['confirm', 'cancel'],
+  setup(props, { emit, slots }) {
+    return () =>
+      props.open
+        ? h('div', { 'data-testid': 'dialog' }, [
+            slots.default?.(),
+            h('button', { 'data-testid': 'dialog-confirm', disabled: props.busy, onClick: () => emit('confirm') }, props.confirmLabel)
+          ])
+        : null
+  }
+})
 
 /** True when `a` comes before `b` in document order. */
 function before(a: Element, b: Element): boolean {
@@ -92,6 +107,11 @@ enableAutoUnmount(afterEach)
 
 describe('BillingView layout', () => {
   beforeEach(() => {
+    vi.mocked(paymentAPI.getConfig).mockReset().mockResolvedValue({
+      config: { enabled: false, min_amount: 1, max_amount: 1000, order_timeout_minutes: 30, max_pending_orders: 3, recharge_fee_rate: 0 },
+      payment_methods: []
+    } as never)
+    purchaseApi.purchase.mockReset()
     crypto.config.mockReset().mockResolvedValue(usdtOnly)
     crypto.deposits.mockReset().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
     purchaseApi.overview.mockReset().mockResolvedValue(overview())
@@ -190,6 +210,76 @@ describe('BillingView layout', () => {
     vi.mocked(paymentAPI.listMyOrders).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10, pages: 1 } as never)
     const w = await mountView()
     expect(before(w.get('[data-testid=crypto-topup]').element, w.get('[aria-labelledby=pay-title]').element)).toBe(true)
+  })
+
+  it('one coin that is not USDT (e.g. a testnet with USDC only): the coin is named, and the order uses it', async () => {
+    crypto.config.mockResolvedValue({ ...usdtOnly, networks: [{ ...usdtOnly.networks[0], assets: [{ symbol: 'USDC', contract: 'EP' }] }] })
+    crypto.createOrder.mockResolvedValue({ id: 9 })
+    const w = await mountView()
+    expect(w.get('[data-testid=crypto-assets]').findAll('button').map((b) => b.text())).toEqual(['USDC'])
+    await w.get('[data-testid=crypto-topup] form').trigger('submit')
+    await flushPromises()
+    expect(crypto.createOrder).toHaveBeenCalledWith({ network: 'solana-mainnet', asset: 'USDC', amount: '50' })
+  })
+
+  it('history amounts: null or a missing value is "—" for every money type; a real 0 shows', async () => {
+    const base = { code: 'X', status: 'used', used_at: '2026-12-01T00:00:00Z', created_at: '2026-12-01T00:00:00Z' }
+    history.mockResolvedValue([
+      { ...base, id: 1, type: 'purchase_refund', value: null },
+      { ...base, id: 2, type: 'purchase_debit' },
+      { ...base, id: 3, type: 'admin_balance', value: undefined },
+      { ...base, id: 4, type: 'balance', value: 0 },
+      { ...base, id: 5, type: 'concurrency', value: null }
+    ])
+    const w = await mountView()
+    const cells = w.findAll('[data-testid=redeem-history] tbody tr').map((r) => r.findAll('td').at(-1)!.text())
+    expect(cells).toEqual(['—', '—', '—', '+$0.00', '—'])
+  })
+
+  it('a retry outside the folded form that gets a definite refusal unfolds the form and focuses the message', async () => {
+    const view = await mountView(100, 'zh', true)
+    await view.get('[data-testid=purchase-toggle]').trigger('click')
+    await view.get('[data-testid=purchase-form]').trigger('submit')
+    purchaseApi.purchase.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
+    await view.get('[data-testid=dialog-confirm]').trigger('click')
+    await flushPromises()
+    expect(view.find('[data-testid=purchase-unknown]').exists()).toBe(true)
+    // The visitor folds the form, then retries from the line outside it.
+    await view.get('[data-testid=purchase-toggle]').trigger('click')
+    expect(view.get('[data-testid=purchase-body]').attributes('style')).toContain('display: none')
+    purchaseApi.purchase.mockRejectedValueOnce({ status: 400, reason: 'INSUFFICIENT_BALANCE', message: 'insufficient balance' })
+    await view.get('[data-testid=purchase-retry]').trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(view.find('[data-testid=purchase-unknown]').exists()).toBe(false)
+    expect(view.get('[data-testid=purchase-toggle]').attributes('aria-expanded')).toBe('true')
+    expect(view.get('[data-testid=purchase-body]').attributes('style') ?? '').not.toContain('display: none')
+    expect(view.get('[data-testid=purchase-error]').text()).toBe('余额不足。')
+    expect(document.activeElement).toBe(view.get('[data-testid=purchase-error]').element)
+    view.unmount()
+  })
+
+  it('a native-pay order that completes refreshes the balance history too', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    try {
+      const pending = { id: 5, out_trade_no: 'T5', amount: 10, pay_amount: 10, currency: 'CNY', balance_credit_rate: 1, order_type: 'balance', status: 'PENDING', expires_at: '2099-01-01T00:00:00Z', created_at: '2026-11-16T08:00:00Z' }
+      vi.mocked(paymentAPI.getConfig).mockResolvedValueOnce({
+        config: { enabled: true, min_amount: 1, max_amount: 1000, order_timeout_minutes: 30, max_pending_orders: 3, recharge_fee_rate: 0 },
+        payment_methods: []
+      } as never)
+      vi.mocked(paymentAPI.listPlans).mockResolvedValueOnce([])
+      vi.mocked(paymentAPI.listMyOrders).mockResolvedValue({ items: [pending], total: 1, page: 1, page_size: 10, pages: 1 } as never)
+      const w = await mountView()
+      await w.get('[data-testid=orders-section] tbody tr').trigger('click')
+      await flushPromises()
+      const before = history.mock.calls.length
+      vi.mocked(paymentAPI.getOrder).mockResolvedValueOnce({ ...pending, status: 'COMPLETED', completed_at: '2026-11-16T08:05:00Z' } as never)
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+      expect(history.mock.calls.length).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('English headings', async () => {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
@@ -152,6 +152,11 @@ function resetText(mask: number): string {
 }
 
 function historyValue(h: RedeemHistoryItem): string {
+  // An invitation carries no value; a subscription line reads its days.
+  if (h.type === 'invitation') return '—'
+  if (h.type === 'subscription') return `${h.group?.name ?? ''} · ${t('billing.days', { n: h.validity_days ?? '—' })}`
+  // Every other line needs a real number: a missing one is "—", never "±$0.00" (a real 0 still shows).
+  if (typeof h.value !== 'number' || !Number.isFinite(h.value)) return '—'
   if (h.type === 'purchase_debit') return `−${money(Math.abs(h.value))}`
   if (h.type === 'purchase_refund' || h.type === 'market_earning') return `+${money(Math.abs(h.value))}`
   if (h.type === 'admin_balance') return signedMoney(h.value)
@@ -159,12 +164,9 @@ function historyValue(h: RedeemHistoryItem): string {
   if (h.type === 'admin_sub_adjust') return t('billing.days', { n: signedCount(h.value) })
   if (h.type === 'admin_sub_revoke') return t('billing.revokedRemaining', { n: dayCount(h.value) })
   if (h.type === 'admin_sub_reset') return resetText(h.value)
-  // An invitation carries no value.
-  if (h.type === 'invitation') return '—'
   // Every money line carries its sign, like the purchase and refund lines.
   if (h.type === 'balance') return signedMoney(h.value)
   if (h.type === 'concurrency') return `+${h.value}`
-  if (h.type === 'subscription') return `${h.group?.name ?? ''} · ${t('billing.days', { n: h.validity_days ?? '—' })}`
   return String(h.value)
 }
 
@@ -370,7 +372,8 @@ async function check(): Promise<void> {
         text: latest.order_type === 'subscription' ? t('billing.creditedSubscription') : t('billing.creditedBalance', { amount: money(latest.amount) }),
         at: latest.completed_at ?? new Date().toISOString()
       }
-      await Promise.all([loadOrders(1), auth.refreshUser(), loadSubs()])
+      // Every view of this money: balance, orders, subscriptions and the balance history (seq-guarded read).
+      await Promise.all([loadOrders(1), auth.refreshUser(), loadSubs(), loadHistory()])
     } else if (!orderLive.value) {
       stopPoll()
       await loadOrders()
@@ -518,6 +521,8 @@ const depositsRead = ref(false)
 
 const cryptoEnabled = computed(() => !!cryptoConfig.value?.enabled && cryptoConfig.value.networks.length > 0)
 const cryptoNet = computed(() => cryptoConfig.value?.networks.find((n) => n.network === cryptoNetwork.value) ?? null)
+/** The network offers exactly one coin and it is USDT: the coin row would only repeat the title. */
+const onlyUsdt = computed(() => cryptoNet.value?.assets.length === 1 && cryptoNet.value.assets[0].symbol === 'USDT')
 const cryptoAmountValue = computed(() => {
   const c = cryptoConfig.value
   return c ? normaliseAmount(cryptoAmount.value, c.min_amount, c.max_amount) : null
@@ -718,6 +723,7 @@ const purchaseQuick = computed(() => {
 })
 /** The purchase form is folded until opened; it opens by itself when a result or an unknown outcome needs it. */
 const purchaseOpen = ref(false)
+const purchaseErrorEl = ref<HTMLElement | null>(null)
 /**
  * The visitor chose an amount (typed, picked or tried to buy). Before that the prefilled amount is not their
  * choice, so "余额不足" is not shown for it (it would greet every new user with an empty balance).
@@ -939,6 +945,12 @@ async function confirmPurchase(): Promise<void> {
     confirmOpen.value = false
     purchasing.value = false
   }
+  // A definite answer to a retry sent from outside the folded form (重试确认) lands in the form: unfold it and move
+  // focus to the message, so it is not said into a hidden area.
+  if (purchaseError.value) {
+    purchaseOpen.value = true
+    nextTick(() => purchaseErrorEl.value?.focus())
+  }
   // Refresh balance, remaining limits, the list and the debit line (also after a failure:
   // a lost response may still have been charged, and the list shows it).
   await Promise.allSettled([auth.refreshUser(), loadPurchases(1), loadHistory()])
@@ -1036,8 +1048,8 @@ onUnmounted(() => {
                 </button>
               </div>
 
-              <!-- Only when there is a choice: one full-width selected button says nothing the title does not. -->
-              <template v-if="(cryptoNet?.assets.length ?? 0) > 1">
+              <!-- Skipped only when the one coin is USDT (the title already says so); any other single coin is named. -->
+              <template v-if="!onlyUsdt">
                 <span class="label mt-4 block">{{ t('crypto.asset') }}</span>
                 <div role="group" class="mt-1 flex rounded border border-field-line p-0.5" :aria-label="t('crypto.asset')" data-testid="crypto-assets">
                   <button
@@ -1338,7 +1350,7 @@ onUnmounted(() => {
               >
                 {{ purchasing ? t('purchase.buying') : t('purchase.buy') }}
               </button>
-              <p v-if="purchaseError" class="mt-2 text-sm text-seal" role="alert" data-testid="purchase-error">{{ purchaseError }}<CommunityLink v-if="needsAdmin(purchaseError)" kind="admin" /></p>
+              <p v-if="purchaseError" ref="purchaseErrorEl" tabindex="-1" class="mt-2 text-sm text-seal focus:outline-none" role="alert" data-testid="purchase-error">{{ purchaseError }}<CommunityLink v-if="needsAdmin(purchaseError)" kind="admin" /></p>
             </form>
           </div>
           <p v-else class="mt-3 text-sm text-ink-2">{{ t('purchase.off') }}</p>

@@ -2,7 +2,7 @@ import { watch } from 'vue'
 import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
-import { i18n } from '@/i18n'
+import { getLocale, i18n, isLocaleLoaded } from '@/i18n'
 import { postLoginTarget } from '@/lib/redirect'
 import { clearChunkReloadMark, isChunkLoadError, reloadForNewBuild } from '@/lib/chunkReload'
 
@@ -97,7 +97,8 @@ export function refreshTitle(): void {
 function setTitle(to: RouteLocationNormalized): void {
   const app = useAppStore()
   const key = to.meta.title
-  const label = key ? i18n.global.t(key) : ''
+  // Until the language file is in, the site name alone (never "nav.billing · …").
+  const label = key && isLocaleLoaded(getLocale()) ? i18n.global.t(key) : ''
   document.title = label && to.name !== 'landing' ? `${label} · ${app.siteName}` : app.siteName
 }
 

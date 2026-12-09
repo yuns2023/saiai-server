@@ -153,6 +153,8 @@ export const useHostedStore = defineStore('hosted', () => {
   const failed = ref(false)
   const hasAny = computed(() => accounts.value.length > 0)
   const onboard = ref<SelfOnboardConfig | null>(null)
+  /** The latest self-onboarding config read failed (404 on a server without it included); `onboard` keeps what it had. */
+  const configFailed = ref(false)
   /** An owner action (pause / resume / withdraw) in flight, kept across page remounts so two never overlap. */
   const ownerBusy = ref<number | null>(null)
   /** I have at least one self-onboarding application (any status); null = unknown. */
@@ -484,6 +486,7 @@ export const useHostedStore = defineStore('hosted', () => {
       .then((cfg) => {
         if (issuedIn === generation) {
           onboard.value = cfg
+          configFailed.value = false
           configSuccessAt = Date.now()
           configFailureAt = null
           // Best effort: whether there is anything to show on /hosted besides the form. A read in flight (the page's
@@ -494,7 +497,10 @@ export const useHostedStore = defineStore('hosted', () => {
         return cfg
       })
       .catch((e: unknown) => {
-        if (issuedIn === generation) configFailureAt = Date.now()
+        if (issuedIn === generation) {
+          configFailureAt = Date.now()
+          configFailed.value = true
+        }
         throw e
       })
       .finally(() => {
@@ -670,6 +676,7 @@ export const useHostedStore = defineStore('hosted', () => {
     configInflight = null
     configSuccessAt = null
     configFailureAt = null
+    configFailed.value = false
     onboard.value = null
     hasApplications.value = null
     ownerOverrides.clear()
@@ -685,5 +692,5 @@ export const useHostedStore = defineStore('hosted', () => {
     payoutOwner = null
   }
 
-  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, noteApplicationsChanged, applicationsSeq, appsReadSeq, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
+  return { accounts, loaded, failed, listingUnsure, beginListingWrite, endListingWrite, showExact, marketWritten, notifyMarketWritten, fetchApplications, noteApplication, noteApplicationsChanged, applicationsSeq, appsReadSeq, applications, appsLoaded, appsFailed, appsAnswered, hasAny, onboard, configFailed, hasApplications, showEntry, ownerBusy, pendingConvert, convertBusy, pendingUnreadable, loadPendingConvert, syncPendingConvert, beginConvert, settleConvert, clearUnreadableConvert, settledSeq, payoutSeq, notePayoutWritten, payoutBusy, pendingPayout, loadPendingPayout, syncPendingPayout, beginPayout, recordPendingPayout, settlePendingPayout, listingChanged, notifyListingChanged, load, reload, ensureLoaded, loadConfig, ensureConfig, session, applyOwnerState, reset }
 })

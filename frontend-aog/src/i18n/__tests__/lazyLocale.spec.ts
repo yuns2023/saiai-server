@@ -65,6 +65,18 @@ describe('lazy locales', () => {
     expect(document.documentElement.lang).toBe('en')
   })
 
+  it('tab title: the site name alone until the language file is in, then the page title', async () => {
+    const m = await fresh('zh')
+    const { createPinia, setActivePinia } = await import('pinia')
+    setActivePinia(createPinia())
+    const { router, refreshTitle } = await import('@/router')
+    await router.push('/faq')
+    expect(document.title).toBe('CCYou.dev')
+    expect(await m.prepareInitialLocale()).toBe('ready')
+    refreshTitle()
+    expect(document.title).toBe('常见问题 · CCYou.dev')
+  })
+
   it('first paint in Chinese', async () => {
     const m = await fresh('zh')
     await m.prepareInitialLocale()
@@ -83,19 +95,63 @@ describe('lazy locales', () => {
     expect(document.documentElement.lang).toBe('en')
     // The visitor's choice is kept: the next visit or switch tries Chinese again.
     expect(localStorage.getItem('sub2api_locale')).toBe('zh')
-    expect(sessionStorage.getItem('aog:chunk-reload')).toBeNull()
   })
 
-  it('first paint: both chunks missing (a new build replaced this one) loads the page once more', async () => {
+  it('first paint: both chunks missing reloads at most once across boots, even when the route clears its own mark', async () => {
     control.zh = 'fail'
     control.en = 'fail'
-    // The browser's message for a missing chunk does not survive the module mock, so the classifier is stubbed.
-    const reload = vi.fn(() => true)
-    vi.doMock('@/lib/chunkReload', () => ({ isChunkLoadError: () => true, reloadForNewBuild: reload }))
+    sessionStorage.clear()
+    const reload = vi.fn()
+    const boot = async () => {
+      const m = await fresh('zh')
+      // The page chunk loaded first: the router clears its chunk-reload mark on every successful navigation.
+      ;(await import('@/lib/chunkReload')).clearChunkReloadMark()
+      return m.prepareInitialLocale({ reload })
+    }
+    expect(await boot()).toBe('reloading')
+    expect(await boot()).toBe('failed')
+    expect(await boot()).toBe('failed')
+    expect(reload).toHaveBeenCalledTimes(1)
+    // Once a language loads, the next build replacement may reload once again.
+    control.zh = 'ok'
+    expect(await boot()).toBe('ready')
+    control.zh = 'fail'
+    expect(await boot()).toBe('reloading')
+    expect(reload).toHaveBeenCalledTimes(2)
+    sessionStorage.clear()
+  })
+
+  it('first paint: never reloads while state lives only in this document (OAuth handoff)', async () => {
+    control.zh = 'fail'
+    control.en = 'fail'
+    sessionStorage.clear()
+    const reload = vi.fn()
+    const m = await fresh('zh')
+    expect(await m.prepareInitialLocale({ allowReload: false, reload })).toBe('failed')
+    expect(reload).not.toHaveBeenCalled()
+    // The built-in retry then works in the same document.
+    control.en = 'ok'
+    expect(await m.prepareInitialLocale({ allowReload: false, reload })).toBe('ready')
+    expect(m.getLocale()).toBe('en')
+  })
+
+  it('storage switched off: the language still switches and <html lang> follows; reads fall back to the browser language', async () => {
     const m = await fresh('zh')
     await m.prepareInitialLocale()
-    expect(reload).toHaveBeenCalledWith(window.location.pathname + window.location.search + window.location.hash)
-    vi.doUnmock('@/lib/chunkReload')
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError')
+    })
+    expect(await m.setLocale('en')).toBe('done')
+    expect(m.getLocale()).toBe('en')
+    expect(document.documentElement.lang).toBe('en')
+    set.mockRestore()
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError')
+    })
+    vi.resetModules()
+    const again = await import('@/i18n')
+    expect(['zh', 'en']).toContain(again.getLocale())
+    get.mockRestore()
   })
 
   it('switch loads the other language on demand, then stores it and sets <html lang>', async () => {

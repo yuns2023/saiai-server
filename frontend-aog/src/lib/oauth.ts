@@ -99,6 +99,11 @@ export function takeOAuthFragment(win: Window = window): string {
 }
 
 
+/** A callback fragment was taken off the address bar and not consumed yet: it exists only in this document. */
+export function hasPendingOAuthFragment(): boolean {
+  return captured !== null
+}
+
 const CALLBACK_PATH = /^\/auth\/oauth\/(google|github)\/callback\/?$/
 
 /**
