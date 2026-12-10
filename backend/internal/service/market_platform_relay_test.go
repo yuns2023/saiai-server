@@ -194,7 +194,11 @@ func TestMarketPlatformRelayFinalizeWithoutDeviceAdmission(t *testing.T) {
 	staleSel.DeviceLimit = 5
 	require.Empty(t, MarketFinalAdmissionReason(context.Background(), staleSel,
 		&MarketAdmissionRequest{Class: MarketClassBuyer, AccountID: 1, GroupID: askTierID, AuthUserID: mktBuyer, APIKeyID: askKeyID},
-		func() *MarketAuthoritativeFacts { f := askFacts("0.35", "0.4"); f.Account.Extra[MarketPlatformRelayExtraKey] = true; return f }(), askModel))
+		func() *MarketAuthoritativeFacts {
+			f := askFacts("0.35", "0.4")
+			f.Account.Extra[MarketPlatformRelayExtraKey] = true
+			return f
+		}(), askModel))
 	ctx, attempt = relayFinalizeCtx(staleSel)
 	err = env.svc.finalizeMarketAdmission(ctx, &relay, attempt, askModel)
 	require.ErrorIs(t, err, ErrMarketAdmissionRejected)
@@ -317,13 +321,13 @@ func TestValidateMarketPlatformRelayExtra(t *testing.T) {
 		platform, typ string
 		extra         map[string]any
 	}{
-		"setup-token":       {PlatformAnthropic, AccountTypeSetupToken, map[string]any{MarketPlatformRelayExtraKey: true}},
-		"oauth":             {PlatformAnthropic, AccountTypeOAuth, map[string]any{MarketPlatformRelayExtraKey: true}},
-		"bedrock":           {PlatformAnthropic, AccountTypeBedrock, map[string]any{MarketPlatformRelayExtraKey: true}},
-		"openai key":        {PlatformOpenAI, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: true}},
-		"with passthrough":  {PlatformAnthropic, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: true, "anthropic_passthrough": true}},
-		"string":            {PlatformAnthropic, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: "true"}},
-		"number":            {PlatformAnthropic, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: 1}},
+		"setup-token":      {PlatformAnthropic, AccountTypeSetupToken, map[string]any{MarketPlatformRelayExtraKey: true}},
+		"oauth":            {PlatformAnthropic, AccountTypeOAuth, map[string]any{MarketPlatformRelayExtraKey: true}},
+		"bedrock":          {PlatformAnthropic, AccountTypeBedrock, map[string]any{MarketPlatformRelayExtraKey: true}},
+		"openai key":       {PlatformOpenAI, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: true}},
+		"with passthrough": {PlatformAnthropic, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: true, "anthropic_passthrough": true}},
+		"string":           {PlatformAnthropic, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: "true"}},
+		"number":           {PlatformAnthropic, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: 1}},
 	}
 	for name, c := range bad {
 		err := ValidateMarketPlatformRelayExtra(c.platform, c.typ, c.extra)
