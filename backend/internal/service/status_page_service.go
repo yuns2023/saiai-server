@@ -142,6 +142,10 @@ type StatusDeviceRoomQuery struct {
 	AccountID int64
 	Limit     int
 	Policy    *CarpoolAdmissionPolicy
+	// NoDeviceRegistry: the account has no device registry (platform
+	// relay): the device room is known and free without a read; the leases
+	// are still read.
+	NoDeviceRegistry bool
 	// RPMNeeded: also read the account's current-minute RPM counter (Redis
 	// TIME minute, as the RPM cache counts it). WindowCostNeeded: also read
 	// the cached 5h window cost.
@@ -573,7 +577,12 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 	if shouldRejectNewSessionForHighFiveHourUsageWithPolicy(acc, now, guard) {
 		return statusListingUnable
 	}
-	if acc.GetClaudeOAuthCarpoolDeviceLimit() <= 0 {
+	// The local API-key quota (total / daily / weekly) the selection applies
+	// (isAccountSchedulableForQuota).
+	if acc.IsAPIKeyOrBedrock() && acc.IsQuotaExceeded() {
+		return statusListingUnable
+	}
+	if !acc.IsMarketPlatformRelay() && acc.GetClaudeOAuthCarpoolDeviceLimit() <= 0 {
 		return statusListingUnable
 	}
 	return statusListingCandidate
@@ -582,6 +591,16 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 // statusDeviceRoomQuery is the device registry question of a candidate, with
 // the same limit and cycle policy as the market device admission.
 func statusDeviceRoomQuery(acc *Account) StatusDeviceRoomQuery {
+	if acc.IsMarketPlatformRelay() {
+		// A platform relay has no device registry, and the gateway's RPM and
+		// window-cost gates apply to OAuth / setup-token accounts only: the
+		// buyer leases decide.
+		return StatusDeviceRoomQuery{
+			AccountID: acc.ID, NoDeviceRegistry: true,
+			TotalMax: acc.Concurrency,
+			BuyerMax: acc.Concurrency,
+		}
+	}
 	q := StatusDeviceRoomQuery{
 		AccountID: acc.ID, Limit: acc.GetClaudeOAuthCarpoolDeviceLimit(),
 		// The gateway's new-session RPM and window-cost gates apply only

@@ -2139,6 +2139,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := NormalizeAccountBlockedModelPatternsExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := ValidateMarketPlatformRelayExtra(input.Platform, input.Type, input.Extra); err != nil {
+		return nil, err
+	}
 	applyClaudeOAuthSingleDeviceDefaults(input.Platform, input.Type, input.Extra)
 
 	// 绑定分组
@@ -2488,6 +2491,14 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 		}
 	}
 
+	// The platform relay mark, judged on the row as it will be stored (a
+	// type change or an extra edit can both invalidate it).
+	if input.Extra != nil || input.Type != "" {
+		if err := ValidateMarketPlatformRelayExtra(account.Platform, account.Type, account.Extra); err != nil {
+			return err
+		}
+	}
+
 	// previousCarpool is the current row: unchanged carpool config keeps the
 	// maintenance schedule the worker advanced.
 	NormalizeCarpoolMaintenance(account, &previousCarpool, now)
@@ -2530,6 +2541,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			}
 			target := &Account{Platform: account.Platform, Type: account.Type, Extra: mergedExtraMap(account.Extra, input.Extra)}
 			if err := validateClaudeOAuthCarpoolGroupDeviceIDs(target); err != nil {
+				return nil, err
+			}
+			if err := ValidateMarketPlatformRelayExtra(target.Platform, target.Type, target.Extra); err != nil {
 				return nil, err
 			}
 		}

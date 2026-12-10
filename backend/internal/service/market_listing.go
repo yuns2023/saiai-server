@@ -96,6 +96,9 @@ const (
 	// active proxy (it is not schedulable either).
 	MarketReasonProxyUnavailable = "proxy_unavailable"
 	MarketReasonMaxSessions      = "max_sessions_enabled"
+	// MarketReasonRelayAskOnly: a platform relay can only be listed in a
+	// free pricing (ask) tier.
+	MarketReasonRelayAskOnly = "relay_ask_tier_only"
 	// MarketReasonProtectionInvalid: the account has no finite concurrency
 	// (0 = unlimited slots), which a shared account needs.
 	MarketReasonProtectionInvalid = "protection_invalid"
@@ -281,13 +284,70 @@ type MarketListingRepository interface {
 	OwnerSet(ctx context.Context, p MarketOwnerSetParams) (*MarketListing, error)
 }
 
+// MarketPlatformRelayExtraKey marks an Anthropic API-key account as a
+// platform relay (accounts.extra, native bool; written by admins only).
+const MarketPlatformRelayExtraKey = "market_platform_relay"
+
+// ErrMarketPlatformRelayInvalid: the relay mark on anything but a
+// non-passthrough Anthropic API-key account, or not a boolean.
+var ErrMarketPlatformRelayInvalid = infraerrors.BadRequest("MARKET_PLATFORM_RELAY_INVALID",
+	"market_platform_relay must be a boolean and can only be enabled on Anthropic API-key accounts without passthrough")
+
+// IsMarketPlatformRelay reports a platform relay account: an Anthropic
+// API-key account (credentials.base_url = another gateway) whose
+// extra.market_platform_relay is the boolean true, without passthrough
+// (passthrough admits before model mapping and has no per-send market
+// boundary). It has no OAuth identity, carpool or device registry, and may
+// be listed in free pricing (ask) tiers only. Any other type carrying the
+// field is not a relay.
+func (a *Account) IsMarketPlatformRelay() bool {
+	if a == nil || a.Platform != PlatformAnthropic || a.Type != AccountTypeAPIKey || a.Extra == nil {
+		return false
+	}
+	if on, ok := a.Extra[MarketPlatformRelayExtraKey].(bool); !ok || !on {
+		return false
+	}
+	return !a.IsAnthropicAPIKeyPassthroughEnabled()
+}
+
+// ValidateMarketPlatformRelayExtra checks the relay mark of an account as it
+// will be stored (admin create / update / bulk update, on the merged row):
+// absent or false is always fine; true only on an Anthropic API-key account
+// without passthrough; any non-boolean value is refused.
+func ValidateMarketPlatformRelayExtra(platform, accountType string, extra map[string]any) error {
+	raw, ok := extra[MarketPlatformRelayExtraKey]
+	if !ok || raw == nil {
+		return nil
+	}
+	on, isBool := raw.(bool)
+	if !isBool {
+		return ErrMarketPlatformRelayInvalid
+	}
+	if !on {
+		return nil
+	}
+	probe := &Account{Platform: platform, Type: accountType, Extra: extra}
+	if !probe.IsMarketPlatformRelay() {
+		return ErrMarketPlatformRelayInvalid
+	}
+	return nil
+}
+
 // MarketAccountIneligibleReason returns "" when the account can be listed by
 // configuration (type and carpool settings), else a MarketReason* code.
-// Pilot scope: Anthropic setup-token carpool accounts with a finite device
-// limit.
+// Scope: Anthropic setup-token carpool accounts with a finite device limit,
+// and platform relays (IsMarketPlatformRelay: no carpool, no device
+// registry; ask tiers only, see MarketTierAllowsAccount).
 func MarketAccountIneligibleReason(a *Account) string {
 	if a == nil || a.Platform != PlatformAnthropic {
 		return MarketReasonNotAnthropic
+	}
+	if a.IsMarketPlatformRelay() {
+		// The owner reservation covers concurrency slots, not sessions.
+		if a.GetMaxSessions() > 0 {
+			return MarketReasonMaxSessions
+		}
+		return ""
 	}
 	if a.Type != AccountTypeSetupToken {
 		return MarketReasonNotSetupToken
@@ -304,6 +364,12 @@ func MarketAccountIneligibleReason(a *Account) string {
 		return MarketReasonMaxSessions
 	}
 	return ""
+}
+
+// MarketTierAllowsAccount: a platform relay sells in free pricing (ask)
+// tiers only; every other eligible account in any tier.
+func MarketTierAllowsAccount(a *Account, askTier bool) bool {
+	return askTier || !a.IsMarketPlatformRelay()
 }
 
 // marketListBlockedReason adds the runtime owner/account state that blocks a

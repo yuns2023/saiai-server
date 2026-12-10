@@ -892,7 +892,7 @@
           </div>
           <button
             type="button"
-            @click="anthropicPassthroughEnabled = !anthropicPassthroughEnabled"
+            @click="toggleAnthropicPassthrough"
             :class="[
               'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
               anthropicPassthroughEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
@@ -902,6 +902,39 @@
               :class="[
                 'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out',
                 anthropicPassthroughEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+      </div>
+
+      <!-- Platform relay: may be listed in free pricing (ask) tiers -->
+      <div
+        v-if="account?.platform === 'anthropic' && account?.type === 'apikey'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+        data-testid="market-platform-relay"
+      >
+        <div class="flex items-center justify-between">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.anthropic.marketPlatformRelay') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.anthropic.marketPlatformRelayDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="market-platform-relay-toggle"
+            :aria-pressed="marketPlatformRelayEnabled"
+            @click="toggleMarketPlatformRelay"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              marketPlatformRelayEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out',
+                marketPlatformRelayEnabled ? 'translate-x-5' : 'translate-x-0'
               ]"
             />
           </button>
@@ -2268,6 +2301,16 @@ const codexCLIOnlyEnabled = ref(false)
 // OpenAI OAuth Codex TLS fingerprint: on only when explicitly enabled.
 const codexTLSFingerprintEnabled = ref(false)
 const anthropicPassthroughEnabled = ref(false)
+// Platform relay (extra.market_platform_relay): excludes passthrough.
+const marketPlatformRelayEnabled = ref(false)
+const toggleAnthropicPassthrough = () => {
+  anthropicPassthroughEnabled.value = !anthropicPassthroughEnabled.value
+  if (anthropicPassthroughEnabled.value) marketPlatformRelayEnabled.value = false
+}
+const toggleMarketPlatformRelay = () => {
+  marketPlatformRelayEnabled.value = !marketPlatformRelayEnabled.value
+  if (marketPlatformRelayEnabled.value) anthropicPassthroughEnabled.value = false
+}
 const editQuotaLimit = ref<number | null>(null)
 const editQuotaDailyLimit = ref<number | null>(null)
 const editQuotaWeeklyLimit = ref<number | null>(null)
@@ -2430,6 +2473,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexCLIOnlyEnabled.value = false
   codexTLSFingerprintEnabled.value = false
   anthropicPassthroughEnabled.value = false
+  marketPlatformRelayEnabled.value = false
   if (newAccount.platform === 'openai' && (newAccount.type === 'oauth' || newAccount.type === 'apikey')) {
     if (newAccount.type === 'apikey') {
       openaiUpstreamProtocol.value = resolveOpenAIUpstreamProtocol(extra?.openai_upstream_protocol)
@@ -2453,6 +2497,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   }
   if (newAccount.platform === 'anthropic' && newAccount.type === 'apikey') {
     anthropicPassthroughEnabled.value = extra?.anthropic_passthrough === true
+    marketPlatformRelayEnabled.value = extra?.market_platform_relay === true
   }
 
   // Load quota limit for apikey/bedrock accounts (bedrock quota is also loaded in its own branch above)
@@ -3682,6 +3727,11 @@ const handleSubmit = async () => {
         newExtra.anthropic_passthrough = true
       } else {
         delete newExtra.anthropic_passthrough
+      }
+      if (marketPlatformRelayEnabled.value) {
+        newExtra.market_platform_relay = true
+      } else {
+        delete newExtra.market_platform_relay
       }
       updatePayload.extra = newExtra
     }

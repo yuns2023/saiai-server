@@ -29,7 +29,8 @@ export default {
       no_allowed_tier: 'the plan has no live tier',
       protection_invalid: 'the protection no longer fits the account; save it again',
       platform_not_anthropic: 'only Anthropic accounts',
-      not_setup_token: 'only setup-token accounts',
+      not_setup_token: 'only setup-token accounts or platform relays',
+      relay_ask_tier_only: 'a platform relay can only be listed in free-pricing tiers',
       not_carpool: 'not in carpool mode',
       unlimited_devices: 'unlimited devices (set a limit)',
       max_sessions_enabled: 'account-level session limit is on',
@@ -3507,7 +3508,10 @@ export default {
       anthropic: {
         apiKeyPassthrough: 'Auto passthrough (auth only)',
         apiKeyPassthroughDesc:
-          'Only applies to Anthropic API Key accounts. When enabled, messages/count_tokens are forwarded in passthrough mode with auth replacement only, while billing/concurrency/audit and safety filtering are preserved. Disable to roll back immediately.'
+          'Only applies to Anthropic API Key accounts. When enabled, messages/count_tokens are forwarded in passthrough mode with auth replacement only, while billing/concurrency/audit and safety filtering are preserved. Disable to roll back immediately.',
+        marketPlatformRelay: 'Platform relay (free-pricing tiers)',
+        marketPlatformRelayDesc:
+          'Anthropic API Key only. When on, an account with an owner can be listed in free-pricing (ask) sharing tiers (never fixed-rate tiers) without OAuth or a device registry. Cannot be combined with auto passthrough.'
       },
       modelRestriction: 'Model Restriction (Optional)',
       accountBlockedModels: 'Account Model Denylist',

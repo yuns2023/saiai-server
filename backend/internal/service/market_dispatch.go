@@ -1026,6 +1026,10 @@ func (s *GatewayService) marketBuyerSelection(ctx context.Context, account *Acco
 	if MarketAccountIneligibleReason(account) != "" || !account.IsSchedulable() {
 		return nil, "ineligible"
 	}
+	if !MarketTierAllowsAccount(account, group.IsMarketAsk()) {
+		// A platform relay sells in free pricing tiers only.
+		return nil, "relay_fixed_tier"
+	}
 	// No owner reservation: buyers may use the whole account (stored
 	// reserved_* values are never read).
 	if account.Concurrency <= 0 {
@@ -1665,10 +1669,17 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 		GroupID:    sel.GroupID,
 		AuthUserID: authUser,
 	}
+	// relayWaiver: a buyer attempt on a platform relay has no device
+	// registry, so no device admission; the waiver holds only if the
+	// account read in the admission transaction is still a relay.
+	relayWaiver := false
 	if sel.Class == MarketClassBuyer {
 		if !attempt.deviceAdmitted {
-			logMarketAdmission(ctx, sel, "device_not_admitted", nil)
-			return ErrMarketAdmissionRejected
+			if !account.IsMarketPlatformRelay() {
+				logMarketAdmission(ctx, sel, "device_not_admitted", nil)
+				return ErrMarketAdmissionRejected
+			}
+			relayWaiver = true
 		}
 		if !marketKeyBilledTo(dispatch, authUser, sel.GroupID) {
 			// The Key as billed must be the tier the candidate was admitted to.
@@ -1742,7 +1753,13 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 
 	admitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), marketAdmissionTimeout)
 	verdict, err := s.market.store.AdmitMarketCandidate(admitCtx, req, func(f *MarketAuthoritativeFacts) string {
-		return MarketFinalAdmissionReason(ctx, sel, req, f, priceModel)
+		reason := MarketFinalAdmissionReason(ctx, sel, req, f, priceModel)
+		if reason == "" && relayWaiver && (f == nil || !f.Account.IsMarketPlatformRelay()) {
+			// The snapshot said relay, the database does not: the device
+			// admission was never run for this account.
+			return "device_not_admitted"
+		}
+		return reason
 	})
 	cancel()
 	if err != nil {
@@ -1975,6 +1992,9 @@ func EvaluateMarketAdmission(sel *MarketSelection, req *MarketAdmissionRequest, 
 		}
 		if reason := MarketAccountIneligibleReason(acc); reason != "" {
 			return "ineligible_" + reason
+		}
+		if !MarketTierAllowsAccount(acc, askTier) {
+			return "ineligible_" + MarketReasonRelayAskOnly
 		}
 		// No reservations: stored reserved_* values are never read.
 		if acc.Concurrency != sel.Concurrency || acc.Concurrency != sel.BuyerMaxConcurrency {

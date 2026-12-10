@@ -877,6 +877,22 @@ func (r *marketListingRepository) AdminConfigure(ctx context.Context, p service.
 	if len(tiers) == 0 {
 		return nil, service.ErrMarketPlanUnknown
 	}
+	if account.IsMarketPlatformRelay() {
+		// A platform relay sells in free pricing tiers only: its plan needs
+		// at least one (market_pricing never changes).
+		askTier := false
+		for _, id := range tiers {
+			if askTier, err = marketGroupIsAskTx(ctx, tx, id); err != nil {
+				return nil, err
+			}
+			if askTier {
+				break
+			}
+		}
+		if !askTier {
+			return nil, service.NewMarketAccountNotEligibleError(service.MarketReasonRelayAskOnly)
+		}
+	}
 	current, err := queryMarketListing(ctx, tx,
 		"SELECT "+marketListingColumns+" FROM account_market_listings WHERE account_id = $1 FOR UPDATE", p.AccountID)
 	if err != nil {
@@ -1181,6 +1197,24 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 		if err != nil {
 			return nil, err
 		}
+		if account.IsMarketPlatformRelay() && len(listable) > 0 {
+			// A platform relay can only be listed in an ask tier: fixed
+			// tiers do not make the choice ambiguous.
+			askOnly := make([]int64, 0, len(listable))
+			for _, id := range listable {
+				askTier, err := marketGroupIsAskTx(ctx, tx, id)
+				if err != nil {
+					return nil, err
+				}
+				if askTier {
+					askOnly = append(askOnly, id)
+				}
+			}
+			if len(askOnly) == 0 {
+				return nil, service.NewMarketAccountNotEligibleError(service.MarketReasonRelayAskOnly)
+			}
+			listable = askOnly
+		}
 		// While free pricing is off an ask tier is not listable (the view
 		// says the same), so it does not make the choice ambiguous.
 		free, err := marketSettingTrueTx(ctx, tx, service.SettingKeyMarketFreePricingEnabled, true)
@@ -1238,6 +1272,9 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 			return current, nil
 		}
 		return r.ownerSetAskTx(ctx, tx, p, groupID)
+	}
+	if !service.MarketTierAllowsAccount(account, tier.ask()) {
+		return nil, service.NewMarketAccountNotEligibleError(service.MarketReasonRelayAskOnly)
 	}
 	var ask *decimal.Decimal
 	if tier.ask() {

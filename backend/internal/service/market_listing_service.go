@@ -415,7 +415,9 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 		for _, tier := range view.AllowedTiers {
 			// Ask tiers stay visible but are not listable while free
 			// pricing is off.
-			if tier.Available && !tier.AdminMember && (tier.Pricing != MarketPricingAsk || cfg.FreePricingEnabled) {
+			// A platform relay lists in ask tiers only.
+			if tier.Available && !tier.AdminMember && (tier.Pricing != MarketPricingAsk || cfg.FreePricingEnabled) &&
+				MarketTierAllowsAccount(account, tier.Pricing == MarketPricingAsk) {
 				available = true
 				break
 			}
