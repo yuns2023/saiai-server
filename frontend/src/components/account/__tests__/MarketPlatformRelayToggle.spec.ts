@@ -163,6 +163,50 @@ describe('platform relay toggle (create)', () => {
     wrapper.unmount()
   })
 
+  it('drops the mark after a type switch (Claude Code and back)', async () => {
+    const wrapper = mountCreate()
+    await chooseAnthropicAPIKey(wrapper)
+    await wrapper.get('[data-testid="market-platform-relay-toggle"]').trigger('click')
+    expect(wrapper.get('[data-testid="market-platform-relay-toggle"]').attributes('aria-pressed')).toBe('true')
+    const oauthButton = wrapper.findAll('button').find((b) => b.text().includes('admin.accounts.claudeCode'))
+    expect(oauthButton).toBeTruthy()
+    await oauthButton!.trigger('click')
+    expect(wrapper.find('[data-testid="market-platform-relay-toggle"]').exists()).toBe(false)
+    await chooseAnthropicAPIKey(wrapper)
+    expect(wrapper.get('[data-testid="market-platform-relay-toggle"]').attributes('aria-pressed')).toBe('false')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('Relay')
+    await wrapper.get('input[type="password"]').setValue(FAKE_KEY)
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(createAccountMock.mock.calls[0]?.[0]?.extra?.market_platform_relay).not.toBe(true)
+    wrapper.unmount()
+  })
+
+  it('drops the mark after a platform switch', async () => {
+    const wrapper = mountCreate()
+    await chooseAnthropicAPIKey(wrapper)
+    await wrapper.get('[data-testid="market-platform-relay-toggle"]').trigger('click')
+    const openai = wrapper.findAll('button').find((b) => b.text().trim() === 'OpenAI')
+    expect(openai).toBeTruthy()
+    await openai!.trigger('click')
+    expect(wrapper.find('[data-testid="market-platform-relay-toggle"]').exists()).toBe(false)
+    if (!wrapper.find('input[type="password"]').exists()) {
+      const apiKeyButton = wrapper.findAll('button').find((b) => b.text().includes('admin.accounts.apiKey'))
+      expect(apiKeyButton).toBeTruthy()
+      await apiKeyButton!.trigger('click')
+    }
+    await wrapper.get('[data-tour="account-form-name"]').setValue('Not a relay')
+    await wrapper.get('input[type="password"]').setValue(FAKE_KEY)
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    const payload = createAccountMock.mock.calls[0]?.[0]
+    expect(payload?.platform).toBe('openai')
+    expect(payload?.extra?.market_platform_relay).not.toBe(true)
+    wrapper.unmount()
+  })
+
   it('submits the mark in extra', async () => {
     const wrapper = mountCreate()
     await chooseAnthropicAPIKey(wrapper)

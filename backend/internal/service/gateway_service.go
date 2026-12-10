@@ -5897,8 +5897,10 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	mappedModel := reqModel
 	mappingSource := ""
 	if account.Type == AccountTypeAPIKey {
-		mappedModel = account.GetMappedModel(reqModel)
-		if mappedModel != reqModel {
+		var matched bool
+		mappedModel, matched = account.ResolveMappedModel(reqModel)
+		if matched {
+			// An explicit mapping (also to the same name) is kept as is.
 			mappingSource = "account"
 		}
 	}
@@ -6027,8 +6029,12 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		// A rectifier resend passes the same market boundary as a loop
 		// resend (an API-key account can be listed as a platform relay):
 		// refused = no resend, the original response stands.
-		rectifierResendAllowed := func() bool {
-			return marketDispatchCancelled(ctx) == nil && s.marketSendBoundaryErr(ctx, account, true) == nil
+		rectifierResendAllowed := func(kind string) bool {
+			if marketDispatchCancelled(ctx) == nil && s.marketSendBoundaryErr(ctx, account, true) == nil {
+				return true
+			}
+			logger.LegacyPrintf("service.gateway", "Account %d: %s retry not sent (market boundary refused the resend; the original response stands)", account.ID, kind)
+			return false
 		}
 
 		// 优先检测thinking block签名错误（400）并重试一次
@@ -6089,7 +6095,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					retryCtx, releaseRetryCtx := detachStreamUpstreamContext(ctx, reqStream)
 					retryReq, buildErr := s.buildUpstreamRequest(retryCtx, c, account, filteredBody, token, tokenType, reqModel, reqStream, oauthIdentity)
 					releaseRetryCtx()
-					if buildErr == nil && rectifierResendAllowed() {
+					if buildErr == nil && rectifierResendAllowed("signature") {
 						retryResp, retryErr := s.httpUpstream.DoWithTLS(retryReq, proxyURL, resolveTransportAccountID(account, oauthIdentity), account.Concurrency, account.IsTLSFingerprintEnabled())
 						if retryErr == nil {
 							if retryResp.StatusCode < 400 {
@@ -6123,7 +6129,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 									retryCtx2, releaseRetryCtx2 := detachStreamUpstreamContext(ctx, reqStream)
 									retryReq2, buildErr2 := s.buildUpstreamRequest(retryCtx2, c, account, filteredBody2, token, tokenType, reqModel, reqStream, oauthIdentity)
 									releaseRetryCtx2()
-									if buildErr2 == nil && rectifierResendAllowed() {
+									if buildErr2 == nil && rectifierResendAllowed("tool-downgrade signature") {
 										retryResp2, retryErr2 := s.httpUpstream.DoWithTLS(retryReq2, proxyURL, resolveTransportAccountID(account, oauthIdentity), account.Concurrency, account.IsTLSFingerprintEnabled())
 										if retryErr2 == nil {
 											resp = retryResp2
@@ -6141,7 +6147,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 											Message:            sanitizeUpstreamErrorMessage(retryErr2.Error()),
 										})
 										logger.LegacyPrintf("service.gateway", "Account %d: tool-downgrade signature retry failed: %v", account.ID, retryErr2)
-									} else {
+									} else if buildErr2 != nil {
 										logger.LegacyPrintf("service.gateway", "Account %d: tool-downgrade signature retry build failed: %v", account.ID, buildErr2)
 									}
 								}
@@ -6159,7 +6165,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 							_ = retryResp.Body.Close()
 						}
 						logger.LegacyPrintf("service.gateway", "Account %d: signature error retry failed: %v", account.ID, retryErr)
-					} else {
+					} else if buildErr != nil {
 						logger.LegacyPrintf("service.gateway", "Account %d: signature error retry build request failed: %v", account.ID, buildErr)
 					}
 
@@ -6192,7 +6198,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 						budgetRetryCtx, releaseBudgetRetryCtx := detachStreamUpstreamContext(ctx, reqStream)
 						budgetRetryReq, buildErr := s.buildUpstreamRequest(budgetRetryCtx, c, account, rectifiedBody, token, tokenType, reqModel, reqStream, oauthIdentity)
 						releaseBudgetRetryCtx()
-						if buildErr == nil && rectifierResendAllowed() {
+						if buildErr == nil && rectifierResendAllowed("budget rectifier") {
 							budgetRetryResp, retryErr := s.httpUpstream.DoWithTLS(budgetRetryReq, proxyURL, resolveTransportAccountID(account, oauthIdentity), account.Concurrency, account.IsTLSFingerprintEnabled())
 							if retryErr == nil {
 								resp = budgetRetryResp
@@ -6202,7 +6208,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 								_ = budgetRetryResp.Body.Close()
 							}
 							logger.LegacyPrintf("service.gateway", "Account %d: budget rectifier retry failed: %v", account.ID, retryErr)
-						} else {
+						} else if buildErr != nil {
 							logger.LegacyPrintf("service.gateway", "Account %d: budget rectifier retry build failed: %v", account.ID, buildErr)
 						}
 					}
@@ -6597,6 +6603,11 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	setOpsUpstreamRequestBody(c, input.Body)
 
 	var resp *http.Response
+	// The response a same-account resend replaces (status, headers and the
+	// body already read): it stands when the market boundary refuses the
+	// resend.
+	var lastResp *http.Response
+	var lastRespBody []byte
 	retryStart := time.Now()
 	httpServerErrorRetryUsed := false
 	for attempt := 1; attempt <= maxRetryLoopAttempts; attempt++ {
@@ -6608,6 +6619,18 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		}
 		if err := marketDispatchCancelled(ctx); err != nil {
 			return nil, err
+		}
+		// Same market boundary as the non-passthrough loop: an account
+		// listed (in this process' view) without a market admission for
+		// this attempt is never sent through.
+		if sendErr := s.marketSendBoundaryErr(ctx, account, attempt > 1); sendErr != nil {
+			if lastResp != nil {
+				// A resend: end with the response that asked for it.
+				resp = lastResp
+				resp.Body = io.NopCloser(bytes.NewReader(lastRespBody))
+				break
+			}
+			return nil, marketAdmissionError(ctx, sendErr)
 		}
 
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, account.IsTLSFingerprintEnabled())
@@ -6652,6 +6675,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 					Message:            extractUpstreamErrorMessage(respBody),
 				})
 				logger.LegacyPrintf("service.gateway", "Anthropic passthrough account %d: upstream HTTP %d, retrying same account once", account.ID, resp.StatusCode)
+				lastResp, lastRespBody = resp, respBody
 				if err := sleepWithContext(ctx, retryBaseDelay); err != nil {
 					return nil, err
 				}
@@ -6701,6 +6725,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 				})
 				logger.LegacyPrintf("service.gateway", "Anthropic passthrough account %d: upstream error %d, retry %d/%d after %v (elapsed=%v/%v)",
 					account.ID, resp.StatusCode, attempt, maxRetryAttempts, delay, elapsed, maxRetryElapsed)
+				lastResp, lastRespBody = resp, respBody
 				if err := sleepWithContext(ctx, delay); err != nil {
 					return nil, err
 				}
@@ -10994,6 +11019,12 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 		return err
 	}
 
+	if s.marketListedWithoutAdmission(ctx, account) {
+		// Same check as the non-passthrough count_tokens send: never
+		// through an account listed after its selection.
+		s.countTokensError(c, http.StatusServiceUnavailable, "api_error", ClientBrandFromGin(c).CountTokensTemporarilyUnavailableMessage())
+		return ErrMarketAdmissionRejected
+	}
 	resp, err := s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, account.IsTLSFingerprintEnabled())
 	if err != nil {
 		setOpsUpstreamError(c, 0, sanitizeUpstreamErrorMessage(err.Error()), "")

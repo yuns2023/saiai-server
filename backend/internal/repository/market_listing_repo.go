@@ -146,7 +146,7 @@ const marketAccountColumns = `id, platform, type, extra, concurrency, status, sc
 	(SELECT p.status FROM proxies p WHERE p.id = accounts.proxy_id AND p.deleted_at IS NULL),
 	(SELECT p.host FROM proxies p WHERE p.id = accounts.proxy_id AND p.deleted_at IS NULL),
 	temp_unschedulable_until, rate_limit_reset_at, overload_until, expires_at, auto_pause_on_expired,
-	jsonb_build_object('expires_at', credentials->'expires_at'),
+	jsonb_build_object('expires_at', credentials->'expires_at', 'model_mapping', credentials->'model_mapping'),
 	ARRAY(SELECT u.user_id FROM claude_oauth_account_users u WHERE u.account_id = accounts.id),
 	ARRAY(SELECT k.api_key_id FROM claude_oauth_account_api_keys k JOIN api_keys ak ON ak.id = k.api_key_id
 		WHERE k.account_id = accounts.id AND ak.deleted_at IS NULL),

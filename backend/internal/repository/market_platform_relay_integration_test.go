@@ -58,6 +58,17 @@ func TestMarketPlatformRelayListing(t *testing.T) {
 	_, err = f.listingService().AdminConfigure(ctx, 1, relay, marketGroupPlan(t, fixedTier))
 	requireNotEligibleReason(t, err, service.MarketReasonRelayAskOnly)
 
+	// A relay with a model mapping (read from the locked row) is refused.
+	mapped := f.relayAccount(t, owner, true)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET credentials = credentials ||
+		jsonb_build_object('model_mapping', jsonb_build_object('claude-fable-5', 'claude-sonnet-4-5')) WHERE id = $1`, mapped)
+	require.NoError(t, err)
+	_, err = f.listingService().AdminConfigure(ctx, 1, mapped, marketGroupPlan(t, askTier))
+	requireNotEligibleReason(t, err, service.MarketReasonRelayModelMapping)
+	facts, err := f.market.GetAccountFacts(ctx, mapped)
+	require.NoError(t, err)
+	require.Equal(t, service.MarketReasonRelayModelMapping, service.MarketAccountIneligibleReason(facts))
+
 	// A plain API-key account is never configurable.
 	plain := f.relayAccount(t, owner, false)
 	_, err = f.listingService().AdminConfigure(ctx, 1, plain, marketGroupPlan(t, askTier))

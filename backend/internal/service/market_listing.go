@@ -99,6 +99,9 @@ const (
 	// MarketReasonRelayAskOnly: a platform relay can only be listed in a
 	// free pricing (ask) tier.
 	MarketReasonRelayAskOnly = "relay_ask_tier_only"
+	// MarketReasonRelayModelMapping: a platform relay with an account-level
+	// model mapping (a relay must send the requested model as is).
+	MarketReasonRelayModelMapping = "relay_model_mapping"
 	// MarketReasonProtectionInvalid: the account has no finite concurrency
 	// (0 = unlimited slots), which a shared account needs.
 	MarketReasonProtectionInvalid = "protection_invalid"
@@ -343,6 +346,12 @@ func MarketAccountIneligibleReason(a *Account) string {
 		return MarketReasonNotAnthropic
 	}
 	if a.IsMarketPlatformRelay() {
+		// A relay sells the model the buyer asked for: an account-level
+		// mapping would make the price judged at selection (shared by all
+		// sellers of the tier) differ from the model sent and billed.
+		if len(a.GetModelMapping()) > 0 {
+			return MarketReasonRelayModelMapping
+		}
 		// The owner reservation covers concurrency slots, not sessions.
 		if a.GetMaxSessions() > 0 {
 			return MarketReasonMaxSessions

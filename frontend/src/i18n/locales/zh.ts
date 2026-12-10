@@ -31,6 +31,7 @@ export default {
       platform_not_anthropic: '只支持 Anthropic 账号',
       not_setup_token: '只支持 Setup Token 账号或平台中继号',
       relay_ask_tier_only: '平台中继号只能上架自由价档位',
+      relay_model_mapping: '平台中继号不能配置模型映射',
       not_carpool: '不是拼车模式',
       unlimited_devices: '设备数不限（需设上限）',
       max_sessions_enabled: '开启了账号级会话数限制',
@@ -3668,7 +3669,7 @@ export default {
           '仅对 Anthropic API Key 生效。开启后，messages/count_tokens 请求将透传上游并仅替换认证，保留计费/并发/审计及必要安全过滤；关闭即可回滚到现有兼容链路。',
         marketPlatformRelay: '平台中继号（可挂自由价）',
         marketPlatformRelayDesc:
-          '仅对 Anthropic API Key 生效。开启后，有号主的该账号可上架到自由价共享档位（不能上固定价档位），不需要 OAuth 和设备登记。不能与自动透传同时开启。'
+          '仅对 Anthropic API Key 生效。开启后，有号主的该账号可上架到自由价共享档位（不能上固定价档位），不需要 OAuth 和设备登记。不能与自动透传同时开启，也不能配置模型映射（否则不会被选用）。'
       },
       modelRestriction: '模型限制（可选）',
       accountBlockedModels: '账号禁止模型',
