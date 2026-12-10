@@ -102,3 +102,20 @@ func TestStatusLeaseCountReadOnlyRules(t *testing.T) {
 	require.Equal(t, 15*60, concurrencySlotTTLSeconds(0), "same default as the concurrency cache")
 	require.Equal(t, 5*60, concurrencySlotTTLSeconds(5))
 }
+
+// A platform relay has no device registry: room known and free without any
+// device read (no HLEN / budget command sent); the leases decide.
+func TestStatusDeviceRoomNoDeviceRegistry(t *testing.T) {
+	q := service.StatusDeviceRoomQuery{AccountID: 1, NoDeviceRegistry: true, TotalMax: 2, BuyerMax: 2}
+	got := statusDeviceRoomFromReplies(q, nil, nil)
+	require.True(t, got.Known)
+	require.True(t, got.Room)
+	// Even with a policy or a zero limit the registry is never consulted.
+	q.Policy = &service.CarpoolAdmissionPolicy{Generation: "", Admissions: -1}
+	got = statusDeviceRoomFromReplies(q, redis.NewIntResult(0, errors.New("WRONGTYPE")), nil)
+	require.True(t, got.Known)
+	require.True(t, got.Room)
+	// A registry account with the same replies stays unknown / full.
+	require.False(t, statusDeviceRoomFromReplies(service.StatusDeviceRoomQuery{AccountID: 1, Limit: 3}, nil, nil).Known)
+	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: false}, statusDeviceRoomFromReplies(service.StatusDeviceRoomQuery{AccountID: 1}, nil, nil))
+}

@@ -146,7 +146,7 @@ const marketAccountColumns = `id, platform, type, extra, concurrency, status, sc
 	(SELECT p.status FROM proxies p WHERE p.id = accounts.proxy_id AND p.deleted_at IS NULL),
 	(SELECT p.host FROM proxies p WHERE p.id = accounts.proxy_id AND p.deleted_at IS NULL),
 	temp_unschedulable_until, rate_limit_reset_at, overload_until, expires_at, auto_pause_on_expired,
-	jsonb_build_object('expires_at', credentials->'expires_at'),
+	jsonb_build_object('expires_at', credentials->'expires_at', 'model_mapping', credentials->'model_mapping'),
 	ARRAY(SELECT u.user_id FROM claude_oauth_account_users u WHERE u.account_id = accounts.id),
 	ARRAY(SELECT k.api_key_id FROM claude_oauth_account_api_keys k JOIN api_keys ak ON ak.id = k.api_key_id
 		WHERE k.account_id = accounts.id AND ak.deleted_at IS NULL),
@@ -877,6 +877,22 @@ func (r *marketListingRepository) AdminConfigure(ctx context.Context, p service.
 	if len(tiers) == 0 {
 		return nil, service.ErrMarketPlanUnknown
 	}
+	if account.IsMarketPlatformRelay() {
+		// A platform relay sells in free pricing tiers only: its plan needs
+		// at least one (market_pricing never changes).
+		askTier := false
+		for _, id := range tiers {
+			if askTier, err = marketGroupIsAskTx(ctx, tx, id); err != nil {
+				return nil, err
+			}
+			if askTier {
+				break
+			}
+		}
+		if !askTier {
+			return nil, service.NewMarketAccountNotEligibleError(service.MarketReasonRelayAskOnly)
+		}
+	}
 	current, err := queryMarketListing(ctx, tx,
 		"SELECT "+marketListingColumns+" FROM account_market_listings WHERE account_id = $1 FOR UPDATE", p.AccountID)
 	if err != nil {
@@ -904,6 +920,13 @@ func (r *marketListingRepository) AdminConfigure(ctx context.Context, p service.
 			if err := scanSingleRow(ctx, tx, `SELECT EXISTS (SELECT 1 FROM groups WHERE id = $1 AND deleted_at IS NULL
 				AND market_tier AND market_plan = $2 AND platform = $3)`,
 				[]any{*selected, p.Plan, account.Platform}, &matches); err != nil {
+				return nil, err
+			}
+		}
+		if matches && selected != nil && account.IsMarketPlatformRelay() {
+			// A platform relay (e.g. converted from setup-token) selected in
+			// a fixed tier: unlisted like a non-matching tier.
+			if matches, err = marketGroupIsAskTx(ctx, tx, *selected); err != nil {
 				return nil, err
 			}
 		}
@@ -1181,6 +1204,24 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 		if err != nil {
 			return nil, err
 		}
+		if account.IsMarketPlatformRelay() && len(listable) > 0 {
+			// A platform relay can only be listed in an ask tier: fixed
+			// tiers do not make the choice ambiguous.
+			askOnly := make([]int64, 0, len(listable))
+			for _, id := range listable {
+				askTier, err := marketGroupIsAskTx(ctx, tx, id)
+				if err != nil {
+					return nil, err
+				}
+				if askTier {
+					askOnly = append(askOnly, id)
+				}
+			}
+			if len(askOnly) == 0 {
+				return nil, service.NewMarketAccountNotEligibleError(service.MarketReasonRelayAskOnly)
+			}
+			listable = askOnly
+		}
 		// While free pricing is off an ask tier is not listable (the view
 		// says the same), so it does not make the choice ambiguous.
 		free, err := marketSettingTrueTx(ctx, tx, service.SettingKeyMarketFreePricingEnabled, true)
@@ -1238,6 +1279,9 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 			return current, nil
 		}
 		return r.ownerSetAskTx(ctx, tx, p, groupID)
+	}
+	if !service.MarketTierAllowsAccount(account, tier.ask()) {
+		return nil, service.NewMarketAccountNotEligibleError(service.MarketReasonRelayAskOnly)
 	}
 	var ask *decimal.Decimal
 	if tier.ask() {

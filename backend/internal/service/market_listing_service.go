@@ -187,6 +187,10 @@ func (s *MarketListingService) planTierOptions(ctx context.Context, account *Acc
 	for i := range tiers {
 		tiers[i].Pricing = NormalizeMarketPricing(tiers[i].Pricing)
 		tiers[i].AdminMember = slices.Contains(members, tiers[i].GroupID)
+		if !MarketTierAllowsAccount(account, tiers[i].Pricing == MarketPricingAsk) {
+			// A platform relay cannot be listed in a fixed tier.
+			tiers[i].Available = false
+		}
 		if tiers[i].Available {
 			listing.AllowedGroupIDs = append(listing.AllowedGroupIDs, tiers[i].GroupID)
 		}
@@ -415,7 +419,9 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 		for _, tier := range view.AllowedTiers {
 			// Ask tiers stay visible but are not listable while free
 			// pricing is off.
-			if tier.Available && !tier.AdminMember && (tier.Pricing != MarketPricingAsk || cfg.FreePricingEnabled) {
+			// A platform relay lists in ask tiers only.
+			if tier.Available && !tier.AdminMember && (tier.Pricing != MarketPricingAsk || cfg.FreePricingEnabled) &&
+				MarketTierAllowsAccount(account, tier.Pricing == MarketPricingAsk) {
 				available = true
 				break
 			}

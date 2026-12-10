@@ -79,8 +79,10 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 	cmds := make([]pending, len(queries))
 	_, err := c.rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 		for i, q := range queries {
-			cmds[i].count = pipe.HLen(ctx, carpoolRecordedKey(q.AccountID))
-			if statusUsesBudget(q.Policy) {
+			if !q.NoDeviceRegistry {
+				cmds[i].count = pipe.HLen(ctx, carpoolRecordedKey(q.AccountID))
+			}
+			if !q.NoDeviceRegistry && statusUsesBudget(q.Policy) {
 				cmds[i].budget = pipe.Get(ctx, carpoolAdmissionBudgetKey(q.AccountID))
 			}
 			if q.RPMNeeded && haveTime {
@@ -176,6 +178,10 @@ func statusUsesBudget(policy *service.CarpoolAdmissionPolicy) bool {
 
 func statusDeviceRoomFromReplies(q service.StatusDeviceRoomQuery, count *redis.IntCmd, budgetCmd *redis.StringCmd) service.StatusDeviceRoom {
 	unknown := service.StatusDeviceRoom{}
+	if q.NoDeviceRegistry {
+		// No device registry (platform relay): nothing to read, room known.
+		return service.StatusDeviceRoom{Known: true, Room: true}
+	}
 	// Same order as the admission: no limit is full, an invalid policy is
 	// an admission error (unknown), not "full".
 	if q.Limit <= 0 {
