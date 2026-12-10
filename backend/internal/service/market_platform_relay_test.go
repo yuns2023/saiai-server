@@ -4,12 +4,21 @@ package service
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // Platform relay accounts (Anthropic API-key accounts forwarding to another
@@ -154,6 +163,66 @@ func TestMarketPlatformRelayFinalAdmissionReason(t *testing.T) {
 	passthrough := relayFacts()
 	passthrough.Account.Extra["anthropic_passthrough"] = true
 	require.Equal(t, "ineligible_"+MarketReasonNotSetupToken, EvaluateMarketAdmission(relaySelection(), req, passthrough))
+
+	// The local quota used up while the request waited: refused on the row
+	// read in the transaction.
+	spent := relayFacts()
+	spent.Account.Extra["quota_limit"] = 10.0
+	spent.Account.Extra["quota_used"] = 10.0
+	require.Equal(t, "quota_exceeded", EvaluateMarketAdmission(relaySelection(), req, spent))
+	require.False(t, marketRefusalInvalidatesListing("quota_exceeded"))
+}
+
+// The final admission prices the model the attempt bills: an API-key
+// account sends (and bills) its explicitly mapped name as is.
+func TestMarketPlatformRelayFinalPriceUsesTheBilledModel(t *testing.T) {
+	const short = "claude-sonnet-4-5"
+	require.NotEqual(t, short, claude.NormalizeModelID(short), "fixture: a short ID that normalizes")
+	relay := relayAccount(1)
+	env := newAskEnv(t, []Account{relay})
+	env.store.facts = func(*MarketAdmissionRequest) *MarketAuthoritativeFacts {
+		f := relayFacts()
+		f.GroupModelRates = map[string]float64{short: 0}
+		return f
+	}
+	ok, err := env.slots.AcquireAccountBuyerSlot(context.Background(), relay.ID, 4, 4, "lease-1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	ctx, attempt := relayFinalizeCtx(relaySelection())
+	err = env.svc.finalizeMarketAdmission(ctx, &relay, attempt, short)
+	var terminal *MarketAskTerminalError
+	require.ErrorAs(t, err, &terminal)
+	require.Equal(t, marketRefusalNotPriced, terminal.Reason, "the zero rate of the billed (short) name")
+	require.Empty(t, env.store.inserted)
+}
+
+// A relay without an explicit mapping sends the normalized model, as a
+// setup-token seller does (selection price = billed price).
+func TestMarketPlatformRelayForwardNormalizesTheModel(t *testing.T) {
+	const short = "claude-sonnet-4-5"
+	send := func(acc *Account) string {
+		gin.SetMode(gin.TestMode)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		parsed, err := ParseGatewayRequest([]byte(`{"model":"`+short+`","stream":false,"max_tokens":16,"messages":[{"role":"user","content":"hello"}]}`), PlatformAnthropic)
+		require.NoError(t, err)
+		upstream := &scriptedGatewayHTTPUpstream{results: []scriptedGatewayHTTPResult{{response: gatewayHTTPSuccessResponse}}}
+		svc := claudeCodeCacheSafeRetryService(upstream)
+		result, err := svc.Forward(c.Request.Context(), c, acc, parsed)
+		require.NoError(t, err)
+		require.Len(t, upstream.bodies, 1)
+		require.Equal(t, gjson.GetBytes(upstream.bodies[0], "model").String(), result.BillingModel, "sent = billed")
+		return result.BillingModel
+	}
+	relay := gatewayHTTPRetryAccount()
+	relay.Extra = map[string]any{MarketPlatformRelayExtraKey: true}
+	require.Equal(t, claude.NormalizeModelID(short), send(relay))
+	plain := gatewayHTTPRetryAccount()
+	require.Equal(t, short, send(plain), "other API-key accounts unchanged")
+	mapped := gatewayHTTPRetryAccount()
+	mapped.Extra = map[string]any{MarketPlatformRelayExtraKey: true}
+	mapped.Credentials["model_mapping"] = map[string]any{short: "claude-fable-5"}
+	require.Equal(t, "claude-fable-5", send(mapped), "an explicit mapping wins")
 }
 
 // relayFinalizeCtx: a buyer attempt of the ask tier without any device
@@ -328,6 +397,7 @@ func TestValidateMarketPlatformRelayExtra(t *testing.T) {
 		"with passthrough": {PlatformAnthropic, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: true, "anthropic_passthrough": true}},
 		"string":           {PlatformAnthropic, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: "true"}},
 		"number":           {PlatformAnthropic, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: 1}},
+		"null":             {PlatformAnthropic, AccountTypeAPIKey, map[string]any{MarketPlatformRelayExtraKey: nil}},
 	}
 	for name, c := range bad {
 		err := ValidateMarketPlatformRelayExtra(c.platform, c.typ, c.extra)
@@ -385,4 +455,38 @@ func TestAdminAccountWritesValidatePlatformRelay(t *testing.T) {
 	bulk = &adminServiceImpl{accountRepo: repo}
 	_, err = bulk.BulkUpdateAccounts(ctx, &BulkUpdateAccountsInput{AccountIDs: []int64{10}, Extra: map[string]any{"anthropic_passthrough": true}})
 	require.ErrorIs(t, err, ErrMarketPlatformRelayInvalid, "passthrough merged onto a relay")
+}
+
+// A rectifier resend (signature error on an API-key account) passes the same
+// market boundary as a loop resend: an account listed between the two sends
+// is never sent through again.
+func TestMarketPlatformRelayRectifierResendChecksTheMarket(t *testing.T) {
+	signatureError := func() *http.Response {
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"invalid_request_error","message":"Invalid ` + "`signature`" + ` in ` + "`thinking`" + ` block"}}`))}
+	}
+	run := func(listBetween bool) int {
+		c, _, parsed := gatewayHTTPRetryRequest(t)
+		acc := gatewayHTTPRetryAccount()
+		acc.OwnerUserID = ptr64(mktOwner)
+		acc.Extra = map[string]any{MarketPlatformRelayExtraKey: true}
+		rt := NewMarketRuntime(&fakeMarketStore{})
+		rt.SetState(&MarketDispatchState{Enabled: true})
+		upstream := &scriptedGatewayHTTPUpstream{results: []scriptedGatewayHTTPResult{
+			{response: func() *http.Response {
+				if listBetween {
+					rt.SetState(&MarketDispatchState{Enabled: true, ListedAccountIDs: []int64{acc.ID}})
+				}
+				return signatureError()
+			}},
+			{response: gatewayHTTPSuccessResponse},
+		}}
+		svc := claudeCodeCacheSafeRetryService(upstream)
+		svc.market = rt
+		svc.settingService = NewSettingService(&settingRepoStub{values: map[string]string{}}, &config.Config{})
+		_, _ = svc.Forward(c.Request.Context(), c, acc, parsed)
+		return upstream.calls
+	}
+	require.Equal(t, 2, run(false), "control: the rectifier resends")
+	require.Equal(t, 1, run(true), "listed between the sends: no resend")
 }

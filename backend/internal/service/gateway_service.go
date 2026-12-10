@@ -5902,7 +5902,10 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			mappingSource = "account"
 		}
 	}
-	if mappingSource == "" && account.Platform == PlatformAnthropic && account.Type != AccountTypeAPIKey {
+	// A platform relay without an explicit mapping sends (and bills) the
+	// model as a setup-token seller does, so the market price judged at
+	// selection is the one billed.
+	if mappingSource == "" && account.Platform == PlatformAnthropic && (account.Type != AccountTypeAPIKey || account.IsMarketPlatformRelay()) {
 		normalized := claude.NormalizeModelID(reqModel)
 		if normalized != reqModel {
 			mappedModel = normalized
@@ -6021,6 +6024,12 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 
 		allowClaudeOAuthRectifier := !account.IsAnthropicOAuthOrSetupToken()
+		// A rectifier resend passes the same market boundary as a loop
+		// resend (an API-key account can be listed as a platform relay):
+		// refused = no resend, the original response stands.
+		rectifierResendAllowed := func() bool {
+			return marketDispatchCancelled(ctx) == nil && s.marketSendBoundaryErr(ctx, account, true) == nil
+		}
 
 		// 优先检测thinking block签名错误（400）并重试一次
 		if resp.StatusCode == 400 {
@@ -6080,7 +6089,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					retryCtx, releaseRetryCtx := detachStreamUpstreamContext(ctx, reqStream)
 					retryReq, buildErr := s.buildUpstreamRequest(retryCtx, c, account, filteredBody, token, tokenType, reqModel, reqStream, oauthIdentity)
 					releaseRetryCtx()
-					if buildErr == nil {
+					if buildErr == nil && rectifierResendAllowed() {
 						retryResp, retryErr := s.httpUpstream.DoWithTLS(retryReq, proxyURL, resolveTransportAccountID(account, oauthIdentity), account.Concurrency, account.IsTLSFingerprintEnabled())
 						if retryErr == nil {
 							if retryResp.StatusCode < 400 {
@@ -6114,7 +6123,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 									retryCtx2, releaseRetryCtx2 := detachStreamUpstreamContext(ctx, reqStream)
 									retryReq2, buildErr2 := s.buildUpstreamRequest(retryCtx2, c, account, filteredBody2, token, tokenType, reqModel, reqStream, oauthIdentity)
 									releaseRetryCtx2()
-									if buildErr2 == nil {
+									if buildErr2 == nil && rectifierResendAllowed() {
 										retryResp2, retryErr2 := s.httpUpstream.DoWithTLS(retryReq2, proxyURL, resolveTransportAccountID(account, oauthIdentity), account.Concurrency, account.IsTLSFingerprintEnabled())
 										if retryErr2 == nil {
 											resp = retryResp2
@@ -6183,7 +6192,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 						budgetRetryCtx, releaseBudgetRetryCtx := detachStreamUpstreamContext(ctx, reqStream)
 						budgetRetryReq, buildErr := s.buildUpstreamRequest(budgetRetryCtx, c, account, rectifiedBody, token, tokenType, reqModel, reqStream, oauthIdentity)
 						releaseBudgetRetryCtx()
-						if buildErr == nil {
+						if buildErr == nil && rectifierResendAllowed() {
 							budgetRetryResp, retryErr := s.httpUpstream.DoWithTLS(budgetRetryReq, proxyURL, resolveTransportAccountID(account, oauthIdentity), account.Concurrency, account.IsTLSFingerprintEnabled())
 							if retryErr == nil {
 								resp = budgetRetryResp
@@ -10878,7 +10887,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 
 		filteredBody := FilterThinkingBlocksForRetry(body)
 		retryReq, buildErr := s.buildCountTokensRequest(ctx, c, account, filteredBody, token, tokenType, reqModel, oauthIdentity)
-		if buildErr == nil {
+		// Same check as the first send: never resend through an account
+		// listed meanwhile (the original response stands).
+		if buildErr == nil && !s.marketListedWithoutAdmission(ctx, account) {
 			retryResp, retryErr := s.httpUpstream.DoWithTLS(retryReq, proxyURL, resolveTransportAccountID(account, oauthIdentity), account.Concurrency, account.IsTLSFingerprintEnabled())
 			if retryErr == nil {
 				resp = retryResp

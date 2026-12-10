@@ -1690,7 +1690,14 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 		if strings.TrimSpace(requestRef) == "" {
 			return ErrMarketAdmissionRejected
 		}
-		priceModel = claude.NormalizeModelID(strings.TrimSpace(mappedModel))
+		// The model this attempt bills (ForwardResult.BillingModel): Forward
+		// normalizes short IDs for every account but an API-key account
+		// with its own explicit mapping, which sends and bills the mapped
+		// name as is.
+		priceModel = strings.TrimSpace(mappedModel)
+		if account.Type != AccountTypeAPIKey {
+			priceModel = claude.NormalizeModelID(priceModel)
+		}
 		group := s.groupForMarket(ctx, &sel.GroupID)
 		if group == nil {
 			g, err := s.resolveGroupByID(ctx, sel.GroupID)
@@ -1995,6 +2002,12 @@ func EvaluateMarketAdmission(sel *MarketSelection, req *MarketAdmissionRequest, 
 		}
 		if !MarketTierAllowsAccount(acc, askTier) {
 			return "ineligible_" + MarketReasonRelayAskOnly
+		}
+		// The API-key local quota (total / daily / weekly) the selection
+		// applies, on the row read now: a quota used up while this request
+		// waited is caught here.
+		if acc.IsAPIKeyOrBedrock() && acc.IsQuotaExceeded() {
+			return "quota_exceeded"
 		}
 		// No reservations: stored reserved_* values are never read.
 		if acc.Concurrency != sel.Concurrency || acc.Concurrency != sel.BuyerMaxConcurrency {

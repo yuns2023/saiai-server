@@ -923,6 +923,13 @@ func (r *marketListingRepository) AdminConfigure(ctx context.Context, p service.
 				return nil, err
 			}
 		}
+		if matches && selected != nil && account.IsMarketPlatformRelay() {
+			// A platform relay (e.g. converted from setup-token) selected in
+			// a fixed tier: unlisted like a non-matching tier.
+			if matches, err = marketGroupIsAskTx(ctx, tx, *selected); err != nil {
+				return nil, err
+			}
+		}
 		if !matches {
 			// The selected tier no longer matches the plan: unlist with the
 			// semantics of a deleted tier (selection cleared, market row

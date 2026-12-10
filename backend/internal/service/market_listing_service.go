@@ -187,6 +187,10 @@ func (s *MarketListingService) planTierOptions(ctx context.Context, account *Acc
 	for i := range tiers {
 		tiers[i].Pricing = NormalizeMarketPricing(tiers[i].Pricing)
 		tiers[i].AdminMember = slices.Contains(members, tiers[i].GroupID)
+		if !MarketTierAllowsAccount(account, tiers[i].Pricing == MarketPricingAsk) {
+			// A platform relay cannot be listed in a fixed tier.
+			tiers[i].Available = false
+		}
 		if tiers[i].Available {
 			listing.AllowedGroupIDs = append(listing.AllowedGroupIDs, tiers[i].GroupID)
 		}

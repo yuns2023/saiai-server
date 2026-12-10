@@ -313,10 +313,10 @@ func (a *Account) IsMarketPlatformRelay() bool {
 // ValidateMarketPlatformRelayExtra checks the relay mark of an account as it
 // will be stored (admin create / update / bulk update, on the merged row):
 // absent or false is always fine; true only on an Anthropic API-key account
-// without passthrough; any non-boolean value is refused.
+// without passthrough; any non-boolean value (null included) is refused.
 func ValidateMarketPlatformRelayExtra(platform, accountType string, extra map[string]any) error {
 	raw, ok := extra[MarketPlatformRelayExtraKey]
-	if !ok || raw == nil {
+	if !ok {
 		return nil
 	}
 	on, isBool := raw.(bool)

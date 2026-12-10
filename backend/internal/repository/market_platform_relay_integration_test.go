@@ -69,6 +69,13 @@ func TestMarketPlatformRelayListing(t *testing.T) {
 	view, err := f.listingService().OwnerGet(ctx, owner, relay)
 	require.NoError(t, err)
 	require.True(t, view.CanList, "%v", view.UnavailableReasons)
+	// Per tier: the fixed tier is not available to a relay.
+	adminView, err := f.listingService().AdminGet(ctx, relay)
+	require.NoError(t, err)
+	require.Equal(t, []int64{askTier}, adminView.Listing.AllowedGroupIDs)
+	for _, tier := range view.AllowedTiers {
+		require.Equal(t, tier.GroupID == askTier, tier.Available, "tier %d", tier.GroupID)
+	}
 	requireNotEligibleReason(t, f.listAsk(relay, owner, fixedTier, ""), service.MarketReasonRelayAskOnly)
 	status, _, _ := listingAsk(t, relay)
 	require.Equal(t, service.MarketListingStatusUnlisted, status)
@@ -126,4 +133,31 @@ func TestStatusDeviceRoomReaderNoDeviceRegistry(t *testing.T) {
 	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, Leases: 1, BuyerLeases: 1}, got[0])
 	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true}, got[1])
 	require.False(t, got[2].Known, "the registry account still reads (and fails on) its registry")
+}
+
+// A setup-token account listed in a fixed tier, then converted into a relay:
+// re-running the admin configuration unlists it (a relay never stays in a
+// fixed tier).
+func TestMarketPlatformRelayConvertedFromFixedListing(t *testing.T) {
+	ctx := context.Background()
+	f := newMarketFixture(t)
+	freePricingSettings(t, true, 0)
+	owner := f.user(t)
+	fixedTier := f.group(t, true)
+	askTier := f.askTier(t, "0.3", "0.6", "0.05", false)
+	acc := f.account(t, owner)
+	f.configure(t, acc, fixedTier, askTier)
+	_, err := f.list(acc, owner, fixedTier)
+	require.NoError(t, err)
+
+	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET type = 'apikey',
+		extra = jsonb_build_object('market_platform_relay', true) WHERE id = $1`, acc)
+	require.NoError(t, err)
+	_, err = f.listingService().AdminConfigure(ctx, 1, acc, marketGroupPlan(t, fixedTier))
+	require.NoError(t, err)
+	listing, err := f.market.GetListing(ctx, acc)
+	require.NoError(t, err)
+	require.Equal(t, service.MarketListingStatusUnlisted, listing.Status)
+	require.Nil(t, listing.SelectedGroupID)
+	require.NoError(t, f.listAsk(acc, owner, askTier, "0.4"))
 }
