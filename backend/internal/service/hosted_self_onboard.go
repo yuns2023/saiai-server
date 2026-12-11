@@ -400,13 +400,12 @@ func (s *HostedSelfOnboardService) ownerFeeRate(ctx context.Context, userID int6
 		s.log(ctx).Warn("hosted.self_onboard.fee_rate_read_failed", zap.Int64("user_id", userID), zap.Error(err))
 		return 0, false
 	}
-	if !ok {
-		rate = siteRate
+	if ok {
+		// An existing group is billed at its own rate (any finite rate ≥ 0,
+		// not capped by the site setting's limit).
+		return rate, validHostedFeeRate(rate)
 	}
-	if !ValidHostedSelfFeeRate(rate) {
-		return 0, false
-	}
-	return rate, true
+	return siteRate, ValidHostedSelfFeeRate(siteRate)
 }
 
 // HostedAuthURL is POST /hosted/applications/auth-url.

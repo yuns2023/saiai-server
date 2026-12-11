@@ -575,6 +575,12 @@ func TestHostedConfigFeeRate(t *testing.T) {
 	require.NotNil(t, cfg.FeeRate)
 	require.Equal(t, 0.1, *cfg.FeeRate, "an existing owner group keeps its own rate")
 
+	h.repo.ownerFee = 12
+	cfg, err = h.svc.Config(context.Background(), 5)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.FeeRate, "a group rate above the setting's limit is still what the owner pays")
+	require.Equal(t, 12.0, *cfg.FeeRate)
+
 	h.repo.ownerFee = 0
 	cfg, err = h.svc.Config(context.Background(), 5)
 	require.NoError(t, err)
