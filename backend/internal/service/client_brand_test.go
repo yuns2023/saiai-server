@@ -429,22 +429,6 @@ func TestClaudeCodeRequiredMessageFollowsRequestBrand(t *testing.T) {
 			require.Equal(t, "invalid_request_error", clientErr.ErrorType)
 			require.Equal(t, tc.want, clientErr.Message)
 
-			// Carpool billing integrity on an OAuth account (account failover body).
-			c2, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c2.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-			c2.Request.Header.Set("User-Agent", "claude-cli/2.1.185 (external, sdk-cli)")
-			c2.Request.Header.Set("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
-			withClientBrandRequest(c2, tc.brand)
-			userID := FormatMetadataUserID(strings.Repeat("1", 64), "", "11111111-2222-4333-8444-555555555555", "2.1.185")
-			missingCCH := []byte(`{"model":"claude-opus-4-8","metadata":{"user_id":` + strconvQuote(userID) + `},"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.185.ecf; cc_entrypoint=sdk-cli;"}]}`)
-			_, _, err = svc.validateCarpoolBillingIntegrityWithResult(c2, missingCCH, c2.Request.Header, &Account{ID: 7, Platform: PlatformAnthropic, Type: AccountTypeOAuth}, false)
-			var failoverErr *UpstreamFailoverError
-			require.ErrorAs(t, err, &failoverErr)
-			require.Equal(t, http.StatusBadRequest, failoverErr.StatusCode)
-			require.Equal(t, "error", gjson.GetBytes(failoverErr.ResponseBody, "type").String())
-			require.Equal(t, "invalid_request_error", gjson.GetBytes(failoverErr.ResponseBody, "error.type").String())
-			require.Equal(t, tc.want, gjson.GetBytes(failoverErr.ResponseBody, "error.message").String())
-
 			// Request identity preparation (non Claude Code request on an OAuth account).
 			c3, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c3.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)

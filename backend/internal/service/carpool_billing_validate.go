@@ -54,7 +54,6 @@ type claudeOAuthRealClaudeCodeDiagnostic struct {
 	CCHSeedHex                        string `json:"cch_seed,omitempty"`
 	CCHMode                           string `json:"cch_mode,omitempty"`
 	CCHNormalizeError                 string `json:"cch_normalize_error,omitempty"`
-	MissingCCHTokenModeAllowed        bool   `json:"missing_cch_token_mode_allowed"`
 }
 
 type carpoolBillingRejectDiagnostic struct {
@@ -310,13 +309,7 @@ func diagnoseClaudeOAuthRealClaudeCodeRequest(c *gin.Context, parsed *ParsedRequ
 	normalizedBody, match, err := claudebilling.NormalizeBodyForCCH(body)
 	if err != nil {
 		diag.CCHNormalizeError = truncateString(err.Error(), 256)
-		if isMissingCCHError(err) && isClaudeOAuthMissingCCHTokenModeAllowedForDiagnostic(diag) {
-			diag.MissingCCHTokenModeAllowed = true
-		} else if isMissingCCHError(err) {
-			diag.fail("missing_cch_unsupported_mode")
-		} else {
-			diag.fail("cch_missing_or_malformed")
-		}
+		diag.fail("cch_missing_or_malformed")
 	} else {
 		diag.CCHPresent = strings.TrimSpace(match.Value) != ""
 		diag.CCHValue = strings.TrimSpace(match.Value)
@@ -337,8 +330,7 @@ func diagnoseClaudeOAuthRealClaudeCodeRequest(c *gin.Context, parsed *ParsedRequ
 			}
 		}
 	}
-	billingHeaderValid := (diag.CCHPresent && !diag.CCHPlaceholder && diag.CCHValid) ||
-		diag.MissingCCHTokenModeAllowed
+	billingHeaderValid := diag.CCHPresent && !diag.CCHPlaceholder && diag.CCHValid
 	diag.Valid = diag.HasOAuthBeta &&
 		diag.HasMetadataUserID &&
 		diag.MetadataParseOK &&
@@ -354,19 +346,6 @@ func diagnoseClaudeOAuthRealClaudeCodeRequest(c *gin.Context, parsed *ParsedRequ
 		diag.Reason = "login_state_user_email_context_present"
 	}
 	return diag
-}
-
-func isClaudeOAuthMissingCCHTokenModeAllowedForDiagnostic(diag claudeOAuthRealClaudeCodeDiagnostic) bool {
-	return diag.HasOAuthBeta &&
-		diag.MetadataParseOK &&
-		diag.MetadataAccountUUIDEmpty &&
-		diag.HasDeviceID &&
-		diag.HasSessionID &&
-		diag.HasSystem &&
-		diag.UAVersion != "" &&
-		diag.VersionMatch &&
-		diag.EntrypointMatch &&
-		claudebilling.AllowsMissingCCHInTokenMode(diag.BodyCCVersion)
 }
 
 func logClaudeOAuthRealClaudeCodeReject(c *gin.Context, account *Account, diag claudeOAuthRealClaudeCodeDiagnostic) {
@@ -472,14 +451,6 @@ func (s *GatewayService) validateCarpoolBillingIntegrityWithResult(
 
 	normalizedBody, match, err := claudebilling.NormalizeBodyForCCH(body)
 	if err != nil {
-		if isMissingCCHError(err) && isClaudeOAuthMissingCCHTokenModeAllowed(body, clientHeaders) {
-			if account != nil && account.Platform == PlatformAnthropic && account.Type == AccountTypeSetupToken {
-				return 0, "", nil
-			}
-			if account != nil && account.IsAnthropicOAuthOrSetupToken() {
-				return 0, "", s.claudeOAuthAccountFailoverError(c, account, http.StatusBadRequest, "invalid_request_error", ClientBrandFromGin(c).ClaudeCodeRequiredMessage(), ErrClaudeCodeOnly)
-			}
-		}
 		return reject("billing_cch_malformed", "cch field missing or malformed")
 	}
 
@@ -503,40 +474,6 @@ func (s *GatewayService) validateCarpoolBillingIntegrityWithResult(
 		match.Value, strings.Join(parts, ","), bodyVersion, len(body),
 	)
 	return reject("billing_cch_mismatch", detail)
-}
-
-func isMissingCCHError(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "no cch=xxxxx field found")
-}
-
-func isClaudeOAuthMissingCCHTokenModeAllowed(body []byte, clientHeaders http.Header) bool {
-	if len(body) == 0 {
-		return false
-	}
-	if !containsBetaToken(clientHeaders.Get("anthropic-beta"), claude.BetaOAuth) {
-		return false
-	}
-	parsedUserID := ParseMetadataUserID(strings.TrimSpace(gjson.GetBytes(body, "metadata.user_id").String()))
-	if parsedUserID == nil ||
-		strings.TrimSpace(parsedUserID.AccountUUID) != "" ||
-		strings.TrimSpace(parsedUserID.DeviceID) == "" ||
-		strings.TrimSpace(parsedUserID.SessionID) == "" {
-		return false
-	}
-
-	uaVersion := ExtractCLIVersion(clientHeaders.Get("User-Agent"))
-	bodyVersion, _ := claudebilling.ExtractCCVersionFromBody(body)
-	if strings.TrimSpace(uaVersion) == "" ||
-		strings.TrimSpace(bodyVersion) == "" ||
-		uaVersion != bodyVersion ||
-		!claudebilling.AllowsMissingCCHInTokenMode(bodyVersion) {
-		return false
-	}
-
-	uaEntrypoint := extractClaudeCLIEntrypoint(clientHeaders.Get("User-Agent"))
-	bodyEntrypoint, ok := claudebilling.ExtractCCEntrypointFromBody(body)
-	bodyEntrypoint = strings.TrimSpace(bodyEntrypoint)
-	return uaEntrypoint != "" && ok && bodyEntrypoint != "" && uaEntrypoint == bodyEntrypoint
 }
 
 func requestIDFromGinContext(c *gin.Context) string {

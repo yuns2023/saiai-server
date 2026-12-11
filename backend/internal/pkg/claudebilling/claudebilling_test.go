@@ -301,26 +301,6 @@ func TestCCHInputModeForCCVersion(t *testing.T) {
 	}
 }
 
-func TestAllowsMissingCCHInTokenMode(t *testing.T) {
-	tests := []struct {
-		version string
-		want    bool
-	}{
-		{"", false},
-		{"2.1.178", false},
-		{"2.1.179", false},
-		{"2.1.181", true},
-		{"2.1.185", true},
-		{"v2.1.181", true},
-	}
-
-	for _, tt := range tests {
-		if got := AllowsMissingCCHInTokenMode(tt.version); got != tt.want {
-			t.Fatalf("AllowsMissingCCHInTokenMode(%q) = %t, want %t", tt.version, got, tt.want)
-		}
-	}
-}
-
 func TestSelectCCHSeedForMatch_TiebreaksCollisionByVersion(t *testing.T) {
 	candidates := []CCHCandidate{
 		{Seed: CCHSeed, Value: "abcde"},

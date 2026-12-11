@@ -1792,8 +1792,10 @@ func (s *GatewayService) rewriteClaudeOAuthBillingHeader(body []byte, oauthIdent
 	if len(body) == 0 || oauthIdentity == nil {
 		return body
 	}
-	// Client version and missing/placeholder CCH are part of the official
-	// client contract, including shared and single_device modes.
+	// Preserve the client version and the placeholder CCH (npm clients) of a
+	// request that already passed validation, including shared and
+	// single_device modes. A missing CCH is rejected earlier unless the group
+	// disabled the Claude OAuth request gate.
 	return rewriteClaudeBillingHeaderPreservingCCVersionWithMode(body, oauthIdentity.BillingCCHSeed, oauthIdentity.BillingCCHMode)
 }
 

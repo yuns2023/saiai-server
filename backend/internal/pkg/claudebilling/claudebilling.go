@@ -25,9 +25,6 @@ const (
 	CCHSeedV2MinVersion = "2.1.110"
 	// CCHFilteredBodyMinVersion 是 2.1.172+ 静态边界候选；2.1.185 样本已验证。
 	CCHFilteredBodyMinVersion = "2.1.172"
-	// CCHMissingTokenModeMinVersion 是已实测的 CLAUDE_CODE_OAUTH_TOKEN /
-	// setup-token 形态缺省 cch 的公开版本边界：2.1.179 仍带 cch，2.1.181 起不带。
-	CCHMissingTokenModeMinVersion = "2.1.181"
 )
 
 type CCHInputMode string
@@ -56,9 +53,12 @@ var (
 	// production validation must operate on the current request's billing header,
 	// not on old header text embedded in conversation history.
 	billingHeaderPattern = regexp.MustCompile(`x-anthropic-billing-header:\s*cc_version=([0-9]+\.[0-9]+\.[0-9]+)\.([0-9a-f]{3});\s*cc_entrypoint=([^;]+);\s*(cch=([0-9a-f]{5}));`)
-	// billingHeaderBasePattern intentionally accepts the 2.1.181+ token-mode
-	// shape where the active billing header has cc_version + cc_entrypoint but
-	// no cch field. Do not use it for CCH normalization.
+	// billingHeaderBasePattern matches the active billing header up to
+	// cc_entrypoint so cc_version/cc_entrypoint can be read (and diagnosed)
+	// even when cch is absent. Official Claude Code with a first-party base URL
+	// (the SAIAI local-proxy path) always sends cch; only a custom
+	// ANTHROPIC_BASE_URL omits it, and such requests are rejected. Do not use
+	// this pattern for CCH normalization.
 	billingHeaderBasePattern = regexp.MustCompile(`x-anthropic-billing-header:\s*cc_version=([0-9]+\.[0-9]+\.[0-9]+)\.([0-9a-f]{3});\s*cc_entrypoint=([^;]+);`)
 	// billingCCHPattern scopes cch normalization to the actual Claude billing header.
 	// Conversation history can contain old "cch=xxxxx" text snippets; those are not
@@ -405,10 +405,6 @@ func CCHInputModeForCCVersion(version string) CCHInputMode {
 
 func CCHProfileForCCVersion(version string) (uint64, CCHInputMode) {
 	return SeedForCCVersion(version), CCHInputModeForCCVersion(version)
-}
-
-func AllowsMissingCCHInTokenMode(version string) bool {
-	return strings.TrimSpace(version) != "" && compareCCSemver(version, CCHMissingTokenModeMinVersion) >= 0
 }
 
 // CCHCandidate 描述单个 seed 下计算出的 cch 候选，供严格校验路径比对。
