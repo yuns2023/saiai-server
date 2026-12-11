@@ -648,33 +648,43 @@ func TestValidateClaudeOAuthRequestShapeForGroup_IgnoresPlainAPIRequestInMixedGr
 	require.False(t, ShouldCaptureFullOpsRequestHeaders(c))
 }
 
-func TestValidateClaudeOAuthRequestShapeForGroup_AllowsTokenModeMissingCCHFrom2181(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+// Official Claude Code with a first-party base URL (the SAIAI local-proxy
+// path) always sends cch, including token mode (CLAUDE_CODE_OAUTH_TOKEN,
+// empty account_uuid) on 2.1.181+; verified 2026-12-11 on 2.1.179, 2.1.181
+// and 2.1.326. A billing header without cch is therefore never accepted.
+func TestValidateClaudeOAuthRequestShapeForGroup_RejectsTokenModeMissingCCH(t *testing.T) {
+	for _, version := range []string{"2.1.181", "2.1.185", "2.1.326"} {
+		t.Run(version, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
 
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	req.Header.Set("User-Agent", "claude-cli/2.1.185 (external, sdk-cli)")
-	req.Header.Set("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
-	c.Request = req
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			req.Header.Set("User-Agent", "claude-cli/"+version+" (external, sdk-cli)")
+			req.Header.Set("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
+			c.Request = req
 
-	groupID := int64(20)
-	repo := &accountRepoStubForOAuthMode{
-		listByGroupFunc: func(context.Context, int64) ([]Account, error) {
-			return []Account{{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeSetupToken}}, nil
-		},
+			groupID := int64(20)
+			repo := &accountRepoStubForOAuthMode{
+				listByGroupFunc: func(context.Context, int64) ([]Account, error) {
+					return []Account{{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeSetupToken}}, nil
+				},
+			}
+			svc := &GatewayService{accountRepo: repo}
+			userID := FormatMetadataUserID(strings.Repeat("1", 64), "", "11111111-2222-4333-8444-555555555555", version)
+			body := []byte(`{"model":"claude-opus-4-8","stream":true,"metadata":{"user_id":` + strconvQuote(userID) + `},"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=` + version + `.ecf; cc_entrypoint=sdk-cli;"}]}`)
+			parsed := &ParsedRequest{Model: "claude-opus-4-8", Stream: true, MetadataUserID: userID, Body: body}
+
+			err := svc.ValidateClaudeOAuthRequestShapeForGroup(c.Request.Context(), c, &groupID, PlatformAnthropic, parsed, body, false)
+			require.ErrorIs(t, err, ErrClaudeCodeOnly)
+			diag := diagnoseClaudeOAuthRealClaudeCodeRequest(c, parsed, body)
+			require.False(t, diag.Valid)
+			require.False(t, diag.CCHPresent)
+			require.Equal(t, "cch_missing_or_malformed", diag.Reason)
+			require.Equal(t, version, diag.BodyCCVersion)
+			require.Equal(t, "sdk-cli", diag.BodyEntrypoint)
+		})
 	}
-	svc := &GatewayService{accountRepo: repo}
-	userID := FormatMetadataUserID(strings.Repeat("1", 64), "", "11111111-2222-4333-8444-555555555555", "2.1.185")
-	body := []byte(`{"model":"claude-opus-4-8","stream":true,"metadata":{"user_id":` + strconvQuote(userID) + `},"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.185.ecf; cc_entrypoint=sdk-cli;"}]}`)
-	parsed := &ParsedRequest{Model: "claude-opus-4-8", Stream: true, MetadataUserID: userID, Body: body}
-
-	require.NoError(t, svc.ValidateClaudeOAuthRequestShapeForGroup(c.Request.Context(), c, &groupID, PlatformAnthropic, parsed, body, false))
-	require.False(t, ShouldCaptureFullOpsRequestHeaders(c))
-	diag := diagnoseClaudeOAuthRealClaudeCodeRequest(c, parsed, body)
-	require.True(t, diag.Valid)
-	require.True(t, diag.MissingCCHTokenModeAllowed)
-	require.False(t, diag.CCHPresent)
 }
 
 func TestDiagnoseClaudeOAuthRealClaudeCodeRejectsMissingCCHBefore2181(t *testing.T) {
@@ -693,8 +703,7 @@ func TestDiagnoseClaudeOAuthRealClaudeCodeRejectsMissingCCHBefore2181(t *testing
 
 	diag := diagnoseClaudeOAuthRealClaudeCodeRequest(c, parsed, body)
 	require.False(t, diag.Valid)
-	require.False(t, diag.MissingCCHTokenModeAllowed)
-	require.Equal(t, "missing_cch_unsupported_mode", diag.Reason)
+	require.Equal(t, "cch_missing_or_malformed", diag.Reason)
 	require.Equal(t, "2.1.179", diag.BodyCCVersion)
 	require.Equal(t, "sdk-cli", diag.BodyEntrypoint)
 }
@@ -716,8 +725,7 @@ func TestDiagnoseClaudeOAuthRealClaudeCodeRejectsMissingCCHForLoginBackedRequest
 	diag := diagnoseClaudeOAuthRealClaudeCodeRequest(c, parsed, body)
 	require.False(t, diag.Valid)
 	require.False(t, diag.MetadataAccountUUIDEmpty)
-	require.False(t, diag.MissingCCHTokenModeAllowed)
-	require.Equal(t, "missing_cch_unsupported_mode", diag.Reason)
+	require.Equal(t, "cch_missing_or_malformed", diag.Reason)
 }
 
 func TestDiagnoseClaudeOAuthRealClaudeCodeRejectsLoginStateUserEmailContext(t *testing.T) {
@@ -742,7 +750,7 @@ func TestDiagnoseClaudeOAuthRealClaudeCodeRejectsLoginStateUserEmailContext(t *t
 	require.True(t, diag.CCHValid)
 }
 
-func TestPrepareOAuthRequestIdentity_SetupTokenAllowsMissingCCHFrom2181(t *testing.T) {
+func TestPrepareOAuthRequestIdentity_SetupTokenRejectsMissingCCH(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	cache := &identityCacheStub{}
@@ -769,16 +777,8 @@ func TestPrepareOAuthRequestIdentity_SetupTokenAllowsMissingCCHFrom2181(t *testi
 	parsed := &ParsedRequest{Model: "claude-opus-4-8", Stream: true, MetadataUserID: originalUserID, Body: body}
 	account := &Account{ID: 123, Platform: PlatformAnthropic, Type: AccountTypeSetupToken}
 
-	newBody, identity, err := svc.prepareOAuthRequestIdentity(ctx, c, account, parsed, body, false)
-	require.NoError(t, err)
-	require.NotNil(t, identity)
-	require.Equal(t, ClaudeOAuthModeCarpool, identity.Mode)
-	require.True(t, identity.NativeBillingStyle)
-	require.Zero(t, identity.BillingCCHSeed)
-	require.Empty(t, identity.BillingCCHMode)
-	require.Contains(t, string(newBody), "cc_entrypoint=sdk-cli;")
-	require.NotContains(t, string(newBody), "cch=")
-	require.Empty(t, rec.Body.String())
+	_, _, err := svc.prepareOAuthRequestIdentity(ctx, c, account, parsed, body, false)
+	require.ErrorIs(t, err, ErrClaudeCodeOnly)
 }
 
 func TestPrepareOAuthRequestIdentity_SkipsRealClaudeCodeGateWhenGroupDisabled(t *testing.T) {
@@ -1402,25 +1402,23 @@ func TestCarpoolBillingValidate_CCHFilteredV2PassesAndReturnsProfile(t *testing.
 	require.Equal(t, 200, rec.Code)
 }
 
-func TestCarpoolBillingValidate_SetupTokenMissingCCHFrom2181Passes(t *testing.T) {
+func TestCarpoolBillingValidate_SetupTokenMissingCCHRejects(t *testing.T) {
 	ua := "claude-cli/2.1.185 (external, sdk-cli)"
 	svc, c, rec, headers := newCarpoolBillingTestCtx(t, ua)
 	headers.Set("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
 	userID := FormatMetadataUserID(strings.Repeat("6", 64), "", "11111111-2222-4333-8444-555555555555", "2.1.185")
 	body := []byte(`{"model":"claude-opus-4-8","stream":true,"metadata":{"user_id":` + strconvQuote(userID) + `},"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.185.ecf; cc_entrypoint=sdk-cli;"}]}`)
 
-	seed, mode, err := svc.validateCarpoolBillingIntegrityWithResult(c, body, headers, &Account{
+	_, _, err := svc.validateCarpoolBillingIntegrityWithResult(c, body, headers, &Account{
 		ID:       1,
 		Platform: PlatformAnthropic,
 		Type:     AccountTypeSetupToken,
 	}, false)
-	require.NoError(t, err)
-	require.Zero(t, seed)
-	require.Empty(t, mode)
-	require.Equal(t, 200, rec.Code)
+	require.ErrorIs(t, err, ErrClaudeOAuthCarpoolBillingMismatch)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
-func TestCarpoolBillingValidate_OAuthMissingCCHFrom2181Rejects(t *testing.T) {
+func TestCarpoolBillingValidate_OAuthMissingCCHRejects(t *testing.T) {
 	ua := "claude-cli/2.1.185 (external, sdk-cli)"
 	svc, c, rec, headers := newCarpoolBillingTestCtx(t, ua)
 	headers.Set("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
@@ -1432,11 +1430,8 @@ func TestCarpoolBillingValidate_OAuthMissingCCHFrom2181Rejects(t *testing.T) {
 		Platform: PlatformAnthropic,
 		Type:     AccountTypeOAuth,
 	}, false)
-	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Equal(t, http.StatusBadRequest, failoverErr.StatusCode)
-	require.False(t, c.Writer.Written())
-	require.Equal(t, 200, rec.Code)
+	require.ErrorIs(t, err, ErrClaudeOAuthCarpoolBillingMismatch)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
 func TestCarpoolBillingValidate_RejectRecordsOpsDetail(t *testing.T) {
