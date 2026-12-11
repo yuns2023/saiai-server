@@ -80,6 +80,11 @@ export function feeRate(value: number): string {
   return String(Number(value.toFixed(4)))
 }
 
+/** A fee rate as a percentage of the standard price: 0.01 → "1", 0.0125 → "1.25". */
+export function feePercent(value: number): string {
+  return String(Number((value * 100).toFixed(2)))
+}
+
 type Translate = (key: string, named: Record<string, unknown>) => string
 
 /**

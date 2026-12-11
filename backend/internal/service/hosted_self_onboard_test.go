@@ -115,6 +115,14 @@ type hostedFakeRepo struct {
 	// approveFn, when set, answers Approve.
 	approveFn func(ctx context.Context, p HostedApproveParams) (*HostedApproveResult, error)
 	kindSets  [][3]*string
+	// ownerFee/ownerFeeOK/ownerFeeErr answer OwnerGroupFeeRate.
+	ownerFee    float64
+	ownerFeeOK  bool
+	ownerFeeErr error
+}
+
+func (r *hostedFakeRepo) OwnerGroupFeeRate(context.Context, int64) (float64, bool, error) {
+	return r.ownerFee, r.ownerFeeOK, r.ownerFeeErr
 }
 
 func (r *hostedFakeRepo) CountPending(context.Context, int64) (int, error) { return r.pending, nil }
@@ -519,7 +527,7 @@ func TestHostedSwitchOffMatrix(t *testing.T) {
 	require.Equal(t, "SELF_ONBOARD_DISABLED", hostedReason(err))
 	require.Empty(t, h.repo.approves)
 
-	cfg, err := h.svc.Config(ctx)
+	cfg, err := h.svc.Config(ctx, 5)
 	require.NoError(t, err)
 	require.False(t, cfg.Enabled)
 	require.False(t, cfg.ExchangeProxyConfigured)
@@ -542,14 +550,42 @@ func TestHostedSwitchOffMatrix(t *testing.T) {
 
 func TestHostedConfigReportsExchangeProxy(t *testing.T) {
 	h := newHostedHarness(t)
-	cfg, err := h.svc.Config(context.Background())
+	cfg, err := h.svc.Config(context.Background(), 5)
 	require.NoError(t, err)
 	require.True(t, cfg.Enabled)
 	require.True(t, cfg.ExchangeProxyConfigured)
 	h.settings.values[SettingKeyHostedSelfOnboardExchangeProxyID] = "8"
-	cfg, err = h.svc.Config(context.Background())
+	cfg, err = h.svc.Config(context.Background(), 5)
 	require.NoError(t, err)
 	require.False(t, cfg.ExchangeProxyConfigured, "disabled proxy is not configured")
+}
+
+func TestHostedConfigFeeRate(t *testing.T) {
+	h := newHostedHarness(t)
+	h.settings.values[SettingKeyHostedSelfFeeRate] = "0.01"
+
+	cfg, err := h.svc.Config(context.Background(), 5)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.FeeRate, "no owner group: the site setting")
+	require.Equal(t, 0.01, *cfg.FeeRate)
+
+	h.repo.ownerFee, h.repo.ownerFeeOK = 0.1, true
+	cfg, err = h.svc.Config(context.Background(), 5)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.FeeRate)
+	require.Equal(t, 0.1, *cfg.FeeRate, "an existing owner group keeps its own rate")
+
+	h.repo.ownerFee = 0
+	cfg, err = h.svc.Config(context.Background(), 5)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.FeeRate)
+	require.Equal(t, 0.0, *cfg.FeeRate, "a free owner group is a known zero, not absent")
+
+	h.repo.ownerFeeErr = errors.New("db down")
+	cfg, err = h.svc.Config(context.Background(), 5)
+	require.NoError(t, err, "the fee is display only")
+	require.Nil(t, cfg.FeeRate, "unreadable: no number rather than the site default")
+	require.True(t, cfg.Enabled)
 }
 
 func TestHostedAuthURLRateLimit(t *testing.T) {
@@ -615,7 +651,7 @@ func TestHostedApproveBuildsCarpoolTemplate(t *testing.T) {
 	require.Equal(t, true, spec.Extra["claude_oauth_carpool_auto_expand_enabled"])
 	require.NotEmpty(t, spec.Extra[CarpoolMaintenanceGenerationKey])
 	require.Equal(t, app.UpstreamAccountUUID, spec.Extra["account_uuid"])
-	require.Equal(t, 0.10, spec.FeeRate)
+	require.Equal(t, 0.01, spec.FeeRate)
 	require.Equal(t, "托管-9", spec.GroupName, "no applicant e-mail: the id-based name")
 	require.Empty(t, spec.GroupNameAlt)
 

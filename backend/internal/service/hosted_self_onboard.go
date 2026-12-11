@@ -290,6 +290,10 @@ type HostedApplicationRepository interface {
 	// (nil = unlabelled); ErrAccountPlanKindConflict otherwise. Field-level:
 	// listing, membership, owner and cooldown are untouched.
 	SetAccountPlanKind(ctx context.Context, accountID int64, expected, kind *string) (*string, error)
+	// OwnerGroupFeeRate is the rate (hosting service fee) of the user's live
+	// mapped owner group, the group the next approval reuses; ok=false when
+	// the user has none (a new group gets the hosted_self_fee_rate setting).
+	OwnerGroupFeeRate(ctx context.Context, userID int64) (rate float64, ok bool, err error)
 }
 
 // HostedProxyTester probes a proxy after it was created (latency cache).
@@ -360,20 +364,49 @@ type HostedSelfOnboardConfig struct {
 	// AutoApproveEnabled: an application with the user's own proxy is
 	// approved right after submission when nothing stands in the way.
 	AutoApproveEnabled bool `json:"auto_approve_enabled"`
+	// FeeRate is the hosting service fee (× standard price) this user's own
+	// use of a newly added account is billed at: the rate of the owner group
+	// the approval reuses, else the site setting for a new owner group.
+	// Absent when it cannot be read (the page then shows no number).
+	FeeRate *float64 `json:"fee_rate,omitempty"`
 }
 
-func (s *HostedSelfOnboardService) Config(ctx context.Context) (*HostedSelfOnboardConfig, error) {
+func (s *HostedSelfOnboardService) Config(ctx context.Context, userID int64) (*HostedSelfOnboardConfig, error) {
 	cfg, err := s.Settings(ctx)
 	if err != nil {
 		return nil, ErrSelfOnboardUnavailable.WithCause(err)
 	}
 	out := &HostedSelfOnboardConfig{Enabled: cfg.Enabled, MaxPending: HostedSelfOnboardMaxPending, AutoApproveEnabled: cfg.Enabled && cfg.AutoApproveEnabled}
+	if rate, ok := s.ownerFeeRate(ctx, userID, cfg.FeeRate); ok {
+		out.FeeRate = &rate
+	}
 	if cfg.Enabled && cfg.ExchangeProxyID > 0 {
 		if _, err := s.platformExchangeProxyURL(ctx, cfg.ExchangeProxyID); err == nil {
 			out.ExchangeProxyConfigured = true
 		}
 	}
 	return out, nil
+}
+
+// ownerFeeRate is the fee shown before onboarding (display only; billing
+// always reads the group). A read failure hides the number instead of
+// showing the site default to an owner whose group has another rate.
+func (s *HostedSelfOnboardService) ownerFeeRate(ctx context.Context, userID int64, siteRate float64) (float64, bool) {
+	if userID <= 0 || s.repo == nil {
+		return 0, false
+	}
+	rate, ok, err := s.repo.OwnerGroupFeeRate(ctx, userID)
+	if err != nil {
+		s.log(ctx).Warn("hosted.self_onboard.fee_rate_read_failed", zap.Int64("user_id", userID), zap.Error(err))
+		return 0, false
+	}
+	if !ok {
+		rate = siteRate
+	}
+	if !ValidHostedSelfFeeRate(rate) {
+		return 0, false
+	}
+	return rate, true
 }
 
 // HostedAuthURL is POST /hosted/applications/auth-url.

@@ -33,7 +33,7 @@ import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { serverNow } from '@/api/client'
 import { hostedApi, type HostedApplication, type PlanKind, type SelfOnboardAuthUrl, type SelfOnboardConfig } from '@/api'
-import { PLAN_KINDS, planKindName } from '@/lib/hosted'
+import { PLAN_KINDS, feePercent, feeRate, planKindName } from '@/lib/hosted'
 import { shortTime } from '@/lib/format'
 import { intlLocale } from '@/i18n'
 import { useHostedStore } from '@/stores/hosted'
@@ -81,6 +81,12 @@ async function acknowledge(): Promise<void> {
 
 const proxyRequired = computed(() => !props.config.exchange_proxy_configured)
 const autoApprove = computed(() => props.config.auto_approve_enabled === true)
+/** The actual fee when the server sent it; the generic sentence otherwise. */
+const feeText = computed(() => {
+  const r = props.config.fee_rate
+  if (typeof r !== 'number' || !Number.isFinite(r) || r < 0) return t('onboard.fee')
+  return r === 0 ? t('onboard.feeFree') : t('onboard.feeRate', { rate: feeRate(r), pct: feePercent(r) })
+})
 const pendingFull = computed(() => props.pendingCount !== null && props.config.max_pending > 0 && props.pendingCount >= props.config.max_pending)
 
 /* ---------- Step 1: authorisation link ---------- */
@@ -382,7 +388,7 @@ onUnmounted(() => {
   <section class="mt-8" aria-labelledby="onboard-title" data-testid="onboard">
     <h2 id="onboard-title" class="text-md font-semibold">{{ t('onboard.title') }}</h2>
     <p class="mt-1 max-w-[70ch] text-sm text-ink-2">{{ t('onboard.lead') }}</p>
-    <p class="mt-1 max-w-[70ch] text-sm text-ink-2" data-testid="onboard-fee">{{ t('onboard.fee') }}</p>
+    <p class="mt-1 max-w-[70ch] text-sm text-ink-2" data-testid="onboard-fee">{{ feeText }}</p>
 
     <!-- 0. What is needed and the risk: acknowledged before anything is created -->
     <div v-if="!acknowledged" class="mt-4 max-w-[70ch] border-t border-rule-strong pt-5" role="group" aria-labelledby="onboard-risk-title" data-testid="onboard-risk">

@@ -175,15 +175,15 @@ func TestHostedAutoApproveSurvivesRequestCancel(t *testing.T) {
 
 func TestHostedConfigAutoApproveEnabled(t *testing.T) {
 	h := newHostedHarness(t)
-	cfg, err := h.svc.Config(context.Background())
+	cfg, err := h.svc.Config(context.Background(), 5)
 	require.NoError(t, err)
 	require.False(t, cfg.AutoApproveEnabled, "missing row = off")
 	h.settings.values[SettingKeyHostedSelfOnboardAutoApproveEnabled] = "true"
-	cfg, err = h.svc.Config(context.Background())
+	cfg, err = h.svc.Config(context.Background(), 5)
 	require.NoError(t, err)
 	require.True(t, cfg.AutoApproveEnabled)
 	h.settings.values[SettingKeyHostedSelfOnboardEnabled] = "false"
-	cfg, err = h.svc.Config(context.Background())
+	cfg, err = h.svc.Config(context.Background(), 5)
 	require.NoError(t, err)
 	require.False(t, cfg.AutoApproveEnabled, "nothing is approved while self-onboarding is closed")
 }

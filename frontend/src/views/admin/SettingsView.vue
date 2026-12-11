@@ -2096,7 +2096,7 @@ const form = reactive<SettingsForm>({
   community_url: '',
   hosted_self_onboard_enabled: false,
   hosted_self_onboard_exchange_proxy_id: 0,
-  hosted_self_fee_rate: 0.1,
+  hosted_self_fee_rate: 0.01,
   hosted_self_onboard_default_concurrency: 3,
   hosted_self_onboard_default_priority: 1,
   hosted_self_onboard_default_device_limit: 5,

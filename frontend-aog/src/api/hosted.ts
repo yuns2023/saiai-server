@@ -90,6 +90,8 @@ export interface SelfOnboardConfig {
   max_pending: number
   /** Applications with my own proxy are approved automatically right after submission (absent from older servers: false). */
   auto_approve_enabled: boolean
+  /** Hosting fee (× standard price) my own use of a new account is billed at; null when unknown (older servers, read failure). */
+  fee_rate: number | null
 }
 
 export interface SelfOnboardAuthUrl {
@@ -197,7 +199,8 @@ export const hostedApi = {
       enabled: data?.enabled === true,
       exchange_proxy_configured: data?.exchange_proxy_configured === true,
       max_pending: typeof data?.max_pending === 'number' ? data.max_pending : 3,
-      auto_approve_enabled: data?.auto_approve_enabled === true
+      auto_approve_enabled: data?.auto_approve_enabled === true,
+      fee_rate: typeof data?.fee_rate === 'number' && Number.isFinite(data.fee_rate) && data.fee_rate >= 0 ? data.fee_rate : null
     }
   },
   async createAuthUrl(): Promise<SelfOnboardAuthUrl> {

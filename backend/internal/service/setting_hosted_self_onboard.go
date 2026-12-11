@@ -23,7 +23,7 @@ const (
 )
 
 const (
-	DefaultHostedSelfFeeRate                    = 0.10
+	DefaultHostedSelfFeeRate                    = 0.01
 	DefaultHostedSelfOnboardConcurrency         = 3
 	DefaultHostedSelfOnboardPriority            = 1
 	DefaultHostedSelfOnboardDeviceLimit         = DefaultClaudeOAuthCarpoolDeviceLimit
