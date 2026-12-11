@@ -41,15 +41,20 @@ describe('hostedApi', () => {
 
   it('self-onboarding config defaults to off', async () => {
     http.get.mockResolvedValue({ data: null })
-    expect(await hostedApi.selfOnboardConfig()).toEqual({ enabled: false, exchange_proxy_configured: false, max_pending: 3, auto_approve_enabled: false })
+    expect(await hostedApi.selfOnboardConfig()).toEqual({ enabled: false, exchange_proxy_configured: false, max_pending: 3, auto_approve_enabled: false, fee_rate: null })
     expect(http.get).toHaveBeenCalledWith('/hosted/self-onboard/config')
     http.get.mockResolvedValue({ data: { enabled: true, exchange_proxy_configured: true, max_pending: 2 } })
-    expect(await hostedApi.selfOnboardConfig()).toEqual({ enabled: true, exchange_proxy_configured: true, max_pending: 2, auto_approve_enabled: false })
+    expect(await hostedApi.selfOnboardConfig()).toEqual({ enabled: true, exchange_proxy_configured: true, max_pending: 2, auto_approve_enabled: false, fee_rate: null })
     // Only an explicit true turns the automatic approval on.
     http.get.mockResolvedValue({ data: { enabled: true, exchange_proxy_configured: true, max_pending: 2, auto_approve_enabled: 'true' } })
     expect((await hostedApi.selfOnboardConfig()).auto_approve_enabled).toBe(false)
     http.get.mockResolvedValue({ data: { enabled: true, exchange_proxy_configured: true, max_pending: 2, auto_approve_enabled: true } })
     expect((await hostedApi.selfOnboardConfig()).auto_approve_enabled).toBe(true)
+    // The fee is a number ≥ 0 or unknown (null); zero is kept, junk is dropped.
+    for (const [raw, want] of [[0.01, 0.01], [0, 0], ['0.01', null], [-1, null], [Number.NaN, null], [undefined, null]] as const) {
+      http.get.mockResolvedValue({ data: { enabled: true, fee_rate: raw } })
+      expect((await hostedApi.selfOnboardConfig()).fee_rate).toBe(want)
+    }
   })
 
   it('posts to the application endpoints of the contract', async () => {

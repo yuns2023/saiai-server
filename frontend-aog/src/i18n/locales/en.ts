@@ -951,6 +951,8 @@ const en: typeof zh = {
     title: 'Add a Claude account',
     lead: 'Add your own Claude subscription. Once it is active you can use it yourself, or set a price and share it.',
     fee: 'Your own use is billed at the standard price × the hosting fee rate; the site sets the rate and shows it on your keys.',
+    feeRate: 'Your own use is billed a hosting fee of the standard price × {rate} ({pct}% of the standard price).',
+    feeFree: 'Your own use is not charged a hosting fee.',
     riskTitle: 'Risk',
     riskBody: 'Anthropic may limit or suspend any account that is shared. That risk is yours; we don\'t compensate for it. What we do: we never connect to your account directly from our servers, requests can go through your own proxy, and each account serves a limited number of devices.',
     riskAccept: 'I understand and accept this risk',

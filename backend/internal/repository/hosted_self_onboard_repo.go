@@ -128,6 +128,24 @@ func (r *hostedApplicationRepository) CountPending(ctx context.Context, userID i
 	return n, err
 }
 
+// OwnerGroupFeeRate: the live group mapped to the owner (a soft-deleted one
+// is replaced by a new group on the next approval, see ensureHostedOwnerGroup).
+func (r *hostedApplicationRepository) OwnerGroupFeeRate(ctx context.Context, userID int64) (float64, bool, error) {
+	var rate float64
+	err := scanSingleRow(ctx, r.db, `
+		SELECT g.rate_multiplier::float8 FROM hosted_owner_groups hog
+		JOIN groups g ON g.id = hog.group_id
+		WHERE hog.user_id = $1 AND g.deleted_at IS NULL`,
+		[]any{userID}, &rate)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return rate, true, nil
+}
+
 func (r *hostedApplicationRepository) CreatePending(ctx context.Context, in *service.HostedApplicationCreate) (*service.HostedApplication, error) {
 	if in == nil || in.UserID <= 0 || len(in.Credentials) == 0 || (in.PlanKind != "" && !service.ValidHostedPlanKind(in.PlanKind)) {
 		return nil, service.ErrSelfOnboardInvalidInput

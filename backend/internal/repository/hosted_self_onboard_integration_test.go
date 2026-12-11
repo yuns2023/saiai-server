@@ -1076,3 +1076,31 @@ func TestProxyQuickChangesAreNotDeduplicated(t *testing.T) {
 		return false
 	}, 10*time.Second, 100*time.Millisecond, "consumed events put the account back into its group bucket")
 }
+
+func TestHostedOwnerGroupFeeRate(t *testing.T) {
+	ctx := context.Background()
+	f := newHostedFixture(t)
+	owner := f.user(t)
+
+	_, ok, err := f.repo.OwnerGroupFeeRate(ctx, owner.ID)
+	require.NoError(t, err)
+	require.False(t, ok, "no owner group yet")
+
+	proxy := f.proxy(t, service.StatusActive)
+	app := f.submit(t, owner.ID, uuid.NewString(), nil)
+	res, err := f.repo.Approve(ctx, service.HostedApproveParams{ApplicationID: app.ID, AdminUserID: 1, ExistingProxyID: proxy.ID, Build: hostedTestSpec})
+	require.NoError(t, err)
+
+	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET rate_multiplier=0.0125 WHERE id=$1", res.GroupID)
+	require.NoError(t, err)
+	rate, ok, err := f.repo.OwnerGroupFeeRate(ctx, owner.ID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.InDelta(t, 0.0125, rate, 1e-9)
+
+	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET deleted_at=NOW() WHERE id=$1", res.GroupID)
+	require.NoError(t, err)
+	_, ok, err = f.repo.OwnerGroupFeeRate(ctx, owner.ID)
+	require.NoError(t, err)
+	require.False(t, ok, "a soft-deleted owner group is replaced on the next approval")
+}

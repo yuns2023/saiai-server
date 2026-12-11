@@ -27,7 +27,7 @@ const APP: HostedApplication = {
 }
 
 function config(over: Partial<SelfOnboardConfig> = {}): SelfOnboardConfig {
-  return { enabled: true, exchange_proxy_configured: true, max_pending: 3, auto_approve_enabled: false, ...over }
+  return { enabled: true, exchange_proxy_configured: true, max_pending: 3, auto_approve_enabled: false, fee_rate: null, ...over }
 }
 
 /** Mounted and (by default) past the risk screen, as an owner who accepted it. */
@@ -850,5 +850,17 @@ describe('HostedOnboard', () => {
       await fillAndSubmit(p)
       expect(p.find('[data-testid=onboard-go-accounts]').exists()).toBe(false)
     })
+  })
+})
+
+describe('HostedOnboard fee line', () => {
+  it.each([
+    [0.01, '自己用时收托管服务费：标准价 × 0.01（即标准价的 1%）。'],
+    [0.0125, '自己用时收托管服务费：标准价 × 0.0125（即标准价的 1.25%）。'],
+    [0, '自己用时不收托管服务费。'],
+    [null, '自己用时按 标准价 × 托管服务费倍率 计费；倍率由本站设定，显示在你的 Key 上。']
+  ])('fee_rate %s', async (rate, text) => {
+    const w = await mountForm(config({ fee_rate: rate }), 0, false)
+    expect(w.get('[data-testid="onboard-fee"]').text()).toBe(text)
   })
 })

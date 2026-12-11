@@ -34,6 +34,18 @@ describe('hosted store: self-onboarding switch', () => {
     expect(hosted.selfOnboardConfig).toHaveBeenCalledTimes(1)
   })
 
+  it('a failed refresh hides the last fee (a stale zero must not read as free) but keeps the switch', async () => {
+    const store = useHostedStore()
+    hosted.selfOnboardConfig.mockResolvedValue({ enabled: true, exchange_proxy_configured: true, max_pending: 3, fee_rate: 0 })
+    await store.loadConfig()
+    expect(store.onboard?.fee_rate).toBe(0)
+    hosted.selfOnboardConfig.mockRejectedValue({ status: 503 })
+    await expect(store.loadConfig()).rejects.toEqual({ status: 503 })
+    expect(store.onboard?.fee_rate).toBeNull()
+    expect(store.onboard?.enabled).toBe(true)
+    expect(store.showEntry).toBe(true)
+  })
+
   it('reset (sign-out) forgets the switch', async () => {
     const store = useHostedStore()
     hosted.selfOnboardConfig.mockResolvedValue({ enabled: true, exchange_proxy_configured: true, max_pending: 3 })

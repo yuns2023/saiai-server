@@ -88,7 +88,7 @@ After approval, check the account with the normal 测试账号 button.
 |---|---|---|
 | `hosted_self_onboard_enabled` | `false` | boolean |
 | `hosted_self_onboard_exchange_proxy_id` | 0 (none) | existing proxy id |
-| `hosted_self_fee_rate` | 0.10 | 0–10, ≤ 4 decimals; only for newly created owner groups |
+| `hosted_self_fee_rate` | 0.01 | 0–10, ≤ 4 decimals; only for newly created owner groups |
 | `hosted_self_onboard_default_concurrency` | 3 | 1–100 |
 | `hosted_self_onboard_default_priority` | 1 | 0–10000 |
 | `hosted_self_onboard_default_device_limit` | 5 | 1–32 |

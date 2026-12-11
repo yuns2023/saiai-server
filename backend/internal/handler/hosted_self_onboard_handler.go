@@ -33,10 +33,11 @@ func (h *HostedSelfOnboardHandler) userID(c *gin.Context) (int64, bool) {
 
 // Config handles GET /api/v1/hosted/self-onboard/config.
 func (h *HostedSelfOnboardHandler) Config(c *gin.Context) {
-	if _, ok := h.userID(c); !ok {
+	userID, ok := h.userID(c)
+	if !ok {
 		return
 	}
-	cfg, err := h.service.Config(c.Request.Context())
+	cfg, err := h.service.Config(c.Request.Context(), userID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
