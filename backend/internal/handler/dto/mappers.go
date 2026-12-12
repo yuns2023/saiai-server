@@ -624,6 +624,8 @@ func RedeemCodeFromServiceAdmin(rc *service.RedeemCode) *AdminRedeemCode {
 		RedeemCode:  redeemCodeFromServiceBase(rc),
 		Notes:       rc.Notes,
 		OwnerUserID: rc.OwnerUserID,
+		BatchID:     rc.BatchID,
+		OnePerUser:  rc.OnePerUser,
 	}
 }
 

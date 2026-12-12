@@ -66,12 +66,16 @@ export async function generate(
   type: RedeemCodeType,
   value: number,
   groupId?: number | null,
-  validityDays?: number
+  validityDays?: number,
+  onePerUser?: boolean
 ): Promise<RedeemCode[]> {
   const payload: GenerateRedeemCodesRequest = {
     count,
     type,
     value
+  }
+  if (onePerUser && type !== 'invitation') {
+    payload.one_per_user = true
   }
 
   // 分组绑定类型专用字段
@@ -155,6 +159,7 @@ export async function getStats(): Promise<{
 export async function exportCodes(filters?: {
   type?: RedeemRecordType
   status?: 'active' | 'used' | 'expired'
+  search?: string
 }): Promise<Blob> {
   const response = await apiClient.get('/admin/redeem-codes/export', {
     params: filters,

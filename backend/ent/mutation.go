@@ -32108,6 +32108,8 @@ type RedeemCodeMutation struct {
 	addvalidity_days *int
 	owner_user_id    *int64
 	addowner_user_id *int64
+	batch_id         *string
+	one_per_user     *bool
 	clearedFields    map[string]struct{}
 	user             *int64
 	cleareduser      bool
@@ -32738,6 +32740,91 @@ func (m *RedeemCodeMutation) ResetOwnerUserID() {
 	delete(m.clearedFields, redeemcode.FieldOwnerUserID)
 }
 
+// SetBatchID sets the "batch_id" field.
+func (m *RedeemCodeMutation) SetBatchID(s string) {
+	m.batch_id = &s
+}
+
+// BatchID returns the value of the "batch_id" field in the mutation.
+func (m *RedeemCodeMutation) BatchID() (r string, exists bool) {
+	v := m.batch_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBatchID returns the old "batch_id" field's value of the RedeemCode entity.
+// If the RedeemCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RedeemCodeMutation) OldBatchID(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBatchID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBatchID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBatchID: %w", err)
+	}
+	return oldValue.BatchID, nil
+}
+
+// ClearBatchID clears the value of the "batch_id" field.
+func (m *RedeemCodeMutation) ClearBatchID() {
+	m.batch_id = nil
+	m.clearedFields[redeemcode.FieldBatchID] = struct{}{}
+}
+
+// BatchIDCleared returns if the "batch_id" field was cleared in this mutation.
+func (m *RedeemCodeMutation) BatchIDCleared() bool {
+	_, ok := m.clearedFields[redeemcode.FieldBatchID]
+	return ok
+}
+
+// ResetBatchID resets all changes to the "batch_id" field.
+func (m *RedeemCodeMutation) ResetBatchID() {
+	m.batch_id = nil
+	delete(m.clearedFields, redeemcode.FieldBatchID)
+}
+
+// SetOnePerUser sets the "one_per_user" field.
+func (m *RedeemCodeMutation) SetOnePerUser(b bool) {
+	m.one_per_user = &b
+}
+
+// OnePerUser returns the value of the "one_per_user" field in the mutation.
+func (m *RedeemCodeMutation) OnePerUser() (r bool, exists bool) {
+	v := m.one_per_user
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOnePerUser returns the old "one_per_user" field's value of the RedeemCode entity.
+// If the RedeemCode object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RedeemCodeMutation) OldOnePerUser(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOnePerUser is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOnePerUser requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOnePerUser: %w", err)
+	}
+	return oldValue.OnePerUser, nil
+}
+
+// ResetOnePerUser resets all changes to the "one_per_user" field.
+func (m *RedeemCodeMutation) ResetOnePerUser() {
+	m.one_per_user = nil
+}
+
 // SetUserID sets the "user" edge to the User entity by id.
 func (m *RedeemCodeMutation) SetUserID(id int64) {
 	m.user = &id
@@ -32839,7 +32926,7 @@ func (m *RedeemCodeMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *RedeemCodeMutation) Fields() []string {
-	fields := make([]string, 0, 11)
+	fields := make([]string, 0, 13)
 	if m.code != nil {
 		fields = append(fields, redeemcode.FieldCode)
 	}
@@ -32873,6 +32960,12 @@ func (m *RedeemCodeMutation) Fields() []string {
 	if m.owner_user_id != nil {
 		fields = append(fields, redeemcode.FieldOwnerUserID)
 	}
+	if m.batch_id != nil {
+		fields = append(fields, redeemcode.FieldBatchID)
+	}
+	if m.one_per_user != nil {
+		fields = append(fields, redeemcode.FieldOnePerUser)
+	}
 	return fields
 }
 
@@ -32903,6 +32996,10 @@ func (m *RedeemCodeMutation) Field(name string) (ent.Value, bool) {
 		return m.ValidityDays()
 	case redeemcode.FieldOwnerUserID:
 		return m.OwnerUserID()
+	case redeemcode.FieldBatchID:
+		return m.BatchID()
+	case redeemcode.FieldOnePerUser:
+		return m.OnePerUser()
 	}
 	return nil, false
 }
@@ -32934,6 +33031,10 @@ func (m *RedeemCodeMutation) OldField(ctx context.Context, name string) (ent.Val
 		return m.OldValidityDays(ctx)
 	case redeemcode.FieldOwnerUserID:
 		return m.OldOwnerUserID(ctx)
+	case redeemcode.FieldBatchID:
+		return m.OldBatchID(ctx)
+	case redeemcode.FieldOnePerUser:
+		return m.OldOnePerUser(ctx)
 	}
 	return nil, fmt.Errorf("unknown RedeemCode field %s", name)
 }
@@ -33020,6 +33121,20 @@ func (m *RedeemCodeMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetOwnerUserID(v)
 		return nil
+	case redeemcode.FieldBatchID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBatchID(v)
+		return nil
+	case redeemcode.FieldOnePerUser:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOnePerUser(v)
+		return nil
 	}
 	return fmt.Errorf("unknown RedeemCode field %s", name)
 }
@@ -33104,6 +33219,9 @@ func (m *RedeemCodeMutation) ClearedFields() []string {
 	if m.FieldCleared(redeemcode.FieldOwnerUserID) {
 		fields = append(fields, redeemcode.FieldOwnerUserID)
 	}
+	if m.FieldCleared(redeemcode.FieldBatchID) {
+		fields = append(fields, redeemcode.FieldBatchID)
+	}
 	return fields
 }
 
@@ -33132,6 +33250,9 @@ func (m *RedeemCodeMutation) ClearField(name string) error {
 		return nil
 	case redeemcode.FieldOwnerUserID:
 		m.ClearOwnerUserID()
+		return nil
+	case redeemcode.FieldBatchID:
+		m.ClearBatchID()
 		return nil
 	}
 	return fmt.Errorf("unknown RedeemCode nullable field %s", name)
@@ -33173,6 +33294,12 @@ func (m *RedeemCodeMutation) ResetField(name string) error {
 		return nil
 	case redeemcode.FieldOwnerUserID:
 		m.ResetOwnerUserID()
+		return nil
+	case redeemcode.FieldBatchID:
+		m.ResetBatchID()
+		return nil
+	case redeemcode.FieldOnePerUser:
+		m.ResetOnePerUser()
 		return nil
 	}
 	return fmt.Errorf("unknown RedeemCode field %s", name)

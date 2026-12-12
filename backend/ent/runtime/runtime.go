@@ -1337,6 +1337,14 @@ func init() {
 	redeemcodeDescValidityDays := redeemcodeFields[9].Descriptor()
 	// redeemcode.DefaultValidityDays holds the default value on creation for the validity_days field.
 	redeemcode.DefaultValidityDays = redeemcodeDescValidityDays.Default.(int)
+	// redeemcodeDescBatchID is the schema descriptor for batch_id field.
+	redeemcodeDescBatchID := redeemcodeFields[11].Descriptor()
+	// redeemcode.BatchIDValidator is a validator for the "batch_id" field. It is called by the builders before save.
+	redeemcode.BatchIDValidator = redeemcodeDescBatchID.Validators[0].(func(string) error)
+	// redeemcodeDescOnePerUser is the schema descriptor for one_per_user field.
+	redeemcodeDescOnePerUser := redeemcodeFields[12].Descriptor()
+	// redeemcode.DefaultOnePerUser holds the default value on creation for the one_per_user field.
+	redeemcode.DefaultOnePerUser = redeemcodeDescOnePerUser.Default.(bool)
 	redeemcodepurchaseFields := schema.RedeemCodePurchase{}.Fields()
 	_ = redeemcodepurchaseFields
 	// redeemcodepurchaseDescRequestID is the schema descriptor for request_id field.

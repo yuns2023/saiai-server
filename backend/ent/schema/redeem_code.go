@@ -73,6 +73,18 @@ func (RedeemCode) Fields() []ent.Field {
 		field.Int64("owner_user_id").
 			Optional().
 			Nillable(),
+		// batch_id / one_per_user (migration 146): codes of one admin generate
+		// request with "one per user" share a batch; set at creation only.
+		// The claim index redeem_codes_batch_claim_once (partial, unique on
+		// batch_id + used_by) lives in the SQL migration.
+		field.String("batch_id").
+			MaxLen(64).
+			Optional().
+			Nillable().
+			Immutable(),
+		field.Bool("one_per_user").
+			Default(false).
+			Immutable(),
 	}
 }
 

@@ -483,6 +483,10 @@ type AdminRedeemCode struct {
 	// OwnerUserID is the user who generated an invitation code (nil = admin-generated).
 	OwnerUserID *int64          `json:"owner_user_id"`
 	Owner       *InviterSummary `json:"owner,omitempty"`
+	// BatchID / OnePerUser: the "one per user" batch of the code (nil /
+	// false for codes generated without the limit).
+	BatchID    *string `json:"batch_id"`
+	OnePerUser bool    `json:"one_per_user"`
 }
 
 // UsageLog 是普通用户接口使用的 usage log DTO（不包含管理员字段）。

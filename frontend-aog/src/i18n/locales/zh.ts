@@ -1588,6 +1588,7 @@ export default {
     REDEEM_CODE_LOCKED: '这个兑换码正在处理，请稍后查看余额和余额记录。',
     REDEEM_CODE_INVALID: '这个兑换码不能使用。',
     REDEEM_RATE_LIMITED: '兑换失败次数太多。',
+    REDEEM_BATCH_ALREADY_CLAIMED: '你已兑换过本批次的兑换码，每人限兑 1 次。',
     INSUFFICIENT_BALANCE: '余额不足。',
     GROUP_NOT_ALLOWED: '你的账户不能使用所选的套餐，请换一个。',
     API_KEY_NOT_FOUND: '这个 Key 不存在或已删除。',

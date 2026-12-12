@@ -74,7 +74,7 @@
             </div>
           </template>
 
-          <template #cell-type="{ value }">
+          <template #cell-type="{ value, row }">
             <span
               :class="[
                 'badge',
@@ -87,6 +87,15 @@
             >
               {{ t('admin.redeem.types.' + value) }}
             </span>
+            <button
+              v-if="row.one_per_user && row.batch_id"
+              type="button"
+              class="badge badge-gray ml-1"
+              :title="t('admin.redeem.onePerUserBatchTitle', { batch: row.batch_id })"
+              @click="filterByBatch(row.batch_id)"
+            >
+              {{ t('admin.redeem.onePerUserBadge') }} · {{ row.batch_id.slice(0, 8) }}
+            </button>
           </template>
 
           <template #cell-value="{ value, row }">
@@ -310,6 +319,18 @@
                 required
                 class="input"
               />
+            </div>
+            <div v-if="generateForm.type !== 'invitation'">
+              <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                <input
+                  v-model="generateForm.one_per_user"
+                  type="checkbox"
+                  class="h-4 w-4 rounded border-gray-300"
+                  data-testid="redeem-one-per-user"
+                />
+                {{ t('admin.redeem.onePerUser') }}
+              </label>
+              <p class="input-hint">{{ t('admin.redeem.onePerUserHint') }}</p>
             </div>
             <div class="flex justify-end gap-3 pt-2">
               <button type="button" @click="showGenerateDialog = false" class="btn btn-secondary">
@@ -590,7 +611,8 @@ const generateForm = reactive({
   value: 10,
   count: 1,
   group_id: null as number | null,
-  validity_days: 30
+  validity_days: 30,
+  one_per_user: false
 })
 
 // 监听类型变化，邀请码类型时自动设置 value 为 0
@@ -599,6 +621,7 @@ watch(
   (newType) => {
     if (newType === 'invitation') {
       generateForm.value = 0
+      generateForm.one_per_user = false // 邀请码在注册时使用，不支持每人限兑
     } else if (generateForm.value === 0) {
       generateForm.value = 10
     }
@@ -650,6 +673,13 @@ const loadCodes = async () => {
 }
 
 let searchTimeout: ReturnType<typeof setTimeout>
+// 点击「限兑 1 次」标记：按批次筛选（搜索框精确匹配 batch_id）
+const filterByBatch = (batchId: string) => {
+  searchQuery.value = batchId
+  pagination.page = 1
+  loadCodes()
+}
+
 const handleSearch = () => {
   clearTimeout(searchTimeout)
   searchTimeout = setTimeout(() => {
@@ -683,7 +713,8 @@ const handleGenerateCodes = async () => {
       generateForm.type,
       generateForm.value,
       generateForm.type === 'subscription' ? generateForm.group_id : undefined,
-      generateForm.type === 'subscription' ? generateForm.validity_days : undefined
+      generateForm.type === 'subscription' ? generateForm.validity_days : undefined,
+      generateForm.type !== 'invitation' && generateForm.one_per_user
     )
     showGenerateDialog.value = false
     generatedCodes.value = result
@@ -691,6 +722,7 @@ const handleGenerateCodes = async () => {
     // 重置表单
     generateForm.group_id = null
     generateForm.validity_days = 30
+    generateForm.one_per_user = false
     loadCodes()
   } catch (error: any) {
     appStore.showError(error.response?.data?.detail || t('admin.redeem.failedToGenerate'))
@@ -714,7 +746,8 @@ const handleExportCodes = async () => {
   try {
     const blob = await adminAPI.redeem.exportCodes({
       type: filters.type as RedeemRecordType,
-      status: filters.status as any
+      status: filters.status as any,
+      search: searchQuery.value || undefined
     })
 
     // Create download link
@@ -749,7 +782,11 @@ const confirmDelete = async () => {
     deletingCode.value = null
     loadCodes()
   } catch (error: any) {
-    appStore.showError(error.response?.data?.detail || t('admin.redeem.failedToDelete'))
+    appStore.showError(
+      error?.reason === 'REDEEM_CODE_CLAIM_IMMUTABLE'
+        ? t('admin.redeem.claimImmutable')
+        : error.response?.data?.detail || t('admin.redeem.failedToDelete')
+    )
     console.error('Error deleting code:', error)
   }
 }
