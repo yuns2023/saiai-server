@@ -53,7 +53,8 @@ type RedeemCodeRepository interface {
 	CreateBatch(ctx context.Context, codes []RedeemCode) error
 	GetByID(ctx context.Context, id int64) (*RedeemCode, error)
 	GetByCode(ctx context.Context, code string) (*RedeemCode, error)
-	Update(ctx context.Context, code *RedeemCode) error
+	// No whole-row Update: writing back a stale row could clear used_by
+	// and with it a one-per-user batch claim. Use field-level writes.
 	// SetStatus updates the status column only (never used_by / used_at).
 	// ErrRedeemCodeNotFound when the row does not exist.
 	SetStatus(ctx context.Context, id int64, status string) error
@@ -322,7 +323,7 @@ func (s *RedeemService) Redeem(ctx context.Context, userID int64, code string) (
 	}
 
 	// One per user per batch: a friendly pre-check (not a failed attempt).
-	// The claim index enforces it at commit time for concurrent redeems.
+	// For concurrent redeems the claim index fails the UPDATE in Use.
 	if redeemCode.OnePerUser && redeemCode.BatchID != nil {
 		claimed, err := s.redeemRepo.HasBatchClaim(ctx, *redeemCode.BatchID, userID)
 		if err != nil {

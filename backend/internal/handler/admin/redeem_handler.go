@@ -41,7 +41,7 @@ type GenerateRedeemCodesRequest struct {
 	GroupID      *int64  `json:"group_id"`                                    // 订阅类型必填
 	ValidityDays int     `json:"validity_days" binding:"omitempty,max=36500"` // 订阅类型使用，默认30天，最大100年
 	// OnePerUser: the codes form one batch; each user can redeem at most one.
-	OnePerUser bool `json:"one_per_user"`
+	OnePerUser bool `json:"one_per_user,omitempty"`
 }
 
 // CreateAndRedeemCodeRequest represents creating a fixed code and redeeming it for a target user.
