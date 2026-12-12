@@ -36,6 +36,8 @@ func (r *redeemCodeRepository) Create(ctx context.Context, code *service.RedeemC
 		SetNillableUsedBy(code.UsedBy).
 		SetNillableUsedAt(code.UsedAt).
 		SetNillableGroupID(code.GroupID).
+		SetNillableBatchID(code.BatchID).
+		SetOnePerUser(code.OnePerUser).
 		Save(ctx)
 	if err == nil {
 		code.ID = created.ID
@@ -61,7 +63,9 @@ func (r *redeemCodeRepository) CreateBatch(ctx context.Context, codes []service.
 			SetValidityDays(c.ValidityDays).
 			SetNillableUsedBy(c.UsedBy).
 			SetNillableUsedAt(c.UsedAt).
-			SetNillableGroupID(c.GroupID)
+			SetNillableGroupID(c.GroupID).
+			SetNillableBatchID(c.BatchID).
+			SetOnePerUser(c.OnePerUser)
 		builders = append(builders, b)
 	}
 
@@ -94,9 +98,55 @@ func (r *redeemCodeRepository) GetByCode(ctx context.Context, code string) (*ser
 	return redeemCodeEntityToService(m), nil
 }
 
+// redeemCodeBatchClaimIndex is the partial unique index of migration 146.
+const redeemCodeBatchClaimIndex = "redeem_codes_batch_claim_once"
+
 func (r *redeemCodeRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.client.RedeemCode.Delete().Where(redeemcode.IDEQ(id)).Exec(ctx)
-	return err
+	// The claim guard is part of the DELETE, so a code redeemed between the
+	// caller's checks and this statement is never removed.
+	affected, err := r.client.RedeemCode.Delete().Where(
+		redeemcode.IDEQ(id),
+		redeemcode.Not(redeemcode.And(redeemcode.OnePerUser(true), redeemcode.UsedByNotNil())),
+	).Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		claimed, err := r.client.RedeemCode.Query().Where(
+			redeemcode.IDEQ(id), redeemcode.OnePerUser(true), redeemcode.UsedByNotNil(),
+		).Exist(ctx)
+		if err != nil {
+			return err
+		}
+		if claimed {
+			return service.ErrRedeemCodeClaimImmutable
+		}
+	}
+	return nil
+}
+
+func (r *redeemCodeRepository) SetStatus(ctx context.Context, id int64, status string) error {
+	client := clientFromContext(ctx, r.client)
+	affected, err := client.RedeemCode.Update().
+		Where(redeemcode.IDEQ(id)).
+		SetStatus(status).
+		Save(ctx)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return service.ErrRedeemCodeNotFound
+	}
+	return nil
+}
+
+func (r *redeemCodeRepository) HasBatchClaim(ctx context.Context, batchID string, userID int64) (bool, error) {
+	client := clientFromContext(ctx, r.client)
+	return client.RedeemCode.Query().Where(
+		redeemcode.BatchIDEQ(batchID),
+		redeemcode.OnePerUser(true),
+		redeemcode.UsedByEQ(userID),
+	).Exist(ctx)
 }
 
 func (r *redeemCodeRepository) List(ctx context.Context, params pagination.PaginationParams) ([]service.RedeemCode, *pagination.PaginationResult, error) {
@@ -117,6 +167,7 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 			redeemcode.Or(
 				redeemcode.CodeContainsFold(search),
 				redeemcode.HasUserWith(user.EmailContainsFold(search)),
+				redeemcode.BatchIDEQ(search),
 			),
 		)
 	}
@@ -188,6 +239,9 @@ func (r *redeemCodeRepository) Use(ctx context.Context, id, userID int64) error 
 		SetUsedAt(now).
 		Save(ctx)
 	if err != nil {
+		if isUniqueViolation(err, redeemCodeBatchClaimIndex) {
+			return service.ErrRedeemBatchAlreadyClaimed
+		}
 		return err
 	}
 	if affected == 0 {
@@ -320,6 +374,8 @@ func redeemCodeEntityToService(m *dbent.RedeemCode) *service.RedeemCode {
 		GroupID:      m.GroupID,
 		ValidityDays: m.ValidityDays,
 		OwnerUserID:  m.OwnerUserID,
+		BatchID:      m.BatchID,
+		OnePerUser:   m.OnePerUser,
 	}
 	if m.Edges.User != nil {
 		out.User = userEntityToService(m.Edges.User)

@@ -1590,6 +1590,7 @@ const en: typeof zh = {
     REDEEM_CODE_LOCKED: 'This redeem code is being processed. Check your balance and balance history in a moment.',
     REDEEM_CODE_INVALID: "This redeem code can't be used.",
     REDEEM_RATE_LIMITED: 'Too many failed attempts.',
+    REDEEM_BATCH_ALREADY_CLAIMED: 'You have already redeemed a code from this batch (one per user).',
     INSUFFICIENT_BALANCE: 'Not enough balance.',
     GROUP_NOT_ALLOWED: "Your account can't use the selected plan. Pick another one.",
     API_KEY_NOT_FOUND: 'This key does not exist or was deleted.',

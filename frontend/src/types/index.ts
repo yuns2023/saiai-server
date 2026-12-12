@@ -1528,6 +1528,9 @@ export interface RedeemCode {
   // 用户自助生成的邀请码的创建者（null = 管理员生成）
   owner_user_id?: number | null
   owner?: InviterSummary | null
+  // 「同一批每人限兑 1 次」：同批的码共享 batch_id（管理端接口才有）
+  batch_id?: string | null
+  one_per_user?: boolean
 }
 
 export interface GenerateRedeemCodesRequest {
@@ -1536,6 +1539,7 @@ export interface GenerateRedeemCodesRequest {
   value: number
   group_id?: number | null // 订阅类型专用
   validity_days?: number // 订阅类型专用
+  one_per_user?: boolean // 同一批每人限兑 1 次（邀请码不可用）
 }
 
 export interface RedeemCodeRequest {

@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/util/soraerror"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -425,6 +426,9 @@ type GenerateRedeemCodesInput struct {
 	Value        float64
 	GroupID      *int64 // 订阅类型专用：关联的分组ID
 	ValidityDays int    // 订阅类型专用：有效天数
+	// OnePerUser: the generated codes form one batch; a user can redeem at
+	// most one of them. Not available for invitation codes.
+	OnePerUser bool
 }
 
 type ProxyBatchDeleteResult struct {
@@ -3049,6 +3053,9 @@ func (s *adminServiceImpl) GetRedeemCode(ctx context.Context, id int64) (*Redeem
 }
 
 func (s *adminServiceImpl) GenerateRedeemCodes(ctx context.Context, input *GenerateRedeemCodesInput) ([]RedeemCode, error) {
+	if input.OnePerUser && input.Type == RedeemTypeInvitation {
+		return nil, ErrRedeemOnePerUserInvitation
+	}
 	if input.Type == RedeemTypeSubscription || input.Type == RedeemTypeClaudeDevice {
 		if input.GroupID == nil {
 			return nil, errors.New("group_id is required for this redeem type")
@@ -3068,6 +3075,26 @@ func (s *adminServiceImpl) GenerateRedeemCodes(ctx context.Context, input *Gener
 		}
 	}
 
+	var batchID *string
+	if input.OnePerUser {
+		id := uuid.NewString()
+		batchID = &id
+	}
+
+	// One generate request is one batch: every code is written in a single
+	// transaction, so a failure leaves no partial (redeemable) batch.
+	opCtx := ctx
+	var tx *dbent.Tx
+	if s.entClient != nil {
+		var err error
+		tx, err = s.entClient.Tx(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("begin transaction: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		opCtx = dbent.NewTxContext(ctx, tx)
+	}
+
 	codes := make([]RedeemCode, 0, input.Count)
 	for i := 0; i < input.Count; i++ {
 		codeValue, err := GenerateRedeemCode()
@@ -3075,10 +3102,12 @@ func (s *adminServiceImpl) GenerateRedeemCodes(ctx context.Context, input *Gener
 			return nil, err
 		}
 		code := RedeemCode{
-			Code:   codeValue,
-			Type:   input.Type,
-			Value:  input.Value,
-			Status: StatusUnused,
+			Code:       codeValue,
+			Type:       input.Type,
+			Value:      input.Value,
+			Status:     StatusUnused,
+			BatchID:    batchID,
+			OnePerUser: input.OnePerUser,
 		}
 		if input.Type == RedeemTypeSubscription || input.Type == RedeemTypeClaudeDevice {
 			code.GroupID = input.GroupID
@@ -3089,10 +3118,15 @@ func (s *adminServiceImpl) GenerateRedeemCodes(ctx context.Context, input *Gener
 				code.ValidityDays = 30 // 默认30天
 			}
 		}
-		if err := s.redeemCodeRepo.Create(ctx, &code); err != nil {
+		if err := s.redeemCodeRepo.Create(opCtx, &code); err != nil {
 			return nil, err
 		}
 		codes = append(codes, code)
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit transaction: %w", err)
+		}
 	}
 	return codes, nil
 }
@@ -3180,11 +3214,12 @@ func (s *adminServiceImpl) ExpireRedeemCode(ctx context.Context, id int64) (*Red
 	if err := s.checkImmutableHistoryRecord(ctx, code); err != nil {
 		return nil, err
 	}
-	code.Status = StatusExpired
-	if err := s.redeemCodeRepo.Update(ctx, code); err != nil {
+	// Status only: a whole-row write-back of the row read above could clear
+	// the user of a code redeemed in between (and with it a batch claim).
+	if err := s.redeemCodeRepo.SetStatus(ctx, id, StatusExpired); err != nil {
 		return nil, err
 	}
-	return code, nil
+	return s.redeemCodeRepo.GetByID(ctx, id)
 }
 
 func (s *adminServiceImpl) TestProxy(ctx context.Context, id int64) (*ProxyTestResult, error) {

@@ -21,6 +21,11 @@ type RedeemCode struct {
 	ValidityDays int
 	// OwnerUserID is the user who generated this invitation code; nil for admin codes.
 	OwnerUserID *int64
+	// BatchID / OnePerUser (migration 146): codes of one admin generate
+	// request with the "one per user" limit share BatchID; a user can redeem
+	// at most one code of such a batch. Set at creation only.
+	BatchID    *string
+	OnePerUser bool
 
 	User  *User
 	Group *Group

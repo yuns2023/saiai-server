@@ -299,6 +299,21 @@ func (s *redeemRepoStub) Use(ctx context.Context, id, userID int64) error {
 	panic("unexpected Use call")
 }
 
+// SetStatus records the status-only write as an update and applies it.
+func (s *redeemRepoStub) SetStatus(ctx context.Context, id int64, status string) error {
+	code, ok := s.codesByID[id]
+	if !ok {
+		return ErrRedeemCodeNotFound
+	}
+	code.Status = status
+	s.updated = append(s.updated, &RedeemCode{ID: id, Status: status})
+	return nil
+}
+
+func (s *redeemRepoStub) HasBatchClaim(ctx context.Context, batchID string, userID int64) (bool, error) {
+	panic("unexpected HasBatchClaim call")
+}
+
 func (s *redeemRepoStub) List(ctx context.Context, params pagination.PaginationParams) ([]RedeemCode, *pagination.PaginationResult, error) {
 	panic("unexpected List call")
 }

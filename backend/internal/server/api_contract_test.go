@@ -1323,6 +1323,14 @@ func (stubRedeemCodeRepo) Use(ctx context.Context, id, userID int64) error {
 	return errors.New("not implemented")
 }
 
+func (stubRedeemCodeRepo) SetStatus(ctx context.Context, id int64, status string) error {
+	return errors.New("not implemented")
+}
+
+func (stubRedeemCodeRepo) HasBatchClaim(ctx context.Context, batchID string, userID int64) (bool, error) {
+	return false, errors.New("not implemented")
+}
+
 func (stubRedeemCodeRepo) List(ctx context.Context, params pagination.PaginationParams) ([]service.RedeemCode, *pagination.PaginationResult, error) {
 	return nil, nil, errors.New("not implemented")
 }

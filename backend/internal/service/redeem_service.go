@@ -20,6 +20,15 @@ var (
 	ErrInsufficientBalance = infraerrors.BadRequest("INSUFFICIENT_BALANCE", "insufficient balance")
 	ErrRedeemRateLimited   = infraerrors.TooManyRequests("REDEEM_RATE_LIMITED", "too many failed attempts, please try again later")
 	ErrRedeemCodeLocked    = infraerrors.Conflict("REDEEM_CODE_LOCKED", "redeem code is being processed, please try again")
+	// ErrRedeemBatchAlreadyClaimed: the user already redeemed a code of this
+	// one-per-user batch (pre-check or the claim index at commit time).
+	ErrRedeemBatchAlreadyClaimed = infraerrors.Conflict("REDEEM_BATCH_ALREADY_CLAIMED", "you have already redeemed a code from this batch")
+	// ErrRedeemCodeClaimImmutable: a redeemed one-per-user code is the claim
+	// record of its batch; deleting it would let the user redeem again.
+	ErrRedeemCodeClaimImmutable = infraerrors.BadRequest("REDEEM_CODE_CLAIM_IMMUTABLE", "a redeemed one-per-user code cannot be deleted")
+	// ErrRedeemOnePerUserInvitation: invitation codes are consumed at
+	// registration (always a new user), so the limit does not apply.
+	ErrRedeemOnePerUserInvitation = infraerrors.BadRequest("REDEEM_ONE_PER_USER_INVALID_TYPE", "one_per_user is not available for invitation codes")
 )
 
 const (
@@ -45,8 +54,21 @@ type RedeemCodeRepository interface {
 	GetByID(ctx context.Context, id int64) (*RedeemCode, error)
 	GetByCode(ctx context.Context, code string) (*RedeemCode, error)
 	Update(ctx context.Context, code *RedeemCode) error
+	// SetStatus updates the status column only (never used_by / used_at).
+	// ErrRedeemCodeNotFound when the row does not exist.
+	SetStatus(ctx context.Context, id int64, status string) error
+	// Delete removes the row; a missing row is a no-op. A one-per-user code
+	// that has a user is never deleted (ErrRedeemCodeClaimImmutable),
+	// checked in the DELETE itself.
 	Delete(ctx context.Context, id int64) error
+	// Use marks an unused code used by userID (ErrRedeemCodeUsed when it is
+	// no longer unused). ErrRedeemBatchAlreadyClaimed when the user already
+	// holds a code of the same one-per-user batch (claim index); the
+	// transaction is then aborted and must not be used further.
 	Use(ctx context.Context, id, userID int64) error
+	// HasBatchClaim reports whether userID holds a one-per-user code of the
+	// batch (any status), the same rows as the claim index.
+	HasBatchClaim(ctx context.Context, batchID string, userID int64) (bool, error)
 
 	List(ctx context.Context, params pagination.PaginationParams) ([]RedeemCode, *pagination.PaginationResult, error)
 	ListWithFilters(ctx context.Context, params pagination.PaginationParams, codeType, status, search string) ([]RedeemCode, *pagination.PaginationResult, error)
@@ -299,6 +321,18 @@ func (s *RedeemService) Redeem(ctx context.Context, userID int64, code string) (
 		return nil, ErrRedeemCodeUsed
 	}
 
+	// One per user per batch: a friendly pre-check (not a failed attempt).
+	// The claim index enforces it at commit time for concurrent redeems.
+	if redeemCode.OnePerUser && redeemCode.BatchID != nil {
+		claimed, err := s.redeemRepo.HasBatchClaim(ctx, *redeemCode.BatchID, userID)
+		if err != nil {
+			return nil, fmt.Errorf("check batch claim: %w", err)
+		}
+		if claimed {
+			return nil, ErrRedeemBatchAlreadyClaimed
+		}
+	}
+
 	// 验证兑换码类型的前置条件
 	if redeemCode.Type == RedeemTypeSubscription && redeemCode.GroupID == nil {
 		return nil, infraerrors.BadRequest("REDEEM_CODE_INVALID", "invalid subscription redeem code: missing group_id")
@@ -329,6 +363,10 @@ func (s *RedeemService) Redeem(ctx context.Context, userID int64, code string) (
 	// 【关键】先标记兑换码为已使用，确保并发安全
 	// 利用数据库乐观锁（WHERE status = 'unused'）保证原子性
 	if err := s.redeemRepo.Use(txCtx, redeemCode.ID, userID); err != nil {
+		if errors.Is(err, ErrRedeemBatchAlreadyClaimed) {
+			// The transaction is aborted; the deferred rollback ends it.
+			return nil, ErrRedeemBatchAlreadyClaimed
+		}
 		if errors.Is(err, ErrRedeemCodeNotFound) || errors.Is(err, ErrRedeemCodeUsed) {
 			return nil, ErrRedeemCodeUsed
 		}

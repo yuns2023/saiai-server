@@ -170,6 +170,34 @@ func (_c *RedeemCodeCreate) SetNillableOwnerUserID(v *int64) *RedeemCodeCreate {
 	return _c
 }
 
+// SetBatchID sets the "batch_id" field.
+func (_c *RedeemCodeCreate) SetBatchID(v string) *RedeemCodeCreate {
+	_c.mutation.SetBatchID(v)
+	return _c
+}
+
+// SetNillableBatchID sets the "batch_id" field if the given value is not nil.
+func (_c *RedeemCodeCreate) SetNillableBatchID(v *string) *RedeemCodeCreate {
+	if v != nil {
+		_c.SetBatchID(*v)
+	}
+	return _c
+}
+
+// SetOnePerUser sets the "one_per_user" field.
+func (_c *RedeemCodeCreate) SetOnePerUser(v bool) *RedeemCodeCreate {
+	_c.mutation.SetOnePerUser(v)
+	return _c
+}
+
+// SetNillableOnePerUser sets the "one_per_user" field if the given value is not nil.
+func (_c *RedeemCodeCreate) SetNillableOnePerUser(v *bool) *RedeemCodeCreate {
+	if v != nil {
+		_c.SetOnePerUser(*v)
+	}
+	return _c
+}
+
 // SetUserID sets the "user" edge to the User entity by ID.
 func (_c *RedeemCodeCreate) SetUserID(id int64) *RedeemCodeCreate {
 	_c.mutation.SetUserID(id)
@@ -249,6 +277,10 @@ func (_c *RedeemCodeCreate) defaults() {
 		v := redeemcode.DefaultValidityDays
 		_c.mutation.SetValidityDays(v)
 	}
+	if _, ok := _c.mutation.OnePerUser(); !ok {
+		v := redeemcode.DefaultOnePerUser
+		_c.mutation.SetOnePerUser(v)
+	}
 }
 
 // check runs all checks and user-defined validators on the builder.
@@ -285,6 +317,14 @@ func (_c *RedeemCodeCreate) check() error {
 	}
 	if _, ok := _c.mutation.ValidityDays(); !ok {
 		return &ValidationError{Name: "validity_days", err: errors.New(`ent: missing required field "RedeemCode.validity_days"`)}
+	}
+	if v, ok := _c.mutation.BatchID(); ok {
+		if err := redeemcode.BatchIDValidator(v); err != nil {
+			return &ValidationError{Name: "batch_id", err: fmt.Errorf(`ent: validator failed for field "RedeemCode.batch_id": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.OnePerUser(); !ok {
+		return &ValidationError{Name: "one_per_user", err: errors.New(`ent: missing required field "RedeemCode.one_per_user"`)}
 	}
 	return nil
 }
@@ -348,6 +388,14 @@ func (_c *RedeemCodeCreate) createSpec() (*RedeemCode, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.OwnerUserID(); ok {
 		_spec.SetField(redeemcode.FieldOwnerUserID, field.TypeInt64, value)
 		_node.OwnerUserID = &value
+	}
+	if value, ok := _c.mutation.BatchID(); ok {
+		_spec.SetField(redeemcode.FieldBatchID, field.TypeString, value)
+		_node.BatchID = &value
+	}
+	if value, ok := _c.mutation.OnePerUser(); ok {
+		_spec.SetField(redeemcode.FieldOnePerUser, field.TypeBool, value)
+		_node.OnePerUser = value
 	}
 	if nodes := _c.mutation.UserIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -616,6 +664,12 @@ func (u *RedeemCodeUpsertOne) UpdateNewValues() *RedeemCodeUpsertOne {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
 		if _, exists := u.create.mutation.CreatedAt(); exists {
 			s.SetIgnore(redeemcode.FieldCreatedAt)
+		}
+		if _, exists := u.create.mutation.BatchID(); exists {
+			s.SetIgnore(redeemcode.FieldBatchID)
+		}
+		if _, exists := u.create.mutation.OnePerUser(); exists {
+			s.SetIgnore(redeemcode.FieldOnePerUser)
 		}
 	}))
 	return u
@@ -1022,6 +1076,12 @@ func (u *RedeemCodeUpsertBulk) UpdateNewValues() *RedeemCodeUpsertBulk {
 		for _, b := range u.create.builders {
 			if _, exists := b.mutation.CreatedAt(); exists {
 				s.SetIgnore(redeemcode.FieldCreatedAt)
+			}
+			if _, exists := b.mutation.BatchID(); exists {
+				s.SetIgnore(redeemcode.FieldBatchID)
+			}
+			if _, exists := b.mutation.OnePerUser(); exists {
+				s.SetIgnore(redeemcode.FieldOnePerUser)
 			}
 		}
 	}))
