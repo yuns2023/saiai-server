@@ -6,6 +6,8 @@ import type { Proxy } from '@/types'
  * "自助托管 #N" of self-onboarding) says nothing about where traffic goes, so it is only the second line.
  */
 export function proxyAddress(p: Pick<Proxy, 'protocol' | 'host' | 'port'>): string {
-  const host = p.host.includes(':') && !p.host.startsWith('[') ? `[${p.host}]` : p.host
+  // The admin form only requires a non-empty host: a hand-typed "user:pass@host" must not show its credentials.
+  const bare = p.host.slice(p.host.lastIndexOf('@') + 1).trim()
+  const host = bare.includes(':') && !bare.startsWith('[') ? `[${bare}]` : bare
   return `${p.protocol}://${host}:${p.port}`
 }

@@ -327,13 +327,17 @@ func TestHostedOwnerCurrentAccountLabelsAdminOwner(t *testing.T) {
 	accNamed, _ := f.account(admin)
 	accApp, _ := f.account(admin)
 	accBlank, _ := f.account(admin)
+	accBlankApp, _ := f.account(admin)
 	accPlain, _ := f.account(plain)
 	exec(`UPDATE accounts SET name = 'relay-Max' WHERE id = $1`, accNamed)
+	exec(`UPDATE accounts SET name = 'hidden behind own application' WHERE id = $1`, accBlankApp)
 	exec(`UPDATE accounts SET name = 'internal note' WHERE id = $1`, accApp)
 	exec(`UPDATE accounts SET name = '   ' WHERE id = $1`, accBlank)
 	exec(`UPDATE accounts SET name = 'secret admin label' WHERE id = $1`, accPlain)
 	reviewed := time.Now()
 	seedApplication(t, admin, accApp, "approved", "My Application", &reviewed)
+	// An own approved application, even with a blank name, means the admin name is not used.
+	seedApplication(t, admin, accBlankApp, "approved", "   ", &reviewed)
 
 	repo := &hostedOwnerRepository{db: integrationDB, accounts: newAccountRepositoryWithSQL(testEntClient(t), integrationDB, nil)}
 	got, err := repo.ListCurrentOwnedAccounts(ctx, admin, 200)
@@ -342,6 +346,7 @@ func TestHostedOwnerCurrentAccountLabelsAdminOwner(t *testing.T) {
 		{AccountID: accNamed, ApplicationName: strPtr("relay-Max")},
 		{AccountID: accApp, ApplicationName: strPtr("My Application")},
 		{AccountID: accBlank},
+		{AccountID: accBlankApp},
 	}, got)
 
 	gotPlain, err := repo.ListCurrentOwnedAccounts(ctx, plain, 200)

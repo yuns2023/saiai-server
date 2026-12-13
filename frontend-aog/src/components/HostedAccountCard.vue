@@ -141,11 +141,12 @@ const modeLabel = computed(() => {
 /** 「官方价的 14%」 (my price) or 「官方价的 160%」 (a fixed tier) while shared; "—" when unreadable; '' when not shared. */
 /**
  * "在 Max/Premium 套餐出售": while shared, the 套餐 the listing sells under, in the words of the unfolded type line
- * (what tells apart accounts that share the same fallback title 托管号 #id); '' otherwise.
+ * (what tells apart accounts that share the same fallback title 托管号 #id); '' otherwise. State and 套餐 both come
+ * from the sharing view, so the line never pairs 共享中 with another response's plan.
  */
 const rowPlan = computed(() => {
   const v = a.value.current ? props.marketView : null
-  const plan = v && shareState(v) === 'shared' ? sellPlanName(a.value.market_plan) : ''
+  const plan = v && shareState(v) === 'shared' ? sellPlanName(v.plan) : ''
   return plan ? t('hosted.kindSells', { plan }) : ''
 })
 const rowPrice = computed(() => {

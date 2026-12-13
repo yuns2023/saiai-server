@@ -9,5 +9,7 @@ describe('proxyAddress', () => {
     expect(proxyAddress({ protocol: 'socks5h', host: '[2001:db8::1]', port: 1080 })).toBe('socks5h://[2001:db8::1]:1080')
     const withSecrets = { protocol: 'http', host: 'h.example.invalid', port: 3128, username: 'u', password: 'p' } as never
     expect(proxyAddress(withSecrets)).toBe('http://h.example.invalid:3128')
+    // A hand-typed host with credentials in it never shows them.
+    expect(proxyAddress({ protocol: 'http', host: 'user:pa@ss@h.example.invalid', port: 3128 })).toBe('http://h.example.invalid:3128')
   })
 })

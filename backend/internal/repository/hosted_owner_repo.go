@@ -293,7 +293,7 @@ func (r *hostedOwnerRepository) ListCurrentOwnedAccounts(ctx context.Context, ow
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT a.id,
 		       COALESCE(NULLIF(btrim(app.display_name), ''),
-		                CASE WHEN me.is_admin THEN NULLIF(btrim(a.name), '') END),
+		                CASE WHEN me.is_admin AND app.found IS NULL THEN NULLIF(btrim(a.name), '') END),
 		       CASE WHEN jsonb_typeof(a.extra->'email_address') = 'string'
 		            THEN NULLIF(btrim(a.extra->>'email_address'), '') END,
 		       l.status, a.claude_plan_kind, l.plan
@@ -305,7 +305,7 @@ func (r *hostedOwnerRepository) ListCurrentOwnedAccounts(ctx context.Context, ow
 			) AS is_admin
 		) me
 		LEFT JOIN LATERAL (
-			SELECT h.display_name
+			SELECT h.display_name, TRUE AS found
 			FROM hosted_account_applications h
 			WHERE h.account_id = a.id AND h.user_id = $1 AND h.status = 'approved'
 			ORDER BY h.reviewed_at DESC NULLS LAST, h.id DESC
