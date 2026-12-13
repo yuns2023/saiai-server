@@ -47,6 +47,20 @@ export function postLoginTarget(rawRedirect: unknown, isAdmin: boolean): { path:
   return isAdmin ? { path: '/admin/dashboard', fullPage: true } : { path: '/dashboard', fullPage: false }
 }
 
+/** A new buyer account lands on the new-key form: the defaults are filled in, one click shows the install command. */
+export const SIGNUP_LANDING = '/keys?new=1'
+
+/**
+ * Where a just-created account should land. An allowed explicit redirect still wins and an admin goes to the
+ * console as after any sign-in; otherwise the buyer starts on the new-key form instead of the overview.
+ */
+export function postSignupTarget(rawRedirect: unknown, isAdmin: boolean): { path: string; fullPage: boolean } {
+  const target = postLoginTarget(rawRedirect, isAdmin)
+  if (isAdmin || target.fullPage) return target
+  if (safeRedirectTarget(rawRedirect) === target.path) return target
+  return { path: SIGNUP_LANDING, fullPage: false }
+}
+
 /**
  * The server decides ownership on the once-decoded path (Go's URL.Path), so
  * "/%61dmin/users" belongs to the console there. Mirror that single decode;

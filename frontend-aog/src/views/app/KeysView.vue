@@ -428,7 +428,10 @@ function keepRevealed(): void {
   if ([...revealed.value].some((id) => !listed.has(id))) revealed.value = new Set([...revealed.value].filter((id) => listed.has(id)))
 }
 
+/** Whole-page reads (load); one started while another flow reads owns `failed` from then on. */
+let loadRound = 0
 async function load(): Promise<void> {
+  loadRound++
   loading.value = true
   failed.value = false
   try {
@@ -474,7 +477,22 @@ async function create(v: KeyFormValue): Promise<void> {
     if (v.resale_rate) req.resale_rate = v.resale_rate
     const key = await keysApi.create(req)
     // Newest first: show page 1 so the new key is the row we open below.
-    await loadKeys(1).catch(() => (keys.value = [key, ...keys.value]))
+    // No whole-page read runs now or starts until the end: only then may this flow clear its failure below.
+    const round = loading.value ? -1 : loadRound
+    const listed = await loadKeys(1).then(
+      () => true,
+      () => false
+    )
+    if (!listed) keys.value = [key, ...keys.value]
+    // An earlier failed read hides the list and the 接入 panel. It covers the plans too: clear it only when the
+    // list reads now and the plans read again as well (a plan read that still fails keeps its 重试).
+    if (listed && failed.value && round === loadRound) {
+      const plansRead = await loadGroups().then(
+        () => true,
+        () => false
+      )
+      if (plansRead && round === loadRound) failed.value = false
+    }
     if (!keys.value.some((k) => k.id === key.id)) keys.value = [key, ...keys.value]
     scheduleExpiryCheck()
     creating.value = false
@@ -646,7 +664,8 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
     <div v-if="creating" class="rule-double mt-6 border-t border-rule-strong pb-6 pt-5">
       <h2 class="mb-4 text-md font-semibold">{{ t('keys.new') }}</h2>
       <p v-if="pendingCreate" class="mb-4 text-sm text-warn" role="status" data-testid="key-create-pending-warn">{{ t('keys.createPendingWarn') }}</p>
-      <p v-if="!loading && !groups.length && !createFormShown" class="text-sm text-ink-2">{{ t('keys.noGroups') }}<CommunityLink kind="admin" /></p>
+      <!-- A failed read is said (with 重试) below; "no plan offered" only after a read that worked. -->
+      <p v-if="!loading && !failed && !groups.length && !createFormShown" class="text-sm text-ink-2">{{ t('keys.noGroups') }}<CommunityLink kind="admin" /></p>
       <KeyForm
         v-else-if="createFormShown"
         :groups="groups"

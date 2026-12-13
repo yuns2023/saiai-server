@@ -242,7 +242,7 @@ describe('OverviewView order', () => {
     // The steps carry the only link to the create form.
     expect(w.find('[data-testid=overview-keys-link]').exists()).toBe(false)
     expect(w.find('[data-testid=overview-new-key]').exists()).toBe(false)
-    expect(w.text()).toContain(i18n.global.t('overview.firstRunTitle'))
+    expect(w.text()).toContain(i18n.global.t('overview.firstRunTitleTwo'))
     expect(order(w, ['overview-first-run', 'overview-recent'])).toEqual(['overview-first-run', 'overview-recent'])
     expect(w.find('[data-testid=overview-no-calls]').exists()).toBe(false)
   })
@@ -250,22 +250,22 @@ describe('OverviewView order', () => {
   it('keys but no call yet: points to the setup step', async () => {
     const w = await mountOverview({ keys: 1 })
     expect(w.get('[data-testid=overview-no-calls]').text()).toContain(i18n.global.t('overview.noCallsYet'))
-    expect(w.text()).not.toContain(i18n.global.t('overview.firstRunTitle'))
+    expect(w.text()).not.toContain(i18n.global.t('overview.firstRunTitleTwo'))
   })
 
   it('reads the key count again on every visit (a key created elsewhere meanwhile is never missed)', async () => {
     const first = await mountOverview({ keys: 0 })
-    expect(first.text()).toContain(i18n.global.t('overview.firstRunTitle'))
+    expect(first.text()).toContain(i18n.global.t('overview.firstRunTitleTwo'))
     first.unmount()
     const again = await mountOverview({ keys: 1 })
     expect(again.get('[data-testid=overview-key-count]').text()).toBe('1')
-    expect(again.text()).not.toContain(i18n.global.t('overview.firstRunTitle'))
+    expect(again.text()).not.toContain(i18n.global.t('overview.firstRunTitleTwo'))
   })
 
   it('an unreadable key count shows — (never 0) and makes no first-run or no-call claim', async () => {
     const w = await mountOverview({ keys: 'fail' })
     expect(w.get('[data-testid=overview-key-count]').text()).toBe('—')
-    expect(w.text()).not.toContain(i18n.global.t('overview.firstRunTitle'))
+    expect(w.text()).not.toContain(i18n.global.t('overview.firstRunTitleTwo'))
     expect(w.find('[data-testid=overview-no-calls]').exists()).toBe(false)
   })
 })
@@ -285,7 +285,7 @@ describe('OverviewView load rounds', () => {
     await w.findAll('button').find((b) => b.text() === i18n.global.t('common.retry'))!.trigger('click')
     await flushPromises()
     expect(w.get('[data-testid=overview-key-count]').text()).toBe('—')
-    expect(w.text()).not.toContain(i18n.global.t('overview.firstRunTitle'))
+    expect(w.text()).not.toContain(i18n.global.t('overview.firstRunTitleTwo'))
   })
 
   it('an older round that answers after a newer one never writes over it', async () => {

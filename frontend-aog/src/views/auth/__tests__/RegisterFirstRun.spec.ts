@@ -202,22 +202,23 @@ describe('RegisterView fields', () => {
 })
 
 describe('after signing up', () => {
-  it('lands on the overview (where the first steps are)', async () => {
+  it('lands on the new-key form (defaults filled in, one click to the install command)', async () => {
     api.register.mockResolvedValueOnce(AUTH)
     const { w, router } = await mountRegister()
     await fill(w)
     await w.get('form').trigger('submit')
     await flushPromises()
-    expect(router.currentRoute.value.fullPath).toBe('/dashboard')
+    expect(router.currentRoute.value.fullPath).toBe('/keys?new=1')
   })
 
-  it('an allowed explicit redirect still wins; an unsafe one or a sign-in page falls back to the overview', async () => {
+  it('an allowed explicit redirect still wins; an unsafe one or a sign-in page falls back to the new-key form', async () => {
     for (const [redirect, landed] of [
       ['/billing?tab=usdt', '/billing?tab=usdt'],
       ['/keys', '/keys'],
-      ['//evil.example/x', '/dashboard'],
-      ['https://evil.example/', '/dashboard'],
-      ['/login', '/dashboard']
+      ['/dashboard', '/dashboard'],
+      ['//evil.example/x', '/keys?new=1'],
+      ['https://evil.example/', '/keys?new=1'],
+      ['/login', '/keys?new=1']
     ]) {
       api.register.mockResolvedValueOnce(AUTH)
       const { w, router } = await mountRegister({}, `/register?redirect=${encodeURIComponent(redirect)}`)
@@ -273,10 +274,10 @@ describe('Google / GitHub sign-up', () => {
     return landed
   }
 
-  it('lands on the overview unless an allowed redirect was carried', async () => {
-    expect(await finishInvite(undefined)).toBe('/dashboard')
+  it('lands on the new-key form unless an allowed redirect was carried', async () => {
+    expect(await finishInvite(undefined)).toBe('/keys?new=1')
     expect(await finishInvite('/dashboard')).toBe('/dashboard')
     expect(await finishInvite('/billing')).toBe('/billing')
-    expect(await finishInvite('//evil.example')).toBe('/dashboard')
+    expect(await finishInvite('//evil.example')).toBe('/keys?new=1')
   })
 })

@@ -255,6 +255,8 @@ const en: typeof zh = {
     todayRequests: 'Requests today',
     monthSpend: 'Charged this month',
     firstRunTitle: 'Get started in three steps',
+    firstRunTitleTwo: 'Get started in two steps',
+    firstRunCredit: 'Current balance: {balance}.',
     firstRun1: 'Top up.',
     firstRun1Go: 'Top up',
     firstRun2: 'Create an API key.',

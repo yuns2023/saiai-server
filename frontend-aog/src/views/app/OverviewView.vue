@@ -12,7 +12,7 @@ import { getToken } from '@/api/session'
 import { intlLocale } from '@/i18n'
 import { count, dateTime, money, moneySmart, ymd } from '@/lib/format'
 import { allCurrentShared, attentionState, hostedCounts, sevenDayEarnings } from '@/lib/hosted'
-import { accountNeedsWallet, zeroBalanceHint } from '@/lib/wallet'
+import { accountNeedsWallet, knownBalance, zeroBalanceHint } from '@/lib/wallet'
 import type { ApiKey, UsageLog, UserInviteOverview } from '@/types'
 
 const { t } = useI18n()
@@ -54,12 +54,18 @@ const zeroBalance = computed(() =>
 )
 const latestNotices = computed(() => notices.items.slice(0, 3))
 
-/** 充值 → 新建 Key → 安装命令, each with a link to its page. */
-const firstRunSteps = [
-  { text: 'overview.firstRun1', link: 'overview.firstRun1Go', to: '/billing' },
+/**
+ * The balance read this round is above 0 (the sign-up credit included): a key works before any top-up, so the
+ * top-up step is left out and the balance is said under the steps. Unknown or <= 0 keeps 充值 as step 1.
+ */
+const creditOnHand = computed(() => balanceFresh.value && (knownBalance(auth.user) ?? 0) > 0)
+
+/** 充值 → 新建 Key → 安装命令 (no 充值 with credit on hand), each with a link to its page. */
+const firstRunSteps = computed(() => [
+  ...(creditOnHand.value ? [] : [{ text: 'overview.firstRun1', link: 'overview.firstRun1Go', to: '/billing' }]),
   { text: 'overview.firstRun2', link: 'overview.newKey', to: { path: '/keys', query: { new: '1' } } },
   { text: 'overview.firstRun3', link: 'overview.firstRun3Go', to: '/keys' }
-]
+])
 
 /** Hosted accounts in my name now; the shell keeps the store fresh, so this follows it. */
 const hostedCurrent = computed(() => hosted.accounts.filter((a) => a.current).length)
@@ -229,15 +235,18 @@ watch(() => app.dataVersion.keys, load)
     </div>
 
     <template v-else>
-      <!-- First run: no key yet. Top up first: a key on a $0.00 balance is refused at the first request. -->
+      <!-- First run: no key yet. Top up first unless credit is on hand: a key on a $0.00 balance is refused at the first request. -->
       <div v-if="firstRun" class="border-b border-rule py-6" data-testid="overview-first-run">
-        <h2 class="text-md font-semibold">{{ t('overview.firstRunTitle') }}</h2>
+        <h2 class="text-md font-semibold">{{ t(creditOnHand ? 'overview.firstRunTitleTwo' : 'overview.firstRunTitle') }}</h2>
         <ol class="mt-3 space-y-2 text-sm text-ink-2">
           <li v-for="(step, i) in firstRunSteps" :key="step.text" class="flex gap-2" :data-testid="`overview-step-${i + 1}`">
             <span class="num shrink-0 text-ink-3">{{ i + 1 }}</span>
             <span class="min-w-0">{{ t(step.text) }} <RouterLink :to="step.to" class="whitespace-nowrap">{{ t(step.link) }}</RouterLink></span>
           </li>
         </ol>
+        <p v-if="creditOnHand" class="mt-3 text-sm text-ink-3" data-testid="overview-first-run-credit">
+          {{ t('overview.firstRunCredit', { balance: moneySmart(user?.balance) }) }} <RouterLink to="/billing" class="whitespace-nowrap">{{ t('overview.firstRun1Go') }}</RouterLink>
+        </p>
       </div>
 
       <!-- Recent calls -->
