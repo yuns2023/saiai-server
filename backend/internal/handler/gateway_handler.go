@@ -497,7 +497,7 @@ func (h *GatewayHandler) rejectByInputPrefilter(c *gin.Context, apiKey *service.
 		return false
 	}
 	markInputPrefilterRejection(c, streamStarted)
-	h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.InputPrefilterRefusalMessage, streamStarted)
+	h.handleStreamingAwareError(c, userScopedRejectStatus(c), "permission_error", service.InputPrefilterRefusalMessage, streamStarted)
 	return true
 }
 
@@ -537,6 +537,20 @@ func (h *GatewayHandler) submitInputModeration(c *gin.Context, apiKey *service.A
 	})
 }
 
+// userScopedRejectStatus is the HTTP status for rejections that concern only
+// this request or its end user: the user's device limit, an input prefilter
+// refusal and a model the group blocks. Branded sites answer 400: a downstream
+// gateway relaying many end users through one key (official sub2api with
+// passthrough) disables its whole upstream API-key account on a 403, cutting
+// off every other end user, while a 400 is handed to the client with our
+// message and leaves the account schedulable. Unbranded sites keep 403.
+func userScopedRejectStatus(c *gin.Context) int {
+	if service.ClientBrandFromGin(c).Customized() {
+		return http.StatusBadRequest
+	}
+	return http.StatusForbidden
+}
+
 func (h *GatewayHandler) checkClaudeDeviceLimit(c *gin.Context, apiKey *service.APIKey, parsed *service.ParsedRequest, streamStarted bool) bool {
 	if h == nil || h.claudeDeviceService == nil || !service.IsClaudeCodeClient(c.Request.Context()) {
 		return true
@@ -558,7 +572,7 @@ func (h *GatewayHandler) checkClaudeDeviceLimit(c *gin.Context, apiKey *service.
 		}
 		// The user's own device limit (a business limit for Ops).
 		service.MarkOpsUserLimit(c)
-		h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ClientBrandFromGin(c).ClaudeDeviceLimitMessage(), streamStarted)
+		h.handleStreamingAwareError(c, userScopedRejectStatus(c), "permission_error", service.ClientBrandFromGin(c).ClaudeDeviceLimitMessage(), streamStarted)
 		return false
 	}
 	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "Unable to validate Claude Code device", streamStarted)
@@ -684,7 +698,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 	if apiKey.Group != nil && apiKey.Group.IsModelBlocked(reqModel) {
-		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ClientBrandFromGin(c).ModelNotAllowedMessage(reqModel))
+		h.errorResponse(c, userScopedRejectStatus(c), "permission_error", service.ClientBrandFromGin(c).ModelNotAllowedMessage(reqModel))
 		return
 	}
 
@@ -2790,7 +2804,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		return
 	}
 	if apiKey.Group != nil && apiKey.Group.IsModelBlocked(parsedReq.Model) {
-		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ClientBrandFromGin(c).ModelNotAllowedMessage(parsedReq.Model))
+		h.errorResponse(c, userScopedRejectStatus(c), "permission_error", service.ClientBrandFromGin(c).ModelNotAllowedMessage(parsedReq.Model))
 		return
 	}
 
