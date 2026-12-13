@@ -6,7 +6,7 @@
  * said once at the top of the tab, never on each card.
  *
  * With 3 or more accounts the page shows each one as a collapsed statement line (`collapsible`): name, state,
- * price, 5 小时 / 7 天 and the 7-day earning, a button that unfolds the card (`expanded`, owned by the page and
+ * the 套餐 it sells under, price, 5 小时 / 7 天 and the 7-day earning, a button that unfolds the card (`expanded`, owned by the page and
  * keyed by account id). The line reads only the props the page passes (the same account and sharing view the
  * card shows), so it can never disagree with the unfolded card. The card body stays mounted while folded
  * (v-show): a price being typed or a confirmation in flight survives folding.
@@ -139,6 +139,15 @@ const modeLabel = computed(() => {
   return t(s === 'shared' ? 'market.state_shared' : 'market.state_selfUse')
 })
 /** 「官方价的 14%」 (my price) or 「官方价的 160%」 (a fixed tier) while shared; "—" when unreadable; '' when not shared. */
+/**
+ * "在 Max/Premium 套餐出售": while shared, the 套餐 the listing sells under, in the words of the unfolded type line
+ * (what tells apart accounts that share the same fallback title 托管号 #id); '' otherwise.
+ */
+const rowPlan = computed(() => {
+  const v = a.value.current ? props.marketView : null
+  const plan = v && shareState(v) === 'shared' ? sellPlanName(a.value.market_plan) : ''
+  return plan ? t('hosted.kindSells', { plan }) : ''
+})
 const rowPrice = computed(() => {
   const v = a.value.current ? props.marketView : null
   if (!v || shareState(v) !== 'shared') return ''
@@ -227,6 +236,7 @@ function earningTitle(s: HostedUsageSummary | null): string | undefined {
             </span>
             <!-- The statement line: price, limits, 7-day earning (folded only) -->
             <span v-if="!expanded" class="mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5 text-xs font-normal text-ink-2" data-testid="hosted-row-facts">
+              <span v-if="rowPlan" data-testid="hosted-row-plan">{{ rowPlan }}</span>
               <span v-if="rowPrice" class="num" data-testid="hosted-row-price">{{ rowPrice }}</span>
               <span v-if="rowLimits" class="num" data-testid="hosted-row-limits">{{ rowLimits }}</span>
               <span v-if="rowEarning" class="num font-medium text-ink" data-testid="hosted-row-earning">{{ rowEarning }}</span>

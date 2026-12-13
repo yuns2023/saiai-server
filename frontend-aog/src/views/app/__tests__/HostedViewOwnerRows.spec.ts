@@ -173,7 +173,7 @@ describe('HostedView owner rows and panels', () => {
       expect(body(w, 13).isVisible()).toBe(false)
     })
 
-    it('a line says name, state, price as a percent, 5 小时 / 7 天, the 7-day earning; unknowns read "—"', async () => {
+    it('a line says name, state, the 套餐 it sells under, price as a percent, 5 小时 / 7 天, the 7-day earning; unknowns read "—"', async () => {
       const accounts = [
         account({ account_id: 12, application_name: 'A', windows: [...account().windows, { key: 'seven_day', utilization: 80, resets_at: null, expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null }] }),
         // No 7-day window from the server, no earning: "—", never 0.
@@ -186,6 +186,7 @@ describe('HostedView owner rows and panels', () => {
       expect(line(12).get('[data-testid=hosted-title]').text()).toBe('A')
       expect(line(12).get('[data-testid=hosted-status]').text()).toBe('正常')
       expect(line(12).get('[data-testid=hosted-row-mode]').text()).toBe('共享中')
+      expect(line(12).get('[data-testid=hosted-row-plan]').text()).toBe('在 Max/Premium 套餐出售')
       expect(line(12).get('[data-testid=hosted-row-price]').text()).toBe('官方价的 4%')
       expect(line(12).get('[data-testid=hosted-row-limits]').text()).toBe('5 小时 42% · 7 天 80%')
       expect(line(12).get('[data-testid=hosted-row-earning]').text()).toBe('近 7 天赚 $0.42')
@@ -193,6 +194,7 @@ describe('HostedView owner rows and panels', () => {
       expect(line(13).get('[data-testid=hosted-row-earning]').text()).toBe('近 7 天赚 —')
       expect(line(14).get('[data-testid=hosted-row-mode]').text()).toBe('自用')
       expect(line(14).find('[data-testid=hosted-row-price]').exists()).toBe(false)
+      expect(line(14).find('[data-testid=hosted-row-plan]').exists()).toBe(false)
       expect(line(14).find('[data-testid=hosted-row-earning]').exists()).toBe(false)
       expect(w.text()).not.toContain('$0.42 ')
     })

@@ -309,6 +309,55 @@ type dailyWant struct {
 	std, amount, frozen, available string
 }
 
+// An admin owner without an application of their own sees the admin account
+// name (accounts an admin created and owns have no application); their own
+// application still wins; a blank name stays null; a non-admin owner never
+// gets the admin name (acc2 in TestHostedOwnerCurrentAccountLabels).
+func TestHostedOwnerCurrentAccountLabelsAdminOwner(t *testing.T) {
+	ctx := context.Background()
+	f := newMktFixture(t)
+	cleanupListings(t, f)
+	admin, plain := f.user(0), f.user(0)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		_, err := integrationDB.ExecContext(ctx, q, args...)
+		require.NoError(t, err)
+	}
+	exec(`UPDATE users SET role = 'admin' WHERE id = $1`, admin)
+	accNamed, _ := f.account(admin)
+	accApp, _ := f.account(admin)
+	accBlank, _ := f.account(admin)
+	accPlain, _ := f.account(plain)
+	exec(`UPDATE accounts SET name = 'relay-Max' WHERE id = $1`, accNamed)
+	exec(`UPDATE accounts SET name = 'internal note' WHERE id = $1`, accApp)
+	exec(`UPDATE accounts SET name = '   ' WHERE id = $1`, accBlank)
+	exec(`UPDATE accounts SET name = 'secret admin label' WHERE id = $1`, accPlain)
+	reviewed := time.Now()
+	seedApplication(t, admin, accApp, "approved", "My Application", &reviewed)
+
+	repo := &hostedOwnerRepository{db: integrationDB, accounts: newAccountRepositoryWithSQL(testEntClient(t), integrationDB, nil)}
+	got, err := repo.ListCurrentOwnedAccounts(ctx, admin, 200)
+	require.NoError(t, err)
+	require.Equal(t, []service.HostedOwnerCurrentAccount{
+		{AccountID: accNamed, ApplicationName: strPtr("relay-Max")},
+		{AccountID: accApp, ApplicationName: strPtr("My Application")},
+		{AccountID: accBlank},
+	}, got)
+
+	gotPlain, err := repo.ListCurrentOwnedAccounts(ctx, plain, 200)
+	require.NoError(t, err)
+	require.Equal(t, []service.HostedOwnerCurrentAccount{{AccountID: accPlain}}, gotPlain)
+
+	// A soft-deleted admin is no longer an admin owner.
+	exec(`UPDATE users SET deleted_at = NOW() WHERE id = $1`, admin)
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), `UPDATE users SET deleted_at = NULL WHERE id = $1`, admin)
+	})
+	gotDeleted, err := repo.ListCurrentOwnedAccounts(ctx, admin, 200)
+	require.NoError(t, err)
+	require.Nil(t, gotDeleted[0].ApplicationName)
+}
+
 func requireDaily(t *testing.T, want []dailyWant, got []service.OwnerEarningDailyRow) {
 	t.Helper()
 	require.Len(t, got, len(want), "%+v", got)
