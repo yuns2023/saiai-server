@@ -253,6 +253,8 @@ export default {
     todayRequests: '今日请求',
     monthSpend: '本月扣费',
     firstRunTitle: '三步开始使用',
+    firstRunTitleTwo: '两步开始使用',
+    firstRunCredit: '当前余额 {balance}。',
     firstRun1: '充值。',
     firstRun1Go: '去充值',
     firstRun2: '新建 API Key。',

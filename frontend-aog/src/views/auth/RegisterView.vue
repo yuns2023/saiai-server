@@ -11,7 +11,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { authApi } from '@/api'
 import { errorReason, isRejected, writeErrorMessage } from '@/api/client'
-import { postLoginTarget } from '@/lib/redirect'
+import { postSignupTarget } from '@/lib/redirect'
 import { useAdminContact } from '@/lib/contact'
 
 const { t } = useI18n()
@@ -121,8 +121,8 @@ async function submit(): Promise<void> {
       promo_code: promoOn.value && promo.value.trim() ? promo.value.trim() : undefined,
       turnstile_token: turnstileToken.value || undefined
     })
-    // A new account starts on the overview, where the first steps are; an allowed explicit redirect still wins.
-    const target = postLoginTarget(redirect, auth.isAdmin)
+    // A new account starts on the new-key form (defaults filled in); an allowed explicit redirect still wins.
+    const target = postSignupTarget(redirect, auth.isAdmin)
     if (target.fullPage) window.location.assign(target.path)
     else await router.replace(target.path)
   } catch (e) {

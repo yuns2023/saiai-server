@@ -1,4 +1,4 @@
-/** Overview first run: top-up step first, one 新建 Key link, and the zero-balance hint only when it is true. */
+/** Overview first run: top-up step first unless credit is on hand, one 新建 Key link, and the zero-balance hint only when it is true. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
@@ -66,8 +66,8 @@ async function mountOverview(opts: { keys?: ApiKey[]; total?: number; me?: Parti
 const linkTo = (w: Awaited<ReturnType<typeof mountOverview>>, sel: string) => w.get(sel).findComponent(RouterLinkStub).props('to')
 
 describe('Overview first-run steps', () => {
-  it('top up, then create a key, then the install command; each step links to its page', async () => {
-    const w = await mountOverview()
+  it('balance 0: top up, then create a key, then the install command; each step links to its page', async () => {
+    const w = await mountOverview({ me: { balance: 0 } })
     const steps = [1, 2, 3].map((n) => w.get(`[data-testid=overview-step-${n}]`))
     expect(steps.map((s) => s.text())).toEqual([
       '1充值。 去充值',
@@ -80,10 +80,40 @@ describe('Overview first-run steps', () => {
   })
 
   it('English steps in the same order', async () => {
-    const w = await mountOverview({ locale: 'en' })
+    const w = await mountOverview({ locale: 'en', me: { balance: 0 } })
     expect(w.get('[data-testid=overview-step-1]').text()).toContain('Top up.')
     expect(w.get('[data-testid=overview-step-2]').text()).toContain('Create an API key.')
     expect(w.get('[data-testid=overview-step-3]').text()).toContain('Copy the install command, run it once in a terminal, then run claude.')
+  })
+
+  it('credit on hand (the sign-up $1 included): no top-up step, two steps, the balance said under them with a top-up link', async () => {
+    const w = await mountOverview({ me: { balance: 1 } })
+    expect(w.get('[data-testid=overview-first-run] h2').text()).toBe('两步开始使用')
+    expect(w.get('[data-testid=overview-step-1]').text()).toBe('1新建 API Key。 新建 Key')
+    expect(linkTo(w, '[data-testid=overview-step-1]')).toEqual({ path: '/keys', query: { new: '1' } })
+    expect(w.get('[data-testid=overview-step-2]').text()).toContain('去接入')
+    expect(w.find('[data-testid=overview-step-3]').exists()).toBe(false)
+    expect(w.get('[data-testid=overview-first-run-credit]').text()).toBe('当前余额 $1.00。 去充值')
+    expect(linkTo(w, '[data-testid=overview-first-run-credit]')).toBe('/billing')
+    w.unmount()
+    const en = await mountOverview({ me: { balance: 1 }, locale: 'en' })
+    expect(en.get('[data-testid=overview-first-run] h2').text()).toBe('Get started in two steps')
+    expect(en.get('[data-testid=overview-first-run-credit]').text()).toBe('Current balance: $1.00. Top up')
+  })
+
+  it('a tiny positive balance is said with its digits, never as $0.00', async () => {
+    const w = await mountOverview({ me: { balance: 0.004 } })
+    expect(w.get('[data-testid=overview-first-run-credit]').text()).toBe('当前余额 $0.004。 去充值')
+  })
+
+  it('a balance read that failed or was not adopted keeps the top-up step (unknown is never credit)', async () => {
+    const failed = await mountOverview({ me: 'fail', stored: { balance: 5 } })
+    expect(failed.get('[data-testid=overview-step-1]').text()).toContain('充值。')
+    expect(failed.find('[data-testid=overview-first-run-credit]').exists()).toBe(false)
+    failed.unmount()
+    const negative = await mountOverview({ me: { balance: -0.5 } })
+    expect(negative.get('[data-testid=overview-step-1]').text()).toContain('充值。')
+    expect(negative.find('[data-testid=overview-first-run-credit]').exists()).toBe(false)
   })
 
   it('on first run 新建 Key appears once (the step); with keys the header button is back', async () => {

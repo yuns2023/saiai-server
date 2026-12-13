@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isClassicOwnedPath, postLoginTarget, safeRedirectTarget } from '../redirect'
+import { isClassicOwnedPath, postLoginTarget, postSignupTarget, safeRedirectTarget } from '../redirect'
 
 const origin = 'https://aog.example'
 
@@ -49,5 +49,23 @@ describe('postLoginTarget', () => {
     expect(isClassicOwnedPath('/adminx')).toBe(false)
     expect(isClassicOwnedPath('/setup')).toBe(true)
     expect(isClassicOwnedPath('/setup/x')).toBe(false)
+  })
+})
+
+describe('postSignupTarget', () => {
+  it('a buyer without an allowed redirect lands on the new-key form', () => {
+    for (const raw of [undefined, '', '//evil.example', 'https://evil.example/', '/login', '/register?x=1', '/admin/users']) {
+      expect(postSignupTarget(raw, false), String(raw)).toEqual({ path: '/keys?new=1', fullPage: false })
+    }
+  })
+
+  it('an allowed explicit redirect wins, /dashboard included', () => {
+    expect(postSignupTarget('/billing?tab=usdt', false)).toEqual({ path: '/billing?tab=usdt', fullPage: false })
+    expect(postSignupTarget('/dashboard', false)).toEqual({ path: '/dashboard', fullPage: false })
+  })
+
+  it('an admin lands as after any sign-in', () => {
+    expect(postSignupTarget(undefined, true)).toEqual(postLoginTarget(undefined, true))
+    expect(postSignupTarget('/admin/users', true)).toEqual(postLoginTarget('/admin/users', true))
   })
 })

@@ -7,7 +7,7 @@ import CommunityLink from '@/components/CommunityLink.vue'
 import InviteHint from '@/components/InviteHint.vue'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage, isRejected, unknownOutcomeMessage } from '@/api/client'
-import { postLoginTarget } from '@/lib/redirect'
+import { postLoginTarget, postSignupTarget } from '@/lib/redirect'
 import { useAdminContact } from '@/lib/contact'
 import { isSocialProvider, outcomeFromExchange, parseOAuthFragment, takeOAuthFragment, type OAuthCallbackResult } from '@/lib/oauth'
 import { authApi } from '@/api'
@@ -53,8 +53,9 @@ function describeError(result: Extract<OAuthCallbackResult, { kind: 'error' }>):
   return t('auth.oauthErrors.generic', params)
 }
 
-async function go(): Promise<void> {
-  const target = postLoginTarget(redirect, auth.isAdmin)
+/** `signedUp`: this callback created the account (the invitation step), so it lands like an e-mail sign-up. */
+async function go(signedUp = false): Promise<void> {
+  const target = signedUp ? postSignupTarget(redirect, auth.isAdmin) : postLoginTarget(redirect, auth.isAdmin)
   if (target.fullPage) window.location.assign(target.path)
   else await router.replace(target.path)
 }
@@ -137,7 +138,7 @@ async function submitInvite(): Promise<void> {
   busy.value = true
   try {
     await auth.completeOAuthRegistration(provider.value, pendingToken, invite.value.trim())
-    await go()
+    await go(true)
   } catch (e) {
     const reason = (e as { reason?: string } | undefined)?.reason
     if (!isRejected(e)) {
