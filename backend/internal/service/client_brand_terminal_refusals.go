@@ -220,7 +220,11 @@ func (b ClientBrand) ModelNotAllowedMessage(model string) string {
 	if !b.Customized() {
 		return fmt.Sprintf("Model %s is not allowed for this group", model)
 	}
-	return fmt.Sprintf("Model %s is not available in this API key's group. Switch models with /model, or choose a group that offers it with Edit on the API keys page.", model)
+	// The requested model is not echoed: the branded 400 reaches downstream
+	// gateways, and official sub2api disables an account when a 400 body
+	// contains phrases such as "credit balance", which a crafted model name
+	// matching a wildcard block could carry.
+	return "The requested model is not available in this API key's group. Switch models with /model, or choose a group that offers it with Edit on the API keys page."
 }
 
 // noAvailableAccountsForModelMessageEN is the customized "no available

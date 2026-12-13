@@ -5,6 +5,7 @@ package handler
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -67,6 +68,44 @@ func TestAnthropicPrefilterRejectStatusFollowsBrand(t *testing.T) {
 			require.Equal(t, "false", rec.Header().Get("x-should-retry"))
 			require.Equal(t, service.InputPrefilterRefusalMessage, gjson.Get(rec.Body.String(), "error.message").String())
 			requireNothingSentToEngine(t, client)
+		})
+	}
+}
+
+// A crafted model name matching a wildcard block must not be echoed in the
+// branded 400: official sub2api disables an account when a 400 body contains
+// phrases such as "credit balance" or "organization has been disabled".
+func TestBrandedModelBlockDoesNotEchoRequestedModel(t *testing.T) {
+	branded := handlerTestBrand(t, "CCYou.dev", "aitp init")
+	crafted := "claude-sonnet-credit balance organization has been disabled"
+	body := strings.Replace(entrypointBody("cli"), `"model":"`+entrypointModel+`"`, `"model":"`+crafted+`"`, 1)
+	require.Contains(t, body, crafted)
+	for _, tc := range []struct {
+		name   string
+		brand  service.ClientBrand
+		status int
+		echo   bool
+	}{{"unbranded", service.ClientBrand{}, http.StatusForbidden, true}, {"branded", branded, http.StatusBadRequest, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			group := anthropicGroup(entrypointGroupA, service.ClaudeEntrypointPolicyOff)
+			group.BlockedModelPatterns = []string{"claude-sonnet-*"}
+			h := newEntrypointHarness(t, map[int64]*service.Group{entrypointGroupA: group}, entrypointGroupA)
+			for _, rec := range []*httptest.ResponseRecorder{
+				h.serve(t, h.key(entrypointGroupA), entrypointT3CodeUA, body, withBrand(tc.brand, h.user.ID)),
+				h.serveCountTokens(t, h.key(entrypointGroupA), body, withBrand(tc.brand, h.user.ID)),
+			} {
+				require.Equal(t, tc.status, rec.Code, rec.Body.String())
+				msg := strings.ToLower(gjson.Get(rec.Body.String(), "error.message").String())
+				require.NotEmpty(t, msg)
+				if tc.echo {
+					require.Contains(t, msg, "credit balance")
+				} else {
+					require.NotContains(t, msg, "credit balance")
+					require.NotContains(t, msg, "organization has been disabled")
+					require.NotContains(t, msg, "identity verification")
+				}
+			}
+			require.Zero(t, h.lab.upstreamCalls())
 		})
 	}
 }

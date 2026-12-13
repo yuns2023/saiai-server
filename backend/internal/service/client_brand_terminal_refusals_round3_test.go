@@ -82,7 +82,7 @@ func TestRound3RefusalsBrandedSayWhatToDo(t *testing.T) {
 		group := b.APIKeyGroupInactiveMessage()
 		require.Equal(t, "This API key's group is not active. Choose another group with Edit on the API keys page if one is available, or use another key.", group)
 		model := b.ModelNotAllowedMessage("claude-opus-4-5")
-		require.Equal(t, "Model claude-opus-4-5 is not available in this API key's group. Switch models with /model, or choose a group that offers it with Edit on the API keys page.", model)
+		require.Equal(t, "The requested model is not available in this API key's group. Switch models with /model, or choose a group that offers it with Edit on the API keys page.", model)
 		account := b.InsufficientAccountBalanceMessage(baselineInsufficientAccount)
 		require.Equal(t, "Insufficient account balance. Top up on the Top up page, then retry.", account)
 		balance := b.InsufficientAccountBalanceMessage(baselineInsufficientBalance)
@@ -125,7 +125,8 @@ func TestRound3RefusalsBrandedSayWhatToDo(t *testing.T) {
 		require.True(t, strings.HasPrefix(supporting, "No available accounts"))
 		require.True(t, strings.HasPrefix(countTokens, baselineCountTokensTemporarily))
 		require.True(t, strings.HasPrefix(mismatch, baselineCarpoolBillingMismatch))
-		require.True(t, strings.HasPrefix(model, "Model claude-opus-4-5 "))
+		require.True(t, strings.HasPrefix(model, "The requested model "))
+		require.NotContains(t, model, "claude-opus-4-5", "branded 400 must not echo the requested model")
 	}
 }
 
