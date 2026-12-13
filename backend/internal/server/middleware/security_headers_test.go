@@ -305,6 +305,27 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 		assert.Equal(t, 1, count)
 	})
 
+	t.Run("adds_google_tag_manager_domain_to_custom_policy", func(t *testing.T) {
+		policy := "default-src 'self'; script-src 'self'; connect-src 'self' https:"
+		enhanced := enhanceCSPPolicy(policy)
+
+		assert.Contains(t, enhanced, "script-src 'self' __CSP_NONCE__ "+CloudflareInsightsDomain+" "+GoogleTagManagerDomain+";")
+		assert.NotContains(t, enhanced, "'unsafe-inline'")
+		assert.NotContains(t, enhanced, "'strict-dynamic'")
+	})
+
+	t.Run("default_policy_allows_gtag_without_duplicates", func(t *testing.T) {
+		enhanced := enhanceCSPPolicy(config.DefaultCSPPolicy)
+
+		assert.Equal(t, config.DefaultCSPPolicy, enhanced, "the default policy already carries every enhancement")
+		assert.Contains(t, enhanced, "script-src 'self' __CSP_NONCE__ https://challenges.cloudflare.com https://static.cloudflareinsights.com https://www.googletagmanager.com;")
+		assert.Equal(t, 1, strings.Count(enhanced, GoogleTagManagerDomain))
+		// GA4 collect requests and the Cloudflare beacon report over https: these must stay allowed.
+		assert.Contains(t, enhanced, "connect-src 'self' https:;")
+		assert.Contains(t, enhanced, "img-src 'self' data: https:;")
+		assert.NotContains(t, enhanced, "'strict-dynamic'")
+	})
+
 	t.Run("does_not_duplicate_cloudflare_domain", func(t *testing.T) {
 		policy := "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com"
 		enhanced := enhanceCSPPolicy(policy)
@@ -320,6 +341,7 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 		assert.Contains(t, enhanced, "script-src")
 		assert.Contains(t, enhanced, NonceTemplate)
 		assert.Contains(t, enhanced, CloudflareInsightsDomain)
+		assert.Contains(t, enhanced, GoogleTagManagerDomain)
 	})
 
 	t.Run("preserves_existing_nonce", func(t *testing.T) {

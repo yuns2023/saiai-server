@@ -1463,6 +1463,48 @@
               </p>
             </div>
 
+            <!-- Visitor analytics on the new user UI (AOG) -->
+            <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+              <div>
+                <label for="analytics-ga-id" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.site.analyticsGaId') }}
+                </label>
+                <input
+                  id="analytics-ga-id"
+                  v-model="form.analytics_ga_measurement_id"
+                  type="text"
+                  maxlength="64"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="input font-mono text-sm"
+                  placeholder="G-XXXXXXXXXX"
+                  data-testid="analytics-ga-id"
+                />
+                <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.site.analyticsGaIdHint') }}
+                </p>
+              </div>
+              <div>
+                <label for="analytics-cf-token" class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.site.analyticsCfToken') }}
+                </label>
+                <input
+                  id="analytics-cf-token"
+                  v-model="form.analytics_cf_beacon_token"
+                  type="text"
+                  maxlength="64"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="input font-mono text-sm"
+                  placeholder="0123456789abcdef0123456789abcdef"
+                  data-testid="analytics-cf-token"
+                />
+                <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.site.analyticsCfTokenHint') }}
+                </p>
+              </div>
+            </div>
+
             <!-- Site Logo Upload -->
             <div>
               <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -2094,6 +2136,8 @@ const form = reactive<SettingsForm>({
   status_availability_enabled: false,
   key_resale_enabled: false,
   community_url: '',
+  analytics_ga_measurement_id: '',
+  analytics_cf_beacon_token: '',
   hosted_self_onboard_enabled: false,
   hosted_self_onboard_exchange_proxy_id: 0,
   hosted_self_fee_rate: 0.01,
@@ -2149,6 +2193,21 @@ function communityUrlChange(): Partial<Pick<SettingsForm, 'community_url'>> {
   const value = (form.community_url ?? '').trim()
   return value !== communityUrlLastRead.value ? { community_url: value } : {}
 }
+// Visitor analytics IDs (normalized like the server: GA upper-case, Cloudflare lower-case) as last returned by the
+// server: a save sends each only when edited here (the server keeps an omitted one).
+const analyticsGaIdOf = () => (form.analytics_ga_measurement_id ?? '').trim().toUpperCase()
+const analyticsCfTokenOf = () => (form.analytics_cf_beacon_token ?? '').trim().toLowerCase()
+const analyticsLastRead = { ga: '', cf: '' }
+function rememberAnalytics() {
+  analyticsLastRead.ga = analyticsGaIdOf()
+  analyticsLastRead.cf = analyticsCfTokenOf()
+}
+function analyticsChanges(): Partial<Pick<SettingsForm, 'analytics_ga_measurement_id' | 'analytics_cf_beacon_token'>> {
+  const out: Partial<Pick<SettingsForm, 'analytics_ga_measurement_id' | 'analytics_cf_beacon_token'>> = {}
+  if (analyticsGaIdOf() !== analyticsLastRead.ga) out.analytics_ga_measurement_id = analyticsGaIdOf()
+  if (analyticsCfTokenOf() !== analyticsLastRead.cf) out.analytics_cf_beacon_token = analyticsCfTokenOf()
+  return out
+}
 const marketFreePricingLastRead = ref(false)
 function rememberMarketNumbers() {
   for (const key of MARKET_NUMBER_KEYS) marketLastRead[key] = form[key]
@@ -2167,6 +2226,7 @@ function marketChanges(): Partial<Pick<SettingsForm, MarketNumberKey | 'market_e
 rememberMarketNumbers()
 rememberStatusPage()
 rememberCommunityUrl()
+rememberAnalytics()
 rememberKeyResale()
 
 /** Each market number: label and whether the server would accept it (0 is a value: cut rate and freeze days may be 0). */
@@ -2433,6 +2493,7 @@ async function loadSettings() {
     rememberMarketNumbers()
     rememberStatusPage()
     rememberCommunityUrl()
+    rememberAnalytics()
     rememberKeyResale()
     settingsLoaded.value = true
     form.smtp_password = ''
@@ -2518,6 +2579,22 @@ function validateCommunityUrl(): boolean {
   return false
 }
 
+/** The analytics IDs, when edited: the same formats the server accepts ('' turns one off). */
+function validateAnalytics(): boolean {
+  const changes = analyticsChanges()
+  const ga = changes.analytics_ga_measurement_id
+  if (ga !== undefined && ga !== '' && !/^G-[A-Z0-9]{4,20}$/.test(ga)) {
+    appStore.showError(t('admin.settings.site.analyticsGaIdInvalid'))
+    return false
+  }
+  const cf = changes.analytics_cf_beacon_token
+  if (cf !== undefined && cf !== '' && !/^[a-f0-9]{32}$/.test(cf)) {
+    appStore.showError(t('admin.settings.site.analyticsCfTokenInvalid'))
+    return false
+  }
+  return true
+}
+
 /** Each hosted number field: its label and whether the backend would accept its current value on its own. */
 function hostedFieldChecks(): Array<{ key: HostedNumberKey; label: string; ok: boolean }> {
   const int = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max
@@ -2576,6 +2653,7 @@ async function saveSettings() {
   }
   if (!validateUrlSettings()) return
   if (!validateCommunityUrl()) return
+  if (!validateAnalytics()) return
   if (!validateHostedSelfOnboard()) return
   if (!validateMarket()) return
 
@@ -2686,6 +2764,8 @@ async function saveSettings() {
       ...(form.key_resale_enabled !== keyResaleLastRead.value ? { key_resale_enabled: form.key_resale_enabled } : {}),
       // Same for the community link: an untouched field is never sent, so it is never cleared by a save.
       ...communityUrlChange(),
+      // Same for the analytics IDs.
+      ...analyticsChanges(),
       hosted_self_onboard_enabled: form.hosted_self_onboard_enabled,
       hosted_self_onboard_exchange_proxy_id: form.hosted_self_onboard_exchange_proxy_id,
       hosted_self_fee_rate: form.hosted_self_fee_rate,
@@ -2710,6 +2790,7 @@ async function saveSettings() {
     rememberMarketNumbers()
     rememberStatusPage()
     rememberCommunityUrl()
+    rememberAnalytics()
     rememberKeyResale()
     form.smtp_password = ''
     form.turnstile_secret_key = ''

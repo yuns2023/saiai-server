@@ -133,6 +133,9 @@ export interface SystemSettings {
   key_resale_enabled: boolean
   // Community link (Telegram group) shown on ccyou; https only, '' = hidden
   community_url: string
+  // Visitor analytics on the new user UI (AOG); '' = off. GA4 measurement ID (G-…) and Cloudflare Web Analytics token (32 hex)
+  analytics_ga_measurement_id: string
+  analytics_cf_beacon_token: string
   // Hosted self-onboarding (users submit their own Claude setup-token account; admin approves)
   hosted_self_onboard_enabled: boolean
   /** Proxy used to exchange the code when the applicant gives none; 0 = none (then the applicant must give one). */
@@ -244,6 +247,8 @@ export interface UpdateSettingsRequest {
   status_availability_enabled?: boolean
   key_resale_enabled?: boolean
   community_url?: string
+  analytics_ga_measurement_id?: string
+  analytics_cf_beacon_token?: string
   hosted_self_onboard_enabled?: boolean
   hosted_self_onboard_exchange_proxy_id?: number
   hosted_self_fee_rate?: number

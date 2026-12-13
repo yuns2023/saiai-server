@@ -70,6 +70,29 @@ func (c *HTMLCache) Set(html []byte, settingsJSON []byte) {
 	c.etag = c.generateETag(settingsJSON)
 }
 
+// Version is the settings generation; read it before loading the settings a
+// render uses and hand it to SetIfVersion.
+func (c *HTMLCache) Version() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.settingsVersion
+}
+
+// SetIfVersion stores a render only when no Invalidate happened since version
+// was read: a request that loaded settings before an admin save must not put
+// the old HTML (for example a removed analytics ID) back into the cache after
+// the save invalidated it. Reports whether it stored.
+func (c *HTMLCache) SetIfVersion(html []byte, settingsJSON []byte, version uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.settingsVersion != version {
+		return false
+	}
+	c.cachedHTML = html
+	c.etag = c.generateETag(settingsJSON)
+	return true
+}
+
 // generateETag creates an ETag from base HTML hash + settings hash
 func (c *HTMLCache) generateETag(settingsJSON []byte) string {
 	settingsHash := sha256.Sum256(settingsJSON)

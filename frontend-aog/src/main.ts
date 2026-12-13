@@ -7,6 +7,7 @@ import { applyTheme, useAppStore } from './stores/app'
 import { useAuthStore } from './stores/auth'
 import { captureOAuthFragmentAtStartup, hasPendingOAuthFragment } from './lib/oauth'
 import { showBootFailure } from './lib/bootFailure'
+import { initAnalytics } from './lib/analytics'
 import './styles/main.css'
 
 // Google / GitHub callback: clear tokens from the address bar before anything else runs.
@@ -26,6 +27,10 @@ const settingsReady = window.__APP_CONFIG__ ? Promise.resolve() : useAppStore().
 // pending OAuth handoff lives only in this document, so missing language files never reload the page then.
 const localeReady = prepareInitialLocale({ allowReload: !hasPendingOAuthFragment() })
 app.use(router)
+// Visitor analytics (off unless the admin set it): starts once the settings are known, never blocks the app.
+settingsReady
+  .then(() => initAnalytics(router, useAppStore().settings))
+  .catch(() => undefined)
 
 function mount(): void {
   // A navigation may have finished before the messages were in: write the tab title again.

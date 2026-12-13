@@ -18,6 +18,10 @@ const (
 	NonceTemplate = "__CSP_NONCE__"
 	// CloudflareInsightsDomain is the domain for Cloudflare Web Analytics
 	CloudflareInsightsDomain = "https://static.cloudflareinsights.com"
+	// GoogleTagManagerDomain serves gtag.js for Google Analytics 4 (setting
+	// analytics_ga_measurement_id). Its collect requests go to Google hosts
+	// already allowed by connect-src/img-src "https:".
+	GoogleTagManagerDomain = "https://www.googletagmanager.com"
 )
 
 // GenerateNonce generates a cryptographically secure random nonce.
@@ -96,7 +100,8 @@ func isAPIRoutePath(c *gin.Context) bool {
 		strings.HasPrefix(path, "/responses")
 }
 
-// enhanceCSPPolicy ensures the CSP policy includes nonce support and Cloudflare Insights domain.
+// enhanceCSPPolicy ensures the CSP policy includes nonce support and the Cloudflare Insights and
+// Google Tag Manager domains (visitor analytics scripts loaded by the AOG user UI).
 // This allows the application to work correctly even if the config file has an older CSP policy.
 func enhanceCSPPolicy(policy string) string {
 	// Add nonce placeholder to script-src if not present
@@ -107,6 +112,11 @@ func enhanceCSPPolicy(policy string) string {
 	// Add Cloudflare Insights domain to script-src if not present
 	if !strings.Contains(policy, CloudflareInsightsDomain) {
 		policy = addToDirective(policy, "script-src", CloudflareInsightsDomain)
+	}
+
+	// Add Google Tag Manager domain (gtag.js) to script-src if not present
+	if !strings.Contains(policy, GoogleTagManagerDomain) {
+		policy = addToDirective(policy, "script-src", GoogleTagManagerDomain)
 	}
 
 	return policy

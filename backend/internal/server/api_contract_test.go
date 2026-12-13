@@ -635,6 +635,8 @@ func TestAPIContracts(t *testing.T) {
 					"status_availability_enabled": false,
 					"key_resale_enabled": false,
 					"community_url": "",
+					"analytics_ga_measurement_id": "",
+					"analytics_cf_beacon_token": "",
 					"custom_menu_items": []
 				}
 			}`,

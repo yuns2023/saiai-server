@@ -1,0 +1,56 @@
+{
+  "_comment": "Shared with backend/internal/service/site_analytics_test.go: the server (on save and on read) and frontend-aog (before loading a script) must give the same answer for each input.",
+  "ga": {
+    "accept": [
+      { "in": "", "want": "" },
+      { "in": "   ", "want": "" },
+      { "in": "G-TEST1234", "want": "G-TEST1234" },
+      { "in": "  G-TEST1234\n", "want": "G-TEST1234" },
+      { "in": "g-test1234", "want": "G-TEST1234" },
+      { "in": "G-ABCD", "want": "G-ABCD" },
+      { "in": "G-ABCDEFGHIJ0123456789", "want": "G-ABCDEFGHIJ0123456789" }
+    ],
+    "reject": [
+      "G-abc\"><script>alert(1)</script>",
+      "G-ABC",
+      "G-ABCDEFGHIJ01234567890",
+      "G-TEST 1234",
+      "G-TEST-1234",
+      "G_TEST1234",
+      "UA-12345-1",
+      "GTM-ABCD123",
+      "AW-123456789",
+      "G-TEST1234'",
+      "G-TEST1234;",
+      "G-TÉST1234",
+      "G-ＴEST1234",
+      "G-TEST1234\u0000",
+      "G-TEST\u200b1234",
+      "\u00a0G-TEST1234",
+      "\ufeffG-TEST1234",
+      "G-"
+    ]
+  },
+  "cf": {
+    "accept": [
+      { "in": "", "want": "" },
+      { "in": "\t", "want": "" },
+      { "in": "0123456789abcdef0123456789abcdef", "want": "0123456789abcdef0123456789abcdef" },
+      { "in": " 0123456789ABCDEF0123456789ABCDEF ", "want": "0123456789abcdef0123456789abcdef" },
+      { "in": "00000000000000000000000000000000", "want": "00000000000000000000000000000000" }
+    ],
+    "reject": [
+      "0123456789abcdef0123456789abcde",
+      "0123456789abcdef0123456789abcdef0",
+      "0123456789abcdef0123456789abcdeg",
+      "0123456789abcdef 0123456789abcdef",
+      "0123456789abcdef0123456789abcde\"",
+      "{\"token\":\"0123456789abcdef0123456789abcdef\"}",
+      "0123456789abcdef0123456789abcdef'}",
+      "'><script>alert(1)</script>",
+      "0123456789abcdef-0123456789abcdef",
+      "０123456789abcdef0123456789abcdef",
+      "\u00850123456789abcdef0123456789abcdef"
+    ]
+  }
+}

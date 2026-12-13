@@ -300,6 +300,8 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyStatusAvailabilityEnabled,
 		SettingKeyCommunityURL,
 		SettingKeyKeyResaleEnabled,
+		SettingKeyAnalyticsGAMeasurementID,
+		SettingKeyAnalyticsCFBeaconToken,
 	}
 
 	settings, err := s.settingRepo.GetMultiple(ctx, keys)
@@ -357,6 +359,8 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		StatusAvailabilityEnabled:        settings[SettingKeyStatusAvailabilityEnabled] == "true",
 		CommunityURL:                     communityURLFromStored(settings[SettingKeyCommunityURL]),
 		KeyResaleEnabled:                 settings[SettingKeyKeyResaleEnabled] == "true",
+		AnalyticsGAMeasurementID:         analyticsGAMeasurementIDFromStored(settings[SettingKeyAnalyticsGAMeasurementID]),
+		AnalyticsCFBeaconToken:           analyticsCFBeaconTokenFromStored(settings[SettingKeyAnalyticsCFBeaconToken]),
 	}, nil
 }
 
@@ -421,6 +425,8 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		StatusAvailabilityEnabled        bool            `json:"status_availability_enabled"`
 		CommunityURL                     string          `json:"community_url"`
 		KeyResaleEnabled                 bool            `json:"key_resale_enabled"`
+		AnalyticsGAMeasurementID         string          `json:"analytics_ga_measurement_id"`
+		AnalyticsCFBeaconToken           string          `json:"analytics_cf_beacon_token"`
 		Version                          string          `json:"version,omitempty"`
 	}{
 		RegistrationEnabled:              settings.RegistrationEnabled,
@@ -458,6 +464,8 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		StatusAvailabilityEnabled:        settings.StatusAvailabilityEnabled,
 		CommunityURL:                     settings.CommunityURL,
 		KeyResaleEnabled:                 settings.KeyResaleEnabled,
+		AnalyticsGAMeasurementID:         settings.AnalyticsGAMeasurementID,
+		AnalyticsCFBeaconToken:           settings.AnalyticsCFBeaconToken,
 		Version:                          s.version,
 	}, nil
 }
@@ -744,6 +752,20 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 			return err
 		}
 		updates[SettingKeyCommunityURL] = communityURL
+	}
+	if settings.AnalyticsGAMeasurementIDWrite {
+		id, err := NormalizeAnalyticsGAMeasurementID(settings.AnalyticsGAMeasurementID)
+		if err != nil {
+			return err
+		}
+		updates[SettingKeyAnalyticsGAMeasurementID] = id
+	}
+	if settings.AnalyticsCFBeaconTokenWrite {
+		token, err := NormalizeAnalyticsCFBeaconToken(settings.AnalyticsCFBeaconToken)
+		if err != nil {
+			return err
+		}
+		updates[SettingKeyAnalyticsCFBeaconToken] = token
 	}
 
 	err = s.settingRepo.SetMultiple(ctx, updates)
@@ -1102,6 +1124,8 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		StatusAvailabilityEnabled:        settings[SettingKeyStatusAvailabilityEnabled] == "true",
 		CommunityURL:                     communityURLFromStored(settings[SettingKeyCommunityURL]),
 		KeyResaleEnabled:                 settings[SettingKeyKeyResaleEnabled] == "true",
+		AnalyticsGAMeasurementID:         analyticsGAMeasurementIDFromStored(settings[SettingKeyAnalyticsGAMeasurementID]),
+		AnalyticsCFBeaconToken:           analyticsCFBeaconTokenFromStored(settings[SettingKeyAnalyticsCFBeaconToken]),
 	}
 	applyRedeemPurchaseSystemSettings(result, settings)
 	applyHostedSelfOnboardSystemSettings(result, settings)

@@ -682,7 +682,9 @@ func (s *FrontendServer) serveBundleIndex(c *gin.Context, bundle *uiBundle) {
 		return
 	}
 
-	// Cache miss - fetch settings and render
+	// Cache miss - fetch settings and render. The generation is read first so
+	// a render from settings older than a concurrent save is never cached.
+	version := bundle.cache.Version()
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
 
@@ -703,13 +705,14 @@ func (s *FrontendServer) serveBundleIndex(c *gin.Context, bundle *uiBundle) {
 	}
 
 	rendered := s.injectSettingsInto(bundle.baseHTML, settingsJSON)
-	bundle.cache.Set(rendered, settingsJSON)
+	stored := bundle.cache.SetIfVersion(rendered, settingsJSON, version)
 
 	// Replace nonce placeholder with actual nonce before serving
 	content := replaceNoncePlaceholder(rendered, nonce)
 
-	cached = bundle.cache.Get()
-	if cached != nil {
+	// Only an ETag of this very render: when it was not stored, the cache may
+	// already hold a newer render whose ETag would not describe this body.
+	if cached = bundle.cache.Get(); stored && cached != nil {
 		c.Header("ETag", cached.ETag)
 	}
 	c.Header("Cache-Control", "no-cache")

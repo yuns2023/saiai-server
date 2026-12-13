@@ -227,6 +227,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		StatusAvailabilityEnabled:            settings.StatusAvailabilityEnabled,
 		CommunityURL:                         settings.CommunityURL,
 		KeyResaleEnabled:                     settings.KeyResaleEnabled,
+		AnalyticsGAMeasurementID:             settings.AnalyticsGAMeasurementID,
+		AnalyticsCFBeaconToken:               settings.AnalyticsCFBeaconToken,
 	})
 }
 
@@ -371,6 +373,10 @@ type UpdateSettingsRequest struct {
 	CommunityURL *string `json:"community_url"`
 	// Per-key resale price switch; nil = keep the stored value.
 	KeyResaleEnabled *bool `json:"key_resale_enabled"`
+	// Visitor analytics on the AOG user UI ("" clears = off); nil = keep the
+	// stored value (older clients and scripts PUT the object without them).
+	AnalyticsGAMeasurementID *string `json:"analytics_ga_measurement_id"`
+	AnalyticsCFBeaconToken   *string `json:"analytics_cf_beacon_token"`
 }
 
 // UpdateSettings 更新系统设置
@@ -791,6 +797,24 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 		communityURL = normalized
 	}
+	analyticsGAMeasurementID := previousSettings.AnalyticsGAMeasurementID
+	if req.AnalyticsGAMeasurementID != nil {
+		normalized, err := service.NormalizeAnalyticsGAMeasurementID(*req.AnalyticsGAMeasurementID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		analyticsGAMeasurementID = normalized
+	}
+	analyticsCFBeaconToken := previousSettings.AnalyticsCFBeaconToken
+	if req.AnalyticsCFBeaconToken != nil {
+		normalized, err := service.NormalizeAnalyticsCFBeaconToken(*req.AnalyticsCFBeaconToken)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		analyticsCFBeaconToken = normalized
+	}
 
 	settings := &service.SystemSettings{
 		RegistrationEnabled:              req.RegistrationEnabled,
@@ -873,6 +897,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		StatusAvailabilityEnabledWrite: req.StatusAvailabilityEnabled != nil,
 		CommunityURL:                   communityURL,
 		CommunityURLWrite:              req.CommunityURL != nil,
+		AnalyticsGAMeasurementID:       analyticsGAMeasurementID,
+		AnalyticsGAMeasurementIDWrite:  req.AnalyticsGAMeasurementID != nil,
+		AnalyticsCFBeaconToken:         analyticsCFBeaconToken,
+		AnalyticsCFBeaconTokenWrite:    req.AnalyticsCFBeaconToken != nil,
 		KeyResaleEnabled:               keyResaleEnabled,
 		KeyResaleEnabledWrite:          req.KeyResaleEnabled != nil,
 		OpsMonitoringEnabled: func() bool {
@@ -1029,6 +1057,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		StatusAvailabilityEnabled:            updatedSettings.StatusAvailabilityEnabled,
 		CommunityURL:                         updatedSettings.CommunityURL,
 		KeyResaleEnabled:                     updatedSettings.KeyResaleEnabled,
+		AnalyticsGAMeasurementID:             updatedSettings.AnalyticsGAMeasurementID,
+		AnalyticsCFBeaconToken:               updatedSettings.AnalyticsCFBeaconToken,
 	})
 }
 
@@ -1170,6 +1200,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.CommunityURL != after.CommunityURL {
 		changed = append(changed, "community_url")
+	}
+	if before.AnalyticsGAMeasurementID != after.AnalyticsGAMeasurementID {
+		changed = append(changed, "analytics_ga_measurement_id")
+	}
+	if before.AnalyticsCFBeaconToken != after.AnalyticsCFBeaconToken {
+		changed = append(changed, "analytics_cf_beacon_token")
 	}
 	if before.KeyResaleEnabled != after.KeyResaleEnabled {
 		changed = append(changed, "key_resale_enabled")
