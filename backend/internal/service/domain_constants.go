@@ -348,6 +348,11 @@ const (
 	// Community link (Telegram group) shown on ccyou where a buyer gets stuck
 	// (see community_url.go). Default "" = shown nowhere.
 	SettingKeyCommunityURL = "community_url"
+
+	// Visitor analytics on the AOG user UI (see site_analytics.go). Default
+	// "" = off; both may be on at once.
+	SettingKeyAnalyticsGAMeasurementID = "analytics_ga_measurement_id" // Google Analytics 4 measurement ID (G-...)
+	SettingKeyAnalyticsCFBeaconToken   = "analytics_cf_beacon_token"   // Cloudflare Web Analytics beacon token (32 hex)
 )
 
 // AdminAPIKeyPrefix is the prefix for admin API keys (distinct from user "sk-" keys).

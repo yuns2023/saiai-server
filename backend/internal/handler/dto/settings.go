@@ -133,6 +133,9 @@ type SystemSettings struct {
 	CommunityURL string `json:"community_url"`
 	// Per-key resale price toggle (default off).
 	KeyResaleEnabled bool `json:"key_resale_enabled"`
+	// Visitor analytics on the AOG user UI ("" = off).
+	AnalyticsGAMeasurementID string `json:"analytics_ga_measurement_id"`
+	AnalyticsCFBeaconToken   string `json:"analytics_cf_beacon_token"`
 }
 
 type DefaultSubscriptionSetting struct {
@@ -176,6 +179,8 @@ type PublicSettings struct {
 	StatusAvailabilityEnabled        bool             `json:"status_availability_enabled"`
 	CommunityURL                     string           `json:"community_url"`
 	KeyResaleEnabled                 bool             `json:"key_resale_enabled"`
+	AnalyticsGAMeasurementID         string           `json:"analytics_ga_measurement_id"`
+	AnalyticsCFBeaconToken           string           `json:"analytics_cf_beacon_token"`
 	Version                          string           `json:"version"`
 }
 

@@ -191,6 +191,10 @@ export interface PublicSettings {
   community_url?: string
   /** New keys may be created for resale (absent on older servers = off). Existing resale keys keep working when off. */
   key_resale_enabled?: boolean
+  /** Google Analytics 4 measurement ID (G-…); '' or absent = off. Checked again before use (lib/analytics). */
+  analytics_ga_measurement_id?: string
+  /** Cloudflare Web Analytics beacon token (32 hex); '' or absent = off. Checked again before use. */
+  analytics_cf_beacon_token?: string
   version: string
 }
 

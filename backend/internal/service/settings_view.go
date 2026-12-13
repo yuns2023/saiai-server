@@ -148,6 +148,15 @@ type SystemSettings struct {
 	// CommunityURLWrite (transient): UpdateSettings writes the link only when
 	// the save carried it (same reason as StatusPageEnabledWrite).
 	CommunityURLWrite bool `json:"-"`
+	// Visitor analytics on the AOG user UI ("" = off; see site_analytics.go).
+	AnalyticsGAMeasurementID string
+	// AnalyticsGAMeasurementIDWrite (transient): UpdateSettings writes the ID
+	// only when the save carried it (same reason as StatusPageEnabledWrite).
+	AnalyticsGAMeasurementIDWrite bool `json:"-"`
+	AnalyticsCFBeaconToken        string
+	// AnalyticsCFBeaconTokenWrite (transient): same as
+	// AnalyticsGAMeasurementIDWrite.
+	AnalyticsCFBeaconTokenWrite bool `json:"-"`
 	// Per-key resale price (default off; creating a resale key is refused
 	// while off, existing resale keys keep serving).
 	KeyResaleEnabled bool
@@ -200,8 +209,11 @@ type PublicSettings struct {
 	// section (/api/v1/status/availability).
 	StatusAvailabilityEnabled bool
 	CommunityURL              string
-	KeyResaleEnabled          bool
-	Version                   string
+	// Visitor analytics on the AOG user UI ("" = off; only valid values).
+	AnalyticsGAMeasurementID string
+	AnalyticsCFBeaconToken   string
+	KeyResaleEnabled         bool
+	Version                  string
 }
 
 // APIEndpoint is a trusted, administrator-configured public gateway entrypoint
