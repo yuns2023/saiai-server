@@ -62,20 +62,22 @@ func requireAnthropicError(t *testing.T, rec *httptest.ResponseRecorder, status 
 }
 
 // The group's model block, on Messages and count_tokens, from the handler
-// entry: same 403 permission_error, only the text follows the brand.
+// entry: permission_error, the text follows the brand, and branded sites
+// answer 400 (a per-request rejection, see userScopedRejectStatus).
 func TestModelNotAllowedFollowsBrandAtEntry(t *testing.T) {
 	branded := handlerTestBrand(t, "CCYou.dev", "aitp init")
 	for _, tc := range []struct {
-		brand service.ClientBrand
-		want  string
-	}{{service.ClientBrand{}, baselineHandlerModelNotAllowed}, {branded, branded.ModelNotAllowedMessage(entrypointModel)}} {
+		brand  service.ClientBrand
+		want   string
+		status int
+	}{{service.ClientBrand{}, baselineHandlerModelNotAllowed, http.StatusForbidden}, {branded, branded.ModelNotAllowedMessage(entrypointModel), http.StatusBadRequest}} {
 		group := anthropicGroup(entrypointGroupA, service.ClaudeEntrypointPolicyOff)
 		group.BlockedModelPatterns = []string{"claude-sonnet-*"}
 		h := newEntrypointHarness(t, map[int64]*service.Group{entrypointGroupA: group}, entrypointGroupA)
 		rec := h.serve(t, h.key(entrypointGroupA), entrypointT3CodeUA, entrypointBody("cli"), withBrand(tc.brand, h.user.ID))
-		requireAnthropicError(t, rec, http.StatusForbidden, "permission_error", tc.want)
+		requireAnthropicError(t, rec, tc.status, "permission_error", tc.want)
 		rec = h.serveCountTokens(t, h.key(entrypointGroupA), entrypointBody("cli"), withBrand(tc.brand, h.user.ID))
-		requireAnthropicError(t, rec, http.StatusForbidden, "permission_error", tc.want)
+		requireAnthropicError(t, rec, tc.status, "permission_error", tc.want)
 		require.Zero(t, h.lab.upstreamCalls())
 	}
 	requireNoHan(t, branded.ModelNotAllowedMessage(entrypointModel))
