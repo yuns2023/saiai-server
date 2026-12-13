@@ -66,7 +66,10 @@ export interface OwnedAccount {
   owner_paused?: boolean
   /** I asked for it to be taken down; an administrator removes it. Not revocable. */
   withdraw_requested?: boolean
-  /** The name I gave it when I submitted it (self-onboarding); null for past accounts or other sources. Absent from older servers. */
+  /**
+   * The name I gave it when I submitted it (self-onboarding); for an administrator owner without such an application,
+   * the admin account name (never for other owners). Null for past accounts or other sources. Absent from older servers.
+   */
   application_name?: string | null
   /** The upstream Claude login of this account; null for past accounts or when unknown. Absent from older servers. */
   upstream_email?: string | null

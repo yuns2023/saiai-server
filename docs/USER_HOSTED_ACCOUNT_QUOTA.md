@@ -154,7 +154,9 @@ repositories, and send `Cache-Control: no-store`.
   - `application_name`, `upstream_email`, `market_status` (current accounts
     only, always null on past ones; read in the same statement that decides
     the account is current): the name the owner gave in their own approved
-    self-onboard application, the upstream login e-mail
+    self-onboard application (only when the owner is an administrator
+    with no approved application of their own for the account: the admin
+    account name instead; never for other owners), the upstream login e-mail
     (`extra.email_address`), and the owner's sharing listing status
     (`listed` / `unlisted` / `revoked`, null = never configured). See
     [HOSTED_SHARING_MARKET.md](HOSTED_SHARING_MARKET.md#api).

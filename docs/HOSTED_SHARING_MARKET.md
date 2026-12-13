@@ -812,7 +812,8 @@ price, account or owner is returned, and the rank is not a dispatch order.
 
 The owned-accounts list (`GET /api/v1/hosted/owned-accounts`) labels
 current accounts with `application_name` (the owner's own approved
-application), `upstream_email` (`extra.email_address`) and `market_status`
+application; for an administrator owner without one, the admin account
+name — never for other owners), `upstream_email` (`extra.email_address`) and `market_status`
 (the owner's listing status; null = never configured) — always null on past
 accounts — and gives every card `last_24h.owner_earning` /
 `last_7d.owner_earning`: the owner's accrue + reverse ledger entries of the

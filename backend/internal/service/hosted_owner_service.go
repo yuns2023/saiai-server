@@ -78,7 +78,8 @@ type HostedOwnerUsageTotals struct {
 }
 
 // OwnedHostedAccount is the owner-facing allowlist view of one account. It
-// deliberately excludes the admin name, notes, credentials, Extra, proxy,
+// deliberately excludes the admin name (except as an admin owner's fallback
+// title, see ApplicationName), notes, credentials, Extra, proxy,
 // groups and scheduling configuration (admin names can embed seller emails).
 type OwnedHostedAccount struct {
 	AccountID   int64  `json:"account_id"`
@@ -86,7 +87,8 @@ type OwnedHostedAccount struct {
 	DisplayName string `json:"display_name"`
 	// ApplicationName / UpstreamEmail / MarketStatus label a current account
 	// for its owner (always null for past accounts): the name the owner gave
-	// in their own approved self-onboard application, the upstream login
+	// in their own approved self-onboard application (for an admin owner
+	// without one: the admin account name, never for others), the upstream login
 	// e-mail, and the status of the owner's sharing listing
 	// (listed | unlisted | revoked; null = never configured). They come from
 	// the same statement that decides the account is current.

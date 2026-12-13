@@ -238,11 +238,11 @@
             />
           </template>
           <template #cell-proxy="{ row }">
-            <div v-if="row.proxy" class="flex items-center gap-2">
-              <span class="text-sm text-gray-700 dark:text-gray-300">{{ row.proxy.name }}</span>
-              <span v-if="row.proxy.country_code" class="text-xs text-gray-500 dark:text-gray-400">
-                ({{ row.proxy.country_code }})
-              </span>
+            <div v-if="row.proxy" class="min-w-0" :title="proxyAddress(row.proxy)" data-testid="account-proxy-cell">
+              <div class="truncate font-mono text-sm text-gray-700 dark:text-gray-300" data-testid="account-proxy-address">{{ proxyAddress(row.proxy) }}</div>
+              <div class="truncate text-xs text-gray-500 dark:text-gray-400">
+                {{ row.proxy.name }}<template v-if="row.proxy.country_code"> ({{ row.proxy.country_code }})</template>
+              </div>
             </div>
             <span v-else class="text-sm text-gray-400 dark:text-dark-500">-</span>
           </template>
@@ -370,6 +370,7 @@ import { buildOpenAIUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import type { AccountOwnerResult } from '@/api/admin/accounts'
 import type { AdminMarketListingView } from '@/api/admin/market'
+import { proxyAddress } from '@/utils/proxyAddress'
 import type { Account, AccountPlatform, AccountType, Proxy as AccountProxy, AdminGroup, WindowStats } from '@/types'
 
 const { t } = useI18n()
