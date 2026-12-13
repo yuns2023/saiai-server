@@ -131,7 +131,9 @@ describe('initAnalytics', () => {
     expect(first[0]).toEqual(['set', { page_location: `${origin}/reset-password`, page_referrer: '' }])
     expect(first[1][0]).toBe('js')
     expect(first[1][1]).toBeInstanceOf(Date)
-    expect(first[2]).toEqual(['config', GA, { send_page_view: false, page_location: `${origin}/reset-password`, page_referrer: '' }])
+    // The address lives in the global `set` (updated per navigation), never in the target config, which would
+    // outrank later `set` calls for automatic events.
+    expect(first[2]).toEqual(['config', GA, { send_page_view: false }])
     // The page already shown when analytics started is counted once.
     expect(first[3]).toEqual(['event', 'page_view', { page_location: `${origin}/reset-password`, page_path: '/reset-password', page_title: 'T', page_referrer: '' }])
     expect(first).toHaveLength(4)

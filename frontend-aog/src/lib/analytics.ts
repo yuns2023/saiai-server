@@ -13,8 +13,11 @@
  *     navigation twice next to ours;
  *   - "Form interactions" sends form_start / form_submit with form_destination = the form's action, which for our
  *     forms (no action attribute) is the full address including query and fragment.
- * Both MUST be switched off in GA (Admin → Data streams → Enhanced measurement). Leave "User-provided data
- * collection" off too. Nothing in gtag's page API can switch these off from here.
+ * Other enhanced-measurement events carry their own URL fields the same way (outbound click link_url, e.g. a payment
+ * or block-explorer link; file download URL; site search terms). So the operator switches the whole "Enhanced
+ * measurement" master switch off in GA (Admin → Data streams) and leaves "User-provided data collection" off; the
+ * admin settings hint says so. Our own page views do not depend on it. Nothing in gtag's page API can switch these
+ * off from here.
  *
  * Cloudflare Web Analytics: the beacon (beacon.min.js, js version 2026.10.1) removes query, fragment and user info
  * from the location and referrer it reports (observed), for the first load and for client-side navigations
@@ -131,7 +134,10 @@ function loadGtag(router: Router, id: string): void {
   const initial = current === START_LOCATION ? router.resolve(window.location.pathname) : current
   setLocation(locationOf(initial))
   gtag('js', new Date())
-  gtag('config', id, { send_page_view: false, page_location: locationOf(initial), page_referrer: '' })
+  // No page_location in the target config: config parameters outrank `set`, so automatic events would keep the
+  // first page's address after client-side navigations. The global `set` above (updated before every
+  // navigation) carries the sanitized address instead.
+  gtag('config', id, { send_page_view: false })
 
   const pageView = (route: RouteForAnalytics) => {
     const location = locationOf(route)

@@ -6150,7 +6150,7 @@ export default {
         docUrlHint: '文档网站的链接。留空则隐藏文档链接。',
         docUrlPlaceholder: 'https://docs.example.com',
         analyticsGaId: 'Google Analytics 衡量 ID',
-        analyticsGaIdHint: '形如 G-XXXXXXX，在 analytics.google.com → 管理 → 数据流 中查看；留空关闭。只统计用户页面，不统计管理后台。',
+        analyticsGaIdHint: '形如 G-XXXXXXX，在 analytics.google.com → 管理 → 数据流 中查看；留空关闭。只统计用户页面，不统计管理后台。填之前务必在该数据流里关闭「增强型衡量」总开关，并保持「用户提供的数据收集」关闭：它们会直接读取浏览器地址栏和外链，可能把重置密码、邀请码、支付链接等内容发给谷歌。页面浏览量由本站自行上报（已去掉网址参数），关闭后照常统计。',
         analyticsGaIdInvalid: 'Google Analytics 衡量 ID 格式不对：应为 G- 加 4–20 位字母或数字（或留空）。',
         analyticsCfToken: 'Cloudflare Web Analytics 令牌',
         analyticsCfTokenHint: 'Cloudflare 控制台 → Web Analytics → 添加站点 → 手动安装 JS 片段里 token 的值（32 位）；留空关闭。',

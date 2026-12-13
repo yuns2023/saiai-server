@@ -5992,7 +5992,7 @@ export default {
         docUrlPlaceholder: 'https://docs.example.com',
         docUrlHint: 'Link to your documentation site. Leave empty to hide the documentation link.',
         analyticsGaId: 'Google Analytics measurement ID',
-        analyticsGaIdHint: 'Looks like G-XXXXXXX; find it at analytics.google.com → Admin → Data streams. Empty turns it off. Only the user pages are measured, never the admin console.',
+        analyticsGaIdHint: 'Looks like G-XXXXXXX; find it at analytics.google.com → Admin → Data streams. Empty turns it off. Only the user pages are measured, never the admin console. Before entering it, switch off the stream\'s "Enhanced measurement" master switch and keep "User-provided data collection" off: they read the address bar and outbound links directly and can send reset-password, invite or payment links to Google. Page views are reported by this site (address without query) and keep working with it off.',
         analyticsGaIdInvalid: 'Google Analytics measurement ID must be G- followed by 4–20 letters or digits (or empty).',
         analyticsCfToken: 'Cloudflare Web Analytics token',
         analyticsCfTokenHint: 'Cloudflare dashboard → Web Analytics → Add a site → the token value in the manual JS snippet (32 characters). Empty turns it off.',
