@@ -61,7 +61,7 @@ func TestHTTPUpstreamTLSVersionPools(t *testing.T) {
 				}
 			}()
 			var old *upstreamClientEntry
-			for i, version := range []string{"2.1.301", "2.1.302", "2.1.301", "2.1.302"} {
+			for i, version := range []string{"2.1.301", "2.1.302", "2.1.347", "2.1.301", "2.1.347", "2.1.302"} {
 				req, _ := http.NewRequest("GET", server.URL, nil)
 				req.Header.Set("User-Agent", "claude-cli/"+version+" (external, cli)")
 				resp, err := svc.DoWithTLS(req, "", 1, 1, true)
@@ -76,8 +76,8 @@ func TestHTTPUpstreamTLSVersionPools(t *testing.T) {
 						old = e
 					}
 				}
-				if i > 0 && len(svc.clients) != 2 {
-					t.Fatalf("expected two version pools, got %d", len(svc.clients))
+				if want := min(i+1, 3); len(svc.clients) != want {
+					t.Fatalf("after %d requests expected %d version pools, got %d", i+1, want, len(svc.clients))
 				}
 			}
 			found := false

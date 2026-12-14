@@ -186,7 +186,7 @@ func TestDefaultClientHelloMatchesClaude2300(t *testing.T) {
 }
 
 func TestDefaultClientHelloCompletesVerifiedHandshake(t *testing.T) {
-	for _, userAgent := range []string{"claude-cli/2.1.301", "claude-cli/2.1.302"} {
+	for _, userAgent := range []string{"claude-cli/2.1.301", "claude-cli/2.1.302", "claude-cli/2.1.347"} {
 		for _, tc := range []struct {
 			name    string
 			version uint16

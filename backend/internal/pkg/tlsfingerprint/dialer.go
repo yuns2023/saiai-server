@@ -26,7 +26,7 @@ type Profile struct {
 	Curves       []uint16
 	PointFormats []uint8
 	EnableGREASE bool
-	claude2302   bool
+	claudeHello  claudeHelloVariant
 }
 
 // Dialer creates TLS connections with custom fingerprints.
