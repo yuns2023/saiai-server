@@ -5963,6 +5963,7 @@ export default {
         inviteRewardThresholdHint: '被邀请人使用记录里的余额消费（订阅用量不算），0–1000。',
         inviteRewardCap: '每个邀请人每 30 天上限',
         inviteRewardCapHint: '滚动 30 天，1–1000。超过后这次注册双方都不发，以后也不补发。',
+        inviteRewardUnknown: '没有读到邀请奖励设置，刷新页面后再修改。',
         inviteRewardInvalid: '邀请奖励：奖励金额 0.01–100、消费门槛 0–1000（最多两位小数），上限 1–1000。',
         passwordReset: '忘记密码',
         passwordResetHint: '允许用户通过邮箱重置密码',

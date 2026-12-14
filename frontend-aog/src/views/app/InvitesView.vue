@@ -131,14 +131,24 @@ async function confirmRevoke(): Promise<void> {
   }
 }
 
-/** The reward rules, from the server's numbers; null when the block is missing (unknown) or rewards are off. */
+/**
+ * The reward rules, from the server's numbers; null when the block is missing (unknown) or rewards are off.
+ * The promise for new invites (rule) only while sign-up needs an invitation code: with open registration a
+ * code is ignored at sign-up, so a new sign-up is not linked to this user (openSignup says so instead). When
+ * that switch is unknown, neither is shown. The counts cover links made earlier and are shown either way.
+ */
 const reward = computed(() => {
   const r = data.value?.reward
   if (!r || !r.enabled) return null
   const p = { threshold: usdShort(r.threshold_usd), amount: usdShort(r.amount_usd), cap: r.inviter_cap, days: r.window_days }
-  // After a failed read the count on hand may be out of date: "—".
-  const used = failed.value || typeof r.slots_used !== 'number' ? '—' : r.slots_used
-  return { rule: t('invites.rewardRule', p), used: t('invites.rewardUsed', { ...p, n: used }) }
+  const codeRequired = app.settings?.invitation_code_enabled
+  // After a failed read the counts on hand may be out of date: "—".
+  const num = (v: unknown) => (failed.value || typeof v !== 'number' ? '—' : v)
+  return {
+    rule: codeRequired === true ? t('invites.rewardRule', p) : '',
+    openSignup: codeRequired === false,
+    used: t('invites.rewardUsed', { ...p, slots: num(r.slots_used), granted: num(r.granted_30d) })
+  }
 })
 
 /** One used code's reward line; '' when the server sent no state (unknown) or an unknown one. */
@@ -149,6 +159,8 @@ function rewardText(c: UserInviteCode): { cls: string; text: string } | null {
   switch (c.reward_status) {
     case 'pending':
       return { cls: 'text-ink-2', text: t('invites.reward_pending', p) }
+    case 'paused':
+      return { cls: 'text-ink-2', text: t('invites.reward_paused') }
     case 'granted':
       return { cls: 'text-ok', text: t('invites.reward_granted') }
     case 'capped':
@@ -175,7 +187,10 @@ function statusTag(c: UserInviteCode): { cls: string; text: string } {
       <div>
         <h1 id="invites-title" class="text-lg font-semibold tracking-tight">{{ t('invites.title') }}</h1>
         <p class="mt-1 text-sm text-ink-2">{{ t('invites.lead') }}</p>
-        <p v-if="reward" class="mt-1 text-sm" data-testid="invite-reward-rule">{{ reward.rule }}</p>
+        <p v-if="reward?.rule" class="mt-1 text-sm" data-testid="invite-reward-rule">
+          {{ reward.rule }} <span class="text-ink-2">{{ t('invites.rewardLogs') }}</span>
+        </p>
+        <p v-else-if="reward?.openSignup" class="mt-1 text-sm text-ink-2" data-testid="invite-reward-open-signup">{{ t('invites.rewardOpenSignup') }}</p>
       </div>
       <button type="button" class="btn btn-primary" :disabled="loading || busy || !data?.can_create" @click="create">
         <Icon name="plus" :size="16" />{{ t('invites.new') }}

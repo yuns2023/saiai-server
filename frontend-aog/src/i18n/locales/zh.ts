@@ -1338,9 +1338,12 @@ export default {
     revokeUnknown: '没有收到服务器的确认，邀请码可能已经作废。请看下面的列表。',
     notFound: '没有找到这个未使用的邀请码。',
     rewardRule: '好友累计用掉 {threshold} 后，你们各得 {amount}；每 {days} 天最多 {cap} 次。',
-    rewardUsed: '近 {days} 天已得奖励 {n} / {cap} 次',
+    rewardUsed: '近 {days} 天已得奖励 {granted} 次；名额已用 {slots} / {cap}',
+    rewardLogs: '按结算时仍保留的用量记录计算；记录缺失或过期可能推迟发放，也可能不发。',
+    rewardOpenSignup: '现在注册不需要邀请码，新注册的人不会关联到你，也没有邀请奖励。',
     reward_pending: '对方用满 {threshold} 后发奖励',
     reward_granted: '奖励已发给你们双方',
+    reward_paused: '奖励暂停中；恢复后这次注册仍会计入',
     reward_capped: '超过每 {days} 天上限，这次你们双方都没有奖励',
     reward_inviter_inactive: '好友已得奖励；你的账户当时不可用，没有发给你',
     reward_not_applicable: '这次注册不参与奖励'

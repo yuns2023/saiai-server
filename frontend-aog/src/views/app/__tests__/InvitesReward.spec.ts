@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
-import type { InviteRewardInfo, UserInviteOverview } from '@/types'
+import type { InviteRewardInfo, PublicSettings, UserInviteOverview } from '@/types'
 
 const api = vi.hoisted(() => ({ overview: vi.fn(), create: vi.fn(), revoke: vi.fn() }))
 vi.mock('@/api', async (importOriginal) => {
@@ -11,6 +11,7 @@ vi.mock('@/api', async (importOriginal) => {
 })
 
 import InvitesView from '../InvitesView.vue'
+import { useAppStore } from '@/stores/app'
 
 const reward: InviteRewardInfo = {
   enabled: true,
@@ -18,8 +19,9 @@ const reward: InviteRewardInfo = {
   threshold_usd: 0.5,
   inviter_cap: 10,
   window_days: 30,
-  slots_used: 3,
-  granted_total: 5,
+  slots_used: 10,
+  granted_30d: 9,
+  granted_total: 12,
   mine: 'none'
 }
 
@@ -56,9 +58,10 @@ const base: UserInviteOverview = {
   reward
 }
 
-async function mountView(over: Partial<UserInviteOverview>, locale: 'zh' | 'en' = 'zh', replace = false) {
+async function mountView(over: Partial<UserInviteOverview>, locale: 'zh' | 'en' = 'zh', replace = false, settings: Partial<PublicSettings> = { invitation_code_enabled: true }) {
   api.overview.mockResolvedValue(replace ? over : { ...base, ...over })
   setActivePinia(createPinia())
+  useAppStore().settings = settings as PublicSettings
   i18n.global.locale.value = locale
   const w = mount(InvitesView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: true } } })
   await flushPromises()
@@ -70,13 +73,37 @@ describe('InvitesView invite reward', () => {
 
   it('states the rule with the server values and the count in the window', async () => {
     const w = await mountView({})
-    expect(w.find('[data-testid=invite-reward-rule]').text()).toBe('好友累计用掉 $0.5 后，你们各得 $1；每 30 天最多 10 次。')
-    expect(w.find('[data-testid=invite-reward-used]').text()).toBe('近 30 天已得奖励 3 / 10 次')
+    expect(w.find('[data-testid=invite-reward-rule]').text()).toBe(
+      '好友累计用掉 $0.5 后，你们各得 $1；每 30 天最多 10 次。 按结算时仍保留的用量记录计算；记录缺失或过期可能推迟发放，也可能不发。'
+    )
+    // Received (9) and slots used (10, an inactive-inviter settlement included) are different numbers.
+    expect(w.find('[data-testid=invite-reward-used]').text()).toBe('近 30 天已得奖励 9 次；名额已用 10 / 10')
   })
 
   it('uses whatever the server sends', async () => {
     const w = await mountView({ reward: { ...reward, amount_usd: 2.5, threshold_usd: 1, inviter_cap: 3 } }, 'en')
-    expect(w.find('[data-testid=invite-reward-rule]').text()).toBe('When a friend you invited has used $1, you both get $2.5. Up to 3 times every 30 days.')
+    expect(w.find('[data-testid=invite-reward-rule]').text()).toContain('When a friend you invited has used $1, you both get $2.5. Up to 3 times every 30 days.')
+    expect(w.find('[data-testid=invite-reward-rule]').text()).toContain('missing or expired records can delay it or mean it is never paid')
+  })
+
+  it('open registration (production today): no promise for new invites, a plain note instead; existing links keep their states', async () => {
+    const w = await mountView({}, 'zh', false, { invitation_code_enabled: false })
+    expect(w.find('[data-testid=invite-reward-rule]').exists()).toBe(false)
+    expect(w.text()).not.toContain('你们各得')
+    expect(w.find('[data-testid=invite-reward-open-signup]').text()).toBe('现在注册不需要邀请码，新注册的人不会关联到你，也没有邀请奖励。')
+    expect(w.findAll('[data-testid=invite-reward-status]')).toHaveLength(5)
+    expect(w.find('[data-testid=invite-reward-used]').exists()).toBe(true)
+  })
+
+  it('registration switch unknown: neither the promise nor the note', async () => {
+    const w = await mountView({}, 'zh', false, {})
+    expect(w.find('[data-testid=invite-reward-rule]').exists()).toBe(false)
+    expect(w.find('[data-testid=invite-reward-open-signup]').exists()).toBe(false)
+  })
+
+  it('paused (switch off, still counts) is not "never"', async () => {
+    const w = await mountView({ reward: { ...reward, enabled: false }, codes: [used('c1', 'paused'), used('c2', 'not_applicable')] })
+    expect(w.findAll('[data-testid=invite-reward-status]').map((n) => n.text())).toEqual(['奖励暂停中；恢复后这次注册仍会计入', '这次注册不参与奖励'])
   })
 
   it('labels each used code; a code without a state shows nothing', async () => {
@@ -113,6 +140,6 @@ describe('InvitesView invite reward', () => {
     api.create.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })
     await w.findAll('button').find((b) => b.text().includes('生成邀请码'))!.trigger('click')
     await flushPromises()
-    expect(w.find('[data-testid=invite-reward-used]').text()).toBe('近 30 天已得奖励 — / 10 次')
+    expect(w.find('[data-testid=invite-reward-used]').text()).toBe('近 30 天已得奖励 — 次；名额已用 — / 10')
   })
 })

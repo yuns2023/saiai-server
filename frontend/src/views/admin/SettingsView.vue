@@ -457,16 +457,19 @@
                     {{ t('admin.settings.registration.inviteRewardHint') }}
                   </p>
                 </div>
-                <Toggle v-model="form.invite_reward_enabled" />
+                <Toggle v-if="inviteRewardKnown" v-model="form.invite_reward_enabled" />
               </div>
-              <p class="mt-2 text-xs text-gray-500 dark:text-gray-400" data-testid="invite-reward-since">
+              <p v-if="!inviteRewardKnown" class="mt-2 text-xs text-amber-600 dark:text-amber-400" data-testid="invite-reward-unknown">
+                {{ t('admin.settings.registration.inviteRewardUnknown') }}
+              </p>
+              <p v-else class="mt-2 text-xs text-gray-500 dark:text-gray-400" data-testid="invite-reward-since">
                 {{
                   form.invite_reward_since
                     ? t('admin.settings.registration.inviteRewardSince', { time: formatDateTime(form.invite_reward_since) })
                     : t('admin.settings.registration.inviteRewardSinceNone')
                 }}
               </p>
-              <div v-if="form.invite_reward_enabled" class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div v-if="inviteRewardKnown && form.invite_reward_enabled" class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
                   <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
                     {{ t('admin.settings.registration.inviteRewardAmount') }}
@@ -2284,10 +2287,23 @@ const INVITE_REWARD_KEYS = ['invite_reward_enabled', 'invite_reward_amount_usd',
 type InviteRewardKey = (typeof INVITE_REWARD_KEYS)[number]
 // The values as last returned by the server; a save sends only the ones edited here.
 const inviteRewardLastRead: Partial<Pick<SettingsForm, InviteRewardKey>> = {}
-function rememberInviteReward() {
+/**
+ * The server answered every invite reward key (start included). A missing key is unknown, never the form's
+ * default: the block then shows nothing editable and a save sends no reward key.
+ */
+const inviteRewardKnown = ref(false)
+function rememberInviteReward(from: object | null) {
+  const answer = (from ?? {}) as Record<string, unknown>
+  inviteRewardKnown.value =
+    typeof answer.invite_reward_enabled === 'boolean' &&
+    typeof answer.invite_reward_amount_usd === 'number' &&
+    typeof answer.invite_reward_threshold_usd === 'number' &&
+    typeof answer.invite_reward_inviter_monthly_cap === 'number' &&
+    'invite_reward_since' in answer
   for (const key of INVITE_REWARD_KEYS) (inviteRewardLastRead as Record<string, unknown>)[key] = form[key]
 }
 function inviteRewardChanges(): Partial<Pick<SettingsForm, InviteRewardKey>> {
+  if (!inviteRewardKnown.value) return {}
   const out: Record<string, unknown> = {}
   for (const key of INVITE_REWARD_KEYS) if (form[key] !== inviteRewardLastRead[key]) out[key] = form[key]
   return out as Partial<Pick<SettingsForm, InviteRewardKey>>
@@ -2312,7 +2328,7 @@ rememberStatusPage()
 rememberCommunityUrl()
 rememberAnalytics()
 rememberKeyResale()
-rememberInviteReward()
+rememberInviteReward(null)
 
 /** Each market number: label and whether the server would accept it (0 is a value: cut rate and freeze days may be 0). */
 function marketFieldChecks(): Array<{ key: MarketNumberKey; label: string; ok: boolean }> {
@@ -2580,7 +2596,7 @@ async function loadSettings() {
     rememberCommunityUrl()
     rememberAnalytics()
     rememberKeyResale()
-    rememberInviteReward()
+    rememberInviteReward(settings)
     settingsLoaded.value = true
     form.smtp_password = ''
     form.turnstile_secret_key = ''
@@ -2881,7 +2897,7 @@ async function saveSettings() {
     rememberCommunityUrl()
     rememberAnalytics()
     rememberKeyResale()
-    rememberInviteReward()
+    rememberInviteReward(updated)
     form.smtp_password = ''
     form.turnstile_secret_key = ''
     form.linuxdo_connect_client_secret = ''

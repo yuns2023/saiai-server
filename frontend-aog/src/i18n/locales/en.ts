@@ -1340,9 +1340,12 @@ const en: typeof zh = {
     revokeUnknown: 'No confirmation from the server; the code may have been revoked. Check the list below.',
     notFound: 'No unused invitation code with this value was found.',
     rewardRule: 'When a friend you invited has used {threshold}, you both get {amount}. Up to {cap} times every {days} days.',
-    rewardUsed: 'Rewards in the last {days} days: {n} / {cap}',
+    rewardUsed: 'Last {days} days: {granted} rewards received; {slots} / {cap} of the limit used',
+    rewardLogs: 'Counted from the usage records still kept when the reward is settled; missing or expired records can delay it or mean it is never paid.',
+    rewardOpenSignup: 'Sign-up does not need a code right now, so new sign-ups are not linked to you and earn no invite reward.',
     reward_pending: 'Reward once they have used {threshold}',
     reward_granted: 'Reward paid to you both',
+    reward_paused: 'Rewards are paused; this sign-up still counts when they resume',
     reward_capped: 'Over the {days}-day limit: no reward for either of you',
     reward_inviter_inactive: 'Your friend got the reward; your account was not active, so you did not',
     reward_not_applicable: 'No reward for this sign-up'

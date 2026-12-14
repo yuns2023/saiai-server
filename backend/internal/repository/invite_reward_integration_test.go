@@ -412,8 +412,11 @@ func TestInviteReward_SinceStampedOnceByTheDatabase(t *testing.T) {
 
 	// Two admins turn it on at the same time (bulk saves of every invite field).
 	before := time.Now().UTC().Add(-time.Second)
+	// Each writer reads the start right after its own save committed: every
+	// one must already see the same value (a later save never replaces it).
 	var wg sync.WaitGroup
 	errs := make([]error, 4)
+	seen := make([]string, 4)
 	start := make(chan struct{})
 	for i := range errs {
 		wg.Add(1)
@@ -426,6 +429,9 @@ func TestInviteReward_SinceStampedOnceByTheDatabase(t *testing.T) {
 				service.SettingKeyInviteRewardThresholdUSD:      "0.5",
 				service.SettingKeyInviteRewardInviterMonthlyCap: "10",
 			})
+			if errs[i] == nil {
+				errs[i] = integrationDB.QueryRowContext(context.Background(), `SELECT value FROM settings WHERE key = 'invite_reward_since'`).Scan(&seen[i])
+			}
 		}(i)
 	}
 	close(start)
@@ -434,6 +440,9 @@ func TestInviteReward_SinceStampedOnceByTheDatabase(t *testing.T) {
 		require.NoError(t, err)
 	}
 	first := e.since()
+	for i, v := range seen {
+		require.Equal(t, first, v, "writer %d saw a different start right after its save", i)
+	}
 	parsed, err := time.Parse(time.RFC3339Nano, first)
 	require.NoError(t, err)
 	require.True(t, parsed.After(before), "stamped now, in UTC: %s", first)
@@ -445,6 +454,25 @@ func TestInviteReward_SinceStampedOnceByTheDatabase(t *testing.T) {
 		e.setSettings(map[string]string{service.SettingKeyInviteRewardEnabled: v, service.SettingKeyInviteRewardInviterMonthlyCap: "5"})
 		require.Equal(t, first, e.since())
 	}
+	// Switch on but the start missing (row removed by hand): nothing is paid.
+	inviter := e.user(0, 0, time.Time{})
+	invitee := e.user(0, inviter, time.Time{})
+	e.spend(invitee, 1, 0)
+	_, err = integrationDB.ExecContext(e.ctx, `DELETE FROM settings WHERE key = 'invite_reward_since'`)
+	require.NoError(t, err)
+	res, err := e.svc.Settle(e.ctx, invitee)
+	require.NoError(t, err)
+	require.False(t, res.Settled)
+	require.Equal(t, "disabled", res.Skip)
+	_, err = e.svc.RunPass(e.ctx)
+	require.NoError(t, err)
+	_, _, _, ok := e.reward(invitee)
+	require.False(t, ok)
+	require.Equal(t, "0.00", e.balance(invitee))
+	require.Equal(t, "0.00", e.balance(inviter))
+	_, err = integrationDB.ExecContext(e.ctx, `INSERT INTO settings (key, value) VALUES ('invite_reward_since', $1)`, first)
+	require.NoError(t, err)
+
 	// The admin settings view reads the stamped start.
 	settingSvc := service.NewSettingService(NewSettingRepository(integrationEntClient), &config.Config{})
 	all, err := settingSvc.GetAllSettings(e.ctx)
@@ -456,9 +484,10 @@ func TestInviteReward_SinceStampedOnceByTheDatabase(t *testing.T) {
 func TestInviteReward_SwitchOffPauses(t *testing.T) {
 	e := newInviteRewardEnv(t)
 	inviter := e.user(0, 0, time.Time{})
+	// Switched off first; the invitee signs up and spends while it is off.
+	e.setSettings(map[string]string{service.SettingKeyInviteRewardEnabled: "false"})
 	a := e.user(0, inviter, time.Time{})
 	e.spend(a, 0.5, 0)
-	e.setSettings(map[string]string{service.SettingKeyInviteRewardEnabled: "false"})
 	res, err := e.svc.Settle(e.ctx, a)
 	require.NoError(t, err)
 	require.Equal(t, "disabled", res.Skip)
@@ -467,7 +496,7 @@ func TestInviteReward_SwitchOffPauses(t *testing.T) {
 	require.Zero(t, n)
 	out, err := e.svc.Overview(e.ctx, a, nil)
 	require.NoError(t, err)
-	require.Equal(t, service.InviteRewardViewNone, out.Mine, "off: not pending")
+	require.Equal(t, service.InviteRewardViewPaused, out.Mine, "off: paused, not pending and not never")
 
 	// On again: people who signed up while it was off are counted.
 	e.setSettings(map[string]string{service.SettingKeyInviteRewardEnabled: "true"})
@@ -484,6 +513,7 @@ func TestInviteReward_SwitchOffPauses(t *testing.T) {
 }
 
 func TestInviteReward_TableConstraints(t *testing.T) {
+	e := newInviteRewardEnv(t)
 	ctx := context.Background()
 	insert := func(status string, inviteeAmount, inviterAmount float64, invitee, inviter int64) error {
 		_, err := integrationDB.ExecContext(ctx, `INSERT INTO invite_rewards (invitee_user_id, inviter_user_id, threshold_usd, reward_usd, inviter_cap,
@@ -491,15 +521,67 @@ func TestInviteReward_TableConstraints(t *testing.T) {
 			VALUES ($1, $2, 0.5, 1, 10, $3, $4, $5, 0.5, NOW())`, invitee, inviter, inviteeAmount, inviterAmount, status)
 		return err
 	}
-	base := int64(900_000_000)
-	t.Cleanup(func() {
-		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM invite_rewards WHERE invitee_user_id BETWEEN $1 AND $2`, base, base+100)
-	})
-	require.Error(t, insert("capped", 1, 0, base+1, base+50), "capped pays nobody")
-	require.Error(t, insert("inviter_inactive", 1, 1, base+2, base+50), "an inactive inviter gets nothing")
-	require.Error(t, insert("granted", 1, 0, base+3, base+50))
-	require.Error(t, insert("granted", 1, 1, base+4, base+4), "not oneself")
-	require.Error(t, insert("other", 0, 0, base+5, base+50))
-	require.NoError(t, insert("granted", 1, 1, base+6, base+50))
-	require.Error(t, insert("granted", 1, 1, base+6, base+50), "one row per invitee")
+	inviter := e.user(0, 0, time.Time{})
+	invitee := e.user(0, inviter, time.Time{})
+	var missing int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) + 1000000 FROM users`).Scan(&missing))
+	require.Error(t, insert("capped", 1, 0, invitee, inviter), "capped pays nobody")
+	require.Error(t, insert("inviter_inactive", 1, 1, invitee, inviter), "an inactive inviter gets nothing")
+	require.Error(t, insert("granted", 1, 0, invitee, inviter))
+	require.Error(t, insert("granted", 1, 1, invitee, invitee), "not oneself")
+	require.Error(t, insert("other", 0, 0, invitee, inviter))
+	require.Error(t, insert("granted", 1, 1, missing, inviter), "the invitee must be a users row")
+	require.NoError(t, insert("inviter_inactive", 1, 0, invitee, missing), "the inviter need not exist")
+	require.Error(t, insert("granted", 1, 1, invitee, inviter), "one row per invitee")
+}
+
+// failingRedeemRepo fails the history write of one user (once), inside the
+// settlement transaction.
+type failingRedeemRepo struct {
+	service.RedeemCodeRepository
+	failFor int64
+	failed  bool
+}
+
+func (r *failingRedeemRepo) Create(ctx context.Context, code *service.RedeemCode) error {
+	if !r.failed && code.UsedBy != nil && *code.UsedBy == r.failFor {
+		r.failed = true
+		return fmt.Errorf("injected history failure")
+	}
+	return r.RedeemCodeRepository.Create(ctx, code)
+}
+
+func TestInviteReward_SecondLedgerWriteFailureRollsEverythingBack(t *testing.T) {
+	e := newInviteRewardEnv(t)
+	inviter := e.user(0.25, 0, time.Time{})
+	invitee := e.user(-1.20, inviter, time.Time{})
+	e.spend(invitee, 0.5, 0)
+
+	redeem := &failingRedeemRepo{RedeemCodeRepository: NewRedeemCodeRepository(integrationEntClient), failFor: inviter}
+	svc := service.NewInviteRewardService(integrationDB, integrationEntClient, e.repo,
+		NewUserRepository(integrationEntClient, integrationDB), redeem, nil, nil)
+
+	// The invitee is credited first; the inviter's history row (the second
+	// party) fails: nothing of the settlement may remain.
+	_, err := svc.Settle(e.ctx, invitee)
+	require.Error(t, err)
+	require.True(t, redeem.failed)
+	_, _, _, ok := e.reward(invitee)
+	require.False(t, ok, "no reward row")
+	require.Equal(t, "-1.20", e.balance(invitee))
+	require.Equal(t, "0.25", e.balance(inviter))
+	require.Empty(t, e.ledger(invitee))
+	require.Empty(t, e.ledger(inviter))
+
+	// A retry settles it completely, once.
+	res, err := svc.Settle(e.ctx, invitee)
+	require.NoError(t, err)
+	require.True(t, res.Settled)
+	status, _, _, ok := e.reward(invitee)
+	require.True(t, ok)
+	require.Equal(t, service.InviteRewardStatusGranted, status)
+	require.Equal(t, "-0.20", e.balance(invitee))
+	require.Equal(t, "1.25", e.balance(inviter))
+	require.Len(t, e.ledger(invitee), 1)
+	require.Len(t, e.ledger(inviter), 1)
 }

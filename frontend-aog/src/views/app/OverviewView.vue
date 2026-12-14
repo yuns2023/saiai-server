@@ -126,9 +126,14 @@ const inviteLine = computed(() => {
  */
 const rewardLine = computed(() => {
   const r = invites.value?.reward
-  if (!app.settings?.invite_reward_enabled || !r?.enabled || r.mine !== 'pending') return null
+  // The answer's own block decides; only a public switch known to be off hides it.
+  if (app.settings?.invite_reward_enabled === false || !r?.enabled || r.mine !== 'pending') return null
   const text = t('overview.inviteRewardPending', { threshold: usdShort(r.threshold_usd), amount: usdShort(r.amount_usd) })
-  const spent = typeof r.my_spent_usd === 'number' && Number.isFinite(r.my_spent_usd) ? t('overview.inviteRewardSpent', { spent: usdShort(r.my_spent_usd) }) : ''
+  // Rounded down: $0.499 used never reads as the $0.50 threshold.
+  const spent =
+    typeof r.my_spent_usd === 'number' && Number.isFinite(r.my_spent_usd)
+      ? t('overview.inviteRewardSpent', { spent: usdShort(Math.floor(r.my_spent_usd * 100 + 1e-9) / 100) })
+      : ''
   return { text, spent }
 })
 
@@ -137,7 +142,12 @@ const rewardLine = computed(() => {
  * user invited by someone sees the reward line even when inviting is off). An answer that lands after a switch
  * changed is dropped.
  */
-const invitesOn = computed(() => !!app.settings?.user_invite_enabled || !!app.settings?.invite_reward_enabled)
+const invitesOn = computed(() => {
+  const s = app.settings
+  if (!s) return false
+  // A missing reward switch (older answer) is unknown, not off: read the page and let its reward block decide.
+  return s.user_invite_enabled === true || s.invite_reward_enabled !== false
+})
 let invitesSeq = 0
 async function loadInvites(): Promise<void> {
   const mine = ++invitesSeq
@@ -153,7 +163,12 @@ async function loadInvites(): Promise<void> {
   invites.value = res
   invitesPending.value = false
 }
-watch(invitesOn, () => loadInvites(), { immediate: true })
+// Either switch changing (even when the page stays on) reads it again: the reward line follows the reward switch.
+watch(
+  () => [app.settings?.user_invite_enabled, app.settings?.invite_reward_enabled],
+  () => loadInvites(),
+  { immediate: true }
+)
 // An invitation code created / revoked elsewhere (any outcome, even after this page opened): read the line again.
 watch(
   () => app.dataVersion.invites,

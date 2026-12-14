@@ -57,6 +57,7 @@ const (
 	inviteRewardBatchLimit           = 200
 	inviteRewardRunTimeout           = 2 * time.Minute
 	inviteRewardHistoryNote          = "invite reward"
+	inviteRewardCacheTimeout         = 5 * time.Second
 )
 
 // ErrInviteRewardRecordImmutable: invite_reward history rows are never deleted or expired.
@@ -268,7 +269,7 @@ func (s *InviteRewardService) Settle(ctx context.Context, inviteeID int64) (*Inv
 
 	lock, err := s.repo.LockPair(txCtx, inviteeID)
 	if err != nil {
-		return nil, fmt.Errorf("lock users: %w", err)
+		return nil, fmt.Errorf("lock users: invitee=%d: %w", inviteeID, err)
 	}
 	skip := func(reason string) (*InviteRewardResult, error) { return &InviteRewardResult{Skip: reason}, nil }
 	if lock.InviterUserID == 0 || lock.Invitee == nil {
@@ -390,11 +391,15 @@ func (s *InviteRewardService) credit(txCtx context.Context, userID int64, amount
 // invalidate drops the cached balance after commit; a failure is only logged
 // (the cache expires on its own).
 func (s *InviteRewardService) invalidate(ctx context.Context, userID int64) {
+	// After the commit: a cancelled round must not skip it, so each call has
+	// its own deadline instead of the round's cancellation.
 	if s.authCache != nil {
-		s.authCache.InvalidateAuthCacheByUserID(ctx, userID)
+		authCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inviteRewardCacheTimeout)
+		s.authCache.InvalidateAuthCacheByUserID(authCtx, userID)
+		cancel()
 	}
 	if s.billingCache != nil {
-		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inviteRewardCacheTimeout)
 		defer cancel()
 		if err := s.billingCache.InvalidateUserBalance(cacheCtx, userID); err != nil {
 			logger.LegacyPrintf("service.invite_reward", "[InviteReward] invalidate balance cache failed: user=%d err=%v", userID, err)
@@ -403,11 +408,13 @@ func (s *InviteRewardService) invalidate(ctx context.Context, userID int64) {
 }
 
 // Reward states shown to users. Per invitation code (the inviter's view):
-// pending / granted / capped / inviter_inactive / not_applicable (signed up
-// before the start, or the account is gone). The signed-in user as an
-// invitee: none / pending / paid / capped.
+// pending (counted, switch on) / paused (would count, switch off for now) /
+// granted / capped / inviter_inactive / not_applicable (never counts: signed
+// up before the start, the switch was never on, or the account is gone).
+// The signed-in user as an invitee: none / pending / paused / paid / capped.
 const (
 	InviteRewardViewPending       = "pending"
+	InviteRewardViewPaused        = "paused"
 	InviteRewardViewNotApplicable = "not_applicable"
 	InviteRewardViewNone          = "none"
 	InviteRewardViewPaid          = "paid"
@@ -422,12 +429,16 @@ type InviteRewardOverview struct {
 	InviterCap   int     `json:"inviter_cap"`
 	WindowDays   int     `json:"window_days"`
 	// SlotsUsed: the signed-in user's settlements as an inviter that count
-	// against the cap in the rolling window; GrantedTotal: all granted ones.
+	// against the cap in the rolling window (granted + inviter_inactive);
+	// Granted30d / GrantedTotal: rewards the user actually received as an
+	// inviter in the window / ever.
 	SlotsUsed    int `json:"slots_used"`
+	Granted30d   int `json:"granted_30d"`
 	GrantedTotal int `json:"granted_total"`
-	// Mine: the signed-in user as an invitee (none | pending | paid | capped).
+	// Mine: the signed-in user as an invitee (none | pending | paused | paid | capped).
 	Mine string `json:"mine"`
-	// MySpentUSD: wallet usage counted so far, only while Mine is pending.
+	// MySpentUSD: wallet usage counted so far, rounded down to the cent
+	// ($0.499 is $0.49, never $0.50), only while Mine is pending or paused.
 	MySpentUSD *float64 `json:"my_spent_usd,omitempty"`
 }
 
@@ -439,9 +450,19 @@ func (s *InviteRewardService) Overview(ctx context.Context, userID int64, codes 
 		return nil, err
 	}
 	cfg := ParseInviteRewardSettings(values)
-	// Pending only while the feature runs: off, or on without a start, is never "pending".
-	running := cfg.Enabled && cfg.Since != nil
-	due := func(createdAt time.Time) bool { return running && !createdAt.Before(*cfg.Since) }
+	// Counts at all: signed up at or after the start (no start = never turned
+	// on, so whoever exists now signed up before any start). Pending only while
+	// the switch is on; switched off, the same sign-up is "paused".
+	counts := func(createdAt time.Time) bool { return cfg.Since != nil && !createdAt.Before(*cfg.Since) }
+	waiting := func(createdAt time.Time) string {
+		if !counts(createdAt) {
+			return ""
+		}
+		if cfg.Enabled {
+			return InviteRewardViewPending
+		}
+		return InviteRewardViewPaused
+	}
 
 	out := &InviteRewardOverview{
 		Enabled:      cfg.Enabled,
@@ -451,11 +472,11 @@ func (s *InviteRewardService) Overview(ctx context.Context, userID int64, codes 
 		WindowDays:   InviteRewardWindowDays,
 		Mine:         InviteRewardViewNone,
 	}
-	counts, err := s.repo.InviterCounts(ctx, []int64{userID})
+	inviter, err := s.repo.InviterCounts(ctx, []int64{userID})
 	if err != nil {
 		return nil, err
 	}
-	out.SlotsUsed, out.GrantedTotal = counts[userID].SlotsUsed, counts[userID].GrantedTotal
+	out.SlotsUsed, out.Granted30d, out.GrantedTotal = inviter[userID].SlotsUsed, inviter[userID].GrantedRecent, inviter[userID].GrantedTotal
 
 	ids := []int64{userID}
 	for i := range codes {
@@ -479,14 +500,16 @@ func (s *InviteRewardService) Overview(ctx context.Context, userID int64, codes 
 		if err != nil {
 			return nil, err
 		}
-		if info != nil && info.InvitedByUserID != nil && info.Status == StatusActive && due(info.CreatedAt) {
-			out.Mine = InviteRewardViewPending
-			spend, err := s.repo.WalletSpend(ctx, userID)
-			if err != nil {
-				return nil, err
+		if info != nil && info.InvitedByUserID != nil && info.Status == StatusActive {
+			if state := waiting(info.CreatedAt); state != "" {
+				out.Mine = state
+				spend, err := s.repo.WalletSpend(ctx, userID)
+				if err != nil {
+					return nil, err
+				}
+				v := spend.Truncate(2).InexactFloat64()
+				out.MySpentUSD = &v
 			}
-			v := spend.Round(2).InexactFloat64()
-			out.MySpentUSD = &v
 		}
 	}
 
@@ -499,10 +522,11 @@ func (s *InviteRewardService) Overview(ctx context.Context, userID int64, codes 
 			c.RewardStatus = row.InviterStatus
 			continue
 		}
-		if !c.InviteeDeleted && due(c.InviteeCreatedAt) {
-			c.RewardStatus = InviteRewardViewPending
-		} else {
-			c.RewardStatus = InviteRewardViewNotApplicable
+		c.RewardStatus = InviteRewardViewNotApplicable
+		if !c.InviteeDeleted {
+			if state := waiting(c.InviteeCreatedAt); state != "" {
+				c.RewardStatus = state
+			}
 		}
 	}
 	return out, nil

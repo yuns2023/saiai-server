@@ -2233,7 +2233,7 @@ export interface UserInviteCode {
   /** Masked by the server, e.g. a***@qq.com. */
   invitee_email?: string
   /** Used codes only, when the reward block is known; absent = unknown (show nothing). */
-  reward_status?: 'pending' | 'granted' | 'capped' | 'inviter_inactive' | 'not_applicable' | string
+  reward_status?: 'pending' | 'paused' | 'granted' | 'capped' | 'inviter_inactive' | 'not_applicable' | string
 }
 
 /** The invite reward rules and states in GET /invites. */
@@ -2244,12 +2244,14 @@ export interface InviteRewardInfo {
   /** Rewards per inviter per window_days (granted or with the inviter inactive). */
   inviter_cap: number
   window_days: number
-  /** This user's rewards as an inviter that count against the cap in the window. */
+  /** This user's settlements as an inviter that count against the cap in the window (received or not). */
   slots_used: number
+  /** Rewards this user actually received as an inviter in the window. Optional: missing = unknown ("—"). */
+  granted_30d?: number
   granted_total: number
-  /** This user as an invitee. */
-  mine: 'none' | 'pending' | 'paid' | 'capped' | string
-  /** Wallet usage counted so far, only while mine is pending. */
+  /** This user as an invitee; paused = still counts, rewards switched off for now. */
+  mine: 'none' | 'pending' | 'paused' | 'paid' | 'capped' | string
+  /** Wallet usage counted so far (rounded down to the cent), only while mine is pending or paused. */
   my_spent_usd?: number
 }
 

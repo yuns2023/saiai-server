@@ -5800,6 +5800,7 @@ export default {
         inviteRewardThresholdHint: 'Wallet usage of the invitee in their usage records (subscription usage does not count), 0–1000.',
         inviteRewardCap: 'Rewards per inviter per 30 days',
         inviteRewardCapHint: 'Rolling 30 days, 1–1000. Past it neither side is paid for that sign-up, and it is not paid later.',
+        inviteRewardUnknown: 'Invite reward settings could not be read from the server; reload the page to change them.',
         inviteRewardInvalid: 'Invite rewards: reward 0.01–100, threshold 0–1000 (at most 2 decimals), limit 1–1000.',
         passwordReset: 'Password Reset',
         passwordResetHint: 'Allow users to reset their password via email',

@@ -1319,7 +1319,9 @@ export type AdminOperationRecordType =
   | 'admin_sub_reset'
 // A user bought a code with balance (debit) / revoked it (refund); history rows, never codes.
 export type RedeemPurchaseRecordType = 'purchase_debit' | 'purchase_refund'
-export type RedeemRecordType = RedeemCodeType | AdminOperationRecordType | RedeemPurchaseRecordType
+/** Invite reward paid to a user: a history record, never an issuable code (not in RedeemCodeType). */
+export type InviteRewardRecordType = 'invite_reward'
+export type RedeemRecordType = RedeemCodeType | AdminOperationRecordType | RedeemPurchaseRecordType | InviteRewardRecordType
 export type UsageRequestType = 'unknown' | 'sync' | 'stream' | 'ws_v2'
 
 export interface UsageLog {

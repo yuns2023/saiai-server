@@ -136,8 +136,8 @@ func TestInviteRewardOverview_States(t *testing.T) {
 			12: {InviteeUserID: 12, InviterStatus: InviteRewardStatusInviterInactive},
 		},
 		info:   map[int64]*InviteRewardInviteeInfo{100: {InvitedByUserID: &inviter, CreatedAt: after, Status: StatusActive}},
-		spend:  decimal.RequireFromString("0.123"),
-		counts: map[int64]InviteRewardInviterCounts{100: {SlotsUsed: 3, GrantedRecent: 2, GrantedTotal: 7}},
+		spend:  decimal.RequireFromString("0.499"),
+		counts: map[int64]InviteRewardInviterCounts{100: {SlotsUsed: 10, GrantedRecent: 9, GrantedTotal: 12}},
 	}
 	svc := &InviteRewardService{repo: fake}
 	codes := []UserInviteCode{
@@ -156,18 +156,20 @@ func TestInviteRewardOverview_States(t *testing.T) {
 	require.Equal(t, 0.5, out.ThresholdUSD)
 	require.Equal(t, 10, out.InviterCap)
 	require.Equal(t, 30, out.WindowDays)
-	require.Equal(t, 3, out.SlotsUsed)
-	require.Equal(t, 7, out.GrantedTotal)
+	require.Equal(t, 10, out.SlotsUsed, "slots: granted + inviter_inactive")
+	require.Equal(t, 9, out.Granted30d, "rewards actually received")
+	require.Equal(t, 12, out.GrantedTotal)
 	require.Equal(t, InviteRewardViewPending, out.Mine)
 	require.NotNil(t, out.MySpentUSD)
-	require.Equal(t, 0.12, *out.MySpentUSD)
+	require.Equal(t, 0.49, *out.MySpentUSD, "rounded down: $0.499 never shows as $0.50")
 	var got []string
 	for _, c := range codes {
 		got = append(got, c.RewardStatus)
 	}
 	require.Equal(t, []string{"granted", "capped", "inviter_inactive", "pending", "not_applicable", "not_applicable", ""}, got)
 
-	// Switched off: settled rows still show, nothing is "pending".
+	// Switched off: settled rows still show; a sign-up that still counts is
+	// "paused" (not pending, not "never"); before the start stays "never".
 	fake.settings[SettingKeyInviteRewardEnabled] = "false"
 	for i := range codes {
 		codes[i].RewardStatus = ""
@@ -175,16 +177,21 @@ func TestInviteRewardOverview_States(t *testing.T) {
 	out, err = svc.Overview(context.Background(), 100, codes)
 	require.NoError(t, err)
 	require.False(t, out.Enabled)
-	require.Equal(t, InviteRewardViewNone, out.Mine)
-	require.Nil(t, out.MySpentUSD)
-	require.Equal(t, "granted", codes[0].RewardStatus)
-	require.Equal(t, "not_applicable", codes[3].RewardStatus)
+	require.Equal(t, InviteRewardViewPaused, out.Mine)
+	require.NotNil(t, out.MySpentUSD)
+	got = got[:0]
+	for _, c := range codes {
+		got = append(got, c.RewardStatus)
+	}
+	require.Equal(t, []string{"granted", "capped", "inviter_inactive", "paused", "not_applicable", "not_applicable", ""}, got)
 
-	// On, but the start was never stamped: not pending either.
+	// No start stamped (never turned on): never counts, pending or paused.
 	fake.settings = map[string]string{SettingKeyInviteRewardEnabled: "true"}
-	out, err = svc.Overview(context.Background(), 100, nil)
+	codes = []UserInviteCode{{Code: "d", Status: StatusUsed, InviteeUserID: 13, InviteeCreatedAt: after}}
+	out, err = svc.Overview(context.Background(), 100, codes)
 	require.NoError(t, err)
 	require.Equal(t, InviteRewardViewNone, out.Mine)
+	require.Equal(t, "not_applicable", codes[0].RewardStatus)
 
 	// The signed-in user's own settled row.
 	fake.rows[100] = InviteReward{InviteeUserID: 100, InviterStatus: InviteRewardStatusCapped}

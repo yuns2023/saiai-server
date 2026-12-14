@@ -264,21 +264,23 @@
           </template>
 
           <template #cell-invited_by="{ row }">
-            <button
-              v-if="row.invited_by_user_id"
-              type="button"
-              class="text-left text-sm text-primary-600 hover:underline dark:text-primary-400"
-              :title="t('admin.users.showInvitedBy')"
-              @click="filterByInviter(row.invited_by_user_id, row.invited_by?.email)"
-            >
-              {{ row.invited_by?.email || `#${row.invited_by_user_id}` }}<span v-if="row.invited_by?.deleted" class="ml-1 text-xs text-gray-400">{{ t('admin.users.inviterDeleted') }}</span>
-            </button>
-            <span
-              v-if="row.invited_by_user_id && typeof row.invited_by?.rewards_granted_total === 'number' && row.invited_by.rewards_granted_total > 0"
-              class="block text-xs text-gray-400"
-              data-testid="inviter-rewards"
-              >{{ t('admin.users.inviterRewards', { recent: row.invited_by.rewards_granted_30d ?? '—', total: row.invited_by.rewards_granted_total }) }}</span
-            >
+            <div v-if="row.invited_by_user_id">
+              <button
+                type="button"
+                class="text-left text-sm text-primary-600 hover:underline dark:text-primary-400"
+                :title="t('admin.users.showInvitedBy')"
+                @click="filterByInviter(row.invited_by_user_id, row.invited_by?.email)"
+              >
+                {{ row.invited_by?.email || `#${row.invited_by_user_id}` }}<span v-if="row.invited_by?.deleted" class="ml-1 text-xs text-gray-400">{{ t('admin.users.inviterDeleted') }}</span>
+              </button>
+              <!-- Known counts, 0 included; missing = unknown, nothing shown. -->
+              <span
+                v-if="typeof row.invited_by?.rewards_granted_total === 'number'"
+                class="block text-xs text-gray-400"
+                data-testid="inviter-rewards"
+                >{{ t('admin.users.inviterRewards', { recent: row.invited_by.rewards_granted_30d ?? '—', total: row.invited_by.rewards_granted_total }) }}</span
+              >
+            </div>
             <span v-else class="text-sm text-gray-400">-</span>
           </template>
 

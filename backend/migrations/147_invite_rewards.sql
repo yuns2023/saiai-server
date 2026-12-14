@@ -31,9 +31,10 @@ SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
 CREATE TABLE IF NOT EXISTS invite_rewards (
-    -- No foreign keys, like users.invited_by_user_id (users are soft-deleted;
-    -- a missing inviter is settled as inviter_inactive).
-    invitee_user_id        BIGINT PRIMARY KEY,
+    -- The invitee is the users row settled (and locked) by the job. No
+    -- foreign key on the inviter: a missing inviter is settled as
+    -- inviter_inactive (users.invited_by_user_id has none either).
+    invitee_user_id        BIGINT PRIMARY KEY REFERENCES users(id),
     inviter_user_id        BIGINT NOT NULL,
     threshold_usd          NUMERIC(20, 8) NOT NULL,
     reward_usd             NUMERIC(20, 8) NOT NULL,

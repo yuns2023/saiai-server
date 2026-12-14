@@ -70,7 +70,7 @@ function account(over: Partial<OwnedAccount> = {}): OwnedAccount {
 async function mountOverview(opts: { inviteSetting?: boolean; owned?: OwnedAccount[]; locale?: 'zh' | 'en' } = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
-  useAppStore().settings = { user_invite_enabled: opts.inviteSetting ?? true } as PublicSettings
+  useAppStore().settings = { user_invite_enabled: opts.inviteSetting ?? true, invite_reward_enabled: false } as PublicSettings
   const auth = useAuthStore()
   auth.token = 'token'
   auth.user = USER
@@ -213,11 +213,11 @@ describe('OverviewView account service lines', () => {
     const w = await mountOverview({ inviteSetting: false })
     expect(api.invites.overview).not.toHaveBeenCalled()
     const app = useAppStore()
-    app.settings = { user_invite_enabled: true } as PublicSettings
+    app.settings = { user_invite_enabled: true, invite_reward_enabled: false } as PublicSettings
     await flushPromises()
     expect(api.invites.overview).toHaveBeenCalledTimes(1)
     expect(w.find('[data-testid=overview-invites]').exists()).toBe(true)
-    app.settings = { user_invite_enabled: false } as PublicSettings
+    app.settings = { user_invite_enabled: false, invite_reward_enabled: false } as PublicSettings
     await flushPromises()
     expect(w.find('[data-testid=overview-invites]').exists()).toBe(false)
   })
@@ -226,7 +226,7 @@ describe('OverviewView account service lines', () => {
     let resolve: (v: UserInviteOverview) => void = () => undefined
     api.invites.overview.mockReturnValue(new Promise<UserInviteOverview>((r) => (resolve = r)))
     const w = await mountOverview()
-    useAppStore().settings = { user_invite_enabled: false } as PublicSettings
+    useAppStore().settings = { user_invite_enabled: false, invite_reward_enabled: false } as PublicSettings
     await flushPromises()
     resolve(invites())
     await flushPromises()
@@ -405,6 +405,24 @@ describe('OverviewView invite reward line', () => {
       expect(w.find('[data-testid=overview-services]').exists()).toBe(false)
       w.unmount()
     }
+  })
+
+  it('a reward switch change alone reads the page again', async () => {
+    const w = await mountWith({ user_invite_enabled: true, invite_reward_enabled: false }, invites({ reward: reward('pending') }))
+    expect(api.invites.overview).toHaveBeenCalledTimes(1)
+    expect(w.find('[data-testid=overview-invite-reward]').exists()).toBe(false)
+    useAppStore().settings = { user_invite_enabled: true, invite_reward_enabled: true } as PublicSettings
+    await flushPromises()
+    expect(api.invites.overview).toHaveBeenCalledTimes(2)
+    expect(w.find('[data-testid=overview-invite-reward]').exists()).toBe(true)
+  })
+
+  it('a missing reward switch is unknown, not off: the page is read and its block decides', async () => {
+    const w = await mountWith({ user_invite_enabled: false }, invites({ enabled: false, reward: reward('pending', { my_spent_usd: 0.499 }) }))
+    expect(api.invites.overview).toHaveBeenCalledTimes(1)
+    const row = w.find('[data-testid=overview-invite-reward]')
+    expect(row.text()).toContain('已用 $0.49')
+    expect(row.text()).not.toContain('$0.5）')
   })
 
   it('the public switch off: the page is not read for the reward', async () => {

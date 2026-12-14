@@ -127,4 +127,19 @@ describe('admin settings: invite rewards', () => {
     await save(w)
     expect(rewardKeys(settingsApi.updateSettings.mock.calls[0][0])).toEqual({ invite_reward_amount_usd: 2, invite_reward_inviter_monthly_cap: 3 })
   })
+
+  it('keys missing from the answer are unknown: nothing editable, a save sends no reward key', async () => {
+    const answer: Record<string, unknown> = stored()
+    delete answer.invite_reward_enabled
+    delete answer.invite_reward_since
+    settingsApi.getSettings.mockResolvedValue(answer)
+    settingsApi.updateSettings.mockImplementation(async (payload) => ({ ...answer, ...payload }))
+    const w = await mountView()
+    const block = w.get('[data-testid=invite-reward-settings]')
+    expect(block.find('[data-testid=invite-reward-unknown]').exists()).toBe(true)
+    expect(block.find('[data-testid=invite-reward-since]').exists()).toBe(false)
+    expect(block.find('input[type=checkbox]').exists()).toBe(false)
+    await save(w)
+    expect(rewardKeys(settingsApi.updateSettings.mock.calls[0][0])).toEqual({})
+  })
 })
