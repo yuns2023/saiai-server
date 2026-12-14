@@ -49,7 +49,7 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
     expect(options).toContain('T3-自由 · 号主定价：官方价的 20%–60%')
     expect(options).toContain('Claude · 固定价：标准价的 0.8 倍')
     await w.get('input[type=radio][value="7"]').setValue(true)
-    expect(w.get('[data-testid=key-cap]').text()).toContain('只用定价不高于最高价的号。扣费按成交价和适用的模型倍率计算。')
+    expect(w.get('[data-testid=key-cap]').text()).toContain('只用号主定价不超过最高价的号。扣费按实际用到的号的成交价算，不按最高价算。')
     // The plan line already says the range: no second range line under the field.
     expect(w.find('[data-testid=key-cap-range]').exists()).toBe(false)
   })

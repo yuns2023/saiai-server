@@ -104,11 +104,11 @@ describe('KeyForm: what this 最高价 finds now', () => {
     expect(line(w)).toBe('按这个最高价，现在：充足')
     expect(w.get('[data-testid=key-cap-supply-note]').text()).toBe('按普通新设备估算；个别模型另有限制。')
     await typeCap(w, '0.15')
-    expect(line(w)).toBe('按这个最高价，现在：紧张')
+    expect(line(w)).toBe('按这个最高价，现在：空位少')
     await typeCap(w, '0.12')
-    expect(line(w)).toBe('按这个最高价，现在：紧张')
+    expect(line(w)).toBe('按这个最高价，现在：空位少')
     await typeCap(w, '0.17')
-    expect(line(w)).toBe('按 15% 档参考，现在：紧张')
+    expect(line(w)).toBe('按 15% 档参考，现在：空位少')
     await typeCap(w, '0.03')
     expect(line(w)).toBe('按这个最高价，现在：没有空号')
     // Between a "none" step and a "tight" one: the cheaper step's 没有空号 is named as that step's.
@@ -327,7 +327,7 @@ describe('KeysView: the line in create and edit, never blocking a save', () => {
 
     await w.findAll('button').find((b) => b.text() === '编辑')!.trigger('click')
     await flushPromises()
-    expect(w.get('[data-testid=key-cap-supply-line]').text()).toBe('按这个最高价，现在：紧张')
+    expect(w.get('[data-testid=key-cap-supply-line]').text()).toBe('按这个最高价，现在：空位少')
     api.update.mockResolvedValue(key())
     await w.find('form').trigger('submit')
     await flushPromises()

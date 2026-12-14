@@ -54,7 +54,7 @@ describe('KeyForm model multiples', () => {
     const w = mount(KeyForm, { props: { groups: [pro, max, ultra, legacy], rates: {} }, global: { plugins: [i18n] } })
     // Pro (the first plan) is picked; a worked example appears only on the picked plan.
     expect(options(w)).toEqual({ Pro: '', Max: 'Fable models count ×2.5', Ultra: 'Fable models count ×2.5 · Opus models count ×1.5', Legacy: '' })
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe("Before discounts: standard price × matched price × model multiplier (the standard price comes from this site's price table). The final charge is in the usage details.")
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe("Charge before discounts = standard price × matched price × model multiplier (the standard price comes from this site's price table). The matched price is the owner price of the account that serves the request. The usage details show the final charge.")
     expect(w.text()).not.toContain('1×')
   })
 
@@ -63,7 +63,7 @@ describe('KeyForm model multiples', () => {
     const w = mount(KeyForm, { props: { groups: [max], rates: {} }, global: { plugins: [i18n] } })
     // The picked plan's line carries the example from the 最高价 in the field (prefilled with the plan maximum).
     expect(w.get('[data-testid=key-plan-model-rate]').text()).toBe('Fable 按 2.5 倍计（例：30% → 75%）')
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('折前示例：标准价 × 成交价 × 模型倍率（标准价按本站价格表计算）；最终扣费以用量明细为准。')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('折前金额 = 标准价 × 成交价 × 模型倍率（标准价按本站价格表计算）。成交价是实际用到的那个号的号主定价。最终扣费以用量明细为准。')
   })
 
   it('no help line when no plan has a multiple (or the server does not say)', () => {
@@ -79,7 +79,7 @@ describe('KeyForm model multiples', () => {
     const w = mount(KeyForm, { props: { groups: [fixed, max], rates: {} }, global: { plugins: [i18n] } })
     expect(w.find('[data-testid=key-model-rate-help]').exists()).toBe(false)
     await w.get('input[type=radio][value="10"]').setValue(true)
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toContain('Before discounts')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toContain('Charge before discounts')
   })
 
   it("a key kept on a plan off the list shows that plan's multiples from the key's group", () => {

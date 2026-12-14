@@ -127,3 +127,23 @@ export function installCodeCommand(shell: Shell, origin: string, code: string): 
   return windowsLine(`irm ${plainOrigin(origin) ? url : psQuote(url)} -Method Post | iex`)
 }
 
+
+/**
+ * Install commands requested automatically for a just-created key, per `${keyId}:${kind}`. Kept for the page's
+ * lifetime (not per panel), so closing and opening the panel again does not issue another code: the server
+ * allows a few codes per user per window, and a code is never needed twice. Later codes are requested with the
+ * button.
+ */
+const autoInstallCodeClaims = new Set<string>()
+
+/** True the first time `slot` asks for an automatic install command; false afterwards. */
+export function claimAutoInstallCode(slot: string): boolean {
+  if (autoInstallCodeClaims.has(slot)) return false
+  autoInstallCodeClaims.add(slot)
+  return true
+}
+
+/** Tests only: forget the automatic requests. */
+export function resetAutoInstallCodeClaims(): void {
+  autoInstallCodeClaims.clear()
+}

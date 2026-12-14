@@ -96,7 +96,7 @@ describe('KeyForm: the default view asks only name, plan and max price', () => {
     expect((input.element as HTMLInputElement).value).toBe('0.3')
     const described = (input.attributes('aria-describedby') ?? '').split(' ')
     expect(w.get(`#${described[0]}`).text()).toBe(
-      'Only accounts priced at or below your max price serve this key. You are charged at the matched price, times any model multiplier that applies.'
+      'Only accounts with an owner price at or below your max price serve this key. You are charged the matched price of the account that serves you, not your max price.'
     )
     expect(w.find('[data-testid=key-cap-range]').exists()).toBe(false)
     // Once shown, the error is tied to the input too.

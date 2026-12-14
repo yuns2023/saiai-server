@@ -163,12 +163,12 @@ describe('最高价 when editing a key: never overwritten', () => {
 describe('default note above the button', () => {
   it('shown only while the default applies (ZH and EN wording; never "the most you pay")', async () => {
     const w = mountForm({ locale: 'zh' })
-    expect(note(w).text()).toBe('默认接受本套餐全部号主定价。新会话先试低价，有空位的较高定价也可能成交。你可以调低最高价。')
+    expect(note(w).text()).toBe('默认最高价涵盖本套餐所有号主定价。新会话先用便宜的号；便宜的没有空位时，也可能用到贵一些的。想省钱可以调低最高价。')
     await w.get('[data-testid=key-cap-input]').setValue('0.2')
     expect(note(w).exists()).toBe(false)
     const en = mountForm()
     expect(note(en).text()).toBe(
-      'By default this key accepts every owner price in this plan. New sessions try lower prices first; a higher price with a free slot may also serve. You can lower the max price.'
+      'By default the max price covers every owner price in this plan. New sessions try cheaper accounts first; when those have no free slot, a pricier one may serve. Lower the max price to save money.'
     )
     expect(en.text()).not.toMatch(/most you (will )?pay/i)
   })
@@ -248,7 +248,7 @@ describe('plan lines say what differs', () => {
     // Without a usable 最高价 there is no example (never "0%").
     await w.get('[data-testid=key-cap-input]').setValue('abc')
     expect(line(w, 'Max/Premium')).toBe('Max/Premium 号主定价：官方价的 3%–30% · Fable 按 2.5 倍计')
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('折前示例：标准价 × 成交价 × 模型倍率（标准价按本站价格表计算）；最终扣费以用量明细为准。')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('折前金额 = 标准价 × 成交价 × 模型倍率（标准价按本站价格表计算）。成交价是实际用到的那个号的号主定价。最终扣费以用量明细为准。')
   })
 
   it('the multiple comes from the plan data, not from the plan name', async () => {
