@@ -87,7 +87,7 @@ func signatureAlgorithmsForProfile(profile *Profile) []utls.SignatureScheme {
 		}
 	case claudeHello2347:
 		return []utls.SignatureScheme{
-			0x0905, 0x0906, 0x0904, // ML-DSA-65/87/44 (advertised; never selected for Anthropic's ECDSA/RSA certs)
+			0x0905, 0x0906, 0x0904, // ML-DSA-65/87/44 (advertised only; uTLS cannot verify them; see docs/CLAUDE_TLS_FINGERPRINT.md)
 			0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501,
 			0x0806, 0x0601, 0x0807, 0x0603, 0x0201,
 		}

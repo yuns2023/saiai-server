@@ -55,9 +55,17 @@ func TestVersionProfileSelection(t *testing.T) {
 	if ProfileForUserAgent(nil, "claude-cli/2.1.347") != nil {
 		t.Fatal("changed nil profile")
 	}
-	// A profile already selected for a newer client must not leak its variant.
-	modern := ProfileForUserAgent(DefaultProfile(), "claude-cli/2.1.347")
-	if got := ProfileForUserAgent(modern, "claude-cli/2.1.301").TransportVariant(); got != "" {
-		t.Fatalf("reselection kept variant %q", got)
+	// A profile already selected for another client must not leak its variant.
+	for _, tc := range []struct{ from, to, variant string }{
+		{"claude-cli/2.1.347", "claude-cli/2.1.301", ""},
+		{"claude-cli/2.1.347", "claude-cli/2.1.346", ":claude-2.1.302"},
+		{"claude-cli/2.1.347", "claude-cli/2.1.347garbage", ""},
+		{"claude-cli/2.1.347", "", ""},
+		{"claude-cli/2.1.302", "claude-cli/2.1.347", ":claude-2.1.347"},
+	} {
+		prev := ProfileForUserAgent(DefaultProfile(), tc.from)
+		if got := ProfileForUserAgent(prev, tc.to).TransportVariant(); got != tc.variant {
+			t.Fatalf("%s -> %q: variant %q, want %q", tc.from, tc.to, got, tc.variant)
+		}
 	}
 }

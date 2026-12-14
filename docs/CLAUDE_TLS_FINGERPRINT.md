@@ -172,10 +172,14 @@ new pool per client version.
 ML-DSA-87 and ML-DSA-44 (0x0905, 0x0906, 0x0904) before the 2.1.302 signature
 schemes. Everything else, including JA3, is unchanged; the record grows from
 1508 to 1514 bytes. 2.1.347 and later select this third variant. uTLS cannot
-verify ML-DSA certificates, but servers only choose a scheme matching their
-certificate key, and Anthropic serves ECDSA/RSA certificates, so the
-advertised schemes are never negotiated (the Codex OpenSSL profile already
-relies on the same property). The fixture comes from two agreeing Linux x86_64
+verify ML-DSA signatures. Servers choose a scheme matching their certificate
+key, and api.anthropic.com currently serves an ECDSA P-256 certificate, so the
+advertised ML-DSA schemes are not negotiated today (the Codex OpenSSL profile
+relies on the same property). The hello sends no separate
+signature_algorithms_cert, so these schemes may also influence chain selection.
+If the upstream ever deploys an ML-DSA certificate or chain, handshakes with
+this variant fail; treat such failures as a signal to re-check the served chain.
+The fixture comes from two agreeing Linux x86_64
 captures by the scheduled compatibility monitor (native SHA-256 in the file).
 
 The offline probe accepts --user-agent for the same selection. Monitor adoption
