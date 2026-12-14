@@ -6,6 +6,12 @@ export function money(value: number | null | undefined, digits = 2): string {
   return `${sign}$${Math.abs(value).toFixed(digits)}`
 }
 
+/** A short rule amount: "$0.5", "$1", "$1.25" (at most 2 decimals, no trailing zeros); "—" when unreadable. */
+export function usdShort(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  return `${value < 0 ? '-' : ''}$${Number(Math.abs(value).toFixed(2))}`
+}
+
 /** Per-request costs are often sub-cent; keep enough digits to stay honest. */
 export function cost(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return '—'

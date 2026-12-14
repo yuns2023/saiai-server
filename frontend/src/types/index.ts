@@ -124,6 +124,9 @@ export interface InviterSummary {
   id: number
   email: string
   deleted: boolean
+  /** 邀请奖励（双方都发）的次数：近 30 天 / 累计；缺省 = 未知，不显示。 */
+  rewards_granted_30d?: number
+  rewards_granted_total?: number
 }
 
 export interface LoginRequest {
@@ -1316,7 +1319,9 @@ export type AdminOperationRecordType =
   | 'admin_sub_reset'
 // A user bought a code with balance (debit) / revoked it (refund); history rows, never codes.
 export type RedeemPurchaseRecordType = 'purchase_debit' | 'purchase_refund'
-export type RedeemRecordType = RedeemCodeType | AdminOperationRecordType | RedeemPurchaseRecordType
+/** Invite reward paid to a user: a history record, never an issuable code (not in RedeemCodeType). */
+export type InviteRewardRecordType = 'invite_reward'
+export type RedeemRecordType = RedeemCodeType | AdminOperationRecordType | RedeemPurchaseRecordType | InviteRewardRecordType
 export type UsageRequestType = 'unknown' | 'sync' | 'stream' | 'ws_v2'
 
 export interface UsageLog {

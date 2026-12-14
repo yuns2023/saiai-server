@@ -33,6 +33,18 @@ func resolveInviters(ctx context.Context, invites *service.UserInviteService, id
 	for id, ref := range refs {
 		out[id] = &dto.InviterSummary{ID: ref.ID, Email: ref.Email, Deleted: ref.Deleted}
 	}
+	// Reward counts are optional: unknown (omitted) when they cannot be read.
+	counts, ok, err := invites.InviterRewardCounts(ctx, uniq)
+	if err != nil {
+		slog.Warn("admin_inviter_reward_counts_failed", "error", err)
+	}
+	if ok && err == nil {
+		for id, sum := range out {
+			c := counts[id]
+			recent, total := c.GrantedRecent, c.GrantedTotal
+			sum.RewardsGranted30d, sum.RewardsGrantedTotal = &recent, &total
+		}
+	}
 	return out
 }
 

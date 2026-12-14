@@ -51,6 +51,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		InvitationCodeEnabled:            settings.InvitationCodeEnabled,
 		InvitationCodeHint:               settings.InvitationCodeHint,
 		UserInviteEnabled:                settings.UserInviteEnabled,
+		InviteRewardEnabled:              settings.InviteRewardEnabled,
 		TotpEnabled:                      settings.TotpEnabled,
 		TurnstileEnabled:                 settings.TurnstileEnabled,
 		TurnstileSiteKey:                 settings.TurnstileSiteKey,

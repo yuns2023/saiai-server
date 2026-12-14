@@ -30,6 +30,12 @@ type SystemSettings struct {
 	// turn it back on (or off).
 	HostedSelfOnboardAutoApproveWrite bool
 
+	// Invite rewards (invite_reward_settings.go). InviteRewardWrite: the
+	// request carried an invite_reward_* field; only then are the four admin
+	// values written (Since never is).
+	InviteReward      InviteRewardSettings
+	InviteRewardWrite bool
+
 	// Sharing market (setting_market.go). nil = not loaded; UpdateSettings
 	// then leaves the stored values alone.
 	Market *MarketSettings
@@ -179,6 +185,7 @@ type PublicSettings struct {
 	InvitationCodeEnabled            bool
 	InvitationCodeHint               string
 	UserInviteEnabled                bool
+	InviteRewardEnabled              bool
 	TotpEnabled                      bool // TOTP 双因素认证
 	TurnstileEnabled                 bool
 	TurnstileSiteKey                 string

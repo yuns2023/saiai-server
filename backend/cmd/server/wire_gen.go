@@ -129,7 +129,9 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	usageHandler := handler.NewUsageHandler(usageService, apiKeyService)
 	redeemHandler := handler.NewRedeemHandler(redeemService)
 	userInviteRepository := repository.NewUserInviteRepository(client)
-	userInviteService := service.NewUserInviteService(userInviteRepository, settingService)
+	inviteRewardRepository := repository.NewInviteRewardRepository(client)
+	inviteRewardService := service.ProvideInviteRewardService(db, client, inviteRewardRepository, userRepository, redeemCodeRepository, apiKeyAuthCacheInvalidator, billingCacheService)
+	userInviteService := service.ProvideUserInviteService(userInviteRepository, settingService, inviteRewardService)
 	userInviteHandler := handler.NewUserInviteHandler(userInviteService)
 	redeemPurchaseRepository := repository.NewRedeemPurchaseRepository(client)
 	redeemPurchaseService := service.NewRedeemPurchaseService(redeemPurchaseRepository, client, apiKeyAuthCacheInvalidator, billingCacheService)
@@ -301,7 +303,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	cryptoPayWorker := service.ProvideCryptoPayWorker(db, cryptoPayService)
 	moderationEvidenceCleanupService := service.ProvideModerationEvidenceCleanupService(db, inputModerationEvidenceRepository)
 	hostedApplicationExpiryWorker := service.ProvideHostedApplicationExpiryWorker(hostedSelfOnboardService)
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, schedulerSnapshotService, tokenRefreshService, carpoolMaintenanceService, accountExpiryService, subscriptionExpiryService, paymentExpiryService, cryptoPayWorker, moderationEvidenceCleanupService, hostedApplicationExpiryWorker, usageCleanupService, idempotencyCleanupService, claudeEntrypointObservationService, claudeDevicePlatformService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, inputModerationService, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, openAIGatewayService, backupService)
+	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, schedulerSnapshotService, tokenRefreshService, carpoolMaintenanceService, accountExpiryService, subscriptionExpiryService, paymentExpiryService, inviteRewardService, cryptoPayWorker, moderationEvidenceCleanupService, hostedApplicationExpiryWorker, usageCleanupService, idempotencyCleanupService, claudeEntrypointObservationService, claudeDevicePlatformService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, inputModerationService, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, openAIGatewayService, backupService)
 	application := &Application{
 		Server:  httpServer,
 		Cleanup: v,
@@ -335,6 +337,7 @@ func provideCleanup(
 	accountExpiry *service.AccountExpiryService,
 	subscriptionExpiry *service.SubscriptionExpiryService,
 	paymentExpiry *service.PaymentExpiryService,
+	inviteReward *service.InviteRewardService,
 	cryptoPayWorker *service.CryptoPayWorker,
 	moderationEvidenceCleanup *service.ModerationEvidenceCleanupService,
 	hostedApplicationExpiry *service.HostedApplicationExpiryWorker,
@@ -446,6 +449,10 @@ func provideCleanup(
 			}},
 			{"PaymentExpiryService", func() error {
 				paymentExpiry.Stop()
+				return nil
+			}},
+			{"InviteRewardService", func() error {
+				inviteReward.Stop()
 				return nil
 			}},
 			{"CryptoPayWorker", func() error {

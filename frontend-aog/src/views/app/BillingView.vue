@@ -102,7 +102,7 @@ function redeemSummary(type: string, value: number): string {
 
 /**
  * History lines that are not redeemable codes say what they are instead of showing a code: purchase
- * debit / refund, an invitation code used to register, earnings moved into the balance, and records of
+ * debit / refund, an invitation code used to register, earnings moved into the balance, invite rewards, and records of
  * administrator adjustments. Other types keep the code.
  */
 const RECORD_LABELS: Record<string, string> = {
@@ -110,6 +110,7 @@ const RECORD_LABELS: Record<string, string> = {
   purchase_refund: 'purchase.recordRefund',
   invitation: 'billing.recordInvitation',
   market_earning: 'billing.recordMarketEarning',
+  invite_reward: 'billing.recordInviteReward',
   admin_balance: 'billing.recordAdminBalance',
   admin_concurrency: 'billing.recordAdminConcurrency',
   admin_sub_adjust: 'billing.recordAdminSubAdjust',
@@ -158,7 +159,7 @@ function historyValue(h: RedeemHistoryItem): string {
   // Every other line needs a real number: a missing one is "—", never "±$0.00" (a real 0 still shows).
   if (typeof h.value !== 'number' || !Number.isFinite(h.value)) return '—'
   if (h.type === 'purchase_debit') return `−${money(Math.abs(h.value))}`
-  if (h.type === 'purchase_refund' || h.type === 'market_earning') return `+${money(Math.abs(h.value))}`
+  if (h.type === 'purchase_refund' || h.type === 'market_earning' || h.type === 'invite_reward') return `+${money(Math.abs(h.value))}`
   if (h.type === 'admin_balance') return signedMoney(h.value)
   if (h.type === 'admin_concurrency') return t('billing.concurrencyDelta', { n: signedCount(h.value) })
   if (h.type === 'admin_sub_adjust') return t('billing.days', { n: signedCount(h.value) })

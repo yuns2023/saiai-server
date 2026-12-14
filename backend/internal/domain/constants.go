@@ -92,6 +92,10 @@ const (
 // row like the purchase records above: status used, used_by the owner.
 const RedeemTypeMarketEarning = "market_earning" // 号主收益转入余额：value = +金额
 
+// Invite reward paid to an invitee or its inviter (migration 147), a history
+// row like the ones above: status used, used_by the user who got it.
+const RedeemTypeInviteReward = "invite_reward" // 邀请奖励：value = +金额
+
 // Subscription usage windows reset by an admin, as bits of an admin_sub_reset record value.
 const (
 	SubscriptionResetFiveHour = 1

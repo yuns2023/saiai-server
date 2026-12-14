@@ -574,7 +574,9 @@ const filterTypeOptions = computed(() => [
   { value: 'admin_sub_reset', label: t('admin.redeem.types.admin_sub_reset') },
   // A user bought a code with balance / revoked it (records, not codes)
   { value: 'purchase_debit', label: t('admin.redeem.types.purchase_debit') },
-  { value: 'purchase_refund', label: t('admin.redeem.types.purchase_refund') }
+  { value: 'purchase_refund', label: t('admin.redeem.types.purchase_refund') },
+  // Invite reward paid to a user (a record, not a code)
+  { value: 'invite_reward', label: t('admin.redeem.types.invite_reward') }
 ])
 
 const filterStatusOptions = computed(() => [
