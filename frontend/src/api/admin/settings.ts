@@ -35,6 +35,13 @@ export interface SystemSettings {
   user_invite_max_unused: number
   user_invite_max_total: number
   user_invite_max_per_week: number
+  // Invite rewards. invite_reward_since is read-only: stamped by the server the first time
+  // the switch is turned on (null until then).
+  invite_reward_enabled: boolean
+  invite_reward_amount_usd: number
+  invite_reward_threshold_usd: number
+  invite_reward_inviter_monthly_cap: number
+  invite_reward_since: string | null
   // User-bought balance redeem codes
   redeem_purchase_enabled: boolean
   redeem_purchase_min_amount: number
@@ -179,6 +186,10 @@ export interface UpdateSettingsRequest {
   user_invite_max_unused?: number
   user_invite_max_total?: number
   user_invite_max_per_week?: number
+  invite_reward_enabled?: boolean
+  invite_reward_amount_usd?: number
+  invite_reward_threshold_usd?: number
+  invite_reward_inviter_monthly_cap?: number
   redeem_purchase_enabled?: boolean
   redeem_purchase_min_amount?: number
   redeem_purchase_max_amount?: number

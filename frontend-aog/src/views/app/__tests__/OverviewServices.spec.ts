@@ -349,3 +349,67 @@ describe('OverviewView account service lines', () => {
     })
   })
 })
+
+describe('OverviewView invite reward line', () => {
+  beforeEach(() => {
+    api.usage.dashboard.mockReset().mockResolvedValue({ today_actual_cost: 0, today_requests: 0 })
+    api.usage.stats.mockReset().mockResolvedValue({ total_actual_cost: 0 })
+    api.usage.query.mockReset().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 8, pages: 0 })
+    api.keys.list.mockReset().mockResolvedValue({ items: [], total: 1, page: 1, page_size: 1, pages: 1 })
+    api.me.mockReset().mockResolvedValue(USER)
+  })
+
+  const reward = (mine: string, extra: Record<string, unknown> = {}) => ({
+    enabled: true,
+    amount_usd: 1,
+    threshold_usd: 0.5,
+    inviter_cap: 10,
+    window_days: 30,
+    slots_used: 0,
+    granted_total: 0,
+    mine,
+    ...extra
+  })
+
+  async function mountWith(settings: Partial<PublicSettings>, answer: UserInviteOverview) {
+    api.invites.overview.mockReset().mockResolvedValue(answer)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAppStore().settings = settings as PublicSettings
+    const auth = useAuthStore()
+    auth.token = 'token'
+    auth.user = USER
+    useHostedStore().accounts = []
+    i18n.global.locale.value = 'zh'
+    const w = mount(OverviewView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub, ChargeTable: true } } })
+    await flushPromises()
+    return w
+  }
+
+  it('an invitee waiting for the reward sees it even when inviting is off', async () => {
+    const w = await mountWith(
+      { user_invite_enabled: false, invite_reward_enabled: true },
+      invites({ enabled: false, reward: reward('pending', { my_spent_usd: 0.12 }) })
+    )
+    expect(api.invites.overview).toHaveBeenCalledTimes(1)
+    const row = w.find('[data-testid=overview-invite-reward]')
+    expect(row.text()).toContain('累计用掉 $0.5 后再得 $1')
+    expect(row.text()).toContain('已用 $0.12')
+    expect(w.find('[data-testid=overview-invites]').exists()).toBe(false)
+  })
+
+  it('nothing to wait for, rewards off, or no reward block: no line', async () => {
+    for (const r of [reward('paid'), reward('none'), reward('capped'), { ...reward('pending'), enabled: false }, undefined]) {
+      const w = await mountWith({ user_invite_enabled: false, invite_reward_enabled: true }, invites({ enabled: false, reward: r as never }))
+      expect(w.find('[data-testid=overview-invite-reward]').exists()).toBe(false)
+      expect(w.find('[data-testid=overview-services]').exists()).toBe(false)
+      w.unmount()
+    }
+  })
+
+  it('the public switch off: the page is not read for the reward', async () => {
+    const w = await mountWith({ user_invite_enabled: false, invite_reward_enabled: false }, invites({ reward: reward('pending') }))
+    expect(api.invites.overview).not.toHaveBeenCalled()
+    expect(w.find('[data-testid=overview-invite-reward]').exists()).toBe(false)
+  })
+})

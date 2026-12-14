@@ -10,7 +10,7 @@ import { useNoticesStore } from '@/stores/notices'
 import { invitesApi, keysApi, usageApi, type DashboardStats } from '@/api'
 import { getToken } from '@/api/session'
 import { intlLocale } from '@/i18n'
-import { count, dateTime, money, moneySmart, ymd } from '@/lib/format'
+import { count, dateTime, money, moneySmart, usdShort, ymd } from '@/lib/format'
 import { allCurrentShared, attentionState, hostedCounts, sevenDayEarnings } from '@/lib/hosted'
 import { accountNeedsWallet, knownBalance, zeroBalanceHint } from '@/lib/wallet'
 import type { ApiKey, UsageLog, UserInviteOverview } from '@/types'
@@ -120,26 +120,44 @@ const inviteLine = computed(() => {
   return { text, to: '/invites', link: t('overview.inviteGo') }
 })
 
-/** Follows the public switch like the nav does; an answer that lands after it changed is dropped. */
+/**
+ * The invitee's own reward ("use $0.5 and get $1 more"), only while it is pending; null when the answer has no
+ * reward block (unknown), rewards are off, or there is nothing to wait for.
+ */
+const rewardLine = computed(() => {
+  const r = invites.value?.reward
+  if (!app.settings?.invite_reward_enabled || !r?.enabled || r.mine !== 'pending') return null
+  const text = t('overview.inviteRewardPending', { threshold: usdShort(r.threshold_usd), amount: usdShort(r.amount_usd) })
+  const spent = typeof r.my_spent_usd === 'number' && Number.isFinite(r.my_spent_usd) ? t('overview.inviteRewardSpent', { spent: usdShort(r.my_spent_usd) }) : ''
+  return { text, spent }
+})
+
+/**
+ * Follows the public switches like the nav does: the page is read when inviting or invite rewards are on (a
+ * user invited by someone sees the reward line even when inviting is off). An answer that lands after a switch
+ * changed is dropped.
+ */
+const invitesOn = computed(() => !!app.settings?.user_invite_enabled || !!app.settings?.invite_reward_enabled)
 let invitesSeq = 0
-async function loadInvites(on: boolean | undefined): Promise<void> {
+async function loadInvites(): Promise<void> {
   const mine = ++invitesSeq
-  if (!on) {
+  if (!invitesOn.value) {
     invites.value = null
     invitesPending.value = false
     return
   }
-  invitesPending.value = true
+  // The placeholder holds the place of the invitation line only; the reward line may well not exist.
+  invitesPending.value = !!app.settings?.user_invite_enabled
   const res = await invitesApi.overview(1, 1).catch(() => null)
   if (mine !== invitesSeq) return
   invites.value = res
   invitesPending.value = false
 }
-watch(() => app.settings?.user_invite_enabled, loadInvites, { immediate: true })
+watch(invitesOn, () => loadInvites(), { immediate: true })
 // An invitation code created / revoked elsewhere (any outcome, even after this page opened): read the line again.
 watch(
   () => app.dataVersion.invites,
-  () => loadInvites(app.settings?.user_invite_enabled)
+  () => loadInvites()
 )
 
 const KEY_PAGE = 20
@@ -296,7 +314,7 @@ watch(() => app.dataVersion.keys, load)
       <!-- Account services: lines that only exist for some accounts. -->
       <!-- Phones: one aligned label column (wrappers dissolve into the grid); wider: one inline line. -->
       <dl
-        v-if="hosted.hasAny || inviteLine || invitesPending"
+        v-if="hosted.hasAny || inviteLine || invitesPending || rewardLine"
         class="mt-9 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 border-y border-rule-soft py-3 text-sm sm:flex sm:flex-wrap sm:gap-x-10"
         data-testid="overview-services"
       >
@@ -330,6 +348,13 @@ watch(() => app.dataVersion.keys, load)
               <RouterLink :to="inviteLine.to">{{ inviteLine.link }}</RouterLink>
             </template>
             <span v-else class="skeleton inline-block h-4 w-40 align-middle"><span class="sr-only">{{ t('overview.inviteLoading') }}</span></span>
+          </dd>
+        </div>
+        <div v-if="rewardLine" class="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-baseline sm:gap-x-3" data-testid="overview-invite-reward">
+          <dt class="label">{{ t('overview.inviteReward') }}</dt>
+          <dd class="flex flex-wrap items-baseline gap-x-3">
+            <span>{{ rewardLine.text }}</span>
+            <span v-if="rewardLine.spent" class="num text-ink-2">{{ rewardLine.spent }}</span>
           </dd>
         </div>
       </dl>

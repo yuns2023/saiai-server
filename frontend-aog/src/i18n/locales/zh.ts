@@ -283,6 +283,9 @@ export default {
     inviteView: '查看邀请',
     inviteOpen: '可以生成邀请码',
     inviteGo: '去邀请',
+    inviteReward: '邀请奖励',
+    inviteRewardPending: '累计用掉 {threshold} 后再得 {amount}',
+    inviteRewardSpent: '已用 {spent}',
     inviteLocked: '充值一次后即可邀请好友（用余额买的兑换码不计入）',
     inviteTopUp: '去充值'
   },
@@ -1092,6 +1095,7 @@ export default {
     value: '内容',
     recordInvitation: '注册邀请码',
     recordMarketEarning: '收益转入',
+    recordInviteReward: '邀请奖励',
     recordAdminBalance: '管理员调整余额',
     recordAdminConcurrency: '管理员调整并发',
     recordAdminSubAdjust: '管理员调整订阅',
@@ -1332,7 +1336,14 @@ export default {
     revokeFailed: '作废失败，请刷新后重试。',
     createUnknown: '没有收到服务器的确认，邀请码可能已经生成。请看下面的列表。',
     revokeUnknown: '没有收到服务器的确认，邀请码可能已经作废。请看下面的列表。',
-    notFound: '没有找到这个未使用的邀请码。'
+    notFound: '没有找到这个未使用的邀请码。',
+    rewardRule: '好友累计用掉 {threshold} 后，你们各得 {amount}；每 {days} 天最多 {cap} 次。',
+    rewardUsed: '近 {days} 天已得奖励 {n} / {cap} 次',
+    reward_pending: '对方用满 {threshold} 后发奖励',
+    reward_granted: '奖励已发给你们双方',
+    reward_capped: '超过每 {days} 天上限，这次你们双方都没有奖励',
+    reward_inviter_inactive: '好友已得奖励；你的账户当时不可用，没有发给你',
+    reward_not_applicable: '这次注册不参与奖励'
   },
   account: {
     title: '账户',

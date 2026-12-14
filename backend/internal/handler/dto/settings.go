@@ -41,6 +41,9 @@ type SystemSettings struct {
 	// Sharing market (flattened into this object).
 	MarketSettings
 
+	// Invite rewards (flattened into this object).
+	InviteRewardSettings
+
 	SMTPHost               string `json:"smtp_host"`
 	SMTPPort               int    `json:"smtp_port"`
 	SMTPUsername           string `json:"smtp_username"`
@@ -152,6 +155,7 @@ type PublicSettings struct {
 	InvitationCodeEnabled            bool             `json:"invitation_code_enabled"`
 	InvitationCodeHint               string           `json:"invitation_code_hint"`
 	UserInviteEnabled                bool             `json:"user_invite_enabled"`
+	InviteRewardEnabled              bool             `json:"invite_reward_enabled"`
 	TotpEnabled                      bool             `json:"totp_enabled"` // TOTP 双因素认证
 	TurnstileEnabled                 bool             `json:"turnstile_enabled"`
 	TurnstileSiteKey                 string           `json:"turnstile_site_key"`

@@ -2150,6 +2150,7 @@ export default {
       invitedByFilter: '{email} 邀请的用户（其他筛选已暂停）',
       showInvitedBy: '查看此人邀请的所有用户',
       inviterDeleted: '（已删除）',
+      inviterRewards: '邀请人已得奖励：近 30 天 {recent} 次，累计 {total} 次',
       clearInvitedByFilter: '清除邀请人筛选',
       trustedUser: '可信用户',
       trustedUserHint: '允许使用仅限可信用户的 carpool 账号，其他权限和限制不变。',
@@ -2437,6 +2438,7 @@ export default {
       typeAdminSubReset: '订阅额度重置（管理员）',
       typePurchaseDebit: '购买兑换码（扣余额）',
       typePurchaseRefund: '撤回已购兑换码（退款）',
+      typeInviteReward: '邀请奖励',
       failedToLoadBalanceHistory: '加载余额记录失败',
       createdAt: '创建时间',
       totalRecharged: '总充值',
@@ -4429,7 +4431,8 @@ export default {
         admin_sub_reset: '订阅额度重置（管理员）',
         // 用户用余额购买兑换码 / 撤回时产生的记录（不可删除或作废）
         purchase_debit: '购买兑换码（扣款）',
-        purchase_refund: '撤回已购码（退款）'
+        purchase_refund: '撤回已购码（退款）',
+        invite_reward: '邀请奖励'
       },
       // 用于选择器和筛选器的直接键
       balance: '余额',
@@ -5950,6 +5953,17 @@ export default {
         userInviteMaxTotalHint: '一个用户最多能邀请多少人（含未使用的码），0 表示不限。',
         userInviteMaxPerWeek: '每人每周生成上限',
         userInviteMaxPerWeekHint: '一个用户在任意滚动 7 天内最多能生成多少个邀请码；按生成时间计，已用和未用都算，已作废的不算（反复作废重生成另受每天 20 个的限制）。0 表示不限，最大 1000。',
+        inviteReward: '邀请奖励',
+        inviteRewardHint: '用别人邀请码注册的用户累计用掉门槛金额的余额后，双方各得奖励余额（不算充值，不会解锁邀请资格）。每 5 分钟结算一次，关闭即暂停发放。',
+        inviteRewardSince: '统计 {time} 之后注册的用户（首次开启的时间）。',
+        inviteRewardSinceNone: '尚未开启过。只统计首次开启之后注册的用户。',
+        inviteRewardAmount: '奖励金额（美元，每方）',
+        inviteRewardAmountHint: '邀请人和被邀请人各得这么多，0.01–100。',
+        inviteRewardThreshold: '消费门槛（美元）',
+        inviteRewardThresholdHint: '被邀请人使用记录里的余额消费（订阅用量不算），0–1000。',
+        inviteRewardCap: '每个邀请人每 30 天上限',
+        inviteRewardCapHint: '滚动 30 天，1–1000。超过后这次注册双方都不发，以后也不补发。',
+        inviteRewardInvalid: '邀请奖励：奖励金额 0.01–100、消费门槛 0–1000（最多两位小数），上限 1–1000。',
         passwordReset: '忘记密码',
         passwordResetHint: '允许用户通过邮箱重置密码',
         frontendUrl: '前端地址',

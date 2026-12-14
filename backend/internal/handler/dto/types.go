@@ -50,10 +50,14 @@ type AdminUser struct {
 }
 
 // InviterSummary names the user behind an invitation; Deleted marks soft-deleted accounts.
+// RewardsGranted30d / RewardsGrantedTotal: invite rewards granted to this user (both
+// sides paid) in the rolling 30 days / ever; omitted when unknown.
 type InviterSummary struct {
-	ID      int64  `json:"id"`
-	Email   string `json:"email"`
-	Deleted bool   `json:"deleted"`
+	ID                  int64  `json:"id"`
+	Email               string `json:"email"`
+	Deleted             bool   `json:"deleted"`
+	RewardsGranted30d   *int   `json:"rewards_granted_30d,omitempty"`
+	RewardsGrantedTotal *int   `json:"rewards_granted_total,omitempty"`
 }
 
 type APIKey struct {

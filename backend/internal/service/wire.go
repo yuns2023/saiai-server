@@ -186,6 +186,16 @@ func ProvidePaymentExpiryService(db *sql.DB, paymentService *PaymentService) *Pa
 	return svc
 }
 
+// ProvideInviteRewardService creates and starts the invite reward settlement
+// job (every 5 minutes, one instance per pass via an advisory lock; a pass
+// does nothing while the switch is off).
+func ProvideInviteRewardService(db *sql.DB, entClient *dbent.Client, repo InviteRewardRepository, userRepo UserRepository,
+	redeemCodeRepo RedeemCodeRepository, authCache APIKeyAuthCacheInvalidator, billingCache *BillingCacheService) *InviteRewardService {
+	svc := NewInviteRewardService(db, entClient, repo, userRepo, redeemCodeRepo, authCache, billingCache)
+	svc.Start()
+	return svc
+}
+
 // ProvideCryptoPayChainDeps wires the chain package (see BuildCryptoPayChainDeps).
 func ProvideCryptoPayChainDeps(cfg *config.Config) CryptoPayChainDeps {
 	return BuildCryptoPayChainDeps(cfg.CryptoPay, nil)
@@ -647,7 +657,8 @@ var ProviderSet = wire.NewSet(
 	NewAccountService,
 	NewProxyService,
 	NewRedeemService,
-	NewUserInviteService,
+	ProvideUserInviteService,
+	ProvideInviteRewardService,
 	NewRedeemPurchaseService,
 	NewAITPInstallCodeService,
 	NewStatusPageService,

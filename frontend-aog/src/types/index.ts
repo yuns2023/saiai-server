@@ -161,6 +161,8 @@ export interface PublicSettings {
   invitation_code_hint?: string
   /** Users may generate their own invitation codes (Settings → Registration). */
   user_invite_enabled?: boolean
+  /** Invite rewards are on: GET /invites carries the invitee's own reward state even when inviting is off. */
+  invite_reward_enabled?: boolean
   turnstile_enabled: boolean
   turnstile_site_key: string
   site_name: string
@@ -2230,6 +2232,25 @@ export interface UserInviteCode {
   used_at?: string
   /** Masked by the server, e.g. a***@qq.com. */
   invitee_email?: string
+  /** Used codes only, when the reward block is known; absent = unknown (show nothing). */
+  reward_status?: 'pending' | 'granted' | 'capped' | 'inviter_inactive' | 'not_applicable' | string
+}
+
+/** The invite reward rules and states in GET /invites. */
+export interface InviteRewardInfo {
+  enabled: boolean
+  amount_usd: number
+  threshold_usd: number
+  /** Rewards per inviter per window_days (granted or with the inviter inactive). */
+  inviter_cap: number
+  window_days: number
+  /** This user's rewards as an inviter that count against the cap in the window. */
+  slots_used: number
+  granted_total: number
+  /** This user as an invitee. */
+  mine: 'none' | 'pending' | 'paid' | 'capped' | string
+  /** Wallet usage counted so far, only while mine is pending. */
+  my_spent_usd?: number
 }
 
 export interface UserInviteOverview {
@@ -2250,5 +2271,7 @@ export interface UserInviteOverview {
   can_create: boolean
   codes: UserInviteCode[]
   pagination: { total: number; page: number; page_size: number; pages: number }
+  /** Absent when the server could not read it (unknown, not "off"). */
+  reward?: InviteRewardInfo
 }
 

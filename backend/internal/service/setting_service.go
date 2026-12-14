@@ -273,6 +273,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyInvitationCodeEnabled,
 		SettingKeyInvitationCodeHint,
 		SettingKeyUserInviteEnabled,
+		SettingKeyInviteRewardEnabled,
 		SettingKeyTotpEnabled,
 		SettingKeyTurnstileEnabled,
 		SettingKeyTurnstileSiteKey,
@@ -332,6 +333,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		InvitationCodeEnabled:            settings[SettingKeyInvitationCodeEnabled] == "true",
 		InvitationCodeHint:               strings.TrimSpace(settings[SettingKeyInvitationCodeHint]),
 		UserInviteEnabled:                settings[SettingKeyUserInviteEnabled] == "true",
+		InviteRewardEnabled:              settings[SettingKeyInviteRewardEnabled] == "true",
 		TotpEnabled:                      settings[SettingKeyTotpEnabled] == "true",
 		TurnstileEnabled:                 settings[SettingKeyTurnstileEnabled] == "true",
 		TurnstileSiteKey:                 settings[SettingKeyTurnstileSiteKey],
@@ -398,6 +400,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		InvitationCodeEnabled            bool            `json:"invitation_code_enabled"`
 		InvitationCodeHint               string          `json:"invitation_code_hint,omitempty"`
 		UserInviteEnabled                bool            `json:"user_invite_enabled"`
+		InviteRewardEnabled              bool            `json:"invite_reward_enabled"`
 		TotpEnabled                      bool            `json:"totp_enabled"`
 		TurnstileEnabled                 bool            `json:"turnstile_enabled"`
 		TurnstileSiteKey                 string          `json:"turnstile_site_key,omitempty"`
@@ -437,6 +440,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		InvitationCodeEnabled:            settings.InvitationCodeEnabled,
 		InvitationCodeHint:               settings.InvitationCodeHint,
 		UserInviteEnabled:                settings.UserInviteEnabled,
+		InviteRewardEnabled:              settings.InviteRewardEnabled,
 		TotpEnabled:                      settings.TotpEnabled,
 		TurnstileEnabled:                 settings.TurnstileEnabled,
 		TurnstileSiteKey:                 settings.TurnstileSiteKey,
@@ -611,6 +615,7 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 	redeemPurchaseSettingUpdates(settings, updates)
 	hostedSelfOnboardSettingUpdates(settings, updates)
 	marketSettingUpdates(settings, updates)
+	inviteRewardSettingUpdates(settings, updates)
 	updates[SettingKeyTotpEnabled] = strconv.FormatBool(settings.TotpEnabled)
 
 	// 邮件服务设置（只有非空才更新密码）
@@ -1130,6 +1135,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	applyRedeemPurchaseSystemSettings(result, settings)
 	applyHostedSelfOnboardSystemSettings(result, settings)
 	applyMarketSystemSettings(result, settings)
+	applyInviteRewardSystemSettings(result, settings)
 
 	// 解析整数类型
 	if port, err := strconv.Atoi(settings[SettingKeySMTPPort]); err == nil {

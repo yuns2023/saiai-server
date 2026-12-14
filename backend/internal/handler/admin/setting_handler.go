@@ -159,6 +159,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		RedeemPurchaseSettings:               dto.RedeemPurchaseSettingsFromService(settings),
 		HostedSelfOnboardSettings:            dto.HostedSelfOnboardSettingsFromService(settings),
 		MarketSettings:                       dto.MarketSettingsFromService(settings),
+		InviteRewardSettings:                 dto.InviteRewardSettingsFromService(settings),
 		TotpEnabled:                          settings.TotpEnabled,
 		TotpEncryptionKeyConfigured:          h.settingService.IsTotpEncryptionKeyConfigured(),
 		SMTPHost:                             settings.SMTPHost,
@@ -274,6 +275,9 @@ type UpdateSettingsRequest struct {
 
 	// Sharing market (P3a); nil = keep the stored value.
 	marketSettingsRequest
+
+	// Invite rewards; nil = keep the stored value.
+	inviteRewardSettingsRequest
 
 	// 邮件服务设置
 	SMTPHost     string `json:"smtp_host"`
@@ -743,6 +747,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		response.Error(c, http.StatusBadRequest, msg)
 		return
 	}
+	inviteReward, msg := resolveInviteRewardSettings(&req.inviteRewardSettingsRequest, previousSettings)
+	if msg != "" {
+		response.Error(c, http.StatusBadRequest, msg)
+		return
+	}
 
 	maintenanceEnabled := previousSettings.MaintenanceModeEnabled
 	if req.MaintenanceModeEnabled != nil {
@@ -930,6 +939,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	redeemPurchase.apply(settings)
+	settings.InviteReward = inviteReward
+	// Only a request that carries an invite_reward_* field writes them, so a
+	// save of other settings from a stale page cannot flip the switch back.
+	settings.InviteRewardWrite = req.inviteRewardPresent()
 	settings.HostedSelfOnboard = hostedSelfOnboard
 	settings.HostedSelfOnboardAutoApproveWrite = req.HostedSelfOnboardAutoApproveEnabled != nil
 	// Only a request that carries market fields writes the market block, so
@@ -991,6 +1004,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		RedeemPurchaseSettings:               dto.RedeemPurchaseSettingsFromService(updatedSettings),
 		HostedSelfOnboardSettings:            dto.HostedSelfOnboardSettingsFromService(updatedSettings),
 		MarketSettings:                       dto.MarketSettingsFromService(updatedSettings),
+		InviteRewardSettings:                 dto.InviteRewardSettingsFromService(updatedSettings),
 		TotpEnabled:                          updatedSettings.TotpEnabled,
 		TotpEncryptionKeyConfigured:          h.settingService.IsTotpEncryptionKeyConfigured(),
 		SMTPHost:                             updatedSettings.SMTPHost,
@@ -1180,6 +1194,7 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	changed = append(changed, diffRedeemPurchaseSettings(before, after)...)
 	changed = append(changed, diffHostedSelfOnboardSettings(before, after)...)
 	changed = append(changed, diffMarketSettings(before, after)...)
+	changed = append(changed, diffInviteRewardSettings(before, after)...)
 	if before.SiteName != after.SiteName {
 		changed = append(changed, "site_name")
 	}

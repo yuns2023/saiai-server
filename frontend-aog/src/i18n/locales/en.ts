@@ -285,6 +285,9 @@ const en: typeof zh = {
     inviteView: 'View invitations',
     inviteOpen: 'You can generate invitation codes',
     inviteGo: 'Invite',
+    inviteReward: 'Invite reward',
+    inviteRewardPending: 'Use {threshold} in total and get {amount} more',
+    inviteRewardSpent: 'used {spent} so far',
     inviteLocked: 'Top up once to invite friends (codes bought with balance do not count)',
     inviteTopUp: 'Top up'
   },
@@ -1094,6 +1097,7 @@ const en: typeof zh = {
     value: 'Value',
     recordInvitation: 'Invitation code',
     recordMarketEarning: 'Earnings moved in',
+    recordInviteReward: 'Invite reward',
     recordAdminBalance: 'Balance adjusted by admin',
     recordAdminConcurrency: 'Concurrency adjusted by admin',
     recordAdminSubAdjust: 'Subscription adjusted by admin',
@@ -1334,7 +1338,14 @@ const en: typeof zh = {
     revokeFailed: 'Could not revoke the code. Refresh and try again.',
     createUnknown: 'No confirmation from the server; a code may have been generated. Check the list below.',
     revokeUnknown: 'No confirmation from the server; the code may have been revoked. Check the list below.',
-    notFound: 'No unused invitation code with this value was found.'
+    notFound: 'No unused invitation code with this value was found.',
+    rewardRule: 'When a friend you invited has used {threshold}, you both get {amount}. Up to {cap} times every {days} days.',
+    rewardUsed: 'Rewards in the last {days} days: {n} / {cap}',
+    reward_pending: 'Reward once they have used {threshold}',
+    reward_granted: 'Reward paid to you both',
+    reward_capped: 'Over the {days}-day limit: no reward for either of you',
+    reward_inviter_inactive: 'Your friend got the reward; your account was not active, so you did not',
+    reward_not_applicable: 'No reward for this sign-up'
   },
   account: {
     title: 'Account',

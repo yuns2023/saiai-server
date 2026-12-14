@@ -51,6 +51,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		accountExpirySvc,
 		subscriptionExpirySvc,
 		nil, // paymentExpirySvc
+		nil, // inviteReward (Stop is nil-safe)
 		nil, // cryptoPayWorker (Stop is nil-safe)
 		nil, // moderationEvidenceCleanup
 		nil, // hostedApplicationExpiry (Stop is nil-safe)

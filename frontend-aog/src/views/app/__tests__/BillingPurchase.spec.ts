@@ -380,7 +380,8 @@ describe('BillingView buy a redeem code', () => {
       row(4, 'admin_balance', 5),
       row(5, 'admin_concurrency', 2),
       row(6, 'admin_concurrency', -1),
-      row(7, 'something_new', 7, 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz')
+      row(7, 'something_new', 7, 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz'),
+      row(8, 'invite_reward', 1)
     ])
     const w = await mountView()
     const rows = w.findAll('table.ledger tbody tr').filter((r) => r.findAll('td').length === 3)
@@ -392,7 +393,8 @@ describe('BillingView buy a redeem code', () => {
       ['管理员调整余额', '+$5.00'],
       ['管理员调整并发', '+2 并发'],
       ['管理员调整并发', '−1 并发'],
-      ['zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', '7']
+      ['zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', '7'],
+      ['邀请奖励', '+$1.00']
     ])
     // The invitation's code is not shown as if it were a redeemable code.
     expect(w.text()).not.toContain('569ca36bec65c67575b7badf60c00001')

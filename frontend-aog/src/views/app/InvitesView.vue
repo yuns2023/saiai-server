@@ -8,7 +8,7 @@ import Pager from '@/components/Pager.vue'
 import { invitesApi } from '@/api'
 import { errorMessage, isRejected, rateLimitText, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
-import { shortTime } from '@/lib/format'
+import { shortTime, usdShort } from '@/lib/format'
 import { useAppStore } from '@/stores/app'
 import type { UserInviteCode, UserInviteOverview } from '@/types'
 
@@ -131,6 +131,37 @@ async function confirmRevoke(): Promise<void> {
   }
 }
 
+/** The reward rules, from the server's numbers; null when the block is missing (unknown) or rewards are off. */
+const reward = computed(() => {
+  const r = data.value?.reward
+  if (!r || !r.enabled) return null
+  const p = { threshold: usdShort(r.threshold_usd), amount: usdShort(r.amount_usd), cap: r.inviter_cap, days: r.window_days }
+  // After a failed read the count on hand may be out of date: "—".
+  const used = failed.value || typeof r.slots_used !== 'number' ? '—' : r.slots_used
+  return { rule: t('invites.rewardRule', p), used: t('invites.rewardUsed', { ...p, n: used }) }
+})
+
+/** One used code's reward line; '' when the server sent no state (unknown) or an unknown one. */
+function rewardText(c: UserInviteCode): { cls: string; text: string } | null {
+  const r = data.value?.reward
+  if (c.status !== 'used' || !r || !c.reward_status) return null
+  const p = { threshold: usdShort(r.threshold_usd), days: r.window_days }
+  switch (c.reward_status) {
+    case 'pending':
+      return { cls: 'text-ink-2', text: t('invites.reward_pending', p) }
+    case 'granted':
+      return { cls: 'text-ok', text: t('invites.reward_granted') }
+    case 'capped':
+      return { cls: 'text-warn', text: t('invites.reward_capped', p) }
+    case 'inviter_inactive':
+      return { cls: 'text-ink-2', text: t('invites.reward_inviter_inactive') }
+    case 'not_applicable':
+      return { cls: 'text-ink-3', text: t('invites.reward_not_applicable') }
+    default:
+      return null
+  }
+}
+
 function statusTag(c: UserInviteCode): { cls: string; text: string } {
   if (c.status === 'unused') return { cls: 'tag-ok', text: t('invites.status_unused') }
   if (c.status === 'used') return { cls: 'tag-off', text: t('invites.status_used') }
@@ -144,6 +175,7 @@ function statusTag(c: UserInviteCode): { cls: string; text: string } {
       <div>
         <h1 id="invites-title" class="text-lg font-semibold tracking-tight">{{ t('invites.title') }}</h1>
         <p class="mt-1 text-sm text-ink-2">{{ t('invites.lead') }}</p>
+        <p v-if="reward" class="mt-1 text-sm" data-testid="invite-reward-rule">{{ reward.rule }}</p>
       </div>
       <button type="button" class="btn btn-primary" :disabled="loading || busy || !data?.can_create" @click="create">
         <Icon name="plus" :size="16" />{{ t('invites.new') }}
@@ -155,6 +187,7 @@ function statusTag(c: UserInviteCode): { cls: string; text: string } {
       <span class="num">{{ t('invites.unusedOf', { n: failed ? '—' : data.unused, max: data.max_unused }) }}</span>
       <span class="num">{{ data.max_total > 0 ? t('invites.invitedOf', { n: failed ? '—' : data.invited, max: data.max_total }) : t('invites.invited', { n: failed ? '—' : data.invited }) }}</span>
       <span v-if="weekLeft !== null" class="num" data-testid="invite-week-left">{{ t('invites.weekLeft', { n: weekLeft, max: data.max_per_week }) }}</span>
+      <span v-if="reward" class="num" data-testid="invite-reward-used">{{ reward.used }}</span>
     </div>
     <p v-if="blocker" class="mt-3 text-sm text-ink-2" role="status" data-testid="invite-blocker">
       {{ blocker }}
@@ -183,6 +216,7 @@ function statusTag(c: UserInviteCode): { cls: string; text: string } {
           <div class="min-w-0 text-xs text-ink-3 wrap-anywhere">
             <template v-if="c.status === 'used' && c.invitee_email">{{ t('invites.usedBy', { email: c.invitee_email }) }} · {{ shortTime(c.used_at, intlLocale()) }}</template>
             <template v-else>{{ t('invites.createdAt', { time: shortTime(c.created_at, intlLocale()) }) }}</template>
+            <span v-if="rewardText(c)" class="block" :class="rewardText(c)!.cls" data-testid="invite-reward-status">{{ rewardText(c)!.text }}</span>
           </div>
           <!-- Always rendered so every row keeps the same three columns. -->
           <div class="flex flex-wrap items-center gap-1 md:min-w-[17rem] md:justify-end">

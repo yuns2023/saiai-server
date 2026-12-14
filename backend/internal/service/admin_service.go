@@ -3164,7 +3164,8 @@ func (s *adminServiceImpl) checkRedeemCodeDeletable(ctx context.Context, id int6
 // checkImmutableHistoryRecord refuses deleting or expiring a redeem_codes row
 // that is the only record of a balance/benefit change: admin operation
 // records (ErrAdminRecordImmutable), purchase_debit / purchase_refund records
-// and codes bought by users, active or revoked (ErrRedeemPurchaseRecordImmutable).
+// and codes bought by users, active or revoked (ErrRedeemPurchaseRecordImmutable),
+// market_earning and invite_reward records.
 // The purchase link is read from the database; the foreign key is only a backstop.
 func (s *adminServiceImpl) checkImmutableHistoryRecord(ctx context.Context, code *RedeemCode) error {
 	if IsAdminOperationRecordType(code.Type) {
@@ -3175,6 +3176,9 @@ func (s *adminServiceImpl) checkImmutableHistoryRecord(ctx context.Context, code
 	}
 	if IsMarketEarningRecordType(code.Type) {
 		return ErrMarketEarningRecordImmutable
+	}
+	if IsInviteRewardRecordType(code.Type) {
+		return ErrInviteRewardRecordImmutable
 	}
 	purchased, err := s.redeemCodeRepo.IsPurchased(ctx, code.ID)
 	if err != nil {

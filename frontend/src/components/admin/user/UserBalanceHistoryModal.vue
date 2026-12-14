@@ -213,7 +213,8 @@ const typeOptions = computed(() => [
   { value: 'admin_sub_revoke', label: t('admin.users.typeAdminSubRevoke') },
   { value: 'admin_sub_reset', label: t('admin.users.typeAdminSubReset') },
   { value: 'purchase_debit', label: t('admin.users.typePurchaseDebit') },
-  { value: 'purchase_refund', label: t('admin.users.typePurchaseRefund') }
+  { value: 'purchase_refund', label: t('admin.users.typePurchaseRefund') },
+  { value: 'invite_reward', label: t('admin.users.typeInviteReward') }
 ])
 
 // Watch modal open
@@ -250,7 +251,7 @@ const isAdminType = (type: string) => isAdminOperationRecord(type)
 
 // Helper: check if balance type (includes admin_balance and code purchase debit/refund)
 const isBalanceType = (type: string) =>
-  type === 'balance' || type === 'admin_balance' || isRedeemPurchaseRecord(type)
+  type === 'balance' || type === 'admin_balance' || type === 'invite_reward' || isRedeemPurchaseRecord(type)
 
 // Helper: check if subscription type (redeemed or changed by an admin)
 const isSubscriptionType = (type: string) => type === 'subscription' || isAdminSubscriptionRecord(type)
@@ -318,6 +319,8 @@ const getItemTitle = (item: BalanceHistoryItem) => {
       return t('admin.users.typePurchaseDebit')
     case 'purchase_refund':
       return t('admin.users.typePurchaseRefund')
+    case 'invite_reward':
+      return t('admin.users.typeInviteReward')
     default:
       if (isAdminSubscriptionRecord(item.type)) return adminSubscriptionRecordTitle(item, t)
       return t('common.unknown')

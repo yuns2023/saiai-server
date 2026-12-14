@@ -446,6 +446,56 @@
                 </div>
               </div>
             </div>
+            <!-- Invite rewards -->
+            <div class="border-t border-gray-100 pt-4 dark:border-dark-700" data-testid="invite-reward-settings">
+              <div class="flex items-center justify-between">
+                <div>
+                  <label class="font-medium text-gray-900 dark:text-white">{{
+                    t('admin.settings.registration.inviteReward')
+                  }}</label>
+                  <p class="text-sm text-gray-500 dark:text-gray-400">
+                    {{ t('admin.settings.registration.inviteRewardHint') }}
+                  </p>
+                </div>
+                <Toggle v-model="form.invite_reward_enabled" />
+              </div>
+              <p class="mt-2 text-xs text-gray-500 dark:text-gray-400" data-testid="invite-reward-since">
+                {{
+                  form.invite_reward_since
+                    ? t('admin.settings.registration.inviteRewardSince', { time: formatDateTime(form.invite_reward_since) })
+                    : t('admin.settings.registration.inviteRewardSinceNone')
+                }}
+              </p>
+              <div v-if="form.invite_reward_enabled" class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t('admin.settings.registration.inviteRewardAmount') }}
+                  </label>
+                  <input v-model.number="form.invite_reward_amount_usd" type="number" min="0.01" max="100" step="0.01" class="input" />
+                  <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t('admin.settings.registration.inviteRewardAmountHint') }}
+                  </p>
+                </div>
+                <div>
+                  <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t('admin.settings.registration.inviteRewardThreshold') }}
+                  </label>
+                  <input v-model.number="form.invite_reward_threshold_usd" type="number" min="0" max="1000" step="0.01" class="input" />
+                  <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t('admin.settings.registration.inviteRewardThresholdHint') }}
+                  </p>
+                </div>
+                <div>
+                  <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t('admin.settings.registration.inviteRewardCap') }}
+                  </label>
+                  <input v-model.number="form.invite_reward_inviter_monthly_cap" type="number" min="1" max="1000" step="1" class="input" />
+                  <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t('admin.settings.registration.inviteRewardCapHint') }}
+                  </p>
+                </div>
+              </div>
+            </div>
             <!-- Password Reset - Only show when email verification is enabled -->
             <div
               v-if="form.email_verify_enabled"
@@ -1960,6 +2010,7 @@ import ChatGPTBillingSettings from '@/components/admin/ChatGPTBillingSettings.vu
 import JevSettings from '@/components/admin/JevSettings.vue'
 import StatusNoticeSettings from '@/components/admin/StatusNoticeSettings.vue'
 import BackupSettings from '@/views/admin/BackupView.vue'
+import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
@@ -2046,6 +2097,11 @@ const form = reactive<SettingsForm>({
   user_invite_max_unused: 5,
   user_invite_max_total: 0,
   user_invite_max_per_week: 0,
+  invite_reward_enabled: false,
+  invite_reward_amount_usd: 1,
+  invite_reward_threshold_usd: 0.5,
+  invite_reward_inviter_monthly_cap: 10,
+  invite_reward_since: null,
   redeem_purchase_enabled: false,
   redeem_purchase_min_amount: 1,
   redeem_purchase_max_amount: 500,
@@ -2223,11 +2279,40 @@ function marketChanges(): Partial<Pick<SettingsForm, MarketNumberKey | 'market_e
   for (const key of MARKET_NUMBER_KEYS) if (form[key] !== marketLastRead[key]) out[key] = form[key]
   return out
 }
+/* ---------- Invite rewards ---------- */
+const INVITE_REWARD_KEYS = ['invite_reward_enabled', 'invite_reward_amount_usd', 'invite_reward_threshold_usd', 'invite_reward_inviter_monthly_cap'] as const
+type InviteRewardKey = (typeof INVITE_REWARD_KEYS)[number]
+// The values as last returned by the server; a save sends only the ones edited here.
+const inviteRewardLastRead: Partial<Pick<SettingsForm, InviteRewardKey>> = {}
+function rememberInviteReward() {
+  for (const key of INVITE_REWARD_KEYS) (inviteRewardLastRead as Record<string, unknown>)[key] = form[key]
+}
+function inviteRewardChanges(): Partial<Pick<SettingsForm, InviteRewardKey>> {
+  const out: Record<string, unknown> = {}
+  for (const key of INVITE_REWARD_KEYS) if (form[key] !== inviteRewardLastRead[key]) out[key] = form[key]
+  return out as Partial<Pick<SettingsForm, InviteRewardKey>>
+}
+/** At most 2 decimals within [min, max] (the server's rule). */
+function centsIn(v: unknown, min: number, max: number): boolean {
+  return typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max && Math.abs(v * 100 - Math.round(v * 100)) < 1e-6
+}
+/** Edited invite reward values must be valid; untouched ones are never sent. */
+function validateInviteReward(): boolean {
+  const changed = inviteRewardChanges()
+  const bad =
+    ('invite_reward_amount_usd' in changed && !centsIn(form.invite_reward_amount_usd, 0.01, 100)) ||
+    ('invite_reward_threshold_usd' in changed && !centsIn(form.invite_reward_threshold_usd, 0, 1000)) ||
+    ('invite_reward_inviter_monthly_cap' in changed && !validIntIn(form.invite_reward_inviter_monthly_cap, 1, 1000))
+  if (bad) appStore.showError(t('admin.settings.registration.inviteRewardInvalid'))
+  return !bad
+}
+
 rememberMarketNumbers()
 rememberStatusPage()
 rememberCommunityUrl()
 rememberAnalytics()
 rememberKeyResale()
+rememberInviteReward()
 
 /** Each market number: label and whether the server would accept it (0 is a value: cut rate and freeze days may be 0). */
 function marketFieldChecks(): Array<{ key: MarketNumberKey; label: string; ok: boolean }> {
@@ -2495,6 +2580,7 @@ async function loadSettings() {
     rememberCommunityUrl()
     rememberAnalytics()
     rememberKeyResale()
+    rememberInviteReward()
     settingsLoaded.value = true
     form.smtp_password = ''
     form.turnstile_secret_key = ''
@@ -2656,6 +2742,7 @@ async function saveSettings() {
   if (!validateAnalytics()) return
   if (!validateHostedSelfOnboard()) return
   if (!validateMarket()) return
+  if (!validateInviteReward()) return
 
   saving.value = true
   try {
@@ -2696,6 +2783,8 @@ async function saveSettings() {
       user_invite_max_unused: form.user_invite_max_unused,
       user_invite_max_total: form.user_invite_max_total,
       user_invite_max_per_week: form.user_invite_max_per_week,
+      // Only the invite reward values edited here: a stale tab never writes old values (or the switch) back.
+      ...inviteRewardChanges(),
       redeem_purchase_enabled: form.redeem_purchase_enabled,
       redeem_purchase_min_amount: form.redeem_purchase_min_amount,
       redeem_purchase_max_amount: form.redeem_purchase_max_amount,
@@ -2792,6 +2881,7 @@ async function saveSettings() {
     rememberCommunityUrl()
     rememberAnalytics()
     rememberKeyResale()
+    rememberInviteReward()
     form.smtp_password = ''
     form.turnstile_secret_key = ''
     form.linuxdo_connect_client_secret = ''

@@ -64,6 +64,14 @@ type UserInviteCode struct {
 	CreatedAt    time.Time  `json:"created_at"`
 	UsedAt       *time.Time `json:"used_at,omitempty"`
 	InviteeEmail string     `json:"invitee_email,omitempty"`
+	// RewardStatus (used codes, when the reward block is known): pending |
+	// granted | capped | inviter_inactive | not_applicable.
+	RewardStatus string `json:"reward_status,omitempty"`
+
+	// The invitee behind a used code, for the reward status; never sent.
+	InviteeUserID    int64     `json:"-"`
+	InviteeCreatedAt time.Time `json:"-"`
+	InviteeDeleted   bool      `json:"-"`
 }
 
 // UserInviteCounts are the numbers CreateForOwner checks (unused, lifetime, rolling 24h,
@@ -127,11 +135,22 @@ type UserInviteOverview struct {
 	CanCreate  bool             `json:"can_create"`
 	Codes      []UserInviteCode `json:"codes"`
 	Pagination UserInvitePage   `json:"pagination"`
+	// Reward: the invite reward rules and states; omitted when they could
+	// not be read (unknown, not "off").
+	Reward *InviteRewardOverview `json:"reward,omitempty"`
 }
 
 type UserInviteService struct {
 	repo     UserInviteRepository
 	settings *SettingService
+	rewards  *InviteRewardService
+}
+
+// ProvideUserInviteService wires the invite page with its reward block.
+func ProvideUserInviteService(repo UserInviteRepository, settings *SettingService, rewards *InviteRewardService) *UserInviteService {
+	s := NewUserInviteService(repo, settings)
+	s.rewards = rewards
+	return s
 }
 
 func NewUserInviteService(repo UserInviteRepository, settings *SettingService) *UserInviteService {
@@ -178,6 +197,18 @@ func (s *UserInviteService) Overview(ctx context.Context, userID int64, params p
 	}
 	if codes != nil {
 		out.Codes = codes
+	}
+	if s.rewards != nil {
+		// An additive block: a failed read leaves it out instead of failing the page.
+		reward, err := s.rewards.Overview(ctx, userID, out.Codes)
+		if err != nil {
+			logger.LegacyPrintf("service.user_invite", "[UserInvite] reward overview failed: user_id=%d err=%v", userID, err)
+			for i := range out.Codes {
+				out.Codes[i].RewardStatus = ""
+			}
+		} else {
+			out.Reward = reward
+		}
 	}
 	if page != nil {
 		out.Pagination = UserInvitePage{Total: page.Total, Page: page.Page, PageSize: page.PageSize, Pages: page.Pages}
@@ -232,6 +263,19 @@ func (s *UserInviteService) InviterRefs(ctx context.Context, ids []int64) (map[i
 		return map[int64]InviterRef{}, nil
 	}
 	return s.repo.InviterRefs(ctx, ids)
+}
+
+// InviterRewardCounts returns the inviters' reward counts for admin views;
+// ok is false when the feature is not wired (unknown, not zero).
+func (s *UserInviteService) InviterRewardCounts(ctx context.Context, ids []int64) (map[int64]InviteRewardInviterCounts, bool, error) {
+	if s.rewards == nil {
+		return nil, false, nil
+	}
+	counts, err := s.rewards.InviterCounts(ctx, ids)
+	if err != nil {
+		return nil, false, err
+	}
+	return counts, true, nil
 }
 
 // ErrUserInviteCodeTaken is returned by the repository on a unique-code collision.

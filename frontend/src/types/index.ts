@@ -124,6 +124,9 @@ export interface InviterSummary {
   id: number
   email: string
   deleted: boolean
+  /** 邀请奖励（双方都发）的次数：近 30 天 / 累计；缺省 = 未知，不显示。 */
+  rewards_granted_30d?: number
+  rewards_granted_total?: number
 }
 
 export interface LoginRequest {

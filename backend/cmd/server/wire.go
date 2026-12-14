@@ -72,6 +72,7 @@ func provideCleanup(
 	accountExpiry *service.AccountExpiryService,
 	subscriptionExpiry *service.SubscriptionExpiryService,
 	paymentExpiry *service.PaymentExpiryService,
+	inviteReward *service.InviteRewardService,
 	cryptoPayWorker *service.CryptoPayWorker,
 	moderationEvidenceCleanup *service.ModerationEvidenceCleanupService,
 	hostedApplicationExpiry *service.HostedApplicationExpiryWorker,
@@ -184,6 +185,10 @@ func provideCleanup(
 			}},
 			{"PaymentExpiryService", func() error {
 				paymentExpiry.Stop()
+				return nil
+			}},
+			{"InviteRewardService", func() error {
+				inviteReward.Stop()
 				return nil
 			}},
 			{"CryptoPayWorker", func() error {

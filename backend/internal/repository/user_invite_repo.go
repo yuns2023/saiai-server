@@ -138,17 +138,17 @@ func (r *userInviteRepository) ListByOwner(ctx context.Context, ownerID int64, p
 			ids = append(ids, *row.UsedBy)
 		}
 	}
-	emails := map[int64]string{}
+	invitees := map[int64]*dbent.User{}
 	if len(ids) > 0 {
 		users, err := r.client.User.Query().
 			Where(dbuser.IDIn(ids...)).
-			Select(dbuser.FieldID, dbuser.FieldEmail).
+			Select(dbuser.FieldID, dbuser.FieldEmail, dbuser.FieldCreatedAt, dbuser.FieldDeletedAt).
 			All(mixins.SkipSoftDelete(ctx))
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, u := range users {
-			emails[u.ID] = u.Email
+			invitees[u.ID] = u
 		}
 	}
 
@@ -161,7 +161,12 @@ func (r *userInviteRepository) ListByOwner(ctx context.Context, ownerID int64, p
 			UsedAt:    row.UsedAt,
 		}
 		if row.UsedBy != nil {
-			item.InviteeEmail = emails[*row.UsedBy]
+			if u := invitees[*row.UsedBy]; u != nil {
+				item.InviteeEmail = u.Email
+				item.InviteeUserID = u.ID
+				item.InviteeCreatedAt = u.CreatedAt
+				item.InviteeDeleted = u.DeletedAt != nil
+			}
 		}
 		out = append(out, item)
 	}
