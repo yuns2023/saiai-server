@@ -12,6 +12,7 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import {
   CLIENT,
+  claimAutoInstallCode,
   connectSnippet,
   installCodeCommand,
   installCodeKind,
@@ -218,7 +219,12 @@ const expiresText = computed(() =>
 /** The next step after creating a key: only points at a button or command the panel really shows. */
 const nextStep = computed(() => {
   if (!props.supported || unusable.value) return t('keys.createdNextNone')
-  if (codeMode.value) return t('keys.createdNextCode')
+  if (codeMode.value) {
+    // Only point at a command that is on screen; otherwise at the button (reopened panel, failed or expired code).
+    if (shortCommand.value) return t('keys.createdNextCode')
+    if (current.value?.loading) return t('keys.createdNextCodeLoading')
+    return t('keys.createdNextCodeGenerate')
+  }
   if (snippet.value.command) return t('keys.createdNext')
   return t('keys.createdNextNone')
 })
@@ -300,6 +306,20 @@ async function generate(): Promise<void> {
     }
   }
 }
+
+// A just-created key gets its install command without an extra click: once per (key, script kind), only while the
+// panel would offer the generate button (codes on, key usable and supported). The switch for codes can arrive after
+// the panel opened, and the user can change the shell tab; both are watched. Failures show the usual error and
+// button.
+watch(
+  () => [props.justCreated, codeMode.value, unusable.value, props.supported, props.apiKeyId, shell.value] as const,
+  ([created, codes, off, supported, keyId, sh]) => {
+    if (!created || !codes || off || !supported) return
+    if (!claimAutoInstallCode(slotKey(keyId, installCodeKind(sh)))) return
+    void generate()
+  },
+  { immediate: true }
+)
 </script>
 
 <template>

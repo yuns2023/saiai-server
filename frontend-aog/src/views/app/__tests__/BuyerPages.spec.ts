@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   available: vi.fn(),
   rates: vi.fn(),
   create: vi.fn(),
+  installCode: vi.fn(),
   update: vi.fn(),
   dashboard: vi.fn(),
   stats: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
   return {
     ...actual,
-    keysApi: { ...actual.keysApi, list: api.list, create: api.create, update: api.update, remove: vi.fn() },
+    keysApi: { ...actual.keysApi, list: api.list, create: api.create, update: api.update, remove: vi.fn(), installCode: api.installCode },
     groupsApi: { available: api.available, rates: api.rates },
     usageApi: { ...actual.usageApi, dashboard: api.dashboard, stats: api.stats, query: api.query },
     authApi: { ...actual.authApi, me: api.me },
@@ -58,6 +59,7 @@ enableAutoUnmount(afterEach)
 
 async function mountKeys(opts: { codes?: boolean; locale?: 'en' | 'zh'; items?: ApiKey[]; baseUrl?: string } = {}) {
   const items = opts.items ?? [key()]
+  api.installCode.mockReset().mockResolvedValue({ code: 'Q7M2K9XW4TRB', expires_at: new Date(Date.now() + 600_000).toISOString() })
   api.list.mockReset().mockResolvedValue({ items, page: 1, pages: 1, total: items.length })
   api.available.mockReset().mockResolvedValue([ask, fixed])
   api.rates.mockReset().mockResolvedValue({})
@@ -78,6 +80,7 @@ describe('KeysView first-time path', () => {
     const created = key({ id: 30, name: 'My key', key: 'TEST_ONLY_' + 'AOG_KEY_30' })
     api.create.mockResolvedValue(created)
     api.list.mockResolvedValue({ items: [created], page: 1, pages: 1, total: 1 })
+    api.installCode.mockResolvedValue({ code: 'Q7M2K9XW4TRB', expires_at: new Date(Date.now() + 600_000).toISOString() })
     await form.get('[data-testid=key-cap-input]').setValue('0.1')
     await form.trigger('submit')
     await flushPromises()
@@ -85,9 +88,10 @@ describe('KeysView first-time path', () => {
     const next = w.get('[data-testid=key-created-next]')
     expect(next.text()).toBe(i18n.global.t('keys.createdNextCode'))
     expect(document.activeElement).toBe(next.element)
-    // The real setup panel for this key is open: the button the line points at exists. With install codes on
-    // the panel shows no key-bearing command; the full key stays behind More → show full key.
-    expect(w.find('[data-testid=connect-code-generate]').exists()).toBe(true)
+    // The real setup panel for this key is open and its install command was generated without a click (once).
+    // With install codes on the panel shows no key-bearing command; the full key stays behind More → show full key.
+    expect(api.installCode).toHaveBeenCalledTimes(1)
+    expect(w.get('[data-testid=connect-code-command] pre').text()).toContain('/i/Q7M2K9XW4TRB')
     expect(w.text()).not.toContain('TEST_ONLY_AOG_KEY_30')
   })
 

@@ -76,8 +76,8 @@ describe('StatusView price ladder', () => {
     await flushPromises()
     expect(rows(w)).toEqual([
       '最高价 官方价的 3% · 没有空号',
-      '最高价 官方价的 10% · 紧张',
-      '最高价 官方价的 15% · 紧张',
+      '最高价 官方价的 10% · 空位少',
+      '最高价 官方价的 15% · 空位少',
       '最高价 官方价的 20% · 充足',
       '最高价 官方价的 30% · —'
     ])
@@ -157,10 +157,10 @@ describe('StatusView price ladder', () => {
     queue(...Array.from({ length: 8 }, () => ok(snapshot())))
     const w = mountStatus()
     await flushPromises()
-    expect(rows(w)[1]).toBe('最高价 官方价的 10% · 紧张')
+    expect(rows(w)[1]).toBe('最高价 官方价的 10% · 空位少')
     // Sampled 07:00, now 07:01: four minutes left; the 30 s clock would tick at 07:05:00.5 at the earliest.
     await vi.advanceTimersByTimeAsync(4 * 60_000)
-    expect(rows(w)[1]).toBe('最高价 官方价的 10% · 紧张')
+    expect(rows(w)[1]).toBe('最高价 官方价的 10% · 空位少')
     await vi.advanceTimersByTimeAsync(2)
     expect(w.findAll('[data-test="step-state"]').map((s) => s.text())).toEqual(['—', '—', '—', '—', '—'])
   })
