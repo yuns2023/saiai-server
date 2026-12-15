@@ -60,6 +60,9 @@ type CodexEnvironmentRewriteStats struct {
 	// SentenceTimezones counts the Timezones replaced in Codex Desktop
 	// timezone sentences (see timezone_sentence.go).
 	SentenceTimezones int
+	// ClientTimeJSON counts the Timezones replaced in Codex Desktop client
+	// time tool outputs (see timezone_client_time.go).
+	ClientTimeJSON int
 }
 
 // Changed reports whether the rewrite modified any byte.
@@ -112,8 +115,12 @@ func codexRewriteZone() (*time.Location, error) {
 // and the replacement text is plain ASCII. Strings are decoded once with a
 // decoded→raw offset map, so `<`, `\/` and any other escape are handled
 // without double-decoding. body is never modified; when nothing changes the
-// same slice is returned. A body without "environment_context", "timezone"
-// and a `\u` escape returns immediately.
+// same slice is returned. A body without "environment_context", "timezone",
+// "timeZone" and a `\u` escape returns immediately.
+//
+// Codex Desktop client time tool outputs (`{"currentDate":…,"timeZone":ZONE}`
+// as a tool output string, see timezone_client_time.go) with a CN zone get
+// the zone and date replaced the same way.
 //
 // Two string shapes are recognised. A string whose content, trimmed of ASCII
 // whitespace, is exactly one block (how Codex sends it) fails closed when the
@@ -129,7 +136,8 @@ func codexRewriteZone() (*time.Location, error) {
 // is idempotent for a fixed now.
 func RewriteCodexEnvironmentTime(body []byte, now time.Time) ([]byte, CodexEnvironmentRewriteStats, error) {
 	var stats CodexEnvironmentRewriteStats
-	if !bytes.Contains(body, environmentContextWord) && !bytes.Contains(body, timezoneWord) && !bytes.Contains(body, jsonUnicodeEsc) {
+	if !bytes.Contains(body, environmentContextWord) && !bytes.Contains(body, timezoneWord) && !bytes.Contains(body, jsonUnicodeEsc) &&
+		!bytes.Contains(body, clientTimeKeyWord) {
 		return body, stats, nil
 	}
 	if !gjson.ValidBytes(body) {
@@ -198,6 +206,7 @@ type codexEnvironmentRewriter struct {
 	metas     map[int][2]int // item start → metadata span
 	itemDates map[int][]byte // item start → resolved date (nil: fall back)
 	noEdit    bool           // validate blocks without recording edits
+	located   clientTimeLocator
 }
 
 // scan walks the JSON tokens of a valid body, tracking whether each string
@@ -384,6 +393,14 @@ func (rw *codexEnvironmentRewriter) itemDate(body []byte, item int) []byte {
 // Metadata strings (noEdit) are only validated.
 func (rw *codexEnvironmentRewriter) stringValue(body []byte, start, end int, escaped bool) error {
 	raw := body[start:end]
+	if !rw.noEdit && clientTimeCandidate(raw) {
+		// A client time tool output holds no tag, block or sentence, so it
+		// is handled on its own; any other string takes the paths below.
+		if m, ok := parseClientTime(raw, start); ok && m.cn && rw.located.toolOutput(body, start, false) {
+			rw.rewriteClientTime(m)
+			return nil
+		}
+	}
 	if !bytes.Contains(raw, environmentContextWord) && !bytes.Contains(raw, timezoneWord) &&
 		(!escaped || !bytes.Contains(raw, jsonUnicodeEsc)) {
 		return nil
@@ -406,6 +423,20 @@ func (rw *codexEnvironmentRewriter) stringValue(body []byte, start, end int, esc
 	}
 	rw.rewriteLooseTags(raw, start, escaped, base)
 	return nil
+}
+
+// rewriteClientTime records the zone and date edits of a client time tool
+// output in body order (the client writes currentDate first).
+func (rw *codexEnvironmentRewriter) rewriteClientTime(m clientTimeMatch) {
+	zone := codexEnvironmentEdit{start: m.zoneSpan[0], end: m.zoneSpan[1], replacement: rw.zone}
+	date := codexEnvironmentEdit{start: m.dateSpan[0], end: m.dateSpan[1], date: true, value: m.dateValue, item: rw.enclosingItem()}
+	if date.start < zone.start {
+		rw.edits = append(rw.edits, date, zone)
+	} else {
+		rw.edits = append(rw.edits, zone, date)
+	}
+	rw.stats.Timezones++
+	rw.stats.ClientTimeJSON++
 }
 
 // codexEnvironmentBlockMaxBytes bounds one decoded block (Codex renders well

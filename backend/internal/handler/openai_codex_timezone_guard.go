@@ -21,7 +21,8 @@ import (
 // Responses HTTP and WebSocket requests. With codex_timezone_action "reject"
 // it rejects JSON string content carrying a China mainland / Hong Kong /
 // Macau `<timezone>` environment tag (or Codex Desktop timezone sentence
-// `The user's timezone is ZONE;…`) and never modifies forwarded bytes. With
+// `The user's timezone is ZONE;…`, or Codex Desktop client time tool output
+// `{"currentDate":…,"timeZone":ZONE}`) and never modifies forwarded bytes. With
 // "rewrite" every Codex `<environment_context>` block (a whole string, or a
 // well-formed block embedded in a larger string such as tool output) is sent
 // upstream with the timezone set to America/Los_Angeles and the date to the
@@ -266,6 +267,7 @@ func logCodexTimezoneRewrite(c *gin.Context, group *service.Group, userID int64,
 		zap.Int("embedded_skipped", stats.EmbeddedSkipped),
 		zap.Int("loose_timezones", stats.LooseTimezones),
 		zap.Int("sentence_timezones", stats.SentenceTimezones),
+		zap.Int("client_time_json", stats.ClientTimeJSON),
 	}
 	if group != nil {
 		fields = append(fields, zap.Int64("group_id", group.ID))

@@ -242,7 +242,17 @@ type codexPathFrame struct {
 // target and renders its path. item is the index of the enclosing top-level
 // `input` element (-1 outside it).
 func codexJSONPathAt(body []byte, target int) (path string, inKey bool, item int, ok bool) {
-	var frames []codexPathFrame
+	frames, inKey, ok := codexJSONFramesAt(body, target)
+	if !ok {
+		return "", false, -1, false
+	}
+	return renderCodexJSONPath(frames, inKey), inKey, codexInputItemIndex(frames), true
+}
+
+// codexJSONFramesAt walks body's tokens to the string whose content starts at
+// target and returns the open containers (outermost first; an object frame's
+// key is its current key) and whether the string is an object key.
+func codexJSONFramesAt(body []byte, target int) (frames []codexPathFrame, inKey bool, ok bool) {
 	expectKey := false
 	for i := 0; i < len(body); {
 		switch c := body[i]; c {
@@ -250,7 +260,7 @@ func codexJSONPathAt(body []byte, target int) (path string, inKey bool, item int
 			start := i + 1
 			end, escaped := jsonStringEnd(body, start)
 			if end < 0 {
-				return "", false, -1, false
+				return nil, false, false
 			}
 			isKey := expectKey && len(frames) > 0 && !frames[len(frames)-1].array
 			expectKey = false
@@ -258,10 +268,10 @@ func codexJSONPathAt(body []byte, target int) (path string, inKey bool, item int
 				frames[len(frames)-1].key, frames[len(frames)-1].keyEsc = body[start:end], escaped
 			}
 			if start == target {
-				return renderCodexJSONPath(frames, isKey), isKey, codexInputItemIndex(frames), true
+				return frames, isKey, true
 			}
 			if start > target {
-				return "", false, -1, false
+				return nil, false, false
 			}
 			i = end + 1
 			continue
@@ -286,7 +296,7 @@ func codexJSONPathAt(body []byte, target int) (path string, inKey bool, item int
 		}
 		i++
 	}
-	return "", false, -1, false
+	return nil, false, false
 }
 
 func codexInputItemIndex(frames []codexPathFrame) int {
