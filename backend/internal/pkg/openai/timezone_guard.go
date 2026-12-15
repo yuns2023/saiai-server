@@ -40,12 +40,13 @@ const (
 // contains `<timezone>ZONE</timezone>` whose trimmed ZONE is a China mainland,
 // Hong Kong or Macau zone, or a Codex Desktop timezone sentence
 // (`The user's timezone is ZONE;…`, see timezone_sentence.go) with such a
-// ZONE. Strings are matched after JSON unescaping, so `<timezone>` and
-// `<\/timezone>` forms are found too.
+// ZONE, or a Codex Desktop client time tool output whose timeZone is such a
+// ZONE (see timezone_client_time.go). Strings are matched after JSON
+// unescaping, so `<timezone>` and `<\/timezone>` forms are found too.
 //
 // body must be valid JSON (callers validate first); the scan is read-only and
-// never modifies body. Bodies containing neither "timezone" nor a `\u` escape
-// return immediately. Strings without escapes are searched in place; only
+// never modifies body. Bodies containing none of "timezone", "timeZone" and a
+// `\u` escape return immediately. Strings without escapes are searched in place; only
 // strings that contain an escape and could hold the tag are decoded, into one
 // reused buffer.
 func FindChinaTimezone(body []byte) (string, bool) {
@@ -55,12 +56,13 @@ func FindChinaTimezone(body []byte) (string, bool) {
 
 // findChinaTimezone is FindChinaTimezone that also returns the body offset of
 // the matching string's content and the decoded offset of its `<timezone>`
-// tag (of the zone, for a sentence).
+// tag (of the zone, for a sentence or a client time tool output).
 func findChinaTimezone(body []byte) (zone string, stringStart, tagOffset int, found bool) {
-	if !bytes.Contains(body, timezoneWord) && !bytes.Contains(body, jsonUnicodeEsc) {
+	if !bytes.Contains(body, timezoneWord) && !bytes.Contains(body, jsonUnicodeEsc) && !bytes.Contains(body, clientTimeKeyWord) {
 		return "", 0, 0, false
 	}
 	var buf []byte
+	var located clientTimeLocator
 	for i := 0; i < len(body); {
 		start := bytes.IndexByte(body[i:], '"')
 		if start < 0 {
@@ -73,6 +75,11 @@ func findChinaTimezone(body []byte) (zone string, stringStart, tagOffset int, fo
 		}
 		raw := body[start:end]
 		i = end + 1
+		if clientTimeCandidate(raw) {
+			if m, ok := parseClientTime(raw, start); ok && m.cn && located.toolOutput(body, start, true) {
+				return m.zone, start, m.zoneAt, true
+			}
+		}
 		if !bytes.Contains(raw, timezoneWord) && !bytes.Contains(raw, jsonUnicodeEsc) {
 			continue
 		}
