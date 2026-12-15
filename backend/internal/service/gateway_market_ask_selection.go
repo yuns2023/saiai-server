@@ -490,6 +490,12 @@ func (s *GatewayService) MarketAskRevalidateAfterWait(ctx context.Context, selec
 		}
 		fresh = current
 	}
+	// Trust / carpool allowlists / admin deny list as stored now (they may
+	// have been tightened while the request waited).
+	if !accountAllowsUser(ctx, fresh) {
+		logMarketAdmission(ctx, sel, "dequeue_not_allowed", nil)
+		return marketInvalidatedFailoverError(ErrMarketListingInvalidated)
+	}
 	groupID := sel.GroupID
 	// The fresh cache copy's ask (also of a copy that cannot serve now:
 	// rate limited, paused) keeps a later "no seller" from being confirmed

@@ -421,13 +421,26 @@ func (s *GeminiMessagesCompatService) GetAntigravityGatewayService() *Antigravit
 }
 
 func (s *GeminiMessagesCompatService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {
+	if AccountDeniedForRequest(ctx, accountID) {
+		return nil, ErrAccountDeniedForRequest
+	}
 	if s.schedulerSnapshot != nil {
 		return s.schedulerSnapshot.GetAccount(ctx, accountID)
 	}
 	return s.accountRepo.GetByID(ctx, accountID)
 }
 
+// listSchedulableAccountsOnce lists the schedulable accounts this request may
+// use (admin account deny lists applied on every branch).
 func (s *GeminiMessagesCompatService) listSchedulableAccountsOnce(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, error) {
+	accounts, err := s.listGroupSchedulableAccountsOnce(ctx, groupID, platform, hasForcePlatform)
+	if err != nil {
+		return nil, err
+	}
+	return filterAccountsDeniedForRequest(ctx, accounts), nil
+}
+
+func (s *GeminiMessagesCompatService) listGroupSchedulableAccountsOnce(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, error) {
 	if s.schedulerSnapshot != nil {
 		accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
 		return accounts, err
@@ -561,6 +574,11 @@ func (s *GeminiMessagesCompatService) SelectAccountForAIStudioEndpoints(ctx cont
 }
 
 func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*ForwardResult, error) {
+	// Defensive: this entry does not go through GatewayService.Forward, so the
+	// admin account deny list is re-checked here.
+	if account != nil && AccountDeniedForRequest(ctx, account.ID) {
+		return nil, ErrNoAvailableAccounts
+	}
 	startTime := time.Now()
 
 	var req struct {
@@ -1059,6 +1077,11 @@ func isGeminiSignatureRelatedError(respBody []byte) bool {
 }
 
 func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte) (*ForwardResult, error) {
+	// Defensive: this entry does not go through GatewayService.Forward, so the
+	// admin account deny list is re-checked here.
+	if account != nil && AccountDeniedForRequest(ctx, account.ID) {
+		return nil, ErrNoAvailableAccounts
+	}
 	startTime := time.Now()
 
 	if strings.TrimSpace(originalModel) == "" {
@@ -2550,6 +2573,11 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 //
 // This is used to support Gemini SDKs that call models listing endpoints before generation.
 func (s *GeminiMessagesCompatService) ForwardAIStudioGET(ctx context.Context, account *Account, path string) (*UpstreamHTTPResult, error) {
+	// Defensive: this entry does not go through GatewayService.Forward, so the
+	// admin account deny list is re-checked here.
+	if account != nil && AccountDeniedForRequest(ctx, account.ID) {
+		return nil, ErrNoAvailableAccounts
+	}
 	if account == nil {
 		return nil, errors.New("account is nil")
 	}

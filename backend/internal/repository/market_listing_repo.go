@@ -1832,6 +1832,9 @@ func (r *marketListingRepository) admitMarketOnce(ctx context.Context, in *servi
 		return nil, err
 	}
 	state.MarketEnabled = enabled.Valid && enabled.String == "true"
+	if state.AccountDenied, err = marketAccountDeniedTx(ctx, tx, in.AccountID, in.BuyerUserID, in.APIKeyID); err != nil {
+		return nil, err
+	}
 	if err := check(state, in); err != nil {
 		return nil, err
 	}

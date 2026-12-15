@@ -454,15 +454,26 @@ func (r *accountRepository) Update(ctx context.Context, account *service.Account
 // lock's scope would be wrong inside a caller's transaction, so that case is
 // rejected.
 func (r *accountRepository) UpdateLocked(ctx context.Context, id int64, apply func(*service.Account) error) (*service.Account, error) {
+	account, _, err := r.updateLocked(ctx, id, apply, nil)
+	return account, err
+}
+
+// UpdateLockedWithDenyLists is UpdateLocked plus the admin account deny-list
+// writes in the same transaction. Only the non-nil lists of deny are written.
+func (r *accountRepository) UpdateLockedWithDenyLists(ctx context.Context, id int64, apply func(*service.Account) error, deny service.AccountDenyListUpdate) (*service.Account, *service.AccountDenyListChange, error) {
+	return r.updateLocked(ctx, id, apply, &deny)
+}
+
+func (r *accountRepository) updateLocked(ctx context.Context, id int64, apply func(*service.Account) error, deny *service.AccountDenyListUpdate) (*service.Account, *service.AccountDenyListChange, error) {
 	if dbent.TxFromContext(ctx) != nil {
-		return nil, errors.New("account UpdateLocked must not run inside a caller transaction")
+		return nil, nil, errors.New("account UpdateLocked must not run inside a caller transaction")
 	}
 	tx, err := r.client.Tx(ctx)
 	if err != nil {
 		if errors.Is(err, dbent.ErrTxStarted) {
-			return nil, errors.New("account UpdateLocked must not run on a transactional client")
+			return nil, nil, errors.New("account UpdateLocked must not run on a transactional client")
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	txClient := tx.Client()
@@ -471,24 +482,24 @@ func (r *accountRepository) UpdateLocked(ctx context.Context, id int64, apply fu
 	if err := scanSingleRow(ctx, txClient,
 		"SELECT id FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", []any{id}, &lockedID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, service.ErrAccountNotFound
+			return nil, nil, service.ErrAccountNotFound
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	// Reads and writes inside go through the transaction; the snapshot is
 	// synced after commit (no scheduler cache on the tx repository).
 	txRepo := &accountRepository{client: txClient, sql: txClient}
 	locked, err := txRepo.GetByID(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := apply(locked); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The outbox event is written in this transaction; a failed insert aborts
 	// it and the save fails at commit (previously it was only logged).
 	if err := txRepo.Update(ctx, locked); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// A re-authorization that switched the upstream account carries the new
 	// extra.account_uuid: keep the identity column in step (same lock, same
@@ -498,17 +509,23 @@ func (r *accountRepository) UpdateLocked(ctx context.Context, id int64, apply fu
 		if _, err := txClient.ExecContext(ctx,
 			"UPDATE accounts SET upstream_account_uuid = $2 WHERE id = $1", id, newUUID); err != nil {
 			if isUpstreamIdentityConflict(err) {
-				return nil, service.ErrUpstreamAccountAlreadyExists
+				return nil, nil, service.ErrUpstreamAccountAlreadyExists
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		locked.UpstreamAccountUUID = &newUUID
 	}
+	var change *service.AccountDenyListChange
+	if deny != nil && !deny.IsEmpty() {
+		if change, err = replaceAccountDenyListsTx(ctx, txClient, id, *deny); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
-	return locked, nil
+	return locked, change, nil
 }
 
 // isUpstreamIdentityConflict reports a violation of the live upstream

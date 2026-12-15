@@ -91,6 +91,10 @@ const (
 	EdgeCarpoolUsers = "carpool_users"
 	// EdgeCarpoolAPIKeys holds the string denoting the carpool_api_keys edge name in mutations.
 	EdgeCarpoolAPIKeys = "carpool_api_keys"
+	// EdgeDeniedUsers holds the string denoting the denied_users edge name in mutations.
+	EdgeDeniedUsers = "denied_users"
+	// EdgeDeniedAPIKeys holds the string denoting the denied_api_keys edge name in mutations.
+	EdgeDeniedAPIKeys = "denied_api_keys"
 	// EdgeGroups holds the string denoting the groups edge name in mutations.
 	EdgeGroups = "groups"
 	// EdgeProxy holds the string denoting the proxy edge name in mutations.
@@ -111,6 +115,16 @@ const (
 	// CarpoolAPIKeysInverseTable is the table name for the APIKey entity.
 	// It exists in this package in order to avoid circular dependency with the "apikey" package.
 	CarpoolAPIKeysInverseTable = "api_keys"
+	// DeniedUsersTable is the table that holds the denied_users relation/edge. The primary key declared below.
+	DeniedUsersTable = "account_denied_users"
+	// DeniedUsersInverseTable is the table name for the User entity.
+	// It exists in this package in order to avoid circular dependency with the "user" package.
+	DeniedUsersInverseTable = "users"
+	// DeniedAPIKeysTable is the table that holds the denied_api_keys relation/edge. The primary key declared below.
+	DeniedAPIKeysTable = "account_denied_api_keys"
+	// DeniedAPIKeysInverseTable is the table name for the APIKey entity.
+	// It exists in this package in order to avoid circular dependency with the "apikey" package.
+	DeniedAPIKeysInverseTable = "api_keys"
 	// GroupsTable is the table that holds the groups relation/edge. The primary key declared below.
 	GroupsTable = "account_groups"
 	// GroupsInverseTable is the table name for the Group entity.
@@ -187,6 +201,12 @@ var (
 	// CarpoolAPIKeysPrimaryKey and CarpoolAPIKeysColumn2 are the table columns denoting the
 	// primary key for the carpool_api_keys relation (M2M).
 	CarpoolAPIKeysPrimaryKey = []string{"account_id", "api_key_id"}
+	// DeniedUsersPrimaryKey and DeniedUsersColumn2 are the table columns denoting the
+	// primary key for the denied_users relation (M2M).
+	DeniedUsersPrimaryKey = []string{"account_id", "user_id"}
+	// DeniedAPIKeysPrimaryKey and DeniedAPIKeysColumn2 are the table columns denoting the
+	// primary key for the denied_api_keys relation (M2M).
+	DeniedAPIKeysPrimaryKey = []string{"account_id", "api_key_id"}
 	// GroupsPrimaryKey and GroupsColumn2 are the table columns denoting the
 	// primary key for the groups relation (M2M).
 	GroupsPrimaryKey = []string{"account_id", "group_id"}
@@ -456,6 +476,34 @@ func ByCarpoolAPIKeys(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 	}
 }
 
+// ByDeniedUsersCount orders the results by denied_users count.
+func ByDeniedUsersCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newDeniedUsersStep(), opts...)
+	}
+}
+
+// ByDeniedUsers orders the results by denied_users terms.
+func ByDeniedUsers(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newDeniedUsersStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
+// ByDeniedAPIKeysCount orders the results by denied_api_keys count.
+func ByDeniedAPIKeysCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newDeniedAPIKeysStep(), opts...)
+	}
+}
+
+// ByDeniedAPIKeys orders the results by denied_api_keys terms.
+func ByDeniedAPIKeys(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newDeniedAPIKeysStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
 // ByGroupsCount orders the results by groups count.
 func ByGroupsCount(opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -516,6 +564,20 @@ func newCarpoolAPIKeysStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(CarpoolAPIKeysInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.M2M, false, CarpoolAPIKeysTable, CarpoolAPIKeysPrimaryKey...),
+	)
+}
+func newDeniedUsersStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(DeniedUsersInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.M2M, false, DeniedUsersTable, DeniedUsersPrimaryKey...),
+	)
+}
+func newDeniedAPIKeysStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(DeniedAPIKeysInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.M2M, false, DeniedAPIKeysTable, DeniedAPIKeysPrimaryKey...),
 	)
 }
 func newGroupsStep() *sqlgraph.Step {

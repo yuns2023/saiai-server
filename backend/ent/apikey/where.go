@@ -1522,6 +1522,29 @@ func HasCarpoolAccountsWith(preds ...predicate.Account) predicate.APIKey {
 	})
 }
 
+// HasDeniedByAccounts applies the HasEdge predicate on the "denied_by_accounts" edge.
+func HasDeniedByAccounts() predicate.APIKey {
+	return predicate.APIKey(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.M2M, true, DeniedByAccountsTable, DeniedByAccountsPrimaryKey...),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasDeniedByAccountsWith applies the HasEdge predicate on the "denied_by_accounts" edge with a given conditions (other predicates).
+func HasDeniedByAccountsWith(preds ...predicate.Account) predicate.APIKey {
+	return predicate.APIKey(func(s *sql.Selector) {
+		step := newDeniedByAccountsStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
 // And groups predicates with the AND operator between them.
 func And(predicates ...predicate.APIKey) predicate.APIKey {
 	return predicate.APIKey(sql.AndPredicates(predicates...))

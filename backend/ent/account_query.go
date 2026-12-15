@@ -32,6 +32,8 @@ type AccountQuery struct {
 	predicates         []predicate.Account
 	withCarpoolUsers   *UserQuery
 	withCarpoolAPIKeys *APIKeyQuery
+	withDeniedUsers    *UserQuery
+	withDeniedAPIKeys  *APIKeyQuery
 	withGroups         *GroupQuery
 	withProxy          *ProxyQuery
 	withUsageLogs      *UsageLogQuery
@@ -110,6 +112,50 @@ func (_q *AccountQuery) QueryCarpoolAPIKeys() *APIKeyQuery {
 			sqlgraph.From(account.Table, account.FieldID, selector),
 			sqlgraph.To(apikey.Table, apikey.FieldID),
 			sqlgraph.Edge(sqlgraph.M2M, false, account.CarpoolAPIKeysTable, account.CarpoolAPIKeysPrimaryKey...),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryDeniedUsers chains the current query on the "denied_users" edge.
+func (_q *AccountQuery) QueryDeniedUsers() *UserQuery {
+	query := (&UserClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(account.Table, account.FieldID, selector),
+			sqlgraph.To(user.Table, user.FieldID),
+			sqlgraph.Edge(sqlgraph.M2M, false, account.DeniedUsersTable, account.DeniedUsersPrimaryKey...),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryDeniedAPIKeys chains the current query on the "denied_api_keys" edge.
+func (_q *AccountQuery) QueryDeniedAPIKeys() *APIKeyQuery {
+	query := (&APIKeyClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(account.Table, account.FieldID, selector),
+			sqlgraph.To(apikey.Table, apikey.FieldID),
+			sqlgraph.Edge(sqlgraph.M2M, false, account.DeniedAPIKeysTable, account.DeniedAPIKeysPrimaryKey...),
 		)
 		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
 		return fromU, nil
@@ -399,6 +445,8 @@ func (_q *AccountQuery) Clone() *AccountQuery {
 		predicates:         append([]predicate.Account{}, _q.predicates...),
 		withCarpoolUsers:   _q.withCarpoolUsers.Clone(),
 		withCarpoolAPIKeys: _q.withCarpoolAPIKeys.Clone(),
+		withDeniedUsers:    _q.withDeniedUsers.Clone(),
+		withDeniedAPIKeys:  _q.withDeniedAPIKeys.Clone(),
 		withGroups:         _q.withGroups.Clone(),
 		withProxy:          _q.withProxy.Clone(),
 		withUsageLogs:      _q.withUsageLogs.Clone(),
@@ -428,6 +476,28 @@ func (_q *AccountQuery) WithCarpoolAPIKeys(opts ...func(*APIKeyQuery)) *AccountQ
 		opt(query)
 	}
 	_q.withCarpoolAPIKeys = query
+	return _q
+}
+
+// WithDeniedUsers tells the query-builder to eager-load the nodes that are connected to
+// the "denied_users" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *AccountQuery) WithDeniedUsers(opts ...func(*UserQuery)) *AccountQuery {
+	query := (&UserClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withDeniedUsers = query
+	return _q
+}
+
+// WithDeniedAPIKeys tells the query-builder to eager-load the nodes that are connected to
+// the "denied_api_keys" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *AccountQuery) WithDeniedAPIKeys(opts ...func(*APIKeyQuery)) *AccountQuery {
+	query := (&APIKeyClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withDeniedAPIKeys = query
 	return _q
 }
 
@@ -553,9 +623,11 @@ func (_q *AccountQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Acco
 	var (
 		nodes       = []*Account{}
 		_spec       = _q.querySpec()
-		loadedTypes = [6]bool{
+		loadedTypes = [8]bool{
 			_q.withCarpoolUsers != nil,
 			_q.withCarpoolAPIKeys != nil,
+			_q.withDeniedUsers != nil,
+			_q.withDeniedAPIKeys != nil,
 			_q.withGroups != nil,
 			_q.withProxy != nil,
 			_q.withUsageLogs != nil,
@@ -594,6 +666,20 @@ func (_q *AccountQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Acco
 		if err := _q.loadCarpoolAPIKeys(ctx, query, nodes,
 			func(n *Account) { n.Edges.CarpoolAPIKeys = []*APIKey{} },
 			func(n *Account, e *APIKey) { n.Edges.CarpoolAPIKeys = append(n.Edges.CarpoolAPIKeys, e) }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withDeniedUsers; query != nil {
+		if err := _q.loadDeniedUsers(ctx, query, nodes,
+			func(n *Account) { n.Edges.DeniedUsers = []*User{} },
+			func(n *Account, e *User) { n.Edges.DeniedUsers = append(n.Edges.DeniedUsers, e) }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withDeniedAPIKeys; query != nil {
+		if err := _q.loadDeniedAPIKeys(ctx, query, nodes,
+			func(n *Account) { n.Edges.DeniedAPIKeys = []*APIKey{} },
+			func(n *Account, e *APIKey) { n.Edges.DeniedAPIKeys = append(n.Edges.DeniedAPIKeys, e) }); err != nil {
 			return nil, err
 		}
 	}
@@ -742,6 +828,128 @@ func (_q *AccountQuery) loadCarpoolAPIKeys(ctx context.Context, query *APIKeyQue
 		nodes, ok := nids[n.ID]
 		if !ok {
 			return fmt.Errorf(`unexpected "carpool_api_keys" node returned %v`, n.ID)
+		}
+		for kn := range nodes {
+			assign(kn, n)
+		}
+	}
+	return nil
+}
+func (_q *AccountQuery) loadDeniedUsers(ctx context.Context, query *UserQuery, nodes []*Account, init func(*Account), assign func(*Account, *User)) error {
+	edgeIDs := make([]driver.Value, len(nodes))
+	byID := make(map[int64]*Account)
+	nids := make(map[int64]map[*Account]struct{})
+	for i, node := range nodes {
+		edgeIDs[i] = node.ID
+		byID[node.ID] = node
+		if init != nil {
+			init(node)
+		}
+	}
+	query.Where(func(s *sql.Selector) {
+		joinT := sql.Table(account.DeniedUsersTable)
+		s.Join(joinT).On(s.C(user.FieldID), joinT.C(account.DeniedUsersPrimaryKey[1]))
+		s.Where(sql.InValues(joinT.C(account.DeniedUsersPrimaryKey[0]), edgeIDs...))
+		columns := s.SelectedColumns()
+		s.Select(joinT.C(account.DeniedUsersPrimaryKey[0]))
+		s.AppendSelect(columns...)
+		s.SetDistinct(false)
+	})
+	if err := query.prepareQuery(ctx); err != nil {
+		return err
+	}
+	qr := QuerierFunc(func(ctx context.Context, q Query) (Value, error) {
+		return query.sqlAll(ctx, func(_ context.Context, spec *sqlgraph.QuerySpec) {
+			assign := spec.Assign
+			values := spec.ScanValues
+			spec.ScanValues = func(columns []string) ([]any, error) {
+				values, err := values(columns[1:])
+				if err != nil {
+					return nil, err
+				}
+				return append([]any{new(sql.NullInt64)}, values...), nil
+			}
+			spec.Assign = func(columns []string, values []any) error {
+				outValue := values[0].(*sql.NullInt64).Int64
+				inValue := values[1].(*sql.NullInt64).Int64
+				if nids[inValue] == nil {
+					nids[inValue] = map[*Account]struct{}{byID[outValue]: {}}
+					return assign(columns[1:], values[1:])
+				}
+				nids[inValue][byID[outValue]] = struct{}{}
+				return nil
+			}
+		})
+	})
+	neighbors, err := withInterceptors[[]*User](ctx, query, qr, query.inters)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		nodes, ok := nids[n.ID]
+		if !ok {
+			return fmt.Errorf(`unexpected "denied_users" node returned %v`, n.ID)
+		}
+		for kn := range nodes {
+			assign(kn, n)
+		}
+	}
+	return nil
+}
+func (_q *AccountQuery) loadDeniedAPIKeys(ctx context.Context, query *APIKeyQuery, nodes []*Account, init func(*Account), assign func(*Account, *APIKey)) error {
+	edgeIDs := make([]driver.Value, len(nodes))
+	byID := make(map[int64]*Account)
+	nids := make(map[int64]map[*Account]struct{})
+	for i, node := range nodes {
+		edgeIDs[i] = node.ID
+		byID[node.ID] = node
+		if init != nil {
+			init(node)
+		}
+	}
+	query.Where(func(s *sql.Selector) {
+		joinT := sql.Table(account.DeniedAPIKeysTable)
+		s.Join(joinT).On(s.C(apikey.FieldID), joinT.C(account.DeniedAPIKeysPrimaryKey[1]))
+		s.Where(sql.InValues(joinT.C(account.DeniedAPIKeysPrimaryKey[0]), edgeIDs...))
+		columns := s.SelectedColumns()
+		s.Select(joinT.C(account.DeniedAPIKeysPrimaryKey[0]))
+		s.AppendSelect(columns...)
+		s.SetDistinct(false)
+	})
+	if err := query.prepareQuery(ctx); err != nil {
+		return err
+	}
+	qr := QuerierFunc(func(ctx context.Context, q Query) (Value, error) {
+		return query.sqlAll(ctx, func(_ context.Context, spec *sqlgraph.QuerySpec) {
+			assign := spec.Assign
+			values := spec.ScanValues
+			spec.ScanValues = func(columns []string) ([]any, error) {
+				values, err := values(columns[1:])
+				if err != nil {
+					return nil, err
+				}
+				return append([]any{new(sql.NullInt64)}, values...), nil
+			}
+			spec.Assign = func(columns []string, values []any) error {
+				outValue := values[0].(*sql.NullInt64).Int64
+				inValue := values[1].(*sql.NullInt64).Int64
+				if nids[inValue] == nil {
+					nids[inValue] = map[*Account]struct{}{byID[outValue]: {}}
+					return assign(columns[1:], values[1:])
+				}
+				nids[inValue][byID[outValue]] = struct{}{}
+				return nil
+			}
+		})
+	})
+	neighbors, err := withInterceptors[[]*APIKey](ctx, query, qr, query.inters)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		nodes, ok := nids[n.ID]
+		if !ok {
+			return fmt.Errorf(`unexpected "denied_api_keys" node returned %v`, n.ID)
 		}
 		for kn := range nodes {
 			assign(kn, n)

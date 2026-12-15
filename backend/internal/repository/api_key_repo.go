@@ -233,7 +233,48 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	out := apiKeyEntityToService(m)
+	// A failed deny lookup fails the whole authentication (never degrade to an
+	// empty deny set, never cache a result).
+	userDenied, keyDenied, err := r.loadAccountDenySets(ctx, out.UserID, out.ID)
+	if err != nil {
+		return nil, fmt.Errorf("load account deny sets: %w", err)
+	}
+	out.AccountDenyLoaded = true
+	out.UserDeniedAccountIDs = userDenied
+	out.KeyDeniedAccountIDs = keyDenied
+	return out, nil
+}
+
+// loadAccountDenySets returns the accounts that deny the Key owner and the
+// accounts that deny this Key, each sorted and deduplicated (never nil).
+func (r *apiKeyRepository) loadAccountDenySets(ctx context.Context, userID, apiKeyID int64) ([]int64, []int64, error) {
+	rows, err := r.client.QueryContext(ctx, `
+		SELECT account_id, 'u' FROM account_denied_users WHERE user_id = $1
+		UNION ALL
+		SELECT account_id, 'k' FROM account_denied_api_keys WHERE api_key_id = $2`,
+		userID, apiKeyID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var userDenied, keyDenied []int64
+	for rows.Next() {
+		var accountID int64
+		var kind string
+		if err := rows.Scan(&accountID, &kind); err != nil {
+			return nil, nil, err
+		}
+		if kind == "k" {
+			keyDenied = append(keyDenied, accountID)
+		} else {
+			userDenied = append(userDenied, accountID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return service.NormalizeAccountIDSet(userDenied), service.NormalizeAccountIDSet(keyDenied), nil
 }
 
 func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey) error {

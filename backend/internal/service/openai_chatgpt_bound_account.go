@@ -35,6 +35,10 @@ const (
 	ChatGPTBoundReasonNotOpenAIOAuth     = "not_openai_oauth"
 	ChatGPTBoundReasonExpired            = "account_expired"
 	ChatGPTBoundReasonStoreError         = "account_store_error"
+	// ChatGPTBoundReasonDenied: the admin account deny list forbids the owner
+	// for this user/key. Permanent for this requester (the client re-registers
+	// on another account); never exposed in the client response.
+	ChatGPTBoundReasonDenied = "account_denied"
 )
 
 // chatGPTBoundScheduleRaceRetry covers the window where the account row

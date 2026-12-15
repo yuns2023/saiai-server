@@ -190,11 +190,12 @@ func TestAPIKeyService_GetByKey_UsesL2Cache(t *testing.T) {
 	discount := 0.8
 	cacheEntry := &APIKeyAuthCacheEntry{
 		Snapshot: &APIKeyAuthSnapshot{
-			SchemaVersion: apiKeyAuthSnapshotSchemaVersion,
-			APIKeyID:      1,
-			UserID:        2,
-			GroupID:       &groupID,
-			Status:        StatusActive,
+			SchemaVersion:     apiKeyAuthSnapshotSchemaVersion,
+			AccountDenyLoaded: true,
+			APIKeyID:          1,
+			UserID:            2,
+			GroupID:           &groupID,
+			Status:            StatusActive,
 			User: APIKeyAuthUserSnapshot{
 				ID:                     2,
 				Status:                 StatusActive,
@@ -362,9 +363,10 @@ func TestAPIKeyService_GetByKey_UsesL1Cache(t *testing.T) {
 		getByKeyForAuth: func(ctx context.Context, key string) (*APIKey, error) {
 			atomic.AddInt32(&calls, 1)
 			return &APIKey{
-				ID:     21,
-				UserID: 3,
-				Status: StatusActive,
+				ID:                21,
+				UserID:            3,
+				AccountDenyLoaded: true,
+				Status:            StatusActive,
 				User: &User{
 					ID:          3,
 					Status:      StatusActive,

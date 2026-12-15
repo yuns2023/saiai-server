@@ -180,6 +180,14 @@
               <div class="flex flex-wrap items-center gap-1">
                 <PlatformTypeBadge :platform="row.platform" :type="row.type" :plan-type="row.credentials?.plan_type" :privacy-mode="row.extra?.privacy_mode" />
                 <span
+                  v-if="(row.denied_user_count ?? 0) > 0 || (row.denied_api_key_count ?? 0) > 0"
+                  class="inline-block rounded-sm bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-700 dark:bg-red-900/30 dark:text-red-300"
+                  :title="t('admin.accounts.denyLists.badgeTitle', { users: row.denied_user_count ?? 0, keys: row.denied_api_key_count ?? 0 })"
+                  data-testid="account-deny-badge"
+                >
+                  {{ t('admin.accounts.denyLists.badge', { users: row.denied_user_count ?? 0, keys: row.denied_api_key_count ?? 0 }) }}
+                </span>
+                <span
                   v-if="getAntigravityTierLabel(row)"
                   :class="['inline-block rounded-sm px-1.5 py-0.5 text-[10px] font-medium', getAntigravityTierClass(row)]"
                 >
@@ -298,7 +306,7 @@
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
     <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" :groups-loaded="groupsLoaded" @close="showCreate = false" @created="reload" @owner-assign="handleOwnerAssign" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" @owner-assign="handleOwnerAssign" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="closeEditModal" @updated="handleAccountUpdated" @save-failed="editSaveFailed = true" @owner-assign="handleOwnerAssign" />
     <HostedOwnerAssignDialog :requests="ownerAssignRequests" @close="closeOwnerAssign" @updated="handleOwnerUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
@@ -1282,12 +1290,30 @@ const accountMatchesCurrentFilters = (account: Account) => {
   if (search && !account.name.toLowerCase().includes(search)) return false
   return true
 }
-const mergeRuntimeFields = (oldAccount: Account, updatedAccount: Account): Account => ({
-  ...updatedAccount,
-  current_concurrency: updatedAccount.current_concurrency ?? oldAccount.current_concurrency,
-  current_window_cost: updatedAccount.current_window_cost ?? oldAccount.current_window_cost,
-  active_sessions: updatedAccount.active_sessions ?? oldAccount.active_sessions
-})
+const mergeRuntimeFields = (oldAccount: Account, updatedAccount: Account): Account => {
+  // The deny-list badge follows the response only when it carried the lists
+  // (absent = unknown: keep the counts the list showed).
+  const denyKnown = Array.isArray(updatedAccount.denied_user_ids) && Array.isArray(updatedAccount.denied_api_keys)
+  return {
+    ...updatedAccount,
+    current_concurrency: updatedAccount.current_concurrency ?? oldAccount.current_concurrency,
+    current_window_cost: updatedAccount.current_window_cost ?? oldAccount.current_window_cost,
+    active_sessions: updatedAccount.active_sessions ?? oldAccount.active_sessions,
+    denied_user_count: denyKnown ? updatedAccount.denied_user_ids!.length : oldAccount.denied_user_count,
+    denied_api_key_count: denyKnown ? updatedAccount.denied_api_keys!.length : oldAccount.denied_api_key_count
+  }
+}
+
+// A failed edit save may have committed part of the change: re-read the list
+// once the dialog closes (never while the admin is still editing).
+const editSaveFailed = ref(false)
+const closeEditModal = () => {
+  showEdit.value = false
+  if (editSaveFailed.value) {
+    editSaveFailed.value = false
+    void reload()
+  }
+}
 
 const syncPaginationAfterLocalRemoval = () => {
   const nextTotal = Math.max(0, pagination.total - 1)

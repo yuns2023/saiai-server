@@ -21,12 +21,14 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -150,6 +152,10 @@ type UpdateAccountRequest struct {
 	// dialog) and replace the stored tokens instead of being treated as a
 	// stale page snapshot.
 	Reauthorize bool `json:"reauthorize"`
+	// Admin account deny lists (every platform): absent/null = unchanged,
+	// [] = clear.
+	DeniedUserIDs   *[]int64 `json:"denied_user_ids" binding:"omitempty,max=1000,dive,gt=0"`
+	DeniedAPIKeyIDs *[]int64 `json:"denied_api_key_ids" binding:"omitempty,max=200,dive,gt=0"`
 }
 
 // BulkUpdateAccountsRequest represents the payload for bulk editing accounts
@@ -187,6 +193,43 @@ type AccountWithConcurrency struct {
 	CurrentWindowCost *float64 `json:"current_window_cost,omitempty"` // 当前窗口费用
 	ActiveSessions    *int     `json:"active_sessions,omitempty"`     // 当前活跃会话数
 	CurrentRPM        *int     `json:"current_rpm,omitempty"`         // 当前分钟 RPM 计数
+	// Admin account deny lists. Full content only on the single-account
+	// responses (absent = could not be read; the UI then treats the lists as
+	// unknown and never submits them). Never a raw key.
+	DeniedUserIDs *[]int64                    `json:"denied_user_ids,omitempty"`
+	DeniedAPIKeys *[]service.CarpoolAPIKeyRef `json:"denied_api_keys,omitempty"`
+	// List badge: visible deny-list sizes (omitted when both are zero or the
+	// counts could not be read).
+	DeniedUserCount   int `json:"denied_user_count,omitempty"`
+	DeniedAPIKeyCount int `json:"denied_api_key_count,omitempty"`
+	// CacheInvalidationIncomplete (update response only): the deny lists were
+	// saved but some affected keys may keep the old lists until the auth
+	// cache expires.
+	CacheInvalidationIncomplete bool `json:"cache_invalidation_incomplete,omitempty"`
+}
+
+// setDenyLists fills the full deny-list content of a single-account response.
+func (item *AccountWithConcurrency) setDenyLists(lists *service.AccountDenyLists) {
+	if item == nil || lists == nil {
+		return
+	}
+	userIDs := append([]int64{}, lists.UserIDs...)
+	keys := append([]service.CarpoolAPIKeyRef{}, lists.APIKeys...)
+	item.DeniedUserIDs = &userIDs
+	item.DeniedAPIKeys = &keys
+	item.DeniedUserCount = len(userIDs)
+	item.DeniedAPIKeyCount = len(keys)
+}
+
+// loadDenyLists reads the deny lists for a single-account response; a read
+// failure leaves the fields absent (unknown) and is logged.
+func (h *AccountHandler) loadDenyLists(ctx context.Context, item *AccountWithConcurrency, accountID int64) {
+	lists, err := h.adminService.GetAccountDenyLists(ctx, accountID)
+	if err != nil {
+		logger.FromContext(ctx).Warn("admin.account_deny_lists_read_failed", zap.Int64("account_id", accountID), zap.Error(err))
+		return
+	}
+	item.setDenyLists(lists)
 }
 
 const accountListGroupUngroupedQueryValue = "ungrouped"
@@ -407,6 +450,16 @@ func (h *AccountHandler) List(c *gin.Context) {
 		result[i] = item
 	}
 	h.fillOwnerEmails(c.Request.Context(), accounts, result)
+	if counts, countErr := h.adminService.CountAccountDenyLists(c.Request.Context(), accountIDs); countErr == nil {
+		for i := range result {
+			if cnt, ok := counts[accounts[i].ID]; ok {
+				result[i].DeniedUserCount = cnt.Users
+				result[i].DeniedAPIKeyCount = cnt.APIKeys
+			}
+		}
+	} else {
+		logger.FromContext(c.Request.Context()).Warn("admin.account_deny_list_counts_failed", zap.Error(countErr))
+	}
 
 	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, lite, listSort)
 	if etag != "" {
@@ -496,7 +549,9 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+	item := h.buildAccountResponseWithRuntime(c.Request.Context(), account)
+	h.loadDenyLists(c.Request.Context(), &item, account.ID)
+	response.Success(c, item)
 }
 
 // CheckMixedChannel handles checking mixed channel risk for account-group binding.
@@ -644,6 +699,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	// 确定是否跳过混合渠道检查
 	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
 
+	var updateResult service.UpdateAccountResult
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
 		Name:                  req.Name,
 		Notes:                 req.Notes,
@@ -664,6 +720,9 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		SkipMixedChannelCheck: skipCheck,
 		EditorSave:            true, // config save: runtime keys (and tokens, unless re-authorizing) keep their current values
 		Reauthorize:           req.Reauthorize && len(req.Credentials) > 0,
+		DeniedUserIDs:         req.DeniedUserIDs,
+		DeniedAPIKeyIDs:       req.DeniedAPIKeyIDs,
+		Result:                &updateResult,
 	})
 	if err != nil {
 		// 检查是否为混合渠道错误
@@ -681,7 +740,14 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+	item := h.buildAccountResponseWithRuntime(c.Request.Context(), account)
+	if updateResult.DenyLists != nil {
+		item.setDenyLists(updateResult.DenyLists)
+	} else {
+		h.loadDenyLists(c.Request.Context(), &item, account.ID)
+	}
+	item.CacheInvalidationIncomplete = updateResult.CacheInvalidationIncomplete
+	response.Success(c, item)
 }
 
 // Delete handles deleting an account

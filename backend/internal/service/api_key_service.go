@@ -604,7 +604,7 @@ func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) 
 func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, error) {
 	cacheKey := s.authCacheKey(key)
 
-	if entry, ok := s.getAuthCacheEntry(ctx, cacheKey); ok {
+	if entry, ok := s.getAuthCacheEntry(ctx, cacheKey); ok && cachedAuthEntryHasDenySets(entry) {
 		if apiKey, used, err := s.applyAuthCacheEntry(key, entry); used {
 			if err != nil {
 				return nil, fmt.Errorf("get api key: %w", err)

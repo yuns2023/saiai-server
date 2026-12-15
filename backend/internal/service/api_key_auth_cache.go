@@ -23,7 +23,9 @@ import (
 // v10: api_keys.resale_rate (per-key resale price). Older snapshots lack it and
 // would decode a resale key as an ordinary one (showing the owner's balance),
 // so they are rejected.
-const apiKeyAuthSnapshotSchemaVersion = 10
+// v11: account deny sets (account_denied_users / account_denied_api_keys).
+// Older snapshots lack them and would decode as "no deny", so they are rejected.
+const apiKeyAuthSnapshotSchemaVersion = 11
 
 // APIKeyAuthSnapshot API Key 认证缓存快照（仅包含认证所需字段）
 type APIKeyAuthSnapshot struct {
@@ -59,6 +61,13 @@ type APIKeyAuthSnapshot struct {
 	// ResaleRate: the per-key resale price frozen at admission (nil = ordinary
 	// key).
 	ResaleRate *decimal.Decimal `json:"resale_rate,omitempty"`
+
+	// Account deny sets. Non-omitempty so "loaded, empty" ([]) is distinct
+	// from "not loaded"; AccountDenyLoaded must be true for a cached snapshot
+	// to be used.
+	AccountDenyLoaded    bool    `json:"account_deny_loaded"`
+	UserDeniedAccountIDs []int64 `json:"user_denied_account_ids"`
+	KeyDeniedAccountIDs  []int64 `json:"key_denied_account_ids"`
 }
 
 // APIKeyAuthUserSnapshot 用户快照

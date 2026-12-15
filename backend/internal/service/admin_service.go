@@ -60,6 +60,10 @@ type AdminService interface {
 	// Account management
 	ListAccounts(ctx context.Context, page, pageSize int, platform, accountType, status, search string, groupID int64, sort AccountListSort) ([]Account, int64, error)
 	GetAccount(ctx context.Context, id int64) (*Account, error)
+	// GetAccountDenyLists / CountAccountDenyLists read the admin account deny
+	// lists (visible entries only: soft-deleted users/keys are hidden).
+	GetAccountDenyLists(ctx context.Context, accountID int64) (*AccountDenyLists, error)
+	CountAccountDenyLists(ctx context.Context, accountIDs []int64) (map[int64]AccountDenyListCounts, error)
 	GetAccountsByIDs(ctx context.Context, ids []int64) ([]*Account, error)
 	CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error)
 	UpdateAccount(ctx context.Context, id int64, input *UpdateAccountInput) (*Account, error)
@@ -350,6 +354,13 @@ type UpdateAccountInput struct {
 	// submitted credentials replace the stored ones, token keys included.
 	// Runtime extra keys stay protected.
 	Reauthorize bool
+	// DeniedUserIDs / DeniedAPIKeyIDs replace the admin account deny lists
+	// (nil = unchanged, [] = clear). Only the admin edit endpoint sets them;
+	// every other caller of UpdateAccount leaves them nil.
+	DeniedUserIDs   *[]int64
+	DeniedAPIKeyIDs *[]int64
+	// Result, when non-nil, receives optional output of the save.
+	Result *UpdateAccountResult
 }
 
 // BulkUpdateAccountsInput describes the payload for bulk updating accounts.
@@ -2289,6 +2300,10 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, err
 		}
 	}
+	deny := AccountDenyListUpdate{UserIDs: input.DeniedUserIDs, APIKeyIDs: input.DeniedAPIKeyIDs}
+	if err := validateAccountDenyListUpdate(deny); err != nil {
+		return nil, err
+	}
 
 	// 先验证分组是否存在（在任何写操作之前）
 	if input.GroupIDs != nil {
@@ -2318,10 +2333,36 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	// The change is applied to the current row under a row lock, not to the
 	// read above: a charge, rate limit, usage sample or token refresh
 	// committed since then is kept.
-	if _, err := s.accountRepo.UpdateLocked(ctx, id, func(locked *Account) error {
+	apply := func(locked *Account) error {
 		return applyUpdateAccountInput(locked, input, carpoolAPIKeys, time.Now())
-	}); err != nil {
-		return nil, err
+	}
+	if deny.IsEmpty() {
+		if _, err := s.accountRepo.UpdateLocked(ctx, id, apply); err != nil {
+			return nil, err
+		}
+	} else {
+		// The deny lists are written only here, inside the same row-locked
+		// transaction, and only the lists the admin submitted.
+		denyRepo, ok := s.accountRepo.(AccountDenyListRepository)
+		if !ok {
+			return nil, errAccountDenyListsUnsupported
+		}
+		_, change, err := denyRepo.UpdateLockedWithDenyLists(ctx, id, apply, deny)
+		if err != nil {
+			return nil, err
+		}
+		// Committed: invalidate before anything else can fail, so a later
+		// error (group binding, reload) never leaves stale auth snapshots.
+		incomplete := s.invalidateAuthCacheForDenyChange(ctx, id, change)
+		if input.Result != nil {
+			input.Result.CacheInvalidationIncomplete = incomplete
+			if lists, listErr := denyRepo.GetAccountDenyLists(ctx, id); listErr == nil {
+				input.Result.DenyLists = lists
+			} else {
+				logger.FromContext(ctx).Warn("admin.account_deny_lists_reload_failed",
+					zap.Int64("account_id", id), zap.Error(listErr))
+			}
+		}
 	}
 
 	// 绑定分组
@@ -2337,6 +2378,72 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		return nil, err
 	}
 	return updated, nil
+}
+
+// accountDenyInvalidationTimeout bounds the auth-cache invalidation after a
+// deny-list save (detached from the admin request's cancellation).
+const accountDenyInvalidationTimeout = 30 * time.Second
+
+// invalidateAuthCacheForDenyChange drops the auth snapshots of every key of
+// every user in the changed user set and of every key in the changed key set
+// (old ∪ new), through the normal deleteAuthCache path. It reports whether
+// anything may have been missed (logged at WARN with IDs only, never a raw
+// key); the save itself stays committed.
+func (s *adminServiceImpl) invalidateAuthCacheForDenyChange(ctx context.Context, accountID int64, change *AccountDenyListChange) bool {
+	if change == nil || (len(change.UserIDs) == 0 && len(change.APIKeyIDs) == 0) {
+		return false
+	}
+	log := logger.FromContext(ctx)
+	if s.authCacheInvalidator == nil {
+		log.Warn("admin.account_deny_cache_invalidation_incomplete",
+			zap.Int64("account_id", accountID), zap.String("reason", "no_invalidator"))
+		return true
+	}
+	ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accountDenyInvalidationTimeout)
+	defer cancel()
+	reporting, canReport := s.authCacheInvalidator.(APIKeyAuthCacheReportingInvalidator)
+	incomplete := false
+	for _, userID := range change.UserIDs {
+		if !canReport {
+			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ictx, userID)
+			continue
+		}
+		if err := reporting.InvalidateAuthCacheByUserIDReporting(ictx, userID); err != nil {
+			incomplete = true
+			log.Warn("admin.account_deny_cache_invalidation_incomplete",
+				zap.Int64("account_id", accountID), zap.Int64("user_id", userID), zap.Error(err))
+		}
+	}
+	for _, keyID := range change.APIKeyIDs {
+		if s.apiKeyRepo == nil {
+			incomplete = true
+			log.Warn("admin.account_deny_cache_invalidation_incomplete",
+				zap.Int64("account_id", accountID), zap.Int64("api_key_id", keyID), zap.String("reason", "no_key_repository"))
+			continue
+		}
+		key, _, err := s.apiKeyRepo.GetKeyAndOwnerID(ictx, keyID)
+		if errors.Is(err, ErrAPIKeyNotFound) {
+			// Deleted keys cannot authenticate; their snapshot was dropped
+			// when they were deleted.
+			continue
+		}
+		if err != nil {
+			incomplete = true
+			log.Warn("admin.account_deny_cache_invalidation_incomplete",
+				zap.Int64("account_id", accountID), zap.Int64("api_key_id", keyID), zap.Error(err))
+			continue
+		}
+		if !canReport {
+			s.authCacheInvalidator.InvalidateAuthCacheByKey(ictx, key)
+			continue
+		}
+		if err := reporting.InvalidateAuthCacheByKeyReporting(ictx, key); err != nil {
+			incomplete = true
+			log.Warn("admin.account_deny_cache_invalidation_incomplete",
+				zap.Int64("account_id", accountID), zap.Int64("api_key_id", keyID), zap.Error(err))
+		}
+	}
+	return incomplete
 }
 
 // applyUpdateAccountInput applies an UpdateAccountInput to the locked current

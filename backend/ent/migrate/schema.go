@@ -1762,6 +1762,56 @@ var (
 			},
 		},
 	}
+	// AccountDeniedUsersColumns holds the columns for the "account_denied_users" table.
+	AccountDeniedUsersColumns = []*schema.Column{
+		{Name: "account_id", Type: field.TypeInt},
+		{Name: "user_id", Type: field.TypeInt},
+	}
+	// AccountDeniedUsersTable holds the schema information for the "account_denied_users" table.
+	AccountDeniedUsersTable = &schema.Table{
+		Name:       "account_denied_users",
+		Columns:    AccountDeniedUsersColumns,
+		PrimaryKey: []*schema.Column{AccountDeniedUsersColumns[0], AccountDeniedUsersColumns[1]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "account_denied_users_account_id",
+				Columns:    []*schema.Column{AccountDeniedUsersColumns[0]},
+				RefColumns: []*schema.Column{AccountsColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+			{
+				Symbol:     "account_denied_users_user_id",
+				Columns:    []*schema.Column{AccountDeniedUsersColumns[1]},
+				RefColumns: []*schema.Column{UsersColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+	}
+	// AccountDeniedAPIKeysColumns holds the columns for the "account_denied_api_keys" table.
+	AccountDeniedAPIKeysColumns = []*schema.Column{
+		{Name: "account_id", Type: field.TypeInt},
+		{Name: "api_key_id", Type: field.TypeInt},
+	}
+	// AccountDeniedAPIKeysTable holds the schema information for the "account_denied_api_keys" table.
+	AccountDeniedAPIKeysTable = &schema.Table{
+		Name:       "account_denied_api_keys",
+		Columns:    AccountDeniedAPIKeysColumns,
+		PrimaryKey: []*schema.Column{AccountDeniedAPIKeysColumns[0], AccountDeniedAPIKeysColumns[1]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "account_denied_api_keys_account_id",
+				Columns:    []*schema.Column{AccountDeniedAPIKeysColumns[0]},
+				RefColumns: []*schema.Column{AccountsColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+			{
+				Symbol:     "account_denied_api_keys_api_key_id",
+				Columns:    []*schema.Column{AccountDeniedAPIKeysColumns[1]},
+				RefColumns: []*schema.Column{APIKeysColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+	}
 	// Tables holds all the tables in the schema.
 	Tables = []*schema.Table{
 		APIKeysTable,
@@ -1801,6 +1851,8 @@ var (
 		UserSubscriptionsTable,
 		ClaudeOauthAccountUsersTable,
 		ClaudeOauthAccountAPIKeysTable,
+		AccountDeniedUsersTable,
+		AccountDeniedAPIKeysTable,
 	}
 )
 
@@ -1940,4 +1992,8 @@ func init() {
 	ClaudeOauthAccountUsersTable.ForeignKeys[1].RefTable = UsersTable
 	ClaudeOauthAccountAPIKeysTable.ForeignKeys[0].RefTable = AccountsTable
 	ClaudeOauthAccountAPIKeysTable.ForeignKeys[1].RefTable = APIKeysTable
+	AccountDeniedUsersTable.ForeignKeys[0].RefTable = AccountsTable
+	AccountDeniedUsersTable.ForeignKeys[1].RefTable = UsersTable
+	AccountDeniedAPIKeysTable.ForeignKeys[0].RefTable = AccountsTable
+	AccountDeniedAPIKeysTable.ForeignKeys[1].RefTable = APIKeysTable
 }

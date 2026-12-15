@@ -150,8 +150,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			APIKeyConcurrency: apiKey.MaxConcurrency,
 		})
 		c.Set(string(ContextKeyUserRole), apiKey.User.Role)
-		ctx := service.WithAccountUserID(service.WithTrustedUser(c.Request.Context(), apiKey.User.IsTrusted), apiKey.UserID)
-		c.Request = c.Request.WithContext(service.WithAccountAPIKeyID(ctx, apiKey.ID))
+		c.Request = c.Request.WithContext(service.WithAuthenticatedAPIKey(c.Request.Context(), apiKey))
 		smartSwitch := smartSwitchRequest(c, apiKey) && cfg.RunMode != config.RunModeSimple
 		setGroupContext(c, apiKey.Group)
 		// Disabling a group must stop every API-key route for already-issued

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -10,6 +11,134 @@ import (
 type trustedUserContextKey struct{}
 type accountUserIDContextKey struct{}
 type accountAPIKeyIDContextKey struct{}
+type accountDenySetsContextKey struct{}
+
+// accountDenySets holds the administrator-configured account deny lists that
+// apply to the authenticated request: accounts that must never serve the Key
+// owner (user) or this Key. Both slices are sorted, deduplicated and shared
+// read-only with the auth cache; never mutate them.
+type accountDenySets struct {
+	user []int64
+	key  []int64
+}
+
+// Account deny reasons, used in selection diagnostics only (never exposed to
+// clients).
+const (
+	AccountDenyReasonAPIKey = "denied_api_key"
+	AccountDenyReasonUser   = "denied_user"
+)
+
+// WithAccountDenySets carries the authenticated Key's account deny sets.
+// Populate it only from the auth snapshot (GetByKeyForAuth), never from
+// request headers. The slices must be sorted and are treated as read-only.
+func WithAccountDenySets(ctx context.Context, userDenied, keyDenied []int64) context.Context {
+	return context.WithValue(ctx, accountDenySetsContextKey{}, accountDenySets{user: userDenied, key: keyDenied})
+}
+
+// WithAuthenticatedAPIKey writes the request identity used for account
+// admission (trust flag, user ID, Key ID and account deny sets). Call it once
+// after API-key authentication succeeds, in every auth middleware.
+func WithAuthenticatedAPIKey(ctx context.Context, apiKey *APIKey) context.Context {
+	if apiKey == nil {
+		return ctx
+	}
+	trusted := apiKey.User != nil && apiKey.User.IsTrusted
+	ctx = WithTrustedUser(ctx, trusted)
+	ctx = WithAccountUserID(ctx, apiKey.UserID)
+	ctx = WithAccountAPIKeyID(ctx, apiKey.ID)
+	return WithAccountDenySets(ctx, apiKey.UserDeniedAccountIDs, apiKey.KeyDeniedAccountIDs)
+}
+
+// AccountDenyReason reports why the authenticated request must not use the
+// account ("" = not denied). Requests without deny sets in ctx (system tasks,
+// status page) are never denied.
+func AccountDenyReason(ctx context.Context, accountID int64) string {
+	if ctx == nil || accountID <= 0 {
+		return ""
+	}
+	sets, ok := ctx.Value(accountDenySetsContextKey{}).(accountDenySets)
+	if !ok {
+		return ""
+	}
+	if _, found := slices.BinarySearch(sets.key, accountID); found {
+		return AccountDenyReasonAPIKey
+	}
+	if _, found := slices.BinarySearch(sets.user, accountID); found {
+		return AccountDenyReasonUser
+	}
+	return ""
+}
+
+// ErrAccountDeniedForRequest is returned by single-account getters when the
+// admin deny list forbids the account for this request. It is internal: the
+// client only ever sees the generic "no available accounts" (or the
+// continuation-specific) error. Sticky callers skip the account without
+// dropping the binding, which may be valid for other keys.
+var ErrAccountDeniedForRequest = errors.New("account denied for this request")
+
+// filterAccountsDeniedForRequest drops accounts denied for this request. The
+// input slice may be shared (scheduler snapshot cache) and is never mutated;
+// a new slice is returned only when something was dropped.
+func filterAccountsDeniedForRequest(ctx context.Context, accounts []Account) []Account {
+	if ctx == nil || len(accounts) == 0 {
+		return accounts
+	}
+	sets, ok := ctx.Value(accountDenySetsContextKey{}).(accountDenySets)
+	if !ok || (len(sets.user) == 0 && len(sets.key) == 0) {
+		return accounts
+	}
+	firstDenied := -1
+	for i := range accounts {
+		if AccountDeniedForRequest(ctx, accounts[i].ID) {
+			firstDenied = i
+			break
+		}
+	}
+	if firstDenied < 0 {
+		return accounts
+	}
+	out := make([]Account, 0, len(accounts)-1)
+	out = append(out, accounts[:firstDenied]...)
+	for i := firstDenied + 1; i < len(accounts); i++ {
+		if !AccountDeniedForRequest(ctx, accounts[i].ID) {
+			out = append(out, accounts[i])
+		}
+	}
+	return out
+}
+
+// AccountDeniedForRequest reports whether the admin deny list forbids the
+// account for this request.
+func AccountDeniedForRequest(ctx context.Context, accountID int64) bool {
+	return AccountDenyReason(ctx, accountID) != ""
+}
+
+// APIKeyDeniesAccount reports whether a (freshly loaded) Key's deny sets
+// forbid the account. Used where a long-lived connection re-checks policy.
+func APIKeyDeniesAccount(apiKey *APIKey, accountID int64) bool {
+	if apiKey == nil || accountID <= 0 {
+		return false
+	}
+	if _, found := slices.BinarySearch(apiKey.KeyDeniedAccountIDs, accountID); found {
+		return true
+	}
+	_, found := slices.BinarySearch(apiKey.UserDeniedAccountIDs, accountID)
+	return found
+}
+
+// NormalizeAccountIDSet returns a sorted, deduplicated copy of ids with
+// non-positive entries removed. Never returns nil.
+func NormalizeAccountIDSet(ids []int64) []int64 {
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id > 0 {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 // maxCarpoolAPIKeys bounds the per-account key allowlist; each entry is
 // validated with one lookup on save.
@@ -57,7 +186,15 @@ func (a *Account) IsTrustedUserOnly() bool {
 }
 
 func accountAllowsUser(ctx context.Context, account *Account) bool {
-	if account == nil || (account.IsTrustedUserOnly() && !IsTrustedUser(ctx)) {
+	if account == nil {
+		return false
+	}
+	// The admin deny list applies to every platform and account type and wins
+	// over trust and carpool allowlists.
+	if AccountDeniedForRequest(ctx, account.ID) {
+		return false
+	}
+	if account.IsTrustedUserOnly() && !IsTrustedUser(ctx) {
 		return false
 	}
 	if !account.IsAnthropicOAuthOrSetupToken() || account.GetClaudeOAuthMode() != ClaudeOAuthModeCarpool {

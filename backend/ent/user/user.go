@@ -65,6 +65,8 @@ const (
 	FieldSoraStorageUsedBytes = "sora_storage_used_bytes"
 	// EdgeCarpoolAccounts holds the string denoting the carpool_accounts edge name in mutations.
 	EdgeCarpoolAccounts = "carpool_accounts"
+	// EdgeDeniedByAccounts holds the string denoting the denied_by_accounts edge name in mutations.
+	EdgeDeniedByAccounts = "denied_by_accounts"
 	// EdgeAPIKeys holds the string denoting the api_keys edge name in mutations.
 	EdgeAPIKeys = "api_keys"
 	// EdgeRedeemCodes holds the string denoting the redeem_codes edge name in mutations.
@@ -96,6 +98,11 @@ const (
 	// CarpoolAccountsInverseTable is the table name for the Account entity.
 	// It exists in this package in order to avoid circular dependency with the "account" package.
 	CarpoolAccountsInverseTable = "accounts"
+	// DeniedByAccountsTable is the table that holds the denied_by_accounts relation/edge. The primary key declared below.
+	DeniedByAccountsTable = "account_denied_users"
+	// DeniedByAccountsInverseTable is the table name for the Account entity.
+	// It exists in this package in order to avoid circular dependency with the "account" package.
+	DeniedByAccountsInverseTable = "accounts"
 	// APIKeysTable is the table that holds the api_keys relation/edge.
 	APIKeysTable = "api_keys"
 	// APIKeysInverseTable is the table name for the APIKey entity.
@@ -213,6 +220,9 @@ var (
 	// CarpoolAccountsPrimaryKey and CarpoolAccountsColumn2 are the table columns denoting the
 	// primary key for the carpool_accounts relation (M2M).
 	CarpoolAccountsPrimaryKey = []string{"account_id", "user_id"}
+	// DeniedByAccountsPrimaryKey and DeniedByAccountsColumn2 are the table columns denoting the
+	// primary key for the denied_by_accounts relation (M2M).
+	DeniedByAccountsPrimaryKey = []string{"account_id", "user_id"}
 	// AllowedGroupsPrimaryKey and AllowedGroupsColumn2 are the table columns denoting the
 	// primary key for the allowed_groups relation (M2M).
 	AllowedGroupsPrimaryKey = []string{"user_id", "group_id"}
@@ -426,6 +436,20 @@ func ByCarpoolAccounts(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 	}
 }
 
+// ByDeniedByAccountsCount orders the results by denied_by_accounts count.
+func ByDeniedByAccountsCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newDeniedByAccountsStep(), opts...)
+	}
+}
+
+// ByDeniedByAccounts orders the results by denied_by_accounts terms.
+func ByDeniedByAccounts(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newDeniedByAccountsStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
 // ByAPIKeysCount orders the results by api_keys count.
 func ByAPIKeysCount(opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -584,6 +608,13 @@ func newCarpoolAccountsStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(CarpoolAccountsInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.M2M, true, CarpoolAccountsTable, CarpoolAccountsPrimaryKey...),
+	)
+}
+func newDeniedByAccountsStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(DeniedByAccountsInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.M2M, true, DeniedByAccountsTable, DeniedByAccountsPrimaryKey...),
 	)
 }
 func newAPIKeysStep() *sqlgraph.Step {

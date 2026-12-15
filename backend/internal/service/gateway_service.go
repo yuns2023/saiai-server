@@ -4725,20 +4725,24 @@ type selectionFailureStats struct {
 	Excluded            int
 	Unschedulable       int
 	TrustedUserRequired int
-	PlatformFiltered    int
-	ModelUnsupported    int
-	ModelRateLimited    int
-	QuotaLimited        int
-	WindowCostLimited   int
-	RPMLimited          int
-	FiveHourLimited     int
-	SamplePlatformIDs   []int64
-	SampleMappingIDs    []int64
-	SampleRateLimitIDs  []string
-	SampleQuotaIDs      []int64
-	SampleWindowIDs     []int64
-	SampleRPMIDs        []int64
-	SampleFiveHourIDs   []int64
+	// Admission rejections split by reason (diagnostics only).
+	CarpoolAllowlistRequired int
+	DeniedAPIKey             int
+	DeniedUser               int
+	PlatformFiltered         int
+	ModelUnsupported         int
+	ModelRateLimited         int
+	QuotaLimited             int
+	WindowCostLimited        int
+	RPMLimited               int
+	FiveHourLimited          int
+	SamplePlatformIDs        []int64
+	SampleMappingIDs         []int64
+	SampleRateLimitIDs       []string
+	SampleQuotaIDs           []int64
+	SampleWindowIDs          []int64
+	SampleRPMIDs             []int64
+	SampleFiveHourIDs        []int64
 	// ModelRateLimitMinRemaining is the shortest positive model-scoped rate
 	// limit among ModelRateLimited accounts (0 when none is known).
 	ModelRateLimitMinRemaining time.Duration
@@ -4770,6 +4774,9 @@ func (s *GatewayService) logDetailedSelectionFailure(
 		zap.Int("excluded", stats.Excluded),
 		zap.Int("unschedulable", stats.Unschedulable),
 		zap.Int("trusted_user_required", stats.TrustedUserRequired),
+		zap.Int("carpool_allowlist_required", stats.CarpoolAllowlistRequired),
+		zap.Int("denied_api_key", stats.DeniedAPIKey),
+		zap.Int("denied_user", stats.DeniedUser),
 		zap.Int("platform_filtered", stats.PlatformFiltered),
 		zap.Int("model_unsupported", stats.ModelUnsupported),
 		zap.Int("model_rate_limited", stats.ModelRateLimited),
@@ -4837,8 +4844,15 @@ func (s *GatewayService) collectSelectionFailureStats(
 			stats.Excluded++
 		case "unschedulable":
 			stats.Unschedulable++
-			if diagnosis.Detail == "trusted_user_required" {
+			switch diagnosis.Detail {
+			case "trusted_user_required":
 				stats.TrustedUserRequired++
+			case "carpool_allowlist_required":
+				stats.CarpoolAllowlistRequired++
+			case AccountDenyReasonAPIKey:
+				stats.DeniedAPIKey++
+			case AccountDenyReasonUser:
+				stats.DeniedUser++
 			}
 		case "platform_filtered":
 			stats.PlatformFiltered++
@@ -4887,8 +4901,15 @@ func (s *GatewayService) diagnoseSelectionFailure(
 	if _, excluded := excludedIDs[acc.ID]; excluded {
 		return selectionFailureDiagnosis{Category: "excluded"}
 	}
+	if reason := AccountDenyReason(ctx, acc.ID); reason != "" {
+		return selectionFailureDiagnosis{Category: "unschedulable", Detail: reason}
+	}
 	if !accountAllowsUser(ctx, acc) {
-		return selectionFailureDiagnosis{Category: "unschedulable", Detail: "trusted_user_required"}
+		detail := "carpool_allowlist_required"
+		if acc.IsTrustedUserOnly() && !IsTrustedUser(ctx) {
+			detail = "trusted_user_required"
+		}
+		return selectionFailureDiagnosis{Category: "unschedulable", Detail: detail}
 	}
 	if !s.isAccountSchedulableForSelection(ctx, acc) {
 		detail := "generic_unschedulable"

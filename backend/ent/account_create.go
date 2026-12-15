@@ -521,6 +521,36 @@ func (_c *AccountCreate) AddCarpoolAPIKeys(v ...*APIKey) *AccountCreate {
 	return _c.AddCarpoolAPIKeyIDs(ids...)
 }
 
+// AddDeniedUserIDs adds the "denied_users" edge to the User entity by IDs.
+func (_c *AccountCreate) AddDeniedUserIDs(ids ...int64) *AccountCreate {
+	_c.mutation.AddDeniedUserIDs(ids...)
+	return _c
+}
+
+// AddDeniedUsers adds the "denied_users" edges to the User entity.
+func (_c *AccountCreate) AddDeniedUsers(v ...*User) *AccountCreate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddDeniedUserIDs(ids...)
+}
+
+// AddDeniedAPIKeyIDs adds the "denied_api_keys" edge to the APIKey entity by IDs.
+func (_c *AccountCreate) AddDeniedAPIKeyIDs(ids ...int64) *AccountCreate {
+	_c.mutation.AddDeniedAPIKeyIDs(ids...)
+	return _c
+}
+
+// AddDeniedAPIKeys adds the "denied_api_keys" edges to the APIKey entity.
+func (_c *AccountCreate) AddDeniedAPIKeys(v ...*APIKey) *AccountCreate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddDeniedAPIKeyIDs(ids...)
+}
+
 // AddGroupIDs adds the "groups" edge to the Group entity by IDs.
 func (_c *AccountCreate) AddGroupIDs(ids ...int64) *AccountCreate {
 	_c.mutation.AddGroupIDs(ids...)
@@ -922,6 +952,38 @@ func (_c *AccountCreate) createSpec() (*Account, *sqlgraph.CreateSpec) {
 			Inverse: false,
 			Table:   account.CarpoolAPIKeysTable,
 			Columns: account.CarpoolAPIKeysPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.DeniedUsersIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedUsersTable,
+			Columns: account.DeniedUsersPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(user.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.DeniedAPIKeysIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedAPIKeysTable,
+			Columns: account.DeniedAPIKeysPrimaryKey,
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),

@@ -155,6 +155,7 @@ func (APIKey) Edges() []ent.Edge {
 			Unique(),
 		edge.To("usage_logs", UsageLog.Type),
 		edge.From("carpool_accounts", Account.Type).Ref("carpool_api_keys"),
+		edge.From("denied_by_accounts", Account.Type).Ref("denied_api_keys"),
 	}
 }
 

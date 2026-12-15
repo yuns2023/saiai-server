@@ -697,6 +697,36 @@ func (_u *AccountUpdate) AddCarpoolAPIKeys(v ...*APIKey) *AccountUpdate {
 	return _u.AddCarpoolAPIKeyIDs(ids...)
 }
 
+// AddDeniedUserIDs adds the "denied_users" edge to the User entity by IDs.
+func (_u *AccountUpdate) AddDeniedUserIDs(ids ...int64) *AccountUpdate {
+	_u.mutation.AddDeniedUserIDs(ids...)
+	return _u
+}
+
+// AddDeniedUsers adds the "denied_users" edges to the User entity.
+func (_u *AccountUpdate) AddDeniedUsers(v ...*User) *AccountUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddDeniedUserIDs(ids...)
+}
+
+// AddDeniedAPIKeyIDs adds the "denied_api_keys" edge to the APIKey entity by IDs.
+func (_u *AccountUpdate) AddDeniedAPIKeyIDs(ids ...int64) *AccountUpdate {
+	_u.mutation.AddDeniedAPIKeyIDs(ids...)
+	return _u
+}
+
+// AddDeniedAPIKeys adds the "denied_api_keys" edges to the APIKey entity.
+func (_u *AccountUpdate) AddDeniedAPIKeys(v ...*APIKey) *AccountUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddDeniedAPIKeyIDs(ids...)
+}
+
 // AddGroupIDs adds the "groups" edge to the Group entity by IDs.
 func (_u *AccountUpdate) AddGroupIDs(ids ...int64) *AccountUpdate {
 	_u.mutation.AddGroupIDs(ids...)
@@ -777,6 +807,48 @@ func (_u *AccountUpdate) RemoveCarpoolAPIKeys(v ...*APIKey) *AccountUpdate {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveCarpoolAPIKeyIDs(ids...)
+}
+
+// ClearDeniedUsers clears all "denied_users" edges to the User entity.
+func (_u *AccountUpdate) ClearDeniedUsers() *AccountUpdate {
+	_u.mutation.ClearDeniedUsers()
+	return _u
+}
+
+// RemoveDeniedUserIDs removes the "denied_users" edge to User entities by IDs.
+func (_u *AccountUpdate) RemoveDeniedUserIDs(ids ...int64) *AccountUpdate {
+	_u.mutation.RemoveDeniedUserIDs(ids...)
+	return _u
+}
+
+// RemoveDeniedUsers removes "denied_users" edges to User entities.
+func (_u *AccountUpdate) RemoveDeniedUsers(v ...*User) *AccountUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveDeniedUserIDs(ids...)
+}
+
+// ClearDeniedAPIKeys clears all "denied_api_keys" edges to the APIKey entity.
+func (_u *AccountUpdate) ClearDeniedAPIKeys() *AccountUpdate {
+	_u.mutation.ClearDeniedAPIKeys()
+	return _u
+}
+
+// RemoveDeniedAPIKeyIDs removes the "denied_api_keys" edge to APIKey entities by IDs.
+func (_u *AccountUpdate) RemoveDeniedAPIKeyIDs(ids ...int64) *AccountUpdate {
+	_u.mutation.RemoveDeniedAPIKeyIDs(ids...)
+	return _u
+}
+
+// RemoveDeniedAPIKeys removes "denied_api_keys" edges to APIKey entities.
+func (_u *AccountUpdate) RemoveDeniedAPIKeys(v ...*APIKey) *AccountUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveDeniedAPIKeyIDs(ids...)
 }
 
 // ClearGroups clears all "groups" edges to the Group entity.
@@ -1176,6 +1248,96 @@ func (_u *AccountUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Inverse: false,
 			Table:   account.CarpoolAPIKeysTable,
 			Columns: account.CarpoolAPIKeysPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.DeniedUsersCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedUsersTable,
+			Columns: account.DeniedUsersPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(user.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedDeniedUsersIDs(); len(nodes) > 0 && !_u.mutation.DeniedUsersCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedUsersTable,
+			Columns: account.DeniedUsersPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(user.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.DeniedUsersIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedUsersTable,
+			Columns: account.DeniedUsersPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(user.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.DeniedAPIKeysCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedAPIKeysTable,
+			Columns: account.DeniedAPIKeysPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedDeniedAPIKeysIDs(); len(nodes) > 0 && !_u.mutation.DeniedAPIKeysCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedAPIKeysTable,
+			Columns: account.DeniedAPIKeysPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.DeniedAPIKeysIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedAPIKeysTable,
+			Columns: account.DeniedAPIKeysPrimaryKey,
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),
@@ -2001,6 +2163,36 @@ func (_u *AccountUpdateOne) AddCarpoolAPIKeys(v ...*APIKey) *AccountUpdateOne {
 	return _u.AddCarpoolAPIKeyIDs(ids...)
 }
 
+// AddDeniedUserIDs adds the "denied_users" edge to the User entity by IDs.
+func (_u *AccountUpdateOne) AddDeniedUserIDs(ids ...int64) *AccountUpdateOne {
+	_u.mutation.AddDeniedUserIDs(ids...)
+	return _u
+}
+
+// AddDeniedUsers adds the "denied_users" edges to the User entity.
+func (_u *AccountUpdateOne) AddDeniedUsers(v ...*User) *AccountUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddDeniedUserIDs(ids...)
+}
+
+// AddDeniedAPIKeyIDs adds the "denied_api_keys" edge to the APIKey entity by IDs.
+func (_u *AccountUpdateOne) AddDeniedAPIKeyIDs(ids ...int64) *AccountUpdateOne {
+	_u.mutation.AddDeniedAPIKeyIDs(ids...)
+	return _u
+}
+
+// AddDeniedAPIKeys adds the "denied_api_keys" edges to the APIKey entity.
+func (_u *AccountUpdateOne) AddDeniedAPIKeys(v ...*APIKey) *AccountUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddDeniedAPIKeyIDs(ids...)
+}
+
 // AddGroupIDs adds the "groups" edge to the Group entity by IDs.
 func (_u *AccountUpdateOne) AddGroupIDs(ids ...int64) *AccountUpdateOne {
 	_u.mutation.AddGroupIDs(ids...)
@@ -2081,6 +2273,48 @@ func (_u *AccountUpdateOne) RemoveCarpoolAPIKeys(v ...*APIKey) *AccountUpdateOne
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveCarpoolAPIKeyIDs(ids...)
+}
+
+// ClearDeniedUsers clears all "denied_users" edges to the User entity.
+func (_u *AccountUpdateOne) ClearDeniedUsers() *AccountUpdateOne {
+	_u.mutation.ClearDeniedUsers()
+	return _u
+}
+
+// RemoveDeniedUserIDs removes the "denied_users" edge to User entities by IDs.
+func (_u *AccountUpdateOne) RemoveDeniedUserIDs(ids ...int64) *AccountUpdateOne {
+	_u.mutation.RemoveDeniedUserIDs(ids...)
+	return _u
+}
+
+// RemoveDeniedUsers removes "denied_users" edges to User entities.
+func (_u *AccountUpdateOne) RemoveDeniedUsers(v ...*User) *AccountUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveDeniedUserIDs(ids...)
+}
+
+// ClearDeniedAPIKeys clears all "denied_api_keys" edges to the APIKey entity.
+func (_u *AccountUpdateOne) ClearDeniedAPIKeys() *AccountUpdateOne {
+	_u.mutation.ClearDeniedAPIKeys()
+	return _u
+}
+
+// RemoveDeniedAPIKeyIDs removes the "denied_api_keys" edge to APIKey entities by IDs.
+func (_u *AccountUpdateOne) RemoveDeniedAPIKeyIDs(ids ...int64) *AccountUpdateOne {
+	_u.mutation.RemoveDeniedAPIKeyIDs(ids...)
+	return _u
+}
+
+// RemoveDeniedAPIKeys removes "denied_api_keys" edges to APIKey entities.
+func (_u *AccountUpdateOne) RemoveDeniedAPIKeys(v ...*APIKey) *AccountUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveDeniedAPIKeyIDs(ids...)
 }
 
 // ClearGroups clears all "groups" edges to the Group entity.
@@ -2510,6 +2744,96 @@ func (_u *AccountUpdateOne) sqlSave(ctx context.Context) (_node *Account, err er
 			Inverse: false,
 			Table:   account.CarpoolAPIKeysTable,
 			Columns: account.CarpoolAPIKeysPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.DeniedUsersCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedUsersTable,
+			Columns: account.DeniedUsersPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(user.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedDeniedUsersIDs(); len(nodes) > 0 && !_u.mutation.DeniedUsersCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedUsersTable,
+			Columns: account.DeniedUsersPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(user.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.DeniedUsersIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedUsersTable,
+			Columns: account.DeniedUsersPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(user.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.DeniedAPIKeysCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedAPIKeysTable,
+			Columns: account.DeniedAPIKeysPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedDeniedAPIKeysIDs(); len(nodes) > 0 && !_u.mutation.DeniedAPIKeysCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedAPIKeysTable,
+			Columns: account.DeniedAPIKeysPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.DeniedAPIKeysIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: false,
+			Table:   account.DeniedAPIKeysTable,
+			Columns: account.DeniedAPIKeysPrimaryKey,
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(apikey.FieldID, field.TypeInt64),

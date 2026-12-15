@@ -155,6 +155,9 @@ type APIKeyMutation struct {
 	carpool_accounts          map[int64]struct{}
 	removedcarpool_accounts   map[int64]struct{}
 	clearedcarpool_accounts   bool
+	denied_by_accounts        map[int64]struct{}
+	removeddenied_by_accounts map[int64]struct{}
+	cleareddenied_by_accounts bool
 	done                      bool
 	oldValue                  func(context.Context) (*APIKey, error)
 	predicates                []predicate.APIKey
@@ -1872,6 +1875,60 @@ func (m *APIKeyMutation) ResetCarpoolAccounts() {
 	m.removedcarpool_accounts = nil
 }
 
+// AddDeniedByAccountIDs adds the "denied_by_accounts" edge to the Account entity by ids.
+func (m *APIKeyMutation) AddDeniedByAccountIDs(ids ...int64) {
+	if m.denied_by_accounts == nil {
+		m.denied_by_accounts = make(map[int64]struct{})
+	}
+	for i := range ids {
+		m.denied_by_accounts[ids[i]] = struct{}{}
+	}
+}
+
+// ClearDeniedByAccounts clears the "denied_by_accounts" edge to the Account entity.
+func (m *APIKeyMutation) ClearDeniedByAccounts() {
+	m.cleareddenied_by_accounts = true
+}
+
+// DeniedByAccountsCleared reports if the "denied_by_accounts" edge to the Account entity was cleared.
+func (m *APIKeyMutation) DeniedByAccountsCleared() bool {
+	return m.cleareddenied_by_accounts
+}
+
+// RemoveDeniedByAccountIDs removes the "denied_by_accounts" edge to the Account entity by IDs.
+func (m *APIKeyMutation) RemoveDeniedByAccountIDs(ids ...int64) {
+	if m.removeddenied_by_accounts == nil {
+		m.removeddenied_by_accounts = make(map[int64]struct{})
+	}
+	for i := range ids {
+		delete(m.denied_by_accounts, ids[i])
+		m.removeddenied_by_accounts[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedDeniedByAccounts returns the removed IDs of the "denied_by_accounts" edge to the Account entity.
+func (m *APIKeyMutation) RemovedDeniedByAccountsIDs() (ids []int64) {
+	for id := range m.removeddenied_by_accounts {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// DeniedByAccountsIDs returns the "denied_by_accounts" edge IDs in the mutation.
+func (m *APIKeyMutation) DeniedByAccountsIDs() (ids []int64) {
+	for id := range m.denied_by_accounts {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetDeniedByAccounts resets all changes to the "denied_by_accounts" edge.
+func (m *APIKeyMutation) ResetDeniedByAccounts() {
+	m.denied_by_accounts = nil
+	m.cleareddenied_by_accounts = false
+	m.removeddenied_by_accounts = nil
+}
+
 // Where appends a list predicates to the APIKeyMutation builder.
 func (m *APIKeyMutation) Where(ps ...predicate.APIKey) {
 	m.predicates = append(m.predicates, ps...)
@@ -2691,7 +2748,7 @@ func (m *APIKeyMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *APIKeyMutation) AddedEdges() []string {
-	edges := make([]string, 0, 4)
+	edges := make([]string, 0, 5)
 	if m.user != nil {
 		edges = append(edges, apikey.EdgeUser)
 	}
@@ -2703,6 +2760,9 @@ func (m *APIKeyMutation) AddedEdges() []string {
 	}
 	if m.carpool_accounts != nil {
 		edges = append(edges, apikey.EdgeCarpoolAccounts)
+	}
+	if m.denied_by_accounts != nil {
+		edges = append(edges, apikey.EdgeDeniedByAccounts)
 	}
 	return edges
 }
@@ -2731,18 +2791,27 @@ func (m *APIKeyMutation) AddedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case apikey.EdgeDeniedByAccounts:
+		ids := make([]ent.Value, 0, len(m.denied_by_accounts))
+		for id := range m.denied_by_accounts {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *APIKeyMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 4)
+	edges := make([]string, 0, 5)
 	if m.removedusage_logs != nil {
 		edges = append(edges, apikey.EdgeUsageLogs)
 	}
 	if m.removedcarpool_accounts != nil {
 		edges = append(edges, apikey.EdgeCarpoolAccounts)
+	}
+	if m.removeddenied_by_accounts != nil {
+		edges = append(edges, apikey.EdgeDeniedByAccounts)
 	}
 	return edges
 }
@@ -2763,13 +2832,19 @@ func (m *APIKeyMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case apikey.EdgeDeniedByAccounts:
+		ids := make([]ent.Value, 0, len(m.removeddenied_by_accounts))
+		for id := range m.removeddenied_by_accounts {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *APIKeyMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 4)
+	edges := make([]string, 0, 5)
 	if m.cleareduser {
 		edges = append(edges, apikey.EdgeUser)
 	}
@@ -2781,6 +2856,9 @@ func (m *APIKeyMutation) ClearedEdges() []string {
 	}
 	if m.clearedcarpool_accounts {
 		edges = append(edges, apikey.EdgeCarpoolAccounts)
+	}
+	if m.cleareddenied_by_accounts {
+		edges = append(edges, apikey.EdgeDeniedByAccounts)
 	}
 	return edges
 }
@@ -2797,6 +2875,8 @@ func (m *APIKeyMutation) EdgeCleared(name string) bool {
 		return m.clearedusage_logs
 	case apikey.EdgeCarpoolAccounts:
 		return m.clearedcarpool_accounts
+	case apikey.EdgeDeniedByAccounts:
+		return m.cleareddenied_by_accounts
 	}
 	return false
 }
@@ -2830,6 +2910,9 @@ func (m *APIKeyMutation) ResetEdge(name string) error {
 		return nil
 	case apikey.EdgeCarpoolAccounts:
 		m.ResetCarpoolAccounts()
+		return nil
+	case apikey.EdgeDeniedByAccounts:
+		m.ResetDeniedByAccounts()
 		return nil
 	}
 	return fmt.Errorf("unknown APIKey edge %s", name)
@@ -3846,6 +3929,12 @@ type AccountMutation struct {
 	carpool_api_keys            map[int64]struct{}
 	removedcarpool_api_keys     map[int64]struct{}
 	clearedcarpool_api_keys     bool
+	denied_users                map[int64]struct{}
+	removeddenied_users         map[int64]struct{}
+	cleareddenied_users         bool
+	denied_api_keys             map[int64]struct{}
+	removeddenied_api_keys      map[int64]struct{}
+	cleareddenied_api_keys      bool
 	groups                      map[int64]struct{}
 	removedgroups               map[int64]struct{}
 	clearedgroups               bool
@@ -5756,6 +5845,114 @@ func (m *AccountMutation) ResetCarpoolAPIKeys() {
 	m.removedcarpool_api_keys = nil
 }
 
+// AddDeniedUserIDs adds the "denied_users" edge to the User entity by ids.
+func (m *AccountMutation) AddDeniedUserIDs(ids ...int64) {
+	if m.denied_users == nil {
+		m.denied_users = make(map[int64]struct{})
+	}
+	for i := range ids {
+		m.denied_users[ids[i]] = struct{}{}
+	}
+}
+
+// ClearDeniedUsers clears the "denied_users" edge to the User entity.
+func (m *AccountMutation) ClearDeniedUsers() {
+	m.cleareddenied_users = true
+}
+
+// DeniedUsersCleared reports if the "denied_users" edge to the User entity was cleared.
+func (m *AccountMutation) DeniedUsersCleared() bool {
+	return m.cleareddenied_users
+}
+
+// RemoveDeniedUserIDs removes the "denied_users" edge to the User entity by IDs.
+func (m *AccountMutation) RemoveDeniedUserIDs(ids ...int64) {
+	if m.removeddenied_users == nil {
+		m.removeddenied_users = make(map[int64]struct{})
+	}
+	for i := range ids {
+		delete(m.denied_users, ids[i])
+		m.removeddenied_users[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedDeniedUsers returns the removed IDs of the "denied_users" edge to the User entity.
+func (m *AccountMutation) RemovedDeniedUsersIDs() (ids []int64) {
+	for id := range m.removeddenied_users {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// DeniedUsersIDs returns the "denied_users" edge IDs in the mutation.
+func (m *AccountMutation) DeniedUsersIDs() (ids []int64) {
+	for id := range m.denied_users {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetDeniedUsers resets all changes to the "denied_users" edge.
+func (m *AccountMutation) ResetDeniedUsers() {
+	m.denied_users = nil
+	m.cleareddenied_users = false
+	m.removeddenied_users = nil
+}
+
+// AddDeniedAPIKeyIDs adds the "denied_api_keys" edge to the APIKey entity by ids.
+func (m *AccountMutation) AddDeniedAPIKeyIDs(ids ...int64) {
+	if m.denied_api_keys == nil {
+		m.denied_api_keys = make(map[int64]struct{})
+	}
+	for i := range ids {
+		m.denied_api_keys[ids[i]] = struct{}{}
+	}
+}
+
+// ClearDeniedAPIKeys clears the "denied_api_keys" edge to the APIKey entity.
+func (m *AccountMutation) ClearDeniedAPIKeys() {
+	m.cleareddenied_api_keys = true
+}
+
+// DeniedAPIKeysCleared reports if the "denied_api_keys" edge to the APIKey entity was cleared.
+func (m *AccountMutation) DeniedAPIKeysCleared() bool {
+	return m.cleareddenied_api_keys
+}
+
+// RemoveDeniedAPIKeyIDs removes the "denied_api_keys" edge to the APIKey entity by IDs.
+func (m *AccountMutation) RemoveDeniedAPIKeyIDs(ids ...int64) {
+	if m.removeddenied_api_keys == nil {
+		m.removeddenied_api_keys = make(map[int64]struct{})
+	}
+	for i := range ids {
+		delete(m.denied_api_keys, ids[i])
+		m.removeddenied_api_keys[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedDeniedAPIKeys returns the removed IDs of the "denied_api_keys" edge to the APIKey entity.
+func (m *AccountMutation) RemovedDeniedAPIKeysIDs() (ids []int64) {
+	for id := range m.removeddenied_api_keys {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// DeniedAPIKeysIDs returns the "denied_api_keys" edge IDs in the mutation.
+func (m *AccountMutation) DeniedAPIKeysIDs() (ids []int64) {
+	for id := range m.denied_api_keys {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetDeniedAPIKeys resets all changes to the "denied_api_keys" edge.
+func (m *AccountMutation) ResetDeniedAPIKeys() {
+	m.denied_api_keys = nil
+	m.cleareddenied_api_keys = false
+	m.removeddenied_api_keys = nil
+}
+
 // AddGroupIDs adds the "groups" edge to the Group entity by ids.
 func (m *AccountMutation) AddGroupIDs(ids ...int64) {
 	if m.groups == nil {
@@ -6823,12 +7020,18 @@ func (m *AccountMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *AccountMutation) AddedEdges() []string {
-	edges := make([]string, 0, 5)
+	edges := make([]string, 0, 7)
 	if m.carpool_users != nil {
 		edges = append(edges, account.EdgeCarpoolUsers)
 	}
 	if m.carpool_api_keys != nil {
 		edges = append(edges, account.EdgeCarpoolAPIKeys)
+	}
+	if m.denied_users != nil {
+		edges = append(edges, account.EdgeDeniedUsers)
+	}
+	if m.denied_api_keys != nil {
+		edges = append(edges, account.EdgeDeniedAPIKeys)
 	}
 	if m.groups != nil {
 		edges = append(edges, account.EdgeGroups)
@@ -6858,6 +7061,18 @@ func (m *AccountMutation) AddedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case account.EdgeDeniedUsers:
+		ids := make([]ent.Value, 0, len(m.denied_users))
+		for id := range m.denied_users {
+			ids = append(ids, id)
+		}
+		return ids
+	case account.EdgeDeniedAPIKeys:
+		ids := make([]ent.Value, 0, len(m.denied_api_keys))
+		for id := range m.denied_api_keys {
+			ids = append(ids, id)
+		}
+		return ids
 	case account.EdgeGroups:
 		ids := make([]ent.Value, 0, len(m.groups))
 		for id := range m.groups {
@@ -6880,12 +7095,18 @@ func (m *AccountMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *AccountMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 5)
+	edges := make([]string, 0, 7)
 	if m.removedcarpool_users != nil {
 		edges = append(edges, account.EdgeCarpoolUsers)
 	}
 	if m.removedcarpool_api_keys != nil {
 		edges = append(edges, account.EdgeCarpoolAPIKeys)
+	}
+	if m.removeddenied_users != nil {
+		edges = append(edges, account.EdgeDeniedUsers)
+	}
+	if m.removeddenied_api_keys != nil {
+		edges = append(edges, account.EdgeDeniedAPIKeys)
 	}
 	if m.removedgroups != nil {
 		edges = append(edges, account.EdgeGroups)
@@ -6912,6 +7133,18 @@ func (m *AccountMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case account.EdgeDeniedUsers:
+		ids := make([]ent.Value, 0, len(m.removeddenied_users))
+		for id := range m.removeddenied_users {
+			ids = append(ids, id)
+		}
+		return ids
+	case account.EdgeDeniedAPIKeys:
+		ids := make([]ent.Value, 0, len(m.removeddenied_api_keys))
+		for id := range m.removeddenied_api_keys {
+			ids = append(ids, id)
+		}
+		return ids
 	case account.EdgeGroups:
 		ids := make([]ent.Value, 0, len(m.removedgroups))
 		for id := range m.removedgroups {
@@ -6930,12 +7163,18 @@ func (m *AccountMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *AccountMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 5)
+	edges := make([]string, 0, 7)
 	if m.clearedcarpool_users {
 		edges = append(edges, account.EdgeCarpoolUsers)
 	}
 	if m.clearedcarpool_api_keys {
 		edges = append(edges, account.EdgeCarpoolAPIKeys)
+	}
+	if m.cleareddenied_users {
+		edges = append(edges, account.EdgeDeniedUsers)
+	}
+	if m.cleareddenied_api_keys {
+		edges = append(edges, account.EdgeDeniedAPIKeys)
 	}
 	if m.clearedgroups {
 		edges = append(edges, account.EdgeGroups)
@@ -6957,6 +7196,10 @@ func (m *AccountMutation) EdgeCleared(name string) bool {
 		return m.clearedcarpool_users
 	case account.EdgeCarpoolAPIKeys:
 		return m.clearedcarpool_api_keys
+	case account.EdgeDeniedUsers:
+		return m.cleareddenied_users
+	case account.EdgeDeniedAPIKeys:
+		return m.cleareddenied_api_keys
 	case account.EdgeGroups:
 		return m.clearedgroups
 	case account.EdgeProxy:
@@ -6987,6 +7230,12 @@ func (m *AccountMutation) ResetEdge(name string) error {
 		return nil
 	case account.EdgeCarpoolAPIKeys:
 		m.ResetCarpoolAPIKeys()
+		return nil
+	case account.EdgeDeniedUsers:
+		m.ResetDeniedUsers()
+		return nil
+	case account.EdgeDeniedAPIKeys:
+		m.ResetDeniedAPIKeys()
 		return nil
 	case account.EdgeGroups:
 		m.ResetGroups()
@@ -42075,6 +42324,9 @@ type UserMutation struct {
 	carpool_accounts               map[int64]struct{}
 	removedcarpool_accounts        map[int64]struct{}
 	clearedcarpool_accounts        bool
+	denied_by_accounts             map[int64]struct{}
+	removeddenied_by_accounts      map[int64]struct{}
+	cleareddenied_by_accounts      bool
 	api_keys                       map[int64]struct{}
 	removedapi_keys                map[int64]struct{}
 	clearedapi_keys                bool
@@ -43366,6 +43618,60 @@ func (m *UserMutation) ResetCarpoolAccounts() {
 	m.removedcarpool_accounts = nil
 }
 
+// AddDeniedByAccountIDs adds the "denied_by_accounts" edge to the Account entity by ids.
+func (m *UserMutation) AddDeniedByAccountIDs(ids ...int64) {
+	if m.denied_by_accounts == nil {
+		m.denied_by_accounts = make(map[int64]struct{})
+	}
+	for i := range ids {
+		m.denied_by_accounts[ids[i]] = struct{}{}
+	}
+}
+
+// ClearDeniedByAccounts clears the "denied_by_accounts" edge to the Account entity.
+func (m *UserMutation) ClearDeniedByAccounts() {
+	m.cleareddenied_by_accounts = true
+}
+
+// DeniedByAccountsCleared reports if the "denied_by_accounts" edge to the Account entity was cleared.
+func (m *UserMutation) DeniedByAccountsCleared() bool {
+	return m.cleareddenied_by_accounts
+}
+
+// RemoveDeniedByAccountIDs removes the "denied_by_accounts" edge to the Account entity by IDs.
+func (m *UserMutation) RemoveDeniedByAccountIDs(ids ...int64) {
+	if m.removeddenied_by_accounts == nil {
+		m.removeddenied_by_accounts = make(map[int64]struct{})
+	}
+	for i := range ids {
+		delete(m.denied_by_accounts, ids[i])
+		m.removeddenied_by_accounts[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedDeniedByAccounts returns the removed IDs of the "denied_by_accounts" edge to the Account entity.
+func (m *UserMutation) RemovedDeniedByAccountsIDs() (ids []int64) {
+	for id := range m.removeddenied_by_accounts {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// DeniedByAccountsIDs returns the "denied_by_accounts" edge IDs in the mutation.
+func (m *UserMutation) DeniedByAccountsIDs() (ids []int64) {
+	for id := range m.denied_by_accounts {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetDeniedByAccounts resets all changes to the "denied_by_accounts" edge.
+func (m *UserMutation) ResetDeniedByAccounts() {
+	m.denied_by_accounts = nil
+	m.cleareddenied_by_accounts = false
+	m.removeddenied_by_accounts = nil
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by ids.
 func (m *UserMutation) AddAPIKeyIDs(ids ...int64) {
 	if m.api_keys == nil {
@@ -44568,9 +44874,12 @@ func (m *UserMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *UserMutation) AddedEdges() []string {
-	edges := make([]string, 0, 12)
+	edges := make([]string, 0, 13)
 	if m.carpool_accounts != nil {
 		edges = append(edges, user.EdgeCarpoolAccounts)
+	}
+	if m.denied_by_accounts != nil {
+		edges = append(edges, user.EdgeDeniedByAccounts)
 	}
 	if m.api_keys != nil {
 		edges = append(edges, user.EdgeAPIKeys)
@@ -44615,6 +44924,12 @@ func (m *UserMutation) AddedIDs(name string) []ent.Value {
 	case user.EdgeCarpoolAccounts:
 		ids := make([]ent.Value, 0, len(m.carpool_accounts))
 		for id := range m.carpool_accounts {
+			ids = append(ids, id)
+		}
+		return ids
+	case user.EdgeDeniedByAccounts:
+		ids := make([]ent.Value, 0, len(m.denied_by_accounts))
+		for id := range m.denied_by_accounts {
 			ids = append(ids, id)
 		}
 		return ids
@@ -44686,9 +45001,12 @@ func (m *UserMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *UserMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 12)
+	edges := make([]string, 0, 13)
 	if m.removedcarpool_accounts != nil {
 		edges = append(edges, user.EdgeCarpoolAccounts)
+	}
+	if m.removeddenied_by_accounts != nil {
+		edges = append(edges, user.EdgeDeniedByAccounts)
 	}
 	if m.removedapi_keys != nil {
 		edges = append(edges, user.EdgeAPIKeys)
@@ -44727,6 +45045,12 @@ func (m *UserMutation) RemovedIDs(name string) []ent.Value {
 	case user.EdgeCarpoolAccounts:
 		ids := make([]ent.Value, 0, len(m.removedcarpool_accounts))
 		for id := range m.removedcarpool_accounts {
+			ids = append(ids, id)
+		}
+		return ids
+	case user.EdgeDeniedByAccounts:
+		ids := make([]ent.Value, 0, len(m.removeddenied_by_accounts))
+		for id := range m.removeddenied_by_accounts {
 			ids = append(ids, id)
 		}
 		return ids
@@ -44790,9 +45114,12 @@ func (m *UserMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *UserMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 12)
+	edges := make([]string, 0, 13)
 	if m.clearedcarpool_accounts {
 		edges = append(edges, user.EdgeCarpoolAccounts)
+	}
+	if m.cleareddenied_by_accounts {
+		edges = append(edges, user.EdgeDeniedByAccounts)
 	}
 	if m.clearedapi_keys {
 		edges = append(edges, user.EdgeAPIKeys)
@@ -44836,6 +45163,8 @@ func (m *UserMutation) EdgeCleared(name string) bool {
 	switch name {
 	case user.EdgeCarpoolAccounts:
 		return m.clearedcarpool_accounts
+	case user.EdgeDeniedByAccounts:
+		return m.cleareddenied_by_accounts
 	case user.EdgeAPIKeys:
 		return m.clearedapi_keys
 	case user.EdgeRedeemCodes:
@@ -44882,6 +45211,9 @@ func (m *UserMutation) ResetEdge(name string) error {
 	switch name {
 	case user.EdgeCarpoolAccounts:
 		m.ResetCarpoolAccounts()
+		return nil
+	case user.EdgeDeniedByAccounts:
+		m.ResetDeniedByAccounts()
 		return nil
 	case user.EdgeAPIKeys:
 		m.ResetAPIKeys()
