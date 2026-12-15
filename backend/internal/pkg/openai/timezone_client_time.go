@@ -34,6 +34,12 @@ import (
 // trimmed of Unicode whitespace like a tag value, is a CN zone. The rewrite
 // replaces that value with CodexRewriteTimezone and the date with the item's
 // (or now's) Los Angeles date, like the loose tags.
+//
+// Exception: each CN shape match costs one walk of the body to check its
+// location, at most clientTimeMaxLocations per body. Past that, the guard
+// treats further CN shape matches as located (rejected, fail closed) and the
+// rewrite leaves them unedited (so the leak net rejects them). Only a body
+// with more than that many such objects outside tool outputs is affected.
 
 const (
 	// clientTimeMaxBytes bounds the decoded object (the client renders ~60
@@ -114,10 +120,11 @@ func parseClientTime(raw []byte, rawBase int) (m clientTimeMatch, ok bool) {
 		if n == 0 && p.peek('}') {
 			return m, false
 		}
-		key, keyOK := p.str()
+		rawKey, keyOK := p.str()
 		if !keyOK {
 			return m, false
 		}
+		key, _ := decodeInnerString(rawKey)
 		p.skipSpace()
 		if !p.consume(':') {
 			return m, false

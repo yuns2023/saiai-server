@@ -85,6 +85,7 @@ func TestClientTimeToolOutputRewritten(t *testing.T) {
 		{"zone first", `{"timeZone":"` + cnZone + `","currentDate":"2026-12-15"}`},
 		{"whitespace", ` { "currentDate" : "2026-12-15" ,` + "\n" + ` "timeZone" : " ` + cnZone + ` " } `},
 		{"escaped slash in zone", `{"currentDate":"2026-12-15","timeZone":"` + strings.Replace(cnZone, "/", `\/`, 1) + `"}`},
+		{"escaped inner key", `{"current\u0044ate":"2026-12-15","time\u005aone":"` + cnZone + `"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := []byte(toolOutputBody(tc.output))
