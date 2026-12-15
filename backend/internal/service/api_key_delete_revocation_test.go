@@ -28,7 +28,16 @@ func (r *revocationRepo) GetKeyAndOwnerID(context.Context, int64) (string, int64
 	return r.key.Key, r.key.UserID, nil
 }
 
-func (r *revocationRepo) GetByKeyForAuth(context.Context, string) (*APIKey, error) {
+func (r *revocationRepo) GetByKeyForAuth(ctx context.Context, key string) (*APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := r.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (r *revocationRepo) getByKeyForAuthStub(context.Context, string) (*APIKey, error) {
 	reads := r.reads.Add(1)
 	if r.deleted.Load() {
 		return nil, ErrAPIKeyNotFound

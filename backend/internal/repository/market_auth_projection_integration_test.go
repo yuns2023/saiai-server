@@ -105,6 +105,15 @@ type countingAuthRepo struct {
 }
 
 func (r *countingAuthRepo) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := r.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (r *countingAuthRepo) getByKeyForAuthStub(ctx context.Context, key string) (*service.APIKey, error) {
 	r.loads++
 	return r.apiKeyRepository.GetByKeyForAuth(ctx, key)
 }
@@ -142,7 +151,7 @@ func TestAuthCacheRebuildsV7MarketTierThroughRedis(t *testing.T) {
 	stored, err := cache.GetAuthCache(ctx, cacheKey)
 	require.NoError(t, err)
 	require.NotNil(t, stored.Snapshot)
-	require.Equal(t, 10, stored.Snapshot.SchemaVersion, "rebuilt at the current snapshot schema")
+	require.Equal(t, 11, stored.Snapshot.SchemaVersion, "rebuilt at the current snapshot schema")
 	require.NotNil(t, stored.Snapshot.Group)
 	require.True(t, stored.Snapshot.Group.MarketTier, "rebuilt in the auth cache")
 

@@ -164,9 +164,9 @@ func TestOpenAIWSLaterTurnRejectedAfterBalanceRunsOut(t *testing.T) {
 		var sessionGroup atomic.Pointer[service.Group]
 		sessionGroup.Store(group)
 		payload := []byte(wsTurnBillingPayload)
-		turn2 := h.admitOpenAIWSLaterTurn(ctx, c, conn, key, &sessionGroup, nil, key.UserID, 2, payload)
+		turn2 := h.admitOpenAIWSLaterTurn(ctx, c, conn, key, &sessionGroup, nil, key.UserID, 2, payload, 0)
 		users.balance.Store(float64(0))
-		turn3 := h.admitOpenAIWSLaterTurn(ctx, c, conn, key, &sessionGroup, nil, key.UserID, 3, payload)
+		turn3 := h.admitOpenAIWSLaterTurn(ctx, c, conn, key, &sessionGroup, nil, key.UserID, 3, payload, 0)
 		// The relay wraps hook errors; the handler's close path must still
 		// recognize the rejection.
 		closed := closeOpenAIWSRejectedSession(c, conn, fmt.Errorf("relay: %w", turn3))
@@ -254,7 +254,7 @@ func TestOpenAIWSLaterTurnBillingCases(t *testing.T) {
 			c := wsTurnBillingTestContext()
 			var sessionGroup atomic.Pointer[service.Group]
 			sessionGroup.Store(tc.group)
-			err := h.admitOpenAIWSLaterTurn(c.Request.Context(), c, nil, key, &sessionGroup, tc.sub, key.UserID, 2, []byte(wsTurnBillingPayload))
+			err := h.admitOpenAIWSLaterTurn(c.Request.Context(), c, nil, key, &sessionGroup, tc.sub, key.UserID, 2, []byte(wsTurnBillingPayload), 0)
 			if !tc.rejected {
 				require.NoError(t, err)
 				return
@@ -305,7 +305,7 @@ func TestOpenAIWSLaterTurnBillingModeChangeRequiresReconnect(t *testing.T) {
 	c := wsTurnBillingTestContext()
 	var sessionGroup atomic.Pointer[service.Group]
 	sessionGroup.Store(connectGroup)
-	err := h.admitOpenAIWSLaterTurn(c.Request.Context(), c, nil, &connectKey, &sessionGroup, nil, key.UserID, 2, []byte(wsTurnBillingPayload))
+	err := h.admitOpenAIWSLaterTurn(c.Request.Context(), c, nil, &connectKey, &sessionGroup, nil, key.UserID, 2, []byte(wsTurnBillingPayload), 0)
 	var rejection *openAIWSSessionRejection
 	require.ErrorAs(t, err, &rejection)
 	require.Equal(t, "api_key_group_changed", rejection.code)
@@ -337,7 +337,7 @@ func (f *wsTurnWindowFixture) admit(turn int) error {
 	c := wsTurnBillingTestContext()
 	var sessionGroup atomic.Pointer[service.Group]
 	sessionGroup.Store(f.group)
-	return f.h.admitOpenAIWSLaterTurn(c.Request.Context(), c, nil, f.key, &sessionGroup, &f.sessionSub, f.key.UserID, turn, []byte(wsTurnBillingPayload))
+	return f.h.admitOpenAIWSLaterTurn(c.Request.Context(), c, nil, f.key, &sessionGroup, &f.sessionSub, f.key.UserID, turn, []byte(wsTurnBillingPayload), 0)
 }
 
 func wsTurnDailyGroup() *service.Group {

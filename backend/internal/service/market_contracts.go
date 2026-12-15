@@ -105,6 +105,10 @@ type MarketAdmissionState struct {
 	GroupAskRange      *MarketAskRange
 	FreePricingEnabled bool
 	Key                *MarketAdmissionKey
+	// AccountDenied: the admin account deny list forbids the account for the
+	// buyer (MarketAdmission.BuyerUserID) or the billed key (APIKeyID), read
+	// in the same snapshot.
+	AccountDenied bool
 }
 
 // MarketAdmissionRepository is the admission store.

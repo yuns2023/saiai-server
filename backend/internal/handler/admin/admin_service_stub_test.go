@@ -25,6 +25,10 @@ type stubAdminService struct {
 	createAccountErr     error
 	updateAccountErr     error
 	lastUpdateAccount    *service.UpdateAccountInput
+	denyLists            *service.AccountDenyLists
+	denyListsErr         error
+	denyCounts           map[int64]service.AccountDenyListCounts
+	updateResult         *service.UpdateAccountResult
 	bulkUpdateAccountErr error
 	checkMixedErr        error
 	lastListAccountsSort *service.AccountListSort
@@ -201,6 +205,23 @@ func (s *stubAdminService) GetAccount(ctx context.Context, id int64) (*service.A
 	return &account, nil
 }
 
+func (s *stubAdminService) GetAccountDenyLists(ctx context.Context, accountID int64) (*service.AccountDenyLists, error) {
+	if s.denyListsErr != nil {
+		return nil, s.denyListsErr
+	}
+	if s.denyLists != nil {
+		return s.denyLists, nil
+	}
+	return &service.AccountDenyLists{UserIDs: []int64{}, APIKeys: []service.CarpoolAPIKeyRef{}}, nil
+}
+
+func (s *stubAdminService) CountAccountDenyLists(ctx context.Context, accountIDs []int64) (map[int64]service.AccountDenyListCounts, error) {
+	if s.denyCounts != nil {
+		return s.denyCounts, nil
+	}
+	return map[int64]service.AccountDenyListCounts{}, nil
+}
+
 func (s *stubAdminService) GetAccountsByIDs(ctx context.Context, ids []int64) ([]*service.Account, error) {
 	out := make([]*service.Account, 0, len(ids))
 	for _, id := range ids {
@@ -223,6 +244,9 @@ func (s *stubAdminService) CreateAccount(ctx context.Context, input *service.Cre
 
 func (s *stubAdminService) UpdateAccount(ctx context.Context, id int64, input *service.UpdateAccountInput) (*service.Account, error) {
 	s.lastUpdateAccount = input
+	if s.updateResult != nil && input.Result != nil {
+		*input.Result = *s.updateResult
+	}
 	if s.updateAccountErr != nil {
 		return nil, s.updateAccountErr
 	}

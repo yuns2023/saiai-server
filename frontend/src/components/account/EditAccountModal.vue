@@ -1986,6 +1986,13 @@
         <p class="input-hint">{{ t('admin.accounts.accountBlockedModelsHint') }}</p>
       </div>
 
+      <!-- Admin account deny lists (every platform / account type) -->
+      <AccountDenyListSection
+        v-model:user-ids="denyLists.userIDs.value"
+        v-model:api-keys="denyLists.apiKeys.value"
+        :state="denyLists.state.value"
+      />
+
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div>
           <label class="input-label">{{ t('common.status') }}</label>
@@ -2072,6 +2079,8 @@ import HostedOwnerPromptDialog from '@/components/admin/account/HostedOwnerPromp
 import { useHostedOwnerPrompt, type HostedOwnerOffer } from '@/composables/useHostedOwnerPrompt'
 import type { HostedOwnerAssignRequest } from '@/utils/hostedOwnerPrompt'
 import CarpoolAPIKeySelector from './CarpoolAPIKeySelector.vue'
+import AccountDenyListSection from './AccountDenyListSection.vue'
+import { useAccountDenyLists } from '@/composables/useAccountDenyLists'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -2120,6 +2129,8 @@ const props = defineProps<Props>()
 const emit = defineEmits<{
   close: []
   updated: [account: Account]
+  /** A save failed after possibly committing part of it: the list should be re-read. */
+  'save-failed': [accountID: number]
   /** The saved account, bound to the hosted group the admin chose to make the owner's (set after the save). */
   'owner-assign': [request: HostedOwnerAssignRequest]
 }>()
@@ -2223,6 +2234,9 @@ const claudeOAuthCarpoolTrustedOnly = ref(false)
 const carpoolUsersOnly = ref(false)
 const carpoolUserIDs = ref<number[]>([])
 const carpoolAPIKeys = ref<CarpoolAPIKeyRef[]>([])
+// Admin account deny lists: read from the server per opened account; only a
+// loaded state is ever submitted.
+const denyLists = useAccountDenyLists()
 const claudeOAuthCarpoolUnlimitedDevices = ref(false)
 const claudeOAuthCarpoolAutoExpand = ref(false)
 const claudeOAuthCarpoolGroupDeviceIDs = ref(false)
@@ -3185,11 +3199,17 @@ watch(
     if (!show || !newAccount) {
       carpoolDevicesOverview.value = null
       sharedBuckets.value = []
+      denyLists.reset()
       return
     }
     if (!wasShow || newAccount !== previousAccount) {
       syncFormFromAccount(newAccount)
       void refreshClaudeOAuthModeState()
+    }
+    // Re-read only when another account is opened (a refreshed copy of the
+    // same account must not discard the admin's unsaved list edits).
+    if (!wasShow || newAccount.id !== previousAccount?.id) {
+      void denyLists.load(newAccount.id)
     }
   },
   { immediate: true }
@@ -3341,6 +3361,9 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
   try {
     const updatedAccount = await adminAPI.accounts.update(accountID, withMixedChannelConfirmFlag(updatePayload))
     appStore.showSuccess(t('admin.accounts.accountUpdated'))
+    if (updatedAccount?.cache_invalidation_incomplete) {
+      appStore.showWarning(t('admin.accounts.denyLists.cacheInvalidationIncomplete'), 10000)
+    }
     emit('updated', updatedAccount)
     if (ownerPlan && ((updatePayload.group_ids as number[] | undefined) ?? []).includes(ownerPlan.groupId)) {
       const { groupId, groupName, ownerUserId, ownerEmail } = ownerPlan
@@ -3359,6 +3382,7 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
       return
     }
     appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
+    emit('save-failed', accountID)
   } finally {
     submitting.value = false
   }
@@ -3846,6 +3870,8 @@ const handleSubmit = async () => {
       currentOwnerEmail: props.account.owner_email
     })
     if (!proceed) return
+
+    Object.assign(updatePayload, denyLists.payload())
 
     const canContinue = await ensureMixedChannelConfirmed(async () => {
       await submitUpdateAccount(accountID, updatePayload, plan)

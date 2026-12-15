@@ -926,6 +926,16 @@ export interface AccountMarketListing {
 export interface Account {
   carpool_user_ids?: number[]
   carpool_api_keys?: CarpoolAPIKeyRef[]
+  // Admin account deny lists (every platform). Full lists only on the
+  // single-account admin responses; absent = could not be read (unknown).
+  denied_user_ids?: number[]
+  denied_api_keys?: CarpoolAPIKeyRef[]
+  // Account list badge (omitted when both lists are empty).
+  denied_user_count?: number
+  denied_api_key_count?: number
+  // Update response only: saved, but some keys may keep the old lists until
+  // the auth cache expires.
+  cache_invalidation_incomplete?: boolean
   id: number
   name: string
   notes?: string | null
@@ -1195,6 +1205,9 @@ export interface CreateAccountRequest {
 export interface UpdateAccountRequest {
   carpool_user_ids?: number[]
   carpool_api_key_ids?: number[]
+  // Absent = unchanged, [] = clear. Send only when the lists were loaded.
+  denied_user_ids?: number[]
+  denied_api_key_ids?: number[]
   name?: string
   notes?: string | null
   type?: AccountType

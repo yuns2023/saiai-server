@@ -2289,7 +2289,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			// scanned and billing-checked before account selection. Later
 			// turns re-read the key and re-run the billing check.
 			if turn > 1 {
-				if err := h.admitOpenAIWSLaterTurn(ctx, c, wsConn, apiKey, &sessionGroup, subscription, subject.UserID, turn, rawPayload); err != nil {
+				if err := h.admitOpenAIWSLaterTurn(ctx, c, wsConn, apiKey, &sessionGroup, subscription, subject.UserID, turn, rawPayload, account.ID); err != nil {
 					return err
 				}
 			}
@@ -2393,13 +2393,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			// the key/group may have changed while the turn waited upstream, and
 			// the replacement connection's first turn skips OnClientTurn.
 			// No billing re-check: the replayed turn was already admitted.
-			if _, err := h.checkOpenAIWSSessionPayload(ctx, c, wsConn, apiKey, &sessionGroup, subject.UserID, failure.Turn(), failoverPayload); err != nil {
+			freshKey, err := h.checkOpenAIWSSessionPayload(ctx, c, wsConn, apiKey, &sessionGroup, subject.UserID, failure.Turn(), failoverPayload)
+			if err != nil {
 				releaseTurnSlots()
 				return nil, err
 			}
+			selectCtx := openAIWSFailoverSelectionContext(ctx, freshKey)
 			failoverModel := strings.TrimSpace(gjson.GetBytes(failoverPayload, "model").String())
 			nextSelection, nextDecision, selectErr := h.gatewayService.SelectAccountWithSchedulerForUser(
-				ctx,
+				selectCtx,
 				apiKey.GroupID,
 				subject.UserID,
 				"",
@@ -2568,11 +2570,26 @@ func openAIWSModerationKey(connectKey *service.APIKey, current *service.Group) *
 	return &key
 }
 
+// openAIWSFailoverSelectionContext is the context a WS account failover
+// selects the replacement with: the key's current account deny sets (freshly
+// loaded for this turn), not the ones captured when the connection opened.
+func openAIWSFailoverSelectionContext(ctx context.Context, freshKey *service.APIKey) context.Context {
+	return service.WithAuthenticatedAPIKey(ctx, freshKey)
+}
+
+// openAIWSAccountDeniedReason is the close reason when the key's current
+// account deny list forbids the session's upstream account. It does not
+// reveal the deny list; reconnecting selects another account.
+const openAIWSAccountDeniedReason = "the upstream account of this session is no longer available; reconnect to continue"
+
 // admitOpenAIWSLaterTurn is the admission of a new client turn (turn > 1) on
 // a long-lived Responses WebSocket session, called from OnClientTurn in both
 // the v1 ingress and v2 passthrough adapters: the session/key checks of
 // checkOpenAIWSSessionPayload, then the billing eligibility check that the
 // handshake ran once (balance, subscription limits, Key rate limits).
+// It also re-checks the account deny lists: the freshly loaded key's deny
+// sets must not contain the connection's current upstream account
+// (accountID; 0 skips the check).
 func (h *OpenAIGatewayHandler) admitOpenAIWSLaterTurn(
 	ctx context.Context,
 	c *gin.Context,
@@ -2583,10 +2600,16 @@ func (h *OpenAIGatewayHandler) admitOpenAIWSLaterTurn(
 	userID int64,
 	turn int,
 	payload []byte,
+	accountID int64,
 ) error {
 	fresh, err := h.checkOpenAIWSSessionPayload(ctx, c, conn, connectKey, sessionGroup, userID, turn, payload)
 	if err != nil {
 		return err
+	}
+	if accountID > 0 && service.APIKeyDeniesAccount(fresh, accountID) {
+		requestLogger(c, "handler.openai_gateway.responses_ws", zap.Int("turn", turn)).
+			Info("openai.websocket_account_denied_for_key", zap.Int64("account_id", accountID))
+		return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, openAIWSAccountDeniedReason, nil)
 	}
 	return h.checkOpenAIWSTurnBilling(ctx, c, conn, connectKey.Group, fresh, subscription, turn)
 }

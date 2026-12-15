@@ -179,6 +179,12 @@ func (s *APIKeyService) setAuthCacheEntry(ctx context.Context, cacheKey string, 
 }
 
 func (s *APIKeyService) deleteAuthCache(ctx context.Context, cacheKey string) {
+	_ = s.deleteAuthCacheReporting(ctx, cacheKey)
+}
+
+// deleteAuthCacheReporting is deleteAuthCache that reports a failed L2 delete
+// or cross-instance publish (the local L1 entry is always dropped).
+func (s *APIKeyService) deleteAuthCacheReporting(ctx context.Context, cacheKey string) error {
 	guard := s.authCacheGuard(cacheKey)
 	guard.Lock()
 	defer guard.Unlock()
@@ -192,11 +198,18 @@ func (s *APIKeyService) deleteAuthCache(ctx context.Context, cacheKey string) {
 		s.authCacheL1.Wait()
 	}
 	if s.cache == nil {
-		return
+		return nil
 	}
-	_ = s.cache.DeleteAuthCache(ctx, cacheKey)
+	deleteErr := s.cache.DeleteAuthCache(ctx, cacheKey)
 	// Publish invalidation message to other instances
-	_ = s.cache.PublishAuthCacheInvalidation(ctx, cacheKey)
+	publishErr := s.cache.PublishAuthCacheInvalidation(ctx, cacheKey)
+	if deleteErr != nil {
+		return fmt.Errorf("delete auth cache: %w", deleteErr)
+	}
+	if publishErr != nil {
+		return fmt.Errorf("publish auth cache invalidation: %w", publishErr)
+	}
+	return nil
 }
 
 func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey string) (*APIKeyAuthCacheEntry, error) {
@@ -262,6 +275,10 @@ func (s *APIKeyService) loadAuthCacheEntryOnce(ctx context.Context, key, cacheKe
 		}
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
+	if !apiKey.AccountDenyLoaded {
+		// Never authenticate (or cache) without the account deny sets.
+		return nil, fmt.Errorf("get api key: %w", ErrAPIKeyAccountDenyNotLoaded)
+	}
 	apiKey.Key = key
 	snapshot := s.snapshotFromAPIKey(apiKey)
 	if snapshot == nil {
@@ -274,6 +291,19 @@ func (s *APIKeyService) loadAuthCacheEntryOnce(ctx context.Context, key, cacheKe
 	return entry, nil
 }
 
+// ErrAPIKeyAccountDenyNotLoaded: an authentication result without the
+// account deny sets. Internal (500), never a 401 and never cached.
+var ErrAPIKeyAccountDenyNotLoaded = errors.New("api key auth result has no account deny sets")
+
+// cachedAuthEntryHasDenySets rejects a cached positive snapshot whose account
+// deny sets were not loaded, so a request never runs without them.
+func cachedAuthEntryHasDenySets(entry *APIKeyAuthCacheEntry) bool {
+	if entry == nil || entry.NotFound || entry.Snapshot == nil {
+		return true
+	}
+	return entry.Snapshot.AccountDenyLoaded
+}
+
 func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEntry) (*APIKey, bool, error) {
 	if entry == nil {
 		return nil, false, nil
@@ -281,7 +311,7 @@ func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEn
 	if entry.NotFound {
 		return nil, true, ErrAPIKeyNotFound
 	}
-	if entry.Snapshot == nil || entry.Snapshot.SchemaVersion != apiKeyAuthSnapshotSchemaVersion {
+	if entry.Snapshot == nil || entry.Snapshot.SchemaVersion != apiKeyAuthSnapshotSchemaVersion || !entry.Snapshot.AccountDenyLoaded {
 		return nil, false, nil
 	}
 	return s.snapshotToAPIKey(key, entry.Snapshot), true, nil
@@ -292,25 +322,28 @@ func (s *APIKeyService) snapshotFromAPIKey(apiKey *APIKey) *APIKeyAuthSnapshot {
 		return nil
 	}
 	snapshot := &APIKeyAuthSnapshot{
-		SchemaVersion:      apiKeyAuthSnapshotSchemaVersion,
-		APIKeyID:           apiKey.ID,
-		Name:               apiKey.Name,
-		UserID:             apiKey.UserID,
-		GroupID:            apiKey.GroupID,
-		Status:             apiKey.Status,
-		IPWhitelist:        apiKey.IPWhitelist,
-		IPBlacklist:        apiKey.IPBlacklist,
-		Quota:              apiKey.Quota,
-		QuotaUsed:          apiKey.QuotaUsed,
-		ExpiresAt:          apiKey.ExpiresAt,
-		RateLimit5h:        apiKey.RateLimit5h,
-		RateLimit1d:        apiKey.RateLimit1d,
-		RateLimit7d:        apiKey.RateLimit7d,
-		MaxConcurrency:     apiKey.MaxConcurrency,
-		MarketMaxRate:      apiKey.MarketMaxRate,
-		ResaleRate:         apiKey.ResaleRate,
-		SmartSwitch:        apiKey.SmartSwitch.Clone(),
-		SmartSwitchVersion: apiKey.SmartSwitchVersion,
+		SchemaVersion:        apiKeyAuthSnapshotSchemaVersion,
+		APIKeyID:             apiKey.ID,
+		Name:                 apiKey.Name,
+		UserID:               apiKey.UserID,
+		GroupID:              apiKey.GroupID,
+		Status:               apiKey.Status,
+		IPWhitelist:          apiKey.IPWhitelist,
+		IPBlacklist:          apiKey.IPBlacklist,
+		Quota:                apiKey.Quota,
+		QuotaUsed:            apiKey.QuotaUsed,
+		ExpiresAt:            apiKey.ExpiresAt,
+		RateLimit5h:          apiKey.RateLimit5h,
+		RateLimit1d:          apiKey.RateLimit1d,
+		RateLimit7d:          apiKey.RateLimit7d,
+		MaxConcurrency:       apiKey.MaxConcurrency,
+		MarketMaxRate:        apiKey.MarketMaxRate,
+		ResaleRate:           apiKey.ResaleRate,
+		SmartSwitch:          apiKey.SmartSwitch.Clone(),
+		SmartSwitchVersion:   apiKey.SmartSwitchVersion,
+		AccountDenyLoaded:    apiKey.AccountDenyLoaded,
+		UserDeniedAccountIDs: NormalizeAccountIDSet(apiKey.UserDeniedAccountIDs),
+		KeyDeniedAccountIDs:  NormalizeAccountIDSet(apiKey.KeyDeniedAccountIDs),
 		User: APIKeyAuthUserSnapshot{
 			ID:                          apiKey.User.ID,
 			Username:                    apiKey.User.Username,
@@ -413,6 +446,10 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		ResaleRate:         snapshot.ResaleRate,
 		SmartSwitch:        snapshot.SmartSwitch.Clone(),
 		SmartSwitchVersion: snapshot.SmartSwitchVersion,
+		// Shared read-only with the cached snapshot (sorted at snapshot build).
+		AccountDenyLoaded:    snapshot.AccountDenyLoaded,
+		UserDeniedAccountIDs: snapshot.UserDeniedAccountIDs,
+		KeyDeniedAccountIDs:  snapshot.KeyDeniedAccountIDs,
 		User: &User{
 			ID:                          snapshot.User.ID,
 			Username:                    snapshot.User.Username,

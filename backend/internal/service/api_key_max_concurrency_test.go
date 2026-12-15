@@ -93,6 +93,7 @@ func TestAPIKeyService_UpdateMaxConcurrency(t *testing.T) {
 func TestAPIKeyService_SnapshotRoundTripsMaxConcurrency(t *testing.T) {
 	svc := &APIKeyService{}
 	key := &APIKey{ID: 1, UserID: 2, User: &User{ID: 2, Concurrency: 3}, Status: StatusActive, MaxConcurrency: 7}
+	key.AccountDenyLoaded = true // as loaded by GetByKeyForAuth
 	snapshot := svc.snapshotFromAPIKey(key)
 	encoded, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: snapshot})
 	require.NoError(t, err)

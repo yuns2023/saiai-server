@@ -108,6 +108,7 @@ func (User) Fields() []ent.Field {
 func (User) Edges() []ent.Edge {
 	return []ent.Edge{
 		edge.From("carpool_accounts", Account.Type).Ref("carpool_users"),
+		edge.From("denied_by_accounts", Account.Type).Ref("denied_users"),
 		edge.To("api_keys", APIKey.Type),
 		edge.To("redeem_codes", RedeemCode.Type),
 		edge.To("subscriptions", UserSubscription.Type),

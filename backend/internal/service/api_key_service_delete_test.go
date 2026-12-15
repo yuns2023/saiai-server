@@ -65,6 +65,15 @@ func (s *apiKeyRepoStub) GetByKey(ctx context.Context, key string) (*APIKey, err
 }
 
 func (s *apiKeyRepoStub) GetByKeyForAuth(ctx context.Context, key string) (*APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := s.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (s *apiKeyRepoStub) getByKeyForAuthStub(ctx context.Context, key string) (*APIKey, error) {
 	panic("unexpected GetByKeyForAuth call")
 }
 

@@ -313,6 +313,12 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					geminiPrefixHash,
 					geminiDigestChain,
 				)
+				if found && service.AccountDeniedForRequest(c.Request.Context(), foundAccountID) {
+					// Never bind a sticky to an account this key/user is denied;
+					// treat the match as a new session instead.
+					reqLog.Info("gemini.digest_fallback_account_denied", zap.Int64("account_id", foundAccountID))
+					found = false
+				}
 				if found {
 					matchedDigestChain = foundMatchedChain
 					sessionBoundAccountID = foundAccountID

@@ -54,9 +54,16 @@ type APIKey struct {
 	// writes the column back (a concurrent old-client save cannot resurrect a
 	// stale rate).
 	ResaleRateChangedOnSave bool `json:"-"`
-	Status                  string
-	IPWhitelist             []string
-	IPBlacklist             []string
+	// Account deny sets (admin-configured "this account must never serve this
+	// user / this Key"). Loaded only by GetByKeyForAuth and carried through the
+	// auth cache; sorted, deduplicated, read-only (shared via L1/singleflight).
+	// AccountDenyLoaded distinguishes "loaded, empty" from "not loaded".
+	AccountDenyLoaded    bool    `json:"-"`
+	UserDeniedAccountIDs []int64 `json:"-"`
+	KeyDeniedAccountIDs  []int64 `json:"-"`
+	Status               string
+	IPWhitelist          []string
+	IPBlacklist          []string
 	// 预编译的 IP 规则，用于认证热路径避免重复 ParseIP/ParseCIDR。
 	CompiledIPWhitelist *ip.CompiledIPRules `json:"-"`
 	CompiledIPBlacklist *ip.CompiledIPRules `json:"-"`

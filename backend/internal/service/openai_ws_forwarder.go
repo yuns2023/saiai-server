@@ -4299,6 +4299,15 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseID(
 	if err != nil || accountID <= 0 {
 		return nil, nil
 	}
+	if reason := AccountDenyReason(ctx, accountID); reason != "" {
+		// The continuation is owned by an account this key/user must never
+		// use. Checked before membership/exclusion (which would let normal
+		// selection pick another account): fail closed so the client starts
+		// a fresh conversation; keep the ownership record.
+		logger.FromContext(ctx).Info("openai.previous_response_owner_denied",
+			zap.Int64("user_id", userID), zap.Int64("account_id", accountID), zap.String("deny_reason", reason))
+		return nil, errOpenAIContinuationOwnerDenied
+	}
 	if !s.isOpenAIAccountCurrentlyInGroup(ctx, accountID, groupID) {
 		// Retain response ownership for its normal TTL, but never let a
 		// historical binding bypass a later group-membership change.

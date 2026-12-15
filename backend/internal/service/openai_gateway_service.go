@@ -1911,7 +1911,20 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 	return nil, ErrNoAvailableAccounts
 }
 
+// listSchedulableAccounts lists the group's schedulable OpenAI accounts that
+// this request may use (admin account deny lists applied).
 func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64) ([]Account, error) {
+	accounts, err := s.listGroupSchedulableAccounts(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return filterAccountsDeniedForRequest(ctx, accounts), nil
+}
+
+// listGroupSchedulableAccounts lists the whole group regardless of the
+// requesting identity. Only group-level classifications (for example the
+// Codex models group-cache eligibility) may use it; never select from it.
+func (s *OpenAIGatewayService) listGroupSchedulableAccounts(ctx context.Context, groupID *int64) ([]Account, error) {
 	if s.schedulerSnapshot != nil {
 		accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, PlatformOpenAI, false)
 		return accounts, err
@@ -1959,6 +1972,9 @@ func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccount(ctx context.
 }
 
 func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {
+	if AccountDeniedForRequest(ctx, accountID) {
+		return nil, ErrAccountDeniedForRequest
+	}
 	var (
 		account *Account
 		err     error

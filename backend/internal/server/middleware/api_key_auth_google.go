@@ -82,6 +82,9 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			APIKeyConcurrency: apiKey.MaxConcurrency,
 		})
 		c.Set(string(ContextKeyUserRole), apiKey.User.Role)
+		// Account admission identity (trust, user, Key, account deny sets) must be
+		// set before the simple-mode early return below.
+		c.Request = c.Request.WithContext(service.WithAuthenticatedAPIKey(c.Request.Context(), apiKey))
 		setGroupContext(c, apiKey.Group)
 		if apiKey.GroupID != nil && (apiKey.Group == nil || !apiKey.Group.IsActive()) {
 			abortWithGoogleError(c, 403, "API key group is not active")

@@ -175,8 +175,25 @@ func (r *marketListingRepository) AdmitMarketCandidate(ctx context.Context, req 
 
 var errMarketCandidateRefused = errors.New("market candidate refused")
 
+// marketAccountDeniedQuery ($1 account, $2 user, $3 key): the admin account
+// deny list forbids the account for the user or the Key. Non-positive IDs
+// match nothing.
+const marketAccountDeniedQuery = `SELECT
+	EXISTS (SELECT 1 FROM account_denied_users WHERE account_id = $1 AND user_id = $2)
+	OR EXISTS (SELECT 1 FROM account_denied_api_keys WHERE account_id = $1 AND api_key_id = $3)`
+
+// marketAccountDeniedTx reads the deny fact inside the admission snapshot.
+func marketAccountDeniedTx(ctx context.Context, q sqlQueryer, accountID, userID, apiKeyID int64) (bool, error) {
+	var denied bool
+	if err := scanSingleRow(ctx, q, marketAccountDeniedQuery, []any{accountID, userID, apiKeyID}, &denied); err != nil {
+		return false, err
+	}
+	return denied, nil
+}
+
 func marketFactsFromState(state *service.MarketAdmissionState) *service.MarketAuthoritativeFacts {
 	f := &service.MarketAuthoritativeFacts{
+		AccountDenied:      state.AccountDenied,
 		AccountFound:       state.Account != nil,
 		Account:            state.Account,
 		GroupFound:         state.GroupFound,
@@ -314,6 +331,9 @@ func (r *marketListingRepository) checkMarketCandidate(ctx context.Context, req 
 		f.OwnerUserStatus = ownerStatus.String
 	}
 	if f.MarketEnabled, err = r.marketEnabled(ctx, tx); err != nil {
+		return nil, err
+	}
+	if f.AccountDenied, err = marketAccountDeniedTx(ctx, tx, req.AccountID, req.AuthUserID, req.APIKeyID); err != nil {
 		return nil, err
 	}
 	verdict := &service.MarketAdmissionVerdict{Facts: f, Reason: evaluate(f)}

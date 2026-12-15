@@ -114,7 +114,11 @@ func marketRefusalInvalidatesListing(reason string) bool {
 	switch reason {
 	case marketRefusalShared, marketRefusalPending, "not_listed", "not_market_member", "listing_changed",
 		"plan_mismatch", "owner_changed", "owner_version", "market_disabled", "not_priced", "group_inactive",
-		marketRefusalQuoteInvalid, marketRefusalAskBuyerOnly:
+		marketRefusalQuoteInvalid, marketRefusalAskBuyerOnly,
+		// A deny-list refusal (the request's auth snapshot was older than the
+		// list): the account is excluded for the rest of the request, never
+		// re-admitted after a 503 backoff, no cache-read billing.
+		marketRefusalAccountDenied:
 		return true
 	}
 	return false
@@ -263,7 +267,10 @@ type MarketAuthoritativeFacts struct {
 	// owned by the user). Admin-built groups qualify like P2c-mapped ones.
 	OwnerGroupQualified bool
 	MarketEnabled       bool
-	Listing             *MarketListing
+	// AccountDenied: the admin account deny list forbids the account for the
+	// authenticated user (AuthUserID) or Key (APIKeyID), same snapshot.
+	AccountDenied bool
+	Listing       *MarketListing
 	// GroupRate / GroupModelRates: the group's rate_multiplier and
 	// model_rate_multipliers in the same snapshot (buyer path only). The
 	// final price positivity check reads these, not the group captured at
@@ -871,6 +878,16 @@ func authUserIDFromContext(ctx context.Context) int64 {
 	id, _ := ctx.Value(accountUserIDContextKey{}).(int64)
 	return id
 }
+
+// authAPIKeyIDFromContext is the authenticated SAIAI Key ID (0 = none).
+func authAPIKeyIDFromContext(ctx context.Context) int64 {
+	id, _ := ctx.Value(accountAPIKeyIDContextKey{}).(int64)
+	return id
+}
+
+// marketRefusalAccountDenied: the admin account deny list forbids the
+// account for this user/Key (seller-specific; another seller may serve).
+const marketRefusalAccountDenied = "account_denied"
 
 // ---------------------------------------------------------------------------
 // Classification
@@ -1663,11 +1680,14 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 	authUser := authUserIDFromContext(ctx)
 	dispatch := marketDispatchFromContext(ctx)
 	var priceModel string
+	// AuthUserID / APIKeyID for every class: the authoritative transaction
+	// checks the admin account deny list for both (buyer, owner, platform).
 	req := &MarketAdmissionRequest{
 		Class:      sel.Class,
 		AccountID:  account.ID,
 		GroupID:    sel.GroupID,
 		AuthUserID: authUser,
+		APIKeyID:   authAPIKeyIDFromContext(ctx),
 	}
 	// relayWaiver: a buyer attempt on a platform relay has no device
 	// registry, so no device admission; the waiver holds only if the
@@ -1915,6 +1935,9 @@ func EvaluateMarketAdmission(sel *MarketSelection, req *MarketAdmissionRequest, 
 	}
 	if !f.AccountFound || f.Account == nil {
 		return "account_missing"
+	}
+	if f.AccountDenied {
+		return marketRefusalAccountDenied
 	}
 	acc := f.Account
 	// Same predicate as scheduling (status, switch, expiry, rate limit,
@@ -2223,7 +2246,7 @@ func (s *GatewayService) verifyMarketTierPlatform(ctx context.Context, account *
 		return false
 	}
 	sel := &MarketSelection{Class: MarketClassPlatform, AccountID: account.ID, GroupID: *groupID, Concurrency: account.Concurrency}
-	req := &MarketAdmissionRequest{Class: MarketClassPlatform, AccountID: account.ID, GroupID: *groupID, AuthUserID: authUserIDFromContext(ctx)}
+	req := &MarketAdmissionRequest{Class: MarketClassPlatform, AccountID: account.ID, GroupID: *groupID, AuthUserID: authUserIDFromContext(ctx), APIKeyID: authAPIKeyIDFromContext(ctx)}
 	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), marketAdmissionTimeout)
 	defer cancel()
 	verdict, err := s.market.store.AdmitMarketCandidate(checkCtx, req, func(f *MarketAuthoritativeFacts) string {

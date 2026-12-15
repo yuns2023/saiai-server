@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sort"
 	"strings"
@@ -258,6 +259,11 @@ func (s *defaultOpenAIAccountScheduler) trySessionStickyAccount(
 	}
 
 	account, err := s.service.getSchedulableAccount(ctx, accountID)
+	if errors.Is(err, ErrAccountDeniedForRequest) {
+		// Denied for this key/user only: keep the binding, which may still be
+		// valid for other keys sharing the session hash scope.
+		return nil
+	}
 	if err != nil || account == nil {
 		drop()
 		return nil
@@ -640,6 +646,7 @@ func (s *OpenAIGatewayService) SelectChatGPTOAuthAccount(
 		GroupID: groupID, SessionHash: sessionHash, RequestedModel: requestedModel,
 		RequiredAccountType: AccountTypeOAuth, RequiredTransport: OpenAIUpstreamTransportHTTPSSE,
 	})
+	selection, err = rejectOpenAISelectionDeniedForRequest(ctx, selection, err)
 	if err != nil || selection == nil || selection.Account == nil || !selection.Account.IsOpenAIOAuth() {
 		// Retain a defensive ownership boundary for custom schedulers and
 		// selections returned alongside an error; rejected reservations are ours.
@@ -662,6 +669,7 @@ func (s *OpenAIGatewayService) SelectCodexNativeImageAccount(
 	ctx context.Context,
 	groupID *int64,
 	requestedModel string,
+	excludedIDs map[int64]struct{},
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	scheduler := s.getOpenAIAccountScheduler()
 	if scheduler == nil {
@@ -670,7 +678,9 @@ func (s *OpenAIGatewayService) SelectCodexNativeImageAccount(
 	selection, decision, err := scheduler.Select(ctx, OpenAIAccountScheduleRequest{
 		GroupID: groupID, RequestedModel: requestedModel,
 		RequireCodexNativeImage: true, RequiredTransport: OpenAIUpstreamTransportHTTPSSE,
+		ExcludedIDs: excludedIDs,
 	})
+	selection, err = rejectOpenAISelectionDeniedForRequest(ctx, selection, err)
 	if err != nil || selection == nil || selection.Account == nil || !selection.Account.IsOpenAICodexNativeImageCapable() {
 		if selection != nil && selection.ReleaseFunc != nil {
 			selection.ReleaseFunc()
@@ -712,6 +722,7 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	if scheduler == nil {
 		selection, err := s.SelectAccountWithLoadAwareness(ctx, groupID, sessionHash, requestedModel, excludedIDs)
 		decision.Layer = openAIAccountScheduleLayerLoadBalance
+		selection, err = rejectOpenAISelectionDeniedForRequest(ctx, selection, err)
 		return selection, decision, err
 	}
 
@@ -722,7 +733,7 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 		}
 	}
 
-	return scheduler.Select(ctx, OpenAIAccountScheduleRequest{
+	selection, decision, err := scheduler.Select(ctx, OpenAIAccountScheduleRequest{
 		GroupID:            groupID,
 		UserID:             userID,
 		UseUserScope:       useUserScope,
@@ -733,6 +744,37 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 		RequiredTransport:  requiredTransport,
 		ExcludedIDs:        excludedIDs,
 	})
+	selection, err = rejectOpenAISelectionDeniedForRequest(ctx, selection, err)
+	return selection, decision, err
+}
+
+// rejectOpenAISelectionDeniedForRequest is the shared last line of defense for
+// every scheduler entry (custom schedulers included): a selection of an
+// account denied for this request is released and turned into the generic
+// ErrNoAvailableAccounts, and a selection returned together with an error is
+// released and dropped. The default scheduler already filters candidates.
+func rejectOpenAISelectionDeniedForRequest(ctx context.Context, selection *AccountSelectionResult, err error) (*AccountSelectionResult, error) {
+	if err != nil {
+		// A selection returned alongside an error is never handed to the
+		// caller: release its reservation here, exactly once.
+		if selection != nil && selection.ReleaseFunc != nil {
+			selection.ReleaseFunc()
+		}
+		return nil, err
+	}
+	if selection == nil || selection.Account == nil {
+		return selection, nil
+	}
+	if !AccountDeniedForRequest(ctx, selection.Account.ID) {
+		return selection, nil
+	}
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
+	logger.FromContext(ctx).Warn("openai.scheduler_selected_denied_account",
+		zap.Int64("account_id", selection.Account.ID),
+		zap.String("deny_reason", AccountDenyReason(ctx, selection.Account.ID)))
+	return nil, ErrNoAvailableAccounts
 }
 
 func (s *OpenAIGatewayService) RecordOpenAIAccountSwitch() {

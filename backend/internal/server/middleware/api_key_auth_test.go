@@ -736,6 +736,15 @@ func (r *stubApiKeyRepo) GetByKey(ctx context.Context, key string) (*service.API
 }
 
 func (r *stubApiKeyRepo) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := r.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (r *stubApiKeyRepo) getByKeyForAuthStub(ctx context.Context, key string) (*service.APIKey, error) {
 	return r.GetByKey(ctx, key)
 }
 

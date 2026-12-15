@@ -231,6 +231,12 @@ func (s *OpenAIGatewayService) GetChatGPTBoundAccount(ctx context.Context, group
 	if s == nil || s.accountRepo == nil || groupID == nil || ownerID <= 0 {
 		return nil, ErrNoAvailableAccounts
 	}
+	// Deny wins over every other classification and must be Permanent: an
+	// unclassified error would keep the owner as a usable affinity and leave
+	// the device stuck on an account it may never use.
+	if AccountDeniedForRequest(ctx, ownerID) {
+		return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountPermanent, Reason: ChatGPTBoundReasonDenied}
+	}
 	accounts, err := s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, PlatformOpenAI)
 	if err != nil {
 		return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountStore, Reason: ChatGPTBoundReasonStoreError, Err: err}

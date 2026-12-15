@@ -16,6 +16,7 @@ import (
 func authCachedKey(t *testing.T, key *APIKey) (*APIKey, *APIKeyAuthCacheEntry) {
 	t.Helper()
 	svc := &APIKeyService{}
+	key.AccountDenyLoaded = true // as loaded by GetByKeyForAuth
 	snapshot := svc.snapshotFromAPIKey(key)
 	require.NotNil(t, snapshot)
 	require.Equal(t, apiKeyAuthSnapshotSchemaVersion, snapshot.SchemaVersion)

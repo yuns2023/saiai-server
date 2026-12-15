@@ -654,7 +654,16 @@ type nativeRoutesKeyRepo struct {
 	lab *nativeRoutesLab
 }
 
-func (r *nativeRoutesKeyRepo) GetByKeyForAuth(_ context.Context, key string) (*service.APIKey, error) {
+func (r *nativeRoutesKeyRepo) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := r.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (r *nativeRoutesKeyRepo) getByKeyForAuthStub(_ context.Context, key string) (*service.APIKey, error) {
 	if key != r.key.Key {
 		return nil, service.ErrAPIKeyNotFound
 	}

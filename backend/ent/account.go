@@ -103,6 +103,10 @@ type AccountEdges struct {
 	CarpoolUsers []*User `json:"carpool_users,omitempty"`
 	// CarpoolAPIKeys holds the value of the carpool_api_keys edge.
 	CarpoolAPIKeys []*APIKey `json:"carpool_api_keys,omitempty"`
+	// DeniedUsers holds the value of the denied_users edge.
+	DeniedUsers []*User `json:"denied_users,omitempty"`
+	// DeniedAPIKeys holds the value of the denied_api_keys edge.
+	DeniedAPIKeys []*APIKey `json:"denied_api_keys,omitempty"`
 	// Groups holds the value of the groups edge.
 	Groups []*Group `json:"groups,omitempty"`
 	// Proxy holds the value of the proxy edge.
@@ -113,7 +117,7 @@ type AccountEdges struct {
 	AccountGroups []*AccountGroup `json:"account_groups,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [6]bool
+	loadedTypes [8]bool
 }
 
 // CarpoolUsersOrErr returns the CarpoolUsers value or an error if the edge
@@ -134,10 +138,28 @@ func (e AccountEdges) CarpoolAPIKeysOrErr() ([]*APIKey, error) {
 	return nil, &NotLoadedError{edge: "carpool_api_keys"}
 }
 
+// DeniedUsersOrErr returns the DeniedUsers value or an error if the edge
+// was not loaded in eager-loading.
+func (e AccountEdges) DeniedUsersOrErr() ([]*User, error) {
+	if e.loadedTypes[2] {
+		return e.DeniedUsers, nil
+	}
+	return nil, &NotLoadedError{edge: "denied_users"}
+}
+
+// DeniedAPIKeysOrErr returns the DeniedAPIKeys value or an error if the edge
+// was not loaded in eager-loading.
+func (e AccountEdges) DeniedAPIKeysOrErr() ([]*APIKey, error) {
+	if e.loadedTypes[3] {
+		return e.DeniedAPIKeys, nil
+	}
+	return nil, &NotLoadedError{edge: "denied_api_keys"}
+}
+
 // GroupsOrErr returns the Groups value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) GroupsOrErr() ([]*Group, error) {
-	if e.loadedTypes[2] {
+	if e.loadedTypes[4] {
 		return e.Groups, nil
 	}
 	return nil, &NotLoadedError{edge: "groups"}
@@ -148,7 +170,7 @@ func (e AccountEdges) GroupsOrErr() ([]*Group, error) {
 func (e AccountEdges) ProxyOrErr() (*Proxy, error) {
 	if e.Proxy != nil {
 		return e.Proxy, nil
-	} else if e.loadedTypes[3] {
+	} else if e.loadedTypes[5] {
 		return nil, &NotFoundError{label: proxy.Label}
 	}
 	return nil, &NotLoadedError{edge: "proxy"}
@@ -157,7 +179,7 @@ func (e AccountEdges) ProxyOrErr() (*Proxy, error) {
 // UsageLogsOrErr returns the UsageLogs value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) UsageLogsOrErr() ([]*UsageLog, error) {
-	if e.loadedTypes[4] {
+	if e.loadedTypes[6] {
 		return e.UsageLogs, nil
 	}
 	return nil, &NotLoadedError{edge: "usage_logs"}
@@ -166,7 +188,7 @@ func (e AccountEdges) UsageLogsOrErr() ([]*UsageLog, error) {
 // AccountGroupsOrErr returns the AccountGroups value or an error if the edge
 // was not loaded in eager-loading.
 func (e AccountEdges) AccountGroupsOrErr() ([]*AccountGroup, error) {
-	if e.loadedTypes[5] {
+	if e.loadedTypes[7] {
 		return e.AccountGroups, nil
 	}
 	return nil, &NotLoadedError{edge: "account_groups"}
@@ -472,6 +494,16 @@ func (_m *Account) QueryCarpoolUsers() *UserQuery {
 // QueryCarpoolAPIKeys queries the "carpool_api_keys" edge of the Account entity.
 func (_m *Account) QueryCarpoolAPIKeys() *APIKeyQuery {
 	return NewAccountClient(_m.config).QueryCarpoolAPIKeys(_m)
+}
+
+// QueryDeniedUsers queries the "denied_users" edge of the Account entity.
+func (_m *Account) QueryDeniedUsers() *UserQuery {
+	return NewAccountClient(_m.config).QueryDeniedUsers(_m)
+}
+
+// QueryDeniedAPIKeys queries the "denied_api_keys" edge of the Account entity.
+func (_m *Account) QueryDeniedAPIKeys() *APIKeyQuery {
+	return NewAccountClient(_m.config).QueryDeniedAPIKeys(_m)
 }
 
 // QueryGroups queries the "groups" edge of the Account entity.

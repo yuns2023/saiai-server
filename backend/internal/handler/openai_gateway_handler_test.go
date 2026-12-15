@@ -870,7 +870,16 @@ func (s *openAIWSInputRiskRepoStub) GetUserInputRiskState(context.Context, int64
 	return s.state, nil
 }
 
-func (s *openAIWSRevalidationAPIKeyRepoStub) GetByKeyForAuth(_ context.Context, _ string) (*service.APIKey, error) {
+func (s *openAIWSRevalidationAPIKeyRepoStub) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := s.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (s *openAIWSRevalidationAPIKeyRepoStub) getByKeyForAuthStub(_ context.Context, _ string) (*service.APIKey, error) {
 	copy := *s.apiKey
 	if s.apiKey.User != nil {
 		userCopy := *s.apiKey.User

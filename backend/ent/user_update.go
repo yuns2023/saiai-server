@@ -459,6 +459,21 @@ func (_u *UserUpdate) AddCarpoolAccounts(v ...*Account) *UserUpdate {
 	return _u.AddCarpoolAccountIDs(ids...)
 }
 
+// AddDeniedByAccountIDs adds the "denied_by_accounts" edge to the Account entity by IDs.
+func (_u *UserUpdate) AddDeniedByAccountIDs(ids ...int64) *UserUpdate {
+	_u.mutation.AddDeniedByAccountIDs(ids...)
+	return _u
+}
+
+// AddDeniedByAccounts adds the "denied_by_accounts" edges to the Account entity.
+func (_u *UserUpdate) AddDeniedByAccounts(v ...*Account) *UserUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddDeniedByAccountIDs(ids...)
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by IDs.
 func (_u *UserUpdate) AddAPIKeyIDs(ids ...int64) *UserUpdate {
 	_u.mutation.AddAPIKeyIDs(ids...)
@@ -628,6 +643,27 @@ func (_u *UserUpdate) RemoveCarpoolAccounts(v ...*Account) *UserUpdate {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveCarpoolAccountIDs(ids...)
+}
+
+// ClearDeniedByAccounts clears all "denied_by_accounts" edges to the Account entity.
+func (_u *UserUpdate) ClearDeniedByAccounts() *UserUpdate {
+	_u.mutation.ClearDeniedByAccounts()
+	return _u
+}
+
+// RemoveDeniedByAccountIDs removes the "denied_by_accounts" edge to Account entities by IDs.
+func (_u *UserUpdate) RemoveDeniedByAccountIDs(ids ...int64) *UserUpdate {
+	_u.mutation.RemoveDeniedByAccountIDs(ids...)
+	return _u
+}
+
+// RemoveDeniedByAccounts removes "denied_by_accounts" edges to Account entities.
+func (_u *UserUpdate) RemoveDeniedByAccounts(v ...*Account) *UserUpdate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveDeniedByAccountIDs(ids...)
 }
 
 // ClearAPIKeys clears all "api_keys" edges to the APIKey entity.
@@ -1054,6 +1090,51 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Inverse: true,
 			Table:   user.CarpoolAccountsTable,
 			Columns: user.CarpoolAccountsPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.DeniedByAccountsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: true,
+			Table:   user.DeniedByAccountsTable,
+			Columns: user.DeniedByAccountsPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedDeniedByAccountsIDs(); len(nodes) > 0 && !_u.mutation.DeniedByAccountsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: true,
+			Table:   user.DeniedByAccountsTable,
+			Columns: user.DeniedByAccountsPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.DeniedByAccountsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: true,
+			Table:   user.DeniedByAccountsTable,
+			Columns: user.DeniedByAccountsPrimaryKey,
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),
@@ -1980,6 +2061,21 @@ func (_u *UserUpdateOne) AddCarpoolAccounts(v ...*Account) *UserUpdateOne {
 	return _u.AddCarpoolAccountIDs(ids...)
 }
 
+// AddDeniedByAccountIDs adds the "denied_by_accounts" edge to the Account entity by IDs.
+func (_u *UserUpdateOne) AddDeniedByAccountIDs(ids ...int64) *UserUpdateOne {
+	_u.mutation.AddDeniedByAccountIDs(ids...)
+	return _u
+}
+
+// AddDeniedByAccounts adds the "denied_by_accounts" edges to the Account entity.
+func (_u *UserUpdateOne) AddDeniedByAccounts(v ...*Account) *UserUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddDeniedByAccountIDs(ids...)
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by IDs.
 func (_u *UserUpdateOne) AddAPIKeyIDs(ids ...int64) *UserUpdateOne {
 	_u.mutation.AddAPIKeyIDs(ids...)
@@ -2149,6 +2245,27 @@ func (_u *UserUpdateOne) RemoveCarpoolAccounts(v ...*Account) *UserUpdateOne {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveCarpoolAccountIDs(ids...)
+}
+
+// ClearDeniedByAccounts clears all "denied_by_accounts" edges to the Account entity.
+func (_u *UserUpdateOne) ClearDeniedByAccounts() *UserUpdateOne {
+	_u.mutation.ClearDeniedByAccounts()
+	return _u
+}
+
+// RemoveDeniedByAccountIDs removes the "denied_by_accounts" edge to Account entities by IDs.
+func (_u *UserUpdateOne) RemoveDeniedByAccountIDs(ids ...int64) *UserUpdateOne {
+	_u.mutation.RemoveDeniedByAccountIDs(ids...)
+	return _u
+}
+
+// RemoveDeniedByAccounts removes "denied_by_accounts" edges to Account entities.
+func (_u *UserUpdateOne) RemoveDeniedByAccounts(v ...*Account) *UserUpdateOne {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveDeniedByAccountIDs(ids...)
 }
 
 // ClearAPIKeys clears all "api_keys" edges to the APIKey entity.
@@ -2605,6 +2722,51 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 			Inverse: true,
 			Table:   user.CarpoolAccountsTable,
 			Columns: user.CarpoolAccountsPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.DeniedByAccountsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: true,
+			Table:   user.DeniedByAccountsTable,
+			Columns: user.DeniedByAccountsPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedDeniedByAccountsIDs(); len(nodes) > 0 && !_u.mutation.DeniedByAccountsCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: true,
+			Table:   user.DeniedByAccountsTable,
+			Columns: user.DeniedByAccountsPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.DeniedByAccountsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: true,
+			Table:   user.DeniedByAccountsTable,
+			Columns: user.DeniedByAccountsPrimaryKey,
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),

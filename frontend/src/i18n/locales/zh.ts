@@ -3074,6 +3074,19 @@ export default {
 
     // Accounts Management
     accounts: {
+      denyLists: {
+        title: '禁用用户 / 禁用 API Key',
+        hint: '此账号永远不服务名单内的用户或 API Key，对此账号的所有请求路径生效，优先于可信用户和拼车名单。保存后新请求通常立即按新名单执行；正在进行的请求会正常完成。',
+        loading: '正在读取禁用名单…',
+        unknown: '禁用名单读取失败，本次保存不会修改它。请关闭后重新打开再编辑。',
+        users: '禁用用户',
+        usersHint: '名单内用户的所有 API Key 都不会被分配到此账号。',
+        apiKeys: '禁用 API Key',
+        apiKeysHint: '只禁止这些 Key 使用此账号，同一用户的其他 Key 不受影响。',
+        cacheInvalidationIncomplete: '禁用名单已保存，但部分 Key 的认证缓存未能刷新，这些 Key 要等认证缓存过期后才会按新名单执行。',
+        badge: '禁用 {users} 用户 / {keys} Key',
+        badgeTitle: '此账号禁用 {users} 个用户、{keys} 个 API Key'
+      },
       carpoolUsersOnly: '仅限指定用户或 Key',
       carpoolUsersOnlyHint: '开启后只有名单内的用户或 API Key 可用，命中任意一项即可，两个名单都为空时全部拒绝。名单内用户的所有 Key 都可用；只想放行某个 Key 时，只选该 Key、不要选它的用户。同时开启“仅限可信用户”时须同时满足。',
       carpoolSelectedUserPrefix: '用户',

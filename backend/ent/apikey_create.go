@@ -425,6 +425,21 @@ func (_c *APIKeyCreate) AddCarpoolAccounts(v ...*Account) *APIKeyCreate {
 	return _c.AddCarpoolAccountIDs(ids...)
 }
 
+// AddDeniedByAccountIDs adds the "denied_by_accounts" edge to the Account entity by IDs.
+func (_c *APIKeyCreate) AddDeniedByAccountIDs(ids ...int64) *APIKeyCreate {
+	_c.mutation.AddDeniedByAccountIDs(ids...)
+	return _c
+}
+
+// AddDeniedByAccounts adds the "denied_by_accounts" edges to the Account entity.
+func (_c *APIKeyCreate) AddDeniedByAccounts(v ...*Account) *APIKeyCreate {
+	ids := make([]int64, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddDeniedByAccountIDs(ids...)
+}
+
 // Mutation returns the APIKeyMutation object of the builder.
 func (_c *APIKeyCreate) Mutation() *APIKeyMutation {
 	return _c.mutation
@@ -789,6 +804,22 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 			Inverse: true,
 			Table:   apikey.CarpoolAccountsTable,
 			Columns: apikey.CarpoolAccountsPrimaryKey,
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.DeniedByAccountsIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.M2M,
+			Inverse: true,
+			Table:   apikey.DeniedByAccountsTable,
+			Columns: apikey.DeniedByAccountsPrimaryKey,
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(account.FieldID, field.TypeInt64),

@@ -172,7 +172,9 @@ func (s *OpenAIGatewayService) CodexModelsManifestGroupCacheEligibility(ctx cont
 	if s.codexModelsManifestGroupCacheOff {
 		return CodexModelsManifestGroupCacheIneligible
 	}
-	accounts, err := s.listSchedulableAccounts(ctx, groupID)
+	// Whole-group semantics: the cache is shared by every key of the group, so
+	// the requesting key's account deny list must not change the class.
+	accounts, err := s.listGroupSchedulableAccounts(ctx, groupID)
 	if err != nil || len(accounts) == 0 {
 		return CodexModelsManifestGroupCacheUnknown
 	}

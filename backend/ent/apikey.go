@@ -95,9 +95,11 @@ type APIKeyEdges struct {
 	UsageLogs []*UsageLog `json:"usage_logs,omitempty"`
 	// CarpoolAccounts holds the value of the carpool_accounts edge.
 	CarpoolAccounts []*Account `json:"carpool_accounts,omitempty"`
+	// DeniedByAccounts holds the value of the denied_by_accounts edge.
+	DeniedByAccounts []*Account `json:"denied_by_accounts,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [4]bool
+	loadedTypes [5]bool
 }
 
 // UserOrErr returns the User value or an error if the edge
@@ -138,6 +140,15 @@ func (e APIKeyEdges) CarpoolAccountsOrErr() ([]*Account, error) {
 		return e.CarpoolAccounts, nil
 	}
 	return nil, &NotLoadedError{edge: "carpool_accounts"}
+}
+
+// DeniedByAccountsOrErr returns the DeniedByAccounts value or an error if the edge
+// was not loaded in eager-loading.
+func (e APIKeyEdges) DeniedByAccountsOrErr() ([]*Account, error) {
+	if e.loadedTypes[4] {
+		return e.DeniedByAccounts, nil
+	}
+	return nil, &NotLoadedError{edge: "denied_by_accounts"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -396,6 +407,11 @@ func (_m *APIKey) QueryUsageLogs() *UsageLogQuery {
 // QueryCarpoolAccounts queries the "carpool_accounts" edge of the APIKey entity.
 func (_m *APIKey) QueryCarpoolAccounts() *AccountQuery {
 	return NewAPIKeyClient(_m.config).QueryCarpoolAccounts(_m)
+}
+
+// QueryDeniedByAccounts queries the "denied_by_accounts" edge of the APIKey entity.
+func (_m *APIKey) QueryDeniedByAccounts() *AccountQuery {
+	return NewAPIKeyClient(_m.config).QueryDeniedByAccounts(_m)
 }
 
 // Update returns a builder for updating this APIKey.

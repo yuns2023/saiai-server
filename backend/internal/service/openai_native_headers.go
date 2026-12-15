@@ -87,6 +87,12 @@ func (s *OpenAIGatewayService) WriteNativeCodexResponseHeaders(dst, src http.Hea
 
 var errOpenAITurnStateAccountMismatch = errors.New("codex turn state cannot be verified for the selected account; start a fresh conversation")
 
+// errOpenAIContinuationOwnerDenied: the previous_response_id owner is denied
+// for this request. It wraps the mismatch error so every caller blocks the
+// normal fallback and answers "start a new conversation" without exposing the
+// deny list.
+var errOpenAIContinuationOwnerDenied = fmt.Errorf("%w (continuation owner unavailable)", errOpenAITurnStateAccountMismatch)
+
 func IsOpenAITurnStateAccountMismatch(err error) bool {
 	return errors.Is(err, errOpenAITurnStateAccountMismatch)
 }
