@@ -306,7 +306,7 @@
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
     <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" :groups-loaded="groupsLoaded" @close="showCreate = false" @created="reload" @owner-assign="handleOwnerAssign" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="closeEditModal" @updated="handleAccountUpdated" @save-failed="editSaveFailed = true" @owner-assign="handleOwnerAssign" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="closeEditModal" @updated="handleAccountUpdated" @save-failed="handleEditSaveFailed" @owner-assign="handleOwnerAssign" />
     <HostedOwnerAssignDialog :requests="ownerAssignRequests" @close="closeOwnerAssign" @updated="handleOwnerUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
@@ -820,6 +820,10 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
     current.owner_withdraw_requested_at !== next.owner_withdraw_requested_at ||
     current.self_onboarded !== next.self_onboarded ||
     current.identity_unknown !== next.identity_unknown ||
+    // Deny-list counts change without touching updated_at (soft-deleted
+    // users/keys, a save whose response could not read the lists back).
+    (current.denied_user_count ?? 0) !== (next.denied_user_count ?? 0) ||
+    (current.denied_api_key_count ?? 0) !== (next.denied_api_key_count ?? 0) ||
     marketListingKey(current) !== marketListingKey(next) ||
     buildOpenAIUsageRefreshKey(current) !== buildOpenAIUsageRefreshKey(next)
   )
@@ -1307,6 +1311,14 @@ const mergeRuntimeFields = (oldAccount: Account, updatedAccount: Account): Accou
 // A failed edit save may have committed part of the change: re-read the list
 // once the dialog closes (never while the admin is still editing).
 const editSaveFailed = ref(false)
+const handleEditSaveFailed = () => {
+  // The dialog may already be closed while the save was in flight.
+  if (!showEdit.value) {
+    void reload()
+    return
+  }
+  editSaveFailed.value = true
+}
 const closeEditModal = () => {
   showEdit.value = false
   if (editSaveFailed.value) {

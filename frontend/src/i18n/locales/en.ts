@@ -2999,14 +2999,14 @@ export default {
     accounts: {
       denyLists: {
         title: 'Denied users / denied API keys',
-        hint: 'This account never serves the listed users or API keys. Applies to every platform and account type and wins over trusted-only and carpool allowlists. New requests follow the saved lists immediately; requests already running finish normally.',
+        hint: 'This account never serves the listed users or API keys. Applies to every platform and account type and wins over trusted-only and carpool allowlists. New requests normally follow the saved lists right away; requests already running finish normally.',
         loading: 'Loading deny lists…',
         unknown: 'The deny lists could not be loaded; this save will not change them. Close and reopen the dialog to edit them.',
         users: 'Denied users',
         usersHint: 'No API key of a listed user is routed to this account.',
         apiKeys: 'Denied API keys',
         apiKeysHint: 'Only these keys are denied; other keys of the same user are not affected.',
-        cacheInvalidationIncomplete: 'The deny lists were saved, but the auth cache of some keys could not be refreshed; the change may take up to about 6 minutes to apply everywhere.',
+        cacheInvalidationIncomplete: 'The deny lists were saved, but the auth cache of some keys could not be refreshed; those keys follow the new lists once their auth cache expires.',
         badge: 'Denied {users} users / {keys} keys',
         badgeTitle: 'This account denies {users} users and {keys} API keys'
       },

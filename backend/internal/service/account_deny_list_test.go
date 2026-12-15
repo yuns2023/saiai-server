@@ -383,6 +383,17 @@ func TestOpenAIPreviousResponseOwnerDeniedBlocksFallback(t *testing.T) {
 	owner, err := svc.OpenAIContinuationAccountID(context.Background(), userID, "resp_a")
 	require.NoError(t, err)
 	require.Equal(t, accountA.ID, owner, "ownership kept")
+
+	// Denied wins even when the owner is also excluded or no longer in the
+	// group: normal selection must not pick B for this continuation.
+	selection, _, err = svc.SelectAccountWithSchedulerForUser(ctx, &groupID, userID, "resp_a", "", "gpt-5.1", map[int64]struct{}{accountA.ID: {}}, OpenAIUpstreamTransportAny)
+	require.Nil(t, selection)
+	require.True(t, IsOpenAITurnStateAccountMismatch(err), "excluded + denied: %v", err)
+	outside := int64(19)
+	svc.accountRepo = groupScopedOpenAIAccountRepo{stubOpenAIAccountRepo: stubOpenAIAccountRepo{accounts: []Account{accountA, accountB}}, byGroup: map[int64][]Account{outside: {accountB}}}
+	selection, _, err = svc.SelectAccountWithSchedulerForUser(ctx, &outside, userID, "resp_a", "", "gpt-5.1", nil, OpenAIUpstreamTransportAny)
+	require.Nil(t, selection)
+	require.True(t, IsOpenAITurnStateAccountMismatch(err), "outside group + denied: %v", err)
 }
 
 func TestChatGPTBoundAccountDeniedIsPermanent(t *testing.T) {

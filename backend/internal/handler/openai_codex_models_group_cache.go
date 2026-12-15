@@ -254,6 +254,12 @@ func (h *OpenAIGatewayHandler) awaitCodexModelsManifestFlight(ctx context.Contex
 			// out of time); join or start the next fetch.
 			continue
 		}
+		if shared.noAccounts {
+			// Account selection is filtered by the requester's account deny
+			// lists: another key's "no account" must not answer this one.
+			own := h.runCodexModelsManifestFlight(ctx, f, "miss")
+			return own, true, !own.canceled
+		}
 		if shared.legacy {
 			// A relay or API-key account answered: fetch for this request as
 			// before instead of reusing another client's answer.
