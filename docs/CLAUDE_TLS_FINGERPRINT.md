@@ -1,8 +1,8 @@
 # Claude model-request TLS fingerprint
 
 The built-in profiles reproduce the observed initial ClientHello of **Linux
-x86_64 native Claude Code model requests**, including the distinct 2.1.301
-and 2.1.302 shapes. They are not universal Node.js, IDE or operating-system
+x86_64 native Claude Code model requests**, including the distinct 2.1.301,
+2.1.302 and 2.1.347 shapes. They are not universal Node.js, IDE or operating-system
 fingerprints.
 
 Anthropic OAuth and setup-token accounts enable fingerprinting when
@@ -163,7 +163,24 @@ schemes and key-share lengths.
 
 Selection copies the built-in profile. Global/account TLS switches still apply. Pool keys include the variant:
 interleaved old/new requests cannot reuse each other's TLS connections. There
-are two variants, rather than a new pool per client version.
+is one variant per observed ClientHello shape (currently three), rather than a
+new pool per client version.
+
+## Claude Code 2.1.347 (Bun 1.5.0)
+
+2.1.347 moved from Bun 1.4.6 to Bun 1.5.0 and now advertises ML-DSA-65,
+ML-DSA-87 and ML-DSA-44 (0x0905, 0x0906, 0x0904) before the 2.1.302 signature
+schemes. Everything else, including JA3, is unchanged; the record grows from
+1508 to 1514 bytes. 2.1.347 and later select this third variant. uTLS cannot
+verify ML-DSA signatures. Servers choose a scheme matching their certificate
+key, and api.anthropic.com currently serves an ECDSA P-256 certificate, so the
+advertised ML-DSA schemes are not negotiated today (the Codex OpenSSL profile
+relies on the same property). The hello sends no separate
+signature_algorithms_cert, so these schemes may also influence chain selection.
+If the upstream ever deploys an ML-DSA certificate or chain, handshakes with
+this variant fail; treat such failures as a signal to re-check the served chain.
+The fixture comes from two agreeing Linux x86_64
+captures by the scheduled compatibility monitor (native SHA-256 in the file).
 
 The offline probe accepts --user-agent for the same selection. Monitor adoption
 must pass the candidate User-Agent and select an independently captured version
