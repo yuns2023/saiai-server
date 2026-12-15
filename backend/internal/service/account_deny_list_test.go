@@ -260,6 +260,10 @@ func TestMarketBuyerFinalAdmissionDenied(t *testing.T) {
 	ctx, _ := buyerForwardCtx(t, WithAccountAPIKeyID(c.Request.Context(), mktKey))
 	_, err := env.svc.Forward(ctx, c, acc, parsed)
 	requireMarketFailover(t, err)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.True(t, failover.MarketInvalidated, "excluded for the whole request, never re-admitted after a backoff")
+	require.False(t, failover.ForceCacheBilling)
 	require.Zero(t, upstream.calls)
 	require.NotEmpty(t, env.store.requests)
 	require.Equal(t, mktKey, env.store.requests[0].APIKeyID)
@@ -334,10 +338,11 @@ func TestOpenAIDenyListAndStickyKeepsBinding(t *testing.T) {
 type deniedPickScheduler struct {
 	account  *Account
 	released int
+	err      error
 }
 
 func (s *deniedPickScheduler) Select(context.Context, OpenAIAccountScheduleRequest) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
-	return &AccountSelectionResult{Account: s.account, Acquired: true, ReleaseFunc: func() { s.released++ }}, OpenAIAccountScheduleDecision{}, nil
+	return &AccountSelectionResult{Account: s.account, Acquired: true, ReleaseFunc: func() { s.released++ }}, OpenAIAccountScheduleDecision{}, s.err
 }
 func (s *deniedPickScheduler) ReportSwitch() {}
 func (s *deniedPickScheduler) SnapshotMetrics() OpenAIAccountSchedulerMetricsSnapshot {
@@ -361,6 +366,36 @@ func TestOpenAISchedulerEntriesRejectDeniedSelection(t *testing.T) {
 	sel, _, err := svc.SelectAccountWithSchedulerForUser(context.Background(), &gid, 8, "", "", "gpt-5.1", nil, OpenAIUpstreamTransportAny)
 	require.NoError(t, err)
 	require.Equal(t, int64(11), sel.Account.ID)
+}
+
+func TestOpenAISchedulerEntriesReleaseSelectionReturnedWithError(t *testing.T) {
+	acc := &Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 1}
+	boom := errors.New("scheduler failed late")
+	gid := int64(1)
+	for name, call := range map[string]func(*OpenAIGatewayService) (*AccountSelectionResult, error){
+		"responses": func(svc *OpenAIGatewayService) (*AccountSelectionResult, error) {
+			sel, _, err := svc.SelectAccountWithSchedulerForUser(context.Background(), &gid, 8, "", "", "gpt-5.1", nil, OpenAIUpstreamTransportAny)
+			return sel, err
+		},
+		"chatgpt": func(svc *OpenAIGatewayService) (*AccountSelectionResult, error) {
+			sel, _, err := svc.SelectChatGPTOAuthAccount(context.Background(), &gid, "", "gpt-5.1")
+			return sel, err
+		},
+		"native-image": func(svc *OpenAIGatewayService) (*AccountSelectionResult, error) {
+			sel, _, err := svc.SelectCodexNativeImageAccount(context.Background(), &gid, "gpt-image-1", nil)
+			return sel, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sched := &deniedPickScheduler{account: acc, err: boom}
+			svc := &OpenAIGatewayService{openaiScheduler: sched}
+			svc.openaiSchedulerOnce.Do(func() {})
+			sel, err := call(svc)
+			require.ErrorIs(t, err, boom)
+			require.Nil(t, sel, "a released selection is never handed back")
+			require.Equal(t, 1, sched.released, "released exactly once")
+		})
+	}
 }
 
 func TestOpenAIPreviousResponseOwnerDeniedBlocksFallback(t *testing.T) {
@@ -603,10 +638,53 @@ func TestAdminUpdateAccountDenyListsReportsIncompleteInvalidation(t *testing.T) 
 	}
 }
 
+func TestAdminUpdateAccountDenyListsNonReportingInvalidatorIsIncomplete(t *testing.T) {
+	svc, repo, _ := newDenyAdminFixture()
+	plain := &authCacheInvalidatorStub{}
+	svc.authCacheInvalidator = plain
+	repo.change = &AccountDenyListChange{UserIDs: []int64{4}, APIKeyIDs: []int64{582}}
+	users := []int64{4}
+	var result UpdateAccountResult
+	_, err := svc.UpdateAccount(context.Background(), 9, &UpdateAccountInput{DeniedUserIDs: &users, Result: &result})
+	require.NoError(t, err)
+	require.True(t, result.CacheInvalidationIncomplete)
+	require.Equal(t, []int64{4}, plain.userIDs, "still invalidated")
+	require.Equal(t, []string{"raw-582"}, plain.keys)
+}
+
 func TestAdminUpdateAccountDenyListsRequireStore(t *testing.T) {
 	row := &Account{ID: 9, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive}
 	svc := &adminServiceImpl{accountRepo: &staleThenLockedRepo{stale: row, current: row}}
 	users := []int64{4}
 	_, err := svc.UpdateAccount(context.Background(), 9, &UpdateAccountInput{DeniedUserIDs: &users})
 	require.Error(t, err)
+}
+
+type unloadedDenyRepo struct{ authRepoStub }
+
+func (r *unloadedDenyRepo) GetByKeyForAuth(context.Context, string) (*APIKey, error) {
+	return &APIKey{ID: 1, UserID: 2, Status: StatusActive, User: &User{ID: 2, Status: StatusActive}}, nil
+}
+
+// A DB-loaded auth result without the deny sets never authenticates and is
+// never cached (singleflight, plain load and the direct fallback alike).
+func TestAuthResultWithoutDenySetsIsInternalError(t *testing.T) {
+	for _, singleflight := range []bool{false, true} {
+		cache := &authCacheStub{}
+		cache.getAuthCache = func(context.Context, string) (*APIKeyAuthCacheEntry, error) { return nil, errors.New("miss") }
+		svc := NewAPIKeyService(&unloadedDenyRepo{}, nil, nil, nil, nil, cache, &config.Config{APIKeyAuth: config.APIKeyAuthCacheConfig{
+			L1Size: 100, L1TTLSeconds: 60, L2TTLSeconds: 60, NegativeTTLSeconds: 30, Singleflight: singleflight}})
+		_, err := svc.GetByKey(context.Background(), "k")
+		require.ErrorIs(t, err, ErrAPIKeyAccountDenyNotLoaded)
+		require.False(t, errors.Is(err, ErrAPIKeyNotFound))
+		require.Empty(t, cache.setAuthKeys)
+	}
+	// Direct fallback (no cache configured at all).
+	svc := NewAPIKeyService(&unloadedDenyRepo{}, nil, nil, nil, nil, nil, &config.Config{})
+	_, err := svc.GetByKey(context.Background(), "k")
+	require.ErrorIs(t, err, ErrAPIKeyAccountDenyNotLoaded)
+	// A positive snapshot without the flag is never applied.
+	_, used, err := svc.applyAuthCacheEntry("k", &APIKeyAuthCacheEntry{Snapshot: &APIKeyAuthSnapshot{SchemaVersion: apiKeyAuthSnapshotSchemaVersion}})
+	require.NoError(t, err)
+	require.False(t, used)
 }

@@ -751,10 +751,19 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 // rejectOpenAISelectionDeniedForRequest is the shared last line of defense for
 // every scheduler entry (custom schedulers included): a selection of an
 // account denied for this request is released and turned into the generic
-// ErrNoAvailableAccounts. The default scheduler already filters candidates.
+// ErrNoAvailableAccounts, and a selection returned together with an error is
+// released and dropped. The default scheduler already filters candidates.
 func rejectOpenAISelectionDeniedForRequest(ctx context.Context, selection *AccountSelectionResult, err error) (*AccountSelectionResult, error) {
-	if err != nil || selection == nil || selection.Account == nil {
-		return selection, err
+	if err != nil {
+		// A selection returned alongside an error is never handed to the
+		// caller: release its reservation here, exactly once.
+		if selection != nil && selection.ReleaseFunc != nil {
+			selection.ReleaseFunc()
+		}
+		return nil, err
+	}
+	if selection == nil || selection.Account == nil {
+		return selection, nil
 	}
 	if !AccountDeniedForRequest(ctx, selection.Account.ID) {
 		return selection, nil

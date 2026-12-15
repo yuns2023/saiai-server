@@ -275,6 +275,10 @@ func (s *APIKeyService) loadAuthCacheEntryOnce(ctx context.Context, key, cacheKe
 		}
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
+	if !apiKey.AccountDenyLoaded {
+		// Never authenticate (or cache) without the account deny sets.
+		return nil, fmt.Errorf("get api key: %w", ErrAPIKeyAccountDenyNotLoaded)
+	}
 	apiKey.Key = key
 	snapshot := s.snapshotFromAPIKey(apiKey)
 	if snapshot == nil {
@@ -286,6 +290,10 @@ func (s *APIKeyService) loadAuthCacheEntryOnce(ctx context.Context, key, cacheKe
 	}
 	return entry, nil
 }
+
+// ErrAPIKeyAccountDenyNotLoaded: an authentication result without the
+// account deny sets. Internal (500), never a 401 and never cached.
+var ErrAPIKeyAccountDenyNotLoaded = errors.New("api key auth result has no account deny sets")
 
 // cachedAuthEntryHasDenySets rejects a cached positive snapshot whose account
 // deny sets were not loaded, so a request never runs without them.
@@ -303,7 +311,7 @@ func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEn
 	if entry.NotFound {
 		return nil, true, ErrAPIKeyNotFound
 	}
-	if entry.Snapshot == nil || entry.Snapshot.SchemaVersion != apiKeyAuthSnapshotSchemaVersion {
+	if entry.Snapshot == nil || entry.Snapshot.SchemaVersion != apiKeyAuthSnapshotSchemaVersion || !entry.Snapshot.AccountDenyLoaded {
 		return nil, false, nil
 	}
 	return s.snapshotToAPIKey(key, entry.Snapshot), true, nil

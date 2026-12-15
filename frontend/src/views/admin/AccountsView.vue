@@ -1365,6 +1365,11 @@ const handleAccountUpdated = (updatedAccount: Account) => {
   invalidateAccountUsage(updatedAccount.id)
   patchAccountInList(updatedAccount)
   enterAutoRefreshSilentWindow()
+  // The save could not read the deny lists back: the badge counts are
+  // unknown, so re-read the list instead of showing stale (or zero) counts.
+  if (!Array.isArray(updatedAccount.denied_user_ids) || !Array.isArray(updatedAccount.denied_api_keys)) {
+    void reload()
+  }
 }
 const formatExportTimestamp = () => {
   const now = new Date()

@@ -110,7 +110,16 @@ func (s *apiKeyRepoStubForGroupUpdate) GetKeyAndOwnerID(context.Context, int64) 
 func (s *apiKeyRepoStubForGroupUpdate) GetByKey(context.Context, string) (*APIKey, error) {
 	panic("unexpected")
 }
-func (s *apiKeyRepoStubForGroupUpdate) GetByKeyForAuth(context.Context, string) (*APIKey, error) {
+func (s *apiKeyRepoStubForGroupUpdate) GetByKeyForAuth(ctx context.Context, key string) (*APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := s.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (s *apiKeyRepoStubForGroupUpdate) getByKeyForAuthStub(context.Context, string) (*APIKey, error) {
 	panic("unexpected")
 }
 func (s *apiKeyRepoStubForGroupUpdate) Delete(context.Context, int64) error { panic("unexpected") }

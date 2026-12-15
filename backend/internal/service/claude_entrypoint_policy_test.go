@@ -226,6 +226,7 @@ func TestAPIKeyService_SnapshotRoundTripsClaudeEntrypointPolicy(t *testing.T) {
 			Group: &Group{ID: groupID, Status: StatusActive, Platform: PlatformAnthropic,
 				ClaudeEntrypointPolicy: ClaudeEntrypointPolicyEnforce, ClaudeEntrypointAllowlist: allowlist},
 		}
+		key.AccountDenyLoaded = true // as loaded by GetByKeyForAuth
 		snapshot := svc.snapshotFromAPIKey(key)
 		require.Equal(t, apiKeyAuthSnapshotSchemaVersion, snapshot.SchemaVersion)
 		encoded, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: snapshot})

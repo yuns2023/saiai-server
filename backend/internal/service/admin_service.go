@@ -2403,6 +2403,13 @@ func (s *adminServiceImpl) invalidateAuthCacheForDenyChange(ctx context.Context,
 	defer cancel()
 	reporting, canReport := s.authCacheInvalidator.(APIKeyAuthCacheReportingInvalidator)
 	incomplete := false
+	if !canReport {
+		// Failures of the plain invalidator cannot be observed: never claim
+		// the invalidation completed.
+		incomplete = true
+		log.Warn("admin.account_deny_cache_invalidation_incomplete",
+			zap.Int64("account_id", accountID), zap.String("reason", "invalidator_cannot_report"))
+	}
 	for _, userID := range change.UserIDs {
 		if !canReport {
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ictx, userID)

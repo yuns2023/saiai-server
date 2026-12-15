@@ -2999,7 +2999,7 @@ export default {
     accounts: {
       denyLists: {
         title: 'Denied users / denied API keys',
-        hint: 'This account never serves the listed users or API keys. Applies to every platform and account type and wins over trusted-only and carpool allowlists. New requests normally follow the saved lists right away; requests already running finish normally.',
+        hint: 'This account never serves the listed users or API keys, on every request path of this account; it wins over trusted-only and carpool allowlists. New requests normally follow the saved lists right away; requests already running finish normally.',
         loading: 'Loading deny lists…',
         unknown: 'The deny lists could not be loaded; this save will not change them. Close and reopen the dialog to edit them.',
         users: 'Denied users',

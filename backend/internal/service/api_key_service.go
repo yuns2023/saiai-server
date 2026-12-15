@@ -647,6 +647,9 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 	if err != nil {
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
+	if !apiKey.AccountDenyLoaded {
+		return nil, fmt.Errorf("get api key: %w", ErrAPIKeyAccountDenyNotLoaded)
+	}
 	apiKey.Key = key
 	s.compileAPIKeyIPRules(apiKey)
 	return apiKey, nil

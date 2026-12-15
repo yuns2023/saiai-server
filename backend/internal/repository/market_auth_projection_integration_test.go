@@ -105,6 +105,15 @@ type countingAuthRepo struct {
 }
 
 func (r *countingAuthRepo) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := r.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (r *countingAuthRepo) getByKeyForAuthStub(ctx context.Context, key string) (*service.APIKey, error) {
 	r.loads++
 	return r.apiKeyRepository.GetByKeyForAuth(ctx, key)
 }

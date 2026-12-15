@@ -40,6 +40,15 @@ func (s *authRepoStub) GetByKey(ctx context.Context, key string) (*APIKey, error
 }
 
 func (s *authRepoStub) GetByKeyForAuth(ctx context.Context, key string) (*APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := s.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (s *authRepoStub) getByKeyForAuthStub(ctx context.Context, key string) (*APIKey, error) {
 	if s.getByKeyForAuth == nil {
 		panic("unexpected GetByKeyForAuth call")
 	}
@@ -262,6 +271,7 @@ func TestAPIKeyService_SnapshotFromAPIKeyPreservesModelRates(t *testing.T) {
 		ID: 1, UserID: 2, User: &User{ID: 2}, GroupID: &groupID,
 		Group: &Group{ID: groupID, Status: StatusActive, ModelRateMultipliers: map[string]float64{"claude-fable-5-1": 0.8}},
 	}
+	key.AccountDenyLoaded = true // as loaded by GetByKeyForAuth
 	snapshot := svc.snapshotFromAPIKey(key)
 	require.NotNil(t, snapshot.Group)
 	require.Equal(t, 0.8, snapshot.Group.ModelRateMultipliers["claude-fable-5-1"])
@@ -274,6 +284,7 @@ func TestAPIKeyService_SnapshotRoundTripsCodexTimezoneGuard(t *testing.T) {
 		ID: 1, UserID: 2, User: &User{ID: 2}, GroupID: &groupID,
 		Group: &Group{ID: groupID, Status: StatusActive, Platform: PlatformOpenAI, CodexCNTimezoneGuard: true, CodexTimezoneAction: CodexTimezoneActionRewrite},
 	}
+	key.AccountDenyLoaded = true // as loaded by GetByKeyForAuth
 	snapshot := svc.snapshotFromAPIKey(key)
 	require.Equal(t, apiKeyAuthSnapshotSchemaVersion, snapshot.SchemaVersion)
 	encoded, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: snapshot})

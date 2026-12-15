@@ -92,7 +92,16 @@ func (s *quotaBaseAPIKeyRepoStub) GetKeyAndOwnerID(context.Context, int64) (stri
 func (s *quotaBaseAPIKeyRepoStub) GetByKey(context.Context, string) (*APIKey, error) {
 	panic("unexpected GetByKey call")
 }
-func (s *quotaBaseAPIKeyRepoStub) GetByKeyForAuth(context.Context, string) (*APIKey, error) {
+func (s *quotaBaseAPIKeyRepoStub) GetByKeyForAuth(ctx context.Context, key string) (*APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := s.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (s *quotaBaseAPIKeyRepoStub) getByKeyForAuthStub(context.Context, string) (*APIKey, error) {
 	panic("unexpected GetByKeyForAuth call")
 }
 func (s *quotaBaseAPIKeyRepoStub) Update(context.Context, *APIKey) error {

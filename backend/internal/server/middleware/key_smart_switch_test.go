@@ -29,7 +29,16 @@ type smartAuthKeyRepo struct {
 }
 
 func (r smartAuthKeyRepo) GetByID(context.Context, int64) (*service.APIKey, error) { return r.key, nil }
-func (r smartAuthKeyRepo) GetByKeyForAuth(context.Context, string) (*service.APIKey, error) {
+func (r smartAuthKeyRepo) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := r.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (r smartAuthKeyRepo) getByKeyForAuthStub(context.Context, string) (*service.APIKey, error) {
 	return r.key, nil
 }
 func (r smartAuthKeyRepo) UpdateLastUsed(context.Context, int64, time.Time) error { return nil }

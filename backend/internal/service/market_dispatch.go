@@ -114,7 +114,11 @@ func marketRefusalInvalidatesListing(reason string) bool {
 	switch reason {
 	case marketRefusalShared, marketRefusalPending, "not_listed", "not_market_member", "listing_changed",
 		"plan_mismatch", "owner_changed", "owner_version", "market_disabled", "not_priced", "group_inactive",
-		marketRefusalQuoteInvalid, marketRefusalAskBuyerOnly:
+		marketRefusalQuoteInvalid, marketRefusalAskBuyerOnly,
+		// A deny-list refusal (the request's auth snapshot was older than the
+		// list): the account is excluded for the rest of the request, never
+		// re-admitted after a 503 backoff, no cache-read billing.
+		marketRefusalAccountDenied:
 		return true
 	}
 	return false

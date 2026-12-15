@@ -150,7 +150,16 @@ type smartRoutesKeyRepo struct {
 	lab *smartRoutesLab
 }
 
-func (r smartRoutesKeyRepo) GetByKeyForAuth(_ context.Context, key string) (*service.APIKey, error) {
+func (r smartRoutesKeyRepo) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := r.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (r smartRoutesKeyRepo) getByKeyForAuthStub(_ context.Context, key string) (*service.APIKey, error) {
 	if key != smartTestKey {
 		return nil, service.ErrAPIKeyNotFound
 	}

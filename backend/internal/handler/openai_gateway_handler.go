@@ -2289,7 +2289,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			// scanned and billing-checked before account selection. Later
 			// turns re-read the key and re-run the billing check.
 			if turn > 1 {
-				if err := h.admitOpenAIWSLaterTurnOnAccount(ctx, c, wsConn, apiKey, &sessionGroup, subscription, subject.UserID, turn, rawPayload, account.ID); err != nil {
+				if err := h.admitOpenAIWSLaterTurn(ctx, c, wsConn, apiKey, &sessionGroup, subscription, subject.UserID, turn, rawPayload, account.ID); err != nil {
 					return err
 				}
 			}
@@ -2570,25 +2570,6 @@ func openAIWSModerationKey(connectKey *service.APIKey, current *service.Group) *
 	return &key
 }
 
-// admitOpenAIWSLaterTurn is the admission of a new client turn (turn > 1) on
-// a long-lived Responses WebSocket session, called from OnClientTurn in both
-// the v1 ingress and v2 passthrough adapters: the session/key checks of
-// checkOpenAIWSSessionPayload, then the billing eligibility check that the
-// handshake ran once (balance, subscription limits, Key rate limits).
-func (h *OpenAIGatewayHandler) admitOpenAIWSLaterTurn(
-	ctx context.Context,
-	c *gin.Context,
-	conn *coderws.Conn,
-	connectKey *service.APIKey,
-	sessionGroup *atomic.Pointer[service.Group],
-	subscription *service.UserSubscription,
-	userID int64,
-	turn int,
-	payload []byte,
-) error {
-	return h.admitOpenAIWSLaterTurnOnAccount(ctx, c, conn, connectKey, sessionGroup, subscription, userID, turn, payload, 0)
-}
-
 // openAIWSFailoverSelectionContext is the context a WS account failover
 // selects the replacement with: the key's current account deny sets (freshly
 // loaded for this turn), not the ones captured when the connection opened.
@@ -2601,10 +2582,15 @@ func openAIWSFailoverSelectionContext(ctx context.Context, freshKey *service.API
 // reveal the deny list; reconnecting selects another account.
 const openAIWSAccountDeniedReason = "the upstream account of this session is no longer available; reconnect to continue"
 
-// admitOpenAIWSLaterTurnOnAccount is admitOpenAIWSLaterTurn plus the account
-// deny re-check: the freshly loaded key's deny sets must not contain the
-// connection's current upstream account (accountID; 0 skips the check).
-func (h *OpenAIGatewayHandler) admitOpenAIWSLaterTurnOnAccount(
+// admitOpenAIWSLaterTurn is the admission of a new client turn (turn > 1) on
+// a long-lived Responses WebSocket session, called from OnClientTurn in both
+// the v1 ingress and v2 passthrough adapters: the session/key checks of
+// checkOpenAIWSSessionPayload, then the billing eligibility check that the
+// handshake ran once (balance, subscription limits, Key rate limits).
+// It also re-checks the account deny lists: the freshly loaded key's deny
+// sets must not contain the connection's current upstream account
+// (accountID; 0 skips the check).
+func (h *OpenAIGatewayHandler) admitOpenAIWSLaterTurn(
 	ctx context.Context,
 	c *gin.Context,
 	conn *coderws.Conn,

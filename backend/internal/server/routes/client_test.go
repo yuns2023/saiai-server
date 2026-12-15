@@ -204,7 +204,16 @@ type bootstrapRouteAPIKeyRepository struct {
 	touchCalls  int
 }
 
-func (r *bootstrapRouteAPIKeyRepository) GetByKeyForAuth(_ context.Context, key string) (*service.APIKey, error) {
+func (r *bootstrapRouteAPIKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
+	// The real repository always loads the account deny sets.
+	k, err := r.getByKeyForAuthStub(ctx, key)
+	if k != nil {
+		k.AccountDenyLoaded = true
+	}
+	return k, err
+}
+
+func (r *bootstrapRouteAPIKeyRepository) getByKeyForAuthStub(_ context.Context, key string) (*service.APIKey, error) {
 	r.lookupCalls++
 	apiKey, ok := r.keys[key]
 	if !ok {
