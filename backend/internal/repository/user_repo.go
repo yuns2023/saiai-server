@@ -70,7 +70,6 @@ func (r *userRepository) Create(ctx context.Context, userIn *service.User) error
 		SetNillableManualLevelID(userIn.ManualLevelID).
 		SetConcurrency(userIn.Concurrency).
 		SetStatus(userIn.Status).
-		SetSoraStorageQuotaBytes(userIn.SoraStorageQuotaBytes).
 		SetNillableInvitedByUserID(userIn.InvitedByUserID).
 		Save(ctx)
 	if err != nil {
@@ -157,12 +156,11 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User) error
 		SetPaygDiscountOverrideEnabled(userIn.PaygDiscountOverrideEnabled).
 		SetIsTrusted(userIn.IsTrusted).
 		SetClaudeDeviceBaseLimit(userIn.ClaudeDeviceBaseCapacity()).
-		SetStatus(userIn.Status).
-		SetSoraStorageQuotaBytes(userIn.SoraStorageQuotaBytes)
-	// Balance and Sora storage usage are counters changed atomically elsewhere
-	// (billing, redeem codes, AdjustBalance); writing back the value read
-	// before this save would undo concurrent changes. Concurrency is written
-	// only when the caller asked to change it.
+		SetStatus(userIn.Status)
+	// Balance is a counter changed atomically elsewhere (billing, redeem
+	// codes, AdjustBalance); writing back the value read before this save
+	// would undo concurrent changes. Concurrency is written only when the
+	// caller asked to change it.
 	if userIn.ConcurrencyChangedOnSave {
 		builder.SetConcurrency(userIn.Concurrency)
 	}
@@ -194,7 +192,6 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User) error
 	// Report the stored counters, not the values read before the save.
 	userIn.Balance = updated.Balance
 	userIn.Concurrency = updated.Concurrency
-	userIn.SoraStorageUsedBytes = updated.SoraStorageUsedBytes
 	// Consumed only after the save committed (or, inside a caller's
 	// transaction, succeeded); on failure the intents stay for a retry.
 	userIn.PasswordChangedOnSave = false

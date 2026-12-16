@@ -39,7 +39,6 @@ func authOnlyGroupFields(g *service.Group) service.Group {
 	// The plan is admin-only (views, validation, the final admission reads
 	// it from the database); the request path never needs it.
 	out.MarketPlan = nil
-	out.SoraStorageQuotaBytes = 0
 	out.DefaultValidityDays = 0
 	out.SortOrder = 0
 	out.CreatedAt = time.Time{}

@@ -42,9 +42,9 @@ type User struct {
 	// An ordinary save writes neither, so it cannot restore an old password
 	// or roll the version back.
 	//
-	// Balance and Sora storage usage are never written by Update: billing,
-	// redeem codes and admin adjustments change them atomically, and writing
-	// back a value read earlier would undo those changes. Concurrency is
+	// Balance is never written by Update: billing, redeem codes and admin
+	// adjustments change it atomically, and writing back a value read earlier
+	// would undo those changes. Concurrency is
 	// written only with ConcurrencyChangedOnSave, for the same reason (redeem
 	// codes add to it atomically).
 	PasswordChangedOnSave    bool `json:"-"`
@@ -56,10 +56,6 @@ type User struct {
 	// GroupRates 用户专属分组倍率配置
 	// map[groupID]rateMultiplier
 	GroupRates map[int64]float64
-
-	// Sora 存储配额
-	SoraStorageQuotaBytes int64 // 用户级 Sora 存储配额（0 表示使用分组或系统默认值）
-	SoraStorageUsedBytes  int64 // Sora 存储已用量
 
 	// TOTP 双因素认证字段
 	TotpSecretEncrypted *string    // AES-256-GCM 加密的 TOTP 密钥

@@ -109,13 +109,6 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 		SetNillableWeeklyLimitUsd(groupIn.WeeklyLimitUSD).
 		SetNillableMonthlyLimitUsd(groupIn.MonthlyLimitUSD).
 		SetNillableSubscriptionRevenueRate(groupIn.SubscriptionRevenueRate).
-		SetNillableImagePrice1k(groupIn.ImagePrice1K).
-		SetNillableImagePrice2k(groupIn.ImagePrice2K).
-		SetNillableImagePrice4k(groupIn.ImagePrice4K).
-		SetNillableSoraImagePrice360(groupIn.SoraImagePrice360).
-		SetNillableSoraImagePrice540(groupIn.SoraImagePrice540).
-		SetNillableSoraVideoPricePerRequest(groupIn.SoraVideoPricePerRequest).
-		SetNillableSoraVideoPricePerRequestHd(groupIn.SoraVideoPricePerRequestHD).
 		SetDefaultValidityDays(groupIn.DefaultValidityDays).
 		SetClaudeCodeOnly(groupIn.ClaudeCodeOnly).
 		SetAllowClaudeContext1mBeta(groupIn.AllowClaudeContext1MBeta).
@@ -123,8 +116,6 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 		SetNillableFallbackGroupID(groupIn.FallbackGroupID).
 		SetNillableFallbackGroupIDOnInvalidRequest(groupIn.FallbackGroupIDOnInvalidRequest).
 		SetModelRoutingEnabled(groupIn.ModelRoutingEnabled).
-		SetMcpXMLInject(groupIn.MCPXMLInject).
-		SetSoraStorageQuotaBytes(groupIn.SoraStorageQuotaBytes).
 		SetInputModerationEnabled(groupIn.InputModerationEnabled).
 		SetInputModerationAutoDisableUser(groupIn.InputModerationAutoDisableUser).
 		SetInputModerationActionMode(groupIn.InputModerationActionMode).
@@ -148,8 +139,6 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 		builder = builder.SetModelRouting(storedRouting)
 	}
 
-	// 设置支持的模型系列（始终设置，空数组表示不限制）
-	builder = builder.SetSupportedModelScopes(groupIn.SupportedModelScopes)
 	builder = builder.SetBlockedModelPatterns(blockedModelPatterns)
 	builder = builder.SetModelRateMultipliers(modelRates)
 	builder = builder.SetInputModerationCategories(groupIn.InputModerationCategories)
@@ -263,20 +252,11 @@ func (r *groupRepository) updateOnce(ctx context.Context, groupIn *service.Group
 		SetNillableWeeklyLimitUsd(groupIn.WeeklyLimitUSD).
 		SetNillableMonthlyLimitUsd(groupIn.MonthlyLimitUSD).
 		SetNillableSubscriptionRevenueRate(groupIn.SubscriptionRevenueRate).
-		SetNillableImagePrice1k(groupIn.ImagePrice1K).
-		SetNillableImagePrice2k(groupIn.ImagePrice2K).
-		SetNillableImagePrice4k(groupIn.ImagePrice4K).
-		SetNillableSoraImagePrice360(groupIn.SoraImagePrice360).
-		SetNillableSoraImagePrice540(groupIn.SoraImagePrice540).
-		SetNillableSoraVideoPricePerRequest(groupIn.SoraVideoPricePerRequest).
-		SetNillableSoraVideoPricePerRequestHd(groupIn.SoraVideoPricePerRequestHD).
 		SetDefaultValidityDays(groupIn.DefaultValidityDays).
 		SetClaudeCodeOnly(groupIn.ClaudeCodeOnly).
 		SetAllowClaudeContext1mBeta(groupIn.AllowClaudeContext1MBeta).
 		SetClaudeOauthRequestGateDisabled(groupIn.ClaudeOAuthRequestGateDisabled).
 		SetModelRoutingEnabled(groupIn.ModelRoutingEnabled).
-		SetMcpXMLInject(groupIn.MCPXMLInject).
-		SetSoraStorageQuotaBytes(groupIn.SoraStorageQuotaBytes).
 		SetInputModerationEnabled(groupIn.InputModerationEnabled).
 		SetInputModerationAutoDisableUser(groupIn.InputModerationAutoDisableUser).
 		SetInputModerationActionMode(groupIn.InputModerationActionMode).
@@ -325,21 +305,6 @@ func (r *groupRepository) updateOnce(ctx context.Context, groupIn *service.Group
 		builder = builder.SetSubscriptionRevenueRate(*groupIn.SubscriptionRevenueRate)
 	} else {
 		builder = builder.ClearSubscriptionRevenueRate()
-	}
-	if groupIn.ImagePrice1K != nil {
-		builder = builder.SetImagePrice1k(*groupIn.ImagePrice1K)
-	} else {
-		builder = builder.ClearImagePrice1k()
-	}
-	if groupIn.ImagePrice2K != nil {
-		builder = builder.SetImagePrice2k(*groupIn.ImagePrice2K)
-	} else {
-		builder = builder.ClearImagePrice2k()
-	}
-	if groupIn.ImagePrice4K != nil {
-		builder = builder.SetImagePrice4k(*groupIn.ImagePrice4K)
-	} else {
-		builder = builder.ClearImagePrice4k()
 	}
 
 	// The plan is written only when the save carried it (or a demotion
@@ -401,8 +366,6 @@ func (r *groupRepository) updateOnce(ctx context.Context, groupIn *service.Group
 		builder = builder.ClearModelRouting()
 	}
 
-	// 处理 SupportedModelScopes（始终设置，空数组表示不限制）
-	builder = builder.SetSupportedModelScopes(groupIn.SupportedModelScopes)
 	builder = builder.SetBlockedModelPatterns(blockedModelPatterns)
 	builder = builder.SetModelRateMultipliers(modelRates)
 	builder = builder.SetInputModerationCategories(groupIn.InputModerationCategories)

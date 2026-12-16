@@ -765,124 +765,112 @@ func init() {
 	groupDescDefaultValidityDays := groupFields[20].Descriptor()
 	// group.DefaultDefaultValidityDays holds the default value on creation for the default_validity_days field.
 	group.DefaultDefaultValidityDays = groupDescDefaultValidityDays.Default.(int)
-	// groupDescSoraStorageQuotaBytes is the schema descriptor for sora_storage_quota_bytes field.
-	groupDescSoraStorageQuotaBytes := groupFields[29].Descriptor()
-	// group.DefaultSoraStorageQuotaBytes holds the default value on creation for the sora_storage_quota_bytes field.
-	group.DefaultSoraStorageQuotaBytes = groupDescSoraStorageQuotaBytes.Default.(int64)
 	// groupDescClaudeCodeOnly is the schema descriptor for claude_code_only field.
-	groupDescClaudeCodeOnly := groupFields[30].Descriptor()
+	groupDescClaudeCodeOnly := groupFields[22].Descriptor()
 	// group.DefaultClaudeCodeOnly holds the default value on creation for the claude_code_only field.
 	group.DefaultClaudeCodeOnly = groupDescClaudeCodeOnly.Default.(bool)
 	// groupDescAllowClaudeContext1mBeta is the schema descriptor for allow_claude_context_1m_beta field.
-	groupDescAllowClaudeContext1mBeta := groupFields[31].Descriptor()
+	groupDescAllowClaudeContext1mBeta := groupFields[23].Descriptor()
 	// group.DefaultAllowClaudeContext1mBeta holds the default value on creation for the allow_claude_context_1m_beta field.
 	group.DefaultAllowClaudeContext1mBeta = groupDescAllowClaudeContext1mBeta.Default.(bool)
 	// groupDescClaudeOauthRequestGateDisabled is the schema descriptor for claude_oauth_request_gate_disabled field.
-	groupDescClaudeOauthRequestGateDisabled := groupFields[32].Descriptor()
+	groupDescClaudeOauthRequestGateDisabled := groupFields[24].Descriptor()
 	// group.DefaultClaudeOauthRequestGateDisabled holds the default value on creation for the claude_oauth_request_gate_disabled field.
 	group.DefaultClaudeOauthRequestGateDisabled = groupDescClaudeOauthRequestGateDisabled.Default.(bool)
 	// groupDescBlockedModelPatterns is the schema descriptor for blocked_model_patterns field.
-	groupDescBlockedModelPatterns := groupFields[36].Descriptor()
+	groupDescBlockedModelPatterns := groupFields[28].Descriptor()
 	// group.DefaultBlockedModelPatterns holds the default value on creation for the blocked_model_patterns field.
 	group.DefaultBlockedModelPatterns = groupDescBlockedModelPatterns.Default.([]string)
 	// groupDescModelRateMultipliers is the schema descriptor for model_rate_multipliers field.
-	groupDescModelRateMultipliers := groupFields[37].Descriptor()
+	groupDescModelRateMultipliers := groupFields[29].Descriptor()
 	// group.DefaultModelRateMultipliers holds the default value on creation for the model_rate_multipliers field.
 	group.DefaultModelRateMultipliers = groupDescModelRateMultipliers.Default.(map[string]float64)
 	// groupDescModelRoutingEnabled is the schema descriptor for model_routing_enabled field.
-	groupDescModelRoutingEnabled := groupFields[38].Descriptor()
+	groupDescModelRoutingEnabled := groupFields[30].Descriptor()
 	// group.DefaultModelRoutingEnabled holds the default value on creation for the model_routing_enabled field.
 	group.DefaultModelRoutingEnabled = groupDescModelRoutingEnabled.Default.(bool)
-	// groupDescMcpXMLInject is the schema descriptor for mcp_xml_inject field.
-	groupDescMcpXMLInject := groupFields[39].Descriptor()
-	// group.DefaultMcpXMLInject holds the default value on creation for the mcp_xml_inject field.
-	group.DefaultMcpXMLInject = groupDescMcpXMLInject.Default.(bool)
-	// groupDescSupportedModelScopes is the schema descriptor for supported_model_scopes field.
-	groupDescSupportedModelScopes := groupFields[40].Descriptor()
-	// group.DefaultSupportedModelScopes holds the default value on creation for the supported_model_scopes field.
-	group.DefaultSupportedModelScopes = groupDescSupportedModelScopes.Default.([]string)
 	// groupDescSortOrder is the schema descriptor for sort_order field.
-	groupDescSortOrder := groupFields[41].Descriptor()
+	groupDescSortOrder := groupFields[31].Descriptor()
 	// group.DefaultSortOrder holds the default value on creation for the sort_order field.
 	group.DefaultSortOrder = groupDescSortOrder.Default.(int)
 	// groupDescInputModerationEnabled is the schema descriptor for input_moderation_enabled field.
-	groupDescInputModerationEnabled := groupFields[42].Descriptor()
+	groupDescInputModerationEnabled := groupFields[32].Descriptor()
 	// group.DefaultInputModerationEnabled holds the default value on creation for the input_moderation_enabled field.
 	group.DefaultInputModerationEnabled = groupDescInputModerationEnabled.Default.(bool)
 	// groupDescInputModerationAutoDisableUser is the schema descriptor for input_moderation_auto_disable_user field.
-	groupDescInputModerationAutoDisableUser := groupFields[43].Descriptor()
+	groupDescInputModerationAutoDisableUser := groupFields[33].Descriptor()
 	// group.DefaultInputModerationAutoDisableUser holds the default value on creation for the input_moderation_auto_disable_user field.
 	group.DefaultInputModerationAutoDisableUser = groupDescInputModerationAutoDisableUser.Default.(bool)
 	// groupDescInputModerationCategories is the schema descriptor for input_moderation_categories field.
-	groupDescInputModerationCategories := groupFields[44].Descriptor()
+	groupDescInputModerationCategories := groupFields[34].Descriptor()
 	// group.DefaultInputModerationCategories holds the default value on creation for the input_moderation_categories field.
 	group.DefaultInputModerationCategories = groupDescInputModerationCategories.Default.([]string)
 	// groupDescInputModerationActionMode is the schema descriptor for input_moderation_action_mode field.
-	groupDescInputModerationActionMode := groupFields[45].Descriptor()
+	groupDescInputModerationActionMode := groupFields[35].Descriptor()
 	// group.DefaultInputModerationActionMode holds the default value on creation for the input_moderation_action_mode field.
 	group.DefaultInputModerationActionMode = groupDescInputModerationActionMode.Default.(string)
 	// group.InputModerationActionModeValidator is a validator for the "input_moderation_action_mode" field. It is called by the builders before save.
 	group.InputModerationActionModeValidator = groupDescInputModerationActionMode.Validators[0].(func(string) error)
 	// groupDescInputModerationCooldownMinutes is the schema descriptor for input_moderation_cooldown_minutes field.
-	groupDescInputModerationCooldownMinutes := groupFields[46].Descriptor()
+	groupDescInputModerationCooldownMinutes := groupFields[36].Descriptor()
 	// group.DefaultInputModerationCooldownMinutes holds the default value on creation for the input_moderation_cooldown_minutes field.
 	group.DefaultInputModerationCooldownMinutes = groupDescInputModerationCooldownMinutes.Default.(int)
 	// groupDescInputModerationDisableAfterHits is the schema descriptor for input_moderation_disable_after_hits field.
-	groupDescInputModerationDisableAfterHits := groupFields[47].Descriptor()
+	groupDescInputModerationDisableAfterHits := groupFields[37].Descriptor()
 	// group.DefaultInputModerationDisableAfterHits holds the default value on creation for the input_moderation_disable_after_hits field.
 	group.DefaultInputModerationDisableAfterHits = groupDescInputModerationDisableAfterHits.Default.(int)
 	// groupDescInputModerationStrikeWindowHours is the schema descriptor for input_moderation_strike_window_hours field.
-	groupDescInputModerationStrikeWindowHours := groupFields[48].Descriptor()
+	groupDescInputModerationStrikeWindowHours := groupFields[38].Descriptor()
 	// group.DefaultInputModerationStrikeWindowHours holds the default value on creation for the input_moderation_strike_window_hours field.
 	group.DefaultInputModerationStrikeWindowHours = groupDescInputModerationStrikeWindowHours.Default.(int)
 	// groupDescInputModerationMinConfidence is the schema descriptor for input_moderation_min_confidence field.
-	groupDescInputModerationMinConfidence := groupFields[49].Descriptor()
+	groupDescInputModerationMinConfidence := groupFields[39].Descriptor()
 	// group.DefaultInputModerationMinConfidence holds the default value on creation for the input_moderation_min_confidence field.
 	group.DefaultInputModerationMinConfidence = groupDescInputModerationMinConfidence.Default.(int)
 	// groupDescInputModerationDedupeMinutes is the schema descriptor for input_moderation_dedupe_minutes field.
-	groupDescInputModerationDedupeMinutes := groupFields[51].Descriptor()
+	groupDescInputModerationDedupeMinutes := groupFields[41].Descriptor()
 	// group.DefaultInputModerationDedupeMinutes holds the default value on creation for the input_moderation_dedupe_minutes field.
 	group.DefaultInputModerationDedupeMinutes = groupDescInputModerationDedupeMinutes.Default.(int)
 	// groupDescCodexClientPolicy is the schema descriptor for codex_client_policy field.
-	groupDescCodexClientPolicy := groupFields[52].Descriptor()
+	groupDescCodexClientPolicy := groupFields[42].Descriptor()
 	// group.DefaultCodexClientPolicy holds the default value on creation for the codex_client_policy field.
 	group.DefaultCodexClientPolicy = groupDescCodexClientPolicy.Default.(string)
 	// group.CodexClientPolicyValidator is a validator for the "codex_client_policy" field. It is called by the builders before save.
 	group.CodexClientPolicyValidator = groupDescCodexClientPolicy.Validators[0].(func(string) error)
 	// groupDescCodexCnTimezoneGuard is the schema descriptor for codex_cn_timezone_guard field.
-	groupDescCodexCnTimezoneGuard := groupFields[53].Descriptor()
+	groupDescCodexCnTimezoneGuard := groupFields[43].Descriptor()
 	// group.DefaultCodexCnTimezoneGuard holds the default value on creation for the codex_cn_timezone_guard field.
 	group.DefaultCodexCnTimezoneGuard = groupDescCodexCnTimezoneGuard.Default.(bool)
 	// groupDescCodexTimezoneAction is the schema descriptor for codex_timezone_action field.
-	groupDescCodexTimezoneAction := groupFields[54].Descriptor()
+	groupDescCodexTimezoneAction := groupFields[44].Descriptor()
 	// group.DefaultCodexTimezoneAction holds the default value on creation for the codex_timezone_action field.
 	group.DefaultCodexTimezoneAction = groupDescCodexTimezoneAction.Default.(string)
 	// group.CodexTimezoneActionValidator is a validator for the "codex_timezone_action" field. It is called by the builders before save.
 	group.CodexTimezoneActionValidator = groupDescCodexTimezoneAction.Validators[0].(func(string) error)
 	// groupDescClientAttestationPolicy is the schema descriptor for client_attestation_policy field.
-	groupDescClientAttestationPolicy := groupFields[55].Descriptor()
+	groupDescClientAttestationPolicy := groupFields[45].Descriptor()
 	// group.DefaultClientAttestationPolicy holds the default value on creation for the client_attestation_policy field.
 	group.DefaultClientAttestationPolicy = groupDescClientAttestationPolicy.Default.(string)
 	// group.ClientAttestationPolicyValidator is a validator for the "client_attestation_policy" field. It is called by the builders before save.
 	group.ClientAttestationPolicyValidator = groupDescClientAttestationPolicy.Validators[0].(func(string) error)
 	// groupDescClaudeDeviceLimitMode is the schema descriptor for claude_device_limit_mode field.
-	groupDescClaudeDeviceLimitMode := groupFields[56].Descriptor()
+	groupDescClaudeDeviceLimitMode := groupFields[46].Descriptor()
 	// group.DefaultClaudeDeviceLimitMode holds the default value on creation for the claude_device_limit_mode field.
 	group.DefaultClaudeDeviceLimitMode = groupDescClaudeDeviceLimitMode.Default.(string)
 	// group.ClaudeDeviceLimitModeValidator is a validator for the "claude_device_limit_mode" field. It is called by the builders before save.
 	group.ClaudeDeviceLimitModeValidator = groupDescClaudeDeviceLimitMode.Validators[0].(func(string) error)
 	// groupDescClaudeDeviceBaseLimit is the schema descriptor for claude_device_base_limit field.
-	groupDescClaudeDeviceBaseLimit := groupFields[57].Descriptor()
+	groupDescClaudeDeviceBaseLimit := groupFields[47].Descriptor()
 	// group.DefaultClaudeDeviceBaseLimit holds the default value on creation for the claude_device_base_limit field.
 	group.DefaultClaudeDeviceBaseLimit = groupDescClaudeDeviceBaseLimit.Default.(int)
 	// groupDescClaudeEntrypointPolicy is the schema descriptor for claude_entrypoint_policy field.
-	groupDescClaudeEntrypointPolicy := groupFields[58].Descriptor()
+	groupDescClaudeEntrypointPolicy := groupFields[48].Descriptor()
 	// group.DefaultClaudeEntrypointPolicy holds the default value on creation for the claude_entrypoint_policy field.
 	group.DefaultClaudeEntrypointPolicy = groupDescClaudeEntrypointPolicy.Default.(string)
 	// group.ClaudeEntrypointPolicyValidator is a validator for the "claude_entrypoint_policy" field. It is called by the builders before save.
 	group.ClaudeEntrypointPolicyValidator = groupDescClaudeEntrypointPolicy.Validators[0].(func(string) error)
 	// groupDescClaudeEntrypointAllowlist is the schema descriptor for claude_entrypoint_allowlist field.
-	groupDescClaudeEntrypointAllowlist := groupFields[59].Descriptor()
+	groupDescClaudeEntrypointAllowlist := groupFields[49].Descriptor()
 	// group.DefaultClaudeEntrypointAllowlist holds the default value on creation for the claude_entrypoint_allowlist field.
 	group.DefaultClaudeEntrypointAllowlist = groupDescClaudeEntrypointAllowlist.Default.([]string)
 	idempotencyrecordMixin := schema.IdempotencyRecord{}.Mixin()
@@ -1824,14 +1812,6 @@ func init() {
 	userDescTotpEnabled := userFields[17].Descriptor()
 	// user.DefaultTotpEnabled holds the default value on creation for the totp_enabled field.
 	user.DefaultTotpEnabled = userDescTotpEnabled.Default.(bool)
-	// userDescSoraStorageQuotaBytes is the schema descriptor for sora_storage_quota_bytes field.
-	userDescSoraStorageQuotaBytes := userFields[19].Descriptor()
-	// user.DefaultSoraStorageQuotaBytes holds the default value on creation for the sora_storage_quota_bytes field.
-	user.DefaultSoraStorageQuotaBytes = userDescSoraStorageQuotaBytes.Default.(int64)
-	// userDescSoraStorageUsedBytes is the schema descriptor for sora_storage_used_bytes field.
-	userDescSoraStorageUsedBytes := userFields[20].Descriptor()
-	// user.DefaultSoraStorageUsedBytes holds the default value on creation for the sora_storage_used_bytes field.
-	user.DefaultSoraStorageUsedBytes = userDescSoraStorageUsedBytes.Default.(int64)
 	userallowedgroupFields := schema.UserAllowedGroup{}.Fields()
 	_ = userallowedgroupFields
 	// userallowedgroupDescCreatedAt is the schema descriptor for created_at field.

@@ -13,7 +13,7 @@ type ErrorPassthroughRule struct {
 	ErrorCodes      []int     `json:"error_codes"`      // 匹配的错误码列表（OR关系）
 	Keywords        []string  `json:"keywords"`         // 匹配的关键词列表（OR关系）
 	MatchMode       string    `json:"match_mode"`       // "any"(任一条件) 或 "all"(所有条件)
-	Platforms       []string  `json:"platforms"`        // 适用平台列表
+	Platforms       []string  `json:"platforms"`        // 适用平台列表（保存时只接受 anthropic/openai；历史规则里的退役平台在匹配时被忽略）
 	PassthroughCode bool      `json:"passthrough_code"` // 是否透传原始状态码
 	ResponseCode    *int      `json:"response_code"`    // 自定义状态码（passthrough_code=false 时使用）
 	PassthroughBody bool      `json:"passthrough_body"` // 是否透传原始错误信息
@@ -29,19 +29,6 @@ const MatchModeAny = "any"
 
 // MatchModeAll 表示所有条件都必须匹配
 const MatchModeAll = "all"
-
-// 支持的平台常量
-const (
-	PlatformAnthropic   = "anthropic"
-	PlatformOpenAI      = "openai"
-	PlatformGemini      = "gemini"
-	PlatformAntigravity = "antigravity"
-)
-
-// AllPlatforms 返回所有支持的平台列表
-func AllPlatforms() []string {
-	return []string{PlatformAnthropic, PlatformOpenAI, PlatformGemini, PlatformAntigravity}
-}
 
 // Validate 验证规则配置的有效性
 func (r *ErrorPassthroughRule) Validate() error {
