@@ -20,6 +20,21 @@ type OAuthRefreshExecutor interface {
 
 const refreshLockTTL = 30 * time.Second
 
+// refreshLockReleaseTimeout bounds the refresh-lock release, which runs on a
+// context detached from the request.
+const refreshLockReleaseTimeout = 3 * time.Second
+
+// releaseRefreshLockDetached releases the refresh lock even when the request
+// context is already cancelled (client gone, deadline hit): otherwise the lock
+// would block other refreshes of this account until its TTL expires.
+func releaseRefreshLockDetached(ctx context.Context, cache OAuthTokenCache, cacheKey, token string) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshLockReleaseTimeout)
+	defer cancel()
+	if err := cache.ReleaseRefreshLock(releaseCtx, cacheKey, token); err != nil {
+		slog.Warn("oauth_refresh_lock_release_failed", "cache_key", cacheKey, "error", err)
+	}
+}
+
 // OAuthRefreshResult 统一刷新结果
 type OAuthRefreshResult struct {
 	Refreshed      bool           // 实际执行了刷新
@@ -87,7 +102,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 			return &OAuthRefreshResult{LockHeld: true}, nil
 		} else {
 			lockAcquired = true
-			defer func() { _ = api.tokenCache.ReleaseRefreshLock(ctx, cacheKey, lockToken) }()
+			defer releaseRefreshLockDetached(ctx, api.tokenCache, cacheKey, lockToken)
 		}
 	}
 
