@@ -54,7 +54,17 @@ func (s *GatewayRoutingSuite) TestListSchedulableByPlatforms_GeminiAndAntigravit
 			"access_token":  "test-token",
 			"refresh_token": "test-refresh",
 			"project_id":    "test-project",
+			"agy_v2":        true, // only marked antigravity rows are listed (PR-G1)
 		},
+	})
+	// An unmarked (historical) antigravity row is archived: never listed.
+	mustCreateAccount(s.T(), s.client, &service.Account{
+		Name:        "antigravity-legacy",
+		Platform:    service.PlatformAntigravity,
+		Type:        service.AccountTypeOAuth,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"access_token": "old"},
 	})
 
 	// 创建不应被选中的 anthropic 账户
@@ -107,12 +117,14 @@ func (s *GatewayRoutingSuite) TestListSchedulableByGroupIDAndPlatforms_WithGroup
 	boundAcc := mustCreateAccount(s.T(), s.client, &service.Account{
 		Name:        "bound-antigravity",
 		Platform:    service.PlatformAntigravity,
+		Credentials: map[string]any{"agy_v2": true},
 		Status:      service.StatusActive,
 		Schedulable: true,
 	})
 	unboundAcc := mustCreateAccount(s.T(), s.client, &service.Account{
 		Name:        "unbound-antigravity",
 		Platform:    service.PlatformAntigravity,
+		Credentials: map[string]any{"agy_v2": true},
 		Status:      service.StatusActive,
 		Schedulable: true,
 	})
@@ -149,6 +161,7 @@ func (s *GatewayRoutingSuite) TestListSchedulableByPlatform_Antigravity() {
 	antigravity := mustCreateAccount(s.T(), s.client, &service.Account{
 		Name:        "antigravity-1",
 		Platform:    service.PlatformAntigravity,
+		Credentials: map[string]any{"agy_v2": true},
 		Status:      service.StatusActive,
 		Schedulable: true,
 	})
@@ -168,15 +181,17 @@ func (s *GatewayRoutingSuite) TestSchedulableFilter_ExcludesInactive() {
 	activeAcc := mustCreateAccount(s.T(), s.client, &service.Account{
 		Name:        "active-antigravity",
 		Platform:    service.PlatformAntigravity,
+		Credentials: map[string]any{"agy_v2": true},
 		Status:      service.StatusActive,
 		Schedulable: true,
 	})
 
 	// 创建不可调度账户（需要先创建再更新，因为 fixture 默认设置 Schedulable=true）
 	inactiveAcc := mustCreateAccount(s.T(), s.client, &service.Account{
-		Name:     "inactive-antigravity",
-		Platform: service.PlatformAntigravity,
-		Status:   service.StatusActive,
+		Name:        "inactive-antigravity",
+		Platform:    service.PlatformAntigravity,
+		Credentials: map[string]any{"agy_v2": true},
+		Status:      service.StatusActive,
 	})
 	s.Require().NoError(s.client.Account.UpdateOneID(inactiveAcc.ID).SetSchedulable(false).Exec(s.ctx))
 
@@ -184,6 +199,7 @@ func (s *GatewayRoutingSuite) TestSchedulableFilter_ExcludesInactive() {
 	mustCreateAccount(s.T(), s.client, &service.Account{
 		Name:        "error-antigravity",
 		Platform:    service.PlatformAntigravity,
+		Credentials: map[string]any{"agy_v2": true},
 		Status:      service.StatusError,
 		Schedulable: true,
 	})
