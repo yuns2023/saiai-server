@@ -6061,7 +6061,11 @@ export default {
         keyCopied: '密钥已复制到剪贴板',
         keyWarning: '此密钥仅显示一次，请立即复制保存。',
         securityWarning: '警告：此密钥拥有完整的管理员权限，请妥善保管。',
-        usage: '使用方法：在请求头中添加 x-api-key: <your-admin-api-key>'
+        usage: '使用方法：在请求头中添加 x-api-key: <your-admin-api-key>',
+        statusUnknown: '没能读取管理员 API Key 的状态，不知道当前是否已有密钥。为避免误替换正在使用的密钥，这里不提供创建/重新生成，请先重试读取。',
+        outcomeUnknown: '刚才的操作没有收到明确结果，服务器上可能已经生成或删除了密钥（旧密钥可能已失效）。请重新读取状态后再决定下一步。',
+        retry: '重新读取状态',
+        alreadyExists: '服务器上已经有管理员 API Key，没有创建新的；已重新读取状态。'
       },
       overloadCooldown: {
         title: '529 过载冷却',
@@ -6071,7 +6075,8 @@ export default {
         cooldownMinutes: '冷却时长（分钟）',
         cooldownMinutesHint: '账号暂停调度的持续时间（1-120 分钟）',
         saved: '过载冷却设置保存成功',
-        saveFailed: '保存过载冷却设置失败'
+        saveFailed: '保存过载冷却设置失败',
+        saveUnknown: '保存结果未知：服务器可能已经保存了这次修改。请重新加载查看实际配置（未保存的修改会被替换）。'
       },
       streamTimeout: {
         title: '流超时处理',
@@ -6127,6 +6132,9 @@ export default {
       saveSettings: '保存设置',
       saving: '保存中...',
       notLoadedNoSave: '设置没有读取成功，为避免用默认值覆盖已保存的配置，暂时不能保存。',
+      saveUnknown: '保存结果未知：请求没有收到明确的成功或失败（网络中断、超时或服务器错误），服务器可能已经保存了部分或全部修改。为避免用旧表单覆盖，暂时不能再保存，请重新加载。',
+      reloadDiscardsEdits: '重新加载会用服务器上的实际配置替换当前页面上未保存的修改，确定继续？',
+      missingFields: '以下字段未获得有效应答，当前显示值可能与服务器实际配置不一致，暂时不能保存：{fields}',
       reload: '重新读取',
       settingsSaved: '设置保存成功',
       smtpConnectionSuccess: 'SMTP 连接成功',

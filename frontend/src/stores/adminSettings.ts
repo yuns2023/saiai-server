@@ -67,10 +67,38 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
     }
   }
 
+  let inFlight: Promise<void> | null = null
+  let queuedForce: Promise<void> | null = null
+
+  /**
+   * Loads the cached admin settings. A plain call never duplicates a running request; a forced call (after a
+   * settings write) waits for a running request and then fetches once more, so it never returns stale values
+   * (queued forced calls share that one extra request).
+   */
   async function fetch(force = false): Promise<void> {
     if (loaded.value && !force) return
-    if (loading.value) return
+    if (inFlight) {
+      if (!force) return
+      if (!queuedForce) {
+        queuedForce = inFlight.then(() => {
+          queuedForce = null
+          return startFetch()
+        })
+      }
+      return queuedForce
+    }
+    return startFetch()
+  }
 
+  function startFetch(): Promise<void> {
+    const request = load().finally(() => {
+      if (inFlight === request) inFlight = null
+    })
+    inFlight = request
+    return request
+  }
+
+  async function load(): Promise<void> {
     loading.value = true
     const cryptoPay = fetchCryptoPayConfigured()
     try {

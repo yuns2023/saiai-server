@@ -124,17 +124,12 @@ func NewSettingHandler(settingService *service.SettingService, emailService *ser
 	}
 }
 
-// GetSettings 获取所有系统设置
-// GET /api/v1/admin/settings
-func (h *SettingHandler) GetSettings(c *gin.Context) {
-	settings, err := h.settingService.GetAllSettings(c.Request.Context())
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
+// systemSettingsDTO is the one admin settings payload GET and PUT both return, so the two cannot drift
+// (the PUT copy once lacked maintenance_mode_enabled/maintenance_message: the page then showed maintenance
+// as off after every save and the next save turned it off).
+func (h *SettingHandler) systemSettingsDTO(ctx context.Context, settings *service.SystemSettings) dto.SystemSettings {
 	// Check if ops monitoring is enabled (respects config.ops.enabled)
-	opsEnabled := h.opsService != nil && h.opsService.IsMonitoringEnabled(c.Request.Context())
+	opsEnabled := h.opsService != nil && h.opsService.IsMonitoringEnabled(ctx)
 	defaultSubscriptions := make([]dto.DefaultSubscriptionSetting, 0, len(settings.DefaultSubscriptions))
 	for _, sub := range settings.DefaultSubscriptions {
 		defaultSubscriptions = append(defaultSubscriptions, dto.DefaultSubscriptionSetting{
@@ -143,7 +138,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		})
 	}
 
-	response.Success(c, dto.SystemSettings{
+	return dto.SystemSettings{
 		RegistrationEnabled:                  settings.RegistrationEnabled,
 		EmailVerifyEnabled:                   settings.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:     settings.RegistrationEmailSuffixWhitelist,
@@ -225,7 +220,19 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		KeyResaleEnabled:                     settings.KeyResaleEnabled,
 		AnalyticsGAMeasurementID:             settings.AnalyticsGAMeasurementID,
 		AnalyticsCFBeaconToken:               settings.AnalyticsCFBeaconToken,
-	})
+	}
+}
+
+// GetSettings 获取所有系统设置
+// GET /api/v1/admin/settings
+func (h *SettingHandler) GetSettings(c *gin.Context) {
+	settings, err := h.settingService.GetAllSettings(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, h.systemSettingsDTO(c.Request.Context(), settings))
 }
 
 // MaxInvitationCodeHintRunes caps the public "how to get an invitation code" text.
@@ -963,95 +970,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	updatedDefaultSubscriptions := make([]dto.DefaultSubscriptionSetting, 0, len(updatedSettings.DefaultSubscriptions))
-	for _, sub := range updatedSettings.DefaultSubscriptions {
-		updatedDefaultSubscriptions = append(updatedDefaultSubscriptions, dto.DefaultSubscriptionSetting{
-			GroupID:      sub.GroupID,
-			ValidityDays: sub.ValidityDays,
-		})
-	}
-
-	response.Success(c, dto.SystemSettings{
-		RegistrationEnabled:                  updatedSettings.RegistrationEnabled,
-		EmailVerifyEnabled:                   updatedSettings.EmailVerifyEnabled,
-		RegistrationEmailSuffixWhitelist:     updatedSettings.RegistrationEmailSuffixWhitelist,
-		PromoCodeEnabled:                     updatedSettings.PromoCodeEnabled,
-		PasswordResetEnabled:                 updatedSettings.PasswordResetEnabled,
-		FrontendURL:                          updatedSettings.FrontendURL,
-		InvitationCodeEnabled:                updatedSettings.InvitationCodeEnabled,
-		InvitationCodeHint:                   updatedSettings.InvitationCodeHint,
-		UserInviteEnabled:                    updatedSettings.UserInviteEnabled,
-		UserInviteMaxUnused:                  updatedSettings.UserInviteMaxUnused,
-		UserInviteMaxTotal:                   updatedSettings.UserInviteMaxTotal,
-		UserInviteMaxPerWeek:                 updatedSettings.UserInviteMaxPerWeek,
-		RedeemPurchaseSettings:               dto.RedeemPurchaseSettingsFromService(updatedSettings),
-		HostedSelfOnboardSettings:            dto.HostedSelfOnboardSettingsFromService(updatedSettings),
-		MarketSettings:                       dto.MarketSettingsFromService(updatedSettings),
-		InviteRewardSettings:                 dto.InviteRewardSettingsFromService(updatedSettings),
-		TotpEnabled:                          updatedSettings.TotpEnabled,
-		TotpEncryptionKeyConfigured:          h.settingService.IsTotpEncryptionKeyConfigured(),
-		SMTPHost:                             updatedSettings.SMTPHost,
-		SMTPPort:                             updatedSettings.SMTPPort,
-		SMTPUsername:                         updatedSettings.SMTPUsername,
-		SMTPPasswordConfigured:               updatedSettings.SMTPPasswordConfigured,
-		SMTPFrom:                             updatedSettings.SMTPFrom,
-		SMTPFromName:                         updatedSettings.SMTPFromName,
-		SMTPUseTLS:                           updatedSettings.SMTPUseTLS,
-		TurnstileEnabled:                     updatedSettings.TurnstileEnabled,
-		TurnstileSiteKey:                     updatedSettings.TurnstileSiteKey,
-		TurnstileSecretKeyConfigured:         updatedSettings.TurnstileSecretKeyConfigured,
-		LinuxDoConnectEnabled:                updatedSettings.LinuxDoConnectEnabled,
-		LinuxDoConnectClientID:               updatedSettings.LinuxDoConnectClientID,
-		LinuxDoConnectClientSecretConfigured: updatedSettings.LinuxDoConnectClientSecretConfigured,
-		LinuxDoConnectRedirectURL:            updatedSettings.LinuxDoConnectRedirectURL,
-		GoogleOAuthEnabled:                   updatedSettings.GoogleOAuthEnabled,
-		GoogleOAuthClientID:                  updatedSettings.GoogleOAuthClientID,
-		GoogleOAuthClientSecretConfigured:    updatedSettings.GoogleOAuthClientSecretConfigured,
-		GoogleOAuthRedirectURL:               h.socialOAuthRedirectURL(updatedSettings, service.SocialOAuthProviderGoogle),
-		GitHubOAuthEnabled:                   updatedSettings.GitHubOAuthEnabled,
-		GitHubOAuthClientID:                  updatedSettings.GitHubOAuthClientID,
-		GitHubOAuthClientSecretConfigured:    updatedSettings.GitHubOAuthClientSecretConfigured,
-		GitHubOAuthRedirectURL:               h.socialOAuthRedirectURL(updatedSettings, service.SocialOAuthProviderGitHub),
-		SiteName:                             updatedSettings.SiteName,
-		SiteLogo:                             updatedSettings.SiteLogo,
-		SiteSubtitle:                         updatedSettings.SiteSubtitle,
-		APIBaseURL:                           updatedSettings.APIBaseURL,
-		APIEndpoints:                         toAPIEndpointDTOs(updatedSettings.APIEndpoints),
-		ContactInfo:                          updatedSettings.ContactInfo,
-		DocURL:                               updatedSettings.DocURL,
-		HomeContent:                          updatedSettings.HomeContent,
-		HideCcsImportButton:                  updatedSettings.HideCcsImportButton,
-		PurchaseSubscriptionEnabled:          updatedSettings.PurchaseSubscriptionEnabled,
-		PurchaseSubscriptionURL:              updatedSettings.PurchaseSubscriptionURL,
-		CustomMenuItems:                      dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
-		DefaultConcurrency:                   updatedSettings.DefaultConcurrency,
-		DefaultBalance:                       updatedSettings.DefaultBalance,
-		DefaultSubscriptions:                 updatedDefaultSubscriptions,
-		PricingModelAliases:                  updatedSettings.PricingModelAliases,
-		EnableModelFallback:                  updatedSettings.EnableModelFallback,
-		FallbackModelAnthropic:               updatedSettings.FallbackModelAnthropic,
-		FallbackModelOpenAI:                  updatedSettings.FallbackModelOpenAI,
-		OpsMonitoringEnabled:                 updatedSettings.OpsMonitoringEnabled,
-		OpsRealtimeMonitoringEnabled:         updatedSettings.OpsRealtimeMonitoringEnabled,
-		OpsQueryModeDefault:                  updatedSettings.OpsQueryModeDefault,
-		OpsMetricsIntervalSeconds:            updatedSettings.OpsMetricsIntervalSeconds,
-		MinClaudeCodeVersion:                 updatedSettings.MinClaudeCodeVersion,
-		MaxClaudeCodeVersion:                 updatedSettings.MaxClaudeCodeVersion,
-		CodexVersionGateEnabled:              updatedSettings.CodexVersionGateEnabled,
-		CodexMinVersion:                      updatedSettings.CodexMinVersion,
-		CodexMaxVersion:                      updatedSettings.CodexMaxVersion,
-		AllowUngroupedKeyScheduling:          updatedSettings.AllowUngroupedKeyScheduling,
-		BackendModeEnabled:                   updatedSettings.BackendModeEnabled,
-		ClientBrandName:                      updatedSettings.ClientBrandName,
-		ClientSetupCommand:                   updatedSettings.ClientSetupCommand,
-		AITPInstallCodeEnabled:               updatedSettings.AITPInstallCodeEnabled,
-		StatusPageEnabled:                    updatedSettings.StatusPageEnabled,
-		StatusAvailabilityEnabled:            updatedSettings.StatusAvailabilityEnabled,
-		CommunityURL:                         updatedSettings.CommunityURL,
-		KeyResaleEnabled:                     updatedSettings.KeyResaleEnabled,
-		AnalyticsGAMeasurementID:             updatedSettings.AnalyticsGAMeasurementID,
-		AnalyticsCFBeaconToken:               updatedSettings.AnalyticsCFBeaconToken,
-	})
+	response.Success(c, h.systemSettingsDTO(c.Request.Context(), updatedSettings))
 }
 
 func (h *SettingHandler) auditSettingsUpdate(c *gin.Context, before *service.SystemSettings, after *service.SystemSettings, req UpdateSettingsRequest) {
@@ -1490,6 +1409,20 @@ func (h *SettingHandler) RegenerateAdminAPIKey(c *gin.Context) {
 	})
 }
 
+// CreateAdminAPIKey 首次生成管理员 API Key：已有 key 时返回 409（替换现有 key 只能走 regenerate）。
+// POST /api/v1/admin/settings/admin-api-key
+func (h *SettingHandler) CreateAdminAPIKey(c *gin.Context) {
+	key, err := h.settingService.CreateAdminAPIKey(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, gin.H{
+		"key": key, // 完整 key 只在生成时返回一次
+	})
+}
+
 // DeleteAdminAPIKey 删除管理员 API Key
 // DELETE /api/v1/admin/settings/admin-api-key
 func (h *SettingHandler) DeleteAdminAPIKey(c *gin.Context) {
@@ -1536,8 +1469,9 @@ func (h *SettingHandler) UpdateOverloadCooldownSettings(c *gin.Context) {
 		CooldownMinutes: req.CooldownMinutes,
 	}
 
+	// Typed validation errors answer 400; a failed store answers 5xx (the write outcome is unknown).
 	if err := h.settingService.SetOverloadCooldownSettings(c.Request.Context(), settings); err != nil {
-		response.BadRequest(c, err.Error())
+		response.ErrorFrom(c, err)
 		return
 	}
 
@@ -1597,8 +1531,9 @@ func (h *SettingHandler) UpdateStreamTimeoutSettings(c *gin.Context) {
 		ThresholdWindowMinutes: req.ThresholdWindowMinutes,
 	}
 
+	// Typed validation errors answer 400; a failed store answers 5xx (the write outcome is unknown).
 	if err := h.settingService.SetStreamTimeoutSettings(c.Request.Context(), settings); err != nil {
-		response.BadRequest(c, err.Error())
+		response.ErrorFrom(c, err)
 		return
 	}
 

@@ -1278,21 +1278,66 @@ func (s *SettingService) GetTurnstileSecretKey(ctx context.Context) string {
 	return value
 }
 
-// GenerateAdminAPIKey 生成新的管理员 API Key
-func (s *SettingService) GenerateAdminAPIKey(ctx context.Context) (string, error) {
+// ErrAdminAPIKeyExists: "create" refuses to replace a key that is already stored (only "regenerate" replaces it).
+var ErrAdminAPIKeyExists = infraerrors.Conflict("ADMIN_API_KEY_EXISTS", "an admin API key already exists; regenerate it instead")
+
+func newAdminAPIKey() (string, error) {
 	// 生成 32 字节随机数 = 64 位十六进制字符
 	bytes := make([]byte, 32)
 	if _, err := rand.Read(bytes); err != nil {
 		return "", fmt.Errorf("generate random bytes: %w", err)
 	}
+	return AdminAPIKeyPrefix + hex.EncodeToString(bytes), nil
+}
 
-	key := AdminAPIKeyPrefix + hex.EncodeToString(bytes)
+// GenerateAdminAPIKey 生成新的管理员 API Key（替换已有的 key）
+func (s *SettingService) GenerateAdminAPIKey(ctx context.Context) (string, error) {
+	key, err := newAdminAPIKey()
+	if err != nil {
+		return "", err
+	}
 
 	// 存储到 settings 表
 	if err := s.settingRepo.Set(ctx, SettingKeyAdminAPIKey, key); err != nil {
 		return "", fmt.Errorf("save admin api key: %w", err)
 	}
 
+	return key, nil
+}
+
+// CreateAdminAPIKey stores a new admin API key only when none is stored (an empty value counts as none);
+// otherwise ErrAdminAPIKeyExists, so a page that could not read the status never replaces a working key.
+// With the database repository the check and the write happen under one row lock.
+func (s *SettingService) CreateAdminAPIKey(ctx context.Context) (string, error) {
+	key, err := newAdminAPIKey()
+	if err != nil {
+		return "", err
+	}
+	if updater, ok := s.settingRepo.(SettingValueUpdater); ok {
+		err := updater.UpdateSettingValue(ctx, SettingKeyAdminAPIKey, func(current string) (string, error) {
+			if current != "" {
+				return "", ErrAdminAPIKeyExists
+			}
+			return key, nil
+		})
+		if err != nil {
+			if errors.Is(err, ErrAdminAPIKeyExists) {
+				return "", err
+			}
+			return "", fmt.Errorf("save admin api key: %w", err)
+		}
+		return key, nil
+	}
+	current, err := s.settingRepo.GetValue(ctx, SettingKeyAdminAPIKey)
+	if err != nil && !errors.Is(err, ErrSettingNotFound) {
+		return "", fmt.Errorf("read admin api key: %w", err)
+	}
+	if err == nil && current != "" {
+		return "", ErrAdminAPIKeyExists
+	}
+	if err := s.settingRepo.Set(ctx, SettingKeyAdminAPIKey, key); err != nil {
+		return "", fmt.Errorf("save admin api key: %w", err)
+	}
 	return key, nil
 }
 
@@ -1502,7 +1547,8 @@ func (s *SettingService) SetOverloadCooldownSettings(ctx context.Context, settin
 	// 禁用时修正为合法值即可，不拒绝请求
 	if settings.CooldownMinutes < 1 || settings.CooldownMinutes > 120 {
 		if settings.Enabled {
-			return fmt.Errorf("cooldown_minutes must be between 1-120")
+			// A typed 400: nothing was written. Marshal/store failures below stay plain errors (5xx: outcome unknown).
+			return infraerrors.BadRequest("INVALID_OVERLOAD_COOLDOWN", "cooldown_minutes must be between 1-120")
 		}
 		settings.CooldownMinutes = 10 // 禁用状态下归一化为默认值
 	}
@@ -1816,21 +1862,22 @@ func (s *SettingService) SetStreamTimeoutSettings(ctx context.Context, settings 
 	}
 
 	// 验证配置值
+	// Validation failures are typed 400s (nothing written); marshal/store failures below stay plain errors (5xx).
 	if settings.TempUnschedMinutes < 1 || settings.TempUnschedMinutes > 60 {
-		return fmt.Errorf("temp_unsched_minutes must be between 1-60")
+		return infraerrors.BadRequest("INVALID_STREAM_TIMEOUT", "temp_unsched_minutes must be between 1-60")
 	}
 	if settings.ThresholdCount < 1 || settings.ThresholdCount > 10 {
-		return fmt.Errorf("threshold_count must be between 1-10")
+		return infraerrors.BadRequest("INVALID_STREAM_TIMEOUT", "threshold_count must be between 1-10")
 	}
 	if settings.ThresholdWindowMinutes < 1 || settings.ThresholdWindowMinutes > 60 {
-		return fmt.Errorf("threshold_window_minutes must be between 1-60")
+		return infraerrors.BadRequest("INVALID_STREAM_TIMEOUT", "threshold_window_minutes must be between 1-60")
 	}
 
 	switch settings.Action {
 	case StreamTimeoutActionTempUnsched, StreamTimeoutActionError, StreamTimeoutActionNone:
 		// valid
 	default:
-		return fmt.Errorf("invalid action: %s", settings.Action)
+		return infraerrors.BadRequest("INVALID_STREAM_TIMEOUT", fmt.Sprintf("invalid action: %s", settings.Action))
 	}
 
 	data, err := json.Marshal(settings)
