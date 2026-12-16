@@ -202,9 +202,10 @@ func TestRetiredPlatformColumnsDualSchema(t *testing.T) {
 
 	before := exerciseSupportedRepositoryPaths(t, db, "before149")
 
-	// Rows written by this binary on the old schema get the column defaults,
-	// so an older replica reading them in a mixed-version window sees the
-	// same values it would have written itself.
+	// Rows written by this binary on the old schema get the column defaults
+	// (NOT NULL columns are filled, nullable prices stay NULL), so an older
+	// replica can still read them safely in a mixed-version window. (An older
+	// replica writes these columns from its own input, which may differ.)
 	var mcp bool
 	var scopes string
 	var groupQuota int64
