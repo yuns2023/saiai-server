@@ -247,9 +247,10 @@ func (s *BillingService) initFallbackPricing() {
 	// Claude 4.6 Opus (与4.5同价)
 	s.fallbackPrices["claude-opus-4.6"] = s.fallbackPrices["claude-opus-4.5"]
 
-	// Gemini 3.1 Pro. Kept after the Gemini platform was retired: Anthropic /
-	// OpenAI API-key accounts forward any model name (no model whitelist), so a
-	// relay serving gemini-* can still be billed through this fallback.
+	// Gemini 3.1 Pro. Kept after the Gemini platform was retired: API-key
+	// relays on supported platforms may still serve Gemini model IDs when
+	// permitted by their model policies (group/account model rules,
+	// model_mapping).
 	s.fallbackPrices["gemini-3.1-pro"] = &ModelPricing{
 		InputPricePerToken:         2e-6,   // $2 per MTok
 		OutputPricePerToken:        12e-6,  // $12 per MTok
