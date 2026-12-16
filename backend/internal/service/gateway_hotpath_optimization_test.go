@@ -568,6 +568,16 @@ func TestGetAvailableModels_ErrorAndGlobalListBranches(t *testing.T) {
 					},
 				},
 			},
+			{
+				// Historical antigravity row (no agy_v2 marker) with an old mapping.
+				ID:       3,
+				Platform: PlatformAntigravity,
+				Credentials: map[string]any{
+					"model_mapping": map[string]any{
+						"claude-sonnet-4-5": "gemini-3-pro-high",
+					},
+				},
+			},
 		},
 	}
 	svcOK := &GatewayService{
@@ -575,8 +585,10 @@ func TestGetAvailableModels_ErrorAndGlobalListBranches(t *testing.T) {
 		modelsListCache:    gocache.New(time.Minute, time.Minute),
 		modelsListCacheTTL: time.Minute,
 	}
+	// Retired-platform rows (gemini, unmarked antigravity) never feed /models:
+	// the empty platform used to aggregate every row returned (PR-G1 review B3).
 	models := svcOK.GetAvailableModels(context.Background(), nil, "")
-	require.Equal(t, []string{"claude-3-5-sonnet", "gemini-2.5-pro"}, models)
+	require.Equal(t, []string{"claude-3-5-sonnet"}, models)
 	require.Equal(t, int64(1), okRepo.listAllCalls.Load())
 }
 

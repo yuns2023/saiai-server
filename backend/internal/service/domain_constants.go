@@ -1,10 +1,21 @@
 package service
 
-import "github.com/Wei-Shaw/sub2api/internal/domain"
+import (
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+)
 
 var ErrPlatformRetired = domain.ErrPlatformRetired
 var ErrPlatformUnsupported = domain.ErrPlatformUnsupported
-var ErrGroupPlatformChangeToAntigravity = domain.ErrGroupPlatformChangeToAntigravity
+var ErrAntigravityGroupPlatformChange = domain.ErrAntigravityGroupPlatformChange
+
+// ErrGroupPlatformNotUserVisible refuses binding keys/users to a group whose
+// platform is hidden from users (antigravity while its user-visible switch is
+// off), on admin paths too.
+var ErrGroupPlatformNotUserVisible = infraerrors.BadRequest(
+	"GROUP_PLATFORM_NOT_AVAILABLE",
+	"this group's platform is not available to users",
+)
 
 // AntigravityAccountMarkerKey is the credentials key of accounts created by the
 // new Antigravity OAuth flow (see domain.AntigravityAccountMarkerKey).

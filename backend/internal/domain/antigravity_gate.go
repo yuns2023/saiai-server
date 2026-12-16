@@ -6,11 +6,12 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-// ErrGroupPlatformChangeToAntigravity refuses moving an existing group onto
-// antigravity: its keys would silently change platform. Create a new group.
-var ErrGroupPlatformChangeToAntigravity = infraerrors.BadRequest(
+// ErrAntigravityGroupPlatformChange refuses changing the platform of a group
+// from or to antigravity: its keys would silently change platform. Create a
+// new group instead.
+var ErrAntigravityGroupPlatformChange = infraerrors.BadRequest(
 	"GROUP_PLATFORM_CHANGE_NOT_ALLOWED",
-	"an existing group cannot be moved to the antigravity platform; create a new group instead",
+	"a group cannot be moved to or from the antigravity platform; create a new group instead",
 )
 
 // Antigravity is being re-introduced behind runtime switches (PR-G1). Every

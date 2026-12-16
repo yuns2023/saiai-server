@@ -40,4 +40,14 @@ describe('loadAntigravityPlatformSwitch', () => {
     expect(await loadAntigravityPlatformSwitch()).toBe(false)
     expect(antigravityPlatformEnabled.value).toBe(false)
   })
+
+  it('clears a stale true as soon as a load starts', async () => {
+    antigravityPlatformEnabled.value = true
+    let resolve: (v: unknown) => void = () => {}
+    client.get.mockReturnValue(new Promise((r) => { resolve = r }))
+    const pending = loadAntigravityPlatformSwitch()
+    expect(antigravityPlatformEnabled.value).toBe(false)
+    resolve({ data: { stored: on, effective: on } })
+    expect(await pending).toBe(true)
+  })
 })

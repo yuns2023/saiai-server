@@ -14,15 +14,18 @@ import (
 // Last line of defense behind the service-layer checks: only supported
 // platforms (anthropic, openai) can be newly written to accounts or groups.
 // The one exception is a new antigravity group while the
-// antigravity_platform_enabled settings row says exactly "true" (read here,
-// in the writing transaction, not from the process cache). Antigravity
-// accounts stay refused (the OAuth flow of PR-G2 will add its own path).
+// antigravity_platform_enabled settings row says exactly "true". The row is
+// read from the database right before the insert (no process cache); it is
+// not locked, so a switch turned off between that read and the insert does
+// not stop the insert. Accepted: single-admin site, and the admin turning
+// the switch off is the same person creating groups. Antigravity accounts
+// stay refused (the OAuth flow of PR-G2 will add its own path).
 //
 // Create rejects every other platform. Update accepts an unsupported platform
 // only when it equals the platform already stored on the row (soft-deleted
 // rows included), so unrelated fields of a legacy row can still be saved but
-// no row can be moved onto an unsupported platform (antigravity included,
-// whatever the switch says).
+// no row can be moved onto an unsupported platform. No group is moved to or
+// from antigravity, whatever the switch says.
 
 func guardPlatformCreate(platform string) error {
 	return service.ValidateSupportedPlatform(platform)
@@ -61,16 +64,22 @@ func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id in
 }
 
 func guardGroupPlatformUpdate(ctx context.Context, client *dbent.Client, id int64, platform string) error {
-	if service.IsSupportedPlatform(platform) {
-		return nil
-	}
-	unchanged, err := client.Group.Query().
-		Where(dbgroup.IDEQ(id), dbgroup.PlatformEQ(platform)).
-		Exist(mixins.SkipSoftDelete(ctx))
+	stored, err := client.Group.Query().
+		Where(dbgroup.IDEQ(id)).
+		Select(dbgroup.FieldPlatform).
+		Strings(mixins.SkipSoftDelete(ctx))
 	if err != nil {
 		return err
 	}
-	if unchanged {
+	if len(stored) == 1 {
+		if stored[0] == platform {
+			return nil
+		}
+		if stored[0] == service.PlatformAntigravity || platform == service.PlatformAntigravity {
+			return service.ErrAntigravityGroupPlatformChange
+		}
+	}
+	if service.IsSupportedPlatform(platform) {
 		return nil
 	}
 	return service.ValidateSupportedPlatform(platform)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
 )
 
@@ -113,8 +114,16 @@ func TestAntigravityGroupWritesFollowPlatformSwitch(t *testing.T) {
 	repo.getByID = &Group{ID: 8, Name: "claude", Platform: PlatformAnthropic, Status: StatusActive}
 	repo.updated = nil
 	_, err = svc.UpdateGroup(context.Background(), 8, &UpdateGroupInput{Platform: PlatformAntigravity})
-	require.ErrorIs(t, err, ErrGroupPlatformChangeToAntigravity)
+	require.ErrorIs(t, err, ErrAntigravityGroupPlatformChange)
 	require.Nil(t, repo.updated)
+
+	// ...and an antigravity group is never moved to another platform.
+	for _, target := range []string{PlatformAnthropic, PlatformOpenAI} {
+		repo.getByID = &Group{ID: 7, Name: "agy", Platform: PlatformAntigravity, Status: StatusActive}
+		_, err = svc.UpdateGroup(context.Background(), 7, &UpdateGroupInput{Platform: target})
+		require.ErrorIs(t, err, ErrAntigravityGroupPlatformChange, target)
+		require.Nil(t, repo.updated)
+	}
 
 	// Switch off again: the stored antigravity group is read-only, as before.
 	domain.SetAntigravitySwitches(AntigravitySwitches{})
@@ -300,9 +309,11 @@ type switchSettingRepo struct {
 	values map[string]string
 	getErr error
 	setErr error
+	reads  int
 }
 
 func (r *switchSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	r.reads++
 	if r.getErr != nil {
 		return nil, r.getErr
 	}
@@ -343,8 +354,10 @@ func TestAntigravitySwitchServiceParsesStrictlyAndFailsClosed(t *testing.T) {
 
 	repo.getErr = nil
 	on := true
+	repo.reads = 0
 	got, err := svc.Update(context.Background(), AntigravitySwitchesUpdate{SchedulingEnabled: &on})
 	require.NoError(t, err)
+	require.Equal(t, 1, repo.reads, "Update returns the state its refresh read")
 	require.Equal(t, AntigravitySwitches{PlatformEnabled: true, SchedulingEnabled: true}, got)
 	require.Equal(t, "true", repo.values[SettingKeyAntigravitySchedulingEnabled])
 	require.Equal(t, "TRUE", repo.values[SettingKeyAntigravityUserVisibleEnabled], "absent fields are not written")
@@ -354,6 +367,12 @@ func TestAntigravitySwitchServiceParsesStrictlyAndFailsClosed(t *testing.T) {
 	_, err = svc.Update(context.Background(), AntigravitySwitchesUpdate{PlatformEnabled: &off})
 	require.NoError(t, err)
 	require.Equal(t, AntigravitySwitches{}, domain.CurrentAntigravitySwitches(), "platform off turns every dependent switch off")
+
+	// Write failed / reload failed are told apart.
+	repo.setErr = errors.New("write")
+	_, err = svc.Update(context.Background(), AntigravitySwitchesUpdate{PlatformEnabled: &on})
+	require.ErrorIs(t, err, ErrAntigravitySwitchWriteFailed)
+	repo.setErr = nil
 
 	// Missing rows (fresh install) are off.
 	empty := NewAntigravitySwitchService(&switchSettingRepo{values: map[string]string{}}, time.Hour)
@@ -369,4 +388,70 @@ func TestAntigravitySwitchServiceStartStop(t *testing.T) {
 	require.True(t, domain.AntigravityPlatformEnabled(), "Start loads synchronously")
 	svc.Stop()
 	svc.Stop()
+}
+
+// --- hosted (owner-facing) account lists -------------------------------------------
+
+// An antigravity group is invisible on both hosted endpoints unless the
+// user-visible switch is on; a direct group-id query gets the same
+// ErrGroupNotFound as any hidden group, before any account query.
+func TestAntigravityHostedGroupHiddenOnBothEndpoints(t *testing.T) {
+	user := &User{ID: 1, Status: StatusActive, AllowedGroups: []int64{10}}
+	agy := Group{ID: 10, Name: "agy", Platform: PlatformAntigravity, Status: StatusActive, IsExclusive: true, ShowAccountQuota: true}
+	accounts := &hostedAccountsStub{rows: []Account{{ID: 2, Platform: PlatformAnthropic, Status: StatusActive}}}
+	svc := NewHostedAccountService(&hostedUsersStub{user: user}, &hostedGroupsStub{group: &agy, groups: []Group{agy}}, accounts, nil)
+	params := pagination.PaginationParams{Page: 1, PageSize: 20}
+
+	for _, sw := range []AntigravitySwitches{{}, {PlatformEnabled: true, SchedulingEnabled: true, GatewayEnabled: true}, {UserVisibleEnabled: true}} {
+		setAntigravitySwitchesForTest(t, sw)
+		groups, err := svc.ListGroups(context.Background(), 1)
+		require.NoError(t, err)
+		require.Empty(t, groups, "%+v", sw)
+		accounts.groupID = 0
+		_, _, err = svc.ListAccounts(context.Background(), 1, 10, params)
+		require.ErrorIs(t, err, ErrGroupNotFound, "%+v", sw)
+		require.Zero(t, accounts.groupID, "no account query for a hidden group")
+	}
+	setAntigravitySwitchesForTest(t, AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+	groups, err := svc.ListGroups(context.Background(), 1)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	_, _, err = svc.ListAccounts(context.Background(), 1, 10, params)
+	require.NoError(t, err)
+	require.Equal(t, int64(10), accounts.groupID)
+}
+
+// Without the dedicated (antigravity-excluding) list the hosted list fails
+// closed instead of falling back to the admin list.
+func TestHostedAccountListFailsClosedWithoutDedicatedLister(t *testing.T) {
+	user := &User{ID: 1, Status: StatusActive, AllowedGroups: []int64{10}}
+	group := &Group{ID: 10, Platform: PlatformAnthropic, Status: StatusActive, IsExclusive: true, ShowAccountQuota: true}
+	svc := NewHostedAccountService(&hostedUsersStub{user: user}, &hostedGroupsStub{group: group}, &mockAccountRepoBasic{}, nil)
+	_, _, err := svc.ListAccounts(context.Background(), 1, 10, pagination.PaginationParams{Page: 1, PageSize: 20})
+	require.ErrorIs(t, err, errHostedAccountListerMissing)
+}
+
+// --- admin binding paths ---------------------------------------------------------------
+
+// Admin key re-binding and bulk group replacement refuse an antigravity target
+// unless the user-visible switch is on (the same rule as a user binding).
+func TestAntigravityAdminBindingFollowsUserVisibleSwitch(t *testing.T) {
+	agy := &Group{ID: 9, Name: "agy", Platform: PlatformAntigravity, Status: StatusActive, IsExclusive: true, SubscriptionType: SubscriptionTypeStandard}
+	for _, sw := range []AntigravitySwitches{{}, {PlatformEnabled: true, SchedulingEnabled: true, GatewayEnabled: true}} {
+		setAntigravitySwitchesForTest(t, sw)
+		keys := &apiKeyRepoStubForGroupUpdate{key: &APIKey{ID: 1, UserID: 3, Key: "sk-test"}}
+		svc := &adminServiceImpl{apiKeyRepo: keys, groupRepo: &groupRepoStubForGroupUpdate{group: agy}}
+		_, err := svc.AdminUpdateAPIKeyGroupID(context.Background(), 1, int64Ptr(9))
+		require.ErrorIs(t, err, ErrGroupPlatformNotUserVisible, "%+v", sw)
+		require.Nil(t, keys.updated)
+
+		_, err = svc.ReplaceUserGroup(context.Background(), 3, 4, 9)
+		require.ErrorIs(t, err, ErrGroupPlatformNotUserVisible, "%+v", sw)
+	}
+
+	// Visible: both paths get past the platform check (the stubs stop them later).
+	setAntigravitySwitchesForTest(t, AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+	svc := &adminServiceImpl{groupRepo: &groupRepoStubForGroupUpdate{group: agy}}
+	_, err := svc.ReplaceUserGroup(context.Background(), 3, 4, 9)
+	require.ErrorContains(t, err, "entClient is nil")
 }
