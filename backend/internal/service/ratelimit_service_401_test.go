@@ -14,7 +14,7 @@ import (
 )
 
 type rateLimitAccountRepoStub struct {
-	mockAccountRepoForGemini
+	mockAccountRepoBasic
 	setErrorCalls int
 	tempCalls     int
 	lastErrorMsg  string
@@ -59,14 +59,14 @@ func (r *tokenCacheInvalidatorRecorder) InvalidateToken(ctx context.Context, acc
 }
 
 func TestRateLimitService_HandleUpstreamError_OAuth401SetsTempUnschedulable(t *testing.T) {
-	t.Run("gemini", func(t *testing.T) {
+	t.Run("anthropic", func(t *testing.T) {
 		repo := &rateLimitAccountRepoStub{}
 		invalidator := &tokenCacheInvalidatorRecorder{}
-		service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+		service := NewRateLimitService(repo, &config.Config{}, nil)
 		service.SetTokenCacheInvalidator(invalidator)
 		account := &Account{
 			ID:       100,
-			Platform: PlatformGemini,
+			Platform: PlatformAnthropic,
 			Type:     AccountTypeOAuth,
 			Credentials: map[string]any{
 				"temp_unschedulable_enabled": true,
@@ -88,37 +88,16 @@ func TestRateLimitService_HandleUpstreamError_OAuth401SetsTempUnschedulable(t *t
 		require.Equal(t, 1, repo.tempCalls)
 		require.Len(t, invalidator.accounts, 1)
 	})
-
-	t.Run("antigravity_401_uses_SetError", func(t *testing.T) {
-		// Antigravity 401 由 applyErrorPolicy 的 temp_unschedulable_rules 控制，
-		// HandleUpstreamError 中走 SetError 路径。
-		repo := &rateLimitAccountRepoStub{}
-		invalidator := &tokenCacheInvalidatorRecorder{}
-		service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
-		service.SetTokenCacheInvalidator(invalidator)
-		account := &Account{
-			ID:       100,
-			Platform: PlatformAntigravity,
-			Type:     AccountTypeOAuth,
-		}
-
-		shouldDisable := service.HandleUpstreamError(context.Background(), account, 401, http.Header{}, []byte("unauthorized"))
-
-		require.True(t, shouldDisable)
-		require.Equal(t, 1, repo.setErrorCalls)
-		require.Equal(t, 0, repo.tempCalls)
-		require.Empty(t, invalidator.accounts)
-	})
 }
 
 func TestRateLimitService_HandleUpstreamError_OAuth401InvalidatorError(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
 	invalidator := &tokenCacheInvalidatorRecorder{err: errors.New("boom")}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitService(repo, &config.Config{}, nil)
 	service.SetTokenCacheInvalidator(invalidator)
 	account := &Account{
 		ID:       101,
-		Platform: PlatformGemini,
+		Platform: PlatformAnthropic,
 		Type:     AccountTypeOAuth,
 	}
 
@@ -133,7 +112,7 @@ func TestRateLimitService_HandleUpstreamError_OAuth401InvalidatorError(t *testin
 func TestRateLimitService_HandleUpstreamError_NonOAuth401(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
 	invalidator := &tokenCacheInvalidatorRecorder{}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitService(repo, &config.Config{}, nil)
 	service.SetTokenCacheInvalidator(invalidator)
 	account := &Account{
 		ID:       102,
@@ -151,7 +130,7 @@ func TestRateLimitService_HandleUpstreamError_NonOAuth401(t *testing.T) {
 func TestRateLimitService_OAuth401WritesOnlyExpiresAt(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
 	invalidator := &tokenCacheInvalidatorRecorder{}
-	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	service := NewRateLimitService(repo, &config.Config{}, nil)
 	service.SetTokenCacheInvalidator(invalidator)
 	account := &Account{ID: 7, Platform: PlatformAnthropic, Type: AccountTypeOAuth,
 		Credentials: map[string]any{"access_token": "old-token", "refresh_token": "r"}}

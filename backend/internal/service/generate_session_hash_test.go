@@ -858,7 +858,7 @@ func TestGenerateSessionHash_LongConversation(t *testing.T) {
 	require.NotEqual(t, h, h2, "adding more messages to long conversation should change hash")
 }
 
-// ============ Gemini 原生格式 session hash 测试 ============
+// ============ contents[].parts[].text session hash 分支（保留以保持 hash 稳定）============
 
 func TestGenerateSessionHash_GeminiContentsProducesHash(t *testing.T) {
 	svc := &GatewayService{}
@@ -1119,111 +1119,4 @@ func TestGenerateSessionHash_GeminiNonTextPartsIgnored(t *testing.T) {
 
 	h := svc.GenerateSessionHash(parsed)
 	require.NotEmpty(t, h, "Gemini message with mixed parts should still produce a hash from text parts")
-}
-
-func TestGenerateSessionHash_GeminiMultiTurnHashNotSticky(t *testing.T) {
-	svc := &GatewayService{}
-
-	ctx := &SessionContext{ClientIP: "10.0.0.1", UserAgent: "gemini-cli", APIKeyID: 42}
-
-	// 模拟同一 Gemini 会话的三轮请求，每轮 contents 累积增长。
-	// 验证预期行为：每轮 hash 都不同，即 GenerateSessionHash 不具备跨轮粘性。
-	// 这是 by-design 的——Gemini 的跨轮粘性由 Digest Fallback（BuildGeminiDigestChain）负责。
-	round1Body := []byte(`{
-		"systemInstruction": {"parts": [{"text": "You are a coding assistant."}]},
-		"contents": [
-			{"role": "user", "parts": [{"text": "Write a Go function"}]}
-		]
-	}`)
-	round2Body := []byte(`{
-		"systemInstruction": {"parts": [{"text": "You are a coding assistant."}]},
-		"contents": [
-			{"role": "user", "parts": [{"text": "Write a Go function"}]},
-			{"role": "model", "parts": [{"text": "func hello() {}"}]},
-			{"role": "user", "parts": [{"text": "Add error handling"}]}
-		]
-	}`)
-	round3Body := []byte(`{
-		"systemInstruction": {"parts": [{"text": "You are a coding assistant."}]},
-		"contents": [
-			{"role": "user", "parts": [{"text": "Write a Go function"}]},
-			{"role": "model", "parts": [{"text": "func hello() {}"}]},
-			{"role": "user", "parts": [{"text": "Add error handling"}]},
-			{"role": "model", "parts": [{"text": "func hello() error { return nil }"}]},
-			{"role": "user", "parts": [{"text": "Now add tests"}]}
-		]
-	}`)
-
-	hashes := make([]string, 3)
-	for i, body := range [][]byte{round1Body, round2Body, round3Body} {
-		parsed, err := ParseGatewayRequest(body, "gemini")
-		require.NoError(t, err)
-		parsed.SessionContext = ctx
-		hashes[i] = svc.GenerateSessionHash(parsed)
-		require.NotEmpty(t, hashes[i], "round %d hash should not be empty", i+1)
-	}
-
-	// 每轮 hash 都不同——这是预期行为
-	require.NotEqual(t, hashes[0], hashes[1], "round 1 vs 2 hash should differ (contents grow)")
-	require.NotEqual(t, hashes[1], hashes[2], "round 2 vs 3 hash should differ (contents grow)")
-	require.NotEqual(t, hashes[0], hashes[2], "round 1 vs 3 hash should differ")
-
-	// 同一轮重试应产生相同 hash
-	parsed1Again, err := ParseGatewayRequest(round2Body, "gemini")
-	require.NoError(t, err)
-	parsed1Again.SessionContext = ctx
-	h2Again := svc.GenerateSessionHash(parsed1Again)
-	require.Equal(t, hashes[1], h2Again, "retry of same round should produce same hash")
-}
-
-func TestGenerateSessionHash_GeminiEndToEnd(t *testing.T) {
-	svc := &GatewayService{}
-
-	// 端到端测试：模拟 ParseGatewayRequest + GenerateSessionHash 完整流程
-	body := []byte(`{
-		"model": "gemini-2.5-pro",
-		"systemInstruction": {
-			"parts": [{"text": "You are a coding assistant."}]
-		},
-		"contents": [
-			{"role": "user", "parts": [{"text": "Write a Go function"}]},
-			{"role": "model", "parts": [{"text": "Here is a function..."}]},
-			{"role": "user", "parts": [{"text": "Now add error handling"}]}
-		]
-	}`)
-
-	parsed, err := ParseGatewayRequest(body, "gemini")
-	require.NoError(t, err)
-	parsed.SessionContext = &SessionContext{
-		ClientIP:  "10.0.0.1",
-		UserAgent: "gemini-cli/1.0",
-		APIKeyID:  42,
-	}
-
-	h := svc.GenerateSessionHash(parsed)
-	require.NotEmpty(t, h, "end-to-end Gemini flow should produce a hash")
-
-	// 同一请求再次解析应产生相同 hash
-	parsed2, err := ParseGatewayRequest(body, "gemini")
-	require.NoError(t, err)
-	parsed2.SessionContext = &SessionContext{
-		ClientIP:  "10.0.0.1",
-		UserAgent: "gemini-cli/1.0",
-		APIKeyID:  42,
-	}
-
-	h2 := svc.GenerateSessionHash(parsed2)
-	require.Equal(t, h, h2, "same request should produce same hash")
-
-	// 不同用户发送相同请求应产生不同 hash
-	parsed3, err := ParseGatewayRequest(body, "gemini")
-	require.NoError(t, err)
-	parsed3.SessionContext = &SessionContext{
-		ClientIP:  "10.0.0.2",
-		UserAgent: "gemini-cli/1.0",
-		APIKeyID:  99,
-	}
-
-	h3 := svc.GenerateSessionHash(parsed3)
-	require.NotEqual(t, h, h3, "different user with same Gemini request should get different hash")
 }

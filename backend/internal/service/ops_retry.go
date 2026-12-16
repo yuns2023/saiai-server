@@ -45,9 +45,8 @@ var opsRetryRequestHeaderAllowlist = map[string]bool{
 type opsRetryRequestType string
 
 const (
-	opsRetryTypeMessages  opsRetryRequestType = "messages"
-	opsRetryTypeOpenAI    opsRetryRequestType = "openai_responses"
-	opsRetryTypeGeminiV1B opsRetryRequestType = "gemini_v1beta"
+	opsRetryTypeMessages opsRetryRequestType = "messages"
+	opsRetryTypeOpenAI   opsRetryRequestType = "openai_responses"
 )
 
 type limitedResponseWriter struct {
@@ -377,7 +376,7 @@ func (s *OpsService) executeRetry(ctx context.Context, errorLog *OpsErrorLogDeta
 	switch reqType {
 	case opsRetryTypeMessages:
 		bodyBytes = FilterThinkingBlocksForRetry(bodyBytes)
-	case opsRetryTypeOpenAI, opsRetryTypeGeminiV1B:
+	case opsRetryTypeOpenAI:
 		// No-op
 	}
 
@@ -428,7 +427,7 @@ func opsRetryPlatformValueRefusal(platform string) error {
 }
 
 // opsRetryPathRetired reports a request path that belongs to a retired
-// platform (same knowledge as the ops error logger's guessPlatformFromPath):
+// platform (historical ops rows keep the original request path):
 // "/v1beta/" anywhere or a trailing "/v1beta" (Gemini), and "/antigravity" or
 // "/sora" route prefixes.
 func opsRetryPathRetired(path string) bool {
@@ -453,8 +452,6 @@ func detectOpsRetryType(path string) opsRetryRequestType {
 	switch {
 	case strings.Contains(p, "/responses"):
 		return opsRetryTypeOpenAI
-	case strings.Contains(p, "/v1beta/") || strings.HasSuffix(p, "/v1beta"):
-		return opsRetryTypeGeminiV1B
 	default:
 		return opsRetryTypeMessages
 	}
@@ -640,7 +637,7 @@ func (s *OpsService) selectAccountForRetry(ctx context.Context, reqType opsRetry
 			return nil, fmt.Errorf("openai gateway service not available")
 		}
 		return s.openAIGatewayService.SelectAccountWithLoadAwareness(ctx, groupID, "", model, excludedIDs)
-	case opsRetryTypeGeminiV1B, opsRetryTypeMessages:
+	case opsRetryTypeMessages:
 		if s.gatewayService == nil {
 			return nil, fmt.Errorf("gateway service not available")
 		}
@@ -667,11 +664,6 @@ func extractRetryModelAndStream(reqType opsRetryRequestType, errorLog *OpsErrorL
 			return "", false, fmt.Errorf("failed to parse openai request body: %w", err)
 		}
 		return strings.TrimSpace(v.Model), v.Stream, nil
-	case opsRetryTypeGeminiV1B:
-		if strings.TrimSpace(errorLog.Model) == "" {
-			return "", false, fmt.Errorf("missing model for gemini v1beta retry")
-		}
-		return strings.TrimSpace(errorLog.Model), errorLog.Stream, nil
 	default:
 		return "", false, fmt.Errorf("unsupported retry type: %s", reqType)
 	}
@@ -694,42 +686,15 @@ func (s *OpsService) executeWithAccount(ctx context.Context, reqType opsRetryReq
 			return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "openai gateway service not available"}
 		}
 		_, err = s.openAIGatewayService.Forward(ctx, c, account, body)
-	case opsRetryTypeGeminiV1B:
-		if s.geminiCompatService == nil {
-			return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "gemini services not available"}
-		}
-		modelName := strings.TrimSpace(errorLog.Model)
-		action := "generateContent"
-		if errorLog.Stream {
-			action = "streamGenerateContent"
-		}
-		if account.Platform == PlatformAntigravity {
-			_, err = s.antigravityGatewayService.ForwardGemini(ctx, c, account, modelName, action, errorLog.Stream, body, false)
-		} else {
-			_, err = s.geminiCompatService.ForwardNative(ctx, c, account, modelName, action, errorLog.Stream, body)
-		}
 	case opsRetryTypeMessages:
-		switch account.Platform {
-		case PlatformAntigravity:
-			if s.antigravityGatewayService == nil {
-				return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "antigravity gateway service not available"}
-			}
-			_, err = s.antigravityGatewayService.Forward(ctx, c, account, body, false)
-		case PlatformGemini:
-			if s.geminiCompatService == nil {
-				return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "gemini gateway service not available"}
-			}
-			_, err = s.geminiCompatService.Forward(ctx, c, account, body)
-		default:
-			if s.gatewayService == nil {
-				return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "gateway service not available"}
-			}
-			parsedReq, parseErr := ParseGatewayRequest(body, domain.PlatformAnthropic)
-			if parseErr != nil {
-				return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "failed to parse request body"}
-			}
-			_, err = s.gatewayService.Forward(ctx, c, account, parsedReq)
+		if s.gatewayService == nil {
+			return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "gateway service not available"}
 		}
+		parsedReq, parseErr := ParseGatewayRequest(body, domain.PlatformAnthropic)
+		if parseErr != nil {
+			return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "failed to parse request body"}
+		}
+		_, err = s.gatewayService.Forward(ctx, c, account, parsedReq)
 	default:
 		return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "unsupported retry type"}
 	}

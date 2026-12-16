@@ -42,12 +42,6 @@ func TestBillingExplicitRateMultiplier(t *testing.T) {
 		{"image_count", func(rate float64) (*CostBreakdown, error) {
 			return svc.CalculateImageCost("gpt-image-1", "1K", 2, &ImagePriceConfig{Price1K: &unitPrice}, rate), nil
 		}},
-		{"sora_image", func(rate float64) (*CostBreakdown, error) {
-			return svc.CalculateSoraImageCost("360", 2, &SoraPriceConfig{ImagePrice360: &unitPrice}, rate), nil
-		}},
-		{"sora_video", func(rate float64) (*CostBreakdown, error) {
-			return svc.CalculateSoraVideoCost("sora-video", &SoraPriceConfig{VideoPricePerRequest: &unitPrice}, rate), nil
-		}},
 	}
 	for _, calculator := range calculators {
 		t.Run(calculator.name, func(t *testing.T) {

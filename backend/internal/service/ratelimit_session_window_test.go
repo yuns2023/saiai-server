@@ -59,9 +59,6 @@ func (m *sessionWindowMockRepo) ClearRateLimit(_ context.Context, id int64) erro
 	m.clearRateLimitIDs = append(m.clearRateLimitIDs, id)
 	return nil
 }
-func (m *sessionWindowMockRepo) ClearAntigravityQuotaScopes(_ context.Context, _ int64) error {
-	return nil
-}
 func (m *sessionWindowMockRepo) ClearModelRateLimits(_ context.Context, _ int64) error {
 	return nil
 }
@@ -82,9 +79,6 @@ func (m *sessionWindowMockRepo) ExistsByID(context.Context, int64) (bool, error)
 	panic("unexpected")
 }
 func (m *sessionWindowMockRepo) GetByCRSAccountID(context.Context, string) (*Account, error) {
-	panic("unexpected")
-}
-func (m *sessionWindowMockRepo) FindByExtraField(context.Context, string, any) ([]Account, error) {
 	panic("unexpected")
 }
 func (m *sessionWindowMockRepo) ListCRSAccountIDs(context.Context) (map[string]int64, error) {

@@ -64,7 +64,7 @@ func TestClientSafeUpstreamErrorMessage_RedactsRestrictedIdentity(t *testing.T) 
 
 func TestRateLimitService_DeviceAuthorizationRevokedDisablesPoolAccount(t *testing.T) {
 	repo := &rateLimitAccountRepoStub{}
-	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	svc := NewRateLimitService(repo, &config.Config{}, nil)
 	account := &Account{
 		ID:       901,
 		Platform: PlatformAnthropic,
@@ -114,7 +114,7 @@ func TestGatewayHandleErrorResponse_ClassifiesDeviceAuthorizationBeforeRaw400Pas
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 
 	repo := &rateLimitAccountRepoStub{}
-	rateLimitSvc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	rateLimitSvc := NewRateLimitService(repo, &config.Config{}, nil)
 	svc := &GatewayService{rateLimitService: rateLimitSvc}
 	account := &Account{
 		ID:       902,
@@ -157,7 +157,7 @@ func TestGatewayForward_DeviceAuthorizationBypassesGenericAPIKeyRetryPolicy(t *t
 	}}}
 	repo := &rateLimitAccountRepoStub{}
 	svc := claudeCodeCacheSafeRetryService(upstream)
-	svc.rateLimitService = NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	svc.rateLimitService = NewRateLimitService(repo, &config.Config{}, nil)
 	account := gatewayHTTPRetryAccount()
 	account.Credentials["custom_error_codes_enabled"] = true
 	account.Credentials["custom_error_codes"] = []any{float64(http.StatusUnauthorized)}

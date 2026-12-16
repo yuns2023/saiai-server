@@ -66,7 +66,7 @@ func TestWriteEntriesRejectUnsupportedPlatforms(t *testing.T) {
 		_, err = (&adminServiceImpl{groupRepo: groupRepo}).UpdateGroup(ctx, 1, &UpdateGroupInput{Name: "x"})
 		require.ErrorIs(t, err, want, "UpdateGroup legacy %s", platform)
 
-		accountRepo := &mockAccountRepoForGemini{accountsByID: map[int64]*Account{7: {ID: 7, Platform: platform, Status: StatusActive}}}
+		accountRepo := &mockAccountRepoBasic{accountsByID: map[int64]*Account{7: {ID: 7, Platform: platform, Status: StatusActive}}}
 		adminSvc := &adminServiceImpl{accountRepo: accountRepo}
 		_, err = adminSvc.UpdateAccount(ctx, 7, &UpdateAccountInput{Name: "x"})
 		require.ErrorIs(t, err, want, "UpdateAccount %s", platform)
@@ -169,7 +169,7 @@ func TestOAuthRefreshRefusesUnsupportedPlatforms(t *testing.T) {
 func TestAccountTestRefusesUnsupportedPlatforms(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for platform, want := range unsupportedPlatformCases {
-		repo := &mockAccountRepoForGemini{accountsByID: map[int64]*Account{5: {ID: 5, Platform: platform, Type: AccountTypeAPIKey, Status: StatusActive}}}
+		repo := &mockAccountRepoBasic{accountsByID: map[int64]*Account{5: {ID: 5, Platform: platform, Type: AccountTypeAPIKey, Status: StatusActive}}}
 		svc := &AccountTestService{accountRepo: repo}
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)

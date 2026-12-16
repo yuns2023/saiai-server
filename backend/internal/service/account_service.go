@@ -28,9 +28,6 @@ type AccountRepository interface {
 	// GetByCRSAccountID finds an account previously synced from CRS.
 	// Returns (nil, nil) if not found.
 	GetByCRSAccountID(ctx context.Context, crsAccountID string) (*Account, error)
-	// FindByExtraField 根据 extra 字段中的键值对查找账号（限定 platform='sora'）
-	// 用于查找通过 linked_openai_account_id 关联的 Sora 账号
-	FindByExtraField(ctx context.Context, key string, value any) ([]Account, error)
 	// ListCRSAccountIDs returns a map of crs_account_id -> local account ID
 	// for all accounts that have been synced from CRS.
 	ListCRSAccountIDs(ctx context.Context) (map[string]int64, error)
@@ -69,7 +66,6 @@ type AccountRepository interface {
 	ClearTempUnschedulable(ctx context.Context, id int64) error
 	ClearRateLimit(ctx context.Context, id int64) error
 	ClearQuotaSnapshot(ctx context.Context, id int64) error
-	ClearAntigravityQuotaScopes(ctx context.Context, id int64) error
 	ClearModelRateLimits(ctx context.Context, id int64) error
 	UpdateSessionWindow(ctx context.Context, id int64, start, end *time.Time, status string) error
 	// UpdateLocked applies a change to the current row under a row lock and
@@ -418,18 +414,10 @@ func (s *AccountService) TestCredentials(ctx context.Context, id int64) error {
 		return fmt.Errorf("get account: %w", err)
 	}
 
-	// 根据平台执行不同的测试逻辑
-	switch account.Platform {
-	case PlatformAnthropic:
-		// TODO: 测试Anthropic API凭证
-		return nil
-	case PlatformOpenAI:
-		// TODO: 测试OpenAI API凭证
-		return nil
-	case PlatformGemini:
-		// TODO: 测试Gemini API凭证
-		return nil
-	default:
-		return fmt.Errorf("unsupported platform: %s", account.Platform)
+	// 已下线平台返回 PLATFORM_RETIRED，未知平台返回 PLATFORM_UNSUPPORTED。
+	if err := ValidateSupportedPlatform(account.Platform); err != nil {
+		return err
 	}
+	// TODO: 测试 Anthropic / OpenAI API 凭证
+	return nil
 }

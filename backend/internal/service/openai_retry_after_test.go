@@ -38,7 +38,7 @@ func TestHandle429OpenAIRetryAfterCapacity(t *testing.T) {
 	for _, dateHeader := range []bool{false, true} {
 		t.Run(map[bool]string{false: "seconds", true: "date"}[dateHeader], func(t *testing.T) {
 			repo := &openAI429SnapshotRepo{}
-			svc := NewRateLimitService(repo, nil, nil, nil, nil)
+			svc := NewRateLimitService(repo, nil, nil)
 			account := &Account{ID: 123, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 			// Reading a response body must not restart the upstream wait timer.
 			observedAt := time.Now().UTC().Truncate(time.Second).Add(-10 * time.Second)
@@ -58,7 +58,7 @@ func TestHandle429OpenAIRetryAfterCapacity(t *testing.T) {
 
 func TestHandle429OpenAIInvalidRetryAfterFallsBack(t *testing.T) {
 	repo := &openAI429SnapshotRepo{}
-	svc := NewRateLimitService(repo, nil, nil, nil, nil)
+	svc := NewRateLimitService(repo, nil, nil)
 	account := &Account{ID: 123, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 	observedAt := time.Now()
 	headers := http.Header{}
@@ -69,7 +69,7 @@ func TestHandle429OpenAIInvalidRetryAfterFallsBack(t *testing.T) {
 
 func TestHandle429OpenAIRetryAfterPreservesQuotaReset(t *testing.T) {
 	repo := &openAI429SnapshotRepo{}
-	svc := NewRateLimitService(repo, nil, nil, nil, nil)
+	svc := NewRateLimitService(repo, nil, nil)
 	account := &Account{ID: 123, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 	headers := http.Header{}
 	headers.Set("Retry-After", "205")

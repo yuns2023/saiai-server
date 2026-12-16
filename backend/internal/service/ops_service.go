@@ -84,8 +84,6 @@ type OpsService struct {
 	concurrencyService          *ConcurrencyService
 	gatewayService              *GatewayService
 	openAIGatewayService        *OpenAIGatewayService
-	geminiCompatService         *GeminiMessagesCompatService
-	antigravityGatewayService   *AntigravityGatewayService
 	systemLogSink               *OpsSystemLogSink
 	fullRequestBodyLoggingCache atomic.Value // stores *opsFullRequestBodyLoggingCacheEntry
 	logFilterState              opsLogFilterState
@@ -100,8 +98,6 @@ func NewOpsService(
 	concurrencyService *ConcurrencyService,
 	gatewayService *GatewayService,
 	openAIGatewayService *OpenAIGatewayService,
-	geminiCompatService *GeminiMessagesCompatService,
-	antigravityGatewayService *AntigravityGatewayService,
 	systemLogSink *OpsSystemLogSink,
 ) *OpsService {
 	svc := &OpsService{
@@ -112,12 +108,10 @@ func NewOpsService(
 		accountRepo: accountRepo,
 		userRepo:    userRepo,
 
-		concurrencyService:        concurrencyService,
-		gatewayService:            gatewayService,
-		openAIGatewayService:      openAIGatewayService,
-		geminiCompatService:       geminiCompatService,
-		antigravityGatewayService: antigravityGatewayService,
-		systemLogSink:             systemLogSink,
+		concurrencyService:   concurrencyService,
+		gatewayService:       gatewayService,
+		openAIGatewayService: openAIGatewayService,
+		systemLogSink:        systemLogSink,
 	}
 	svc.applyRuntimeLogConfigOnStartup(context.Background())
 	return svc

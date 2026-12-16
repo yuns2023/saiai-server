@@ -76,84 +76,6 @@ func TestParseGatewayRequest_InvalidStreamType(t *testing.T) {
 	require.Error(t, err)
 }
 
-// ============ Gemini 原生格式解析测试 ============
-
-func TestParseGatewayRequest_GeminiContents(t *testing.T) {
-	body := []byte(`{
-		"contents": [
-			{"role": "user", "parts": [{"text": "Hello"}]},
-			{"role": "model", "parts": [{"text": "Hi there"}]},
-			{"role": "user", "parts": [{"text": "How are you?"}]}
-		]
-	}`)
-	parsed, err := ParseGatewayRequest(body, domain.PlatformGemini)
-	require.NoError(t, err)
-	require.Len(t, parsed.Messages, 3, "should parse contents as Messages")
-	require.False(t, parsed.HasSystem, "Gemini format should not set HasSystem")
-	require.Nil(t, parsed.System, "no systemInstruction means nil System")
-}
-
-func TestParseGatewayRequest_GeminiSystemInstruction(t *testing.T) {
-	body := []byte(`{
-		"systemInstruction": {
-			"parts": [{"text": "You are a helpful assistant."}]
-		},
-		"contents": [
-			{"role": "user", "parts": [{"text": "Hello"}]}
-		]
-	}`)
-	parsed, err := ParseGatewayRequest(body, domain.PlatformGemini)
-	require.NoError(t, err)
-	require.NotNil(t, parsed.System, "should parse systemInstruction.parts as System")
-	parts, ok := parsed.System.([]any)
-	require.True(t, ok)
-	require.Len(t, parts, 1)
-	partMap, ok := parts[0].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, "You are a helpful assistant.", partMap["text"])
-	require.Len(t, parsed.Messages, 1)
-}
-
-func TestParseGatewayRequest_GeminiWithModel(t *testing.T) {
-	body := []byte(`{
-		"model": "gemini-2.5-pro",
-		"contents": [{"role": "user", "parts": [{"text": "test"}]}]
-	}`)
-	parsed, err := ParseGatewayRequest(body, domain.PlatformGemini)
-	require.NoError(t, err)
-	require.Equal(t, "gemini-2.5-pro", parsed.Model)
-	require.Len(t, parsed.Messages, 1)
-}
-
-func TestParseGatewayRequest_GeminiIgnoresAnthropicFields(t *testing.T) {
-	// Gemini 格式下 system/messages 字段应被忽略
-	body := []byte(`{
-		"system": "should be ignored",
-		"messages": [{"role": "user", "content": "ignored"}],
-		"contents": [{"role": "user", "parts": [{"text": "real content"}]}]
-	}`)
-	parsed, err := ParseGatewayRequest(body, domain.PlatformGemini)
-	require.NoError(t, err)
-	require.False(t, parsed.HasSystem, "Gemini protocol should not parse Anthropic system field")
-	require.Nil(t, parsed.System, "no systemInstruction = nil System")
-	require.Len(t, parsed.Messages, 1, "should use contents, not messages")
-}
-
-func TestParseGatewayRequest_GeminiEmptyContents(t *testing.T) {
-	body := []byte(`{"contents": []}`)
-	parsed, err := ParseGatewayRequest(body, domain.PlatformGemini)
-	require.NoError(t, err)
-	require.Empty(t, parsed.Messages)
-}
-
-func TestParseGatewayRequest_GeminiNoContents(t *testing.T) {
-	body := []byte(`{"model": "gemini-2.5-flash"}`)
-	parsed, err := ParseGatewayRequest(body, domain.PlatformGemini)
-	require.NoError(t, err)
-	require.Nil(t, parsed.Messages)
-	require.Equal(t, "gemini-2.5-flash", parsed.Model)
-}
-
 func TestParseGatewayRequest_AnthropicIgnoresGeminiFields(t *testing.T) {
 	// Anthropic 格式下 contents/systemInstruction 字段应被忽略
 	body := []byte(`{
@@ -832,13 +754,6 @@ func TestParseGatewayRequest_OptionalFieldsMissing(t *testing.T) {
 	}
 }
 
-// Task 7.3 — Gemini 协议分支测试
-// 已有测试覆盖：
-// - TestParseGatewayRequest_GeminiSystemInstruction: 正常 systemInstruction+contents
-// - TestParseGatewayRequest_GeminiNoContents: 缺失 contents
-// - TestParseGatewayRequest_GeminiContents: 正常 contents（无 systemInstruction）
-// 因此跳过。
-
 // Task 7.4 — max_tokens 边界测试
 func TestParseGatewayRequest_MaxTokensBoundary(t *testing.T) {
 	tests := []struct {
@@ -891,7 +806,7 @@ func TestParseGatewayRequest_MaxTokensBoundary(t *testing.T) {
 
 // parseGatewayRequestOld 是基于完整 json.Unmarshal 的旧实现，用于 benchmark 对比基线。
 // 核心路径：先 Unmarshal 到 map[string]any，再逐字段提取。
-func parseGatewayRequestOld(body []byte, protocol string) (*ParsedRequest, error) {
+func parseGatewayRequestOld(body []byte, _ string) (*ParsedRequest, error) {
 	parsed := &ParsedRequest{
 		Body: body,
 	}
@@ -940,25 +855,13 @@ func parseGatewayRequestOld(body []byte, protocol string) (*ParsedRequest, error
 		}
 	}
 
-	// system / messages（按协议分支）
-	switch protocol {
-	case domain.PlatformGemini:
-		if sysInst, ok := req["systemInstruction"].(map[string]any); ok {
-			if parts, ok := sysInst["parts"].([]any); ok {
-				parsed.System = parts
-			}
-		}
-		if contents, ok := req["contents"].([]any); ok {
-			parsed.Messages = contents
-		}
-	default:
-		if system, ok := req["system"]; ok {
-			parsed.HasSystem = true
-			parsed.System = system
-		}
-		if messages, ok := req["messages"].([]any); ok {
-			parsed.Messages = messages
-		}
+	// system / messages
+	if system, ok := req["system"]; ok {
+		parsed.HasSystem = true
+		parsed.System = system
+	}
+	if messages, ok := req["messages"].([]any); ok {
+		parsed.Messages = messages
 	}
 
 	return parsed, nil

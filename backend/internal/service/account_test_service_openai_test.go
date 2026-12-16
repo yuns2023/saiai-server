@@ -15,7 +15,7 @@ import (
 )
 
 type openAIAccountTestRepo struct {
-	mockAccountRepoForGemini
+	mockAccountRepoBasic
 	updatedExtra  map[string]any
 	rateLimitedID int64
 	rateLimitedAt *time.Time

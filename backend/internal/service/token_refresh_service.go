@@ -41,8 +41,6 @@ func NewTokenRefreshService(
 	accountRepo AccountRepository,
 	oauthService *OAuthService,
 	openaiOAuthService *OpenAIOAuthService,
-	geminiOAuthService *GeminiOAuthService,
-	_ *AntigravityOAuthService,
 	cacheInvalidator TokenCacheInvalidator,
 	schedulerCache SchedulerCache,
 	cfg *config.Config,
@@ -61,20 +59,17 @@ func NewTokenRefreshService(
 	openAIRefresher := NewOpenAITokenRefresher(openaiOAuthService)
 
 	claudeRefresher := NewClaudeTokenRefresher(oauthService)
-	geminiRefresher := NewGeminiTokenRefresher(geminiOAuthService)
 
 	// 注册平台特定的刷新器（TokenRefresher 接口）
 	s.refreshers = []TokenRefresher{
 		claudeRefresher,
 		openAIRefresher,
-		geminiRefresher,
 	}
 
 	// 注册对应的 OAuthRefreshExecutor（带 CacheKey 方法）
 	s.executors = []OAuthRefreshExecutor{
 		claudeRefresher,
 		openAIRefresher,
-		geminiRefresher,
 	}
 
 	return s
@@ -243,11 +238,10 @@ func (s *TokenRefreshService) listActiveAccounts(ctx context.Context) ([]Account
 // refreshWithRetry 带重试的刷新
 func (s *TokenRefreshService) refreshWithRetry(ctx context.Context, account *Account, refresher TokenRefresher, executor OAuthRefreshExecutor, refreshWindow time.Duration) error {
 	var lastErr error
-	// Recovery decisions (clear a 401 cooldown or a missing_project_id
-	// error) are made from the account as this refresh found it before the
-	// upstream call; the row re-read after the write may carry a cooldown or
-	// error set by another request meanwhile, which this refresh must not
-	// clear. The unified API supplies its lock-time read; the fallback path
+	// Recovery decisions (clear a 401 cooldown) are made from the account as
+	// this refresh found it before the upstream call; the row re-read after
+	// the write may carry a cooldown or error set by another request
+	// meanwhile, which this refresh must not clear. The unified API supplies its lock-time read; the fallback path
 	// uses a copy of the caller's object.
 	startedWith := *account
 
@@ -350,19 +344,6 @@ func (s *TokenRefreshService) refreshWithRetry(ctx context.Context, account *Acc
 // startedWith decides which recovery to apply; account is the refreshed one
 // (new credentials) used for cache invalidation and follow-up calls.
 func (s *TokenRefreshService) postRefreshActions(ctx context.Context, startedWith, account *Account) {
-	// Antigravity 账户：如果之前是因为缺少 project_id 而标记为 error，现在成功获取到了，清除错误状态
-	if startedWith.Platform == PlatformAntigravity &&
-		startedWith.Status == StatusError &&
-		strings.Contains(startedWith.ErrorMessage, "missing_project_id:") {
-		if clearErr := s.accountRepo.ClearError(ctx, account.ID); clearErr != nil {
-			slog.Warn("token_refresh.clear_account_error_failed",
-				"account_id", account.ID,
-				"error", clearErr,
-			)
-		} else {
-			slog.Info("token_refresh.cleared_missing_project_id_error", "account_id", account.ID)
-		}
-	}
 	// 刷新成功后清除临时不可调度状态（处理 OAuth 401 恢复场景）
 	if startedWith.TempUnschedulableUntil != nil && time.Now().Before(*startedWith.TempUnschedulableUntil) {
 		if clearErr := s.accountRepo.ClearTempUnschedulable(ctx, account.ID); clearErr != nil {
@@ -423,7 +404,6 @@ var errRefreshSkipped = fmt.Errorf("refresh skipped")
 
 // isNonRetryableRefreshError 判断是否为不可重试的刷新错误
 // 这些错误通常表示凭证已失效或配置确实缺失，需要用户重新授权
-// 注意：missing_project_id 错误只在真正缺失（从未获取过）时返回，临时获取失败不会返回此错误
 func isNonRetryableRefreshError(err error) bool {
 	if err == nil {
 		return false
@@ -435,7 +415,6 @@ func isNonRetryableRefreshError(err error) bool {
 		"invalid_client",        // 客户端配置错误
 		"unauthorized_client",   // 客户端未授权
 		"access_denied",         // 访问被拒绝
-		"missing_project_id",    // 缺少 project_id
 	}
 	for _, needle := range nonRetryable {
 		if strings.Contains(msg, needle) {
