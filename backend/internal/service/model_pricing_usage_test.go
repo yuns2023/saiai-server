@@ -45,7 +45,7 @@ func TestModelPricingOpenAIHTTPAndWebSocketRecordShareOverrideAndSnapshot(t *tes
 }
 
 func TestSubscriptionAndBalanceRecordUsageShareBillingFactors(t *testing.T) {
-	for _, route := range []string{"claude", "legacy-long-context", "openai-http", "openai-websocket"} {
+	for _, route := range []string{"claude", "openai-http", "openai-websocket"} {
 		for _, factors := range []struct {
 			name      string
 			modelRate float64
@@ -85,11 +85,7 @@ func TestSubscriptionAndBalanceRecordUsageShareBillingFactors(t *testing.T) {
 						svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billRepo, nil, nil)
 						svc.userGroupRateResolver = newUserGroupRateResolver(rateRepo, nil, time.Minute, nil, "service.test")
 						result := &ForwardResult{RequestID: "factors", Model: "claude-sonnet-4", Usage: ClaudeUsage{InputTokens: 300000, OutputTokens: 100, CacheReadInputTokens: 1000}, Duration: time.Second}
-						if route == "legacy-long-context" {
-							err = svc.RecordUsageWithLongContext(context.Background(), &RecordUsageLongContextInput{Result: result, APIKey: key, User: user, Account: account, Subscription: sub, APIKeyService: quota, LongContextThreshold: 200000, LongContextMultiplier: 2})
-						} else {
-							err = svc.RecordUsage(context.Background(), &RecordUsageInput{Result: result, APIKey: key, User: user, Account: account, Subscription: sub, APIKeyService: quota})
-						}
+						err = svc.RecordUsage(context.Background(), &RecordUsageInput{Result: result, APIKey: key, User: user, Account: account, Subscription: sub, APIKeyService: quota})
 					}
 					require.NoError(t, err)
 					require.NotNil(t, usageRepo.lastLog)
@@ -99,13 +95,7 @@ func TestSubscriptionAndBalanceRecordUsageShareBillingFactors(t *testing.T) {
 					if factors.groupRate != nil {
 						effectiveGroupRate = *factors.groupRate
 					}
-					baseCharge := log.TotalCost
-					if route == "legacy-long-context" {
-						// The legacy calculator stores its excess-input surcharge in
-						// ActualCost only: 301K input minus 200K, at $3/M extra.
-						baseCharge += 101000 * 3e-6
-					}
-					expected := baseCharge * effectiveGroupRate * factors.modelRate * factors.discount
+					expected := log.TotalCost * effectiveGroupRate * factors.modelRate * factors.discount
 					require.InDelta(t, expected, log.ActualCost, 1e-12)
 					require.Equal(t, factors.discount, *log.UserPaygDiscountMultiplier)
 					require.InDelta(t, expected, billRepo.lastCmd.APIKeyQuotaCost, 1e-12)

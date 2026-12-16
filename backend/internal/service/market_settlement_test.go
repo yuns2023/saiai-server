@@ -223,66 +223,24 @@ func TestOwnerEarningInputParsing(t *testing.T) {
 
 // The billing identity frozen from the original request is used only for a
 // market sale (MarketPath); every other request keeps the identity resolved
-// as before, on both recording paths.
+// as before.
 func TestRecordUsageUsesFrozenBillingRequestIDOnlyForMarket(t *testing.T) {
-	for _, long := range []bool{false, true} {
-		for _, market := range []bool{false, true} {
-			usageRepo := &openAIRecordUsageLogRepoStub{}
-			billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
-			svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
-			result := &ForwardResult{RequestID: "upstream-volatile", Usage: ClaudeUsage{InputTokens: 10, OutputTokens: 6}, Model: "claude-sonnet-4", Duration: time.Second}
-			var err error
-			if long {
-				err = svc.RecordUsageWithLongContext(context.Background(), &RecordUsageLongContextInput{Result: result, APIKey: &APIKey{ID: 1}, User: &User{ID: 2},
-					Account: &Account{ID: 3}, LongContextThreshold: 200000, LongContextMultiplier: 2, MarketPath: market, BillingRequestID: " client:frozen-1 "})
-			} else {
-				err = svc.RecordUsage(context.Background(), &RecordUsageInput{Result: result, APIKey: &APIKey{ID: 1}, User: &User{ID: 2},
-					Account: &Account{ID: 3}, MarketPath: market, BillingRequestID: "client:frozen-1"})
-			}
-			require.NoError(t, err)
-			want := "upstream-volatile"
-			if market {
-				want = "client:frozen-1"
-			}
-			require.Equal(t, want, billingRepo.lastCmd.RequestID, "long=%v market=%v", long, market)
-			require.Equal(t, want, usageRepo.lastLog.RequestID)
-			require.Equal(t, market, billingRepo.lastCmd.MarketPath)
-		}
-	}
-}
-
-// The long-context entry carries the whole market contract into the
-// command (path, proof, price snapshot, frozen id); a non-market call is
-// unchanged.
-func TestRecordUsageWithLongContextCarriesMarketContract(t *testing.T) {
-	run := func(in *RecordUsageLongContextInput) *UsageBillingCommand {
+	for _, market := range []bool{false, true} {
 		usageRepo := &openAIRecordUsageLogRepoStub{}
 		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
 		svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
-		in.Result = &ForwardResult{RequestID: "upstream-volatile", Usage: ClaudeUsage{InputTokens: 10, OutputTokens: 6}, Model: "claude-sonnet-4", Duration: time.Second}
-		group := int64(30) // the proof's group
-		in.APIKey, in.User, in.Account = &APIKey{ID: 5, GroupID: &group, Group: &Group{ID: 30}}, &User{ID: 7}, &Account{ID: 11}
-		in.LongContextThreshold, in.LongContextMultiplier = 200000, 2
-		require.NoError(t, svc.RecordUsageWithLongContext(context.Background(), in))
-		require.NotNil(t, billingRepo.lastCmd)
-		require.Equal(t, billingRepo.lastCmd.RequestID, usageRepo.lastLog.RequestID)
-		return billingRepo.lastCmd
+		result := &ForwardResult{RequestID: "upstream-volatile", Usage: ClaudeUsage{InputTokens: 10, OutputTokens: 6}, Model: "claude-sonnet-4", Duration: time.Second}
+		err := svc.RecordUsage(context.Background(), &RecordUsageInput{Result: result, APIKey: &APIKey{ID: 1}, User: &User{ID: 2},
+			Account: &Account{ID: 3}, MarketPath: market, BillingRequestID: "client:frozen-1"})
+		require.NoError(t, err)
+		want := "upstream-volatile"
+		if market {
+			want = "client:frozen-1"
+		}
+		require.Equal(t, want, billingRepo.lastCmd.RequestID, "market=%v", market)
+		require.Equal(t, want, usageRepo.lastLog.RequestID)
+		require.Equal(t, market, billingRepo.lastCmd.MarketPath)
 	}
-	proof := &MarketSettlementProof{AdmissionID: 99, AttemptID: "att-1", RequestRef: "req-1", AccountID: 11, GroupID: 30, BuyerUserID: 7, APIKeyID: 5}
-	price := &MarketPriceSnapshot{Model: "claude-sonnet-4", PriceVersion: "v1", GroupRate: 1.2, ModelRate: 1, UserDiscount: 1}
-	cmd := run(&RecordUsageLongContextInput{MarketPath: true, Market: proof, MarketPrice: price, BillingRequestID: "client:req-1"})
-	require.True(t, cmd.MarketPath)
-	require.Equal(t, "client:req-1", cmd.RequestID)
-	require.NotNil(t, cmd.Settlement)
-	require.Equal(t, *proof, *cmd.Settlement.Market)
-	require.NotSame(t, proof, cmd.Settlement.Market, "copied, not shared")
-	require.Equal(t, *price, *cmd.Settlement.MarketPrice)
-
-	plain := run(&RecordUsageLongContextInput{BillingRequestID: "client:ignored"})
-	require.False(t, plain.MarketPath)
-	require.Equal(t, "upstream-volatile", plain.RequestID)
-	require.Nil(t, plain.Settlement.Market)
-	require.Nil(t, plain.Settlement.MarketPrice)
 }
 
 // Audit strings can never break the JSONB column (NUL, invalid UTF-8, size).

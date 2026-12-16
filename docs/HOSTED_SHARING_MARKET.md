@@ -1016,9 +1016,8 @@ A replay is deduplicated as before. `usage_logs.market_pricing_mode` is
 `ask` / `fixed` for market rows and NULL otherwise; the request-level price
 cache never holds an ask (it is per account and listing version); the
 `admission_price` audit carries `pricing_mode`, `ask_rate`, `cap_rate`.
-Gemini's long-context recording entry and OpenAI WebSocket are not ask
-entries (an ask sale reaching them fails the quote check). If the worker
-cannot recover the quote (database read failed, admission missing, proof
+OpenAI WebSocket is not an ask entry (an ask sale reaching it fails the
+quote check). If the worker cannot recover the quote (database read failed, admission missing, proof
 identity mismatch) the sale is treated like a failed billing write: ERROR
 log `market usage quote recovery failed`, counter
 `market_quote_recovery_failed` (settlement reconcile `process_metrics`),

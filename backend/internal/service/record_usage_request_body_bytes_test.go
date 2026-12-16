@@ -37,20 +37,6 @@ func TestRecordUsage_RequestBodyBytesPersistedWithoutChangingBilling(t *testing.
 		require.Equal(t, withoutLog.ActualCost, withLog.ActualCost)
 		require.Equal(t, *withoutCmd, *withCmd)
 	})
-	t.Run("gemini_long_context", func(t *testing.T) {
-		usageRepo := &openAIRecordUsageLogRepoStub{}
-		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
-		svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
-		require.NoError(t, svc.RecordUsageWithLongContext(context.Background(), &RecordUsageLongContextInput{
-			Result:           &ForwardResult{RequestID: "body-bytes-gemini", Model: "gemini-2.5-pro", Duration: time.Second, Usage: ClaudeUsage{InputTokens: 3, OutputTokens: 5}},
-			APIKey:           &APIKey{ID: 501, Quota: 100},
-			User:             &User{ID: 601},
-			Account:          &Account{ID: 701},
-			RequestBodyBytes: &size,
-			APIKeyService:    &openAIRecordUsageAPIKeyQuotaStub{},
-		}))
-		require.Equal(t, size, *usageRepo.lastLog.RequestBodyBytes)
-	})
 	t.Run("openai", func(t *testing.T) {
 		record := func(bodyBytes *int64) (*UsageLog, *UsageBillingCommand) {
 			usageRepo := &openAIRecordUsageLogRepoStub{}

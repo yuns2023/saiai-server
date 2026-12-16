@@ -1,17 +1,9 @@
 package service
 
-import (
-	"errors"
-
-	"github.com/Wei-Shaw/sub2api/internal/domain"
-)
+import "github.com/Wei-Shaw/sub2api/internal/domain"
 
 var ErrPlatformRetired = domain.ErrPlatformRetired
 var ErrPlatformUnsupported = domain.ErrPlatformUnsupported
-
-// ErrSoraStorageQuotaExceeded is retained for the historical repository
-// contract while Sora storage columns remain in the schema.
-var ErrSoraStorageQuotaExceeded = errors.New("sora storage quota exceeded")
 
 // Status constants
 const (
@@ -177,7 +169,6 @@ const (
 	SettingKeyGitHubOAuthEverEnabled = "github_oauth_ever_enabled"
 
 	// OEM设置
-	SettingKeySoraClientEnabled           = "sora_client_enabled"           // 是否启用 Sora 客户端（管理员手动控制）
 	SettingKeySiteName                    = "site_name"                     // 网站名称
 	SettingKeySiteLogo                    = "site_logo"                     // 网站Logo (base64)
 	SettingKeySiteSubtitle                = "site_subtitle"                 // 网站副标题
@@ -201,19 +192,10 @@ const (
 	// 管理员 API Key
 	SettingKeyAdminAPIKey = "admin_api_key" // 全局管理员 API Key（用于外部系统集成）
 
-	// Gemini 配额策略（JSON）
-	SettingKeyGeminiQuotaPolicy = "gemini_quota_policy"
-
 	// Model fallback settings
-	SettingKeyEnableModelFallback      = "enable_model_fallback"
-	SettingKeyFallbackModelAnthropic   = "fallback_model_anthropic"
-	SettingKeyFallbackModelOpenAI      = "fallback_model_openai"
-	SettingKeyFallbackModelGemini      = "fallback_model_gemini"
-	SettingKeyFallbackModelAntigravity = "fallback_model_antigravity"
-
-	// Request identity patch (Claude -> Gemini systemInstruction injection)
-	SettingKeyEnableIdentityPatch = "enable_identity_patch"
-	SettingKeyIdentityPatchPrompt = "identity_patch_prompt"
+	SettingKeyEnableModelFallback    = "enable_model_fallback"
+	SettingKeyFallbackModelAnthropic = "fallback_model_anthropic"
+	SettingKeyFallbackModelOpenAI    = "fallback_model_openai"
 
 	// =========================
 	// Ops Monitoring (vNext)
@@ -274,27 +256,6 @@ const (
 
 	// SettingKeyBetaPolicySettings stores JSON config for beta policy rules.
 	SettingKeyBetaPolicySettings = "beta_policy_settings"
-
-	// =========================
-	// Sora S3 存储配置
-	// =========================
-
-	SettingKeySoraS3Enabled         = "sora_s3_enabled"           // 是否启用 Sora S3 存储
-	SettingKeySoraS3Endpoint        = "sora_s3_endpoint"          // S3 端点地址
-	SettingKeySoraS3Region          = "sora_s3_region"            // S3 区域
-	SettingKeySoraS3Bucket          = "sora_s3_bucket"            // S3 存储桶名称
-	SettingKeySoraS3AccessKeyID     = "sora_s3_access_key_id"     // S3 Access Key ID
-	SettingKeySoraS3SecretAccessKey = "sora_s3_secret_access_key" // S3 Secret Access Key（加密存储）
-	SettingKeySoraS3Prefix          = "sora_s3_prefix"            // S3 对象键前缀
-	SettingKeySoraS3ForcePathStyle  = "sora_s3_force_path_style"  // 是否强制 Path Style（兼容 MinIO 等）
-	SettingKeySoraS3CDNURL          = "sora_s3_cdn_url"           // CDN 加速 URL（可选）
-	SettingKeySoraS3Profiles        = "sora_s3_profiles"          // Sora S3 多配置（JSON）
-
-	// =========================
-	// Sora 用户存储配额
-	// =========================
-
-	SettingKeySoraDefaultStorageQuotaBytes = "sora_default_storage_quota_bytes" // 新用户默认 Sora 存储配额（字节）
 
 	// =========================
 	// Claude Code Version Check

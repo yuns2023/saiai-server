@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1732,4 +1734,57 @@ func TestLoad_DefaultGatewayUsageRecordConfig(t *testing.T) {
 	if cfg.Gateway.UsageRecord.AutoScaleCooldownSeconds != 10 {
 		t.Fatalf("auto_scale_cooldown_seconds = %d, want 10", cfg.Gateway.UsageRecord.AutoScaleCooldownSeconds)
 	}
+}
+
+// A deployment that still carries the retired Gemini/Sora/Antigravity keys
+// (old config.yaml sections or compose env lines) must keep starting: the
+// keys are simply ignored.
+func TestLoadIgnoresRetiredGeminiSoraAntigravityKeys(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(`
+gemini:
+  oauth:
+    client_id: legacy-client-id
+    client_secret: ""
+    scopes: "https://www.googleapis.com/auth/cloud-platform"
+  quota:
+    policy: '{"tiers":{"LEGACY":{"pro_rpd":50}}}'
+    tiers:
+      LEGACY:
+        pro_rpd: 50
+sora:
+  client:
+    base_url: https://sora.example.com/backend
+    curl_cffi_sidecar:
+      enabled: true
+  storage:
+    type: local
+    cleanup:
+      enabled: true
+gateway:
+  max_account_switches: 7
+  max_account_switches_gemini: 3
+  antigravity_fallback_cooldown_minutes: 1
+  antigravity_extra_retries: 10
+  gemini_debug_response_headers: true
+  sora_max_body_size: 1024
+  sora_stream_mode: force
+  sora_model_filters:
+    hide_prompt_enhance: true
+  sora_media_signing_key: legacy
+token_refresh:
+  sync_linked_sora_accounts: true
+`), 0o600))
+	t.Setenv("DATA_DIR", dir)
+	t.Setenv("GEMINI_OAUTH_CLIENT_ID", "env-client-id")
+	t.Setenv("GEMINI_OAUTH_CLIENT_SECRET", "")
+	t.Setenv("GEMINI_OAUTH_SCOPES", "x")
+	t.Setenv("GEMINI_QUOTA_POLICY", "{}")
+	t.Setenv("GEMINI_CLI_OAUTH_CLIENT_SECRET", "legacy")
+	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET", "legacy")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 7, cfg.Gateway.MaxAccountSwitches, "the file was read")
 }
