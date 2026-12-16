@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"log"
 	"log/slog"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	_ "github.com/lib/pq"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
@@ -91,22 +93,37 @@ func dedicatedConn(t *testing.T, db *sql.DB) *sql.Conn {
 }
 
 // takeAndRelease reports whether another session can take key right now
-// (and gives it back).
-func takeAndRelease(t *testing.T, observer *sql.DB, key int64) bool {
-	t.Helper()
+// (and gives it back). It does not call require: requireFreed runs it inside
+// require.Eventually, whose condition may run on another goroutine.
+func takeAndRelease(observer *sql.DB, key int64) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	conn, err := observer.Conn(ctx)
-	require.NoError(t, err)
+	if err != nil {
+		return false, err
+	}
 	defer func() { _ = conn.Close() }()
 	var got bool
-	require.NoError(t, conn.QueryRowContext(ctx, tryLockSQL, key).Scan(&got))
+	if err := conn.QueryRowContext(ctx, tryLockSQL, key).Scan(&got); err != nil {
+		return false, err
+	}
 	if got {
 		var unlocked bool
-		require.NoError(t, conn.QueryRowContext(ctx, unlockSQL, key).Scan(&unlocked))
-		require.True(t, unlocked)
+		if err := conn.QueryRowContext(ctx, unlockSQL, key).Scan(&unlocked); err != nil {
+			return false, err
+		}
+		if !unlocked {
+			return false, errors.New("observer unlock returned false")
+		}
 	}
-	return got
+	return got, nil
+}
+
+func requireTakeable(t *testing.T, observer *sql.DB, key int64) {
+	t.Helper()
+	got, err := takeAndRelease(observer, key)
+	require.NoError(t, err)
+	require.True(t, got, "another session must be able to take the lock")
 }
 
 // requireFreed waits for the server to end the discarded session and drop
@@ -114,8 +131,21 @@ func takeAndRelease(t *testing.T, observer *sql.DB, key int64) bool {
 func requireFreed(t *testing.T, key int64) {
 	t.Helper()
 	observer := onePool(t)
-	require.Eventually(t, func() bool { return takeAndRelease(t, observer, key) }, 10*time.Second, 20*time.Millisecond,
-		"another session must be able to take the lock once the connection is discarded")
+	var (
+		mu      sync.Mutex
+		lastErr error
+	)
+	freed := assert.Eventually(t, func() bool {
+		got, err := takeAndRelease(observer, key)
+		mu.Lock()
+		lastErr = err
+		mu.Unlock()
+		return err == nil && got
+	}, 10*time.Second, 20*time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	require.NoError(t, lastErr, "observer query failed")
+	require.True(t, freed, "another session must be able to take the lock once the connection is discarded")
 }
 
 // captureWarns records slog output for the test.
@@ -164,7 +194,7 @@ func TestCleanUnlockReturnsConnectionToPool(t *testing.T) {
 	pgsessionlock.Unlock(conn, "clean", unlockSQL, key)
 
 	require.Equal(t, pid, backendPID(t, db), "a cleanly unlocked connection goes back to the pool")
-	require.True(t, takeAndRelease(t, onePool(t), key))
+	requireTakeable(t, onePool(t), key)
 	require.Empty(t, logs.lines())
 }
 
@@ -249,4 +279,29 @@ func TestUnlockReturnedFalseDiscardsConnection(t *testing.T) {
 	lines := logs.lines()
 	require.Len(t, lines, 1)
 	require.Contains(t, lines[0], "unlock returned false")
+}
+
+// panicHandler is a log handler that panics on every record.
+type panicHandler struct{ slog.Handler }
+
+func (panicHandler) Handle(context.Context, slog.Record) error { panic("log handler failed") }
+
+// The connection is discarded before the WARN is logged: a panicking (or
+// blocking) log handler must not keep a lock-holding session alive.
+func TestDiscardBeforeLogging(t *testing.T) {
+	const key int64 = 9_100_007
+	prev := slog.Default()
+	slog.SetDefault(slog.New(panicHandler{slog.NewTextHandler(&bytes.Buffer{}, nil)}))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	db := onePool(t)
+	pid := backendPID(t, db)
+
+	conn := dedicatedConn(t, db)
+	locked, err := pgsessionlock.TryLock(context.Background(), conn, "log-panics", tryLockSQL, key)
+	require.NoError(t, err)
+	require.True(t, locked)
+	require.Panics(t, func() { pgsessionlock.Discard(conn, "log-panics", "test", nil) })
+
+	require.NotEqual(t, pid, backendPID(t, db), "the connection must already be discarded when logging fails")
+	requireFreed(t, key)
 }

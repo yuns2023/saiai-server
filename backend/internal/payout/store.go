@@ -29,6 +29,9 @@ type Store struct {
 	// after the lock is taken; an error stands in for a failed backend pid
 	// query.
 	hookAfterSingletonLock func() error
+	// hookBeforeProbe (tests only) runs in the singleton probe goroutine
+	// right before each probe query.
+	hookBeforeProbe func()
 }
 
 // NewStore wraps a database handle.
@@ -1594,6 +1597,10 @@ type Singleton struct {
 	lost chan struct{}
 	once sync.Once
 	stop chan struct{}
+	// probeDone is closed when the probe goroutine has exited; Release
+	// waits for it so no probe query overlaps or follows the unlock.
+	probeDone   chan struct{}
+	releaseOnce sync.Once
 }
 
 // ErrSingletonHeld: another payer process holds the lock.
@@ -1620,7 +1627,7 @@ func (s *Store) AcquireSingleton(ctx context.Context, interval time.Duration) (*
 	if !ok {
 		return nil, ErrSingletonHeld
 	}
-	sg := &Singleton{conn: conn, lost: make(chan struct{}), stop: make(chan struct{})}
+	sg := &Singleton{conn: conn, lost: make(chan struct{}), stop: make(chan struct{}), probeDone: make(chan struct{})}
 	if s.hookAfterSingletonLock != nil {
 		err = s.hookAfterSingletonLock()
 	}
@@ -1635,7 +1642,9 @@ func (s *Store) AcquireSingleton(ctx context.Context, interval time.Duration) (*
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
+	beforeProbe := s.hookBeforeProbe
 	go func() {
+		defer close(sg.probeDone)
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
@@ -1643,6 +1652,15 @@ func (s *Store) AcquireSingleton(ctx context.Context, interval time.Duration) (*
 			case <-sg.stop:
 				return
 			case <-t.C:
+				// A tick and stop can be ready together: stop wins.
+				select {
+				case <-sg.stop:
+					return
+				default:
+				}
+				if beforeProbe != nil {
+					beforeProbe()
+				}
 				pctx, cancel := context.WithTimeout(context.Background(), interval)
 				var one int
 				err := conn.QueryRowContext(pctx, `SELECT 1`).Scan(&one)
@@ -1700,9 +1718,13 @@ func (sg *Singleton) Alive() bool {
 	}
 }
 
-// Release unlocks and ends the connection: back to the pool only when the
-// unlock returned true, otherwise discarded (see pgsessionlock).
+// Release stops the probe, waits for it to exit, then unlocks and ends the
+// connection: back to the pool only when the unlock returned true,
+// otherwise discarded (see pgsessionlock). Further calls do nothing.
 func (sg *Singleton) Release() {
-	close(sg.stop)
-	pgsessionlock.Unlock(sg.conn, singletonLockName, `SELECT pg_advisory_unlock($1)`, int64(singletonKey))
+	sg.releaseOnce.Do(func() {
+		close(sg.stop)
+		<-sg.probeDone
+		pgsessionlock.Unlock(sg.conn, singletonLockName, `SELECT pg_advisory_unlock($1)`, int64(singletonKey))
+	})
 }

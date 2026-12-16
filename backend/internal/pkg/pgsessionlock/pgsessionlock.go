@@ -67,15 +67,17 @@ func Unlock(conn *sql.Conn, lock, query string, args ...any) {
 	_ = conn.Close()
 }
 
-// Discard logs one WARN naming the lock and the reason, then discards the
-// physical connection (see DiscardConn). conn must not be used again.
+// Discard discards the physical connection (see DiscardConn), then logs one
+// WARN naming the lock and the reason. The connection is gone before the
+// log call, so a slow or panicking log handler cannot keep a lock-holding
+// session alive. conn must not be used again.
 func Discard(conn *sql.Conn, lock, reason string, err error) {
+	DiscardConn(conn)
 	attrs := []any{"lock", lock, "reason", reason}
 	if err != nil {
 		attrs = append(attrs, "error", err.Error())
 	}
 	slog.Warn("pg_session_lock_conn_discarded", attrs...)
-	DiscardConn(conn)
 }
 
 // DiscardConn makes database/sql close conn's physical connection instead
@@ -84,7 +86,9 @@ func Discard(conn *sql.Conn, lock, reason string, err error) {
 // every session-level lock it holds. conn must not be used again.
 func DiscardConn(conn *sql.Conn) {
 	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-	// After the Raw call the connection is already closed and Close only
-	// returns sql.ErrConnDone; it still matters when Raw itself failed.
+	// Redundant safety call: after Raw the connection is already closed and
+	// Close returns sql.ErrConnDone. Raw itself fails only when conn is
+	// already done (closed or dropped as bad), so this does not rescue a
+	// connection that Raw could not discard.
 	_ = conn.Close()
 }
