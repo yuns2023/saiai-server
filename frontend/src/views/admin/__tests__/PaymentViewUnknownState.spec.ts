@@ -26,7 +26,7 @@ vi.mock('@/api/admin/groups', () => ({ default: groupsApi }))
 vi.mock('@/stores', () => ({ useAppStore: () => app }))
 
 import PaymentView from '../PaymentView.vue'
-import { configChanges, isCompletePaymentConfig } from '../paymentViewState'
+import { configChanges, isCompletePaymentConfig, listWithIds } from '../paymentViewState'
 
 const stubs = { AppLayout: { template: '<div><slot /></div>' }, UserIdentityTooltip: { template: '<span><slot /></span>' } }
 
@@ -218,5 +218,117 @@ describe('paymentViewState', () => {
   it('diffs only changed fields', () => {
     expect(configChanges(storedConfig, { ...storedConfig })).toEqual({})
     expect(configChanges(storedConfig, { ...storedConfig, enabled: false, recharge_fee_rate: 2 })).toEqual({ enabled: false, recharge_fee_rate: 2 })
+  })
+})
+
+describe('review round 1 follow-ups', () => {
+  const editableProvider = { ...provider, sort_order: 10, limits: '{"max":5}' }
+
+  it('editing a channel does not send sort_order or limits (keeps stored values)', async () => {
+    paymentApi.listProviders.mockResolvedValue([editableProvider])
+    paymentApi.updateProvider.mockResolvedValue(editableProvider)
+    const wrapper = await mountView()
+    const edit = wrapper.findAll('button').find(b => b.text() === '编辑')!
+    await edit.trigger('click')
+    await wrapper.find('form.card.space-y-4').trigger('submit')
+    await flushPromises()
+    const payload = paymentApi.updateProvider.mock.calls[0][1]
+    expect(paymentApi.updateProvider.mock.calls[0][0]).toBe(7)
+    expect(payload).not.toHaveProperty('sort_order')
+    expect(payload).not.toHaveProperty('limits')
+  })
+
+  it('creating a channel still sends the defaults', async () => {
+    paymentApi.createProvider.mockResolvedValue({ id: 8 })
+    const wrapper = await mountView()
+    await wrapper.find('[data-test="provider-create"]').trigger('click')
+    await wrapper.find('form.card.space-y-4').trigger('submit')
+    await flushPromises()
+    expect(paymentApi.createProvider.mock.calls[0][0]).toMatchObject({ sort_order: 0, limits: '' })
+  })
+
+  it('disables refund when adapter capabilities are unknown', async () => {
+    paymentApi.listProviderDefinitions.mockRejectedValue(httpError(500))
+    paymentApi.listOrders.mockResolvedValue({ items: [{ id: 5, user_id: 1, order_type: 'balance', amount: 1, pay_amount: 7, currency: 'CNY', payment_type: 'alipay', status: 'COMPLETED', provider_key: 'easypay', created_at: '2026-12-16T00:00:00Z' }] })
+    const wrapper = await mountView()
+    const refund = wrapper.findAll('button').find(b => b.text() === '退款')!
+    expect(refund.attributes('disabled')).toBeDefined()
+  })
+
+  it('treats a malformed list answer as unknown', async () => {
+    paymentApi.listProviders.mockResolvedValue([{ name: 'no id' }])
+    paymentApi.listOrders.mockResolvedValue({})
+    const wrapper = await mountView()
+    expect(wrapper.find('[data-test="providers-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="orders-error"]').exists()).toBe(true)
+  })
+
+  it('closes the open edit form of a channel that gets toggled', async () => {
+    paymentApi.updateProvider.mockResolvedValue({ ...provider, enabled: false })
+    const wrapper = await mountView()
+    await wrapper.findAll('button').find(b => b.text() === '编辑')!.trigger('click')
+    expect(wrapper.text()).toContain('编辑渠道')
+    await wrapper.findAll('button').find(b => b.text() === '停用')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('编辑渠道')
+  })
+
+  it('does not send a cleared number field', async () => {
+    const wrapper = await mountView()
+    await wrapper.find('input[type="number"]').setValue('')
+    await wrapper.find('[data-test="config-form"]').trigger('submit')
+    await flushPromises()
+    expect(paymentApi.updateConfig).not.toHaveBeenCalled()
+    expect(app.showError).toHaveBeenCalled()
+  })
+
+  it('reports a failed re-read after an unknown write instead of claiming it re-read', async () => {
+    paymentApi.createProvider.mockRejectedValue(httpError(undefined, 'Network Error'))
+    const wrapper = await mountView()
+    await wrapper.find('[data-test="provider-create"]').trigger('click')
+    paymentApi.listProviders.mockRejectedValue(httpError(500))
+    await wrapper.find('form.card.space-y-4').trigger('submit')
+    await flushPromises()
+    expect(app.showError).toHaveBeenCalledWith(expect.stringContaining('重新读取失败'))
+    expect(app.showInfo).not.toHaveBeenCalled()
+  })
+
+  it('does not warn when a post-write refresh is superseded by a newer read', async () => {
+    const late = deferred<{ items: unknown[] }>()
+    paymentApi.retryFulfillment.mockResolvedValue(undefined)
+    paymentApi.listOrders.mockResolvedValue({ items: [{ id: 6, user_id: 1, order_type: 'balance', amount: 1, pay_amount: 7, currency: 'CNY', payment_type: 'alipay', status: 'FAILED', created_at: '2026-12-16T00:00:00Z' }] })
+    const wrapper = await mountView()
+    paymentApi.listOrders.mockReturnValueOnce(late.promise).mockResolvedValueOnce({ items: [] })
+    await wrapper.findAll('button').find(b => b.text() === '重试入账')!.trigger('click')
+    await flushPromises()
+    await wrapper.find('select.input.w-36').setValue('COMPLETED')
+    await flushPromises()
+    late.resolve({ items: [] })
+    await flushPromises()
+    expect(app.showWarning).not.toHaveBeenCalled()
+  })
+
+  it('second config save diffs against the saved values', async () => {
+    paymentApi.updateConfig.mockResolvedValueOnce({ ...storedConfig, min_amount: 8 }).mockResolvedValueOnce({ ...storedConfig, min_amount: 8, max_amount: 600 })
+    const wrapper = await mountView()
+    const inputs = wrapper.findAll('input[type="number"]')
+    await inputs[0].setValue('8')
+    await wrapper.find('[data-test="config-form"]').trigger('submit')
+    await flushPromises()
+    await inputs[1].setValue('600')
+    await wrapper.find('[data-test="config-form"]').trigger('submit')
+    await flushPromises()
+    expect(paymentApi.updateConfig.mock.calls[1][0]).toEqual({ max_amount: 600 })
+  })
+})
+
+describe('listWithIds', () => {
+  it('accepts arrays of positive integer ids only', () => {
+    expect(listWithIds([{ id: 1 }, { id: 2 }])).toHaveLength(2)
+    expect(listWithIds([])).toEqual([])
+    expect(listWithIds([{ id: 0 }])).toBeNull()
+    expect(listWithIds([{ id: '1' }])).toBeNull()
+    expect(listWithIds({ items: [] })).toBeNull()
+    expect(listWithIds(undefined)).toBeNull()
   })
 })

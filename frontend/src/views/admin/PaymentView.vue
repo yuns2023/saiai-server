@@ -25,11 +25,11 @@
             </label>
           </div>
           <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-            <label class="text-sm">最低按量额度（USD）<input v-model.number="config.min_amount" class="input mt-1 w-full" type="number" min="0.01" step="0.01" /></label>
-            <label class="text-sm">最高按量额度（USD）<input v-model.number="config.max_amount" class="input mt-1 w-full" type="number" min="0.01" step="0.01" /></label>
-            <label class="text-sm">订单超时（分钟）<input v-model.number="config.order_timeout_minutes" class="input mt-1 w-full" type="number" min="1" /></label>
-            <label class="text-sm">每用户待支付上限<input v-model.number="config.max_pending_orders" class="input mt-1 w-full" type="number" min="1" /></label>
-            <label class="text-sm">手续费率（%）<input v-model.number="config.recharge_fee_rate" class="input mt-1 w-full" type="number" min="0" max="100" step="0.01" /></label>
+            <label class="text-sm">最低按量额度（USD）<input v-model.number="config.min_amount" class="input mt-1 w-full" type="number" required min="0.01" step="0.01" /></label>
+            <label class="text-sm">最高按量额度（USD）<input v-model.number="config.max_amount" class="input mt-1 w-full" type="number" required min="0.01" step="0.01" /></label>
+            <label class="text-sm">订单超时（分钟）<input v-model.number="config.order_timeout_minutes" class="input mt-1 w-full" type="number" required min="1" /></label>
+            <label class="text-sm">每用户待支付上限<input v-model.number="config.max_pending_orders" class="input mt-1 w-full" type="number" required min="1" /></label>
+            <label class="text-sm">手续费率（%）<input v-model.number="config.recharge_fee_rate" class="input mt-1 w-full" type="number" required min="0" max="100" step="0.01" /></label>
           </div>
           <button class="btn btn-primary" type="submit" :disabled="savingConfig">{{ savingConfig ? '保存中…' : '保存支付配置' }}</button>
         </form>
@@ -83,7 +83,7 @@
               <label><input v-model="providerForm.enabled" type="checkbox" class="mr-1" />启用</label>
             </div>
             <div class="flex gap-2">
-              <button class="btn btn-primary" type="submit" :disabled="savingProvider">{{ savingProvider ? '保存中…' : '保存渠道' }}</button>
+              <button class="btn btn-primary" type="submit" :disabled="savingProvider || !providerEditable">{{ savingProvider ? '保存中…' : '保存渠道' }}</button>
               <button class="btn btn-secondary" type="button" @click="providerFormVisible = false">取消</button>
             </div>
           </form>
@@ -120,7 +120,7 @@
             <label class="block text-sm">说明<textarea v-model.trim="planForm.description" class="input mt-1 w-full" rows="2"></textarea></label>
             <label class="block text-sm">权益说明（支持换行）<textarea v-model.trim="planForm.features" class="input mt-1 w-full" rows="3"></textarea></label>
             <div class="flex gap-4 text-sm"><label><input v-model="planForm.for_sale" type="checkbox" class="mr-1" />在售</label><label>排序 <input v-model.number="planForm.sort_order" class="input ml-1 w-20" type="number" /></label></div>
-            <div class="flex gap-2"><button class="btn btn-primary" type="submit" :disabled="savingPlan">{{ savingPlan ? '保存中…' : '保存套餐' }}</button><button class="btn btn-secondary" type="button" @click="planFormVisible = false">取消</button></div>
+            <div class="flex gap-2"><button class="btn btn-primary" type="submit" :disabled="savingPlan || !planEditable">{{ savingPlan ? '保存中…' : '保存套餐' }}</button><button class="btn btn-secondary" type="button" @click="planFormVisible = false">取消</button></div>
           </form>
         </div>
 
@@ -137,7 +137,7 @@
               <tr v-for="order in (ordersState === 'ok' ? orders : [])" :key="order.id">
                 <td class="py-3">#{{ order.id }}</td><td><UserIdentityTooltip :user-id="order.user_id"><span>{{ order.user_email || order.user_id }}</span></UserIdentityTooltip></td><td>{{ order.order_type === 'subscription' ? '订阅' : '按量' }}</td><td>{{ formatMoney(order.amount, order.order_type === 'balance' ? 'USD' : order.currency) }} / {{ formatMoney(order.pay_amount, order.currency) }}</td>
                 <td>{{ order.payment_type }}</td><td><span>{{ order.status }}</span><p v-if="order.refund_error" class="mt-1 max-w-xs text-xs text-amber-600">{{ order.refund_error }}</p></td><td>{{ formatDate(order.created_at || order.expires_at) }}</td>
-                <td><div class="flex flex-wrap gap-2"><button v-if="['PAID', 'FAILED', 'RECHARGING'].includes(order.status)" class="btn btn-secondary btn-sm" type="button" @click="retryOrder(order)">重试入账</button><button v-if="['COMPLETED', 'REFUND_FAILED'].includes(order.status)" class="btn btn-danger btn-sm" type="button" @click="openRefund(order)">退款</button><button v-if="['REFUNDING', 'REFUND_PENDING'].includes(order.status)" class="btn btn-secondary btn-sm" type="button" @click="openResolution(order, 'refunded')">确认已退</button><button v-if="['REFUNDING', 'REFUND_PENDING'].includes(order.status)" class="btn btn-secondary btn-sm" type="button" @click="openResolution(order, 'not_refunded')">确认未退</button></div></td>
+                <td><div class="flex flex-wrap gap-2"><button v-if="['PAID', 'FAILED', 'RECHARGING'].includes(order.status)" class="btn btn-secondary btn-sm" type="button" @click="retryOrder(order)">重试入账</button><button v-if="['COMPLETED', 'REFUND_FAILED'].includes(order.status)" class="btn btn-danger btn-sm" type="button" :disabled="definitionsState !== 'ok'" :title="definitionsState !== 'ok' ? '渠道适配器能力未读取成功，暂不能发起退款' : undefined" @click="openRefund(order)">退款</button><button v-if="['REFUNDING', 'REFUND_PENDING'].includes(order.status)" class="btn btn-secondary btn-sm" type="button" @click="openResolution(order, 'refunded')">确认已退</button><button v-if="['REFUNDING', 'REFUND_PENDING'].includes(order.status)" class="btn btn-secondary btn-sm" type="button" @click="openResolution(order, 'not_refunded')">确认未退</button></div></td>
               </tr>
             </tbody>
           </table>
@@ -177,7 +177,7 @@ import groupsAPI from '@/api/admin/groups'
 import type { PaymentConfig, SubscriptionPlan } from '@/api/payment'
 import type { AdminGroup } from '@/types'
 import { isDefiniteRejection } from '@/utils/writeOutcome'
-import { configChanges, isCompletePaymentConfig, type LoadState } from './paymentViewState'
+import { configChanges, isCompletePaymentConfig, listWithIds, type LoadState } from './paymentViewState'
 
 const appStore = useAppStore()
 const configState = ref<LoadState>('loading')
@@ -238,39 +238,47 @@ async function loadConfig(): Promise<boolean> {
     return false
   }
 }
-async function loadList<T>(key: keyof typeof generations, state: { value: LoadState }, fetch: () => Promise<T>, apply: (value: T) => void): Promise<boolean> {
+/** 'stale' = superseded by a newer read of the same list; that newer read owns the state and any message. */
+type ReadResult = 'ok' | 'error' | 'stale'
+async function loadList<T>(key: keyof typeof generations, state: { value: LoadState }, fetch: () => Promise<unknown>, parse: (value: unknown) => T | null, apply: (value: T) => void): Promise<ReadResult> {
   const gen = ++generations[key]
   state.value = 'loading'
   try {
-    const value = await fetch()
-    if (gen !== generations[key]) return false
-    apply(value)
+    const raw = await fetch()
+    if (gen !== generations[key]) return 'stale'
+    const parsed = parse(raw)
+    if (parsed === null) throw new Error('unexpected answer shape')
+    apply(parsed)
     state.value = 'ok'
-    return true
+    return 'ok'
   } catch {
-    if (gen !== generations[key]) return false
+    if (gen !== generations[key]) return 'stale'
     state.value = 'error'
-    return false
+    return 'error'
   }
 }
-function loadProviders(): Promise<boolean> { return loadList('providers', providersState, () => paymentAdminAPI.listProviders(), value => { providers.value = value }) }
-function loadDefinitions(): Promise<boolean> { return loadList('definitions', definitionsState, () => paymentAdminAPI.listProviderDefinitions(), value => { providerDefinitions.value = value }) }
-function loadPlans(): Promise<boolean> { return loadList('plans', plansState, () => paymentAdminAPI.listPlans(), value => { plans.value = value }) }
-function loadGroups(): Promise<boolean> { return loadList('groups', groupsState, () => groupsAPI.getAll(), value => { subscriptionGroups.value = value.filter(group => group.status === 'active' && group.subscription_type === 'subscription') }) }
-function loadOrders(): Promise<boolean> { return loadList('orders', ordersState, () => paymentAdminAPI.listOrders(1, 50, orderStatus.value), page => { orders.value = page.items as AdminPaymentOrder[] }) }
+function loadProviders(): Promise<ReadResult> { return loadList('providers', providersState, () => paymentAdminAPI.listProviders(), value => listWithIds<PaymentProvider>(value), value => { providers.value = value }) }
+function loadDefinitions(): Promise<ReadResult> { return loadList('definitions', definitionsState, () => paymentAdminAPI.listProviderDefinitions(), value => (Array.isArray(value) ? value as PaymentProviderDefinition[] : null), value => { providerDefinitions.value = value }) }
+function loadPlans(): Promise<ReadResult> { return loadList('plans', plansState, () => paymentAdminAPI.listPlans(), value => listWithIds<SubscriptionPlan>(value), value => { plans.value = value }) }
+function loadGroups(): Promise<ReadResult> { return loadList('groups', groupsState, () => groupsAPI.getAll(), value => listWithIds<AdminGroup>(value), value => { subscriptionGroups.value = value.filter(group => group.status === 'active' && group.subscription_type === 'subscription') }) }
+function loadOrders(): Promise<ReadResult> { return loadList('orders', ordersState, () => paymentAdminAPI.listOrders(1, 50, orderStatus.value), page => listWithIds<AdminPaymentOrder>((page as { items?: unknown } | null)?.items), value => { orders.value = value }) }
 /** Refreshes a list after a write; the write itself already succeeded, so a failed refresh is only a warning. */
-async function refreshAfterWrite(refresh: () => Promise<boolean>, what: string): Promise<void> {
-  if (!(await refresh())) appStore.showWarning(`已保存，但刷新${what}失败，请点“重新读取”核对`)
+async function refreshAfterWrite(refresh: () => Promise<ReadResult>, what: string): Promise<void> {
+  if ((await refresh()) === 'error') appStore.showWarning(`已保存，但刷新${what}失败，请点“重新读取”核对`)
 }
 /** A failed write whose outcome is unknown (no answer, timeout, 5xx): the server may have stored it. */
-async function handleUnknownWrite(error: unknown, refresh: () => Promise<boolean>, what: string): Promise<void> {
-  appStore.showError(`${errorMessage(error, '请求失败')}。保存结果未知，已重新读取${what}，请核对后再操作`)
-  await refresh()
+async function handleUnknownWrite(error: unknown, refresh: () => Promise<ReadResult | boolean>, what: string): Promise<void> {
+  appStore.showWarning(`${errorMessage(error, '请求失败')}。操作结果未知，正在重新读取${what}，请勿重复提交`)
+  const result = await refresh()
+  if (result === 'error' || result === false) appStore.showError(`操作结果未知，且${what}重新读取失败；请稍后点“重新读取”核对后再操作`)
+  else appStore.showInfo(`已重新读取${what}，请核对操作是否已生效`)
 }
 async function saveConfig(): Promise<void> {
   if (configState.value !== 'ok' || !configSnapshot) return
   const changes = configChanges(configSnapshot, config)
   if (Object.keys(changes).length === 0) { appStore.showInfo('没有需要保存的修改'); return }
+  // A cleared number input yields '' (v-model.number); never send it, and never turn it into 0 or a default.
+  if (Object.values(changes).some(value => typeof value !== 'boolean' && !(typeof value === 'number' && Number.isFinite(value)))) { appStore.showError('请把每个数值填写完整后再保存'); return }
   savingConfig.value = true
   try {
     const saved: unknown = await paymentAdminAPI.updateConfig(changes)
@@ -317,15 +325,16 @@ function startEditProvider(provider: PaymentProvider): void {
 }
 function providerPayload() {
   const configPayload = Object.fromEntries(Object.entries(providerForm.config).filter(([, value]) => value.trim() !== ''))
-  return { provider_key: providerForm.providerKey, name: providerForm.name, config: configPayload, supported_types: providerForm.supportedTypes, balance_credit_rate: providerForm.balanceCreditRate, enabled: providerForm.enabled, sort_order: 0, limits: '' }
+  // sort_order / limits are not editable on this page: updates omit them (the API keeps stored values), creates use the defaults.
+  return { provider_key: providerForm.providerKey, name: providerForm.name, config: configPayload, supported_types: providerForm.supportedTypes, balance_credit_rate: providerForm.balanceCreditRate, enabled: providerForm.enabled }
 }
 function fieldOptions(options?: Record<string, string>): Array<{ value: string; label: string }> { return Object.entries(options || {}).map(([value, label]) => ({ value, label })) }
 async function saveProvider(): Promise<void> {
   if (!providerEditable.value) return
   savingProvider.value = true
   try {
-    if (editingProviderID.value) await paymentAdminAPI.updateProvider(editingProviderID.value, providerPayload())
-    else await paymentAdminAPI.createProvider(providerPayload())
+    if (editingProviderID.value !== null) await paymentAdminAPI.updateProvider(editingProviderID.value, providerPayload())
+    else await paymentAdminAPI.createProvider({ ...providerPayload(), sort_order: 0, limits: '' })
   } catch (error) {
     savingProvider.value = false
     if (isDefiniteRejection(error)) { appStore.showError(errorMessage(error, '保存支付渠道失败')); return }
@@ -339,7 +348,11 @@ async function saveProvider(): Promise<void> {
   appStore.showSuccess('支付渠道已保存')
   await refreshAfterWrite(loadProviders, '渠道列表')
 }
+function closeProviderFormFor(id: number): void { if (providerFormVisible.value && editingProviderID.value === id) providerFormVisible.value = false }
+function closePlanFormFor(id: number): void { if (planFormVisible.value && editingPlanID.value === id) planFormVisible.value = false }
 async function toggleProvider(provider: PaymentProvider): Promise<void> {
+  // An open edit form of this channel holds the old enabled flag; saving it would undo this toggle.
+  closeProviderFormFor(provider.id)
   try { await paymentAdminAPI.updateProvider(provider.id, { enabled: !provider.enabled }) }
   catch (error) {
     if (isDefiniteRejection(error)) appStore.showError(errorMessage(error, '更新渠道失败'))
@@ -350,6 +363,7 @@ async function toggleProvider(provider: PaymentProvider): Promise<void> {
 }
 async function removeProvider(provider: PaymentProvider): Promise<void> {
   if (!window.confirm(`确认删除支付渠道“${provider.name}”？`)) return
+  closeProviderFormFor(provider.id)
   try { await paymentAdminAPI.deleteProvider(provider.id) }
   catch (error) {
     if (isDefiniteRejection(error)) appStore.showError(errorMessage(error, '删除渠道失败'))
@@ -366,7 +380,7 @@ async function savePlan(): Promise<void> {
   savingPlan.value = true
   try {
     const payload = { ...planForm, original_price: planForm.original_price || undefined }
-    if (editingPlanID.value) await paymentAdminAPI.updatePlan(editingPlanID.value, payload)
+    if (editingPlanID.value !== null) await paymentAdminAPI.updatePlan(editingPlanID.value, payload)
     else await paymentAdminAPI.createPlan(payload)
   } catch (error) {
     savingPlan.value = false
@@ -382,6 +396,7 @@ async function savePlan(): Promise<void> {
 }
 async function removePlan(plan: SubscriptionPlan): Promise<void> {
   if (!window.confirm(`确认删除订阅套餐“${plan.name}”？`)) return
+  closePlanFormFor(plan.id)
   try { await paymentAdminAPI.deletePlan(plan.id) }
   catch (error) {
     if (isDefiniteRejection(error)) appStore.showError(errorMessage(error, '删除订阅套餐失败'))

@@ -29,3 +29,16 @@ export function configChanges(snapshot: PaymentConfig, form: PaymentConfig): Pay
   }
   return changes as PaymentConfigUpdate
 }
+
+/**
+ * The list when it is an array whose every item has a positive integer id; null otherwise. An item without
+ * an id would make "edit" fall through to "create" and show unconfirmed flags, so the whole list is unknown.
+ */
+export function listWithIds<T>(value: unknown): T[] | null {
+  if (!Array.isArray(value)) return null
+  const valid = value.every(item => {
+    const id = (item as { id?: unknown } | null)?.id
+    return typeof id === 'number' && Number.isInteger(id) && id > 0
+  })
+  return valid ? (value as T[]) : null
+}
