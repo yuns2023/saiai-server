@@ -21,13 +21,10 @@ func TestUserRepositoryUpdate_DoesNotWriteBackCounters(t *testing.T) {
 	require.NoError(t, repo.UpdateBalance(ctx, u.ID, 12.5))
 	require.NoError(t, repo.DeductBalance(ctx, u.ID, 2.5))
 	require.NoError(t, repo.UpdateConcurrency(ctx, u.ID, 3))
-	_, err = repo.client.User.UpdateOneID(u.ID).SetSoraStorageUsedBytes(4096).Save(ctx)
-	require.NoError(t, err)
 
 	stale.Username = "renamed"
-	stale.Balance = 999            // ignored: balance has no save path
-	stale.SoraStorageUsedBytes = 1 // ignored
-	stale.Concurrency = 1          // ignored without the intent
+	stale.Balance = 999   // ignored: balance has no save path
+	stale.Concurrency = 1 // ignored without the intent
 	require.NoError(t, repo.Update(ctx, stale))
 
 	got, err := repo.GetByID(ctx, u.ID)
@@ -35,12 +32,10 @@ func TestUserRepositoryUpdate_DoesNotWriteBackCounters(t *testing.T) {
 	require.Equal(t, "renamed", got.Username)
 	require.Equal(t, 10.0, got.Balance)
 	require.Equal(t, 8, got.Concurrency)
-	require.Equal(t, int64(4096), got.SoraStorageUsedBytes)
 
 	// The saved object reports the stored counters, not the stale ones.
 	require.Equal(t, 10.0, stale.Balance)
 	require.Equal(t, 8, stale.Concurrency)
-	require.Equal(t, int64(4096), stale.SoraStorageUsedBytes)
 }
 
 func TestUserRepositoryUpdate_ConcurrencyIntentWrites(t *testing.T) {

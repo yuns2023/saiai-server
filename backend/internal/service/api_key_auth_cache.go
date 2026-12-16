@@ -107,13 +107,6 @@ type APIKeyAuthGroupSnapshot struct {
 	DailyLimitUSD                   *float64           `json:"daily_limit_usd,omitempty"`
 	WeeklyLimitUSD                  *float64           `json:"weekly_limit_usd,omitempty"`
 	MonthlyLimitUSD                 *float64           `json:"monthly_limit_usd,omitempty"`
-	ImagePrice1K                    *float64           `json:"image_price_1k,omitempty"`
-	ImagePrice2K                    *float64           `json:"image_price_2k,omitempty"`
-	ImagePrice4K                    *float64           `json:"image_price_4k,omitempty"`
-	SoraImagePrice360               *float64           `json:"sora_image_price_360,omitempty"`
-	SoraImagePrice540               *float64           `json:"sora_image_price_540,omitempty"`
-	SoraVideoPricePerRequest        *float64           `json:"sora_video_price_per_request,omitempty"`
-	SoraVideoPricePerRequestHD      *float64           `json:"sora_video_price_per_request_hd,omitempty"`
 	ClaudeCodeOnly                  bool               `json:"claude_code_only"`
 	AllowClaudeContext1MBeta        bool               `json:"allow_claude_context_1m_beta"`
 	ClaudeOAuthRequestGateDisabled  bool               `json:"claude_oauth_request_gate_disabled"`
@@ -127,10 +120,6 @@ type APIKeyAuthGroupSnapshot struct {
 	ModelRouting         map[string][]int64 `json:"model_routing,omitempty"`
 	ModelRoutingEnabled  bool               `json:"model_routing_enabled"`
 	BlockedModelPatterns []string           `json:"blocked_model_patterns,omitempty"`
-	MCPXMLInject         bool               `json:"mcp_xml_inject"`
-
-	// 支持的模型系列（仅 antigravity 平台使用）
-	SupportedModelScopes []string `json:"supported_model_scopes,omitempty"`
 
 	InputModerationEnabled           bool                   `json:"input_moderation_enabled"`
 	InputModerationAutoDisableUser   bool                   `json:"input_moderation_auto_disable_user"`

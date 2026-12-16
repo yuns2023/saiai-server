@@ -20,10 +20,25 @@ tests, usage refreshes, credential refreshes, and operational retries. Historica
 accounts remain visible and deletable so operators can inspect old billing and
 usage records.
 
-The platform string values, existing database columns, Ent fields, migrations,
-pricing fields, and historical response fields are intentionally retained. They
-are data-compatibility artifacts, not supported runtime capabilities. Removing
-them requires a separate data-retention review, backup plan, and schema migration.
+The platform string values, migrations and historical usage data (including
+`usage_logs.platform`, `image_count` / `image_size` / `media_type`, which OpenAI
+image billing still writes) are intentionally retained.
+
+Database fields that only served the retired platforms are no longer part of the
+Ent schema, the admin/user API or the API-key auth snapshot:
+
+- `groups`: `image_price_1k/2k/4k` (Gemini/Antigravity per-image prices; OpenAI
+  and ChatGPT image billing never read them), `sora_image_price_360/540`,
+  `sora_video_price_per_request(_hd)`, `sora_storage_quota_bytes`,
+  `mcp_xml_inject`, `supported_model_scopes`;
+- `users`: `sora_storage_quota_bytes`, `sora_storage_used_bytes`;
+- the `sora_accounts` and `sora_generations` tables (never had an Ent schema).
+
+The columns and tables stay in the database until migration 149 drops them (a
+later release). Every one of them is nullable or has a default, so inserts that
+omit them succeed before 149; nothing reads them, so the same binary also runs
+after 149 (`TestRetiredPlatformColumnsDualSchema`). An older admin page that
+still posts these fields gets a normal response; the fields are ignored.
 
 Settings and configuration:
 

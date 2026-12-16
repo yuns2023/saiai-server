@@ -69,20 +69,6 @@ type Group struct {
 	// SubscriptionRevenueRate 统计用：每消耗 $1 订阅额度折合多少元；nil=未配置。不参与计费。
 	SubscriptionRevenueRate *float64
 
-	// 图片生成计费配置（antigravity 和 gemini 平台使用）
-	ImagePrice1K *float64
-	ImagePrice2K *float64
-	ImagePrice4K *float64
-
-	// Sora 按次计费配置（阶段 1）
-	SoraImagePrice360          *float64
-	SoraImagePrice540          *float64
-	SoraVideoPricePerRequest   *float64
-	SoraVideoPricePerRequestHD *float64
-
-	// Sora 存储配额
-	SoraStorageQuotaBytes int64
-
 	// Claude Code 客户端限制
 	ClaudeCodeOnly                 bool
 	AllowClaudeContext1MBeta       bool
@@ -107,13 +93,6 @@ type Group struct {
 	// ModelRateMultipliers applies to the billed model ID. A trailing * matches
 	// a model prefix; an exact key takes precedence over any prefix.
 	ModelRateMultipliers map[string]float64
-
-	// MCP XML 协议注入开关（仅 antigravity 平台使用）
-	MCPXMLInject bool
-
-	// 支持的模型系列（仅 antigravity 平台使用）
-	// 可选值: claude, gemini_text, gemini_image
-	SupportedModelScopes []string
 
 	// 分组排序
 	SortOrder int
@@ -404,34 +383,6 @@ func (g *Group) HasWeeklyLimit() bool {
 
 func (g *Group) HasMonthlyLimit() bool {
 	return g.MonthlyLimitUSD != nil && *g.MonthlyLimitUSD > 0
-}
-
-// GetImagePrice 根据 image_size 返回对应的图片生成价格
-// 如果分组未配置价格，返回 nil（调用方应使用默认值）
-func (g *Group) GetImagePrice(imageSize string) *float64 {
-	switch imageSize {
-	case "1K":
-		return g.ImagePrice1K
-	case "2K":
-		return g.ImagePrice2K
-	case "4K":
-		return g.ImagePrice4K
-	default:
-		// 未知尺寸默认按 2K 计费
-		return g.ImagePrice2K
-	}
-}
-
-// GetSoraImagePrice 根据 Sora 图片尺寸返回价格（360/540）
-func (g *Group) GetSoraImagePrice(imageSize string) *float64 {
-	switch imageSize {
-	case "360":
-		return g.SoraImagePrice360
-	case "540":
-		return g.SoraImagePrice540
-	default:
-		return g.SoraImagePrice360
-	}
 }
 
 // IsGroupContextValid reports whether a group from context has the fields required for routing decisions.

@@ -190,14 +190,14 @@ func (UsageLog) Fields() []ent.Field {
 			Optional().
 			Nillable(),
 
-		// 图片生成字段（仅 gemini-3-pro-image 等图片模型使用）
+		// 图片生成字段（OpenAI 图片生成 / ChatGPT 图片结算使用）
 		field.Int("image_count").
 			Default(0),
 		field.String("image_size").
 			MaxLen(10).
 			Optional().
 			Nillable(),
-		// 媒体类型字段（sora 使用）
+		// 媒体类型字段（OpenAI 图片为 "image"；历史 Sora 行保留原值）
 		field.String("media_type").
 			MaxLen(16).
 			Optional().

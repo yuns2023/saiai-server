@@ -10052,16 +10052,8 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 
 	// 根据请求类型选择计费方式
 	if result.ImageCount > 0 {
-		// 图片生成计费
-		var groupConfig *ImagePriceConfig
-		if apiKey.Group != nil {
-			groupConfig = &ImagePriceConfig{
-				Price1K: apiKey.Group.ImagePrice1K,
-				Price2K: apiKey.Group.ImagePrice2K,
-				Price4K: apiKey.Group.ImagePrice4K,
-			}
-		}
-		cost = s.billingService.CalculateImageCost(result.Model, result.ImageSize, result.ImageCount, groupConfig, multiplier)
+		// 图片生成计费：按模型默认单价（分组级图片单价随 Gemini/Antigravity 一起退役）。
+		cost = s.billingService.CalculateImageCost(result.Model, result.ImageSize, result.ImageCount, nil, multiplier)
 	} else {
 		// Token 计费
 		tokens := UsageTokens{

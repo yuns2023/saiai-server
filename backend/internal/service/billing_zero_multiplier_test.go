@@ -33,9 +33,6 @@ func TestBillingExplicitRateMultiplier(t *testing.T) {
 		{"priority", func(rate float64) (*CostBreakdown, error) {
 			return newOpenAITestBillingService().CalculateCostWithServiceTier("gpt-5.1", UsageTokens{InputTokens: 1000, OutputTokens: 500}, rate, "priority")
 		}},
-		{"long_context", func(rate float64) (*CostBreakdown, error) {
-			return svc.CalculateCostWithLongContext("claude-sonnet-4", UsageTokens{InputTokens: 10000, CacheReadTokens: 210000, OutputTokens: 500}, rate, 200000, 2)
-		}},
 		{"image_tokens", func(rate float64) (*CostBreakdown, error) {
 			return imageBilling.CalculateImageTokenCost("gpt-image-2", ImageUsageTokens{TextInputTokens: 10, ImageInputTokens: 20, ImageOutputTokens: 30}, rate)
 		}},

@@ -114,7 +114,6 @@ type CreateUserInput struct {
 	IsTrusted                   bool
 	Concurrency                 int
 	AllowedGroups               []int64
-	SoraStorageQuotaBytes       int64
 }
 
 type UpdateUserInput struct {
@@ -132,8 +131,7 @@ type UpdateUserInput struct {
 	AllowedGroups               *[]int64 // 使用指针区分"未提供"和"设置为空数组"
 	// GroupRates 用户专属分组倍率配置
 	// map[groupID]*rate，nil 表示删除该分组的专属倍率
-	GroupRates            map[int64]*float64
-	SoraStorageQuotaBytes *int64
+	GroupRates map[int64]*float64
 }
 
 type CreateGroupInput struct {
@@ -161,17 +159,8 @@ type CreateGroupInput struct {
 	WeeklyLimitUSD   *float64 // 周限额 (USD)
 	MonthlyLimitUSD  *float64 // 月限额 (USD)
 	// 统计用订阅实收倍率（元/$1）。Update 时仅在 SubscriptionRevenueRateSet 为 true 时写入；nil 表示清空。
-	SubscriptionRevenueRate    *float64
-	SubscriptionRevenueRateSet bool
-	// 图片生成计费配置（仅 antigravity 平台使用）
-	ImagePrice1K *float64
-	ImagePrice2K *float64
-	ImagePrice4K *float64
-	// Sora 按次计费配置
-	SoraImagePrice360              *float64
-	SoraImagePrice540              *float64
-	SoraVideoPricePerRequest       *float64
-	SoraVideoPricePerRequestHD     *float64
+	SubscriptionRevenueRate        *float64
+	SubscriptionRevenueRateSet     bool
 	ClaudeCodeOnly                 bool   // 仅允许 Claude Code 客户端
 	AllowClaudeContext1MBeta       bool   // 是否保留 context-1m beta
 	ClaudeOAuthRequestGateDisabled bool   // 是否关闭 Claude OAuth 请求形状保护
@@ -184,12 +173,7 @@ type CreateGroupInput struct {
 	ModelRouting        map[string][]int64
 	ModelRoutingEnabled bool // 是否启用模型路由
 	// 分组模型拒绝列表，空数组表示不限制。
-	BlockedModelPatterns []string
-	MCPXMLInject         *bool
-	// 支持的模型系列（仅 antigravity 平台使用）
-	SupportedModelScopes []string
-	// Sora 存储配额
-	SoraStorageQuotaBytes            int64
+	BlockedModelPatterns             []string
 	InputModerationEnabled           bool
 	InputModerationAutoDisableUser   bool
 	InputModerationCategories        []string
@@ -243,17 +227,8 @@ type UpdateGroupInput struct {
 	WeeklyLimitUSD   *float64 // 周限额 (USD)
 	MonthlyLimitUSD  *float64 // 月限额 (USD)
 	// 统计用订阅实收倍率（元/$1）。Update 时仅在 SubscriptionRevenueRateSet 为 true 时写入；nil 表示清空。
-	SubscriptionRevenueRate    *float64
-	SubscriptionRevenueRateSet bool
-	// 图片生成计费配置（仅 antigravity 平台使用）
-	ImagePrice1K *float64
-	ImagePrice2K *float64
-	ImagePrice4K *float64
-	// Sora 按次计费配置
-	SoraImagePrice360              *float64
-	SoraImagePrice540              *float64
-	SoraVideoPricePerRequest       *float64
-	SoraVideoPricePerRequestHD     *float64
+	SubscriptionRevenueRate        *float64
+	SubscriptionRevenueRateSet     bool
 	ClaudeCodeOnly                 *bool // 仅允许 Claude Code 客户端
 	AllowClaudeContext1MBeta       *bool // 是否保留 context-1m beta
 	ClaudeOAuthRequestGateDisabled *bool // 是否关闭 Claude OAuth 请求形状保护
@@ -266,12 +241,7 @@ type UpdateGroupInput struct {
 	ModelRouting        map[string][]int64
 	ModelRoutingEnabled *bool // 是否启用模型路由
 	// 分组模型拒绝列表。非 nil 时替换整个列表，空数组表示清空。
-	BlockedModelPatterns *[]string
-	MCPXMLInject         *bool
-	// 支持的模型系列（仅 antigravity 平台使用）
-	SupportedModelScopes *[]string
-	// Sora 存储配额
-	SoraStorageQuotaBytes            *int64
+	BlockedModelPatterns             *[]string
 	InputModerationEnabled           *bool
 	InputModerationAutoDisableUser   *bool
 	InputModerationCategories        *[]string
@@ -692,7 +662,6 @@ func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInpu
 		Concurrency:                 input.Concurrency,
 		Status:                      StatusActive,
 		AllowedGroups:               input.AllowedGroups,
-		SoraStorageQuotaBytes:       input.SoraStorageQuotaBytes,
 	}
 	if input.ClaudeDeviceBaseLimit != nil {
 		if *input.ClaudeDeviceBaseLimit < 1 || *input.ClaudeDeviceBaseLimit > 100 {
@@ -815,9 +784,6 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 		user.AllowedGroups = *input.AllowedGroups
 	}
 
-	if input.SoraStorageQuotaBytes != nil {
-		user.SoraStorageQuotaBytes = *input.SoraStorageQuotaBytes
-	}
 	if user.Status == StatusActive && oldStatus != StatusActive && s.inputRiskRepo != nil {
 		if err := s.inputRiskRepo.ResetUserInputRiskState(ctx, user.ID); err != nil {
 			return nil, fmt.Errorf("reset input moderation state: %w", err)
@@ -1128,15 +1094,6 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		return nil, infraerrors.BadRequest("INVALID_MODEL_RATE_MULTIPLIERS", err.Error())
 	}
 
-	// 图片价格：负数表示清除（使用默认价格），0 保留（表示免费）
-	imagePrice1K := normalizePrice(input.ImagePrice1K)
-	imagePrice2K := normalizePrice(input.ImagePrice2K)
-	imagePrice4K := normalizePrice(input.ImagePrice4K)
-	soraImagePrice360 := normalizePrice(input.SoraImagePrice360)
-	soraImagePrice540 := normalizePrice(input.SoraImagePrice540)
-	soraVideoPrice := normalizePrice(input.SoraVideoPricePerRequest)
-	soraVideoPriceHD := normalizePrice(input.SoraVideoPricePerRequestHD)
-
 	// 校验降级分组
 	if input.FallbackGroupID != nil {
 		if err := s.validateFallbackGroup(ctx, 0, *input.FallbackGroupID); err != nil {
@@ -1152,12 +1109,6 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		if err := s.validateFallbackGroupOnInvalidRequest(ctx, 0, platform, subscriptionType, *fallbackOnInvalidRequest); err != nil {
 			return nil, err
 		}
-	}
-
-	// MCPXMLInject：默认为 true，仅当显式传入 false 时关闭
-	mcpXMLInject := true
-	if input.MCPXMLInject != nil {
-		mcpXMLInject = *input.MCPXMLInject
 	}
 
 	// 如果指定了复制账号的源分组，先获取账号 ID 列表
@@ -1226,13 +1177,6 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		WeeklyLimitUSD:                   weeklyLimit,
 		MonthlyLimitUSD:                  monthlyLimit,
 		SubscriptionRevenueRate:          normalizeRevenueRate(input.SubscriptionRevenueRate),
-		ImagePrice1K:                     imagePrice1K,
-		ImagePrice2K:                     imagePrice2K,
-		ImagePrice4K:                     imagePrice4K,
-		SoraImagePrice360:                soraImagePrice360,
-		SoraImagePrice540:                soraImagePrice540,
-		SoraVideoPricePerRequest:         soraVideoPrice,
-		SoraVideoPricePerRequestHD:       soraVideoPriceHD,
 		ClaudeCodeOnly:                   input.ClaudeCodeOnly,
 		AllowClaudeContext1MBeta:         input.AllowClaudeContext1MBeta,
 		ClaudeOAuthRequestGateDisabled:   input.ClaudeOAuthRequestGateDisabled,
@@ -1242,9 +1186,6 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		FallbackGroupIDOnInvalidRequest:  fallbackOnInvalidRequest,
 		ModelRouting:                     input.ModelRouting,
 		BlockedModelPatterns:             blockedModelPatterns,
-		MCPXMLInject:                     mcpXMLInject,
-		SupportedModelScopes:             input.SupportedModelScopes,
-		SoraStorageQuotaBytes:            input.SoraStorageQuotaBytes,
 		InputModerationEnabled:           input.InputModerationEnabled,
 		InputModerationAutoDisableUser:   input.InputModerationAutoDisableUser,
 		InputModerationCategories:        normalizeInputModerationCategories(input.InputModerationCategories),
@@ -1294,14 +1235,6 @@ func normalizeLimit(limit *float64) *float64 {
 		return nil
 	}
 	return limit
-}
-
-// normalizePrice 将负数转换为 nil（表示使用默认价格），0 保留（表示免费）
-func normalizePrice(price *float64) *float64 {
-	if price == nil || *price < 0 {
-		return nil
-	}
-	return price
 }
 
 func normalizeInputModerationCategories(categories []string) []string {
@@ -1556,32 +1489,6 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if input.SubscriptionRevenueRateSet {
 		group.SubscriptionRevenueRate = normalizeRevenueRate(input.SubscriptionRevenueRate)
 	}
-	// 图片生成计费配置：负数表示清除（使用默认价格）
-	if input.ImagePrice1K != nil {
-		group.ImagePrice1K = normalizePrice(input.ImagePrice1K)
-	}
-	if input.ImagePrice2K != nil {
-		group.ImagePrice2K = normalizePrice(input.ImagePrice2K)
-	}
-	if input.ImagePrice4K != nil {
-		group.ImagePrice4K = normalizePrice(input.ImagePrice4K)
-	}
-	if input.SoraImagePrice360 != nil {
-		group.SoraImagePrice360 = normalizePrice(input.SoraImagePrice360)
-	}
-	if input.SoraImagePrice540 != nil {
-		group.SoraImagePrice540 = normalizePrice(input.SoraImagePrice540)
-	}
-	if input.SoraVideoPricePerRequest != nil {
-		group.SoraVideoPricePerRequest = normalizePrice(input.SoraVideoPricePerRequest)
-	}
-	if input.SoraVideoPricePerRequestHD != nil {
-		group.SoraVideoPricePerRequestHD = normalizePrice(input.SoraVideoPricePerRequestHD)
-	}
-	if input.SoraStorageQuotaBytes != nil {
-		group.SoraStorageQuotaBytes = *input.SoraStorageQuotaBytes
-	}
-
 	// Claude Code 客户端限制
 	if input.ClaudeCodeOnly != nil {
 		group.ClaudeCodeOnly = *input.ClaudeCodeOnly
@@ -1646,14 +1553,6 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			return nil, infraerrors.BadRequest("INVALID_MODEL_RATE_MULTIPLIERS", normalizeErr.Error())
 		}
 		group.ModelRateMultipliers = modelRates
-	}
-	if input.MCPXMLInject != nil {
-		group.MCPXMLInject = *input.MCPXMLInject
-	}
-
-	// 支持的模型系列（仅 antigravity 平台使用）
-	if input.SupportedModelScopes != nil {
-		group.SupportedModelScopes = *input.SupportedModelScopes
 	}
 
 	if input.InputModerationEnabled != nil {

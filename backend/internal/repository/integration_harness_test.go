@@ -102,6 +102,15 @@ func TestMain(m *testing.M) {
 		log.Printf("failed to apply db migrations: %v", err)
 		os.Exit(1)
 	}
+	// SAIAI_IT_SIMULATE_MIGRATION_149=1 runs the whole suite on the schema
+	// after the retired-platform drop (see migration149DraftSQL).
+	if os.Getenv("SAIAI_IT_SIMULATE_MIGRATION_149") == "1" {
+		if _, err := integrationDB.ExecContext(ctx, migration149DraftSQL); err != nil {
+			log.Printf("failed to simulate migration 149: %v", err)
+			os.Exit(1)
+		}
+		log.Printf("simulated migration 149 (retired-platform columns/tables dropped)")
+	}
 
 	// 创建 ent client 用于集成测试
 	drv := entsql.OpenDB(dialect.Postgres, integrationDB)

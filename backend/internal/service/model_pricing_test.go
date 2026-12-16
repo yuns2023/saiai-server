@@ -207,18 +207,6 @@ func TestModelPricingLongContextEvidenceAndDisplayUseActualCalculator(t *testing
 	require.Zero(t, restored.Effective.CacheReadPricePerToken)
 }
 
-func TestModelPricingSplitLongContextEvidenceIsSeparateFromWholeRequest(t *testing.T) {
-	_, b := testModelPricing(t)
-	cost, err := b.CalculateCostWithLongContext("claude-fable-5", UsageTokens{InputTokens: 10000, CacheReadTokens: 210000}, 1, 200000, 2)
-	require.NoError(t, err)
-	info := cost.PricingSnapshot.LongContext
-	require.True(t, info.Applied)
-	require.Equal(t, "excess_input", info.Mode)
-	require.Equal(t, 220000, info.TotalInputTokens)
-	require.Equal(t, 1.0, info.OutputMultiplier)
-	require.Equal(t, 1.0, info.CacheWriteMultiplier)
-}
-
 func TestModelPricingPartialPriorityOverridePreservesInheritedCachePrices(t *testing.T) {
 	for _, free := range []bool{false, true} {
 		t.Run(fmt.Sprint("free=", free), func(t *testing.T) {

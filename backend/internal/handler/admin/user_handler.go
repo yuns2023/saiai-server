@@ -157,7 +157,6 @@ type CreateUserRequest struct {
 	PaygDiscountOverrideEnabled bool     `json:"payg_discount_override_enabled"`
 	Concurrency                 int      `json:"concurrency"`
 	AllowedGroups               []int64  `json:"allowed_groups"`
-	SoraStorageQuotaBytes       int64    `json:"sora_storage_quota_bytes"`
 }
 
 // UpdateUserRequest represents admin update user request
@@ -177,8 +176,7 @@ type UpdateUserRequest struct {
 	AllowedGroups               *[]int64 `json:"allowed_groups"`
 	// GroupRates 用户专属分组倍率配置
 	// map[groupID]*rate，nil 表示删除该分组的专属倍率
-	GroupRates            map[int64]*float64 `json:"group_rates"`
-	SoraStorageQuotaBytes *int64             `json:"sora_storage_quota_bytes"`
+	GroupRates map[int64]*float64 `json:"group_rates"`
 }
 
 // UpdateBalanceRequest represents balance update request
@@ -357,7 +355,6 @@ func (h *UserHandler) Create(c *gin.Context) {
 		ClaudeDeviceBaseLimit:       req.ClaudeDeviceBaseLimit,
 		Concurrency:                 req.Concurrency,
 		AllowedGroups:               req.AllowedGroups,
-		SoraStorageQuotaBytes:       req.SoraStorageQuotaBytes,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -397,7 +394,6 @@ func (h *UserHandler) Update(c *gin.Context) {
 		Status:                      req.Status,
 		AllowedGroups:               req.AllowedGroups,
 		GroupRates:                  req.GroupRates,
-		SoraStorageQuotaBytes:       req.SoraStorageQuotaBytes,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

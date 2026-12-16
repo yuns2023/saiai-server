@@ -207,7 +207,7 @@ func NewGroupHandler(adminService service.AdminService, dashboardService *servic
 type CreateGroupRequest struct {
 	Name               string  `json:"name" binding:"required"`
 	Description        string  `json:"description"`
-	Platform           string  `json:"platform" binding:"omitempty,oneof=anthropic openai gemini antigravity sora"`
+	Platform           string  `json:"platform" binding:"omitempty,oneof=anthropic openai"`
 	RateMultiplier     float64 `json:"rate_multiplier"`
 	IsExclusive        bool    `json:"is_exclusive"`
 	ShowAccountQuota   bool    `json:"show_account_quota"`
@@ -229,32 +229,19 @@ type CreateGroupRequest struct {
 	WeeklyLimitUSD   optionalLimitField `json:"weekly_limit_usd"`
 	MonthlyLimitUSD  optionalLimitField `json:"monthly_limit_usd"`
 	// 统计用订阅实收倍率（元/$1）；缺省=不变，null/""=清空。
-	SubscriptionRevenueRate optionalLimitField `json:"subscription_revenue_rate"`
-	// 图片生成计费配置（antigravity 和 gemini 平台使用，负数表示清除配置）
-	ImagePrice1K                    *float64 `json:"image_price_1k"`
-	ImagePrice2K                    *float64 `json:"image_price_2k"`
-	ImagePrice4K                    *float64 `json:"image_price_4k"`
-	SoraImagePrice360               *float64 `json:"sora_image_price_360"`
-	SoraImagePrice540               *float64 `json:"sora_image_price_540"`
-	SoraVideoPricePerRequest        *float64 `json:"sora_video_price_per_request"`
-	SoraVideoPricePerRequestHD      *float64 `json:"sora_video_price_per_request_hd"`
-	ClaudeCodeOnly                  bool     `json:"claude_code_only"`
-	AllowClaudeContext1MBeta        bool     `json:"allow_claude_context_1m_beta"`
-	ClaudeOAuthRequestGateDisabled  bool     `json:"claude_oauth_request_gate_disabled"`
-	ClaudeEnvironmentMode           string   `json:"claude_environment_mode" binding:"omitempty,oneof=off rewrite remove"`
-	ClaudeEnvironmentRewrite        bool     `json:"claude_environment_rewrite"`
-	FallbackGroupID                 *int64   `json:"fallback_group_id"`
-	FallbackGroupIDOnInvalidRequest *int64   `json:"fallback_group_id_on_invalid_request"`
+	SubscriptionRevenueRate         optionalLimitField `json:"subscription_revenue_rate"`
+	ClaudeCodeOnly                  bool               `json:"claude_code_only"`
+	AllowClaudeContext1MBeta        bool               `json:"allow_claude_context_1m_beta"`
+	ClaudeOAuthRequestGateDisabled  bool               `json:"claude_oauth_request_gate_disabled"`
+	ClaudeEnvironmentMode           string             `json:"claude_environment_mode" binding:"omitempty,oneof=off rewrite remove"`
+	ClaudeEnvironmentRewrite        bool               `json:"claude_environment_rewrite"`
+	FallbackGroupID                 *int64             `json:"fallback_group_id"`
+	FallbackGroupIDOnInvalidRequest *int64             `json:"fallback_group_id_on_invalid_request"`
 	// 模型路由配置（仅 anthropic 平台使用）
-	ModelRouting         map[string][]int64 `json:"model_routing"`
-	ModelRoutingEnabled  bool               `json:"model_routing_enabled"`
-	BlockedModelPatterns []string           `json:"blocked_model_patterns"`
-	ModelRateMultipliers map[string]float64 `json:"model_rate_multipliers"`
-	MCPXMLInject         *bool              `json:"mcp_xml_inject"`
-	// 支持的模型系列（仅 antigravity 平台使用）
-	SupportedModelScopes []string `json:"supported_model_scopes"`
-	// Sora 存储配额
-	SoraStorageQuotaBytes            int64                          `json:"sora_storage_quota_bytes"`
+	ModelRouting                     map[string][]int64             `json:"model_routing"`
+	ModelRoutingEnabled              bool                           `json:"model_routing_enabled"`
+	BlockedModelPatterns             []string                       `json:"blocked_model_patterns"`
+	ModelRateMultipliers             map[string]float64             `json:"model_rate_multipliers"`
 	InputModerationEnabled           bool                           `json:"input_moderation_enabled"`
 	InputModerationAutoDisableUser   bool                           `json:"input_moderation_auto_disable_user"`
 	InputModerationCategories        []string                       `json:"input_moderation_categories"`
@@ -281,7 +268,7 @@ type CreateGroupRequest struct {
 type UpdateGroupRequest struct {
 	Name               string   `json:"name"`
 	Description        string   `json:"description"`
-	Platform           string   `json:"platform" binding:"omitempty,oneof=anthropic openai gemini antigravity sora"`
+	Platform           string   `json:"platform" binding:"omitempty,oneof=anthropic openai"`
 	RateMultiplier     *float64 `json:"rate_multiplier"`
 	IsExclusive        *bool    `json:"is_exclusive"`
 	ShowAccountQuota   *bool    `json:"show_account_quota"`
@@ -305,32 +292,19 @@ type UpdateGroupRequest struct {
 	WeeklyLimitUSD   optionalLimitField `json:"weekly_limit_usd"`
 	MonthlyLimitUSD  optionalLimitField `json:"monthly_limit_usd"`
 	// 统计用订阅实收倍率（元/$1）；缺省=不变，null/""=清空。
-	SubscriptionRevenueRate optionalLimitField `json:"subscription_revenue_rate"`
-	// 图片生成计费配置（antigravity 和 gemini 平台使用，负数表示清除配置）
-	ImagePrice1K                    *float64 `json:"image_price_1k"`
-	ImagePrice2K                    *float64 `json:"image_price_2k"`
-	ImagePrice4K                    *float64 `json:"image_price_4k"`
-	SoraImagePrice360               *float64 `json:"sora_image_price_360"`
-	SoraImagePrice540               *float64 `json:"sora_image_price_540"`
-	SoraVideoPricePerRequest        *float64 `json:"sora_video_price_per_request"`
-	SoraVideoPricePerRequestHD      *float64 `json:"sora_video_price_per_request_hd"`
-	ClaudeCodeOnly                  *bool    `json:"claude_code_only"`
-	AllowClaudeContext1MBeta        *bool    `json:"allow_claude_context_1m_beta"`
-	ClaudeOAuthRequestGateDisabled  *bool    `json:"claude_oauth_request_gate_disabled"`
-	ClaudeEnvironmentMode           *string  `json:"claude_environment_mode" binding:"omitempty,oneof=off rewrite remove"`
-	ClaudeEnvironmentRewrite        *bool    `json:"claude_environment_rewrite"`
-	FallbackGroupID                 *int64   `json:"fallback_group_id"`
-	FallbackGroupIDOnInvalidRequest *int64   `json:"fallback_group_id_on_invalid_request"`
+	SubscriptionRevenueRate         optionalLimitField `json:"subscription_revenue_rate"`
+	ClaudeCodeOnly                  *bool              `json:"claude_code_only"`
+	AllowClaudeContext1MBeta        *bool              `json:"allow_claude_context_1m_beta"`
+	ClaudeOAuthRequestGateDisabled  *bool              `json:"claude_oauth_request_gate_disabled"`
+	ClaudeEnvironmentMode           *string            `json:"claude_environment_mode" binding:"omitempty,oneof=off rewrite remove"`
+	ClaudeEnvironmentRewrite        *bool              `json:"claude_environment_rewrite"`
+	FallbackGroupID                 *int64             `json:"fallback_group_id"`
+	FallbackGroupIDOnInvalidRequest *int64             `json:"fallback_group_id_on_invalid_request"`
 	// 模型路由配置（仅 anthropic 平台使用）
-	ModelRouting         map[string][]int64  `json:"model_routing"`
-	ModelRoutingEnabled  *bool               `json:"model_routing_enabled"`
-	BlockedModelPatterns *[]string           `json:"blocked_model_patterns"`
-	ModelRateMultipliers *map[string]float64 `json:"model_rate_multipliers"`
-	MCPXMLInject         *bool               `json:"mcp_xml_inject"`
-	// 支持的模型系列（仅 antigravity 平台使用）
-	SupportedModelScopes *[]string `json:"supported_model_scopes"`
-	// Sora 存储配额
-	SoraStorageQuotaBytes            *int64                         `json:"sora_storage_quota_bytes"`
+	ModelRouting                     map[string][]int64             `json:"model_routing"`
+	ModelRoutingEnabled              *bool                          `json:"model_routing_enabled"`
+	BlockedModelPatterns             *[]string                      `json:"blocked_model_patterns"`
+	ModelRateMultipliers             *map[string]float64            `json:"model_rate_multipliers"`
 	InputModerationEnabled           *bool                          `json:"input_moderation_enabled"`
 	InputModerationAutoDisableUser   *bool                          `json:"input_moderation_auto_disable_user"`
 	InputModerationCategories        *[]string                      `json:"input_moderation_categories"`
@@ -453,13 +427,6 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		MonthlyLimitUSD:                  req.MonthlyLimitUSD.ToServiceInput(),
 		SubscriptionRevenueRate:          req.SubscriptionRevenueRate.value,
 		SubscriptionRevenueRateSet:       req.SubscriptionRevenueRate.set,
-		ImagePrice1K:                     req.ImagePrice1K,
-		ImagePrice2K:                     req.ImagePrice2K,
-		ImagePrice4K:                     req.ImagePrice4K,
-		SoraImagePrice360:                req.SoraImagePrice360,
-		SoraImagePrice540:                req.SoraImagePrice540,
-		SoraVideoPricePerRequest:         req.SoraVideoPricePerRequest,
-		SoraVideoPricePerRequestHD:       req.SoraVideoPricePerRequestHD,
 		ClaudeCodeOnly:                   req.ClaudeCodeOnly,
 		AllowClaudeContext1MBeta:         req.AllowClaudeContext1MBeta,
 		ClaudeOAuthRequestGateDisabled:   req.ClaudeOAuthRequestGateDisabled,
@@ -471,9 +438,6 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		ModelRoutingEnabled:              req.ModelRoutingEnabled,
 		BlockedModelPatterns:             req.BlockedModelPatterns,
 		ModelRateMultipliers:             req.ModelRateMultipliers,
-		MCPXMLInject:                     req.MCPXMLInject,
-		SupportedModelScopes:             req.SupportedModelScopes,
-		SoraStorageQuotaBytes:            req.SoraStorageQuotaBytes,
 		InputModerationEnabled:           req.InputModerationEnabled,
 		InputModerationAutoDisableUser:   req.InputModerationAutoDisableUser,
 		InputModerationCategories:        req.InputModerationCategories,
@@ -541,13 +505,6 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		MonthlyLimitUSD:                  req.MonthlyLimitUSD.ToServiceInput(),
 		SubscriptionRevenueRate:          req.SubscriptionRevenueRate.value,
 		SubscriptionRevenueRateSet:       req.SubscriptionRevenueRate.set,
-		ImagePrice1K:                     req.ImagePrice1K,
-		ImagePrice2K:                     req.ImagePrice2K,
-		ImagePrice4K:                     req.ImagePrice4K,
-		SoraImagePrice360:                req.SoraImagePrice360,
-		SoraImagePrice540:                req.SoraImagePrice540,
-		SoraVideoPricePerRequest:         req.SoraVideoPricePerRequest,
-		SoraVideoPricePerRequestHD:       req.SoraVideoPricePerRequestHD,
 		ClaudeCodeOnly:                   req.ClaudeCodeOnly,
 		AllowClaudeContext1MBeta:         req.AllowClaudeContext1MBeta,
 		ClaudeOAuthRequestGateDisabled:   req.ClaudeOAuthRequestGateDisabled,
@@ -559,9 +516,6 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		ModelRoutingEnabled:              req.ModelRoutingEnabled,
 		BlockedModelPatterns:             req.BlockedModelPatterns,
 		ModelRateMultipliers:             req.ModelRateMultipliers,
-		MCPXMLInject:                     req.MCPXMLInject,
-		SupportedModelScopes:             req.SupportedModelScopes,
-		SoraStorageQuotaBytes:            req.SoraStorageQuotaBytes,
 		InputModerationEnabled:           req.InputModerationEnabled,
 		InputModerationAutoDisableUser:   req.InputModerationAutoDisableUser,
 		InputModerationCategories:        req.InputModerationCategories,
