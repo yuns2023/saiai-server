@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/model"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
 
@@ -135,11 +136,10 @@ func (s *ErrorPassthroughService) Update(ctx context.Context, rule *model.ErrorP
 	if err != nil {
 		return nil, err
 	}
-	var stored []string
-	if existing != nil {
-		stored = existing.Platforms
+	if existing == nil {
+		return nil, infraerrors.NotFound("ERROR_PASSTHROUGH_RULE_NOT_FOUND", "error passthrough rule not found")
 	}
-	if err := validatePassthroughPlatformsForWrite(rule.Platforms, stored); err != nil {
+	if err := validatePassthroughPlatformsForWrite(rule.Platforms, existing.Platforms); err != nil {
 		return nil, err
 	}
 
@@ -265,14 +265,17 @@ func (s *ErrorPassthroughService) setLocalCache(rules []*model.ErrorPassthroughR
 			}
 		}
 		if len(r.Platforms) > 0 {
-			cr.lowerPlatforms = make([]string, len(r.Platforms))
-			cr.retiredOnly = true
-			for j, p := range r.Platforms {
-				cr.lowerPlatforms[j] = strings.ToLower(strings.TrimSpace(p))
-				if IsSupportedPlatform(cr.lowerPlatforms[j]) {
-					cr.retiredOnly = false
+			// Only supported platforms enter the match set: ["anthropic","gemini"]
+			// matches anthropic only, and blank/unknown entries match nothing.
+			// The stored list itself is left as is.
+			cr.lowerPlatforms = make([]string, 0, len(r.Platforms))
+			for _, p := range r.Platforms {
+				lp := strings.ToLower(strings.TrimSpace(p))
+				if IsSupportedPlatform(lp) {
+					cr.lowerPlatforms = append(cr.lowerPlatforms, lp)
 				}
 			}
+			cr.retiredOnly = len(cr.lowerPlatforms) == 0
 		}
 		if len(r.ErrorCodes) > 0 {
 			cr.errorCodeSet = make(map[int]struct{}, len(r.ErrorCodes))
@@ -345,6 +348,9 @@ func ensureBodyLower(body []byte, bodyLower *string, done *bool) string {
 
 // platformMatchesCached 使用预计算的小写平台检查是否匹配
 func (s *ErrorPassthroughService) platformMatchesCached(rule *cachedPassthroughRule, lowerPlatform string) bool {
+	if rule.retiredOnly {
+		return false // never "every platform"
+	}
 	if len(rule.lowerPlatforms) == 0 {
 		return true
 	}

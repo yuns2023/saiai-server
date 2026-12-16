@@ -168,14 +168,22 @@ func validateOpsLogFilterRules(rules []OpsLogFilterRule) error {
 // validateOpsLogFilterPlatformsForWrite: a saved rule may be scoped only to a
 // supported platform (or none). A stored rule that already names a retired
 // platform may be saved back unchanged (same ID, same platform) so the admin
-// can edit other rules; it stays inert at runtime.
+// can edit other rules; it stays inert at runtime. Such a rule may also be
+// re-scoped to anthropic/openai or removed, but not cleared to "" (no
+// platform = every platform, which would widen it).
 func validateOpsLogFilterPlatformsForWrite(rules, stored []OpsLogFilterRule) error {
 	storedPlatform := make(map[string]string, len(stored))
 	for _, rule := range stored {
 		storedPlatform[rule.ID] = rule.Platform
 	}
 	for _, rule := range rules {
-		if rule.Platform == "" || IsSupportedPlatform(rule.Platform) {
+		if rule.Platform == "" {
+			if prev := storedPlatform[rule.ID]; prev != "" && !IsSupportedPlatform(prev) {
+				return fmt.Errorf("rule %q is scoped to retired platform %q; clearing the platform would make it match every platform - choose anthropic/openai or delete the rule", rule.ID, prev)
+			}
+			continue
+		}
+		if IsSupportedPlatform(rule.Platform) {
 			continue
 		}
 		if prev, ok := storedPlatform[rule.ID]; ok && prev == rule.Platform {

@@ -223,3 +223,122 @@ func TestOpsAlertEvaluatorSkipsRetiredPlatformRules(t *testing.T) {
 	require.Equal(t, []int64{3}, repo.looked, "retired-platform rules are never evaluated")
 	require.Equal(t, []int64{3}, repo.created, "only the supported-platform rule fires")
 }
+
+// ---- ops retry: upstream events and retired paths (B1/B2) ----
+
+type retryErrorLogRepo struct {
+	OpsRepository
+	detail *OpsErrorLogDetail
+}
+
+func (r *retryErrorLogRepo) GetErrorLogByID(context.Context, int64) (*OpsErrorLogDetail, error) {
+	return r.detail, nil
+}
+
+func TestRetryUpstreamEventChecksParentAndEventPlatforms(t *testing.T) {
+	events := func(platform string) string {
+		raw, err := json.Marshal([]map[string]any{{"platform": platform, "account_id": 7, "upstream_request_body": `{"model":"x"}`}})
+		require.NoError(t, err)
+		return string(raw)
+	}
+	for _, tc := range []struct {
+		name, parentPlatform, parentPath, eventPlatform string
+	}{
+		{"parent supported, event retired", PlatformAnthropic, "/v1/messages", PlatformGemini},
+		{"parent supported, event bogus", PlatformOpenAI, "/v1/responses", "bogus"},
+		{"parent retired, event supported", PlatformGemini, "/v1/messages", PlatformAnthropic},
+		{"parent path retired, event supported", "", "/v1beta/models/x:generateContent", PlatformAnthropic},
+	} {
+		repo := &retryErrorLogRepo{detail: &OpsErrorLogDetail{
+			OpsErrorLog: OpsErrorLog{ID: 1, Platform: tc.parentPlatform, RequestPath: tc.parentPath},
+			RequestBody: `{"model":"x"}`, UpstreamErrors: events(tc.eventPlatform),
+		}}
+		// Only GetErrorLogByID is implemented: any later repository call
+		// (retry attempt insert) would panic, so the refusal comes first.
+		svc := &OpsService{opsRepo: repo}
+		_, err := svc.RetryUpstreamEvent(context.Background(), 1, 1, 0)
+		require.Equal(t, "OPS_RETRY_PLATFORM_RETIRED", infraerrors.Reason(err), tc.name)
+	}
+}
+
+func TestOpsRetryRetiredPathCheckedBeforeClassification(t *testing.T) {
+	for _, tc := range []struct{ path, platform string }{
+		{"/v1beta/models/responses:generateContent", ""},
+		{"/v1beta/models/responses:generateContent", PlatformAnthropic},
+		{"/antigravity/v1/messages", ""},
+		{"/antigravity", ""},
+		{"/sora/v1/chat/completions", ""},
+		{"/V1BETA/models/x?alt=sse", PlatformOpenAI},
+	} {
+		errorLog := &OpsErrorLogDetail{OpsErrorLog: OpsErrorLog{RequestPath: tc.path, Platform: tc.platform}, RequestBody: `{"model":"x"}`}
+		require.Equal(t, "OPS_RETRY_PLATFORM_RETIRED", infraerrors.Reason(opsRetryPlatformRefusal(errorLog)), tc.path)
+		exec := (&OpsService{}).executeRetry(context.Background(), errorLog, OpsRetryModeClient, nil)
+		require.Equal(t, opsRetryStatusFailed, exec.status, tc.path)
+		require.Contains(t, exec.errorMessage, "can no longer be retried", tc.path)
+	}
+	for _, path := range []string{"/v1/messages", "/v1/responses", "/responses", "/v1/soraish", "/x/antigravity-notes"} {
+		require.NoError(t, opsRetryPlatformRefusal(&OpsErrorLogDetail{OpsErrorLog: OpsErrorLog{RequestPath: path, Platform: PlatformAnthropic}}), path)
+	}
+}
+
+// ---- ops log filters: clearing a retired scope (B3) ----
+
+func TestOpsLogFiltersRetiredRuleCannotBeClearedToAllPlatforms(t *testing.T) {
+	ctx := context.Background()
+	geminiRule := OpsLogFilterRule{ID: "old-gemini", Name: "Gemini overload", Enabled: true, Source: "upstream", Platform: PlatformGemini, StatusCodes: []int{503}, Keywords: []string{"overloaded"}, MatchMode: "all"}
+	other := opsLogFilterLocalRule()
+	raw, err := json.Marshal([]OpsLogFilterRule{geminiRule, other})
+	require.NoError(t, err)
+	repo := newRuntimeSettingRepoStub()
+	repo.values[SettingKeyOpsLogFilters] = string(raw)
+	svc := &OpsService{settingRepo: repo}
+	config, err := svc.GetOpsLogFilters(ctx)
+	require.NoError(t, err)
+
+	cleared := geminiRule
+	cleared.Platform = ""
+	_, err = svc.UpdateOpsLogFilters(ctx, &OpsLogFilterUpdate{Rules: []OpsLogFilterRule{cleared, other}, Revision: config.Revision})
+	require.Equal(t, "OPS_LOG_FILTER_INVALID", infraerrors.Reason(err), "clearing would match every platform")
+	require.Equal(t, string(raw), repo.values[SettingKeyOpsLogFilters])
+
+	// Re-scoping to a supported platform is allowed.
+	rescoped := geminiRule
+	rescoped.Platform = PlatformOpenAI
+	updated, err := svc.UpdateOpsLogFilters(ctx, &OpsLogFilterUpdate{Rules: []OpsLogFilterRule{rescoped, other}, Revision: config.Revision})
+	require.NoError(t, err)
+
+	// Deleting a (restored) retired rule is allowed.
+	repo.values[SettingKeyOpsLogFilters] = string(raw)
+	config, err = svc.GetOpsLogFilters(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, updated.Revision, config.Revision)
+	_, err = svc.UpdateOpsLogFilters(ctx, &OpsLogFilterUpdate{Rules: []OpsLogFilterRule{other}, Revision: config.Revision})
+	require.NoError(t, err)
+}
+
+// ---- error passthrough: only supported platforms in the match set (S2/N2) ----
+
+func TestErrorPassthroughMatchSetHoldsOnlySupportedPlatforms(t *testing.T) {
+	svc := newTestService([]*model.ErrorPassthroughRule{passthroughRule(1, []string{"anthropic", "gemini"})})
+	require.Nil(t, svc.MatchRule(PlatformGemini, 422, []byte("x")), "mixed list must not match gemini")
+	require.NotNil(t, svc.MatchRule(PlatformAnthropic, 422, []byte("x")))
+
+	svc = newTestService([]*model.ErrorPassthroughRule{passthroughRule(1, []string{"anthropic", "   "})})
+	require.Nil(t, svc.MatchRule("", 422, []byte("x")), "a blank entry must not match an empty platform")
+	require.NotNil(t, svc.MatchRule(PlatformAnthropic, 422, []byte("x")))
+
+	svc = newTestService([]*model.ErrorPassthroughRule{passthroughRule(1, []string{"   "})})
+	require.Nil(t, svc.MatchRule("", 422, []byte("x")))
+	require.Nil(t, svc.MatchRule(PlatformAnthropic, 422, []byte("x")), "a blank-only list never becomes every platform")
+
+	// The stored list itself is not rewritten.
+	rule := passthroughRule(1, []string{"anthropic", "gemini"})
+	svc = newTestService([]*model.ErrorPassthroughRule{rule})
+	require.Equal(t, []string{"anthropic", "gemini"}, rule.Platforms)
+}
+
+func TestErrorPassthroughUpdateMissingRuleIsNotFound(t *testing.T) {
+	svc := newTestService(nil)
+	_, err := svc.Update(context.Background(), passthroughRule(99, []string{"anthropic"}))
+	require.Equal(t, "ERROR_PASSTHROUGH_RULE_NOT_FOUND", infraerrors.Reason(err))
+}
