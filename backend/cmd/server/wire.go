@@ -88,7 +88,6 @@ func provideCleanup(
 	subscriptionService *service.SubscriptionService,
 	oauth *service.OAuthService,
 	openaiOAuth *service.OpenAIOAuthService,
-	geminiOAuth *service.GeminiOAuthService,
 	openAIGateway *service.OpenAIGatewayService,
 	backupSvc *service.BackupService,
 ) func() {
@@ -241,10 +240,6 @@ func provideCleanup(
 			}},
 			{"OpenAIOAuthService", func() error {
 				openaiOAuth.Stop()
-				return nil
-			}},
-			{"GeminiOAuthService", func() error {
-				geminiOAuth.Stop()
 				return nil
 			}},
 			{"OpenAIWSPool", func() error {
