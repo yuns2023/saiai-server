@@ -148,39 +148,42 @@ func TestMigrationLock_HeldForWholeRunOnRecyclingPool(t *testing.T) {
 	doneB := make(chan error, 1)
 	go func() { doneB <- applyMigrationsFS(ctx, dbB, fsB) }()
 
-	// While A is migrating, the same session must keep holding the lock and B
-	// must not finish.
+	// Until A's transaction is visible as committed, the same session must
+	// hold the lock and nothing of B may be visible. The verdict comes from
+	// what the database shows (commit visibility, lock holders), not from the
+	// order in which the runner goroutines report back. lock_events is
+	// created inside A's transaction, so it exists only after A's commit.
+	aCommitted := func() bool {
+		var exists bool
+		require.NoError(t, observer.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = 'lock_events')`).Scan(&exists))
+		return exists
+	}
 	samples := 0
-	for finished := false; !finished; {
-		select {
-		case err := <-doneA:
-			require.NoError(t, err)
-			finished = true
-		case err := <-doneB:
-			t.Fatalf("runner B finished while A was still migrating (err=%v)", err)
-		case <-time.After(100 * time.Millisecond):
-			pids := migrationLockHolders(t, observer)
-			if len(pids) != 1 || pids[0] != holder {
-				// Only allowed once A has committed (A unlocks, then B may
-				// take the lock before doneA is delivered). lock_events is
-				// created inside A's transaction, so it is visible only after
-				// A's commit.
-				var aCommitted bool
-				require.NoError(t, observer.QueryRowContext(ctx,
-					`SELECT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = 'lock_events')`).Scan(&aCommitted))
-				require.True(t, aCommitted, "lock holders %v while A (pid %d) was still migrating", pids, holder)
-				continue
-			}
-			samples++
+	for !aCommitted() {
+		pids := migrationLockHolders(t, observer)
+		if len(pids) != 1 || pids[0] != holder {
+			// A may have committed and unlocked between the two reads.
+			require.True(t, aCommitted(), "lock holders %v while A (pid %d) had not committed", pids, holder)
+			break
 		}
+		var bApplied int
+		require.NoError(t, observer.QueryRowContext(ctx,
+			`SELECT count(*) FROM schema_migrations WHERE filename = '002_b.sql'`).Scan(&bApplied))
+		require.Zero(t, bApplied, "B applied a migration before A committed")
+		samples++
+		require.NoError(t, ctx.Err(), "A did not commit in time")
+		time.Sleep(100 * time.Millisecond)
 	}
 	require.GreaterOrEqual(t, samples, 5, "expected several samples during A's 2 s migration")
 
-	select {
-	case err := <-doneB:
-		require.NoError(t, err)
-	case <-ctx.Done():
-		t.Fatal("runner B did not finish")
+	for _, done := range []chan error{doneA, doneB} {
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-ctx.Done():
+			t.Fatal("runner did not finish")
+		}
 	}
 
 	// A's migration ran on the lock-holding session; B ran strictly after A.
@@ -191,7 +194,7 @@ func TestMigrationLock_HeldForWholeRunOnRecyclingPool(t *testing.T) {
 	require.NoError(t, observer.QueryRowContext(ctx,
 		`SELECT at FROM lock_events WHERE event = 'b'`).Scan(&bAt))
 	require.Equal(t, holder, aPid, "migrations run on the connection that holds the lock")
-	require.False(t, bAt.Before(aEnd), "B must run after A finished")
+	require.True(t, bAt.After(aEnd), "B's migration must run after A's last statement (a_end=%s b=%s)", aEnd, bAt)
 
 	var applied int
 	require.NoError(t, observer.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&applied))
@@ -259,4 +262,62 @@ func TestMigrationLock_CancelWhileWaitingLeavesNoLock(t *testing.T) {
 		"SELECT pg_advisory_unlock($1)", migrationsAdvisoryLockID).Scan(&unlocked))
 	require.True(t, unlocked)
 	requireNoAdvisoryLocks(t, observer)
+}
+
+// TestMigrationLock_DiscardConnEndsSessionAndReleasesLock checks the fallback
+// on its own: discarding the migration connection ends the backend session,
+// so the server drops the session lock even without an explicit unlock, and
+// the pool hands out a new session afterwards. A plain Close is the control:
+// it returns the same session, still holding the lock, to the pool.
+func TestMigrationLock_DiscardConnEndsSessionAndReleasesLock(t *testing.T) {
+	dsn, observer := openMigrationLockDatabase(t)
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+
+	lockAndPid := func(conn *sql.Conn) int {
+		var locked bool
+		require.NoError(t, conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", migrationsAdvisoryLockID).Scan(&locked))
+		require.True(t, locked)
+		var pid int
+		require.NoError(t, conn.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+		require.Equal(t, []int{pid}, migrationLockHolders(t, observer))
+		return pid
+	}
+	sessionAlive := func(pid int) bool {
+		var n int
+		require.NoError(t, observer.QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_stat_activity WHERE pid = $1`, pid).Scan(&n))
+		return n > 0
+	}
+
+	// Control: Close returns the session (and its lock) to the pool.
+	conn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	controlPid := lockAndPid(conn)
+	require.NoError(t, conn.Close())
+	conn, err = db.Conn(ctx)
+	require.NoError(t, err)
+	var reusedPid int
+	require.NoError(t, conn.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&reusedPid))
+	require.Equal(t, controlPid, reusedPid, "control: Close must hand back the same session")
+	require.Equal(t, []int{controlPid}, migrationLockHolders(t, observer), "control: lock survives Close")
+
+	// Discard without unlocking: the session must end and the lock vanish.
+	pid := controlPid
+	discardMigrationConn(conn)
+	require.Eventually(t, func() bool { return !sessionAlive(pid) }, 10*time.Second, 20*time.Millisecond,
+		"discarded session %d must exit", pid)
+	require.Empty(t, migrationLockHolders(t, observer))
+	requireNoAdvisoryLocks(t, observer)
+
+	conn, err = db.Conn(ctx)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	var newPid int
+	require.NoError(t, conn.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&newPid))
+	require.NotEqual(t, pid, newPid, "pool must open a new session after discard")
 }

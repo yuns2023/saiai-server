@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS atlas_schema_revisions (
 // 任何稳定的 int64 值都可以，只要不与同一数据库中的其他锁冲突即可。
 const migrationsAdvisoryLockID int64 = 694208311321144027
 const migrationsLockRetryInterval = 500 * time.Millisecond
+
+// migrationsUnlockTimeout 是显式解锁的独立期限。解锁失败或超时只记日志，
+// 随后丢弃连接（会话结束，服务端自动释放会话级锁）。
+const migrationsUnlockTimeout = 5 * time.Second
 const nonTransactionalMigrationSuffix = "_notx.sql"
 
 type migrationChecksumCompatibilityRule struct {
@@ -140,9 +144,11 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 	}
 	defer func() {
 		// 无论迁移成功、失败还是 panic，都要释放锁。
-		// 使用 context.Background() 确保即使原 ctx 已取消也能释放锁。
-		// 即使解锁失败，随后丢弃连接也会结束该会话，服务端会自动释放会话级锁。
-		if err := pgAdvisoryUnlock(context.Background(), conn); err != nil {
+		// 使用独立于原 ctx 的短超时：原 ctx 已取消时仍能解锁，连接卡住时也不会无限等待。
+		// 即使解锁失败或超时，随后丢弃连接也会结束该会话，服务端会自动释放会话级锁。
+		unlockCtx, cancel := context.WithTimeout(context.Background(), migrationsUnlockTimeout)
+		defer cancel()
+		if err := pgAdvisoryUnlock(unlockCtx, conn); err != nil {
 			logger.LegacyPrintf("repository.migrations", "[Migrations] %v (connection will be discarded, session end releases the lock)", err)
 		}
 	}()
@@ -443,7 +449,9 @@ func stripSQLLineComment(s string) string {
 // 它非常适合用于应用层面的分布式锁场景，如迁移序列化。
 //
 // 必须传入独占连接（*sql.Conn）：锁归属于执行 pg_try_advisory_lock 的会话。
-// 锁 ID 与重试间隔不能改，滚动发布时新旧版本要靠同一个锁 ID 互斥。
+// 锁 ID 与重试间隔不能改：锁 ID 相同只保证滚动发布时新旧版本抢的是同一把锁。
+// 它不能修复旧版本自身的问题——混跑期间，旧版本仍在连接池上加锁，其加锁连接被
+// 回收时仍可能在迁移中途提前丢锁；这一风险要等旧副本全部下线后才消失。
 func pgAdvisoryLock(ctx context.Context, conn *sql.Conn) error {
 	ticker := time.NewTicker(migrationsLockRetryInterval)
 	defer ticker.Stop()
