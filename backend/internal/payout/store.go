@@ -1583,6 +1583,21 @@ func (s *Store) AnchorStatuses(ctx context.Context, network string, txIDs []stri
 // pg_locks shows classid 0, objid = key, objsubid 1).
 const singletonKey = 1885436271
 
+// minSingletonProbeTimeout is the shortest time a liveness probe may take
+// before the lock is reported lost: a probe interval shorter than one round
+// trip (tests use 1 ms) must not turn a slow but healthy SELECT 1 into a
+// false "lock lost".
+const minSingletonProbeTimeout = 2 * time.Second
+
+// singletonProbeTimeout bounds one liveness probe: the probe interval, but
+// never less than minSingletonProbeTimeout.
+func singletonProbeTimeout(interval time.Duration) time.Duration {
+	if interval < minSingletonProbeTimeout {
+		return minSingletonProbeTimeout
+	}
+	return interval
+}
+
 // singletonLockName labels the payer singleton lock in logs.
 const singletonLockName = "owner_payout_payer_singleton"
 
@@ -1661,7 +1676,7 @@ func (s *Store) AcquireSingleton(ctx context.Context, interval time.Duration) (*
 				if beforeProbe != nil {
 					beforeProbe()
 				}
-				pctx, cancel := context.WithTimeout(context.Background(), interval)
+				pctx, cancel := context.WithTimeout(context.Background(), singletonProbeTimeout(interval))
 				var one int
 				err := conn.QueryRowContext(pctx, `SELECT 1`).Scan(&one)
 				cancel()
