@@ -105,12 +105,11 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	proxyLatencyCache := repository.NewProxyLatencyCache(redisClient)
 	privacyClientFactory := providePrivacyClientFactory()
 	accessLevelRepository := repository.NewAccessLevelRepository(client, db)
-	geminiQuotaService := service.NewGeminiQuotaService(configConfig, settingRepository)
 	tempUnschedCache := repository.NewTempUnschedCache(redisClient)
 	timeoutCounterCache := repository.NewTimeoutCounterCache(redisClient)
 	oAuthTokenCache := repository.NewOAuthTokenCache(redisClient)
 	compositeTokenCacheInvalidator := service.NewCompositeTokenCacheInvalidator(oAuthTokenCache)
-	rateLimitService := service.ProvideRateLimitService(accountRepository, usageLogRepository, configConfig, geminiQuotaService, tempUnschedCache, timeoutCounterCache, settingService, compositeTokenCacheInvalidator)
+	rateLimitService := service.ProvideRateLimitService(accountRepository, configConfig, tempUnschedCache, timeoutCounterCache, settingService, compositeTokenCacheInvalidator)
 	adminService := service.ProvideAdminService(userRepository, groupRepository, accountRepository, proxyRepository, apiKeyRepository, redeemCodeRepository, userGroupRateRepository, billingCacheService, proxyExitInfoProber, proxyLatencyCache, apiKeyAuthCacheInvalidator, client, settingService, subscriptionService, userSubscriptionRepository, privacyClientFactory, inputModerationEventRepository, inputModerationStateCache, accessLevelRepository, rateLimitService)
 	hostedSelfOnboardService := service.ProvideHostedSelfOnboardService(hostedApplicationRepository, hostedOnboardStore, settingRepository, proxyRepository, claudeOAuthClient, adminService, apiKeyAuthCacheInvalidator)
 	hostedSelfOnboardHandler := handler.NewHostedSelfOnboardHandler(hostedSelfOnboardService)
@@ -165,23 +164,17 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	oAuthService := service.NewOAuthService(proxyRepository, claudeOAuthClient)
 	openAIOAuthClient := repository.NewOpenAIOAuthClient()
 	openAIOAuthService := service.NewOpenAIOAuthService(proxyRepository, openAIOAuthClient)
-	geminiOAuthClient := repository.NewGeminiOAuthClient(configConfig)
-	geminiCliCodeAssistClient := repository.NewGeminiCliCodeAssistClient()
-	driveClient := repository.NewGeminiDriveClient()
-	geminiOAuthService := service.NewGeminiOAuthService(proxyRepository, geminiOAuthClient, geminiCliCodeAssistClient, driveClient, configConfig)
-	antigravityOAuthService := service.ProvideRetiredAntigravityOAuthService()
 	httpUpstream := repository.NewHTTPUpstream(configConfig)
 	claudeUsageFetcher := repository.NewClaudeUsageFetcher(httpUpstream)
-	antigravityQuotaFetcher := service.ProvideRetiredAntigravityQuotaFetcher()
 	usageCache := service.NewUsageCache()
 	identityCache := repository.NewIdentityCache(redisClient)
-	accountUsageService := service.ProvideAccountUsageService(accountRepository, usageLogRepository, claudeUsageFetcher, geminiQuotaService, antigravityQuotaFetcher, usageCache, identityCache, rateLimitService, configConfig, httpUpstream)
+	accountUsageService := service.ProvideAccountUsageService(accountRepository, usageLogRepository, claudeUsageFetcher, usageCache, identityCache, rateLimitService, configConfig, httpUpstream)
 	identityService := service.ProvideIdentityService(identityCache, configConfig)
-	crsSyncService := service.NewCRSSyncService(accountRepository, proxyRepository, oAuthService, openAIOAuthService, geminiOAuthService, configConfig)
+	crsSyncService := service.NewCRSSyncService(accountRepository, proxyRepository, oAuthService, openAIOAuthService, configConfig)
 	oAuthRefreshAPI := service.NewOAuthRefreshAPI(accountRepository, oAuthTokenCache)
 	openAITokenProvider := service.ProvideOpenAITokenProvider(accountRepository, oAuthTokenCache, openAIOAuthService, oAuthRefreshAPI)
 	openAIQuotaResetService := service.ProvideOpenAIQuotaResetService(accountRepository, proxyRepository, openAITokenProvider, rateLimitService, configConfig, httpUpstream)
-	accountHandler := admin.NewAccountHandler(adminService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, rateLimitService, accountUsageService, identityService, concurrencyService, crsSyncService, sessionLimitCache, rpmCache, compositeTokenCacheInvalidator, openAIQuotaResetService)
+	accountHandler := admin.NewAccountHandler(adminService, oAuthService, openAIOAuthService, rateLimitService, accountUsageService, identityService, concurrencyService, crsSyncService, sessionLimitCache, rpmCache, compositeTokenCacheInvalidator, openAIQuotaResetService)
 	adminAnnouncementHandler := admin.NewAnnouncementHandler(announcementService)
 	dataManagementService := service.NewDataManagementService()
 	dataManagementHandler := admin.NewDataManagementHandler(dataManagementService)
@@ -191,7 +184,6 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	backupHandler := admin.NewBackupHandler(backupService, userService)
 	oAuthHandler := admin.NewOAuthHandler(oAuthService)
 	openAIOAuthHandler := admin.NewOpenAIOAuthHandler(openAIOAuthService, adminService)
-	geminiOAuthHandler := admin.NewGeminiOAuthHandler(geminiOAuthService)
 	proxyHandler := admin.NewProxyHandler(adminService)
 	adminRedeemHandler := admin.NewRedeemHandler(adminService, redeemService, userInviteService)
 	promoHandler := admin.NewPromoHandler(promoService)
@@ -214,11 +206,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	claudeDevicePlatformService := service.ProvideClaudeDevicePlatformService(claudeDevicePlatformStore, claudeDevicePlatformUserLookup)
 	gatewayService := service.ProvideGatewayService(accountRepository, groupRepository, usageLogRepository, usageBillingRepository, userRepository, userSubscriptionRepository, userGroupRateRepository, gatewayCache, configConfig, schedulerSnapshotService, concurrencyService, billingService, rateLimitService, billingCacheService, identityService, httpUpstream, deferredService, claudeTokenProvider, sessionLimitCache, rpmCache, digestSessionStore, settingService, marketRuntime, claudeDevicePlatformService)
 	openAIGatewayService := service.NewOpenAIGatewayService(accountRepository, usageLogRepository, usageBillingRepository, userRepository, userSubscriptionRepository, userGroupRateRepository, gatewayCache, configConfig, schedulerSnapshotService, concurrencyService, billingService, rateLimitService, billingCacheService, httpUpstream, deferredService, openAITokenProvider)
-	geminiTokenProvider := service.ProvideGeminiTokenProvider(accountRepository, oAuthTokenCache, geminiOAuthService, oAuthRefreshAPI)
-	antigravityGatewayService := service.ProvideRetiredAntigravityGatewayService()
-	geminiMessagesCompatService := service.NewGeminiMessagesCompatService(accountRepository, groupRepository, gatewayCache, schedulerSnapshotService, geminiTokenProvider, rateLimitService, httpUpstream, antigravityGatewayService, configConfig)
 	opsSystemLogSink := service.ProvideOpsSystemLogSink(opsRepository)
-	opsService := service.NewOpsService(opsRepository, settingRepository, configConfig, accountRepository, userRepository, concurrencyService, gatewayService, openAIGatewayService, geminiMessagesCompatService, antigravityGatewayService, opsSystemLogSink)
+	opsService := service.NewOpsService(opsRepository, settingRepository, configConfig, accountRepository, userRepository, concurrencyService, gatewayService, openAIGatewayService, opsSystemLogSink)
 	pricingDriftService, err := service.ProvidePricingDriftService(configConfig, pricingService, usageLogRepository, settingRepository)
 	if err != nil {
 		return nil, err
@@ -257,14 +246,14 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	adminMarketEarningsHandler := admin.NewMarketEarningsHandler(ownerEarningService)
 	adminMarketPayoutsHandler := admin.NewMarketPayoutsHandler(ownerPayoutService)
 	claudeDevicePlatformHandler := admin.NewClaudeDevicePlatformHandler(claudeDevicePlatformService)
-	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accessLevelHandler, accountHandler, adminAnnouncementHandler, dataManagementHandler, backupHandler, oAuthHandler, openAIOAuthHandler, geminiOAuthHandler, proxyHandler, adminRedeemHandler, promoHandler, settingHandler, opsHandler, adminSubscriptionHandler, adminUsageHandler, moderationEvidenceHandler, userAttributeHandler, errorPassthroughHandler, adminAPIKeyHandler, paymentHandler, cryptoPayHandler, settlementHandler, hostedApplicationHandler, adminMarketListingHandler, adminMarketEarningsHandler, adminMarketPayoutsHandler, claudeDevicePlatformHandler, hostedOwnerService)
+	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accessLevelHandler, accountHandler, adminAnnouncementHandler, dataManagementHandler, backupHandler, oAuthHandler, openAIOAuthHandler, proxyHandler, adminRedeemHandler, promoHandler, settingHandler, opsHandler, adminSubscriptionHandler, adminUsageHandler, moderationEvidenceHandler, userAttributeHandler, errorPassthroughHandler, adminAPIKeyHandler, paymentHandler, cryptoPayHandler, settlementHandler, hostedApplicationHandler, adminMarketListingHandler, adminMarketEarningsHandler, adminMarketPayoutsHandler, claudeDevicePlatformHandler, hostedOwnerService)
 	usageRecordWorkerPool := service.NewUsageRecordWorkerPool(configConfig)
 	inputModerationClient := repository.NewConfiguredInputModerationClient(jevSettingsService)
 	inputModerationTaskQueue := repository.NewInputModerationTaskQueue(redisClient)
 	inputModerationService := service.NewInputModerationService(inputModerationClient, inputModerationEventRepository, inputModerationStateCache, inputModerationTaskQueue, secretEncryptor, groupRepository, userService, configConfig)
 	userMsgQueueCache := repository.NewUserMsgQueueCache(redisClient)
 	userMessageQueueService := service.ProvideUserMessageQueueService(userMsgQueueCache, rpmCache, configConfig)
-	gatewayHandler := handler.NewGatewayHandler(gatewayService, geminiMessagesCompatService, antigravityGatewayService, userService, concurrencyService, billingCacheService, usageService, apiKeyService, usageRecordWorkerPool, inputModerationService, claudeDeviceService, claudeEntrypointObservationService, errorPassthroughService, opsService, userMessageQueueService, configConfig, settingService)
+	gatewayHandler := handler.NewGatewayHandler(gatewayService, userService, concurrencyService, billingCacheService, usageService, apiKeyService, usageRecordWorkerPool, inputModerationService, claudeDeviceService, claudeEntrypointObservationService, errorPassthroughService, opsService, userMessageQueueService, configConfig, settingService)
 	openAIGatewayHandler := handler.NewOpenAIGatewayHandler(openAIGatewayService, concurrencyService, billingCacheService, apiKeyService, usageRecordWorkerPool, inputModerationService, errorPassthroughService, configConfig, settingService)
 	handlerSettingHandler := handler.ProvideSettingHandler(settingService, buildInfo)
 	totpHandler := handler.NewTotpHandler(totpService)
@@ -295,7 +284,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	opsAlertEvaluatorService := service.ProvideOpsAlertEvaluatorService(opsService, opsRepository, emailService, redisClient, configConfig)
 	opsCleanupService := service.ProvideOpsCleanupService(opsRepository, db, redisClient, configConfig)
 	opsScheduledReportService := service.ProvideOpsScheduledReportService(opsService, userService, emailService, redisClient, configConfig)
-	tokenRefreshService := service.ProvideTokenRefreshService(accountRepository, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, compositeTokenCacheInvalidator, schedulerCache, configConfig, tempUnschedCache, privacyClientFactory, proxyRepository, oAuthRefreshAPI)
+	tokenRefreshService := service.ProvideTokenRefreshService(accountRepository, oAuthService, openAIOAuthService, compositeTokenCacheInvalidator, schedulerCache, configConfig, tempUnschedCache, privacyClientFactory, proxyRepository, oAuthRefreshAPI)
 	carpoolMaintenanceService := service.ProvideCarpoolMaintenanceService(accountRepository, identityCache, configConfig)
 	accountExpiryService := service.ProvideAccountExpiryService(accountRepository)
 	subscriptionExpiryService := service.ProvideSubscriptionExpiryService(userSubscriptionRepository)
@@ -303,7 +292,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	cryptoPayWorker := service.ProvideCryptoPayWorker(db, cryptoPayService)
 	moderationEvidenceCleanupService := service.ProvideModerationEvidenceCleanupService(db, inputModerationEvidenceRepository)
 	hostedApplicationExpiryWorker := service.ProvideHostedApplicationExpiryWorker(hostedSelfOnboardService)
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, schedulerSnapshotService, tokenRefreshService, carpoolMaintenanceService, accountExpiryService, subscriptionExpiryService, paymentExpiryService, inviteRewardService, cryptoPayWorker, moderationEvidenceCleanupService, hostedApplicationExpiryWorker, usageCleanupService, idempotencyCleanupService, claudeEntrypointObservationService, claudeDevicePlatformService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, inputModerationService, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, openAIGatewayService, backupService)
+	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, schedulerSnapshotService, tokenRefreshService, carpoolMaintenanceService, accountExpiryService, subscriptionExpiryService, paymentExpiryService, inviteRewardService, cryptoPayWorker, moderationEvidenceCleanupService, hostedApplicationExpiryWorker, usageCleanupService, idempotencyCleanupService, claudeEntrypointObservationService, claudeDevicePlatformService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, inputModerationService, subscriptionService, oAuthService, openAIOAuthService, openAIGatewayService, backupService)
 	application := &Application{
 		Server:  httpServer,
 		Cleanup: v,
@@ -353,7 +342,6 @@ func provideCleanup(
 	subscriptionService *service.SubscriptionService,
 	oauth *service.OAuthService,
 	openaiOAuth *service.OpenAIOAuthService,
-	geminiOAuth *service.GeminiOAuthService,
 	openAIGateway *service.OpenAIGatewayService,
 	backupSvc *service.BackupService,
 ) func() {
@@ -505,10 +493,6 @@ func provideCleanup(
 			}},
 			{"OpenAIOAuthService", func() error {
 				openaiOAuth.Stop()
-				return nil
-			}},
-			{"GeminiOAuthService", func() error {
-				geminiOAuth.Stop()
 				return nil
 			}},
 			{"OpenAIWSPool", func() error {

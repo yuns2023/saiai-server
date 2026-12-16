@@ -46,9 +46,6 @@ func MaintenanceMode(settingService *service.SettingService) gin.HandlerFunc {
 func isMaintenanceBusinessPath(path string) bool {
 	return strings.HasPrefix(path, "/api/") ||
 		strings.HasPrefix(path, "/v1/") ||
-		strings.HasPrefix(path, "/v1beta/") ||
-		strings.HasPrefix(path, "/sora/") ||
-		strings.HasPrefix(path, "/antigravity/") ||
 		path == "/responses" ||
 		strings.HasPrefix(path, "/responses/")
 }

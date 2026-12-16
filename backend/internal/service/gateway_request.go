@@ -8,7 +8,6 @@ import (
 	"strings"
 	"unsafe"
 
-	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -80,9 +79,9 @@ type ParsedRequest struct {
 }
 
 // ParseGatewayRequest 解析网关请求体并返回结构化结果。
-// protocol 指定请求协议格式（domain.PlatformAnthropic / domain.PlatformGemini），
-// 不同协议使用不同的 system/messages 字段名。
-func ParseGatewayRequest(body []byte, protocol string) (*ParsedRequest, error) {
+// 第二个参数是请求协议（当前仅 Anthropic/OpenAI 的 system/messages 字段），
+// 参数保留供调用方使用。
+func ParseGatewayRequest(body []byte, _ string) (*ParsedRequest, error) {
 	// 保持与旧实现一致：请求体必须是合法 JSON。
 	// 注意：gjson.GetBytes 对非法 JSON 不会报错，因此需要显式校验。
 	if !gjson.ValidBytes(body) {
@@ -144,52 +143,32 @@ func ParseGatewayRequest(body []byte, protocol string) (*ParsedRequest, error) {
 	// 避免把整个 body Unmarshal 到 map（会产生大量 map/接口分配）。
 	// 使用 gjson 抽取目标字段的 Raw，再对该子树进行 Unmarshal。
 
-	switch protocol {
-	case domain.PlatformGemini:
-		// Gemini 原生格式: systemInstruction.parts / contents
-		if sysParts := gjson.Get(jsonStr, "systemInstruction.parts"); sysParts.Exists() && sysParts.IsArray() {
-			var parts []any
-			if err := json.Unmarshal(sliceRawFromBody(body, sysParts), &parts); err != nil {
+	// Anthropic / OpenAI 格式: system / messages
+	// system 字段只要存在就视为显式提供（即使为 null），
+	// 以避免客户端传 null 时被默认 system 误注入。
+	if sys := gjson.Get(jsonStr, "system"); sys.Exists() {
+		parsed.HasSystem = true
+		switch sys.Type {
+		case gjson.Null:
+			parsed.System = nil
+		case gjson.String:
+			// 与 encoding/json 的 Unmarshal 行为一致：返回解码后的字符串。
+			parsed.System = sys.String()
+		default:
+			var system any
+			if err := json.Unmarshal(sliceRawFromBody(body, sys), &system); err != nil {
 				return nil, err
 			}
-			parsed.System = parts
+			parsed.System = system
 		}
+	}
 
-		if contents := gjson.Get(jsonStr, "contents"); contents.Exists() && contents.IsArray() {
-			var msgs []any
-			if err := json.Unmarshal(sliceRawFromBody(body, contents), &msgs); err != nil {
-				return nil, err
-			}
-			parsed.Messages = msgs
+	if msgs := gjson.Get(jsonStr, "messages"); msgs.Exists() && msgs.IsArray() {
+		var messages []any
+		if err := json.Unmarshal(sliceRawFromBody(body, msgs), &messages); err != nil {
+			return nil, err
 		}
-	default:
-		// Anthropic / OpenAI 格式: system / messages
-		// system 字段只要存在就视为显式提供（即使为 null），
-		// 以避免客户端传 null 时被默认 system 误注入。
-		if sys := gjson.Get(jsonStr, "system"); sys.Exists() {
-			parsed.HasSystem = true
-			switch sys.Type {
-			case gjson.Null:
-				parsed.System = nil
-			case gjson.String:
-				// 与 encoding/json 的 Unmarshal 行为一致：返回解码后的字符串。
-				parsed.System = sys.String()
-			default:
-				var system any
-				if err := json.Unmarshal(sliceRawFromBody(body, sys), &system); err != nil {
-					return nil, err
-				}
-				parsed.System = system
-			}
-		}
-
-		if msgs := gjson.Get(jsonStr, "messages"); msgs.Exists() && msgs.IsArray() {
-			var messages []any
-			if err := json.Unmarshal(sliceRawFromBody(body, msgs), &messages); err != nil {
-				return nil, err
-			}
-			parsed.Messages = messages
-		}
+		parsed.Messages = messages
 	}
 
 	return parsed, nil

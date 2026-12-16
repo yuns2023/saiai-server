@@ -33,18 +33,17 @@ func TestAPIKeyAuthMiddlewaresInjectAccountDenyIdentity(t *testing.T) {
 	}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	for name, mw := range map[string]gin.HandlerFunc{
-		"google":   APIKeyAuthWithSubscriptionGoogle(newTestAPIKeyService(repo), nil, cfg),
 		"standard": apiKeyAuthWithSubscription(newTestAPIKeyService(repo), nil, nil, cfg),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var seen context.Context
 			r := gin.New()
 			r.Use(mw)
-			r.GET("/v1beta/test", func(c *gin.Context) {
+			r.GET("/v1/test", func(c *gin.Context) {
 				seen = c.Request.Context()
 				c.Status(http.StatusOK)
 			})
-			req := httptest.NewRequest(http.MethodGet, "/v1beta/test", nil)
+			req := httptest.NewRequest(http.MethodGet, "/v1/test", nil)
 			req.Header.Set("x-goog-api-key", apiKey.Key)
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, req)

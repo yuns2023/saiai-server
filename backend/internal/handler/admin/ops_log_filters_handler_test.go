@@ -31,7 +31,7 @@ func (repo *opsLogFilterProposalRepo) GetErrorLogByID(requestContext context.Con
 }
 
 func newOpsLogFiltersHandlerService(repo service.OpsRepository, settings service.SettingRepository, cfg *config.Config) *service.OpsService {
-	return service.NewOpsService(repo, settings, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	return service.NewOpsService(repo, settings, cfg, nil, nil, nil, nil, nil, nil)
 }
 
 func newOpsLogFiltersHandlerRouter(opsService *service.OpsService) *gin.Engine {

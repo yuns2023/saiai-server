@@ -60,16 +60,12 @@ func (a *Account) GetModelRateLimitRemainingTimeWithContext(ctx context.Context,
 	return remaining
 }
 
-func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedModel string) []string {
+func (a *Account) modelRateLimitKeysForRequest(_ context.Context, requestedModel string) []string {
 	if a == nil {
 		return nil
 	}
 
-	modelKey := a.GetMappedModel(requestedModel)
-	if a.Platform == PlatformAntigravity {
-		modelKey = resolveFinalAntigravityModelKey(ctx, a, requestedModel)
-	}
-	modelKey = strings.TrimSpace(modelKey)
+	modelKey := strings.TrimSpace(a.GetMappedModel(requestedModel))
 	if modelKey == "" {
 		return nil
 	}
@@ -83,18 +79,6 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 func isAnthropicFableModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
 	return model == anthropicFableRateLimitKey || strings.HasPrefix(model, anthropicFableRateLimitKey+"-")
-}
-
-func resolveFinalAntigravityModelKey(ctx context.Context, account *Account, requestedModel string) string {
-	modelKey := mapAntigravityModel(account, requestedModel)
-	if modelKey == "" {
-		return ""
-	}
-	// thinking 会影响 Antigravity 最终模型名（例如 claude-sonnet-4-5 -> claude-sonnet-4-5-thinking）
-	if enabled, ok := ThinkingEnabledFromContext(ctx); ok {
-		modelKey = applyThinkingModelSuffix(modelKey, enabled)
-	}
-	return modelKey
 }
 
 func (a *Account) modelRateLimitResetAt(scope string) *time.Time {
@@ -133,14 +117,7 @@ func (a *Account) IsSchedulableForModelWithContext(ctx context.Context, requeste
 	if !a.IsSchedulable() {
 		return false
 	}
-	if a.isModelRateLimitedWithContext(ctx, requestedModel) {
-		// Antigravity + overages 启用 + 积分未耗尽 → 放行（有积分可用）
-		if a.Platform == PlatformAntigravity && a.IsOveragesEnabled() && !a.isCreditsExhausted() {
-			return true
-		}
-		return false
-	}
-	return true
+	return !a.isModelRateLimitedWithContext(ctx, requestedModel)
 }
 
 // GetRateLimitRemainingTime 获取限流剩余时间（模型级限流）

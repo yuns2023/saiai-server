@@ -34,9 +34,8 @@ const (
 	maxSameAccountRetries = 3
 	// sameAccountRetryDelay 同账号重试间隔
 	sameAccountRetryDelay = 500 * time.Millisecond
-	// singleAccountBackoffDelay 单账号分组 503 退避重试固定延时。
-	// Service 层在 SingleAccountRetry 模式下已做充分原地重试（最多 3 次、总等待 30s），
-	// Handler 层只需短暂间隔后重新进入 Service 层即可。
+	// singleAccountBackoffDelay 上游 503 后候选账号全部被排除时，
+	// 清空排除列表、重新选号前的固定等待时间（每个请求最多一次退避）。
 	singleAccountBackoffDelay = 2 * time.Second
 )
 
@@ -83,12 +82,12 @@ func NewFailoverState(maxSwitches int, hasBoundSession bool) *FailoverState {
 }
 
 // HandleFailoverError 处理 UpstreamFailoverError，返回下一步动作。
-// 包含：缓存计费判断、同账号重试、临时封禁、切换计数、Antigravity 延时。
+// 包含：缓存计费判断、同账号重试、临时封禁、切换计数。
 func (s *FailoverState) HandleFailoverError(
 	ctx context.Context,
 	gatewayService TempUnscheduler,
 	accountID int64,
-	platform string,
+	_ string, // platform: kept for callers; no per-platform switch behavior remains
 	failoverErr *service.UpstreamFailoverError,
 ) FailoverAction {
 	s.backedOff = false
@@ -171,22 +170,14 @@ func (s *FailoverState) HandleFailoverError(
 		zap.Int("max_switches", s.MaxSwitches),
 	)
 
-	// Antigravity 平台换号线性递增延时
-	if platform == service.PlatformAntigravity {
-		delay := time.Duration(s.SwitchCount-1) * time.Second
-		if !sleepWithContext(ctx, delay) {
-			return FailoverCanceled
-		}
-	}
-
 	return FailoverContinue
 }
 
 // HandleSelectionExhausted 处理选号失败（所有候选账号都在排除列表中）时的退避重试决策。
-// 针对 Antigravity 单账号分组的 503 (MODEL_CAPACITY_EXHAUSTED) 场景：
+// 针对上游 503 后候选账号全部被排除的场景（如单账号分组）：
 // 清除排除列表、等待退避后重新选号。
 //
-// 返回 FailoverContinue 时，调用方应设置 SingleAccountRetry context 并 continue。
+// 返回 FailoverContinue 时，调用方直接 continue 重新选号。
 // 返回 FailoverExhausted 时，调用方应返回错误响应。
 // 返回 FailoverCanceled 时，调用方应直接 return。
 func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAction {

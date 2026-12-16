@@ -109,10 +109,9 @@ func TestAdminService_BulkUpdateAccounts_PartialFailureIDs(t *testing.T) {
 	groupIDs := []int64{10}
 	schedulable := false
 	input := &BulkUpdateAccountsInput{
-		AccountIDs:            []int64{1, 2, 3},
-		GroupIDs:              &groupIDs,
-		Schedulable:           &schedulable,
-		SkipMixedChannelCheck: true,
+		AccountIDs:  []int64{1, 2, 3},
+		GroupIDs:    &groupIDs,
+		Schedulable: &schedulable,
 	}
 
 	result, err := svc.BulkUpdateAccounts(context.Background(), input)
@@ -140,9 +139,8 @@ func TestAdminService_BulkUpdateAccounts_NilGroupRepoReturnsError(t *testing.T) 
 	require.Contains(t, err.Error(), "group repository not configured")
 }
 
-// TestAdminService_BulkUpdateAccounts_MixedChannelPreCheckBlocksOnExistingConflict verifies
-// that the global pre-check detects a conflict with existing group members and returns an
-// error before any DB write is performed.
+// TestAdminService_BulkUpdateAccounts_AllowsMixedClaudeOAuthModesInSameGroup verifies that
+// Claude OAuth accounts with different modes can share a group.
 func TestAdminService_BulkUpdateAccounts_AllowsMixedClaudeOAuthModesInSameGroup(t *testing.T) {
 	repo := &accountRepoStubForBulkUpdate{
 		getByIDsAccounts: []*Account{

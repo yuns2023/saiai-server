@@ -134,9 +134,6 @@ var ProviderSet = wire.NewSet(
 	NewHTTPUpstream,
 	NewConfiguredInputModerationClient,
 	NewOpenAIOAuthClient,
-	NewGeminiOAuthClient,
-	NewGeminiCliCodeAssistClient,
-	NewGeminiDriveClient,
 
 	ProvideEnt,
 	ProvideSQLDB,

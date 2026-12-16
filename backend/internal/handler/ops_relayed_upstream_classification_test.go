@@ -12,7 +12,7 @@ import (
 
 func TestOpsErrorLoggerClassifiesRelayedDetailRejections(t *testing.T) {
 	queue := opsFailureTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	for _, tc := range []struct {
 		name, body, wantType, wantPhase, wantOwner, wantSeverity, wantMessage string
 		status                                                                int

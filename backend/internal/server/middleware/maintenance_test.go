@@ -49,9 +49,6 @@ func TestMaintenanceModeBlocksBusinessRequestsAndKeepsRecoveryRoutes(t *testing.
 	for _, path := range []string{
 		"/api/v1/messages",
 		"/v1/messages",
-		"/v1beta/messages",
-		"/sora/v1/generations",
-		"/antigravity/v1/messages",
 		"/responses",
 		"/responses/compact",
 	} {
@@ -68,9 +65,6 @@ func TestMaintenanceModeBlocksBusinessRequestsAndKeepsRecoveryRoutes(t *testing.
 	for _, path := range []string{
 		"/api/v1/messages",
 		"/v1/messages",
-		"/v1beta/messages",
-		"/sora/v1/generations",
-		"/antigravity/v1/messages",
 		"/responses",
 		"/responses/compact",
 	} {
@@ -120,5 +114,39 @@ func TestMaintenanceModeBlocksBusinessRequestsAndKeepsRecoveryRoutes(t *testing.
 		if rec.Code != http.StatusOK {
 			t.Errorf("recovery path %s status=%d, want 200", path, rec.Code)
 		}
+	}
+}
+
+// Retired Gemini/Sora/Antigravity paths are no longer business paths: during
+// maintenance they reach the router's 404 instead of the maintenance 503.
+func TestMaintenanceModeIgnoresRetiredPlatformPaths(t *testing.T) {
+	repo := &maintenanceSettingRepo{values: map[string]string{
+		service.SettingKeyMaintenanceModeEnabled: "true",
+		service.SettingKeyMaintenanceMessage:     "系统升级中，请稍候。",
+	}}
+	svc := service.NewSettingService(repo, &config.Config{})
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(MaintenanceMode(svc))
+	r.POST("/v1/messages", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/v1beta/models"},
+		{http.MethodPost, "/v1beta/models/x:generateContent"},
+		{http.MethodPost, "/sora/v1/chat/completions"},
+		{http.MethodPost, "/antigravity/v1/messages"},
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s status=%d, want router 404 (not maintenance 503)", tc.method, tc.path, rec.Code)
+		}
+	}
+	// Live business paths are still blocked.
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("/v1/messages status=%d, want 503", rec.Code)
 	}
 }

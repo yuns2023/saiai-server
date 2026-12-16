@@ -1436,17 +1436,17 @@ func parseOpsErrorResponse(body []byte) parsedOpsError {
 	if errObj, ok := m["error"].(map[string]any); ok {
 		t, _ := errObj["type"].(string)
 		msg, _ := errObj["message"].(string)
-		// Gemini googleError also uses "error": { code, message, status }
+		// Some upstream errors use "error": { code, message, status }
 		if msg == "" {
 			if v, ok := errObj["message"]; ok {
 				msg, _ = v.(string)
 			}
 		}
 		if t == "" {
-			// Gemini error does not have "type" field.
+			// Such errors have no "type" field.
 			t = "api_error"
 		}
-		// For gemini error, capture numeric code as string for business-limited mapping if needed.
+		// Capture a numeric code as string for business-limited mapping if needed.
 		var code string
 		if v, ok := errObj["code"]; ok {
 			switch n := v.(type) {
@@ -1485,10 +1485,6 @@ func resolveOpsPlatform(apiKey *service.APIKey, fallback string) string {
 func guessPlatformFromPath(path string) string {
 	p := strings.ToLower(path)
 	switch {
-	case strings.HasPrefix(p, "/antigravity/"):
-		return service.PlatformAntigravity
-	case strings.HasPrefix(p, "/v1beta/"):
-		return service.PlatformGemini
 	case strings.Contains(p, "/responses"):
 		return service.PlatformOpenAI
 	default:

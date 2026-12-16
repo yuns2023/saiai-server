@@ -829,9 +829,11 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		strings.HasPrefix(trimmed, "/backend-api/") ||
 		strings.HasPrefix(trimmed, "/chatgpt/backend-api/") ||
 		strings.HasPrefix(trimmed, "/v1/") ||
-		strings.HasPrefix(trimmed, "/v1beta/") ||
-		strings.HasPrefix(trimmed, "/sora/") ||
-		strings.HasPrefix(trimmed, "/antigravity/") ||
+		// Retired Gemini/Sora/Antigravity entry points: no routes remain, so these
+		// must reach the router's 404 instead of the SPA index.html.
+		trimmed == "/v1beta" || strings.HasPrefix(trimmed, "/v1beta/") ||
+		trimmed == "/sora" || strings.HasPrefix(trimmed, "/sora/") ||
+		trimmed == "/antigravity" || strings.HasPrefix(trimmed, "/antigravity/") ||
 		strings.HasPrefix(trimmed, "/setup/") ||
 		// One-time AITP install codes: POST redeems, GET/HEAD answer 405 (never the SPA).
 		strings.HasPrefix(trimmed, "/i/") ||

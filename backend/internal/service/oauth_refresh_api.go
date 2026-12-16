@@ -162,25 +162,6 @@ func rereadAfterCredentialsWrite(ctx context.Context, repo AccountRepository, ac
 	return &fallback
 }
 
-// adoptStoredCredentials copies keys from the stored credentials into the
-// in-memory account after a guarded backfill lost to a concurrent write, so
-// the request does not use the rejected value.
-func adoptStoredCredentials(ctx context.Context, repo AccountRepository, account *Account, keys ...string) {
-	stored, err := repo.GetByID(ctx, account.ID)
-	if err != nil || stored == nil {
-		// Keeps whatever the request already had (never the rejected value).
-		slog.Warn("credentials_backfill_reread_failed", "account_id", account.ID, "error", err)
-		return
-	}
-	for _, k := range keys {
-		if v, ok := stored.Credentials[k]; ok {
-			account.Credentials[k] = v
-		} else {
-			delete(account.Credentials, k)
-		}
-	}
-}
-
 // MergeCredentials 将旧 credentials 中不存在于新 map 的字段保留到新 map 中
 func MergeCredentials(oldCreds, newCreds map[string]any) map[string]any {
 	if newCreds == nil {

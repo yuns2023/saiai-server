@@ -20,7 +20,6 @@ const (
 	EndpointResponses        = "/v1/responses"
 	EndpointImageGenerations = "/v1/images/generations"
 	EndpointImageEdits       = "/v1/images/edits"
-	EndpointGeminiModels     = "/v1beta/models"
 )
 
 // gin.Context keys used by the middleware and helpers below.
@@ -32,13 +31,11 @@ const (
 // Normalization functions
 // ──────────────────────────────────────────────────────────
 
-// NormalizeInboundEndpoint maps a raw request path (which may carry
-// prefixes like /antigravity, /openai, /sora) to its canonical form.
+// NormalizeInboundEndpoint maps a raw request path (which may carry a
+// prefix like /openai) to its canonical form.
 //
-//	"/antigravity/v1/messages"   → "/v1/messages"
 //	"/v1/chat/completions"       → "/v1/chat/completions"
 //	"/openai/v1/responses/foo"   → "/v1/responses"
-//	"/v1beta/models/gemini:gen"  → "/v1beta/models"
 func NormalizeInboundEndpoint(path string) string {
 	path = strings.TrimSpace(path)
 	switch {
@@ -52,8 +49,6 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointMessages
 	case strings.Contains(path, EndpointResponses):
 		return EndpointResponses
-	case strings.Contains(path, EndpointGeminiModels):
-		return EndpointGeminiModels
 	default:
 		return path
 	}
@@ -66,10 +61,7 @@ func NormalizeInboundEndpoint(path string) string {
 //   - OpenAI always forwards to /v1/responses (with optional subpath
 //     such as /v1/responses/compact preserved from the raw URL).
 //   - Anthropic  → /v1/messages
-//   - Gemini     → /v1beta/models
-//   - Sora       → /v1/chat/completions
-//   - Antigravity routes may target either Claude or Gemini, so the
-//     inbound endpoint is used to distinguish.
+//   - Any other platform (including retired ones) falls back to inbound.
 func DeriveUpstreamEndpoint(inbound, rawRequestPath, platform string) string {
 	inbound = strings.TrimSpace(inbound)
 
@@ -86,19 +78,6 @@ func DeriveUpstreamEndpoint(inbound, rawRequestPath, platform string) string {
 		return EndpointResponses
 
 	case service.PlatformAnthropic:
-		return EndpointMessages
-
-	case service.PlatformGemini:
-		return EndpointGeminiModels
-
-	case service.PlatformSora:
-		return EndpointChatCompletions
-
-	case service.PlatformAntigravity:
-		// Antigravity accounts serve both Claude and Gemini.
-		if inbound == EndpointGeminiModels {
-			return EndpointGeminiModels
-		}
 		return EndpointMessages
 	}
 

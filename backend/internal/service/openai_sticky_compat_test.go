@@ -87,10 +87,10 @@ func TestSetStickySessionAccountID_DualWriteOldDisabled(t *testing.T) {
 func TestSnapshotOpenAICompatibilityFallbackMetrics(t *testing.T) {
 	before := SnapshotOpenAICompatibilityFallbackMetrics()
 
-	ctx := context.WithValue(context.Background(), ctxkey.ThinkingEnabled, true)
-	_, _ = ThinkingEnabledFromContext(ctx)
+	ctx := context.WithValue(context.Background(), ctxkey.AccountSwitchCount, 1)
+	_, _ = AccountSwitchCountFromContext(ctx)
 
 	after := SnapshotOpenAICompatibilityFallbackMetrics()
 	require.GreaterOrEqual(t, after.MetadataLegacyFallbackTotal, before.MetadataLegacyFallbackTotal+1)
-	require.GreaterOrEqual(t, after.MetadataLegacyFallbackThinkingEnabledTotal, before.MetadataLegacyFallbackThinkingEnabledTotal+1)
+	require.GreaterOrEqual(t, after.MetadataLegacyFallbackAccountSwitchCountTotal, before.MetadataLegacyFallbackAccountSwitchCountTotal+1)
 }

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -15,12 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -49,8 +45,6 @@ type AccountHandler struct {
 	adminService            service.AdminService
 	oauthService            *service.OAuthService
 	openaiOAuthService      *service.OpenAIOAuthService
-	geminiOAuthService      *service.GeminiOAuthService
-	antigravityOAuthService *service.AntigravityOAuthService
 	rateLimitService        *service.RateLimitService
 	accountUsageService     *service.AccountUsageService
 	openAIQuotaResetService *service.OpenAIQuotaResetService
@@ -74,8 +68,6 @@ func NewAccountHandler(
 	adminService service.AdminService,
 	oauthService *service.OAuthService,
 	openaiOAuthService *service.OpenAIOAuthService,
-	geminiOAuthService *service.GeminiOAuthService,
-	antigravityOAuthService *service.AntigravityOAuthService,
 	rateLimitService *service.RateLimitService,
 	accountUsageService *service.AccountUsageService,
 	identityService *service.IdentityService,
@@ -90,8 +82,6 @@ func NewAccountHandler(
 		adminService:            adminService,
 		oauthService:            oauthService,
 		openaiOAuthService:      openaiOAuthService,
-		geminiOAuthService:      geminiOAuthService,
-		antigravityOAuthService: antigravityOAuthService,
 		rateLimitService:        rateLimitService,
 		accountUsageService:     accountUsageService,
 		openAIQuotaResetService: openAIQuotaResetService,
@@ -106,48 +96,46 @@ func NewAccountHandler(
 
 // CreateAccountRequest represents create account request
 type CreateAccountRequest struct {
-	CarpoolUserIDs          *[]int64       `json:"carpool_user_ids" binding:"omitempty,max=1000,dive,gt=0"`
-	CarpoolAPIKeyIDs        *[]int64       `json:"carpool_api_key_ids" binding:"omitempty,max=200,dive,gt=0"`
-	Name                    string         `json:"name" binding:"required"`
-	Notes                   *string        `json:"notes"`
-	Platform                string         `json:"platform" binding:"required"`
-	Type                    string         `json:"type" binding:"required,oneof=oauth setup-token apikey upstream bedrock"`
-	Credentials             map[string]any `json:"credentials" binding:"required"`
-	Extra                   map[string]any `json:"extra"`
-	ProxyID                 *int64         `json:"proxy_id"`
-	Concurrency             int            `json:"concurrency"`
-	Priority                int            `json:"priority"`
-	RateMultiplier          *float64       `json:"rate_multiplier"`
-	PaygDiscountMultiplier  *float64       `json:"payg_discount_multiplier"`
-	LoadFactor              *int           `json:"load_factor"`
-	GroupIDs                []int64        `json:"group_ids"`
-	ExpiresAt               *int64         `json:"expires_at"`
-	AutoPauseOnExpired      *bool          `json:"auto_pause_on_expired"`
-	SkipDefaultGroupBind    *bool          `json:"skip_default_group_bind"`
-	ConfirmMixedChannelRisk *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
+	CarpoolUserIDs         *[]int64       `json:"carpool_user_ids" binding:"omitempty,max=1000,dive,gt=0"`
+	CarpoolAPIKeyIDs       *[]int64       `json:"carpool_api_key_ids" binding:"omitempty,max=200,dive,gt=0"`
+	Name                   string         `json:"name" binding:"required"`
+	Notes                  *string        `json:"notes"`
+	Platform               string         `json:"platform" binding:"required"`
+	Type                   string         `json:"type" binding:"required,oneof=oauth setup-token apikey upstream bedrock"`
+	Credentials            map[string]any `json:"credentials" binding:"required"`
+	Extra                  map[string]any `json:"extra"`
+	ProxyID                *int64         `json:"proxy_id"`
+	Concurrency            int            `json:"concurrency"`
+	Priority               int            `json:"priority"`
+	RateMultiplier         *float64       `json:"rate_multiplier"`
+	PaygDiscountMultiplier *float64       `json:"payg_discount_multiplier"`
+	LoadFactor             *int           `json:"load_factor"`
+	GroupIDs               []int64        `json:"group_ids"`
+	ExpiresAt              *int64         `json:"expires_at"`
+	AutoPauseOnExpired     *bool          `json:"auto_pause_on_expired"`
+	SkipDefaultGroupBind   *bool          `json:"skip_default_group_bind"`
 }
 
 // UpdateAccountRequest represents update account request
 // 使用指针类型来区分"未提供"和"设置为0"
 type UpdateAccountRequest struct {
-	CarpoolUserIDs          *[]int64       `json:"carpool_user_ids" binding:"omitempty,max=1000,dive,gt=0"`
-	CarpoolAPIKeyIDs        *[]int64       `json:"carpool_api_key_ids" binding:"omitempty,max=200,dive,gt=0"`
-	Name                    string         `json:"name"`
-	Notes                   *string        `json:"notes"`
-	Type                    string         `json:"type" binding:"omitempty,oneof=oauth setup-token apikey upstream bedrock"`
-	Credentials             map[string]any `json:"credentials"`
-	Extra                   map[string]any `json:"extra"`
-	ProxyID                 *int64         `json:"proxy_id"`
-	Concurrency             *int           `json:"concurrency"`
-	Priority                *int           `json:"priority"`
-	RateMultiplier          *float64       `json:"rate_multiplier"`
-	PaygDiscountMultiplier  *float64       `json:"payg_discount_multiplier"`
-	LoadFactor              *int           `json:"load_factor"`
-	Status                  string         `json:"status" binding:"omitempty,oneof=active inactive error"`
-	GroupIDs                *[]int64       `json:"group_ids"`
-	ExpiresAt               *int64         `json:"expires_at"`
-	AutoPauseOnExpired      *bool          `json:"auto_pause_on_expired"`
-	ConfirmMixedChannelRisk *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
+	CarpoolUserIDs         *[]int64       `json:"carpool_user_ids" binding:"omitempty,max=1000,dive,gt=0"`
+	CarpoolAPIKeyIDs       *[]int64       `json:"carpool_api_key_ids" binding:"omitempty,max=200,dive,gt=0"`
+	Name                   string         `json:"name"`
+	Notes                  *string        `json:"notes"`
+	Type                   string         `json:"type" binding:"omitempty,oneof=oauth setup-token apikey upstream bedrock"`
+	Credentials            map[string]any `json:"credentials"`
+	Extra                  map[string]any `json:"extra"`
+	ProxyID                *int64         `json:"proxy_id"`
+	Concurrency            *int           `json:"concurrency"`
+	Priority               *int           `json:"priority"`
+	RateMultiplier         *float64       `json:"rate_multiplier"`
+	PaygDiscountMultiplier *float64       `json:"payg_discount_multiplier"`
+	LoadFactor             *int           `json:"load_factor"`
+	Status                 string         `json:"status" binding:"omitempty,oneof=active inactive error"`
+	GroupIDs               *[]int64       `json:"group_ids"`
+	ExpiresAt              *int64         `json:"expires_at"`
+	AutoPauseOnExpired     *bool          `json:"auto_pause_on_expired"`
 	// Reauthorize: credentials come from a fresh authorization (re-authorize
 	// dialog) and replace the stored tokens instead of being treated as a
 	// stale page snapshot.
@@ -160,29 +148,19 @@ type UpdateAccountRequest struct {
 
 // BulkUpdateAccountsRequest represents the payload for bulk editing accounts
 type BulkUpdateAccountsRequest struct {
-	AccountIDs              []int64        `json:"account_ids" binding:"required,min=1"`
-	Name                    string         `json:"name"`
-	ProxyID                 *int64         `json:"proxy_id"`
-	Concurrency             *int           `json:"concurrency"`
-	Priority                *int           `json:"priority"`
-	RateMultiplier          *float64       `json:"rate_multiplier"`
-	PaygDiscountMultiplier  *float64       `json:"payg_discount_multiplier"`
-	LoadFactor              *int           `json:"load_factor"`
-	Status                  string         `json:"status" binding:"omitempty,oneof=active inactive error"`
-	Schedulable             *bool          `json:"schedulable"`
-	GroupIDs                *[]int64       `json:"group_ids"`
-	Credentials             map[string]any `json:"credentials"`
-	Extra                   map[string]any `json:"extra"`
-	ConfirmMixedChannelRisk *bool          `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
-}
-
-// CheckMixedChannelRequest represents check mixed channel risk request
-type CheckMixedChannelRequest struct {
-	Platform  string         `json:"platform" binding:"required"`
-	Type      string         `json:"type"`
-	Extra     map[string]any `json:"extra"`
-	GroupIDs  []int64        `json:"group_ids"`
-	AccountID *int64         `json:"account_id"`
+	AccountIDs             []int64        `json:"account_ids" binding:"required,min=1"`
+	Name                   string         `json:"name"`
+	ProxyID                *int64         `json:"proxy_id"`
+	Concurrency            *int           `json:"concurrency"`
+	Priority               *int           `json:"priority"`
+	RateMultiplier         *float64       `json:"rate_multiplier"`
+	PaygDiscountMultiplier *float64       `json:"payg_discount_multiplier"`
+	LoadFactor             *int           `json:"load_factor"`
+	Status                 string         `json:"status" binding:"omitempty,oneof=active inactive error"`
+	Schedulable            *bool          `json:"schedulable"`
+	GroupIDs               *[]int64       `json:"group_ids"`
+	Credentials            map[string]any `json:"credentials"`
+	Extra                  map[string]any `json:"extra"`
 }
 
 // AccountWithConcurrency extends Account with real-time concurrency info
@@ -554,50 +532,6 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 	response.Success(c, item)
 }
 
-// CheckMixedChannel handles checking mixed channel risk for account-group binding.
-// POST /api/v1/admin/accounts/check-mixed-channel
-func (h *AccountHandler) CheckMixedChannel(c *gin.Context) {
-	var req CheckMixedChannelRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
-		return
-	}
-
-	if len(req.GroupIDs) == 0 {
-		response.Success(c, gin.H{"has_risk": false})
-		return
-	}
-
-	accountID := int64(0)
-	if req.AccountID != nil {
-		accountID = *req.AccountID
-	}
-
-	err := h.adminService.CheckMixedChannelRisk(c.Request.Context(), accountID, req.Platform, req.GroupIDs)
-	if err != nil {
-		var mixedErr *service.MixedChannelError
-		if errors.As(err, &mixedErr) {
-			response.Success(c, gin.H{
-				"has_risk": true,
-				"error":    "mixed_channel_warning",
-				"message":  mixedErr.Error(),
-				"details": gin.H{
-					"group_id":         mixedErr.GroupID,
-					"group_name":       mixedErr.GroupName,
-					"current_platform": mixedErr.CurrentPlatform,
-					"other_platform":   mixedErr.OtherPlatform,
-				},
-			})
-			return
-		}
-
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	response.Success(c, gin.H{"has_risk": false})
-}
-
 // Create handles creating a new account
 // POST /api/v1/admin/accounts
 func (h *AccountHandler) Create(c *gin.Context) {
@@ -617,29 +551,25 @@ func (h *AccountHandler) Create(c *gin.Context) {
 	// base_rpm 输入校验：负值归零，超过 10000 截断
 	sanitizeExtraBaseRPM(req.Extra)
 
-	// 确定是否跳过混合渠道检查
-	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
-
 	result, err := executeAdminIdempotent(c, "admin.accounts.create", req, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
 		account, execErr := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{
-			Name:                  req.Name,
-			Notes:                 req.Notes,
-			Platform:              req.Platform,
-			Type:                  req.Type,
-			Credentials:           req.Credentials,
-			Extra:                 req.Extra,
-			CarpoolUserIDs:        req.CarpoolUserIDs,
-			CarpoolAPIKeyIDs:      req.CarpoolAPIKeyIDs,
-			ProxyID:               req.ProxyID,
-			Concurrency:           req.Concurrency,
-			Priority:              req.Priority,
-			RateMultiplier:        req.RateMultiplier,
-			LoadFactor:            req.LoadFactor,
-			GroupIDs:              req.GroupIDs,
-			ExpiresAt:             req.ExpiresAt,
-			AutoPauseOnExpired:    req.AutoPauseOnExpired,
-			SkipDefaultGroupBind:  req.SkipDefaultGroupBind != nil && *req.SkipDefaultGroupBind,
-			SkipMixedChannelCheck: skipCheck,
+			Name:                 req.Name,
+			Notes:                req.Notes,
+			Platform:             req.Platform,
+			Type:                 req.Type,
+			Credentials:          req.Credentials,
+			Extra:                req.Extra,
+			CarpoolUserIDs:       req.CarpoolUserIDs,
+			CarpoolAPIKeyIDs:     req.CarpoolAPIKeyIDs,
+			ProxyID:              req.ProxyID,
+			Concurrency:          req.Concurrency,
+			Priority:             req.Priority,
+			RateMultiplier:       req.RateMultiplier,
+			LoadFactor:           req.LoadFactor,
+			GroupIDs:             req.GroupIDs,
+			ExpiresAt:            req.ExpiresAt,
+			AutoPauseOnExpired:   req.AutoPauseOnExpired,
+			SkipDefaultGroupBind: req.SkipDefaultGroupBind != nil && *req.SkipDefaultGroupBind,
 		})
 		if execErr != nil {
 			return nil, execErr
@@ -647,17 +577,6 @@ func (h *AccountHandler) Create(c *gin.Context) {
 		return h.buildAccountResponseWithRuntime(ctx, account), nil
 	})
 	if err != nil {
-		// 检查是否为混合渠道错误
-		var mixedErr *service.MixedChannelError
-		if errors.As(err, &mixedErr) {
-			// 创建接口仅返回最小必要字段，详细信息由专门检查接口提供
-			c.JSON(409, gin.H{
-				"error":   "mixed_channel_warning",
-				"message": mixedErr.Error(),
-			})
-			return
-		}
-
 		if retryAfter := service.RetryAfterSecondsFromError(err); retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -696,46 +615,31 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	// base_rpm 输入校验：负值归零，超过 10000 截断
 	sanitizeExtraBaseRPM(req.Extra)
 
-	// 确定是否跳过混合渠道检查
-	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
-
 	var updateResult service.UpdateAccountResult
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
-		Name:                  req.Name,
-		Notes:                 req.Notes,
-		Type:                  req.Type,
-		Credentials:           req.Credentials,
-		Extra:                 req.Extra,
-		CarpoolUserIDs:        req.CarpoolUserIDs,
-		CarpoolAPIKeyIDs:      req.CarpoolAPIKeyIDs,
-		ProxyID:               req.ProxyID,
-		Concurrency:           req.Concurrency, // 指针类型，nil 表示未提供
-		Priority:              req.Priority,    // 指针类型，nil 表示未提供
-		RateMultiplier:        req.RateMultiplier,
-		LoadFactor:            req.LoadFactor,
-		Status:                req.Status,
-		GroupIDs:              req.GroupIDs,
-		ExpiresAt:             req.ExpiresAt,
-		AutoPauseOnExpired:    req.AutoPauseOnExpired,
-		SkipMixedChannelCheck: skipCheck,
-		EditorSave:            true, // config save: runtime keys (and tokens, unless re-authorizing) keep their current values
-		Reauthorize:           req.Reauthorize && len(req.Credentials) > 0,
-		DeniedUserIDs:         req.DeniedUserIDs,
-		DeniedAPIKeyIDs:       req.DeniedAPIKeyIDs,
-		Result:                &updateResult,
+		Name:               req.Name,
+		Notes:              req.Notes,
+		Type:               req.Type,
+		Credentials:        req.Credentials,
+		Extra:              req.Extra,
+		CarpoolUserIDs:     req.CarpoolUserIDs,
+		CarpoolAPIKeyIDs:   req.CarpoolAPIKeyIDs,
+		ProxyID:            req.ProxyID,
+		Concurrency:        req.Concurrency, // 指针类型，nil 表示未提供
+		Priority:           req.Priority,    // 指针类型，nil 表示未提供
+		RateMultiplier:     req.RateMultiplier,
+		LoadFactor:         req.LoadFactor,
+		Status:             req.Status,
+		GroupIDs:           req.GroupIDs,
+		ExpiresAt:          req.ExpiresAt,
+		AutoPauseOnExpired: req.AutoPauseOnExpired,
+		EditorSave:         true, // config save: runtime keys (and tokens, unless re-authorizing) keep their current values
+		Reauthorize:        req.Reauthorize && len(req.Credentials) > 0,
+		DeniedUserIDs:      req.DeniedUserIDs,
+		DeniedAPIKeyIDs:    req.DeniedAPIKeyIDs,
+		Result:             &updateResult,
 	})
 	if err != nil {
-		// 检查是否为混合渠道错误
-		var mixedErr *service.MixedChannelError
-		if errors.As(err, &mixedErr) {
-			// 更新接口仅返回最小必要字段，详细信息由专门检查接口提供
-			c.JSON(409, gin.H{
-				"error":   "mixed_channel_warning",
-				"message": mixedErr.Error(),
-			})
-			return
-		}
-
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -1152,13 +1056,12 @@ func (h *AccountHandler) PreviewFromCRS(c *gin.Context) {
 }
 
 // refreshSingleAccount refreshes credentials for a single OAuth account.
-// Returns (updatedAccount, warning, error) where warning is used for Antigravity ProjectIDMissing scenario.
-func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *service.Account) (*service.Account, string, error) {
+func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *service.Account) (*service.Account, error) {
 	if platformErr := service.ValidateSupportedPlatform(account.Platform); platformErr != nil {
-		return nil, "", platformErr
+		return nil, platformErr
 	}
 	if !account.IsOAuth() {
-		return nil, "", infraerrors.BadRequest("NOT_OAUTH", "cannot refresh non-OAuth account")
+		return nil, infraerrors.BadRequest("NOT_OAUTH", "cannot refresh non-OAuth account")
 	}
 
 	var newCredentials map[string]any
@@ -1166,7 +1069,7 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 	if account.IsOpenAI() {
 		tokenInfo, err := h.openaiOAuthService.RefreshAccountToken(ctx, account)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 
 		newCredentials = h.openaiOAuthService.BuildAccountCredentials(tokenInfo)
@@ -1175,61 +1078,11 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 				newCredentials[k] = v
 			}
 		}
-	} else if account.Platform == service.PlatformGemini {
-		tokenInfo, err := h.geminiOAuthService.RefreshAccountToken(ctx, account)
-		if err != nil {
-			return nil, "", fmt.Errorf("failed to refresh credentials: %w", err)
-		}
-
-		newCredentials = h.geminiOAuthService.BuildAccountCredentials(tokenInfo)
-		for k, v := range account.Credentials {
-			if _, exists := newCredentials[k]; !exists {
-				newCredentials[k] = v
-			}
-		}
-	} else if account.Platform == service.PlatformAntigravity {
-		tokenInfo, err := h.antigravityOAuthService.RefreshAccountToken(ctx, account)
-		if err != nil {
-			return nil, "", err
-		}
-
-		newCredentials = h.antigravityOAuthService.BuildAccountCredentials(tokenInfo)
-		for k, v := range account.Credentials {
-			if _, exists := newCredentials[k]; !exists {
-				newCredentials[k] = v
-			}
-		}
-
-		// 特殊处理 project_id：如果新值为空但旧值非空，保留旧值
-		// 这确保了即使 LoadCodeAssist 失败，project_id 也不会丢失
-		if newProjectID, _ := newCredentials["project_id"].(string); newProjectID == "" {
-			if oldProjectID := strings.TrimSpace(account.GetCredential("project_id")); oldProjectID != "" {
-				newCredentials["project_id"] = oldProjectID
-			}
-		}
-
-		// 如果 project_id 获取失败，更新凭证但不标记为 error
-		if tokenInfo.ProjectIDMissing {
-			updatedAccount, updateErr := h.adminService.UpdateAccount(ctx, account.ID, &service.UpdateAccountInput{
-				Credentials: newCredentials,
-			})
-			if updateErr != nil {
-				return nil, "", fmt.Errorf("failed to update credentials: %w", updateErr)
-			}
-			return updatedAccount, "missing_project_id_temporary", nil
-		}
-
-		// 成功获取到 project_id，如果之前是 missing_project_id 错误则清除
-		if account.Status == service.StatusError && strings.Contains(account.ErrorMessage, "missing_project_id:") {
-			if _, clearErr := h.adminService.ClearAccountError(ctx, account.ID); clearErr != nil {
-				return nil, "", fmt.Errorf("failed to clear account error: %w", clearErr)
-			}
-		}
 	} else {
 		// Use Anthropic/Claude OAuth service to refresh token
 		tokenInfo, err := h.oauthService.RefreshAccountToken(ctx, account)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 
 		// Copy existing credentials to preserve non-token settings (e.g., intercept_warmup_requests)
@@ -1255,7 +1108,7 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 		Credentials: newCredentials,
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 
 	// 刷新成功后，清除 token 缓存，确保下次请求使用新 token
@@ -1268,7 +1121,7 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 	// OpenAI OAuth: 刷新成功后检查并设置 privacy_mode
 	h.adminService.EnsureOpenAIPrivacy(ctx, updatedAccount)
 
-	return updatedAccount, "", nil
+	return updatedAccount, nil
 }
 
 // Refresh handles refreshing account credentials
@@ -1287,17 +1140,9 @@ func (h *AccountHandler) Refresh(c *gin.Context) {
 		return
 	}
 
-	updatedAccount, warning, err := h.refreshSingleAccount(c.Request.Context(), account)
+	updatedAccount, err := h.refreshSingleAccount(c.Request.Context(), account)
 	if err != nil {
 		response.ErrorFrom(c, err)
-		return
-	}
-
-	if warning == "missing_project_id_temporary" {
-		response.Success(c, gin.H{
-			"message": "Token refreshed successfully, but project_id could not be retrieved (will retry automatically)",
-			"warning": "missing_project_id_temporary",
-		})
 		return
 	}
 
@@ -1460,7 +1305,6 @@ func (h *AccountHandler) BatchRefresh(c *gin.Context) {
 	var mu sync.Mutex
 	var successCount, failedCount int
 	var errors []gin.H
-	var warnings []gin.H
 
 	// 将不存在的账号 ID 标记为失败
 	for _, id := range req.AccountIDs {
@@ -1480,7 +1324,7 @@ func (h *AccountHandler) BatchRefresh(c *gin.Context) {
 			continue
 		}
 		g.Go(func() error {
-			_, warning, err := h.refreshSingleAccount(gctx, acc)
+			_, err := h.refreshSingleAccount(gctx, acc)
 			mu.Lock()
 			if err != nil {
 				failedCount++
@@ -1490,12 +1334,6 @@ func (h *AccountHandler) BatchRefresh(c *gin.Context) {
 				})
 			} else {
 				successCount++
-				if warning != "" {
-					warnings = append(warnings, gin.H{
-						"account_id": acc.ID,
-						"warning":    warning,
-					})
-				}
 			}
 			mu.Unlock()
 			return nil
@@ -1508,11 +1346,10 @@ func (h *AccountHandler) BatchRefresh(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{
-		"total":    len(req.AccountIDs),
-		"success":  successCount,
-		"failed":   failedCount,
-		"errors":   errors,
-		"warnings": warnings,
+		"total":   len(req.AccountIDs),
+		"success": successCount,
+		"failed":  failedCount,
+		"errors":  errors,
 	})
 }
 
@@ -1555,23 +1392,20 @@ func (h *AccountHandler) BatchCreate(c *gin.Context) {
 			// base_rpm 输入校验：负值归零，超过 10000 截断
 			sanitizeExtraBaseRPM(item.Extra)
 
-			skipCheck := item.ConfirmMixedChannelRisk != nil && *item.ConfirmMixedChannelRisk
-
 			account, err := h.adminService.CreateAccount(ctx, &service.CreateAccountInput{
-				Name:                  item.Name,
-				Notes:                 item.Notes,
-				Platform:              item.Platform,
-				Type:                  item.Type,
-				Credentials:           item.Credentials,
-				Extra:                 item.Extra,
-				ProxyID:               item.ProxyID,
-				Concurrency:           item.Concurrency,
-				Priority:              item.Priority,
-				RateMultiplier:        item.RateMultiplier,
-				GroupIDs:              item.GroupIDs,
-				ExpiresAt:             item.ExpiresAt,
-				AutoPauseOnExpired:    item.AutoPauseOnExpired,
-				SkipMixedChannelCheck: skipCheck,
+				Name:               item.Name,
+				Notes:              item.Notes,
+				Platform:           item.Platform,
+				Type:               item.Type,
+				Credentials:        item.Credentials,
+				Extra:              item.Extra,
+				ProxyID:            item.ProxyID,
+				Concurrency:        item.Concurrency,
+				Priority:           item.Priority,
+				RateMultiplier:     item.RateMultiplier,
+				GroupIDs:           item.GroupIDs,
+				ExpiresAt:          item.ExpiresAt,
+				AutoPauseOnExpired: item.AutoPauseOnExpired,
 			})
 			if err != nil {
 				failed++
@@ -1705,9 +1539,6 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 	// base_rpm 输入校验：负值归零，超过 10000 截断
 	sanitizeExtraBaseRPM(req.Extra)
 
-	// 确定是否跳过混合渠道检查
-	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
-
 	hasUpdates := req.Name != "" ||
 		req.ProxyID != nil ||
 		req.Concurrency != nil ||
@@ -1726,29 +1557,20 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 	}
 
 	result, err := h.adminService.BulkUpdateAccounts(c.Request.Context(), &service.BulkUpdateAccountsInput{
-		AccountIDs:            req.AccountIDs,
-		Name:                  req.Name,
-		ProxyID:               req.ProxyID,
-		Concurrency:           req.Concurrency,
-		Priority:              req.Priority,
-		RateMultiplier:        req.RateMultiplier,
-		LoadFactor:            req.LoadFactor,
-		Status:                req.Status,
-		Schedulable:           req.Schedulable,
-		GroupIDs:              req.GroupIDs,
-		Credentials:           req.Credentials,
-		Extra:                 req.Extra,
-		SkipMixedChannelCheck: skipCheck,
+		AccountIDs:     req.AccountIDs,
+		Name:           req.Name,
+		ProxyID:        req.ProxyID,
+		Concurrency:    req.Concurrency,
+		Priority:       req.Priority,
+		RateMultiplier: req.RateMultiplier,
+		LoadFactor:     req.LoadFactor,
+		Status:         req.Status,
+		Schedulable:    req.Schedulable,
+		GroupIDs:       req.GroupIDs,
+		Credentials:    req.Credentials,
+		Extra:          req.Extra,
 	})
 	if err != nil {
-		var mixedErr *service.MixedChannelError
-		if errors.As(err, &mixedErr) {
-			c.JSON(409, gin.H{
-				"error":   "mixed_channel_warning",
-				"message": mixedErr.Error(),
-			})
-			return
-		}
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -2225,57 +2047,6 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 		return
 	}
 
-	// Handle Gemini accounts
-	if account.IsGemini() {
-		// For OAuth accounts: return default Gemini models
-		if account.IsOAuth() {
-			response.Success(c, geminicli.DefaultModels)
-			return
-		}
-
-		// For API Key accounts: return models based on model_mapping
-		mapping := account.GetModelMapping()
-		if len(mapping) == 0 {
-			response.Success(c, geminicli.DefaultModels)
-			return
-		}
-
-		var models []geminicli.Model
-		for requestedModel := range mapping {
-			var found bool
-			for _, dm := range geminicli.DefaultModels {
-				if dm.ID == requestedModel {
-					models = append(models, dm)
-					found = true
-					break
-				}
-			}
-			if !found {
-				models = append(models, geminicli.Model{
-					ID:          requestedModel,
-					Type:        "model",
-					DisplayName: requestedModel,
-					CreatedAt:   "",
-				})
-			}
-		}
-		response.Success(c, models)
-		return
-	}
-
-	// Handle Antigravity accounts: return Claude + Gemini models
-	if account.Platform == service.PlatformAntigravity {
-		// 直接复用 antigravity.DefaultModels()，与 /v1/models 端点保持同步
-		response.Success(c, antigravity.DefaultModels())
-		return
-	}
-
-	// Handle Sora accounts
-	if account.Platform == service.PlatformSora {
-		response.Success(c, service.DefaultSoraModels(nil))
-		return
-	}
-
 	// Handle Claude/Anthropic accounts
 	// For OAuth and Setup-Token accounts: return default models
 	if account.IsOAuth() {
@@ -2315,190 +2086,6 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 	}
 
 	response.Success(c, models)
-}
-
-// RefreshTier handles refreshing Google One tier for a single account
-// POST /api/v1/admin/accounts/:id/refresh-tier
-func (h *AccountHandler) RefreshTier(c *gin.Context) {
-	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		response.BadRequest(c, "Invalid account ID")
-		return
-	}
-
-	ctx := c.Request.Context()
-	account, err := h.adminService.GetAccount(ctx, accountID)
-	if err != nil {
-		response.NotFound(c, "Account not found")
-		return
-	}
-	// Gemini is retired: never call Google for it (or any unsupported platform).
-	if platformErr := service.ValidateSupportedPlatform(account.Platform); platformErr != nil {
-		response.ErrorFrom(c, platformErr)
-		return
-	}
-
-	if account.Platform != service.PlatformGemini || account.Type != service.AccountTypeOAuth {
-		response.BadRequest(c, "Only Gemini OAuth accounts support tier refresh")
-		return
-	}
-
-	oauthType, _ := account.Credentials["oauth_type"].(string)
-	if oauthType != "google_one" {
-		response.BadRequest(c, "Only google_one OAuth accounts support tier refresh")
-		return
-	}
-
-	tierID, extra, creds, err := h.geminiOAuthService.RefreshAccountGoogleOneTier(ctx, account)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	_, updateErr := h.adminService.UpdateAccount(ctx, accountID, &service.UpdateAccountInput{
-		Credentials: creds,
-		Extra:       extra,
-	})
-	if updateErr != nil {
-		response.ErrorFrom(c, updateErr)
-		return
-	}
-
-	response.Success(c, gin.H{
-		"tier_id":             tierID,
-		"storage_info":        extra,
-		"drive_storage_limit": extra["drive_storage_limit"],
-		"drive_storage_usage": extra["drive_storage_usage"],
-		"updated_at":          extra["drive_tier_updated_at"],
-	})
-}
-
-// BatchRefreshTierRequest represents batch tier refresh request
-type BatchRefreshTierRequest struct {
-	AccountIDs []int64 `json:"account_ids"`
-}
-
-// BatchRefreshTier handles batch refreshing Google One tier
-// POST /api/v1/admin/accounts/batch-refresh-tier
-func (h *AccountHandler) BatchRefreshTier(c *gin.Context) {
-	var req BatchRefreshTierRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		req = BatchRefreshTierRequest{}
-	}
-
-	ctx := c.Request.Context()
-	accounts := make([]*service.Account, 0)
-
-	if len(req.AccountIDs) == 0 {
-		allAccounts, _, err := h.adminService.ListAccounts(ctx, 1, 10000, "gemini", "oauth", "", "", 0, service.AccountListSort{})
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-		for i := range allAccounts {
-			acc := &allAccounts[i]
-			oauthType, _ := acc.Credentials["oauth_type"].(string)
-			if oauthType == "google_one" {
-				accounts = append(accounts, acc)
-			}
-		}
-	} else {
-		fetched, err := h.adminService.GetAccountsByIDs(ctx, req.AccountIDs)
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-
-		for _, acc := range fetched {
-			if acc == nil {
-				continue
-			}
-			if acc.Platform != service.PlatformGemini || acc.Type != service.AccountTypeOAuth {
-				continue
-			}
-			oauthType, _ := acc.Credentials["oauth_type"].(string)
-			if oauthType != "google_one" {
-				continue
-			}
-			accounts = append(accounts, acc)
-		}
-	}
-
-	const maxConcurrency = 10
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(maxConcurrency)
-
-	var mu sync.Mutex
-	var successCount, failedCount int
-	var errors []gin.H
-
-	// Accounts on a retired/unsupported platform are reported as failed one by
-	// one and never reach the upstream (Google).
-	eligible := accounts[:0:0]
-	for _, acc := range accounts {
-		if platformErr := service.ValidateSupportedPlatform(acc.Platform); platformErr != nil {
-			failedCount++
-			errors = append(errors, gin.H{"account_id": acc.ID, "error": platformErr.Error()})
-			continue
-		}
-		eligible = append(eligible, acc)
-	}
-
-	for _, account := range eligible {
-		acc := account // 闭包捕获
-		g.Go(func() error {
-			_, extra, creds, err := h.geminiOAuthService.RefreshAccountGoogleOneTier(gctx, acc)
-			if err != nil {
-				mu.Lock()
-				failedCount++
-				errors = append(errors, gin.H{
-					"account_id": acc.ID,
-					"error":      err.Error(),
-				})
-				mu.Unlock()
-				return nil
-			}
-
-			_, updateErr := h.adminService.UpdateAccount(gctx, acc.ID, &service.UpdateAccountInput{
-				Credentials: creds,
-				Extra:       extra,
-			})
-
-			mu.Lock()
-			if updateErr != nil {
-				failedCount++
-				errors = append(errors, gin.H{
-					"account_id": acc.ID,
-					"error":      updateErr.Error(),
-				})
-			} else {
-				successCount++
-			}
-			mu.Unlock()
-
-			return nil
-		})
-	}
-
-	if err := g.Wait(); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	results := gin.H{
-		"total":   len(accounts),
-		"success": successCount,
-		"failed":  failedCount,
-		"errors":  errors,
-	}
-
-	response.Success(c, results)
-}
-
-// GetAntigravityDefaultModelMapping 获取 Antigravity 平台的默认模型映射
-// GET /api/v1/admin/accounts/antigravity/default-model-mapping
-func (h *AccountHandler) GetAntigravityDefaultModelMapping(c *gin.Context) {
-	response.Success(c, domain.DefaultAntigravityModelMapping)
 }
 
 // sanitizeExtraBaseRPM 对 extra map 中的 base_rpm 值进行范围校验和归一化。

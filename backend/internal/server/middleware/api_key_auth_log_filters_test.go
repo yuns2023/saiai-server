@@ -33,7 +33,7 @@ func opsAuthFilterTestKey(platform string) *service.APIKey {
 	return &service.APIKey{ID: 100, Key: "test-key", UserID: user.ID, Status: service.StatusActive, User: user, GroupID: &group.ID, Group: group}
 }
 
-func serveOpsAuthFilterRequest(test *testing.T, google bool, apiKey *service.APIKey, repoError error, provideKey bool, query string) (*httptest.ResponseRecorder, opsAuthFilterObservation, int, int) {
+func serveOpsAuthFilterRequest(test *testing.T, apiKey *service.APIKey, repoError error, provideKey bool, query string) (*httptest.ResponseRecorder, opsAuthFilterObservation, int, int) {
 	test.Helper()
 	gin.SetMode(gin.TestMode)
 	lookups := 0
@@ -63,12 +63,7 @@ func serveOpsAuthFilterRequest(test *testing.T, google bool, apiKey *service.API
 		observation.observed = true
 	})
 	path := "/v1/messages"
-	if google {
-		path = "/v1beta/test"
-		router.Use(APIKeyAuthWithSubscriptionGoogle(apiKeyService, nil, cfg))
-	} else {
-		router.Use(apiKeyAuthWithSubscription(apiKeyService, nil, nil, cfg))
-	}
+	router.Use(apiKeyAuthWithSubscription(apiKeyService, nil, nil, cfg))
 	router.GET(path, func(requestContext *gin.Context) {
 		observation.downstreamCalled = true
 		requestContext.Status(http.StatusNoContent)
@@ -76,63 +71,46 @@ func serveOpsAuthFilterRequest(test *testing.T, google bool, apiKey *service.API
 	request := httptest.NewRequest(http.MethodGet, path+query, nil)
 	request.Header.Set("ops_local_auth_reject_reason", service.OpsLocalAuthUserInactive)
 	if provideKey {
-		if google {
-			request.Header.Set("x-goog-api-key", "test-key")
-		} else {
-			request.Header.Set("x-api-key", "test-key")
-		}
+		request.Header.Set("x-api-key", "test-key")
 	}
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	return recorder, observation, lookups, touches
 }
 
-func requireOpsAuthFilterEnvelope(test *testing.T, recorder *httptest.ResponseRecorder, google bool, status int, nativeCode, googleMessage string) {
+func requireOpsAuthFilterEnvelope(test *testing.T, recorder *httptest.ResponseRecorder, status int, nativeCode string) {
 	test.Helper()
 	require.Equal(test, status, recorder.Code)
 	require.NotContains(test, recorder.Body.String(), "gateway_auth_")
 	require.NotContains(test, recorder.Body.String(), "ops_local_auth_reject_reason")
-	if google {
-		var envelope googleErrorResponse
-		require.NoError(test, json.Unmarshal(recorder.Body.Bytes(), &envelope))
-		require.Equal(test, status, envelope.Error.Code)
-		require.Equal(test, googleMessage, envelope.Error.Message)
-		if status == http.StatusUnauthorized {
-			require.Equal(test, "UNAUTHENTICATED", envelope.Error.Status)
-		}
-	} else {
-		var envelope ErrorResponse
-		require.NoError(test, json.Unmarshal(recorder.Body.Bytes(), &envelope))
-		require.Equal(test, nativeCode, envelope.Code)
-		require.NotEmpty(test, envelope.Message)
-	}
+	var envelope ErrorResponse
+	require.NoError(test, json.Unmarshal(recorder.Body.Bytes(), &envelope))
+	require.Equal(test, nativeCode, envelope.Code)
+	require.NotEmpty(test, envelope.Message)
 }
 
 func TestAPIKeyAuthLogFilters_MarksOnlyKnownLocalRejections(test *testing.T) {
 	for _, transport := range []struct {
 		name     string
-		google   bool
 		platform string
 	}{
 		{name: "native", platform: service.PlatformAnthropic},
-		{name: "google", google: true, platform: service.PlatformGemini},
 	} {
 		test.Run(transport.name, func(test *testing.T) {
 			for _, scenario := range []struct {
-				name          string
-				provideKey    bool
-				repoError     error
-				inactiveUser  bool
-				keyStatus     string
-				reason        string
-				nativeCode    string
-				googleMessage string
+				name         string
+				provideKey   bool
+				repoError    error
+				inactiveUser bool
+				keyStatus    string
+				reason       string
+				nativeCode   string
 			}{
-				{name: "missing key", reason: service.OpsLocalAuthAPIKeyRequired, nativeCode: "API_KEY_REQUIRED", googleMessage: "API key is required"},
-				{name: "invalid key", provideKey: true, repoError: service.ErrAPIKeyNotFound, reason: service.OpsLocalAuthInvalidAPIKey, nativeCode: "INVALID_API_KEY", googleMessage: "Invalid API key"},
-				{name: "inactive key", provideKey: true, keyStatus: "inactive", reason: service.OpsLocalAuthAPIKeyDisabled, nativeCode: "API_KEY_DISABLED", googleMessage: "API key is disabled"},
-				{name: "disabled key", provideKey: true, keyStatus: service.StatusAPIKeyDisabled, reason: service.OpsLocalAuthAPIKeyDisabled, nativeCode: "API_KEY_DISABLED", googleMessage: "API key is disabled"},
-				{name: "disabled user", provideKey: true, inactiveUser: true, reason: service.OpsLocalAuthUserInactive, nativeCode: "USER_INACTIVE", googleMessage: "User account is not active"},
+				{name: "missing key", reason: service.OpsLocalAuthAPIKeyRequired, nativeCode: "API_KEY_REQUIRED"},
+				{name: "invalid key", provideKey: true, repoError: service.ErrAPIKeyNotFound, reason: service.OpsLocalAuthInvalidAPIKey, nativeCode: "INVALID_API_KEY"},
+				{name: "inactive key", provideKey: true, keyStatus: "inactive", reason: service.OpsLocalAuthAPIKeyDisabled, nativeCode: "API_KEY_DISABLED"},
+				{name: "disabled key", provideKey: true, keyStatus: service.StatusAPIKeyDisabled, reason: service.OpsLocalAuthAPIKeyDisabled, nativeCode: "API_KEY_DISABLED"},
+				{name: "disabled user", provideKey: true, inactiveUser: true, reason: service.OpsLocalAuthUserInactive, nativeCode: "USER_INACTIVE"},
 			} {
 				test.Run(scenario.name, func(test *testing.T) {
 					apiKey := opsAuthFilterTestKey(transport.platform)
@@ -142,8 +120,8 @@ func TestAPIKeyAuthLogFilters_MarksOnlyKnownLocalRejections(test *testing.T) {
 					if scenario.inactiveUser {
 						apiKey.User.Status = service.StatusDisabled
 					}
-					recorder, observation, lookups, touches := serveOpsAuthFilterRequest(test, transport.google, apiKey, scenario.repoError, scenario.provideKey, "")
-					requireOpsAuthFilterEnvelope(test, recorder, transport.google, http.StatusUnauthorized, scenario.nativeCode, scenario.googleMessage)
+					recorder, observation, lookups, touches := serveOpsAuthFilterRequest(test, apiKey, scenario.repoError, scenario.provideKey, "")
+					requireOpsAuthFilterEnvelope(test, recorder, http.StatusUnauthorized, scenario.nativeCode)
 					require.True(test, observation.observed)
 					require.True(test, observation.aborted)
 					require.False(test, observation.downstreamCalled)
@@ -174,36 +152,31 @@ func TestAPIKeyAuthLogFilters_MarksOnlyKnownLocalRejections(test *testing.T) {
 }
 
 func TestAPIKeyAuthLogFilters_UnknownFailuresIgnoreSpoofedHeader(test *testing.T) {
-	for _, google := range []bool{false, true} {
+	{
 		for _, scenario := range []struct {
-			name          string
-			mutate        func(*service.APIKey)
-			repoError     error
-			query         string
-			status        int
-			nativeCode    string
-			googleMessage string
+			name       string
+			mutate     func(*service.APIKey)
+			repoError  error
+			query      string
+			status     int
+			nativeCode string
 		}{
-			{name: "repository failure", repoError: errors.New("mock database failure"), status: 500, nativeCode: "INTERNAL_ERROR", googleMessage: "Failed to validate API key"},
-			{name: "disabled key with mismatched identity", mutate: func(apiKey *service.APIKey) { apiKey.Status = "inactive"; apiKey.User.ID = 999 }, status: 401, nativeCode: "API_KEY_DISABLED", googleMessage: "API key is disabled"},
-			{name: "unknown key status", mutate: func(apiKey *service.APIKey) { apiKey.Status = "unknown" }, status: 401, nativeCode: "API_KEY_DISABLED", googleMessage: "API key is disabled"},
-			{name: "unknown user status", mutate: func(apiKey *service.APIKey) { apiKey.User.Status = "unknown" }, status: 401, nativeCode: "USER_INACTIVE", googleMessage: "User account is not active"},
-			{name: "mismatched user identity", mutate: func(apiKey *service.APIKey) { apiKey.User.Status = service.StatusDisabled; apiKey.User.ID = 999 }, status: 401, nativeCode: "USER_INACTIVE", googleMessage: "User account is not active"},
-			{name: "inactive group", mutate: func(apiKey *service.APIKey) { apiKey.Group.Status = service.StatusDisabled }, status: 403, nativeCode: "GROUP_INACTIVE", googleMessage: "API key group is not active"},
-			{name: "billing failure", mutate: func(apiKey *service.APIKey) { apiKey.User.Balance = 0 }, status: 403, nativeCode: "INSUFFICIENT_BALANCE", googleMessage: "Insufficient account balance"},
-			{name: "deprecated query key", query: "?api_key=legacy", status: 400, nativeCode: "api_key_in_query_deprecated", googleMessage: "Query parameter api_key is deprecated. Use Authorization header or key instead."},
+			{name: "repository failure", repoError: errors.New("mock database failure"), status: 500, nativeCode: "INTERNAL_ERROR"},
+			{name: "disabled key with mismatched identity", mutate: func(apiKey *service.APIKey) { apiKey.Status = "inactive"; apiKey.User.ID = 999 }, status: 401, nativeCode: "API_KEY_DISABLED"},
+			{name: "unknown key status", mutate: func(apiKey *service.APIKey) { apiKey.Status = "unknown" }, status: 401, nativeCode: "API_KEY_DISABLED"},
+			{name: "unknown user status", mutate: func(apiKey *service.APIKey) { apiKey.User.Status = "unknown" }, status: 401, nativeCode: "USER_INACTIVE"},
+			{name: "mismatched user identity", mutate: func(apiKey *service.APIKey) { apiKey.User.Status = service.StatusDisabled; apiKey.User.ID = 999 }, status: 401, nativeCode: "USER_INACTIVE"},
+			{name: "inactive group", mutate: func(apiKey *service.APIKey) { apiKey.Group.Status = service.StatusDisabled }, status: 403, nativeCode: "GROUP_INACTIVE"},
+			{name: "billing failure", mutate: func(apiKey *service.APIKey) { apiKey.User.Balance = 0 }, status: 403, nativeCode: "INSUFFICIENT_BALANCE"},
+			{name: "deprecated query key", query: "?api_key=legacy", status: 400, nativeCode: "api_key_in_query_deprecated"},
 		} {
-			transport := "native"
-			if google {
-				transport = "google"
-			}
-			test.Run(transport+"/"+scenario.name, func(test *testing.T) {
-				apiKey := opsAuthFilterTestKey(service.PlatformGemini)
+			test.Run("native/"+scenario.name, func(test *testing.T) {
+				apiKey := opsAuthFilterTestKey(service.PlatformAnthropic)
 				if scenario.mutate != nil {
 					scenario.mutate(apiKey)
 				}
-				recorder, observation, _, touches := serveOpsAuthFilterRequest(test, google, apiKey, scenario.repoError, true, scenario.query)
-				requireOpsAuthFilterEnvelope(test, recorder, google, scenario.status, scenario.nativeCode, scenario.googleMessage)
+				recorder, observation, _, touches := serveOpsAuthFilterRequest(test, apiKey, scenario.repoError, true, scenario.query)
+				requireOpsAuthFilterEnvelope(test, recorder, scenario.status, scenario.nativeCode)
 				require.True(test, observation.observed)
 				require.True(test, observation.aborted)
 				require.False(test, observation.downstreamCalled)
@@ -215,56 +188,33 @@ func TestAPIKeyAuthLogFilters_UnknownFailuresIgnoreSpoofedHeader(test *testing.T
 }
 
 func TestAPIKeyAuthLogFilters_MissingUserDoesNotMarkInvalidKey(test *testing.T) {
-	for _, google := range []bool{false, true} {
-		transport := "native"
-		if google {
-			transport = "google"
-		}
-		test.Run(transport, func(test *testing.T) {
-			apiKey := opsAuthFilterTestKey(service.PlatformGemini)
+	{
+		test.Run("native", func(test *testing.T) {
+			apiKey := opsAuthFilterTestKey(service.PlatformAnthropic)
 			apiKey.User = nil
-			recorder, observation, _, touches := serveOpsAuthFilterRequest(test, google, apiKey, nil, true, "")
+			recorder, observation, _, touches := serveOpsAuthFilterRequest(test, apiKey, nil, true, "")
 			require.Equal(test, http.StatusUnauthorized, recorder.Code)
 			require.True(test, observation.observed)
 			require.True(test, observation.aborted)
 			require.False(test, observation.downstreamCalled)
 			require.Empty(test, observation.reason)
 			require.Zero(test, touches)
-			requireOpsAuthFilterEnvelope(test, recorder, google, http.StatusUnauthorized, "INVALID_API_KEY", "Invalid API key")
+			requireOpsAuthFilterEnvelope(test, recorder, http.StatusUnauthorized, "INVALID_API_KEY")
 		})
 	}
 }
 
 func TestAPIKeyAuthLogFilters_SuccessDoesNotTrustInboundMarker(test *testing.T) {
-	for _, google := range []bool{false, true} {
-		transport := "native"
-		if google {
-			transport = "google"
-		}
-		test.Run(transport, func(test *testing.T) {
-			apiKey := opsAuthFilterTestKey(service.PlatformGemini)
-			recorder, observation, _, touches := serveOpsAuthFilterRequest(test, google, apiKey, nil, true, "")
+	{
+		test.Run("native", func(test *testing.T) {
+			apiKey := opsAuthFilterTestKey(service.PlatformAnthropic)
+			recorder, observation, _, touches := serveOpsAuthFilterRequest(test, apiKey, nil, true, "")
 			require.Equal(test, http.StatusNoContent, recorder.Code)
 			require.True(test, observation.observed)
 			require.True(test, observation.downstreamCalled)
 			require.False(test, observation.aborted)
 			require.Empty(test, observation.reason)
 			require.Equal(test, 1, touches)
-		})
-	}
-}
-
-func TestAPIKeyAuthLogFilters_GoogleOtherInactiveStatesRemainUnmarked(test *testing.T) {
-	for _, status := range []string{service.StatusAPIKeyExpired, service.StatusAPIKeyQuotaExhausted, "unknown"} {
-		test.Run(status, func(test *testing.T) {
-			apiKey := opsAuthFilterTestKey(service.PlatformGemini)
-			apiKey.Status = status
-			recorder, observation, _, touches := serveOpsAuthFilterRequest(test, true, apiKey, nil, true, "")
-			requireOpsAuthFilterEnvelope(test, recorder, true, 401, "", "API key is disabled")
-			require.Empty(test, observation.reason)
-			require.Nil(test, observation.apiKey)
-			require.False(test, observation.downstreamCalled)
-			require.Zero(test, touches)
 		})
 	}
 }

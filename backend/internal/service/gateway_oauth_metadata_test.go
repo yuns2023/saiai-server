@@ -2446,9 +2446,6 @@ func (s *accountRepoStubForOAuthMode) ExistsByID(context.Context, int64) (bool, 
 func (s *accountRepoStubForOAuthMode) GetByCRSAccountID(context.Context, string) (*Account, error) {
 	return nil, nil
 }
-func (s *accountRepoStubForOAuthMode) FindByExtraField(context.Context, string, any) ([]Account, error) {
-	return nil, nil
-}
 func (s *accountRepoStubForOAuthMode) ListCRSAccountIDs(context.Context) (map[string]int64, error) {
 	return nil, nil
 }
@@ -2524,9 +2521,6 @@ func (s *accountRepoStubForOAuthMode) ClearTempUnschedulable(context.Context, in
 	return nil
 }
 func (s *accountRepoStubForOAuthMode) ClearRateLimit(context.Context, int64) error { return nil }
-func (s *accountRepoStubForOAuthMode) ClearAntigravityQuotaScopes(context.Context, int64) error {
-	return nil
-}
 func (s *accountRepoStubForOAuthMode) ClearModelRateLimits(context.Context, int64) error {
 	return nil
 }

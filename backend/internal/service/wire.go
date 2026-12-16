@@ -88,8 +88,6 @@ func ProvideTokenRefreshService(
 	accountRepo AccountRepository,
 	oauthService *OAuthService,
 	openaiOAuthService *OpenAIOAuthService,
-	geminiOAuthService *GeminiOAuthService,
-	antigravityOAuthService *AntigravityOAuthService,
 	cacheInvalidator TokenCacheInvalidator,
 	schedulerCache SchedulerCache,
 	cfg *config.Config,
@@ -98,7 +96,7 @@ func ProvideTokenRefreshService(
 	proxyRepo ProxyRepository,
 	refreshAPI *OAuthRefreshAPI,
 ) *TokenRefreshService {
-	svc := NewTokenRefreshService(accountRepo, oauthService, openaiOAuthService, geminiOAuthService, antigravityOAuthService, cacheInvalidator, schedulerCache, cfg, tempUnschedCache)
+	svc := NewTokenRefreshService(accountRepo, oauthService, openaiOAuthService, cacheInvalidator, schedulerCache, cfg, tempUnschedCache)
 	// 注入 OpenAI privacy opt-out 依赖
 	svc.SetPrivacyDeps(privacyClientFactory, proxyRepo)
 	// 注入统一 OAuth 刷新 API（消除 TokenRefreshService 与 TokenProvider 之间的竞争条件）
@@ -134,20 +132,6 @@ func ProvideOpenAITokenProvider(
 	executor := NewOpenAITokenRefresher(openaiOAuthService)
 	p.SetRefreshAPI(refreshAPI, executor)
 	p.SetRefreshPolicy(OpenAIProviderRefreshPolicy())
-	return p
-}
-
-// ProvideGeminiTokenProvider creates GeminiTokenProvider with OAuthRefreshAPI injection
-func ProvideGeminiTokenProvider(
-	accountRepo AccountRepository,
-	tokenCache OAuthTokenCache,
-	geminiOAuthService *GeminiOAuthService,
-	refreshAPI *OAuthRefreshAPI,
-) *GeminiTokenProvider {
-	p := NewGeminiTokenProvider(accountRepo, tokenCache, geminiOAuthService)
-	executor := NewGeminiTokenRefresher(geminiOAuthService)
-	p.SetRefreshAPI(refreshAPI, executor)
-	p.SetRefreshPolicy(GeminiProviderRefreshPolicy())
 	return p
 }
 
@@ -292,25 +276,16 @@ func ProvideCarpoolMaintenanceService(accountRepo AccountRepository, cache Ident
 	return svc
 }
 
-// Retired Antigravity dependencies remain typed for compatibility with
-// constructors used by tests, but the production graph receives nil sentinels
-// and never starts provider workers or clients.
-func ProvideRetiredAntigravityOAuthService() *AntigravityOAuthService     { return nil }
-func ProvideRetiredAntigravityGatewayService() *AntigravityGatewayService { return nil }
-func ProvideRetiredAntigravityQuotaFetcher() *AntigravityQuotaFetcher     { return nil }
-
 // ProvideRateLimitService creates RateLimitService with optional dependencies.
 func ProvideRateLimitService(
 	accountRepo AccountRepository,
-	usageRepo UsageLogRepository,
 	cfg *config.Config,
-	geminiQuotaService *GeminiQuotaService,
 	tempUnschedCache TempUnschedCache,
 	timeoutCounterCache TimeoutCounterCache,
 	settingService *SettingService,
 	tokenCacheInvalidator TokenCacheInvalidator,
 ) *RateLimitService {
-	svc := NewRateLimitService(accountRepo, usageRepo, cfg, geminiQuotaService, tempUnschedCache)
+	svc := NewRateLimitService(accountRepo, cfg, tempUnschedCache)
 	svc.SetTimeoutCounterCache(timeoutCounterCache)
 	svc.SetSettingService(settingService)
 	svc.SetTokenCacheInvalidator(tokenCacheInvalidator)
@@ -401,15 +376,13 @@ func ProvideAccountUsageService(
 	accountRepo AccountRepository,
 	usageLogRepo UsageLogRepository,
 	usageFetcher ClaudeUsageFetcher,
-	geminiQuotaService *GeminiQuotaService,
-	antigravityQuotaFetcher *AntigravityQuotaFetcher,
 	cache *UsageCache,
 	identityCache IdentityCache,
 	rateLimits *RateLimitService,
 	cfg *config.Config,
 	httpUpstream HTTPUpstream,
 ) *AccountUsageService {
-	svc := NewAccountUsageService(accountRepo, usageLogRepo, usageFetcher, geminiQuotaService, antigravityQuotaFetcher, cache, identityCache)
+	svc := NewAccountUsageService(accountRepo, usageLogRepo, usageFetcher, cache, identityCache)
 	svc.SetRateLimitService(rateLimits)
 	svc.SetCodexTransport(cfg, httpUpstream)
 	return svc
@@ -433,13 +406,11 @@ func ProvideOpenAIQuotaResetService(
 // ProvideAccountTestService creates AccountTestService with the Codex usage write fence.
 func ProvideAccountTestService(
 	accountRepo AccountRepository,
-	geminiTokenProvider *GeminiTokenProvider,
-	antigravityGatewayService *AntigravityGatewayService,
 	httpUpstream HTTPUpstream,
 	cfg *config.Config,
 	rateLimits *RateLimitService,
 ) *AccountTestService {
-	svc := NewAccountTestService(accountRepo, geminiTokenProvider, antigravityGatewayService, httpUpstream, cfg)
+	svc := NewAccountTestService(accountRepo, httpUpstream, cfg)
 	svc.SetRateLimitService(rateLimits)
 	return svc
 }
@@ -681,16 +652,9 @@ var ProviderSet = wire.NewSet(
 	NewOpenAIGatewayService,
 	NewOAuthService,
 	NewOpenAIOAuthService,
-	NewGeminiOAuthService,
-	NewGeminiQuotaService,
-	ProvideRetiredAntigravityOAuthService,
-	ProvideRetiredAntigravityGatewayService,
-	ProvideRetiredAntigravityQuotaFetcher,
 	NewCompositeTokenCacheInvalidator,
 	wire.Bind(new(TokenCacheInvalidator), new(*CompositeTokenCacheInvalidator)),
 	NewOAuthRefreshAPI,
-	ProvideGeminiTokenProvider,
-	NewGeminiMessagesCompatService,
 	ProvideOpenAITokenProvider,
 	ProvideClaudeTokenProvider,
 	ProvideRateLimitService,

@@ -86,7 +86,7 @@ func TestBillingErrorResponseMarksKeyLimitOnly(t *testing.T) {
 func TestOpsLoggerUsesUserLimitMarker(t *testing.T) {
 	for _, marked := range []bool{true, false} {
 		prepareOpsLogFilterTestQueue(t)
-		ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 		r := gin.New()
 		r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
 			if marked {

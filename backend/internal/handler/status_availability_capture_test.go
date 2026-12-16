@@ -59,7 +59,7 @@ func TestMessagesOpsErrorCarriesDeviceHash(t *testing.T) {
 	h.lab.accounts[0].RateLimitResetAt = &resetAt
 
 	prepareOpsLogFilterTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	apiKey := h.key(entrypointGroupA)
 	r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
@@ -88,7 +88,7 @@ func serveOpsMarked(t *testing.T, handle func(*gin.Context)) *service.OpsInsertE
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	prepareOpsLogFilterTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), handle)
 	w := httptest.NewRecorder()
@@ -284,7 +284,7 @@ func TestConcurrencyErrorAfterClientCancel(t *testing.T) {
 				repo := &opsLogFilterSettingsStub{values: map[string]string{
 					service.SettingKeyOpsAdvancedSettings: `{"ignore_context_canceled":false}`,
 				}}
-				ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+				ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil)
 				r := gin.New()
 				r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
 					handler.handle(c, tc.err, tc.slot)
@@ -325,7 +325,7 @@ func TestConcurrencyErrorClientGoneButOtherCause(t *testing.T) {
 			repo := &opsLogFilterSettingsStub{values: map[string]string{
 				service.SettingKeyOpsAdvancedSettings: `{"ignore_context_canceled":true}`,
 			}}
-			ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil)
 			r := gin.New()
 			r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
 				claude.handleConcurrencyError(c, tc.err, tc.slot, false)
@@ -353,7 +353,7 @@ func TestConcurrencyClientCancelAfterUpstreamFailureKept(t *testing.T) {
 				repo := &opsLogFilterSettingsStub{values: map[string]string{
 					service.SettingKeyOpsAdvancedSettings: fmt.Sprintf(`{"ignore_context_canceled":%v}`, ignore),
 				}}
-				ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+				ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil)
 				r := gin.New()
 				r.POST("/v1/responses", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
 					c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{{Platform: "openai", AccountID: 7, UpstreamStatusCode: 503, Kind: "failover", Message: message}})
@@ -385,7 +385,7 @@ func TestConcurrencyErrorAfterClientCancelSkipped(t *testing.T) {
 	repo := &opsLogFilterSettingsStub{values: map[string]string{
 		service.SettingKeyOpsAdvancedSettings: `{"ignore_context_canceled":true}`,
 	}}
-	ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil)
 	h := &OpenAIGatewayHandler{}
 	r := gin.New()
 	r.POST("/v1/responses", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {

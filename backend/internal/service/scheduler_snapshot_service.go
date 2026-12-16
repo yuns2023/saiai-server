@@ -101,7 +101,13 @@ func (s *SchedulerSnapshotService) Stop() {
 }
 
 func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
-	useMixed := (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform
+	useMixed := platform == PlatformAnthropic && !hasForcePlatform
+	// A retired or unknown platform has no bucket: an old Redis bucket of a
+	// retired platform (written before the platform was removed, or by an
+	// older replica) is never read.
+	if err := ValidateSupportedPlatform(platform); err != nil {
+		return nil, useMixed, err
+	}
 	mode := s.resolveMode(platform, hasForcePlatform)
 	bucket := s.bucketFor(groupID, platform, mode)
 
@@ -110,12 +116,21 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 		if err != nil {
 			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cache read failed: bucket=%s err=%v", bucket.String(), err)
 		} else if hit {
-			accounts := derefAccounts(cached)
-			if s.isRunModeSimple() {
-				// A stale global bucket may still hold self-onboarded accounts.
-				accounts = withoutSelfOnboarded(accounts)
+			// A bucket written by an older replica may still hold accounts
+			// of a retired platform (e.g. mixed-scheduled antigravity
+			// accounts in an Anthropic bucket): they are dropped. A bucket
+			// that held only such accounts is treated as a miss, so the
+			// database fallback below rebuilds it instead of reporting
+			// "no accounts".
+			accounts, dropped := derefSupportedAccounts(cached)
+			if dropped == 0 || len(accounts) > 0 {
+				if s.isRunModeSimple() {
+					// A stale global bucket may still hold self-onboarded accounts.
+					accounts = withoutSelfOnboarded(accounts)
+				}
+				return accounts, useMixed, nil
 			}
-			return accounts, useMixed, nil
+			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cached bucket held only retired-platform accounts, treating as miss: bucket=%s dropped=%d", bucket.String(), dropped)
 		}
 	}
 
@@ -149,7 +164,7 @@ func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int
 		if err != nil {
 			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] account cache read failed: id=%d err=%v", accountID, err)
 		} else if account != nil {
-			return account, nil
+			return refuseUnsupportedPlatformAccount(account)
 		}
 	}
 
@@ -158,7 +173,21 @@ func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int
 	}
 	fallbackCtx, cancel := s.withFallbackTimeout(ctx)
 	defer cancel()
-	return s.accountRepo.GetByID(fallbackCtx, accountID)
+	account, err := s.accountRepo.GetByID(fallbackCtx, accountID)
+	if err != nil || account == nil {
+		return account, err
+	}
+	return refuseUnsupportedPlatformAccount(account)
+}
+
+// refuseUnsupportedPlatformAccount refuses an account (cached or read from
+// the database, e.g. a sticky session binding) whose platform is retired or
+// unknown, so it is never scheduled.
+func refuseUnsupportedPlatformAccount(account *Account) (*Account, error) {
+	if err := ValidateSupportedPlatform(account.Platform); err != nil {
+		return nil, err
+	}
+	return account, nil
 }
 
 // UpdateAccountInCache 立即更新 Redis 中单个账号的数据（用于模型限流后立即生效）
@@ -533,7 +562,7 @@ func (s *SchedulerSnapshotService) rebuildByGroupIDs(ctx context.Context, groupI
 	if len(groupIDs) == 0 {
 		return nil
 	}
-	platforms := []string{PlatformAnthropic, PlatformGemini, PlatformOpenAI}
+	platforms := []string{PlatformAnthropic, PlatformOpenAI}
 	var firstErr error
 	for _, platform := range platforms {
 		if err := s.rebuildBucketsForPlatform(ctx, platform, groupIDs, reason); err != nil && firstErr == nil {
@@ -544,7 +573,7 @@ func (s *SchedulerSnapshotService) rebuildByGroupIDs(ctx context.Context, groupI
 }
 
 func (s *SchedulerSnapshotService) rebuildBucketsForPlatform(ctx context.Context, platform string, groupIDs []int64, reason string) error {
-	if platform == "" {
+	if !IsSupportedPlatform(platform) {
 		return nil
 	}
 	var firstErr error
@@ -555,7 +584,7 @@ func (s *SchedulerSnapshotService) rebuildBucketsForPlatform(ctx context.Context
 		if err := s.rebuildBucket(ctx, SchedulerBucket{GroupID: gid, Platform: platform, Mode: SchedulerModeForced}, reason); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		if platform == PlatformAnthropic || platform == PlatformGemini {
+		if platform == PlatformAnthropic {
 			if err := s.rebuildBucket(ctx, SchedulerBucket{GroupID: gid, Platform: platform, Mode: SchedulerModeMixed}, reason); err != nil && firstErr == nil {
 				firstErr = err
 			}
@@ -577,6 +606,13 @@ func (s *SchedulerSnapshotService) rebuildBuckets(ctx context.Context, buckets [
 func (s *SchedulerSnapshotService) rebuildBucket(ctx context.Context, bucket SchedulerBucket, reason string) error {
 	if s.cache == nil {
 		return ErrSchedulerCacheNotReady
+	}
+	if !IsSupportedPlatform(bucket.Platform) {
+		// A bucket of a retired platform may still be registered in Redis
+		// (sched:buckets, written before the platform was removed). It is
+		// never read again, so it is not rebuilt either.
+		s.clearBucketPending(bucket)
+		return nil
 	}
 	ok, err := s.cache.TryLockBucket(ctx, bucket, 30*time.Second)
 	if err != nil {
@@ -776,7 +812,7 @@ func (s *SchedulerSnapshotService) resolveMode(platform string, hasForcePlatform
 	if hasForcePlatform {
 		return SchedulerModeForced
 	}
-	if platform == PlatformAnthropic || platform == PlatformGemini {
+	if platform == PlatformAnthropic {
 		return SchedulerModeMixed
 	}
 	return SchedulerModeSingle
@@ -837,11 +873,11 @@ func (s *SchedulerSnapshotService) fullRebuildInterval() time.Duration {
 
 func (s *SchedulerSnapshotService) defaultBuckets(ctx context.Context) ([]SchedulerBucket, error) {
 	buckets := make([]SchedulerBucket, 0)
-	platforms := []string{PlatformAnthropic, PlatformGemini, PlatformOpenAI}
+	platforms := []string{PlatformAnthropic, PlatformOpenAI}
 	for _, platform := range platforms {
 		buckets = append(buckets, SchedulerBucket{GroupID: 0, Platform: platform, Mode: SchedulerModeSingle})
 		buckets = append(buckets, SchedulerBucket{GroupID: 0, Platform: platform, Mode: SchedulerModeForced})
-		if platform == PlatformAnthropic || platform == PlatformGemini {
+		if platform == PlatformAnthropic {
 			buckets = append(buckets, SchedulerBucket{GroupID: 0, Platform: platform, Mode: SchedulerModeMixed})
 		}
 	}
@@ -855,12 +891,13 @@ func (s *SchedulerSnapshotService) defaultBuckets(ctx context.Context) ([]Schedu
 		return dedupeBuckets(buckets), nil
 	}
 	for _, group := range groups {
-		if group.Platform == "" {
+		if !IsSupportedPlatform(group.Platform) {
+			// Retired-platform groups get no buckets.
 			continue
 		}
 		buckets = append(buckets, SchedulerBucket{GroupID: group.ID, Platform: group.Platform, Mode: SchedulerModeSingle})
 		buckets = append(buckets, SchedulerBucket{GroupID: group.ID, Platform: group.Platform, Mode: SchedulerModeForced})
-		if group.Platform == PlatformAnthropic || group.Platform == PlatformGemini {
+		if group.Platform == PlatformAnthropic {
 			buckets = append(buckets, SchedulerBucket{GroupID: group.ID, Platform: group.Platform, Mode: SchedulerModeMixed})
 		}
 	}
@@ -881,18 +918,25 @@ func dedupeBuckets(in []SchedulerBucket) []SchedulerBucket {
 	return out
 }
 
-func derefAccounts(accounts []*Account) []Account {
+// derefSupportedAccounts copies the cached accounts in one pass, dropping nil
+// entries and accounts of a retired or unknown platform; dropped counts the
+// latter.
+func derefSupportedAccounts(accounts []*Account) (out []Account, dropped int) {
 	if len(accounts) == 0 {
-		return []Account{}
+		return []Account{}, 0
 	}
-	out := make([]Account, 0, len(accounts))
+	out = make([]Account, 0, len(accounts))
 	for _, account := range accounts {
 		if account == nil {
 			continue
 		}
+		if !IsSupportedPlatform(account.Platform) {
+			dropped++
+			continue
+		}
 		out = append(out, *account)
 	}
-	return out
+	return out, dropped
 }
 
 func parseInt64Slice(value any) []int64 {

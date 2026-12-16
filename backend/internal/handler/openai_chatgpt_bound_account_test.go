@@ -342,7 +342,7 @@ func TestChatGPTBoundRetryAfterBounds(t *testing.T) {
 
 func TestOpsErrorLoggerRecordsBoundAccountReason(t *testing.T) {
 	queue := opsFailureTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	f := newChatGPTBoundFixture(t)
 	reset := time.Now().Add(time.Hour)
 	f.setOwner(func(a *service.Account) { a.RateLimitResetAt = &reset })

@@ -54,10 +54,6 @@ func (s *accountRepoStub) GetByCRSAccountID(ctx context.Context, crsAccountID st
 	panic("unexpected GetByCRSAccountID call")
 }
 
-func (s *accountRepoStub) FindByExtraField(ctx context.Context, key string, value any) ([]Account, error) {
-	panic("unexpected FindByExtraField call")
-}
-
 func (s *accountRepoStub) ListCRSAccountIDs(ctx context.Context) (map[string]int64, error) {
 	panic("unexpected ListCRSAccountIDs call")
 }
@@ -177,10 +173,6 @@ func (s *accountRepoStub) ClearTempUnschedulable(ctx context.Context, id int64) 
 
 func (s *accountRepoStub) ClearRateLimit(ctx context.Context, id int64) error {
 	panic("unexpected ClearRateLimit call")
-}
-
-func (s *accountRepoStub) ClearAntigravityQuotaScopes(ctx context.Context, id int64) error {
-	panic("unexpected ClearAntigravityQuotaScopes call")
 }
 
 func (s *accountRepoStub) ClearModelRateLimits(ctx context.Context, id int64) error {

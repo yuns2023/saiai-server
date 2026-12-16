@@ -47,7 +47,7 @@ func TestTokenRefreshService_PublishesCommittedAccountNotStaleObject(t *testing.
 	repo.accountsByID = map[int64]*Account{5: {ID: 5, Platform: PlatformGemini, Type: AccountTypeOAuth, Status: StatusActive,
 		RateLimitResetAt: &resetAt, TempUnschedulableUntil: &cooldown, Credentials: map[string]any{"access_token": "new-token"}}}
 	cache := &recordingSchedulerCache{}
-	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, cache,
+	svc := NewTokenRefreshService(repo, nil, nil, nil, cache,
 		&config.Config{TokenRefresh: config.TokenRefreshConfig{MaxRetries: 1}}, nil)
 
 	// The refresh starts on an account in its 401 cooldown.
@@ -73,7 +73,7 @@ func TestTokenRefreshService_KeepsCooldownSetDuringRefresh(t *testing.T) {
 	repo.accountsByID = map[int64]*Account{5: {ID: 5, Platform: PlatformGemini, Type: AccountTypeOAuth, Status: StatusActive,
 		TempUnschedulableUntil: &cooldown, Credentials: map[string]any{"access_token": "new-token"}}}
 	cache := &recordingSchedulerCache{}
-	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, cache,
+	svc := NewTokenRefreshService(repo, nil, nil, nil, cache,
 		&config.Config{TokenRefresh: config.TokenRefreshConfig{MaxRetries: 1}}, nil)
 
 	started := &Account{ID: 5, Platform: PlatformGemini, Type: AccountTypeOAuth, Status: StatusActive}
@@ -85,21 +85,10 @@ func TestTokenRefreshService_KeepsCooldownSetDuringRefresh(t *testing.T) {
 	require.NotNil(t, cache.published[0].TempUnschedulableUntil)
 }
 
-func TestAdoptStoredCredentials_UsesWinningValue(t *testing.T) {
-	repo := &tokenRefreshAccountRepo{}
-	repo.accountsByID = map[int64]*Account{8: {ID: 8, Credentials: map[string]any{"project_id": "admin-set"}}}
-	account := &Account{ID: 8, Credentials: map[string]any{"project_id": "", "tier_id": "detected-tier"}}
-
-	adoptStoredCredentials(context.Background(), repo, account, "project_id", "tier_id")
-	require.Equal(t, "admin-set", account.Credentials["project_id"])
-	_, hasTier := account.Credentials["tier_id"]
-	require.False(t, hasTier, "a key absent in storage is not kept from the rejected detection")
-}
-
 func TestTokenRefreshService_SkipsPublishWhenRereadFails(t *testing.T) {
 	repo := &tokenRefreshAccountRepo{} // GetByID: not found
 	cache := &recordingSchedulerCache{}
-	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, cache,
+	svc := NewTokenRefreshService(repo, nil, nil, nil, cache,
 		&config.Config{TokenRefresh: config.TokenRefreshConfig{MaxRetries: 1}}, nil)
 
 	account := &Account{ID: 9, Platform: PlatformGemini, Type: AccountTypeOAuth}
@@ -139,7 +128,7 @@ func TestRefreshIfNeeded_ReturnsAccountReadAfterWrite(t *testing.T) {
 
 func buildPathAWriteBackService(repo *clearingTokenRefreshRepo, executor *refreshAPIExecutorStub) (*TokenRefreshService, *recordingSchedulerCache) {
 	cache := &recordingSchedulerCache{}
-	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, nil, cache,
+	svc := NewTokenRefreshService(repo, nil, nil, nil, cache,
 		&config.Config{TokenRefresh: config.TokenRefreshConfig{MaxRetries: 1}}, nil)
 	svc.SetRefreshAPI(NewOAuthRefreshAPI(repo, &mockTokenCacheForRefreshAPI{lockResult: true}))
 	return svc, cache

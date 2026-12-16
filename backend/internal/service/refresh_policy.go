@@ -45,22 +45,6 @@ func OpenAIProviderRefreshPolicy() ProviderRefreshPolicy {
 	}
 }
 
-func GeminiProviderRefreshPolicy() ProviderRefreshPolicy {
-	return ProviderRefreshPolicy{
-		OnRefreshError: ProviderRefreshErrorReturn,
-		OnLockHeld:     ProviderLockHeldUseExistingToken,
-		FailureTTL:     0,
-	}
-}
-
-func AntigravityProviderRefreshPolicy() ProviderRefreshPolicy {
-	return ProviderRefreshPolicy{
-		OnRefreshError: ProviderRefreshErrorReturn,
-		OnLockHeld:     ProviderLockHeldUseExistingToken,
-		FailureTTL:     0,
-	}
-}
-
 // BackgroundSkipAction 定义后台刷新服务在“未实际刷新”场景的计数方式。
 type BackgroundSkipAction int
 

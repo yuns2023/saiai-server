@@ -78,10 +78,6 @@ func (m *mockAccountRepoForPlatform) GetByCRSAccountID(ctx context.Context, crsA
 	return nil, nil
 }
 
-func (m *mockAccountRepoForPlatform) FindByExtraField(ctx context.Context, key string, value any) ([]Account, error) {
-	return nil, nil
-}
-
 func (m *mockAccountRepoForPlatform) ListCRSAccountIDs(ctx context.Context) (map[string]int64, error) {
 	return nil, nil
 }
@@ -169,9 +165,6 @@ func (m *mockAccountRepoForPlatform) ClearTempUnschedulable(ctx context.Context,
 	return nil
 }
 func (m *mockAccountRepoForPlatform) ClearRateLimit(ctx context.Context, id int64) error {
-	return nil
-}
-func (m *mockAccountRepoForPlatform) ClearAntigravityQuotaScopes(ctx context.Context, id int64) error {
 	return nil
 }
 func (m *mockAccountRepoForPlatform) ClearModelRateLimits(ctx context.Context, id int64) error {
@@ -988,30 +981,6 @@ func TestGatewayService_isModelSupportedByAccount(t *testing.T) {
 		expected bool
 	}{
 		{
-			name:     "Antigravity平台-支持默认映射中的claude模型",
-			account:  &Account{Platform: PlatformAntigravity},
-			model:    "claude-sonnet-4-5",
-			expected: true,
-		},
-		{
-			name:     "Antigravity平台-不支持非默认映射中的claude模型",
-			account:  &Account{Platform: PlatformAntigravity},
-			model:    "claude-3-5-sonnet-20241022",
-			expected: false,
-		},
-		{
-			name:     "Antigravity平台-支持gemini模型",
-			account:  &Account{Platform: PlatformAntigravity},
-			model:    "gemini-2.5-flash",
-			expected: true,
-		},
-		{
-			name:     "Antigravity平台-不支持gpt模型",
-			account:  &Account{Platform: PlatformAntigravity},
-			model:    "gpt-4",
-			expected: false,
-		},
-		{
 			name:     "Anthropic平台-无映射配置-支持所有模型",
 			account:  &Account{Platform: PlatformAnthropic},
 			model:    "claude-3-5-sonnet-20241022",
@@ -1073,87 +1042,6 @@ func TestGatewayService_isModelSupportedByAccount(t *testing.T) {
 			require.Equal(t, tt.expected, got)
 		})
 	}
-}
-
-// TestGatewayService_selectAccountWithMixedScheduling 测试混合调度
-func TestAccount_IsMixedSchedulingEnabled(t *testing.T) {
-	tests := []struct {
-		name     string
-		account  Account
-		expected bool
-	}{
-		{
-			name:     "非antigravity平台-返回false",
-			account:  Account{Platform: PlatformAnthropic},
-			expected: false,
-		},
-		{
-			name:     "antigravity平台-无extra-返回false",
-			account:  Account{Platform: PlatformAntigravity},
-			expected: false,
-		},
-		{
-			name:     "antigravity平台-extra无mixed_scheduling-返回false",
-			account:  Account{Platform: PlatformAntigravity, Extra: map[string]any{}},
-			expected: false,
-		},
-		{
-			name:     "antigravity平台-mixed_scheduling=false-返回false",
-			account:  Account{Platform: PlatformAntigravity, Extra: map[string]any{"mixed_scheduling": false}},
-			expected: false,
-		},
-		{
-			name:     "antigravity平台-mixed_scheduling=true-返回true",
-			account:  Account{Platform: PlatformAntigravity, Extra: map[string]any{"mixed_scheduling": true}},
-			expected: true,
-		},
-		{
-			name:     "antigravity平台-mixed_scheduling非bool类型-返回false",
-			account:  Account{Platform: PlatformAntigravity, Extra: map[string]any{"mixed_scheduling": "true"}},
-			expected: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.account.IsMixedSchedulingEnabled()
-			require.Equal(t, tt.expected, got)
-		})
-	}
-}
-
-// mockConcurrencyService for testing
-type mockConcurrencyService struct {
-	accountLoads      map[int64]*AccountLoadInfo
-	accountWaitCounts map[int64]int
-	acquireResults    map[int64]bool
-}
-
-func (m *mockConcurrencyService) GetAccountsLoadBatch(ctx context.Context, accounts []AccountWithConcurrency) (map[int64]*AccountLoadInfo, error) {
-	if m.accountLoads == nil {
-		return map[int64]*AccountLoadInfo{}, nil
-	}
-	result := make(map[int64]*AccountLoadInfo)
-	for _, acc := range accounts {
-		if load, ok := m.accountLoads[acc.ID]; ok {
-			result[acc.ID] = load
-		} else {
-			result[acc.ID] = &AccountLoadInfo{
-				AccountID:          acc.ID,
-				CurrentConcurrency: 0,
-				WaitingCount:       0,
-				LoadRate:           0,
-			}
-		}
-	}
-	return result, nil
-}
-
-func (m *mockConcurrencyService) GetAccountWaitingCount(ctx context.Context, accountID int64) (int, error) {
-	if m.accountWaitCounts == nil {
-		return 0, nil
-	}
-	return m.accountWaitCounts[accountID], nil
 }
 
 type mockConcurrencyCache struct {

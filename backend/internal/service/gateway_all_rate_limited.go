@@ -102,8 +102,8 @@ func (c *allRateLimitedCache) put(key string, result allRateLimitedResult, now t
 // snapshot), or when the group cannot be read; callers then keep the generic
 // answer. It never invents a time.
 //
-// Candidates are the group's members on the platform selection uses (with
-// mixed Antigravity accounts), allowed for the user, supporting the model.
+// Candidates are the group's members on the platform selection uses,
+// allowed for the user, supporting the model.
 // Accounts on retired platforms are never scheduled and are not candidates.
 // Ungrouped Keys, simple mode and market tiers are out of scope (ok=false).
 //
@@ -253,8 +253,7 @@ func (s *GatewayService) timeBoundBlockedUntil(ctx context.Context, acc *Account
 			until = *t
 		}
 	}
-	overagesAvailable := acc.Platform == PlatformAntigravity && acc.IsOveragesEnabled() && !acc.isCreditsExhausted()
-	if !overagesAvailable && acc.isModelRateLimitedWithContext(ctx, requestedModel) {
+	if acc.isModelRateLimitedWithContext(ctx, requestedModel) {
 		modelUntil := time.Time{}
 		for _, key := range acc.modelRateLimitKeysForRequest(ctx, requestedModel) {
 			if t := acc.modelRateLimitResetAt(key); t != nil && now.Before(*t) && t.After(modelUntil) {

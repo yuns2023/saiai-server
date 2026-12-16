@@ -176,7 +176,7 @@ func TestApplyUpdateAccountInput_EditorKeepsCarpoolSchedule(t *testing.T) {
 // the current row inside UpdateLocked, as when a refresh and usage samples
 // land between the two.
 type staleThenLockedRepo struct {
-	mockAccountRepoForGemini
+	mockAccountRepoBasic
 	stale, current, saved *Account
 	reads                 int
 }

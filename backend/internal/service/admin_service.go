@@ -16,7 +16,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
-	"github.com/Wei-Shaw/sub2api/internal/util/soraerror"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
@@ -75,7 +74,6 @@ type AdminService interface {
 	EnsureOpenAIPrivacy(ctx context.Context, account *Account) string
 	SetAccountSchedulable(ctx context.Context, id int64, schedulable bool) (*Account, error)
 	BulkUpdateAccounts(ctx context.Context, input *BulkUpdateAccountsInput) (*BulkUpdateAccountsResult, error)
-	CheckMixedChannelRisk(ctx context.Context, currentAccountID int64, currentAccountPlatform string, groupIDs []int64) error
 
 	// Proxy management
 	ListProxies(ctx context.Context, page, pageSize int, protocol, status, search string) ([]Proxy, int64, error)
@@ -318,9 +316,6 @@ type CreateAccountInput struct {
 	AutoPauseOnExpired     *bool
 	// SkipDefaultGroupBind prevents auto-binding to platform default group when GroupIDs is empty.
 	SkipDefaultGroupBind bool
-	// SkipMixedChannelCheck skips the mixed channel risk check when binding groups.
-	// This should only be set when the caller has explicitly confirmed the risk.
-	SkipMixedChannelCheck bool
 }
 
 type UpdateAccountInput struct {
@@ -341,7 +336,6 @@ type UpdateAccountInput struct {
 	GroupIDs               *[]int64
 	ExpiresAt              *int64
 	AutoPauseOnExpired     *bool
-	SkipMixedChannelCheck  bool // 跳过混合渠道检查（用户已确认风险）
 	// EditorSave marks a save from the admin edit endpoint, whose credentials
 	// and extra are a snapshot from when the page loaded. OAuth/setup-token
 	// token keys and runtime extra keys are then taken from the current row
@@ -378,9 +372,6 @@ type BulkUpdateAccountsInput struct {
 	GroupIDs               *[]int64
 	Credentials            map[string]any
 	Extra                  map[string]any
-	// SkipMixedChannelCheck skips the mixed channel risk check when binding groups.
-	// This should only be set when the caller has explicitly confirmed the risk.
-	SkipMixedChannelCheck bool
 }
 
 // BulkUpdateAccountResult captures the result for a single account update.
@@ -533,22 +524,6 @@ var proxyQualityTargets = []proxyQualityTarget{
 			http.StatusMethodNotAllowed: {},
 			http.StatusNotFound:         {},
 			http.StatusBadRequest:       {},
-		},
-	},
-	{
-		Target: "gemini",
-		URL:    "https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta",
-		Method: http.MethodGet,
-		AllowedStatuses: map[int]struct{}{
-			http.StatusOK: {},
-		},
-	},
-	{
-		Target: "sora",
-		URL:    "https://sora.chatgpt.com/backend/me",
-		Method: http.MethodGet,
-		AllowedStatuses: map[int]struct{}{
-			http.StatusUnauthorized: {},
 		},
 	},
 }
@@ -1449,8 +1424,8 @@ func (s *adminServiceImpl) validateFallbackGroup(ctx context.Context, currentGro
 // platform/subscriptionType: 当前分组的有效平台/订阅类型
 // fallbackGroupID: 兜底分组 ID
 func (s *adminServiceImpl) validateFallbackGroupOnInvalidRequest(ctx context.Context, currentGroupID int64, platform, subscriptionType string, fallbackGroupID int64) error {
-	if platform != PlatformAnthropic && platform != PlatformAntigravity {
-		return fmt.Errorf("invalid request fallback only supported for anthropic or antigravity groups")
+	if platform != PlatformAnthropic {
+		return fmt.Errorf("invalid request fallback only supported for anthropic groups")
 	}
 	if subscriptionType == SubscriptionTypeSubscription {
 		return fmt.Errorf("subscription groups cannot set invalid request fallback")
@@ -2186,25 +2161,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := rejectMarketAskAdminMembers(ctx, s.groupRepo, groupIDs); err != nil {
 		return nil, err
 	}
-	// 检查混合渠道风险（除非用户已确认）
-	if len(groupIDs) > 0 && !input.SkipMixedChannelCheck {
-		if err := s.checkMixedChannelRisk(ctx, 0, input.Platform, groupIDs); err != nil {
-			return nil, err
-		}
+	if len(groupIDs) > 0 {
 		if err := s.checkClaudeOAuthModeConsistency(ctx, 0, input.Platform, input.Type, input.Extra, groupIDs); err != nil {
 			return nil, err
-		}
-	}
-
-	// Sora apikey 账号的 base_url 必填校验
-	if input.Platform == PlatformSora && input.Type == AccountTypeAPIKey {
-		baseURL, _ := input.Credentials["base_url"].(string)
-		baseURL = strings.TrimSpace(baseURL)
-		if baseURL == "" {
-			return nil, errors.New("sora apikey 账号必须设置 base_url")
-		}
-		if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-			return nil, errors.New("base_url 必须以 http:// 或 https:// 开头")
 		}
 	}
 
@@ -2318,22 +2277,16 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, err
 		}
 
-		// 检查混合渠道风险（除非用户已确认）
-		if !input.SkipMixedChannelCheck {
-			if err := s.checkMixedChannelRisk(ctx, account.ID, account.Platform, *input.GroupIDs); err != nil {
-				return nil, err
-			}
-			targetType := account.Type
-			if input.Type != "" {
-				targetType = input.Type
-			}
-			targetExtra := account.Extra
-			if input.Extra != nil {
-				targetExtra = input.Extra
-			}
-			if err := s.checkClaudeOAuthModeConsistency(ctx, account.ID, account.Platform, targetType, targetExtra, *input.GroupIDs); err != nil {
-				return nil, err
-			}
+		targetType := account.Type
+		if input.Type != "" {
+			targetType = input.Type
+		}
+		targetExtra := account.Extra
+		if input.Extra != nil {
+			targetExtra = input.Extra
+		}
+		if err := s.checkClaudeOAuthModeConsistency(ctx, account.ID, account.Platform, targetType, targetExtra, *input.GroupIDs); err != nil {
+			return nil, err
 		}
 	}
 
@@ -2472,7 +2425,6 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 	currentCredentials := account.Credentials
 	currentExtra := cloneExtraMap(account.Extra)
 	storedType := account.Type
-	wasOveragesEnabled := account.IsOveragesEnabled()
 
 	if input.Name != "" {
 		account.Name = input.Name
@@ -2522,17 +2474,6 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 			}
 		}
 		account.Extra = extra
-		if account.Platform == PlatformAntigravity && wasOveragesEnabled && !account.IsOveragesEnabled() {
-			delete(account.Extra, "antigravity_credits_overages") // 清理旧版 overages 运行态
-			// 清除 AICredits 限流 key（model_rate_limits is a copy of the current one）
-			if rawLimits, ok := account.Extra[modelRateLimitsKey].(map[string]any); ok {
-				delete(rawLimits, creditsExhaustedKey)
-			}
-		}
-		if account.Platform == PlatformAntigravity && !wasOveragesEnabled && account.IsOveragesEnabled() {
-			delete(account.Extra, modelRateLimitsKey)
-			delete(account.Extra, "antigravity_credits_overages") // 清理旧版 overages 运行态
-		}
 		// 校验并预计算固定时间重置的下次重置时间
 		if err := ValidateQuotaResetConfig(account.Extra); err != nil {
 			return err
@@ -2602,18 +2543,6 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 	}
 	if err := validateClaudeOAuthCarpoolGroupDeviceIDs(account); err != nil {
 		return err
-	}
-
-	// Sora apikey 账号的 base_url 必填校验
-	if account.Platform == PlatformSora && account.Type == AccountTypeAPIKey {
-		baseURL, _ := account.Credentials["base_url"].(string)
-		baseURL = strings.TrimSpace(baseURL)
-		if baseURL == "" {
-			return errors.New("sora apikey 账号必须设置 base_url")
-		}
-		if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-			return errors.New("base_url 必须以 http:// 或 https:// 开头")
-		}
 	}
 
 	// The platform relay mark, judged on the row as it will be stored (a
@@ -2708,35 +2637,6 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if input.GroupIDs != nil {
 		if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
 			return nil, err
-		}
-	}
-
-	needMixedChannelCheck := input.GroupIDs != nil && !input.SkipMixedChannelCheck
-
-	// 预加载账号平台信息（混合渠道检查需要）。
-	platformByID := map[int64]string{}
-	if needMixedChannelCheck {
-		accounts, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
-		if err != nil {
-			return nil, err
-		}
-		for _, account := range accounts {
-			if account != nil {
-				platformByID[account.ID] = account.Platform
-			}
-		}
-	}
-
-	// 预检查混合渠道风险：在任何写操作之前，若发现风险立即返回错误。
-	if needMixedChannelCheck {
-		for _, accountID := range input.AccountIDs {
-			platform := platformByID[accountID]
-			if platform == "" {
-				continue
-			}
-			if err := s.checkMixedChannelRisk(ctx, accountID, platform, *input.GroupIDs); err != nil {
-				return nil, err
-			}
 		}
 	}
 
@@ -3191,8 +3091,8 @@ func (s *adminServiceImpl) GenerateRedeemCodes(ctx context.Context, input *Gener
 		if input.Type == RedeemTypeClaudeDevice && (input.Value <= 0 || input.Value != float64(int(input.Value))) {
 			return nil, errors.New("claude device value must be a positive integer")
 		}
-		if input.Type == RedeemTypeClaudeDevice && group.Platform != PlatformAnthropic && group.Platform != PlatformAntigravity {
-			return nil, errors.New("claude device redeem codes require an Anthropic or Antigravity group")
+		if input.Type == RedeemTypeClaudeDevice && group.Platform != PlatformAnthropic {
+			return nil, errors.New("claude device redeem codes require an Anthropic group")
 		}
 	}
 
@@ -3507,20 +3407,10 @@ func runProxyQualityTarget(ctx context.Context, client *http.Client, target prox
 	item.LatencyMs = time.Since(start).Milliseconds()
 	item.HTTPStatus = resp.StatusCode
 
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, proxyQualityMaxBodyBytes+1))
-	if readErr != nil {
+	// The body is only read to confirm the target answered completely.
+	if _, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, proxyQualityMaxBodyBytes+1)); readErr != nil {
 		item.Status = "fail"
 		item.Message = fmt.Sprintf("读取响应失败: %v", readErr)
-		return item
-	}
-	if int64(len(body)) > proxyQualityMaxBodyBytes {
-		body = body[:proxyQualityMaxBodyBytes]
-	}
-
-	if target.Target == "sora" && soraerror.IsCloudflareChallengeResponse(resp.StatusCode, resp.Header, body) {
-		item.Status = "challenge"
-		item.CFRay = soraerror.ExtractCloudflareRayID(resp.Header, body)
-		item.Message = "Sora 命中 Cloudflare challenge"
 		return item
 	}
 
@@ -3682,55 +3572,6 @@ func (s *adminServiceImpl) probeProxyLatency(ctx context.Context, proxy *Proxy) 
 	})
 }
 
-// checkMixedChannelRisk 检查分组中是否存在混合渠道（Antigravity + Anthropic）
-// 如果存在混合，返回错误提示用户确认
-func (s *adminServiceImpl) checkMixedChannelRisk(ctx context.Context, currentAccountID int64, currentAccountPlatform string, groupIDs []int64) error {
-	// 判断当前账号的渠道类型（基于 platform 字段，而不是 type 字段）
-	currentPlatform := getAccountPlatform(currentAccountPlatform)
-	if currentPlatform == "" {
-		// 不是 Antigravity 或 Anthropic，无需检查
-		return nil
-	}
-
-	// 检查每个分组中的其他账号
-	for _, groupID := range groupIDs {
-		accounts, err := s.accountRepo.ListByGroup(ctx, groupID)
-		if err != nil {
-			return fmt.Errorf("get accounts in group %d: %w", groupID, err)
-		}
-
-		// 检查是否存在不同渠道的账号
-		for _, account := range accounts {
-			if currentAccountID > 0 && account.ID == currentAccountID {
-				continue // 跳过当前账号
-			}
-
-			otherPlatform := getAccountPlatform(account.Platform)
-			if otherPlatform == "" {
-				continue // 不是 Antigravity 或 Anthropic，跳过
-			}
-
-			// 检测混合渠道
-			if currentPlatform != otherPlatform {
-				group, _ := s.groupRepo.GetByID(ctx, groupID)
-				groupName := fmt.Sprintf("Group %d", groupID)
-				if group != nil {
-					groupName = group.Name
-				}
-
-				return &MixedChannelError{
-					GroupID:         groupID,
-					GroupName:       groupName,
-					CurrentPlatform: currentPlatform,
-					OtherPlatform:   otherPlatform,
-				}
-			}
-		}
-	}
-
-	return nil
-}
-
 func (s *adminServiceImpl) checkClaudeOAuthModeConsistency(ctx context.Context, currentAccountID int64, currentPlatform, currentType string, currentExtra map[string]any, groupIDs []int64) error {
 	// Claude OAuth traffic modes are now allowed to coexist in one group.
 	// Runtime code treats a mixed-mode group as having no group-level OAuth mode
@@ -3770,11 +3611,6 @@ func (s *adminServiceImpl) validateGroupIDsExist(ctx context.Context, groupIDs [
 		}
 	}
 	return nil
-}
-
-// CheckMixedChannelRisk checks whether target groups contain mixed channels for the current account platform.
-func (s *adminServiceImpl) CheckMixedChannelRisk(ctx context.Context, currentAccountID int64, currentAccountPlatform string, groupIDs []int64) error {
-	return s.checkMixedChannelRisk(ctx, currentAccountID, currentAccountPlatform, groupIDs)
 }
 
 func (s *adminServiceImpl) attachProxyLatency(ctx context.Context, proxies []ProxyWithAccountCount) {
@@ -3845,31 +3681,6 @@ func (s *adminServiceImpl) saveProxyLatency(ctx context.Context, proxyID int64, 
 	if err := s.proxyLatencyCache.SetProxyLatency(ctx, proxyID, &merged); err != nil {
 		logger.LegacyPrintf("service.admin", "Warning: store proxy latency cache failed: %v", err)
 	}
-}
-
-// getAccountPlatform 根据账号 platform 判断混合渠道检查用的平台标识
-func getAccountPlatform(accountPlatform string) string {
-	switch strings.ToLower(strings.TrimSpace(accountPlatform)) {
-	case PlatformAntigravity:
-		return "Antigravity"
-	case PlatformAnthropic, "claude":
-		return "Anthropic"
-	default:
-		return ""
-	}
-}
-
-// MixedChannelError 混合渠道错误
-type MixedChannelError struct {
-	GroupID         int64
-	GroupName       string
-	CurrentPlatform string
-	OtherPlatform   string
-}
-
-func (e *MixedChannelError) Error() string {
-	return fmt.Sprintf("mixed_channel_warning: Group '%s' contains both %s and %s accounts. Using mixed channels in the same context may cause thinking block signature validation issues, which will fallback to non-thinking mode for historical messages.",
-		e.GroupName, e.CurrentPlatform, e.OtherPlatform)
 }
 
 func (s *adminServiceImpl) ResetAccountQuota(ctx context.Context, id int64) error {

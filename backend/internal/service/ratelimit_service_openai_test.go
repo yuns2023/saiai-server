@@ -145,7 +145,7 @@ func TestCalculateOpenAI429ResetTime_ReversedWindowOrder(t *testing.T) {
 }
 
 type openAI429SnapshotRepo struct {
-	mockAccountRepoForGemini
+	mockAccountRepoBasic
 	rateLimitedID  int64
 	rateLimitCalls int
 	rateLimitedAt  time.Time
@@ -167,7 +167,7 @@ func (r *openAI429SnapshotRepo) ClearQuotaSnapshot(context.Context, int64) error
 
 func TestHandle429_OpenAIPersistsCodexSnapshotImmediately(t *testing.T) {
 	repo := &openAI429SnapshotRepo{}
-	svc := NewRateLimitService(repo, nil, nil, nil, nil)
+	svc := NewRateLimitService(repo, nil, nil)
 	account := &Account{ID: 123, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 
 	headers := http.Header{}
@@ -196,7 +196,7 @@ func TestHandle429_OpenAIPersistsCodexSnapshotImmediately(t *testing.T) {
 
 func TestHandle429_OpenAINoResetUsesShortCooldownThenEscalates(t *testing.T) {
 	repo := &openAI429SnapshotRepo{}
-	svc := NewRateLimitService(repo, nil, nil, nil, nil)
+	svc := NewRateLimitService(repo, nil, nil)
 	account := &Account{ID: 456, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 
 	for i := 1; i <= openAINoReset429EscalatedAfter; i++ {
