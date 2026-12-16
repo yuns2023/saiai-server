@@ -71,6 +71,18 @@ const groupOptions = computed(() => {
   return options
 })
 
+/** 已保存规则的原平台值（按规则 id）；用于原样保留已下线的平台。 */
+function storedPlatform(ruleId: string | null): string | undefined {
+  if (!ruleId) return undefined
+  return config.value?.rules.find(rule => rule.id === ruleId)?.platform ?? undefined
+}
+
+// 正在编辑的已有规则若存的是已下线平台，下拉里额外显示这一个原值（只读保留，不能新选其他未知值）
+const retainedEditorPlatform = computed(() => {
+  const stored = storedPlatform(editingId.value)
+  return stored && !logFilterPlatforms.some(option => option.value === stored) ? stored : ''
+})
+
 function platformLabel(platform: string): string {
   return logFilterPlatforms.find(option => option.value === platform)?.label ?? platform
 }
@@ -84,7 +96,9 @@ function openEditor(rule: OpsLogFilterRule, existing = false) {
   editingId.value = existing ? rule.id : null
   scopeMode.value = rule.group_id != null ? 'group' : rule.platform ? 'platform' : 'global'
   scopeGroup.value = rule.group_id ?? props.groupId ?? ''
-  scopePlatform.value = rule.platform ?? ''
+  // 新规则（预设、错误建议）只能选受支持的平台；已有规则保留原值
+  const keepPlatform = existing || !rule.platform || logFilterPlatforms.some(option => option.value === rule.platform)
+  scopePlatform.value = keepPlatform ? rule.platform ?? '' : ''
   statusText.value = (rule.status_codes ?? []).join(', ')
   keywordText.value = (rule.keywords ?? []).join('\n')
   globalConfirmed.value = false
@@ -146,7 +160,7 @@ async function applyEditor() {
   candidate.status_codes = statusText.value.trim() ? statusText.value.split(/[\s,]+/).map(Number) : []
   candidate.keywords = keywordText.value.trim() ? keywordText.value.split('\n').map(keyword => keyword.trim()).filter(Boolean) : []
   if (candidate.source === 'upstream') candidate.reason = undefined
-  const validation = validateLogFilterRule(candidate, globalConfirmed.value)
+  const validation = validateLogFilterRule(candidate, globalConfirmed.value, storedPlatform(editingId.value))
   if (validation) {
     editorError.value = translate(`admin.ops.logFilters.validation.${validation}`)
     return
@@ -216,7 +230,7 @@ async function load(includeProposal = true) {
 
 async function persistRules(nextRules: OpsLogFilterRule[]): Promise<boolean> {
   if (!config.value || busy.value || conflict.value) return false
-  const invalid = nextRules.map(rule => validateLogFilterRule(rule, true)).find(Boolean)
+  const invalid = nextRules.map(rule => validateLogFilterRule(rule, true, storedPlatform(rule.id))).find(Boolean)
   if (invalid || nextRules.length > 50 || new Set(nextRules.map(rule => rule.id)).size !== nextRules.length) {
     saveError.value = translate(`admin.ops.logFilters.validation.${invalid ?? 'ruleLimit'}`)
     return false
@@ -347,6 +361,7 @@ onUnmounted(() => {
             <select v-model="scopePlatform" class="input" data-testid="platform">
               <option value="">{{ scopeMode === 'group' ? translate('common.all') : translate('admin.ops.logFilters.selectPlatform') }}</option>
               <option v-for="option in logFilterPlatforms" :key="option.value" :value="option.value">{{ option.label }}</option>
+              <option v-if="retainedEditorPlatform" :value="retainedEditorPlatform" data-testid="retained-platform">{{ translate('admin.ops.logFilters.retainedPlatform', { platform: retainedEditorPlatform }) }}</option>
             </select>
           </label>
           <label v-if="requiresConfirmation" class="flex items-start gap-2 text-amber-700 dark:text-amber-300">

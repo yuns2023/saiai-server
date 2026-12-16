@@ -204,6 +204,17 @@ describe('UseKeyModal', () => {
     expect(wrapper.findAll('pre code')).toHaveLength(0)
     expect(wrapper.find('[data-testid="client-launch"]').exists()).toBe(false)
     expect(wrapper.text()).not.toMatch(/GEMINI|GOOGLE_/)
+    // One plain notice instead of an empty description, note box and config section.
+    expect(wrapper.get('[data-testid="retired-platform-notice"]').text()).toBe('keys.useKeyModal.retiredPlatform')
+    expect(wrapper.text()).not.toContain('keys.useKeyModal.note')
+    expect(wrapper.find('details').exists()).toBe(false)
+    expect(wrapper.findAll('pre')).toHaveLength(0)
+  })
+
+  it.each(['anthropic', 'openai'])('shows no retired notice for %s', async (platform) => {
+    const wrapper = mountModal({ platform })
+    await nextTick()
+    expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(false)
   })
 
   it('does not expose withdrawn V2 setup or launcher commands', async () => {

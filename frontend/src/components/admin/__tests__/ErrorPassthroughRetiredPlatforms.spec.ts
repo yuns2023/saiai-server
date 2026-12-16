@@ -13,6 +13,11 @@ vi.mock('vue-i18n', async () => ({
 import ErrorPassthroughRulesModal from '../ErrorPassthroughRulesModal.vue'
 
 const BaseDialogStub = defineComponent({ props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' })
+const ConfirmDialogStub = defineComponent({
+  props: ['show', 'title'],
+  emits: ['confirm', 'cancel'],
+  template: '<div v-if="show" class="confirm" :data-title="title"><button type="button" class="confirm-ok" @click="$emit(\'confirm\')" /><button type="button" class="confirm-cancel" @click="$emit(\'cancel\')" /></div>'
+})
 
 const rule = (platforms: string[]) => ({
   id: 7,
@@ -37,7 +42,7 @@ async function openEdit(platforms: string[]) {
   api.list.mockResolvedValue([rule(platforms)])
   const w = mount(ErrorPassthroughRulesModal, {
     props: { show: false },
-    global: { stubs: { BaseDialog: BaseDialogStub, ConfirmDialog: true, Icon: true } }
+    global: { stubs: { BaseDialog: BaseDialogStub, ConfirmDialog: ConfirmDialogStub, Icon: true } }
   })
   // Rules load when the dialog opens.
   await w.setProps({ show: true })
@@ -89,5 +94,46 @@ describe('error passthrough rules with retired platforms', () => {
     await w.get('[data-testid="remove-retired-platform-antigravity"]').trigger('click')
     expect(w.find('[data-testid="retired-platforms"]').exists()).toBe(false)
     expect(await save(w)).toEqual(['openai'])
+  })
+
+  describe('widening a platform-limited rule to all platforms', () => {
+    const allPlatformsConfirm = (w: Awaited<ReturnType<typeof openEdit>>) =>
+      w.find('.confirm[data-title="admin.errorPassthrough.allPlatformsConfirmTitle"]')
+
+    async function clearAll(w: Awaited<ReturnType<typeof openEdit>>) {
+      await w.get('[data-testid="remove-retired-platform-gemini"]').trigger('click')
+      const anthropic = w.findAll('input[type="checkbox"]').find((c) => (c.element as HTMLInputElement).value === 'anthropic')!
+      await anthropic.setValue(false)
+      await w.get('form').trigger('submit.prevent')
+      await flushPromises()
+    }
+
+    it('asks first; cancelling does not save', async () => {
+      const w = await openEdit(['anthropic', 'gemini'])
+      await clearAll(w)
+      expect(allPlatformsConfirm(w).exists()).toBe(true)
+      expect(api.update).not.toHaveBeenCalled()
+      await allPlatformsConfirm(w).get('.confirm-cancel').trigger('click')
+      await flushPromises()
+      expect(allPlatformsConfirm(w).exists()).toBe(false)
+      expect(api.update).not.toHaveBeenCalled()
+    })
+
+    it('confirming saves the empty list', async () => {
+      const w = await openEdit(['anthropic', 'gemini'])
+      await clearAll(w)
+      await allPlatformsConfirm(w).get('.confirm-ok').trigger('click')
+      await flushPromises()
+      expect(api.update).toHaveBeenCalledTimes(1)
+      expect(api.update.mock.calls[0][1].platforms).toEqual([])
+    })
+
+    it('a rule that was already for all platforms saves without asking', async () => {
+      const w = await openEdit([])
+      await w.get('form').trigger('submit.prevent')
+      await flushPromises()
+      expect(allPlatformsConfirm(w).exists()).toBe(false)
+      expect(api.update).toHaveBeenCalledTimes(1)
+    })
   })
 })

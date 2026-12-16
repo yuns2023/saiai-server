@@ -17,7 +17,8 @@ import type {
   ClaudeModel,
   AccountUsageStatsResponse,
   TempUnschedulableStatus,
-  AdminDataPayload,
+  AdminDataExportPayload,
+  AdminDataImportPayload,
   AdminDataImportResult
 } from '@/types'
 
@@ -701,7 +702,7 @@ export async function exportData(options?: {
     owner_user_id?: number
   }
   includeProxies?: boolean
-}): Promise<AdminDataPayload> {
+}): Promise<AdminDataExportPayload> {
   const params: Record<string, string> = {}
   if (options?.ids && options.ids.length > 0) {
     params.ids = options.ids.join(',')
@@ -716,12 +717,12 @@ export async function exportData(options?: {
   if (options?.includeProxies === false) {
     params.include_proxies = 'false'
   }
-  const { data } = await apiClient.get<AdminDataPayload>('/admin/accounts/data', { params })
+  const { data } = await apiClient.get<AdminDataExportPayload>('/admin/accounts/data', { params })
   return data
 }
 
 export async function importData(payload: {
-  data: AdminDataPayload
+  data: AdminDataImportPayload
   skip_default_group_bind?: boolean
 }): Promise<AdminDataImportResult> {
   const { data } = await apiClient.post<AdminDataImportResult>('/admin/accounts/data', {

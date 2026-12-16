@@ -780,7 +780,8 @@
         <div id="bulk-edit-groups" :class="!enableGroups && 'pointer-events-none opacity-50'">
           <GroupSelector
             v-model="groupIds"
-            :groups="groups"
+            :groups="bulkGroupOptions"
+            :platform="bulkGroupPlatform"
             aria-labelledby="bulk-edit-groups-label"
           />
         </div>
@@ -837,6 +838,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import { isSupportedPlatform } from '@/utils/platforms'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import Icon from '@/components/icons/Icon.vue'
 import {
@@ -865,6 +867,11 @@ const appStore = useAppStore()
 
 // Platform awareness
 const isMixedPlatform = computed(() => props.selectedPlatforms.length > 1)
+// 分组选项只列受支持平台；选中账号只有一个平台时只列该平台的分组
+const bulkGroupOptions = computed(() => props.groups.filter((g) => isSupportedPlatform(g.platform)))
+const bulkGroupPlatform = computed(() =>
+  props.selectedPlatforms.length === 1 ? props.selectedPlatforms[0] : undefined
+)
 const supportsAccountBlockedModels = computed(
   () => props.selectedPlatforms.length > 0 && props.selectedPlatforms.every(platform => platform !== 'openai')
 )

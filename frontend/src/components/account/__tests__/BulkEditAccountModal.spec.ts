@@ -100,6 +100,37 @@ describe('BulkEditAccountModal', () => {
     expect((adminAPI.accounts as unknown as { checkMixedChannelRisk: ReturnType<typeof vi.fn> }).checkMixedChannelRisk).not.toHaveBeenCalled()
   })
 
+  describe('group options', () => {
+    const g = (id: number, platform: string) => ({ id, name: `g${id}`, platform, rate_multiplier: 1, subscription_type: 'standard', account_count: 0 })
+    const groups = [g(1, 'anthropic'), g(2, 'openai'), g(3, 'gemini'), g(4, 'antigravity')]
+    const groupOptionIds = (platforms: string[]) => {
+      const wrapper = mount(BulkEditAccountModal, {
+        props: { show: true, accountIds: [1, 2], selectedPlatforms: platforms, selectedTypes: ['apikey'], proxies: [], groups } as any,
+        global: {
+          stubs: {
+            BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+            ConfirmDialog: true, Select: true, ProxySelector: true, Icon: true, GroupBadge: true
+          }
+        }
+      })
+      return {
+        wrapper,
+        ids: wrapper.findAll('#bulk-edit-groups input[type="checkbox"]').map((c) => (c.element as HTMLInputElement).value)
+      }
+    }
+
+    it('one selected platform: lists only that platform\'s groups', () => {
+      expect(groupOptionIds(['anthropic']).ids).toEqual(['1'])
+      expect(groupOptionIds(['openai']).ids).toEqual(['2'])
+    })
+
+    it('mixed platforms: keeps the warning and lists only supported-platform groups', () => {
+      const { wrapper, ids } = groupOptionIds(['anthropic', 'openai'])
+      expect(ids).toEqual(['1', '2'])
+      expect(wrapper.text()).toContain('admin.accounts.bulkEdit.mixedPlatformWarning')
+    })
+  })
+
   it('批量设置账号模型黑名单时写入 extra', async () => {
     const wrapper = mountModal({
       accountIds: [253],

@@ -112,7 +112,8 @@
         <button
           type="button"
           class="btn btn-primary"
-          :disabled="!isActive || resetting"
+          data-testid="temp-unsched-reset"
+          :disabled="!isActive || resetting || isRetired"
           @click="handleReset"
         >
           <svg
@@ -150,6 +151,7 @@ import { adminAPI } from '@/api/admin'
 import type { Account, TempUnschedulableStatus } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { formatDateTime } from '@/utils/format'
+import { isSupportedPlatform } from '@/utils/platforms'
 
 const props = defineProps<{
   show: boolean
@@ -169,6 +171,9 @@ const resetting = ref(false)
 const status = ref<TempUnschedulableStatus | null>(null)
 
 const state = computed(() => status.value?.state || null)
+
+// 历史平台（不受支持）的账号只读：允许查看停调详情，但不能恢复。
+const isRetired = computed(() => !!props.account && !isSupportedPlatform(props.account.platform))
 
 const isActive = computed(() => {
   if (!status.value?.active || !state.value) return false
@@ -226,7 +231,7 @@ const handleClose = () => {
 }
 
 const handleReset = async () => {
-  if (!props.account) return
+  if (!props.account || isRetired.value) return
   resetting.value = true
   try {
     const updated = await adminAPI.accounts.recoverState(props.account.id)

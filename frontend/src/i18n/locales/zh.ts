@@ -1203,6 +1203,7 @@ export default {
         desktopHint: '桌面入口仅支持 Codex 功能。首次使用前，请正常退出已打开的 Codex 桌面版。'
       },
       noGroupTitle: '请先分配分组',
+      retiredPlatform: '该平台已下线，暂无配置说明。',
       noGroupDescription:
         '此 API 密钥尚未分配分组，请先在密钥列表中点击分组列进行分配，然后才能查看使用配置。',
       openai: {
@@ -3137,6 +3138,7 @@ export default {
       dataImporting: '导入中...',
       dataImportSelectFile: '请选择数据文件',
       dataImportParseFailed: '数据解析失败',
+      dataImportUnsupportedPlatforms: '导入文件中有 {count} 个账号的平台已下线或不受支持（仅支持 Anthropic / OpenAI），本次导入已整体取消，未写入任何数据：',
       dataImportFailed: '数据导入失败',
       dataImportResult: '导入结果',
       dataImportResultSummary: '代理创建 {proxy_created}，复用 {proxy_reused}，失败 {proxy_failed}；账号创建 {account_created}，失败 {account_failed}',
@@ -4009,6 +4011,7 @@ export default {
       dataImporting: '导入中...',
       dataImportSelectFile: '请选择数据文件',
       dataImportParseFailed: '数据解析失败',
+      dataImportUnsupportedPlatforms: '导入文件中有 {count} 个账号的平台已下线或不受支持（仅支持 Anthropic / OpenAI），本次导入已整体取消，未写入任何数据：',
       dataImportFailed: '数据导入失败',
       dataImportResult: '导入结果',
       dataImportResultSummary: '创建 {proxy_created}，复用 {proxy_reused}，失败 {proxy_failed}',
@@ -5423,6 +5426,7 @@ export default {
         group: '分组',
         selectGroup: '请选择分组',
         selectPlatform: '请选择平台',
+        retainedPlatform: '{platform}（已下线，保留原值）',
         keyReasonScopeHint: '验证 Key 前无法确定分组，请按平台或全站过滤。',
         groupScope: '分组 #{id}',
         platform: '平台',
@@ -6142,6 +6146,8 @@ export default {
       createRule: '创建规则',
       editRule: '编辑规则',
       deleteRule: '删除规则',
+      allPlatformsConfirmTitle: '将对所有平台生效',
+      allPlatformsConfirmMessage: '规则「{name}」原本只对指定平台生效。现在没有选择任何平台，保存后将对所有平台生效。确定保存吗？',
       noRules: '暂无规则',
       createFirstRule: '创建第一条错误透传规则',
       allPlatforms: '所有平台',

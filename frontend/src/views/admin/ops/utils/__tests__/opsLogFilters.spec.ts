@@ -95,6 +95,8 @@ describe('Ops log filter safety', () => {
     [{ status_codes: [400.5] }, 'invalidStatuses'],
     [{ status_codes: Array(21).fill(400) }, 'invalidStatuses'],
     [{ platform: 'unknown-platform' }, 'invalidPlatform'],
+    [{ platform: 'gemini' }, 'invalidPlatform'],
+    [{ platform: 'antigravity' }, 'invalidPlatform'],
     [{ keywords: ['word'.repeat(65)] }, 'invalidKeywords'],
     [{ keywords: Array(11).fill('word') }, 'invalidKeywords'],
     [{ source: 'upstream', status_codes: [403], keywords: [] }, 'unsafeUpstream'],
@@ -102,6 +104,12 @@ describe('Ops log filter safety', () => {
     [{ source: 'upstream', status_codes: [403], keywords: ['denied'], match_mode: 'any' }, 'unsafeUpstream']
   ])('rejects invalid or unsafe rule fields %j', (changes, expected) => {
     expect(validateLogFilterRule({ ...localRule, ...changes } as OpsLogFilterRule, true)).toBe(expected)
+  })
+
+  it('keeps a retired platform only when it is the rule\'s own stored value', () => {
+    expect(validateLogFilterRule({ ...localRule, platform: 'gemini' }, true, 'gemini')).toBeNull()
+    expect(validateLogFilterRule({ ...localRule, platform: 'antigravity' }, true, 'gemini')).toBe('invalidPlatform')
+    expect(validateLogFilterRule({ ...localRule, platform: 'openai' }, true, 'gemini')).toBeNull()
   })
 
   it('accepts safe upstream conditions and both boundary statuses', () => {

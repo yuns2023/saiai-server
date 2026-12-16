@@ -2262,6 +2262,11 @@ const confirmCreateBinding = async (): Promise<CreateBinding | null> => {
   const seq = ++bindingSeq
   const platform = form.platform
   const type = form.type
+  // 只保留属于当前平台的分组（切换平台前选的分组不能带到另一个平台）
+  const platformGroupIds = new Set(props.groups.filter(g => g.platform === platform).map(g => g.id))
+  if (form.group_ids.some(id => !platformGroupIds.has(id))) {
+    form.group_ids = form.group_ids.filter(id => platformGroupIds.has(id))
+  }
   const groupIds = [...form.group_ids]
   const defaults = groupIds.length > 0 ? [] : defaultCreateGroupIds(platform)
   const { proceed, plan } = await resolveHostedOwnerPlan({
@@ -2606,6 +2611,8 @@ watch(
 watch(
   () => form.platform,
   (newPlatform) => {
+    // 分组按平台区分：切换平台时清空已选分组
+    form.group_ids = []
     // Reset base URL based on platform
     apiKeyBaseUrl.value =
       newPlatform === 'openai'

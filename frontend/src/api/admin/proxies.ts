@@ -11,7 +11,8 @@ import type {
   CreateProxyRequest,
   UpdateProxyRequest,
   PaginatedResponse,
-  AdminDataPayload,
+  AdminDataExportPayload,
+  AdminDataImportPayload,
   AdminDataImportResult
 } from '@/types'
 
@@ -228,7 +229,7 @@ export async function exportData(options?: {
     status?: 'active' | 'inactive'
     search?: string
   }
-}): Promise<AdminDataPayload> {
+}): Promise<AdminDataExportPayload> {
   const params: Record<string, string> = {}
   if (options?.ids && options.ids.length > 0) {
     params.ids = options.ids.join(',')
@@ -238,12 +239,12 @@ export async function exportData(options?: {
     if (status) params.status = status
     if (search) params.search = search
   }
-  const { data } = await apiClient.get<AdminDataPayload>('/admin/proxies/data', { params })
+  const { data } = await apiClient.get<AdminDataExportPayload>('/admin/proxies/data', { params })
   return data
 }
 
 export async function importData(payload: {
-  data: AdminDataPayload
+  data: AdminDataImportPayload
 }): Promise<AdminDataImportResult> {
   const { data } = await apiClient.post<AdminDataImportResult>('/admin/proxies/data', payload)
   return data

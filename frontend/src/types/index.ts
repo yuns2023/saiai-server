@@ -1161,12 +1161,22 @@ export interface UpdateProxyRequest {
   status?: 'active' | 'inactive'
 }
 
-export interface AdminDataPayload {
+/** 导出：后端返回的数据可能含已下线平台的历史账号，平台按宽松类型读取。 */
+export interface AdminDataExportPayload {
   type?: string
   version?: number
   exported_at: string
   proxies: AdminDataProxy[]
-  accounts: AdminDataAccount[]
+  accounts: AdminDataExportAccount[]
+}
+
+/** 导入：只允许写入受支持的平台（anthropic / openai）。 */
+export interface AdminDataImportPayload {
+  type?: string
+  version?: number
+  exported_at: string
+  proxies: AdminDataProxy[]
+  accounts: AdminDataImportAccount[]
 }
 
 export interface AdminDataProxy {
@@ -1180,10 +1190,9 @@ export interface AdminDataProxy {
   status: 'active' | 'inactive'
 }
 
-export interface AdminDataAccount {
+interface AdminDataAccountFields {
   name: string
   notes?: string | null
-  platform: PlatformValue
   type: AccountType
   credentials: Record<string, unknown>
   extra?: Record<string, unknown>
@@ -1194,6 +1203,14 @@ export interface AdminDataAccount {
   payg_discount_multiplier?: number | null
   expires_at?: number | null
   auto_pause_on_expired?: boolean
+}
+
+export interface AdminDataExportAccount extends AdminDataAccountFields {
+  platform: PlatformValue
+}
+
+export interface AdminDataImportAccount extends AdminDataAccountFields {
+  platform: AccountPlatform
 }
 
 export interface AdminDataImportError {

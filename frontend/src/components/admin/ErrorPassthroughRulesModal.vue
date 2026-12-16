@@ -438,6 +438,18 @@
       </template>
     </BaseDialog>
 
+    <!-- Widen-to-all-platforms Confirmation -->
+    <ConfirmDialog
+      :show="showAllPlatformsConfirm"
+      :title="t('admin.errorPassthrough.allPlatformsConfirmTitle')"
+      :message="t('admin.errorPassthrough.allPlatformsConfirmMessage', { name: form.name })"
+      :confirm-text="t('common.confirm')"
+      :cancel-text="t('common.cancel')"
+      :danger="true"
+      @confirm="confirmAllPlatforms"
+      @cancel="showAllPlatformsConfirm = false"
+    />
+
     <!-- Delete Confirmation -->
     <ConfirmDialog
       :show="showDeleteDialog"
@@ -598,7 +610,20 @@ const parseKeywords = (): string[] => {
     .filter(s => s.length > 0)
 }
 
-const handleSubmit = async () => {
+// 原规则限定了平台、本次提交却为空（= 对所有平台生效）时，必须管理员再确认一次。
+const showAllPlatformsConfirm = ref(false)
+const widensToAllPlatforms = () =>
+  !!(showEditModal.value && editingRule.value && editingRule.value.platforms.length > 0 && form.platforms.length === 0)
+
+const handleSubmit = () => submitRule(false)
+
+const confirmAllPlatforms = () => {
+  showAllPlatformsConfirm.value = false
+  submitRule(true)
+}
+
+const submitRule = async (allPlatformsConfirmed: boolean) => {
+  if (submitting.value) return
   if (!form.name.trim()) {
     appStore.showError(t('admin.errorPassthrough.nameRequired'))
     return
@@ -609,6 +634,11 @@ const handleSubmit = async () => {
 
   if (errorCodes.length === 0 && keywords.length === 0) {
     appStore.showError(t('admin.errorPassthrough.conditionsRequired'))
+    return
+  }
+
+  if (!allPlatformsConfirmed && widensToAllPlatforms()) {
+    showAllPlatformsConfirm.value = true
     return
   }
 

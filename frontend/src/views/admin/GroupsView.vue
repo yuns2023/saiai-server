@@ -3245,8 +3245,8 @@ const openSortModal = async () => {
   try {
     // 获取所有分组（不分页）
     const allGroups = await adminAPI.groups.getAll()
-    // 按 sort_order 排序
-    sortableGroups.value = [...allGroups].sort((a, b) => a.sort_order - b.sort_order)
+    // 按 sort_order 排序；历史平台的分组只读，不参与排序也不提交
+    sortableGroups.value = allGroups.filter((g) => isSupportedPlatform(g.platform)).sort((a, b) => a.sort_order - b.sort_order)
     showSortModal.value = true
   } catch (error) {
     appStore.showError(t('admin.groups.failedToLoad'))
@@ -3264,7 +3264,7 @@ const closeSortModal = () => {
 const saveSortOrder = async () => {
   sortSubmitting.value = true
   try {
-    const updates = sortableGroups.value.map((g, index) => ({
+    const updates = sortableGroups.value.filter((g) => isSupportedPlatform(g.platform)).map((g, index) => ({
       id: g.id,
       sort_order: index * 10
     }))

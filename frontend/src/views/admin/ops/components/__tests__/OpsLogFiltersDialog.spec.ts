@@ -429,4 +429,54 @@ describe('OpsLogFiltersDialog', () => {
     expect(wrapper.find(`[data-testid="rule-${rule.id}"]`).exists()).toBe(false)
     expect(wrapper.text()).toContain('admin.ops.logFilters.empty')
   })
+
+  describe('retired platforms', () => {
+    const geminiRule: OpsLogFilterRule = { ...rule, id: 'legacy-gemini', name: 'Legacy gemini', group_id: undefined, platform: 'gemini' }
+    const optionValues = (wrapper: ReturnType<typeof mountDialog>) =>
+      wrapper.get('[data-testid="platform"]').findAll('option').map(option => (option.element as HTMLOptionElement).value).filter(Boolean)
+
+    it('a new rule offers only anthropic and openai', async () => {
+      const wrapper = mountDialog({ platform: 'openai' })
+      await flushPromises()
+      await wrapper.get('[data-testid="preset-invalid_api_key"]').trigger('click')
+      expect(optionValues(wrapper)).toEqual(['anthropic', 'openai'])
+    })
+
+    it('a new preset from a retired-platform error does not carry that platform over', async () => {
+      const wrapper = mountDialog({ platform: 'gemini' })
+      await flushPromises()
+      await wrapper.get('[data-testid="preset-invalid_api_key"]').trigger('click')
+      expect(optionValues(wrapper)).toEqual(['anthropic', 'openai'])
+      expect(wrapper.get('[data-testid="platform"]').element).toHaveProperty('value', '')
+      await wrapper.get('[data-testid="apply-rule"]').trigger('click')
+      expect(mockAPI.updateLogFilters).not.toHaveBeenCalled()
+    })
+
+    it('an existing retired-platform rule is shown as is and kept when other rules are saved', async () => {
+      mockAPI.getLogFilters.mockResolvedValue({ ...emptyConfig, rules: [geminiRule, rule] })
+      const wrapper = mountDialog()
+      await flushPromises()
+      expect(wrapper.get(`[data-testid="rule-${geminiRule.id}"]`).text()).toContain('gemini')
+      await wrapper.get(`[data-testid="rule-${rule.id}"] [role="switch"]`).trigger('click')
+      await wrapper.get('[data-testid="save-rules"]').trigger('click')
+      await flushPromises()
+      expect(mockAPI.updateLogFilters).toHaveBeenCalledTimes(1)
+      expect(mockAPI.updateLogFilters.mock.calls[0][0].rules[0]).toMatchObject(geminiRule)
+    })
+
+    it('editing an existing retired-platform rule keeps its stored value and offers no other unknown value', async () => {
+      mockAPI.getLogFilters.mockResolvedValue({ ...emptyConfig, rules: [geminiRule] })
+      const wrapper = mountDialog()
+      await flushPromises()
+      const editButton = wrapper.get(`[data-testid="rule-${geminiRule.id}"]`).findAll('button').find(button => button.text() === 'common.edit')
+      await editButton!.trigger('click')
+      expect(optionValues(wrapper)).toEqual(['anthropic', 'openai', 'gemini'])
+      expect(wrapper.get('[data-testid="retained-platform"]').text()).toContain('admin.ops.logFilters.retainedPlatform')
+      expect(wrapper.get('[data-testid="platform"]').element).toHaveProperty('value', 'gemini')
+      await wrapper.get('[data-testid="rule-name"]').setValue('Renamed legacy')
+      await wrapper.get('[data-testid="apply-rule"]').trigger('click')
+      await flushPromises()
+      expect(mockAPI.updateLogFilters).toHaveBeenCalledWith({ revision: 'revision-1', rules: [expect.objectContaining({ id: geminiRule.id, name: 'Renamed legacy', platform: 'gemini' })] })
+    })
+  })
 })

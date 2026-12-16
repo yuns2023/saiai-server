@@ -2,11 +2,10 @@ import type { OpsAdvancedSettings, OpsLogFilterProposal, OpsLogFilterReason, Ops
 
 export const localAuthReasons: OpsLogFilterReason[] = ['user_inactive', 'invalid_api_key', 'api_key_disabled', 'api_key_required']
 
+// 新建/修改规则时可选的平台。已有规则里存的其他（已下线）平台原样显示和保留，但不再提供选择。
 export const logFilterPlatforms = [
   { value: 'anthropic', label: 'Anthropic (Claude)' },
-  { value: 'openai', label: 'OpenAI' },
-  { value: 'gemini', label: 'Gemini' },
-  { value: 'antigravity', label: 'Antigravity' }
+  { value: 'openai', label: 'OpenAI' }
 ]
 
 export const legacyLogFilters = [
@@ -88,14 +87,18 @@ export function prefillLogFilterProposal(proposal: OpsLogFilterProposal): OpsLog
   return rule
 }
 
-export function validateLogFilterRule(rule: OpsLogFilterRule, globalConfirmed: boolean): string | null {
+/**
+ * retainedPlatform：这条规则已保存的平台值。已下线的平台只有在与原值完全相同时才放行
+ * （原样保留），不能新写入。
+ */
+export function validateLogFilterRule(rule: OpsLogFilterRule, globalConfirmed: boolean, retainedPlatform?: string): string | null {
   if (!/^[A-Za-z0-9-]{1,80}$/.test(rule.id)) return 'invalidId'
   if (!rule.name.trim() || Array.from(rule.name).length > 120) return 'invalidName'
   if (!['local_auth', 'upstream'].includes(rule.source)) return 'invalidSource'
   if (!['all', 'any'].includes(rule.match_mode)) return 'invalidMatchMode'
   if (rule.group_id != null && (!Number.isInteger(rule.group_id) || rule.group_id <= 0)) return 'invalidGroup'
   if (rule.group_id != null && isPreIdentityKeyFilter(rule)) return 'keyReasonGroupScope'
-  if (rule.platform != null && !logFilterPlatforms.some(platform => platform.value === rule.platform)) return 'invalidPlatform'
+  if (rule.platform != null && !logFilterPlatforms.some(platform => platform.value === rule.platform) && rule.platform !== retainedPlatform) return 'invalidPlatform'
   if ((rule.status_codes ?? []).length > 20 || (rule.status_codes ?? []).some(status => !Number.isInteger(status) || status < 400 || status > 599)) return 'invalidStatuses'
   if ((rule.keywords ?? []).length > 10 || (rule.keywords ?? []).some(keyword => !keyword.trim() || Array.from(keyword).length > 256)) return 'invalidKeywords'
   if (rule.source === 'local_auth' && !localAuthReasons.includes(rule.reason as OpsLogFilterReason)) return 'invalidReason'

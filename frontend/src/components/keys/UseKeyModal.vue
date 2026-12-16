@@ -25,6 +25,16 @@
         </div>
       </div>
 
+      <!-- Retired / unknown platform: no setup instructions -->
+      <div
+        v-else-if="!platformSupported"
+        data-testid="retired-platform-notice"
+        class="flex items-start gap-3 rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300"
+      >
+        <Icon name="infoCircle" size="md" class="mt-0.5 flex-shrink-0 text-gray-400" />
+        <p>{{ t('keys.useKeyModal.retiredPlatform') }}</p>
+      </div>
+
       <!-- Platform-specific content -->
       <template v-else>
         <!-- Description -->
@@ -223,6 +233,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import type { APIEndpoint, PlatformValue } from '@/types'
+import { isSupportedPlatform } from '@/utils/platforms'
 
 interface Props {
   show: boolean
@@ -436,6 +447,7 @@ const platformNote = computed(() => {
   }
 })
 
+const platformSupported = computed(() => isSupportedPlatform(props.platform))
 const showPlatformNote = computed(() => true)
 
 const getCliBase = (baseUrl: string) => {

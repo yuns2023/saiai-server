@@ -41,6 +41,21 @@
       </div>
 
       <div
+        v-if="unsupportedAccounts.length"
+        data-testid="import-unsupported-platforms"
+        class="space-y-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400"
+      >
+        <div class="font-medium">
+          {{ t('admin.proxies.dataImportUnsupportedPlatforms', { count: unsupportedAccounts.length }) }}
+        </div>
+        <ul class="max-h-48 list-disc overflow-auto pl-5 font-mono text-xs">
+          <li v-for="item in unsupportedAccounts" :key="item.index">
+            accounts[{{ item.index }}] {{ item.name }} — {{ item.platform }}
+          </li>
+        </ul>
+      </div>
+
+      <div
         v-if="result"
         class="space-y-2 rounded-xl border border-gray-200 p-4 dark:border-dark-700"
       >
@@ -91,6 +106,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import { adminAPI } from '@/api/admin'
 import { useAppStore } from '@/stores/app'
 import type { AdminDataImportResult } from '@/types'
+import { checkImportPayloadPlatforms, type UnsupportedImportAccount } from '@/utils/adminDataImport'
 
 interface Props {
   show: boolean
@@ -110,6 +126,7 @@ const appStore = useAppStore()
 const importing = ref(false)
 const file = ref<File | null>(null)
 const result = ref<AdminDataImportResult | null>(null)
+const unsupportedAccounts = ref<UnsupportedImportAccount[]>([])
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const fileName = computed(() => file.value?.name || '')
@@ -122,6 +139,7 @@ watch(
     if (open) {
       file.value = null
       result.value = null
+      unsupportedAccounts.value = []
       if (fileInput.value) {
         fileInput.value.value = ''
       }
@@ -136,6 +154,7 @@ const openFilePicker = () => {
 const handleFileChange = (event: Event) => {
   const target = event.target as HTMLInputElement
   file.value = target.files?.[0] || null
+  unsupportedAccounts.value = []
 }
 
 const handleClose = () => {
@@ -170,7 +189,16 @@ const handleImport = async () => {
   importing.value = true
   try {
     const text = await readFileAsText(file.value)
-    const dataPayload = JSON.parse(text)
+    const check = checkImportPayloadPlatforms(JSON.parse(text))
+    if (!check.ok) {
+      // 有不受支持的平台：整次拒绝并逐条列出，不静默丢弃
+      unsupportedAccounts.value = check.unsupported
+      result.value = null
+      appStore.showError(t('admin.proxies.dataImportUnsupportedPlatforms', { count: check.unsupported.length }))
+      return
+    }
+    unsupportedAccounts.value = []
+    const dataPayload = check.payload
 
     const res = await adminAPI.proxies.importData({ data: dataPayload })
 
