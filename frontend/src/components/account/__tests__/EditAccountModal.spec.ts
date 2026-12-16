@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 const { updateAccountMock, checkMixedChannelRiskMock, listClaudeCarpoolDevicesMock } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
+  // Sentinel only: the retired pre-check must never be called.
   checkMixedChannelRiskMock: vi.fn(),
   listClaudeCarpoolDevicesMock: vi.fn()
 }))
@@ -131,8 +132,6 @@ describe('EditAccountModal', () => {
   it('reopening the same account rehydrates the model whitelist from props', async () => {
     const account = buildAccount()
     updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     updateAccountMock.mockResolvedValue(account)
 
     const wrapper = mountModal(account)
@@ -155,10 +154,26 @@ describe('EditAccountModal', () => {
     })
   })
 
-  it('saves only the admin bindings of a listed account, never its market listing group', async () => {
+  it('saves without the retired mixed-channel pre-check or its risk flag', async () => {
+    const account = { ...buildAccount(), group_ids: [3] }
     updateAccountMock.mockReset()
     checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    // Even if an old server still answered the pre-check with a risk, the UI never asks it.
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: true })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(checkMixedChannelRiskMock).not.toHaveBeenCalled()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]).not.toHaveProperty('confirm_mixed_channel_risk')
+    expect(wrapper.emitted('updated')).toHaveLength(1)
+  })
+
+  it('saves only the admin bindings of a listed account, never its market listing group', async () => {
+    updateAccountMock.mockReset()
     const account = {
       ...buildAccount(),
       group_ids: [3],
@@ -189,8 +204,6 @@ describe('EditAccountModal', () => {
 
   it('saves an OpenAI OAuth account without WS settings as passthrough', async () => {
     updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     const account = buildOpenAIOAuthAccount({})
     updateAccountMock.mockResolvedValue(account)
 
@@ -206,8 +219,6 @@ describe('EditAccountModal', () => {
 
   it('keeps an explicitly disabled OpenAI OAuth WS mode off', async () => {
     updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     const account = buildOpenAIOAuthAccount({
       openai_oauth_responses_websockets_v2_mode: 'off',
       openai_oauth_responses_websockets_v2_enabled: false
@@ -229,8 +240,6 @@ describe('EditAccountModal', () => {
     'openai_ws_enabled'
   ])('keeps OpenAI OAuth WS off when only %s is false', async (key) => {
     updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     const account = buildOpenAIOAuthAccount({ [key]: false })
     updateAccountMock.mockResolvedValue(account)
 
@@ -273,10 +282,8 @@ describe('EditAccountModal', () => {
     } as any
 
     updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
     listClaudeCarpoolDevicesMock.mockReset()
     updateAccountMock.mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     listClaudeCarpoolDevicesMock.mockResolvedValue({ unlimited_devices: false, recorded_limit: 5, recorded_count: 0, overflow_count: 0, recorded_items: [], overflow_items: [] })
 
     const wrapper = mountModal(account)
@@ -311,10 +318,8 @@ describe('EditAccountModal', () => {
     } as any
 
     updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
     listClaudeCarpoolDevicesMock.mockReset()
     updateAccountMock.mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     listClaudeCarpoolDevicesMock.mockResolvedValue({
       unlimited_devices: false,
       recorded_limit: 5,
@@ -368,10 +373,8 @@ describe('EditAccountModal', () => {
     } as any
 
     updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
     listClaudeCarpoolDevicesMock.mockReset()
     updateAccountMock.mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     listClaudeCarpoolDevicesMock.mockResolvedValue({
       unlimited_devices: false,
       recorded_limit: 20,
@@ -415,7 +418,6 @@ describe('EditAccountModal', () => {
       extra: { claude_oauth_mode: 'carpool', claude_oauth_carpool_auto_expand_enabled: true }
     } as any
     updateAccountMock.mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     listClaudeCarpoolDevicesMock.mockResolvedValue({
       unlimited_devices: false, recorded_limit: 9, recorded_count: 8, overflow_count: 0,
       recorded_items: [], overflow_items: [], maintenance_enabled: true, admissions_remaining: -1
@@ -439,7 +441,6 @@ describe('EditAccountModal', () => {
       extra: { claude_oauth_mode: 'carpool', claude_oauth_carpool_auto_expand_enabled: true }
     } as any
     updateAccountMock.mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     listClaudeCarpoolDevicesMock.mockResolvedValue({
       unlimited_devices: false, recorded_limit: 9, recorded_count: 8, overflow_count: 0,
       recorded_items: [], overflow_items: [], maintenance_enabled: true, admissions_remaining: 1
@@ -485,9 +486,7 @@ describe('EditAccountModal', () => {
     } as any
 
     updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
     updateAccountMock.mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
     await flushPromises()
@@ -521,9 +520,7 @@ describe('EditAccountModal', () => {
       claude_oauth_mode: 'single_device'
     } as any
     updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
     updateAccountMock.mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
 
     const wrapper = mountModal(account)
     await flushPromises()
@@ -559,10 +556,8 @@ describe('EditAccountModal', () => {
     } as any
 
     updateAccountMock.mockReset()
-    checkMixedChannelRiskMock.mockReset()
     listClaudeCarpoolDevicesMock.mockReset()
     updateAccountMock.mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
     listClaudeCarpoolDevicesMock.mockResolvedValue({
       unlimited_devices: false,
       recorded_limit: 5,
@@ -595,7 +590,6 @@ describe('trusted-only carpool management', () => {
     const account = { ...buildAccount(), type, credentials: { access_token: 'test-token' },
       carpool_user_ids: [7], claude_oauth_mode: 'carpool', extra: { claude_oauth_mode: 'carpool', claude_oauth_carpool_trusted_only: true, unrelated_setting: 'keep' } }
     updateAccountMock.mockReset().mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     listClaudeCarpoolDevicesMock.mockResolvedValue({ recorded_items: [], overflow_items: [] })
     const wrapper = mountModal(account)
     await flushPromises()
@@ -630,7 +624,6 @@ describe('carpool upstream device grouping', () => {
   const emptyOverview = { unlimited_devices: false, recorded_limit: 5, recorded_count: 0, overflow_count: 0, recorded_items: [], overflow_items: [] }
   const reset = (account: any) => {
     updateAccountMock.mockReset().mockResolvedValue(account)
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     listClaudeCarpoolDevicesMock.mockReset().mockResolvedValue(emptyOverview)
   }
   const save = async (wrapper: ReturnType<typeof mountModal>) => {

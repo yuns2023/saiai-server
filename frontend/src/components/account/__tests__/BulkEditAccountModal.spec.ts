@@ -15,6 +15,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       bulkUpdate: vi.fn(),
+      // Sentinel only: the retired pre-check must never be called.
       checkMixedChannelRisk: vi.fn()
     }
   }
@@ -57,15 +58,11 @@ function mountModal(extraProps: Record<string, unknown> = {}) {
 describe('BulkEditAccountModal', () => {
   beforeEach(() => {
     vi.mocked(adminAPI.accounts.bulkUpdate).mockReset()
-    vi.mocked(adminAPI.accounts.checkMixedChannelRisk).mockReset()
 
     vi.mocked(adminAPI.accounts.bulkUpdate).mockResolvedValue({
       success: 2,
       failed: 0,
       results: []
-    } as any)
-    vi.mocked(adminAPI.accounts.checkMixedChannelRisk).mockResolvedValue({
-      has_risk: false
     } as any)
   })
 
@@ -85,6 +82,22 @@ describe('BulkEditAccountModal', () => {
         model_mapping: {}
       }
     })
+  })
+
+  it('changing groups saves directly, without the retired mixed-channel pre-check or risk flag', async () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['anthropic'],
+      selectedTypes: ['oauth']
+    })
+    await wrapper.get('#bulk-edit-groups-enabled').setValue(true)
+    wrapper.findComponent({ name: 'GroupSelector' }).vm.$emit('update:modelValue', [5])
+    await flushPromises()
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(adminAPI.accounts.bulkUpdate).mock.calls[0][1]).toEqual({ group_ids: [5] })
+    expect((adminAPI.accounts as unknown as { checkMixedChannelRisk: ReturnType<typeof vi.fn> }).checkMixedChannelRisk).not.toHaveBeenCalled()
   })
 
   it('批量设置账号模型黑名单时写入 extra', async () => {

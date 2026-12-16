@@ -18,9 +18,7 @@ import type {
   AccountUsageStatsResponse,
   TempUnschedulableStatus,
   AdminDataPayload,
-  AdminDataImportResult,
-  CheckMixedChannelRequest,
-  CheckMixedChannelResponse
+  AdminDataImportResult
 } from '@/types'
 
 /**
@@ -176,16 +174,6 @@ export async function update(id: number, updates: UpdateAccountRequest): Promise
   } catch (err) {
     throw localizeAccountWriteError(err)
   }
-}
-
-/**
- * Check mixed-channel risk for account-group binding.
- */
-export async function checkMixedChannelRisk(
-  payload: CheckMixedChannelRequest
-): Promise<CheckMixedChannelResponse> {
-  const { data } = await apiClient.post<CheckMixedChannelResponse>('/admin/accounts/check-mixed-channel', payload)
-  return data
 }
 
 /**
@@ -872,7 +860,6 @@ export const accountsAPI = {
   getById,
   create,
   update,
-  checkMixedChannelRisk,
   delete: deleteAccount,
   toggleStatus,
   listClaudeCarpoolDevices,

@@ -4,6 +4,8 @@
       'inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium transition-colors',
       badgeClass
     ]"
+    :data-platform="platform || undefined"
+    :title="isKnownPlatform ? undefined : platform || undefined"
   >
     <!-- Platform logo -->
     <PlatformIcon v-if="platform" :platform="platform" size="sm" />
@@ -26,13 +28,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { SubscriptionType, GroupPlatform } from '@/types'
+import type { SubscriptionType, PlatformValue } from '@/types'
+import { isSupportedPlatform } from '@/utils/platforms'
 import PlatformIcon from './PlatformIcon.vue'
 
 interface Props {
   wrapName?: boolean
   name: string
-  platform?: GroupPlatform
+  /** Any platform string read from the server; unknown ones get neutral colors. */
+  platform?: PlatformValue | null
   subscriptionType?: SubscriptionType
   rateMultiplier?: number
   userRateMultiplier?: number | null // 用户专属倍率
@@ -50,6 +54,7 @@ const props = withDefaults(defineProps<Props>(), {
 const { t } = useI18n()
 
 const isSubscription = computed(() => props.subscriptionType === 'subscription')
+const isKnownPlatform = computed(() => !props.platform || isSupportedPlatform(props.platform))
 
 // 是否有专属倍率（且与默认倍率不同）
 const hasCustomRate = computed(() => {
@@ -114,11 +119,8 @@ const labelClass = computed(() => {
   if (props.platform === 'openai') {
     return `${base} bg-emerald-200/60 text-emerald-800 dark:bg-emerald-800/40 dark:text-emerald-300`
   }
-  if (props.platform === 'gemini') {
-    return `${base} bg-blue-200/60 text-blue-800 dark:bg-blue-800/40 dark:text-blue-300`
-  }
-  if (props.platform === 'sora') {
-    return `${base} bg-rose-200/60 text-rose-800 dark:bg-rose-800/40 dark:text-rose-300`
+  if (!isKnownPlatform.value) {
+    return `${base} bg-gray-200/60 text-gray-800 dark:bg-dark-600 dark:text-gray-300`
   }
   return `${base} bg-violet-200/60 text-violet-800 dark:bg-violet-800/40 dark:text-violet-300`
 })
@@ -136,17 +138,11 @@ const badgeClass = computed(() => {
       ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
       : 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400'
   }
-  if (props.platform === 'gemini') {
-    return isSubscription.value
-      ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
-      : 'bg-sky-50 text-sky-700 dark:bg-sky-900/20 dark:text-sky-400'
+  if (!isKnownPlatform.value) {
+    // A retired / unknown platform from historic data: neutral colors.
+    return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
   }
-  if (props.platform === 'sora') {
-    return isSubscription.value
-      ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
-      : 'bg-rose-50 text-rose-700 dark:bg-rose-900/20 dark:text-rose-400'
-  }
-  // Fallback: original colors
+  // No platform: original colors
   return isSubscription.value
     ? 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400'
     : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'

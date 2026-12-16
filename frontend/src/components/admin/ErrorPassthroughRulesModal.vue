@@ -318,6 +318,29 @@
                 <span class="text-xs text-gray-700 dark:text-gray-300">{{ platform.label }}</span>
               </label>
             </div>
+            <!-- Retired / unknown platforms stored on this rule: kept in the payload untouched
+                 (never silently dropped — an empty list would match every platform). -->
+            <div v-if="retiredFormPlatforms.length > 0" class="mt-2" data-testid="retired-platforms">
+              <p class="text-xs text-amber-700 dark:text-amber-400">{{ t('admin.errorPassthrough.form.retiredPlatforms') }}</p>
+              <div class="mt-1 flex flex-wrap gap-2">
+                <span
+                  v-for="platform in retiredFormPlatforms"
+                  :key="platform"
+                  class="inline-flex items-center gap-1 rounded-sm bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+                >
+                  {{ platform }}
+                  <button
+                    type="button"
+                    class="text-gray-400 hover:text-red-500"
+                    :data-testid="`remove-retired-platform-${platform}`"
+                    :title="t('admin.errorPassthrough.form.removeRetiredPlatform')"
+                    :aria-label="t('admin.errorPassthrough.form.removeRetiredPlatform')"
+                    @click="removeRetiredPlatform(platform)"
+                  >×</button>
+                </span>
+              </div>
+              <p class="input-hint text-xs mt-1">{{ t('admin.errorPassthrough.form.retiredPlatformsHint') }}</p>
+            </div>
             <p class="input-hint text-xs mt-1">{{ t('admin.errorPassthrough.form.platformsHint') }}</p>
           </div>
         </div>
@@ -435,6 +458,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import type { ErrorPassthroughRule } from '@/api/admin/errorPassthrough'
+import { SUPPORTED_PLATFORMS, isSupportedPlatform, platformLabel } from '@/utils/platforms'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -484,11 +508,14 @@ const matchModeOptions = computed(() => [
   { value: 'all', label: t('admin.errorPassthrough.matchMode.all'), description: t('admin.errorPassthrough.matchMode.allHint') }
 ])
 
-const platformOptions = [
-  { value: 'anthropic', label: 'Anthropic' },
-  { value: 'openai', label: 'OpenAI' },
-  { value: 'gemini', label: 'Gemini' }
-]
+const platformOptions = SUPPORTED_PLATFORMS.map((value) => ({ value, label: platformLabel(value) }))
+
+// Platforms on the rule that can no longer be picked (retired). Shown read-only and sent
+// back as stored; only an explicit removal by the admin drops one.
+const retiredFormPlatforms = computed(() => form.platforms.filter((p) => !isSupportedPlatform(p)))
+const removeRetiredPlatform = (platform: string) => {
+  form.platforms = form.platforms.filter((p) => p !== platform)
+}
 
 // Load rules when dialog opens
 watch(() => props.show, (newVal) => {
@@ -594,7 +621,7 @@ const handleSubmit = async () => {
       error_codes: errorCodes,
       keywords: keywords,
       match_mode: form.match_mode,
-      platforms: form.platforms,
+      platforms: [...form.platforms],
       passthrough_code: form.passthrough_code,
       response_code: form.passthrough_code ? null : form.response_code,
       passthrough_body: form.passthrough_body,

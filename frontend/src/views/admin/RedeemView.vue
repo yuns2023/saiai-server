@@ -447,7 +447,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { adminAPI } from '@/api/admin'
 import { formatDateTime } from '@/utils/format'
-import type { RedeemCode, RedeemCodeType, RedeemRecordType, Group, GroupPlatform, SubscriptionType } from '@/types'
+import type { RedeemCode, RedeemCodeType, RedeemRecordType, Group, PlatformValue, SubscriptionType } from '@/types'
 import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -467,7 +467,7 @@ interface GroupOption {
   value: number
   label: string
   description: string | null
-  platform: GroupPlatform
+  platform: PlatformValue
   subscriptionType: SubscriptionType
   rate: number
 }

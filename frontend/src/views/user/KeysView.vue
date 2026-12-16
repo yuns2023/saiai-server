@@ -1057,7 +1057,7 @@ import KeyAdvancedDialog from '@/components/keys/KeyAdvancedDialog.vue'
 import KeySmartSwitchEditor from '@/components/keys/KeySmartSwitchEditor.vue'
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
-	import type { ApiKey, Group, PublicSettings, SubscriptionType, GroupPlatform } from '@/types'
+	import type { ApiKey, Group, PublicSettings, SubscriptionType, PlatformValue } from '@/types'
 import type { Column } from '@/components/common/types'
 import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
@@ -1079,7 +1079,7 @@ interface GroupOption {
   rate: number | undefined
   userRate: number | null
   subscriptionType: SubscriptionType
-  platform: GroupPlatform
+  platform: PlatformValue
 }
 
 const appStore = useAppStore()

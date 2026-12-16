@@ -69,11 +69,13 @@ import { computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Icon } from '@/components/icons'
 import type { Account } from '@/types'
+import { isSupportedPlatform } from '@/utils/platforms'
 
 const props = defineProps<{ show: boolean; account: Account | null; position: { top: number; left: number } | null }>()
 const emit = defineEmits(['close', 'stats', 'reauth', 'refresh-token', 'recover-state', 'clear-quota-snapshot', 'quota-window-restart', 'reset-quota', 'codex-reset', 'set-owner', 'market', 'plan-kind'])
 const { t } = useI18n()
-const isRetiredPlatform = computed(() => props.account?.platform === 'antigravity' || props.account?.platform === 'sora')
+// Historic rows of a retired / unknown platform: read-only, no owner, reauth or recovery actions.
+const isRetiredPlatform = computed(() => !!props.account && !isSupportedPlatform(props.account.platform))
 const isRateLimited = computed(() => {
   if (props.account?.rate_limit_reset_at && new Date(props.account.rate_limit_reset_at) > new Date()) {
     return true

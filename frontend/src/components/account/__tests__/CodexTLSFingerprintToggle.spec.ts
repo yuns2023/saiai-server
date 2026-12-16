@@ -15,7 +15,6 @@ vi.mock('@/api/admin', () => ({
     accounts: {
       create: createAccountMock,
       update: updateAccountMock,
-      checkMixedChannelRisk: vi.fn().mockResolvedValue({ has_risk: false }),
       listClaudeCarpoolDevices: vi.fn().mockResolvedValue([])
     }
   }

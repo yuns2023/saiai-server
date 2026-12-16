@@ -90,13 +90,11 @@
                   ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
                   : value === 'openai'
                     ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
-                    : value === 'antigravity'
-                      ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400'
-                      : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
+                    : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
               ]"
             >
               <PlatformIcon :platform="value" size="xs" />
-              {{ t('admin.groups.platforms.' + value) }}
+              {{ groupPlatformLabel(value) }}
             </span>
           </template>
 
@@ -619,51 +617,6 @@
               :placeholder="t('admin.groups.subscription.revenueRatePlaceholder')"
             />
             <p class="input-hint">{{ t('admin.groups.subscription.revenueRateHint') }}</p>
-          </div>
-        </div>
-
-        <!-- 图片生成计费配置（仅 gemini 平台） -->
-        <div v-if="createForm.platform === 'gemini'" class="border-t pt-4">
-          <label class="block mb-2 font-medium text-gray-700 dark:text-gray-300">
-            {{ t('admin.groups.imagePricing.title') }}
-          </label>
-          <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
-            {{ t('admin.groups.imagePricing.description') }}
-          </p>
-          <div class="grid grid-cols-3 gap-3">
-            <div>
-              <label class="input-label">1K ($)</label>
-              <input
-                v-model.number="createForm.image_price_1k"
-                type="number"
-                step="0.001"
-                min="0"
-                class="input"
-                placeholder="0.134"
-              />
-            </div>
-            <div>
-              <label class="input-label">2K ($)</label>
-              <input
-                v-model.number="createForm.image_price_2k"
-                type="number"
-                step="0.001"
-                min="0"
-                class="input"
-                placeholder="0.201"
-              />
-            </div>
-            <div>
-              <label class="input-label">4K ($)</label>
-              <input
-                v-model.number="createForm.image_price_4k"
-                type="number"
-                step="0.001"
-                min="0"
-                class="input"
-                placeholder="0.268"
-              />
-            </div>
           </div>
         </div>
 
@@ -1530,51 +1483,6 @@
           </div>
         </div>
 
-        <!-- 图片生成计费配置（仅 gemini 平台） -->
-        <div v-if="editForm.platform === 'gemini'" class="border-t pt-4">
-          <label class="block mb-2 font-medium text-gray-700 dark:text-gray-300">
-            {{ t('admin.groups.imagePricing.title') }}
-          </label>
-          <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
-            {{ t('admin.groups.imagePricing.description') }}
-          </p>
-          <div class="grid grid-cols-3 gap-3">
-            <div>
-              <label class="input-label">1K ($)</label>
-              <input
-                v-model.number="editForm.image_price_1k"
-                type="number"
-                step="0.001"
-                min="0"
-                class="input"
-                placeholder="0.134"
-              />
-            </div>
-            <div>
-              <label class="input-label">2K ($)</label>
-              <input
-                v-model.number="editForm.image_price_2k"
-                type="number"
-                step="0.001"
-                min="0"
-                class="input"
-                placeholder="0.201"
-              />
-            </div>
-            <div>
-              <label class="input-label">4K ($)</label>
-              <input
-                v-model.number="editForm.image_price_4k"
-                type="number"
-                step="0.001"
-                min="0"
-                class="input"
-                placeholder="0.268"
-              />
-            </div>
-          </div>
-        </div>
-
         <!-- Claude Code 客户端限制（仅 anthropic 平台） -->
         <div v-if="editForm.platform === 'anthropic'" class="border-t pt-4">
           <div class="mb-1.5 flex items-center gap-1">
@@ -2132,12 +2040,10 @@
                       ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
                       : group.platform === 'openai'
                         ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
-                        : group.platform === 'antigravity'
-                          ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400'
-                          : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
+                        : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
                   ]"
                 >
-                  {{ t('admin.groups.platforms.' + group.platform) }}
+                  {{ groupPlatformLabel(group.platform) }}
                 </span>
               </div>
             </div>
@@ -2219,6 +2125,7 @@ import GroupCapacityBadge from '@/components/common/GroupCapacityBadge.vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { isHostedUsageEligible, supportsHostedUsage } from '@/utils/hostedUsage'
+import { SUPPORTED_PLATFORMS, isSupportedPlatform, platformLabel } from '@/utils/platforms'
 import {
   checkAskRange,
   groupAskRange,
@@ -2266,23 +2173,19 @@ const exclusiveOptions = computed(() => [
   { value: 'false', label: t('admin.groups.nonExclusive') }
 ])
 
-const platformOptions = computed(() => [
-  { value: 'anthropic', label: 'Anthropic' },
-  { value: 'openai', label: 'OpenAI' },
-  { value: 'gemini', label: 'Gemini' }
-])
+const platformOptions = computed(() => SUPPORTED_PLATFORMS.map((value) => ({ value, label: platformLabel(value) })))
 
 const platformFilterOptions = computed(() => [
   { value: '', label: t('admin.groups.allPlatforms') },
-  { value: 'anthropic', label: 'Anthropic' },
-  { value: 'openai', label: 'OpenAI' },
-  { value: 'gemini', label: 'Gemini' },
-  { value: 'antigravity', label: 'Antigravity' },
-  { value: 'sora', label: 'Sora' }
+  ...platformOptions.value
 ])
 
-const isRetiredPlatform = (platform: GroupPlatform) =>
-  platform === 'antigravity' || platform === 'sora'
+// Historic groups of a retired / unknown platform stay listed but read-only.
+const isRetiredPlatform = (platform: string) => !isSupportedPlatform(platform)
+
+// Platform name for a group row; unknown (retired) values are shown as stored.
+const groupPlatformLabel = (platform: string) =>
+  isSupportedPlatform(platform) ? t('admin.groups.platforms.' + platform) : platform
 
 const editStatusOptions = computed(() => [
   { value: 'active', label: t('admin.accounts.status.active') },
@@ -2455,10 +2358,6 @@ const createForm = reactive({
   monthly_limit_usd: null as number | null,
   // 统计用订阅折算倍率（元 / $1 订阅额度），null = 未配置
   subscription_revenue_rate: null as number | null,
-  // 图片生成计费配置（仅 gemini 平台使用）
-  image_price_1k: null as number | null,
-  image_price_2k: null as number | null,
-  image_price_4k: null as number | null,
   // Claude Code 客户端限制（仅 anthropic 平台使用）
   claude_code_only: false,
   allow_claude_context_1m_beta: false,
@@ -2731,10 +2630,6 @@ const editForm = reactive({
   monthly_limit_usd: null as number | null,
   // 统计用订阅折算倍率（元 / $1 订阅额度），null = 未配置
   subscription_revenue_rate: null as number | null,
-  // 图片生成计费配置（仅 gemini 平台使用）
-  image_price_1k: null as number | null,
-  image_price_2k: null as number | null,
-  image_price_4k: null as number | null,
   // Claude Code 客户端限制（仅 anthropic 平台使用）
   claude_code_only: false,
   allow_claude_context_1m_beta: false,
@@ -2789,7 +2684,7 @@ const loadGroups = async () => {
   loading.value = true
   try {
     const response = await adminAPI.groups.list(pagination.page, pagination.page_size, {
-      platform: (filters.platform as GroupPlatform) || undefined,
+      platform: filters.platform || undefined,
       status: filters.status as any,
       is_exclusive: filters.is_exclusive ? filters.is_exclusive === 'true' : undefined,
       search: searchQuery.value.trim() || undefined
@@ -2902,9 +2797,6 @@ const closeCreateModal = () => {
   createForm.weekly_limit_usd = null
   createForm.monthly_limit_usd = null
   createForm.subscription_revenue_rate = null
-  createForm.image_price_1k = null
-  createForm.image_price_2k = null
-  createForm.image_price_4k = null
   createForm.claude_code_only = false
   createForm.allow_claude_context_1m_beta = false
   createForm.claude_oauth_request_gate_disabled = false
@@ -3088,6 +2980,8 @@ const handleCreateGroup = async () => {
 }
 
 const handleEdit = async (group: AdminGroup) => {
+  // Historic groups of a retired platform are read-only (the edit button is hidden too).
+  if (!isSupportedPlatform(group.platform)) return
   editingGroup.value = group
   editForm.name = group.name
   editForm.description = group.description || ''
@@ -3112,9 +3006,6 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.weekly_limit_usd = group.weekly_limit_usd
   editForm.monthly_limit_usd = group.monthly_limit_usd
   editForm.subscription_revenue_rate = group.subscription_revenue_rate ?? null
-  editForm.image_price_1k = group.image_price_1k
-  editForm.image_price_2k = group.image_price_2k
-  editForm.image_price_4k = group.image_price_4k
   editForm.claude_code_only = group.claude_code_only || false
   editForm.allow_claude_context_1m_beta = group.allow_claude_context_1m_beta || false
   editForm.claude_oauth_request_gate_disabled = group.claude_oauth_request_gate_disabled || false
@@ -3310,7 +3201,7 @@ watch(
       createForm.codex_client_policy = 'off'
       createForm.codex_cn_timezone_guard = false
     }
-    if (!['anthropic', 'antigravity'].includes(newVal)) createForm.claude_device_limit_mode = 'off'
+    if (newVal !== 'anthropic') createForm.claude_device_limit_mode = 'off'
     if (!supportsHostedUsage(newVal)) createForm.hosted_usage_enabled = false
     if (newVal !== 'anthropic') createForm.market_tier = false
   }
@@ -3332,7 +3223,7 @@ watch(
       editForm.codex_client_policy = 'off'
       editForm.codex_cn_timezone_guard = false
     }
-    if (!['anthropic', 'antigravity'].includes(newVal)) editForm.claude_device_limit_mode = 'off'
+    if (newVal !== 'anthropic') editForm.claude_device_limit_mode = 'off'
     if (!supportsHostedUsage(newVal)) editForm.hosted_usage_enabled = false
     if (newVal !== 'anthropic') editForm.market_tier = false
   }

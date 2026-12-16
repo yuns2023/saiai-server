@@ -162,7 +162,7 @@ import ModelDistributionChart from '@/components/charts/ModelDistributionChart.v
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import type { UserBreakdownParams } from '@/api/admin/dashboard'
 import Icon from '@/components/icons/Icon.vue'
-import type { AccountPlatform, AdminUsageLog, TrendDataPoint, ModelStat, GroupStat, EndpointStat, AdminUser } from '@/types'; import type { AdminUsageStatsResponse, AdminUsageQueryParams } from '@/api/admin/usage'
+import type { PlatformValue, AdminUsageLog, TrendDataPoint, ModelStat, GroupStat, EndpointStat, AdminUser } from '@/types'; import type { AdminUsageStatsResponse, AdminUsageQueryParams } from '@/api/admin/usage'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -289,8 +289,9 @@ const getSingleQueryValue = (value: string | null | Array<string | null> | undef
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
-const USAGE_PLATFORMS: readonly AccountPlatform[] = ['anthropic', 'openai', 'gemini', 'antigravity', 'sora']
-const getPlatformQueryValue = (value: string | null | Array<string | null> | undefined): AccountPlatform | undefined => {
+// Includes retired platforms so historic usage stays filterable (read-only history).
+const USAGE_PLATFORMS: readonly PlatformValue[] = ['anthropic', 'openai', 'gemini', 'antigravity', 'sora']
+const getPlatformQueryValue = (value: string | null | Array<string | null> | undefined): PlatformValue | undefined => {
   const raw = getSingleQueryValue(value)?.trim().toLowerCase()
   return USAGE_PLATFORMS.find((platform) => platform === raw)
 }

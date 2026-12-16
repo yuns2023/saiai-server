@@ -111,9 +111,6 @@ export interface AdminUser extends User {
   codex_device_count?: number | null
   // 7 天内计费请求的客户端校验状态计数（仅 observe 分组采集）；null 表示暂不可用
   client_attestation_7d?: Partial<Record<ClientAttestationStatus, number>> | null
-  // Sora 存储配额（字节）
-  sora_storage_quota_bytes: number
-  sora_storage_used_bytes: number
 }
 
 export interface LoginRequest {
@@ -463,7 +460,15 @@ export interface PaginationConfig {
 
 // ==================== API Key & Group Types ====================
 
-export type GroupPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'sora'
+/** Platforms that can still be created or written (accounts, groups, rules). */
+export type SupportedPlatform = 'anthropic' | 'openai'
+/**
+ * A platform as read back from the server. Historic rows may carry a retired platform:
+ * readers must accept any string. This site itself only offers Anthropic (lib/platforms.ts).
+ */
+export type PlatformValue = SupportedPlatform | (string & {})
+/** Write type for group platforms. */
+export type GroupPlatform = SupportedPlatform
 
 export type SubscriptionType = 'standard' | 'subscription'
 
@@ -471,7 +476,7 @@ export interface Group {
   id: number
   name: string
   description: string | null
-  platform: GroupPlatform
+  platform: PlatformValue
   rate_multiplier: number
   is_exclusive: boolean
   hosted_usage_enabled?: boolean
@@ -497,17 +502,6 @@ export interface Group {
   monthly_limit_usd: number | null
   // 统计用订阅折算倍率（元 / $1 订阅额度，仅管理员接口返回）；null = 未配置
   subscription_revenue_rate?: number | null
-  // 图片生成计费配置（仅 antigravity 平台使用）
-  image_price_1k: number | null
-  image_price_2k: number | null
-  image_price_4k: number | null
-  // Sora 按次计费配置
-  sora_image_price_360: number | null
-  sora_image_price_540: number | null
-  sora_video_price_per_request: number | null
-  sora_video_price_per_request_hd: number | null
-  // Sora 存储配额（字节）
-  sora_storage_quota_bytes: number
   // Claude Code 客户端限制
   claude_code_only: boolean
   allow_claude_context_1m_beta: boolean
@@ -549,13 +543,8 @@ export interface AdminGroup extends Group {
   blocked_model_patterns: string[]
   model_rate_multipliers: Record<string, number>
 
-  // MCP XML 协议注入（仅 antigravity 平台使用）
-  mcp_xml_inject: boolean
   // Claude usage 模拟开关（仅 anthropic 平台使用）
   simulate_claude_max_enabled: boolean
-
-  // 支持的模型系列（仅 antigravity 平台使用）
-  supported_model_scopes?: string[]
 
   // 分组下账号数量（仅管理员可见）
   account_count?: number
@@ -747,14 +736,6 @@ export interface CreateGroupRequest {
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
   subscription_revenue_rate?: number | null
-  image_price_1k?: number | null
-  image_price_2k?: number | null
-  image_price_4k?: number | null
-  sora_image_price_360?: number | null
-  sora_image_price_540?: number | null
-  sora_video_price_per_request?: number | null
-  sora_video_price_per_request_hd?: number | null
-  sora_storage_quota_bytes?: number
   claude_code_only?: boolean
   allow_claude_context_1m_beta?: boolean
 	claude_oauth_request_gate_disabled?: boolean
@@ -782,9 +763,7 @@ export interface CreateGroupRequest {
   fallback_group_id_on_invalid_request?: number | null
   blocked_model_patterns?: string[]
   model_rate_multipliers?: Record<string, number>
-  mcp_xml_inject?: boolean
   simulate_claude_max_enabled?: boolean
-  supported_model_scopes?: string[]
   // 从指定分组复制账号
   copy_accounts_from_group_ids?: number[]
 }
@@ -805,14 +784,6 @@ export interface UpdateGroupRequest {
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
   subscription_revenue_rate?: number | null
-  image_price_1k?: number | null
-  image_price_2k?: number | null
-  image_price_4k?: number | null
-  sora_image_price_360?: number | null
-  sora_image_price_540?: number | null
-  sora_video_price_per_request?: number | null
-  sora_video_price_per_request_hd?: number | null
-  sora_storage_quota_bytes?: number
   claude_code_only?: boolean
   allow_claude_context_1m_beta?: boolean
 	claude_oauth_request_gate_disabled?: boolean
@@ -840,15 +811,14 @@ export interface UpdateGroupRequest {
   fallback_group_id_on_invalid_request?: number | null
   blocked_model_patterns?: string[]
   model_rate_multipliers?: Record<string, number>
-  mcp_xml_inject?: boolean
   simulate_claude_max_enabled?: boolean
-  supported_model_scopes?: string[]
   copy_accounts_from_group_ids?: number[]
 }
 
 // ==================== Account & Proxy Types ====================
 
-export type AccountPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'sora'
+/** Write type for account platforms; read data uses PlatformValue. */
+export type AccountPlatform = SupportedPlatform
 export type AccountType = 'oauth' | 'setup-token' | 'apikey' | 'upstream' | 'bedrock'
 export type OAuthAddMethod = 'oauth' | 'setup-token'
 export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h'
@@ -891,7 +861,7 @@ export interface Proxy {
 export interface ProxyAccountSummary extends AccountStatusSnapshot {
   id: number
   name: string
-  platform: AccountPlatform
+  platform: PlatformValue
   type: AccountType
   notes?: string | null
 }
@@ -920,34 +890,6 @@ export interface ProxyQualityCheckResult {
   challenge_count: number
   checked_at: number
   items: ProxyQualityCheckItem[]
-}
-
-// Gemini credentials structure for OAuth and API Key authentication
-export interface GeminiCredentials {
-  // API Key authentication
-  api_key?: string
-
-  // OAuth authentication
-  access_token?: string
-  refresh_token?: string
-  oauth_type?: 'code_assist' | 'google_one' | 'ai_studio' | string
-  tier_id?:
-    | 'google_one_free'
-    | 'google_ai_pro'
-    | 'google_ai_ultra'
-    | 'gcp_standard'
-    | 'gcp_enterprise'
-    | 'aistudio_free'
-    | 'aistudio_paid'
-    | 'LEGACY'
-    | 'PRO'
-    | 'ULTRA'
-    | string
-  project_id?: string
-  token_type?: string
-  scope?: string
-  expires_at?: string
-  model_mapping?: Record<string, string>
 }
 
 export interface TempUnschedulableRule {
@@ -999,10 +941,10 @@ export interface Account {
   id: number
   name: string
   notes?: string | null
-  platform: AccountPlatform
+  platform: PlatformValue
   type: AccountType
   credentials?: Record<string, unknown>
-  // Extra fields including Codex usage and model-level rate limits (Antigravity smart retry)
+  // Extra fields including Codex usage and model-level rate limits
   extra?: (CodexUsageSnapshot & {
     model_rate_limits?: Record<string, { rate_limited_at: string; rate_limit_reset_at: string }>
   } & Record<string, unknown>)
@@ -1082,7 +1024,7 @@ export interface Account {
   claude_oauth_single_device_admission_target?: number | null
   claude_oauth_single_device_admission_auto_expand_enabled?: boolean | null
 
-  // 客户端亲和调度（仅 Anthropic/Antigravity 平台有效）
+  // 客户端亲和调度（仅 Anthropic 平台有效）
   // 启用后新会话会优先调度到客户端之前使用过的账号
   client_affinity_enabled?: boolean | null
   affinity_client_count?: number | null
@@ -1154,12 +1096,6 @@ export interface UsageProgress {
   limit_requests?: number
 }
 
-// Antigravity 单个模型的配额信息
-export interface AntigravityModelQuota {
-  utilization: number // 使用率 0-100
-  reset_time: string  // 重置时间 ISO8601
-}
-
 export interface AccountUsageInfo {
   source?: 'passive' | 'active'
   updated_at: string | null
@@ -1167,27 +1103,7 @@ export interface AccountUsageInfo {
   seven_day: UsageProgress | null
   seven_day_sonnet: UsageProgress | null
   seven_day_fable?: UsageProgress | null
-  gemini_shared_daily?: UsageProgress | null
-  gemini_pro_daily?: UsageProgress | null
-  gemini_flash_daily?: UsageProgress | null
-  gemini_shared_minute?: UsageProgress | null
-  gemini_pro_minute?: UsageProgress | null
-  gemini_flash_minute?: UsageProgress | null
-  antigravity_quota?: Record<string, AntigravityModelQuota> | null
-  ai_credits?: Array<{
-    credit_type?: string
-    amount?: number
-    minimum_balance?: number
-  }> | null
-  // Antigravity 403 forbidden 状态
-  is_forbidden?: boolean
-  forbidden_reason?: string
-  forbidden_type?: string   // "validation" | "violation" | "forbidden"
-  validation_url?: string   // 验证/申诉链接
-
   // 状态标记（后端自动推导）
-  needs_verify?: boolean    // 需要人工验证（forbidden_type=validation）
-  is_banned?: boolean       // 账号被封（forbidden_type=violation）
   needs_reauth?: boolean    // token 失效需重新授权（401）
 
   // 机器可读错误码：forbidden / unauthenticated / rate_limited / network_error
@@ -1238,7 +1154,6 @@ export interface CreateAccountRequest {
   group_ids?: number[]
   expires_at?: number | null
   auto_pause_on_expired?: boolean
-  confirm_mixed_channel_risk?: boolean
 }
 
 export interface UpdateAccountRequest {
@@ -1259,29 +1174,6 @@ export interface UpdateAccountRequest {
   group_ids?: number[]
   expires_at?: number | null
   auto_pause_on_expired?: boolean
-  confirm_mixed_channel_risk?: boolean
-}
-
-export interface CheckMixedChannelRequest {
-  platform: AccountPlatform
-  type?: AccountType
-  extra?: Record<string, unknown>
-  group_ids: number[]
-  account_id?: number
-}
-
-export interface MixedChannelWarningDetails {
-  group_id: number
-  group_name: string
-  current_platform: string
-  other_platform: string
-}
-
-export interface CheckMixedChannelResponse {
-  has_risk: boolean
-  error?: string
-  message?: string
-  details?: MixedChannelWarningDetails
 }
 
 export interface CreateProxyRequest {
@@ -1325,7 +1217,7 @@ export interface AdminDataProxy {
 export interface AdminDataAccount {
   name: string
   notes?: string | null
-  platform: AccountPlatform
+  platform: PlatformValue
   type: AccountType
   credentials: Record<string, unknown>
   extra?: Record<string, unknown>

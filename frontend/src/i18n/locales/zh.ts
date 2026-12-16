@@ -417,7 +417,7 @@ export default {
     goToDashboard: '进入控制台',
     // 新增：面向用户的价值主张
     heroSubtitle: '一个密钥，畅用多个 AI 模型',
-    heroDescription: '无需管理多个订阅账号，一站式接入 Claude、GPT、Gemini 等主流 AI 服务',
+    heroDescription: '无需管理多个订阅账号，一站式接入 Claude、GPT 等主流 AI 服务',
     tags: {
       subscriptionToApi: '订阅转 API',
       stickySession: '会话保持',
@@ -500,7 +500,6 @@ export default {
       supported: '已支持',
       soon: '即将推出',
       claude: 'Claude',
-      gemini: 'Gemini',
       more: '更多'
     },
     // CTA 区块
@@ -1179,7 +1178,6 @@ export default {
         run: '在终端执行',
         runHint: '在 {terminal} 中粘贴并执行以下命令。',
         start: '启动客户端',
-        geminiStart: '在执行环境变量命令的同一终端运行 gemini。'
       },
       description: '请先安装 Claude Code。下方命令安装或复用 SAIAI，并完成配置。',
       endpointLabel: 'API 线路',
@@ -1216,15 +1214,8 @@ export default {
       },
       cliTabs: {
         claudeCode: 'Claude Code',
-        geminiCli: 'Gemini CLI',
         codexCli: 'Codex',
         opencode: 'OpenCode'
-      },
-      gemini: {
-        description:
-          '将以下环境变量添加到您的终端配置文件或直接在终端中运行，以配置 Gemini CLI 访问。',
-        modelComment: '如果你有 Gemini 3 权限可以填：gemini-3-pro-preview',
-        note: '这些环境变量将在当前终端会话中生效。如需永久配置，请将其添加到 ~/.bashrc、~/.zshrc 或相应的配置文件中。'
       },
       opencode: {
         title: 'OpenCode 配置示例',
@@ -1253,8 +1244,6 @@ export default {
       description: '请选择您要导入到 CC-Switch 的客户端类型：',
       claudeCode: 'Claude Code',
       claudeCodeDesc: '导入为 Claude Code 配置',
-      geminiCli: 'Gemini CLI',
-      geminiCliDesc: '导入为 Gemini CLI 配置'
     },
     // 配额和有效期
     quotaLimit: '总消费额度',
@@ -2594,9 +2583,6 @@ export default {
         all: '全部平台',
         anthropic: 'Anthropic',
         openai: 'OpenAI',
-        gemini: 'Gemini',
-        antigravity: 'Antigravity',
-        sora: 'Sora'
       },
       saving: '保存中...',
       noGroups: '暂无分组',
@@ -2671,10 +2657,6 @@ export default {
         revenueRate: '订阅折算倍率（元 / $1 额度）',
         revenueRatePlaceholder: '未配置，例如 0.64',
         revenueRateHint: '只用于统计，不影响扣费和限额。使用记录、排行和账号统计里的「订阅折算」= 订阅额度消耗 × 分组当前的这个倍率；修改后历史统计也会按新倍率重算。留空表示未配置，0 表示免费。'
-      },
-      imagePricing: {
-        title: '图片生成计费',
-        description: '配置图片生成模型的图片生成价格，留空则使用默认价格'
       },
       claudeCode: {
         title: 'Claude Code 客户端限制',
@@ -2938,20 +2920,6 @@ export default {
         searchAccountPlaceholder: '搜索账号...',
         accountsHint: '选择此模型模式优先使用的账号'
       },
-      mcpXml: {
-        title: 'MCP XML 协议注入',
-        tooltip: '启用后，当请求包含 MCP 工具时，会在 system prompt 中注入 XML 格式调用协议提示词。关闭此选项可避免对某些客户端造成干扰。',
-        enabled: '已启用',
-        disabled: '已禁用'
-      },
-      supportedScopes: {
-        title: '支持的模型系列',
-        tooltip: '选择此分组支持的模型系列。未勾选的系列将不会被路由到此分组。',
-        claude: 'Claude',
-        geminiText: 'Gemini Text',
-        geminiImage: 'Gemini Image',
-        hint: '至少选择一个模型系列'
-      }
     },
 
     // Subscriptions Management
@@ -3419,9 +3387,6 @@ export default {
         claude: 'Claude',
         openai: 'OpenAI',
         anthropic: 'Anthropic',
-        gemini: 'Gemini',
-        antigravity: 'Antigravity',
-        sora: 'Sora'
       },
       types: {
         oauth: 'OAuth',
@@ -3449,9 +3414,6 @@ export default {
         errorSinceUnknown: '出错时间未知（升级前已出错）',
         rateLimitedAutoResume: '{time} 自动恢复',
         modelRateLimitedUntil: '{model} 限流至 {time}',
-        modelCreditOveragesUntil: '{model} 正在使用 AI Credits，至 {time}',
-        creditsExhausted: '积分已用尽',
-        creditsExhaustedUntil: 'AI Credits 已用尽，预计 {time} 恢复',
         overloadedUntil: '负载过重，重置时间：{time}',
         viewTempUnschedDetails: '查看临时不可调度详情'
       },
@@ -3501,11 +3463,6 @@ export default {
       usageWindow: {
         statsTitle: '5小时窗口用量统计',
         statsTitleDaily: '每日用量统计',
-        geminiProDaily: 'Pro',
-        geminiFlashDaily: 'Flash',
-        gemini3Pro: 'G3P',
-        gemini3Flash: 'G3F',
-        gemini3Image: 'G31FI',
         claude: 'Claude',
         fableWeekly: 'Fable 7天独立额度',
         passiveSampled: '被动采样',
@@ -3523,16 +3480,6 @@ export default {
         restartedHint: '统计自 {time} 起（{source}）：上游在窗口中途清零了用量，之前的用量不计入标准价、A/U 和估算',
         restartSourceAuto: '检测到用量下降',
         restartSourceManual: '手动'
-      },
-      tier: {
-        free: 'Free',
-        pro: 'Pro',
-        ultra: 'Ultra',
-        aiPremium: 'AI Premium',
-        standard: '标准版',
-        basic: '基础版',
-        personal: '个人版',
-        unlimited: '无限制'
       },
       forbidden: '已封禁',
       forbiddenValidation: '需要验证',
@@ -3833,8 +3780,6 @@ export default {
       failedToCreate: '创建账号失败',
       failedToUpdate: '更新账号失败',
       pleaseSelectStatus: '请选择有效的账号状态',
-      mixedChannelWarningTitle: '混合渠道警告',
-      mixedChannelWarning: '警告：分组 "{groupName}" 中同时包含 {currentPlatform} 和 {otherPlatform} 账号。混合使用不同渠道可能导致 thinking block 签名验证问题，会自动回退到非 thinking 模式。确定要继续吗？',
       pleaseEnterAccountName: '请输入账号名称',
       pleaseEnterApiKey: '请输入 API Key',
       bedrockAccessKeyId: 'AWS Access Key ID',
@@ -3938,192 +3883,11 @@ export default {
           pleaseEnterRefreshToken: '请输入 Refresh Token',
           pleaseEnterSessionToken: '请输入 Session Token'
         },
-        // Gemini specific
-        gemini: {
-          title: 'Gemini 账户授权',
-          followSteps: '请按照以下步骤完成 Gemini 账户的授权：',
-          step1GenerateUrl: '生成授权链接',
-          generateAuthUrl: '生成授权链接',
-          projectIdLabel: 'Project ID（可选）',
-          projectIdPlaceholder: '例如：my-gcp-project 或 cloud-ai-companion-xxxxx',
-          projectIdHint:
-            '留空则在兑换授权码后自动探测；若自动探测失败，可填写后重新生成授权链接再授权。',
-          howToGetProjectId: '如何获取',
-          step2OpenUrl: '在浏览器中打开链接并完成授权',
-          openUrlDesc: '请在新标签页中打开授权链接，登录您的 Google 账户并授权。',
-          step3EnterCode: '输入回调链接或 Code',
-          authCodeDesc:
-            '授权完成后，复制浏览器跳转后的回调链接（推荐）或仅复制 code，粘贴到下方即可。',
-          authCode: '回调链接或 Code',
-          authCodePlaceholder: '方式1（推荐）：粘贴回调链接\n方式2：仅粘贴 code 参数的值',
-          authCodeHint: '系统会自动从链接中解析 code/state。',
-          redirectUri: 'Redirect URI',
-          redirectUriHint: '需要在 Google OAuth Client 中配置，且必须与此处完全一致。',
-          confirmRedirectUri: '我已在 Google OAuth Client 中配置了该 Redirect URI（必须完全一致）',
-          invalidRedirectUri: 'Redirect URI 必须是合法的 http(s) URL',
-          redirectUriNotConfirmed: '请确认 Redirect URI 已在 Google OAuth Client 中正确配置',
-          missingRedirectUri: '缺少 Redirect URI',
-          failedToGenerateUrl: '生成 Gemini 授权链接失败',
-          missingExchangeParams: '缺少 code / session_id / state',
-          failedToExchangeCode: 'Gemini 授权码兑换失败',
-          missingProjectId:
-            'GCP Project ID 获取失败：您的 Google 账号未关联有效的 GCP 项目。请前往 Google Cloud Console 激活 GCP 并绑定信用卡，或在授权时手动填写 Project ID。',
-          modelPassthrough: 'Gemini 直接转发模型',
-          modelPassthroughDesc: '所有模型请求将直接转发至 Gemini API，不进行模型限制或映射。',
-          stateWarningTitle: '提示',
-          stateWarningDesc: '建议粘贴完整回调链接（包含 code 和 state）。',
-          oauthTypeLabel: 'OAuth 类型',
-          needsProjectId: '内置授权（Code Assist）',
-          needsProjectIdDesc: '需要 GCP 项目与 Project ID',
-          noProjectIdNeeded: '自定义授权（AI Studio）',
-          noProjectIdNeededDesc: '需管理员配置 OAuth Client',
-          aiStudioNotConfiguredShort: '未配置',
-          aiStudioNotConfiguredTip:
-            'AI Studio OAuth 未配置：请先设置 GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET，并在 Google OAuth Client 添加 Redirect URI：http://localhost:1455/auth/callback（Consent Screen scopes 需包含 https://www.googleapis.com/auth/generative-language.retriever）',
-          aiStudioNotConfigured:
-            'AI Studio OAuth 未配置：请先设置 GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET，并在 Google OAuth Client 添加 Redirect URI：http://localhost:1455/auth/callback'
-        },
-      },
-      // Gemini specific (platform-wide)
-      gemini: {
-        helpButton: '使用帮助',
-        helpDialog: {
-          title: 'Gemini 使用指南',
-          apiKeySection: 'API Key 相关链接'
-        },
-        modelPassthrough: 'Gemini 直接转发模型',
-        modelPassthroughDesc: '所有模型请求将直接转发至 Gemini API，不进行模型限制或映射。',
-        baseUrlHint: '留空使用官方 Gemini API',
-        apiKeyHint: '您的 Gemini API Key（以 AIza 开头）',
-        tier: {
-          label: '账号等级',
-          hint: '提示：系统会优先尝试自动识别账号等级；若自动识别不可用或失败，则使用你选择的等级作为回退（本地模拟配额）。',
-          aiStudioHint:
-            'AI Studio 的配额是按模型分别限流（Pro/Flash 独立）。若已绑卡（按量付费），请选 Pay-as-you-go。',
-          googleOne: {
-            free: 'Google One Free',
-            pro: 'Google One Pro',
-            ultra: 'Google One Ultra'
-          },
-          gcp: {
-            standard: 'GCP Standard',
-            enterprise: 'GCP Enterprise'
-          },
-          aiStudio: {
-            free: 'Google AI Free',
-            paid: 'Google AI Pay-as-you-go'
-          }
-        },
-        accountType: {
-          oauthTitle: 'OAuth 授权（Gemini）',
-          oauthDesc: '使用 Google 账号授权，并选择 OAuth 子类型。',
-          apiKeyTitle: 'API 密钥（AI Studio）',
-          apiKeyDesc: '最快接入方式，使用 AIza API Key。',
-          apiKeyNote: '适合轻量测试。免费层限流严格，数据可能用于训练。',
-          apiKeyLink: '获取 API Key',
-          quotaLink: '配额说明'
-        },
-        oauthType: {
-          builtInTitle: '内置授权（Gemini CLI / Code Assist）',
-          builtInDesc: '使用 Google 内置客户端 ID，无需管理员配置。',
-          builtInRequirement: '需要 GCP 项目并填写 Project ID。',
-          gcpProjectLink: '创建项目',
-          customTitle: '自定义授权（AI Studio OAuth）',
-          customDesc: '使用管理员预设的 OAuth 客户端，适合组织管理。',
-          customRequirement: '需管理员配置 Client ID 并加入测试用户白名单。',
-          badges: {
-            recommended: '推荐',
-            highConcurrency: '高并发',
-            noAdmin: '无需管理员配置',
-            orgManaged: '组织管理',
-            adminRequired: '需要管理员'
-          }
-        },
-        setupGuide: {
-          title: 'Gemini 使用准备',
-          checklistTitle: '准备工作',
-          checklistItems: {
-            usIp: '使用美国 IP，并确保账号归属地为美国。',
-            age: '账号需满 18 岁。'
-          },
-          activationTitle: '服务激活',
-          activationItems: {
-            geminiWeb: '激活 Gemini Web，避免 User not initialized。',
-            gcpProject: '激活 GCP 项目，获取 Code Assist 所需 Project ID。'
-          },
-          links: {
-            countryCheck: '检查归属地',
-            geminiWebActivation: '激活 Gemini Web',
-            gcpProject: '打开 GCP 控制台'
-          }
-        },
-        quotaPolicy: {
-          title: 'Gemini 配额与限流政策（参考）',
-          note: '注意：Gemini 官方未提供用量查询接口。此处显示的“每日配额”是由系统根据账号等级模拟计算的估算值，仅供调度参考，请以 Google 官方实际报错为准。',
-          columns: {
-            channel: '授权通道',
-            account: '账号状态',
-            limits: '限流政策',
-            docs: '官方文档'
-          },
-          docs: {
-            codeAssist: 'Code Assist 配额',
-            aiStudio: 'AI Studio 定价',
-            vertex: 'Vertex AI 配额'
-          },
-          simulatedNote: '本地模拟配额，仅供参考',
-          rows: {
-            googleOne: {
-              channel: 'Google One OAuth（个人版 / Code Assist for Individuals）',
-              limitsFree: '共享池：1000 RPD / 60 RPM（不分模型）',
-              limitsPro: '共享池：1500 RPD / 120 RPM（不分模型）',
-              limitsUltra: '共享池：2000 RPD / 120 RPM（不分模型）'
-            },
-            gcp: {
-              channel: 'GCP Code Assist OAuth（企业版）',
-              limitsStandard: '共享池：1500 RPD / 120 RPM（不分模型）',
-              limitsEnterprise: '共享池：2000 RPD / 120 RPM（不分模型）'
-            },
-            cli: {
-              channel: 'Gemini CLI（官方 Google 登录 / Code Assist）',
-              free: '免费 Google 账号',
-              premium: 'Google One AI Premium',
-              limitsFree: 'RPD ~1000；RPM ~60（软限制）',
-              limitsPremium: 'RPD ~1500+；RPM ~60+（优先队列）'
-            },
-            gcloud: {
-              channel: 'GCP Code Assist（gcloud 登录）',
-              account: '未购买 Code Assist 订阅',
-              limits: 'RPD ~1000；RPM ~60（预览期）'
-            },
-            aiStudio: {
-              channel: 'AI Studio API Key / OAuth',
-              free: '未绑卡（免费层）',
-              paid: '已绑卡（按量付费）',
-              limitsFree: 'RPD 50；RPM 2（Pro）/ 15（Flash）',
-              limitsPaid: 'RPD 不限；RPM 1000（Pro）/ 2000（Flash）（按模型配额）'
-            },
-            customOAuth: {
-              channel: 'Custom OAuth Client（GCP）',
-              free: '项目未绑卡',
-              paid: '项目已绑卡',
-              limitsFree: 'RPD 50；RPM 2（项目配额）',
-              limitsPaid: 'RPD 不限；RPM 1000+（项目配额）'
-            }
-          }
-        },
-        rateLimit: {
-          ok: '未限流',
-          unlimited: '无限流',
-          limited: '限流 {time}',
-          now: '现在'
-        }
       },
       // Re-Auth Modal
       reAuthorizeAccount: '重新授权账号',
       claudeCodeAccount: 'Claude Code 账号',
       openaiAccount: 'OpenAI 账号',
-      geminiAccount: 'Gemini 账号',
       inputMethod: '输入方式',
       reAuthorizedSuccess: '账号重新授权成功',
       // Test Modal
@@ -4135,7 +3899,6 @@ export default {
       connectedToApi: '已连接到 API',
       usingModel: '使用模型：{model}',
       sendingTestMessage: '发送测试消息："hi"',
-      sendingGeminiImageRequest: '发送 Gemini 生图测试请求...',
       response: '响应：',
       startTest: '开始测试',
       retry: '重试',
@@ -4146,13 +3909,6 @@ export default {
       selectTestModel: '选择测试模型',
       testModel: '测试模型',
       testPrompt: '提示词："hi"',
-      geminiImagePromptLabel: '生图提示词',
-      geminiImagePromptPlaceholder: '例如：生成一只戴宇航员头盔的橘猫，像素插画风格，纯色背景。',
-      geminiImagePromptDefault: 'Generate a cute orange cat astronaut sticker on a clean pastel background.',
-      geminiImageTestHint: '选择 Gemini 图片模型后，这里会直接发起生图测试，并在下方展示返回图片。',
-      geminiImageTestMode: '模式：Gemini 生图测试',
-      geminiImagePreview: '生成结果：',
-      geminiImageReceived: '已收到第 {count} 张测试图片',
       // Stats Modal
       viewStats: '查看统计',
       usageStatistics: '使用统计',
@@ -6432,6 +6188,9 @@ export default {
         matchMode: '匹配模式',
         platforms: '适用平台',
         platformsHint: '不选择表示适用于所有平台',
+        retiredPlatforms: '已下线的平台（只读，保存时原样保留）',
+        retiredPlatformsHint: '移除后，若没有勾选任何平台，这条规则会对所有平台生效。',
+        removeRetiredPlatform: '移除此平台',
         responseBehavior: '响应行为',
         passthroughCode: '透传上游状态码',
         responseCode: '自定义状态码',
@@ -6589,7 +6348,7 @@ export default {
       groupPlatform: {
         title: '🤖 2. 选择平台',
         description:
-          '<div style="line-height: 1.7;"><p style="margin-bottom: 12px;">选择该分组支持的 AI 平台。</p><div style="padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px; margin-bottom: 12px;"><b>📌 平台说明：</b><ul style="margin: 8px 0 0 16px;"><li><b>Anthropic</b> - Claude 系列模型</li><li><b>OpenAI</b> - GPT 系列模型</li><li><b>Google</b> - Gemini 系列模型</li></ul></div><p style="font-size: 13px; color: #6b7280;">一个分组只能选择一个平台</p></div>',
+          '<div style="line-height: 1.7;"><p style="margin-bottom: 12px;">选择该分组支持的 AI 平台。</p><div style="padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px; margin-bottom: 12px;"><b>📌 平台说明：</b><ul style="margin: 8px 0 0 16px;"><li><b>Anthropic</b> - Claude 系列模型</li><li><b>OpenAI</b> - GPT 系列模型</li></ul></div><p style="font-size: 13px; color: #6b7280;">一个分组只能选择一个平台</p></div>',
         nextBtn: '下一步'
       },
       groupMultiplier: {

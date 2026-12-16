@@ -18,7 +18,7 @@ import type {
   RankingOrder,
   UserBreakdownItem,
   UsageRequestType,
-  AccountPlatform
+  PlatformValue
 } from '@/types'
 
 /**
@@ -62,7 +62,7 @@ export interface TrendParams {
   account_id?: number
   group_id?: number
   /** Platform of the serving account (accounts.platform); null/undefined = all. */
-  platform?: AccountPlatform | null
+  platform?: PlatformValue | null
   request_type?: UsageRequestType
   stream?: boolean
   billing_type?: number | null
@@ -98,7 +98,7 @@ export interface ModelStatsParams {
   account_id?: number
   group_id?: number
   /** Platform of the serving account (accounts.platform); null/undefined = all. */
-  platform?: AccountPlatform | null
+  platform?: PlatformValue | null
   request_type?: UsageRequestType
   stream?: boolean
   billing_type?: number | null
@@ -130,7 +130,7 @@ export interface GroupStatsParams {
   account_id?: number
   group_id?: number
   /** Platform of the serving account (accounts.platform); null/undefined = all. */
-  platform?: AccountPlatform | null
+  platform?: PlatformValue | null
   session_id?: string
   request_type?: UsageRequestType
   stream?: boolean
@@ -190,7 +190,7 @@ export interface UserBreakdownParams {
   account_id?: number
   group_id?: number
   /** Platform of the serving account (accounts.platform); null/undefined = all. */
-  platform?: AccountPlatform | null
+  platform?: PlatformValue | null
   model_filter?: string
   session_id?: string
   request_type?: UsageRequestType

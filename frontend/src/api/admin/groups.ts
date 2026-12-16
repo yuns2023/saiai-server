@@ -6,7 +6,7 @@
 import { apiClient } from '../client'
 import type {
   AdminGroup,
-  GroupPlatform,
+  PlatformValue,
   CreateGroupRequest,
   UpdateGroupRequest,
   PaginatedResponse,
@@ -24,7 +24,7 @@ export async function list(
   page: number = 1,
   pageSize: number = 20,
   filters?: {
-    platform?: GroupPlatform
+    platform?: PlatformValue
     status?: 'active' | 'inactive'
     is_exclusive?: boolean
     search?: string
@@ -49,7 +49,7 @@ export async function list(
  * @param platform - Optional platform filter
  * @returns List of all active groups
  */
-export async function getAll(platform?: GroupPlatform): Promise<AdminGroup[]> {
+export async function getAll(platform?: PlatformValue): Promise<AdminGroup[]> {
   const { data } = await apiClient.get<AdminGroup[]>('/admin/groups/all', {
     params: platform ? { platform } : undefined
   })
@@ -61,7 +61,7 @@ export async function getAll(platform?: GroupPlatform): Promise<AdminGroup[]> {
  * @param platform - Platform to filter by
  * @returns List of groups for the specified platform
  */
-export async function getByPlatform(platform: GroupPlatform): Promise<AdminGroup[]> {
+export async function getByPlatform(platform: PlatformValue): Promise<AdminGroup[]> {
   return getAll(platform)
 }
 

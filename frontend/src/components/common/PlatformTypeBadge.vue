@@ -51,14 +51,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AccountPlatform, AccountType } from '@/types'
+import type { AccountType, PlatformValue } from '@/types'
+import { platformLabel as labelForPlatform } from '@/utils/platforms'
 import PlatformIcon from './PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
 
 interface Props {
-  platform: AccountPlatform
+  /** Any platform string read from the server; unknown ones render as raw text. */
+  platform: PlatformValue
   type: AccountType
   planType?: string
   privacyMode?: string
@@ -66,13 +68,7 @@ interface Props {
 
 const props = defineProps<Props>()
 
-const platformLabel = computed(() => {
-  if (props.platform === 'anthropic') return 'Anthropic'
-  if (props.platform === 'openai') return 'OpenAI'
-  if (props.platform === 'antigravity') return 'Antigravity'
-  if (props.platform === 'sora') return 'Sora'
-  return 'Gemini'
-})
+const platformLabel = computed(() => labelForPlatform(props.platform) || '—')
 
 const typeLabel = computed(() => {
   switch (props.type) {
@@ -114,13 +110,7 @@ const platformClass = computed(() => {
   if (props.platform === 'openai') {
     return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
   }
-  if (props.platform === 'antigravity') {
-    return 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400'
-  }
-  if (props.platform === 'sora') {
-    return 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
-  }
-  return 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
+  return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
 })
 
 const typeClass = computed(() => {
@@ -130,13 +120,7 @@ const typeClass = computed(() => {
   if (props.platform === 'openai') {
     return 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400'
   }
-  if (props.platform === 'antigravity') {
-    return 'bg-purple-100 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400'
-  }
-  if (props.platform === 'sora') {
-    return 'bg-rose-100 text-rose-600 dark:bg-rose-900/30 dark:text-rose-400'
-  }
-  return 'bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400'
+  return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'
 })
 
 // Privacy badge — shows different states for OpenAI OAuth training setting
