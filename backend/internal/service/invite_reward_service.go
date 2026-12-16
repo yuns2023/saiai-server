@@ -211,7 +211,7 @@ func (s *InviteRewardService) runOnce() {
 	ctx, cancel := context.WithTimeout(context.Background(), inviteRewardRunTimeout)
 	defer cancel()
 	// One instance per pass; a pass that cannot get the lock is skipped.
-	release, ok := tryAcquireDBAdvisoryLock(ctx, s.db, inviteRewardAdvisoryLockID)
+	release, ok := tryAcquireDBAdvisoryLock(ctx, s.db, "invite_reward", inviteRewardAdvisoryLockID)
 	if !ok {
 		return
 	}

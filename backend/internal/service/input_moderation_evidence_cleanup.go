@@ -6,10 +6,13 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pgsessionlock"
 )
 
 const (
 	moderationEvidenceCleanupLockID   int64 = 731_902_608_113
+	moderationEvidenceCleanupLockName       = "input_moderation_evidence_cleanup"
 	moderationEvidenceCleanupBatch          = 500
 	moderationEvidenceCleanupMaxBatch       = 200
 	moderationEvidenceAccessRetention       = 730 * 24 * time.Hour
@@ -70,16 +73,13 @@ func (s *ModerationEvidenceCleanupService) runOnce() {
 		slog.Warn("input_moderation_evidence_cleanup_conn_failed", "error", err)
 		return
 	}
-	defer func() { _ = conn.Close() }()
-	var locked bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", moderationEvidenceCleanupLockID).Scan(&locked); err != nil || !locked {
+	// TryLock / Unlock end conn: back to the pool only when it holds no
+	// lock, otherwise discarded (see pgsessionlock).
+	locked, err := pgsessionlock.TryLock(ctx, conn, moderationEvidenceCleanupLockName, "SELECT pg_try_advisory_lock($1)", moderationEvidenceCleanupLockID)
+	if err != nil || !locked {
 		return
 	}
-	defer func() {
-		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer unlockCancel()
-		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", moderationEvidenceCleanupLockID)
-	}()
+	defer pgsessionlock.Unlock(conn, moderationEvidenceCleanupLockName, "SELECT pg_advisory_unlock($1)", moderationEvidenceCleanupLockID)
 	evidence, err := s.purge(ctx, func() (int64, error) {
 		return s.repo.PurgeExpiredInputModerationEvidence(ctx, conn, moderationEvidenceCleanupBatch)
 	})

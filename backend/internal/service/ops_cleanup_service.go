@@ -339,7 +339,7 @@ func (s *OpsCleanupService) tryAcquireLeaderLock(ctx context.Context) (func(), b
 		})
 	}
 
-	release, ok := tryAcquireDBAdvisoryLock(ctx, s.db, hashAdvisoryLockID(key))
+	release, ok := tryAcquireDBAdvisoryLock(ctx, s.db, key, hashAdvisoryLockID(key))
 	if !ok {
 		return nil, false
 	}

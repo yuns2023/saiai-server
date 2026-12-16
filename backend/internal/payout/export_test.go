@@ -20,3 +20,7 @@ func BalanceStep(ctx context.Context, e *Engine) { e.balanceStep(ctx) }
 
 // MaxQueuedScanForTest is how many queued candidates one round reads at most.
 const MaxQueuedScanForTest = maxQueuedScan
+
+// SetSingletonLockHook runs h in AcquireSingleton right after the lock is
+// taken; an error from h stands in for a failed backend pid query.
+func SetSingletonLockHook(s *Store, h func() error) { s.hookAfterSingletonLock = h }

@@ -407,7 +407,7 @@ func (s *OpsAggregationService) tryAcquireLeaderLock(ctx context.Context, key st
 		// Redis error: fall through to DB advisory lock.
 	}
 
-	release, ok := tryAcquireDBAdvisoryLock(ctx, s.db, hashAdvisoryLockID(key))
+	release, ok := tryAcquireDBAdvisoryLock(ctx, s.db, key, hashAdvisoryLockID(key))
 	if !ok {
 		s.maybeLogSkip(logPrefix)
 		return nil, false

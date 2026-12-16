@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pgsessionlock"
 	"github.com/Wei-Shaw/sub2api/migrations"
 )
 
@@ -489,8 +489,5 @@ func pgAdvisoryUnlock(ctx context.Context, conn *sql.Conn) error {
 // discardMigrationConn 关闭迁移专用连接，并让底层物理连接被丢弃而不是放回连接池。
 // 这样即使解锁失败，会话结束也会让服务端释放会话级锁，池中不会留下持锁连接。
 func discardMigrationConn(conn *sql.Conn) {
-	// Raw 回调返回 driver.ErrBadConn 时，database/sql 会关闭该物理连接（不放回池）。
-	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-	// 物理连接已被丢弃，Close 只会返回 sql.ErrConnDone；保留调用以覆盖 Raw 失败的情况。
-	_ = conn.Close()
+	pgsessionlock.DiscardConn(conn)
 }

@@ -5,9 +5,14 @@ import (
 	"database/sql"
 	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pgsessionlock"
 )
 
-const cryptoPayWorkerAdvisoryLockID int64 = 731_902_608_127
+const (
+	cryptoPayWorkerAdvisoryLockID int64 = 731_902_608_127
+	cryptoPayWorkerLockName             = "crypto_pay_worker"
+)
 
 // CryptoPayWorker runs chain scans and the credit backlog sweep. A PostgreSQL
 // advisory lock ensures only one application instance works at a time. It
@@ -74,27 +79,17 @@ func (w *CryptoPayWorker) runOnce() {
 		cryptoPayLogf("worker: get database connection failed: %v", err)
 		return
 	}
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			cryptoPayLogf("worker: close database connection failed: %v", closeErr)
-		}
-	}()
-	var locked bool
-	if err := conn.QueryRowContext(lockCtx, "SELECT pg_try_advisory_lock($1)", cryptoPayWorkerAdvisoryLockID).Scan(&locked); err != nil {
+	// TryLock / Unlock end conn: back to the pool only when it holds no
+	// lock, otherwise discarded (see pgsessionlock).
+	locked, err := pgsessionlock.TryLock(lockCtx, conn, cryptoPayWorkerLockName, "SELECT pg_try_advisory_lock($1)", cryptoPayWorkerAdvisoryLockID)
+	if err != nil {
 		cryptoPayLogf("worker: acquire advisory lock failed: %v", err)
 		return
 	}
 	if !locked {
 		return
 	}
-	defer func() {
-		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer unlockCancel()
-		var unlocked bool
-		if unlockErr := conn.QueryRowContext(unlockCtx, "SELECT pg_advisory_unlock($1)", cryptoPayWorkerAdvisoryLockID).Scan(&unlocked); unlockErr != nil {
-			cryptoPayLogf("worker: release advisory lock failed: %v", unlockErr)
-		}
-	}()
+	defer pgsessionlock.Unlock(conn, cryptoPayWorkerLockName, "SELECT pg_advisory_unlock($1)", cryptoPayWorkerAdvisoryLockID)
 	w.svc.RunWorkerPass(ctx)
 }
 
