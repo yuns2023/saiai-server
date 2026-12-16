@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -228,9 +229,9 @@ func TestApplyMigrationsFS_ChecksumMismatchRejected(t *testing.T) {
 	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
 		WithArgs("001_init.sql").
 		WillReturnRows(sqlmock.NewRows([]string{"checksum"}).AddRow("mismatched-checksum"))
-	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
+	mock.ExpectQuery("SELECT pg_advisory_unlock\\(\\$1\\)").
 		WithArgs(migrationsAdvisoryLockID).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+		WillReturnRows(sqlmock.NewRows([]string{"pg_advisory_unlock"}).AddRow(true))
 
 	fsys := fstest.MapFS{
 		"001_init.sql": &fstest.MapFile{Data: []byte("CREATE TABLE t(id int);")},
@@ -250,9 +251,9 @@ func TestApplyMigrationsFS_CheckMigrationQueryError(t *testing.T) {
 	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
 		WithArgs("001_err.sql").
 		WillReturnError(errors.New("query failed"))
-	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
+	mock.ExpectQuery("SELECT pg_advisory_unlock\\(\\$1\\)").
 		WithArgs(migrationsAdvisoryLockID).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+		WillReturnRows(sqlmock.NewRows([]string{"pg_advisory_unlock"}).AddRow(true))
 
 	fsys := fstest.MapFS{
 		"001_err.sql": &fstest.MapFile{Data: []byte("SELECT 1;")},
@@ -275,9 +276,9 @@ func TestApplyMigrationsFS_SkipEmptyAndAlreadyApplied(t *testing.T) {
 	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
 		WithArgs("001_already.sql").
 		WillReturnRows(sqlmock.NewRows([]string{"checksum"}).AddRow(checksum))
-	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
+	mock.ExpectQuery("SELECT pg_advisory_unlock\\(\\$1\\)").
 		WithArgs(migrationsAdvisoryLockID).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+		WillReturnRows(sqlmock.NewRows([]string{"pg_advisory_unlock"}).AddRow(true))
 
 	fsys := fstest.MapFS{
 		"000_empty.sql":   &fstest.MapFile{Data: []byte("   \n\t ")},
@@ -294,9 +295,9 @@ func TestApplyMigrationsFS_ReadMigrationError(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
+	mock.ExpectQuery("SELECT pg_advisory_unlock\\(\\$1\\)").
 		WithArgs(migrationsAdvisoryLockID).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+		WillReturnRows(sqlmock.NewRows([]string{"pg_advisory_unlock"}).AddRow(true))
 
 	fsys := fstest.MapFS{
 		"001_bad.sql": &fstest.MapFile{Mode: fs.ModeDir},
@@ -319,7 +320,7 @@ func TestPgAdvisoryLockAndUnlock_ErrorBranches(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 		defer cancel()
-		err = pgAdvisoryLock(ctx, db)
+		err = pgAdvisoryLock(ctx, mustMigrationTestConn(t, db))
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "acquire migrations lock")
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -330,13 +331,28 @@ func TestPgAdvisoryLockAndUnlock_ErrorBranches(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
+		mock.ExpectQuery("SELECT pg_advisory_unlock\\(\\$1\\)").
 			WithArgs(migrationsAdvisoryLockID).
 			WillReturnError(errors.New("unlock failed"))
 
-		err = pgAdvisoryUnlock(context.Background(), db)
+		err = pgAdvisoryUnlock(context.Background(), mustMigrationTestConn(t, db))
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "release migrations lock")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("unlock_returns_false", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery("SELECT pg_advisory_unlock\\(\\$1\\)").
+			WithArgs(migrationsAdvisoryLockID).
+			WillReturnRows(sqlmock.NewRows([]string{"pg_advisory_unlock"}).AddRow(false))
+
+		err = pgAdvisoryUnlock(context.Background(), mustMigrationTestConn(t, db))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "returned false")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -355,11 +371,37 @@ func TestPgAdvisoryLockAndUnlock_ErrorBranches(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), migrationsLockRetryInterval*3)
 		defer cancel()
 		start := time.Now()
-		err = pgAdvisoryLock(ctx, db)
+		err = pgAdvisoryLock(ctx, mustMigrationTestConn(t, db))
 		require.NoError(t, err)
 		require.GreaterOrEqual(t, time.Since(start), migrationsLockRetryInterval)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+// mustMigrationTestConn 从 sqlmock DB 取一条独占连接，模拟迁移锁所用的 *sql.Conn。
+func mustMigrationTestConn(t *testing.T, db *sql.DB) *sql.Conn {
+	t.Helper()
+	conn, err := db.Conn(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// TestApplyMigrationsFS_UnlockFailureStillReturnsMigrationResult 验证解锁失败只记日志，
+// 不覆盖迁移结果（连接随后被丢弃，会话结束即释放锁）。
+func TestApplyMigrationsFS_UnlockFailureStillReturnsMigrationResult(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	prepareMigrationsBootstrapExpectations(mock)
+	mock.ExpectQuery("SELECT pg_advisory_unlock\\(\\$1\\)").
+		WithArgs(migrationsAdvisoryLockID).
+		WillReturnRows(sqlmock.NewRows([]string{"pg_advisory_unlock"}).AddRow(false))
+
+	err = applyMigrationsFS(context.Background(), db, fstest.MapFS{})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func migrationChecksum(content string) string {

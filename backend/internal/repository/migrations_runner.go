@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/migrations"
 )
 
@@ -50,6 +52,10 @@ CREATE TABLE IF NOT EXISTS atlas_schema_revisions (
 // 任何稳定的 int64 值都可以，只要不与同一数据库中的其他锁冲突即可。
 const migrationsAdvisoryLockID int64 = 694208311321144027
 const migrationsLockRetryInterval = 500 * time.Millisecond
+
+// migrationsUnlockTimeout 是显式解锁的独立期限。解锁失败或超时只记日志，
+// 随后丢弃连接（会话结束，服务端自动释放会话级锁）。
+const migrationsUnlockTimeout = 5 * time.Second
 const nonTransactionalMigrationSuffix = "_notx.sql"
 
 type migrationChecksumCompatibilityRule struct {
@@ -120,15 +126,53 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 
 	// 获取分布式锁，确保多实例部署时只有一个实例执行迁移。
 	// 这是 PostgreSQL 特有的 Advisory Lock 机制。
-	if err := pgAdvisoryLock(ctx, db); err != nil {
+	//
+	// 会话级 advisory lock 属于“拿锁的那条连接”。如果直接用 *sql.DB（连接池），
+	// 加锁、迁移、解锁可能落在不同连接上：解锁在别的连接上执行会返回 false（锁留在
+	// 池里某条空闲连接上），而池按 ConnMaxLifetime/ConnMaxIdleTime 回收加锁连接时，
+	// 锁会在迁移进行中被静默释放，另一个副本就能同时开始迁移。
+	// 因此这里从池中独占一条连接：加锁、全部迁移、解锁都在这条连接上执行，
+	// 结束后把这条物理连接直接丢弃（不放回池），保证锁不会残留在池中。
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migrations connection: %w", err)
+	}
+	defer discardMigrationConn(conn)
+
+	if err := pgAdvisoryLock(ctx, conn); err != nil {
 		return err
 	}
 	defer func() {
-		// 无论迁移是否成功，都要释放锁。
-		// 使用 context.Background() 确保即使原 ctx 已取消也能释放锁。
-		_ = pgAdvisoryUnlock(context.Background(), db)
+		// 无论迁移成功、失败还是 panic，都要释放锁。
+		// 使用独立于原 ctx 的短超时：原 ctx 已取消时仍能解锁，连接卡住时也不会无限等待。
+		// 即使解锁失败或超时，随后丢弃连接也会结束该会话，服务端会自动释放会话级锁。
+		unlockCtx, cancel := context.WithTimeout(context.Background(), migrationsUnlockTimeout)
+		defer cancel()
+		if err := pgAdvisoryUnlock(unlockCtx, conn); err != nil {
+			logger.LegacyPrintf("repository.migrations", "[Migrations] %v (connection will be discarded, session end releases the lock)", err)
+		}
 	}()
 
+	return applyMigrationsLocked(ctx, conn, fsys)
+}
+
+// migrationQueryer 是迁移执行所需的最小数据库接口。
+// *sql.Conn（生产路径：持锁的独占连接）和 *sql.DB（单元测试直接调用辅助函数）都满足该接口。
+type migrationQueryer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
+// applyMigrationsLocked 在已持有迁移锁的连接上执行全部迁移。
+// 迁移与锁在同一条连接上执行：
+//   - 加锁连接一旦断开（网络/服务端中止），迁移语句也会随之失败，不会出现“锁已丢、迁移仍在跑”；
+//   - 即使连接池 MaxOpenConns 很小，也不会因为“锁连接占住池、迁移再要连接”而死锁。
+//
+// 迁移本身仍是“逐个文件，各自一个事务（*_notx.sql 逐条非事务）”，语义与之前一致；
+// 之前在空闲池上顺序执行，通常本就复用同一条连接。迁移文件只用 SET LOCAL（事务内），
+// 不依赖会话级状态。
+func applyMigrationsLocked(ctx context.Context, db migrationQueryer, fsys fs.FS) error {
 	// 创建迁移记录表（如果不存在）。
 	// 该表记录所有已应用的迁移及其校验和。
 	if _, err := db.ExecContext(ctx, schemaMigrationsTableDDL); err != nil {
@@ -248,7 +292,7 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 	return nil
 }
 
-func ensureAtlasBaselineAligned(ctx context.Context, db *sql.DB, fsys fs.FS) error {
+func ensureAtlasBaselineAligned(ctx context.Context, db migrationQueryer, fsys fs.FS) error {
 	hasLegacy, err := tableExists(ctx, db, "schema_migrations")
 	if err != nil {
 		return fmt.Errorf("check schema_migrations: %w", err)
@@ -289,7 +333,7 @@ func ensureAtlasBaselineAligned(ctx context.Context, db *sql.DB, fsys fs.FS) err
 	return nil
 }
 
-func tableExists(ctx context.Context, db *sql.DB, tableName string) (bool, error) {
+func tableExists(ctx context.Context, db migrationQueryer, tableName string) (bool, error) {
 	var exists bool
 	err := db.QueryRowContext(ctx, `
 		SELECT EXISTS (
@@ -400,16 +444,21 @@ func stripSQLLineComment(s string) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
-// pgAdvisoryLock 获取 PostgreSQL Advisory Lock。
+// pgAdvisoryLock 在指定连接上获取 PostgreSQL Advisory Lock（会话级）。
 // Advisory Lock 是一种轻量级的锁机制，不与任何特定的数据库对象关联。
 // 它非常适合用于应用层面的分布式锁场景，如迁移序列化。
-func pgAdvisoryLock(ctx context.Context, db *sql.DB) error {
+//
+// 必须传入独占连接（*sql.Conn）：锁归属于执行 pg_try_advisory_lock 的会话。
+// 锁 ID 与重试间隔不能改：锁 ID 相同只保证滚动发布时新旧版本抢的是同一把锁。
+// 它不能修复旧版本自身的问题——混跑期间，旧版本仍在连接池上加锁，其加锁连接被
+// 回收时仍可能在迁移中途提前丢锁；这一风险要等旧副本全部下线后才消失。
+func pgAdvisoryLock(ctx context.Context, conn *sql.Conn) error {
 	ticker := time.NewTicker(migrationsLockRetryInterval)
 	defer ticker.Stop()
 
 	for {
 		var locked bool
-		if err := db.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", migrationsAdvisoryLockID).Scan(&locked); err != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", migrationsAdvisoryLockID).Scan(&locked); err != nil {
 			return fmt.Errorf("acquire migrations lock: %w", err)
 		}
 		if locked {
@@ -423,12 +472,25 @@ func pgAdvisoryLock(ctx context.Context, db *sql.DB) error {
 	}
 }
 
-// pgAdvisoryUnlock 释放 PostgreSQL Advisory Lock。
-// 必须在获取锁后确保释放，否则会阻塞其他实例的迁移操作。
-func pgAdvisoryUnlock(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", migrationsAdvisoryLockID)
-	if err != nil {
+// pgAdvisoryUnlock 在加锁的同一连接上释放 PostgreSQL Advisory Lock。
+// pg_advisory_unlock 返回 false 表示当前会话并未持有该锁（例如锁已随会话丢失），
+// 这里把它作为错误返回，交给调用方记录日志。
+func pgAdvisoryUnlock(ctx context.Context, conn *sql.Conn) error {
+	var unlocked bool
+	if err := conn.QueryRowContext(ctx, "SELECT pg_advisory_unlock($1)", migrationsAdvisoryLockID).Scan(&unlocked); err != nil {
 		return fmt.Errorf("release migrations lock: %w", err)
 	}
+	if !unlocked {
+		return errors.New("release migrations lock: pg_advisory_unlock returned false (lock was not held by this session)")
+	}
 	return nil
+}
+
+// discardMigrationConn 关闭迁移专用连接，并让底层物理连接被丢弃而不是放回连接池。
+// 这样即使解锁失败，会话结束也会让服务端释放会话级锁，池中不会留下持锁连接。
+func discardMigrationConn(conn *sql.Conn) {
+	// Raw 回调返回 driver.ErrBadConn 时，database/sql 会关闭该物理连接（不放回池）。
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	// 物理连接已被丢弃，Close 只会返回 sql.ErrConnDone；保留调用以覆盖 Raw 失败的情况。
+	_ = conn.Close()
 }

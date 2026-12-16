@@ -83,9 +83,10 @@ func (e *refreshAPIExecutorStub) CacheKey(account *Account) string {
 
 // refreshAPICacheStub implements OAuthTokenCache for OAuthRefreshAPI tests.
 type refreshAPICacheStub struct {
-	lockResult   bool
-	lockErr      error
-	releaseCalls int
+	lockResult    bool
+	lockErr       error
+	releaseCalls  int
+	releaseTokens []string
 }
 
 func (c *refreshAPICacheStub) GetAccessToken(context.Context, string) (string, error) {
@@ -98,16 +99,73 @@ func (c *refreshAPICacheStub) SetAccessToken(context.Context, string, string, ti
 
 func (c *refreshAPICacheStub) DeleteAccessToken(context.Context, string) error { return nil }
 
-func (c *refreshAPICacheStub) AcquireRefreshLock(context.Context, string, time.Duration) (bool, error) {
-	return c.lockResult, c.lockErr
+func (c *refreshAPICacheStub) AcquireRefreshLock(context.Context, string, time.Duration) (string, bool, error) {
+	if c.lockErr != nil || !c.lockResult {
+		return "", c.lockResult, c.lockErr
+	}
+	return "refresh-api-lock-token", true, nil
 }
 
-func (c *refreshAPICacheStub) ReleaseRefreshLock(context.Context, string) error {
+func (c *refreshAPICacheStub) ReleaseRefreshLock(_ context.Context, _ string, token string) error {
 	c.releaseCalls++
+	c.releaseTokens = append(c.releaseTokens, token)
+	return nil
+}
+
+// ctxAwareLockCache behaves like Redis for the lock: a release on a cancelled
+// context fails and leaves the lock in place.
+type ctxAwareLockCache struct {
+	refreshAPICacheStub
+	held            bool
+	releaseDeadline time.Duration
+}
+
+func (c *ctxAwareLockCache) AcquireRefreshLock(ctx context.Context, key string, ttl time.Duration) (string, bool, error) {
+	token, ok, err := c.refreshAPICacheStub.AcquireRefreshLock(ctx, key, ttl)
+	c.held = ok
+	return token, ok, err
+}
+
+func (c *ctxAwareLockCache) ReleaseRefreshLock(ctx context.Context, key string, token string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		c.releaseDeadline = time.Until(deadline)
+	}
+	if err := c.refreshAPICacheStub.ReleaseRefreshLock(ctx, key, token); err != nil {
+		return err
+	}
+	c.held = false
 	return nil
 }
 
 // ========== RefreshIfNeeded tests ==========
+
+// TestRefreshIfNeeded_ReleasesLockAfterRequestCancelled: the request context is
+// cancelled while the refresh runs; the lock must still be released (with a
+// bounded timeout) instead of blocking other refreshes until its TTL.
+func TestRefreshIfNeeded_ReleasesLockAfterRequestCancelled(t *testing.T) {
+	account := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+	repo := &refreshAPIAccountRepo{account: account}
+	cache := &ctxAwareLockCache{refreshAPICacheStub: refreshAPICacheStub{lockResult: true}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	executor := &refreshAPIExecutorStub{
+		needsRefresh: true,
+		credentials:  map[string]any{"access_token": "new-token"},
+		onRefresh:    cancel,
+	}
+
+	api := NewOAuthRefreshAPI(repo, cache)
+	_, _ = api.RefreshIfNeeded(ctx, account, executor, 3*time.Minute)
+
+	require.Error(t, ctx.Err(), "request context is cancelled before release")
+	require.False(t, cache.held, "lock must be released despite the cancelled request")
+	require.Equal(t, []string{"refresh-api-lock-token"}, cache.releaseTokens)
+	require.Greater(t, cache.releaseDeadline, time.Duration(0))
+	require.LessOrEqual(t, cache.releaseDeadline, refreshLockReleaseTimeout)
+}
 
 func TestRefreshIfNeeded_Success(t *testing.T) {
 	account := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
@@ -130,7 +188,8 @@ func TestRefreshIfNeeded_Success(t *testing.T) {
 	require.Zero(t, repo.wholeRowUpdates, "refresh writes credentials only")
 	require.Equal(t, "new-token", result.Account.GetCredential("access_token"), "returned account is the stored row")
 	require.NotNil(t, result.Account.Credentials["_token_version"])
-	require.Equal(t, 1, cache.releaseCalls) // lock released
+	require.Equal(t, 1, cache.releaseCalls)                                   // lock released
+	require.Equal(t, []string{"refresh-api-lock-token"}, cache.releaseTokens) // released with the token it acquired
 	require.Equal(t, 1, executor.refreshCalls)
 }
 

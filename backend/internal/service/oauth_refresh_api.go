@@ -20,6 +20,26 @@ type OAuthRefreshExecutor interface {
 
 const refreshLockTTL = 30 * time.Second
 
+// refreshLockReleaseTimeout is the deadline put on the detached release
+// context. It is not a hard cap on the call: the shared Redis client does not
+// enable ContextTimeoutEnabled, so go-redis does not apply context deadlines to
+// socket I/O and a stalled release is bounded by the client's own read/write
+// timeouts instead.
+const refreshLockReleaseTimeout = 3 * time.Second
+
+// releaseRefreshLockDetached releases the refresh lock even when the request
+// context is already cancelled (client gone, deadline hit): otherwise the lock
+// would block other refreshes of this account until its TTL expires. The
+// release runs on context.WithoutCancel(ctx) with refreshLockReleaseTimeout as
+// its deadline (see the caveat above on how far that deadline is honoured).
+func releaseRefreshLockDetached(ctx context.Context, cache OAuthTokenCache, cacheKey, token string) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshLockReleaseTimeout)
+	defer cancel()
+	if err := cache.ReleaseRefreshLock(releaseCtx, cacheKey, token); err != nil {
+		slog.Warn("oauth_refresh_lock_release_failed", "cache_key", cacheKey, "error", err)
+	}
+}
+
 // OAuthRefreshResult 统一刷新结果
 type OAuthRefreshResult struct {
 	Refreshed      bool           // 实际执行了刷新
@@ -74,7 +94,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	// 1. 获取分布式锁
 	lockAcquired := false
 	if api.tokenCache != nil {
-		acquired, lockErr := api.tokenCache.AcquireRefreshLock(ctx, cacheKey, refreshLockTTL)
+		lockToken, acquired, lockErr := api.tokenCache.AcquireRefreshLock(ctx, cacheKey, refreshLockTTL)
 		if lockErr != nil {
 			// Redis 错误，降级为无锁刷新
 			slog.Warn("oauth_refresh_lock_failed_degraded",
@@ -87,7 +107,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 			return &OAuthRefreshResult{LockHeld: true}, nil
 		} else {
 			lockAcquired = true
-			defer func() { _ = api.tokenCache.ReleaseRefreshLock(ctx, cacheKey) }()
+			defer releaseRefreshLockDetached(ctx, api.tokenCache, cacheKey, lockToken)
 		}
 	}
 
