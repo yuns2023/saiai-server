@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -782,239 +781,23 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		result.Items = append(result.Items, item)
 	}
 
-	// Gemini OAuth -> sub2api gemini oauth
-	for _, src := range exported.Data.GeminiOAuthAccounts {
-		item := SyncFromCRSItemResult{
-			CRSAccountID: src.ID,
-			Kind:         src.Kind,
-			Name:         src.Name,
-		}
-
-		refreshToken, _ := src.Credentials["refresh_token"].(string)
-		if strings.TrimSpace(refreshToken) == "" {
-			item.Action = "failed"
-			item.Error = "missing refresh_token"
-			result.Failed++
-			result.Items = append(result.Items, item)
-			continue
-		}
-
-		proxyID, err := s.mapOrCreateProxy(ctx, input.SyncProxies, &proxies, src.Proxy, fmt.Sprintf("crs-%s", src.Name))
-		if err != nil {
-			item.Action = "failed"
-			item.Error = "proxy sync failed: " + err.Error()
-			result.Failed++
-			result.Items = append(result.Items, item)
-			continue
-		}
-
-		credentials := sanitizeCredentialsMap(src.Credentials)
-		if v, ok := credentials["token_type"].(string); !ok || strings.TrimSpace(v) == "" {
-			credentials["token_type"] = "Bearer"
-		}
-		// Convert expires_at from RFC3339 to Unix seconds string (recommended to keep consistent with GetCredential())
-		if expiresAtStr, ok := credentials["expires_at"].(string); ok && strings.TrimSpace(expiresAtStr) != "" {
-			if t, err := time.Parse(time.RFC3339, expiresAtStr); err == nil {
-				credentials["expires_at"] = strconv.FormatInt(t.Unix(), 10)
-			}
-		}
-
-		extra := make(map[string]any)
-		if src.Extra != nil {
-			for k, v := range src.Extra {
-				extra[k] = v
-			}
-		}
-		extra["crs_account_id"] = src.ID
-		extra["crs_kind"] = src.Kind
-		extra["crs_synced_at"] = now
-
-		existing, err := s.accountRepo.GetByCRSAccountID(ctx, src.ID)
-		if err != nil {
-			item.Action = "failed"
-			item.Error = "db lookup failed: " + err.Error()
-			result.Failed++
-			result.Items = append(result.Items, item)
-			continue
-		}
-
-		if existing == nil {
-			if !shouldCreateAccount(src.ID, selectedSet) {
-				item.Action = "skipped"
-				item.Error = "not selected"
-				result.Skipped++
-				result.Items = append(result.Items, item)
-				continue
-			}
-			account := &Account{
-				Name:        defaultName(src.Name, src.ID),
-				Platform:    PlatformGemini,
-				Type:        AccountTypeOAuth,
-				Credentials: credentials,
-				Extra:       extra,
-				ProxyID:     proxyID,
-				Concurrency: 3,
-				Priority:    clampPriority(src.Priority),
-				Status:      mapCRSStatus(src.IsActive, src.Status),
-				Schedulable: src.Schedulable,
-			}
-			if err := s.accountRepo.Create(ctx, account); err != nil {
-				item.Action = "failed"
-				item.Error = "create failed: " + err.Error()
-				result.Failed++
-				result.Items = append(result.Items, item)
-				continue
-			}
-			if refreshedCreds := s.refreshOAuthToken(ctx, account); refreshedCreds != nil {
-				account.Credentials = refreshedCreds
-				// Credentials only: a whole-row write would undo state changed meanwhile.
-				_ = s.accountRepo.UpdateCredentials(ctx, account.ID, refreshedCreds)
-			}
-			item.Action = "created"
-			result.Created++
-			result.Items = append(result.Items, item)
-			continue
-		}
-
-		existing.Extra = mergeMap(existing.Extra, extra)
-		existing.Name = defaultName(src.Name, src.ID)
-		existing.Platform = PlatformGemini
-		existing.Type = AccountTypeOAuth
-		existing.Credentials = mergeMap(existing.Credentials, credentials)
-		if proxyID != nil {
-			existing.ProxyID = proxyID
-		}
-		existing.Concurrency = 3
-		existing.Priority = clampPriority(src.Priority)
-		existing.Status = mapCRSStatus(src.IsActive, src.Status)
-		existing.Schedulable = src.Schedulable
-
-		if err := s.accountRepo.Update(ctx, existing); err != nil {
-			item.Action = "failed"
-			item.Error = "update failed: " + err.Error()
-			result.Failed++
-			result.Items = append(result.Items, item)
-			continue
-		}
-
-		if refreshedCreds := s.refreshOAuthToken(ctx, existing); refreshedCreds != nil {
-			existing.Credentials = refreshedCreds
-			// Credentials only: a whole-row write would undo state changed meanwhile.
-			_ = s.accountRepo.UpdateCredentials(ctx, existing.ID, refreshedCreds)
-		}
-
-		item.Action = "updated"
-		result.Updated++
-		result.Items = append(result.Items, item)
+	// Gemini is retired: CRS Gemini accounts are reported as skipped and never
+	// created or updated (only anthropic and openai can be written).
+	skipRetired := func(id, kind, name string) {
+		result.Skipped++
+		result.Items = append(result.Items, SyncFromCRSItemResult{
+			CRSAccountID: id,
+			Kind:         kind,
+			Name:         name,
+			Action:       "skipped",
+			Error:        "platform retired: " + PlatformGemini,
+		})
 	}
-
-	// Gemini API Key -> sub2api gemini apikey
+	for _, src := range exported.Data.GeminiOAuthAccounts {
+		skipRetired(src.ID, src.Kind, src.Name)
+	}
 	for _, src := range exported.Data.GeminiAPIKeyAccounts {
-		item := SyncFromCRSItemResult{
-			CRSAccountID: src.ID,
-			Kind:         src.Kind,
-			Name:         src.Name,
-		}
-
-		apiKey, _ := src.Credentials["api_key"].(string)
-		if strings.TrimSpace(apiKey) == "" {
-			item.Action = "failed"
-			item.Error = "missing api_key"
-			result.Failed++
-			result.Items = append(result.Items, item)
-			continue
-		}
-
-		proxyID, err := s.mapOrCreateProxy(ctx, input.SyncProxies, &proxies, src.Proxy, fmt.Sprintf("crs-%s", src.Name))
-		if err != nil {
-			item.Action = "failed"
-			item.Error = "proxy sync failed: " + err.Error()
-			result.Failed++
-			result.Items = append(result.Items, item)
-			continue
-		}
-
-		credentials := sanitizeCredentialsMap(src.Credentials)
-		if baseURL, ok := credentials["base_url"].(string); !ok || strings.TrimSpace(baseURL) == "" {
-			credentials["base_url"] = "https://generativelanguage.googleapis.com"
-		}
-
-		extra := make(map[string]any)
-		if src.Extra != nil {
-			for k, v := range src.Extra {
-				extra[k] = v
-			}
-		}
-		extra["crs_account_id"] = src.ID
-		extra["crs_kind"] = src.Kind
-		extra["crs_synced_at"] = now
-
-		existing, err := s.accountRepo.GetByCRSAccountID(ctx, src.ID)
-		if err != nil {
-			item.Action = "failed"
-			item.Error = "db lookup failed: " + err.Error()
-			result.Failed++
-			result.Items = append(result.Items, item)
-			continue
-		}
-
-		if existing == nil {
-			if !shouldCreateAccount(src.ID, selectedSet) {
-				item.Action = "skipped"
-				item.Error = "not selected"
-				result.Skipped++
-				result.Items = append(result.Items, item)
-				continue
-			}
-			account := &Account{
-				Name:        defaultName(src.Name, src.ID),
-				Platform:    PlatformGemini,
-				Type:        AccountTypeAPIKey,
-				Credentials: credentials,
-				Extra:       extra,
-				ProxyID:     proxyID,
-				Concurrency: 3,
-				Priority:    clampPriority(src.Priority),
-				Status:      mapCRSStatus(src.IsActive, src.Status),
-				Schedulable: src.Schedulable,
-			}
-			if err := s.accountRepo.Create(ctx, account); err != nil {
-				item.Action = "failed"
-				item.Error = "create failed: " + err.Error()
-				result.Failed++
-				result.Items = append(result.Items, item)
-				continue
-			}
-			item.Action = "created"
-			result.Created++
-			result.Items = append(result.Items, item)
-			continue
-		}
-
-		existing.Extra = mergeMap(existing.Extra, extra)
-		existing.Name = defaultName(src.Name, src.ID)
-		existing.Platform = PlatformGemini
-		existing.Type = AccountTypeAPIKey
-		existing.Credentials = mergeMap(existing.Credentials, credentials)
-		if proxyID != nil {
-			existing.ProxyID = proxyID
-		}
-		existing.Concurrency = 3
-		existing.Priority = clampPriority(src.Priority)
-		existing.Status = mapCRSStatus(src.IsActive, src.Status)
-		existing.Schedulable = src.Schedulable
-
-		if err := s.accountRepo.Update(ctx, existing); err != nil {
-			item.Action = "failed"
-			item.Error = "update failed: " + err.Error()
-			result.Failed++
-			result.Items = append(result.Items, item)
-			continue
-		}
-
-		item.Action = "updated"
-		result.Updated++
-		result.Items = append(result.Items, item)
+		skipRetired(src.ID, src.Kind, src.Name)
 	}
 
 	return result, nil
@@ -1400,12 +1183,8 @@ func (s *CRSSyncService) PreviewFromCRS(ctx context.Context, input SyncFromCRSIn
 	for _, src := range exported.Data.OpenAIResponsesAccounts {
 		classify(src.ID, src.Kind, src.Name, PlatformOpenAI, AccountTypeAPIKey)
 	}
-	for _, src := range exported.Data.GeminiOAuthAccounts {
-		classify(src.ID, src.Kind, src.Name, PlatformGemini, AccountTypeOAuth)
-	}
-	for _, src := range exported.Data.GeminiAPIKeyAccounts {
-		classify(src.ID, src.Kind, src.Name, PlatformGemini, AccountTypeAPIKey)
-	}
+	// Gemini CRS accounts are not offered: the platform is retired and
+	// SyncFromCRS reports them as skipped.
 
 	return result, nil
 }

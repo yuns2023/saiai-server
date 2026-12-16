@@ -217,7 +217,7 @@ func TestOpsLogFilters_RejectInvalidRulesWithoutWriting(test *testing.T) {
 func TestOpsLogFilters_AcceptRuleBoundaries(test *testing.T) {
 	rules := make([]OpsLogFilterRule, 50)
 	reasons := []string{OpsLocalAuthUserInactive, OpsLocalAuthAPIKeyDisabled, OpsLocalAuthInvalidAPIKey, OpsLocalAuthAPIKeyRequired}
-	platforms := []string{PlatformAnthropic, PlatformOpenAI, PlatformGemini, PlatformAntigravity}
+	platforms := []string{PlatformAnthropic, PlatformOpenAI, ""}
 	groupID := int64(1)
 	for ruleIndex := range rules {
 		rules[ruleIndex] = opsLogFilterLocalRule()

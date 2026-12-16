@@ -227,6 +227,9 @@ func (s *OpsService) retryWithErrorLog(ctx context.Context, requestedByUserID in
 	if errorLog == nil || strings.TrimSpace(errorLog.RequestBody) == "" {
 		return nil, infraerrors.BadRequest("OPS_RETRY_NO_REQUEST_BODY", "No request body found to retry")
 	}
+	if err := opsRetryPlatformRefusal(errorLog); err != nil {
+		return nil, err
+	}
 
 	var pinned *int64
 	if execMode == OpsRetryModeUpstream {
@@ -356,6 +359,9 @@ func (s *OpsService) executeRetry(ctx context.Context, errorLog *OpsErrorLogDeta
 		}
 	}
 
+	if err := opsRetryPlatformRefusal(errorLog); err != nil {
+		return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: err.Error()}
+	}
 	reqType := detectOpsRetryType(errorLog.RequestPath)
 	bodyBytes := []byte(errorLog.RequestBody)
 
@@ -385,12 +391,30 @@ func (s *OpsService) executeRetry(ctx context.Context, errorLog *OpsErrorLogDeta
 	}
 }
 
+// opsRetryPlatformRefusal refuses retrying a historical request of a retired
+// platform: a /v1beta (Gemini) path, or a recorded platform outside the
+// whitelist. Such requests must never fall through to the default Messages
+// retry. An empty recorded platform (older rows) is left to the path checks.
+func opsRetryPlatformRefusal(errorLog *OpsErrorLogDetail) error {
+	if errorLog == nil {
+		return nil
+	}
+	if detectOpsRetryType(errorLog.RequestPath) == opsRetryTypeGeminiV1B {
+		return infraerrors.BadRequest("OPS_RETRY_PLATFORM_RETIRED", "requests to /v1beta (Gemini, retired) can no longer be retried")
+	}
+	platform := strings.ToLower(strings.TrimSpace(errorLog.Platform))
+	if platform != "" && !IsSupportedPlatform(platform) {
+		return infraerrors.BadRequest("OPS_RETRY_PLATFORM_RETIRED", fmt.Sprintf("requests on platform %q can no longer be retried (only anthropic and openai)", platform))
+	}
+	return nil
+}
+
 func detectOpsRetryType(path string) opsRetryRequestType {
 	p := strings.ToLower(strings.TrimSpace(path))
 	switch {
 	case strings.Contains(p, "/responses"):
 		return opsRetryTypeOpenAI
-	case strings.Contains(p, "/v1beta/"):
+	case strings.Contains(p, "/v1beta/") || strings.HasSuffix(p, "/v1beta"):
 		return opsRetryTypeGeminiV1B
 	default:
 		return opsRetryTypeMessages
@@ -618,8 +642,8 @@ func (s *OpsService) executeWithAccount(ctx context.Context, reqType opsRetryReq
 	if account == nil {
 		return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "missing account"}
 	}
-	if IsRetiredPlatform(account.Platform) {
-		return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: ErrPlatformRetired.Error()}
+	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
+		return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: platformErr.Error()}
 	}
 
 	c, w := newOpsRetryContext(ctx, errorLog)

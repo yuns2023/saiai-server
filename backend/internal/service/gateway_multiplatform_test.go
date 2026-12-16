@@ -378,39 +378,6 @@ func TestGatewayService_SelectAccountForModelWithPlatform_RandomWithinPriorityIg
 	require.True(t, seen[2])
 }
 
-func TestGatewayService_SelectAccountForModelWithPlatform_GeminiRandomWithinPriorityIgnoresAccountType(t *testing.T) {
-	ctx := context.Background()
-
-	repo := &mockAccountRepoForPlatform{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeAPIKey},
-			{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeOAuth},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForPlatform{}
-
-	svc := &GatewayService{
-		accountRepo: repo,
-		cache:       cache,
-		cfg:         testConfig(),
-	}
-
-	seen := map[int64]bool{}
-	for i := 0; i < 200; i++ {
-		acc, err := svc.selectAccountForModelWithPlatform(ctx, nil, "", "gemini-2.5-pro", nil, PlatformGemini)
-		require.NoError(t, err)
-		require.NotNil(t, acc)
-		seen[acc.ID] = true
-	}
-	require.True(t, seen[1])
-	require.True(t, seen[2])
-}
-
 func TestGatewayService_SelectAccountForModelWithPlatform_HighFiveHourUsageOnlyBlocksNewSession(t *testing.T) {
 	ctx := context.Background()
 	resetAt := time.Now().Add(2 * time.Hour)
@@ -883,83 +850,6 @@ func TestGatewayService_SelectAccountForModelWithPlatform_NoModelSupport(t *test
 	}
 
 	acc, err := svc.selectAccountForModelWithPlatform(ctx, nil, "", "claude-3-5-sonnet-20241022", nil, PlatformAnthropic)
-	require.Error(t, err)
-	require.Nil(t, acc)
-	require.Contains(t, err.Error(), "supporting model")
-}
-
-func TestGatewayService_SelectAccountForModelWithPlatform_GeminiAccountPriorityOverridesType(t *testing.T) {
-	ctx := context.Background()
-
-	repo := &mockAccountRepoForPlatform{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Priority: 0, Status: StatusActive, Schedulable: true, Type: AccountTypeAPIKey},
-			{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeOAuth},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForPlatform{}
-
-	svc := &GatewayService{
-		accountRepo: repo,
-		cache:       cache,
-		cfg:         testConfig(),
-	}
-
-	acc, err := svc.selectAccountForModelWithPlatform(ctx, nil, "", "gemini-2.5-pro", nil, PlatformGemini)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, int64(1), acc.ID)
-}
-
-func TestGatewayService_SelectAccountForModelWithPlatform_GeminiAPIKeyModelMappingFilter(t *testing.T) {
-	ctx := context.Background()
-
-	repo := &mockAccountRepoForPlatform{
-		accounts: []Account{
-			{
-				ID:          1,
-				Platform:    PlatformGemini,
-				Type:        AccountTypeAPIKey,
-				Priority:    1,
-				Status:      StatusActive,
-				Schedulable: true,
-				Credentials: map[string]any{"model_mapping": map[string]any{"gemini-2.5-pro": "gemini-2.5-pro"}},
-			},
-			{
-				ID:          2,
-				Platform:    PlatformGemini,
-				Type:        AccountTypeAPIKey,
-				Priority:    2,
-				Status:      StatusActive,
-				Schedulable: true,
-				Credentials: map[string]any{"model_mapping": map[string]any{"gemini-2.5-flash": "gemini-2.5-flash"}},
-			},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForPlatform{}
-
-	svc := &GatewayService{
-		accountRepo: repo,
-		cache:       cache,
-		cfg:         testConfig(),
-	}
-
-	acc, err := svc.selectAccountForModelWithPlatform(ctx, nil, "", "gemini-2.5-flash", nil, PlatformGemini)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, int64(2), acc.ID, "应过滤不支持请求模型的 APIKey 账号")
-
-	acc, err = svc.selectAccountForModelWithPlatform(ctx, nil, "", "gemini-3-pro-preview", nil, PlatformGemini)
 	require.Error(t, err)
 	require.Nil(t, acc)
 	require.Contains(t, err.Error(), "supporting model")
@@ -2207,66 +2097,6 @@ func TestGatewayService_SelectAccountWithLoadAwareness(t *testing.T) {
 		require.Equal(t, int64(1), result.Account.ID)
 	})
 
-	t.Run("Gemini同账号优先级同负载随机且不偏好OAuth", func(t *testing.T) {
-		groupID := int64(24)
-
-		repo := &mockAccountRepoForPlatform{
-			accounts: []Account{
-				{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Concurrency: 5, Type: AccountTypeAPIKey},
-				{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Concurrency: 5, Type: AccountTypeOAuth},
-			},
-			accountsByID: map[int64]*Account{},
-		}
-		for i := range repo.accounts {
-			repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-		}
-
-		cache := &mockGatewayCacheForPlatform{}
-
-		groupRepo := &mockGroupRepoForGateway{
-			groups: map[int64]*Group{
-				groupID: {
-					ID:       groupID,
-					Platform: PlatformGemini,
-					Status:   StatusActive,
-					Hydrated: true,
-				},
-			},
-		}
-
-		cfg := testConfig()
-		cfg.Gateway.Scheduling.LoadBatchEnabled = true
-
-		concurrencyCache := &mockConcurrencyCache{
-			loadMap: map[int64]*AccountLoadInfo{
-				1: {AccountID: 1, LoadRate: 10},
-				2: {AccountID: 2, LoadRate: 10},
-			},
-		}
-
-		svc := &GatewayService{
-			accountRepo:        repo,
-			groupRepo:          groupRepo,
-			cache:              cache,
-			cfg:                cfg,
-			concurrencyService: NewConcurrencyService(concurrencyCache),
-		}
-
-		seen := map[int64]bool{}
-		for i := 0; i < 200; i++ {
-			result, err := svc.SelectAccountWithLoadAwareness(ctx, &groupID, "", "gemini-2.5-pro", nil, "")
-			require.NoError(t, err)
-			require.NotNil(t, result)
-			require.NotNil(t, result.Account)
-			seen[result.Account.ID] = true
-			if result.ReleaseFunc != nil {
-				result.ReleaseFunc()
-			}
-		}
-		require.True(t, seen[1])
-		require.True(t, seen[2])
-	})
-
 	t.Run("模型路由-过滤路径覆盖", func(t *testing.T) {
 		groupID := int64(70)
 		now := time.Now().Add(10 * time.Minute)
@@ -2351,7 +2181,7 @@ func TestGatewayService_SelectAccountWithLoadAwareness(t *testing.T) {
 
 		repo := &mockAccountRepoForPlatform{
 			accounts: []Account{
-				{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true},
+				{ID: 1, Platform: PlatformAnthropic, Priority: 1, Status: StatusActive, Schedulable: true},
 			},
 			accountsByID: map[int64]*Account{},
 		}
@@ -2374,7 +2204,7 @@ func TestGatewayService_SelectAccountWithLoadAwareness(t *testing.T) {
 				},
 				fallbackID: {
 					ID:       fallbackID,
-					Platform: PlatformGemini,
+					Platform: PlatformAnthropic,
 					Status:   StatusActive,
 					Hydrated: true,
 				},
@@ -2392,7 +2222,7 @@ func TestGatewayService_SelectAccountWithLoadAwareness(t *testing.T) {
 			concurrencyService: nil,
 		}
 
-		result, err := svc.SelectAccountWithLoadAwareness(ctx, &groupID, "", "gemini-2.5-pro", nil, "")
+		result, err := svc.SelectAccountWithLoadAwareness(ctx, &groupID, "", "claude-3-5-sonnet-20241022", nil, "")
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		require.NotNil(t, result.Account)

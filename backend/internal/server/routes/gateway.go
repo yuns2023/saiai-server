@@ -168,7 +168,10 @@ func RegisterGatewayRoutes(
 }
 
 func rejectRetiredGroupPlatform(c *gin.Context) {
-	if service.IsRetiredPlatform(getGroupPlatform(c)) {
+	// Ungrouped keys have no group platform ("") and keep their existing
+	// strategy; any other platform outside the whitelist is refused here so
+	// it never reaches a handler's default (Claude) branch.
+	if platform := getGroupPlatform(c); platform != "" && !service.IsSupportedPlatform(platform) {
 		c.AbortWithStatusJSON(http.StatusGone, gin.H{
 			"error": gin.H{
 				"type":    "platform_retired",

@@ -157,3 +157,34 @@ func TestGatewayRoutesOpenAIResponsesCompactPathIsRegistered(t *testing.T) {
 		require.NotEqual(t, http.StatusNotFound, w.Code, "path=%s should hit OpenAI responses handler", path)
 	}
 }
+
+// Group platforms outside the whitelist are refused before any handler (so
+// they never reach a handler's default Claude branch); ungrouped keys and
+// supported platforms pass.
+func TestRejectRetiredGroupPlatformWhitelist(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for platform, wantStatus := range map[string]int{
+		service.PlatformGemini:      http.StatusGone,
+		service.PlatformAntigravity: http.StatusGone,
+		service.PlatformSora:        http.StatusGone,
+		"bogus":                     http.StatusGone,
+		service.PlatformAnthropic:   http.StatusOK,
+		service.PlatformOpenAI:      http.StatusOK,
+		"":                          http.StatusOK, // ungrouped key
+	} {
+		router := gin.New()
+		router.GET("/x", func(c *gin.Context) {
+			key := &service.APIKey{}
+			if platform != "" {
+				groupID := int64(3)
+				key.GroupID = &groupID
+				key.Group = &service.Group{ID: groupID, Platform: platform, Status: service.StatusActive, Hydrated: true}
+			}
+			c.Set(string(servermiddleware.ContextKeyAPIKey), key)
+			c.Next()
+		}, rejectRetiredGroupPlatform, func(c *gin.Context) { c.Status(http.StatusOK) })
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/x", nil))
+		require.Equal(t, wantStatus, w.Code, "platform %q", platform)
+	}
+}

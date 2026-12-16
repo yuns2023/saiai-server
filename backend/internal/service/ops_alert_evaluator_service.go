@@ -212,6 +212,11 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		if rule == nil || !rule.Enabled || rule.ID <= 0 {
 			continue
 		}
+		if opsAlertRuleScopedToRetiredPlatform(rule.Filters) {
+			// Historical rule for a retired platform: treated as disabled,
+			// never evaluated as an all-platform rule.
+			continue
+		}
 		rulesEnabled++
 
 		scopePlatform, scopeGroupID, scopeRegion := parseOpsAlertRuleScope(rule.Filters)

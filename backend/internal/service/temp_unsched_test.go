@@ -86,6 +86,7 @@ func TestAccountIsSchedulable_TempUnschedulable(t *testing.T) {
 		{
 			name: "temp_unschedulable_active",
 			account: &Account{
+				Platform:               PlatformAnthropic,
 				Status:                 StatusActive,
 				Schedulable:            true,
 				TempUnschedulableUntil: &future,
@@ -95,6 +96,7 @@ func TestAccountIsSchedulable_TempUnschedulable(t *testing.T) {
 		{
 			name: "temp_unschedulable_expired",
 			account: &Account{
+				Platform:               PlatformAnthropic,
 				Status:                 StatusActive,
 				Schedulable:            true,
 				TempUnschedulableUntil: &past,
@@ -104,6 +106,7 @@ func TestAccountIsSchedulable_TempUnschedulable(t *testing.T) {
 		{
 			name: "no_temp_unschedulable",
 			account: &Account{
+				Platform:               PlatformAnthropic,
 				Status:                 StatusActive,
 				Schedulable:            true,
 				TempUnschedulableUntil: nil,
@@ -113,6 +116,7 @@ func TestAccountIsSchedulable_TempUnschedulable(t *testing.T) {
 		{
 			name: "temp_unschedulable_with_rate_limit",
 			account: &Account{
+				Platform:               PlatformAnthropic,
 				Status:                 StatusActive,
 				Schedulable:            true,
 				TempUnschedulableUntil: &future,
@@ -343,6 +347,7 @@ func TestAccount_TempUnschedulableUntil(t *testing.T) {
 		{
 			name: "active_temp_unsched_not_schedulable",
 			account: &Account{
+				Platform:               PlatformAnthropic,
 				Status:                 StatusActive,
 				Schedulable:            true,
 				TempUnschedulableUntil: &future,
@@ -352,6 +357,7 @@ func TestAccount_TempUnschedulableUntil(t *testing.T) {
 		{
 			name: "expired_temp_unsched_is_schedulable",
 			account: &Account{
+				Platform:               PlatformAnthropic,
 				Status:                 StatusActive,
 				Schedulable:            true,
 				TempUnschedulableUntil: &past,
@@ -361,6 +367,7 @@ func TestAccount_TempUnschedulableUntil(t *testing.T) {
 		{
 			name: "nil_temp_unsched_is_schedulable",
 			account: &Account{
+				Platform:               PlatformAnthropic,
 				Status:                 StatusActive,
 				Schedulable:            true,
 				TempUnschedulableUntil: nil,

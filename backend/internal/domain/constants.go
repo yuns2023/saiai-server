@@ -9,6 +9,13 @@ var ErrPlatformRetired = infraerrors.BadRequest(
 	"this platform has been retired and is no longer available",
 )
 
+// ErrPlatformUnsupported is returned when a caller names a platform that is
+// neither supported nor a known retired platform (typos, arbitrary strings).
+var ErrPlatformUnsupported = infraerrors.BadRequest(
+	"PLATFORM_UNSUPPORTED",
+	"unsupported platform: only anthropic and openai are supported",
+)
+
 // Status constants
 const (
 	StatusActive   = "active"
@@ -39,11 +46,38 @@ const (
 // be accepted by mutating APIs.
 func IsRetiredPlatform(platform string) bool {
 	switch platform {
-	case PlatformAntigravity, PlatformSora:
+	case PlatformGemini, PlatformAntigravity, PlatformSora:
 		return true
 	default:
 		return false
 	}
+}
+
+// IsSupportedPlatform is the platform whitelist: only these platforms can be
+// newly written, scheduled, refreshed or tested. Everything else (retired
+// platforms, empty strings, arbitrary values) is not supported. Callers that
+// give an empty field a default or "unchanged" meaning must apply that meaning
+// before asking.
+func IsSupportedPlatform(platform string) bool {
+	switch platform {
+	case PlatformAnthropic, PlatformOpenAI:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateSupportedPlatform returns nil for a supported platform,
+// ErrPlatformRetired for a known retired one and ErrPlatformUnsupported for
+// anything else (including "").
+func ValidateSupportedPlatform(platform string) error {
+	if IsSupportedPlatform(platform) {
+		return nil
+	}
+	if IsRetiredPlatform(platform) {
+		return ErrPlatformRetired
+	}
+	return ErrPlatformUnsupported
 }
 
 // Account type constants

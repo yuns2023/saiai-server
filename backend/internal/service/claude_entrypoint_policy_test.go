@@ -211,7 +211,7 @@ func TestAdminService_ClaudeEntrypointPolicyUpdateValidation(t *testing.T) {
 	_, err = svc.UpdateGroup(context.Background(), 1, &UpdateGroupInput{Platform: PlatformOpenAI, ClaudeEntrypointPolicy: &off})
 	require.NoError(t, err)
 
-	repo.getByID = &Group{ID: 2, Platform: PlatformGemini, Status: StatusActive, RateMultiplier: 1}
+	repo.getByID = &Group{ID: 2, Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: 1}
 	observe := "observe"
 	_, err = svc.UpdateGroup(context.Background(), 2, &UpdateGroupInput{ClaudeEntrypointPolicy: &observe})
 	require.Equal(t, "INVALID_CLAUDE_ENTRYPOINT_POLICY", infraerrors.Reason(err))

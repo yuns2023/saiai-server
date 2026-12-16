@@ -155,7 +155,7 @@ func (a *Account) EffectiveLoadFactor() int {
 }
 
 func (a *Account) IsSchedulable() bool {
-	if a == nil || domain.IsRetiredPlatform(a.Platform) {
+	if a == nil || !domain.IsSupportedPlatform(a.Platform) {
 		return false
 	}
 	if !a.IsActive() || !a.Schedulable {

@@ -183,14 +183,22 @@ func TestGetUsageOpenAIWhamFailureKeepsError(t *testing.T) {
 	require.Zero(t, repo.clearCount())
 }
 
-func TestGetUsageGeminiLocalStatsDoNotClearError(t *testing.T) {
-	account := &Account{ID: 88, Platform: PlatformGemini, Type: AccountTypeOAuth, Status: StatusError, ErrorMessage: recoverableErrorMessage}
-	repo := &usageRecoverRepo{account: account}
-	svc := &AccountUsageService{accountRepo: repo, cache: NewUsageCache()}
+// Usage of an account outside the whitelist is refused explicitly: it never
+// falls into the Claude usage branch and never clears the account error.
+func TestGetUsageUnsupportedPlatformRefused(t *testing.T) {
+	for platform, want := range map[string]error{
+		PlatformGemini:      ErrPlatformRetired,
+		PlatformAntigravity: ErrPlatformRetired,
+		"bogus":             ErrPlatformUnsupported,
+	} {
+		account := &Account{ID: 88, Platform: platform, Type: AccountTypeOAuth, Status: StatusError, ErrorMessage: recoverableErrorMessage}
+		repo := &usageRecoverRepo{account: account}
+		svc := &AccountUsageService{accountRepo: repo, cache: NewUsageCache()}
 
-	_, err := svc.GetUsage(context.Background(), account.ID)
-	require.NoError(t, err)
-	require.Zero(t, repo.clearCount())
+		_, err := svc.GetUsage(context.Background(), account.ID)
+		require.ErrorIs(t, err, want, platform)
+		require.Zero(t, repo.clearCount(), platform)
+	}
 }
 
 func TestGetUsageAnthropicFreshSuccessKeepsDeadRefreshTokenError(t *testing.T) {

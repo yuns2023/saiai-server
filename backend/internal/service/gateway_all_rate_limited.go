@@ -206,7 +206,7 @@ func (s *GatewayService) earliestTimeBoundRelease(ctx context.Context, accounts 
 	candidates := 0
 	for i := range accounts {
 		acc := &accounts[i]
-		if domain.IsRetiredPlatform(acc.Platform) || // IsSchedulable rejects these first
+		if !domain.IsSupportedPlatform(acc.Platform) || // IsSchedulable rejects these first
 			!s.isAccountAllowedForPlatform(acc, platform, useMixed) ||
 			!accountAllowsUser(ctx, acc) ||
 			s.excludedInSimpleMode(acc) ||

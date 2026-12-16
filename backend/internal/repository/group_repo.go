@@ -36,6 +36,13 @@ func newGroupRepositoryWithSQL(client *dbent.Client, sqlq sqlExecutor) *groupRep
 }
 
 func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) error {
+	// Empty platform keeps its create-time meaning (the schema default).
+	if groupIn.Platform == "" {
+		groupIn.Platform = service.PlatformAnthropic
+	}
+	if err := guardPlatformCreate(groupIn.Platform); err != nil {
+		return err
+	}
 	blockedModelPatterns := groupIn.BlockedModelPatterns
 	if blockedModelPatterns == nil {
 		blockedModelPatterns = []string{}
@@ -235,6 +242,9 @@ func (r *groupRepository) updateOnce(ctx context.Context, groupIn *service.Group
 		if errors.Is(err, sql.ErrNoRows) {
 			return ownTx, service.ErrGroupNotFound
 		}
+		return ownTx, err
+	}
+	if err := guardGroupPlatformUpdate(ctx, client, groupIn.ID, groupIn.Platform); err != nil {
 		return ownTx, err
 	}
 	builder := client.Group.UpdateOneID(groupIn.ID).

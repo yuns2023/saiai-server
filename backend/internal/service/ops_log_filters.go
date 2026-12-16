@@ -130,9 +130,9 @@ func validateOpsLogFilterRules(rules []OpsLogFilterRule) error {
 		if rule.GroupID != nil && *rule.GroupID <= 0 {
 			return errors.New("group_id must be positive")
 		}
-		if rule.Platform != "" && rule.Platform != PlatformAnthropic && rule.Platform != PlatformOpenAI && rule.Platform != PlatformGemini && rule.Platform != PlatformAntigravity {
-			return errors.New("unsupported filter platform")
-		}
+		// The platform is checked only on write (validateOpsLogFilterPlatformsForWrite):
+		// a stored rule naming a retired platform must not make the whole set
+		// fail to load; it simply never matches (matchOpsLogFilter).
 		switch rule.Source {
 		case "local_auth":
 			if !isOpsLocalAuthReason(rule.Reason) {
@@ -161,6 +161,27 @@ func validateOpsLogFilterRules(rules []OpsLogFilterRule) error {
 				return errors.New("keywords must contain 1-256 characters")
 			}
 		}
+	}
+	return nil
+}
+
+// validateOpsLogFilterPlatformsForWrite: a saved rule may be scoped only to a
+// supported platform (or none). A stored rule that already names a retired
+// platform may be saved back unchanged (same ID, same platform) so the admin
+// can edit other rules; it stays inert at runtime.
+func validateOpsLogFilterPlatformsForWrite(rules, stored []OpsLogFilterRule) error {
+	storedPlatform := make(map[string]string, len(stored))
+	for _, rule := range stored {
+		storedPlatform[rule.ID] = rule.Platform
+	}
+	for _, rule := range rules {
+		if rule.Platform == "" || IsSupportedPlatform(rule.Platform) {
+			continue
+		}
+		if prev, ok := storedPlatform[rule.ID]; ok && prev == rule.Platform {
+			continue
+		}
+		return fmt.Errorf("unsupported filter platform %q: only anthropic and openai can be used", rule.Platform)
 	}
 	return nil
 }
@@ -219,12 +240,15 @@ func (s *OpsService) UpdateOpsLogFilters(ctx context.Context, update *OpsLogFilt
 	}
 	s.logFilterState.mu.Lock()
 	defer s.logFilterState.mu.Unlock()
-	_, revision, err := s.loadOpsLogFilterRules(ctx)
+	storedRules, revision, err := s.loadOpsLogFilterRules(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if update.Revision != revision {
 		return nil, infraerrors.Conflict("OPS_LOG_FILTER_CONFLICT", "Log filters changed; reload before saving")
+	}
+	if err := validateOpsLogFilterPlatformsForWrite(update.Rules, storedRules); err != nil {
+		return nil, infraerrors.BadRequest("OPS_LOG_FILTER_INVALID", err.Error())
 	}
 	rules := update.Rules
 	if rules == nil {
@@ -254,7 +278,8 @@ func matchOpsLogFilter(rule OpsLogFilterRule, event OpsLogFilterEvent) bool {
 	if rule.Source == "local_auth" && (!isOpsLocalAuthReason(event.Reason) || rule.Reason != event.Reason) {
 		return false
 	}
-	if rule.Platform != "" && rule.Platform != event.Platform {
+	if rule.Platform != "" && (!IsSupportedPlatform(rule.Platform) || rule.Platform != event.Platform) {
+		// A historical rule scoped to a retired/unknown platform never matches.
 		return false
 	}
 	if rule.GroupID != nil && (event.GroupID == nil || *rule.GroupID != *event.GroupID) {
