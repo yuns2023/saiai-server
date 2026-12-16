@@ -63,3 +63,29 @@ Do not add new behavior behind the retired keys.
 Route retirement is intentional: dedicated retired-platform endpoints return
 `404`, while a request made through a generic gateway route with a legacy group
 returns a retired-platform error before account selection or upstream traffic.
+
+## Antigravity re-introduction switches (PR-G1)
+
+Antigravity is being re-introduced as an OAuth passthrough. Everything is off
+by default; with every switch off the platform behaves exactly as described
+above. Switches are `settings` rows, on only when the value is exactly
+`"true"` (absent / anything else / a failed read = off), managed with
+`GET/PUT /api/v1/admin/settings/antigravity`. Each replica reloads them every
+10 s (`AntigravitySwitchService`).
+
+| Key | Effect when on |
+|---|---|
+| `antigravity_platform_enabled` | Antigravity is no longer reported as retired; admins may create antigravity **groups** and edit them. No existing group can be moved onto antigravity. Accounts stay closed (the OAuth flow of PR-G2 adds them). |
+| `antigravity_user_visible_enabled` | Users see and may bind antigravity groups (needs the platform switch). |
+| `antigravity_scheduling_enabled` | Antigravity scheduler buckets are built and marked accounts are passed to the background token refresh (needs the platform switch). |
+| `antigravity_gateway_enabled` | Reserved for the dedicated entry of PR-G3; no effect yet. |
+
+Only accounts whose credentials carry `"agy_v2": true` (a JSON boolean, set by
+the PR-G2 flow) can ever be scheduled or refreshed. Rows without it are
+archived: excluded in SQL from `ListActive` and every platform-filtered
+scheduling query, and refused by the snapshot and refresh predicate
+(`domain.IsAntigravityAccountUsable`). Existing Claude/OpenAI paths
+(`IsSupportedPlatform`, `Account.IsSchedulable`, `SchedulerSnapshotService.GetAccount`,
+the gateway routes) never accept antigravity, marked or not, whatever the
+switches say: an antigravity group on those routes gets 410 while retired and
+400 `platform_unsupported` once the platform switch is on.

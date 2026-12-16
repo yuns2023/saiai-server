@@ -1071,7 +1071,8 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if platform == "" {
 		platform = PlatformAnthropic
 	}
-	if platformErr := ValidateSupportedPlatform(platform); platformErr != nil {
+	// anthropic/openai, or antigravity while its platform switch is on.
+	if platformErr := ValidateGroupWritablePlatform(platform); platformErr != nil {
 		return nil, platformErr
 	}
 
@@ -1402,14 +1403,20 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if err != nil {
 		return nil, err
 	}
-	// The stored platform must be supported, and an explicit new platform
-	// too; an empty input.Platform means "unchanged".
-	if platformErr := ValidateSupportedPlatform(group.Platform); platformErr != nil {
+	// The stored platform must be writable, and an explicit new platform
+	// too; an empty input.Platform means "unchanged". Antigravity is writable
+	// only while its platform switch is on, and only for groups created on
+	// it: no existing group is moved onto antigravity (the repository guard
+	// enforces the same).
+	if platformErr := ValidateGroupWritablePlatform(group.Platform); platformErr != nil {
 		return nil, platformErr
 	}
 	if input.Platform != "" {
-		if platformErr := ValidateSupportedPlatform(input.Platform); platformErr != nil {
+		if platformErr := ValidateGroupWritablePlatform(input.Platform); platformErr != nil {
 			return nil, platformErr
+		}
+		if input.Platform == PlatformAntigravity && group.Platform != PlatformAntigravity {
+			return nil, ErrGroupPlatformChangeToAntigravity
 		}
 	}
 	// Free pricing: immutable mode, no demotion / plan removal of an ask

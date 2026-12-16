@@ -707,7 +707,7 @@ func (r *accountRepository) ListByGroup(ctx context.Context, groupID int64) ([]s
 
 func (r *accountRepository) ListActive(ctx context.Context) ([]service.Account, error) {
 	accounts, err := r.client.Account.Query().
-		Where(dbaccount.StatusEQ(service.StatusActive)).
+		Where(dbaccount.StatusEQ(service.StatusActive), unmarkedAntigravityExcludedPredicate()).
 		Order(dbent.Asc(dbaccount.FieldPriority)).
 		All(ctx)
 	if err != nil {
@@ -1177,6 +1177,7 @@ func (r *accountRepository) ListSchedulableByPlatform(ctx context.Context, platf
 			dbaccount.PlatformEQ(platform),
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
+			unmarkedAntigravityExcludedPredicate(),
 			tempUnschedulablePredicate(),
 			ownerProxySchedulablePredicate(),
 			notExpiredPredicate(now),
@@ -1212,6 +1213,7 @@ func (r *accountRepository) ListSchedulableByPlatforms(ctx context.Context, plat
 			dbaccount.PlatformIn(platforms...),
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
+			unmarkedAntigravityExcludedPredicate(),
 			tempUnschedulablePredicate(),
 			ownerProxySchedulablePredicate(),
 			notExpiredPredicate(now),
@@ -1233,6 +1235,7 @@ func (r *accountRepository) ListSchedulableUngroupedByPlatform(ctx context.Conte
 			dbaccount.PlatformEQ(platform),
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
+			unmarkedAntigravityExcludedPredicate(),
 			dbaccount.Not(dbaccount.HasAccountGroups()),
 			// Self-onboarded accounts never join the ungrouped pool (e.g.
 			// after their owner group was deleted).
@@ -1261,6 +1264,7 @@ func (r *accountRepository) ListSchedulableUngroupedByPlatforms(ctx context.Cont
 			dbaccount.PlatformIn(platforms...),
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
+			unmarkedAntigravityExcludedPredicate(),
 			dbaccount.Not(dbaccount.HasAccountGroups()),
 			// Self-onboarded accounts never join the ungrouped pool (e.g.
 			// after their owner group was deleted).
@@ -1971,6 +1975,9 @@ func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID in
 	if len(opts.platforms) > 0 {
 		preds = append(preds, dbaccount.PlatformIn(opts.platforms...))
 	}
+	if opts.schedulable && len(opts.platforms) > 0 {
+		preds = append(preds, unmarkedAntigravityExcludedPredicate())
+	}
 	if opts.schedulable {
 		now := time.Now()
 		preds = append(preds,
@@ -2084,6 +2091,20 @@ func (r *accountRepository) accountsToService(ctx context.Context, accounts []*d
 	}
 
 	return outAccounts, nil
+}
+
+// unmarkedAntigravityExcludedPredicate drops antigravity rows without the
+// agy_v2 marker (credentials @> {"agy_v2": true}, a JSON boolean): historical
+// antigravity accounts are archived and never listed for scheduling or token
+// refresh. Rows of other platforms are unaffected. The antigravity switches
+// are checked by the service layer, not here.
+func unmarkedAntigravityExcludedPredicate() dbpredicate.Account {
+	return dbpredicate.Account(func(s *entsql.Selector) {
+		s.Where(entsql.Or(
+			entsql.NEQ(s.C(dbaccount.FieldPlatform), service.PlatformAntigravity),
+			entsql.ExprP(s.C(dbaccount.FieldCredentials)+` @> '{"`+service.AntigravityAccountMarkerKey+`": true}'::jsonb`),
+		))
+	})
 }
 
 func tempUnschedulablePredicate() dbpredicate.Account {

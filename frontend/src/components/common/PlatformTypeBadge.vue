@@ -52,7 +52,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AccountType, PlatformValue } from '@/types'
-import { platformLabel as labelForPlatform } from '@/utils/platforms'
+import { isGroupWritablePlatform, platformLabel as labelForPlatform } from '@/utils/platforms'
 import PlatformIcon from './PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -110,6 +110,9 @@ const platformClass = computed(() => {
   if (props.platform === 'openai') {
     return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
   }
+  if (props.platform === 'antigravity' && isGroupWritablePlatform(props.platform)) {
+    return 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'
+  }
   return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
 })
 
@@ -119,6 +122,9 @@ const typeClass = computed(() => {
   }
   if (props.platform === 'openai') {
     return 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400'
+  }
+  if (props.platform === 'antigravity' && isGroupWritablePlatform(props.platform)) {
+    return 'bg-sky-100 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400'
   }
   return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'
 })

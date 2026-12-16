@@ -501,6 +501,36 @@ export async function updateJevSettings(settings: { endpoint: string; api_key: s
   return data
 }
 
+/** Antigravity re-introduction switches (all default off; absent = off). */
+export interface AntigravitySwitchState {
+  platform_enabled: boolean
+  user_visible_enabled: boolean
+  scheduling_enabled: boolean
+  gateway_enabled: boolean
+}
+
+export interface AntigravitySwitches {
+  stored: AntigravitySwitchState
+  effective: AntigravitySwitchState
+}
+
+function strictSwitchState(raw: unknown): AntigravitySwitchState {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  return {
+    platform_enabled: r.platform_enabled === true,
+    user_visible_enabled: r.user_visible_enabled === true,
+    scheduling_enabled: r.scheduling_enabled === true,
+    gateway_enabled: r.gateway_enabled === true
+  }
+}
+
+/** Reads the switches; any missing or non-boolean field is read as off. */
+export async function getAntigravitySwitches(): Promise<AntigravitySwitches> {
+  const { data } = await apiClient.get<unknown>('/admin/settings/antigravity')
+  const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
+  return { stored: strictSwitchState(d.stored), effective: strictSwitchState(d.effective) }
+}
+
 export interface JevCategory {
  description_zh: string
  description_en: string

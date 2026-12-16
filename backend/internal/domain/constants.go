@@ -44,10 +44,18 @@ const (
 // IsRetiredPlatform reports whether platform is retained only for historical
 // database compatibility. Retired platforms must never receive new traffic or
 // be accepted by mutating APIs.
+//
+// Antigravity is retired only while its platform switch is off (see
+// antigravity_gate.go). With the switch on it is no longer reported as
+// retired, but it is still not a supported platform: every check that uses
+// IsSupportedPlatform keeps refusing it (PLATFORM_UNSUPPORTED instead of
+// PLATFORM_RETIRED).
 func IsRetiredPlatform(platform string) bool {
 	switch platform {
-	case PlatformGemini, PlatformAntigravity, PlatformSora:
+	case PlatformGemini, PlatformSora:
 		return true
+	case PlatformAntigravity:
+		return !AntigravityPlatformEnabled()
 	default:
 		return false
 	}

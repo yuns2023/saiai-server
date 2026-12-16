@@ -40,7 +40,7 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 	if groupIn.Platform == "" {
 		groupIn.Platform = service.PlatformAnthropic
 	}
-	if err := guardPlatformCreate(groupIn.Platform); err != nil {
+	if err := guardGroupPlatformCreate(ctx, r.client, groupIn.Platform); err != nil {
 		return err
 	}
 	blockedModelPatterns := groupIn.BlockedModelPatterns

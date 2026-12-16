@@ -89,6 +89,7 @@ func generateMenuItemID() (string, error) {
 // SettingHandler 系统设置处理器
 type SettingHandler struct {
 	jevSettings         *service.JevSettingsService
+	antigravitySwitches *service.AntigravitySwitchService
 	reservedEmails      service.ReservedEmailUserCounter
 	pricingUsageReader  service.ModelPricingUsageReader
 	pricingRecentMu     sync.Mutex

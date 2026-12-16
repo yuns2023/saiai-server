@@ -1,0 +1,173 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+)
+
+// Antigravity switch setting keys (PR-G1). Absent or any value other than
+// exactly "true" is off. None of them is a retired key removed by migration 149.
+const (
+	SettingKeyAntigravityPlatformEnabled    = "antigravity_platform_enabled"
+	SettingKeyAntigravityUserVisibleEnabled = "antigravity_user_visible_enabled"
+	SettingKeyAntigravitySchedulingEnabled  = "antigravity_scheduling_enabled"
+	SettingKeyAntigravityGatewayEnabled     = "antigravity_gateway_enabled"
+)
+
+var antigravitySwitchKeys = []string{
+	SettingKeyAntigravityPlatformEnabled,
+	SettingKeyAntigravityUserVisibleEnabled,
+	SettingKeyAntigravitySchedulingEnabled,
+	SettingKeyAntigravityGatewayEnabled,
+}
+
+// AntigravitySwitches is the stored (not dependency-applied) switch state.
+type AntigravitySwitches = domain.AntigravitySwitches
+
+// AntigravitySwitchesUpdate is a partial update: nil keeps the stored value.
+type AntigravitySwitchesUpdate struct {
+	PlatformEnabled    *bool `json:"platform_enabled"`
+	UserVisibleEnabled *bool `json:"user_visible_enabled"`
+	SchedulingEnabled  *bool `json:"scheduling_enabled"`
+	GatewayEnabled     *bool `json:"gateway_enabled"`
+}
+
+// ParseAntigravitySwitches reads stored values; only exactly "true" is on.
+func ParseAntigravitySwitches(values map[string]string) AntigravitySwitches {
+	return AntigravitySwitches{
+		PlatformEnabled:    values[SettingKeyAntigravityPlatformEnabled] == "true",
+		UserVisibleEnabled: values[SettingKeyAntigravityUserVisibleEnabled] == "true",
+		SchedulingEnabled:  values[SettingKeyAntigravitySchedulingEnabled] == "true",
+		GatewayEnabled:     values[SettingKeyAntigravityGatewayEnabled] == "true",
+	}
+}
+
+// DefaultAntigravitySwitchRefreshInterval bounds how long another replica keeps
+// an old switch state after a change.
+const DefaultAntigravitySwitchRefreshInterval = 10 * time.Second
+
+const antigravitySwitchReadTimeout = 5 * time.Second
+
+// AntigravitySwitchService loads the antigravity switches from the settings
+// table into the process-wide gate (domain.SetAntigravitySwitches) at start,
+// every interval and right after an admin update. A failed read publishes
+// "all off" (fail closed): the switches only ever widen access.
+type AntigravitySwitchService struct {
+	settingRepo SettingRepository
+	interval    time.Duration
+
+	mu       sync.Mutex // serializes Refresh/Update publication
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	wg       sync.WaitGroup
+	started  bool
+}
+
+// NewAntigravitySwitchService creates the service (not started).
+func NewAntigravitySwitchService(settingRepo SettingRepository, interval time.Duration) *AntigravitySwitchService {
+	if interval <= 0 {
+		interval = DefaultAntigravitySwitchRefreshInterval
+	}
+	return &AntigravitySwitchService{settingRepo: settingRepo, interval: interval, stopCh: make(chan struct{})}
+}
+
+// Get reads the stored switches from the database (not the process cache).
+func (s *AntigravitySwitchService) Get(ctx context.Context) (AntigravitySwitches, error) {
+	if s == nil || s.settingRepo == nil {
+		return AntigravitySwitches{}, fmt.Errorf("antigravity switches: no setting repository")
+	}
+	values, err := s.settingRepo.GetMultiple(ctx, antigravitySwitchKeys)
+	if err != nil {
+		return AntigravitySwitches{}, fmt.Errorf("antigravity switches: %w", err)
+	}
+	return ParseAntigravitySwitches(values), nil
+}
+
+// Refresh publishes the stored switches to this process. On a read error it
+// publishes all off and returns the error.
+func (s *AntigravitySwitchService) Refresh(ctx context.Context) error {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), antigravitySwitchReadTimeout)
+	defer cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sw, err := s.Get(readCtx)
+	if err != nil {
+		domain.SetAntigravitySwitches(AntigravitySwitches{})
+		return err
+	}
+	domain.SetAntigravitySwitches(sw)
+	return nil
+}
+
+// Update writes the given switches (nil keeps the stored value), then
+// republishes this process's state. Other replicas follow within one interval.
+func (s *AntigravitySwitchService) Update(ctx context.Context, in AntigravitySwitchesUpdate) (AntigravitySwitches, error) {
+	values := map[string]string{}
+	put := func(key string, v *bool) {
+		if v != nil {
+			values[key] = fmt.Sprintf("%t", *v)
+		}
+	}
+	put(SettingKeyAntigravityPlatformEnabled, in.PlatformEnabled)
+	put(SettingKeyAntigravityUserVisibleEnabled, in.UserVisibleEnabled)
+	put(SettingKeyAntigravitySchedulingEnabled, in.SchedulingEnabled)
+	put(SettingKeyAntigravityGatewayEnabled, in.GatewayEnabled)
+	if len(values) > 0 {
+		if err := s.settingRepo.SetMultiple(ctx, values); err != nil {
+			// Unknown outcome: republish whatever is stored now.
+			_ = s.Refresh(ctx)
+			return AntigravitySwitches{}, fmt.Errorf("antigravity switches: %w", err)
+		}
+	}
+	if err := s.Refresh(ctx); err != nil {
+		return AntigravitySwitches{}, err
+	}
+	return s.Get(ctx)
+}
+
+// Start loads the switches once and keeps refreshing them every interval.
+func (s *AntigravitySwitchService) Start() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.started {
+		s.mu.Unlock()
+		return
+	}
+	s.started = true
+	s.mu.Unlock()
+	if err := s.Refresh(context.Background()); err != nil {
+		slog.Warn("antigravity_switches.refresh_failed", "error", err)
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		ticker := time.NewTicker(s.interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.stopCh:
+				return
+			case <-ticker.C:
+				if err := s.Refresh(context.Background()); err != nil {
+					slog.Warn("antigravity_switches.refresh_failed", "error", err)
+				}
+			}
+		}
+	}()
+}
+
+// Stop ends the refresh loop.
+func (s *AntigravitySwitchService) Stop() {
+	if s == nil {
+		return
+	}
+	s.stopOnce.Do(func() { close(s.stopCh) })
+	s.wg.Wait()
+}

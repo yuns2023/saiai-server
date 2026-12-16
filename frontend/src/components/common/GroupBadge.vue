@@ -29,7 +29,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SubscriptionType, PlatformValue } from '@/types'
-import { isSupportedPlatform } from '@/utils/platforms'
+import { isGroupWritablePlatform } from '@/utils/platforms'
 import PlatformIcon from './PlatformIcon.vue'
 
 interface Props {
@@ -54,7 +54,9 @@ const props = withDefaults(defineProps<Props>(), {
 const { t } = useI18n()
 
 const isSubscription = computed(() => props.subscriptionType === 'subscription')
-const isKnownPlatform = computed(() => !props.platform || isSupportedPlatform(props.platform))
+// Antigravity counts as known only while its server switch is on (admin pages).
+const isKnownPlatform = computed(() => !props.platform || isGroupWritablePlatform(props.platform))
+const isAntigravity = computed(() => props.platform === 'antigravity' && isKnownPlatform.value)
 
 // 是否有专属倍率（且与默认倍率不同）
 const hasCustomRate = computed(() => {
@@ -119,6 +121,9 @@ const labelClass = computed(() => {
   if (props.platform === 'openai') {
     return `${base} bg-emerald-200/60 text-emerald-800 dark:bg-emerald-800/40 dark:text-emerald-300`
   }
+  if (isAntigravity.value) {
+    return `${base} bg-sky-200/60 text-sky-800 dark:bg-sky-800/40 dark:text-sky-300`
+  }
   if (!isKnownPlatform.value) {
     return `${base} bg-gray-200/60 text-gray-800 dark:bg-dark-600 dark:text-gray-300`
   }
@@ -137,6 +142,11 @@ const badgeClass = computed(() => {
     return isSubscription.value
       ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
       : 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400'
+  }
+  if (isAntigravity.value) {
+    return isSubscription.value
+      ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'
+      : 'bg-sky-50 text-sky-700 dark:bg-sky-900/20 dark:text-sky-400'
   }
   if (!isKnownPlatform.value) {
     // A retired / unknown platform from historic data: neutral colors.

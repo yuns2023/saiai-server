@@ -90,7 +90,9 @@
                   ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
                   : value === 'openai'
                     ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
-                    : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
+                    : value === 'antigravity' && isGroupWritablePlatform(value)
+                      ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'
+                      : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
               ]"
             >
               <PlatformIcon :platform="value" size="xs" />
@@ -314,6 +316,9 @@
             @change="createForm.copy_accounts_from_group_ids = []"
           />
           <p class="input-hint">{{ t('admin.groups.platformHint') }}</p>
+          <p v-if="createForm.platform === 'antigravity'" class="input-hint text-amber-700 dark:text-amber-400" data-testid="antigravity-group-hint">
+            {{ t('admin.groups.antigravityHint') }}
+          </p>
         </div>
         <!-- 从分组复制账号 -->
         <p v-if="createAsk && copyAccountsGroupOptions.length > 0" class="input-hint" data-testid="copy-accounts-ask-disabled">{{ t('market.groupTier.askCopyAccountsDisabled') }}</p>
@@ -2040,7 +2045,9 @@
                       ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
                       : group.platform === 'openai'
                         ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
-                        : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
+                        : group.platform === 'antigravity' && isGroupWritablePlatform(group.platform)
+                          ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'
+                          : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
                   ]"
                 >
                   {{ groupPlatformLabel(group.platform) }}
@@ -2125,7 +2132,8 @@ import GroupCapacityBadge from '@/components/common/GroupCapacityBadge.vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { isHostedUsageEligible, supportsHostedUsage } from '@/utils/hostedUsage'
-import { SUPPORTED_PLATFORMS, isSupportedPlatform, platformLabel } from '@/utils/platforms'
+import { groupWritablePlatforms, isGroupWritablePlatform, platformLabel } from '@/utils/platforms'
+import { loadAntigravityPlatformSwitch } from '@/composables/useAntigravitySwitch'
 import {
   checkAskRange,
   groupAskRange,
@@ -2173,19 +2181,21 @@ const exclusiveOptions = computed(() => [
   { value: 'false', label: t('admin.groups.nonExclusive') }
 ])
 
-const platformOptions = computed(() => SUPPORTED_PLATFORMS.map((value) => ({ value, label: platformLabel(value) })))
+// Antigravity is offered only while the server's platform switch is on (loaded on mount; unknown = off).
+const platformOptions = computed(() => groupWritablePlatforms().map((value) => ({ value, label: platformLabel(value) })))
 
 const platformFilterOptions = computed(() => [
   { value: '', label: t('admin.groups.allPlatforms') },
   ...platformOptions.value
 ])
 
-// Historic groups of a retired / unknown platform stay listed but read-only.
-const isRetiredPlatform = (platform: string) => !isSupportedPlatform(platform)
+// Historic groups of a retired / unknown platform stay listed but read-only
+// (antigravity too, unless its platform switch is on).
+const isRetiredPlatform = (platform: string) => !isGroupWritablePlatform(platform)
 
 // Platform name for a group row; unknown (retired) values are shown as stored.
 const groupPlatformLabel = (platform: string) =>
-  isSupportedPlatform(platform) ? t('admin.groups.platforms.' + platform) : platform
+  isGroupWritablePlatform(platform) ? t('admin.groups.platforms.' + platform) : platform
 
 const editStatusOptions = computed(() => [
   { value: 'active', label: t('admin.accounts.status.active') },
@@ -2981,7 +2991,7 @@ const handleCreateGroup = async () => {
 
 const handleEdit = async (group: AdminGroup) => {
   // Historic groups of a retired platform are read-only (the edit button is hidden too).
-  if (!isSupportedPlatform(group.platform)) return
+  if (!isGroupWritablePlatform(group.platform)) return
   editingGroup.value = group
   editForm.name = group.name
   editForm.description = group.description || ''
@@ -3246,7 +3256,7 @@ const openSortModal = async () => {
     // 获取所有分组（不分页）
     const allGroups = await adminAPI.groups.getAll()
     // 按 sort_order 排序；历史平台的分组只读，不参与排序也不提交
-    sortableGroups.value = allGroups.filter((g) => isSupportedPlatform(g.platform)).sort((a, b) => a.sort_order - b.sort_order)
+    sortableGroups.value = allGroups.filter((g) => isGroupWritablePlatform(g.platform)).sort((a, b) => a.sort_order - b.sort_order)
     showSortModal.value = true
   } catch (error) {
     appStore.showError(t('admin.groups.failedToLoad'))
@@ -3264,7 +3274,7 @@ const closeSortModal = () => {
 const saveSortOrder = async () => {
   sortSubmitting.value = true
   try {
-    const updates = sortableGroups.value.filter((g) => isSupportedPlatform(g.platform)).map((g, index) => ({
+    const updates = sortableGroups.value.filter((g) => isGroupWritablePlatform(g.platform)).map((g, index) => ({
       id: g.id,
       sort_order: index * 10
     }))
@@ -3282,6 +3292,7 @@ const saveSortOrder = async () => {
 
 onMounted(() => {
   loadGroups()
+  void loadAntigravityPlatformSwitch()
   adminAPI.accessLevels.list().then((items) => { accessLevels.value = items }).catch(() => { accessLevels.value = [] })
   document.addEventListener('click', handleClickOutside)
 })
