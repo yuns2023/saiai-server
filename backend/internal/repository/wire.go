@@ -105,7 +105,7 @@ var ProviderSet = wire.NewSet(
 	NewStatusDeviceRoomReader,
 	NewClaudeDevicePlatformStore,
 	NewRedeemCache,
-	NewGeminiTokenCache,
+	NewOAuthTokenCache,
 	NewSchedulerCache,
 	NewSchedulerOutboxRepository,
 	NewProxyLatencyCache,

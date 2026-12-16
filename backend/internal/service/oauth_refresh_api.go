@@ -38,11 +38,11 @@ type OAuthRefreshResult struct {
 // 封装分布式锁、DB 重读、已刷新检查等通用逻辑
 type OAuthRefreshAPI struct {
 	accountRepo AccountRepository
-	tokenCache  GeminiTokenCache // 可选，nil = 无锁
+	tokenCache  OAuthTokenCache // 可选，nil = 无锁
 }
 
 // NewOAuthRefreshAPI 创建统一刷新 API
-func NewOAuthRefreshAPI(accountRepo AccountRepository, tokenCache GeminiTokenCache) *OAuthRefreshAPI {
+func NewOAuthRefreshAPI(accountRepo AccountRepository, tokenCache OAuthTokenCache) *OAuthRefreshAPI {
 	return &OAuthRefreshAPI{
 		accountRepo: accountRepo,
 		tokenCache:  tokenCache,
