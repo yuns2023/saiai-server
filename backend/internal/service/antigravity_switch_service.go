@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -88,9 +89,26 @@ func (s *AntigravitySwitchService) Get(ctx context.Context) (AntigravitySwitches
 	return ParseAntigravitySwitches(values), nil
 }
 
+// ErrAntigravitySwitchWriteFailed: the settings write failed; whether any
+// row changed is unknown (re-read to see the stored state).
+var ErrAntigravitySwitchWriteFailed = errors.New("antigravity switches: write failed, stored state unknown")
+
+// ErrAntigravitySwitchReloadFailed: the settings write succeeded but reading
+// it back failed. This process now runs with every switch off (fail closed)
+// until the next successful refresh.
+var ErrAntigravitySwitchReloadFailed = errors.New("antigravity switches: saved, but reload failed; this replica runs with all switches off until the next refresh")
+
 // Refresh publishes the stored switches to this process. On a read error it
-// publishes all off and returns the error.
+// publishes all off and returns the error. It is the only place that
+// changes the runtime state: Get (used by the admin GET) never does, so a
+// failed admin read leaves the running switches as they are.
 func (s *AntigravitySwitchService) Refresh(ctx context.Context) error {
+	_, err := s.refresh(ctx)
+	return err
+}
+
+// refresh is Refresh returning the stored state it read and published.
+func (s *AntigravitySwitchService) refresh(ctx context.Context) (AntigravitySwitches, error) {
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), antigravitySwitchReadTimeout)
 	defer cancel()
 	s.mu.Lock()
@@ -98,14 +116,15 @@ func (s *AntigravitySwitchService) Refresh(ctx context.Context) error {
 	sw, err := s.Get(readCtx)
 	if err != nil {
 		domain.SetAntigravitySwitches(AntigravitySwitches{})
-		return err
+		return AntigravitySwitches{}, err
 	}
 	domain.SetAntigravitySwitches(sw)
-	return nil
+	return sw, nil
 }
 
 // Update writes the given switches (nil keeps the stored value), then
-// republishes this process's state. Other replicas follow within one interval.
+// republishes this process's state and returns the stored state read back
+// by that refresh. Other replicas follow within one interval.
 func (s *AntigravitySwitchService) Update(ctx context.Context, in AntigravitySwitchesUpdate) (AntigravitySwitches, error) {
 	values := map[string]string{}
 	put := func(key string, v *bool) {
@@ -120,14 +139,15 @@ func (s *AntigravitySwitchService) Update(ctx context.Context, in AntigravitySwi
 	if len(values) > 0 {
 		if err := s.settingRepo.SetMultiple(ctx, values); err != nil {
 			// Unknown outcome: republish whatever is stored now.
-			_ = s.Refresh(ctx)
-			return AntigravitySwitches{}, fmt.Errorf("antigravity switches: %w", err)
+			_, _ = s.refresh(ctx)
+			return AntigravitySwitches{}, fmt.Errorf("%w: %v", ErrAntigravitySwitchWriteFailed, err)
 		}
 	}
-	if err := s.Refresh(ctx); err != nil {
-		return AntigravitySwitches{}, err
+	sw, err := s.refresh(ctx)
+	if err != nil {
+		return AntigravitySwitches{}, fmt.Errorf("%w: %v", ErrAntigravitySwitchReloadFailed, err)
 	}
-	return s.Get(ctx)
+	return sw, nil
 }
 
 // Start loads the switches once and keeps refreshing them every interval.

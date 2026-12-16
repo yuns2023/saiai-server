@@ -10767,16 +10767,21 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 		return nil
 	}
 
-	// Filter by platform if specified
-	if platform != "" {
-		filtered := make([]Account, 0)
-		for _, acc := range accounts {
-			if acc.Platform == platform {
-				filtered = append(filtered, acc)
-			}
+	// Only supported platforms (anthropic/openai), and only the requested one
+	// if specified: the unfiltered queries also return retired-platform rows
+	// (e.g. historical antigravity accounts), whose model_mapping must never
+	// feed /models or its cache.
+	filtered := make([]Account, 0, len(accounts))
+	for _, acc := range accounts {
+		if !IsSupportedPlatform(acc.Platform) {
+			continue
 		}
-		accounts = filtered
+		if platform != "" && acc.Platform != platform {
+			continue
+		}
+		filtered = append(filtered, acc)
 	}
+	accounts = filtered
 
 	// Collect unique models from all accounts
 	modelSet := make(map[string]struct{})

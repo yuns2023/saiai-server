@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
 	"strconv"
@@ -71,9 +72,21 @@ type HostedAccount struct {
 	Windows   []HostedQuotaWindow `json:"windows"`
 }
 
+// HostedGroupAccountLister lists the members of one group for its owners,
+// without antigravity accounts (see the repository implementation).
+type HostedGroupAccountLister interface {
+	ListHostedGroupAccounts(ctx context.Context, params pagination.PaginationParams, groupID int64) ([]Account, *pagination.PaginationResult, error)
+}
+
+// errHostedAccountListerMissing: the account repository cannot list hosted
+// accounts without antigravity rows; refuse rather than show them.
+var errHostedAccountListerMissing = errors.New("hosted accounts: repository has no hosted account list")
+
 func canViewHostedAccounts(user *User, group *Group) bool {
 	return user != nil && user.IsActive() && group != nil && group.Status == StatusActive &&
 		group.IsExclusive && group.ShowAccountQuota &&
+		// Antigravity groups only while the user-visible switch is on.
+		IsGroupPlatformUserVisible(group.Platform) &&
 		(group.RequiredLevelID == nil || group.RequiredLevel != nil) && user.CanAccessGroup(group)
 }
 
@@ -89,7 +102,7 @@ func (s *HostedAccountService) ListGroups(ctx context.Context, userID int64) ([]
 	result := make([]HostedGroup, 0)
 	for i := range groups {
 		g := &groups[i]
-		if canViewHostedAccounts(user, g) && IsGroupPlatformUserVisible(g.Platform) {
+		if canViewHostedAccounts(user, g) {
 			result = append(result, HostedGroup{ID: g.ID, Name: g.Name, Platform: g.Platform})
 		}
 	}
@@ -109,7 +122,11 @@ func (s *HostedAccountService) ListAccounts(ctx context.Context, userID, groupID
 	if groupID <= 0 || !canViewHostedAccounts(user, group) {
 		return nil, nil, ErrGroupNotFound
 	}
-	accounts, page, err := s.accounts.ListWithFilters(ctx, params, "", "", "", "", groupID, AccountListSort{})
+	lister, ok := s.accounts.(HostedGroupAccountLister)
+	if !ok {
+		return nil, nil, errHostedAccountListerMissing
+	}
+	accounts, page, err := lister.ListHostedGroupAccounts(ctx, params, groupID)
 	if err != nil {
 		return nil, nil, err
 	}

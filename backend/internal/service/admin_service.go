@@ -1406,7 +1406,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	// The stored platform must be writable, and an explicit new platform
 	// too; an empty input.Platform means "unchanged". Antigravity is writable
 	// only while its platform switch is on, and only for groups created on
-	// it: no existing group is moved onto antigravity (the repository guard
+	// it: no group is moved to or from antigravity (the repository guard
 	// enforces the same).
 	if platformErr := ValidateGroupWritablePlatform(group.Platform); platformErr != nil {
 		return nil, platformErr
@@ -1415,8 +1415,8 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		if platformErr := ValidateGroupWritablePlatform(input.Platform); platformErr != nil {
 			return nil, platformErr
 		}
-		if input.Platform == PlatformAntigravity && group.Platform != PlatformAntigravity {
-			return nil, ErrGroupPlatformChangeToAntigravity
+		if input.Platform != group.Platform && (input.Platform == PlatformAntigravity || group.Platform == PlatformAntigravity) {
+			return nil, ErrAntigravityGroupPlatformChange
 		}
 	}
 	// Free pricing: immutable mode, no demotion / plan removal of an ask
@@ -1836,6 +1836,10 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 		if group.Status != StatusActive {
 			return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
 		}
+		// Same rule as a user binding: antigravity only while user-visible.
+		if !IsGroupPlatformUserVisible(group.Platform) {
+			return nil, ErrGroupPlatformNotUserVisible
+		}
 		// Free pricing: the key's stored cap and smart switching policy must
 		// fit the target (the version-guarded update below refuses a key
 		// changed meanwhile).
@@ -1928,6 +1932,9 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 	}
 	if newGroup.Status != StatusActive {
 		return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
+	}
+	if !IsGroupPlatformUserVisible(newGroup.Platform) {
+		return nil, ErrGroupPlatformNotUserVisible
 	}
 	if !newGroup.IsExclusive {
 		return nil, infraerrors.BadRequest("GROUP_NOT_EXCLUSIVE", "target group is not exclusive")

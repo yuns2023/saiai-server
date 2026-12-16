@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -17,9 +18,16 @@ import (
 type memSwitchSettingRepo struct {
 	service.SettingRepository
 	values map[string]string
+	// failGetAfterSet makes every read fail once a write happened.
+	failGetAfterSet bool
+	setErr          error
+	wrote           bool
 }
 
 func (r *memSwitchSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	if r.failGetAfterSet && r.wrote {
+		return nil, errors.New("db read failed")
+	}
 	out := map[string]string{}
 	for _, k := range keys {
 		if v, ok := r.values[k]; ok {
@@ -30,6 +38,10 @@ func (r *memSwitchSettingRepo) GetMultiple(_ context.Context, keys []string) (ma
 }
 
 func (r *memSwitchSettingRepo) SetMultiple(_ context.Context, values map[string]string) error {
+	if r.setErr != nil {
+		return r.setErr
+	}
+	r.wrote = true
 	for k, v := range values {
 		r.values[k] = v
 	}
@@ -92,6 +104,11 @@ func TestAntigravitySwitchesEndpoint(t *testing.T) {
 	for _, body := range []string{
 		`{"platform_enabled":"false"}`, `{"platform_enabled":1}`, `{"unknown":true}`, `not json`,
 		`{"platform_enabled":false} {"platform_enabled":false}`, `{"x":"` + strings.Repeat("a", 5000) + `"}`,
+		``, `null`, `{}`, `[]`, `true`, `"true"`,
+		`{"platform_enabled":null}`, `{"platform_enabled":false,"gateway_enabled":null}`,
+		`{"platform_enabled":false}garbage`, `{"platform_enabled":false}}`, `{"platform_enabled":false} null`,
+		`{"Platform_Enabled":false}`, `{"PLATFORM_ENABLED":false}`, `{"platform_enabled ":false}`,
+		`{"platform_enabled":[false]}`, `{"platform_enabled":{"v":false}}`,
 	} {
 		rec = doJSON(router, http.MethodPut, "/settings/antigravity", body)
 		require.Equal(t, http.StatusBadRequest, rec.Code, body)
@@ -119,4 +136,46 @@ func TestGroupHandlerAntigravityFollowsPlatformSwitch(t *testing.T) {
 		rec = doJSON(router, http.MethodPost, "/groups", `{"name":"g","platform":"`+p+`"}`)
 		require.Equal(t, http.StatusBadRequest, rec.Code, p)
 	}
+}
+
+func TestAntigravitySwitchesUpdateAcceptsWhitespaceAndMultipleKeys(t *testing.T) {
+	t.Cleanup(func() { domain.SetAntigravitySwitches(domain.AntigravitySwitches{}) })
+	repo := &memSwitchSettingRepo{values: map[string]string{}}
+	router := newAntigravitySwitchRouter(repo)
+	rec := doJSON(router, http.MethodPut, "/settings/antigravity", " {\n \"platform_enabled\" : true ,\"user_visible_enabled\":false } \n")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "true", repo.values[service.SettingKeyAntigravityPlatformEnabled])
+	require.Equal(t, "false", repo.values[service.SettingKeyAntigravityUserVisibleEnabled])
+	_, ok := repo.values[service.SettingKeyAntigravitySchedulingEnabled]
+	require.False(t, ok, "absent keys are not written")
+}
+
+// Write succeeded, reading it back failed: a clear 500, the replica runs all
+// off (fail closed), and the stored rows keep the write.
+func TestAntigravitySwitchesUpdateReloadFailure(t *testing.T) {
+	t.Cleanup(func() { domain.SetAntigravitySwitches(domain.AntigravitySwitches{}) })
+	repo := &memSwitchSettingRepo{values: map[string]string{}, failGetAfterSet: true}
+	router := newAntigravitySwitchRouter(repo)
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
+	rec := doJSON(router, http.MethodPut, "/settings/antigravity", `{"platform_enabled":true}`)
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.Contains(t, rec.Body.String(), "reading them back failed")
+	require.Equal(t, "true", repo.values[service.SettingKeyAntigravityPlatformEnabled])
+	require.Equal(t, domain.AntigravitySwitches{}, domain.CurrentAntigravitySwitches())
+
+	// Write failed: outcome unknown, reported as such.
+	repo2 := &memSwitchSettingRepo{values: map[string]string{}, setErr: errors.New("db write failed")}
+	rec = doJSON(newAntigravitySwitchRouter(repo2), http.MethodPut, "/settings/antigravity", `{"platform_enabled":true}`)
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.Contains(t, rec.Body.String(), "stored state is unknown")
+}
+
+// A failed admin GET reports 500 and leaves the running switches unchanged.
+func TestAntigravitySwitchesGetFailureKeepsRuntimeState(t *testing.T) {
+	t.Cleanup(func() { domain.SetAntigravitySwitches(domain.AntigravitySwitches{}) })
+	repo := &memSwitchSettingRepo{values: map[string]string{}, failGetAfterSet: true, wrote: true}
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
+	rec := doJSON(newAntigravitySwitchRouter(repo), http.MethodGet, "/settings/antigravity", "")
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.True(t, domain.AntigravityPlatformEnabled())
 }

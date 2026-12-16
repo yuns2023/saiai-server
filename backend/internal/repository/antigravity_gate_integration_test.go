@@ -7,6 +7,7 @@ import (
 
 	dbsetting "github.com/Wei-Shaw/sub2api/ent/setting"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -132,9 +133,9 @@ func (s *GroupRepoSuite) setAntigravityPlatformRow(ctx context.Context, value st
 	}
 }
 
-// The repository group guard reads the switch row in the writing
-// transaction: only exactly "true" lets a new antigravity group in, and no
-// existing group is ever moved onto antigravity.
+// The repository group guard reads the switch row from the database right
+// before the insert (not the process cache): only exactly "true" lets a new
+// antigravity group in. No group is ever moved to or from antigravity.
 func (s *GroupRepoSuite) TestAntigravityGroupCreateFollowsSwitchRow() {
 	newGroup := func(name string) *service.Group {
 		return &service.Group{Name: name, Platform: service.PlatformAntigravity, Status: service.StatusActive,
@@ -163,8 +164,59 @@ func (s *GroupRepoSuite) TestAntigravityGroupCreateFollowsSwitchRow() {
 	cur, err := s.repo.GetByID(s.ctx, claude.ID)
 	s.Require().NoError(err)
 	cur.Platform = service.PlatformAntigravity
-	s.Require().Error(s.repo.Update(s.ctx, cur))
+	s.Require().ErrorIs(s.repo.Update(s.ctx, cur), service.ErrAntigravityGroupPlatformChange)
 	reloaded, err := s.tx.Client().Group.Get(s.ctx, claude.ID)
 	s.Require().NoError(err)
 	s.Require().Equal(service.PlatformAnthropic, reloaded.Platform)
+
+	// The other direction, even with the switch row off again.
+	s.setAntigravityPlatformRow(s.ctx, "")
+	for _, target := range []string{service.PlatformAnthropic, service.PlatformOpenAI} {
+		agy, err := s.repo.GetByID(s.ctx, g.ID)
+		s.Require().NoError(err)
+		agy.Platform = target
+		s.Require().ErrorIs(s.repo.Update(s.ctx, agy), service.ErrAntigravityGroupPlatformChange, target)
+	}
+	stillAgy, err := s.tx.Client().Group.Get(s.ctx, g.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(service.PlatformAntigravity, stillAgy.Platform)
+}
+
+// The owner-facing (hosted) list never contains antigravity accounts, marked
+// or not, even in a group of another platform; the exclusion is in the query,
+// so the page total does not count them. The admin list is unchanged.
+func (s *AccountRepoSuite) TestAntigravityHostedListExcludesAntigravityRows() {
+	t := s.T()
+	g := mustCreateGroup(t, s.client, &service.Group{Name: "agy-g1-hosted-mixed", Platform: service.PlatformAnthropic, RateMultiplier: 1})
+	var claudeIDs []int64
+	for i, creds := range []map[string]any{{"agy_v2": true}, {"agy_v2": "true"}, {"access_token": "old"}} {
+		a := mustCreateAccount(t, s.client, &service.Account{Name: "agy-g1-hosted-agy-" + string(rune('a'+i)), Platform: service.PlatformAntigravity, Credentials: creds})
+		mustBindAccountToGroup(t, s.client, a.ID, g.ID, 1)
+	}
+	for i := 0; i < 3; i++ {
+		a := mustCreateAccount(t, s.client, &service.Account{Name: "agy-g1-hosted-claude-" + string(rune('a'+i)), Platform: service.PlatformAnthropic})
+		mustBindAccountToGroup(t, s.client, a.ID, g.ID, 1)
+		claudeIDs = append(claudeIDs, a.ID)
+	}
+
+	page1, p1, err := s.repo.ListHostedGroupAccounts(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 2}, g.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(int64(3), p1.Total)
+	s.Require().Equal(2, p1.Pages)
+	page2, _, err := s.repo.ListHostedGroupAccounts(s.ctx, pagination.PaginationParams{Page: 2, PageSize: 2}, g.ID)
+	s.Require().NoError(err)
+	var got []int64
+	for _, a := range append(page1, page2...) {
+		s.Require().Equal(service.PlatformAnthropic, a.Platform)
+		got = append(got, a.ID)
+	}
+	s.Require().ElementsMatch(claudeIDs, got)
+
+	_, _, err = s.repo.ListHostedGroupAccounts(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 20}, 0)
+	s.Require().ErrorIs(err, service.ErrGroupNotFound, "never an unscoped list")
+
+	admin, ap, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 20}, "", "", "", "", g.ID, service.AccountListSort{})
+	s.Require().NoError(err)
+	s.Require().Equal(int64(6), ap.Total)
+	s.Require().Len(admin, 6)
 }

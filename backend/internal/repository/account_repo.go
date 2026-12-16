@@ -596,7 +596,26 @@ func (r *accountRepository) List(ctx context.Context, params pagination.Paginati
 }
 
 func (r *accountRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, sort service.AccountListSort) ([]service.Account, *pagination.PaginationResult, error) {
+	return r.listWithFilters(ctx, params, platform, accountType, status, search, groupID, sort)
+}
+
+// ListHostedGroupAccounts is the owner-facing (hosted) account list of one
+// group: every member except antigravity accounts, which PR-G1 never shows
+// to users (marked or not). The exclusion is in the query, so the page and
+// its total never count them. Admin listings use ListWithFilters unchanged.
+func (r *accountRepository) ListHostedGroupAccounts(ctx context.Context, params pagination.PaginationParams, groupID int64) ([]service.Account, *pagination.PaginationResult, error) {
+	if groupID <= 0 {
+		return nil, nil, service.ErrGroupNotFound
+	}
+	return r.listWithFilters(ctx, params, "", "", "", "", groupID, service.AccountListSort{},
+		dbaccount.PlatformNEQ(service.PlatformAntigravity))
+}
+
+func (r *accountRepository) listWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, sort service.AccountListSort, extra ...dbpredicate.Account) ([]service.Account, *pagination.PaginationResult, error) {
 	q := r.client.Account.Query()
+	if len(extra) > 0 {
+		q = q.Where(extra...)
+	}
 
 	if platform != "" {
 		q = q.Where(dbaccount.PlatformEQ(platform))

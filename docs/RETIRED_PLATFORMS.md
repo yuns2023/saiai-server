@@ -67,18 +67,31 @@ returns a retired-platform error before account selection or upstream traffic.
 ## Antigravity re-introduction switches (PR-G1)
 
 Antigravity is being re-introduced as an OAuth passthrough. Everything is off
-by default; with every switch off the platform behaves exactly as described
-above. Switches are `settings` rows, on only when the value is exactly
-`"true"` (absent / anything else / a failed read = off), managed with
-`GET/PUT /api/v1/admin/settings/antigravity`. Each replica reloads them every
-10 s (`AntigravitySwitchService`).
+by default; with every switch off the platform behaves as described above.
+Switches are `settings` rows, on only when the value is exactly `"true"`
+(absent / anything else / a failed read = off), managed with
+`GET/PUT /api/v1/admin/settings/antigravity` (PUT: a JSON object of the four
+names below with literal `true`/`false` values; anything else is 400). Each
+replica loads them at start (one synchronous read) and every 10 s
+(`AntigravitySwitchService`; a failed read logs
+`antigravity_switches.refresh_failed` and runs all off). A failed admin GET
+does not change the running switches.
+
+**Operator rule: `antigravity_platform_enabled` must stay OFF until the
+release carrying migration 149 is done on all three sites** (the 149 release
+precondition counts non-deleted antigravity groups and must stay 0).
 
 | Key | Effect when on |
 |---|---|
-| `antigravity_platform_enabled` | Antigravity is no longer reported as retired; admins may create antigravity **groups** and edit them. No existing group can be moved onto antigravity. Accounts stay closed (the OAuth flow of PR-G2 adds them). |
-| `antigravity_user_visible_enabled` | Users see and may bind antigravity groups (needs the platform switch). |
-| `antigravity_scheduling_enabled` | Antigravity scheduler buckets are built and marked accounts are passed to the background token refresh (needs the platform switch). |
+| `antigravity_platform_enabled` | Antigravity is no longer reported as retired; admins may create antigravity **groups** and edit them. No group can be moved to or from antigravity. Accounts stay closed (the OAuth flow of PR-G2 adds them). |
+| `antigravity_user_visible_enabled` | Users see and may bind antigravity groups (API key create/update, available groups, hosted group list); admins may bind keys/users to them (key group change, group replacement). Needs the platform switch. |
+| `antigravity_scheduling_enabled` | Antigravity scheduler buckets are built and marked accounts are passed to the background token refresh (needs the platform switch). Turning it on does **not** proactively rebuild buckets: they are built on first read (when the scheduler database fallback is enabled), on the next group or account change event, or by the next full rebuild. PR-G3 adds a proactive rebuild before any traffic. |
 | `antigravity_gateway_enabled` | Reserved for the dedicated entry of PR-G3; no effect yet. |
+
+The repository group guard reads `antigravity_platform_enabled` from the
+database right before inserting an antigravity group (no process cache). The
+read is not locked against the insert; on this single-admin site that window
+is accepted.
 
 Only accounts whose credentials carry `"agy_v2": true` (a JSON boolean, set by
 the PR-G2 flow) can ever be scheduled or refreshed. Rows without it are
@@ -88,4 +101,7 @@ scheduling query, and refused by the snapshot and refresh predicate
 (`IsSupportedPlatform`, `Account.IsSchedulable`, `SchedulerSnapshotService.GetAccount`,
 the gateway routes) never accept antigravity, marked or not, whatever the
 switches say: an antigravity group on those routes gets 410 while retired and
-400 `platform_unsupported` once the platform switch is on.
+400 `platform_unsupported` once the platform switch is on. `/v1/models`
+aggregates `model_mapping` only from anthropic/openai accounts. The
+owner-facing hosted account list never shows antigravity accounts (excluded
+in the query); admin listings still show every row.
