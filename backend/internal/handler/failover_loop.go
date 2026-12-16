@@ -34,9 +34,8 @@ const (
 	maxSameAccountRetries = 3
 	// sameAccountRetryDelay 同账号重试间隔
 	sameAccountRetryDelay = 500 * time.Millisecond
-	// singleAccountBackoffDelay 单账号分组 503 退避重试固定延时。
-	// Service 层在 SingleAccountRetry 模式下已做充分原地重试（最多 3 次、总等待 30s），
-	// Handler 层只需短暂间隔后重新进入 Service 层即可。
+	// singleAccountBackoffDelay 上游 503 后候选账号全部被排除时，
+	// 清空排除列表、重新选号前的固定等待时间（每个请求最多一次退避）。
 	singleAccountBackoffDelay = 2 * time.Second
 )
 
@@ -178,7 +177,7 @@ func (s *FailoverState) HandleFailoverError(
 // 针对上游 503 后候选账号全部被排除的场景（如单账号分组）：
 // 清除排除列表、等待退避后重新选号。
 //
-// 返回 FailoverContinue 时，调用方应设置 SingleAccountRetry context 并 continue。
+// 返回 FailoverContinue 时，调用方直接 continue 重新选号。
 // 返回 FailoverExhausted 时，调用方应返回错误响应。
 // 返回 FailoverCanceled 时，调用方应直接 return。
 func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAction {

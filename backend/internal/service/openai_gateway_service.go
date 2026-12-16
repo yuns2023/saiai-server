@@ -344,10 +344,8 @@ type OpenAICompatibilityFallbackMetricsSnapshot struct {
 	SessionHashLegacyReadHitRate       float64 `json:"session_hash_legacy_read_hit_rate"`
 
 	MetadataLegacyFallbackIsMaxTokensOneHaikuTotal int64 `json:"metadata_legacy_fallback_is_max_tokens_one_haiku_total"`
-	MetadataLegacyFallbackThinkingEnabledTotal     int64 `json:"metadata_legacy_fallback_thinking_enabled_total"`
 	MetadataLegacyFallbackPrefetchedStickyAccount  int64 `json:"metadata_legacy_fallback_prefetched_sticky_account_total"`
 	MetadataLegacyFallbackPrefetchedStickyGroup    int64 `json:"metadata_legacy_fallback_prefetched_sticky_group_total"`
-	MetadataLegacyFallbackSingleAccountRetryTotal  int64 `json:"metadata_legacy_fallback_single_account_retry_total"`
 	MetadataLegacyFallbackAccountSwitchCountTotal  int64 `json:"metadata_legacy_fallback_account_switch_count_total"`
 	MetadataLegacyFallbackTotal                    int64 `json:"metadata_legacy_fallback_total"`
 }
@@ -1044,13 +1042,13 @@ func (s *OpenAIGatewayService) SnapshotOpenAIWSRetryMetrics() OpenAIWSRetryMetri
 
 func SnapshotOpenAICompatibilityFallbackMetrics() OpenAICompatibilityFallbackMetricsSnapshot {
 	legacyReadFallbackTotal, legacyReadFallbackHit, legacyDualWriteTotal := openAIStickyCompatStats()
-	isMaxTokensOneHaiku, thinkingEnabled, prefetchedStickyAccount, prefetchedStickyGroup, singleAccountRetry, accountSwitchCount := RequestMetadataFallbackStats()
+	isMaxTokensOneHaiku, prefetchedStickyAccount, prefetchedStickyGroup, accountSwitchCount := RequestMetadataFallbackStats()
 
 	readHitRate := float64(0)
 	if legacyReadFallbackTotal > 0 {
 		readHitRate = float64(legacyReadFallbackHit) / float64(legacyReadFallbackTotal)
 	}
-	metadataFallbackTotal := isMaxTokensOneHaiku + thinkingEnabled + prefetchedStickyAccount + prefetchedStickyGroup + singleAccountRetry + accountSwitchCount
+	metadataFallbackTotal := isMaxTokensOneHaiku + prefetchedStickyAccount + prefetchedStickyGroup + accountSwitchCount
 
 	return OpenAICompatibilityFallbackMetricsSnapshot{
 		SessionHashLegacyReadFallbackTotal: legacyReadFallbackTotal,
@@ -1059,10 +1057,8 @@ func SnapshotOpenAICompatibilityFallbackMetrics() OpenAICompatibilityFallbackMet
 		SessionHashLegacyReadHitRate:       readHitRate,
 
 		MetadataLegacyFallbackIsMaxTokensOneHaikuTotal: isMaxTokensOneHaiku,
-		MetadataLegacyFallbackThinkingEnabledTotal:     thinkingEnabled,
 		MetadataLegacyFallbackPrefetchedStickyAccount:  prefetchedStickyAccount,
 		MetadataLegacyFallbackPrefetchedStickyGroup:    prefetchedStickyGroup,
-		MetadataLegacyFallbackSingleAccountRetryTotal:  singleAccountRetry,
 		MetadataLegacyFallbackAccountSwitchCountTotal:  accountSwitchCount,
 		MetadataLegacyFallbackTotal:                    metadataFallbackTotal,
 	}

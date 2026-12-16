@@ -218,3 +218,34 @@ func TestSchedulerSnapshotAnthropicBucketKeysUnchanged(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, SchedulerBucket{GroupID: 42, Platform: PlatformAnthropic, Mode: SchedulerModeMixed}, parsed)
 }
+
+// A cached bucket that held only retired-platform accounts is a miss: the
+// database fallback finds the live Anthropic account and the bucket is
+// re-published, instead of answering "no accounts".
+func TestSchedulerSnapshotListFallsBackWhenCachedBucketHeldOnlyRetiredAccounts(t *testing.T) {
+	cache := &staleBucketCache{snapshots: map[string][]*Account{
+		"0:anthropic:mixed": {
+			{ID: 11, Platform: PlatformAntigravity, Status: StatusActive, Schedulable: true},
+			{ID: 12, Platform: PlatformGemini, Status: StatusActive, Schedulable: true},
+		},
+	}}
+	repo := &retiredPlatformAccountRepo{accounts: map[int64]*Account{
+		20: {ID: 20, Platform: PlatformAnthropic, Status: StatusActive, Schedulable: true},
+	}}
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.DbFallbackEnabled = true
+	svc := NewSchedulerSnapshotService(cache, nil, repo, nil, cfg)
+
+	accounts, useMixed, err := svc.ListSchedulableAccounts(context.Background(), nil, PlatformAnthropic, false)
+	require.NoError(t, err)
+	require.True(t, useMixed)
+	require.Len(t, accounts, 1)
+	require.Equal(t, int64(20), accounts[0].ID)
+	require.Equal(t, []string{"0:anthropic:mixed"}, cache.reads)
+	require.Equal(t, []string{"0:anthropic:mixed"}, cache.published, "the stale bucket is back-filled from the database")
+
+	// Fallback disabled: the miss surfaces as the usual cache-not-ready error.
+	noFallback := NewSchedulerSnapshotService(&staleBucketCache{snapshots: cache.snapshots}, nil, repo, nil, &config.Config{})
+	_, _, err = noFallback.ListSchedulableAccounts(context.Background(), nil, PlatformAnthropic, false)
+	require.ErrorIs(t, err, ErrSchedulerCacheNotReady)
+}

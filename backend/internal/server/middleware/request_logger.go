@@ -50,8 +50,6 @@ func shouldExposeLocalRequestID(path string) bool {
 	switch {
 	case path == "/v1" || strings.HasPrefix(path, "/v1/"):
 		return false
-	case path == "/v1beta" || strings.HasPrefix(path, "/v1beta/"):
-		return false
 	case path == "/responses" || strings.HasPrefix(path, "/responses/"):
 		return false
 	default:

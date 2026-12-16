@@ -118,13 +118,19 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 		} else if hit {
 			// A bucket written by an older replica may still hold accounts
 			// of a retired platform (e.g. mixed-scheduled antigravity
-			// accounts in an Anthropic bucket): they are dropped.
-			accounts := withSupportedPlatformOnly(derefAccounts(cached))
-			if s.isRunModeSimple() {
-				// A stale global bucket may still hold self-onboarded accounts.
-				accounts = withoutSelfOnboarded(accounts)
+			// accounts in an Anthropic bucket): they are dropped. A bucket
+			// that held only such accounts is treated as a miss, so the
+			// database fallback below rebuilds it instead of reporting
+			// "no accounts".
+			accounts, dropped := derefSupportedAccounts(cached)
+			if dropped == 0 || len(accounts) > 0 {
+				if s.isRunModeSimple() {
+					// A stale global bucket may still hold self-onboarded accounts.
+					accounts = withoutSelfOnboarded(accounts)
+				}
+				return accounts, useMixed, nil
 			}
-			return accounts, useMixed, nil
+			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cached bucket held only retired-platform accounts, treating as miss: bucket=%s dropped=%d", bucket.String(), dropped)
 		}
 	}
 
@@ -182,17 +188,6 @@ func refuseUnsupportedPlatformAccount(account *Account) (*Account, error) {
 		return nil, err
 	}
 	return account, nil
-}
-
-// withSupportedPlatformOnly drops accounts of a retired or unknown platform.
-func withSupportedPlatformOnly(accounts []Account) []Account {
-	out := accounts[:0:0]
-	for _, acc := range accounts {
-		if IsSupportedPlatform(acc.Platform) {
-			out = append(out, acc)
-		}
-	}
-	return out
 }
 
 // UpdateAccountInCache 立即更新 Redis 中单个账号的数据（用于模型限流后立即生效）
@@ -923,18 +918,25 @@ func dedupeBuckets(in []SchedulerBucket) []SchedulerBucket {
 	return out
 }
 
-func derefAccounts(accounts []*Account) []Account {
+// derefSupportedAccounts copies the cached accounts in one pass, dropping nil
+// entries and accounts of a retired or unknown platform; dropped counts the
+// latter.
+func derefSupportedAccounts(accounts []*Account) (out []Account, dropped int) {
 	if len(accounts) == 0 {
-		return []Account{}
+		return []Account{}, 0
 	}
-	out := make([]Account, 0, len(accounts))
+	out = make([]Account, 0, len(accounts))
 	for _, account := range accounts {
 		if account == nil {
 			continue
 		}
+		if !IsSupportedPlatform(account.Platform) {
+			dropped++
+			continue
+		}
 		out = append(out, *account)
 	}
-	return out
+	return out, dropped
 }
 
 func parseInt64Slice(value any) []int64 {
