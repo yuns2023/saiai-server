@@ -23,6 +23,16 @@ paths = [
 regexes = ['''(?:oauth|claude-code|interleaved-thinking|extended-cache-ttl|context-1m|effort|token-counting|fast-mode|afk-mode)-[0-9-]+''']
 
 [[allowlists]]
+# The constant was removed (retired Sora S3 settings); the full-history scan
+# still sees it in older commits.
+description = "Configuration key name, not a configured credential"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^backend/internal/service/domain_constants\.go$''']
+regexes = ['''SettingKeySoraS3Bucket\s*=\s*"sora_s3_bucket"''']
+
+[[allowlists]]
 description = "Synthetic redaction fixtures"
 targetRules = ["generic-api-key"]
 condition = "AND"
