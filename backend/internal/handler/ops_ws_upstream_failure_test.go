@@ -18,7 +18,7 @@ func TestOpsWSFailureTraceBelongsToFailingTurnWithoutCapturingBody(t *testing.T)
 	queue := opsFailureTestQueue(t)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
-	c.Set(opsWSRecorderKey, &opsWSFailureRecorder{ops: service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil), turn: 2})
+	c.Set(opsWSRecorderKey, &opsWSFailureRecorder{ops: service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil), turn: 2})
 	request := []byte(`{"model":"MOCK_ONLY","input":"TEST_ONLY_PRIVATE_CONTENT"}`)
 	recordOpenAIWSUpstreamFailure(c, &service.OpenAIWSUpstreamFailure{Turn: 2, Model: "MOCK_ONLY", Status: 503, EventType: "error", ErrorType: "api_error", Message: "MOCK_ONLY failure", RequestPayloadHash: service.HashUsageRequestPayload(request), UpstreamRequestID: "TEST_ONLY_UPSTREAM_TRACE"})
 	entry := (<-queue).entry
@@ -39,7 +39,7 @@ func TestOpsWSFailureTraceBelongsToFailingTurnWithoutCapturingBody(t *testing.T)
 
 func TestOpsWSProviderFailureIsLoggedOnceBeforeDisconnect(t *testing.T) {
 	queue := opsFailureTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.GET("/v1/responses", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
 		c.Request.Header.Set("Upgrade", "websocket")
@@ -80,7 +80,7 @@ func TestOpsWSProviderFailureIsLoggedOnceBeforeDisconnect(t *testing.T) {
 
 func TestOpsWSLaterTurnDoesNotInheritProviderRefusal(t *testing.T) {
 	queue := opsFailureTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.GET("/v1/responses", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
 		c.Status(101)
@@ -107,7 +107,7 @@ func TestOpsWSUnknownStatusDoesNotInventProviderStatus(t *testing.T) {
 	queue := opsFailureTestQueue(t)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
-	c.Set(opsWSRecorderKey, &opsWSFailureRecorder{ops: service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil), turn: 1})
+	c.Set(opsWSRecorderKey, &opsWSFailureRecorder{ops: service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil), turn: 1})
 	recordOpenAIWSUpstreamFailure(c, &service.OpenAIWSUpstreamFailure{Turn: 1, EventType: "error", Message: "failure", ErrorType: "server_error"})
 	entry := (<-queue).entry
 	require.Equal(t, 502, entry.StatusCode)
@@ -121,7 +121,7 @@ func TestOpsWSIncompleteReasonIsSavedWithoutProviderStatusOrBody(t *testing.T) {
 			queue := opsFailureTestQueue(t)
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
-			c.Set(opsWSRecorderKey, &opsWSFailureRecorder{ops: service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil), turn: 8})
+			c.Set(opsWSRecorderKey, &opsWSFailureRecorder{ops: service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil), turn: 8})
 			recordOpenAIWSUpstreamFailure(c, &service.OpenAIWSUpstreamFailure{
 				Turn: 8, EventType: "response.incomplete", ResponseID: "resp_incomplete",
 				IncompleteReason: reason, Message: "Upstream WebSocket response.incomplete",
@@ -151,7 +151,7 @@ func TestOpsWSFailureSavesRelayDiagnosticsAndCFRay(t *testing.T) {
 	queue := opsFailureTestQueue(t)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
-	c.Set(opsWSRecorderKey, &opsWSFailureRecorder{ops: service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil), turn: 3})
+	c.Set(opsWSRecorderKey, &opsWSFailureRecorder{ops: service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil), turn: 3})
 	sent := int64(1500)
 	discard := true
 	recordOpenAIWSUpstreamFailure(c, &service.OpenAIWSUpstreamFailure{

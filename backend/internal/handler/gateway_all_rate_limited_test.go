@@ -40,7 +40,7 @@ func serveAllLimited(t *testing.T, h *entrypointHarness, apiKey *service.APIKey)
 func serveAllLimitedWith(t *testing.T, h *entrypointHarness, apiKey *service.APIKey, setup func(*gin.Context)) (*httptest.ResponseRecorder, *service.OpsInsertErrorLogInput) {
 	t.Helper()
 	prepareOpsLogFilterTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
 		c.Set(string(middleware2.ContextKeyAPIKey), apiKey)

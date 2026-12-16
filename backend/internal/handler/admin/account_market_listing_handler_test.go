@@ -26,7 +26,7 @@ func TestAccountListCarriesMarketListing(t *testing.T) {
 			GroupIDs: []int64{9}, MarketGroupIDs: []int64{8}, MarketListing: &service.AccountMarketListing{GroupID: 8, OwnerUserID: 42, Version: 1}},
 		{ID: 4, Name: "plain", Platform: service.PlatformAnthropic, Type: service.AccountTypeOAuth, Status: service.StatusActive},
 	}
-	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
 	router.GET("/api/v1/admin/accounts", handler.List)
 

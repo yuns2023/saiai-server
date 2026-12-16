@@ -37,7 +37,7 @@ func newOpsLogFilterTestService(test *testing.T, rules []service.OpsLogFilterRul
 	encoded, err := json.Marshal(rules)
 	require.NoError(test, err)
 	repo := &opsLogFilterSettingsStub{values: map[string]string{service.SettingKeyOpsLogFilters: string(encoded)}}
-	return service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	return service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil)
 }
 
 func prepareOpsLogFilterTestQueue(test *testing.T) {
@@ -197,7 +197,7 @@ func TestOpsLogFilter_LegacyInvalidKeySwitchRequiresLocalAuthSource(test *testin
 	repo := &opsLogFilterSettingsStub{values: map[string]string{
 		service.SettingKeyOpsAdvancedSettings: `{"ignore_invalid_api_key_errors":true}`,
 	}}
-	ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil)
 	for _, reason := range []string{service.OpsLocalAuthInvalidAPIKey, service.OpsLocalAuthAPIKeyRequired, service.OpsLocalAuthAPIKeyDisabled} {
 		require.True(test, shouldSkipOpsErrorLog(context.Background(), ops, "Invalid API key", `{"code":"INVALID_API_KEY"}`, "/v1/responses", reason, false))
 	}

@@ -12,13 +12,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// RegisterGatewayRoutes 注册 API 网关路由（Claude/OpenAI/Gemini 兼容）
+// RegisterGatewayRoutes 注册 API 网关路由（Claude/OpenAI）
 func RegisterGatewayRoutes(
 	r *gin.Engine,
 	h *handler.Handlers,
 	apiKeyAuth middleware.APIKeyAuthMiddleware,
-	apiKeyService *service.APIKeyService,
-	subscriptionService *service.SubscriptionService,
+	// The API key and subscription services were only used by the removed
+	// Gemini /v1beta auth chain; kept in the signature to avoid churn.
+	_ *service.APIKeyService,
+	_ *service.SubscriptionService,
 	opsService *service.OpsService,
 	settingService *service.SettingService,
 	cfg *config.Config,
@@ -33,7 +35,6 @@ func RegisterGatewayRoutes(
 
 	// 未分组 Key 拦截中间件（按协议格式区分错误响应）
 	requireGroupAnthropic := middleware.RequireGroupAssignment(settingService, middleware.AnthropicErrorWriter)
-	requireGroupGoogle := middleware.RequireGroupAssignment(settingService, middleware.GoogleErrorWriter)
 
 	// API网关（Claude API兼容）
 	gateway := r.Group("/v1")
@@ -111,23 +112,6 @@ func RegisterGatewayRoutes(
 		// 第三方非 codex 客户端如需对接 OAuth 订阅，请自行包一层适配。
 	}
 
-	// Gemini 原生 API 兼容层（Gemini SDK/CLI 直连）
-	gemini := r.Group("/v1beta")
-	gemini.Use(bodyLimit)
-	gemini.Use(clientRequestID)
-	gemini.Use(opsErrorLogger)
-	gemini.Use(endpointNorm)
-	gemini.Use(middleware.APIKeyAuthWithSubscriptionGoogle(apiKeyService, subscriptionService, cfg))
-	gemini.Use(clientProof)
-	gemini.Use(rejectRetiredGroupPlatform)
-	gemini.Use(requireGroupGoogle)
-	{
-		gemini.GET("/models", h.Gateway.GeminiV1BetaListModels)
-		gemini.GET("/models/:model", h.Gateway.GeminiV1BetaGetModel)
-		// Gin treats ":" as a param marker, but Gemini uses "{model}:{action}" in the same segment.
-		gemini.POST("/models/*modelAction", h.Gateway.GeminiV1BetaModels)
-	}
-
 	// OpenAI Responses API（不带v1前缀的别名）
 	r.POST("/responses", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), clientProof, rejectRetiredGroupPlatform, requireGroupAnthropic, h.OpenAIGateway.Responses)
 	r.POST("/responses/*subpath", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), clientProof, rejectRetiredGroupPlatform, requireGroupAnthropic, h.OpenAIGateway.Responses)
@@ -171,7 +155,12 @@ func rejectRetiredGroupPlatform(c *gin.Context) {
 	// Ungrouped keys have no group platform ("") and keep their existing
 	// strategy; any other platform outside the whitelist is refused here so
 	// it never reaches a handler's default (Claude) branch.
-	if platform := getGroupPlatform(c); platform != "" && !service.IsSupportedPlatform(platform) {
+	platform := getGroupPlatform(c)
+	if platform == "" || service.IsSupportedPlatform(platform) {
+		c.Next()
+		return
+	}
+	if service.IsRetiredPlatform(platform) {
 		c.AbortWithStatusJSON(http.StatusGone, gin.H{
 			"error": gin.H{
 				"type":    "platform_retired",
@@ -180,7 +169,13 @@ func rejectRetiredGroupPlatform(c *gin.Context) {
 		})
 		return
 	}
-	c.Next()
+	// Unknown platform (never existed / typo): a configuration error, not a retirement.
+	c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
+		"error": gin.H{
+			"type":    "platform_unsupported",
+			"message": "This group's platform is not supported.",
+		},
+	})
 }
 
 // getGroupPlatform extracts the group platform from the API Key stored in context.

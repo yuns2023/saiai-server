@@ -167,7 +167,7 @@ func TestRejectRetiredGroupPlatformWhitelist(t *testing.T) {
 		service.PlatformGemini:      http.StatusGone,
 		service.PlatformAntigravity: http.StatusGone,
 		service.PlatformSora:        http.StatusGone,
-		"bogus":                     http.StatusGone,
+		"bogus":                     http.StatusBadRequest, // unknown, not retired (N1)
 		service.PlatformAnthropic:   http.StatusOK,
 		service.PlatformOpenAI:      http.StatusOK,
 		"":                          http.StatusOK, // ungrouped key

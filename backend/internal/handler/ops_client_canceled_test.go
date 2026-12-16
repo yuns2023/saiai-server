@@ -53,7 +53,7 @@ func TestOpsErrorLogger_ClientCanceledUpstreamHonorsIgnoreSetting(test *testing.
 			repo := &opsCtxAwareSettingsStub{opsLogFilterSettingsStub{values: map[string]string{
 				service.SettingKeyOpsAdvancedSettings: advanced,
 			}}}
-			ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil)
 
 			requestCtx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -91,7 +91,7 @@ func TestOpsErrorLogger_MonitoringSwitchReadSurvivesClientCancel(test *testing.T
 	repo := &opsCtxAwareSettingsStub{opsLogFilterSettingsStub{values: map[string]string{
 		service.SettingKeyOpsMonitoringEnabled: "false",
 	}}}
-	ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil)
 	requestCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	router := gin.New()
@@ -130,7 +130,7 @@ func TestOpsErrorLogger_DetachedSettingsReadsAreBounded(test *testing.T) {
 	gin.SetMode(gin.TestMode)
 	prepareOpsLogFilterTestQueue(test)
 	repo := &opsBlockingSettingsStub{opsLogFilterSettingsStub: opsLogFilterSettingsStub{values: map[string]string{}}}
-	ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, repo, nil, nil, nil, nil, nil, nil, nil)
 	repo.armed = true
 	// The client hangs up, so only the detached settings reads could block.
 	requestCtx, cancel := context.WithCancel(context.Background())

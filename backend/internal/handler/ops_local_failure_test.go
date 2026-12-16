@@ -36,7 +36,7 @@ func opsFailureTestQueue(t *testing.T) chan opsErrorLogJob {
 
 func TestOpsErrorLoggerRecordsLocalFailureAfterTransportStarts(t *testing.T) {
 	queue := opsFailureTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	for _, tc := range []struct {
 		name       string
 		wireStatus int
@@ -90,7 +90,7 @@ func TestOpsErrorLoggerRecordsLocalFailureAfterTransportStarts(t *testing.T) {
 
 func TestOpsErrorLoggerKeepsSuccessfulUpgradeAndUpstreamErrorsSeparate(t *testing.T) {
 	queue := opsFailureTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.GET("/v1/responses", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) { c.Status(http.StatusSwitchingProtocols) })
 	w := httptest.NewRecorder()
@@ -107,7 +107,7 @@ func TestOpsErrorLoggerKeepsSuccessfulUpgradeAndUpstreamErrorsSeparate(t *testin
 
 func TestOpenAIWSLocalBusyPreservesCloseFrameAndLogsRequestedModel(t *testing.T) {
 	queue := opsFailureTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := newOpenAIHandlerForPreviousResponseIDValidation(t, &concurrencyCacheMock{
 		acquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) { return false, nil },
 	})
@@ -171,7 +171,7 @@ func TestOpenAIWSFirstReadFailureNamesClientCloseAndTimeout(t *testing.T) {
 	t.Cleanup(func() { openAIWSFirstMessageTimeout = original })
 
 	queue := opsFailureTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := newOpenAIHandlerForPreviousResponseIDValidation(t, &concurrencyCacheMock{})
 	r := gin.New()
 	r.Use(OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
@@ -252,7 +252,7 @@ func TestOpenAIWSUpstreamCloseIsLoggedAsProviderFailure(t *testing.T) {
 	require.False(t, ok, "no upstream close frame keeps the generic proxy failure")
 
 	queue := opsFailureTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	for _, tc := range []struct {
 		upstream   coderws.StatusCode
 		wantClient int
@@ -298,7 +298,7 @@ func TestOpenAIWSBillingRejectionCarriesHTTPReason(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			queue := opsFailureTestQueue(t)
-			ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 			r := gin.New()
 			r.Use(OpsErrorLoggerMiddleware(ops))
 			r.GET("/ws", func(c *gin.Context) {

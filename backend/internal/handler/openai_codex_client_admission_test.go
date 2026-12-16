@@ -242,7 +242,7 @@ func TestCodexMissingProxyIdentityReportsAccurateReason(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			queue := opsFailureTestQueue(t)
-			ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 			var slotCalls atomic.Int32
 			cache := &concurrencyCacheMock{acquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) {
 				slotCalls.Add(1)

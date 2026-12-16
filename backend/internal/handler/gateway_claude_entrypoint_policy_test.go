@@ -218,13 +218,13 @@ func newEntrypointHarness(t *testing.T, groups map[int64]*service.Group, account
 	concurrency := service.NewConcurrencyService(stopReasonConcurrency{})
 	billingCache := service.NewBillingCacheService(nil, users, nil, nil, cfg)
 	t.Cleanup(billingCache.Stop)
-	rateLimit := service.NewRateLimitService(accounts, usageRepo, cfg, nil, nil)
+	rateLimit := service.NewRateLimitService(accounts, cfg, nil)
 	gateway := service.NewGatewayService(accounts, entrypointGroupRepo{lab: lab}, usageRepo, stopReasonBillingRepo{}, users, nil, nil, stopReasonGatewayCache{}, cfg,
 		nil, concurrency, service.NewBillingService(cfg, pricing), rateLimit, billingCache, nil, entrypointHTTPUpstream{},
 		&service.DeferredService{}, nil, nil, nil, nil, nil)
 	obsRepo := &entrypointObservationRepo{}
 	observer := service.NewClaudeEntrypointObservationService(obsRepo)
-	h := NewGatewayHandler(gateway, nil, nil, nil, concurrency, billingCache, nil, nil, nil, nil, nil, observer, nil, nil, nil, cfg,
+	h := NewGatewayHandler(gateway, nil, concurrency, billingCache, nil, nil, nil, nil, nil, observer, nil, nil, nil, cfg,
 		service.NewSettingService(entrypointSettingRepo{}, cfg))
 	return &entrypointHarness{lab: lab, handler: h, observer: observer, obsRepo: obsRepo, user: user, billing: billingCache, upstreamU: upstream.URL, usage: usageLab}
 }

@@ -83,9 +83,9 @@ func TestClientCapabilitiesAreEffectiveForAuthenticatedKey(t *testing.T) {
 			want: ClientCapabilities{Claude: true},
 		},
 		{
-			name: "Antigravity",
+			name: "retired Antigravity",
 			key:  &service.APIKey{Group: activeGroup(service.PlatformAntigravity)},
-			want: ClientCapabilities{Claude: true},
+			want: ClientCapabilities{},
 		},
 		{
 			name: "inactive group",

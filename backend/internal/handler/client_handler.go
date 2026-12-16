@@ -72,7 +72,7 @@ func clientCapabilitiesForAPIKey(apiKey *service.APIKey) ClientCapabilities {
 	case service.PlatformOpenAI:
 		capabilities.Codex = true
 		capabilities.CodexResponses = true
-	case service.PlatformAnthropic, service.PlatformAntigravity:
+	case service.PlatformAnthropic:
 		capabilities.Claude = true
 	}
 

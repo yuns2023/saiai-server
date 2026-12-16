@@ -21,7 +21,7 @@ func (opsFailedUploadReader) Close() error             { return nil }
 
 func TestOpsDiagnosticsIngressHostOnFailedUpload(t *testing.T) {
 	prepareOpsLogFilterTestQueue(t)
-	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	r := gin.New()
 	r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
 		_, err := io.ReadAll(c.Request.Body)

@@ -97,7 +97,7 @@ func (r *guardedOwnerRepoStub) ListHostedGroupOwners(_ context.Context, ids []in
 func TestSetOwnerRoutesExpectHostedGroup(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := &guardedOwnerRepoStub{}
-	handler := NewAccountHandler(newStubAdminService(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	handler := NewAccountHandler(newStubAdminService(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	handler.SetHostedOwnerService(service.NewHostedOwnerService(repo, nil))
 	router := gin.New()
 	router.PUT("/api/v1/admin/accounts/:id/owner", handler.SetOwner)
