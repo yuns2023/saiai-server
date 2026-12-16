@@ -83,9 +83,10 @@ func (e *refreshAPIExecutorStub) CacheKey(account *Account) string {
 
 // refreshAPICacheStub implements OAuthTokenCache for OAuthRefreshAPI tests.
 type refreshAPICacheStub struct {
-	lockResult   bool
-	lockErr      error
-	releaseCalls int
+	lockResult    bool
+	lockErr       error
+	releaseCalls  int
+	releaseTokens []string
 }
 
 func (c *refreshAPICacheStub) GetAccessToken(context.Context, string) (string, error) {
@@ -98,12 +99,16 @@ func (c *refreshAPICacheStub) SetAccessToken(context.Context, string, string, ti
 
 func (c *refreshAPICacheStub) DeleteAccessToken(context.Context, string) error { return nil }
 
-func (c *refreshAPICacheStub) AcquireRefreshLock(context.Context, string, time.Duration) (bool, error) {
-	return c.lockResult, c.lockErr
+func (c *refreshAPICacheStub) AcquireRefreshLock(context.Context, string, time.Duration) (string, bool, error) {
+	if c.lockErr != nil || !c.lockResult {
+		return "", c.lockResult, c.lockErr
+	}
+	return "refresh-api-lock-token", true, nil
 }
 
-func (c *refreshAPICacheStub) ReleaseRefreshLock(context.Context, string) error {
+func (c *refreshAPICacheStub) ReleaseRefreshLock(_ context.Context, _ string, token string) error {
 	c.releaseCalls++
+	c.releaseTokens = append(c.releaseTokens, token)
 	return nil
 }
 
@@ -130,7 +135,8 @@ func TestRefreshIfNeeded_Success(t *testing.T) {
 	require.Zero(t, repo.wholeRowUpdates, "refresh writes credentials only")
 	require.Equal(t, "new-token", result.Account.GetCredential("access_token"), "returned account is the stored row")
 	require.NotNil(t, result.Account.Credentials["_token_version"])
-	require.Equal(t, 1, cache.releaseCalls) // lock released
+	require.Equal(t, 1, cache.releaseCalls)                                   // lock released
+	require.Equal(t, []string{"refresh-api-lock-token"}, cache.releaseTokens) // released with the token it acquired
 	require.Equal(t, 1, executor.refreshCalls)
 }
 

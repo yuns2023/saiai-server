@@ -74,7 +74,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	// 1. 获取分布式锁
 	lockAcquired := false
 	if api.tokenCache != nil {
-		acquired, lockErr := api.tokenCache.AcquireRefreshLock(ctx, cacheKey, refreshLockTTL)
+		lockToken, acquired, lockErr := api.tokenCache.AcquireRefreshLock(ctx, cacheKey, refreshLockTTL)
 		if lockErr != nil {
 			// Redis 错误，降级为无锁刷新
 			slog.Warn("oauth_refresh_lock_failed_degraded",
@@ -87,7 +87,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 			return &OAuthRefreshResult{LockHeld: true}, nil
 		} else {
 			lockAcquired = true
-			defer func() { _ = api.tokenCache.ReleaseRefreshLock(ctx, cacheKey) }()
+			defer func() { _ = api.tokenCache.ReleaseRefreshLock(ctx, cacheKey, lockToken) }()
 		}
 	}
 

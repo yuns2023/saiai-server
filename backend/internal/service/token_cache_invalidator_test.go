@@ -29,11 +29,11 @@ func (s *tokenCacheStub) DeleteAccessToken(ctx context.Context, cacheKey string)
 	return s.deleteErr
 }
 
-func (s *tokenCacheStub) AcquireRefreshLock(ctx context.Context, cacheKey string, ttl time.Duration) (bool, error) {
-	return true, nil
+func (s *tokenCacheStub) AcquireRefreshLock(ctx context.Context, cacheKey string, ttl time.Duration) (string, bool, error) {
+	return "stub-lock-token", true, nil
 }
 
-func (s *tokenCacheStub) ReleaseRefreshLock(ctx context.Context, cacheKey string) error {
+func (s *tokenCacheStub) ReleaseRefreshLock(ctx context.Context, cacheKey string, token string) error {
 	return nil
 }
 
