@@ -40,6 +40,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 import SettingsView from '../SettingsView.vue'
+import { requiredSettingsAnswer } from './settingsAnswerFixture'
 
 const stubs = {
   AppLayout: { template: '<div><slot /></div>' },
@@ -59,6 +60,7 @@ const stubs = {
 
 function stored(communityUrl?: string) {
   const s: Record<string, unknown> = {
+    ...requiredSettingsAnswer(),
     registration_email_suffix_whitelist: [],
     default_subscriptions: [],
     custom_menu_items: [],
@@ -134,7 +136,8 @@ describe('admin settings: community link', () => {
 
   it('a refused save keeps the typed value and sends it again next time', async () => {
     settingsApi.getSettings.mockResolvedValue(stored('https://t.me/old'))
-    settingsApi.updateSettings.mockRejectedValueOnce(new Error('community_url must have a host'))
+    // The API client rejects with { status, message }: a 4xx is a definite refusal (nothing stored).
+    settingsApi.updateSettings.mockRejectedValueOnce({ status: 400, message: 'community_url must have a host' })
     settingsApi.updateSettings.mockImplementation(async (payload) => ({ ...stored('https://t.me/old'), ...payload }))
     const w = await mountView()
     await input(w).setValue('https://t.me/new')

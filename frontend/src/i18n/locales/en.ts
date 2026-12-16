@@ -5897,7 +5897,11 @@ export default {
         keyCopied: 'Key copied to clipboard',
         keyWarning: 'This key will only be shown once. Please copy it now.',
         securityWarning: 'Warning: This key provides full admin access. Keep it secure.',
-        usage: 'Usage: Add to request header - x-api-key: <your-admin-api-key>'
+        usage: 'Usage: Add to request header - x-api-key: <your-admin-api-key>',
+        statusUnknown: 'Could not read the admin API key status, so it is unknown whether a key exists. Create/regenerate is unavailable until the status is read, so a working key is never replaced by mistake.',
+        outcomeUnknown: 'The last action got no definite answer; the server may already have created or deleted a key (the old key may no longer work). Read the status again before doing anything else.',
+        retry: 'Read status again',
+        alreadyExists: 'An admin API key already exists on the server; no new key was created. The status was read again.'
       },
       overloadCooldown: {
         title: '529 Overload Cooldown',
@@ -5907,7 +5911,8 @@ export default {
         cooldownMinutes: 'Cooldown Duration (minutes)',
         cooldownMinutesHint: 'Duration to pause account scheduling (1-120 minutes)',
         saved: 'Overload cooldown settings saved',
-        saveFailed: 'Failed to save overload cooldown settings'
+        saveFailed: 'Failed to save overload cooldown settings',
+        saveUnknown: 'Save outcome unknown: the server may already have saved this change. Reload to see the stored values (unsaved edits will be replaced).'
       },
       streamTimeout: {
         title: 'Stream Timeout Handling',
@@ -5963,6 +5968,9 @@ export default {
       saveSettings: 'Save Settings',
       saving: 'Saving...',
       notLoadedNoSave: 'The settings could not be read; saving is blocked so defaults never overwrite the stored configuration.',
+      saveUnknown: 'Save outcome unknown: the request got no definite success or failure (network error, timeout or server error), so some or all changes may already be stored. Saving is blocked until you reload, so an old form never overwrites them.',
+      reloadDiscardsEdits: 'Reloading replaces any unsaved edits on this page with the values stored on the server. Continue?',
+      missingFields: 'The server answer lacks these settings, so the page shows defaults instead of the real values. Saving is blocked so defaults are never stored as real configuration: {fields}',
       reload: 'Reload',
       settingsSaved: 'Settings saved successfully',
       smtpConnectionSuccess: 'SMTP connection successful',

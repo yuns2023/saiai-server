@@ -28,6 +28,30 @@
           </nav>
         </div>
 
+        <!-- The last save had no definite answer / the answer lacked settings: saving is blocked until a reload -->
+        <div
+          v-if="!loading && settingsSaveUnknown"
+          class="flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300 sm:flex-row sm:items-center sm:justify-between"
+          role="alert"
+          data-testid="settings-save-unknown"
+        >
+          <span>{{ t('admin.settings.saveUnknown') }}</span>
+          <button type="button" class="btn btn-secondary btn-sm flex-shrink-0" data-testid="settings-reload-after-unknown" @click="reloadSettingsDiscardingEdits">
+            {{ t('admin.settings.reload') }}
+          </button>
+        </div>
+        <div
+          v-else-if="!loading && settingsLoaded && settingsMissingKeys.length > 0"
+          class="flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300 sm:flex-row sm:items-center sm:justify-between"
+          role="alert"
+          data-testid="settings-missing-fields"
+        >
+          <span class="break-words">{{ t('admin.settings.missingFields', { fields: settingsMissingKeys.join(', ') }) }}</span>
+          <button type="button" class="btn btn-secondary btn-sm flex-shrink-0" @click="reloadSettingsDiscardingEdits">
+            {{ t('admin.settings.reload') }}
+          </button>
+        </div>
+
         <!-- Tab: Security — Admin API Key -->
         <div v-show="activeTab === 'security'" class="space-y-6">
         <!-- Admin API Key Settings -->
@@ -58,13 +82,36 @@
             </div>
 
             <!-- Loading State -->
-            <div v-if="adminApiKeyLoading" class="flex items-center gap-2 text-gray-500">
+            <div v-if="adminApiKeyState === 'loading'" class="flex items-center gap-2 text-gray-500">
               <div class="h-4 w-4 animate-spin rounded-full border-b-2 border-primary-600"></div>
               {{ t('common.loading') }}
             </div>
 
-            <!-- No Key Configured -->
-            <div v-else-if="!adminApiKeyExists" class="flex items-center justify-between">
+            <!-- Status unknown (read failed / last write had no definite answer): re-read only, never create -->
+            <div
+              v-else-if="adminApiKeyState === 'unknown'"
+              class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+              data-testid="admin-api-key-unknown"
+            >
+              <span class="text-sm text-red-600 dark:text-red-400">
+                {{
+                  adminApiKeyUnknownReason === 'write'
+                    ? t('admin.settings.adminApiKey.outcomeUnknown')
+                    : t('admin.settings.adminApiKey.statusUnknown')
+                }}
+              </span>
+              <button
+                type="button"
+                @click="loadAdminApiKey"
+                class="btn btn-secondary btn-sm flex-shrink-0"
+                data-testid="admin-api-key-retry"
+              >
+                {{ t('admin.settings.adminApiKey.retry') }}
+              </button>
+            </div>
+
+            <!-- No Key Configured (the server said so) -->
+            <div v-else-if="adminApiKeyState === 'absent'" class="flex items-center justify-between">
               <span class="text-gray-500 dark:text-gray-400">
                 {{ t('admin.settings.adminApiKey.notConfigured') }}
               </span>
@@ -73,6 +120,7 @@
                 @click="createAdminApiKey"
                 :disabled="adminApiKeyOperating"
                 class="btn btn-primary btn-sm"
+                data-testid="admin-api-key-create"
               >
                 <svg
                   v-if="adminApiKeyOperating"
@@ -103,7 +151,7 @@
             </div>
 
             <!-- Key Exists -->
-            <div v-else class="space-y-4">
+            <div v-else class="space-y-4" data-testid="admin-api-key-configured">
               <div class="flex items-center justify-between">
                 <div>
                   <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -121,6 +169,7 @@
                     @click="regenerateAdminApiKey"
                     :disabled="adminApiKeyOperating"
                     class="btn btn-secondary btn-sm"
+                    data-testid="admin-api-key-regenerate"
                   >
                     {{
                       adminApiKeyOperating
@@ -132,6 +181,7 @@
                     type="button"
                     @click="deleteAdminApiKey"
                     :disabled="adminApiKeyOperating"
+                    data-testid="admin-api-key-delete"
                     class="btn btn-secondary btn-sm text-red-600 hover:text-red-700 dark:text-red-400"
                   >
                     {{ t('admin.settings.adminApiKey.delete') }}
@@ -191,6 +241,16 @@
               {{ t('common.loading') }}
             </div>
 
+            <p v-else-if="overloadCooldownSaveUnknown" class="flex flex-col gap-2 text-sm text-red-600 dark:text-red-400 sm:flex-row sm:items-center" data-testid="overload-cooldown-save-unknown">
+              {{ t('admin.settings.overloadCooldown.saveUnknown') }}
+              <button type="button" class="btn btn-secondary btn-sm flex-shrink-0" data-testid="overload-cooldown-reload" @click="reloadOverloadCooldownSettings">{{ t('admin.settings.reload') }}</button>
+            </p>
+
+            <p v-else-if="overloadCooldownMissingKeys.length > 0" class="flex flex-col gap-2 text-sm text-red-600 dark:text-red-400 sm:flex-row sm:items-center" data-testid="overload-cooldown-missing">
+              {{ t('admin.settings.missingFields', { fields: overloadCooldownMissingKeys.join(', ') }) }}
+              <button type="button" class="btn btn-secondary btn-sm flex-shrink-0" data-testid="overload-cooldown-reload" @click="reloadOverloadCooldownSettings">{{ t('admin.settings.reload') }}</button>
+            </p>
+
             <p v-else-if="!overloadCooldownLoaded" class="flex items-center gap-2 text-sm text-red-600 dark:text-red-400" data-testid="overload-cooldown-load-failed">
               {{ t('admin.settings.notLoadedNoSave') }}
               <button type="button" class="btn btn-secondary btn-sm" @click="loadOverloadCooldownSettings">{{ t('admin.settings.reload') }}</button>
@@ -234,7 +294,7 @@
                 <button
                   type="button"
                   @click="saveOverloadCooldownSettings"
-                  :disabled="overloadCooldownSaving || !overloadCooldownLoaded"
+                  :disabled="overloadCooldownSaving || !overloadCooldownLoaded || overloadCooldownLoading"
                   data-testid="overload-cooldown-save"
                   class="btn btn-primary btn-sm"
                 >
@@ -1965,7 +2025,7 @@
             {{ t('admin.settings.notLoadedNoSave') }}
             <button type="button" class="btn btn-secondary btn-sm" @click="loadSettings">{{ t('admin.settings.reload') }}</button>
           </p>
-          <button type="submit" :disabled="saving || loading || !settingsLoaded" class="btn btn-primary" data-testid="settings-save">
+          <button type="submit" :disabled="saving || loading || !canSaveSettings" class="btn btn-primary" data-testid="settings-save">
             <svg v-if="saving" class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
               <circle
                 class="opacity-25"
@@ -2015,6 +2075,8 @@ import StatusNoticeSettings from '@/components/admin/StatusNoticeSettings.vue'
 import BackupSettings from '@/views/admin/BackupView.vue'
 import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
+import { isDefiniteRejection } from '@/utils/writeOutcome'
+import { missingFullSaveKeys, missingOverloadCooldownKeys } from './settingsFullSave'
 import { useAppStore } from '@/stores'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import {
@@ -2044,6 +2106,18 @@ const loading = ref(true)
 const saving = ref(false)
 /** True only after a full GET succeeded; saving is impossible before that. */
 const settingsLoaded = ref(false)
+/**
+ * A full save got no definite answer (network error, timeout, 5xx): the server may already have stored it.
+ * Saving stays blocked until a reload shows the stored values.
+ */
+const settingsSaveUnknown = ref(false)
+/** Required keys the last GET/PUT answer lacked: the form shows defaults for them, so saving is blocked. */
+const settingsMissingKeys = ref<string[]>([])
+/** Bumped by every settings read and save: an answer that is no longer the newest is ignored. */
+let settingsSeq = 0
+const canSaveSettings = computed(
+  () => settingsLoaded.value && !settingsSaveUnknown.value && settingsMissingKeys.value.length === 0
+)
 const testingSmtp = ref(false)
 const sendingTestEmail = ref(false)
 const testEmailAddress = ref('')
@@ -2051,9 +2125,18 @@ const registrationEmailSuffixWhitelistTags = ref<string[]>([])
 const registrationEmailSuffixWhitelistDraft = ref('')
 
 // Admin API Key 状态
-const adminApiKeyLoading = ref(true)
-const adminApiKeyExists = ref(false)
+/**
+ * loading / configured / absent are server answers; unknown = the status read failed or the last write got no
+ * definite answer. Only "absent" offers Create (which the server also refuses when a key exists); "unknown"
+ * offers nothing but a re-read, so a working key is never replaced by mistake.
+ */
+type AdminApiKeyState = 'loading' | 'configured' | 'absent' | 'unknown'
+const adminApiKeyState = ref<AdminApiKeyState>('loading')
+/** Why the state is unknown: the read failed, or a write got no definite answer. */
+const adminApiKeyUnknownReason = ref<'read' | 'write'>('read')
 const adminApiKeyMasked = ref('')
+/** Bumped by every status read and key write: an older answer never overwrites a newer state. */
+let adminApiKeySeq = 0
 const adminApiKeyOperating = ref(false)
 const newAdminApiKey = ref('')
 const subscriptionGroups = ref<AdminGroup[]>([])
@@ -2062,6 +2145,11 @@ const subscriptionGroups = ref<AdminGroup[]>([])
 const overloadCooldownLoading = ref(true)
 const overloadCooldownSaving = ref(false)
 const overloadCooldownLoaded = ref(false)
+/** The last cooldown save got no definite answer: the form is hidden until a reload. */
+const overloadCooldownSaveUnknown = ref(false)
+/** Keys the last cooldown answer lacked (the form would show defaults): the form is hidden. */
+const overloadCooldownMissingKeys = ref<string[]>([])
+let overloadCooldownSeq = 0
 const overloadCooldownForm = reactive({
   enabled: true,
   cooldown_minutes: 10
@@ -2568,10 +2656,14 @@ function removeAPIEndpoint(index: number) {
 }
 
 async function loadSettings() {
+  const seq = ++settingsSeq
   loading.value = true
   settingsLoaded.value = false
   try {
     const settings = await adminAPI.settings.getSettings()
+    if (seq !== settingsSeq) return
+    settingsMissingKeys.value = missingFullSaveKeys(settings)
+    settingsSaveUnknown.value = false
     Object.assign(form, settings)
     form.backend_mode_enabled = settings.backend_mode_enabled
     form.default_subscriptions = Array.isArray(settings.default_subscriptions)
@@ -2600,11 +2692,32 @@ async function loadSettings() {
     form.google_oauth_client_secret = ''
     form.github_oauth_client_secret = ''
   } catch (error: any) {
+    if (seq !== settingsSeq) return
     appStore.showError(
       t('admin.settings.failedToLoad') + ': ' + (error.message || t('common.unknownError'))
     )
   } finally {
-    loading.value = false
+    if (seq === settingsSeq) loading.value = false
+  }
+}
+
+/** Reload after an unknown save outcome: the stored values replace the form (unsaved edits are lost). */
+function reloadSettingsDiscardingEdits() {
+  if (!confirm(t('admin.settings.reloadDiscardsEdits'))) return
+  void loadSettings()
+}
+
+/** Sidebar/header and other pages read cached settings: refresh them after any write, whatever its outcome. */
+async function refreshDerivedSettings() {
+  try {
+    await appStore.fetchPublicSettings(true)
+  } catch (error) {
+    console.error('Failed to refresh public settings:', error)
+  }
+  try {
+    await adminSettingsStore.fetch(true)
+  } catch (error) {
+    console.error('Failed to refresh admin settings cache:', error)
   }
 }
 
@@ -2749,6 +2862,16 @@ async function saveSettings() {
     appStore.showError(t('admin.settings.notLoadedNoSave'))
     return
   }
+  // The last save may already be stored, or the form shows defaults for keys the server did not send.
+  if (settingsSaveUnknown.value) {
+    appStore.showError(t('admin.settings.saveUnknown'))
+    return
+  }
+  if (settingsMissingKeys.value.length > 0) {
+    appStore.showError(t('admin.settings.missingFields', { fields: settingsMissingKeys.value.join(', ') }))
+    return
+  }
+  if (saving.value) return
   if (!validateUrlSettings()) return
   if (!validateCommunityUrl()) return
   if (!validateAnalytics()) return
@@ -2878,7 +3001,26 @@ async function saveSettings() {
       // Only the market keys edited here: the server keeps omitted ones, so a stale tab never writes old values back.
       ...marketChanges()
     }
-    const updated = await adminAPI.settings.updateSettings(payload)
+    const seq = ++settingsSeq
+    let updated: SystemSettings
+    try {
+      updated = await adminAPI.settings.updateSettings(payload)
+    } catch (error: any) {
+      if (isDefiniteRejection(error)) {
+        // Refused: nothing was stored; keep the form and the edits as they are.
+        appStore.showError(
+          t('admin.settings.failedToSave') + ': ' + (error.message || t('common.unknownError'))
+        )
+        return
+      }
+      // No definite answer: the server may have stored it. Never save this form again before a reload.
+      settingsSaveUnknown.value = true
+      appStore.showError(t('admin.settings.saveUnknown'))
+      void refreshDerivedSettings()
+      return
+    }
+    if (seq !== settingsSeq) return
+    settingsMissingKeys.value = missingFullSaveKeys(updated)
     Object.assign(form, updated)
     registrationEmailSuffixWhitelistTags.value = normalizeRegistrationEmailSuffixDomains(
       updated.registration_email_suffix_whitelist
@@ -2897,9 +3039,11 @@ async function saveSettings() {
     form.google_oauth_client_secret = ''
     form.github_oauth_client_secret = ''
     // Refresh cached settings so sidebar/header update immediately
-    await appStore.fetchPublicSettings(true)
-    await adminSettingsStore.fetch(true)
+    await refreshDerivedSettings()
     appStore.showSuccess(t('admin.settings.settingsSaved'))
+    if (settingsMissingKeys.value.length > 0) {
+      appStore.showError(t('admin.settings.missingFields', { fields: settingsMissingKeys.value.join(', ') }))
+    }
   } catch (error: any) {
     appStore.showError(
       t('admin.settings.failedToSave') + ': ' + (error.message || t('common.unknownError'))
@@ -2961,49 +3105,101 @@ async function sendTestEmail() {
 
 // Admin API Key 方法
 async function loadAdminApiKey() {
-  adminApiKeyLoading.value = true
+  const seq = ++adminApiKeySeq
+  adminApiKeyState.value = 'loading'
   try {
     const status = await adminAPI.settings.getAdminApiKey()
-    adminApiKeyExists.value = status.exists
-    adminApiKeyMasked.value = status.masked_key
+    if (seq !== adminApiKeySeq) return
+    if (typeof status?.exists !== 'boolean') {
+      // An answer without "exists" says nothing about the key: unknown, never "not configured".
+      adminApiKeyUnknownReason.value = 'read'
+      adminApiKeyState.value = 'unknown'
+      return
+    }
+    adminApiKeyMasked.value = status.exists ? status.masked_key ?? '' : ''
+    adminApiKeyState.value = status.exists ? 'configured' : 'absent'
   } catch (error: any) {
+    if (seq !== adminApiKeySeq) return
     console.error('Failed to load admin API key status:', error)
-  } finally {
-    adminApiKeyLoading.value = false
+    adminApiKeyUnknownReason.value = 'read'
+    adminApiKeyState.value = 'unknown'
   }
 }
 
+/** A key write failed: a refusal keeps the state; no definite answer makes it unknown (re-read only). */
+function adminApiKeyWriteFailed(error: any) {
+  if (isDefiniteRejection(error)) {
+    appStore.showError(error?.message || t('common.error'))
+    return
+  }
+  newAdminApiKey.value = ''
+  adminApiKeyUnknownReason.value = 'write'
+  adminApiKeyState.value = 'unknown'
+  appStore.showError(t('admin.settings.adminApiKey.outcomeUnknown'))
+}
+
+function adminApiKeyWritten(key: string) {
+  newAdminApiKey.value = key
+  adminApiKeyMasked.value = key.substring(0, 10) + '...' + key.slice(-4)
+  adminApiKeyState.value = 'configured'
+  appStore.showSuccess(t('admin.settings.adminApiKey.keyGenerated'))
+}
+
+/** Only offered when the server said no key exists; the server refuses it (409) if one exists by now. */
 async function createAdminApiKey() {
+  if (adminApiKeyState.value !== 'absent' || adminApiKeyOperating.value) return
+  const seq = ++adminApiKeySeq
   adminApiKeyOperating.value = true
   try {
-    const result = await adminAPI.settings.regenerateAdminApiKey()
-    newAdminApiKey.value = result.key
-    adminApiKeyExists.value = true
-    adminApiKeyMasked.value = result.key.substring(0, 10) + '...' + result.key.slice(-4)
-    appStore.showSuccess(t('admin.settings.adminApiKey.keyGenerated'))
+    const result = await adminAPI.settings.createAdminApiKey()
+    if (seq !== adminApiKeySeq) return
+    adminApiKeyWritten(result.key)
   } catch (error: any) {
-    appStore.showError(error.message || t('common.error'))
+    if (seq !== adminApiKeySeq) return
+    if (error?.status === 409) {
+      appStore.showError(t('admin.settings.adminApiKey.alreadyExists'))
+      void loadAdminApiKey()
+      return
+    }
+    adminApiKeyWriteFailed(error)
   } finally {
     adminApiKeyOperating.value = false
   }
 }
 
+/** Replaces the configured key: only from the configured state and only after a confirm. */
 async function regenerateAdminApiKey() {
+  if (adminApiKeyState.value !== 'configured' || adminApiKeyOperating.value) return
   if (!confirm(t('admin.settings.adminApiKey.regenerateConfirm'))) return
-  await createAdminApiKey()
+  const seq = ++adminApiKeySeq
+  adminApiKeyOperating.value = true
+  try {
+    const result = await adminAPI.settings.regenerateAdminApiKey()
+    if (seq !== adminApiKeySeq) return
+    adminApiKeyWritten(result.key)
+  } catch (error: any) {
+    if (seq !== adminApiKeySeq) return
+    adminApiKeyWriteFailed(error)
+  } finally {
+    adminApiKeyOperating.value = false
+  }
 }
 
 async function deleteAdminApiKey() {
+  if (adminApiKeyState.value !== 'configured' || adminApiKeyOperating.value) return
   if (!confirm(t('admin.settings.adminApiKey.deleteConfirm'))) return
+  const seq = ++adminApiKeySeq
   adminApiKeyOperating.value = true
   try {
     await adminAPI.settings.deleteAdminApiKey()
-    adminApiKeyExists.value = false
+    if (seq !== adminApiKeySeq) return
+    adminApiKeyState.value = 'absent'
     adminApiKeyMasked.value = ''
     newAdminApiKey.value = ''
     appStore.showSuccess(t('admin.settings.adminApiKey.keyDeleted'))
   } catch (error: any) {
-    appStore.showError(error.message || t('common.error'))
+    if (seq !== adminApiKeySeq) return
+    adminApiKeyWriteFailed(error)
   } finally {
     adminApiKeyOperating.value = false
   }
@@ -3022,37 +3218,72 @@ function copyNewKey() {
 
 // Overload Cooldown 方法
 async function loadOverloadCooldownSettings() {
+  const seq = ++overloadCooldownSeq
   overloadCooldownLoading.value = true
   try {
     const settings = await adminAPI.settings.getOverloadCooldownSettings()
+    if (seq !== overloadCooldownSeq) return
+    overloadCooldownSaveUnknown.value = false
+    overloadCooldownMissingKeys.value = missingOverloadCooldownKeys(settings)
+    if (overloadCooldownMissingKeys.value.length > 0) {
+      // Never show (and later save) the built-in defaults for a value the server did not send.
+      overloadCooldownLoaded.value = false
+      return
+    }
     Object.assign(overloadCooldownForm, settings)
     overloadCooldownLoaded.value = true
   } catch (error: any) {
+    if (seq !== overloadCooldownSeq) return
     overloadCooldownLoaded.value = false
+    overloadCooldownMissingKeys.value = []
     console.error('Failed to load overload cooldown settings:', error)
   } finally {
-    overloadCooldownLoading.value = false
+    if (seq === overloadCooldownSeq) overloadCooldownLoading.value = false
   }
+}
+
+function reloadOverloadCooldownSettings() {
+  if (overloadCooldownSaveUnknown.value && !confirm(t('admin.settings.reloadDiscardsEdits'))) return
+  void loadOverloadCooldownSettings()
 }
 
 async function saveOverloadCooldownSettings() {
   // Never write the built-in defaults over a value that could not be read.
-  if (!overloadCooldownLoaded.value) {
+  if (!overloadCooldownLoaded.value || overloadCooldownLoading.value) {
     appStore.showError(t('admin.settings.notLoadedNoSave'))
     return
   }
+  if (overloadCooldownSaving.value) return
+  // One snapshot per submit.
+  const request = {
+    enabled: overloadCooldownForm.enabled,
+    cooldown_minutes: overloadCooldownForm.cooldown_minutes
+  }
+  const seq = ++overloadCooldownSeq
   overloadCooldownSaving.value = true
   try {
-    const updated = await adminAPI.settings.updateOverloadCooldownSettings({
-      enabled: overloadCooldownForm.enabled,
-      cooldown_minutes: overloadCooldownForm.cooldown_minutes
-    })
+    const updated = await adminAPI.settings.updateOverloadCooldownSettings(request)
+    if (seq !== overloadCooldownSeq) return
+    overloadCooldownMissingKeys.value = missingOverloadCooldownKeys(updated)
+    if (overloadCooldownMissingKeys.value.length > 0) {
+      // Saved, but the answer does not say what is stored now: hide the form until a reload.
+      overloadCooldownLoaded.value = false
+      appStore.showError(t('admin.settings.missingFields', { fields: overloadCooldownMissingKeys.value.join(', ') }))
+      return
+    }
     Object.assign(overloadCooldownForm, updated)
     appStore.showSuccess(t('admin.settings.overloadCooldown.saved'))
   } catch (error: any) {
-    appStore.showError(
-      t('admin.settings.overloadCooldown.saveFailed') + ': ' + (error.message || t('common.unknownError'))
-    )
+    if (seq !== overloadCooldownSeq) return
+    if (isDefiniteRejection(error)) {
+      appStore.showError(
+        t('admin.settings.overloadCooldown.saveFailed') + ': ' + (error.message || t('common.unknownError'))
+      )
+      return
+    }
+    overloadCooldownSaveUnknown.value = true
+    overloadCooldownLoaded.value = false
+    appStore.showError(t('admin.settings.overloadCooldown.saveUnknown'))
   } finally {
     overloadCooldownSaving.value = false
   }

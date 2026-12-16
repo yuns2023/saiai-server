@@ -356,6 +356,16 @@ export async function getAdminApiKey(): Promise<AdminApiKeyStatus> {
 }
 
 /**
+ * Create the first admin API key. The server refuses (409 ADMIN_API_KEY_EXISTS) when a key is already
+ * stored, so this never replaces a working key; replacing one is regenerateAdminApiKey (after a confirm).
+ * @returns The new full API key (only shown once)
+ */
+export async function createAdminApiKey(): Promise<{ key: string }> {
+  const { data } = await apiClient.post<{ key: string }>('/admin/settings/admin-api-key')
+  return data
+}
+
+/**
  * Regenerate admin API key
  * @returns The new full API key (only shown once)
  */
@@ -452,6 +462,7 @@ export const settingsAPI = {
   testSmtpConnection,
   sendTestEmail,
   getAdminApiKey,
+  createAdminApiKey,
   regenerateAdminApiKey,
   deleteAdminApiKey,
   getOverloadCooldownSettings,

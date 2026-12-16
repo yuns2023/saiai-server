@@ -35,6 +35,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 import SettingsView from '../SettingsView.vue'
+import { requiredSettingsAnswer } from './settingsAnswerFixture'
 
 const stubs = {
   AppLayout: { template: '<div><slot /></div>' },
@@ -61,6 +62,7 @@ const market = {
 
 function stored(over: Record<string, unknown> = {}) {
   return {
+    ...requiredSettingsAnswer(),
     registration_email_suffix_whitelist: [],
     default_subscriptions: [],
     custom_menu_items: [],
