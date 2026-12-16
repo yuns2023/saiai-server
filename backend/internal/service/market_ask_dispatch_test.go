@@ -950,11 +950,12 @@ func TestMarketAskForcedPlatformUsesTheKeyGroup(t *testing.T) {
 	ctx = context.WithValue(WithAccountUserID(context.Background(), mktBuyer), ctxkey.ForcePlatform, PlatformAnthropic)
 	ctx = WithMarketDispatch(ctx, mismatch)
 	require.Nil(t, env.svc.marketAskGroupFor(ctx, nil, &gid))
-	// Forced to another platform: never an ask-tier account.
+	// Forced to another (retired) platform: never an ask-tier account; the
+	// platform itself is refused before any selection.
 	ctx = context.WithValue(WithAccountUserID(context.Background(), mktBuyer), ctxkey.ForcePlatform, PlatformAntigravity)
 	ctx = WithMarketDispatch(ctx, askKey("0.4"))
 	_, err = env.svc.SelectAccountWithLoadAwareness(ctx, &gid, "", askModel, nil, "")
-	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	require.ErrorIs(t, err, ErrPlatformRetired)
 	require.NotErrorIs(t, err, ErrMarketNoSellerUnderCap)
 }
 

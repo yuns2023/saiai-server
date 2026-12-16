@@ -9,49 +9,28 @@ import (
 
 func TestCollectSelectionFailureStats(t *testing.T) {
 	svc := &GatewayService{}
-	model := "sora2-landscape-10s"
+	model := "claude-sonnet-4-5"
 	resetAt := time.Now().Add(2 * time.Minute).Format(time.RFC3339)
 
 	accounts := []Account{
 		// excluded
-		{
-			ID:          1,
-			Platform:    PlatformSora,
-			Status:      StatusActive,
-			Schedulable: true,
-		},
+		{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true},
 		// unschedulable
-		{
-			ID:          2,
-			Platform:    PlatformSora,
-			Status:      StatusActive,
-			Schedulable: false,
-		},
+		{ID: 2, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: false},
 		// platform filtered
-		{
-			ID:          3,
-			Platform:    PlatformOpenAI,
-			Status:      StatusActive,
-			Schedulable: true,
-		},
+		{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true},
 		// model unsupported
 		{
-			ID:          4,
-			Platform:    PlatformSora,
-			Status:      StatusActive,
-			Schedulable: true,
+			ID: 4, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
 			Credentials: map[string]any{
 				"model_mapping": map[string]any{
-					"gpt-image": "gpt-image",
+					"claude-haiku-4-5": "claude-haiku-4-5",
 				},
 			},
 		},
 		// model rate limited
 		{
-			ID:          5,
-			Platform:    PlatformSora,
-			Status:      StatusActive,
-			Schedulable: true,
+			ID: 5, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
 			Extra: map[string]any{
 				"model_rate_limits": map[string]any{
 					model: map[string]any{
@@ -61,25 +40,23 @@ func TestCollectSelectionFailureStats(t *testing.T) {
 			},
 		},
 		// eligible
-		{
-			ID:          6,
-			Platform:    PlatformSora,
-			Status:      StatusActive,
-			Schedulable: true,
-		},
+		{ID: 6, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true},
+		// retired / unknown platforms: unschedulable, never eligible
+		{ID: 7, Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true},
+		{ID: 8, Platform: "bogus", Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true},
 	}
 
 	excluded := map[int64]struct{}{1: {}}
-	stats := svc.collectSelectionFailureStats(context.Background(), accounts, model, PlatformSora, excluded, false)
+	stats := svc.collectSelectionFailureStats(context.Background(), accounts, model, PlatformAnthropic, excluded, false)
 
-	if stats.Total != 6 {
-		t.Fatalf("total=%d want=6", stats.Total)
+	if stats.Total != 8 {
+		t.Fatalf("total=%d want=8", stats.Total)
 	}
 	if stats.Excluded != 1 {
 		t.Fatalf("excluded=%d want=1", stats.Excluded)
 	}
-	if stats.Unschedulable != 1 {
-		t.Fatalf("unschedulable=%d want=1", stats.Unschedulable)
+	if stats.Unschedulable != 3 {
+		t.Fatalf("unschedulable=%d want=3", stats.Unschedulable)
 	}
 	if stats.PlatformFiltered != 1 {
 		t.Fatalf("platform_filtered=%d want=1", stats.PlatformFiltered)
@@ -95,31 +72,27 @@ func TestCollectSelectionFailureStats(t *testing.T) {
 	}
 }
 
-func TestDiagnoseSelectionFailure_SoraUnschedulableDetail(t *testing.T) {
+func TestDiagnoseSelectionFailure_RetiredPlatformDetail(t *testing.T) {
 	svc := &GatewayService{}
-	acc := &Account{
-		ID:          7,
-		Platform:    PlatformSora,
-		Status:      StatusActive,
-		Schedulable: false,
-	}
-
-	diagnosis := svc.diagnoseSelectionFailure(context.Background(), acc, "sora2-landscape-10s", PlatformSora, map[int64]struct{}{}, false)
-	if diagnosis.Category != "unschedulable" {
-		t.Fatalf("category=%s want=unschedulable", diagnosis.Category)
-	}
-	if diagnosis.Detail != "schedulable=false" {
-		t.Fatalf("detail=%s want=schedulable=false", diagnosis.Detail)
+	for _, platform := range []string{PlatformGemini, PlatformSora, PlatformAntigravity, "bogus", ""} {
+		acc := &Account{ID: 7, Platform: platform, Status: StatusActive, Schedulable: true}
+		// Even when the requested platform equals the account's, an
+		// unsupported platform is never a candidate.
+		diagnosis := svc.diagnoseSelectionFailure(context.Background(), acc, "any-model", platform, map[int64]struct{}{}, false)
+		if diagnosis.Category != "unschedulable" || diagnosis.Detail != "platform_not_supported" {
+			t.Fatalf("platform %q: category=%s detail=%s want unschedulable/platform_not_supported", platform, diagnosis.Category, diagnosis.Detail)
+		}
 	}
 }
 
-func TestDiagnoseSelectionFailure_SoraModelRateLimitedDetail(t *testing.T) {
+func TestDiagnoseSelectionFailure_ModelRateLimitedDetail(t *testing.T) {
 	svc := &GatewayService{}
-	model := "sora2-landscape-10s"
+	model := "claude-sonnet-4-5"
 	resetAt := time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339)
 	acc := &Account{
 		ID:          8,
-		Platform:    PlatformSora,
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeAPIKey,
 		Status:      StatusActive,
 		Schedulable: true,
 		Extra: map[string]any{
@@ -131,7 +104,7 @@ func TestDiagnoseSelectionFailure_SoraModelRateLimitedDetail(t *testing.T) {
 		},
 	}
 
-	diagnosis := svc.diagnoseSelectionFailure(context.Background(), acc, model, PlatformSora, map[int64]struct{}{}, false)
+	diagnosis := svc.diagnoseSelectionFailure(context.Background(), acc, model, PlatformAnthropic, map[int64]struct{}{}, false)
 	if diagnosis.Category != "model_rate_limited" {
 		t.Fatalf("category=%s want=model_rate_limited", diagnosis.Category)
 	}

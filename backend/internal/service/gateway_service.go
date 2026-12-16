@@ -2364,6 +2364,10 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		// 无分组时只使用原生 anthropic 平台
 		platform = PlatformAnthropic
 	}
+	// Retired or unknown platforms are refused explicitly (never the Claude path).
+	if platformErr := ValidateSupportedPlatform(platform); platformErr != nil {
+		return nil, platformErr
+	}
 	ctx = withMarketSelectionGroup(ctx, groupID)
 	ctx = withMarketRequestedModel(ctx, requestedModel)
 	if marketDispatchFromContext(ctx) != nil && s.marketAskGroupFor(ctx, nil, groupID) != nil {
@@ -3353,7 +3357,21 @@ func (s *GatewayService) ResolveSchedulingGroup(ctx context.Context, groupID *in
 	return group, err
 }
 
+// resolvePlatform returns the platform a selection serves. A platform outside
+// the whitelist (retired or unknown) is an explicit error, never a fall-through
+// to the Claude path.
 func (s *GatewayService) resolvePlatform(ctx context.Context, groupID *int64, group *Group) (string, bool, error) {
+	platform, hasForcePlatform, err := s.resolvePlatformUnchecked(ctx, groupID, group)
+	if err != nil {
+		return "", hasForcePlatform, err
+	}
+	if platformErr := ValidateSupportedPlatform(platform); platformErr != nil {
+		return "", hasForcePlatform, platformErr
+	}
+	return platform, hasForcePlatform, nil
+}
+
+func (s *GatewayService) resolvePlatformUnchecked(ctx context.Context, groupID *int64, group *Group) (string, bool, error) {
 	forcePlatform, hasForcePlatform := ctx.Value(ctxkey.ForcePlatform).(string)
 	if hasForcePlatform && forcePlatform != "" {
 		return forcePlatform, true, nil
@@ -3590,6 +3608,9 @@ func (s *GatewayService) soraUnschedulableReason(account *Account) string {
 }
 
 func (s *GatewayService) isAccountSchedulableForSelection(ctx context.Context, account *Account) bool {
+	if account == nil || !IsSupportedPlatform(account.Platform) {
+		return false
+	}
 	if !accountAllowsUser(ctx, account) || s.excludedInSimpleMode(account) {
 		return false
 	}
@@ -3600,6 +3621,9 @@ func (s *GatewayService) isAccountSchedulableForSelection(ctx context.Context, a
 }
 
 func (s *GatewayService) isAccountSchedulableForModelSelection(ctx context.Context, account *Account, requestedModel string) bool {
+	if account == nil || !IsSupportedPlatform(account.Platform) {
+		return false
+	}
 	if !accountAllowsUser(ctx, account) || s.excludedInSimpleMode(account) {
 		return false
 	}
@@ -4913,8 +4937,8 @@ func (s *GatewayService) diagnoseSelectionFailure(
 	}
 	if !s.isAccountSchedulableForSelection(ctx, acc) {
 		detail := "generic_unschedulable"
-		if acc.Platform == PlatformSora {
-			detail = s.soraUnschedulableReason(acc)
+		if !IsSupportedPlatform(acc.Platform) {
+			detail = "platform_not_supported"
 		}
 		return selectionFailureDiagnosis{Category: "unschedulable", Detail: detail}
 	}

@@ -523,6 +523,9 @@ func validateDataAccount(item DataAccount) error {
 	if strings.TrimSpace(item.Platform) == "" {
 		return errors.New("account platform is required")
 	}
+	if !service.IsSupportedPlatform(item.Platform) {
+		return fmt.Errorf("account platform is not supported (only anthropic and openai): %s", item.Platform)
+	}
 	if strings.TrimSpace(item.Type) == "" {
 		return errors.New("account type is required")
 	}

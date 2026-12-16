@@ -445,50 +445,6 @@ func TestChatGPTBoundAccountDeniedIsPermanent(t *testing.T) {
 	require.True(t, ok)
 }
 
-// ---- Gemini / Antigravity ----
-
-func TestGeminiCompatSkipsDeniedAccount(t *testing.T) {
-	repo := &mockAccountRepoForGemini{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Type: AccountTypeAPIKey, Priority: 1, Status: StatusActive, Schedulable: true},
-			{ID: 2, Platform: PlatformGemini, Type: AccountTypeAPIKey, Priority: 2, Status: StatusActive, Schedulable: true},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-	cache := &mockGatewayCacheForGemini{sessionBindings: map[string]int64{"gemini:sess": 1}}
-	svc := &GeminiMessagesCompatService{accountRepo: repo, groupRepo: &mockGroupRepoForGemini{groups: map[int64]*Group{}}, cache: cache}
-	ctx := denyCtx(8, 30, nil, []int64{1})
-
-	acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "sess", "gemini-2.5-flash", nil)
-	require.NoError(t, err)
-	require.Equal(t, int64(2), acc.ID)
-	require.Zero(t, cache.deletedSessions["gemini:sess"], "deny does not drop the sticky")
-
-	acc, err = svc.SelectAccountForAIStudioEndpoints(ctx, nil)
-	require.NoError(t, err)
-	require.Equal(t, int64(2), acc.ID)
-
-	_, err = svc.SelectAccountForAIStudioEndpoints(denyCtx(8, 30, []int64{1, 2}, nil), nil)
-	require.Error(t, err)
-
-	_, err = svc.Forward(ctx, nil, &repo.accounts[0], []byte(`{"model":"gemini-2.5-flash"}`))
-	require.ErrorIs(t, err, ErrNoAvailableAccounts)
-	_, err = svc.ForwardNative(ctx, nil, &repo.accounts[0], "gemini-2.5-flash", "generateContent", false, []byte(`{}`))
-	require.ErrorIs(t, err, ErrNoAvailableAccounts)
-	_, err = svc.ForwardAIStudioGET(ctx, &repo.accounts[0], "/v1beta/models")
-	require.ErrorIs(t, err, ErrNoAvailableAccounts)
-
-	ag := &AntigravityGatewayService{}
-	agAccount := &Account{ID: 1, Platform: PlatformAntigravity, Type: AccountTypeOAuth}
-	_, err = ag.Forward(ctx, nil, agAccount, []byte(`{}`), false)
-	require.ErrorIs(t, err, ErrNoAvailableAccounts)
-	_, err = ag.ForwardGemini(ctx, nil, agAccount, "gemini-2.5-flash", "generateContent", false, []byte(`{}`), false)
-	require.ErrorIs(t, err, ErrNoAvailableAccounts)
-}
-
 // ---- admin write path ----
 
 type denyListAccountRepo struct {

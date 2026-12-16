@@ -1154,8 +1154,8 @@ func (h *AccountHandler) PreviewFromCRS(c *gin.Context) {
 // refreshSingleAccount refreshes credentials for a single OAuth account.
 // Returns (updatedAccount, warning, error) where warning is used for Antigravity ProjectIDMissing scenario.
 func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *service.Account) (*service.Account, string, error) {
-	if service.IsRetiredPlatform(account.Platform) {
-		return nil, "", service.ErrPlatformRetired
+	if platformErr := service.ValidateSupportedPlatform(account.Platform); platformErr != nil {
+		return nil, "", platformErr
 	}
 	if !account.IsOAuth() {
 		return nil, "", infraerrors.BadRequest("NOT_OAUTH", "cannot refresh non-OAuth account")
@@ -2214,8 +2214,8 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 		response.NotFound(c, "Account not found")
 		return
 	}
-	if service.IsRetiredPlatform(account.Platform) {
-		response.ErrorFrom(c, service.ErrPlatformRetired)
+	if platformErr := service.ValidateSupportedPlatform(account.Platform); platformErr != nil {
+		response.ErrorFrom(c, platformErr)
 		return
 	}
 
@@ -2332,6 +2332,11 @@ func (h *AccountHandler) RefreshTier(c *gin.Context) {
 		response.NotFound(c, "Account not found")
 		return
 	}
+	// Gemini is retired: never call Google for it (or any unsupported platform).
+	if platformErr := service.ValidateSupportedPlatform(account.Platform); platformErr != nil {
+		response.ErrorFrom(c, platformErr)
+		return
+	}
 
 	if account.Platform != service.PlatformGemini || account.Type != service.AccountTypeOAuth {
 		response.BadRequest(c, "Only Gemini OAuth accounts support tier refresh")
@@ -2427,7 +2432,19 @@ func (h *AccountHandler) BatchRefreshTier(c *gin.Context) {
 	var successCount, failedCount int
 	var errors []gin.H
 
-	for _, account := range accounts {
+	// Accounts on a retired/unsupported platform are reported as failed one by
+	// one and never reach the upstream (Google).
+	eligible := accounts[:0:0]
+	for _, acc := range accounts {
+		if platformErr := service.ValidateSupportedPlatform(acc.Platform); platformErr != nil {
+			failedCount++
+			errors = append(errors, gin.H{"account_id": acc.ID, "error": platformErr.Error()})
+			continue
+		}
+		eligible = append(eligible, acc)
+	}
+
+	for _, account := range eligible {
 		acc := account // 闭包捕获
 		g.Go(func() error {
 			_, extra, creds, err := h.geminiOAuthService.RefreshAccountGoogleOneTier(gctx, acc)

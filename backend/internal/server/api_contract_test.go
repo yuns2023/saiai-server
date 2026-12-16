@@ -1072,7 +1072,7 @@ func (s *stubAccountRepo) GetByID(ctx context.Context, id int64) (*service.Accou
 func (s *stubAccountRepo) GetByIDs(ctx context.Context, ids []int64) ([]*service.Account, error) {
 	accounts := make([]*service.Account, 0, len(ids))
 	for _, id := range ids {
-		accounts = append(accounts, &service.Account{ID: id})
+		accounts = append(accounts, &service.Account{ID: id, Platform: service.PlatformAnthropic})
 	}
 	return accounts, nil
 }

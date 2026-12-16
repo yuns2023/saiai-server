@@ -492,7 +492,7 @@ func buildPathAService(repo *tokenRefreshAccountRepo, cache OAuthTokenCache, inv
 func TestPathA_Success(t *testing.T) {
 	account := &Account{
 		ID:       100,
-		Platform: PlatformGemini,
+		Platform: PlatformOpenAI,
 		Type:     AccountTypeOAuth,
 	}
 	repo := &tokenRefreshAccountRepo{}
@@ -513,7 +513,7 @@ func TestPathA_Success(t *testing.T) {
 func TestPathA_LockHeld(t *testing.T) {
 	account := &Account{
 		ID:       101,
-		Platform: PlatformGemini,
+		Platform: PlatformOpenAI,
 		Type:     AccountTypeOAuth,
 	}
 	repo := &tokenRefreshAccountRepo{}
@@ -533,7 +533,7 @@ func TestPathA_AlreadyRefreshed(t *testing.T) {
 	// NeedsRefresh 返回 false → RefreshIfNeeded 返回 {Refreshed: false}
 	account := &Account{
 		ID:       102,
-		Platform: PlatformGemini,
+		Platform: PlatformOpenAI,
 		Type:     AccountTypeOAuth,
 	}
 	repo := &tokenRefreshAccountRepo{}
@@ -572,7 +572,7 @@ func (r *alwaysFreshRefresherStub) CacheKey(account *Account) string {
 func TestPathA_NonRetryableError(t *testing.T) {
 	account := &Account{
 		ID:       103,
-		Platform: PlatformGemini,
+		Platform: PlatformOpenAI,
 		Type:     AccountTypeOAuth,
 	}
 	repo := &tokenRefreshAccountRepo{}
@@ -597,7 +597,7 @@ func TestPathA_NonRetryableError(t *testing.T) {
 func TestPathA_RetryableErrorExhausted(t *testing.T) {
 	account := &Account{
 		ID:       104,
-		Platform: PlatformGemini,
+		Platform: PlatformOpenAI,
 		Type:     AccountTypeOAuth,
 	}
 	repo := &tokenRefreshAccountRepo{}
@@ -630,7 +630,7 @@ func TestPathA_RetryableErrorExhausted(t *testing.T) {
 func TestPathA_DBUpdateFailed(t *testing.T) {
 	account := &Account{
 		ID:       105,
-		Platform: PlatformGemini,
+		Platform: PlatformOpenAI,
 		Type:     AccountTypeOAuth,
 	}
 	repo := &tokenRefreshAccountRepo{updateErr: errors.New("db connection lost")}

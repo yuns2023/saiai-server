@@ -83,6 +83,9 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	if account == nil {
 		return service.ErrAccountNilInput
 	}
+	if err := guardPlatformCreate(account.Platform); err != nil {
+		return err
+	}
 
 	builder := r.client.Account.Create().
 		SetName(account.Name).
@@ -349,6 +352,9 @@ func (r *accountRepository) ListCRSAccountIDs(ctx context.Context) (map[string]i
 func (r *accountRepository) Update(ctx context.Context, account *service.Account) error {
 	if account == nil {
 		return nil
+	}
+	if err := guardAccountPlatformUpdate(ctx, r.client, account.ID, account.Platform); err != nil {
+		return err
 	}
 
 	builder := r.client.Account.UpdateOneID(account.ID).

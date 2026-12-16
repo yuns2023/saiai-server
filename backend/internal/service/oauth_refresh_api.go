@@ -64,6 +64,11 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	executor OAuthRefreshExecutor,
 	refreshWindow time.Duration,
 ) (*OAuthRefreshResult, error) {
+	// Only supported platforms are refreshed; retired or unknown ones are
+	// refused here rather than handed to any executor.
+	if err := ValidateSupportedPlatform(account.Platform); err != nil {
+		return nil, err
+	}
 	cacheKey := executor.CacheKey(account)
 
 	// 1. 获取分布式锁

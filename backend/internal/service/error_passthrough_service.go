@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/model"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
 
@@ -55,6 +56,10 @@ type cachedPassthroughRule struct {
 	lowerKeywords  []string         // 预计算的小写关键词
 	lowerPlatforms []string         // 预计算的小写平台
 	errorCodeSet   map[int]struct{} // 预计算的 error code set
+	// retiredOnly: the stored platform list is non-empty but names no
+	// supported platform (e.g. ["gemini"]). Such a rule never matches. It is
+	// never treated as an empty list, which would mean "every platform".
+	retiredOnly bool
 }
 
 const maxBodyMatchLen = 8 << 10 // 8KB，错误信息不会在 8KB 之后才出现
@@ -105,6 +110,9 @@ func (s *ErrorPassthroughService) Create(ctx context.Context, rule *model.ErrorP
 	if err := rule.Validate(); err != nil {
 		return nil, err
 	}
+	if err := validatePassthroughPlatformsForWrite(rule.Platforms, nil); err != nil {
+		return nil, err
+	}
 
 	created, err := s.repo.Create(ctx, rule)
 	if err != nil {
@@ -122,6 +130,16 @@ func (s *ErrorPassthroughService) Create(ctx context.Context, rule *model.ErrorP
 // Update 更新规则
 func (s *ErrorPassthroughService) Update(ctx context.Context, rule *model.ErrorPassthroughRule) (*model.ErrorPassthroughRule, error) {
 	if err := rule.Validate(); err != nil {
+		return nil, err
+	}
+	existing, err := s.repo.GetByID(ctx, rule.ID)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, infraerrors.NotFound("ERROR_PASSTHROUGH_RULE_NOT_FOUND", "error passthrough rule not found")
+	}
+	if err := validatePassthroughPlatformsForWrite(rule.Platforms, existing.Platforms); err != nil {
 		return nil, err
 	}
 
@@ -165,7 +183,7 @@ func (s *ErrorPassthroughService) MatchRule(platform string, statusCode int, bod
 	var bodyLowerDone bool
 
 	for _, rule := range rules {
-		if !rule.Enabled {
+		if !rule.Enabled || rule.retiredOnly {
 			continue
 		}
 		if !s.platformMatchesCached(rule, lowerPlatform) {
@@ -247,10 +265,17 @@ func (s *ErrorPassthroughService) setLocalCache(rules []*model.ErrorPassthroughR
 			}
 		}
 		if len(r.Platforms) > 0 {
-			cr.lowerPlatforms = make([]string, len(r.Platforms))
-			for j, p := range r.Platforms {
-				cr.lowerPlatforms[j] = strings.ToLower(p)
+			// Only supported platforms enter the match set: ["anthropic","gemini"]
+			// matches anthropic only, and blank/unknown entries match nothing.
+			// The stored list itself is left as is.
+			cr.lowerPlatforms = make([]string, 0, len(r.Platforms))
+			for _, p := range r.Platforms {
+				lp := strings.ToLower(strings.TrimSpace(p))
+				if IsSupportedPlatform(lp) {
+					cr.lowerPlatforms = append(cr.lowerPlatforms, lp)
+				}
 			}
+			cr.retiredOnly = len(cr.lowerPlatforms) == 0
 		}
 		if len(r.ErrorCodes) > 0 {
 			cr.errorCodeSet = make(map[int]struct{}, len(r.ErrorCodes))
@@ -323,6 +348,9 @@ func ensureBodyLower(body []byte, bodyLower *string, done *bool) string {
 
 // platformMatchesCached 使用预计算的小写平台检查是否匹配
 func (s *ErrorPassthroughService) platformMatchesCached(rule *cachedPassthroughRule, lowerPlatform string) bool {
+	if rule.retiredOnly {
+		return false // never "every platform"
+	}
 	if len(rule.lowerPlatforms) == 0 {
 		return true
 	}
@@ -384,4 +412,41 @@ func (s *ErrorPassthroughService) containsAnyKeywordCached(bodyLower string, low
 		}
 	}
 	return false
+}
+
+// validatePassthroughPlatformsForWrite checks a rule's platform list on save.
+//
+//   - Every platform must be supported (anthropic, openai), except values the
+//     stored rule already has: saving an existing rule unchanged keeps its
+//     historical retired values (they never match anything at runtime).
+//   - A stored list that names a retired/unknown platform may not be cleared
+//     to [] in the same save: [] means "every platform", so dropping the
+//     retired values would silently widen the rule. The admin has to pick
+//     platforms explicitly or delete the rule.
+//
+// stored is nil on create.
+func validatePassthroughPlatformsForWrite(platforms, stored []string) error {
+	storedSet := make(map[string]struct{}, len(stored))
+	storedHasUnsupported := false
+	for _, p := range stored {
+		lp := strings.ToLower(strings.TrimSpace(p))
+		storedSet[lp] = struct{}{}
+		if !IsSupportedPlatform(lp) {
+			storedHasUnsupported = true
+		}
+	}
+	for _, p := range platforms {
+		lp := strings.ToLower(strings.TrimSpace(p))
+		if IsSupportedPlatform(lp) {
+			continue
+		}
+		if _, kept := storedSet[lp]; kept {
+			continue
+		}
+		return &model.ValidationError{Field: "platforms", Message: "unsupported platform \"" + p + "\": only anthropic and openai can be added"}
+	}
+	if len(platforms) == 0 && storedHasUnsupported {
+		return &model.ValidationError{Field: "platforms", Message: "this rule lists a retired platform; an empty list would make it match every platform - choose anthropic/openai explicitly or delete the rule"}
+	}
+	return nil
 }

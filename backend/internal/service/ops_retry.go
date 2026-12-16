@@ -194,6 +194,15 @@ func (s *OpsService) RetryUpstreamEvent(ctx context.Context, requestedByUserID i
 		return nil, infraerrors.BadRequest("OPS_RETRY_UPSTREAM_NO_REQUEST_BODY", "No upstream request body found to retry")
 	}
 
+	// Both the parent log (path and platform) and the event's own platform
+	// must be supported; the event platform never replaces the parent's.
+	if err := opsRetryPlatformRefusal(errorLog); err != nil {
+		return nil, err
+	}
+	if err := opsRetryPlatformValueRefusal(ev.Platform); err != nil {
+		return nil, err
+	}
+
 	override := *errorLog
 	override.RequestBody = upstreamBody
 	pinned := ev.AccountID
@@ -226,6 +235,9 @@ func (s *OpsService) retryWithErrorLog(ctx context.Context, requestedByUserID in
 
 	if errorLog == nil || strings.TrimSpace(errorLog.RequestBody) == "" {
 		return nil, infraerrors.BadRequest("OPS_RETRY_NO_REQUEST_BODY", "No request body found to retry")
+	}
+	if err := opsRetryPlatformRefusal(errorLog); err != nil {
+		return nil, err
 	}
 
 	var pinned *int64
@@ -356,6 +368,9 @@ func (s *OpsService) executeRetry(ctx context.Context, errorLog *OpsErrorLogDeta
 		}
 	}
 
+	if err := opsRetryPlatformRefusal(errorLog); err != nil {
+		return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: err.Error()}
+	}
 	reqType := detectOpsRetryType(errorLog.RequestPath)
 	bodyBytes := []byte(errorLog.RequestBody)
 
@@ -385,12 +400,60 @@ func (s *OpsService) executeRetry(ctx context.Context, errorLog *OpsErrorLogDeta
 	}
 }
 
+// opsRetryPlatformRefusal refuses retrying a historical request of a retired
+// platform: a retired path (see opsRetryPathRetired) or a recorded platform
+// outside the whitelist. Such requests must never fall through to the default
+// Messages retry. The path is checked on its own, before any request-type
+// classification, so a path like /v1beta/models/responses:generateContent is
+// refused even though it also contains "/responses". An empty recorded
+// platform (older rows) is left to the path check.
+func opsRetryPlatformRefusal(errorLog *OpsErrorLogDetail) error {
+	if errorLog == nil {
+		return nil
+	}
+	if opsRetryPathRetired(errorLog.RequestPath) {
+		return infraerrors.BadRequest("OPS_RETRY_PLATFORM_RETIRED", "requests to a retired platform path (Gemini /v1beta, Antigravity, Sora) can no longer be retried")
+	}
+	return opsRetryPlatformValueRefusal(errorLog.Platform)
+}
+
+// opsRetryPlatformValueRefusal refuses a non-empty recorded platform outside
+// the whitelist.
+func opsRetryPlatformValueRefusal(platform string) error {
+	platform = strings.ToLower(strings.TrimSpace(platform))
+	if platform != "" && !IsSupportedPlatform(platform) {
+		return infraerrors.BadRequest("OPS_RETRY_PLATFORM_RETIRED", fmt.Sprintf("requests on platform %q can no longer be retried (only anthropic and openai)", platform))
+	}
+	return nil
+}
+
+// opsRetryPathRetired reports a request path that belongs to a retired
+// platform (same knowledge as the ops error logger's guessPlatformFromPath):
+// "/v1beta/" anywhere or a trailing "/v1beta" (Gemini), and "/antigravity" or
+// "/sora" route prefixes.
+func opsRetryPathRetired(path string) bool {
+	p := strings.ToLower(strings.TrimSpace(path))
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	switch {
+	case strings.Contains(p, "/v1beta/"), strings.HasSuffix(p, "/v1beta"):
+		return true
+	case p == "/antigravity", strings.HasPrefix(p, "/antigravity/"):
+		return true
+	case p == "/sora", strings.HasPrefix(p, "/sora/"):
+		return true
+	default:
+		return false
+	}
+}
+
 func detectOpsRetryType(path string) opsRetryRequestType {
 	p := strings.ToLower(strings.TrimSpace(path))
 	switch {
 	case strings.Contains(p, "/responses"):
 		return opsRetryTypeOpenAI
-	case strings.Contains(p, "/v1beta/"):
+	case strings.Contains(p, "/v1beta/") || strings.HasSuffix(p, "/v1beta"):
 		return opsRetryTypeGeminiV1B
 	default:
 		return opsRetryTypeMessages
@@ -618,8 +681,8 @@ func (s *OpsService) executeWithAccount(ctx context.Context, reqType opsRetryReq
 	if account == nil {
 		return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: "missing account"}
 	}
-	if IsRetiredPlatform(account.Platform) {
-		return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: ErrPlatformRetired.Error()}
+	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
+		return &opsRetryExecution{status: opsRetryStatusFailed, errorMessage: platformErr.Error()}
 	}
 
 	c, w := newOpsRetryContext(ctx, errorLog)

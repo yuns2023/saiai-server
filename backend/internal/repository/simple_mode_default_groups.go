@@ -14,10 +14,11 @@ func ensureSimpleModeDefaultGroups(ctx context.Context, client *dbent.Client) er
 		return fmt.Errorf("nil ent client")
 	}
 
+	// Only supported platforms get a default group; existing <platform>-default
+	// groups of retired platforms are left untouched.
 	requiredByPlatform := map[string]int{
 		service.PlatformAnthropic: 1,
 		service.PlatformOpenAI:    1,
-		service.PlatformGemini:    1,
 	}
 
 	for platform := range requiredByPlatform {

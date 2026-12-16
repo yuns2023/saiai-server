@@ -1414,13 +1414,8 @@ func (s *SettingService) GetFallbackModel(ctx context.Context, platform string) 
 	case PlatformOpenAI:
 		key = SettingKeyFallbackModelOpenAI
 		defaultModel = "gpt-4o"
-	case PlatformGemini:
-		key = SettingKeyFallbackModelGemini
-		defaultModel = "gemini-2.5-pro"
-	case PlatformAntigravity:
-		key = SettingKeyFallbackModelAntigravity
-		defaultModel = "gemini-2.5-pro"
 	default:
+		// Retired and unknown platforms have no fallback model.
 		return ""
 	}
 

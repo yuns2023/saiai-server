@@ -166,7 +166,7 @@ func (s *TokenRefreshService) processRefresh() {
 
 	for i := range accounts {
 		account := &accounts[i]
-		if IsRetiredPlatform(account.Platform) {
+		if !IsSupportedPlatform(account.Platform) {
 			skipped++
 			continue
 		}

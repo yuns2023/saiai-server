@@ -30,6 +30,9 @@ func (s *OpsService) CreateAlertRule(ctx context.Context, rule *OpsAlertRule) (*
 	if rule == nil {
 		return nil, infraerrors.BadRequest("INVALID_RULE", "invalid rule")
 	}
+	if err := validateOpsAlertRulePlatformForWrite(rule.Filters, nil); err != nil {
+		return nil, err
+	}
 
 	created, err := s.opsRepo.CreateAlertRule(ctx, rule)
 	if err != nil {
@@ -47,6 +50,9 @@ func (s *OpsService) UpdateAlertRule(ctx context.Context, rule *OpsAlertRule) (*
 	}
 	if rule == nil || rule.ID <= 0 {
 		return nil, infraerrors.BadRequest("INVALID_RULE", "invalid rule")
+	}
+	if err := s.validateOpsAlertRuleUpdatePlatform(ctx, rule); err != nil {
+		return nil, err
 	}
 
 	updated, err := s.opsRepo.UpdateAlertRule(ctx, rule)
@@ -229,4 +235,58 @@ func (s *OpsService) UpdateAlertEventEmailSent(ctx context.Context, eventID int6
 		return infraerrors.BadRequest("INVALID_EVENT_ID", "invalid event id")
 	}
 	return s.opsRepo.UpdateAlertEventEmailSent(ctx, eventID, emailSent)
+}
+
+// validateOpsAlertRuleUpdatePlatform compares the new filters.platform with
+// the stored rule (see validateOpsAlertRulePlatformForWrite).
+func (s *OpsService) validateOpsAlertRuleUpdatePlatform(ctx context.Context, rule *OpsAlertRule) error {
+	newPlatform, _, _ := parseOpsAlertRuleScope(rule.Filters)
+	if newPlatform != "" && IsSupportedPlatform(strings.ToLower(newPlatform)) {
+		return nil // common case: no need to read the stored rule
+	}
+	rules, err := s.opsRepo.ListAlertRules(ctx)
+	if err != nil {
+		return err
+	}
+	for _, stored := range rules {
+		if stored != nil && stored.ID == rule.ID {
+			return validateOpsAlertRulePlatformForWrite(rule.Filters, stored.Filters)
+		}
+	}
+	return validateOpsAlertRulePlatformForWrite(rule.Filters, nil)
+}
+
+// validateOpsAlertRulePlatformForWrite: filters.platform may only name a
+// supported platform (or be empty = all platforms). A stored rule scoped to a
+// retired platform may be saved back with the same platform (it stays inert:
+// the evaluator skips it), but not cleared to "" - that would turn a rule for
+// a retired platform into one for every platform. storedFilters is nil on
+// create.
+func validateOpsAlertRulePlatformForWrite(filters, storedFilters map[string]any) error {
+	newPlatform, _, _ := parseOpsAlertRuleScope(filters)
+	storedPlatform, _, _ := parseOpsAlertRuleScope(storedFilters)
+	storedRetired := storedPlatform != "" && !IsSupportedPlatform(strings.ToLower(storedPlatform))
+	switch {
+	case newPlatform == "":
+		if storedRetired {
+			return infraerrors.BadRequest("OPS_ALERT_RULE_PLATFORM_RETIRED",
+				"this alert rule is scoped to a retired platform; clearing the platform would make it apply to every platform - choose anthropic/openai or delete the rule")
+		}
+		return nil
+	case IsSupportedPlatform(strings.ToLower(newPlatform)):
+		return nil
+	case storedRetired && newPlatform == storedPlatform:
+		return nil
+	default:
+		return infraerrors.BadRequest("OPS_ALERT_RULE_PLATFORM_UNSUPPORTED",
+			"unsupported alert platform \""+newPlatform+"\": only anthropic and openai can be used")
+	}
+}
+
+// opsAlertRuleScopedToRetiredPlatform reports a rule whose filters.platform
+// names a platform outside the whitelist. The evaluator treats it as disabled
+// (never "all platforms").
+func opsAlertRuleScopedToRetiredPlatform(filters map[string]any) bool {
+	platform, _, _ := parseOpsAlertRuleScope(filters)
+	return platform != "" && !IsSupportedPlatform(strings.ToLower(platform))
 }

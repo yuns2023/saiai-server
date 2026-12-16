@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
 )
@@ -290,7 +289,7 @@ func (m *mockGatewayCacheForGemini) DeleteSessionAccountID(ctx context.Context, 
 }
 
 // TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_GeminiPlatform 测试 Gemini 单平台选择
-func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_GeminiPlatform(t *testing.T) {
+func TestGeminiMessagesCompatService_RetiredPlatformNeverSelected(t *testing.T) {
 	ctx := context.Background()
 
 	repo := &mockAccountRepoForGemini{
@@ -314,114 +313,11 @@ func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_GeminiP
 		cache:       cache,
 	}
 
-	// 无分组时使用 gemini 平台
+	// Gemini is retired: its accounts are never schedulable, so the Gemini
+	// compat path finds nothing (and never falls back to another platform).
 	acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "", "gemini-2.5-flash", nil)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, int64(1), acc.ID, "应选择优先级最高的 gemini 账户")
-	require.Equal(t, PlatformGemini, acc.Platform, "无分组时应只返回 gemini 平台账户")
-}
-
-func TestGeminiMessagesCompatService_GroupResolution_ReusesContextGroup(t *testing.T) {
-	ctx := context.Background()
-	groupID := int64(7)
-	group := &Group{
-		ID:       groupID,
-		Platform: PlatformGemini,
-		Status:   StatusActive,
-		Hydrated: true,
-	}
-	ctx = context.WithValue(ctx, ctxkey.Group, group)
-
-	repo := &mockAccountRepoForGemini{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForGemini{}
-	groupRepo := &mockGroupRepoForGemini{groups: map[int64]*Group{}}
-
-	svc := &GeminiMessagesCompatService{
-		accountRepo: repo,
-		groupRepo:   groupRepo,
-		cache:       cache,
-	}
-
-	acc, err := svc.SelectAccountForModelWithExclusions(ctx, &groupID, "", "gemini-2.5-flash", nil)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, 0, groupRepo.getByIDCalls)
-	require.Equal(t, 0, groupRepo.getByIDLiteCalls)
-}
-
-func TestGeminiMessagesCompatService_GroupResolution_UsesLiteFetch(t *testing.T) {
-	ctx := context.Background()
-	groupID := int64(7)
-
-	repo := &mockAccountRepoForGemini{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForGemini{}
-	groupRepo := &mockGroupRepoForGemini{
-		groups: map[int64]*Group{
-			groupID: {ID: groupID, Platform: PlatformGemini},
-		},
-	}
-
-	svc := &GeminiMessagesCompatService{
-		accountRepo: repo,
-		groupRepo:   groupRepo,
-		cache:       cache,
-	}
-
-	acc, err := svc.SelectAccountForModelWithExclusions(ctx, &groupID, "", "gemini-2.5-flash", nil)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, 0, groupRepo.getByIDCalls)
-	require.Equal(t, 1, groupRepo.getByIDLiteCalls)
-}
-
-// TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_AntigravityGroup 测试 antigravity 分组
-func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_OAuthPreferred(t *testing.T) {
-	ctx := context.Background()
-
-	repo := &mockAccountRepoForGemini{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Type: AccountTypeAPIKey, Priority: 1, Status: StatusActive, Schedulable: true, LastUsedAt: nil},
-			{ID: 2, Platform: PlatformGemini, Type: AccountTypeOAuth, Priority: 1, Status: StatusActive, Schedulable: true, LastUsedAt: nil},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForGemini{}
-	groupRepo := &mockGroupRepoForGemini{groups: map[int64]*Group{}}
-
-	svc := &GeminiMessagesCompatService{
-		accountRepo: repo,
-		groupRepo:   groupRepo,
-		cache:       cache,
-	}
-
-	acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "", "gemini-2.5-flash", nil)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, int64(2), acc.ID, "同优先级且都未使用时，应优先选择 OAuth 账户")
-	require.Equal(t, AccountTypeOAuth, acc.Type)
+	require.Error(t, err)
+	require.Nil(t, acc)
 }
 
 // TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_NoAvailableAccounts 测试无可用账户
@@ -446,134 +342,6 @@ func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_NoAvail
 	require.Error(t, err)
 	require.Nil(t, acc)
 	require.Contains(t, err.Error(), "no available")
-}
-
-// TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_StickySession 测试粘性会话
-func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_StickySession(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("粘性会话命中-同平台", func(t *testing.T) {
-		repo := &mockAccountRepoForGemini{
-			accounts: []Account{
-				{ID: 1, Platform: PlatformGemini, Priority: 2, Status: StatusActive, Schedulable: true},
-				{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true},
-			},
-			accountsByID: map[int64]*Account{},
-		}
-		for i := range repo.accounts {
-			repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-		}
-
-		// 注意：缓存键使用 "gemini:" 前缀
-		cache := &mockGatewayCacheForGemini{
-			sessionBindings: map[string]int64{"gemini:session-123": 1},
-		}
-		groupRepo := &mockGroupRepoForGemini{groups: map[int64]*Group{}}
-
-		svc := &GeminiMessagesCompatService{
-			accountRepo: repo,
-			groupRepo:   groupRepo,
-			cache:       cache,
-		}
-
-		acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "session-123", "gemini-2.5-flash", nil)
-		require.NoError(t, err)
-		require.NotNil(t, acc)
-		require.Equal(t, int64(1), acc.ID, "应返回粘性会话绑定的账户")
-	})
-
-	t.Run("粘性会话平台不匹配-降级选择", func(t *testing.T) {
-		repo := &mockAccountRepoForGemini{
-			accounts: []Account{
-				{ID: 1, Platform: PlatformAntigravity, Priority: 2, Status: StatusActive, Schedulable: true}, // 粘性会话绑定
-				{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true},
-			},
-			accountsByID: map[int64]*Account{},
-		}
-		for i := range repo.accounts {
-			repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-		}
-
-		cache := &mockGatewayCacheForGemini{
-			sessionBindings: map[string]int64{"gemini:session-123": 1}, // 绑定 antigravity 账户
-		}
-		groupRepo := &mockGroupRepoForGemini{groups: map[int64]*Group{}}
-
-		svc := &GeminiMessagesCompatService{
-			accountRepo: repo,
-			groupRepo:   groupRepo,
-			cache:       cache,
-		}
-
-		// 无分组时使用 gemini 平台，粘性会话绑定的 antigravity 账户平台不匹配
-		acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "session-123", "gemini-2.5-flash", nil)
-		require.NoError(t, err)
-		require.NotNil(t, acc)
-		require.Equal(t, int64(2), acc.ID, "粘性会话账户平台不匹配，应降级选择 gemini 账户")
-		require.Equal(t, PlatformGemini, acc.Platform)
-	})
-
-	t.Run("粘性会话不命中无前缀缓存键", func(t *testing.T) {
-		repo := &mockAccountRepoForGemini{
-			accounts: []Account{
-				{ID: 1, Platform: PlatformGemini, Priority: 2, Status: StatusActive, Schedulable: true},
-				{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true},
-			},
-			accountsByID: map[int64]*Account{},
-		}
-		for i := range repo.accounts {
-			repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-		}
-
-		// 缓存键没有 "gemini:" 前缀，不应命中
-		cache := &mockGatewayCacheForGemini{
-			sessionBindings: map[string]int64{"session-123": 1},
-		}
-		groupRepo := &mockGroupRepoForGemini{groups: map[int64]*Group{}}
-
-		svc := &GeminiMessagesCompatService{
-			accountRepo: repo,
-			groupRepo:   groupRepo,
-			cache:       cache,
-		}
-
-		acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "session-123", "gemini-2.5-flash", nil)
-		require.NoError(t, err)
-		require.NotNil(t, acc)
-		// 粘性会话未命中，按优先级选择
-		require.Equal(t, int64(2), acc.ID, "粘性会话未命中，应按优先级选择")
-	})
-
-	t.Run("粘性会话不可调度-清理并回退选择", func(t *testing.T) {
-		repo := &mockAccountRepoForGemini{
-			accounts: []Account{
-				{ID: 1, Platform: PlatformGemini, Priority: 2, Status: StatusDisabled, Schedulable: true},
-				{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true},
-			},
-			accountsByID: map[int64]*Account{},
-		}
-		for i := range repo.accounts {
-			repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-		}
-
-		cache := &mockGatewayCacheForGemini{
-			sessionBindings: map[string]int64{"gemini:session-123": 1},
-		}
-		groupRepo := &mockGroupRepoForGemini{groups: map[int64]*Group{}}
-
-		svc := &GeminiMessagesCompatService{
-			accountRepo: repo,
-			groupRepo:   groupRepo,
-			cache:       cache,
-		}
-
-		acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "session-123", "gemini-2.5-flash", nil)
-		require.NoError(t, err)
-		require.NotNil(t, acc)
-		require.Equal(t, int64(2), acc.ID)
-		require.Equal(t, 1, cache.deletedSessions["gemini:session-123"])
-		require.Equal(t, int64(2), cache.sessionBindings["gemini:session-123"])
-	})
 }
 
 func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_NoModelSupport(t *testing.T) {
@@ -611,63 +379,6 @@ func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_NoModel
 	require.Contains(t, err.Error(), "supporting model")
 }
 
-func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_SkipDisabledMixedScheduling(t *testing.T) {
-	ctx := context.Background()
-	repo := &mockAccountRepoForGemini{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformAntigravity, Priority: 1, Status: StatusActive, Schedulable: true},
-			{ID: 2, Platform: PlatformGemini, Priority: 2, Status: StatusActive, Schedulable: true},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForGemini{}
-	groupRepo := &mockGroupRepoForGemini{groups: map[int64]*Group{}}
-
-	svc := &GeminiMessagesCompatService{
-		accountRepo: repo,
-		groupRepo:   groupRepo,
-		cache:       cache,
-	}
-
-	acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "", "gemini-2.5-flash", nil)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, int64(2), acc.ID)
-}
-
-func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_ExcludedAccount(t *testing.T) {
-	ctx := context.Background()
-	repo := &mockAccountRepoForGemini{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true},
-			{ID: 2, Platform: PlatformGemini, Priority: 2, Status: StatusActive, Schedulable: true},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForGemini{}
-	groupRepo := &mockGroupRepoForGemini{groups: map[int64]*Group{}}
-
-	svc := &GeminiMessagesCompatService{
-		accountRepo: repo,
-		groupRepo:   groupRepo,
-		cache:       cache,
-	}
-
-	excluded := map[int64]struct{}{1: {}}
-	acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "", "gemini-2.5-flash", excluded)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, int64(2), acc.ID)
-}
-
 func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_ListError(t *testing.T) {
 	ctx := context.Background()
 	repo := &mockAccountRepoForGemini{
@@ -689,64 +400,6 @@ func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_ListErr
 	require.Error(t, err)
 	require.Nil(t, acc)
 	require.Contains(t, err.Error(), "query accounts failed")
-}
-
-func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_PreferOAuth(t *testing.T) {
-	ctx := context.Background()
-	repo := &mockAccountRepoForGemini{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeAPIKey},
-			{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, Type: AccountTypeOAuth},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForGemini{}
-	groupRepo := &mockGroupRepoForGemini{groups: map[int64]*Group{}}
-
-	svc := &GeminiMessagesCompatService{
-		accountRepo: repo,
-		groupRepo:   groupRepo,
-		cache:       cache,
-	}
-
-	acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "", "gemini-2.5-pro", nil)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, int64(2), acc.ID)
-}
-
-func TestGeminiMessagesCompatService_SelectAccountForModelWithExclusions_PreferLeastRecentlyUsed(t *testing.T) {
-	ctx := context.Background()
-	oldTime := time.Now().Add(-2 * time.Hour)
-	newTime := time.Now().Add(-1 * time.Hour)
-	repo := &mockAccountRepoForGemini{
-		accounts: []Account{
-			{ID: 1, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, LastUsedAt: &newTime},
-			{ID: 2, Platform: PlatformGemini, Priority: 1, Status: StatusActive, Schedulable: true, LastUsedAt: &oldTime},
-		},
-		accountsByID: map[int64]*Account{},
-	}
-	for i := range repo.accounts {
-		repo.accountsByID[repo.accounts[i].ID] = &repo.accounts[i]
-	}
-
-	cache := &mockGatewayCacheForGemini{}
-	groupRepo := &mockGroupRepoForGemini{groups: map[int64]*Group{}}
-
-	svc := &GeminiMessagesCompatService{
-		accountRepo: repo,
-		groupRepo:   groupRepo,
-		cache:       cache,
-	}
-
-	acc, err := svc.SelectAccountForModelWithExclusions(ctx, nil, "", "gemini-2.5-pro", nil)
-	require.NoError(t, err)
-	require.NotNil(t, acc)
-	require.Equal(t, int64(2), acc.ID)
 }
 
 // TestGeminiPlatformRouting_DocumentRouteDecision 测试平台路由决策逻辑

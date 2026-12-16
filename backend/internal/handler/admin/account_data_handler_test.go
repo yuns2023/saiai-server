@@ -231,3 +231,47 @@ func TestImportDataReusesProxyAndSkipsDefaultGroup(t *testing.T) {
 	require.Len(t, adminSvc.createdAccounts, 1)
 	require.True(t, adminSvc.createdAccounts[0].SkipDefaultGroupBind)
 }
+
+// Import only writes supported platforms; every other row fails with a clear
+// per-account message and never reaches CreateAccount.
+func TestImportDataRejectsUnsupportedPlatforms(t *testing.T) {
+	router, adminSvc := setupAccountDataRouter()
+
+	account := func(name, platform string) map[string]any {
+		return map[string]any{
+			"name": name, "platform": platform, "type": service.AccountTypeAPIKey,
+			"credentials": map[string]any{"api_key": "x"}, "concurrency": 1, "priority": 1,
+		}
+	}
+	payload := map[string]any{
+		"data": map[string]any{
+			"type": dataType, "version": dataVersion, "proxies": []map[string]any{},
+			"accounts": []map[string]any{
+				account("g", service.PlatformGemini),
+				account("s", service.PlatformSora),
+				account("b", "bogus"),
+				account("ok", service.PlatformAnthropic),
+			},
+		},
+		"skip_default_group_bind": true,
+	}
+	body, err := json.Marshal(payload)
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/data", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Data DataImportResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, 1, resp.Data.AccountCreated)
+	require.Equal(t, 3, resp.Data.AccountFailed)
+	for _, e := range resp.Data.Errors {
+		require.Contains(t, e.Message, "not supported")
+	}
+	require.Len(t, adminSvc.createdAccounts, 1)
+	require.Equal(t, service.PlatformAnthropic, adminSvc.createdAccounts[0].Platform)
+}

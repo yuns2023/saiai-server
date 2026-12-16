@@ -513,7 +513,7 @@ func (s *SchedulerSnapshotService) rebuildByAccount(ctx context.Context, account
 	if account == nil {
 		return nil
 	}
-	if IsRetiredPlatform(account.Platform) {
+	if !IsSupportedPlatform(account.Platform) {
 		return nil
 	}
 	groupIDs = s.normalizeGroupIDs(groupIDs)

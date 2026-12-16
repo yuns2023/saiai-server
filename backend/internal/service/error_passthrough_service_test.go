@@ -646,11 +646,11 @@ func TestMatchRule_RealWorldScenario_ContextLimitPassthrough(t *testing.T) {
 		assert.True(t, matched.PassthroughBody)
 	})
 
-	// 测试 Antigravity 平台
-	t.Run("Antigravity 422 with context limit", func(t *testing.T) {
+	// Antigravity is retired: only supported platforms are in the match set.
+	t.Run("Antigravity 422 with context limit no longer matches", func(t *testing.T) {
 		body := []byte(`{"error":"context limit exceeded"}`)
 		matched := svc.MatchRule("antigravity", 422, body)
-		require.NotNil(t, matched)
+		require.Nil(t, matched)
 	})
 
 	// 测试 OpenAI 平台（不在规则的平台列表中）

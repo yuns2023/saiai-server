@@ -1130,8 +1130,8 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if platform == "" {
 		platform = PlatformAnthropic
 	}
-	if IsRetiredPlatform(platform) {
-		return nil, ErrPlatformRetired
+	if platformErr := ValidateSupportedPlatform(platform); platformErr != nil {
+		return nil, platformErr
 	}
 
 	subscriptionType := input.SubscriptionType
@@ -1494,8 +1494,15 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if err != nil {
 		return nil, err
 	}
-	if IsRetiredPlatform(group.Platform) || IsRetiredPlatform(input.Platform) {
-		return nil, ErrPlatformRetired
+	// The stored platform must be supported, and an explicit new platform
+	// too; an empty input.Platform means "unchanged".
+	if platformErr := ValidateSupportedPlatform(group.Platform); platformErr != nil {
+		return nil, platformErr
+	}
+	if input.Platform != "" {
+		if platformErr := ValidateSupportedPlatform(input.Platform); platformErr != nil {
+			return nil, platformErr
+		}
 	}
 	// Free pricing: immutable mode, no demotion / plan removal of an ask
 	// tier, range bounds as sent (checked again on the locked row).
@@ -2148,8 +2155,8 @@ func (s *adminServiceImpl) GetAccountsByIDs(ctx context.Context, ids []int64) ([
 }
 
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
-	if IsRetiredPlatform(input.Platform) {
-		return nil, ErrPlatformRetired
+	if platformErr := ValidateSupportedPlatform(input.Platform); platformErr != nil {
+		return nil, platformErr
 	}
 	if err := NormalizeAccountBlockedModelPatternsExtra(input.Extra); err != nil {
 		return nil, err
@@ -2285,8 +2292,8 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err != nil {
 		return nil, err
 	}
-	if IsRetiredPlatform(account.Platform) {
-		return nil, ErrPlatformRetired
+	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
+		return nil, platformErr
 	}
 	if err := NormalizeAccountBlockedModelPatternsExtra(input.Extra); err != nil {
 		return nil, err
@@ -2457,8 +2464,8 @@ func (s *adminServiceImpl) invalidateAuthCacheForDenyChange(ctx context.Context,
 // row, modifying account in place. It runs inside the row lock: no network or
 // other-table I/O here (quota reset times still read the wall clock).
 func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoolAPIKeys []CarpoolAPIKeyRef, now time.Time) error {
-	if IsRetiredPlatform(account.Platform) {
-		return ErrPlatformRetired
+	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
+		return platformErr
 	}
 	previousCarpool := *account
 	previousCarpool.Extra = cloneExtraMap(account.Extra)
@@ -2645,8 +2652,8 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	accountByID := make(map[int64]*Account, len(accountsForPinnedDefaults))
 	for _, account := range accountsForPinnedDefaults {
 		if account != nil {
-			if IsRetiredPlatform(account.Platform) {
-				return nil, ErrPlatformRetired
+			if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
+				return nil, platformErr
 			}
 			accountByID[account.ID] = account
 		}
@@ -2914,8 +2921,8 @@ func (s *adminServiceImpl) RefreshAccountCredentials(ctx context.Context, id int
 	if err != nil {
 		return nil, err
 	}
-	if IsRetiredPlatform(account.Platform) {
-		return nil, ErrPlatformRetired
+	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
+		return nil, platformErr
 	}
 	// TODO: Implement refresh logic
 	return account, nil
@@ -2937,8 +2944,8 @@ func (s *adminServiceImpl) SetAccountSchedulable(ctx context.Context, id int64, 
 	if err != nil {
 		return nil, err
 	}
-	if IsRetiredPlatform(account.Platform) {
-		return nil, ErrPlatformRetired
+	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
+		return nil, platformErr
 	}
 	if err := s.accountRepo.SetSchedulable(ctx, id, schedulable); err != nil {
 		return nil, err

@@ -7,6 +7,7 @@ import (
 )
 
 var ErrPlatformRetired = domain.ErrPlatformRetired
+var ErrPlatformUnsupported = domain.ErrPlatformUnsupported
 
 // ErrSoraStorageQuotaExceeded is retained for the historical repository
 // contract while Sora storage columns remain in the schema.
@@ -24,6 +25,18 @@ const (
 
 func IsRetiredPlatform(platform string) bool {
 	return domain.IsRetiredPlatform(platform)
+}
+
+// IsSupportedPlatform reports whether platform may be written, scheduled,
+// refreshed or tested (anthropic, openai).
+func IsSupportedPlatform(platform string) bool {
+	return domain.IsSupportedPlatform(platform)
+}
+
+// ValidateSupportedPlatform returns a 400 error for any platform outside the
+// whitelist (see domain.ValidateSupportedPlatform).
+func ValidateSupportedPlatform(platform string) error {
+	return domain.ValidateSupportedPlatform(platform)
 }
 
 // Role constants

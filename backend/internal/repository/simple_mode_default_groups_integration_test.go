@@ -30,7 +30,11 @@ func TestEnsureSimpleModeDefaultGroups_CreatesMissingDefaults(t *testing.T) {
 
 	assertGroupExists(service.PlatformAnthropic + "-default")
 	assertGroupExists(service.PlatformOpenAI + "-default")
-	assertGroupExists(service.PlatformGemini + "-default")
+
+	// Retired platforms no longer get a pre-created default group.
+	exists, err := client.Group.Query().Where(group.NameEQ(service.PlatformGemini+"-default"), group.DeletedAtIsNil()).Exist(seedCtx)
+	require.NoError(t, err)
+	require.False(t, exists, "gemini-default must not be pre-created")
 }
 
 func TestEnsureSimpleModeDefaultGroups_IgnoresSoftDeletedGroups(t *testing.T) {
