@@ -276,22 +276,43 @@ export const useAppStore = defineStore('app', () => {
       }
     }
 
-    // Prevent duplicate requests
-    if (publicSettingsLoading.value) {
-      return null
+    // A request is already running. A plain call does not duplicate it; a forced one (e.g. after a settings
+    // save) must see the newer values, so it waits for that request and then fetches once more (queued forced
+    // calls share that one extra request).
+    if (publicSettingsInFlight) {
+      if (!force) return null
+      if (!publicSettingsQueuedForce) {
+        publicSettingsQueuedForce = publicSettingsInFlight.then(() => {
+          publicSettingsQueuedForce = null
+          return startPublicSettingsFetch()
+        })
+      }
+      return publicSettingsQueuedForce
     }
+    return startPublicSettingsFetch()
+  }
 
-    publicSettingsLoading.value = true
-    try {
-      const data = await fetchPublicSettingsAPI()
-      applySettings(data)
-      return data
-    } catch (error) {
-      console.error('Failed to fetch public settings:', error)
-      return null
-    } finally {
-      publicSettingsLoading.value = false
-    }
+  let publicSettingsInFlight: Promise<PublicSettings | null> | null = null
+  let publicSettingsQueuedForce: Promise<PublicSettings | null> | null = null
+
+  function startPublicSettingsFetch(): Promise<PublicSettings | null> {
+    const request = (async () => {
+      publicSettingsLoading.value = true
+      try {
+        const data = await fetchPublicSettingsAPI()
+        applySettings(data)
+        return data
+      } catch (error) {
+        console.error('Failed to fetch public settings:', error)
+        return null
+      } finally {
+        publicSettingsLoading.value = false
+      }
+    })().finally(() => {
+      if (publicSettingsInFlight === request) publicSettingsInFlight = null
+    })
+    publicSettingsInFlight = request
+    return request
   }
 
   /**

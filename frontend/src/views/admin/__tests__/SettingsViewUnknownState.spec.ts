@@ -243,8 +243,16 @@ describe('settings save: an unknown outcome blocks further full saves', () => {
       await click(w, 'settings-reload-after-unknown')
       expect(settingsApi.getSettings).toHaveBeenCalledTimes(1)
 
+      // Only the confirmed reload is offered (not the plain one under the form).
+      expect(has(w, 'settings-load-failed')).toBe(false)
+
       settingsApi.getSettings.mockResolvedValueOnce(stored({ site_name: 'Edited site' }))
+      app.fetchPublicSettings.mockClear()
+      adminStore.fetch.mockClear()
       await click(w, 'settings-reload-after-unknown')
+      // The stored values are known again: derived caches are refreshed once more.
+      expect(app.fetchPublicSettings).toHaveBeenCalledWith(true)
+      expect(adminStore.fetch).toHaveBeenCalledWith(true)
       expect(settingsApi.getSettings).toHaveBeenCalledTimes(2)
       expect(has(w, 'settings-save-unknown')).toBe(false)
       expect(saveButton(w).disabled).toBe(false)
@@ -276,6 +284,47 @@ describe('settings: an absent key is unknown, never a default', () => {
     expect(banner.text()).not.toContain('registration_email_suffix_whitelist')
   })
 
+  it('a GET with null array fields does not break the page: values kept, keys listed, reload works', async () => {
+    settingsApi.getSettings.mockResolvedValueOnce(
+      stored({ api_endpoints: null, default_subscriptions: null, custom_menu_items: null, pricing_model_aliases: null })
+    )
+    const w = await mountView()
+    const banner = w.find('[data-testid=settings-missing-fields]')
+    expect(banner.exists()).toBe(true)
+    for (const key of ['api_endpoints', 'default_subscriptions', 'custom_menu_items']) expect(banner.text()).toContain(key)
+    // Display-only object: kept silently, never listed.
+    expect(banner.text()).not.toContain('pricing_model_aliases')
+    expect(saveButton(w).disabled).toBe(true)
+
+    settingsApi.getSettings.mockResolvedValueOnce(stored())
+    await banner.find('button').trigger('click')
+    await flushPromises()
+    expect(has(w, 'settings-missing-fields')).toBe(false)
+    expect(saveButton(w).disabled).toBe(false)
+  })
+
+  it('a PUT answer with null array fields keeps the form usable and blocks the next save', async () => {
+    const w = await mountView()
+    settingsApi.updateSettings.mockImplementationOnce(async (payload) => ({
+      ...stored(),
+      ...payload,
+      api_endpoints: null,
+      default_subscriptions: null,
+      custom_menu_items: null
+    }))
+    await submit(w)
+    const banner = w.find('[data-testid=settings-missing-fields]')
+    for (const key of ['api_endpoints', 'default_subscriptions', 'custom_menu_items']) expect(banner.text()).toContain(key)
+    expect(saveButton(w).disabled).toBe(true)
+    await submit(w)
+    expect(settingsApi.updateSettings).toHaveBeenCalledTimes(1)
+    // The reload entry still works.
+    settingsApi.getSettings.mockResolvedValueOnce(stored())
+    await banner.find('button').trigger('click')
+    await flushPromises()
+    expect(saveButton(w).disabled).toBe(false)
+  })
+
   it('a save answer without a required key blocks the next save', async () => {
     const w = await mountView()
     settingsApi.updateSettings.mockImplementationOnce(async (payload) => {
@@ -303,6 +352,10 @@ describe('settings: an absent key is unknown, never a default', () => {
     expect(isDefiniteRejection({ status: 400 })).toBe(true)
     expect(isDefiniteRejection({ status: 409 })).toBe(true)
     expect(isDefiniteRejection({ status: 408 })).toBe(false)
+    expect(isDefiniteRejection({ status: 429 })).toBe(true)
+    expect(isDefiniteRejection({ status: 499 })).toBe(false)
+    // axios cancel: rejected as-is, no status.
+    expect(isDefiniteRejection({ code: 'ERR_CANCELED', name: 'CanceledError', message: 'canceled' })).toBe(false)
     expect(isDefiniteRejection({ status: 0 })).toBe(false)
     expect(isDefiniteRejection({ status: 502 })).toBe(false)
     expect(isDefiniteRejection(new Error('x'))).toBe(false)

@@ -5970,7 +5970,7 @@ export default {
       notLoadedNoSave: 'The settings could not be read; saving is blocked so defaults never overwrite the stored configuration.',
       saveUnknown: 'Save outcome unknown: the request got no definite success or failure (network error, timeout or server error), so some or all changes may already be stored. Saving is blocked until you reload, so an old form never overwrites them.',
       reloadDiscardsEdits: 'Reloading replaces any unsaved edits on this page with the values stored on the server. Continue?',
-      missingFields: 'The server answer lacks these settings, so the page shows defaults instead of the real values. Saving is blocked so defaults are never stored as real configuration: {fields}',
+      missingFields: 'These settings got no valid answer; the values shown may differ from the configuration stored on the server, so saving is blocked: {fields}',
       reload: 'Reload',
       settingsSaved: 'Settings saved successfully',
       smtpConnectionSuccess: 'SMTP connection successful',

@@ -14,6 +14,9 @@ type settingRepository struct {
 	client *ent.Client
 }
 
+// The atomic admin API key create (SettingService.CreateAdminAPIKey) relies on this row-locked update.
+var _ service.SettingValueUpdater = (*settingRepository)(nil)
+
 func NewSettingRepository(client *ent.Client) service.SettingRepository {
 	return &settingRepository{client: client}
 }

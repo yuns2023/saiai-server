@@ -20,6 +20,7 @@ type adminKeyRepo struct {
 	service.SettingRepository
 	values  map[string]string
 	readErr error
+	setErr  error
 }
 
 func (r *adminKeyRepo) GetValue(_ context.Context, key string) (string, error) {
@@ -34,6 +35,9 @@ func (r *adminKeyRepo) GetValue(_ context.Context, key string) (string, error) {
 }
 
 func (r *adminKeyRepo) Set(_ context.Context, key, value string) error {
+	if r.setErr != nil {
+		return r.setErr
+	}
 	r.values[key] = value
 	return nil
 }
@@ -146,4 +150,38 @@ func TestUpdateSettings_ResponseMatchesGet(t *testing.T) {
 		return out
 	}
 	require.ElementsMatch(t, gotKeys(g.Data), gotKeys(p.Data))
+}
+
+// A refused value is a 400 (nothing stored); a failed store is a 5xx (the page must treat the outcome as unknown).
+func TestUpdateOverloadCooldownAndStreamTimeout_ValidationIs400StoreFailureIs500(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		path string
+		ok   map[string]any
+		bad  map[string]any
+	}{
+		{"/overload-cooldown", map[string]any{"enabled": true, "cooldown_minutes": 15}, map[string]any{"enabled": true, "cooldown_minutes": 500}},
+		{"/stream-timeout",
+			map[string]any{"enabled": true, "action": "temp_unsched", "temp_unsched_minutes": 5, "threshold_count": 3, "threshold_window_minutes": 10},
+			map[string]any{"enabled": true, "action": "temp_unsched", "temp_unsched_minutes": 500, "threshold_count": 3, "threshold_window_minutes": 10}},
+	}
+	for _, tc := range cases {
+		repo := &adminKeyRepo{values: map[string]string{}}
+		h := NewSettingHandler(service.NewSettingService(repo, &config.Config{}), nil, nil, nil)
+		router := gin.New()
+		router.PUT("/overload-cooldown", h.UpdateOverloadCooldownSettings)
+		router.PUT("/stream-timeout", h.UpdateStreamTimeoutSettings)
+
+		w := priceHandlerRequest(router, http.MethodPut, tc.path, tc.bad)
+		require.Equal(t, http.StatusBadRequest, w.Code, "%s: %s", tc.path, w.Body.String())
+		require.Empty(t, repo.values)
+
+		w = priceHandlerRequest(router, http.MethodPut, tc.path, tc.ok)
+		require.Equal(t, http.StatusOK, w.Code, "%s: %s", tc.path, w.Body.String())
+
+		repo.setErr = errors.New("db write failed")
+		w = priceHandlerRequest(router, http.MethodPut, tc.path, tc.ok)
+		require.Equal(t, http.StatusInternalServerError, w.Code, "%s: %s", tc.path, w.Body.String())
+		require.NotContains(t, w.Body.String(), "db write failed")
+	}
 }

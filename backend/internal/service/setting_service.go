@@ -1281,11 +1281,6 @@ func (s *SettingService) GetTurnstileSecretKey(ctx context.Context) string {
 // ErrAdminAPIKeyExists: "create" refuses to replace a key that is already stored (only "regenerate" replaces it).
 var ErrAdminAPIKeyExists = infraerrors.Conflict("ADMIN_API_KEY_EXISTS", "an admin API key already exists; regenerate it instead")
 
-// settingValueUpdater is the row-locked read-modify-write the settings repository offers (UpdateSettingValue).
-type settingValueUpdater interface {
-	UpdateSettingValue(ctx context.Context, key string, update func(current string) (string, error)) error
-}
-
 func newAdminAPIKey() (string, error) {
 	// 生成 32 字节随机数 = 64 位十六进制字符
 	bytes := make([]byte, 32)
@@ -1318,7 +1313,7 @@ func (s *SettingService) CreateAdminAPIKey(ctx context.Context) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if updater, ok := s.settingRepo.(settingValueUpdater); ok {
+	if updater, ok := s.settingRepo.(SettingValueUpdater); ok {
 		err := updater.UpdateSettingValue(ctx, SettingKeyAdminAPIKey, func(current string) (string, error) {
 			if current != "" {
 				return "", ErrAdminAPIKeyExists
@@ -1552,7 +1547,8 @@ func (s *SettingService) SetOverloadCooldownSettings(ctx context.Context, settin
 	// 禁用时修正为合法值即可，不拒绝请求
 	if settings.CooldownMinutes < 1 || settings.CooldownMinutes > 120 {
 		if settings.Enabled {
-			return fmt.Errorf("cooldown_minutes must be between 1-120")
+			// A typed 400: nothing was written. Marshal/store failures below stay plain errors (5xx: outcome unknown).
+			return infraerrors.BadRequest("INVALID_OVERLOAD_COOLDOWN", "cooldown_minutes must be between 1-120")
 		}
 		settings.CooldownMinutes = 10 // 禁用状态下归一化为默认值
 	}
@@ -1866,21 +1862,22 @@ func (s *SettingService) SetStreamTimeoutSettings(ctx context.Context, settings 
 	}
 
 	// 验证配置值
+	// Validation failures are typed 400s (nothing written); marshal/store failures below stay plain errors (5xx).
 	if settings.TempUnschedMinutes < 1 || settings.TempUnschedMinutes > 60 {
-		return fmt.Errorf("temp_unsched_minutes must be between 1-60")
+		return infraerrors.BadRequest("INVALID_STREAM_TIMEOUT", "temp_unsched_minutes must be between 1-60")
 	}
 	if settings.ThresholdCount < 1 || settings.ThresholdCount > 10 {
-		return fmt.Errorf("threshold_count must be between 1-10")
+		return infraerrors.BadRequest("INVALID_STREAM_TIMEOUT", "threshold_count must be between 1-10")
 	}
 	if settings.ThresholdWindowMinutes < 1 || settings.ThresholdWindowMinutes > 60 {
-		return fmt.Errorf("threshold_window_minutes must be between 1-60")
+		return infraerrors.BadRequest("INVALID_STREAM_TIMEOUT", "threshold_window_minutes must be between 1-60")
 	}
 
 	switch settings.Action {
 	case StreamTimeoutActionTempUnsched, StreamTimeoutActionError, StreamTimeoutActionNone:
 		// valid
 	default:
-		return fmt.Errorf("invalid action: %s", settings.Action)
+		return infraerrors.BadRequest("INVALID_STREAM_TIMEOUT", fmt.Sprintf("invalid action: %s", settings.Action))
 	}
 
 	data, err := json.Marshal(settings)

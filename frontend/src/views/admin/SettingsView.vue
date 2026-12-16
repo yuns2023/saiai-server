@@ -2021,7 +2021,7 @@
 
         <!-- Save Button -->
         <div v-show="activeTab !== 'backup'" class="flex justify-end">
-          <p v-if="!loading && !settingsLoaded" class="mr-3 flex items-center gap-2 text-sm text-red-600 dark:text-red-400" data-testid="settings-load-failed">
+          <p v-if="!loading && !settingsLoaded && !settingsSaveUnknown" class="mr-3 flex items-center gap-2 text-sm text-red-600 dark:text-red-400" data-testid="settings-load-failed">
             {{ t('admin.settings.notLoadedNoSave') }}
             <button type="button" class="btn btn-secondary btn-sm" @click="loadSettings">{{ t('admin.settings.reload') }}</button>
           </p>
@@ -2076,7 +2076,7 @@ import BackupSettings from '@/views/admin/BackupView.vue'
 import { formatDateTime } from '@/utils/format'
 import { useClipboard } from '@/composables/useClipboard'
 import { isDefiniteRejection } from '@/utils/writeOutcome'
-import { missingFullSaveKeys, missingOverloadCooldownKeys } from './settingsFullSave'
+import { applySettingsAnswer, missingOverloadCooldownKeys } from './settingsFullSave'
 import { useAppStore } from '@/stores'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import {
@@ -2662,20 +2662,17 @@ async function loadSettings() {
   try {
     const settings = await adminAPI.settings.getSettings()
     if (seq !== settingsSeq) return
-    settingsMissingKeys.value = missingFullSaveKeys(settings)
+    // Never copies a value that would break the form (null arrays etc.); those keys are listed and block saving.
+    settingsMissingKeys.value = applySettingsAnswer(form as unknown as Record<string, unknown>, settings)
     settingsSaveUnknown.value = false
-    Object.assign(form, settings)
-    form.backend_mode_enabled = settings.backend_mode_enabled
-    form.default_subscriptions = Array.isArray(settings.default_subscriptions)
-      ? settings.default_subscriptions
-          .filter((item) => item.group_id > 0 && item.validity_days > 0)
-          .map((item) => ({
-            group_id: item.group_id,
-            validity_days: item.validity_days
-          }))
-      : []
+    form.default_subscriptions = form.default_subscriptions
+      .filter((item) => item.group_id > 0 && item.validity_days > 0)
+      .map((item) => ({
+        group_id: item.group_id,
+        validity_days: item.validity_days
+      }))
     registrationEmailSuffixWhitelistTags.value = normalizeRegistrationEmailSuffixDomains(
-      settings.registration_email_suffix_whitelist
+      form.registration_email_suffix_whitelist
     )
     registrationEmailSuffixWhitelistDraft.value = ''
     rememberHostedNumbers()
@@ -2702,9 +2699,12 @@ async function loadSettings() {
 }
 
 /** Reload after an unknown save outcome: the stored values replace the form (unsaved edits are lost). */
-function reloadSettingsDiscardingEdits() {
+async function reloadSettingsDiscardingEdits() {
   if (!confirm(t('admin.settings.reloadDiscardsEdits'))) return
-  void loadSettings()
+  const afterUnknownSave = settingsSaveUnknown.value
+  await loadSettings()
+  // The stored values are known again: derived displays (sidebar/header caches) follow them.
+  if (afterUnknownSave && settingsLoaded.value && !settingsSaveUnknown.value) await refreshDerivedSettings()
 }
 
 /** Sidebar/header and other pages read cached settings: refresh them after any write, whatever its outcome. */
@@ -3006,6 +3006,7 @@ async function saveSettings() {
     try {
       updated = await adminAPI.settings.updateSettings(payload)
     } catch (error: any) {
+      if (seq !== settingsSeq) return
       if (isDefiniteRejection(error)) {
         // Refused: nothing was stored; keep the form and the edits as they are.
         appStore.showError(
@@ -3020,10 +3021,9 @@ async function saveSettings() {
       return
     }
     if (seq !== settingsSeq) return
-    settingsMissingKeys.value = missingFullSaveKeys(updated)
-    Object.assign(form, updated)
+    settingsMissingKeys.value = applySettingsAnswer(form as unknown as Record<string, unknown>, updated)
     registrationEmailSuffixWhitelistTags.value = normalizeRegistrationEmailSuffixDomains(
-      updated.registration_email_suffix_whitelist
+      form.registration_email_suffix_whitelist
     )
     registrationEmailSuffixWhitelistDraft.value = ''
     rememberHostedNumbers()

@@ -112,3 +112,39 @@ export function missingOverloadCooldownKeys(answer: unknown): string[] {
   if (typeof record.cooldown_minutes !== 'number' || !Number.isFinite(record.cooldown_minutes)) out.push('cooldown_minutes')
   return out
 }
+
+/** Answer keys whose null is a legitimate value; anything else null keeps the form value. */
+const NULLABLE_VALUE_KEYS: ReadonlySet<string> = new Set(['invite_reward_since'])
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Copies a GET/PUT settings answer into the form without ever breaking its shape, and returns the required
+ * keys that did not get a usable answer (saving must stay blocked while any is listed).
+ * - a value whose shape does not match the form (null / non-array for an array field, non-object for an
+ *   object field) is not copied: the form keeps its current value and, for a required key, the key is listed;
+ * - null is copied only where null is a real value (invite_reward_since); a null whitelist reads as empty;
+ * - absent required keys are listed (missingFullSaveKeys).
+ */
+export function applySettingsAnswer(form: Record<string, unknown>, answer: unknown): string[] {
+  const problems = new Set(missingFullSaveKeys(answer))
+  if (!answer || typeof answer !== 'object') return [...problems]
+  const required: ReadonlySet<string> = new Set(FULL_SAVE_REQUIRED_KEYS)
+  for (const [key, value] of Object.entries(answer as Record<string, unknown>)) {
+    if (value === undefined) continue
+    const current = form[key]
+    if (key === 'registration_email_suffix_whitelist' && value === null) {
+      form[key] = []
+      continue
+    }
+    let fits: boolean
+    if (Array.isArray(current)) fits = Array.isArray(value)
+    else if (isPlainObject(current)) fits = isPlainObject(value)
+    else fits = value !== null || current === null || NULLABLE_VALUE_KEYS.has(key)
+    if (fits) form[key] = value
+    else if (required.has(key)) problems.add(key)
+  }
+  return FULL_SAVE_REQUIRED_KEYS.filter((k) => problems.has(k))
+}

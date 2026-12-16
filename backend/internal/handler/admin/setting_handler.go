@@ -1469,8 +1469,9 @@ func (h *SettingHandler) UpdateOverloadCooldownSettings(c *gin.Context) {
 		CooldownMinutes: req.CooldownMinutes,
 	}
 
+	// Typed validation errors answer 400; a failed store answers 5xx (the write outcome is unknown).
 	if err := h.settingService.SetOverloadCooldownSettings(c.Request.Context(), settings); err != nil {
-		response.BadRequest(c, err.Error())
+		response.ErrorFrom(c, err)
 		return
 	}
 
@@ -1530,8 +1531,9 @@ func (h *SettingHandler) UpdateStreamTimeoutSettings(c *gin.Context) {
 		ThresholdWindowMinutes: req.ThresholdWindowMinutes,
 	}
 
+	// Typed validation errors answer 400; a failed store answers 5xx (the write outcome is unknown).
 	if err := h.settingService.SetStreamTimeoutSettings(c.Request.Context(), settings); err != nil {
-		response.BadRequest(c, err.Error())
+		response.ErrorFrom(c, err)
 		return
 	}
 

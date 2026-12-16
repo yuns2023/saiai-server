@@ -6134,7 +6134,7 @@ export default {
       notLoadedNoSave: '设置没有读取成功，为避免用默认值覆盖已保存的配置，暂时不能保存。',
       saveUnknown: '保存结果未知：请求没有收到明确的成功或失败（网络中断、超时或服务器错误），服务器可能已经保存了部分或全部修改。为避免用旧表单覆盖，暂时不能再保存，请重新加载。',
       reloadDiscardsEdits: '重新加载会用服务器上的实际配置替换当前页面上未保存的修改，确定继续？',
-      missingFields: '服务器返回的设置缺少以下字段，它们在页面上显示的是默认值而不是真实配置。为避免把默认值保存成真实配置，暂时不能保存：{fields}',
+      missingFields: '以下字段未获得有效应答，当前显示值可能与服务器实际配置不一致，暂时不能保存：{fields}',
       reload: '重新读取',
       settingsSaved: '设置保存成功',
       smtpConnectionSuccess: 'SMTP 连接成功',
