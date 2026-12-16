@@ -30,7 +30,7 @@ function makeAccount(overrides: Partial<Account>): Account {
   return {
     id: 1,
     name: 'account',
-    platform: 'antigravity',
+    platform: 'anthropic',
     type: 'oauth',
     proxy_id: null,
     concurrency: 1,
@@ -331,12 +331,12 @@ describe('AccountUsageCell', () => {
     )
   })
 
-  it('退休的 Antigravity 账号不会触发用量刷新', async () => {
-    mount(AccountUsageCell, {
+  it.each(['antigravity', 'gemini'])('退休平台（%s）账号不会触发用量刷新、也能正常渲染', async (platform) => {
+    const wrapper = mount(AccountUsageCell, {
       props: {
         account: makeAccount({
           id: 1001,
-          platform: 'antigravity',
+          platform,
           type: 'oauth',
           extra: {}
         })
@@ -352,6 +352,7 @@ describe('AccountUsageCell', () => {
     await flushPromises()
 
     expect(getUsage).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('-')
   })
 
   it('OpenAI OAuth 快照已过期时首屏会重新请求 usage', async () => {

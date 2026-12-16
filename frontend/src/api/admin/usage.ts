@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../client'
-import type { AccountPlatform, AdminUsageLog, UsageQueryParams, PaginatedResponse, UsageRequestType } from '@/types'
+import type { PlatformValue, AdminUsageLog, UsageQueryParams, PaginatedResponse, UsageRequestType } from '@/types'
 import type { EndpointStat } from '@/types'
 
 // ==================== Types ====================
@@ -92,7 +92,7 @@ export interface AdminUsageQueryParams extends UsageQueryParams {
   entrypoint_flagged?: boolean
   user_id?: number
   /** Platform of the serving account (accounts.platform); null/undefined = all. */
-  platform?: AccountPlatform | null
+  platform?: PlatformValue | null
   exact_total?: boolean
   account_switch?: boolean
 }
@@ -126,7 +126,7 @@ export async function getStats(params: {
   account_id?: number
   group_id?: number
   /** Platform of the serving account (accounts.platform); null/undefined = all. */
-  platform?: AccountPlatform | null
+  platform?: PlatformValue | null
   model?: string
   session_id?: string
   request_type?: UsageRequestType

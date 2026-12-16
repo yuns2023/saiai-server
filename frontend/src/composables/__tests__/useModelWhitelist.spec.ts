@@ -12,19 +12,15 @@ describe('useModelWhitelist', () => {
     expect(models).toContain('gpt-5.4-2026-03-05')
   })
 
-  it('gemini 模型列表包含原生生图模型', () => {
-    const models = getModelsByPlatform('gemini')
-
-    expect(models).toContain('gemini-2.5-flash-image')
-    expect(models).toContain('gemini-3.1-flash-image')
-    expect(models.indexOf('gemini-3.1-flash-image')).toBeLessThan(models.indexOf('gemini-2.0-flash'))
-    expect(models.indexOf('gemini-2.5-flash-image')).toBeLessThan(models.indexOf('gemini-2.5-flash'))
+  it('退役平台不再有专属模型列表（回落到 Claude 列表）', () => {
+    expect(getModelsByPlatform('gemini')).toEqual(getModelsByPlatform('anthropic'))
+    expect(getModelsByPlatform('anthropic').some((m) => m.startsWith('gemini-'))).toBe(false)
   })
 
   it('whitelist 模式会忽略通配符条目', () => {
-    const mapping = buildModelMappingObject('whitelist', ['claude-*', 'gemini-3.1-flash-image'], [])
+    const mapping = buildModelMappingObject('whitelist', ['claude-*', 'claude-sonnet-4-6'], [])
     expect(mapping).toEqual({
-      'gemini-3.1-flash-image': 'gemini-3.1-flash-image'
+      'claude-sonnet-4-6': 'claude-sonnet-4-6'
     })
   })
 

@@ -417,7 +417,7 @@ export default {
     goToDashboard: 'Go to Dashboard',
     // User-focused value proposition
     heroSubtitle: 'One Key, All AI Models',
-    heroDescription: 'No need to manage multiple subscriptions. Access Claude, GPT, Gemini and more with a single API key',
+    heroDescription: 'No need to manage multiple subscriptions. Access Claude, GPT and more with a single API key',
     tags: {
       subscriptionToApi: 'Subscription to API',
       stickySession: 'Session Persistence',
@@ -500,7 +500,6 @@ export default {
       supported: 'Supported',
       soon: 'Soon',
       claude: 'Claude',
-      gemini: 'Gemini',
       more: 'More'
     },
     // CTA section
@@ -1179,7 +1178,6 @@ export default {
         run: 'Run it in your terminal',
         runHint: 'Paste and run the command below in {terminal}.',
         start: 'Start your client',
-        geminiStart: 'Run gemini in the same terminal where you set the environment variables.'
       },
       description:
         'Install Claude Code first. The command below installs or reuses SAIAI and applies the configuration.',
@@ -1206,6 +1204,7 @@ export default {
         desktopHint: 'The Desktop entry supports Codex features only. Before first use, normally quit any open Codex Desktop instance.'
       },
       noGroupTitle: 'Please assign a group first',
+      retiredPlatform: 'This platform has been retired. No setup instructions are available.',
       noGroupDescription: 'This API key has not been assigned to a group. Please click the group column in the key list to assign one before viewing the configuration.',
       openai: {
         description: 'Install the Codex client you want to use first. The command below installs or reuses SAIAI and applies the configuration.',
@@ -1215,14 +1214,8 @@ export default {
       },
       cliTabs: {
         claudeCode: 'Claude Code',
-        geminiCli: 'Gemini CLI',
         codexCli: 'Codex',
         opencode: 'OpenCode',
-      },
-      gemini: {
-        description: 'Add the following environment variables to your terminal profile or run directly in terminal to configure Gemini CLI access.',
-        modelComment: 'If you have Gemini 3 access, you can use: gemini-3-pro-preview',
-        note: 'These environment variables will be active in the current terminal session. For permanent configuration, add them to ~/.bashrc, ~/.zshrc, or the appropriate configuration file.',
       },
       opencode: {
         title: 'OpenCode Example',
@@ -1250,8 +1243,6 @@ export default {
       description: 'Please select the client type to import to CC-Switch:',
       claudeCode: 'Claude Code',
       claudeCodeDesc: 'Import as Claude Code configuration',
-      geminiCli: 'Gemini CLI',
-      geminiCliDesc: 'Import as Gemini CLI configuration',
     },
     // Quota and expiration
     quotaLimit: 'Total Spending Limit',
@@ -2561,9 +2552,6 @@ export default {
         all: 'All Platforms',
         anthropic: 'Anthropic',
         openai: 'OpenAI',
-        gemini: 'Gemini',
-        antigravity: 'Antigravity',
-        sora: 'Sora'
       },
       deleteConfirm:
         "Are you sure you want to delete '{name}'? All associated API keys will no longer belong to any group.",
@@ -2587,10 +2575,6 @@ export default {
         revenueRate: 'Subscription revenue rate (CNY per $1 quota)',
         revenueRatePlaceholder: 'Not set, e.g. 0.64',
         revenueRateHint: 'Statistics only; never affects charges or limits. "Subscription revenue" in usage, rankings and account stats = subscription quota used × this group\'s current rate, so changing it re-prices past periods. Leave empty for not set; 0 means free.'
-      },
-      imagePricing: {
-        title: 'Image Generation Pricing',
-        description: 'Configure pricing for image generation models. Leave empty to use default prices.'
       },
       claudeCode: {
         title: 'Claude Code Client Restriction',
@@ -2852,12 +2836,6 @@ export default {
         searchAccountPlaceholder: 'Search accounts...',
         accountsHint: 'Select accounts to prioritize for this model pattern'
       },
-      mcpXml: {
-        title: 'MCP XML Protocol Injection',
-        tooltip: 'When enabled, if the request contains MCP tools, an XML format call protocol prompt will be injected into the system prompt. Disable this to avoid interference with certain clients.',
-        enabled: 'Enabled',
-        disabled: 'Disabled'
-      },
       claudeMaxSimulation: {
         title: 'Claude Max Usage Simulation',
         tooltip:
@@ -2866,14 +2844,6 @@ export default {
         disabled: 'Disabled',
         hint: 'Only token categories in usage billing logs are adjusted. No per-request mapping state is persisted.'
       },
-      supportedScopes: {
-        title: 'Supported Model Families',
-        tooltip: 'Select the model families this group supports. Unchecked families will not be routed to this group.',
-        claude: 'Claude',
-        geminiText: 'Gemini Text',
-        geminiImage: 'Gemini Image',
-        hint: 'Select at least one model family'
-      }
     },
 
     // Subscriptions
@@ -3092,6 +3062,7 @@ export default {
       dataImporting: 'Importing...',
       dataImportSelectFile: 'Please select a data file',
       dataImportParseFailed: 'Failed to parse data file',
+      dataImportUnsupportedPlatforms: '{count} account(s) in the file use a retired or unsupported platform (only Anthropic / OpenAI are supported). Nothing was imported:',
       dataImportFailed: 'Data import failed',
       dataImportResult: 'Import Result',
       dataImportResultSummary: 'Proxies created {proxy_created}, reused {proxy_reused}, failed {proxy_failed}; Accounts created {account_created}, failed {account_failed}',
@@ -3159,9 +3130,6 @@ export default {
         anthropic: 'Anthropic',
         claude: 'Claude',
         openai: 'OpenAI',
-        gemini: 'Gemini',
-        antigravity: 'Antigravity',
-        sora: 'Sora'
       },
       types: {
         oauth: 'OAuth',
@@ -3187,9 +3155,6 @@ export default {
         errorSinceUnknown: 'Error time unknown (errored before upgrade)',
         rateLimitedAutoResume: 'Auto resumes in {time}',
         modelRateLimitedUntil: '{model} rate limited until {time}',
-        modelCreditOveragesUntil: '{model} using AI Credits until {time}',
-        creditsExhausted: 'Credits Exhausted',
-        creditsExhaustedUntil: 'AI Credits exhausted, expected recovery at {time}',
         overloadedUntil: 'Overloaded until {time}',
         viewTempUnschedDetails: 'View temp unschedulable details'
       },
@@ -3680,8 +3645,6 @@ export default {
       failedToCreate: 'Failed to create account',
       failedToUpdate: 'Failed to update account',
       pleaseSelectStatus: 'Please select a valid account status',
-      mixedChannelWarningTitle: 'Mixed Channel Warning',
-      mixedChannelWarning: 'Warning: Group "{groupName}" contains both {currentPlatform} and {otherPlatform} accounts. Mixing different channels may cause thinking block signature validation issues, which will fallback to non-thinking mode. Are you sure you want to continue?',
       pleaseEnterAccountName: 'Please enter account name',
       pleaseEnterApiKey: 'Please enter API Key',
       bedrockAccessKeyId: 'AWS Access Key ID',
@@ -3792,197 +3755,11 @@ export default {
           pleaseEnterRefreshToken: 'Please enter Refresh Token',
           pleaseEnterSessionToken: 'Please enter Session Token'
         },
-        // Gemini specific
-	        gemini: {
-	          title: 'Gemini Account Authorization',
-	          followSteps: 'Follow these steps to authorize your Gemini account:',
-	          step1GenerateUrl: 'Generate the authorization URL',
-	          generateAuthUrl: 'Generate Auth URL',
-	          projectIdLabel: 'Project ID (optional)',
-	          projectIdPlaceholder: 'e.g. my-gcp-project or cloud-ai-companion-xxxxx',
-	          projectIdHint:
-	            'Leave empty to auto-detect after code exchange. If auto-detection fails, fill it in and re-generate the auth URL to try again.',
-	          howToGetProjectId: 'How to get',
-	          step2OpenUrl: 'Open the URL in your browser and complete authorization',
-	          openUrlDesc:
-	            'Open the authorization URL in a new tab, log in to your Google account and authorize.',
-	          step3EnterCode: 'Enter Authorization URL or Code',
-	          authCodeDesc:
-	            'After authorization, copy the callback URL (recommended) or just the code and paste it below.',
-	          authCode: 'Callback URL or Code',
-	          authCodePlaceholder:
-	            'Option 1 (recommended): Paste the callback URL\nOption 2: Paste only the code value',
-	          authCodeHint: 'The system will auto-extract code/state from the URL.',
-          redirectUri: 'Redirect URI',
-          redirectUriHint:
-            'This must be configured in your Google OAuth client and must match exactly.',
-          confirmRedirectUri:
-            'I have configured this Redirect URI in the Google OAuth client (must match exactly)',
-	          invalidRedirectUri: 'Redirect URI must be a valid http(s) URL',
-	          redirectUriNotConfirmed: 'Please confirm the Redirect URI is configured correctly',
-	          missingRedirectUri: 'Missing redirect URI',
-	          failedToGenerateUrl: 'Failed to generate Gemini auth URL',
-	          missingExchangeParams: 'Missing auth code, session ID, or state',
-	          failedToExchangeCode: 'Failed to exchange Gemini auth code',
-	          missingProjectId: 'GCP Project ID retrieval failed: Your Google account is not linked to an active GCP project. Please activate GCP and bind a credit card in Google Cloud Console, or manually enter the Project ID during authorization.',
-	          modelPassthrough: 'Gemini Model Passthrough',
-	          modelPassthroughDesc:
-	            'All model requests are forwarded directly to the Gemini API without model restrictions or mappings.',
-	          stateWarningTitle: 'Note',
-	          stateWarningDesc: 'Recommended: paste the full callback URL (includes code & state).',
-	          oauthTypeLabel: 'OAuth Type',
-          needsProjectId: 'Built-in OAuth (Code Assist)',
-          needsProjectIdDesc: 'Requires GCP project and Project ID',
-          noProjectIdNeeded: 'Custom OAuth (AI Studio)',
-          noProjectIdNeededDesc: 'Requires admin-configured OAuth client',
-	          aiStudioNotConfiguredShort: 'Not configured',
-	          aiStudioNotConfiguredTip:
-	            'AI Studio OAuth is not configured: set GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET and add Redirect URI: http://localhost:1455/auth/callback (Consent screen scopes must include https://www.googleapis.com/auth/generative-language.retriever)',
-	          aiStudioNotConfigured:
-	            'AI Studio OAuth is not configured: set GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET and add Redirect URI: http://localhost:1455/auth/callback'
-	        },
-                },      // Gemini specific (platform-wide)
-      gemini: {
-        helpButton: 'Help',
-        helpDialog: {
-          title: 'Gemini Usage Guide',
-          apiKeySection: 'API Key Links'
-        },
-        modelPassthrough: 'Gemini Model Passthrough',
-        modelPassthroughDesc:
-          'All model requests are forwarded directly to the Gemini API without model restrictions or mappings.',
-        baseUrlHint: 'Leave default for official Gemini API',
-        apiKeyHint: 'Your Gemini API Key (starts with AIza)',
-        tier: {
-          label: 'Account Tier',
-          hint: 'Tip: The system will try to auto-detect the tier first; if auto-detection is unavailable or fails, your selected tier is used as a fallback (simulated quota).',
-          aiStudioHint:
-            'AI Studio quotas are per-model (Pro/Flash are limited independently). If billing is enabled, choose Pay-as-you-go.',
-          googleOne: {
-            free: 'Google One Free',
-            pro: 'Google One Pro',
-            ultra: 'Google One Ultra'
-          },
-          gcp: {
-            standard: 'GCP Standard',
-            enterprise: 'GCP Enterprise'
-          },
-          aiStudio: {
-            free: 'Google AI Free',
-            paid: 'Google AI Pay-as-you-go'
-          }
-        },
-        accountType: {
-          oauthTitle: 'OAuth (Gemini)',
-          oauthDesc: 'Authorize with your Google account and choose an OAuth type.',
-          apiKeyTitle: 'API Key (AI Studio)',
-          apiKeyDesc: 'Fastest setup. Use an AIza API key.',
-          apiKeyNote:
-            'Best for light testing. Free tier has strict rate limits and data may be used for training.',
-          apiKeyLink: 'Get API Key',
-          quotaLink: 'Quota guide'
-        },
-        oauthType: {
-          builtInTitle: 'Built-in OAuth (Gemini CLI / Code Assist)',
-          builtInDesc: 'Uses Google built-in client ID. No admin configuration required.',
-          builtInRequirement: 'Requires a GCP project and Project ID.',
-          gcpProjectLink: 'Create project',
-          customTitle: 'Custom OAuth (AI Studio OAuth)',
-          customDesc: 'Uses admin-configured OAuth client for org management.',
-          customRequirement: 'Admin must configure Client ID and add you as a test user.',
-          badges: {
-            recommended: 'Recommended',
-            highConcurrency: 'High concurrency',
-            noAdmin: 'No admin setup',
-            orgManaged: 'Org managed',
-            adminRequired: 'Admin required'
-          }
-        },
-        setupGuide: {
-          title: 'Gemini Setup Checklist',
-          checklistTitle: 'Checklist',
-          checklistItems: {
-            usIp: 'Use a US IP and ensure your account country is set to US.',
-            age: 'Account must be 18+.'
-          },
-          activationTitle: 'One-click Activation',
-          activationItems: {
-            geminiWeb: 'Activate Gemini Web to avoid User not initialized.',
-            gcpProject: 'Activate a GCP project and get the Project ID for Code Assist.'
-          },
-          links: {
-            countryCheck: 'Check country association',
-            geminiWebActivation: 'Activate Gemini Web',
-            gcpProject: 'Open GCP Console'
-          }
-        },
-        quotaPolicy: {
-          title: 'Gemini Quota & Limit Policy (Reference)',
-          note: 'Note: Gemini does not provide an official quota inquiry API. The "Daily Quota" shown here is an estimate simulated by the system based on account tiers for scheduling reference only. Please refer to official Google errors for actual limits.',
-          columns: {
-            channel: 'Auth Channel',
-            account: 'Account Status',
-            limits: 'Limit Policy',
-            docs: 'Official Docs'
-          },
-          docs: {
-            codeAssist: 'Code Assist Quotas',
-            aiStudio: 'AI Studio Pricing',
-            vertex: 'Vertex AI Quotas'
-          },
-          simulatedNote: 'Simulated quota, for reference only',
-          rows: {
-            googleOne: {
-              channel: 'Google One OAuth (Individuals / Code Assist for Individuals)',
-              limitsFree: 'Shared pool: 1000 RPD / 60 RPM',
-              limitsPro: 'Shared pool: 1500 RPD / 120 RPM',
-              limitsUltra: 'Shared pool: 2000 RPD / 120 RPM'
-            },
-            gcp: {
-              channel: 'GCP Code Assist OAuth (Enterprise)',
-              limitsStandard: 'Shared pool: 1500 RPD / 120 RPM',
-              limitsEnterprise: 'Shared pool: 2000 RPD / 120 RPM'
-            },
-            cli: {
-              channel: 'Gemini CLI (Official Google Login / Code Assist)',
-              free: 'Free Google Account',
-              premium: 'Google One AI Premium',
-              limitsFree: 'RPD ~1000; RPM ~60 (soft)',
-              limitsPremium: 'RPD ~1500+; RPM ~60+ (priority queue)'
-            },
-            gcloud: {
-              channel: 'GCP Code Assist (gcloud auth)',
-              account: 'No Code Assist subscription',
-              limits: 'RPD ~1000; RPM ~60 (preview)'
-            },
-            aiStudio: {
-              channel: 'AI Studio API Key / OAuth',
-              free: 'No billing (free tier)',
-              paid: 'Billing enabled (pay-as-you-go)',
-              limitsFree: 'RPD 50; RPM 2 (Pro) / 15 (Flash)',
-              limitsPaid: 'RPD unlimited; RPM 1000 (Pro) / 2000 (Flash) (per model)'
-            },
-            customOAuth: {
-              channel: 'Custom OAuth Client (GCP)',
-              free: 'Project not billed',
-              paid: 'Project billed',
-              limitsFree: 'RPD 50; RPM 2 (project quota)',
-              limitsPaid: 'RPD unlimited; RPM 1000+ (project quota)'
-            }
-          }
-        },
-        rateLimit: {
-          ok: 'Not rate limited',
-          unlimited: 'Unlimited',
-          limited: 'Rate limited {time}',
-          now: 'now'
-        }
       },
       // Re-Auth Modal
       reAuthorizeAccount: 'Re-Authorize Account',
       claudeCodeAccount: 'Claude Code Account',
       openaiAccount: 'OpenAI Account',
-      geminiAccount: 'Gemini Account',
       inputMethod: 'Input Method',
       reAuthorizedSuccess: 'Account re-authorized successfully',
       // Test Modal
@@ -3995,7 +3772,6 @@ export default {
       connectedToApi: 'Connected to API',
       usingModel: 'Using model: {model}',
       sendingTestMessage: 'Sending test message: "hi"',
-      sendingGeminiImageRequest: 'Sending Gemini image generation test request...',
       response: 'Response:',
       startTest: 'Start Test',
       testing: 'Testing...',
@@ -4007,13 +3783,6 @@ export default {
       selectTestModel: 'Select Test Model',
       testModel: 'Test model',
       testPrompt: 'Prompt: "hi"',
-      geminiImagePromptLabel: 'Image prompt',
-      geminiImagePromptPlaceholder: 'Example: Generate an orange cat astronaut sticker in pixel-art style on a solid background.',
-      geminiImagePromptDefault: 'Generate a cute orange cat astronaut sticker on a clean pastel background.',
-      geminiImageTestHint: 'When a Gemini image model is selected, this test sends a real image-generation request and previews the returned image below.',
-      geminiImageTestMode: 'Mode: Gemini image generation test',
-      geminiImagePreview: 'Generated images:',
-      geminiImageReceived: 'Received test image #{count}',
       // Stats Modal
       viewStats: 'View Stats',
       usageStatistics: 'Usage Statistics',
@@ -4054,11 +3823,6 @@ export default {
       usageWindow: {
         statsTitle: '5-Hour Window Usage Statistics',
         statsTitleDaily: 'Daily Usage Statistics',
-        geminiProDaily: 'Pro',
-        geminiFlashDaily: 'Flash',
-        gemini3Pro: 'G3P',
-        gemini3Flash: 'G3F',
-        gemini3Image: 'G31FI',
         claude: 'Claude',
         fableWeekly: 'Fable 7-Day Dedicated Limit',
         passiveSampled: 'Passive',
@@ -4076,16 +3840,6 @@ export default {
         restartedHint: 'Statistics start at {time} ({source}): the upstream reset the usage mid-window; earlier usage is excluded from standard price, A/U and the estimate',
         restartSourceAuto: 'usage drop detected',
         restartSourceManual: 'manual'
-      },
-      tier: {
-        free: 'Free',
-        pro: 'Pro',
-        ultra: 'Ultra',
-        aiPremium: 'AI Premium',
-        standard: 'Standard',
-        basic: 'Basic',
-        personal: 'Personal',
-        unlimited: 'Unlimited'
       },
       forbidden: 'Forbidden',
       forbiddenValidation: 'Verification Required',
@@ -4157,6 +3911,7 @@ export default {
       dataImporting: 'Importing...',
       dataImportSelectFile: 'Please select a data file',
       dataImportParseFailed: 'Failed to parse data',
+      dataImportUnsupportedPlatforms: '{count} account(s) in the file use a retired or unsupported platform (only Anthropic / OpenAI are supported). Nothing was imported:',
       dataImportFailed: 'Failed to import data',
       dataImportResult: 'Import Result',
       dataImportResultSummary: 'Created {proxy_created}, reused {proxy_reused}, failed {proxy_failed}',
@@ -5505,6 +5260,7 @@ export default {
         group: 'Group',
         selectGroup: 'Select a group',
         selectPlatform: 'Select a platform',
+        retainedPlatform: '{platform} (retired, kept as is)',
         keyReasonScopeHint: 'The group is unknown before the Key is verified. Filter by platform or across the whole site instead.',
         groupScope: 'Group #{id}',
         platform: 'Platform',
@@ -6226,6 +5982,8 @@ export default {
       createRule: 'Create Rule',
       editRule: 'Edit Rule',
       deleteRule: 'Delete Rule',
+      allPlatformsConfirmTitle: 'Applies to all platforms',
+      allPlatformsConfirmMessage: 'Rule "{name}" was limited to specific platforms. No platform is selected now, so after saving it will apply to all platforms. Save anyway?',
       noRules: 'No rules configured',
       createFirstRule: 'Create your first error passthrough rule',
       allPlatforms: 'All Platforms',
@@ -6272,6 +6030,9 @@ export default {
         matchMode: 'Match Mode',
         platforms: 'Platforms',
         platformsHint: 'Leave empty to apply to all platforms',
+        retiredPlatforms: 'Retired platforms (read-only, kept as-is on save)',
+        retiredPlatformsHint: 'After removing them, a rule with no platform checked applies to all platforms.',
+        removeRetiredPlatform: 'Remove this platform',
         responseBehavior: 'Response Behavior',
         passthroughCode: 'Passthrough upstream status code',
         responseCode: 'Custom status code',
@@ -6426,7 +6187,7 @@ export default {
       },
       groupPlatform: {
         title: '🤖 2. Select Platform',
-        description: '<div style="line-height: 1.7;"><p style="margin-bottom: 12px;">Choose the AI platform this group supports.</p><div style="padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px; margin-bottom: 12px;"><b>📌 Platform Guide:</b><ul style="margin: 8px 0 0 16px;"><li><b>Anthropic</b> - Claude models</li><li><b>OpenAI</b> - GPT models</li><li><b>Google</b> - Gemini models</li></ul></div><p style="font-size: 13px; color: #6b7280;">One group can only have one platform</p></div>',
+        description: '<div style="line-height: 1.7;"><p style="margin-bottom: 12px;">Choose the AI platform this group supports.</p><div style="padding: 8px 12px; background: #eff6ff; border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 13px; margin-bottom: 12px;"><b>📌 Platform Guide:</b><ul style="margin: 8px 0 0 16px;"><li><b>Anthropic</b> - Claude models</li><li><b>OpenAI</b> - GPT models</li></ul></div><p style="font-size: 13px; color: #6b7280;">One group can only have one platform</p></div>',
         nextBtn: 'Next'
       },
       groupMultiplier: {

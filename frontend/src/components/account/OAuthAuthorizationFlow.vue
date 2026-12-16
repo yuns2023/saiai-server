@@ -423,31 +423,6 @@
                 <p class="mb-2 font-medium text-blue-900 dark:text-blue-200">
                   {{ oauthStep1GenerateUrl }}
                 </p>
-                <div v-if="showProjectId && platform === 'gemini'" class="mb-3">
-                  <label class="input-label flex items-center gap-2">
-                    {{ t('admin.accounts.oauth.gemini.projectIdLabel') }}
-                    <a
-                      href="https://console.cloud.google.com/"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="inline-flex items-center gap-1 text-xs font-normal text-blue-500 hover:text-blue-600 dark:text-blue-400"
-                    >
-                      <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9 5.25h.008v.008H12v-.008z" />
-                      </svg>
-                      {{ t('admin.accounts.oauth.gemini.howToGetProjectId') }}
-                    </a>
-                  </label>
-                  <input
-                    v-model="projectId"
-                    type="text"
-                    class="input w-full font-mono text-sm"
-                    :placeholder="t('admin.accounts.oauth.gemini.projectIdPlaceholder')"
-                  />
-                  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    {{ t('admin.accounts.oauth.gemini.projectIdHint') }}
-                  </p>
-                </div>
                 <button
                   v-if="!authUrl"
                   type="button"
@@ -602,25 +577,6 @@
                     <Icon name="infoCircle" size="xs" class="mr-1 inline" />
                     {{ oauthAuthCodeHint }}
                   </p>
-
-                  <!-- Gemini-specific state parameter warning -->
-                  <div
-                    v-if="platform === 'gemini'"
-                    class="mt-3 rounded-lg border-2 border-amber-400 bg-amber-50 p-3 dark:border-amber-600 dark:bg-amber-900/30"
-                  >
-                    <div class="flex items-start gap-2">
-                      <Icon
-                        name="exclamationTriangle"
-                        size="md"
-                        class="flex-shrink-0 text-amber-600 dark:text-amber-400"
-                        :stroke-width="2"
-                      />
-                      <div class="text-sm text-amber-800 dark:text-amber-300">
-                        <p class="font-semibold">{{ $t('admin.accounts.oauth.gemini.stateWarningTitle') }}</p>
-                        <p class="mt-1">{{ $t('admin.accounts.oauth.gemini.stateWarningDesc') }}</p>
-                      </div>
-                    </div>
-                  </div>
                 </div>
 
                 <!-- Error Message -->
@@ -664,7 +620,6 @@ interface Props {
   showCredentialsJsonOption?: boolean // Whether to show Claude .credentials.json import option
   showSetupTokenOption?: boolean // Whether to show direct Claude Setup Token import option
   platform?: AccountPlatform // Platform type for different UI/text
-  showProjectId?: boolean // New prop to control project ID visibility
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -680,8 +635,7 @@ const props = withDefaults(defineProps<Props>(), {
   showRefreshTokenOption: false,
   showCredentialsJsonOption: false,
   showSetupTokenOption: false,
-  platform: 'anthropic',
-  showProjectId: true
+  platform: 'anthropic'
 })
 
 const emit = defineEmits<{
@@ -701,7 +655,6 @@ const isOpenAI = computed(() => props.platform === 'openai')
 // Get translation key based on platform
 const getOAuthKey = (key: string) => {
   if (props.platform === 'openai') return `admin.accounts.oauth.openai.${key}`
-  if (props.platform === 'gemini') return `admin.accounts.oauth.gemini.${key}`
   return `admin.accounts.oauth.${key}`
 }
 
@@ -731,7 +684,6 @@ const credentialsJsonInput = ref('')
 const setupTokenInput = ref('')
 const showHelpDialog = ref(false)
 const oauthState = ref('')
-const projectId = ref('')
 
 // Computed: show method selection when either cookie or refresh token option is enabled
 const showMethodSelection = computed(() =>
@@ -782,10 +734,10 @@ watch(
   }
 )
 
-// Auto-extract code from callback URL (OpenAI/Gemini)
+// Auto-extract code from callback URL (OpenAI)
 // e.g., http://localhost:8085/callback?code=xxx...&state=...
 watch(authCodeInput, (newVal) => {
-  if (props.platform !== 'openai' && props.platform !== 'gemini') return
+  if (props.platform !== 'openai') return
 
   const trimmed = newVal.trim()
   // Check if it looks like a URL with code parameter
@@ -860,7 +812,6 @@ const handleImportClaudeSetupToken = () => {
 defineExpose({
   authCode: authCodeInput,
   oauthState,
-  projectId,
   sessionKey: sessionKeyInput,
   refreshToken: refreshTokenInput,
   credentialsJson: credentialsJsonInput,
@@ -869,7 +820,6 @@ defineExpose({
   reset: () => {
     authCodeInput.value = ''
     oauthState.value = ''
-    projectId.value = ''
     sessionKeyInput.value = ''
     refreshTokenInput.value = ''
     credentialsJsonInput.value = ''

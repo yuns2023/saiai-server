@@ -109,31 +109,6 @@
             </svg>
             OpenAI
           </button>
-          <button
-            type="button"
-            @click="form.platform = 'gemini'"
-            :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
-              form.platform === 'gemini'
-                ? 'bg-white text-blue-600 shadow-xs dark:bg-dark-600 dark:text-blue-400'
-                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
-            ]"
-          >
-            <svg
-              class="h-4 w-4"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              stroke-width="1.5"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M12 2l1.5 6.5L20 10l-6.5 1.5L12 18l-1.5-6.5L4 10l6.5-1.5L12 2z"
-              />
-            </svg>
-            Gemini
-          </button>
         </div>
       </div>
 
@@ -292,346 +267,6 @@
         </div>
       </div>
 
-      <!-- Account Type Selection (Gemini) -->
-      <div v-if="form.platform === 'gemini'">
-        <div class="flex items-center justify-between">
-          <label class="input-label">{{ t('admin.accounts.accountType') }}</label>
-          <button
-            type="button"
-            @click="showGeminiHelpDialog = true"
-            class="flex items-center gap-1 rounded-sm px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20"
-          >
-            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9 5.25h.008v.008H12v-.008z" />
-            </svg>
-            {{ t('admin.accounts.gemini.helpButton') }}
-          </button>
-        </div>
-        <div class="mt-2 grid grid-cols-2 gap-3" data-tour="account-form-type">
-          <button
-            type="button"
-            @click="accountCategory = 'oauth-based'"
-            :class="[
-              'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
-              accountCategory === 'oauth-based'
-                ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-                : 'border-gray-200 hover:border-blue-300 dark:border-dark-600 dark:hover:border-blue-700'
-            ]"
-          >
-            <div
-              :class="[
-                'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-                accountCategory === 'oauth-based'
-                  ? 'bg-blue-500 text-white'
-                  : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
-              ]"
-            >
-              <Icon name="key" size="sm" />
-            </div>
-            <div>
-              <span class="block text-sm font-medium text-gray-900 dark:text-white">
-                {{ t('admin.accounts.gemini.accountType.oauthTitle') }}
-              </span>
-              <span class="text-xs text-gray-500 dark:text-gray-400">
-                {{ t('admin.accounts.gemini.accountType.oauthDesc') }}
-              </span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            @click="accountCategory = 'apikey'"
-            :class="[
-              'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
-              accountCategory === 'apikey'
-                ? 'border-purple-500 bg-purple-50 dark:bg-purple-900/20'
-                : 'border-gray-200 hover:border-purple-300 dark:border-dark-600 dark:hover:border-purple-700'
-            ]"
-          >
-            <div
-              :class="[
-                'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-                accountCategory === 'apikey'
-                  ? 'bg-purple-500 text-white'
-                  : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
-              ]"
-            >
-              <svg
-                class="h-4 w-4"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                stroke-width="1.5"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1721.75 8.25z"
-                />
-              </svg>
-            </div>
-            <div>
-              <span class="block text-sm font-medium text-gray-900 dark:text-white">
-                {{ t('admin.accounts.gemini.accountType.apiKeyTitle') }}
-              </span>
-              <span class="text-xs text-gray-500 dark:text-gray-400">
-                {{ t('admin.accounts.gemini.accountType.apiKeyDesc') }}
-              </span>
-            </div>
-          </button>
-        </div>
-
-        <div
-          v-if="accountCategory === 'apikey'"
-          class="mt-3 rounded-lg border border-purple-200 bg-purple-50 px-3 py-2 text-xs text-purple-800 dark:border-purple-800/40 dark:bg-purple-900/20 dark:text-purple-200"
-        >
-          <p>{{ t('admin.accounts.gemini.accountType.apiKeyNote') }}</p>
-          <div class="mt-2 flex flex-wrap gap-2">
-            <a
-              :href="geminiHelpLinks.apiKey"
-              class="font-medium text-blue-600 hover:underline dark:text-blue-400"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {{ t('admin.accounts.gemini.accountType.apiKeyLink') }}
-            </a>
-          </div>
-        </div>
-
-        <!-- OAuth Type Selection (only show when oauth-based is selected) -->
-        <div v-if="accountCategory === 'oauth-based'" class="mt-4">
-          <label class="input-label">{{ t('admin.accounts.oauth.gemini.oauthTypeLabel') }}</label>
-          <div class="mt-2 grid grid-cols-2 gap-3">
-            <!-- Google One OAuth -->
-            <button
-              type="button"
-              @click="handleSelectGeminiOAuthType('google_one')"
-              :class="[
-                'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
-                geminiOAuthType === 'google_one'
-                  ? 'border-purple-500 bg-purple-50 dark:bg-purple-900/20'
-                  : 'border-gray-200 hover:border-purple-300 dark:border-dark-600 dark:hover:border-purple-700'
-              ]"
-            >
-              <div
-                :class="[
-                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-                  geminiOAuthType === 'google_one'
-                    ? 'bg-purple-500 text-white'
-                    : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
-                ]"
-              >
-                <Icon name="user" size="sm" />
-              </div>
-              <div class="min-w-0">
-                <span class="block text-sm font-medium text-gray-900 dark:text-white">
-                  Google One
-                </span>
-                <span class="text-xs text-gray-500 dark:text-gray-400">
-                  个人账号，享受 Google One 订阅配额
-                </span>
-                <div class="mt-2 flex flex-wrap gap-1">
-                  <span
-                    class="rounded-sm bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-700 dark:bg-purple-900/40 dark:text-purple-300"
-                  >
-                    推荐个人用户
-                  </span>
-                  <span
-                    class="rounded-sm bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-                  >
-                    无需 GCP
-                  </span>
-                </div>
-              </div>
-            </button>
-
-            <!-- GCP Code Assist OAuth -->
-            <button
-              type="button"
-              @click="handleSelectGeminiOAuthType('code_assist')"
-              :class="[
-                'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
-                geminiOAuthType === 'code_assist'
-                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-                  : 'border-gray-200 hover:border-blue-300 dark:border-dark-600 dark:hover:border-blue-700'
-              ]"
-            >
-              <div
-                :class="[
-                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-                  geminiOAuthType === 'code_assist'
-                    ? 'bg-blue-500 text-white'
-                    : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
-                ]"
-              >
-                <Icon name="cloud" size="sm" />
-              </div>
-              <div class="min-w-0">
-                <span class="block text-sm font-medium text-gray-900 dark:text-white">
-                  GCP Code Assist
-                </span>
-                <span class="text-xs text-gray-500 dark:text-gray-400">
-                  企业级，需要 GCP 项目
-                </span>
-                <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                  需要激活 GCP 项目并绑定信用卡
-                  <a
-                    :href="geminiHelpLinks.gcpProject"
-                    class="ml-1 text-blue-600 hover:underline dark:text-blue-400"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {{ t('admin.accounts.gemini.oauthType.gcpProjectLink') }}
-                  </a>
-                </div>
-                <div class="mt-2 flex flex-wrap gap-1">
-                  <span
-                    class="rounded-sm bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-900/40 dark:text-blue-300"
-                  >
-                    企业用户
-                  </span>
-                  <span
-                    class="rounded-sm bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-                  >
-                    高并发
-                  </span>
-                </div>
-              </div>
-            </button>
-          </div>
-
-          <!-- Advanced Options Toggle -->
-          <div class="mt-3">
-            <button
-              type="button"
-              @click="showAdvancedOAuth = !showAdvancedOAuth"
-              class="flex items-center gap-2 text-sm text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200"
-            >
-              <svg
-                :class="['h-4 w-4 transition-transform', showAdvancedOAuth ? 'rotate-90' : '']"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
-              </svg>
-              <span>{{ showAdvancedOAuth ? '隐藏' : '显示' }}高级选项（自建 OAuth Client）</span>
-            </button>
-          </div>
-
-          <!-- Custom OAuth Client (Advanced) -->
-          <div v-if="showAdvancedOAuth" class="mt-3 group relative">
-            <button
-              type="button"
-              :disabled="!geminiAIStudioOAuthEnabled"
-              @click="handleSelectGeminiOAuthType('ai_studio')"
-              :class="[
-                'flex w-full items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
-                !geminiAIStudioOAuthEnabled ? 'cursor-not-allowed opacity-60' : '',
-                geminiOAuthType === 'ai_studio'
-                  ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
-                  : 'border-gray-200 hover:border-amber-300 dark:border-dark-600 dark:hover:border-amber-700'
-              ]"
-            >
-              <div
-                :class="[
-                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-                  geminiOAuthType === 'ai_studio'
-                    ? 'bg-amber-500 text-white'
-                    : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
-                ]"
-              >
-                <svg
-                  class="h-4 w-4"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                >
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z"
-                  />
-                </svg>
-              </div>
-              <div class="min-w-0">
-                <span class="block text-sm font-medium text-gray-900 dark:text-white">
-                  {{ t('admin.accounts.gemini.oauthType.customTitle') }}
-                </span>
-                <span class="text-xs text-gray-500 dark:text-gray-400">
-                  {{ t('admin.accounts.gemini.oauthType.customDesc') }}
-                </span>
-                <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                  {{ t('admin.accounts.gemini.oauthType.customRequirement') }}
-                </div>
-                <div class="mt-2 flex flex-wrap gap-1">
-                  <span
-                    class="rounded-sm bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
-                  >
-                    {{ t('admin.accounts.gemini.oauthType.badges.orgManaged') }}
-                  </span>
-                  <span
-                    class="rounded-sm bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
-                  >
-                    {{ t('admin.accounts.gemini.oauthType.badges.adminRequired') }}
-                  </span>
-                </div>
-              </div>
-              <span
-                v-if="!geminiAIStudioOAuthEnabled"
-                class="ml-auto shrink-0 rounded-sm bg-amber-100 px-2 py-0.5 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
-              >
-                {{ t('admin.accounts.oauth.gemini.aiStudioNotConfiguredShort') }}
-              </span>
-            </button>
-
-            <div
-              v-if="!geminiAIStudioOAuthEnabled"
-              class="pointer-events-none absolute right-0 top-full z-50 mt-2 w-80 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 opacity-0 shadow-lg transition-opacity group-hover:opacity-100 dark:border-amber-700 dark:bg-amber-900/40 dark:text-amber-200"
-            >
-              {{ t('admin.accounts.oauth.gemini.aiStudioNotConfiguredTip') }}
-            </div>
-          </div>
-        </div>
-
-        <!-- Tier selection (used as fallback when auto-detection is unavailable/fails) -->
-        <div class="mt-4">
-          <label class="input-label">{{ t('admin.accounts.gemini.tier.label') }}</label>
-          <div class="mt-2">
-            <select
-              v-if="geminiOAuthType === 'google_one'"
-              v-model="geminiTierGoogleOne"
-              class="input"
-            >
-              <option value="google_one_free">{{ t('admin.accounts.gemini.tier.googleOne.free') }}</option>
-              <option value="google_ai_pro">{{ t('admin.accounts.gemini.tier.googleOne.pro') }}</option>
-              <option value="google_ai_ultra">{{ t('admin.accounts.gemini.tier.googleOne.ultra') }}</option>
-            </select>
-
-            <select
-              v-else-if="geminiOAuthType === 'code_assist'"
-              v-model="geminiTierGcp"
-              class="input"
-            >
-              <option value="gcp_standard">{{ t('admin.accounts.gemini.tier.gcp.standard') }}</option>
-              <option value="gcp_enterprise">{{ t('admin.accounts.gemini.tier.gcp.enterprise') }}</option>
-            </select>
-
-            <select
-              v-else
-              v-model="geminiTierAIStudio"
-              class="input"
-            >
-              <option value="aistudio_free">{{ t('admin.accounts.gemini.tier.aiStudio.free') }}</option>
-              <option value="aistudio_paid">{{ t('admin.accounts.gemini.tier.aiStudio.paid') }}</option>
-            </select>
-          </div>
-          <p class="input-hint">{{ t('admin.accounts.gemini.tier.hint') }}</p>
-        </div>
-      </div>
-
       <!-- Add Method (only for Anthropic OAuth-based type) -->
       <div v-if="form.platform === 'anthropic' && isOAuthFlow">
         <label class="input-label">{{ t('admin.accounts.addMethod') }}</label>
@@ -670,9 +305,7 @@
             :placeholder="
               form.platform === 'openai'
                 ? 'https://api.openai.com'
-                : form.platform === 'gemini'
-                  ? 'https://generativelanguage.googleapis.com'
-                  : 'https://api.anthropic.com'
+                : 'https://api.anthropic.com'
             "
           />
           <p class="input-hint">{{ baseUrlHint }}</p>
@@ -687,9 +320,7 @@
             :placeholder="
               form.platform === 'openai'
                 ? 'sk-proj-...'
-                : form.platform === 'gemini'
-                  ? 'AIza...'
-                  : 'sk-ant-...'
+                : 'sk-ant-...'
             "
           />
           <p class="input-hint">{{ apiKeyHint }}</p>
@@ -718,16 +349,6 @@
           >
             {{ t('admin.accounts.openai.upstreamProtocolCodexNativeRelayV1Warning') }}
           </div>
-        </div>
-
-        <!-- Gemini API Key tier selection -->
-        <div v-if="form.platform === 'gemini'">
-          <label class="input-label">{{ t('admin.accounts.gemini.tier.label') }}</label>
-          <select v-model="geminiTierAIStudio" class="input">
-            <option value="aistudio_free">{{ t('admin.accounts.gemini.tier.aiStudio.free') }}</option>
-            <option value="aistudio_paid">{{ t('admin.accounts.gemini.tier.aiStudio.paid') }}</option>
-          </select>
-          <p class="input-hint">{{ t('admin.accounts.gemini.tier.aiStudioHint') }}</p>
         </div>
 
         <!-- Model Restriction Section (OpenAI 走透传，不在中转层做白名单/映射) -->
@@ -2380,7 +2001,6 @@
         :show-credentials-json-option="form.platform === 'anthropic' && addMethod === 'oauth' && claudeOAuthMode === 'single_device'"
         :show-setup-token-option="form.platform === 'anthropic' && addMethod === 'setup-token'"
         :platform="form.platform"
-        :show-project-id="geminiOAuthType === 'code_assist'"
         @generate-url="handleGenerateUrl"
         @cookie-auth="handleCookieAuth"
         @validate-refresh-token="handleValidateRefreshToken"
@@ -2472,235 +2092,6 @@
     </template>
   </BaseDialog>
 
-  <!-- Gemini Help Dialog -->
-  <BaseDialog
-    :show="showGeminiHelpDialog"
-    :title="t('admin.accounts.gemini.helpDialog.title')"
-    @close="showGeminiHelpDialog = false"
-    max-width="max-w-3xl"
-  >
-    <div class="space-y-6">
-      <!-- Setup Guide Section -->
-      <div>
-        <h3 class="mb-3 text-sm font-semibold text-gray-900 dark:text-white">
-          {{ t('admin.accounts.gemini.setupGuide.title') }}
-        </h3>
-        <div class="space-y-4">
-          <div>
-            <p class="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-              {{ t('admin.accounts.gemini.setupGuide.checklistTitle') }}
-            </p>
-            <ul class="list-inside list-disc space-y-1 text-sm text-gray-600 dark:text-gray-400">
-              <li>{{ t('admin.accounts.gemini.setupGuide.checklistItems.usIp') }}</li>
-              <li>{{ t('admin.accounts.gemini.setupGuide.checklistItems.age') }}</li>
-            </ul>
-          </div>
-          <div>
-            <p class="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-              {{ t('admin.accounts.gemini.setupGuide.activationTitle') }}
-            </p>
-            <ul class="list-inside list-disc space-y-1 text-sm text-gray-600 dark:text-gray-400">
-              <li>{{ t('admin.accounts.gemini.setupGuide.activationItems.geminiWeb') }}</li>
-              <li>{{ t('admin.accounts.gemini.setupGuide.activationItems.gcpProject') }}</li>
-            </ul>
-            <div class="mt-2 flex flex-wrap gap-2">
-              <a
-                href="https://policies.google.com/terms"
-                target="_blank"
-                rel="noreferrer"
-                class="text-sm text-blue-600 hover:underline dark:text-blue-400"
-              >
-                {{ t('admin.accounts.gemini.setupGuide.links.countryCheck') }}
-              </a>
-              <span class="text-gray-400">·</span>
-              <a
-                href="https://policies.google.com/country-association-form"
-                target="_blank"
-                rel="noreferrer"
-                class="text-sm text-blue-600 hover:underline dark:text-blue-400"
-              >
-                修改归属地
-              </a>
-              <span class="text-gray-400">·</span>
-              <a
-                href="https://gemini.google.com/gems/create?hl=en-US&pli=1"
-                target="_blank"
-                rel="noreferrer"
-                class="text-sm text-blue-600 hover:underline dark:text-blue-400"
-              >
-                {{ t('admin.accounts.gemini.setupGuide.links.geminiWebActivation') }}
-              </a>
-              <span class="text-gray-400">·</span>
-              <a
-                href="https://console.cloud.google.com"
-                target="_blank"
-                rel="noreferrer"
-                class="text-sm text-blue-600 hover:underline dark:text-blue-400"
-              >
-                {{ t('admin.accounts.gemini.setupGuide.links.gcpProject') }}
-              </a>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Quota Policy Section -->
-      <div class="border-t border-gray-200 pt-6 dark:border-dark-600">
-        <h3 class="mb-3 text-sm font-semibold text-gray-900 dark:text-white">
-          {{ t('admin.accounts.gemini.quotaPolicy.title') }}
-        </h3>
-        <p class="mb-4 text-xs text-amber-600 dark:text-amber-400">
-          {{ t('admin.accounts.gemini.quotaPolicy.note') }}
-        </p>
-        <div class="overflow-x-auto">
-          <table class="w-full text-xs">
-            <thead class="bg-gray-50 dark:bg-dark-600">
-              <tr>
-                <th class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
-                  {{ t('admin.accounts.gemini.quotaPolicy.columns.channel') }}
-                </th>
-                <th class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
-                  {{ t('admin.accounts.gemini.quotaPolicy.columns.account') }}
-                </th>
-                <th class="px-3 py-2 text-left font-medium text-gray-700 dark:text-gray-300">
-                  {{ t('admin.accounts.gemini.quotaPolicy.columns.limits') }}
-                </th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-200 dark:divide-dark-600">
-              <tr>
-                <td class="px-3 py-2 text-gray-900 dark:text-white">
-                  {{ t('admin.accounts.gemini.quotaPolicy.rows.googleOne.channel') }}
-                </td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">Free</td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">
-                  {{ t('admin.accounts.gemini.quotaPolicy.rows.googleOne.limitsFree') }}
-                </td>
-              </tr>
-              <tr>
-                <td class="px-3 py-2 text-gray-900 dark:text-white"></td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">Pro</td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">
-                  {{ t('admin.accounts.gemini.quotaPolicy.rows.googleOne.limitsPro') }}
-                </td>
-              </tr>
-              <tr>
-                <td class="px-3 py-2 text-gray-900 dark:text-white"></td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">Ultra</td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">
-                  {{ t('admin.accounts.gemini.quotaPolicy.rows.googleOne.limitsUltra') }}
-                </td>
-              </tr>
-              <tr>
-                <td class="px-3 py-2 text-gray-900 dark:text-white">
-                  {{ t('admin.accounts.gemini.quotaPolicy.rows.gcp.channel') }}
-                </td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">Standard</td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">
-                  {{ t('admin.accounts.gemini.quotaPolicy.rows.gcp.limitsStandard') }}
-                </td>
-              </tr>
-              <tr>
-                <td class="px-3 py-2 text-gray-900 dark:text-white"></td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">Enterprise</td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">
-                  {{ t('admin.accounts.gemini.quotaPolicy.rows.gcp.limitsEnterprise') }}
-                </td>
-              </tr>
-              <tr>
-                <td class="px-3 py-2 text-gray-900 dark:text-white">
-                  {{ t('admin.accounts.gemini.quotaPolicy.rows.aiStudio.channel') }}
-                </td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">Free</td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">
-                  {{ t('admin.accounts.gemini.quotaPolicy.rows.aiStudio.limitsFree') }}
-                </td>
-              </tr>
-              <tr>
-                <td class="px-3 py-2 text-gray-900 dark:text-white"></td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">Paid</td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">
-                  {{ t('admin.accounts.gemini.quotaPolicy.rows.aiStudio.limitsPaid') }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="mt-4 flex flex-wrap gap-3">
-          <a
-            :href="geminiQuotaDocs.codeAssist"
-            target="_blank"
-            rel="noreferrer"
-            class="text-sm text-blue-600 hover:underline dark:text-blue-400"
-          >
-            {{ t('admin.accounts.gemini.quotaPolicy.docs.codeAssist') }}
-          </a>
-          <a
-            :href="geminiQuotaDocs.aiStudio"
-            target="_blank"
-            rel="noreferrer"
-            class="text-sm text-blue-600 hover:underline dark:text-blue-400"
-          >
-            {{ t('admin.accounts.gemini.quotaPolicy.docs.aiStudio') }}
-          </a>
-          <a
-            :href="geminiQuotaDocs.vertex"
-            target="_blank"
-            rel="noreferrer"
-            class="text-sm text-blue-600 hover:underline dark:text-blue-400"
-          >
-            {{ t('admin.accounts.gemini.quotaPolicy.docs.vertex') }}
-          </a>
-        </div>
-      </div>
-
-      <!-- API Key Links Section -->
-      <div class="border-t border-gray-200 pt-6 dark:border-dark-600">
-        <h3 class="mb-3 text-sm font-semibold text-gray-900 dark:text-white">
-          {{ t('admin.accounts.gemini.helpDialog.apiKeySection') }}
-        </h3>
-        <div class="flex flex-wrap gap-3">
-          <a
-            :href="geminiHelpLinks.apiKey"
-            target="_blank"
-            rel="noreferrer"
-            class="text-sm text-blue-600 hover:underline dark:text-blue-400"
-          >
-            {{ t('admin.accounts.gemini.accountType.apiKeyLink') }}
-          </a>
-          <a
-            :href="geminiHelpLinks.aiStudioPricing"
-            target="_blank"
-            rel="noreferrer"
-            class="text-sm text-blue-600 hover:underline dark:text-blue-400"
-          >
-            {{ t('admin.accounts.gemini.accountType.quotaLink') }}
-          </a>
-        </div>
-      </div>
-    </div>
-
-    <template #footer>
-      <div class="flex justify-end">
-        <button @click="showGeminiHelpDialog = false" type="button" class="btn btn-primary">
-          {{ t('common.close') }}
-        </button>
-      </div>
-    </template>
-  </BaseDialog>
-
-  <!-- Mixed Channel Warning Dialog -->
-  <ConfirmDialog
-    :show="showMixedChannelWarning"
-    :title="t('admin.accounts.mixedChannelWarningTitle')"
-    :message="mixedChannelWarningMessageText"
-    :confirm-text="t('common.confirm')"
-    :cancel-text="t('common.cancel')"
-    :danger="true"
-    @confirm="handleMixedChannelConfirm"
-    @cancel="handleMixedChannelCancel"
-  />
-
   <HostedOwnerPromptDialog :question="hostedOwnerQuestion" @choose="chooseHostedOwner" />
 </template>
 
@@ -2723,21 +2114,17 @@ import {
   type AuthInputMethod
 } from '@/composables/useAccountOAuth'
 import { useOpenAIOAuth } from '@/composables/useOpenAIOAuth'
-import { useGeminiOAuth } from '@/composables/useGeminiOAuth'
 import type {
   CarpoolAPIKeyRef,
   Proxy,
   AdminGroup,
   AccountPlatform,
   AccountType,
-  CheckMixedChannelRequest,
-  CheckMixedChannelResponse,
   CreateAccountRequest
 } from '@/types'
 import CarpoolUserSelector from './CarpoolUserSelector.vue'
 import CarpoolAPIKeySelector from './CarpoolAPIKeySelector.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
@@ -2773,7 +2160,6 @@ import type { HostedOwnerAssignRequest } from '@/utils/hostedOwnerPrompt'
 interface OAuthFlowExposed {
   authCode: string
   oauthState: string
-  projectId: string
   sessionKey: string
   refreshToken: string
   sessionToken: string
@@ -2788,20 +2174,17 @@ const authStore = useAuthStore()
 
 const oauthStepTitle = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.oauth.openai.title')
-  if (form.platform === 'gemini') return t('admin.accounts.oauth.gemini.title')
   return t('admin.accounts.oauth.title')
 })
 
 // Platform-specific hints for API Key type
 const baseUrlHint = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.openai.baseUrlHint')
-  if (form.platform === 'gemini') return t('admin.accounts.gemini.baseUrlHint')
   return t('admin.accounts.baseUrlHint')
 })
 
 const apiKeyHint = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.openai.apiKeyHint')
-  if (form.platform === 'gemini') return t('admin.accounts.gemini.apiKeyHint')
   return t('admin.accounts.apiKeyHint')
 })
 
@@ -2825,9 +2208,9 @@ const appStore = useAppStore()
 
 // Hosted group owner (托管组号主). Confirming step 1 takes ONE binding snapshot — the admin
 // group ids, judged once (the prompt), with the owner choice for them — and every later
-// step of that save uses the snapshot: the channel check, every create of a batch, the
-// result. A snapshot whose groups no longer match the form when its channel check
-// returns (or that a later submit replaced) never advances or saves: the admin submits
+// step of that save uses the snapshot: every create of a batch, the result. A snapshot
+// whose groups no longer match the form when the prompt returns (or that a later submit
+// replaced) never advances or saves: the admin submits
 // again and the new groups are judged again. Step-2 actions take the snapshot confirmed
 // in step 1 when they start, so a batch never reads groups changed after "返回". The
 // parent sets the owner, after the save, for exactly the accounts created with the group.
@@ -2846,8 +2229,6 @@ interface CreateBinding {
   type: AccountType
   groupIds: number[]
   owner: HostedOwnerSession | null
-  /** The admin accepted the mixed-channel risk for exactly this snapshot. */
-  riskConfirmed: boolean
 }
 /** The binding confirmed in step 1, read only when a step-2 action starts. */
 let step2Binding: CreateBinding | null = null
@@ -2881,6 +2262,11 @@ const confirmCreateBinding = async (): Promise<CreateBinding | null> => {
   const seq = ++bindingSeq
   const platform = form.platform
   const type = form.type
+  // 只保留属于当前平台的分组（切换平台前选的分组不能带到另一个平台）
+  const platformGroupIds = new Set(props.groups.filter(g => g.platform === platform).map(g => g.id))
+  if (form.group_ids.some(id => !platformGroupIds.has(id))) {
+    form.group_ids = form.group_ids.filter(id => platformGroupIds.has(id))
+  }
   const groupIds = [...form.group_ids]
   const defaults = groupIds.length > 0 ? [] : defaultCreateGroupIds(platform)
   const { proceed, plan } = await resolveHostedOwnerPlan({
@@ -2894,8 +2280,7 @@ const confirmCreateBinding = async (): Promise<CreateBinding | null> => {
     platform,
     type,
     groupIds,
-    owner: plan ? { offer: plan, platform, defaultGroupIds: defaults ?? [], created: [] } : null,
-    riskConfirmed: false
+    owner: plan ? { offer: plan, platform, defaultGroupIds: defaults ?? [], created: [] } : null
   }
   return bindingUsable(binding) ? binding : null
 }
@@ -2925,30 +2310,25 @@ const notifyCreated = (owner: HostedOwnerSession | null) => {
 // OAuth composables
 const oauth = useAccountOAuth() // For Anthropic OAuth
 const openaiOAuth = useOpenAIOAuth() // For OpenAI OAuth
-const geminiOAuth = useGeminiOAuth() // For Gemini OAuth
 
 // Computed: current OAuth state for template binding
 const currentAuthUrl = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.authUrl.value
-  if (form.platform === 'gemini') return geminiOAuth.authUrl.value
   return oauth.authUrl.value
 })
 
 const currentSessionId = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.sessionId.value
-  if (form.platform === 'gemini') return geminiOAuth.sessionId.value
   return oauth.sessionId.value
 })
 
 const currentOAuthLoading = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.loading.value
-  if (form.platform === 'gemini') return geminiOAuth.loading.value
   return oauth.loading.value
 })
 
 const currentOAuthError = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.error.value
-  if (form.platform === 'gemini') return geminiOAuth.error.value
   return oauth.error.value
 })
 
@@ -3035,17 +2415,6 @@ const tempUnschedEnabled = ref(false)
 const tempUnschedRules = ref<TempUnschedRuleForm[]>([])
 const getModelMappingKey = createStableObjectKeyResolver<ModelMapping>('create-model-mapping')
 const getTempUnschedRuleKey = createStableObjectKeyResolver<TempUnschedRuleForm>('create-temp-unsched-rule')
-const geminiOAuthType = ref<'code_assist' | 'google_one' | 'ai_studio'>('google_one')
-const geminiAIStudioOAuthEnabled = ref(false)
-
-const showMixedChannelWarning = ref(false)
-const mixedChannelWarningDetails = ref<{ groupName: string; currentPlatform: string; otherPlatform: string } | null>(
-  null
-)
-const mixedChannelWarningRawMessage = ref('')
-const mixedChannelWarningAction = ref<(() => Promise<void>) | null>(null)
-const showAdvancedOAuth = ref(false)
-const showGeminiHelpDialog = ref(false)
 
 // Quota control state (Anthropic OAuth/SetupToken only)
 const windowCostEnabled = ref(false)
@@ -3102,24 +2471,6 @@ const claudeOAuthCurrentLimit = computed({
   }
 })
 
-// Gemini tier selection (used as fallback when auto-detection is unavailable/fails)
-const geminiTierGoogleOne = ref<'google_one_free' | 'google_ai_pro' | 'google_ai_ultra'>('google_one_free')
-const geminiTierGcp = ref<'gcp_standard' | 'gcp_enterprise'>('gcp_standard')
-const geminiTierAIStudio = ref<'aistudio_free' | 'aistudio_paid'>('aistudio_free')
-
-const geminiSelectedTier = computed(() => {
-  if (form.platform !== 'gemini') return ''
-  if (accountCategory.value === 'apikey') return geminiTierAIStudio.value
-  switch (geminiOAuthType.value) {
-    case 'google_one':
-      return geminiTierGoogleOne.value
-    case 'code_assist':
-      return geminiTierGcp.value
-    default:
-      return geminiTierAIStudio.value
-  }
-})
-
 const openAIWSModeOptions = computed(() => [
   { value: OPENAI_WS_MODE_OFF, label: t('admin.accounts.openai.wsModeOff') },
   // TODO: ctx_pool 选项暂时隐藏，待测试完成后恢复
@@ -3149,28 +2500,6 @@ const openAIWSModeConcurrencyHintKey = computed(() =>
 
 // OpenAI 走透传，账号级模型白名单/映射功能已下线，OpenAI 平台始终视为禁用模型限制。
 const isOpenAIModelRestrictionDisabled = computed(() => form.platform === 'openai')
-
-const mixedChannelWarningMessageText = computed(() => {
-  if (mixedChannelWarningDetails.value) {
-    return t('admin.accounts.mixedChannelWarning', mixedChannelWarningDetails.value)
-  }
-  return mixedChannelWarningRawMessage.value
-})
-
-const geminiQuotaDocs = {
-  codeAssist: 'https://developers.google.com/gemini-code-assist/resources/quotas',
-  aiStudio: 'https://ai.google.dev/pricing',
-  vertex: 'https://cloud.google.com/vertex-ai/generative-ai/docs/quotas'
-}
-
-const geminiHelpLinks = {
-  apiKey: 'https://aistudio.google.com/app/apikey',
-  aiStudioPricing: 'https://ai.google.dev/pricing',
-  gcpProject: 'https://console.cloud.google.com/welcome/new',
-  geminiWebActivation: 'https://gemini.google.com/gems/create?hl=en-US&pli=1',
-  countryCheck: 'https://policies.google.com/terms',
-  countryChange: 'https://policies.google.com/country-association-form'
-}
 
 // Computed: current preset mappings based on platform
 const presetMappings = computed(() => getPresetMappingsByPlatform(form.platform))
@@ -3244,9 +2573,6 @@ const canExchangeCode = computed(() => {
   if (form.platform === 'openai') {
     return authCode.trim() && openaiOAuth.sessionId.value && !openaiOAuth.loading.value
   }
-  if (form.platform === 'gemini') {
-    return authCode.trim() && geminiOAuth.sessionId.value && !geminiOAuth.loading.value
-  }
   return authCode.trim() && oauth.sessionId.value && !oauth.loading.value
 })
 
@@ -3285,13 +2611,13 @@ watch(
 watch(
   () => form.platform,
   (newPlatform) => {
+    // 分组按平台区分：切换平台时清空已选分组
+    form.group_ids = []
     // Reset base URL based on platform
     apiKeyBaseUrl.value =
       newPlatform === 'openai'
         ? 'https://api.openai.com'
-        : newPlatform === 'gemini'
-          ? 'https://generativelanguage.googleapis.com'
-          : 'https://api.anthropic.com'
+        : 'https://api.anthropic.com'
     // Clear model-related settings
     allowedModels.value = []
     modelMappings.value = []
@@ -3321,11 +2647,9 @@ watch(
     // Reset OAuth states
     oauth.resetState()
     openaiOAuth.resetState()
-    geminiOAuth.resetState()
   }
 )
 
-// Gemini AI Studio OAuth availability (requires operator-configured OAuth client)
 watch(
   [accountCategory, () => form.platform],
   ([category, platform]) => {
@@ -3339,30 +2663,6 @@ watch(
     }
   }
 )
-
-watch(
-  [() => props.show, () => form.platform, accountCategory],
-  async ([show, platform, category]) => {
-    if (!show || platform !== 'gemini' || category !== 'oauth-based') {
-      geminiAIStudioOAuthEnabled.value = false
-      return
-    }
-    const caps = await geminiOAuth.getCapabilities()
-    geminiAIStudioOAuthEnabled.value = !!caps?.ai_studio_oauth_enabled
-    if (!geminiAIStudioOAuthEnabled.value && geminiOAuthType.value === 'ai_studio') {
-      geminiOAuthType.value = 'code_assist'
-    }
-  },
-  { immediate: true }
-)
-
-const handleSelectGeminiOAuthType = (oauthType: 'code_assist' | 'google_one' | 'ai_studio') => {
-  if (oauthType === 'ai_studio' && !geminiAIStudioOAuthEnabled.value) {
-    appStore.showError(t('admin.accounts.oauth.gemini.aiStudioNotConfigured'))
-    return
-  }
-  geminiOAuthType.value = oauthType
-}
 
 // Auto-fill related models when switching to whitelist mode or changing platform
 watch(
@@ -3527,130 +2827,18 @@ const splitTempUnschedKeywords = (value: string) => {
     .filter((item) => item.length > 0)
 }
 
-const needsMixedChannelCheck = (platform: AccountPlatform) => platform === 'anthropic'
-
-const buildMixedChannelDetails = (resp?: CheckMixedChannelResponse) => {
-  const details = resp?.details
-  if (!details) {
-    return null
-  }
-  return {
-    groupName: details.group_name || 'Unknown',
-    currentPlatform: details.current_platform || 'Unknown',
-    otherPlatform: details.other_platform || 'Unknown'
-  }
-}
-
-const clearMixedChannelDialog = () => {
-  showMixedChannelWarning.value = false
-  mixedChannelWarningDetails.value = null
-  mixedChannelWarningRawMessage.value = ''
-  mixedChannelWarningAction.value = null
-}
-
-const openMixedChannelDialog = (opts: {
-  response?: CheckMixedChannelResponse
-  message?: string
-  onConfirm: () => Promise<void>
-}) => {
-  mixedChannelWarningDetails.value = buildMixedChannelDetails(opts.response)
-  mixedChannelWarningRawMessage.value =
-    opts.message || opts.response?.message || t('admin.accounts.failedToCreate')
-  mixedChannelWarningAction.value = opts.onConfirm
-  showMixedChannelWarning.value = true
-}
-
-// The risk confirmation belongs to one binding snapshot (never a component-wide flag).
-const withMixedChannelConfirmFlag = (payload: CreateAccountRequest, binding: CreateBinding): CreateAccountRequest => {
-  if (needsMixedChannelCheck(payload.platform) && binding.riskConfirmed) {
-    return {
-      ...payload,
-      confirm_mixed_channel_risk: true
-    }
-  }
-  const cloned = { ...payload }
-  delete cloned.confirm_mixed_channel_risk
-  return cloned
-}
-
-const buildGroupCompatibilityCheckPayload = (binding: CreateBinding) => {
-  const payload: CheckMixedChannelRequest = {
-    platform: binding.platform,
-    type: binding.type,
-    group_ids: binding.groupIds
-  }
-  if (binding.platform === 'anthropic' && (binding.type === 'oauth' || binding.type === 'setup-token')) {
-    const extra: Record<string, unknown> = {
-      claude_oauth_mode: claudeOAuthMode.value
-    }
-    if (claudeOAuthMode.value === 'single_device' && binding.type !== 'setup-token' && claudeOAuthFixedAccountUUID.value.trim()) {
-      extra.account_uuid = claudeOAuthFixedAccountUUID.value.trim()
-    }
-    payload.extra = extra
-  }
-  return payload
-}
-
-// stillValid (step-1 saves): the snapshot must still match the form when the check returns
-// (a stale result is dropped unseen) and again when the admin accepts the risk.
-const ensureMixedChannelConfirmed = async (
-  binding: CreateBinding,
-  onConfirm: () => Promise<void>,
-  stillValid?: () => boolean
-): Promise<boolean> => {
-  if (!needsMixedChannelCheck(binding.platform)) {
-    return true
-  }
-  if (binding.riskConfirmed) {
-    return true
-  }
-
-  try {
-    const result = await adminAPI.accounts.checkMixedChannelRisk(buildGroupCompatibilityCheckPayload(binding))
-    if (stillValid && !stillValid()) {
-      return false
-    }
-    if (!result.has_risk) {
-      return true
-    }
-    openMixedChannelDialog({
-      response: result,
-      onConfirm: async () => {
-        if (stillValid && !stillValid()) return
-        binding.riskConfirmed = true
-        await onConfirm()
-      }
-    })
-    return false
-  } catch (error: any) {
-    appStore.showError(error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
-    return false
-  }
-}
-
-const submitCreateAccount = async (payload: CreateAccountRequest, binding: CreateBinding, stillValid?: () => boolean) => {
+const submitCreateAccount = async (payload: CreateAccountRequest, binding: CreateBinding) => {
   const owner = binding.owner
   submitting.value = true
   try {
     const normalizedPayload = payload.platform === 'openai'
       ? payload
       : { ...payload, extra: buildAccountBlockedModelsExtra(payload.extra as Record<string, unknown> | undefined) }
-    await createAccountRecorded(withMixedChannelConfirmFlag({ ...normalizedPayload, carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id) }, binding), owner)
+    await createAccountRecorded({ ...normalizedPayload, carpool_user_ids: carpoolUserIDs.value, carpool_api_key_ids: carpoolAPIKeys.value.map(k => k.id) }, owner)
     appStore.showSuccess(t('admin.accounts.accountCreated'))
     notifyCreated(owner)
     handleClose()
   } catch (error: any) {
-    if (error.response?.status === 409 && error.response?.data?.error === 'mixed_channel_warning' && needsMixedChannelCheck(binding.platform)) {
-      openMixedChannelDialog({
-        message: error.response?.data?.message,
-        onConfirm: async () => {
-          if (stillValid && !stillValid()) return
-          binding.riskConfirmed = true
-          await submitCreateAccount(payload, binding, stillValid)
-        }
-      })
-      return
-    }
     appStore.showError(error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
   } finally {
     submitting.value = false
@@ -3748,19 +2936,12 @@ const resetForm = () => {
   blockedModelPatternsText.value = ''
   tempUnschedEnabled.value = false
   tempUnschedRules.value = []
-  geminiOAuthType.value = 'code_assist'
-  geminiTierGoogleOne.value = 'google_one_free'
-  geminiTierGcp.value = 'gcp_standard'
-  geminiTierAIStudio.value = 'aistudio_free'
   oauth.resetState()
   openaiOAuth.resetState()
-  geminiOAuth.resetState()
   oauthFlowRef.value?.reset()
-  clearMixedChannelDialog()
 }
 
 const handleClose = () => {
-  clearMixedChannelDialog()
   emit('close')
 }
 
@@ -3832,38 +3013,10 @@ const buildAccountBlockedModelsExtra = (base?: Record<string, unknown>): Record<
   return Object.keys(extra).length > 0 ? extra : undefined
 }
 
-// Helper function to create account with mixed channel warning handling
-// stillValid: step-1 saves only — the snapshot must still match the form when the check returns.
+// stillValid: step-1 saves only — the snapshot must still match the form when the save starts.
 const doCreateAccount = async (payload: CreateAccountRequest, binding: CreateBinding, stillValid?: () => boolean) => {
-  const proceed = async () => {
-    if (stillValid && !stillValid()) return
-    await submitCreateAccount(payload, binding, stillValid)
-  }
-  const canContinue = await ensureMixedChannelConfirmed(binding, proceed, stillValid)
-  if (!canContinue) {
-    return
-  }
-  await proceed()
-}
-
-// Handle mixed channel warning confirmation
-const handleMixedChannelConfirm = async () => {
-  const action = mixedChannelWarningAction.value
-  if (!action) {
-    clearMixedChannelDialog()
-    return
-  }
-  clearMixedChannelDialog()
-  submitting.value = true
-  try {
-    await action()
-  } finally {
-    submitting.value = false
-  }
-}
-
-const handleMixedChannelCancel = () => {
-  clearMixedChannelDialog()
+  if (stillValid && !stillValid()) return
+  await submitCreateAccount(payload, binding)
 }
 
 const normalizePoolModeRetryCount = (value: number) => {
@@ -3889,18 +3042,9 @@ const handleSubmit = async () => {
     }
     const binding = await confirmCreateBinding()
     if (!binding) return
-    const advance = () => {
-      if (!bindingUsable(binding)) return
-      step2Binding = binding
-      step.value = 2
-    }
-    const canContinue = await ensureMixedChannelConfirmed(binding, async () => {
-      advance()
-    }, () => bindingUsable(binding))
-    if (!canContinue) {
-      return
-    }
-    advance()
+    if (!bindingUsable(binding)) return
+    step2Binding = binding
+    step.value = 2
     return
   }
 
@@ -3974,9 +3118,7 @@ const handleSubmit = async () => {
   const defaultBaseUrl =
     form.platform === 'openai'
       ? 'https://api.openai.com'
-      : form.platform === 'gemini'
-        ? 'https://generativelanguage.googleapis.com'
-        : 'https://api.anthropic.com'
+      : 'https://api.anthropic.com'
 
   const configuredBaseUrl = apiKeyBaseUrl.value.trim()
   if (
@@ -3991,9 +3133,6 @@ const handleSubmit = async () => {
   const credentials: Record<string, unknown> = {
     base_url: configuredBaseUrl || defaultBaseUrl,
     api_key: apiKeyValue.value.trim()
-  }
-  if (form.platform === 'gemini') {
-    credentials.tier_id = geminiTierAIStudio.value
   }
 
   // Add model mapping if configured（OpenAI 开启自动透传时不应用）
@@ -4040,20 +3179,12 @@ const goBackToBasicInfo = () => {
   step2Binding = null
   oauth.resetState()
   openaiOAuth.resetState()
-  geminiOAuth.resetState()
   oauthFlowRef.value?.reset()
 }
 
 const handleGenerateUrl = async () => {
   if (form.platform === 'openai') {
     await openaiOAuth.generateAuthUrl(form.proxy_id)
-  } else if (form.platform === 'gemini') {
-    await geminiOAuth.generateAuthUrl(
-      form.proxy_id,
-      oauthFlowRef.value?.projectId,
-      geminiOAuthType.value,
-      geminiSelectedTier.value
-    )
   } else {
     await oauth.generateAuthUrl(addMethod.value, form.proxy_id)
   }
@@ -4313,49 +3444,6 @@ const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
   }
 }
 
-// Gemini OAuth 授权码兑换
-const handleGeminiExchange = async (authCode: string) => {
-  // The binding confirmed in step 1, taken when the admin starts this action.
-  const binding = step2Binding
-  if (!binding) {
-    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
-    return
-  }
-  if (!authCode.trim() || !geminiOAuth.sessionId.value) return
-
-  geminiOAuth.loading.value = true
-  geminiOAuth.error.value = ''
-
-  try {
-    const stateFromInput = oauthFlowRef.value?.oauthState || ''
-    const stateToUse = stateFromInput || geminiOAuth.state.value
-    if (!stateToUse) {
-      geminiOAuth.error.value = t('admin.accounts.oauth.authFailed')
-      appStore.showError(geminiOAuth.error.value)
-      return
-    }
-
-    const tokenInfo = await geminiOAuth.exchangeAuthCode({
-      code: authCode.trim(),
-      sessionId: geminiOAuth.sessionId.value,
-      state: stateToUse,
-      proxyId: form.proxy_id,
-      oauthType: geminiOAuthType.value,
-      tierId: geminiSelectedTier.value
-    })
-    if (!tokenInfo) return
-
-    const credentials = geminiOAuth.buildCredentials(tokenInfo)
-    const extra = geminiOAuth.buildExtraInfo(tokenInfo)
-    await createAccountAndFinish('gemini', 'oauth', credentials, extra, binding)
-  } catch (error: any) {
-    geminiOAuth.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
-    appStore.showError(geminiOAuth.error.value)
-  } finally {
-    geminiOAuth.loading.value = false
-  }
-}
-
 interface ClaudeCredentialsJsonPayload {
   claudeAiOauth?: {
     accessToken?: string
@@ -4529,6 +3617,7 @@ const buildAnthropicOAuthExtra = (baseExtra: Record<string, unknown>) => {
   return buildAccountBlockedModelsExtra(extra) || {}
 }
 
+
 // Anthropic OAuth 授权码兑换
 const handleAnthropicExchange = async (authCode: string) => {
   // The binding confirmed in step 1, taken when the admin starts this action.
@@ -4593,8 +3682,6 @@ const handleExchangeCode = async () => {
   switch (form.platform) {
     case 'openai':
       return handleOpenAIExchange(authCode)
-    case 'gemini':
-      return handleGeminiExchange(authCode)
     default:
       return handleAnthropicExchange(authCode)
   }

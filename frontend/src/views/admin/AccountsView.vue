@@ -187,12 +187,6 @@
                 >
                   {{ t('admin.accounts.denyLists.badge', { users: row.denied_user_count ?? 0, keys: row.denied_api_key_count ?? 0 }) }}
                 </span>
-                <span
-                  v-if="getAntigravityTierLabel(row)"
-                  :class="['inline-block rounded-sm px-1.5 py-0.5 text-[10px] font-medium', getAntigravityTierClass(row)]"
-                >
-                  {{ getAntigravityTierLabel(row) }}
-                </span>
               </div>
               <span
                 v-if="row.extra?.email_address"
@@ -221,7 +215,7 @@
           </template>
           <template #cell-schedulable="{ row }">
             <div class="flex items-center gap-2">
-            <button @click="handleToggleSchedulable(row)" :disabled="togglingSchedulable === row.id" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
+            <button data-testid="schedulable-toggle" @click="handleToggleSchedulable(row)" :disabled="togglingSchedulable === row.id || isRetiredPlatform(row.platform)" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
               <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
             </button>
             <AccountStatusIndicator :account="row" @show-temp-unsched="handleShowTempUnsched" />
@@ -380,6 +374,7 @@ import type { AccountOwnerResult } from '@/api/admin/accounts'
 import type { AdminMarketListingView } from '@/api/admin/market'
 import { proxyAddress } from '@/utils/proxyAddress'
 import type { Account, AccountPlatform, AccountType, Proxy as AccountProxy, AdminGroup, WindowStats } from '@/types'
+import { isSupportedPlatform } from '@/utils/platforms'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -395,6 +390,7 @@ const selPlatforms = computed<AccountPlatform[]>(() => {
     accounts.value
       .filter(a => isSelected(a.id))
       .map(a => a.platform)
+      .filter(isSupportedPlatform)
   )
   return [...platforms]
 })
@@ -632,7 +628,8 @@ const toggleColumn = (key: string) => {
 
 const isColumnVisible = (key: string) => !hiddenColumns.has(key)
 
-const isRetiredPlatform = (platform: AccountPlatform) => platform === 'antigravity' || platform === 'sora'
+// Historic rows of a retired / unknown platform stay visible but read-only (no edit, no bulk selection).
+const isRetiredPlatform = (platform: string) => !isSupportedPlatform(platform)
 
 const {
   items: accounts,
@@ -966,40 +963,6 @@ const { pause: pauseAutoRefresh, resume: resumeAutoRefresh } = useIntervalFn(
   1000,
   { immediate: false }
 )
-
-// Antigravity 订阅等级辅助函数
-function getAntigravityTierFromRow(row: any): string | null {
-  if (row.platform !== 'antigravity') return null
-  const extra = row.extra as Record<string, unknown> | undefined
-  if (!extra) return null
-  const lca = extra.load_code_assist as Record<string, unknown> | undefined
-  if (!lca) return null
-  const paid = lca.paidTier as Record<string, unknown> | undefined
-  if (paid && typeof paid.id === 'string') return paid.id
-  const current = lca.currentTier as Record<string, unknown> | undefined
-  if (current && typeof current.id === 'string') return current.id
-  return null
-}
-
-function getAntigravityTierLabel(row: any): string | null {
-  const tier = getAntigravityTierFromRow(row)
-  switch (tier) {
-    case 'free-tier': return t('admin.accounts.tier.free')
-    case 'g1-pro-tier': return t('admin.accounts.tier.pro')
-    case 'g1-ultra-tier': return t('admin.accounts.tier.ultra')
-    default: return null
-  }
-}
-
-function getAntigravityTierClass(row: any): string {
-  const tier = getAntigravityTierFromRow(row)
-  switch (tier) {
-    case 'free-tier': return 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
-    case 'g1-pro-tier': return 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300'
-    case 'g1-ultra-tier': return 'bg-purple-100 text-purple-600 dark:bg-purple-900/40 dark:text-purple-300'
-    default: return ''
-  }
-}
 
 // All available columns
 const allColumns = computed(() => {
@@ -1522,6 +1485,7 @@ const handleResetQuota = async (a: Account) => {
 const handleDelete = (a: Account) => { deletingAcc.value = a; showDeleteDialog.value = true }
 const confirmDelete = async () => { if(!deletingAcc.value) return; try { await adminAPI.accounts.delete(deletingAcc.value.id); showDeleteDialog.value = false; deletingAcc.value = null; reload() } catch (error) { console.error('Failed to delete account:', error) } }
 const handleToggleSchedulable = async (a: Account) => {
+  if (isRetiredPlatform(a.platform)) return
   const nextSchedulable = !a.schedulable
   togglingSchedulable.value = a.id
   try {

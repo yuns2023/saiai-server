@@ -811,7 +811,7 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import type { UserSubscription, Group, GroupPlatform, SubscriptionType } from '@/types'
+import type { UserSubscription, Group, PlatformValue, SubscriptionType } from '@/types'
 import type { SimpleUser } from '@/api/admin/usage'
 import type { Column } from '@/components/common/types'
 import { formatDateOnly } from '@/utils/format'
@@ -828,6 +828,7 @@ import Select from '@/components/common/Select.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { isSupportedPlatform } from '@/utils/platforms'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -836,7 +837,7 @@ interface GroupOption {
   value: number
   label: string
   description: string | null
-  platform: GroupPlatform
+  platform: PlatformValue
   subscriptionType: SubscriptionType
   rate: number
 }
@@ -1038,10 +1039,7 @@ const groupOptions = computed(() => [
 const platformFilterOptions = computed(() => [
   { value: '', label: t('admin.subscriptions.allPlatforms') },
   { value: 'anthropic', label: 'Anthropic' },
-  { value: 'openai', label: 'OpenAI' },
-  { value: 'gemini', label: 'Gemini' },
-  { value: 'antigravity', label: 'Antigravity' },
-  { value: 'sora', label: 'Sora' }
+  { value: 'openai', label: 'OpenAI' }
 ])
 
 // Group options for assign (only subscription type groups)
@@ -1051,8 +1049,7 @@ const subscriptionGroupOptions = computed(() =>
       (g) =>
         g.subscription_type === 'subscription' &&
         g.status === 'active' &&
-        g.platform !== 'antigravity' &&
-        g.platform !== 'sora'
+        isSupportedPlatform(g.platform)
     )
     .map((g) => ({
       value: g.id,

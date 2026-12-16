@@ -50,8 +50,6 @@ function mountModal() {
         status: 'active',
         allowed_groups: [],
         payg_discount_multiplier: 0.9,
-        sora_storage_quota_bytes: 0,
-        sora_storage_used_bytes: 0,
         created_at: '2026-01-01T00:00:00Z',
         updated_at: '2026-01-01T00:00:00Z'
       }

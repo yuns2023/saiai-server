@@ -2,10 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 
-const { updateAccountMock, createAccountMock, checkMixedChannelRiskMock } = vi.hoisted(() => ({
+const { updateAccountMock, createAccountMock } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
-  createAccountMock: vi.fn(),
-  checkMixedChannelRiskMock: vi.fn()
+  createAccountMock: vi.fn()
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -17,7 +16,6 @@ vi.mock('@/api/admin', () => ({
     accounts: {
       update: updateAccountMock,
       create: createAccountMock,
-      checkMixedChannelRisk: checkMixedChannelRiskMock,
       listClaudeCarpoolDevices: vi.fn()
     }
   }
@@ -92,7 +90,6 @@ async function saveEdit(wrapper: ReturnType<typeof mountEdit>) {
 describe('platform relay toggle (edit)', () => {
   beforeEach(() => {
     updateAccountMock.mockReset().mockResolvedValue({ id: 1 })
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
   })
 
   it('is shown only for Anthropic API-key accounts', () => {
@@ -139,7 +136,6 @@ describe('platform relay toggle (edit)', () => {
 describe('platform relay toggle (create)', () => {
   beforeEach(() => {
     createAccountMock.mockReset().mockResolvedValue({ id: 1 })
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
   })
 
   function mountCreate() {

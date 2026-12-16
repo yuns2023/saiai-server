@@ -17,10 +17,9 @@ import type {
   ClaudeModel,
   AccountUsageStatsResponse,
   TempUnschedulableStatus,
-  AdminDataPayload,
-  AdminDataImportResult,
-  CheckMixedChannelRequest,
-  CheckMixedChannelResponse
+  AdminDataExportPayload,
+  AdminDataImportPayload,
+  AdminDataImportResult
 } from '@/types'
 
 /**
@@ -176,16 +175,6 @@ export async function update(id: number, updates: UpdateAccountRequest): Promise
   } catch (err) {
     throw localizeAccountWriteError(err)
   }
-}
-
-/**
- * Check mixed-channel risk for account-group binding.
- */
-export async function checkMixedChannelRisk(
-  payload: CheckMixedChannelRequest
-): Promise<CheckMixedChannelResponse> {
-  const { data } = await apiClient.post<CheckMixedChannelResponse>('/admin/accounts/check-mixed-channel', payload)
-  return data
 }
 
 /**
@@ -713,7 +702,7 @@ export async function exportData(options?: {
     owner_user_id?: number
   }
   includeProxies?: boolean
-}): Promise<AdminDataPayload> {
+}): Promise<AdminDataExportPayload> {
   const params: Record<string, string> = {}
   if (options?.ids && options.ids.length > 0) {
     params.ids = options.ids.join(',')
@@ -728,12 +717,12 @@ export async function exportData(options?: {
   if (options?.includeProxies === false) {
     params.include_proxies = 'false'
   }
-  const { data } = await apiClient.get<AdminDataPayload>('/admin/accounts/data', { params })
+  const { data } = await apiClient.get<AdminDataExportPayload>('/admin/accounts/data', { params })
   return data
 }
 
 export async function importData(payload: {
-  data: AdminDataPayload
+  data: AdminDataImportPayload
   skip_default_group_bind?: boolean
 }): Promise<AdminDataImportResult> {
   const { data } = await apiClient.post<AdminDataImportResult>('/admin/accounts/data', {
@@ -872,7 +861,6 @@ export const accountsAPI = {
   getById,
   create,
   update,
-  checkMixedChannelRisk,
   delete: deleteAccount,
   toggleStatus,
   listClaudeCarpoolDevices,

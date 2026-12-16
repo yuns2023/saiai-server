@@ -2,10 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 
-const { updateAccountMock, getByIdMock, checkMixedChannelRiskMock, showWarningMock, showErrorMock } = vi.hoisted(() => ({
+const { updateAccountMock, getByIdMock, showWarningMock, showErrorMock } = vi.hoisted(() => ({
   updateAccountMock: vi.fn(),
   getByIdMock: vi.fn(),
-  checkMixedChannelRiskMock: vi.fn(),
   showWarningMock: vi.fn(),
   showErrorMock: vi.fn()
 }))
@@ -19,7 +18,6 @@ vi.mock('@/api/admin', () => ({
     accounts: {
       update: updateAccountMock,
       getById: getByIdMock,
-      checkMixedChannelRisk: checkMixedChannelRiskMock,
       listClaudeCarpoolDevices: vi.fn().mockResolvedValue({ recorded_items: [], overflow_items: [] })
     },
     users: { list: vi.fn().mockResolvedValue({ items: [] }), getById: vi.fn().mockResolvedValue(null) },
@@ -66,7 +64,6 @@ describe('EditAccountModal deny lists', () => {
     ['openai oauth', account({ id: 17, platform: 'openai', type: 'oauth', credentials: { access_token: 't' } })]
   ])('loads and round-trips the lists for %s', async (_name, acc) => {
     updateAccountMock.mockReset().mockResolvedValue({ ...acc, denied_user_ids: [], denied_api_keys: [] })
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     getByIdMock.mockReset().mockResolvedValue({ ...acc, denied_user_ids: [4], denied_api_keys: [{ id: 2, user_id: 1, name: 'relay' }] })
     const wrapper = mountModal(acc)
     await flushPromises()
@@ -84,7 +81,6 @@ describe('EditAccountModal deny lists', () => {
 
   it('never submits the lists when they could not be loaded', async () => {
     updateAccountMock.mockReset().mockResolvedValue(account())
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     getByIdMock.mockReset().mockResolvedValue(account()) // fields absent = unknown
     const wrapper = mountModal()
     await flushPromises()
@@ -98,7 +94,6 @@ describe('EditAccountModal deny lists', () => {
 
   it('does not submit while the lists are still loading', async () => {
     updateAccountMock.mockReset().mockResolvedValue(account())
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     getByIdMock.mockReset().mockReturnValue(new Promise(() => {}))
     const wrapper = mountModal()
     await flushPromises()
@@ -109,7 +104,6 @@ describe('EditAccountModal deny lists', () => {
   })
 
   it('warns when the auth cache invalidation was incomplete and reports a failed save', async () => {
-    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     getByIdMock.mockReset().mockResolvedValue({ ...account(), denied_user_ids: [], denied_api_keys: [] })
     updateAccountMock.mockReset().mockResolvedValue({ ...account(), denied_user_ids: [], denied_api_keys: [], cache_invalidation_incomplete: true })
     showWarningMock.mockReset()

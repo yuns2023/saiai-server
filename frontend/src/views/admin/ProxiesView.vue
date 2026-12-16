@@ -1566,10 +1566,6 @@ const qualityTargetLabel = (target: string) => {
       return 'OpenAI'
     case 'anthropic':
       return 'Anthropic'
-    case 'gemini':
-      return 'Gemini'
-    case 'sora':
-      return 'Sora'
     default:
       return target
   }

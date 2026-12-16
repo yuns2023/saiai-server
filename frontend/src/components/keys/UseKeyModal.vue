@@ -25,6 +25,16 @@
         </div>
       </div>
 
+      <!-- Retired / unknown platform: no setup instructions -->
+      <div
+        v-else-if="!platformSupported"
+        data-testid="retired-platform-notice"
+        class="flex items-start gap-3 rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300"
+      >
+        <Icon name="infoCircle" size="md" class="mt-0.5 flex-shrink-0 text-gray-400" />
+        <p>{{ t('keys.useKeyModal.retiredPlatform') }}</p>
+      </div>
+
       <!-- Platform-specific content -->
       <template v-else>
         <!-- Description -->
@@ -137,7 +147,7 @@
                 </button>
               </div>
               <!-- Code Content -->
-              <pre class="p-4 text-sm font-mono text-gray-100 overflow-x-auto"><code v-if="file.highlighted" v-html="file.highlighted"></code><code v-else v-text="file.content"></code></pre>
+              <pre class="p-4 text-sm font-mono text-gray-100 overflow-x-auto"><code v-text="file.content"></code></pre>
             </div>
           </div>
         </div>
@@ -180,7 +190,6 @@
           </div>
           <p v-else class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.useKeyModal.launch.desktopHint') }}</p>
         </section>
-        <p v-else-if="platform === 'gemini'" class="text-sm text-gray-600 dark:text-gray-400">{{ t('keys.useKeyModal.steps.geminiStart') }}</p>
 
         <!-- Usage Note -->
         <div v-if="showPlatformNote" class="flex items-start gap-3 p-3 rounded-lg bg-blue-50 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-800">
@@ -223,14 +232,16 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
-import type { APIEndpoint, GroupPlatform } from '@/types'
+import type { APIEndpoint, PlatformValue } from '@/types'
+import { isSupportedPlatform } from '@/utils/platforms'
 
 interface Props {
   show: boolean
 	apiKey: string
 	baseUrl: string
 	apiEndpoints?: APIEndpoint[]
-	platform: GroupPlatform | null
+	/** The key's group platform as read back; retired / unknown platforms get no setup instructions. */
+	platform: PlatformValue | null
   newlyCreated?: boolean
 }
 
@@ -248,7 +259,6 @@ interface FileConfig {
   path: string
   content: string
   hint?: string  // Optional hint message for this file
-  highlighted?: string
 }
 
 const props = defineProps<Props>()
@@ -316,8 +326,6 @@ const defaultClientTab = computed(() => {
       return 'codex'
     case 'anthropic':
       return 'claude'
-    case 'gemini':
-      return 'gemini'
     default:
       return 'unsupported'
   }
@@ -391,25 +399,6 @@ const TerminalIcon = {
   }
 }
 
-// Sparkle icon for Gemini
-const SparkleIcon = {
-  render() {
-    return h('svg', {
-      fill: 'none',
-      stroke: 'currentColor',
-      viewBox: '0 0 24 24',
-      'stroke-width': '1.5',
-      class: 'w-4 h-4'
-    }, [
-      h('path', {
-        'stroke-linecap': 'round',
-        'stroke-linejoin': 'round',
-        d: 'M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z'
-      })
-    ])
-  }
-}
-
 const clientTabs = computed((): TabConfig[] => {
   if (!props.platform) return []
 	switch (props.platform) {
@@ -417,10 +406,6 @@ const clientTabs = computed((): TabConfig[] => {
 			return [{ id: 'codex', label: t('keys.useKeyModal.cliTabs.codexCli'), icon: TerminalIcon }]
     case 'anthropic':
       return [{ id: 'claude', label: t('keys.useKeyModal.cliTabs.claudeCode'), icon: TerminalIcon }]
-    case 'gemini':
-      return [
-        { id: 'gemini', label: t('keys.useKeyModal.cliTabs.geminiCli'), icon: SparkleIcon }
-      ]
     default:
       return []
   }
@@ -446,8 +431,6 @@ const platformDescription = computed(() => {
 			return t('keys.useKeyModal.openai.description')
     case 'anthropic':
       return t('keys.useKeyModal.description')
-    case 'gemini':
-      return t('keys.useKeyModal.gemini.description')
     default:
       return ''
   }
@@ -459,30 +442,13 @@ const platformNote = computed(() => {
 			return t('keys.useKeyModal.openai.note')
     case 'anthropic':
       return t('keys.useKeyModal.note')
-    case 'gemini':
-      return t('keys.useKeyModal.gemini.note')
     default:
       return ''
   }
 })
 
+const platformSupported = computed(() => isSupportedPlatform(props.platform))
 const showPlatformNote = computed(() => true)
-
-const escapeHtml = (value: string) => value
-  .replace(/&/g, '&amp;')
-  .replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;')
-  .replace(/'/g, '&#39;')
-
-const wrapToken = (className: string, value: string) =>
-  `<span class="${className}">${escapeHtml(value)}</span>`
-
-const keyword = (value: string) => wrapToken('text-emerald-300', value)
-const variable = (value: string) => wrapToken('text-sky-200', value)
-const operator = (value: string) => wrapToken('text-slate-400', value)
-const string = (value: string) => wrapToken('text-amber-200', value)
-const comment = (value: string) => wrapToken('text-slate-500', value)
 
 const getCliBase = (baseUrl: string) => {
   try {
@@ -532,7 +498,6 @@ const powershellCodexBootstrap = (cliBase: string, args: string) =>
 const cmdCodexBootstrap = (cliBase: string, args: string) =>
   `powershell -NoProfile -ExecutionPolicy Bypass -Command "${powershellCodexBootstrap(cliBase, args)}"`
 
-// Syntax highlighting helpers
 // Generate file configs based on platform and active tab
 const currentFiles = computed((): FileConfig[] => {
   const baseUrl = effectiveBaseUrl.value
@@ -543,8 +508,6 @@ const currentFiles = computed((): FileConfig[] => {
 			return generateCodexCliFiles(baseUrl, apiKey)
     case 'anthropic':
       return generateClaudeCodeFiles(getGatewayRoot(baseUrl), apiKey)
-    case 'gemini':
-      return [generateGeminiCliContent(baseUrl, apiKey)]
     default:
       return []
   }
@@ -603,51 +566,6 @@ function generateCodexCliFiles(baseUrl: string, apiKey: string): FileConfig[] {
   }
 
   return [{ path, content, hint: t('keys.useKeyModal.openai.saiaiCliHint') }]
-}
-
-function generateGeminiCliContent(baseUrl: string, apiKey: string): FileConfig {
-  const model = 'gemini-2.0-flash'
-  const modelComment = t('keys.useKeyModal.gemini.modelComment')
-  let path: string
-  let content: string
-  let highlighted: string
-
-  switch (activeTab.value) {
-    case 'unix':
-      path = 'Terminal'
-      content = `export GOOGLE_GEMINI_BASE_URL="${baseUrl}"
-export GEMINI_API_KEY="${apiKey}"
-export GEMINI_MODEL="${model}"  # ${modelComment}`
-      highlighted = `${keyword('export')} ${variable('GOOGLE_GEMINI_BASE_URL')}${operator('=')}${string(`"${baseUrl}"`)}
-${keyword('export')} ${variable('GEMINI_API_KEY')}${operator('=')}${string(`"${apiKey}"`)}
-${keyword('export')} ${variable('GEMINI_MODEL')}${operator('=')}${string(`"${model}"`)}  ${comment(`# ${modelComment}`)}`
-      break
-    case 'cmd':
-      path = 'Command Prompt'
-      content = `set GOOGLE_GEMINI_BASE_URL=${baseUrl}
-set GEMINI_API_KEY=${apiKey}
-set GEMINI_MODEL=${model}`
-      highlighted = `${keyword('set')} ${variable('GOOGLE_GEMINI_BASE_URL')}${operator('=')}${string(baseUrl)}
-${keyword('set')} ${variable('GEMINI_API_KEY')}${operator('=')}${string(apiKey)}
-${keyword('set')} ${variable('GEMINI_MODEL')}${operator('=')}${string(model)}
-${comment(`REM ${modelComment}`)}`
-      break
-    case 'powershell':
-      path = 'PowerShell'
-      content = `$env:GOOGLE_GEMINI_BASE_URL="${baseUrl}"
-$env:GEMINI_API_KEY="${apiKey}"
-$env:GEMINI_MODEL="${model}"  # ${modelComment}`
-      highlighted = `${keyword('$env:')}${variable('GOOGLE_GEMINI_BASE_URL')}${operator('=')}${string(`"${baseUrl}"`)}
-${keyword('$env:')}${variable('GEMINI_API_KEY')}${operator('=')}${string(`"${apiKey}"`)}
-${keyword('$env:')}${variable('GEMINI_MODEL')}${operator('=')}${string(`"${model}"`)}  ${comment(`# ${modelComment}`)}`
-      break
-    default:
-      path = 'Terminal'
-      content = ''
-      highlighted = ''
-  }
-
-  return { path, content, highlighted }
 }
 
 function resetCopyFeedback() {

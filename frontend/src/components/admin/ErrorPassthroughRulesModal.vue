@@ -318,6 +318,29 @@
                 <span class="text-xs text-gray-700 dark:text-gray-300">{{ platform.label }}</span>
               </label>
             </div>
+            <!-- Retired / unknown platforms stored on this rule: kept in the payload untouched
+                 (never silently dropped — an empty list would match every platform). -->
+            <div v-if="retiredFormPlatforms.length > 0" class="mt-2" data-testid="retired-platforms">
+              <p class="text-xs text-amber-700 dark:text-amber-400">{{ t('admin.errorPassthrough.form.retiredPlatforms') }}</p>
+              <div class="mt-1 flex flex-wrap gap-2">
+                <span
+                  v-for="platform in retiredFormPlatforms"
+                  :key="platform"
+                  class="inline-flex items-center gap-1 rounded-sm bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+                >
+                  {{ platform }}
+                  <button
+                    type="button"
+                    class="text-gray-400 hover:text-red-500"
+                    :data-testid="`remove-retired-platform-${platform}`"
+                    :title="t('admin.errorPassthrough.form.removeRetiredPlatform')"
+                    :aria-label="t('admin.errorPassthrough.form.removeRetiredPlatform')"
+                    @click="removeRetiredPlatform(platform)"
+                  >×</button>
+                </span>
+              </div>
+              <p class="input-hint text-xs mt-1">{{ t('admin.errorPassthrough.form.retiredPlatformsHint') }}</p>
+            </div>
             <p class="input-hint text-xs mt-1">{{ t('admin.errorPassthrough.form.platformsHint') }}</p>
           </div>
         </div>
@@ -415,6 +438,18 @@
       </template>
     </BaseDialog>
 
+    <!-- Widen-to-all-platforms Confirmation -->
+    <ConfirmDialog
+      :show="showAllPlatformsConfirm"
+      :title="t('admin.errorPassthrough.allPlatformsConfirmTitle')"
+      :message="t('admin.errorPassthrough.allPlatformsConfirmMessage', { name: form.name })"
+      :confirm-text="t('common.confirm')"
+      :cancel-text="t('common.cancel')"
+      :danger="true"
+      @confirm="confirmAllPlatforms"
+      @cancel="showAllPlatformsConfirm = false"
+    />
+
     <!-- Delete Confirmation -->
     <ConfirmDialog
       :show="showDeleteDialog"
@@ -435,6 +470,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import type { ErrorPassthroughRule } from '@/api/admin/errorPassthrough'
+import { SUPPORTED_PLATFORMS, isSupportedPlatform, platformLabel } from '@/utils/platforms'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -484,11 +520,14 @@ const matchModeOptions = computed(() => [
   { value: 'all', label: t('admin.errorPassthrough.matchMode.all'), description: t('admin.errorPassthrough.matchMode.allHint') }
 ])
 
-const platformOptions = [
-  { value: 'anthropic', label: 'Anthropic' },
-  { value: 'openai', label: 'OpenAI' },
-  { value: 'gemini', label: 'Gemini' }
-]
+const platformOptions = SUPPORTED_PLATFORMS.map((value) => ({ value, label: platformLabel(value) }))
+
+// Platforms on the rule that can no longer be picked (retired). Shown read-only and sent
+// back as stored; only an explicit removal by the admin drops one.
+const retiredFormPlatforms = computed(() => form.platforms.filter((p) => !isSupportedPlatform(p)))
+const removeRetiredPlatform = (platform: string) => {
+  form.platforms = form.platforms.filter((p) => p !== platform)
+}
 
 // Load rules when dialog opens
 watch(() => props.show, (newVal) => {
@@ -571,7 +610,20 @@ const parseKeywords = (): string[] => {
     .filter(s => s.length > 0)
 }
 
-const handleSubmit = async () => {
+// 原规则限定了平台、本次提交却为空（= 对所有平台生效）时，必须管理员再确认一次。
+const showAllPlatformsConfirm = ref(false)
+const widensToAllPlatforms = () =>
+  !!(showEditModal.value && editingRule.value && editingRule.value.platforms.length > 0 && form.platforms.length === 0)
+
+const handleSubmit = () => submitRule(false)
+
+const confirmAllPlatforms = () => {
+  showAllPlatformsConfirm.value = false
+  submitRule(true)
+}
+
+const submitRule = async (allPlatformsConfirmed: boolean) => {
+  if (submitting.value) return
   if (!form.name.trim()) {
     appStore.showError(t('admin.errorPassthrough.nameRequired'))
     return
@@ -585,6 +637,11 @@ const handleSubmit = async () => {
     return
   }
 
+  if (!allPlatformsConfirmed && widensToAllPlatforms()) {
+    showAllPlatformsConfirm.value = true
+    return
+  }
+
   submitting.value = true
   try {
     const data = {
@@ -594,7 +651,7 @@ const handleSubmit = async () => {
       error_codes: errorCodes,
       keywords: keywords,
       match_mode: form.match_mode,
-      platforms: form.platforms,
+      platforms: [...form.platforms],
       passthrough_code: form.passthrough_code,
       response_code: form.passthrough_code ? null : form.response_code,
       passthrough_body: form.passthrough_body,

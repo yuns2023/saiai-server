@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
   exchangeCode: vi.fn(),
+  // Sentinel only: the API no longer has this call; a component calling it would fail the tests.
   checkMixedChannelRisk: vi.fn(),
   listClaudeCarpoolDevices: vi.fn()
 }))
@@ -68,7 +69,6 @@ async function importSetupToken(w: Wrapper) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  api.checkMixedChannelRisk.mockResolvedValue({ has_risk: false })
   api.create.mockImplementation(async (payload: { name: string }) => ({ id: 41, name: payload.name }))
 })
 
@@ -146,100 +146,54 @@ describe('CreateAccountModal hosted group owner', () => {
     expect(prompt(loaded).props('question')).toBeNull()
   })
 
-  it('a save waiting on its channel check keeps "only bind" when a later save chooses "set as owner"', async () => {
-    const checkA = deferred<{ has_risk: boolean }>()
-    api.checkMixedChannelRisk
-      .mockResolvedValueOnce({ has_risk: false }) // A, step 1
-      .mockImplementationOnce(() => checkA.promise) // A, before its create: pending
-      .mockResolvedValue({ has_risk: false }) // B
-    let next = 40
-    api.create.mockImplementation(async (payload: { name: string }) => ({ id: ++next, name: payload.name }))
+  it('a save whose create is still pending keeps "only bind" when a later save chooses "set as owner"', async () => {
+    const createA = deferred<{ id: number; name: string }>()
+    api.create
+      .mockImplementationOnce(() => createA.promise) // A: pending
+      .mockImplementationOnce(async (payload: { name: string }) => ({ id: 41, name: payload.name })) // B
     const w = mountCreate()
-    // A: same hosted group, "only bind"; its create waits on the channel check.
+    // A: same hosted group, "only bind"; its create is in flight.
     await submitStep1(w, [2])
     await answer(w, 'bind_only')
     await importSetupToken(w)
-    expect(api.create).not.toHaveBeenCalled()
-    // B: back to step 1, same group, "set as owner"; B is created first.
+    expect(api.create).toHaveBeenCalledTimes(1)
+    // B: back to step 1, same group, "set as owner"; B finishes first.
     ;(w.vm as unknown as { goBackToBasicInfo: () => void }).goBackToBasicInfo()
     await flushPromises()
     await submitStep1(w, [2])
     await answer(w, 'assign')
     await importSetupToken(w)
-    expect(api.create).toHaveBeenCalledTimes(1)
-    expect(w.emitted('owner-assign')).toEqual([[{ ...offer, accounts: [{ id: 41, name: 'Hosted account' }] }]])
-    // A's check resolves: A is created, and never handed to B's owner step.
-    checkA.resolve({ has_risk: false })
-    await flushPromises()
     expect(api.create).toHaveBeenCalledTimes(2)
+    expect(w.emitted('owner-assign')).toEqual([[{ ...offer, accounts: [{ id: 41, name: 'Hosted account' }] }]])
+    // A's create resolves: never handed to B's owner step.
+    createA.resolve({ id: 40, name: 'Hosted account' })
+    await flushPromises()
     expect(w.emitted('owner-assign')).toHaveLength(1)
   })
 
-  it('groups changed while the step-1 channel check is pending: the old check never advances, the new groups are judged', async () => {
-    const check = deferred<{ has_risk: boolean }>()
-    api.checkMixedChannelRisk.mockImplementationOnce(() => check.promise)
+  it('never calls the retired mixed-channel pre-check and sends no risk flag (works whether or not the server still has it)', async () => {
     const w = mountCreate()
-    // Judged on an ordinary group: nothing to ask; the channel check is pending.
     await submitStep1(w, [3])
     expect(prompt(w).props('question')).toBeNull()
-    expect(api.checkMixedChannelRisk.mock.calls[0][0].group_ids).toEqual([3])
-    // Meanwhile the admin picks amanda's hosted group (the 12-01 case).
-    w.getComponent(GroupSelector).vm.$emit('update:modelValue', [2])
-    await flushPromises()
-    check.resolve({ has_risk: false })
-    await flushPromises()
-    expect(w.findComponent(OAuthAuthorizationFlow).exists()).toBe(false)
-    expect(store.showInfo).toHaveBeenCalledWith('admin.accounts.hostedOwner.groupsChanged')
-    expect(api.create).not.toHaveBeenCalled()
-    // Submitting again judges the new groups.
-    await w.get('#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-    expect(prompt(w).props('question')).toEqual({ kind: 'offer', ...offer })
-  })
-
-  it('a stale channel check with risk is dropped unseen and confirms nothing for the next submit', async () => {
-    const check = deferred<{ has_risk: boolean }>()
-    api.checkMixedChannelRisk.mockImplementationOnce(() => check.promise)
-    const w = mountCreate()
-    const riskDialog = () => w.getComponent(ConfirmDialog)
-    await submitStep1(w, [3])
-    w.getComponent(GroupSelector).vm.$emit('update:modelValue', [2])
-    await flushPromises()
-    check.resolve({ has_risk: true })
-    await flushPromises()
-    // The G1 risk is never shown for the G2 form, and nothing advances.
-    expect(riskDialog().props('show')).toBe(false)
-    expect(w.findComponent(OAuthAuthorizationFlow).exists()).toBe(false)
-    // Submitting again: the new groups are judged and checked again (no carried-over confirmation).
-    await w.get('#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-    await answer(w, 'assign')
-    expect(api.checkMixedChannelRisk).toHaveBeenCalledTimes(2)
-    expect(api.checkMixedChannelRisk.mock.calls[1][0].group_ids).toEqual([2])
+    // Step 1 advances straight to authorization.
+    expect(w.findComponent(OAuthAuthorizationFlow).exists()).toBe(true)
     await importSetupToken(w)
     expect(api.create).toHaveBeenCalledTimes(1)
-    expect(api.create.mock.calls[0][0].group_ids).toEqual([2])
+    expect(api.create.mock.calls[0][0].group_ids).toEqual([3])
     expect(api.create.mock.calls[0][0]).not.toHaveProperty('confirm_mixed_channel_risk')
+    expect(api.checkMixedChannelRisk).not.toHaveBeenCalled()
+    // No risk dialog exists any more.
+    expect(w.findComponent(ConfirmDialog).exists()).toBe(false)
   })
 
-  it('accepting a risk shown for groups that changed since confirms nothing', async () => {
-    api.checkMixedChannelRisk.mockResolvedValueOnce({ has_risk: true })
+  it('groups changed after step 1 are judged again on the next submit', async () => {
     const w = mountCreate()
-    const riskDialog = () => w.getComponent(ConfirmDialog)
     await submitStep1(w, [3])
-    expect(riskDialog().props('show')).toBe(true)
-    // The admin changes the groups behind the risk dialog, then accepts it.
-    w.getComponent(GroupSelector).vm.$emit('update:modelValue', [2])
+    expect(prompt(w).props('question')).toBeNull()
+    ;(w.vm as unknown as { goBackToBasicInfo: () => void }).goBackToBasicInfo()
     await flushPromises()
-    riskDialog().vm.$emit('confirm')
-    await flushPromises()
-    expect(w.findComponent(OAuthAuthorizationFlow).exists()).toBe(false)
-    expect(store.showInfo).toHaveBeenCalledWith('admin.accounts.hostedOwner.groupsChanged')
-    // The next submit checks again.
-    await w.get('#create-account-form').trigger('submit.prevent')
-    await flushPromises()
-    await answer(w, 'bind_only')
-    expect(api.checkMixedChannelRisk).toHaveBeenCalledTimes(2)
+    await submitStep1(w, [2])
+    expect(prompt(w).props('question')).toEqual({ kind: 'offer', ...offer })
   })
 
   it('a batch keeps the confirmed platform and type when the form switches platform during the exchange', async () => {

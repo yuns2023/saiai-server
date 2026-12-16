@@ -206,14 +206,14 @@ import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import type { AdminUser, Group, GroupPlatform } from '@/types'
+import type { AdminUser, Group, PlatformValue } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 
 interface GroupRateConfig {
   groupId: number
   groupName: string
-  platform: GroupPlatform
+  platform: PlatformValue
   isExclusive: boolean
   hosted: boolean
   defaultRate: number

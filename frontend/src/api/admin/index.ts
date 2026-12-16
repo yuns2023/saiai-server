@@ -15,7 +15,6 @@ import settingsAPI from './settings'
 import modelPricingAPI from './modelPricing'
 import subscriptionsAPI from './subscriptions'
 import usageAPI from './usage'
-import geminiAPI from './gemini'
 import userAttributesAPI from './userAttributes'
 import opsAPI from './ops'
 import errorPassthroughAPI from './errorPassthrough'
@@ -45,7 +44,6 @@ export const adminAPI = {
   modelPricing: modelPricingAPI,
   subscriptions: subscriptionsAPI,
   usage: usageAPI,
-  gemini: geminiAPI,
   userAttributes: userAttributesAPI,
   ops: opsAPI,
   errorPassthrough: errorPassthroughAPI,
@@ -73,7 +71,6 @@ export {
   modelPricingAPI,
   subscriptionsAPI,
   usageAPI,
-  geminiAPI,
   userAttributesAPI,
   opsAPI,
   errorPassthroughAPI,

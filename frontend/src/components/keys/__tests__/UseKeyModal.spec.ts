@@ -198,20 +198,23 @@ describe('UseKeyModal', () => {
     )
   })
 
-  it('keeps direct Gemini configuration', async () => {
-    const gemini = mountModal({ platform: 'gemini' })
-    await nextTick()
-    expect(command(gemini)).toContain('GOOGLE_GEMINI_BASE_URL')
-    expect(command(gemini)).toContain('TEST_ONLY_API_KEY')
-    expect(gemini.find('[data-testid="client-launch"]').exists()).toBe(false)
-    expect(gemini.text()).toContain('keys.useKeyModal.steps.geminiStart')
-    expect(gemini.find('details').exists()).toBe(false)
-  })
-
-  it.each(['antigravity', 'sora'])('does not generate setup instructions for retired %s keys', async (platform) => {
+  it.each(['gemini', 'antigravity', 'sora', 'some-future-platform'])('does not generate setup instructions for retired / unknown %s keys', async (platform) => {
     const wrapper = mountModal({ platform })
     await nextTick()
     expect(wrapper.findAll('pre code')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="client-launch"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toMatch(/GEMINI|GOOGLE_/)
+    // One plain notice instead of an empty description, note box and config section.
+    expect(wrapper.get('[data-testid="retired-platform-notice"]').text()).toBe('keys.useKeyModal.retiredPlatform')
+    expect(wrapper.text()).not.toContain('keys.useKeyModal.note')
+    expect(wrapper.find('details').exists()).toBe(false)
+    expect(wrapper.findAll('pre')).toHaveLength(0)
+  })
+
+  it.each(['anthropic', 'openai'])('shows no retired notice for %s', async (platform) => {
+    const wrapper = mountModal({ platform })
+    await nextTick()
+    expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(false)
   })
 
   it('does not expose withdrawn V2 setup or launcher commands', async () => {

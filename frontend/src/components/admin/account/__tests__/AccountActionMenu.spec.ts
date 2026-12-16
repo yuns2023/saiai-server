@@ -84,7 +84,17 @@ describe('AccountActionMenu set owner action', () => {
     await wrapper.get('[data-testid="menu-set-owner"]').trigger('click')
     expect(wrapper.emitted('set-owner')).toEqual([[account]])
     expect(wrapper.emitted('close')).toBeTruthy()
-    expect(mountMenu(makeAccount({ platform: 'sora' })).find('[data-testid="menu-set-owner"]').exists()).toBe(false)
+    for (const platform of ['sora', 'gemini', 'antigravity', 'some-future-platform']) {
+      expect(mountMenu(makeAccount({ platform })).find('[data-testid="menu-set-owner"]').exists()).toBe(false)
+    }
+  })
+
+  it('never offers re-authorization for retired / unknown platforms', () => {
+    const reauthLabel = 'admin.accounts.reAuthorize'
+    expect(mountMenu(makeAccount({ platform: 'anthropic', type: 'oauth' })).text()).toContain(reauthLabel)
+    for (const platform of ['gemini', 'antigravity', 'sora']) {
+      expect(mountMenu(makeAccount({ platform, type: 'oauth' })).text()).not.toContain(reauthLabel)
+    }
   })
 })
 

@@ -15,6 +15,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       bulkUpdate: vi.fn(),
+      // Sentinel only: the retired pre-check must never be called.
       checkMixedChannelRisk: vi.fn()
     }
   }
@@ -57,15 +58,11 @@ function mountModal(extraProps: Record<string, unknown> = {}) {
 describe('BulkEditAccountModal', () => {
   beforeEach(() => {
     vi.mocked(adminAPI.accounts.bulkUpdate).mockReset()
-    vi.mocked(adminAPI.accounts.checkMixedChannelRisk).mockReset()
 
     vi.mocked(adminAPI.accounts.bulkUpdate).mockResolvedValue({
       success: 2,
       failed: 0,
       results: []
-    } as any)
-    vi.mocked(adminAPI.accounts.checkMixedChannelRisk).mockResolvedValue({
-      has_risk: false
     } as any)
   })
 
@@ -84,6 +81,53 @@ describe('BulkEditAccountModal', () => {
       credentials: {
         model_mapping: {}
       }
+    })
+  })
+
+  it('changing groups saves directly, without the retired mixed-channel pre-check or risk flag', async () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['anthropic'],
+      selectedTypes: ['oauth']
+    })
+    await wrapper.get('#bulk-edit-groups-enabled').setValue(true)
+    wrapper.findComponent({ name: 'GroupSelector' }).vm.$emit('update:modelValue', [5])
+    await flushPromises()
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(adminAPI.accounts.bulkUpdate).mock.calls[0][1]).toEqual({ group_ids: [5] })
+    expect((adminAPI.accounts as unknown as { checkMixedChannelRisk: ReturnType<typeof vi.fn> }).checkMixedChannelRisk).not.toHaveBeenCalled()
+  })
+
+  describe('group options', () => {
+    const g = (id: number, platform: string) => ({ id, name: `g${id}`, platform, rate_multiplier: 1, subscription_type: 'standard', account_count: 0 })
+    const groups = [g(1, 'anthropic'), g(2, 'openai'), g(3, 'gemini'), g(4, 'antigravity')]
+    const groupOptionIds = (platforms: string[]) => {
+      const wrapper = mount(BulkEditAccountModal, {
+        props: { show: true, accountIds: [1, 2], selectedPlatforms: platforms, selectedTypes: ['apikey'], proxies: [], groups } as any,
+        global: {
+          stubs: {
+            BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+            ConfirmDialog: true, Select: true, ProxySelector: true, Icon: true, GroupBadge: true
+          }
+        }
+      })
+      return {
+        wrapper,
+        ids: wrapper.findAll('#bulk-edit-groups input[type="checkbox"]').map((c) => (c.element as HTMLInputElement).value)
+      }
+    }
+
+    it('one selected platform: lists only that platform\'s groups', () => {
+      expect(groupOptionIds(['anthropic']).ids).toEqual(['1'])
+      expect(groupOptionIds(['openai']).ids).toEqual(['2'])
+    })
+
+    it('mixed platforms: keeps the warning and lists only supported-platform groups', () => {
+      const { wrapper, ids } = groupOptionIds(['anthropic', 'openai'])
+      expect(ids).toEqual(['1', '2'])
+      expect(wrapper.text()).toContain('admin.accounts.bulkEdit.mixedPlatformWarning')
     })
   })
 
