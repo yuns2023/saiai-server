@@ -81,7 +81,7 @@ func (e *refreshAPIExecutorStub) CacheKey(account *Account) string {
 	return "test:api:" + account.Platform
 }
 
-// refreshAPICacheStub implements GeminiTokenCache for OAuthRefreshAPI tests.
+// refreshAPICacheStub implements OAuthTokenCache for OAuthRefreshAPI tests.
 type refreshAPICacheStub struct {
 	lockResult   bool
 	lockErr      error

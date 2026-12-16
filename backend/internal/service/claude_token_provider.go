@@ -15,7 +15,7 @@ const (
 )
 
 // ClaudeTokenCache token cache interface.
-type ClaudeTokenCache = GeminiTokenCache
+type ClaudeTokenCache = OAuthTokenCache
 
 // ClaudeTokenProvider manages access_token for Claude OAuth accounts.
 type ClaudeTokenProvider struct {
