@@ -58,7 +58,7 @@ func (s *OAuthTokenCacheSuite) TestFullRedisKeysUnchanged() {
 		require.Equal(s.T(), "tok-"+cacheKey, got)
 		ttl, err := s.rdb.TTL(s.ctx, "oauth:token:"+cacheKey).Result()
 		require.NoError(s.T(), err)
-		require.Greater(s.T(), ttl, time.Duration(0))
+		require.Greater(s.T(), ttl, 50*time.Second)
 		require.LessOrEqual(s.T(), ttl, time.Minute)
 
 		ok, err := s.cache.AcquireRefreshLock(s.ctx, cacheKey, 30*time.Second)
@@ -69,7 +69,7 @@ func (s *OAuthTokenCacheSuite) TestFullRedisKeysUnchanged() {
 		require.Equal(s.T(), "1", lockVal)
 		lockTTL, err := s.rdb.TTL(s.ctx, "oauth:refresh_lock:"+cacheKey).Result()
 		require.NoError(s.T(), err)
-		require.Greater(s.T(), lockTTL, time.Duration(0))
+		require.Greater(s.T(), lockTTL, 20*time.Second)
 		require.LessOrEqual(s.T(), lockTTL, 30*time.Second)
 
 		// A second holder (e.g. another instance) must not get the lock.

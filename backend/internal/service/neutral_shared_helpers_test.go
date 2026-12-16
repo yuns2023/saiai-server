@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,7 +21,6 @@ func TestShortHash_FixedDigest(t *testing.T) {
 
 func TestDummyThoughtSignature_FixedValue(t *testing.T) {
 	require.Equal(t, "skip_thought_signature_validator", dummyThoughtSignature)
-	require.Equal(t, antigravity.DummyThoughtSignature, dummyThoughtSignature)
 }
 
 func TestFilterThinkingBlocks_DropsDummySignature(t *testing.T) {
