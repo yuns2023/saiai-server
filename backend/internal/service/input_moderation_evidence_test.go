@@ -492,7 +492,7 @@ func TestModerationEvidenceCleanupUsesLockConnectionWithOnePooledConn(t *testing
 	mock.ExpectQuery("SELECT pg_try_advisory_lock").WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
 	mock.ExpectExec("DELETE evidence").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("DELETE access").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec("SELECT pg_advisory_unlock").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT pg_advisory_unlock").WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 	repo := &connCheckingEvidenceRepo{}
 	done := make(chan struct{})
 	go func() { NewModerationEvidenceCleanupService(db, repo, time.Hour).runOnce(); close(done) }()

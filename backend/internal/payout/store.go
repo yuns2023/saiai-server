@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pgsessionlock"
 )
 
 // Store is the payer's Postgres access. Every state change is one READ
@@ -22,6 +24,14 @@ type Store struct {
 
 	mu        sync.Mutex
 	singleton *Singleton // set by AcquireSingleton; nil = not checked (tests, CLI)
+
+	// hookAfterSingletonLock (tests only) runs in AcquireSingleton right
+	// after the lock is taken; an error stands in for a failed backend pid
+	// query.
+	hookAfterSingletonLock func() error
+	// hookBeforeProbe (tests only) runs in the singleton probe goroutine
+	// right before each probe query.
+	hookBeforeProbe func()
 }
 
 // NewStore wraps a database handle.
@@ -1282,23 +1292,21 @@ func (s *Store) WalletView(ctx context.Context, key PayerKey) (WalletLedgerView,
 // TryLockNetwork takes a session advisory lock for one network so two
 // payer processes do not work the same network at once. It is an
 // optimization: correctness comes from the conditional updates.
+//
+// The connection goes back to the pool only when it is known to hold no
+// lock; otherwise it is discarded (see pgsessionlock).
 func (s *Store) TryLockNetwork(ctx context.Context, network string) (func(), bool, error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	var ok bool
-	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtext('owner_payout_payer'), hashtext($1))`, network).Scan(&ok); err != nil {
-		_ = conn.Close()
+	name := "owner_payout_payer:" + network
+	ok, err := pgsessionlock.TryLock(ctx, conn, name, `SELECT pg_try_advisory_lock(hashtext('owner_payout_payer'), hashtext($1))`, network)
+	if err != nil || !ok {
 		return nil, false, err
 	}
-	if !ok {
-		_ = conn.Close()
-		return nil, false, nil
-	}
 	return func() {
-		_, _ = conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(hashtext('owner_payout_payer'), hashtext($1))`, network)
-		_ = conn.Close()
+		pgsessionlock.Unlock(conn, name, `SELECT pg_advisory_unlock(hashtext('owner_payout_payer'), hashtext($1))`, network)
 	}, true, nil
 }
 
@@ -1575,6 +1583,9 @@ func (s *Store) AnchorStatuses(ctx context.Context, network string, txIDs []stri
 // pg_locks shows classid 0, objid = key, objsubid 1).
 const singletonKey = 1885436271
 
+// singletonLockName labels the payer singleton lock in logs.
+const singletonLockName = "owner_payout_payer_singleton"
+
 // Singleton is the process-wide payer lock: a session advisory lock held
 // on a dedicated connection for the life of the process. Exactly one payer
 // process may run (two payers after a database rollback could each see
@@ -1586,6 +1597,10 @@ type Singleton struct {
 	lost chan struct{}
 	once sync.Once
 	stop chan struct{}
+	// probeDone is closed when the probe goroutine has exited; Release
+	// waits for it so no probe query overlaps or follows the unlock.
+	probeDone   chan struct{}
+	releaseOnce sync.Once
 }
 
 // ErrSingletonHeld: another payer process holds the lock.
@@ -1603,24 +1618,33 @@ func (s *Store) AcquireSingleton(ctx context.Context, interval time.Duration) (*
 	if err != nil {
 		return nil, err
 	}
-	var ok bool
-	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, int64(singletonKey)).Scan(&ok); err != nil {
-		_ = conn.Close()
+	// The connection goes back to the pool only when it is known to hold
+	// no lock; otherwise it is discarded (see pgsessionlock).
+	ok, err := pgsessionlock.TryLock(ctx, conn, singletonLockName, `SELECT pg_try_advisory_lock($1)`, int64(singletonKey))
+	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		_ = conn.Close()
 		return nil, ErrSingletonHeld
 	}
-	sg := &Singleton{conn: conn, lost: make(chan struct{}), stop: make(chan struct{})}
-	if err := conn.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&sg.pid); err != nil {
-		_ = conn.Close()
+	sg := &Singleton{conn: conn, lost: make(chan struct{}), stop: make(chan struct{}), probeDone: make(chan struct{})}
+	if s.hookAfterSingletonLock != nil {
+		err = s.hookAfterSingletonLock()
+	}
+	if err == nil {
+		err = conn.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&sg.pid)
+	}
+	if err != nil {
+		// The lock is held: never hand this session back to the pool.
+		pgsessionlock.Discard(conn, singletonLockName, "backend pid query failed after the lock was taken", err)
 		return nil, err
 	}
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
+	beforeProbe := s.hookBeforeProbe
 	go func() {
+		defer close(sg.probeDone)
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
@@ -1628,6 +1652,15 @@ func (s *Store) AcquireSingleton(ctx context.Context, interval time.Duration) (*
 			case <-sg.stop:
 				return
 			case <-t.C:
+				// A tick and stop can be ready together: stop wins.
+				select {
+				case <-sg.stop:
+					return
+				default:
+				}
+				if beforeProbe != nil {
+					beforeProbe()
+				}
 				pctx, cancel := context.WithTimeout(context.Background(), interval)
 				var one int
 				err := conn.QueryRowContext(pctx, `SELECT 1`).Scan(&one)
@@ -1685,9 +1718,13 @@ func (sg *Singleton) Alive() bool {
 	}
 }
 
-// Release unlocks and closes the connection.
+// Release stops the probe, waits for it to exit, then unlocks and ends the
+// connection: back to the pool only when the unlock returned true,
+// otherwise discarded (see pgsessionlock). Further calls do nothing.
 func (sg *Singleton) Release() {
-	close(sg.stop)
-	_, _ = sg.conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, int64(singletonKey))
-	_ = sg.conn.Close()
+	sg.releaseOnce.Do(func() {
+		close(sg.stop)
+		<-sg.probeDone
+		pgsessionlock.Unlock(sg.conn, singletonLockName, `SELECT pg_advisory_unlock($1)`, int64(singletonKey))
+	})
 }

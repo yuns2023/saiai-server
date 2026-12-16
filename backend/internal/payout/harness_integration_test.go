@@ -18,7 +18,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 )
 
-var testDB *sql.DB
+var (
+	testDB  *sql.DB
+	testDSN string
+)
 
 func TestMain(m *testing.M) {
 	ctx := context.Background()
@@ -47,6 +50,7 @@ func TestMain(m *testing.M) {
 		_ = pg.Terminate(ctx)
 		os.Exit(1)
 	}
+	testDSN = dsn
 	for i := 0; i < 60; i++ {
 		testDB, err = sql.Open("postgres", dsn)
 		if err == nil && testDB.PingContext(ctx) == nil {

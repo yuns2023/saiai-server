@@ -4,7 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"hash/fnv"
-	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pgsessionlock"
 )
 
 func hashAdvisoryLockID(key string) int64 {
@@ -13,7 +14,11 @@ func hashAdvisoryLockID(key string) int64 {
 	return int64(h.Sum64())
 }
 
-func tryAcquireDBAdvisoryLock(ctx context.Context, db *sql.DB, lockID int64) (func(), bool) {
+// tryAcquireDBAdvisoryLock takes a session advisory lock on a dedicated
+// connection. The connection goes back to the pool only when it is known to
+// hold no lock; otherwise it is discarded (see pgsessionlock). name only
+// labels the WARN logged when that happens.
+func tryAcquireDBAdvisoryLock(ctx context.Context, db *sql.DB, name string, lockID int64) (func(), bool) {
 	if db == nil {
 		return nil, false
 	}
@@ -26,21 +31,13 @@ func tryAcquireDBAdvisoryLock(ctx context.Context, db *sql.DB, lockID int64) (fu
 		return nil, false
 	}
 
-	acquired := false
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", lockID).Scan(&acquired); err != nil {
-		_ = conn.Close()
-		return nil, false
-	}
-	if !acquired {
-		_ = conn.Close()
+	acquired, err := pgsessionlock.TryLock(ctx, conn, name, "SELECT pg_try_advisory_lock($1)", lockID)
+	if err != nil || !acquired {
 		return nil, false
 	}
 
 	release := func() {
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", lockID)
-		_ = conn.Close()
+		pgsessionlock.Unlock(conn, name, "SELECT pg_advisory_unlock($1)", lockID)
 	}
 	return release, true
 }

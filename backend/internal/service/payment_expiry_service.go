@@ -6,9 +6,14 @@ import (
 	"log"
 	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pgsessionlock"
 )
 
-const paymentExpiryAdvisoryLockID int64 = 731_902_608_085
+const (
+	paymentExpiryAdvisoryLockID int64 = 731_902_608_085
+	paymentExpiryLockName             = "payment_expiry"
+)
 
 // PaymentExpiryService reconciles and expires timed-out orders. A PostgreSQL
 // advisory lock ensures only one application instance performs each pass.
@@ -64,27 +69,17 @@ func (s *PaymentExpiryService) runOnce() {
 		log.Printf("[PaymentExpiry] get database connection failed: %s", safePaymentFailureReason(err))
 		return
 	}
-	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
-			log.Printf("[PaymentExpiry] close database connection failed: %s", safePaymentFailureReason(closeErr))
-		}
-	}()
-	var locked bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", paymentExpiryAdvisoryLockID).Scan(&locked); err != nil {
+	// TryLock / Unlock end conn: back to the pool only when it holds no
+	// lock, otherwise discarded (see pgsessionlock).
+	locked, err := pgsessionlock.TryLock(ctx, conn, paymentExpiryLockName, "SELECT pg_try_advisory_lock($1)", paymentExpiryAdvisoryLockID)
+	if err != nil {
 		log.Printf("[PaymentExpiry] acquire advisory lock failed: %s", safePaymentFailureReason(err))
 		return
 	}
 	if !locked {
 		return
 	}
-	defer func() {
-		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer unlockCancel()
-		var unlocked bool
-		if unlockErr := conn.QueryRowContext(unlockCtx, "SELECT pg_advisory_unlock($1)", paymentExpiryAdvisoryLockID).Scan(&unlocked); unlockErr != nil {
-			log.Printf("[PaymentExpiry] release advisory lock failed: %s", safePaymentFailureReason(unlockErr))
-		}
-	}()
+	defer pgsessionlock.Unlock(conn, paymentExpiryLockName, "SELECT pg_advisory_unlock($1)", paymentExpiryAdvisoryLockID)
 	recovered, err := s.paymentService.RecoverIncompleteFulfillments(ctx)
 	if err != nil {
 		log.Printf("[PaymentExpiry] recover incomplete fulfillment failed: %s", safePaymentFailureReason(err))
