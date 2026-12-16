@@ -89,7 +89,7 @@ func (s *HostedAccountService) ListGroups(ctx context.Context, userID int64) ([]
 	result := make([]HostedGroup, 0)
 	for i := range groups {
 		g := &groups[i]
-		if canViewHostedAccounts(user, g) {
+		if canViewHostedAccounts(user, g) && IsGroupPlatformUserVisible(g.Platform) {
 			result = append(result, HostedGroup{ID: g.ID, Name: g.Name, Platform: g.Platform})
 		}
 	}

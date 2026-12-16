@@ -96,6 +96,7 @@ func ProvideAdminSettingHandler(
 	usageRepo service.UsageLogRepository,
 	jevSettings *service.JevSettingsService,
 	reservedEmailCounter service.ReservedEmailUserCounter,
+	antigravitySwitches *service.AntigravitySwitchService,
 ) *admin.SettingHandler {
 	handler := admin.NewSettingHandler(settingService, emailService, turnstileService, opsService)
 	handler.SetPricingService(pricingService)
@@ -104,6 +105,7 @@ func ProvideAdminSettingHandler(
 	handler.SetPricingUsageReader(usageRepo)
 	handler.SetJevSettingsService(jevSettings)
 	handler.SetReservedEmailCounter(reservedEmailCounter)
+	handler.SetAntigravitySwitchService(antigravitySwitches)
 	return handler
 }
 

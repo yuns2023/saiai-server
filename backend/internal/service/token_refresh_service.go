@@ -161,7 +161,9 @@ func (s *TokenRefreshService) processRefresh() {
 
 	for i := range accounts {
 		account := &accounts[i]
-		if !IsSupportedPlatform(account.Platform) {
+		// anthropic/openai, or a marked (agy_v2) antigravity account while
+		// its scheduling switch is on; historical antigravity rows never.
+		if !IsSupportedPlatform(account.Platform) && !IsAntigravityAccountUsable(account.Platform, account.Credentials) {
 			skipped++
 			continue
 		}

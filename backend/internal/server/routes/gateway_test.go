@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -187,4 +188,58 @@ func TestRejectRetiredGroupPlatformWhitelist(t *testing.T) {
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/x", nil))
 		require.Equal(t, wantStatus, w.Code, "platform %q", platform)
 	}
+}
+
+// Antigravity groups never reach a Claude/OpenAI handler: 410 while the
+// platform is retired (switches off, unchanged), an explicit 400 once the
+// platform switch is on - even with every switch on, since PR-G1 adds no
+// Antigravity entry.
+func TestRejectRetiredGroupPlatformAntigravitySwitches(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { domain.SetAntigravitySwitches(domain.AntigravitySwitches{}) })
+	for _, tc := range []struct {
+		sw   domain.AntigravitySwitches
+		want int
+	}{
+		{domain.AntigravitySwitches{}, http.StatusGone},
+		{domain.AntigravitySwitches{UserVisibleEnabled: true, SchedulingEnabled: true, GatewayEnabled: true}, http.StatusGone},
+		{domain.AntigravitySwitches{PlatformEnabled: true}, http.StatusBadRequest},
+		{domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true, SchedulingEnabled: true, GatewayEnabled: true}, http.StatusBadRequest},
+	} {
+		domain.SetAntigravitySwitches(tc.sw)
+		reached := false
+		router := gin.New()
+		router.GET("/x", func(c *gin.Context) {
+			groupID := int64(3)
+			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{GroupID: &groupID,
+				Group: &service.Group{ID: groupID, Platform: service.PlatformAntigravity, Status: service.StatusActive, Hydrated: true}})
+			c.Next()
+		}, rejectRetiredGroupPlatform, func(c *gin.Context) { reached = true; c.Status(http.StatusOK) })
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/x", nil))
+		require.Equal(t, tc.want, w.Code, "%+v", tc.sw)
+		require.False(t, reached, "%+v", tc.sw)
+	}
+
+	// The real gateway routes, all switches on: /v1/messages and /responses
+	// with an antigravity group are refused before any handler.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true, SchedulingEnabled: true, GatewayEnabled: true})
+	router := gin.New()
+	RegisterGatewayRoutes(router, &handler.Handlers{Gateway: &handler.GatewayHandler{}, OpenAIGateway: &handler.OpenAIGatewayHandler{}},
+		servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+			groupID := int64(3)
+			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{GroupID: &groupID,
+				Group: &service.Group{ID: groupID, Platform: service.PlatformAntigravity, Status: service.StatusActive, Hydrated: true}})
+			c.Next()
+		}), nil, nil, nil, nil, &config.Config{})
+	for _, path := range []string{"/v1/messages", "/v1/responses", "/responses"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`)))
+		require.Equal(t, http.StatusBadRequest, w.Code, path)
+		require.Contains(t, w.Body.String(), "platform_unsupported", path)
+	}
+	// The retired dedicated entry stays unregistered.
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/antigravity/v1/messages", strings.NewReader(`{}`)))
+	require.Equal(t, http.StatusNotFound, w.Code)
 }

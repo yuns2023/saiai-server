@@ -169,7 +169,10 @@ func rejectRetiredGroupPlatform(c *gin.Context) {
 		})
 		return
 	}
-	// Unknown platform (never existed / typo): a configuration error, not a retirement.
+	// Unknown platform (never existed / typo): a configuration error, not a
+	// retirement. Antigravity with its platform switch on also ends here: no
+	// Claude/OpenAI route serves an antigravity group (its own entry is
+	// PR-G3), so it is refused explicitly instead of reaching a handler.
 	c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
 		"error": gin.H{
 			"type":    "platform_unsupported",
