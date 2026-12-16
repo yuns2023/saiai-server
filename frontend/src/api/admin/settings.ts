@@ -102,11 +102,6 @@ export interface SystemSettings {
   enable_model_fallback: boolean
   fallback_model_anthropic: string
   fallback_model_openai: string
-  fallback_model_gemini: string
-
-  // Identity patch configuration (Claude -> Gemini)
-  enable_identity_patch: boolean
-  identity_patch_prompt: string
 
   // Ops Monitoring (vNext)
   ops_monitoring_enabled: boolean
@@ -236,9 +231,6 @@ export interface UpdateSettingsRequest {
   enable_model_fallback?: boolean
   fallback_model_anthropic?: string
   fallback_model_openai?: string
-  fallback_model_gemini?: string
-  enable_identity_patch?: boolean
-  identity_patch_prompt?: string
   ops_monitoring_enabled?: boolean
   ops_realtime_monitoring_enabled?: boolean
   ops_query_mode_default?: 'auto' | 'raw' | 'preagg' | string

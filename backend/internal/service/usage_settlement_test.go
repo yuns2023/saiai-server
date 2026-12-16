@@ -110,26 +110,20 @@ func TestBuildUsageBillingCommandSettlement_MissingPriceMarked(t *testing.T) {
 	require.Equal(t, SettlementZeroReasonMissingPrice, *ev.ZeroReason)
 }
 
-func TestBuildUsageBillingCommandSettlement_LongContextHostedIsAnomaly(t *testing.T) {
+// A hosted sale that reaches settlement without a hosted-metered cost is
+// flagged, not claimed as hosted-priced. Every current recording path meters
+// hosted groups; the guard stays for any future path that does not.
+func TestBuildUsageSettlementInput_HostedNotMeteredIsAnomaly(t *testing.T) {
 	groupID := int64(34)
-	billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
-	svc := newGatewayRecordUsageServiceWithBillingRepoForTest(&openAIRecordUsageLogRepoStub{}, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
-	err := svc.RecordUsageWithLongContext(context.Background(), &RecordUsageLongContextInput{
-		Result: &ForwardResult{RequestID: "settlement-long-context", Model: "claude-sonnet-4", Duration: time.Second,
-			Usage: ClaudeUsage{InputTokens: 12, OutputTokens: 8}},
-		APIKey: &APIKey{ID: 502, GroupID: &groupID, Group: settlementHostedGroup(groupID, 0.2)},
-		User:   &User{ID: 602}, Account: &Account{ID: 702},
-		LongContextThreshold: 200000, LongContextMultiplier: 2,
-		APIKeyService: &openAIRecordUsageAPIKeyQuotaStub{},
-	})
-	require.NoError(t, err)
-	cmd := billingRepo.lastCmd
-	require.NotNil(t, cmd.Settlement)
-	require.True(t, cmd.Settlement.Hosted)
-	require.True(t, cmd.Settlement.HostedNotMetered)
+	key := &APIKey{ID: 502, GroupID: &groupID, Group: settlementHostedGroup(groupID, 0.2)}
+	cmd := recordGatewayUsageForSettlement(t, key, "claude-sonnet-4", nil)
+	in := buildUsageSettlementInput(cmd, nil, &postUsageBillingParams{APIKey: key, Cost: &CostBreakdown{TotalCost: 1}})
+	require.True(t, in.Hosted)
+	require.True(t, in.HostedNotMetered)
+	cmd.Settlement = in
 	ev := BuildUsageSettlementEvent(cmd, &cmd.UserID, true)
 	require.Equal(t, SettlementCategoryHostedSelf, ev.Category)
-	require.True(t, ev.Anomaly, "hosted group on the long-context path is not claimed as hosted-priced")
+	require.True(t, ev.Anomaly)
 }
 
 func TestBuildUsageBillingCommandSettlement_DoesNotChangeFingerprint(t *testing.T) {

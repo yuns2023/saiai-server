@@ -526,6 +526,16 @@ func TestAPIContracts(t *testing.T) {
 					service.SettingKeyOpsRealtimeMonitoringEnabled: "true",
 					service.SettingKeyOpsQueryModeDefault:          "auto",
 					service.SettingKeyOpsMetricsIntervalSeconds:    "60",
+
+					// Rows of retired Gemini/Sora/Antigravity settings stay in
+					// production until a later migration; they must not show up.
+					"fallback_model_antigravity": "gemini-2.5-pro",
+					"fallback_model_gemini":      "gemini-2.5-pro",
+					"sora_client_enabled":        "true",
+					"enable_identity_patch":      "true",
+					"identity_patch_prompt":      "x",
+					"gemini_quota_policy":        "{}",
+					"sora_s3_profiles":           "{}",
 				})
 			},
 			method:     http.MethodGet,
@@ -582,12 +592,7 @@ func TestAPIContracts(t *testing.T) {
 					"pricing_model_aliases": {"claude-fable-5.1": "claude-fable-5", "claude-fable-5-1": "claude-fable-5"},
 					"enable_model_fallback": false,
 					"fallback_model_anthropic": "claude-3-5-sonnet-20241022",
-					"fallback_model_antigravity": "gemini-2.5-pro",
-					"fallback_model_gemini": "gemini-2.5-pro",
 						"fallback_model_openai": "gpt-4o",
-						"enable_identity_patch": true,
-						"identity_patch_prompt": "",
-						"sora_client_enabled": false,
 						"invitation_code_enabled": false,
 						"invitation_code_hint": "",
 						"user_invite_enabled": false,

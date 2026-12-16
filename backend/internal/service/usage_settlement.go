@@ -55,7 +55,7 @@ type UsageSettlementInput struct {
 	// Hosted reports that the priced group uses hosted metering.
 	Hosted bool
 	// HostedNotMetered reports a hosted group reaching a recording path that
-	// does not apply hosted pricing (for example the long-context entry).
+	// does not apply hosted pricing (every current path does; defensive).
 	HostedNotMetered bool
 	// FeeRate is Group.HostedFeeRate() for hosted groups.
 	FeeRate *float64
