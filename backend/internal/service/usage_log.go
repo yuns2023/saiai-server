@@ -119,6 +119,11 @@ type UsageLog struct {
 	// WebSocket the turn's response.create message). Admin diagnostics only;
 	// never used for billing. Nil means unknown; 0 means a genuinely empty body.
 	RequestBodyBytes *int64
+	// RequestDecodedBodyBytes is the decoded inbound body size (after
+	// Content-Encoding gzip/zstd decoding, before any rewrite) of a Claude
+	// Messages request; equal to RequestBodyBytes for a plain body. Admin
+	// diagnostics only. Nil = not recorded (other routes, older rows).
+	RequestDecodedBodyBytes *int64
 	// DeviceHash is the lowercase hex SHA-256 of the trimmed inbound
 	// metadata.user_id device_id (StatusDeviceHash), captured on the request
 	// before the async enqueue. Public availability statistics only; never

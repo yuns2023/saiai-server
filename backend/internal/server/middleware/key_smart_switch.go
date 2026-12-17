@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
@@ -52,19 +53,40 @@ func applySmartSwitch(c *gin.Context, key *service.APIKey, keys *service.APIKeyS
 	if limit <= 0 {
 		limit = 64 << 20
 	}
+	anthropicRoute := strings.HasSuffix(c.Request.URL.Path, "/messages")
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, limit+1))
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if anthropicRoute && errors.As(err, &maxErr) {
+			abortAnthropicRequestError(c, http.StatusRequestEntityTooLarge, "request_too_large", pkghttputil.BodyTooLargeMessage(maxErr.Limit))
+			return nil, false
+		}
 		AbortWithError(c, 400, "INVALID_REQUEST", "Failed to read request body")
 		return nil, false
 	}
 	if int64(len(body)) > limit {
+		if anthropicRoute {
+			abortAnthropicRequestError(c, http.StatusRequestEntityTooLarge, "request_too_large", pkghttputil.BodyTooLargeMessage(limit))
+			return nil, false
+		}
 		AbortWithError(c, 413, "REQUEST_TOO_LARGE", "Request body too large")
 		return nil, false
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(body))
-	// Inspect a bounded decoded copy while preserving the original wire body.
-	encoding := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Encoding")))
-	if encoding == "zstd" {
+	// Inspect a bounded decoded copy while preserving the original wire body
+	// (the handler decodes it again).
+	if anthropicRoute {
+		// Same decoder, limit and 415/400/413 contract as the Messages handler.
+		encoding, decodeErr := pkghttputil.ParseRequestContentEncoding(c.Request.Header.Values("Content-Encoding"))
+		if decodeErr == nil {
+			body, decodeErr = pkghttputil.DecodeRequestBody(c.Request.Context(), body, encoding, limit)
+		}
+		if decodeErr != nil {
+			status, errType, message := pkghttputil.AnthropicRequestDecodeError(decodeErr, limit)
+			abortAnthropicRequestError(c, status, errType, message)
+			return nil, false
+		}
+	} else if encoding := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Encoding"))); encoding == "zstd" {
 		decodedLimit := smartSwitchDecodedBodyLimit(cfg)
 		reader, decodeErr := zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(decodedLimit)))
 		if decodeErr != nil {
@@ -100,7 +122,9 @@ func applySmartSwitch(c *gin.Context, key *service.APIKey, keys *service.APIKeyS
 		AbortWithError(c, 400, "SMART_SWITCH_CONTINUATION_UNSUPPORTED", "Smart switching requires an independent request with complete context")
 		return nil, false
 	}
-	selection, err := keys.SelectSmartSwitchGroup(c.Request.Context(), key, gjson.GetBytes(body, "model").String(), nil, subscriptions)
+	// The re-selection closure captures only the model name, never the body.
+	modelName := model.String()
+	selection, err := keys.SelectSmartSwitchGroup(c.Request.Context(), key, modelName, nil, subscriptions)
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrAPIKeyQuotaExhausted):
@@ -126,7 +150,7 @@ func applySmartSwitch(c *gin.Context, key *service.APIKey, keys *service.APIKeyS
 		return nil, false
 	}
 	c.Set("smart_switch_next", SmartSwitchNext(func(excluded map[int64]bool) (*service.SmartSwitchSelection, error) {
-		return keys.SelectSmartSwitchGroup(c.Request.Context(), key, gjson.GetBytes(body, "model").String(), excluded, subscriptions)
+		return keys.SelectSmartSwitchGroup(c.Request.Context(), key, modelName, excluded, subscriptions)
 	}))
 	c.Request = c.Request.WithContext(service.WithSmartSwitchContext(c.Request.Context()))
 	SetSmartSwitchSelection(c, selection)
@@ -163,6 +187,16 @@ func abortSmartSwitchExhausted(c *gin.Context, exhausted *service.SmartSwitchExh
 		// The Key budget or a missing/expired subscription does not recover by retrying.
 		AbortWithError(c, 403, "USAGE_LIMIT_EXCEEDED", smartSwitchLimitedMessage+reasons)
 	}
+}
+
+// abortAnthropicRequestError writes an Anthropic-shaped request error (same
+// shape as the Messages handler) for the /messages smart-switch body checks.
+func abortAnthropicRequestError(c *gin.Context, status int, errType, message string) {
+	c.JSON(status, gin.H{
+		"type":  "error",
+		"error": gin.H{"type": errType, "message": message},
+	})
+	c.Abort()
 }
 
 type SmartSwitchNext func(map[int64]bool) (*service.SmartSwitchSelection, error)

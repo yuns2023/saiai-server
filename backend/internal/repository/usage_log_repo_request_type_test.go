@@ -97,6 +97,7 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			nil,              // resale_rate (ordinary key)
 			nil,              // buyer_cost (ordinary key)
 			sql.NullString{}, // no device id
+			sql.NullInt64{},  // decoded body size unknown
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
 
@@ -186,6 +187,7 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			nil,              // resale_rate (ordinary key)
 			nil,              // buyer_cost (ordinary key)
 			sql.NullString{}, // no device id
+			sql.NullInt64{},  // decoded body size unknown
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
 
@@ -616,6 +618,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},  // market_pricing_mode
 			sql.NullFloat64{}, // resale_rate
 			sql.NullFloat64{}, // buyer_cost
+			sql.NullInt64{},   // request_decoded_body_bytes
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -674,6 +677,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{},  // market_pricing_mode
 			sql.NullFloat64{}, // resale_rate
 			sql.NullFloat64{}, // buyer_cost
+			sql.NullInt64{},   // request_decoded_body_bytes
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -731,8 +735,11 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{Valid: true, String: "ask"}, // market_pricing_mode
 			sql.NullFloat64{},                          // resale_rate
 			sql.NullFloat64{},                          // buyer_cost
+			sql.NullInt64{Valid: true, Int64: 4096},    // request_decoded_body_bytes
 		}})
 		require.NoError(t, err)
+		require.NotNil(t, log.RequestDecodedBodyBytes)
+		require.Equal(t, int64(4096), *log.RequestDecodedBodyBytes)
 		require.NotNil(t, log.ServiceTier)
 		require.Equal(t, "priority", *log.ServiceTier)
 		require.NotNil(t, log.StopReason)

@@ -66,6 +66,13 @@ func (UsageLog) Fields() []ent.Field {
 		field.Int64("request_body_bytes").
 			Optional().
 			Nillable(),
+		// RequestDecodedBodyBytes is the decoded inbound body size of a
+		// Claude Messages request (after Content-Encoding gzip/zstd decoding,
+		// before any rewrite; equal to request_body_bytes for a plain body).
+		// Admin diagnostics only (migration 149). NULL = not recorded.
+		field.Int64("request_decoded_body_bytes").
+			Optional().
+			Nillable(),
 		// DeviceHash is the lowercase hex SHA-256 of the trimmed inbound
 		// metadata.user_id device_id of a Messages request (migration 143;
 		// public availability statistics weight per device and minute).

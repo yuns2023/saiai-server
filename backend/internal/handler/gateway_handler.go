@@ -618,18 +618,29 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
 	if err != nil {
 		if maxErr, ok := extractMaxBytesError(err); ok {
-			h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(maxErr.Limit))
+			h.errorResponse(c, http.StatusRequestEntityTooLarge, "request_too_large", buildBodyTooLargeMessage(maxErr.Limit))
 			return
 		}
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to read request body")
 		return
 	}
-	// Freeze the inbound payload size now, before any later rewrite of body.
+	// Freeze the inbound wire payload size now, before decoding or any rewrite.
 	requestBodyBytes := service.RequestBodyBytesOf(body)
 
 	if len(body) == 0 {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
+	}
+	// Decode gzip/zstd before anything reads the body: from here on body is
+	// plain JSON (parsing, client detection, moderation, billing hash, Ops).
+	body, ok = h.decodeClaudeRequestBody(c, body)
+	if !ok {
+		return
+	}
+	// Decoded size, frozen before model mapping / OAuth / env rewrites.
+	requestDecodedBodyBytes := service.RequestBodyBytesOf(body)
+	if inbound, ok := service.ClaudeInboundRequestBodyFrom(c); ok && inbound.Encoding != pkghttputil.ContentEncodingIdentity {
+		reqLog = reqLog.With(zap.String("request_content_encoding", inbound.Encoding))
 	}
 
 	setOpsRequestContext(c, "", false, body)
@@ -1252,30 +1263,31 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 			submitMode := h.submitUsageRecordTask(func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
-					MarketPath:         marketPath,
-					Market:             marketProof,
-					MarketPrice:        marketPrice,
-					MarketQuote:        marketQuote,
-					MarketBaseline:     marketBaseline,
-					BillingRequestID:   marketBillingRequestID,
-					ClientAttestation:  clientAttestation,
-					ClientEntrypoint:   clientEntrypoint,
-					ModerationRef:      moderationRef,
-					Result:             result,
-					APIKey:             currentAPIKey,
-					User:               currentAPIKey.User,
-					Account:            account,
-					Subscription:       currentSubscription,
-					SessionID:          usageSessionID,
-					InboundEndpoint:    inboundEndpoint,
-					UpstreamEndpoint:   upstreamEndpoint,
-					UserAgent:          userAgent,
-					IPAddress:          clientIP,
-					RequestPayloadHash: requestPayloadHash,
-					RequestBodyBytes:   requestBodyBytes,
-					DeviceHash:         deviceHash,
-					ForceCacheBilling:  fs.ForceCacheBilling,
-					APIKeyService:      h.apiKeyService,
+					MarketPath:              marketPath,
+					Market:                  marketProof,
+					MarketPrice:             marketPrice,
+					MarketQuote:             marketQuote,
+					MarketBaseline:          marketBaseline,
+					BillingRequestID:        marketBillingRequestID,
+					ClientAttestation:       clientAttestation,
+					ClientEntrypoint:        clientEntrypoint,
+					ModerationRef:           moderationRef,
+					Result:                  result,
+					APIKey:                  currentAPIKey,
+					User:                    currentAPIKey.User,
+					Account:                 account,
+					Subscription:            currentSubscription,
+					SessionID:               usageSessionID,
+					InboundEndpoint:         inboundEndpoint,
+					UpstreamEndpoint:        upstreamEndpoint,
+					UserAgent:               userAgent,
+					IPAddress:               clientIP,
+					RequestPayloadHash:      requestPayloadHash,
+					RequestBodyBytes:        requestBodyBytes,
+					RequestDecodedBodyBytes: requestDecodedBodyBytes,
+					DeviceHash:              deviceHash,
+					ForceCacheBilling:       fs.ForceCacheBilling,
+					APIKeyService:           h.apiKeyService,
 				}); err != nil {
 					logger.L().With(
 						zap.String("component", "handler.gateway.messages"),
@@ -2367,7 +2379,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
 	if err != nil {
 		if maxErr, ok := extractMaxBytesError(err); ok {
-			h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(maxErr.Limit))
+			h.errorResponse(c, http.StatusRequestEntityTooLarge, "request_too_large", buildBodyTooLargeMessage(maxErr.Limit))
 			return
 		}
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to read request body")
@@ -2376,6 +2388,11 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 
 	if len(body) == 0 {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
+		return
+	}
+	// Decode gzip/zstd before anything reads the body (see Messages).
+	body, ok = h.decodeClaudeRequestBody(c, body)
+	if !ok {
 		return
 	}
 

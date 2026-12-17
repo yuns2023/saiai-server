@@ -516,6 +516,7 @@ var allowedHeaders = map[string]bool{
 var deniedClaudeOAuthHeaders = map[string]bool{
 	"authorization":       true,
 	"connection":          true,
+	"content-encoding":    true,
 	"content-length":      true,
 	"cookie":              true,
 	"forwarded":           true,
@@ -4986,10 +4987,12 @@ func isGatewayHTTPSameAccountRetryStatus(statusCode int) bool {
 // isSameAccountReplayExcludedStatus is a hard boundary shared by the direct
 // service retry loops and the handler-level pool retry loops. These responses
 // may still trigger normal account failover, but must not replay the request on
-// the account that returned them.
+// the account that returned them. 413 is a property of the request body (the
+// same body is too large anywhere), so it is never replayed.
 func isSameAccountReplayExcludedStatus(statusCode int) bool {
 	switch statusCode {
-	case http.StatusTooManyRequests,
+	case http.StatusRequestEntityTooLarge,
+		http.StatusTooManyRequests,
 		http.StatusNotImplemented,
 		http.StatusHTTPVersionNotSupported,
 		529:
@@ -6549,7 +6552,8 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 		targetURL = validatedURL + "/v1/messages?beta=true"
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	wireBody, wireEncoding := s.claudeUpstreamWireBody(ctx, c, targetURL, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(wireBody))
 	if err != nil {
 		return nil, err
 	}
@@ -6569,6 +6573,7 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	if req.Header.Get("anthropic-version") == "" {
 		req.Header.Set("anthropic-version", "2023-06-01")
 	}
+	applyClaudeUpstreamBodyEncodingHeaders(req, wireEncoding)
 
 	SetOpsUpstreamForwardRequestSnapshot(c, req, body)
 	return req, nil
@@ -7379,7 +7384,10 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 	// === DEBUG: 打印转发给上游的 body（metadata 已重写） ===
 	debugLogRequestBody("UPSTREAM_FORWARD", body)
 
-	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(body))
+	// Computed after the last body rewrite; body itself stays plain for
+	// everything below (session header sync, beta detection, debug, Ops).
+	wireBody, wireEncoding := s.claudeUpstreamWireBody(ctx, c, targetURL, body)
+	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(wireBody))
 	if err != nil {
 		return nil, err
 	}
@@ -7457,6 +7465,8 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 			}
 		}
 	}
+
+	applyClaudeUpstreamBodyEncodingHeaders(req, wireEncoding)
 
 	// Always capture a compact fingerprint line for later error diagnostics.
 	// We only print it when needed (or when the explicit debug flag is enabled).
@@ -8196,9 +8206,10 @@ func (s *GatewayService) handleErrorResponseForModel(ctx context.Context, resp *
 		Detail:             upstreamDetail,
 	})
 
-	// 处理上游错误，标记账号状态
+	// 处理上游错误，标记账号状态。413 describes the request body, not the
+	// account: never mark the account or fail over for it.
 	shouldDisable := false
-	if s.rateLimitService != nil {
+	if s.rateLimitService != nil && resp.StatusCode != http.StatusRequestEntityTooLarge {
 		shouldDisable = s.rateLimitService.HandleUpstreamErrorForModel(ctx, account, resp.StatusCode, resp.Header, body, requestedModel)
 	}
 	if shouldDisable || failureKind != UpstreamFailureNone {
@@ -8281,6 +8292,11 @@ func (s *GatewayService) handleErrorResponseForModel(ctx context.Context, resp *
 		statusCode = http.StatusBadGateway
 		errType = "upstream_error"
 		errMsg = "Upstream access forbidden, please contact administrator"
+	case http.StatusRequestEntityTooLarge:
+		// Claude Code strips images and retries only on 413 request_too_large.
+		statusCode = http.StatusRequestEntityTooLarge
+		errType = "request_too_large"
+		errMsg = "Request is too large for the upstream"
 	case 429:
 		statusCode = http.StatusTooManyRequests
 		errType = "rate_limit_error"
@@ -8470,6 +8486,18 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 			return nil, fmt.Errorf("upstream error: %d (retries exhausted, passthrough rule matched)", resp.StatusCode)
 		}
 		return nil, fmt.Errorf("upstream error: %d (retries exhausted, passthrough rule matched) message=%s", resp.StatusCode, summary)
+	}
+
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		// Not normally reached (413 is never retried); keep the contract.
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{
+			"type": "error",
+			"error": gin.H{
+				"type":    "request_too_large",
+				"message": "Request is too large for the upstream",
+			},
+		})
+		return nil, fmt.Errorf("upstream error: %d (request too large)", resp.StatusCode)
 	}
 
 	// 返回统一的重试耗尽错误响应
@@ -9491,19 +9519,23 @@ type RecordUsageInput struct {
 	APIKey             *APIKey
 	User               *User
 	Account            *Account
-	Subscription       *UserSubscription     // 可选：订阅信息
-	InboundEndpoint    string                // 入站端点（客户端请求路径）
-	UpstreamEndpoint   string                // 上游端点（标准化后的上游路径）
-	SessionID          *string               // 原始客户端会话 ID，用于使用记录关联
-	UserAgent          string                // 请求的 User-Agent
-	IPAddress          string                // 请求的客户端 IP 地址
-	RequestPayloadHash string                // 请求体语义哈希，用于降低 request_id 误复用时的静默误去重风险
-	RequestBodyBytes   *int64                // 客户端入站请求体字节数（读取后立即冻结，仅管理员诊断；nil 表示未知）
-	DeviceHash         *string               // 入站 metadata.user_id 设备 ID 的哈希（StatusDeviceHash，入队前冻结；nil 表示无设备 ID）
-	ForceCacheBilling  bool                  // 强制缓存计费：将 input_tokens 转为 cache_read 计费（用于粘性会话切换）
-	APIKeyService      APIKeyQuotaUpdater    // 可选：用于更新API Key配额
-	ClientAttestation  *int16                // SAIAI 客户端校验状态（请求级）；最终分组策略为 off 时不落库
-	ClientEntrypoint   *ClientEntrypointFlag // 观察模式下不合规但已放行的 Claude 入口（请求级）；合规为 nil
+	Subscription       *UserSubscription // 可选：订阅信息
+	InboundEndpoint    string            // 入站端点（客户端请求路径）
+	UpstreamEndpoint   string            // 上游端点（标准化后的上游路径）
+	SessionID          *string           // 原始客户端会话 ID，用于使用记录关联
+	UserAgent          string            // 请求的 User-Agent
+	IPAddress          string            // 请求的客户端 IP 地址
+	RequestPayloadHash string            // 请求体语义哈希，用于降低 request_id 误复用时的静默误去重风险
+	RequestBodyBytes   *int64            // 客户端入站请求体字节数（读取后立即冻结，仅管理员诊断；nil 表示未知）
+	// RequestDecodedBodyBytes is the decoded (plain JSON) inbound body size,
+	// frozen right after Content-Encoding decoding and before any rewrite.
+	// Equals RequestBodyBytes for an uncompressed body. Admin diagnostics only.
+	RequestDecodedBodyBytes *int64
+	DeviceHash              *string               // 入站 metadata.user_id 设备 ID 的哈希（StatusDeviceHash，入队前冻结；nil 表示无设备 ID）
+	ForceCacheBilling       bool                  // 强制缓存计费：将 input_tokens 转为 cache_read 计费（用于粘性会话切换）
+	APIKeyService           APIKeyQuotaUpdater    // 可选：用于更新API Key配额
+	ClientAttestation       *int16                // SAIAI 客户端校验状态（请求级）；最终分组策略为 off 时不落库
+	ClientEntrypoint        *ClientEntrypointFlag // 观察模式下不合规但已放行的 Claude 入口（请求级）；合规为 nil
 	// MarketPath / Market: the served attempt was admitted on the market
 	// buyer path; Market is its admission proof (captured before the async
 	// enqueue from that attempt only). Both zero for every other sale.
@@ -10110,6 +10142,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		UpstreamModel:              optionalNonEqualStringPtr(result.UpstreamModel, result.Model),
 		StopReason:                 result.StopReason,
 		RequestBodyBytes:           cloneInt64Ptr(input.RequestBodyBytes),
+		RequestDecodedBodyBytes:    cloneInt64Ptr(input.RequestDecodedBodyBytes),
 		DeviceHash:                 cloneStringPtr(input.DeviceHash),
 		ClientAttestation:          ClientAttestationForUsage(input.ClientAttestation, apiKey),
 		ClientEntrypoint:           input.ClientEntrypoint,
@@ -10376,8 +10409,10 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 			return nil
 		}
 
-		// 标记账号状态（429/529等）
-		s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
+		// 标记账号状态（429/529等）；413 describes the request, not the account.
+		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
+		}
 
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -10404,14 +10439,8 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		}
 
 		// 返回简化的错误响应
-		errMsg := "Upstream request failed"
-		switch resp.StatusCode {
-		case 429:
-			errMsg = "Rate limit exceeded"
-		case 529:
-			errMsg = "Service overloaded"
-		}
-		s.countTokensError(c, resp.StatusCode, "upstream_error", errMsg)
+		errType, errMsg := countTokensUpstreamErrorTypeAndMessage(resp.StatusCode)
+		s.countTokensError(c, resp.StatusCode, errType, errMsg)
 		if upstreamMsg == "" {
 			return fmt.Errorf("upstream error: %d", resp.StatusCode)
 		}
@@ -10484,7 +10513,7 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 	SetOpsUpstreamForwardResponseSnapshot(c, resp.StatusCode, resp.Header, respBody)
 
 	if resp.StatusCode >= 400 {
-		if s.rateLimitService != nil {
+		if s.rateLimitService != nil && resp.StatusCode != http.StatusRequestEntityTooLarge {
 			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
 		}
 
@@ -10530,14 +10559,8 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 			Detail:             upstreamDetail,
 		})
 
-		errMsg := "Upstream request failed"
-		switch resp.StatusCode {
-		case 429:
-			errMsg = "Rate limit exceeded"
-		case 529:
-			errMsg = "Service overloaded"
-		}
-		s.countTokensError(c, resp.StatusCode, "upstream_error", errMsg)
+		errType, errMsg := countTokensUpstreamErrorTypeAndMessage(resp.StatusCode)
+		s.countTokensError(c, resp.StatusCode, errType, errMsg)
 		if upstreamMsg == "" {
 			return fmt.Errorf("upstream error: %d", resp.StatusCode)
 		}
@@ -10571,7 +10594,8 @@ func (s *GatewayService) buildCountTokensRequestAnthropicAPIKeyPassthrough(
 		targetURL = validatedURL + "/v1/messages/count_tokens?beta=true"
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	wireBody, wireEncoding := s.claudeUpstreamWireBody(ctx, c, targetURL, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(wireBody))
 	if err != nil {
 		return nil, err
 	}
@@ -10590,6 +10614,7 @@ func (s *GatewayService) buildCountTokensRequestAnthropicAPIKeyPassthrough(
 	if req.Header.Get("anthropic-version") == "" {
 		req.Header.Set("anthropic-version", "2023-06-01")
 	}
+	applyClaudeUpstreamBodyEncodingHeaders(req, wireEncoding)
 
 	return req, nil
 }
@@ -10619,7 +10644,9 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 	}
 	hasInboundClientRequestID := hasClaudeClientRequestID(clientHeaders)
 
-	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(body))
+	// Computed after the last body rewrite; body itself stays plain below.
+	wireBody, wireEncoding := s.claudeUpstreamWireBody(ctx, c, targetURL, body)
+	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(wireBody))
 	if err != nil {
 		return nil, err
 	}
@@ -10697,6 +10724,8 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 		}
 	}
 
+	applyClaudeUpstreamBodyEncodingHeaders(req, wireEncoding)
+
 	if c != nil && tokenType == "oauth" {
 		c.Set(claudeMimicDebugInfoKey, buildClaudeMimicDebugLine(req, body, account, tokenType, false))
 	}
@@ -10708,6 +10737,21 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 
 	SetOpsUpstreamForwardRequestSnapshot(c, req, body)
 	return req, nil
+}
+
+// countTokensUpstreamErrorTypeAndMessage: the count_tokens upstream error
+// status is passed through; 413 keeps Anthropic's request_too_large type.
+func countTokensUpstreamErrorTypeAndMessage(statusCode int) (string, string) {
+	switch statusCode {
+	case http.StatusRequestEntityTooLarge:
+		return "request_too_large", "Request is too large for the upstream"
+	case 429:
+		return "upstream_error", "Rate limit exceeded"
+	case 529:
+		return "upstream_error", "Service overloaded"
+	default:
+		return "upstream_error", "Upstream request failed"
+	}
 }
 
 // countTokensError 返回 count_tokens 错误响应
