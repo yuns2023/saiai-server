@@ -96,6 +96,9 @@ func TestDecodeRequestBodyGzip(t *testing.T) {
 		"trailing garbage": trailing,
 		"not gzip":         []byte(`{"model":"m"}`),
 		"empty":            {},
+		// Some encoders pad with zero bytes after the last member; Go's
+		// reader treats them as a broken next member. Pinned as strict 400.
+		"trailing zero bytes": append(append([]byte(nil), valid...), 0, 0, 0, 0),
 	} {
 		_, err := DecodeRequestBody(ctx, body, ContentEncodingGzip, 1<<20)
 		require.ErrorIs(t, err, ErrCorruptRequestBody, name)
@@ -132,6 +135,39 @@ func TestDecodeRequestBodyZstd(t *testing.T) {
 	require.Equal(t, plain, got)
 	_, err = DecodeRequestBody(ctx, stream.Bytes(), ContentEncodingZstd, 2048)
 	require.ErrorIs(t, err, ErrDecodedRequestBodyTooLarge)
+
+	// A frame whose window is larger than the limit is too large even when
+	// its real output is tiny: the decoder refuses to allocate a window
+	// above the body limit (see isZstdOverLimit).
+	const windowLimit = 64 << 10
+	bigWindow := func(payload []byte) []byte {
+		var out bytes.Buffer
+		w, err := zstd.NewWriter(&out, zstd.WithWindowSize(1<<20), zstd.WithSingleSegment(false))
+		require.NoError(t, err)
+		_, err = w.Write(payload)
+		require.NoError(t, err)
+		require.NoError(t, w.Flush()) // without a flush a small stream gets a shrunk window
+		require.NoError(t, w.Close())
+		var header zstd.Header
+		require.NoError(t, header.Decode(out.Bytes()))
+		require.Equal(t, uint64(1<<20), header.WindowSize)
+		require.False(t, header.HasFCS)
+		return out.Bytes()
+	}
+	large := []byte(strings.Repeat(`{"k":"`+strings.Repeat("v", 100)+`"},`, 2000)) // ~210 KB
+	require.Greater(t, len(large), windowLimit)
+	for name, payload := range map[string][]byte{"large output": large, "tiny output": []byte(`{"model":"m"}`)} {
+		wire := bigWindow(payload)
+		got, err := DecodeRequestBody(ctx, wire, ContentEncodingZstd, 1<<20)
+		require.NoError(t, err, name)
+		require.Equal(t, payload, got, name)
+		_, err = DecodeRequestBody(ctx, wire, ContentEncodingZstd, windowLimit)
+		require.ErrorIs(t, err, ErrDecodedRequestBodyTooLarge, name)
+		require.NotErrorIs(t, err, ErrCorruptRequestBody, name)
+		status, errType, _ := AnthropicRequestDecodeError(err, windowLimit)
+		require.Equal(t, 413, status, name)
+		require.Equal(t, "request_too_large", errType, name)
+	}
 
 	for name, body := range map[string][]byte{
 		"garbage":          []byte("not zstd at all"),

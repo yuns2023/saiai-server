@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/spf13/viper"
 )
 
@@ -1903,7 +1904,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("gateway.max_body_size must be positive")
 	}
 	for _, origin := range c.Gateway.ClaudeRequestGzipUpstreamHosts {
-		if err := validateHTTPSOrigin(origin); err != nil {
+		if _, err := httputil.NormalizeHTTPSOrigin(origin); err != nil {
 			return fmt.Errorf("gateway.claude_request_gzip_upstream_hosts: %w", err)
 		}
 	}
@@ -2412,23 +2413,4 @@ func warnIfInsecureURL(field, raw string) {
 	if strings.EqualFold(u.Scheme, "http") {
 		slog.Warn("url uses http scheme; use https in production to avoid token leakage", "field", field)
 	}
-}
-
-// validateHTTPSOrigin accepts only https://host[:port] (a single trailing "/"
-// is allowed): no userinfo, path, query or fragment.
-func validateHTTPSOrigin(raw string) error {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return fmt.Errorf("invalid origin %q: %w", raw, err)
-	}
-	if !strings.EqualFold(parsed.Scheme, "https") || parsed.Opaque != "" || parsed.Hostname() == "" || parsed.User != nil {
-		return fmt.Errorf("origin %q must be https://host[:port] without userinfo", raw)
-	}
-	if parsed.Path != "" && parsed.Path != "/" {
-		return fmt.Errorf("origin %q must not have a path", raw)
-	}
-	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return fmt.Errorf("origin %q must not have a query or fragment", raw)
-	}
-	return nil
 }

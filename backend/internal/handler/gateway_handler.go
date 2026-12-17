@@ -627,14 +627,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// Freeze the inbound wire payload size now, before decoding or any rewrite.
 	requestBodyBytes := service.RequestBodyBytesOf(body)
 
-	if len(body) == 0 {
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
-		return
-	}
 	// Decode gzip/zstd before anything reads the body: from here on body is
 	// plain JSON (parsing, client detection, moderation, billing hash, Ops).
+	// The coding is checked before emptiness, like the smart-switch check, so
+	// both give the same answer (an empty gzip body is corrupt).
 	body, ok = h.decodeClaudeRequestBody(c, body)
 	if !ok {
+		return
+	}
+	if len(body) == 0 {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
 	// Decoded size, frozen before model mapping / OAuth / env rewrites.
@@ -1166,7 +1168,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				if errors.As(err, &clientRetryErr) {
 					return
 				}
-				h.clearSuccessOnlyStickyOnFailure(c.Request.Context(), currentAPIKey.GroupID, sessionKey, account, isClaudeCodeClient, reqLog)
+				// An upstream 413 is about the request body: keep the session
+				// on this account for the client's smaller retry.
+				if !errors.Is(err, service.ErrUpstreamRequestTooLarge) {
+					h.clearSuccessOnlyStickyOnFailure(c.Request.Context(), currentAPIKey.GroupID, sessionKey, account, isClaudeCodeClient, reqLog)
+				}
 				// Free pricing: a terminal refusal of the final admission
 				// (nothing was sent; no other seller can help).
 				if h.writeMarketAskTerminal(c, err, streamStarted) {
@@ -2386,13 +2392,13 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		return
 	}
 
-	if len(body) == 0 {
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
-		return
-	}
 	// Decode gzip/zstd before anything reads the body (see Messages).
 	body, ok = h.decodeClaudeRequestBody(c, body)
 	if !ok {
+		return
+	}
+	if len(body) == 0 {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
 

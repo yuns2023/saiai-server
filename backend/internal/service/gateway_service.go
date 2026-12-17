@@ -8156,6 +8156,31 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 }
 
 func (s *GatewayService) handleErrorResponseForModel(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, requestedModel string) (*ForwardResult, error) {
+	result, err := s.handleErrorResponseForModelInner(ctx, resp, c, account, requestedModel)
+	return result, markUpstreamRequestTooLarge(resp.StatusCode, err)
+}
+
+// ErrUpstreamRequestTooLarge is wrapped into the error returned after an
+// upstream 413: a property of the request body, not of the account or the
+// session's account binding (Claude Code strips images and retries; the
+// retry must stay on the same account to keep its prompt cache).
+var ErrUpstreamRequestTooLarge = errors.New("upstream request too large")
+
+type upstreamRequestTooLargeError struct{ err error }
+
+func (e *upstreamRequestTooLargeError) Error() string { return e.err.Error() }
+func (e *upstreamRequestTooLargeError) Unwrap() []error {
+	return []error{e.err, ErrUpstreamRequestTooLarge}
+}
+
+func markUpstreamRequestTooLarge(statusCode int, err error) error {
+	if err == nil || statusCode != http.StatusRequestEntityTooLarge {
+		return err
+	}
+	return &upstreamRequestTooLargeError{err: err}
+}
+
+func (s *GatewayService) handleErrorResponseForModelInner(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, requestedModel string) (*ForwardResult, error) {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	SetOpsUpstreamForwardResponseSnapshot(c, resp.StatusCode, resp.Header, body)
 	failureKind := classifyUpstreamFailure(account.Platform, resp.StatusCode, body)
@@ -8497,7 +8522,7 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 				"message": "Request is too large for the upstream",
 			},
 		})
-		return nil, fmt.Errorf("upstream error: %d (request too large)", resp.StatusCode)
+		return nil, markUpstreamRequestTooLarge(resp.StatusCode, fmt.Errorf("upstream error: %d (request too large)", resp.StatusCode))
 	}
 
 	// 返回统一的重试耗尽错误响应

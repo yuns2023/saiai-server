@@ -140,12 +140,18 @@ func decodeZstdRequestBody(body []byte, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%w: zstd init: %v", ErrCorruptRequestBody, err)
 	}
 	defer reader.Close()
-	decoded, err := readDecodedLimited(reader, limit, ContentEncodingZstd)
-	if err != nil && errors.Is(err, zstd.ErrDecoderSizeExceeded) {
-		// The frame declares a content size above the limit.
-		return nil, fmt.Errorf("%w: zstd frame content size exceeds %d bytes", ErrDecodedRequestBodyTooLarge, limit)
-	}
-	return decoded, err
+	return readDecodedLimited(reader, limit, ContentEncodingZstd)
+}
+
+// isZstdOverLimit: the frame declares a content size (ErrDecoderSizeExceeded)
+// or a window (ErrWindowSizeExceeded; the decoder caps the window at its max
+// memory, i.e. the body limit) above the limit. Both are answered 413 even if
+// the real output would have been small: the gateway refuses to allocate a
+// window larger than the largest body it accepts. Note that the decoder also
+// reports a block larger than the declared window with
+// ErrWindowSizeExceeded, so such a malformed frame is 413 rather than 400.
+func isZstdOverLimit(err error) bool {
+	return errors.Is(err, zstd.ErrDecoderSizeExceeded) || errors.Is(err, zstd.ErrWindowSizeExceeded)
 }
 
 func readDecodedLimited(reader io.Reader, limit int64, encoding string) ([]byte, error) {
@@ -156,8 +162,8 @@ func readDecodedLimited(reader io.Reader, limit int64, encoding string) ([]byte,
 		return nil, fmt.Errorf("%w: exceeds %d bytes", ErrDecodedRequestBodyTooLarge, limit)
 	}
 	if err != nil {
-		if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
-			return nil, err
+		if encoding == ContentEncodingZstd && isZstdOverLimit(err) {
+			return nil, fmt.Errorf("%w: zstd frame needs more than %d bytes: %v", ErrDecodedRequestBodyTooLarge, limit, err)
 		}
 		return nil, fmt.Errorf("%w: %s: %v", ErrCorruptRequestBody, encoding, err)
 	}

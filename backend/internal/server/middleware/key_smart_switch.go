@@ -105,7 +105,16 @@ func applySmartSwitch(c *gin.Context, key *service.APIKey, keys *service.APIKeyS
 		AbortWithError(c, 415, "INVALID_REQUEST", "Unsupported content encoding")
 		return nil, false
 	}
+	if anthropicRoute && len(body) == 0 {
+		// Same answer as the Messages handler (coding checked first).
+		abortAnthropicRequestError(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
+		return nil, false
+	}
 	if !gjson.ValidBytes(body) {
+		if anthropicRoute {
+			abortAnthropicRequestError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+			return nil, false
+		}
 		AbortWithError(c, 400, "INVALID_REQUEST", "Invalid JSON body")
 		return nil, false
 	}

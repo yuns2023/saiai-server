@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -43,6 +44,37 @@ type encodingHarness struct {
 	respond  func(w http.ResponseWriter, r *http.Request, key string)
 	plainURL string
 	tlsURL   string
+	cache    *encodingStickyCache
+	headers  map[string]string
+}
+
+// encodingStickyCache reports bound as the sticky account of every session
+// and counts deletes.
+type encodingStickyCache struct {
+	stopReasonGatewayCache
+	mu      sync.Mutex
+	bound   int64
+	deletes int
+}
+
+func (c *encodingStickyCache) GetSessionAccountID(context.Context, int64, string) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.bound, nil
+}
+
+func (c *encodingStickyCache) DeleteSessionAccountID(context.Context, int64, string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deletes++
+	c.bound = 0
+	return nil
+}
+
+func (c *encodingStickyCache) deleteCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deletes
 }
 
 // newEncodingHarness wires a real GatewayHandler/GatewayService with two
@@ -52,7 +84,7 @@ type encodingHarness struct {
 func newEncodingHarness(t *testing.T, maxBody int64, gzipHosts ...string) *encodingHarness {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	hx := &encodingHarness{t: t, lab: &stopReasonLab{calls: map[string]int{}}}
+	hx := &encodingHarness{t: t, lab: &stopReasonLab{calls: map[string]int{}}, cache: &encodingStickyCache{}}
 	handlerFunc := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		key := r.Header.Get("x-api-key")
@@ -118,10 +150,11 @@ func newEncodingHarness(t *testing.T, maxBody int64, gzipHosts ...string) *encod
 	billingCache := service.NewBillingCacheService(nil, users, nil, nil, cfg)
 	t.Cleanup(billingCache.Stop)
 	rateLimit := service.NewRateLimitService(accounts, cfg, nil)
-	gateway := service.NewGatewayService(accounts, stopReasonGroupRepo{group: group}, stopReasonUsageRepo{lab: hx.lab}, stopReasonBillingRepo{}, users, nil, nil, stopReasonGatewayCache{}, cfg,
+	gateway := service.NewGatewayService(accounts, stopReasonGroupRepo{group: group}, stopReasonUsageRepo{lab: hx.lab}, stopReasonBillingRepo{}, users, nil, nil, hx.cache, cfg,
 		nil, concurrency, service.NewBillingService(cfg, pricing), rateLimit, billingCache, nil, &chatGPTLocalNetwork{client: secure.Client()},
 		&service.DeferredService{}, nil, nil, nil, nil, nil)
-	hx.h = NewGatewayHandler(gateway, nil, concurrency, billingCache, nil, nil, nil, nil, nil, nil, nil, nil, nil, cfg, nil)
+	hx.h = NewGatewayHandler(gateway, nil, concurrency, billingCache, nil, nil, nil, nil, nil, nil, nil, nil, nil, cfg,
+		service.NewSettingService(entrypointSettingRepo{}, cfg))
 	hx.apiKey = &service.APIKey{ID: 801, UserID: hx.user.ID, Key: "TEST_ONLY_KEY", Status: service.StatusActive, GroupID: &groupID, User: hx.user, Group: group}
 	return hx
 }
@@ -134,6 +167,9 @@ func (hx *encodingHarness) serve(path string, wire []byte, encodings []string, b
 	c, _ := gin.CreateTestContext(rec)
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(wire))
 	req.Header.Set("Content-Type", "application/json")
+	for name, value := range hx.headers {
+		req.Header.Set(name, value)
+	}
 	for _, encoding := range encodings {
 		req.Header.Add("Content-Encoding", encoding)
 	}
@@ -299,6 +335,12 @@ func TestClaudeRequestDecodeErrorContract(t *testing.T) {
 			{"trailing garbage", trailing, []string{"gzip"}, 0, 400, "invalid_request_error", "Failed to decode request body"},
 			{"decoded over limit", tooLarge, []string{"gzip"}, 0, 413, "request_too_large", "Request body too large, limit is 65536B"},
 			{"wire over limit", []byte(`{"model":"m","pad":"` + strings.Repeat("y", 2*limit) + `"}`), nil, limit, 413, "request_too_large", "Request body too large, limit is 65536B"},
+			// The coding is checked before emptiness (same as smart switching).
+			{"empty", nil, nil, 0, 400, "invalid_request_error", "Request body is empty"},
+			{"empty gzip wire", nil, []string{"gzip"}, 0, 400, "invalid_request_error", "Failed to decode request body"},
+			{"empty brotli wire", nil, []string{"br"}, 0, 415, "invalid_request_error", ""},
+			{"gzip of empty", gzipMembers(t, nil), []string{"gzip"}, 0, 400, "invalid_request_error", "Request body is empty"},
+			{"gzip trailing zero bytes", append(append([]byte(nil), valid...), 0, 0, 0, 0), []string{"gzip"}, 0, 400, "invalid_request_error", "Failed to decode request body"},
 		} {
 			hx := newEncodingHarness(t, limit)
 			rec := hx.serve(path, tc.wire, tc.encodings, tc.bodyLimit)
@@ -349,4 +391,67 @@ func TestCountTokensUpstream413UnreadableBodyStays413(t *testing.T) {
 	rec := hx.serve("/v1/messages/count_tokens", encodingTestBody(), nil, 0)
 	requireAnthropicEncodingError(t, rec, http.StatusRequestEntityTooLarge, "request_too_large", "")
 	require.Len(t, hx.upstreamHits(), 1)
+}
+
+// A Claude Code session bound (success-only sticky) to account A keeps that
+// binding when A answers 413: the client retries a smaller body on the same
+// account and prompt cache. Any other upstream failure still clears it.
+func TestMessagesUpstream413KeepsStickyBinding(t *testing.T) {
+	for _, tc := range []struct {
+		status      int
+		wantDeletes int
+	}{
+		{status: http.StatusRequestEntityTooLarge, wantDeletes: 0},
+		{status: http.StatusBadGateway, wantDeletes: 1},
+	} {
+		hx := newEncodingHarness(t, 1<<20)
+		hx.cache.bound = stopReasonAccountA
+		hx.headers = map[string]string{
+			"User-Agent":        "claude-cli/2.1.316 (external, cli)",
+			"X-App":             "cli",
+			"anthropic-beta":    "claude-code-20250219",
+			"anthropic-version": "2023-06-01",
+		}
+		status := tc.status
+		hx.respond = func(w http.ResponseWriter, r *http.Request, key string) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"request_too_large","message":"upstream failure"}}`))
+		}
+		body := []byte(`{"model":"` + stopReasonModel + `","max_tokens":64,` +
+			`"system":[{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude."}],` +
+			`"metadata":{"user_id":"{\"device_id\":\"TEST_ONLY_DEVICE\",\"account_uuid\":\"\",\"session_id\":\"TEST_ONLY_SESSION\"}"},` +
+			`"messages":[{"role":"user","content":"hi"}]}`)
+		rec := hx.serve("/v1/messages", body, nil, 0)
+		require.NotEqual(t, http.StatusOK, rec.Code, rec.Body.String())
+		hits := hx.upstreamHits()
+		require.NotEmpty(t, hits)
+		require.Equal(t, "TEST_ONLY_UPSTREAM_A", hits[0].key, "the bound account serves the request")
+		require.Equal(t, tc.wantDeletes, hx.cache.deleteCount(), "status %d: %s", tc.status, rec.Body.String())
+	}
+}
+
+// Inbound Content-Length / Content-Encoding are removed for every coding,
+// identity included; c.Request.ContentLength stays the wire size.
+func TestDecodeClaudeRequestBodyAlwaysDropsLengthAndCodingHeaders(t *testing.T) {
+	plain := encodingTestBody()
+	for name, tc := range map[string]struct {
+		wire      []byte
+		encodings []string
+	}{
+		"identity": {plain, nil},
+		"gzip":     {gzipMembers(t, plain), []string{"gzip"}},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(tc.wire))
+		c.Request.Header.Set("Content-Length", strconv.Itoa(len(tc.wire)))
+		for _, encoding := range tc.encodings {
+			c.Request.Header.Add("Content-Encoding", encoding)
+		}
+		body, ok := (&GatewayHandler{}).decodeClaudeRequestBody(c, tc.wire)
+		require.True(t, ok, name)
+		require.Equal(t, plain, body, name)
+		require.Empty(t, c.Request.Header.Values("Content-Length"), name)
+		require.Empty(t, c.Request.Header.Values("Content-Encoding"), name)
+		require.Equal(t, int64(len(tc.wire)), c.Request.ContentLength, name)
+	}
 }

@@ -250,23 +250,3 @@ func TestIsOfficialAnthropicMessagesTarget(t *testing.T) {
 		require.Equal(t, want, isOfficialAnthropicMessagesTarget(parsed), raw)
 	}
 }
-
-func TestNormalizeClaudeGzipUpstreamOrigin(t *testing.T) {
-	for raw, want := range map[string]string{
-		"https://saiai.top":       "https://saiai.top",
-		" https://SAIAI.top/ ":    "https://saiai.top",
-		"https://saiai.top:443":   "https://saiai.top",
-		"https://saiai.top:8443":  "https://saiai.top:8443",
-		"https://[::1]:8443":      "https://[::1]:8443",
-		"https://[2001:db8::1]":   "https://[2001:db8::1]",
-		"https://xn--fsq.example": "https://xn--fsq.example",
-	} {
-		got, err := NormalizeClaudeGzipUpstreamOrigin(raw)
-		require.NoError(t, err, raw)
-		require.Equal(t, want, got, raw)
-	}
-	for _, raw := range []string{"http://saiai.top", "https://saiai.top/api", "https://u:p@saiai.top", "https://saiai.top?x=1", "saiai.top", "", "https://"} {
-		_, err := NormalizeClaudeGzipUpstreamOrigin(raw)
-		require.Error(t, err, raw)
-	}
-}

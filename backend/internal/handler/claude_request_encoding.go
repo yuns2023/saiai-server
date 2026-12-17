@@ -40,9 +40,11 @@ func (h *GatewayHandler) decodeClaudeRequestBody(c *gin.Context, wire []byte) ([
 		WireBytes:    int64(len(wire)),
 		DecodedBytes: int64(len(body)),
 	})
-	if len(values) > 0 {
-		c.Request.Header.Del("Content-Encoding")
-		c.Request.Header.Del("Content-Length")
-	}
+	// Always drop both headers: nothing downstream may see a coding or a
+	// length the plain body no longer has. c.Request.ContentLength is left as
+	// the wire size (it describes what was received; no later reader uses it
+	// as the plain length, and outbound requests get their own length).
+	c.Request.Header.Del("Content-Encoding")
+	c.Request.Header.Del("Content-Length")
 	return body, true
 }

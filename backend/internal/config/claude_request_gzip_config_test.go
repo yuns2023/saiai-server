@@ -25,7 +25,7 @@ func TestLoadClaudeRequestGzipUpstreamConfig(t *testing.T) {
 		require.Equal(t, []string{"https://saiai.top", "https://relay.example:8443/"}, cfg.Gateway.ClaudeRequestGzipUpstreamHosts)
 	})
 
-	for _, invalid := range []string{"http://saiai.top", "https://saiai.top/v1", "saiai.top", "https://u:p@saiai.top", "https://saiai.top?x=1"} {
+	for _, invalid := range []string{"http://saiai.top", "https://saiai.top/v1", "saiai.top", "https://u:p@saiai.top", "https://saiai.top?x=1", "https://saiai.top:", "https://saiai.top:99999", "https://saiai.top#"} {
 		t.Run("invalid "+invalid, func(t *testing.T) {
 			resetViperWithJWTSecret(t)
 			t.Setenv("GATEWAY_CLAUDE_REQUEST_GZIP_UPSTREAM_HOSTS", invalid)

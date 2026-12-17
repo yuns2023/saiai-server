@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -95,12 +93,12 @@ func (s *GatewayService) claudeUpstreamGzipAllowed(c *gin.Context, targetURL str
 	if isOfficialAnthropicMessagesTarget(target) {
 		return true
 	}
-	origin, ok := httpsOriginOf(target)
+	origin, ok := httputil.HTTPSOriginOf(target)
 	if !ok {
 		return false
 	}
 	for _, allowed := range s.cfg.Gateway.ClaudeRequestGzipUpstreamHosts {
-		if normalized, err := NormalizeClaudeGzipUpstreamOrigin(allowed); err == nil && normalized == origin {
+		if normalized, err := httputil.NormalizeHTTPSOrigin(allowed); err == nil && normalized == origin {
 			return true
 		}
 	}
@@ -123,49 +121,6 @@ func isOfficialAnthropicMessagesTarget(target *url.URL) bool {
 	// Compare the path as it is sent (escaped form), not only decoded.
 	path := target.EscapedPath()
 	return path == "/v1/messages" || path == "/v1/messages/count_tokens"
-}
-
-// httpsOriginOf returns the normalized origin "https://host[:port]" of an
-// https URL without userinfo (host lowercased, default port 443 dropped).
-func httpsOriginOf(target *url.URL) (string, bool) {
-	if target == nil || target.Opaque != "" || target.User != nil || !strings.EqualFold(target.Scheme, "https") {
-		return "", false
-	}
-	host := strings.ToLower(target.Hostname())
-	if host == "" {
-		return "", false
-	}
-	port := target.Port()
-	if port == "" || port == "443" {
-		if strings.Contains(host, ":") {
-			host = "[" + host + "]"
-		}
-		return "https://" + host, true
-	}
-	return "https://" + net.JoinHostPort(host, port), true
-}
-
-// NormalizeClaudeGzipUpstreamOrigin validates one
-// gateway.claude_request_gzip_upstream_hosts entry: an https origin with no
-// userinfo, path (a single "/" is allowed), query or fragment. It returns the
-// normalized origin used for matching.
-func NormalizeClaudeGzipUpstreamOrigin(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	parsed, err := url.Parse(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("invalid origin %q: %w", raw, err)
-	}
-	if parsed.Path != "" && parsed.Path != "/" {
-		return "", fmt.Errorf("origin %q must not have a path", raw)
-	}
-	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return "", fmt.Errorf("origin %q must not have a query or fragment", raw)
-	}
-	origin, ok := httpsOriginOf(parsed)
-	if !ok {
-		return "", fmt.Errorf("origin %q must be https://host[:port] without userinfo", raw)
-	}
-	return origin, nil
 }
 
 // applyClaudeUpstreamBodyEncodingHeaders runs at the end of an Anthropic
