@@ -202,6 +202,33 @@ func (_u *UsageLogUpdate) ClearRequestBodyBytes() *UsageLogUpdate {
 	return _u
 }
 
+// SetRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field.
+func (_u *UsageLogUpdate) SetRequestDecodedBodyBytes(v int64) *UsageLogUpdate {
+	_u.mutation.ResetRequestDecodedBodyBytes()
+	_u.mutation.SetRequestDecodedBodyBytes(v)
+	return _u
+}
+
+// SetNillableRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableRequestDecodedBodyBytes(v *int64) *UsageLogUpdate {
+	if v != nil {
+		_u.SetRequestDecodedBodyBytes(*v)
+	}
+	return _u
+}
+
+// AddRequestDecodedBodyBytes adds value to the "request_decoded_body_bytes" field.
+func (_u *UsageLogUpdate) AddRequestDecodedBodyBytes(v int64) *UsageLogUpdate {
+	_u.mutation.AddRequestDecodedBodyBytes(v)
+	return _u
+}
+
+// ClearRequestDecodedBodyBytes clears the value of the "request_decoded_body_bytes" field.
+func (_u *UsageLogUpdate) ClearRequestDecodedBodyBytes() *UsageLogUpdate {
+	_u.mutation.ClearRequestDecodedBodyBytes()
+	return _u
+}
+
 // SetDeviceHash sets the "device_hash" field.
 func (_u *UsageLogUpdate) SetDeviceHash(v string) *UsageLogUpdate {
 	_u.mutation.SetDeviceHash(v)
@@ -1239,6 +1266,15 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.RequestBodyBytesCleared() {
 		_spec.ClearField(usagelog.FieldRequestBodyBytes, field.TypeInt64)
 	}
+	if value, ok := _u.mutation.RequestDecodedBodyBytes(); ok {
+		_spec.SetField(usagelog.FieldRequestDecodedBodyBytes, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRequestDecodedBodyBytes(); ok {
+		_spec.AddField(usagelog.FieldRequestDecodedBodyBytes, field.TypeInt64, value)
+	}
+	if _u.mutation.RequestDecodedBodyBytesCleared() {
+		_spec.ClearField(usagelog.FieldRequestDecodedBodyBytes, field.TypeInt64)
+	}
 	if value, ok := _u.mutation.DeviceHash(); ok {
 		_spec.SetField(usagelog.FieldDeviceHash, field.TypeString, value)
 	}
@@ -1816,6 +1852,33 @@ func (_u *UsageLogUpdateOne) AddRequestBodyBytes(v int64) *UsageLogUpdateOne {
 // ClearRequestBodyBytes clears the value of the "request_body_bytes" field.
 func (_u *UsageLogUpdateOne) ClearRequestBodyBytes() *UsageLogUpdateOne {
 	_u.mutation.ClearRequestBodyBytes()
+	return _u
+}
+
+// SetRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field.
+func (_u *UsageLogUpdateOne) SetRequestDecodedBodyBytes(v int64) *UsageLogUpdateOne {
+	_u.mutation.ResetRequestDecodedBodyBytes()
+	_u.mutation.SetRequestDecodedBodyBytes(v)
+	return _u
+}
+
+// SetNillableRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableRequestDecodedBodyBytes(v *int64) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetRequestDecodedBodyBytes(*v)
+	}
+	return _u
+}
+
+// AddRequestDecodedBodyBytes adds value to the "request_decoded_body_bytes" field.
+func (_u *UsageLogUpdateOne) AddRequestDecodedBodyBytes(v int64) *UsageLogUpdateOne {
+	_u.mutation.AddRequestDecodedBodyBytes(v)
+	return _u
+}
+
+// ClearRequestDecodedBodyBytes clears the value of the "request_decoded_body_bytes" field.
+func (_u *UsageLogUpdateOne) ClearRequestDecodedBodyBytes() *UsageLogUpdateOne {
+	_u.mutation.ClearRequestDecodedBodyBytes()
 	return _u
 }
 
@@ -2885,6 +2948,15 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if _u.mutation.RequestBodyBytesCleared() {
 		_spec.ClearField(usagelog.FieldRequestBodyBytes, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.RequestDecodedBodyBytes(); ok {
+		_spec.SetField(usagelog.FieldRequestDecodedBodyBytes, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedRequestDecodedBodyBytes(); ok {
+		_spec.AddField(usagelog.FieldRequestDecodedBodyBytes, field.TypeInt64, value)
+	}
+	if _u.mutation.RequestDecodedBodyBytesCleared() {
+		_spec.ClearField(usagelog.FieldRequestDecodedBodyBytes, field.TypeInt64)
 	}
 	if value, ok := _u.mutation.DeviceHash(); ok {
 		_spec.SetField(usagelog.FieldDeviceHash, field.TypeString, value)

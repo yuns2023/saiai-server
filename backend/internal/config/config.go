@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/spf13/viper"
 )
 
@@ -336,6 +337,14 @@ type GatewayConfig struct {
 	ResponseHeaderTimeout int `mapstructure:"response_header_timeout"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
+	// ClaudeRequestGzipUpstream keeps a Claude Messages/count_tokens request
+	// gzip toward official Anthropic when the client sent it gzip (default
+	// true). Emergency off switch: false sends every upstream body plain.
+	ClaudeRequestGzipUpstream bool `mapstructure:"claude_request_gzip_upstream"`
+	// ClaudeRequestGzipUpstreamHosts lists extra https origins
+	// (https://host[:port], no path) that also receive the client's gzip, e.g.
+	// another SAIAI site that decodes gzip. Default empty.
+	ClaudeRequestGzipUpstreamHosts []string `mapstructure:"claude_request_gzip_upstream_hosts"`
 	// 非流式上游响应体读取上限（字节），用于防止无界读取导致内存放大
 	UpstreamResponseReadMaxBytes int64 `mapstructure:"upstream_response_read_max_bytes"`
 	// OpenAI 图片生成/编辑响应体读取上限（字节）。图片 base64 响应通常明显大于文本响应。
@@ -1385,6 +1394,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.log_upstream_error_body", true)
 	viper.SetDefault("gateway.log_upstream_error_body_max_bytes", 2048)
 	viper.SetDefault("gateway.inject_beta_for_apikey", false)
+	viper.SetDefault("gateway.claude_request_gzip_upstream", true)
+	viper.SetDefault("gateway.claude_request_gzip_upstream_hosts", []string{})
 	viper.SetDefault("gateway.failover_on_400", false)
 	viper.SetDefault("gateway.max_account_switches", 10)
 	// OpenAI Responses WebSocket（默认开启；可通过 force_http 紧急回滚）
@@ -1891,6 +1902,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.MaxBodySize <= 0 {
 		return fmt.Errorf("gateway.max_body_size must be positive")
+	}
+	for _, origin := range c.Gateway.ClaudeRequestGzipUpstreamHosts {
+		if _, err := httputil.NormalizeHTTPSOrigin(origin); err != nil {
+			return fmt.Errorf("gateway.claude_request_gzip_upstream_hosts: %w", err)
+		}
 	}
 	if c.Gateway.UpstreamResponseReadMaxBytes <= 0 {
 		return fmt.Errorf("gateway.upstream_response_read_max_bytes must be positive")

@@ -180,6 +180,15 @@ gateway:
   # Max request body size in bytes (default: 256MB)
   # 请求体最大字节数（默认 256MB）
   max_body_size: 268435456
+  # Claude Messages/count_tokens: when the client sent the body gzip, keep it gzip
+  # toward official Anthropic (api.anthropic.com). false = emergency off switch
+  # (every upstream body plain). Inbound gzip/zstd is always decoded.
+  # 客户端以 gzip 发送 Claude 请求体时，转发官方 Anthropic 也保持 gzip（默认 true；false 为紧急关闭）
+  claude_request_gzip_upstream: true
+  # Extra https origins (https://host[:port], no path) that also receive gzip,
+  # e.g. another SAIAI site. Default empty: third-party/own-site relays get plain.
+  # 额外允许 gzip 的上游 https 源（默认空：第三方/自家站点中转一律明文）
+  claude_request_gzip_upstream_hosts: []
   # Max bytes to read for non-stream upstream responses (default: 8MB)
   # 非流式上游响应体读取上限（默认 8MB）
   upstream_response_read_max_bytes: 8388608

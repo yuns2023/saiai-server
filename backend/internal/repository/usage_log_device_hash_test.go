@@ -12,13 +12,13 @@ import (
 )
 
 // usage_logs.device_hash is written by every insert path (single, batch,
-// best effort, fallback): the last argument, text, SQL NULL when absent.
+// best effort, fallback): the second-to-last argument, text, SQL NULL when absent.
 func TestUsageLogDeviceHashInAllInsertPaths(t *testing.T) {
 	hash := strings.Repeat("ab", 32)
 	log := &service.UsageLog{RequestID: "device-hash", APIKeyID: 2, DeviceHash: &hash}
 	prepared := prepareUsageLogInsert(log)
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
-	last := len(usageLogInsertArgTypes) - 1
+	last := len(usageLogInsertArgTypes) - 2
 	require.Equal(t, "text", usageLogInsertArgTypes[last])
 	want := sql.NullString{String: hash, Valid: true}
 	require.Equal(t, want, prepared.args[last])
@@ -29,10 +29,10 @@ func TestUsageLogDeviceHashInAllInsertPaths(t *testing.T) {
 	key := usageLogBatchKey(log.RequestID, log.APIKeyID)
 	batchQuery, batchArgs := buildUsageLogBatchInsertQuery([]string{key}, map[string]usageLogInsertPrepared{key: prepared})
 	require.Equal(t, 3, strings.Count(batchQuery, "device_hash"), "input CTE, INSERT column list, SELECT")
-	require.Equal(t, want, batchArgs[len(batchArgs)-1])
+	require.Equal(t, want, batchArgs[len(batchArgs)-2])
 	bestEffortQuery, bestEffortArgs := buildUsageLogBestEffortInsertQuery([]usageLogInsertPrepared{prepared})
 	require.Equal(t, 3, strings.Count(bestEffortQuery, "device_hash"))
-	require.Equal(t, want, bestEffortArgs[len(bestEffortArgs)-1])
+	require.Equal(t, want, bestEffortArgs[len(bestEffortArgs)-2])
 	// Never read back into any DTO.
 	require.NotContains(t, usageLogSelectColumns, "device_hash")
 }

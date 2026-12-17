@@ -100,6 +100,11 @@ func RequestBodyBytes(v int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldRequestBodyBytes, v))
 }
 
+// RequestDecodedBodyBytes applies equality check predicate on the "request_decoded_body_bytes" field. It's identical to RequestDecodedBodyBytesEQ.
+func RequestDecodedBodyBytes(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldRequestDecodedBodyBytes, v))
+}
+
 // DeviceHash applies equality check predicate on the "device_hash" field. It's identical to DeviceHashEQ.
 func DeviceHash(v string) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldDeviceHash, v))
@@ -763,6 +768,56 @@ func RequestBodyBytesIsNil() predicate.UsageLog {
 // RequestBodyBytesNotNil applies the NotNil predicate on the "request_body_bytes" field.
 func RequestBodyBytesNotNil() predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldNotNull(FieldRequestBodyBytes))
+}
+
+// RequestDecodedBodyBytesEQ applies the EQ predicate on the "request_decoded_body_bytes" field.
+func RequestDecodedBodyBytesEQ(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldRequestDecodedBodyBytes, v))
+}
+
+// RequestDecodedBodyBytesNEQ applies the NEQ predicate on the "request_decoded_body_bytes" field.
+func RequestDecodedBodyBytesNEQ(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldRequestDecodedBodyBytes, v))
+}
+
+// RequestDecodedBodyBytesIn applies the In predicate on the "request_decoded_body_bytes" field.
+func RequestDecodedBodyBytesIn(vs ...int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldRequestDecodedBodyBytes, vs...))
+}
+
+// RequestDecodedBodyBytesNotIn applies the NotIn predicate on the "request_decoded_body_bytes" field.
+func RequestDecodedBodyBytesNotIn(vs ...int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldRequestDecodedBodyBytes, vs...))
+}
+
+// RequestDecodedBodyBytesGT applies the GT predicate on the "request_decoded_body_bytes" field.
+func RequestDecodedBodyBytesGT(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldRequestDecodedBodyBytes, v))
+}
+
+// RequestDecodedBodyBytesGTE applies the GTE predicate on the "request_decoded_body_bytes" field.
+func RequestDecodedBodyBytesGTE(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldRequestDecodedBodyBytes, v))
+}
+
+// RequestDecodedBodyBytesLT applies the LT predicate on the "request_decoded_body_bytes" field.
+func RequestDecodedBodyBytesLT(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldRequestDecodedBodyBytes, v))
+}
+
+// RequestDecodedBodyBytesLTE applies the LTE predicate on the "request_decoded_body_bytes" field.
+func RequestDecodedBodyBytesLTE(v int64) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldRequestDecodedBodyBytes, v))
+}
+
+// RequestDecodedBodyBytesIsNil applies the IsNil predicate on the "request_decoded_body_bytes" field.
+func RequestDecodedBodyBytesIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldRequestDecodedBodyBytes))
+}
+
+// RequestDecodedBodyBytesNotNil applies the NotNil predicate on the "request_decoded_body_bytes" field.
+func RequestDecodedBodyBytesNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldRequestDecodedBodyBytes))
 }
 
 // DeviceHashEQ applies the EQ predicate on the "device_hash" field.

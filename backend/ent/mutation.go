@@ -36665,6 +36665,8 @@ type UsageLogMutation struct {
 	stop_reason                         *string
 	request_body_bytes                  *int64
 	addrequest_body_bytes               *int64
+	request_decoded_body_bytes          *int64
+	addrequest_decoded_body_bytes       *int64
 	device_hash                         *string
 	account_owner_user_id               *int64
 	addaccount_owner_user_id            *int64
@@ -37290,6 +37292,76 @@ func (m *UsageLogMutation) ResetRequestBodyBytes() {
 	m.request_body_bytes = nil
 	m.addrequest_body_bytes = nil
 	delete(m.clearedFields, usagelog.FieldRequestBodyBytes)
+}
+
+// SetRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field.
+func (m *UsageLogMutation) SetRequestDecodedBodyBytes(i int64) {
+	m.request_decoded_body_bytes = &i
+	m.addrequest_decoded_body_bytes = nil
+}
+
+// RequestDecodedBodyBytes returns the value of the "request_decoded_body_bytes" field in the mutation.
+func (m *UsageLogMutation) RequestDecodedBodyBytes() (r int64, exists bool) {
+	v := m.request_decoded_body_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRequestDecodedBodyBytes returns the old "request_decoded_body_bytes" field's value of the UsageLog entity.
+// If the UsageLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UsageLogMutation) OldRequestDecodedBodyBytes(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRequestDecodedBodyBytes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRequestDecodedBodyBytes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRequestDecodedBodyBytes: %w", err)
+	}
+	return oldValue.RequestDecodedBodyBytes, nil
+}
+
+// AddRequestDecodedBodyBytes adds i to the "request_decoded_body_bytes" field.
+func (m *UsageLogMutation) AddRequestDecodedBodyBytes(i int64) {
+	if m.addrequest_decoded_body_bytes != nil {
+		*m.addrequest_decoded_body_bytes += i
+	} else {
+		m.addrequest_decoded_body_bytes = &i
+	}
+}
+
+// AddedRequestDecodedBodyBytes returns the value that was added to the "request_decoded_body_bytes" field in this mutation.
+func (m *UsageLogMutation) AddedRequestDecodedBodyBytes() (r int64, exists bool) {
+	v := m.addrequest_decoded_body_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearRequestDecodedBodyBytes clears the value of the "request_decoded_body_bytes" field.
+func (m *UsageLogMutation) ClearRequestDecodedBodyBytes() {
+	m.request_decoded_body_bytes = nil
+	m.addrequest_decoded_body_bytes = nil
+	m.clearedFields[usagelog.FieldRequestDecodedBodyBytes] = struct{}{}
+}
+
+// RequestDecodedBodyBytesCleared returns if the "request_decoded_body_bytes" field was cleared in this mutation.
+func (m *UsageLogMutation) RequestDecodedBodyBytesCleared() bool {
+	_, ok := m.clearedFields[usagelog.FieldRequestDecodedBodyBytes]
+	return ok
+}
+
+// ResetRequestDecodedBodyBytes resets all changes to the "request_decoded_body_bytes" field.
+func (m *UsageLogMutation) ResetRequestDecodedBodyBytes() {
+	m.request_decoded_body_bytes = nil
+	m.addrequest_decoded_body_bytes = nil
+	delete(m.clearedFields, usagelog.FieldRequestDecodedBodyBytes)
 }
 
 // SetDeviceHash sets the "device_hash" field.
@@ -39739,7 +39811,7 @@ func (m *UsageLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UsageLogMutation) Fields() []string {
-	fields := make([]string, 0, 51)
+	fields := make([]string, 0, 52)
 	if m.smart_switch != nil {
 		fields = append(fields, usagelog.FieldSmartSwitch)
 	}
@@ -39769,6 +39841,9 @@ func (m *UsageLogMutation) Fields() []string {
 	}
 	if m.request_body_bytes != nil {
 		fields = append(fields, usagelog.FieldRequestBodyBytes)
+	}
+	if m.request_decoded_body_bytes != nil {
+		fields = append(fields, usagelog.FieldRequestDecodedBodyBytes)
 	}
 	if m.device_hash != nil {
 		fields = append(fields, usagelog.FieldDeviceHash)
@@ -39921,6 +39996,8 @@ func (m *UsageLogMutation) Field(name string) (ent.Value, bool) {
 		return m.StopReason()
 	case usagelog.FieldRequestBodyBytes:
 		return m.RequestBodyBytes()
+	case usagelog.FieldRequestDecodedBodyBytes:
+		return m.RequestDecodedBodyBytes()
 	case usagelog.FieldDeviceHash:
 		return m.DeviceHash()
 	case usagelog.FieldAccountOwnerUserID:
@@ -40032,6 +40109,8 @@ func (m *UsageLogMutation) OldField(ctx context.Context, name string) (ent.Value
 		return m.OldStopReason(ctx)
 	case usagelog.FieldRequestBodyBytes:
 		return m.OldRequestBodyBytes(ctx)
+	case usagelog.FieldRequestDecodedBodyBytes:
+		return m.OldRequestDecodedBodyBytes(ctx)
 	case usagelog.FieldDeviceHash:
 		return m.OldDeviceHash(ctx)
 	case usagelog.FieldAccountOwnerUserID:
@@ -40192,6 +40271,13 @@ func (m *UsageLogMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetRequestBodyBytes(v)
+		return nil
+	case usagelog.FieldRequestDecodedBodyBytes:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRequestDecodedBodyBytes(v)
 		return nil
 	case usagelog.FieldDeviceHash:
 		v, ok := value.(string)
@@ -40491,6 +40577,9 @@ func (m *UsageLogMutation) AddedFields() []string {
 	if m.addrequest_body_bytes != nil {
 		fields = append(fields, usagelog.FieldRequestBodyBytes)
 	}
+	if m.addrequest_decoded_body_bytes != nil {
+		fields = append(fields, usagelog.FieldRequestDecodedBodyBytes)
+	}
 	if m.addaccount_owner_user_id != nil {
 		fields = append(fields, usagelog.FieldAccountOwnerUserID)
 	}
@@ -40585,6 +40674,8 @@ func (m *UsageLogMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
 	case usagelog.FieldRequestBodyBytes:
 		return m.AddedRequestBodyBytes()
+	case usagelog.FieldRequestDecodedBodyBytes:
+		return m.AddedRequestDecodedBodyBytes()
 	case usagelog.FieldAccountOwnerUserID:
 		return m.AddedAccountOwnerUserID()
 	case usagelog.FieldClientAttestation:
@@ -40656,6 +40747,13 @@ func (m *UsageLogMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddRequestBodyBytes(v)
+		return nil
+	case usagelog.FieldRequestDecodedBodyBytes:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRequestDecodedBodyBytes(v)
 		return nil
 	case usagelog.FieldAccountOwnerUserID:
 		v, ok := value.(int64)
@@ -40876,6 +40974,9 @@ func (m *UsageLogMutation) ClearedFields() []string {
 	if m.FieldCleared(usagelog.FieldRequestBodyBytes) {
 		fields = append(fields, usagelog.FieldRequestBodyBytes)
 	}
+	if m.FieldCleared(usagelog.FieldRequestDecodedBodyBytes) {
+		fields = append(fields, usagelog.FieldRequestDecodedBodyBytes)
+	}
 	if m.FieldCleared(usagelog.FieldDeviceHash) {
 		fields = append(fields, usagelog.FieldDeviceHash)
 	}
@@ -40958,6 +41059,9 @@ func (m *UsageLogMutation) ClearField(name string) error {
 		return nil
 	case usagelog.FieldRequestBodyBytes:
 		m.ClearRequestBodyBytes()
+		return nil
+	case usagelog.FieldRequestDecodedBodyBytes:
+		m.ClearRequestDecodedBodyBytes()
 		return nil
 	case usagelog.FieldDeviceHash:
 		m.ClearDeviceHash()
@@ -41050,6 +41154,9 @@ func (m *UsageLogMutation) ResetField(name string) error {
 		return nil
 	case usagelog.FieldRequestBodyBytes:
 		m.ResetRequestBodyBytes()
+		return nil
+	case usagelog.FieldRequestDecodedBodyBytes:
+		m.ResetRequestDecodedBodyBytes()
 		return nil
 	case usagelog.FieldDeviceHash:
 		m.ResetDeviceHash()

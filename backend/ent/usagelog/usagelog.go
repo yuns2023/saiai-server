@@ -34,6 +34,8 @@ const (
 	FieldStopReason = "stop_reason"
 	// FieldRequestBodyBytes holds the string denoting the request_body_bytes field in the database.
 	FieldRequestBodyBytes = "request_body_bytes"
+	// FieldRequestDecodedBodyBytes holds the string denoting the request_decoded_body_bytes field in the database.
+	FieldRequestDecodedBodyBytes = "request_decoded_body_bytes"
 	// FieldDeviceHash holds the string denoting the device_hash field in the database.
 	FieldDeviceHash = "device_hash"
 	// FieldAccountOwnerUserID holds the string denoting the account_owner_user_id field in the database.
@@ -178,6 +180,7 @@ var Columns = []string{
 	FieldUpstreamModel,
 	FieldStopReason,
 	FieldRequestBodyBytes,
+	FieldRequestDecodedBodyBytes,
 	FieldDeviceHash,
 	FieldAccountOwnerUserID,
 	FieldClientAttestation,
@@ -349,6 +352,11 @@ func ByStopReason(opts ...sql.OrderTermOption) OrderOption {
 // ByRequestBodyBytes orders the results by the request_body_bytes field.
 func ByRequestBodyBytes(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRequestBodyBytes, opts...).ToFunc()
+}
+
+// ByRequestDecodedBodyBytes orders the results by the request_decoded_body_bytes field.
+func ByRequestDecodedBodyBytes(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRequestDecodedBodyBytes, opts...).ToFunc()
 }
 
 // ByDeviceHash orders the results by the device_hash field.

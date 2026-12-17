@@ -120,6 +120,20 @@ func (_c *UsageLogCreate) SetNillableRequestBodyBytes(v *int64) *UsageLogCreate 
 	return _c
 }
 
+// SetRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field.
+func (_c *UsageLogCreate) SetRequestDecodedBodyBytes(v int64) *UsageLogCreate {
+	_c.mutation.SetRequestDecodedBodyBytes(v)
+	return _c
+}
+
+// SetNillableRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableRequestDecodedBodyBytes(v *int64) *UsageLogCreate {
+	if v != nil {
+		_c.SetRequestDecodedBodyBytes(*v)
+	}
+	return _c
+}
+
 // SetDeviceHash sets the "device_hash" field.
 func (_c *UsageLogCreate) SetDeviceHash(v string) *UsageLogCreate {
 	_c.mutation.SetDeviceHash(v)
@@ -1019,6 +1033,10 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 		_spec.SetField(usagelog.FieldRequestBodyBytes, field.TypeInt64, value)
 		_node.RequestBodyBytes = &value
 	}
+	if value, ok := _c.mutation.RequestDecodedBodyBytes(); ok {
+		_spec.SetField(usagelog.FieldRequestDecodedBodyBytes, field.TypeInt64, value)
+		_node.RequestDecodedBodyBytes = &value
+	}
 	if value, ok := _c.mutation.DeviceHash(); ok {
 		_spec.SetField(usagelog.FieldDeviceHash, field.TypeString, value)
 		_node.DeviceHash = &value
@@ -1465,6 +1483,30 @@ func (u *UsageLogUpsert) AddRequestBodyBytes(v int64) *UsageLogUpsert {
 // ClearRequestBodyBytes clears the value of the "request_body_bytes" field.
 func (u *UsageLogUpsert) ClearRequestBodyBytes() *UsageLogUpsert {
 	u.SetNull(usagelog.FieldRequestBodyBytes)
+	return u
+}
+
+// SetRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field.
+func (u *UsageLogUpsert) SetRequestDecodedBodyBytes(v int64) *UsageLogUpsert {
+	u.Set(usagelog.FieldRequestDecodedBodyBytes, v)
+	return u
+}
+
+// UpdateRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateRequestDecodedBodyBytes() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldRequestDecodedBodyBytes)
+	return u
+}
+
+// AddRequestDecodedBodyBytes adds v to the "request_decoded_body_bytes" field.
+func (u *UsageLogUpsert) AddRequestDecodedBodyBytes(v int64) *UsageLogUpsert {
+	u.Add(usagelog.FieldRequestDecodedBodyBytes, v)
+	return u
+}
+
+// ClearRequestDecodedBodyBytes clears the value of the "request_decoded_body_bytes" field.
+func (u *UsageLogUpsert) ClearRequestDecodedBodyBytes() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldRequestDecodedBodyBytes)
 	return u
 }
 
@@ -2448,6 +2490,34 @@ func (u *UsageLogUpsertOne) UpdateRequestBodyBytes() *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) ClearRequestBodyBytes() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearRequestBodyBytes()
+	})
+}
+
+// SetRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field.
+func (u *UsageLogUpsertOne) SetRequestDecodedBodyBytes(v int64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetRequestDecodedBodyBytes(v)
+	})
+}
+
+// AddRequestDecodedBodyBytes adds v to the "request_decoded_body_bytes" field.
+func (u *UsageLogUpsertOne) AddRequestDecodedBodyBytes(v int64) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddRequestDecodedBodyBytes(v)
+	})
+}
+
+// UpdateRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateRequestDecodedBodyBytes() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateRequestDecodedBodyBytes()
+	})
+}
+
+// ClearRequestDecodedBodyBytes clears the value of the "request_decoded_body_bytes" field.
+func (u *UsageLogUpsertOne) ClearRequestDecodedBodyBytes() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearRequestDecodedBodyBytes()
 	})
 }
 
@@ -3723,6 +3793,34 @@ func (u *UsageLogUpsertBulk) UpdateRequestBodyBytes() *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) ClearRequestBodyBytes() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.ClearRequestBodyBytes()
+	})
+}
+
+// SetRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field.
+func (u *UsageLogUpsertBulk) SetRequestDecodedBodyBytes(v int64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetRequestDecodedBodyBytes(v)
+	})
+}
+
+// AddRequestDecodedBodyBytes adds v to the "request_decoded_body_bytes" field.
+func (u *UsageLogUpsertBulk) AddRequestDecodedBodyBytes(v int64) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddRequestDecodedBodyBytes(v)
+	})
+}
+
+// UpdateRequestDecodedBodyBytes sets the "request_decoded_body_bytes" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateRequestDecodedBodyBytes() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateRequestDecodedBodyBytes()
+	})
+}
+
+// ClearRequestDecodedBodyBytes clears the value of the "request_decoded_body_bytes" field.
+func (u *UsageLogUpsertBulk) ClearRequestDecodedBodyBytes() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearRequestDecodedBodyBytes()
 	})
 }
 
