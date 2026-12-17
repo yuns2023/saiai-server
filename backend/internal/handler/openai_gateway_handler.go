@@ -1933,6 +1933,12 @@ var openAIWSFirstMessageTimeout = 30 * time.Second
 // the SAIAI local proxy's frame limit; openAIWSFirstMessageTooBig names it.
 const openAIWSClientMessageReadLimit = 16 * 1024 * 1024
 
+// openAIWSMaxMessageBytesHeader advertises openAIWSClientMessageReadLimit on
+// the 101 response. Codex (0.177+) reads it and sends any larger request over
+// HTTPS at once, instead of uploading a message the Gateway rejects and
+// spending five WebSocket retries before its own HTTPS fallback.
+const openAIWSMaxMessageBytesHeader = "x-codex-websocket-max-message-bytes"
+
 // ResponsesWebSocket handles OpenAI Responses API WebSocket ingress endpoint
 // GET /openai/v1/responses (Upgrade: websocket)
 func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
@@ -1973,6 +1979,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	clientIP := ip.GetClientIP(c)
 	userAgent := strings.TrimSpace(c.GetHeader("User-Agent"))
 
+	c.Writer.Header().Set(openAIWSMaxMessageBytesHeader, strconv.Itoa(openAIWSClientMessageReadLimit))
 	wsConn, err := coderws.Accept(c.Writer, c.Request, &coderws.AcceptOptions{
 		CompressionMode: coderws.CompressionContextTakeover,
 	})

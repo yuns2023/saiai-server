@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -215,9 +216,10 @@ func TestOpenAIWSFirstReadFailureNamesClientCloseAndTimeout(t *testing.T) {
 			openAIWSFirstMessageTimeout = tc.timeout
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			conn, _, err := coderws.Dial(ctx, url, nil)
+			conn, resp, err := coderws.Dial(ctx, url, nil)
 			require.NoError(t, err)
 			defer func() { _ = conn.CloseNow() }()
+			require.Equal(t, strconv.Itoa(openAIWSClientMessageReadLimit), resp.Header.Get(openAIWSMaxMessageBytesHeader))
 			tc.client(t, conn)
 			select {
 			case job := <-queue:
@@ -244,6 +246,50 @@ func TestOpenAIWSFirstReadFailureNamesClientCloseAndTimeout(t *testing.T) {
 				t.Fatal("first-frame failure missing from Ops")
 			}
 		})
+	}
+}
+
+// Codex refuses only messages longer than the advertised value, so a first
+// message of exactly that many bytes must pass the Gateway's read limit.
+func TestOpenAIWSAdvertisedMaxMessageBytesIsAccepted(t *testing.T) {
+	queue := opsFailureTestQueue(t)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := newOpenAIHandlerForPreviousResponseIDValidation(t, &concurrencyCacheMock{})
+	r := gin.New()
+	r.Use(OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
+		groupID := int64(2)
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 101, GroupID: &groupID, User: &service.User{ID: 1}})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1, Concurrency: 1})
+		c.Next()
+	})
+	r.GET("/openai/v1/responses", h.ResponsesWebSocket)
+	server := httptest.NewServer(r)
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, resp, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/openai/v1/responses", nil)
+	require.NoError(t, err)
+	defer func() { _ = conn.CloseNow() }()
+	limit, err := strconv.Atoi(resp.Header.Get(openAIWSMaxMessageBytesHeader))
+	require.NoError(t, err)
+
+	prefix, suffix := `{"type":"response.create","input":"`, `"}`
+	payload := prefix + strings.Repeat("x", limit-len(prefix)-len(suffix)) + suffix
+	require.Len(t, payload, limit)
+	conn.SetReadLimit(-1)
+	done := make(chan struct{})
+	go func() { _, _, _ = conn.Read(ctx); close(done) }()
+	require.NoError(t, conn.Write(ctx, coderws.MessageText, []byte(payload)))
+	<-done
+
+	select {
+	case job := <-queue:
+		// Past the read limit: the frame was read whole and rejected by the
+		// next check (no model), not as an oversized message.
+		require.Equal(t, "model is required in first response.create payload", job.entry.ErrorMessage)
+	case <-ctx.Done():
+		t.Fatal("first-message rejection missing from Ops")
 	}
 }
 
