@@ -48,8 +48,17 @@ func acquireCodecSlot(ctx context.Context, slots chan struct{}) (func(), error) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// A request canceled before or while waiting never takes a slot (select
+	// may pick a free slot even when ctx is already done).
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	select {
 	case slots <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-slots
+			return nil, err
+		}
 		return func() { <-slots }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()

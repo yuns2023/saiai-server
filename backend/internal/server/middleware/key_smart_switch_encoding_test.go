@@ -133,17 +133,20 @@ func TestSmartSwitchMessagesBodyErrorContract(t *testing.T) {
 	}
 }
 
-// The Responses route keeps its zstd-only contract and error shape.
+// The Responses routes (including wildcard subpaths that happen to end in
+// "/messages") keep their zstd-only contract and error shape.
 func TestSmartSwitchResponsesStillRejectsGzip(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.Gateway.MaxBodySize = 1 << 20
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(smartSwitchGzip(t, []byte(`{"model":"gpt"}`))))
-	c.Request.Header.Set("Content-Encoding", "gzip")
-	_, ok := applySmartSwitch(c, &service.APIKey{}, nil, nil, cfg)
-	require.False(t, ok)
-	require.Equal(t, http.StatusUnsupportedMediaType, recorder.Code)
-	require.Contains(t, recorder.Body.String(), "Unsupported content encoding")
-	require.NotContains(t, recorder.Body.String(), "invalid_request_error")
+	for _, path := range []string{"/v1/responses", "/v1/responses/messages", "/responses/x/messages"} {
+		cfg := &config.Config{}
+		cfg.Gateway.MaxBodySize = 1 << 20
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(smartSwitchGzip(t, []byte(`{"model":"gpt"}`))))
+		c.Request.Header.Set("Content-Encoding", "gzip")
+		_, ok := applySmartSwitch(c, &service.APIKey{}, nil, nil, cfg)
+		require.False(t, ok, path)
+		require.Equal(t, http.StatusUnsupportedMediaType, recorder.Code, path)
+		require.Contains(t, recorder.Body.String(), "Unsupported content encoding", path)
+		require.NotContains(t, recorder.Body.String(), "invalid_request_error", path)
+	}
 }

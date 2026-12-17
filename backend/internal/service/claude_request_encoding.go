@@ -64,7 +64,15 @@ func (s *GatewayService) claudeUpstreamWireBody(ctx context.Context, c *gin.Cont
 	if !s.claudeUpstreamGzipAllowed(c, targetURL) {
 		return body, ""
 	}
-	encoded, err := httputil.GzipEncodeRequestBody(ctx, body)
+	// Wait for the encode slot on the client's request context: streaming
+	// builders get a context detached from client cancellation (for the
+	// upstream HTTP lifetime), which must not keep a gone client's encode
+	// queued.
+	encodeCtx := ctx
+	if c != nil && c.Request != nil {
+		encodeCtx = c.Request.Context()
+	}
+	encoded, err := httputil.GzipEncodeRequestBody(encodeCtx, body)
 	if err != nil {
 		logger.LegacyPrintf("service.gateway", "Warning: gzip of upstream request body failed, sending plain: %v", err)
 		return body, ""
@@ -112,7 +120,9 @@ func isOfficialAnthropicMessagesTarget(target *url.URL) bool {
 	if port := target.Port(); port != "" && port != "443" {
 		return false
 	}
-	return target.Path == "/v1/messages" || target.Path == "/v1/messages/count_tokens"
+	// Compare the path as it is sent (escaped form), not only decoded.
+	path := target.EscapedPath()
+	return path == "/v1/messages" || path == "/v1/messages/count_tokens"
 }
 
 // httpsOriginOf returns the normalized origin "https://host[:port]" of an

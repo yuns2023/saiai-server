@@ -241,6 +241,7 @@ func TestIsOfficialAnthropicMessagesTarget(t *testing.T) {
 		"https://api.anthropic.com/v1/messages/":                       false,
 		"https://api.anthropic.com/proxy/v1/messages":                  false,
 		"https://api.anthropic.com/v1/complete":                        false,
+		"https://api.anthropic.com/v1/%6Dessages":                      false,
 		"https://api.anthropic.com.evil.example/v1/messages":           false,
 		"https://evil.example/v1/messages?host=api.anthropic.com":      false,
 	} {

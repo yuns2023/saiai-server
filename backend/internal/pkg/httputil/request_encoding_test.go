@@ -109,7 +109,7 @@ func TestDecodeRequestBodyZstd(t *testing.T) {
 	encoder, err := zstd.NewWriter(nil)
 	require.NoError(t, err)
 	frame := encoder.EncodeAll(plain, nil)
-	encoder.Close()
+	require.NoError(t, encoder.Close())
 
 	got, err := DecodeRequestBody(ctx, frame, ContentEncodingZstd, 1<<20)
 	require.NoError(t, err)
@@ -164,13 +164,23 @@ func TestDecodeRequestBodySlotsRespectCancellationAndRelease(t *testing.T) {
 	}
 	require.Equal(t, 0, len(requestDecodeSlots))
 
+	// Free slots, already-canceled request: no decode, no slot taken.
+	canceled, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	_, err := DecodeRequestBody(canceled, wire, ContentEncodingGzip, 1<<20)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = GzipEncodeRequestBody(canceled, plain)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 0, len(requestDecodeSlots))
+	require.Equal(t, 0, len(requestEncodeSlots))
+
 	// All slots taken: a canceled request stops waiting.
 	for i := 0; i < requestCodecConcurrency; i++ {
 		requestDecodeSlots <- struct{}{}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := DecodeRequestBody(ctx, wire, ContentEncodingGzip, 1<<20)
+	_, err = DecodeRequestBody(ctx, wire, ContentEncodingGzip, 1<<20)
 	require.True(t, errors.Is(err, context.Canceled))
 	for i := 0; i < requestCodecConcurrency; i++ {
 		<-requestDecodeSlots

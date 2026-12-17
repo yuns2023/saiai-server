@@ -10357,6 +10357,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	respBody, err := readUpstreamResponseBodyLimited(resp.Body, maxReadBytes)
 	_ = resp.Body.Close()
 	if err != nil {
+		if s.countTokensUpstream413(c, resp.StatusCode, err) {
+			return err
+		}
 		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 			setOpsUpstreamError(c, http.StatusBadGateway, "upstream response too large", "")
 			s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream response too large")
@@ -10382,6 +10385,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 				respBody, err = readUpstreamResponseBodyLimited(resp.Body, maxReadBytes)
 				_ = resp.Body.Close()
 				if err != nil {
+					if s.countTokensUpstream413(c, resp.StatusCode, err) {
+						return err
+					}
 					if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 						setOpsUpstreamError(c, http.StatusBadGateway, "upstream response too large", "")
 						s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream response too large")
@@ -10502,6 +10508,9 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 	respBody, err := readUpstreamResponseBodyLimited(resp.Body, maxReadBytes)
 	_ = resp.Body.Close()
 	if err != nil {
+		if s.countTokensUpstream413(c, resp.StatusCode, err) {
+			return err
+		}
 		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 			setOpsUpstreamError(c, http.StatusBadGateway, "upstream response too large", "")
 			s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Upstream response too large")
@@ -10752,6 +10761,18 @@ func countTokensUpstreamErrorTypeAndMessage(statusCode int) (string, string) {
 	default:
 		return "upstream_error", "Upstream request failed"
 	}
+}
+
+// countTokensUpstream413 keeps an upstream 413 as 413 request_too_large even
+// when its error body could not be read (the status alone is decisive).
+func (s *GatewayService) countTokensUpstream413(c *gin.Context, statusCode int, readErr error) bool {
+	if statusCode != http.StatusRequestEntityTooLarge {
+		return false
+	}
+	setOpsUpstreamError(c, statusCode, sanitizeUpstreamErrorMessage(readErr.Error()), "")
+	errType, errMsg := countTokensUpstreamErrorTypeAndMessage(statusCode)
+	s.countTokensError(c, statusCode, errType, errMsg)
+	return true
 }
 
 // countTokensError 返回 count_tokens 错误响应

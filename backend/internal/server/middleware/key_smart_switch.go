@@ -53,7 +53,9 @@ func applySmartSwitch(c *gin.Context, key *service.APIKey, keys *service.APIKeyS
 	if limit <= 0 {
 		limit = 64 << 20
 	}
-	anthropicRoute := strings.HasSuffix(c.Request.URL.Path, "/messages")
+	// Exactly the Claude Messages route: Responses wildcard subpaths may also
+	// end in "/messages" and keep the OpenAI contract.
+	anthropicRoute := c.Request.URL.Path == "/v1/messages"
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, limit+1))
 	if err != nil {
 		var maxErr *http.MaxBytesError

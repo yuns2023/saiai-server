@@ -244,7 +244,7 @@ func TestMessagesAndCountTokensDecodeZstdAndSendPlain(t *testing.T) {
 	require.NoError(t, err)
 	plain := encodingTestBody()
 	wire := encoder.EncodeAll(plain, nil)
-	encoder.Close()
+	require.NoError(t, encoder.Close())
 	for _, path := range []string{"/v1/messages", "/v1/messages/count_tokens"} {
 		hx := newEncodingHarness(t, 1<<20, "tls")
 		hx.lab.accounts = hx.lab.accounts[1:] // only B (listed https origin)
@@ -336,4 +336,17 @@ func upstream413(t *testing.T, path string, customCodes []any) {
 	hits := hx.upstreamHits()
 	require.Len(t, hits, 1, "%s %v: no same-account retry and no failover", path, customCodes)
 	require.Equal(t, "TEST_ONLY_UPSTREAM_A", hits[0].key)
+}
+
+// count_tokens: an upstream 413 whose error body cannot be read (over the
+// 8 MiB response read limit) is still 413 request_too_large, not 502.
+func TestCountTokensUpstream413UnreadableBodyStays413(t *testing.T) {
+	hx := newEncodingHarness(t, 1<<20)
+	hx.respond = func(w http.ResponseWriter, r *http.Request, key string) {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 9<<20))
+	}
+	rec := hx.serve("/v1/messages/count_tokens", encodingTestBody(), nil, 0)
+	requireAnthropicEncodingError(t, rec, http.StatusRequestEntityTooLarge, "request_too_large", "")
+	require.Len(t, hx.upstreamHits(), 1)
 }
