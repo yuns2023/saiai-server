@@ -17,6 +17,24 @@ var ErrGroupPlatformNotUserVisible = infraerrors.BadRequest(
 	"this group's platform is not available to users",
 )
 
+// ErrAntigravityGroupSelfUseOnly refuses market tiers and hosted metering on
+// antigravity groups: they are owner self-use only (user decision 12-17).
+var ErrAntigravityGroupSelfUseOnly = infraerrors.BadRequest(
+	"ANTIGRAVITY_GROUP_SELF_USE_ONLY",
+	"antigravity groups are owner self-use only: market tier and hosted usage cannot be enabled",
+)
+
+// validateAntigravitySelfUse runs first in ValidateHostedUsage and
+// ValidateMarketTier, so every group write path (admin create/update and
+// GroupService create/update) gets the dedicated error code instead of the
+// generic hosted/market one.
+func (g *Group) validateAntigravitySelfUse() error {
+	if g != nil && g.Platform == PlatformAntigravity && (g.HostedUsageEnabled || g.MarketTier) {
+		return ErrAntigravityGroupSelfUseOnly
+	}
+	return nil
+}
+
 // AntigravityAccountMarkerKey is the credentials key of accounts created by the
 // new Antigravity OAuth flow (see domain.AntigravityAccountMarkerKey).
 const AntigravityAccountMarkerKey = domain.AntigravityAccountMarkerKey

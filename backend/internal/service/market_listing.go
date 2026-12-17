@@ -421,6 +421,9 @@ func (g *Group) ValidateMarketTier() error {
 	if g == nil {
 		return nil
 	}
+	if err := g.validateAntigravitySelfUse(); err != nil {
+		return err
+	}
 	// Free pricing first: an ask configuration error names the ask rules.
 	if err := g.validateMarketPricing(); err != nil {
 		return err

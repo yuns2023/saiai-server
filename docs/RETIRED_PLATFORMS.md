@@ -88,6 +88,12 @@ precondition counts non-deleted antigravity groups and must stay 0).
 | `antigravity_scheduling_enabled` | Antigravity scheduler buckets are built and marked accounts are passed to the background token refresh (needs the platform switch). Turning it on does **not** proactively rebuild buckets: they are built on first read (when the scheduler database fallback is enabled), on the next group or account change event, or by the next full rebuild. PR-G3 adds a proactive rebuild before any traffic. |
 | `antigravity_gateway_enabled` | Reserved for the dedicated entry of PR-G3; no effect yet. |
 
+Antigravity groups are owner self-use only: `market_tier` and
+`hosted_usage_enabled` (hosted metering) are refused on create and update
+with 400 `ANTIGRAVITY_GROUP_SELF_USE_ONLY` (checked first in
+`Group.ValidateHostedUsage` / `Group.ValidateMarketTier`, which every group
+write path runs). Anthropic/OpenAI groups keep their existing rules.
+
 The repository group guard reads `antigravity_platform_enabled` from the
 database right before inserting an antigravity group (no process cache). The
 read is not locked against the insert; on this single-admin site that window
