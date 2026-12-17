@@ -271,13 +271,14 @@ func TestOpenAIWSAdvertisedMaxMessageBytesIsAccepted(t *testing.T) {
 	conn, resp, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/openai/v1/responses", nil)
 	require.NoError(t, err)
 	defer func() { _ = conn.CloseNow() }()
-	limit, err := strconv.Atoi(resp.Header.Get(openAIWSMaxMessageBytesHeader))
+	// The literal name Codex reads (codex-api responses_websocket.rs).
+	limit, err := strconv.Atoi(resp.Header.Get("x-codex-websocket-max-message-bytes"))
 	require.NoError(t, err)
+	require.Equal(t, openAIWSClientMessageReadLimit, limit)
 
 	prefix, suffix := `{"type":"response.create","input":"`, `"}`
 	payload := prefix + strings.Repeat("x", limit-len(prefix)-len(suffix)) + suffix
 	require.Len(t, payload, limit)
-	conn.SetReadLimit(-1)
 	done := make(chan struct{})
 	go func() { _, _, _ = conn.Read(ctx); close(done) }()
 	require.NoError(t, conn.Write(ctx, coderws.MessageText, []byte(payload)))
