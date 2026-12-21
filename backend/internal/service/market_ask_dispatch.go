@@ -305,10 +305,10 @@ func CheckMarketQuote(cmd *UsageBillingCommand, adm *MarketAdmission) error {
 
 // marketAskObserve records what a refused ask-tier final admission read in
 // its snapshot: the key's latest cap (used by every later selection of the
-// request, so a lowered cap still finds a cheaper seller) and the
-// account's current ask (an excluded account still counts as "a seller at
-// or below the cap" when its fresh ask is).
-func marketAskObserve(ctx context.Context, accountID int64, f *MarketAuthoritativeFacts) {
+// request, so a lowered cap still finds a cheaper seller) and the account's
+// current ask or authoritative inactivity/unlisting (superseding any earlier
+// wait-time cache copy for that account).
+func marketAskObserve(ctx context.Context, accountID, groupID int64, f *MarketAuthoritativeFacts) {
 	d := marketDispatchFromContext(ctx)
 	if d == nil || d.evidence == nil || f == nil {
 		return
@@ -319,12 +319,83 @@ func marketAskObserve(ctx context.Context, accountID int64, f *MarketAuthoritati
 		v := *f.Key.Cap
 		d.evidence.askCap = &v
 	}
+	// Authoritative database facts for this seller always supersede an
+	// earlier wait-time scheduler cache copy.
+	if f.Listing != nil || f.Account != nil || f.GroupFound {
+		delete(d.evidence.askCached, accountID)
+	}
+	if marketAskFactsInactive(groupID, f, time.Now()) {
+		if d.evidence.askInactive == nil {
+			d.evidence.askInactive = map[int64]struct{}{}
+		}
+		d.evidence.askInactive[accountID] = struct{}{}
+		delete(d.evidence.askSeen, accountID)
+		return
+	}
 	if f.Listing != nil && f.Listing.AskRate != nil {
 		if d.evidence.askSeen == nil {
 			d.evidence.askSeen = map[int64]decimal.Decimal{}
 		}
 		d.evidence.askSeen[accountID] = *f.Listing.AskRate
+		delete(d.evidence.askInactive, accountID)
 	}
+}
+
+// marketAskFactsInactive reports whether the populated fields of an
+// authoritative admission snapshot prove the seller is not a live, eligible
+// listing in groupID (unlisted/moved, missing account or listing,
+// persistently stopped/ineligible account, inactive owner, plan/membership
+// or owner-event mismatch). Unpopulated zero fields (e.g. partial synthetic
+// facts in unit tests) never trigger inactivity.
+func marketAskFactsInactive(groupID int64, f *MarketAuthoritativeFacts, now time.Time) bool {
+	if f == nil {
+		return false
+	}
+	if f.GroupFound && (!f.AccountFound || f.Listing == nil) {
+		return true
+	}
+	var listingOwner int64
+	if f.Listing != nil {
+		listingOwner = f.Listing.OwnerUserID
+		if f.Listing.Status != "" {
+			if f.Listing.Status != MarketListingStatusListed {
+				return true
+			}
+			if groupID > 0 && (f.Listing.SelectedGroupID == nil || *f.Listing.SelectedGroupID != groupID) {
+				return true
+			}
+		}
+	}
+	if f.Account != nil && !MarketAskSellerActive(f.Account, listingOwner, now) {
+		return true
+	}
+	if f.OwnerUserStatus != "" && f.OwnerUserStatus != StatusActive {
+		return true
+	}
+	if f.GroupFound && f.MembershipSource != AccountGroupSourceMarket {
+		return true
+	}
+	if f.GroupFound && f.Listing != nil && f.Listing.Plan != nil && f.GroupMarketPlan != nil && *f.Listing.Plan != *f.GroupMarketPlan {
+		return true
+	}
+	if f.LatestOwnerEventOwner != nil && listingOwner > 0 && *f.LatestOwnerEventOwner != listingOwner {
+		return true
+	}
+	return false
+}
+
+// marketAskSeenInactive reports whether an authoritative admission snapshot
+// in this request already proved accountID is not an active listed seller of
+// the tier.
+func marketAskSeenInactive(ctx context.Context, accountID int64) bool {
+	d := marketDispatchFromContext(ctx)
+	if d == nil || d.evidence == nil {
+		return false
+	}
+	d.evidence.mu.Lock()
+	defer d.evidence.mu.Unlock()
+	_, ok := d.evidence.askInactive[accountID]
+	return ok
 }
 
 // marketAskObserveCap records a cap read after a wait (dequeue check).
