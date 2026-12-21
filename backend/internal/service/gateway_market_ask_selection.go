@@ -155,9 +155,9 @@ func (s *GatewayService) selectMarketAskAccount(ctx context.Context, in marketAs
 		return nil, err
 	}
 	// Unfiltered: the market classification runs below per candidate, and a
-	// seller that cannot serve right now (rate limited, paused, a stale
-	// snapshot) still counts when deciding whether any seller quotes at or
-	// below the cap.
+	// seller that is temporarily unavailable right now (rate limited,
+	// overloaded, temp-unschedulable, a stale snapshot) still counts when
+	// deciding whether any live seller quotes at or below the cap.
 	accounts, useMixed, err := s.listSchedulableAccountsUnfiltered(ctx, in.groupID, in.platform, in.hasForcePlatform)
 	if err != nil {
 		return nil, err
@@ -168,12 +168,14 @@ func (s *GatewayService) selectMarketAskAccount(ctx context.Context, in marketAs
 	cands, underCap := s.marketAskCandidates(ctx, in, accounts, useMixed, *capRate)
 	if len(cands) == 0 {
 		// Confirmed only when neither the scheduler's copies nor the
-		// listing registry (which also sees sellers the scheduler does not
-		// list right now: rate limited, paused) know a seller at or below
-		// the cap.
+		// listing registry (which also sees live sellers the scheduler does
+		// not list right now: rate limited, overloaded, temp-unschedulable)
+		// know an active seller at or below the cap.
 		if !underCap && !marketAskCachedAtOrBelow(ctx, *capRate) &&
 			!s.market.askTierHasSellerAtOrBelow(in.group.ID, *capRate, func(id int64) (decimal.Decimal, bool) {
 				return marketAskSeenAsk(ctx, id)
+			}, func(id int64) bool {
+				return marketAskSeenInactive(ctx, id)
 			}) {
 			logger.FromContext(ctx).Info("gateway.market_no_seller_under_cap",
 				zap.Int64("group_id", derefGroupID(in.groupID)), zap.String("cap", capRate.String()))
@@ -208,19 +210,62 @@ func (s *GatewayService) selectMarketAskAccount(ctx context.Context, in marketAs
 	return s.marketAskWaitPlan(ctx, in, cands, *capRate, accounts, useMixed)
 }
 
+// MarketAskSellerActive reports whether a listed account is a live,
+// persistently eligible seller when confirming MARKET_NO_SELLER_UNDER_CAP.
+// Temporary automatic cooldowns (rate limits, upstream overload,
+// temp-unschedulable, utilization/quota/RPM/concurrency/device-slot limits)
+// stay true so buyers are not told to raise their cap during a transient
+// pause; persistent stops or structural ineligibility (non-active status such
+// as error/disabled, admin schedulable=false, owner pause/withdraw, missing
+// self-onboard proxy, account expiry, disabled OAuth token refresh past its
+// scheduling cutoff, concurrency <= 0, non-Anthropic platform, owner mismatch,
+// or MarketAccountIneligibleReason) return false.
+func MarketAskSellerActive(a *Account, listingOwnerUserID int64, now time.Time) bool {
+	if a == nil || !a.IsActive() || !a.Schedulable || a.IsOwnerOrProxyBlocked() {
+		return false
+	}
+	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
+		return false
+	}
+	if a.IsClaudeOAuthTokenSchedulingDisabled(now) {
+		return false
+	}
+	if a.Concurrency <= 0 || a.Platform != PlatformAnthropic {
+		return false
+	}
+	if a.OwnerUserID == nil || (listingOwnerUserID > 0 && *a.OwnerUserID != listingOwnerUserID) {
+		return false
+	}
+	if MarketAccountIneligibleReason(a) != "" {
+		return false
+	}
+	return true
+}
+
 // marketAskCandidates filters the listed buyer candidates of the tier. It
-// also reports whether any seller of the tier quotes an ask at or below the
-// cap at all — eligible or not, excluded for this request or not (by its
-// latest known ask), and a seller whose quote is unknown (a snapshot
+// also reports whether any live seller of the tier quotes an ask at or below
+// the cap at all — eligible or not, excluded for this request or not (by its
+// latest known ask), and an active seller whose quote is unknown (a snapshot
 // without an ask, a registry listing the cached copy does not show yet)
-// counts as one: only when no seller can be at or below the cap is the
+// counts as one: only when no active seller can be at or below the cap is the
 // result MARKET_NO_SELLER_UNDER_CAP.
 func (s *GatewayService) marketAskCandidates(ctx context.Context, in marketAskSelectInput, accounts []Account, useMixed bool, capRate decimal.Decimal) ([]*marketAskCandidate, bool) {
 	underCap := false
+	now := time.Now()
 	out := make([]*marketAskCandidate, 0, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
 		snapshotAsk, listedHere := marketAskSellerQuote(acc, in.group.ID)
+		var listingOwner int64
+		if acc.MarketListing != nil {
+			listingOwner = acc.MarketListing.OwnerUserID
+		}
+		sellerActive := MarketAskSellerActive(acc, listingOwner, now) &&
+			!marketAskSeenInactive(ctx, acc.ID) &&
+			!s.market.isInactiveListed(acc.ID)
+		if !sellerActive {
+			continue
+		}
 		if listedHere || s.marketAccountListed(acc) {
 			// The ask this request read in the database wins over the copy.
 			seen, seenOK := marketAskSeenAsk(ctx, acc.ID)
@@ -497,12 +542,20 @@ func (s *GatewayService) MarketAskRevalidateAfterWait(ctx context.Context, selec
 		return marketInvalidatedFailoverError(ErrMarketListingInvalidated)
 	}
 	groupID := sel.GroupID
-	// The fresh cache copy's ask (also of a copy that cannot serve now:
-	// rate limited, paused) keeps a later "no seller" from being confirmed
-	// when it is at or below the cap; being a cache copy, it never overrides
-	// the database or the registry.
-	if ask, listedHere := marketAskSellerQuote(fresh, groupID); listedHere && ask != nil {
-		marketAskObserveCachedAsk(ctx, fresh.ID, ask)
+	// The fresh cache copy's ask (also of a live seller temporarily unable
+	// to serve now: rate limited, overloaded, temp-unschedulable) keeps a
+	// later "no seller" from being confirmed when it is at or below the cap;
+	// persistently stopped accounts (error/disabled, schedulable=false,
+	// owner paused/withdrawn, expired) do not count, and being a cache copy,
+	// it never overrides the database or the registry.
+	var freshListingOwner int64
+	if fresh.MarketListing != nil {
+		freshListingOwner = fresh.MarketListing.OwnerUserID
+	}
+	if MarketAskSellerActive(fresh, freshListingOwner, time.Now()) && !marketAskSeenInactive(ctx, fresh.ID) {
+		if ask, listedHere := marketAskSellerQuote(fresh, groupID); listedHere && ask != nil {
+			marketAskObserveCachedAsk(ctx, fresh.ID, ask)
+		}
 	}
 	class, freshSel := s.classifyMarketCandidateInGroup(ctx, fresh, &groupID, false)
 	if class != MarketClassBuyer || freshSel == nil || freshSel.ListingVersion != sel.ListingVersion ||

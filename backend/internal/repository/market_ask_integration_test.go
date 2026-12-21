@@ -591,3 +591,115 @@ func TestUsageLogMarketPricingModeRoundTrip(t *testing.T) {
 	_, err = repo.createSingle(ctx, integrationDB, newLog(&bad))
 	requireConstraint(t, err, "usage_logs_market_pricing_mode_check")
 }
+
+func TestMarketAskDispatchStateSkipsZombieSellers(t *testing.T) {
+	ctx := context.Background()
+	s := newAskSale(t)
+
+	hasQuote := func(accountID int64) (listed, quoted, inactive bool) {
+		t.Helper()
+		st, err := s.f.market.LoadMarketDispatchState(ctx)
+		require.NoError(t, err)
+		for _, id := range st.ListedAccountIDs {
+			if id == accountID {
+				listed = true
+			}
+		}
+		for _, q := range st.ListedQuotes {
+			if q.AccountID == accountID {
+				quoted = true
+			}
+		}
+		for _, id := range st.InactiveListedAccountIDs {
+			if id == accountID {
+				inactive = true
+			}
+		}
+		return listed, quoted, inactive
+	}
+
+	listed, quoted, inactive := hasQuote(s.acc)
+	require.True(t, listed)
+	require.True(t, quoted)
+	require.False(t, inactive)
+
+	// Temporary cooldowns and auto_pause_on_expired=false stay in ListedQuotes
+	// so transient pauses never misreport MARKET_NO_SELLER_UNDER_CAP.
+	for _, c := range []struct{ name, set, reset string }{
+		{"rate_limit", "UPDATE accounts SET rate_limit_reset_at = clock_timestamp() + interval '10 minutes' WHERE id = $1", "UPDATE accounts SET rate_limit_reset_at = NULL WHERE id = $1"},
+		{"overload", "UPDATE accounts SET overload_until = clock_timestamp() + interval '10 minutes' WHERE id = $1", "UPDATE accounts SET overload_until = NULL WHERE id = $1"},
+		{"temp_unschedulable", "UPDATE accounts SET temp_unschedulable_until = clock_timestamp() + interval '10 minutes' WHERE id = $1", "UPDATE accounts SET temp_unschedulable_until = NULL WHERE id = $1"},
+		{"expired_auto_pause_off", "UPDATE accounts SET auto_pause_on_expired = FALSE, expires_at = clock_timestamp() - interval '1 minute' WHERE id = $1", "UPDATE accounts SET auto_pause_on_expired = TRUE, expires_at = NULL WHERE id = $1"},
+	} {
+		s.exec(t, c.set, s.acc)
+		listed, quoted, inactive = hasQuote(s.acc)
+		require.True(t, listed, c.name)
+		require.True(t, quoted, c.name)
+		require.False(t, inactive, c.name)
+		s.exec(t, c.reset, s.acc)
+	}
+
+	// Self-onboarded proxy scenarios: disabled, deleted, or whitespace-only
+	// host proxies block quoting; an active proxy with a non-blank host keeps
+	// the seller quoted.
+	var proxyID int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx,
+		`INSERT INTO proxies (name, protocol, host, port, status, created_at, updated_at)
+		 VALUES ($1, 'http', '127.0.0.1', 18080, 'active', NOW(), NOW()) RETURNING id`,
+		"ask-zombie-proxy-"+uuid.NewString()).Scan(&proxyID))
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM proxies WHERE id = $1", proxyID)
+	})
+	s.exec(t, "UPDATE accounts SET self_onboarded = TRUE, proxy_id = $2 WHERE id = $1", s.acc, proxyID)
+	listed, quoted, inactive = hasQuote(s.acc)
+	require.True(t, listed && quoted && !inactive, "self-onboarded with active proxy stays quoted")
+
+	for _, c := range []struct{ name, set, reset string }{
+		{"proxy_disabled", "UPDATE proxies SET status = 'inactive' WHERE id = $1", "UPDATE proxies SET status = 'active' WHERE id = $1"},
+		{"proxy_deleted", "UPDATE proxies SET deleted_at = clock_timestamp() WHERE id = $1", "UPDATE proxies SET deleted_at = NULL WHERE id = $1"},
+		{"proxy_whitespace_host", "UPDATE proxies SET host = E' \t\n ' WHERE id = $1", "UPDATE proxies SET host = '127.0.0.1' WHERE id = $1"},
+	} {
+		s.exec(t, c.set, proxyID)
+		listed, quoted, inactive = hasQuote(s.acc)
+		require.True(t, listed && !quoted && inactive, c.name)
+		s.exec(t, c.reset, proxyID)
+	}
+	s.exec(t, "UPDATE accounts SET self_onboarded = FALSE, proxy_id = NULL WHERE id = $1", s.acc)
+
+	// Persistently stopped or structurally ineligible accounts stay in
+	// ListedAccountIDs (sharing isolation holds), move to
+	// InactiveListedAccountIDs, and are omitted from ListedQuotes.
+	otherOwner := s.f.user(t)
+	for _, c := range []struct {
+		name, set, reset string
+		arg              any
+	}{
+		{"status_error", "UPDATE accounts SET status = 'error' WHERE id = $1", "UPDATE accounts SET status = 'active' WHERE id = $1", s.acc},
+		{"schedulable_off", "UPDATE accounts SET schedulable = FALSE WHERE id = $1", "UPDATE accounts SET schedulable = TRUE WHERE id = $1", s.acc},
+		{"owner_paused", "UPDATE accounts SET owner_paused_at = clock_timestamp() WHERE id = $1", "UPDATE accounts SET owner_paused_at = NULL WHERE id = $1", s.acc},
+		{"owner_withdraw", "UPDATE accounts SET owner_withdraw_requested_at = clock_timestamp() WHERE id = $1", "UPDATE accounts SET owner_withdraw_requested_at = NULL WHERE id = $1", s.acc},
+		{"expired", "UPDATE accounts SET auto_pause_on_expired = TRUE, expires_at = clock_timestamp() - interval '1 minute' WHERE id = $1", "UPDATE accounts SET expires_at = NULL WHERE id = $1", s.acc},
+		{"self_no_proxy", "UPDATE accounts SET self_onboarded = TRUE, proxy_id = NULL WHERE id = $1", "UPDATE accounts SET self_onboarded = FALSE WHERE id = $1", s.acc},
+		{"concurrency_zero", "UPDATE accounts SET concurrency = 0 WHERE id = $1", "UPDATE accounts SET concurrency = 4 WHERE id = $1", s.acc},
+		{"pinned_mode", "UPDATE accounts SET extra = extra || '{\"claude_oauth_mode\":\"pinned\"}'::jsonb WHERE id = $1", "UPDATE accounts SET extra = extra || '{\"claude_oauth_mode\":\"carpool\"}'::jsonb WHERE id = $1", s.acc},
+		{"account_deleted", "UPDATE accounts SET deleted_at = clock_timestamp() WHERE id = $1", "UPDATE accounts SET deleted_at = NULL WHERE id = $1", s.acc},
+		{"owner_disabled", "UPDATE users SET status = 'disabled' WHERE id = $1", "UPDATE users SET status = 'active' WHERE id = $1", s.owner},
+		{"owner_deleted", "UPDATE users SET deleted_at = clock_timestamp() WHERE id = $1", "UPDATE users SET deleted_at = NULL WHERE id = $1", s.owner},
+	} {
+		s.exec(t, c.set, c.arg)
+		listed, quoted, inactive = hasQuote(s.acc)
+		require.True(t, listed, "%s: remains in ListedAccountIDs", c.name)
+		require.False(t, quoted, "%s: omitted from ListedQuotes", c.name)
+		require.True(t, inactive, "%s: marked in InactiveListedAccountIDs", c.name)
+		s.exec(t, c.reset, c.arg)
+	}
+
+	// Owner mismatch between accounts.owner_user_id and listing.owner_user_id.
+	s.exec(t, "UPDATE accounts SET owner_user_id = $2 WHERE id = $1", s.acc, otherOwner)
+	listed, quoted, inactive = hasQuote(s.acc)
+	require.True(t, listed && !quoted && inactive, "owner_mismatch")
+	s.exec(t, "UPDATE accounts SET owner_user_id = $2 WHERE id = $1", s.acc, s.owner)
+
+	listed, quoted, inactive = hasQuote(s.acc)
+	require.True(t, listed && quoted && !inactive)
+}

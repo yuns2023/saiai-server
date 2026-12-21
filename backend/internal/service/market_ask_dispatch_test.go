@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -91,6 +92,21 @@ type askEnv struct {
 	slots *askSlotCache
 }
 
+// unfilteredAskAccountRepo returns every configured account regardless of
+// IsSchedulable, simulating a stale scheduler snapshot so marketAskCandidates'
+// own seller-activity guard is directly tested.
+type unfilteredAskAccountRepo struct {
+	*mockAccountRepoForPlatform
+}
+
+func (r *unfilteredAskAccountRepo) ListSchedulableByGroupIDAndPlatforms(_ context.Context, _ int64, _ []string) ([]Account, error) {
+	return append([]Account(nil), r.accounts...), nil
+}
+
+func (r *unfilteredAskAccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, _ int64, _ string) ([]Account, error) {
+	return append([]Account(nil), r.accounts...), nil
+}
+
 func newAskEnv(t *testing.T, accounts []Account) *askEnv {
 	t.Helper()
 	env := newMarketEnv(t, accounts)
@@ -106,10 +122,16 @@ func newAskEnv(t *testing.T, accounts []Account) *askEnv {
 // askState is the registry poll of the given listed accounts.
 func askState(enabled, freePricing bool, accounts []Account) *MarketDispatchState {
 	st := &MarketDispatchState{Enabled: enabled, FreePricingEnabled: freePricing}
-	for _, a := range accounts {
+	now := time.Now()
+	for i := range accounts {
+		a := &accounts[i]
 		st.ListedAccountIDs = append(st.ListedAccountIDs, a.ID)
 		if a.MarketListing != nil {
-			st.ListedQuotes = append(st.ListedQuotes, MarketListedQuote{AccountID: a.ID, GroupID: a.MarketListing.GroupID, AskRate: a.MarketListing.AskRate})
+			if MarketAskSellerActive(a, a.MarketListing.OwnerUserID, now) {
+				st.ListedQuotes = append(st.ListedQuotes, MarketListedQuote{AccountID: a.ID, GroupID: a.MarketListing.GroupID, AskRate: a.MarketListing.AskRate})
+			} else {
+				st.InactiveListedAccountIDs = append(st.InactiveListedAccountIDs, a.ID)
+			}
 		}
 	}
 	return st
@@ -298,11 +320,82 @@ func TestMarketAskNoSellerUnderCapGating(t *testing.T) {
 	_, err = env.selectAsk(t, askBuyerCtx(""), nil)
 	require.ErrorIs(t, err, ErrMarketAskCapMissing)
 
-	// Sellers at or below the cap exist but none can be used now: the
-	// generic selection failure, not NO_SELLER.
-	limited := askListed(3, "0.35", 2)
-	limited.Schedulable = false
-	env = newAskEnv(t, []Account{limited, askListed(4, "0.6", 2)})
+	// Temporary automatic cooldowns (rate limit, overload, temp-unschedulable)
+	// at or below the cap still count as live sellers: the generic selection
+	// failure, not NO_SELLER.
+	future := time.Now().Add(5 * time.Minute)
+	for _, mutate := range []func(*Account){
+		func(a *Account) { a.RateLimitResetAt = &future },
+		func(a *Account) { a.OverloadUntil = &future },
+		func(a *Account) { a.TempUnschedulableUntil = &future },
+	} {
+		limited := askListed(3, "0.35", 2)
+		mutate(&limited)
+		env = newAskEnv(t, []Account{limited, askListed(4, "0.6", 2)})
+		_, err = env.selectAsk(t, askBuyerCtx("0.4"), nil)
+		require.ErrorIs(t, err, ErrNoAvailableAccounts)
+		require.NotErrorIs(t, err, ErrMarketNoSellerUnderCap)
+	}
+
+	// Persistently stopped or structurally ineligible listings stay marked
+	// listed for sharing isolation, but never block MARKET_NO_SELLER_UNDER_CAP
+	// when live sellers all quote above the cap — even if a stale scheduler
+	// cache still returns them in accounts.
+	past := time.Now().Add(-time.Minute)
+	otherOwner := mktOwner + 99
+	for name, mutate := range map[string]func(*Account){
+		"status_error":    func(a *Account) { a.Status = StatusError },
+		"status_disabled": func(a *Account) { a.Status = StatusDisabled },
+		"schedulable_off": func(a *Account) { a.Schedulable = false },
+		"owner_paused":    func(a *Account) { a.OwnerPausedAt = &past },
+		"owner_withdraw":  func(a *Account) { a.OwnerWithdrawRequestedAt = &past },
+		"self_no_proxy":   func(a *Account) { a.SelfOnboarded = true; a.ProxyID = nil; a.Proxy = nil },
+		"expired":         func(a *Account) { a.AutoPauseOnExpired = true; a.ExpiresAt = &past },
+		"concurrency_0":   func(a *Account) { a.Concurrency = 0 },
+		"pinned_mode":     func(a *Account) { a.Extra["claude_oauth_mode"] = ClaudeOAuthModePinned },
+		"owner_mismatch":  func(a *Account) { a.OwnerUserID = &otherOwner },
+		"token_disabled": func(a *Account) {
+			a.Extra["claude_oauth_disable_token_refresh"] = true
+			a.Extra["claude_oauth_token_disable_before_expiry_minutes"] = 10
+			a.Credentials["expires_at"] = strconv.FormatInt(time.Now().Add(5*time.Minute).Unix(), 10)
+		},
+	} {
+		zombie := askListed(3, "0.35", 2)
+		mutate(&zombie)
+		live := askListed(4, "0.6", 2)
+		env = newAskEnv(t, []Account{zombie, live})
+		// Inject a stale scheduler cache snapshot that still returns zombie
+		// so marketAskCandidates itself is exercised, not only ListedQuotes.
+		env.svc.accountRepo = &unfilteredAskAccountRepo{
+			mockAccountRepoForPlatform: env.svc.accountRepo.(*mockAccountRepoForPlatform),
+		}
+		require.True(t, env.rt.IsListed(zombie.ID), "%s: listing remains shared", name)
+		_, err = env.selectAsk(t, askBuyerCtx("0.4"), nil)
+		require.ErrorIs(t, err, ErrMarketNoSellerUnderCap, name)
+	}
+
+	// Owner disabled/deleted in DB: scheduler snapshot has no users.status so
+	// accounts still carries the active account, while the registry poll puts
+	// it in InactiveListedAccountIDs (and omits it from ListedQuotes).
+	ownerOff := askListed(3, "0.35", 2)
+	live := askListed(4, "0.6", 2)
+	env = newAskEnv(t, []Account{ownerOff, live})
+	st := askState(true, true, []Account{live})
+	st.ListedAccountIDs = append(st.ListedAccountIDs, ownerOff.ID)
+	st.InactiveListedAccountIDs = []int64{ownerOff.ID}
+	env.rt.SetState(st)
+	require.True(t, env.rt.IsListed(ownerOff.ID))
+	_, err = env.selectAsk(t, askBuyerCtx("0.4"), nil)
+	require.ErrorIs(t, err, ErrMarketNoSellerUnderCap, "inactive owner must not block NO_SELLER end-to-end")
+
+	// Temporarily rate-limited seller present in a stale scheduler snapshot
+	// still blocks NO_SELLER.
+	rl := askListed(3, "0.35", 2)
+	rl.RateLimitResetAt = &future
+	env = newAskEnv(t, []Account{rl, live})
+	env.svc.accountRepo = &unfilteredAskAccountRepo{
+		mockAccountRepoForPlatform: env.svc.accountRepo.(*mockAccountRepoForPlatform),
+	}
 	_, err = env.selectAsk(t, askBuyerCtx("0.4"), nil)
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	require.NotErrorIs(t, err, ErrMarketNoSellerUnderCap)
@@ -333,8 +426,12 @@ func TestMarketAskExcludedAccountsAndLatestCap(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	require.NotErrorIs(t, err, ErrMarketNoSellerUnderCap, "a real failure keeps its own error")
 
-	// The final admission read the raised ask (0.45 > 0.4).
-	marketAskObserve(ctx, 1, &MarketAuthoritativeFacts{Listing: &MarketListing{AskRate: fpDec("0.45")}})
+	// The final admission read the raised ask (0.45 > 0.4). Even if an earlier
+	// wait-time cache copy recorded 0.3, authoritative DB facts clear it.
+	marketAskObserveCachedAsk(ctx, 1, fpDec("0.3"))
+	require.True(t, marketAskCachedAtOrBelow(ctx, decimal.RequireFromString("0.4")))
+	marketAskObserve(ctx, 1, askTierID, &MarketAuthoritativeFacts{Listing: &MarketListing{AskRate: fpDec("0.45")}})
+	require.False(t, marketAskCachedAtOrBelow(ctx, decimal.RequireFromString("0.4")), "authoritative DB facts supersede wait-time cache copy")
 	_, err = env.selectAsk(t, ctx, excluded)
 	require.ErrorIs(t, err, ErrMarketNoSellerUnderCap)
 
@@ -346,12 +443,44 @@ func TestMarketAskExcludedAccountsAndLatestCap(t *testing.T) {
 	require.NotErrorIs(t, err, ErrMarketNoSellerUnderCap)
 	env.rt.SetState(askState(true, true, []Account{askListed(1, "0.3", 2)}))
 
+	// Authoritative DB refusal proving a persistent stop or unlisting overrides
+	// both stale scheduler snapshots and stale 2s registry entries for this
+	// request, and clears any wait-time cached ask.
+	for name, facts := range map[string]*MarketAuthoritativeFacts{
+		"unlisted": {
+			GroupFound: true, AccountFound: true,
+			Listing: &MarketListing{Status: MarketListingStatusUnlisted, OwnerUserID: mktOwner, AskRate: fpDec("0.3")},
+		},
+		"status_error": func() *MarketAuthoritativeFacts {
+			a := askListed(1, "0.3", 2)
+			a.Status = StatusError
+			return &MarketAuthoritativeFacts{
+				GroupFound: true, AccountFound: true, Account: &a, MembershipSource: AccountGroupSourceMarket,
+				OwnerUserStatus: StatusActive, Listing: &MarketListing{Status: MarketListingStatusListed, SelectedGroupID: ptr64(askTierID), OwnerUserID: mktOwner, AskRate: fpDec("0.3")},
+			}
+		}(),
+		"owner_inactive": func() *MarketAuthoritativeFacts {
+			a := askListed(1, "0.3", 2)
+			return &MarketAuthoritativeFacts{
+				GroupFound: true, AccountFound: true, Account: &a, MembershipSource: AccountGroupSourceMarket,
+				OwnerUserStatus: StatusDisabled, Listing: &MarketListing{Status: MarketListingStatusListed, SelectedGroupID: ptr64(askTierID), OwnerUserID: mktOwner, AskRate: fpDec("0.3")},
+			}
+		}(),
+	} {
+		ctxInact := askBuyerCtx("0.4")
+		marketAskObserveCachedAsk(ctxInact, 1, fpDec("0.3"))
+		marketAskObserve(ctxInact, 1, askTierID, facts)
+		require.False(t, marketAskCachedAtOrBelow(ctxInact, decimal.RequireFromString("0.4")), name)
+		_, err = env.selectAsk(t, ctxInact, excluded)
+		require.ErrorIs(t, err, ErrMarketNoSellerUnderCap, name)
+	}
+
 	// A fresher ask read in the database also wins over a copy without one.
 	stale := askListed(1, "0.3", 2)
 	stale.MarketListing.AskRate = nil
 	env = newAskEnv(t, []Account{stale})
 	ctx = askBuyerCtx("0.4")
-	marketAskObserve(ctx, 1, &MarketAuthoritativeFacts{Listing: &MarketListing{AskRate: fpDec("0.45")}})
+	marketAskObserve(ctx, 1, askTierID, &MarketAuthoritativeFacts{Listing: &MarketListing{AskRate: fpDec("0.45")}})
 	_, err = env.selectAsk(t, ctx, excluded)
 	require.ErrorIs(t, err, ErrMarketNoSellerUnderCap)
 
@@ -364,7 +493,7 @@ func TestMarketAskExcludedAccountsAndLatestCap(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(2), res.Account.ID)
 	res.ReleaseFunc()
-	marketAskObserve(ctx, 2, &MarketAuthoritativeFacts{Key: &MarketAdmissionKey{Found: true, Cap: fpDec("0.3")},
+	marketAskObserve(ctx, 2, askTierID, &MarketAuthoritativeFacts{Key: &MarketAdmissionKey{Found: true, Cap: fpDec("0.3")},
 		Listing: &MarketListing{AskRate: fpDec("0.35")}})
 	require.Equal(t, "0.3", marketAskCap(ctx).String())
 	res, err = env.selectAsk(t, ctx, map[int64]struct{}{2: {}})
@@ -784,11 +913,12 @@ func TestMarketAskRevalidateAfterWait(t *testing.T) {
 	err = env.svc.MarketAskRevalidateAfterWait(ctx, selection("0.3", 2))
 	require.ErrorAs(t, err, &failover)
 
-	// The fresh copy cannot serve (rate limited / paused): its cache ask
-	// (0.3 ≤ cap) keeps "no seller" from being confirmed, but as a cache
-	// copy it is never recorded as a database fact.
+	// The fresh copy is temporarily rate-limited: its cache ask (0.3 ≤ cap)
+	// keeps "no seller" from being confirmed, while never being recorded as a
+	// database fact.
 	repo := env.svc.accountRepo.(*mockAccountRepoForPlatform)
-	repo.accounts[0].Schedulable = false
+	reset := time.Now().Add(5 * time.Minute)
+	repo.accounts[0].RateLimitResetAt = &reset
 	repo.accounts[0].MarketListing.AskRate = fpDec("0.3")
 	ctx = askBuyerCtx("0.4")
 	err = env.svc.MarketAskRevalidateAfterWait(ctx, selection("0.35", 3))
@@ -800,7 +930,18 @@ func TestMarketAskRevalidateAfterWait(t *testing.T) {
 	_, err = env.selectAsk(t, ctx, map[int64]struct{}{1: {}})
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	require.NotErrorIs(t, err, ErrMarketNoSellerUnderCap, "the registry says 0.45, the cache 0.3: not confirmed")
-	repo.accounts[0].Schedulable = true
+	repo.accounts[0].RateLimitResetAt = nil
+
+	// A persistently stopped fresh copy (status=error or schedulable=false)
+	// does not record a cached ask, so reselection can confirm NO_SELLER.
+	repo.accounts[0].Status = StatusError
+	ctx = askBuyerCtx("0.4")
+	err = env.svc.MarketAskRevalidateAfterWait(ctx, selection("0.35", 3))
+	require.ErrorAs(t, err, &failover)
+	require.False(t, marketAskCachedAtOrBelow(ctx, decimal.RequireFromString("0.4")))
+	_, err = env.selectAsk(t, ctx, map[int64]struct{}{1: {}})
+	require.ErrorIs(t, err, ErrMarketNoSellerUnderCap)
+	repo.accounts[0].Status = StatusActive
 	repo.accounts[0].MarketListing.AskRate = fpDec("0.35")
 
 	// The cap was cleared: terminal (403).

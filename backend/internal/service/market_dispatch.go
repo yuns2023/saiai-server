@@ -185,11 +185,22 @@ type MarketDispatchState struct {
 	EnabledReadFailed     bool
 	FreePricingReadFailed bool
 	ListedAccountIDs      []int64
-	// ListedQuotes: every listed account's tier and ask (nil = no ask), from
-	// the same read as ListedAccountIDs. The ask selection uses it to
-	// confirm that no seller of a tier quotes at or below a cap, also
-	// sellers the scheduler does not list right now (rate limited, paused).
+	// ListedQuotes: every live active listed seller's tier and ask (nil = no
+	// ask), from the same read as ListedAccountIDs. The ask selection uses it
+	// to confirm that no active seller of a tier quotes at or below a cap,
+	// including sellers temporarily filtered out of scheduler buckets (rate
+	// limited, overloaded, temp-unschedulable) while excluding persistently
+	// stopped or structurally ineligible listings (error/disabled,
+	// schedulable=false, owner paused or withdrawn, missing self-onboard
+	// proxy, expired, disabled OAuth token past cutoff, concurrency <= 0,
+	// MarketAccountIneligibleReason, inactive owner, or plan/membership/owner
+	// mismatch).
 	ListedQuotes []MarketListedQuote
+	// InactiveListedAccountIDs: listed accounts that the same poll found to
+	// be persistently stopped or structurally ineligible (so ask selection
+	// skips them even when a scheduler cache snapshot does not carry database
+	// facts like users.status).
+	InactiveListedAccountIDs []int64
 	// FullySharedGroups: admin groups whose every live admin member is
 	// listed and owned by one user (group → that user), per this poll: the
 	// local evidence for the early HOSTED_ACCOUNT_SHARED check.
@@ -331,6 +342,9 @@ type MarketRuntime struct {
 	enabledKnown     bool
 	freePricingKnown bool
 	listed           map[int64]struct{}
+	// inactiveListed: listed accounts confirmed persistently stopped or
+	// structurally ineligible in the last successful poll.
+	inactiveListed map[int64]struct{}
 	// tierQuotes: tier → listed account → ask (nil = none) of the last
 	// successful poll; loadedAt: when that poll's read started.
 	tierQuotes map[int64]map[int64]*decimal.Decimal
@@ -458,6 +472,10 @@ func (r *MarketRuntime) setState(state *MarketDispatchState, readStarted time.Ti
 	for _, id := range state.ListedAccountIDs {
 		listed[id] = struct{}{}
 	}
+	inactiveListed := make(map[int64]struct{}, len(state.InactiveListedAccountIDs))
+	for _, id := range state.InactiveListedAccountIDs {
+		inactiveListed[id] = struct{}{}
+	}
 	fullyShared := make(map[int64]int64, len(state.FullySharedGroups))
 	for groupID, owner := range state.FullySharedGroups {
 		fullyShared[groupID] = owner
@@ -483,6 +501,7 @@ func (r *MarketRuntime) setState(state *MarketDispatchState, readStarted time.Ti
 		r.freePricing, r.freePricingKnown = state.FreePricingEnabled, true
 	}
 	r.listed = listed
+	r.inactiveListed = inactiveListed
 	r.tierQuotes = tierQuotes
 	r.loadedAt = readStarted
 	r.fullyShared = fullyShared
@@ -564,11 +583,26 @@ func (r *MarketRuntime) enabledState() (on, known bool) {
 	return r.askEnabled, r.enabledKnown
 }
 
+// isInactiveListed reports whether a fresh registry poll confirmed that
+// accountID is listed yet persistently stopped or structurally ineligible.
+func (r *MarketRuntime) isInactiveListed(accountID int64) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if !r.loaded || time.Since(r.loadedAt) > marketAskRegistryMaxAge {
+		return false
+	}
+	_, ok := r.inactiveListed[accountID]
+	return ok
+}
+
 // askTierHasSellerAtOrBelow reports whether the last registry poll saw a
-// seller listed in groupID whose ask (overridden by latestAsk when this
-// request read a fresher one) is at or below capRate; a listing without an
-// ask counts (unknown quote, never "no seller").
-func (r *MarketRuntime) askTierHasSellerAtOrBelow(groupID int64, capRate decimal.Decimal, latestAsk func(accountID int64) (decimal.Decimal, bool)) bool {
+// live seller listed in groupID whose ask (overridden by seenInactive /
+// latestAsk when this request read fresher database facts) is at or below
+// capRate; a listing without an ask counts (unknown quote, never "no seller").
+func (r *MarketRuntime) askTierHasSellerAtOrBelow(groupID int64, capRate decimal.Decimal, latestAsk func(accountID int64) (decimal.Decimal, bool), seenInactive func(accountID int64) bool) bool {
 	if r == nil {
 		return false
 	}
@@ -579,6 +613,9 @@ func (r *MarketRuntime) askTierHasSellerAtOrBelow(groupID int64, capRate decimal
 		return true
 	}
 	for accountID, ask := range r.tierQuotes[groupID] {
+		if seenInactive != nil && seenInactive(accountID) {
+			continue
+		}
 		if latest, ok := latestAsk(accountID); ok {
 			if !latest.GreaterThan(capRate) {
 				return true
@@ -727,9 +764,15 @@ type marketRequestEvidence struct {
 	// final admission snapshot), so an excluded account still counts as a
 	// seller at or below the cap only when its current ask is.
 	askSeen map[int64]decimal.Decimal
+	// askInactive: accounts whose final admission snapshot proved they are
+	// unlisted, moved to another tier, persistently stopped, or structurally
+	// ineligible in this tier (overrides stale scheduler copies and registry
+	// polls for the rest of the request).
+	askInactive map[int64]struct{}
 	// askCached: asks of scheduler cache copies read after a wait. Cache
 	// copies never override the database or the registry; they can only
-	// keep "no seller" from being confirmed.
+	// keep "no seller" from being confirmed (and are cleared for an account
+	// once authoritative database facts arrive for it).
 	askCached map[int64]decimal.Decimal
 	// askWaitRace: accounts whose wait queue filled between the selection's
 	// read and the enqueue; never offered as a wait plan again.
@@ -1818,9 +1861,9 @@ func (s *GatewayService) finalizeMarketAdmission(ctx context.Context, account *A
 		}
 		if verdict != nil && verdict.Facts != nil && verdict.Facts.GroupMarketPricing == MarketPricingAsk && sel.Class == MarketClassBuyer {
 			// Free pricing: the snapshot's latest cap and this seller's
-			// current ask drive the reselection; a refusal no other seller
-			// can resolve ends the request.
-			marketAskObserve(ctx, account.ID, verdict.Facts)
+			// current ask/activity drive the reselection; a refusal no other
+			// seller can resolve ends the request.
+			marketAskObserve(ctx, account.ID, sel.GroupID, verdict.Facts)
 			if MarketAskTerminalReason(reason) {
 				return &MarketAskTerminalError{Reason: reason}
 			}

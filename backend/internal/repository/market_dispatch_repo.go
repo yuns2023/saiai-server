@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -22,33 +23,127 @@ func NewMarketDispatchStore(sqlDB *sql.DB) service.MarketDispatchStore {
 }
 
 // LoadMarketDispatchState reads the listed account ids (account_market_listings
-// is small; status 'listed' ⇔ the account has a market membership), the
-// admin groups that are fully shared by one user, and the market switch.
+// is small; status 'listed' ⇔ the account has a market membership), the quotes
+// of live active sellers (evaluating structural DB facts together with the
+// shared service.MarketAskSellerActive predicate so persistently stopped or
+// ineligible listings are recorded in InactiveListedAccountIDs and omitted
+// from ListedQuotes while temporarily rate-limited / overloaded /
+// temp-unschedulable sellers stay in ListedQuotes), the admin groups that are
+// fully shared by one user, and the market switch.
 func (r *marketListingRepository) LoadMarketDispatchState(ctx context.Context) (*service.MarketDispatchState, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT account_id, selected_group_id, ask_rate::text FROM account_market_listings WHERE status = 'listed'`)
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT l.account_id,
+		       l.selected_group_id,
+		       l.owner_user_id,
+		       l.ask_rate::text,
+		       (EXISTS (SELECT 1 FROM account_groups ag
+		                WHERE ag.account_id = l.account_id
+		                  AND ag.group_id = l.selected_group_id
+		                  AND ag.source = 'market')
+		        AND EXISTS (SELECT 1 FROM groups g
+		                    WHERE g.id = l.selected_group_id
+		                      AND g.deleted_at IS NULL
+		                      AND g.status = 'active'
+		                      AND g.market_tier
+		                      AND l.plan IS NOT NULL
+		                      AND g.market_plan = l.plan)
+		        AND EXISTS (SELECT 1 FROM users u
+		                    WHERE u.id = l.owner_user_id
+		                      AND u.deleted_at IS NULL
+		                      AND u.status = 'active')
+		        AND COALESCE((SELECT e.new_owner_user_id FROM account_owner_events e
+		                      WHERE e.account_id = l.account_id
+		                      ORDER BY e.id DESC LIMIT 1) = l.owner_user_id, FALSE)) AS structural_ok
+		FROM account_market_listings l
+		WHERE l.status = 'listed'`)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	type pendingQuote struct {
+		quote       service.MarketListedQuote
+		ownerUserID int64
+	}
 	state := &service.MarketDispatchState{}
+	var (
+		pending        []pendingQuote
+		quoteAccountID []int64
+	)
 	for rows.Next() {
 		var (
-			id    int64
-			group sql.NullInt64
-			ask   sql.NullString
+			id           int64
+			group        sql.NullInt64
+			ownerUserID  int64
+			ask          sql.NullString
+			structuralOK bool
 		)
-		if err := rows.Scan(&id, &group, &ask); err != nil {
+		if err := rows.Scan(&id, &group, &ownerUserID, &ask, &structuralOK); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		state.ListedAccountIDs = append(state.ListedAccountIDs, id)
-		if group.Valid {
-			// Free pricing: each listing's tier and ask (the ask selection's
-			// "no seller at or below the cap" confirmation).
-			state.ListedQuotes = append(state.ListedQuotes, service.MarketListedQuote{AccountID: id, GroupID: group.Int64, AskRate: marketRateFromNull(ask)})
+		if !group.Valid {
+			continue
 		}
+		if !structuralOK {
+			state.InactiveListedAccountIDs = append(state.InactiveListedAccountIDs, id)
+			continue
+		}
+		pending = append(pending, pendingQuote{
+			quote:       service.MarketListedQuote{AccountID: id, GroupID: group.Int64, AskRate: marketRateFromNull(ask)},
+			ownerUserID: ownerUserID,
+		})
+		quoteAccountID = append(quoteAccountID, id)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if len(pending) > 0 {
+		accRows, err := r.db.QueryContext(ctx,
+			"SELECT "+marketAccountColumns+" FROM accounts WHERE id = ANY($1) AND deleted_at IS NULL",
+			pq.Array(quoteAccountID))
+		if err != nil {
+			return nil, err
+		}
+		accounts := make(map[int64]*service.Account, len(quoteAccountID))
+		undecodable := map[int64]bool{}
+		for accRows.Next() {
+			var row marketAccountRow
+			if err := accRows.Scan(row.dest()...); err != nil {
+				_ = accRows.Close()
+				return nil, err
+			}
+			a, err := row.account()
+			if err != nil {
+				// Fail-safe: a row whose JSON fails to decode keeps its quote
+				// so a corrupted row never triggers a false NO_SELLER.
+				undecodable[row.a.ID] = true
+				continue
+			}
+			accounts[a.ID] = a
+		}
+		if err := accRows.Err(); err != nil {
+			_ = accRows.Close()
+			return nil, err
+		}
+		if err := accRows.Close(); err != nil {
+			return nil, err
+		}
+		now := time.Now()
+		for _, p := range pending {
+			if undecodable[p.quote.AccountID] {
+				state.ListedQuotes = append(state.ListedQuotes, p.quote)
+				continue
+			}
+			if service.MarketAskSellerActive(accounts[p.quote.AccountID], p.ownerUserID, now) {
+				state.ListedQuotes = append(state.ListedQuotes, p.quote)
+			} else {
+				state.InactiveListedAccountIDs = append(state.InactiveListedAccountIDs, p.quote.AccountID)
+			}
+		}
 	}
 	if len(state.ListedAccountIDs) > 0 {
 		// Only the early 403 check uses it: a failed read leaves it empty
