@@ -67,6 +67,7 @@ export interface ListCryptoDepositsParams {
   status?: string
   network?: string
   user_id?: number
+  search?: string
 }
 
 const cryptoPayAdminAPI = {

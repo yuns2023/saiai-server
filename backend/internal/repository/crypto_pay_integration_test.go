@@ -1836,6 +1836,27 @@ func TestCryptoPay_ConcurrentReleaseOfHeldDepositAndHoldFilter(t *testing.T) {
 	require.Len(t, list(service.CryptoPayHoldFilterAny), 2)
 	require.Len(t, list(""), 3)
 
+	// Search across all deposits (including auto-credited) by email/username, user_id, and tx_hash.
+	byEmail, total, err := env.svc.AdminListDeposits(ctx, service.CryptoPayAdminDepositFilter{Search: "held-user"}, 1, 50)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), total)
+	require.Len(t, byEmail, 3)
+
+	byUserID, total, err := env.svc.AdminListDeposits(ctx, service.CryptoPayAdminDepositFilter{Search: fmt.Sprintf("%d", user)}, 1, 50)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), total)
+	require.Len(t, byUserID, 3)
+
+	byTx, total, err := env.svc.AdminListDeposits(ctx, service.CryptoPayAdminDepositFilter{Search: other.TxHash}, 1, 50)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, byTx, 1)
+
+	literalPct, total, err := env.svc.AdminListDeposits(ctx, service.CryptoPayAdminDepositFilter{Search: "%"}, 1, 50)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), total)
+	require.Empty(t, literalPct)
+
 	_, _, err = env.svc.AdminListDeposits(ctx, service.CryptoPayAdminDepositFilter{Hold: "bogus"}, 1, 50)
 	require.Error(t, err)
 	require.Equal(t, "CRYPTO_PAY_HOLD_FILTER_INVALID", infraerrors.Reason(err))

@@ -3,8 +3,33 @@
     <TablePageLayout>
       <template #filters>
         <div class="flex flex-wrap items-center gap-3">
-          <p class="flex-1 text-sm text-gray-500 dark:text-dark-400">{{ t('admin.cryptoDeposits.description') }}</p>
-          <Select v-model="filter" :options="filterOptions" class="w-36" @change="reload" />
+          <p class="w-full text-sm text-gray-500 dark:text-dark-400">{{ t('admin.cryptoDeposits.description') }}</p>
+          <div class="relative min-w-[220px] flex-1 sm:max-w-xs">
+            <input
+              v-model="searchQuery"
+              type="text"
+              class="input w-full pr-8 text-sm"
+              :placeholder="t('admin.cryptoDeposits.searchPlaceholder')"
+              data-testid="search-input"
+              @keyup.enter="reload"
+            />
+            <button
+              v-if="searchQuery"
+              type="button"
+              class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+              :title="t('admin.cryptoDeposits.clearSearch')"
+              data-testid="clear-search"
+              @click="clearSearch"
+            >
+              ×
+            </button>
+          </div>
+          <Select v-model="filter" :options="filterOptions" class="w-48" data-testid="hold-filter" @change="reload" />
+          <Select v-model="statusFilter" :options="statusOptions" class="w-36" data-testid="status-filter" @change="reload" />
+          <Select v-if="networks.length > 0" v-model="networkFilter" :options="networkOptions" class="w-40" data-testid="network-filter" @change="reload" />
+          <button class="btn btn-secondary" :disabled="loading" data-testid="search-submit" @click="reload">
+            {{ t('common.search') }}
+          </button>
           <button class="btn btn-secondary" :disabled="loading" :title="t('common.refresh')" @click="load">
             <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
           </button>
@@ -75,7 +100,11 @@
               {{ formatDateTime(row.credited_at) }}
             </div>
             <div v-if="row.status === 'credited' && row.credited_by" class="text-xs text-gray-400">
-              {{ t('admin.cryptoDeposits.releasedBy', { operator: row.credited_by }) }}
+              {{
+                row.credited_by === 'system'
+                  ? t('admin.cryptoDeposits.autoCredited')
+                  : t('admin.cryptoDeposits.releasedBy', { operator: row.credited_by })
+              }}
             </div>
           </template>
 
@@ -147,7 +176,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import { cryptoExplorerUrl, type CryptoAdminDeposit, type CryptoHoldFilter } from '@/api/admin/cryptoPay'
+import { cryptoExplorerUrl, type CryptoAdminDeposit, type CryptoHoldFilter, type ListCryptoDepositsParams } from '@/api/admin/cryptoPay'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatDateTime } from '@/utils/format'
 import type { Column } from '@/components/common/types'
@@ -159,12 +188,18 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 
+type DepositScopeFilter = 'all' | CryptoHoldFilter
+
 const { t, te } = useI18n()
 const appStore = useAppStore()
 
 const deposits = ref<CryptoAdminDeposit[]>([])
 const loading = ref(false)
-const filter = ref<CryptoHoldFilter>('held')
+const filter = ref<DepositScopeFilter>('held')
+const statusFilter = ref('')
+const networkFilter = ref('')
+const searchQuery = ref('')
+const networks = ref<string[]>([])
 const pagination = reactive({ page: 1, page_size: getPersistedPageSize(), total: 0 })
 const threshold = ref('')
 const releaseTarget = ref<CryptoAdminDeposit | null>(null)
@@ -173,8 +208,23 @@ let loadSeq = 0
 
 const filterOptions = computed(() => [
   { value: 'held', label: t('admin.cryptoDeposits.filterHeld') },
+  { value: 'all', label: t('admin.cryptoDeposits.filterAllDeposits') },
   { value: 'released', label: t('admin.cryptoDeposits.filterReleased') },
   { value: 'any', label: t('admin.cryptoDeposits.filterAll') }
+])
+
+const statusOptions = computed(() => [
+  { value: '', label: t('admin.cryptoDeposits.allStatuses') },
+  { value: 'held', label: t('admin.cryptoDeposits.statuses.held') },
+  { value: 'credited', label: t('admin.cryptoDeposits.statuses.credited') },
+  { value: 'observed', label: t('admin.cryptoDeposits.statuses.observed') },
+  { value: 'finalized', label: t('admin.cryptoDeposits.statuses.finalized') },
+  { value: 'orphaned', label: t('admin.cryptoDeposits.statuses.orphaned') }
+])
+
+const networkOptions = computed(() => [
+  { value: '', label: t('admin.cryptoDeposits.allNetworks') },
+  ...networks.value.map((n) => ({ value: n, label: n }))
 ])
 
 const columns = computed<Column[]>(() => [
@@ -213,7 +263,13 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true
   try {
-    const res = await adminAPI.cryptoPay.listDeposits(pagination.page, pagination.page_size, { hold: filter.value })
+    const params: ListCryptoDepositsParams = {}
+    if (filter.value !== 'all') params.hold = filter.value
+    if (statusFilter.value) params.status = statusFilter.value
+    if (networkFilter.value) params.network = networkFilter.value
+    const trimmedSearch = searchQuery.value.trim()
+    if (trimmedSearch) params.search = trimmedSearch
+    const res = await adminAPI.cryptoPay.listDeposits(pagination.page, pagination.page_size, params)
     if (seq !== loadSeq) return
     const lastPage = Math.max(1, Math.ceil(res.total / pagination.page_size))
     if (res.items.length === 0 && pagination.page > lastPage) {
@@ -234,6 +290,11 @@ async function load() {
 function reload() {
   pagination.page = 1
   void load()
+}
+
+function clearSearch() {
+  searchQuery.value = ''
+  reload()
 }
 
 function handlePageChange(page: number) {
@@ -292,8 +353,9 @@ onMounted(async () => {
   try {
     const settings = await adminAPI.cryptoPay.getSettings()
     threshold.value = settings?.hold_threshold_amount ?? ''
+    networks.value = Array.isArray(settings?.networks) ? settings.networks : []
   } catch {
-    // The threshold is informational only.
+    // The threshold and networks are informational/filter helpers only.
   }
 })
 </script>
