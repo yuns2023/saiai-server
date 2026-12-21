@@ -3290,14 +3290,20 @@ const saveSortOrder = async () => {
   }
 }
 
+let antigravitySwitchController: AbortController | null = null
+
 onMounted(() => {
   loadGroups()
-  void loadAntigravityPlatformSwitch()
+  antigravitySwitchController?.abort()
+  antigravitySwitchController = new AbortController()
+  void loadAntigravityPlatformSwitch(antigravitySwitchController.signal)
   adminAPI.accessLevels.list().then((items) => { accessLevels.value = items }).catch(() => { accessLevels.value = [] })
   document.addEventListener('click', handleClickOutside)
 })
 
 onUnmounted(() => {
+  antigravitySwitchController?.abort()
+  antigravitySwitchController = null
   document.removeEventListener('click', handleClickOutside)
   accountSearchRunner.clearAll()
   clearAllAccountSearchState()

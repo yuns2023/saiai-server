@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -457,6 +458,118 @@ func TestAntigravitySwitchServiceStartStop(t *testing.T) {
 	require.True(t, domain.AntigravityPlatformEnabled(), "Start loads synchronously")
 	svc.Stop()
 	svc.Stop()
+}
+
+type syncSwitchSettingRepo struct {
+	SettingRepository
+	mu     sync.Mutex
+	values map[string]string
+}
+
+func (r *syncSwitchSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[string]string{}
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func (r *syncSwitchSettingRepo) SetMultiple(_ context.Context, values map[string]string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, v := range values {
+		r.values[k] = v
+	}
+	return nil
+}
+
+func TestAntigravitySwitchServiceUpdateWithBeforeConcurrent(t *testing.T) {
+	setAntigravitySwitchesForTest(t, AntigravitySwitches{})
+	repo := &syncSwitchSettingRepo{values: map[string]string{}}
+	svc := NewAntigravitySwitchService(repo, time.Hour)
+
+	on := true
+	updates := []AntigravitySwitchesUpdate{
+		{PlatformEnabled: &on},
+		{UserVisibleEnabled: &on},
+		{SchedulingEnabled: &on},
+		{GatewayEnabled: &on},
+	}
+
+	type result struct {
+		before AntigravitySwitches
+		after  AntigravitySwitches
+		err    error
+		bErr   error
+	}
+	results := make([]result, len(updates))
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i, in := range updates {
+		wg.Add(1)
+		go func(idx int, upd AntigravitySwitchesUpdate) {
+			defer wg.Done()
+			<-start
+			before, bErr, after, err := svc.UpdateWithBefore(context.Background(), upd)
+			results[idx] = result{before: before, after: after, err: err, bErr: bErr}
+		}(i, in)
+	}
+	close(start)
+	wg.Wait()
+
+	countOn := func(sw AntigravitySwitches) int {
+		n := 0
+		if sw.PlatformEnabled {
+			n++
+		}
+		if sw.UserVisibleEnabled {
+			n++
+		}
+		if sw.SchedulingEnabled {
+			n++
+		}
+		if sw.GatewayEnabled {
+			n++
+		}
+		return n
+	}
+
+	seenBefore := make([]bool, len(updates))
+	for _, r := range results {
+		require.NoError(t, r.bErr)
+		require.NoError(t, r.err)
+		bc := countOn(r.before)
+		ac := countOn(r.after)
+		require.Equal(t, bc+1, ac, "each serialized update must advance exactly one switch")
+		require.False(t, seenBefore[bc], "before counts must be strictly distinct under writeMu serialization")
+		seenBefore[bc] = true
+	}
+	wantAll := AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true, SchedulingEnabled: true, GatewayEnabled: true}
+	require.Equal(t, wantAll, domain.CurrentAntigravitySwitches())
+}
+
+func TestAntigravitySwitchServiceConcurrentStartStop(t *testing.T) {
+	setAntigravitySwitchesForTest(t, AntigravitySwitches{})
+	repo := &syncSwitchSettingRepo{values: map[string]string{SettingKeyAntigravityPlatformEnabled: "true"}}
+	for i := 0; i < 50; i++ {
+		svc := NewAntigravitySwitchService(repo, 5*time.Millisecond)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			svc.Start()
+		}()
+		go func() {
+			defer wg.Done()
+			svc.Stop()
+		}()
+		wg.Wait()
+		svc.Stop()
+	}
 }
 
 // --- hosted (owner-facing) account lists -------------------------------------------

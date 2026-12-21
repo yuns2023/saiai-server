@@ -114,6 +114,21 @@ func TestAntigravitySwitchesEndpoint(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, rec.Code, body)
 	}
 	require.True(t, domain.AntigravityPlatformEnabled(), "rejected bodies change nothing")
+	// Duplicate keys (including JSON escape variants) must be rejected before writing.
+	dupRepo := &memSwitchSettingRepo{values: map[string]string{}}
+	dupRouter := newAntigravitySwitchRouter(dupRepo)
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	for _, body := range []string{
+		`{"platform_enabled":null,"platform_enabled":true}`,
+		`{"platform_enabled":"false","platform_enabled":true}`,
+		`{"platform_enabled":false,"platform_enabled":true}`,
+		`{"platform_enabled":false,"platform_\u0065nabled":true}`,
+	} {
+		rec = doJSON(dupRouter, http.MethodPut, "/settings/antigravity", body)
+		require.Equal(t, http.StatusBadRequest, rec.Code, body)
+		require.False(t, dupRepo.wrote, "duplicate key must not write: %s", body)
+		require.Equal(t, domain.AntigravitySwitches{}, domain.CurrentAntigravitySwitches(), "duplicate key must not change runtime state: %s", body)
+	}
 }
 
 // With the platform switch off the group handler refuses antigravity (400,

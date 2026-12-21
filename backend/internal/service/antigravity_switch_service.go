@@ -62,11 +62,13 @@ type AntigravitySwitchService struct {
 	settingRepo SettingRepository
 	interval    time.Duration
 
-	mu       sync.Mutex // serializes Refresh/Update publication
+	writeMu  sync.Mutex // serializes Update/UpdateWithBefore (lock order: writeMu -> mu)
+	mu       sync.Mutex // serializes Refresh/Update publication and Start/Stop state
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	wg       sync.WaitGroup
 	started  bool
+	stopped  bool
 }
 
 // NewAntigravitySwitchService creates the service (not started).
@@ -126,6 +128,23 @@ func (s *AntigravitySwitchService) refresh(ctx context.Context) (AntigravitySwit
 // republishes this process's state and returns the stored state read back
 // by that refresh. Other replicas follow within one interval.
 func (s *AntigravitySwitchService) Update(ctx context.Context, in AntigravitySwitchesUpdate) (AntigravitySwitches, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.updateLocked(ctx, in)
+}
+
+// UpdateWithBefore reads the pre-update stored state, writes the given
+// switches, and refreshes this process under one write lock so concurrent
+// admin updates produce consistent before/after audit states.
+func (s *AntigravitySwitchService) UpdateWithBefore(ctx context.Context, in AntigravitySwitchesUpdate) (before AntigravitySwitches, beforeErr error, after AntigravitySwitches, err error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	before, beforeErr = s.Get(ctx)
+	after, err = s.updateLocked(ctx, in)
+	return before, beforeErr, after, err
+}
+
+func (s *AntigravitySwitchService) updateLocked(ctx context.Context, in AntigravitySwitchesUpdate) (AntigravitySwitches, error) {
 	values := map[string]string{}
 	put := func(key string, v *bool) {
 		if v != nil {
@@ -156,18 +175,23 @@ func (s *AntigravitySwitchService) Start() {
 		return
 	}
 	s.mu.Lock()
-	if s.started {
+	if s.started || s.stopped {
 		s.mu.Unlock()
 		return
 	}
 	s.started = true
+	s.wg.Add(1)
 	s.mu.Unlock()
 	if err := s.Refresh(context.Background()); err != nil {
 		slog.Warn("antigravity_switches.refresh_failed", "error", err)
 	}
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		select {
+		case <-s.stopCh:
+			return
+		default:
+		}
 		ticker := time.NewTicker(s.interval)
 		defer ticker.Stop()
 		for {
@@ -188,6 +212,9 @@ func (s *AntigravitySwitchService) Stop() {
 	if s == nil {
 		return
 	}
+	s.mu.Lock()
+	s.stopped = true
 	s.stopOnce.Do(func() { close(s.stopCh) })
+	s.mu.Unlock()
 	s.wg.Wait()
 }

@@ -44,18 +44,19 @@ func (h *SettingHandler) GetAntigravitySwitches(c *gin.Context) {
 }
 
 // parseAntigravitySwitchesUpdate accepts exactly one JSON object whose keys
-// are among the four switch names (exact spelling) and whose values are the
-// literals true or false. Anything else (null, empty object, other types,
-// unknown or case-variant keys, trailing data) is refused.
+// are among the four switch names (exact spelling, no duplicates) and whose
+// values are the literals true or false. Anything else (null, empty object,
+// duplicate or escaped duplicate keys, other types, unknown or case-variant
+// keys, trailing data) is refused.
 func parseAntigravitySwitchesUpdate(raw []byte) (service.AntigravitySwitchesUpdate, bool) {
 	var out service.AntigravitySwitchesUpdate
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	var fields map[string]json.RawMessage
-	if err := dec.Decode(&fields); err != nil || fields == nil || len(fields) == 0 {
+	tok, err := dec.Token()
+	if err != nil {
 		return out, false
 	}
-	var extra json.RawMessage
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
 		return out, false
 	}
 	targets := map[string]**bool{
@@ -64,21 +65,47 @@ func parseAntigravitySwitchesUpdate(raw []byte) (service.AntigravitySwitchesUpda
 		"scheduling_enabled":   &out.SchedulingEnabled,
 		"gateway_enabled":      &out.GatewayEnabled,
 	}
-	for name, value := range fields {
+	seen := make(map[string]struct{}, len(targets))
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return out, false
+		}
+		name, ok := keyTok.(string)
+		if !ok {
+			return out, false
+		}
 		target, ok := targets[name]
 		if !ok {
 			return out, false
 		}
-		var v bool
-		switch string(bytes.TrimSpace(value)) {
-		case "true":
-			v = true
-		case "false":
-			v = false
-		default:
+		if _, dup := seen[name]; dup {
+			return out, false
+		}
+		seen[name] = struct{}{}
+
+		valTok, err := dec.Token()
+		if err != nil {
+			return out, false
+		}
+		v, ok := valTok.(bool)
+		if !ok {
 			return out, false
 		}
 		*target = &v
+	}
+	if len(seen) == 0 {
+		return out, false
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return out, false
+	}
+	if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
+		return out, false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return out, false
 	}
 	return out, true
 }
@@ -101,8 +128,7 @@ func (h *SettingHandler) UpdateAntigravitySwitches(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	before, beforeErr := h.antigravitySwitches.Get(ctx)
-	sw, err := h.antigravitySwitches.Update(ctx, in)
+	before, beforeErr, sw, err := h.antigravitySwitches.UpdateWithBefore(ctx, in)
 
 	subject, _ := middleware.GetAuthSubjectFromContext(c)
 	role, _ := middleware.GetUserRoleFromContext(c)

@@ -50,4 +50,36 @@ describe('loadAntigravityPlatformSwitch', () => {
     resolve({ data: { stored: on, effective: on } })
     expect(await pending).toBe(true)
   })
+
+  it('ignores out-of-order responses when a newer load already finished', async () => {
+    let resolveFirst: (v: unknown) => void = () => {}
+    let resolveSecond: (v: unknown) => void = () => {}
+    client.get
+      .mockReturnValueOnce(new Promise((r) => { resolveFirst = r }))
+      .mockReturnValueOnce(new Promise((r) => { resolveSecond = r }))
+
+    const first = loadAntigravityPlatformSwitch()
+    const second = loadAntigravityPlatformSwitch()
+
+    resolveSecond({ data: { stored: on, effective: { ...on, platform_enabled: false } } })
+    expect(await second).toBe(false)
+    expect(antigravityPlatformEnabled.value).toBe(false)
+
+    resolveFirst({ data: { stored: on, effective: on } })
+    expect(await first).toBe(false)
+    expect(antigravityPlatformEnabled.value).toBe(false)
+  })
+
+  it('does not overwrite state after abort (simulated unmount)', async () => {
+    let resolve: (v: unknown) => void = () => {}
+    client.get.mockReturnValue(new Promise((r) => { resolve = r }))
+    const controller = new AbortController()
+
+    const pending = loadAntigravityPlatformSwitch(controller.signal)
+    controller.abort()
+
+    resolve({ data: { stored: on, effective: on } })
+    expect(await pending).toBe(false)
+    expect(antigravityPlatformEnabled.value).toBe(false)
+  })
 })
