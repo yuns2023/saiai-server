@@ -791,7 +791,7 @@ export default {
     mySubscriptions: 'My Subscriptions',
     hostedAccounts: 'Hosted Accounts',
     buySubscription: 'Purchase & recharge',
-    cryptoDeposits: 'Held Stablecoin Deposits',
+    cryptoDeposits: 'Stablecoin Deposits',
     hostedApplications: 'Hosting Applications',
     claudeDevices: 'Claude Devices',
     marketEarnings: 'Sharing Earnings',
@@ -4339,11 +4339,17 @@ export default {
 
     // Held stablecoin deposits
     cryptoDeposits: {
-      title: 'Held Stablecoin Deposits',
-      description: 'On-chain deposits at or above the review threshold, from inactive users, or in a non-whitelisted asset are held until an admin releases them. Handle rejections and refunds offline.',
+      title: 'Stablecoin Deposits',
+      description: 'View on-chain stablecoin deposits (including auto-credited and held deposits). Deposits at or above the review threshold, from inactive users, or in a non-whitelisted asset are held until an admin releases them.',
+      searchPlaceholder: 'Search email / user ID / address / tx hash',
+      clearSearch: 'Clear search',
       filterHeld: 'Held',
-      filterReleased: 'Released',
-      filterAll: 'All',
+      filterAllDeposits: 'All deposits (incl. auto-credited)',
+      filterReleased: 'Manually released',
+      filterAll: 'All ever held',
+      allStatuses: 'All statuses',
+      allNetworks: 'All networks',
+      autoCredited: 'Auto-credited',
       columns: {
         user: 'User',
         chain: 'Chain / Asset',

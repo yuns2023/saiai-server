@@ -14,7 +14,13 @@ vi.mock('@/api/client', () => ({ apiClient: {} }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
 vi.mock('@/components/layout/TablePageLayout.vue', () => ({ default: { template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>' } }))
 vi.mock('@/components/common/Pagination.vue', () => ({ default: { emits: ['update:page'], template: '<button data-testid="page-2" @click="$emit(\'update:page\', 2)">p2</button>' } }))
-vi.mock('@/components/common/Select.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@/components/common/Select.vue', () => ({
+  default: {
+    props: ['modelValue', 'options'],
+    emits: ['update:modelValue', 'change'],
+    template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value); $emit(\'change\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>'
+  }
+}))
 vi.mock('@/components/icons/Icon.vue', () => ({ default: { template: '<i />' } }))
 vi.mock('@/components/common/BaseDialog.vue', () => ({ default: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' } }))
 vi.mock('@/components/common/DataTable.vue', () => ({
@@ -129,6 +135,57 @@ describe('Held stablecoin deposits', () => {
     await wrapper.get('[data-testid="release-confirm"]').trigger('click')
     await flushPromises()
     expect(showError).toHaveBeenCalledWith('admin.cryptoDeposits.errors.CRYPTO_PAY_USER_DELETED')
+    wrapper.unmount()
+  })
+
+  it('supports querying all deposits (including auto-credited) with search and network filters', async () => {
+    getSettings.mockResolvedValueOnce({
+      feature_configured: true,
+      hold_threshold_amount: '5000',
+      networks: ['arbitrum-one', 'solana-mainnet']
+    })
+    const autoCreditedRow = {
+      ...structuredClone(heldRow),
+      id: 31,
+      user_id: 12,
+      user_email: 'huangquanjin24@gmail.com',
+      user_name: '',
+      user_status: 'active',
+      network: 'solana-mainnet',
+      amount: '100',
+      status: 'credited',
+      hold_reason: '',
+      credited_at: '2026-12-18T10:14:44Z',
+      credited_by: 'system'
+    }
+    const wrapper = mountView()
+    await flushPromises()
+    listDeposits.mockClear()
+    listDeposits.mockResolvedValueOnce({ items: [autoCreditedRow], total: 1, page: 1, page_size: 20, pages: 1 })
+
+    await wrapper.get('[data-testid="hold-filter"]').setValue('all')
+    await flushPromises()
+    expect(listDeposits).toHaveBeenLastCalledWith(1, expect.any(Number), {})
+    expect(wrapper.text()).toContain('admin.cryptoDeposits.autoCredited')
+
+    listDeposits.mockClear()
+    listDeposits.mockResolvedValueOnce({ items: [autoCreditedRow], total: 1, page: 1, page_size: 20, pages: 1 })
+    await wrapper.get('[data-testid="search-input"]').setValue('huangquanjin24@gmail.com')
+    await wrapper.get('[data-testid="status-filter"]').setValue('credited')
+    await wrapper.get('[data-testid="network-filter"]').setValue('solana-mainnet')
+    await flushPromises()
+    expect(listDeposits).toHaveBeenLastCalledWith(1, expect.any(Number), {
+      status: 'credited',
+      network: 'solana-mainnet',
+      search: 'huangquanjin24@gmail.com'
+    })
+
+    await wrapper.get('[data-testid="clear-search"]').trigger('click')
+    await flushPromises()
+    expect(listDeposits).toHaveBeenLastCalledWith(1, expect.any(Number), {
+      status: 'credited',
+      network: 'solana-mainnet'
+    })
     wrapper.unmount()
   })
 })

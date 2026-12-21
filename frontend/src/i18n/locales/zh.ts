@@ -791,7 +791,7 @@ export default {
     mySubscriptions: '我的订阅',
     hostedAccounts: '托管账号',
     buySubscription: '购买与充值',
-    cryptoDeposits: '稳定币待审充值',
+    cryptoDeposits: '稳定币充值',
     hostedApplications: '托管申请',
     claudeDevices: 'Claude 设备排查',
     marketEarnings: '共享收益',
@@ -4499,11 +4499,17 @@ export default {
 
     // Held stablecoin deposits
     cryptoDeposits: {
-      title: '稳定币待审充值',
-      description: '金额达到人工审核阈值、用户未启用或资产不在白名单的链上充值会被暂扣，需人工放行后才入账。拒绝或退款请线下处理。',
+      title: '稳定币充值记录',
+      description: '查看站内稳定币链上充值记录（含自动入账与风控暂扣）。金额达到审核阈值、用户未启用或资产不在白名单的充值会被暂扣，需人工放行后才入账。',
+      searchPlaceholder: '搜索用户邮箱 / ID / 地址 / Tx Hash',
+      clearSearch: '清空搜索',
       filterHeld: '待放行',
-      filterReleased: '已放行',
-      filterAll: '全部',
+      filterAllDeposits: '全部充值（含自动入账）',
+      filterReleased: '已人工放行',
+      filterAll: '全部风控记录',
+      allStatuses: '全部状态',
+      allNetworks: '全部网络',
+      autoCredited: '自动入账',
       columns: {
         user: '用户',
         chain: '链 / 资产',

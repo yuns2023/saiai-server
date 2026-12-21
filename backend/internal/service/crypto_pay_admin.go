@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +54,9 @@ type CryptoPayAdminDepositFilter struct {
 	Status  string
 	Network string
 	UserID  int64
+	// Search matches user_id (when positive integer), user email/username,
+	// deposit address, or tx_hash.
+	Search string
 	// Hold narrows to deposits that were ever held: "held" (still held),
 	// "released" (held, then credited by an admin release), "any" (both).
 	Hold string
@@ -97,6 +101,19 @@ func (s *CryptoPayService) AdminListDeposits(ctx context.Context, f CryptoPayAdm
 		args = append(args, f.UserID)
 		conds = append(conds, fmt.Sprintf("d.user_id = $%d", len(args)))
 	}
+	needUserJoin := false
+	if f.Search = strings.TrimSpace(f.Search); f.Search != "" {
+		needUserJoin = true
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(f.Search)
+		args = append(args, "%"+escaped+"%")
+		likeIdx := len(args)
+		searchCond := fmt.Sprintf("(u.email ILIKE $%d ESCAPE '\\' OR u.username ILIKE $%d ESCAPE '\\' OR d.tx_hash ILIKE $%d ESCAPE '\\' OR d.address ILIKE $%d ESCAPE '\\')", likeIdx, likeIdx, likeIdx, likeIdx)
+		if id, err := strconv.ParseInt(f.Search, 10, 64); err == nil && id > 0 {
+			args = append(args, id)
+			searchCond = fmt.Sprintf("(d.user_id = $%d OR %s)", len(args), searchCond)
+		}
+		conds = append(conds, searchCond)
+	}
 	// hold_reason is only ever set when a deposit is held and is kept when an
 	// admin release credits it, so "ever held" = hold_reason <> ''.
 	switch f.Hold = strings.TrimSpace(f.Hold); f.Hold {
@@ -114,8 +131,12 @@ func (s *CryptoPayService) AdminListDeposits(ctx context.Context, f CryptoPayAdm
 	if len(conds) > 0 {
 		where = " WHERE " + strings.Join(conds, " AND ")
 	}
+	countFrom := `FROM crypto_pay_deposits d`
+	if needUserJoin {
+		countFrom += ` LEFT JOIN users u ON u.id = d.user_id`
+	}
 	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM crypto_pay_deposits d`+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) `+countFrom+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count deposits: %w", err)
 	}
 	args = append(args, pageSize, (page-1)*pageSize)
