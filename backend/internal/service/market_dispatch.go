@@ -344,7 +344,7 @@ type MarketRuntime struct {
 	listed           map[int64]struct{}
 	// inactiveListed: listed accounts confirmed persistently stopped or
 	// structurally ineligible in the last successful poll.
-	inactiveListed   map[int64]struct{}
+	inactiveListed map[int64]struct{}
 	// tierQuotes: tier → listed account → ask (nil = none) of the last
 	// successful poll; loadedAt: when that poll's read started.
 	tierQuotes map[int64]map[int64]*decimal.Decimal
