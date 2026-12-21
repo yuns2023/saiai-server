@@ -46,6 +46,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		tokenRefreshSvc,
 		&service.CarpoolMaintenanceService{},
 		accountExpirySvc,
+		service.NewAntigravitySwitchService(nil, time.Hour), // never started: Stop must still return
 		subscriptionExpirySvc,
 		nil, // paymentExpirySvc
 		nil, // inviteReward (Stop is nil-safe)

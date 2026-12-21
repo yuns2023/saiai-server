@@ -453,8 +453,10 @@ export type SupportedPlatform = 'anthropic' | 'openai'
  * (gemini / antigravity / sora): readers must render any string, never assume a known one.
  */
 export type PlatformValue = SupportedPlatform | (string & {})
-/** Write type for group platforms. */
-export type GroupPlatform = SupportedPlatform
+/** Platform re-introduced behind server switches (groups only, admin pages). */
+export type GatedPlatform = 'antigravity'
+/** Write type for group platforms (antigravity only while its platform switch is on). */
+export type GroupPlatform = SupportedPlatform | GatedPlatform
 
 export type SubscriptionType = 'standard' | 'subscription'
 

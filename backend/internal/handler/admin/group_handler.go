@@ -203,11 +203,13 @@ func NewGroupHandler(adminService service.AdminService, dashboardService *servic
 	}
 }
 
-// CreateGroupRequest represents create group request
+// CreateGroupRequest represents create group request. platform accepts
+// antigravity at binding level; Create/Update refuse it (PLATFORM_RETIRED,
+// 400 as before) while the antigravity platform switch is off.
 type CreateGroupRequest struct {
 	Name               string  `json:"name" binding:"required"`
 	Description        string  `json:"description"`
-	Platform           string  `json:"platform" binding:"omitempty,oneof=anthropic openai"`
+	Platform           string  `json:"platform" binding:"omitempty,oneof=anthropic openai antigravity"`
 	RateMultiplier     float64 `json:"rate_multiplier"`
 	IsExclusive        bool    `json:"is_exclusive"`
 	ShowAccountQuota   bool    `json:"show_account_quota"`
@@ -268,7 +270,7 @@ type CreateGroupRequest struct {
 type UpdateGroupRequest struct {
 	Name               string   `json:"name"`
 	Description        string   `json:"description"`
-	Platform           string   `json:"platform" binding:"omitempty,oneof=anthropic openai"`
+	Platform           string   `json:"platform" binding:"omitempty,oneof=anthropic openai antigravity"`
 	RateMultiplier     *float64 `json:"rate_multiplier"`
 	IsExclusive        *bool    `json:"is_exclusive"`
 	ShowAccountQuota   *bool    `json:"show_account_quota"`
@@ -404,6 +406,12 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
+	if req.Platform != "" {
+		if err := service.ValidateGroupWritablePlatform(req.Platform); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
 
 	group, err := h.adminService.CreateGroup(c.Request.Context(), &service.CreateGroupInput{
 		Name:                             req.Name,
@@ -479,6 +487,12 @@ func (h *GroupHandler) Update(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
+	}
+	if req.Platform != "" {
+		if err := service.ValidateGroupWritablePlatform(req.Platform); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
 	}
 
 	group, err := h.adminService.UpdateGroup(c.Request.Context(), groupID, &service.UpdateGroupInput{

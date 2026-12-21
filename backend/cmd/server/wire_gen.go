@@ -214,7 +214,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	}
 	jevSettingsService := service.NewJevSettingsService(settingRepository, secretEncryptor, configConfig)
 	reservedEmailUserCounter := repository.NewReservedEmailUserCounter(client)
-	settingHandler := handler.ProvideAdminSettingHandler(settingService, emailService, turnstileService, opsService, pricingService, billingService, pricingDriftService, usageLogRepository, jevSettingsService, reservedEmailUserCounter)
+	antigravitySwitchService := service.ProvideAntigravitySwitchService(settingRepository)
+	settingHandler := handler.ProvideAdminSettingHandler(settingService, emailService, turnstileService, opsService, pricingService, billingService, pricingDriftService, usageLogRepository, jevSettingsService, reservedEmailUserCounter, antigravitySwitchService)
 	opsHandler := admin.NewOpsHandler(opsService)
 	adminSubscriptionHandler := admin.NewSubscriptionHandler(subscriptionService)
 	usageCleanupRepository := repository.NewUsageCleanupRepository(client, db)
@@ -292,7 +293,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	cryptoPayWorker := service.ProvideCryptoPayWorker(db, cryptoPayService)
 	moderationEvidenceCleanupService := service.ProvideModerationEvidenceCleanupService(db, inputModerationEvidenceRepository)
 	hostedApplicationExpiryWorker := service.ProvideHostedApplicationExpiryWorker(hostedSelfOnboardService)
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, schedulerSnapshotService, tokenRefreshService, carpoolMaintenanceService, accountExpiryService, subscriptionExpiryService, paymentExpiryService, inviteRewardService, cryptoPayWorker, moderationEvidenceCleanupService, hostedApplicationExpiryWorker, usageCleanupService, idempotencyCleanupService, claudeEntrypointObservationService, claudeDevicePlatformService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, inputModerationService, subscriptionService, oAuthService, openAIOAuthService, openAIGatewayService, backupService)
+	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, schedulerSnapshotService, tokenRefreshService, carpoolMaintenanceService, accountExpiryService, antigravitySwitchService, subscriptionExpiryService, paymentExpiryService, inviteRewardService, cryptoPayWorker, moderationEvidenceCleanupService, hostedApplicationExpiryWorker, usageCleanupService, idempotencyCleanupService, claudeEntrypointObservationService, claudeDevicePlatformService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, inputModerationService, subscriptionService, oAuthService, openAIOAuthService, openAIGatewayService, backupService)
 	application := &Application{
 		Server:  httpServer,
 		Cleanup: v,
@@ -324,6 +325,7 @@ func provideCleanup(
 	tokenRefresh *service.TokenRefreshService,
 	carpoolMaintenance *service.CarpoolMaintenanceService,
 	accountExpiry *service.AccountExpiryService,
+	antigravitySwitches *service.AntigravitySwitchService,
 	subscriptionExpiry *service.SubscriptionExpiryService,
 	paymentExpiry *service.PaymentExpiryService,
 	inviteReward *service.InviteRewardService,
@@ -429,6 +431,10 @@ func provideCleanup(
 			}},
 			{"AccountExpiryService", func() error {
 				accountExpiry.Stop()
+				return nil
+			}},
+			{"AntigravitySwitchService", func() error {
+				antigravitySwitches.Stop()
 				return nil
 			}},
 			{"SubscriptionExpiryService", func() error {

@@ -44,6 +44,9 @@ func hostedUsagePlatform(platform string) bool {
 }
 
 func (g *Group) ValidateHostedUsage() error {
+	if err := g.validateAntigravitySelfUse(); err != nil {
+		return err
+	}
 	if g != nil && g.HostedUsageEnabled && !g.UsesHostedUsage() {
 		return infraerrors.BadRequest("INVALID_HOSTED_USAGE", "Hosted usage requires an exclusive standard OpenAI or Anthropic group with a finite non-negative billing multiplier (the hosting fee rate)")
 	}

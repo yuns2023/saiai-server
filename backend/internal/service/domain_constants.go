@@ -1,9 +1,43 @@
 package service
 
-import "github.com/Wei-Shaw/sub2api/internal/domain"
+import (
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+)
 
 var ErrPlatformRetired = domain.ErrPlatformRetired
 var ErrPlatformUnsupported = domain.ErrPlatformUnsupported
+var ErrAntigravityGroupPlatformChange = domain.ErrAntigravityGroupPlatformChange
+
+// ErrGroupPlatformNotUserVisible refuses binding keys/users to a group whose
+// platform is hidden from users (antigravity while its user-visible switch is
+// off), on admin paths too.
+var ErrGroupPlatformNotUserVisible = infraerrors.BadRequest(
+	"GROUP_PLATFORM_NOT_AVAILABLE",
+	"this group's platform is not available to users",
+)
+
+// ErrAntigravityGroupSelfUseOnly refuses market tiers and hosted metering on
+// antigravity groups: they are owner self-use only (user decision 12-17).
+var ErrAntigravityGroupSelfUseOnly = infraerrors.BadRequest(
+	"ANTIGRAVITY_GROUP_SELF_USE_ONLY",
+	"antigravity groups are owner self-use only: market tier and hosted usage cannot be enabled",
+)
+
+// validateAntigravitySelfUse runs first in ValidateHostedUsage and
+// ValidateMarketTier, so every group write path (admin create/update and
+// GroupService create/update) gets the dedicated error code instead of the
+// generic hosted/market one.
+func (g *Group) validateAntigravitySelfUse() error {
+	if g != nil && g.Platform == PlatformAntigravity && (g.HostedUsageEnabled || g.MarketTier) {
+		return ErrAntigravityGroupSelfUseOnly
+	}
+	return nil
+}
+
+// AntigravityAccountMarkerKey is the credentials key of accounts created by the
+// new Antigravity OAuth flow (see domain.AntigravityAccountMarkerKey).
+const AntigravityAccountMarkerKey = domain.AntigravityAccountMarkerKey
 
 // Status constants
 const (
@@ -29,6 +63,29 @@ func IsSupportedPlatform(platform string) bool {
 // whitelist (see domain.ValidateSupportedPlatform).
 func ValidateSupportedPlatform(platform string) error {
 	return domain.ValidateSupportedPlatform(platform)
+}
+
+// IsGroupWritablePlatform reports whether a group may be created on (or keep)
+// platform: anthropic/openai, or antigravity while its platform switch is on.
+func IsGroupWritablePlatform(platform string) bool {
+	return domain.IsGroupWritablePlatform(platform)
+}
+
+// ValidateGroupWritablePlatform is ValidateSupportedPlatform for group writes.
+func ValidateGroupWritablePlatform(platform string) error {
+	return domain.ValidateGroupWritablePlatform(platform)
+}
+
+// IsGroupPlatformUserVisible reports whether users may list or bind a group of
+// platform (antigravity only while its user-visible switch is on).
+func IsGroupPlatformUserVisible(platform string) bool {
+	return domain.IsGroupPlatformUserVisible(platform)
+}
+
+// IsAntigravityAccountUsable reports whether an account may enter antigravity
+// scheduling or refresh (switch on and agy_v2 marker present).
+func IsAntigravityAccountUsable(platform string, credentials map[string]any) bool {
+	return domain.IsAntigravityAccountUsable(platform, credentials)
 }
 
 // Role constants

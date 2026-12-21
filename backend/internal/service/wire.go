@@ -156,6 +156,14 @@ func ProvideAccountExpiryService(accountRepo AccountRepository) *AccountExpirySe
 	return svc
 }
 
+// ProvideAntigravitySwitchService creates and starts the antigravity switch
+// refresher (all switches off until loaded; see antigravity_switch_service.go).
+func ProvideAntigravitySwitchService(settingRepo SettingRepository) *AntigravitySwitchService {
+	svc := NewAntigravitySwitchService(settingRepo, DefaultAntigravitySwitchRefreshInterval)
+	svc.Start()
+	return svc
+}
+
 // ProvideSubscriptionExpiryService creates and starts SubscriptionExpiryService.
 func ProvideSubscriptionExpiryService(userSubRepo UserSubscriptionRepository) *SubscriptionExpiryService {
 	svc := NewSubscriptionExpiryService(userSubRepo, time.Minute)
@@ -618,6 +626,7 @@ func ProvideSettingService(settingRepo SettingRepository, groupRepo GroupReposit
 // ProviderSet is the Wire provider set for all services
 var ProviderSet = wire.NewSet(
 	NewJevSettingsService,
+	ProvideAntigravitySwitchService,
 	// Core services
 	NewAuthService,
 	ProvideUserService,

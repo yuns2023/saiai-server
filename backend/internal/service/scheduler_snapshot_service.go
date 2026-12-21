@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
 
@@ -104,8 +105,9 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 	useMixed := platform == PlatformAnthropic && !hasForcePlatform
 	// A retired or unknown platform has no bucket: an old Redis bucket of a
 	// retired platform (written before the platform was removed, or by an
-	// older replica) is never read.
-	if err := ValidateSupportedPlatform(platform); err != nil {
+	// older replica) is never read. Antigravity has buckets only while its
+	// scheduling switch is on.
+	if err := validateSnapshotPlatform(platform); err != nil {
 		return nil, useMixed, err
 	}
 	mode := s.resolveMode(platform, hasForcePlatform)
@@ -122,7 +124,7 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 			// that held only such accounts is treated as a miss, so the
 			// database fallback below rebuilds it instead of reporting
 			// "no accounts".
-			accounts, dropped := derefSupportedAccounts(cached)
+			accounts, dropped := derefSupportedAccounts(cached, platform)
 			if dropped == 0 || len(accounts) > 0 {
 				if s.isRunModeSimple() {
 					// A stale global bucket may still hold self-onboarded accounts.
@@ -182,7 +184,10 @@ func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int
 
 // refuseUnsupportedPlatformAccount refuses an account (cached or read from
 // the database, e.g. a sticky session binding) whose platform is retired or
-// unknown, so it is never scheduled.
+// unknown, so it is never scheduled. Antigravity accounts are refused here
+// too, marked or not and whatever the switches say: every caller of
+// GetAccount is a Claude/OpenAI path. The Antigravity entry (PR-G3) gets its
+// own getter using snapshotAccountAllowed.
 func refuseUnsupportedPlatformAccount(account *Account) (*Account, error) {
 	if err := ValidateSupportedPlatform(account.Platform); err != nil {
 		return nil, err
@@ -542,7 +547,7 @@ func (s *SchedulerSnapshotService) rebuildByAccount(ctx context.Context, account
 	if account == nil {
 		return nil
 	}
-	if !IsSupportedPlatform(account.Platform) {
+	if !isSnapshotPlatform(account.Platform) {
 		return nil
 	}
 	groupIDs = s.normalizeGroupIDs(groupIDs)
@@ -563,6 +568,9 @@ func (s *SchedulerSnapshotService) rebuildByGroupIDs(ctx context.Context, groupI
 		return nil
 	}
 	platforms := []string{PlatformAnthropic, PlatformOpenAI}
+	if isSnapshotPlatform(PlatformAntigravity) {
+		platforms = append(platforms, PlatformAntigravity)
+	}
 	var firstErr error
 	for _, platform := range platforms {
 		if err := s.rebuildBucketsForPlatform(ctx, platform, groupIDs, reason); err != nil && firstErr == nil {
@@ -573,7 +581,7 @@ func (s *SchedulerSnapshotService) rebuildByGroupIDs(ctx context.Context, groupI
 }
 
 func (s *SchedulerSnapshotService) rebuildBucketsForPlatform(ctx context.Context, platform string, groupIDs []int64, reason string) error {
-	if !IsSupportedPlatform(platform) {
+	if !isSnapshotPlatform(platform) {
 		return nil
 	}
 	var firstErr error
@@ -607,10 +615,11 @@ func (s *SchedulerSnapshotService) rebuildBucket(ctx context.Context, bucket Sch
 	if s.cache == nil {
 		return ErrSchedulerCacheNotReady
 	}
-	if !IsSupportedPlatform(bucket.Platform) {
+	if !isSnapshotPlatform(bucket.Platform) {
 		// A bucket of a retired platform may still be registered in Redis
 		// (sched:buckets, written before the platform was removed). It is
-		// never read again, so it is not rebuilt either.
+		// never read again, so it is not rebuilt either (antigravity: while
+		// its scheduling switch is off).
 		s.clearBucketPending(bucket)
 		return nil
 	}
@@ -720,6 +729,22 @@ func (s *SchedulerSnapshotService) checkOutboxLag(ctx context.Context, oldest Sc
 }
 
 func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
+	accounts, err := s.loadAccountsFromDBUnfiltered(ctx, bucket, useMixed)
+	if err != nil || bucket.Platform != PlatformAntigravity {
+		return accounts, err
+	}
+	// The repository already drops unmarked antigravity rows; the switch and
+	// marker are checked again here (same predicate as the cached path).
+	filtered := make([]Account, 0, len(accounts))
+	for i := range accounts {
+		if snapshotAccountAllowed(bucket.Platform, &accounts[i]) {
+			filtered = append(filtered, accounts[i])
+		}
+	}
+	return filtered, nil
+}
+
+func (s *SchedulerSnapshotService) loadAccountsFromDBUnfiltered(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
 	if s.accountRepo == nil {
 		return nil, ErrSchedulerCacheNotReady
 	}
@@ -891,8 +916,9 @@ func (s *SchedulerSnapshotService) defaultBuckets(ctx context.Context) ([]Schedu
 		return dedupeBuckets(buckets), nil
 	}
 	for _, group := range groups {
-		if !IsSupportedPlatform(group.Platform) {
-			// Retired-platform groups get no buckets.
+		if !isSnapshotPlatform(group.Platform) {
+			// Retired-platform groups get no buckets (antigravity groups
+			// only while its scheduling switch is on).
 			continue
 		}
 		buckets = append(buckets, SchedulerBucket{GroupID: group.ID, Platform: group.Platform, Mode: SchedulerModeSingle})
@@ -918,10 +944,10 @@ func dedupeBuckets(in []SchedulerBucket) []SchedulerBucket {
 	return out
 }
 
-// derefSupportedAccounts copies the cached accounts in one pass, dropping nil
-// entries and accounts of a retired or unknown platform; dropped counts the
-// latter.
-func derefSupportedAccounts(accounts []*Account) (out []Account, dropped int) {
+// derefSupportedAccounts copies the cached accounts of a bucket of
+// bucketPlatform in one pass, dropping nil entries and accounts the bucket may
+// not hold (snapshotAccountAllowed); dropped counts the latter.
+func derefSupportedAccounts(accounts []*Account, bucketPlatform string) (out []Account, dropped int) {
 	if len(accounts) == 0 {
 		return []Account{}, 0
 	}
@@ -930,7 +956,7 @@ func derefSupportedAccounts(accounts []*Account) (out []Account, dropped int) {
 		if account == nil {
 			continue
 		}
-		if !IsSupportedPlatform(account.Platform) {
+		if !snapshotAccountAllowed(bucketPlatform, account) {
 			dropped++
 			continue
 		}
@@ -1003,4 +1029,32 @@ func (l *fallbackLimiter) Allow() bool {
 	}
 	l.count++
 	return true
+}
+
+// validateSnapshotPlatform: anthropic/openai always have buckets; antigravity
+// only while its scheduling switch is on; anything else is refused as before.
+func validateSnapshotPlatform(platform string) error {
+	if platform == PlatformAntigravity && domain.AntigravitySchedulingEnabled() {
+		return nil
+	}
+	return ValidateSupportedPlatform(platform)
+}
+
+func isSnapshotPlatform(platform string) bool {
+	return validateSnapshotPlatform(platform) == nil
+}
+
+// snapshotAccountAllowed is the one account predicate of the snapshot: a
+// bucket of anthropic/openai holds only anthropic/openai accounts (never an
+// antigravity one, marked or not); an antigravity bucket holds only
+// antigravity accounts that are usable (scheduling switch on and agy_v2
+// marker, see domain.IsAntigravityAccountUsable).
+func snapshotAccountAllowed(bucketPlatform string, account *Account) bool {
+	if account == nil {
+		return false
+	}
+	if bucketPlatform == PlatformAntigravity {
+		return IsAntigravityAccountUsable(account.Platform, account.Credentials)
+	}
+	return IsSupportedPlatform(account.Platform)
 }

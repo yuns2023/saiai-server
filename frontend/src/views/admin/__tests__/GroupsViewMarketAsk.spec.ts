@@ -20,6 +20,7 @@ vi.mock('@/api/admin', () => ({
     accounts: { list: vi.fn().mockResolvedValue({ items: [], total: 0 }), getById: vi.fn() }
   }
 }))
+vi.mock('@/composables/useAntigravitySwitch', () => ({ loadAntigravityPlatformSwitch: async () => false }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => appStore }))
 vi.mock('@/stores/onboarding', () => ({ useOnboardingStore: () => ({ isCurrentStep: () => false, nextStep: vi.fn() }) }))
 vi.mock('@/composables/usePersistedPageSize', () => ({ getPersistedPageSize: () => 20 }))

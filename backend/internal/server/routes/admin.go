@@ -419,6 +419,9 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		adminSettings.GET("/jev/categories", h.Admin.Setting.GetJevCategories)
 		adminSettings.GET("/jev", h.Admin.Setting.GetJevSettings)
 		adminSettings.PUT("/jev", h.Admin.Setting.UpdateJevSettings)
+		// Antigravity re-introduction switches (PR-G1, all default off).
+		adminSettings.GET("/antigravity", h.Admin.Setting.GetAntigravitySwitches)
+		adminSettings.PUT("/antigravity", h.Admin.Setting.UpdateAntigravitySwitches)
 		adminSettings.GET("/chatgpt-billing", h.Admin.Setting.GetChatGPTBillingSettings)
 		adminSettings.PUT("/chatgpt-billing", h.Admin.Setting.UpdateChatGPTBillingSettings)
 		adminSettings.POST("/test-smtp", h.Admin.Setting.TestSMTPConnection)
