@@ -142,7 +142,18 @@ const LOCALIZED_ACCOUNT_REASONS: Record<string, string> = {
   SELF_ONBOARDED_ACCOUNT_REQUIRES_PROXY: 'admin.accounts.errors.selfOnboardedRequiresProxy',
   SELF_ONBOARDED_ACCOUNT_TYPE_LOCKED: 'admin.accounts.errors.selfOnboardedTypeLocked',
   // Binding an account to a free-price (ask) tier: only owner-shared accounts belong there.
-  MARKET_ASK_ADMIN_MEMBER_FORBIDDEN: 'market.errors.MARKET_ASK_ADMIN_MEMBER_FORBIDDEN'
+  MARKET_ASK_ADMIN_MEMBER_FORBIDDEN: 'market.errors.MARKET_ASK_ADMIN_MEMBER_FORBIDDEN',
+  PLATFORM_RETIRED: 'admin.accounts.antigravity.errors.PLATFORM_RETIRED',
+  PLATFORM_UNSUPPORTED: 'admin.accounts.antigravity.errors.PLATFORM_UNSUPPORTED',
+  ANTIGRAVITY_ACCOUNT_NOT_MANAGEABLE: 'admin.accounts.antigravity.errors.ANTIGRAVITY_ACCOUNT_NOT_MANAGEABLE',
+  ANTIGRAVITY_CREDENTIALS_MANAGED_BY_OAUTH: 'admin.accounts.antigravity.errors.ANTIGRAVITY_CREDENTIALS_MANAGED_BY_OAUTH',
+  ANTIGRAVITY_ACCOUNT_TYPE_IMMUTABLE: 'admin.accounts.antigravity.errors.ANTIGRAVITY_ACCOUNT_TYPE_IMMUTABLE',
+  ANTIGRAVITY_GROUP_SELF_USE_ONLY: 'admin.accounts.antigravity.errors.ANTIGRAVITY_GROUP_SELF_USE_ONLY',
+  ANTIGRAVITY_GROUP_INVALID: 'admin.accounts.antigravity.errors.ANTIGRAVITY_GROUP_INVALID',
+  GROUP_NOT_FOUND: 'admin.accounts.antigravity.errors.GROUP_NOT_FOUND',
+  INVALID_PROXY: 'admin.accounts.antigravity.errors.INVALID_PROXY',
+  ANTIGRAVITY_ACCOUNT_PERSIST_FAILED: 'admin.accounts.antigravity.errors.ANTIGRAVITY_ACCOUNT_PERSIST_FAILED',
+  ANTIGRAVITY_DB_READ_FAILED: 'admin.accounts.antigravity.errors.ANTIGRAVITY_DB_READ_FAILED'
 }
 
 export function localizeAccountWriteError(err: unknown): unknown {
@@ -573,17 +584,21 @@ export async function bulkUpdate(
   failed_ids?: number[]
   results: Array<{ account_id: number; success: boolean; error?: string }>
   }> {
-  const { data } = await apiClient.post<{
-    success: number
-    failed: number
-    success_ids?: number[]
-    failed_ids?: number[]
-    results: Array<{ account_id: number; success: boolean; error?: string }>
-  }>('/admin/accounts/bulk-update', {
-    account_ids: accountIds,
-    ...updates
-  })
-  return data
+  try {
+    const { data } = await apiClient.post<{
+      success: number
+      failed: number
+      success_ids?: number[]
+      failed_ids?: number[]
+      results: Array<{ account_id: number; success: boolean; error?: string }>
+    }>('/admin/accounts/bulk-update', {
+      account_ids: accountIds,
+      ...updates
+    })
+    return data
+  } catch (err) {
+    throw localizeAccountWriteError(err)
+  }
 }
 
 /**
@@ -619,10 +634,14 @@ export async function getBatchTodayStats(accountIds: number[]): Promise<BatchTod
  * @returns Updated account
  */
 export async function setSchedulable(id: number, schedulable: boolean): Promise<Account> {
-  const { data } = await apiClient.post<Account>(`/admin/accounts/${id}/schedulable`, {
-    schedulable
-  })
-  return data
+  try {
+    const { data } = await apiClient.post<Account>(`/admin/accounts/${id}/schedulable`, {
+      schedulable
+    })
+    return data
+  } catch (err) {
+    throw localizeAccountWriteError(err)
+  }
 }
 
 /**

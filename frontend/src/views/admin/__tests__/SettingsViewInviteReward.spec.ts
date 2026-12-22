@@ -46,6 +46,7 @@ const stubs = {
   Toggle: { props: ['modelValue'], emits: ['update:modelValue'], template: '<input type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" />' },
   SocialOAuthSettingsCard: true,
   ImageUpload: true,
+  AntigravitySwitchesSettings: true,
   ChatGPTBillingSettings: true,
   JevSettings: true,
   BackupSettings: true,

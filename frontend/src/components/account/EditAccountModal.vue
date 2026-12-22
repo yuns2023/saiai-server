@@ -633,7 +633,7 @@
       </div>
 
       <!-- Temp Unschedulable Rules -->
-      <div class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
+      <div v-if="!isAntigravity" class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
         <div class="mb-3 flex items-center justify-between">
           <div>
             <label class="input-label mb-0">{{ t('admin.accounts.tempUnschedulable.title') }}</label>
@@ -1965,7 +1965,7 @@
       </div>
 
       <div
-        v-if="account.platform !== 'openai'"
+        v-if="account.platform !== 'openai' && !isAntigravity"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
         <label class="input-label" for="edit-account-blocked-model-patterns">
@@ -1998,13 +1998,49 @@
       </div>
 
       <!-- Group Selection - 仅标准模式显示 -->
-      <GroupSelector
-        v-if="!authStore.isSimpleMode"
-        v-model="form.group_ids"
-        :groups="groups"
-        :platform="account?.platform"
-        data-tour="account-form-groups"
-      />
+      <div v-if="!authStore.isSimpleMode" class="space-y-2">
+        <p
+          v-if="isAntigravity && groupsLoadState !== 'loaded'"
+          data-testid="edit-antigravity-groups-unavailable"
+          class="text-xs text-amber-700 dark:text-amber-400"
+        >
+          {{ t('admin.accounts.antigravity.groupsLoadRequired') }}
+        </p>
+        <div
+          v-if="isAntigravity && groupsLoadState === 'loaded' && unavailableBoundGroupIds.length > 0"
+          data-testid="edit-antigravity-unavailable-groups"
+          class="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-700/50 dark:bg-amber-900/20 dark:text-amber-200"
+        >
+          <p class="mb-1.5">{{ t('admin.accounts.antigravity.unavailableGroupsHint') }}</p>
+          <div class="flex flex-wrap gap-1.5">
+            <span
+              v-for="gid in unavailableBoundGroupIds"
+              :key="gid"
+              :data-testid="`unavailable-group-chip-${gid}`"
+              class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[11px] text-amber-800 dark:bg-amber-800/40 dark:text-amber-200"
+            >
+              #{{ gid }}
+              <button
+                type="button"
+                :aria-label="t('common.remove')"
+                :data-testid="`remove-unavailable-group-${gid}`"
+                class="hover:text-red-600 dark:hover:text-red-300"
+                @click="removeUnavailableGroupId(gid)"
+              >
+                ×
+              </button>
+            </span>
+          </div>
+        </div>
+        <div :class="isAntigravity && groupsLoadState !== 'loaded' && 'pointer-events-none opacity-50'">
+          <GroupSelector
+            v-model="form.group_ids"
+            :groups="editGroupOptions"
+            :platform="account?.platform"
+            data-tour="account-form-groups"
+          />
+        </div>
+      </div>
 
     </form>
 
@@ -2081,6 +2117,12 @@ import {
   parseAccountBlockedModelPatterns
 } from '@/utils/accountBlockedModels'
 import {
+  isAntigravityAccountManageable,
+  isAntigravitySelfUseGroup
+} from '@/utils/platforms'
+import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
+import { extractErrorReason } from '@/api/admin/antigravity'
+import {
   // OPENAI_WS_MODE_CTX_POOL,
   OPENAI_WS_MODE_OFF,
   OPENAI_WS_MODE_PASSTHROUGH,
@@ -2106,9 +2148,29 @@ interface Props {
   account: Account | null
   proxies: Proxy[]
   groups: AdminGroup[]
+  groupsLoadState?: 'loading' | 'loaded' | 'failed'
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), { groupsLoadState: 'loaded' })
+const isAntigravity = computed(() => props.account?.platform === 'antigravity')
+const editGroupOptions = computed(() =>
+  isAntigravity.value ? props.groups.filter(isAntigravitySelfUseGroup) : props.groups
+)
+const originalGroupIds = ref<number[]>([])
+const unavailableBoundGroupIds = computed(() => {
+  if (!isAntigravity.value || props.groupsLoadState !== 'loaded') return []
+  const available = new Set(editGroupOptions.value.map(g => g.id))
+  return form.group_ids.filter(id => !available.has(id))
+})
+const removeUnavailableGroupId = (id: number) => {
+  if (props.groupsLoadState !== 'loaded') return
+  form.group_ids = form.group_ids.filter(gid => gid !== id)
+}
+const sameGroupIdSet = (a: readonly number[], b: readonly number[]) => {
+  const left = new Set(a)
+  const right = new Set(b)
+  return left.size === right.size && [...left].every(id => right.has(id))
+}
 const emit = defineEmits<{
   close: []
   updated: [account: Account]
@@ -2430,7 +2492,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   form.status = (newAccount.status === 'active' || newAccount.status === 'inactive' || newAccount.status === 'error')
     ? newAccount.status
     : 'active'
-  form.group_ids = newAccount.group_ids || []
+  form.group_ids = [...(newAccount.group_ids || [])]
+  originalGroupIds.value = [...(newAccount.group_ids || [])]
   form.expires_at = newAccount.expires_at ?? null
 
   // Load intercept warmup requests setting (applies to all account types)
@@ -3232,8 +3295,14 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
     }
     handleClose()
   } catch (error: any) {
+    if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+      forceAntigravityPlatformDisabled()
+    }
     appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
     emit('save-failed', accountID)
+    if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+      handleClose()
+    }
   } finally {
     submitting.value = false
   }
@@ -3245,6 +3314,36 @@ const handleSubmit = async () => {
 
   if (form.status !== 'active' && form.status !== 'inactive' && form.status !== 'error') {
     appStore.showError(t('admin.accounts.pleaseSelectStatus'))
+    return
+  }
+
+  // Antigravity accounts: never send credentials, type, or extra; omit unchanged group_ids;
+  // skip hosted-owner prompt and guard manageability.
+  if (isAntigravity.value) {
+    if (!isAntigravityAccountManageable(props.account)) return
+    const groupIdsChanged = !sameGroupIdSet(form.group_ids, originalGroupIds.value)
+    if (groupIdsChanged && props.groupsLoadState !== 'loaded') {
+      appStore.showError(t('admin.accounts.antigravity.groupsLoadRequired'))
+      return
+    }
+    const lf = form.load_factor
+    const agPayload: Record<string, unknown> = {
+      name: form.name,
+      notes: form.notes,
+      proxy_id: form.proxy_id === null ? 0 : form.proxy_id,
+      concurrency: form.concurrency,
+      load_factor: lf == null || Number.isNaN(lf) || lf <= 0 ? 0 : lf,
+      priority: form.priority,
+      rate_multiplier: form.rate_multiplier,
+      status: form.status,
+      expires_at: form.expires_at === null ? 0 : form.expires_at,
+      auto_pause_on_expired: autoPauseOnExpired.value
+    }
+    if (groupIdsChanged) {
+      agPayload.group_ids = [...form.group_ids]
+    }
+    Object.assign(agPayload, denyLists.payload())
+    await submitUpdateAccount(accountID, agPayload, null)
     return
   }
 

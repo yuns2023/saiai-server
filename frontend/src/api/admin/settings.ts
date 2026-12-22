@@ -471,7 +471,10 @@ export const settingsAPI = {
   updateChatGPTBillingSettings,
   getStatusNotice,
   updateStatusNotice,
-  clearStatusNotice
+  clearStatusNotice,
+  getAntigravitySwitches,
+  getAntigravitySwitchesRaw,
+  updateAntigravitySwitches
 }
 
 export default settingsAPI
@@ -501,6 +504,15 @@ export async function updateJevSettings(settings: { endpoint: string; api_key: s
   return data
 }
 
+export const ANTIGRAVITY_SWITCH_KEYS = [
+  'platform_enabled',
+  'user_visible_enabled',
+  'scheduling_enabled',
+  'gateway_enabled'
+] as const
+
+export type AntigravitySwitchKey = (typeof ANTIGRAVITY_SWITCH_KEYS)[number]
+
 /** Antigravity re-introduction switches (all default off; absent = off). */
 export interface AntigravitySwitchState {
   platform_enabled: boolean
@@ -514,21 +526,85 @@ export interface AntigravitySwitches {
   effective: AntigravitySwitchState
 }
 
-function strictSwitchState(raw: unknown): AntigravitySwitchState {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  return {
-    platform_enabled: r.platform_enabled === true,
-    user_visible_enabled: r.user_visible_enabled === true,
-    scheduling_enabled: r.scheduling_enabled === true,
-    gateway_enabled: r.gateway_enabled === true
-  }
+const ALL_OFF_SWITCH_STATE: AntigravitySwitchState = {
+  platform_enabled: false,
+  user_visible_enabled: false,
+  scheduling_enabled: false,
+  gateway_enabled: false
 }
 
-/** Reads the switches; any missing or non-boolean field is read as off. */
-export async function getAntigravitySwitches(): Promise<AntigravitySwitches> {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function parseAntigravitySwitchesStrict(
+  raw: unknown
+): { value: AntigravitySwitches | null; missingKeys: string[] } {
+  const missingKeys: string[] = []
+  if (!isPlainObject(raw)) {
+    return { value: null, missingKeys: ['stored', 'effective'] }
+  }
+  const storedRaw = raw.stored
+  const effectiveRaw = raw.effective
+  if (!isPlainObject(storedRaw)) {
+    missingKeys.push('stored')
+  }
+  if (!isPlainObject(effectiveRaw)) {
+    missingKeys.push('effective')
+  }
+  if (missingKeys.length > 0) {
+    return { value: null, missingKeys }
+  }
+
+  const stored = {} as AntigravitySwitchState
+  const effective = {} as AntigravitySwitchState
+  const s = storedRaw as Record<string, unknown>
+  const e = effectiveRaw as Record<string, unknown>
+
+  for (const key of ANTIGRAVITY_SWITCH_KEYS) {
+    if (typeof s[key] === 'boolean') {
+      stored[key] = s[key]
+    } else {
+      missingKeys.push(`stored.${key}`)
+    }
+    if (typeof e[key] === 'boolean') {
+      effective[key] = e[key]
+    } else {
+      missingKeys.push(`effective.${key}`)
+    }
+  }
+
+  if (missingKeys.length > 0) {
+    return { value: null, missingKeys }
+  }
+  return { value: { stored, effective }, missingKeys: [] }
+}
+
+/** Reads the raw antigravity switches payload for strict validation by callers. */
+export async function getAntigravitySwitchesRaw(): Promise<unknown> {
   const { data } = await apiClient.get<unknown>('/admin/settings/antigravity')
-  const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
-  return { stored: strictSwitchState(d.stored), effective: strictSwitchState(d.effective) }
+  return data
+}
+
+/** Updates only the supplied Antigravity switch keys (returns raw payload). */
+export async function updateAntigravitySwitches(
+  payload: Partial<AntigravitySwitchState>
+): Promise<unknown> {
+  const { data } = await apiClient.put<unknown>('/admin/settings/antigravity', payload)
+  return data
+}
+
+/** Reads the switches strictly; any missing or non-boolean field returns all-off (fail-closed). */
+export async function getAntigravitySwitches(): Promise<AntigravitySwitches> {
+  const data = await getAntigravitySwitchesRaw()
+  const parsed = parseAntigravitySwitchesStrict(data)
+  if (!parsed.value) {
+    return {
+      stored: { ...ALL_OFF_SWITCH_STATE },
+      effective: { ...ALL_OFF_SWITCH_STATE }
+    }
+  }
+  return parsed.value
 }
 
 export interface JevCategory {

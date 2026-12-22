@@ -50,11 +50,14 @@
         <input
           v-model="form.name"
           type="text"
-          required
+          :required="!isAntigravity"
           class="input"
-          :placeholder="t('admin.accounts.enterAccountName')"
+          :placeholder="isAntigravity ? t('admin.accounts.antigravity.namePlaceholder') : t('admin.accounts.enterAccountName')"
           data-tour="account-form-name"
         />
+        <p v-if="isAntigravity" class="input-hint" data-testid="antigravity-name-hint">
+          {{ t('admin.accounts.antigravity.nameHint') }}
+        </p>
       </div>
       <div>
         <label class="input-label">{{ t('admin.accounts.notes') }}</label>
@@ -109,7 +112,31 @@
             </svg>
             OpenAI
           </button>
+          <button
+            v-if="antigravityPlatformEnabled"
+            type="button"
+            data-testid="platform-antigravity"
+            @click="form.platform = 'antigravity'"
+            :class="[
+              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
+              form.platform === 'antigravity'
+                ? 'bg-white text-indigo-600 shadow-xs dark:bg-dark-600 dark:text-indigo-400'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+            ]"
+          >
+            <Icon name="sparkles" size="sm" />
+            Antigravity
+          </button>
         </div>
+      </div>
+
+      <!-- Antigravity OAuth-only notice -->
+      <div
+        v-if="isAntigravity"
+        data-testid="antigravity-oauth-only-notice"
+        class="rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-800 dark:border-indigo-700/50 dark:bg-indigo-900/20 dark:text-indigo-200"
+      >
+        {{ t('admin.accounts.antigravity.oauthOnlyNotice') }}
       </div>
 
       <!-- Account Type Selection (Anthropic) -->
@@ -960,7 +987,7 @@
       <!-- 透传哲学：OpenAI 账号不再支持账号级模型白名单/映射；上游不识别就直接拒绝。-->
 
       <!-- Temp Unschedulable Rules -->
-      <div class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
+      <div v-if="!isAntigravity" class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
         <div class="mb-3 flex items-center justify-between">
           <div>
             <label class="input-label mb-0">{{ t('admin.accounts.tempUnschedulable.title') }}</label>
@@ -1742,13 +1769,14 @@
         <ProxySelector v-model="form.proxy_id" :proxies="proxies" />
       </div>
 
-      <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div :class="isAntigravity ? 'grid grid-cols-2 gap-4' : 'grid grid-cols-2 gap-4 lg:grid-cols-4'">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
           <input v-model.number="form.concurrency" type="number" min="1" class="input"
             @input="form.concurrency = Math.max(1, form.concurrency || 1)" />
+          <p v-if="isAntigravity" class="input-hint">{{ t('admin.accounts.antigravity.concurrencyHint') }}</p>
         </div>
-        <div>
+        <div v-if="!isAntigravity">
           <label class="input-label">{{ t('admin.accounts.loadFactor') }}</label>
           <input v-model.number="form.load_factor" type="number" min="1"
             class="input" :placeholder="String(form.concurrency || 1)"
@@ -1766,13 +1794,13 @@
           />
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
-        <div>
+        <div v-if="!isAntigravity">
           <label class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
           <input v-model.number="form.rate_multiplier" type="number" min="0" step="0.001" class="input" />
           <p class="input-hint">{{ t('admin.accounts.billingRateMultiplierHint') }}</p>
         </div>
       </div>
-      <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+      <div v-if="!isAntigravity" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <label class="input-label">{{ t('admin.accounts.expiresAt') }}</label>
         <input v-model="expiresAtInput" type="datetime-local" class="input" />
         <p class="input-hint">{{ t('admin.accounts.expiresAtHint') }}</p>
@@ -1927,7 +1955,7 @@
       </div>
 
       <div
-        v-if="form.platform !== 'openai'"
+        v-if="form.platform === 'anthropic'"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
         <label class="input-label" for="create-account-blocked-model-patterns">
@@ -1943,7 +1971,7 @@
         <p class="input-hint">{{ t('admin.accounts.accountBlockedModelsHint') }}</p>
       </div>
 
-      <div>
+      <div v-if="!isAntigravity">
         <div class="flex items-center justify-between">
           <div>
             <label class="input-label mb-0">{{
@@ -1971,15 +1999,26 @@
         </div>
       </div>
 
-      <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+      <div v-if="!authStore.isSimpleMode" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <!-- Group Selection - 仅标准模式显示 -->
-        <GroupSelector
-          v-if="!authStore.isSimpleMode"
-          v-model="form.group_ids"
-          :groups="groups"
-          :platform="form.platform"
-          data-tour="account-form-groups"
-        />
+        <p
+          v-if="isAntigravity && effectiveGroupsLoadState !== 'loaded'"
+          data-testid="antigravity-groups-unavailable"
+          class="mb-2 text-xs text-amber-700 dark:text-amber-400"
+        >
+          {{ t('admin.accounts.antigravity.groupsLoadRequired') }}
+        </p>
+        <div :class="isAntigravity && effectiveGroupsLoadState !== 'loaded' && 'pointer-events-none opacity-50'">
+          <GroupSelector
+            v-model="form.group_ids"
+            :groups="createGroupOptions"
+            :platform="form.platform"
+            data-tour="account-form-groups"
+          />
+        </div>
+        <p v-if="isAntigravity" class="input-hint mt-1">
+          {{ t('admin.accounts.antigravity.selfUseGroupHint') }}
+        </p>
       </div>
 
     </form>
@@ -1994,7 +2033,7 @@
         :loading="currentOAuthLoading"
         :error="currentOAuthError"
         :show-help="form.platform === 'anthropic'"
-        :show-proxy-warning="form.platform !== 'openai' && !!form.proxy_id"
+        :show-proxy-warning="form.platform === 'anthropic' && !!form.proxy_id"
         :allow-multiple="form.platform === 'anthropic'"
         :show-cookie-option="form.platform === 'anthropic'"
         :show-refresh-token-option="form.platform === 'openai'"
@@ -2052,7 +2091,12 @@
         </button>
       </div>
       <div v-else class="flex justify-between gap-3">
-        <button type="button" class="btn btn-secondary" @click="goBackToBasicInfo">
+        <button
+          type="button"
+          class="btn btn-secondary disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="isAntigravity && currentOAuthLoading"
+          @click="goBackToBasicInfo"
+        >
           {{ t('common.back') }}
         </button>
         <button
@@ -2096,7 +2140,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch } from 'vue'
+import { ref, reactive, computed, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import {
@@ -2114,11 +2158,21 @@ import {
   type AuthInputMethod
 } from '@/composables/useAccountOAuth'
 import { useOpenAIOAuth } from '@/composables/useOpenAIOAuth'
+import {
+  useAntigravityOAuth,
+  type AntigravityCallbackParseResult
+} from '@/composables/useAntigravityOAuth'
+import { localizeAntigravityWarnings } from '@/api/admin/antigravity'
+import {
+  antigravityPlatformEnabled,
+  isAntigravitySelfUseGroup
+} from '@/utils/platforms'
 import type {
   CarpoolAPIKeyRef,
   Proxy,
   AdminGroup,
   AccountPlatform,
+  AccountWritablePlatform,
   AccountType,
   CreateAccountRequest
 } from '@/types'
@@ -2160,6 +2214,7 @@ import type { HostedOwnerAssignRequest } from '@/utils/hostedOwnerPrompt'
 interface OAuthFlowExposed {
   authCode: string
   oauthState: string
+  antigravityCallback?: AntigravityCallbackParseResult
   sessionKey: string
   refreshToken: string
   sessionToken: string
@@ -2174,6 +2229,7 @@ const authStore = useAuthStore()
 
 const oauthStepTitle = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.oauth.openai.title')
+  if (form.platform === 'antigravity') return t('admin.accounts.oauth.antigravity.title')
   return t('admin.accounts.oauth.title')
 })
 
@@ -2194,9 +2250,13 @@ interface Props {
   groups: AdminGroup[]
   /** false while the group list is loading or failed to load (an empty selection's default group is then unknown). */
   groupsLoaded?: boolean
+  groupsLoadState?: 'loading' | 'loaded' | 'failed'
 }
 
 const props = withDefaults(defineProps<Props>(), { groupsLoaded: true })
+const effectiveGroupsLoadState = computed<'loading' | 'loaded' | 'failed'>(
+  () => props.groupsLoadState ?? (props.groupsLoaded ? 'loaded' : 'failed')
+)
 const emit = defineEmits<{
   close: []
   created: []
@@ -2222,7 +2282,8 @@ interface HostedOwnerSession {
   defaultGroupIds: number[]
   created: Array<{ id: number; name: string }>
 }
-interface CreateBinding {
+interface StandardCreateBinding {
+  kind: 'standard'
   seq: number
   platform: AccountPlatform
   /** The account type at confirmation (oauth / setup-token / apikey / bedrock). */
@@ -2230,14 +2291,28 @@ interface CreateBinding {
   groupIds: number[]
   owner: HostedOwnerSession | null
 }
+interface AntigravityCreateBinding {
+  kind: 'antigravity'
+  seq: number
+  platform: 'antigravity'
+  type: 'oauth'
+  name: string
+  notes: string
+  proxyId: number | null
+  concurrency: number
+  priority: number
+  groupIds: number[]
+}
+type CreateBinding = StandardCreateBinding | AntigravityCreateBinding
 /** The binding confirmed in step 1, read only when a step-2 action starts. */
 let step2Binding: CreateBinding | null = null
 let bindingSeq = 0
+let modalGen = 0
 
 // With no group the server binds `<platform>-default`; null = unknown (the group list is
 // not loaded, so whether such a group exists, and whose it is, cannot be told).
 const defaultCreateGroupIds = (platform: string): number[] | null =>
-  props.groupsLoaded
+  effectiveGroupsLoadState.value === 'loaded'
     ? props.groups.filter(g => g.platform === platform && g.name === `${platform}-default`).map(g => g.id)
     : null
 
@@ -2257,10 +2332,20 @@ const bindingUsable = (binding: CreateBinding): boolean => {
   return true
 }
 
+const requireStandardBinding = (): StandardCreateBinding | null => {
+  const binding = step2Binding
+  if (!binding || binding.kind !== 'standard') {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return null
+  }
+  return binding
+}
+
 /** Judges the form's groups once; null = the admin went back (or the groups changed meanwhile). */
-const confirmCreateBinding = async (): Promise<CreateBinding | null> => {
+const confirmCreateBinding = async (): Promise<StandardCreateBinding | null> => {
+  if (form.platform !== 'anthropic' && form.platform !== 'openai') return null
   const seq = ++bindingSeq
-  const platform = form.platform
+  const platform: AccountPlatform = form.platform
   const type = form.type
   // 只保留属于当前平台的分组（切换平台前选的分组不能带到另一个平台）
   const platformGroupIds = new Set(props.groups.filter(g => g.platform === platform).map(g => g.id))
@@ -2275,7 +2360,8 @@ const confirmCreateBinding = async (): Promise<CreateBinding | null> => {
     bindingsUnknown: defaults === null
   })
   if (!proceed) return null
-  const binding: CreateBinding = {
+  const binding: StandardCreateBinding = {
+    kind: 'standard',
     seq,
     platform,
     type,
@@ -2310,26 +2396,35 @@ const notifyCreated = (owner: HostedOwnerSession | null) => {
 // OAuth composables
 const oauth = useAccountOAuth() // For Anthropic OAuth
 const openaiOAuth = useOpenAIOAuth() // For OpenAI OAuth
+const antigravityOAuth = useAntigravityOAuth() // For Antigravity OAuth
 
 // Computed: current OAuth state for template binding
 const currentAuthUrl = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.authUrl.value
-  return oauth.authUrl.value
+  if (form.platform === 'antigravity') return antigravityOAuth.authUrl.value
+  if (form.platform === 'anthropic') return oauth.authUrl.value
+  return ''
 })
 
 const currentSessionId = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.sessionId.value
-  return oauth.sessionId.value
+  if (form.platform === 'antigravity') return antigravityOAuth.sessionId.value
+  if (form.platform === 'anthropic') return oauth.sessionId.value
+  return ''
 })
 
 const currentOAuthLoading = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.loading.value
-  return oauth.loading.value
+  if (form.platform === 'antigravity') return antigravityOAuth.loading.value
+  if (form.platform === 'anthropic') return oauth.loading.value
+  return false
 })
 
 const currentOAuthError = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.error.value
-  return oauth.error.value
+  if (form.platform === 'antigravity') return antigravityOAuth.error.value
+  if (form.platform === 'anthropic') return oauth.error.value
+  return ''
 })
 
 // Refs
@@ -2536,7 +2631,7 @@ const tempUnschedPresets = computed(() => [
 const form = reactive({
   name: '',
   notes: '',
-  platform: 'anthropic' as AccountPlatform,
+  platform: 'anthropic' as AccountWritablePlatform,
   type: 'oauth' as AccountType, // Will be 'oauth', 'setup-token', or 'apikey'
   credentials: {} as Record<string, unknown>,
   proxy_id: null as number | null,
@@ -2548,8 +2643,14 @@ const form = reactive({
   expires_at: null as number | null
 })
 
+const isAntigravity = computed(() => form.platform === 'antigravity')
+const createGroupOptions = computed(() =>
+  isAntigravity.value ? props.groups.filter(isAntigravitySelfUseGroup) : props.groups
+)
+
 // Helper to check if current type needs OAuth flow
 const isOAuthFlow = computed(() => {
+  if (form.platform === 'antigravity') return true
   // Bedrock 类型不需要 OAuth 流程
   if (form.platform === 'anthropic' && accountCategory.value === 'bedrock') {
     return false
@@ -2558,6 +2659,7 @@ const isOAuthFlow = computed(() => {
 })
 
 const isManualInputMethod = computed(() => {
+  if (form.platform === 'antigravity') return true
   return oauthFlowRef.value?.inputMethod === 'manual'
 })
 
@@ -2569,11 +2671,22 @@ const expiresAtInput = computed({
 })
 
 const canExchangeCode = computed(() => {
+  if (form.platform === 'antigravity') {
+    return (
+      antigravityPlatformEnabled.value &&
+      Boolean(antigravityOAuth.sessionId.value) &&
+      !antigravityOAuth.loading.value &&
+      oauthFlowRef.value?.antigravityCallback?.kind === 'callback_url'
+    )
+  }
   const authCode = oauthFlowRef.value?.authCode || ''
   if (form.platform === 'openai') {
     return authCode.trim() && openaiOAuth.sessionId.value && !openaiOAuth.loading.value
   }
-  return authCode.trim() && oauth.sessionId.value && !oauth.loading.value
+  if (form.platform === 'anthropic') {
+    return authCode.trim() && oauth.sessionId.value && !oauth.loading.value
+  }
+  return false
 })
 
 // Watchers
@@ -2581,6 +2694,7 @@ watch(
   () => props.show,
   (newVal) => {
     if (newVal) {
+      modalGen += 1
       // Modal opened - fill related models
       allowedModels.value = [...getModelsByPlatform(form.platform)]
     } else {
@@ -2589,12 +2703,40 @@ watch(
   }
 )
 
+watch(antigravityPlatformEnabled, (enabled) => {
+  if (!enabled && form.platform === 'antigravity') {
+    antigravityOAuth.resetState()
+    oauthFlowRef.value?.reset()
+    step2Binding = null
+    bindingSeq += 1
+    modalGen += 1
+    if (props.show) {
+      step.value = 1
+      form.platform = 'anthropic'
+    }
+  }
+})
+
+onUnmounted(() => {
+  modalGen += 1
+  step2Binding = null
+  bindingSeq += 1
+  oauth.resetState()
+  openaiOAuth.resetState()
+  antigravityOAuth.resetState()
+  oauthFlowRef.value?.reset()
+})
+
 // Sync form.type based on accountCategory and addMethod
 watch(
-  [accountCategory, addMethod],
-  ([category, method]) => {
+  [accountCategory, addMethod, () => form.platform],
+  ([category, method, platform]) => {
+    if (platform === 'antigravity') {
+      form.type = 'oauth'
+      return
+    }
     // Bedrock 类型
-    if (form.platform === 'anthropic' && category === 'bedrock') {
+    if (platform === 'anthropic' && category === 'bedrock') {
       form.type = 'bedrock' as AccountType
       return
     }
@@ -2613,6 +2755,12 @@ watch(
   (newPlatform) => {
     // 分组按平台区分：切换平台时清空已选分组
     form.group_ids = []
+    if (newPlatform === 'antigravity') {
+      accountCategory.value = 'oauth-based'
+      addMethod.value = 'oauth'
+      form.type = 'oauth'
+      form.concurrency = 5
+    }
     // Reset base URL based on platform
     apiKeyBaseUrl.value =
       newPlatform === 'openai'
@@ -2647,6 +2795,8 @@ watch(
     // Reset OAuth states
     oauth.resetState()
     openaiOAuth.resetState()
+    antigravityOAuth.resetState()
+    oauthFlowRef.value?.reset()
   }
 )
 
@@ -2827,7 +2977,7 @@ const splitTempUnschedKeywords = (value: string) => {
     .filter((item) => item.length > 0)
 }
 
-const submitCreateAccount = async (payload: CreateAccountRequest, binding: CreateBinding) => {
+const submitCreateAccount = async (payload: CreateAccountRequest, binding: StandardCreateBinding) => {
   const owner = binding.owner
   submitting.value = true
   try {
@@ -2847,6 +2997,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest, binding: Creat
 
 // Methods
 const resetForm = () => {
+  modalGen += 1
   step.value = 1
   // Saves already under way keep their own snapshot; pending step-1 checks are dropped.
   step2Binding = null
@@ -2938,6 +3089,7 @@ const resetForm = () => {
   tempUnschedRules.value = []
   oauth.resetState()
   openaiOAuth.resetState()
+  antigravityOAuth.resetState()
   oauthFlowRef.value?.reset()
 }
 
@@ -3014,7 +3166,7 @@ const buildAccountBlockedModelsExtra = (base?: Record<string, unknown>): Record<
 }
 
 // stillValid: step-1 saves only — the snapshot must still match the form when the save starts.
-const doCreateAccount = async (payload: CreateAccountRequest, binding: CreateBinding, stillValid?: () => boolean) => {
+const doCreateAccount = async (payload: CreateAccountRequest, binding: StandardCreateBinding, stillValid?: () => boolean) => {
   if (stillValid && !stillValid()) return
   await submitCreateAccount(payload, binding)
 }
@@ -3034,6 +3186,33 @@ const normalizePoolModeRetryCount = (value: number) => {
 }
 
 const handleSubmit = async () => {
+  // Antigravity is strictly OAuth-only and skips hosted-owner prompt / <platform>-default.
+  if (form.platform === 'antigravity') {
+    if (!antigravityPlatformEnabled.value) return
+    if (form.group_ids.length > 0 && effectiveGroupsLoadState.value !== 'loaded') {
+      appStore.showError(t('admin.accounts.antigravity.groupsLoadRequired'))
+      return
+    }
+    const allowedIds = new Set(createGroupOptions.value.map(g => g.id))
+    const sanitizedGroupIds = form.group_ids.filter(id => allowedIds.has(id))
+    form.group_ids = sanitizedGroupIds
+    const seq = ++bindingSeq
+    step2Binding = {
+      kind: 'antigravity',
+      seq,
+      platform: 'antigravity',
+      type: 'oauth',
+      name: form.name.trim(),
+      notes: form.notes,
+      proxyId: form.proxy_id,
+      concurrency: Number.isFinite(form.concurrency) && form.concurrency > 0 ? Math.trunc(form.concurrency) : 5,
+      priority: Number.isFinite(form.priority) ? Math.trunc(form.priority) : 1,
+      groupIds: [...sanitizedGroupIds]
+    }
+    step.value = 2
+    return
+  }
+
   // For OAuth-based type, handle OAuth flow (goes to step 2)
   if (isOAuthFlow.value) {
     if (!form.name.trim()) {
@@ -3167,6 +3346,7 @@ const handleSubmit = async () => {
   if (!binding) return
   await doCreateAccount({
     ...form,
+    platform: binding.platform,
     group_ids: binding.groupIds,
     extra,
     auto_pause_on_expired: autoPauseOnExpired.value
@@ -3174,19 +3354,25 @@ const handleSubmit = async () => {
 }
 
 const goBackToBasicInfo = () => {
+  if (isAntigravity.value && currentOAuthLoading.value) return
+  modalGen += 1
   step.value = 1
   // The groups may change: judged again on the next submit (running batches keep theirs).
   step2Binding = null
+  bindingSeq += 1
   oauth.resetState()
   openaiOAuth.resetState()
+  antigravityOAuth.resetState()
   oauthFlowRef.value?.reset()
 }
 
 const handleGenerateUrl = async () => {
   if (form.platform === 'openai') {
     await openaiOAuth.generateAuthUrl(form.proxy_id)
-  } else {
+  } else if (form.platform === 'anthropic') {
     await oauth.generateAuthUrl(addMethod.value, form.proxy_id)
+  } else if (form.platform === 'antigravity' && antigravityPlatformEnabled.value) {
+    await antigravityOAuth.generateAuthUrl(form.proxy_id)
   }
 }
 
@@ -3205,7 +3391,7 @@ const createAccountAndFinish = async (
   type: AccountType,
   credentials: Record<string, unknown>,
   extra: Record<string, unknown> | undefined,
-  binding: CreateBinding,
+  binding: StandardCreateBinding,
   stillValid?: () => boolean
 ) => {
   if (!applyTempUnschedConfig(credentials)) {
@@ -3262,11 +3448,8 @@ const createAccountAndFinish = async (
 // OpenAI OAuth 授权码兑换
 const handleOpenAIExchange = async (authCode: string) => {
   // The binding confirmed in step 1, taken when the admin starts this action.
-  const binding = step2Binding
-  if (!binding) {
-    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
-    return
-  }
+  const binding = requireStandardBinding()
+  if (!binding) return
   const owner = binding.owner
   const oauthClient = openaiOAuth
   if (!authCode.trim() || !oauthClient.sessionId.value) return
@@ -3338,11 +3521,8 @@ const handleOpenAIExchange = async (authCode: string) => {
 // OpenAI 手动 RT 批量验证和创建
 const handleOpenAIValidateRT = async (refreshTokenInput: string) => {
   // The binding confirmed in step 1, taken when the admin starts this action.
-  const binding = step2Binding
-  if (!binding) {
-    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
-    return
-  }
+  const binding = requireStandardBinding()
+  if (!binding) return
   const owner = binding.owner
   const oauthClient = openaiOAuth
   if (!refreshTokenInput.trim()) return
@@ -3621,11 +3801,8 @@ const buildAnthropicOAuthExtra = (baseExtra: Record<string, unknown>) => {
 // Anthropic OAuth 授权码兑换
 const handleAnthropicExchange = async (authCode: string) => {
   // The binding confirmed in step 1, taken when the admin starts this action.
-  const binding = step2Binding
-  if (!binding) {
-    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
-    return
-  }
+  const binding = requireStandardBinding()
+  if (!binding) return
   if (!authCode.trim() || !oauth.sessionId.value) return
 
   oauth.loading.value = true
@@ -3675,6 +3852,56 @@ const handleAnthropicExchange = async (authCode: string) => {
   }
 }
 
+// Antigravity OAuth 回调兑换创建
+const handleAntigravityExchange = async () => {
+  if (!antigravityPlatformEnabled.value) return
+  const binding = step2Binding
+  if (!binding || binding.kind !== 'antigravity') {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return
+  }
+  const sessionId = antigravityOAuth.sessionId.value
+  const parsed = oauthFlowRef.value?.antigravityCallback
+  if (!sessionId || parsed?.kind !== 'callback_url') return
+
+  const capturedGen = modalGen
+  const capturedBindingSeq = binding.seq
+  const result = await antigravityOAuth.createAccount({
+    session_id: sessionId,
+    code: parsed.code,
+    state: parsed.state,
+    proxy_id: binding.proxyId,
+    name: binding.name || undefined,
+    notes: binding.notes || undefined,
+    concurrency: binding.concurrency,
+    priority: binding.priority,
+    group_ids: binding.groupIds.length > 0 ? binding.groupIds : undefined
+  })
+  if (!result) return
+
+  const isStillOpen = () =>
+    capturedGen === modalGen && capturedBindingSeq === bindingSeq && props.show
+  if (result.status === 'ok') {
+    appStore.showSuccess(t('admin.accounts.accountCreated'))
+    const warnings = localizeAntigravityWarnings(result.data.warnings)
+    if (warnings.length > 0) {
+      appStore.showWarning(warnings.join(' '))
+    }
+    emit('created')
+    if (isStillOpen()) {
+      handleClose()
+    }
+    return
+  }
+
+  if (!result.definiteRejection) {
+    emit('created')
+  }
+  if (isStillOpen()) {
+    appStore.showError(result.message)
+  }
+}
+
 // 主入口：根据平台路由到对应处理函数
 const handleExchangeCode = async () => {
   const authCode = oauthFlowRef.value?.authCode || ''
@@ -3682,18 +3909,18 @@ const handleExchangeCode = async () => {
   switch (form.platform) {
     case 'openai':
       return handleOpenAIExchange(authCode)
-    default:
+    case 'anthropic':
       return handleAnthropicExchange(authCode)
+    case 'antigravity':
+      return handleAntigravityExchange()
   }
 }
 
 const handleCookieAuth = async (sessionKey: string) => {
+  if (form.platform !== 'anthropic') return
   // The binding confirmed in step 1, taken when the admin starts this action.
-  const binding = step2Binding
-  if (!binding) {
-    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
-    return
-  }
+  const binding = requireStandardBinding()
+  if (!binding) return
   const owner = binding.owner
   oauth.loading.value = true
   oauth.error.value = ''
@@ -3796,12 +4023,10 @@ const handleCookieAuth = async (sessionKey: string) => {
 }
 
 const handleImportClaudeSetupToken = async (raw: string) => {
+  if (form.platform !== 'anthropic') return
   // The binding confirmed in step 1, taken when the admin starts this action.
-  const binding = step2Binding
-  if (!binding) {
-    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
-    return
-  }
+  const binding = requireStandardBinding()
+  if (!binding) return
   oauth.loading.value = true
   oauth.error.value = ''
 
@@ -3822,12 +4047,10 @@ const handleImportClaudeSetupToken = async (raw: string) => {
 }
 
 const handleImportClaudeCredentialsJson = async (raw: string) => {
+  if (form.platform !== 'anthropic') return
   // The binding confirmed in step 1, taken when the admin starts this action.
-  const binding = step2Binding
-  if (!binding) {
-    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
-    return
-  }
+  const binding = requireStandardBinding()
+  if (!binding) return
   oauth.loading.value = true
   oauth.error.value = ''
 

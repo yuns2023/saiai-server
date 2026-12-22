@@ -14,7 +14,11 @@
           <div
             :class="[
               'flex h-10 w-10 items-center justify-center rounded-lg bg-linear-to-br',
-              isOpenAI ? 'from-green-500 to-green-600' : 'from-orange-500 to-orange-600'
+              isOpenAI
+                ? 'from-green-500 to-green-600'
+                : isAntigravity
+                  ? 'from-indigo-500 to-indigo-600'
+                  : 'from-orange-500 to-orange-600'
             ]"
           >
             <Icon name="sparkles" size="md" class="text-white" />
@@ -27,7 +31,9 @@
               {{
                 isOpenAI
                   ? t('admin.accounts.openaiAccount')
-                  : t('admin.accounts.claudeCodeAccount')
+                  : isAntigravity
+                    ? t('admin.accounts.antigravity.accountLabel')
+                    : t('admin.accounts.claudeCodeAccount')
               }}
             </span>
           </div>
@@ -64,8 +70,9 @@
       </fieldset>
 
       <OAuthAuthorizationFlow
+        v-if="oauthFlowPlatform"
         ref="oauthFlowRef"
-        :add-method="addMethod"
+        :add-method="isAnthropic ? addMethod : 'oauth'"
         :auth-url="currentAuthUrl"
         :session-id="currentSessionId"
         :loading="currentLoading"
@@ -75,7 +82,7 @@
         :show-cookie-option="isAnthropic"
         :allow-multiple="false"
         :method-label="t('admin.accounts.inputMethod')"
-        :platform="isOpenAI ? 'openai' : 'anthropic'"
+        :platform="oauthFlowPlatform"
         :show-setup-token-option="isAnthropic && addMethod === 'setup-token'"
         @generate-url="handleGenerateUrl"
         @cookie-auth="handleCookieAuth"
@@ -128,19 +135,25 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
+import { localizeAntigravityWarnings } from '@/api/admin/antigravity'
 import {
   useAccountOAuth,
   type AddMethod,
   type AuthInputMethod
 } from '@/composables/useAccountOAuth'
 import { useOpenAIOAuth } from '@/composables/useOpenAIOAuth'
+import {
+  useAntigravityOAuth,
+  type AntigravityCallbackParseResult
+} from '@/composables/useAntigravityOAuth'
 import { buildClaudeSetupTokenCredentials } from '@/utils/claudeSetupToken'
-import type { Account } from '@/types'
-import { isSupportedPlatform } from '@/utils/platforms'
+import { invalidateAccountUsage } from '@/utils/accountUsageCache'
+import type { Account, AccountWritablePlatform } from '@/types'
+import { antigravityPlatformEnabled, isAntigravityAccountManageable } from '@/utils/platforms'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import OAuthAuthorizationFlow from '@/components/account/OAuthAuthorizationFlow.vue'
@@ -150,6 +163,7 @@ import OAuthAuthorizationFlow from '@/components/account/OAuthAuthorizationFlow.
 interface OAuthFlowExposed {
   authCode: string
   oauthState: string
+  antigravityCallback?: AntigravityCallbackParseResult
   sessionKey: string
   setupToken?: string
   inputMethod: AuthInputMethod
@@ -165,6 +179,7 @@ const props = defineProps<Props>()
 const emit = defineEmits<{
   close: []
   reauthorized: [account: Account]
+  'reauthorized-reload': [accountId: number]
 }>()
 
 const appStore = useAppStore()
@@ -173,96 +188,187 @@ const { t } = useI18n()
 // OAuth composables
 const claudeOAuth = useAccountOAuth()
 const openaiOAuth = useOpenAIOAuth()
+const antigravityOAuth = useAntigravityOAuth()
 
 // Refs
 const oauthFlowRef = ref<OAuthFlowExposed | null>(null)
 
 // State
 const addMethod = ref<AddMethod>('oauth')
+let modalGen = 0
 
-// Computed - check platform
+// Computed - positive platform dispatch
 const isOpenAI = computed(() => props.account?.platform === 'openai')
 const isAnthropic = computed(() => props.account?.platform === 'anthropic')
+const isAntigravity = computed(() => props.account?.platform === 'antigravity')
+const isAntigravityEligible = computed(() => isAntigravityAccountManageable(props.account))
+const oauthFlowPlatform = computed<AccountWritablePlatform | null>(() => {
+  if (isOpenAI.value) return 'openai'
+  if (isAnthropic.value) return 'anthropic'
+  if (isAntigravityEligible.value) return 'antigravity'
+  return null
+})
 
 // Computed - current OAuth state based on platform
 const currentAuthUrl = computed(() => {
   if (isOpenAI.value) return openaiOAuth.authUrl.value
-  return claudeOAuth.authUrl.value
+  if (isAnthropic.value) return claudeOAuth.authUrl.value
+  if (isAntigravity.value) return antigravityOAuth.authUrl.value
+  return ''
 })
 const currentSessionId = computed(() => {
   if (isOpenAI.value) return openaiOAuth.sessionId.value
-  return claudeOAuth.sessionId.value
+  if (isAnthropic.value) return claudeOAuth.sessionId.value
+  if (isAntigravity.value) return antigravityOAuth.sessionId.value
+  return ''
 })
 const currentLoading = computed(() => {
   if (isOpenAI.value) return openaiOAuth.loading.value
-  return claudeOAuth.loading.value
+  if (isAnthropic.value) return claudeOAuth.loading.value
+  if (isAntigravity.value) return antigravityOAuth.loading.value
+  return false
 })
 const currentError = computed(() => {
   if (isOpenAI.value) return openaiOAuth.error.value
-  return claudeOAuth.error.value
+  if (isAnthropic.value) return claudeOAuth.error.value
+  if (isAntigravity.value) return antigravityOAuth.error.value
+  return ''
 })
 
 // Computed
 const isManualInputMethod = computed(() => {
-  // OpenAI always uses manual input (no cookie auth option)
-  return isOpenAI.value || oauthFlowRef.value?.inputMethod === 'manual'
+  if (isOpenAI.value || isAntigravity.value) return true
+  if (isAnthropic.value) return oauthFlowRef.value?.inputMethod === 'manual'
+  return false
 })
 
 const canExchangeCode = computed(() => {
-  const authCode = oauthFlowRef.value?.authCode || ''
   const sessionId = currentSessionId.value
   const loading = currentLoading.value
-  return authCode.trim() && sessionId && !loading
+  if (!sessionId || loading) return false
+  if (isAntigravity.value) {
+    if (!isAntigravityEligible.value) return false
+    return oauthFlowRef.value?.antigravityCallback?.kind === 'callback_url'
+  }
+  const authCode = oauthFlowRef.value?.authCode || ''
+  return Boolean(authCode.trim()) && (isOpenAI.value || isAnthropic.value)
 })
+
+// Methods
+const resetState = () => {
+  modalGen += 1
+  addMethod.value = 'oauth'
+  claudeOAuth.resetState()
+  openaiOAuth.resetState()
+  antigravityOAuth.resetState()
+  oauthFlowRef.value?.reset()
+}
 
 // Watchers
 watch(
-  () => props.show,
-  (newVal) => {
+  [() => props.show, () => props.account?.id],
+  ([newVal]) => {
+    resetState()
     if (newVal && props.account) {
-      // Initialize addMethod based on current account type (Claude only)
       if (
         isAnthropic.value &&
         (props.account.type === 'oauth' || props.account.type === 'setup-token')
       ) {
         addMethod.value = props.account.type as AddMethod
       }
-    } else {
-      resetState()
     }
   }
 )
 
-// Methods
-const resetState = () => {
-  addMethod.value = 'oauth'
-  claudeOAuth.resetState()
-  openaiOAuth.resetState()
-  oauthFlowRef.value?.reset()
-}
+watch(antigravityPlatformEnabled, (enabled) => {
+  if (!enabled && props.show && isAntigravity.value) {
+    resetState()
+    emit('close')
+  }
+})
+
+onUnmounted(() => {
+  resetState()
+})
 
 const handleClose = () => {
   emit('close')
 }
 
 const handleGenerateUrl = async () => {
-  // Retired platforms (historic rows) are never re-authorized, and never through the Claude flow.
-  if (!props.account || !isSupportedPlatform(props.account.platform)) return
-
+  if (!props.account) return
   if (isOpenAI.value) {
     await openaiOAuth.generateAuthUrl(props.account.proxy_id)
-  } else {
+  } else if (isAnthropic.value) {
     await claudeOAuth.generateAuthUrl(addMethod.value, props.account.proxy_id)
+  } else if (isAntigravityEligible.value) {
+    await antigravityOAuth.generateAuthUrl(props.account.proxy_id)
   }
 }
 
 const handleExchangeCode = async () => {
-  if (!props.account || !isSupportedPlatform(props.account.platform)) return
+  if (!props.account) return
+
+  if (isAntigravity.value) {
+    if (!isAntigravityEligible.value) return
+    const parsed = oauthFlowRef.value?.antigravityCallback
+    const sessionId = antigravityOAuth.sessionId.value
+    if (!sessionId || parsed?.kind !== 'callback_url') return
+
+    const capturedGen = modalGen
+    const accountId = props.account.id
+    const proxyId = props.account.proxy_id
+    const result = await antigravityOAuth.reauthAccount(accountId, {
+      session_id: sessionId,
+      code: parsed.code,
+      state: parsed.state,
+      proxy_id: proxyId
+    })
+    if (!result) return
+
+    const isStillActive = () =>
+      capturedGen === modalGen && props.show && props.account?.id === accountId
+
+    if (result.status === 'ok') {
+      invalidateAccountUsage(accountId)
+      appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
+      const warnings = localizeAntigravityWarnings(result.data.warnings)
+      if (warnings.length > 0) {
+        appStore.showWarning(warnings.join(' '))
+      }
+      // Delegate guarded getById reconciliation to parent (owns patchGen/listGen).
+      emit('reauthorized-reload', accountId)
+      if (isStillActive()) {
+        handleClose()
+      }
+      return
+    }
+
+    if (!result.definiteRejection) {
+      invalidateAccountUsage(accountId)
+      emit('reauthorized-reload', accountId)
+    }
+    if (isStillActive()) {
+      appStore.showError(result.message)
+    }
+    return
+  }
 
   const authCode = oauthFlowRef.value?.authCode || ''
   if (!authCode.trim()) return
 
-  if (isOpenAI.value) {
+  const capturedGen = modalGen
+  const targetAccountId = props.account.id
+  const targetPlatform = props.account.platform
+  const targetProxyId = props.account.proxy_id
+  const targetMethod = addMethod.value
+  const isSameTarget = () =>
+    capturedGen === modalGen &&
+    props.show &&
+    props.account?.id === targetAccountId &&
+    props.account?.platform === targetPlatform
+
+  if (targetPlatform === 'openai') {
     // OpenAI OAuth flow
     const oauthClient = openaiOAuth
     const sessionId = oauthClient.sessionId.value
@@ -278,17 +384,17 @@ const handleExchangeCode = async () => {
       authCode.trim(),
       sessionId,
       stateToUse,
-      props.account.proxy_id
+      targetProxyId
     )
-    if (!tokenInfo) return
+    if (!tokenInfo || !isSameTarget()) return
 
     // Build credentials and extra info
     const credentials = oauthClient.buildCredentials(tokenInfo)
     const extra = oauthClient.buildExtraInfo(tokenInfo)
 
     try {
-      // Update account with new credentials
-      await adminAPI.accounts.update(props.account.id, {
+      // Update account with new credentials using captured targetAccountId
+      await adminAPI.accounts.update(targetAccountId, {
         type: 'oauth', // OpenAI OAuth is always 'oauth' type
         credentials,
         extra,
@@ -296,16 +402,20 @@ const handleExchangeCode = async () => {
       })
 
       // Clear error status after successful re-authorization
-      const updatedAccount = await adminAPI.accounts.clearError(props.account.id)
+      const updatedAccount = await adminAPI.accounts.clearError(targetAccountId)
 
       appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
       emit('reauthorized', updatedAccount)
-      handleClose()
+      if (isSameTarget()) {
+        handleClose()
+      }
     } catch (error: any) {
-      oauthClient.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
-      appStore.showError(oauthClient.error.value)
+      if (isSameTarget()) {
+        oauthClient.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
+        appStore.showError(oauthClient.error.value)
+      }
     }
-  } else {
+  } else if (targetPlatform === 'anthropic') {
     // Claude OAuth flow
     const sessionId = claudeOAuth.sessionId.value
     if (!sessionId) return
@@ -314,9 +424,9 @@ const handleExchangeCode = async () => {
     claudeOAuth.error.value = ''
 
     try {
-      const proxyConfig = props.account.proxy_id ? { proxy_id: props.account.proxy_id } : {}
+      const proxyConfig = targetProxyId ? { proxy_id: targetProxyId } : {}
       const endpoint =
-        addMethod.value === 'oauth'
+        targetMethod === 'oauth'
           ? '/admin/accounts/exchange-code'
           : '/admin/accounts/exchange-setup-token-code'
 
@@ -325,28 +435,35 @@ const handleExchangeCode = async () => {
         code: authCode.trim(),
         ...proxyConfig
       })
+      if (!isSameTarget()) return
 
       const extra = claudeOAuth.buildExtraInfo(tokenInfo)
 
-      // Update account with new credentials and type
-      await adminAPI.accounts.update(props.account.id, {
-        type: addMethod.value, // Update type based on selected method
+      // Update account with new credentials and type using captured targetAccountId
+      await adminAPI.accounts.update(targetAccountId, {
+        type: targetMethod, // Update type based on selected method
         credentials: tokenInfo,
         extra,
         reauthorize: true
       })
 
       // Clear error status after successful re-authorization
-      const updatedAccount = await adminAPI.accounts.clearError(props.account.id)
+      const updatedAccount = await adminAPI.accounts.clearError(targetAccountId)
 
       appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
       emit('reauthorized', updatedAccount)
-      handleClose()
+      if (isSameTarget()) {
+        handleClose()
+      }
     } catch (error: any) {
-      claudeOAuth.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
-      appStore.showError(claudeOAuth.error.value)
+      if (isSameTarget()) {
+        claudeOAuth.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
+        appStore.showError(claudeOAuth.error.value)
+      }
     } finally {
-      claudeOAuth.loading.value = false
+      if (capturedGen === modalGen) {
+        claudeOAuth.loading.value = false
+      }
     }
   }
 }
@@ -354,44 +471,70 @@ const handleExchangeCode = async () => {
 const handleImportClaudeSetupToken = async (raw: string) => {
   if (!props.account || !isAnthropic.value) return
 
+  const capturedGen = modalGen
+  const targetAccountId = props.account.id
+  const targetPlatform = props.account.platform
+  const isSameTarget = () =>
+    capturedGen === modalGen &&
+    props.show &&
+    props.account?.id === targetAccountId &&
+    props.account?.platform === targetPlatform
+
   claudeOAuth.loading.value = true
   claudeOAuth.error.value = ''
 
   try {
     const credentials = buildClaudeSetupTokenCredentials(raw)
 
-    await adminAPI.accounts.update(props.account.id, {
+    await adminAPI.accounts.update(targetAccountId, {
       type: 'setup-token',
       credentials,
       reauthorize: true
     })
 
-    const updatedAccount = await adminAPI.accounts.clearError(props.account.id)
+    const updatedAccount = await adminAPI.accounts.clearError(targetAccountId)
 
     appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
     emit('reauthorized', updatedAccount)
-    handleClose()
+    if (isSameTarget()) {
+      handleClose()
+    }
   } catch (error: any) {
-    claudeOAuth.error.value =
-      error?.message === 'Setup Token is required'
-        ? t('admin.accounts.oauth.setupTokenDirectRequired')
-        : error?.message || error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
-    appStore.showError(claudeOAuth.error.value)
+    if (isSameTarget()) {
+      claudeOAuth.error.value =
+        error?.message === 'Setup Token is required'
+          ? t('admin.accounts.oauth.setupTokenDirectRequired')
+          : error?.message || error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
+      appStore.showError(claudeOAuth.error.value)
+    }
   } finally {
-    claudeOAuth.loading.value = false
+    if (capturedGen === modalGen) {
+      claudeOAuth.loading.value = false
+    }
   }
 }
 
 const handleCookieAuth = async (sessionKey: string) => {
-  if (!props.account || isOpenAI.value) return
+  if (!props.account || !isAnthropic.value) return
+
+  const capturedGen = modalGen
+  const targetAccountId = props.account.id
+  const targetPlatform = props.account.platform
+  const targetProxyId = props.account.proxy_id
+  const targetMethod = addMethod.value
+  const isSameTarget = () =>
+    capturedGen === modalGen &&
+    props.show &&
+    props.account?.id === targetAccountId &&
+    props.account?.platform === targetPlatform
 
   claudeOAuth.loading.value = true
   claudeOAuth.error.value = ''
 
   try {
-    const proxyConfig = props.account.proxy_id ? { proxy_id: props.account.proxy_id } : {}
+    const proxyConfig = targetProxyId ? { proxy_id: targetProxyId } : {}
     const endpoint =
-      addMethod.value === 'oauth'
+      targetMethod === 'oauth'
         ? '/admin/accounts/cookie-auth'
         : '/admin/accounts/setup-token-cookie-auth'
 
@@ -400,28 +543,35 @@ const handleCookieAuth = async (sessionKey: string) => {
       code: sessionKey.trim(),
       ...proxyConfig
     })
+    if (!isSameTarget()) return
 
     const extra = claudeOAuth.buildExtraInfo(tokenInfo)
 
-    // Update account with new credentials and type
-    await adminAPI.accounts.update(props.account.id, {
-      type: addMethod.value, // Update type based on selected method
+    // Update account with new credentials and type using captured targetAccountId
+    await adminAPI.accounts.update(targetAccountId, {
+      type: targetMethod, // Update type based on selected method
       credentials: tokenInfo,
       extra,
       reauthorize: true
     })
 
     // Clear error status after successful re-authorization
-    const updatedAccount = await adminAPI.accounts.clearError(props.account.id)
+    const updatedAccount = await adminAPI.accounts.clearError(targetAccountId)
 
     appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
     emit('reauthorized', updatedAccount)
-    handleClose()
+    if (isSameTarget()) {
+      handleClose()
+    }
   } catch (error: any) {
-    claudeOAuth.error.value =
-      error.response?.data?.detail || t('admin.accounts.oauth.cookieAuthFailed')
+    if (isSameTarget()) {
+      claudeOAuth.error.value =
+        error.response?.data?.detail || t('admin.accounts.oauth.cookieAuthFailed')
+    }
   } finally {
-    claudeOAuth.loading.value = false
+    if (capturedGen === modalGen) {
+      claudeOAuth.loading.value = false
+    }
   }
 }
 </script>

@@ -745,6 +745,8 @@ export interface UpdateGroupRequest {
 
 /** Write type for account platforms; read data uses PlatformValue. */
 export type AccountPlatform = SupportedPlatform
+/** Account platforms accepted by gated write surfaces (classic admin OAuth/UI). */
+export type AccountWritablePlatform = SupportedPlatform | GatedPlatform
 export type AccountType = 'oauth' | 'setup-token' | 'apikey' | 'upstream' | 'bedrock'
 export type OAuthAddMethod = 'oauth' | 'setup-token'
 export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h'
@@ -1059,6 +1061,27 @@ export interface UsageProgress {
   limit_requests?: number
 }
 
+export interface AntigravityQuotaBucket {
+  bucket_id: string
+  display_name: string
+  window: string
+  remaining_fraction?: number | null
+  utilization?: number | null
+  resets_at?: string | null
+  remaining_seconds?: number | null
+}
+
+export interface AntigravityQuotaGroup {
+  display_name: string
+  description?: string
+  buckets: AntigravityQuotaBucket[]
+}
+
+export interface AntigravityQuotaInfo {
+  description?: string
+  groups: AntigravityQuotaGroup[]
+}
+
 export interface AccountUsageInfo {
   source?: 'passive' | 'active'
   updated_at: string | null
@@ -1066,6 +1089,7 @@ export interface AccountUsageInfo {
   seven_day: UsageProgress | null
   seven_day_sonnet: UsageProgress | null
   seven_day_fable?: UsageProgress | null
+  antigravity?: AntigravityQuotaInfo | null
   // 状态标记（后端自动推导）
   needs_reauth?: boolean    // token 失效需重新授权（401）
 

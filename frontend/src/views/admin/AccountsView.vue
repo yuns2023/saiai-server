@@ -159,7 +159,7 @@
             <input
               type="checkbox"
               :checked="selIds.includes(row.id)"
-              :disabled="isRetiredPlatform(row.platform)"
+              :disabled="isAccountReadOnly(row)"
               @change="toggleSel(row.id)"
               class="rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-40"
             />
@@ -215,7 +215,7 @@
           </template>
           <template #cell-schedulable="{ row }">
             <div class="flex items-center gap-2">
-            <button data-testid="schedulable-toggle" @click="handleToggleSchedulable(row)" :disabled="togglingSchedulable === row.id || isRetiredPlatform(row.platform)" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
+            <button data-testid="schedulable-toggle" @click="handleToggleSchedulable(row)" :disabled="togglingSchedulable === row.id || isAccountReadOnly(row)" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
               <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
             </button>
             <AccountStatusIndicator :account="row" @show-temp-unsched="handleShowTempUnsched" />
@@ -280,11 +280,11 @@
           </template>
           <template #cell-actions="{ row }">
             <div class="flex items-center gap-1">
-              <button v-if="!isRetiredPlatform(row.platform)" @click="handleEdit(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400">
+              <button v-if="!isAccountReadOnly(row)" @click="handleEdit(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400">
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" /></svg>
                 <span class="text-xs">{{ t('common.edit') }}</span>
               </button>
-              <button @click="handleDelete(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20 dark:hover:text-red-400">
+              <button v-if="isAccountDeletable(row)" @click="handleDelete(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20 dark:hover:text-red-400">
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" /></svg>
                 <span class="text-xs">{{ t('common.delete') }}</span>
               </button>
@@ -299,10 +299,10 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" :groups-loaded="groupsLoaded" @close="showCreate = false" @created="reload" @owner-assign="handleOwnerAssign" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="closeEditModal" @updated="handleAccountUpdated" @save-failed="handleEditSaveFailed" @owner-assign="handleOwnerAssign" />
+    <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" :groups-loaded="groupsLoaded" :groups-load-state="groupsLoadState" @close="showCreate = false" @created="reload" @owner-assign="handleOwnerAssign" />
+    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" :groups-load-state="groupsLoadState" @close="closeEditModal" @updated="handleAccountUpdated" @save-failed="handleEditSaveFailed" @owner-assign="handleOwnerAssign" />
     <HostedOwnerAssignDialog :requests="ownerAssignRequests" @close="closeOwnerAssign" @updated="handleOwnerUpdated" />
-    <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
+    <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" @reauthorized-reload="handleAccountReloadRequired" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <AccountActionMenu :show="menu.show" :account="menu.acc" :position="menu.pos" @close="menu.show = false" @stats="handleViewStats" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @clear-quota-snapshot="handleClearQuotaSnapshot" @quota-window-restart="handleQuotaWindowRestart" @reset-quota="handleResetQuota" @codex-reset="handleCodexReset" @set-owner="handleSetOwner" @market="handleMarket" @plan-kind="handlePlanKind" />
     <AccountOwnerModal :show="showOwner" :account="ownerAcc" @close="closeOwnerModal" @updated="handleOwnerUpdated" />
@@ -312,7 +312,7 @@
     <QuotaWindowRestartModal :show="showQuotaWindowRestart" :account="quotaWindowRestartAcc" @close="showQuotaWindowRestart = false" @updated="usageManualRefreshToken += 1" />
     <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
-    <BulkEditAccountModal :show="showBulkEdit" :account-ids="selIds" :selected-platforms="selPlatforms" :selected-types="selTypes" :proxies="proxies" :groups="groups" @close="showBulkEdit = false" @updated="handleBulkUpdated" />
+    <BulkEditAccountModal :show="showBulkEdit" :account-ids="selIds" :selected-platforms="selPlatforms" :selected-types="selTypes" :proxies="proxies" :groups="groups" :groups-load-state="groupsLoadState" :has-unavailable-antigravity-groups="hasUnavailableAntigravityGroups" :validate-selection="validateBulkSelection" @close="showBulkEdit = false" @updated="handleBulkUpdated" @ambiguous="handleBulkAmbiguous" />
     <TempUnschedStatusModal :show="showTempUnsched" :account="tempUnschedAcc" @close="showTempUnsched = false" @reset="handleTempUnschedReset" />
     <ConfirmDialog :show="showDeleteDialog" :title="t('admin.accounts.deleteAccount')" :message="t('admin.accounts.deleteConfirm', { name: deletingAcc?.name })" :confirm-text="t('common.delete')" :cancel-text="t('common.cancel')" :danger="true" @confirm="confirmDelete" @cancel="showDeleteDialog = false" />
     <ConfirmDialog :show="showClearQuotaSnapshotDialog" :title="t('admin.accounts.clearQuotaSnapshot')" :message="t('admin.accounts.clearQuotaSnapshotConfirm', { name: quotaSnapshotAcc?.name })" :confirm-text="t('admin.accounts.clearQuotaSnapshot')" :cancel-text="t('common.cancel')" @confirm="confirmClearQuotaSnapshot" @cancel="closeClearQuotaSnapshotDialog" />
@@ -373,8 +373,21 @@ import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import type { AccountOwnerResult } from '@/api/admin/accounts'
 import type { AdminMarketListingView } from '@/api/admin/market'
 import { proxyAddress } from '@/utils/proxyAddress'
-import type { Account, AccountPlatform, AccountType, Proxy as AccountProxy, AdminGroup, WindowStats } from '@/types'
-import { isSupportedPlatform } from '@/utils/platforms'
+import type { Account, AccountWritablePlatform, AccountType, PlatformValue, Proxy as AccountProxy, AdminGroup, WindowStats } from '@/types'
+import {
+  antigravityPlatformEnabled,
+  isAntigravityAccountManageable,
+  isAntigravitySelfUseGroup,
+  isManageableAccount,
+  isSupportedPlatform
+} from '@/utils/platforms'
+import {
+  forceAntigravityPlatformDisabled,
+  loadAntigravityPlatformSwitch,
+  refreshAntigravityPlatformSwitch
+} from '@/composables/useAntigravitySwitch'
+import { extractErrorReason, localizeAntigravityError } from '@/api/admin/antigravity'
+import { isDefiniteRejection } from '@/utils/writeOutcome'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -383,25 +396,114 @@ const { copyToClipboard } = useClipboard()
 
 const proxies = ref<AccountProxy[]>([])
 const groups = ref<AdminGroup[]>([])
-const groupsLoaded = ref(false)
+const groupsLoadState = ref<'loading' | 'loaded' | 'failed'>('loading')
+const groupsLoaded = computed(() => groupsLoadState.value === 'loaded')
 const accountTableRef = ref<HTMLElement | null>(null)
-const selPlatforms = computed<AccountPlatform[]>(() => {
-  const platforms = new Set(
-    accounts.value
-      .filter(a => isSelected(a.id))
-      .map(a => a.platform)
-      .filter(isSupportedPlatform)
-  )
+
+interface SelectedAccountMeta {
+  platform: PlatformValue
+  type: AccountType
+  agyV2: boolean
+  status: Account['status']
+  groupIds: number[] | null
+}
+const selectedAccountsMeta = ref<Map<number, SelectedAccountMeta>>(new Map())
+
+const toSelectedMeta = (account: Account): SelectedAccountMeta => ({
+  platform: account.platform,
+  type: account.type,
+  agyV2: (account.credentials as Record<string, unknown> | undefined)?.agy_v2 === true,
+  status: account.status,
+  groupIds: Array.isArray(account.group_ids) ? [...account.group_ids] : null
+})
+
+const isMetaManageable = (meta: SelectedAccountMeta | undefined): boolean => {
+  if (!meta) return false
+  return isManageableAccount({
+    platform: meta.platform,
+    type: meta.type,
+    credentials: { agy_v2: meta.agyV2 }
+  })
+}
+
+const syncSelectedMetaFromRows = (rows: Account[]) => {
+  if (selectedAccountsMeta.value.size === 0 && selIds.value.length === 0) return
+  const next = new Map(selectedAccountsMeta.value)
+  for (const row of rows) {
+    if (next.has(row.id) || selIds.value.includes(row.id)) {
+      next.set(row.id, toSelectedMeta(row))
+    }
+  }
+  const idSet = new Set(selIds.value)
+  for (const id of [...next.keys()]) {
+    if (!idSet.has(id)) next.delete(id)
+  }
+  selectedAccountsMeta.value = next
+}
+
+const selPlatforms = computed<AccountWritablePlatform[]>(() => {
+  const platforms = new Set<AccountWritablePlatform>()
+  for (const id of selIds.value) {
+    const meta = selectedAccountsMeta.value.get(id)
+    if (!meta) continue
+    if (isSupportedPlatform(meta.platform)) {
+      platforms.add(meta.platform)
+    } else if (meta.platform === 'antigravity' && isMetaManageable(meta)) {
+      platforms.add('antigravity')
+    }
+  }
   return [...platforms]
 })
 const selTypes = computed<AccountType[]>(() => {
-  const types = new Set(
-    accounts.value
-      .filter(a => isSelected(a.id))
-      .map(a => a.type)
-  )
+  const types = new Set<AccountType>()
+  for (const id of selIds.value) {
+    const meta = selectedAccountsMeta.value.get(id)
+    if (meta) types.add(meta.type)
+  }
   return [...types]
 })
+const hasUnavailableAntigravityGroups = computed(() => {
+  if (groupsLoadState.value !== 'loaded') return true
+  const availableSelfUseIds = new Set(
+    groups.value.filter(isAntigravitySelfUseGroup).map(g => g.id)
+  )
+  for (const id of selIds.value) {
+    const meta = selectedAccountsMeta.value.get(id)
+    if (!meta || meta.platform !== 'antigravity') continue
+    if (meta.groupIds === null) return true
+    if (meta.groupIds.some(gid => !availableSelfUseIds.has(gid))) return true
+  }
+  return false
+})
+const isBulkSelectionValid = (ids: number[]): boolean => {
+  if (ids.length === 0) return false
+  for (const id of ids) {
+    const meta = selectedAccountsMeta.value.get(id)
+    if (!meta || !isMetaManageable(meta)) return false
+  }
+  return true
+}
+const validateBulkSelection = (ids: number[]) => isBulkSelectionValid(ids)
+const snapshotSelection = () => {
+  const ids = [...selIds.value]
+  const metas = new Map<number, SelectedAccountMeta>()
+  for (const id of ids) {
+    const meta = selectedAccountsMeta.value.get(id)
+    if (meta) metas.set(id, { ...meta, groupIds: meta.groupIds ? [...meta.groupIds] : null })
+  }
+  const platforms = [...selPlatforms.value]
+  const types = [...selTypes.value]
+  return { ids, metas, platforms, types }
+}
+const selectedAntigravityIdsFrom = (ids: number[], metas?: Map<number, SelectedAccountMeta>) => {
+  const source = metas ?? selectedAccountsMeta.value
+  return ids.filter(id => source.get(id)?.platform === 'antigravity')
+}
+const invalidateUsageForAntigravityIds = (ids: number[], metas?: Map<number, SelectedAccountMeta>) => {
+  for (const id of selectedAntigravityIdsFrom(ids, metas)) {
+    invalidateAccountUsage(id)
+  }
+}
 const showCreate = ref(false)
 const showEdit = ref(false)
 const showSync = ref(false)
@@ -628,8 +730,12 @@ const toggleColumn = (key: string) => {
 
 const isColumnVisible = (key: string) => !hiddenColumns.has(key)
 
-// Historic rows of a retired / unknown platform stay visible but read-only (no edit, no bulk selection).
-const isRetiredPlatform = (platform: string) => !isSupportedPlatform(platform)
+// Read-only accounts: retired / unknown platforms, or unmanageable / disabled-switch Antigravity rows.
+const isAccountReadOnly = (account: Account | null | undefined) => !isManageableAccount(account)
+const isAccountDeletable = (account: Account | null | undefined) => {
+  if (!account) return false
+  return account.platform === 'antigravity' ? isAntigravityAccountManageable(account) : true
+}
 
 const {
   items: accounts,
@@ -649,8 +755,8 @@ const {
   initialParams: { platform: '', type: '', status: '', group: '', search: '', owner_user_id: undefined, ...DEFAULT_ACCOUNT_LIST_SORT }
 })
 
-const selectableAccounts = computed(() => accounts.value.filter((account) => !isRetiredPlatform(account.platform)))
-const selectableAccountIds = computed(() => new Set(selectableAccounts.value.map((account) => account.id)))
+const selectableAccounts = computed(() => accounts.value.filter((account) => !isAccountReadOnly(account)))
+const visibleAccountsById = computed(() => new Map(accounts.value.map((account) => [account.id, account])))
 
 const {
   selectedIds: selIds,
@@ -658,24 +764,79 @@ const {
   isSelected,
   setSelectedIds: setSelectedIdsUnchecked,
   select: selectUnchecked,
-  deselect,
-  toggle: toggleUnchecked,
-  clear: clearSelection,
-  removeMany: removeSelectedAccounts,
-  toggleVisible,
-  selectVisible: selectPage
+  deselect: deselectUnchecked,
+  clear: clearSelectionUnchecked,
+  removeMany: removeSelectedAccountsUnchecked,
+  toggleVisible: toggleVisibleUnchecked,
+  selectVisible: selectPageUnchecked
 } = useTableSelection<Account>({
   rows: selectableAccounts,
   getId: (account) => account.id
 })
 
-const setSelectedIds = (ids: number[]) =>
-  setSelectedIdsUnchecked(ids.filter((id) => selectableAccountIds.value.has(id)))
+const isSelectableById = (id: number): boolean => {
+  const row = visibleAccountsById.value.get(id)
+  if (row) return !isAccountReadOnly(row)
+  return isMetaManageable(selectedAccountsMeta.value.get(id))
+}
+
+const setSelectedIds = (ids: number[]) => {
+  const eligible = ids.filter(isSelectableById)
+  const nextMeta = new Map<number, SelectedAccountMeta>()
+  for (const id of eligible) {
+    const row = visibleAccountsById.value.get(id)
+    if (row) nextMeta.set(id, toSelectedMeta(row))
+    else {
+      const existing = selectedAccountsMeta.value.get(id)
+      if (existing) nextMeta.set(id, existing)
+    }
+  }
+  selectedAccountsMeta.value = nextMeta
+  setSelectedIdsUnchecked(eligible)
+}
 const select = (id: number) => {
-  if (selectableAccountIds.value.has(id)) selectUnchecked(id)
+  if (!isSelectableById(id)) return
+  const row = visibleAccountsById.value.get(id)
+  if (row) {
+    const next = new Map(selectedAccountsMeta.value)
+    next.set(id, toSelectedMeta(row))
+    selectedAccountsMeta.value = next
+  }
+  selectUnchecked(id)
+}
+const deselect = (id: number) => {
+  if (selectedAccountsMeta.value.has(id)) {
+    const next = new Map(selectedAccountsMeta.value)
+    next.delete(id)
+    selectedAccountsMeta.value = next
+  }
+  deselectUnchecked(id)
 }
 const toggleSel = (id: number) => {
-  if (selectableAccountIds.value.has(id)) toggleUnchecked(id)
+  if (isSelected(id)) {
+    deselect(id)
+    return
+  }
+  select(id)
+}
+const clearSelection = () => {
+  selectedAccountsMeta.value = new Map()
+  clearSelectionUnchecked()
+}
+const removeSelectedAccounts = (ids: number[]) => {
+  if (ids.length === 0) return
+  const next = new Map(selectedAccountsMeta.value)
+  for (const id of ids) next.delete(id)
+  selectedAccountsMeta.value = next
+  removeSelectedAccountsUnchecked(ids)
+}
+const toggleVisible = (checked: boolean) => {
+  toggleVisibleUnchecked(checked)
+  syncSelectedMetaFromRows(accounts.value)
+}
+const selectPage = () => {
+  selectPageUnchecked()
+  syncSelectedMetaFromRows(accounts.value)
 }
 
 useSwipeSelect(accountTableRef, {
@@ -688,11 +849,115 @@ useSwipeSelect(accountTableRef, {
 // refresh started under an older generation discards its response so it can
 // never overwrite the newer order or page.
 let listGeneration = 0
+let autoRefreshPollGen = 0
+// Monotonic per-account patch generations (never reset/reused across list reloads).
+let nextPatchGen = 0
+let globalPatchFloor = 0
+const accountPatchGen = new Map<number, number>()
+const bumpAccountPatchGen = (id: number): number => {
+  const next = ++nextPatchGen
+  accountPatchGen.set(id, next)
+  return next
+}
+const currentAccountPatchGen = (id: number): number =>
+  Math.max(accountPatchGen.get(id) ?? 0, globalPatchFloor)
+const invalidateAllPatchGens = () => {
+  globalPatchFloor = ++nextPatchGen
+}
+
+// Invalidate only incremental auto-refresh polling (e.g. for single-account writes)
+// without disturbing unrelated accounts' in-flight getById reconciliations.
+const invalidateAutoRefreshPoll = () => {
+  autoRefreshETag.value = null
+  autoRefreshPollGen += 1
+}
 
 const resetAutoRefreshCache = () => {
-  autoRefreshETag.value = null
+  invalidateAutoRefreshPoll()
   listGeneration += 1
+  invalidateAllPatchGens()
 }
+
+const reconcileSelectionAndDialogsWithRows = (rows: Account[]) => {
+  syncSelectedMetaFromRows(rows)
+  const droppedIds: number[] = []
+  for (const id of selIds.value) {
+    const row = rows.find(r => r.id === id)
+    if (row && isAccountReadOnly(row)) {
+      droppedIds.push(id)
+    }
+  }
+  if (droppedIds.length > 0) {
+    removeSelectedAccounts(droppedIds)
+  }
+  if (edAcc.value) {
+    const live = rows.find(r => r.id === edAcc.value!.id)
+    if (live && isAccountReadOnly(live)) closeEditModal()
+  }
+  if (reAuthAcc.value) {
+    const live = rows.find(r => r.id === reAuthAcc.value!.id)
+    if (live && isAccountReadOnly(live)) closeReAuthModal()
+  }
+  if (deletingAcc.value) {
+    const live = rows.find(r => r.id === deletingAcc.value!.id)
+    if (live && !isAccountDeletable(live)) {
+      showDeleteDialog.value = false
+      deletingAcc.value = null
+    }
+  }
+  if (tempUnschedAcc.value) {
+    const live = rows.find(r => r.id === tempUnschedAcc.value!.id)
+    if (live && isAccountReadOnly(live)) {
+      showTempUnsched.value = false
+      tempUnschedAcc.value = null
+    }
+  }
+  if (showBulkEdit.value && selIds.value.length === 0) {
+    showBulkEdit.value = false
+  }
+}
+
+watch(accounts, (rows) => {
+  reconcileSelectionAndDialogsWithRows(rows)
+})
+
+const switchAbortController = new AbortController()
+
+watch(antigravityPlatformEnabled, (enabled) => {
+  if (enabled) return
+  const dropIds = selIds.value.filter(id => selectedAccountsMeta.value.get(id)?.platform === 'antigravity')
+  if (dropIds.length > 0) {
+    removeSelectedAccounts(dropIds)
+  }
+  if (edAcc.value?.platform === 'antigravity') closeEditModal()
+  if (reAuthAcc.value?.platform === 'antigravity') closeReAuthModal()
+  if (deletingAcc.value?.platform === 'antigravity') {
+    showDeleteDialog.value = false
+    deletingAcc.value = null
+  }
+  if (tempUnschedAcc.value?.platform === 'antigravity') {
+    showTempUnsched.value = false
+    tempUnschedAcc.value = null
+  }
+  if (showBulkEdit.value && (selIds.value.length === 0 || !isBulkSelectionValid(selIds.value))) {
+    showBulkEdit.value = false
+  }
+  let filterCleared = false
+  if (params.platform === 'antigravity') {
+    params.platform = ''
+    filterCleared = true
+  }
+  if (params.group) {
+    const matched = groups.value.find(g => String(g.id) === String(params.group))
+    if (matched?.platform === 'antigravity') {
+      params.group = ''
+      filterCleared = true
+    }
+  }
+  if (filterCleared) {
+    void reload()
+  }
+})
 
 const isFirstLoad = ref(true)
 
@@ -821,6 +1086,8 @@ const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
     // users/keys, a save whose response could not read the lists back).
     (current.denied_user_count ?? 0) !== (next.denied_user_count ?? 0) ||
     (current.denied_api_key_count ?? 0) !== (next.denied_api_key_count ?? 0) ||
+    (current.credentials as Record<string, unknown> | undefined)?.agy_v2 !== (next.credentials as Record<string, unknown> | undefined)?.agy_v2 ||
+    (current.credentials as Record<string, unknown> | undefined)?._token_version !== (next.credentials as Record<string, unknown> | undefined)?._token_version ||
     marketListingKey(current) !== marketListingKey(next) ||
     buildOpenAIUsageRefreshKey(current) !== buildOpenAIUsageRefreshKey(next)
   )
@@ -888,6 +1155,7 @@ const refreshAccountsIncrementally = async () => {
   if (autoRefreshFetching.value) return
   autoRefreshFetching.value = true
   const generation = listGeneration
+  const pollGen = autoRefreshPollGen
   try {
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
@@ -904,7 +1172,7 @@ const refreshAccountsIncrementally = async () => {
       },
       { etag: autoRefreshETag.value }
     )
-    if (generation !== listGeneration) return
+    if (generation !== listGeneration || pollGen !== autoRefreshPollGen) return
 
     if (result.etag) {
       autoRefreshETag.value = result.etag
@@ -925,7 +1193,10 @@ const refreshAccountsIncrementally = async () => {
 }
 
 const handleManualRefresh = async () => {
-  await load()
+  await Promise.all([
+    refreshAntigravityPlatformSwitch(switchAbortController.signal),
+    load()
+  ])
   // Force usage cells to refetch /usage on explicit user refresh.
   usageManualRefreshToken.value += 1
 }
@@ -1047,7 +1318,11 @@ const copyAccountId = async (id: number) => {
   await copyToClipboard(String(id), 'Account ID copied')
 }
 
-const handleEdit = (a: Account) => { edAcc.value = a; showEdit.value = true }
+const handleEdit = (a: Account) => {
+  if (isAccountReadOnly(a)) return
+  edAcc.value = a
+  showEdit.value = true
+}
 const openMenu = (a: Account, e: MouseEvent) => {
   menu.acc = a
 
@@ -1103,41 +1378,195 @@ const toggleSelectAllVisible = (event: Event) => {
   const target = event.target as HTMLInputElement
   toggleVisible(target.checked)
 }
-const handleBulkDelete = async () => { if(!confirm(t('common.confirm'))) return; try { await Promise.all(selIds.value.map(id => adminAPI.accounts.delete(id))); clearSelection(); reload() } catch (error) { console.error('Failed to bulk delete accounts:', error) } }
-const handleBulkResetStatus = async () => {
+const handleBulkDelete = async () => {
+  const snap = snapshotSelection()
+  if (snap.ids.length === 0) return
+  if (!isBulkSelectionValid(snap.ids)) {
+    appStore.showError(t('admin.accounts.antigravity.selectionChanged'))
+    return
+  }
   if (!confirm(t('common.confirm'))) return
+  if (!isBulkSelectionValid(snap.ids)) {
+    appStore.showError(t('admin.accounts.antigravity.selectionChanged'))
+    return
+  }
   try {
-    const result = await adminAPI.accounts.batchClearError(selIds.value)
+    const settled = await Promise.allSettled(snap.ids.map(id => adminAPI.accounts.delete(id)))
+    const deletedIds: number[] = []
+    const failedIds: number[] = []
+    let sawPlatformRetired = false
+    settled.forEach((res, idx) => {
+      const id = snap.ids[idx]
+      if (res.status === 'fulfilled') {
+        deletedIds.push(id)
+      } else {
+        failedIds.push(id)
+        if (extractErrorReason(res.reason) === 'PLATFORM_RETIRED') {
+          sawPlatformRetired = true
+        }
+      }
+    })
+    if (sawPlatformRetired) {
+      forceAntigravityPlatformDisabled()
+    }
+    invalidateUsageForAntigravityIds(deletedIds, snap.metas)
+    removeSelectedAccounts(deletedIds)
+    if (failedIds.length > 0) {
+      appStore.showError(
+        t('admin.accounts.bulkActions.partialSuccess', {
+          success: deletedIds.length,
+          failed: failedIds.length
+        })
+      )
+    } else {
+      appStore.showSuccess(
+        t('admin.accounts.bulkActions.deleteSuccess', { count: deletedIds.length })
+      )
+    }
+    resetAutoRefreshCache()
+    await reload()
+  } catch (error) {
+    console.error('Failed to bulk delete accounts:', error)
+    resetAutoRefreshCache()
+    await reload()
+  }
+}
+const handleBulkResetStatus = async () => {
+  const snap = snapshotSelection()
+  if (snap.ids.length === 0) return
+  if (!isBulkSelectionValid(snap.ids)) {
+    appStore.showError(t('admin.accounts.antigravity.selectionChanged'))
+    return
+  }
+  const hasNonErrorAntigravity = snap.ids.some((id) => {
+    const meta = snap.metas.get(id)
+    return meta?.platform === 'antigravity' && meta.status !== 'error'
+  })
+  if (hasNonErrorAntigravity) {
+    appStore.showError(t('admin.accounts.antigravity.bulkResetStatusOnlyError'))
+    return
+  }
+  const antigravityIds = selectedAntigravityIdsFrom(snap.ids, snap.metas)
+  let revalGens: Map<number, number> | null = null
+  if (antigravityIds.length > 0) {
+    revalGens = new Map(antigravityIds.map(id => [id, currentAccountPatchGen(id)]))
+    const checks = await Promise.allSettled(
+      antigravityIds.map(id => adminAPI.accounts.getById(id))
+    )
+    const nextMeta = new Map(selectedAccountsMeta.value)
+    const unmanageableIds: number[] = []
+    let blockedReason: 'revalidate_failed' | 'not_error' | null = null
+    checks.forEach((res, idx) => {
+      const id = antigravityIds[idx]
+      // If a concurrent mutation/patch changed this account while getById was in flight,
+      // never overwrite selectedAccountsMeta with the stale getById response.
+      if (currentAccountPatchGen(id) !== revalGens!.get(id)) {
+        blockedReason = blockedReason ?? 'revalidate_failed'
+        return
+      }
+      if (res.status !== 'fulfilled' || !res.value) {
+        blockedReason = blockedReason ?? 'revalidate_failed'
+        return
+      }
+      const latest = res.value
+      if (nextMeta.has(id)) {
+        nextMeta.set(id, toSelectedMeta(latest))
+      }
+      if (!isAntigravityAccountManageable(latest)) {
+        unmanageableIds.push(id)
+        blockedReason = 'not_error'
+      } else if (latest.status !== 'error') {
+        blockedReason = 'not_error'
+      }
+    })
+    selectedAccountsMeta.value = nextMeta
+    if (unmanageableIds.length > 0) {
+      removeSelectedAccounts(unmanageableIds)
+    }
+    if (blockedReason === 'revalidate_failed') {
+      appStore.showError(t('admin.accounts.antigravity.bulkResetStatusRevalidateFailed'))
+      return
+    }
+    if (blockedReason === 'not_error') {
+      appStore.showError(t('admin.accounts.antigravity.bulkResetStatusOnlyError'))
+      return
+    }
+  }
+  if (!confirm(t('common.confirm'))) return
+  if (!isBulkSelectionValid(snap.ids)) {
+    appStore.showError(t('admin.accounts.antigravity.selectionChanged'))
+    return
+  }
+  if (revalGens) {
+    for (const id of antigravityIds) {
+      const meta = selectedAccountsMeta.value.get(id)
+      if (
+        currentAccountPatchGen(id) !== revalGens.get(id) ||
+        !isMetaManageable(meta) ||
+        meta?.status !== 'error'
+      ) {
+        appStore.showError(t('admin.accounts.antigravity.bulkResetStatusRevalidateFailed'))
+        return
+      }
+    }
+  }
+  try {
+    const result = await adminAPI.accounts.batchClearError(snap.ids)
     if (result.failed > 0) {
       appStore.showError(t('admin.accounts.bulkActions.partialSuccess', { success: result.success, failed: result.failed }))
     } else {
       appStore.showSuccess(t('admin.accounts.bulkActions.resetStatusSuccess', { count: result.success }))
       clearSelection()
     }
-    reload()
-  } catch (error) {
+  } catch (error: any) {
     console.error('Failed to bulk reset status:', error)
-    appStore.showError(String(error))
+    if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+      forceAntigravityPlatformDisabled()
+    }
+    appStore.showError(error?.message || t('common.error'))
+  } finally {
+    resetAutoRefreshCache()
+    invalidateUsageForAntigravityIds(snap.ids, snap.metas)
+    void reload()
   }
 }
 const handleBulkRefreshToken = async () => {
+  const snap = snapshotSelection()
+  if (snap.ids.length === 0) return
+  if (!isBulkSelectionValid(snap.ids)) {
+    appStore.showError(t('admin.accounts.antigravity.selectionChanged'))
+    return
+  }
   if (!confirm(t('common.confirm'))) return
+  if (!isBulkSelectionValid(snap.ids)) {
+    appStore.showError(t('admin.accounts.antigravity.selectionChanged'))
+    return
+  }
   try {
-    const result = await adminAPI.accounts.batchRefresh(selIds.value)
+    const result = await adminAPI.accounts.batchRefresh(snap.ids)
     if (result.failed > 0) {
       appStore.showError(t('admin.accounts.bulkActions.partialSuccess', { success: result.success, failed: result.failed }))
     } else {
       appStore.showSuccess(t('admin.accounts.bulkActions.refreshTokenSuccess', { count: result.success }))
       clearSelection()
     }
-    reload()
-  } catch (error) {
+  } catch (error: any) {
     console.error('Failed to bulk refresh token:', error)
-    appStore.showError(String(error))
+    if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+      forceAntigravityPlatformDisabled()
+    }
+    appStore.showError(error?.message || t('common.error'))
+  } finally {
+    resetAutoRefreshCache()
+    invalidateUsageForAntigravityIds(snap.ids, snap.metas)
+    void reload()
   }
 }
 const updateSchedulableInList = (accountIds: number[], schedulable: boolean) => {
   if (accountIds.length === 0) return
+  for (const id of accountIds) {
+    bumpAccountPatchGen(id)
+  }
   const idSet = new Set(accountIds)
   accounts.value = accounts.value.map((account) => (idSet.has(account.id) ? { ...account, schedulable } : account))
 }
@@ -1202,7 +1631,13 @@ const normalizeBulkSchedulableResult = (
   }
 }
 const handleBulkToggleSchedulable = async (schedulable: boolean) => {
-  const accountIds = [...selIds.value]
+  const snap = snapshotSelection()
+  const accountIds = snap.ids
+  if (accountIds.length === 0) return
+  if (!isBulkSelectionValid(accountIds)) {
+    appStore.showError(t('admin.accounts.antigravity.selectionChanged'))
+    return
+  }
   try {
     const result = await adminAPI.accounts.bulkUpdate(accountIds, { schedulable })
     const { successIds, failedIds, successCount, failedCount, hasIds, hasCounts } = normalizeBulkSchedulableResult(result, accountIds)
@@ -1233,12 +1668,36 @@ const handleBulkToggleSchedulable = async (schedulable: boolean) => {
       if (hasIds) clearSelection()
       else setSelectedIds(accountIds)
     }
-  } catch (error) {
+  } catch (error: any) {
     console.error('Failed to bulk toggle schedulable:', error)
-    appStore.showError(t('common.error'))
+    if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+      forceAntigravityPlatformDisabled()
+      resetAutoRefreshCache()
+      void reload()
+    } else if (!isDefiniteRejection(error)) {
+      resetAutoRefreshCache()
+      void reload()
+    }
+    appStore.showError(error?.message || t('common.error'))
   }
 }
-const handleBulkUpdated = () => { showBulkEdit.value = false; clearSelection(); reload() }
+const handleBulkUpdated = (submittedIds?: number[]) => {
+  showBulkEdit.value = false
+  if (Array.isArray(submittedIds) && submittedIds.length > 0) {
+    invalidateUsageForAntigravityIds(submittedIds)
+  }
+  clearSelection()
+  resetAutoRefreshCache()
+  void reload()
+}
+const handleBulkAmbiguous = (submittedIds: number[]) => {
+  invalidateUsageForAntigravityIds(submittedIds)
+  for (const id of submittedIds) {
+    bumpAccountPatchGen(id)
+  }
+  resetAutoRefreshCache()
+  void reload()
+}
 const handleDataImported = () => { showImportData.value = false; reload() }
 const accountMatchesCurrentFilters = (account: Account) => {
   if (params.platform && account.platform !== params.platform) return false
@@ -1274,9 +1733,14 @@ const mergeRuntimeFields = (oldAccount: Account, updatedAccount: Account): Accou
 // A failed edit save may have committed part of the change: re-read the list
 // once the dialog closes (never while the admin is still editing).
 const editSaveFailed = ref(false)
-const handleEditSaveFailed = () => {
+const handleEditSaveFailed = (accountID: number) => {
+  if (edAcc.value?.platform === 'antigravity' || selectedAccountsMeta.value.get(accountID)?.platform === 'antigravity') {
+    invalidateAccountUsage(accountID)
+  }
+  bumpAccountPatchGen(accountID)
   // The dialog may already be closed while the save was in flight.
   if (!showEdit.value) {
+    resetAutoRefreshCache()
     void reload()
     return
   }
@@ -1286,6 +1750,7 @@ const closeEditModal = () => {
   showEdit.value = false
   if (editSaveFailed.value) {
     editSaveFailed.value = false
+    resetAutoRefreshCache()
     void reload()
   }
 }
@@ -1305,6 +1770,15 @@ const syncPaginationAfterLocalRemoval = () => {
 }
 
 const patchAccountInList = (updatedAccount: Account) => {
+  // Always refresh selectedAccountsMeta even when the account is currently off-page.
+  if (selectedAccountsMeta.value.has(updatedAccount.id)) {
+    const nextMeta = new Map(selectedAccountsMeta.value)
+    nextMeta.set(updatedAccount.id, toSelectedMeta(updatedAccount))
+    selectedAccountsMeta.value = nextMeta
+    if (isAccountReadOnly(updatedAccount)) {
+      removeSelectedAccounts([updatedAccount.id])
+    }
+  }
   const index = accounts.value.findIndex(account => account.id === updatedAccount.id)
   if (index === -1) return
   const mergedAccount = mergeRuntimeFields(accounts.value[index], updatedAccount)
@@ -1324,6 +1798,7 @@ const patchAccountInList = (updatedAccount: Account) => {
   syncAccountRefs(mergedAccount)
 }
 const handleAccountUpdated = (updatedAccount: Account) => {
+  bumpAccountPatchGen(updatedAccount.id)
   // Edited/re-authorized: a remounted usage cell must not reuse the old result.
   invalidateAccountUsage(updatedAccount.id)
   patchAccountInList(updatedAccount)
@@ -1334,17 +1809,60 @@ const handleAccountUpdated = (updatedAccount: Account) => {
     void reload()
   }
 }
+const handleAccountReloadRequired = async (accountId: number) => {
+  invalidateAutoRefreshPoll()
+  invalidateAccountUsage(accountId)
+  const patchGen = bumpAccountPatchGen(accountId)
+  const listGen = listGeneration
+  try {
+    const full = await adminAPI.accounts.getById(accountId)
+    if (listGen !== listGeneration || patchGen !== currentAccountPatchGen(accountId)) return
+    patchAccountInList(full)
+  } catch {
+    if (listGen === listGeneration && patchGen === currentAccountPatchGen(accountId)) {
+      void reload()
+    }
+  }
+}
 const formatExportTimestamp = () => {
   const now = new Date()
   const pad2 = (value: number) => String(value).padStart(2, '0')
   return `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
 }
 const openExportDataDialog = () => {
+  if (selIds.value.length > 0) {
+    const hasBlockedSelection = selIds.value.some((id) => {
+      const meta = selectedAccountsMeta.value.get(id)
+      return !meta || meta.platform === 'antigravity'
+    })
+    if (hasBlockedSelection) {
+      appStore.showError(t('admin.accounts.antigravity.exportNotSupported'))
+      return
+    }
+  } else if (params.platform === 'antigravity') {
+    appStore.showError(t('admin.accounts.antigravity.exportNotSupported'))
+    return
+  }
   includeProxyOnExport.value = true
   showExportDataDialog.value = true
 }
 const handleExportData = async () => {
   if (exportingData.value) return
+  if (selIds.value.length > 0) {
+    const hasBlockedSelection = selIds.value.some((id) => {
+      const meta = selectedAccountsMeta.value.get(id)
+      return !meta || meta.platform === 'antigravity'
+    })
+    if (hasBlockedSelection) {
+      showExportDataDialog.value = false
+      appStore.showError(t('admin.accounts.antigravity.exportNotSupported'))
+      return
+    }
+  } else if (params.platform === 'antigravity') {
+    showExportDataDialog.value = false
+    appStore.showError(t('admin.accounts.antigravity.exportNotSupported'))
+    return
+  }
   exportingData.value = true
   try {
     const dataPayload = await adminAPI.accounts.exportData(
@@ -1361,9 +1879,22 @@ const handleExportData = async () => {
             }
           }
     )
+    let exportBody = dataPayload
+    if (Array.isArray(dataPayload?.accounts)) {
+      const filteredAccounts = dataPayload.accounts.filter((acc) => acc.platform !== 'antigravity')
+      const strippedCount = dataPayload.accounts.length - filteredAccounts.length
+      if (strippedCount > 0) {
+        if (filteredAccounts.length === 0) {
+          appStore.showError(t('admin.accounts.antigravity.exportNotSupported'))
+          return
+        }
+        appStore.showWarning(t('admin.accounts.antigravity.exportExcluded', { count: strippedCount }))
+        exportBody = { ...dataPayload, accounts: filteredAccounts }
+      }
+    }
     const timestamp = formatExportTimestamp()
     const filename = `sub2api-account-${timestamp}.json`
-    const blob = new Blob([JSON.stringify(dataPayload, null, 2)], { type: 'application/json' })
+    const blob = new Blob([JSON.stringify(exportBody, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -1381,10 +1912,54 @@ const handleExportData = async () => {
 const closeStatsModal = () => { showStats.value = false; statsAcc.value = null }
 const closeReAuthModal = () => { showReAuth.value = false; reAuthAcc.value = null }
 const handleViewStats = (a: Account) => { statsAcc.value = a; showStats.value = true }
-const handleReAuth = (a: Account) => { reAuthAcc.value = a; showReAuth.value = true }
+const handleReAuth = (a: Account) => {
+  if (isAccountReadOnly(a)) return
+  reAuthAcc.value = a
+  showReAuth.value = true
+}
 const handleRefresh = async (a: Account) => {
+  if (isAccountReadOnly(a)) return
+  if (a.platform === 'antigravity') {
+    const accountId = a.id
+    try {
+      const res = await adminAPI.antigravity.refreshAccount(accountId)
+      invalidateAutoRefreshPoll()
+      invalidateAccountUsage(accountId)
+      const patchGen = bumpAccountPatchGen(accountId)
+      const listGen = listGeneration
+      appStore.showSuccess(
+        res?.outcome === 'already_refreshed'
+          ? t('admin.accounts.antigravity.alreadyRefreshed')
+          : t('admin.accounts.antigravity.refreshed')
+      )
+      try {
+        const full = await adminAPI.accounts.getById(accountId)
+        if (listGen !== listGeneration || patchGen !== currentAccountPatchGen(accountId)) return
+        patchAccountInList(full)
+      } catch {
+        if (listGen === listGeneration && patchGen === currentAccountPatchGen(accountId)) {
+          void reload()
+        }
+      }
+      enterAutoRefreshSilentWindow()
+    } catch (error) {
+      if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+        forceAntigravityPlatformDisabled()
+        resetAutoRefreshCache()
+        invalidateAccountUsage(accountId)
+        void reload()
+      } else if (!isDefiniteRejection(error)) {
+        resetAutoRefreshCache()
+        invalidateAccountUsage(accountId)
+        void reload()
+      }
+      appStore.showError(localizeAntigravityError(error, 'admin.accounts.antigravity.failedToRefresh'))
+    }
+    return
+  }
   try {
     const updated = await adminAPI.accounts.refreshCredentials(a.id)
+    bumpAccountPatchGen(updated.id)
     patchAccountInList(updated)
     enterAutoRefreshSilentWindow()
   } catch (error) {
@@ -1392,8 +1967,10 @@ const handleRefresh = async (a: Account) => {
   }
 }
 const handleRecoverState = async (a: Account) => {
+  if (isAccountReadOnly(a)) return
   try {
     const updated = await adminAPI.accounts.recoverState(a.id)
+    bumpAccountPatchGen(updated.id)
     patchAccountInList(updated)
     enterAutoRefreshSilentWindow()
     appStore.showSuccess(t('admin.accounts.recoverStateSuccess'))
@@ -1414,6 +1991,7 @@ const confirmClearQuotaSnapshot = async () => {
   if (!quotaSnapshotAcc.value) return
   try {
     const updated = await adminAPI.accounts.clearQuotaSnapshot(quotaSnapshotAcc.value.id)
+    bumpAccountPatchGen(updated.id)
     patchAccountInList(updated)
     enterAutoRefreshSilentWindow()
     closeClearQuotaSnapshotDialog()
@@ -1423,7 +2001,11 @@ const confirmClearQuotaSnapshot = async () => {
     appStore.showError(error?.message || t('admin.accounts.clearQuotaSnapshotFailed'))
   }
 }
-const handleSetOwner = (account: Account) => { ownerAcc.value = account; showOwner.value = true }
+const handleSetOwner = (account: Account) => {
+  if (isAccountReadOnly(account) || account.platform === 'antigravity') return
+  ownerAcc.value = account
+  showOwner.value = true
+}
 // After a save that bound a hosted group the admin chose to make the owner's: the owner step
 // runs in its own dialog (the saved accounts stay saved whatever it reports).
 const ownerAssignRequests = ref<HostedOwnerAssignRequest[]>([])
@@ -1443,28 +2025,35 @@ const handlePlanKind = (account: Account) => { planKindAcc.value = account; show
 const closePlanKindModal = () => { showPlanKind.value = false; planKindAcc.value = null }
 // Only the kind changed (a label): patch it onto the row; a list poll already in flight may have read the old value.
 const handlePlanKindUpdated = (accountId: number, kind: string | null) => {
-  resetAutoRefreshCache()
+  invalidateAutoRefreshPoll()
+  bumpAccountPatchGen(accountId)
   const current = accounts.value.find(account => account.id === accountId)
   if (current) patchAccountInList({ ...current, claude_plan_kind: kind })
 }
 // Saving a plan or revoking can end a listing: re-read so the groups tag follows.
 const handleMarketUpdated = async (view: AdminMarketListingView) => {
   // A list poll already in flight may have read the row before the save: drop it.
-  resetAutoRefreshCache()
+  invalidateAutoRefreshPoll()
   // The server's group filter counts market listings, so the listing may have been the
   // row's only tie to the filtered group (or kept it out of "ungrouped"): reload the page.
   if (params.group) {
     await reload()
     return
   }
+  const patchGen = bumpAccountPatchGen(view.account_id)
+  const listGen = listGeneration
   try {
-    patchAccountInList(await adminAPI.accounts.getById(view.account_id))
+    const full = await adminAPI.accounts.getById(view.account_id)
+    if (listGen === listGeneration && patchGen === currentAccountPatchGen(view.account_id)) {
+      patchAccountInList(full)
+    }
   } catch (error) {
     console.error('Failed to reload the account after a sharing change:', error)
   }
 }
 // The owner endpoint returns only the owner fields, so patch them onto the current row.
 const handleOwnerUpdated = (result: AccountOwnerResult) => {
+  bumpAccountPatchGen(result.account_id)
   const current = accounts.value.find(account => account.id === result.account_id)
   if (!current) return
   patchAccountInList({ ...current, owner_user_id: result.owner_user_id, owner_email: result.owner_email })
@@ -1475,6 +2064,7 @@ const handleQuotaWindowRestart = (account: Account) => { quotaWindowRestartAcc.v
 const handleResetQuota = async (a: Account) => {
   try {
     const updated = await adminAPI.accounts.resetAccountQuota(a.id)
+    bumpAccountPatchGen(updated.id)
     patchAccountInList(updated)
     enterAutoRefreshSilentWindow()
     appStore.showSuccess(t('common.success'))
@@ -1482,19 +2072,51 @@ const handleResetQuota = async (a: Account) => {
     console.error('Failed to reset quota:', error)
   }
 }
-const handleDelete = (a: Account) => { deletingAcc.value = a; showDeleteDialog.value = true }
-const confirmDelete = async () => { if(!deletingAcc.value) return; try { await adminAPI.accounts.delete(deletingAcc.value.id); showDeleteDialog.value = false; deletingAcc.value = null; reload() } catch (error) { console.error('Failed to delete account:', error) } }
+const handleDelete = (a: Account) => {
+  if (!isAccountDeletable(a)) return
+  deletingAcc.value = a
+  showDeleteDialog.value = true
+}
+const confirmDelete = async () => {
+  const target = deletingAcc.value
+  if (!target || !isAccountDeletable(target)) return
+  try {
+    await adminAPI.accounts.delete(target.id)
+    invalidateAccountUsage(target.id)
+    removeSelectedAccounts([target.id])
+    showDeleteDialog.value = false
+    deletingAcc.value = null
+    resetAutoRefreshCache()
+    reload()
+  } catch (error: any) {
+    console.error('Failed to delete account:', error)
+    if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+      forceAntigravityPlatformDisabled()
+      showDeleteDialog.value = false
+      deletingAcc.value = null
+      resetAutoRefreshCache()
+      void reload()
+    }
+    appStore.showError(error?.message || t('common.error'))
+  }
+}
 const handleToggleSchedulable = async (a: Account) => {
-  if (isRetiredPlatform(a.platform)) return
+  if (isAccountReadOnly(a)) return
   const nextSchedulable = !a.schedulable
   togglingSchedulable.value = a.id
   try {
     const updated = await adminAPI.accounts.setSchedulable(a.id, nextSchedulable)
+    bumpAccountPatchGen(a.id)
     updateSchedulableInList([a.id], updated?.schedulable ?? nextSchedulable)
     enterAutoRefreshSilentWindow()
-  } catch (error) {
+  } catch (error: any) {
     console.error('Failed to toggle schedulable:', error)
-    appStore.showError(t('admin.accounts.failedToToggleSchedulable'))
+    if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+      forceAntigravityPlatformDisabled()
+      resetAutoRefreshCache()
+      void reload()
+    }
+    appStore.showError(error?.message || t('admin.accounts.failedToToggleSchedulable'))
   } finally {
     togglingSchedulable.value = null
   }
@@ -1503,6 +2125,7 @@ const handleShowTempUnsched = (a: Account) => { tempUnschedAcc.value = a; showTe
 const handleTempUnschedReset = async (updated: Account) => {
   showTempUnsched.value = false
   tempUnschedAcc.value = null
+  bumpAccountPatchGen(updated.id)
   patchAccountInList(updated)
   enterAutoRefreshSilentWindow()
 }
@@ -1543,18 +2166,28 @@ const handleClickOutside = (event: MouseEvent) => {
 }
 
 onMounted(async () => {
+  void loadAntigravityPlatformSwitch(switchAbortController.signal)
   // DataTable (mounted first) has resolved and persisted its initial sort;
   // send the same one on the first request.
   await nextTick()
   syncSortFromTable()
   load()
-  try {
-    const [p, g] = await Promise.all([adminAPI.proxies.getAll(), adminAPI.groups.getAll()])
-    proxies.value = p
-    groups.value = g
-    groupsLoaded.value = true
-  } catch (error) {
-    console.error('Failed to load proxies/groups:', error)
+  groupsLoadState.value = 'loading'
+  const [proxiesRes, groupsRes] = await Promise.allSettled([
+    adminAPI.proxies.getAll(),
+    adminAPI.groups.getAll()
+  ])
+  if (proxiesRes.status === 'fulfilled') {
+    proxies.value = proxiesRes.value
+  } else {
+    console.error('Failed to load proxies:', proxiesRes.reason)
+  }
+  if (groupsRes.status === 'fulfilled') {
+    groups.value = groupsRes.value
+    groupsLoadState.value = 'loaded'
+  } else {
+    groupsLoadState.value = 'failed'
+    console.error('Failed to load groups:', groupsRes.reason)
   }
   window.addEventListener('scroll', handleScroll, true)
   document.addEventListener('click', handleClickOutside)
@@ -1568,6 +2201,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  switchAbortController.abort()
   window.removeEventListener('scroll', handleScroll, true)
   document.removeEventListener('click', handleClickOutside)
 })

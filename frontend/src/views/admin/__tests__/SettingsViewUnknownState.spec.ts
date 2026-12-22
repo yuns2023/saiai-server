@@ -47,6 +47,7 @@ const stubs = {
   Toggle: true,
   SocialOAuthSettingsCard: true,
   ImageUpload: true,
+  AntigravitySwitchesSettings: true,
   ChatGPTBillingSettings: true,
   JevSettings: true,
   StatusNoticeSettings: true,

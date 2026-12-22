@@ -492,7 +492,8 @@
                   </div>
                   <button
                     type="button"
-                    class="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400"
+                    :disabled="loading"
+                    class="text-xs text-blue-600 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400"
                     @click="handleRegenerate"
                   >
                     <Icon name="refresh" size="xs" class="mr-1 inline" />
@@ -520,9 +521,9 @@
                 <p class="text-sm text-blue-700 dark:text-blue-300">
                   {{ oauthOpenUrlDesc }}
                 </p>
-                <!-- OpenAI Important Notice -->
+                <!-- OpenAI / Antigravity Important Notice -->
                 <div
-                  v-if="isOpenAI"
+                  v-if="isOpenAI || isAntigravity"
                   class="mt-2 rounded-sm border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-900/30"
                 >
                   <p
@@ -577,6 +578,14 @@
                     <Icon name="infoCircle" size="xs" class="mr-1 inline" />
                     {{ oauthAuthCodeHint }}
                   </p>
+                  <p
+                    v-if="isAntigravity && antigravityCallbackError"
+                    role="alert"
+                    data-testid="antigravity-callback-error"
+                    class="mt-2 text-xs text-red-600 dark:text-red-400"
+                  >
+                    {{ antigravityCallbackError }}
+                  </p>
                 </div>
 
                 <!-- Error Message -->
@@ -603,7 +612,8 @@ import { useI18n } from 'vue-i18n'
 import { useClipboard } from '@/composables/useClipboard'
 import Icon from '@/components/icons/Icon.vue'
 import type { AddMethod, AuthInputMethod } from '@/composables/useAccountOAuth'
-import type { AccountPlatform } from '@/types'
+import { parseAntigravityCallbackInput } from '@/composables/useAntigravityOAuth'
+import type { AccountWritablePlatform } from '@/types'
 
 interface Props {
   addMethod: AddMethod
@@ -619,7 +629,7 @@ interface Props {
   showRefreshTokenOption?: boolean // Whether to show refresh token input option (OpenAI only)
   showCredentialsJsonOption?: boolean // Whether to show Claude .credentials.json import option
   showSetupTokenOption?: boolean // Whether to show direct Claude Setup Token import option
-  platform?: AccountPlatform // Platform type for different UI/text
+  platform?: AccountWritablePlatform // Platform type for different UI/text
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -651,10 +661,12 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const isOpenAI = computed(() => props.platform === 'openai')
+const isAntigravity = computed(() => props.platform === 'antigravity')
 
 // Get translation key based on platform
 const getOAuthKey = (key: string) => {
   if (props.platform === 'openai') return `admin.accounts.oauth.openai.${key}`
+  if (props.platform === 'antigravity') return `admin.accounts.oauth.antigravity.${key}`
   return `admin.accounts.oauth.${key}`
 }
 
@@ -672,6 +684,7 @@ const oauthAuthCodePlaceholder = computed(() => t(getOAuthKey('authCodePlacehold
 const oauthAuthCodeHint = computed(() => t(getOAuthKey('authCodeHint')))
 const oauthImportantNotice = computed(() => {
   if (props.platform === 'openai') return t('admin.accounts.oauth.openai.importantNotice')
+  if (props.platform === 'antigravity') return t('admin.accounts.oauth.antigravity.importantNotice')
   return ''
 })
 
@@ -684,6 +697,13 @@ const credentialsJsonInput = ref('')
 const setupTokenInput = ref('')
 const showHelpDialog = ref(false)
 const oauthState = ref('')
+const antigravityCallback = computed(() =>
+  isAntigravity.value ? parseAntigravityCallbackInput(authCodeInput.value) : { kind: 'empty' as const }
+)
+const antigravityCallbackError = computed(() => {
+  if (!isAntigravity.value || antigravityCallback.value.kind !== 'error') return ''
+  return t(`admin.accounts.oauth.antigravity.callbackErrors.${antigravityCallback.value.reason}`)
+})
 
 // Computed: show method selection when either cookie or refresh token option is enabled
 const showMethodSelection = computed(() =>
@@ -768,8 +788,22 @@ watch(authCodeInput, (newVal) => {
   }
 })
 
+watch(
+  () => props.sessionId,
+  (nextSessionId, prevSessionId) => {
+    if (props.platform === 'antigravity' && nextSessionId && nextSessionId !== prevSessionId) {
+      authCodeInput.value = ''
+      oauthState.value = ''
+    }
+  }
+)
+
 // Methods
 const handleGenerateUrl = () => {
+  if (props.platform === 'antigravity') {
+    authCodeInput.value = ''
+    oauthState.value = ''
+  }
   emit('generate-url')
 }
 
@@ -780,7 +814,9 @@ const handleCopyUrl = () => {
 }
 
 const handleRegenerate = () => {
+  if (props.loading) return
   authCodeInput.value = ''
+  oauthState.value = ''
   emit('generate-url')
 }
 
@@ -812,6 +848,7 @@ const handleImportClaudeSetupToken = () => {
 defineExpose({
   authCode: authCodeInput,
   oauthState,
+  antigravityCallback,
   sessionKey: sessionKeyInput,
   refreshToken: refreshTokenInput,
   credentialsJson: credentialsJsonInput,
