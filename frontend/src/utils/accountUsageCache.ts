@@ -1,3 +1,4 @@
+import { reactive, ref } from 'vue'
 import type { AccountUsageInfo } from '@/types'
 
 /**
@@ -28,9 +29,11 @@ const inflight = new Map<string, Promise<AccountUsageInfo>>()
 // Bumped by clearAccountUsageCache(); requests started before a clear must not
 // write into (or delete from) the new generation's maps.
 let generation = 0
+const generationRef = ref(0)
 // Per-account epoch bumped by invalidateAccountUsage(); requests started in an
 // older epoch (before an edit) must not be cached or shared.
 const accountEpochs = new Map<number, number>()
+const accountEpochsRef = reactive<Record<number, number>>({})
 const epochOf = (accountId: number) => accountEpochs.get(accountId) ?? 0
 // Disabled/error accounts the user queried on this visit; they follow page
 // refreshes even after their cell was unmounted and remounted.
@@ -42,6 +45,11 @@ const manuallyQueriedAccounts = new Set<number>()
  */
 export function accountUsageEpoch(accountId: number): string {
   return `${generation}:${epochOf(accountId)}`
+}
+
+/** Reactive counterpart of `accountUsageEpoch` for Vue watchers/computeds. */
+export function getAccountUsageEpochReactive(accountId: number): string {
+  return `${generationRef.value}:${accountEpochsRef[accountId] ?? 0}`
 }
 
 /**
@@ -102,7 +110,9 @@ export function fetchAccountUsageShared(
 
 /** Drop one account's cached result (after it was edited or re-authorized). */
 export function invalidateAccountUsage(accountId: number): void {
-  accountEpochs.set(accountId, epochOf(accountId) + 1)
+  const nextEpoch = epochOf(accountId) + 1
+  accountEpochs.set(accountId, nextEpoch)
+  accountEpochsRef[accountId] = nextEpoch
   cache.delete(accountId)
   // The edited account (maybe now disabled/error) needs a new explicit query.
   manuallyQueriedAccounts.delete(accountId)
@@ -110,9 +120,13 @@ export function invalidateAccountUsage(accountId: number): void {
 
 export function clearAccountUsageCache(): void {
   generation += 1
+  generationRef.value = generation
   cache.clear()
   inflight.clear()
   // Requests from before the clear are already ignored via generation.
   accountEpochs.clear()
+  for (const key of Object.keys(accountEpochsRef)) {
+    delete accountEpochsRef[Number(key)]
+  }
   manuallyQueriedAccounts.clear()
 }

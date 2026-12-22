@@ -27,6 +27,7 @@ import cryptoPayAPI from './cryptoPay'
 import hostedApplicationsAPI from './hostedApplications'
 import marketAPI from './market'
 import claudeDevicePlatformAPI from './claudeDevicePlatform'
+import antigravityAPI from './antigravity'
 
 /**
  * Unified admin API object for convenient access
@@ -55,7 +56,8 @@ export const adminAPI = {
   cryptoPay: cryptoPayAPI,
   hostedApplications: hostedApplicationsAPI,
   market: marketAPI,
-  claudeDevicePlatform: claudeDevicePlatformAPI
+  claudeDevicePlatform: claudeDevicePlatformAPI,
+  antigravity: antigravityAPI
 }
 
 export {
@@ -82,7 +84,8 @@ export {
   cryptoPayAPI,
   hostedApplicationsAPI,
   marketAPI,
-  claudeDevicePlatformAPI
+  claudeDevicePlatformAPI,
+  antigravityAPI
 }
 
 export type { PaymentProvider, PaymentProviderInput, PaymentConfigUpdate, AdminPaymentOrder } from './payment'

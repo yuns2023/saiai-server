@@ -151,7 +151,7 @@ import { adminAPI } from '@/api/admin'
 import type { Account, TempUnschedulableStatus } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { formatDateTime } from '@/utils/format'
-import { isSupportedPlatform } from '@/utils/platforms'
+import { isManageableAccount } from '@/utils/platforms'
 
 const props = defineProps<{
   show: boolean
@@ -172,8 +172,8 @@ const status = ref<TempUnschedulableStatus | null>(null)
 
 const state = computed(() => status.value?.state || null)
 
-// 历史平台（不受支持）的账号只读：允许查看停调详情，但不能恢复。
-const isRetired = computed(() => !!props.account && !isSupportedPlatform(props.account.platform))
+// 只读账号（历史平台或不可管理的 Antigravity）：允许查看停调详情，但不能恢复。
+const isRetired = computed(() => !props.account || !isManageableAccount(props.account))
 
 const isActive = computed(() => {
   if (!status.value?.active || !state.value) return false

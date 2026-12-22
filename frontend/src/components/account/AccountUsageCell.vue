@@ -182,6 +182,111 @@
       <div v-else class="text-xs text-gray-400">-</div>
     </template>
 
+    <!-- Antigravity OAuth accounts: manual active query ONLY (never auto-fetched) -->
+    <template v-else-if="isAntigravityOAuth">
+      <div v-if="!isManageableAntigravity" class="text-xs text-gray-400" data-testid="antigravity-usage-readonly">-</div>
+      <div v-else class="space-y-1.5" data-testid="antigravity-usage-cell">
+        <div v-if="agLoading" class="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400" role="status">
+          <svg class="h-3 w-3 animate-spin" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+          </svg>
+          <span>{{ t('common.loading') }}</span>
+        </div>
+
+        <div v-else-if="agError" class="text-xs text-red-500" data-testid="antigravity-usage-error">
+          {{ agError }}
+        </div>
+
+        <div v-else-if="agUsageInfo" class="space-y-1" data-testid="antigravity-usage-data">
+          <div
+            v-if="agUsageInfo.error"
+            class="max-w-[220px] truncate text-xs text-amber-600 dark:text-amber-400"
+            data-testid="antigravity-usage-degraded"
+            :title="localizeAntigravityQuotaError(agUsageInfo.error)"
+          >
+            {{ localizeAntigravityQuotaError(agUsageInfo.error) }}
+          </div>
+          <div
+            v-if="!agUsageInfo.antigravity && !agUsageInfo.error"
+            class="text-xs text-gray-500 dark:text-gray-400"
+            data-testid="antigravity-usage-missing"
+          >
+            {{ t('admin.accounts.antigravity.quota.missing') }}
+          </div>
+          <div
+            v-else-if="agUsageInfo.antigravity && agUsageInfo.antigravity.groups.length === 0"
+            class="text-xs text-gray-500 dark:text-gray-400"
+            data-testid="antigravity-usage-empty"
+          >
+            {{ t('admin.accounts.antigravity.quota.empty') }}
+          </div>
+          <div
+            v-for="(group, gIdx) in agUsageInfo.antigravity?.groups ?? []"
+            :key="`${group.display_name}-${gIdx}`"
+            class="space-y-1"
+          >
+            <div class="text-[10px] font-medium text-gray-600 dark:text-gray-300">
+              {{ group.display_name }}
+            </div>
+            <div
+              v-for="bucket in group.buckets"
+              :key="bucket.bucket_id"
+              class="space-y-0.5 text-[10px]"
+              :data-testid="`antigravity-bucket-${bucket.bucket_id}`"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="truncate text-gray-600 dark:text-gray-300">{{ bucket.display_name }}</span>
+                <span class="shrink-0 font-mono text-gray-700 dark:text-gray-200" data-testid="antigravity-bucket-percent">
+                  {{ formatAntigravityPercent(bucket.utilization) }}
+                </span>
+              </div>
+              <div
+                v-if="isFiniteNumber(bucket.utilization)"
+                class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600"
+                data-testid="antigravity-bucket-bar"
+              >
+                <div
+                  class="h-full rounded-full bg-indigo-500 transition-all"
+                  :style="{ width: `${clampPercent(bucket.utilization)}%` }"
+                />
+              </div>
+              <div class="flex items-center justify-between gap-2 text-[9px] text-gray-400 dark:text-gray-500">
+                <span>{{ bucket.window || '—' }}</span>
+                <span data-testid="antigravity-bucket-remaining">
+                  {{ formatAntigravityRemaining(bucket.remaining_seconds) }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
+          data-testid="antigravity-query-quota"
+          :disabled="agLoading"
+          @click="queryAntigravityQuota"
+        >
+          <svg
+            class="h-2.5 w-2.5"
+            :class="{ 'animate-spin': agLoading }"
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+            />
+          </svg>
+          {{ agUsageInfo ? t('admin.accounts.antigravity.quota.refresh') : t('admin.accounts.usageWindow.activeQuery') }}
+        </button>
+      </div>
+    </template>
+
     <!-- Other accounts: no usage window -->
     <template v-else>
       <div class="text-xs text-gray-400">-</div>
@@ -258,15 +363,20 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
+import { extractErrorReason, localizeAntigravityError } from '@/api/admin/antigravity'
+import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
 import type { Account, AccountUsageInfo, WindowStats } from '@/types'
 import { buildOpenAIUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import {
   accountUsageEpoch,
   fetchAccountUsageShared,
+  getAccountUsageEpochReactive,
   getCachedAccountUsage,
+  invalidateAccountUsage,
   markAccountUsageQueried,
   wasAccountUsageQueried
 } from '@/utils/accountUsageCache'
+import { isAntigravityAccountManageable } from '@/utils/platforms'
 import { formatCompactNumber } from '@/utils/format'
 import UsageProgressBar from './UsageProgressBar.vue'
 import RevenueAmount from '@/components/common/RevenueAmount.vue'
@@ -291,6 +401,110 @@ const loading = ref(false)
 const activeQueryLoading = ref(false)
 const error = ref<string | null>(null)
 const usageInfo = ref<AccountUsageInfo | null>(null)
+
+// Antigravity dedicated manual active-query state (never shares auto-fetch flow)
+const agLoading = ref(false)
+const agUsageInfo = ref<AccountUsageInfo | null>(null)
+const agError = ref<string | null>(null)
+let agRequestSeq = 0
+let agSelfInvalidatingEpoch: string | null = null
+
+const isAntigravityOAuth = computed(
+  () => props.account.platform === 'antigravity' && props.account.type === 'oauth'
+)
+const isManageableAntigravity = computed(() => isAntigravityAccountManageable(props.account))
+const antigravityVersionKey = computed(() => {
+  const tokenVersion = (props.account.credentials as Record<string, unknown> | undefined)?._token_version
+  return `antigravity:${props.account.id}:${String(tokenVersion ?? '')}:${isManageableAntigravity.value ? 1 : 0}`
+})
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value)
+
+const clampPercent = (value: number): number => Math.min(100, Math.max(0, value))
+
+const formatAntigravityPercent = (utilization: number | null | undefined): string => {
+  if (!isFiniteNumber(utilization)) return '—'
+  const rounded = Math.round(utilization * 10) / 10
+  return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}%`
+}
+
+const formatAntigravityRemaining = (remainingSeconds: number | null | undefined): string => {
+  if (!isFiniteNumber(remainingSeconds)) return '—'
+  const secs = Math.max(0, Math.trunc(remainingSeconds))
+  if (secs === 0) return '0s'
+  const hours = Math.floor(secs / 3600)
+  const mins = Math.floor((secs % 3600) / 60)
+  const rem = secs % 60
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+  if (mins > 0) return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
+  return `${rem}s`
+}
+
+const localizeAntigravityQuotaError = (code: string): string => {
+  const known = new Set([
+    'antigravity_quota_unavailable',
+    'antigravity_quota_rate_limited',
+    'antigravity_quota_unauthorized',
+    'antigravity_quota_forbidden',
+    'antigravity_quota_network_error',
+    'antigravity_quota_parse_failed'
+  ])
+  if (known.has(code)) {
+    return t(`admin.accounts.antigravity.quota.degradedErrors.${code}`)
+  }
+  return t('admin.accounts.antigravity.quota.degradedErrors.default')
+}
+
+const hydrateAntigravityFromCache = () => {
+  if (!isManageableAntigravity.value) {
+    agUsageInfo.value = null
+    agError.value = null
+    return
+  }
+  const cached = getCachedAccountUsage(props.account.id, 0, antigravityVersionKey.value)
+  agUsageInfo.value = cached
+  agError.value = null
+}
+
+const queryAntigravityQuota = async () => {
+  if (!isManageableAntigravity.value || agLoading.value) return
+  const seq = ++agRequestSeq
+  const accountId = props.account.id
+  const versionKey = antigravityVersionKey.value
+  const epoch = accountUsageEpoch(accountId)
+
+  agLoading.value = true
+  agError.value = null
+
+  const isStale = () =>
+    seq !== agRequestSeq ||
+    props.account.id !== accountId ||
+    antigravityVersionKey.value !== versionKey ||
+    accountUsageEpoch(accountId) !== epoch ||
+    !isManageableAntigravity.value
+
+  try {
+    const data = await fetchAccountUsageShared(accountId, 'active', 0, versionKey, () =>
+      adminAPI.accounts.getUsage(accountId, 'active')
+    )
+    if (isStale()) return
+    agUsageInfo.value = data
+  } catch (err) {
+    if (isStale()) return
+    invalidateAccountUsage(accountId)
+    agSelfInvalidatingEpoch = accountUsageEpoch(accountId)
+    if (extractErrorReason(err) === 'PLATFORM_RETIRED') {
+      forceAntigravityPlatformDisabled()
+    }
+    agUsageInfo.value = null
+    agError.value = localizeAntigravityError(err, 'admin.accounts.antigravity.quota.failed')
+  } finally {
+    if (seq === agRequestSeq) {
+      agLoading.value = false
+    }
+  }
+}
 
 // Show usage windows for OAuth and Setup Token accounts
 const showUsageWindows = computed(() => {
@@ -500,6 +714,10 @@ const autoSource = computed<'passive' | undefined>(() => {
 })
 
 onMounted(() => {
+  if (isAntigravityOAuth.value) {
+    hydrateAntigravityFromCache()
+    return
+  }
   if (shouldFetchUsage.value && !autoLoadAllowed.value) {
     // A skipped account the user already queried on this visit is loaded like
     // any other when its row is remounted (scroll, list reload, page refresh).
@@ -511,6 +729,39 @@ onMounted(() => {
   if (!shouldAutoLoadUsageOnMount.value) return
   loadUsage(autoSource.value)
 })
+
+watch(isManageableAntigravity, (manageable, wasManageable) => {
+  if (wasManageable && !manageable) {
+    agRequestSeq += 1
+    invalidateAccountUsage(props.account.id)
+    agUsageInfo.value = null
+    agError.value = null
+    agLoading.value = false
+  }
+})
+
+watch(
+  [() => props.account.id, antigravityVersionKey, () => getAccountUsageEpochReactive(props.account.id)],
+  ([nextId, nextVersion, nextEpoch], [prevId, prevVersion]) => {
+    if (
+      nextId === prevId &&
+      nextVersion === prevVersion &&
+      agSelfInvalidatingEpoch !== null &&
+      nextEpoch === agSelfInvalidatingEpoch
+    ) {
+      agSelfInvalidatingEpoch = null
+      return
+    }
+    agSelfInvalidatingEpoch = null
+    agRequestSeq += 1
+    agUsageInfo.value = null
+    agError.value = null
+    agLoading.value = false
+    if (isAntigravityOAuth.value && isManageableAntigravity.value) {
+      hydrateAntigravityFromCache()
+    }
+  }
+)
 
 watch(openAIUsageRefreshKey, (nextKey, prevKey) => {
   if (!prevKey || nextKey === prevKey) return

@@ -32,7 +32,7 @@
       </div>
 
       <!-- Base URL (API Key only) -->
-      <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+      <div v-if="!hasAntigravity" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
           <label
             id="bulk-edit-base-url-label"
@@ -65,7 +65,7 @@
       </div>
 
       <!-- Model restriction -->
-      <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+      <div v-if="!hasAntigravity" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
           <label
             id="bulk-edit-model-restriction-label"
@@ -285,7 +285,7 @@
       </div>
 
       <!-- Custom error codes -->
-      <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+      <div v-if="!hasAntigravity" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
           <div>
             <label
@@ -383,7 +383,7 @@
       </div>
 
       <!-- Intercept warmup requests (Anthropic only) -->
-      <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+      <div v-if="!hasAntigravity" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="flex items-center justify-between">
           <div class="flex-1 pr-4">
             <label
@@ -773,11 +773,29 @@
             v-model="enableGroups"
             id="bulk-edit-groups-enabled"
             type="checkbox"
+            :disabled="bulkGroupsDisabled"
             aria-controls="bulk-edit-groups"
-            class="rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500"
+            class="rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50"
           />
         </div>
-        <div id="bulk-edit-groups" :class="!enableGroups && 'pointer-events-none opacity-50'">
+        <p
+          v-if="hasMixedAntigravity"
+          data-testid="bulk-edit-antigravity-mixed-groups"
+          class="mb-2 text-xs text-amber-700 dark:text-amber-400"
+        >
+          {{ t('admin.accounts.antigravity.bulkMixedGroupsDisabled') }}
+        </p>
+        <p
+          v-else-if="isAntigravityOnly && groupsLoadState !== 'loaded'"
+          data-testid="bulk-edit-antigravity-groups-unavailable"
+          class="mb-2 text-xs text-amber-700 dark:text-amber-400"
+        >
+          {{ t('admin.accounts.antigravity.groupsLoadRequired') }}
+        </p>
+        <div
+          id="bulk-edit-groups"
+          :class="(!enableGroups || bulkGroupsDisabled) && 'pointer-events-none opacity-50'"
+        >
           <GroupSelector
             v-model="groupIds"
             :groups="bulkGroupOptions"
@@ -785,6 +803,19 @@
             aria-labelledby="bulk-edit-groups-label"
           />
         </div>
+        <label
+          v-if="enableGroups && isAntigravityOnly && hasUnavailableAntigravityGroups"
+          data-testid="bulk-edit-confirm-replace-unavailable-label"
+          class="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-700/50 dark:bg-amber-900/20 dark:text-amber-200"
+        >
+          <input
+            v-model="confirmReplaceUnavailableGroups"
+            type="checkbox"
+            data-testid="bulk-edit-confirm-replace-unavailable"
+            class="mt-0.5 rounded-sm border-amber-400 text-amber-600 focus:ring-amber-500"
+          />
+          <span>{{ t('admin.accounts.antigravity.bulkConfirmReplaceUnavailableGroups') }}</span>
+        </label>
       </div>
     </form>
 
@@ -833,12 +864,13 @@ import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import type { Proxy as ProxyConfig, AdminGroup, AccountPlatform, AccountType } from '@/types'
+import type { Proxy as ProxyConfig, AdminGroup, AccountWritablePlatform, AccountType } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
-import { isSupportedPlatform } from '@/utils/platforms'
+import { isAntigravitySelfUseGroup, isSupportedPlatform } from '@/utils/platforms'
+import { isDefiniteRejection } from '@/utils/writeOutcome'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import Icon from '@/components/icons/Icon.vue'
 import {
@@ -850,16 +882,23 @@ import { parseAccountBlockedModelPatterns } from '@/utils/accountBlockedModels'
 interface Props {
   show: boolean
   accountIds: number[]
-  selectedPlatforms: AccountPlatform[]
+  selectedPlatforms: AccountWritablePlatform[]
   selectedTypes: AccountType[]
   proxies: ProxyConfig[]
   groups: AdminGroup[]
+  groupsLoadState?: 'loading' | 'loaded' | 'failed'
+  hasUnavailableAntigravityGroups?: boolean
+  validateSelection?: (ids: number[]) => boolean
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  groupsLoadState: 'loaded',
+  hasUnavailableAntigravityGroups: false
+})
 const emit = defineEmits<{
   close: []
-  updated: []
+  updated: [submittedIds: number[]]
+  ambiguous: [submittedIds: number[]]
 }>()
 
 const { t } = useI18n()
@@ -867,13 +906,28 @@ const appStore = useAppStore()
 
 // Platform awareness
 const isMixedPlatform = computed(() => props.selectedPlatforms.length > 1)
-// 分组选项只列受支持平台；选中账号只有一个平台时只列该平台的分组
-const bulkGroupOptions = computed(() => props.groups.filter((g) => isSupportedPlatform(g.platform)))
+const hasAntigravity = computed(() => props.selectedPlatforms.includes('antigravity'))
+const isAntigravityOnly = computed(
+  () => props.selectedPlatforms.length === 1 && props.selectedPlatforms[0] === 'antigravity'
+)
+const hasMixedAntigravity = computed(() => hasAntigravity.value && !isAntigravityOnly.value)
+const bulkGroupsDisabled = computed(
+  () => hasMixedAntigravity.value || (isAntigravityOnly.value && props.groupsLoadState !== 'loaded')
+)
+// 分组选项：纯 Antigravity 只列自用 Antigravity 分组；其它只列受支持平台
+const bulkGroupOptions = computed(() =>
+  isAntigravityOnly.value
+    ? props.groups.filter(isAntigravitySelfUseGroup)
+    : props.groups.filter((g) => isSupportedPlatform(g.platform))
+)
 const bulkGroupPlatform = computed(() =>
   props.selectedPlatforms.length === 1 ? props.selectedPlatforms[0] : undefined
 )
 const supportsAccountBlockedModels = computed(
-  () => props.selectedPlatforms.length > 0 && props.selectedPlatforms.every(platform => platform !== 'openai')
+  () =>
+    props.selectedPlatforms.length > 0 &&
+    !hasAntigravity.value &&
+    props.selectedPlatforms.every(platform => platform !== 'openai')
 )
 
 // 是否全部为 Anthropic OAuth/SetupToken（RPM 配置仅在此条件下显示）
@@ -944,6 +998,27 @@ const bulkRpmStrategy = ref<'tiered' | 'sticky_exempt'>('tiered')
 const bulkRpmStickyBuffer = ref<number | null>(null)
 const userMsgQueueMode = ref<string | null>(null)
 const blockedModelPatternsText = ref('')
+const confirmReplaceUnavailableGroups = ref(false)
+
+watch(hasAntigravity, (present) => {
+  if (present) {
+    enableBaseUrl.value = false
+    enableModelRestriction.value = false
+    enableCustomErrorCodes.value = false
+    enableInterceptWarmup.value = false
+    enableBlockedModels.value = false
+    enableRpmLimit.value = false
+    userMsgQueueMode.value = null
+  }
+})
+
+watch(bulkGroupsDisabled, (disabled) => {
+  if (disabled) {
+    enableGroups.value = false
+    groupIds.value = []
+    confirmReplaceUnavailableGroups.value = false
+  }
+})
 const umqModeOptions = computed(() => [
   { value: '', label: t('admin.accounts.quotaControl.rpmLimit.umqModeOff') },
   { value: 'throttle', label: t('admin.accounts.quotaControl.rpmLimit.umqModeThrottle') },
@@ -1075,54 +1150,56 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     updates.status = status.value
   }
 
-  if (enableGroups.value) {
+  if (enableGroups.value && !bulkGroupsDisabled.value) {
     updates.group_ids = groupIds.value
   }
 
-  if (enableBaseUrl.value) {
-    const baseUrlValue = baseUrl.value.trim()
-    if (baseUrlValue) {
-      credentials.base_url = baseUrlValue
-      credentialsChanged = true
-    }
-  }
-
-  if (enableModelRestriction.value) {
-    // 统一使用 model_mapping 字段
-    if (modelRestrictionMode.value === 'whitelist') {
-      // 白名单模式：将模型转换为 model_mapping 格式（key=value）
-      // 空白名单表示“支持所有模型”，需显式发送空对象以覆盖已有限制。
-      const mapping: Record<string, string> = {}
-      for (const m of allowedModels.value) {
-        mapping[m] = m
+  if (!hasAntigravity.value) {
+    if (enableBaseUrl.value) {
+      const baseUrlValue = baseUrl.value.trim()
+      if (baseUrlValue) {
+        credentials.base_url = baseUrlValue
+        credentialsChanged = true
       }
-      credentials.model_mapping = mapping
-      credentialsChanged = true
-    } else {
-      // 映射模式下空配置同样表示“支持所有模型”。
-      const modelMapping = buildModelMappingObject()
-      credentials.model_mapping = modelMapping ?? {}
+    }
+
+    if (enableModelRestriction.value) {
+      // 统一使用 model_mapping 字段
+      if (modelRestrictionMode.value === 'whitelist') {
+        // 白名单模式：将模型转换为 model_mapping 格式（key=value）
+        // 空白名单表示“支持所有模型”，需显式发送空对象以覆盖已有限制。
+        const mapping: Record<string, string> = {}
+        for (const m of allowedModels.value) {
+          mapping[m] = m
+        }
+        credentials.model_mapping = mapping
+        credentialsChanged = true
+      } else {
+        // 映射模式下空配置同样表示“支持所有模型”。
+        const modelMapping = buildModelMappingObject()
+        credentials.model_mapping = modelMapping ?? {}
+        credentialsChanged = true
+      }
+    }
+
+    if (enableCustomErrorCodes.value) {
+      credentials.custom_error_codes_enabled = true
+      credentials.custom_error_codes = [...selectedErrorCodes.value]
       credentialsChanged = true
     }
-  }
 
-  if (enableCustomErrorCodes.value) {
-    credentials.custom_error_codes_enabled = true
-    credentials.custom_error_codes = [...selectedErrorCodes.value]
-    credentialsChanged = true
-  }
+    if (enableInterceptWarmup.value) {
+      credentials.intercept_warmup_requests = interceptWarmupRequests.value
+      credentialsChanged = true
+    }
 
-  if (enableInterceptWarmup.value) {
-    credentials.intercept_warmup_requests = interceptWarmupRequests.value
-    credentialsChanged = true
-  }
-
-  if (credentialsChanged) {
-    updates.credentials = credentials
+    if (credentialsChanged) {
+      updates.credentials = credentials
+    }
   }
 
   // RPM limit settings (写入 extra 字段)
-  if (enableRpmLimit.value) {
+  if (!hasAntigravity.value && enableRpmLimit.value) {
     const extra: Record<string, unknown> = {}
     if (rpmLimitEnabled.value && bulkBaseRpm.value != null && bulkBaseRpm.value > 0) {
       extra.base_rpm = bulkBaseRpm.value
@@ -1142,7 +1219,7 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   }
 
   // UMQ mode（独立于 RPM 保存）
-  if (userMsgQueueMode.value !== null) {
+  if (!hasAntigravity.value && userMsgQueueMode.value !== null) {
     if (!updates.extra) updates.extra = {}
     const umqExtra = updates.extra as Record<string, unknown>
     umqExtra.user_msg_queue_mode = userMsgQueueMode.value  // '' = 清除账号级覆盖
@@ -1163,26 +1240,42 @@ const handleClose = () => {
 }
 
 const handleSubmit = async () => {
-  if (props.accountIds.length === 0) {
+  const submittedIds = [...props.accountIds]
+  if (submittedIds.length === 0) {
     appStore.showError(t('admin.accounts.bulkEdit.noSelection'))
     return
   }
 
+  if (props.validateSelection && !props.validateSelection(submittedIds)) {
+    appStore.showError(t('admin.accounts.antigravity.selectionChanged'))
+    return
+  }
+
+  if (
+    enableGroups.value &&
+    isAntigravityOnly.value &&
+    props.hasUnavailableAntigravityGroups &&
+    !confirmReplaceUnavailableGroups.value
+  ) {
+    appStore.showError(t('admin.accounts.antigravity.bulkConfirmReplaceUnavailableGroups'))
+    return
+  }
+
   const hasAnyFieldEnabled =
-    enableBaseUrl.value ||
-    enableModelRestriction.value ||
-    enableCustomErrorCodes.value ||
-    enableInterceptWarmup.value ||
+    (!hasAntigravity.value && enableBaseUrl.value) ||
+    (!hasAntigravity.value && enableModelRestriction.value) ||
+    (!hasAntigravity.value && enableCustomErrorCodes.value) ||
+    (!hasAntigravity.value && enableInterceptWarmup.value) ||
     enableProxy.value ||
     enableConcurrency.value ||
     enableLoadFactor.value ||
     enablePriority.value ||
     enableRateMultiplier.value ||
     enableStatus.value ||
-    enableGroups.value ||
-    enableRpmLimit.value ||
+    (enableGroups.value && !bulkGroupsDisabled.value) ||
+    (!hasAntigravity.value && enableRpmLimit.value) ||
     (supportsAccountBlockedModels.value && enableBlockedModels.value) ||
-    userMsgQueueMode.value !== null
+    (!hasAntigravity.value && userMsgQueueMode.value !== null)
 
   if (!hasAnyFieldEnabled) {
     appStore.showError(t('admin.accounts.bulkEdit.noFieldsSelected'))
@@ -1195,14 +1288,14 @@ const handleSubmit = async () => {
     return
   }
 
-  await submitBulkUpdate(built)
+  await submitBulkUpdate(submittedIds, built)
 }
 
-const submitBulkUpdate = async (updates: Record<string, unknown>) => {
+const submitBulkUpdate = async (submittedIds: number[], updates: Record<string, unknown>) => {
   submitting.value = true
 
   try {
-    const res = await adminAPI.accounts.bulkUpdate(props.accountIds, updates)
+    const res = await adminAPI.accounts.bulkUpdate(submittedIds, updates)
     const success = res.success || 0
     const failed = res.failed || 0
 
@@ -1215,11 +1308,14 @@ const submitBulkUpdate = async (updates: Record<string, unknown>) => {
     }
 
     if (success > 0) {
-      emit('updated')
+      emit('updated', submittedIds)
       handleClose()
     }
   } catch (error: any) {
     appStore.showError(error.message || t('admin.accounts.bulkEdit.failed'))
+    if (!isDefiniteRejection(error)) {
+      emit('ambiguous', submittedIds)
+    }
     console.error('Error bulk updating accounts:', error)
   } finally {
     submitting.value = false
@@ -1267,6 +1363,7 @@ watch(
       bulkRpmStickyBuffer.value = null
       userMsgQueueMode.value = null
       blockedModelPatternsText.value = ''
+      confirmReplaceUnavailableGroups.value = false
     }
   }
 )

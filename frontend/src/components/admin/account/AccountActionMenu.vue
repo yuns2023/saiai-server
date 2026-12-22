@@ -14,7 +14,7 @@
               <Icon name="chart" size="sm" class="text-indigo-500" />
               {{ t('admin.accounts.viewStats') }}
             </button>
-            <button v-if="!isRetiredPlatform" data-testid="menu-set-owner" @click="$emit('set-owner', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+            <button v-if="!isReadOnly && account.platform !== 'antigravity'" data-testid="menu-set-owner" @click="$emit('set-owner', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="userCircle" size="sm" class="text-sky-600" />
               {{ t('admin.accounts.owner.menu') }}
             </button>
@@ -26,7 +26,7 @@
               <Icon name="badge" size="sm" class="text-gray-500" />
               {{ t('admin.accounts.planKind.menu') }}
             </button>
-            <template v-if="!isRetiredPlatform && (account.type === 'oauth' || account.type === 'setup-token')">
+            <template v-if="!isReadOnly && (account.type === 'oauth' || account.type === 'setup-token')">
               <button @click="$emit('reauth', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-blue-600 hover:bg-gray-100 dark:hover:bg-dark-700">
                 <Icon name="link" size="sm" />
                 {{ t('admin.accounts.reAuthorize') }}
@@ -41,7 +41,7 @@
               {{ t('admin.accounts.codexReset.title') }}
             </button>
             <div v-if="hasRecoverableState" class="my-1 border-t border-gray-100 dark:border-dark-700"></div>
-            <button v-if="!isRetiredPlatform && hasRecoverableState" @click="$emit('recover-state', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-emerald-600 hover:bg-gray-100 dark:hover:bg-dark-700">
+            <button v-if="!isReadOnly && hasRecoverableState" @click="$emit('recover-state', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-emerald-600 hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="sync" size="sm" />
               {{ t('admin.accounts.recoverState') }}
             </button>
@@ -53,7 +53,7 @@
               <Icon name="clock" size="sm" />
               {{ t('admin.accounts.quotaWindowRestart.menu') }}
             </button>
-            <button v-if="!isRetiredPlatform && hasQuotaLimit" @click="$emit('reset-quota', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-teal-600 hover:bg-gray-100 dark:hover:bg-dark-700">
+            <button v-if="!isReadOnly && hasQuotaLimit" @click="$emit('reset-quota', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-teal-600 hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="refresh" size="sm" />
               {{ t('admin.accounts.resetQuota') }}
             </button>
@@ -69,13 +69,14 @@ import { computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Icon } from '@/components/icons'
 import type { Account } from '@/types'
-import { isSupportedPlatform } from '@/utils/platforms'
+import { isManageableAccount } from '@/utils/platforms'
 
 const props = defineProps<{ show: boolean; account: Account | null; position: { top: number; left: number } | null }>()
 const emit = defineEmits(['close', 'stats', 'reauth', 'refresh-token', 'recover-state', 'clear-quota-snapshot', 'quota-window-restart', 'reset-quota', 'codex-reset', 'set-owner', 'market', 'plan-kind'])
 const { t } = useI18n()
-// Historic rows of a retired / unknown platform: read-only, no owner, reauth or recovery actions.
-const isRetiredPlatform = computed(() => !!props.account && !isSupportedPlatform(props.account.platform))
+// Read-only rows (retired / unknown platforms or unmanageable / disabled-switch Antigravity):
+// no owner, reauth, refresh, or recovery actions.
+const isReadOnly = computed(() => !props.account || !isManageableAccount(props.account))
 const isRateLimited = computed(() => {
   if (props.account?.rate_limit_reset_at && new Date(props.account.rate_limit_reset_at) > new Date()) {
     return true
