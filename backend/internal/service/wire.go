@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -261,14 +262,24 @@ func ProvideUserMessageQueueService(cache UserMsgQueueCache, rpmCache RPMCache, 
 }
 
 // ProvideSchedulerSnapshotService creates and starts SchedulerSnapshotService.
+// AntigravitySwitchService is injected so it finishes its initial load before
+// registering the scheduling-enabled rebuild callback and starting workers (I21).
 func ProvideSchedulerSnapshotService(
 	cache SchedulerCache,
 	outboxRepo SchedulerOutboxRepository,
 	accountRepo AccountRepository,
 	groupRepo GroupRepository,
 	cfg *config.Config,
+	antigravitySwitches *AntigravitySwitchService,
 ) *SchedulerSnapshotService {
 	svc := NewSchedulerSnapshotService(cache, outboxRepo, accountRepo, groupRepo, cfg)
+	if antigravitySwitches != nil {
+		antigravitySwitches.SetOnSchedulingEnabled(func(ctx context.Context) {
+			if err := svc.RebuildAntigravityBuckets(ctx, "switch_enabled"); err != nil {
+				slog.Warn("scheduler_snapshot.antigravity_rebuild_failed", "reason", "switch_enabled", "error", err)
+			}
+		})
+	}
 	svc.Start()
 	return svc
 }
@@ -669,6 +680,7 @@ var ProviderSet = wire.NewSet(
 	NewClaudeDeviceService,
 	NewClientDeviceService,
 	NewOpenAIGatewayService,
+	NewAntigravityGatewayService,
 	NewOAuthService,
 	NewOpenAIOAuthService,
 	NewAntigravityOAuthService,

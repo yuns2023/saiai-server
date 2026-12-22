@@ -43,10 +43,9 @@ type AntigravitySwitches struct {
 	// scheduler buckets and the background token refresh. Requires
 	// PlatformEnabled.
 	SchedulingEnabled bool `json:"scheduling_enabled"`
-	// GatewayEnabled will let the dedicated Antigravity entry serve requests
-	// (PR-G3). There is no such entry yet: existing Claude/OpenAI routes
-	// refuse antigravity groups whatever this says. Requires
-	// SchedulingEnabled.
+	// GatewayEnabled lets the dedicated Antigravity entry (/antigravity/v1internal:*)
+	// serve requests (PR-G3). Existing Claude/OpenAI routes still refuse
+	// antigravity groups whatever this says. Requires SchedulingEnabled.
 	GatewayEnabled bool `json:"gateway_enabled"`
 }
 
@@ -90,6 +89,10 @@ func AntigravityUserVisible() bool { return CurrentAntigravitySwitches().UserVis
 // AntigravitySchedulingEnabled reports whether marked antigravity accounts may
 // be bucketed and refreshed.
 func AntigravitySchedulingEnabled() bool { return CurrentAntigravitySwitches().SchedulingEnabled }
+
+// AntigravityGatewayEnabled reports whether the dedicated Antigravity gateway
+// endpoints may serve requests (requires SchedulingEnabled -> PlatformEnabled).
+func AntigravityGatewayEnabled() bool { return CurrentAntigravitySwitches().GatewayEnabled }
 
 // IsGroupWritablePlatform reports whether a group may be created on platform
 // (or keep platform on update): anthropic and openai always, antigravity

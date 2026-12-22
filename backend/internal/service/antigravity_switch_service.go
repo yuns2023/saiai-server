@@ -62,8 +62,15 @@ type AntigravitySwitchService struct {
 	settingRepo SettingRepository
 	interval    time.Duration
 
-	writeMu  sync.Mutex // serializes Update/UpdateWithBefore (lock order: writeMu -> mu)
-	mu       sync.Mutex // serializes Refresh/Update publication and Start/Stop state
+	writeMu sync.Mutex // serializes Update/UpdateWithBefore (lock order: writeMu -> mu)
+	mu      sync.Mutex // serializes Refresh/Update publication, callback registration, and Start/Stop state
+
+	onSchedulingEnabled  func(context.Context)
+	rebuildNotifyCh      chan struct{}
+	rebuildWorkerStarted bool
+	rebuildCtx           context.Context
+	rebuildCancel        context.CancelFunc
+
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	wg       sync.WaitGroup
@@ -76,7 +83,76 @@ func NewAntigravitySwitchService(settingRepo SettingRepository, interval time.Du
 	if interval <= 0 {
 		interval = DefaultAntigravitySwitchRefreshInterval
 	}
-	return &AntigravitySwitchService{settingRepo: settingRepo, interval: interval, stopCh: make(chan struct{})}
+	rebuildCtx, rebuildCancel := context.WithCancel(context.Background())
+	return &AntigravitySwitchService{
+		settingRepo:     settingRepo,
+		interval:        interval,
+		rebuildNotifyCh: make(chan struct{}, 1),
+		rebuildCtx:      rebuildCtx,
+		rebuildCancel:   rebuildCancel,
+		stopCh:          make(chan struct{}),
+	}
+}
+
+// SetOnSchedulingEnabled registers a callback invoked asynchronously (without
+// holding mu or writeMu) whenever the effective SchedulingEnabled switch
+// transitions from false to true, and immediately once if it is already true
+// at registration time. Concurrent notifications coalesce in a buffered
+// size-1 channel so a trailing rebuild is never dropped.
+func (s *AntigravitySwitchService) SetOnSchedulingEnabled(fn func(context.Context)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onSchedulingEnabled = fn
+	if fn == nil || s.stopped {
+		s.mu.Unlock()
+		return
+	}
+	startWorker := !s.rebuildWorkerStarted
+	if startWorker {
+		s.rebuildWorkerStarted = true
+		s.wg.Add(1)
+	}
+	alreadyEnabled := domain.AntigravitySchedulingEnabled()
+	s.mu.Unlock()
+
+	if startWorker {
+		go s.runRebuildWorker()
+	}
+	if alreadyEnabled {
+		s.signalSchedulingEnabled()
+	}
+}
+
+func (s *AntigravitySwitchService) signalSchedulingEnabled() {
+	if s == nil || s.rebuildNotifyCh == nil {
+		return
+	}
+	select {
+	case s.rebuildNotifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *AntigravitySwitchService) runRebuildWorker() {
+	defer s.wg.Done()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-s.rebuildNotifyCh:
+			s.mu.Lock()
+			fn := s.onSchedulingEnabled
+			stopped := s.stopped
+			ctx := s.rebuildCtx
+			s.mu.Unlock()
+			if stopped || fn == nil {
+				continue
+			}
+			fn(ctx)
+		}
+	}
 }
 
 // Get reads the stored switches from the database (not the process cache).
@@ -114,13 +190,20 @@ func (s *AntigravitySwitchService) refresh(ctx context.Context) (AntigravitySwit
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), antigravitySwitchReadTimeout)
 	defer cancel()
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	prevEff := domain.CurrentAntigravitySwitches()
 	sw, err := s.Get(readCtx)
 	if err != nil {
 		domain.SetAntigravitySwitches(AntigravitySwitches{})
+		s.mu.Unlock()
 		return AntigravitySwitches{}, err
 	}
 	domain.SetAntigravitySwitches(sw)
+	nextEff := domain.CurrentAntigravitySwitches()
+	shouldNotify := !prevEff.SchedulingEnabled && nextEff.SchedulingEnabled
+	s.mu.Unlock()
+	if shouldNotify {
+		s.signalSchedulingEnabled()
+	}
 	return sw, nil
 }
 
@@ -207,14 +290,19 @@ func (s *AntigravitySwitchService) Start() {
 	}()
 }
 
-// Stop ends the refresh loop.
+// Stop ends the refresh loop and waits for any async scheduling rebuild callback.
 func (s *AntigravitySwitchService) Stop() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	s.stopped = true
-	s.stopOnce.Do(func() { close(s.stopCh) })
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+		if s.rebuildCancel != nil {
+			s.rebuildCancel()
+		}
+	})
 	s.mu.Unlock()
 	s.wg.Wait()
 }

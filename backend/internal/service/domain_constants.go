@@ -100,6 +100,12 @@ func IsAntigravityAccountManageable(platform, accountType string, credentials ma
 	return domain.IsAntigravityAccountManageable(platform, accountType, credentials)
 }
 
+// AntigravityGatewayEnabled reports whether the dedicated Antigravity gateway
+// endpoints may serve requests (requires SchedulingEnabled -> PlatformEnabled).
+func AntigravityGatewayEnabled() bool {
+	return domain.AntigravityGatewayEnabled()
+}
+
 // Role constants
 const (
 	RoleAdmin = domain.RoleAdmin
