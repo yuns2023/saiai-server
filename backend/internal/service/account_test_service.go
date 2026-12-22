@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
@@ -52,10 +54,19 @@ type TestEvent struct {
 
 // AccountTestService handles account testing operations
 type AccountTestService struct {
-	accountRepo  AccountRepository
-	httpUpstream HTTPUpstream
-	cfg          *config.Config
-	rateLimits   *RateLimitService
+	accountRepo             AccountRepository
+	httpUpstream            HTTPUpstream
+	cfg                     *config.Config
+	rateLimits              *RateLimitService
+	antigravityOAuthService *AntigravityOAuthService
+}
+
+// SetAntigravityOAuthService wires the Antigravity OAuth service for read-only
+// connection testing (no implicit token refresh).
+func (s *AccountTestService) SetAntigravityOAuthService(svc *AntigravityOAuthService) {
+	if s != nil {
+		s.antigravityOAuthService = svc
+	}
 }
 
 // SetRateLimitService shares the Codex usage write fence with reset
@@ -180,6 +191,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
+	if account.Platform == PlatformAntigravity {
+		return s.testAntigravityAccountConnection(c, account)
+	}
 	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
 		return s.sendErrorAndEnd(c, platformErr.Error())
 	}
@@ -190,6 +204,70 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	}
 
 	return s.testClaudeAccountConnection(c, account, modelID)
+}
+
+// testAntigravityAccountConnection verifies an Antigravity OAuth account by
+// calling loadCodeAssist without refreshing or modifying credentials (I15).
+func (s *AccountTestService) testAntigravityAccountConnection(c *gin.Context, account *Account) error {
+	ctx := c.Request.Context()
+
+	// Always set SSE headers and emit test_start first.
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	c.Writer.Header().Set("X-Accel-Buffering", "no")
+	c.Writer.Flush()
+
+	s.sendEvent(c, TestEvent{Type: "test_start"})
+
+	if !domain.AntigravityPlatformEnabled() {
+		return s.sendErrorAndEnd(c, ErrPlatformRetired.Error())
+	}
+	if !IsAntigravityAccountManageable(account.Platform, account.Type, account.Credentials) {
+		return s.sendErrorAndEnd(c, "Antigravity account is not manageable")
+	}
+	if s.antigravityOAuthService == nil {
+		return s.sendErrorAndEnd(c, "Antigravity OAuth service is not configured")
+	}
+	if strings.TrimSpace(account.GetCredential("access_token")) == "" {
+		return s.sendErrorAndEnd(c, "No access token available; please refresh account credentials first")
+	}
+	if expiresAt := account.GetCredentialAsTime("expires_at"); expiresAt != nil && !time.Now().Before(*expiresAt) {
+		return s.sendErrorAndEnd(c, "Access token expired; please refresh account credentials first")
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, antigravity.DefaultRequestTimeout)
+	defer cancel()
+
+	lca, err := s.antigravityOAuthService.LoadCodeAssistForAccount(probeCtx, account)
+	if err != nil {
+		safeMsg := "Antigravity connection test failed"
+		if oauthErr, ok := antigravity.AsOAuthError(err); ok {
+			safeMsg = fmt.Sprintf("Antigravity connection test failed (%s)", oauthErr.Kind)
+		}
+		return s.sendErrorAndEnd(c, safeMsg)
+	}
+
+	tierLabel := "unknown"
+	projectLabel := "none"
+	if lca != nil {
+		if t := lca.EffectiveTier(); t != nil {
+			if strings.TrimSpace(t.Name) != "" {
+				tierLabel = t.Name
+			} else if strings.TrimSpace(t.ID) != "" {
+				tierLabel = t.ID
+			}
+		}
+		if strings.TrimSpace(lca.CloudAICompanionProject) != "" {
+			projectLabel = lca.CloudAICompanionProject
+		}
+	}
+	s.sendEvent(c, TestEvent{
+		Type: "content",
+		Text: fmt.Sprintf("Antigravity connected (tier=%s, project=%s)", tierLabel, projectLabel),
+	})
+	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+	return nil
 }
 
 // testClaudeAccountConnection tests an Anthropic Claude account's connection

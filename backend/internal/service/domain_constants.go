@@ -82,10 +82,22 @@ func IsGroupPlatformUserVisible(platform string) bool {
 	return domain.IsGroupPlatformUserVisible(platform)
 }
 
+// HasAntigravityAccountMarker reports whether credentials carry the agy_v2
+// marker as a JSON boolean true.
+func HasAntigravityAccountMarker(credentials map[string]any) bool {
+	return domain.HasAntigravityAccountMarker(credentials)
+}
+
 // IsAntigravityAccountUsable reports whether an account may enter antigravity
 // scheduling or refresh (switch on and agy_v2 marker present).
 func IsAntigravityAccountUsable(platform string, credentials map[string]any) bool {
 	return domain.IsAntigravityAccountUsable(platform, credentials)
+}
+
+// IsAntigravityAccountManageable reports whether an antigravity account may be
+// managed by PR-G2 flows (PlatformEnabled on, type oauth, agy_v2 true).
+func IsAntigravityAccountManageable(platform, accountType string, credentials map[string]any) bool {
+	return domain.IsAntigravityAccountManageable(platform, accountType, credentials)
 }
 
 // Role constants

@@ -88,6 +88,7 @@ func ProvideTokenRefreshService(
 	accountRepo AccountRepository,
 	oauthService *OAuthService,
 	openaiOAuthService *OpenAIOAuthService,
+	antigravityOAuthService *AntigravityOAuthService,
 	cacheInvalidator TokenCacheInvalidator,
 	schedulerCache SchedulerCache,
 	cfg *config.Config,
@@ -97,6 +98,8 @@ func ProvideTokenRefreshService(
 	refreshAPI *OAuthRefreshAPI,
 ) *TokenRefreshService {
 	svc := NewTokenRefreshService(accountRepo, oauthService, openaiOAuthService, cacheInvalidator, schedulerCache, cfg, tempUnschedCache)
+	// Wire Antigravity OAuth refresher/executor BEFORE Start().
+	svc.SetAntigravityOAuthService(antigravityOAuthService)
 	// 注入 OpenAI privacy opt-out 依赖
 	svc.SetPrivacyDeps(privacyClientFactory, proxyRepo)
 	// 注入统一 OAuth 刷新 API（消除 TokenRefreshService 与 TokenProvider 之间的竞争条件）
@@ -389,10 +392,15 @@ func ProvideAccountUsageService(
 	rateLimits *RateLimitService,
 	cfg *config.Config,
 	httpUpstream HTTPUpstream,
+	antigravityOAuthService *AntigravityOAuthService,
 ) *AccountUsageService {
 	svc := NewAccountUsageService(accountRepo, usageLogRepo, usageFetcher, cache, identityCache)
 	svc.SetRateLimitService(rateLimits)
 	svc.SetCodexTransport(cfg, httpUpstream)
+	svc.SetAntigravityOAuthService(antigravityOAuthService)
+	if antigravityOAuthService != nil {
+		antigravityOAuthService.SetUsageCacheInvalidator(svc)
+	}
 	return svc
 }
 
@@ -417,9 +425,11 @@ func ProvideAccountTestService(
 	httpUpstream HTTPUpstream,
 	cfg *config.Config,
 	rateLimits *RateLimitService,
+	antigravityOAuthService *AntigravityOAuthService,
 ) *AccountTestService {
 	svc := NewAccountTestService(accountRepo, httpUpstream, cfg)
 	svc.SetRateLimitService(rateLimits)
+	svc.SetAntigravityOAuthService(antigravityOAuthService)
 	return svc
 }
 
@@ -661,6 +671,7 @@ var ProviderSet = wire.NewSet(
 	NewOpenAIGatewayService,
 	NewOAuthService,
 	NewOpenAIOAuthService,
+	NewAntigravityOAuthService,
 	NewCompositeTokenCacheInvalidator,
 	wire.Bind(new(TokenCacheInvalidator), new(*CompositeTokenCacheInvalidator)),
 	NewOAuthRefreshAPI,

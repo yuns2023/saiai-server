@@ -21,14 +21,38 @@ import (
 // the switch off is the same person creating groups. Antigravity accounts
 // stay refused (the OAuth flow of PR-G2 will add its own path).
 //
-// Create rejects every other platform. Update accepts an unsupported platform
-// only when it equals the platform already stored on the row (soft-deleted
-// rows included), so unrelated fields of a legacy row can still be saved but
-// no row can be moved onto an unsupported platform. No group is moved to or
-// from antigravity, whatever the switch says.
+// Create rejects every unsupported platform, except a marked (agy_v2) oauth
+// antigravity account created inside AntigravityOAuthService while the
+// antigravity_platform_enabled settings row says exactly "true".
+//
+// Update forbids moving any account row to or from antigravity, forbids adding
+// agy_v2:true to a historical unmarked antigravity row, and forbids changing a
+// marked antigravity row away from oauth or stripping its agy_v2 marker.
+// Unrelated fields of a legacy unmarked row can still be saved.
 
-func guardPlatformCreate(platform string) error {
-	return service.ValidateSupportedPlatform(platform)
+func guardAccountPlatformCreate(ctx context.Context, client *dbent.Client, account *service.Account) error {
+	if account == nil {
+		return service.ErrAccountNilInput
+	}
+	if account.Platform != service.PlatformAntigravity {
+		return service.ValidateSupportedPlatform(account.Platform)
+	}
+	if !service.IsAntigravityOAuthCreateContext(ctx) {
+		return service.ErrPlatformUnsupported
+	}
+	if account.Type != service.AccountTypeOAuth || !service.HasAntigravityAccountMarker(account.Credentials) {
+		return service.ErrAntigravityAccountNotManageable
+	}
+	enabled, err := client.Setting.Query().
+		Where(dbsetting.KeyEQ(service.SettingKeyAntigravityPlatformEnabled), dbsetting.ValueEQ("true")).
+		Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return service.ErrPlatformRetired
+	}
+	return nil
 }
 
 func guardGroupPlatformCreate(ctx context.Context, client *dbent.Client, platform string) error {
@@ -47,20 +71,35 @@ func guardGroupPlatformCreate(ctx context.Context, client *dbent.Client, platfor
 	return service.ErrPlatformRetired
 }
 
-func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id int64, platform string) error {
-	if service.IsSupportedPlatform(platform) {
-		return nil
-	}
-	unchanged, err := client.Account.Query().
-		Where(dbaccount.IDEQ(id), dbaccount.PlatformEQ(platform)).
-		Exist(mixins.SkipSoftDelete(ctx))
+func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id int64, platform, accountType string, credentials map[string]any) error {
+	stored, err := client.Account.Query().
+		Where(dbaccount.IDEQ(id)).
+		Select(dbaccount.FieldPlatform, dbaccount.FieldType, dbaccount.FieldCredentials).
+		Only(mixins.SkipSoftDelete(ctx))
 	if err != nil {
+		if dbent.IsNotFound(err) {
+			return service.ValidateSupportedPlatform(platform)
+		}
 		return err
 	}
-	if unchanged {
-		return nil
+	if stored.Platform != platform {
+		if stored.Platform == service.PlatformAntigravity || platform == service.PlatformAntigravity {
+			return service.ErrPlatformUnsupported
+		}
+		return service.ValidateSupportedPlatform(platform)
 	}
-	return service.ValidateSupportedPlatform(platform)
+	if platform != service.PlatformAntigravity {
+		return service.ValidateSupportedPlatform(platform)
+	}
+	wasMarked := service.HasAntigravityAccountMarker(stored.Credentials)
+	nowMarked := service.HasAntigravityAccountMarker(credentials)
+	if !wasMarked && nowMarked {
+		return service.ErrAntigravityAccountNotManageable
+	}
+	if wasMarked && (accountType != service.AccountTypeOAuth || !nowMarked) {
+		return service.ErrAntigravityAccountNotManageable
+	}
+	return nil
 }
 
 func guardGroupPlatformUpdate(ctx context.Context, client *dbent.Client, id int64, platform string) error {

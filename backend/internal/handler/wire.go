@@ -19,6 +19,7 @@ func ProvideAdminHandlers(
 	backupHandler *admin.BackupHandler,
 	oauthHandler *admin.OAuthHandler,
 	openaiOAuthHandler *admin.OpenAIOAuthHandler,
+	antigravityOAuthHandler *admin.AntigravityOAuthHandler,
 	proxyHandler *admin.ProxyHandler,
 	redeemHandler *admin.RedeemHandler,
 	promoHandler *admin.PromoHandler,
@@ -39,8 +40,10 @@ func ProvideAdminHandlers(
 	marketPayoutsHandler *admin.MarketPayoutsHandler,
 	claudeDevicePlatformHandler *admin.ClaudeDevicePlatformHandler,
 	hostedOwnerService *service.HostedOwnerService,
+	antigravityOAuthService *service.AntigravityOAuthService,
 ) *AdminHandlers {
 	accountHandler.SetHostedOwnerService(hostedOwnerService)
+	accountHandler.SetAntigravityOAuthService(antigravityOAuthService)
 	groupHandler.SetHostedOwnerService(hostedOwnerService)
 	openaiOAuthHandler.SetHostedOwnerService(hostedOwnerService)
 	return &AdminHandlers{
@@ -54,6 +57,7 @@ func ProvideAdminHandlers(
 		Backup:           backupHandler,
 		OAuth:            oauthHandler,
 		OpenAIOAuth:      openaiOAuthHandler,
+		AntigravityOAuth: antigravityOAuthHandler,
 		Proxy:            proxyHandler,
 		Redeem:           redeemHandler,
 		Promo:            promoHandler,
@@ -211,6 +215,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewBackupHandler,
 	admin.NewOAuthHandler,
 	admin.NewOpenAIOAuthHandler,
+	admin.NewAntigravityOAuthHandler,
 	admin.NewProxyHandler,
 	admin.NewRedeemHandler,
 	admin.NewPromoHandler,

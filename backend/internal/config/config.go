@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/spf13/viper"
 )
@@ -66,6 +67,7 @@ type Config struct {
 	JWT                     JWTConfig                     `mapstructure:"jwt"`
 	Totp                    TotpConfig                    `mapstructure:"totp"`
 	LinuxDo                 LinuxDoConnectConfig          `mapstructure:"linuxdo_connect"`
+	AntigravityOAuth        AntigravityOAuthConfig        `mapstructure:"antigravity_oauth"`
 	Default                 DefaultConfig                 `mapstructure:"default"`
 	RateLimit               RateLimitConfig               `mapstructure:"rate_limit"`
 	Pricing                 PricingConfig                 `mapstructure:"pricing"`
@@ -122,6 +124,15 @@ type UpdateConfig struct {
 	// 支持 http/https/socks5/socks5h 协议
 	// 例如: "http://127.0.0.1:7890", "socks5://127.0.0.1:1080"
 	ProxyURL string `mapstructure:"proxy_url"`
+}
+
+// AntigravityOAuthConfig configures the Antigravity OAuth onboarding and refresh
+// client. Empty ClientSecret is allowed at startup; OAuth onboarding and token
+// refresh return a configuration error until it is provided.
+type AntigravityOAuthConfig struct {
+	ClientID     string `mapstructure:"client_id"`
+	ClientSecret string `mapstructure:"client_secret"`
+	UserAgent    string `mapstructure:"user_agent"`
 }
 
 // CryptoPayConfig configures the self-hosted stablecoin top-up. Everything
@@ -1074,6 +1085,15 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	cfg.LinuxDo.UserInfoEmailPath = strings.TrimSpace(cfg.LinuxDo.UserInfoEmailPath)
 	cfg.LinuxDo.UserInfoIDPath = strings.TrimSpace(cfg.LinuxDo.UserInfoIDPath)
 	cfg.LinuxDo.UserInfoUsernamePath = strings.TrimSpace(cfg.LinuxDo.UserInfoUsernamePath)
+	cfg.AntigravityOAuth.ClientID = strings.TrimSpace(cfg.AntigravityOAuth.ClientID)
+	if cfg.AntigravityOAuth.ClientID == "" {
+		cfg.AntigravityOAuth.ClientID = antigravity.DefaultClientID
+	}
+	cfg.AntigravityOAuth.ClientSecret = strings.TrimSpace(cfg.AntigravityOAuth.ClientSecret)
+	cfg.AntigravityOAuth.UserAgent = strings.TrimSpace(cfg.AntigravityOAuth.UserAgent)
+	if cfg.AntigravityOAuth.UserAgent == "" {
+		cfg.AntigravityOAuth.UserAgent = antigravity.DefaultUserAgent
+	}
 	cfg.Dashboard.KeyPrefix = strings.TrimSpace(cfg.Dashboard.KeyPrefix)
 	cfg.CORS.AllowedOrigins = normalizeStringSlice(cfg.CORS.AllowedOrigins)
 	cfg.Security.ResponseHeaders.AdditionalAllowed = normalizeStringSlice(cfg.Security.ResponseHeaders.AdditionalAllowed)
@@ -1242,6 +1262,11 @@ func setDefaults() {
 	viper.SetDefault("linuxdo_connect.userinfo_email_path", "")
 	viper.SetDefault("linuxdo_connect.userinfo_id_path", "")
 	viper.SetDefault("linuxdo_connect.userinfo_username_path", "")
+
+	// Antigravity OAuth (empty client_secret keeps startup working)
+	viper.SetDefault("antigravity_oauth.client_id", antigravity.DefaultClientID)
+	viper.SetDefault("antigravity_oauth.client_secret", "")
+	viper.SetDefault("antigravity_oauth.user_agent", antigravity.DefaultUserAgent)
 
 	// Database
 	viper.SetDefault("database.host", "localhost")

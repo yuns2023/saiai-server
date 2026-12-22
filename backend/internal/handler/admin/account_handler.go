@@ -55,12 +55,19 @@ type AccountHandler struct {
 	rpmCache                service.RPMCache
 	tokenCacheInvalidator   service.TokenCacheInvalidator
 	hostedOwnerService      *service.HostedOwnerService
+	antigravityOAuthService *service.AntigravityOAuthService
 }
 
 // SetHostedOwnerService wires the hosted owner service (owner column, owner
 // filter and the owner endpoint). Nil leaves those features disabled.
 func (h *AccountHandler) SetHostedOwnerService(s *service.HostedOwnerService) {
 	h.hostedOwnerService = s
+}
+
+// SetAntigravityOAuthService wires the dedicated Antigravity OAuth service used
+// by single and batch refresh endpoints.
+func (h *AccountHandler) SetAntigravityOAuthService(s *service.AntigravityOAuthService) {
+	h.antigravityOAuthService = s
 }
 
 // NewAccountHandler creates a new admin account handler
@@ -1057,6 +1064,19 @@ func (h *AccountHandler) PreviewFromCRS(c *gin.Context) {
 
 // refreshSingleAccount refreshes credentials for a single OAuth account.
 func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *service.Account) (*service.Account, error) {
+	if account.Platform == service.PlatformAntigravity {
+		if h.antigravityOAuthService == nil {
+			return nil, service.ErrAntigravityOAuthNotConfigured
+		}
+		res, err := h.antigravityOAuthService.RefreshAccount(ctx, account.ID, service.AntigravityRefreshManual)
+		if err != nil {
+			return nil, service.MapAntigravityRefreshResultError(err)
+		}
+		if res.Outcome == service.AntigravityRefreshOutcomeLockHeld {
+			return nil, service.ErrAntigravityRefreshInProgress
+		}
+		return res.Account, nil
+	}
 	if platformErr := service.ValidateSupportedPlatform(account.Platform); platformErr != nil {
 		return nil, platformErr
 	}

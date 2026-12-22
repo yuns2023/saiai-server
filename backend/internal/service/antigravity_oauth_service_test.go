@@ -1,0 +1,908 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+type agyFakeSessionStore struct {
+	mu       sync.Mutex
+	sessions map[string]*AntigravityOAuthSession
+	saveErr  error
+	consErr  error
+	consumed int
+}
+
+func newAgyFakeSessionStore() *agyFakeSessionStore {
+	return &agyFakeSessionStore{sessions: make(map[string]*AntigravityOAuthSession)}
+}
+
+func (s *agyFakeSessionStore) Save(_ context.Context, id string, sess *AntigravityOAuthSession, _ time.Duration) error {
+	if s.saveErr != nil {
+		return s.saveErr
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *sess
+	s.sessions[id] = &cp
+	return nil
+}
+
+func (s *agyFakeSessionStore) ConsumeMatchingState(_ context.Context, id, state string) (*AntigravityOAuthSession, AntigravityOAuthConsumeResult, error) {
+	if s.consErr != nil {
+		return nil, AntigravityConsumeNotFound, s.consErr
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok {
+		return nil, AntigravityConsumeNotFound, nil
+	}
+	if sess.State != state {
+		return nil, AntigravityConsumeStateMismatch, nil
+	}
+	delete(s.sessions, id)
+	s.consumed++
+	cp := *sess
+	return &cp, AntigravityConsumeOK, nil
+}
+
+type agyFakeTokenCache struct {
+	mu          sync.Mutex
+	acquired    bool
+	lockErr     error
+	lockHeld    bool
+	released    int
+	deletedKeys []string
+	tempDeleted []int64
+}
+
+func newAgyFakeTokenCache() *agyFakeTokenCache {
+	return &agyFakeTokenCache{acquired: true}
+}
+
+func (c *agyFakeTokenCache) GetAccessToken(context.Context, string) (string, error) { return "", nil }
+func (c *agyFakeTokenCache) SetAccessToken(context.Context, string, string, time.Duration) error {
+	return nil
+}
+func (c *agyFakeTokenCache) DeleteAccessToken(_ context.Context, key string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deletedKeys = append(c.deletedKeys, key)
+	return nil
+}
+func (c *agyFakeTokenCache) AcquireRefreshLock(context.Context, string, time.Duration) (string, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lockErr != nil {
+		return "", false, c.lockErr
+	}
+	if c.lockHeld || !c.acquired {
+		return "", false, nil
+	}
+	c.lockHeld = true
+	return "lock-tok", true, nil
+}
+func (c *agyFakeTokenCache) ReleaseRefreshLock(context.Context, string, string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lockHeld = false
+	c.released++
+	return nil
+}
+
+type agyFakeTempUnschedCache struct {
+	deleted []int64
+}
+
+func (c *agyFakeTempUnschedCache) SetTempUnsched(context.Context, int64, *TempUnschedState) error {
+	return nil
+}
+func (c *agyFakeTempUnschedCache) GetTempUnsched(context.Context, int64) (*TempUnschedState, error) {
+	return nil, nil
+}
+func (c *agyFakeTempUnschedCache) DeleteTempUnsched(_ context.Context, id int64) error {
+	c.deleted = append(c.deleted, id)
+	return nil
+}
+
+type agyFakeClient struct {
+	clientID     string
+	configured   bool
+	exchangeFn   func(ctx context.Context, code, verifier, proxy string) (*antigravity.TokenResponse, error)
+	refreshFn    func(ctx context.Context, rt, proxy string) (*antigravity.TokenResponse, error)
+	userInfoFn   func(ctx context.Context, at, proxy string) (*antigravity.UserInfo, error)
+	loadAssistFn func(ctx context.Context, at, proxy string) (*antigravity.LoadCodeAssistResponse, error)
+	quotaFn      func(ctx context.Context, at, proxy string) (*antigravity.QuotaSummaryResponse, error)
+}
+
+func (c *agyFakeClient) ClientID() string   { return c.clientID }
+func (c *agyFakeClient) IsConfigured() bool { return c.configured }
+func (c *agyFakeClient) ExchangeCode(ctx context.Context, code, verifier, proxy string) (*antigravity.TokenResponse, error) {
+	return c.exchangeFn(ctx, code, verifier, proxy)
+}
+func (c *agyFakeClient) RefreshToken(ctx context.Context, rt, proxy string) (*antigravity.TokenResponse, error) {
+	return c.refreshFn(ctx, rt, proxy)
+}
+func (c *agyFakeClient) FetchUserInfo(ctx context.Context, at, proxy string) (*antigravity.UserInfo, error) {
+	return c.userInfoFn(ctx, at, proxy)
+}
+func (c *agyFakeClient) LoadCodeAssist(ctx context.Context, at, proxy string) (*antigravity.LoadCodeAssistResponse, error) {
+	return c.loadAssistFn(ctx, at, proxy)
+}
+func (c *agyFakeClient) RetrieveUserQuotaSummary(ctx context.Context, at, proxy string) (*antigravity.QuotaSummaryResponse, error) {
+	return c.quotaFn(ctx, at, proxy)
+}
+
+type agyFakeAccountRepo struct {
+	*mockAccountRepoBasic
+	mu                sync.Mutex
+	accounts          map[int64]*Account
+	nextID            int64
+	createdWithGroups map[int64][]int64
+	createErr         error
+	getByIDErr        error
+	updateLockedHook  func(*Account)
+	setErrorCalls     []string
+	setTempCalls      []string
+	clearTempCalls    int
+	bulkUpdateCalls   int
+	lastBulkUpdate    AccountBulkUpdate
+}
+
+func newAgyFakeAccountRepo() *agyFakeAccountRepo {
+	return &agyFakeAccountRepo{
+		mockAccountRepoBasic: &mockAccountRepoBasic{},
+		accounts:             make(map[int64]*Account),
+		nextID:               100,
+		createdWithGroups:    make(map[int64][]int64),
+	}
+}
+
+func (r *agyFakeAccountRepo) clone(a *Account) *Account {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	if a.Credentials != nil {
+		cp.Credentials = make(map[string]any, len(a.Credentials))
+		for k, v := range a.Credentials {
+			cp.Credentials[k] = v
+		}
+	}
+	if a.Extra != nil {
+		cp.Extra = make(map[string]any, len(a.Extra))
+		for k, v := range a.Extra {
+			cp.Extra[k] = v
+		}
+	}
+	if a.GroupIDs != nil {
+		cp.GroupIDs = append([]int64(nil), a.GroupIDs...)
+	}
+	if a.TempUnschedulableUntil != nil {
+		t := *a.TempUnschedulableUntil
+		cp.TempUnschedulableUntil = &t
+	}
+	return &cp
+}
+
+func (r *agyFakeAccountRepo) CreateWithGroups(ctx context.Context, a *Account, groupIDs []int64) error {
+	if !IsAntigravityOAuthCreateContext(ctx) {
+		return ErrPlatformUnsupported
+	}
+	if r.createErr != nil {
+		return r.createErr
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nextID++
+	a.ID = r.nextID
+	a.CreatedAt = time.Now().UTC()
+	a.UpdatedAt = a.CreatedAt
+	a.GroupIDs = append([]int64(nil), groupIDs...)
+	r.accounts[a.ID] = r.clone(a)
+	r.createdWithGroups[a.ID] = append([]int64(nil), groupIDs...)
+	return nil
+}
+
+func (r *agyFakeAccountRepo) GetByID(_ context.Context, id int64) (*Account, error) {
+	if r.getByIDErr != nil {
+		return nil, r.getByIDErr
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.accounts[id]
+	if !ok {
+		return nil, ErrAccountNotFound
+	}
+	return r.clone(a), nil
+}
+
+func (r *agyFakeAccountRepo) GetByIDs(_ context.Context, ids []int64) ([]*Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*Account
+	for _, id := range ids {
+		if a, ok := r.accounts[id]; ok {
+			out = append(out, r.clone(a))
+		}
+	}
+	return out, nil
+}
+
+func (r *agyFakeAccountRepo) UpdateLocked(_ context.Context, id int64, apply func(*Account) error) (*Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.accounts[id]
+	if !ok {
+		return nil, ErrAccountNotFound
+	}
+	working := r.clone(a)
+	if r.updateLockedHook != nil {
+		r.updateLockedHook(working)
+	}
+	if err := apply(working); err != nil {
+		return nil, err
+	}
+	working.UpdatedAt = time.Now().UTC()
+	r.accounts[id] = r.clone(working)
+	return r.clone(working), nil
+}
+
+func (r *agyFakeAccountRepo) BindGroups(_ context.Context, id int64, groupIDs []int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if a, ok := r.accounts[id]; ok {
+		a.GroupIDs = append([]int64(nil), groupIDs...)
+	}
+	return nil
+}
+
+func (r *agyFakeAccountRepo) SetError(_ context.Context, id int64, msg string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.setErrorCalls = append(r.setErrorCalls, msg)
+	if a, ok := r.accounts[id]; ok {
+		a.Status = StatusError
+		a.ErrorMessage = msg
+	}
+	return nil
+}
+
+func (r *agyFakeAccountRepo) SetTempUnschedulable(_ context.Context, id int64, until time.Time, reason string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.setTempCalls = append(r.setTempCalls, reason)
+	if a, ok := r.accounts[id]; ok {
+		t := until
+		a.TempUnschedulableUntil = &t
+		a.TempUnschedulableReason = reason
+	}
+	return nil
+}
+
+func (r *agyFakeAccountRepo) ClearTempUnschedulable(_ context.Context, id int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.clearTempCalls++
+	if a, ok := r.accounts[id]; ok {
+		a.TempUnschedulableUntil = nil
+		a.TempUnschedulableReason = ""
+	}
+	return nil
+}
+
+func (r *agyFakeAccountRepo) SetSchedulable(_ context.Context, id int64, schedulable bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if a, ok := r.accounts[id]; ok {
+		a.Schedulable = schedulable
+	}
+	return nil
+}
+
+func (r *agyFakeAccountRepo) BulkUpdate(_ context.Context, _ []int64, updates AccountBulkUpdate) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.bulkUpdateCalls++
+	r.lastBulkUpdate = updates
+	return 1, nil
+}
+
+type agyFakeGroupRepo struct {
+	GroupRepository
+	groups map[int64]*Group
+}
+
+func (r *agyFakeGroupRepo) GetByID(_ context.Context, id int64) (*Group, error) {
+	g, ok := r.groups[id]
+	if !ok {
+		return nil, ErrGroupNotFound
+	}
+	return g, nil
+}
+
+func (r *agyFakeGroupRepo) ExistsByIDs(_ context.Context, ids []int64) (map[int64]bool, error) {
+	out := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		_, ok := r.groups[id]
+		out[id] = ok
+	}
+	return out, nil
+}
+
+func (r *agyFakeGroupRepo) GetByIDLite(_ context.Context, id int64) (*Group, error) {
+	return r.GetByID(context.Background(), id)
+}
+
+func TestAntigravityOAuthCreateLifecycleAndPreChecks(t *testing.T) {
+	defer domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
+
+	repo := newAgyFakeAccountRepo()
+	groups := &agyFakeGroupRepo{groups: map[int64]*Group{
+		1: {ID: 1, Platform: PlatformAntigravity},
+		2: {ID: 2, Platform: PlatformAnthropic},
+		3: {ID: 3, Platform: PlatformAntigravity, MarketTier: true},
+		4: {ID: 4, Platform: PlatformAntigravity, HostedUsageEnabled: true},
+	}}
+	sessStore := newAgyFakeSessionStore()
+	tokenCache := newAgyFakeTokenCache()
+	invalidator := NewCompositeTokenCacheInvalidator(tokenCache)
+	tempCache := &agyFakeTempUnschedCache{}
+	svc := NewAntigravityOAuthService(repo, groups, nil, sessStore, tokenCache, invalidator, tempCache, &config.Config{})
+
+	fakeClient := &agyFakeClient{
+		clientID:   "test-client",
+		configured: true,
+		exchangeFn: func(context.Context, string, string, string) (*antigravity.TokenResponse, error) {
+			return &antigravity.TokenResponse{RefreshToken: "rt-1", AccessToken: "ex-at"}, nil
+		},
+		refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+			return &antigravity.TokenResponse{AccessToken: "rf-at", ExpiresIn: 3600, Scope: "s1", TokenType: "Bearer"}, nil
+		},
+		userInfoFn: func(context.Context, string, string) (*antigravity.UserInfo, error) {
+			return nil, errors.New("userinfo down")
+		},
+		loadAssistFn: func(context.Context, string, string) (*antigravity.LoadCodeAssistResponse, error) {
+			return nil, errors.New("lca down")
+		},
+	}
+	svc.SetClientForTest(fakeClient)
+
+	authRes, err := svc.GenerateAuthURL(context.Background(), nil)
+	require.NoError(t, err)
+	require.Contains(t, authRes.AuthURL, "redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback")
+	require.Contains(t, authRes.AuthURL, "code_challenge_method=S256")
+
+	sessStore.mu.Lock()
+	state := sessStore.sessions[authRes.SessionID].State
+	sessStore.mu.Unlock()
+
+	// Pre-checks for invalid groups MUST NOT consume the session.
+	for _, gid := range []int64{2, 3, 4, 999} {
+		_, err := svc.CreateAccountFromOAuth(context.Background(), AntigravityCreateFromOAuthInput{
+			SessionID: authRes.SessionID,
+			Code:      "code-1",
+			State:     state,
+			GroupIDs:  []int64{gid},
+		})
+		require.Error(t, err)
+		require.Equal(t, 0, sessStore.consumed, "group %d must not consume session", gid)
+	}
+
+	// Wrong state must not consume session.
+	_, err = svc.CreateAccountFromOAuth(context.Background(), AntigravityCreateFromOAuthInput{
+		SessionID: authRes.SessionID,
+		Code:      "code-1",
+		State:     "wrong-state",
+	})
+	require.ErrorIs(t, err, ErrAntigravityOAuthStateMismatch)
+	require.Equal(t, 0, sessStore.consumed)
+
+	// Step 2 failure creates no account.
+	fakeClient.refreshFn = func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+		return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, HTTPStatus: 502}
+	}
+	_, err = svc.CreateAccountFromOAuth(context.Background(), AntigravityCreateFromOAuthInput{
+		SessionID: authRes.SessionID,
+		Code:      "code-1",
+		State:     state,
+	})
+	require.Error(t, err)
+	require.Empty(t, repo.accounts)
+
+	// Re-generate session and succeed with degraded Step 3 & Step 4, no groups (I08).
+	authRes2, err := svc.GenerateAuthURL(context.Background(), nil)
+	require.NoError(t, err)
+	sessStore.mu.Lock()
+	state2 := sessStore.sessions[authRes2.SessionID].State
+	sessStore.mu.Unlock()
+	fakeClient.refreshFn = func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+		return &antigravity.TokenResponse{AccessToken: "rf-at-2", ExpiresIn: 3600, Scope: "s6", TokenType: "Bearer"}, nil
+	}
+	res, err := svc.CreateAccountFromOAuth(context.Background(), AntigravityCreateFromOAuthInput{
+		SessionID: authRes2.SessionID,
+		Code:      "code-2",
+		State:     state2,
+	})
+	require.NoError(t, err)
+	require.Equal(t, PlatformAntigravity, res.Account.Platform)
+	require.Equal(t, AccountTypeOAuth, res.Account.Type)
+	require.Empty(t, res.Account.GroupIDs, "empty group_ids must stay ungrouped")
+	require.ElementsMatch(t, []string{AntigravityWarningUserInfoUnavailable, AntigravityWarningLoadCodeAssistUnavailable}, res.Warnings)
+
+	stored := repo.accounts[res.Account.ID]
+	require.Equal(t, true, stored.Credentials[AntigravityAccountMarkerKey])
+	require.Equal(t, "rf-at-2", stored.Credentials["access_token"])
+	require.Equal(t, "rt-1", stored.Credentials["refresh_token"])
+	_, hasIDToken := stored.Credentials["id_token"]
+	require.False(t, hasIDToken)
+	require.Greater(t, stored.GetCredentialAsInt64("_token_version"), int64(0))
+}
+
+func TestAntigravityReauthIdentityAndR2Recovery(t *testing.T) {
+	defer domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
+
+	repo := newAgyFakeAccountRepo()
+	legacyID := int64(1)
+	repo.accounts[legacyID] = &Account{
+		ID:          legacyID,
+		Platform:    PlatformAntigravity,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"access_token": "legacy"},
+	}
+	revokedID := int64(2)
+	repo.accounts[revokedID] = &Account{
+		ID:           revokedID,
+		Platform:     PlatformAntigravity,
+		Type:         AccountTypeOAuth,
+		Status:       StatusError,
+		ErrorMessage: AntigravityRevokedErrorPrefix + "oauth authorization rejected",
+		Credentials: map[string]any{
+			AntigravityAccountMarkerKey: true,
+			"_token_version":            int64(100),
+		},
+		Extra: map[string]any{antigravity.ExtraKeyGoogleID: "gid-expected"},
+	}
+	otherErrID := int64(3)
+	repo.accounts[otherErrID] = &Account{
+		ID:           otherErrID,
+		Platform:     PlatformAntigravity,
+		Type:         AccountTypeOAuth,
+		Status:       StatusError,
+		ErrorMessage: "admin manual pause reason",
+		Credentials: map[string]any{
+			AntigravityAccountMarkerKey: true,
+			"_token_version":            int64(100),
+		},
+		Extra: map[string]any{antigravity.ExtraKeyGoogleID: "gid-expected"},
+	}
+
+	sessStore := newAgyFakeSessionStore()
+	tokenCache := newAgyFakeTokenCache()
+	invalidator := NewCompositeTokenCacheInvalidator(tokenCache)
+	usageCache := NewUsageCache()
+	svc := NewAntigravityOAuthService(repo, nil, nil, sessStore, tokenCache, invalidator, &agyFakeTempUnschedCache{}, &config.Config{})
+	svc.SetUsageCacheInvalidator(usageCache)
+
+	fakeClient := &agyFakeClient{
+		clientID:   "cid",
+		configured: true,
+		exchangeFn: func(context.Context, string, string, string) (*antigravity.TokenResponse, error) {
+			return &antigravity.TokenResponse{RefreshToken: "rt-new"}, nil
+		},
+		refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+			return &antigravity.TokenResponse{AccessToken: "at-new", ExpiresIn: 3600}, nil
+		},
+		userInfoFn: func(context.Context, string, string) (*antigravity.UserInfo, error) {
+			return &antigravity.UserInfo{ID: "gid-wrong", Email: "wrong@example.com"}, nil
+		},
+		loadAssistFn: func(context.Context, string, string) (*antigravity.LoadCodeAssistResponse, error) {
+			return &antigravity.LoadCodeAssistResponse{CloudAICompanionProject: "proj-new"}, nil
+		},
+	}
+	svc.SetClientForTest(fakeClient)
+
+	gen := func() (string, string) {
+		a, err := svc.GenerateAuthURL(context.Background(), nil)
+		require.NoError(t, err)
+		sessStore.mu.Lock()
+		st := sessStore.sessions[a.SessionID].State
+		sessStore.mu.Unlock()
+		return a.SessionID, st
+	}
+
+	// Historical unmarked row rejected (I05).
+	sid, st := gen()
+	_, err := svc.ReauthAccount(context.Background(), legacyID, AntigravityReauthInput{SessionID: sid, Code: "c", State: st})
+	require.ErrorIs(t, err, ErrAntigravityAccountNotManageable)
+
+	// Identity mismatch rejected (409), account unchanged.
+	sid, st = gen()
+	_, err = svc.ReauthAccount(context.Background(), revokedID, AntigravityReauthInput{SessionID: sid, Code: "c", State: st})
+	require.ErrorIs(t, err, ErrAntigravityReauthIdentityMismatch)
+	require.Equal(t, int64(100), repo.accounts[revokedID].GetCredentialAsInt64("_token_version"))
+
+	// UserInfo failure with stored google_id returns 502, account unchanged.
+	fakeClient.userInfoFn = func(context.Context, string, string) (*antigravity.UserInfo, error) {
+		return nil, errors.New("boom")
+	}
+	sid, st = gen()
+	_, err = svc.ReauthAccount(context.Background(), revokedID, AntigravityReauthInput{SessionID: sid, Code: "c", State: st})
+	require.ErrorIs(t, err, ErrAntigravityUserInfoUnavailable)
+
+	// Matching identity succeeds, restores revoked error (R2), bumps version, invalidates token & usage caches.
+	fakeClient.userInfoFn = func(context.Context, string, string) (*antigravity.UserInfo, error) {
+		return &antigravity.UserInfo{ID: "gid-expected", Email: "ok@example.com"}, nil
+	}
+	usageCache.antigravityCache.Store("2:100", &antigravityUsageCache{info: &AntigravityQuotaInfo{}, timestamp: time.Now()})
+	sid, st = gen()
+	_, err = svc.ReauthAccount(context.Background(), revokedID, AntigravityReauthInput{SessionID: sid, Code: "c", State: st})
+	require.NoError(t, err)
+	require.Equal(t, StatusActive, repo.accounts[revokedID].Status)
+	require.Equal(t, "", repo.accounts[revokedID].ErrorMessage)
+	require.Greater(t, repo.accounts[revokedID].GetCredentialAsInt64("_token_version"), int64(100))
+	require.Contains(t, tokenCache.deletedKeys, "antigravity:account:2")
+	_, stillCached := usageCache.antigravityCache.Load("2:100")
+	require.False(t, stillCached)
+
+	// Non-revocation error status is NOT cleared on reauth (R2).
+	sid, st = gen()
+	_, err = svc.ReauthAccount(context.Background(), otherErrID, AntigravityReauthInput{SessionID: sid, Code: "c", State: st})
+	require.NoError(t, err)
+	require.Equal(t, StatusError, repo.accounts[otherErrID].Status)
+	require.Equal(t, "admin manual pause reason", repo.accounts[otherErrID].ErrorMessage)
+}
+
+func TestAntigravityRefreshNeedsRefreshAndB7Matrix(t *testing.T) {
+	defer domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, SchedulingEnabled: true})
+
+	fixedNow := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	svc := &AntigravityOAuthService{nowFunc: func() time.Time { return fixedNow }}
+	refresher := NewAntigravityTokenRefresher(svc)
+
+	// Missing expires_at -> false.
+	require.False(t, refresher.NeedsRefresh(&Account{Credentials: map[string]any{}}, 10*time.Minute))
+	// Within 60s minRefreshGap -> false even if expiring soon.
+	require.False(t, refresher.NeedsRefresh(&Account{Credentials: map[string]any{
+		"expires_at":        fixedNow.Add(30 * time.Second).Format(time.RFC3339),
+		"last_refreshed_at": fixedNow.Add(-30 * time.Second).Format(time.RFC3339),
+	}}, 10*time.Minute))
+	// Short expires_in=600s -> effective window is max(1m, 200s)=200s.
+	require.False(t, refresher.NeedsRefresh(&Account{Credentials: map[string]any{
+		"expires_at":        fixedNow.Add(5 * time.Minute).Format(time.RFC3339),
+		"expires_in":        int64(600),
+		"last_refreshed_at": fixedNow.Add(-2 * time.Minute).Format(time.RFC3339),
+	}}, 10*time.Minute))
+	require.True(t, refresher.NeedsRefresh(&Account{Credentials: map[string]any{
+		"expires_at":        fixedNow.Add(2 * time.Minute).Format(time.RFC3339),
+		"expires_in":        int64(600),
+		"last_refreshed_at": fixedNow.Add(-2 * time.Minute).Format(time.RFC3339),
+	}}, 10*time.Minute))
+
+	// B7 matrix through TokenRefreshService.refreshAntigravityWithRetry.
+	makeAcc := func(id int64) *Account {
+		return &Account{
+			ID:       id,
+			Platform: PlatformAntigravity,
+			Type:     AccountTypeOAuth,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				AntigravityAccountMarkerKey: true,
+				"refresh_token":             "rt-1",
+				"expires_at":                fixedNow.Add(2 * time.Minute).Format(time.RFC3339),
+				"_token_version":            int64(1),
+			},
+		}
+	}
+	cases := []struct {
+		name           string
+		configured     bool
+		lockErr        error
+		refreshErr     error
+		wantSkip       bool
+		wantSetError   bool
+		wantTempSet    bool
+		wantErrPrefix  string
+		wantTempPrefix string
+	}{
+		{name: "missing secret skips silently", configured: false, wantSkip: true},
+		{name: "lock unavailable no error/temp", configured: true, lockErr: errors.New("redis down")},
+		{name: "client config error no error/temp", configured: true, refreshErr: &antigravity.OAuthError{Kind: antigravity.ErrKindClientConfig, OAuthCode: "invalid_client"}},
+		{name: "canceled no error/temp", configured: true, refreshErr: &antigravity.OAuthError{Kind: antigravity.ErrKindCanceled}},
+		{name: "revoked sets error with R2 prefix", configured: true, refreshErr: &antigravity.OAuthError{Kind: antigravity.ErrKindAccountAuthRevoked, SafeMessage: "revoked"}, wantSetError: true, wantErrPrefix: AntigravityRevokedErrorPrefix},
+		{name: "transient sets temp_unsched with R2 prefix", configured: true, refreshErr: &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, HTTPStatus: 502}, wantTempSet: true, wantTempPrefix: AntigravityTempUnschedReasonPrefix},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newAgyFakeAccountRepo()
+			acc := makeAcc(10)
+			repo.accounts[10] = acc
+			tcCache := newAgyFakeTokenCache()
+			tcCache.lockErr = tc.lockErr
+			agySvc := NewAntigravityOAuthService(repo, nil, nil, nil, tcCache, NewCompositeTokenCacheInvalidator(tcCache), &agyFakeTempUnschedCache{}, &config.Config{})
+			agySvc.nowFunc = func() time.Time { return fixedNow }
+			agySvc.SetClientForTest(&agyFakeClient{
+				clientID:   "cid",
+				configured: tc.configured,
+				refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+					return nil, tc.refreshErr
+				},
+			})
+			trs := NewTokenRefreshService(repo, nil, nil, nil, nil, &config.Config{
+				TokenRefresh: config.TokenRefreshConfig{MaxRetries: 1, RetryBackoffSeconds: 0},
+			}, nil)
+			trs.SetAntigravityOAuthService(agySvc)
+
+			err := trs.refreshAntigravityWithRetry(context.Background(), acc)
+			if tc.wantSkip {
+				require.ErrorIs(t, err, errRefreshSkipped)
+			}
+			if tc.wantSetError {
+				require.Len(t, repo.setErrorCalls, 1)
+				require.True(t, strings.HasPrefix(repo.setErrorCalls[0], tc.wantErrPrefix))
+			} else {
+				require.Empty(t, repo.setErrorCalls)
+			}
+			if tc.wantTempSet {
+				require.Len(t, repo.setTempCalls, 1)
+				require.True(t, strings.HasPrefix(repo.setTempCalls[0], tc.wantTempPrefix))
+			} else {
+				require.Empty(t, repo.setTempCalls)
+			}
+		})
+	}
+}
+
+func TestAntigravityConnectionTestAndUsageService(t *testing.T) {
+	defer domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
+	gin.SetMode(gin.TestMode)
+
+	repo := newAgyFakeAccountRepo()
+	repo.accounts[1] = &Account{
+		ID:       1,
+		Platform: PlatformAntigravity,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			AntigravityAccountMarkerKey: true,
+			"access_token":              "valid-at",
+			"expires_at":                time.Now().Add(time.Hour).Format(time.RFC3339),
+			"_token_version":            int64(1),
+		},
+	}
+	repo.accounts[2] = &Account{
+		ID:       2,
+		Platform: PlatformAntigravity,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			AntigravityAccountMarkerKey: true,
+			"access_token":              "expired-at",
+			"expires_at":                time.Now().Add(-time.Minute).Format(time.RFC3339),
+		},
+	}
+	repo.accounts[3] = &Account{
+		ID:          3,
+		Platform:    PlatformAntigravity,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"access_token": "legacy"},
+	}
+
+	var quotaCalls atomic.Int32
+	zero := 0.0
+	agySvc := NewAntigravityOAuthService(repo, nil, nil, nil, newAgyFakeTokenCache(), nil, nil, &config.Config{})
+	agySvc.SetClientForTest(&agyFakeClient{
+		configured: true,
+		loadAssistFn: func(context.Context, string, string) (*antigravity.LoadCodeAssistResponse, error) {
+			return &antigravity.LoadCodeAssistResponse{
+				CloudAICompanionProject: "proj-test",
+				PaidTier:                &antigravity.TierInfo{ID: "pro", Name: "Pro"},
+			}, nil
+		},
+		quotaFn: func(ctx context.Context, _ string, _ string) (*antigravity.QuotaSummaryResponse, error) {
+			quotaCalls.Add(1)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return &antigravity.QuotaSummaryResponse{
+				Description: "ok",
+				Groups: []antigravity.QuotaGroup{{
+					DisplayName: "Group",
+					Buckets: []antigravity.QuotaBucket{
+						{BucketID: "b0", DisplayName: "Zero", ResetTime: time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), RemainingFraction: &zero},
+						{BucketID: "bnil", DisplayName: "Unknown"},
+					},
+				}},
+			}, nil
+		},
+	})
+
+	testSvc := NewAccountTestService(repo, nil, &config.Config{})
+	testSvc.SetAntigravityOAuthService(agySvc)
+
+	// Valid account succeeds with SSE test_start -> content -> test_complete.
+	res, err := testSvc.RunTestBackground(context.Background(), 1, "")
+	require.NoError(t, err)
+	require.Equal(t, "success", res.Status)
+	require.Contains(t, res.ResponseText, "tier=Pro")
+
+	// Expired token fails without implicit refresh (I15).
+	res, err = testSvc.RunTestBackground(context.Background(), 2, "")
+	require.NoError(t, err)
+	require.Equal(t, "failed", res.Status)
+	require.Contains(t, res.ErrorMessage, "expired")
+
+	// Legacy unmarked row fails.
+	res, err = testSvc.RunTestBackground(context.Background(), 3, "")
+	require.NoError(t, err)
+	require.Equal(t, "failed", res.Status)
+
+	// Usage service: passive rejected, legacy rejected, active caches by _token_version.
+	usageCache := NewUsageCache()
+	usageSvc := NewAccountUsageService(repo, nil, nil, usageCache, nil)
+	usageSvc.SetAntigravityOAuthService(agySvc)
+
+	_, err = usageSvc.GetPassiveUsage(context.Background(), 1)
+	require.ErrorIs(t, err, ErrAntigravityPassiveUsageUnsupported)
+
+	_, err = usageSvc.GetUsage(context.Background(), 3)
+	require.ErrorIs(t, err, ErrAntigravityAccountNotManageable)
+
+	// Canceled context must NOT negative-cache.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = usageSvc.GetUsage(canceledCtx, 1)
+	require.Error(t, err)
+	_, poisoned := usageCache.antigravityCache.Load("1:1")
+	require.False(t, poisoned)
+
+	// First live query populates cache; second hits cache without extra call.
+	info1, err := usageSvc.GetUsage(context.Background(), 1)
+	require.NoError(t, err)
+	require.Equal(t, "active", info1.Source)
+	require.NotNil(t, info1.Antigravity)
+	require.Equal(t, 0.0, *info1.Antigravity.Groups[0].Buckets[0].RemainingFraction)
+	require.Equal(t, 100.0, *info1.Antigravity.Groups[0].Buckets[0].Utilization)
+	require.NotNil(t, info1.Antigravity.Groups[0].Buckets[0].RemainingSeconds)
+	require.Nil(t, info1.Antigravity.Groups[0].Buckets[1].RemainingFraction)
+
+	info2, err := usageSvc.GetUsage(context.Background(), 1)
+	require.NoError(t, err)
+	require.Equal(t, info1.UpdatedAt, info2.UpdatedAt)
+	require.Equal(t, int32(2), quotaCalls.Load(), "canceled + 1 cached live call")
+
+	// Bumping _token_version isolates cache automatically across replicas (S6).
+	repo.accounts[1].Credentials["_token_version"] = int64(2)
+	_, err = usageSvc.GetUsage(context.Background(), 1)
+	require.NoError(t, err)
+	require.Equal(t, int32(3), quotaCalls.Load())
+}
+
+func TestAntigravityAdminAndAccountServiceR1Protections(t *testing.T) {
+	defer domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
+
+	repo := newAgyFakeAccountRepo()
+	repo.accounts[1] = &Account{
+		ID:       1,
+		Name:     "agy-1",
+		Platform: PlatformAntigravity,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			AntigravityAccountMarkerKey: true,
+			"access_token":              "latest-at",
+			"_token_version":            int64(99),
+		},
+		Extra: map[string]any{
+			antigravity.ExtraKeyGoogleID:  "gid-1",
+			antigravity.ExtraKeyEmail:     "e@example.com",
+			antigravity.ExtraKeyProjectID: "proj-1",
+			"notes_flag":                  "old",
+		},
+	}
+	repo.accounts[2] = &Account{
+		ID:          2,
+		Platform:    PlatformAntigravity,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"access_token": "legacy"},
+	}
+	groups := &agyFakeGroupRepo{groups: map[int64]*Group{
+		10: {ID: 10, Platform: PlatformAntigravity},
+		20: {ID: 20, Platform: PlatformAnthropic},
+		30: {ID: 30, Platform: PlatformAntigravity, MarketTier: true},
+	}}
+
+	adminSvc := &adminServiceImpl{accountRepo: repo, groupRepo: groups}
+	accSvc := NewAccountService(repo, groups)
+
+	// Reject credentials writes (even empty map).
+	_, err := adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{Credentials: map[string]any{}})
+	require.ErrorIs(t, err, ErrAntigravityCredentialsManagedByOAuth)
+
+	emptyCreds := map[string]any{}
+	_, err = accSvc.Update(context.Background(), 1, UpdateAccountRequest{Credentials: &emptyCreds})
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrAntigravityCredentialsManagedByOAuth)
+
+	// Reject historical unmarked account.
+	_, err = adminSvc.SetAccountSchedulable(context.Background(), 2, true)
+	require.ErrorIs(t, err, ErrAntigravityAccountNotManageable)
+
+	// Reject type change and bad groups.
+	_, err = adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{Type: AccountTypeAPIKey})
+	require.ErrorIs(t, err, ErrAntigravityTypeImmutable)
+	badGroups := []int64{20}
+	_, err = adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{GroupIDs: &badGroups})
+	require.ErrorIs(t, err, ErrAntigravityGroupInvalid)
+	marketGroups := []int64{30}
+	_, err = adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{GroupIDs: &marketGroups})
+	require.ErrorIs(t, err, ErrAntigravityGroupSelfUseOnly)
+
+	// Ordinary edit preserves locked credentials and OAuth-owned extra keys (R1).
+	_, err = adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{
+		Name: "agy-renamed",
+		Extra: map[string]any{
+			antigravity.ExtraKeyEmail: "spoofed@example.com",
+			"notes_flag":              "new",
+		},
+	})
+	require.NoError(t, err)
+	after := repo.accounts[1]
+	require.Equal(t, "agy-renamed", after.Name)
+	require.Equal(t, "latest-at", after.Credentials["access_token"])
+	require.Equal(t, int64(99), after.GetCredentialAsInt64("_token_version"))
+	require.Equal(t, "e@example.com", after.Extra[antigravity.ExtraKeyEmail])
+	require.Equal(t, "gid-1", after.Extra[antigravity.ExtraKeyGoogleID])
+	require.Equal(t, "new", after.Extra["notes_flag"])
+
+	// Bulk update rejects whole batch when credentials are supplied for antigravity.
+	_, err = adminSvc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		AccountIDs:  []int64{1},
+		Credentials: map[string]any{"access_token": "x"},
+	})
+	require.ErrorIs(t, err, ErrAntigravityCredentialsManagedByOAuth)
+	require.Equal(t, 0, repo.bulkUpdateCalls)
+
+	// Bulk update strips OAuth-owned extra keys before persisting.
+	_, err = adminSvc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		AccountIDs: []int64{1},
+		Extra: map[string]any{
+			antigravity.ExtraKeyGoogleID: "spoof",
+			"custom":                     "ok",
+		},
+	})
+	require.NoError(t, err)
+	_, hasSpoof := repo.lastBulkUpdate.Extra[antigravity.ExtraKeyGoogleID]
+	require.False(t, hasSpoof)
+	require.Equal(t, "ok", repo.lastBulkUpdate.Extra["custom"])
+
+	// CopyAccountsFromGroupIDs filter keeps only marked oauth antigravity rows.
+	filtered, err := adminSvc.filterManageableAntigravityAccountIDs(context.Background(), []int64{1, 2})
+	require.NoError(t, err)
+	require.Equal(t, []int64{1}, filtered)
+
+	// Unused imports guard.
+	_ = httptest.NewRecorder
+	_ = http.StatusOK
+	_ = json.Marshal
+}

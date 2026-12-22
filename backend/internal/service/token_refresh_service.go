@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 )
 
 // tokenRefreshTempUnschedDuration token 刷新重试耗尽后临时不可调度的持续时间
@@ -31,6 +32,9 @@ type TokenRefreshService struct {
 	// OpenAI privacy: 刷新成功后检查并设置 training opt-out
 	privacyClientFactory PrivacyClientFactory
 	proxyRepo            ProxyRepository
+
+	// Antigravity OAuth: dedicated lock-coordinated refresh path
+	antigravityOAuthService *AntigravityOAuthService
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -89,6 +93,23 @@ func (s *TokenRefreshService) SetRefreshAPI(api *OAuthRefreshAPI) {
 // SetRefreshPolicy 注入后台刷新调用侧策略（用于显式化平台/场景差异行为）。
 func (s *TokenRefreshService) SetRefreshPolicy(policy BackgroundRefreshPolicy) {
 	s.refreshPolicy = policy
+}
+
+// SetAntigravityOAuthService wires the dedicated Antigravity OAuth service and
+// registers its refresher and executor in lockstep before Start().
+func (s *TokenRefreshService) SetAntigravityOAuthService(svc *AntigravityOAuthService) {
+	s.antigravityOAuthService = svc
+	if svc == nil {
+		return
+	}
+	for _, r := range s.refreshers {
+		if _, ok := r.(*AntigravityTokenRefresher); ok {
+			return
+		}
+	}
+	agyRefresher := NewAntigravityTokenRefresher(svc)
+	s.refreshers = append(s.refreshers, agyRefresher)
+	s.executors = append(s.executors, agyRefresher)
 }
 
 // Start 启动后台刷新服务
@@ -239,6 +260,9 @@ func (s *TokenRefreshService) listActiveAccounts(ctx context.Context) ([]Account
 
 // refreshWithRetry 带重试的刷新
 func (s *TokenRefreshService) refreshWithRetry(ctx context.Context, account *Account, refresher TokenRefresher, executor OAuthRefreshExecutor, refreshWindow time.Duration) error {
+	if account != nil && account.Platform == PlatformAntigravity && s.antigravityOAuthService != nil {
+		return s.refreshAntigravityWithRetry(ctx, account)
+	}
 	var lastErr error
 	// Recovery decisions (clear a 401 cooldown) are made from the account as
 	// this refresh found it before the upstream call; the row re-read after
@@ -399,6 +423,99 @@ func (s *TokenRefreshService) postRefreshActions(ctx context.Context, startedWit
 	}
 	// OpenAI OAuth: 刷新成功后，检查是否已设置 privacy_mode，未设置则尝试关闭训练数据共享
 	s.ensureOpenAIPrivacy(ctx, account)
+}
+
+// refreshAntigravityWithRetry runs background refresh exclusively through
+// AntigravityOAuthService.RefreshAccount, strictly enforcing the B7 error
+// classification matrix and R2 recovery prefixes.
+func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, account *Account) error {
+	if s.antigravityOAuthService == nil {
+		return errRefreshSkipped
+	}
+	maxRetries := s.cfg.MaxRetries
+	if maxRetries < 1 {
+		maxRetries = 1
+	}
+	var lastErr error
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		res, err := s.antigravityOAuthService.RefreshAccount(ctx, account.ID, AntigravityRefreshBackground)
+		if err == nil {
+			if res.Outcome == AntigravityRefreshOutcomeLockHeld {
+				return s.refreshPolicy.handleLockHeld()
+			}
+			if res.Outcome != AntigravityRefreshOutcomeRefreshed {
+				return s.refreshPolicy.handleAlreadyRefreshed()
+			}
+			return nil
+		}
+
+		// Local missing secret: rate-limited WARN inside service, skip without error/temp_unsched.
+		if errors.Is(err, ErrAntigravityOAuthNotConfigured) || antigravity.IsOAuthErrorKind(err, antigravity.ErrKindNotConfigured) {
+			return errRefreshSkipped
+		}
+		// Switch off or row no longer eligible: silent skip.
+		if errors.Is(err, ErrPlatformRetired) || errors.Is(err, ErrAntigravityAccountNotManageable) {
+			return errRefreshSkipped
+		}
+		// Lock unavailable / DB persist failure / canceled: never mark error or OAuth temp_unsched.
+		if errors.Is(err, ErrAntigravityRefreshLockUnavailable) ||
+			errors.Is(err, ErrAntigravityPersistFailed) ||
+			errors.Is(err, ErrAntigravityRefreshInProgress) ||
+			antigravity.IsOAuthErrorKind(err, antigravity.ErrKindCanceled) ||
+			errors.Is(err, context.Canceled) ||
+			errors.Is(err, context.DeadlineExceeded) {
+			slog.Warn("token_refresh.antigravity_skipped_non_account_error",
+				"account_id", account.ID,
+				"error", err,
+			)
+			return err
+		}
+
+		if oauthErr, ok := antigravity.AsOAuthError(err); ok {
+			switch oauthErr.Kind {
+			case antigravity.ErrKindAccountAuthRevoked:
+				// Permanent grant revocation: mark error with R2 prefix, no retry.
+				errorMsg := AntigravityRevokedErrorPrefix + oauthErr.SafeMessage
+				if setErr := s.accountRepo.SetError(ctx, account.ID, errorMsg); setErr != nil {
+					slog.Error("token_refresh.set_error_status_failed", "account_id", account.ID, "error", setErr)
+				}
+				return err
+			case antigravity.ErrKindClientConfig:
+				// Client config error: never mark account error or temp_unsched, no retry.
+				slog.Warn("token_refresh.antigravity_client_config_error",
+					"account_id", account.ID,
+					"oauth_code", oauthErr.OAuthCode,
+				)
+				return err
+			}
+		}
+
+		// RateLimited / Transient: retry with backoff, then 10m temp_unsched with R2 prefix.
+		lastErr = err
+		slog.Warn("token_refresh.retry_attempt_failed",
+			"account_id", account.ID,
+			"platform", account.Platform,
+			"attempt", attempt,
+			"max_retries", maxRetries,
+			"error", err,
+		)
+		if attempt < maxRetries {
+			backoff := time.Duration(s.cfg.RetryBackoffSeconds) * time.Second * time.Duration(1<<(attempt-1))
+			time.Sleep(backoff)
+		}
+	}
+
+	until := time.Now().Add(tokenRefreshTempUnschedDuration)
+	reason := AntigravityTempUnschedReasonPrefix + "retry_exhausted"
+	if lastErr != nil {
+		if oauthErr, ok := antigravity.AsOAuthError(lastErr); ok {
+			reason = AntigravityTempUnschedReasonPrefix + string(oauthErr.Kind)
+		}
+	}
+	if setErr := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, reason); setErr != nil {
+		slog.Warn("token_refresh.set_temp_unschedulable_failed", "account_id", account.ID, "error", setErr)
+	}
+	return lastErr
 }
 
 // errRefreshSkipped 表示刷新被跳过（锁竞争或已被其他路径刷新），不计入 failed 或 refreshed

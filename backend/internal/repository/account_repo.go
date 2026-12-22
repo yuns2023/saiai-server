@@ -83,10 +83,99 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	if account == nil {
 		return service.ErrAccountNilInput
 	}
-	if err := guardPlatformCreate(account.Platform); err != nil {
+	if err := guardAccountPlatformCreate(ctx, r.client, account); err != nil {
+		return err
+	}
+	if err := r.saveNewAccount(ctx, account); err != nil {
+		return err
+	}
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, buildSchedulerGroupPayload(account.GroupIDs)); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue account create failed: account=%d err=%v", account.ID, err)
+	}
+	return nil
+}
+
+// CreateWithGroups atomically validates target groups, inserts the account,
+// binds the groups, and enqueues the scheduler outbox event in one transaction.
+func (r *accountRepository) CreateWithGroups(ctx context.Context, account *service.Account, groupIDs []int64) error {
+	if account == nil {
+		return service.ErrAccountNilInput
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	txClient := tx.Client()
+
+	if err := guardAccountPlatformCreate(ctx, txClient, account); err != nil {
 		return err
 	}
 
+	uniqueGroupIDs := make([]int64, 0, len(groupIDs))
+	seen := make(map[int64]struct{}, len(groupIDs))
+	for _, gid := range groupIDs {
+		if gid <= 0 {
+			return service.ErrGroupNotFound
+		}
+		if _, ok := seen[gid]; ok {
+			continue
+		}
+		seen[gid] = struct{}{}
+		uniqueGroupIDs = append(uniqueGroupIDs, gid)
+	}
+
+	if len(uniqueGroupIDs) > 0 {
+		groups, err := txClient.Group.Query().
+			Where(dbgroup.IDIn(uniqueGroupIDs...)).
+			All(ctx)
+		if err != nil {
+			return err
+		}
+		if len(groups) != len(uniqueGroupIDs) {
+			return service.ErrGroupNotFound
+		}
+		for _, g := range groups {
+			if g.Platform != account.Platform {
+				return service.ErrAntigravityGroupInvalid
+			}
+			if account.Platform == service.PlatformAntigravity && (g.MarketTier || g.HostedUsageEnabled) {
+				return service.ErrAntigravityGroupSelfUseOnly
+			}
+		}
+	}
+
+	txRepo := &accountRepository{client: txClient, sql: txClient}
+	if err := txRepo.saveNewAccount(ctx, account); err != nil {
+		return err
+	}
+
+	if len(uniqueGroupIDs) > 0 {
+		builders := make([]*dbent.AccountGroupCreate, 0, len(uniqueGroupIDs))
+		for i, gid := range uniqueGroupIDs {
+			builders = append(builders, txClient.AccountGroup.Create().
+				SetAccountID(account.ID).
+				SetGroupID(gid).
+				SetPriority(i+1),
+			)
+		}
+		if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
+			return translateMarketTierGuardError(err)
+		}
+	}
+
+	if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, buildSchedulerGroupPayload(uniqueGroupIDs)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	account.GroupIDs = uniqueGroupIDs
+	r.syncSchedulerAccountSnapshot(ctx, account.ID)
+	return nil
+}
+
+func (r *accountRepository) saveNewAccount(ctx context.Context, account *service.Account) error {
 	builder := r.client.Account.Create().
 		SetName(account.Name).
 		SetNillableNotes(account.Notes).
@@ -158,9 +247,6 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	account.ID = created.ID
 	account.CreatedAt = created.CreatedAt
 	account.UpdatedAt = created.UpdatedAt
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, buildSchedulerGroupPayload(account.GroupIDs)); err != nil {
-		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue account create failed: account=%d err=%v", account.ID, err)
-	}
 	return nil
 }
 
@@ -353,7 +439,7 @@ func (r *accountRepository) Update(ctx context.Context, account *service.Account
 	if account == nil {
 		return nil
 	}
-	if err := guardAccountPlatformUpdate(ctx, r.client, account.ID, account.Platform); err != nil {
+	if err := guardAccountPlatformUpdate(ctx, r.client, account.ID, account.Platform, account.Type, account.Credentials); err != nil {
 		return err
 	}
 
