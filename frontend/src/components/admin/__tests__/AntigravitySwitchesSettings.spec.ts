@@ -60,14 +60,18 @@ describe('AntigravitySwitchesSettings', () => {
     }
   })
 
-  it('fails closed when any of the 8 boolean fields is missing or non-boolean', async () => {
+  it.each([
+    ['stored.platform_enabled missing', { stored: { user_visible_enabled: false, scheduling_enabled: false, gateway_enabled: false }, effective: allOff }],
+    ['stored.user_visible_enabled non-boolean', { stored: { ...allOff, user_visible_enabled: 1 }, effective: allOff }],
+    ['stored.scheduling_enabled missing', { stored: { platform_enabled: false, user_visible_enabled: false, gateway_enabled: false }, effective: allOff }],
+    ['stored.gateway_enabled non-boolean', { stored: { ...allOff, gateway_enabled: 'false' }, effective: allOff }],
+    ['effective.platform_enabled non-boolean', { stored: { ...allOff, platform_enabled: true }, effective: { ...allOff, platform_enabled: 'true' } }],
+    ['effective.user_visible_enabled missing', { stored: allOff, effective: { platform_enabled: false, scheduling_enabled: false, gateway_enabled: false } }],
+    ['effective.scheduling_enabled non-boolean', { stored: allOff, effective: { ...allOff, scheduling_enabled: null } }],
+    ['effective.gateway_enabled missing', { stored: allOff, effective: { platform_enabled: false, user_visible_enabled: false, scheduling_enabled: false } }]
+  ])('fails closed when %s', async (_label, data) => {
     antigravityPlatformEnabled.value = true
-    mocks.get.mockResolvedValue({
-      data: {
-        stored: { ...allOff, platform_enabled: true },
-        effective: { ...allOff, platform_enabled: 'true' }
-      }
-    })
+    mocks.get.mockResolvedValue({ data })
     wrapper = mount(AntigravitySwitchesSettings)
     await flushPromises()
 
@@ -162,6 +166,36 @@ describe('AntigravitySwitchesSettings', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="antigravity-switches-save-unknown"]').exists()).toBe(false)
     expect(antigravityPlatformEnabled.value).toBe(true)
+  })
+
+  it('blocks a newly mounted Card B load() behind Card A pending PUT barrier and never supersedes Card A PUT', async () => {
+    const enabledState = { ...allOff, platform_enabled: true }
+    mocks.get.mockResolvedValueOnce({ data: { stored: enabledState, effective: enabledState } })
+    let resolvePut: (v: unknown) => void = () => {}
+    mocks.put.mockReturnValue(new Promise((r) => { resolvePut = r }))
+
+    const cardA = mount(AntigravitySwitchesSettings)
+    await flushPromises()
+    expect(antigravityPlatformEnabled.value).toBe(true)
+
+    await cardA.get('[data-testid="antigravity-switch-toggle-platform_enabled"]').trigger('click')
+    await cardA.get('[data-testid="antigravity-switches-save"]').trigger('click')
+    cardA.unmount()
+
+    // Card B mounts while Card A's PUT is still in flight; its GET must wait!
+    mocks.get.mockResolvedValueOnce({ data: { stored: allOff, effective: allOff } })
+    const cardB = mount(AntigravitySwitchesSettings)
+    await flushPromises()
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+
+    // Card A's PUT finishes turning platform OFF.
+    resolvePut({ data: { stored: allOff, effective: allOff } })
+    await flushPromises()
+    await flushPromises()
+
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    expect(antigravityPlatformEnabled.value).toBe(false)
+    cardB.unmount()
   })
 
   it('serializes concurrent GETs behind active write barrier', async () => {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { antigravityPlatformEnabled } from '@/utils/platforms'
+import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
 import { clearAccountUsageCache, getCachedAccountUsage } from '@/utils/accountUsageCache'
 
 const mocks = vi.hoisted(() => ({
@@ -158,7 +159,7 @@ describe('AntigravityAccountFlows', () => {
     w.unmount()
   })
 
-  it('OAuthAuthorizationFlow disables Regenerate while loading and shows inline parse error without mutating input', async () => {
+  it('OAuthAuthorizationFlow disables Regenerate while loading, clears callback on next generate/session, and shows inline parse error', async () => {
     const w = mount(OAuthAuthorizationFlow, {
       props: {
         addMethod: 'oauth',
@@ -179,13 +180,17 @@ describe('AntigravityAccountFlows', () => {
     await flushPromises()
     expect((textarea.element as HTMLTextAreaElement).value).toBe(bad)
     expect(w.find('[data-testid="antigravity-callback-error"]').exists()).toBe(true)
+
+    // New authorization session clears stale callback input.
+    await w.setProps({ sessionId: 's2', loading: false })
+    await flushPromises()
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('')
     w.unmount()
   })
 
-  it('ReAuthAccountModal emits reauthorized(full) on getById ok and reauthorized-reload on getById failure or ambiguous error', async () => {
+  it('ReAuthAccountModal delegates Antigravity reconciliation via reauthorized-reload and shows warning', async () => {
     mocks.generateAuthUrl.mockResolvedValue({ auth_url: 'https://g/auth', session_id: 's-reauth' })
     mocks.reauthAccount.mockResolvedValueOnce({ account: { id: 77 }, warnings: ['userinfo_unavailable'] })
-    mocks.getById.mockResolvedValueOnce(agAccount({ name: 'AG Refreshed' }))
 
     const w = mount(ReAuthAccountModal, {
       props: { show: true, account: agAccount() as any },
@@ -201,10 +206,11 @@ describe('AntigravityAccountFlows', () => {
     await vm.handleExchangeCode()
     await flushPromises()
     expect(mocks.showWarning).toHaveBeenCalledTimes(1)
-    expect(w.emitted('reauthorized')?.[0]?.[0]).toMatchObject({ id: 77, name: 'AG Refreshed' })
+    expect(mocks.getById).not.toHaveBeenCalled()
+    expect(w.emitted('reauthorized-reload')).toEqual([[77]])
     w.unmount()
 
-    // Ambiguous 500 error triggers reauthorized-reload
+    // Ambiguous 500 error also triggers reauthorized-reload
     mocks.reauthAccount.mockRejectedValueOnce({ status: 500, message: 'timeout' })
     const w2 = mount(ReAuthAccountModal, {
       props: { show: true, account: agAccount() as any },
@@ -220,6 +226,51 @@ describe('AntigravityAccountFlows', () => {
     await flushPromises()
     expect(w2.emitted('reauthorized-reload')).toEqual([[77]])
     w2.unmount()
+  })
+
+  it('ReAuthAccountModal never writes account A credentials after modal switches to account B', async () => {
+    const adminMod = await import('@/api/admin')
+    const exchangeSpy = vi.mocked(adminMod.adminAPI.accounts.exchangeCode)
+    let resolveExchange: (v: unknown) => void = () => {}
+    exchangeSpy.mockImplementationOnce(() => new Promise((r) => { resolveExchange = r }))
+
+    const accA = { id: 10, name: 'A', platform: 'anthropic', type: 'oauth', status: 'active', proxy_id: null }
+    const accB = { id: 20, name: 'B', platform: 'anthropic', type: 'oauth', status: 'active', proxy_id: null }
+    const w = mount(ReAuthAccountModal, {
+      props: { show: true, account: accA as any },
+      global: { stubs: { BaseDialog: BaseDialogStub, Icon: true } }
+    })
+    const vm = w.vm as unknown as {
+      claudeOAuth?: { sessionId: { value: string } }
+      handleCookieAuth: (key: string) => Promise<void>
+    }
+    const p = vm.handleCookieAuth('sk-ant-sid-a')
+    await w.setProps({ account: accB as any })
+    resolveExchange({ access_token: 'tok-a' })
+    await p
+    await flushPromises()
+    expect(mocks.update).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('EditAccountModal forces switch off and emits save-failed on PLATFORM_RETIRED', async () => {
+    mocks.update.mockRejectedValueOnce({ status: 400, reason: 'PLATFORM_RETIRED', message: 'disabled' })
+    const w = shallowMount(EditAccountModal, {
+      props: {
+        show: true,
+        account: agAccount() as any,
+        proxies: [],
+        groups: [selfUseGroup] as any,
+        groupsLoadState: 'loaded'
+      },
+      global: { stubs: { BaseDialog: BaseDialogStub } }
+    })
+    await w.get('#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(antigravityPlatformEnabled.value).toBe(false)
+    expect(w.emitted('save-failed')).toEqual([[77]])
+    expect(w.emitted('close')).toBeTruthy()
+    w.unmount()
   })
 
   it('EditAccountModal never sends credentials/type/extra, omits unchanged group_ids, and preserves unavailable bound IDs', async () => {
@@ -293,7 +344,67 @@ describe('AntigravityAccountFlows', () => {
     await flushPromises()
     expect(mocks.bulkUpdate).toHaveBeenCalledWith([77], { group_ids: [] })
     expect(wOnly.emitted('ambiguous')).toEqual([[[77]]])
+
+    // Resolved response with success=0, failed=1 still triggers ambiguous reconciliation.
+    mocks.bulkUpdate.mockResolvedValueOnce({ success: 0, failed: 1, results: [] })
+    await wOnly.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wOnly.emitted('ambiguous')).toHaveLength(2)
+
+    // PLATFORM_RETIRED forces switch off and emits ambiguous.
+    mocks.bulkUpdate.mockRejectedValueOnce({ status: 400, reason: 'PLATFORM_RETIRED', message: 'off' })
+    await wOnly.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(antigravityPlatformEnabled.value).toBe(false)
+    expect(wOnly.emitted('ambiguous')).toHaveLength(3)
     wOnly.unmount()
+  })
+
+  it('AccountUsageCell localizes real backend degraded quota error kinds and invalidates unmounted in-flight requests on switch-off', async () => {
+    const w = mount(AccountUsageCell, {
+      props: { account: agAccount() as any, manualRefreshToken: 0 }
+    })
+    for (const kind of [
+      'account_auth_revoked',
+      'client_config',
+      'rate_limited',
+      'transient',
+      'not_configured',
+      'unavailable'
+    ]) {
+      mocks.getUsage.mockResolvedValueOnce({
+        source: 'active',
+        updated_at: '2026-12-22T00:00:00Z',
+        five_hour: null,
+        seven_day: null,
+        seven_day_sonnet: null,
+        error: `antigravity_quota_${kind}`
+      })
+      await w.get('[data-testid="antigravity-query-quota"]').trigger('click')
+      await flushPromises()
+      expect(w.get('[data-testid="antigravity-usage-degraded"]').text()).toBe(
+        `admin.accounts.antigravity.quota.degradedErrors.antigravity_quota_${kind}`
+      )
+    }
+
+    // Start an in-flight quota request, unmount cell, toggle platform OFF then ON.
+    let resolveQuota: (v: unknown) => void = () => {}
+    mocks.getUsage.mockReturnValueOnce(new Promise((r) => { resolveQuota = r }))
+    await w.get('[data-testid="antigravity-query-quota"]').trigger('click')
+    w.unmount()
+
+    forceAntigravityPlatformDisabled()
+    antigravityPlatformEnabled.value = true
+    resolveQuota({
+      source: 'active',
+      updated_at: '2026-12-22T00:00:00Z',
+      five_hour: null,
+      seven_day: null,
+      seven_day_sonnet: null,
+      antigravity: { groups: [] }
+    })
+    await flushPromises()
+    expect(getCachedAccountUsage(77, 0, 'antigravity:77:2:1')).toBeNull()
   })
 
   it('AccountUsageCell never auto-fetches Antigravity, distinguishes null vs 0, and invalidates shared cache on failure', async () => {

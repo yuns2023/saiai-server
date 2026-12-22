@@ -369,6 +369,7 @@ import type { Account, AccountUsageInfo, WindowStats } from '@/types'
 import { buildOpenAIUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import {
   accountUsageEpoch,
+  antigravityCacheGenRef,
   fetchAccountUsageShared,
   getAccountUsageEpochReactive,
   getCachedAccountUsage,
@@ -443,12 +444,12 @@ const formatAntigravityRemaining = (remainingSeconds: number | null | undefined)
 
 const localizeAntigravityQuotaError = (code: string): string => {
   const known = new Set([
-    'antigravity_quota_unavailable',
+    'antigravity_quota_account_auth_revoked',
+    'antigravity_quota_client_config',
     'antigravity_quota_rate_limited',
-    'antigravity_quota_unauthorized',
-    'antigravity_quota_forbidden',
-    'antigravity_quota_network_error',
-    'antigravity_quota_parse_failed'
+    'antigravity_quota_transient',
+    'antigravity_quota_not_configured',
+    'antigravity_quota_unavailable'
   ])
   if (known.has(code)) {
     return t(`admin.accounts.antigravity.quota.degradedErrors.${code}`)
@@ -473,6 +474,7 @@ const queryAntigravityQuota = async () => {
   const accountId = props.account.id
   const versionKey = antigravityVersionKey.value
   const epoch = accountUsageEpoch(accountId)
+  const agCacheGen = antigravityCacheGenRef.value
 
   agLoading.value = true
   agError.value = null
@@ -482,6 +484,7 @@ const queryAntigravityQuota = async () => {
     props.account.id !== accountId ||
     antigravityVersionKey.value !== versionKey ||
     accountUsageEpoch(accountId) !== epoch ||
+    antigravityCacheGenRef.value !== agCacheGen ||
     !isManageableAntigravity.value
 
   try {
@@ -741,11 +744,17 @@ watch(isManageableAntigravity, (manageable, wasManageable) => {
 })
 
 watch(
-  [() => props.account.id, antigravityVersionKey, () => getAccountUsageEpochReactive(props.account.id)],
-  ([nextId, nextVersion, nextEpoch], [prevId, prevVersion]) => {
+  [
+    () => props.account.id,
+    antigravityVersionKey,
+    () => getAccountUsageEpochReactive(props.account.id),
+    () => antigravityCacheGenRef.value
+  ],
+  ([nextId, nextVersion, nextEpoch, nextAgGen], [prevId, prevVersion, , prevAgGen]) => {
     if (
       nextId === prevId &&
       nextVersion === prevVersion &&
+      nextAgGen === prevAgGen &&
       agSelfInvalidatingEpoch !== null &&
       nextEpoch === agSelfInvalidatingEpoch
     ) {

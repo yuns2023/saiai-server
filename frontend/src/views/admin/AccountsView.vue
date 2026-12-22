@@ -849,15 +849,19 @@ useSwipeSelect(accountTableRef, {
 // refresh started under an older generation discards its response so it can
 // never overwrite the newer order or page.
 let listGeneration = 0
-// Per-account generation bumped on every account write, patch, or full list reload.
+// Monotonic per-account patch generations (never reset/reused across list reloads).
+let nextPatchGen = 0
+let globalPatchFloor = 0
 const accountPatchGen = new Map<number, number>()
 const bumpAccountPatchGen = (id: number): number => {
-  const next = (accountPatchGen.get(id) ?? 0) + 1
+  const next = ++nextPatchGen
   accountPatchGen.set(id, next)
   return next
 }
+const currentAccountPatchGen = (id: number): number =>
+  Math.max(accountPatchGen.get(id) ?? 0, globalPatchFloor)
 const invalidateAllPatchGens = () => {
-  accountPatchGen.clear()
+  globalPatchFloor = ++nextPatchGen
 }
 
 const resetAutoRefreshCache = () => {
@@ -1433,6 +1437,44 @@ const handleBulkResetStatus = async () => {
     appStore.showError(t('admin.accounts.antigravity.bulkResetStatusOnlyError'))
     return
   }
+  const antigravityIds = selectedAntigravityIdsFrom(snap.ids, snap.metas)
+  if (antigravityIds.length > 0) {
+    const checks = await Promise.allSettled(
+      antigravityIds.map(id => adminAPI.accounts.getById(id))
+    )
+    const nextMeta = new Map(selectedAccountsMeta.value)
+    const unmanageableIds: number[] = []
+    let blockedReason: 'revalidate_failed' | 'not_error' | null = null
+    checks.forEach((res, idx) => {
+      const id = antigravityIds[idx]
+      if (res.status !== 'fulfilled' || !res.value) {
+        blockedReason = blockedReason ?? 'revalidate_failed'
+        return
+      }
+      const latest = res.value
+      if (nextMeta.has(id)) {
+        nextMeta.set(id, toSelectedMeta(latest))
+      }
+      if (!isAntigravityAccountManageable(latest)) {
+        unmanageableIds.push(id)
+        blockedReason = 'not_error'
+      } else if (latest.status !== 'error') {
+        blockedReason = 'not_error'
+      }
+    })
+    selectedAccountsMeta.value = nextMeta
+    if (unmanageableIds.length > 0) {
+      removeSelectedAccounts(unmanageableIds)
+    }
+    if (blockedReason === 'revalidate_failed') {
+      appStore.showError(t('admin.accounts.antigravity.bulkResetStatusRevalidateFailed'))
+      return
+    }
+    if (blockedReason === 'not_error') {
+      appStore.showError(t('admin.accounts.antigravity.bulkResetStatusOnlyError'))
+      return
+    }
+  }
   if (!confirm(t('common.confirm'))) return
   if (!isBulkSelectionValid(snap.ids)) {
     appStore.showError(t('admin.accounts.antigravity.selectionChanged'))
@@ -1492,6 +1534,9 @@ const handleBulkRefreshToken = async () => {
 }
 const updateSchedulableInList = (accountIds: number[], schedulable: boolean) => {
   if (accountIds.length === 0) return
+  for (const id of accountIds) {
+    bumpAccountPatchGen(id)
+  }
   const idSet = new Set(accountIds)
   accounts.value = accounts.value.map((account) => (idSet.has(account.id) ? { ...account, schedulable } : account))
 }
@@ -1617,6 +1662,9 @@ const handleBulkUpdated = (submittedIds?: number[]) => {
 }
 const handleBulkAmbiguous = (submittedIds: number[]) => {
   invalidateUsageForAntigravityIds(submittedIds)
+  for (const id of submittedIds) {
+    bumpAccountPatchGen(id)
+  }
   resetAutoRefreshCache()
   void reload()
 }
@@ -1655,9 +1703,14 @@ const mergeRuntimeFields = (oldAccount: Account, updatedAccount: Account): Accou
 // A failed edit save may have committed part of the change: re-read the list
 // once the dialog closes (never while the admin is still editing).
 const editSaveFailed = ref(false)
-const handleEditSaveFailed = () => {
+const handleEditSaveFailed = (accountID: number) => {
+  if (edAcc.value?.platform === 'antigravity' || selectedAccountsMeta.value.get(accountID)?.platform === 'antigravity') {
+    invalidateAccountUsage(accountID)
+  }
+  bumpAccountPatchGen(accountID)
   // The dialog may already be closed while the save was in flight.
   if (!showEdit.value) {
+    resetAutoRefreshCache()
     void reload()
     return
   }
@@ -1667,6 +1720,7 @@ const closeEditModal = () => {
   showEdit.value = false
   if (editSaveFailed.value) {
     editSaveFailed.value = false
+    resetAutoRefreshCache()
     void reload()
   }
 }
@@ -1686,6 +1740,15 @@ const syncPaginationAfterLocalRemoval = () => {
 }
 
 const patchAccountInList = (updatedAccount: Account) => {
+  // Always refresh selectedAccountsMeta even when the account is currently off-page.
+  if (selectedAccountsMeta.value.has(updatedAccount.id)) {
+    const nextMeta = new Map(selectedAccountsMeta.value)
+    nextMeta.set(updatedAccount.id, toSelectedMeta(updatedAccount))
+    selectedAccountsMeta.value = nextMeta
+    if (isAccountReadOnly(updatedAccount)) {
+      removeSelectedAccounts([updatedAccount.id])
+    }
+  }
   const index = accounts.value.findIndex(account => account.id === updatedAccount.id)
   if (index === -1) return
   const mergedAccount = mergeRuntimeFields(accounts.value[index], updatedAccount)
@@ -1716,11 +1779,24 @@ const handleAccountUpdated = (updatedAccount: Account) => {
     void reload()
   }
 }
-const handleAccountReloadRequired = (accountId: number) => {
-  bumpAccountPatchGen(accountId)
+const handleAccountReloadRequired = async (accountId: number) => {
   resetAutoRefreshCache()
   invalidateAccountUsage(accountId)
-  void reload()
+  const patchGen = bumpAccountPatchGen(accountId)
+  const listGen = listGeneration
+  try {
+    const full = await adminAPI.accounts.getById(accountId)
+    if (listGen !== listGeneration) return
+    if (patchGen === currentAccountPatchGen(accountId)) {
+      patchAccountInList(full)
+    } else {
+      void reload()
+    }
+  } catch {
+    if (listGen === listGeneration) {
+      void reload()
+    }
+  }
 }
 const formatExportTimestamp = () => {
   const now = new Date()
@@ -1824,6 +1900,7 @@ const handleRefresh = async (a: Account) => {
       resetAutoRefreshCache()
       invalidateAccountUsage(accountId)
       const patchGen = bumpAccountPatchGen(accountId)
+      const listGen = listGeneration
       appStore.showSuccess(
         res?.outcome === 'already_refreshed'
           ? t('admin.accounts.antigravity.alreadyRefreshed')
@@ -1831,13 +1908,16 @@ const handleRefresh = async (a: Account) => {
       )
       try {
         const full = await adminAPI.accounts.getById(accountId)
-        if (patchGen === accountPatchGen.get(accountId)) {
+        if (listGen !== listGeneration) return
+        if (patchGen === currentAccountPatchGen(accountId)) {
           patchAccountInList(full)
         } else {
           void reload()
         }
       } catch {
-        void reload()
+        if (listGen === listGeneration) {
+          void reload()
+        }
       }
       enterAutoRefreshSilentWindow()
     } catch (error) {
@@ -1889,6 +1969,7 @@ const confirmClearQuotaSnapshot = async () => {
   if (!quotaSnapshotAcc.value) return
   try {
     const updated = await adminAPI.accounts.clearQuotaSnapshot(quotaSnapshotAcc.value.id)
+    bumpAccountPatchGen(updated.id)
     patchAccountInList(updated)
     enterAutoRefreshSilentWindow()
     closeClearQuotaSnapshotDialog()
@@ -1923,6 +2004,7 @@ const closePlanKindModal = () => { showPlanKind.value = false; planKindAcc.value
 // Only the kind changed (a label): patch it onto the row; a list poll already in flight may have read the old value.
 const handlePlanKindUpdated = (accountId: number, kind: string | null) => {
   resetAutoRefreshCache()
+  bumpAccountPatchGen(accountId)
   const current = accounts.value.find(account => account.id === accountId)
   if (current) patchAccountInList({ ...current, claude_plan_kind: kind })
 }
@@ -1936,14 +2018,20 @@ const handleMarketUpdated = async (view: AdminMarketListingView) => {
     await reload()
     return
   }
+  const patchGen = bumpAccountPatchGen(view.account_id)
+  const listGen = listGeneration
   try {
-    patchAccountInList(await adminAPI.accounts.getById(view.account_id))
+    const full = await adminAPI.accounts.getById(view.account_id)
+    if (listGen === listGeneration && patchGen === currentAccountPatchGen(view.account_id)) {
+      patchAccountInList(full)
+    }
   } catch (error) {
     console.error('Failed to reload the account after a sharing change:', error)
   }
 }
 // The owner endpoint returns only the owner fields, so patch them onto the current row.
 const handleOwnerUpdated = (result: AccountOwnerResult) => {
+  bumpAccountPatchGen(result.account_id)
   const current = accounts.value.find(account => account.id === result.account_id)
   if (!current) return
   patchAccountInList({ ...current, owner_user_id: result.owner_user_id, owner_email: result.owner_email })
@@ -1954,6 +2042,7 @@ const handleQuotaWindowRestart = (account: Account) => { quotaWindowRestartAcc.v
 const handleResetQuota = async (a: Account) => {
   try {
     const updated = await adminAPI.accounts.resetAccountQuota(a.id)
+    bumpAccountPatchGen(updated.id)
     patchAccountInList(updated)
     enterAutoRefreshSilentWindow()
     appStore.showSuccess(t('common.success'))
@@ -2014,6 +2103,7 @@ const handleShowTempUnsched = (a: Account) => { tempUnschedAcc.value = a; showTe
 const handleTempUnschedReset = async (updated: Account) => {
   showTempUnsched.value = false
   tempUnschedAcc.value = null
+  bumpAccountPatchGen(updated.id)
   patchAccountInList(updated)
   enterAutoRefreshSilentWindow()
 }

@@ -2091,7 +2091,12 @@
         </button>
       </div>
       <div v-else class="flex justify-between gap-3">
-        <button type="button" class="btn btn-secondary" @click="goBackToBasicInfo">
+        <button
+          type="button"
+          class="btn btn-secondary disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="isAntigravity && currentOAuthLoading"
+          @click="goBackToBasicInfo"
+        >
           {{ t('common.back') }}
         </button>
         <button
@@ -3349,6 +3354,8 @@ const handleSubmit = async () => {
 }
 
 const goBackToBasicInfo = () => {
+  if (isAntigravity.value && currentOAuthLoading.value) return
+  modalGen += 1
   step.value = 1
   // The groups may change: judged again on the next submit (running batches keep theirs).
   step2Binding = null
@@ -3858,6 +3865,7 @@ const handleAntigravityExchange = async () => {
   if (!sessionId || parsed?.kind !== 'callback_url') return
 
   const capturedGen = modalGen
+  const capturedBindingSeq = binding.seq
   const result = await antigravityOAuth.createAccount({
     session_id: sessionId,
     code: parsed.code,
@@ -3871,7 +3879,8 @@ const handleAntigravityExchange = async () => {
   })
   if (!result) return
 
-  const isStillOpen = () => capturedGen === modalGen && props.show
+  const isStillOpen = () =>
+    capturedGen === modalGen && capturedBindingSeq === bindingSeq && props.show
   if (result.status === 'ok') {
     appStore.showSuccess(t('admin.accounts.accountCreated'))
     const warnings = localizeAntigravityWarnings(result.data.warnings)

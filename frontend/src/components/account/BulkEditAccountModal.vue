@@ -870,6 +870,8 @@ import Select from '@/components/common/Select.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import { isAntigravitySelfUseGroup, isSupportedPlatform } from '@/utils/platforms'
+import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
+import { extractErrorReason } from '@/api/admin/antigravity'
 import { isDefiniteRejection } from '@/utils/writeOutcome'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -1310,12 +1312,21 @@ const submitBulkUpdate = async (submittedIds: number[], updates: Record<string, 
     if (success > 0) {
       emit('updated', submittedIds)
       handleClose()
-    }
-  } catch (error: any) {
-    appStore.showError(error.message || t('admin.accounts.bulkEdit.failed'))
-    if (!isDefiniteRejection(error)) {
+    } else if (failed > 0) {
+      // Backend commits column updates before per-account group bindings: even
+      // success=0 with failed>0 may have persisted column changes.
       emit('ambiguous', submittedIds)
     }
+  } catch (error: any) {
+    const reason = extractErrorReason(error)
+    if (reason === 'PLATFORM_RETIRED') {
+      forceAntigravityPlatformDisabled()
+      emit('ambiguous', submittedIds)
+      handleClose()
+    } else if (!isDefiniteRejection(error)) {
+      emit('ambiguous', submittedIds)
+    }
+    appStore.showError(error.message || t('admin.accounts.bulkEdit.failed'))
     console.error('Error bulk updating accounts:', error)
   } finally {
     submitting.value = false

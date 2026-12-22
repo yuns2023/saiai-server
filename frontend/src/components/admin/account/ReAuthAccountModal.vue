@@ -336,12 +336,8 @@ const handleExchangeCode = async () => {
       if (warnings.length > 0) {
         appStore.showWarning(warnings.join(' '))
       }
-      try {
-        const fullAccount = await adminAPI.accounts.getById(accountId)
-        emit('reauthorized', fullAccount)
-      } catch {
-        emit('reauthorized-reload', accountId)
-      }
+      // Delegate guarded getById reconciliation to parent (owns patchGen/listGen).
+      emit('reauthorized-reload', accountId)
       if (isStillActive()) {
         handleClose()
       }
@@ -361,7 +357,18 @@ const handleExchangeCode = async () => {
   const authCode = oauthFlowRef.value?.authCode || ''
   if (!authCode.trim()) return
 
-  if (isOpenAI.value) {
+  const capturedGen = modalGen
+  const targetAccountId = props.account.id
+  const targetPlatform = props.account.platform
+  const targetProxyId = props.account.proxy_id
+  const targetMethod = addMethod.value
+  const isSameTarget = () =>
+    capturedGen === modalGen &&
+    props.show &&
+    props.account?.id === targetAccountId &&
+    props.account?.platform === targetPlatform
+
+  if (targetPlatform === 'openai') {
     // OpenAI OAuth flow
     const oauthClient = openaiOAuth
     const sessionId = oauthClient.sessionId.value
@@ -377,17 +384,17 @@ const handleExchangeCode = async () => {
       authCode.trim(),
       sessionId,
       stateToUse,
-      props.account.proxy_id
+      targetProxyId
     )
-    if (!tokenInfo) return
+    if (!tokenInfo || !isSameTarget()) return
 
     // Build credentials and extra info
     const credentials = oauthClient.buildCredentials(tokenInfo)
     const extra = oauthClient.buildExtraInfo(tokenInfo)
 
     try {
-      // Update account with new credentials
-      await adminAPI.accounts.update(props.account.id, {
+      // Update account with new credentials using captured targetAccountId
+      await adminAPI.accounts.update(targetAccountId, {
         type: 'oauth', // OpenAI OAuth is always 'oauth' type
         credentials,
         extra,
@@ -395,16 +402,20 @@ const handleExchangeCode = async () => {
       })
 
       // Clear error status after successful re-authorization
-      const updatedAccount = await adminAPI.accounts.clearError(props.account.id)
+      const updatedAccount = await adminAPI.accounts.clearError(targetAccountId)
 
       appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
       emit('reauthorized', updatedAccount)
-      handleClose()
+      if (isSameTarget()) {
+        handleClose()
+      }
     } catch (error: any) {
-      oauthClient.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
-      appStore.showError(oauthClient.error.value)
+      if (isSameTarget()) {
+        oauthClient.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
+        appStore.showError(oauthClient.error.value)
+      }
     }
-  } else if (isAnthropic.value) {
+  } else if (targetPlatform === 'anthropic') {
     // Claude OAuth flow
     const sessionId = claudeOAuth.sessionId.value
     if (!sessionId) return
@@ -413,9 +424,9 @@ const handleExchangeCode = async () => {
     claudeOAuth.error.value = ''
 
     try {
-      const proxyConfig = props.account.proxy_id ? { proxy_id: props.account.proxy_id } : {}
+      const proxyConfig = targetProxyId ? { proxy_id: targetProxyId } : {}
       const endpoint =
-        addMethod.value === 'oauth'
+        targetMethod === 'oauth'
           ? '/admin/accounts/exchange-code'
           : '/admin/accounts/exchange-setup-token-code'
 
@@ -424,28 +435,35 @@ const handleExchangeCode = async () => {
         code: authCode.trim(),
         ...proxyConfig
       })
+      if (!isSameTarget()) return
 
       const extra = claudeOAuth.buildExtraInfo(tokenInfo)
 
-      // Update account with new credentials and type
-      await adminAPI.accounts.update(props.account.id, {
-        type: addMethod.value, // Update type based on selected method
+      // Update account with new credentials and type using captured targetAccountId
+      await adminAPI.accounts.update(targetAccountId, {
+        type: targetMethod, // Update type based on selected method
         credentials: tokenInfo,
         extra,
         reauthorize: true
       })
 
       // Clear error status after successful re-authorization
-      const updatedAccount = await adminAPI.accounts.clearError(props.account.id)
+      const updatedAccount = await adminAPI.accounts.clearError(targetAccountId)
 
       appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
       emit('reauthorized', updatedAccount)
-      handleClose()
+      if (isSameTarget()) {
+        handleClose()
+      }
     } catch (error: any) {
-      claudeOAuth.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
-      appStore.showError(claudeOAuth.error.value)
+      if (isSameTarget()) {
+        claudeOAuth.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
+        appStore.showError(claudeOAuth.error.value)
+      }
     } finally {
-      claudeOAuth.loading.value = false
+      if (capturedGen === modalGen) {
+        claudeOAuth.loading.value = false
+      }
     }
   }
 }
@@ -453,44 +471,70 @@ const handleExchangeCode = async () => {
 const handleImportClaudeSetupToken = async (raw: string) => {
   if (!props.account || !isAnthropic.value) return
 
+  const capturedGen = modalGen
+  const targetAccountId = props.account.id
+  const targetPlatform = props.account.platform
+  const isSameTarget = () =>
+    capturedGen === modalGen &&
+    props.show &&
+    props.account?.id === targetAccountId &&
+    props.account?.platform === targetPlatform
+
   claudeOAuth.loading.value = true
   claudeOAuth.error.value = ''
 
   try {
     const credentials = buildClaudeSetupTokenCredentials(raw)
 
-    await adminAPI.accounts.update(props.account.id, {
+    await adminAPI.accounts.update(targetAccountId, {
       type: 'setup-token',
       credentials,
       reauthorize: true
     })
 
-    const updatedAccount = await adminAPI.accounts.clearError(props.account.id)
+    const updatedAccount = await adminAPI.accounts.clearError(targetAccountId)
 
     appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
     emit('reauthorized', updatedAccount)
-    handleClose()
+    if (isSameTarget()) {
+      handleClose()
+    }
   } catch (error: any) {
-    claudeOAuth.error.value =
-      error?.message === 'Setup Token is required'
-        ? t('admin.accounts.oauth.setupTokenDirectRequired')
-        : error?.message || error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
-    appStore.showError(claudeOAuth.error.value)
+    if (isSameTarget()) {
+      claudeOAuth.error.value =
+        error?.message === 'Setup Token is required'
+          ? t('admin.accounts.oauth.setupTokenDirectRequired')
+          : error?.message || error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
+      appStore.showError(claudeOAuth.error.value)
+    }
   } finally {
-    claudeOAuth.loading.value = false
+    if (capturedGen === modalGen) {
+      claudeOAuth.loading.value = false
+    }
   }
 }
 
 const handleCookieAuth = async (sessionKey: string) => {
   if (!props.account || !isAnthropic.value) return
 
+  const capturedGen = modalGen
+  const targetAccountId = props.account.id
+  const targetPlatform = props.account.platform
+  const targetProxyId = props.account.proxy_id
+  const targetMethod = addMethod.value
+  const isSameTarget = () =>
+    capturedGen === modalGen &&
+    props.show &&
+    props.account?.id === targetAccountId &&
+    props.account?.platform === targetPlatform
+
   claudeOAuth.loading.value = true
   claudeOAuth.error.value = ''
 
   try {
-    const proxyConfig = props.account.proxy_id ? { proxy_id: props.account.proxy_id } : {}
+    const proxyConfig = targetProxyId ? { proxy_id: targetProxyId } : {}
     const endpoint =
-      addMethod.value === 'oauth'
+      targetMethod === 'oauth'
         ? '/admin/accounts/cookie-auth'
         : '/admin/accounts/setup-token-cookie-auth'
 
@@ -499,28 +543,35 @@ const handleCookieAuth = async (sessionKey: string) => {
       code: sessionKey.trim(),
       ...proxyConfig
     })
+    if (!isSameTarget()) return
 
     const extra = claudeOAuth.buildExtraInfo(tokenInfo)
 
-    // Update account with new credentials and type
-    await adminAPI.accounts.update(props.account.id, {
-      type: addMethod.value, // Update type based on selected method
+    // Update account with new credentials and type using captured targetAccountId
+    await adminAPI.accounts.update(targetAccountId, {
+      type: targetMethod, // Update type based on selected method
       credentials: tokenInfo,
       extra,
       reauthorize: true
     })
 
     // Clear error status after successful re-authorization
-    const updatedAccount = await adminAPI.accounts.clearError(props.account.id)
+    const updatedAccount = await adminAPI.accounts.clearError(targetAccountId)
 
     appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
     emit('reauthorized', updatedAccount)
-    handleClose()
+    if (isSameTarget()) {
+      handleClose()
+    }
   } catch (error: any) {
-    claudeOAuth.error.value =
-      error.response?.data?.detail || t('admin.accounts.oauth.cookieAuthFailed')
+    if (isSameTarget()) {
+      claudeOAuth.error.value =
+        error.response?.data?.detail || t('admin.accounts.oauth.cookieAuthFailed')
+    }
   } finally {
-    claudeOAuth.loading.value = false
+    if (capturedGen === modalGen) {
+      claudeOAuth.loading.value = false
+    }
   }
 }
 </script>

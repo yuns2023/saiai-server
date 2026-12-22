@@ -149,7 +149,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ANTIGRAVITY_SWITCH_KEYS,
@@ -163,7 +163,9 @@ import {
   beginAntigravitySwitchOp,
   beginAntigravitySwitchWrite,
   commitAntigravitySwitchOp,
-  refreshAntigravityPlatformSwitch
+  isCurrentAntigravitySwitchOp,
+  refreshAntigravityPlatformSwitch,
+  waitForPendingAntigravitySwitchWrites
 } from '@/composables/useAntigravitySwitch'
 import { useAppStore } from '@/stores'
 import { isDefiniteRejection } from '@/utils/writeOutcome'
@@ -179,6 +181,8 @@ const missingKeys = ref<string[]>([])
 const stored = ref<AntigravitySwitchState | null>(null)
 const effective = ref<AntigravitySwitchState | null>(null)
 const draft = ref<AntigravitySwitchState | null>(null)
+let cardOpSeq = 0
+let unmounted = false
 
 const switchItems: ReadonlyArray<{
   key: AntigravitySwitchKey
@@ -235,13 +239,19 @@ function toggleDraft(key: AntigravitySwitchKey) {
 }
 
 async function load() {
-  const opSeq = beginAntigravitySwitchOp()
+  const localSeq = ++cardOpSeq
   loading.value = true
   loadFailed.value = false
   missingKeys.value = []
 
+  // Wait for any in-flight PUT from another card/consumer before reading back state.
+  await waitForPendingAntigravitySwitchWrites()
+  if (unmounted || localSeq !== cardOpSeq) return
+
+  const opSeq = beginAntigravitySwitchOp()
   try {
     const raw = await getAntigravitySwitchesRaw()
+    if (unmounted || localSeq !== cardOpSeq || !isCurrentAntigravitySwitchOp(opSeq)) return
     const parsed = parseAntigravitySwitchesStrict(raw)
     if (!parsed.value) {
       missingKeys.value = parsed.missingKeys
@@ -256,11 +266,14 @@ async function load() {
     saveUnknown.value = false
     commitAntigravitySwitchOp(opSeq, parsed.value.effective.platform_enabled === true)
   } catch {
+    if (unmounted || localSeq !== cardOpSeq || !isCurrentAntigravitySwitchOp(opSeq)) return
     loadFailed.value = true
     clearLoadedState()
     commitAntigravitySwitchOp(opSeq, false)
   } finally {
-    loading.value = false
+    if (!unmounted && localSeq === cardOpSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -277,6 +290,7 @@ async function save() {
   const payload = { ...changedPayload.value }
   if (Object.keys(payload).length === 0) return
 
+  const localSeq = ++cardOpSeq
   saving.value = true
   const { opSeq, finish } = beginAntigravitySwitchWrite()
   let shouldRefresh = false
@@ -285,30 +299,38 @@ async function save() {
     const raw = await updateAntigravitySwitches(payload)
     const parsed = parseAntigravitySwitchesStrict(raw)
     if (!parsed.value) {
-      missingKeys.value = parsed.missingKeys
-      loadFailed.value = true
-      clearLoadedState()
       commitAntigravitySwitchOp(opSeq, false)
-      appStore.showError(t('admin.settings.antigravitySwitches.saveInvalidResponse'))
+      if (!unmounted && localSeq === cardOpSeq) {
+        missingKeys.value = parsed.missingKeys
+        loadFailed.value = true
+        clearLoadedState()
+        appStore.showError(t('admin.settings.antigravitySwitches.saveInvalidResponse'))
+      }
       return
     }
-    stored.value = { ...parsed.value.stored }
-    effective.value = { ...parsed.value.effective }
-    draft.value = { ...parsed.value.stored }
-    saveUnknown.value = false
     commitAntigravitySwitchOp(opSeq, parsed.value.effective.platform_enabled === true)
-    appStore.showSuccess(t('admin.settings.antigravitySwitches.saved'))
+    if (!unmounted && localSeq === cardOpSeq) {
+      stored.value = { ...parsed.value.stored }
+      effective.value = { ...parsed.value.effective }
+      draft.value = { ...parsed.value.stored }
+      saveUnknown.value = false
+      appStore.showSuccess(t('admin.settings.antigravitySwitches.saved'))
+    }
   } catch (err) {
     shouldRefresh = true
-    if (isDefiniteRejection(err)) {
-      appStore.showError(t('admin.settings.antigravitySwitches.saveRejected'))
-    } else {
-      saveUnknown.value = true
-      appStore.showError(t('admin.settings.antigravitySwitches.saveUnknownToast'))
+    if (!unmounted && localSeq === cardOpSeq) {
+      if (isDefiniteRejection(err)) {
+        appStore.showError(t('admin.settings.antigravitySwitches.saveRejected'))
+      } else {
+        saveUnknown.value = true
+        appStore.showError(t('admin.settings.antigravitySwitches.saveUnknownToast'))
+      }
     }
   } finally {
     finish()
-    saving.value = false
+    if (!unmounted && localSeq === cardOpSeq) {
+      saving.value = false
+    }
   }
 
   if (shouldRefresh) {
@@ -318,5 +340,10 @@ async function save() {
 
 onMounted(() => {
   void load()
+})
+
+onUnmounted(() => {
+  unmounted = true
+  cardOpSeq += 1
 })
 </script>

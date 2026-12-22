@@ -2120,6 +2120,8 @@ import {
   isAntigravityAccountManageable,
   isAntigravitySelfUseGroup
 } from '@/utils/platforms'
+import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
+import { extractErrorReason } from '@/api/admin/antigravity'
 import {
   // OPENAI_WS_MODE_CTX_POOL,
   OPENAI_WS_MODE_OFF,
@@ -3293,8 +3295,14 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
     }
     handleClose()
   } catch (error: any) {
+    if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+      forceAntigravityPlatformDisabled()
+    }
     appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
     emit('save-failed', accountID)
+    if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+      handleClose()
+    }
   } finally {
     submitting.value = false
   }

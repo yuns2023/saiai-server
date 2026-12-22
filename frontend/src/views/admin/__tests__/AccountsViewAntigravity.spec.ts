@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getBatchTodayStats: vi.fn(),
   setSchedulable: vi.fn(),
   deleteAccount: vi.fn(),
+  recoverState: vi.fn(),
   batchClearError: vi.fn(),
   batchRefresh: vi.fn(),
   bulkUpdate: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('@/api/admin', () => ({
       getBatchTodayStats: mocks.getBatchTodayStats,
       setSchedulable: mocks.setSchedulable,
       delete: mocks.deleteAccount,
+      recoverState: mocks.recoverState,
       batchClearError: mocks.batchClearError,
       batchRefresh: mocks.batchRefresh,
       bulkUpdate: mocks.bulkUpdate,
@@ -146,12 +148,121 @@ describe('AccountsViewAntigravity', () => {
     const vm = wrapper.vm as unknown as {
       handleDelete: (a: unknown) => void
       handleSetOwner: (a: unknown) => void
+      handleRecoverState: (a: unknown) => Promise<void>
+      handleRefresh: (a: unknown) => Promise<void>
       handleToggleSchedulable: (a: unknown) => Promise<void>
+      showDeleteDialog: boolean
+      showOwner: boolean
     }
-    vm.handleDelete(mkRow(2, 'antigravity', { credentials: {} }))
+    const unmarked = mkRow(2, 'antigravity', { credentials: {} })
+    vm.handleDelete(unmarked)
     vm.handleSetOwner(mkRow(1, 'antigravity'))
-    await vm.handleToggleSchedulable(mkRow(2, 'antigravity', { credentials: {} }))
+    await vm.handleRecoverState(unmarked)
+    await vm.handleRefresh(unmarked)
+    await vm.handleToggleSchedulable(unmarked)
+    expect(vm.showDeleteDialog).toBe(false)
+    expect(vm.showOwner).toBe(false)
+    expect(mocks.deleteAccount).not.toHaveBeenCalled()
+    expect(mocks.recoverState).not.toHaveBeenCalled()
+    expect(mocks.refreshAntigravity).not.toHaveBeenCalled()
     expect(mocks.setSchedulable).not.toHaveBeenCalled()
+  })
+
+  it('tracks cross-page selection metadata, prunes Antigravity on switch-off, and revalidates off-page Antigravity before bulk reset status', async () => {
+    const agErr = mkRow(101, 'antigravity', { status: 'error' })
+    const antOk = mkRow(202, 'anthropic', { status: 'active' })
+    mocks.list.mockResolvedValueOnce(mkPage([agErr]))
+    wrapper = shallowMount(AccountsView, {
+      global: { stubs: { DataTable: DataTableStub, AppLayout: SlotLayout, TablePageLayout: SlotLayout } }
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      select: (id: number) => void
+      selIds: number[]
+      selPlatforms: string[]
+      accounts: unknown[]
+      handleBulkResetStatus: () => Promise<void>
+    }
+    vm.select(101)
+    // Simulate navigating to page 2 containing only Anthropic
+    vm.accounts = [antOk]
+    await flushPromises()
+    vm.select(202)
+    expect(vm.selIds).toEqual([101, 202])
+    expect([...vm.selPlatforms].sort()).toEqual(['anthropic', 'antigravity'])
+
+    // Off-page Antigravity account actually turned inactive on server -> abort reset!
+    mocks.getById.mockResolvedValueOnce(mkRow(101, 'antigravity', { status: 'inactive' }))
+    await vm.handleBulkResetStatus()
+    expect(mocks.getById).toHaveBeenCalledWith(101)
+    expect(mocks.batchClearError).not.toHaveBeenCalled()
+    expect(mocks.showError).toHaveBeenCalledWith('admin.accounts.antigravity.bulkResetStatusOnlyError')
+
+    // Switch turns off -> prunes off-page Antigravity ID while keeping Anthropic ID
+    antigravityPlatformEnabled.value = false
+    await flushPromises()
+    expect(vm.selIds).toEqual([202])
+  })
+
+  it('ignores delayed refresh getById when a newer refresh completed first (monotonic patchGen)', async () => {
+    mocks.list.mockResolvedValue(mkPage([mkRow(11, 'antigravity', { name: 'Initial' })]))
+    let resolveGetA: (v: unknown) => void = () => {}
+    let resolveGetB: (v: unknown) => void = () => {}
+    mocks.refreshAntigravity.mockResolvedValue({ account: { id: 11 }, outcome: 'refreshed' })
+    mocks.getById
+      .mockImplementationOnce(() => new Promise((r) => { resolveGetA = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveGetB = r }))
+
+    wrapper = shallowMount(AccountsView, {
+      global: { stubs: { DataTable: DataTableStub, AppLayout: SlotLayout, TablePageLayout: SlotLayout } }
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      handleRefresh: (a: unknown) => Promise<void>
+      accounts: Array<{ id: number; name: string }>
+    }
+    const pA = vm.handleRefresh(mkRow(11, 'antigravity'))
+    await flushPromises()
+    const pB = vm.handleRefresh(mkRow(11, 'antigravity'))
+    await flushPromises()
+
+    // B resolves first, A resolves later -> A MUST NOT overwrite B!
+    resolveGetB(mkRow(11, 'antigravity', { name: 'FromB' }))
+    await pB
+    resolveGetA(mkRow(11, 'antigravity', { name: 'FromA-stale' }))
+    await pA
+    await flushPromises()
+    expect(vm.accounts[0].name).toBe('FromB')
+  })
+
+  it('keeps en.ts and zh.ts Antigravity i18n namespaces in exact key parity', async () => {
+    const enMod = await import('@/i18n/locales/en')
+    const zhMod = await import('@/i18n/locales/zh')
+    const collectKeys = (obj: Record<string, unknown>, prefix = ''): string[] => {
+      const out: string[] = []
+      for (const [k, v] of Object.entries(obj)) {
+        const path = prefix ? `${prefix}.${k}` : k
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          out.push(...collectKeys(v as Record<string, unknown>, path))
+        } else {
+          out.push(path)
+        }
+      }
+      return out.sort()
+    }
+    const en = enMod.default as any
+    const zh = zhMod.default as any
+    expect(collectKeys(en.admin.settings.antigravitySwitches)).toEqual(
+      collectKeys(zh.admin.settings.antigravitySwitches)
+    )
+    expect(collectKeys(en.admin.accounts.oauth.antigravity)).toEqual(
+      collectKeys(zh.admin.accounts.oauth.antigravity)
+    )
+    expect(collectKeys(en.admin.accounts.antigravity)).toEqual(
+      collectKeys(zh.admin.accounts.antigravity)
+    )
   })
 
   it('blocks selected/filtered Antigravity export and strips Antigravity from unfiltered export', async () => {

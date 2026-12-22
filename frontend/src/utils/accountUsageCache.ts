@@ -30,6 +30,12 @@ const inflight = new Map<string, Promise<AccountUsageInfo>>()
 // write into (or delete from) the new generation's maps.
 let generation = 0
 const generationRef = ref(0)
+// Platform-wide generation for Antigravity quota entries, independent of mounted cells.
+// Bumped whenever Antigravity platform is disabled so unmounted/in-flight requests
+// can never repopulate the shared cache after switch-off -> switch-on.
+let antigravityCacheGen = 0
+export const antigravityCacheGenRef = ref(0)
+const isAntigravityVersionKey = (versionKey: string) => versionKey.startsWith('antigravity:')
 // Per-account epoch bumped by invalidateAccountUsage(); requests started in an
 // older epoch (before an edit) must not be cached or shared.
 const accountEpochs = new Map<number, number>()
@@ -88,15 +94,21 @@ export function fetchAccountUsageShared(
   versionKey: string,
   fetcher: () => Promise<AccountUsageInfo>
 ): Promise<AccountUsageInfo> {
+  const isAntigravity = isAntigravityVersionKey(versionKey)
   const epoch = epochOf(accountId)
-  const key = `${accountId}:${source ?? 'default'}:${refreshToken}:${versionKey}:${epoch}`
+  const agGen = isAntigravity ? antigravityCacheGen : 0
+  const key = `${accountId}:${source ?? 'default'}:${refreshToken}:${versionKey}:${epoch}:${agGen}`
   const pending = inflight.get(key)
   if (pending) return pending
 
   const startedIn = generation
   const request = fetcher()
     .then((data) => {
-      if (startedIn === generation && epoch === epochOf(accountId)) {
+      if (
+        startedIn === generation &&
+        epoch === epochOf(accountId) &&
+        (!isAntigravity || agGen === antigravityCacheGen)
+      ) {
         cache.set(accountId, { data, refreshToken, versionKey, fetchedAt: Date.now() })
       }
       return data
@@ -106,6 +118,26 @@ export function fetchAccountUsageShared(
     })
   inflight.set(key, request)
   return request
+}
+
+/** Drop all Antigravity cached/in-flight usage results regardless of mounted cells. */
+export function invalidateAllAntigravityUsage(): void {
+  antigravityCacheGen += 1
+  antigravityCacheGenRef.value = antigravityCacheGen
+  for (const [accountId, entry] of [...cache.entries()]) {
+    if (isAntigravityVersionKey(entry.versionKey)) {
+      cache.delete(accountId)
+      manuallyQueriedAccounts.delete(accountId)
+      const nextEpoch = epochOf(accountId) + 1
+      accountEpochs.set(accountId, nextEpoch)
+      accountEpochsRef[accountId] = nextEpoch
+    }
+  }
+  for (const key of [...inflight.keys()]) {
+    if (key.includes(':antigravity:')) {
+      inflight.delete(key)
+    }
+  }
 }
 
 /** Drop one account's cached result (after it was edited or re-authorized). */
@@ -121,6 +153,8 @@ export function invalidateAccountUsage(accountId: number): void {
 export function clearAccountUsageCache(): void {
   generation += 1
   generationRef.value = generation
+  antigravityCacheGen += 1
+  antigravityCacheGenRef.value = antigravityCacheGen
   cache.clear()
   inflight.clear()
   // Requests from before the clear are already ignored via generation.

@@ -1,4 +1,5 @@
 import { getAntigravitySwitches } from '@/api/admin/settings'
+import { invalidateAllAntigravityUsage } from '@/utils/accountUsageCache'
 import { antigravityPlatformEnabled } from '@/utils/platforms'
 
 let switchOpSeq = 0
@@ -6,10 +7,21 @@ let activeWrites = 0
 let writeBarrier: Promise<void> | null = null
 let releaseWriteBarrier: (() => void) | null = null
 
-async function waitForPendingWrites(): Promise<void> {
+/**
+ * Waits until all currently in-flight Antigravity switch writes finish.
+ * Returns synchronously when no write barrier is active (preserving mount behavior).
+ */
+export async function waitForPendingAntigravitySwitchWrites(): Promise<void> {
   while (writeBarrier !== null) {
     await writeBarrier
   }
+}
+
+/**
+ * Returns whether `opSeq` is still the latest switch read/write operation.
+ */
+export function isCurrentAntigravitySwitchOp(opSeq: number): boolean {
+  return opSeq === switchOpSeq
 }
 
 /**
@@ -20,13 +32,21 @@ export function beginAntigravitySwitchOp(): number {
   return ++switchOpSeq
 }
 
+function setPlatformEnabled(next: boolean): void {
+  const wasEnabled = antigravityPlatformEnabled.value
+  antigravityPlatformEnabled.value = next
+  if (wasEnabled && !next) {
+    invalidateAllAntigravityUsage()
+  }
+}
+
 /**
  * Commits an effective `platform_enabled` boolean only if `opSeq` is still the
  * latest operation. Returns whether the commit was applied.
  */
 export function commitAntigravitySwitchOp(opSeq: number, enabled: boolean): boolean {
   if (opSeq !== switchOpSeq) return false
-  antigravityPlatformEnabled.value = enabled === true
+  setPlatformEnabled(enabled === true)
   return true
 }
 
@@ -59,11 +79,12 @@ export function beginAntigravitySwitchWrite(): { opSeq: number; finish: () => vo
 
 /**
  * Immediately marks the Antigravity platform switch disabled (e.g. when the
- * server refuses a write with `PLATFORM_RETIRED`) and invalidates older ops.
+ * server refuses a write with `PLATFORM_RETIRED`), invalidates older ops, and
+ * drops platform-wide cached Antigravity usage independent of mounted cells.
  */
 export function forceAntigravityPlatformDisabled(): void {
   switchOpSeq += 1
-  antigravityPlatformEnabled.value = false
+  setPlatformEnabled(false)
 }
 
 /**
@@ -73,9 +94,9 @@ export function forceAntigravityPlatformDisabled(): void {
  */
 export async function loadAntigravityPlatformSwitch(signal?: AbortSignal): Promise<boolean> {
   // Unknown while loading: never keep a stale "on" from an earlier page visit.
-  antigravityPlatformEnabled.value = false
+  setPlatformEnabled(false)
   if (writeBarrier !== null) {
-    await waitForPendingWrites()
+    await waitForPendingAntigravitySwitchWrites()
   }
   const seq = beginAntigravitySwitchOp()
   if (signal?.aborted) {
@@ -103,7 +124,7 @@ export async function loadAntigravityPlatformSwitch(signal?: AbortSignal): Promi
  */
 export async function refreshAntigravityPlatformSwitch(signal?: AbortSignal): Promise<boolean> {
   if (writeBarrier !== null) {
-    await waitForPendingWrites()
+    await waitForPendingAntigravitySwitchWrites()
   }
   const seq = beginAntigravitySwitchOp()
   if (signal?.aborted) {

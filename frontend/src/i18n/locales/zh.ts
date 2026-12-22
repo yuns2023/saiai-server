@@ -3823,6 +3823,7 @@ export default {
         bulkMixedGroupsDisabled: '包含 Antigravity 的混合平台选择不支持批量修改分组。',
         bulkConfirmReplaceUnavailableGroups: '部分选中的 Antigravity 账号绑定了当前不可用或未知的分组。请勾选确认批量替换将覆盖这些绑定。',
         bulkResetStatusOnlyError: '批量重置 Antigravity 账号状态时，所有选中的 Antigravity 账号都必须处于错误状态。',
+        bulkResetStatusRevalidateFailed: '无法核实所选 Antigravity 账号的最新状态，请刷新后重试。',
         selectionChanged: '所选账号已变化或包含不可管理的账号，请重新确认选择后再试。',
         exportNotSupported: '不允许导出 Antigravity 账号或 OAuth 凭证。',
         exportExcluded: '已在导出的 JSON 中剔除 {count} 个 Antigravity 账号。',
@@ -3835,12 +3836,12 @@ export default {
           empty: '暂无配额分组数据。',
           failed: '查询 Antigravity 配额失败。',
           degradedErrors: {
-            antigravity_quota_unavailable: '上游配额服务暂不可用。',
+            antigravity_quota_account_auth_revoked: 'Google OAuth 授权已被撤销，请重新授权该账号。',
+            antigravity_quota_client_config: 'Antigravity OAuth 客户端配置错误。',
             antigravity_quota_rate_limited: '上游配额查询被限流，请稍后再试。',
-            antigravity_quota_unauthorized: '授权已失效，请重新授权该账号。',
-            antigravity_quota_forbidden: '上游拒绝了该账号的配额查询。',
-            antigravity_quota_network_error: '查询上游配额时发生网络错误。',
-            antigravity_quota_parse_failed: '解析上游配额响应失败。',
+            antigravity_quota_transient: '查询配额时发生临时上游错误，请稍后再试。',
+            antigravity_quota_not_configured: '服务端未配置 Antigravity OAuth client_secret。',
+            antigravity_quota_unavailable: '上游配额服务暂不可用。',
             default: '配额查询返回降级结果。'
           }
         },

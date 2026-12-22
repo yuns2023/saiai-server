@@ -3686,6 +3686,7 @@ export default {
         bulkMixedGroupsDisabled: 'Mixed-platform selections that include Antigravity cannot bulk-edit groups.',
         bulkConfirmReplaceUnavailableGroups: 'Some selected Antigravity accounts are bound to unavailable or unknown groups. Confirm that replacing groups should overwrite those bindings.',
         bulkResetStatusOnlyError: 'Bulk reset status for Antigravity accounts is only allowed when every selected Antigravity account is in error status.',
+        bulkResetStatusRevalidateFailed: 'Failed to verify the latest status of selected Antigravity account(s). Please refresh and try again.',
         selectionChanged: 'Selection changed or includes accounts that are no longer manageable. Please review your selection and try again.',
         exportNotSupported: 'Exporting Antigravity accounts or OAuth credentials is not allowed.',
         exportExcluded: 'Excluded {count} Antigravity account(s) from the exported JSON.',
@@ -3698,12 +3699,12 @@ export default {
           empty: 'No quota groups returned.',
           failed: 'Failed to query Antigravity quota.',
           degradedErrors: {
-            antigravity_quota_unavailable: 'Upstream quota service is temporarily unavailable.',
+            antigravity_quota_account_auth_revoked: 'Google OAuth authorization was revoked. Please re-authorize this account.',
+            antigravity_quota_client_config: 'Antigravity OAuth client configuration error.',
             antigravity_quota_rate_limited: 'Upstream quota query is rate limited. Try again later.',
-            antigravity_quota_unauthorized: 'Authorization expired. Please re-authorize this account.',
-            antigravity_quota_forbidden: 'Upstream refused the quota query for this account.',
-            antigravity_quota_network_error: 'Network error while querying upstream quota.',
-            antigravity_quota_parse_failed: 'Failed to parse upstream quota response.',
+            antigravity_quota_transient: 'Temporary upstream error while querying quota. Try again later.',
+            antigravity_quota_not_configured: 'Server Antigravity OAuth client secret is not configured.',
+            antigravity_quota_unavailable: 'Upstream quota service is temporarily unavailable.',
             default: 'Quota query returned a degraded response.'
           }
         },

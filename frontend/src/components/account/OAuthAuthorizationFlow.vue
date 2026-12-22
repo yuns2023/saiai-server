@@ -788,8 +788,22 @@ watch(authCodeInput, (newVal) => {
   }
 })
 
+watch(
+  () => props.sessionId,
+  (nextSessionId, prevSessionId) => {
+    if (props.platform === 'antigravity' && nextSessionId && nextSessionId !== prevSessionId) {
+      authCodeInput.value = ''
+      oauthState.value = ''
+    }
+  }
+)
+
 // Methods
 const handleGenerateUrl = () => {
+  if (props.platform === 'antigravity') {
+    authCodeInput.value = ''
+    oauthState.value = ''
+  }
   emit('generate-url')
 }
 
