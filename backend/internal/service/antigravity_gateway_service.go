@@ -636,10 +636,11 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 			slog.Warn("antigravity_gateway.sticky_claim_failed", "request_id", req.RequestID, "error", cErr)
 		} else if claim.AccountID > 0 {
 			stickyActive = true
-			if claim.Status == AntigravityStickyClaimClaimed {
+			switch claim.Status {
+			case AntigravityStickyClaimClaimed:
 				stickyAccountID = claim.AccountID
 				stickyClaimedOwner = ownerToken
-			} else if claim.Status == AntigravityStickyClaimConfirmed {
+			case AntigravityStickyClaimConfirmed:
 				// Check whether the confirmed account is still eligible.
 				if containsAccountID(candidates, claim.AccountID) {
 					stickyAccountID = claim.AccountID
@@ -655,7 +656,7 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 						stickyClaimedOwner = rep.OwnerToken
 					}
 				}
-			} else {
+			default:
 				// pending owned by another in-flight request
 				stickyAccountID = claim.AccountID
 				stickyClaimedOwner = claim.OwnerToken

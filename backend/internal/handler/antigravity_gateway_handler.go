@@ -110,8 +110,6 @@ func (h *AntigravityGatewayHandler) StreamGenerateContent(c *gin.Context) {
 	decodedLen := int64(len(decodedBody))
 
 	meta, err := antigravity.ExtractGenerateRequestMeta(decodedBody)
-	// Drop reference to decoded body immediately after metadata extraction (§3).
-	decodedBody = nil
 	if err != nil {
 		writeAntigravityError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -245,7 +243,6 @@ func (h *AntigravityGatewayHandler) handleControlRPC(c *gin.Context, inboundEndp
 		return
 	}
 	decodedLen := int64(len(decodedBody))
-	decodedBody = nil
 
 	requestID := service.ResolveUsageBillingRequestID(c.Request.Context(), "")
 
