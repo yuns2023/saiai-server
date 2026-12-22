@@ -113,6 +113,7 @@ var ProviderSet = wire.NewSet(
 	NewSocialOAuthPendingStore,
 	NewSocialOAuthHandoffStore,
 	NewAntigravityOAuthSessionStore,
+	NewAntigravityStickyStore,
 	NewAITPInstallCodeStore,
 	NewHostedOnboardStore,
 	NewReservedEmailUserCounter,

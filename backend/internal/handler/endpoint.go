@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -27,6 +28,18 @@ const (
 	ctxKeyInboundEndpoint = "_gateway_inbound_endpoint"
 )
 
+type rawInboundEndpointCtxKey struct{}
+
+// WithRawInboundEndpoint attaches the original external inbound endpoint path
+// onto the request context (used by the exact Antigravity sub-engine dispatcher
+// so InboundEndpointMiddleware records the external colon path).
+func WithRawInboundEndpoint(ctx context.Context, path string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, rawInboundEndpointCtxKey{}, path)
+}
+
 // ──────────────────────────────────────────────────────────
 // Normalization functions
 // ──────────────────────────────────────────────────────────
@@ -38,6 +51,9 @@ const (
 //	"/openai/v1/responses/foo"   → "/v1/responses"
 func NormalizeInboundEndpoint(path string) string {
 	path = strings.TrimSpace(path)
+	if strings.HasPrefix(path, "/antigravity/v1internal:") {
+		return path
+	}
 	switch {
 	case strings.Contains(path, EndpointImageGenerations):
 		return EndpointImageGenerations
@@ -115,7 +131,15 @@ func responsesSubpathSuffix(rawPath string) string {
 // Apply this middleware to all gateway route groups.
 func InboundEndpointMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		path := c.FullPath()
+		path := ""
+		if c.Request != nil {
+			if raw, ok := c.Request.Context().Value(rawInboundEndpointCtxKey{}).(string); ok && raw != "" {
+				path = raw
+			}
+		}
+		if path == "" {
+			path = c.FullPath()
+		}
 		if path == "" && c.Request != nil && c.Request.URL != nil {
 			path = c.Request.URL.Path
 		}

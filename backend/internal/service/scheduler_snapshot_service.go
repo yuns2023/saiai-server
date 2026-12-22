@@ -182,6 +182,45 @@ func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int
 	return refuseUnsupportedPlatformAccount(account)
 }
 
+// GetAntigravityAccount fetches an account by ID for the dedicated Antigravity
+// gateway (cache-first with DB fallback). It enforces Type == oauth and
+// snapshotAccountAllowed(PlatformAntigravity, account) and never widens
+// GetAccount(), which stays Claude/OpenAI only.
+func (s *SchedulerSnapshotService) GetAntigravityAccount(ctx context.Context, accountID int64) (*Account, error) {
+	if accountID <= 0 {
+		return nil, nil
+	}
+	if !domain.AntigravitySchedulingEnabled() {
+		return nil, ErrPlatformRetired
+	}
+	if s.cache != nil {
+		account, err := s.cache.GetAccount(ctx, accountID)
+		if err != nil {
+			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] antigravity account cache read failed: id=%d err=%v", accountID, err)
+		} else if account != nil {
+			return refuseInvalidAntigravitySnapshotAccount(account)
+		}
+	}
+
+	if err := s.guardFallback(ctx); err != nil {
+		return nil, err
+	}
+	fallbackCtx, cancel := s.withFallbackTimeout(ctx)
+	defer cancel()
+	account, err := s.accountRepo.GetByID(fallbackCtx, accountID)
+	if err != nil || account == nil {
+		return account, err
+	}
+	return refuseInvalidAntigravitySnapshotAccount(account)
+}
+
+func refuseInvalidAntigravitySnapshotAccount(account *Account) (*Account, error) {
+	if account == nil || account.Type != AccountTypeOAuth || !snapshotAccountAllowed(PlatformAntigravity, account) {
+		return nil, ErrAntigravityAccountNotManageable
+	}
+	return account, nil
+}
+
 // refuseUnsupportedPlatformAccount refuses an account (cached or read from
 // the database, e.g. a sticky session binding) whose platform is retired or
 // unknown, so it is never scheduled. Antigravity accounts are refused here
@@ -220,6 +259,7 @@ func (s *SchedulerSnapshotService) runInitialRebuild() {
 			return
 		}
 	}
+	buckets = s.mergeAntigravityBuckets(ctx, buckets)
 	if err := s.rebuildBuckets(ctx, buckets, "startup"); err != nil {
 		logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] rebuild startup failed: %v", err)
 	}
@@ -678,7 +718,97 @@ func (s *SchedulerSnapshotService) triggerFullRebuild(reason string) error {
 			return err
 		}
 	}
+	buckets = s.mergeAntigravityBuckets(ctx, buckets)
 	return s.rebuildBuckets(ctx, buckets, reason)
+}
+
+// mergeAntigravityBuckets preserves existing Claude/OpenAI buckets untouched
+// and appends missing Antigravity buckets only when SchedulingEnabled is on.
+// In Simple mode, legacy non-zero Antigravity buckets are dropped and only
+// gid = 0 is added.
+func (s *SchedulerSnapshotService) mergeAntigravityBuckets(ctx context.Context, existing []SchedulerBucket) []SchedulerBucket {
+	if !domain.AntigravitySchedulingEnabled() {
+		return existing
+	}
+	out := make([]SchedulerBucket, 0, len(existing)+2)
+	simple := s.isRunModeSimple()
+	for _, b := range existing {
+		if simple && b.Platform == PlatformAntigravity && b.GroupID != 0 {
+			continue
+		}
+		out = append(out, b)
+	}
+	out = append(out,
+		SchedulerBucket{GroupID: 0, Platform: PlatformAntigravity, Mode: SchedulerModeSingle},
+		SchedulerBucket{GroupID: 0, Platform: PlatformAntigravity, Mode: SchedulerModeForced},
+	)
+	if !simple && s.groupRepo != nil {
+		groups, err := s.groupRepo.ListActive(ctx)
+		if err != nil {
+			slog.Warn("scheduler_snapshot.antigravity_rebuild_failed", "reason", "list_active_groups", "error", err)
+		} else {
+			for _, g := range groups {
+				if g.Platform != PlatformAntigravity || g.ID <= 0 {
+					continue
+				}
+				out = append(out,
+					SchedulerBucket{GroupID: g.ID, Platform: PlatformAntigravity, Mode: SchedulerModeSingle},
+					SchedulerBucket{GroupID: g.ID, Platform: PlatformAntigravity, Mode: SchedulerModeForced},
+				)
+			}
+		}
+	}
+	return dedupeBuckets(out)
+}
+
+// RebuildAntigravityBuckets rebuilds Antigravity scheduler buckets without
+// touching Claude/OpenAI buckets. Simple mode rebuilds only gid = 0; standard
+// mode rebuilds gid = 0 plus every active Antigravity group. Each bucket uses
+// its own 30s lock/timeout inside rebuildBucket.
+func (s *SchedulerSnapshotService) RebuildAntigravityBuckets(ctx context.Context, reason string) error {
+	if s == nil || s.cache == nil {
+		return ErrSchedulerCacheNotReady
+	}
+	if !domain.AntigravitySchedulingEnabled() {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	groupIDs := []int64{0}
+	var firstErr error
+	if !s.isRunModeSimple() && s.groupRepo != nil {
+		groups, err := s.groupRepo.ListActive(ctx)
+		if err != nil {
+			slog.Warn("scheduler_snapshot.antigravity_rebuild_failed", "reason", reason, "error", err)
+			firstErr = err
+		} else {
+			for _, g := range groups {
+				if g.Platform == PlatformAntigravity && g.ID > 0 {
+					groupIDs = append(groupIDs, g.ID)
+				}
+			}
+		}
+	}
+	groupIDs = s.normalizeGroupIDs(groupIDs)
+	for _, gid := range groupIDs {
+		for _, mode := range []string{SchedulerModeSingle, SchedulerModeForced} {
+			if err := ctx.Err(); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				return firstErr
+			}
+			bucket := SchedulerBucket{GroupID: gid, Platform: PlatformAntigravity, Mode: mode}
+			if err := s.rebuildBucket(ctx, bucket, reason); err != nil {
+				slog.Warn("scheduler_snapshot.antigravity_rebuild_failed", "bucket", bucket.String(), "reason", reason, "error", err)
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+	return firstErr
 }
 
 func (s *SchedulerSnapshotService) checkOutboxLag(ctx context.Context, oldest SchedulerOutboxEvent, watermark int64) {
@@ -899,6 +1029,9 @@ func (s *SchedulerSnapshotService) fullRebuildInterval() time.Duration {
 func (s *SchedulerSnapshotService) defaultBuckets(ctx context.Context) ([]SchedulerBucket, error) {
 	buckets := make([]SchedulerBucket, 0)
 	platforms := []string{PlatformAnthropic, PlatformOpenAI}
+	if domain.AntigravitySchedulingEnabled() {
+		platforms = append(platforms, PlatformAntigravity)
+	}
 	for _, platform := range platforms {
 		buckets = append(buckets, SchedulerBucket{GroupID: 0, Platform: platform, Mode: SchedulerModeSingle})
 		buckets = append(buckets, SchedulerBucket{GroupID: 0, Platform: platform, Mode: SchedulerModeForced})

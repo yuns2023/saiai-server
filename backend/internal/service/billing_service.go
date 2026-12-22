@@ -409,6 +409,96 @@ func (s *BillingService) CalculateCostWithServiceTier(model string, tokens Usage
 
 	return s.calculateCostAndSnapshot(model, tokens, rateMultiplier, serviceTier, pricing), nil
 }
+
+// knownThinkingSuffixes lists the exact thinking-tier suffixes stripped at
+// most once during strict Antigravity pricing lookup.
+var knownThinkingSuffixes = []string{
+	"-minimal",
+	"-medium",
+	"-xhigh",
+	"-high",
+	"-low",
+}
+
+func stripOneThinkingSuffix(model string) (string, bool) {
+	for _, sfx := range knownThinkingSuffixes {
+		if strings.HasSuffix(model, sfx) {
+			base := strings.TrimSuffix(model, sfx)
+			if base != "" {
+				return base, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (s *BillingService) resolveExactModelPricing(model string) (*ModelPricing, bool) {
+	if s == nil || s.pricingService == nil || model == "" {
+		return nil, false
+	}
+	r := s.pricingService.ResolveExactPricing(model)
+	if r.Dynamic != nil && !isInvalidDynamicPricing(r.Dynamic) {
+		price5m := r.Dynamic.CacheCreationInputTokenCost
+		price1h := r.Dynamic.CacheCreationInputTokenCostAbove1hr
+		enableBreakdown := price1h > 0 && price1h > price5m
+		return s.finishModelPricing(&ModelPricing{
+			InputPricePerToken:                 r.Dynamic.InputCostPerToken,
+			InputPricePerTokenPriority:         r.Dynamic.InputCostPerTokenPriority,
+			OutputPricePerToken:                r.Dynamic.OutputCostPerToken,
+			OutputPricePerTokenPriority:        r.Dynamic.OutputCostPerTokenPriority,
+			CacheCreationPricePerToken:         r.Dynamic.CacheCreationInputTokenCost,
+			CacheCreationPricePerTokenPriority: r.Dynamic.CacheCreationInputTokenCostPriority,
+			CacheReadPricePerToken:             r.Dynamic.CacheReadInputTokenCost,
+			CacheReadPricePerTokenPriority:     r.Dynamic.CacheReadInputTokenCostPriority,
+			CacheCreation5mPrice:               price5m,
+			CacheCreation1hPrice:               price1h,
+			SupportsCacheBreakdown:             enableBreakdown,
+			NoPriorityTier:                     r.Dynamic.NoPriorityTier,
+			LongContextInputThreshold:          r.Dynamic.LongContextInputTokenThreshold,
+			LongContextInputMultiplier:         r.Dynamic.LongContextInputCostMultiplier,
+			LongContextOutputMultiplier:        r.Dynamic.LongContextOutputCostMultiplier,
+			LongContextCacheCreationMultiplier: r.Dynamic.LongContextCacheCreationCostMultiplier,
+			LongContextCacheReadMultiplier:     r.Dynamic.LongContextCacheReadCostMultiplier,
+			InputImagePricePerToken:            r.Dynamic.InputCostPerImageToken,
+			OutputImagePricePerToken:           r.Dynamic.OutputCostPerImageToken,
+		}, r), true
+	}
+	// Without a valid base price, only an override that explicitly provides
+	// both input and output unit prices (zero allowed) counts as priced.
+	if r.Override.Input != nil && r.Override.Output != nil {
+		r.Source = "override"
+		return s.finishModelPricing(&ModelPricing{}, r), true
+	}
+	return nil, false
+}
+
+// CalculateExactCostWithThinkingSuffixFallback performs strict pricing for the
+// Antigravity gateway:
+//  1. Exact lookup on normalized requestedModel.
+//  2. At most one strip of a known thinking suffix (-minimal/-low/-medium/-high/-xhigh)
+//     followed by exact lookup on the base model name.
+//  3. If still unpriced, returns (&CostBreakdown{}, true, nil) without any
+//     fuzzy/prefix match or hardcoded family fallback.
+func (s *BillingService) CalculateExactCostWithThinkingSuffixFallback(
+	requestedModel string,
+	tokens UsageTokens,
+	multiplier float64,
+) (*CostBreakdown, bool, error) {
+	reqModel := strings.ToLower(strings.TrimSpace(requestedModel))
+	pricing, ok := s.resolveExactModelPricing(reqModel)
+	if !ok {
+		if base, stripped := stripOneThinkingSuffix(reqModel); stripped {
+			pricing, ok = s.resolveExactModelPricing(base)
+			if ok && pricing != nil && pricing.Snapshot != nil {
+				pricing.Snapshot.BilledModel = reqModel
+			}
+		}
+	}
+	if !ok || pricing == nil {
+		return &CostBreakdown{}, true, nil
+	}
+	return s.calculateCostAndSnapshot(reqModel, tokens, multiplier, "", pricing), false, nil
+}
 func (s *BillingService) calculateCostAndSnapshot(model string, tokens UsageTokens, rateMultiplier float64, serviceTier string, pricing *ModelPricing) *CostBreakdown {
 	cost := s.calculateTokenCost(tokens, rateMultiplier, serviceTier, pricing)
 	if pricing.Snapshot != nil {

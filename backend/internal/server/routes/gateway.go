@@ -2,6 +2,7 @@ package routes
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -35,6 +36,16 @@ func RegisterGatewayRoutes(
 
 	// 未分组 Key 拦截中间件（按协议格式区分错误响应）
 	requireGroupAnthropic := middleware.RequireGroupAssignment(settingService, middleware.AnthropicErrorWriter)
+
+	// V2-B01: Private sub-engine for the 6 exact Antigravity colon RPC paths.
+	// gin v1.9.1 treats ':' as a wildcard parameter inside radix trees, so we
+	// NEVER register colon paths on r and NEVER expose the internal paths on r.
+	if h.AntigravityGateway != nil {
+		agEngine := buildAntigravitySubEngine(h.AntigravityGateway, clientRequestID, opsErrorLogger, endpointNorm, apiKeyAuth, clientProof)
+		r.Use(antigravityExactDispatchMiddleware(h.AntigravityGateway, agEngine))
+	} else {
+		r.Use(antigravityExactDispatchMiddleware(nil, nil))
+	}
 
 	// API网关（Claude API兼容）
 	gateway := r.Group("/v1")
@@ -188,4 +199,170 @@ func getGroupPlatform(c *gin.Context) string {
 		return ""
 	}
 	return apiKey.Group.Platform
+}
+
+type antigravityEndpointSpec struct {
+	externalPath string
+	internalPath string
+	allowAltSSE  bool
+}
+
+var antigravityEndpointSpecs = map[string]antigravityEndpointSpec{
+	service.AntigravityEndpointStreamGenerateContent: {
+		externalPath: service.AntigravityEndpointStreamGenerateContent,
+		internalPath: "/stream-generate-content",
+		allowAltSSE:  true,
+	},
+	service.AntigravityEndpointLoadCodeAssist: {
+		externalPath: service.AntigravityEndpointLoadCodeAssist,
+		internalPath: "/load-code-assist",
+	},
+	service.AntigravityEndpointFetchAvailableModels: {
+		externalPath: service.AntigravityEndpointFetchAvailableModels,
+		internalPath: "/fetch-available-models",
+	},
+	service.AntigravityEndpointFetchAdminControls: {
+		externalPath: service.AntigravityEndpointFetchAdminControls,
+		internalPath: "/fetch-admin-controls",
+	},
+	service.AntigravityEndpointListExperiments: {
+		externalPath: service.AntigravityEndpointListExperiments,
+		internalPath: "/list-experiments",
+	},
+	service.AntigravityEndpointRetrieveUserQuotaSummary: {
+		externalPath: service.AntigravityEndpointRetrieveUserQuotaSummary,
+		internalPath: "/retrieve-user-quota-summary",
+	},
+}
+
+func buildAntigravitySubEngine(
+	agHandler *handler.AntigravityGatewayHandler,
+	clientRequestID gin.HandlerFunc,
+	opsErrorLogger gin.HandlerFunc,
+	endpointNorm gin.HandlerFunc,
+	apiKeyAuth middleware.APIKeyAuthMiddleware,
+	clientProof gin.HandlerFunc,
+) *gin.Engine {
+	sub := gin.New()
+	sub.Use(clientRequestID)
+	sub.Use(opsErrorLogger)
+	sub.Use(endpointNorm)
+	sub.Use(gin.HandlerFunc(apiKeyAuth))
+	sub.Use(clientProof)
+	sub.Use(requireAntigravityGroup)
+	sub.POST("/stream-generate-content", agHandler.StreamGenerateContent)
+	sub.POST("/load-code-assist", agHandler.LoadCodeAssist)
+	sub.POST("/fetch-available-models", agHandler.FetchAvailableModels)
+	sub.POST("/fetch-admin-controls", agHandler.FetchAdminControls)
+	sub.POST("/list-experiments", agHandler.ListExperiments)
+	sub.POST("/retrieve-user-quota-summary", agHandler.RetrieveUserQuotaSummary)
+	return sub
+}
+
+func antigravityExactDispatchMiddleware(agHandler *handler.AntigravityGatewayHandler, agEngine *gin.Engine) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request == nil || c.Request.URL == nil || c.Request.Method != http.MethodPost {
+			c.Next()
+			return
+		}
+		path := c.Request.URL.Path
+		spec, ok := antigravityEndpointSpecs[path]
+		if !ok {
+			c.Next()
+			return
+		}
+		// Reject percent-encoded colon or other RawPath mismatches (keep native router 404).
+		if c.Request.URL.RawPath != "" && c.Request.URL.RawPath != path {
+			c.Next()
+			return
+		}
+		// Gate 1 (I02): disabled switch -> 404 before any auth, DB, or service call.
+		if !service.AntigravityGatewayEnabled() || agHandler == nil || agEngine == nil {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+				"error": gin.H{
+					"type":    "not_found_error",
+					"message": "Antigravity gateway is disabled",
+				},
+			})
+			return
+		}
+		// Gate 2 (S01): strict query parameter allowlist.
+		if !validateAntigravityQuery(c.Request.URL.RawQuery, spec.allowAltSSE) {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
+				"error": gin.H{
+					"type":    "invalid_request_error",
+					"message": "Invalid query parameters",
+				},
+			})
+			return
+		}
+		// Shallow clone request, rewrite path to private colon-free route, and
+		// preserve the external inbound endpoint path via context (V2-B01).
+		cloned := c.Request.Clone(handler.WithRawInboundEndpoint(c.Request.Context(), spec.externalPath))
+		cloned.URL.Path = spec.internalPath
+		cloned.URL.RawPath = ""
+		agEngine.ServeHTTP(c.Writer, cloned)
+		c.Abort()
+	}
+}
+
+func validateAntigravityQuery(rawQuery string, allowAltSSE bool) bool {
+	if rawQuery == "" {
+		return true
+	}
+	if !allowAltSSE {
+		return false
+	}
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return false
+	}
+	if len(values) != 1 {
+		return false
+	}
+	altVals, ok := values["alt"]
+	if !ok || len(altVals) != 1 || altVals[0] != "sse" {
+		return false
+	}
+	return true
+}
+
+func requireAntigravityGroup(c *gin.Context) {
+	apiKey, ok := middleware.GetAPIKeyFromContext(c)
+	if !ok || apiKey == nil || apiKey.User == nil {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+			"error": gin.H{
+				"type":    "authentication_error",
+				"message": "Unauthorized",
+			},
+		})
+		return
+	}
+	if apiKey.GroupID == nil || *apiKey.GroupID <= 0 ||
+		apiKey.Group == nil || apiKey.Group.ID != *apiKey.GroupID ||
+		!apiKey.Group.IsActive() ||
+		apiKey.Group.Platform != service.PlatformAntigravity ||
+		apiKey.Group.MarketTier || apiKey.Group.HostedUsageEnabled ||
+		apiKey.SmartSwitchOriginalGroupID != nil {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+			"error": gin.H{
+				"type":    "permission_error",
+				"message": "This API key is not bound to an eligible Antigravity group",
+			},
+		})
+		return
+	}
+	if apiKey.Group.IsSubscriptionType() {
+		sub, subOK := middleware.GetSubscriptionFromContext(c)
+		if !subOK || sub == nil || sub.UserID != apiKey.User.ID || sub.GroupID != apiKey.Group.ID {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error": gin.H{
+					"type":    "subscription_error",
+					"message": "Active subscription required",
+				},
+			})
+			return
+		}
+	}
+	c.Next()
 }

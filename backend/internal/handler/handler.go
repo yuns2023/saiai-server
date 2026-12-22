@@ -45,26 +45,27 @@ type AdminHandlers struct {
 
 // Handlers contains all HTTP handlers
 type Handlers struct {
-	Auth           *AuthHandler
-	Client         *ClientHandler
-	User           *UserHandler
-	APIKey         *APIKeyHandler
-	HostedAccount  *HostedAccountHandler
-	HostedOwner    *HostedOwnerHandler
-	Usage          *UsageHandler
-	Redeem         *RedeemHandler
-	UserInvite     *UserInviteHandler
-	RedeemPurchase *RedeemPurchaseHandler
-	Subscription   *SubscriptionHandler
-	Announcement   *AnnouncementHandler
-	Admin          *AdminHandlers
-	Gateway        *GatewayHandler
-	OpenAIGateway  *OpenAIGatewayHandler
-	Setting        *SettingHandler
-	Totp           *TotpHandler
-	Payment        *PaymentHandler
-	PaymentWebhook *PaymentWebhookHandler
-	CryptoPay      *CryptoPayHandler
+	Auth               *AuthHandler
+	Client             *ClientHandler
+	User               *UserHandler
+	APIKey             *APIKeyHandler
+	HostedAccount      *HostedAccountHandler
+	HostedOwner        *HostedOwnerHandler
+	Usage              *UsageHandler
+	Redeem             *RedeemHandler
+	UserInvite         *UserInviteHandler
+	RedeemPurchase     *RedeemPurchaseHandler
+	Subscription       *SubscriptionHandler
+	Announcement       *AnnouncementHandler
+	Admin              *AdminHandlers
+	Gateway            *GatewayHandler
+	OpenAIGateway      *OpenAIGatewayHandler
+	AntigravityGateway *AntigravityGatewayHandler
+	Setting            *SettingHandler
+	Totp               *TotpHandler
+	Payment            *PaymentHandler
+	PaymentWebhook     *PaymentWebhookHandler
+	CryptoPay          *CryptoPayHandler
 	// AITPInstallCode serves one-time install codes (/api/v1/keys/:id/install-code, /i/:code).
 	AITPInstallCode *AITPInstallCodeHandler
 	// Status serves the public status page (/api/v1/status).

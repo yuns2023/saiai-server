@@ -91,6 +91,10 @@ func AntigravityUserVisible() bool { return CurrentAntigravitySwitches().UserVis
 // be bucketed and refreshed.
 func AntigravitySchedulingEnabled() bool { return CurrentAntigravitySwitches().SchedulingEnabled }
 
+// AntigravityGatewayEnabled reports whether the dedicated Antigravity gateway
+// endpoints may serve requests (requires SchedulingEnabled -> PlatformEnabled).
+func AntigravityGatewayEnabled() bool { return CurrentAntigravitySwitches().GatewayEnabled }
+
 // IsGroupWritablePlatform reports whether a group may be created on platform
 // (or keep platform on update): anthropic and openai always, antigravity
 // only while PlatformEnabled is on.

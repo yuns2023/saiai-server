@@ -43,6 +43,10 @@ const (
 	// background refresh retries so recovery clears only its own marker (R2).
 	AntigravityTempUnschedReasonPrefix = "antigravity_token_refresh_failed:"
 
+	// AntigravityTOSViolationReasonPrefix marks temp_unsched set by Antigravity
+	// gateway TOS_VIOLATION responses so it never overwrites admin or G2 refresh reasons.
+	AntigravityTOSViolationReasonPrefix = "antigravity_gateway_tos:"
+
 	// AntigravityRevokedErrorPrefix marks status=error set by permanent OAuth
 	// revocation so re-authorization restores only its own marker (R2).
 	AntigravityRevokedErrorPrefix = "antigravity_oauth_revoked:"
@@ -1030,6 +1034,266 @@ func (s *AntigravityOAuthService) MarkTempUnschedulableIfVersion(ctx context.Con
 		}
 		t := until
 		locked.TempUnschedulableUntil = &t
+		locked.TempUnschedulableReason = reason
+		return nil
+	})
+	if errors.Is(err, ErrAntigravityVersionConflict) {
+		return nil
+	}
+	return err
+}
+
+// RefreshForGateway performs a version-guarded token refresh on behalf of the
+// Antigravity gateway (on-demand pre-refresh or single 401 forced refresh).
+// It reuses the shared 45s Redis lock and 40s lock budget. When failedTokenVersion
+// is behind the current DB _token_version, it returns AlreadyRefreshed without
+// calling upstream. When force is true, it bypasses the 60s min-refresh gap and
+// proactive window to refresh once.
+func (s *AntigravityOAuthService) RefreshForGateway(
+	ctx context.Context,
+	accountID int64,
+	failedTokenVersion int64,
+	force bool,
+) (*AntigravityRefreshResult, error) {
+	if !domain.AntigravityGatewayEnabled() {
+		return nil, ErrPlatformRetired
+	}
+	if err := s.ensureConfigured(); err != nil {
+		s.WarnMissingClientSecret(accountID)
+		return nil, err
+	}
+	if s.tokenCache == nil {
+		return nil, ErrAntigravityRefreshLockUnavailable
+	}
+	cacheKey := antigravityAccountLockKey(accountID)
+	lockToken, acquired, lockErr := s.tokenCache.AcquireRefreshLock(ctx, cacheKey, AntigravityRefreshLockTTL)
+	if lockErr != nil {
+		return nil, ErrAntigravityRefreshLockUnavailable.WithCause(lockErr)
+	}
+	if !acquired {
+		return &AntigravityRefreshResult{Outcome: AntigravityRefreshOutcomeLockHeld}, nil
+	}
+	defer releaseRefreshLockDetached(ctx, s.tokenCache, cacheKey, lockToken)
+
+	lockCtx, lockCancel := context.WithTimeout(ctx, AntigravityRefreshLockBudget)
+	defer lockCancel()
+
+	freshAccount, err := s.accountRepo.GetByID(lockCtx, accountID)
+	if err != nil {
+		return nil, ErrAntigravityDBReadFailed.WithCause(err)
+	}
+	if freshAccount == nil {
+		return nil, ErrAccountNotFound
+	}
+	if freshAccount.Type != AccountTypeOAuth ||
+		!IsAntigravityAccountUsable(freshAccount.Platform, freshAccount.Credentials) ||
+		freshAccount.Status != StatusActive {
+		return nil, ErrAntigravityAccountNotManageable
+	}
+
+	currentVersion := freshAccount.GetCredentialAsInt64("_token_version")
+	if failedTokenVersion > 0 && currentVersion > failedTokenVersion {
+		return &AntigravityRefreshResult{
+			Outcome:         AntigravityRefreshOutcomeAlreadyRefreshed,
+			Account:         freshAccount,
+			ObservedVersion: currentVersion,
+		}, nil
+	}
+
+	accessToken := strings.TrimSpace(freshAccount.GetCredential("access_token"))
+	if !force && accessToken != "" {
+		refresher := NewAntigravityTokenRefresher(s)
+		if !refresher.NeedsRefresh(freshAccount, s.refreshWindow()) {
+			return &AntigravityRefreshResult{
+				Outcome:         AntigravityRefreshOutcomeAlreadyRefreshed,
+				Account:         freshAccount,
+				ObservedVersion: currentVersion,
+			}, nil
+		}
+	}
+
+	startedWith := *freshAccount
+	refreshToken := strings.TrimSpace(freshAccount.GetCredential("refresh_token"))
+	if refreshToken == "" {
+		revErr := &antigravity.OAuthError{
+			Kind:        antigravity.ErrKindAccountAuthRevoked,
+			SafeMessage: "missing refresh_token",
+		}
+		s.markRevokedIfVersion(lockCtx, accountID, currentVersion, revErr.SafeMessage)
+		return nil, &AntigravityRefreshError{Err: revErr, ObservedVersion: currentVersion}
+	}
+
+	proxyURL, err := s.resolveStrictAccountProxyURL(lockCtx, freshAccount)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, &AntigravityRefreshError{Err: err, ObservedVersion: currentVersion}
+		}
+		return nil, &AntigravityRefreshError{
+			Err: &antigravity.OAuthError{
+				Kind:        antigravity.ErrKindTransient,
+				SafeMessage: "account proxy unavailable",
+			},
+			ObservedVersion: currentVersion,
+		}
+	}
+
+	rfResp, err := s.client.RefreshToken(lockCtx, refreshToken, proxyURL)
+	if err != nil {
+		if oauthErr, ok := antigravity.AsOAuthError(err); ok && oauthErr.Kind == antigravity.ErrKindAccountAuthRevoked {
+			s.markRevokedIfVersion(lockCtx, accountID, currentVersion, oauthErr.SafeMessage)
+		}
+		return nil, &AntigravityRefreshError{Err: err, ObservedVersion: currentVersion}
+	}
+
+	now := s.now()
+	nextRefreshToken := strings.TrimSpace(rfResp.RefreshToken)
+	if nextRefreshToken == "" {
+		nextRefreshToken = refreshToken
+	}
+	expiresAt := now.Add(time.Duration(rfResp.ExpiresIn) * time.Second).UTC()
+
+	clearedTempUnsched := false
+	committed, err := s.accountRepo.UpdateLocked(lockCtx, accountID, func(locked *Account) error {
+		if locked.Type != AccountTypeOAuth ||
+			!IsAntigravityAccountUsable(locked.Platform, locked.Credentials) ||
+			locked.Status != StatusActive {
+			return ErrAntigravityAccountNotManageable
+		}
+		if locked.GetCredentialAsInt64("_token_version") != currentVersion {
+			return ErrAntigravityVersionConflict
+		}
+		locked.Credentials = buildAntigravityCredentials(
+			locked.Credentials,
+			rfResp.AccessToken,
+			nextRefreshToken,
+			rfResp.Scope,
+			rfResp.TokenType,
+			s.client.ClientID(),
+			rfResp.ExpiresIn,
+			expiresAt,
+			now,
+		)
+		if locked.TempUnschedulableUntil != nil &&
+			now.Before(*locked.TempUnschedulableUntil) &&
+			strings.HasPrefix(locked.TempUnschedulableReason, AntigravityTempUnschedReasonPrefix) {
+			locked.TempUnschedulableUntil = nil
+			locked.TempUnschedulableReason = ""
+			clearedTempUnsched = true
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrAntigravityAccountNotManageable) {
+			return nil, err
+		}
+		if errors.Is(err, ErrAntigravityVersionConflict) {
+			return nil, ErrAntigravityRefreshInProgress
+		}
+		slog.Error("antigravity_oauth.gateway_refresh_persist_failed", "account_id", accountID, "error", err)
+		return nil, ErrAntigravityPersistFailed
+	}
+
+	if clearedTempUnsched && s.tempUnschedCache != nil {
+		if clearErr := s.tempUnschedCache.DeleteTempUnsched(lockCtx, committed.ID); clearErr != nil {
+			slog.Warn("antigravity_oauth.clear_temp_unsched_cache_failed", "account_id", committed.ID, "error", clearErr)
+		}
+	}
+	s.invalidateTokenCache(lockCtx, committed)
+
+	return &AntigravityRefreshResult{
+		Outcome:         AntigravityRefreshOutcomeRefreshed,
+		Account:         committed,
+		RecoveryBasis:   &startedWith,
+		TokenExpiresAt:  &expiresAt,
+		ObservedVersion: committed.GetCredentialAsInt64("_token_version"),
+	}, nil
+}
+
+// resolveStrictAccountProxyURL resolves an account's proxy URL fail-closed:
+// when ProxyID is set, the proxy must exist, be active, and have a non-empty host.
+func (s *AntigravityOAuthService) resolveStrictAccountProxyURL(ctx context.Context, account *Account) (string, error) {
+	if account == nil || account.ProxyID == nil || *account.ProxyID <= 0 {
+		return "", nil
+	}
+	if s.proxyRepo == nil {
+		return "", infraerrors.BadRequest("INVALID_PROXY", "proxy repository not configured")
+	}
+	p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return "", err
+		}
+		return "", infraerrors.BadRequest("INVALID_PROXY", "proxy not found")
+	}
+	if p == nil || !p.IsActive() || strings.TrimSpace(p.Host) == "" {
+		return "", infraerrors.BadRequest("INVALID_PROXY", "proxy unavailable")
+	}
+	proxyURL := strings.TrimSpace(p.URL())
+	if proxyURL == "" {
+		return "", infraerrors.BadRequest("INVALID_PROXY", "proxy url empty")
+	}
+	return proxyURL, nil
+}
+
+// MarkRateLimitedIfVersion extends RateLimitResetAt under a DB row lock ONLY
+// when the account remains manageable, active, and at expectedVersion. It never
+// shortens an existing cooldown.
+func (s *AntigravityOAuthService) MarkRateLimitedIfVersion(ctx context.Context, accountID, expectedVersion int64, resetAt time.Time) error {
+	now := s.now()
+	target := resetAt.UTC()
+	_, err := s.accountRepo.UpdateLocked(ctx, accountID, func(locked *Account) error {
+		if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.Status != StatusActive {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.GetCredentialAsInt64("_token_version") != expectedVersion {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.RateLimitResetAt != nil && !locked.RateLimitResetAt.Before(target) {
+			return nil
+		}
+		locked.RateLimitedAt = &now
+		locked.RateLimitResetAt = &target
+		return nil
+	})
+	if errors.Is(err, ErrAntigravityVersionConflict) {
+		return nil
+	}
+	return err
+}
+
+// MarkTOSViolationIfVersion sets a temp_unsched cooldown with the dedicated
+// antigravity_gateway_tos: prefix under a DB row lock ONLY when the account
+// remains manageable, active, and at expectedVersion. It never overwrites an
+// unexpired admin or G2 antigravity_token_refresh_failed: reason, and only
+// extends (never shortens) an existing cooldown of the same class.
+func (s *AntigravityOAuthService) MarkTOSViolationIfVersion(ctx context.Context, accountID, expectedVersion int64, until time.Time, reason string) error {
+	if !strings.HasPrefix(reason, AntigravityTOSViolationReasonPrefix) {
+		reason = AntigravityTOSViolationReasonPrefix + reason
+	}
+	now := s.now()
+	target := until.UTC()
+	_, err := s.accountRepo.UpdateLocked(ctx, accountID, func(locked *Account) error {
+		if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.Status != StatusActive {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.GetCredentialAsInt64("_token_version") != expectedVersion {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.TempUnschedulableUntil != nil &&
+			now.Before(*locked.TempUnschedulableUntil) &&
+			!strings.HasPrefix(locked.TempUnschedulableReason, AntigravityTOSViolationReasonPrefix) {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.TempUnschedulableUntil != nil && !locked.TempUnschedulableUntil.Before(target) {
+			return nil
+		}
+		locked.TempUnschedulableUntil = &target
 		locked.TempUnschedulableReason = reason
 		return nil
 	})
