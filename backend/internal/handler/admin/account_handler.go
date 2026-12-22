@@ -1160,6 +1160,28 @@ func (h *AccountHandler) Refresh(c *gin.Context) {
 		return
 	}
 
+	if account.Platform == service.PlatformAntigravity {
+		if h.antigravityOAuthService == nil {
+			response.ErrorFrom(c, service.ErrAntigravityOAuthNotConfigured)
+			return
+		}
+		res, err := h.antigravityOAuthService.RefreshAccount(c.Request.Context(), account.ID, service.AntigravityRefreshManual)
+		if err != nil {
+			response.ErrorFrom(c, service.MapAntigravityRefreshResultError(err))
+			return
+		}
+		if res.Outcome == service.AntigravityRefreshOutcomeLockHeld {
+			response.ErrorFrom(c, service.ErrAntigravityRefreshInProgress)
+			return
+		}
+		response.Success(c, AntigravityRefreshResponse{
+			Account:        service.BuildAntigravityAccountSummary(res.Account),
+			Outcome:        res.Outcome,
+			TokenExpiresAt: res.TokenExpiresAt,
+		})
+		return
+	}
+
 	updatedAccount, err := h.refreshSingleAccount(c.Request.Context(), account)
 	if err != nil {
 		response.ErrorFrom(c, err)

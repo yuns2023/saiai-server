@@ -144,7 +144,9 @@ func (s *antigravityOAuthSessionStore) ConsumeMatchingState(
 		return &session, service.AntigravityConsumeOK, nil
 	case "mismatch", "exhausted":
 		return nil, service.AntigravityConsumeStateMismatch, nil
-	default:
+	case "not_found":
 		return nil, service.AntigravityConsumeNotFound, nil
+	default:
+		return nil, service.AntigravityConsumeNotFound, service.ErrAntigravityOAuthSessionStoreUnavailable
 	}
 }

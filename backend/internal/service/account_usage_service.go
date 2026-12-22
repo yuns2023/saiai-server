@@ -163,6 +163,43 @@ func (c *UsageCache) InvalidateAntigravityUsageCache(accountID int64) {
 	})
 }
 
+const antigravityMaxCacheEntries = 1024
+
+func (c *UsageCache) storeAntigravityCacheEntry(accountID int64, cacheKey string, entry *antigravityUsageCache, now time.Time) {
+	if c == nil || entry == nil {
+		return
+	}
+	prefix := fmt.Sprintf("%d:", accountID)
+	count := 0
+	c.antigravityCache.Range(func(k, v any) bool {
+		ks, ok := k.(string)
+		if !ok {
+			return true
+		}
+		if strings.HasPrefix(ks, prefix) && ks != cacheKey {
+			c.antigravityCache.Delete(k)
+			return true
+		}
+		count++
+		return true
+	})
+	if count >= antigravityMaxCacheEntries {
+		c.antigravityCache.Range(func(k, v any) bool {
+			e, ok := v.(*antigravityUsageCache)
+			if !ok {
+				c.antigravityCache.Delete(k)
+				return true
+			}
+			age := now.Sub(e.timestamp)
+			if (e.errCode != "" && age >= apiErrorCacheTTL) || (e.info != nil && age >= apiCacheTTL) {
+				c.antigravityCache.Delete(k)
+			}
+			return true
+		})
+	}
+	c.antigravityCache.Store(cacheKey, entry)
+}
+
 func (c *UsageCache) antigravityAccountEpoch(accountID int64) uint64 {
 	if c == nil {
 		return 0
@@ -606,25 +643,28 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 			if errors.Is(err, ErrAntigravityAccountNotManageable) || errors.Is(err, ErrAntigravityOAuthNotConfigured) {
 				return nil, err
 			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			errCode := "antigravity_quota_unavailable"
 			if oauthErr, ok := antigravity.AsOAuthError(err); ok {
 				errCode = "antigravity_quota_" + string(oauthErr.Kind)
 			}
 			if s.cache != nil && s.cache.antigravityAccountEpoch(account.ID) == startEpoch {
-				s.cache.antigravityCache.Store(cacheKey, &antigravityUsageCache{
+				s.cache.storeAntigravityCacheEntry(account.ID, cacheKey, &antigravityUsageCache{
 					errCode:   errCode,
 					timestamp: observedAt,
-				})
+				}, observedAt)
 			}
 			return antigravityUsageFlightResult{errCode: errCode, observedAt: observedAt}, nil
 		}
 
 		info := convertAntigravityQuotaSummary(resp)
 		if s.cache != nil && s.cache.antigravityAccountEpoch(account.ID) == startEpoch {
-			s.cache.antigravityCache.Store(cacheKey, &antigravityUsageCache{
+			s.cache.storeAntigravityCacheEntry(account.ID, cacheKey, &antigravityUsageCache{
 				info:      info,
 				timestamp: observedAt,
-			})
+			}, observedAt)
 		}
 		return antigravityUsageFlightResult{info: info, observedAt: observedAt}, nil
 	}

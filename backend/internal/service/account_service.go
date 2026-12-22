@@ -451,6 +451,22 @@ func (s *AccountService) UpdateStatus(ctx context.Context, id int64, status stri
 	if err != nil {
 		return fmt.Errorf("get account: %w", err)
 	}
+	if account.Platform == PlatformAntigravity {
+		if !domain.AntigravityPlatformEnabled() {
+			return ErrPlatformRetired
+		}
+		if _, err := s.accountRepo.UpdateLocked(ctx, id, func(locked *Account) error {
+			if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+				return ErrAntigravityAccountNotManageable
+			}
+			locked.Status = status
+			locked.ErrorMessage = errorMessage
+			return nil
+		}); err != nil {
+			return fmt.Errorf("update account: %w", err)
+		}
+		return nil
+	}
 
 	account.Status = status
 	account.ErrorMessage = errorMessage

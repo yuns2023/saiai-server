@@ -437,6 +437,8 @@ func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, a
 		maxRetries = 1
 	}
 	var lastErr error
+	var observedVersion int64
+	hasObservedVersion := false
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		res, err := s.antigravityOAuthService.RefreshAccount(ctx, account.ID, AntigravityRefreshBackground)
 		if err == nil {
@@ -449,6 +451,12 @@ func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, a
 			return nil
 		}
 
+		var refreshErr *AntigravityRefreshError
+		if errors.As(err, &refreshErr) {
+			observedVersion = refreshErr.ObservedVersion
+			hasObservedVersion = true
+		}
+
 		// Local missing secret: rate-limited WARN inside service, skip without error/temp_unsched.
 		if errors.Is(err, ErrAntigravityOAuthNotConfigured) || antigravity.IsOAuthErrorKind(err, antigravity.ErrKindNotConfigured) {
 			return errRefreshSkipped
@@ -457,8 +465,9 @@ func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, a
 		if errors.Is(err, ErrPlatformRetired) || errors.Is(err, ErrAntigravityAccountNotManageable) {
 			return errRefreshSkipped
 		}
-		// Lock unavailable / DB persist failure / canceled: never mark error or OAuth temp_unsched.
+		// Lock unavailable / DB read/persist failure / conflict / canceled: never mark error or temp_unsched (S4).
 		if errors.Is(err, ErrAntigravityRefreshLockUnavailable) ||
+			errors.Is(err, ErrAntigravityDBReadFailed) ||
 			errors.Is(err, ErrAntigravityPersistFailed) ||
 			errors.Is(err, ErrAntigravityRefreshInProgress) ||
 			antigravity.IsOAuthErrorKind(err, antigravity.ErrKindCanceled) ||
@@ -471,26 +480,35 @@ func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, a
 			return err
 		}
 
-		if oauthErr, ok := antigravity.AsOAuthError(err); ok {
-			switch oauthErr.Kind {
-			case antigravity.ErrKindAccountAuthRevoked:
-				// Permanent grant revocation: mark error with R2 prefix, no retry.
-				errorMsg := AntigravityRevokedErrorPrefix + oauthErr.SafeMessage
-				if setErr := s.accountRepo.SetError(ctx, account.ID, errorMsg); setErr != nil {
-					slog.Error("token_refresh.set_error_status_failed", "account_id", account.ID, "error", setErr)
-				}
-				return err
-			case antigravity.ErrKindClientConfig:
-				// Client config error: never mark account error or temp_unsched, no retry.
-				slog.Warn("token_refresh.antigravity_client_config_error",
-					"account_id", account.ID,
-					"oauth_code", oauthErr.OAuthCode,
-				)
-				return err
-			}
+		oauthErr, ok := antigravity.AsOAuthError(err)
+		if !ok {
+			// Only explicitly classified RateLimited / Transient errors enter retry/temp_unsched (S4).
+			slog.Warn("token_refresh.antigravity_skipped_unclassified_error",
+				"account_id", account.ID,
+				"error", err,
+			)
+			return err
 		}
 
-		// RateLimited / Transient: retry with backoff, then 10m temp_unsched with R2 prefix.
+		switch oauthErr.Kind {
+		case antigravity.ErrKindAccountAuthRevoked:
+			// Permanent revocation was already persisted atomically inside RefreshAccount
+			// under lock + _token_version check (B1). Never write SetError unconditionally here.
+			return err
+		case antigravity.ErrKindClientConfig:
+			// Client config error: never mark account error or temp_unsched, no retry.
+			slog.Warn("token_refresh.antigravity_client_config_error",
+				"account_id", account.ID,
+				"oauth_code", oauthErr.OAuthCode,
+			)
+			return err
+		case antigravity.ErrKindRateLimited, antigravity.ErrKindTransient:
+			// Retryable upstream failures continue below.
+		default:
+			return err
+		}
+
+		// RateLimited / Transient: retry with backoff, then version-guarded temp_unsched (B1).
 		lastErr = err
 		slog.Warn("token_refresh.retry_attempt_failed",
 			"account_id", account.ID,
@@ -505,15 +523,17 @@ func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, a
 		}
 	}
 
-	until := time.Now().Add(tokenRefreshTempUnschedDuration)
-	reason := AntigravityTempUnschedReasonPrefix + "retry_exhausted"
-	if lastErr != nil {
-		if oauthErr, ok := antigravity.AsOAuthError(lastErr); ok {
-			reason = AntigravityTempUnschedReasonPrefix + string(oauthErr.Kind)
+	if hasObservedVersion {
+		until := time.Now().Add(tokenRefreshTempUnschedDuration)
+		reason := AntigravityTempUnschedReasonPrefix + "retry_exhausted"
+		if lastErr != nil {
+			if oauthErr, ok := antigravity.AsOAuthError(lastErr); ok {
+				reason = AntigravityTempUnschedReasonPrefix + string(oauthErr.Kind)
+			}
 		}
-	}
-	if setErr := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, reason); setErr != nil {
-		slog.Warn("token_refresh.set_temp_unschedulable_failed", "account_id", account.ID, "error", setErr)
+		if setErr := s.antigravityOAuthService.MarkTempUnschedulableIfVersion(ctx, account.ID, observedVersion, until, reason); setErr != nil {
+			slog.Warn("token_refresh.set_temp_unschedulable_failed", "account_id", account.ID, "error", setErr)
+		}
 	}
 	return lastErr
 }

@@ -110,10 +110,13 @@ func classifyHTTPError(status int, body []byte) *OAuthError {
 			}
 		}
 		if status == http.StatusUnauthorized {
+			// Unknown 401 (e.g. proxy/edge auth challenge without explicit
+			// invalid_grant/access_denied JSON) stays transient so we never
+			// permanently disable a healthy account.
 			return &OAuthError{
-				Kind:        ErrKindAccountAuthRevoked,
+				Kind:        ErrKindTransient,
 				HTTPStatus:  status,
-				SafeMessage: "upstream unauthorized",
+				SafeMessage: "upstream unauthorized without revocation code",
 			}
 		}
 	}

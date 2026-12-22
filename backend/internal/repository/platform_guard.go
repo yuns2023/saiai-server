@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
@@ -12,18 +14,12 @@ import (
 )
 
 // Last line of defense behind the service-layer checks: only supported
-// platforms (anthropic, openai) can be newly written to accounts or groups.
-// The one exception is a new antigravity group while the
-// antigravity_platform_enabled settings row says exactly "true". The row is
-// read from the database right before the insert (no process cache); it is
-// not locked, so a switch turned off between that read and the insert does
-// not stop the insert. Accepted: single-admin site, and the admin turning
-// the switch off is the same person creating groups. Antigravity accounts
-// stay refused (the OAuth flow of PR-G2 will add its own path).
-//
-// Create rejects every unsupported platform, except a marked (agy_v2) oauth
-// antigravity account created inside AntigravityOAuthService while the
-// antigravity_platform_enabled settings row says exactly "true".
+// platforms (anthropic, openai) can be newly written to accounts or groups,
+// except:
+//   - a new antigravity group while settings.antigravity_platform_enabled is "true";
+//   - a marked (agy_v2) oauth antigravity account created inside
+//     AntigravityOAuthService while settings.antigravity_platform_enabled is
+//     locked with FOR SHARE and equals "true".
 //
 // Update forbids moving any account row to or from antigravity, forbids adding
 // agy_v2:true to a historical unmarked antigravity row, and forbids changing a
@@ -37,13 +33,17 @@ func guardAccountPlatformCreate(ctx context.Context, client *dbent.Client, accou
 	if account.Platform != service.PlatformAntigravity {
 		return service.ValidateSupportedPlatform(account.Platform)
 	}
-	enabled, err := client.Setting.Query().
-		Where(dbsetting.KeyEQ(service.SettingKeyAntigravityPlatformEnabled), dbsetting.ValueEQ("true")).
-		Exist(ctx)
+	var val string
+	err := scanSingleRow(ctx, client,
+		"SELECT value FROM settings WHERE key = $1 FOR SHARE",
+		[]any{service.SettingKeyAntigravityPlatformEnabled}, &val)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrPlatformRetired
+		}
 		return err
 	}
-	if !enabled {
+	if val != "true" {
 		return service.ErrPlatformRetired
 	}
 	if !service.IsAntigravityOAuthCreateContext(ctx) {
@@ -72,18 +72,19 @@ func guardGroupPlatformCreate(ctx context.Context, client *dbent.Client, platfor
 }
 
 func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id int64, platform, accountType string, credentials map[string]any) error {
-	stored, err := client.Account.Query().
+	// Fetch only platform first so Claude/OpenAI updates never load credentials JSONB.
+	storedPlatform, err := client.Account.Query().
 		Where(dbaccount.IDEQ(id)).
-		Select(dbaccount.FieldPlatform, dbaccount.FieldType, dbaccount.FieldCredentials).
-		Only(mixins.SkipSoftDelete(ctx))
+		Select(dbaccount.FieldPlatform).
+		String(mixins.SkipSoftDelete(ctx))
 	if err != nil {
 		if dbent.IsNotFound(err) {
 			return service.ValidateSupportedPlatform(platform)
 		}
 		return err
 	}
-	if stored.Platform != platform {
-		if stored.Platform == service.PlatformAntigravity || platform == service.PlatformAntigravity {
+	if storedPlatform != platform {
+		if storedPlatform == service.PlatformAntigravity || platform == service.PlatformAntigravity {
 			return service.ErrPlatformUnsupported
 		}
 		return service.ValidateSupportedPlatform(platform)
@@ -91,6 +92,16 @@ func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id in
 	if platform != service.PlatformAntigravity {
 		// Unchanged platform keeps legacy rows editable for unrelated fields.
 		return nil
+	}
+	stored, err := client.Account.Query().
+		Where(dbaccount.IDEQ(id)).
+		Select(dbaccount.FieldType, dbaccount.FieldCredentials).
+		Only(mixins.SkipSoftDelete(ctx))
+	if err != nil {
+		if dbent.IsNotFound(err) {
+			return service.ErrAccountNotFound
+		}
+		return err
 	}
 	wasMarked := service.HasAntigravityAccountMarker(stored.Credentials)
 	nowMarked := service.HasAntigravityAccountMarker(credentials)

@@ -4,10 +4,7 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -659,16 +656,22 @@ func TestAntigravityRefreshNeedsRefreshAndB7Matrix(t *testing.T) {
 				require.ErrorIs(t, err, errRefreshSkipped)
 			}
 			if tc.wantSetError {
-				require.Len(t, repo.setErrorCalls, 1)
-				require.True(t, strings.HasPrefix(repo.setErrorCalls[0], tc.wantErrPrefix))
+				stored := repo.accounts[10]
+				require.Equal(t, StatusError, stored.Status)
+				require.True(t, strings.HasPrefix(stored.ErrorMessage, tc.wantErrPrefix))
 			} else {
-				require.Empty(t, repo.setErrorCalls)
+				stored := repo.accounts[10]
+				require.NotEqual(t, StatusError, stored.Status)
+				require.Empty(t, stored.ErrorMessage)
 			}
 			if tc.wantTempSet {
-				require.Len(t, repo.setTempCalls, 1)
-				require.True(t, strings.HasPrefix(repo.setTempCalls[0], tc.wantTempPrefix))
+				stored := repo.accounts[10]
+				require.NotNil(t, stored.TempUnschedulableUntil)
+				require.True(t, strings.HasPrefix(stored.TempUnschedulableReason, tc.wantTempPrefix))
 			} else {
-				require.Empty(t, repo.setTempCalls)
+				stored := repo.accounts[10]
+				require.Nil(t, stored.TempUnschedulableUntil)
+				require.Empty(t, stored.TempUnschedulableReason)
 			}
 		})
 	}
@@ -900,9 +903,198 @@ func TestAntigravityAdminAndAccountServiceR1Protections(t *testing.T) {
 	filtered, err := adminSvc.filterManageableAntigravityAccountIDs(context.Background(), []int64{1, 2})
 	require.NoError(t, err)
 	require.Equal(t, []int64{1}, filtered)
+}
 
-	// Unused imports guard.
-	_ = httptest.NewRecorder
-	_ = http.StatusOK
-	_ = json.Marshal
+func TestAntigravityReviewBlockersB1B2B4AndHardening(t *testing.T) {
+	defer domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, SchedulingEnabled: true})
+	fixedNow := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	// S1: GenerateAuthURL checks client_secret before writing to Redis.
+	t.Run("S1 generate-auth-url fails closed without secret", func(t *testing.T) {
+		store := newAgyFakeSessionStore()
+		svc := NewAntigravityOAuthService(newAgyFakeAccountRepo(), nil, nil, store, newAgyFakeTokenCache(), nil, nil, &config.Config{})
+		_, err := svc.GenerateAuthURL(context.Background(), nil)
+		require.ErrorIs(t, err, ErrAntigravityOAuthNotConfigured)
+		require.Empty(t, store.sessions)
+	})
+
+	// N2: CreateAccountFromOAuth rejects gid <= 0 instead of dropping it.
+	t.Run("N2 rejects non-positive group id", func(t *testing.T) {
+		svc := NewAntigravityOAuthService(newAgyFakeAccountRepo(), &agyFakeGroupRepo{}, nil, newAgyFakeSessionStore(), newAgyFakeTokenCache(), nil, nil, &config.Config{})
+		svc.SetClientForTest(&agyFakeClient{clientID: "cid", configured: true})
+		_, err := svc.CreateAccountFromOAuth(context.Background(), AntigravityCreateFromOAuthInput{
+			SessionID: "s", Code: "c", State: "st", GroupIDs: []int64{0},
+		})
+		require.ErrorIs(t, err, ErrGroupNotFound)
+	})
+
+	// B1: V1 revocation / retry exhaustion racing with V2 reauth never corrupts V2.
+	t.Run("B1 version-guarded revoke and temp_unsched", func(t *testing.T) {
+		repo := newAgyFakeAccountRepo()
+		repo.accounts[1] = &Account{
+			ID:       1,
+			Platform: PlatformAntigravity,
+			Type:     AccountTypeOAuth,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				AntigravityAccountMarkerKey: true,
+				"refresh_token":             "rt-v1",
+				"expires_at":                fixedNow.Add(time.Minute).Format(time.RFC3339),
+				"_token_version":            float64(100), // JSON float64 compatibility
+			},
+		}
+		repo.updateLockedHook = func(a *Account) {
+			// Simulate concurrent V2 reauth committing before V1 failure writes.
+			a.Credentials["_token_version"] = int64(200)
+			a.Credentials["access_token"] = "v2-at"
+		}
+		tc := newAgyFakeTokenCache()
+		svc := NewAntigravityOAuthService(repo, nil, nil, nil, tc, nil, nil, &config.Config{})
+		svc.nowFunc = func() time.Time { return fixedNow }
+		svc.SetClientForTest(&agyFakeClient{
+			clientID:   "cid",
+			configured: true,
+			refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+				return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindAccountAuthRevoked, SafeMessage: "revoked"}
+			},
+		})
+		trs := NewTokenRefreshService(repo, nil, nil, nil, nil, &config.Config{
+			TokenRefresh: config.TokenRefreshConfig{MaxRetries: 1},
+		}, nil)
+		trs.SetAntigravityOAuthService(svc)
+
+		err := trs.refreshAntigravityWithRetry(context.Background(), repo.accounts[1])
+		require.Error(t, err)
+		require.Equal(t, StatusActive, repo.accounts[1].Status)
+		require.Empty(t, repo.accounts[1].ErrorMessage)
+
+		// Transient retry exhaustion also skips when V2 replaced V1.
+		svc.SetClientForTest(&agyFakeClient{
+			clientID:   "cid",
+			configured: true,
+			refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+				return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, HTTPStatus: 502}
+			},
+		})
+		err = trs.refreshAntigravityWithRetry(context.Background(), repo.accounts[1])
+		require.Error(t, err)
+		require.Nil(t, repo.accounts[1].TempUnschedulableUntil)
+		require.Empty(t, repo.accounts[1].TempUnschedulableReason)
+	})
+
+	// B2: Inline recovery checks locked latest row; concurrent foreign reason survives and skips Redis delete.
+	t.Run("B2 inline recovery preserves foreign temp_unsched reason", func(t *testing.T) {
+		repo := newAgyFakeAccountRepo()
+		until := fixedNow.Add(10 * time.Minute)
+		repo.accounts[1] = &Account{
+			ID:                      1,
+			Platform:                PlatformAntigravity,
+			Type:                    AccountTypeOAuth,
+			Status:                  StatusActive,
+			TempUnschedulableUntil:  &until,
+			TempUnschedulableReason: AntigravityTempUnschedReasonPrefix + "transient",
+			Credentials: map[string]any{
+				AntigravityAccountMarkerKey: true,
+				"refresh_token":             "rt-1",
+				"expires_at":                fixedNow.Add(time.Minute).Format(time.RFC3339),
+				"_token_version":            float64(50),
+			},
+		}
+		repo.updateLockedHook = func(a *Account) {
+			a.TempUnschedulableReason = "admin_manual_cooldown"
+		}
+		tempCache := &agyFakeTempUnschedCache{}
+		svc := NewAntigravityOAuthService(repo, nil, nil, nil, newAgyFakeTokenCache(), nil, tempCache, &config.Config{})
+		svc.nowFunc = func() time.Time { return fixedNow }
+		svc.SetClientForTest(&agyFakeClient{
+			clientID:   "cid",
+			configured: true,
+			refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+				return &antigravity.TokenResponse{AccessToken: "at-new", ExpiresIn: 3600}, nil
+			},
+		})
+		res, err := svc.RefreshAccount(context.Background(), 1, AntigravityRefreshBackground)
+		require.NoError(t, err)
+		require.Equal(t, AntigravityRefreshOutcomeRefreshed, res.Outcome)
+		require.Equal(t, "admin_manual_cooldown", repo.accounts[1].TempUnschedulableReason)
+		require.NotNil(t, repo.accounts[1].TempUnschedulableUntil)
+		require.Empty(t, tempCache.deleted)
+		require.Greater(t, repo.accounts[1].GetCredentialAsInt64("_token_version"), int64(50))
+
+		// When row still carries our own prefix, DB clears it AND Redis cache is deleted.
+		repo.updateLockedHook = nil
+		repo.accounts[1].TempUnschedulableReason = AntigravityTempUnschedReasonPrefix + "transient"
+		repo.accounts[1].Credentials["last_refreshed_at"] = fixedNow.Add(-5 * time.Minute).Format(time.RFC3339Nano)
+		repo.accounts[1].Credentials["expires_at"] = fixedNow.Add(time.Minute).Format(time.RFC3339)
+		_, err = svc.RefreshAccount(context.Background(), 1, AntigravityRefreshBackground)
+		require.NoError(t, err)
+		require.Nil(t, repo.accounts[1].TempUnschedulableUntil)
+		require.Empty(t, repo.accounts[1].TempUnschedulableReason)
+		require.Equal(t, []int64{1}, tempCache.deleted)
+	})
+
+	// B4: AccountService.UpdateStatus uses row lock and rejects legacy rows.
+	t.Run("B4 UpdateStatus preserves concurrent refresh and rejects legacy", func(t *testing.T) {
+		repo := newAgyFakeAccountRepo()
+		repo.accounts[1] = &Account{
+			ID: 1, Platform: PlatformAntigravity, Type: AccountTypeOAuth, Status: StatusActive,
+			Credentials: map[string]any{AntigravityAccountMarkerKey: true, "access_token": "v1", "_token_version": int64(1)},
+		}
+		repo.accounts[2] = &Account{
+			ID: 2, Platform: PlatformAntigravity, Type: AccountTypeOAuth, Status: StatusActive,
+			Credentials: map[string]any{"access_token": "legacy"},
+		}
+		repo.updateLockedHook = func(a *Account) {
+			if a.ID == 1 {
+				a.Credentials["access_token"] = "v2-refreshed"
+				a.Credentials["_token_version"] = int64(2)
+			}
+		}
+		accSvc := NewAccountService(repo, nil)
+		require.NoError(t, accSvc.UpdateStatus(context.Background(), 1, StatusDisabled, "paused"))
+		require.Equal(t, StatusDisabled, repo.accounts[1].Status)
+		require.Equal(t, "v2-refreshed", repo.accounts[1].Credentials["access_token"])
+		require.Equal(t, int64(2), repo.accounts[1].GetCredentialAsInt64("_token_version"))
+
+		err := accSvc.UpdateStatus(context.Background(), 2, StatusDisabled, "x")
+		require.ErrorIs(t, err, ErrAntigravityAccountNotManageable)
+	})
+
+	// S4: DB read failure under lock returns ErrAntigravityDBReadFailed and never retries/temp_unsched.
+	t.Run("S4 DB read failure skipped without temp_unsched", func(t *testing.T) {
+		repo := newAgyFakeAccountRepo()
+		repo.getByIDErr = errors.New("db hiccup")
+		svc := NewAntigravityOAuthService(repo, nil, nil, nil, newAgyFakeTokenCache(), nil, nil, &config.Config{})
+		svc.SetClientForTest(&agyFakeClient{clientID: "cid", configured: true})
+		trs := NewTokenRefreshService(repo, nil, nil, nil, nil, &config.Config{
+			TokenRefresh: config.TokenRefreshConfig{MaxRetries: 2},
+		}, nil)
+		trs.SetAntigravityOAuthService(svc)
+		err := trs.refreshAntigravityWithRetry(context.Background(), &Account{ID: 9, Platform: PlatformAntigravity})
+		require.ErrorIs(t, err, ErrAntigravityDBReadFailed)
+		require.Empty(t, repo.setErrorCalls)
+		require.Empty(t, repo.setTempCalls)
+	})
+
+	// S6: UsageCache evicts old version keys for same account and sweeps expired entries when full.
+	t.Run("S6 usage cache eviction and sweep", func(t *testing.T) {
+		uc := NewUsageCache()
+		now := time.Now()
+		uc.storeAntigravityCacheEntry(42, "42:1", &antigravityUsageCache{info: &AntigravityQuotaInfo{}, timestamp: now}, now)
+		uc.storeAntigravityCacheEntry(42, "42:2", &antigravityUsageCache{info: &AntigravityQuotaInfo{}, timestamp: now}, now)
+		_, oldExists := uc.antigravityCache.Load("42:1")
+		_, newExists := uc.antigravityCache.Load("42:2")
+		require.False(t, oldExists)
+		require.True(t, newExists)
+
+		expiredTime := now.Add(-apiCacheTTL - time.Second)
+		for i := 0; i < antigravityMaxCacheEntries; i++ {
+			uc.antigravityCache.Store(strings.Repeat("k", 1)+string(rune(i+1000))+":1", &antigravityUsageCache{info: &AntigravityQuotaInfo{}, timestamp: expiredTime})
+		}
+		uc.storeAntigravityCacheEntry(99, "99:1", &antigravityUsageCache{info: &AntigravityQuotaInfo{}, timestamp: now}, now)
+		remaining := 0
+		uc.antigravityCache.Range(func(_, _ any) bool { remaining++; return true })
+		require.Less(t, remaining, antigravityMaxCacheEntries)
+	})
 }

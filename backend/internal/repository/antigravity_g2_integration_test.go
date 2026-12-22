@@ -139,6 +139,30 @@ func TestAntigravityG2_CreateWithGroupsTransactional(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []int64{agyGroup.ID}, got.GroupIDs)
 
+	// B3: BindGroups locks and rejects cross-platform / missing / soft-deleted groups for antigravity.
+	require.ErrorIs(t, repo.BindGroups(ctx, grouped.ID, []int64{claudeGroup.ID}), service.ErrAntigravityGroupInvalid)
+	require.ErrorIs(t, repo.BindGroups(ctx, grouped.ID, []int64{99999999}), service.ErrGroupNotFound)
+	softDelGroup := mustCreateGroup(t, client, &service.Group{Name: "agy-g2-tx-softdel", Platform: service.PlatformAntigravity, RateMultiplier: 1})
+	require.NoError(t, client.Group.DeleteOneID(softDelGroup.ID).Exec(ctx))
+	require.ErrorIs(t, repo.BindGroups(ctx, grouped.ID, []int64{softDelGroup.ID}), service.ErrGroupNotFound)
+	got, err = repo.GetByID(ctx, grouped.ID)
+	require.NoError(t, err)
+	require.Equal(t, []int64{agyGroup.ID}, got.GroupIDs)
+
+	// B2: UpdateLocked atomically clears temp_unschedulable_until and reason.
+	until := time.Now().Add(10 * time.Minute).UTC()
+	require.NoError(t, repo.SetTempUnschedulable(ctx, grouped.ID, until, service.AntigravityTempUnschedReasonPrefix+"transient"))
+	_, err = repo.UpdateLocked(ctx, grouped.ID, func(locked *service.Account) error {
+		locked.TempUnschedulableUntil = nil
+		locked.TempUnschedulableReason = ""
+		return nil
+	})
+	require.NoError(t, err)
+	got, err = repo.GetByID(ctx, grouped.ID)
+	require.NoError(t, err)
+	require.Nil(t, got.TempUnschedulableUntil)
+	require.Empty(t, got.TempUnschedulableReason)
+
 	// Switch row turned off inside DB rejects CreateWithGroups with ErrPlatformRetired.
 	_, err = client.Setting.Delete().Where(dbsetting.KeyEQ(service.SettingKeyAntigravityPlatformEnabled)).Exec(ctx)
 	require.NoError(t, err)

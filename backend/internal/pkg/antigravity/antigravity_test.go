@@ -105,6 +105,7 @@ func TestClientErrorClassificationAndRedaction(t *testing.T) {
 	}{
 		{"400 invalid_grant", 400, `{"error":"invalid_grant","error_description":"secret-detail-xyz"}`, ErrKindAccountAuthRevoked, "invalid_grant"},
 		{"401 access_denied", 401, `{"error":"access_denied"}`, ErrKindAccountAuthRevoked, "access_denied"},
+		{"401 without revocation code stays transient", 401, `{"error":"proxy_auth_required"}`, ErrKindTransient, ""},
 		{"400 invalid_client", 400, `{"error":"invalid_client","error_description":"bad secret"}`, ErrKindClientConfig, "invalid_client"},
 		{"401 unauthorized_client", 401, `{"error":"unauthorized_client"}`, ErrKindClientConfig, "unauthorized_client"},
 		{"400 invalid_scope", 400, `{"error":"invalid_scope"}`, ErrKindClientConfig, "invalid_scope"},

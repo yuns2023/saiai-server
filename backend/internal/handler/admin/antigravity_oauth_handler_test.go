@@ -142,9 +142,15 @@ func TestAntigravityOAuthHandlersAndSafeDTO(t *testing.T) {
 	r.POST("/api/v1/admin/antigravity/accounts/:id/reauth", h.ReauthAccount)
 	r.POST("/api/v1/admin/antigravity/accounts/:id/refresh", h.RefreshAccount)
 
-	// 1. generate-auth-url
+	// 1. generate-auth-url (malformed JSON must return 400 per N1).
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/antigravity/generate-auth-url", bytes.NewBufferString(`{}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/antigravity/generate-auth-url", bytes.NewBufferString(`{not-json`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/antigravity/generate-auth-url", bytes.NewBufferString(`{}`))
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
 	var genEnv struct {

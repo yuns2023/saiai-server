@@ -2693,16 +2693,23 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			if previous == nil {
 				continue
 			}
+			extraForAccount := input.Extra
+			if previous.Platform == PlatformAntigravity {
+				extraForAccount = stripAntigravityOAuthOwnedExtra(input.Extra)
+			}
 			updated := *previous
 			updated.Extra = maps.Clone(previous.Extra)
 			if updated.Extra == nil {
 				updated.Extra = map[string]any{}
 			}
-			maps.Copy(updated.Extra, input.Extra)
+			maps.Copy(updated.Extra, extraForAccount)
 			NormalizeCarpoolMaintenance(&updated, previous, time.Now())
 			next := updated.GetCarpoolNextMaintenance()
 			if next != previous.GetCarpoolNextMaintenance() || updated.CarpoolAdmissionPolicy().Generation != previous.CarpoolAdmissionPolicy().Generation {
-				changes := maps.Clone(input.Extra)
+				changes := maps.Clone(extraForAccount)
+				if changes == nil {
+					changes = map[string]any{}
+				}
 				changes[CarpoolNextMaintenanceKey] = next
 				changes[CarpoolInitialMaintenanceKey] = updated.getExtraString(CarpoolInitialMaintenanceKey)
 				changes[CarpoolMaintenanceGenerationKey] = updated.getExtraString(CarpoolMaintenanceGenerationKey)

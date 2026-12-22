@@ -29,6 +29,10 @@ const (
 	// AntigravityRefreshLockTTL is the distributed lock TTL shared by refresh and reauth.
 	AntigravityRefreshLockTTL = 45 * time.Second
 
+	// AntigravityRefreshLockBudget caps the full locked critical section
+	// (reread + upstream + DB commit) safely below AntigravityRefreshLockTTL (S5).
+	AntigravityRefreshLockBudget = 40 * time.Second
+
 	// AntigravityMinRefreshGap prevents thrashing on abnormally short token lifetimes.
 	AntigravityMinRefreshGap = 60 * time.Second
 
@@ -111,6 +115,10 @@ var (
 		"ANTIGRAVITY_ACCOUNT_PERSIST_FAILED",
 		"failed to persist refreshed antigravity credentials",
 	)
+	ErrAntigravityDBReadFailed = infraerrors.InternalServer(
+		"ANTIGRAVITY_DB_READ_FAILED",
+		"failed to read antigravity account",
+	)
 	ErrAntigravityPassiveUsageUnsupported = infraerrors.BadRequest(
 		"ANTIGRAVITY_PASSIVE_USAGE_UNSUPPORTED",
 		"passive usage is not supported for antigravity accounts",
@@ -191,10 +199,32 @@ const (
 
 // AntigravityRefreshResult is returned by AntigravityOAuthService.RefreshAccount.
 type AntigravityRefreshResult struct {
-	Outcome        AntigravityRefreshOutcome
-	Account        *Account
-	RecoveryBasis  *Account
-	TokenExpiresAt *time.Time
+	Outcome         AntigravityRefreshOutcome
+	Account         *Account
+	RecoveryBasis   *Account
+	TokenExpiresAt  *time.Time
+	ObservedVersion int64
+}
+
+// AntigravityRefreshError wraps a RefreshAccount error with the _token_version
+// that was read under the lock before calling upstream (B1).
+type AntigravityRefreshError struct {
+	Err             error
+	ObservedVersion int64
+}
+
+func (e *AntigravityRefreshError) Error() string {
+	if e == nil || e.Err == nil {
+		return "<nil>"
+	}
+	return e.Err.Error()
+}
+
+func (e *AntigravityRefreshError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }
 
 // AntigravityOAuthAuthURLResult is returned by GenerateAuthURL.
@@ -424,7 +454,20 @@ func (s *AntigravityOAuthService) resolveAccountProxyURL(ctx context.Context, ac
 		return account.Proxy.URL(), nil
 	}
 	if account.ProxyID != nil && *account.ProxyID > 0 {
-		return s.resolveProxyURL(ctx, account.ProxyID)
+		if s.proxyRepo == nil {
+			return "", infraerrors.BadRequest("INVALID_PROXY", "proxy repository not configured")
+		}
+		p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return "", err
+			}
+			return "", infraerrors.BadRequest("INVALID_PROXY", "proxy not found")
+		}
+		if p == nil {
+			return "", infraerrors.BadRequest("INVALID_PROXY", "proxy not found")
+		}
+		return p.URL(), nil
 	}
 	return "", nil
 }
@@ -433,6 +476,9 @@ func (s *AntigravityOAuthService) resolveAccountProxyURL(ctx context.Context, ac
 // authorization URL with the fixed redirect URI and authorize scope.
 func (s *AntigravityOAuthService) GenerateAuthURL(ctx context.Context, proxyID *int64) (*AntigravityOAuthAuthURLResult, error) {
 	if err := s.ensurePlatformEnabled(); err != nil {
+		return nil, err
+	}
+	if err := s.ensureConfigured(); err != nil {
 		return nil, err
 	}
 	if s.sessionStore == nil {
@@ -491,7 +537,10 @@ func (s *AntigravityOAuthService) CreateAccountFromOAuth(ctx context.Context, in
 	if err != nil {
 		return nil, err
 	}
-	groupIDs := dedupePositiveIDs(input.GroupIDs)
+	groupIDs, err := dedupePositiveIDsStrict(input.GroupIDs)
+	if err != nil {
+		return nil, err
+	}
 	if err := validateAntigravityGroupIDs(ctx, s.groupRepo, groupIDs); err != nil {
 		return nil, err
 	}
@@ -618,7 +667,11 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 	}
 	defer lockRelease()
 
-	existing, err := s.accountRepo.GetByID(ctx, accountID)
+	// Cap the entire locked critical section safely below the 45s Redis lock TTL (S5).
+	lockCtx, lockCancel := context.WithTimeout(ctx, AntigravityRefreshLockBudget)
+	defer lockCancel()
+
+	existing, err := s.accountRepo.GetByID(lockCtx, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -629,7 +682,7 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 	expectedGoogleID := strings.TrimSpace(existing.GetExtraString(antigravity.ExtraKeyGoogleID))
 
 	// Atomically verify state and consume session.
-	session, err := s.consumeSession(ctx, input.SessionID, input.State)
+	session, err := s.consumeSession(lockCtx, input.SessionID, input.State)
 	if err != nil {
 		return nil, err
 	}
@@ -637,12 +690,16 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 	if input.ProxyID != nil {
 		proxyURL = proxyURLOverride
 	} else if proxyURL == "" {
-		if accProxy, pErr := s.resolveAccountProxyURL(ctx, existing); pErr == nil {
+		accProxy, pErr := s.resolveAccountProxyURL(lockCtx, existing)
+		if pErr != nil && (errors.Is(pErr, context.Canceled) || errors.Is(pErr, context.DeadlineExceeded)) {
+			return nil, pErr
+		}
+		if pErr == nil {
 			proxyURL = accProxy
 		}
 	}
 
-	flowCtx, cancel := context.WithTimeout(ctx, AntigravityOAuthFlowTimeout)
+	flowCtx, cancel := context.WithTimeout(lockCtx, AntigravityOAuthFlowTimeout)
 	defer cancel()
 
 	// Step 1 + Step 2 (both mandatory).
@@ -686,7 +743,7 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 	}
 	expiresAt := now.Add(time.Duration(rfResp.ExpiresIn) * time.Second).UTC()
 
-	committed, err := s.accountRepo.UpdateLocked(ctx, accountID, func(locked *Account) error {
+	committed, err := s.accountRepo.UpdateLocked(lockCtx, accountID, func(locked *Account) error {
 		if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
 			return ErrAntigravityAccountNotManageable
 		}
@@ -780,10 +837,14 @@ func (s *AntigravityOAuthService) RefreshAccount(ctx context.Context, accountID 
 	}
 	defer releaseRefreshLockDetached(ctx, s.tokenCache, cacheKey, lockToken)
 
-	// Step 3: Re-read fresh account under the lock; abort on any DB error.
-	freshAccount, err := s.accountRepo.GetByID(ctx, accountID)
+	// Cap the entire locked critical section safely below the 45s lock TTL (S5).
+	lockCtx, lockCancel := context.WithTimeout(ctx, AntigravityRefreshLockBudget)
+	defer lockCancel()
+
+	// Step 3: Re-read fresh account under the lock; abort on any DB error (S4).
+	freshAccount, err := s.accountRepo.GetByID(lockCtx, accountID)
 	if err != nil {
-		return nil, err
+		return nil, ErrAntigravityDBReadFailed.WithCause(err)
 	}
 	if freshAccount == nil {
 		return nil, ErrAccountNotFound
@@ -816,22 +877,37 @@ func (s *AntigravityOAuthService) RefreshAccount(ctx context.Context, accountID 
 	startedWith := *freshAccount
 	refreshToken := strings.TrimSpace(freshAccount.GetCredential("refresh_token"))
 	if refreshToken == "" {
-		return nil, &antigravity.OAuthError{
+		revErr := &antigravity.OAuthError{
 			Kind:        antigravity.ErrKindAccountAuthRevoked,
 			SafeMessage: "missing refresh_token",
 		}
+		if source == AntigravityRefreshBackground {
+			s.markRevokedIfVersion(lockCtx, accountID, expectedVersion, revErr.SafeMessage)
+		}
+		return nil, &AntigravityRefreshError{Err: revErr, ObservedVersion: expectedVersion}
 	}
-	proxyURL, err := s.resolveAccountProxyURL(ctx, freshAccount)
+	proxyURL, err := s.resolveAccountProxyURL(lockCtx, freshAccount)
 	if err != nil {
-		return nil, &antigravity.OAuthError{
-			Kind:        antigravity.ErrKindTransient,
-			SafeMessage: "account proxy unavailable",
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, &AntigravityRefreshError{Err: err, ObservedVersion: expectedVersion}
+		}
+		return nil, &AntigravityRefreshError{
+			Err: &antigravity.OAuthError{
+				Kind:        antigravity.ErrKindTransient,
+				SafeMessage: "account proxy unavailable",
+			},
+			ObservedVersion: expectedVersion,
 		}
 	}
 
-	rfResp, err := s.client.RefreshToken(ctx, refreshToken, proxyURL)
+	rfResp, err := s.client.RefreshToken(lockCtx, refreshToken, proxyURL)
 	if err != nil {
-		return nil, err
+		if source == AntigravityRefreshBackground {
+			if oauthErr, ok := antigravity.AsOAuthError(err); ok && oauthErr.Kind == antigravity.ErrKindAccountAuthRevoked {
+				s.markRevokedIfVersion(lockCtx, accountID, expectedVersion, oauthErr.SafeMessage)
+			}
+		}
+		return nil, &AntigravityRefreshError{Err: err, ObservedVersion: expectedVersion}
 	}
 
 	now := s.now()
@@ -841,8 +917,10 @@ func (s *AntigravityOAuthService) RefreshAccount(ctx context.Context, accountID 
 	}
 	expiresAt := now.Add(time.Duration(rfResp.ExpiresIn) * time.Second).UTC()
 
-	// Step 7: Commit under DB row lock with monotonic _token_version check.
-	committed, err := s.accountRepo.UpdateLocked(ctx, accountID, func(locked *Account) error {
+	// Step 7: Commit under DB row lock with monotonic _token_version check AND
+	// inline R2 temp_unsched recovery against the locked latest row (B2).
+	clearedTempUnsched := false
+	committed, err := s.accountRepo.UpdateLocked(lockCtx, accountID, func(locked *Account) error {
 		if source == AntigravityRefreshBackground {
 			if locked.Type != AccountTypeOAuth || !IsAntigravityAccountUsable(locked.Platform, locked.Credentials) {
 				return ErrAntigravityAccountNotManageable
@@ -866,6 +944,13 @@ func (s *AntigravityOAuthService) RefreshAccount(ctx context.Context, accountID 
 			expiresAt,
 			now,
 		)
+		if locked.TempUnschedulableUntil != nil &&
+			now.Before(*locked.TempUnschedulableUntil) &&
+			strings.HasPrefix(locked.TempUnschedulableReason, AntigravityTempUnschedReasonPrefix) {
+			locked.TempUnschedulableUntil = nil
+			locked.TempUnschedulableReason = ""
+			clearedTempUnsched = true
+		}
 		return nil
 	})
 	if err != nil {
@@ -879,27 +964,64 @@ func (s *AntigravityOAuthService) RefreshAccount(ctx context.Context, accountID 
 		return nil, ErrAntigravityPersistFailed
 	}
 
-	// Step 8: Post-commit recovery (R2: clear ONLY our own temp_unsched marker).
-	if startedWith.TempUnschedulableUntil != nil &&
-		now.Before(*startedWith.TempUnschedulableUntil) &&
-		strings.HasPrefix(startedWith.TempUnschedulableReason, AntigravityTempUnschedReasonPrefix) {
-		if clearErr := s.accountRepo.ClearTempUnschedulable(ctx, committed.ID); clearErr != nil {
-			slog.Warn("antigravity_oauth.clear_temp_unsched_failed", "account_id", committed.ID, "error", clearErr)
-		}
-		if s.tempUnschedCache != nil {
-			if clearErr := s.tempUnschedCache.DeleteTempUnsched(ctx, committed.ID); clearErr != nil {
-				slog.Warn("antigravity_oauth.clear_temp_unsched_cache_failed", "account_id", committed.ID, "error", clearErr)
-			}
+	// Step 8: Post-commit Redis cleanup only when DB commit actually cleared our marker (B2).
+	if clearedTempUnsched && s.tempUnschedCache != nil {
+		if clearErr := s.tempUnschedCache.DeleteTempUnsched(lockCtx, committed.ID); clearErr != nil {
+			slog.Warn("antigravity_oauth.clear_temp_unsched_cache_failed", "account_id", committed.ID, "error", clearErr)
 		}
 	}
-	s.invalidateTokenCache(ctx, committed)
+	s.invalidateTokenCache(lockCtx, committed)
 
 	return &AntigravityRefreshResult{
-		Outcome:        AntigravityRefreshOutcomeRefreshed,
-		Account:        committed,
-		RecoveryBasis:  &startedWith,
-		TokenExpiresAt: &expiresAt,
+		Outcome:         AntigravityRefreshOutcomeRefreshed,
+		Account:         committed,
+		RecoveryBasis:   &startedWith,
+		TokenExpiresAt:  &expiresAt,
+		ObservedVersion: committed.GetCredentialAsInt64("_token_version"),
 	}, nil
+}
+
+// markRevokedIfVersion marks an account as revoked ONLY if its locked row
+// still matches expectedVersion and remains manageable (B1).
+func (s *AntigravityOAuthService) markRevokedIfVersion(ctx context.Context, accountID, expectedVersion int64, safeMsg string) {
+	_, err := s.accountRepo.UpdateLocked(ctx, accountID, func(locked *Account) error {
+		if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.GetCredentialAsInt64("_token_version") != expectedVersion {
+			return ErrAntigravityVersionConflict
+		}
+		locked.Status = StatusError
+		locked.ErrorMessage = AntigravityRevokedErrorPrefix + safeMsg
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrAntigravityVersionConflict) {
+		slog.Error("antigravity_oauth.mark_revoked_failed", "account_id", accountID, "error", err)
+	}
+}
+
+// MarkTempUnschedulableIfVersion sets temp_unschedulable ONLY if the locked row
+// still matches expectedVersion and remains manageable (B1).
+func (s *AntigravityOAuthService) MarkTempUnschedulableIfVersion(ctx context.Context, accountID, expectedVersion int64, until time.Time, reason string) error {
+	_, err := s.accountRepo.UpdateLocked(ctx, accountID, func(locked *Account) error {
+		if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.GetCredentialAsInt64("_token_version") != expectedVersion {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.TempUnschedulableUntil != nil && !locked.TempUnschedulableUntil.Before(until) {
+			return nil
+		}
+		t := until
+		locked.TempUnschedulableUntil = &t
+		locked.TempUnschedulableReason = reason
+		return nil
+	})
+	if errors.Is(err, ErrAntigravityVersionConflict) {
+		return nil
+	}
+	return err
 }
 
 // LoadCodeAssistForAccount probes Cloud Code using the account's current access
@@ -914,6 +1036,9 @@ func (s *AntigravityOAuthService) LoadCodeAssistForAccount(ctx context.Context, 
 	}
 	proxyURL, err := s.resolveAccountProxyURL(ctx, account)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
 		return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, SafeMessage: "account proxy unavailable"}
 	}
 	return s.client.LoadCodeAssist(ctx, accessToken, proxyURL)
@@ -931,6 +1056,9 @@ func (s *AntigravityOAuthService) RetrieveQuotaForAccount(ctx context.Context, a
 	}
 	proxyURL, err := s.resolveAccountProxyURL(ctx, account)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
 		return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, SafeMessage: "account proxy unavailable"}
 	}
 	return s.client.RetrieveUserQuotaSummary(ctx, accessToken, proxyURL)
@@ -1081,7 +1209,7 @@ func buildAntigravityCredentials(
 	creds["client_id"] = clientID
 	creds[AntigravityAccountMarkerKey] = true
 	creds["_token_version"] = nextVersion
-	creds["last_refreshed_at"] = now.UTC().Format(time.RFC3339)
+	creds["last_refreshed_at"] = now.UTC().Format(time.RFC3339Nano)
 	return creds
 }
 
@@ -1117,15 +1245,15 @@ func buildOAuthAccountResult(account *Account, expiresAt *time.Time, warnings []
 	return out
 }
 
-func dedupePositiveIDs(ids []int64) []int64 {
+func dedupePositiveIDsStrict(ids []int64) ([]int64, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]int64, 0, len(ids))
 	seen := make(map[int64]struct{}, len(ids))
 	for _, id := range ids {
 		if id <= 0 {
-			continue
+			return nil, ErrGroupNotFound
 		}
 		if _, ok := seen[id]; ok {
 			continue
@@ -1133,7 +1261,7 @@ func dedupePositiveIDs(ids []int64) []int64 {
 		seen[id] = struct{}{}
 		out = append(out, id)
 	}
-	return out
+	return out, nil
 }
 
 func validateAntigravityGroupIDs(ctx context.Context, groupRepo GroupRepository, groupIDs []int64) error {
