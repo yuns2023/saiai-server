@@ -1097,4 +1097,88 @@ func TestAntigravityReviewBlockersB1B2B4AndHardening(t *testing.T) {
 		uc.antigravityCache.Range(func(_, _ any) bool { remaining++; return true })
 		require.Less(t, remaining, antigravityMaxCacheEntries)
 	})
+
+	// B1 follow-up: disabled / non-OAuth-error account stays untouched when stale refresh returns invalid_grant.
+	t.Run("B1 markRevokedIfVersion preserves admin disabled status", func(t *testing.T) {
+		repo := newAgyFakeAccountRepo()
+		repo.accounts[1] = &Account{
+			ID: 1, Platform: PlatformAntigravity, Type: AccountTypeOAuth, Status: StatusActive,
+			Credentials: map[string]any{
+				AntigravityAccountMarkerKey: true,
+				"refresh_token":             "rt-1",
+				"expires_at":                fixedNow.Add(time.Minute).Format(time.RFC3339),
+				"_token_version":            int64(10),
+			},
+		}
+		repo.updateLockedHook = func(a *Account) {
+			// Admin disables account during upstream call without bumping _token_version.
+			a.Status = StatusDisabled
+			a.ErrorMessage = "admin disabled"
+		}
+		svc := NewAntigravityOAuthService(repo, nil, nil, nil, newAgyFakeTokenCache(), nil, nil, &config.Config{})
+		svc.nowFunc = func() time.Time { return fixedNow }
+		svc.SetClientForTest(&agyFakeClient{
+			clientID:   "cid",
+			configured: true,
+			refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+				return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindAccountAuthRevoked, SafeMessage: "revoked"}
+			},
+		})
+		_, err := svc.RefreshAccount(context.Background(), 1, AntigravityRefreshBackground)
+		require.Error(t, err)
+		require.Equal(t, StatusActive, repo.accounts[1].Status, "UpdateLocked must roll back and not overwrite disabled state")
+		require.Empty(t, repo.accounts[1].ErrorMessage)
+
+		// Direct check when stored row is already StatusDisabled (same _token_version).
+		repo.updateLockedHook = nil
+		repo.accounts[1].Status = StatusDisabled
+		repo.accounts[1].ErrorMessage = "admin disabled"
+		svc.markRevokedIfVersion(context.Background(), 1, 10, "revoked")
+		require.Equal(t, StatusDisabled, repo.accounts[1].Status)
+		require.Equal(t, "admin disabled", repo.accounts[1].ErrorMessage)
+	})
+
+	// B2 follow-up: active non-OAuth temp_unsched (even shorter than new until) is never overwritten,
+	// so a subsequent successful refresh keeps it intact.
+	t.Run("B2 MarkTempUnschedulableIfVersion preserves shorter active non-OAuth reason", func(t *testing.T) {
+		repo := newAgyFakeAccountRepo()
+		adminUntil := fixedNow.Add(2 * time.Minute)
+		repo.accounts[1] = &Account{
+			ID:                      1,
+			Platform:                PlatformAntigravity,
+			Type:                    AccountTypeOAuth,
+			Status:                  StatusActive,
+			TempUnschedulableUntil:  &adminUntil,
+			TempUnschedulableReason: "admin_manual_hold",
+			Credentials: map[string]any{
+				AntigravityAccountMarkerKey: true,
+				"refresh_token":             "rt-1",
+				"expires_at":                fixedNow.Add(time.Minute).Format(time.RFC3339),
+				"_token_version":            int64(20),
+			},
+		}
+		tempCache := &agyFakeTempUnschedCache{}
+		svc := NewAntigravityOAuthService(repo, nil, nil, nil, newAgyFakeTokenCache(), nil, tempCache, &config.Config{})
+		svc.nowFunc = func() time.Time { return fixedNow }
+
+		err := svc.MarkTempUnschedulableIfVersion(context.Background(), 1, 20, fixedNow.Add(10*time.Minute), AntigravityTempUnschedReasonPrefix+"transient")
+		require.NoError(t, err)
+		require.Equal(t, "admin_manual_hold", repo.accounts[1].TempUnschedulableReason)
+		require.True(t, adminUntil.Equal(*repo.accounts[1].TempUnschedulableUntil))
+
+		// Subsequent successful refresh must keep the admin temp_unsched intact and not delete Redis cache.
+		svc.SetClientForTest(&agyFakeClient{
+			clientID:   "cid",
+			configured: true,
+			refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+				return &antigravity.TokenResponse{AccessToken: "at-new", ExpiresIn: 3600}, nil
+			},
+		})
+		res, err := svc.RefreshAccount(context.Background(), 1, AntigravityRefreshBackground)
+		require.NoError(t, err)
+		require.Equal(t, AntigravityRefreshOutcomeRefreshed, res.Outcome)
+		require.Equal(t, "admin_manual_hold", repo.accounts[1].TempUnschedulableReason)
+		require.True(t, adminUntil.Equal(*repo.accounts[1].TempUnschedulableUntil))
+		require.Empty(t, tempCache.deleted)
+	})
 }

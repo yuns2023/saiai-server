@@ -982,13 +982,18 @@ func (s *AntigravityOAuthService) RefreshAccount(ctx context.Context, accountID 
 }
 
 // markRevokedIfVersion marks an account as revoked ONLY if its locked row
-// still matches expectedVersion and remains manageable (B1).
+// still matches expectedVersion, remains manageable, and is either active or
+// already marked with the OAuth revocation error prefix (B1).
 func (s *AntigravityOAuthService) markRevokedIfVersion(ctx context.Context, accountID, expectedVersion int64, safeMsg string) {
 	_, err := s.accountRepo.UpdateLocked(ctx, accountID, func(locked *Account) error {
 		if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
 			return ErrAntigravityVersionConflict
 		}
 		if locked.GetCredentialAsInt64("_token_version") != expectedVersion {
+			return ErrAntigravityVersionConflict
+		}
+		alreadyRevoked := locked.Status == StatusError && strings.HasPrefix(locked.ErrorMessage, AntigravityRevokedErrorPrefix)
+		if locked.Status != StatusActive && !alreadyRevoked {
 			return ErrAntigravityVersionConflict
 		}
 		locked.Status = StatusError
@@ -1001,13 +1006,23 @@ func (s *AntigravityOAuthService) markRevokedIfVersion(ctx context.Context, acco
 }
 
 // MarkTempUnschedulableIfVersion sets temp_unschedulable ONLY if the locked row
-// still matches expectedVersion and remains manageable (B1).
+// still matches expectedVersion, remains manageable and active, and does not
+// have an active non-OAuth temp_unschedulable reason (B1/B2).
 func (s *AntigravityOAuthService) MarkTempUnschedulableIfVersion(ctx context.Context, accountID, expectedVersion int64, until time.Time, reason string) error {
+	now := s.now()
 	_, err := s.accountRepo.UpdateLocked(ctx, accountID, func(locked *Account) error {
 		if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
 			return ErrAntigravityVersionConflict
 		}
 		if locked.GetCredentialAsInt64("_token_version") != expectedVersion {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.Status != StatusActive {
+			return ErrAntigravityVersionConflict
+		}
+		if locked.TempUnschedulableUntil != nil &&
+			now.Before(*locked.TempUnschedulableUntil) &&
+			!strings.HasPrefix(locked.TempUnschedulableReason, AntigravityTempUnschedReasonPrefix) {
 			return ErrAntigravityVersionConflict
 		}
 		if locked.TempUnschedulableUntil != nil && !locked.TempUnschedulableUntil.Before(until) {
