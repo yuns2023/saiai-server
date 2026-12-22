@@ -849,6 +849,7 @@ useSwipeSelect(accountTableRef, {
 // refresh started under an older generation discards its response so it can
 // never overwrite the newer order or page.
 let listGeneration = 0
+let autoRefreshPollGen = 0
 // Monotonic per-account patch generations (never reset/reused across list reloads).
 let nextPatchGen = 0
 let globalPatchFloor = 0
@@ -864,8 +865,15 @@ const invalidateAllPatchGens = () => {
   globalPatchFloor = ++nextPatchGen
 }
 
-const resetAutoRefreshCache = () => {
+// Invalidate only incremental auto-refresh polling (e.g. for single-account writes)
+// without disturbing unrelated accounts' in-flight getById reconciliations.
+const invalidateAutoRefreshPoll = () => {
   autoRefreshETag.value = null
+  autoRefreshPollGen += 1
+}
+
+const resetAutoRefreshCache = () => {
+  invalidateAutoRefreshPoll()
   listGeneration += 1
   invalidateAllPatchGens()
 }
@@ -1147,6 +1155,7 @@ const refreshAccountsIncrementally = async () => {
   if (autoRefreshFetching.value) return
   autoRefreshFetching.value = true
   const generation = listGeneration
+  const pollGen = autoRefreshPollGen
   try {
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
@@ -1163,7 +1172,7 @@ const refreshAccountsIncrementally = async () => {
       },
       { etag: autoRefreshETag.value }
     )
-    if (generation !== listGeneration) return
+    if (generation !== listGeneration || pollGen !== autoRefreshPollGen) return
 
     if (result.etag) {
       autoRefreshETag.value = result.etag
@@ -1438,7 +1447,9 @@ const handleBulkResetStatus = async () => {
     return
   }
   const antigravityIds = selectedAntigravityIdsFrom(snap.ids, snap.metas)
+  let revalGens: Map<number, number> | null = null
   if (antigravityIds.length > 0) {
+    revalGens = new Map(antigravityIds.map(id => [id, currentAccountPatchGen(id)]))
     const checks = await Promise.allSettled(
       antigravityIds.map(id => adminAPI.accounts.getById(id))
     )
@@ -1447,6 +1458,12 @@ const handleBulkResetStatus = async () => {
     let blockedReason: 'revalidate_failed' | 'not_error' | null = null
     checks.forEach((res, idx) => {
       const id = antigravityIds[idx]
+      // If a concurrent mutation/patch changed this account while getById was in flight,
+      // never overwrite selectedAccountsMeta with the stale getById response.
+      if (currentAccountPatchGen(id) !== revalGens!.get(id)) {
+        blockedReason = blockedReason ?? 'revalidate_failed'
+        return
+      }
       if (res.status !== 'fulfilled' || !res.value) {
         blockedReason = blockedReason ?? 'revalidate_failed'
         return
@@ -1479,6 +1496,19 @@ const handleBulkResetStatus = async () => {
   if (!isBulkSelectionValid(snap.ids)) {
     appStore.showError(t('admin.accounts.antigravity.selectionChanged'))
     return
+  }
+  if (revalGens) {
+    for (const id of antigravityIds) {
+      const meta = selectedAccountsMeta.value.get(id)
+      if (
+        currentAccountPatchGen(id) !== revalGens.get(id) ||
+        !isMetaManageable(meta) ||
+        meta?.status !== 'error'
+      ) {
+        appStore.showError(t('admin.accounts.antigravity.bulkResetStatusRevalidateFailed'))
+        return
+      }
+    }
   }
   try {
     const result = await adminAPI.accounts.batchClearError(snap.ids)
@@ -1780,20 +1810,16 @@ const handleAccountUpdated = (updatedAccount: Account) => {
   }
 }
 const handleAccountReloadRequired = async (accountId: number) => {
-  resetAutoRefreshCache()
+  invalidateAutoRefreshPoll()
   invalidateAccountUsage(accountId)
   const patchGen = bumpAccountPatchGen(accountId)
   const listGen = listGeneration
   try {
     const full = await adminAPI.accounts.getById(accountId)
-    if (listGen !== listGeneration) return
-    if (patchGen === currentAccountPatchGen(accountId)) {
-      patchAccountInList(full)
-    } else {
-      void reload()
-    }
+    if (listGen !== listGeneration || patchGen !== currentAccountPatchGen(accountId)) return
+    patchAccountInList(full)
   } catch {
-    if (listGen === listGeneration) {
+    if (listGen === listGeneration && patchGen === currentAccountPatchGen(accountId)) {
       void reload()
     }
   }
@@ -1897,7 +1923,7 @@ const handleRefresh = async (a: Account) => {
     const accountId = a.id
     try {
       const res = await adminAPI.antigravity.refreshAccount(accountId)
-      resetAutoRefreshCache()
+      invalidateAutoRefreshPoll()
       invalidateAccountUsage(accountId)
       const patchGen = bumpAccountPatchGen(accountId)
       const listGen = listGeneration
@@ -1908,14 +1934,10 @@ const handleRefresh = async (a: Account) => {
       )
       try {
         const full = await adminAPI.accounts.getById(accountId)
-        if (listGen !== listGeneration) return
-        if (patchGen === currentAccountPatchGen(accountId)) {
-          patchAccountInList(full)
-        } else {
-          void reload()
-        }
+        if (listGen !== listGeneration || patchGen !== currentAccountPatchGen(accountId)) return
+        patchAccountInList(full)
       } catch {
-        if (listGen === listGeneration) {
+        if (listGen === listGeneration && patchGen === currentAccountPatchGen(accountId)) {
           void reload()
         }
       }
@@ -2003,7 +2025,7 @@ const handlePlanKind = (account: Account) => { planKindAcc.value = account; show
 const closePlanKindModal = () => { showPlanKind.value = false; planKindAcc.value = null }
 // Only the kind changed (a label): patch it onto the row; a list poll already in flight may have read the old value.
 const handlePlanKindUpdated = (accountId: number, kind: string | null) => {
-  resetAutoRefreshCache()
+  invalidateAutoRefreshPoll()
   bumpAccountPatchGen(accountId)
   const current = accounts.value.find(account => account.id === accountId)
   if (current) patchAccountInList({ ...current, claude_plan_kind: kind })
@@ -2011,7 +2033,7 @@ const handlePlanKindUpdated = (accountId: number, kind: string | null) => {
 // Saving a plan or revoking can end a listing: re-read so the groups tag follows.
 const handleMarketUpdated = async (view: AdminMarketListingView) => {
   // A list poll already in flight may have read the row before the save: drop it.
-  resetAutoRefreshCache()
+  invalidateAutoRefreshPoll()
   // The server's group filter counts market listings, so the listing may have been the
   // row's only tie to the filtered group (or kept it out of "ungrouped"): reload the page.
   if (params.group) {

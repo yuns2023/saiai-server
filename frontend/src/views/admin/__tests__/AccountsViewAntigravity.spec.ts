@@ -237,6 +237,98 @@ describe('AccountsViewAntigravity', () => {
     expect(vm.accounts[0].name).toBe('FromB')
   })
 
+  it('overlapping refreshes for different accounts (A and B) both patch cleanly without B discarding A', async () => {
+    mocks.list.mockResolvedValue(
+      mkPage([
+        mkRow(11, 'antigravity', { name: 'A-old' }),
+        mkRow(22, 'antigravity', { name: 'B-old' })
+      ])
+    )
+    let resolveGetA: (v: unknown) => void = () => {}
+    let resolveGetB: (v: unknown) => void = () => {}
+    mocks.refreshAntigravity
+      .mockResolvedValueOnce({ account: { id: 11 }, outcome: 'refreshed' })
+      .mockResolvedValueOnce({ account: { id: 22 }, outcome: 'refreshed' })
+    mocks.getById
+      .mockImplementationOnce(() => new Promise((r) => { resolveGetA = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveGetB = r }))
+
+    wrapper = shallowMount(AccountsView, {
+      global: { stubs: { DataTable: DataTableStub, AppLayout: SlotLayout, TablePageLayout: SlotLayout } }
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      handleRefresh: (a: unknown) => Promise<void>
+      accounts: Array<{ id: number; name: string }>
+    }
+    const pA = vm.handleRefresh(mkRow(11, 'antigravity'))
+    await flushPromises()
+    const pB = vm.handleRefresh(mkRow(22, 'antigravity'))
+    await flushPromises()
+
+    resolveGetB(mkRow(22, 'antigravity', { name: 'B-new' }))
+    await pB
+    resolveGetA(mkRow(11, 'antigravity', { name: 'A-new' }))
+    await pA
+    await flushPromises()
+
+    expect(vm.accounts.find(a => a.id === 11)?.name).toBe('A-new')
+    expect(vm.accounts.find(a => a.id === 22)?.name).toBe('B-new')
+  })
+
+  it('falls back to reload() when parent handleAccountReloadRequired getById fails', async () => {
+    mocks.list.mockResolvedValue(mkPage([mkRow(11, 'antigravity')]))
+    mocks.getById.mockRejectedValueOnce({ status: 500, message: 'boom' })
+    wrapper = shallowMount(AccountsView, {
+      global: { stubs: { DataTable: DataTableStub, AppLayout: SlotLayout, TablePageLayout: SlotLayout } }
+    })
+    await flushPromises()
+    const initialListCalls = mocks.list.mock.calls.length
+
+    const vm = wrapper.vm as unknown as {
+      handleAccountReloadRequired: (id: number) => Promise<void>
+    }
+    await vm.handleAccountReloadRequired(11)
+    await flushPromises()
+
+    expect(mocks.getById).toHaveBeenCalledWith(11)
+    expect(mocks.list.mock.calls.length).toBeGreaterThan(initialListCalls)
+  })
+
+  it('aborts handleBulkResetStatus and keeps inactive metadata when account becomes inactive during revalidation getById', async () => {
+    mocks.list.mockResolvedValue(mkPage([mkRow(101, 'antigravity', { status: 'error' })]))
+    let resolveGet: (v: unknown) => void = () => {}
+    mocks.getById.mockImplementationOnce(() => new Promise((r) => { resolveGet = r }))
+
+    wrapper = shallowMount(AccountsView, {
+      global: { stubs: { DataTable: DataTableStub, AppLayout: SlotLayout, TablePageLayout: SlotLayout } }
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      select: (id: number) => void
+      handleAccountUpdated: (a: unknown) => void
+      handleBulkResetStatus: () => Promise<void>
+      selectedAccountsMeta: Map<number, { status: string }>
+    }
+    vm.select(101)
+    const pReset = vm.handleBulkResetStatus()
+    await flushPromises()
+
+    // Concurrent patch marks account inactive before stale getById resolves error.
+    vm.handleAccountUpdated(
+      mkRow(101, 'antigravity', { status: 'inactive', denied_user_ids: [], denied_api_keys: [] })
+    )
+    resolveGet(mkRow(101, 'antigravity', { status: 'error' }))
+    await pReset
+    await flushPromises()
+
+    expect(vm.selectedAccountsMeta.get(101)?.status).toBe('inactive')
+    expect(mocks.batchClearError).not.toHaveBeenCalled()
+    expect(mocks.showError).toHaveBeenCalledWith('admin.accounts.antigravity.bulkResetStatusRevalidateFailed')
+  })
+
   it('keeps en.ts and zh.ts Antigravity i18n namespaces in exact key parity', async () => {
     const enMod = await import('@/i18n/locales/en')
     const zhMod = await import('@/i18n/locales/zh')

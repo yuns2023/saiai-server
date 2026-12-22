@@ -37,6 +37,7 @@ vi.mock('@/api/admin', () => ({
       update: mocks.update,
       bulkUpdate: mocks.bulkUpdate,
       create: vi.fn(),
+      generateAuthUrl: mocks.generateAuthUrl,
       exchangeCode: vi.fn(),
       clearError: vi.fn()
     },
@@ -250,6 +251,71 @@ describe('AntigravityAccountFlows', () => {
     await p
     await flushPromises()
     expect(mocks.update).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('ReAuthAccountModal ignores stale OpenAI generateAuthUrl completion after switching to account B', async () => {
+    let resolveGen: (v: unknown) => void = () => {}
+    mocks.generateAuthUrl.mockImplementationOnce(() => new Promise((r) => { resolveGen = r }))
+
+    const accA = { id: 11, name: 'OA-A', platform: 'openai', type: 'oauth', status: 'active', proxy_id: null }
+    const accB = { id: 22, name: 'OA-B', platform: 'openai', type: 'oauth', status: 'active', proxy_id: null }
+    const w = mount(ReAuthAccountModal, {
+      props: { show: true, account: accA as any },
+      global: { stubs: { BaseDialog: BaseDialogStub, Icon: true } }
+    })
+    const vm = w.vm as unknown as {
+      handleGenerateUrl: () => Promise<void>
+      currentAuthUrl: string
+      currentSessionId: string
+    }
+    const p = vm.handleGenerateUrl()
+    await w.setProps({ account: accB as any })
+    resolveGen({ auth_url: 'https://auth.openai.com/authorize?state=st-a', session_id: 'sess-a' })
+    await p
+    await flushPromises()
+
+    expect(vm.currentAuthUrl).toBe('')
+    expect(vm.currentSessionId).toBe('')
+    w.unmount()
+  })
+
+  it('CreateAccountModal disables Back while submitting Antigravity and stale creation after Back does not close newer draft', async () => {
+    let resolveCreate: (v: unknown) => void = () => {}
+    mocks.generateAuthUrl.mockResolvedValue({ auth_url: 'https://g/auth', session_id: 's-ag' })
+    mocks.createFromOAuth.mockImplementationOnce(() => new Promise((r) => { resolveCreate = r }))
+
+    const w = mount(CreateAccountModal, {
+      props: { show: true, proxies: [], groups: [selfUseGroup] as any, groupsLoadState: 'loaded' },
+      global: { stubs: { BaseDialog: BaseDialogStub, Icon: true, GroupSelector: true } }
+    })
+    await w.get('[data-testid="platform-antigravity"]').trigger('click')
+    await w.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    const vm = w.vm as unknown as {
+      handleGenerateUrl: () => Promise<void>
+      handleExchangeCode: () => Promise<void>
+      goBackToBasicInfo: () => void
+    }
+    await vm.handleGenerateUrl()
+    await w.get('textarea').setValue('https://antigravity.google/oauth-callback?code=c1&state=st1')
+    const submitPromise = vm.handleExchangeCode()
+    await flushPromises()
+
+    const backBtn = w.findAll('button').find(b => b.text().includes('common.back'))!
+    expect((backBtn.element as HTMLButtonElement).disabled).toBe(true)
+
+    // Guarded Back is a no-op while loading; closing & reopening bumps modalGen so
+    // stale creation resolution MUST NOT emit close against the newer draft.
+    vm.goBackToBasicInfo()
+    expect((backBtn.element as HTMLButtonElement).disabled).toBe(true)
+    await w.setProps({ show: false })
+    await w.setProps({ show: true })
+    resolveCreate({ account: { id: 88 } })
+    await submitPromise
+    await flushPromises()
+    expect(w.emitted('close')).toBeUndefined()
     w.unmount()
   })
 

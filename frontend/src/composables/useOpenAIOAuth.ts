@@ -30,9 +30,11 @@ export function useOpenAIOAuth() {
   const oauthState = ref('')
   const loading = ref(false)
   const error = ref('')
+  let opSeq = 0
 
   // Reset state
   const resetState = () => {
+    opSeq += 1
     authUrl.value = ''
     sessionId.value = ''
     oauthState.value = ''
@@ -45,6 +47,7 @@ export function useOpenAIOAuth() {
     proxyId?: number | null,
     redirectUri?: string
   ): Promise<boolean> => {
+    const seq = ++opSeq
     loading.value = true
     authUrl.value = ''
     sessionId.value = ''
@@ -64,6 +67,7 @@ export function useOpenAIOAuth() {
         `${endpointPrefix}/generate-auth-url`,
         payload
       )
+      if (seq !== opSeq) return false
       authUrl.value = response.auth_url
       sessionId.value = response.session_id
       try {
@@ -74,11 +78,14 @@ export function useOpenAIOAuth() {
       }
       return true
     } catch (err: any) {
+      if (seq !== opSeq) return false
       error.value = err.response?.data?.detail || 'Failed to generate OpenAI auth URL'
       appStore.showError(error.value)
       return false
     } finally {
-      loading.value = false
+      if (seq === opSeq) {
+        loading.value = false
+      }
     }
   }
 
@@ -94,6 +101,7 @@ export function useOpenAIOAuth() {
       return null
     }
 
+    const seq = ++opSeq
     loading.value = true
     error.value = ''
 
@@ -108,13 +116,17 @@ export function useOpenAIOAuth() {
       }
 
       const tokenInfo = await adminAPI.accounts.exchangeCode(`${endpointPrefix}/exchange-code`, payload)
+      if (seq !== opSeq) return null
       return tokenInfo as OpenAITokenInfo
     } catch (err: any) {
+      if (seq !== opSeq) return null
       error.value = err.response?.data?.detail || 'Failed to exchange OpenAI auth code'
       appStore.showError(error.value)
       return null
     } finally {
-      loading.value = false
+      if (seq === opSeq) {
+        loading.value = false
+      }
     }
   }
 
@@ -128,6 +140,7 @@ export function useOpenAIOAuth() {
       return null
     }
 
+    const seq = ++opSeq
     loading.value = true
     error.value = ''
 
@@ -138,13 +151,17 @@ export function useOpenAIOAuth() {
         proxyId,
         `${endpointPrefix}/refresh-token`
       )
+      if (seq !== opSeq) return null
       return tokenInfo as OpenAITokenInfo
     } catch (err: any) {
+      if (seq !== opSeq) return null
       error.value = err.response?.data?.detail || 'Failed to validate refresh token'
       appStore.showError(error.value)
       return null
     } finally {
-      loading.value = false
+      if (seq === opSeq) {
+        loading.value = false
+      }
     }
   }
 
