@@ -921,11 +921,13 @@ func (s *AntigravityGatewayService) attemptStream(
 		}
 
 		// B2: cancel header wait promptly if client disconnects before response starts.
+		// Hand stopHeaderCancel directly to streamOKResponse (or keep active while
+		// reading non-200 error bodies) so there is zero disconnect-watch gap.
 		stopHeaderCancel := context.AfterFunc(reqCtx, cancelUpstream)
 		*totalAttempts++
 		resp, err := httpClient.Do(httpReq)
-		stopHeaderCancel()
 		if err != nil {
+			stopHeaderCancel()
 			cancelUpstream()
 			if reqCtx.Err() != nil {
 				return streamAttemptOutcome{stopRetry: true, err: newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")}
@@ -942,12 +944,14 @@ func (s *AntigravityGatewayService) attemptStream(
 		}
 
 		if resp.StatusCode == http.StatusOK {
-			return s.streamOKResponse(reqCtx, req, fresh, resp, cancelUpstream, deadline, startTime, onCommit, releaseAccountSlot, releaseUserSlot)
+			return s.streamOKResponse(reqCtx, req, fresh, resp, stopHeaderCancel, cancelUpstream, deadline, startTime, onCommit, releaseAccountSlot, releaseUserSlot)
 		}
 
-		// Non-200 error handling: read bounded error body (64 KiB + 1) and close immediately.
+		// Non-200 error handling: read bounded error body (64 KiB + 1) while
+		// stopHeaderCancel stays active, then stop and close immediately.
 		errBody, _ := readLimited(resp.Body, antigravity.MaxErrorBodyBytes)
 		_ = resp.Body.Close()
+		stopHeaderCancel()
 		cancelUpstream()
 
 		switch resp.StatusCode {
@@ -1018,6 +1022,7 @@ func (s *AntigravityGatewayService) streamOKResponse(
 	req *AntigravityStreamRequest,
 	account *Account,
 	resp *http.Response,
+	stopHeaderCancel func() bool,
 	cancelUpstream context.CancelFunc,
 	deadline time.Time,
 	startTime time.Time,
@@ -1025,48 +1030,9 @@ func (s *AntigravityGatewayService) streamOKResponse(
 	releaseAccountSlot func(),
 	releaseUserSlot func(),
 ) streamAttemptOutcome {
-	// Validate Content-Type and Content-Encoding BEFORE committing 200.
-	ct := resp.Header.Get("Content-Type")
-	mediaType, _, ctErr := mime.ParseMediaType(ct)
-	if ctErr != nil || !strings.EqualFold(mediaType, "text/event-stream") {
-		_ = resp.Body.Close()
-		cancelUpstream()
-		return streamAttemptOutcome{err: newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Upstream did not return an event stream")}
-	}
-	reader, closeReader, encErr := openPlaintextResponseReader(resp.Body, resp.Header.Values("Content-Encoding"))
-	if encErr != nil {
-		_ = resp.Body.Close()
-		cancelUpstream()
-		return streamAttemptOutcome{err: newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Unsupported upstream content encoding")}
-	}
-
-	// Commit 200 plaintext SSE headers (no Connection: keep-alive, no Content-Encoding/Length/Transfer-Encoding).
-	hdr := req.Writer.Header()
-	hdr.Set("Content-Type", "text/event-stream")
-	hdr.Set("Cache-Control", "no-cache")
-	hdr.Set("X-Accel-Buffering", "no")
-	hdr.Del("Content-Encoding")
-	hdr.Del("Content-Length")
-	hdr.Del("Transfer-Encoding")
-	hdr.Del("Connection")
-	// S3: apply write deadline before initial WriteHeader(200) + Flush().
-	if req.SetWriteDeadline != nil {
-		req.SetWriteDeadline(earlierTime(s.now().Add(AntigravityDownstreamWriteTimeout), deadline))
-	}
-	req.Writer.WriteHeader(http.StatusOK)
-	if req.Flush != nil {
-		req.Flush()
-	}
-	if onCommit != nil {
-		onCommit(account.ID)
-	}
-
-	parser := antigravity.NewSSEParser()
-	var firstTokenMs *int
-	drainBytes := int64(0)
-	drainIncomplete := false
-
-	// B2: thread-safe drain timers so client disconnect interrupts even a blocked reader.Read.
+	// B2: register drain timers & AfterFunc BEFORE stopping stopHeaderCancel,
+	// BEFORE gzip.NewReader, WriteHeader(200), Flush(), or onCommit so there is
+	// zero disconnect-watch gap between httpClient.Do returning and drain starting.
 	var (
 		drainMu         sync.Mutex
 		inDrain         bool
@@ -1112,6 +1078,12 @@ func (s *AntigravityGatewayService) streamOKResponse(
 	stopAfter := context.AfterFunc(reqCtx, func() {
 		enterDrain(s.now())
 	})
+	if stopHeaderCancel != nil {
+		stopHeaderCancel()
+	}
+	if reqCtx.Err() != nil {
+		enterDrain(s.now())
+	}
 	defer func() {
 		stopAfter()
 		drainMu.Lock()
@@ -1128,6 +1100,49 @@ func (s *AntigravityGatewayService) streamOKResponse(
 		drainMu.Unlock()
 		return d
 	}
+
+	// Validate Content-Type and Content-Encoding BEFORE committing 200.
+	ct := resp.Header.Get("Content-Type")
+	mediaType, _, ctErr := mime.ParseMediaType(ct)
+	if ctErr != nil || !strings.EqualFold(mediaType, "text/event-stream") {
+		_ = resp.Body.Close()
+		cancelUpstream()
+		return streamAttemptOutcome{err: newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Upstream did not return an event stream")}
+	}
+	reader, closeReader, encErr := openPlaintextResponseReader(resp.Body, resp.Header.Values("Content-Encoding"))
+	if encErr != nil {
+		_ = resp.Body.Close()
+		cancelUpstream()
+		return streamAttemptOutcome{err: newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Unsupported upstream content encoding")}
+	}
+
+	// Commit 200 plaintext SSE headers only when client has not already disconnected.
+	if !isDraining() {
+		hdr := req.Writer.Header()
+		hdr.Set("Content-Type", "text/event-stream")
+		hdr.Set("Cache-Control", "no-cache")
+		hdr.Set("X-Accel-Buffering", "no")
+		hdr.Del("Content-Encoding")
+		hdr.Del("Content-Length")
+		hdr.Del("Transfer-Encoding")
+		hdr.Del("Connection")
+		// S3: apply write deadline before initial WriteHeader(200) + Flush().
+		if req.SetWriteDeadline != nil {
+			req.SetWriteDeadline(earlierTime(s.now().Add(AntigravityDownstreamWriteTimeout), deadline))
+		}
+		req.Writer.WriteHeader(http.StatusOK)
+		if req.Flush != nil {
+			req.Flush()
+		}
+	}
+	if onCommit != nil {
+		onCommit(account.ID)
+	}
+
+	parser := antigravity.NewSSEParser()
+	var firstTokenMs *int
+	drainBytes := int64(0)
+	drainIncomplete := false
 
 	buf := make([]byte, 32*1024)
 	for {
@@ -1503,8 +1518,9 @@ func (s *AntigravityGatewayService) HandleControlRPC(ctx context.Context, req *A
 
 		resp, stop, attemptErr := s.attemptControl(budgetCtx, req, cand, deadline, &totalAttempts)
 		if resp != nil {
-			if s.stickyStore != nil {
-				affCtx, affCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			// B3: control affinity write stays strictly bounded by budgetCtx (never exceeds 30s budget).
+			if s.stickyStore != nil && budgetCtx.Err() == nil {
+				affCtx, affCancel := context.WithTimeout(budgetCtx, 3*time.Second)
 				_ = s.stickyStore.SetControlAffinity(affCtx, req.GroupID, req.APIKey.ID, cand.ID, AntigravityControlAffinityTTL)
 				affCancel()
 			}

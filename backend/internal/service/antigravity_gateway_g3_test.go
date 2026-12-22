@@ -1266,3 +1266,96 @@ func TestAntigravityB3DeadlineAndS1S2Hardening(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, sticky.confirmed["sess-mig"], "2:", "confirmed sticky must migrate from stale account 1 to healthy account 2")
 }
+
+type g3SlowAffinityStickyStore struct {
+	*g3StickyStore
+	errOut error
+}
+
+func (s *g3SlowAffinityStickyStore) SetControlAffinity(ctx context.Context, _, _, _ int64, _ time.Duration) error {
+	<-ctx.Done()
+	s.errOut = ctx.Err()
+	return ctx.Err()
+}
+
+func TestAntigravityB2HandoffGapAndB3AffinityBudget(t *testing.T) {
+	setAGYSwitchesForG3Test(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+
+	// B2 closing: client disconnects during Flush/onCommit right after 200 headers arrive;
+	// drain timers are already active (zero gap) and interrupt a silent body promptly.
+	blockCh := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-blockCh:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(blockCh)
+
+	acc := makeMarkedAGYAccount(1, []int64{10}, 1, "tok")
+	repo := newG3AccountRepo(acc)
+	svc := NewAntigravityGatewayService(repo, nil, nil, &g3UsageLogRepo{}, nil, nil, nil, nil,
+		NewSchedulerSnapshotService(newG3SchedulerCache(), nil, repo, &g3GroupRepo{}, &config.Config{Gateway: config.GatewayConfig{Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true}}}),
+		nil, nil, nil, nil, nil, newG3StickyStore(), nil, &config.Config{})
+	svc.SetCloudCodeBaseURLForTest(srv.URL)
+	svc.streamIdleTimeout = 5 * time.Second
+	svc.drainIdleTimeout = 80 * time.Millisecond
+	svc.drainMaxDuration = 200 * time.Millisecond
+
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	gid := int64(10)
+	start := time.Now()
+	err := svc.HandleStreamGenerateContent(reqCtx, &AntigravityStreamRequest{
+		APIKey:          &APIKey{ID: 1, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformAntigravity, RateMultiplier: 1.0, Hydrated: true}},
+		User:            &User{ID: 1},
+		GroupID:         gid,
+		RawBody:         []byte(`{"model":"gemini-2.5-pro"}`),
+		RequestedModel:  "gemini-2.5-pro",
+		RequestID:       "req-b2-handoff",
+		RequestDeadline: time.Now().UTC().Add(5 * time.Second),
+		Writer:          newG3ResponseWriter(),
+		Flush:           cancelReq, // simulate client disconnect right during Flush
+	})
+	require.NoError(t, err)
+	require.Less(t, time.Since(start), time.Second, "disconnect during Flush must trigger drain timer immediately")
+
+	// B3 closing: slow SetControlAffinity must be canceled by budgetCtx instead of adding 3s past budget.
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer okSrv.Close()
+
+	slowSticky := &g3SlowAffinityStickyStore{g3StickyStore: newG3StickyStore()}
+	svc2 := NewAntigravityGatewayService(repo, nil, nil, &g3UsageLogRepo{}, nil, nil, nil, nil,
+		NewSchedulerSnapshotService(newG3SchedulerCache(), nil, repo, &g3GroupRepo{}, &config.Config{Gateway: config.GatewayConfig{Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true}}}),
+		nil, nil, nil, nil, nil, slowSticky, nil, &config.Config{})
+	svc2.SetCloudCodeBaseURLForTest(okSrv.URL)
+
+	start2 := time.Now()
+	resp, err := svc2.HandleControlRPC(context.Background(), &AntigravityControlRequest{
+		InboundEndpoint: AntigravityEndpointLoadCodeAssist,
+		UpstreamPath:    AntigravityUpstreamLoadCodeAssist,
+		APIKey:          &APIKey{ID: 1},
+		GroupID:         10,
+		RawBody:         []byte(`{}`),
+		RequestDeadline: time.Now().UTC().Add(180 * time.Millisecond),
+	})
+	elapsed2 := time.Since(start2)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.ErrorIs(t, slowSticky.errOut, context.DeadlineExceeded)
+	require.Less(t, elapsed2, time.Second, "slow SetControlAffinity must be clamped by budgetCtx")
+}
