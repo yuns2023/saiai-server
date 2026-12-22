@@ -13,3 +13,9 @@ func OpenAITokenCacheKey(account *Account) string {
 func ClaudeTokenCacheKey(account *Account) string {
 	return "claude:account:" + strconv.FormatInt(account.ID, 10)
 }
+
+// AntigravityTokenCacheKey generates the cache/lock key for an Antigravity OAuth account.
+// Format: "antigravity:account:{account_id}"
+func AntigravityTokenCacheKey(account *Account) string {
+	return "antigravity:account:" + strconv.FormatInt(account.ID, 10)
+}

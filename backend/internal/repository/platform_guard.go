@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
@@ -12,23 +14,45 @@ import (
 )
 
 // Last line of defense behind the service-layer checks: only supported
-// platforms (anthropic, openai) can be newly written to accounts or groups.
-// The one exception is a new antigravity group while the
-// antigravity_platform_enabled settings row says exactly "true". The row is
-// read from the database right before the insert (no process cache); it is
-// not locked, so a switch turned off between that read and the insert does
-// not stop the insert. Accepted: single-admin site, and the admin turning
-// the switch off is the same person creating groups. Antigravity accounts
-// stay refused (the OAuth flow of PR-G2 will add its own path).
+// platforms (anthropic, openai) can be newly written to accounts or groups,
+// except:
+//   - a new antigravity group while settings.antigravity_platform_enabled is "true";
+//   - a marked (agy_v2) oauth antigravity account created inside
+//     AntigravityOAuthService while settings.antigravity_platform_enabled is
+//     locked with FOR SHARE and equals "true".
 //
-// Create rejects every other platform. Update accepts an unsupported platform
-// only when it equals the platform already stored on the row (soft-deleted
-// rows included), so unrelated fields of a legacy row can still be saved but
-// no row can be moved onto an unsupported platform. No group is moved to or
-// from antigravity, whatever the switch says.
+// Update forbids moving any account row to or from antigravity, forbids adding
+// agy_v2:true to a historical unmarked antigravity row, and forbids changing a
+// marked antigravity row away from oauth or stripping its agy_v2 marker.
+// Unrelated fields of a legacy unmarked row can still be saved.
 
-func guardPlatformCreate(platform string) error {
-	return service.ValidateSupportedPlatform(platform)
+func guardAccountPlatformCreate(ctx context.Context, client *dbent.Client, account *service.Account) error {
+	if account == nil {
+		return service.ErrAccountNilInput
+	}
+	if account.Platform != service.PlatformAntigravity {
+		return service.ValidateSupportedPlatform(account.Platform)
+	}
+	var val string
+	err := scanSingleRow(ctx, client,
+		"SELECT value FROM settings WHERE key = $1 FOR SHARE",
+		[]any{service.SettingKeyAntigravityPlatformEnabled}, &val)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return service.ErrPlatformRetired
+		}
+		return err
+	}
+	if val != "true" {
+		return service.ErrPlatformRetired
+	}
+	if !service.IsAntigravityOAuthCreateContext(ctx) {
+		return service.ErrPlatformUnsupported
+	}
+	if account.Type != service.AccountTypeOAuth || !service.HasAntigravityAccountMarker(account.Credentials) {
+		return service.ErrAntigravityAccountNotManageable
+	}
+	return nil
 }
 
 func guardGroupPlatformCreate(ctx context.Context, client *dbent.Client, platform string) error {
@@ -47,20 +71,47 @@ func guardGroupPlatformCreate(ctx context.Context, client *dbent.Client, platfor
 	return service.ErrPlatformRetired
 }
 
-func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id int64, platform string) error {
-	if service.IsSupportedPlatform(platform) {
-		return nil
-	}
-	unchanged, err := client.Account.Query().
-		Where(dbaccount.IDEQ(id), dbaccount.PlatformEQ(platform)).
-		Exist(mixins.SkipSoftDelete(ctx))
+func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id int64, platform, accountType string, credentials map[string]any) error {
+	// Fetch only platform first so Claude/OpenAI updates never load credentials JSONB.
+	storedPlatform, err := client.Account.Query().
+		Where(dbaccount.IDEQ(id)).
+		Select(dbaccount.FieldPlatform).
+		String(mixins.SkipSoftDelete(ctx))
 	if err != nil {
+		if dbent.IsNotFound(err) {
+			return service.ValidateSupportedPlatform(platform)
+		}
 		return err
 	}
-	if unchanged {
+	if storedPlatform != platform {
+		if storedPlatform == service.PlatformAntigravity || platform == service.PlatformAntigravity {
+			return service.ErrPlatformUnsupported
+		}
+		return service.ValidateSupportedPlatform(platform)
+	}
+	if platform != service.PlatformAntigravity {
+		// Unchanged platform keeps legacy rows editable for unrelated fields.
 		return nil
 	}
-	return service.ValidateSupportedPlatform(platform)
+	stored, err := client.Account.Query().
+		Where(dbaccount.IDEQ(id)).
+		Select(dbaccount.FieldType, dbaccount.FieldCredentials).
+		Only(mixins.SkipSoftDelete(ctx))
+	if err != nil {
+		if dbent.IsNotFound(err) {
+			return service.ErrAccountNotFound
+		}
+		return err
+	}
+	wasMarked := service.HasAntigravityAccountMarker(stored.Credentials)
+	nowMarked := service.HasAntigravityAccountMarker(credentials)
+	if !wasMarked && nowMarked {
+		return service.ErrAntigravityAccountNotManageable
+	}
+	if wasMarked && (accountType != service.AccountTypeOAuth || !nowMarked) {
+		return service.ErrAntigravityAccountNotManageable
+	}
+	return nil
 }
 
 func guardGroupPlatformUpdate(ctx context.Context, client *dbent.Client, id int64, platform string) error {

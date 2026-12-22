@@ -37,6 +37,9 @@ func RegisterAdminRoutes(
 		// OpenAI OAuth
 		registerOpenAIOAuthRoutes(admin, h)
 
+		// Antigravity OAuth (PR-G2)
+		registerAntigravityOAuthRoutes(admin, h)
+
 		// 代理管理
 		registerProxyRoutes(admin, h)
 
@@ -355,6 +358,19 @@ func registerOpenAIOAuthRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		openai.POST("/refresh-token", h.Admin.OpenAIOAuth.RefreshToken)
 		openai.POST("/accounts/:id/refresh", h.Admin.OpenAIOAuth.RefreshAccountToken)
 		openai.POST("/create-from-oauth", h.Admin.OpenAIOAuth.CreateAccountFromOAuth)
+	}
+}
+
+func registerAntigravityOAuthRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.AntigravityOAuth == nil {
+		return
+	}
+	ag := admin.Group("/antigravity")
+	{
+		ag.POST("/generate-auth-url", h.Admin.AntigravityOAuth.GenerateAuthURL)
+		ag.POST("/create-from-oauth", h.Admin.AntigravityOAuth.CreateAccountFromOAuth)
+		ag.POST("/accounts/:id/reauth", h.Admin.AntigravityOAuth.ReauthAccount)
+		ag.POST("/accounts/:id/refresh", h.Admin.AntigravityOAuth.RefreshAccount)
 	}
 }
 

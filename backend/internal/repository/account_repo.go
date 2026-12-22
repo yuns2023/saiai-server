@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -83,10 +84,143 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	if account == nil {
 		return service.ErrAccountNilInput
 	}
-	if err := guardPlatformCreate(account.Platform); err != nil {
+	if err := guardAccountPlatformCreate(ctx, r.client, account); err != nil {
+		return err
+	}
+	if err := r.saveNewAccount(ctx, account); err != nil {
+		return err
+	}
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, buildSchedulerGroupPayload(account.GroupIDs)); err != nil {
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue account create failed: account=%d err=%v", account.ID, err)
+	}
+	return nil
+}
+
+// CreateWithGroups atomically validates target groups, inserts the account,
+// binds the groups, and enqueues the scheduler outbox event in one transaction.
+func (r *accountRepository) CreateWithGroups(ctx context.Context, account *service.Account, groupIDs []int64) error {
+	if account == nil {
+		return service.ErrAccountNilInput
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	txClient := tx.Client()
+
+	if err := guardAccountPlatformCreate(ctx, txClient, account); err != nil {
 		return err
 	}
 
+	uniqueGroupIDs := make([]int64, 0, len(groupIDs))
+	seen := make(map[int64]struct{}, len(groupIDs))
+	for _, gid := range groupIDs {
+		if gid <= 0 {
+			return service.ErrGroupNotFound
+		}
+		if _, ok := seen[gid]; ok {
+			continue
+		}
+		seen[gid] = struct{}{}
+		uniqueGroupIDs = append(uniqueGroupIDs, gid)
+	}
+
+	if len(uniqueGroupIDs) > 0 {
+		if err := lockAndValidateGroupsForAccountTx(ctx, txClient, account.Platform, uniqueGroupIDs); err != nil {
+			return err
+		}
+	}
+
+	txRepo := &accountRepository{client: txClient, sql: txClient}
+	if err := txRepo.saveNewAccount(ctx, account); err != nil {
+		return err
+	}
+
+	if len(uniqueGroupIDs) > 0 {
+		builders := make([]*dbent.AccountGroupCreate, 0, len(uniqueGroupIDs))
+		for i, gid := range uniqueGroupIDs {
+			builders = append(builders, txClient.AccountGroup.Create().
+				SetAccountID(account.ID).
+				SetGroupID(gid).
+				SetPriority(i+1),
+			)
+		}
+		if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
+			return translateMarketTierGuardError(err)
+		}
+	}
+
+	if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, buildSchedulerGroupPayload(uniqueGroupIDs)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	account.GroupIDs = uniqueGroupIDs
+	r.syncSchedulerAccountSnapshot(ctx, account.ID)
+	return nil
+}
+
+// lockAndValidateGroupsForAccountTx deduplicates, sorts ascending (deadlock-free),
+// locks live target groups with FOR SHARE, and validates platform and self-use rules.
+func lockAndValidateGroupsForAccountTx(ctx context.Context, txClient *dbent.Client, accountPlatform string, groupIDs []int64) error {
+	if len(groupIDs) == 0 {
+		return nil
+	}
+	sorted := make([]int64, 0, len(groupIDs))
+	seen := make(map[int64]struct{}, len(groupIDs))
+	for _, gid := range groupIDs {
+		if gid <= 0 {
+			return service.ErrGroupNotFound
+		}
+		if _, ok := seen[gid]; ok {
+			continue
+		}
+		seen[gid] = struct{}{}
+		sorted = append(sorted, gid)
+	}
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+
+	rows, err := txClient.QueryContext(ctx,
+		`SELECT id, platform, market_tier, hosted_usage_enabled
+		 FROM groups
+		 WHERE id = ANY($1) AND deleted_at IS NULL
+		 ORDER BY id
+		 FOR SHARE`,
+		pq.Array(sorted),
+	)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+
+	found := 0
+	for rows.Next() {
+		var id int64
+		var platform string
+		var marketTier, hostedUsageEnabled bool
+		if err := rows.Scan(&id, &platform, &marketTier, &hostedUsageEnabled); err != nil {
+			return err
+		}
+		found++
+		if platform != accountPlatform {
+			return service.ErrAntigravityGroupInvalid
+		}
+		if accountPlatform == service.PlatformAntigravity && (marketTier || hostedUsageEnabled) {
+			return service.ErrAntigravityGroupSelfUseOnly
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if found != len(sorted) {
+		return service.ErrGroupNotFound
+	}
+	return nil
+}
+
+func (r *accountRepository) saveNewAccount(ctx context.Context, account *service.Account) error {
 	builder := r.client.Account.Create().
 		SetName(account.Name).
 		SetNillableNotes(account.Notes).
@@ -158,9 +292,6 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	account.ID = created.ID
 	account.CreatedAt = created.CreatedAt
 	account.UpdatedAt = created.UpdatedAt
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, buildSchedulerGroupPayload(account.GroupIDs)); err != nil {
-		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue account create failed: account=%d err=%v", account.ID, err)
-	}
 	return nil
 }
 
@@ -353,7 +484,7 @@ func (r *accountRepository) Update(ctx context.Context, account *service.Account
 	if account == nil {
 		return nil
 	}
-	if err := guardAccountPlatformUpdate(ctx, r.client, account.ID, account.Platform); err != nil {
+	if err := guardAccountPlatformUpdate(ctx, r.client, account.ID, account.Platform, account.Type, account.Credentials); err != nil {
 		return err
 	}
 
@@ -499,6 +630,12 @@ func (r *accountRepository) updateLocked(ctx context.Context, id int64, apply fu
 	if err != nil {
 		return nil, nil, err
 	}
+	var prevTempUntil *time.Time
+	if locked.TempUnschedulableUntil != nil {
+		t := *locked.TempUnschedulableUntil
+		prevTempUntil = &t
+	}
+	prevTempReason := locked.TempUnschedulableReason
 	if err := apply(locked); err != nil {
 		return nil, nil, err
 	}
@@ -506,6 +643,29 @@ func (r *accountRepository) updateLocked(ctx context.Context, id int64, apply fu
 	// it and the save fails at commit (previously it was only logged).
 	if err := txRepo.Update(ctx, locked); err != nil {
 		return nil, nil, err
+	}
+	// Keep temp_unschedulable_* synchronized when apply modifies them inside
+	// the row lock (Update() intentionally does not overwrite these columns).
+	tempUntilChanged := (prevTempUntil == nil) != (locked.TempUnschedulableUntil == nil) ||
+		(prevTempUntil != nil && locked.TempUnschedulableUntil != nil && !prevTempUntil.Equal(*locked.TempUnschedulableUntil))
+	if tempUntilChanged || prevTempReason != locked.TempUnschedulableReason {
+		if locked.TempUnschedulableUntil == nil {
+			if _, err := txClient.ExecContext(ctx,
+				"UPDATE accounts SET temp_unschedulable_until = NULL, temp_unschedulable_reason = NULL WHERE id = $1", id); err != nil {
+				return nil, nil, err
+			}
+			locked.TempUnschedulableReason = ""
+		} else {
+			var reasonVal any
+			if locked.TempUnschedulableReason != "" {
+				reasonVal = locked.TempUnschedulableReason
+			}
+			if _, err := txClient.ExecContext(ctx,
+				"UPDATE accounts SET temp_unschedulable_until = $2, temp_unschedulable_reason = $3 WHERE id = $1",
+				id, *locked.TempUnschedulableUntil, reasonVal); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	// A re-authorization that switched the upstream account carries the new
 	// extra.account_uuid: keep the identity column in step (same lock, same
@@ -1098,13 +1258,18 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 	// Admin bindings only (market rows belong to the listing lifecycle). The
 	// account row lock serializes this with listing writes, so the conflict
 	// check below cannot race an owner listing the same pair.
-	var live bool
-	if err := scanSingleRow(ctx, txClient, "SELECT TRUE FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE",
-		[]any{accountID}, &live); err != nil {
+	var accountPlatform string
+	if err := scanSingleRow(ctx, txClient, "SELECT platform FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+		[]any{accountID}, &accountPlatform); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrAccountNotFound
 		}
 		return err
+	}
+	if accountPlatform == service.PlatformAntigravity && len(groupIDs) > 0 {
+		if err := lockAndValidateGroupsForAccountTx(ctx, txClient, accountPlatform, groupIDs); err != nil {
+			return err
+		}
 	}
 	if len(groupIDs) > 0 {
 		conflict, err := txClient.AccountGroup.Query().

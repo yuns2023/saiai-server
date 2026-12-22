@@ -1788,3 +1788,39 @@ token_refresh:
 	require.NoError(t, err)
 	require.Equal(t, 7, cfg.Gateway.MaxAccountSwitches, "the file was read")
 }
+
+func TestLoadAntigravityOAuthDefaultsAndEnvBinding(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	dir := t.TempDir()
+	t.Setenv("DATA_DIR", dir)
+	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_ID", "")
+	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET", "")
+	t.Setenv("ANTIGRAVITY_OAUTH_USER_AGENT", "")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, "884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com", cfg.AntigravityOAuth.ClientID)
+	require.Equal(t, "", cfg.AntigravityOAuth.ClientSecret)
+	require.Contains(t, cfg.AntigravityOAuth.UserAgent, "antigravity/cli/")
+
+	resetViperWithJWTSecret(t)
+	t.Setenv("DATA_DIR", dir)
+	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_ID", "  custom-client-id  ")
+	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_SECRET", "  test-antigravity-secret  ")
+	t.Setenv("ANTIGRAVITY_OAUTH_USER_AGENT", "  custom-ua/1.0  ")
+
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, "custom-client-id", cfg.AntigravityOAuth.ClientID)
+	require.Equal(t, "test-antigravity-secret", cfg.AntigravityOAuth.ClientSecret)
+	require.Equal(t, "custom-ua/1.0", cfg.AntigravityOAuth.UserAgent)
+
+	resetViperWithJWTSecret(t)
+	t.Setenv("DATA_DIR", dir)
+	t.Setenv("ANTIGRAVITY_OAUTH_CLIENT_ID", "   ")
+	t.Setenv("ANTIGRAVITY_OAUTH_USER_AGENT", "   ")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, "884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com", cfg.AntigravityOAuth.ClientID)
+	require.Contains(t, cfg.AntigravityOAuth.UserAgent, "antigravity/cli/")
+}

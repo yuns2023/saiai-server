@@ -132,3 +132,15 @@ func HasAntigravityAccountMarker(credentials map[string]any) bool {
 func IsAntigravityAccountUsable(platform string, credentials map[string]any) bool {
 	return platform == PlatformAntigravity && AntigravitySchedulingEnabled() && HasAntigravityAccountMarker(credentials)
 }
+
+// IsAntigravityAccountManageable reports whether an antigravity account may be
+// managed by PR-G2 flows (edit, reauth, manual/batch refresh, connection test,
+// active quota query): PlatformEnabled on, type exactly oauth, and the agy_v2
+// marker strictly boolean true. Historical unmarked rows and non-oauth rows
+// are never manageable.
+func IsAntigravityAccountManageable(platform, accountType string, credentials map[string]any) bool {
+	return platform == PlatformAntigravity &&
+		AntigravityPlatformEnabled() &&
+		accountType == AccountTypeOAuth &&
+		HasAntigravityAccountMarker(credentials)
+}

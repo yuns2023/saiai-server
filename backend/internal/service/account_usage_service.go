@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
@@ -120,12 +123,93 @@ const (
 	codexWhamUsageURL = "https://chatgpt.com/backend-api/wham/usage"
 )
 
+// antigravityUsageCache caches Antigravity active quota responses (or safe error codes).
+type antigravityUsageCache struct {
+	info      *AntigravityQuotaInfo
+	errCode   string
+	timestamp time.Time
+}
+
 // UsageCache 封装账户使用量相关的缓存
 type UsageCache struct {
-	apiCache         sync.Map           // accountID -> *apiUsageCache
-	windowStatsCache sync.Map           // accountID -> *windowStatsCache
-	apiFlight        singleflight.Group // 防止同一账号的并发请求击穿缓存（Anthropic）
-	openAIProbeCache sync.Map           // accountID -> time.Time
+	apiCache          sync.Map           // accountID -> *apiUsageCache
+	windowStatsCache  sync.Map           // accountID -> *windowStatsCache
+	apiFlight         singleflight.Group // 防止同一账号的并发请求击穿缓存（Anthropic）
+	openAIProbeCache  sync.Map           // accountID -> time.Time
+	antigravityCache  sync.Map           // "accountID:tokenVersion" -> *antigravityUsageCache
+	antigravityEpoch  sync.Map           // accountID -> uint64 (bumped on reauth)
+	antigravityFlight singleflight.Group // namespace: "antigravity_usage:<accountID>:<tokenVersion>"
+}
+
+// InvalidateAntigravityUsageCache bumps the account's epoch and removes all
+// cached quota entries for that account (I16 / S6).
+func (c *UsageCache) InvalidateAntigravityUsageCache(accountID int64) {
+	if c == nil {
+		return
+	}
+	var next uint64 = 1
+	if cur, ok := c.antigravityEpoch.Load(accountID); ok {
+		if v, ok := cur.(uint64); ok {
+			next = v + 1
+		}
+	}
+	c.antigravityEpoch.Store(accountID, next)
+	prefix := fmt.Sprintf("%d:", accountID)
+	c.antigravityCache.Range(func(k, _ any) bool {
+		if ks, ok := k.(string); ok && strings.HasPrefix(ks, prefix) {
+			c.antigravityCache.Delete(k)
+		}
+		return true
+	})
+}
+
+const antigravityMaxCacheEntries = 1024
+
+func (c *UsageCache) storeAntigravityCacheEntry(accountID int64, cacheKey string, entry *antigravityUsageCache, now time.Time) {
+	if c == nil || entry == nil {
+		return
+	}
+	prefix := fmt.Sprintf("%d:", accountID)
+	count := 0
+	c.antigravityCache.Range(func(k, v any) bool {
+		ks, ok := k.(string)
+		if !ok {
+			return true
+		}
+		if strings.HasPrefix(ks, prefix) && ks != cacheKey {
+			c.antigravityCache.Delete(k)
+			return true
+		}
+		count++
+		return true
+	})
+	if count >= antigravityMaxCacheEntries {
+		c.antigravityCache.Range(func(k, v any) bool {
+			e, ok := v.(*antigravityUsageCache)
+			if !ok {
+				c.antigravityCache.Delete(k)
+				return true
+			}
+			age := now.Sub(e.timestamp)
+			if (e.errCode != "" && age >= apiErrorCacheTTL) || (e.info != nil && age >= apiCacheTTL) {
+				c.antigravityCache.Delete(k)
+			}
+			return true
+		})
+	}
+	c.antigravityCache.Store(cacheKey, entry)
+}
+
+func (c *UsageCache) antigravityAccountEpoch(accountID int64) uint64 {
+	if c == nil {
+		return 0
+	}
+	if cur, ok := c.antigravityEpoch.Load(accountID); ok {
+		if v, ok := cur.(uint64); ok {
+			return v
+		}
+	}
+	return 0
 }
 
 // NewUsageCache 创建 UsageCache 实例
@@ -178,14 +262,40 @@ type UsageProgress struct {
 	WindowRestart *QuotaWindowRestartInfo `json:"window_restart,omitempty"`
 }
 
+// AntigravityQuotaBucket represents a single Antigravity quota bucket.
+// Pointer fields distinguish unknown (nil) from a real 0 (I17).
+type AntigravityQuotaBucket struct {
+	BucketID          string     `json:"bucket_id"`
+	DisplayName       string     `json:"display_name"`
+	Window            string     `json:"window"`
+	RemainingFraction *float64   `json:"remaining_fraction,omitempty"`
+	Utilization       *float64   `json:"utilization,omitempty"`
+	ResetsAt          *time.Time `json:"resets_at,omitempty"`
+	RemainingSeconds  *int       `json:"remaining_seconds,omitempty"`
+}
+
+// AntigravityQuotaGroup groups Antigravity quota buckets preserving upstream order.
+type AntigravityQuotaGroup struct {
+	DisplayName string                   `json:"display_name"`
+	Description string                   `json:"description,omitempty"`
+	Buckets     []AntigravityQuotaBucket `json:"buckets"`
+}
+
+// AntigravityQuotaInfo carries structured Antigravity quota summary data.
+type AntigravityQuotaInfo struct {
+	Description string                  `json:"description,omitempty"`
+	Groups      []AntigravityQuotaGroup `json:"groups"`
+}
+
 // UsageInfo 账号使用量信息
 type UsageInfo struct {
-	Source         string         `json:"source,omitempty"`           // "passive" or "active"
-	UpdatedAt      *time.Time     `json:"updated_at,omitempty"`       // 更新时间
-	FiveHour       *UsageProgress `json:"five_hour"`                  // 5小时窗口
-	SevenDay       *UsageProgress `json:"seven_day,omitempty"`        // 7天窗口
-	SevenDaySonnet *UsageProgress `json:"seven_day_sonnet,omitempty"` // 7天Sonnet窗口
-	SevenDayFable  *UsageProgress `json:"seven_day_fable,omitempty"`  // 7天Fable窗口
+	Source         string                `json:"source,omitempty"`           // "passive" or "active"
+	UpdatedAt      *time.Time            `json:"updated_at,omitempty"`       // 更新时间
+	FiveHour       *UsageProgress        `json:"five_hour"`                  // 5小时窗口
+	SevenDay       *UsageProgress        `json:"seven_day,omitempty"`        // 7天窗口
+	SevenDaySonnet *UsageProgress        `json:"seven_day_sonnet,omitempty"` // 7天Sonnet窗口
+	SevenDayFable  *UsageProgress        `json:"seven_day_fable,omitempty"`  // 7天Fable窗口
+	Antigravity    *AntigravityQuotaInfo `json:"antigravity,omitempty"`
 
 	// 获取 usage 时的错误信息（降级返回，而非 500）
 	Error string `json:"error,omitempty"`
@@ -241,15 +351,31 @@ type ClaudeUsageFetcher interface {
 
 // AccountUsageService 账号使用量查询服务
 type AccountUsageService struct {
-	accountRepo    AccountRepository
-	usageLogRepo   UsageLogRepository
-	usageFetcher   ClaudeUsageFetcher
-	cache          *UsageCache
-	identityCache  IdentityCache
-	rateLimits     *RateLimitService
-	codexTransport codexControlTransport
+	accountRepo             AccountRepository
+	usageLogRepo            UsageLogRepository
+	usageFetcher            ClaudeUsageFetcher
+	cache                   *UsageCache
+	identityCache           IdentityCache
+	rateLimits              *RateLimitService
+	codexTransport          codexControlTransport
+	antigravityOAuthService *AntigravityOAuthService
 	// whamUsageURL overrides codexWhamUsageURL in tests.
 	whamUsageURL string
+}
+
+// SetAntigravityOAuthService wires the Antigravity OAuth service for active
+// quota queries (read-only, never refreshes credentials).
+func (s *AccountUsageService) SetAntigravityOAuthService(svc *AntigravityOAuthService) {
+	if s != nil {
+		s.antigravityOAuthService = svc
+	}
+}
+
+// InvalidateAntigravityUsageCache clears cached Antigravity quota entries for accountID.
+func (s *AccountUsageService) InvalidateAntigravityUsageCache(accountID int64) {
+	if s != nil && s.cache != nil {
+		s.cache.InvalidateAntigravityUsageCache(accountID)
+	}
 }
 
 // SetCodexTransport enables the opt-in Codex TLS identity for the Codex usage
@@ -293,6 +419,9 @@ func (s *AccountUsageService) GetUsage(ctx context.Context, accountID int64) (*U
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("get account failed: %w", err)
+	}
+	if account.Platform == PlatformAntigravity {
+		return s.getAntigravityUsage(ctx, account)
 	}
 	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
 		return nil, platformErr
@@ -414,6 +543,9 @@ func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int
 	if err != nil {
 		return nil, fmt.Errorf("get account failed: %w", err)
 	}
+	if account.Platform == PlatformAntigravity {
+		return nil, ErrAntigravityPassiveUsageUnsupported
+	}
 
 	if !account.IsAnthropicOAuthOrSetupToken() {
 		return nil, fmt.Errorf("passive usage only supported for Anthropic OAuth/SetupToken accounts")
@@ -439,6 +571,219 @@ func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int
 	s.addWindowStats(ctx, account, info)
 
 	return info, nil
+}
+
+type antigravityUsageFlightResult struct {
+	info       *AntigravityQuotaInfo
+	errCode    string
+	observedAt time.Time
+}
+
+// getAntigravityUsage fetches Antigravity active quota using a _token_version
+// scoped cache and singleflight namespace (I16/I17/S6). Upstream errors degrade
+// to UsageInfo.Error; context cancellations are never negative-cached.
+func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *Account) (*UsageInfo, error) {
+	if !domain.AntigravityPlatformEnabled() {
+		return nil, ErrPlatformRetired
+	}
+	if !IsAntigravityAccountManageable(account.Platform, account.Type, account.Credentials) {
+		return nil, ErrAntigravityAccountNotManageable
+	}
+	if s.antigravityOAuthService == nil {
+		return nil, ErrAntigravityOAuthNotConfigured
+	}
+	tokenVersion := account.GetCredentialAsInt64("_token_version")
+	cacheKey := fmt.Sprintf("%d:%d", account.ID, tokenVersion)
+	flightKey := fmt.Sprintf("antigravity_usage:%d:%d", account.ID, tokenVersion)
+
+	if s.cache != nil {
+		if raw, ok := s.cache.antigravityCache.Load(cacheKey); ok {
+			if entry, ok := raw.(*antigravityUsageCache); ok {
+				age := time.Since(entry.timestamp)
+				if entry.errCode != "" && age < apiErrorCacheTTL {
+					obs := entry.timestamp
+					return &UsageInfo{Source: "active", UpdatedAt: &obs, Error: entry.errCode}, nil
+				}
+				if entry.info != nil && age < apiCacheTTL {
+					obs := entry.timestamp
+					return &UsageInfo{
+						Source:      "active",
+						UpdatedAt:   &obs,
+						Antigravity: cloneAntigravityQuotaInfo(entry.info, time.Now()),
+					}, nil
+				}
+			}
+		}
+	}
+
+	fetch := func() (any, error) {
+		startEpoch := s.cache.antigravityAccountEpoch(account.ID)
+		if s.cache != nil {
+			if raw, ok := s.cache.antigravityCache.Load(cacheKey); ok {
+				if entry, ok := raw.(*antigravityUsageCache); ok {
+					age := time.Since(entry.timestamp)
+					if entry.errCode != "" && age < apiErrorCacheTTL {
+						return antigravityUsageFlightResult{errCode: entry.errCode, observedAt: entry.timestamp}, nil
+					}
+					if entry.info != nil && age < apiCacheTTL {
+						return antigravityUsageFlightResult{info: entry.info, observedAt: entry.timestamp}, nil
+					}
+				}
+			}
+		}
+
+		resp, err := s.antigravityOAuthService.RetrieveQuotaForAccount(ctx, account)
+		observedAt := time.Now()
+		if err != nil {
+			// Context cancellation/deadline must never poison the negative cache.
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || antigravity.IsOAuthErrorKind(err, antigravity.ErrKindCanceled) {
+				return nil, err
+			}
+			// Local authorization/qualification errors remain real errors, not degraded UsageInfo.
+			if errors.Is(err, ErrAntigravityAccountNotManageable) || errors.Is(err, ErrAntigravityOAuthNotConfigured) {
+				return nil, err
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			errCode := "antigravity_quota_unavailable"
+			if oauthErr, ok := antigravity.AsOAuthError(err); ok {
+				errCode = "antigravity_quota_" + string(oauthErr.Kind)
+			}
+			if s.cache != nil && s.cache.antigravityAccountEpoch(account.ID) == startEpoch {
+				s.cache.storeAntigravityCacheEntry(account.ID, cacheKey, &antigravityUsageCache{
+					errCode:   errCode,
+					timestamp: observedAt,
+				}, observedAt)
+			}
+			return antigravityUsageFlightResult{errCode: errCode, observedAt: observedAt}, nil
+		}
+
+		info := convertAntigravityQuotaSummary(resp)
+		if s.cache != nil && s.cache.antigravityAccountEpoch(account.ID) == startEpoch {
+			s.cache.storeAntigravityCacheEntry(account.ID, cacheKey, &antigravityUsageCache{
+				info:      info,
+				timestamp: observedAt,
+			}, observedAt)
+		}
+		return antigravityUsageFlightResult{info: info, observedAt: observedAt}, nil
+	}
+
+	var result any
+	var err error
+	if s.cache != nil {
+		result, err, _ = s.cache.antigravityFlight.Do(flightKey, fetch)
+	} else {
+		result, err = fetch()
+	}
+	if err != nil {
+		return nil, err
+	}
+	flight, ok := result.(antigravityUsageFlightResult)
+	if !ok {
+		return nil, errors.New("unexpected antigravity usage flight result type")
+	}
+	obs := flight.observedAt
+	if flight.errCode != "" {
+		return &UsageInfo{
+			Source:    "active",
+			UpdatedAt: &obs,
+			Error:     flight.errCode,
+		}, nil
+	}
+	return &UsageInfo{
+		Source:      "active",
+		UpdatedAt:   &obs,
+		Antigravity: cloneAntigravityQuotaInfo(flight.info, time.Now()),
+	}, nil
+}
+
+func convertAntigravityQuotaSummary(resp *antigravity.QuotaSummaryResponse) *AntigravityQuotaInfo {
+	if resp == nil {
+		return &AntigravityQuotaInfo{Groups: []AntigravityQuotaGroup{}}
+	}
+	groups := make([]AntigravityQuotaGroup, 0, len(resp.Groups))
+	for _, g := range resp.Groups {
+		buckets := make([]AntigravityQuotaBucket, 0, len(g.Buckets))
+		for _, b := range g.Buckets {
+			bucket := AntigravityQuotaBucket{
+				BucketID:    b.BucketID,
+				DisplayName: b.DisplayName,
+				Window:      b.Window,
+			}
+			if b.RemainingFraction != nil {
+				rf := *b.RemainingFraction
+				if rf < 0 {
+					rf = 0
+				} else if rf > 1 {
+					rf = 1
+				}
+				util := (1.0 - rf) * 100.0
+				bucket.RemainingFraction = &rf
+				bucket.Utilization = &util
+			}
+			if rawReset := strings.TrimSpace(b.ResetTime); rawReset != "" {
+				if parsed, err := time.Parse(time.RFC3339, rawReset); err == nil {
+					t := parsed.UTC()
+					bucket.ResetsAt = &t
+				}
+			}
+			buckets = append(buckets, bucket)
+		}
+		groups = append(groups, AntigravityQuotaGroup{
+			DisplayName: g.DisplayName,
+			Description: g.Description,
+			Buckets:     buckets,
+		})
+	}
+	return &AntigravityQuotaInfo{
+		Description: resp.Description,
+		Groups:      groups,
+	}
+}
+
+func cloneAntigravityQuotaInfo(src *AntigravityQuotaInfo, now time.Time) *AntigravityQuotaInfo {
+	if src == nil {
+		return nil
+	}
+	groups := make([]AntigravityQuotaGroup, 0, len(src.Groups))
+	for _, g := range src.Groups {
+		buckets := make([]AntigravityQuotaBucket, 0, len(g.Buckets))
+		for _, b := range g.Buckets {
+			cp := AntigravityQuotaBucket{
+				BucketID:    b.BucketID,
+				DisplayName: b.DisplayName,
+				Window:      b.Window,
+			}
+			if b.RemainingFraction != nil {
+				rf := *b.RemainingFraction
+				cp.RemainingFraction = &rf
+			}
+			if b.Utilization != nil {
+				u := *b.Utilization
+				cp.Utilization = &u
+			}
+			if b.ResetsAt != nil {
+				rt := *b.ResetsAt
+				cp.ResetsAt = &rt
+				rem := int(rt.Sub(now).Seconds())
+				if rem < 0 {
+					rem = 0
+				}
+				cp.RemainingSeconds = &rem
+			}
+			buckets = append(buckets, cp)
+		}
+		groups = append(groups, AntigravityQuotaGroup{
+			DisplayName: g.DisplayName,
+			Description: g.Description,
+			Buckets:     buckets,
+		})
+	}
+	return &AntigravityQuotaInfo{
+		Description: src.Description,
+		Groups:      groups,
+	}
 }
 
 func applyPassiveAnthropicWeeklyUsage(info *UsageInfo, extra map[string]any, now time.Time) {

@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
@@ -254,6 +256,10 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 		return nil, fmt.Errorf("get account: %w", err)
 	}
 
+	if account.Platform == PlatformAntigravity {
+		return s.updateAntigravityAccount(ctx, id, account, req)
+	}
+
 	// 更新字段
 	if req.Name != nil {
 		account.Name = *req.Name
@@ -312,6 +318,73 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 	}
 
 	return account, nil
+}
+
+// updateAntigravityAccount updates an Antigravity account under a DB row lock
+// while preserving credentials and OAuth-owned identity metadata keys (R1).
+func (s *AccountService) updateAntigravityAccount(ctx context.Context, id int64, existing *Account, req UpdateAccountRequest) (*Account, error) {
+	if !domain.AntigravityPlatformEnabled() {
+		return nil, ErrPlatformRetired
+	}
+	if !IsAntigravityAccountManageable(existing.Platform, existing.Type, existing.Credentials) {
+		return nil, ErrAntigravityAccountNotManageable
+	}
+	if req.Credentials != nil {
+		return nil, ErrAntigravityCredentialsManagedByOAuth
+	}
+	if req.GroupIDs != nil {
+		if err := validateAntigravityGroupIDs(ctx, s.groupRepo, *req.GroupIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	updated, err := s.accountRepo.UpdateLocked(ctx, id, func(locked *Account) error {
+		if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+			return ErrAntigravityAccountNotManageable
+		}
+		if req.Name != nil {
+			locked.Name = *req.Name
+		}
+		if req.Notes != nil {
+			locked.Notes = normalizeAccountNotes(req.Notes)
+		}
+		if req.Extra != nil {
+			nextExtra := maps.Clone(*req.Extra)
+			locked.Extra = preserveAntigravityOAuthOwnedExtra(nextExtra, locked.Extra)
+		}
+		if req.ProxyID != nil {
+			locked.ProxyID = req.ProxyID
+			locked.Proxy = nil
+		}
+		if req.Concurrency != nil {
+			locked.Concurrency = *req.Concurrency
+		}
+		if req.Priority != nil {
+			locked.Priority = *req.Priority
+		}
+		if req.Status != nil {
+			locked.Status = *req.Status
+		}
+		if req.ExpiresAt != nil {
+			locked.ExpiresAt = req.ExpiresAt
+		}
+		if req.AutoPauseOnExpired != nil {
+			locked.AutoPauseOnExpired = *req.AutoPauseOnExpired
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("update account: %w", err)
+	}
+
+	if req.GroupIDs != nil {
+		if err := s.accountRepo.BindGroups(ctx, id, *req.GroupIDs); err != nil {
+			return nil, fmt.Errorf("bind groups: %w", err)
+		}
+		updated.GroupIDs = *req.GroupIDs
+	}
+
+	return updated, nil
 }
 
 // Delete 删除账号
@@ -377,6 +450,22 @@ func (s *AccountService) UpdateStatus(ctx context.Context, id int64, status stri
 	account, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return fmt.Errorf("get account: %w", err)
+	}
+	if account.Platform == PlatformAntigravity {
+		if !domain.AntigravityPlatformEnabled() {
+			return ErrPlatformRetired
+		}
+		if _, err := s.accountRepo.UpdateLocked(ctx, id, func(locked *Account) error {
+			if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+				return ErrAntigravityAccountNotManageable
+			}
+			locked.Status = status
+			locked.ErrorMessage = errorMessage
+			return nil
+		}); err != nil {
+			return fmt.Errorf("update account: %w", err)
+		}
+		return nil
 	}
 
 	account.Status = status

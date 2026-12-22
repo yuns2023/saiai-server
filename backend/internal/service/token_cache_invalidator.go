@@ -34,6 +34,8 @@ func (c *CompositeTokenCacheInvalidator) InvalidateToken(ctx context.Context, ac
 		keysToDelete = append(keysToDelete, OpenAITokenCacheKey(account))
 	case PlatformAnthropic:
 		keysToDelete = append(keysToDelete, ClaudeTokenCacheKey(account))
+	case PlatformAntigravity:
+		keysToDelete = append(keysToDelete, AntigravityTokenCacheKey(account))
 	default:
 		return nil
 	}

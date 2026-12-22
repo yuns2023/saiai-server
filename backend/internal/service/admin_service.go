@@ -12,6 +12,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -1142,6 +1143,12 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		if err != nil {
 			return nil, fmt.Errorf("failed to get accounts from source groups: %w", err)
 		}
+		if platform == PlatformAntigravity && len(accountIDsToCopy) > 0 {
+			accountIDsToCopy, err = s.filterManageableAntigravityAccountIDs(ctx, accountIDsToCopy)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	claudeEntrypointPolicy, err := ValidateClaudeEntrypointPolicy(input.ClaudeEntrypointPolicy)
@@ -1705,6 +1712,12 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		if err != nil {
 			return nil, fmt.Errorf("failed to get accounts from source groups: %w", err)
 		}
+		if group.Platform == PlatformAntigravity && len(accountIDsToCopy) > 0 {
+			accountIDsToCopy, err = s.filterManageableAntigravityAccountIDs(ctx, accountIDsToCopy)
+			if err != nil {
+				return nil, err
+			}
+		}
 
 		// 先清空当前分组的所有账号绑定
 		if _, err := s.groupRepo.DeleteAccountGroupsByGroupID(ctx, id); err != nil {
@@ -2164,8 +2177,16 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err != nil {
 		return nil, err
 	}
-	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
-		return nil, platformErr
+	if err := validateAccountManageablePlatform(account); err != nil {
+		return nil, err
+	}
+	if account.Platform == PlatformAntigravity {
+		if input.Credentials != nil {
+			return nil, ErrAntigravityCredentialsManagedByOAuth
+		}
+		if input.Type != "" && input.Type != AccountTypeOAuth {
+			return nil, ErrAntigravityTypeImmutable
+		}
 	}
 	if err := NormalizeAccountBlockedModelPatternsExtra(input.Extra); err != nil {
 		return nil, err
@@ -2186,20 +2207,26 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 
 	// 先验证分组是否存在（在任何写操作之前）
 	if input.GroupIDs != nil {
-		if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
-			return nil, err
-		}
+		if account.Platform == PlatformAntigravity {
+			if err := validateAntigravityGroupIDs(ctx, s.groupRepo, *input.GroupIDs); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
+				return nil, err
+			}
 
-		targetType := account.Type
-		if input.Type != "" {
-			targetType = input.Type
-		}
-		targetExtra := account.Extra
-		if input.Extra != nil {
-			targetExtra = input.Extra
-		}
-		if err := s.checkClaudeOAuthModeConsistency(ctx, account.ID, account.Platform, targetType, targetExtra, *input.GroupIDs); err != nil {
-			return nil, err
+			targetType := account.Type
+			if input.Type != "" {
+				targetType = input.Type
+			}
+			targetExtra := account.Extra
+			if input.Extra != nil {
+				targetExtra = input.Extra
+			}
+			if err := s.checkClaudeOAuthModeConsistency(ctx, account.ID, account.Platform, targetType, targetExtra, *input.GroupIDs); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -2330,8 +2357,17 @@ func (s *adminServiceImpl) invalidateAuthCacheForDenyChange(ctx context.Context,
 // row, modifying account in place. It runs inside the row lock: no network or
 // other-table I/O here (quota reset times still read the wall clock).
 func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoolAPIKeys []CarpoolAPIKeyRef, now time.Time) error {
-	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
-		return platformErr
+	if err := validateAccountManageablePlatform(account); err != nil {
+		return err
+	}
+	isAntigravity := account.Platform == PlatformAntigravity
+	if isAntigravity {
+		if input.Credentials != nil {
+			return ErrAntigravityCredentialsManagedByOAuth
+		}
+		if input.Type != "" && input.Type != AccountTypeOAuth {
+			return ErrAntigravityTypeImmutable
+		}
 	}
 	previousCarpool := *account
 	previousCarpool.Extra = cloneExtraMap(account.Extra)
@@ -2353,7 +2389,7 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 	if input.Notes != nil {
 		account.Notes = normalizeAccountNotes(input.Notes)
 	}
-	if len(input.Credentials) > 0 {
+	if !isAntigravity && len(input.Credentials) > 0 {
 		credentials := input.Credentials
 		if input.EditorSave && !input.Reauthorize && (storedType == AccountTypeOAuth || storedType == AccountTypeSetupToken) {
 			// The page never edits tokens; a rotated refresh_token must not be
@@ -2395,6 +2431,9 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 			applyQuotaResetAtForEdit(account.Extra, currentExtra)
 		} else {
 			ComputeQuotaResetAt(account.Extra)
+		}
+		if isAntigravity {
+			account.Extra = preserveAntigravityOAuthOwnedExtra(account.Extra, currentExtra)
 		}
 	}
 	applyClaudeOAuthSingleDeviceDefaults(account.Platform, account.Type, account.Extra)
@@ -2492,13 +2531,20 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		return nil, err
 	}
 	accountByID := make(map[int64]*Account, len(accountsForPinnedDefaults))
+	hasAntigravity := false
 	for _, account := range accountsForPinnedDefaults {
 		if account != nil {
-			if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
-				return nil, platformErr
+			if err := validateAccountManageablePlatform(account); err != nil {
+				return nil, err
+			}
+			if account.Platform == PlatformAntigravity {
+				hasAntigravity = true
 			}
 			accountByID[account.ID] = account
 		}
+	}
+	if hasAntigravity && input.Credentials != nil {
+		return nil, ErrAntigravityCredentialsManagedByOAuth
 	}
 	// Checked before any write: a mixed batch changes nothing.
 	if input.Extra != nil {
@@ -2548,7 +2594,11 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		}
 	}
 	if input.GroupIDs != nil {
-		if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
+		if hasAntigravity {
+			if err := validateAntigravityGroupIDs(ctx, s.groupRepo, *input.GroupIDs); err != nil {
+				return nil, err
+			}
+		} else if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
 			return nil, err
 		}
 	}
@@ -2557,6 +2607,12 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		for _, account := range accountsForPinnedDefaults {
 			if account == nil {
 				continue
+			}
+			if account.Platform == PlatformAntigravity {
+				continue
+			}
+			if hasAntigravity {
+				return nil, ErrAntigravityGroupInvalid
 			}
 			targetExtra := account.Extra
 			if input.Extra != nil {
@@ -2585,9 +2641,13 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, CarpoolMaintenanceGenerationKey)
 	delete(input.Extra, CarpoolInitialMaintenanceKey)
 	// Prepare bulk updates for columns and JSONB fields.
+	bulkExtra := input.Extra
+	if hasAntigravity && bulkExtra != nil {
+		bulkExtra = stripAntigravityOAuthOwnedExtra(bulkExtra)
+	}
 	repoUpdates := AccountBulkUpdate{
 		Credentials:   input.Credentials,
-		Extra:         input.Extra,
+		Extra:         bulkExtra,
 		ExtraDefaults: singleDeviceDefaults,
 	}
 	if input.Name != "" {
@@ -2633,16 +2693,23 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			if previous == nil {
 				continue
 			}
+			extraForAccount := input.Extra
+			if previous.Platform == PlatformAntigravity {
+				extraForAccount = stripAntigravityOAuthOwnedExtra(input.Extra)
+			}
 			updated := *previous
 			updated.Extra = maps.Clone(previous.Extra)
 			if updated.Extra == nil {
 				updated.Extra = map[string]any{}
 			}
-			maps.Copy(updated.Extra, input.Extra)
+			maps.Copy(updated.Extra, extraForAccount)
 			NormalizeCarpoolMaintenance(&updated, previous, time.Now())
 			next := updated.GetCarpoolNextMaintenance()
 			if next != previous.GetCarpoolNextMaintenance() || updated.CarpoolAdmissionPolicy().Generation != previous.CarpoolAdmissionPolicy().Generation {
-				changes := maps.Clone(input.Extra)
+				changes := maps.Clone(extraForAccount)
+				if changes == nil {
+					changes = map[string]any{}
+				}
 				changes[CarpoolNextMaintenanceKey] = next
 				changes[CarpoolInitialMaintenanceKey] = updated.getExtraString(CarpoolInitialMaintenanceKey)
 				changes[CarpoolMaintenanceGenerationKey] = updated.getExtraString(CarpoolMaintenanceGenerationKey)
@@ -2757,8 +2824,8 @@ func (s *adminServiceImpl) SetAccountSchedulable(ctx context.Context, id int64, 
 	if err != nil {
 		return nil, err
 	}
-	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
-		return nil, platformErr
+	if err := validateAccountManageablePlatform(account); err != nil {
+		return nil, err
 	}
 	if err := s.accountRepo.SetSchedulable(ctx, id, schedulable); err != nil {
 		return nil, err
@@ -2768,6 +2835,42 @@ func (s *adminServiceImpl) SetAccountSchedulable(ctx context.Context, id int64, 
 		return nil, err
 	}
 	return updated, nil
+}
+
+func validateAccountManageablePlatform(account *Account) error {
+	if account == nil {
+		return ErrAccountNotFound
+	}
+	if account.Platform == PlatformAntigravity {
+		if !domain.AntigravityPlatformEnabled() {
+			return ErrPlatformRetired
+		}
+		if !IsAntigravityAccountManageable(account.Platform, account.Type, account.Credentials) {
+			return ErrAntigravityAccountNotManageable
+		}
+		return nil
+	}
+	return ValidateSupportedPlatform(account.Platform)
+}
+
+func (s *adminServiceImpl) filterManageableAntigravityAccountIDs(ctx context.Context, ids []int64) ([]int64, error) {
+	accounts, err := s.accountRepo.GetByIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("failed to filter antigravity accounts: %w", err)
+	}
+	eligible := make(map[int64]struct{}, len(accounts))
+	for _, acc := range accounts {
+		if acc != nil && acc.Platform == PlatformAntigravity && acc.Type == AccountTypeOAuth && HasAntigravityAccountMarker(acc.Credentials) {
+			eligible[acc.ID] = struct{}{}
+		}
+	}
+	filtered := make([]int64, 0, len(eligible))
+	for _, id := range ids {
+		if _, ok := eligible[id]; ok {
+			filtered = append(filtered, id)
+		}
+	}
+	return filtered, nil
 }
 
 // Proxy management implementations
