@@ -139,28 +139,19 @@ func (s *PricingService) ResolvePricing(model string) pricingResolution {
 	return pricingResolution{Dynamic: dynamic, Override: s.modelOverrides[model], BilledModel: model, Alias: s.modelAliases[model], LookupModel: s.resolveAliasLocked(model), ResolvedModel: resolved, Source: s.priceSource, Version: hex.EncodeToString(sum[:])}
 }
 
-// ResolveExactPricing resolves pricing using ONLY exact keys in pricingData
-// (or the exact target of an explicit modelAliases entry) plus any exact
-// modelOverrides entry. It never calls fuzzy, prefix, variant, or family
-// matching.
+// ResolveExactPricing resolves pricing by first following explicit
+// modelAliases (multi-hop supported via resolveAliasLocked) and then looking up
+// the exact target key in pricingData. It never falls back to the unaliased
+// key when an alias target is missing, and never calls fuzzy, prefix, variant,
+// or family matching. Explicit modelOverrides are keyed by the requested model.
 func (s *PricingService) ResolveExactPricing(model string) pricingResolution {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	model = strings.ToLower(strings.TrimSpace(model))
-	lookup := model
-	if alias := s.modelAliases[model]; alias != "" {
-		lookup = s.resolveAliasLocked(model)
-	}
+	lookup := s.resolveAliasLocked(model)
 	var dynamic *LiteLLMModelPricing
-	if model != "" {
-		if p, ok := s.pricingData[model]; ok {
-			dynamic = p
-			lookup = model
-		} else if lookup != "" && lookup != model {
-			if p, ok := s.pricingData[lookup]; ok {
-				dynamic = p
-			}
-		}
+	if lookup != "" {
+		dynamic = s.pricingData[lookup]
 	}
 	resolved := lookup
 	if dynamic != nil && dynamic.ResolvedModel != "" {

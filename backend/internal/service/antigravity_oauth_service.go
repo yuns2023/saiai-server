@@ -1235,9 +1235,13 @@ func (s *AntigravityOAuthService) resolveStrictAccountProxyURL(ctx context.Conte
 	return proxyURL, nil
 }
 
+// errAntigravityNoOp aborts UpdateLocked without persisting a redundant DB
+// write / outbox event when the locked row already satisfies the desired cooldown.
+var errAntigravityNoOp = errors.New("antigravity noop update")
+
 // MarkRateLimitedIfVersion extends RateLimitResetAt under a DB row lock ONLY
 // when the account remains manageable, active, and at expectedVersion. It never
-// shortens an existing cooldown.
+// shortens an existing cooldown and avoids writing when no extension is needed.
 func (s *AntigravityOAuthService) MarkRateLimitedIfVersion(ctx context.Context, accountID, expectedVersion int64, resetAt time.Time) error {
 	now := s.now()
 	target := resetAt.UTC()
@@ -1252,13 +1256,13 @@ func (s *AntigravityOAuthService) MarkRateLimitedIfVersion(ctx context.Context, 
 			return ErrAntigravityVersionConflict
 		}
 		if locked.RateLimitResetAt != nil && !locked.RateLimitResetAt.Before(target) {
-			return nil
+			return errAntigravityNoOp
 		}
 		locked.RateLimitedAt = &now
 		locked.RateLimitResetAt = &target
 		return nil
 	})
-	if errors.Is(err, ErrAntigravityVersionConflict) {
+	if errors.Is(err, ErrAntigravityVersionConflict) || errors.Is(err, errAntigravityNoOp) {
 		return nil
 	}
 	return err
@@ -1267,8 +1271,9 @@ func (s *AntigravityOAuthService) MarkRateLimitedIfVersion(ctx context.Context, 
 // MarkTOSViolationIfVersion sets a temp_unsched cooldown with the dedicated
 // antigravity_gateway_tos: prefix under a DB row lock ONLY when the account
 // remains manageable, active, and at expectedVersion. It never overwrites an
-// unexpired admin or G2 antigravity_token_refresh_failed: reason, and only
-// extends (never shortens) an existing cooldown of the same class.
+// unexpired admin or G2 antigravity_token_refresh_failed: reason, only extends
+// (never shortens) an existing cooldown of the same class, and avoids writing
+// when no extension is needed.
 func (s *AntigravityOAuthService) MarkTOSViolationIfVersion(ctx context.Context, accountID, expectedVersion int64, until time.Time, reason string) error {
 	if !strings.HasPrefix(reason, AntigravityTOSViolationReasonPrefix) {
 		reason = AntigravityTOSViolationReasonPrefix + reason
@@ -1291,13 +1296,13 @@ func (s *AntigravityOAuthService) MarkTOSViolationIfVersion(ctx context.Context,
 			return ErrAntigravityVersionConflict
 		}
 		if locked.TempUnschedulableUntil != nil && !locked.TempUnschedulableUntil.Before(target) {
-			return nil
+			return errAntigravityNoOp
 		}
 		locked.TempUnschedulableUntil = &target
 		locked.TempUnschedulableReason = reason
 		return nil
 	})
-	if errors.Is(err, ErrAntigravityVersionConflict) {
+	if errors.Is(err, ErrAntigravityVersionConflict) || errors.Is(err, errAntigravityNoOp) {
 		return nil
 	}
 	return err

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -16,6 +17,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +28,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
 
 // Exact public inbound paths served by the Antigravity gateway.
@@ -194,8 +195,11 @@ type AntigravityGatewayService struct {
 	cfg                   *config.Config
 	userGroupRateResolver *userGroupRateResolver
 
-	cloudCodeBaseURL string
-	nowFunc          func() time.Time
+	cloudCodeBaseURL  string
+	nowFunc           func() time.Time
+	streamIdleTimeout time.Duration
+	drainMaxDuration  time.Duration
+	drainIdleTimeout  time.Duration
 }
 
 // NewAntigravityGatewayService constructs AntigravityGatewayService.
@@ -283,20 +287,45 @@ func (s *AntigravityGatewayService) refreshWindow() time.Duration {
 	return AntigravityMaxRefreshWindow
 }
 
+func (s *AntigravityGatewayService) streamIdleDur() time.Duration {
+	if s != nil && s.streamIdleTimeout > 0 {
+		return s.streamIdleTimeout
+	}
+	return AntigravityStreamIdleTimeout
+}
+
+func (s *AntigravityGatewayService) drainMaxDur() time.Duration {
+	if s != nil && s.drainMaxDuration > 0 {
+		return s.drainMaxDuration
+	}
+	return AntigravityDrainMaxDuration
+}
+
+func (s *AntigravityGatewayService) drainIdleDur() time.Duration {
+	if s != nil && s.drainIdleTimeout > 0 {
+		return s.drainIdleTimeout
+	}
+	return AntigravityDrainIdleTimeout
+}
+
 // antigravityForbidRedirects blocks all 3xx redirects so bearer tokens are never
 // leaked to another host or unexpected endpoint (I08).
 func antigravityForbidRedirects(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
-func (s *AntigravityGatewayService) newUpstreamHTTPClient(proxyURL string, responseHeaderTimeout time.Duration) (*http.Client, error) {
-	if responseHeaderTimeout <= 0 {
-		responseHeaderTimeout = AntigravityResponseHeaderTimeout
+// newUpstreamHTTPClient borrows a shared Transport from httpclient.GetClient
+// using a FIXED ResponseHeaderTimeout so the unbounded process-wide pool cache
+// never fragments on per-request remaining deadlines (B1). Per-request deadlines
+// are enforced strictly via request context.
+func (s *AntigravityGatewayService) newUpstreamHTTPClient(proxyURL string, fixedResponseHeaderTimeout time.Duration) (*http.Client, error) {
+	if fixedResponseHeaderTimeout <= 0 {
+		fixedResponseHeaderTimeout = AntigravityResponseHeaderTimeout
 	}
 	base, err := httpclient.GetClient(httpclient.Options{
 		ProxyURL:              strings.TrimSpace(proxyURL),
 		Timeout:               0,
-		ResponseHeaderTimeout: responseHeaderTimeout,
+		ResponseHeaderTimeout: fixedResponseHeaderTimeout,
 	})
 	if err != nil {
 		return nil, err
@@ -445,22 +474,14 @@ func (s *AntigravityGatewayService) sortCandidatesByLoad(ctx context.Context, ca
 			}
 		}
 	}
-	// Shuffle first so ties at equal load rate are randomized (S02).
+	// Shuffle first so ties at equal load rate are randomized (S02), then stable sort (N3).
 	for i := len(candidates) - 1; i > 0; i-- {
 		j := cryptoRandIntn(i + 1)
 		candidates[i], candidates[j] = candidates[j], candidates[i]
 	}
-	// Stable insertion sort by load rate ascending.
-	for i := 1; i < len(candidates); i++ {
-		cur := candidates[i]
-		curLoad := loadByID[cur.ID]
-		j := i - 1
-		for j >= 0 && loadByID[candidates[j].ID] > curLoad {
-			candidates[j+1] = candidates[j]
-			j--
-		}
-		candidates[j+1] = cur
-	}
+	slices.SortStableFunc(candidates, func(a, b Account) int {
+		return cmp.Compare(loadByID[a.ID], loadByID[b.ID])
+	})
 }
 
 func (s *AntigravityGatewayService) verifyAuthoritativeAccount(ctx context.Context, accountID, groupID int64) (*Account, string, error) {
@@ -504,7 +525,42 @@ const (
 	preRefreshSkipCandidate
 )
 
-func (s *AntigravityGatewayService) maybePreRefresh(ctx context.Context, fresh *Account, deadline time.Time) (*Account, preRefreshOutcome) {
+// revalidateRefreshedAccount verifies group membership, schedulability, deny
+// list, and strict proxy eligibility on a refreshed/re-read Account (S2).
+func (s *AntigravityGatewayService) revalidateRefreshedAccount(ctx context.Context, acc *Account, groupID int64) (string, bool) {
+	if acc == nil || acc.Type != AccountTypeOAuth || !IsAntigravityAccountUsable(acc.Platform, acc.Credentials) {
+		return "", false
+	}
+	if !acc.IsAntigravitySchedulable() {
+		return "", false
+	}
+	if !accountBelongsToAdminGroup(acc, groupID) {
+		return "", false
+	}
+	if !accountAllowsUser(ctx, acc) {
+		return "", false
+	}
+	proxyURL, err := s.resolveStrictAccountProxyURL(ctx, acc)
+	if err != nil {
+		return "", false
+	}
+	return proxyURL, true
+}
+
+func isPermanentRefreshError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrAntigravityAccountNotManageable) || errors.Is(err, ErrAccountNotFound) {
+		return true
+	}
+	if oauthErr, ok := antigravity.AsOAuthError(err); ok {
+		return oauthErr.Kind == antigravity.ErrKindAccountAuthRevoked
+	}
+	return false
+}
+
+func (s *AntigravityGatewayService) maybePreRefresh(ctx context.Context, fresh *Account, proxyURL string, groupID int64, deadline time.Time) (*Account, string, preRefreshOutcome) {
 	accessToken := strings.TrimSpace(fresh.GetCredential("access_token"))
 	needRefresh := accessToken == ""
 	if !needRefresh && s.oauthService != nil {
@@ -512,36 +568,43 @@ func (s *AntigravityGatewayService) maybePreRefresh(ctx context.Context, fresh *
 		needRefresh = refresher.NeedsRefresh(fresh, s.refreshWindow())
 	}
 	if !needRefresh {
-		return fresh, preRefreshOK
+		return fresh, proxyURL, preRefreshOK
 	}
 	if s.oauthService == nil {
 		if accessToken == "" || isTokenExpired(fresh, s.now()) {
-			return nil, preRefreshSkipCandidate
+			return nil, "", preRefreshSkipCandidate
 		}
-		return fresh, preRefreshOK
+		return fresh, proxyURL, preRefreshOK
 	}
 
 	version := fresh.GetCredentialAsInt64("_token_version")
 	res, err := s.oauthService.RefreshForGateway(ctx, fresh.ID, version, accessToken == "")
 	if err != nil {
-		// If we still have a non-expired access token, keep going; otherwise skip.
-		if accessToken != "" && !isTokenExpired(fresh, s.now()) {
-			return fresh, preRefreshOK
+		// S2: never fall back to an old token on revocation or non-manageable errors.
+		if isPermanentRefreshError(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, "", preRefreshSkipCandidate
 		}
-		return nil, preRefreshSkipCandidate
+		if accessToken != "" && !isTokenExpired(fresh, s.now()) {
+			return fresh, proxyURL, preRefreshOK
+		}
+		return nil, "", preRefreshSkipCandidate
 	}
 	if res == nil {
-		return fresh, preRefreshOK
+		return fresh, proxyURL, preRefreshOK
 	}
 	switch res.Outcome {
 	case AntigravityRefreshOutcomeRefreshed, AntigravityRefreshOutcomeAlreadyRefreshed:
-		if res.Account != nil && res.Account.IsAntigravitySchedulable() {
-			return res.Account, preRefreshOK
+		if res.Account != nil {
+			if newProxy, ok := s.revalidateRefreshedAccount(ctx, res.Account, groupID); ok {
+				return res.Account, newProxy, preRefreshOK
+			}
+			// Refreshed account became unusable/moved/denied/proxy-broken: skip candidate.
+			return nil, "", preRefreshSkipCandidate
 		}
 		if accessToken != "" && !isTokenExpired(fresh, s.now()) {
-			return fresh, preRefreshOK
+			return fresh, proxyURL, preRefreshOK
 		}
-		return nil, preRefreshSkipCandidate
+		return nil, "", preRefreshSkipCandidate
 	case AntigravityRefreshOutcomeLockHeld:
 		wait := AntigravityLockHeldRetryDelay
 		if rem := time.Until(deadline); rem < wait {
@@ -552,22 +615,27 @@ func (s *AntigravityGatewayService) maybePreRefresh(ctx context.Context, fresh *
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return nil, preRefreshSkipCandidate
+				return nil, "", preRefreshSkipCandidate
 			case <-timer.C:
 			}
 		}
 		reread, rErr := s.accountRepo.GetByID(ctx, fresh.ID)
-		if rErr == nil && reread != nil && reread.IsAntigravitySchedulable() {
-			if strings.TrimSpace(reread.GetCredential("access_token")) != "" && !isTokenExpired(reread, s.now()) {
-				return reread, preRefreshOK
+		if rErr == nil && reread != nil {
+			if newProxy, ok := s.revalidateRefreshedAccount(ctx, reread, groupID); ok &&
+				strings.TrimSpace(reread.GetCredential("access_token")) != "" && !isTokenExpired(reread, s.now()) {
+				return reread, newProxy, preRefreshOK
+			}
+			// If reread explicitly showed account became invalid, skip instead of falling back.
+			if _, ok := s.revalidateRefreshedAccount(ctx, reread, groupID); !ok {
+				return nil, "", preRefreshSkipCandidate
 			}
 		}
 		if accessToken != "" && !isTokenExpired(fresh, s.now()) {
-			return fresh, preRefreshOK
+			return fresh, proxyURL, preRefreshOK
 		}
-		return nil, preRefreshSkipCandidate
+		return nil, "", preRefreshSkipCandidate
 	default:
-		return fresh, preRefreshOK
+		return fresh, proxyURL, preRefreshOK
 	}
 }
 
@@ -609,6 +677,10 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 	if deadline.IsZero() {
 		deadline = s.now().Add(AntigravityMaxUpstreamLifetime)
 	}
+	// B3: enforce unified budgetCtx across selection, Redis, DB, proxy, refresh, and upstream.
+	budgetCtx, cancelBudget := context.WithDeadline(ctx, deadline)
+	defer cancelBudget()
+
 	startTime := req.StartTime
 	if startTime.IsZero() {
 		startTime = s.now()
@@ -619,9 +691,10 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 	ownerToken := randomOwnerToken()
 	stickyAccountID := int64(0)
 	stickyClaimedOwner := ""
+	stickyIsConfirmed := false
 	stickyActive := false
 
-	candidates, err := s.listEligibleCandidates(ctx, req.GroupID, excluded)
+	candidates, err := s.listEligibleCandidates(budgetCtx, req.GroupID, excluded)
 	if err != nil {
 		return newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "Failed to list available accounts")
 	}
@@ -631,7 +704,7 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 
 	if req.SessionKey != "" && s.stickyStore != nil {
 		firstCandidateID := candidates[0].ID
-		claim, cErr := s.stickyStore.ClaimPendingNX(ctx, req.GroupID, req.APIKey.ID, req.SessionKey, firstCandidateID, ownerToken, AntigravityStickyPendingTTL)
+		claim, cErr := s.stickyStore.ClaimPendingNX(budgetCtx, req.GroupID, req.APIKey.ID, req.SessionKey, firstCandidateID, ownerToken, AntigravityStickyPendingTTL)
 		if cErr != nil {
 			slog.Warn("antigravity_gateway.sticky_claim_failed", "request_id", req.RequestID, "error", cErr)
 		} else if claim.AccountID > 0 {
@@ -645,15 +718,17 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 				if containsAccountID(candidates, claim.AccountID) {
 					stickyAccountID = claim.AccountID
 					stickyClaimedOwner = claim.OwnerToken
+					stickyIsConfirmed = true
 				} else {
 					// B10: atomically replace stale confirmed binding with new pending.
-					rep, rErr := s.stickyStore.ReplaceStaleConfirmedIfAccount(ctx, req.GroupID, req.APIKey.ID, req.SessionKey, claim.AccountID, firstCandidateID, ownerToken, AntigravityStickyPendingTTL)
+					rep, rErr := s.stickyStore.ReplaceStaleConfirmedIfAccount(budgetCtx, req.GroupID, req.APIKey.ID, req.SessionKey, claim.AccountID, firstCandidateID, ownerToken, AntigravityStickyPendingTTL)
 					if rErr == nil && rep.Status == AntigravityStickyClaimClaimed {
 						stickyAccountID = rep.AccountID
 						stickyClaimedOwner = ownerToken
 					} else if rErr == nil && rep.AccountID > 0 {
 						stickyAccountID = rep.AccountID
 						stickyClaimedOwner = rep.OwnerToken
+						stickyIsConfirmed = rep.Status == AntigravityStickyClaimConfirmed
 					}
 				}
 			default:
@@ -700,16 +775,20 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 
 		// Execute each attempt in its own function so defer closes resp.Body
 		// BEFORE releasing the account slot, with zero defer pile-up across retries.
-		outcome := s.attemptStream(ctx, req, cand, deadline, startTime, &totalAttempts, func(accountID int64) {
+		outcome := s.attemptStream(budgetCtx, req, cand, deadline, startTime, &totalAttempts, func(accountID int64) {
 			committed = true
-			if stickyActive && s.stickyStore != nil {
+			if req.SessionKey != "" && s.stickyStore != nil {
 				confCtx, confCancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer confCancel()
-				if accountID == stickyAccountID && stickyClaimedOwner == ownerToken {
+				if stickyActive && accountID == stickyAccountID && stickyClaimedOwner == ownerToken {
 					_, _ = s.stickyStore.ConfirmIfOwner(confCtx, req.GroupID, req.APIKey.ID, req.SessionKey, accountID, ownerToken, AntigravityStickyConfirmedTTL)
-				} else if stickyClaimedOwner == ownerToken && stickyAccountID > 0 {
-					// Failover committed on a different account: release our own stale pending lease.
+				} else if stickyActive && stickyClaimedOwner == ownerToken && stickyAccountID > 0 {
+					// S1: Failover committed on B — clear our own stale pending A and attempt to bind/confirm B.
 					_, _ = s.stickyStore.ClearIfOwner(confCtx, req.GroupID, req.APIKey.ID, req.SessionKey, stickyAccountID, ownerToken)
+					newTok := randomOwnerToken()
+					if cRes, cErr := s.stickyStore.ClaimPendingNX(confCtx, req.GroupID, req.APIKey.ID, req.SessionKey, accountID, newTok, AntigravityStickyPendingTTL); cErr == nil && cRes.Status == AntigravityStickyClaimClaimed {
+						_, _ = s.stickyStore.ConfirmIfOwner(confCtx, req.GroupID, req.APIKey.ID, req.SessionKey, accountID, newTok, AntigravityStickyConfirmedTTL)
+					}
 				}
 			}
 		}, releaseUserSlot)
@@ -719,6 +798,19 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 		}
 		if outcome.stopRetry {
 			return outcome.err
+		}
+		// S1: if a confirmed sticky account failed authoritative DB validation
+		// (not transient slot capacity), migrate sticky atomically before trying next candidate.
+		if outcome.staleAccount && stickyActive && stickyIsConfirmed && cand.ID == stickyAccountID && req.SessionKey != "" && s.stickyStore != nil {
+			if nextIdx := idx + 1; nextIdx < len(candidates) {
+				nextID := candidates[nextIdx].ID
+				rep, rErr := s.stickyStore.ReplaceStaleConfirmedIfAccount(budgetCtx, req.GroupID, req.APIKey.ID, req.SessionKey, cand.ID, nextID, ownerToken, AntigravityStickyPendingTTL)
+				if rErr == nil && rep.Status == AntigravityStickyClaimClaimed {
+					stickyAccountID = rep.AccountID
+					stickyClaimedOwner = ownerToken
+					stickyIsConfirmed = false
+				}
+			}
 		}
 		if outcome.err != nil {
 			lastErr = outcome.err
@@ -732,9 +824,10 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 }
 
 type streamAttemptOutcome struct {
-	committed bool
-	stopRetry bool
-	err       error
+	committed    bool
+	stopRetry    bool
+	staleAccount bool
+	err          error
 }
 
 func (s *AntigravityGatewayService) attemptStream(
@@ -772,13 +865,13 @@ func (s *AntigravityGatewayService) attemptStream(
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return streamAttemptOutcome{stopRetry: true, err: newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")}
 		}
-		return streamAttemptOutcome{}
+		return streamAttemptOutcome{staleAccount: true}
 	}
 
-	// Step 3: On-demand pre-refresh.
-	fresh, pr := s.maybePreRefresh(reqCtx, fresh, deadline)
+	// Step 3: On-demand pre-refresh (S2: re-validates refreshed account and proxy URL).
+	fresh, proxyURL, pr := s.maybePreRefresh(reqCtx, fresh, proxyURL, req.GroupID, deadline)
 	if pr == preRefreshSkipCandidate || fresh == nil {
-		return streamAttemptOutcome{}
+		return streamAttemptOutcome{staleAccount: true}
 	}
 
 	// Step 4: Send upstream request (at most 1 force-refresh retry on 401 within this slot).
@@ -790,28 +883,27 @@ func (s *AntigravityGatewayService) attemptStream(
 		if err := s.checkGatewayStillEnabled(); err != nil {
 			return streamAttemptOutcome{stopRetry: true, err: err}
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if err := reqCtx.Err(); err != nil {
+			return streamAttemptOutcome{stopRetry: true, err: newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")}
+		}
+		if !s.now().Before(deadline) {
 			return streamAttemptOutcome{stopRetry: true, err: newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request deadline exceeded")}
 		}
 
-		headerTimeout := AntigravityResponseHeaderTimeout
-		if remaining < headerTimeout {
-			headerTimeout = remaining
-		}
-		httpClient, err := s.newUpstreamHTTPClient(proxyURL, headerTimeout)
+		// B1: fixed ResponseHeaderTimeout keeps shared Transport cache bounded.
+		httpClient, err := s.newUpstreamHTTPClient(proxyURL, AntigravityResponseHeaderTimeout)
 		if err != nil {
-			return streamAttemptOutcome{}
+			return streamAttemptOutcome{staleAccount: true}
 		}
 
 		usedVersion := fresh.GetCredentialAsInt64("_token_version")
 		accessToken := strings.TrimSpace(fresh.GetCredential("access_token"))
 		if accessToken == "" {
-			return streamAttemptOutcome{}
+			return streamAttemptOutcome{staleAccount: true}
 		}
 
-		// upstreamCtx survives client disconnect so bounded drain can complete (I17).
-		upstreamCtx, cancelUpstream := context.WithTimeout(context.WithoutCancel(reqCtx), remaining)
+		// upstreamCtx survives client disconnect after streaming starts so bounded drain can complete (I17).
+		upstreamCtx, cancelUpstream := context.WithDeadline(context.WithoutCancel(reqCtx), deadline)
 		httpReq, err := s.buildUpstreamRequest(
 			upstreamCtx,
 			AntigravityUpstreamStreamGenerateContent,
@@ -828,10 +920,16 @@ func (s *AntigravityGatewayService) attemptStream(
 			return streamAttemptOutcome{stopRetry: true, err: newAntigravityGatewayError(http.StatusInternalServerError, "api_error", "Failed to build upstream request")}
 		}
 
+		// B2: cancel header wait promptly if client disconnects before response starts.
+		stopHeaderCancel := context.AfterFunc(reqCtx, cancelUpstream)
 		*totalAttempts++
 		resp, err := httpClient.Do(httpReq)
+		stopHeaderCancel()
 		if err != nil {
 			cancelUpstream()
+			if reqCtx.Err() != nil {
+				return streamAttemptOutcome{stopRetry: true, err: newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")}
+			}
 			if isPreConnectTransportError(err) {
 				return streamAttemptOutcome{err: newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Upstream connection failed")}
 			}
@@ -861,10 +959,14 @@ func (s *AntigravityGatewayService) attemptStream(
 				forceRefreshed = true
 				refRes, refErr := s.oauthService.RefreshForGateway(reqCtx, fresh.ID, usedVersion, true)
 				if refErr == nil && refRes != nil && refRes.Account != nil &&
-					(refRes.Outcome == AntigravityRefreshOutcomeRefreshed || refRes.Outcome == AntigravityRefreshOutcomeAlreadyRefreshed) &&
-					refRes.Account.IsAntigravitySchedulable() {
-					fresh = refRes.Account
-					continue
+					(refRes.Outcome == AntigravityRefreshOutcomeRefreshed || refRes.Outcome == AntigravityRefreshOutcomeAlreadyRefreshed) {
+					// S2: re-validate group, schedulability, deny list, and fresh proxy URL after refresh.
+					if newProxy, ok := s.revalidateRefreshedAccount(reqCtx, refRes.Account, req.GroupID); ok {
+						fresh = refRes.Account
+						proxyURL = newProxy
+						continue
+					}
+					return streamAttemptOutcome{staleAccount: true, err: newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Upstream account unavailable")}
 				}
 			}
 			return streamAttemptOutcome{err: newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Upstream authentication failed")}
@@ -947,6 +1049,10 @@ func (s *AntigravityGatewayService) streamOKResponse(
 	hdr.Del("Content-Length")
 	hdr.Del("Transfer-Encoding")
 	hdr.Del("Connection")
+	// S3: apply write deadline before initial WriteHeader(200) + Flush().
+	if req.SetWriteDeadline != nil {
+		req.SetWriteDeadline(earlierTime(s.now().Add(AntigravityDownstreamWriteTimeout), deadline))
+	}
 	req.Writer.WriteHeader(http.StatusOK)
 	if req.Flush != nil {
 		req.Flush()
@@ -957,77 +1063,168 @@ func (s *AntigravityGatewayService) streamOKResponse(
 
 	parser := antigravity.NewSSEParser()
 	var firstTokenMs *int
-	clientGone := false
 	drainBytes := int64(0)
-	drainDeadline := time.Time{}
 	drainIncomplete := false
 
-	// Idle timer aborts upstream reads on stall (180s streaming / 10s draining).
-	idleTimeout := AntigravityStreamIdleTimeout
-	idleTimer := time.AfterFunc(idleTimeout, cancelUpstream)
-	defer idleTimer.Stop()
+	// B2: thread-safe drain timers so client disconnect interrupts even a blocked reader.Read.
+	var (
+		drainMu         sync.Mutex
+		inDrain         bool
+		drainDeadline   time.Time
+		drainTotalTimer *time.Timer
+		drainHitLimit   bool
+		streamIdleDur   = s.streamIdleDur()
+		drainMaxDur     = s.drainMaxDur()
+		drainIdleDur    = s.drainIdleDur()
+	)
+	idleTimer := time.AfterFunc(streamIdleDur, cancelUpstream)
+
+	enterDrain := func(at time.Time) {
+		drainMu.Lock()
+		if inDrain {
+			drainMu.Unlock()
+			return
+		}
+		inDrain = true
+		dl := earlierTime(at.Add(drainMaxDur), deadline)
+		drainDeadline = dl
+		rem := dl.Sub(at)
+		if rem <= 0 {
+			drainHitLimit = true
+			drainMu.Unlock()
+			cancelUpstream()
+			return
+		}
+		idleNext := drainIdleDur
+		if rem < idleNext {
+			idleNext = rem
+		}
+		idleTimer.Reset(idleNext)
+		drainTotalTimer = time.AfterFunc(rem, func() {
+			drainMu.Lock()
+			drainHitLimit = true
+			drainMu.Unlock()
+			cancelUpstream()
+		})
+		drainMu.Unlock()
+	}
+
+	stopAfter := context.AfterFunc(reqCtx, func() {
+		enterDrain(s.now())
+	})
+	defer func() {
+		stopAfter()
+		drainMu.Lock()
+		idleTimer.Stop()
+		if drainTotalTimer != nil {
+			drainTotalTimer.Stop()
+		}
+		drainMu.Unlock()
+	}()
+
+	isDraining := func() bool {
+		drainMu.Lock()
+		d := inDrain
+		drainMu.Unlock()
+		return d
+	}
 
 	buf := make([]byte, 32*1024)
 	for {
 		if !s.now().Before(deadline) {
-			if clientGone {
+			if isDraining() {
 				drainIncomplete = true
 			}
 			break
 		}
-		if clientGone && !drainDeadline.IsZero() && !s.now().Before(drainDeadline) {
+		drainMu.Lock()
+		drainingNow := inDrain
+		dlNow := drainDeadline
+		drainMu.Unlock()
+		if drainingNow && !dlNow.IsZero() && !s.now().Before(dlNow) {
 			drainIncomplete = true
 			break
 		}
+
 		n, readErr := reader.Read(buf)
 		if n > 0 {
-			if clientGone {
-				idleTimer.Reset(AntigravityDrainIdleTimeout)
-				drainBytes += int64(n)
+			now := s.now()
+			drainMu.Lock()
+			drainingNow = inDrain
+			if drainingNow {
+				idleNext := drainIdleDur
+				if rem := drainDeadline.Sub(now); rem < idleNext {
+					idleNext = rem
+				}
+				if idleNext <= 0 {
+					drainHitLimit = true
+					drainMu.Unlock()
+					cancelUpstream()
+					drainIncomplete = true
+					break
+				}
+				idleTimer.Reset(idleNext)
 			} else {
-				idleTimer.Reset(AntigravityStreamIdleTimeout)
+				idleTimer.Reset(streamIdleDur)
 			}
+			drainMu.Unlock()
 
 			chunk := buf[:n]
 			// V2-B03: feed SSE parser BEFORE writing downstream so write errors
 			// never lose final usage carried in this chunk.
 			if parser.Feed(chunk) && firstTokenMs == nil {
-				ms := int(s.now().Sub(startTime).Milliseconds())
+				ms := int(now.Sub(startTime).Milliseconds())
 				firstTokenMs = &ms
 			}
 
-			if !clientGone {
-				select {
-				case <-reqCtx.Done():
-					clientGone = true
-					drainDeadline = earlierTime(s.now().Add(AntigravityDrainMaxDuration), deadline)
-					idleTimer.Reset(AntigravityDrainIdleTimeout)
-					drainBytes += int64(n)
-				default:
+			if !drainingNow {
+				if reqCtx.Err() != nil {
+					enterDrain(s.now())
+					drainingNow = true
+				} else {
 					if req.SetWriteDeadline != nil {
 						req.SetWriteDeadline(earlierTime(s.now().Add(AntigravityDownstreamWriteTimeout), deadline))
 					}
 					if _, wErr := req.Writer.Write(chunk); wErr != nil {
-						clientGone = true
-						drainDeadline = earlierTime(s.now().Add(AntigravityDrainMaxDuration), deadline)
-						idleTimer.Reset(AntigravityDrainIdleTimeout)
+						enterDrain(s.now())
+						drainingNow = true
 					} else if req.Flush != nil {
 						req.Flush()
 					}
 				}
 			}
 
-			if clientGone && drainBytes >= AntigravityDrainMaxBytes {
-				drainIncomplete = true
-				break
+			if drainingNow {
+				drainBytes += int64(n)
+				if drainBytes >= AntigravityDrainMaxBytes {
+					drainIncomplete = true
+					break
+				}
 			}
 		}
 		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) && clientGone {
+			if !errors.Is(readErr, io.EOF) && isDraining() {
 				drainIncomplete = true
 			}
 			break
 		}
+	}
+
+	stopAfter()
+	drainMu.Lock()
+	idleTimer.Stop()
+	if drainTotalTimer != nil {
+		drainTotalTimer.Stop()
+	}
+	clientGone := inDrain
+	if drainHitLimit {
+		drainIncomplete = true
+	}
+	drainMu.Unlock()
+
+	// S3: clear write deadline on clean non-disconnect exit.
+	if !clientGone && req.SetWriteDeadline != nil {
+		req.SetWriteDeadline(time.Time{})
 	}
 
 	parser.Finish()
@@ -1263,9 +1460,12 @@ func (s *AntigravityGatewayService) HandleControlRPC(ctx context.Context, req *A
 	if !req.RequestDeadline.IsZero() && req.RequestDeadline.Before(deadline) {
 		deadline = req.RequestDeadline
 	}
+	// B3: enforce unified budgetCtx across control-plane selection, affinity, DB, proxy, refresh, and upstream.
+	budgetCtx, cancelBudget := context.WithDeadline(ctx, deadline)
+	defer cancelBudget()
 
 	excluded := make(map[int64]struct{})
-	candidates, err := s.listEligibleCandidates(ctx, req.GroupID, excluded)
+	candidates, err := s.listEligibleCandidates(budgetCtx, req.GroupID, excluded)
 	if err != nil {
 		return nil, newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "Failed to list available accounts")
 	}
@@ -1275,7 +1475,7 @@ func (s *AntigravityGatewayService) HandleControlRPC(ctx context.Context, req *A
 
 	// Control-plane affinity (S09): prefer the account recently used by this API key.
 	if s.stickyStore != nil {
-		if affID, ok, err := s.stickyStore.GetControlAffinity(ctx, req.GroupID, req.APIKey.ID); err == nil && ok {
+		if affID, ok, err := s.stickyStore.GetControlAffinity(budgetCtx, req.GroupID, req.APIKey.ID); err == nil && ok {
 			moveCandidateToFront(candidates, affID)
 		}
 	}
@@ -1301,7 +1501,7 @@ func (s *AntigravityGatewayService) HandleControlRPC(ctx context.Context, req *A
 		excluded[cand.ID] = struct{}{}
 		distinctTried++
 
-		resp, stop, attemptErr := s.attemptControl(ctx, req, cand, deadline, &totalAttempts)
+		resp, stop, attemptErr := s.attemptControl(budgetCtx, req, cand, deadline, &totalAttempts)
 		if resp != nil {
 			if s.stickyStore != nil {
 				affCtx, affCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -1348,7 +1548,7 @@ func (s *AntigravityGatewayService) attemptControl(
 		return nil, false, nil
 	}
 
-	fresh, pr := s.maybePreRefresh(reqCtx, fresh, deadline)
+	fresh, proxyURL, pr := s.maybePreRefresh(reqCtx, fresh, proxyURL, req.GroupID, deadline)
 	if pr == preRefreshSkipCandidate || fresh == nil {
 		return nil, false, nil
 	}
@@ -1361,11 +1561,14 @@ func (s *AntigravityGatewayService) attemptControl(
 		if err := s.checkGatewayStillEnabled(); err != nil {
 			return nil, true, err
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if err := reqCtx.Err(); err != nil {
+			return nil, true, newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")
+		}
+		if !s.now().Before(deadline) {
 			return nil, true, newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request deadline exceeded")
 		}
-		httpClient, err := s.newUpstreamHTTPClient(proxyURL, remaining)
+		// B1: fixed ResponseHeaderTimeout keeps shared Transport cache bounded.
+		httpClient, err := s.newUpstreamHTTPClient(proxyURL, AntigravityControlTimeout)
 		if err != nil {
 			return nil, false, nil
 		}
@@ -1376,7 +1579,7 @@ func (s *AntigravityGatewayService) attemptControl(
 			return nil, false, nil
 		}
 
-		attemptCtx, cancel := context.WithTimeout(reqCtx, remaining)
+		attemptCtx, cancel := context.WithDeadline(reqCtx, deadline)
 		httpReq, err := s.buildUpstreamRequest(
 			attemptCtx,
 			req.UpstreamPath,
@@ -1441,10 +1644,14 @@ func (s *AntigravityGatewayService) attemptControl(
 				forceRefreshed = true
 				refRes, refErr := s.oauthService.RefreshForGateway(reqCtx, fresh.ID, usedVersion, true)
 				if refErr == nil && refRes != nil && refRes.Account != nil &&
-					(refRes.Outcome == AntigravityRefreshOutcomeRefreshed || refRes.Outcome == AntigravityRefreshOutcomeAlreadyRefreshed) &&
-					refRes.Account.IsAntigravitySchedulable() {
-					fresh = refRes.Account
-					continue
+					(refRes.Outcome == AntigravityRefreshOutcomeRefreshed || refRes.Outcome == AntigravityRefreshOutcomeAlreadyRefreshed) {
+					// S2: re-validate group, schedulability, deny list, and fresh proxy URL after refresh.
+					if newProxy, ok := s.revalidateRefreshedAccount(reqCtx, refRes.Account, req.GroupID); ok {
+						fresh = refRes.Account
+						proxyURL = newProxy
+						continue
+					}
+					return nil, false, newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Upstream account unavailable")
 				}
 			}
 			return nil, false, newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Upstream authentication failed")
@@ -1736,9 +1943,4 @@ func earlierTime(a, b time.Time) time.Time {
 func ComputePayloadHash(rawBody []byte) string {
 	sum := sha256.Sum256(rawBody)
 	return hex.EncodeToString(sum[:])
-}
-
-func init() {
-	// Keep logger import used for consistent package conventions when tests assert logs.
-	_ = logger.L
 }

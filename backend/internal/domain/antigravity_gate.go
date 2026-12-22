@@ -43,10 +43,9 @@ type AntigravitySwitches struct {
 	// scheduler buckets and the background token refresh. Requires
 	// PlatformEnabled.
 	SchedulingEnabled bool `json:"scheduling_enabled"`
-	// GatewayEnabled will let the dedicated Antigravity entry serve requests
-	// (PR-G3). There is no such entry yet: existing Claude/OpenAI routes
-	// refuse antigravity groups whatever this says. Requires
-	// SchedulingEnabled.
+	// GatewayEnabled lets the dedicated Antigravity entry (/antigravity/v1internal:*)
+	// serve requests (PR-G3). Existing Claude/OpenAI routes still refuse
+	// antigravity groups whatever this says. Requires SchedulingEnabled.
 	GatewayEnabled bool `json:"gateway_enabled"`
 }
 

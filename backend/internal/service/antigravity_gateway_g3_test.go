@@ -51,8 +51,9 @@ func makeMarkedAGYAccount(id int64, groupIDs []int64, ver int64, token string) *
 
 type g3AccountRepo struct {
 	*mockAccountRepoBasic
-	mu       sync.Mutex
-	accounts map[int64]*Account
+	mu            sync.Mutex
+	accounts      map[int64]*Account
+	updateCommits int
 }
 
 func newG3AccountRepo(accs ...*Account) *g3AccountRepo {
@@ -114,6 +115,7 @@ func (r *g3AccountRepo) UpdateLocked(_ context.Context, id int64, fn func(*Accou
 		return nil, err
 	}
 	r.accounts[id] = cloneG3Account(cp)
+	r.updateCommits++
 	return cloneG3Account(cp), nil
 }
 
@@ -604,6 +606,57 @@ func TestStrictExactPricingAndThinkingSuffixFallback(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, missing)
 	require.Equal(t, 0.0, cost.TotalCost)
+
+	// B4: Alias priority matches PricingService (alias target wins over raw key,
+	// multi-hop works, missing alias target does NOT fall back to raw key,
+	// override keyed on requested model overlays alias target).
+	aliasPS := &PricingService{
+		pricingData: map[string]*LiteLLMModelPricing{
+			"model-a": {InputCostPerToken: 2e-6, OutputCostPerToken: 2e-6},
+			"model-b": {InputCostPerToken: 5e-6, OutputCostPerToken: 5e-6},
+			"model-c": {InputCostPerToken: 9e-6, OutputCostPerToken: 9e-6},
+		},
+		modelAliases: map[string]string{
+			"model-a":        "model-b",
+			"hop-a":          "hop-b",
+			"hop-b":          "model-c",
+			"dangling-alias": "nonexistent-target",
+			"ov-alias":       "model-b",
+		},
+		modelOverrides: map[string]ModelPriceOverride{
+			"ov-alias": {Input: g3FloatPtr(10)},
+		},
+	}
+	aliasBS := NewBillingService(&config.Config{}, aliasPS)
+	t1000 := UsageTokens{InputTokens: 1000, OutputTokens: 1000}
+
+	// model-a ($2) -> model-b ($5) must bill at $5 (0.010 total).
+	cost, missing, err = aliasBS.CalculateExactCostWithThinkingSuffixFallback("model-a", t1000, 1.0)
+	require.NoError(t, err)
+	require.False(t, missing)
+	require.InDelta(t, 0.010, cost.TotalCost, 1e-9)
+	require.Equal(t, "model-b", cost.PricingSnapshot.ResolvedModel)
+
+	// Multi-hop hop-a -> hop-b -> model-c ($9) must bill at $9 (0.018 total).
+	cost, missing, err = aliasBS.CalculateExactCostWithThinkingSuffixFallback("hop-a", t1000, 1.0)
+	require.NoError(t, err)
+	require.False(t, missing)
+	require.InDelta(t, 0.018, cost.TotalCost, 1e-9)
+
+	// Alias whose target is missing MUST be unpriced (never fall back to raw key).
+	aliasPS.mu.Lock()
+	aliasPS.pricingData["dangling-alias"] = &LiteLLMModelPricing{InputCostPerToken: 1e-6, OutputCostPerToken: 1e-6}
+	aliasPS.mu.Unlock()
+	cost, missing, err = aliasBS.CalculateExactCostWithThinkingSuffixFallback("dangling-alias", t1000, 1.0)
+	require.NoError(t, err)
+	require.True(t, missing)
+	require.Equal(t, 0.0, cost.TotalCost)
+
+	// Alias + override on requested model: input=10 (override), output=5 (inherited from model-b).
+	cost, missing, err = aliasBS.CalculateExactCostWithThinkingSuffixFallback("ov-alias", t1000, 1.0)
+	require.NoError(t, err)
+	require.False(t, missing)
+	require.InDelta(t, 0.015, cost.TotalCost, 1e-9)
 }
 
 func TestAntigravityOAuthVersionGuardedGatewayMethods(t *testing.T) {
@@ -652,7 +705,14 @@ func TestAntigravityOAuthVersionGuardedGatewayMethods(t *testing.T) {
 	require.Nil(t, got.RateLimitResetAt)
 
 	require.NoError(t, oauthSvc.MarkRateLimitedIfVersion(context.Background(), 1, newVer, t1))
+	repo.mu.Lock()
+	commitsAfterExtend := repo.updateCommits
+	repo.mu.Unlock()
+	// S5: shorter cooldown must be a true no-op (no DB commit).
 	require.NoError(t, oauthSvc.MarkRateLimitedIfVersion(context.Background(), 1, newVer, tShort))
+	repo.mu.Lock()
+	require.Equal(t, commitsAfterExtend, repo.updateCommits, "shorter rate limit must not write DB")
+	repo.mu.Unlock()
 	got, _ = repo.GetByID(context.Background(), 1)
 	require.Equal(t, t1.Truncate(time.Second), got.RateLimitResetAt.Truncate(time.Second))
 
@@ -667,6 +727,22 @@ func TestAntigravityOAuthVersionGuardedGatewayMethods(t *testing.T) {
 	require.NoError(t, oauthSvc.MarkTOSViolationIfVersion(context.Background(), 1, newVer, now.Add(2*time.Hour), "tos_violation"))
 	got, _ = repo.GetByID(context.Background(), 1)
 	require.Equal(t, AntigravityTempUnschedReasonPrefix+"network", got.TempUnschedulableReason)
+
+	// S5: shorter same-prefix TOS cooldown must be a true no-op (no DB commit).
+	tosLong := now.Add(3 * time.Hour)
+	_, err = repo.UpdateLocked(context.Background(), 1, func(a *Account) error {
+		a.TempUnschedulableUntil = &tosLong
+		a.TempUnschedulableReason = AntigravityTOSViolationReasonPrefix + "tos_violation"
+		return nil
+	})
+	require.NoError(t, err)
+	repo.mu.Lock()
+	commitsBeforeTOSNoop := repo.updateCommits
+	repo.mu.Unlock()
+	require.NoError(t, oauthSvc.MarkTOSViolationIfVersion(context.Background(), 1, newVer, now.Add(time.Hour), "tos_violation"))
+	repo.mu.Lock()
+	require.Equal(t, commitsBeforeTOSNoop, repo.updateCommits, "shorter TOS cooldown must not write DB")
+	repo.mu.Unlock()
 }
 
 func TestAntigravityGatewayStreamPassthroughDrainAndBilling(t *testing.T) {
@@ -708,7 +784,7 @@ func TestAntigravityGatewayStreamPassthroughDrainAndBilling(t *testing.T) {
 	}
 	bs := NewBillingService(&config.Config{}, ps)
 
-	svc := NewAntigravityGatewayService(acctRepo, nil, nil, usageLogs, billingRepo, nil, nil, nil, snap, nil, bs, &BillingCacheService{}, &DeferredService{}, nil, sticky, nil, &config.Config{})
+	svc := NewAntigravityGatewayService(acctRepo, nil, nil, usageLogs, billingRepo, nil, nil, nil, snap, nil, bs, &BillingCacheService{}, &DeferredService{}, nil, sticky, &APIKeyService{}, &config.Config{})
 	svc.SetCloudCodeBaseURLForTest(upstream.URL)
 
 	// Simulate downstream write failure after first chunk -> bounded drain still captures final usage!
@@ -719,7 +795,7 @@ func TestAntigravityGatewayStreamPassthroughDrainAndBilling(t *testing.T) {
 	slotReleased := false
 	gid := int64(10)
 	err := svc.HandleStreamGenerateContent(context.Background(), &AntigravityStreamRequest{
-		APIKey:           &APIKey{ID: 7, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformAntigravity, RateMultiplier: 1.5, Hydrated: true}},
+		APIKey:           &APIKey{ID: 7, Quota: 10, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformAntigravity, RateMultiplier: 1.5, Hydrated: true}},
 		User:             &User{ID: 9},
 		GroupID:          gid,
 		RawBody:          []byte(`{"model":"gemini-2.5-pro"}`),
@@ -752,14 +828,32 @@ func TestAntigravityGatewayStreamPassthroughDrainAndBilling(t *testing.T) {
 	// Sticky promoted on commit.
 	require.Equal(t, 1, sticky.confCalls)
 
-	// Billing command + usage log recorded with exact I15/I16 numbers!
+	// S6: exact financial assertions on usage log & billing command.
+	// 80 input * 2e-6 = 0.000160
+	// 15 output * 10e-6 = 0.000150
+	// 20 cache_read * 0.5e-6 = 0.000010
+	// TotalCost = 0.000320, RateMultiplier = 1.5 => ActualCost = 0.000480
+	expectedPayloadHash := ComputePayloadHash([]byte(`{"model":"gemini-2.5-pro"}`))
 	require.Len(t, billingRepo.commands, 1)
+	require.Equal(t, expectedPayloadHash, billingRepo.commands[0].RequestPayloadHash)
+	require.InDelta(t, 0.000480, billingRepo.commands[0].BalanceCost, 1e-10)
+	require.InDelta(t, 0.000480, billingRepo.commands[0].APIKeyQuotaCost, 1e-10)
+
 	require.Len(t, usageLogs.logs, 1)
 	ul := usageLogs.logs[0]
 	require.Equal(t, "client:req-123", ul.RequestID)
 	require.Equal(t, 80, ul.InputTokens)     // 100 - 20
 	require.Equal(t, 15, ul.OutputTokens)    // 10 + 5
 	require.Equal(t, 20, ul.CacheReadTokens) // 20
+	require.InDelta(t, 0.000320, ul.TotalCost, 1e-10)
+	require.InDelta(t, 0.000480, ul.ActualCost, 1e-10)
+	require.InDelta(t, 1.5, ul.RateMultiplier, 1e-10)
+	require.NotNil(t, ul.ModelRateMultiplier)
+	require.InDelta(t, 1.0, *ul.ModelRateMultiplier, 1e-10)
+	require.NotNil(t, ul.UserPaygDiscountMultiplier)
+	require.InDelta(t, 1.0, *ul.UserPaygDiscountMultiplier, 1e-10)
+	require.NotNil(t, ul.AccountRateMultiplier)
+	require.InDelta(t, 1.0, *ul.AccountRateMultiplier, 1e-10)
 	require.Equal(t, AntigravityEndpointStreamGenerateContent, *ul.InboundEndpoint)
 	require.Equal(t, AntigravityUpstreamStreamGenerateContent, *ul.UpstreamEndpoint)
 	require.NotNil(t, ul.UpstreamModel)
@@ -951,3 +1045,224 @@ func TestAntigravityGatewaySimpleModeStaysSameGroupAnd3xxForbidden(t *testing.T)
 }
 
 func g3FloatPtr(v float64) *float64 { return &v }
+
+func TestAntigravityB1FixedTransportReuse(t *testing.T) {
+	svc := NewAntigravityGatewayService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{})
+	c1, err := svc.newUpstreamHTTPClient("", AntigravityControlTimeout)
+	require.NoError(t, err)
+	c2, err := svc.newUpstreamHTTPClient("", AntigravityControlTimeout)
+	require.NoError(t, err)
+	require.Same(t, c1.Transport, c2.Transport, "fixed ResponseHeaderTimeout must reuse shared Transport")
+	require.NotSame(t, c1, c2, "each call must return an independent http.Client wrapper")
+	require.ErrorIs(t, c1.CheckRedirect(nil, nil), http.ErrUseLastResponse)
+}
+
+func TestAntigravityB2DrainInterruptsBlockedAndSlowUpstream(t *testing.T) {
+	setAGYSwitchesForG3Test(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+
+	// Case 1: Upstream blocks silently after first chunk -> client disconnects -> drainIdleTimeout fires promptly.
+	blockCh := make(chan struct{})
+	silentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"response\":{\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5}}}\n\n"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-blockCh:
+		case <-r.Context().Done():
+		}
+	}))
+	defer silentSrv.Close()
+	defer close(blockCh)
+
+	acc := makeMarkedAGYAccount(1, []int64{10}, 1, "tok")
+	repo := newG3AccountRepo(acc)
+	usageLogs := &g3UsageLogRepo{}
+	billingRepo := &g3UsageBillingRepo{}
+	ps := &PricingService{pricingData: map[string]*LiteLLMModelPricing{"gemini-2.5-pro": {InputCostPerToken: 1e-6, OutputCostPerToken: 1e-6}}}
+	bs := NewBillingService(&config.Config{}, ps)
+
+	svc := NewAntigravityGatewayService(repo, nil, nil, usageLogs, billingRepo, nil, nil, nil,
+		NewSchedulerSnapshotService(newG3SchedulerCache(), nil, repo, &g3GroupRepo{}, &config.Config{Gateway: config.GatewayConfig{Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true}}}),
+		nil, bs, &BillingCacheService{}, &DeferredService{}, nil, newG3StickyStore(), nil, &config.Config{})
+	svc.SetCloudCodeBaseURLForTest(silentSrv.URL)
+	svc.streamIdleTimeout = 5 * time.Second
+	svc.drainIdleTimeout = 80 * time.Millisecond
+	svc.drainMaxDuration = 2 * time.Second
+
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	slotReleased := atomic.Bool{}
+	gid := int64(10)
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		cancelReq()
+	}()
+	start := time.Now()
+	err := svc.HandleStreamGenerateContent(reqCtx, &AntigravityStreamRequest{
+		APIKey:          &APIKey{ID: 1, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformAntigravity, RateMultiplier: 1.0, Hydrated: true}},
+		User:            &User{ID: 1},
+		GroupID:         gid,
+		RawBody:         []byte(`{"model":"gemini-2.5-pro"}`),
+		RequestedModel:  "gemini-2.5-pro",
+		RequestID:       "req-b2-idle",
+		RequestDeadline: time.Now().UTC().Add(5 * time.Second),
+		Writer:          newG3ResponseWriter(),
+		ReleaseUserSlot: func() { slotReleased.Store(true) },
+	})
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	require.True(t, slotReleased.Load())
+	require.Less(t, elapsed, time.Second, "blocked Read must be interrupted by drainIdleTimeout, not wait 5s streamIdleTimeout")
+	require.Len(t, usageLogs.logs, 1)
+
+	// Case 2: Upstream continuously slow-drips SSE chunks -> client disconnects -> drainMaxDuration interrupts cleanly.
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		f, _ := w.(http.Flusher)
+		for i := 0; i < 100; i++ {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			_, _ = w.Write([]byte("data: {\"response\":{\"usageMetadata\":{\"promptTokenCount\":20,\"candidatesTokenCount\":8}}}\n\n"))
+			if f != nil {
+				f.Flush()
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}))
+	defer slowSrv.Close()
+
+	svc.SetCloudCodeBaseURLForTest(slowSrv.URL)
+	svc.drainIdleTimeout = 500 * time.Millisecond
+	svc.drainMaxDuration = 120 * time.Millisecond
+	usageLogs.logs = nil
+
+	reqCtx2, cancelReq2 := context.WithCancel(context.Background())
+	slotReleased2 := atomic.Bool{}
+	go func() {
+		time.Sleep(35 * time.Millisecond)
+		cancelReq2()
+	}()
+	start2 := time.Now()
+	err = svc.HandleStreamGenerateContent(reqCtx2, &AntigravityStreamRequest{
+		APIKey:          &APIKey{ID: 1, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformAntigravity, RateMultiplier: 1.0, Hydrated: true}},
+		User:            &User{ID: 1},
+		GroupID:         gid,
+		RawBody:         []byte(`{"model":"gemini-2.5-pro"}`),
+		RequestedModel:  "gemini-2.5-pro",
+		RequestID:       "req-b2-total",
+		RequestDeadline: time.Now().UTC().Add(5 * time.Second),
+		Writer:          newG3ResponseWriter(),
+		ReleaseUserSlot: func() { slotReleased2.Store(true) },
+	})
+	elapsed2 := time.Since(start2)
+	require.NoError(t, err)
+	require.True(t, slotReleased2.Load())
+	require.Less(t, elapsed2, time.Second, "slow-dripping upstream must be interrupted by drainMaxDuration")
+	require.Len(t, usageLogs.logs, 1)
+	require.Equal(t, 20, usageLogs.logs[0].InputTokens)
+}
+
+func TestAntigravityB3DeadlineAndS1S2Hardening(t *testing.T) {
+	setAGYSwitchesForG3Test(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+
+	// B3: Slow upstream is aborted accurately by tight RequestDeadline.
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(3 * time.Second):
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowSrv.Close()
+
+	acc := makeMarkedAGYAccount(1, []int64{10}, 1, "tok-1")
+	repo := newG3AccountRepo(acc)
+	svc := NewAntigravityGatewayService(repo, nil, nil, &g3UsageLogRepo{}, nil, nil, nil, nil,
+		NewSchedulerSnapshotService(newG3SchedulerCache(), nil, repo, &g3GroupRepo{}, &config.Config{Gateway: config.GatewayConfig{Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true}}}),
+		nil, nil, nil, nil, nil, newG3StickyStore(), nil, &config.Config{})
+	svc.SetCloudCodeBaseURLForTest(slowSrv.URL)
+
+	start := time.Now()
+	_, err := svc.HandleControlRPC(context.Background(), &AntigravityControlRequest{
+		InboundEndpoint: AntigravityEndpointLoadCodeAssist,
+		UpstreamPath:    AntigravityUpstreamLoadCodeAssist,
+		APIKey:          &APIKey{ID: 1},
+		GroupID:         10,
+		RawBody:         []byte(`{}`),
+		RequestDeadline: time.Now().UTC().Add(150 * time.Millisecond),
+	})
+	require.Error(t, err)
+	require.Less(t, time.Since(start), time.Second, "control RPC must abort at RequestDeadline")
+
+	// S2: Permanent refresh error (revoked) never falls back to old non-expired access token.
+	expSoon := makeMarkedAGYAccount(2, []int64{10}, 1, "old-unexpired-tok")
+	expSoon.Credentials["expires_at"] = time.Now().UTC().Add(2 * time.Minute).Format(time.RFC3339)
+	expSoon.Credentials["last_refreshed_at"] = time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
+	s2Repo := newG3AccountRepo(expSoon)
+	s2OAuth := NewAntigravityOAuthService(s2Repo, nil, nil, nil, newAgyFakeTokenCache(), nil, nil, &config.Config{})
+	s2OAuth.SetClientForTest(&agyFakeClient{
+		clientID:   "cid",
+		configured: true,
+		refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+			return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindAccountAuthRevoked, SafeMessage: "revoked"}
+		},
+	})
+	svc2 := NewAntigravityGatewayService(s2Repo, nil, nil, nil, nil, nil, nil, nil,
+		NewSchedulerSnapshotService(newG3SchedulerCache(), nil, s2Repo, &g3GroupRepo{}, &config.Config{}),
+		nil, nil, nil, nil, s2OAuth, nil, nil, &config.Config{})
+	_, _, pr := svc2.maybePreRefresh(context.Background(), expSoon, "", 10, time.Now().UTC().Add(time.Minute))
+	require.Equal(t, preRefreshSkipCandidate, pr, "revoked refresh must never fall back to old token")
+
+	// S1: Confirmed sticky account rejected by authoritative DB validation migrates to B.
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer okSrv.Close()
+
+	accA := makeMarkedAGYAccount(1, []int64{10}, 1, "tok-a")
+	accB := makeMarkedAGYAccount(2, []int64{10}, 1, "tok-b")
+	snapCache := newG3SchedulerCache()
+	gid := int64(10)
+	_ = snapCache.SetSnapshot(context.Background(), SchedulerBucket{GroupID: gid, Platform: PlatformAntigravity, Mode: SchedulerModeForced}, []Account{*accA, *accB})
+	// Disable accA in DB (stale snapshot still lists it).
+	accADisabled := cloneG3Account(accA)
+	accADisabled.Status = StatusDisabled
+	s1Repo := newG3AccountRepo(accADisabled, accB)
+	sticky := newG3StickyStore()
+	sticky.confirmed["sess-mig"] = formatTestVal(1, "old-owner")
+
+	svc3 := NewAntigravityGatewayService(s1Repo, nil, nil, &g3UsageLogRepo{}, nil, nil, nil, nil,
+		NewSchedulerSnapshotService(snapCache, nil, s1Repo, &g3GroupRepo{}, &config.Config{Gateway: config.GatewayConfig{Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true}}}),
+		nil, nil, nil, nil, nil, sticky, nil, &config.Config{})
+	svc3.SetCloudCodeBaseURLForTest(okSrv.URL)
+
+	err = svc3.HandleStreamGenerateContent(context.Background(), &AntigravityStreamRequest{
+		APIKey:          &APIKey{ID: 1, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformAntigravity, RateMultiplier: 1.0, Hydrated: true}},
+		User:            &User{ID: 1},
+		GroupID:         gid,
+		RawBody:         []byte(`{"model":"gemini-2.5-pro"}`),
+		RequestedModel:  "gemini-2.5-pro",
+		SessionKey:      "sess-mig",
+		RequestID:       "req-s1",
+		RequestDeadline: time.Now().UTC().Add(time.Minute),
+		Writer:          newG3ResponseWriter(),
+	})
+	require.NoError(t, err)
+	require.Contains(t, sticky.confirmed["sess-mig"], "2:", "confirmed sticky must migrate from stale account 1 to healthy account 2")
+}

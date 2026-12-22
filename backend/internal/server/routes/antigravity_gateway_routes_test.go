@@ -223,3 +223,78 @@ func TestInboundEndpointMiddlewarePreservesExternalAntigravityPath(t *testing.T)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, service.AntigravityEndpointStreamGenerateContent, captured)
 }
+
+func TestAntigravitySimpleModeSubscriptionGroupReturns403(t *testing.T) {
+	setAGYSwitchesForRouteTest(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+	gin.SetMode(gin.TestMode)
+	gid := int64(5)
+	user := &service.User{ID: 7}
+	r := gin.New()
+	agHandler := handler.NewAntigravityGatewayHandler(nil, nil, nil, &config.Config{RunMode: config.RunModeSimple})
+	h := &handler.Handlers{
+		Admin:              &handler.AdminHandlers{},
+		Gateway:            &handler.GatewayHandler{},
+		OpenAIGateway:      &handler.OpenAIGatewayHandler{},
+		AntigravityGateway: agHandler,
+	}
+	authMW := servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+			ID: 1, User: user, GroupID: &gid,
+			Group: &service.Group{
+				ID: gid, Platform: service.PlatformAntigravity,
+				Status:           service.StatusActive,
+				SubscriptionType: service.SubscriptionTypeSubscription,
+				Hydrated:         true,
+			},
+		})
+		c.Next()
+	})
+	RegisterGatewayRoutes(r, h, authMW, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeSimple})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, service.AntigravityEndpointLoadCodeAssist, strings.NewReader(`{}`)))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Contains(t, w.Body.String(), "subscription_error")
+}
+
+func TestAntigravityEndToEndMainAndSubEngineStream(t *testing.T) {
+	setAGYSwitchesForRouteTest(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+	gin.SetMode(gin.TestMode)
+	gid := int64(5)
+	user := &service.User{ID: 7}
+	agHandler := handler.NewAntigravityGatewayHandler(nil, nil, nil, &config.Config{})
+	h := &handler.Handlers{
+		Admin:              &handler.AdminHandlers{},
+		Gateway:            &handler.GatewayHandler{},
+		OpenAIGateway:      &handler.OpenAIGatewayHandler{},
+		AntigravityGateway: agHandler,
+	}
+	r := gin.New()
+	var seenInbound string
+	authMW := servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		seenInbound = handler.GetInboundEndpoint(c)
+		c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+			ID: 1, User: user, GroupID: &gid,
+			Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, Hydrated: true},
+		})
+		c.Next()
+	})
+	RegisterGatewayRoutes(r, h, authMW, nil, nil, nil, nil, &config.Config{})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+service.AntigravityEndpointStreamGenerateContent+"?alt=sse", "application/json", strings.NewReader(`{"model":"gemini-2.5-pro"}`))
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, service.AntigravityEndpointStreamGenerateContent, seenInbound)
+	// GatewayService is nil in route test, so handler returns 404 after full middleware chain ran.
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+}

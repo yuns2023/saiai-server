@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -66,7 +67,10 @@ func (h *AntigravityGatewayHandler) StreamGenerateContent(c *gin.Context) {
 		writeAntigravityError(c, http.StatusServiceUnavailable, "api_error", "Insufficient concurrency slot TTL budget")
 		return
 	}
-	releaseSlot, err := h.acquireUserAPIKeySlot(c, apiKey)
+	budgetCtx, cancelBudget := context.WithDeadline(c.Request.Context(), deadline)
+	defer cancelBudget()
+
+	releaseSlot, err := h.acquireUserAPIKeySlot(budgetCtx, apiKey)
 	if err != nil {
 		h.writeGatewayErr(c, err)
 		return
@@ -80,7 +84,7 @@ func (h *AntigravityGatewayHandler) StreamGenerateContent(c *gin.Context) {
 	}
 	defer safeRelease()
 
-	// Step 2: Validate Content-Encoding allowlist & read bounded raw body.
+	// Step 2: Validate Content-Encoding allowlist & read bounded raw body under deadline (B3).
 	encoding, err := antigravity.ValidateAndParseRequestEncoding(c.Request.Header)
 	if err != nil {
 		if errors.Is(err, antigravity.ErrConnectionContentEncoding) {
@@ -91,8 +95,13 @@ func (h *AntigravityGatewayHandler) StreamGenerateContent(c *gin.Context) {
 		return
 	}
 
+	rc := http.NewResponseController(c.Writer)
+	if setErr := rc.SetReadDeadline(deadline); setErr != nil && !errors.Is(setErr, http.ErrNotSupported) {
+		_ = setErr
+	}
 	rawLimit := h.generateRawLimit()
 	rawBody, err := readRequestBodyBounded(c.Request.Body, rawLimit)
+	_ = rc.SetReadDeadline(time.Time{})
 	if err != nil {
 		if errors.Is(err, errAntigravityBodyTooLarge) {
 			writeAntigravityError(c, http.StatusRequestEntityTooLarge, "request_too_large", pkghttputil.BodyTooLargeMessage(rawLimit))
@@ -102,7 +111,7 @@ func (h *AntigravityGatewayHandler) StreamGenerateContent(c *gin.Context) {
 		return
 	}
 
-	decodedBody, err := antigravity.DecodeBodyBounded(c.Request.Context(), rawBody, encoding, antigravity.MaxGenerateDecodedBodyBytes)
+	decodedBody, err := antigravity.DecodeBodyBounded(budgetCtx, rawBody, encoding, antigravity.MaxGenerateDecodedBodyBytes)
 	if err != nil {
 		writeDecodeError(c, err, antigravity.MaxGenerateDecodedBodyBytes)
 		return
@@ -117,7 +126,7 @@ func (h *AntigravityGatewayHandler) StreamGenerateContent(c *gin.Context) {
 
 	// Step 3: Billing eligibility check (balance / subscription / key quota).
 	if h.billingCacheService != nil {
-		if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription); err != nil {
+		if err := h.billingCacheService.CheckBillingEligibility(budgetCtx, apiKey.User, apiKey, apiKey.Group, subscription); err != nil {
 			status, errType, msg := mapBillingEligibilityError(err)
 			writeAntigravityError(c, status, errType, msg)
 			return
@@ -125,13 +134,12 @@ func (h *AntigravityGatewayHandler) StreamGenerateContent(c *gin.Context) {
 	}
 
 	// Step 4: Freeze unique server RequestID and payloadHash (I13).
-	requestID := service.ResolveUsageBillingRequestID(c.Request.Context(), "")
+	requestID := service.ResolveUsageBillingRequestID(budgetCtx, "")
 	payloadHash := service.ComputePayloadHash(rawBody)
 
-	rc := http.NewResponseController(c.Writer)
 	flusher, _ := c.Writer.(http.Flusher)
 
-	streamErr := h.gatewayService.HandleStreamGenerateContent(c.Request.Context(), &service.AntigravityStreamRequest{
+	streamErr := h.gatewayService.HandleStreamGenerateContent(budgetCtx, &service.AntigravityStreamRequest{
 		APIKey:            apiKey,
 		User:              apiKey.User,
 		Subscription:      subscription,
@@ -152,7 +160,9 @@ func (h *AntigravityGatewayHandler) StreamGenerateContent(c *gin.Context) {
 		StartTime:         slotAcquiredAt,
 		Writer:            c.Writer,
 		SetWriteDeadline: func(dl time.Time) {
-			_ = rc.SetWriteDeadline(dl)
+			if err := rc.SetWriteDeadline(dl); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				_ = err
+			}
 		},
 		Flush: func() {
 			if flusher != nil {
@@ -209,7 +219,14 @@ func (h *AntigravityGatewayHandler) handleControlRPC(c *gin.Context, inboundEndp
 		writeAntigravityError(c, http.StatusServiceUnavailable, "api_error", "Insufficient concurrency slot TTL budget")
 		return
 	}
-	releaseSlot, err := h.acquireUserAPIKeySlot(c, apiKey)
+	// B3: control plane budget is strictly capped at 30s from slot acquisition.
+	if ctrlDeadline := slotAcquiredAt.Add(service.AntigravityControlTimeout); ctrlDeadline.Before(deadline) {
+		deadline = ctrlDeadline
+	}
+	budgetCtx, cancelBudget := context.WithDeadline(c.Request.Context(), deadline)
+	defer cancelBudget()
+
+	releaseSlot, err := h.acquireUserAPIKeySlot(budgetCtx, apiKey)
 	if err != nil {
 		h.writeGatewayErr(c, err)
 		return
@@ -226,7 +243,12 @@ func (h *AntigravityGatewayHandler) handleControlRPC(c *gin.Context, inboundEndp
 		return
 	}
 
+	rc := http.NewResponseController(c.Writer)
+	if setErr := rc.SetReadDeadline(deadline); setErr != nil && !errors.Is(setErr, http.ErrNotSupported) {
+		_ = setErr
+	}
 	rawBody, err := readRequestBodyBounded(c.Request.Body, antigravity.MaxControlRawBodyBytes)
+	_ = rc.SetReadDeadline(time.Time{})
 	if err != nil {
 		if errors.Is(err, errAntigravityBodyTooLarge) {
 			writeAntigravityError(c, http.StatusRequestEntityTooLarge, "request_too_large", pkghttputil.BodyTooLargeMessage(antigravity.MaxControlRawBodyBytes))
@@ -237,16 +259,16 @@ func (h *AntigravityGatewayHandler) handleControlRPC(c *gin.Context, inboundEndp
 	}
 
 	// Validate bounded gzip decompression (4 MiB) before forwarding original raw bytes.
-	decodedBody, err := antigravity.DecodeBodyBounded(c.Request.Context(), rawBody, encoding, antigravity.MaxControlDecodedBodyBytes)
+	decodedBody, err := antigravity.DecodeBodyBounded(budgetCtx, rawBody, encoding, antigravity.MaxControlDecodedBodyBytes)
 	if err != nil {
 		writeDecodeError(c, err, antigravity.MaxControlDecodedBodyBytes)
 		return
 	}
 	decodedLen := int64(len(decodedBody))
 
-	requestID := service.ResolveUsageBillingRequestID(c.Request.Context(), "")
+	requestID := service.ResolveUsageBillingRequestID(budgetCtx, "")
 
-	resp, err := h.gatewayService.HandleControlRPC(c.Request.Context(), &service.AntigravityControlRequest{
+	resp, err := h.gatewayService.HandleControlRPC(budgetCtx, &service.AntigravityControlRequest{
 		InboundEndpoint:  inboundEndpoint,
 		UpstreamPath:     upstreamPath,
 		APIKey:           apiKey,
@@ -276,12 +298,12 @@ func (h *AntigravityGatewayHandler) handleControlRPC(c *gin.Context, inboundEndp
 	c.Data(resp.StatusCode, resp.ContentType, resp.Body)
 }
 
-func (h *AntigravityGatewayHandler) acquireUserAPIKeySlot(c *gin.Context, apiKey *service.APIKey) (func(), error) {
+func (h *AntigravityGatewayHandler) acquireUserAPIKeySlot(ctx context.Context, apiKey *service.APIKey) (func(), error) {
 	if h.concurrencyService == nil {
 		return func() {}, nil
 	}
 	res, err := h.concurrencyService.AcquireUserAPIKeySlot(
-		c.Request.Context(),
+		ctx,
 		apiKey.User.ID,
 		apiKey.User.Concurrency,
 		apiKey.ID,
