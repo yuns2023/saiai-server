@@ -88,43 +88,19 @@ func TestAntigravityG2_CreateWithGroupsTransactional(t *testing.T) {
 	_, err := client.Setting.Create().SetKey(service.SettingKeyAntigravityPlatformEnabled).SetValue("true").Save(ctx)
 	require.NoError(t, err)
 
-	agyGroup := mustCreateGroup(t, client, &service.Group{Name: "agy-g2-tx-ok", Platform: service.PlatformAntigravity, RateMultiplier: 1})
-	claudeGroup := mustCreateGroup(t, client, &service.Group{Name: "agy-g2-tx-claude", Platform: service.PlatformAnthropic, RateMultiplier: 1})
-	marketGroup, err := client.Group.Create().
-		SetName("agy-g2-tx-market").
-		SetPlatform(service.PlatformAntigravity).
-		SetStatus(service.StatusActive).
-		SetSubscriptionType(service.SubscriptionTypeStandard).
-		SetRateMultiplier(1).
-		SetMarketTier(true).
-		Save(ctx)
-	require.NoError(t, err)
-	hostedGroup, err := client.Group.Create().
-		SetName("agy-g2-tx-hosted").
-		SetPlatform(service.PlatformAntigravity).
-		SetStatus(service.StatusActive).
-		SetSubscriptionType(service.SubscriptionTypeStandard).
-		SetRateMultiplier(1).
-		SetHostedUsageEnabled(true).
-		Save(ctx)
-	require.NoError(t, err)
-
-	var createdIDs []int64
+	// Register cleanup BEFORE creating any fixture rows so failures never leak.
 	t.Cleanup(func() {
-		for _, id := range createdIDs {
-			_, _ = integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id = $1", id)
-			_, _ = integrationDB.ExecContext(ctx, "DELETE FROM accounts WHERE id = $1", id)
-		}
 		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id IN (SELECT id FROM accounts WHERE name LIKE 'agy-g2-%')")
 		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM accounts WHERE name LIKE 'agy-g2-%'")
-		for _, gid := range []int64{agyGroup.ID, claudeGroup.ID, marketGroup.ID, hostedGroup.ID} {
-			_, _ = integrationDB.ExecContext(ctx, "DELETE FROM groups WHERE id = $1", gid)
-		}
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM groups WHERE name LIKE 'agy-g2-tx-%'")
 		_, _ = client.Setting.Delete().Where(dbsetting.KeyEQ(service.SettingKeyAntigravityPlatformEnabled)).Exec(ctx)
 		for _, r := range prevRows {
 			_, _ = client.Setting.Create().SetKey(r.Key).SetValue(r.Value).Save(ctx)
 		}
 	})
+
+	agyGroup := mustCreateGroup(t, client, &service.Group{Name: "agy-g2-tx-ok", Platform: service.PlatformAntigravity, RateMultiplier: 1})
+	claudeGroup := mustCreateGroup(t, client, &service.Group{Name: "agy-g2-tx-claude", Platform: service.PlatformAnthropic, RateMultiplier: 1})
 
 	newAcc := func(name string) *service.Account {
 		return &service.Account{
@@ -140,10 +116,11 @@ func TestAntigravityG2_CreateWithGroupsTransactional(t *testing.T) {
 
 	authCtx := service.WithAntigravityOAuthCreate(ctx)
 
-	// Cross-platform / market / hosted groups fail and leave NO orphan account rows.
+	// Cross-platform and missing groups roll back and leave NO orphan account rows.
+	// Note: market_tier and hosted_usage_enabled on antigravity groups are also
+	// rejected directly by PostgreSQL CHECK constraints (migrations 130/134).
 	require.ErrorIs(t, repo.CreateWithGroups(authCtx, newAcc("agy-g2-fail-cross"), []int64{claudeGroup.ID}), service.ErrAntigravityGroupInvalid)
-	require.ErrorIs(t, repo.CreateWithGroups(authCtx, newAcc("agy-g2-fail-market"), []int64{marketGroup.ID}), service.ErrAntigravityGroupSelfUseOnly)
-	require.ErrorIs(t, repo.CreateWithGroups(authCtx, newAcc("agy-g2-fail-hosted"), []int64{hostedGroup.ID}), service.ErrAntigravityGroupSelfUseOnly)
+	require.ErrorIs(t, repo.CreateWithGroups(authCtx, newAcc("agy-g2-fail-missing"), []int64{99999999}), service.ErrGroupNotFound)
 	orphans, err := client.Account.Query().Where(dbaccount.NameHasPrefix("agy-g2-fail-")).Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 0, orphans)
@@ -151,7 +128,6 @@ func TestAntigravityG2_CreateWithGroupsTransactional(t *testing.T) {
 	// Empty group_ids creates an ungrouped account (I08).
 	ungrouped := newAcc("agy-g2-ok-ungrouped")
 	require.NoError(t, repo.CreateWithGroups(authCtx, ungrouped, nil))
-	createdIDs = append(createdIDs, ungrouped.ID)
 	got, err := repo.GetByID(ctx, ungrouped.ID)
 	require.NoError(t, err)
 	require.Empty(t, got.GroupIDs)
@@ -159,10 +135,17 @@ func TestAntigravityG2_CreateWithGroupsTransactional(t *testing.T) {
 	// Valid antigravity self-use group commits account + binding atomically.
 	grouped := newAcc("agy-g2-ok-grouped")
 	require.NoError(t, repo.CreateWithGroups(authCtx, grouped, []int64{agyGroup.ID}))
-	createdIDs = append(createdIDs, grouped.ID)
 	got, err = repo.GetByID(ctx, grouped.ID)
 	require.NoError(t, err)
 	require.Equal(t, []int64{agyGroup.ID}, got.GroupIDs)
+
+	// Switch row turned off inside DB rejects CreateWithGroups with ErrPlatformRetired.
+	_, err = client.Setting.Delete().Where(dbsetting.KeyEQ(service.SettingKeyAntigravityPlatformEnabled)).Exec(ctx)
+	require.NoError(t, err)
+	require.ErrorIs(t, repo.CreateWithGroups(authCtx, newAcc("agy-g2-fail-switchoff"), nil), service.ErrPlatformRetired)
+	orphans, err = client.Account.Query().Where(dbaccount.NameHasPrefix("agy-g2-fail-")).Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, orphans)
 }
 
 type AntigravityOAuthSessionStoreSuite struct {
