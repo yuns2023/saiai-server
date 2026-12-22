@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -545,6 +546,9 @@ type antigravityUsageFlightResult struct {
 // scoped cache and singleflight namespace (I16/I17/S6). Upstream errors degrade
 // to UsageInfo.Error; context cancellations are never negative-cached.
 func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *Account) (*UsageInfo, error) {
+	if !domain.AntigravityPlatformEnabled() {
+		return nil, ErrPlatformRetired
+	}
 	if !IsAntigravityAccountManageable(account.Platform, account.Type, account.Credentials) {
 		return nil, ErrAntigravityAccountNotManageable
 	}
@@ -635,7 +639,10 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 	if err != nil {
 		return nil, err
 	}
-	flight := result.(antigravityUsageFlightResult)
+	flight, ok := result.(antigravityUsageFlightResult)
+	if !ok {
+		return nil, errors.New("unexpected antigravity usage flight result type")
+	}
 	obs := flight.observedAt
 	if flight.errCode != "" {
 		return &UsageInfo{

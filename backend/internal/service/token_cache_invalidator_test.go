@@ -219,8 +219,9 @@ func TestCompositeTokenCacheInvalidator_AllPlatformsIntegration(t *testing.T) {
 		{ID: 4, Platform: PlatformAnthropic, Type: AccountTypeOAuth},
 	}
 
-	// Retired platforms (Gemini, Antigravity) no longer own token cache keys.
+	// Gemini remains retired; Antigravity (PR-G2), OpenAI and Anthropic own token cache keys.
 	expectedKeys := []string{
+		"antigravity:account:2",
 		"openai:account:3",
 		"claude:account:4",
 	}

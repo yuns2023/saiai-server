@@ -6,6 +6,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
@@ -322,6 +323,9 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 // updateAntigravityAccount updates an Antigravity account under a DB row lock
 // while preserving credentials and OAuth-owned identity metadata keys (R1).
 func (s *AccountService) updateAntigravityAccount(ctx context.Context, id int64, existing *Account, req UpdateAccountRequest) (*Account, error) {
+	if !domain.AntigravityPlatformEnabled() {
+		return nil, ErrPlatformRetired
+	}
 	if !IsAntigravityAccountManageable(existing.Platform, existing.Type, existing.Credentials) {
 		return nil, ErrAntigravityAccountNotManageable
 	}

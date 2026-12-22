@@ -90,8 +90,24 @@ func TestAntigravityG2_CreateWithGroupsTransactional(t *testing.T) {
 
 	agyGroup := mustCreateGroup(t, client, &service.Group{Name: "agy-g2-tx-ok", Platform: service.PlatformAntigravity, RateMultiplier: 1})
 	claudeGroup := mustCreateGroup(t, client, &service.Group{Name: "agy-g2-tx-claude", Platform: service.PlatformAnthropic, RateMultiplier: 1})
-	marketGroup := mustCreateGroup(t, client, &service.Group{Name: "agy-g2-tx-market", Platform: service.PlatformAntigravity, RateMultiplier: 1, MarketTier: true})
-	hostedGroup := mustCreateGroup(t, client, &service.Group{Name: "agy-g2-tx-hosted", Platform: service.PlatformAntigravity, RateMultiplier: 1, HostedUsageEnabled: true})
+	marketGroup, err := client.Group.Create().
+		SetName("agy-g2-tx-market").
+		SetPlatform(service.PlatformAntigravity).
+		SetStatus(service.StatusActive).
+		SetSubscriptionType(service.SubscriptionTypeStandard).
+		SetRateMultiplier(1).
+		SetMarketTier(true).
+		Save(ctx)
+	require.NoError(t, err)
+	hostedGroup, err := client.Group.Create().
+		SetName("agy-g2-tx-hosted").
+		SetPlatform(service.PlatformAntigravity).
+		SetStatus(service.StatusActive).
+		SetSubscriptionType(service.SubscriptionTypeStandard).
+		SetRateMultiplier(1).
+		SetHostedUsageEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
 
 	var createdIDs []int64
 	t.Cleanup(func() {
@@ -99,6 +115,8 @@ func TestAntigravityG2_CreateWithGroupsTransactional(t *testing.T) {
 			_, _ = integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id = $1", id)
 			_, _ = integrationDB.ExecContext(ctx, "DELETE FROM accounts WHERE id = $1", id)
 		}
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM account_groups WHERE account_id IN (SELECT id FROM accounts WHERE name LIKE 'agy-g2-%')")
+		_, _ = integrationDB.ExecContext(ctx, "DELETE FROM accounts WHERE name LIKE 'agy-g2-%'")
 		for _, gid := range []int64{agyGroup.ID, claudeGroup.ID, marketGroup.ID, hostedGroup.ID} {
 			_, _ = integrationDB.ExecContext(ctx, "DELETE FROM groups WHERE id = $1", gid)
 		}

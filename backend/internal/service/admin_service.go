@@ -12,6 +12,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -2834,6 +2835,9 @@ func validateAccountManageablePlatform(account *Account) error {
 		return ErrAccountNotFound
 	}
 	if account.Platform == PlatformAntigravity {
+		if !domain.AntigravityPlatformEnabled() {
+			return ErrPlatformRetired
+		}
 		if !IsAntigravityAccountManageable(account.Platform, account.Type, account.Credentials) {
 			return ErrAntigravityAccountNotManageable
 		}

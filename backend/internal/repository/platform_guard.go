@@ -37,12 +37,6 @@ func guardAccountPlatformCreate(ctx context.Context, client *dbent.Client, accou
 	if account.Platform != service.PlatformAntigravity {
 		return service.ValidateSupportedPlatform(account.Platform)
 	}
-	if !service.IsAntigravityOAuthCreateContext(ctx) {
-		return service.ErrPlatformUnsupported
-	}
-	if account.Type != service.AccountTypeOAuth || !service.HasAntigravityAccountMarker(account.Credentials) {
-		return service.ErrAntigravityAccountNotManageable
-	}
 	enabled, err := client.Setting.Query().
 		Where(dbsetting.KeyEQ(service.SettingKeyAntigravityPlatformEnabled), dbsetting.ValueEQ("true")).
 		Exist(ctx)
@@ -51,6 +45,12 @@ func guardAccountPlatformCreate(ctx context.Context, client *dbent.Client, accou
 	}
 	if !enabled {
 		return service.ErrPlatformRetired
+	}
+	if !service.IsAntigravityOAuthCreateContext(ctx) {
+		return service.ErrPlatformUnsupported
+	}
+	if account.Type != service.AccountTypeOAuth || !service.HasAntigravityAccountMarker(account.Credentials) {
+		return service.ErrAntigravityAccountNotManageable
 	}
 	return nil
 }
@@ -89,7 +89,8 @@ func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id in
 		return service.ValidateSupportedPlatform(platform)
 	}
 	if platform != service.PlatformAntigravity {
-		return service.ValidateSupportedPlatform(platform)
+		// Unchanged platform keeps legacy rows editable for unrelated fields.
+		return nil
 	}
 	wasMarked := service.HasAntigravityAccountMarker(stored.Credentials)
 	nowMarked := service.HasAntigravityAccountMarker(credentials)
