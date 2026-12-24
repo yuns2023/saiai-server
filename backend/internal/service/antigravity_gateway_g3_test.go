@@ -659,6 +659,199 @@ func TestStrictExactPricingAndThinkingSuffixFallback(t *testing.T) {
 	require.InDelta(t, 0.015, cost.TotalCost, 1e-9)
 }
 
+func TestAntigravityGeminiProviderPrefixExactPricing(t *testing.T) {
+	tokens := UsageTokens{InputTokens: 1000, OutputTokens: 500, CacheReadTokens: 200}
+
+	t.Run("gemini prefix after single thinking suffix strip", func(t *testing.T) {
+		ps := &PricingService{
+			pricingData: map[string]*LiteLLMModelPricing{
+				"gemini/gemini-helium": {
+					InputCostPerToken:       2e-6,
+					OutputCostPerToken:      10e-6,
+					CacheReadInputTokenCost: 0.5e-6,
+				},
+			},
+		}
+		bs := NewBillingService(&config.Config{}, ps)
+
+		cost, missing, err := bs.CalculateExactCostWithThinkingSuffixFallback("gemini-helium-medium", tokens, 1.5)
+		require.NoError(t, err)
+		require.False(t, missing)
+		require.NotNil(t, cost.PricingSnapshot)
+		require.Equal(t, "gemini-helium-medium", cost.PricingSnapshot.BilledModel)
+		require.Equal(t, "gemini/gemini-helium", cost.PricingSnapshot.ResolvedModel)
+		// 1000*2e-6 + 500*10e-6 + 200*0.5e-6 = 0.002 + 0.005 + 0.0001 = 0.0071
+		require.InDelta(t, 0.0071, cost.TotalCost, 1e-9)
+		require.InDelta(t, 0.01065, cost.ActualCost, 1e-9)
+		require.InDelta(t, 0.0001, cost.CacheReadCost, 1e-9)
+
+		// Bare requested name without thinking suffix also keeps BilledModel normalized.
+		cost, missing, err = bs.CalculateExactCostWithThinkingSuffixFallback("GEMINI-HELIUM", tokens, 1.0)
+		require.NoError(t, err)
+		require.False(t, missing)
+		require.Equal(t, "gemini-helium", cost.PricingSnapshot.BilledModel)
+		require.Equal(t, "gemini/gemini-helium", cost.PricingSnapshot.ResolvedModel)
+		require.InDelta(t, 0.0071, cost.TotalCost, 1e-9)
+	})
+
+	t.Run("vertex_ai fallback when gemini prefix absent", func(t *testing.T) {
+		ps := &PricingService{
+			pricingData: map[string]*LiteLLMModelPricing{
+				"vertex_ai/gemini-4-neon": {
+					InputCostPerToken:       3e-6,
+					OutputCostPerToken:      12e-6,
+					CacheReadInputTokenCost: 1e-6,
+				},
+			},
+		}
+		bs := NewBillingService(&config.Config{}, ps)
+
+		cost, missing, err := bs.CalculateExactCostWithThinkingSuffixFallback("gemini-4-neon-high", tokens, 1.0)
+		require.NoError(t, err)
+		require.False(t, missing)
+		require.Equal(t, "gemini-4-neon-high", cost.PricingSnapshot.BilledModel)
+		require.Equal(t, "vertex_ai/gemini-4-neon", cost.PricingSnapshot.ResolvedModel)
+		// 1000*3e-6 + 500*12e-6 + 200*1e-6 = 0.003 + 0.006 + 0.0002 = 0.0092
+		require.InDelta(t, 0.0092, cost.TotalCost, 1e-9)
+	})
+
+	t.Run("invalid gemini prefix falls through to valid vertex_ai or returns missing", func(t *testing.T) {
+		ps := &PricingService{
+			pricingData: map[string]*LiteLLMModelPricing{
+				"gemini/gemini-4-helium": {
+					InputCostPerToken:  0,
+					OutputCostPerToken: 0,
+				},
+				"vertex_ai/gemini-4-helium": {
+					InputCostPerToken:  4e-6,
+					OutputCostPerToken: 16e-6,
+				},
+			},
+		}
+		bs := NewBillingService(&config.Config{}, ps)
+
+		cost, missing, err := bs.CalculateExactCostWithThinkingSuffixFallback("gemini-4-helium-medium", tokens, 1.0)
+		require.NoError(t, err)
+		require.False(t, missing)
+		require.Equal(t, "gemini-4-helium-medium", cost.PricingSnapshot.BilledModel)
+		require.Equal(t, "vertex_ai/gemini-4-helium", cost.PricingSnapshot.ResolvedModel)
+		require.InDelta(t, 0.012, cost.TotalCost, 1e-9)
+
+		// When neither gemini/ nor vertex_ai/ has valid pricing, return missing = true.
+		psInvalid := &PricingService{
+			pricingData: map[string]*LiteLLMModelPricing{
+				"gemini/gemini-4-helium": {
+					InputCostPerToken:  0,
+					OutputCostPerToken: 0,
+				},
+				"vertex_ai/gemini-4-helium": {
+					InputCostPerToken:  1e-6,
+					OutputCostPerToken: 0,
+				},
+			},
+		}
+		bsInvalid := NewBillingService(&config.Config{}, psInvalid)
+
+		cost, missing, err = bsInvalid.CalculateExactCostWithThinkingSuffixFallback("gemini-4-helium-medium", tokens, 1.0)
+		require.NoError(t, err)
+		require.True(t, missing)
+		require.Equal(t, 0.0, cost.TotalCost)
+	})
+
+	t.Run("bare key and admin override beat provider prefix", func(t *testing.T) {
+		psBare := &PricingService{
+			pricingData: map[string]*LiteLLMModelPricing{
+				"gemini-helium": {
+					InputCostPerToken:  1e-6,
+					OutputCostPerToken: 2e-6,
+				},
+				"gemini/gemini-helium": {
+					InputCostPerToken:  9e-6,
+					OutputCostPerToken: 9e-6,
+				},
+			},
+		}
+		bsBare := NewBillingService(&config.Config{}, psBare)
+
+		cost, missing, err := bsBare.CalculateExactCostWithThinkingSuffixFallback("gemini-helium-medium", tokens, 1.0)
+		require.NoError(t, err)
+		require.False(t, missing)
+		require.Equal(t, "gemini-helium-medium", cost.PricingSnapshot.BilledModel)
+		require.Equal(t, "gemini-helium", cost.PricingSnapshot.ResolvedModel)
+		require.InDelta(t, 0.002, cost.TotalCost, 1e-9)
+
+		psOverrideBase := &PricingService{
+			pricingData: map[string]*LiteLLMModelPricing{
+				"gemini/gemini-helium": {
+					InputCostPerToken:  9e-6,
+					OutputCostPerToken: 9e-6,
+				},
+			},
+			modelOverrides: map[string]ModelPriceOverride{
+				"gemini-helium": {Input: g3FloatPtr(3), Output: g3FloatPtr(6)},
+			},
+		}
+		bsOverrideBase := NewBillingService(&config.Config{}, psOverrideBase)
+
+		cost, missing, err = bsOverrideBase.CalculateExactCostWithThinkingSuffixFallback("gemini-helium-medium", tokens, 1.0)
+		require.NoError(t, err)
+		require.False(t, missing)
+		require.Equal(t, "gemini-helium-medium", cost.PricingSnapshot.BilledModel)
+		require.Equal(t, "gemini-helium", cost.PricingSnapshot.ResolvedModel)
+		require.InDelta(t, 0.006, cost.TotalCost, 1e-9)
+
+		psOverrideReq := &PricingService{
+			pricingData: map[string]*LiteLLMModelPricing{
+				"gemini/gemini-helium": {
+					InputCostPerToken:  9e-6,
+					OutputCostPerToken: 9e-6,
+				},
+			},
+			modelOverrides: map[string]ModelPriceOverride{
+				"gemini-helium-medium": {Input: g3FloatPtr(5), Output: g3FloatPtr(10)},
+			},
+		}
+		bsOverrideReq := NewBillingService(&config.Config{}, psOverrideReq)
+
+		cost, missing, err = bsOverrideReq.CalculateExactCostWithThinkingSuffixFallback("gemini-helium-medium", tokens, 1.0)
+		require.NoError(t, err)
+		require.False(t, missing)
+		require.Equal(t, "gemini-helium-medium", cost.PricingSnapshot.BilledModel)
+		require.Equal(t, "gemini-helium-medium", cost.PricingSnapshot.ResolvedModel)
+		require.InDelta(t, 0.010, cost.TotalCost, 1e-9)
+	})
+
+	t.Run("double suffix and non-gemini prefix lookup rejected", func(t *testing.T) {
+		ps := &PricingService{
+			pricingData: map[string]*LiteLLMModelPricing{
+				"gemini/gemini-helium": {
+					InputCostPerToken:  2e-6,
+					OutputCostPerToken: 10e-6,
+				},
+				"gemini/claude-unknown": {
+					InputCostPerToken:  2e-6,
+					OutputCostPerToken: 10e-6,
+				},
+				"vertex_ai/claude-unknown": {
+					InputCostPerToken:  2e-6,
+					OutputCostPerToken: 10e-6,
+				},
+			},
+		}
+		bs := NewBillingService(&config.Config{}, ps)
+
+		cost, missing, err := bs.CalculateExactCostWithThinkingSuffixFallback("gemini-helium-medium-low", tokens, 1.0)
+		require.NoError(t, err)
+		require.True(t, missing)
+		require.Equal(t, 0.0, cost.TotalCost)
+
+		cost, missing, err = bs.CalculateExactCostWithThinkingSuffixFallback("claude-unknown-high", tokens, 1.0)
+		require.NoError(t, err)
+		require.True(t, missing)
+		require.Equal(t, 0.0, cost.TotalCost)
+	})
+}
+
 func TestAntigravityOAuthVersionGuardedGatewayMethods(t *testing.T) {
 	setAGYSwitchesForG3Test(t, domain.AntigravitySwitches{
 		PlatformEnabled:   true,

@@ -472,11 +472,26 @@ func (s *BillingService) resolveExactModelPricing(model string) (*ModelPricing, 
 	return nil, false
 }
 
+func (s *BillingService) resolveAntigravityExactPricing(cand string) (*ModelPricing, bool) {
+	if pricing, ok := s.resolveExactModelPricing(cand); ok {
+		return pricing, true
+	}
+	if strings.HasPrefix(cand, "gemini-") && !strings.Contains(cand, "/") {
+		for _, prefix := range []string{"gemini/", "vertex_ai/"} {
+			if pricing, ok := s.resolveExactModelPricing(prefix + cand); ok {
+				return pricing, true
+			}
+		}
+	}
+	return nil, false
+}
+
 // CalculateExactCostWithThinkingSuffixFallback performs strict pricing for the
 // Antigravity gateway:
-//  1. Exact lookup on normalized requestedModel.
+//  1. Exact lookup on normalized requestedModel (bare key/alias/override first,
+//     then gemini/<cand> and vertex_ai/<cand> for unprefixed gemini-* models).
 //  2. At most one strip of a known thinking suffix (-minimal/-low/-medium/-high/-xhigh)
-//     followed by exact lookup on the base model name.
+//     followed by the same exact lookup on the base model name.
 //  3. If still unpriced, returns (&CostBreakdown{}, true, nil) without any
 //     fuzzy/prefix match or hardcoded family fallback.
 func (s *BillingService) CalculateExactCostWithThinkingSuffixFallback(
@@ -485,17 +500,17 @@ func (s *BillingService) CalculateExactCostWithThinkingSuffixFallback(
 	multiplier float64,
 ) (*CostBreakdown, bool, error) {
 	reqModel := strings.ToLower(strings.TrimSpace(requestedModel))
-	pricing, ok := s.resolveExactModelPricing(reqModel)
+	pricing, ok := s.resolveAntigravityExactPricing(reqModel)
 	if !ok {
 		if base, stripped := stripOneThinkingSuffix(reqModel); stripped {
-			pricing, ok = s.resolveExactModelPricing(base)
-			if ok && pricing != nil && pricing.Snapshot != nil {
-				pricing.Snapshot.BilledModel = reqModel
-			}
+			pricing, ok = s.resolveAntigravityExactPricing(base)
 		}
 	}
 	if !ok || pricing == nil {
 		return &CostBreakdown{}, true, nil
+	}
+	if pricing.Snapshot != nil {
+		pricing.Snapshot.BilledModel = reqModel
 	}
 	return s.calculateCostAndSnapshot(reqModel, tokens, multiplier, "", pricing), false, nil
 }
