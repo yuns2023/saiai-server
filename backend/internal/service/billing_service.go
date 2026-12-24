@@ -524,7 +524,22 @@ func (s *BillingService) resolveAntigravityExactPricingFrom(cand string, bare pr
 					return pricing, true, false
 				}
 			}
-			if fallbackOverrideRes == nil && merged.Input != nil && merged.Output != nil {
+			// A complete admin override on the higher-priority prefix key
+			// (e.g. gemini/<cand>) must win over a lower-priority provider's
+			// dynamic price (e.g. vertex_ai/<cand>).
+			if pref.Override.Input != nil && pref.Override.Output != nil {
+				pref.Override = merged
+				pref.Dynamic = nil
+				if pricing, ok := s.buildExactModelPricing(pref); ok {
+					return pricing, true, false
+				}
+			}
+			// A dangling/invalid explicit alias on a provider-prefixed key
+			// must block further provider-prefix and thinking-suffix fallback.
+			if pref.Alias != "" {
+				return nil, false, true
+			}
+			if fallbackOverrideRes == nil && !pref.Override.Empty() && merged.Input != nil && merged.Output != nil {
 				pref.Override = merged
 				pref.Dynamic = nil
 				cp := pref
@@ -556,7 +571,8 @@ func (s *BillingService) resolveAntigravityExactPricingFrom(cand string, bare pr
 //     names (where the stripped base still ends in a known thinking suffix) are
 //     rejected so intermediate keys such as gemini/gemini-helium-medium cannot
 //     match gemini-helium-medium-low.
-//  3. Explicit dangling/invalid aliases block prefix and suffix fallback.
+//  3. Explicit dangling/invalid aliases on bare or provider-prefixed candidates
+//     block further prefix and suffix fallback.
 //  4. Partial and explicit-zero admin overrides are merged field-by-field with
 //     precedence: requestedModel > stripped base > matched provider-prefixed key.
 //  5. If still unpriced, returns (&CostBreakdown{}, true, nil) without any
