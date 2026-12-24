@@ -161,7 +161,7 @@
           </div>
         </div>
 
-        <section v-if="showManagedLaunch" data-testid="client-launch" class="space-y-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-800">
+        <section v-if="hasManagedLaunch" data-testid="client-launch" class="space-y-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-800">
           <h4 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('keys.useKeyModal.launch.title') }}</h4>
           <ul class="space-y-2 text-sm">
             <li v-for="entry in launchCommands" :key="entry.command" class="flex flex-wrap items-center gap-2">
@@ -209,7 +209,7 @@
           </p>
         </div>
 
-        <details v-if="showManagedLaunch" ref="configurationDetails" class="text-xs text-gray-500 dark:text-gray-400">
+        <details v-if="hasManagedLaunch" ref="configurationDetails" class="text-xs text-gray-500 dark:text-gray-400">
           <summary class="cursor-pointer py-1">{{ t('keys.useKeyModal.detailsTitle') }}</summary>
           <div class="mt-2 space-y-2">
             <template v-if="platform === 'anthropic'">
@@ -383,8 +383,11 @@ const defaultClientTab = computed(() => {
   }
 })
 
-const hasManagedLaunch = computed(() => props.platform === 'anthropic' || props.platform === 'openai' || isAntigravityActive.value)
-const showManagedLaunch = computed(() => hasManagedLaunch.value && !isAntigravityInvalidEndpoint.value)
+const hasManagedLaunch = computed(
+  () =>
+    (props.platform === 'anthropic' || props.platform === 'openai' || isAntigravityActive.value) &&
+    !isAntigravityInvalidEndpoint.value
+)
 const launchCommands = computed(() => {
   if (props.platform === 'anthropic') {
     return [{ label: t('keys.useKeyModal.launch.terminal'), command: 'claude' }]
