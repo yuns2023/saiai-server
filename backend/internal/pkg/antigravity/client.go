@@ -114,11 +114,19 @@ type TierInfo struct {
 	Name string `json:"name"`
 }
 
+// IneligibleTier represents an ineligible Cloud Code tier entry (safe fields only).
+type IneligibleTier struct {
+	ReasonCode string `json:"reasonCode"`
+	TierID     string `json:"tierId"`
+}
+
 // LoadCodeAssistResponse represents the v1internal:loadCodeAssist response.
 type LoadCodeAssistResponse struct {
-	CloudAICompanionProject string    `json:"cloudaicompanionProject"`
-	CurrentTier             *TierInfo `json:"currentTier"`
-	PaidTier                *TierInfo `json:"paidTier"`
+	CloudAICompanionProject string           `json:"cloudaicompanionProject"`
+	CurrentTier             *TierInfo        `json:"currentTier"`
+	PaidTier                *TierInfo        `json:"paidTier"`
+	AllowedTiers            []TierInfo       `json:"allowedTiers"`
+	IneligibleTiers         []IneligibleTier `json:"ineligibleTiers"`
 }
 
 // EffectiveTier returns PaidTier if populated with an ID/Name, else CurrentTier.
@@ -357,8 +365,16 @@ func (c *Client) LoadCodeAssist(ctx context.Context, accessToken, proxyURL strin
 }
 
 // RetrieveUserQuotaSummary calls /v1internal:retrieveUserQuotaSummary.
-func (c *Client) RetrieveUserQuotaSummary(ctx context.Context, accessToken, proxyURL string) (*QuotaSummaryResponse, error) {
-	req, err := http.NewRequest(http.MethodPost, c.cloudCodeBaseURL+RetrieveUserQuotaSummaryPath, bytes.NewReader([]byte(`{}`)))
+func (c *Client) RetrieveUserQuotaSummary(ctx context.Context, accessToken, projectID, proxyURL string) (*QuotaSummaryResponse, error) {
+	payload, err := json.Marshal(struct {
+		Project string `json:"project,omitempty"`
+	}{
+		Project: strings.TrimSpace(projectID),
+	})
+	if err != nil {
+		return nil, &OAuthError{Kind: ErrKindTransient, SafeMessage: "failed to encode quota summary request"}
+	}
+	req, err := http.NewRequest(http.MethodPost, c.cloudCodeBaseURL+RetrieveUserQuotaSummaryPath, bytes.NewReader(payload))
 	if err != nil {
 		return nil, &OAuthError{Kind: ErrKindTransient, SafeMessage: "failed to build quota summary request"}
 	}

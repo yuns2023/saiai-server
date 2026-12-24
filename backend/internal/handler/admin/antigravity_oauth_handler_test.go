@@ -120,7 +120,7 @@ func (agyHandlerClient) FetchUserInfo(context.Context, string, string) (*antigra
 func (agyHandlerClient) LoadCodeAssist(context.Context, string, string) (*antigravity.LoadCodeAssistResponse, error) {
 	return &antigravity.LoadCodeAssistResponse{CloudAICompanionProject: "proj-1", PaidTier: &antigravity.TierInfo{ID: "pro", Name: "Pro"}}, nil
 }
-func (agyHandlerClient) RetrieveUserQuotaSummary(context.Context, string, string) (*antigravity.QuotaSummaryResponse, error) {
+func (agyHandlerClient) RetrieveUserQuotaSummary(context.Context, string, string, string) (*antigravity.QuotaSummaryResponse, error) {
 	return &antigravity.QuotaSummaryResponse{}, nil
 }
 
