@@ -379,9 +379,13 @@ describe('UseKeyModal', () => {
     expect(wrapper.text()).not.toContain('VSCode')
     expect(wrapper.find('[data-launch-command="agy"]').exists()).toBe(true)
     expect(wrapper.find('[data-launch-command="saiai agy"]').exists()).toBe(true)
-    expect(command(wrapper)).toBe(
-      "curl -fsSL 'https://gw.example.com/saiai-cli/setup.sh' | bash -s -- init-antigravity 'https://gw.example.com' 'TEST_ONLY_API_KEY'"
+    const unixCommand = command(wrapper)
+    expect(unixCommand).toBe(
+      "curl -fsSL 'https://gw.example.com/saiai-cli/setup.sh' | bash -s -- init-antigravity 'https://gw.example.com' 'TEST_ONLY_API_KEY' && { export PATH=\"${SAIAI_HOME:-$HOME/.saiai}/shims:$PATH\"; hash -r 2>/dev/null || true; }"
     )
+    expect(unixCommand).toContain('${SAIAI_HOME:-$HOME/.saiai}/shims:$PATH')
+    expect(unixCommand).toContain('hash -r 2>/dev/null || true;')
+    expect(unixCommand).toContain('&& { ')
 
     await wrapper.findAll('button').find((button) => button.text() === 'PowerShell')!.trigger('click')
     expect(command(wrapper)).toBe(
@@ -389,9 +393,13 @@ describe('UseKeyModal', () => {
     )
 
     await wrapper.findAll('button').find((button) => button.text() === 'Windows CMD')!.trigger('click')
-    expect(command(wrapper)).toBe(
-      'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm \'https://gw.example.com/saiai-cli/setup.ps1\' | iex; Invoke-Saiai init-antigravity \'https://gw.example.com\' \'TEST_ONLY_API_KEY\'"'
+    const cmdCommand = command(wrapper)
+    expect(cmdCommand).toBe(
+      'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm \'https://gw.example.com/saiai-cli/setup.ps1\' | iex; Invoke-Saiai init-antigravity \'https://gw.example.com\' \'TEST_ONLY_API_KEY\'" && set "PATH=%USERPROFILE%\\.saiai\\shims;%PATH%"'
     )
+    expect(cmdCommand).toContain('&& set "PATH=%USERPROFILE%\\.saiai\\shims;%PATH%"')
+    expect(cmdCommand).not.toContain('(')
+    expect(cmdCommand).not.toContain(')')
   })
 
   it.each([

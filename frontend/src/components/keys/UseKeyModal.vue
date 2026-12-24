@@ -632,11 +632,11 @@ function generateAntigravityFiles(origin: string, apiKey: string): FileConfig[] 
   switch (activeTab.value) {
     case 'unix':
       path = 'Terminal'
-      content = `curl -fsSL ${unixSetupUrl} | bash -s -- ${unixArgs}`
+      content = `curl -fsSL ${unixSetupUrl} | bash -s -- ${unixArgs} && { export PATH="\${SAIAI_HOME:-\$HOME/.saiai}/shims:\$PATH"; hash -r 2>/dev/null || true; }`
       break
     case 'cmd':
       path = 'Command Prompt'
-      content = `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCommand}"`
+      content = `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCommand}" && set "PATH=%USERPROFILE%\\.saiai\\shims;%PATH%"`
       break
     case 'powershell':
       path = 'PowerShell'
