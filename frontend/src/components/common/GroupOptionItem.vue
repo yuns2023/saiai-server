@@ -11,6 +11,7 @@
         :platform="platform"
         :subscription-type="subscriptionType"
         :show-rate="false"
+        :scope="scope"
         class="groupOptionItemBadge"
       />
       <!-- Row 2: description with top spacing -->
@@ -52,6 +53,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import GroupBadge from './GroupBadge.vue'
+import { isAntigravityDisplayVisible, type PlatformDisplayScope } from '@/utils/platforms'
 import type { SubscriptionType, PlatformValue } from '@/types'
 
 interface Props {
@@ -63,13 +65,15 @@ interface Props {
   description?: string | null
   selected?: boolean
   showCheckmark?: boolean
+  scope?: PlatformDisplayScope
 }
 
 const props = withDefaults(defineProps<Props>(), {
   subscriptionType: 'standard',
   selected: false,
   showCheckmark: true,
-  userRateMultiplier: null
+  userRateMultiplier: null,
+  scope: 'admin'
 })
 
 // Whether user has a custom rate different from default
@@ -89,6 +93,11 @@ const ratePillClass = computed(() => {
       return 'bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400'
     case 'openai':
       return 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400'
+    case 'antigravity':
+      if (isAntigravityDisplayVisible(props.scope)) {
+        return 'bg-sky-50 text-sky-700 dark:bg-sky-900/20 dark:text-sky-400'
+      }
+      return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
     default: // retired / unknown platforms from historic data
       return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
   }

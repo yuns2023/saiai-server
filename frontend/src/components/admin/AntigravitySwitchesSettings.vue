@@ -265,6 +265,7 @@ async function load() {
     draft.value = { ...parsed.value.stored }
     saveUnknown.value = false
     commitAntigravitySwitchOp(opSeq, parsed.value.effective.platform_enabled === true)
+    appStore.setAntigravityUserVisible?.(parsed.value.effective.user_visible_enabled === true)
   } catch {
     if (unmounted || localSeq !== cardOpSeq || !isCurrentAntigravitySwitchOp(opSeq)) return
     loadFailed.value = true
@@ -309,6 +310,7 @@ async function save() {
       return
     }
     commitAntigravitySwitchOp(opSeq, parsed.value.effective.platform_enabled === true)
+    appStore.setAntigravityUserVisible?.(parsed.value.effective.user_visible_enabled === true)
     if (!unmounted && localSeq === cardOpSeq) {
       stored.value = { ...parsed.value.stored }
       effective.value = { ...parsed.value.effective }

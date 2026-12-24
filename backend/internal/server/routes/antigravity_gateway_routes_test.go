@@ -3,6 +3,7 @@
 package routes
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/clientproof"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -297,4 +299,95 @@ func TestAntigravityEndToEndMainAndSubEngineStream(t *testing.T) {
 	require.Equal(t, service.AntigravityEndpointStreamGenerateContent, seenInbound)
 	// GatewayService is nil in route test, so handler returns 404 after full middleware chain ran.
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
+type clientProofVerifierSpy struct {
+	called bool
+	req    service.ClientProofRequest
+}
+
+func (s *clientProofVerifierSpy) VerifyProof(_ context.Context, req service.ClientProofRequest) clientproof.Status {
+	s.called = true
+	s.req = req
+	return clientproof.StatusValid
+}
+
+func TestAntigravityRoutesClientProofTargetAndHeaderStrip(t *testing.T) {
+	setAGYSwitchesForRouteTest(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+	gin.SetMode(gin.TestMode)
+	gid := int64(5)
+	user := &service.User{ID: 7}
+	spy := &clientProofVerifierSpy{}
+	agHandler := handler.NewAntigravityGatewayHandler(nil, nil, nil, &config.Config{})
+
+	var proofHeaderAtHandler []string
+	var internalPathAtHandler string
+	var inboundEndpointAtHandler string
+
+	authMW := servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+			ID: 1, UserID: user.ID, User: user, GroupID: &gid,
+			Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, Hydrated: true},
+		})
+		c.Next()
+	})
+	inspectMW := func(c *gin.Context) {
+		proofHeaderAtHandler = append([]string(nil), c.Request.Header.Values(clientproof.HeaderName)...)
+		internalPathAtHandler = c.Request.URL.Path
+		inboundEndpointAtHandler = handler.GetInboundEndpoint(c)
+		c.Next()
+	}
+
+	sub := buildAntigravitySubEngine(
+		agHandler,
+		servermiddleware.ClientRequestID(),
+		func(c *gin.Context) { c.Next() },
+		handler.InboundEndpointMiddleware(),
+		authMW,
+		servermiddleware.ClientProof(spy),
+	)
+	r := gin.New()
+	r.Use(antigravityExactDispatchMiddleware(agHandler, sub))
+
+	target := service.AntigravityEndpointStreamGenerateContent + "?alt=sse"
+	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"model":"gemini-2.5-pro"}`))
+	req.Header.Set("Authorization", "Bearer TEST_ONLY_AGY_KEY")
+	req.Header.Set(clientproof.HeaderName, "v1.MOCK_PROOF")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	require.True(t, spy.called, "ClientProof verifier must be called on /antigravity/* route")
+	require.Equal(t, http.MethodPost, spy.req.Method)
+	require.Equal(t, target, spy.req.Target, "must verify exact external target, not rewritten internal path")
+	require.Equal(t, "TEST_ONLY_AGY_KEY", spy.req.APIKey)
+	require.Equal(t, "v1.MOCK_PROOF", spy.req.Header)
+	require.Equal(t, "", spy.req.Surface, "private rewritten path yields empty surface")
+	require.Equal(t, user.ID, spy.req.UserID)
+
+	// Also confirm ClientProof strips X-Saiai-Client-Proof before the handler runs.
+	spy2 := &clientProofVerifierSpy{}
+	probeSub := gin.New()
+	probeSub.Use(servermiddleware.ClientRequestID())
+	probeSub.Use(handler.InboundEndpointMiddleware())
+	probeSub.Use(gin.HandlerFunc(authMW))
+	probeSub.Use(servermiddleware.ClientProof(spy2))
+	probeSub.Use(requireAntigravityGroup)
+	probeSub.Use(inspectMW)
+	probeSub.POST("/stream-generate-content", agHandler.StreamGenerateContent)
+	r2 := gin.New()
+	r2.Use(antigravityExactDispatchMiddleware(agHandler, probeSub))
+	req2 := httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"model":"gemini-2.5-pro"}`))
+	req2.Header.Set("Authorization", "Bearer TEST_ONLY_AGY_KEY")
+	req2.Header.Set(clientproof.HeaderName, "v1.MOCK_PROOF")
+	w2 := httptest.NewRecorder()
+	r2.ServeHTTP(w2, req2)
+
+	require.True(t, spy2.called)
+	require.Empty(t, proofHeaderAtHandler, "X-Saiai-Client-Proof must be stripped before reaching handler")
+	require.Equal(t, "/stream-generate-content", internalPathAtHandler)
+	require.Equal(t, service.AntigravityEndpointStreamGenerateContent, inboundEndpointAtHandler)
 }

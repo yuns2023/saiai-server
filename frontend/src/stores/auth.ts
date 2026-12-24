@@ -6,6 +6,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, type LoginResponse } from '@/api'
+import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
 import type { User, LoginRequest, RegisterRequest, AuthResponse } from '@/types'
 
 const AUTH_TOKEN_KEY = 'auth_token'
@@ -224,6 +225,8 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
+    // Drop any admin-only Antigravity state from a previous session.
+    forceAntigravityPlatformDisabled()
     // Store token and user
     token.value = response.access_token
 
@@ -283,6 +286,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function setToken(newToken: string): Promise<User> {
     // Clear any previous state first (avoid mixing sessions)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
+    forceAntigravityPlatformDisabled()
     stopAutoRefresh()
     stopTokenRefresh()
     token.value = null
@@ -368,6 +372,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function clearAuth(): void {
+    forceAntigravityPlatformDisabled()
     // Stop auto-refresh
     stopAutoRefresh()
     // Stop token refresh

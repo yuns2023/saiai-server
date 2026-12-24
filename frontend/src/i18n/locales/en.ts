@@ -1196,12 +1196,14 @@ export default {
         title: 'After setup, start your client',
         terminal: 'Terminal',
         desktop: 'Desktop',
+        direct: 'Direct',
         copy: 'Copy launch command: {command}',
         claudeVscode: 'Restart VSCode and open the Claude Code extension.',
         codexVscode: 'Fully quit VSCode, reopen it, and open the Codex extension.',
         claudeRecoveryHint: 'For conflicts with old environment settings, use',
         claudeRecoveryDetails: 'saiai claude adjusts the address, authentication and proxy environment for this Claude launch only. It does not change system environment variables or configuration files. User/project settings still apply; it does not repair the VSCode extension environment.',
-        desktopHint: 'The Desktop entry supports Codex features only. Before first use, normally quit any open Codex Desktop instance.'
+        desktopHint: 'The Desktop entry supports Codex features only. Before first use, normally quit any open Codex Desktop instance.',
+        antigravityHint: 'Use agy after setup, or saiai agy to launch directly through the managed Antigravity route.'
       },
       noGroupTitle: 'Please assign a group first',
       retiredPlatform: 'This platform has been retired. No setup instructions are available.',
@@ -1212,9 +1214,17 @@ export default {
         saiaiCliDetails: 'The command includes the selected Gateway and Key. Re-running updates managed settings while preserving unrelated settings such as model selection. Check the terminal output to confirm setup succeeded for your client before starting it.',
         note: 'The setup command contains your key and may remain in the clipboard and terminal history. Do not share it.',
       },
+      antigravity: {
+        description: 'Install the official Antigravity CLI (agy) first. The command below installs or reuses SAIAI and configures the Antigravity route.',
+        saiaiCliHint: 'Re-run to update the selected route and key.',
+        saiaiCliDetails: 'Setup preserves your existing native Google login unless you pass --replace. Run saiai doctor antigravity or saiai agy status to verify, saiai agy logout to disable the SAIAI Antigravity route, or saiai uninstall to remove all managed settings.',
+        note: 'The setup command contains your key and may remain in the clipboard and terminal history. Do not share it.',
+        invalidEndpoint: 'The selected API route cannot be used for Antigravity setup. Antigravity requires an HTTPS origin (or loopback HTTP) without sub-paths, query parameters, fragments, or credentials.',
+      },
       cliTabs: {
         claudeCode: 'Claude Code',
         codexCli: 'Codex',
+        antigravityCli: 'Antigravity',
         opencode: 'OpenCode',
       },
       opencode: {

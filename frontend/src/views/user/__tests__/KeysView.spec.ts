@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, h, type PropType } from 'vue'
+import { defineComponent, h, ref, type PropType } from 'vue'
 import type { ApiKey, Group } from '@/types'
+import { antigravityPlatformEnabled } from '@/utils/platforms'
 import KeysView from '../KeysView.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +11,9 @@ const mocks = vi.hoisted(() => ({
   showSuccess: vi.fn(), showError: vi.fn(), copyToClipboard: vi.fn(),
   isCurrentStep: vi.fn(), nextStep: vi.fn()
 }))
+const appState = vi.hoisted(() => ({
+  antigravityUserVisibleEnabled: null as ReturnType<typeof ref<boolean>> | null
+}))
 
 vi.mock('@/api', () => ({
   keysAPI: { list: mocks.list, create: mocks.create, update: mocks.update, toggleStatus: mocks.toggleStatus, delete: mocks.deleteKey },
@@ -17,7 +21,16 @@ vi.mock('@/api', () => ({
   authAPI: { getPublicSettings: mocks.getPublicSettings },
   usageAPI: { getDashboardApiKeysUsage: mocks.getUsage }
 }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: mocks.showSuccess, showError: mocks.showError }) }))
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({
+    showSuccess: mocks.showSuccess,
+    showError: mocks.showError,
+    fetchPublicSettings: mocks.getPublicSettings,
+    get antigravityUserVisibleEnabled() {
+      return appState.antigravityUserVisibleEnabled?.value ?? false
+    }
+  })
+}))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { concurrency: 3 } }) }))
 vi.mock('@/stores/onboarding', () => ({ useOnboardingStore: () => ({ isCurrentStep: mocks.isCurrentStep, nextStep: mocks.nextStep }) }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard: mocks.copyToClipboard }) }))
@@ -324,5 +337,82 @@ describe('user KeysView setup guidance', () => {
     await buttonWithText(wrapper, 'keys.useKey').trigger('click')
     expect(wrapper.find('pre code').text()).toContain('TEST_ONLY_EXISTING_KEY')
     expect(wrapper.text()).not.toContain('keys.useKeyModal.createdTitle')
+  })
+
+  it('passes antigravityEnabled only for eligible active self-use keys when public visibility is true', async () => {
+    appState.antigravityUserVisibleEnabled = ref(true)
+    antigravityPlatformEnabled.value = false
+    const agySelfUse = {
+      id: 30, name: 'AGY Self Use', platform: 'antigravity', status: 'active',
+      subscription_type: 'standard', rate_multiplier: 1, market_tier: false, hosted_usage_enabled: false
+    } as Group
+    const agySub = {
+      id: 31, name: 'AGY Sub', platform: 'antigravity', status: 'active',
+      subscription_type: 'subscription', rate_multiplier: 1, market_tier: false, hosted_usage_enabled: false
+    } as Group
+    const agySubMissing = {
+      id: 32, name: 'AGY Sub Missing', platform: 'antigravity', status: 'active',
+      subscription_type: 'subscription', rate_multiplier: 1, market_tier: false, hosted_usage_enabled: false
+    } as Group
+    const agyMarket = {
+      id: 33, name: 'AGY Market', platform: 'antigravity', status: 'active',
+      subscription_type: 'standard', rate_multiplier: 1, market_tier: true, hosted_usage_enabled: false
+    } as Group
+
+    mocks.getAvailable.mockResolvedValue([agySelfUse, agySub, agyMarket])
+    mocks.getPublicSettings.mockResolvedValue({
+      api_base_url: 'https://gw.example.com',
+      api_endpoints: [],
+      antigravity_user_visible_enabled: true
+    })
+    mocks.list.mockResolvedValue({
+      items: [
+        makeKey({ id: 101, name: 'AGY OK', group_id: 30, group: agySelfUse }),
+        makeKey({ id: 102, name: 'AGY Sub OK', group_id: 31, group: agySub }),
+        makeKey({ id: 103, name: 'AGY Sub Missing', group_id: 32, group: agySubMissing }),
+        makeKey({ id: 104, name: 'AGY Market', group_id: 33, group: agyMarket })
+      ],
+      total: 4, page: 1, page_size: 10, pages: 1
+    })
+
+    const wrapper = await mountView()
+    const useButtons = wrapper.findAll('button').filter((b) => b.text() === 'keys.useKey')
+    expect(useButtons).toHaveLength(4)
+
+    await useButtons[0].trigger('click')
+    expect(wrapper.find('pre code').text()).toContain("init-antigravity 'https://gw.example.com'")
+    await buttonWithText(wrapper, 'common.close').trigger('click')
+
+    await useButtons[1].trigger('click')
+    expect(wrapper.find('pre code').text()).toContain("init-antigravity 'https://gw.example.com'")
+    await buttonWithText(wrapper, 'common.close').trigger('click')
+
+    await useButtons[2].trigger('click')
+    expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
+    await buttonWithText(wrapper, 'common.close').trigger('click')
+
+    await useButtons[3].trigger('click')
+    expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
+
+    appState.antigravityUserVisibleEnabled.value = false
+  })
+
+  it('fails closed when only admin antigravityPlatformEnabled is true on user KeysView', async () => {
+    appState.antigravityUserVisibleEnabled = ref(false)
+    antigravityPlatformEnabled.value = true
+    const agySelfUse = {
+      id: 30, name: 'AGY Self Use', platform: 'antigravity', status: 'active',
+      subscription_type: 'standard', rate_multiplier: 1, market_tier: false, hosted_usage_enabled: false
+    } as Group
+    mocks.getAvailable.mockResolvedValue([agySelfUse])
+    mocks.getPublicSettings.mockResolvedValue(null)
+    mocks.list.mockResolvedValue({
+      items: [makeKey({ id: 201, name: 'AGY AdminLeak', group_id: 30, group: agySelfUse })],
+      total: 1, page: 1, page_size: 10, pages: 1
+    })
+    const wrapper = await mountView()
+    await buttonWithText(wrapper, 'keys.useKey').trigger('click')
+    expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
+    antigravityPlatformEnabled.value = false
   })
 })

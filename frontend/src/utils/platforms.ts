@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import type { AdminGroup, Group, GroupPlatform, SupportedPlatform } from '@/types'
+import type { AdminGroup, ApiKey, Group, GroupPlatform, SupportedPlatform } from '@/types'
 
 /**
  * Platforms that can still be created, edited, scheduled or picked in a form.
@@ -19,6 +19,25 @@ export function isSupportedPlatform(platform: string | null | undefined): platfo
  * when the switches were never loaded or could not be read: unknown is off.
  */
 export const antigravityPlatformEnabled = ref(false)
+
+/**
+ * Mirrors the server's authoritative public `antigravity_user_visible_enabled`
+ * runtime gate. Owned solely by `stores/app.ts`; starts false and fails closed.
+ */
+export const antigravityUserVisibleEnabled = ref(false)
+
+export type PlatformDisplayScope = 'admin' | 'user'
+
+/**
+ * Context-scoped display visibility for Antigravity:
+ * - 'admin' (default): reads ONLY `antigravityPlatformEnabled`.
+ * - 'user': reads ONLY `antigravityUserVisibleEnabled`.
+ */
+export function isAntigravityDisplayVisible(scope: PlatformDisplayScope = 'admin'): boolean {
+  return scope === 'user'
+    ? antigravityUserVisibleEnabled.value === true
+    : antigravityPlatformEnabled.value === true
+}
 
 /** Platforms a group may be created on (or kept on) right now. */
 export function groupWritablePlatforms(): GroupPlatform[] {
@@ -73,10 +92,87 @@ export function isAntigravitySelfUseGroup(
   )
 }
 
+type KeyGroupLike = Partial<Pick<Group | AdminGroup, 'id' | 'platform' | 'status' | 'market_tier' | 'hosted_usage_enabled' | 'subscription_type'>>
+
+function isCompleteKeyGroup(group: KeyGroupLike | null | undefined, expectedId: number): group is KeyGroupLike & {
+  id: number
+  platform: string
+  status: string
+  market_tier: boolean
+  hosted_usage_enabled: boolean
+} {
+  return (
+    group != null &&
+    group.id === expectedId &&
+    typeof group.platform === 'string' &&
+    typeof group.status === 'string' &&
+    typeof group.market_tier === 'boolean' &&
+    typeof group.hosted_usage_enabled === 'boolean'
+  )
+}
+
+function groupsContradict(a: KeyGroupLike, b: KeyGroupLike): boolean {
+  if (typeof a.platform === 'string' && typeof b.platform === 'string' && a.platform !== b.platform) return true
+  if (typeof a.status === 'string' && typeof b.status === 'string' && a.status !== b.status) return true
+  if (typeof a.market_tier === 'boolean' && typeof b.market_tier === 'boolean' && a.market_tier !== b.market_tier) return true
+  if (typeof a.hosted_usage_enabled === 'boolean' && typeof b.hosted_usage_enabled === 'boolean' && a.hosted_usage_enabled !== b.hosted_usage_enabled) return true
+  if (typeof a.subscription_type === 'string' && typeof b.subscription_type === 'string' && a.subscription_type !== b.subscription_type) return true
+  return false
+}
+
+/**
+ * Resolves the complete group object matching a positive `key.group_id`,
+ * preferring complete embedded `key.group` data and falling back to
+ * `availableGroups` when the embedded group is absent or incomplete (e.g.
+ * newly created keys). Fails closed (`null`) on missing IDs or contradictions.
+ */
+export function resolveAntigravityKeyGroup(
+  key: Pick<ApiKey, 'group_id' | 'group'> | null | undefined,
+  availableGroups: readonly KeyGroupLike[]
+): KeyGroupLike | null {
+  const groupId = key?.group_id
+  if (typeof groupId !== 'number' || groupId <= 0) return null
+  const avail = availableGroups.find((g) => g.id === groupId) ?? null
+  const embedded = key?.group?.id === groupId ? key.group : null
+  if (embedded && avail && groupsContradict(embedded, avail)) {
+    return null
+  }
+  if (isCompleteKeyGroup(embedded, groupId)) {
+    return embedded
+  }
+  return avail
+}
+
+/**
+ * Strictly true only when public user visibility is enabled, the resolved
+ * group matches a positive `group_id`, is `status === 'active'`, satisfies
+ * `isAntigravitySelfUseGroup()`, and (for subscription groups) is confirmed
+ * present in the loaded available groups list.
+ */
+export function isAntigravityKeySetupEligible(
+  key: Pick<ApiKey, 'group_id' | 'group'> | null | undefined,
+  availableGroups: readonly KeyGroupLike[],
+  userVisibleEnabled: boolean
+): boolean {
+  if (userVisibleEnabled !== true) return false
+  const groupId = key?.group_id
+  if (typeof groupId !== 'number' || groupId <= 0) return false
+  const resolved = resolveAntigravityKeyGroup(key, availableGroups)
+  if (!isCompleteKeyGroup(resolved, groupId) || resolved.status !== 'active') return false
+  if (!isAntigravitySelfUseGroup(resolved)) return false
+  if (resolved.subscription_type === 'subscription') {
+    const avail = availableGroups.find((g) => g.id === groupId) ?? null
+    if (!isCompleteKeyGroup(avail, groupId) || avail.status !== 'active' || !isAntigravitySelfUseGroup(avail)) {
+      return false
+    }
+  }
+  return true
+}
+
 /** Display label for a platform value read from the server (unknown values shown as-is). */
-export function platformLabel(platform: string | null | undefined): string {
+export function platformLabel(platform: string | null | undefined, scope: PlatformDisplayScope = 'admin'): string {
   if (platform === 'anthropic') return 'Anthropic'
   if (platform === 'openai') return 'OpenAI'
-  if (platform === 'antigravity' && antigravityPlatformEnabled.value) return 'Antigravity'
+  if (platform === 'antigravity' && isAntigravityDisplayVisible(scope)) return 'Antigravity'
   return platform || ''
 }

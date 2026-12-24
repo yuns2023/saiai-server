@@ -109,6 +109,15 @@
           </nav>
         </div>
 
+        <div
+          v-if="isAntigravityInvalidEndpoint"
+          data-testid="antigravity-invalid-endpoint"
+          class="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-300"
+        >
+          <Icon name="exclamationCircle" size="md" class="mt-0.5 flex-shrink-0 text-amber-500" />
+          <p>{{ t('keys.useKeyModal.antigravity.invalidEndpoint') }}</p>
+        </div>
+
         <p v-if="showShellTabs" class="text-sm text-gray-600 dark:text-gray-400">
           {{ t('keys.useKeyModal.steps.runHint', { terminal: terminalName }) }}
         </p>
@@ -152,7 +161,7 @@
           </div>
         </div>
 
-        <section v-if="hasManagedLaunch" data-testid="client-launch" class="space-y-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-800">
+        <section v-if="showManagedLaunch" data-testid="client-launch" class="space-y-3 rounded-xl bg-gray-50 p-4 dark:bg-dark-800">
           <h4 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('keys.useKeyModal.launch.title') }}</h4>
           <ul class="space-y-2 text-sm">
             <li v-for="entry in launchCommands" :key="entry.command" class="flex flex-wrap items-center gap-2">
@@ -169,7 +178,7 @@
                 {{ t(copiedCommand === entry.command ? 'keys.useKeyModal.copied' : 'keys.useKeyModal.copy') }}
               </button>
             </li>
-            <li class="flex items-start gap-2">
+            <li v-if="!isAntigravityActive" class="flex items-start gap-2">
               <span class="w-14 shrink-0 text-gray-600 dark:text-gray-400">VSCode</span>
               <p>{{ t(platform === 'anthropic' ? 'keys.useKeyModal.launch.claudeVscode' : 'keys.useKeyModal.launch.codexVscode') }}</p>
             </li>
@@ -188,6 +197,7 @@
               {{ t(copiedCommand === 'saiai claude' ? 'keys.useKeyModal.copied' : 'keys.useKeyModal.copy') }}
             </button>
           </div>
+          <p v-else-if="isAntigravityActive" class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.useKeyModal.launch.antigravityHint') }}</p>
           <p v-else class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.useKeyModal.launch.desktopHint') }}</p>
         </section>
 
@@ -199,7 +209,7 @@
           </p>
         </div>
 
-        <details v-if="hasManagedLaunch" ref="configurationDetails" class="text-xs text-gray-500 dark:text-gray-400">
+        <details v-if="showManagedLaunch" ref="configurationDetails" class="text-xs text-gray-500 dark:text-gray-400">
           <summary class="cursor-pointer py-1">{{ t('keys.useKeyModal.detailsTitle') }}</summary>
           <div class="mt-2 space-y-2">
             <template v-if="platform === 'anthropic'">
@@ -207,6 +217,7 @@
               <p>{{ t('keys.useKeyModal.proxyManagement') }}</p>
               <p>{{ t('keys.useKeyModal.launch.claudeRecoveryDetails') }}</p>
             </template>
+            <p v-else-if="isAntigravityActive">{{ t('keys.useKeyModal.antigravity.saiaiCliDetails') }}</p>
             <p v-else>{{ t('keys.useKeyModal.openai.saiaiCliDetails') }}</p>
           </div>
         </details>
@@ -237,11 +248,13 @@ import { isSupportedPlatform } from '@/utils/platforms'
 
 interface Props {
   show: boolean
-	apiKey: string
-	baseUrl: string
-	apiEndpoints?: APIEndpoint[]
-	/** The key's group platform as read back; retired / unknown platforms get no setup instructions. */
-	platform: PlatformValue | null
+  apiKey: string
+  baseUrl: string
+  apiEndpoints?: APIEndpoint[]
+  /** The key's group platform as read back; retired / unknown platforms get no setup instructions. */
+  platform: PlatformValue | null
+  /** Explicit fail-closed gate for Antigravity one-click setup. */
+  antigravityEnabled?: boolean
   newlyCreated?: boolean
 }
 
@@ -261,7 +274,9 @@ interface FileConfig {
   hint?: string  // Optional hint message for this file
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  antigravityEnabled: false
+})
 const emit = defineEmits<Emits>()
 
 const { t } = useI18n()
@@ -303,7 +318,7 @@ watch(() => props.show, (show) => {
   }
 }, { immediate: true })
 
-watch([() => props.show, () => props.apiKey, () => props.platform], () => {
+watch([() => props.show, () => props.apiKey, () => props.platform, () => props.antigravityEnabled], () => {
   resetCopyFeedback()
   if (configurationDetails.value) configurationDetails.value.open = false
 })
@@ -319,6 +334,41 @@ watch(availableEndpoints, (endpoints) => {
   }
 })
 
+const isAntigravityActive = computed(() => props.platform === 'antigravity' && props.antigravityEnabled === true)
+
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase()
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '[::1]'
+}
+
+function getAntigravityGatewayOrigin(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  const protocolAllowed =
+    parsed.protocol === 'https:' ||
+    (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))
+  if (!protocolAllowed) return null
+  if (parsed.username !== '' || parsed.password !== '') return null
+  if (parsed.search !== '' || parsed.hash !== '') return null
+  if (parsed.pathname !== '' && parsed.pathname !== '/' && parsed.pathname !== '/v1' && parsed.pathname !== '/v1/') {
+    return null
+  }
+  return parsed.origin
+}
+
+const antigravityGatewayOrigin = computed(() =>
+  isAntigravityActive.value ? getAntigravityGatewayOrigin(effectiveBaseUrl.value) : null
+)
+const isAntigravityInvalidEndpoint = computed(
+  () => isAntigravityActive.value && antigravityGatewayOrigin.value === null
+)
+
 // Reset tabs when platform changes
 const defaultClientTab = computed(() => {
   switch (props.platform) {
@@ -326,12 +376,15 @@ const defaultClientTab = computed(() => {
       return 'codex'
     case 'anthropic':
       return 'claude'
+    case 'antigravity':
+      return isAntigravityActive.value ? 'antigravity' : 'unsupported'
     default:
       return 'unsupported'
   }
 })
 
-const hasManagedLaunch = computed(() => props.platform === 'anthropic' || props.platform === 'openai')
+const hasManagedLaunch = computed(() => props.platform === 'anthropic' || props.platform === 'openai' || isAntigravityActive.value)
+const showManagedLaunch = computed(() => hasManagedLaunch.value && !isAntigravityInvalidEndpoint.value)
 const launchCommands = computed(() => {
   if (props.platform === 'anthropic') {
     return [{ label: t('keys.useKeyModal.launch.terminal'), command: 'claude' }]
@@ -342,10 +395,16 @@ const launchCommands = computed(() => {
       { label: t('keys.useKeyModal.launch.desktop'), command: 'saiai desktop codex' }
     ]
   }
+  if (isAntigravityActive.value) {
+    return [
+      { label: t('keys.useKeyModal.launch.terminal'), command: 'agy' },
+      { label: t('keys.useKeyModal.launch.direct'), command: 'saiai agy' }
+    ]
+  }
   return []
 })
 
-watch(() => props.platform, () => {
+watch([() => props.platform, () => props.antigravityEnabled], () => {
   activeTab.value = getDefaultShellTab()
   activeClientTab.value = defaultClientTab.value
 }, { immediate: true })
@@ -401,11 +460,15 @@ const TerminalIcon = {
 
 const clientTabs = computed((): TabConfig[] => {
   if (!props.platform) return []
-	switch (props.platform) {
-		case 'openai':
-			return [{ id: 'codex', label: t('keys.useKeyModal.cliTabs.codexCli'), icon: TerminalIcon }]
+  switch (props.platform) {
+    case 'openai':
+      return [{ id: 'codex', label: t('keys.useKeyModal.cliTabs.codexCli'), icon: TerminalIcon }]
     case 'anthropic':
       return [{ id: 'claude', label: t('keys.useKeyModal.cliTabs.claudeCode'), icon: TerminalIcon }]
+    case 'antigravity':
+      return isAntigravityActive.value
+        ? [{ id: 'antigravity', label: t('keys.useKeyModal.cliTabs.antigravityCli'), icon: TerminalIcon }]
+        : []
     default:
       return []
   }
@@ -418,7 +481,7 @@ const shellTabs: TabConfig[] = [
   { id: 'powershell', label: 'PowerShell', icon: WindowsIcon }
 ]
 
-const showShellTabs = computed(() => clientTabs.value.length > 0)
+const showShellTabs = computed(() => clientTabs.value.length > 0 && !isAntigravityInvalidEndpoint.value)
 
 const currentTabs = computed(() => {
   if (!showShellTabs.value) return []
@@ -426,28 +489,32 @@ const currentTabs = computed(() => {
 })
 
 const platformDescription = computed(() => {
-	switch (props.platform) {
-		case 'openai':
-			return t('keys.useKeyModal.openai.description')
+  switch (props.platform) {
+    case 'openai':
+      return t('keys.useKeyModal.openai.description')
     case 'anthropic':
       return t('keys.useKeyModal.description')
+    case 'antigravity':
+      return isAntigravityActive.value ? t('keys.useKeyModal.antigravity.description') : ''
     default:
       return ''
   }
 })
 
 const platformNote = computed(() => {
-	switch (props.platform) {
-		case 'openai':
-			return t('keys.useKeyModal.openai.note')
+  switch (props.platform) {
+    case 'openai':
+      return t('keys.useKeyModal.openai.note')
     case 'anthropic':
       return t('keys.useKeyModal.note')
+    case 'antigravity':
+      return isAntigravityActive.value ? t('keys.useKeyModal.antigravity.note') : ''
     default:
       return ''
   }
 })
 
-const platformSupported = computed(() => isSupportedPlatform(props.platform))
+const platformSupported = computed(() => isSupportedPlatform(props.platform) || isAntigravityActive.value)
 const showPlatformNote = computed(() => true)
 
 const getCliBase = (baseUrl: string) => {
@@ -503,15 +570,47 @@ const currentFiles = computed((): FileConfig[] => {
   const baseUrl = effectiveBaseUrl.value
   const apiKey = props.apiKey
 
-	switch (props.platform) {
-		case 'openai':
-			return generateCodexCliFiles(baseUrl, apiKey)
+  switch (props.platform) {
+    case 'openai':
+      return generateCodexCliFiles(baseUrl, apiKey)
     case 'anthropic':
       return generateClaudeCodeFiles(getGatewayRoot(baseUrl), apiKey)
+    case 'antigravity':
+      if (!isAntigravityActive.value || !antigravityGatewayOrigin.value) {
+        return []
+      }
+      return generateAntigravityFiles(antigravityGatewayOrigin.value, apiKey)
     default:
       return []
   }
 })
+
+function generateAntigravityFiles(origin: string, apiKey: string): FileConfig[] {
+  const unixArgs = `init-antigravity ${shellSingleQuote(origin)} ${shellSingleQuote(apiKey)}`
+  const psArgs = `init-antigravity ${powershellSingleQuote(origin)} ${powershellSingleQuote(apiKey)}`
+  let path: string
+  let content: string
+
+  switch (activeTab.value) {
+    case 'unix':
+      path = 'Terminal'
+      content = shellCliBootstrap(origin, unixArgs)
+      break
+    case 'cmd':
+      path = 'Command Prompt'
+      content = cmdCliBootstrap(origin, psArgs)
+      break
+    case 'powershell':
+      path = 'PowerShell'
+      content = powershellCliBootstrap(origin, psArgs)
+      break
+    default:
+      path = 'Terminal'
+      content = ''
+  }
+
+  return [{ path, content, hint: t('keys.useKeyModal.antigravity.saiaiCliHint') }]
+}
 
 function generateClaudeCodeFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const cliBase = getCliBase(baseUrl)

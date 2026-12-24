@@ -110,6 +110,9 @@ func ProvideAdminSettingHandler(
 	handler.SetJevSettingsService(jevSettings)
 	handler.SetReservedEmailCounter(reservedEmailCounter)
 	handler.SetAntigravitySwitchService(antigravitySwitches)
+	if antigravitySwitches != nil && settingService != nil {
+		antigravitySwitches.SetOnUserVisibleChanged(settingService.InvalidateHTMLCache)
+	}
 	return handler
 }
 

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
+import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
+import { antigravityUserVisibleEnabled } from '@/utils/platforms'
 
 vi.mock('@/api/auth', () => ({
   getPublicSettings: vi.fn(),
@@ -285,6 +287,39 @@ describe('useAppStore', () => {
 
       expect(store.publicSettingsLoaded).toBe(false)
       expect(store.cachedPublicSettings).toBeNull()
+    })
+
+    it('antigravityUserVisibleEnabled 同步且遵循单调序号与失败关闭', async () => {
+      const windowAny = window as any
+      windowAny.__APP_CONFIG__ = {
+        site_name: 'Test',
+        antigravity_user_visible_enabled: true
+      }
+      const store = useAppStore()
+      store.initFromInjectedConfig()
+      expect(store.antigravityUserVisibleEnabled).toBe(true)
+      expect(antigravityUserVisibleEnabled.value).toBe(true)
+
+      // 失败的强制刷新必须 fail closed 为 false，不能保留旧的 true
+      vi.mocked(fetchPublicSettingsAPI).mockRejectedValueOnce(new Error('network'))
+      expect(await store.fetchPublicSettings(true)).toBeNull()
+      expect(store.antigravityUserVisibleEnabled).toBe(false)
+      expect(antigravityUserVisibleEnabled.value).toBe(false)
+
+      // 旧的 in-flight 请求不能覆盖更新的 setAntigravityUserVisible 调用
+      let resolveOld!: (v: any) => void
+      vi.mocked(fetchPublicSettingsAPI).mockReturnValueOnce(new Promise((r) => { resolveOld = r }))
+      const pending = store.fetchPublicSettings(true)
+      store.setAntigravityUserVisible(true)
+      resolveOld({ site_name: 'Old', antigravity_user_visible_enabled: false })
+      expect(await pending).toBeNull()
+      expect(store.antigravityUserVisibleEnabled).toBe(true)
+      expect(antigravityUserVisibleEnabled.value).toBe(true)
+
+      // clearPublicSettingsCache 必须同时清零模块 ref
+      store.clearPublicSettingsCache()
+      expect(store.antigravityUserVisibleEnabled).toBe(false)
+      expect(antigravityUserVisibleEnabled.value).toBe(false)
     })
   })
 })

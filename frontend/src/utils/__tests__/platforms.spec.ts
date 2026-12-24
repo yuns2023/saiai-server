@@ -2,10 +2,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   SUPPORTED_PLATFORMS,
   antigravityPlatformEnabled,
+  antigravityUserVisibleEnabled,
   groupWritablePlatforms,
+  isAntigravityDisplayVisible,
+  isAntigravityKeySetupEligible,
   isGroupWritablePlatform,
   isSupportedPlatform,
-  platformLabel
+  platformLabel,
+  resolveAntigravityKeyGroup
 } from '../platforms'
 
 describe('platforms', () => {
@@ -45,5 +49,80 @@ describe('antigravity platform switch', () => {
     for (const p of ['gemini', 'sora', '', null, undefined]) {
       expect(isGroupWritablePlatform(p)).toBe(false)
     }
+  })
+})
+
+describe('antigravity user display scope and key setup eligibility', () => {
+  afterEach(() => {
+    antigravityPlatformEnabled.value = false
+    antigravityUserVisibleEnabled.value = false
+  })
+
+  it('scopes display visibility independently for admin vs user', () => {
+    antigravityPlatformEnabled.value = true
+    antigravityUserVisibleEnabled.value = false
+    expect(isAntigravityDisplayVisible('admin')).toBe(true)
+    expect(isAntigravityDisplayVisible('user')).toBe(false)
+    expect(platformLabel('antigravity', 'admin')).toBe('Antigravity')
+    expect(platformLabel('antigravity', 'user')).toBe('antigravity')
+
+    antigravityPlatformEnabled.value = false
+    antigravityUserVisibleEnabled.value = true
+    expect(isAntigravityDisplayVisible('admin')).toBe(false)
+    expect(isAntigravityDisplayVisible('user')).toBe(true)
+    expect(platformLabel('antigravity', 'admin')).toBe('antigravity')
+    expect(platformLabel('antigravity', 'user')).toBe('Antigravity')
+  })
+
+  it('resolves complete group strictly and enforces active self-use + subscription membership', () => {
+    const selfUse = {
+      id: 10, platform: 'antigravity', status: 'active' as const,
+      market_tier: false, hosted_usage_enabled: false, subscription_type: 'standard' as const
+    }
+    const subGroup = {
+      id: 11, platform: 'antigravity', status: 'active' as const,
+      market_tier: false, hosted_usage_enabled: false, subscription_type: 'subscription' as const
+    }
+    const marketGroup = { ...selfUse, id: 12, market_tier: true }
+    const hostedGroup = { ...selfUse, id: 13, hosted_usage_enabled: true }
+    const inactiveGroup = { ...selfUse, id: 14, status: 'inactive' as const }
+
+    // Hidden when public flag is false
+    expect(isAntigravityKeySetupEligible({ group_id: 10, group: selfUse as any }, [selfUse], false)).toBe(false)
+
+    // Eligible standard key
+    expect(isAntigravityKeySetupEligible({ group_id: 10, group: selfUse as any }, [selfUse], true)).toBe(true)
+
+    // Newly created key without embedded group falls back to availableGroups
+    expect(resolveAntigravityKeyGroup({ group_id: 10, group: undefined }, [selfUse])).toEqual(selfUse)
+    expect(isAntigravityKeySetupEligible({ group_id: 10, group: undefined }, [selfUse], true)).toBe(true)
+
+    // Incomplete embedded group falls back to availableGroups
+    expect(isAntigravityKeySetupEligible(
+      { group_id: 10, group: { id: 10, platform: 'antigravity' } as any },
+      [selfUse],
+      true
+    )).toBe(true)
+
+    // Incomplete embedded group with NO available fallback fails closed (missing flags)
+    expect(isAntigravityKeySetupEligible(
+      { group_id: 10, group: { id: 10, platform: 'antigravity', status: 'active' } as any },
+      [],
+      true
+    )).toBe(false)
+
+    // Contradictory embedded vs available group fails closed
+    expect(resolveAntigravityKeyGroup({ group_id: 10, group: { ...selfUse, market_tier: true } as any }, [selfUse])).toBeNull()
+    expect(isAntigravityKeySetupEligible({ group_id: 10, group: { ...selfUse, status: 'inactive' } as any }, [selfUse], true)).toBe(false)
+
+    // Market, hosted, inactive, invalid group_id fail closed
+    expect(isAntigravityKeySetupEligible({ group_id: 12, group: marketGroup as any }, [marketGroup], true)).toBe(false)
+    expect(isAntigravityKeySetupEligible({ group_id: 13, group: hostedGroup as any }, [hostedGroup], true)).toBe(false)
+    expect(isAntigravityKeySetupEligible({ group_id: 14, group: inactiveGroup as any }, [inactiveGroup], true)).toBe(false)
+    expect(isAntigravityKeySetupEligible({ group_id: 0, group: { ...selfUse, id: 0 } as any }, [], true)).toBe(false)
+
+    // Subscription group requires presence in loaded availableGroups
+    expect(isAntigravityKeySetupEligible({ group_id: 11, group: subGroup as any }, [], true)).toBe(false)
+    expect(isAntigravityKeySetupEligible({ group_id: 11, group: subGroup as any }, [subGroup], true)).toBe(true)
   })
 })

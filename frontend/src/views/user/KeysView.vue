@@ -103,6 +103,7 @@
                   :rate-multiplier="row.group.rate_multiplier"
                   :user-rate-multiplier="row.group.hosted_usage_enabled ? null : userGroupRates[row.group.id]"
                   :show-rate="!isAskGroup(row.group)"
+                  scope="user"
                 />
                 <span v-else class="text-sm text-gray-400 dark:text-dark-500">{{
                   t('keys.noGroup')
@@ -414,6 +415,7 @@
                 :subscription-type="(option as unknown as GroupOption).subscriptionType"
                 :rate-multiplier="(option as unknown as GroupOption).rate"
                 :user-rate-multiplier="(option as unknown as GroupOption).userRate"
+                scope="user"
               />
               <span v-else class="text-gray-400">{{ t('keys.selectGroup') }}</span>
             </template>
@@ -426,6 +428,7 @@
                 :user-rate-multiplier="(option as unknown as GroupOption).userRate"
                 :description="(option as unknown as GroupOption).description"
                 :selected="selected"
+                scope="user"
               />
             </template>
           </Select>
@@ -953,6 +956,7 @@
       :base-url="publicSettings?.api_base_url || ''"
       :api-endpoints="publicSettings?.api_endpoints || []"
       :platform="selectedKeyPlatform"
+      :antigravity-enabled="selectedKeyAntigravityEligible"
       :newly-created="useKeyNewlyCreated"
       @close="closeUseKeyModal"
     />
@@ -1019,6 +1023,7 @@
                 selectedKeyForGroup?.group_id === option.value ||
                 (!selectedKeyForGroup?.group_id && option.value === null)
               "
+              scope="user"
             />
           </button>
           <!-- Empty state when search has no results -->
@@ -1041,7 +1046,7 @@
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 
 const { t } = useI18n()
-import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
+import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 	import DataTable from '@/components/common/DataTable.vue'
@@ -1063,6 +1068,7 @@ import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
 import { hostedFeeBadge } from '@/utils/hostedUsage'
 import { capBelowMin, checkCap, groupAskRange, isAskGroup, keyMarketErrorText, policyBlocksAsk, priceText, samePrice } from '@/utils/market'
+import { isAntigravityKeySetupEligible } from '@/utils/platforms'
 
 // Helper to format date for datetime-local input
 const formatDateTimeLocal = (isoDate: string): string => {
@@ -1142,9 +1148,17 @@ const showUseKeyModal = ref(false)
 const useKeyNewlyCreated = ref(false)
 const advancedKey = ref<ApiKey | null>(null)
 const selectedKey = ref<ApiKey | null>(null)
+const availableGroupsLoaded = ref(false)
 const selectedKeyPlatform = computed(() => selectedKey.value?.group?.platform
   ?? groups.value.find((group) => group.id === selectedKey.value?.group_id)?.platform
   ?? null)
+const selectedKeyAntigravityEligible = computed(() =>
+  isAntigravityKeySetupEligible(
+    selectedKey.value,
+    availableGroupsLoaded.value ? groups.value : [],
+    appStore.antigravityUserVisibleEnabled === true
+  )
+)
 const copiedApiKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
 const publicSettings = ref<PublicSettings | null>(null)
@@ -1373,7 +1387,9 @@ const loadApiKeys = async () => {
 const loadGroups = async () => {
   try {
     groups.value = await userGroupsAPI.getAvailable()
+    availableGroupsLoaded.value = true
   } catch (error) {
+    availableGroupsLoaded.value = false
     console.error('Failed to load groups:', error)
   }
 }
@@ -1387,10 +1403,11 @@ const loadUserGroupRates = async () => {
 }
 
 const loadPublicSettings = async () => {
-  try {
-    publicSettings.value = await authAPI.getPublicSettings()
-  } catch (error) {
-    console.error('Failed to load public settings:', error)
+  const settings = await appStore.fetchPublicSettings(true)
+  if (settings) {
+    publicSettings.value = settings
+  } else {
+    publicSettings.value = null
   }
 }
 

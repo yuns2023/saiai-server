@@ -194,6 +194,8 @@ export interface PublicSettings {
   analytics_ga_measurement_id?: string
   /** Cloudflare Web Analytics beacon token (32 hex); '' or absent = off. Checked again before use. */
   analytics_cf_beacon_token?: string
+  /** Antigravity user visibility gate (absent on older servers = off). Classic UI only; AOG never exposes Antigravity setup. */
+  antigravity_user_visible_enabled?: boolean
   version: string
 }
 

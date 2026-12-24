@@ -11,14 +11,16 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   put: vi.fn(),
   showSuccess: vi.fn(),
-  showError: vi.fn()
+  showError: vi.fn(),
+  setAntigravityUserVisible: vi.fn()
 }))
 
 vi.mock('@/api/client', () => ({ apiClient: { get: mocks.get, put: mocks.put } }))
 vi.mock('@/stores', () => ({
   useAppStore: () => ({
     showSuccess: mocks.showSuccess,
-    showError: mocks.showError
+    showError: mocks.showError,
+    setAntigravityUserVisible: mocks.setAntigravityUserVisible
   })
 }))
 vi.mock('vue-i18n', async (importOriginal) => {
@@ -229,5 +231,29 @@ describe('AntigravitySwitchesSettings', () => {
     resolveGet({ data: { stored: { ...allOff, platform_enabled: true }, effective: { ...allOff, platform_enabled: true } } })
     expect(await pending).toBe(true)
     expect(antigravityPlatformEnabled.value).toBe(true)
+  })
+
+  it('syncs public user visibility through appStore on successful load and save', async () => {
+    mocks.get.mockResolvedValue({
+      data: {
+        stored: { ...allOff },
+        effective: { ...allOff }
+      }
+    })
+    mocks.put.mockResolvedValue({
+      data: {
+        stored: { ...allOff, platform_enabled: true, user_visible_enabled: true },
+        effective: { ...allOff, platform_enabled: true, user_visible_enabled: true }
+      }
+    })
+    wrapper = mount(AntigravitySwitchesSettings)
+    await flushPromises()
+    expect(mocks.setAntigravityUserVisible).toHaveBeenCalledWith(false)
+
+    await wrapper.get('[data-testid="antigravity-switch-toggle-platform_enabled"]').trigger('click')
+    await wrapper.get('[data-testid="antigravity-switch-toggle-user_visible_enabled"]').trigger('click')
+    await wrapper.get('[data-testid="antigravity-switches-save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.setAntigravityUserVisible).toHaveBeenLastCalledWith(true)
   })
 })

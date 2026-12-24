@@ -7,6 +7,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { Toast, ToastType, PublicSettings } from '@/types'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
+import { antigravityUserVisibleEnabled as antigravityUserVisibleEnabledRef } from '@/utils/platforms'
 
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
@@ -216,11 +217,14 @@ export const useAppStore = defineStore('app', () => {
 
   // ==================== Public Settings Management ====================
 
+  const antigravityUserVisibleEnabled = computed(() => antigravityUserVisibleEnabledRef.value === true)
+
   /**
    * Apply settings to store state (internal helper to avoid code duplication)
    */
   function applySettings(config: PublicSettings): void {
     cachedPublicSettings.value = config
+    antigravityUserVisibleEnabledRef.value = config.antigravity_user_visible_enabled === true
     siteName.value = config.site_name || 'SAiAi'
     siteLogo.value = config.site_logo || ''
     siteVersion.value = config.version || ''
@@ -228,6 +232,22 @@ export const useAppStore = defineStore('app', () => {
     apiBaseUrl.value = config.api_base_url || ''
     docUrl.value = config.doc_url || ''
     publicSettingsLoaded.value = true
+  }
+
+  /**
+   * Authoritative mutator for public Antigravity user visibility.
+   * Advances `publicSettingsOpSeq` so an older in-flight fetch cannot revert it.
+   */
+  function setAntigravityUserVisible(enabled: boolean): void {
+    publicSettingsOpSeq += 1
+    const next = enabled === true
+    antigravityUserVisibleEnabledRef.value = next
+    if (cachedPublicSettings.value) {
+      cachedPublicSettings.value = {
+        ...cachedPublicSettings.value,
+        antigravity_user_visible_enabled: next
+      }
+    }
   }
 
   /**
@@ -284,26 +304,34 @@ export const useAppStore = defineStore('app', () => {
       if (!publicSettingsQueuedForce) {
         publicSettingsQueuedForce = publicSettingsInFlight.then(() => {
           publicSettingsQueuedForce = null
-          return startPublicSettingsFetch()
+          return startPublicSettingsFetch(true)
         })
       }
       return publicSettingsQueuedForce
     }
-    return startPublicSettingsFetch()
+    return startPublicSettingsFetch(force)
   }
 
+  let publicSettingsOpSeq = 0
   let publicSettingsInFlight: Promise<PublicSettings | null> | null = null
   let publicSettingsQueuedForce: Promise<PublicSettings | null> | null = null
 
-  function startPublicSettingsFetch(): Promise<PublicSettings | null> {
+  function startPublicSettingsFetch(force = false): Promise<PublicSettings | null> {
+    const seq = ++publicSettingsOpSeq
     const request = (async () => {
       publicSettingsLoading.value = true
       try {
         const data = await fetchPublicSettingsAPI()
+        if (seq !== publicSettingsOpSeq) {
+          return null
+        }
         applySettings(data)
         return data
       } catch (error) {
         console.error('Failed to fetch public settings:', error)
+        if (force && seq === publicSettingsOpSeq) {
+          setAntigravityUserVisible(false)
+        }
         return null
       } finally {
         publicSettingsLoading.value = false
@@ -319,8 +347,10 @@ export const useAppStore = defineStore('app', () => {
    * Clear public settings cache
    */
   function clearPublicSettingsCache(): void {
+    publicSettingsOpSeq += 1
     publicSettingsLoaded.value = false
     cachedPublicSettings.value = null
+    antigravityUserVisibleEnabledRef.value = false
   }
 
   /**
@@ -358,6 +388,7 @@ export const useAppStore = defineStore('app', () => {
     // Computed
     hasActiveToasts,
     backendModeEnabled,
+    antigravityUserVisibleEnabled,
 
     // Actions
     toggleSidebar,
@@ -379,6 +410,7 @@ export const useAppStore = defineStore('app', () => {
     // Public settings actions
     fetchPublicSettings,
     clearPublicSettingsCache,
-    initFromInjectedConfig
+    initFromInjectedConfig,
+    setAntigravityUserVisible
   }
 })

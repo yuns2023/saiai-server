@@ -17,7 +17,15 @@ vi.mock('@/api', () => ({
   authAPI: { getPublicSettings: mocks.getPublicSettings },
   usageAPI: { getDashboardApiKeysUsage: mocks.getUsage }
 }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: mocks.showSuccess, showError: mocks.showError, showInfo: mocks.showInfo }) }))
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({
+    showSuccess: mocks.showSuccess,
+    showError: mocks.showError,
+    showInfo: mocks.showInfo,
+    fetchPublicSettings: mocks.getPublicSettings,
+    antigravityUserVisibleEnabled: false
+  })
+}))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { concurrency: 3 } }) }))
 vi.mock('@/stores/onboarding', () => ({ useOnboardingStore: () => ({ isCurrentStep: mocks.isCurrentStep, nextStep: mocks.nextStep }) }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard: mocks.copyToClipboard }) }))
