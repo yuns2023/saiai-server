@@ -199,4 +199,25 @@ func TestExtractGenerateRequestMetaThinkingLevel(t *testing.T) {
 		_, err := ExtractGenerateRequestMeta([]byte(body))
 		require.ErrorIs(t, err, ErrInvalidRequestJSON, body)
 	}
+
+	// Duplicate keys follow JSON last-key-wins semantics so stale earlier values never linger.
+	dupCases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"duplicate thinkingLevel overridden by null", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH","thinkingLevel":null}}}}`, ""},
+		{"duplicate thinkingLevel overridden by invalid", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH","thinkingLevel":"` + overlong + `"}}}}`, ""},
+		{"duplicate thinkingLevel overridden by valid", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH","thinkingLevel":"LOW"}}}}`, "LOW"},
+		{"duplicate thinkingConfig without thinkingLevel clears prior", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"},"thinkingConfig":{"thinkingBudget":512}}}}`, ""},
+		{"duplicate generationConfig without thinkingConfig clears prior", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}},"generationConfig":{"temperature":0.5}}}`, ""},
+		{"duplicate request without generationConfig clears prior", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}}},"request":{"contents":[]}}`, ""},
+	}
+	for _, tc := range dupCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := ExtractGenerateRequestMeta([]byte(tc.body))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, m.ThinkingLevel)
+		})
+	}
 }

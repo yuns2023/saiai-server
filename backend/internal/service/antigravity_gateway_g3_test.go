@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -1944,6 +1945,11 @@ func TestAntigravityExtractReasoningEffort(t *testing.T) {
 		{"none level", "none", "gemini-4-neon-high", "none", false},
 		{"max level", "MAX", "gemini-3.5-flash-lite", "max", false},
 		{"custom non-empty level truncated to 20", "custom_thinking_tier_extra_value", "gemini-4-neon-high", "custom_thinking_tier", false},
+		{"multibyte utf8 custom level truncated on rune boundary", "思考强度自定义一二三", "gemini-4-neon-high", "思考强度自定", false},
+		{"mixed-case prefix Thinking-Level-High", "Thinking-Level-High", "gemini-3.5-flash-lite", "high", false},
+		{"space prefix thinking level xhigh", "thinking level xhigh", "gemini-3.5-flash-lite", "xhigh", false},
+		{"prefix only falls back to model suffix", "thinking_level_", "gemini-helium-medium", "medium", false},
+		{"prefix only without model suffix is nil", "thinking_level_", "gemini-3.5-flash-lite", "", true},
 		{"model suffix medium", "", "gemini-helium-medium", "medium", false},
 		{"model suffix high uppercase", "", "GEMINI-4-NEON-HIGH", "high", false},
 		{"model suffix low", "", "claude-sonnet-5-5-low", "low", false},
@@ -1951,6 +1957,9 @@ func TestAntigravityExtractReasoningEffort(t *testing.T) {
 		{"model suffix xhigh", "", "gemini-helium-xhigh", "xhigh", false},
 		{"model suffix max", "", "gemini-helium-max", "max", false},
 		{"double suffix rejected", "", "gemini-helium-medium-low", "", true},
+		{"leading hyphen double suffix rejected", "", "-high-low", "", true},
+		{"whitespace before suffix rejected", "", "gemini-high -low", "", true},
+		{"trailing hyphen base rejected", "", "gemini--low", "", true},
 		{"suffix only rejected", "", "-high", "", true},
 		{"no suffix returns nil", "", "gemini-3.5-flash-lite", "", true},
 		{"control char in thinkingLevel falls back to model", "HIGH\x00", "gemini-helium-medium", "medium", false},
@@ -1963,6 +1972,8 @@ func TestAntigravityExtractReasoningEffort(t *testing.T) {
 				return
 			}
 			require.NotNil(t, got)
+			require.True(t, utf8.ValidString(*got))
+			require.LessOrEqual(t, len(*got), 20)
 			require.Equal(t, tc.want, *got)
 		})
 	}

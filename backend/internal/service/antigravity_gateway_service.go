@@ -2032,8 +2032,12 @@ func deriveAntigravityReasoningEffortFromModel(requestedModel string) string {
 	if !ok {
 		return ""
 	}
+	trimmedBase := strings.TrimSpace(base)
+	if trimmedBase == "" || trimmedBase != base || strings.HasPrefix(base, "-") || strings.HasSuffix(base, "-") {
+		return ""
+	}
 	// Reject double-suffixed names (e.g. gemini-helium-medium-low) to avoid mis-extraction.
-	if _, _, doubleSuffix := stripOneAntigravityReasoningSuffix(base); doubleSuffix {
+	if _, _, doubleSuffix := stripOneAntigravityReasoningSuffix(trimmedBase); doubleSuffix {
 		return ""
 	}
 	return effort

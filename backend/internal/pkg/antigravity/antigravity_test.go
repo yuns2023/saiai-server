@@ -53,6 +53,7 @@ func TestClientExchangeAndRefresh(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodPost, r.Method)
 		require.Empty(t, r.Header.Get("X-Aicode-Account-Track"))
+		require.NotEqual(t, DefaultUserAgent, r.Header.Get("User-Agent"))
 		require.NoError(t, r.ParseForm())
 		switch r.Form.Get("grant_type") {
 		case "authorization_code":
@@ -165,6 +166,7 @@ func TestClientCloudCodeAndUserInfo(t *testing.T) {
 		case "/userinfo":
 			require.Equal(t, http.MethodGet, r.Method)
 			require.Empty(t, r.Header.Get("X-Aicode-Account-Track"))
+			require.NotEqual(t, DefaultUserAgent, r.Header.Get("User-Agent"))
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":             "gid-123",
 				"email":          "owner@example.com",

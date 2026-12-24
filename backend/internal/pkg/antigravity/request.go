@@ -187,9 +187,7 @@ func ExtractGenerateRequestMeta(decoded []byte) (GenerateRequestMeta, error) {
 			if si != "" {
 				sessionID = si
 			}
-			if tl != "" {
-				meta.ThinkingLevel = tl
-			}
+			meta.ThinkingLevel = tl
 			continue
 		}
 
@@ -279,9 +277,7 @@ func scanRequestFields(dec *json.Decoder) (rootCascadeID, cascadeID, sessionID, 
 			if err != nil {
 				return "", "", "", "", err
 			}
-			if tl != "" {
-				thinkingLevel = tl
-			}
+			thinkingLevel = tl
 		default:
 			if err := skipJSONValue(dec, 2); err != nil {
 				return "", "", "", "", err
@@ -324,9 +320,7 @@ func scanGenerationConfigFields(dec *json.Decoder) (thinkingLevel string, err er
 			if err != nil {
 				return "", err
 			}
-			if tl != "" {
-				thinkingLevel = tl
-			}
+			thinkingLevel = tl
 			continue
 		}
 		if err := skipJSONValue(dec, 3); err != nil {
@@ -365,6 +359,7 @@ func scanThinkingConfigFields(dec *json.Decoder) (thinkingLevel string, err erro
 			return "", ErrInvalidRequestJSON
 		}
 		if k == "thinkingLevel" {
+			thinkingLevel = ""
 			vTok, err := dec.Token()
 			if err != nil {
 				return "", err
