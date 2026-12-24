@@ -251,3 +251,53 @@ func TestAntigravityGatewayHandlerForwardsRawBodyAndThinkingLevel(t *testing.T) 
 	require.NotNil(t, usageRepo.logs[0].ReasoningEffort)
 	require.Equal(t, "high", *usageRepo.logs[0].ReasoningEffort)
 }
+
+func TestAntigravityGatewayHandlerRetrieveUserQuotaSummaryLocal(t *testing.T) {
+	prev := domain.CurrentAntigravitySwitches()
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+	t.Cleanup(func() { domain.SetAntigravitySwitches(prev) })
+
+	gin.SetMode(gin.TestMode)
+	gid := int64(5)
+	// nil schedulerSnapshot proves zero account selection or upstream call.
+	gwSvc := service.NewAntigravityGatewayService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{})
+	h := NewAntigravityGatewayHandler(gwSvc, nil, nil, &config.Config{})
+
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+			ID:        1,
+			Key:       "sk-secret-do-not-leak",
+			Quota:     50,
+			QuotaUsed: 12.5,
+			User:      &service.User{ID: 2, Email: "user@example.com", Balance: 999},
+			GroupID:   &gid,
+			Group:     &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, Hydrated: true},
+		})
+		c.Next()
+	})
+	r.POST("/antigravity/v1internal:retrieveUserQuotaSummary", h.RetrieveUserQuotaSummary)
+
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	_, _ = gw.Write([]byte(`{}`))
+	_ = gw.Close()
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/antigravity/v1internal:retrieveUserQuotaSummary", bytes.NewReader(buf.Bytes()))
+	req.Header.Set("Content-Encoding", "gzip")
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Header().Get("Content-Type"), "application/json")
+	body := w.Body.String()
+	require.Contains(t, body, `"saiai-key-quota"`)
+	require.Contains(t, body, `"remainingFraction":0.75`)
+	require.NotContains(t, body, "sk-secret-do-not-leak")
+	require.NotContains(t, body, "user@example.com")
+	require.NotContains(t, body, "999")
+}

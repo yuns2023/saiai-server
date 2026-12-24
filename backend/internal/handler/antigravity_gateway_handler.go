@@ -277,6 +277,7 @@ func (h *AntigravityGatewayHandler) handleControlRPC(c *gin.Context, inboundEndp
 		Subscription:     subscription,
 		GroupID:          apiKey.Group.ID,
 		RawBody:          rawBody,
+		DecodedBody:      decodedBody,
 		DecodedBodyBytes: decodedLen,
 		ContentEncoding:  encoding,
 		ContentType:      c.GetHeader("Content-Type"),

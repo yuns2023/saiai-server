@@ -28,6 +28,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"golang.org/x/sync/singleflight"
 )
 
 // Exact public inbound paths served by the Antigravity gateway.
@@ -157,6 +158,7 @@ type AntigravityControlRequest struct {
 	Subscription     *UserSubscription
 	GroupID          int64
 	RawBody          []byte
+	DecodedBody      []byte
 	DecodedBodyBytes int64
 	ContentEncoding  string
 	ContentType      string
@@ -196,11 +198,15 @@ type AntigravityGatewayService struct {
 	cfg                   *config.Config
 	userGroupRateResolver *userGroupRateResolver
 
-	cloudCodeBaseURL  string
-	nowFunc           func() time.Time
-	streamIdleTimeout time.Duration
-	drainMaxDuration  time.Duration
-	drainIdleTimeout  time.Duration
+	cloudCodeBaseURL       string
+	nowFunc                func() time.Time
+	streamIdleTimeout      time.Duration
+	drainMaxDuration       time.Duration
+	drainIdleTimeout       time.Duration
+	controlCacheTTL        time.Duration
+	controlCacheMaxEntries int
+	controlCache           antigravityControlCache
+	controlSF              singleflight.Group
 }
 
 // NewAntigravityGatewayService constructs AntigravityGatewayService.
@@ -307,6 +313,20 @@ func (s *AntigravityGatewayService) drainIdleDur() time.Duration {
 		return s.drainIdleTimeout
 	}
 	return AntigravityDrainIdleTimeout
+}
+
+func (s *AntigravityGatewayService) controlCacheTTLDuration() time.Duration {
+	if s != nil && s.controlCacheTTL > 0 {
+		return s.controlCacheTTL
+	}
+	return AntigravityControlCacheTTL
+}
+
+func (s *AntigravityGatewayService) controlCacheMaxSize() int {
+	if s != nil && s.controlCacheMaxEntries > 0 {
+		return s.controlCacheMaxEntries
+	}
+	return AntigravityControlCacheMaxEntries
 }
 
 // antigravityForbidRedirects blocks all 3xx redirects so bearer tokens are never
@@ -1473,6 +1493,10 @@ func (s *AntigravityGatewayService) HandleControlRPC(ctx context.Context, req *A
 		return nil, newAntigravityGatewayError(http.StatusInternalServerError, "api_error", "Invalid control request state")
 	}
 
+	if req.UpstreamPath == AntigravityUpstreamRetrieveUserQuotaSummary || req.InboundEndpoint == AntigravityEndpointRetrieveUserQuotaSummary {
+		return s.HandleRetrieveUserQuotaSummary(ctx, req)
+	}
+
 	deadline := s.now().Add(AntigravityControlTimeout)
 	if !req.RequestDeadline.IsZero() && req.RequestDeadline.Before(deadline) {
 		deadline = req.RequestDeadline
@@ -1549,6 +1573,119 @@ func (s *AntigravityGatewayService) attemptControl(
 	deadline time.Time,
 	totalAttempts *int,
 ) (*AntigravityControlResponse, bool, error) {
+	if isCacheableAntigravityControlPath(req.UpstreamPath) {
+		return s.attemptCachedControl(reqCtx, req, candidate, totalAttempts)
+	}
+	return s.attemptUncachedControl(reqCtx, req, candidate, deadline, totalAttempts)
+}
+
+func (s *AntigravityGatewayService) attemptCachedControl(
+	reqCtx context.Context,
+	req *AntigravityControlRequest,
+	candidate Account,
+	totalAttempts *int,
+) (*AntigravityControlResponse, bool, error) {
+	// I06: Always re-verify authoritative account state BEFORE reading cache.
+	fresh, proxyURL, err := s.verifyAuthoritativeAccount(reqCtx, candidate.ID, req.GroupID)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, true, newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")
+		}
+		return nil, false, nil
+	}
+
+	cacheKey := makeAntigravityControlCacheKey(fresh.ID, req.UpstreamPath, req)
+	if cached, ok := s.controlCache.get(cacheKey, s.now()); ok {
+		return cached, false, nil
+	}
+
+	ch := s.controlSF.DoChan(cacheKey.flightKey(), func() (any, error) {
+		if cached, ok := s.controlCache.get(cacheKey, s.now()); ok {
+			return antigravityControlFlightResult{resp: cached}, nil
+		}
+		if err := s.checkGatewayStillEnabled(); err != nil {
+			return antigravityControlFlightResult{stop: true, err: err}, nil
+		}
+		// Decouple leader context from any single waiter so one client disconnect
+		// does not abort concurrent waiters sharing the same upstream call.
+		leaderDeadline := time.Now().UTC().Add(AntigravityControlTimeout)
+		leaderCtx, cancelLeader := context.WithDeadline(context.Background(), leaderDeadline)
+		defer cancelLeader()
+
+		slotRes, slotErr := s.acquireAccountSlot(leaderCtx, fresh)
+		if slotErr != nil {
+			return antigravityControlFlightResult{
+				stop: true,
+				err:  newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "Concurrency control unavailable"),
+			}, nil
+		}
+		if !slotRes.Acquired {
+			return antigravityControlFlightResult{
+				err: newAntigravityGatewayError(http.StatusTooManyRequests, "rate_limit_error", "All available accounts are busy"),
+			}, nil
+		}
+		defer slotRes.ReleaseFunc()
+
+		leaderFresh, leaderProxy, pr := s.maybePreRefresh(leaderCtx, fresh, proxyURL, req.GroupID, leaderDeadline)
+		if pr == preRefreshSkipCandidate || leaderFresh == nil {
+			return antigravityControlFlightResult{}, nil
+		}
+
+		leaderAttempts := 0
+		resp, stop, attemptErr := s.executeControlUpstream(
+			leaderCtx,
+			req,
+			leaderFresh,
+			leaderProxy,
+			leaderDeadline,
+			func() time.Time { return time.Now().UTC() },
+			&leaderAttempts,
+		)
+		if resp != nil && resp.StatusCode == http.StatusOK {
+			cacheNow := s.now()
+			s.controlCache.set(
+				cacheKey,
+				resp.ContentType,
+				resp.Body,
+				cacheNow.Add(s.controlCacheTTLDuration()),
+				cacheNow,
+				s.controlCacheMaxSize(),
+			)
+		}
+		return antigravityControlFlightResult{
+			resp:     resp,
+			stop:     stop,
+			err:      attemptErr,
+			attempts: leaderAttempts,
+		}, nil
+	})
+
+	select {
+	case <-reqCtx.Done():
+		return nil, true, newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")
+	case sfRes := <-ch:
+		res, _ := sfRes.Val.(antigravityControlFlightResult)
+		if res.attempts > 0 {
+			*totalAttempts += res.attempts
+		}
+		if res.resp != nil {
+			return &AntigravityControlResponse{
+				StatusCode:  res.resp.StatusCode,
+				ContentType: res.resp.ContentType,
+				Body:        bytes.Clone(res.resp.Body),
+			}, false, nil
+		}
+		return nil, res.stop, res.err
+	}
+}
+
+func (s *AntigravityGatewayService) attemptUncachedControl(
+	reqCtx context.Context,
+	req *AntigravityControlRequest,
+	candidate Account,
+	deadline time.Time,
+	totalAttempts *int,
+) (*AntigravityControlResponse, bool, error) {
 	slotRes, err := s.acquireAccountSlot(reqCtx, &candidate)
 	if err != nil {
 		return nil, true, newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "Concurrency control unavailable")
@@ -1571,6 +1708,18 @@ func (s *AntigravityGatewayService) attemptControl(
 		return nil, false, nil
 	}
 
+	return s.executeControlUpstream(reqCtx, req, fresh, proxyURL, deadline, s.now, totalAttempts)
+}
+
+func (s *AntigravityGatewayService) executeControlUpstream(
+	reqCtx context.Context,
+	req *AntigravityControlRequest,
+	fresh *Account,
+	proxyURL string,
+	deadline time.Time,
+	deadlineNow func() time.Time,
+	totalAttempts *int,
+) (*AntigravityControlResponse, bool, error) {
 	forceRefreshed := false
 	for {
 		if *totalAttempts >= AntigravityMaxHTTPAttempts {
@@ -1582,7 +1731,7 @@ func (s *AntigravityGatewayService) attemptControl(
 		if err := reqCtx.Err(); err != nil {
 			return nil, true, newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")
 		}
-		if !s.now().Before(deadline) {
+		if !deadlineNow().Before(deadline) {
 			return nil, true, newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request deadline exceeded")
 		}
 		// B1: fixed ResponseHeaderTimeout keeps shared Transport cache bounded.
