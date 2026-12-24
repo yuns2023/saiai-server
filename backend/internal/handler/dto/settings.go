@@ -175,10 +175,10 @@ type PublicSettings struct {
 	StatusAvailabilityEnabled        bool             `json:"status_availability_enabled"`
 	CommunityURL                     string           `json:"community_url"`
 	KeyResaleEnabled                 bool             `json:"key_resale_enabled"`
-	AnalyticsGAMeasurementID      string `json:"analytics_ga_measurement_id"`
-	AnalyticsCFBeaconToken        string `json:"analytics_cf_beacon_token"`
-	AntigravityUserVisibleEnabled bool   `json:"antigravity_user_visible_enabled"`
-	Version                       string `json:"version"`
+	AnalyticsGAMeasurementID         string           `json:"analytics_ga_measurement_id"`
+	AnalyticsCFBeaconToken           string           `json:"analytics_cf_beacon_token"`
+	AntigravityUserVisibleEnabled    bool             `json:"antigravity_user_visible_enabled"`
+	Version                          string           `json:"version"`
 }
 
 // APIEndpoint is a trusted administrator-configured public gateway entrypoint.
