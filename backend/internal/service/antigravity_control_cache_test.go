@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -29,6 +30,29 @@ func (c *antigravityControlCache) len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.entries)
+}
+
+func (c *antigravityControlCache) bytesTotal() int64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.totalBytes
+}
+
+type countingGetByIDAccountRepo struct {
+	*g3AccountRepo
+	getByIDCalls atomic.Int64
+	onGetByID    func(int64)
+}
+
+func (r *countingGetByIDAccountRepo) GetByID(ctx context.Context, id int64) (*Account, error) {
+	n := r.getByIDCalls.Add(1)
+	if r.onGetByID != nil {
+		r.onGetByID(n)
+	}
+	return r.g3AccountRepo.GetByID(ctx, id)
 }
 
 type countingConcurrencyCache struct {
@@ -268,6 +292,84 @@ func TestAntigravityRetrieveUserQuotaSummaryLocalResponses(t *testing.T) {
 		require.InDelta(t, 1.0, *out.Groups[0].Buckets[0].RemainingFraction, 1e-9)
 	})
 
+	t.Run("unlimited_subscription_zero_balance_returns_1", func(t *testing.T) {
+		exp := fixedNow.Add(72 * time.Hour)
+		resp, err := svc.HandleRetrieveUserQuotaSummary(context.Background(), &AntigravityControlRequest{
+			APIKey: &APIKey{
+				ID:    1,
+				Quota: 0,
+				Group: &Group{
+					ID:               10,
+					Platform:         PlatformAntigravity,
+					Status:           StatusActive,
+					SubscriptionType: SubscriptionTypeSubscription,
+					Hydrated:         true,
+				},
+			},
+			User: &User{ID: 2, Balance: 0},
+			Subscription: &UserSubscription{
+				ID:        9,
+				ExpiresAt: exp,
+			},
+			GroupID: 10,
+		})
+		require.NoError(t, err)
+		var out antigravity.QuotaSummaryResponse
+		require.NoError(t, json.Unmarshal(resp.Body, &out))
+		require.Len(t, out.Groups[0].Buckets, 1)
+		b := out.Groups[0].Buckets[0]
+		require.Equal(t, "saiai-subscription", b.BucketID)
+		require.Equal(t, "Subscription", b.DisplayName)
+		require.Equal(t, "Subscription", b.Window)
+		require.Equal(t, exp.UTC().Format(time.RFC3339), b.ResetTime)
+		require.NotNil(t, b.RemainingFraction)
+		require.InDelta(t, 1.0, *b.RemainingFraction, 1e-9)
+	})
+
+	t.Run("non_finite_limits_skipped_safely", func(t *testing.T) {
+		nanVal := math.NaN()
+		infVal := math.Inf(1)
+		negInfVal := math.Inf(-1)
+		resp, err := svc.HandleRetrieveUserQuotaSummary(context.Background(), &AntigravityControlRequest{
+			APIKey: &APIKey{
+				ID:    1,
+				Quota: math.NaN(),
+				Group: &Group{
+					ID:               10,
+					Platform:         PlatformAntigravity,
+					Status:           StatusActive,
+					SubscriptionType: SubscriptionTypeSubscription,
+					FiveHourLimitUSD: &nanVal,
+					DailyLimitUSD:    &infVal,
+					WeeklyLimitUSD:   &negInfVal,
+					Hydrated:         true,
+				},
+			},
+			User:         &User{ID: 2, Balance: 0},
+			Subscription: &UserSubscription{ID: 9},
+			GroupID:      10,
+		})
+		require.NoError(t, err)
+		var out antigravity.QuotaSummaryResponse
+		require.NoError(t, json.Unmarshal(resp.Body, &out))
+		require.Len(t, out.Groups[0].Buckets, 1)
+		require.Equal(t, "saiai-subscription", out.Groups[0].Buckets[0].BucketID)
+		require.InDelta(t, 1.0, *out.Groups[0].Buckets[0].RemainingFraction, 1e-9)
+
+		// Also verify +Inf APIKey.Quota is skipped for non-subscription user.
+		resp2, err := svc.HandleRetrieveUserQuotaSummary(context.Background(), &AntigravityControlRequest{
+			APIKey:  &APIKey{ID: 1, Quota: math.Inf(1), QuotaUsed: 1},
+			User:    &User{ID: 2, Balance: math.NaN()},
+			GroupID: 10,
+		})
+		require.NoError(t, err)
+		var out2 antigravity.QuotaSummaryResponse
+		require.NoError(t, json.Unmarshal(resp2.Body, &out2))
+		require.Len(t, out2.Groups[0].Buckets, 1)
+		require.Equal(t, "saiai-balance", out2.Groups[0].Buckets[0].BucketID)
+		require.InDelta(t, 0.0, *out2.Groups[0].Buckets[0].RemainingFraction, 1e-9)
+	})
+
 	require.Zero(t, upstreamCalls.Load(), "retrieveUserQuotaSummary must never call upstream Google")
 	require.Zero(t, cc.acquireCalls.Load(), "retrieveUserQuotaSummary must never acquire an account slot")
 }
@@ -435,12 +537,19 @@ func TestAntigravityControlCacheDoesNotCacheNon200OrDisabledAccount(t *testing.T
 }
 
 func TestAntigravityControlSingleflightDedupAndWaiterCancelIsolation(t *testing.T) {
+	setAGYSwitchesForG3Test(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+
 	var upstreamCalls atomic.Int64
-	started := make(chan struct{}, 4)
+	leaderStarted := make(chan struct{})
 	release := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamCalls.Add(1)
-		started <- struct{}{}
+		if upstreamCalls.Add(1) == 1 {
+			close(leaderStarted)
+		}
 		<-release
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -448,27 +557,65 @@ func TestAntigravityControlSingleflightDedupAndWaiterCancelIsolation(t *testing.
 	}))
 	defer upstream.Close()
 
-	acc := makeMarkedAGYAccount(1, []int64{10}, 1, "tok-1")
-	svc, _, cc, _ := newControlCacheTestService(t, upstream.URL, acc)
-
 	const waiters = 10
+	allVerified := make(chan struct{})
+	var closeOnce sync.Once
+	acc := makeMarkedAGYAccount(1, []int64{10}, 1, "tok-1")
+	baseRepo := newG3AccountRepo(acc)
+	repo := &countingGetByIDAccountRepo{
+		g3AccountRepo: baseRepo,
+		onGetByID: func(n int64) {
+			if n == waiters {
+				closeOnce.Do(func() { close(allVerified) })
+			}
+		},
+	}
+	cc := &countingConcurrencyCache{}
+	cfg := &config.Config{
+		Gateway: config.GatewayConfig{
+			Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true},
+		},
+	}
+	snap := NewSchedulerSnapshotService(newG3SchedulerCache(), nil, repo, &g3GroupRepo{}, cfg)
+	svc := NewAntigravityGatewayService(
+		repo, nil, nil, nil, nil, nil, nil, nil,
+		snap, NewConcurrencyService(cc), nil, nil, nil, nil, newG3StickyStore(), nil, cfg,
+	)
+	svc.SetCloudCodeBaseURLForTest(upstream.URL)
+
 	type result struct {
 		resp *AntigravityControlResponse
 		err  error
 	}
 	results := make([]result, waiters)
 
-	cancelCtx, cancelFirst := context.WithCancel(context.Background())
+	cancelCtx, cancelLeaderWaiter := context.WithCancel(context.Background())
+	leaderDone := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := 0; i < waiters; i++ {
+
+	// Launch waiter 0 first and wait until upstream confirms it IS the leader.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(leaderDone)
+		resp, err := svc.HandleControlRPC(cancelCtx, &AntigravityControlRequest{
+			InboundEndpoint: AntigravityEndpointListExperiments,
+			UpstreamPath:    AntigravityUpstreamListExperiments,
+			APIKey:          &APIKey{ID: 1},
+			GroupID:         10,
+			RawBody:         []byte(`{"client":"agy"}`),
+			DecodedBody:     []byte(`{"client":"agy"}`),
+		})
+		results[0] = result{resp: resp, err: err}
+	}()
+	<-leaderStarted
+
+	// Launch waiters 1..9 and wait until all have passed authoritative verification.
+	for i := 1; i < waiters; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			ctx := context.Background()
-			if idx == 0 {
-				ctx = cancelCtx
-			}
-			resp, err := svc.HandleControlRPC(ctx, &AntigravityControlRequest{
+			resp, err := svc.HandleControlRPC(context.Background(), &AntigravityControlRequest{
 				InboundEndpoint: AntigravityEndpointListExperiments,
 				UpstreamPath:    AntigravityUpstreamListExperiments,
 				APIKey:          &APIKey{ID: int64(idx + 1)},
@@ -479,12 +626,11 @@ func TestAntigravityControlSingleflightDedupAndWaiterCancelIsolation(t *testing.
 			results[idx] = result{resp: resp, err: err}
 		}(i)
 	}
+	<-allVerified
 
-	// Wait until the single upstream request is in flight, then cancel waiter 0.
-	<-started
-	time.Sleep(30 * time.Millisecond)
-	cancelFirst()
-	time.Sleep(30 * time.Millisecond)
+	// Cancel the leader waiter itself and confirm it exits with 504 BEFORE releasing upstream.
+	cancelLeaderWaiter()
+	<-leaderDone
 	close(release)
 	wg.Wait()
 
@@ -497,7 +643,7 @@ func TestAntigravityControlSingleflightDedupAndWaiterCancelIsolation(t *testing.
 	require.Equal(t, http.StatusGatewayTimeout, gwErr.Status)
 
 	for i := 1; i < waiters; i++ {
-		require.NoError(t, results[i].err, "waiter %d must succeed despite waiter 0 cancellation", i)
+		require.NoError(t, results[i].err, "waiter %d must succeed despite leader waiter cancellation", i)
 		require.Equal(t, `{"experiments":[1,2,3]}`, string(results[i].resp.Body))
 		// Mutate each waiter's slice to confirm independent copies.
 		results[i].resp.Body[0] = byte('A' + i)
@@ -510,9 +656,127 @@ func TestAntigravityControlSingleflightDedupAndWaiterCancelIsolation(t *testing.
 	require.Equal(t, `{"experiments":[1,2,3]}`, string(cached.Body))
 }
 
+func TestAntigravityControlSingleflightPanicRecoveryReleasesSlot(t *testing.T) {
+	setAGYSwitchesForG3Test(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+	acc := makeMarkedAGYAccount(1, []int64{10}, 1, "")
+	acc.Credentials["expires_at"] = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	repo := newG3AccountRepo(acc)
+	cc := &countingConcurrencyCache{}
+	oauthSvc := NewAntigravityOAuthService(repo, nil, &g3ProxyRepo{}, nil, newAgyFakeTokenCache(), nil, nil, &config.Config{})
+	oauthSvc.SetClientForTest(&agyFakeClient{
+		clientID:   "cid",
+		configured: true,
+		refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+			panic("boom-secret-detail")
+		},
+	})
+	cfg := &config.Config{
+		Gateway: config.GatewayConfig{
+			Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true},
+		},
+	}
+	snap := NewSchedulerSnapshotService(newG3SchedulerCache(), nil, repo, &g3GroupRepo{}, cfg)
+	svc := NewAntigravityGatewayService(
+		repo, nil, &g3ProxyRepo{}, nil, nil, nil, nil, nil,
+		snap, NewConcurrencyService(cc), nil, nil, nil, oauthSvc, newG3StickyStore(), nil, cfg,
+	)
+
+	_, err := svc.HandleControlRPC(context.Background(), &AntigravityControlRequest{
+		InboundEndpoint: AntigravityEndpointLoadCodeAssist,
+		UpstreamPath:    AntigravityUpstreamLoadCodeAssist,
+		APIKey:          &APIKey{ID: 1},
+		GroupID:         10,
+		RawBody:         []byte(`{}`),
+		DecodedBody:     []byte(`{}`),
+	})
+	require.Error(t, err)
+	var gwErr *AntigravityGatewayError
+	require.ErrorAs(t, err, &gwErr)
+	require.Equal(t, http.StatusInternalServerError, gwErr.Status)
+	require.Equal(t, "Internal error", gwErr.Message)
+	require.NotContains(t, gwErr.Error(), "boom-secret-detail")
+	require.Equal(t, int64(1), cc.acquireCalls.Load())
+	require.Equal(t, int64(1), cc.releaseCalls.Load(), "account slot must be released even when singleflight panics")
+}
+
+func TestAntigravityControlCacheFailoverRespectsMaxHTTPAttempts(t *testing.T) {
+	setAGYSwitchesForG3Test(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+	var mu sync.Mutex
+	idxByToken := make(map[string]int)
+	var totalUpstreamCalls atomic.Int64
+	statusByToken := map[string][]int{
+		"Bearer tok-1":         {http.StatusUnauthorized},
+		"Bearer tok-2":         {http.StatusUnauthorized},
+		"Bearer tok-3":         {http.StatusUnauthorized},
+		"Bearer tok-refreshed": {http.StatusInternalServerError, http.StatusInternalServerError, http.StatusInternalServerError},
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalUpstreamCalls.Add(1)
+		tok := r.Header.Get("Authorization")
+		mu.Lock()
+		seq := statusByToken[tok]
+		i := idxByToken[tok]
+		if i < len(seq) {
+			idxByToken[tok] = i + 1
+		}
+		mu.Unlock()
+		status := http.StatusInternalServerError
+		if i < len(seq) {
+			status = seq[i]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = fmt.Fprintf(w, `{"error":{"message":"err-%d"}}`, status)
+	}))
+	defer upstream.Close()
+
+	acc1 := makeMarkedAGYAccount(1, []int64{10}, 1, "tok-1")
+	acc2 := makeMarkedAGYAccount(2, []int64{10}, 1, "tok-2")
+	acc3 := makeMarkedAGYAccount(3, []int64{10}, 1, "tok-3")
+	repo := newG3AccountRepo(acc1, acc2, acc3)
+	oauthSvc := NewAntigravityOAuthService(repo, nil, &g3ProxyRepo{}, nil, newAgyFakeTokenCache(), nil, nil, &config.Config{})
+	oauthSvc.SetClientForTest(&agyFakeClient{
+		clientID:   "cid",
+		configured: true,
+		refreshFn: func(_ context.Context, _ string, _ string) (*antigravity.TokenResponse, error) {
+			return &antigravity.TokenResponse{AccessToken: "tok-refreshed", ExpiresIn: 3600}, nil
+		},
+	})
+	cfg := &config.Config{
+		Gateway: config.GatewayConfig{
+			Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true},
+		},
+	}
+	snap := NewSchedulerSnapshotService(newG3SchedulerCache(), nil, repo, &g3GroupRepo{}, cfg)
+	svc := NewAntigravityGatewayService(
+		repo, nil, &g3ProxyRepo{}, nil, nil, nil, nil, nil,
+		snap, nil, nil, nil, nil, oauthSvc, newG3StickyStore(), nil, cfg,
+	)
+	svc.SetCloudCodeBaseURLForTest(upstream.URL)
+
+	_, err := svc.HandleControlRPC(context.Background(), &AntigravityControlRequest{
+		InboundEndpoint: AntigravityEndpointLoadCodeAssist,
+		UpstreamPath:    AntigravityUpstreamLoadCodeAssist,
+		APIKey:          &APIKey{ID: 1},
+		GroupID:         10,
+		RawBody:         []byte(`{}`),
+		DecodedBody:     []byte(`{}`),
+	})
+	require.Error(t, err)
+	require.Equal(t, int64(AntigravityMaxHTTPAttempts), totalUpstreamCalls.Load())
+}
+
 func TestAntigravityControlCacheEvictionAndSizeCap(t *testing.T) {
 	var c antigravityControlCache
-	base := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	base := time.Now().UTC().Truncate(time.Second)
 
 	makeKey := func(i int) antigravityControlCacheKey {
 		return makeAntigravityControlCacheKey(int64(i), AntigravityUpstreamFetchAdminControls, &AntigravityControlRequest{
@@ -521,18 +785,24 @@ func TestAntigravityControlCacheEvictionAndSizeCap(t *testing.T) {
 	}
 
 	// Refuse entries exceeding MaxControlDecodedBodyBytes.
-	c.set(makeKey(999), "application/json", bytes.Repeat([]byte("a"), int(antigravity.MaxControlDecodedBodyBytes)+1), base.Add(time.Minute), base, 4)
+	c.set(makeKey(999), "application/json", bytes.Repeat([]byte("a"), int(antigravity.MaxControlDecodedBodyBytes)+1), base.Add(time.Minute), base, 4, AntigravityControlCacheMaxTotalBytes)
 	require.Equal(t, 0, c.len())
+	require.Equal(t, int64(0), c.bytesTotal())
+
+	// Refuse entries exceeding maxTotalBytes.
+	c.set(makeKey(998), "application/json", []byte("0123456789"), base.Add(time.Minute), base, 4, 8)
+	require.Equal(t, 0, c.len())
+	require.Equal(t, int64(0), c.bytesTotal())
 
 	// Fill with 1 already-expired entry and 3 live entries at different expiries.
-	c.set(makeKey(1), "application/json", []byte("expired"), base.Add(-time.Second), base, 4)
-	c.set(makeKey(2), "application/json", []byte("soon"), base.Add(10*time.Second), base, 4)
-	c.set(makeKey(3), "application/json", []byte("mid"), base.Add(20*time.Second), base, 4)
-	c.set(makeKey(4), "application/json", []byte("late"), base.Add(30*time.Second), base, 4)
+	c.set(makeKey(1), "application/json", []byte("expired"), base.Add(-time.Second), base, 4, AntigravityControlCacheMaxTotalBytes)
+	c.set(makeKey(2), "application/json", []byte("soon"), base.Add(10*time.Second), base, 4, AntigravityControlCacheMaxTotalBytes)
+	c.set(makeKey(3), "application/json", []byte("mid"), base.Add(20*time.Second), base, 4, AntigravityControlCacheMaxTotalBytes)
+	c.set(makeKey(4), "application/json", []byte("late"), base.Add(30*time.Second), base, 4, AntigravityControlCacheMaxTotalBytes)
 	require.Equal(t, 4, c.len())
 
 	// Adding key 5 must sweep expired key 1 first and retain keys 2, 3, 4.
-	c.set(makeKey(5), "application/json", []byte("new1"), base.Add(40*time.Second), base, 4)
+	c.set(makeKey(5), "application/json", []byte("new1"), base.Add(40*time.Second), base, 4, AntigravityControlCacheMaxTotalBytes)
 	require.Equal(t, 4, c.len())
 	_, ok := c.get(makeKey(1), base)
 	require.False(t, ok)
@@ -540,7 +810,7 @@ func TestAntigravityControlCacheEvictionAndSizeCap(t *testing.T) {
 	require.True(t, ok)
 
 	// Adding key 6 with no expired entries must evict earliest-expiring key 2.
-	c.set(makeKey(6), "application/json", []byte("new2"), base.Add(50*time.Second), base, 4)
+	c.set(makeKey(6), "application/json", []byte("new2"), base.Add(50*time.Second), base, 4, AntigravityControlCacheMaxTotalBytes)
 	require.Equal(t, 4, c.len())
 	_, ok = c.get(makeKey(2), base)
 	require.False(t, ok)
@@ -548,4 +818,29 @@ func TestAntigravityControlCacheEvictionAndSizeCap(t *testing.T) {
 		_, ok = c.get(makeKey(id), base)
 		require.True(t, ok, "key %d should remain in cache", id)
 	}
+
+	// Total byte cap eviction: maxTotalBytes=12 with 5-byte entries.
+	var bc antigravityControlCache
+	bc.set(makeKey(10), "application/json", []byte("aaaaa"), base.Add(-time.Second), base, 10, 12) // expired
+	bc.set(makeKey(11), "application/json", []byte("bbbbb"), base.Add(10*time.Second), base, 10, 12)
+	bc.set(makeKey(12), "application/json", []byte("ccccc"), base.Add(20*time.Second), base, 10, 12)
+	// Sweeps expired key 10 (5B), leaving 11 (5B) + 12 (5B) = 10B.
+	require.Equal(t, 2, bc.len())
+	require.Equal(t, int64(10), bc.bytesTotal())
+
+	// Adding key 13 (5B) exceeds 12B -> evicts earliest-expiring key 11.
+	bc.set(makeKey(13), "application/json", []byte("ddddd"), base.Add(30*time.Second), base, 10, 12)
+	require.Equal(t, 2, bc.len())
+	require.Equal(t, int64(10), bc.bytesTotal())
+	_, ok = bc.get(makeKey(11), base)
+	require.False(t, ok)
+	_, ok = bc.get(makeKey(12), base)
+	require.True(t, ok)
+	_, ok = bc.get(makeKey(13), base)
+	require.True(t, ok)
+
+	// Overwriting key 12 with smaller payload updates totalBytes accurately.
+	bc.set(makeKey(12), "application/json", []byte("cc"), base.Add(40*time.Second), base, 10, 12)
+	require.Equal(t, 2, bc.len())
+	require.Equal(t, int64(7), bc.bytesTotal())
 }

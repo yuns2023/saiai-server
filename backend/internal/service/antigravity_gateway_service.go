@@ -198,15 +198,16 @@ type AntigravityGatewayService struct {
 	cfg                   *config.Config
 	userGroupRateResolver *userGroupRateResolver
 
-	cloudCodeBaseURL       string
-	nowFunc                func() time.Time
-	streamIdleTimeout      time.Duration
-	drainMaxDuration       time.Duration
-	drainIdleTimeout       time.Duration
-	controlCacheTTL        time.Duration
-	controlCacheMaxEntries int
-	controlCache           antigravityControlCache
-	controlSF              singleflight.Group
+	cloudCodeBaseURL          string
+	nowFunc                   func() time.Time
+	streamIdleTimeout         time.Duration
+	drainMaxDuration          time.Duration
+	drainIdleTimeout          time.Duration
+	controlCacheTTL           time.Duration
+	controlCacheMaxEntries    int
+	controlCacheMaxTotalBytes int64
+	controlCache              antigravityControlCache
+	controlSF                 singleflight.Group
 }
 
 // NewAntigravityGatewayService constructs AntigravityGatewayService.
@@ -327,6 +328,13 @@ func (s *AntigravityGatewayService) controlCacheMaxSize() int {
 		return s.controlCacheMaxEntries
 	}
 	return AntigravityControlCacheMaxEntries
+}
+
+func (s *AntigravityGatewayService) controlCacheMaxBytes() int64 {
+	if s != nil && s.controlCacheMaxTotalBytes > 0 {
+		return s.controlCacheMaxTotalBytes
+	}
+	return AntigravityControlCacheMaxTotalBytes
 }
 
 // antigravityForbidRedirects blocks all 3xx redirects so bearer tokens are never
@@ -1599,12 +1607,33 @@ func (s *AntigravityGatewayService) attemptCachedControl(
 		return cached, false, nil
 	}
 
-	ch := s.controlSF.DoChan(cacheKey.flightKey(), func() (any, error) {
+	rem := AntigravityMaxHTTPAttempts - *totalAttempts
+	if rem <= 0 {
+		return nil, false, newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Upstream retry budget exhausted")
+	}
+	leaderMaxAttempts := min(rem, 2)
+
+	ch := s.controlSF.DoChan(cacheKey.flightKey(), func() (val any, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("antigravity_gateway.control_singleflight_panic",
+					"account_id", fresh.ID,
+					"upstream_path", req.UpstreamPath,
+					"panic_type", fmt.Sprintf("%T", r),
+				)
+				val = antigravityControlFlightResult{
+					stop: true,
+					err:  newAntigravityGatewayError(http.StatusInternalServerError, "api_error", "Internal error"),
+				}
+				err = nil
+			}
+		}()
+
 		if cached, ok := s.controlCache.get(cacheKey, s.now()); ok {
 			return antigravityControlFlightResult{resp: cached}, nil
 		}
-		if err := s.checkGatewayStillEnabled(); err != nil {
-			return antigravityControlFlightResult{stop: true, err: err}, nil
+		if gwErr := s.checkGatewayStillEnabled(); gwErr != nil {
+			return antigravityControlFlightResult{stop: true, err: gwErr}, nil
 		}
 		// Decouple leader context from any single waiter so one client disconnect
 		// does not abort concurrent waiters sharing the same upstream call.
@@ -1640,6 +1669,7 @@ func (s *AntigravityGatewayService) attemptCachedControl(
 			leaderDeadline,
 			func() time.Time { return time.Now().UTC() },
 			&leaderAttempts,
+			leaderMaxAttempts,
 		)
 		if resp != nil && resp.StatusCode == http.StatusOK {
 			cacheNow := s.now()
@@ -1650,6 +1680,7 @@ func (s *AntigravityGatewayService) attemptCachedControl(
 				cacheNow.Add(s.controlCacheTTLDuration()),
 				cacheNow,
 				s.controlCacheMaxSize(),
+				s.controlCacheMaxBytes(),
 			)
 		}
 		return antigravityControlFlightResult{
@@ -1708,7 +1739,7 @@ func (s *AntigravityGatewayService) attemptUncachedControl(
 		return nil, false, nil
 	}
 
-	return s.executeControlUpstream(reqCtx, req, fresh, proxyURL, deadline, s.now, totalAttempts)
+	return s.executeControlUpstream(reqCtx, req, fresh, proxyURL, deadline, s.now, totalAttempts, AntigravityMaxHTTPAttempts)
 }
 
 func (s *AntigravityGatewayService) executeControlUpstream(
@@ -1719,10 +1750,11 @@ func (s *AntigravityGatewayService) executeControlUpstream(
 	deadline time.Time,
 	deadlineNow func() time.Time,
 	totalAttempts *int,
+	maxAttempts int,
 ) (*AntigravityControlResponse, bool, error) {
 	forceRefreshed := false
 	for {
-		if *totalAttempts >= AntigravityMaxHTTPAttempts {
+		if *totalAttempts >= maxAttempts {
 			return nil, false, newAntigravityGatewayError(http.StatusBadGateway, "upstream_error", "Upstream retry budget exhausted")
 		}
 		if err := s.checkGatewayStillEnabled(); err != nil {
@@ -1804,7 +1836,7 @@ func (s *AntigravityGatewayService) executeControlUpstream(
 
 		switch resp.StatusCode {
 		case http.StatusUnauthorized:
-			if !forceRefreshed && s.oauthService != nil && *totalAttempts < AntigravityMaxHTTPAttempts {
+			if !forceRefreshed && s.oauthService != nil && *totalAttempts < maxAttempts {
 				if err := s.checkGatewayStillEnabled(); err != nil {
 					return nil, true, err
 				}

@@ -21,8 +21,11 @@ const (
 	// Antigravity control-plane RPC 200 OK responses.
 	AntigravityControlCacheTTL = 5 * time.Minute
 
-	// AntigravityControlCacheMaxEntries bounds the in-memory control cache size.
+	// AntigravityControlCacheMaxEntries bounds the in-memory control cache entry count.
 	AntigravityControlCacheMaxEntries = 256
+
+	// AntigravityControlCacheMaxTotalBytes bounds the total cached body bytes (64 MiB).
+	AntigravityControlCacheMaxTotalBytes int64 = 64 << 20
 )
 
 func isCacheableAntigravityControlPath(upstreamPath string) bool {
@@ -70,9 +73,10 @@ type antigravityControlCacheEntry struct {
 }
 
 type antigravityControlCache struct {
-	mu      sync.Mutex
-	entries map[antigravityControlCacheKey]antigravityControlCacheEntry
-	nextSeq uint64
+	mu         sync.Mutex
+	entries    map[antigravityControlCacheKey]antigravityControlCacheEntry
+	totalBytes int64
+	nextSeq    uint64
 }
 
 func (c *antigravityControlCache) get(key antigravityControlCacheKey, now time.Time) (*AntigravityControlResponse, bool) {
@@ -89,6 +93,7 @@ func (c *antigravityControlCache) get(key antigravityControlCacheKey, now time.T
 		return nil, false
 	}
 	if !now.Before(entry.expiresAt) {
+		c.totalBytes -= int64(len(entry.body))
 		delete(c.entries, key)
 		return nil, false
 	}
@@ -99,11 +104,12 @@ func (c *antigravityControlCache) get(key antigravityControlCacheKey, now time.T
 	}, true
 }
 
-func (c *antigravityControlCache) set(key antigravityControlCacheKey, contentType string, body []byte, expiresAt, now time.Time, maxEntries int) {
-	if c == nil || maxEntries <= 0 {
+func (c *antigravityControlCache) set(key antigravityControlCacheKey, contentType string, body []byte, expiresAt, now time.Time, maxEntries int, maxTotalBytes int64) {
+	if c == nil || maxEntries <= 0 || maxTotalBytes <= 0 {
 		return
 	}
-	if int64(len(body)) > antigravity.MaxControlDecodedBodyBytes {
+	entrySize := int64(len(body))
+	if entrySize > antigravity.MaxControlDecodedBodyBytes || entrySize > maxTotalBytes {
 		return
 	}
 	c.mu.Lock()
@@ -111,15 +117,21 @@ func (c *antigravityControlCache) set(key antigravityControlCacheKey, contentTyp
 	if c.entries == nil {
 		c.entries = make(map[antigravityControlCacheKey]antigravityControlCacheEntry)
 	}
-	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxEntries {
+	old, exists := c.entries[key]
+	if exists {
+		c.totalBytes -= int64(len(old.body))
+		delete(c.entries, key)
+	}
+	if len(c.entries) >= maxEntries || c.totalBytes+entrySize > maxTotalBytes {
 		// Pass 1: sweep all expired entries first.
 		for k, e := range c.entries {
 			if !now.Before(e.expiresAt) {
+				c.totalBytes -= int64(len(e.body))
 				delete(c.entries, k)
 			}
 		}
-		// Pass 2: evict earliest-expiring (oldest on tie) entries until space frees.
-		for len(c.entries) >= maxEntries {
+		// Pass 2: evict earliest-expiring (oldest on tie) entries until both caps hold.
+		for len(c.entries) >= maxEntries || c.totalBytes+entrySize > maxTotalBytes {
 			var (
 				victimKey antigravityControlCacheKey
 				victim    antigravityControlCacheEntry
@@ -135,6 +147,7 @@ func (c *antigravityControlCache) set(key antigravityControlCacheKey, contentTyp
 			if !hasVictim {
 				break
 			}
+			c.totalBytes -= int64(len(victim.body))
 			delete(c.entries, victimKey)
 		}
 	}
@@ -145,6 +158,7 @@ func (c *antigravityControlCache) set(key antigravityControlCacheKey, contentTyp
 		expiresAt:   expiresAt,
 		seq:         c.nextSeq,
 	}
+	c.totalBytes += entrySize
 }
 
 type antigravityControlFlightResult struct {
@@ -167,8 +181,9 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 
 	now := s.now()
 	buckets := make([]antigravity.QuotaBucket, 0, 5)
+	isSubscription := req.Subscription != nil && req.APIKey.Group != nil && req.APIKey.Group.IsSubscriptionType()
 
-	if req.Subscription != nil && req.APIKey.Group != nil && req.APIKey.Group.IsSubscriptionType() {
+	if isSubscription {
 		sub := req.Subscription
 		grp := req.APIKey.Group
 		windows := []struct {
@@ -186,7 +201,7 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 			{"saiai-monthly", "Monthly", "30d", 30 * 24 * time.Hour, grp.MonthlyLimitUSD, sub.MonthlyWindowStart, sub.MonthlyUsageUSD},
 		}
 		for _, w := range windows {
-			if w.limitUSD == nil || *w.limitUSD <= 0 {
+			if w.limitUSD == nil || !isPositiveFinite(*w.limitUSD) {
 				continue
 			}
 			effectiveUsed := w.usageUSD
@@ -207,7 +222,7 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 		}
 	}
 
-	if req.APIKey.Quota > 0 {
+	if isPositiveFinite(req.APIKey.Quota) {
 		frac := clampQuotaFraction((req.APIKey.Quota - req.APIKey.QuotaUsed) / req.APIKey.Quota)
 		buckets = append(buckets, antigravity.QuotaBucket{
 			BucketID:          "saiai-key-quota",
@@ -219,21 +234,36 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 	}
 
 	if len(buckets) == 0 {
-		user := req.User
-		if user == nil {
-			user = req.APIKey.User
+		if isSubscription {
+			frac := 1.0
+			resetTime := ""
+			if !req.Subscription.ExpiresAt.IsZero() {
+				resetTime = req.Subscription.ExpiresAt.UTC().Format(time.RFC3339)
+			}
+			buckets = append(buckets, antigravity.QuotaBucket{
+				BucketID:          "saiai-subscription",
+				DisplayName:       "Subscription",
+				Window:            "Subscription",
+				ResetTime:         resetTime,
+				RemainingFraction: &frac,
+			})
+		} else {
+			user := req.User
+			if user == nil {
+				user = req.APIKey.User
+			}
+			frac := 0.0
+			if (s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) || (user != nil && isPositiveFinite(user.Balance)) {
+				frac = 1.0
+			}
+			buckets = append(buckets, antigravity.QuotaBucket{
+				BucketID:          "saiai-balance",
+				DisplayName:       "SAIAI Balance",
+				Window:            "PAYG",
+				ResetTime:         "",
+				RemainingFraction: &frac,
+			})
 		}
-		frac := 0.0
-		if (s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) || (user != nil && user.Balance > 0) {
-			frac = 1.0
-		}
-		buckets = append(buckets, antigravity.QuotaBucket{
-			BucketID:          "saiai-balance",
-			DisplayName:       "SAIAI Balance",
-			Window:            "PAYG",
-			ResetTime:         "",
-			RemainingFraction: &frac,
-		})
 	}
 
 	summary := antigravity.QuotaSummaryResponse{
@@ -255,6 +285,10 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 		ContentType: "application/json",
 		Body:        body,
 	}, nil
+}
+
+func isPositiveFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
 }
 
 func clampQuotaFraction(v float64) float64 {
