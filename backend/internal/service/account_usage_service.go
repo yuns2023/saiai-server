@@ -650,6 +650,7 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 			if oauthErr, ok := antigravity.AsOAuthError(err); ok {
 				errCode = "antigravity_quota_" + string(oauthErr.Kind)
 			}
+			slog.Warn("antigravity_quota.fetch_failed", "account_id", account.ID, "err_code", errCode, "error", err)
 			if s.cache != nil && s.cache.antigravityAccountEpoch(account.ID) == startEpoch {
 				s.cache.storeAntigravityCacheEntry(account.ID, cacheKey, &antigravityUsageCache{
 					errCode:   errCode,

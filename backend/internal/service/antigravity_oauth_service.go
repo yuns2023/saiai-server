@@ -322,7 +322,7 @@ type AntigravityOAuthClient interface {
 	RefreshToken(ctx context.Context, refreshToken, proxyURL string) (*antigravity.TokenResponse, error)
 	FetchUserInfo(ctx context.Context, accessToken, proxyURL string) (*antigravity.UserInfo, error)
 	LoadCodeAssist(ctx context.Context, accessToken, proxyURL string) (*antigravity.LoadCodeAssistResponse, error)
-	RetrieveUserQuotaSummary(ctx context.Context, accessToken, proxyURL string) (*antigravity.QuotaSummaryResponse, error)
+	RetrieveUserQuotaSummary(ctx context.Context, accessToken, projectID, proxyURL string) (*antigravity.QuotaSummaryResponse, error)
 }
 
 // AntigravityOAuthService owns the entire Antigravity OAuth credential lifecycle.
@@ -606,6 +606,15 @@ func (s *AntigravityOAuthService) CreateAccountFromOAuth(ctx context.Context, in
 		warnings = append(warnings, AntigravityWarningLoadCodeAssistUnavailable)
 	} else {
 		applyLoadCodeAssistExtra(extra, lca)
+		if lca != nil && strings.TrimSpace(lca.CloudAICompanionProject) == "" {
+			slog.Warn("antigravity_oauth.load_code_assist_no_project",
+				"has_current_tier", lca.CurrentTier != nil,
+				"has_paid_tier", lca.PaidTier != nil,
+				"allowed_tiers_count", len(lca.AllowedTiers),
+				"ineligible_tiers_count", len(lca.IneligibleTiers),
+				"ineligible_reasons", collectSafeIneligibleReasons(lca.IneligibleTiers),
+			)
+		}
 	}
 
 	name := strings.TrimSpace(input.Name)
@@ -738,6 +747,14 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 	if lcaErr != nil {
 		slog.Warn("antigravity_oauth.reauth_load_code_assist_failed", "account_id", accountID, "error", lcaErr)
 		warnings = append(warnings, AntigravityWarningLoadCodeAssistUnavailable)
+	} else if lca != nil && strings.TrimSpace(lca.CloudAICompanionProject) == "" {
+		slog.Warn("antigravity_oauth.load_code_assist_no_project",
+			"has_current_tier", lca.CurrentTier != nil,
+			"has_paid_tier", lca.PaidTier != nil,
+			"allowed_tiers_count", len(lca.AllowedTiers),
+			"ineligible_tiers_count", len(lca.IneligibleTiers),
+			"ineligible_reasons", collectSafeIneligibleReasons(lca.IneligibleTiers),
+		)
 	}
 
 	now := s.now()
@@ -1345,7 +1362,38 @@ func (s *AntigravityOAuthService) RetrieveQuotaForAccount(ctx context.Context, a
 		}
 		return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, SafeMessage: "account proxy unavailable"}
 	}
-	return s.client.RetrieveUserQuotaSummary(ctx, accessToken, proxyURL)
+	projectID := strings.TrimSpace(account.GetExtraString(antigravity.ExtraKeyProjectID))
+	if projectID == "" {
+		lca, lcaErr := s.client.LoadCodeAssist(ctx, accessToken, proxyURL)
+		if lcaErr != nil {
+			return nil, lcaErr
+		}
+		if lca != nil {
+			projectID = strings.TrimSpace(lca.CloudAICompanionProject)
+		}
+		if projectID == "" {
+			hasCurrentTier := lca != nil && lca.CurrentTier != nil
+			hasPaidTier := lca != nil && lca.PaidTier != nil
+			allowedCount := 0
+			ineligibleCount := 0
+			var ineligibleReasons []string
+			if lca != nil {
+				allowedCount = len(lca.AllowedTiers)
+				ineligibleCount = len(lca.IneligibleTiers)
+				ineligibleReasons = collectSafeIneligibleReasons(lca.IneligibleTiers)
+			}
+			slog.Warn("antigravity_quota.missing_project_id",
+				"account_id", account.ID,
+				"has_current_tier", hasCurrentTier,
+				"has_paid_tier", hasPaidTier,
+				"allowed_tiers_count", allowedCount,
+				"ineligible_tiers_count", ineligibleCount,
+				"ineligible_reasons", ineligibleReasons,
+			)
+			return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, SafeMessage: "antigravity project_id unavailable from loadCodeAssist"}
+		}
+	}
+	return s.client.RetrieveUserQuotaSummary(ctx, accessToken, projectID, proxyURL)
 }
 
 func (s *AntigravityOAuthService) consumeSession(ctx context.Context, sessionID, state string) (*AntigravityOAuthSession, error) {
@@ -1495,6 +1543,48 @@ func buildAntigravityCredentials(
 	creds["_token_version"] = nextVersion
 	creds["last_refreshed_at"] = now.UTC().Format(time.RFC3339Nano)
 	return creds
+}
+
+const (
+	maxSafeIneligibleReasons   = 10
+	maxSafeIneligibleReasonLen = 64
+)
+
+func collectSafeIneligibleReasons(tiers []antigravity.IneligibleTier) []string {
+	if len(tiers) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(tiers))
+	out := make([]string, 0, min(len(tiers), maxSafeIneligibleReasons))
+	for _, tier := range tiers {
+		code := strings.TrimSpace(tier.ReasonCode)
+		if code == "" || len(code) > maxSafeIneligibleReasonLen {
+			continue
+		}
+		safe := true
+		for i := 0; i < len(code); i++ {
+			ch := code[i]
+			if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+				safe = false
+				break
+			}
+		}
+		if !safe {
+			continue
+		}
+		if _, exists := seen[code]; exists {
+			continue
+		}
+		seen[code] = struct{}{}
+		out = append(out, code)
+		if len(out) >= maxSafeIneligibleReasons {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func applyLoadCodeAssistExtra(extra map[string]any, lca *antigravity.LoadCodeAssistResponse) {

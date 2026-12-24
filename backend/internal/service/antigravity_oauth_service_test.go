@@ -126,7 +126,7 @@ type agyFakeClient struct {
 	refreshFn    func(ctx context.Context, rt, proxy string) (*antigravity.TokenResponse, error)
 	userInfoFn   func(ctx context.Context, at, proxy string) (*antigravity.UserInfo, error)
 	loadAssistFn func(ctx context.Context, at, proxy string) (*antigravity.LoadCodeAssistResponse, error)
-	quotaFn      func(ctx context.Context, at, proxy string) (*antigravity.QuotaSummaryResponse, error)
+	quotaFn      func(ctx context.Context, at, projectID, proxy string) (*antigravity.QuotaSummaryResponse, error)
 }
 
 func (c *agyFakeClient) ClientID() string   { return c.clientID }
@@ -143,8 +143,8 @@ func (c *agyFakeClient) FetchUserInfo(ctx context.Context, at, proxy string) (*a
 func (c *agyFakeClient) LoadCodeAssist(ctx context.Context, at, proxy string) (*antigravity.LoadCodeAssistResponse, error) {
 	return c.loadAssistFn(ctx, at, proxy)
 }
-func (c *agyFakeClient) RetrieveUserQuotaSummary(ctx context.Context, at, proxy string) (*antigravity.QuotaSummaryResponse, error) {
-	return c.quotaFn(ctx, at, proxy)
+func (c *agyFakeClient) RetrieveUserQuotaSummary(ctx context.Context, at, projectID, proxy string) (*antigravity.QuotaSummaryResponse, error) {
+	return c.quotaFn(ctx, at, projectID, proxy)
 }
 
 type agyFakeAccountRepo struct {
@@ -722,7 +722,7 @@ func TestAntigravityConnectionTestAndUsageService(t *testing.T) {
 				PaidTier:                &antigravity.TierInfo{ID: "pro", Name: "Pro"},
 			}, nil
 		},
-		quotaFn: func(ctx context.Context, _ string, _ string) (*antigravity.QuotaSummaryResponse, error) {
+		quotaFn: func(ctx context.Context, _ string, _ string, _ string) (*antigravity.QuotaSummaryResponse, error) {
 			quotaCalls.Add(1)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -1180,5 +1180,132 @@ func TestAntigravityReviewBlockersB1B2B4AndHardening(t *testing.T) {
 		require.Equal(t, "admin_manual_hold", repo.accounts[1].TempUnschedulableReason)
 		require.True(t, adminUntil.Equal(*repo.accounts[1].TempUnschedulableUntil))
 		require.Empty(t, tempCache.deleted)
+	})
+}
+
+func TestAntigravityRetrieveQuotaForAccountProjectID(t *testing.T) {
+	defer domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
+
+	newAccount := func(id int64, extra map[string]any) *Account {
+		return &Account{
+			ID:       id,
+			Platform: PlatformAntigravity,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				AntigravityAccountMarkerKey: true,
+				"access_token":              "at-valid",
+			},
+			Extra: extra,
+		}
+	}
+
+	t.Run("uses cached project_id without calling LoadCodeAssist", func(t *testing.T) {
+		var lcaCalls, quotaCalls atomic.Int32
+		var gotProject string
+		svc := NewAntigravityOAuthService(nil, nil, nil, nil, nil, nil, nil, &config.Config{})
+		svc.SetClientForTest(&agyFakeClient{
+			configured: true,
+			loadAssistFn: func(context.Context, string, string) (*antigravity.LoadCodeAssistResponse, error) {
+				lcaCalls.Add(1)
+				return nil, errors.New("should not be called")
+			},
+			quotaFn: func(_ context.Context, _ string, projectID string, _ string) (*antigravity.QuotaSummaryResponse, error) {
+				quotaCalls.Add(1)
+				gotProject = projectID
+				return &antigravity.QuotaSummaryResponse{Description: "cached"}, nil
+			},
+		})
+
+		acc := newAccount(1, map[string]any{antigravity.ExtraKeyProjectID: " aicode-consumers "})
+		resp, err := svc.RetrieveQuotaForAccount(context.Background(), acc)
+		require.NoError(t, err)
+		require.Equal(t, "cached", resp.Description)
+		require.Equal(t, int32(0), lcaCalls.Load())
+		require.Equal(t, int32(1), quotaCalls.Load())
+		require.Equal(t, "aicode-consumers", gotProject)
+	})
+
+	t.Run("falls back to LoadCodeAssist when project_id is empty", func(t *testing.T) {
+		var lcaCalls, quotaCalls atomic.Int32
+		var gotProject string
+		svc := NewAntigravityOAuthService(nil, nil, nil, nil, nil, nil, nil, &config.Config{})
+		svc.SetClientForTest(&agyFakeClient{
+			configured: true,
+			loadAssistFn: func(context.Context, string, string) (*antigravity.LoadCodeAssistResponse, error) {
+				lcaCalls.Add(1)
+				return &antigravity.LoadCodeAssistResponse{CloudAICompanionProject: " discovered-proj "}, nil
+			},
+			quotaFn: func(_ context.Context, _ string, projectID string, _ string) (*antigravity.QuotaSummaryResponse, error) {
+				quotaCalls.Add(1)
+				gotProject = projectID
+				return &antigravity.QuotaSummaryResponse{Description: "fallback"}, nil
+			},
+		})
+
+		acc := newAccount(2, map[string]any{antigravity.ExtraKeyProjectID: "   "})
+		resp, err := svc.RetrieveQuotaForAccount(context.Background(), acc)
+		require.NoError(t, err)
+		require.Equal(t, "fallback", resp.Description)
+		require.Equal(t, int32(1), lcaCalls.Load())
+		require.Equal(t, int32(1), quotaCalls.Load())
+		require.Equal(t, "discovered-proj", gotProject)
+		// Read-only: must not mutate account.Extra in place.
+		require.Equal(t, "   ", acc.Extra[antigravity.ExtraKeyProjectID])
+	})
+
+	t.Run("returns LoadCodeAssist error without calling quota summary", func(t *testing.T) {
+		var quotaCalls atomic.Int32
+		lcaErr := &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, HTTPStatus: 503, RPCStatus: "UNAVAILABLE", SafeMessage: "upstream server error"}
+		svc := NewAntigravityOAuthService(nil, nil, nil, nil, nil, nil, nil, &config.Config{})
+		svc.SetClientForTest(&agyFakeClient{
+			configured: true,
+			loadAssistFn: func(context.Context, string, string) (*antigravity.LoadCodeAssistResponse, error) {
+				return nil, lcaErr
+			},
+			quotaFn: func(context.Context, string, string, string) (*antigravity.QuotaSummaryResponse, error) {
+				quotaCalls.Add(1)
+				return nil, nil
+			},
+		})
+
+		_, err := svc.RetrieveQuotaForAccount(context.Background(), newAccount(3, nil))
+		require.ErrorIs(t, err, lcaErr)
+		require.Equal(t, int32(0), quotaCalls.Load())
+	})
+
+	t.Run("returns transient error without calling quota summary when LoadCodeAssist returns empty project", func(t *testing.T) {
+		var quotaCalls atomic.Int32
+		svc := NewAntigravityOAuthService(nil, nil, nil, nil, nil, nil, nil, &config.Config{})
+		svc.SetClientForTest(&agyFakeClient{
+			configured: true,
+			loadAssistFn: func(context.Context, string, string) (*antigravity.LoadCodeAssistResponse, error) {
+				return &antigravity.LoadCodeAssistResponse{
+					CloudAICompanionProject: "  ",
+					CurrentTier:             &antigravity.TierInfo{ID: "free"},
+					IneligibleTiers:         []antigravity.IneligibleTier{{ReasonCode: "UNSUPPORTED_LOCATION", TierID: "pro"}},
+				}, nil
+			},
+			quotaFn: func(context.Context, string, string, string) (*antigravity.QuotaSummaryResponse, error) {
+				quotaCalls.Add(1)
+				return nil, nil
+			},
+		})
+
+		_, err := svc.RetrieveQuotaForAccount(context.Background(), newAccount(4, nil))
+		require.True(t, antigravity.IsOAuthErrorKind(err, antigravity.ErrKindTransient))
+		require.Equal(t, int32(0), quotaCalls.Load())
+	})
+
+	t.Run("collectSafeIneligibleReasons filters unsafe text and deduplicates", func(t *testing.T) {
+		reasons := collectSafeIneligibleReasons([]antigravity.IneligibleTier{
+			{ReasonCode: "UNSUPPORTED_LOCATION"},
+			{ReasonCode: " free text with user@example.com "},
+			{ReasonCode: "UNSUPPORTED_LOCATION"},
+			{ReasonCode: "RESTRICTED-AGE_1"},
+			{ReasonCode: strings.Repeat("A", 65)},
+			{ReasonCode: ""},
+		})
+		require.Equal(t, []string{"UNSUPPORTED_LOCATION", "RESTRICTED-AGE_1"}, reasons)
 	})
 }

@@ -97,27 +97,31 @@ func TestClientErrorClassificationAndRedaction(t *testing.T) {
 	require.True(t, IsOAuthErrorKind(err, ErrKindNotConfigured))
 
 	cases := []struct {
-		name     string
-		status   int
-		body     string
-		wantKind ErrorKind
-		wantCode string
+		name          string
+		status        int
+		body          string
+		wantKind      ErrorKind
+		wantCode      string
+		wantRPCStatus string
 	}{
-		{"400 invalid_grant", 400, `{"error":"invalid_grant","error_description":"secret-detail-xyz"}`, ErrKindAccountAuthRevoked, "invalid_grant"},
-		{"401 access_denied", 401, `{"error":"access_denied"}`, ErrKindAccountAuthRevoked, "access_denied"},
-		{"401 without revocation code stays transient", 401, `{"error":"proxy_auth_required"}`, ErrKindTransient, ""},
-		{"400 invalid_client", 400, `{"error":"invalid_client","error_description":"bad secret"}`, ErrKindClientConfig, "invalid_client"},
-		{"401 unauthorized_client", 401, `{"error":"unauthorized_client"}`, ErrKindClientConfig, "unauthorized_client"},
-		{"400 invalid_scope", 400, `{"error":"invalid_scope"}`, ErrKindClientConfig, "invalid_scope"},
-		{"429 rate limited", 429, `{"error":"rate_limit_exceeded"}`, ErrKindRateLimited, ""},
+		{"400 invalid_grant", 400, `{"error":"invalid_grant","error_description":"secret-detail-xyz"}`, ErrKindAccountAuthRevoked, "invalid_grant", ""},
+		{"401 access_denied", 401, `{"error":"access_denied"}`, ErrKindAccountAuthRevoked, "access_denied", ""},
+		{"401 without revocation code stays transient", 401, `{"error":"proxy_auth_required"}`, ErrKindTransient, "", ""},
+		{"400 invalid_client", 400, `{"error":"invalid_client","error_description":"bad secret"}`, ErrKindClientConfig, "invalid_client", ""},
+		{"401 unauthorized_client", 401, `{"error":"unauthorized_client"}`, ErrKindClientConfig, "unauthorized_client", ""},
+		{"400 invalid_scope", 400, `{"error":"invalid_scope"}`, ErrKindClientConfig, "invalid_scope", ""},
+		{"429 rate limited", 429, `{"error":"rate_limit_exceeded"}`, ErrKindRateLimited, "", ""},
 		// I14: 5xx containing invalid_grant MUST remain ErrKindTransient.
-		{"500 with invalid_grant stays transient", 500, `{"error":"invalid_grant","detail":"tok-leak"}`, ErrKindTransient, ""},
-		{"502 gateway error", 502, `bad gateway tok-leak`, ErrKindTransient, ""},
-		{"503 with access_denied stays transient", 503, `{"error":"access_denied"}`, ErrKindTransient, ""},
-		{"200 malformed json", 200, `{not-json tok-leak`, ErrKindTransient, ""},
-		{"200 missing access_token", 200, `{"expires_in":3600}`, ErrKindTransient, ""},
-		{"200 missing expires_in", 200, `{"access_token":"tok-leak"}`, ErrKindTransient, ""},
-		{"200 oversize body", 200, strings.Repeat("a", MaxResponseBodyBytes+10), ErrKindTransient, ""},
+		{"500 with invalid_grant stays transient", 500, `{"error":"invalid_grant","detail":"tok-leak"}`, ErrKindTransient, "", ""},
+		{"502 gateway error", 502, `bad gateway tok-leak`, ErrKindTransient, "", ""},
+		{"503 with access_denied stays transient", 503, `{"error":"access_denied"}`, ErrKindTransient, "", ""},
+		{"200 malformed json", 200, `{not-json tok-leak`, ErrKindTransient, "", ""},
+		{"200 missing access_token", 200, `{"expires_in":3600}`, ErrKindTransient, "", ""},
+		{"200 missing expires_in", 200, `{"access_token":"tok-leak"}`, ErrKindTransient, "", ""},
+		{"200 oversize body", 200, strings.Repeat("a", MaxResponseBodyBytes+10), ErrKindTransient, "", ""},
+		{"400 rpc INVALID_ARGUMENT parsed safely", 400, `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"secret-should-not-appear"}}`, ErrKindTransient, "", "INVALID_ARGUMENT"},
+		{"400 rpc unknown status ignored", 400, `{"error":{"code":400,"status":"CUSTOM_SECRET_STATUS","message":"secret-should-not-appear"}}`, ErrKindTransient, "", ""},
+		{"500 rpc UNAVAILABLE stays transient", 500, `{"error":{"code":500,"status":"UNAVAILABLE","message":"secret-should-not-appear"}}`, ErrKindTransient, "", "UNAVAILABLE"},
 	}
 
 	for _, tc := range cases {
@@ -135,10 +139,18 @@ func TestClientErrorClassificationAndRedaction(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, tc.wantKind, oauthErr.Kind)
 			require.Equal(t, tc.wantCode, oauthErr.OAuthCode)
+			require.Equal(t, tc.wantRPCStatus, oauthErr.RPCStatus)
+			if tc.wantRPCStatus != "" {
+				require.Contains(t, err.Error(), "rpc_status="+tc.wantRPCStatus)
+			} else {
+				require.NotContains(t, err.Error(), "rpc_status=")
+			}
 			require.NotContains(t, err.Error(), testSecret)
 			require.NotContains(t, err.Error(), "rt-leak")
 			require.NotContains(t, err.Error(), "tok-leak")
 			require.NotContains(t, err.Error(), "secret-detail-xyz")
+			require.NotContains(t, err.Error(), "secret-should-not-appear")
+			require.NotContains(t, err.Error(), "CUSTOM_SECRET_STATUS")
 		})
 	}
 }
@@ -161,9 +173,12 @@ func TestClientCloudCodeAndUserInfo(t *testing.T) {
 			var reqBody map[string]any
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&reqBody))
 			require.Equal(t, map[string]any{"ideType": "ANTIGRAVITY"}, reqBody["metadata"])
-			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj-1","currentTier":{"id":"free","name":"Free"},"paidTier":{"id":"pro","name":"Pro"}}`))
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj-1","currentTier":{"id":"free","name":"Free"},"paidTier":{"id":"pro","name":"Pro"},"allowedTiers":[{"id":"free","name":"Free"}],"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_LOCATION","tierId":"pro"}]}`))
 		case RetrieveUserQuotaSummaryPath:
 			require.Equal(t, DefaultUserAgent, r.Header.Get("User-Agent"))
+			var reqBody map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&reqBody))
+			require.Equal(t, map[string]any{"project": "aicode-consumers"}, reqBody)
 			// One bucket has explicit 0, another omits remainingFraction (nil).
 			_, _ = w.Write([]byte(`{"description":"summary","groups":[{"displayName":"G1","buckets":[{"bucketId":"b0","displayName":"Zero","window":"5h","resetTime":"2030-01-01T00:00:00Z","remainingFraction":0},{"bucketId":"bnil","displayName":"Unknown","window":"24h"}]}]}`))
 		default:
@@ -186,8 +201,12 @@ func TestClientCloudCodeAndUserInfo(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "proj-1", lca.CloudAICompanionProject)
 	require.Equal(t, "pro", lca.EffectiveTier().ID)
+	require.Len(t, lca.AllowedTiers, 1)
+	require.Len(t, lca.IneligibleTiers, 1)
+	require.Equal(t, "UNSUPPORTED_LOCATION", lca.IneligibleTiers[0].ReasonCode)
+	require.Equal(t, "pro", lca.IneligibleTiers[0].TierID)
 
-	qs, err := c.RetrieveUserQuotaSummary(context.Background(), "test-at", "")
+	qs, err := c.RetrieveUserQuotaSummary(context.Background(), "test-at", " aicode-consumers ", "")
 	require.NoError(t, err)
 	require.Len(t, qs.Groups, 1)
 	require.Len(t, qs.Groups[0].Buckets, 2)

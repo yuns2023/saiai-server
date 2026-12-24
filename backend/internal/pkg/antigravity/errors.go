@@ -33,11 +33,13 @@ const (
 
 // OAuthError is a structured, secret-safe error returned by the Antigravity client.
 // Its Error() string only includes Kind, HTTPStatus (when non-zero), OAuthCode
-// (when allowlisted), and SafeMessage — never tokens, secrets, or raw bodies.
+// (when allowlisted), RPCStatus (when allowlisted), and SafeMessage — never
+// tokens, secrets, or raw bodies.
 type OAuthError struct {
 	Kind        ErrorKind
 	HTTPStatus  int
 	OAuthCode   string
+	RPCStatus   string
 	SafeMessage string
 }
 
@@ -51,6 +53,9 @@ func (e *OAuthError) Error() string {
 	}
 	if e.OAuthCode != "" {
 		parts = append(parts, fmt.Sprintf("oauth_code=%s", e.OAuthCode))
+	}
+	if e.RPCStatus != "" {
+		parts = append(parts, fmt.Sprintf("rpc_status=%s", e.RPCStatus))
 	}
 	if e.SafeMessage != "" {
 		parts = append(parts, fmt.Sprintf("msg=%q", e.SafeMessage))
@@ -77,10 +82,12 @@ func AsOAuthError(err error) (*OAuthError, bool) {
 // Critically: HTTP 5xx is ALWAYS classified as ErrKindTransient regardless of
 // response body contents (even if it mentions invalid_grant).
 func classifyHTTPError(status int, body []byte) *OAuthError {
+	rpcStatus := parseSafeRPCStatus(body)
 	if status == http.StatusTooManyRequests {
 		return &OAuthError{
 			Kind:        ErrKindRateLimited,
 			HTTPStatus:  status,
+			RPCStatus:   rpcStatus,
 			SafeMessage: "upstream rate limited",
 		}
 	}
@@ -88,6 +95,7 @@ func classifyHTTPError(status int, body []byte) *OAuthError {
 		return &OAuthError{
 			Kind:        ErrKindTransient,
 			HTTPStatus:  status,
+			RPCStatus:   rpcStatus,
 			SafeMessage: "upstream server error",
 		}
 	}
@@ -99,6 +107,7 @@ func classifyHTTPError(status int, body []byte) *OAuthError {
 				Kind:        ErrKindAccountAuthRevoked,
 				HTTPStatus:  status,
 				OAuthCode:   code,
+				RPCStatus:   rpcStatus,
 				SafeMessage: "oauth authorization rejected",
 			}
 		case "invalid_client", "unauthorized_client", "invalid_scope":
@@ -106,6 +115,7 @@ func classifyHTTPError(status int, body []byte) *OAuthError {
 				Kind:        ErrKindClientConfig,
 				HTTPStatus:  status,
 				OAuthCode:   code,
+				RPCStatus:   rpcStatus,
 				SafeMessage: "oauth client configuration rejected",
 			}
 		}
@@ -116,6 +126,7 @@ func classifyHTTPError(status int, body []byte) *OAuthError {
 			return &OAuthError{
 				Kind:        ErrKindTransient,
 				HTTPStatus:  status,
+				RPCStatus:   rpcStatus,
 				SafeMessage: "upstream unauthorized without revocation code",
 			}
 		}
@@ -123,6 +134,7 @@ func classifyHTTPError(status int, body []byte) *OAuthError {
 	return &OAuthError{
 		Kind:        ErrKindTransient,
 		HTTPStatus:  status,
+		RPCStatus:   rpcStatus,
 		SafeMessage: "upstream request failed",
 	}
 }
@@ -141,6 +153,40 @@ func parseSafeOAuthCode(body []byte) string {
 	switch strings.ToLower(strings.TrimSpace(payload.Error)) {
 	case "invalid_grant", "access_denied", "invalid_client", "unauthorized_client", "invalid_scope":
 		return strings.ToLower(strings.TrimSpace(payload.Error))
+	default:
+		return ""
+	}
+}
+
+// parseSafeRPCStatus extracts only allowlisted canonical gRPC status codes
+// from Google RPC error JSON bodies ({"error":{"status":"..."}}). Raw error
+// messages and bodies are never parsed or retained.
+func parseSafeRPCStatus(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	var payload struct {
+		Error struct {
+			Status string `json:"status"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return ""
+	}
+	status := strings.ToUpper(strings.TrimSpace(payload.Error.Status))
+	switch status {
+	case "INVALID_ARGUMENT",
+		"PERMISSION_DENIED",
+		"FAILED_PRECONDITION",
+		"RESOURCE_EXHAUSTED",
+		"UNAUTHENTICATED",
+		"NOT_FOUND",
+		"UNAVAILABLE",
+		"INTERNAL",
+		"DEADLINE_EXCEEDED",
+		"ABORTED",
+		"UNIMPLEMENTED":
+		return status
 	default:
 		return ""
 	}
