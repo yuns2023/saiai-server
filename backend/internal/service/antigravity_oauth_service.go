@@ -1564,7 +1564,7 @@ func collectSafeIneligibleReasons(tiers []antigravity.IneligibleTier) []string {
 		safe := true
 		for i := 0; i < len(code); i++ {
 			ch := code[i]
-			if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+			if (ch < 'A' || ch > 'Z') && (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '_' && ch != '-' {
 				safe = false
 				break
 			}
