@@ -7,7 +7,10 @@ const (
 	DefaultClientID = "884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com"
 
 	// DefaultUserAgent is the default User-Agent sent to Cloud Code internal endpoints.
-	DefaultUserAgent = "antigravity/cli/1.5.32 (aidev_client; os_type=linux; arch=amd64; cl=1045645575; auth_method=consumer)"
+	DefaultUserAgent = "antigravity/cli/1.6.4 (aidev_client; os_type=linux; arch=amd64; cl=1051926885; auth_method=consumer)"
+
+	// DefaultAccountTrack is the X-Aicode-Account-Track header sent to Cloud Code internal endpoints.
+	DefaultAccountTrack = "consumer"
 
 	// AuthorizeURL is the Google OAuth 2.0 authorization endpoint.
 	AuthorizeURL = "https://accounts.google.com/o/oauth2/auth"

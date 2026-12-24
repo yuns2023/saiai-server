@@ -153,6 +153,7 @@ func (h *AntigravityGatewayHandler) StreamGenerateContent(c *gin.Context) {
 		IPAddress:         ip.GetTrustedClientIP(c),
 		ClientAttestation: middleware2.GetClientAttestation(c),
 		RequestedModel:    meta.Model,
+		ThinkingLevel:     meta.ThinkingLevel,
 		SessionKey:        meta.SessionKey,
 		RequestID:         requestID,
 		PayloadHash:       payloadHash,

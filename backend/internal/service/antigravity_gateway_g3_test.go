@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -1922,4 +1923,138 @@ func TestAntigravityB2HandoffGapAndB3AffinityBudget(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.ErrorIs(t, slowSticky.errOut, context.DeadlineExceeded)
 	require.Less(t, elapsed2, time.Second, "slow SetControlAffinity must be clamped by budgetCtx")
+}
+
+func TestAntigravityExtractReasoningEffort(t *testing.T) {
+	cases := []struct {
+		name           string
+		thinkingLevel  string
+		requestedModel string
+		want           string
+		wantNil        bool
+	}{
+		{"body thinkingLevel overrides model suffix", "HIGH", "gemini-helium-medium", "high", false},
+		{"protobuf enum THINKING_LEVEL_MEDIUM", "THINKING_LEVEL_MEDIUM", "gemini-4-neon-high", "medium", false},
+		{"protobuf enum THINKING_LEVEL_HIGH", "THINKING_LEVEL_HIGH", "gemini-3.5-flash-lite", "high", false},
+		{"protobuf enum THINKING_LEVEL_UNSPECIFIED falls back to model", "THINKING_LEVEL_UNSPECIFIED", "gemini-4-neon-high", "high", false},
+		{"protobuf enum THINKING_LEVEL_UNSPECIFIED without suffix is nil", "THINKING_LEVEL_UNSPECIFIED", "gemini-3.5-flash-lite", "", true},
+		{"unspecified falls back to model", "UNSPECIFIED", "claude-sonnet-5-5-low", "low", false},
+		{"extra_high normalizes to xhigh", "EXTRA_HIGH", "gemini-3.5-flash-lite", "xhigh", false},
+		{"x-high normalizes to xhigh", "x-high", "gemini-3.5-flash-lite", "xhigh", false},
+		{"minimal level", "MINIMAL", "gemini-3.5-flash-lite", "minimal", false},
+		{"none level", "none", "gemini-4-neon-high", "none", false},
+		{"max level", "MAX", "gemini-3.5-flash-lite", "max", false},
+		{"custom non-empty level truncated to 20", "custom_thinking_tier_extra_value", "gemini-4-neon-high", "custom_thinking_tier", false},
+		{"multibyte utf8 custom level truncated on rune boundary", "思考强度自定义一二三", "gemini-4-neon-high", "思考强度自定", false},
+		{"mixed-case prefix Thinking-Level-High", "Thinking-Level-High", "gemini-3.5-flash-lite", "high", false},
+		{"space prefix thinking level xhigh", "thinking level xhigh", "gemini-3.5-flash-lite", "xhigh", false},
+		{"prefix only falls back to model suffix", "thinking_level_", "gemini-helium-medium", "medium", false},
+		{"prefix only without model suffix is nil", "thinking_level_", "gemini-3.5-flash-lite", "", true},
+		{"model suffix medium", "", "gemini-helium-medium", "medium", false},
+		{"model suffix high uppercase", "", "GEMINI-4-NEON-HIGH", "high", false},
+		{"model suffix low", "", "claude-sonnet-5-5-low", "low", false},
+		{"model suffix minimal", "", "gemini-helium-minimal", "minimal", false},
+		{"model suffix xhigh", "", "gemini-helium-xhigh", "xhigh", false},
+		{"model suffix max", "", "gemini-helium-max", "max", false},
+		{"double suffix rejected", "", "gemini-helium-medium-low", "", true},
+		{"leading hyphen double suffix rejected", "", "-high-low", "", true},
+		{"whitespace before suffix rejected", "", "gemini-high -low", "", true},
+		{"trailing hyphen base rejected", "", "gemini--low", "", true},
+		{"suffix only rejected", "", "-high", "", true},
+		{"no suffix returns nil", "", "gemini-3.5-flash-lite", "", true},
+		{"control char in thinkingLevel falls back to model", "HIGH\x00", "gemini-helium-medium", "medium", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := extractAntigravityReasoningEffort(tc.thinkingLevel, tc.requestedModel)
+			if tc.wantNil {
+				require.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			require.True(t, utf8.ValidString(*got))
+			require.LessOrEqual(t, len(*got), 20)
+			require.Equal(t, tc.want, *got)
+		})
+	}
+}
+
+func TestAntigravityStreamPersistsReasoningEffort(t *testing.T) {
+	setAGYSwitchesForG3Test(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"response\":{\"modelVersion\":\"gemini-helium\",\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":6}}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	acc := makeMarkedAGYAccount(1, []int64{10}, 1, "tok")
+	repo := newG3AccountRepo(acc)
+	ps := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+		"gemini-helium": {InputCostPerToken: 1e-6, OutputCostPerToken: 2e-6},
+	}}
+	bs := NewBillingService(&config.Config{}, ps)
+	gid := int64(10)
+
+	t.Run("simple mode from model suffix", func(t *testing.T) {
+		usageLogs := &g3UsageLogRepo{}
+		svc := NewAntigravityGatewayService(repo, nil, nil, usageLogs, nil, nil, nil, nil,
+			NewSchedulerSnapshotService(newG3SchedulerCache(), nil, repo, &g3GroupRepo{}, &config.Config{Gateway: config.GatewayConfig{Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true}}}),
+			nil, bs, &BillingCacheService{}, &DeferredService{}, nil, newG3StickyStore(), nil, &config.Config{RunMode: config.RunModeSimple})
+		svc.SetCloudCodeBaseURLForTest(srv.URL)
+
+		err := svc.HandleStreamGenerateContent(context.Background(), &AntigravityStreamRequest{
+			APIKey:          &APIKey{ID: 1, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformAntigravity, RateMultiplier: 1.0, Hydrated: true}},
+			User:            &User{ID: 1},
+			GroupID:         gid,
+			RawBody:         []byte(`{"model":"gemini-helium-medium"}`),
+			RequestedModel:  "gemini-helium-medium",
+			RequestID:       "req-reason-simple",
+			RequestDeadline: time.Now().UTC().Add(5 * time.Second),
+			Writer:          newG3ResponseWriter(),
+		})
+		require.NoError(t, err)
+		require.Len(t, usageLogs.logs, 1)
+		require.Equal(t, "gemini-helium-medium", usageLogs.logs[0].Model)
+		require.NotNil(t, usageLogs.logs[0].UpstreamModel)
+		require.Equal(t, "gemini-helium", *usageLogs.logs[0].UpstreamModel)
+		require.NotNil(t, usageLogs.logs[0].ReasoningEffort)
+		require.Equal(t, "medium", *usageLogs.logs[0].ReasoningEffort)
+	})
+
+	t.Run("standard mode thinkingLevel overrides suffix and reaches billing command", func(t *testing.T) {
+		usageLogs := &g3UsageLogRepo{}
+		billingRepo := &g3UsageBillingRepo{}
+		svc := NewAntigravityGatewayService(repo, nil, nil, usageLogs, billingRepo, nil, nil, nil,
+			NewSchedulerSnapshotService(newG3SchedulerCache(), nil, repo, &g3GroupRepo{}, &config.Config{Gateway: config.GatewayConfig{Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true}}}),
+			nil, bs, &BillingCacheService{}, &DeferredService{}, nil, newG3StickyStore(), nil, &config.Config{})
+		svc.SetCloudCodeBaseURLForTest(srv.URL)
+
+		err := svc.HandleStreamGenerateContent(context.Background(), &AntigravityStreamRequest{
+			APIKey:          &APIKey{ID: 1, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformAntigravity, RateMultiplier: 1.0, Hydrated: true}},
+			User:            &User{ID: 1},
+			GroupID:         gid,
+			RawBody:         []byte(`{"model":"gemini-helium-medium","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"THINKING_LEVEL_HIGH"}}}}`),
+			RequestedModel:  "gemini-helium-medium",
+			ThinkingLevel:   "THINKING_LEVEL_HIGH",
+			RequestID:       "req-reason-standard",
+			RequestDeadline: time.Now().UTC().Add(5 * time.Second),
+			Writer:          newG3ResponseWriter(),
+		})
+		require.NoError(t, err)
+		require.Len(t, usageLogs.logs, 1)
+		require.Equal(t, "gemini-helium-medium", usageLogs.logs[0].Model)
+		require.NotNil(t, usageLogs.logs[0].UpstreamModel)
+		require.Equal(t, "gemini-helium", *usageLogs.logs[0].UpstreamModel)
+		require.NotNil(t, usageLogs.logs[0].ReasoningEffort)
+		require.Equal(t, "high", *usageLogs.logs[0].ReasoningEffort)
+		require.Len(t, billingRepo.commands, 1)
+		require.Equal(t, "high", billingRepo.commands[0].ReasoningEffort)
+	})
 }

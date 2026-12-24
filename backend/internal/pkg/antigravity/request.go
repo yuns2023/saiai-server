@@ -23,6 +23,7 @@ const (
 	MaxErrorBodyBytes           int64 = 64 << 10 // 64 KiB
 	MaxModelNameBytes                 = 128
 	MaxSessionKeyBytes                = 256
+	MaxThinkingLevelBytes             = 32
 	MaxClientUserAgentBytes           = 512
 	MaxAccountTrackBytes              = 64
 	maxJSONSkipDepth                  = 128
@@ -45,8 +46,9 @@ var (
 // GenerateRequestMeta holds metadata extracted by streaming over the decoded
 // streamGenerateContent JSON object without constructing a full AST.
 type GenerateRequestMeta struct {
-	Model      string
-	SessionKey string
+	Model         string
+	SessionKey    string
+	ThinkingLevel string
 }
 
 // HasConnectionContentEncoding reports whether any Connection header token
@@ -103,9 +105,10 @@ func DecodeBodyBounded(ctx context.Context, raw []byte, encoding string, maxDeco
 // ExtractGenerateRequestMeta streams through decoded JSON using
 // json.Decoder.Token() to validate a single UTF-8 JSON object, reject any
 // duplicate top-level model keys (including case variants like model + Model),
-// extract model (required, <=128B), and extract session affinity key with
-// priority request.labels.root_cascade_id -> request.labels.cascade_id ->
-// request.sessionId (<=256B, overlong ignored).
+// extract model (required, <=128B), extract session affinity key with priority
+// request.labels.root_cascade_id -> request.labels.cascade_id ->
+// request.sessionId (<=256B, overlong ignored), and extract optional
+// request.generationConfig.thinkingConfig.thinkingLevel (<=32B, invalid ignored).
 func ExtractGenerateRequestMeta(decoded []byte) (GenerateRequestMeta, error) {
 	if !utf8.Valid(decoded) {
 		return GenerateRequestMeta{}, ErrInvalidRequestJSON
@@ -171,7 +174,7 @@ func ExtractGenerateRequestMeta(decoded []byte) (GenerateRequestMeta, error) {
 		}
 
 		if key == "request" {
-			rc, ci, si, err := scanRequestSessionFields(dec)
+			rc, ci, si, tl, err := scanRequestFields(dec)
 			if err != nil {
 				return GenerateRequestMeta{}, ErrInvalidRequestJSON
 			}
@@ -184,6 +187,7 @@ func ExtractGenerateRequestMeta(decoded []byte) (GenerateRequestMeta, error) {
 			if si != "" {
 				sessionID = si
 			}
+			meta.ThinkingLevel = tl
 			continue
 		}
 
@@ -221,32 +225,32 @@ func ExtractGenerateRequestMeta(decoded []byte) (GenerateRequestMeta, error) {
 	return meta, nil
 }
 
-func scanRequestSessionFields(dec *json.Decoder) (rootCascadeID, cascadeID, sessionID string, err error) {
+func scanRequestFields(dec *json.Decoder) (rootCascadeID, cascadeID, sessionID, thinkingLevel string, err error) {
 	tok, err := dec.Token()
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	d, ok := tok.(json.Delim)
 	if !ok {
-		return "", "", "", nil
+		return "", "", "", "", nil
 	}
 	if d != '{' {
-		return "", "", "", skipJSONContainer(dec, d, 2)
+		return "", "", "", "", skipJSONContainer(dec, d, 2)
 	}
 	for dec.More() {
 		kTok, err := dec.Token()
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", "", err
 		}
 		k, ok := kTok.(string)
 		if !ok {
-			return "", "", "", ErrInvalidRequestJSON
+			return "", "", "", "", ErrInvalidRequestJSON
 		}
 		switch k {
 		case "sessionId":
 			vTok, err := dec.Token()
 			if err != nil {
-				return "", "", "", err
+				return "", "", "", "", err
 			}
 			if s, ok := vTok.(string); ok {
 				if trimmed := strings.TrimSpace(s); isValidSessionKey(trimmed) {
@@ -254,13 +258,13 @@ func scanRequestSessionFields(dec *json.Decoder) (rootCascadeID, cascadeID, sess
 				}
 			} else if vd, ok := vTok.(json.Delim); ok && (vd == '{' || vd == '[') {
 				if err := skipJSONContainer(dec, vd, 2); err != nil {
-					return "", "", "", err
+					return "", "", "", "", err
 				}
 			}
 		case "labels":
 			rc, ci, err := scanLabelsFields(dec)
 			if err != nil {
-				return "", "", "", err
+				return "", "", "", "", err
 			}
 			if rc != "" {
 				rootCascadeID = rc
@@ -268,20 +272,121 @@ func scanRequestSessionFields(dec *json.Decoder) (rootCascadeID, cascadeID, sess
 			if ci != "" {
 				cascadeID = ci
 			}
+		case "generationConfig":
+			tl, err := scanGenerationConfigFields(dec)
+			if err != nil {
+				return "", "", "", "", err
+			}
+			thinkingLevel = tl
 		default:
 			if err := skipJSONValue(dec, 2); err != nil {
-				return "", "", "", err
+				return "", "", "", "", err
 			}
 		}
 	}
 	endTok, err := dec.Token()
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	if ed, ok := endTok.(json.Delim); !ok || ed != '}' {
-		return "", "", "", ErrInvalidRequestJSON
+		return "", "", "", "", ErrInvalidRequestJSON
 	}
-	return rootCascadeID, cascadeID, sessionID, nil
+	return rootCascadeID, cascadeID, sessionID, thinkingLevel, nil
+}
+
+func scanGenerationConfigFields(dec *json.Decoder) (thinkingLevel string, err error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return "", nil
+	}
+	if d != '{' {
+		return "", skipJSONContainer(dec, d, 3)
+	}
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return "", err
+		}
+		k, ok := kTok.(string)
+		if !ok {
+			return "", ErrInvalidRequestJSON
+		}
+		if k == "thinkingConfig" {
+			tl, err := scanThinkingConfigFields(dec)
+			if err != nil {
+				return "", err
+			}
+			thinkingLevel = tl
+			continue
+		}
+		if err := skipJSONValue(dec, 3); err != nil {
+			return "", err
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	if ed, ok := endTok.(json.Delim); !ok || ed != '}' {
+		return "", ErrInvalidRequestJSON
+	}
+	return thinkingLevel, nil
+}
+
+func scanThinkingConfigFields(dec *json.Decoder) (thinkingLevel string, err error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return "", nil
+	}
+	if d != '{' {
+		return "", skipJSONContainer(dec, d, 4)
+	}
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return "", err
+		}
+		k, ok := kTok.(string)
+		if !ok {
+			return "", ErrInvalidRequestJSON
+		}
+		if k == "thinkingLevel" {
+			thinkingLevel = ""
+			vTok, err := dec.Token()
+			if err != nil {
+				return "", err
+			}
+			if s, ok := vTok.(string); ok {
+				if trimmed := strings.TrimSpace(s); isValidThinkingLevel(trimmed) {
+					thinkingLevel = trimmed
+				}
+			} else if vd, ok := vTok.(json.Delim); ok && (vd == '{' || vd == '[') {
+				if err := skipJSONContainer(dec, vd, 4); err != nil {
+					return "", err
+				}
+			}
+			continue
+		}
+		if err := skipJSONValue(dec, 4); err != nil {
+			return "", err
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	if ed, ok := endTok.(json.Delim); !ok || ed != '}' {
+		return "", ErrInvalidRequestJSON
+	}
+	return thinkingLevel, nil
 }
 
 func scanLabelsFields(dec *json.Decoder) (rootCascadeID, cascadeID string, err error) {
@@ -394,6 +499,10 @@ func skipJSONContainer(dec *json.Decoder, open json.Delim, depth int) error {
 
 func isValidSessionKey(s string) bool {
 	return s != "" && len(s) <= MaxSessionKeyBytes && !HasControlChar(s)
+}
+
+func isValidThinkingLevel(s string) bool {
+	return s != "" && len(s) <= MaxThinkingLevelBytes && !HasControlChar(s)
 }
 
 // HasControlChar reports whether s contains any ASCII control byte (<0x20 or 0x7f).

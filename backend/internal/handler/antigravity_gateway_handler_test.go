@@ -5,10 +5,14 @@ package handler
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -94,4 +98,156 @@ func TestAntigravityGatewayHandlerValidationErrors(t *testing.T) {
 	req.Header.Set("Content-Encoding", "gzip")
 	rc.ServeHTTP(w, req)
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
+type agyHandlerTestAccountRepo struct {
+	service.AccountRepository
+	acc *service.Account
+}
+
+func (r *agyHandlerTestAccountRepo) GetByID(context.Context, int64) (*service.Account, error) {
+	return r.acc, nil
+}
+
+func (r *agyHandlerTestAccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, groupID int64, platform string) ([]service.Account, error) {
+	if r.acc != nil && r.acc.Platform == platform {
+		for _, gid := range r.acc.GroupIDs {
+			if gid == groupID {
+				return []service.Account{*r.acc}, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (r *agyHandlerTestAccountRepo) ListSchedulableByPlatform(_ context.Context, platform string) ([]service.Account, error) {
+	if r.acc != nil && r.acc.Platform == platform {
+		return []service.Account{*r.acc}, nil
+	}
+	return nil, nil
+}
+
+func (r *agyHandlerTestAccountRepo) ListSchedulableUngroupedByPlatform(context.Context, string) ([]service.Account, error) {
+	return nil, nil
+}
+
+type agyHandlerTestSchedulerCache struct{}
+
+func (c *agyHandlerTestSchedulerCache) GetSnapshot(context.Context, service.SchedulerBucket) ([]*service.Account, bool, error) {
+	return nil, false, nil
+}
+func (c *agyHandlerTestSchedulerCache) SetSnapshot(context.Context, service.SchedulerBucket, []service.Account) error {
+	return nil
+}
+func (c *agyHandlerTestSchedulerCache) GetAccount(context.Context, int64) (*service.Account, error) {
+	return nil, nil
+}
+func (c *agyHandlerTestSchedulerCache) SetAccount(context.Context, *service.Account) error {
+	return nil
+}
+func (c *agyHandlerTestSchedulerCache) DeleteAccount(context.Context, int64) error { return nil }
+func (c *agyHandlerTestSchedulerCache) UpdateLastUsed(context.Context, map[int64]time.Time) error {
+	return nil
+}
+func (c *agyHandlerTestSchedulerCache) TryLockBucket(context.Context, service.SchedulerBucket, time.Duration) (bool, error) {
+	return true, nil
+}
+func (c *agyHandlerTestSchedulerCache) ListBuckets(context.Context) ([]service.SchedulerBucket, error) {
+	return nil, nil
+}
+func (c *agyHandlerTestSchedulerCache) GetOutboxWatermark(context.Context) (int64, error) {
+	return 0, nil
+}
+func (c *agyHandlerTestSchedulerCache) SetOutboxWatermark(context.Context, int64) error { return nil }
+
+type agyHandlerTestUsageLogRepo struct {
+	service.UsageLogRepository
+	mu   sync.Mutex
+	logs []*service.UsageLog
+}
+
+func (r *agyHandlerTestUsageLogRepo) Create(_ context.Context, log *service.UsageLog) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := *log
+	r.logs = append(r.logs, &cp)
+	return true, nil
+}
+
+func TestAntigravityGatewayHandlerForwardsRawBodyAndThinkingLevel(t *testing.T) {
+	prev := domain.CurrentAntigravitySwitches()
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+	t.Cleanup(func() { domain.SetAntigravitySwitches(prev) })
+
+	rawReq := []byte(`{"model":"gemini-helium-medium","request":{  "generationConfig":{"thinkingConfig":{"thinkingLevel":"THINKING_LEVEL_HIGH"}},"contents":[{"parts":[{"text":"hi"}]}]  }}`)
+	var gotUpstreamBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		gotUpstreamBody, err = io.ReadAll(r.Body)
+		require.NoError(t, err)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"response\":{\"modelVersion\":\"gemini-helium\",\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":4}}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	gid := int64(5)
+	acc := &service.Account{
+		ID:          1,
+		Name:        "agy-test",
+		Platform:    service.PlatformAntigravity,
+		Type:        service.AccountTypeOAuth,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		GroupIDs:    []int64{gid},
+		Credentials: map[string]any{
+			service.AntigravityAccountMarkerKey: true,
+			"access_token":                      "tok-test",
+			"refresh_token":                     "rt-test",
+			"_token_version":                    int64(1),
+			"expires_at":                        time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+		},
+	}
+	acctRepo := &agyHandlerTestAccountRepo{acc: acc}
+	usageRepo := &agyHandlerTestUsageLogRepo{}
+	cfg := &config.Config{
+		RunMode: config.RunModeSimple,
+		Gateway: config.GatewayConfig{
+			MaxBodySize: 1 << 20,
+			Scheduling:  config.GatewaySchedulingConfig{DbFallbackEnabled: true},
+		},
+	}
+	snap := service.NewSchedulerSnapshotService(&agyHandlerTestSchedulerCache{}, nil, acctRepo, nil, cfg)
+	gwSvc := service.NewAntigravityGatewayService(acctRepo, nil, nil, usageRepo, nil, nil, nil, nil, snap, nil, nil, nil, nil, nil, nil, nil, cfg)
+	gwSvc.SetCloudCodeBaseURLForTest(srv.URL)
+	h := NewAntigravityGatewayHandler(gwSvc, nil, nil, cfg)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+			ID: 1, User: &service.User{ID: 2}, GroupID: &gid,
+			Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, RateMultiplier: 1.0, Hydrated: true},
+		})
+		c.Next()
+	})
+	r.POST("/test", h.StreamGenerateContent)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/test", bytes.NewReader(rawReq))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, rawReq, gotUpstreamBody, "upstream raw body bytes must remain untouched")
+	require.Len(t, usageRepo.logs, 1)
+	require.Equal(t, "gemini-helium-medium", usageRepo.logs[0].Model)
+	require.NotNil(t, usageRepo.logs[0].ReasoningEffort)
+	require.Equal(t, "high", *usageRepo.logs[0].ReasoningEffort)
 }
