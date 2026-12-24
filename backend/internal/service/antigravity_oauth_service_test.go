@@ -1184,7 +1184,8 @@ func TestAntigravityReviewBlockersB1B2B4AndHardening(t *testing.T) {
 }
 
 func TestAntigravityRetrieveQuotaForAccountProjectID(t *testing.T) {
-	defer domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	orig := domain.CurrentAntigravitySwitches()
+	defer domain.SetAntigravitySwitches(orig)
 	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
 
 	newAccount := func(id int64, extra map[string]any) *Account {
@@ -1297,15 +1298,73 @@ func TestAntigravityRetrieveQuotaForAccountProjectID(t *testing.T) {
 		require.Equal(t, int32(0), quotaCalls.Load())
 	})
 
-	t.Run("collectSafeIneligibleReasons filters unsafe text and deduplicates", func(t *testing.T) {
+	t.Run("returns transient error without calling quota summary when LoadCodeAssist returns nil", func(t *testing.T) {
+		var quotaCalls atomic.Int32
+		svc := NewAntigravityOAuthService(nil, nil, nil, nil, nil, nil, nil, &config.Config{})
+		svc.SetClientForTest(&agyFakeClient{
+			configured: true,
+			loadAssistFn: func(context.Context, string, string) (*antigravity.LoadCodeAssistResponse, error) {
+				return nil, nil
+			},
+			quotaFn: func(context.Context, string, string, string) (*antigravity.QuotaSummaryResponse, error) {
+				quotaCalls.Add(1)
+				return nil, nil
+			},
+		})
+
+		_, err := svc.RetrieveQuotaForAccount(context.Background(), newAccount(5, nil))
+		require.True(t, antigravity.IsOAuthErrorKind(err, antigravity.ErrKindTransient))
+		require.Equal(t, int32(0), quotaCalls.Load())
+	})
+
+	for _, tc := range []struct {
+		name      string
+		accountID int64
+		cacheKey  string
+		lcaErr    error
+	}{
+		{name: "context.Canceled", accountID: 6, cacheKey: "6:7", lcaErr: context.Canceled},
+		{name: "context.DeadlineExceeded", accountID: 7, cacheKey: "7:7", lcaErr: context.DeadlineExceeded},
+	} {
+		t.Run("propagates "+tc.name+" from LoadCodeAssist without quota call or negative cache", func(t *testing.T) {
+			var quotaCalls atomic.Int32
+			svc := NewAntigravityOAuthService(nil, nil, nil, nil, nil, nil, nil, &config.Config{})
+			svc.SetClientForTest(&agyFakeClient{
+				configured: true,
+				loadAssistFn: func(context.Context, string, string) (*antigravity.LoadCodeAssistResponse, error) {
+					return nil, tc.lcaErr
+				},
+				quotaFn: func(context.Context, string, string, string) (*antigravity.QuotaSummaryResponse, error) {
+					quotaCalls.Add(1)
+					return nil, nil
+				},
+			})
+
+			acc := newAccount(tc.accountID, nil)
+			acc.Credentials["_token_version"] = int64(7)
+			usageCache := NewUsageCache()
+			usageSvc := NewAccountUsageService(nil, nil, nil, usageCache, nil)
+			usageSvc.SetAntigravityOAuthService(svc)
+
+			_, err := usageSvc.getAntigravityUsage(context.Background(), acc)
+			require.ErrorIs(t, err, tc.lcaErr)
+			require.Equal(t, int32(0), quotaCalls.Load())
+			_, poisoned := usageCache.antigravityCache.Load(tc.cacheKey)
+			require.False(t, poisoned)
+		})
+	}
+
+	t.Run("collectSafeIneligibleReasons enforces canonical enum allowlist and discards unknown strings", func(t *testing.T) {
 		reasons := collectSafeIneligibleReasons([]antigravity.IneligibleTier{
 			{ReasonCode: "UNSUPPORTED_LOCATION"},
 			{ReasonCode: " free text with user@example.com "},
 			{ReasonCode: "UNSUPPORTED_LOCATION"},
-			{ReasonCode: "RESTRICTED-AGE_1"},
-			{ReasonCode: strings.Repeat("A", 65)},
+			{ReasonCode: " validation_required "},
+			{ReasonCode: "secret-token-123"},
+			{ReasonCode: "ya29.fake"},
+			{ReasonCode: "UNKNOWN_CUSTOM_ENUM"},
 			{ReasonCode: ""},
 		})
-		require.Equal(t, []string{"UNSUPPORTED_LOCATION", "RESTRICTED-AGE_1"}, reasons)
+		require.Equal(t, []string{"UNSUPPORTED_LOCATION", "VALIDATION_REQUIRED"}, reasons)
 	})
 }

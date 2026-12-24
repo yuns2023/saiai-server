@@ -5,6 +5,7 @@ package antigravity
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -213,6 +214,24 @@ func TestClientCloudCodeAndUserInfo(t *testing.T) {
 	require.NotNil(t, qs.Groups[0].Buckets[0].RemainingFraction)
 	require.Equal(t, 0.0, *qs.Groups[0].Buckets[0].RemainingFraction)
 	require.Nil(t, qs.Groups[0].Buckets[1].RemainingFraction)
+}
+
+func TestRetrieveUserQuotaSummaryOmitsWhitespaceProject(t *testing.T) {
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, RetrieveUserQuotaSummaryPath, r.URL.Path)
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		gotBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"groups":[]}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(ClientConfig{CloudCodeBaseURL: srv.URL})
+	_, err := c.RetrieveUserQuotaSummary(context.Background(), "test-at", "   ", "")
+	require.NoError(t, err)
+	require.Equal(t, `{}`, gotBody)
 }
 
 func TestClientCanceledAndInvalidProxy(t *testing.T) {

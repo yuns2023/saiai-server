@@ -1545,10 +1545,7 @@ func buildAntigravityCredentials(
 	return creds
 }
 
-const (
-	maxSafeIneligibleReasons   = 10
-	maxSafeIneligibleReasonLen = 64
-)
+const maxSafeIneligibleReasons = 10
 
 func collectSafeIneligibleReasons(tiers []antigravity.IneligibleTier) []string {
 	if len(tiers) == 0 {
@@ -1557,19 +1554,22 @@ func collectSafeIneligibleReasons(tiers []antigravity.IneligibleTier) []string {
 	seen := make(map[string]struct{}, len(tiers))
 	out := make([]string, 0, min(len(tiers), maxSafeIneligibleReasons))
 	for _, tier := range tiers {
-		code := strings.TrimSpace(tier.ReasonCode)
-		if code == "" || len(code) > maxSafeIneligibleReasonLen {
-			continue
-		}
-		safe := true
-		for i := 0; i < len(code); i++ {
-			ch := code[i]
-			if (ch < 'A' || ch > 'Z') && (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '_' && ch != '-' {
-				safe = false
-				break
-			}
-		}
-		if !safe {
+		code := strings.ToUpper(strings.TrimSpace(tier.ReasonCode))
+		switch code {
+		case "UNKNOWN",
+			"INELIGIBLE_ACCOUNT",
+			"UNKNOWN_LOCATION",
+			"UNSUPPORTED_LOCATION",
+			"RESTRICTED_NETWORK",
+			"RESTRICTED_AGE",
+			"NON_USER_ACCOUNT",
+			"DASHER_USER",
+			"BYOID_USER",
+			"RESTRICTED_DASHER_USER",
+			"VALIDATION_REQUIRED",
+			"GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT",
+			"UNSUPPORTED_CLIENT":
+		default:
 			continue
 		}
 		if _, exists := seen[code]; exists {
