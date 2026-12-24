@@ -9,7 +9,6 @@ import (
 	"math"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -60,14 +59,7 @@ func makeAntigravityControlCacheKey(accountID int64, upstreamPath string, req *A
 }
 
 func (k antigravityControlCacheKey) flightKey() string {
-	var b strings.Builder
-	b.Grow(24 + len(k.upstreamPath) + 2 + sha256.Size*2)
-	b.WriteString(strconv.FormatInt(k.accountID, 10))
-	b.WriteByte(0)
-	b.WriteString(k.upstreamPath)
-	b.WriteByte(0)
-	b.WriteString(hex.EncodeToString(k.bodySHA256[:]))
-	return b.String()
+	return strconv.FormatInt(k.accountID, 10) + "\x00" + k.upstreamPath + "\x00" + hex.EncodeToString(k.bodySHA256[:])
 }
 
 type antigravityControlCacheEntry struct {
@@ -153,15 +145,6 @@ func (c *antigravityControlCache) set(key antigravityControlCacheKey, contentTyp
 		expiresAt:   expiresAt,
 		seq:         c.nextSeq,
 	}
-}
-
-func (c *antigravityControlCache) len() int {
-	if c == nil {
-		return 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.entries)
 }
 
 type antigravityControlFlightResult struct {

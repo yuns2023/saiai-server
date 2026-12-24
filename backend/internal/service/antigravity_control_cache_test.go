@@ -22,6 +22,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func (c *antigravityControlCache) len() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
 type countingConcurrencyCache struct {
 	ConcurrencyCache
 	acquireCalls atomic.Int64
