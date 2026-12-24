@@ -96,6 +96,22 @@ export function parseAntigravityCallbackInput(raw: string): AntigravityCallbackP
   return { kind: 'raw_code', code: trimmed }
 }
 
+export function resolveAntigravityExchangeParams(
+  parsed: AntigravityCallbackParseResult | undefined,
+  sessionState: string
+): { code: string; state: string } | null {
+  if (parsed?.kind === 'callback_url') {
+    return { code: parsed.code, state: parsed.state }
+  }
+  if (parsed?.kind === 'raw_code') {
+    if (sessionState.trim().length > 0) {
+      return { code: parsed.code, state: sessionState }
+    }
+    return null
+  }
+  return null
+}
+
 export type AntigravityOAuthSubmitResult =
   | {
       status: 'ok'
@@ -154,8 +170,20 @@ export function useAntigravityOAuth() {
         error.value = i18n.global.t('admin.accounts.oauth.antigravity.failedToGenerateUrl')
         return false
       }
+      let parsedStates: string[] = []
+      try {
+        parsedStates = new URL(res.auth_url).searchParams.getAll('state')
+      } catch {
+        parsedStates = []
+      }
+      if (parsedStates.length !== 1 || !parsedStates[0].trim()) {
+        clearSession()
+        error.value = i18n.global.t('admin.accounts.oauth.antigravity.failedToGenerateUrl')
+        return false
+      }
       authUrl.value = res.auth_url
       sessionId.value = res.session_id
+      oauthState.value = parsedStates[0]
       expiresAt.value = res.expires_at ?? ''
       return true
     } catch (err) {

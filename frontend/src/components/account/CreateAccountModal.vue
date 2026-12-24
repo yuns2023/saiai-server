@@ -2159,6 +2159,7 @@ import {
 } from '@/composables/useAccountOAuth'
 import { useOpenAIOAuth } from '@/composables/useOpenAIOAuth'
 import {
+  resolveAntigravityExchangeParams,
   useAntigravityOAuth,
   type AntigravityCallbackParseResult
 } from '@/composables/useAntigravityOAuth'
@@ -2676,7 +2677,10 @@ const canExchangeCode = computed(() => {
       antigravityPlatformEnabled.value &&
       Boolean(antigravityOAuth.sessionId.value) &&
       !antigravityOAuth.loading.value &&
-      oauthFlowRef.value?.antigravityCallback?.kind === 'callback_url'
+      resolveAntigravityExchangeParams(
+        oauthFlowRef.value?.antigravityCallback,
+        antigravityOAuth.oauthState.value
+      ) !== null
     )
   }
   const authCode = oauthFlowRef.value?.authCode || ''
@@ -3861,15 +3865,18 @@ const handleAntigravityExchange = async () => {
     return
   }
   const sessionId = antigravityOAuth.sessionId.value
-  const parsed = oauthFlowRef.value?.antigravityCallback
-  if (!sessionId || parsed?.kind !== 'callback_url') return
+  const exchangeParams = resolveAntigravityExchangeParams(
+    oauthFlowRef.value?.antigravityCallback,
+    antigravityOAuth.oauthState.value
+  )
+  if (!sessionId || !exchangeParams) return
 
   const capturedGen = modalGen
   const capturedBindingSeq = binding.seq
   const result = await antigravityOAuth.createAccount({
     session_id: sessionId,
-    code: parsed.code,
-    state: parsed.state,
+    code: exchangeParams.code,
+    state: exchangeParams.state,
     proxy_id: binding.proxyId,
     name: binding.name || undefined,
     notes: binding.notes || undefined,
