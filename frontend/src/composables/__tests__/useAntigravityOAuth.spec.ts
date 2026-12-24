@@ -21,6 +21,7 @@ vi.mock('@/api/admin/antigravity', async (importOriginal) => {
 
 import {
   parseAntigravityCallbackInput,
+  resolveAntigravityExchangeParams,
   useAntigravityOAuth
 } from '../useAntigravityOAuth'
 import { localizeAntigravityError, localizeAntigravityWarnings } from '@/api/admin/antigravity'
@@ -78,24 +79,186 @@ describe('parseAntigravityCallbackInput', () => {
     })
   })
 
-  it('recognizes raw authorization code', () => {
+  it('recognizes raw authorization code including synthetic 4/0A... with surrounding whitespace', () => {
+    const rawCode = '4/0A_SYNTHETIC_TEST_CODE_DO_NOT_USE'
     expect(parseAntigravityCallbackInput('4/0AQST0gExample')).toEqual({
       kind: 'raw_code',
       code: '4/0AQST0gExample'
     })
+    expect(parseAntigravityCallbackInput(rawCode)).toEqual({
+      kind: 'raw_code',
+      code: rawCode
+    })
+    expect(parseAntigravityCallbackInput(`\n  ${rawCode}\r\n\t`)).toEqual({
+      kind: 'raw_code',
+      code: rawCode
+    })
+  })
+})
+
+describe('resolveAntigravityExchangeParams', () => {
+  const rawCode = '4/0A_SYNTHETIC_TEST_CODE_DO_NOT_USE'
+
+  it('uses session state for raw_code when non-empty and rejects blank session state', () => {
+    const parsed = parseAntigravityCallbackInput(rawCode)
+    expect(resolveAntigravityExchangeParams(parsed, 'session-state-1')).toEqual({
+      code: rawCode,
+      state: 'session-state-1'
+    })
+    // Preserves non-empty session state verbatim without trimming.
+    expect(resolveAntigravityExchangeParams(parsed, ' keep-space ')).toEqual({
+      code: rawCode,
+      state: ' keep-space '
+    })
+    expect(resolveAntigravityExchangeParams(parsed, '')).toBeNull()
+    expect(resolveAntigravityExchangeParams(parsed, '   ')).toBeNull()
+  })
+
+  it('prefers callback_url state over session state', () => {
+    const parsed = parseAntigravityCallbackInput(
+      'https://antigravity.google/oauth-callback?code=url-code&state=url-state'
+    )
+    expect(resolveAntigravityExchangeParams(parsed, 'session-state-1')).toEqual({
+      code: 'url-code',
+      state: 'url-state'
+    })
+    expect(resolveAntigravityExchangeParams(parsed, '')).toEqual({
+      code: 'url-code',
+      state: 'url-state'
+    })
+  })
+
+  it('returns null for undefined, empty, or error results', () => {
+    expect(resolveAntigravityExchangeParams(undefined, 's1')).toBeNull()
+    expect(resolveAntigravityExchangeParams({ kind: 'empty' }, 's1')).toBeNull()
+    expect(
+      resolveAntigravityExchangeParams({ kind: 'error', reason: 'malformed_url' }, 's1')
+    ).toBeNull()
   })
 })
 
 describe('useAntigravityOAuth', () => {
+  it('extracts oauthState verbatim from auth_url and fails closed when missing, blank, or malformed', async () => {
+    const oauth = useAntigravityOAuth()
+
+    // Valid auth_url with encoded state containing spaces
+    mocks.generateAuthUrl.mockResolvedValueOnce({
+      auth_url:
+        'https://accounts.google.com/o/oauth2/auth?client_id=c&state=Keep+Exact%20State_1',
+      session_id: 'sess-state-1',
+      expires_at: '2099-01-01T00:00:00Z'
+    })
+    expect(await oauth.generateAuthUrl()).toBe(true)
+    expect(oauth.oauthState.value).toBe('Keep Exact State_1')
+
+    // Preserves non-empty state with surrounding whitespace verbatim
+    mocks.generateAuthUrl.mockResolvedValueOnce({
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?state=%20raw%20',
+      session_id: 'sess-state-ws',
+      expires_at: '2099-01-01T00:00:00Z'
+    })
+    expect(await oauth.generateAuthUrl()).toBe(true)
+    expect(oauth.oauthState.value).toBe(' raw ')
+
+    // Missing state fails closed and clears prior session
+    mocks.generateAuthUrl.mockResolvedValueOnce({
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?client_id=c',
+      session_id: 'sess-no-state'
+    })
+    expect(await oauth.generateAuthUrl()).toBe(false)
+    expect(oauth.authUrl.value).toBe('')
+    expect(oauth.sessionId.value).toBe('')
+    expect(oauth.oauthState.value).toBe('')
+    expect(oauth.error.value).not.toBe('')
+
+    // Blank state fails closed
+    mocks.generateAuthUrl.mockResolvedValueOnce({
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?state=%20%20',
+      session_id: 'sess-blank-state'
+    })
+    expect(await oauth.generateAuthUrl()).toBe(false)
+    expect(oauth.sessionId.value).toBe('')
+    expect(oauth.oauthState.value).toBe('')
+
+    // Malformed auth_url fails closed
+    mocks.generateAuthUrl.mockResolvedValueOnce({
+      auth_url: 'not-a-valid-url',
+      session_id: 'sess-bad-url'
+    })
+    expect(await oauth.generateAuthUrl()).toBe(false)
+    expect(oauth.sessionId.value).toBe('')
+    expect(oauth.oauthState.value).toBe('')
+
+    // Duplicate state params fail closed (including empty duplicate)
+    mocks.generateAuthUrl.mockResolvedValueOnce({
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?state=s1&state=s2',
+      session_id: 'sess-dup-state'
+    })
+    expect(await oauth.generateAuthUrl()).toBe(false)
+    expect(oauth.sessionId.value).toBe('')
+    expect(oauth.oauthState.value).toBe('')
+
+    mocks.generateAuthUrl.mockResolvedValueOnce({
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?state=s1&state=',
+      session_id: 'sess-dup-empty-state'
+    })
+    expect(await oauth.generateAuthUrl()).toBe(false)
+    expect(oauth.sessionId.value).toBe('')
+    expect(oauth.oauthState.value).toBe('')
+
+    // resetState clears oauthState
+    mocks.generateAuthUrl.mockResolvedValueOnce({
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?state=ok-state',
+      session_id: 'sess-reset'
+    })
+    expect(await oauth.generateAuthUrl()).toBe(true)
+    expect(oauth.oauthState.value).toBe('ok-state')
+    oauth.resetState()
+    expect(oauth.oauthState.value).toBe('')
+  })
+
+  it('ignores stale generateAuthUrl completion after resetState and a newer generation', async () => {
+    const oauth = useAntigravityOAuth()
+    let resolveStale: (v: unknown) => void = () => {}
+    mocks.generateAuthUrl.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStale = resolve
+        })
+    )
+
+    const stalePromise = oauth.generateAuthUrl()
+    oauth.resetState()
+
+    mocks.generateAuthUrl.mockResolvedValueOnce({
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?state=newer-state',
+      session_id: 'sess-newer',
+      expires_at: '2099-01-01T00:00:00Z'
+    })
+    expect(await oauth.generateAuthUrl()).toBe(true)
+    expect(oauth.sessionId.value).toBe('sess-newer')
+    expect(oauth.oauthState.value).toBe('newer-state')
+
+    resolveStale({
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?state=stale-state',
+      session_id: 'sess-stale',
+      expires_at: '2099-01-01T00:00:00Z'
+    })
+    expect(await stalePromise).toBe(false)
+    expect(oauth.sessionId.value).toBe('sess-newer')
+    expect(oauth.oauthState.value).toBe('newer-state')
+  })
+
   it('clears one-time session after ANY HTTP error on create and reauth', async () => {
     const oauth = useAntigravityOAuth()
     mocks.generateAuthUrl.mockResolvedValue({
-      auth_url: 'https://accounts.google.com/o/oauth2/auth?x=1',
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?x=1&state=sess-state-x',
       session_id: 'sess-1',
       expires_at: '2099-01-01T00:00:00Z'
     })
     expect(await oauth.generateAuthUrl(12)).toBe(true)
     expect(oauth.sessionId.value).toBe('sess-1')
+    expect(oauth.oauthState.value).toBe('sess-state-x')
 
     mocks.createFromOAuth.mockRejectedValue({
       status: 400,
@@ -114,6 +277,7 @@ describe('useAntigravityOAuth', () => {
     }
     expect(oauth.sessionId.value).toBe('')
     expect(oauth.authUrl.value).toBe('')
+    expect(oauth.oauthState.value).toBe('')
 
     // Re-generate and test ambiguous 500 on reauth
     expect(await oauth.generateAuthUrl()).toBe(true)
@@ -128,6 +292,7 @@ describe('useAntigravityOAuth', () => {
       expect(reauthRes.definiteRejection).toBe(false)
     }
     expect(oauth.sessionId.value).toBe('')
+    expect(oauth.oauthState.value).toBe('')
   })
 
   it('forces global switch off on PLATFORM_RETIRED', async () => {

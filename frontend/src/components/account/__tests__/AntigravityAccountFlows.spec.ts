@@ -190,7 +190,10 @@ describe('AntigravityAccountFlows', () => {
   })
 
   it('ReAuthAccountModal delegates Antigravity reconciliation via reauthorized-reload and shows warning', async () => {
-    mocks.generateAuthUrl.mockResolvedValue({ auth_url: 'https://g/auth', session_id: 's-reauth' })
+    mocks.generateAuthUrl.mockResolvedValue({
+      auth_url: 'https://g/auth?state=sess-state-reauth',
+      session_id: 's-reauth'
+    })
     mocks.reauthAccount.mockResolvedValueOnce({ account: { id: 77 }, warnings: ['userinfo_unavailable'] })
 
     const w = mount(ReAuthAccountModal, {
@@ -201,11 +204,18 @@ describe('AntigravityAccountFlows', () => {
     const vm = w.vm as unknown as {
       handleGenerateUrl: () => Promise<void>
       handleExchangeCode: () => Promise<void>
+      canExchangeCode: boolean
     }
     await vm.handleGenerateUrl()
     await w.get('textarea').setValue('https://antigravity.google/oauth-callback?code=c1&state=st1')
+    await flushPromises()
+    expect(vm.canExchangeCode).toBe(true)
     await vm.handleExchangeCode()
     await flushPromises()
+    expect(mocks.reauthAccount).toHaveBeenLastCalledWith(
+      77,
+      expect.objectContaining({ session_id: 's-reauth', code: 'c1', state: 'st1' })
+    )
     expect(mocks.showWarning).toHaveBeenCalledTimes(1)
     expect(mocks.getById).not.toHaveBeenCalled()
     expect(w.emitted('reauthorized-reload')).toEqual([[77]])
@@ -227,6 +237,106 @@ describe('AntigravityAccountFlows', () => {
     await flushPromises()
     expect(w2.emitted('reauthorized-reload')).toEqual([[77]])
     w2.unmount()
+  })
+
+  it('CreateAccountModal and ReAuthAccountModal accept raw 4/0A... code with session state and preserve callback URL state', async () => {
+    const rawCode = '4/0A_SYNTHETIC_TEST_CODE_DO_NOT_USE'
+
+    // CreateAccountModal with raw code
+    mocks.generateAuthUrl.mockResolvedValue({
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?state=session-create-state',
+      session_id: 's-create-raw'
+    })
+    mocks.createFromOAuth.mockResolvedValueOnce({ account: { id: 91 } })
+    const wCreate = mount(CreateAccountModal, {
+      props: { show: true, proxies: [], groups: [selfUseGroup] as any, groupsLoadState: 'loaded' },
+      global: { stubs: { BaseDialog: BaseDialogStub, Icon: true, GroupSelector: true } }
+    })
+    await wCreate.get('[data-testid="platform-antigravity"]').trigger('click')
+    await wCreate.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const vmCreate = wCreate.vm as unknown as {
+      handleGenerateUrl: () => Promise<void>
+      handleExchangeCode: () => Promise<void>
+      canExchangeCode: boolean
+    }
+    await vmCreate.handleGenerateUrl()
+    await wCreate.get('textarea').setValue(`  ${rawCode}\n`)
+    await flushPromises()
+    expect(vmCreate.canExchangeCode).toBe(true)
+    await vmCreate.handleExchangeCode()
+    await flushPromises()
+    expect(mocks.createFromOAuth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session_id: 's-create-raw',
+        code: rawCode,
+        state: 'session-create-state'
+      })
+    )
+    wCreate.unmount()
+
+    // CreateAccountModal with full callback URL prefers URL state over session state
+    mocks.createFromOAuth.mockResolvedValueOnce({ account: { id: 92 } })
+    const wCreateUrl = mount(CreateAccountModal, {
+      props: { show: true, proxies: [], groups: [selfUseGroup] as any, groupsLoadState: 'loaded' },
+      global: { stubs: { BaseDialog: BaseDialogStub, Icon: true, GroupSelector: true } }
+    })
+    await wCreateUrl.get('[data-testid="platform-antigravity"]').trigger('click')
+    await wCreateUrl.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const vmCreateUrl = wCreateUrl.vm as unknown as {
+      handleGenerateUrl: () => Promise<void>
+      handleExchangeCode: () => Promise<void>
+      canExchangeCode: boolean
+    }
+    await vmCreateUrl.handleGenerateUrl()
+    await wCreateUrl
+      .get('textarea')
+      .setValue('https://antigravity.google/oauth-callback?code=url-c&state=other-session-state')
+    await flushPromises()
+    expect(vmCreateUrl.canExchangeCode).toBe(true)
+    await vmCreateUrl.handleExchangeCode()
+    await flushPromises()
+    expect(mocks.createFromOAuth).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        session_id: 's-create-raw',
+        code: 'url-c',
+        state: 'other-session-state'
+      })
+    )
+    wCreateUrl.unmount()
+
+    // ReAuthAccountModal with raw code
+    mocks.generateAuthUrl.mockResolvedValue({
+      auth_url: 'https://accounts.google.com/o/oauth2/auth?state=session-reauth-state',
+      session_id: 's-reauth-raw'
+    })
+    mocks.reauthAccount.mockResolvedValueOnce({ account: { id: 77 } })
+    const wReauth = mount(ReAuthAccountModal, {
+      props: { show: true, account: agAccount() as any },
+      global: { stubs: { BaseDialog: BaseDialogStub, Icon: true } }
+    })
+    await flushPromises()
+    const vmReauth = wReauth.vm as unknown as {
+      handleGenerateUrl: () => Promise<void>
+      handleExchangeCode: () => Promise<void>
+      canExchangeCode: boolean
+    }
+    await vmReauth.handleGenerateUrl()
+    await wReauth.get('textarea').setValue(rawCode)
+    await flushPromises()
+    expect(vmReauth.canExchangeCode).toBe(true)
+    await vmReauth.handleExchangeCode()
+    await flushPromises()
+    expect(mocks.reauthAccount).toHaveBeenLastCalledWith(
+      77,
+      expect.objectContaining({
+        session_id: 's-reauth-raw',
+        code: rawCode,
+        state: 'session-reauth-state'
+      })
+    )
+    wReauth.unmount()
   })
 
   it('ReAuthAccountModal never writes account A credentials after modal switches to account B', async () => {
@@ -282,7 +392,10 @@ describe('AntigravityAccountFlows', () => {
 
   it('CreateAccountModal disables Back while submitting Antigravity and stale creation after Back does not close newer draft', async () => {
     let resolveCreate: (v: unknown) => void = () => {}
-    mocks.generateAuthUrl.mockResolvedValue({ auth_url: 'https://g/auth', session_id: 's-ag' })
+    mocks.generateAuthUrl.mockResolvedValue({
+      auth_url: 'https://g/auth?state=sess-ag-state',
+      session_id: 's-ag'
+    })
     mocks.createFromOAuth.mockImplementationOnce(() => new Promise((r) => { resolveCreate = r }))
 
     const w = mount(CreateAccountModal, {

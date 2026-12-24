@@ -147,6 +147,7 @@ import {
 } from '@/composables/useAccountOAuth'
 import { useOpenAIOAuth } from '@/composables/useOpenAIOAuth'
 import {
+  resolveAntigravityExchangeParams,
   useAntigravityOAuth,
   type AntigravityCallbackParseResult
 } from '@/composables/useAntigravityOAuth'
@@ -248,7 +249,12 @@ const canExchangeCode = computed(() => {
   if (!sessionId || loading) return false
   if (isAntigravity.value) {
     if (!isAntigravityEligible.value) return false
-    return oauthFlowRef.value?.antigravityCallback?.kind === 'callback_url'
+    return (
+      resolveAntigravityExchangeParams(
+        oauthFlowRef.value?.antigravityCallback,
+        antigravityOAuth.oauthState.value
+      ) !== null
+    )
   }
   const authCode = oauthFlowRef.value?.authCode || ''
   return Boolean(authCode.trim()) && (isOpenAI.value || isAnthropic.value)
@@ -311,17 +317,20 @@ const handleExchangeCode = async () => {
 
   if (isAntigravity.value) {
     if (!isAntigravityEligible.value) return
-    const parsed = oauthFlowRef.value?.antigravityCallback
+    const exchangeParams = resolveAntigravityExchangeParams(
+      oauthFlowRef.value?.antigravityCallback,
+      antigravityOAuth.oauthState.value
+    )
     const sessionId = antigravityOAuth.sessionId.value
-    if (!sessionId || parsed?.kind !== 'callback_url') return
+    if (!sessionId || !exchangeParams) return
 
     const capturedGen = modalGen
     const accountId = props.account.id
     const proxyId = props.account.proxy_id
     const result = await antigravityOAuth.reauthAccount(accountId, {
       session_id: sessionId,
-      code: parsed.code,
-      state: parsed.state,
+      code: exchangeParams.code,
+      state: exchangeParams.state,
       proxy_id: proxyId
     })
     if (!result) return
