@@ -133,6 +133,7 @@ type AntigravityStreamRequest struct {
 	IPAddress         string
 	ClientAttestation *int16
 	RequestedModel    string
+	ThinkingLevel     string
 	SessionKey        string
 	RequestID         string
 	PayloadHash       string
@@ -1387,6 +1388,7 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 		SessionID:                  sessionIDPtr,
 		Model:                      req.RequestedModel,
 		UpstreamModel:              optionalNonEqualStringPtr(parser.LastModelVersion(), req.RequestedModel),
+		ReasoningEffort:            extractAntigravityReasoningEffort(req.ThinkingLevel, req.RequestedModel),
 		InboundEndpoint:            optionalTrimmedStringPtr(AntigravityEndpointStreamGenerateContent),
 		UpstreamEndpoint:           optionalTrimmedStringPtr(AntigravityUpstreamStreamGenerateContent),
 		InputTokens:                usage.InputTokens,
@@ -1959,4 +1961,80 @@ func earlierTime(a, b time.Time) time.Time {
 func ComputePayloadHash(rawBody []byte) string {
 	sum := sha256.Sum256(rawBody)
 	return hex.EncodeToString(sum[:])
+}
+
+var antigravityReasoningSuffixes = []struct {
+	suffix string
+	effort string
+}{
+	{"-minimal", "minimal"},
+	{"-medium", "medium"},
+	{"-xhigh", "xhigh"},
+	{"-high", "high"},
+	{"-low", "low"},
+	{"-max", "max"},
+}
+
+func extractAntigravityReasoningEffort(thinkingLevel, requestedModel string) *string {
+	if normalized := normalizeAntigravityThinkingLevel(thinkingLevel); normalized != "" {
+		return &normalized
+	}
+	if derived := deriveAntigravityReasoningEffortFromModel(requestedModel); derived != "" {
+		return &derived
+	}
+	return nil
+}
+
+func normalizeAntigravityThinkingLevel(raw string) string {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	if value == "" || antigravity.HasControlChar(value) {
+		return ""
+	}
+	if strings.HasPrefix(value, "thinking_level_") {
+		value = strings.TrimPrefix(value, "thinking_level_")
+	} else if strings.HasPrefix(value, "thinking-level-") {
+		value = strings.TrimPrefix(value, "thinking-level-")
+	} else if strings.HasPrefix(value, "thinking level ") {
+		value = strings.TrimPrefix(value, "thinking level ")
+	}
+	value = strings.TrimSpace(value)
+	compact := strings.NewReplacer("-", "", "_", "", " ", "").Replace(value)
+	switch compact {
+	case "", "unspecified":
+		return ""
+	case "xhigh", "extrahigh":
+		return "xhigh"
+	case "minimal", "low", "medium", "high", "max", "none":
+		return compact
+	default:
+		return truncateString(value, 20)
+	}
+}
+
+func stripOneAntigravityReasoningSuffix(model string) (base, effort string, ok bool) {
+	for _, entry := range antigravityReasoningSuffixes {
+		if strings.HasSuffix(model, entry.suffix) {
+			base = strings.TrimSuffix(model, entry.suffix)
+			if base != "" {
+				return base, entry.effort, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func deriveAntigravityReasoningEffortFromModel(requestedModel string) string {
+	model := strings.ToLower(strings.TrimSpace(requestedModel))
+	if model == "" {
+		return ""
+	}
+	base, effort, ok := stripOneAntigravityReasoningSuffix(model)
+	if !ok {
+		return ""
+	}
+	// Reject double-suffixed names (e.g. gemini-helium-medium-low) to avoid mis-extraction.
+	if _, _, doubleSuffix := stripOneAntigravityReasoningSuffix(base); doubleSuffix {
+		return ""
+	}
+	return effort
 }

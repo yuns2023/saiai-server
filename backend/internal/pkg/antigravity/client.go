@@ -342,6 +342,7 @@ func (c *Client) LoadCodeAssist(ctx context.Context, accessToken, proxyURL strin
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
 	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("X-Aicode-Account-Track", DefaultAccountTrack)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
@@ -380,6 +381,7 @@ func (c *Client) RetrieveUserQuotaSummary(ctx context.Context, accessToken, proj
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
 	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("X-Aicode-Account-Track", DefaultAccountTrack)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 

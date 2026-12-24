@@ -52,6 +52,7 @@ func TestClientExchangeAndRefresh(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodPost, r.Method)
+		require.Empty(t, r.Header.Get("X-Aicode-Account-Track"))
 		require.NoError(t, r.ParseForm())
 		switch r.Form.Get("grant_type") {
 		case "authorization_code":
@@ -163,6 +164,7 @@ func TestClientCloudCodeAndUserInfo(t *testing.T) {
 		switch r.URL.Path {
 		case "/userinfo":
 			require.Equal(t, http.MethodGet, r.Method)
+			require.Empty(t, r.Header.Get("X-Aicode-Account-Track"))
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":             "gid-123",
 				"email":          "owner@example.com",
@@ -171,12 +173,14 @@ func TestClientCloudCodeAndUserInfo(t *testing.T) {
 			})
 		case LoadCodeAssistPath:
 			require.Equal(t, DefaultUserAgent, r.Header.Get("User-Agent"))
+			require.Equal(t, DefaultAccountTrack, r.Header.Get("X-Aicode-Account-Track"))
 			var reqBody map[string]any
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&reqBody))
 			require.Equal(t, map[string]any{"ideType": "ANTIGRAVITY"}, reqBody["metadata"])
 			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj-1","currentTier":{"id":"free","name":"Free"},"paidTier":{"id":"pro","name":"Pro"},"allowedTiers":[{"id":"free","name":"Free"}],"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_LOCATION","tierId":"pro"}]}`))
 		case RetrieveUserQuotaSummaryPath:
 			require.Equal(t, DefaultUserAgent, r.Header.Get("User-Agent"))
+			require.Equal(t, DefaultAccountTrack, r.Header.Get("X-Aicode-Account-Track"))
 			var reqBody map[string]any
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&reqBody))
 			require.Equal(t, map[string]any{"project": "aicode-consumers"}, reqBody)
@@ -220,6 +224,8 @@ func TestRetrieveUserQuotaSummaryOmitsWhitespaceProject(t *testing.T) {
 	var gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, RetrieveUserQuotaSummaryPath, r.URL.Path)
+		require.Equal(t, DefaultUserAgent, r.Header.Get("User-Agent"))
+		require.Equal(t, DefaultAccountTrack, r.Header.Get("X-Aicode-Account-Track"))
 		raw, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		gotBody = string(raw)

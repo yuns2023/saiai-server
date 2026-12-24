@@ -144,3 +144,59 @@ func TestExtractGenerateRequestMeta(t *testing.T) {
 		require.ErrorIs(t, err, ErrInvalidRequestJSON)
 	}
 }
+
+func TestExtractGenerateRequestMetaThinkingLevel(t *testing.T) {
+	// Extracted alongside sessionId/labels regardless of field order.
+	meta, err := ExtractGenerateRequestMeta([]byte(`{
+		"request":{
+			"generationConfig":{
+				"temperature":0.2,
+				"thinkingConfig":{"thinkingBudget":2048,"thinkingLevel":"  HIGH  ","includeThoughts":true}
+			},
+			"labels":{"root_cascade_id":"root-1"},
+			"sessionId":"sess-1"
+		},
+		"model":"gemini-helium-medium"
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "gemini-helium-medium", meta.Model)
+	require.Equal(t, "root-1", meta.SessionKey)
+	require.Equal(t, "HIGH", meta.ThinkingLevel)
+
+	// Null / non-object / non-string / empty / overlong / control-char values are safely ignored.
+	overlong := strings.Repeat("x", MaxThinkingLevelBytes+1)
+	ignoredCases := []struct {
+		name string
+		body string
+	}{
+		{"null generationConfig", `{"model":"m","request":{"generationConfig":null}}`},
+		{"array generationConfig", `{"model":"m","request":{"generationConfig":[{"thinkingConfig":{"thinkingLevel":"HIGH"}}]}}`},
+		{"null thinkingConfig", `{"model":"m","request":{"generationConfig":{"thinkingConfig":null}}}`},
+		{"array thinkingConfig", `{"model":"m","request":{"generationConfig":{"thinkingConfig":["HIGH"]}}}`},
+		{"numeric thinkingLevel", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":123}}}}`},
+		{"object thinkingLevel", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":{"level":"HIGH"}}}}}`},
+		{"empty thinkingLevel", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"   "}}}}`},
+		{"overlong thinkingLevel", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"` + overlong + `"}}}}`},
+		{"control char thinkingLevel", `{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH\nLOW"}}}}`},
+	}
+	for _, tc := range ignoredCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := ExtractGenerateRequestMeta([]byte(tc.body))
+			require.NoError(t, err)
+			require.Equal(t, "m", m.Model)
+			require.Empty(t, m.ThinkingLevel)
+		})
+	}
+
+	// Excessively nested value inside thinkingLevel / thinkingConfig still fails JSON validation.
+	deepOpen := strings.Repeat("[", maxJSONSkipDepth+5)
+	deepClose := strings.Repeat("]", maxJSONSkipDepth+5)
+	for _, body := range []string{
+		`{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":` + deepOpen + `1` + deepClose + `}}}}`,
+		`{"model":"m","request":{"generationConfig":{"thinkingConfig":{"unknown":` + deepOpen + `1` + deepClose + `}}}}`,
+		`{"model":"m","request":{"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"`,
+	} {
+		_, err := ExtractGenerateRequestMeta([]byte(body))
+		require.ErrorIs(t, err, ErrInvalidRequestJSON, body)
+	}
+}
