@@ -349,4 +349,87 @@ describe('UseKeyModal', () => {
     expect(wrapper.text()).not.toContain('keys.useKeyModal.copied')
     expect(command(wrapper)).toContain('setup.ps1')
   })
+
+  it('keeps antigravity retired by default when antigravityEnabled is omitted or false', async () => {
+    const wOmitted = mountModal({ platform: 'antigravity' })
+    await nextTick()
+    expect(wOmitted.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
+    expect(wOmitted.find('pre code').exists()).toBe(false)
+
+    const wFalse = mountModal({ platform: 'antigravity', antigravityEnabled: false })
+    await nextTick()
+    expect(wFalse.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
+    expect(wFalse.find('pre code').exists()).toBe(false)
+  })
+
+  it('generates exact unix, powershell, and cmd init-antigravity commands with validated origin', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X)')
+    const wrapper = mountModal({
+      platform: 'antigravity',
+      antigravityEnabled: true,
+      baseUrl: 'https://gw.example.com/v1'
+    })
+    await nextTick()
+
+    expect(wrapper.text()).toContain('keys.useKeyModal.antigravity.description')
+    expect(wrapper.text()).toContain('keys.useKeyModal.antigravity.saiaiCliHint')
+    expect(wrapper.text()).toContain('keys.useKeyModal.antigravity.note')
+    expect(wrapper.text()).toContain('keys.useKeyModal.antigravity.saiaiCliDetails')
+    expect(wrapper.text()).toContain('keys.useKeyModal.launch.antigravityHint')
+    expect(wrapper.text()).not.toContain('VSCode')
+    expect(wrapper.find('[data-launch-command="agy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-launch-command="saiai agy"]').exists()).toBe(true)
+    expect(command(wrapper)).toBe(
+      "curl -fsSL 'https://gw.example.com/saiai-cli/setup.sh' | bash -s -- init-antigravity 'https://gw.example.com' 'TEST_ONLY_API_KEY'"
+    )
+
+    await wrapper.findAll('button').find((button) => button.text() === 'PowerShell')!.trigger('click')
+    expect(command(wrapper)).toBe(
+      "irm 'https://gw.example.com/saiai-cli/setup.ps1' | iex; Invoke-Saiai init-antigravity 'https://gw.example.com' 'TEST_ONLY_API_KEY'"
+    )
+
+    await wrapper.findAll('button').find((button) => button.text() === 'Windows CMD')!.trigger('click')
+    expect(command(wrapper)).toBe(
+      'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm \'https://gw.example.com/saiai-cli/setup.ps1\' | iex; Invoke-Saiai init-antigravity \'https://gw.example.com\' \'TEST_ONLY_API_KEY\'"'
+    )
+  })
+
+  it.each([
+    'http://localhost:8080',
+    'http://127.0.0.1:8080/v1',
+    'http://[::1]:8080/v1/'
+  ])('accepts loopback http origin %s for antigravity setup', async (baseUrl) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X)')
+    const expectedOrigin = new URL(baseUrl).origin
+    const wrapper = mountModal({ platform: 'antigravity', antigravityEnabled: true, baseUrl })
+    await nextTick()
+    expect(wrapper.find('[data-testid="antigravity-invalid-endpoint"]').exists()).toBe(false)
+    expect(command(wrapper)).toContain(`init-antigravity '${expectedOrigin}' 'TEST_ONLY_API_KEY'`)
+  })
+
+  it.each([
+    '',
+    '   ',
+    'https://example.com/proxy/v1',
+    'https://example.com/v1?x=1',
+    'https://example.com/v1#frag',
+    'https://user:pass@example.com',
+    'https://a$b.example.com',
+    'https://evil%20host.example.com',
+    'https://bad_host.example.com',
+    'https://127.0.0.999',
+    'https://example.com:99999',
+    'http://example.com',
+    'not-a-valid-url'
+  ])('rejects empty or invalid antigravity endpoint %j without silently falling back to window.location.origin', async (baseUrl) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X)')
+    const wrapper = mountModal({ platform: 'antigravity', antigravityEnabled: true, baseUrl })
+    await nextTick()
+    expect(wrapper.find('[data-testid="antigravity-invalid-endpoint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="antigravity-invalid-endpoint"]').text()).toContain(
+      'keys.useKeyModal.antigravity.invalidEndpoint'
+    )
+    expect(wrapper.find('pre code').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="client-launch"]').exists()).toBe(false)
+  })
 })

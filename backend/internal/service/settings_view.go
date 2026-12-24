@@ -209,10 +209,11 @@ type PublicSettings struct {
 	StatusAvailabilityEnabled bool
 	CommunityURL              string
 	// Visitor analytics on the AOG user UI ("" = off; only valid values).
-	AnalyticsGAMeasurementID string
-	AnalyticsCFBeaconToken   string
-	KeyResaleEnabled         bool
-	Version                  string
+	AnalyticsGAMeasurementID      string
+	AnalyticsCFBeaconToken        string
+	KeyResaleEnabled              bool
+	AntigravityUserVisibleEnabled bool
+	Version                       string
 }
 
 // APIEndpoint is a trusted, administrator-configured public gateway entrypoint

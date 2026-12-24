@@ -8,7 +8,7 @@
     :title="isKnownPlatform ? undefined : platform || undefined"
   >
     <!-- Platform logo -->
-    <PlatformIcon v-if="platform" :platform="platform" size="sm" />
+    <PlatformIcon v-if="platform" :platform="platform" size="sm" :scope="scope" />
     <!-- Group name -->
     <span :class="wrapName ? 'whitespace-normal break-words [overflow-wrap:anywhere]' : 'truncate'">{{ name }}</span>
     <!-- Right side label -->
@@ -29,7 +29,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SubscriptionType, PlatformValue } from '@/types'
-import { isGroupWritablePlatform } from '@/utils/platforms'
+import { isAntigravityDisplayVisible, isSupportedPlatform, type PlatformDisplayScope } from '@/utils/platforms'
 import PlatformIcon from './PlatformIcon.vue'
 
 interface Props {
@@ -42,20 +42,26 @@ interface Props {
   userRateMultiplier?: number | null // 用户专属倍率
   showRate?: boolean
   daysRemaining?: number | null // 剩余天数（订阅类型时使用）
+  scope?: PlatformDisplayScope
 }
 
 const props = withDefaults(defineProps<Props>(), {
   subscriptionType: 'standard',
   showRate: true,
   daysRemaining: null,
-  userRateMultiplier: null
+  userRateMultiplier: null,
+  scope: 'admin'
 })
 
 const { t } = useI18n()
 
 const isSubscription = computed(() => props.subscriptionType === 'subscription')
-// Antigravity counts as known only while its server switch is on (admin pages).
-const isKnownPlatform = computed(() => !props.platform || isGroupWritablePlatform(props.platform))
+// Antigravity counts as known only while its display scope gate is on.
+const isKnownPlatform = computed(() =>
+  !props.platform ||
+  isSupportedPlatform(props.platform) ||
+  (props.platform === 'antigravity' && isAntigravityDisplayVisible(props.scope))
+)
 const isAntigravity = computed(() => props.platform === 'antigravity' && isKnownPlatform.value)
 
 // 是否有专属倍率（且与默认倍率不同）

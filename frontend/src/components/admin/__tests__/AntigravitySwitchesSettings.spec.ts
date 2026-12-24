@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { antigravityPlatformEnabled } from '@/utils/platforms'
 import {
   beginAntigravitySwitchWrite,
+  forceAntigravityPlatformDisabled,
   loadAntigravityPlatformSwitch,
   refreshAntigravityPlatformSwitch
 } from '@/composables/useAntigravitySwitch'
@@ -11,14 +12,16 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   put: vi.fn(),
   showSuccess: vi.fn(),
-  showError: vi.fn()
+  showError: vi.fn(),
+  fetchPublicSettings: vi.fn()
 }))
 
 vi.mock('@/api/client', () => ({ apiClient: { get: mocks.get, put: mocks.put } }))
 vi.mock('@/stores', () => ({
   useAppStore: () => ({
     showSuccess: mocks.showSuccess,
-    showError: mocks.showError
+    showError: mocks.showError,
+    fetchPublicSettings: mocks.fetchPublicSettings
   })
 }))
 vi.mock('vue-i18n', async (importOriginal) => {
@@ -229,5 +232,81 @@ describe('AntigravitySwitchesSettings', () => {
     resolveGet({ data: { stored: { ...allOff, platform_enabled: true }, effective: { ...allOff, platform_enabled: true } } })
     expect(await pending).toBe(true)
     expect(antigravityPlatformEnabled.value).toBe(true)
+  })
+
+  it('does not override public visibility on admin load and refreshes authoritative public settings on committed save', async () => {
+    mocks.get.mockResolvedValue({
+      data: {
+        stored: { ...allOff, platform_enabled: true, user_visible_enabled: true },
+        effective: { ...allOff, platform_enabled: true, user_visible_enabled: true }
+      }
+    })
+    mocks.put.mockResolvedValue({
+      data: {
+        stored: { ...allOff, platform_enabled: true, user_visible_enabled: false },
+        effective: { ...allOff, platform_enabled: true, user_visible_enabled: false }
+      }
+    })
+    mocks.fetchPublicSettings.mockResolvedValue({ antigravity_user_visible_enabled: false })
+    wrapper = mount(AntigravitySwitchesSettings)
+    await flushPromises()
+    expect(mocks.fetchPublicSettings).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="antigravity-switch-toggle-user_visible_enabled"]').trigger('click')
+    await wrapper.get('[data-testid="antigravity-switches-save"]').trigger('click')
+    await flushPromises()
+    expect(mocks.fetchPublicSettings).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchPublicSettings).toHaveBeenCalledWith(true)
+  })
+
+  it('drops late successful PUT commit and public refresh after unmount or logout', async () => {
+    mocks.get.mockResolvedValue({ data: { stored: { ...allOff }, effective: { ...allOff } } })
+    let resolvePut: (v: unknown) => void = () => {}
+    mocks.put.mockReturnValue(new Promise((r) => { resolvePut = r }))
+
+    wrapper = mount(AntigravitySwitchesSettings)
+    await flushPromises()
+    await wrapper.get('[data-testid="antigravity-switch-toggle-platform_enabled"]').trigger('click')
+    await wrapper.get('[data-testid="antigravity-switches-save"]').trigger('click')
+
+    // Simulate leaving /admin or logging out while PUT is still in flight.
+    forceAntigravityPlatformDisabled()
+    wrapper.unmount()
+    wrapper = undefined
+
+    resolvePut({
+      data: {
+        stored: { ...allOff, platform_enabled: true, user_visible_enabled: true },
+        effective: { ...allOff, platform_enabled: true, user_visible_enabled: true }
+      }
+    })
+    await flushPromises()
+
+    expect(antigravityPlatformEnabled.value).toBe(false)
+    expect(mocks.fetchPublicSettings).not.toHaveBeenCalled()
+  })
+
+  it('does not launch background switch refresh after unmount or logout during failed PUT', async () => {
+    mocks.get.mockResolvedValue({ data: { stored: { ...allOff }, effective: { ...allOff } } })
+    let rejectPut: (err: unknown) => void = () => {}
+    mocks.put.mockReturnValue(new Promise((_resolve, reject) => { rejectPut = reject }))
+
+    wrapper = mount(AntigravitySwitchesSettings)
+    await flushPromises()
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-testid="antigravity-switch-toggle-platform_enabled"]').trigger('click')
+    await wrapper.get('[data-testid="antigravity-switches-save"]').trigger('click')
+
+    forceAntigravityPlatformDisabled()
+    wrapper.unmount()
+    wrapper = undefined
+
+    rejectPut(new Error('network lost'))
+    await flushPromises()
+    await flushPromises()
+
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+    expect(antigravityPlatformEnabled.value).toBe(false)
   })
 })

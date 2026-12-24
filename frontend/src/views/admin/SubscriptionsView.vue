@@ -816,6 +816,7 @@ import type { SimpleUser } from '@/api/admin/usage'
 import type { Column } from '@/components/common/types'
 import { formatDateOnly } from '@/utils/format'
 import { ADMIN_NOTES_MAX_LENGTH } from '@/utils/adminSubscriptionRecords'
+import { loadAntigravityPlatformSwitch } from '@/composables/useAntigravitySwitch'
 import SubscriptionResetQuotaDialog from '@/components/admin/subscription/SubscriptionResetQuotaDialog.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -970,6 +971,7 @@ const subscriptions = ref<UserSubscription[]>([])
 const groups = ref<Group[]>([])
 const loading = ref(false)
 let abortController: AbortController | null = null
+let antigravitySwitchController: AbortController | null = null
 
 // Toolbar user filter (fuzzy search -> select user_id)
 const filterUserKeyword = ref('')
@@ -1465,12 +1467,16 @@ const handleClickOutside = (event: MouseEvent) => {
 onMounted(() => {
   loadUserColumnMode()
   loadSavedColumns()
+  antigravitySwitchController = new AbortController()
+  void loadAntigravityPlatformSwitch(antigravitySwitchController.signal)
   loadSubscriptions()
   loadGroups()
   document.addEventListener('click', handleClickOutside)
 })
 
 onUnmounted(() => {
+  antigravitySwitchController?.abort()
+  antigravitySwitchController = null
   document.removeEventListener('click', handleClickOutside)
   if (filterUserSearchTimeout) {
     clearTimeout(filterUserSearchTimeout)

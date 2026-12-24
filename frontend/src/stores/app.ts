@@ -7,6 +7,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { Toast, ToastType, PublicSettings } from '@/types'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
+import { antigravityUserVisibleEnabled as antigravityUserVisibleEnabledRef } from '@/utils/platforms'
 
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
@@ -216,11 +217,14 @@ export const useAppStore = defineStore('app', () => {
 
   // ==================== Public Settings Management ====================
 
+  const antigravityUserVisibleEnabled = computed(() => antigravityUserVisibleEnabledRef.value === true)
+
   /**
    * Apply settings to store state (internal helper to avoid code duplication)
    */
   function applySettings(config: PublicSettings): void {
     cachedPublicSettings.value = config
+    antigravityUserVisibleEnabledRef.value = config.antigravity_user_visible_enabled === true
     siteName.value = config.site_name || 'SAiAi'
     siteLogo.value = config.site_logo || ''
     siteVersion.value = config.version || ''
@@ -231,12 +235,29 @@ export const useAppStore = defineStore('app', () => {
   }
 
   /**
+   * Authoritative mutator for public Antigravity user visibility.
+   * Advances `publicSettingsOpSeq` so an older in-flight fetch cannot revert it.
+   */
+  function setAntigravityUserVisible(enabled: boolean): void {
+    publicSettingsOpSeq += 1
+    const next = enabled === true
+    antigravityUserVisibleEnabledRef.value = next
+    if (cachedPublicSettings.value) {
+      cachedPublicSettings.value = {
+        ...cachedPublicSettings.value,
+        antigravity_user_visible_enabled: next
+      }
+    }
+  }
+
+  /**
    * Fetch public settings (uses cache unless force=true)
    * @param force - Force refresh from API
    */
   async function fetchPublicSettings(force = false): Promise<PublicSettings | null> {
-    // Check for injected config from server (eliminates flash)
-    if (!publicSettingsLoaded.value && !force && window.__APP_CONFIG__) {
+    // Check for injected config from server (only once during initialization; never after clear)
+    if (!publicSettingsLoaded.value && !force && !injectedConfigDisabled && window.__APP_CONFIG__) {
+      injectedConfigDisabled = true
       applySettings(window.__APP_CONFIG__)
       return window.__APP_CONFIG__
     }
@@ -282,28 +303,41 @@ export const useAppStore = defineStore('app', () => {
     if (publicSettingsInFlight) {
       if (!force) return null
       if (!publicSettingsQueuedForce) {
+        const queuedEpoch = cacheClearEpoch
         publicSettingsQueuedForce = publicSettingsInFlight.then(() => {
           publicSettingsQueuedForce = null
-          return startPublicSettingsFetch()
+          if (queuedEpoch !== cacheClearEpoch) return null
+          return startPublicSettingsFetch(true)
         })
       }
       return publicSettingsQueuedForce
     }
-    return startPublicSettingsFetch()
+    return startPublicSettingsFetch(force)
   }
 
+  let publicSettingsOpSeq = 0
+  let cacheClearEpoch = 0
+  let injectedConfigDisabled = false
   let publicSettingsInFlight: Promise<PublicSettings | null> | null = null
   let publicSettingsQueuedForce: Promise<PublicSettings | null> | null = null
 
-  function startPublicSettingsFetch(): Promise<PublicSettings | null> {
+  function startPublicSettingsFetch(force = false): Promise<PublicSettings | null> {
+    const seq = ++publicSettingsOpSeq
+    const startEpoch = cacheClearEpoch
     const request = (async () => {
       publicSettingsLoading.value = true
       try {
         const data = await fetchPublicSettingsAPI()
+        if (seq !== publicSettingsOpSeq || startEpoch !== cacheClearEpoch) {
+          return null
+        }
         applySettings(data)
         return data
       } catch (error) {
         console.error('Failed to fetch public settings:', error)
+        if (force && seq === publicSettingsOpSeq && startEpoch === cacheClearEpoch) {
+          setAntigravityUserVisible(false)
+        }
         return null
       } finally {
         publicSettingsLoading.value = false
@@ -319,8 +353,12 @@ export const useAppStore = defineStore('app', () => {
    * Clear public settings cache
    */
   function clearPublicSettingsCache(): void {
+    cacheClearEpoch += 1
+    publicSettingsOpSeq += 1
+    injectedConfigDisabled = true
     publicSettingsLoaded.value = false
     cachedPublicSettings.value = null
+    antigravityUserVisibleEnabledRef.value = false
   }
 
   /**
@@ -330,6 +368,7 @@ export const useAppStore = defineStore('app', () => {
    */
   function initFromInjectedConfig(): boolean {
     if (window.__APP_CONFIG__) {
+      injectedConfigDisabled = true
       applySettings(window.__APP_CONFIG__)
       return true
     }
@@ -358,6 +397,7 @@ export const useAppStore = defineStore('app', () => {
     // Computed
     hasActiveToasts,
     backendModeEnabled,
+    antigravityUserVisibleEnabled,
 
     // Actions
     toggleSidebar,
@@ -379,6 +419,7 @@ export const useAppStore = defineStore('app', () => {
     // Public settings actions
     fetchPublicSettings,
     clearPublicSettingsCache,
-    initFromInjectedConfig
+    initFromInjectedConfig,
+    setAntigravityUserVisible
   }
 })

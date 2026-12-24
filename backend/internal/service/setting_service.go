@@ -11,10 +11,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"golang.org/x/sync/singleflight"
 )
@@ -193,7 +195,9 @@ type SettingService struct {
 	settingRepo           SettingRepository
 	defaultSubGroupReader DefaultSubscriptionGroupReader
 	cfg                   *config.Config
+	onUpdateMu            sync.RWMutex
 	onUpdate              func()       // Callback when settings are updated (for cache invalidation)
+	onHTMLCacheInvalidate func()       // Dedicated HTML cache invalidation callback (avoids CSP DB reads)
 	version               string       // Application version
 	maintenanceCache      atomic.Value // *cachedMaintenanceStatus
 
@@ -358,13 +362,35 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		KeyResaleEnabled:                 settings[SettingKeyKeyResaleEnabled] == "true",
 		AnalyticsGAMeasurementID:         analyticsGAMeasurementIDFromStored(settings[SettingKeyAnalyticsGAMeasurementID]),
 		AnalyticsCFBeaconToken:           analyticsCFBeaconTokenFromStored(settings[SettingKeyAnalyticsCFBeaconToken]),
+		AntigravityUserVisibleEnabled:    domain.AntigravityUserVisible(),
 	}, nil
 }
 
 // SetOnUpdateCallback sets a callback function to be called when settings are updated
 // This is used for cache invalidation (e.g., HTML cache in frontend server)
 func (s *SettingService) SetOnUpdateCallback(callback func()) {
+	s.onUpdateMu.Lock()
 	s.onUpdate = callback
+	s.onUpdateMu.Unlock()
+}
+
+// SetOnHTMLCacheInvalidateCallback registers a dedicated callback for
+// invalidating only the rendered HTML cache (without triggering CSP DB reads).
+func (s *SettingService) SetOnHTMLCacheInvalidateCallback(callback func()) {
+	s.onUpdateMu.Lock()
+	s.onHTMLCacheInvalidate = callback
+	s.onUpdateMu.Unlock()
+}
+
+// InvalidateHTMLCache invokes the registered HTML cache invalidation callback
+// outside the callback mutex.
+func (s *SettingService) InvalidateHTMLCache() {
+	s.onUpdateMu.RLock()
+	callback := s.onHTMLCacheInvalidate
+	s.onUpdateMu.RUnlock()
+	if callback != nil {
+		callback()
+	}
 }
 
 // SetVersion sets the application version for injection into public settings
@@ -419,6 +445,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		KeyResaleEnabled                 bool            `json:"key_resale_enabled"`
 		AnalyticsGAMeasurementID         string          `json:"analytics_ga_measurement_id"`
 		AnalyticsCFBeaconToken           string          `json:"analytics_cf_beacon_token"`
+		AntigravityUserVisibleEnabled    bool            `json:"antigravity_user_visible_enabled"`
 		Version                          string          `json:"version,omitempty"`
 	}{
 		RegistrationEnabled:              settings.RegistrationEnabled,
@@ -458,6 +485,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		KeyResaleEnabled:                 settings.KeyResaleEnabled,
 		AnalyticsGAMeasurementID:         settings.AnalyticsGAMeasurementID,
 		AnalyticsCFBeaconToken:           settings.AnalyticsCFBeaconToken,
+		AntigravityUserVisibleEnabled:    settings.AntigravityUserVisibleEnabled,
 		Version:                          s.version,
 	}, nil
 }
@@ -786,8 +814,11 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 			value:     settings.BackendModeEnabled,
 			expiresAt: time.Now().Add(backendModeCacheTTL).UnixNano(),
 		})
-		if s.onUpdate != nil {
-			s.onUpdate() // Invalidate cache after settings update
+		s.onUpdateMu.RLock()
+		onUpdate := s.onUpdate
+		s.onUpdateMu.RUnlock()
+		if onUpdate != nil {
+			onUpdate() // Invalidate cache after settings update
 		}
 	}
 	return err

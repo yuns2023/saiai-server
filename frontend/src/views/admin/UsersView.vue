@@ -706,6 +706,7 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { loadAntigravityPlatformSwitch } from '@/composables/useAntigravitySwitch'
 import { formatDateTime } from '@/utils/format'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -1070,6 +1071,7 @@ const viewingUser = ref<AdminUser | null>(null)
 const claudeDevicesUser = ref<AdminUser | null>(null)
 const clientDevicesUser = ref<AdminUser | null>(null)
 let abortController: AbortController | null = null
+let antigravitySwitchController: AbortController | null = null
 let secondaryDataSeq = 0
 
 const loadUsersSecondaryData = async (
@@ -1522,6 +1524,8 @@ const handleScroll = () => {
 }
 
 onMounted(async () => {
+  antigravitySwitchController = new AbortController()
+  void loadAntigravityPlatformSwitch(antigravitySwitchController.signal)
   await loadAttributeDefinitions()
   loadSavedFilters()
   loadSavedColumns()
@@ -1535,6 +1539,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  antigravitySwitchController?.abort()
+  antigravitySwitchController = null
   document.removeEventListener('click', handleClickOutside)
   window.removeEventListener('scroll', handleScroll, true)
   clearTimeout(searchTimeout)

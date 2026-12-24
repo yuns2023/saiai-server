@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
+import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
+import { antigravityUserVisibleEnabled } from '@/utils/platforms'
 
 vi.mock('@/api/auth', () => ({
   getPublicSettings: vi.fn(),
@@ -10,6 +12,7 @@ describe('useAppStore', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.useFakeTimers()
+    vi.mocked(fetchPublicSettingsAPI).mockReset()
     // 清除 window.__APP_CONFIG__
     delete (window as any).__APP_CONFIG__
   })
@@ -285,6 +288,83 @@ describe('useAppStore', () => {
 
       expect(store.publicSettingsLoaded).toBe(false)
       expect(store.cachedPublicSettings).toBeNull()
+    })
+
+    it('antigravityUserVisibleEnabled 同步且遵循单调序号与失败关闭', async () => {
+      const windowAny = window as any
+      windowAny.__APP_CONFIG__ = {
+        site_name: 'Test',
+        antigravity_user_visible_enabled: true
+      }
+      const store = useAppStore()
+      store.initFromInjectedConfig()
+      expect(store.antigravityUserVisibleEnabled).toBe(true)
+      expect(antigravityUserVisibleEnabled.value).toBe(true)
+
+      // 失败的强制刷新必须 fail closed 为 false，不能保留旧的 true
+      vi.mocked(fetchPublicSettingsAPI).mockRejectedValueOnce(new Error('network'))
+      expect(await store.fetchPublicSettings(true)).toBeNull()
+      expect(store.antigravityUserVisibleEnabled).toBe(false)
+      expect(antigravityUserVisibleEnabled.value).toBe(false)
+
+      // 旧的 in-flight 请求不能覆盖更新的 setAntigravityUserVisible 调用
+      let resolveOld!: (v: any) => void
+      vi.mocked(fetchPublicSettingsAPI).mockReturnValueOnce(new Promise((r) => { resolveOld = r }))
+      const pending = store.fetchPublicSettings(true)
+      store.setAntigravityUserVisible(true)
+      resolveOld({ site_name: 'Old', antigravity_user_visible_enabled: false })
+      expect(await pending).toBeNull()
+      expect(store.antigravityUserVisibleEnabled).toBe(true)
+      expect(antigravityUserVisibleEnabled.value).toBe(true)
+
+      // clearPublicSettingsCache 必须同时清零模块 ref
+      store.clearPublicSettingsCache()
+      expect(store.antigravityUserVisibleEnabled).toBe(false)
+      expect(antigravityUserVisibleEnabled.value).toBe(false)
+    })
+
+    it('clearPublicSettingsCache 后普通 fetchPublicSettings 不再重用旧的 window.__APP_CONFIG__', async () => {
+      const windowAny = window as any
+      windowAny.__APP_CONFIG__ = {
+        site_name: 'Injected',
+        antigravity_user_visible_enabled: true
+      }
+      const store = useAppStore()
+      expect((await store.fetchPublicSettings())?.antigravity_user_visible_enabled).toBe(true)
+      expect(store.antigravityUserVisibleEnabled).toBe(true)
+
+      store.clearPublicSettingsCache()
+      expect(store.antigravityUserVisibleEnabled).toBe(false)
+
+      vi.mocked(fetchPublicSettingsAPI).mockResolvedValueOnce({
+        site_name: 'Fresh',
+        antigravity_user_visible_enabled: false
+      } as any)
+      const fresh = await store.fetchPublicSettings()
+      expect(fetchPublicSettingsAPI).toHaveBeenCalledTimes(1)
+      expect(fresh?.antigravity_user_visible_enabled).toBe(false)
+      expect(store.antigravityUserVisibleEnabled).toBe(false)
+      expect(antigravityUserVisibleEnabled.value).toBe(false)
+    })
+
+    it('在排队的强制刷新期间调用 clearPublicSettingsCache 不会复活旧的 true', async () => {
+      let resolveFirst!: (v: any) => void
+      vi.mocked(fetchPublicSettingsAPI)
+        .mockReturnValueOnce(new Promise((r) => { resolveFirst = r }))
+        .mockResolvedValueOnce({ site_name: 'Stale', antigravity_user_visible_enabled: true } as any)
+
+      const store = useAppStore()
+      const running = store.fetchPublicSettings(true)
+      const queued = store.fetchPublicSettings(true)
+
+      store.clearPublicSettingsCache()
+      resolveFirst({ site_name: 'Old', antigravity_user_visible_enabled: true })
+
+      expect(await running).toBeNull()
+      expect(await queued).toBeNull()
+      expect(fetchPublicSettingsAPI).toHaveBeenCalledTimes(1)
+      expect(store.antigravityUserVisibleEnabled).toBe(false)
+      expect(antigravityUserVisibleEnabled.value).toBe(false)
     })
   })
 })

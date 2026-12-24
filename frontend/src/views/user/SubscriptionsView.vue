@@ -41,9 +41,19 @@
                 <Icon name="creditCard" size="md" class="text-purple-600 dark:text-purple-400" />
               </div>
               <div>
-                <h3 class="font-semibold text-gray-900 dark:text-white">
-                  {{ subscription.group?.name || `Group #${subscription.group_id}` }}
-                </h3>
+                <div class="flex flex-wrap items-center gap-2">
+                  <GroupBadge
+                    v-if="subscription.group"
+                    :name="subscription.group.name"
+                    :platform="subscription.group.platform"
+                    :subscription-type="subscription.group.subscription_type"
+                    :show-rate="false"
+                    scope="user"
+                  />
+                  <h3 v-else class="font-semibold text-gray-900 dark:text-white">
+                    {{ `Group #${subscription.group_id}` }}
+                  </h3>
+                </div>
                 <p class="text-xs text-gray-500 dark:text-dark-400">
                   {{ subscription.group?.description || '' }}
                 </p>
@@ -275,6 +285,7 @@ import { useAppStore } from '@/stores/app'
 import subscriptionsAPI from '@/api/subscriptions'
 import type { UserSubscription } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import GroupBadge from '@/components/common/GroupBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateOnly } from '@/utils/format'
 

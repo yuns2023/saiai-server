@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -636,4 +637,150 @@ func TestAntigravityAdminBindingFollowsUserVisibleSwitch(t *testing.T) {
 	svc := &adminServiceImpl{groupRepo: &groupRepoStubForGroupUpdate{group: agy}}
 	_, err := svc.ReplaceUserGroup(context.Background(), 3, 4, 9)
 	require.ErrorContains(t, err, "entClient is nil")
+}
+
+type failingWriteAfterMutateRepo struct {
+	SettingRepository
+	mu     sync.Mutex
+	values map[string]string
+	setErr error
+	getErr error
+	mutate map[string]string
+}
+
+func (r *failingWriteAfterMutateRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.getErr != nil {
+		return nil, r.getErr
+	}
+	out := map[string]string{}
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func (r *failingWriteAfterMutateRepo) SetMultiple(_ context.Context, values map[string]string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, v := range r.mutate {
+		r.values[k] = v
+	}
+	if r.setErr != nil {
+		return r.setErr
+	}
+	for k, v := range values {
+		r.values[k] = v
+	}
+	return nil
+}
+
+func TestAntigravitySwitchServiceOnUserVisibleChanged(t *testing.T) {
+	setAntigravitySwitchesForTest(t, AntigravitySwitches{})
+	repo := &failingWriteAfterMutateRepo{values: map[string]string{}}
+	svc := NewAntigravitySwitchService(repo, time.Hour)
+
+	var mu sync.Mutex
+	var events []bool
+	var locksFree []bool
+	svc.SetOnUserVisibleChanged(func() {
+		muLockOK := svc.mu.TryLock()
+		if muLockOK {
+			svc.mu.Unlock()
+		}
+		writeLockOK := svc.writeMu.TryLock()
+		if writeLockOK {
+			svc.writeMu.Unlock()
+		}
+		mu.Lock()
+		events = append(events, domain.AntigravityUserVisible())
+		locksFree = append(locksFree, muLockOK && writeLockOK)
+		mu.Unlock()
+	})
+
+	on, off := true, false
+
+	// Platform alone does not change effective UserVisibleEnabled.
+	_, err := svc.Update(context.Background(), AntigravitySwitchesUpdate{PlatformEnabled: &on})
+	require.NoError(t, err)
+	require.Empty(t, events)
+
+	// Scheduling / Gateway changes do not trigger HTML invalidation.
+	_, err = svc.Update(context.Background(), AntigravitySwitchesUpdate{SchedulingEnabled: &on, GatewayEnabled: &on})
+	require.NoError(t, err)
+	require.Empty(t, events)
+
+	// false -> true notifies outside both locks.
+	_, err = svc.Update(context.Background(), AntigravitySwitchesUpdate{UserVisibleEnabled: &on})
+	require.NoError(t, err)
+	require.Equal(t, []bool{true}, events)
+	require.Equal(t, []bool{true}, locksFree)
+
+	// No-op update does not notify.
+	_, err = svc.Update(context.Background(), AntigravitySwitchesUpdate{UserVisibleEnabled: &on})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+
+	// Failed reload fails closed (true -> false) and notifies outside locks.
+	repo.getErr = errors.New("read failed")
+	_, _, _, err = svc.UpdateWithBefore(context.Background(), AntigravitySwitchesUpdate{GatewayEnabled: &off})
+	require.ErrorIs(t, err, ErrAntigravitySwitchReloadFailed)
+	require.False(t, domain.AntigravityUserVisible())
+	require.Equal(t, []bool{true, false}, events)
+	require.Equal(t, []bool{true, true}, locksFree)
+
+	// Recovery (false -> true) notifies.
+	repo.getErr = nil
+	require.NoError(t, svc.Refresh(context.Background()))
+	require.Equal(t, []bool{true, false, true}, events)
+	require.Equal(t, []bool{true, true, true}, locksFree)
+
+	// Failed write where DB actually flipped before returning error reconciles and notifies.
+	repo.mutate = map[string]string{SettingKeyAntigravityUserVisibleEnabled: "false"}
+	repo.setErr = errors.New("write uncertain")
+	_, err = svc.Update(context.Background(), AntigravitySwitchesUpdate{UserVisibleEnabled: &off})
+	require.ErrorIs(t, err, ErrAntigravitySwitchWriteFailed)
+	require.False(t, domain.AntigravityUserVisible())
+	require.Equal(t, []bool{true, false, true, false}, events)
+	require.Equal(t, []bool{true, true, true, true}, locksFree)
+	repo.mutate = nil
+	repo.setErr = nil
+
+	// Concurrent callback registration + alternating visibility transitions stay race-free and fire callbacks.
+	repo.mu.Lock()
+	repo.values[SettingKeyAntigravityPlatformEnabled] = "true"
+	repo.values[SettingKeyAntigravityUserVisibleEnabled] = "false"
+	repo.mu.Unlock()
+	var concurrentCalls atomic.Int64
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				svc.SetOnUserVisibleChanged(func() {
+					concurrentCalls.Add(1)
+					_ = domain.AntigravityUserVisible()
+				})
+			}
+		}()
+		go func(worker int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				next := "false"
+				if (j+worker)%2 == 0 {
+					next = "true"
+				}
+				repo.mu.Lock()
+				repo.values[SettingKeyAntigravityUserVisibleEnabled] = next
+				repo.mu.Unlock()
+				_ = svc.Refresh(context.Background())
+			}
+		}(i)
+	}
+	wg.Wait()
+	require.Greater(t, concurrentCalls.Load(), int64(0), "concurrent visibility transitions must invoke registered callbacks")
 }

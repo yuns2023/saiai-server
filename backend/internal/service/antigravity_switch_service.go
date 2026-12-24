@@ -66,6 +66,7 @@ type AntigravitySwitchService struct {
 	mu      sync.Mutex // serializes Refresh/Update publication, callback registration, and Start/Stop state
 
 	onSchedulingEnabled  func(context.Context)
+	onUserVisibleChanged func()
 	rebuildNotifyCh      chan struct{}
 	rebuildWorkerStarted bool
 	rebuildCtx           context.Context
@@ -125,6 +126,30 @@ func (s *AntigravitySwitchService) SetOnSchedulingEnabled(fn func(context.Contex
 	}
 }
 
+// SetOnUserVisibleChanged registers a callback invoked outside both mu and
+// writeMu whenever the effective UserVisibleEnabled switch changes (including
+// fail-closed true -> false transitions on read errors).
+func (s *AntigravitySwitchService) SetOnUserVisibleChanged(fn func()) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onUserVisibleChanged = fn
+	s.mu.Unlock()
+}
+
+func (s *AntigravitySwitchService) notifyUserVisibleChanged() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onUserVisibleChanged
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 func (s *AntigravitySwitchService) signalSchedulingEnabled() {
 	if s == nil || s.rebuildNotifyCh == nil {
 		return
@@ -181,12 +206,16 @@ var ErrAntigravitySwitchReloadFailed = errors.New("antigravity switches: saved, 
 // changes the runtime state: Get (used by the admin GET) never does, so a
 // failed admin read leaves the running switches as they are.
 func (s *AntigravitySwitchService) Refresh(ctx context.Context) error {
-	_, err := s.refresh(ctx)
+	_, userVisibleChanged, err := s.refresh(ctx)
+	if userVisibleChanged {
+		s.notifyUserVisibleChanged()
+	}
 	return err
 }
 
-// refresh is Refresh returning the stored state it read and published.
-func (s *AntigravitySwitchService) refresh(ctx context.Context) (AntigravitySwitches, error) {
+// refresh is Refresh returning the stored state it read and published, and
+// whether the effective UserVisibleEnabled state changed.
+func (s *AntigravitySwitchService) refresh(ctx context.Context) (AntigravitySwitches, bool, error) {
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), antigravitySwitchReadTimeout)
 	defer cancel()
 	s.mu.Lock()
@@ -194,17 +223,19 @@ func (s *AntigravitySwitchService) refresh(ctx context.Context) (AntigravitySwit
 	sw, err := s.Get(readCtx)
 	if err != nil {
 		domain.SetAntigravitySwitches(AntigravitySwitches{})
+		userVisibleChanged := prevEff.UserVisibleEnabled
 		s.mu.Unlock()
-		return AntigravitySwitches{}, err
+		return AntigravitySwitches{}, userVisibleChanged, err
 	}
 	domain.SetAntigravitySwitches(sw)
 	nextEff := domain.CurrentAntigravitySwitches()
 	shouldNotify := !prevEff.SchedulingEnabled && nextEff.SchedulingEnabled
+	userVisibleChanged := prevEff.UserVisibleEnabled != nextEff.UserVisibleEnabled
 	s.mu.Unlock()
 	if shouldNotify {
 		s.signalSchedulingEnabled()
 	}
-	return sw, nil
+	return sw, userVisibleChanged, nil
 }
 
 // Update writes the given switches (nil keeps the stored value), then
@@ -212,8 +243,12 @@ func (s *AntigravitySwitchService) refresh(ctx context.Context) (AntigravitySwit
 // by that refresh. Other replicas follow within one interval.
 func (s *AntigravitySwitchService) Update(ctx context.Context, in AntigravitySwitchesUpdate) (AntigravitySwitches, error) {
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return s.updateLocked(ctx, in)
+	after, userVisibleChanged, err := s.updateLocked(ctx, in)
+	s.writeMu.Unlock()
+	if userVisibleChanged {
+		s.notifyUserVisibleChanged()
+	}
+	return after, err
 }
 
 // UpdateWithBefore reads the pre-update stored state, writes the given
@@ -221,13 +256,17 @@ func (s *AntigravitySwitchService) Update(ctx context.Context, in AntigravitySwi
 // admin updates produce consistent before/after audit states.
 func (s *AntigravitySwitchService) UpdateWithBefore(ctx context.Context, in AntigravitySwitchesUpdate) (before AntigravitySwitches, beforeErr error, after AntigravitySwitches, err error) {
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	before, beforeErr = s.Get(ctx)
-	after, err = s.updateLocked(ctx, in)
+	var userVisibleChanged bool
+	after, userVisibleChanged, err = s.updateLocked(ctx, in)
+	s.writeMu.Unlock()
+	if userVisibleChanged {
+		s.notifyUserVisibleChanged()
+	}
 	return before, beforeErr, after, err
 }
 
-func (s *AntigravitySwitchService) updateLocked(ctx context.Context, in AntigravitySwitchesUpdate) (AntigravitySwitches, error) {
+func (s *AntigravitySwitchService) updateLocked(ctx context.Context, in AntigravitySwitchesUpdate) (AntigravitySwitches, bool, error) {
 	values := map[string]string{}
 	put := func(key string, v *bool) {
 		if v != nil {
@@ -241,15 +280,15 @@ func (s *AntigravitySwitchService) updateLocked(ctx context.Context, in Antigrav
 	if len(values) > 0 {
 		if err := s.settingRepo.SetMultiple(ctx, values); err != nil {
 			// Unknown outcome: republish whatever is stored now.
-			_, _ = s.refresh(ctx)
-			return AntigravitySwitches{}, fmt.Errorf("%w: %v", ErrAntigravitySwitchWriteFailed, err)
+			_, userVisibleChanged, _ := s.refresh(ctx)
+			return AntigravitySwitches{}, userVisibleChanged, fmt.Errorf("%w: %v", ErrAntigravitySwitchWriteFailed, err)
 		}
 	}
-	sw, err := s.refresh(ctx)
+	sw, userVisibleChanged, err := s.refresh(ctx)
 	if err != nil {
-		return AntigravitySwitches{}, fmt.Errorf("%w: %v", ErrAntigravitySwitchReloadFailed, err)
+		return AntigravitySwitches{}, userVisibleChanged, fmt.Errorf("%w: %v", ErrAntigravitySwitchReloadFailed, err)
 	}
-	return sw, nil
+	return sw, userVisibleChanged, nil
 }
 
 // Start loads the switches once and keeps refreshing them every interval.

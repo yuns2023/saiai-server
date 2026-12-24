@@ -80,6 +80,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		KeyResaleEnabled:                 settings.KeyResaleEnabled,
 		AnalyticsGAMeasurementID:         settings.AnalyticsGAMeasurementID,
 		AnalyticsCFBeaconToken:           settings.AnalyticsCFBeaconToken,
+		AntigravityUserVisibleEnabled:    settings.AntigravityUserVisibleEnabled,
 		Version:                          h.version,
 	})
 }

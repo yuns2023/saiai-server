@@ -1195,12 +1195,14 @@ export default {
         title: '配置完成后，启动客户端',
         terminal: '终端',
         desktop: '桌面',
+        direct: '直启',
         copy: '复制启动命令：{command}',
         claudeVscode: '重启 VSCode 后打开 Claude Code 扩展。',
         codexVscode: '完全退出 VSCode，再重新打开 Codex 扩展。',
         claudeRecoveryHint: '旧环境配置冲突时，改用',
         claudeRecoveryDetails: 'saiai claude 仅调整本次 Claude 启动的地址、认证和代理环境，不修改系统环境或配置文件。用户／项目设置仍生效；它不用于修复 VSCode 扩展环境。',
-        desktopHint: '桌面入口仅支持 Codex 功能。首次使用前，请正常退出已打开的 Codex 桌面版。'
+        desktopHint: '桌面入口仅支持 Codex 功能。首次使用前，请正常退出已打开的 Codex 桌面版。',
+        antigravityHint: '配置完成后可直接使用 agy 启动，或运行 saiai agy 经受管线路启动。'
       },
       noGroupTitle: '请先分配分组',
       retiredPlatform: '该平台已下线，暂无配置说明。',
@@ -1213,9 +1215,17 @@ export default {
         saiaiCliDetails: '命令包含当前 Gateway 和 Key，可重复执行以更新受管配置，保留模型选择等无关配置。请查看终端输出，确认要使用的客户端配置成功后再启动。',
         note: '配置命令含密钥，可能保留在剪贴板和终端历史中，请勿分享。'
       },
+      antigravity: {
+        description: '请先安装官方 Antigravity CLI（agy）。下方命令安装或复用 SAIAI，并完成 Antigravity 线路配置。',
+        saiaiCliHint: '可重复执行，更新当前线路和密钥。',
+        saiaiCliDetails: '除非显式传入 --replace，否则配置会保留你原有的原生 Google 登录。可用 saiai doctor antigravity 或 saiai agy status 校验状态，用 saiai agy logout 关闭 SAIAI Antigravity 线路，或用 saiai uninstall 卸载全部受管配置。',
+        note: '配置命令含密钥，可能保留在剪贴板和终端历史中，请勿分享。',
+        invalidEndpoint: '当前选中的 API 线路不支持 Antigravity 配置。Antigravity 仅接受不含子路径、查询参数、锚点或凭证的 HTTPS 来源（或本机回环 HTTP）。'
+      },
       cliTabs: {
         claudeCode: 'Claude Code',
         codexCli: 'Codex',
+        antigravityCli: 'Antigravity',
         opencode: 'OpenCode'
       },
       opencode: {

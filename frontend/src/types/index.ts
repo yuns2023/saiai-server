@@ -187,6 +187,7 @@ export interface PublicSettings {
   backend_mode_enabled: boolean
   maintenance_mode_enabled: boolean
   maintenance_message: string
+  antigravity_user_visible_enabled?: boolean
   version: string
 }
 

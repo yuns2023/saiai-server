@@ -3,7 +3,7 @@
     <!-- Row 1: Platform + Type -->
     <div class="inline-flex items-center overflow-hidden rounded-md">
       <span :class="['inline-flex items-center gap-1 px-2 py-1', platformClass]">
-        <PlatformIcon :platform="platform" size="xs" />
+        <PlatformIcon :platform="platform" size="xs" :scope="scope" />
         <span>{{ platformLabel }}</span>
       </span>
       <span :class="['inline-flex items-center gap-1 px-1.5 py-1', typeClass]">
@@ -52,7 +52,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AccountType, PlatformValue } from '@/types'
-import { isGroupWritablePlatform, platformLabel as labelForPlatform } from '@/utils/platforms'
+import { isAntigravityDisplayVisible, platformLabel as labelForPlatform, type PlatformDisplayScope } from '@/utils/platforms'
 import PlatformIcon from './PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -64,11 +64,14 @@ interface Props {
   type: AccountType
   planType?: string
   privacyMode?: string
+  scope?: PlatformDisplayScope
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  scope: 'admin'
+})
 
-const platformLabel = computed(() => labelForPlatform(props.platform) || '—')
+const platformLabel = computed(() => labelForPlatform(props.platform, props.scope) || '—')
 
 const typeLabel = computed(() => {
   switch (props.type) {
@@ -110,7 +113,7 @@ const platformClass = computed(() => {
   if (props.platform === 'openai') {
     return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
   }
-  if (props.platform === 'antigravity' && isGroupWritablePlatform(props.platform)) {
+  if (props.platform === 'antigravity' && isAntigravityDisplayVisible(props.scope)) {
     return 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'
   }
   return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
@@ -123,7 +126,7 @@ const typeClass = computed(() => {
   if (props.platform === 'openai') {
     return 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400'
   }
-  if (props.platform === 'antigravity' && isGroupWritablePlatform(props.platform)) {
+  if (props.platform === 'antigravity' && isAntigravityDisplayVisible(props.scope)) {
     return 'bg-sky-100 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400'
   }
   return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'

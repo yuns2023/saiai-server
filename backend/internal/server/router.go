@@ -95,6 +95,9 @@ func SetupRouter(
 			r.Use(web.ServeEmbeddedFrontend())
 			settingService.SetOnUpdateCallback(refreshFrameOrigins)
 		} else {
+			// Dedicated HTML cache invalidation callback avoids extra CSP DB reads
+			// when only runtime visibility switches change (e.g., Antigravity).
+			settingService.SetOnHTMLCacheInvalidateCallback(frontendServer.InvalidateCache)
 			// Register combined callback: invalidate HTML cache + refresh frame origins
 			settingService.SetOnUpdateCallback(func() {
 				frontendServer.InvalidateCache()

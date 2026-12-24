@@ -11,6 +11,7 @@ import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
 import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { resolveDocumentTitle } from './title'
 import { shouldHandOffToAOG } from './userUiHandoff'
+import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
 
 /**
  * Route definitions with lazy loading
@@ -521,6 +522,11 @@ router.beforeEach((to, _from, next) => {
   if (!authInitialized) {
     authStore.checkAuth()
     authInitialized = true
+  }
+
+  // Never carry admin-only Antigravity switch state onto non-admin routes.
+  if (!to.path.startsWith('/admin')) {
+    forceAntigravityPlatformDisabled()
   }
 
   // Set page title
