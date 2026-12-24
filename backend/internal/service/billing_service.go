@@ -432,11 +432,32 @@ func stripOneThinkingSuffix(model string) (string, bool) {
 	return "", false
 }
 
-func (s *BillingService) resolveExactModelPricing(model string) (*ModelPricing, bool) {
-	if s == nil || s.pricingService == nil || model == "" {
-		return nil, false
+func mergeModelPriceOverride(high, low ModelPriceOverride) ModelPriceOverride {
+	pick := func(a, b *float64) *float64 {
+		if a != nil {
+			v := *a
+			return &v
+		}
+		if b != nil {
+			v := *b
+			return &v
+		}
+		return nil
 	}
-	r := s.pricingService.ResolveExactPricing(model)
+	return ModelPriceOverride{
+		Input:              pick(high.Input, low.Input),
+		Output:             pick(high.Output, low.Output),
+		CacheRead:          pick(high.CacheRead, low.CacheRead),
+		CacheWrite5m:       pick(high.CacheWrite5m, low.CacheWrite5m),
+		CacheWrite1h:       pick(high.CacheWrite1h, low.CacheWrite1h),
+		PriorityInput:      pick(high.PriorityInput, low.PriorityInput),
+		PriorityOutput:     pick(high.PriorityOutput, low.PriorityOutput),
+		PriorityCacheRead:  pick(high.PriorityCacheRead, low.PriorityCacheRead),
+		PriorityCacheWrite: pick(high.PriorityCacheWrite, low.PriorityCacheWrite),
+	}
+}
+
+func (s *BillingService) buildExactModelPricing(r pricingResolution) (*ModelPricing, bool) {
 	if r.Dynamic != nil && !isInvalidDynamicPricing(r.Dynamic) {
 		price5m := r.Dynamic.CacheCreationInputTokenCost
 		price1h := r.Dynamic.CacheCreationInputTokenCostAbove1hr
@@ -472,18 +493,65 @@ func (s *BillingService) resolveExactModelPricing(model string) (*ModelPricing, 
 	return nil, false
 }
 
-func (s *BillingService) resolveAntigravityExactPricing(cand string) (*ModelPricing, bool) {
-	if pricing, ok := s.resolveExactModelPricing(cand); ok {
-		return pricing, true
+func (s *BillingService) resolveExactModelPricing(model string) (*ModelPricing, bool) {
+	if s == nil || s.pricingService == nil || model == "" {
+		return nil, false
+	}
+	return s.buildExactModelPricing(s.pricingService.ResolveExactPricing(model))
+}
+
+func (s *BillingService) resolveAntigravityExactPricingFrom(cand string, bare pricingResolution, higherOverride ModelPriceOverride) (*ModelPricing, bool, bool) {
+	effOverride := mergeModelPriceOverride(higherOverride, bare.Override)
+	if bare.Dynamic != nil && !isInvalidDynamicPricing(bare.Dynamic) {
+		bare.Override = effOverride
+		if pricing, ok := s.buildExactModelPricing(bare); ok {
+			return pricing, true, false
+		}
+	}
+	if bare.Override.Input != nil && bare.Override.Output != nil {
+		bare.Override = effOverride
+		bare.Dynamic = nil
+		if pricing, ok := s.buildExactModelPricing(bare); ok {
+			return pricing, true, false
+		}
+	}
+	// An explicit dangling/invalid alias on cand must not be bypassed by
+	// provider-prefix or thinking-suffix fallback.
+	if bare.Alias != "" {
+		return nil, false, true
 	}
 	if strings.HasPrefix(cand, "gemini-") && !strings.Contains(cand, "/") {
+		var fallbackOverrideRes *pricingResolution
 		for _, prefix := range []string{"gemini/", "vertex_ai/"} {
-			if pricing, ok := s.resolveExactModelPricing(prefix + cand); ok {
-				return pricing, true
+			pref := s.pricingService.ResolveExactPricing(prefix + cand)
+			merged := mergeModelPriceOverride(effOverride, pref.Override)
+			if pref.Dynamic != nil && !isInvalidDynamicPricing(pref.Dynamic) {
+				pref.Override = merged
+				if pricing, ok := s.buildExactModelPricing(pref); ok {
+					return pricing, true, false
+				}
+			}
+			if fallbackOverrideRes == nil && merged.Input != nil && merged.Output != nil {
+				pref.Override = merged
+				pref.Dynamic = nil
+				cp := pref
+				fallbackOverrideRes = &cp
+			}
+		}
+		if fallbackOverrideRes != nil {
+			if pricing, ok := s.buildExactModelPricing(*fallbackOverrideRes); ok {
+				return pricing, true, false
 			}
 		}
 	}
-	return nil, false
+	if effOverride.Input != nil && effOverride.Output != nil {
+		bare.Override = effOverride
+		bare.Dynamic = nil
+		if pricing, ok := s.buildExactModelPricing(bare); ok {
+			return pricing, true, false
+		}
+	}
+	return nil, false, false
 }
 
 // CalculateExactCostWithThinkingSuffixFallback performs strict pricing for the
@@ -491,8 +559,14 @@ func (s *BillingService) resolveAntigravityExactPricing(cand string) (*ModelPric
 //  1. Exact lookup on normalized requestedModel (bare key/alias/override first,
 //     then gemini/<cand> and vertex_ai/<cand> for unprefixed gemini-* models).
 //  2. At most one strip of a known thinking suffix (-minimal/-low/-medium/-high/-xhigh)
-//     followed by the same exact lookup on the base model name.
-//  3. If still unpriced, returns (&CostBreakdown{}, true, nil) without any
+//     followed by the same exact lookup on the base model name. Double-suffixed
+//     names (where the stripped base still ends in a known thinking suffix) are
+//     rejected so intermediate keys such as gemini/gemini-helium-medium cannot
+//     match gemini-helium-medium-low.
+//  3. Explicit dangling/invalid aliases block prefix and suffix fallback.
+//  4. Partial and explicit-zero admin overrides are merged field-by-field with
+//     precedence: requestedModel > stripped base > matched provider-prefixed key.
+//  5. If still unpriced, returns (&CostBreakdown{}, true, nil) without any
 //     fuzzy/prefix match or hardcoded family fallback.
 func (s *BillingService) CalculateExactCostWithThinkingSuffixFallback(
 	requestedModel string,
@@ -500,10 +574,17 @@ func (s *BillingService) CalculateExactCostWithThinkingSuffixFallback(
 	multiplier float64,
 ) (*CostBreakdown, bool, error) {
 	reqModel := strings.ToLower(strings.TrimSpace(requestedModel))
-	pricing, ok := s.resolveAntigravityExactPricing(reqModel)
-	if !ok {
+	if s == nil || s.pricingService == nil || reqModel == "" {
+		return &CostBreakdown{}, true, nil
+	}
+	reqRes := s.pricingService.ResolveExactPricing(reqModel)
+	pricing, ok, blocked := s.resolveAntigravityExactPricingFrom(reqModel, reqRes, ModelPriceOverride{})
+	if !ok && !blocked {
 		if base, stripped := stripOneThinkingSuffix(reqModel); stripped {
-			pricing, ok = s.resolveAntigravityExactPricing(base)
+			if _, doubleSuffix := stripOneThinkingSuffix(base); !doubleSuffix {
+				baseRes := s.pricingService.ResolveExactPricing(base)
+				pricing, ok, _ = s.resolveAntigravityExactPricingFrom(base, baseRes, reqRes.Override)
+			}
 		}
 	}
 	if !ok || pricing == nil {
