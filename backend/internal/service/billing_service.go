@@ -493,13 +493,6 @@ func (s *BillingService) buildExactModelPricing(r pricingResolution) (*ModelPric
 	return nil, false
 }
 
-func (s *BillingService) resolveExactModelPricing(model string) (*ModelPricing, bool) {
-	if s == nil || s.pricingService == nil || model == "" {
-		return nil, false
-	}
-	return s.buildExactModelPricing(s.pricingService.ResolveExactPricing(model))
-}
-
 func (s *BillingService) resolveAntigravityExactPricingFrom(cand string, bare pricingResolution, higherOverride ModelPriceOverride) (*ModelPricing, bool, bool) {
 	effOverride := mergeModelPriceOverride(higherOverride, bare.Override)
 	if bare.Dynamic != nil && !isInvalidDynamicPricing(bare.Dynamic) {
