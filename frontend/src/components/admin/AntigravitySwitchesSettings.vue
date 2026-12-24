@@ -183,6 +183,7 @@ const effective = ref<AntigravitySwitchState | null>(null)
 const draft = ref<AntigravitySwitchState | null>(null)
 let cardOpSeq = 0
 let unmounted = false
+const cardAbortController = new AbortController()
 
 const switchItems: ReadonlyArray<{
   key: AntigravitySwitchKey
@@ -265,7 +266,6 @@ async function load() {
     draft.value = { ...parsed.value.stored }
     saveUnknown.value = false
     commitAntigravitySwitchOp(opSeq, parsed.value.effective.platform_enabled === true)
-    appStore.setAntigravityUserVisible?.(parsed.value.effective.user_visible_enabled === true)
   } catch {
     if (unmounted || localSeq !== cardOpSeq || !isCurrentAntigravitySwitchOp(opSeq)) return
     loadFailed.value = true
@@ -309,14 +309,14 @@ async function save() {
       }
       return
     }
-    commitAntigravitySwitchOp(opSeq, parsed.value.effective.platform_enabled === true)
-    appStore.setAntigravityUserVisible?.(parsed.value.effective.user_visible_enabled === true)
-    if (!unmounted && localSeq === cardOpSeq) {
+    const committed = commitAntigravitySwitchOp(opSeq, parsed.value.effective.platform_enabled === true)
+    if (committed && !unmounted && localSeq === cardOpSeq) {
       stored.value = { ...parsed.value.stored }
       effective.value = { ...parsed.value.effective }
       draft.value = { ...parsed.value.stored }
       saveUnknown.value = false
       appStore.showSuccess(t('admin.settings.antigravitySwitches.saved'))
+      void appStore.fetchPublicSettings?.(true)
     }
   } catch (err) {
     shouldRefresh = true
@@ -335,8 +335,8 @@ async function save() {
     }
   }
 
-  if (shouldRefresh) {
-    void refreshAntigravityPlatformSwitch()
+  if (shouldRefresh && !unmounted && isCurrentAntigravitySwitchOp(opSeq)) {
+    void refreshAntigravityPlatformSwitch(cardAbortController.signal)
   }
 }
 
@@ -347,5 +347,6 @@ onMounted(() => {
 onUnmounted(() => {
   unmounted = true
   cardOpSeq += 1
+  cardAbortController.abort()
 })
 </script>

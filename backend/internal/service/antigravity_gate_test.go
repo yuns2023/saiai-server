@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -748,22 +749,38 @@ func TestAntigravitySwitchServiceOnUserVisibleChanged(t *testing.T) {
 	repo.mutate = nil
 	repo.setErr = nil
 
-	// Concurrent callback registration + refreshes stay race-free.
+	// Concurrent callback registration + alternating visibility transitions stay race-free and fire callbacks.
+	repo.mu.Lock()
+	repo.values[SettingKeyAntigravityPlatformEnabled] = "true"
+	repo.values[SettingKeyAntigravityUserVisibleEnabled] = "false"
+	repo.mu.Unlock()
+	var concurrentCalls atomic.Int64
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
-				svc.SetOnUserVisibleChanged(func() { _ = domain.AntigravityUserVisible() })
+				svc.SetOnUserVisibleChanged(func() {
+					concurrentCalls.Add(1)
+					_ = domain.AntigravityUserVisible()
+				})
 			}
 		}()
-		go func() {
+		go func(worker int) {
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
+				next := "false"
+				if (j+worker)%2 == 0 {
+					next = "true"
+				}
+				repo.mu.Lock()
+				repo.values[SettingKeyAntigravityUserVisibleEnabled] = next
+				repo.mu.Unlock()
 				_ = svc.Refresh(context.Background())
 			}
-		}()
+		}(i)
 	}
 	wg.Wait()
+	require.Greater(t, concurrentCalls.Load(), int64(0), "concurrent visibility transitions must invoke registered callbacks")
 }

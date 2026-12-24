@@ -138,7 +138,11 @@ func TestSettingService_CallbacksThreadSafe(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	// Deterministic final invocations ensure assertions never depend on goroutine scheduling.
+	svc.SetOnHTMLCacheInvalidateCallback(func() { htmlCalls.Add(1) })
+	svc.SetOnUpdateCallback(func() { updateCalls.Add(1) })
 	svc.InvalidateHTMLCache()
+	require.NoError(t, svc.UpdateSettings(context.Background(), &SystemSettings{SiteName: "test"}))
 	require.Greater(t, htmlCalls.Load(), int64(0))
 	require.Greater(t, updateCalls.Load(), int64(0))
 }

@@ -255,8 +255,9 @@ export const useAppStore = defineStore('app', () => {
    * @param force - Force refresh from API
    */
   async function fetchPublicSettings(force = false): Promise<PublicSettings | null> {
-    // Check for injected config from server (eliminates flash)
-    if (!publicSettingsLoaded.value && !force && window.__APP_CONFIG__) {
+    // Check for injected config from server (only once during initialization; never after clear)
+    if (!publicSettingsLoaded.value && !force && !injectedConfigDisabled && window.__APP_CONFIG__) {
+      injectedConfigDisabled = true
       applySettings(window.__APP_CONFIG__)
       return window.__APP_CONFIG__
     }
@@ -302,8 +303,10 @@ export const useAppStore = defineStore('app', () => {
     if (publicSettingsInFlight) {
       if (!force) return null
       if (!publicSettingsQueuedForce) {
+        const queuedEpoch = cacheClearEpoch
         publicSettingsQueuedForce = publicSettingsInFlight.then(() => {
           publicSettingsQueuedForce = null
+          if (queuedEpoch !== cacheClearEpoch) return null
           return startPublicSettingsFetch(true)
         })
       }
@@ -313,23 +316,26 @@ export const useAppStore = defineStore('app', () => {
   }
 
   let publicSettingsOpSeq = 0
+  let cacheClearEpoch = 0
+  let injectedConfigDisabled = false
   let publicSettingsInFlight: Promise<PublicSettings | null> | null = null
   let publicSettingsQueuedForce: Promise<PublicSettings | null> | null = null
 
   function startPublicSettingsFetch(force = false): Promise<PublicSettings | null> {
     const seq = ++publicSettingsOpSeq
+    const startEpoch = cacheClearEpoch
     const request = (async () => {
       publicSettingsLoading.value = true
       try {
         const data = await fetchPublicSettingsAPI()
-        if (seq !== publicSettingsOpSeq) {
+        if (seq !== publicSettingsOpSeq || startEpoch !== cacheClearEpoch) {
           return null
         }
         applySettings(data)
         return data
       } catch (error) {
         console.error('Failed to fetch public settings:', error)
-        if (force && seq === publicSettingsOpSeq) {
+        if (force && seq === publicSettingsOpSeq && startEpoch === cacheClearEpoch) {
           setAntigravityUserVisible(false)
         }
         return null
@@ -347,7 +353,9 @@ export const useAppStore = defineStore('app', () => {
    * Clear public settings cache
    */
   function clearPublicSettingsCache(): void {
+    cacheClearEpoch += 1
     publicSettingsOpSeq += 1
+    injectedConfigDisabled = true
     publicSettingsLoaded.value = false
     cachedPublicSettings.value = null
     antigravityUserVisibleEnabledRef.value = false
@@ -360,6 +368,7 @@ export const useAppStore = defineStore('app', () => {
    */
   function initFromInjectedConfig(): boolean {
     if (window.__APP_CONFIG__) {
+      injectedConfigDisabled = true
       applySettings(window.__APP_CONFIG__)
       return true
     }

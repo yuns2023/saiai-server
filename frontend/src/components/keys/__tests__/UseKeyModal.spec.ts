@@ -380,17 +380,17 @@ describe('UseKeyModal', () => {
     expect(wrapper.find('[data-launch-command="agy"]').exists()).toBe(true)
     expect(wrapper.find('[data-launch-command="saiai agy"]').exists()).toBe(true)
     expect(command(wrapper)).toBe(
-      "curl -fsSL https://gw.example.com/saiai-cli/setup.sh | bash -s -- init-antigravity 'https://gw.example.com' 'TEST_ONLY_API_KEY'"
+      "curl -fsSL 'https://gw.example.com/saiai-cli/setup.sh' | bash -s -- init-antigravity 'https://gw.example.com' 'TEST_ONLY_API_KEY'"
     )
 
     await wrapper.findAll('button').find((button) => button.text() === 'PowerShell')!.trigger('click')
     expect(command(wrapper)).toBe(
-      "irm https://gw.example.com/saiai-cli/setup.ps1 | iex; Invoke-Saiai init-antigravity 'https://gw.example.com' 'TEST_ONLY_API_KEY'"
+      "irm 'https://gw.example.com/saiai-cli/setup.ps1' | iex; Invoke-Saiai init-antigravity 'https://gw.example.com' 'TEST_ONLY_API_KEY'"
     )
 
     await wrapper.findAll('button').find((button) => button.text() === 'Windows CMD')!.trigger('click')
     expect(command(wrapper)).toBe(
-      'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://gw.example.com/saiai-cli/setup.ps1 | iex; Invoke-Saiai init-antigravity \'https://gw.example.com\' \'TEST_ONLY_API_KEY\'"'
+      'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm \'https://gw.example.com/saiai-cli/setup.ps1\' | iex; Invoke-Saiai init-antigravity \'https://gw.example.com\' \'TEST_ONLY_API_KEY\'"'
     )
   })
 
@@ -408,14 +408,20 @@ describe('UseKeyModal', () => {
   })
 
   it.each([
+    '',
+    '   ',
     'https://example.com/proxy/v1',
     'https://example.com/v1?x=1',
     'https://example.com/v1#frag',
     'https://user:pass@example.com',
+    'https://a$b.example.com',
+    'https://evil%20host.example.com',
+    'https://bad_host.example.com',
+    'https://127.0.0.999',
+    'https://example.com:99999',
     'http://example.com',
-    'not-a-valid-url',
-    '   '
-  ])('rejects invalid antigravity endpoint %j without silently falling back to window.location.origin', async (baseUrl) => {
+    'not-a-valid-url'
+  ])('rejects empty or invalid antigravity endpoint %j without silently falling back to window.location.origin', async (baseUrl) => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X)')
     const wrapper = mountModal({ platform: 'antigravity', antigravityEnabled: true, baseUrl })
     await nextTick()

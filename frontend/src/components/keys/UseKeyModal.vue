@@ -335,10 +335,36 @@ watch(availableEndpoints, (endpoints) => {
 })
 
 const isAntigravityActive = computed(() => props.platform === 'antigravity' && props.antigravityEnabled === true)
+const antigravityRawBaseUrl = computed(() =>
+  (selectedEndpoint.value?.url || props.baseUrl || '').trim()
+)
+
+const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
+const RFC1123_HOST_PATTERN =
+  /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/
+
+function isIPv4Address(hostname: string): boolean {
+  const match = IPV4_PATTERN.exec(hostname)
+  if (!match) return false
+  return match.slice(1).every((octet) => Number(octet) >= 0 && Number(octet) <= 255)
+}
 
 function isLoopbackHost(hostname: string): boolean {
   const normalized = hostname.toLowerCase()
-  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '[::1]'
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '[::1]' ||
+    normalized === '::1'
+  )
+}
+
+function isAllowedAntigravityHost(hostname: string): boolean {
+  if (!hostname) return false
+  const normalized = hostname.toLowerCase()
+  if (normalized === '[::1]' || normalized === '::1') return true
+  if (IPV4_PATTERN.test(hostname)) return isIPv4Address(hostname)
+  return hostname.length <= 253 && RFC1123_HOST_PATTERN.test(hostname)
 }
 
 function getAntigravityGatewayOrigin(rawUrl: string): string | null {
@@ -354,6 +380,12 @@ function getAntigravityGatewayOrigin(rawUrl: string): string | null {
     parsed.protocol === 'https:' ||
     (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))
   if (!protocolAllowed) return null
+  if (!isAllowedAntigravityHost(parsed.hostname)) return null
+  if (parsed.port !== '') {
+    if (!/^\d{1,5}$/.test(parsed.port)) return null
+    const portNum = Number(parsed.port)
+    if (portNum < 1 || portNum > 65535) return null
+  }
   if (parsed.username !== '' || parsed.password !== '') return null
   if (parsed.search !== '' || parsed.hash !== '') return null
   if (parsed.pathname !== '' && parsed.pathname !== '/' && parsed.pathname !== '/v1' && parsed.pathname !== '/v1/') {
@@ -363,7 +395,7 @@ function getAntigravityGatewayOrigin(rawUrl: string): string | null {
 }
 
 const antigravityGatewayOrigin = computed(() =>
-  isAntigravityActive.value ? getAntigravityGatewayOrigin(effectiveBaseUrl.value) : null
+  isAntigravityActive.value ? getAntigravityGatewayOrigin(antigravityRawBaseUrl.value) : null
 )
 const isAntigravityInvalidEndpoint = computed(
   () => isAntigravityActive.value && antigravityGatewayOrigin.value === null
@@ -589,23 +621,26 @@ const currentFiles = computed((): FileConfig[] => {
 })
 
 function generateAntigravityFiles(origin: string, apiKey: string): FileConfig[] {
+  const unixSetupUrl = shellSingleQuote(`${origin}/saiai-cli/setup.sh`)
+  const psSetupUrl = powershellSingleQuote(`${origin}/saiai-cli/setup.ps1`)
   const unixArgs = `init-antigravity ${shellSingleQuote(origin)} ${shellSingleQuote(apiKey)}`
   const psArgs = `init-antigravity ${powershellSingleQuote(origin)} ${powershellSingleQuote(apiKey)}`
+  const psCommand = `irm ${psSetupUrl} | iex; Invoke-Saiai ${psArgs}`
   let path: string
   let content: string
 
   switch (activeTab.value) {
     case 'unix':
       path = 'Terminal'
-      content = shellCliBootstrap(origin, unixArgs)
+      content = `curl -fsSL ${unixSetupUrl} | bash -s -- ${unixArgs}`
       break
     case 'cmd':
       path = 'Command Prompt'
-      content = cmdCliBootstrap(origin, psArgs)
+      content = `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCommand}"`
       break
     case 'powershell':
       path = 'PowerShell'
-      content = powershellCliBootstrap(origin, psArgs)
+      content = psCommand
       break
     default:
       path = 'Terminal'
