@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import AccountUsageCell from '../AccountUsageCell.vue'
 import type { Account } from '@/types'
-import { clearAccountUsageCache } from '@/utils/accountUsageCache'
+import { clearAccountUsageCache, invalidateAccountUsage } from '@/utils/accountUsageCache'
 
 const { getUsage } = vi.hoisted(() => ({
   getUsage: vi.fn()
@@ -215,6 +215,93 @@ describe('AccountUsageCell', () => {
     resolveActive({ five_hour: { utilization: 99, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 } })
     await flushPromises()
     expect(wrapper.text()).not.toContain('5h|99')
+  })
+
+  it('复用组件从同平台同类型账号 A 切换到账号 B 时，A 的慢响应不会覆盖 B', async () => {
+    let resolveA!: (v: unknown) => void
+    getUsage
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r }))
+      .mockResolvedValueOnce({
+        source: 'passive',
+        five_hour: { utilization: 22, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 }
+      })
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 6101, platform: 'anthropic', type: 'oauth', status: 'active' }) },
+      global: { stubs: barStub }
+    })
+    await wrapper.setProps({
+      account: makeAccount({ id: 6102, platform: 'anthropic', type: 'oauth', status: 'active' })
+    })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledWith(6101, 'passive')
+    expect(getUsage).toHaveBeenCalledWith(6102, 'passive')
+    expect(wrapper.text()).toContain('5h|22')
+
+    // Late response for account A must be dropped and never overwrite account B.
+    resolveA({
+      source: 'passive',
+      five_hour: { utilization: 88, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 }
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('5h|22')
+    expect(wrapper.text()).not.toContain('5h|88')
+  })
+
+  it('请求在途时 invalidateAccountUsage 推进 epoch，旧响应到达后被丢弃不覆盖当前状态', async () => {
+    let resolveOld!: (v: unknown) => void
+    getUsage.mockImplementationOnce(() => new Promise((r) => { resolveOld = r }))
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 6110, platform: 'anthropic', type: 'oauth', status: 'active' }) },
+      global: { stubs: barStub }
+    })
+    invalidateAccountUsage(6110)
+    resolveOld({
+      source: 'passive',
+      five_hour: { utilization: 77, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 }
+    })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('5h|77')
+  })
+
+  it('OpenAI error/inactive 账号在快照 key 变化时走 passive 刷新且不发 active/wham', async () => {
+    getUsage
+      .mockResolvedValueOnce({
+        source: 'passive',
+        five_hour: { utilization: 10, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 }
+      })
+      .mockResolvedValueOnce({
+        source: 'passive',
+        five_hour: { utilization: 55, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 }
+      })
+    const wrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({
+          id: 6111,
+          platform: 'openai',
+          type: 'oauth',
+          status: 'error',
+          extra: { codex_usage_updated_at: '2026-12-25T00:00:00Z', codex_5h_used_percent: 10 }
+        })
+      },
+      global: { stubs: barStub }
+    })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledWith(6111, 'passive')
+    expect(wrapper.text()).toContain('5h|10')
+
+    await wrapper.setProps({
+      account: makeAccount({
+        id: 6111,
+        platform: 'openai',
+        type: 'oauth',
+        status: 'error',
+        extra: { codex_usage_updated_at: '2026-12-25T00:05:00Z', codex_5h_used_percent: 55 }
+      })
+    })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledTimes(2)
+    expect(getUsage).toHaveBeenLastCalledWith(6111, 'passive')
+    expect(wrapper.text()).toContain('5h|55')
   })
 
   it('重新挂载的错误/停用账号复用 passive 缓存，不重复请求', async () => {

@@ -677,6 +677,34 @@ describe('AntigravityAccountFlows', () => {
     expect(getCachedAccountUsage(77, 1, 'antigravity:77:2:1')).toBeNull()
     expect(w.find('[data-testid="antigravity-usage-error"]').exists()).toBe(true)
     expect(w.get('[data-testid="antigravity-bucket-b-zero"] .usage-bar').text()).toBe('G 5h|0')
+
+    // Empty groups: [] returned during active refresh MUST preserve existing non-empty bars.
+    mocks.getUsage.mockResolvedValueOnce({
+      source: 'active',
+      updated_at: '2026-12-22T00:10:00Z',
+      five_hour: null,
+      antigravity: { groups: [] }
+    })
+    await w.get('[data-testid="antigravity-query-quota"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="antigravity-bucket-b-zero"] .usage-bar').text()).toBe('G 5h|0')
+    expect(w.find('[data-testid="antigravity-usage-empty"]').exists()).toBe(false)
     w.unmount()
+
+    // When there was NO prior snapshot, empty groups: [] still renders antigravity-usage-empty.
+    clearAccountUsageCache()
+    mocks.getUsage.mockResolvedValueOnce({
+      source: 'passive',
+      updated_at: '2026-12-22T00:12:00Z',
+      five_hour: null,
+      antigravity: { groups: [] }
+    })
+    const wEmpty = mount(AccountUsageCell, {
+      props: { account: agAccount({ id: 78 }) as any, manualRefreshToken: 0 },
+      global: { stubs: barStub }
+    })
+    await flushPromises()
+    expect(wEmpty.find('[data-testid="antigravity-usage-empty"]').exists()).toBe(true)
+    wEmpty.unmount()
   })
 })

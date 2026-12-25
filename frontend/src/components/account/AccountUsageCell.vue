@@ -353,6 +353,38 @@
             </button>
           </div>
 
+          <!-- Empty groups returned when there was no prior snapshot -->
+          <div
+            v-else-if="agUsageInfo?.antigravity && agUsageInfo.antigravity.groups.length === 0"
+            class="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400"
+            data-testid="antigravity-usage-empty"
+          >
+            <span>{{ t('admin.accounts.antigravity.quota.empty') }}</span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
+              data-testid="antigravity-query-quota"
+              :disabled="agLoading"
+              @click="queryAntigravityQuota"
+            >
+              <svg
+                class="h-2.5 w-2.5"
+                :class="{ 'animate-spin': agLoading }"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                />
+              </svg>
+              {{ t('admin.accounts.antigravity.quota.refresh') }}
+            </button>
+          </div>
+
           <!-- No snapshot yet: compact "-" + Query button -->
           <div v-else class="flex items-center gap-1.5 text-xs text-gray-400 dark:text-dark-500" data-testid="antigravity-usage-missing">
             <span>-</span>
@@ -648,8 +680,10 @@ const loadAntigravityPassiveUsage = async (options: { force?: boolean } = {}) =>
       adminAPI.accounts.getUsage(accountId, 'passive')
     )
     if (isStale()) return
-    // Keep any already-rendered active snapshot if passive returned empty.
-    if (!data.antigravity && agUsageInfo.value?.antigravity) {
+    // Keep any already-rendered non-empty snapshot if passive returned missing/empty groups.
+    const prevHasGroups = Boolean(agUsageInfo.value?.antigravity?.groups?.length)
+    const nextHasGroups = Boolean(data.antigravity?.groups?.length)
+    if (prevHasGroups && !nextHasGroups) {
       return
     }
     agUsageInfo.value = data
@@ -672,7 +706,11 @@ const loadAntigravityPassiveUsage = async (options: { force?: boolean } = {}) =>
       }
     }
   } finally {
-    if (seq === agRequestSeq) {
+    if (
+      seq === agRequestSeq &&
+      props.account.id === accountId &&
+      antigravityVersionKey.value === versionKey
+    ) {
       agLoading.value = false
     }
   }
@@ -703,11 +741,15 @@ const queryAntigravityQuota = async () => {
       adminAPI.accounts.getUsage(accountId, 'active')
     )
     if (isStale()) return
-    // Preserve previous snapshot when upstream degrades with usageInfo.error and no fresh data.
-    if (data.error && !data.antigravity && agUsageInfo.value?.antigravity) {
+    // Preserve any existing non-empty snapshot when active refresh returns degraded error,
+    // missing antigravity payload, or empty groups.
+    const prevHasGroups = Boolean(agUsageInfo.value?.antigravity?.groups?.length)
+    const nextHasGroups = Boolean(data.antigravity?.groups?.length)
+    if (prevHasGroups && !nextHasGroups && agUsageInfo.value) {
       agUsageInfo.value = {
         ...agUsageInfo.value,
-        error: data.error
+        error: data.error,
+        updated_at: data.updated_at ?? agUsageInfo.value.updated_at
       }
     } else {
       agUsageInfo.value = data
@@ -722,7 +764,11 @@ const queryAntigravityQuota = async () => {
     // Keep existing snapshot on screen while displaying the error above it.
     agError.value = localizeAntigravityError(err, 'admin.accounts.antigravity.quota.failed')
   } finally {
-    if (seq === agRequestSeq) {
+    if (
+      seq === agRequestSeq &&
+      props.account.id === accountId &&
+      antigravityVersionKey.value === versionKey
+    ) {
       agLoading.value = false
     }
   }
@@ -802,9 +848,13 @@ const usageDeferred = computed(() => {
   return true
 })
 
-const requestUsage = (source?: 'passive' | 'active') => {
-  const accountId = props.account.id
-  return fetchAccountUsageShared(accountId, source, props.manualRefreshToken, usageVersionKey.value, () =>
+const requestUsage = (
+  source?: 'passive' | 'active',
+  accountId = props.account.id,
+  refreshToken = props.manualRefreshToken,
+  versionKey = usageVersionKey.value
+) => {
+  return fetchAccountUsageShared(accountId, source, refreshToken, versionKey, () =>
     source ? adminAPI.accounts.getUsage(accountId, source) : adminAPI.accounts.getUsage(accountId)
   )
 }
@@ -829,14 +879,15 @@ const mergeUsageResponse = (next: AccountUsageInfo): AccountUsageInfo => {
 const loadUsage = async (source?: 'passive' | 'active', options: { force?: boolean } = {}) => {
   if (!shouldFetchUsage.value) return
 
+  const accountId = props.account.id
+  const platform = props.account.platform
+  const type = props.account.type
+  const refreshToken = props.manualRefreshToken
+  const versionKey = usageVersionKey.value
   const cacheSource: AccountUsageCacheSource = source ?? 'default'
+
   if (!options.force) {
-    const cached = getCachedAccountUsage(
-      props.account.id,
-      props.manualRefreshToken,
-      usageVersionKey.value,
-      cacheSource
-    )
+    const cached = getCachedAccountUsage(accountId, refreshToken, versionKey, cacheSource)
     if (cached) {
       usageInfo.value = cached
       error.value = null
@@ -846,39 +897,45 @@ const loadUsage = async (source?: 'passive' | 'active', options: { force?: boole
 
   // Keep showing the previous result while refreshing; only the first load shows the skeleton.
   const seq = ++requestSeq
-  const epoch = accountUsageEpoch(props.account.id)
+  const epoch = accountUsageEpoch(accountId)
   const startedForAutoLoad = autoLoadAllowed.value
   loading.value = !usageInfo.value
   error.value = null
 
+  const sameTarget = () =>
+    seq === requestSeq &&
+    props.account.id === accountId &&
+    props.account.platform === platform &&
+    props.account.type === type
+
+  const isStale = () => !sameTarget() || accountUsageEpoch(accountId) !== epoch
+
   try {
-    const data = await requestUsage(source)
-    if (seq === requestSeq) {
-      // Do not overwrite an already-populated screen when a passive load returns empty.
-      const dataHasWindows = Boolean(
-        data.five_hour || data.seven_day || data.seven_day_sonnet || data.seven_day_fable
-      )
-      if (!dataHasWindows && source === 'passive' && hasDisplayableUsageWindows.value) {
-        return
-      }
-      // If status became error/inactive while an automatic non-passive request was in flight,
-      // ignore it when it would replace existing retained data or unexpectedly populate.
-      if (source !== 'passive' && startedForAutoLoad && !autoLoadAllowed.value && !manuallyQueried.value) {
-        return
-      }
-      usageInfo.value = mergeUsageResponse(data)
-      if (manuallyQueried.value) markAccountUsageQueried(props.account.id, epoch)
+    const data = await requestUsage(source, accountId, refreshToken, versionKey)
+    if (isStale()) return
+    // Do not overwrite an already-populated screen when a passive load returns empty.
+    const dataHasWindows = Boolean(
+      data.five_hour || data.seven_day || data.seven_day_sonnet || data.seven_day_fable
+    )
+    if (!dataHasWindows && source === 'passive' && hasDisplayableUsageWindows.value) {
+      return
     }
+    // If status became error/inactive while an automatic non-passive request was in flight,
+    // ignore it when it would replace existing retained data or unexpectedly populate.
+    if (source !== 'passive' && startedForAutoLoad && !autoLoadAllowed.value && !manuallyQueried.value) {
+      return
+    }
+    usageInfo.value = mergeUsageResponse(data)
+    if (manuallyQueried.value) markAccountUsageQueried(accountId, epoch)
   } catch (e: any) {
+    if (isStale()) return
     // A failed refresh keeps the previous result on screen.
-    if (seq === requestSeq && !usageInfo.value) {
-      if (autoLoadAllowed.value) {
-        error.value = t('common.error')
-      }
+    if (!usageInfo.value && autoLoadAllowed.value) {
+      error.value = t('common.error')
     }
     console.error('Failed to load usage:', e)
   } finally {
-    if (seq === requestSeq) loading.value = false
+    if (sameTarget()) loading.value = false
   }
 }
 
@@ -892,25 +949,37 @@ const loadActiveUsage = async () => {
   activeQueryLoading.value = true
   activeError.value = null
   const seq = ++requestSeq
-  const epoch = accountUsageEpoch(props.account.id)
+  const accountId = props.account.id
+  const platform = props.account.platform
+  const type = props.account.type
+  const refreshToken = props.manualRefreshToken
+  const versionKey = usageVersionKey.value
+  const epoch = accountUsageEpoch(accountId)
+
+  const sameTarget = () =>
+    seq === requestSeq &&
+    props.account.id === accountId &&
+    props.account.platform === platform &&
+    props.account.type === type
+
+  const isStale = () => !sameTarget() || accountUsageEpoch(accountId) !== epoch
+
   try {
-    const data = await requestUsage('active')
-    if (seq === requestSeq) {
-      usageInfo.value = mergeUsageResponse(data)
-      error.value = null
-      markAccountUsageQueried(props.account.id, epoch)
-    }
+    const data = await requestUsage('active', accountId, refreshToken, versionKey)
+    if (isStale()) return
+    usageInfo.value = mergeUsageResponse(data)
+    error.value = null
+    markAccountUsageQueried(accountId, epoch)
   } catch (e: any) {
-    if (seq === requestSeq) {
-      if (hasDisplayableUsageWindows.value) {
-        activeError.value = t('common.error')
-      } else {
-        error.value = t('common.error')
-      }
+    if (isStale()) return
+    if (hasDisplayableUsageWindows.value) {
+      activeError.value = t('common.error')
+    } else {
+      error.value = t('common.error')
     }
     console.error('Failed to load active usage:', e)
   } finally {
-    activeQueryLoading.value = false
+    if (sameTarget()) activeQueryLoading.value = false
   }
 }
 
@@ -1055,8 +1124,8 @@ watch(openAIUsageRefreshKey, (nextKey, prevKey) => {
   if (!prevKey || nextKey === prevKey) return
   if (props.account.platform !== 'openai' || props.account.type !== 'oauth') return
 
-  if (!autoLoadAllowed.value) return
-  loadUsage(undefined, { force: true }).catch((e) => {
+  const refreshSource = autoLoadAllowed.value ? undefined : 'passive'
+  loadUsage(refreshSource, { force: true }).catch((e) => {
     console.error('Failed to refresh OpenAI usage:', e)
   })
 })
@@ -1101,19 +1170,24 @@ watch(autoLoadAllowed, (allowed) => {
   }
 })
 
-// Platform/type changed: the old result describes another account shape.
+// Account ID / platform / type changed (e.g. reused virtual table row):
+// reset all state and drop any in-flight response from the previous account.
 watch(
-  () => `${props.account.platform}:${props.account.type}`,
+  () => `${props.account.id}:${props.account.platform}:${props.account.type}`,
   () => {
     requestSeq += 1
     usageInfo.value = null
     error.value = null
     activeError.value = null
     loading.value = false
+    activeQueryLoading.value = false
     manuallyQueried.value = false
     if (!shouldFetchUsage.value) return
+    if (wasAccountUsageQueried(props.account.id)) {
+      manuallyQueried.value = true
+    }
     loadUsage(autoSource.value).catch((e) => {
-      console.error('Failed to load usage after account type change:', e)
+      console.error('Failed to load usage after account change:', e)
     })
   }
 )
