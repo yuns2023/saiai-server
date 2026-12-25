@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -259,4 +260,42 @@ func TestApplyUpdateAccountInput_EditorKeepsQuotaWindowRestarts(t *testing.T) {
 	current.Extra = map[string]any{}
 	require.NoError(t, applyUpdateAccountInput(current, &UpdateAccountInput{Extra: map[string]any{QuotaWindowRestartsExtraKey: restarts}, EditorSave: true}, nil, time.Now()))
 	require.NotContains(t, current.Extra, QuotaWindowRestartsExtraKey)
+}
+
+func TestApplyUpdateAccountInput_EditorKeepsPassiveAntigravitySnapshot(t *testing.T) {
+	defer domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
+
+	snapshot := map[string]any{"groups": []any{map[string]any{"display_name": "Gemini"}}}
+	current := &Account{
+		ID:       1,
+		Platform: PlatformAntigravity,
+		Type:     AccountTypeOAuth,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			AntigravityAccountMarkerKey: true,
+			"_token_version":            int64(2),
+		},
+		Extra: map[string]any{
+			passiveUsageAntigravityQuotaKey:        snapshot,
+			passiveUsageAntigravitySampledAtKey:    "2026-12-25T00:00:00Z",
+			passiveUsageAntigravityTokenVersionKey: int64(2),
+		},
+	}
+	submitted := map[string]any{
+		passiveUsageAntigravityQuotaKey:        map[string]any{"groups": []any{}},
+		passiveUsageAntigravitySampledAtKey:    "2026-01-01T00:00:00Z",
+		passiveUsageAntigravityTokenVersionKey: int64(1),
+	}
+	require.NoError(t, applyUpdateAccountInput(current, &UpdateAccountInput{Extra: submitted, EditorSave: true}, nil, time.Now()))
+	require.Equal(t, snapshot, current.Extra[passiveUsageAntigravityQuotaKey])
+	require.Equal(t, "2026-12-25T00:00:00Z", current.Extra[passiveUsageAntigravitySampledAtKey])
+	require.Equal(t, int64(2), current.Extra[passiveUsageAntigravityTokenVersionKey])
+
+	// Absent on current row must not be revived by stale submitted extra.
+	current.Extra = map[string]any{}
+	require.NoError(t, applyUpdateAccountInput(current, &UpdateAccountInput{Extra: submitted, EditorSave: true}, nil, time.Now()))
+	require.NotContains(t, current.Extra, passiveUsageAntigravityQuotaKey)
+	require.NotContains(t, current.Extra, passiveUsageAntigravitySampledAtKey)
+	require.NotContains(t, current.Extra, passiveUsageAntigravityTokenVersionKey)
 }

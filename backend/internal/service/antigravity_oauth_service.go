@@ -797,6 +797,10 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 		if lca != nil {
 			applyLoadCodeAssistExtra(extra, lca)
 		}
+		// Drop cached passive quota snapshot belonging to the previous authorization.
+		delete(extra, passiveUsageAntigravityQuotaKey)
+		delete(extra, passiveUsageAntigravitySampledAtKey)
+		delete(extra, passiveUsageAntigravityTokenVersionKey)
 		locked.Extra = extra
 		// R2: restore error status only when set by permanent OAuth revocation.
 		if locked.Status == StatusError && strings.HasPrefix(locked.ErrorMessage, AntigravityRevokedErrorPrefix) {

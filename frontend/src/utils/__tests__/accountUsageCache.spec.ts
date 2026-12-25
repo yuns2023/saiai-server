@@ -89,4 +89,15 @@ describe('accountUsageCache', () => {
     expect(getCachedAccountUsage(3, 0, 'v')).toBeNull()
     await expect(fetchAccountUsageShared(3, undefined, 0, 'v', async () => usage(3))).resolves.toEqual(usage(3))
   })
+
+  it('isolates passive cache from active and default lookups', async () => {
+    await fetchAccountUsageShared(10, 'passive', 0, 'openai:oauth:', async () => usage(10))
+    expect(getCachedAccountUsage(10, 0, 'openai:oauth:', 'passive')).toEqual(usage(10))
+    expect(getCachedAccountUsage(10, 0, 'openai:oauth:', 'active')).toBeNull()
+    expect(getCachedAccountUsage(10, 0, 'openai:oauth:', 'default')).toBeNull()
+
+    await fetchAccountUsageShared(10, 'active', 0, 'openai:oauth:', async () => usage(25))
+    expect(getCachedAccountUsage(10, 0, 'openai:oauth:', 'active')).toEqual(usage(25))
+    expect(getCachedAccountUsage(10, 0, 'openai:oauth:', 'passive')).toEqual(usage(25))
+  })
 })

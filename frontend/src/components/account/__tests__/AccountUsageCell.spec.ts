@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import AccountUsageCell from '../AccountUsageCell.vue'
 import type { Account } from '@/types'
-import { clearAccountUsageCache } from '@/utils/accountUsageCache'
+import { clearAccountUsageCache, invalidateAccountUsage } from '@/utils/accountUsageCache'
 
 const { getUsage } = vi.hoisted(() => ({
   getUsage: vi.fn()
@@ -73,140 +73,247 @@ describe('AccountUsageCell', () => {
     AccountQuotaInfo: true
   }
 
-  it.each(['inactive', 'error'] as const)('%s 状态的账号不自动查询，点击查询后才请求', async (status) => {
-    getUsage.mockResolvedValue(anthropicUsage)
+  it.each(['inactive', 'error'] as const)('%s 状态的 Anthropic 账号挂载自动读 passive 快照展示保留用量，无快照才显示“- 查询”', async (status) => {
+    getUsage.mockResolvedValueOnce(anthropicUsage)
     const wrapper = mount(AccountUsageCell, {
       props: { account: makeAccount({ id: 6001, platform: 'anthropic', type: 'oauth', status }) },
       global: { stubs: barStub }
     })
     await flushPromises()
-    expect(getUsage).not.toHaveBeenCalled()
-    expect(wrapper.find('[data-testid="usage-deferred"]').exists()).toBe(true)
-
-    // Page refresh does not query a skipped account either.
-    await wrapper.setProps({ manualRefreshToken: 1 })
-    await flushPromises()
-    expect(getUsage).not.toHaveBeenCalled()
-
-    await wrapper.find('[data-testid="usage-deferred"] button').trigger('click')
-    await flushPromises()
     expect(getUsage).toHaveBeenCalledTimes(1)
     expect(getUsage).toHaveBeenCalledWith(6001, 'passive')
+    expect(wrapper.find('[data-testid="usage-deferred"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('5h|16')
-  })
 
-  it('状态从停用变回启用会自动查询；变成错误后回到“-”，刷新也不再查', async () => {
-    getUsage.mockResolvedValue(anthropicUsage)
-    const wrapper = mount(AccountUsageCell, {
-      props: { account: makeAccount({ id: 6101, platform: 'anthropic', type: 'oauth', status: 'inactive' }), manualRefreshToken: 0 },
+    // Page refresh only re-reads passive snapshot for error/inactive accounts.
+    getUsage.mockResolvedValueOnce(anthropicUsage)
+    await wrapper.setProps({ manualRefreshToken: 1 })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledTimes(2)
+    expect(getUsage).toHaveBeenLastCalledWith(6001, 'passive')
+
+    // Clicking active query triggers source='active'.
+    getUsage.mockResolvedValueOnce({ ...anthropicUsage, source: 'active', five_hour: { utilization: 28, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 } })
+    await wrapper.get('[data-testid="usage-active-query"]').trigger('click')
+    await flushPromises()
+    expect(getUsage).toHaveBeenLastCalledWith(6001, 'active')
+    expect(wrapper.text()).toContain('5h|28')
+    wrapper.unmount()
+
+    // Empty passive snapshot falls back to "- 查询".
+    clearAccountUsageCache()
+    getUsage.mockResolvedValueOnce({ source: 'passive', five_hour: null })
+    const emptyWrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 6002, platform: 'anthropic', type: 'oauth', status }) },
       global: { stubs: barStub }
     })
     await flushPromises()
-    expect(getUsage).not.toHaveBeenCalled()
+    expect(getUsage).toHaveBeenCalledWith(6002, 'passive')
+    expect(emptyWrapper.find('[data-testid="usage-deferred"]').exists()).toBe(true)
 
-    await wrapper.setProps({ account: makeAccount({ id: 6101, platform: 'anthropic', type: 'oauth', status: 'active' }) })
+    getUsage.mockResolvedValueOnce({ ...anthropicUsage, source: 'active' })
+    await emptyWrapper.find('[data-testid="usage-deferred"] button').trigger('click')
+    await flushPromises()
+    expect(getUsage).toHaveBeenLastCalledWith(6002, 'active')
+    expect(emptyWrapper.text()).toContain('5h|16')
+  })
+
+  it.each(['inactive', 'error'] as const)('%s 状态的 OpenAI OAuth 账号挂载自动读 passive（不发 active/wham），点击查询才发 active', async (status) => {
+    const openAIPassive = {
+      source: 'passive',
+      five_hour: { utilization: 42, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 },
+      seven_day: { utilization: 65, resets_at: '2099-03-13T12:00:00Z', remaining_seconds: 7200 }
+    }
+    getUsage.mockResolvedValueOnce(openAIPassive)
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 6050, platform: 'openai', type: 'oauth', status }) },
+      global: { stubs: barStub }
+    })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledTimes(1)
+    expect(getUsage).toHaveBeenCalledWith(6050, 'passive')
+    expect(wrapper.find('[data-testid="usage-deferred"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('5h|42')
+    expect(wrapper.text()).toContain('7d|65')
+
+    // Page refresh stays on passive (never probes wham).
+    getUsage.mockResolvedValueOnce(openAIPassive)
+    await wrapper.setProps({ manualRefreshToken: 1 })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledTimes(2)
+    expect(getUsage).toHaveBeenLastCalledWith(6050, 'passive')
+
+    // Manual active query sends source='active' (never hits passive cache), and failure retains previous bars.
+    getUsage.mockRejectedValueOnce({ status: 500 })
+    await wrapper.get('[data-testid="usage-active-query"]').trigger('click')
+    await flushPromises()
+    expect(getUsage).toHaveBeenLastCalledWith(6050, 'active')
+    expect(wrapper.text()).toContain('5h|42')
+    expect(wrapper.text()).toContain('7d|65')
+    expect(wrapper.find('[data-testid="usage-active-error"]').exists()).toBe(true)
+    wrapper.unmount()
+
+    // Empty OpenAI passive snapshot displays "- 查询".
+    clearAccountUsageCache()
+    getUsage.mockResolvedValueOnce({ source: 'passive', five_hour: null, seven_day: null })
+    const emptyWrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 6051, platform: 'openai', type: 'oauth', status }) },
+      global: { stubs: barStub }
+    })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledWith(6051, 'passive')
+    expect(emptyWrapper.find('[data-testid="usage-deferred"]').exists()).toBe(true)
+  })
+
+  it('状态从正常变为错误时保留屏幕上已有用量，后续刷新仅走 passive', async () => {
+    getUsage.mockResolvedValue(anthropicUsage)
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 6101, platform: 'anthropic', type: 'oauth', status: 'active' }), manualRefreshToken: 0 },
+      global: { stubs: barStub }
+    })
     await flushPromises()
     expect(getUsage).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('5h|16')
 
     await wrapper.setProps({ account: makeAccount({ id: 6101, platform: 'anthropic', type: 'oauth', status: 'error' }) })
     await flushPromises()
-    expect(wrapper.find('[data-testid="usage-deferred"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="usage-deferred"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('5h|16')
+
     await wrapper.setProps({ manualRefreshToken: 1 })
     await flushPromises()
-    expect(getUsage).toHaveBeenCalledTimes(1)
+    expect(getUsage).toHaveBeenCalledTimes(2)
+    expect(getUsage).toHaveBeenLastCalledWith(6101, 'passive')
   })
 
-  it('手动查询过的错误账号会跟随页面刷新', async () => {
-    getUsage.mockResolvedValue(anthropicUsage)
+  it('手动查询时即使有 passive 缓存也会发 active，失败保留已有快照', async () => {
+    getUsage.mockResolvedValueOnce(anthropicUsage).mockRejectedValueOnce({ status: 500 })
     const wrapper = mount(AccountUsageCell, {
       props: { account: makeAccount({ id: 6102, platform: 'anthropic', type: 'oauth', status: 'error' }), manualRefreshToken: 0 },
       global: { stubs: barStub }
     })
     await flushPromises()
-    await wrapper.find('[data-testid="usage-deferred"] button').trigger('click')
+    expect(getUsage).toHaveBeenCalledWith(6102, 'passive')
+    expect(wrapper.text()).toContain('5h|16')
+
+    await wrapper.get('[data-testid="usage-active-query"]').trigger('click')
     await flushPromises()
-    await wrapper.setProps({ manualRefreshToken: 1 })
-    await flushPromises()
-    expect(getUsage).toHaveBeenCalledTimes(2)
+    expect(getUsage).toHaveBeenLastCalledWith(6102, 'active')
+    expect(wrapper.text()).toContain('5h|16')
+    expect(wrapper.find('[data-testid="usage-active-error"]').exists()).toBe(true)
   })
 
-  it('状态变化后，之前发出的请求晚到也不会写回', async () => {
-    let resolve!: (v: unknown) => void
-    getUsage.mockReturnValueOnce(new Promise((r) => { resolve = r }))
+  it('active 账号自动请求晚到且期间已变成 error 时，不会覆盖', async () => {
+    let resolveActive!: (v: unknown) => void
+    getUsage.mockImplementationOnce(() => new Promise((r) => { resolveActive = r }))
+    getUsage.mockResolvedValueOnce({ source: 'passive', five_hour: null })
     const wrapper = mount(AccountUsageCell, {
-      props: { account: makeAccount({ id: 6105, platform: 'anthropic', type: 'oauth' }) },
+      props: { account: makeAccount({ id: 6105, platform: 'openai', type: 'oauth', status: 'active' }) },
       global: { stubs: barStub }
     })
-    await wrapper.setProps({ account: makeAccount({ id: 6105, platform: 'anthropic', type: 'oauth', status: 'error' }) })
-    resolve(anthropicUsage)
+    await wrapper.setProps({ account: makeAccount({ id: 6105, platform: 'openai', type: 'oauth', status: 'error' }) })
+    resolveActive({ five_hour: { utilization: 99, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 } })
     await flushPromises()
-    expect(wrapper.find('[data-testid="usage-deferred"]').exists()).toBe(true)
-    expect(wrapper.text()).not.toContain('5h|16')
+    expect(wrapper.text()).not.toContain('5h|99')
   })
 
-  it('手动查询过的停用账号重新挂载后仍显示结果', async () => {
+  it('复用组件从同平台同类型账号 A 切换到账号 B 时，A 的慢响应不会覆盖 B', async () => {
+    let resolveA!: (v: unknown) => void
+    getUsage
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r }))
+      .mockResolvedValueOnce({
+        source: 'passive',
+        five_hour: { utilization: 22, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 }
+      })
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 6101, platform: 'anthropic', type: 'oauth', status: 'active' }) },
+      global: { stubs: barStub }
+    })
+    await wrapper.setProps({
+      account: makeAccount({ id: 6102, platform: 'anthropic', type: 'oauth', status: 'active' })
+    })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledWith(6101, 'passive')
+    expect(getUsage).toHaveBeenCalledWith(6102, 'passive')
+    expect(wrapper.text()).toContain('5h|22')
+
+    // Late response for account A must be dropped and never overwrite account B.
+    resolveA({
+      source: 'passive',
+      five_hour: { utilization: 88, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 }
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('5h|22')
+    expect(wrapper.text()).not.toContain('5h|88')
+  })
+
+  it('请求在途时 invalidateAccountUsage 推进 epoch，旧响应到达后被丢弃不覆盖当前状态', async () => {
+    let resolveOld!: (v: unknown) => void
+    getUsage.mockImplementationOnce(() => new Promise((r) => { resolveOld = r }))
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 6110, platform: 'anthropic', type: 'oauth', status: 'active' }) },
+      global: { stubs: barStub }
+    })
+    invalidateAccountUsage(6110)
+    resolveOld({
+      source: 'passive',
+      five_hour: { utilization: 77, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 }
+    })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('5h|77')
+  })
+
+  it('OpenAI error/inactive 账号在快照 key 变化时走 passive 刷新且不发 active/wham', async () => {
+    getUsage
+      .mockResolvedValueOnce({
+        source: 'passive',
+        five_hour: { utilization: 10, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 }
+      })
+      .mockResolvedValueOnce({
+        source: 'passive',
+        five_hour: { utilization: 55, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 3600 }
+      })
+    const wrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({
+          id: 6111,
+          platform: 'openai',
+          type: 'oauth',
+          status: 'error',
+          extra: { codex_usage_updated_at: '2026-12-25T00:00:00Z', codex_5h_used_percent: 10 }
+        })
+      },
+      global: { stubs: barStub }
+    })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledWith(6111, 'passive')
+    expect(wrapper.text()).toContain('5h|10')
+
+    await wrapper.setProps({
+      account: makeAccount({
+        id: 6111,
+        platform: 'openai',
+        type: 'oauth',
+        status: 'error',
+        extra: { codex_usage_updated_at: '2026-12-25T00:05:00Z', codex_5h_used_percent: 55 }
+      })
+    })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledTimes(2)
+    expect(getUsage).toHaveBeenLastCalledWith(6111, 'passive')
+    expect(wrapper.text()).toContain('5h|55')
+  })
+
+  it('重新挂载的错误/停用账号复用 passive 缓存，不重复请求', async () => {
     getUsage.mockResolvedValue(anthropicUsage)
     const account = makeAccount({ id: 6106, platform: 'anthropic', type: 'oauth', status: 'inactive' })
     const first = mount(AccountUsageCell, { props: { account }, global: { stubs: barStub } })
-    await flushPromises()
-    await first.find('[data-testid="usage-deferred"] button').trigger('click')
     await flushPromises()
     first.unmount()
     const second = mount(AccountUsageCell, { props: { account }, global: { stubs: barStub } })
     await flushPromises()
     expect(getUsage).toHaveBeenCalledTimes(1)
     expect(second.text()).toContain('5h|16')
-  })
-
-  it('手动查询过的错误账号，页面刷新时在视野外，滚回后仍会查询', async () => {
-    getUsage.mockResolvedValue(anthropicUsage)
-    const account = makeAccount({ id: 6108, platform: 'anthropic', type: 'oauth', status: 'error' })
-    const first = mount(AccountUsageCell, { props: { account, manualRefreshToken: 0 }, global: { stubs: barStub } })
-    await flushPromises()
-    await first.find('[data-testid="usage-deferred"] button').trigger('click')
-    await flushPromises()
-    first.unmount()
-    // page refreshed (token 1) while the row was off-screen
-    const second = mount(AccountUsageCell, { props: { account, manualRefreshToken: 1 }, global: { stubs: barStub } })
-    await flushPromises()
-    expect(getUsage).toHaveBeenCalledTimes(2)
-    expect(second.text()).toContain('5h|16')
-    await second.setProps({ manualRefreshToken: 2 })
-    await flushPromises()
-    expect(getUsage).toHaveBeenCalledTimes(3)
-  })
-
-  it('手动查询失败的错误账号，重新挂载不会自动重试', async () => {
-    getUsage.mockRejectedValue({ status: 500 })
-    const account = makeAccount({ id: 6109, platform: 'anthropic', type: 'oauth', status: 'error' })
-    const first = mount(AccountUsageCell, { props: { account }, global: { stubs: barStub } })
-    await flushPromises()
-    await first.find('[data-testid="usage-deferred"] button').trigger('click')
-    await flushPromises()
-    first.unmount()
-    mount(AccountUsageCell, { props: { account }, global: { stubs: barStub } })
-    await flushPromises()
-    expect(getUsage).toHaveBeenCalledTimes(1)
-  })
-
-  it('自动查过的账号在视野外变成错误后，重新挂载回到“-”且刷新不再查', async () => {
-    getUsage.mockResolvedValue(anthropicUsage)
-    const first = mount(AccountUsageCell, {
-      props: { account: makeAccount({ id: 6107, platform: 'anthropic', type: 'oauth' }), manualRefreshToken: 0 },
-      global: { stubs: barStub }
-    })
-    await flushPromises()
-    first.unmount()
-    const second = mount(AccountUsageCell, {
-      props: { account: makeAccount({ id: 6107, platform: 'anthropic', type: 'oauth', status: 'error' }), manualRefreshToken: 0 },
-      global: { stubs: barStub }
-    })
-    await flushPromises()
-    expect(second.find('[data-testid="usage-deferred"]').exists()).toBe(true)
-    await second.setProps({ manualRefreshToken: 1 })
-    await flushPromises()
-    expect(getUsage).toHaveBeenCalledTimes(1)
   })
 
   it('刷新失败时保留上一次的结果', async () => {

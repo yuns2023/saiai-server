@@ -10,9 +10,9 @@
   >
     <!-- One line per window: label, bar, percent, reset, A $ · 估 $ -->
     <div class="flex items-center gap-1">
-      <!-- Label badge (fixed width for alignment) -->
+      <!-- Label badge (fixed min-width for alignment, nowrap for compact labels like "G 5h") -->
       <span
-        :class="['w-[32px] shrink-0 rounded-sm px-1 text-center text-[10px] font-medium', labelClass]"
+        :class="['min-w-[32px] whitespace-nowrap shrink-0 rounded-sm px-1 text-center text-[10px] font-medium', labelClass]"
       >
         {{ label }}
       </span>

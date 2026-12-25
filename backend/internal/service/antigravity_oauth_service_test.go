@@ -262,6 +262,22 @@ func (r *agyFakeAccountRepo) UpdateLocked(_ context.Context, id int64, apply fun
 	return r.clone(working), nil
 }
 
+func (r *agyFakeAccountRepo) UpdateExtra(_ context.Context, id int64, updates map[string]any) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.accounts[id]
+	if !ok {
+		return ErrAccountNotFound
+	}
+	if a.Extra == nil {
+		a.Extra = make(map[string]any, len(updates))
+	}
+	for k, v := range updates {
+		a.Extra[k] = v
+	}
+	return nil
+}
+
 func (r *agyFakeAccountRepo) BindGroups(_ context.Context, id int64, groupIDs []int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -760,26 +776,40 @@ func TestAntigravityConnectionTestAndUsageService(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "failed", res.Status)
 
-	// Usage service: passive rejected, legacy rejected, active caches by _token_version.
+	// Usage service: passive reads DB only (0 upstream), legacy rejected, active caches by _token_version and persists sanitized snapshot.
 	usageCache := NewUsageCache()
 	usageSvc := NewAccountUsageService(repo, nil, nil, usageCache, nil)
 	usageSvc.SetAntigravityOAuthService(agySvc)
 
+	// Switch off: passive usage still enforces ErrPlatformRetired.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
 	_, err = usageSvc.GetPassiveUsage(context.Background(), 1)
-	require.ErrorIs(t, err, ErrAntigravityPassiveUsageUnsupported)
+	require.ErrorIs(t, err, ErrPlatformRetired)
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
 
+	// Legacy unmarked row rejected for both passive and active.
+	_, err = usageSvc.GetPassiveUsage(context.Background(), 3)
+	require.ErrorIs(t, err, ErrAntigravityAccountNotManageable)
 	_, err = usageSvc.GetUsage(context.Background(), 3)
 	require.ErrorIs(t, err, ErrAntigravityAccountNotManageable)
 
-	// Canceled context must NOT negative-cache.
+	// No snapshot yet: passive returns Source="passive", Antigravity=nil, 0 upstream calls.
+	passiveEmpty, err := usageSvc.GetPassiveUsage(context.Background(), 1)
+	require.NoError(t, err)
+	require.Equal(t, "passive", passiveEmpty.Source)
+	require.Nil(t, passiveEmpty.Antigravity)
+	require.Equal(t, int32(0), quotaCalls.Load())
+
+	// Canceled context must NOT negative-cache or persist snapshot.
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = usageSvc.GetUsage(canceledCtx, 1)
 	require.Error(t, err)
 	_, poisoned := usageCache.antigravityCache.Load("1:1")
 	require.False(t, poisoned)
+	require.NotContains(t, repo.accounts[1].Extra, passiveUsageAntigravityQuotaKey)
 
-	// First live query populates cache; second hits cache without extra call.
+	// First live query populates cache AND persists sanitized passive_usage_antigravity_* snapshot.
 	info1, err := usageSvc.GetUsage(context.Background(), 1)
 	require.NoError(t, err)
 	require.Equal(t, "active", info1.Source)
@@ -789,16 +819,51 @@ func TestAntigravityConnectionTestAndUsageService(t *testing.T) {
 	require.NotNil(t, info1.Antigravity.Groups[0].Buckets[0].RemainingSeconds)
 	require.Nil(t, info1.Antigravity.Groups[0].Buckets[1].RemainingFraction)
 
+	require.Contains(t, repo.accounts[1].Extra, passiveUsageAntigravityQuotaKey)
+	require.Contains(t, repo.accounts[1].Extra, passiveUsageAntigravitySampledAtKey)
+	require.Equal(t, int64(1), repo.accounts[1].Extra[passiveUsageAntigravityTokenVersionKey])
+	persistedMap, ok := repo.accounts[1].Extra[passiveUsageAntigravityQuotaKey].(map[string]any)
+	require.True(t, ok)
+	groups := persistedMap["groups"].([]any)
+	buckets := groups[0].(map[string]any)["buckets"].([]any)
+	b0 := buckets[0].(map[string]any)
+	require.Equal(t, 100.0, b0["utilization"])
+	require.NotContains(t, b0, "remaining_fraction")
+	require.NotContains(t, b0, "remaining_seconds")
+	require.NotContains(t, persistedMap, "access_token")
+	require.NotContains(t, persistedMap, "email")
+
+	// Passive read serves persisted snapshot with recomputed RemainingSeconds and 0 upstream calls.
+	callsBeforePassive := quotaCalls.Load()
+	passiveHit, err := usageSvc.GetPassiveUsage(context.Background(), 1)
+	require.NoError(t, err)
+	require.Equal(t, "passive", passiveHit.Source)
+	require.NotNil(t, passiveHit.UpdatedAt)
+	require.NotNil(t, passiveHit.Antigravity)
+	require.Equal(t, 100.0, *passiveHit.Antigravity.Groups[0].Buckets[0].Utilization)
+	require.NotNil(t, passiveHit.Antigravity.Groups[0].Buckets[0].RemainingSeconds)
+	require.Greater(t, *passiveHit.Antigravity.Groups[0].Buckets[0].RemainingSeconds, 0)
+	require.Nil(t, passiveHit.Antigravity.Groups[0].Buckets[1].Utilization)
+	require.Equal(t, callsBeforePassive, quotaCalls.Load(), "passive usage must never call upstream Google")
+
+	// Second active query hits cache without extra call.
 	info2, err := usageSvc.GetUsage(context.Background(), 1)
 	require.NoError(t, err)
 	require.Equal(t, info1.UpdatedAt, info2.UpdatedAt)
 	require.Equal(t, int32(2), quotaCalls.Load(), "canceled + 1 cached live call")
 
-	// Bumping _token_version isolates cache automatically across replicas (S6).
+	// Bumping _token_version invalidates passive snapshot reuse AND isolates active cache (S6).
 	repo.accounts[1].Credentials["_token_version"] = int64(2)
+	passiveStale, err := usageSvc.GetPassiveUsage(context.Background(), 1)
+	require.NoError(t, err)
+	require.Equal(t, "passive", passiveStale.Source)
+	require.Nil(t, passiveStale.Antigravity, "stale token_version snapshot must not be reused")
+	require.Equal(t, int32(2), quotaCalls.Load())
+
 	_, err = usageSvc.GetUsage(context.Background(), 1)
 	require.NoError(t, err)
 	require.Equal(t, int32(3), quotaCalls.Load())
+	require.Equal(t, int64(2), repo.accounts[1].Extra[passiveUsageAntigravityTokenVersionKey])
 }
 
 func TestAntigravityAdminAndAccountServiceR1Protections(t *testing.T) {

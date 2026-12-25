@@ -178,3 +178,55 @@ func TestGetOpenAIUsageRefreshesViaWhamWithoutModelRequest(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, recorder.count())
 }
+
+func TestGetPassiveUsageOpenAIReturnsExtraSnapshotWithoutWhamProbe(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	sampledAt := now.Add(-15 * time.Minute).Format(time.RFC3339)
+	for _, status := range []string{StatusError, StatusDisabled, StatusActive} {
+		t.Run("snapshot_"+status, func(t *testing.T) {
+			svc, recorder, _ := whamUsageFixture(t, `{}`)
+			account := whamOAuthAccount()
+			account.Status = status
+			account.ErrorMessage = recoverableErrorMessage
+			account.Extra = map[string]any{
+				"codex_usage_updated_at": sampledAt,
+				"codex_5h_used_percent":  42.0,
+				"codex_5h_reset_at":      now.Add(2 * time.Hour).Format(time.RFC3339),
+				"codex_7d_used_percent":  65.0,
+				"codex_7d_reset_at":      now.Add(72 * time.Hour).Format(time.RFC3339),
+			}
+			recoverRepo := &usageRecoverRepo{account: account}
+			svc.accountRepo = recoverRepo
+
+			usage, err := svc.GetPassiveUsage(context.Background(), account.ID)
+			require.NoError(t, err)
+			require.Equal(t, "passive", usage.Source)
+			require.NotNil(t, usage.UpdatedAt)
+			require.Equal(t, sampledAt, usage.UpdatedAt.UTC().Format(time.RFC3339))
+			require.NotNil(t, usage.FiveHour)
+			require.InDelta(t, 42.0, usage.FiveHour.Utilization, 0.01)
+			require.NotNil(t, usage.SevenDay)
+			require.InDelta(t, 65.0, usage.SevenDay.Utilization, 0.01)
+			require.Zero(t, recorder.count(), "passive usage must never probe wham")
+			require.Zero(t, recoverRepo.clearCount(), "passive usage must never clear account error")
+		})
+	}
+
+	t.Run("empty_extra_never_probes", func(t *testing.T) {
+		svc, recorder, _ := whamUsageFixture(t, `{}`)
+		account := whamOAuthAccount()
+		account.Status = StatusError
+		account.ErrorMessage = recoverableErrorMessage
+		account.Extra = map[string]any{}
+		recoverRepo := &usageRecoverRepo{account: account}
+		svc.accountRepo = recoverRepo
+
+		usage, err := svc.GetPassiveUsage(context.Background(), account.ID)
+		require.NoError(t, err)
+		require.Equal(t, "passive", usage.Source)
+		require.Nil(t, usage.FiveHour)
+		require.Nil(t, usage.SevenDay)
+		require.Zero(t, recorder.count())
+		require.Zero(t, recoverRepo.clearCount())
+	})
+}

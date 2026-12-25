@@ -540,9 +540,18 @@ describe('AntigravityAccountFlows', () => {
   })
 
   it('AccountUsageCell localizes real backend degraded quota error kinds and invalidates unmounted in-flight requests on switch-off', async () => {
+    // Initial mount loads passive snapshot (empty).
+    mocks.getUsage.mockResolvedValueOnce({
+      source: 'passive',
+      five_hour: null,
+      antigravity: null
+    })
     const w = mount(AccountUsageCell, {
       props: { account: agAccount() as any, manualRefreshToken: 0 }
     })
+    await flushPromises()
+    expect(mocks.getUsage).toHaveBeenCalledWith(77, 'passive')
+
     for (const kind of [
       'account_auth_revoked',
       'client_config',
@@ -586,19 +595,9 @@ describe('AntigravityAccountFlows', () => {
     expect(getCachedAccountUsage(77, 0, 'antigravity:77:2:1')).toBeNull()
   })
 
-  it('AccountUsageCell never auto-fetches Antigravity, distinguishes null vs 0, and invalidates shared cache on failure', async () => {
-    const w = mount(AccountUsageCell, {
-      props: { account: agAccount() as any, manualRefreshToken: 0 }
-    })
-    await flushPromises()
-    expect(mocks.getUsage).not.toHaveBeenCalled()
-
-    await w.setProps({ manualRefreshToken: 1 })
-    await flushPromises()
-    expect(mocks.getUsage).not.toHaveBeenCalled()
-
-    mocks.getUsage.mockResolvedValueOnce({
-      source: 'active',
+  it('AccountUsageCell auto-loads Antigravity passive snapshot as UsageProgressBar, distinguishes null vs 0, and preserves snapshot on failure', async () => {
+    const passiveSnapshot = {
+      source: 'passive',
       updated_at: '2026-12-22T00:00:00Z',
       five_hour: null,
       seven_day: null,
@@ -606,32 +605,106 @@ describe('AntigravityAccountFlows', () => {
       antigravity: {
         groups: [
           {
-            display_name: 'Primary',
+            display_name: 'Gemini Pro',
             buckets: [
-              { bucket_id: 'b-zero', display_name: 'Zero', window: '5h', utilization: 0, remaining_seconds: 0 },
-              { bucket_id: 'b-null', display_name: 'Unknown', window: '7d', utilization: null, remaining_seconds: null }
+              { bucket_id: 'b-zero', display_name: 'Zero', window: '5h', utilization: 0, resets_at: '2099-03-07T12:00:00Z', remaining_seconds: 0 }
+            ]
+          },
+          {
+            display_name: 'Claude',
+            buckets: [
+              { bucket_id: 'b-null', display_name: 'Unknown', window: '7d', utilization: null, resets_at: null, remaining_seconds: null }
             ]
           }
         ]
       }
+    }
+    mocks.getUsage.mockResolvedValueOnce(passiveSnapshot)
+    const barStub = {
+      UsageProgressBar: {
+        props: ['label', 'utilization', 'resetsAt', 'color', 'tooltip'],
+        template: '<div class="usage-bar" :data-color="color" :data-tooltip="tooltip">{{ label }}|{{ utilization }}</div>'
+      }
+    }
+    const w = mount(AccountUsageCell, {
+      props: { account: agAccount() as any, manualRefreshToken: 0 },
+      global: { stubs: barStub }
+    })
+    await flushPromises()
+    expect(mocks.getUsage).toHaveBeenCalledTimes(1)
+    expect(mocks.getUsage).toHaveBeenCalledWith(77, 'passive')
+    expect(w.find('[data-testid="antigravity-passive-hint"]').exists()).toBe(true)
+
+    // utilization: 0 renders UsageProgressBar with unified label/color/tooltip.
+    const zeroBar = w.get('[data-testid="antigravity-bucket-b-zero"] .usage-bar')
+    expect(zeroBar.text()).toBe('G 5h|0')
+    expect(zeroBar.attributes('data-color')).toBe('indigo')
+    expect(zeroBar.attributes('data-tooltip')).toBe('Gemini Pro · Zero (5h)')
+
+    // utilization: null renders unknown placeholder without UsageProgressBar.
+    const nullBucket = w.get('[data-testid="antigravity-bucket-b-null"]')
+    expect(nullBucket.find('.usage-bar').exists()).toBe(false)
+    expect(nullBucket.find('[data-testid="antigravity-bucket-unknown"]').exists()).toBe(true)
+    expect(nullBucket.text()).toContain('C 7d')
+    expect(nullBucket.text()).toContain('—')
+
+    // Page refresh stays on passive (never hits active Google endpoint).
+    mocks.getUsage.mockResolvedValueOnce(passiveSnapshot)
+    await w.setProps({ manualRefreshToken: 1 })
+    await flushPromises()
+    expect(mocks.getUsage).toHaveBeenCalledTimes(2)
+    expect(mocks.getUsage).toHaveBeenLastCalledWith(77, 'passive')
+
+    // Degraded active response preserves existing bars and shows warning above them.
+    mocks.getUsage.mockResolvedValueOnce({
+      source: 'active',
+      updated_at: '2026-12-22T00:05:00Z',
+      five_hour: null,
+      error: 'antigravity_quota_transient'
     })
     await w.get('[data-testid="antigravity-query-quota"]').trigger('click')
     await flushPromises()
-    expect(mocks.getUsage).toHaveBeenCalledWith(77, 'active')
-    expect(w.get('[data-testid="antigravity-bucket-b-zero"] [data-testid="antigravity-bucket-percent"]').text()).toBe('0%')
-    expect(w.get('[data-testid="antigravity-bucket-b-zero"] [data-testid="antigravity-bucket-remaining"]').text()).toBe('0s')
-    expect(w.get('[data-testid="antigravity-bucket-b-zero"] [data-testid="antigravity-bucket-bar"]').exists()).toBe(true)
+    expect(mocks.getUsage).toHaveBeenLastCalledWith(77, 'active')
+    expect(w.get('[data-testid="antigravity-usage-degraded"]').text()).toBe(
+      'admin.accounts.antigravity.quota.degradedErrors.antigravity_quota_transient'
+    )
+    expect(w.get('[data-testid="antigravity-bucket-b-zero"] .usage-bar').text()).toBe('G 5h|0')
 
-    expect(w.get('[data-testid="antigravity-bucket-b-null"] [data-testid="antigravity-bucket-percent"]').text()).toBe('—')
-    expect(w.get('[data-testid="antigravity-bucket-b-null"] [data-testid="antigravity-bucket-remaining"]').text()).toBe('—')
-    expect(w.find('[data-testid="antigravity-bucket-b-null"] [data-testid="antigravity-bucket-bar"]').exists()).toBe(false)
-
-    // Subsequent failure invalidates shared cache so remount cannot restore stale data.
+    // Network/500 failure invalidates shared cache AND preserves existing bars on screen with error above.
     mocks.getUsage.mockRejectedValueOnce({ status: 500, message: 'boom' })
     await w.get('[data-testid="antigravity-query-quota"]').trigger('click')
     await flushPromises()
-    expect(getCachedAccountUsage(77, 0, 'antigravity:77:2:1')).toBeNull()
+    expect(getCachedAccountUsage(77, 1, 'antigravity:77:2:1')).toBeNull()
     expect(w.find('[data-testid="antigravity-usage-error"]').exists()).toBe(true)
+    expect(w.get('[data-testid="antigravity-bucket-b-zero"] .usage-bar').text()).toBe('G 5h|0')
+
+    // Empty groups: [] returned during active refresh MUST preserve existing non-empty bars.
+    mocks.getUsage.mockResolvedValueOnce({
+      source: 'active',
+      updated_at: '2026-12-22T00:10:00Z',
+      five_hour: null,
+      antigravity: { groups: [] }
+    })
+    await w.get('[data-testid="antigravity-query-quota"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="antigravity-bucket-b-zero"] .usage-bar').text()).toBe('G 5h|0')
+    expect(w.find('[data-testid="antigravity-usage-empty"]').exists()).toBe(false)
     w.unmount()
+
+    // When there was NO prior snapshot, empty groups: [] still renders antigravity-usage-empty.
+    clearAccountUsageCache()
+    mocks.getUsage.mockResolvedValueOnce({
+      source: 'passive',
+      updated_at: '2026-12-22T00:12:00Z',
+      five_hour: null,
+      antigravity: { groups: [] }
+    })
+    const wEmpty = mount(AccountUsageCell, {
+      props: { account: agAccount({ id: 78 }) as any, manualRefreshToken: 0 },
+      global: { stubs: barStub }
+    })
+    await flushPromises()
+    expect(wEmpty.find('[data-testid="antigravity-usage-empty"]').exists()).toBe(true)
+    wEmpty.unmount()
   })
 })
