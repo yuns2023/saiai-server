@@ -11,8 +11,11 @@ import type { AccountUsageInfo } from '@/types'
  * per-IP rate limit. A remount now reuses the last result unless the user
  * refreshed since it was fetched.
  */
+export type AccountUsageCacheSource = 'passive' | 'active' | 'default'
+
 interface CacheEntry {
   data: AccountUsageInfo
+  source: AccountUsageCacheSource
   // manualRefreshToken of the page when this result was requested.
   refreshToken: number
   // Account shape the result belongs to (platform/type/snapshot); a change
@@ -24,7 +27,7 @@ interface CacheEntry {
 // A remounted cell (scrolled back into view) refetches after this long.
 export const ACCOUNT_USAGE_CACHE_TTL_MS = 60_000
 
-const cache = new Map<number, CacheEntry>()
+const cache = new Map<number, Map<AccountUsageCacheSource, CacheEntry>>()
 const inflight = new Map<string, Promise<AccountUsageInfo>>()
 // Bumped by clearAccountUsageCache(); requests started before a clear must not
 // write into (or delete from) the new generation's maps.
@@ -72,20 +75,58 @@ export function wasAccountUsageQueried(accountId: number): boolean {
   return manuallyQueriedAccounts.has(accountId)
 }
 
+const isValidCacheEntry = (
+  entry: CacheEntry | undefined,
+  refreshToken: number,
+  versionKey: string,
+  now: number
+): entry is CacheEntry => {
+  if (!entry || entry.refreshToken !== refreshToken || entry.versionKey !== versionKey) return false
+  return now - entry.fetchedAt <= ACCOUNT_USAGE_CACHE_TTL_MS
+}
+
+/**
+ * Returns a cached usage result matching the account shape and refresh token.
+ * Source isolation:
+ * - 'active': only matches an explicit 'active' entry (never hits 'passive' or 'default').
+ * - 'default': matches 'default' or a newer 'active' entry (never hits 'passive').
+ * - 'passive': matches 'passive' or a newer 'active' entry.
+ * - omitted / 'any': matches the newest valid entry across all sources.
+ */
 export function getCachedAccountUsage(
   accountId: number,
   refreshToken: number,
-  versionKey: string
+  versionKey: string,
+  source?: AccountUsageCacheSource | 'any'
 ): AccountUsageInfo | null {
-  const entry = cache.get(accountId)
-  if (!entry || entry.refreshToken !== refreshToken || entry.versionKey !== versionKey) return null
-  if (Date.now() - entry.fetchedAt > ACCOUNT_USAGE_CACHE_TTL_MS) return null
-  return entry.data
+  const bySource = cache.get(accountId)
+  if (!bySource) return null
+  const now = Date.now()
+  let candidates: AccountUsageCacheSource[]
+  if (source === 'active') {
+    candidates = ['active']
+  } else if (source === 'default') {
+    candidates = ['default', 'active']
+  } else if (source === 'passive') {
+    candidates = ['passive', 'active']
+  } else {
+    candidates = ['active', 'default', 'passive']
+  }
+  let best: CacheEntry | null = null
+  for (const s of candidates) {
+    const entry = bySource.get(s)
+    if (isValidCacheEntry(entry, refreshToken, versionKey, now)) {
+      if (!best || entry.fetchedAt >= best.fetchedAt) {
+        best = entry
+      }
+    }
+  }
+  return best ? best.data : null
 }
 
 /**
  * Fetches usage once per (account, source) at a time; concurrent callers share
- * the same request. The result becomes the account's cached value.
+ * the same request. The result becomes the account's cached value for that source.
  */
 export function fetchAccountUsageShared(
   accountId: number,
@@ -94,10 +135,11 @@ export function fetchAccountUsageShared(
   versionKey: string,
   fetcher: () => Promise<AccountUsageInfo>
 ): Promise<AccountUsageInfo> {
+  const normalizedSource: AccountUsageCacheSource = source ?? 'default'
   const isAntigravity = isAntigravityVersionKey(versionKey)
   const epoch = epochOf(accountId)
   const agGen = isAntigravity ? antigravityCacheGen : 0
-  const key = `${accountId}:${source ?? 'default'}:${refreshToken}:${versionKey}:${epoch}:${agGen}`
+  const key = `${accountId}:${normalizedSource}:${refreshToken}:${versionKey}:${epoch}:${agGen}`
   const pending = inflight.get(key)
   if (pending) return pending
 
@@ -109,7 +151,18 @@ export function fetchAccountUsageShared(
         epoch === epochOf(accountId) &&
         (!isAntigravity || agGen === antigravityCacheGen)
       ) {
-        cache.set(accountId, { data, refreshToken, versionKey, fetchedAt: Date.now() })
+        let bySource = cache.get(accountId)
+        if (!bySource) {
+          bySource = new Map<AccountUsageCacheSource, CacheEntry>()
+          cache.set(accountId, bySource)
+        }
+        bySource.set(normalizedSource, {
+          data,
+          source: normalizedSource,
+          refreshToken,
+          versionKey,
+          fetchedAt: Date.now()
+        })
       }
       return data
     })
@@ -124,8 +177,9 @@ export function fetchAccountUsageShared(
 export function invalidateAllAntigravityUsage(): void {
   antigravityCacheGen += 1
   antigravityCacheGenRef.value = antigravityCacheGen
-  for (const [accountId, entry] of [...cache.entries()]) {
-    if (isAntigravityVersionKey(entry.versionKey)) {
+  for (const [accountId, bySource] of [...cache.entries()]) {
+    const hasAntigravity = [...bySource.values()].some((entry) => isAntigravityVersionKey(entry.versionKey))
+    if (hasAntigravity) {
       cache.delete(accountId)
       manuallyQueriedAccounts.delete(accountId)
       const nextEpoch = epochOf(accountId) + 1

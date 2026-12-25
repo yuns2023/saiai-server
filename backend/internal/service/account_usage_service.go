@@ -121,6 +121,10 @@ const (
 	openAICodexProbeVersion = "0.104.0"
 	// codexWhamUsageURL is Codex's control-plane usage endpoint.
 	codexWhamUsageURL = "https://chatgpt.com/backend-api/wham/usage"
+
+	passiveUsageAntigravityQuotaKey        = "passive_usage_antigravity_quota"
+	passiveUsageAntigravitySampledAtKey    = "passive_usage_antigravity_sampled_at"
+	passiveUsageAntigravityTokenVersionKey = "passive_usage_antigravity_token_version"
 )
 
 // antigravityUsageCache caches Antigravity active quota responses (or safe error codes).
@@ -536,15 +540,18 @@ func (s *AccountUsageService) GetUsage(ctx context.Context, accountID int64) (*U
 	return nil, fmt.Errorf("account type %s does not support usage query", account.Type)
 }
 
-// GetPassiveUsage 从 Account.Extra 中的被动采样数据构建 UsageInfo，不调用外部 API。
-// 仅适用于 Anthropic OAuth / SetupToken 账号。
+// GetPassiveUsage 从 Account.Extra 中的被动采样/快照数据构建 UsageInfo，不调用任何外部上游 API。
+// 支持 Anthropic OAuth/SetupToken、OpenAI OAuth 和 Antigravity OAuth 账号。
 func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int64) (*UsageInfo, error) {
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("get account failed: %w", err)
 	}
 	if account.Platform == PlatformAntigravity {
-		return nil, ErrAntigravityPassiveUsageUnsupported
+		return s.getAntigravityUsagePassive(account)
+	}
+	if account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
+		return s.getOpenAIUsagePassive(ctx, account)
 	}
 
 	if !account.IsAnthropicOAuthOrSetupToken() {
@@ -571,6 +578,27 @@ func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int
 	s.addWindowStats(ctx, account, info)
 
 	return info, nil
+}
+
+// getAntigravityUsagePassive reads the last sanitized Antigravity quota snapshot
+// from Account.Extra without issuing any upstream Google request.
+func (s *AccountUsageService) getAntigravityUsagePassive(account *Account) (*UsageInfo, error) {
+	if !domain.AntigravityPlatformEnabled() {
+		return nil, ErrPlatformRetired
+	}
+	if !IsAntigravityAccountManageable(account.Platform, account.Type, account.Credentials) {
+		return nil, ErrAntigravityAccountNotManageable
+	}
+	tokenVersion := account.GetCredentialAsInt64("_token_version")
+	info, sampledAt := parsePassiveAntigravityQuota(account.Extra, tokenVersion, time.Now())
+	if info == nil {
+		return &UsageInfo{Source: "passive"}, nil
+	}
+	return &UsageInfo{
+		Source:      "passive",
+		UpdatedAt:   sampledAt,
+		Antigravity: info,
+	}, nil
 }
 
 type antigravityUsageFlightResult struct {
@@ -661,11 +689,14 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 		}
 
 		info := convertAntigravityQuotaSummary(resp)
-		if s.cache != nil && s.cache.antigravityAccountEpoch(account.ID) == startEpoch {
-			s.cache.storeAntigravityCacheEntry(account.ID, cacheKey, &antigravityUsageCache{
-				info:      info,
-				timestamp: observedAt,
-			}, observedAt)
+		if s.cache == nil || s.cache.antigravityAccountEpoch(account.ID) == startEpoch {
+			if s.cache != nil {
+				s.cache.storeAntigravityCacheEntry(account.ID, cacheKey, &antigravityUsageCache{
+					info:      info,
+					timestamp: observedAt,
+				}, observedAt)
+			}
+			s.persistPassiveAntigravityQuota(ctx, account.ID, info, observedAt, tokenVersion)
 		}
 		return antigravityUsageFlightResult{info: info, observedAt: observedAt}, nil
 	}
@@ -787,6 +818,136 @@ func cloneAntigravityQuotaInfo(src *AntigravityQuotaInfo, now time.Time) *Antigr
 	}
 }
 
+// sanitizeAntigravityQuotaForExtra builds a minimal, sanitized JSON map for
+// Account.Extra containing only description and group/bucket display metadata,
+// window, resets_at and utilization (never tokens, secrets, or emails).
+func sanitizeAntigravityQuotaForExtra(info *AntigravityQuotaInfo) (map[string]any, error) {
+	if info == nil {
+		return nil, nil
+	}
+	sanitized := AntigravityQuotaInfo{
+		Description: info.Description,
+		Groups:      make([]AntigravityQuotaGroup, 0, len(info.Groups)),
+	}
+	for _, g := range info.Groups {
+		buckets := make([]AntigravityQuotaBucket, 0, len(g.Buckets))
+		for _, b := range g.Buckets {
+			sb := AntigravityQuotaBucket{
+				BucketID:    b.BucketID,
+				DisplayName: b.DisplayName,
+				Window:      b.Window,
+			}
+			if b.Utilization != nil {
+				u := *b.Utilization
+				sb.Utilization = &u
+			}
+			if b.ResetsAt != nil {
+				rt := b.ResetsAt.UTC()
+				sb.ResetsAt = &rt
+			}
+			buckets = append(buckets, sb)
+		}
+		sanitized.Groups = append(sanitized.Groups, AntigravityQuotaGroup{
+			DisplayName: g.DisplayName,
+			Description: g.Description,
+			Buckets:     buckets,
+		})
+	}
+	raw, err := json.Marshal(sanitized)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *AccountUsageService) persistPassiveAntigravityQuota(ctx context.Context, accountID int64, info *AntigravityQuotaInfo, sampledAt time.Time, tokenVersion int64) {
+	if s == nil || s.accountRepo == nil || info == nil || accountID <= 0 {
+		return
+	}
+	quotaMap, err := sanitizeAntigravityQuotaForExtra(info)
+	if err != nil || quotaMap == nil {
+		slog.Warn("antigravity_quota.sanitize_passive_failed", "account_id", accountID, "error", err)
+		return
+	}
+	updates := map[string]any{
+		passiveUsageAntigravityQuotaKey:        quotaMap,
+		passiveUsageAntigravitySampledAtKey:    sampledAt.UTC().Format(time.RFC3339),
+		passiveUsageAntigravityTokenVersionKey: tokenVersion,
+	}
+	if err := s.accountRepo.UpdateExtra(ctx, accountID, updates); err != nil {
+		slog.Warn("antigravity_quota.persist_passive_failed", "account_id", accountID, "error", err)
+	}
+}
+
+func parseExtraInt64Strict(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case uint:
+		return int64(v), true
+	case uint64:
+		if v > uint64(^uint64(0)>>1) {
+			return 0, false
+		}
+		return int64(v), true
+	case float64:
+		if v != float64(int64(v)) {
+			return 0, false
+		}
+		return int64(v), true
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
+	}
+}
+
+func parsePassiveAntigravityQuota(extra map[string]any, currentTokenVersion int64, now time.Time) (*AntigravityQuotaInfo, *time.Time) {
+	if len(extra) == 0 {
+		return nil, nil
+	}
+	rawVersion, hasVersion := extra[passiveUsageAntigravityTokenVersionKey]
+	if !hasVersion {
+		return nil, nil
+	}
+	storedVersion, ok := parseExtraInt64Strict(rawVersion)
+	if !ok || storedVersion != currentTokenVersion {
+		return nil, nil
+	}
+	rawQuota, hasQuota := extra[passiveUsageAntigravityQuotaKey]
+	if !hasQuota || rawQuota == nil {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(rawQuota)
+	if err != nil {
+		return nil, nil
+	}
+	var parsed AntigravityQuotaInfo
+	if err := json.Unmarshal(encoded, &parsed); err != nil {
+		return nil, nil
+	}
+	var sampledAt *time.Time
+	if rawTS, ok := extra[passiveUsageAntigravitySampledAtKey].(string); ok {
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(rawTS)); err == nil {
+			utc := t.UTC()
+			sampledAt = &utc
+		}
+	}
+	return cloneAntigravityQuotaInfo(&parsed, now), sampledAt
+}
+
 func applyPassiveAnthropicWeeklyUsage(info *UsageInfo, extra map[string]any, now time.Time) {
 	if info == nil {
 		return
@@ -887,6 +1048,34 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 	return nil
 }
 
+// getOpenAIUsagePassive reads the stored Codex usage snapshot from Account.Extra
+// and attaches local usage_logs window stats/estimates. It never calls wham or
+// clears recoverable account errors.
+func (s *AccountUsageService) getOpenAIUsagePassive(ctx context.Context, account *Account) (*UsageInfo, error) {
+	now := time.Now()
+	usage := &UsageInfo{Source: "passive", UpdatedAt: &now}
+	if account == nil {
+		return usage, nil
+	}
+	if raw, ok := account.Extra["codex_usage_updated_at"]; ok {
+		if ts, err := parseTime(fmt.Sprint(raw)); err == nil {
+			utc := ts.UTC()
+			usage.UpdatedAt = &utc
+		}
+	}
+	if progress := buildCodexUsageProgressFromExtra(account.Extra, "5h", now); progress != nil {
+		usage.FiveHour = progress
+	}
+	if progress := buildCodexUsageProgressFromExtra(account.Extra, "7d", now); progress != nil {
+		usage.SevenDay = progress
+	}
+	s.populateOpenAIWindowStats(ctx, account, usage, now)
+	return usage, nil
+}
+
+// getOpenAIUsage is the explicit active usage path for OpenAI OAuth accounts.
+// Passive/automatic callers (e.g. error/disabled accounts) must use GetPassiveUsage
+// so they never trigger an upstream wham probe or clear account errors.
 func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Account) (*UsageInfo, error) {
 	now := time.Now()
 	usage := &UsageInfo{UpdatedAt: &now}
@@ -924,8 +1113,13 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 		}
 	}
 
-	if s.usageLogRepo == nil {
-		return usage, nil
+	s.populateOpenAIWindowStats(ctx, account, usage, now)
+	return usage, nil
+}
+
+func (s *AccountUsageService) populateOpenAIWindowStats(ctx context.Context, account *Account, usage *UsageInfo, now time.Time) {
+	if s.usageLogRepo == nil || account == nil || usage == nil {
+		return
 	}
 
 	restarts := parseQuotaWindowRestarts(account.Extra)
@@ -953,8 +1147,6 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 		}
 	}
 	s.attachQuotaWindowEstimates(ctx, account, usage, now)
-
-	return usage, nil
 }
 
 // codexWindowStatsStart returns the admin window-stats start: reset minus the

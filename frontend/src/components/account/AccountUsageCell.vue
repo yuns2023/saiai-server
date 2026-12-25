@@ -1,19 +1,20 @@
 <template>
   <div v-if="showUsageWindows">
-    <!-- Disabled / error accounts: don't query automatically, offer a manual query -->
+    <!-- Disabled / error accounts with no retained snapshot yet: offer a manual query -->
     <div v-if="usageDeferred" class="flex items-center gap-1.5 text-xs text-gray-400 dark:text-dark-500" data-testid="usage-deferred">
       <span>-</span>
       <button
         type="button"
         class="rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
         :title="t('admin.accounts.usageWindow.deferredHint')"
+        :disabled="activeQueryLoading"
         @click="queryDeferredUsage"
       >
         {{ t('admin.accounts.usageWindow.activeQuery') }}
       </button>
     </div>
 
-    <!-- Anthropic OAuth and Setup Token accounts: fetch real usage data -->
+    <!-- Anthropic OAuth and Setup Token accounts: passive snapshot on mount, active on click -->
     <template
       v-else-if="
         account.platform === 'anthropic' &&
@@ -42,15 +43,28 @@
         </template>
       </div>
 
-      <!-- Error state -->
-      <div v-else-if="error" class="text-xs text-red-500">
+      <!-- Error state (only when no snapshot to retain) -->
+      <div v-else-if="error && !hasAnthropicUsageWindows" class="text-xs text-red-500">
         {{ error }}
       </div>
 
       <!-- Usage data -->
       <div v-else-if="usageInfo" class="space-y-1">
+        <!-- Manual active query error (preserves previous snapshot) -->
+        <div
+          v-if="activeError"
+          class="max-w-[200px] truncate text-xs text-red-500"
+          data-testid="usage-active-error"
+          :title="activeError"
+        >
+          {{ activeError }}
+        </div>
         <!-- API error (degraded response) -->
-        <div v-if="usageInfo.error" class="text-xs text-amber-600 dark:text-amber-400 truncate max-w-[200px]" :title="usageInfo.error">
+        <div
+          v-if="usageInfo.error"
+          class="max-w-[200px] truncate text-xs text-amber-600 dark:text-amber-400"
+          :title="usageInfo.error"
+        >
           {{ usageInfo.error }}
         </div>
         <!-- 5h Window -->
@@ -100,17 +114,18 @@
         />
 
         <!-- Passive sampling label + active query button -->
-        <div class="flex items-center gap-1.5 mt-0.5">
+        <div class="mt-0.5 flex items-center gap-1.5">
           <span
             v-if="usageInfo.source === 'passive'"
-            class="text-[9px] text-gray-400 dark:text-gray-500 italic"
+            class="text-[9px] italic text-gray-400 dark:text-gray-500"
           >
             {{ t('admin.accounts.usageWindow.passiveSampled') }}
           </span>
           <button
             type="button"
-            class="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30 transition-colors"
+            class="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
             :disabled="activeQueryLoading"
+            data-testid="usage-active-query"
             @click="loadActiveUsage"
           >
             <svg
@@ -136,9 +151,24 @@
       <div v-else class="text-xs text-gray-400">-</div>
     </template>
 
-    <!-- OpenAI OAuth accounts: single source from /usage API -->
+    <!-- OpenAI OAuth accounts: active loads /usage; error/inactive loads passive snapshot only -->
     <template v-else-if="account.platform === 'openai' && account.type === 'oauth'">
       <div v-if="hasOpenAIUsageFallback" class="space-y-1">
+        <div
+          v-if="activeError"
+          class="max-w-[200px] truncate text-xs text-red-500"
+          data-testid="usage-active-error"
+          :title="activeError"
+        >
+          {{ activeError }}
+        </div>
+        <div
+          v-if="usageInfo?.error"
+          class="max-w-[200px] truncate text-xs text-amber-600 dark:text-amber-400"
+          :title="usageInfo.error"
+        >
+          {{ usageInfo.error }}
+        </div>
         <UsageProgressBar
           v-if="usageInfo?.five_hour"
           label="5h"
@@ -166,6 +196,38 @@
           :show-now-when-idle="true"
           color="emerald"
         />
+        <!-- For error/inactive or passive OpenAI snapshots, show passive hint + manual active query -->
+        <div v-if="!autoLoadAllowed || usageInfo?.source === 'passive'" class="mt-0.5 flex items-center gap-1.5">
+          <span
+            v-if="usageInfo?.source === 'passive'"
+            class="text-[9px] italic text-gray-400 dark:text-gray-500"
+          >
+            {{ t('admin.accounts.usageWindow.passiveSampled') }}
+          </span>
+          <button
+            type="button"
+            class="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
+            :disabled="activeQueryLoading"
+            data-testid="usage-active-query"
+            @click="loadActiveUsage"
+          >
+            <svg
+              class="h-2.5 w-2.5"
+              :class="{ 'animate-spin': activeQueryLoading }"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+              />
+            </svg>
+            {{ t('admin.accounts.usageWindow.activeQuery') }}
+          </button>
+        </div>
       </div>
       <div v-else-if="loading" class="space-y-1.5">
         <div class="flex items-center gap-1">
@@ -179,111 +241,146 @@
           <div class="h-3 w-[32px] animate-pulse rounded-sm bg-gray-200 dark:bg-gray-700"></div>
         </div>
       </div>
+      <div v-else-if="error" class="text-xs text-red-500">{{ error }}</div>
       <div v-else class="text-xs text-gray-400">-</div>
     </template>
 
-    <!-- Antigravity OAuth accounts: manual active query ONLY (never auto-fetched) -->
+    <!-- Antigravity OAuth accounts: passive snapshot from DB on mount; active Google query on click ONLY -->
     <template v-else-if="isAntigravityOAuth">
       <div v-if="!isManageableAntigravity" class="text-xs text-gray-400" data-testid="antigravity-usage-readonly">-</div>
-      <div v-else class="space-y-1.5" data-testid="antigravity-usage-cell">
-        <div v-if="agLoading" class="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400" role="status">
-          <svg class="h-3 w-3 animate-spin" fill="none" viewBox="0 0 24 24">
-            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
-          <span>{{ t('common.loading') }}</span>
+      <div v-else class="space-y-1" data-testid="antigravity-usage-cell">
+        <!-- Loading skeleton only on initial load without existing snapshot -->
+        <div
+          v-if="agLoading && !hasAntigravityGroups"
+          class="flex items-center gap-1"
+          role="status"
+        >
+          <div class="h-3 w-[32px] animate-pulse rounded-sm bg-gray-200 dark:bg-gray-700"></div>
+          <div class="h-1.5 w-8 animate-pulse rounded-full bg-gray-200 dark:bg-gray-700"></div>
+          <div class="h-3 w-[32px] animate-pulse rounded-sm bg-gray-200 dark:bg-gray-700"></div>
         </div>
 
-        <div v-else-if="agError" class="text-xs text-red-500" data-testid="antigravity-usage-error">
-          {{ agError }}
-        </div>
-
-        <div v-else-if="agUsageInfo" class="space-y-1" data-testid="antigravity-usage-data">
+        <template v-else>
+          <!-- Error from manual active query (preserves previous snapshot below) -->
           <div
-            v-if="agUsageInfo.error"
+            v-if="agError"
+            class="max-w-[220px] truncate text-xs text-red-500"
+            data-testid="antigravity-usage-error"
+            :title="agError"
+          >
+            {{ agError }}
+          </div>
+          <!-- Degraded error code returned by backend -->
+          <div
+            v-if="agUsageInfo?.error"
             class="max-w-[220px] truncate text-xs text-amber-600 dark:text-amber-400"
             data-testid="antigravity-usage-degraded"
             :title="localizeAntigravityQuotaError(agUsageInfo.error)"
           >
             {{ localizeAntigravityQuotaError(agUsageInfo.error) }}
           </div>
-          <div
-            v-if="!agUsageInfo.antigravity && !agUsageInfo.error"
-            class="text-xs text-gray-500 dark:text-gray-400"
-            data-testid="antigravity-usage-missing"
-          >
-            {{ t('admin.accounts.antigravity.quota.missing') }}
-          </div>
-          <div
-            v-else-if="agUsageInfo.antigravity && agUsageInfo.antigravity.groups.length === 0"
-            class="text-xs text-gray-500 dark:text-gray-400"
-            data-testid="antigravity-usage-empty"
-          >
-            {{ t('admin.accounts.antigravity.quota.empty') }}
-          </div>
-          <div
-            v-for="(group, gIdx) in agUsageInfo.antigravity?.groups ?? []"
-            :key="`${group.display_name}-${gIdx}`"
-            class="space-y-1"
-          >
-            <div class="text-[10px] font-medium text-gray-600 dark:text-gray-300">
-              {{ group.display_name }}
-            </div>
-            <div
-              v-for="bucket in group.buckets"
-              :key="bucket.bucket_id"
-              class="space-y-0.5 text-[10px]"
-              :data-testid="`antigravity-bucket-${bucket.bucket_id}`"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <span class="truncate text-gray-600 dark:text-gray-300">{{ bucket.display_name }}</span>
-                <span class="shrink-0 font-mono text-gray-700 dark:text-gray-200" data-testid="antigravity-bucket-percent">
-                  {{ formatAntigravityPercent(bucket.utilization) }}
-                </span>
-              </div>
-              <div
-                v-if="isFiniteNumber(bucket.utilization)"
-                class="h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600"
-                data-testid="antigravity-bucket-bar"
-              >
-                <div
-                  class="h-full rounded-full bg-indigo-500 transition-all"
-                  :style="{ width: `${clampPercent(bucket.utilization)}%` }"
-                />
-              </div>
-              <div class="flex items-center justify-between gap-2 text-[9px] text-gray-400 dark:text-gray-500">
-                <span>{{ bucket.window || '—' }}</span>
-                <span data-testid="antigravity-bucket-remaining">
-                  {{ formatAntigravityRemaining(bucket.remaining_seconds) }}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
 
-        <button
-          type="button"
-          class="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
-          data-testid="antigravity-query-quota"
-          :disabled="agLoading"
-          @click="queryAntigravityQuota"
-        >
-          <svg
-            class="h-2.5 w-2.5"
-            :class="{ 'animate-spin': agLoading }"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
-              d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-            />
-          </svg>
-          {{ agUsageInfo ? t('admin.accounts.antigravity.quota.refresh') : t('admin.accounts.usageWindow.activeQuery') }}
-        </button>
+          <!-- Unified compact UsageProgressBar rows when snapshot has groups -->
+          <div v-if="hasAntigravityGroups" class="space-y-1" data-testid="antigravity-usage-data">
+            <template
+              v-for="(group, gIdx) in agUsageInfo?.antigravity?.groups ?? []"
+              :key="`${group.display_name}-${gIdx}`"
+            >
+              <div
+                v-for="bucket in group.buckets"
+                :key="bucket.bucket_id"
+                :data-testid="`antigravity-bucket-${bucket.bucket_id}`"
+              >
+                <UsageProgressBar
+                  v-if="isFiniteNumber(bucket.utilization)"
+                  :label="formatAntigravityBucketLabel(group, bucket)"
+                  :utilization="clampPercent(bucket.utilization)"
+                  :resets-at="bucket.resets_at"
+                  :color="getAntigravityBucketColor(bucket.window)"
+                  :tooltip="formatAntigravityBucketTooltip(group, bucket)"
+                />
+                <div
+                  v-else
+                  class="flex items-center gap-1"
+                  :title="formatAntigravityBucketTooltip(group, bucket)"
+                  data-testid="antigravity-bucket-unknown"
+                >
+                  <span
+                    :class="[
+                      'min-w-[32px] shrink-0 whitespace-nowrap rounded-sm px-1 text-center text-[10px] font-medium',
+                      antigravityLabelClass(getAntigravityBucketColor(bucket.window))
+                    ]"
+                  >
+                    {{ formatAntigravityBucketLabel(group, bucket) }}
+                  </span>
+                  <span class="text-[10px] text-gray-400 dark:text-gray-500">—</span>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- Compact footer when snapshot exists: passive hint + refresh button -->
+          <div v-if="hasAntigravityGroups" class="mt-0.5 flex items-center gap-1.5">
+            <span
+              v-if="agUsageInfo?.source === 'passive'"
+              class="text-[9px] italic text-gray-400 dark:text-gray-500"
+              data-testid="antigravity-passive-hint"
+            >
+              {{ t('admin.accounts.usageWindow.passiveSampled') }}
+            </span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
+              data-testid="antigravity-query-quota"
+              :disabled="agLoading"
+              @click="queryAntigravityQuota"
+            >
+              <svg
+                class="h-2.5 w-2.5"
+                :class="{ 'animate-spin': agLoading }"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                />
+              </svg>
+              {{ t('admin.accounts.antigravity.quota.refresh') }}
+            </button>
+          </div>
+
+          <!-- No snapshot yet: compact "-" + Query button -->
+          <div v-else class="flex items-center gap-1.5 text-xs text-gray-400 dark:text-dark-500" data-testid="antigravity-usage-missing">
+            <span>-</span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
+              data-testid="antigravity-query-quota"
+              :disabled="agLoading"
+              @click="queryAntigravityQuota"
+            >
+              <svg
+                class="h-2.5 w-2.5"
+                :class="{ 'animate-spin': agLoading }"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                />
+              </svg>
+              {{ t('admin.accounts.usageWindow.activeQuery') }}
+            </button>
+          </div>
+        </template>
       </div>
     </template>
 
@@ -365,9 +462,16 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import { extractErrorReason, localizeAntigravityError } from '@/api/admin/antigravity'
 import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
-import type { Account, AccountUsageInfo, WindowStats } from '@/types'
+import type {
+  Account,
+  AccountUsageInfo,
+  AntigravityQuotaBucket,
+  AntigravityQuotaGroup,
+  WindowStats
+} from '@/types'
 import { buildOpenAIUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import {
+  type AccountUsageCacheSource,
   accountUsageEpoch,
   antigravityCacheGenRef,
   fetchAccountUsageShared,
@@ -401,9 +505,10 @@ const { t } = useI18n()
 const loading = ref(false)
 const activeQueryLoading = ref(false)
 const error = ref<string | null>(null)
+const activeError = ref<string | null>(null)
 const usageInfo = ref<AccountUsageInfo | null>(null)
 
-// Antigravity dedicated manual active-query state (never shares auto-fetch flow)
+// Antigravity state: passive snapshot auto-loads from DB; active query hits Google on click only.
 const agLoading = ref(false)
 const agUsageInfo = ref<AccountUsageInfo | null>(null)
 const agError = ref<string | null>(null)
@@ -419,27 +524,73 @@ const antigravityVersionKey = computed(() => {
   return `antigravity:${props.account.id}:${String(tokenVersion ?? '')}:${isManageableAntigravity.value ? 1 : 0}`
 })
 
+const hasAntigravityGroups = computed(
+  () => Boolean(agUsageInfo.value?.antigravity && agUsageInfo.value.antigravity.groups.length > 0)
+)
+
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
 
 const clampPercent = (value: number): number => Math.min(100, Math.max(0, value))
 
-const formatAntigravityPercent = (utilization: number | null | undefined): string => {
-  if (!isFiniteNumber(utilization)) return '—'
-  const rounded = Math.round(utilization * 10) / 10
-  return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}%`
+const formatAntigravityBucketLabel = (
+  group: AntigravityQuotaGroup,
+  bucket: AntigravityQuotaBucket
+): string => {
+  const groupLower = (group.display_name || '').toLowerCase()
+  let prefix = ''
+  if (groupLower.includes('gemini')) {
+    prefix = 'G'
+  } else if (groupLower.includes('claude')) {
+    prefix = 'C'
+  } else {
+    const firstWord = (group.display_name || '').trim().split(/\s+/)[0] || ''
+    prefix = firstWord ? firstWord.slice(0, 1).toUpperCase() : ''
+  }
+
+  const rawWin = (bucket.window || '').trim().toLowerCase()
+  let win = ''
+  if (rawWin === 'weekly' || rawWin === '7d') {
+    win = '7d'
+  } else if (rawWin === 'daily' || rawWin === '1d') {
+    win = '1d'
+  } else if (rawWin === '5h') {
+    win = '5h'
+  } else if (rawWin) {
+    win = rawWin.slice(0, 3)
+  }
+
+  if (prefix && win) return `${prefix} ${win}`
+  return win || prefix || '—'
 }
 
-const formatAntigravityRemaining = (remainingSeconds: number | null | undefined): string => {
-  if (!isFiniteNumber(remainingSeconds)) return '—'
-  const secs = Math.max(0, Math.trunc(remainingSeconds))
-  if (secs === 0) return '0s'
-  const hours = Math.floor(secs / 3600)
-  const mins = Math.floor((secs % 3600) / 60)
-  const rem = secs % 60
-  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
-  if (mins > 0) return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
-  return `${rem}s`
+const getAntigravityBucketColor = (
+  windowStr: string | undefined
+): 'indigo' | 'emerald' | 'purple' | 'amber' => {
+  const raw = (windowStr || '').trim().toLowerCase()
+  if (raw === '5h') return 'indigo'
+  if (raw === '7d' || raw === 'weekly') return 'emerald'
+  if (raw === '1d' || raw === 'daily') return 'purple'
+  return 'amber'
+}
+
+const antigravityLabelClass = (color: 'indigo' | 'emerald' | 'purple' | 'amber'): string => {
+  const colors = {
+    indigo: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300',
+    emerald: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
+    purple: 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300',
+    amber: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+  }
+  return colors[color]
+}
+
+const formatAntigravityBucketTooltip = (
+  group: AntigravityQuotaGroup,
+  bucket: AntigravityQuotaBucket
+): string => {
+  const parts = [group.display_name, bucket.display_name].filter(Boolean)
+  const base = parts.join(' · ')
+  return bucket.window ? `${base} (${bucket.window})` : base
 }
 
 const localizeAntigravityQuotaError = (code: string): string => {
@@ -457,15 +608,74 @@ const localizeAntigravityQuotaError = (code: string): string => {
   return t('admin.accounts.antigravity.quota.degradedErrors.default')
 }
 
-const hydrateAntigravityFromCache = () => {
+const loadAntigravityPassiveUsage = async (options: { force?: boolean } = {}) => {
   if (!isManageableAntigravity.value) {
     agUsageInfo.value = null
     agError.value = null
     return
   }
-  const cached = getCachedAccountUsage(props.account.id, 0, antigravityVersionKey.value)
-  agUsageInfo.value = cached
-  agError.value = null
+  const accountId = props.account.id
+  const versionKey = antigravityVersionKey.value
+  const refreshToken = props.manualRefreshToken
+
+  if (!options.force) {
+    const cached = getCachedAccountUsage(accountId, refreshToken, versionKey, 'passive')
+    if (cached) {
+      agUsageInfo.value = cached
+      agError.value = null
+      return
+    }
+  }
+
+  const seq = ++agRequestSeq
+  const epoch = accountUsageEpoch(accountId)
+  const agCacheGen = antigravityCacheGenRef.value
+  const hadData = Boolean(agUsageInfo.value?.antigravity)
+  if (!hadData) {
+    agLoading.value = true
+  }
+
+  const isStale = () =>
+    seq !== agRequestSeq ||
+    props.account.id !== accountId ||
+    antigravityVersionKey.value !== versionKey ||
+    accountUsageEpoch(accountId) !== epoch ||
+    antigravityCacheGenRef.value !== agCacheGen ||
+    !isManageableAntigravity.value
+
+  try {
+    const data = await fetchAccountUsageShared(accountId, 'passive', refreshToken, versionKey, () =>
+      adminAPI.accounts.getUsage(accountId, 'passive')
+    )
+    if (isStale()) return
+    // Keep any already-rendered active snapshot if passive returned empty.
+    if (!data.antigravity && agUsageInfo.value?.antigravity) {
+      return
+    }
+    agUsageInfo.value = data
+    agError.value = null
+  } catch (err) {
+    if (isStale()) return
+    if (extractErrorReason(err) === 'PLATFORM_RETIRED') {
+      invalidateAccountUsage(accountId)
+      agSelfInvalidatingEpoch = accountUsageEpoch(accountId)
+      forceAntigravityPlatformDisabled()
+    }
+    // Keep existing snapshot on passive load failure; otherwise silently fall back to "-" + Query button.
+    if (!agUsageInfo.value) {
+      agUsageInfo.value = {
+        source: 'passive',
+        updated_at: null,
+        five_hour: null,
+        seven_day: null,
+        seven_day_sonnet: null
+      }
+    }
+  } finally {
+    if (seq === agRequestSeq) {
+      agLoading.value = false
+    }
+  }
 }
 
 const queryAntigravityQuota = async () => {
@@ -473,6 +683,7 @@ const queryAntigravityQuota = async () => {
   const seq = ++agRequestSeq
   const accountId = props.account.id
   const versionKey = antigravityVersionKey.value
+  const refreshToken = props.manualRefreshToken
   const epoch = accountUsageEpoch(accountId)
   const agCacheGen = antigravityCacheGenRef.value
 
@@ -488,11 +699,19 @@ const queryAntigravityQuota = async () => {
     !isManageableAntigravity.value
 
   try {
-    const data = await fetchAccountUsageShared(accountId, 'active', 0, versionKey, () =>
+    const data = await fetchAccountUsageShared(accountId, 'active', refreshToken, versionKey, () =>
       adminAPI.accounts.getUsage(accountId, 'active')
     )
     if (isStale()) return
-    agUsageInfo.value = data
+    // Preserve previous snapshot when upstream degrades with usageInfo.error and no fresh data.
+    if (data.error && !data.antigravity && agUsageInfo.value?.antigravity) {
+      agUsageInfo.value = {
+        ...agUsageInfo.value,
+        error: data.error
+      }
+    } else {
+      agUsageInfo.value = data
+    }
   } catch (err) {
     if (isStale()) return
     invalidateAccountUsage(accountId)
@@ -500,7 +719,7 @@ const queryAntigravityQuota = async () => {
     if (extractErrorReason(err) === 'PLATFORM_RETIRED') {
       forceAntigravityPlatformDisabled()
     }
-    agUsageInfo.value = null
+    // Keep existing snapshot on screen while displaying the error above it.
     agError.value = localizeAntigravityError(err, 'admin.accounts.antigravity.quota.failed')
   } finally {
     if (seq === agRequestSeq) {
@@ -524,9 +743,23 @@ const shouldFetchUsage = computed(() => {
   return false
 })
 
+const hasAnthropicUsageWindows = computed(() => {
+  if (props.account.platform !== 'anthropic') return false
+  const info = usageInfo.value
+  return Boolean(
+    info && (info.five_hour || info.seven_day || info.seven_day_sonnet || info.seven_day_fable)
+  )
+})
+
 const hasOpenAIUsageFallback = computed(() => {
   if (props.account.platform !== 'openai' || props.account.type !== 'oauth') return false
-  return !!usageInfo.value?.five_hour || !!usageInfo.value?.seven_day
+  return Boolean(usageInfo.value?.five_hour || usageInfo.value?.seven_day)
+})
+
+const hasDisplayableUsageWindows = computed(() => {
+  if (props.account.platform === 'anthropic') return hasAnthropicUsageWindows.value
+  if (props.account.platform === 'openai') return hasOpenAIUsageFallback.value
+  return false
 })
 
 const openAIUsageRefreshKey = computed(() => buildOpenAIUsageRefreshKey(props.account))
@@ -536,31 +769,37 @@ const usageVersionKey = computed(
   () => `${props.account.platform}:${props.account.type}:${openAIUsageRefreshKey.value}`
 )
 
-// The user explicitly queried this cell (deferred 查询 or the active query
-// button); a skipped account then follows page refreshes like the others.
+// The user explicitly queried this cell (deferred 查询 or the active query button).
 const manuallyQueried = ref(false)
 
-// Bumped whenever the cell's account state changes; a response to an older
+// Bumped whenever the cell's account shape changes; a response to an older
 // request is dropped instead of overwriting the current state.
 let requestSeq = 0
 
-// Disabled and error accounts are not queried automatically (their windows are
-// not in use and an error account often cannot be queried anyway).
+// Active accounts use their normal auto source (passive for Anthropic, default for OpenAI);
+// disabled/error accounts only ever auto-load passive DB snapshots (0 upstream requests).
 const autoLoadAllowed = computed(() => {
   return props.account.status !== 'inactive' && props.account.status !== 'error'
 })
 
-const shouldAutoLoadUsageOnMount = computed(() => {
-  return shouldFetchUsage.value && autoLoadAllowed.value
-})
-
-// Shown instead of the windows until the user queries a skipped account.
-const usageDeferred = computed(() => {
-  return shouldFetchUsage.value && !autoLoadAllowed.value && !usageInfo.value && !loading.value && !error.value
-})
-
 const isAnthropicOAuthOrSetupToken = computed(() => {
-  return props.account.platform === 'anthropic' && (props.account.type === 'oauth' || props.account.type === 'setup-token')
+  return (
+    props.account.platform === 'anthropic' &&
+    (props.account.type === 'oauth' || props.account.type === 'setup-token')
+  )
+})
+
+const autoSource = computed<'passive' | undefined>(() => {
+  if (isAnthropicOAuthOrSetupToken.value) return 'passive'
+  return autoLoadAllowed.value ? undefined : 'passive'
+})
+
+// Show "- 查询" only for error/inactive accounts when there is NO retained window data (and no error).
+const usageDeferred = computed(() => {
+  if (!shouldFetchUsage.value || autoLoadAllowed.value || loading.value) return false
+  if (hasDisplayableUsageWindows.value) return false
+  if (activeError.value || usageInfo.value?.error || error.value) return false
+  return true
 })
 
 const requestUsage = (source?: 'passive' | 'active') => {
@@ -570,11 +809,34 @@ const requestUsage = (source?: 'passive' | 'active') => {
   )
 }
 
+const mergeUsageResponse = (next: AccountUsageInfo): AccountUsageInfo => {
+  const prev = usageInfo.value
+  const nextHasWindows = Boolean(
+    next.five_hour || next.seven_day || next.seven_day_sonnet || next.seven_day_fable
+  )
+  const prevHasWindows = Boolean(
+    prev && (prev.five_hour || prev.seven_day || prev.seven_day_sonnet || prev.seven_day_fable)
+  )
+  if (next.error && !nextHasWindows && prev && prevHasWindows) {
+    return {
+      ...prev,
+      error: next.error
+    }
+  }
+  return next
+}
+
 const loadUsage = async (source?: 'passive' | 'active', options: { force?: boolean } = {}) => {
   if (!shouldFetchUsage.value) return
 
+  const cacheSource: AccountUsageCacheSource = source ?? 'default'
   if (!options.force) {
-    const cached = getCachedAccountUsage(props.account.id, props.manualRefreshToken, usageVersionKey.value)
+    const cached = getCachedAccountUsage(
+      props.account.id,
+      props.manualRefreshToken,
+      usageVersionKey.value,
+      cacheSource
+    )
     if (cached) {
       usageInfo.value = cached
       error.value = null
@@ -582,24 +844,38 @@ const loadUsage = async (source?: 'passive' | 'active', options: { force?: boole
     }
   }
 
-  // Keep showing the previous result while refreshing; only the first load
-  // shows the skeleton.
+  // Keep showing the previous result while refreshing; only the first load shows the skeleton.
   const seq = ++requestSeq
   const epoch = accountUsageEpoch(props.account.id)
+  const startedForAutoLoad = autoLoadAllowed.value
   loading.value = !usageInfo.value
   error.value = null
 
   try {
     const data = await requestUsage(source)
     if (seq === requestSeq) {
-      usageInfo.value = data
-      // Remembered only after a successful query, so a failing skipped account
-      // is not re-requested on every remount.
+      // Do not overwrite an already-populated screen when a passive load returns empty.
+      const dataHasWindows = Boolean(
+        data.five_hour || data.seven_day || data.seven_day_sonnet || data.seven_day_fable
+      )
+      if (!dataHasWindows && source === 'passive' && hasDisplayableUsageWindows.value) {
+        return
+      }
+      // If status became error/inactive while an automatic non-passive request was in flight,
+      // ignore it when it would replace existing retained data or unexpectedly populate.
+      if (source !== 'passive' && startedForAutoLoad && !autoLoadAllowed.value && !manuallyQueried.value) {
+        return
+      }
+      usageInfo.value = mergeUsageResponse(data)
       if (manuallyQueried.value) markAccountUsageQueried(props.account.id, epoch)
     }
   } catch (e: any) {
     // A failed refresh keeps the previous result on screen.
-    if (seq === requestSeq && !usageInfo.value) error.value = t('common.error')
+    if (seq === requestSeq && !usageInfo.value) {
+      if (autoLoadAllowed.value) {
+        error.value = t('common.error')
+      }
+    }
     console.error('Failed to load usage:', e)
   } finally {
     if (seq === requestSeq) loading.value = false
@@ -607,22 +883,31 @@ const loadUsage = async (source?: 'passive' | 'active', options: { force?: boole
 }
 
 const queryDeferredUsage = () => {
-  manuallyQueried.value = true
-  return loadUsage(autoSource.value, { force: true })
+  return loadActiveUsage()
 }
 
 const loadActiveUsage = async () => {
+  if (!shouldFetchUsage.value || activeQueryLoading.value) return
   manuallyQueried.value = true
   activeQueryLoading.value = true
+  activeError.value = null
   const seq = ++requestSeq
   const epoch = accountUsageEpoch(props.account.id)
   try {
     const data = await requestUsage('active')
     if (seq === requestSeq) {
-      usageInfo.value = data
+      usageInfo.value = mergeUsageResponse(data)
+      error.value = null
       markAccountUsageQueried(props.account.id, epoch)
     }
   } catch (e: any) {
+    if (seq === requestSeq) {
+      if (hasDisplayableUsageWindows.value) {
+        activeError.value = t('common.error')
+      } else {
+        error.value = t('common.error')
+      }
+    }
     console.error('Failed to load active usage:', e)
   } finally {
     activeQueryLoading.value = false
@@ -711,25 +996,17 @@ const formatKeyCost = computed(() => {
   return props.todayStats.cost.toFixed(2)
 })
 
-
-const autoSource = computed<'passive' | undefined>(() => {
-  return isAnthropicOAuthOrSetupToken.value ? 'passive' : undefined
-})
-
 onMounted(() => {
   if (isAntigravityOAuth.value) {
-    hydrateAntigravityFromCache()
+    loadAntigravityPassiveUsage().catch((e) => {
+      console.error('Failed to load Antigravity passive usage:', e)
+    })
     return
   }
-  if (shouldFetchUsage.value && !autoLoadAllowed.value) {
-    // A skipped account the user already queried on this visit is loaded like
-    // any other when its row is remounted (scroll, list reload, page refresh).
-    if (!wasAccountUsageQueried(props.account.id)) return
+  if (!shouldFetchUsage.value) return
+  if (wasAccountUsageQueried(props.account.id)) {
     manuallyQueried.value = true
-    loadUsage(autoSource.value)
-    return
   }
-  if (!shouldAutoLoadUsageOnMount.value) return
   loadUsage(autoSource.value)
 })
 
@@ -767,7 +1044,9 @@ watch(
     agError.value = null
     agLoading.value = false
     if (isAntigravityOAuth.value && isManageableAntigravity.value) {
-      hydrateAntigravityFromCache()
+      loadAntigravityPassiveUsage().catch((e) => {
+        console.error('Failed to reload Antigravity passive usage:', e)
+      })
     }
   }
 )
@@ -786,29 +1065,39 @@ watch(
   () => props.manualRefreshToken,
   (nextToken, prevToken) => {
     if (nextToken === prevToken) return
+    if (isAntigravityOAuth.value) {
+      if (isManageableAntigravity.value) {
+        loadAntigravityPassiveUsage({ force: true }).catch((e) => {
+          console.error('Failed to refresh Antigravity passive usage:', e)
+        })
+      }
+      return
+    }
     if (!shouldFetchUsage.value) return
-    // A skipped account stays skipped on page refresh unless it was queried.
-    if (!autoLoadAllowed.value && !manuallyQueried.value) return
-
-    loadUsage(autoSource.value, { force: true }).catch((e) => {
+    // On page refresh, error/inactive accounts only re-read the local passive DB snapshot.
+    const refreshSource = autoLoadAllowed.value ? autoSource.value : 'passive'
+    loadUsage(refreshSource, { force: true }).catch((e) => {
       console.error('Failed to refresh usage after manual refresh:', e)
     })
   }
 )
 
-// Status changed by an edit or auto refresh: an account that became active is
-// queried; one that became disabled/error goes back to the deferred state.
+// Status changed by an edit or auto refresh: an account that became active loads
+// its normal source; one that became disabled/error RETAINS existing on-screen usage.
 watch(autoLoadAllowed, (allowed) => {
   if (!shouldFetchUsage.value) return
   if (allowed) {
     loadUsage(autoSource.value).catch((e) => {
       console.error('Failed to load usage after status change:', e)
     })
-  } else if (!manuallyQueried.value) {
-    requestSeq += 1
-    usageInfo.value = null
-    error.value = null
+  } else {
+    // Keep usageInfo.value intact so users can see the last known usage when an account errors.
     loading.value = false
+    if (!hasDisplayableUsageWindows.value) {
+      loadUsage('passive').catch((e) => {
+        console.error('Failed to load passive usage after status change:', e)
+      })
+    }
   }
 })
 
@@ -819,9 +1108,10 @@ watch(
     requestSeq += 1
     usageInfo.value = null
     error.value = null
+    activeError.value = null
     loading.value = false
     manuallyQueried.value = false
-    if (!shouldAutoLoadUsageOnMount.value) return
+    if (!shouldFetchUsage.value) return
     loadUsage(autoSource.value).catch((e) => {
       console.error('Failed to load usage after account type change:', e)
     })
