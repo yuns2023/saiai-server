@@ -248,3 +248,58 @@ func TestAdminService_BulkUpdateAccountsCarpoolSchedules(t *testing.T) {
 		require.Equal(t, repo.changes[id][CarpoolNextMaintenanceKey], repo.changes[id][CarpoolInitialMaintenanceKey])
 	}
 }
+
+func TestAdminService_BulkUpdateAccounts_Claude5hNewSessionGuardValidation(t *testing.T) {
+	claude := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeOAuth, Status: StatusActive, Extra: map[string]any{}}
+	openai := &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Extra: map[string]any{}}
+	repo := &accountRepoStubForBulkUpdate{getByIDsAccounts: []*Account{claude, openai}}
+	svc := &adminServiceImpl{accountRepo: repo}
+
+	_, err := svc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		AccountIDs: []int64{1, 2},
+		Extra:      map[string]any{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 101.0},
+	})
+	require.ErrorIs(t, err, ErrInvalidClaudeOAuth5hNewSessionGuardThreshold)
+	require.Empty(t, repo.bulkUpdateIDs, "invalid bulk patch must not write")
+
+	_, err = svc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		AccountIDs: []int64{1, 2},
+		Extra:      map[string]any{ClaudeOAuth5hNewSessionGuardEnabledKey: "yes"},
+	})
+	require.ErrorIs(t, err, ErrInvalidClaudeOAuth5hNewSessionGuardEnabled)
+	require.Empty(t, repo.bulkUpdateIDs, "invalid bulk patch must not write")
+
+	res, err := svc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		AccountIDs: []int64{1, 2},
+		Extra: map[string]any{
+			ClaudeOAuth5hNewSessionGuardEnabledKey:          false,
+			ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 88.0,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, res.Success)
+	require.ElementsMatch(t, []int64{1, 2}, repo.bulkUpdateIDs)
+}
+
+func TestAdminService_CreateAndUpdateAccount_Claude5hNewSessionGuardValidation(t *testing.T) {
+	repo := &accountRepoStubForBulkUpdate{
+		getByIDAccounts: map[int64]*Account{
+			1: {ID: 1, Platform: PlatformAnthropic, Type: AccountTypeOAuth, Status: StatusActive, Extra: map[string]any{}},
+		},
+	}
+	svc := &adminServiceImpl{accountRepo: repo}
+
+	_, err := svc.CreateAccount(context.Background(), &CreateAccountInput{
+		Name:                 "bad-guard",
+		Platform:             PlatformAnthropic,
+		Type:                 AccountTypeOAuth,
+		SkipDefaultGroupBind: true,
+		Extra:                map[string]any{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 0},
+	})
+	require.ErrorIs(t, err, ErrInvalidClaudeOAuth5hNewSessionGuardThreshold)
+
+	_, err = svc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{
+		Extra: map[string]any{ClaudeOAuth5hNewSessionGuardEnabledKey: 123},
+	})
+	require.ErrorIs(t, err, ErrInvalidClaudeOAuth5hNewSessionGuardEnabled)
+}

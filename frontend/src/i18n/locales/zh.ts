@@ -3759,6 +3759,14 @@ export default {
         clientAffinity: {
           label: '客户端亲和调度',
           hint: '启用后，新会话会优先调度到该客户端之前使用过的账号，避免频繁切换账号'
+        },
+        fiveHourNewSessionGuard: {
+          label: '5h 新会话准入保护',
+          hint: '当 Anthropic 5h 利用率超过阈值后不再分配新会话（已有粘性会话和已绑定 pinned 设备不受影响）。默认开启 80%，区别于上方的 5h 临时限流阈值。',
+          thresholdLabel: '新会话准入保护阈值 (%)',
+          thresholdHint: '范围 1–100，默认 80。超过此百分比（严格大于）后拒绝新会话。',
+          invalidThreshold: '5h 新会话准入保护阈值必须为 1 到 100 之间的有效数字',
+          bulkHint: '勾选后批量更新所选 Anthropic OAuth/SetupToken 账号的 5h 新会话准入保护设置'
         }
       },
       affinityNoClients: '无亲和客户端',

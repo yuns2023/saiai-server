@@ -334,11 +334,26 @@ func TestStatusDeviceRoomQueryPolicy(t *testing.T) {
 }
 
 func TestStatusFiveHourGuardPolicyMatchesGateway(t *testing.T) {
-	future := time.Now().Add(time.Hour)
-	a := statusTestAccount(1)
-	a.Extra["session_window_utilization"] = 0.85
-	a.SessionWindowEnd = &future
-	for _, cfg := range []*config.Config{nil, {}, func() *config.Config {
+	now := time.Now()
+	future := now.Add(time.Hour)
+	tier := statusTestTier(1)
+
+	defaultAcc := statusTestAccount(1)
+	defaultAcc.Extra["session_window_utilization"] = 0.85
+	defaultAcc.SessionWindowEnd = &future
+
+	disabledAcc := statusTestAccount(2)
+	disabledAcc.Extra["session_window_utilization"] = 0.95
+	disabledAcc.Extra[ClaudeOAuth5hNewSessionGuardEnabledKey] = false
+	disabledAcc.SessionWindowEnd = &future
+
+	customHighAcc := statusTestAccount(3)
+	customHighAcc.Extra["session_window_utilization"] = 0.85
+	customHighAcc.Extra[ClaudeOAuth5hNewSessionGuardEnabledKey] = true
+	customHighAcc.Extra[ClaudeOAuth5hNewSessionGuardThresholdPercentKey] = 90.0
+	customHighAcc.SessionWindowEnd = &future
+
+	configs := []*config.Config{nil, {}, func() *config.Config {
 		c := &config.Config{}
 		c.Gateway.Scheduling.OpenAINewSessionQuotaGuardEnabled = false
 		c.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent = 80
@@ -346,12 +361,29 @@ func TestStatusFiveHourGuardPolicyMatchesGateway(t *testing.T) {
 	}(), func() *config.Config {
 		c := &config.Config{}
 		c.Gateway.Scheduling.OpenAINewSessionQuotaGuardEnabled = true
-		c.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent = 90
+		c.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent = 50
 		return c
-	}()} {
+	}()}
+
+	for _, cfg := range configs {
 		gw := &GatewayService{cfg: cfg}
-		require.Equal(t, gw.shouldRejectNewSessionForHighFiveHourUsage(a, time.Now()),
-			shouldRejectNewSessionForHighFiveHourUsageWithPolicy(a, time.Now(), newSessionQuotaGuardPolicyFromConfig(cfg)))
+		for _, tc := range []struct {
+			acc    *Account
+			reject bool
+		}{
+			{defaultAcc, true},
+			{disabledAcc, false},
+			{customHighAcc, false},
+		} {
+			require.Equal(t, tc.reject, gw.shouldRejectNewSessionForHighFiveHourUsage(tc.acc, now))
+			listing := statusTestListing(tc.acc)
+			verdict := evaluateStatusListing(&tier, &listing, now)
+			if tc.reject {
+				require.Equal(t, statusListingUnable, verdict)
+			} else {
+				require.Equal(t, statusListingCandidate, verdict)
+			}
+		}
 	}
 }
 

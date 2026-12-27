@@ -2062,6 +2062,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := NormalizeAccountBlockedModelPatternsExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := ValidateClaudeOAuth5hNewSessionGuardExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	if err := ValidateMarketPlatformRelayExtra(input.Platform, input.Type, input.Extra); err != nil {
 		return nil, err
 	}
@@ -2189,6 +2192,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 	if err := NormalizeAccountBlockedModelPatternsExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := ValidateClaudeOAuth5hNewSessionGuardExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	if err := validatePaygDiscountMultiplier(input.PaygDiscountMultiplier); err != nil {
@@ -2408,6 +2414,9 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 	// Extra 使用 map：需要区分“未提供(nil)”与“显式清空({})”。
 	// 关闭配额限制时前端会删除 quota_* 键并提交 extra:{}，此时也必须落库。
 	if input.Extra != nil {
+		if err := ValidateClaudeOAuth5hNewSessionGuardExtra(input.Extra); err != nil {
+			return err
+		}
 		var extra map[string]any
 		if input.EditorSave {
 			// Runtime keys (usage samples, quota counters, rate limits, ...)
@@ -2524,6 +2533,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		return result, nil
 	}
 	if err := NormalizeAccountBlockedModelPatternsExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := ValidateClaudeOAuth5hNewSessionGuardExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	accountsForPinnedDefaults, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)

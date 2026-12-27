@@ -301,9 +301,11 @@ type Account struct {
 	ClaudeOAuthCarpoolUnlimitedDevices         *bool    `json:"claude_oauth_carpool_unlimited_devices,omitempty"`
 	ClaudeOAuthCarpoolAutoExpand               *bool    `json:"claude_oauth_carpool_auto_expand_enabled,omitempty"`
 	ClaudeOAuthCarpoolGroupDeviceIDs           *bool    `json:"claude_oauth_carpool_group_device_ids,omitempty"`
-	ClaudeOAuthSharedBucketCount               *int     `json:"claude_oauth_shared_bucket_count,omitempty"`
-	ClaudeOAuth5hRateLimitPercent              *float64 `json:"claude_oauth_5h_rate_limit_threshold_percent,omitempty"`
-	ClaudeOAuthFixedDeviceID                   *string  `json:"claude_oauth_fixed_device_id,omitempty"`
+	ClaudeOAuthSharedBucketCount                 *int     `json:"claude_oauth_shared_bucket_count,omitempty"`
+	ClaudeOAuth5hRateLimitPercent                *float64 `json:"claude_oauth_5h_rate_limit_threshold_percent,omitempty"`
+	ClaudeOAuth5hNewSessionGuardEnabled          *bool    `json:"claude_oauth_5h_new_session_guard_enabled,omitempty"`
+	ClaudeOAuth5hNewSessionGuardThresholdPercent *float64 `json:"claude_oauth_5h_new_session_guard_threshold_percent,omitempty"`
+	ClaudeOAuthFixedDeviceID                     *string  `json:"claude_oauth_fixed_device_id,omitempty"`
 	ClaudeOAuthFixedHeadersText                *string  `json:"claude_oauth_fixed_headers_text,omitempty"`
 	ClaudeOAuthFixedHeadersEnabled             *bool    `json:"claude_oauth_fixed_headers_enabled,omitempty"`
 	ClaudeOAuthSingleDeviceAdmissionEnabled    *bool    `json:"claude_oauth_single_device_admission_enabled,omitempty"`

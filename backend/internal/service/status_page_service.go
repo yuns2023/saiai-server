@@ -520,7 +520,7 @@ const (
 // listing (EvaluateMarketAdmission buyer branch, the cached buyer selection
 // and the 5h new-session gate) without a buyer key: the buyer's max price is
 // judged by the price ladder, per step.
-func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now time.Time, guard NewSessionQuotaGuardPolicy) statusListingVerdict {
+func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now time.Time) statusListingVerdict {
 	// Listing quote valid in the tier's range and grid (evaluateMarketAskQuote):
 	// judged first, from the listing row alone, so that an account whose facts
 	// were not read is still placed on the ladder by its (known) ask.
@@ -574,7 +574,7 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 	if acc.Concurrency <= 0 {
 		return statusListingUnable
 	}
-	if shouldRejectNewSessionForHighFiveHourUsageWithPolicy(acc, now, guard) {
+	if shouldRejectNewSessionForHighFiveHourUsage(acc, now) {
 		return statusListingUnable
 	}
 	// The local API-key quota (total / daily / weekly) the selection applies
@@ -675,7 +675,6 @@ const (
 // one seller from successful reads (or had nothing to read).
 func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) ([]StatusTier, bool, bool) {
 	now := s.now()
-	guard := newSessionQuotaGuardPolicyFromConfig(s.cfg)
 	tallies := make([]statusTierTally, len(supply.Tiers))
 	open := make([]bool, len(supply.Tiers))
 	ladders := make([]*statusLadder, len(supply.Tiers))
@@ -717,7 +716,7 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 		for j := range tier.Listings {
 			l := &tier.Listings[j]
 			listings++
-			switch evaluateStatusListing(tier, l, now, guard) {
+			switch evaluateStatusListing(tier, l, now) {
 			case statusListingUnable:
 				decided++
 				tallies[i].listed = true
@@ -973,19 +972,6 @@ func (s *StatusPageService) readWindowCost(ctx context.Context, acc *Account) (f
 	case <-ctx.Done():
 		return 0, false
 	}
-}
-
-// newSessionQuotaGuardPolicyFromConfig is the 5h new-session gate policy the
-// gateway uses (GatewayService.shouldRejectNewSessionForHighFiveHourUsage).
-func newSessionQuotaGuardPolicyFromConfig(cfg *config.Config) NewSessionQuotaGuardPolicy {
-	policy := defaultNewSessionQuotaGuardPolicy()
-	if cfg != nil &&
-		cfg.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent >= 1 &&
-		cfg.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent <= 100 {
-		policy.Enabled = cfg.Gateway.Scheduling.OpenAINewSessionQuotaGuardEnabled
-		policy.ThresholdPercent = cfg.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent
-	}
-	return policy
 }
 
 // warn logs each event at most once per hour per replica.

@@ -3622,6 +3622,14 @@ export default {
         clientAffinity: {
           label: 'Client Affinity Scheduling',
           hint: 'When enabled, new sessions prefer accounts previously used by this client to reduce account switching'
+        },
+        fiveHourNewSessionGuard: {
+          label: '5h New-Session Admission Guard',
+          hint: 'Stops assigning new sessions once Anthropic 5h utilization exceeds the threshold (existing sticky sessions and bound pinned devices are unaffected). Default ON at 80%. Separate from the temporary 5h rate-limit threshold above.',
+          thresholdLabel: 'New-session guard threshold (%)',
+          thresholdHint: 'Range 1–100, default 80. New sessions are rejected when utilization is strictly above this percentage.',
+          invalidThreshold: '5h new-session guard threshold must be a finite number between 1 and 100',
+          bulkHint: 'Check to update the 5h new-session admission guard for the selected Anthropic OAuth/SetupToken accounts'
         }
       },
       affinityNoClients: 'No affinity clients',

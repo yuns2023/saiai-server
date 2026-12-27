@@ -1290,6 +1290,61 @@ func (a *Account) ShouldRateLimitForClaudeOAuth5hUsage(utilizationPercent float6
 	return utilizationPercent >= threshold
 }
 
+const (
+	// ClaudeOAuth5hNewSessionGuardEnabledKey controls whether an Anthropic
+	// OAuth/SetupToken account stops accepting new sessions above its 5h threshold.
+	ClaudeOAuth5hNewSessionGuardEnabledKey = "claude_oauth_5h_new_session_guard_enabled"
+	// ClaudeOAuth5hNewSessionGuardThresholdPercentKey configures the per-account
+	// 5h utilization threshold (%) for rejecting new sessions (range [1, 100]).
+	ClaudeOAuth5hNewSessionGuardThresholdPercentKey = "claude_oauth_5h_new_session_guard_threshold_percent"
+	// DefaultClaudeOAuth5hNewSessionGuardThresholdPercent is the default threshold
+	// applied when unset, nil, or out of range.
+	DefaultClaudeOAuth5hNewSessionGuardThresholdPercent = 80.0
+)
+
+// IsClaudeOAuth5hNewSessionGuardEnabled 返回 Claude OAuth/SetupToken 账号是否开启
+// 「5h 用量超阈值禁止分配新会话」保护。非 Anthropic OAuth/SetupToken 返回 false；
+// 缺省、nil 或非 bool 值默认返回 true。
+func (a *Account) IsClaudeOAuth5hNewSessionGuardEnabled() bool {
+	if a == nil || !a.IsAnthropicOAuthOrSetupToken() {
+		return false
+	}
+	if a.Extra != nil {
+		if raw, ok := a.Extra[ClaudeOAuth5hNewSessionGuardEnabledKey]; ok && raw != nil {
+			if enabled, ok := raw.(bool); ok {
+				return enabled
+			}
+		}
+	}
+	return true
+}
+
+// GetClaudeOAuth5hNewSessionGuardThresholdPercent 返回 Claude OAuth/SetupToken 账号
+// 5h 新会话准入保护阈值（百分比）。非 Anthropic OAuth/SetupToken 返回 0；
+// 缺省、nil、非法或超出 [1, 100] 返回默认 80。
+func (a *Account) GetClaudeOAuth5hNewSessionGuardThresholdPercent() float64 {
+	if a == nil || !a.IsAnthropicOAuthOrSetupToken() {
+		return 0
+	}
+	if a.Extra != nil {
+		if raw, ok := a.Extra[ClaudeOAuth5hNewSessionGuardThresholdPercentKey]; ok && raw != nil {
+			if v, ok := extraNumber(a.Extra, ClaudeOAuth5hNewSessionGuardThresholdPercentKey); ok &&
+				!math.IsNaN(v) && !math.IsInf(v, 0) && v >= 1 && v <= 100 {
+				return v
+			}
+		}
+	}
+	return DefaultClaudeOAuth5hNewSessionGuardThresholdPercent
+}
+
+// ClaudeOAuth5hNewSessionGuardPolicy 返回该账号生效的 5h 新会话准入保护策略。
+func (a *Account) ClaudeOAuth5hNewSessionGuardPolicy() NewSessionQuotaGuardPolicy {
+	return NewSessionQuotaGuardPolicy{
+		Enabled:          a.IsClaudeOAuth5hNewSessionGuardEnabled(),
+		ThresholdPercent: a.GetClaudeOAuth5hNewSessionGuardThresholdPercent(),
+	}
+}
+
 // GetClaudeOAuthQuotaDisableThresholdPercent 返回旧版 Claude OAuth single_device 自动禁用阈值（百分比）。
 // 该保护已废弃，默认关闭；保留解析函数仅兼容历史 extra 字段。
 func (a *Account) GetClaudeOAuthQuotaDisableThresholdPercent() float64 {

@@ -1345,6 +1345,53 @@
                 0 disables this guard. When Anthropic 5h utilization reaches this percentage, the account is temporarily rate-limited until the upstream 5h reset time.
               </p>
             </div>
+            <div class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <label class="input-label mb-0">{{ t('admin.accounts.quotaControl.fiveHourNewSessionGuard.label') }}</label>
+                  <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t('admin.accounts.quotaControl.fiveHourNewSessionGuard.hint') }}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  data-testid="claude-5h-new-session-guard-toggle"
+                  :aria-checked="claudeOAuthFiveHourNewSessionGuardEnabled ? 'true' : 'false'"
+                  :aria-label="t('admin.accounts.quotaControl.fiveHourNewSessionGuard.label')"
+                  @click="claudeOAuthFiveHourNewSessionGuardEnabled = !claudeOAuthFiveHourNewSessionGuardEnabled"
+                  :class="[
+                    'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+                    claudeOAuthFiveHourNewSessionGuardEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+                  ]"
+                >
+                  <span
+                    :class="[
+                      'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out',
+                      claudeOAuthFiveHourNewSessionGuardEnabled ? 'translate-x-5' : 'translate-x-0'
+                    ]"
+                  />
+                </button>
+              </div>
+              <div class="mt-3">
+                <label class="input-label text-xs">{{ t('admin.accounts.quotaControl.fiveHourNewSessionGuard.thresholdLabel') }}</label>
+                <input
+                  v-model.number="claudeOAuthFiveHourNewSessionGuardThresholdPercent"
+                  data-testid="claude-5h-new-session-guard-threshold"
+                  type="number"
+                  min="1"
+                  max="100"
+                  step="0.1"
+                  :disabled="!claudeOAuthFiveHourNewSessionGuardEnabled"
+                  class="input"
+                  :class="!claudeOAuthFiveHourNewSessionGuardEnabled && 'cursor-not-allowed opacity-50'"
+                  placeholder="80"
+                />
+                <p class="input-hint">
+                  {{ t('admin.accounts.quotaControl.fiveHourNewSessionGuard.thresholdHint') }}
+                </p>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -2304,6 +2351,10 @@ const carpoolNextMaintenanceLabel = computed(() => {
 })
 const claudeOAuthSharedBucketCount = ref<number>(5)
 const claudeOAuthFiveHourRateLimitThresholdPercent = ref<number>(0)
+const claudeOAuthFiveHourNewSessionGuardEnabled = ref(true)
+const claudeOAuthFiveHourNewSessionGuardThresholdPercent = ref<number>(80)
+const isValidFiveHourNewSessionGuardThreshold = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 100
 const claudeOAuthDisableTokenRefresh = ref(true)
 const claudeOAuthTokenDisableBeforeExpiryMinutes = ref<number>(3)
 const claudeOAuthFixedAccountUUID = ref('')
@@ -2905,6 +2956,8 @@ function loadQuotaControlSettings(account: Account) {
   carpoolEvictIdleHours.value = 24
   claudeOAuthSharedBucketCount.value = 5
   claudeOAuthFiveHourRateLimitThresholdPercent.value = 0
+  claudeOAuthFiveHourNewSessionGuardEnabled.value = true
+  claudeOAuthFiveHourNewSessionGuardThresholdPercent.value = 80
   claudeOAuthDisableTokenRefresh.value = true
   claudeOAuthTokenDisableBeforeExpiryMinutes.value = 3
   claudeOAuthFixedAccountUUID.value = ''
@@ -2995,6 +3048,18 @@ function loadQuotaControlSettings(account: Account) {
       : typeof accountExtra.claude_oauth_5h_rate_limit_threshold_percent === 'number'
         ? (accountExtra.claude_oauth_5h_rate_limit_threshold_percent as number)
         : 0
+  claudeOAuthFiveHourNewSessionGuardEnabled.value =
+    typeof account.claude_oauth_5h_new_session_guard_enabled === 'boolean'
+      ? account.claude_oauth_5h_new_session_guard_enabled
+      : typeof accountExtra.claude_oauth_5h_new_session_guard_enabled === 'boolean'
+        ? (accountExtra.claude_oauth_5h_new_session_guard_enabled as boolean)
+        : true
+  claudeOAuthFiveHourNewSessionGuardThresholdPercent.value =
+    isValidFiveHourNewSessionGuardThreshold(account.claude_oauth_5h_new_session_guard_threshold_percent)
+      ? account.claude_oauth_5h_new_session_guard_threshold_percent
+      : isValidFiveHourNewSessionGuardThreshold(accountExtra.claude_oauth_5h_new_session_guard_threshold_percent)
+        ? (accountExtra.claude_oauth_5h_new_session_guard_threshold_percent as number)
+        : 80
   claudeOAuthDisableTokenRefresh.value =
     typeof account.claude_oauth_disable_token_refresh === 'boolean'
       ? account.claude_oauth_disable_token_refresh
@@ -3589,6 +3654,19 @@ const handleSubmit = async () => {
         newExtra.claude_oauth_5h_rate_limit_threshold_percent = Math.min(100, Math.max(0, claudeOAuthFiveHourRateLimitThresholdPercent.value))
       } else {
         delete newExtra.claude_oauth_5h_rate_limit_threshold_percent
+      }
+      if (
+        claudeOAuthFiveHourNewSessionGuardEnabled.value &&
+        !isValidFiveHourNewSessionGuardThreshold(claudeOAuthFiveHourNewSessionGuardThresholdPercent.value)
+      ) {
+        appStore.showError(t('admin.accounts.quotaControl.fiveHourNewSessionGuard.invalidThreshold'))
+        return
+      }
+      newExtra.claude_oauth_5h_new_session_guard_enabled = Boolean(claudeOAuthFiveHourNewSessionGuardEnabled.value)
+      if (isValidFiveHourNewSessionGuardThreshold(claudeOAuthFiveHourNewSessionGuardThresholdPercent.value)) {
+        newExtra.claude_oauth_5h_new_session_guard_threshold_percent = claudeOAuthFiveHourNewSessionGuardThresholdPercent.value
+      } else {
+        delete newExtra.claude_oauth_5h_new_session_guard_threshold_percent
       }
       newExtra.claude_oauth_carpool_users_only = claudeOAuthMode.value === 'carpool' && carpoolUsersOnly.value
       delete newExtra.claude_oauth_carpool_group_device_ids

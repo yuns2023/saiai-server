@@ -108,6 +108,37 @@ func TestApplyUpdateAccountInput_EditorKeepsCurrentRuntimeExtra(t *testing.T) {
 	require.Equal(t, true, current.Extra["codex_cli_only"])
 }
 
+func TestApplyUpdateAccountInput_EditorSavesClaude5hNewSessionGuard(t *testing.T) {
+	current := &Account{
+		ID:       1,
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeOAuth,
+		Status:   StatusActive,
+		Extra: map[string]any{
+			"session_window_utilization":                    0.91,
+			ClaudeOAuth5hNewSessionGuardEnabledKey:          true,
+			ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 80.0,
+		},
+	}
+
+	submitted := map[string]any{
+		"session_window_utilization":                    0.10, // stale runtime snapshot must be ignored
+		ClaudeOAuth5hNewSessionGuardEnabledKey:          false,
+		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 92.5,
+	}
+	require.NoError(t, applyUpdateAccountInput(current, &UpdateAccountInput{Extra: submitted, EditorSave: true}, nil, time.Now()))
+	require.Equal(t, 0.91, current.Extra["session_window_utilization"])
+	require.Equal(t, false, current.Extra[ClaudeOAuth5hNewSessionGuardEnabledKey])
+	require.Equal(t, 92.5, current.Extra[ClaudeOAuth5hNewSessionGuardThresholdPercentKey])
+	require.False(t, current.IsClaudeOAuth5hNewSessionGuardEnabled())
+	require.Equal(t, 92.5, current.GetClaudeOAuth5hNewSessionGuardThresholdPercent())
+
+	require.Error(t, applyUpdateAccountInput(current, &UpdateAccountInput{
+		Extra:      map[string]any{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 0.5},
+		EditorSave: true,
+	}, nil, time.Now()))
+}
+
 func TestApplyUpdateAccountInput_EditorQuotaResetAtPerPart(t *testing.T) {
 	dailyReset := "2030-01-01T00:00:00Z" // stored value a recompute could not produce
 	weeklyReset := "2026-11-16T00:00:00Z"
