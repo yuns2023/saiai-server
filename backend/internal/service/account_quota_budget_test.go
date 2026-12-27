@@ -316,7 +316,7 @@ func TestShouldRejectNewSessionForHighFiveHourUsage_ClaudePerAccountPolicy(t *te
 		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 60.0,
 	}), now))
 	require.False(t, shouldRejectNewSessionForHighFiveHourUsage(makeClaude(AccountTypeOAuth, 0.99, map[string]any{
-		anthropicFiveHourAbsentExtraKey:                true,
+		anthropicFiveHourAbsentExtraKey:                 true,
 		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 50.0,
 	}), now))
 }
