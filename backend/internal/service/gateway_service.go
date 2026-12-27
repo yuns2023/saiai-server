@@ -4836,6 +4836,9 @@ func (s *GatewayService) diagnoseSelectionFailure(
 }
 
 func (s *GatewayService) shouldRejectNewSessionForHighFiveHourUsage(account *Account, now time.Time) bool {
+	if account != nil && account.IsAnthropicOAuthOrSetupToken() {
+		return shouldRejectNewSessionForHighFiveHourUsageWithPolicy(account, now, account.ClaudeOAuth5hNewSessionGuardPolicy())
+	}
 	policy := defaultNewSessionQuotaGuardPolicy()
 	if s != nil && s.cfg != nil &&
 		s.cfg.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent >= 1 &&

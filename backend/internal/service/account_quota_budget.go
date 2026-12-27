@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
 const newSessionFiveHourUtilizationThreshold = 0.80
@@ -31,6 +33,41 @@ func (e *OpenAINewSessionQuotaGuardError) Error() string {
 	return fmt.Sprintf("OpenAI new-session quota guard is active; retry after %s", e.RetryAfter.Round(time.Second))
 }
 
+var (
+	// ErrInvalidClaudeOAuth5hNewSessionGuardEnabled rejects non-bool values for
+	// claude_oauth_5h_new_session_guard_enabled.
+	ErrInvalidClaudeOAuth5hNewSessionGuardEnabled = infraerrors.BadRequest(
+		"INVALID_CLAUDE_OAUTH_5H_NEW_SESSION_GUARD_ENABLED",
+		"claude_oauth_5h_new_session_guard_enabled must be a boolean",
+	)
+	// ErrInvalidClaudeOAuth5hNewSessionGuardThreshold rejects non-finite,
+	// non-numeric, or out-of-range values for claude_oauth_5h_new_session_guard_threshold_percent.
+	ErrInvalidClaudeOAuth5hNewSessionGuardThreshold = infraerrors.BadRequest(
+		"INVALID_CLAUDE_OAUTH_5H_NEW_SESSION_GUARD_THRESHOLD",
+		"claude_oauth_5h_new_session_guard_threshold_percent must be a finite number between 1 and 100",
+	)
+)
+
+// ValidateClaudeOAuth5hNewSessionGuardExtra validates the optional per-account
+// Claude 5h new-session guard fields stored in account.extra.
+func ValidateClaudeOAuth5hNewSessionGuardExtra(extra map[string]any) error {
+	if len(extra) == 0 {
+		return nil
+	}
+	if raw, ok := extra[ClaudeOAuth5hNewSessionGuardEnabledKey]; ok && raw != nil {
+		if _, ok := raw.(bool); !ok {
+			return ErrInvalidClaudeOAuth5hNewSessionGuardEnabled
+		}
+	}
+	if raw, ok := extra[ClaudeOAuth5hNewSessionGuardThresholdPercentKey]; ok && raw != nil {
+		v, ok := extraNumber(extra, ClaudeOAuth5hNewSessionGuardThresholdPercentKey)
+		if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v < 1 || v > 100 {
+			return ErrInvalidClaudeOAuth5hNewSessionGuardThreshold
+		}
+	}
+	return nil
+}
+
 func defaultNewSessionQuotaGuardPolicy() NewSessionQuotaGuardPolicy {
 	return NewSessionQuotaGuardPolicy{Enabled: true, ThresholdPercent: newSessionFiveHourUtilizationThreshold * 100}
 }
@@ -38,9 +75,15 @@ func defaultNewSessionQuotaGuardPolicy() NewSessionQuotaGuardPolicy {
 // shouldRejectNewSessionForHighFiveHourUsage reports whether an OAuth-backed
 // account should be reserved for its existing sessions. The gate deliberately
 // ignores 7d usage and does not rank accounts by remaining quota: it only keeps
-// a new session off an account whose current, unexpired 5h window is over 80%.
-// Missing or malformed usage/reset data fails open.
+// a new session off an account whose current, unexpired 5h window exceeds the
+// effective threshold. Anthropic OAuth/SetupToken accounts use their own
+// per-account policy (default enabled at 80%); OpenAI/other callers fall back
+// to the default 80% policy unless a policy is passed explicitly. Missing or
+// malformed usage/reset data fails open.
 func shouldRejectNewSessionForHighFiveHourUsage(account *Account, now time.Time) bool {
+	if account != nil && account.IsAnthropicOAuthOrSetupToken() {
+		return shouldRejectNewSessionForHighFiveHourUsageWithPolicy(account, now, account.ClaudeOAuth5hNewSessionGuardPolicy())
+	}
 	return shouldRejectNewSessionForHighFiveHourUsageWithPolicy(account, now, defaultNewSessionQuotaGuardPolicy())
 }
 

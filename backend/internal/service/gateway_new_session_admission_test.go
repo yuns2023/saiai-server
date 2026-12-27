@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -178,4 +179,39 @@ func TestSelectRandomAccountWithLoadDoesNotSoftSortByQuotaOrLastUsed(t *testing.
 	}
 	require.True(t, seen[1])
 	require.True(t, seen[2])
+}
+
+func TestGatewayService_ClaudeFiveHourGuardDecoupledFromOpenAIConfig(t *testing.T) {
+	now := time.Now()
+	globalOff := &config.Config{}
+	globalOff.Gateway.Scheduling.OpenAINewSessionQuotaGuardEnabled = false
+	globalOff.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent = 99
+
+	globalStrict := &config.Config{}
+	globalStrict.Gateway.Scheduling.OpenAINewSessionQuotaGuardEnabled = true
+	globalStrict.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent = 10
+
+	defaultAcc := highFiveHourClaudeAccount(8001)
+	defaultAcc.Extra = map[string]any{"session_window_utilization": 0.85}
+
+	disabledAcc := highFiveHourClaudeAccount(8002)
+	disabledAcc.Extra = map[string]any{
+		"session_window_utilization":           0.95,
+		ClaudeOAuth5hNewSessionGuardEnabledKey: false,
+	}
+
+	customAcc := highFiveHourClaudeAccount(8003)
+	customAcc.Extra = map[string]any{
+		"session_window_utilization":                    0.55,
+		ClaudeOAuth5hNewSessionGuardEnabledKey:          true,
+		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 50.0,
+	}
+
+	gwOff := &GatewayService{cfg: globalOff}
+	require.True(t, gwOff.shouldRejectNewSessionForHighFiveHourUsage(defaultAcc, now), "OpenAI global disable must not disable Claude default guard")
+	require.True(t, gwOff.shouldRejectNewSessionForHighFiveHourUsage(customAcc, now), "Claude custom 50% guard must apply regardless of OpenAI global config")
+	require.False(t, gwOff.shouldRejectNewSessionForHighFiveHourUsage(disabledAcc, now), "Claude explicit disable must be honored")
+
+	gwStrict := &GatewayService{cfg: globalStrict}
+	require.False(t, gwStrict.shouldRejectNewSessionForHighFiveHourUsage(disabledAcc, now), "OpenAI global strict threshold must not override Claude explicit disable")
 }

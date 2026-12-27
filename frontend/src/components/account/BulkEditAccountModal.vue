@@ -725,6 +725,83 @@
         </div>
       </div>
 
+      <!-- 5h New-Session Admission Guard (仅全部为 Anthropic OAuth/SetupToken 时显示) -->
+      <div v-if="allAnthropicOAuthOrSetupToken" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="mb-3 flex items-center justify-between">
+          <div>
+            <label
+              id="bulk-edit-5h-new-session-guard-label"
+              class="input-label mb-0"
+              for="bulk-edit-5h-new-session-guard-enabled"
+            >
+              {{ t('admin.accounts.quotaControl.fiveHourNewSessionGuard.label') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.quotaControl.fiveHourNewSessionGuard.bulkHint') }}
+            </p>
+          </div>
+          <input
+            v-model="enableFiveHourNewSessionGuard"
+            id="bulk-edit-5h-new-session-guard-enabled"
+            data-testid="bulk-edit-5h-new-session-guard-checkbox"
+            type="checkbox"
+            aria-controls="bulk-edit-5h-new-session-guard-body"
+            class="rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+
+        <div
+          id="bulk-edit-5h-new-session-guard-body"
+          :class="!enableFiveHourNewSessionGuard && 'pointer-events-none opacity-50'"
+          role="group"
+          aria-labelledby="bulk-edit-5h-new-session-guard-label"
+          class="space-y-3"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-sm text-gray-700 dark:text-gray-300">
+              {{ t('admin.accounts.quotaControl.fiveHourNewSessionGuard.hint') }}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              data-testid="bulk-edit-5h-new-session-guard-toggle"
+              :disabled="!enableFiveHourNewSessionGuard"
+              :aria-checked="bulkFiveHourNewSessionGuardEnabled ? 'true' : 'false'"
+              :aria-label="t('admin.accounts.quotaControl.fiveHourNewSessionGuard.label')"
+              @click="bulkFiveHourNewSessionGuardEnabled = !bulkFiveHourNewSessionGuardEnabled"
+              :class="[
+                'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+                bulkFiveHourNewSessionGuardEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+              ]"
+            >
+              <span
+                :class="[
+                  'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out',
+                  bulkFiveHourNewSessionGuardEnabled ? 'translate-x-5' : 'translate-x-0'
+                ]"
+              />
+            </button>
+          </div>
+
+          <div>
+            <label class="input-label text-xs">{{ t('admin.accounts.quotaControl.fiveHourNewSessionGuard.thresholdLabel') }}</label>
+            <input
+              v-model.number="bulkFiveHourNewSessionGuardThresholdPercent"
+              data-testid="bulk-edit-5h-new-session-guard-threshold"
+              type="number"
+              min="1"
+              max="100"
+              step="0.1"
+              :disabled="!enableFiveHourNewSessionGuard || !bulkFiveHourNewSessionGuardEnabled"
+              class="input"
+              :class="(!enableFiveHourNewSessionGuard || !bulkFiveHourNewSessionGuardEnabled) && 'cursor-not-allowed opacity-50'"
+              placeholder="80"
+            />
+            <p class="input-hint">{{ t('admin.accounts.quotaControl.fiveHourNewSessionGuard.thresholdHint') }}</p>
+          </div>
+        </div>
+      </div>
+
       <!-- Account-level model denylist -->
       <div
         v-if="supportsAccountBlockedModels"
@@ -976,6 +1053,7 @@ const enableRateMultiplier = ref(false)
 const enableStatus = ref(false)
 const enableGroups = ref(false)
 const enableRpmLimit = ref(false)
+const enableFiveHourNewSessionGuard = ref(false)
 const enableBlockedModels = ref(false)
 
 // State - field values
@@ -998,6 +1076,10 @@ const rpmLimitEnabled = ref(false)
 const bulkBaseRpm = ref<number | null>(null)
 const bulkRpmStrategy = ref<'tiered' | 'sticky_exempt'>('tiered')
 const bulkRpmStickyBuffer = ref<number | null>(null)
+const bulkFiveHourNewSessionGuardEnabled = ref(true)
+const bulkFiveHourNewSessionGuardThresholdPercent = ref<number>(80)
+const isValidFiveHourNewSessionGuardThreshold = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 100
 const userMsgQueueMode = ref<string | null>(null)
 const blockedModelPatternsText = ref('')
 const confirmReplaceUnavailableGroups = ref(false)
@@ -1010,6 +1092,7 @@ watch(hasAntigravity, (present) => {
     enableInterceptWarmup.value = false
     enableBlockedModels.value = false
     enableRpmLimit.value = false
+    enableFiveHourNewSessionGuard.value = false
     userMsgQueueMode.value = null
   }
 })
@@ -1220,6 +1303,15 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     updates.extra = extra
   }
 
+  if (allAnthropicOAuthOrSetupToken.value && enableFiveHourNewSessionGuard.value) {
+    if (!updates.extra) updates.extra = {}
+    const guardExtra = updates.extra as Record<string, unknown>
+    guardExtra.claude_oauth_5h_new_session_guard_enabled = Boolean(bulkFiveHourNewSessionGuardEnabled.value)
+    if (isValidFiveHourNewSessionGuardThreshold(bulkFiveHourNewSessionGuardThresholdPercent.value)) {
+      guardExtra.claude_oauth_5h_new_session_guard_threshold_percent = bulkFiveHourNewSessionGuardThresholdPercent.value
+    }
+  }
+
   // UMQ mode（独立于 RPM 保存）
   if (!hasAntigravity.value && userMsgQueueMode.value !== null) {
     if (!updates.extra) updates.extra = {}
@@ -1276,11 +1368,22 @@ const handleSubmit = async () => {
     enableStatus.value ||
     (enableGroups.value && !bulkGroupsDisabled.value) ||
     (!hasAntigravity.value && enableRpmLimit.value) ||
+    (allAnthropicOAuthOrSetupToken.value && enableFiveHourNewSessionGuard.value) ||
     (supportsAccountBlockedModels.value && enableBlockedModels.value) ||
     (!hasAntigravity.value && userMsgQueueMode.value !== null)
 
   if (!hasAnyFieldEnabled) {
     appStore.showError(t('admin.accounts.bulkEdit.noFieldsSelected'))
+    return
+  }
+
+  if (
+    allAnthropicOAuthOrSetupToken.value &&
+    enableFiveHourNewSessionGuard.value &&
+    bulkFiveHourNewSessionGuardEnabled.value &&
+    !isValidFiveHourNewSessionGuardThreshold(bulkFiveHourNewSessionGuardThresholdPercent.value)
+  ) {
+    appStore.showError(t('admin.accounts.quotaControl.fiveHourNewSessionGuard.invalidThreshold'))
     return
   }
 
@@ -1351,6 +1454,7 @@ watch(
       enableStatus.value = false
       enableGroups.value = false
       enableRpmLimit.value = false
+      enableFiveHourNewSessionGuard.value = false
       enableBlockedModels.value = false
 
       // Reset all values
@@ -1372,6 +1476,8 @@ watch(
       bulkBaseRpm.value = null
       bulkRpmStrategy.value = 'tiered'
       bulkRpmStickyBuffer.value = null
+      bulkFiveHourNewSessionGuardEnabled.value = true
+      bulkFiveHourNewSessionGuardThresholdPercent.value = 80
       userMsgQueueMode.value = null
       blockedModelPatternsText.value = ''
       confirmReplaceUnavailableGroups.value = false

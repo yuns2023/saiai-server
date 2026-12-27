@@ -338,6 +338,11 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		if threshold := a.GetClaudeOAuth5hRateLimitThresholdPercent(); threshold > 0 {
 			out.ClaudeOAuth5hRateLimitPercent = &threshold
 		}
+		newSessionGuardPolicy := a.ClaudeOAuth5hNewSessionGuardPolicy()
+		newSessionGuardEnabled := newSessionGuardPolicy.Enabled
+		out.ClaudeOAuth5hNewSessionGuardEnabled = &newSessionGuardEnabled
+		newSessionGuardThreshold := newSessionGuardPolicy.ThresholdPercent
+		out.ClaudeOAuth5hNewSessionGuardThresholdPercent = &newSessionGuardThreshold
 		if mode == service.ClaudeOAuthModeCarpool {
 			carpoolLimit := a.GetClaudeOAuthCarpoolDeviceLimit()
 			out.ClaudeOAuthCarpoolDeviceLimit = &carpoolLimit

@@ -978,6 +978,8 @@ export interface Account {
   claude_oauth_carpool_group_device_ids?: boolean | null
   claude_oauth_shared_bucket_count?: number | null
   claude_oauth_5h_rate_limit_threshold_percent?: number | null
+  claude_oauth_5h_new_session_guard_enabled?: boolean | null
+  claude_oauth_5h_new_session_guard_threshold_percent?: number | null
   claude_oauth_quota_disable_threshold_percent?: number | null
   claude_oauth_disable_token_refresh?: boolean | null
   claude_oauth_token_disable_before_expiry_minutes?: number | null

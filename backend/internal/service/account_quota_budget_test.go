@@ -229,3 +229,129 @@ func TestShouldRejectNewSessionForHighFiveHourUsageWithPolicy(t *testing.T) {
 	require.False(t, shouldRejectNewSessionForHighFiveHourUsageWithPolicy(account, now, NewSessionQuotaGuardPolicy{Enabled: true, ThresholdPercent: 95}))
 	require.Equal(t, time.Hour, openAINewSessionQuotaGuardRetryAfter(account, now, NewSessionQuotaGuardPolicy{Enabled: true, ThresholdPercent: 80}))
 }
+
+func TestAccount_ClaudeOAuth5hNewSessionGuardPolicyDefaultsAndOverrides(t *testing.T) {
+	var nilAcc *Account
+	require.False(t, nilAcc.IsClaudeOAuth5hNewSessionGuardEnabled())
+	require.Equal(t, 0.0, nilAcc.GetClaudeOAuth5hNewSessionGuardThresholdPercent())
+
+	openAI := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	require.False(t, openAI.IsClaudeOAuth5hNewSessionGuardEnabled())
+	require.Equal(t, 0.0, openAI.GetClaudeOAuth5hNewSessionGuardThresholdPercent())
+
+	apiKey := &Account{Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+	require.False(t, apiKey.IsClaudeOAuth5hNewSessionGuardEnabled())
+	require.Equal(t, 0.0, apiKey.GetClaudeOAuth5hNewSessionGuardThresholdPercent())
+
+	defaultClaude := &Account{Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+	require.Equal(t, NewSessionQuotaGuardPolicy{Enabled: true, ThresholdPercent: 80}, defaultClaude.ClaudeOAuth5hNewSessionGuardPolicy())
+
+	nilValues := &Account{
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeSetupToken,
+		Extra: map[string]any{
+			ClaudeOAuth5hNewSessionGuardEnabledKey:          nil,
+			ClaudeOAuth5hNewSessionGuardThresholdPercentKey: nil,
+		},
+	}
+	require.Equal(t, NewSessionQuotaGuardPolicy{Enabled: true, ThresholdPercent: 80}, nilValues.ClaudeOAuth5hNewSessionGuardPolicy())
+
+	disabledCustom := &Account{
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeOAuth,
+		Extra: map[string]any{
+			ClaudeOAuth5hNewSessionGuardEnabledKey:          false,
+			ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 65.5,
+		},
+	}
+	require.Equal(t, NewSessionQuotaGuardPolicy{Enabled: false, ThresholdPercent: 65.5}, disabledCustom.ClaudeOAuth5hNewSessionGuardPolicy())
+
+	outOfRange := &Account{
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeOAuth,
+		Extra: map[string]any{
+			ClaudeOAuth5hNewSessionGuardEnabledKey:          "false",
+			ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 120.0,
+		},
+	}
+	require.Equal(t, NewSessionQuotaGuardPolicy{Enabled: true, ThresholdPercent: 80}, outOfRange.ClaudeOAuth5hNewSessionGuardPolicy())
+
+	for _, boundary := range []float64{1, 100} {
+		acc := &Account{
+			Platform: PlatformAnthropic,
+			Type:     AccountTypeOAuth,
+			Extra:    map[string]any{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: boundary},
+		}
+		require.Equal(t, boundary, acc.GetClaudeOAuth5hNewSessionGuardThresholdPercent())
+	}
+}
+
+func TestShouldRejectNewSessionForHighFiveHourUsage_ClaudePerAccountPolicy(t *testing.T) {
+	now := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
+	future := now.Add(time.Hour)
+	makeClaude := func(accountType string, util float64, extra map[string]any) *Account {
+		m := map[string]any{"session_window_utilization": util}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return &Account{
+			Platform:         PlatformAnthropic,
+			Type:             accountType,
+			SessionWindowEnd: &future,
+			Extra:            m,
+		}
+	}
+
+	require.False(t, shouldRejectNewSessionForHighFiveHourUsage(makeClaude(AccountTypeOAuth, 0.80, nil), now))
+	require.True(t, shouldRejectNewSessionForHighFiveHourUsage(makeClaude(AccountTypeOAuth, 0.801, nil), now))
+	require.False(t, shouldRejectNewSessionForHighFiveHourUsage(makeClaude(AccountTypeOAuth, 0.95, map[string]any{
+		ClaudeOAuth5hNewSessionGuardEnabledKey: false,
+	}), now))
+	require.True(t, shouldRejectNewSessionForHighFiveHourUsage(makeClaude(AccountTypeSetupToken, 0.61, map[string]any{
+		ClaudeOAuth5hNewSessionGuardEnabledKey:          true,
+		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 60.0,
+	}), now))
+	require.False(t, shouldRejectNewSessionForHighFiveHourUsage(makeClaude(AccountTypeSetupToken, 0.60, map[string]any{
+		ClaudeOAuth5hNewSessionGuardEnabledKey:          true,
+		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 60.0,
+	}), now))
+	require.False(t, shouldRejectNewSessionForHighFiveHourUsage(makeClaude(AccountTypeOAuth, 0.99, map[string]any{
+		anthropicFiveHourAbsentExtraKey:                 true,
+		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 50.0,
+	}), now))
+}
+
+func TestValidateClaudeOAuth5hNewSessionGuardExtra(t *testing.T) {
+	require.NoError(t, ValidateClaudeOAuth5hNewSessionGuardExtra(nil))
+	require.NoError(t, ValidateClaudeOAuth5hNewSessionGuardExtra(map[string]any{}))
+	require.NoError(t, ValidateClaudeOAuth5hNewSessionGuardExtra(map[string]any{
+		ClaudeOAuth5hNewSessionGuardEnabledKey:          nil,
+		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: nil,
+	}))
+	require.NoError(t, ValidateClaudeOAuth5hNewSessionGuardExtra(map[string]any{
+		ClaudeOAuth5hNewSessionGuardEnabledKey:          false,
+		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 1,
+	}))
+	require.NoError(t, ValidateClaudeOAuth5hNewSessionGuardExtra(map[string]any{
+		ClaudeOAuth5hNewSessionGuardEnabledKey:          true,
+		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 100.0,
+	}))
+	require.NoError(t, ValidateClaudeOAuth5hNewSessionGuardExtra(map[string]any{
+		ClaudeOAuth5hNewSessionGuardThresholdPercentKey: json.Number("82.5"),
+	}))
+
+	for _, bad := range []map[string]any{
+		{ClaudeOAuth5hNewSessionGuardEnabledKey: "false"},
+		{ClaudeOAuth5hNewSessionGuardEnabledKey: 0},
+		{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 0},
+		{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: -10},
+		{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: 100.01},
+		{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: math.NaN()},
+		{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: math.Inf(1)},
+		{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: "not-a-number"},
+		{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: ""},
+		{ClaudeOAuth5hNewSessionGuardThresholdPercentKey: true},
+	} {
+		require.Error(t, ValidateClaudeOAuth5hNewSessionGuardExtra(bad))
+	}
+}
