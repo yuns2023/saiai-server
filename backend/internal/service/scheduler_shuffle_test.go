@@ -10,13 +10,13 @@ import (
 )
 
 func TestShuffleWithinPriorityAndLoadGroups_EmptyOrSingle(t *testing.T) {
-	shuffleWithinPriorityAndLoadGroups(nil)
-	shuffleWithinPriorityAndLoadGroups([]accountWithLoad{})
+	sortAndShuffleAccountsWithLoadByClientOS(nil, "")
+	sortAndShuffleAccountsWithLoadByClientOS([]accountWithLoad{}, "")
 
 	accounts := []accountWithLoad{
 		{account: &Account{ID: 1, Priority: 1}, loadInfo: &AccountLoadInfo{LoadRate: 10}},
 	}
-	shuffleWithinPriorityAndLoadGroups(accounts)
+	sortAndShuffleAccountsWithLoadByClientOS(accounts, "")
 	require.Equal(t, int64(1), accounts[0].account.ID)
 }
 
@@ -29,7 +29,7 @@ func TestShuffleWithinPriorityAndLoadGroups_PreservesLayerOrder(t *testing.T) {
 
 	for range 20 {
 		cpy := append([]accountWithLoad(nil), accounts...)
-		shuffleWithinPriorityAndLoadGroups(cpy)
+		sortAndShuffleAccountsWithLoadByClientOS(cpy, "")
 		require.Equal(t, int64(1), cpy[0].account.ID)
 		require.Equal(t, int64(2), cpy[1].account.ID)
 		require.Equal(t, int64(3), cpy[2].account.ID)
@@ -48,7 +48,7 @@ func TestShuffleWithinPriorityAndLoadGroups_IgnoresLastUsedAndAccountType(t *tes
 	seenFirst := map[int64]bool{}
 	for range 100 {
 		cpy := append([]accountWithLoad(nil), accounts...)
-		shuffleWithinPriorityAndLoadGroups(cpy)
+		sortAndShuffleAccountsWithLoadByClientOS(cpy, "")
 		seenFirst[cpy[0].account.ID] = true
 		ids := map[int64]bool{}
 		for _, item := range cpy {

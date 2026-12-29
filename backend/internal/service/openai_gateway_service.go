@@ -1652,10 +1652,6 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, accounts [
 	return bestPriorityCandidates[rand.Intn(len(bestPriorityCandidates))]
 }
 
-func shuffleOpenAIAccountsWithinPriority(accounts []*Account) {
-	shuffleOpenAIAccountsWithinAffinityAndPriority(accounts, "")
-}
-
 func shuffleOpenAIAccountsWithinAffinityAndPriority(accounts []*Account, clientOS string) {
 	sortAccountsByClientOSAffinityAndPriority(accounts, clientOS, false)
 	shuffleWithinClientOSAffinityAndPriority(accounts, clientOS)

@@ -11,14 +11,14 @@ import (
 
 func TestFilterByMinPriority(t *testing.T) {
 	t.Run("empty slice", func(t *testing.T) {
-		require.Empty(t, filterByMinPriority(nil))
+		require.Empty(t, filterByMinClientOSAffinityAndPriority(nil, ""))
 	})
 
 	t.Run("single account", func(t *testing.T) {
 		accounts := []accountWithLoad{
 			{account: &Account{ID: 1, Priority: 5}, loadInfo: &AccountLoadInfo{}},
 		}
-		result := filterByMinPriority(accounts)
+		result := filterByMinClientOSAffinityAndPriority(accounts, "")
 		require.Len(t, result, 1)
 		require.Equal(t, int64(1), result[0].account.ID)
 	})
@@ -30,7 +30,7 @@ func TestFilterByMinPriority(t *testing.T) {
 			{account: &Account{ID: 3, Priority: 3}, loadInfo: &AccountLoadInfo{}},
 			{account: &Account{ID: 4, Priority: 1}, loadInfo: &AccountLoadInfo{}},
 		}
-		result := filterByMinPriority(accounts)
+		result := filterByMinClientOSAffinityAndPriority(accounts, "")
 		require.Len(t, result, 2)
 		require.Equal(t, int64(2), result[0].account.ID)
 		require.Equal(t, int64(4), result[1].account.ID)
@@ -76,7 +76,7 @@ func TestLayeredSelection_RandomPeersIgnoreLastUsedAndAccountType(t *testing.T) 
 		{account: &Account{ID: 4, Priority: 2, LastUsedAt: nil, Type: AccountTypeOAuth}, loadInfo: &AccountLoadInfo{LoadRate: 0}},
 	}
 
-	priorityLayer := filterByMinPriority(accounts)
+	priorityLayer := filterByMinClientOSAffinityAndPriority(accounts, "")
 	require.Len(t, priorityLayer, 3)
 	loadLayer := filterByMinLoadRate(priorityLayer)
 	require.Len(t, loadLayer, 2)
