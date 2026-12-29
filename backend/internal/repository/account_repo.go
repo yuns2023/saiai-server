@@ -2073,7 +2073,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		args = append(args, payload)
 		idx++
 	}
-	if len(updates.Extra) > 0 || len(updates.ExtraDefaults) > 0 {
+	if len(updates.Extra) > 0 || len(updates.ExtraDefaults) > 0 || len(updates.ExtraDeleteKeys) > 0 {
 		patch := updates.Extra
 		if patch == nil {
 			patch = map[string]any{}
@@ -2094,6 +2094,11 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			// row's merged extra, evaluated per row inside this statement.
 			merged = merged + " || ($" + itoa(idx) + "::jsonb - ARRAY(SELECT e.key FROM jsonb_each(" + merged + ") AS e WHERE e.value <> 'null'::jsonb))"
 			args = append(args, defaults)
+			idx++
+		}
+		if len(updates.ExtraDeleteKeys) > 0 {
+			merged = "(" + merged + " - $" + itoa(idx) + "::text[])"
+			args = append(args, pq.Array(updates.ExtraDeleteKeys))
 			idx++
 		}
 		setClauses = append(setClauses, "extra = "+merged)

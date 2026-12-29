@@ -116,6 +116,8 @@ type AccountBulkUpdate struct {
 	// ExtraDefaults are set per row, in the same statement, for keys that are
 	// missing or JSON null after Extra is merged; existing values are kept.
 	ExtraDefaults map[string]any
+	// ExtraDeleteKeys removes listed top-level keys from extra after Extra is merged.
+	ExtraDeleteKeys []string
 }
 
 // CreateAccountRequest 创建账号请求

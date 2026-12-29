@@ -386,6 +386,11 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		enabled := true
 		out.EnableTLSFingerprint = &enabled
 	}
+	if a.IsOpenAIOAuth() && !a.IsOpenAICodexNativeRelay() {
+		if mode := a.GetOpenAICodexInstallationIDMode(); mode != service.OpenAICodexInstallationIDModePassthrough {
+			out.OpenAICodexInstallationIDMode = mode
+		}
+	}
 
 	// 提取账号配额限制（apikey / bedrock 类型有效）
 	if a.IsAPIKeyOrBedrock() {

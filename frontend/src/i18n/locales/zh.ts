@@ -3640,6 +3640,17 @@ export default {
         codexTLSFingerprintDesc:
           '仅对 OpenAI OAuth 生效，默认关闭。开启后 Codex 模型（HTTP/WebSocket）与控制面请求使用已验证的 codex-cli 0.163.0 Linux 原生 TLS 握手（同时受全局 TLS 指纹开关控制）。',
         codexCLIOnlyDesc: '仅对 OpenAI OAuth 生效。开启后仅允许 Codex 官方客户端家族访问；关闭后完全绕过并保持原逻辑。',
+        codexInstallationIDMode: 'Codex 安装 ID 改写策略',
+        codexInstallationIDModeDesc:
+          '仅对 OpenAI OAuth 生效（非中继账号），默认透传。不会修改 usage_logs.device_hash 的原始设备观测记录。',
+        codexInstallationIDModePassthrough: '透传（默认）',
+        codexInstallationIDModePassthroughHint: '原样透传客户端上报的 x-codex-installation-id，零行为变更。',
+        codexInstallationIDModePlatform: '按账号 + 平台分组（推荐）',
+        codexInstallationIDModePlatformHint:
+          '同一账号内按 OS/发行版/架构合并为少量固定 UUID，不同账号完全隔离；解析不出系统时自动按设备隔离。',
+        codexInstallationIDModeDevice: '仅按账号隔离设备',
+        codexInstallationIDModeDeviceHint:
+          '同一台设备在不同账号上映射为不同 UUID，防跨号关联，不合并单号内设备数。',
       },
       anthropic: {
         apiKeyPassthrough: '自动透传（仅替换认证）',

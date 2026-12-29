@@ -242,6 +242,15 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifest(ctx context.Context, acc
 	if preserveHeaders {
 		copyOpenAINativeRequestHeaders(headers, incomingHeaders, false)
 	}
+	if !nativeRelay && account.IsOpenAIOAuth() && incomingHeaders != nil {
+		targetInstallationID, err := s.prepareOpenAICodexInstallationIDHeadersOnly(account, incomingHeaders)
+		if err != nil {
+			return nil, err
+		}
+		if targetInstallationID != "" {
+			rewriteOpenAICodexInstallationIDHeaders(headers, targetInstallationID)
+		}
+	}
 	if nativeRelay {
 		if accountID := strings.TrimSpace(incomingHeaders.Get("chatgpt-account-id")); accountID != "" {
 			headers.Set("chatgpt-account-id", accountID)

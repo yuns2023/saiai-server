@@ -802,6 +802,45 @@
         </div>
       </div>
 
+      <!-- Codex installation-id rewrite mode (仅全部为 OpenAI OAuth 时显示) -->
+      <div v-if="allOpenAIOAuth" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="mb-3 flex items-center justify-between">
+          <div>
+            <label
+              id="bulk-edit-codex-installation-id-label"
+              class="input-label mb-0"
+              for="bulk-edit-codex-installation-id-enabled"
+            >
+              {{ t('admin.accounts.openai.codexInstallationIDMode') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.codexInstallationIDModeDesc') }}
+            </p>
+          </div>
+          <input
+            id="bulk-edit-codex-installation-id-enabled"
+            v-model="enableCodexInstallationIDMode"
+            data-testid="bulk-edit-codex-installation-id-checkbox"
+            type="checkbox"
+            aria-controls="bulk-edit-codex-installation-id-select"
+            class="rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <select
+          id="bulk-edit-codex-installation-id-select"
+          v-model="bulkCodexInstallationIDMode"
+          data-testid="bulk-edit-codex-installation-id-select"
+          :disabled="!enableCodexInstallationIDMode"
+          class="input"
+          :class="!enableCodexInstallationIDMode && 'cursor-not-allowed opacity-50'"
+          aria-labelledby="bulk-edit-codex-installation-id-label"
+        >
+          <option value="passthrough">{{ t('admin.accounts.openai.codexInstallationIDModePassthrough') }}</option>
+          <option value="platform">{{ t('admin.accounts.openai.codexInstallationIDModePlatform') }}</option>
+          <option value="device">{{ t('admin.accounts.openai.codexInstallationIDModeDevice') }}</option>
+        </select>
+      </div>
+
       <!-- Account-level model denylist -->
       <div
         v-if="supportsAccountBlockedModels"
@@ -1018,6 +1057,15 @@ const allAnthropicOAuthOrSetupToken = computed(() => {
   )
 })
 
+const allOpenAIOAuth = computed(() => {
+  return (
+    props.selectedPlatforms.length === 1 &&
+    props.selectedPlatforms[0] === 'openai' &&
+    props.selectedTypes.length > 0 &&
+    props.selectedTypes.every(t => t === 'oauth')
+  )
+})
+
 const filteredPresets = computed(() => {
   if (props.selectedPlatforms.length === 0) return []
 
@@ -1054,6 +1102,7 @@ const enableStatus = ref(false)
 const enableGroups = ref(false)
 const enableRpmLimit = ref(false)
 const enableFiveHourNewSessionGuard = ref(false)
+const enableCodexInstallationIDMode = ref(false)
 const enableBlockedModels = ref(false)
 
 // State - field values
@@ -1078,6 +1127,7 @@ const bulkRpmStrategy = ref<'tiered' | 'sticky_exempt'>('tiered')
 const bulkRpmStickyBuffer = ref<number | null>(null)
 const bulkFiveHourNewSessionGuardEnabled = ref(true)
 const bulkFiveHourNewSessionGuardThresholdPercent = ref<number>(80)
+const bulkCodexInstallationIDMode = ref<'passthrough' | 'platform' | 'device'>('passthrough')
 const isValidFiveHourNewSessionGuardThreshold = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 100
 const userMsgQueueMode = ref<string | null>(null)
@@ -1093,6 +1143,7 @@ watch(hasAntigravity, (present) => {
     enableBlockedModels.value = false
     enableRpmLimit.value = false
     enableFiveHourNewSessionGuard.value = false
+    enableCodexInstallationIDMode.value = false
     userMsgQueueMode.value = null
   }
 })
@@ -1320,6 +1371,13 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     umqExtra.user_msg_queue_enabled = false  // 清理旧字段（JSONB merge）
   }
 
+  if (allOpenAIOAuth.value && enableCodexInstallationIDMode.value) {
+    if (!updates.extra) updates.extra = {}
+    const codexExtra = updates.extra as Record<string, unknown>
+    // 始终发送所选值（含 passthrough），由后端在批量更新时清理 extra 键
+    codexExtra.openai_codex_installation_id_mode = bulkCodexInstallationIDMode.value
+  }
+
   if (supportsAccountBlockedModels.value && enableBlockedModels.value) {
     if (!updates.extra) updates.extra = {}
     const blockedModelsExtra = updates.extra as Record<string, unknown>
@@ -1369,6 +1427,7 @@ const handleSubmit = async () => {
     (enableGroups.value && !bulkGroupsDisabled.value) ||
     (!hasAntigravity.value && enableRpmLimit.value) ||
     (allAnthropicOAuthOrSetupToken.value && enableFiveHourNewSessionGuard.value) ||
+    (allOpenAIOAuth.value && enableCodexInstallationIDMode.value) ||
     (supportsAccountBlockedModels.value && enableBlockedModels.value) ||
     (!hasAntigravity.value && userMsgQueueMode.value !== null)
 
@@ -1455,6 +1514,7 @@ watch(
       enableGroups.value = false
       enableRpmLimit.value = false
       enableFiveHourNewSessionGuard.value = false
+      enableCodexInstallationIDMode.value = false
       enableBlockedModels.value = false
 
       // Reset all values
@@ -1478,6 +1538,7 @@ watch(
       bulkRpmStickyBuffer.value = null
       bulkFiveHourNewSessionGuardEnabled.value = true
       bulkFiveHourNewSessionGuardThresholdPercent.value = 80
+      bulkCodexInstallationIDMode.value = 'passthrough'
       userMsgQueueMode.value = null
       blockedModelPatternsText.value = ''
       confirmReplaceUnavailableGroups.value = false

@@ -875,6 +875,23 @@ func (a *Account) IsOpenAICodexNativeRelay() bool {
 	return a.GetOpenAIUpstreamProtocol() == OpenAIUpstreamProtocolCodexNativeRelayV1
 }
 
+// GetOpenAICodexInstallationIDMode returns the configured installation-id rewrite
+// mode for non-relay OpenAI OAuth accounts; all other accounts return passthrough.
+func (a *Account) GetOpenAICodexInstallationIDMode() string {
+	if a == nil || !a.IsOpenAIOAuth() || a.IsOpenAICodexNativeRelay() || a.Extra == nil {
+		return OpenAICodexInstallationIDModePassthrough
+	}
+	raw, _ := a.Extra[OpenAICodexInstallationIDModeKey].(string)
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case OpenAICodexInstallationIDModePlatform:
+		return OpenAICodexInstallationIDModePlatform
+	case OpenAICodexInstallationIDModeDevice:
+		return OpenAICodexInstallationIDModeDevice
+	default:
+		return OpenAICodexInstallationIDModePassthrough
+	}
+}
+
 // IsOpenAICodexNativeImageCapable reports whether the account can serve the
 // native Codex image endpoints: directly (OAuth) or through a native relay.
 func (a *Account) IsOpenAICodexNativeImageCapable() bool {

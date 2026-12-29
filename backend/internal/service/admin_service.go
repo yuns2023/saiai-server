@@ -2068,6 +2068,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := ValidateSessionLimitExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := NormalizeOpenAICodexInstallationIDExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	if err := ValidateMarketPlatformRelayExtra(input.Platform, input.Type, input.Extra); err != nil {
 		return nil, err
 	}
@@ -2117,6 +2120,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		return nil, err
 	}
 	if err := validateClaudeOAuthCarpoolGroupDeviceIDs(account); err != nil {
+		return nil, err
+	}
+	if err := validateOpenAICodexInstallationIDForAccount(account); err != nil {
 		return nil, err
 	}
 	// 预计算固定时间重置的下次重置时间
@@ -2201,6 +2207,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		return nil, err
 	}
 	if err := ValidateSessionLimitExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	if err := validatePaygDiscountMultiplier(input.PaygDiscountMultiplier); err != nil {
@@ -2426,6 +2435,9 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 		if err := ValidateSessionLimitExtra(input.Extra); err != nil {
 			return err
 		}
+		if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
+			return err
+		}
 		var extra map[string]any
 		if input.EditorSave {
 			// Runtime keys (usage samples, quota counters, rate limits, ...)
@@ -2514,6 +2526,12 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 	if err := validateClaudeOAuthCarpoolGroupDeviceIDs(account); err != nil {
 		return err
 	}
+	if err := validateOpenAICodexInstallationIDForAccount(account); err != nil {
+		return err
+	}
+	if err := NormalizeOpenAICodexInstallationIDExtra(account.Extra); err != nil {
+		return err
+	}
 
 	// The platform relay mark, judged on the row as it will be stored (a
 	// type change or an extra edit can both invalidate it).
@@ -2550,6 +2568,10 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if err := ValidateSessionLimitExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	clearOpenAICodexInstallationIDMode := isClearOpenAICodexInstallationIDModePatch(input.Extra)
 	accountsForPinnedDefaults, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 	if err != nil {
 		return nil, err
@@ -2572,6 +2594,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	}
 	// Checked before any write: a mixed batch changes nothing.
 	if input.Extra != nil {
+		_, hasCodexInstallationIDKey := input.Extra[OpenAICodexInstallationIDModeKey]
 		for _, account := range accountsForPinnedDefaults {
 			if account == nil {
 				continue
@@ -2579,6 +2602,11 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			target := &Account{Platform: account.Platform, Type: account.Type, Extra: mergedExtraMap(account.Extra, input.Extra)}
 			if err := validateClaudeOAuthCarpoolGroupDeviceIDs(target); err != nil {
 				return nil, err
+			}
+			if hasCodexInstallationIDKey {
+				if err := validateOpenAICodexInstallationIDForAccount(target); err != nil {
+					return nil, err
+				}
 			}
 			if err := ValidateMarketPlatformRelayExtra(target.Platform, target.Type, target.Extra); err != nil {
 				return nil, err
@@ -2669,10 +2697,24 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if hasAntigravity && bulkExtra != nil {
 		bulkExtra = stripAntigravityOAuthOwnedExtra(bulkExtra)
 	}
+	var extraDeleteKeys []string
+	if clearOpenAICodexInstallationIDMode {
+		bulkExtra = maps.Clone(bulkExtra)
+		delete(bulkExtra, OpenAICodexInstallationIDModeKey)
+		extraDeleteKeys = append(extraDeleteKeys, OpenAICodexInstallationIDModeKey)
+	} else if bulkExtra != nil {
+		if _, ok := bulkExtra[OpenAICodexInstallationIDModeKey]; ok {
+			bulkExtra = maps.Clone(bulkExtra)
+			if err := NormalizeOpenAICodexInstallationIDExtra(bulkExtra); err != nil {
+				return nil, err
+			}
+		}
+	}
 	repoUpdates := AccountBulkUpdate{
-		Credentials:   input.Credentials,
-		Extra:         bulkExtra,
-		ExtraDefaults: singleDeviceDefaults,
+		Credentials:     input.Credentials,
+		Extra:           bulkExtra,
+		ExtraDefaults:   singleDeviceDefaults,
+		ExtraDeleteKeys: extraDeleteKeys,
 	}
 	if input.Name != "" {
 		repoUpdates.Name = &input.Name

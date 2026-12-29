@@ -251,6 +251,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	)
 
 	var headers http.Header
+	var installationIDRewriter *openAICodexInstallationIDWSRewriter
 	if account.IsOpenAICodexNativeRelay() {
 		headers = s.buildOpenAINativeRelayWSHeaders(c, token)
 	} else {
@@ -269,6 +270,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 		}
 		headers, _ = s.buildOpenAIWSHeaders(c, account, token, wsDecision, isCodexCLI, "", "", "")
+		var fallbackHeaders http.Header
+		if c != nil && c.Request != nil {
+			fallbackHeaders = c.Request.Header
+		}
+		var rwErr error
+		installationIDRewriter, rwErr = s.newOpenAICodexInstallationIDWSRewriter(account, headers, fallbackHeaders, firstClientMessage)
+		if rwErr != nil {
+			return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, rwErr.Error(), rwErr)
+		}
+		installationIDRewriter.rewriteHandshakeHeaders(headers)
 	}
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -372,10 +383,22 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			// (including an early-429 replay, which becomes the next attempt's
 			// first frame) and every later frame.
 			TransformClientFrame: func(turn int, _ coderws.MessageType, payload []byte) ([]byte, error) {
-				if hooks == nil || hooks.TransformUpstreamPayload == nil {
-					return payload, nil
+				out := payload
+				if hooks != nil && hooks.TransformUpstreamPayload != nil {
+					transformed, err := hooks.TransformUpstreamPayload(turn, out)
+					if err != nil {
+						return nil, err
+					}
+					out = transformed
 				}
-				return hooks.TransformUpstreamPayload(turn, payload)
+				rewritten, changed, rwErr := installationIDRewriter.rewriteFrame(out)
+				if rwErr != nil {
+					return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, rwErr.Error(), rwErr)
+				}
+				if changed {
+					out = rewritten
+				}
+				return out, nil
 			},
 			FilterUpstreamFrame: func(frame openaiwsv2.RelayUpstreamFrame) bool {
 				return !hideOpenAICodexQuota(account) || !isOpenAICodexQuotaEvent(frame.Payload)
