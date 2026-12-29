@@ -50,6 +50,9 @@ func (s *OpenAIGatewayService) SelectAccountForNativeCodexRequest(
 	if err != nil || account == nil || !account.IsOpenAIOAuth() || !account.IsSchedulable() || shouldClearStickySession(account, requestedModel) {
 		return nil, decision, rejectOpenAINativeTurnState(ctx, userID, owner, owner, state, "owner_unavailable", source)
 	}
+	if !account.AllowsClientOS(GetClientOSFamily(ctx)) {
+		return nil, decision, rejectOpenAINativeTurnState(ctx, userID, owner, owner, state, "client_os_incompatible", source)
+	}
 	if !(&defaultOpenAIAccountScheduler{service: s}).isAccountTransportCompatible(account, requiredTransport) {
 		return nil, decision, rejectOpenAINativeTurnState(ctx, userID, owner, owner, state, "transport_incompatible", source)
 	}

@@ -3515,6 +3515,28 @@ export default {
         codexInstallationIDModeDeviceHint:
           'Map each device to a different deterministic UUID v4 per account to prevent cross-account linkage without merging devices within an account.',
       },
+      clientOSRouting: {
+        label: 'Client OS routing',
+        desc: 'Applies to Anthropic OAuth/SetupToken and non-relay OpenAI OAuth accounts. Defaults to unrestricted to route each OS onto cleaner accounts.',
+        modeOff: 'Unrestricted (default)',
+        modeOffHint: 'No client OS preference or restriction; keep existing scheduling.',
+        modePrefer: 'Prefer matching OS (recommended)',
+        modePreferHint: 'Prefer requests from selected OS families; borrow other accounts only when matching accounts are unavailable.',
+        modeStrict: 'Strict OS lock',
+        modeStrictHint: 'Only allow selected OS families on this account; other or unrecognized OS requests are never scheduled here.',
+        targetsLabel: 'Target operating systems',
+        targetsRequired: 'Please select at least one target operating system when client OS routing is enabled',
+        osWindows: 'Windows',
+        osMacOS: 'macOS',
+        osLinux: 'Linux',
+        shortWindows: 'Win',
+        shortMacOS: 'Mac',
+        shortLinux: 'Linux',
+        badgePrefer: 'Prefer',
+        badgeStrict: 'Strict',
+        badgeTitlePrefer: 'Client OS affinity preferred: {targets}',
+        badgeTitleStrict: 'Client OS strictly locked: {targets}',
+      },
       anthropic: {
         apiKeyPassthrough: 'Auto passthrough (auth only)',
         apiKeyPassthroughDesc:

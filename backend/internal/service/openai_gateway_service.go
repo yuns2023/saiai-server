@@ -14,7 +14,6 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1572,6 +1571,10 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 	if !account.IsSchedulable() || !account.IsOpenAI() {
 		return nil
 	}
+	if !account.AllowsClientOS(GetClientOSFamily(ctx)) {
+		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
+		return nil
+	}
 
 	// 刷新会话 TTL 并返回账号
 	// Refresh session TTL and return account
@@ -1614,7 +1617,9 @@ func (s *OpenAIGatewayService) isOpenAIAccountCurrentlyInGroup(ctx context.Conte
 // Returns nil if no available account.
 func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, accounts []Account, requestedModel string, excludedIDs map[int64]struct{}) *Account {
 	var bestPriorityCandidates []*Account
+	bestAffinityTier := 0
 	bestPriority := 0
+	clientOS := GetClientOSFamily(ctx)
 	now := time.Now()
 
 	for i := range accounts {
@@ -1631,10 +1636,12 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, accounts [
 			continue
 		}
 
-		if len(bestPriorityCandidates) == 0 || fresh.Priority < bestPriority {
+		tier := fresh.ClientOSAffinityTier(clientOS)
+		if len(bestPriorityCandidates) == 0 || tier < bestAffinityTier || (tier == bestAffinityTier && fresh.Priority < bestPriority) {
+			bestAffinityTier = tier
 			bestPriority = fresh.Priority
 			bestPriorityCandidates = []*Account{fresh}
-		} else if fresh.Priority == bestPriority {
+		} else if tier == bestAffinityTier && fresh.Priority == bestPriority {
 			bestPriorityCandidates = append(bestPriorityCandidates, fresh)
 		}
 	}
@@ -1645,13 +1652,9 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, accounts [
 	return bestPriorityCandidates[rand.Intn(len(bestPriorityCandidates))]
 }
 
-func shuffleOpenAIAccountsWithinPriority(accounts []*Account) {
-	rand.Shuffle(len(accounts), func(i, j int) {
-		accounts[i], accounts[j] = accounts[j], accounts[i]
-	})
-	sort.SliceStable(accounts, func(i, j int) bool {
-		return accounts[i].Priority < accounts[j].Priority
-	})
+func shuffleOpenAIAccountsWithinAffinityAndPriority(accounts []*Account, clientOS string) {
+	sortAccountsByClientOSAffinityAndPriority(accounts, clientOS, false)
+	shuffleWithinClientOSAffinityAndPriority(accounts, clientOS)
 }
 
 // SelectAccountWithLoadAwareness selects an account with load-awareness and wait plan.
@@ -1708,6 +1711,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 		if err != nil {
 			return nil, fmt.Errorf("query accounts failed: %w", err)
 		}
+		clientOS := GetClientOSFamily(ctx)
 		candidates := make([]*Account, 0, len(accounts))
 		for i := range accounts {
 			acc := &accounts[i]
@@ -1716,7 +1720,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 					continue
 				}
 			}
-			if !acc.IsSchedulable() || !acc.IsOpenAI() {
+			if !acc.IsSchedulable() || !acc.IsOpenAI() || !acc.AllowsClientOS(clientOS) {
 				continue
 			}
 			candidates = append(candidates, acc)
@@ -1725,7 +1729,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 		if strings.TrimSpace(sessionHash) != "" {
 			sessionStatuses = s.getOpenAISessionStatusBatch(ctx, candidates, sessionHash)
 		}
-		shuffleOpenAIAccountsWithinPriority(candidates)
+		shuffleOpenAIAccountsWithinAffinityAndPriority(candidates, clientOS)
 
 		now := time.Now()
 		var sessionLimitedAccounts []*Account
@@ -1816,7 +1820,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 					// The membership check already removed the stale sticky binding.
 					// Continue with the normal group-scoped selection below.
 				} else {
-					clearSticky := shouldClearStickySession(account, requestedModel)
+					clearSticky := shouldClearStickySession(account, requestedModel) || !account.AllowsClientOS(GetClientOSFamily(ctx))
 					if clearSticky {
 						_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 					}
@@ -1852,6 +1856,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 	}
 
 	// ============ Layer 2: Load-aware selection ============
+	clientOS := GetClientOSFamily(ctx)
 	candidates := make([]*Account, 0, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
@@ -1861,7 +1866,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 		// Scheduler snapshots can be temporarily stale (bucket rebuild is throttled);
 		// re-check schedulability here so recently rate-limited/overloaded accounts
 		// are not selected again before the bucket is rebuilt.
-		if !acc.IsSchedulable() {
+		if !acc.IsSchedulable() || !acc.AllowsClientOS(clientOS) {
 			continue
 		}
 		candidates = append(candidates, acc)
@@ -1903,7 +1908,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 	loadMap, err := s.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
 	if err != nil {
 		ordered := append([]*Account(nil), candidates...)
-		shuffleOpenAIAccountsWithinPriority(ordered)
+		shuffleOpenAIAccountsWithinAffinityAndPriority(ordered, clientOS)
 		for _, acc := range ordered {
 			fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, acc, requestedModel)
 			if fresh == nil {
@@ -1957,7 +1962,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 		}
 
 		if len(available) > 0 {
-			sortAndShuffleOpenAICandidates(available, sessionStatuses)
+			sortAndShuffleOpenAICandidatesWithClientOS(available, sessionStatuses, clientOS)
 
 			for _, item := range available {
 				fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, item.account, requestedModel)
@@ -2010,13 +2015,13 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 			}
 			withLoad = append(withLoad, accountWithLoad{account: acc, loadInfo: loadInfo})
 		}
-		sortAndShuffleOpenAICandidates(withLoad, sessionStatuses)
+		sortAndShuffleOpenAICandidatesWithClientOS(withLoad, sessionStatuses, clientOS)
 		for _, item := range withLoad {
 			fallbackCandidates = append(fallbackCandidates, item.account)
 		}
 	} else {
 		fallbackCandidates = append(fallbackCandidates, candidates...)
-		shuffleOpenAIAccountsWithinPriority(fallbackCandidates)
+		shuffleOpenAIAccountsWithinAffinityAndPriority(fallbackCandidates, clientOS)
 	}
 	for _, acc := range fallbackCandidates {
 		fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, acc, requestedModel)
@@ -2108,10 +2113,25 @@ func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccount(ctx context.
 		fresh = current
 	}
 
-	if !fresh.IsSchedulable() || !fresh.IsOpenAI() {
+	if !fresh.IsSchedulable() || !fresh.IsOpenAI() || !fresh.AllowsClientOS(GetClientOSFamily(ctx)) {
 		return nil
 	}
 	return fresh
+}
+
+// IsAccountAllowedForClientOS re-checks the current account's strict client OS
+// routing policy against ctx's client OS family (used by long-lived WebSocket
+// later-turn admission). Lookup errors fail open so transient cache/DB glitches
+// do not drop an already-admitted session.
+func (s *OpenAIGatewayService) IsAccountAllowedForClientOS(ctx context.Context, accountID int64) bool {
+	if s == nil || accountID <= 0 {
+		return true
+	}
+	account, err := s.getSchedulableAccount(ctx, accountID)
+	if err != nil || account == nil {
+		return true
+	}
+	return account.AllowsClientOS(GetClientOSFamily(ctx))
 }
 
 func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {

@@ -263,6 +263,9 @@ func (s *OpenAIGatewayService) GetChatGPTBoundAccount(ctx context.Context, group
 		unavailable.AccountID = ownerID
 		return nil, unavailable
 	}
+	if !account.AllowsClientOS(GetClientOSFamily(ctx)) {
+		return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountPermanent, Reason: ChatGPTBoundReasonDenied}
+	}
 	if !listed || !account.IsSchedulable() {
 		// The row looks eligible but the group query excluded it: a cooldown
 		// ended between the reads or the clocks disagree. Retry shortly.

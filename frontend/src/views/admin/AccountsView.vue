@@ -204,6 +204,7 @@
                 {{ t('admin.accounts.columns.owner') }}: {{ row.owner_email || '' }} <span class="text-gray-400 dark:text-dark-500">#{{ row.owner_user_id }}</span>
               </div>
               <AccountHostedBadges :account="row" />
+              <AccountClientOSRoutingBadge :account="row" />
             </div>
           </template>
           <template #cell-notes="{ value }">
@@ -365,6 +366,7 @@ import HostedOwnerAssignDialog from '@/components/admin/account/HostedOwnerAssig
 import type { HostedOwnerAssignRequest } from '@/utils/hostedOwnerPrompt'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import AccountHostedBadges from '@/components/account/AccountHostedBadges.vue'
+import AccountClientOSRoutingBadge from '@/components/account/AccountClientOSRoutingBadge.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ErrorPassthroughRulesModal from '@/components/admin/ErrorPassthroughRulesModal.vue'

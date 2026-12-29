@@ -67,11 +67,11 @@ type codexModelsManifestFetch struct {
 	// entry does not represent; it neither stores nor is answered from it.
 	isolated bool
 	// Client identity for ObserveCodexClientVersion.
-	userAgent, originator, version, clientVersion string
+	userAgent, originator, version, clientVersion, clientOS string
 }
 
 func (f codexModelsManifestFetch) flightKey() string {
-	return fmt.Sprintf("%d\x00%t\x00%q\x00%q\x00%q", f.key.GroupID, f.key.Official, f.key.RawQuery, f.key.Originator, f.key.Version)
+	return fmt.Sprintf("%d\x00%t\x00%q\x00%q\x00%q\x00%q", f.key.GroupID, f.key.Official, f.key.RawQuery, f.key.Originator, f.key.Version, f.clientOS)
 }
 
 type codexModelsManifestFetchResult struct {
@@ -354,6 +354,9 @@ func (h *OpenAIGatewayHandler) refreshCodexModelsManifest(f codexModelsManifestF
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), service.CodexModelsManifestRefreshBudget(f.maxSwitches))
 	defer cancel()
+	if f.clientOS != "" {
+		ctx = service.WithClientOSFamily(ctx, f.clientOS)
+	}
 	switch h.gatewayService.CodexModelsManifestGroupCacheEligibility(ctx, f.groupID) {
 	case service.CodexModelsManifestGroupCacheIneligible:
 		// The group gained a relay/API-key account: stop serving the entry

@@ -33,6 +33,7 @@ func (h *OpenAIGatewayHandler) chatGPTDeviceCookieOwner(c *gin.Context, scope se
 // Control requests do not occupy model slots or produce a billing turn.
 func (h *OpenAIGatewayHandler) ChatGPTDeviceCheck(c *gin.Context) {
 	setOpsRequestContext(c, "", false, nil)
+	setOpenAIClientOSContext(c)
 	if h.cfg == nil || !h.cfg.Gateway.OpenAIChatEnabled {
 		h.errorResponse(c, 404, "not_found_error", "Native ChatGPT Chat is disabled")
 		return

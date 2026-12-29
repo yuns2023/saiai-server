@@ -172,7 +172,7 @@ func TestCarpoolAffinityLoadAndRandomTies(t *testing.T) {
 	ctx := withCarpoolAffinity(context.Background(), affinityMetadata)
 	seen := map[int64]bool{}
 	for i := 0; i < 200; i++ {
-		pool := filterByMinLoadRate(svc.preferCarpoolWithLoad(ctx, filterByMinPriority(candidates)))
+		pool := filterByMinLoadRate(svc.preferCarpoolWithLoad(ctx, filterByMinClientOSAffinityAndPriority(candidates, "")))
 		selected := selectRandomAccountWithLoad(pool, false)
 		require.Contains(t, []int64{1, 2}, selected.account.ID)
 		seen[selected.account.ID] = true

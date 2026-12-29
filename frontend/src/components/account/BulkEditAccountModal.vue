@@ -841,6 +841,38 @@
         </select>
       </div>
 
+      <!-- 客户端系统路由策略（全部为 Anthropic OAuth/SetupToken 或全部为 OpenAI OAuth 时显示） -->
+      <div v-if="allClientOSRoutingSupported" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="mb-3 flex items-center justify-between">
+          <div>
+            <label
+              id="bulk-edit-client-os-routing-label"
+              class="input-label mb-0"
+              for="bulk-edit-client-os-routing-enabled"
+            >
+              {{ t('admin.accounts.clientOSRouting.label') }}
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.clientOSRouting.desc') }}
+            </p>
+          </div>
+          <input
+            id="bulk-edit-client-os-routing-enabled"
+            v-model="enableClientOSRouting"
+            data-testid="bulk-edit-client-os-routing-checkbox"
+            type="checkbox"
+            class="rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500"
+          />
+        </div>
+        <ClientOSRoutingField
+          v-model:mode="bulkClientOSRoutingMode"
+          v-model:targets="bulkClientOSRoutingTargets"
+          :disabled="!enableClientOSRouting"
+          :show-header="false"
+          id-prefix="bulk-edit-client-os-routing"
+        />
+      </div>
+
       <!-- Account-level model denylist -->
       <div
         v-if="supportsAccountBlockedModels"
@@ -990,6 +1022,10 @@ import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySw
 import { extractErrorReason } from '@/api/admin/antigravity'
 import { isDefiniteRejection } from '@/utils/writeOutcome'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
+import ClientOSRoutingField, {
+  type ClientOSRoutingMode,
+  type ClientOSFamily
+} from '@/components/account/ClientOSRoutingField.vue'
 import Icon from '@/components/icons/Icon.vue'
 import {
   buildModelMappingObject as buildModelMappingPayload,
@@ -1066,6 +1102,10 @@ const allOpenAIOAuth = computed(() => {
   )
 })
 
+const allClientOSRoutingSupported = computed(() => {
+  return allAnthropicOAuthOrSetupToken.value || allOpenAIOAuth.value
+})
+
 const filteredPresets = computed(() => {
   if (props.selectedPlatforms.length === 0) return []
 
@@ -1103,6 +1143,7 @@ const enableGroups = ref(false)
 const enableRpmLimit = ref(false)
 const enableFiveHourNewSessionGuard = ref(false)
 const enableCodexInstallationIDMode = ref(false)
+const enableClientOSRouting = ref(false)
 const enableBlockedModels = ref(false)
 
 // State - field values
@@ -1128,6 +1169,8 @@ const bulkRpmStickyBuffer = ref<number | null>(null)
 const bulkFiveHourNewSessionGuardEnabled = ref(true)
 const bulkFiveHourNewSessionGuardThresholdPercent = ref<number>(80)
 const bulkCodexInstallationIDMode = ref<'passthrough' | 'platform' | 'device'>('passthrough')
+const bulkClientOSRoutingMode = ref<ClientOSRoutingMode>('off')
+const bulkClientOSRoutingTargets = ref<ClientOSFamily[]>([])
 const isValidFiveHourNewSessionGuardThreshold = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 100
 const userMsgQueueMode = ref<string | null>(null)
@@ -1144,6 +1187,7 @@ watch(hasAntigravity, (present) => {
     enableRpmLimit.value = false
     enableFiveHourNewSessionGuard.value = false
     enableCodexInstallationIDMode.value = false
+    enableClientOSRouting.value = false
     userMsgQueueMode.value = null
   }
 })
@@ -1378,6 +1422,15 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     codexExtra.openai_codex_installation_id_mode = bulkCodexInstallationIDMode.value
   }
 
+  if (allClientOSRoutingSupported.value && enableClientOSRouting.value) {
+    if (!updates.extra) updates.extra = {}
+    const osExtra = updates.extra as Record<string, unknown>
+    osExtra.client_os_routing_mode = bulkClientOSRoutingMode.value
+    if (bulkClientOSRoutingMode.value !== 'off') {
+      osExtra.client_os_routing_targets = [...bulkClientOSRoutingTargets.value]
+    }
+  }
+
   if (supportsAccountBlockedModels.value && enableBlockedModels.value) {
     if (!updates.extra) updates.extra = {}
     const blockedModelsExtra = updates.extra as Record<string, unknown>
@@ -1428,6 +1481,7 @@ const handleSubmit = async () => {
     (!hasAntigravity.value && enableRpmLimit.value) ||
     (allAnthropicOAuthOrSetupToken.value && enableFiveHourNewSessionGuard.value) ||
     (allOpenAIOAuth.value && enableCodexInstallationIDMode.value) ||
+    (allClientOSRoutingSupported.value && enableClientOSRouting.value) ||
     (supportsAccountBlockedModels.value && enableBlockedModels.value) ||
     (!hasAntigravity.value && userMsgQueueMode.value !== null)
 
@@ -1443,6 +1497,16 @@ const handleSubmit = async () => {
     !isValidFiveHourNewSessionGuardThreshold(bulkFiveHourNewSessionGuardThresholdPercent.value)
   ) {
     appStore.showError(t('admin.accounts.quotaControl.fiveHourNewSessionGuard.invalidThreshold'))
+    return
+  }
+
+  if (
+    allClientOSRoutingSupported.value &&
+    enableClientOSRouting.value &&
+    bulkClientOSRoutingMode.value !== 'off' &&
+    bulkClientOSRoutingTargets.value.length === 0
+  ) {
+    appStore.showError(t('admin.accounts.clientOSRouting.targetsRequired'))
     return
   }
 
@@ -1515,6 +1579,7 @@ watch(
       enableRpmLimit.value = false
       enableFiveHourNewSessionGuard.value = false
       enableCodexInstallationIDMode.value = false
+      enableClientOSRouting.value = false
       enableBlockedModels.value = false
 
       // Reset all values
@@ -1539,6 +1604,8 @@ watch(
       bulkFiveHourNewSessionGuardEnabled.value = true
       bulkFiveHourNewSessionGuardThresholdPercent.value = 80
       bulkCodexInstallationIDMode.value = 'passthrough'
+      bulkClientOSRoutingMode.value = 'off'
+      bulkClientOSRoutingTargets.value = []
       userMsgQueueMode.value = null
       blockedModelPatternsText.value = ''
       confirmReplaceUnavailableGroups.value = false

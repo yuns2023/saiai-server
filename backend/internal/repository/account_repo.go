@@ -2142,11 +2142,31 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		if updates.PaygDiscountMultiplier != nil {
 			shouldSync = true
 		}
+		if bulkUpdatesTouchClientOSRouting(updates) {
+			shouldSync = true
+		}
 		if shouldSync {
 			r.syncSchedulerAccountSnapshots(ctx, ids)
 		}
 	}
 	return rows, nil
+}
+
+func bulkUpdatesTouchClientOSRouting(updates service.AccountBulkUpdate) bool {
+	if updates.Extra != nil {
+		if _, ok := updates.Extra[service.ClientOSRoutingModeKey]; ok {
+			return true
+		}
+		if _, ok := updates.Extra[service.ClientOSRoutingTargetsKey]; ok {
+			return true
+		}
+	}
+	for _, key := range updates.ExtraDeleteKeys {
+		if key == service.ClientOSRoutingModeKey || key == service.ClientOSRoutingTargetsKey {
+			return true
+		}
+	}
+	return false
 }
 
 type accountGroupQueryOptions struct {

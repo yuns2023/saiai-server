@@ -109,8 +109,18 @@ func NewOpenAIGatewayHandler(
 // ChatGPTConversation handles the experimental native ChatGPT conversation
 // protocol. It is intentionally separate from Responses and disabled unless
 // Gateway.OpenAIChatEnabled is explicitly enabled.
+func setOpenAIClientOSContext(c *gin.Context) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	if clientOS := service.ExtractOpenAIClientOSFamily(c.GetHeader("User-Agent")); clientOS != "" {
+		c.Request = c.Request.WithContext(service.WithClientOSFamily(c.Request.Context(), clientOS))
+	}
+}
+
 func (h *OpenAIGatewayHandler) ChatGPTConversation(c *gin.Context) {
 	requestStart := time.Now()
+	setOpenAIClientOSContext(c)
 	if h == nil || h.cfg == nil || !h.cfg.Gateway.OpenAIChatEnabled {
 		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{
 			"type": "not_found_error", "message": "Native ChatGPT Chat is disabled",
@@ -838,6 +848,7 @@ func (h *OpenAIGatewayHandler) ChatGPTModels(c *gin.Context) {
 
 func (h *OpenAIGatewayHandler) chatGPTControlGET(c *gin.Context, sessionHash, failureMessage string) {
 	setOpsRequestContext(c, "", false, nil)
+	setOpenAIClientOSContext(c)
 	if h == nil || h.cfg == nil || !h.cfg.Gateway.OpenAIChatEnabled {
 		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{
 			"type": "not_found_error", "message": "Native ChatGPT Chat is disabled",
@@ -935,6 +946,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	compactStartedAt := time.Now()
 	defer h.logOpenAIRemoteCompactOutcome(c, compactStartedAt)
 	setOpenAIClientTransportHTTP(c)
+	setOpenAIClientOSContext(c)
 
 	requestStart := time.Now()
 
@@ -2097,6 +2109,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return
 	}
 	setOpenAIClientTransportWS(c)
+	setOpenAIClientOSContext(c)
 
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok {
@@ -2793,6 +2806,11 @@ func (h *OpenAIGatewayHandler) admitOpenAIWSLaterTurn(
 	if accountID > 0 && service.APIKeyDeniesAccount(fresh, accountID) {
 		requestLogger(c, "handler.openai_gateway.responses_ws", zap.Int("turn", turn)).
 			Info("openai.websocket_account_denied_for_key", zap.Int64("account_id", accountID))
+		return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, openAIWSAccountDeniedReason, nil)
+	}
+	if accountID > 0 && h.gatewayService != nil && !h.gatewayService.IsAccountAllowedForClientOS(c.Request.Context(), accountID) {
+		requestLogger(c, "handler.openai_gateway.responses_ws", zap.Int("turn", turn)).
+			Info("openai.websocket_account_client_os_changed", zap.Int64("account_id", accountID), zap.String("client_os", service.GetClientOSFamily(c.Request.Context())))
 		return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, openAIWSAccountDeniedReason, nil)
 	}
 	return h.checkOpenAIWSTurnBilling(ctx, c, conn, connectKey.Group, fresh, subscription, turn)

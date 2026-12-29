@@ -2031,6 +2031,18 @@
         </p>
       </div>
 
+      <!-- 客户端系统路由策略（Anthropic OAuth/SetupToken 与 OpenAI OAuth） -->
+      <div
+        v-if="(form.platform === 'anthropic' || form.platform === 'openai') && accountCategory === 'oauth-based'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <ClientOSRoutingField
+          v-model:mode="clientOSRoutingMode"
+          v-model:targets="clientOSRoutingTargets"
+          id-prefix="create-client-os-routing"
+        />
+      </div>
+
       <!-- OpenAI OAuth Session Limit -->
       <div
         v-if="form.platform === 'openai' && accountCategory === 'oauth-based'"
@@ -2348,6 +2360,10 @@ import {
   type OpenAIUpstreamProtocol
 } from '@/utils/openaiUpstreamProtocol'
 import OAuthAuthorizationFlow from './OAuthAuthorizationFlow.vue'
+import ClientOSRoutingField, {
+  type ClientOSRoutingMode,
+  type ClientOSFamily
+} from './ClientOSRoutingField.vue'
 import HostedOwnerPromptDialog from '@/components/admin/account/HostedOwnerPromptDialog.vue'
 import { useHostedOwnerPrompt, type HostedOwnerOffer } from '@/composables/useHostedOwnerPrompt'
 import type { HostedOwnerAssignRequest } from '@/utils/hostedOwnerPrompt'
@@ -2629,6 +2645,8 @@ const codexCLIOnlyEnabled = ref(false)
 // independent of the Anthropic toggle (tlsFingerprintEnabled, default on).
 const codexTLSFingerprintEnabled = ref(false)
 const codexInstallationIDMode = ref<'passthrough' | 'platform' | 'device'>('passthrough')
+const clientOSRoutingMode = ref<ClientOSRoutingMode>('off')
+const clientOSRoutingTargets = ref<ClientOSFamily[]>([])
 const anthropicPassthroughEnabled = ref(false)
 // Platform relay (extra.market_platform_relay): excludes passthrough.
 const marketPlatformRelayEnabled = ref(false)
@@ -2955,6 +2973,10 @@ watch(
       anthropicPassthroughEnabled.value = false
       marketPlatformRelayEnabled.value = false
     }
+    if (newPlatform !== 'anthropic' && newPlatform !== 'openai') {
+      clientOSRoutingMode.value = 'off'
+      clientOSRoutingTargets.value = []
+    }
     sessionLimitEnabled.value = false
     maxSessions.value = null
     sessionIdleTimeout.value = null
@@ -2980,6 +3002,10 @@ watch(
     if (platform !== 'anthropic' || category !== 'apikey') {
       anthropicPassthroughEnabled.value = false
       marketPlatformRelayEnabled.value = false
+    }
+    if ((platform !== 'anthropic' && platform !== 'openai') || category !== 'oauth-based') {
+      clientOSRoutingMode.value = 'off'
+      clientOSRoutingTargets.value = []
     }
   }
 )
@@ -3214,6 +3240,8 @@ const resetForm = () => {
   codexCLIOnlyEnabled.value = false
   codexTLSFingerprintEnabled.value = false
   codexInstallationIDMode.value = 'passthrough'
+  clientOSRoutingMode.value = 'off'
+  clientOSRoutingTargets.value = []
   anthropicPassthroughEnabled.value = false
   marketPlatformRelayEnabled.value = false
   // Reset quota control state
@@ -3308,6 +3336,14 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.openai_codex_installation_id_mode = codexInstallationIDMode.value
   } else {
     delete extra.openai_codex_installation_id_mode
+  }
+
+  if (accountCategory.value === 'oauth-based' && clientOSRoutingMode.value !== 'off' && clientOSRoutingTargets.value.length > 0) {
+    extra.client_os_routing_mode = clientOSRoutingMode.value
+    extra.client_os_routing_targets = [...clientOSRoutingTargets.value]
+  } else {
+    delete extra.client_os_routing_mode
+    delete extra.client_os_routing_targets
   }
 
   if (accountCategory.value === 'oauth-based' && sessionLimitEnabled.value && maxSessions.value != null && maxSessions.value > 0) {
@@ -3412,6 +3448,14 @@ const handleSubmit = async () => {
       !isValidFiveHourNewSessionGuardThreshold(claudeOAuthFiveHourNewSessionGuardThresholdPercent.value)
     ) {
       appStore.showError(t('admin.accounts.quotaControl.fiveHourNewSessionGuard.invalidThreshold'))
+      return
+    }
+    if (
+      (form.platform === 'anthropic' || form.platform === 'openai') &&
+      clientOSRoutingMode.value !== 'off' &&
+      clientOSRoutingTargets.value.length === 0
+    ) {
+      appStore.showError(t('admin.accounts.clientOSRouting.targetsRequired'))
       return
     }
     const binding = await confirmCreateBinding()
@@ -3933,6 +3977,13 @@ const buildAnthropicOAuthExtra = (baseExtra: Record<string, unknown>) => {
   extra.claude_oauth_5h_new_session_guard_enabled = Boolean(claudeOAuthFiveHourNewSessionGuardEnabled.value)
   if (isValidFiveHourNewSessionGuardThreshold(claudeOAuthFiveHourNewSessionGuardThresholdPercent.value)) {
     extra.claude_oauth_5h_new_session_guard_threshold_percent = claudeOAuthFiveHourNewSessionGuardThresholdPercent.value
+  }
+  if (clientOSRoutingMode.value !== 'off' && clientOSRoutingTargets.value.length > 0) {
+    extra.client_os_routing_mode = clientOSRoutingMode.value
+    extra.client_os_routing_targets = [...clientOSRoutingTargets.value]
+  } else {
+    delete extra.client_os_routing_mode
+    delete extra.client_os_routing_targets
   }
   extra.claude_oauth_carpool_users_only = claudeOAuthMode.value === 'carpool' && carpoolUsersOnly.value
   delete extra.claude_oauth_carpool_trusted_only

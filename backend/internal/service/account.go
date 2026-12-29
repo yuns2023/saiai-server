@@ -892,6 +892,92 @@ func (a *Account) GetOpenAICodexInstallationIDMode() string {
 	}
 }
 
+// SupportsClientOSRouting reports whether the account supports client OS routing
+// (Anthropic OAuth/setup-token and non-relay OpenAI OAuth accounts).
+func (a *Account) SupportsClientOSRouting() bool {
+	if a == nil {
+		return false
+	}
+	return a.IsAnthropicOAuthOrSetupToken() || (a.IsOpenAIOAuth() && !a.IsOpenAICodexNativeRelay())
+}
+
+// GetClientOSRoutingTargets returns the normalized target OS families configured
+// on this account, or nil when disabled / unsupported / invalid.
+func (a *Account) GetClientOSRoutingTargets() []string {
+	if a == nil || !a.SupportsClientOSRouting() || a.Extra == nil {
+		return nil
+	}
+	mode, err := parseClientOSRoutingModeValue(a.Extra[ClientOSRoutingModeKey])
+	if err != nil || mode == ClientOSRoutingModeOff {
+		return nil
+	}
+	targets, err := parseClientOSRoutingTargetsValue(a.Extra[ClientOSRoutingTargetsKey])
+	if err != nil || len(targets) == 0 {
+		return nil
+	}
+	return targets
+}
+
+// GetClientOSRoutingMode returns the active client OS routing mode ("off", "prefer", "strict").
+// Unsupported accounts or accounts with empty/invalid targets degrade safely to "off".
+func (a *Account) GetClientOSRoutingMode() string {
+	if a == nil || !a.SupportsClientOSRouting() || a.Extra == nil {
+		return ClientOSRoutingModeOff
+	}
+	mode, err := parseClientOSRoutingModeValue(a.Extra[ClientOSRoutingModeKey])
+	if err != nil || mode == ClientOSRoutingModeOff {
+		return ClientOSRoutingModeOff
+	}
+	targets, err := parseClientOSRoutingTargetsValue(a.Extra[ClientOSRoutingTargetsKey])
+	if err != nil || len(targets) == 0 {
+		return ClientOSRoutingModeOff
+	}
+	return mode
+}
+
+// AllowsClientOS reports whether this account is allowed to serve a request
+// with the given normalized client OS family ("" means unknown).
+func (a *Account) AllowsClientOS(clientOS string) bool {
+	if a == nil || a.GetClientOSRoutingMode() != ClientOSRoutingModeStrict {
+		return true
+	}
+	norm := NormalizeClientOSFamily(clientOS)
+	if norm == "" {
+		return false
+	}
+	for _, target := range a.GetClientOSRoutingTargets() {
+		if target == norm {
+			return true
+		}
+	}
+	return false
+}
+
+// ClientOSAffinityTier returns the scheduling preference tier for clientOS
+// (lower is preferred): 0=matched, 1=generic(off), 2=mismatched prefer, 3=strict mismatch.
+func (a *Account) ClientOSAffinityTier(clientOS string) int {
+	mode := a.GetClientOSRoutingMode()
+	if mode == ClientOSRoutingModeOff {
+		return clientOSAffinityTierGeneric
+	}
+	norm := NormalizeClientOSFamily(clientOS)
+	if norm == "" {
+		if mode == ClientOSRoutingModeStrict {
+			return clientOSAffinityTierBlocked
+		}
+		return clientOSAffinityTierFallback
+	}
+	for _, target := range a.GetClientOSRoutingTargets() {
+		if target == norm {
+			return clientOSAffinityTierMatched
+		}
+	}
+	if mode == ClientOSRoutingModeStrict {
+		return clientOSAffinityTierBlocked
+	}
+	return clientOSAffinityTierFallback
+}
+
 // IsOpenAICodexNativeImageCapable reports whether the account can serve the
 // native Codex image endpoints: directly (OAuth) or through a native relay.
 func (a *Account) IsOpenAICodexNativeImageCapable() bool {

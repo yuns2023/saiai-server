@@ -14,6 +14,7 @@ import (
 // The provider response and client integrity headers remain unchanged.
 func (h *OpenAIGatewayHandler) ChatGPTAttestationChallenge(c *gin.Context) {
 	setOpsRequestContext(c, "", false, nil)
+	setOpenAIClientOSContext(c)
 	if h == nil || h.cfg == nil || !h.cfg.Gateway.OpenAIChatEnabled {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Native ChatGPT Chat is disabled")
 		return

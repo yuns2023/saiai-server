@@ -77,14 +77,20 @@ func (s *GatewayService) preferCarpoolWithLoad(ctx context.Context, accounts []a
 }
 
 // Stable sorting preserves the existing load ordering and random tie breaks.
-// Priority is always above affinity; other modes receive no affinity bonus.
+// Client OS affinity tier and account priority stay above carpool affinity;
+// other modes receive no affinity bonus.
 func (s *GatewayService) prioritizeCarpoolAccounts(ctx context.Context, accounts []*Account) {
 	membership := s.carpoolMembership(ctx, accounts)
 	if len(membership) == 0 {
 		return
 	}
+	clientOS := GetClientOSFamily(ctx)
 	sort.SliceStable(accounts, func(i, j int) bool {
 		a, b := accounts[i], accounts[j]
+		ti, tj := a.ClientOSAffinityTier(clientOS), b.ClientOSAffinityTier(clientOS)
+		if ti != tj {
+			return ti < tj
+		}
 		if a.Priority != b.Priority {
 			return a.Priority < b.Priority
 		}
@@ -101,8 +107,13 @@ func (s *GatewayService) prioritizeCarpoolWithLoad(ctx context.Context, accounts
 	if len(membership) == 0 {
 		return
 	}
+	clientOS := GetClientOSFamily(ctx)
 	sort.SliceStable(accounts, func(i, j int) bool {
 		a, b := accounts[i].account, accounts[j].account
+		ti, tj := a.ClientOSAffinityTier(clientOS), b.ClientOSAffinityTier(clientOS)
+		if ti != tj {
+			return ti < tj
+		}
 		if a.Priority != b.Priority {
 			return a.Priority < b.Priority
 		}
