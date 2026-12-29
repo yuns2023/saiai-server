@@ -115,10 +115,22 @@ func (c StubSessionLimitCache) RegisterSession(_ context.Context, _ int64, _ str
 func (c StubSessionLimitCache) RefreshSession(_ context.Context, _ int64, _ string, _ time.Duration) error {
 	return nil
 }
+func (c StubSessionLimitCache) TouchSession(_ context.Context, _ int64, _ string, _ time.Duration) error {
+	return nil
+}
 func (c StubSessionLimitCache) GetActiveSessionCount(_ context.Context, _ int64) (int, error) {
 	return 0, nil
 }
 func (c StubSessionLimitCache) GetActiveSessionCountBatch(_ context.Context, _ []int64, _ map[int64]time.Duration) (map[int64]int, error) {
+	return nil, nil
+}
+func (c StubSessionLimitCache) GetAccountSessionStatusBatch(_ context.Context, _ []int64, _ map[int64]time.Duration, _ string) (map[int64]service.SessionAccountStatus, error) {
+	return nil, nil
+}
+func (c StubSessionLimitCache) RemoveSession(_ context.Context, _ int64, _ string) error {
+	return nil
+}
+func (c StubSessionLimitCache) GetOldestSessionRetryAfterBatch(_ context.Context, _ []int64, _ map[int64]time.Duration, _ map[int64]int) (map[int64]time.Duration, error) {
 	return nil, nil
 }
 func (c StubSessionLimitCache) IsSessionActive(_ context.Context, _ int64, _ string) (bool, error) {

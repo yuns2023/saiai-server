@@ -564,6 +564,8 @@ type OpenAIGatewayService struct {
 	httpUpstream          HTTPUpstream
 	deferredService       *DeferredService
 	openAITokenProvider   *OpenAITokenProvider
+	sessionLimitCache     SessionLimitCache
+	sessionTouchThrottle  *openAISessionTouchThrottle
 	toolCorrector         *CodexToolCorrector
 	openaiWSResolver      OpenAIWSProtocolResolver
 
@@ -640,6 +642,7 @@ func NewOpenAIGatewayService(
 		httpUpstream:          httpUpstream,
 		deferredService:       deferredService,
 		openAITokenProvider:   openAITokenProvider,
+		sessionTouchThrottle:  newOpenAISessionTouchThrottle(openAISessionTouchMinInterval),
 		toolCorrector:         NewCodexToolCorrector(),
 		openaiWSResolver:      NewOpenAIWSProtocolResolver(cfg),
 		responseHeaderFilter:  compileResponseHeaderFilter(cfg),
@@ -1661,41 +1664,126 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 		}
 	}
 	if s.concurrencyService == nil || !cfg.LoadBatchEnabled {
-		account, err := s.selectAccountForModelWithExclusions(ctx, groupID, sessionHash, requestedModel, excludedIDs, stickyAccountID)
-		if err != nil {
-			return nil, err
-		}
-		result, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
-		if err == nil && result.Acquired {
-			return &AccountSelectionResult{
-				Account:     account,
-				Acquired:    true,
-				ReleaseFunc: result.ReleaseFunc,
-			}, nil
-		}
-		if stickyAccountID > 0 && stickyAccountID == account.ID && s.concurrencyService != nil {
-			waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, account.ID)
-			if waitingCount < cfg.StickySessionMaxWaiting {
+		// 1. 尝试粘性会话命中（老会话绝不拦截，无条件刷新/补录活跃时间戳）
+		if account := s.tryStickySessionHit(ctx, groupID, sessionHash, requestedModel, excludedIDs, stickyAccountID); account != nil {
+			result, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
+			if err == nil && result.Acquired {
+				s.TouchOpenAISession(ctx, account, sessionHash)
 				return &AccountSelectionResult{
-					Account: account,
-					WaitPlan: &AccountWaitPlan{
-						AccountID:      account.ID,
-						MaxConcurrency: account.Concurrency,
-						Timeout:        cfg.StickySessionWaitTimeout,
-						MaxWaiting:     cfg.StickySessionMaxWaiting,
-					},
+					Account:     account,
+					Acquired:    true,
+					ReleaseFunc: result.ReleaseFunc,
 				}, nil
 			}
+			if s.concurrencyService != nil {
+				waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, account.ID)
+				if waitingCount < cfg.StickySessionMaxWaiting {
+					return &AccountSelectionResult{
+						Account:                 account,
+						SessionLimitSessionHash: strings.TrimSpace(sessionHash),
+						WaitPlan: &AccountWaitPlan{
+							AccountID:      account.ID,
+							MaxConcurrency: account.Concurrency,
+							Timeout:        cfg.StickySessionWaitTimeout,
+							MaxWaiting:     cfg.StickySessionMaxWaiting,
+						},
+					}, nil
+				}
+			}
+			return &AccountSelectionResult{
+				Account:                 account,
+				SessionLimitSessionHash: strings.TrimSpace(sessionHash),
+				WaitPlan: &AccountWaitPlan{
+					AccountID:      account.ID,
+					MaxConcurrency: account.Concurrency,
+					Timeout:        cfg.FallbackWaitTimeout,
+					MaxWaiting:     cfg.FallbackMaxWaiting,
+				},
+			}, nil
 		}
-		return &AccountSelectionResult{
-			Account: account,
-			WaitPlan: &AccountWaitPlan{
-				AccountID:      account.ID,
-				MaxConcurrency: account.Concurrency,
-				Timeout:        cfg.FallbackWaitTimeout,
-				MaxWaiting:     cfg.FallbackMaxWaiting,
-			},
-		}, nil
+
+		// 2. 非 sticky 新会话：单次线性过滤与排序遍历（避免 O(N^2) 重复快照解析），
+		//    并在会话准入成功后再写入 sticky，避免脏绑定。
+		accounts, err := s.listSchedulableAccounts(ctx, groupID)
+		if err != nil {
+			return nil, fmt.Errorf("query accounts failed: %w", err)
+		}
+		candidates := make([]*Account, 0, len(accounts))
+		for i := range accounts {
+			acc := &accounts[i]
+			if excludedIDs != nil {
+				if _, excluded := excludedIDs[acc.ID]; excluded {
+					continue
+				}
+			}
+			if !acc.IsSchedulable() || !acc.IsOpenAI() {
+				continue
+			}
+			candidates = append(candidates, acc)
+		}
+		var sessionStatuses map[int64]SessionAccountStatus
+		if strings.TrimSpace(sessionHash) != "" {
+			sessionStatuses = s.getOpenAISessionStatusBatch(ctx, candidates, sessionHash)
+		}
+		shuffleOpenAIAccountsWithinPriority(candidates)
+
+		now := time.Now()
+		var sessionLimitedAccounts []*Account
+		for _, candidate := range candidates {
+			if isOpenAISessionFullForSession(candidate, sessionHash, sessionStatuses) {
+				sessionLimitedAccounts = append(sessionLimitedAccounts, candidate)
+				continue
+			}
+			fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, candidate, requestedModel)
+			if fresh == nil || s.shouldRejectNewSessionForHighFiveHourUsage(fresh, now) {
+				continue
+			}
+			if isOpenAISessionFullForSession(fresh, sessionHash, sessionStatuses) {
+				sessionLimitedAccounts = append(sessionLimitedAccounts, fresh)
+				continue
+			}
+			result, acquireErr := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
+			if acquireErr == nil && result.Acquired {
+				if !s.CheckAndRegisterOpenAISession(ctx, fresh, sessionHash) {
+					if result.ReleaseFunc != nil {
+						result.ReleaseFunc()
+					}
+					sessionLimitedAccounts = append(sessionLimitedAccounts, fresh)
+					continue
+				}
+				if sessionHash != "" {
+					_ = s.setStickySessionAccountID(ctx, groupID, sessionHash, fresh.ID, s.openAIWSSessionStickyTTL())
+				}
+				_, statusKnown := sessionStatuses[fresh.ID]
+				newlyRegistered := statusKnown && !sessionStatuses[fresh.ID].HasSession && isOpenAISessionLimitActive(fresh, sessionHash)
+				return &AccountSelectionResult{
+					Account:                     fresh,
+					Acquired:                    true,
+					ReleaseFunc:                 result.ReleaseFunc,
+					SessionLimitSessionHash:     strings.TrimSpace(sessionHash),
+					SessionLimitNewlyRegistered: newlyRegistered,
+				}, nil
+			}
+			return &AccountSelectionResult{
+				Account:                   fresh,
+				SessionLimitCheckRequired: isOpenAISessionLimitActive(fresh, sessionHash),
+				SessionLimitSessionHash:   strings.TrimSpace(sessionHash),
+				WaitPlan: &AccountWaitPlan{
+					AccountID:      fresh.ID,
+					MaxConcurrency: fresh.Concurrency,
+					Timeout:        cfg.FallbackWaitTimeout,
+					MaxWaiting:     cfg.FallbackMaxWaiting,
+				},
+			}, nil
+		}
+		if len(sessionLimitedAccounts) > 0 {
+			retryAfter := s.GetOpenAISessionLimitRetryAfter(ctx, sessionLimitedAccounts)
+			return nil, &OpenAISessionLimitError{RetryAfter: retryAfter}
+		}
+		if requestedModel != "" {
+			return nil, fmt.Errorf("%w supporting model: %s", errNoAvailableOpenAIAccounts, requestedModel)
+		}
+		return nil, errNoAvailableOpenAIAccounts
 	}
 
 	accounts, err := s.listSchedulableAccounts(ctx, groupID)
@@ -1736,6 +1824,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 						result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
 						if err == nil && result.Acquired {
 							_ = s.refreshStickySessionTTL(ctx, groupID, sessionHash, s.openAIWSSessionStickyTTL())
+							s.TouchOpenAISession(ctx, account, sessionHash)
 							return &AccountSelectionResult{
 								Account:     account,
 								Acquired:    true,
@@ -1746,7 +1835,8 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 						waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, accountID)
 						if waitingCount < cfg.StickySessionMaxWaiting {
 							return &AccountSelectionResult{
-								Account: account,
+								Account:                 account,
+								SessionLimitSessionHash: strings.TrimSpace(sessionHash),
 								WaitPlan: &AccountWaitPlan{
 									AccountID:      accountID,
 									MaxConcurrency: account.Concurrency,
@@ -1789,26 +1879,67 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 		})
 	}
 
+	var sessionStatuses map[int64]SessionAccountStatus
+	if strings.TrimSpace(sessionHash) != "" {
+		sessionStatuses = s.getOpenAISessionStatusBatch(ctx, candidates, sessionHash)
+	}
+	var sessionLimitedAccounts []*Account
+	sessionLimitedIDs := make(map[int64]struct{})
+	hasUnblockedCandidate := false
+	hasQuotaGuardedCandidate := false
+	recordSessionLimited := func(acc *Account) {
+		if acc == nil {
+			return
+		}
+		if _, exists := sessionLimitedIDs[acc.ID]; !exists {
+			sessionLimitedIDs[acc.ID] = struct{}{}
+			sessionLimitedAccounts = append(sessionLimitedAccounts, acc)
+		}
+	}
+	isSessionFull := func(acc *Account) bool {
+		return isOpenAISessionFullForSession(acc, sessionHash, sessionStatuses)
+	}
+
 	loadMap, err := s.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
 	if err != nil {
 		ordered := append([]*Account(nil), candidates...)
 		shuffleOpenAIAccountsWithinPriority(ordered)
 		for _, acc := range ordered {
 			fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, acc, requestedModel)
-			if fresh == nil || s.shouldRejectNewSessionForHighFiveHourUsage(fresh, time.Now()) {
+			if fresh == nil {
+				continue
+			}
+			if s.shouldRejectNewSessionForHighFiveHourUsage(fresh, time.Now()) {
+				hasQuotaGuardedCandidate = true
+				continue
+			}
+			if isSessionFull(fresh) {
+				recordSessionLimited(fresh)
 				continue
 			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
 			if err == nil && result.Acquired {
+				if !s.CheckAndRegisterOpenAISession(ctx, fresh, sessionHash) {
+					if result.ReleaseFunc != nil {
+						result.ReleaseFunc()
+					}
+					recordSessionLimited(fresh)
+					continue
+				}
 				if sessionHash != "" {
 					_ = s.setStickySessionAccountID(ctx, groupID, sessionHash, fresh.ID, s.openAIWSSessionStickyTTL())
 				}
+				_, statusKnown := sessionStatuses[fresh.ID]
+				newlyRegistered := statusKnown && !sessionStatuses[fresh.ID].HasSession && isOpenAISessionLimitActive(fresh, sessionHash)
 				return &AccountSelectionResult{
-					Account:     fresh,
-					Acquired:    true,
-					ReleaseFunc: result.ReleaseFunc,
+					Account:                     fresh,
+					Acquired:                    true,
+					ReleaseFunc:                 result.ReleaseFunc,
+					SessionLimitSessionHash:     strings.TrimSpace(sessionHash),
+					SessionLimitNewlyRegistered: newlyRegistered,
 				}, nil
 			}
+			hasUnblockedCandidate = true
 		}
 	} else {
 		var available []accountWithLoad
@@ -1826,36 +1957,44 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 		}
 
 		if len(available) > 0 {
-			rand.Shuffle(len(available), func(i, j int) {
-				available[i], available[j] = available[j], available[i]
-			})
-			sort.SliceStable(available, func(i, j int) bool {
-				a, b := available[i], available[j]
-				if a.account.Priority != b.account.Priority {
-					return a.account.Priority < b.account.Priority
-				}
-				if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
-					return a.loadInfo.LoadRate < b.loadInfo.LoadRate
-				}
-				return false
-			})
+			sortAndShuffleOpenAICandidates(available, sessionStatuses)
 
 			for _, item := range available {
 				fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, item.account, requestedModel)
-				if fresh == nil || s.shouldRejectNewSessionForHighFiveHourUsage(fresh, time.Now()) {
+				if fresh == nil {
+					continue
+				}
+				if s.shouldRejectNewSessionForHighFiveHourUsage(fresh, time.Now()) {
+					hasQuotaGuardedCandidate = true
+					continue
+				}
+				if isSessionFull(fresh) {
+					recordSessionLimited(fresh)
 					continue
 				}
 				result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
 				if err == nil && result.Acquired {
+					if !s.CheckAndRegisterOpenAISession(ctx, fresh, sessionHash) {
+						if result.ReleaseFunc != nil {
+							result.ReleaseFunc()
+						}
+						recordSessionLimited(fresh)
+						continue
+					}
 					if sessionHash != "" {
 						_ = s.setStickySessionAccountID(ctx, groupID, sessionHash, fresh.ID, s.openAIWSSessionStickyTTL())
 					}
+					_, statusKnown := sessionStatuses[fresh.ID]
+					newlyRegistered := statusKnown && !sessionStatuses[fresh.ID].HasSession && isOpenAISessionLimitActive(fresh, sessionHash)
 					return &AccountSelectionResult{
-						Account:     fresh,
-						Acquired:    true,
-						ReleaseFunc: result.ReleaseFunc,
+						Account:                     fresh,
+						Acquired:                    true,
+						ReleaseFunc:                 result.ReleaseFunc,
+						SessionLimitSessionHash:     strings.TrimSpace(sessionHash),
+						SessionLimitNewlyRegistered: newlyRegistered,
 					}, nil
 				}
+				hasUnblockedCandidate = true
 			}
 		}
 	}
@@ -1871,16 +2010,7 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 			}
 			withLoad = append(withLoad, accountWithLoad{account: acc, loadInfo: loadInfo})
 		}
-		rand.Shuffle(len(withLoad), func(i, j int) {
-			withLoad[i], withLoad[j] = withLoad[j], withLoad[i]
-		})
-		sort.SliceStable(withLoad, func(i, j int) bool {
-			a, b := withLoad[i], withLoad[j]
-			if a.account.Priority != b.account.Priority {
-				return a.account.Priority < b.account.Priority
-			}
-			return a.loadInfo.LoadRate < b.loadInfo.LoadRate
-		})
+		sortAndShuffleOpenAICandidates(withLoad, sessionStatuses)
 		for _, item := range withLoad {
 			fallbackCandidates = append(fallbackCandidates, item.account)
 		}
@@ -1890,11 +2020,21 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 	}
 	for _, acc := range fallbackCandidates {
 		fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, acc, requestedModel)
-		if fresh == nil || s.shouldRejectNewSessionForHighFiveHourUsage(fresh, time.Now()) {
+		if fresh == nil {
+			continue
+		}
+		if s.shouldRejectNewSessionForHighFiveHourUsage(fresh, time.Now()) {
+			hasQuotaGuardedCandidate = true
+			continue
+		}
+		if _, blocked := sessionLimitedIDs[fresh.ID]; blocked || isSessionFull(fresh) {
+			recordSessionLimited(fresh)
 			continue
 		}
 		return &AccountSelectionResult{
-			Account: fresh,
+			Account:                   fresh,
+			SessionLimitCheckRequired: isOpenAISessionLimitActive(fresh, sessionHash),
+			SessionLimitSessionHash:   strings.TrimSpace(sessionHash),
 			WaitPlan: &AccountWaitPlan{
 				AccountID:      fresh.ID,
 				MaxConcurrency: fresh.Concurrency,
@@ -1904,6 +2044,13 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 		}, nil
 	}
 
+	if len(sessionLimitedAccounts) > 0 && !hasUnblockedCandidate {
+		retryAfter := s.GetOpenAISessionLimitRetryAfter(ctx, sessionLimitedAccounts)
+		return nil, &OpenAISessionLimitError{
+			RetryAfter:      retryAfter,
+			MixedQuotaGuard: hasQuotaGuardedCandidate,
+		}
+	}
 	return nil, ErrNoAvailableAccounts
 }
 
@@ -4419,6 +4566,9 @@ type OpenAIRecordUsageInput struct {
 	// ClientAttestation is the request-level SAIAI client proof status. It is
 	// persisted only when the final key's group collects attestation.
 	ClientAttestation *int16
+	// DeviceHash is the lowercase hex SHA-256 of the trimmed inbound
+	// x-codex-installation-id (OpenAICodexDeviceHash), nil when absent.
+	DeviceHash *string
 }
 
 const OpenAIChatGPTTurnBillingModel = "chatgpt-native-turn"
@@ -4748,6 +4898,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		ServiceTier:                result.ServiceTier,
 		ReasoningEffort:            result.ReasoningEffort,
 		ClientAttestation:          ClientAttestationForUsage(input.ClientAttestation, apiKey),
+		DeviceHash:                 cloneStringPtr(input.DeviceHash),
 		InboundEndpoint:            optionalTrimmedStringPtr(input.InboundEndpoint),
 		UpstreamEndpoint:           optionalTrimmedStringPtr(input.UpstreamEndpoint),
 		InputTokens:                actualInputTokens,

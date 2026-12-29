@@ -2065,6 +2065,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := ValidateClaudeOAuth5hNewSessionGuardExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := ValidateSessionLimitExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	if err := ValidateMarketPlatformRelayExtra(input.Platform, input.Type, input.Extra); err != nil {
 		return nil, err
 	}
@@ -2195,6 +2198,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		return nil, err
 	}
 	if err := ValidateClaudeOAuth5hNewSessionGuardExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := ValidateSessionLimitExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	if err := validatePaygDiscountMultiplier(input.PaygDiscountMultiplier); err != nil {
@@ -2417,6 +2423,9 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 		if err := ValidateClaudeOAuth5hNewSessionGuardExtra(input.Extra); err != nil {
 			return err
 		}
+		if err := ValidateSessionLimitExtra(input.Extra); err != nil {
+			return err
+		}
 		var extra map[string]any
 		if input.EditorSave {
 			// Runtime keys (usage samples, quota counters, rate limits, ...)
@@ -2536,6 +2545,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		return nil, err
 	}
 	if err := ValidateClaudeOAuth5hNewSessionGuardExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := ValidateSessionLimitExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	accountsForPinnedDefaults, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)

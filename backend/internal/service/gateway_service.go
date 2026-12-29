@@ -766,6 +766,20 @@ type AccountSelectionResult struct {
 	ReleaseFunc     func()
 	WaitPlan        *AccountWaitPlan // nil means no wait allowed
 	StickyOwnership string           // Redis generation reserved by this selection
+	// SessionLimitCheckRequired is true when a WaitPlan was returned for a
+	// new session on an OpenAI OAuth account with max_sessions > 0. The caller
+	// must atomically call CheckAndRegisterOpenAISession after acquiring the
+	// slot and release the slot immediately if rejected.
+	SessionLimitCheckRequired bool
+	// SessionLimitSessionHash carries the admission session hash for
+	// session-limit registration/touch even when a caller deliberately passes
+	// an empty sticky hash (e.g. ChatGPT native deferred stickiness).
+	SessionLimitSessionHash string
+	// SessionLimitNewlyRegistered is true when Layer 3 newly added
+	// SessionLimitSessionHash to the account's active session set (so preflight
+	// rejection before forwarding can roll it back without affecting existing
+	// sessions).
+	SessionLimitNewlyRegistered bool
 	// Market is the candidate's market admission expectation (nil when
 	// neither the group nor the account is on the market).
 	Market *MarketSelection

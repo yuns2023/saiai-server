@@ -2929,6 +2929,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketFromClientOnce(
 	stateStore := s.getOpenAIWSStateStore()
 	groupID := getOpenAIGroupIDFromContext(c)
 	sessionHash := s.GenerateSessionHash(c, firstPayload.rawForHash)
+	admittedSessionHash := OpenAIAdmittedSessionHash(c)
+	if admittedSessionHash == "" {
+		admittedSessionHash = sessionHash
+	}
+	s.touchOpenAISessionThrottled(ctx, account, admittedSessionHash)
 	turnState = s.resolveOpenAIWSTurnStateForAccount(account, getOpenAIUserIDFromContext(c), sessionHash, turnState)
 
 	preferredConnID := ""
@@ -3914,6 +3919,14 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketFromClientOnce(
 				return err
 			}
 		}
+		turnSessionHash := OpenAIAdmittedSessionHash(c)
+		if turnSessionHash == "" {
+			turnSessionHash = sessionHash
+		}
+		if turnSessionHash == "" {
+			turnSessionHash = s.GenerateSessionHash(c, nextPayload.rawForHash)
+		}
+		s.touchOpenAISessionThrottled(ctx, account, turnSessionHash)
 		if nextPayload.promptCacheKey != "" {
 			// ingress 会话在整个客户端 WS 生命周期内复用同一上游连接；
 			// prompt_cache_key 对握手头的更新仅在未来需要重新建连时生效。

@@ -161,6 +161,11 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			decision.SelectedAccountType = selection.Account.Type
 			if req.SessionHash != "" {
 				_ = s.bindStickySession(ctx, req, selection.Account.ID)
+				if selection.Acquired {
+					s.service.TouchOpenAISession(ctx, selection.Account, req.SessionHash)
+				} else if selection.WaitPlan != nil && selection.SessionLimitSessionHash == "" {
+					selection.SessionLimitSessionHash = strings.TrimSpace(req.SessionHash)
+				}
 			}
 			return selection, decision, nil
 		}
@@ -296,6 +301,8 @@ func (s *defaultOpenAIAccountScheduler) trySessionStickyAccount(
 				_ = s.service.setUserStickySessionAccountID(ctx, req.UserID, sessionHash, accountID, s.service.openAIWSSessionStickyTTL())
 			}
 		}
+		// 无条件刷新/补录老会话活跃时间戳，绝不因 max_sessions 已满而拦截老会话。
+		s.service.TouchOpenAISession(ctx, account, sessionHash)
 		return &AccountSelectionResult{
 			Account:     account,
 			Acquired:    true,
@@ -307,7 +314,8 @@ func (s *defaultOpenAIAccountScheduler) trySessionStickyAccount(
 	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
 	if s.service.concurrencyService != nil {
 		return &AccountSelectionResult{
-			Account: account,
+			Account:                 account,
+			SessionLimitSessionHash: strings.TrimSpace(sessionHash),
 			WaitPlan: &AccountWaitPlan{
 				AccountID:      accountID,
 				MaxConcurrency: account.Concurrency,
@@ -374,29 +382,34 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	})
 
 	candidateCount := len(filtered)
-	policy := s.service.newSessionQuotaGuardPolicy()
-	allQuotaGuarded := true
-	var earliestRetryAfter time.Duration
-	for _, account := range filtered {
-		fresh := s.service.resolveFreshSchedulableOpenAIAccount(ctx, account, req.RequestedModel)
-		if fresh == nil || !s.service.shouldRejectNewSessionForHighFiveHourUsage(fresh, time.Now()) {
-			allQuotaGuarded = false
-			break
+	var sessionStatuses map[int64]SessionAccountStatus
+	if strings.TrimSpace(req.SessionHash) != "" {
+		sessionStatuses = s.service.getOpenAISessionStatusBatch(ctx, filtered, req.SessionHash)
+	}
+	var sessionLimitedAccounts []*Account
+	sessionLimitedIDs := make(map[int64]struct{})
+	recordSessionLimited := func(acc *Account) {
+		if acc == nil {
+			return
 		}
-		if retryAfter := openAINewSessionQuotaGuardRetryAfter(fresh, time.Now(), policy); retryAfter > 0 &&
-			(earliestRetryAfter == 0 || retryAfter < earliestRetryAfter) {
-			earliestRetryAfter = retryAfter
+		if _, dup := sessionLimitedIDs[acc.ID]; !dup {
+			sessionLimitedIDs[acc.ID] = struct{}{}
+			sessionLimitedAccounts = append(sessionLimitedAccounts, acc)
 		}
 	}
+
 	lastTopK := 0
 	lastLoadSkew := 0.0
+	hasUnblockedFresh := false
 	for start := 0; start < len(filtered); {
 		priority := filtered[start].Priority
 		end := start + 1
 		for end < len(filtered) && filtered[end].Priority == priority {
 			end++
 		}
-		selection, topK, loadSkew, hadFresh, err := s.selectByLoadBalancePriorityLayer(ctx, req, filtered[start:end], loadMap, true)
+		selection, topK, loadSkew, hadFresh, err := s.selectByLoadBalancePriorityLayer(
+			ctx, req, filtered[start:end], loadMap, sessionStatuses, recordSessionLimited, true,
+		)
 		lastTopK = topK
 		lastLoadSkew = loadSkew
 		if err != nil {
@@ -406,13 +419,46 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			return selection, candidateCount, topK, loadSkew, nil
 		}
 		if hadFresh {
+			hasUnblockedFresh = true
 			break
 		}
 		start = end
 	}
 
-	if allQuotaGuarded {
-		return nil, candidateCount, lastTopK, lastLoadSkew, &OpenAINewSessionQuotaGuardError{RetryAfter: earliestRetryAfter}
+	// Only scan the full pool for 5h quota-guard diagnostics on the failure
+	// path so normal selections avoid N extra Redis account lookups.
+	if !hasUnblockedFresh {
+		policy := s.service.newSessionQuotaGuardPolicy()
+		now := time.Now()
+		allQuotaGuarded := true
+		hasQuotaGuarded := false
+		var earliestQuotaRetryAfter time.Duration
+		for _, account := range filtered {
+			fresh := s.service.resolveFreshSchedulableOpenAIAccount(ctx, account, req.RequestedModel)
+			if fresh == nil || !s.service.shouldRejectNewSessionForHighFiveHourUsage(fresh, now) {
+				allQuotaGuarded = false
+				continue
+			}
+			hasQuotaGuarded = true
+			if retryAfter := openAINewSessionQuotaGuardRetryAfter(fresh, now, policy); retryAfter > 0 &&
+				(earliestQuotaRetryAfter == 0 || retryAfter < earliestQuotaRetryAfter) {
+				earliestQuotaRetryAfter = retryAfter
+			}
+		}
+
+		if allQuotaGuarded && len(sessionLimitedAccounts) == 0 {
+			return nil, candidateCount, lastTopK, lastLoadSkew, &OpenAINewSessionQuotaGuardError{RetryAfter: earliestQuotaRetryAfter}
+		}
+		if len(sessionLimitedAccounts) > 0 {
+			earliest := s.service.GetOpenAISessionLimitRetryAfter(ctx, sessionLimitedAccounts)
+			if earliestQuotaRetryAfter > 0 && (earliest == 0 || earliestQuotaRetryAfter < earliest) {
+				earliest = earliestQuotaRetryAfter
+			}
+			return nil, candidateCount, lastTopK, lastLoadSkew, &OpenAISessionLimitError{
+				RetryAfter:      earliest,
+				MixedQuotaGuard: hasQuotaGuarded,
+			}
+		}
 	}
 	return nil, candidateCount, lastTopK, lastLoadSkew, ErrNoAvailableAccounts
 }
@@ -429,16 +475,18 @@ func (s *defaultOpenAIAccountScheduler) loadOpenAIAccountLoadMap(ctx context.Con
 }
 
 // selectByLoadBalancePriorityLayer picks a new-session account inside one
-// account-priority tier the way the Claude scheduler does: the lowest global
-// load rate first, uniformly random among accounts with the same load rate,
-// and every candidate of the tier is tried before waiting. Runtime quality
-// signals (error rate, TTFT) are intentionally not used: operators manage
-// unhealthy accounts. LoadRate already includes waiting requests.
+// account-priority tier: lowest global load rate first, then lowest active
+// session ratio (active/max; accounts without session limits count as 0.0),
+// then uniformly random among ties. Every eligible candidate of the tier is
+// tried before waiting. Accounts that reached max_sessions are skipped without
+// latching hadFresh so lower-priority tiers can absorb overflow.
 func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
 	accounts []*Account,
 	loadMap map[int64]*AccountLoadInfo,
+	sessionStatuses map[int64]SessionAccountStatus,
+	recordSessionLimited func(*Account),
 	allowWaitPlan bool,
 ) (*AccountSelectionResult, int, float64, bool, error) {
 	if len(accounts) == 0 {
@@ -455,6 +503,12 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 			continue
 		}
 		if s.service.shouldRejectNewSessionForHighFiveHourUsage(account, now) {
+			continue
+		}
+		if isOpenAISessionFullForSession(account, req.SessionHash, sessionStatuses) {
+			if recordSessionLimited != nil {
+				recordSessionLimited(account)
+			}
 			continue
 		}
 		loadInfo := loadMap[account.ID]
@@ -474,17 +528,13 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 	// Unlike the Claude layer, accounts at LoadRate >= 100 stay candidates:
 	// the rate counts waiting requests and may use LoadFactor, so the real
 	// slot (Concurrency) can still be free. The slot acquisition decides.
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].account.Priority != candidates[j].account.Priority {
-			return candidates[i].account.Priority < candidates[j].account.Priority
-		}
-		return candidates[i].loadInfo.LoadRate < candidates[j].loadInfo.LoadRate
-	})
-	shuffleWithinPriorityAndLoadGroups(candidates)
+	sortAndShuffleOpenAICandidates(candidates, sessionStatuses)
 
-	// hadFresh latches once a candidate passed the pre-acquire checks: a busy
-	// tier waits instead of falling through to a lower priority.
+	// hadFresh latches once a candidate passed both quota guard and session
+	// limit checks: a busy tier waits instead of falling through to a lower
+	// priority, while a session-full tier lets lower-priority tiers serve.
 	hadFresh := false
+	raceRejectedIDs := make(map[int64]struct{})
 	for _, candidate := range candidates {
 		fresh := s.service.resolveFreshSchedulableOpenAIAccount(ctx, candidate.account, req.RequestedModel)
 		if fresh == nil ||
@@ -492,21 +542,37 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 			!s.isAccountRequestCompatible(fresh, req) {
 			continue
 		}
-		hadFresh = true
 		result, acquireErr := s.service.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
 		if acquireErr != nil {
+			hadFresh = true
 			return nil, len(candidates), loadSkew, hadFresh, acquireErr
 		}
 		if result != nil && result.Acquired {
+			if !s.service.CheckAndRegisterOpenAISession(ctx, fresh, req.SessionHash) {
+				if result.ReleaseFunc != nil {
+					result.ReleaseFunc()
+				}
+				raceRejectedIDs[fresh.ID] = struct{}{}
+				if recordSessionLimited != nil {
+					recordSessionLimited(fresh)
+				}
+				continue
+			}
+			hadFresh = true
 			if req.SessionHash != "" {
 				_ = s.bindStickySession(ctx, req, fresh.ID)
 			}
+			_, statusKnown := sessionStatuses[fresh.ID]
+			newlyRegistered := statusKnown && !sessionStatuses[fresh.ID].HasSession && isOpenAISessionLimitActive(fresh, req.SessionHash)
 			return &AccountSelectionResult{
-				Account:     fresh,
-				Acquired:    true,
-				ReleaseFunc: result.ReleaseFunc,
+				Account:                     fresh,
+				Acquired:                    true,
+				ReleaseFunc:                 result.ReleaseFunc,
+				SessionLimitSessionHash:     strings.TrimSpace(req.SessionHash),
+				SessionLimitNewlyRegistered: newlyRegistered,
 			}, len(candidates), loadSkew, hadFresh, nil
 		}
+		hadFresh = true
 	}
 
 	if !allowWaitPlan {
@@ -522,9 +588,20 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 			!s.isAccountRequestCompatible(fresh, req) {
 			continue
 		}
+		if _, rejected := raceRejectedIDs[fresh.ID]; rejected {
+			continue
+		}
+		if isOpenAISessionFullForSession(fresh, req.SessionHash, sessionStatuses) {
+			if recordSessionLimited != nil {
+				recordSessionLimited(fresh)
+			}
+			continue
+		}
 		hadFresh = true
 		return &AccountSelectionResult{
-			Account: fresh,
+			Account:                   fresh,
+			SessionLimitCheckRequired: isOpenAISessionLimitActive(fresh, req.SessionHash),
+			SessionLimitSessionHash:   strings.TrimSpace(req.SessionHash),
 			WaitPlan: &AccountWaitPlan{
 				AccountID:      fresh.ID,
 				MaxConcurrency: fresh.Concurrency,

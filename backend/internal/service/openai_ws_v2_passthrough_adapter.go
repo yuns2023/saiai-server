@@ -400,6 +400,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 				}
 				if account.IsOpenAIOAuth() {
+					turnSessionHash := OpenAIAdmittedSessionHash(c)
+					if turnSessionHash == "" {
+						turnSessionHash = s.GenerateSessionHash(c, payload)
+					}
+					s.touchOpenAISessionThrottled(ctx, account, turnSessionHash)
+				}
+				if account.IsOpenAIOAuth() {
 					// Handshake state remains bound to this upstream connection;
 					// frame metadata belongs only to its own correlated turn.
 					keys := openAINativeTurnStateKeys(userID, c.Request.Header, payload)

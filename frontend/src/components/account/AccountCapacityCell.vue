@@ -36,7 +36,7 @@
       </span>
     </div>
 
-    <!-- 会话数量限制（仅 Anthropic OAuth/SetupToken 且启用时显示） -->
+    <!-- 会话数量限制（Anthropic OAuth/SetupToken 或 OpenAI OAuth 且启用时显示） -->
     <div v-if="showSessionLimit" class="flex items-center gap-1">
       <span
         :class="[
@@ -103,6 +103,11 @@ const isAnthropicOAuthOrSetupToken = computed(() => {
   )
 })
 
+// 是否为 OpenAI OAuth 账号
+const isOpenAIOAuth = computed(() => {
+  return props.account.platform === 'openai' && props.account.type === 'oauth'
+})
+
 // 是否显示窗口费用限制
 const showWindowCost = computed(() => {
   return (
@@ -119,7 +124,7 @@ const currentWindowCost = computed(() => props.account.current_window_cost ?? 0)
 // 是否显示会话限制
 const showSessionLimit = computed(() => {
   return (
-    isAnthropicOAuthOrSetupToken.value &&
+    (isAnthropicOAuthOrSetupToken.value || isOpenAIOAuth.value) &&
     props.account.max_sessions !== undefined &&
     props.account.max_sessions !== null &&
     props.account.max_sessions > 0
@@ -202,7 +207,7 @@ const sessionLimitTooltip = computed(() => {
 
   const current = activeSessions.value
   const max = props.account.max_sessions || 0
-  const idle = props.account.session_idle_timeout_minutes || 5
+  const idle = props.account.session_idle_timeout_minutes || (isOpenAIOAuth.value ? 15 : 5)
 
   if (current >= max) {
     return t('admin.accounts.capacity.sessions.full', { idle })
