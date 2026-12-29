@@ -76,6 +76,8 @@ type Group struct {
 	AllowClaudeContext1mBeta bool `json:"allow_claude_context_1m_beta,omitempty"`
 	// 是否关闭 Claude OAuth 请求形状保护（默认开启保护）
 	ClaudeOauthRequestGateDisabled bool `json:"claude_oauth_request_gate_disabled,omitempty"`
+	// 禁止长会话跨号 Failover（仅 anthropic 平台使用）
+	DisableLongSessionFailover bool `json:"disable_long_session_failover,omitempty"`
 	// 非 Claude Code 请求降级使用的分组 ID
 	FallbackGroupID *int64 `json:"fallback_group_id,omitempty"`
 	// 无效请求兜底使用的分组 ID
@@ -247,7 +249,7 @@ func (*Group) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case group.FieldModelRouting, group.FieldBlockedModelPatterns, group.FieldModelRateMultipliers, group.FieldInputModerationCategories, group.FieldInputModerationPolicy, group.FieldClaudeEntrypointAllowlist:
 			values[i] = new([]byte)
-		case group.FieldIsExclusive, group.FieldHostedUsageEnabled, group.FieldMarketTier, group.FieldShowAccountQuota, group.FieldClaudeCodeOnly, group.FieldAllowClaudeContext1mBeta, group.FieldClaudeOauthRequestGateDisabled, group.FieldModelRoutingEnabled, group.FieldInputModerationEnabled, group.FieldInputModerationAutoDisableUser, group.FieldCodexCnTimezoneGuard:
+		case group.FieldIsExclusive, group.FieldHostedUsageEnabled, group.FieldMarketTier, group.FieldShowAccountQuota, group.FieldClaudeCodeOnly, group.FieldAllowClaudeContext1mBeta, group.FieldClaudeOauthRequestGateDisabled, group.FieldDisableLongSessionFailover, group.FieldModelRoutingEnabled, group.FieldInputModerationEnabled, group.FieldInputModerationAutoDisableUser, group.FieldCodexCnTimezoneGuard:
 			values[i] = new(sql.NullBool)
 		case group.FieldRateMultiplier, group.FieldFiveHourLimitUsd, group.FieldDailyLimitUsd, group.FieldWeeklyLimitUsd, group.FieldMonthlyLimitUsd, group.FieldSubscriptionRevenueRate:
 			values[i] = new(sql.NullFloat64)
@@ -457,6 +459,12 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field claude_oauth_request_gate_disabled", values[i])
 			} else if value.Valid {
 				_m.ClaudeOauthRequestGateDisabled = value.Bool
+			}
+		case group.FieldDisableLongSessionFailover:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field disable_long_session_failover", values[i])
+			} else if value.Valid {
+				_m.DisableLongSessionFailover = value.Bool
 			}
 		case group.FieldFallbackGroupID:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -810,6 +818,9 @@ func (_m *Group) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("claude_oauth_request_gate_disabled=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ClaudeOauthRequestGateDisabled))
+	builder.WriteString(", ")
+	builder.WriteString("disable_long_session_failover=")
+	builder.WriteString(fmt.Sprintf("%v", _m.DisableLongSessionFailover))
 	builder.WriteString(", ")
 	if v := _m.FallbackGroupID; v != nil {
 		builder.WriteString("fallback_group_id=")

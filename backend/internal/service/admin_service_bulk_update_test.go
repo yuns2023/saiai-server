@@ -232,11 +232,14 @@ func TestAdminService_BulkUpdateAccountsCarpoolSchedules(t *testing.T) {
 	b.Extra["claude_oauth_carpool_maintenance_interval_hours"] = 12
 	repo := &carpoolBulkScheduleRepo{accountRepoStubForBulkUpdate: accountRepoStubForBulkUpdate{getByIDsAccounts: []*Account{a, b}}, changes: map[int64]map[string]any{}}
 	svc := &adminServiceImpl{accountRepo: repo}
-	input := &BulkUpdateAccountsInput{AccountIDs: []int64{1, 2}, Extra: map[string]any{"claude_oauth_carpool_auto_expand_enabled": true, CarpoolNextMaintenanceKey: "forged", CarpoolInitialMaintenanceKey: "forged"}}
+	input := &BulkUpdateAccountsInput{AccountIDs: []int64{1, 2}, Extra: map[string]any{"claude_oauth_carpool_auto_expand_enabled": true, CarpoolNextMaintenanceKey: "forged", CarpoolInitialMaintenanceKey: "forged", CarpoolPauseWindowsKey: []CarpoolPauseWindow{{Start: 1, End: 999}}}}
 	result, err := svc.BulkUpdateAccounts(context.Background(), input)
 	require.NoError(t, err)
 	require.Equal(t, 2, result.Success)
 	require.NotContains(t, input.Extra, CarpoolNextMaintenanceKey)
+	require.NotContains(t, input.Extra, CarpoolPauseWindowsKey)
+	require.NotContains(t, repo.changes[1], CarpoolPauseWindowsKey)
+	require.NotContains(t, repo.changes[2], CarpoolPauseWindowsKey)
 	first, err := time.Parse(time.RFC3339, repo.changes[1][CarpoolNextMaintenanceKey].(string))
 	require.NoError(t, err)
 	second, err := time.Parse(time.RFC3339, repo.changes[2][CarpoolNextMaintenanceKey].(string))

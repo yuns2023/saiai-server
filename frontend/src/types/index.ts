@@ -494,6 +494,7 @@ export interface Group {
   claude_code_only: boolean
   allow_claude_context_1m_beta: boolean
   claude_oauth_request_gate_disabled: boolean
+  disable_long_session_failover?: boolean
   claude_environment_mode: ClaudeEnvironmentMode
   // Deprecated compatibility field for older servers and clients.
   claude_environment_rewrite: boolean
@@ -658,6 +659,7 @@ export interface CreateGroupRequest {
   claude_code_only?: boolean
   allow_claude_context_1m_beta?: boolean
 	claude_oauth_request_gate_disabled?: boolean
+	disable_long_session_failover?: boolean
 	input_moderation_enabled?: boolean
 	input_moderation_auto_disable_user?: boolean
 	input_moderation_categories?: string[]
@@ -714,6 +716,7 @@ export interface UpdateGroupRequest {
   claude_code_only?: boolean
   allow_claude_context_1m_beta?: boolean
 	claude_oauth_request_gate_disabled?: boolean
+	disable_long_session_failover?: boolean
 	input_moderation_enabled?: boolean
 	input_moderation_auto_disable_user?: boolean
 	input_moderation_categories?: string[]

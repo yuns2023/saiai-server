@@ -1481,6 +1481,9 @@ func (r *accountRepository) ListSchedulableByGroupIDAndPlatforms(ctx context.Con
 
 func (r *accountRepository) SetRateLimited(ctx context.Context, id int64, resetAt time.Time) error {
 	now := time.Now()
+	if err := r.recordActiveRateLimitPauseWindow(ctx, id, now); err != nil {
+		logger.LegacyPrintf("repository.account", "[CarpoolPause] record prior rate limit window failed: account=%d err=%v", id, err)
+	}
 	_, err := r.client.Account.Update().
 		Where(dbaccount.IDEQ(id)).
 		SetRateLimitedAt(now).
@@ -1596,6 +1599,9 @@ func (r *accountRepository) ClearTempUnschedulable(ctx context.Context, id int64
 }
 
 func (r *accountRepository) ClearRateLimit(ctx context.Context, id int64) error {
+	if err := r.recordActiveRateLimitPauseWindow(ctx, id, time.Now()); err != nil {
+		logger.LegacyPrintf("repository.account", "[CarpoolPause] record rate limit window before clear failed: account=%d err=%v", id, err)
+	}
 	_, err := r.client.Account.Update().
 		Where(dbaccount.IDEQ(id)).
 		ClearRateLimitedAt().
@@ -2795,6 +2801,95 @@ func (r *accountRepository) AdvanceCarpoolMaintenance(ctx context.Context, id in
 		`UPDATE accounts SET extra = COALESCE(extra, '{}'::jsonb) || $1::jsonb
    WHERE id = $2 AND deleted_at IS NULL AND COALESCE(extra->>'claude_oauth_carpool_next_maintenance_at', '') = $3`, string(payload), id, expected)
 	return err
+}
+
+// recordActiveRateLimitPauseWindow persists the elapsed portion of the
+// account's currently stored rate limit interval into extra before it is
+// replaced or cleared.
+func (r *accountRepository) recordActiveRateLimitPauseWindow(ctx context.Context, id int64, now time.Time) error {
+	if r == nil || r.client == nil || id <= 0 {
+		return nil
+	}
+	row, err := r.client.Account.Query().
+		Where(dbaccount.IDEQ(id)).
+		Select(dbaccount.FieldRateLimitedAt, dbaccount.FieldRateLimitResetAt).
+		Only(ctx)
+	if err != nil {
+		if dbent.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if row.RateLimitedAt == nil || row.RateLimitResetAt == nil {
+		return nil
+	}
+	startUnix := row.RateLimitedAt.Unix()
+	endUnix := min(now.Unix(), row.RateLimitResetAt.Unix())
+	if endUnix <= startUnix {
+		return nil
+	}
+	return r.RecordCarpoolPauseWindow(ctx, id, startUnix, endUnix)
+}
+
+// RecordCarpoolPauseWindow atomically merges [startUnix, endUnix] into
+// accounts.extra.claude_oauth_carpool_pause_windows without overwriting
+// unrelated extra fields.
+func (r *accountRepository) RecordCarpoolPauseWindow(ctx context.Context, id int64, startUnix, endUnix int64) error {
+	if r == nil || r.client == nil || id <= 0 || endUnix <= startUnix {
+		return nil
+	}
+	nowUnix := time.Now().Unix()
+	updateWithClient := func(exec interface {
+		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+		ExecContext(context.Context, string, ...any) (sql.Result, error)
+	}) error {
+		rows, err := exec.QueryContext(ctx,
+			`SELECT COALESCE(extra->'claude_oauth_carpool_pause_windows', '[]'::jsonb)
+			 FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id)
+		if err != nil {
+			return err
+		}
+		var raw []byte
+		found := rows.Next()
+		if found {
+			err = rows.Scan(&raw)
+		}
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+		if err != nil || !found {
+			return err
+		}
+		var existing []service.CarpoolPauseWindow
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &existing)
+		}
+		merged := service.MergeCarpoolPauseWindow(existing, startUnix, endUnix, nowUnix)
+		if len(merged) == 0 {
+			return nil
+		}
+		payload, err := json.Marshal(merged)
+		if err != nil {
+			return err
+		}
+		_, err = exec.ExecContext(ctx,
+			`UPDATE accounts
+			 SET extra = jsonb_set(COALESCE(extra, '{}'::jsonb), '{claude_oauth_carpool_pause_windows}', $1::jsonb, true)
+			 WHERE id = $2 AND deleted_at IS NULL`, string(payload), id)
+		return err
+	}
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		return updateWithClient(tx.Client())
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	if err := updateWithClient(tx.Client()); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 func copyInt64Ptr(v *int64) *int64 {

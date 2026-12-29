@@ -72,6 +72,7 @@ const oldV11AuthSnapshotJSON = `{
       "claude_code_only": true,
       "allow_claude_context_1m_beta": true,
       "claude_oauth_request_gate_disabled": true,
+      "disable_long_session_failover": true,
       "claude_environment_mode": "rewrite",
       "claude_environment_rewrite": true,
       "fallback_group_id": 10,
@@ -211,6 +212,7 @@ func TestAuthSnapshotV11WithRetiredFieldsAppliesToAPIKey(t *testing.T) {
 	require.Equal(t, 100.0, *g.WeeklyLimitUSD)
 	require.Equal(t, 300.0, *g.MonthlyLimitUSD)
 	require.True(t, g.ClaudeCodeOnly)
+	require.True(t, g.DisableLongSessionFailover)
 	require.Equal(t, int64(10), *g.FallbackGroupID)
 	require.Equal(t, int64(11), *g.FallbackGroupIDOnInvalidRequest)
 	require.True(t, g.MarketTier)

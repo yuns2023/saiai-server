@@ -358,6 +358,7 @@ func ProvideGatewayService(
 	market *MarketRuntime,
 	devicePlatform *ClaudeDevicePlatformService,
 	refusalAudit *UsageRefusalAuditService,
+	refusalGuard *RefusalGuardService,
 ) *GatewayService {
 	svc := NewGatewayService(accountRepo, groupRepo, usageLogRepo, usageBillingRepo, userRepo, userSubRepo, userGroupRateRepo,
 		cache, cfg, schedulerSnapshot, concurrencyService, billingService, rateLimitService, billingCacheService, identityService,
@@ -365,6 +366,7 @@ func ProvideGatewayService(
 	svc.SetMarketRuntime(market)
 	svc.SetClaudeDevicePlatformService(devicePlatform)
 	svc.SetUsageRefusalAuditService(refusalAudit)
+	svc.SetRefusalGuardService(refusalGuard)
 	return svc
 }
 
@@ -791,6 +793,7 @@ var ProviderSet = wire.NewSet(
 	NewInputModerationEvidenceService,
 	ProvideUsageRefusalAuditCleanupService,
 	NewUsageRefusalAuditService,
+	NewRefusalGuardService,
 )
 
 // ProvideHostedSelfOnboardService wires the hosted self-onboarding service;

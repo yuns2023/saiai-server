@@ -509,4 +509,26 @@ func TestCarpoolEvictIdleOnlyRedis(t *testing.T) {
 		require.Equal(t, 1, removed)
 		require.Equal(t, []string{"b", "c", "d", "e"}, remaining(t, id))
 	})
+
+	t.Run("pause windows are excluded from idle eviction time", func(t *testing.T) {
+		id := seed(t, []device{{"a", hoursAgo(72)}, {"b", hoursAgo(20)}, {"c", hoursAgo(2)}, {"d", hoursAgo(1)}, {"e", hoursAgo(1)}})
+		// Device "a" is 72h old, but account was paused for 60h during that time => effective idle = 12h < 24h.
+		policy := service.CarpoolAdmissionPolicy{
+			Generation:     "00000000000000000001",
+			Admissions:     1,
+			EvictIdleHours: 24,
+			PauseWindows:   []service.CarpoolPauseWindow{{Start: hoursAgo(65), End: hoursAgo(5)}},
+		}
+		removed, err := cache.ResetCarpoolAdmissionCycle(ctx, id, 5, policy, "2026-11-20T12:00:00Z")
+		require.NoError(t, err)
+		require.Zero(t, removed)
+		require.Len(t, remaining(t, id), 5)
+
+		// With only a 40h pause => effective idle = 32h >= 24h, so "a" is evicted.
+		policy.PauseWindows = []service.CarpoolPauseWindow{{Start: hoursAgo(45), End: hoursAgo(5)}}
+		removed, err = cache.ResetCarpoolAdmissionCycle(ctx, id, 5, policy, "2026-11-21T12:00:00Z")
+		require.NoError(t, err)
+		require.Equal(t, 1, removed)
+		require.Equal(t, []string{"b", "c", "d", "e"}, remaining(t, id))
+	})
 }

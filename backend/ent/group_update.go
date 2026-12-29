@@ -528,6 +528,20 @@ func (_u *GroupUpdate) SetNillableClaudeOauthRequestGateDisabled(v *bool) *Group
 	return _u
 }
 
+// SetDisableLongSessionFailover sets the "disable_long_session_failover" field.
+func (_u *GroupUpdate) SetDisableLongSessionFailover(v bool) *GroupUpdate {
+	_u.mutation.SetDisableLongSessionFailover(v)
+	return _u
+}
+
+// SetNillableDisableLongSessionFailover sets the "disable_long_session_failover" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableDisableLongSessionFailover(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetDisableLongSessionFailover(*v)
+	}
+	return _u
+}
+
 // SetFallbackGroupID sets the "fallback_group_id" field.
 func (_u *GroupUpdate) SetFallbackGroupID(v int64) *GroupUpdate {
 	_u.mutation.ResetFallbackGroupID()
@@ -1407,6 +1421,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.ClaudeOauthRequestGateDisabled(); ok {
 		_spec.SetField(group.FieldClaudeOauthRequestGateDisabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.DisableLongSessionFailover(); ok {
+		_spec.SetField(group.FieldDisableLongSessionFailover, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.FallbackGroupID(); ok {
 		_spec.SetField(group.FieldFallbackGroupID, field.TypeInt64, value)
@@ -2371,6 +2388,20 @@ func (_u *GroupUpdateOne) SetNillableClaudeOauthRequestGateDisabled(v *bool) *Gr
 	return _u
 }
 
+// SetDisableLongSessionFailover sets the "disable_long_session_failover" field.
+func (_u *GroupUpdateOne) SetDisableLongSessionFailover(v bool) *GroupUpdateOne {
+	_u.mutation.SetDisableLongSessionFailover(v)
+	return _u
+}
+
+// SetNillableDisableLongSessionFailover sets the "disable_long_session_failover" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableDisableLongSessionFailover(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetDisableLongSessionFailover(*v)
+	}
+	return _u
+}
+
 // SetFallbackGroupID sets the "fallback_group_id" field.
 func (_u *GroupUpdateOne) SetFallbackGroupID(v int64) *GroupUpdateOne {
 	_u.mutation.ResetFallbackGroupID()
@@ -3280,6 +3311,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.ClaudeOauthRequestGateDisabled(); ok {
 		_spec.SetField(group.FieldClaudeOauthRequestGateDisabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.DisableLongSessionFailover(); ok {
+		_spec.SetField(group.FieldDisableLongSessionFailover, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.FallbackGroupID(); ok {
 		_spec.SetField(group.FieldFallbackGroupID, field.TypeInt64, value)

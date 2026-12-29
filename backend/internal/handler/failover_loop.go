@@ -50,6 +50,10 @@ type FailoverState struct {
 	// MarketInvalidatedSeen: a candidate was refused because its sharing
 	// mode or listing changed.
 	MarketInvalidatedSeen bool
+	// DisableCrossAccountSwitch permits same-account retries for transient
+	// errors but forbids switching to a different account (returning
+	// FailoverExhausted instead).
+	DisableCrossAccountSwitch bool
 	// keptExcluded: candidates excluded for the whole request, also across
 	// the 503 backoff that clears FailedAccountIDs: market invalidations,
 	// local carpool "devices full" refusals (nothing was sent to either, so
@@ -103,6 +107,9 @@ func (s *FailoverState) HandleFailoverError(
 		}
 		s.excludeForRequest(accountID)
 		logger.FromContext(ctx).Info("gateway.failover_market_invalidated", zap.Int64("account_id", accountID))
+		if s.DisableCrossAccountSwitch {
+			return FailoverExhausted
+		}
 		return FailoverContinue
 	}
 	s.LastFailoverErr = failoverErr
@@ -125,6 +132,9 @@ func (s *FailoverState) HandleFailoverError(
 			zap.Int("switch_count", s.SwitchCount),
 			zap.Int("max_switches", s.MaxSwitches),
 		)
+		if s.DisableCrossAccountSwitch {
+			return FailoverExhausted
+		}
 		return FailoverContinue
 	}
 
@@ -156,7 +166,14 @@ func (s *FailoverState) HandleFailoverError(
 		s.excludeForRequest(accountID)
 	}
 
-	// 检查是否耗尽
+	// 检查是否禁止跨号切换或耗尽
+	if s.DisableCrossAccountSwitch {
+		logger.FromContext(ctx).Info("gateway.failover_cross_account_blocked",
+			zap.Int64("account_id", accountID),
+			zap.Int("upstream_status", failoverErr.StatusCode),
+		)
+		return FailoverExhausted
+	}
 	if s.SwitchCount >= s.MaxSwitches {
 		return FailoverExhausted
 	}
@@ -181,6 +198,9 @@ func (s *FailoverState) HandleFailoverError(
 // 返回 FailoverExhausted 时，调用方应返回错误响应。
 // 返回 FailoverCanceled 时，调用方应直接 return。
 func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAction {
+	if s.DisableCrossAccountSwitch {
+		return FailoverExhausted
+	}
 	// A request whose failures were all market invalidations has nothing to
 	// back off from; a second exhaustion right after a backoff (no new
 	// attempt) ends with the last real error.

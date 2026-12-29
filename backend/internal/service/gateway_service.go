@@ -1007,6 +1007,10 @@ type GatewayService struct {
 	// refusalAudit encrypts and stores truncated request/response excerpts on
 	// Anthropic stop_reason="refusal"; nil = off.
 	refusalAudit *UsageRefusalAuditService
+
+	// refusalGuard tracks per-API-key refusal bursts for alerting, failover
+	// blocking, and short cooldowns; nil = off.
+	refusalGuard *RefusalGuardService
 }
 
 // SetUsageRefusalAuditService attaches the optional refusal audit service.
@@ -1015,6 +1019,14 @@ func (s *GatewayService) SetUsageRefusalAuditService(svc *UsageRefusalAuditServi
 		return
 	}
 	s.refusalAudit = svc
+}
+
+// SetRefusalGuardService attaches the optional refusal guard service.
+func (s *GatewayService) SetRefusalGuardService(svc *RefusalGuardService) {
+	if s == nil {
+		return
+	}
+	s.refusalGuard = svc
 }
 
 func (s *GatewayService) refusalAuditMaxResponseBytes() int {
@@ -1423,6 +1435,9 @@ func (s *GatewayService) refreshStickySessionTTLForAccount(ctx context.Context, 
 
 func (s *GatewayService) setStickySessionAccount(ctx context.Context, groupID *int64, sessionHash string, accountID, previousAccountID int64) {
 	if stickyOwnershipSelection(ctx) {
+		return
+	}
+	if boundID := noStickyRebindAccountID(ctx); boundID > 0 && accountID != boundID {
 		return
 	}
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
@@ -2494,7 +2509,24 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 		})
 	}
 
+	noRebindPolicy := noStickyRebindPolicyFromContext(ctx)
+	lockedAccountID := noRebindPolicy.lockedAccountID
+	if noRebindPolicy.enabled && lockedAccountID == 0 && stickyAccountID > 0 {
+		lockedAccountID = stickyAccountID
+		ctx = WithNoStickyRebind(ctx, lockedAccountID)
+	}
+	defer func() {
+		if lockedAccountID > 0 && selection == nil && selectionErr != nil {
+			var selFail *SelectionFailureError
+			if errors.Is(selectionErr, ErrNoAvailableAccounts) || errors.As(selectionErr, &selFail) {
+				selectionErr = ErrLongSessionBoundAccountUnavailable
+			}
+		}
+	}()
 	if s.concurrencyService == nil || !cfg.LoadBatchEnabled {
+		if lockedAccountID > 0 {
+			return s.selectLockedAccountWithoutLoadBatch(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform, hasForcePlatform, lockedAccountID, stickyFromPointer, sessionKeyForAccount, &cfg)
+		}
 		// 复制排除列表，用于会话限制拒绝时的重试
 		localExcluded := make(map[int64]struct{})
 		for k, v := range excludedIDs {
@@ -2611,6 +2643,12 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 	accounts, useMixed, err := s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
 	if err != nil {
 		return nil, err
+	}
+	if lockedAccountID > 0 {
+		accounts = filterAccountsByID(accounts, lockedAccountID)
+		if len(accounts) == 0 {
+			return nil, ErrLongSessionBoundAccountUnavailable
+		}
 	}
 	if len(accounts) == 0 {
 		return nil, ErrNoAvailableAccounts
@@ -3853,6 +3891,84 @@ func (s *GatewayService) IncrementAccountRPM(ctx context.Context, accountID int6
 	}
 	_, err := s.rpmCache.IncrementRPM(ctx, accountID)
 	return err
+}
+
+func filterAccountsByID(accounts []Account, id int64) []Account {
+	for i := range accounts {
+		if accounts[i].ID == id {
+			return accounts[i : i+1]
+		}
+	}
+	return nil
+}
+
+func (s *GatewayService) selectLockedAccountWithoutLoadBatch(
+	ctx context.Context,
+	groupID *int64,
+	sessionHash string,
+	requestedModel string,
+	excludedIDs map[int64]struct{},
+	platform string,
+	hasForcePlatform bool,
+	lockedID int64,
+	stickyFromPointer bool,
+	sessionKeyForAccount func(*Account) string,
+	cfg *config.GatewaySchedulingConfig,
+) (*AccountSelectionResult, error) {
+	if _, excluded := excludedIDs[lockedID]; excluded {
+		return nil, ErrLongSessionBoundAccountUnavailable
+	}
+	accounts, useMixed, err := s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
+	if err != nil {
+		return nil, err
+	}
+	accounts = filterAccountsByID(accounts, lockedID)
+	if len(accounts) == 0 {
+		return nil, ErrLongSessionBoundAccountUnavailable
+	}
+	acc := &accounts[0]
+	if !s.isAccountInGroupForSelection(ctx, acc, groupID) ||
+		!s.isAccountSchedulableForSelection(ctx, acc) ||
+		!s.isAccountAllowedForPlatform(acc, platform, useMixed) ||
+		(requestedModel != "" && !s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel)) ||
+		!s.isAccountSchedulableForModelSelection(ctx, acc, requestedModel) ||
+		!s.isAccountSchedulableForQuota(acc) ||
+		!s.isAccountSchedulableForWindowCost(ctx, acc, true) ||
+		!s.isAccountSchedulableForRPM(ctx, acc, true) {
+		return nil, ErrLongSessionBoundAccountUnavailable
+	}
+	result, err := s.tryAcquireAccountSlot(ctx, acc)
+	if err == nil && result.Acquired {
+		if !s.checkAndRegisterSession(ctx, acc, sessionKeyForAccount(acc)) {
+			result.ReleaseFunc()
+			return nil, ErrLongSessionBoundAccountUnavailable
+		}
+		s.touchStickyHit(ctx, groupID, sessionHash, acc, stickyFromPointer)
+		return &AccountSelectionResult{
+			Account:     acc,
+			Acquired:    true,
+			ReleaseFunc: result.ReleaseFunc,
+		}, nil
+	}
+	if !s.checkAndRegisterSession(ctx, acc, sessionKeyForAccount(acc)) {
+		return nil, ErrLongSessionBoundAccountUnavailable
+	}
+	if s.concurrencyService != nil {
+		waitingCount, _ := s.concurrencyService.GetAccountWaitingCount(ctx, acc.ID)
+		if s.accountUsesSuccessOnlyStickyForAccount(ctx, acc) || waitingCount < cfg.StickySessionMaxWaiting {
+			s.touchStickyHit(ctx, groupID, sessionHash, acc, stickyFromPointer)
+			return &AccountSelectionResult{
+				Account: acc,
+				WaitPlan: &AccountWaitPlan{
+					AccountID:      acc.ID,
+					MaxConcurrency: acc.Concurrency,
+					Timeout:        cfg.StickySessionWaitTimeout,
+					MaxWaiting:     cfg.StickySessionMaxWaiting,
+				},
+			}, nil
+		}
+	}
+	return nil, ErrLongSessionBoundAccountUnavailable
 }
 
 // checkAndRegisterSession 检查并注册会话，用于会话数量限制
@@ -10059,7 +10175,9 @@ func (s *GatewayService) billingDeps() *billingDeps {
 }
 
 func (s *GatewayService) persistUsageLog(ctx context.Context, usageLog *UsageLog, refusalAudit *RefusalAuditCapture) {
-	if refusalAudit == nil || s.refusalAudit == nil || !s.refusalAudit.Enabled() {
+	saveAudit := refusalAudit != nil && s.refusalAudit != nil && s.refusalAudit.Enabled()
+	recordGuard := usageLog != nil && usageLog.StopReason != nil && *usageLog.StopReason == refusalStopReasonValue && usageLog.APIKeyID > 0 && s.refusalGuard != nil && s.refusalGuard.Enabled()
+	if !saveAudit && !recordGuard {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		return
 	}
@@ -10070,13 +10188,18 @@ func (s *GatewayService) persistUsageLog(ctx context.Context, usageLog *UsageLog
 	defer cancel()
 	inserted, err := s.usageLogRepo.Create(usageCtx, usageLog)
 	if err != nil {
-		logger.LegacyPrintf("service.gateway", "Create usage log failed for refusal audit: %v", err)
+		logger.LegacyPrintf("service.gateway", "Create usage log failed for refusal handling: %v", err)
 		return
 	}
-	if !inserted || usageLog.ID <= 0 {
+	if !inserted {
 		return
 	}
-	s.refusalAudit.Save(usageCtx, usageLog, refusalAudit)
+	if recordGuard {
+		s.refusalGuard.RecordRefusal(usageCtx, usageLog.APIKeyID, usageLog.UserID, usageLog.AccountID, usageLog.Model, usageLog.RequestID)
+	}
+	if saveAudit && usageLog.ID > 0 {
+		s.refusalAudit.Save(usageCtx, usageLog, refusalAudit)
+	}
 }
 
 func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usageLog *UsageLog, logKey string) {

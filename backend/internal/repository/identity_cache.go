@@ -1071,12 +1071,21 @@ func (c *identityCache) ResetCarpoolAdmissionCycle(ctx context.Context, accountI
 			}
 			sort.Slice(entries, func(i, j int) bool { return carpoolDeviceRecordOlder(&entries[i].record, &entries[j].record) })
 			if count > 0 && policy.EvictIdleHours > 0 {
-				// Entries are sorted least-recently-seen first, so the idle
-				// ones form a prefix. Fewer idle records than needed means
-				// fewer (possibly zero) evictions; this cycle is not retried.
-				cutoff := carpoolNow().Add(-time.Duration(policy.EvictIdleHours) * time.Hour).Unix()
+				// Entries are sorted least-recently-seen first, and
+				// effectiveIdle = (now - lastSeen) - pauseOverlap(lastSeen, now)
+				// is monotonically non-increasing in lastSeen, so qualifying
+				// idle records still form a prefix. Fewer idle records than
+				// needed means fewer (possibly zero) evictions; this cycle is
+				// not retried.
+				nowUnix := carpoolNow().Unix()
+				minIdleSeconds := int64(policy.EvictIdleHours) * 3600
 				idle := 0
-				for idle < count && entries[idle].record.LastSeenAt <= cutoff {
+				for idle < count {
+					lastSeen := entries[idle].record.LastSeenAt
+					effectiveIdle := (nowUnix - lastSeen) - service.CarpoolPauseOverlapSeconds(lastSeen, nowUnix, policy.PauseWindows)
+					if effectiveIdle < minIdleSeconds {
+						break
+					}
 					idle++
 				}
 				count = idle

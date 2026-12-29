@@ -165,6 +165,7 @@ type CreateGroupInput struct {
 	ClaudeCodeOnly                 bool   // 仅允许 Claude Code 客户端
 	AllowClaudeContext1MBeta       bool   // 是否保留 context-1m beta
 	ClaudeOAuthRequestGateDisabled bool   // 是否关闭 Claude OAuth 请求形状保护
+	DisableLongSessionFailover     bool   // 禁止长会话跨号 Failover（仅 anthropic）
 	ClaudeEnvironmentMode          string // # Environment 处理模式：off/rewrite/remove
 	ClaudeEnvironmentRewrite       bool   // 是否改写 Claude Code 的 # Environment 段
 	FallbackGroupID                *int64 // 降级分组 ID
@@ -233,6 +234,7 @@ type UpdateGroupInput struct {
 	ClaudeCodeOnly                 *bool // 仅允许 Claude Code 客户端
 	AllowClaudeContext1MBeta       *bool // 是否保留 context-1m beta
 	ClaudeOAuthRequestGateDisabled *bool // 是否关闭 Claude OAuth 请求形状保护
+	DisableLongSessionFailover     *bool // 禁止长会话跨号 Failover（仅 anthropic）
 	ClaudeEnvironmentMode          *string
 	ClaudeEnvironmentRewrite       *bool  // 是否改写 Claude Code 的 # Environment 段
 	FallbackGroupID                *int64 // 降级分组 ID
@@ -1004,6 +1006,13 @@ func (s *adminServiceImpl) GetGroup(ctx context.Context, id int64) (*Group, erro
 
 // validateGroupRateMultiplier rejects negative or non-finite group rates. Zero is
 // allowed (free groups and hosted-usage groups require it).
+func validateDisableLongSessionFailoverPlatform(enabled bool, platform string) error {
+	if enabled && platform != PlatformAnthropic {
+		return infraerrors.BadRequest("INVALID_LONG_SESSION_FAILOVER_PLATFORM", "disable_long_session_failover is only supported for anthropic groups")
+	}
+	return nil
+}
+
 func validateGroupRateMultiplier(rate float64) error {
 	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 {
 		return infraerrors.BadRequest("INVALID_RATE_MULTIPLIER", "rate_multiplier must be a finite number >= 0")
@@ -1165,6 +1174,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		}
 	}
 
+	if err := validateDisableLongSessionFailoverPlatform(input.DisableLongSessionFailover, platform); err != nil {
+		return nil, err
+	}
 	claudeEnvironmentMode := NormalizeClaudeEnvironmentMode(input.ClaudeEnvironmentMode, input.ClaudeEnvironmentRewrite)
 	group := &Group{
 		Name:                             input.Name,
@@ -1188,6 +1200,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		ClaudeCodeOnly:                   input.ClaudeCodeOnly,
 		AllowClaudeContext1MBeta:         input.AllowClaudeContext1MBeta,
 		ClaudeOAuthRequestGateDisabled:   input.ClaudeOAuthRequestGateDisabled,
+		DisableLongSessionFailover:       input.DisableLongSessionFailover,
 		ClaudeEnvironmentMode:            claudeEnvironmentMode,
 		ClaudeEnvironmentRewrite:         claudeEnvironmentMode == ClaudeEnvironmentModeRewrite,
 		FallbackGroupID:                  input.FallbackGroupID,
@@ -1512,6 +1525,12 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.ClaudeOAuthRequestGateDisabled != nil {
 		group.ClaudeOAuthRequestGateDisabled = *input.ClaudeOAuthRequestGateDisabled
+	}
+	if input.DisableLongSessionFailover != nil {
+		group.DisableLongSessionFailover = *input.DisableLongSessionFailover
+	}
+	if err := validateDisableLongSessionFailoverPlatform(group.DisableLongSessionFailover, group.Platform); err != nil {
+		return nil, err
 	}
 	if input.ClaudeEnvironmentMode != nil {
 		group.ClaudeEnvironmentMode = NormalizeClaudeEnvironmentMode(*input.ClaudeEnvironmentMode, false)
@@ -2692,6 +2711,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, CarpoolNextMaintenanceKey)
 	delete(input.Extra, CarpoolMaintenanceGenerationKey)
 	delete(input.Extra, CarpoolInitialMaintenanceKey)
+	delete(input.Extra, CarpoolPauseWindowsKey)
 	// Prepare bulk updates for columns and JSONB fields.
 	bulkExtra := input.Extra
 	if hasAntigravity && bulkExtra != nil {

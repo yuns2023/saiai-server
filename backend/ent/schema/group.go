@@ -130,6 +130,9 @@ func (Group) Fields() []ent.Field {
 		field.Bool("claude_oauth_request_gate_disabled").
 			Default(false).
 			Comment("是否关闭 Claude OAuth 请求形状保护（默认开启保护）"),
+		field.Bool("disable_long_session_failover").
+			Default(false).
+			Comment("禁止长会话跨号 Failover（仅 anthropic 平台使用）"),
 		field.Int64("fallback_group_id").
 			Optional().
 			Nillable().

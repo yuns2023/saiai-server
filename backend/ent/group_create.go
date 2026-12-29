@@ -414,6 +414,20 @@ func (_c *GroupCreate) SetNillableClaudeOauthRequestGateDisabled(v *bool) *Group
 	return _c
 }
 
+// SetDisableLongSessionFailover sets the "disable_long_session_failover" field.
+func (_c *GroupCreate) SetDisableLongSessionFailover(v bool) *GroupCreate {
+	_c.mutation.SetDisableLongSessionFailover(v)
+	return _c
+}
+
+// SetNillableDisableLongSessionFailover sets the "disable_long_session_failover" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableDisableLongSessionFailover(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetDisableLongSessionFailover(*v)
+	}
+	return _c
+}
+
 // SetFallbackGroupID sets the "fallback_group_id" field.
 func (_c *GroupCreate) SetFallbackGroupID(v int64) *GroupCreate {
 	_c.mutation.SetFallbackGroupID(v)
@@ -914,6 +928,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultClaudeOauthRequestGateDisabled
 		_c.mutation.SetClaudeOauthRequestGateDisabled(v)
 	}
+	if _, ok := _c.mutation.DisableLongSessionFailover(); !ok {
+		v := group.DefaultDisableLongSessionFailover
+		_c.mutation.SetDisableLongSessionFailover(v)
+	}
 	if _, ok := _c.mutation.BlockedModelPatterns(); !ok {
 		v := group.DefaultBlockedModelPatterns
 		_c.mutation.SetBlockedModelPatterns(v)
@@ -1070,6 +1088,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.ClaudeOauthRequestGateDisabled(); !ok {
 		return &ValidationError{Name: "claude_oauth_request_gate_disabled", err: errors.New(`ent: missing required field "Group.claude_oauth_request_gate_disabled"`)}
+	}
+	if _, ok := _c.mutation.DisableLongSessionFailover(); !ok {
+		return &ValidationError{Name: "disable_long_session_failover", err: errors.New(`ent: missing required field "Group.disable_long_session_failover"`)}
 	}
 	if _, ok := _c.mutation.BlockedModelPatterns(); !ok {
 		return &ValidationError{Name: "blocked_model_patterns", err: errors.New(`ent: missing required field "Group.blocked_model_patterns"`)}
@@ -1298,6 +1319,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ClaudeOauthRequestGateDisabled(); ok {
 		_spec.SetField(group.FieldClaudeOauthRequestGateDisabled, field.TypeBool, value)
 		_node.ClaudeOauthRequestGateDisabled = value
+	}
+	if value, ok := _c.mutation.DisableLongSessionFailover(); ok {
+		_spec.SetField(group.FieldDisableLongSessionFailover, field.TypeBool, value)
+		_node.DisableLongSessionFailover = value
 	}
 	if value, ok := _c.mutation.FallbackGroupID(); ok {
 		_spec.SetField(group.FieldFallbackGroupID, field.TypeInt64, value)
@@ -2007,6 +2032,18 @@ func (u *GroupUpsert) SetClaudeOauthRequestGateDisabled(v bool) *GroupUpsert {
 // UpdateClaudeOauthRequestGateDisabled sets the "claude_oauth_request_gate_disabled" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateClaudeOauthRequestGateDisabled() *GroupUpsert {
 	u.SetExcluded(group.FieldClaudeOauthRequestGateDisabled)
+	return u
+}
+
+// SetDisableLongSessionFailover sets the "disable_long_session_failover" field.
+func (u *GroupUpsert) SetDisableLongSessionFailover(v bool) *GroupUpsert {
+	u.Set(group.FieldDisableLongSessionFailover, v)
+	return u
+}
+
+// UpdateDisableLongSessionFailover sets the "disable_long_session_failover" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateDisableLongSessionFailover() *GroupUpsert {
+	u.SetExcluded(group.FieldDisableLongSessionFailover)
 	return u
 }
 
@@ -2941,6 +2978,20 @@ func (u *GroupUpsertOne) SetClaudeOauthRequestGateDisabled(v bool) *GroupUpsertO
 func (u *GroupUpsertOne) UpdateClaudeOauthRequestGateDisabled() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateClaudeOauthRequestGateDisabled()
+	})
+}
+
+// SetDisableLongSessionFailover sets the "disable_long_session_failover" field.
+func (u *GroupUpsertOne) SetDisableLongSessionFailover(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetDisableLongSessionFailover(v)
+	})
+}
+
+// UpdateDisableLongSessionFailover sets the "disable_long_session_failover" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateDisableLongSessionFailover() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateDisableLongSessionFailover()
 	})
 }
 
@@ -4104,6 +4155,20 @@ func (u *GroupUpsertBulk) SetClaudeOauthRequestGateDisabled(v bool) *GroupUpsert
 func (u *GroupUpsertBulk) UpdateClaudeOauthRequestGateDisabled() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateClaudeOauthRequestGateDisabled()
+	})
+}
+
+// SetDisableLongSessionFailover sets the "disable_long_session_failover" field.
+func (u *GroupUpsertBulk) SetDisableLongSessionFailover(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetDisableLongSessionFailover(v)
+	})
+}
+
+// UpdateDisableLongSessionFailover sets the "disable_long_session_failover" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateDisableLongSessionFailover() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateDisableLongSessionFailover()
 	})
 }
 

@@ -71,6 +71,8 @@ const (
 	FieldAllowClaudeContext1mBeta = "allow_claude_context_1m_beta"
 	// FieldClaudeOauthRequestGateDisabled holds the string denoting the claude_oauth_request_gate_disabled field in the database.
 	FieldClaudeOauthRequestGateDisabled = "claude_oauth_request_gate_disabled"
+	// FieldDisableLongSessionFailover holds the string denoting the disable_long_session_failover field in the database.
+	FieldDisableLongSessionFailover = "disable_long_session_failover"
 	// FieldFallbackGroupID holds the string denoting the fallback_group_id field in the database.
 	FieldFallbackGroupID = "fallback_group_id"
 	// FieldFallbackGroupIDOnInvalidRequest holds the string denoting the fallback_group_id_on_invalid_request field in the database.
@@ -233,6 +235,7 @@ var Columns = []string{
 	FieldClaudeCodeOnly,
 	FieldAllowClaudeContext1mBeta,
 	FieldClaudeOauthRequestGateDisabled,
+	FieldDisableLongSessionFailover,
 	FieldFallbackGroupID,
 	FieldFallbackGroupIDOnInvalidRequest,
 	FieldModelRouting,
@@ -327,6 +330,8 @@ var (
 	DefaultAllowClaudeContext1mBeta bool
 	// DefaultClaudeOauthRequestGateDisabled holds the default value on creation for the "claude_oauth_request_gate_disabled" field.
 	DefaultClaudeOauthRequestGateDisabled bool
+	// DefaultDisableLongSessionFailover holds the default value on creation for the "disable_long_session_failover" field.
+	DefaultDisableLongSessionFailover bool
 	// DefaultBlockedModelPatterns holds the default value on creation for the "blocked_model_patterns" field.
 	DefaultBlockedModelPatterns []string
 	// DefaultModelRateMultipliers holds the default value on creation for the "model_rate_multipliers" field.
@@ -529,6 +534,11 @@ func ByAllowClaudeContext1mBeta(opts ...sql.OrderTermOption) OrderOption {
 // ByClaudeOauthRequestGateDisabled orders the results by the claude_oauth_request_gate_disabled field.
 func ByClaudeOauthRequestGateDisabled(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldClaudeOauthRequestGateDisabled, opts...).ToFunc()
+}
+
+// ByDisableLongSessionFailover orders the results by the disable_long_session_failover field.
+func ByDisableLongSessionFailover(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDisableLongSessionFailover, opts...).ToFunc()
 }
 
 // ByFallbackGroupID orders the results by the fallback_group_id field.

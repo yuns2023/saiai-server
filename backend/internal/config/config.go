@@ -473,6 +473,9 @@ type GatewayConfig struct {
 	// RefusalAudit: Anthropic stop_reason=refusal 截断加密留存配置
 	RefusalAudit GatewayRefusalAuditConfig `mapstructure:"refusal_audit"`
 
+	// RefusalGuard: Anthropic stop_reason=refusal 高频实时告警 + Key 级冷却/禁跨号
+	RefusalGuard GatewayRefusalGuardConfig `mapstructure:"refusal_guard"`
+
 	// UserGroupRateCacheTTLSeconds: 用户分组倍率热路径缓存 TTL（秒）
 	UserGroupRateCacheTTLSeconds int `mapstructure:"user_group_rate_cache_ttl_seconds"`
 	// ModelsListCacheTTLSeconds: /v1/models 模型列表短缓存 TTL（秒）
@@ -713,6 +716,19 @@ type GatewayRefusalAuditConfig struct {
 	RetentionDays    int  `mapstructure:"retention_days"`
 	MaxRequestBytes  int  `mapstructure:"max_request_bytes"`
 	MaxResponseBytes int  `mapstructure:"max_response_bytes"`
+}
+
+// GatewayRefusalGuardConfig configures sliding-window alerting, cross-account
+// failover blocking, and short cooldowns when a single API key triggers
+// frequent Anthropic stop_reason="refusal" responses.
+type GatewayRefusalGuardConfig struct {
+	Enabled                bool `mapstructure:"enabled"`
+	WindowMinutes          int  `mapstructure:"window_minutes"`
+	AlertThreshold         int  `mapstructure:"alert_threshold"`
+	BlockFailoverThreshold int  `mapstructure:"block_failover_threshold"`
+	CooldownThreshold      int  `mapstructure:"cooldown_threshold"`
+	CooldownMinutes        int  `mapstructure:"cooldown_minutes"`
+	AlertDedupeMinutes     int  `mapstructure:"alert_dedupe_minutes"`
 }
 
 // Configured reports whether the selected, single moderation engine can run.
@@ -1570,6 +1586,13 @@ func setDefaults() {
 	viper.SetDefault("gateway.refusal_audit.retention_days", 14)
 	viper.SetDefault("gateway.refusal_audit.max_request_bytes", 16384)
 	viper.SetDefault("gateway.refusal_audit.max_response_bytes", 8192)
+	viper.SetDefault("gateway.refusal_guard.enabled", true)
+	viper.SetDefault("gateway.refusal_guard.window_minutes", 10)
+	viper.SetDefault("gateway.refusal_guard.alert_threshold", 5)
+	viper.SetDefault("gateway.refusal_guard.block_failover_threshold", 5)
+	viper.SetDefault("gateway.refusal_guard.cooldown_threshold", 15)
+	viper.SetDefault("gateway.refusal_guard.cooldown_minutes", 10)
+	viper.SetDefault("gateway.refusal_guard.alert_dedupe_minutes", 30)
 	// 用户消息串行队列默认值
 	viper.SetDefault("gateway.user_message_queue.enabled", false)
 	viper.SetDefault("gateway.claude_session_initial_serial.enabled", true)
@@ -2186,6 +2209,24 @@ func (c *Config) Validate() error {
 	}
 	if n := c.Gateway.RefusalAudit.MaxResponseBytes; n < 1024 || n > 131072 {
 		return fmt.Errorf("gateway.refusal_audit.max_response_bytes must be between 1024 and 131072")
+	}
+	if n := c.Gateway.RefusalGuard.WindowMinutes; n < 1 || n > 1440 {
+		return fmt.Errorf("gateway.refusal_guard.window_minutes must be between 1 and 1440")
+	}
+	if n := c.Gateway.RefusalGuard.AlertThreshold; n < 0 || n > 10000 {
+		return fmt.Errorf("gateway.refusal_guard.alert_threshold must be between 0 and 10000")
+	}
+	if n := c.Gateway.RefusalGuard.BlockFailoverThreshold; n < 0 || n > 10000 {
+		return fmt.Errorf("gateway.refusal_guard.block_failover_threshold must be between 0 and 10000")
+	}
+	if n := c.Gateway.RefusalGuard.CooldownThreshold; n < 0 || n > 10000 {
+		return fmt.Errorf("gateway.refusal_guard.cooldown_threshold must be between 0 and 10000")
+	}
+	if n := c.Gateway.RefusalGuard.CooldownMinutes; n < 1 || n > 1440 {
+		return fmt.Errorf("gateway.refusal_guard.cooldown_minutes must be between 1 and 1440")
+	}
+	if n := c.Gateway.RefusalGuard.AlertDedupeMinutes; n < 1 || n > 1440 {
+		return fmt.Errorf("gateway.refusal_guard.alert_dedupe_minutes must be between 1 and 1440")
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Gateway.UsageRecord.OverflowPolicy)) {
 	case UsageRecordOverflowPolicyDrop, UsageRecordOverflowPolicySample, UsageRecordOverflowPolicySync:
