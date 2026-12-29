@@ -470,6 +470,9 @@ type GatewayConfig struct {
 	// InputModeration: 异步用户输入审核 sidecar 与有界 worker 配置
 	InputModeration GatewayInputModerationConfig `mapstructure:"input_moderation"`
 
+	// RefusalAudit: Anthropic stop_reason=refusal 截断加密留存配置
+	RefusalAudit GatewayRefusalAuditConfig `mapstructure:"refusal_audit"`
+
 	// UserGroupRateCacheTTLSeconds: 用户分组倍率热路径缓存 TTL（秒）
 	UserGroupRateCacheTTLSeconds int `mapstructure:"user_group_rate_cache_ttl_seconds"`
 	// ModelsListCacheTTLSeconds: /v1/models 模型列表短缓存 TTL（秒）
@@ -694,6 +697,22 @@ type GatewayInputModerationConfig struct {
 	// EvidencePreviousKeys are former totp.encryption_key values (64 hex
 	// chars) used only to decrypt evidence written before a key rotation.
 	EvidencePreviousKeys []string `mapstructure:"evidence_previous_keys"`
+}
+
+// GatewayRefusalAuditConfig controls encrypted retention of truncated
+// request/response excerpts when an Anthropic upstream returns
+// stop_reason = "refusal". Enabled by default with 14-day encrypted retention
+// (explicitly chosen by the operator); disable via enabled=false or
+// retention_days=0 (expired-row cleanup still runs). Records are encrypted
+// with an HKDF key derived from TOTP_ENCRYPTION_KEY (with
+// gateway.input_moderation.evidence_previous_keys supported for rotation
+// decryption), skipped fail-closed when no key is configured, and readable
+// only by a personally logged-in administrator JWT.
+type GatewayRefusalAuditConfig struct {
+	Enabled          bool `mapstructure:"enabled"`
+	RetentionDays    int  `mapstructure:"retention_days"`
+	MaxRequestBytes  int  `mapstructure:"max_request_bytes"`
+	MaxResponseBytes int  `mapstructure:"max_response_bytes"`
 }
 
 // Configured reports whether the selected, single moderation engine can run.
@@ -1547,6 +1566,10 @@ func setDefaults() {
 	viper.SetDefault("gateway.input_moderation.max_job_age_hours", 24)
 	viper.SetDefault("gateway.input_moderation.evidence_retention_days", 90)
 	viper.SetDefault("gateway.input_moderation.evidence_previous_keys", []string{})
+	viper.SetDefault("gateway.refusal_audit.enabled", true)
+	viper.SetDefault("gateway.refusal_audit.retention_days", 14)
+	viper.SetDefault("gateway.refusal_audit.max_request_bytes", 16384)
+	viper.SetDefault("gateway.refusal_audit.max_response_bytes", 8192)
 	// 用户消息串行队列默认值
 	viper.SetDefault("gateway.user_message_queue.enabled", false)
 	viper.SetDefault("gateway.claude_session_initial_serial.enabled", true)
@@ -2154,6 +2177,15 @@ func (c *Config) Validate() error {
 		if decoded, err := hex.DecodeString(strings.TrimSpace(key)); err != nil || len(decoded) != 32 {
 			return fmt.Errorf("gateway.input_moderation.evidence_previous_keys entries must be 64 hex chars")
 		}
+	}
+	if days := c.Gateway.RefusalAudit.RetentionDays; days < 0 || days > 365 {
+		return fmt.Errorf("gateway.refusal_audit.retention_days must be between 0 and 365")
+	}
+	if n := c.Gateway.RefusalAudit.MaxRequestBytes; n < 1024 || n > 262144 {
+		return fmt.Errorf("gateway.refusal_audit.max_request_bytes must be between 1024 and 262144")
+	}
+	if n := c.Gateway.RefusalAudit.MaxResponseBytes; n < 1024 || n > 131072 {
+		return fmt.Errorf("gateway.refusal_audit.max_response_bytes must be between 1024 and 131072")
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Gateway.UsageRecord.OverflowPolicy)) {
 	case UsageRecordOverflowPolicyDrop, UsageRecordOverflowPolicySample, UsageRecordOverflowPolicySync:

@@ -80,6 +80,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 vi.mock('vue-router', () => ({
+  useRouter: () => ({ replace: vi.fn() }),
   useRoute: () => ({
     query: routeQuery
   })
@@ -559,6 +560,23 @@ describe('admin UsageView distribution metric toggles', () => {
     for (const request of [list, getStats, getModelStats, getSnapshotV2]) {
       expect(request.mock.lastCall![0].platform).toBe(platform)
     }
+    wrapper.unmount()
+  })
+
+  it('hides unfiltered chart containers when filtering by stop_reason=refusal', async () => {
+    Object.assign(routeQuery, { stop_reason: 'refusal' })
+    const wrapper = mount(UsageView, { global: { stubs: {
+      AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: true, UsageTable: true,
+      InputRiskAlerts: true, UsageExportProgress: true, UsageCleanupDialog: true,
+      UserBalanceHistoryModal: true, RefusalAuditModal: true, Pagination: true, Select: true, DateTimeRangePicker: true,
+      Icon: true, ModelDistributionChart: true, GroupDistributionChart: true,
+      EndpointDistributionChart: true, TokenUsageTrend: true, CacheUsageTrend: true,
+    } } })
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    expect(list.mock.lastCall![0].stop_reason).toBe('refusal')
+    expect(wrapper.find('[data-testid="usage-charts-distribution"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="usage-charts-trends"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

@@ -3229,6 +3229,10 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 	if filters.EntrypointFlagged {
 		conditions = append(conditions, "client_entrypoint IS NOT NULL")
 	}
+	if filters.StopReason != "" {
+		conditions = append(conditions, fmt.Sprintf("stop_reason = $%d", len(args)+1))
+		args = append(args, filters.StopReason)
+	}
 
 	whereClause := buildWhere(conditions)
 	var (
@@ -3972,6 +3976,10 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 	if filters.EntrypointFlagged {
 		conditions = append(conditions, "client_entrypoint IS NOT NULL")
 	}
+	if filters.StopReason != "" {
+		conditions = append(conditions, fmt.Sprintf("stop_reason = $%d", len(args)+1))
+		args = append(args, filters.StopReason)
+	}
 
 	// Subscription revenue reuses every filter above, then prices each group's
 	// subscription consumption (billing_type = 1 by history, hosted rows
@@ -4053,9 +4061,9 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 	}
 	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheTokens
 
-	// These distributions do not accept the moderation/entrypoint predicates.
+	// These distributions do not accept the moderation/entrypoint/stop_reason predicates.
 	// Do not return unfiltered endpoint totals alongside a filtered summary.
-	if filters.ModerationFlagged || filters.EntrypointFlagged {
+	if filters.ModerationFlagged || filters.EntrypointFlagged || filters.StopReason != "" {
 		stats.Endpoints = []EndpointStat{}
 		stats.UpstreamEndpoints = []EndpointStat{}
 		stats.EndpointPaths = []EndpointStat{}

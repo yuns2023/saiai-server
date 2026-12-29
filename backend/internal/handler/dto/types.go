@@ -600,6 +600,9 @@ type AdminUsageLog struct {
 	// StopReason 上游 Anthropic 原生 stop_reason（仅管理员可见；null 表示未记录/不适用）
 	StopReason *string `json:"stop_reason"`
 
+	// HasRefusalAudit 表示该条拒答记录存在尚未过期的加密审查摘要（仅管理员可见）
+	HasRefusalAudit bool `json:"has_refusal_audit,omitempty"`
+
 	// RequestBodyBytes 客户端入站请求体字节数（仅管理员可见；null 表示未知/旧记录）
 	RequestBodyBytes *int64 `json:"request_body_bytes"`
 

@@ -81,10 +81,10 @@ type traceResponseWriter struct {
 	omitBody     bool
 }
 
-// Decrypted moderation evidence must stay out of trace files, which are not
-// covered by evidence retention, holds or user deletion.
+// Decrypted moderation evidence and refusal audits must stay out of trace
+// files, which are not covered by retention, holds or user deletion.
 func traceOmitsResponseBody(path string) bool {
-	return strings.Contains(path, "/input-moderation-events/")
+	return strings.Contains(path, "/input-moderation-events/") || strings.Contains(path, "/refusal-audit")
 }
 
 // traceIsAITPInstallCodePath: one-time install codes. /i/<code> answers with the plaintext

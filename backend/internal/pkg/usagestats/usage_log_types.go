@@ -291,19 +291,22 @@ type UsageLogFilters struct {
 	// EntrypointFlagged restricts results to rows with a Claude entrypoint
 	// warning (usage_logs.client_entrypoint IS NOT NULL). Admin-only.
 	EntrypointFlagged bool
-	UserID            int64
-	APIKeyID          int64
-	AccountID         int64
-	GroupID           int64
-	Platform          string // serving account platform (accounts.platform, soft-deleted included); empty disables
-	Model             string
-	SessionID         string
-	RequestType       *int16
-	Stream            *bool
-	BillingType       *int8
-	TotalCostGT       *float64 // Filter individual requests by original cost, before discounts.
-	StartTime         *time.Time
-	EndTime           *time.Time
+	// StopReason restricts results to rows matching usage_logs.stop_reason
+	// (validated ^[a-z0-9_]{1,32}$). Admin-only.
+	StopReason  string
+	UserID      int64
+	APIKeyID    int64
+	AccountID   int64
+	GroupID     int64
+	Platform    string // serving account platform (accounts.platform, soft-deleted included); empty disables
+	Model       string
+	SessionID   string
+	RequestType *int16
+	Stream      *bool
+	BillingType *int8
+	TotalCostGT *float64 // Filter individual requests by original cost, before discounts.
+	StartTime   *time.Time
+	EndTime     *time.Time
 	// AccountSwitch restricts results to sessions that used more than one account
 	// within the selected time window, grouped by api_key_id + group_id + session_id.
 	AccountSwitch bool

@@ -534,6 +534,9 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		usage.POST("/input-moderation-events/:id/evidence/hold", h.Admin.Evidence.Hold)
 		usage.POST("/input-moderation-events/:id/evidence/release", h.Admin.Evidence.Release)
 		usage.GET("/input-moderation-evidence", h.Admin.Evidence.ListHeld)
+		if h.Admin.RefusalAudit != nil {
+			usage.GET("/:id/refusal-audit", h.Admin.RefusalAudit.View)
+		}
 		usage.GET("/search-users", h.Admin.Usage.SearchUsers)
 		usage.GET("/search-api-keys", h.Admin.Usage.SearchAPIKeys)
 		usage.GET("/cleanup-tasks", h.Admin.Usage.ListCleanupTasks)

@@ -208,6 +208,16 @@
           />
           {{ t('admin.usage.clientEntrypoint.onlyAlerts') }}
         </label>
+        <label v-if="showSessionDiagnostics" class="flex h-10 cursor-pointer items-center gap-2 text-sm">
+          <input
+            :checked="filters.stop_reason === 'refusal'"
+            :aria-label="t('admin.usage.refusalAudit.onlyRefusal')"
+            type="checkbox"
+            data-testid="usage-filter-refusal-only"
+            @change="toggleRefusalOnly"
+          />
+          {{ t('admin.usage.refusalAudit.onlyRefusal') }}
+        </label>
         <!-- Session account-switch filter -->
         <div v-if="showSessionDiagnostics" class="w-full sm:w-auto sm:min-w-[190px]">
           <label class="input-label">{{ t('admin.usage.sessionDiagnostics') }}</label>
@@ -233,7 +243,7 @@
           {{ t('common.reset') }}
         </button>
         <slot name="after-reset" />
-        <button v-if="!filters.moderation_flagged && !filters.entrypoint_flagged" type="button" @click="$emit('cleanup')" class="btn btn-danger">
+        <button v-if="!filters.moderation_flagged && !filters.entrypoint_flagged && !filters.stop_reason" type="button" @click="$emit('cleanup')" class="btn btn-danger">
           {{ t('admin.usage.cleanup.button') }}
         </button>
         <button type="button" @click="$emit('export')" :disabled="exporting" class="btn btn-primary">
@@ -355,6 +365,11 @@ const updateHighCostThreshold = () => {
 }
 
 const emitChange = () => emit('change')
+
+const toggleRefusalOnly = () => {
+  filters.value.stop_reason = filters.value.stop_reason === 'refusal' ? undefined : 'refusal'
+  emitChange()
+}
 
 const debounceUserSearch = () => {
   if (userSearchTimeout) clearTimeout(userSearchTimeout)

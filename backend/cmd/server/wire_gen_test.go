@@ -52,6 +52,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // inviteReward (Stop is nil-safe)
 		nil, // cryptoPayWorker (Stop is nil-safe)
 		nil, // moderationEvidenceCleanup
+		nil, // usageRefusalAuditCleanup (Stop is nil-safe)
 		nil, // hostedApplicationExpiry (Stop is nil-safe)
 		&service.UsageCleanupService{},
 		idempotencyCleanupSvc,
