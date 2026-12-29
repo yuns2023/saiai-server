@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -120,6 +121,10 @@ func (h *OpenAIGatewayHandler) writeCodexModelsManifestResult(c *gin.Context, ke
 		// The stale fallback applies only when every attempt failed with
 		// upstream unavailability and the candidates were exhausted.
 		if result.fallback && h.serveCodexModelsManifestFallback(c, key, group, filterBlocked, result.err) {
+			return
+		}
+		if errors.Is(result.err, service.ErrDuplicateCodexInstallationMetadata) {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", infraerrors.Message(result.err))
 			return
 		}
 		h.errorResponse(c, infraerrors.Code(result.err), "upstream_error", infraerrors.Message(result.err))

@@ -2821,15 +2821,27 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "upstream_error", "message": "Native Codex request preservation failed"}})
 			return nil, errors.New("native Codex request body changed before upstream send")
 		}
+		sendBody, targetInstallationID, err := s.prepareOpenAICodexInstallationIDHTTP(c, account, body)
+		if err != nil {
+			if errors.Is(err, ErrDuplicateCodexInstallationMetadata) {
+				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": err.Error()}})
+			} else {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "upstream_error", "message": "Failed to prepare Codex installation ID"}})
+			}
+			return nil, err
+		}
 		// Build upstream request
 		upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, reqStream)
-		upstreamReq, err := s.buildUpstreamRequest(upstreamCtx, c, account, body, token, reqStream, promptCacheKey, isCodexCLI)
+		upstreamReq, err := s.buildUpstreamRequest(upstreamCtx, c, account, sendBody, token, reqStream, promptCacheKey, isCodexCLI)
 		releaseUpstreamCtx()
 		if err != nil {
 			if errors.Is(err, errOpenAITurnStateAccountMismatch) {
 				c.JSON(http.StatusConflict, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "turn_state_account_mismatch", "message": err.Error()}})
 			}
 			return nil, err
+		}
+		if targetInstallationID != "" {
+			rewriteOpenAICodexInstallationIDHeaders(upstreamReq.Header, targetInstallationID)
 		}
 
 		// Get proxy URL

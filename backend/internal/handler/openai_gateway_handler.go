@@ -1033,6 +1033,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		c.Set(service.OpenAIParsedRequestBodyKey, parsedBody)
+		c.Set(service.OpenAIDecodedRequestBodyKey, body)
 	}
 
 	// 使用 gjson 只读提取字段做校验，避免完整 Unmarshal
@@ -1126,6 +1127,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			c.Set(service.OpenAIParsedRequestBodyKey, parsedBody)
 		}
 		body = sendBody
+		if bodyWasEncoded {
+			c.Set(service.OpenAIDecodedRequestBodyKey, sendBody)
+		}
 		setOpsRequestContext(c, reqModel, reqStream, body)
 		return true
 	}

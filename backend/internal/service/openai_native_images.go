@@ -54,13 +54,24 @@ func (s *OpenAIGatewayService) ForwardNativeCodexImage(
 		}
 	}
 	target.RawQuery = c.Request.URL.RawQuery
-	req, err := http.NewRequestWithContext(WithNativeCodexRedirectPolicy(ctx), http.MethodPost, target.String(), bytes.NewReader(body))
+	sendBody := body
+	targetInstallationID := ""
+	if !nativeRelay {
+		sendBody, targetInstallationID, err = s.prepareOpenAICodexInstallationIDImageRequest(account, c.Request.Header, body, cachedOpenAIDecodedRequestBody(c))
+		if err != nil {
+			return nil, err
+		}
+	}
+	req, err := http.NewRequestWithContext(WithNativeCodexRedirectPolicy(ctx), http.MethodPost, target.String(), bytes.NewReader(sendBody))
 	if err != nil {
 		return nil, err
 	}
 	// The original wire bytes are forwarded, so Content-Encoding and
 	// Content-Type are copied with them; the transport sets the length.
 	copyOpenAINativeRequestHeaders(req.Header, c.Request.Header, false)
+	if targetInstallationID != "" {
+		rewriteOpenAICodexInstallationIDHeaders(req.Header, targetInstallationID)
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	if nativeRelay {
 		// Turn state and session headers stay verbatim: the next Gateway

@@ -1031,6 +1031,35 @@
         </div>
       </div>
 
+      <!-- OpenAI OAuth Codex installation-id 改写策略 -->
+      <div
+        v-if="account?.platform === 'openai' && account?.type === 'oauth'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <label class="input-label" for="edit-codex-installation-id-mode">
+          {{ t('admin.accounts.openai.codexInstallationIDMode') }}
+        </label>
+        <select
+          id="edit-codex-installation-id-mode"
+          v-model="codexInstallationIDMode"
+          data-testid="codex-installation-id-mode-select"
+          class="input"
+        >
+          <option value="passthrough">{{ t('admin.accounts.openai.codexInstallationIDModePassthrough') }}</option>
+          <option value="platform">{{ t('admin.accounts.openai.codexInstallationIDModePlatform') }}</option>
+          <option value="device">{{ t('admin.accounts.openai.codexInstallationIDModeDevice') }}</option>
+        </select>
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+          {{
+            codexInstallationIDMode === 'platform'
+              ? t('admin.accounts.openai.codexInstallationIDModePlatformHint')
+              : codexInstallationIDMode === 'device'
+                ? t('admin.accounts.openai.codexInstallationIDModeDeviceHint')
+                : t('admin.accounts.openai.codexInstallationIDModePassthroughHint')
+          }}
+        </p>
+      </div>
+
       <!-- OpenAI OAuth Session Limit -->
       <div
         v-if="account?.platform === 'openai' && account?.type === 'oauth'"
@@ -2478,6 +2507,7 @@ const isOpenAINativeRelay = computed(
 const codexCLIOnlyEnabled = ref(false)
 // OpenAI OAuth Codex TLS fingerprint: on only when explicitly enabled.
 const codexTLSFingerprintEnabled = ref(false)
+const codexInstallationIDMode = ref<'passthrough' | 'platform' | 'device'>('passthrough')
 const anthropicPassthroughEnabled = ref(false)
 // Platform relay (extra.market_platform_relay): excludes passthrough.
 const marketPlatformRelayEnabled = ref(false)
@@ -2638,6 +2668,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiUpstreamProtocol.value = OPENAI_UPSTREAM_PROTOCOL_PLATFORM_COMPAT
   codexCLIOnlyEnabled.value = false
   codexTLSFingerprintEnabled.value = false
+  codexInstallationIDMode.value = 'passthrough'
   anthropicPassthroughEnabled.value = false
   marketPlatformRelayEnabled.value = false
   if (newAccount.platform === 'openai' && (newAccount.type === 'oauth' || newAccount.type === 'apikey')) {
@@ -2659,6 +2690,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     if (newAccount.type === 'oauth') {
       codexCLIOnlyEnabled.value = extra?.codex_cli_only === true
       codexTLSFingerprintEnabled.value = newAccount.enable_tls_fingerprint === true
+      const rawMode = String(newAccount.openai_codex_installation_id_mode || extra?.openai_codex_installation_id_mode || 'passthrough').trim().toLowerCase()
+      codexInstallationIDMode.value = rawMode === 'platform' || rawMode === 'device' ? rawMode : 'passthrough'
     }
   }
   if (newAccount.platform === 'anthropic' && newAccount.type === 'apikey') {
@@ -3912,6 +3945,11 @@ const handleSubmit = async () => {
           newExtra.enable_tls_fingerprint = false
         } else {
           delete newExtra.enable_tls_fingerprint
+        }
+        if (codexInstallationIDMode.value !== 'passthrough') {
+          newExtra.openai_codex_installation_id_mode = codexInstallationIDMode.value
+        } else {
+          delete newExtra.openai_codex_installation_id_mode
         }
         if (sessionLimitEnabled.value && maxSessions.value != null && maxSessions.value > 0) {
           newExtra.max_sessions = maxSessions.value

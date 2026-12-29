@@ -83,10 +83,14 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, endpoint string, nativeCod
 	if nativeCodex {
 		// Both native Codex generation and edit requests are JSON. Decode only
 		// for routing/billing; the original encoded bytes go to the provider.
-		metadataBody, _, err = decodeOpenAIRequestBody(body, c.GetHeader("Content-Encoding"), h.openAIRequestBodyDecodeLimit())
+		var decoded bool
+		metadataBody, decoded, err = decodeOpenAIRequestBody(body, c.GetHeader("Content-Encoding"), h.openAIRequestBodyDecodeLimit())
 		if err != nil {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Invalid native Codex image body encoding")
 			return
+		}
+		if decoded {
+			c.Set(service.OpenAIDecodedRequestBodyKey, metadataBody)
 		}
 		metadataEndpoint = service.OpenAIImageEndpointGenerations
 	}
@@ -168,6 +172,10 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, endpoint string, nativeCod
 			}
 			if nativeCodex && service.IsOpenAITurnStateAccountMismatch(forwardErr) {
 				h.errorResponse(c, http.StatusConflict, "turn_state_account_mismatch", "Codex turn state cannot be verified for the selected account")
+				return
+			}
+			if nativeCodex && errors.Is(forwardErr, service.ErrDuplicateCodexInstallationMetadata) {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", forwardErr.Error())
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError

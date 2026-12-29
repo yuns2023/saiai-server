@@ -260,6 +260,12 @@ func (h *OpenAIGatewayHandler) awaitCodexModelsManifestFlight(ctx context.Contex
 			own := h.runCodexModelsManifestFlight(ctx, f, "miss")
 			return own, true, !own.canceled
 		}
+		if errors.Is(shared.err, service.ErrDuplicateCodexInstallationMetadata) {
+			// The leader's per-request turn-metadata caused this 400;
+			// followers carry their own headers and must not inherit it.
+			own := h.runCodexModelsManifestFlight(ctx, f, "miss")
+			return own, true, !own.canceled
+		}
 		if shared.legacy {
 			// A relay or API-key account answered: fetch for this request as
 			// before instead of reusing another client's answer.

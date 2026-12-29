@@ -2002,6 +2002,35 @@
         </div>
       </div>
 
+      <!-- OpenAI OAuth Codex installation-id 改写策略 -->
+      <div
+        v-if="form.platform === 'openai' && accountCategory === 'oauth-based'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <label class="input-label" for="create-codex-installation-id-mode">
+          {{ t('admin.accounts.openai.codexInstallationIDMode') }}
+        </label>
+        <select
+          id="create-codex-installation-id-mode"
+          v-model="codexInstallationIDMode"
+          data-testid="codex-installation-id-mode-select"
+          class="input"
+        >
+          <option value="passthrough">{{ t('admin.accounts.openai.codexInstallationIDModePassthrough') }}</option>
+          <option value="platform">{{ t('admin.accounts.openai.codexInstallationIDModePlatform') }}</option>
+          <option value="device">{{ t('admin.accounts.openai.codexInstallationIDModeDevice') }}</option>
+        </select>
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+          {{
+            codexInstallationIDMode === 'platform'
+              ? t('admin.accounts.openai.codexInstallationIDModePlatformHint')
+              : codexInstallationIDMode === 'device'
+                ? t('admin.accounts.openai.codexInstallationIDModeDeviceHint')
+                : t('admin.accounts.openai.codexInstallationIDModePassthroughHint')
+          }}
+        </p>
+      </div>
+
       <!-- OpenAI OAuth Session Limit -->
       <div
         v-if="form.platform === 'openai' && accountCategory === 'oauth-based'"
@@ -2599,6 +2628,7 @@ const codexCLIOnlyEnabled = ref(false)
 // Per-platform default: OpenAI OAuth Codex TLS fingerprint is opt-in (off),
 // independent of the Anthropic toggle (tlsFingerprintEnabled, default on).
 const codexTLSFingerprintEnabled = ref(false)
+const codexInstallationIDMode = ref<'passthrough' | 'platform' | 'device'>('passthrough')
 const anthropicPassthroughEnabled = ref(false)
 // Platform relay (extra.market_platform_relay): excludes passthrough.
 const marketPlatformRelayEnabled = ref(false)
@@ -2919,6 +2949,7 @@ watch(
       openaiUpstreamProtocol.value = OPENAI_UPSTREAM_PROTOCOL_PLATFORM_COMPAT
       codexCLIOnlyEnabled.value = false
       codexTLSFingerprintEnabled.value = false
+      codexInstallationIDMode.value = 'passthrough'
     }
     if (newPlatform !== 'anthropic') {
       anthropicPassthroughEnabled.value = false
@@ -2941,6 +2972,7 @@ watch(
     if (platform === 'openai' && category !== 'oauth-based') {
       codexCLIOnlyEnabled.value = false
       codexTLSFingerprintEnabled.value = false
+      codexInstallationIDMode.value = 'passthrough'
       sessionLimitEnabled.value = false
       maxSessions.value = null
       sessionIdleTimeout.value = null
@@ -3181,6 +3213,7 @@ const resetForm = () => {
   openaiUpstreamProtocol.value = OPENAI_UPSTREAM_PROTOCOL_PLATFORM_COMPAT
   codexCLIOnlyEnabled.value = false
   codexTLSFingerprintEnabled.value = false
+  codexInstallationIDMode.value = 'passthrough'
   anthropicPassthroughEnabled.value = false
   marketPlatformRelayEnabled.value = false
   // Reset quota control state
@@ -3269,6 +3302,12 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.enable_tls_fingerprint = true
   } else {
     delete extra.enable_tls_fingerprint
+  }
+
+  if (accountCategory.value === 'oauth-based' && codexInstallationIDMode.value !== 'passthrough') {
+    extra.openai_codex_installation_id_mode = codexInstallationIDMode.value
+  } else {
+    delete extra.openai_codex_installation_id_mode
   }
 
   if (accountCategory.value === 'oauth-based' && sessionLimitEnabled.value && maxSessions.value != null && maxSessions.value > 0) {

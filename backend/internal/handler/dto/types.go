@@ -313,6 +313,9 @@ type Account struct {
 	ClaudeOAuthSingleDeviceAdmissionTarget       *int     `json:"claude_oauth_single_device_admission_target,omitempty"`
 	ClaudeOAuthSingleDeviceAdmissionAutoExpand   *bool    `json:"claude_oauth_single_device_admission_auto_expand_enabled,omitempty"`
 
+	// OpenAI OAuth Codex installation-id rewrite mode (passthrough/platform/device)
+	OpenAICodexInstallationIDMode string `json:"openai_codex_installation_id_mode,omitempty"`
+
 	// API Key 账号配额限制
 	QuotaLimit       *float64 `json:"quota_limit,omitempty"`
 	QuotaUsed        *float64 `json:"quota_used,omitempty"`

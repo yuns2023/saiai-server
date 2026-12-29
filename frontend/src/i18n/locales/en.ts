@@ -3499,6 +3499,17 @@ export default {
         codexTLSFingerprint: 'Codex TLS fingerprint simulation',
         codexTLSFingerprintDesc:
           'OpenAI OAuth only, off by default. When on, Codex model (HTTP/WebSocket) and control-plane requests use the verified codex-cli 0.163.0 Linux native TLS handshake (also gated by the global TLS fingerprint switch).',
+        codexInstallationIDMode: 'Codex installation ID rewrite mode',
+        codexInstallationIDModeDesc:
+          'OpenAI OAuth only (non-relay accounts). Defaults to passthrough. Original device hashes in usage_logs remain unchanged.',
+        codexInstallationIDModePassthrough: 'Passthrough (default)',
+        codexInstallationIDModePassthroughHint: 'Forward the client x-codex-installation-id unchanged.',
+        codexInstallationIDModePlatform: 'Group by account + platform (recommended)',
+        codexInstallationIDModePlatformHint:
+          'Merge clients within one account by OS/distro/arch into a small set of deterministic UUID v4 values, isolated per account; falls back to per-device isolation when the User-Agent platform is unknown.',
+        codexInstallationIDModeDevice: 'Isolate device per account only',
+        codexInstallationIDModeDeviceHint:
+          'Map each device to a different deterministic UUID v4 per account to prevent cross-account linkage without merging devices within an account.',
       },
       anthropic: {
         apiKeyPassthrough: 'Auto passthrough (auth only)',
