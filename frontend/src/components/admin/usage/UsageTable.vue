@@ -30,6 +30,22 @@
             >
               {{ t('admin.usage.clientEntrypoint.badge') }}
             </span>
+            <span
+              v-if="row.stop_reason === 'refusal'"
+              class="ml-1 inline-flex items-center rounded bg-rose-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-rose-700 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/20 dark:text-rose-300 dark:ring-rose-500/30"
+              data-testid="usage-refusal-badge"
+            >
+              {{ t('admin.usage.refusalAudit.badge') }}
+            </span>
+            <button
+              v-if="row.has_refusal_audit"
+              type="button"
+              class="ml-1 inline-flex items-center rounded border border-rose-300 bg-white px-1.5 py-0.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50 dark:border-rose-500/40 dark:bg-dark-800 dark:text-rose-300 dark:hover:bg-rose-500/10"
+              data-testid="usage-view-refusal-audit"
+              @click.stop="emit('viewRefusalAudit', row)"
+            >
+              {{ t('admin.usage.refusalAudit.viewButton') }}
+            </button>
           </div>
         </template>
 
@@ -459,7 +475,7 @@ import Icon from '@/components/icons/Icon.vue'
 import type { AdminUsageLog } from '@/types'
 
 defineProps(['data', 'loading', 'columns'])
-const emit = defineEmits(['userClick', 'sessionClick'])
+const emit = defineEmits(['userClick', 'sessionClick', 'viewRefusalAudit'])
 const { t } = useI18n()
 
 // Badge only for collected, non-valid client checks (NULL = not collected).

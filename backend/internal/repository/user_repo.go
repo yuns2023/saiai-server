@@ -227,6 +227,9 @@ func (r *userRepository) Delete(ctx context.Context, id int64) error {
 	if err := deleteUserModerationEvidence(ctx, txClient, id); err != nil {
 		return err
 	}
+	if err := deleteUserRefusalAudits(ctx, txClient, id); err != nil {
+		return err
+	}
 	if tx != nil {
 		return tx.Commit()
 	}

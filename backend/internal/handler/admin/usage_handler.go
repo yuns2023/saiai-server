@@ -3,8 +3,10 @@ package admin
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,12 +23,36 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var usageStopReasonFilterPattern = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+
 // UsageHandler handles admin usage-related requests
 type UsageHandler struct {
-	usageService   *service.UsageService
-	apiKeyService  *service.APIKeyService
-	adminService   service.AdminService
-	cleanupService *service.UsageCleanupService
+	usageService        *service.UsageService
+	apiKeyService       *service.APIKeyService
+	adminService        service.AdminService
+	cleanupService      *service.UsageCleanupService
+	refusalAuditService *service.UsageRefusalAuditService
+}
+
+// SetUsageRefusalAuditService attaches the optional refusal audit service used
+// to batch-populate has_refusal_audit on admin usage list responses.
+func (h *UsageHandler) SetUsageRefusalAuditService(svc *service.UsageRefusalAuditService) {
+	if h == nil {
+		return
+	}
+	h.refusalAuditService = svc
+}
+
+func parseOptionalStopReasonQuery(c *gin.Context) (string, error) {
+	raw := strings.TrimSpace(c.Query("stop_reason"))
+	if raw == "" {
+		return "", nil
+	}
+	normalized := strings.ToLower(raw)
+	if !usageStopReasonFilterPattern.MatchString(normalized) {
+		return "", fmt.Errorf("invalid stop_reason value")
+	}
+	return normalized, nil
 }
 
 // NewUsageHandler creates a new admin usage handler
@@ -166,6 +192,11 @@ func (h *UsageHandler) List(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
+	stopReason, stopReasonErr := parseOptionalStopReasonQuery(c)
+	if stopReasonErr != nil {
+		response.BadRequest(c, stopReasonErr.Error())
+		return
+	}
 
 	var requestType *int16
 	var stream *bool
@@ -248,6 +279,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		AccountSwitch:     accountSwitch,
 		ModerationFlagged: moderationFlagged,
 		EntrypointFlagged: entrypointFlagged,
+		StopReason:        stopReason,
 		ExactTotal:        exactTotal,
 	}
 
@@ -258,8 +290,27 @@ func (h *UsageHandler) List(c *gin.Context) {
 	}
 
 	out := make([]dto.AdminUsageLog, 0, len(records))
+	var refusalIDs []int64
 	for i := range records {
-		out = append(out, *dto.UsageLogFromServiceAdmin(&records[i]))
+		item := *dto.UsageLogFromServiceAdmin(&records[i])
+		if item.StopReason != nil && *item.StopReason == "refusal" {
+			refusalIDs = append(refusalIDs, item.ID)
+		}
+		out = append(out, item)
+	}
+	if len(refusalIDs) > 0 && h.refusalAuditService != nil {
+		lookupCtx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
+		activeIDs, lookupErr := h.refusalAuditService.FindActiveLogIDs(lookupCtx, refusalIDs)
+		cancel()
+		if lookupErr != nil {
+			slog.Warn("usage_refusal_audit_list_enrich_failed", "error", lookupErr)
+		} else {
+			for i := range out {
+				if activeIDs[out[i].ID] {
+					out[i].HasRefusalAudit = true
+				}
+			}
+		}
 	}
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
@@ -329,6 +380,11 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 	accountSwitch, err := parseOptionalBoolQuery(c, "account_switch")
 	if err != nil {
 		response.BadRequest(c, err.Error())
+		return
+	}
+	stopReason, stopReasonErr := parseOptionalStopReasonQuery(c)
+	if stopReasonErr != nil {
+		response.BadRequest(c, stopReasonErr.Error())
 		return
 	}
 
@@ -424,6 +480,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		AccountSwitch:     accountSwitch,
 		ModerationFlagged: moderationFlagged,
 		EntrypointFlagged: entrypointFlagged,
+		StopReason:        stopReason,
 	}
 
 	stats, err := h.usageService.GetStatsWithFilters(c.Request.Context(), filters)

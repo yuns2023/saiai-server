@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
 	"strings"
 
@@ -11,7 +12,11 @@ import (
 )
 
 // upstreamStopReasonMaxLen mirrors usage_logs.stop_reason VARCHAR(32).
-const upstreamStopReasonMaxLen = 32
+const (
+	upstreamStopReasonMaxLen = 32
+	refusalCategoryMaxLen    = 64
+	stopDetailsMaxBytes      = 4096
+)
 
 var upstreamStopReasonPattern = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
 
@@ -34,6 +39,105 @@ type anthropicUpstreamObservation struct {
 	// valid value was observed. Kept separate from the merged billing usage,
 	// which ignores non-positive stream deltas.
 	lastOutputTokens *int64
+
+	// Bounded refusal-audit buffer; only forwarded onto ForwardResult when the
+	// final stopReason is "refusal". maxResponseBytes == 0 uses the default
+	// 8 KiB cap; maxResponseBytes < 0 disables buffering completely.
+	maxResponseBytes  int
+	responseBuf       strings.Builder
+	rawResponseBytes  int
+	responseTruncated bool
+	refusalCategory   string
+	stopDetails       json.RawMessage
+}
+
+func (o *anthropicUpstreamObservation) responseLimit() int {
+	if o == nil || o.maxResponseBytes < 0 {
+		return 0
+	}
+	if o.maxResponseBytes == 0 {
+		return defaultRefusalAuditMaxResponseBytes
+	}
+	return o.maxResponseBytes
+}
+
+func (o *anthropicUpstreamObservation) appendRefusalText(text string) {
+	if o == nil || text == "" {
+		return
+	}
+	limit := o.responseLimit()
+	if limit <= 0 {
+		return
+	}
+	o.rawResponseBytes += len(text)
+	if o.responseTruncated {
+		return
+	}
+	remaining := limit - o.responseBuf.Len()
+	if remaining <= 0 {
+		o.responseTruncated = true
+		return
+	}
+	if len(text) <= remaining {
+		_, _ = o.responseBuf.WriteString(text)
+		return
+	}
+	prefix, _ := truncateRefusalUTF8(text, remaining)
+	_, _ = o.responseBuf.WriteString(prefix)
+	o.responseTruncated = true
+}
+
+func (o *anthropicUpstreamObservation) observeStopDetails(details gjson.Result) {
+	if o == nil || !details.Exists() || details.Type == gjson.Null || o.responseLimit() <= 0 {
+		return
+	}
+	if cat := strings.TrimSpace(details.Get("category").String()); cat != "" {
+		o.refusalCategory, _ = truncateRefusalUTF8(cat, refusalCategoryMaxLen)
+	}
+	raw := strings.TrimSpace(details.Raw)
+	if raw == "" {
+		return
+	}
+	if len(raw) <= stopDetailsMaxBytes && json.Valid([]byte(raw)) {
+		// Compact object keeping known fields if possible, or raw compact JSON.
+		if compact, err := json.Marshal(json.RawMessage(raw)); err == nil && len(compact) <= stopDetailsMaxBytes {
+			o.stopDetails = compact
+			return
+		}
+	}
+	// Oversized stop_details: retain a compact summary with category/explanation.
+	summary := map[string]string{}
+	if t := strings.TrimSpace(details.Get("type").String()); t != "" {
+		summary["type"], _ = truncateRefusalUTF8(t, 64)
+	}
+	if cat := strings.TrimSpace(details.Get("category").String()); cat != "" {
+		summary["category"], _ = truncateRefusalUTF8(cat, refusalCategoryMaxLen)
+	}
+	if exp := strings.TrimSpace(details.Get("explanation").String()); exp != "" {
+		summary["explanation"], _ = truncateRefusalUTF8(exp, 1024)
+	}
+	if len(summary) > 0 {
+		if encoded, err := json.Marshal(summary); err == nil {
+			o.stopDetails = encoded
+		}
+	}
+}
+
+func (o *anthropicUpstreamObservation) refusalResponseSnapshot() *RefusalAuditResponseSnapshot {
+	if o == nil || o.responseLimit() <= 0 {
+		return nil
+	}
+	text := o.responseBuf.String()
+	if text == "" && o.refusalCategory == "" && len(o.stopDetails) == 0 {
+		return nil
+	}
+	return &RefusalAuditResponseSnapshot{
+		ResponseText:     text,
+		RawResponseBytes: o.rawResponseBytes,
+		Truncated:        o.responseTruncated,
+		Category:         o.refusalCategory,
+		StopDetails:      o.stopDetails,
+	}
 }
 
 // numericOutputTokens accepts only whole, non-negative JSON numbers; anything
@@ -65,29 +169,95 @@ func sanitizeUpstreamStopReason(value gjson.Result) *string {
 // usage.output_tokens (if numeric) from a non-streaming
 // Anthropic Messages response body. Parse problems yield an empty observation.
 func observeAnthropicNonStreamBody(body []byte) anthropicUpstreamObservation {
+	return observeAnthropicNonStreamBodyWithLimit(body, defaultRefusalAuditMaxResponseBytes)
+}
+
+func observeAnthropicNonStreamBodyWithLimit(body []byte, maxResponseBytes int) anthropicUpstreamObservation {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return anthropicUpstreamObservation{}
+		return anthropicUpstreamObservation{maxResponseBytes: maxResponseBytes}
 	}
 	parsed := gjson.ParseBytes(body)
-	return anthropicUpstreamObservation{
+	obs := anthropicUpstreamObservation{
 		stopReason:       sanitizeUpstreamStopReason(parsed.Get("stop_reason")),
 		lastOutputTokens: numericOutputTokens(parsed.Get("usage.output_tokens")),
+		maxResponseBytes: maxResponseBytes,
 	}
+	obs.captureNonStreamRefusal(parsed)
+	return obs
+}
+
+func (o *anthropicUpstreamObservation) captureNonStreamRefusal(parsed gjson.Result) {
+	if o == nil || o.stopReason == nil || *o.stopReason != refusalStopReasonValue || o.responseLimit() <= 0 {
+		return
+	}
+	o.observeStopDetails(parsed.Get("stop_details"))
+	content := parsed.Get("content")
+	if !content.IsArray() {
+		return
+	}
+	first := true
+	content.ForEach(func(_, item gjson.Result) bool {
+		blockType := item.Get("type").String()
+		var text string
+		switch blockType {
+		case "text":
+			text = item.Get("text").String()
+		case "refusal":
+			text = item.Get("refusal").String()
+			if text == "" {
+				text = item.Get("text").String()
+			}
+		default:
+			return true
+		}
+		if text == "" {
+			return true
+		}
+		if !first {
+			o.appendRefusalText("\n")
+		}
+		o.appendRefusalText(text)
+		first = false
+		return true
+	})
 }
 
 // observeStreamEvent records stop_reason / raw output_tokens from a
-// message_delta event. Other event types (including message_start, whose
-// usage is only the initial snapshot) are ignored. A later valid stop_reason
-// overrides an earlier one; an invalid or null one never clears it.
+// message_delta event and buffers bounded refusal text from
+// content_block_delta events. Other event types (including message_start,
+// whose usage is only the initial snapshot) are ignored. A later valid
+// stop_reason overrides an earlier one; an invalid or null one never clears it.
 func (o *anthropicUpstreamObservation) observeStreamEvent(parsed gjson.Result) {
-	if o == nil || parsed.Get("type").String() != "message_delta" {
+	if o == nil {
 		return
 	}
-	if reason := sanitizeUpstreamStopReason(parsed.Get("delta.stop_reason")); reason != nil {
-		o.stopReason = reason
+	switch parsed.Get("type").String() {
+	case "content_block_delta":
+		o.observeContentBlockDelta(parsed.Get("delta"))
+	case "message_delta":
+		if reason := sanitizeUpstreamStopReason(parsed.Get("delta.stop_reason")); reason != nil {
+			o.stopReason = reason
+		}
+		if v := numericOutputTokens(parsed.Get("usage.output_tokens")); v != nil {
+			o.lastOutputTokens = v
+		}
+		o.observeStopDetails(parsed.Get("delta.stop_details"))
 	}
-	if v := numericOutputTokens(parsed.Get("usage.output_tokens")); v != nil {
-		o.lastOutputTokens = v
+}
+
+func (o *anthropicUpstreamObservation) observeContentBlockDelta(delta gjson.Result) {
+	if o == nil || !delta.Exists() || o.responseLimit() <= 0 {
+		return
+	}
+	switch delta.Get("type").String() {
+	case "text_delta":
+		o.appendRefusalText(delta.Get("text").String())
+	case "refusal", "refusal_delta":
+		text := delta.Get("refusal").String()
+		if text == "" {
+			text = delta.Get("text").String()
+		}
+		o.appendRefusalText(text)
 	}
 }
 
@@ -109,32 +279,42 @@ func bedrockRawOutputTokens(event gjson.Result) *int64 {
 // observeBedrockNonStreamBody observes a Bedrock InvokeModel body BEFORE
 // transformBedrockInvocationMetrics rewrites it.
 func observeBedrockNonStreamBody(raw []byte) anthropicUpstreamObservation {
+	return observeBedrockNonStreamBodyWithLimit(raw, defaultRefusalAuditMaxResponseBytes)
+}
+
+func observeBedrockNonStreamBodyWithLimit(raw []byte, maxResponseBytes int) anthropicUpstreamObservation {
 	if len(raw) == 0 || !gjson.ValidBytes(raw) {
-		return anthropicUpstreamObservation{}
+		return anthropicUpstreamObservation{maxResponseBytes: maxResponseBytes}
 	}
 	parsed := gjson.ParseBytes(raw)
-	return anthropicUpstreamObservation{
+	obs := anthropicUpstreamObservation{
 		stopReason:       sanitizeUpstreamStopReason(parsed.Get("stop_reason")),
 		lastOutputTokens: bedrockRawOutputTokens(parsed),
+		maxResponseBytes: maxResponseBytes,
 	}
+	obs.captureNonStreamRefusal(parsed)
+	return obs
 }
 
 // observeBedrockStreamChunk observes a decoded Bedrock chunk (Anthropic SSE
 // event JSON) BEFORE transformBedrockInvocationMetrics rewrites it. Like the
-// direct path, only message_delta events are considered.
+// direct path, message_delta and content_block_delta events are considered.
 func (o *anthropicUpstreamObservation) observeBedrockStreamChunk(raw []byte) {
 	if o == nil || len(raw) == 0 {
 		return
 	}
 	parsed := gjson.ParseBytes(raw)
-	if parsed.Get("type").String() != "message_delta" {
-		return
-	}
-	if reason := sanitizeUpstreamStopReason(parsed.Get("delta.stop_reason")); reason != nil {
-		o.stopReason = reason
-	}
-	if v := bedrockRawOutputTokens(parsed); v != nil {
-		o.lastOutputTokens = v
+	switch parsed.Get("type").String() {
+	case "content_block_delta":
+		o.observeContentBlockDelta(parsed.Get("delta"))
+	case "message_delta":
+		if reason := sanitizeUpstreamStopReason(parsed.Get("delta.stop_reason")); reason != nil {
+			o.stopReason = reason
+		}
+		if v := bedrockRawOutputTokens(parsed); v != nil {
+			o.lastOutputTokens = v
+		}
+		o.observeStopDetails(parsed.Get("delta.stop_details"))
 	}
 }
 
@@ -152,6 +332,11 @@ func (o *anthropicUpstreamObservation) applyTo(result *ForwardResult) {
 	}
 	result.StopReason = o.stopReason
 	result.UpstreamLastOutputTokens = o.lastOutputTokens
+	if o.stopReason != nil && *o.stopReason == refusalStopReasonValue {
+		result.RefusalResponse = o.refusalResponseSnapshot()
+	} else {
+		result.RefusalResponse = nil
+	}
 }
 
 // isZeroOutputUsage reports whether the upstream explicitly said it generated

@@ -152,4 +152,28 @@ describe('UsageFilters', () => {
     expect(wrapper.find('[data-testid="usage-filter-platform"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('toggles refusal-only filter and sets stop_reason=refusal', async () => {
+    listGroups.mockResolvedValue({ items: [] })
+    getModelStats.mockResolvedValue({ models: [] })
+    const modelValue: Record<string, unknown> = {}
+    const wrapper = mount(UsageFilters, {
+      props: { modelValue, exporting: false, startDate: '2026-09-18', endDate: '2026-09-19', showActions: true },
+      global: { stubs: { Select: true } },
+    })
+    await flushPromises()
+
+    const checkbox = wrapper.get('[data-testid="usage-filter-refusal-only"]')
+    expect(wrapper.find('button.btn-danger').exists()).toBe(true)
+    await checkbox.trigger('change')
+    expect(modelValue.stop_reason).toBe('refusal')
+    expect(wrapper.emitted('change')).toHaveLength(1)
+    expect(wrapper.find('button.btn-danger').exists()).toBe(false)
+
+    await checkbox.trigger('change')
+    expect(modelValue.stop_reason).toBeUndefined()
+    expect(wrapper.emitted('change')).toHaveLength(2)
+    expect(wrapper.find('button.btn-danger').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

@@ -28,6 +28,8 @@ func ProvideAdminHandlers(
 	subscriptionHandler *admin.SubscriptionHandler,
 	usageHandler *admin.UsageHandler,
 	evidenceHandler *admin.ModerationEvidenceHandler,
+	refusalAuditHandler *admin.UsageRefusalAuditHandler,
+	refusalAuditService *service.UsageRefusalAuditService,
 	userAttributeHandler *admin.UserAttributeHandler,
 	errorPassthroughHandler *admin.ErrorPassthroughHandler,
 	apiKeyHandler *admin.AdminAPIKeyHandler,
@@ -46,6 +48,7 @@ func ProvideAdminHandlers(
 	accountHandler.SetAntigravityOAuthService(antigravityOAuthService)
 	groupHandler.SetHostedOwnerService(hostedOwnerService)
 	openaiOAuthHandler.SetHostedOwnerService(hostedOwnerService)
+	usageHandler.SetUsageRefusalAuditService(refusalAuditService)
 	return &AdminHandlers{
 		Dashboard:        dashboardHandler,
 		User:             userHandler,
@@ -66,6 +69,7 @@ func ProvideAdminHandlers(
 		Subscription:     subscriptionHandler,
 		Usage:            usageHandler,
 		Evidence:         evidenceHandler,
+		RefusalAudit:     refusalAuditHandler,
 		UserAttribute:    userAttributeHandler,
 		ErrorPassthrough: errorPassthroughHandler,
 		APIKey:           apiKeyHandler,
@@ -230,6 +234,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewSubscriptionHandler,
 	admin.NewUsageHandler,
 	admin.NewModerationEvidenceHandler,
+	admin.NewUsageRefusalAuditHandler,
 	admin.NewUserAttributeHandler,
 	admin.NewErrorPassthroughHandler,
 	admin.NewAdminAPIKeyHandler,

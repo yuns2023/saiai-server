@@ -1421,6 +1421,9 @@ export interface AdminUsageLog extends UsageLog {
   // 上游 Anthropic 原生 stop_reason（仅管理员可见；null 表示未记录/不适用）
   stop_reason?: string | null
 
+  // 该条拒答记录是否存在尚未过期的加密审查摘要（仅管理员可见）
+  has_refusal_audit?: boolean
+
   // 客户端入站请求体字节数（仅管理员可见；null 表示未知/旧记录，0 表示空请求体）
   request_body_bytes?: number | null
 

@@ -1247,6 +1247,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 			// Diagnostic only: raw upstream usage, before async billing conversions.
 			service.LogZeroOutputUsage(c.Request.Context(), account, result)
+			refusalAudit := service.BuildRefusalAuditCapture(h.cfg, body, result)
 
 			clientAttestation := middleware2.GetClientAttestation(c)
 			clientEntrypoint := entrypointPolicy.clientEntrypointFlag()
@@ -1278,6 +1279,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					ClientAttestation:       clientAttestation,
 					ClientEntrypoint:        clientEntrypoint,
 					ModerationRef:           moderationRef,
+					RefusalAudit:            refusalAudit,
 					Result:                  result,
 					APIKey:                  currentAPIKey,
 					User:                    currentAPIKey.User,

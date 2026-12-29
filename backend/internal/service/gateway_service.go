@@ -812,6 +812,9 @@ type ForwardResult struct {
 	// final successful attempt (nil = not observed / not applicable). Evidence
 	// only; never used for retry, recovery or billing decisions.
 	StopReason *string
+	// RefusalResponse holds bounded upstream refusal output observed during
+	// forwarding. It is non-nil only when StopReason == "refusal".
+	RefusalResponse *RefusalAuditResponseSnapshot
 	// UpstreamLastOutputTokens is the last valid (non-negative integer) raw
 	// output_tokens reported by upstream for this attempt (nil = none). For
 	// streams it is the last message_delta value, not proof of terminal
@@ -1000,6 +1003,36 @@ type GatewayService struct {
 
 	// claudeDevicePlatform records device platforms (observe-only); nil = off.
 	claudeDevicePlatform *ClaudeDevicePlatformService
+
+	// refusalAudit encrypts and stores truncated request/response excerpts on
+	// Anthropic stop_reason="refusal"; nil = off.
+	refusalAudit *UsageRefusalAuditService
+}
+
+// SetUsageRefusalAuditService attaches the optional refusal audit service.
+func (s *GatewayService) SetUsageRefusalAuditService(svc *UsageRefusalAuditService) {
+	if s == nil {
+		return
+	}
+	s.refusalAudit = svc
+}
+
+func (s *GatewayService) refusalAuditMaxResponseBytes() int {
+	if s == nil || s.cfg == nil {
+		return defaultRefusalAuditMaxResponseBytes
+	}
+	ra := s.cfg.Gateway.RefusalAudit
+	if !ra.Enabled || ra.RetentionDays <= 0 {
+		return -1
+	}
+	if ra.MaxResponseBytes > 0 {
+		return ra.MaxResponseBytes
+	}
+	return defaultRefusalAuditMaxResponseBytes
+}
+
+func (s *GatewayService) newUpstreamObservation() anthropicUpstreamObservation {
+	return anthropicUpstreamObservation{maxResponseBytes: s.refusalAuditMaxResponseBytes()}
 }
 
 // NewGatewayService creates a new GatewayService
@@ -6634,7 +6667,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 
 	usage := &ClaudeUsage{}
-	var upstreamObs anthropicUpstreamObservation
+	upstreamObs := s.newUpstreamObservation()
 	var firstTokenMs *int
 	clientDisconnected := false
 	sawTerminalEvent := false
@@ -6937,7 +6970,7 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 	SetOpsUpstreamForwardResponseSnapshot(c, resp.StatusCode, resp.Header, body)
 
 	usage := parseClaudeUsageFromResponseBody(body)
-	upstreamObs := observeAnthropicNonStreamBody(body)
+	upstreamObs := observeAnthropicNonStreamBodyWithLimit(body, s.refusalAuditMaxResponseBytes())
 
 	writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	s.writeClaudeQuotaHeaders(ctx, c, account, resp.Header)
@@ -7358,7 +7391,7 @@ func (s *GatewayService) handleBedrockNonStreamingResponse(
 
 	// Diagnostic observation must read the raw Bedrock body: the metrics
 	// conversion below coerces non-integer values into integers.
-	upstreamObs := observeBedrockNonStreamBody(body)
+	upstreamObs := observeBedrockNonStreamBodyWithLimit(body, s.refusalAuditMaxResponseBytes())
 
 	// 转换 Bedrock 特有的 amazon-bedrock-invocationMetrics 为标准 Anthropic usage 格式
 	// 并移除该字段避免透传给客户端
@@ -8644,7 +8677,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	usage := &ClaudeUsage{}
 	// upstreamObs is evidence only (stop_reason / explicit output_tokens); it
 	// is independent from the terminal-grace recovery stop_reason tracking.
-	var upstreamObs anthropicUpstreamObservation
+	upstreamObs := s.newUpstreamObservation()
 	var firstTokenMs *int
 	var messageStartNotified bool
 	scanner := bufio.NewScanner(resp.Body)
@@ -9012,7 +9045,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			if processed.usagePatch != nil {
 				mergeSSEUsagePatch(usage, processed.usagePatch)
 			}
-			if processed.eventType == "message_delta" {
+			if processed.eventType == "message_delta" || processed.eventType == "content_block_delta" {
 				upstreamObs.observeStreamData(processed.data)
 			}
 		}
@@ -9465,7 +9498,7 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 		return nil, anthropicUpstreamObservation{}, fmt.Errorf("parse response: %w", err)
 	}
 	// Observe the raw upstream body before any gateway rewrites.
-	upstreamObs := observeAnthropicNonStreamBody(body)
+	upstreamObs := observeAnthropicNonStreamBodyWithLimit(body, s.refusalAuditMaxResponseBytes())
 
 	// 解析嵌套的 cache_creation 对象中的 5m/1h 明细
 	cc5m := gjson.GetBytes(body, "usage.cache_creation.ephemeral_5m_input_tokens")
@@ -9557,6 +9590,7 @@ func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID,
 // RecordUsageInput 记录使用量的输入参数
 type RecordUsageInput struct {
 	ModerationRef      *InputModerationUsageRef
+	RefusalAudit       *RefusalAuditCapture
 	Result             *ForwardResult
 	APIKey             *APIKey
 	User               *User
@@ -10024,6 +10058,27 @@ func (s *GatewayService) billingDeps() *billingDeps {
 	}
 }
 
+func (s *GatewayService) persistUsageLog(ctx context.Context, usageLog *UsageLog, refusalAudit *RefusalAuditCapture) {
+	if refusalAudit == nil || s.refusalAudit == nil || !s.refusalAudit.Enabled() {
+		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+		return
+	}
+	if s.usageLogRepo == nil || usageLog == nil {
+		return
+	}
+	usageCtx, cancel := detachedBillingContext(ctx)
+	defer cancel()
+	inserted, err := s.usageLogRepo.Create(usageCtx, usageLog)
+	if err != nil {
+		logger.LegacyPrintf("service.gateway", "Create usage log failed for refusal audit: %v", err)
+		return
+	}
+	if !inserted || usageLog.ID <= 0 {
+		return
+	}
+	s.refusalAudit.Save(usageCtx, usageLog, refusalAudit)
+}
+
 func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usageLog *UsageLog, logKey string) {
 	if repo == nil || usageLog == nil {
 		return
@@ -10245,7 +10300,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		// Simple mode skips settlement, so freeze the resale columns directly so
 		// a resale key's rows stay buyer-visible.
 		freezeResaleLog(usageLog, apiKey, cost, billingModel, priceMissing)
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+		s.persistUsageLog(ctx, usageLog, input.RefusalAudit)
 		logger.LegacyPrintf("service.gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
 		s.deferredService.ScheduleLastUsedUpdate(account.ID)
 		return nil
@@ -10278,7 +10333,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		// the record).
 		s.writeMarketAskBaseline(ctx, input.MarketBaseline, input.Market, marketQuote)
 	}
-	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+	s.persistUsageLog(ctx, usageLog, input.RefusalAudit)
 
 	return nil
 }

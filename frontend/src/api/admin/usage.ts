@@ -90,6 +90,8 @@ export interface AdminUsageQueryParams extends UsageQueryParams {
   moderation_flagged?: boolean
   /** Only rows with a Claude entrypoint warning (client_entrypoint IS NOT NULL). */
   entrypoint_flagged?: boolean
+  /** Exact upstream stop_reason filter (e.g. "refusal"). */
+  stop_reason?: string
   user_id?: number
   /** Platform of the serving account (accounts.platform); null/undefined = all. */
   platform?: PlatformValue | null
@@ -254,6 +256,33 @@ export async function releaseModerationEvidence(eventId: number, reason = ''): P
   return data
 }
 
+export interface RefusalAuditDetail {
+  usage_log_id: number
+  user_id: number
+  api_key_id: number
+  account_id: number
+  request_id: string
+  session_id: string
+  model: string
+  stop_reason: string
+  refusal_category: string
+  request_excerpt: string
+  request_input_bytes: number
+  request_truncated: boolean
+  response_text: string
+  response_bytes: number
+  response_truncated: boolean
+  stop_details?: Record<string, unknown> | null
+  created_at: string
+  expires_at: string
+}
+
+/** Personal admin JWT login required; shared admin API keys are rejected. */
+export async function getRefusalAudit(usageLogId: number): Promise<RefusalAuditDetail> {
+  const { data } = await apiClient.get<RefusalAuditDetail>(`/admin/usage/${usageLogId}/refusal-audit`)
+  return data
+}
+
 export const adminUsageAPI = {
   list,
   getStats,
@@ -264,7 +293,8 @@ export const adminUsageAPI = {
   cancelCleanupTask,
   getModerationEvidence,
   holdModerationEvidence,
-  releaseModerationEvidence
+  releaseModerationEvidence,
+  getRefusalAudit
 }
 
 export default adminUsageAPI

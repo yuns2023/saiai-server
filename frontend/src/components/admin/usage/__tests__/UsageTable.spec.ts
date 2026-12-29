@@ -415,4 +415,24 @@ describe('admin UsageTable tooltip', () => {
     expect(clean.find('[data-testid="usage-client-entrypoint-badge"]').exists()).toBe(false)
     clean.unmount()
   })
+
+  it('shows refusal badge and audit button when has_refusal_audit is true', async () => {
+    const row = { id: 91, request_id: 'TEST_ONLY_REFUSAL', user_id: 7, stop_reason: 'refusal', has_refusal_audit: true }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row], loading: false, columns: [] },
+      global: { stubs: { DataTable: { props: ['data'], template: '<div><slot name="cell-user" :row="data[0]" /></div>' } } },
+    })
+    expect(wrapper.get('[data-testid="usage-refusal-badge"]').text()).toBe('admin.usage.refusalAudit.badge')
+    await wrapper.get('[data-testid="usage-view-refusal-audit"]').trigger('click')
+    expect(wrapper.emitted('viewRefusalAudit')?.[0]).toEqual([row])
+    wrapper.unmount()
+
+    const expired = mount(UsageTable, {
+      props: { data: [{ id: 92, request_id: 'TEST_ONLY_REFUSAL_EXPIRED', user_id: 7, stop_reason: 'refusal', has_refusal_audit: false }], loading: false, columns: [] },
+      global: { stubs: { DataTable: { props: ['data'], template: '<div><slot name="cell-user" :row="data[0]" /></div>' } } },
+    })
+    expect(expired.find('[data-testid="usage-refusal-badge"]').exists()).toBe(true)
+    expect(expired.find('[data-testid="usage-view-refusal-audit"]').exists()).toBe(false)
+    expired.unmount()
+  })
 })

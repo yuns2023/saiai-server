@@ -26,7 +26,7 @@
             </div>
           </div>
         </div>
-        <div v-if="!filters.moderation_flagged && !filters.entrypoint_flagged" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div v-if="!filters.moderation_flagged && !filters.entrypoint_flagged && !filters.stop_reason" class="grid grid-cols-1 gap-6 lg:grid-cols-2" data-testid="usage-charts-distribution">
           <ModelDistributionChart
             v-model:source="modelDistributionSource"
             v-model:metric="modelDistributionMetric"
@@ -54,7 +54,7 @@
             :breakdown-filters="breakdownFilters"
           />
         </div>
-        <div v-if="!filters.moderation_flagged && !filters.entrypoint_flagged" class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div v-if="!filters.moderation_flagged && !filters.entrypoint_flagged && !filters.stop_reason" class="grid grid-cols-1 gap-6 lg:grid-cols-2" data-testid="usage-charts-trends">
           <EndpointDistributionChart
             v-model:source="endpointDistributionSource"
             v-model:metric="endpointDistributionMetric"
@@ -115,7 +115,7 @@
         :start-time="filters.start_time || new Date(startDate + 'T00:00:00').toISOString()"
         :end-time="filters.end_time || new Date(new Date(endDate + 'T00:00:00').getTime() + 86400000).toISOString()"
         :refresh-key="riskRefreshKey" />
-      <UsageTable :data="usageLogs" :loading="loading" :columns="visibleColumns" @userClick="handleUserClick" @sessionClick="handleSessionClick" />
+      <UsageTable :data="usageLogs" :loading="loading" :columns="visibleColumns" @userClick="handleUserClick" @sessionClick="handleSessionClick" @viewRefusalAudit="handleViewRefusalAudit" />
       <Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" />
     </div>
   </AppLayout>
@@ -134,6 +134,11 @@
     :hide-actions="true"
     @close="showBalanceHistoryModal = false; balanceHistoryUser = null"
   />
+  <RefusalAuditModal
+    :show="showRefusalAuditModal"
+    :usage-log-id="refusalAuditUsageLogId"
+    @close="showRefusalAuditModal = false; refusalAuditUsageLogId = null"
+  />
 </template>
 
 <script setup lang="ts">
@@ -144,7 +149,7 @@ import InputRiskAlerts from '@/components/admin/usage/InputRiskAlerts.vue'
 const riskRefreshKey = ref(0)
 import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatReasoningEffort, getEffectiveReasoningEffort } from '@/utils/format'
@@ -157,6 +162,7 @@ import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; impo
 import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
+import RefusalAuditModal from '@/components/admin/usage/RefusalAuditModal.vue'
 import CacheUsageTrend from '@/components/charts/CacheUsageTrend.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'; import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'; import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
@@ -170,6 +176,7 @@ type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
 type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
 const route = useRoute()
+const router = useRouter()
 const usageStats = ref<AdminUsageStatsResponse | null>(null); const usageLogs = ref<AdminUsageLog[]>([]); const loading = ref(false); const exporting = ref(false)
 const trendData = ref<TrendDataPoint[]>([]); const requestedModelStats = ref<ModelStat[]>([]); const upstreamModelStats = ref<ModelStat[]>([]); const mappingModelStats = ref<ModelStat[]>([]); const groupStats = ref<GroupStat[]>([]); const chartsLoading = ref(false); const modelStatsLoading = ref(false); const granularity = ref<'day' | 'hour' | '15m'>('hour')
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
@@ -195,6 +202,13 @@ const cleanupDialogVisible = ref(false)
 // Balance history modal state
 const showBalanceHistoryModal = ref(false)
 const balanceHistoryUser = ref<AdminUser | null>(null)
+const showRefusalAuditModal = ref(false)
+const refusalAuditUsageLogId = ref<number | null>(null)
+
+const handleViewRefusalAudit = (row: AdminUsageLog) => {
+  refusalAuditUsageLogId.value = row.id
+  showRefusalAuditModal.value = true
+}
 
 const handleUserClick = async (userId: number) => {
   try {
@@ -342,6 +356,7 @@ const applyRouteQueryFilters = () => {
     api_key_id: queryAPIKeyId,
     moderation_flagged: getSingleQueryValue(route.query.moderation_flagged) === 'true' || undefined,
     entrypoint_flagged: getSingleQueryValue(route.query.entrypoint_flagged) === 'true' || undefined,
+    stop_reason: getSingleQueryValue(route.query.stop_reason)?.trim().toLowerCase() || undefined,
     session_id: querySessionId,
     platform: queryPlatform,
     ...activeRangeParams()
@@ -411,7 +426,7 @@ const resetModelStatsCache = () => {
 }
 
 const loadModelStats = async (source: ModelDistributionSource, force = false) => {
-  if (filters.value.moderation_flagged || filters.value.entrypoint_flagged) return
+  if (filters.value.moderation_flagged || filters.value.entrypoint_flagged || filters.value.stop_reason) return
   if (!force && loadedModelSources[source]) {
     return
   }
@@ -468,7 +483,7 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
 }
 
 const loadChartData = async () => {
-  if (filters.value.moderation_flagged || filters.value.entrypoint_flagged) return
+  if (filters.value.moderation_flagged || filters.value.entrypoint_flagged || filters.value.stop_reason) return
   const seq = ++chartReqSeq
   chartsLoading.value = true
   try {
@@ -508,8 +523,22 @@ const followLiveRange = () => {
     setDateRange(presetTimeRange(activeRangePreset.value))
   }
 }
+const syncStopReasonQuery = () => {
+  if (typeof router?.replace !== 'function') return
+  const current = getSingleQueryValue(route.query.stop_reason)
+  const next = filters.value.stop_reason || undefined
+  if (current === next) return
+  const query = { ...route.query }
+  if (next) {
+    query.stop_reason = next
+  } else {
+    delete query.stop_reason
+  }
+  void router.replace({ query })
+}
 const applyFilters = () => {
   followLiveRange()
+  syncStopReasonQuery()
   pagination.page = 1
   resetModelStatsCache()
   loadLogs()
@@ -528,7 +557,7 @@ const refreshData = () => {
 }
 const resetFilters = () => {
   setDateRange(presetTimeRange('today'))
-  filters.value = { ...activeRangeParams(), session_id: undefined, request_type: undefined, billing_type: null, account_switch: undefined, total_cost_gt: undefined }
+  filters.value = { ...activeRangeParams(), session_id: undefined, request_type: undefined, billing_type: null, account_switch: undefined, total_cost_gt: undefined, stop_reason: undefined }
   granularity.value = getGranularityForRange(startDate.value, endDate.value)
   applyFilters()
 }

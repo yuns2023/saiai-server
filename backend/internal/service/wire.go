@@ -223,6 +223,14 @@ func ProvideModerationEvidenceCleanupService(db *sql.DB, repo InputModerationEvi
 	return svc
 }
 
+// ProvideUsageRefusalAuditCleanupService creates and starts the hourly refusal
+// audit retention worker.
+func ProvideUsageRefusalAuditCleanupService(db *sql.DB, repo UsageRefusalAuditRepository) *UsageRefusalAuditCleanupService {
+	svc := NewUsageRefusalAuditCleanupService(db, repo, time.Hour)
+	svc.Start()
+	return svc
+}
+
 // ProvideTimingWheelService creates and starts TimingWheelService
 func ProvideTimingWheelService() (*TimingWheelService, error) {
 	svc, err := NewTimingWheelService()
@@ -349,12 +357,14 @@ func ProvideGatewayService(
 	settingService *SettingService,
 	market *MarketRuntime,
 	devicePlatform *ClaudeDevicePlatformService,
+	refusalAudit *UsageRefusalAuditService,
 ) *GatewayService {
 	svc := NewGatewayService(accountRepo, groupRepo, usageLogRepo, usageBillingRepo, userRepo, userSubRepo, userGroupRateRepo,
 		cache, cfg, schedulerSnapshot, concurrencyService, billingService, rateLimitService, billingCacheService, identityService,
 		httpUpstream, deferredService, claudeTokenProvider, sessionLimitCache, rpmCache, digestStore, settingService)
 	svc.SetMarketRuntime(market)
 	svc.SetClaudeDevicePlatformService(devicePlatform)
+	svc.SetUsageRefusalAuditService(refusalAudit)
 	return svc
 }
 
@@ -779,6 +789,8 @@ var ProviderSet = wire.NewSet(
 	ProvideCryptoPayWorker,
 	ProvideModerationEvidenceCleanupService,
 	NewInputModerationEvidenceService,
+	ProvideUsageRefusalAuditCleanupService,
+	NewUsageRefusalAuditService,
 )
 
 // ProvideHostedSelfOnboardService wires the hosted self-onboarding service;

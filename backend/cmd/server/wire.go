@@ -76,6 +76,7 @@ func provideCleanup(
 	inviteReward *service.InviteRewardService,
 	cryptoPayWorker *service.CryptoPayWorker,
 	moderationEvidenceCleanup *service.ModerationEvidenceCleanupService,
+	usageRefusalAuditCleanup *service.UsageRefusalAuditCleanupService,
 	hostedApplicationExpiry *service.HostedApplicationExpiryWorker,
 	usageCleanup *service.UsageCleanupService,
 	idempotencyCleanup *service.IdempotencyCleanupService,
@@ -201,6 +202,10 @@ func provideCleanup(
 			}},
 			{"ModerationEvidenceCleanupService", func() error {
 				moderationEvidenceCleanup.Stop()
+				return nil
+			}},
+			{"UsageRefusalAuditCleanupService", func() error {
+				usageRefusalAuditCleanup.Stop()
 				return nil
 			}},
 			{"HostedApplicationExpiryWorker", func() error {

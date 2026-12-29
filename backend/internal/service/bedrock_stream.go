@@ -45,7 +45,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 	}
 
 	usage := &ClaudeUsage{}
-	var upstreamObs anthropicUpstreamObservation
+	upstreamObs := s.newUpstreamObservation()
 	var firstTokenMs *int
 	clientDisconnected := false
 
