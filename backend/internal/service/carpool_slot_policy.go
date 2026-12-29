@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +17,20 @@ import (
 const CarpoolNextMaintenanceKey = "claude_oauth_carpool_next_maintenance_at"
 const CarpoolInitialMaintenanceKey = "claude_oauth_carpool_initial_maintenance_at"
 const CarpoolMaintenanceGenerationKey = "claude_oauth_carpool_maintenance_generation"
+const CarpoolPauseWindowsKey = "claude_oauth_carpool_pause_windows"
+
+const (
+	maxCarpoolPauseWindows             = 16
+	carpoolPauseWindowRetentionSeconds = 30 * 24 * 3600
+)
+
+// CarpoolPauseWindow records a closed [Start, End] Unix-second interval during
+// which the account was paused (e.g. rate-limited) and should not accrue
+// carpool device idle eviction time.
+type CarpoolPauseWindow struct {
+	Start int64 `json:"start"`
+	End   int64 `json:"end"`
+}
 
 // CarpoolEvictIdleHoursKey limits cycle evictions to devices unused for at
 // least this many hours. Absent means DefaultCarpoolEvictIdleHours; an
@@ -34,6 +50,9 @@ type CarpoolAdmissionPolicy struct {
 	// least this many hours old; when none qualify, nothing is evicted that
 	// cycle. 0 = any record may be evicted.
 	EvictIdleHours int
+	// PauseWindows holds recent account pause intervals (Unix seconds) whose
+	// overlap with [lastSeenAt, now] is excluded from idle eviction time.
+	PauseWindows []CarpoolPauseWindow
 }
 
 // CarpoolAdmissionCache keeps admission accounting atomic with device registration.
@@ -52,7 +71,115 @@ func (a *Account) CarpoolAdmissionPolicy() CarpoolAdmissionPolicy {
 		Admissions:     a.GetCarpoolAdmissionsPerCycle(),
 		InitialDue:     a.getExtraString(CarpoolInitialMaintenanceKey),
 		EvictIdleHours: a.GetCarpoolEvictIdleHours(),
+		PauseWindows:   a.GetCarpoolPauseWindows(),
 	}
+}
+
+// GetCarpoolPauseWindows decodes the account's recorded rate-limit pause
+// windows from accounts.extra. Malformed entries are ignored safely.
+func (a *Account) GetCarpoolPauseWindows() []CarpoolPauseWindow {
+	if a == nil || a.Extra == nil {
+		return nil
+	}
+	raw, ok := a.Extra[CarpoolPauseWindowsKey]
+	if !ok || raw == nil {
+		return nil
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var windows []CarpoolPauseWindow
+	if err := json.Unmarshal(encoded, &windows); err != nil {
+		return nil
+	}
+	return normalizeCarpoolPauseWindows(windows, 0)
+}
+
+func normalizeCarpoolPauseWindows(windows []CarpoolPauseWindow, cutoffUnix int64) []CarpoolPauseWindow {
+	if len(windows) == 0 {
+		return nil
+	}
+	valid := make([]CarpoolPauseWindow, 0, len(windows))
+	for _, w := range windows {
+		if w.End <= w.Start {
+			continue
+		}
+		if cutoffUnix > 0 && w.End <= cutoffUnix {
+			continue
+		}
+		valid = append(valid, w)
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	sort.Slice(valid, func(i, j int) bool {
+		if valid[i].Start != valid[j].Start {
+			return valid[i].Start < valid[j].Start
+		}
+		return valid[i].End < valid[j].End
+	})
+	merged := make([]CarpoolPauseWindow, 0, len(valid))
+	for _, w := range valid {
+		if n := len(merged); n > 0 && w.Start <= merged[n-1].End {
+			if w.End > merged[n-1].End {
+				merged[n-1].End = w.End
+			}
+			continue
+		}
+		merged = append(merged, w)
+	}
+	if len(merged) > maxCarpoolPauseWindows {
+		merged = merged[len(merged)-maxCarpoolPauseWindows:]
+	}
+	return merged
+}
+
+// MergeCarpoolPauseWindow merges [startUnix, endUnix] into windows, drops
+// intervals older than 30 days relative to nowUnix, collapses overlaps, and
+// caps the list to the newest maxCarpoolPauseWindows entries.
+func MergeCarpoolPauseWindow(windows []CarpoolPauseWindow, startUnix, endUnix, nowUnix int64) []CarpoolPauseWindow {
+	combined := make([]CarpoolPauseWindow, 0, len(windows)+1)
+	combined = append(combined, windows...)
+	if endUnix > startUnix {
+		combined = append(combined, CarpoolPauseWindow{Start: startUnix, End: endUnix})
+	}
+	cutoff := int64(0)
+	if nowUnix > carpoolPauseWindowRetentionSeconds {
+		cutoff = nowUnix - carpoolPauseWindowRetentionSeconds
+	}
+	return normalizeCarpoolPauseWindows(combined, cutoff)
+}
+
+// CarpoolPauseOverlapSeconds computes the total overlap in seconds between
+// [lastSeenAt, now] and windows. Invalid (End <= Start), unsorted, and
+// overlapping intervals are handled safely.
+func CarpoolPauseOverlapSeconds(lastSeenAt, now int64, windows []CarpoolPauseWindow) int64 {
+	if now <= lastSeenAt || len(windows) == 0 {
+		return 0
+	}
+	normalized := normalizeCarpoolPauseWindows(windows, 0)
+	var total int64
+	for _, w := range normalized {
+		if w.End <= lastSeenAt {
+			continue
+		}
+		if w.Start >= now {
+			break
+		}
+		start := lastSeenAt
+		if w.Start > start {
+			start = w.Start
+		}
+		end := now
+		if w.End < end {
+			end = w.End
+		}
+		if end > start {
+			total += end - start
+		}
+	}
+	return total
 }
 
 // GetCarpoolEvictIdleHours returns the minimum idle time (hours, 0–720) a
@@ -131,6 +258,12 @@ func NormalizeCarpoolMaintenance(a, previous *Account, now time.Time) {
 	delete(a.Extra, CarpoolNextMaintenanceKey)
 	delete(a.Extra, CarpoolMaintenanceGenerationKey)
 	delete(a.Extra, CarpoolInitialMaintenanceKey)
+	delete(a.Extra, CarpoolPauseWindowsKey)
+	if previous != nil {
+		if prevWindows := previous.GetCarpoolPauseWindows(); len(prevWindows) > 0 {
+			a.Extra[CarpoolPauseWindowsKey] = prevWindows
+		}
+	}
 	if !a.IsClaudeOAuthCarpoolAutoExpandEnabled() {
 		return
 	}
@@ -157,6 +290,9 @@ func NormalizeCarpoolMaintenance(a, previous *Account, now time.Time) {
 type carpoolScheduleRepository interface {
 	AdvanceCarpoolMaintenance(context.Context, int64, string, string) error
 }
+type carpoolPauseWindowRepository interface {
+	RecordCarpoolPauseWindow(context.Context, int64, int64, int64) error
+}
 type carpoolSlotCache interface {
 	ResetCarpoolAdmissionCycle(context.Context, int64, int, CarpoolAdmissionPolicy, string) (int, error)
 }
@@ -173,14 +309,50 @@ func (s *CarpoolMaintenanceService) maintainCarpoolSlots(ctx context.Context, ac
 	if !ok {
 		return errors.New("carpool schedule repository unavailable")
 	}
+	policy := current.CarpoolAdmissionPolicy()
+	existingWindows := policy.PauseWindows
 	interval := time.Duration(current.GetCarpoolMaintenanceIntervalHours()) * time.Hour
 	expected := current.GetCarpoolNextMaintenance()
-	due, err := time.Parse(time.RFC3339, expected)
-	if err != nil {
+	due, dueErr := time.Parse(time.RFC3339, expected)
+	duePassed := dueErr == nil && !now.Before(due)
+
+	if current.RateLimitedAt != nil && current.RateLimitResetAt != nil {
+		startUnix := current.RateLimitedAt.Unix()
+		resetUnix := current.RateLimitResetAt.Unix()
+		isActiveRateLimit := now.Before(*current.RateLimitResetAt)
+		endUnix := resetUnix
+		if isActiveRateLimit {
+			endUnix = now.Unix()
+		}
+		if endUnix > startUnix {
+			merged := MergeCarpoolPauseWindow(existingWindows, startUnix, endUnix, now.Unix())
+			policy.PauseWindows = merged
+			// Avoid per-minute row locks and JSONB writes: persist only when the
+			// merged list actually changed, and for an ongoing rate limit only at
+			// a due-point boundary (completed rate limits persist once when first
+			// observed after resetAt).
+			if !slices.Equal(existingWindows, merged) && (!isActiveRateLimit || duePassed) {
+				if pauseRepo, ok := s.accountRepo.(carpoolPauseWindowRepository); ok {
+					_ = pauseRepo.RecordCarpoolPauseWindow(ctx, current.ID, startUnix, endUnix)
+				}
+			}
+		}
+	}
+	if dueErr != nil {
 		// Lazy migration: preserve the actual limit and wait a full interval.
 		return repo.AdvanceCarpoolMaintenance(ctx, current.ID, expected, now.UTC().Add(interval).Format(time.RFC3339))
 	}
-	if now.Before(due) {
+	if !duePassed {
+		stats.AlreadyProcessed++
+		return nil
+	}
+	if current.RateLimitResetAt != nil && now.Before(*current.RateLimitResetAt) {
+		// Account is currently paused by a rate limit: never evict devices while
+		// paused, and defer next_maintenance_at to avoid spinning every minute.
+		next := due.Add((now.Sub(due)/interval + 1) * interval).UTC().Format(time.RFC3339)
+		if err := repo.AdvanceCarpoolMaintenance(ctx, current.ID, expected, next); err != nil {
+			return err
+		}
 		stats.AlreadyProcessed++
 		return nil
 	}
@@ -188,7 +360,7 @@ func (s *CarpoolMaintenanceService) maintainCarpoolSlots(ctx context.Context, ac
 	if !ok {
 		return errors.New("carpool slot cache unavailable")
 	}
-	removed, err := cache.ResetCarpoolAdmissionCycle(ctx, current.ID, current.GetClaudeOAuthCarpoolDeviceLimit(), current.CarpoolAdmissionPolicy(), expected)
+	removed, err := cache.ResetCarpoolAdmissionCycle(ctx, current.ID, current.GetClaudeOAuthCarpoolDeviceLimit(), policy, expected)
 	if err != nil {
 		return err
 	}

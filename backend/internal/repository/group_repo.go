@@ -113,6 +113,7 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 		SetClaudeCodeOnly(groupIn.ClaudeCodeOnly).
 		SetAllowClaudeContext1mBeta(groupIn.AllowClaudeContext1MBeta).
 		SetClaudeOauthRequestGateDisabled(groupIn.ClaudeOAuthRequestGateDisabled).
+		SetDisableLongSessionFailover(groupIn.DisableLongSessionFailover).
 		SetNillableFallbackGroupID(groupIn.FallbackGroupID).
 		SetNillableFallbackGroupIDOnInvalidRequest(groupIn.FallbackGroupIDOnInvalidRequest).
 		SetModelRoutingEnabled(groupIn.ModelRoutingEnabled).
@@ -256,6 +257,7 @@ func (r *groupRepository) updateOnce(ctx context.Context, groupIn *service.Group
 		SetClaudeCodeOnly(groupIn.ClaudeCodeOnly).
 		SetAllowClaudeContext1mBeta(groupIn.AllowClaudeContext1MBeta).
 		SetClaudeOauthRequestGateDisabled(groupIn.ClaudeOAuthRequestGateDisabled).
+		SetDisableLongSessionFailover(groupIn.DisableLongSessionFailover).
 		SetModelRoutingEnabled(groupIn.ModelRoutingEnabled).
 		SetInputModerationEnabled(groupIn.InputModerationEnabled).
 		SetInputModerationAutoDisableUser(groupIn.InputModerationAutoDisableUser).

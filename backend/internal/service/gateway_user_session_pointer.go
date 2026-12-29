@@ -156,7 +156,7 @@ func (s *GatewayService) touchStickyHit(ctx context.Context, groupID *int64, ses
 // when the pointer was read, and a binding written since then by another
 // request must survive.
 func (s *GatewayService) clearRejectedSticky(ctx context.Context, groupID *int64, sessionHash string, fromPointer bool) {
-	if fromPointer || stickyOwnershipSelection(ctx) || s.cache == nil {
+	if fromPointer || stickyOwnershipSelection(ctx) || noStickyRebindEnabled(ctx) || s.cache == nil {
 		return
 	}
 	_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)

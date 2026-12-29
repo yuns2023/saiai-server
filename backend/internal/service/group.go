@@ -73,6 +73,7 @@ type Group struct {
 	ClaudeCodeOnly                 bool
 	AllowClaudeContext1MBeta       bool
 	ClaudeOAuthRequestGateDisabled bool
+	DisableLongSessionFailover     bool
 	ClaudeEnvironmentMode          string
 	// ClaudeEnvironmentRewrite is retained for compatibility with cached
 	// snapshots and older API clients. New code should use

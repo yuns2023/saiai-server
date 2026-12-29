@@ -22,6 +22,60 @@ type stickyOwnershipCache interface {
 
 type stickyOwnershipContextKey struct{}
 type stickyOwnershipSelectionKey struct{}
+type stickyNoRebindContextKey struct{}
+
+type stickyNoRebindPolicy struct {
+	enabled         bool
+	lockedAccountID int64
+}
+
+// ErrLongSessionBoundAccountUnavailable is returned when a group forbids
+// cross-account failover for multi-turn sessions and the bound account cannot
+// serve the request.
+var ErrLongSessionBoundAccountUnavailable = errors.New("bound account unavailable for long session")
+
+// WithNoStickyRebindPolicy enables no-sticky-rebind protection even when
+// lockedAccountID is initially 0, so any live ownership or sticky binding
+// discovered during selection becomes the locked account.
+func WithNoStickyRebindPolicy(ctx context.Context, lockedAccountID int64) context.Context {
+	return context.WithValue(ctx, stickyNoRebindContextKey{}, stickyNoRebindPolicy{
+		enabled:         true,
+		lockedAccountID: lockedAccountID,
+	})
+}
+
+// WithNoStickyRebind forbids SelectAccountWithLoadAwareness from switching a
+// session that already has a bound account to a different account (and from
+// overwriting its sticky binding).
+func WithNoStickyRebind(ctx context.Context, boundAccountID int64) context.Context {
+	if boundAccountID <= 0 {
+		return ctx
+	}
+	return WithNoStickyRebindPolicy(ctx, boundAccountID)
+}
+
+func noStickyRebindPolicyFromContext(ctx context.Context) stickyNoRebindPolicy {
+	p, _ := ctx.Value(stickyNoRebindContextKey{}).(stickyNoRebindPolicy)
+	return p
+}
+
+func noStickyRebindEnabled(ctx context.Context) bool {
+	return noStickyRebindPolicyFromContext(ctx).enabled
+}
+
+func noStickyRebindAccountID(ctx context.Context) int64 {
+	return noStickyRebindPolicyFromContext(ctx).lockedAccountID
+}
+
+func rejectStickyRebind(result *AccountSelectionResult, boundID int64) (*AccountSelectionResult, error) {
+	if result != nil && result.Account != nil && boundID > 0 && result.Account.ID != boundID {
+		if result.Acquired && result.ReleaseFunc != nil {
+			result.ReleaseFunc()
+		}
+		return nil, ErrLongSessionBoundAccountUnavailable
+	}
+	return result, nil
+}
 
 func WithStickyOwnership(ctx context.Context, token string) context.Context {
 	return context.WithValue(ctx, stickyOwnershipContextKey{}, token)
@@ -36,9 +90,15 @@ func stickyOwnershipSelection(ctx context.Context) bool {
 }
 
 func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash, model string, excluded map[int64]struct{}, metadata string) (*AccountSelectionResult, error) {
+	noRebindPolicy := noStickyRebindPolicyFromContext(ctx)
+	noRebindID := noRebindPolicy.lockedAccountID
 	cache, ok := s.cache.(stickyOwnershipCache)
 	if !ok || sessionHash == "" || !IsClaudeCodeClient(ctx) {
-		return s.selectAccountWithMarketRetry(ctx, groupID, sessionHash, model, excluded, metadata)
+		result, err := s.selectAccountWithMarketRetry(ctx, groupID, sessionHash, model, excluded, metadata)
+		if err != nil {
+			return nil, err
+		}
+		return rejectStickyRebind(result, noRebindID)
 	}
 	// Resolve restriction routing before accessing the ownership key.
 	group, resolvedGroupID, err := s.checkClaudeCodeRestriction(ctx, groupID)
@@ -68,9 +128,23 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		// Free pricing: a session's ask baseline is valid only within this
 		// ownership generation.
 		selectionCtx = withStickyOwnershipCurrent(selectionCtx, previous)
+		effectiveBound := noRebindID
+		if noRebindPolicy.enabled && ownerID > 0 {
+			effectiveBound = ownerID
+		}
+		if effectiveBound > 0 {
+			selectionCtx = WithNoStickyRebind(selectionCtx, effectiveBound)
+		} else if noRebindPolicy.enabled {
+			selectionCtx = WithNoStickyRebindPolicy(selectionCtx, 0)
+		}
 		result, err := s.selectAccountWithMarketRetry(selectionCtx, groupID, sessionHash, model, excluded, metadata)
 		if err != nil {
 			return nil, err
+		}
+		if effectiveBound > 0 {
+			if _, rebindErr := rejectStickyRebind(result, effectiveBound); rebindErr != nil {
+				return nil, rebindErr
+			}
 		}
 		if !s.accountUsesSuccessOnlyStickyForAccount(ctx, result.Account) {
 			s.setStickySessionAccount(ctx, groupID, sessionHash, result.Account.ID, ownerID)

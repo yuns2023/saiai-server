@@ -149,9 +149,11 @@ func ProvideHandlers(
 	cryptoPayHandler *CryptoPayHandler,
 	aitpInstallCodeHandler *AITPInstallCodeHandler,
 	statusHandler *StatusHandler,
+	refusalGuard *service.RefusalGuardService,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 ) *Handlers {
+	gatewayHandler.SetRefusalGuardService(refusalGuard)
 	return &Handlers{
 		Auth:               authHandler,
 		Client:             clientHandler,

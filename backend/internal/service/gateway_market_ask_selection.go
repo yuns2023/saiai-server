@@ -167,6 +167,9 @@ func (s *GatewayService) selectMarketAskAccount(ctx context.Context, in marketAs
 
 	cands, underCap := s.marketAskCandidates(ctx, in, accounts, useMixed, *capRate)
 	if len(cands) == 0 {
+		if noStickyRebindAccountID(ctx) > 0 {
+			return nil, ErrLongSessionBoundAccountUnavailable
+		}
 		// Confirmed only when neither the scheduler's copies nor the
 		// listing registry (which also sees live sellers the scheduler does
 		// not list right now: rate limited, overloaded, temp-unschedulable)
@@ -253,8 +256,12 @@ func (s *GatewayService) marketAskCandidates(ctx context.Context, in marketAskSe
 	underCap := false
 	now := time.Now()
 	out := make([]*marketAskCandidate, 0, len(accounts))
+	lockedID := noStickyRebindAccountID(ctx)
 	for i := range accounts {
 		acc := &accounts[i]
+		if lockedID > 0 && acc.ID != lockedID {
+			continue
+		}
 		snapshotAsk, listedHere := marketAskSellerQuote(acc, in.group.ID)
 		var listingOwner int64
 		if acc.MarketListing != nil {

@@ -743,6 +743,40 @@
             <div class="flex items-center justify-between gap-4">
               <div>
                 <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.groups.claudeCode.disableLongSessionFailoverTitle') }}
+                </label>
+                <p class="input-hint mt-1">
+                  {{ t('admin.groups.claudeCode.disableLongSessionFailoverHint') }}
+                </p>
+              </div>
+              <div class="flex items-center gap-3">
+                <button
+                  type="button"
+                  data-testid="create-disable-long-session-failover"
+                  :aria-pressed="createForm.disable_long_session_failover"
+                  @click="createForm.disable_long_session_failover = !createForm.disable_long_session_failover"
+                  :class="[
+                    'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors',
+                    createForm.disable_long_session_failover ? 'bg-primary-500' : 'bg-gray-300 dark:bg-dark-600'
+                  ]"
+                >
+                  <span
+                    :class="[
+                      'inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform',
+                      createForm.disable_long_session_failover ? 'translate-x-6' : 'translate-x-1'
+                    ]"
+                  />
+                </button>
+                <span class="whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
+                  {{ createForm.disable_long_session_failover ? t('admin.groups.claudeCode.disableLongSessionFailoverEnabled') : t('admin.groups.claudeCode.disableLongSessionFailoverDisabled') }}
+                </span>
+              </div>
+            </div>
+          </div>
+          <div class="mt-4 border-t border-gray-100 pt-4 dark:border-dark-500">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
                   {{ t('admin.groups.claudeCode.environmentModeTitle') }}
                 </label>
                 <p class="input-hint mt-1">
@@ -1606,6 +1640,40 @@
             <div class="flex items-center justify-between gap-4">
               <div>
                 <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.groups.claudeCode.disableLongSessionFailoverTitle') }}
+                </label>
+                <p class="input-hint mt-1">
+                  {{ t('admin.groups.claudeCode.disableLongSessionFailoverHint') }}
+                </p>
+              </div>
+              <div class="flex items-center gap-3">
+                <button
+                  type="button"
+                  data-testid="edit-disable-long-session-failover"
+                  :aria-pressed="editForm.disable_long_session_failover"
+                  @click="editForm.disable_long_session_failover = !editForm.disable_long_session_failover"
+                  :class="[
+                    'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors',
+                    editForm.disable_long_session_failover ? 'bg-primary-500' : 'bg-gray-300 dark:bg-dark-600'
+                  ]"
+                >
+                  <span
+                    :class="[
+                      'inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform',
+                      editForm.disable_long_session_failover ? 'translate-x-6' : 'translate-x-1'
+                    ]"
+                  />
+                </button>
+                <span class="whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
+                  {{ editForm.disable_long_session_failover ? t('admin.groups.claudeCode.disableLongSessionFailoverEnabled') : t('admin.groups.claudeCode.disableLongSessionFailoverDisabled') }}
+                </span>
+              </div>
+            </div>
+          </div>
+          <div class="mt-4 border-t border-gray-100 pt-4 dark:border-dark-500">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
                   {{ t('admin.groups.claudeCode.environmentModeTitle') }}
                 </label>
                 <p class="input-hint mt-1">
@@ -2372,6 +2440,7 @@ const createForm = reactive({
   claude_code_only: false,
   allow_claude_context_1m_beta: false,
   claude_oauth_request_gate_disabled: false,
+  disable_long_session_failover: false,
   claude_environment_mode: 'off' as ClaudeEnvironmentMode,
   fallback_group_id: null as number | null,
   fallback_group_id_on_invalid_request: null as number | null,
@@ -2644,6 +2713,7 @@ const editForm = reactive({
   claude_code_only: false,
   allow_claude_context_1m_beta: false,
   claude_oauth_request_gate_disabled: false,
+  disable_long_session_failover: false,
   claude_environment_mode: 'off' as ClaudeEnvironmentMode,
   fallback_group_id: null as number | null,
   fallback_group_id_on_invalid_request: null as number | null,
@@ -2810,6 +2880,7 @@ const closeCreateModal = () => {
   createForm.claude_code_only = false
   createForm.allow_claude_context_1m_beta = false
   createForm.claude_oauth_request_gate_disabled = false
+  createForm.disable_long_session_failover = false
   createForm.claude_environment_mode = 'off'
   createForm.fallback_group_id = null
   createForm.fallback_group_id_on_invalid_request = null
@@ -3019,6 +3090,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.claude_code_only = group.claude_code_only || false
   editForm.allow_claude_context_1m_beta = group.allow_claude_context_1m_beta || false
   editForm.claude_oauth_request_gate_disabled = group.claude_oauth_request_gate_disabled || false
+  editForm.disable_long_session_failover = group.disable_long_session_failover || false
   editForm.claude_environment_mode = group.claude_environment_mode || (group.claude_environment_rewrite ? 'rewrite' : 'off')
   editForm.fallback_group_id = group.fallback_group_id
   editForm.fallback_group_id_on_invalid_request = group.fallback_group_id_on_invalid_request
@@ -3201,6 +3273,7 @@ watch(
     if (newVal !== 'anthropic') {
       createForm.allow_claude_context_1m_beta = false
       createForm.claude_oauth_request_gate_disabled = false
+      createForm.disable_long_session_failover = false
       createForm.claude_environment_mode = 'off'
     }
     if (newVal !== 'anthropic') {
@@ -3223,6 +3296,7 @@ watch(
     if (newVal !== 'anthropic') {
       editForm.allow_claude_context_1m_beta = false
       editForm.claude_oauth_request_gate_disabled = false
+      editForm.disable_long_session_failover = false
       editForm.claude_environment_mode = 'off'
     }
     if (newVal !== 'anthropic') {

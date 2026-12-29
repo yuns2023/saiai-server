@@ -78,6 +78,24 @@ type ParsedRequest struct {
 	OnUpstreamMessageStart func()
 }
 
+// HasAssistantHistory reports whether the parsed messages include any
+// assistant turn (indicating a multi-turn conversation).
+func (p *ParsedRequest) HasAssistantHistory() bool {
+	if p == nil {
+		return false
+	}
+	for _, rawMsg := range p.Messages {
+		msg, ok := rawMsg.(map[string]any)
+		if !ok {
+			continue
+		}
+		if role, ok := msg["role"].(string); ok && strings.EqualFold(strings.TrimSpace(role), "assistant") {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseGatewayRequest 解析网关请求体并返回结构化结果。
 // 第二个参数是请求协议（当前仅 Anthropic/OpenAI 的 system/messages 字段），
 // 参数保留供调用方使用。

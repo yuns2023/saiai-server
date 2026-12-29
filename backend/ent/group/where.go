@@ -195,6 +195,11 @@ func ClaudeOauthRequestGateDisabled(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldClaudeOauthRequestGateDisabled, v))
 }
 
+// DisableLongSessionFailover applies equality check predicate on the "disable_long_session_failover" field. It's identical to DisableLongSessionFailoverEQ.
+func DisableLongSessionFailover(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldDisableLongSessionFailover, v))
+}
+
 // FallbackGroupID applies equality check predicate on the "fallback_group_id" field. It's identical to FallbackGroupIDEQ.
 func FallbackGroupID(v int64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldFallbackGroupID, v))
@@ -1548,6 +1553,16 @@ func ClaudeOauthRequestGateDisabledEQ(v bool) predicate.Group {
 // ClaudeOauthRequestGateDisabledNEQ applies the NEQ predicate on the "claude_oauth_request_gate_disabled" field.
 func ClaudeOauthRequestGateDisabledNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldClaudeOauthRequestGateDisabled, v))
+}
+
+// DisableLongSessionFailoverEQ applies the EQ predicate on the "disable_long_session_failover" field.
+func DisableLongSessionFailoverEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldDisableLongSessionFailover, v))
+}
+
+// DisableLongSessionFailoverNEQ applies the NEQ predicate on the "disable_long_session_failover" field.
+func DisableLongSessionFailoverNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldDisableLongSessionFailover, v))
 }
 
 // FallbackGroupIDEQ applies the EQ predicate on the "fallback_group_id" field.

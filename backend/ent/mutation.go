@@ -18560,6 +18560,7 @@ type GroupMutation struct {
 	claude_code_only                        *bool
 	allow_claude_context_1m_beta            *bool
 	claude_oauth_request_gate_disabled      *bool
+	disable_long_session_failover           *bool
 	fallback_group_id                       *int64
 	addfallback_group_id                    *int64
 	fallback_group_id_on_invalid_request    *int64
@@ -20028,6 +20029,42 @@ func (m *GroupMutation) OldClaudeOauthRequestGateDisabled(ctx context.Context) (
 // ResetClaudeOauthRequestGateDisabled resets all changes to the "claude_oauth_request_gate_disabled" field.
 func (m *GroupMutation) ResetClaudeOauthRequestGateDisabled() {
 	m.claude_oauth_request_gate_disabled = nil
+}
+
+// SetDisableLongSessionFailover sets the "disable_long_session_failover" field.
+func (m *GroupMutation) SetDisableLongSessionFailover(b bool) {
+	m.disable_long_session_failover = &b
+}
+
+// DisableLongSessionFailover returns the value of the "disable_long_session_failover" field in the mutation.
+func (m *GroupMutation) DisableLongSessionFailover() (r bool, exists bool) {
+	v := m.disable_long_session_failover
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDisableLongSessionFailover returns the old "disable_long_session_failover" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldDisableLongSessionFailover(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDisableLongSessionFailover is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDisableLongSessionFailover requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDisableLongSessionFailover: %w", err)
+	}
+	return oldValue.DisableLongSessionFailover, nil
+}
+
+// ResetDisableLongSessionFailover resets all changes to the "disable_long_session_failover" field.
+func (m *GroupMutation) ResetDisableLongSessionFailover() {
+	m.disable_long_session_failover = nil
 }
 
 // SetFallbackGroupID sets the "fallback_group_id" field.
@@ -21594,7 +21631,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 53)
+	fields := make([]string, 0, 54)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -21678,6 +21715,9 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.claude_oauth_request_gate_disabled != nil {
 		fields = append(fields, group.FieldClaudeOauthRequestGateDisabled)
+	}
+	if m.disable_long_session_failover != nil {
+		fields = append(fields, group.FieldDisableLongSessionFailover)
 	}
 	if m.fallback_group_id != nil {
 		fields = append(fields, group.FieldFallbackGroupID)
@@ -21818,6 +21858,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.AllowClaudeContext1mBeta()
 	case group.FieldClaudeOauthRequestGateDisabled:
 		return m.ClaudeOauthRequestGateDisabled()
+	case group.FieldDisableLongSessionFailover:
+		return m.DisableLongSessionFailover()
 	case group.FieldFallbackGroupID:
 		return m.FallbackGroupID()
 	case group.FieldFallbackGroupIDOnInvalidRequest:
@@ -21933,6 +21975,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldAllowClaudeContext1mBeta(ctx)
 	case group.FieldClaudeOauthRequestGateDisabled:
 		return m.OldClaudeOauthRequestGateDisabled(ctx)
+	case group.FieldDisableLongSessionFailover:
+		return m.OldDisableLongSessionFailover(ctx)
 	case group.FieldFallbackGroupID:
 		return m.OldFallbackGroupID(ctx)
 	case group.FieldFallbackGroupIDOnInvalidRequest:
@@ -22187,6 +22231,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetClaudeOauthRequestGateDisabled(v)
+		return nil
+	case group.FieldDisableLongSessionFailover:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDisableLongSessionFailover(v)
 		return nil
 	case group.FieldFallbackGroupID:
 		v, ok := value.(int64)
@@ -22789,6 +22840,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldClaudeOauthRequestGateDisabled:
 		m.ResetClaudeOauthRequestGateDisabled()
+		return nil
+	case group.FieldDisableLongSessionFailover:
+		m.ResetDisableLongSessionFailover()
 		return nil
 	case group.FieldFallbackGroupID:
 		m.ResetFallbackGroupID()

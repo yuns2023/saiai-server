@@ -33,6 +33,10 @@ import (
 
 const gatewayCompatibilityMetricsLogInterval = 1024
 
+const longSessionBoundAccountUnavailableMessage = "The bound account for this conversation is currently unavailable. Please start a new session to continue."
+
+const refusalGuardCooldownMessage = "Too many content refusals triggered recently by this API key. Please wait before retrying."
+
 // claudeCodeNativeInstallCommand is pinned to the official native installer
 // syntax verified by the SAIAI compatibility probe. The version argument is
 // supplied only after the admin setting has passed semver validation.
@@ -56,6 +60,7 @@ type GatewayHandler struct {
 	claudeDeviceService      *service.ClaudeDeviceService
 	claudeEntrypointObserver *service.ClaudeEntrypointObservationService
 	errorPassthroughService  *service.ErrorPassthroughService
+	refusalGuardService      *service.RefusalGuardService
 	opsService               *service.OpsService
 	concurrencyHelper        *ConcurrencyHelper
 	userMsgQueueHelper       *UserMsgQueueHelper
@@ -115,6 +120,66 @@ func NewGatewayHandler(
 		cfg:                      cfg,
 		settingService:           settingService,
 	}
+}
+
+// SetRefusalGuardService attaches the optional refusal guard service.
+func (h *GatewayHandler) SetRefusalGuardService(svc *service.RefusalGuardService) {
+	if h == nil {
+		return
+	}
+	h.refusalGuardService = svc
+}
+
+func isLongSessionFailoverDisabled(group *service.Group, parsedReq *service.ParsedRequest) bool {
+	return group != nil && group.DisableLongSessionFailover && parsedReq.HasAssistantHistory()
+}
+
+func setNoRetryHeaderIfUncommitted(c *gin.Context, streamStarted bool) {
+	if !streamStarted && c != nil && c.Writer != nil && !c.Writer.Written() {
+		c.Header("x-should-retry", "false")
+	}
+}
+
+func shouldEvaluateRefusalGuard(platform string, svc *service.RefusalGuardService) bool {
+	return (platform == "" || platform == service.PlatformAnthropic) && svc != nil && svc.Enabled()
+}
+
+func (h *GatewayHandler) evaluateRefusalGuard(c *gin.Context, apiKey *service.APIKey, platform string, streamStarted bool, reqLog *zap.Logger) (blocked bool, blockFailover bool) {
+	if !shouldEvaluateRefusalGuard(platform, h.refusalGuardService) || apiKey == nil {
+		return false, false
+	}
+	decision := h.refusalGuardService.Evaluate(c.Request.Context(), apiKey.ID)
+	if decision.Blocked {
+		retryAfter := decision.RetryAfterSeconds
+		if retryAfter <= 0 {
+			retryAfter = 1
+		}
+		c.Header("Retry-After", strconv.FormatInt(retryAfter, 10))
+		setNoRetryHeaderIfUncommitted(c, streamStarted)
+		if reqLog != nil {
+			reqLog.Warn("gateway.refusal_guard_request_blocked",
+				zap.Int64("api_key_id", apiKey.ID),
+				zap.Int64("refusal_count", decision.Count),
+				zap.Int64("retry_after_seconds", retryAfter),
+			)
+		}
+		h.handleStreamingAwareError(c, http.StatusTooManyRequests, "rate_limit_error", refusalGuardCooldownMessage, streamStarted)
+		return true, true
+	}
+	return false, decision.BlockFailover
+}
+
+func (h *GatewayHandler) resolveEffectiveSchedulingGroup(ctx context.Context, apiKey *service.APIKey) (*service.Group, *int64) {
+	if apiKey == nil {
+		return nil, nil
+	}
+	if h.gatewayService != nil && apiKey.GroupID != nil {
+		if resolved, err := h.gatewayService.ResolveSchedulingGroup(ctx, apiKey.GroupID); err == nil && resolved != nil {
+			gid := resolved.ID
+			return resolved, &gid
+		}
+	}
+	return apiKey.Group, apiKey.GroupID
 }
 
 func (h *GatewayHandler) captureSuccessfulRequestBody(
@@ -721,6 +786,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	if h.rejectByInputPrefilter(c, apiKey, parsedReq, streamStarted) {
 		return
 	}
+	refusalGuardBlocked, refusalGuardBlockFailover := h.evaluateRefusalGuard(c, apiKey, platform, streamStarted, reqLog)
+	if refusalGuardBlocked {
+		return
+	}
 	h.submitInputModeration(c, apiKey, parsedReq)
 
 	// 绑定错误透传服务，允许 service 层在非 failover 错误场景复用规则。
@@ -815,15 +884,19 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// cache) when the Key's group changes, e.g. smart switching.
 	c.Request = c.Request.WithContext(service.WithUserSessionPointer(c.Request.Context(), apiKey.UserID, platform, parsedReq.MetadataUserID))
 
+	// Resolve the effective scheduling group (e.g. claude_code_only fallback)
+	// before sticky lookup and long-session failover policy checks.
+	effectiveGroup, effectiveGroupID := h.resolveEffectiveSchedulingGroup(c.Request.Context(), apiKey)
+
 	// 查询粘性会话绑定的账号 ID
 	var sessionBoundAccountID int64
 	var stickyBindingSource string
 	if sessionKey != "" {
-		sessionBoundAccountID, stickyBindingSource, _ = h.gatewayService.GetCachedSessionAccountIDWithSource(c.Request.Context(), apiKey.GroupID, sessionKey)
+		sessionBoundAccountID, stickyBindingSource, _ = h.gatewayService.GetCachedSessionAccountIDWithSource(c.Request.Context(), effectiveGroupID, sessionKey)
 		if sessionBoundAccountID > 0 {
 			prefetchedGroupID := int64(0)
-			if apiKey.GroupID != nil {
-				prefetchedGroupID = *apiKey.GroupID
+			if effectiveGroupID != nil {
+				prefetchedGroupID = *effectiveGroupID
 			}
 			ctx := service.WithPrefetchedStickySession(c.Request.Context(), sessionBoundAccountID, prefetchedGroupID, h.metadataBridgeEnabled())
 			c.Request = c.Request.WithContext(ctx)
@@ -839,20 +912,45 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	{
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
+		longSessionLocked := isLongSessionFailoverDisabled(effectiveGroup, parsedReq)
+		fs.DisableCrossAccountSwitch = refusalGuardBlockFailover || longSessionLocked
+		lockedAccountID := int64(0)
+		if longSessionLocked && sessionKey != "" && sessionBoundAccountID > 0 {
+			lockedAccountID = sessionBoundAccountID
+		}
 
 		for {
 			// 选择支持该模型的账号
 			// Market dispatch: this path runs the final admission, so market
 			// buyer candidates may be selected for the Key as billed now.
-			c.Request = c.Request.WithContext(service.WithMarketDispatch(c.Request.Context(), currentAPIKey))
+			selectCtx := service.WithMarketDispatch(c.Request.Context(), currentAPIKey)
+			longSessionLocked = isLongSessionFailoverDisabled(effectiveGroup, parsedReq)
+			if longSessionLocked {
+				selectCtx = service.WithNoStickyRebindPolicy(selectCtx, lockedAccountID)
+			} else if lockedAccountID > 0 {
+				selectCtx = service.WithNoStickyRebind(selectCtx, lockedAccountID)
+			}
+			c.Request = c.Request.WithContext(selectCtx)
 			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID)
 			if err != nil {
+				if errors.Is(err, service.ErrLongSessionBoundAccountUnavailable) {
+					reqLog.Info("gateway.long_session_cross_account_blocked",
+						zap.Int64("bound_account_id", lockedAccountID),
+					)
+					setNoRetryHeaderIfUncommitted(c, streamStarted)
+					if !longSessionLocked && fs.LastFailoverErr != nil {
+						h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+						return
+					}
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", longSessionBoundAccountUnavailableMessage, streamStarted)
+					return
+				}
 				// Free pricing tier outcomes with their own contract (cap
 				// required, no seller ≤ cap, queues full, gate reasons).
 				if h.writeMarketAskSelectionError(c, err, fs, streamStarted) {
 					return
 				}
-				if len(fs.FailedAccountIDs) == 0 && errors.Is(err, service.ErrNoAvailableAccounts) && advanceSmartSwitch(c, &currentAPIKey, &currentSubscription, smartSwitchExcluded, h.billingCacheService) {
+				if len(fs.FailedAccountIDs) == 0 && errors.Is(err, service.ErrNoAvailableAccounts) && !longSessionLocked && advanceSmartSwitch(c, &currentAPIKey, &currentSubscription, smartSwitchExcluded, h.billingCacheService) {
 					if shapeErr := h.gatewayService.ValidateClaudeOAuthRequestShapeForGroup(c.Request.Context(), c, currentAPIKey.GroupID, platform, parsedReq, body, false); shapeErr != nil {
 						h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", shapeErr.Error(), streamStarted)
 						return
@@ -865,9 +963,25 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					if !rebound {
 						return
 					}
+					effectiveGroup, _ = h.resolveEffectiveSchedulingGroup(c.Request.Context(), currentAPIKey)
 					hasBoundSession = sessionKey != "" && sessionBoundAccountID > 0
 					fs = NewFailoverState(h.maxAccountSwitches, hasBoundSession)
+					longSessionLocked = isLongSessionFailoverDisabled(effectiveGroup, parsedReq)
+					fs.DisableCrossAccountSwitch = refusalGuardBlockFailover || longSessionLocked
+					lockedAccountID = 0
+					if longSessionLocked && sessionKey != "" && sessionBoundAccountID > 0 {
+						lockedAccountID = sessionBoundAccountID
+					}
 					continue
+				}
+				if longSessionLocked && len(fs.FailedAccountIDs) == 0 && sessionKey != "" && sessionBoundAccountID > 0 {
+					reqLog.Info("gateway.long_session_bound_account_unavailable",
+						zap.Int64("bound_account_id", sessionBoundAccountID),
+						zap.Error(err),
+					)
+					setNoRetryHeaderIfUncommitted(c, streamStarted)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", longSessionBoundAccountUnavailableMessage, streamStarted)
+					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
 					// Exhausted because a candidate is being shared (pending
@@ -908,6 +1022,27 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 					return
 				}
+			}
+			// Also check after selection for any path that returned a
+			// different account (e.g., if sticky ownership drifted).
+			if lockedAccountID > 0 && selection.Account.ID != lockedAccountID {
+				if selection.Acquired && selection.ReleaseFunc != nil {
+					selection.ReleaseFunc()
+				}
+				reqLog.Info("gateway.long_session_cross_account_blocked",
+					zap.Int64("bound_account_id", lockedAccountID),
+					zap.Int64("selected_account_id", selection.Account.ID),
+				)
+				setNoRetryHeaderIfUncommitted(c, streamStarted)
+				if !longSessionLocked && fs.LastFailoverErr != nil {
+					h.handleFailoverExhausted(c, fs.LastFailoverErr, platform, streamStarted)
+					return
+				}
+				h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", longSessionBoundAccountUnavailableMessage, streamStarted)
+				return
+			}
+			if fs.DisableCrossAccountSwitch && lockedAccountID == 0 && selection.Account != nil && selection.Account.ID > 0 {
+				lockedAccountID = selection.Account.ID
 			}
 			c.Request = c.Request.WithContext(service.WithStickyOwnership(c.Request.Context(), selection.StickyOwnership))
 			defer h.gatewayService.KeepStickyOwnership(c.Request.Context(), currentAPIKey.GroupID, sessionKey, selection.StickyOwnership)()
@@ -1051,7 +1186,19 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 					var recheckFailover *service.UpstreamFailoverError
 					if errors.As(recheckErr, &recheckFailover) {
-						if fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, recheckFailover) == FailoverCanceled {
+						switch fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, recheckFailover) {
+						case FailoverCanceled:
+							return
+						case FailoverExhausted:
+							if isLongSessionFailoverDisabled(effectiveGroup, parsedReq) {
+								setNoRetryHeaderIfUncommitted(c, streamStarted)
+								h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", longSessionBoundAccountUnavailableMessage, streamStarted)
+								return
+							}
+							if fs.DisableCrossAccountSwitch {
+								setNoRetryHeaderIfUncommitted(c, streamStarted)
+							}
+							h.handleFailoverExhausted(c, fs.LastFailoverErr, account.Platform, streamStarted)
 							return
 						}
 						continue
@@ -1203,6 +1350,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					case FailoverContinue:
 						continue
 					case FailoverExhausted:
+						if isLongSessionFailoverDisabled(effectiveGroup, parsedReq) {
+							setNoRetryHeaderIfUncommitted(c, streamStarted)
+							h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", longSessionBoundAccountUnavailableMessage, streamStarted)
+							return
+						}
+						if fs.DisableCrossAccountSwitch {
+							setNoRetryHeaderIfUncommitted(c, streamStarted)
+						}
 						h.handleFailoverExhausted(c, fs.LastFailoverErr, account.Platform, streamStarted)
 						return
 					case FailoverCanceled:

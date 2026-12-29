@@ -218,6 +218,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		ClaudeCodeOnly:                  g.ClaudeCodeOnly,
 		AllowClaudeContext1MBeta:        g.AllowClaudeContext1MBeta,
 		ClaudeOAuthRequestGateDisabled:  g.ClaudeOAuthRequestGateDisabled,
+		DisableLongSessionFailover:      g.DisableLongSessionFailover,
 		ClaudeEnvironmentMode:           g.EffectiveClaudeEnvironmentMode(),
 		ClaudeEnvironmentRewrite:        g.EffectiveClaudeEnvironmentMode() == service.ClaudeEnvironmentModeRewrite,
 		FallbackGroupID:                 g.FallbackGroupID,
