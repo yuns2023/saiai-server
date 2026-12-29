@@ -3656,6 +3656,28 @@ export default {
         codexInstallationIDModeDeviceHint:
           '同一台设备在不同账号上映射为不同 UUID，防跨号关联，不合并单号内设备数。',
       },
+      clientOSRouting: {
+        label: '客户端系统路由',
+        desc: '仅对 Anthropic OAuth/SetupToken 与非中继 OpenAI OAuth 生效。默认不限，按系统分流以减少单 Token 跨系统混跑。',
+        modeOff: '不限（默认）',
+        modeOffHint: '不限制也不偏好客户端操作系统，保持原调度逻辑。',
+        modePrefer: '亲和优先（推荐）',
+        modePreferHint: '优先承接所选系统的请求；仅当对应系统账号不可用时，才兜底借用其它系统账号。',
+        modeStrict: '严格锁定',
+        modeStrictHint: '仅允许所选系统的请求落到此账号；非目标系统及无法识别系统的请求绝不调度到该账号。',
+        targetsLabel: '目标操作系统（可多选）',
+        targetsRequired: '开启系统亲和或严格锁定时，请至少选择一个目标操作系统',
+        osWindows: 'Windows',
+        osMacOS: 'macOS',
+        osLinux: 'Linux',
+        shortWindows: 'Win',
+        shortMacOS: 'Mac',
+        shortLinux: 'Linux',
+        badgePrefer: '优先',
+        badgeStrict: '严格',
+        badgeTitlePrefer: '客户端系统亲和优先：{targets}',
+        badgeTitleStrict: '客户端系统严格锁定：{targets}',
+      },
       anthropic: {
         apiKeyPassthrough: '自动透传（仅替换认证）',
         apiKeyPassthroughDesc:

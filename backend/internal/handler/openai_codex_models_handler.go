@@ -72,6 +72,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 	if maxSwitches <= 0 {
 		maxSwitches = 3
 	}
+	clientOS := service.ExtractOpenAIClientOSFamily(headers.Get("User-Agent"))
 	fetch := codexModelsManifestFetch{
 		key:           fallbackKey,
 		groupID:       apiKey.GroupID,
@@ -84,9 +85,13 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		originator:    c.GetHeader("originator"),
 		version:       c.GetHeader("version"),
 		clientVersion: c.Query("client_version"),
+		clientOS:      clientOS,
 		isolated:      codexModelsManifestHasOtherConditions(c.Request.Header),
 	}
 	ctx := c.Request.Context()
+	if clientOS != "" {
+		ctx = service.WithClientOSFamily(ctx, clientOS)
+	}
 	// Eligibility is checked on every request (hits included), so a group
 	// that gains a relay or API-key account leaves the cache at once; when it
 	// cannot be decided the request takes the uncached path. Requests with

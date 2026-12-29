@@ -968,6 +968,10 @@ export interface Account {
   // OpenAI OAuth Codex installation-id 改写策略
   openai_codex_installation_id_mode?: 'passthrough' | 'platform' | 'device' | '' | null
 
+  // 客户端操作系统路由策略（Anthropic OAuth/SetupToken 与非中继 OpenAI OAuth）
+  client_os_routing_mode?: 'off' | 'prefer' | 'strict' | '' | null
+  client_os_routing_targets?: ('windows' | 'macos' | 'linux')[] | null
+
   // 会话ID伪装（仅 Anthropic OAuth/SetupToken 账号有效）
   // 启用后将在15分钟内固定 metadata.user_id 中的 session ID
   session_id_masking_enabled?: boolean | null

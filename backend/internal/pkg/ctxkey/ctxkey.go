@@ -49,4 +49,7 @@ const (
 
 	// ClaudeCodeVersion stores the extracted Claude Code version from User-Agent (e.g. "2.1.22")
 	ClaudeCodeVersion Key = "ctx_claude_code_version"
+
+	// ClientOSFamily stores the normalized inbound client OS family ("windows", "macos", "linux").
+	ClientOSFamily Key = "ctx_client_os_family"
 )

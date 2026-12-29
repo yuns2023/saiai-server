@@ -32,6 +32,7 @@ type OpenAIAccountScheduleRequest struct {
 	// image requests: OpenAI OAuth or a Codex native relay API key.
 	RequireCodexNativeImage bool
 	RequiredTransport       OpenAIUpstreamTransport
+	ClientOSFamily          string
 	ExcludedIDs             map[int64]struct{}
 }
 
@@ -124,6 +125,11 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
 ) (_ *AccountSelectionResult, decision OpenAIAccountScheduleDecision, _ error) {
+	if req.ClientOSFamily == "" {
+		req.ClientOSFamily = GetClientOSFamily(ctx)
+	} else {
+		req.ClientOSFamily = NormalizeClientOSFamily(req.ClientOSFamily)
+	}
 	start := time.Now()
 	defer func() {
 		decision.LatencyMs = time.Since(start).Milliseconds()
@@ -375,6 +381,11 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 
 	loadMap := s.loadOpenAIAccountLoadMap(ctx, loadReq)
 	sort.SliceStable(filtered, func(i, j int) bool {
+		ti := filtered[i].ClientOSAffinityTier(req.ClientOSFamily)
+		tj := filtered[j].ClientOSAffinityTier(req.ClientOSFamily)
+		if ti != tj {
+			return ti < tj
+		}
 		if filtered[i].Priority != filtered[j].Priority {
 			return filtered[i].Priority < filtered[j].Priority
 		}
@@ -402,9 +413,12 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	lastLoadSkew := 0.0
 	hasUnblockedFresh := false
 	for start := 0; start < len(filtered); {
+		affinityTier := filtered[start].ClientOSAffinityTier(req.ClientOSFamily)
 		priority := filtered[start].Priority
 		end := start + 1
-		for end < len(filtered) && filtered[end].Priority == priority {
+		for end < len(filtered) &&
+			filtered[end].ClientOSAffinityTier(req.ClientOSFamily) == affinityTier &&
+			filtered[end].Priority == priority {
 			end++
 		}
 		selection, topK, loadSkew, hadFresh, err := s.selectByLoadBalancePriorityLayer(
@@ -616,6 +630,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 
 func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatible(account *Account, req OpenAIAccountScheduleRequest) bool {
 	if account == nil || !accountMatchesRequiredCapability(account, req) {
+		return false
+	}
+	if !account.AllowsClientOS(req.ClientOSFamily) {
 		return false
 	}
 	return s.isAccountTransportCompatible(account, req.RequiredTransport)

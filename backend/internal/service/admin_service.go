@@ -2090,6 +2090,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := NormalizeOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := NormalizeClientOSRoutingExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	if err := ValidateMarketPlatformRelayExtra(input.Platform, input.Type, input.Extra); err != nil {
 		return nil, err
 	}
@@ -2142,6 +2145,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		return nil, err
 	}
 	if err := validateOpenAICodexInstallationIDForAccount(account); err != nil {
+		return nil, err
+	}
+	if err := validateClientOSRoutingForAccount(account); err != nil {
 		return nil, err
 	}
 	// 预计算固定时间重置的下次重置时间
@@ -2229,6 +2235,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		return nil, err
 	}
 	if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := ValidateClientOSRoutingExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	if err := validatePaygDiscountMultiplier(input.PaygDiscountMultiplier); err != nil {
@@ -2457,6 +2466,9 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 		if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 			return err
 		}
+		if err := ValidateClientOSRoutingExtra(input.Extra); err != nil {
+			return err
+		}
 		var extra map[string]any
 		if input.EditorSave {
 			// Runtime keys (usage samples, quota counters, rate limits, ...)
@@ -2551,6 +2563,12 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 	if err := NormalizeOpenAICodexInstallationIDExtra(account.Extra); err != nil {
 		return err
 	}
+	if err := validateClientOSRoutingForAccount(account); err != nil {
+		return err
+	}
+	if err := NormalizeClientOSRoutingExtra(account.Extra); err != nil {
+		return err
+	}
 
 	// The platform relay mark, judged on the row as it will be stored (a
 	// type change or an extra edit can both invalidate it).
@@ -2590,7 +2608,11 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := ValidateClientOSRoutingExtraPatch(input.Extra); err != nil {
+		return nil, err
+	}
 	clearOpenAICodexInstallationIDMode := isClearOpenAICodexInstallationIDModePatch(input.Extra)
+	clearClientOSRouting := isClearClientOSRoutingPatch(input.Extra)
 	accountsForPinnedDefaults, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 	if err != nil {
 		return nil, err
@@ -2614,6 +2636,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// Checked before any write: a mixed batch changes nothing.
 	if input.Extra != nil {
 		_, hasCodexInstallationIDKey := input.Extra[OpenAICodexInstallationIDModeKey]
+		hasClientOSRoutingKey := hasClientOSRoutingPatchKeys(input.Extra)
 		for _, account := range accountsForPinnedDefaults {
 			if account == nil {
 				continue
@@ -2624,6 +2647,11 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			}
 			if hasCodexInstallationIDKey {
 				if err := validateOpenAICodexInstallationIDForAccount(target); err != nil {
+					return nil, err
+				}
+			}
+			if hasClientOSRoutingKey {
+				if err := validateClientOSRoutingForAccount(target); err != nil {
 					return nil, err
 				}
 			}
@@ -2728,6 +2756,28 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			if err := NormalizeOpenAICodexInstallationIDExtra(bulkExtra); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if clearClientOSRouting {
+		bulkExtra = maps.Clone(bulkExtra)
+		delete(bulkExtra, ClientOSRoutingModeKey)
+		delete(bulkExtra, ClientOSRoutingTargetsKey)
+		extraDeleteKeys = append(extraDeleteKeys, ClientOSRoutingModeKey, ClientOSRoutingTargetsKey)
+	} else if bulkExtra != nil && hasClientOSRoutingPatchKeys(bulkExtra) {
+		bulkExtra = maps.Clone(bulkExtra)
+		if rawMode, ok := bulkExtra[ClientOSRoutingModeKey]; ok {
+			mode, err := parseClientOSRoutingModeValue(rawMode)
+			if err != nil {
+				return nil, err
+			}
+			bulkExtra[ClientOSRoutingModeKey] = mode
+		}
+		if rawTargets, ok := bulkExtra[ClientOSRoutingTargetsKey]; ok {
+			targets, err := parseClientOSRoutingTargetsValue(rawTargets)
+			if err != nil {
+				return nil, err
+			}
+			bulkExtra[ClientOSRoutingTargetsKey] = targets
 		}
 	}
 	repoUpdates := AccountBulkUpdate{

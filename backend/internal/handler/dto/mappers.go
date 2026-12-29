@@ -392,6 +392,12 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 			out.OpenAICodexInstallationIDMode = mode
 		}
 	}
+	if a.SupportsClientOSRouting() {
+		if mode := a.GetClientOSRoutingMode(); mode != service.ClientOSRoutingModeOff {
+			out.ClientOSRoutingMode = mode
+			out.ClientOSRoutingTargets = a.GetClientOSRoutingTargets()
+		}
+	}
 
 	// 提取账号配额限制（apikey / bedrock 类型有效）
 	if a.IsAPIKeyOrBedrock() {

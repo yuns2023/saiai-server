@@ -317,6 +317,10 @@ type Account struct {
 	// OpenAI OAuth Codex installation-id rewrite mode (passthrough/platform/device)
 	OpenAICodexInstallationIDMode string `json:"openai_codex_installation_id_mode,omitempty"`
 
+	// Client OS routing policy (Anthropic OAuth/setup-token and non-relay OpenAI OAuth)
+	ClientOSRoutingMode    string   `json:"client_os_routing_mode,omitempty"`
+	ClientOSRoutingTargets []string `json:"client_os_routing_targets,omitempty"`
+
 	// API Key 账号配额限制
 	QuotaLimit       *float64 `json:"quota_limit,omitempty"`
 	QuotaUsed        *float64 `json:"quota_used,omitempty"`

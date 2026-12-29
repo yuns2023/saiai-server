@@ -33,9 +33,13 @@ func SetClaudeCodeClientContext(c *gin.Context, body []byte, parsedReq *service.
 	}
 
 	ua := c.GetHeader("User-Agent")
+	clientOS := service.ExtractClaudeClientOSFamily(c.Request.Header)
 	// Fast path：非 Claude CLI UA 直接判定 false，避免热路径二次 JSON 反序列化。
 	if !claudeCodeValidator.ValidateUserAgent(ua) {
 		ctx := service.SetClaudeCodeClient(c.Request.Context(), false)
+		if clientOS != "" {
+			ctx = service.WithClientOSFamily(ctx, clientOS)
+		}
 		c.Request = c.Request.WithContext(ctx)
 		return
 	}
@@ -58,6 +62,9 @@ func SetClaudeCodeClientContext(c *gin.Context, body []byte, parsedReq *service.
 
 	// 更新 request context
 	ctx := service.SetClaudeCodeClient(c.Request.Context(), isClaudeCode)
+	if clientOS != "" {
+		ctx = service.WithClientOSFamily(ctx, clientOS)
+	}
 
 	// 仅在确认为 Claude Code 客户端时提取版本号写入 context
 	if isClaudeCode {

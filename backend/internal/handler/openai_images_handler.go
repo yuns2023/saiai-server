@@ -56,6 +56,7 @@ func (h *OpenAIGatewayHandler) images(c *gin.Context, endpoint string, nativeCod
 	if !h.ensureResponsesDependencies(c, reqLog) {
 		return
 	}
+	setOpenAIClientOSContext(c)
 	if apiKey.Group == nil || apiKey.Group.Platform != service.PlatformOpenAI {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "OpenAI Image API requires an OpenAI group")
 		return

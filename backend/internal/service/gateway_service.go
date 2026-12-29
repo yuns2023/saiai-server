@@ -2555,8 +2555,9 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 				}
 				ordered = append(ordered, acc)
 			}
-			sortAccountsByPriorityOnly(ordered, false)
-			shuffleWithinPriority(ordered)
+			clientOS := GetClientOSFamily(ctx)
+			sortAccountsByClientOSAffinityAndPriority(ordered, clientOS, false)
+			shuffleWithinClientOSAffinityAndPriority(ordered, clientOS)
 			deviceBindings, accountBindings, loadErr := s.identityService.LoadPinnedBindings(ctx, *groupID, metadataUserID, ordered)
 			if loadErr != nil {
 				return nil, loadErr
@@ -2850,15 +2851,8 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 			}
 
 			if len(routingAvailable) > 0 {
-				// 排序：账号优先级 > 负载率；同层候选随机打乱。
-				sort.SliceStable(routingAvailable, func(i, j int) bool {
-					a, b := routingAvailable[i], routingAvailable[j]
-					if a.account.Priority != b.account.Priority {
-						return a.account.Priority < b.account.Priority
-					}
-					return a.loadInfo.LoadRate < b.loadInfo.LoadRate
-				})
-				shuffleWithinPriorityAndLoadGroups(routingAvailable)
+				// 排序：客户端系统亲和档位 > 账号优先级 > 负载率；同层候选随机打乱。
+				sortAndShuffleAccountsWithLoadByClientOS(routingAvailable, GetClientOSFamily(ctx))
 				s.prioritizeCarpoolWithLoad(ctx, routingAvailable)
 
 				// 4. 尝试获取槽位
@@ -3086,10 +3080,11 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 			}
 		}
 
-		// 分层过滤选择：账号优先级 → carpool 已登记设备 → 负载率 → 同层随机。
+		// 分层过滤选择：客户端系统亲和档位 → 账号优先级 → carpool 已登记设备 → 负载率 → 同层随机。
+		clientOS := GetClientOSFamily(ctx)
 		for len(available) > 0 {
-			// 1. 取优先级最小的集合
-			candidates := filterByMinPriority(available)
+			// 1. 取最佳（亲和档位, 优先级）集合
+			candidates := filterByMinClientOSAffinityAndPriority(available, clientOS)
 			candidates = s.preferCarpoolWithLoad(ctx, candidates)
 			// 2. 取负载率最低的集合
 			candidates = filterByMinLoadRate(candidates)
@@ -3141,6 +3136,7 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 
 	// ============ Layer 3: 兜底排队 ============
 	fallbackCandidates := make([]*Account, 0, len(candidates))
+	fallbackClientOS := GetClientOSFamily(ctx)
 	if err == nil {
 		withLoad := make([]accountWithLoad, 0, len(candidates))
 		for _, acc := range candidates {
@@ -3150,22 +3146,15 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 			}
 			withLoad = append(withLoad, accountWithLoad{account: acc, loadInfo: loadInfo})
 		}
-		sort.SliceStable(withLoad, func(i, j int) bool {
-			a, b := withLoad[i], withLoad[j]
-			if a.account.Priority != b.account.Priority {
-				return a.account.Priority < b.account.Priority
-			}
-			return a.loadInfo.LoadRate < b.loadInfo.LoadRate
-		})
-		shuffleWithinPriorityAndLoadGroups(withLoad)
+		sortAndShuffleAccountsWithLoadByClientOS(withLoad, fallbackClientOS)
 		s.prioritizeCarpoolWithLoad(ctx, withLoad)
 		for _, item := range withLoad {
 			fallbackCandidates = append(fallbackCandidates, item.account)
 		}
 	} else {
 		fallbackCandidates = append(fallbackCandidates, candidates...)
-		sortAccountsByPriorityOnly(fallbackCandidates, false)
-		shuffleWithinPriority(fallbackCandidates)
+		sortAccountsByClientOSAffinityAndPriority(fallbackCandidates, fallbackClientOS, false)
+		shuffleWithinClientOSAffinityAndPriority(fallbackCandidates, fallbackClientOS)
 		s.prioritizeCarpoolAccounts(ctx, fallbackCandidates)
 	}
 	for _, acc := range fallbackCandidates {
@@ -3234,8 +3223,9 @@ func sampleAccountIDs(accounts []*Account, limit int) []int64 {
 
 func (s *GatewayService) tryAcquireByLegacyOrder(ctx context.Context, candidates []*Account, groupID *int64, sessionHash, metadataUserID string, _ bool) (*AccountSelectionResult, bool) {
 	ordered := append([]*Account(nil), candidates...)
-	sortAccountsByPriorityOnly(ordered, false)
-	shuffleWithinPriority(ordered)
+	clientOS := GetClientOSFamily(ctx)
+	sortAccountsByClientOSAffinityAndPriority(ordered, clientOS, false)
+	shuffleWithinClientOSAffinityAndPriority(ordered, clientOS)
 	s.prioritizeCarpoolAccounts(ctx, ordered)
 	sessionKeyForAccount := s.makeOAuthAccountSessionKeyFunc(ctx, metadataUserID, sessionHash)
 
@@ -3578,6 +3568,9 @@ func (s *GatewayService) isAccountSchedulableForSelection(ctx context.Context, a
 	if !accountAllowsUser(ctx, account) || s.excludedInSimpleMode(account) {
 		return false
 	}
+	if !account.AllowsClientOS(GetClientOSFamily(ctx)) {
+		return false
+	}
 	return account.IsSchedulable()
 }
 
@@ -3586,6 +3579,9 @@ func (s *GatewayService) isAccountSchedulableForModelSelection(ctx context.Conte
 		return false
 	}
 	if !accountAllowsUser(ctx, account) || s.excludedInSimpleMode(account) {
+		return false
+	}
+	if !account.AllowsClientOS(GetClientOSFamily(ctx)) {
 		return false
 	}
 	return account.IsSchedulableForModelWithContext(ctx, requestedModel)
@@ -4111,8 +4107,9 @@ func selectRandomAccountByMinPriority(accounts []*Account) *Account {
 
 func (s *GatewayService) selectFreshRandomAccountByMinPriority(ctx context.Context, accounts []*Account) *Account {
 	ordered := append([]*Account(nil), accounts...)
-	sortAccountsByPriorityOnly(ordered, false)
-	shuffleWithinPriority(ordered)
+	clientOS := GetClientOSFamily(ctx)
+	sortAccountsByClientOSAffinityAndPriority(ordered, clientOS, false)
+	shuffleWithinClientOSAffinityAndPriority(ordered, clientOS)
 	s.prioritizeCarpoolAccounts(ctx, ordered)
 	for _, selected := range ordered {
 		if fresh := s.resolveFreshAccountForSessionAdmission(ctx, selected, false); fresh != nil {
@@ -4778,6 +4775,7 @@ type selectionFailureStats struct {
 	CarpoolAllowlistRequired int
 	DeniedAPIKey             int
 	DeniedUser               int
+	ClientOSFiltered         int
 	PlatformFiltered         int
 	ModelUnsupported         int
 	ModelRateLimited         int
@@ -4785,6 +4783,7 @@ type selectionFailureStats struct {
 	WindowCostLimited        int
 	RPMLimited               int
 	FiveHourLimited          int
+	SampleClientOSIDs        []int64
 	SamplePlatformIDs        []int64
 	SampleMappingIDs         []int64
 	SampleRateLimitIDs       []string
@@ -4826,6 +4825,7 @@ func (s *GatewayService) logDetailedSelectionFailure(
 		zap.Int("carpool_allowlist_required", stats.CarpoolAllowlistRequired),
 		zap.Int("denied_api_key", stats.DeniedAPIKey),
 		zap.Int("denied_user", stats.DeniedUser),
+		zap.Int("client_os_filtered", stats.ClientOSFiltered),
 		zap.Int("platform_filtered", stats.PlatformFiltered),
 		zap.Int("model_unsupported", stats.ModelUnsupported),
 		zap.Int("model_rate_limited", stats.ModelRateLimited),
@@ -4833,6 +4833,7 @@ func (s *GatewayService) logDetailedSelectionFailure(
 		zap.Int("window_cost_limited", stats.WindowCostLimited),
 		zap.Int("rpm_limited", stats.RPMLimited),
 		zap.Int("five_hour_new_session_limited", stats.FiveHourLimited),
+		zap.Int64s("sample_client_os_filtered", stats.SampleClientOSIDs),
 		zap.Int64s("sample_platform_filtered", stats.SamplePlatformIDs),
 		zap.Int64s("sample_model_unsupported", stats.SampleMappingIDs),
 		zap.Strings("sample_model_rate_limited", stats.SampleRateLimitIDs),
@@ -4843,7 +4844,7 @@ func (s *GatewayService) logDetailedSelectionFailure(
 	)
 	logger.LegacyPrintf(
 		"service.gateway",
-		"[SelectAccountDetailed] group_id=%v model=%s platform=%s session=%s total=%d eligible=%d excluded=%d unschedulable=%d platform_filtered=%d model_unsupported=%d model_rate_limited=%d quota_limited=%d window_cost_limited=%d rpm_limited=%d five_hour_new_session_limited=%d sample_platform_filtered=%v sample_model_unsupported=%v sample_model_rate_limited=%v sample_quota_limited=%v sample_window_cost_limited=%v sample_rpm_limited=%v sample_five_hour_new_session_limited=%v",
+		"[SelectAccountDetailed] group_id=%v model=%s platform=%s session=%s total=%d eligible=%d excluded=%d unschedulable=%d client_os_filtered=%d platform_filtered=%d model_unsupported=%d model_rate_limited=%d quota_limited=%d window_cost_limited=%d rpm_limited=%d five_hour_new_session_limited=%d sample_client_os_filtered=%v sample_platform_filtered=%v sample_model_unsupported=%v sample_model_rate_limited=%v sample_quota_limited=%v sample_window_cost_limited=%v sample_rpm_limited=%v sample_five_hour_new_session_limited=%v",
 		derefGroupID(groupID),
 		requestedModel,
 		platform,
@@ -4852,6 +4853,7 @@ func (s *GatewayService) logDetailedSelectionFailure(
 		stats.Eligible,
 		stats.Excluded,
 		stats.Unschedulable,
+		stats.ClientOSFiltered,
 		stats.PlatformFiltered,
 		stats.ModelUnsupported,
 		stats.ModelRateLimited,
@@ -4859,6 +4861,7 @@ func (s *GatewayService) logDetailedSelectionFailure(
 		stats.WindowCostLimited,
 		stats.RPMLimited,
 		stats.FiveHourLimited,
+		stats.SampleClientOSIDs,
 		stats.SamplePlatformIDs,
 		stats.SampleMappingIDs,
 		stats.SampleRateLimitIDs,
@@ -4900,6 +4903,9 @@ func (s *GatewayService) collectSelectionFailureStats(
 			case AccountDenyReasonUser:
 				stats.DeniedUser++
 			}
+		case "client_os_filtered":
+			stats.ClientOSFiltered++
+			stats.SampleClientOSIDs = appendSelectionFailureSampleID(stats.SampleClientOSIDs, acc.ID)
 		case "platform_filtered":
 			stats.PlatformFiltered++
 			stats.SamplePlatformIDs = appendSelectionFailureSampleID(stats.SamplePlatformIDs, acc.ID)
@@ -4956,6 +4962,12 @@ func (s *GatewayService) diagnoseSelectionFailure(
 			detail = "trusted_user_required"
 		}
 		return selectionFailureDiagnosis{Category: "unschedulable", Detail: detail}
+	}
+	if !acc.AllowsClientOS(GetClientOSFamily(ctx)) {
+		return selectionFailureDiagnosis{
+			Category: "client_os_filtered",
+			Detail:   fmt.Sprintf("client_os=%s", GetClientOSFamily(ctx)),
+		}
 	}
 	if !s.isAccountSchedulableForSelection(ctx, acc) {
 		detail := "generic_unschedulable"
@@ -5043,11 +5055,12 @@ func appendSelectionFailureRateSample(samples []string, accountID int64, remaini
 
 func summarizeSelectionFailureStats(stats selectionFailureStats) string {
 	return fmt.Sprintf(
-		"total=%d eligible=%d excluded=%d unschedulable=%d platform_filtered=%d model_unsupported=%d model_rate_limited=%d quota_limited=%d window_cost_limited=%d rpm_limited=%d five_hour_new_session_limited=%d",
+		"total=%d eligible=%d excluded=%d unschedulable=%d client_os_filtered=%d platform_filtered=%d model_unsupported=%d model_rate_limited=%d quota_limited=%d window_cost_limited=%d rpm_limited=%d five_hour_new_session_limited=%d",
 		stats.Total,
 		stats.Eligible,
 		stats.Excluded,
 		stats.Unschedulable,
+		stats.ClientOSFiltered,
 		stats.PlatformFiltered,
 		stats.ModelUnsupported,
 		stats.ModelRateLimited,

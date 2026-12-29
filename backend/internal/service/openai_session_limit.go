@@ -335,10 +335,19 @@ func compareOpenAISessionRatio(a, b *Account, statuses map[int64]SessionAccountS
 }
 
 func sortAndShuffleOpenAICandidates(candidates []accountWithLoad, statuses map[int64]SessionAccountStatus) {
+	sortAndShuffleOpenAICandidatesWithClientOS(candidates, statuses, "")
+}
+
+func sortAndShuffleOpenAICandidatesWithClientOS(candidates []accountWithLoad, statuses map[int64]SessionAccountStatus, clientOS string) {
 	if len(candidates) <= 1 {
 		return
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
+		ti := candidates[i].account.ClientOSAffinityTier(clientOS)
+		tj := candidates[j].account.ClientOSAffinityTier(clientOS)
+		if ti != tj {
+			return ti < tj
+		}
 		if candidates[i].account.Priority != candidates[j].account.Priority {
 			return candidates[i].account.Priority < candidates[j].account.Priority
 		}
@@ -349,7 +358,9 @@ func sortAndShuffleOpenAICandidates(candidates []accountWithLoad, statuses map[i
 	})
 	for start := 0; start < len(candidates); {
 		end := start + 1
+		tier := candidates[start].account.ClientOSAffinityTier(clientOS)
 		for end < len(candidates) &&
+			candidates[end].account.ClientOSAffinityTier(clientOS) == tier &&
 			candidates[end].account.Priority == candidates[start].account.Priority &&
 			candidates[end].loadInfo.LoadRate == candidates[start].loadInfo.LoadRate &&
 			compareOpenAISessionRatio(candidates[end].account, candidates[start].account, statuses) == 0 {
