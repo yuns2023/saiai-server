@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // Device identity of a Messages request for the public availability
@@ -46,6 +47,26 @@ func StatusDeviceHash(metadataUserID string) *string {
 		return nil
 	}
 	deviceID := strings.TrimSpace(parsed.DeviceID)
+	if deviceID == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(deviceID))
+	v := hex.EncodeToString(sum[:])
+	return &v
+}
+
+// OpenAICodexDeviceHash returns the lowercase hex SHA-256 of the trimmed
+// Codex installation ID for read-only observation (usage_logs.device_hash and
+// ops error logs). It prefers the x-codex-installation-id header and falls
+// back to client_metadata.x-codex-installation-id in the JSON body; nil when
+// neither is present. Never stores or exposes the raw UUID.
+func OpenAICodexDeviceHash(headerVal string, body []byte) *string {
+	deviceID := strings.TrimSpace(headerVal)
+	if deviceID == "" && len(body) > 0 {
+		if val := gjson.GetBytes(body, "client_metadata.x-codex-installation-id"); val.Type == gjson.String {
+			deviceID = strings.TrimSpace(val.String())
+		}
+	}
 	if deviceID == "" {
 		return nil
 	}

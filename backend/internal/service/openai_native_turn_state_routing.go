@@ -58,6 +58,7 @@ func (s *OpenAIGatewayService) SelectAccountForNativeCodexRequest(
 	if acquireErr == nil && result.Acquired {
 		if strings.TrimSpace(sessionHash) != "" {
 			_ = s.BindStickySessionForUser(ctx, groupID, userID, sessionHash, owner)
+			s.TouchOpenAISession(ctx, account, sessionHash)
 		}
 		return &AccountSelectionResult{Account: account, Acquired: true, ReleaseFunc: result.ReleaseFunc}, decision, nil
 	}
@@ -65,7 +66,11 @@ func (s *OpenAIGatewayService) SelectAccountForNativeCodexRequest(
 		return nil, decision, rejectOpenAINativeTurnState(ctx, userID, owner, owner, state, "concurrency_service_missing", source)
 	}
 	cfg := s.schedulingConfig()
-	return &AccountSelectionResult{Account: account, WaitPlan: &AccountWaitPlan{
-		AccountID: owner, MaxConcurrency: account.Concurrency, Timeout: cfg.StickySessionWaitTimeout, MaxWaiting: cfg.StickySessionMaxWaiting,
-	}}, decision, nil
+	return &AccountSelectionResult{
+		Account:                 account,
+		SessionLimitSessionHash: strings.TrimSpace(sessionHash),
+		WaitPlan: &AccountWaitPlan{
+			AccountID: owner, MaxConcurrency: account.Concurrency, Timeout: cfg.StickySessionWaitTimeout, MaxWaiting: cfg.StickySessionMaxWaiting,
+		},
+	}, decision, nil
 }

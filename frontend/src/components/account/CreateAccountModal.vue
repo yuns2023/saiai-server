@@ -1554,7 +1554,7 @@
             </div>
             <button
               type="button"
-              @click="sessionLimitEnabled = !sessionLimitEnabled"
+              @click="toggleSessionLimit"
               :class="[
                 'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
                 sessionLimitEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
@@ -1589,6 +1589,7 @@
                   v-model.number="sessionIdleTimeout"
                   type="number"
                   min="1"
+                  max="1440"
                   step="1"
                   class="input pr-12"
                   :placeholder="t('admin.accounts.quotaControl.sessionLimit.idleTimeoutPlaceholder')"
@@ -1998,6 +1999,71 @@
               ]"
             />
           </button>
+        </div>
+      </div>
+
+      <!-- OpenAI OAuth Session Limit -->
+      <div
+        v-if="form.platform === 'openai' && accountCategory === 'oauth-based'"
+        class="rounded-lg border border-gray-200 p-4 dark:border-dark-600"
+      >
+        <div class="mb-3 flex items-center justify-between">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.quotaControl.sessionLimit.label') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.quotaControl.sessionLimit.hint') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="sessionLimitEnabled"
+            :aria-label="t('admin.accounts.quotaControl.sessionLimit.label')"
+            data-testid="openai-session-limit-toggle"
+            @click="toggleSessionLimit"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              sessionLimitEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out',
+                sessionLimitEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+
+        <div v-if="sessionLimitEnabled" class="grid grid-cols-2 gap-4">
+          <div>
+            <label class="input-label">{{ t('admin.accounts.quotaControl.sessionLimit.maxSessions') }}</label>
+            <input
+              v-model.number="maxSessions"
+              type="number"
+              min="1"
+              step="1"
+              class="input"
+              placeholder="10"
+            />
+            <p class="input-hint">{{ t('admin.accounts.quotaControl.sessionLimit.maxSessionsHint') }}</p>
+          </div>
+          <div>
+            <label class="input-label">{{ t('admin.accounts.quotaControl.sessionLimit.idleTimeout') }}</label>
+            <div class="relative">
+              <input
+                v-model.number="sessionIdleTimeout"
+                type="number"
+                min="1"
+                max="1440"
+                step="1"
+                class="input pr-12"
+                placeholder="15"
+              />
+              <span class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 dark:text-gray-400">{{ t('common.minutes') }}</span>
+            </div>
+            <p class="input-hint">{{ t('admin.accounts.quotaControl.sessionLimit.idleTimeoutHint') }}</p>
+          </div>
         </div>
       </div>
 
@@ -2566,6 +2632,17 @@ const windowCostStickyReserve = ref<number | null>(null)
 const sessionLimitEnabled = ref(false)
 const maxSessions = ref<number | null>(null)
 const sessionIdleTimeout = ref<number | null>(null)
+const toggleSessionLimit = () => {
+  sessionLimitEnabled.value = !sessionLimitEnabled.value
+  if (sessionLimitEnabled.value && form.platform === 'openai' && accountCategory.value === 'oauth-based') {
+    if (maxSessions.value == null || maxSessions.value <= 0) {
+      maxSessions.value = 10
+    }
+    if (sessionIdleTimeout.value == null || sessionIdleTimeout.value <= 0) {
+      sessionIdleTimeout.value = 15
+    }
+  }
+}
 const rpmLimitEnabled = ref(false)
 const baseRpm = ref<number | null>(null)
 const rpmStrategy = ref<'tiered' | 'sticky_exempt'>('tiered')
@@ -2847,6 +2924,9 @@ watch(
       anthropicPassthroughEnabled.value = false
       marketPlatformRelayEnabled.value = false
     }
+    sessionLimitEnabled.value = false
+    maxSessions.value = null
+    sessionIdleTimeout.value = null
     // Reset OAuth states
     oauth.resetState()
     openaiOAuth.resetState()
@@ -2861,6 +2941,9 @@ watch(
     if (platform === 'openai' && category !== 'oauth-based') {
       codexCLIOnlyEnabled.value = false
       codexTLSFingerprintEnabled.value = false
+      sessionLimitEnabled.value = false
+      maxSessions.value = null
+      sessionIdleTimeout.value = null
     }
     if (platform !== 'anthropic' || category !== 'apikey') {
       anthropicPassthroughEnabled.value = false
@@ -3186,6 +3269,14 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.enable_tls_fingerprint = true
   } else {
     delete extra.enable_tls_fingerprint
+  }
+
+  if (accountCategory.value === 'oauth-based' && sessionLimitEnabled.value && maxSessions.value != null && maxSessions.value > 0) {
+    extra.max_sessions = maxSessions.value
+    extra.session_idle_timeout_minutes = sessionIdleTimeout.value ?? 15
+  } else {
+    delete extra.max_sessions
+    delete extra.session_idle_timeout_minutes
   }
 
   return Object.keys(extra).length > 0 ? extra : undefined

@@ -33,6 +33,103 @@ func (e *OpenAINewSessionQuotaGuardError) Error() string {
 	return fmt.Sprintf("OpenAI new-session quota guard is active; retry after %s", e.RetryAfter.Round(time.Second))
 }
 
+// OpenAISessionLimitError distinguishes a deliberate active-session cap
+// rejection (optionally mixed with 5h quota guard) from a genuinely empty or
+// unhealthy account pool.
+type OpenAISessionLimitError struct {
+	RetryAfter      time.Duration
+	MixedQuotaGuard bool
+}
+
+func (e *OpenAISessionLimitError) Error() string {
+	if e == nil || e.RetryAfter <= 0 {
+		if e != nil && e.MixedQuotaGuard {
+			return "OpenAI accounts reached their active session limit or 5h quota guard"
+		}
+		return "OpenAI accounts reached their active session limit"
+	}
+	if e.MixedQuotaGuard {
+		return fmt.Sprintf("OpenAI accounts reached their active session limit or 5h quota guard; retry after %s", e.RetryAfter.Round(time.Second))
+	}
+	return fmt.Sprintf("OpenAI accounts reached their active session limit; retry after %s", e.RetryAfter.Round(time.Second))
+}
+
+var (
+	// ErrInvalidMaxSessions rejects non-integer or negative values for max_sessions.
+	ErrInvalidMaxSessions = infraerrors.BadRequest(
+		"INVALID_MAX_SESSIONS",
+		"max_sessions must be a non-negative integer",
+	)
+	// ErrInvalidSessionIdleTimeoutMinutes rejects non-integer or out-of-range
+	// values for session_idle_timeout_minutes.
+	ErrInvalidSessionIdleTimeoutMinutes = infraerrors.BadRequest(
+		"INVALID_SESSION_IDLE_TIMEOUT_MINUTES",
+		"session_idle_timeout_minutes must be an integer between 1 and 1440",
+	)
+)
+
+func parseStrictExtraInt(raw any) (int, bool) {
+	switch v := raw.(type) {
+	case int:
+		return v, true
+	case int8:
+		return int(v), true
+	case int16:
+		return int(v), true
+	case int32:
+		return int(v), true
+	case int64:
+		return int(v), true
+	case uint:
+		return int(v), true
+	case uint8:
+		return int(v), true
+	case uint16:
+		return int(v), true
+	case uint32:
+		return int(v), true
+	case uint64:
+		if v > math.MaxInt {
+			return 0, false
+		}
+		return int(v), true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < math.MinInt || v > math.MaxInt {
+			return 0, false
+		}
+		return int(v), true
+	case json.Number:
+		i, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(i), true
+	default:
+		return 0, false
+	}
+}
+
+// ValidateSessionLimitExtra validates the optional per-account session limit
+// fields stored in account.extra without disturbing any other keys.
+func ValidateSessionLimitExtra(extra map[string]any) error {
+	if len(extra) == 0 {
+		return nil
+	}
+	if raw, ok := extra["max_sessions"]; ok && raw != nil {
+		v, ok := parseStrictExtraInt(raw)
+		if !ok || v < 0 {
+			return ErrInvalidMaxSessions
+		}
+	}
+	if raw, ok := extra["session_idle_timeout_minutes"]; ok && raw != nil {
+		v, ok := parseStrictExtraInt(raw)
+		if !ok || v < 1 || v > 1440 {
+			return ErrInvalidSessionIdleTimeoutMinutes
+		}
+	}
+	return nil
+}
+
 var (
 	// ErrInvalidClaudeOAuth5hNewSessionGuardEnabled rejects non-bool values for
 	// claude_oauth_5h_new_session_guard_enabled.

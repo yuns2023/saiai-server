@@ -1016,6 +1016,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
 	}
+	deviceHash := service.OpenAICodexDeviceHash(c.GetHeader("x-codex-installation-id"), body)
+	service.SetOpsDeviceHash(c, deviceHash)
 	// gjson reads the first duplicate while encoding/json and upstreams may use
 	// the last; reject ambiguous routing/billing keys before reading any.
 	payloadCheck := service.CheckOpenAIRequestPayload(body)
@@ -1178,6 +1180,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
+	var lastSessionLimitAccounts []*service.Account
 
 	for {
 		// Select account supporting the requested model
@@ -1213,6 +1216,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				h.writeOpenAISelectionError(c, err, streamStarted)
 				return
 			}
+			if lastFailoverErr == nil {
+				if mergedErr := h.mergeOpenAISessionLimitSelectionError(c.Request.Context(), err, lastSessionLimitAccounts); mergedErr != nil {
+					h.writeOpenAISelectionError(c, mergedErr, streamStarted)
+					return
+				}
+			}
 			if lastFailoverErr != nil {
 				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 			} else {
@@ -1240,16 +1249,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if enforceCodexContinuationAccountBoundary(c, account) && previousResponseID != "" {
 			continuationAccountID, ownerErr := h.gatewayService.OpenAIContinuationAccountID(c.Request.Context(), subject.UserID, previousResponseID)
 			if ownerErr != nil {
-				if selection.ReleaseFunc != nil {
-					selection.ReleaseFunc()
-				}
+				h.releaseRejectedSelection(c.Request.Context(), selection)
 				h.errorResponse(c, http.StatusServiceUnavailable, "continuation_lookup_failed", "Unable to verify the conversation account")
 				return
 			}
 			if !service.OpenAIContinuationAccountMatches(previousResponseID, continuationAccountID, account.ID) {
-				if selection.ReleaseFunc != nil {
-					selection.ReleaseFunc()
-				}
+				h.releaseRejectedSelection(c.Request.Context(), selection)
 				h.errorResponse(c, http.StatusConflict, "continuation_account_unavailable", "This conversation cannot continue on a different upstream account. Start a new conversation and retry.")
 				return
 			}
@@ -1258,7 +1263,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
-		accountReleaseFunc, acquired := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
+		accountReleaseFunc, acquired, sessionLimitRejected := h.acquireResponsesAccountSlotInternal(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
+		if sessionLimitRejected {
+			failedAccountIDs[account.ID] = struct{}{}
+			lastSessionLimitAccounts = append(lastSessionLimitAccounts, account)
+			if !streamStarted && switchCount < maxAccountSwitches {
+				switchCount++
+				continue
+			}
+			retryAfter := h.gatewayService.GetOpenAISessionLimitRetryAfter(c.Request.Context(), lastSessionLimitAccounts)
+			h.writeOpenAISelectionError(c, &service.OpenAISessionLimitError{RetryAfter: retryAfter}, streamStarted)
+			return
+		}
 		if !acquired {
 			return
 		}
@@ -1354,6 +1370,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.submitUsageRecordTask(func(ctx context.Context) {
 			if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 				ClientAttestation:  clientAttestation,
+				DeviceHash:         deviceHash,
 				ModerationRef:      moderationRef,
 				Result:             result,
 				APIKey:             apiKey,
@@ -1387,12 +1404,83 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 }
 
+func mergePositiveRetryAfter(a, b time.Duration) time.Duration {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 {
+		return a
+	}
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func (h *OpenAIGatewayHandler) mergeOpenAISessionLimitSelectionError(
+	ctx context.Context,
+	err error,
+	lastSessionLimitAccounts []*service.Account,
+) error {
+	var sessionLimitErr *service.OpenAISessionLimitError
+	if errors.As(err, &sessionLimitErr) {
+		merged := sessionLimitErr.RetryAfter
+		if len(lastSessionLimitAccounts) > 0 && h.gatewayService != nil {
+			merged = mergePositiveRetryAfter(merged, h.gatewayService.GetOpenAISessionLimitRetryAfter(ctx, lastSessionLimitAccounts))
+		}
+		return &service.OpenAISessionLimitError{
+			RetryAfter:      merged,
+			MixedQuotaGuard: sessionLimitErr.MixedQuotaGuard,
+		}
+	}
+	if len(lastSessionLimitAccounts) == 0 {
+		return nil
+	}
+	var quotaGuardErr *service.OpenAINewSessionQuotaGuardError
+	if errors.As(err, &quotaGuardErr) {
+		var prevRetry time.Duration
+		if h.gatewayService != nil {
+			prevRetry = h.gatewayService.GetOpenAISessionLimitRetryAfter(ctx, lastSessionLimitAccounts)
+		}
+		return &service.OpenAISessionLimitError{
+			RetryAfter:      mergePositiveRetryAfter(quotaGuardErr.RetryAfter, prevRetry),
+			MixedQuotaGuard: true,
+		}
+	}
+	if errors.Is(err, service.ErrNoAvailableAccounts) {
+		var prevRetry time.Duration
+		if h.gatewayService != nil {
+			prevRetry = h.gatewayService.GetOpenAISessionLimitRetryAfter(ctx, lastSessionLimitAccounts)
+		}
+		return &service.OpenAISessionLimitError{RetryAfter: prevRetry}
+	}
+	return nil
+}
+
 func (h *OpenAIGatewayHandler) writeOpenAISelectionError(c *gin.Context, err error, streamStarted bool) {
 	if service.IsOpenAITurnStateAccountMismatch(err) {
 		h.writeError(c, gatewayErrorEnvelope{
 			Status: http.StatusConflict, Type: "invalid_request_error", Code: "turn_state_account_mismatch",
 			Message: "This conversation's upstream account is unavailable or its state cannot be verified. Start a new conversation and retry.",
 		}, streamStarted)
+		return
+	}
+	var sessionLimitErr *service.OpenAISessionLimitError
+	if errors.As(err, &sessionLimitErr) {
+		message := "OpenAI accounts in this group have reached their active session limit. Please retry later."
+		if sessionLimitErr.MixedQuotaGuard {
+			message = "OpenAI accounts in this group have reached their active session limit or 5-hour quota guard. Please retry later."
+		}
+		envelope := gatewayErrorEnvelope{
+			Status:  http.StatusServiceUnavailable,
+			Type:    "gateway_error",
+			Code:    "session_limit_reached",
+			Message: message,
+		}
+		if sessionLimitErr.RetryAfter > 0 {
+			envelope.RetryAfter = max(1, int(math.Ceil(sessionLimitErr.RetryAfter.Seconds())))
+		}
+		h.writeError(c, envelope, streamStarted)
 		return
 	}
 	var quotaGuardErr *service.OpenAINewSessionQuotaGuardError
@@ -1841,6 +1929,18 @@ func (h *OpenAIGatewayHandler) bindOpenAIStickySession(c *gin.Context, ctx conte
 	return h.gatewayService.BindStickySession(ctx, groupID, sessionHash, accountID)
 }
 
+func (h *OpenAIGatewayHandler) releaseRejectedSelection(ctx context.Context, selection *service.AccountSelectionResult) {
+	if selection == nil {
+		return
+	}
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
+	if selection.SessionLimitNewlyRegistered && h.gatewayService != nil {
+		h.gatewayService.ReleaseNewlyRegisteredOpenAISession(ctx, selection.Account, selection.SessionLimitSessionHash)
+	}
+}
+
 func (h *OpenAIGatewayHandler) acquireResponsesAccountSlot(
 	c *gin.Context,
 	groupID *int64,
@@ -1850,19 +1950,37 @@ func (h *OpenAIGatewayHandler) acquireResponsesAccountSlot(
 	streamStarted *bool,
 	reqLog *zap.Logger,
 ) (func(), bool) {
+	release, acquired, sessionLimitRejected := h.acquireResponsesAccountSlotInternal(c, groupID, sessionHash, selection, reqStream, streamStarted, reqLog)
+	if sessionLimitRejected {
+		retryAfter := h.gatewayService.GetOpenAISessionLimitRetryAfter(c.Request.Context(), []*service.Account{selection.Account})
+		h.writeOpenAISelectionError(c, &service.OpenAISessionLimitError{RetryAfter: retryAfter}, *streamStarted)
+		return nil, false
+	}
+	return release, acquired
+}
+
+func (h *OpenAIGatewayHandler) acquireResponsesAccountSlotInternal(
+	c *gin.Context,
+	groupID *int64,
+	sessionHash string,
+	selection *service.AccountSelectionResult,
+	reqStream bool,
+	streamStarted *bool,
+	reqLog *zap.Logger,
+) (func(), bool, bool) {
 	if selection == nil || selection.Account == nil {
 		h.writeError(c, errEnvelopeNoAvailableAccount, *streamStarted)
-		return nil, false
+		return nil, false, false
 	}
 
 	ctx := c.Request.Context()
 	account := selection.Account
 	if selection.Acquired {
-		return wrapReleaseOnDone(ctx, selection.ReleaseFunc), true
+		return wrapReleaseOnDone(ctx, selection.ReleaseFunc), true, false
 	}
 	if selection.WaitPlan == nil {
 		h.writeError(c, errEnvelopeNoAvailableAccount, *streamStarted)
-		return nil, false
+		return nil, false, false
 	}
 
 	fastReleaseFunc, fastAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(
@@ -1873,13 +1991,27 @@ func (h *OpenAIGatewayHandler) acquireResponsesAccountSlot(
 	if err != nil {
 		reqLog.Warn("openai.account_slot_quick_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		h.handleConcurrencyError(c, err, "account", *streamStarted)
-		return nil, false
+		return nil, false, false
 	}
 	if fastAcquired {
+		admitHash := strings.TrimSpace(selection.SessionLimitSessionHash)
+		if admitHash == "" {
+			admitHash = strings.TrimSpace(sessionHash)
+		}
+		if selection.SessionLimitCheckRequired && admitHash != "" {
+			if !h.gatewayService.CheckAndRegisterOpenAISession(ctx, account, admitHash) {
+				if fastReleaseFunc != nil {
+					fastReleaseFunc()
+				}
+				return nil, false, true
+			}
+		} else {
+			h.gatewayService.TouchOpenAISession(ctx, account, admitHash)
+		}
 		if err := h.bindOpenAIStickySession(c, ctx, groupID, sessionHash, account.ID); err != nil {
 			reqLog.Warn("openai.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
-		return wrapReleaseOnDone(ctx, fastReleaseFunc), true
+		return wrapReleaseOnDone(ctx, fastReleaseFunc), true, false
 	}
 
 	canWait, waitErr := h.concurrencyHelper.IncrementAccountWaitCount(ctx, account.ID, selection.WaitPlan.MaxWaiting)
@@ -1891,7 +2023,7 @@ func (h *OpenAIGatewayHandler) acquireResponsesAccountSlot(
 			zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
 		)
 		h.handleStreamingAwareError(c, http.StatusTooManyRequests, "rate_limit_error", "Too many pending requests, please retry later", *streamStarted)
-		return nil, false
+		return nil, false, false
 	}
 
 	accountWaitCounted := waitErr == nil && canWait
@@ -1914,15 +2046,29 @@ func (h *OpenAIGatewayHandler) acquireResponsesAccountSlot(
 	if err != nil {
 		reqLog.Warn("openai.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		h.handleConcurrencyError(c, err, "account", *streamStarted)
-		return nil, false
+		return nil, false, false
 	}
 
 	// Slot acquired: no longer waiting in queue.
 	releaseWait()
+	admitHash := strings.TrimSpace(selection.SessionLimitSessionHash)
+	if admitHash == "" {
+		admitHash = strings.TrimSpace(sessionHash)
+	}
+	if selection.SessionLimitCheckRequired && admitHash != "" {
+		if !h.gatewayService.CheckAndRegisterOpenAISession(ctx, account, admitHash) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			return nil, false, true
+		}
+	} else {
+		h.gatewayService.TouchOpenAISession(ctx, account, admitHash)
+	}
 	if err := h.bindOpenAIStickySession(c, ctx, groupID, sessionHash, account.ID); err != nil {
 		reqLog.Warn("openai.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 	}
-	return wrapReleaseOnDone(ctx, accountReleaseFunc), true
+	return wrapReleaseOnDone(ctx, accountReleaseFunc), true, false
 }
 
 // openAIWSFirstMessageTimeout bounds the wait for the first response.create
@@ -2035,6 +2181,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWSWithOps(c, wsConn, coderws.StatusPolicyViolation, "invalid JSON payload")
 		return
 	}
+	deviceHash := service.OpenAICodexDeviceHash(c.GetHeader("x-codex-installation-id"), firstMessage)
+	service.SetOpsDeviceHash(c, deviceHash)
 	// The v1 parser and the v2 relay validate every later frame; check the
 	// first one here so a rejected session never selects an account.
 	if rejection := service.OpenAIWSPayloadRejection(firstMessage); rejection != nil {
@@ -2143,6 +2291,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		firstMessage,
 		openAIWSIngressFallbackSessionSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
+	service.SetOpenAIAdmittedSessionHash(c, sessionHash)
 	excludedAccountIDs := make(map[int64]struct{}, 4)
 	selection, scheduleDecision, err := h.gatewayService.SelectAccountForNativeCodexRequest(
 		c,
@@ -2161,6 +2310,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIClientWSWithOps(c, wsConn, coderws.StatusPolicyViolation, "conversation turn state cannot be verified for an available account")
 			return
 		}
+		var sessionLimitErr *service.OpenAISessionLimitError
+		if errors.As(err, &sessionLimitErr) {
+			closeOpenAIClientWSWithOps(c, wsConn, coderws.StatusTryAgainLater, "active session limit reached, please retry later")
+			return
+		}
 		closeOpenAIClientWSWithOps(c, wsConn, coderws.StatusTryAgainLater, "no available account")
 		return
 	}
@@ -2175,9 +2329,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	if enforceCodexContinuationAccountBoundary(c, account) && previousResponseID != "" {
 		continuationAccountID, ownerErr := h.gatewayService.OpenAIContinuationAccountID(ctx, subject.UserID, previousResponseID)
 		if ownerErr != nil {
-			if selection.ReleaseFunc != nil {
-				selection.ReleaseFunc()
-			}
+			h.releaseRejectedSelection(ctx, selection)
 			closeOpenAIClientWSWithOps(c, wsConn, coderws.StatusTryAgainLater, "unable to verify conversation account")
 			return
 		}
@@ -2190,25 +2342,19 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				firstMessage,
 			)
 			if migrateErr != nil {
-				if selection.ReleaseFunc != nil {
-					selection.ReleaseFunc()
-				}
+				h.releaseRejectedSelection(ctx, selection)
 				closeOpenAIClientWSWithOps(c, wsConn, coderws.StatusTryAgainLater, "unable to rebuild conversation context for account failover")
 				return
 			}
 			if !migrated {
-				if selection.ReleaseFunc != nil {
-					selection.ReleaseFunc()
-				}
+				h.releaseRejectedSelection(ctx, selection)
 				closeOpenAIClientWSWithOps(c, wsConn, coderws.StatusPolicyViolation, "conversation cannot continue on a different upstream account; replay context is unavailable")
 				return
 			}
 			// The rebuilt payload carries replayed history the client did not
 			// send in this frame; it is what goes upstream, so scan it too.
 			if err := checkCodexTimezoneGuardWS(ctx, c, wsConn, apiKey.Group, subject.UserID, 1, migratedPayload); err != nil {
-				if selection.ReleaseFunc != nil {
-					selection.ReleaseFunc()
-				}
+				h.releaseRejectedSelection(ctx, selection)
 				closeOpenAIWSRejectedSession(c, wsConn, err)
 				return
 			}
@@ -2244,6 +2390,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if !fastAcquired {
 			closeOpenAIClientWSWithOps(c, wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
 			return
+		}
+		if selection.SessionLimitCheckRequired && strings.TrimSpace(sessionHash) != "" {
+			if !h.gatewayService.CheckAndRegisterOpenAISession(ctx, account, sessionHash) {
+				if fastReleaseFunc != nil {
+					fastReleaseFunc()
+				}
+				closeOpenAIClientWSWithOps(c, wsConn, coderws.StatusTryAgainLater, "active session limit reached, please retry later")
+				return
+			}
+		} else {
+			h.gatewayService.TouchOpenAISession(ctx, account, sessionHash)
 		}
 		accountReleaseFunc = fastReleaseFunc
 	}
@@ -2352,6 +2509,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			h.submitUsageRecordTask(func(taskCtx context.Context) {
 				if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 					ClientAttestation:  clientAttestation,
+					DeviceHash:         deviceHash,
 					ModerationRef:      moderationRef,
 					Result:             result,
 					APIKey:             apiKey,
@@ -2419,6 +2577,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			)
 			if selectErr != nil || nextSelection == nil || nextSelection.Account == nil {
 				releaseTurnSlots()
+				var sessionLimitErr *service.OpenAISessionLimitError
+				if errors.As(selectErr, &sessionLimitErr) {
+					return nil, service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "active session limit reached, please retry later", selectErr)
+				}
 				return nil, service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "all compatible upstream accounts are currently unavailable", selectErr)
 			}
 			nextAccount := nextSelection.Account
@@ -2444,6 +2606,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if !fastAcquired {
 					releaseTurnSlots()
 					return nil, service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "replacement upstream account is busy", nil)
+				}
+				if nextSelection.SessionLimitCheckRequired && strings.TrimSpace(sessionHash) != "" {
+					if !h.gatewayService.CheckAndRegisterOpenAISession(ctx, nextAccount, sessionHash) {
+						if fastRelease != nil {
+							fastRelease()
+						}
+						releaseTurnSlots()
+						return nil, service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "active session limit reached, please retry later", nil)
+					}
+				} else {
+					h.gatewayService.TouchOpenAISession(ctx, nextAccount, sessionHash)
 				}
 				nextAccountRelease = fastRelease
 			}

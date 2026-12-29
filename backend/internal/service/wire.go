@@ -358,6 +358,34 @@ func ProvideGatewayService(
 	return svc
 }
 
+// ProvideOpenAIGatewayService creates OpenAIGatewayService with the optional
+// SessionLimitCache wired for OpenAI OAuth active-session admission.
+func ProvideOpenAIGatewayService(
+	accountRepo AccountRepository,
+	usageLogRepo UsageLogRepository,
+	usageBillingRepo UsageBillingRepository,
+	userRepo UserRepository,
+	userSubRepo UserSubscriptionRepository,
+	userGroupRateRepo UserGroupRateRepository,
+	cache GatewayCache,
+	cfg *config.Config,
+	schedulerSnapshot *SchedulerSnapshotService,
+	concurrencyService *ConcurrencyService,
+	billingService *BillingService,
+	rateLimitService *RateLimitService,
+	billingCacheService *BillingCacheService,
+	httpUpstream HTTPUpstream,
+	deferredService *DeferredService,
+	openAITokenProvider *OpenAITokenProvider,
+	sessionLimitCache SessionLimitCache,
+) *OpenAIGatewayService {
+	svc := NewOpenAIGatewayService(accountRepo, usageLogRepo, usageBillingRepo, userRepo, userSubRepo, userGroupRateRepo,
+		cache, cfg, schedulerSnapshot, concurrencyService, billingService, rateLimitService, billingCacheService,
+		httpUpstream, deferredService, openAITokenProvider)
+	svc.SetSessionLimitCache(sessionLimitCache)
+	return svc
+}
+
 // The providers below share RateLimitService's Codex usage write fence with
 // every writer of Codex usage observations.
 
@@ -679,7 +707,7 @@ var ProviderSet = wire.NewSet(
 	NewInputModerationService,
 	NewClaudeDeviceService,
 	NewClientDeviceService,
-	NewOpenAIGatewayService,
+	ProvideOpenAIGatewayService,
 	NewAntigravityGatewayService,
 	NewOAuthService,
 	NewOpenAIOAuthService,

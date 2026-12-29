@@ -836,6 +836,12 @@ func (a *Account) IsOpenAIOAuth() bool {
 	return a.IsOpenAI() && a.Type == AccountTypeOAuth
 }
 
+// SupportsSessionLimit reports whether the account supports per-account active
+// session limits (max_sessions / session_idle_timeout_minutes).
+func (a *Account) SupportsSessionLimit() bool {
+	return a != nil && (a.IsAnthropicOAuthOrSetupToken() || a.IsOpenAIOAuth())
+}
+
 func (a *Account) IsOpenAIApiKey() bool {
 	return a.IsOpenAI() && a.Type == AccountTypeAPIKey
 }
@@ -2048,22 +2054,29 @@ func (a *Account) GetWindowCostStickyReserve() float64 {
 }
 
 // GetMaxSessions 获取最大并发会话数
-// 返回 0 表示未启用
+// 返回 0 表示未启用（负数视为无效配置，按 0 处理）
 func (a *Account) GetMaxSessions() int {
-	if a.Extra == nil {
+	if a == nil || a.Extra == nil {
 		return 0
 	}
 	if v, ok := a.Extra["max_sessions"]; ok {
-		return parseExtraInt(v)
+		val := parseExtraInt(v)
+		if val > 0 {
+			return val
+		}
 	}
 	return 0
 }
 
 // GetSessionIdleTimeoutMinutes 获取会话空闲超时分钟数
-// 默认值为 5 分钟
+// OpenAI OAuth 默认 15 分钟，Anthropic OAuth/SetupToken 及其他平台默认 5 分钟
 func (a *Account) GetSessionIdleTimeoutMinutes() int {
-	if a.Extra == nil {
-		return 5
+	defaultMinutes := 5
+	if a != nil && a.IsOpenAIOAuth() {
+		defaultMinutes = 15
+	}
+	if a == nil || a.Extra == nil {
+		return defaultMinutes
 	}
 	if v, ok := a.Extra["session_idle_timeout_minutes"]; ok {
 		val := parseExtraInt(v)
@@ -2071,7 +2084,7 @@ func (a *Account) GetSessionIdleTimeoutMinutes() int {
 			return val
 		}
 	}
-	return 5
+	return defaultMinutes
 }
 
 // GetBaseRPM 获取基础 RPM 限制
