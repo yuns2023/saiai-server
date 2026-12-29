@@ -72,7 +72,9 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 	if maxSwitches <= 0 {
 		maxSwitches = 3
 	}
-	clientOS := service.ExtractOpenAIClientOSFamily(headers.Get("User-Agent"))
+	// Extract routing OS from the original inbound User-Agent before any
+	// synthetic discovery User-Agent rewrite replaces platform details.
+	clientOS := service.ExtractOpenAIClientOSFamily(c.GetHeader("User-Agent"))
 	fetch := codexModelsManifestFetch{
 		key:           fallbackKey,
 		groupID:       apiKey.GroupID,

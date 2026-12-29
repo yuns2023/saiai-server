@@ -404,3 +404,122 @@ func TestOpenAIAccountScheduler_ClientOSRoutingSelection(t *testing.T) {
 	_, _, err = svc.SelectAccountWithScheduler(unknownCtx, &groupID, "", "oa-sess-unknown-blocked", "gpt-5.3-codex", map[int64]struct{}{11: {}, 12: {}}, OpenAIUpstreamTransportHTTPSSE)
 	require.Error(t, err)
 }
+
+func TestOpenAIGatewayService_GetChatGPTBoundAccount_RejectsIncompatibleStrictOS(t *testing.T) {
+	groupID := int64(30)
+	winStrict := Account{
+		ID:          31,
+		Name:        "chatgpt-win-strict",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		AccountGroups: []AccountGroup{
+			{AccountID: 31, GroupID: groupID},
+		},
+		GroupIDs: []int64{groupID},
+		Extra: map[string]any{
+			ClientOSRoutingModeKey:    ClientOSRoutingModeStrict,
+			ClientOSRoutingTargetsKey: []string{ClientOSFamilyWindows},
+		},
+	}
+	svc := &OpenAIGatewayService{
+		accountRepo: stubOpenAIAccountRepo{accounts: []Account{winStrict}},
+		cfg:         &config.Config{},
+	}
+
+	// Same OS (Windows) succeeds.
+	winCtx := WithClientOSFamily(context.Background(), ClientOSFamilyWindows)
+	got, err := svc.GetChatGPTBoundAccount(winCtx, &groupID, winStrict.ID)
+	require.NoError(t, err)
+	require.Equal(t, winStrict.ID, got.ID)
+
+	// Cross-OS continuation (macOS) is permanently denied without transferring ownership.
+	macCtx := WithClientOSFamily(context.Background(), ClientOSFamilyMacOS)
+	_, err = svc.GetChatGPTBoundAccount(macCtx, &groupID, winStrict.ID)
+	var unavailable *ChatGPTBoundAccountUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+	require.Equal(t, ChatGPTBoundAccountPermanent, unavailable.Kind)
+	require.Equal(t, ChatGPTBoundReasonDenied, unavailable.Reason)
+}
+
+func TestOpenAIGatewayService_IsAccountAllowedForClientOS(t *testing.T) {
+	macStrict := Account{
+		ID:          41,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Extra: map[string]any{
+			ClientOSRoutingModeKey:    ClientOSRoutingModeStrict,
+			ClientOSRoutingTargetsKey: []string{ClientOSFamilyMacOS},
+		},
+	}
+	svc := &OpenAIGatewayService{
+		accountRepo: stubOpenAIAccountRepo{accounts: []Account{macStrict}},
+		cfg:         &config.Config{},
+	}
+
+	require.True(t, svc.IsAccountAllowedForClientOS(WithClientOSFamily(context.Background(), ClientOSFamilyMacOS), macStrict.ID))
+	require.False(t, svc.IsAccountAllowedForClientOS(WithClientOSFamily(context.Background(), ClientOSFamilyWindows), macStrict.ID))
+	require.False(t, svc.IsAccountAllowedForClientOS(context.Background(), macStrict.ID))
+}
+
+type dummyIdentityCache struct {
+	IdentityCache
+}
+
+func TestGatewayService_PrioritizeCarpoolRespectsClientOSAffinity(t *testing.T) {
+	accWinHighPrio := &Account{
+		ID:          51,
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeOAuth,
+		Priority:    1,
+		Status:      StatusActive,
+		Schedulable: true,
+		Extra: map[string]any{
+			"claude_oauth_mode":       ClaudeOAuthModeCarpool,
+			ClientOSRoutingModeKey:    ClientOSRoutingModePrefer,
+			ClientOSRoutingTargetsKey: []string{ClientOSFamilyWindows},
+		},
+	}
+	accMacLowPrio := &Account{
+		ID:          52,
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeOAuth,
+		Priority:    50,
+		Status:      StatusActive,
+		Schedulable: true,
+		Extra: map[string]any{
+			"claude_oauth_mode":       ClaudeOAuthModeCarpool,
+			ClientOSRoutingModeKey:    ClientOSRoutingModePrefer,
+			ClientOSRoutingTargetsKey: []string{ClientOSFamilyMacOS},
+		},
+	}
+
+	// Pre-populate carpool membership so account 51 (priority 1, prefer=windows) is an
+	// already-admitted carpool member while account 52 (priority 50, prefer=macos) is not.
+	macCtx := WithClientOSFamily(context.Background(), ClientOSFamilyMacOS)
+	macCtx = context.WithValue(macCtx, carpoolAffinityContextKey{}, &carpoolAffinity{
+		deviceID:   "dev-mac-1",
+		membership: map[int64]bool{51: true, 52: false},
+	})
+	svc := &GatewayService{
+		identityService: &IdentityService{cache: &dummyIdentityCache{}},
+	}
+
+	// Verify both account-only and load-bearing carpool helpers keep OS affinity above priority/membership.
+	plain := []*Account{accWinHighPrio, accMacLowPrio}
+	sortAccountsByClientOSAffinityAndPriority(plain, ClientOSFamilyMacOS, false)
+	svc.prioritizeCarpoolAccounts(macCtx, plain)
+	require.Equal(t, int64(52), plain[0].ID)
+
+	withLoad := []accountWithLoad{
+		{account: accWinHighPrio, loadInfo: &AccountLoadInfo{AccountID: 51, LoadRate: 0}},
+		{account: accMacLowPrio, loadInfo: &AccountLoadInfo{AccountID: 52, LoadRate: 10}},
+	}
+	sortAndShuffleAccountsWithLoadByClientOS(withLoad, ClientOSFamilyMacOS)
+	svc.prioritizeCarpoolWithLoad(macCtx, withLoad)
+	require.Equal(t, int64(52), withLoad[0].account.ID)
+}

@@ -2123,6 +2123,21 @@ func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccount(ctx context.
 	return fresh
 }
 
+// IsAccountAllowedForClientOS re-checks the current account's strict client OS
+// routing policy against ctx's client OS family (used by long-lived WebSocket
+// later-turn admission). Lookup errors fail open so transient cache/DB glitches
+// do not drop an already-admitted session.
+func (s *OpenAIGatewayService) IsAccountAllowedForClientOS(ctx context.Context, accountID int64) bool {
+	if s == nil || accountID <= 0 {
+		return true
+	}
+	account, err := s.getSchedulableAccount(ctx, accountID)
+	if err != nil || account == nil {
+		return true
+	}
+	return account.AllowsClientOS(GetClientOSFamily(ctx))
+}
+
 func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {
 	if AccountDeniedForRequest(ctx, accountID) {
 		return nil, ErrAccountDeniedForRequest

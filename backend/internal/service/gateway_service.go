@@ -4186,8 +4186,9 @@ func (s *GatewayService) trySelectPinnedWithLoad(
 			work = append(work, item)
 		}
 	}
+	clientOS := GetClientOSFamily(ctx)
 	for len(work) > 0 {
-		candidates := filterByMinPriority(work)
+		candidates := filterByMinClientOSAffinityAndPriority(work, clientOS)
 		candidates = filterByMinLoadRate(candidates)
 		selected := selectRandomAccountWithLoad(candidates, false)
 		if selected == nil {
@@ -4241,15 +4242,8 @@ func (s *GatewayService) trySelectPinnedWithLoad(
 	if !hasFreePinnedSlot {
 		return nil, true, ErrClaudeOAuthPinnedDevicesFull
 	}
-	// 所有可用 pinned 账号都在忙，返回等待计划（仍然保持 pinned 绑定规则）
-	sort.SliceStable(eligible, func(i, j int) bool {
-		a, b := eligible[i], eligible[j]
-		if a.account.Priority != b.account.Priority {
-			return a.account.Priority < b.account.Priority
-		}
-		return a.loadInfo.LoadRate < b.loadInfo.LoadRate
-	})
-	shuffleWithinPriorityAndLoadGroups(eligible)
+	// 所有可用 pinned 账号都在忙，返回等待计划（仍然保持 pinned 绑定规则与系统亲和排序）
+	sortAndShuffleAccountsWithLoadByClientOS(eligible, clientOS)
 	for _, item := range eligible {
 		selectedID := item.account.ID
 		boundToThisDevice, free := pinnedCandidateStateForAccount(selectedID, deviceBindings, accountBindings)
@@ -4306,8 +4300,9 @@ func (s *GatewayService) trySelectPinnedByLegacyOrder(
 	if len(eligible) == 0 {
 		return nil, true, ErrNoAvailableAccounts
 	}
-	sortAccountsByPriorityOnly(eligible, false)
-	shuffleWithinPriority(eligible)
+	clientOS := GetClientOSFamily(ctx)
+	sortAccountsByClientOSAffinityAndPriority(eligible, clientOS, false)
+	shuffleWithinClientOSAffinityAndPriority(eligible, clientOS)
 
 	var waitCandidate *Account
 	for _, acc := range eligible {

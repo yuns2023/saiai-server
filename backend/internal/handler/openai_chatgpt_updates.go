@@ -26,6 +26,7 @@ import (
 
 func (h *OpenAIGatewayHandler) chatGPTDeliveryContext(c *gin.Context) (*service.APIKey, service.ChatGPTTurnCache, service.ChatGPTTurnScope, bool) {
 	var scope service.ChatGPTTurnScope
+	setOpenAIClientOSContext(c)
 	if h.cfg == nil || !h.cfg.Gateway.OpenAIChatEnabled || !h.cfg.Gateway.OpenAIChatUpdatesEnabled {
 		h.errorResponse(c, http.StatusNotImplemented, "native_chat_updates_unsupported", "Background Chat updates are not enabled")
 		return nil, nil, scope, false
