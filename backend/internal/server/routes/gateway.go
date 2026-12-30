@@ -47,6 +47,45 @@ func RegisterGatewayRoutes(
 		r.Use(antigravityExactDispatchMiddleware(nil, nil))
 	}
 
+	// Dedicated Grok subscription OAuth gateway (/grok/v1/*).
+	// Gate 1 runs BEFORE auth, DB, or service calls so disabled switch fails closed with 404.
+	grokGateway := r.Group("/grok/v1")
+	grokGateway.Use(grokGatewayGateMiddleware(h.GrokGateway))
+	grokGateway.Use(bodyLimit)
+	grokGateway.Use(clientRequestID)
+	grokGateway.Use(opsErrorLogger)
+	grokGateway.Use(endpointNorm)
+	grokGateway.Use(gin.HandlerFunc(apiKeyAuth))
+	grokGateway.Use(clientProof)
+	grokGateway.Use(requireGrokGroup)
+	{
+		if h.GrokGateway != nil {
+			grokGateway.POST("/responses", h.GrokGateway.Responses)
+			grokGateway.POST("/chat/completions", h.GrokGateway.ChatCompletions)
+			grokGateway.POST("/messages", h.GrokGateway.Messages)
+			grokGateway.GET("/settings", h.GrokGateway.Settings)
+			grokGateway.GET("/models", h.GrokGateway.Models)
+			grokGateway.GET("/models-v2", h.GrokGateway.ModelsV2)
+			grokGateway.GET("/storage/limits", h.GrokGateway.StorageLimits)
+		} else {
+			grokDisabled := func(c *gin.Context) {
+				c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+					"error": gin.H{
+						"type":    "not_found_error",
+						"message": "Grok gateway is disabled",
+					},
+				})
+			}
+			grokGateway.POST("/responses", grokDisabled)
+			grokGateway.POST("/chat/completions", grokDisabled)
+			grokGateway.POST("/messages", grokDisabled)
+			grokGateway.GET("/settings", grokDisabled)
+			grokGateway.GET("/models", grokDisabled)
+			grokGateway.GET("/models-v2", grokDisabled)
+			grokGateway.GET("/storage/limits", grokDisabled)
+		}
+	}
+
 	// API网关（Claude API兼容）
 	gateway := r.Group("/v1")
 	gateway.Use(bodyLimit)
@@ -348,6 +387,69 @@ func requireAntigravityGroup(c *gin.Context) {
 			"error": gin.H{
 				"type":    "permission_error",
 				"message": "This API key is not bound to an eligible Antigravity group",
+			},
+		})
+		return
+	}
+	if apiKey.Group.IsSubscriptionType() {
+		sub, subOK := middleware.GetSubscriptionFromContext(c)
+		if !subOK || sub == nil || sub.UserID != apiKey.User.ID || sub.GroupID != apiKey.Group.ID {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error": gin.H{
+					"type":    "subscription_error",
+					"message": "Active subscription required",
+				},
+			})
+			return
+		}
+	}
+	c.Next()
+}
+
+func grokGatewayGateMiddleware(grokHandler *handler.GrokGatewayHandler) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !service.GrokGatewayEnabled() || grokHandler == nil {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+				"error": gin.H{
+					"type":    "not_found_error",
+					"message": "Grok gateway is disabled",
+				},
+			})
+			return
+		}
+		c.Next()
+	}
+}
+
+func requireGrokGroup(c *gin.Context) {
+	apiKey, ok := middleware.GetAPIKeyFromContext(c)
+	if !ok || apiKey == nil || apiKey.User == nil {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+			"error": gin.H{
+				"type":    "authentication_error",
+				"message": "Unauthorized",
+			},
+		})
+		return
+	}
+	if apiKey.Group == nil || apiKey.Group.Platform != service.PlatformGrok {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
+			"error": gin.H{
+				"type":    "invalid_request_error",
+				"message": "This API key group does not belong to the grok platform",
+			},
+		})
+		return
+	}
+	if apiKey.GroupID == nil || *apiKey.GroupID <= 0 ||
+		apiKey.Group.ID != *apiKey.GroupID ||
+		!apiKey.Group.IsActive() ||
+		apiKey.Group.MarketTier || apiKey.Group.HostedUsageEnabled ||
+		apiKey.SmartSwitchOriginalGroupID != nil {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+			"error": gin.H{
+				"type":    "permission_error",
+				"message": "This API key is not bound to an eligible Grok group",
 			},
 		})
 		return

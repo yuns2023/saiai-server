@@ -63,6 +63,7 @@ type Handlers struct {
 	Gateway            *GatewayHandler
 	OpenAIGateway      *OpenAIGatewayHandler
 	AntigravityGateway *AntigravityGatewayHandler
+	GrokGateway        *GrokGatewayHandler
 	Setting            *SettingHandler
 	Totp               *TotpHandler
 	Payment            *PaymentHandler
