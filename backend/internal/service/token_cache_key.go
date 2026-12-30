@@ -19,3 +19,9 @@ func ClaudeTokenCacheKey(account *Account) string {
 func AntigravityTokenCacheKey(account *Account) string {
 	return "antigravity:account:" + strconv.FormatInt(account.ID, 10)
 }
+
+// GrokTokenCacheKey generates the cache/lock key for a Grok OAuth account.
+// Format: "grok:account:{account_id}"
+func GrokTokenCacheKey(account *Account) string {
+	return "grok:account:" + strconv.FormatInt(account.ID, 10)
+}

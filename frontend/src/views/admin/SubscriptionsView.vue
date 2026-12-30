@@ -817,6 +817,7 @@ import type { Column } from '@/components/common/types'
 import { formatDateOnly } from '@/utils/format'
 import { ADMIN_NOTES_MAX_LENGTH } from '@/utils/adminSubscriptionRecords'
 import { loadAntigravityPlatformSwitch } from '@/composables/useAntigravitySwitch'
+import { loadGrokPlatformSwitch } from '@/composables/useGrokSwitch'
 import SubscriptionResetQuotaDialog from '@/components/admin/subscription/SubscriptionResetQuotaDialog.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -1469,6 +1470,7 @@ onMounted(() => {
   loadSavedColumns()
   antigravitySwitchController = new AbortController()
   void loadAntigravityPlatformSwitch(antigravitySwitchController.signal)
+  void loadGrokPlatformSwitch(antigravitySwitchController.signal)
   loadSubscriptions()
   loadGroups()
   document.addEventListener('click', handleClickOutside)

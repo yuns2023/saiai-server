@@ -53,7 +53,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import GroupBadge from './GroupBadge.vue'
-import { isAntigravityDisplayVisible, type PlatformDisplayScope } from '@/utils/platforms'
+import { isAntigravityDisplayVisible, isGrokDisplayVisible, type PlatformDisplayScope } from '@/utils/platforms'
 import type { SubscriptionType, PlatformValue } from '@/types'
 
 interface Props {
@@ -96,6 +96,11 @@ const ratePillClass = computed(() => {
     case 'antigravity':
       if (isAntigravityDisplayVisible(props.scope)) {
         return 'bg-sky-50 text-sky-700 dark:bg-sky-900/20 dark:text-sky-400'
+      }
+      return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
+    case 'grok':
+      if (isGrokDisplayVisible(props.scope)) {
+        return 'bg-violet-50 text-violet-700 dark:bg-violet-900/20 dark:text-violet-400'
       }
       return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
     default: // retired / unknown platforms from historic data

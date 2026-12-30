@@ -170,6 +170,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	identityCache := repository.NewIdentityCache(redisClient)
 	antigravityOAuthSessionStore := repository.NewAntigravityOAuthSessionStore(redisClient)
 	antigravityOAuthService := service.NewAntigravityOAuthService(accountRepository, groupRepository, proxyRepository, antigravityOAuthSessionStore, oAuthTokenCache, compositeTokenCacheInvalidator, tempUnschedCache, configConfig)
+	grokOAuthSessionStore := repository.NewGrokOAuthSessionStore(redisClient)
+	grokOAuthService := service.NewGrokOAuthService(accountRepository, groupRepository, proxyRepository, apiKeyRepository, grokOAuthSessionStore, oAuthTokenCache, compositeTokenCacheInvalidator, tempUnschedCache, configConfig)
 	accountUsageService := service.ProvideAccountUsageService(accountRepository, usageLogRepository, claudeUsageFetcher, usageCache, identityCache, rateLimitService, configConfig, httpUpstream, antigravityOAuthService)
 	identityService := service.ProvideIdentityService(identityCache, configConfig)
 	crsSyncService := service.NewCRSSyncService(accountRepository, proxyRepository, oAuthService, openAIOAuthService, configConfig)
@@ -187,6 +189,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	oAuthHandler := admin.NewOAuthHandler(oAuthService)
 	openAIOAuthHandler := admin.NewOpenAIOAuthHandler(openAIOAuthService, adminService)
 	antigravityOAuthHandler := admin.NewAntigravityOAuthHandler(antigravityOAuthService)
+	grokOAuthHandler := admin.NewGrokOAuthHandler(grokOAuthService)
 	proxyHandler := admin.NewProxyHandler(adminService)
 	adminRedeemHandler := admin.NewRedeemHandler(adminService, redeemService, userInviteService)
 	promoHandler := admin.NewPromoHandler(promoService)
@@ -195,7 +198,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	gatewayCache := repository.NewGatewayCache(redisClient)
 	schedulerOutboxRepository := repository.NewSchedulerOutboxRepository(db)
 	antigravitySwitchService := service.ProvideAntigravitySwitchService(settingRepository)
-	schedulerSnapshotService := service.ProvideSchedulerSnapshotService(schedulerCache, schedulerOutboxRepository, accountRepository, groupRepository, configConfig, antigravitySwitchService)
+	grokSwitchService := service.ProvideGrokSwitchService(settingRepository)
+	schedulerSnapshotService := service.ProvideSchedulerSnapshotService(schedulerCache, schedulerOutboxRepository, accountRepository, groupRepository, configConfig, antigravitySwitchService, grokSwitchService)
 	pricingRemoteClient := repository.ProvidePricingRemoteClient(configConfig)
 	pricingService, err := service.ProvidePricingService(configConfig, pricingRemoteClient, settingRepository)
 	if err != nil {
@@ -224,7 +228,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	}
 	jevSettingsService := service.NewJevSettingsService(settingRepository, secretEncryptor, configConfig)
 	reservedEmailUserCounter := repository.NewReservedEmailUserCounter(client)
-	settingHandler := handler.ProvideAdminSettingHandler(settingService, emailService, turnstileService, opsService, pricingService, billingService, pricingDriftService, usageLogRepository, jevSettingsService, reservedEmailUserCounter, antigravitySwitchService)
+	settingHandler := handler.ProvideAdminSettingHandler(settingService, emailService, turnstileService, opsService, pricingService, billingService, pricingDriftService, usageLogRepository, jevSettingsService, reservedEmailUserCounter, antigravitySwitchService, grokSwitchService)
 	opsHandler := admin.NewOpsHandler(opsService)
 	adminSubscriptionHandler := admin.NewSubscriptionHandler(subscriptionService)
 	usageCleanupRepository := repository.NewUsageCleanupRepository(client, db)
@@ -257,7 +261,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	adminMarketEarningsHandler := admin.NewMarketEarningsHandler(ownerEarningService)
 	adminMarketPayoutsHandler := admin.NewMarketPayoutsHandler(ownerPayoutService)
 	claudeDevicePlatformHandler := admin.NewClaudeDevicePlatformHandler(claudeDevicePlatformService)
-	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accessLevelHandler, accountHandler, adminAnnouncementHandler, dataManagementHandler, backupHandler, oAuthHandler, openAIOAuthHandler, antigravityOAuthHandler, proxyHandler, adminRedeemHandler, promoHandler, settingHandler, opsHandler, adminSubscriptionHandler, adminUsageHandler, moderationEvidenceHandler, usageRefusalAuditHandler, usageRefusalAuditService, userAttributeHandler, errorPassthroughHandler, adminAPIKeyHandler, paymentHandler, cryptoPayHandler, settlementHandler, hostedApplicationHandler, adminMarketListingHandler, adminMarketEarningsHandler, adminMarketPayoutsHandler, claudeDevicePlatformHandler, hostedOwnerService, antigravityOAuthService, longSessionGuardService)
+	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accessLevelHandler, accountHandler, adminAnnouncementHandler, dataManagementHandler, backupHandler, oAuthHandler, openAIOAuthHandler, antigravityOAuthHandler, grokOAuthHandler, proxyHandler, adminRedeemHandler, promoHandler, settingHandler, opsHandler, adminSubscriptionHandler, adminUsageHandler, moderationEvidenceHandler, usageRefusalAuditHandler, usageRefusalAuditService, userAttributeHandler, errorPassthroughHandler, adminAPIKeyHandler, paymentHandler, cryptoPayHandler, settlementHandler, hostedApplicationHandler, adminMarketListingHandler, adminMarketEarningsHandler, adminMarketPayoutsHandler, claudeDevicePlatformHandler, hostedOwnerService, antigravityOAuthService, grokOAuthService, longSessionGuardService)
 	usageRecordWorkerPool := service.NewUsageRecordWorkerPool(configConfig)
 	inputModerationClient := repository.NewConfiguredInputModerationClient(jevSettingsService)
 	inputModerationTaskQueue := repository.NewInputModerationTaskQueue(redisClient)
@@ -298,7 +302,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	opsAlertEvaluatorService := service.ProvideOpsAlertEvaluatorService(opsService, opsRepository, emailService, redisClient, configConfig)
 	opsCleanupService := service.ProvideOpsCleanupService(opsRepository, db, redisClient, configConfig)
 	opsScheduledReportService := service.ProvideOpsScheduledReportService(opsService, userService, emailService, redisClient, configConfig)
-	tokenRefreshService := service.ProvideTokenRefreshService(accountRepository, oAuthService, openAIOAuthService, antigravityOAuthService, compositeTokenCacheInvalidator, schedulerCache, configConfig, tempUnschedCache, privacyClientFactory, proxyRepository, oAuthRefreshAPI)
+	tokenRefreshService := service.ProvideTokenRefreshService(accountRepository, oAuthService, openAIOAuthService, antigravityOAuthService, grokOAuthService, compositeTokenCacheInvalidator, schedulerCache, configConfig, tempUnschedCache, privacyClientFactory, proxyRepository, oAuthRefreshAPI)
 	carpoolMaintenanceService := service.ProvideCarpoolMaintenanceService(accountRepository, identityCache, configConfig)
 	accountExpiryService := service.ProvideAccountExpiryService(accountRepository)
 	subscriptionExpiryService := service.ProvideSubscriptionExpiryService(userSubscriptionRepository)
@@ -307,7 +311,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	moderationEvidenceCleanupService := service.ProvideModerationEvidenceCleanupService(db, inputModerationEvidenceRepository)
 	usageRefusalAuditCleanupService := service.ProvideUsageRefusalAuditCleanupService(db, usageRefusalAuditRepository)
 	hostedApplicationExpiryWorker := service.ProvideHostedApplicationExpiryWorker(hostedSelfOnboardService)
-	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, schedulerSnapshotService, tokenRefreshService, carpoolMaintenanceService, accountExpiryService, antigravitySwitchService, subscriptionExpiryService, paymentExpiryService, inviteRewardService, cryptoPayWorker, moderationEvidenceCleanupService, usageRefusalAuditCleanupService, hostedApplicationExpiryWorker, usageCleanupService, idempotencyCleanupService, claudeEntrypointObservationService, claudeDevicePlatformService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, inputModerationService, subscriptionService, oAuthService, openAIOAuthService, openAIGatewayService, backupService)
+	v := provideCleanup(client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, schedulerSnapshotService, tokenRefreshService, carpoolMaintenanceService, accountExpiryService, antigravitySwitchService, grokSwitchService, subscriptionExpiryService, paymentExpiryService, inviteRewardService, cryptoPayWorker, moderationEvidenceCleanupService, usageRefusalAuditCleanupService, hostedApplicationExpiryWorker, usageCleanupService, idempotencyCleanupService, claudeEntrypointObservationService, claudeDevicePlatformService, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, inputModerationService, subscriptionService, oAuthService, openAIOAuthService, openAIGatewayService, backupService)
 	application := &Application{
 		Server:  httpServer,
 		Cleanup: v,
@@ -340,6 +344,7 @@ func provideCleanup(
 	carpoolMaintenance *service.CarpoolMaintenanceService,
 	accountExpiry *service.AccountExpiryService,
 	antigravitySwitches *service.AntigravitySwitchService,
+	grokSwitches *service.GrokSwitchService,
 	subscriptionExpiry *service.SubscriptionExpiryService,
 	paymentExpiry *service.PaymentExpiryService,
 	inviteReward *service.InviteRewardService,
@@ -450,6 +455,10 @@ func provideCleanup(
 			}},
 			{"AntigravitySwitchService", func() error {
 				antigravitySwitches.Stop()
+				return nil
+			}},
+			{"GrokSwitchService", func() error {
+				grokSwitches.Stop()
 				return nil
 			}},
 			{"SubscriptionExpiryService", func() error {

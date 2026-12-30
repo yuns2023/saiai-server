@@ -304,7 +304,7 @@ const getSingleQueryValue = (value: string | null | Array<string | null> | undef
 }
 
 // Includes retired platforms so historic usage stays filterable (read-only history).
-const USAGE_PLATFORMS: readonly PlatformValue[] = ['anthropic', 'openai', 'gemini', 'antigravity', 'sora']
+const USAGE_PLATFORMS: readonly PlatformValue[] = ['anthropic', 'openai', 'gemini', 'antigravity', 'sora', 'grok']
 const getPlatformQueryValue = (value: string | null | Array<string | null> | undefined): PlatformValue | undefined => {
   const raw = getSingleQueryValue(value)?.trim().toLowerCase()
   return USAGE_PLATFORMS.find((platform) => platform === raw)

@@ -363,6 +363,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AnalyticsGAMeasurementID:         analyticsGAMeasurementIDFromStored(settings[SettingKeyAnalyticsGAMeasurementID]),
 		AnalyticsCFBeaconToken:           analyticsCFBeaconTokenFromStored(settings[SettingKeyAnalyticsCFBeaconToken]),
 		AntigravityUserVisibleEnabled:    domain.AntigravityUserVisible(),
+		GrokUserVisibleEnabled:           domain.GrokUserVisible(),
 	}, nil
 }
 
@@ -446,6 +447,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		AnalyticsGAMeasurementID         string          `json:"analytics_ga_measurement_id"`
 		AnalyticsCFBeaconToken           string          `json:"analytics_cf_beacon_token"`
 		AntigravityUserVisibleEnabled    bool            `json:"antigravity_user_visible_enabled"`
+		GrokUserVisibleEnabled           bool            `json:"grok_user_visible_enabled"`
 		Version                          string          `json:"version,omitempty"`
 	}{
 		RegistrationEnabled:              settings.RegistrationEnabled,
@@ -486,6 +488,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		AnalyticsGAMeasurementID:         settings.AnalyticsGAMeasurementID,
 		AnalyticsCFBeaconToken:           settings.AnalyticsCFBeaconToken,
 		AntigravityUserVisibleEnabled:    settings.AntigravityUserVisibleEnabled,
+		GrokUserVisibleEnabled:           settings.GrokUserVisibleEnabled,
 		Version:                          s.version,
 	}, nil
 }

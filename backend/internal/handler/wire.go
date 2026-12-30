@@ -20,6 +20,7 @@ func ProvideAdminHandlers(
 	oauthHandler *admin.OAuthHandler,
 	openaiOAuthHandler *admin.OpenAIOAuthHandler,
 	antigravityOAuthHandler *admin.AntigravityOAuthHandler,
+	grokOAuthHandler *admin.GrokOAuthHandler,
 	proxyHandler *admin.ProxyHandler,
 	redeemHandler *admin.RedeemHandler,
 	promoHandler *admin.PromoHandler,
@@ -43,10 +44,12 @@ func ProvideAdminHandlers(
 	claudeDevicePlatformHandler *admin.ClaudeDevicePlatformHandler,
 	hostedOwnerService *service.HostedOwnerService,
 	antigravityOAuthService *service.AntigravityOAuthService,
+	grokOAuthService *service.GrokOAuthService,
 	longSessionGuardService *service.LongSessionGuardService,
 ) *AdminHandlers {
 	accountHandler.SetHostedOwnerService(hostedOwnerService)
 	accountHandler.SetAntigravityOAuthService(antigravityOAuthService)
+	accountHandler.SetGrokOAuthService(grokOAuthService)
 	groupHandler.SetHostedOwnerService(hostedOwnerService)
 	openaiOAuthHandler.SetHostedOwnerService(hostedOwnerService)
 	usageHandler.SetUsageRefusalAuditService(refusalAuditService)
@@ -63,6 +66,7 @@ func ProvideAdminHandlers(
 		OAuth:            oauthHandler,
 		OpenAIOAuth:      openaiOAuthHandler,
 		AntigravityOAuth: antigravityOAuthHandler,
+		GrokOAuth:        grokOAuthHandler,
 		Proxy:            proxyHandler,
 		Redeem:           redeemHandler,
 		Promo:            promoHandler,
@@ -107,6 +111,7 @@ func ProvideAdminSettingHandler(
 	jevSettings *service.JevSettingsService,
 	reservedEmailCounter service.ReservedEmailUserCounter,
 	antigravitySwitches *service.AntigravitySwitchService,
+	grokSwitches *service.GrokSwitchService,
 ) *admin.SettingHandler {
 	handler := admin.NewSettingHandler(settingService, emailService, turnstileService, opsService)
 	handler.SetPricingService(pricingService)
@@ -118,6 +123,10 @@ func ProvideAdminSettingHandler(
 	handler.SetAntigravitySwitchService(antigravitySwitches)
 	if antigravitySwitches != nil && settingService != nil {
 		antigravitySwitches.SetOnUserVisibleChanged(settingService.InvalidateHTMLCache)
+	}
+	handler.SetGrokSwitchService(grokSwitches)
+	if grokSwitches != nil && settingService != nil {
+		grokSwitches.SetOnUserVisibleChanged(settingService.InvalidateHTMLCache)
 	}
 	return handler
 }
@@ -232,6 +241,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewOAuthHandler,
 	admin.NewOpenAIOAuthHandler,
 	admin.NewAntigravityOAuthHandler,
+	admin.NewGrokOAuthHandler,
 	admin.NewProxyHandler,
 	admin.NewRedeemHandler,
 	admin.NewPromoHandler,

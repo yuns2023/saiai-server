@@ -28,6 +28,7 @@ import hostedApplicationsAPI from './hostedApplications'
 import marketAPI from './market'
 import claudeDevicePlatformAPI from './claudeDevicePlatform'
 import antigravityAPI from './antigravity'
+import grokAPI from './grok'
 
 /**
  * Unified admin API object for convenient access
@@ -57,7 +58,8 @@ export const adminAPI = {
   hostedApplications: hostedApplicationsAPI,
   market: marketAPI,
   claudeDevicePlatform: claudeDevicePlatformAPI,
-  antigravity: antigravityAPI
+  antigravity: antigravityAPI,
+  grok: grokAPI
 }
 
 export {
@@ -85,7 +87,8 @@ export {
   hostedApplicationsAPI,
   marketAPI,
   claudeDevicePlatformAPI,
-  antigravityAPI
+  antigravityAPI,
+  grokAPI
 }
 
 export type { PaymentProvider, PaymentProviderInput, PaymentConfigUpdate, AdminPaymentOrder } from './payment'

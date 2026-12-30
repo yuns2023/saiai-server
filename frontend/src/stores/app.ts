@@ -7,7 +7,10 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { Toast, ToastType, PublicSettings } from '@/types'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
-import { antigravityUserVisibleEnabled as antigravityUserVisibleEnabledRef } from '@/utils/platforms'
+import {
+  antigravityUserVisibleEnabled as antigravityUserVisibleEnabledRef,
+  grokUserVisibleEnabled as grokUserVisibleEnabledRef
+} from '@/utils/platforms'
 
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
@@ -218,6 +221,7 @@ export const useAppStore = defineStore('app', () => {
   // ==================== Public Settings Management ====================
 
   const antigravityUserVisibleEnabled = computed(() => antigravityUserVisibleEnabledRef.value === true)
+  const grokUserVisibleEnabled = computed(() => grokUserVisibleEnabledRef.value === true)
 
   /**
    * Apply settings to store state (internal helper to avoid code duplication)
@@ -225,6 +229,7 @@ export const useAppStore = defineStore('app', () => {
   function applySettings(config: PublicSettings): void {
     cachedPublicSettings.value = config
     antigravityUserVisibleEnabledRef.value = config.antigravity_user_visible_enabled === true
+    grokUserVisibleEnabledRef.value = config.grok_user_visible_enabled === true
     siteName.value = config.site_name || 'SAiAi'
     siteLogo.value = config.site_logo || ''
     siteVersion.value = config.version || ''
@@ -246,6 +251,18 @@ export const useAppStore = defineStore('app', () => {
       cachedPublicSettings.value = {
         ...cachedPublicSettings.value,
         antigravity_user_visible_enabled: next
+      }
+    }
+  }
+
+  function setGrokUserVisible(enabled: boolean): void {
+    publicSettingsOpSeq += 1
+    const next = enabled === true
+    grokUserVisibleEnabledRef.value = next
+    if (cachedPublicSettings.value) {
+      cachedPublicSettings.value = {
+        ...cachedPublicSettings.value,
+        grok_user_visible_enabled: next
       }
     }
   }
@@ -359,6 +376,7 @@ export const useAppStore = defineStore('app', () => {
     publicSettingsLoaded.value = false
     cachedPublicSettings.value = null
     antigravityUserVisibleEnabledRef.value = false
+    grokUserVisibleEnabledRef.value = false
   }
 
   /**
@@ -398,6 +416,7 @@ export const useAppStore = defineStore('app', () => {
     hasActiveToasts,
     backendModeEnabled,
     antigravityUserVisibleEnabled,
+    grokUserVisibleEnabled,
 
     // Actions
     toggleSidebar,
@@ -420,6 +439,7 @@ export const useAppStore = defineStore('app', () => {
     fetchPublicSettings,
     clearPublicSettingsCache,
     initFromInjectedConfig,
-    setAntigravityUserVisible
+    setAntigravityUserVisible,
+    setGrokUserVisible
   }
 })

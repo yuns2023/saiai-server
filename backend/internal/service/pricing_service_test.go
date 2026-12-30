@@ -412,3 +412,93 @@ func TestGetModelPricing_UsesHyphenatedConfiguredAlias(t *testing.T) {
 	require.NotNil(t, pricing)
 	require.InDelta(t, 10e-6, pricing.InputCostPerToken, 1e-12)
 }
+
+func TestGetModelPricing_GrokModelsAndBillingCalibration(t *testing.T) {
+	pricingFile := filepath.Join("..", "..", "resources", "model-pricing", "model_prices_and_context_window.json")
+	svc := NewPricingService(&config.Config{}, nil)
+	require.NoError(t, svc.loadPricingData(pricingFile))
+
+	for _, tc := range []struct {
+		query         string
+		wantResolved  string
+		wantInput     float64
+		wantCacheRead float64
+		wantOutput    float64
+	}{
+		{"grok-4.7", "xai/grok-4.7", 2e-6, 0.5e-6, 6e-6},
+		{"grok-4.7-build", "xai/grok-4.7", 2e-6, 0.5e-6, 6e-6},
+		{"grok-4.7-build-fast", "xai/grok-4.7-build-fast", 4e-6, 1e-6, 12e-6},
+		{"grok-4.6", "xai/grok-4.6", 2e-6, 0.5e-6, 6e-6},
+		{"grok-4.5", "xai/grok-4.5", 2e-6, 0.3e-6, 6e-6},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			p := svc.GetModelPricing(tc.query)
+			require.NotNil(t, p)
+			require.Equal(t, tc.wantResolved, p.ResolvedModel)
+			require.InDelta(t, tc.wantInput, p.InputCostPerToken, 1e-12)
+			require.InDelta(t, tc.wantCacheRead, p.CacheReadInputTokenCost, 1e-12)
+			require.InDelta(t, tc.wantOutput, p.OutputCostPerToken, 1e-12)
+			require.Equal(t, 200000, p.LongContextInputTokenThreshold)
+			require.InDelta(t, 2.0, p.LongContextInputCostMultiplier, 1e-12)
+			require.InDelta(t, 2.0, p.LongContextCacheReadCostMultiplier, 1e-12)
+			require.InDelta(t, 2.0, p.LongContextOutputCostMultiplier, 1e-12)
+		})
+	}
+
+	// Verify exact live Probe 2 fixture: 105 uncached input + 1152 cached read + 44 output.
+	billing := NewBillingService(&config.Config{}, svc)
+	probe2Tokens := UsageTokens{
+		InputTokens:     105,
+		CacheReadTokens: 1152,
+		OutputTokens:    44,
+	}
+
+	stdCost, err := billing.CalculateCost("grok-4.7-build", probe2Tokens, 1.0)
+	require.NoError(t, err)
+	require.InDelta(t, 0.001050, stdCost.TotalCost, 1e-12)
+	require.InDelta(t, 0.001050, stdCost.ActualCost, 1e-12)
+
+	fastCost, err := billing.CalculateCost("grok-4.7-build-fast", probe2Tokens, 1.0)
+	require.NoError(t, err)
+	require.InDelta(t, 0.002100, fastCost.TotalCost, 1e-12)
+	require.InDelta(t, 0.002100, fastCost.ActualCost, 1e-12)
+
+	// Verify 2x long-context pricing above 200k input tokens.
+	longTokens := UsageTokens{
+		InputTokens:     200001,
+		CacheReadTokens: 1000,
+		OutputTokens:    100,
+	}
+	longStd, err := billing.CalculateCost("grok-4.7-build", longTokens, 1.0)
+	require.NoError(t, err)
+	expectedLongStd := 200001*4e-6 + 1000*1e-6 + 100*12e-6
+	require.InDelta(t, expectedLongStd, longStd.TotalCost, 1e-12)
+
+	longFast, err := billing.CalculateCost("grok-4.7-build-fast", longTokens, 1.0)
+	require.NoError(t, err)
+	require.InDelta(t, expectedLongStd*2, longFast.TotalCost, 1e-12)
+}
+
+func TestParsePricingData_SynthesizesGrok47BuildFastWhenRemoteFeedOmitsIt(t *testing.T) {
+	svc := NewPricingService(&config.Config{}, nil)
+	data, err := svc.parsePricingData([]byte(`{
+		"xai/grok-4.7": {
+			"input_cost_per_token": 2e-06,
+			"input_cost_per_token_above_200k_tokens": 4e-06,
+			"cache_read_input_token_cost": 5e-07,
+			"cache_read_input_token_cost_above_200k_tokens": 1e-06,
+			"output_cost_per_token": 6e-06,
+			"output_cost_per_token_above_200k_tokens": 1.2e-05,
+			"litellm_provider": "xai",
+			"mode": "chat"
+		}
+	}`))
+	require.NoError(t, err)
+	fast := data["xai/grok-4.7-build-fast"]
+	require.NotNil(t, fast)
+	require.InDelta(t, 4e-6, fast.InputCostPerToken, 1e-12)
+	require.InDelta(t, 1e-6, fast.CacheReadInputTokenCost, 1e-12)
+	require.InDelta(t, 12e-6, fast.OutputCostPerToken, 1e-12)
+	require.Equal(t, 200000, fast.LongContextInputTokenThreshold)
+	require.InDelta(t, 2.0, fast.LongContextInputCostMultiplier, 1e-12)
+}

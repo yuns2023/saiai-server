@@ -205,10 +205,16 @@ func lockAndValidateGroupsForAccountTx(ctx context.Context, txClient *dbent.Clie
 		}
 		found++
 		if platform != accountPlatform {
+			if accountPlatform == service.PlatformGrok {
+				return service.ErrGrokGroupInvalid
+			}
 			return service.ErrAntigravityGroupInvalid
 		}
 		if accountPlatform == service.PlatformAntigravity && (marketTier || hostedUsageEnabled) {
 			return service.ErrAntigravityGroupSelfUseOnly
+		}
+		if accountPlatform == service.PlatformGrok && (marketTier || hostedUsageEnabled) {
+			return service.ErrGrokGroupInvalid
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -768,7 +774,8 @@ func (r *accountRepository) ListHostedGroupAccounts(ctx context.Context, params 
 		return nil, nil, service.ErrGroupNotFound
 	}
 	return r.listWithFilters(ctx, params, "", "", "", "", groupID, service.AccountListSort{},
-		dbaccount.PlatformNEQ(service.PlatformAntigravity))
+		dbaccount.PlatformNEQ(service.PlatformAntigravity),
+		dbaccount.PlatformNEQ(service.PlatformGrok))
 }
 
 func (r *accountRepository) listWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, sort service.AccountListSort, extra ...dbpredicate.Account) ([]service.Account, *pagination.PaginationResult, error) {
@@ -886,7 +893,7 @@ func (r *accountRepository) ListByGroup(ctx context.Context, groupID int64) ([]s
 
 func (r *accountRepository) ListActive(ctx context.Context) ([]service.Account, error) {
 	accounts, err := r.client.Account.Query().
-		Where(dbaccount.StatusEQ(service.StatusActive), unmarkedAntigravityExcludedPredicate()).
+		Where(dbaccount.StatusEQ(service.StatusActive), unmarkedAntigravityExcludedPredicate(), unmarkedGrokExcludedPredicate()).
 		Order(dbent.Asc(dbaccount.FieldPriority)).
 		All(ctx)
 	if err != nil {
@@ -1266,7 +1273,7 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 		}
 		return err
 	}
-	if accountPlatform == service.PlatformAntigravity && len(groupIDs) > 0 {
+	if (accountPlatform == service.PlatformAntigravity || accountPlatform == service.PlatformGrok) && len(groupIDs) > 0 {
 		if err := lockAndValidateGroupsForAccountTx(ctx, txClient, accountPlatform, groupIDs); err != nil {
 			return err
 		}
@@ -1362,6 +1369,7 @@ func (r *accountRepository) ListSchedulableByPlatform(ctx context.Context, platf
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
 			unmarkedAntigravityExcludedPredicate(),
+			unmarkedGrokExcludedPredicate(),
 			tempUnschedulablePredicate(),
 			ownerProxySchedulablePredicate(),
 			notExpiredPredicate(now),
@@ -1398,6 +1406,7 @@ func (r *accountRepository) ListSchedulableByPlatforms(ctx context.Context, plat
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
 			unmarkedAntigravityExcludedPredicate(),
+			unmarkedGrokExcludedPredicate(),
 			tempUnschedulablePredicate(),
 			ownerProxySchedulablePredicate(),
 			notExpiredPredicate(now),
@@ -1420,6 +1429,7 @@ func (r *accountRepository) ListSchedulableUngroupedByPlatform(ctx context.Conte
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
 			unmarkedAntigravityExcludedPredicate(),
+			unmarkedGrokExcludedPredicate(),
 			dbaccount.Not(dbaccount.HasAccountGroups()),
 			// Self-onboarded accounts never join the ungrouped pool (e.g.
 			// after their owner group was deleted).
@@ -1449,6 +1459,7 @@ func (r *accountRepository) ListSchedulableUngroupedByPlatforms(ctx context.Cont
 			dbaccount.StatusEQ(service.StatusActive),
 			dbaccount.SchedulableEQ(true),
 			unmarkedAntigravityExcludedPredicate(),
+			unmarkedGrokExcludedPredicate(),
 			dbaccount.Not(dbaccount.HasAccountGroups()),
 			// Self-onboarded accounts never join the ungrouped pool (e.g.
 			// after their owner group was deleted).
@@ -2195,7 +2206,7 @@ func (r *accountRepository) queryAccountsByGroup(ctx context.Context, groupID in
 		preds = append(preds, dbaccount.PlatformIn(opts.platforms...))
 	}
 	if opts.schedulable && len(opts.platforms) > 0 {
-		preds = append(preds, unmarkedAntigravityExcludedPredicate())
+		preds = append(preds, unmarkedAntigravityExcludedPredicate(), unmarkedGrokExcludedPredicate())
 	}
 	if opts.schedulable {
 		now := time.Now()
@@ -2322,6 +2333,18 @@ func unmarkedAntigravityExcludedPredicate() dbpredicate.Account {
 		s.Where(entsql.Or(
 			entsql.NEQ(s.C(dbaccount.FieldPlatform), service.PlatformAntigravity),
 			entsql.ExprP(s.C(dbaccount.FieldCredentials)+` @> '{"`+service.AntigravityAccountMarkerKey+`": true}'::jsonb`),
+		))
+	})
+}
+
+// unmarkedGrokExcludedPredicate drops grok rows without the grok_v1 marker
+// (credentials @> {"grok_v1": true}, a JSON boolean). Rows of other platforms
+// are unaffected.
+func unmarkedGrokExcludedPredicate() dbpredicate.Account {
+	return dbpredicate.Account(func(s *entsql.Selector) {
+		s.Where(entsql.Or(
+			entsql.NEQ(s.C(dbaccount.FieldPlatform), service.PlatformGrok),
+			entsql.ExprP(s.C(dbaccount.FieldCredentials)+` @> '{"`+service.GrokAccountMarkerKey+`": true}'::jsonb`),
 		))
 	})
 }

@@ -18,7 +18,9 @@
                 ? 'from-green-500 to-green-600'
                 : isAntigravity
                   ? 'from-indigo-500 to-indigo-600'
-                  : 'from-orange-500 to-orange-600'
+                  : isGrok
+                    ? 'from-violet-500 to-violet-600'
+                    : 'from-orange-500 to-orange-600'
             ]"
           >
             <Icon name="sparkles" size="md" class="text-white" />
@@ -33,7 +35,9 @@
                   ? t('admin.accounts.openaiAccount')
                   : isAntigravity
                     ? t('admin.accounts.antigravity.accountLabel')
-                    : t('admin.accounts.claudeCodeAccount')
+                    : isGrok
+                      ? t('admin.accounts.grok.accountLabel')
+                      : t('admin.accounts.claudeCodeAccount')
               }}
             </span>
           </div>
@@ -69,8 +73,21 @@
         </div>
       </fieldset>
 
+      <GrokDeviceCodeFlow
+        v-if="isGrokEligible"
+        :session-id="grokOAuth.sessionId.value"
+        :user-code="grokOAuth.userCode.value"
+        :verification-uri="grokOAuth.verificationUri.value"
+        :verification-uri-complete="grokOAuth.verificationUriComplete.value"
+        :expires-at="grokOAuth.expiresAt.value"
+        :loading="grokOAuth.loading.value"
+        :pending-hint="grokOAuth.pendingHint.value"
+        :error="grokOAuth.error.value"
+        @generate="handleGenerateUrl"
+      />
+
       <OAuthAuthorizationFlow
-        v-if="oauthFlowPlatform"
+        v-else-if="oauthFlowPlatform"
         ref="oauthFlowRef"
         :add-method="isAnthropic ? addMethod : 'oauth'"
         :auth-url="currentAuthUrl"
@@ -100,6 +117,7 @@
           v-if="isManualInputMethod"
           type="button"
           :disabled="!canExchangeCode"
+          :data-testid="isGrok ? 'grok-reauth-submit' : undefined"
           class="btn btn-primary"
           @click="handleExchangeCode"
         >
@@ -151,13 +169,20 @@ import {
   useAntigravityOAuth,
   type AntigravityCallbackParseResult
 } from '@/composables/useAntigravityOAuth'
+import { useGrokOAuth } from '@/composables/useGrokOAuth'
 import { buildClaudeSetupTokenCredentials } from '@/utils/claudeSetupToken'
 import { invalidateAccountUsage } from '@/utils/accountUsageCache'
 import type { Account, AccountWritablePlatform } from '@/types'
-import { antigravityPlatformEnabled, isAntigravityAccountManageable } from '@/utils/platforms'
+import {
+  antigravityPlatformEnabled,
+  grokPlatformEnabled,
+  isAntigravityAccountManageable,
+  isGrokAccountManageable
+} from '@/utils/platforms'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import OAuthAuthorizationFlow from '@/components/account/OAuthAuthorizationFlow.vue'
+import GrokDeviceCodeFlow from '@/components/account/GrokDeviceCodeFlow.vue'
 
 // Type for exposed OAuthAuthorizationFlow component
 // Note: defineExpose automatically unwraps refs, so we use the unwrapped types
@@ -190,6 +215,7 @@ const { t } = useI18n()
 const claudeOAuth = useAccountOAuth()
 const openaiOAuth = useOpenAIOAuth()
 const antigravityOAuth = useAntigravityOAuth()
+const grokOAuth = useGrokOAuth()
 
 // Refs
 const oauthFlowRef = ref<OAuthFlowExposed | null>(null)
@@ -203,6 +229,8 @@ const isOpenAI = computed(() => props.account?.platform === 'openai')
 const isAnthropic = computed(() => props.account?.platform === 'anthropic')
 const isAntigravity = computed(() => props.account?.platform === 'antigravity')
 const isAntigravityEligible = computed(() => isAntigravityAccountManageable(props.account))
+const isGrok = computed(() => props.account?.platform === 'grok')
+const isGrokEligible = computed(() => isGrokAccountManageable(props.account))
 const oauthFlowPlatform = computed<AccountWritablePlatform | null>(() => {
   if (isOpenAI.value) return 'openai'
   if (isAnthropic.value) return 'anthropic'
@@ -221,24 +249,27 @@ const currentSessionId = computed(() => {
   if (isOpenAI.value) return openaiOAuth.sessionId.value
   if (isAnthropic.value) return claudeOAuth.sessionId.value
   if (isAntigravity.value) return antigravityOAuth.sessionId.value
+  if (isGrok.value) return grokOAuth.sessionId.value
   return ''
 })
 const currentLoading = computed(() => {
   if (isOpenAI.value) return openaiOAuth.loading.value
   if (isAnthropic.value) return claudeOAuth.loading.value
   if (isAntigravity.value) return antigravityOAuth.loading.value
+  if (isGrok.value) return grokOAuth.loading.value
   return false
 })
 const currentError = computed(() => {
   if (isOpenAI.value) return openaiOAuth.error.value
   if (isAnthropic.value) return claudeOAuth.error.value
   if (isAntigravity.value) return antigravityOAuth.error.value
+  if (isGrok.value) return grokOAuth.error.value
   return ''
 })
 
 // Computed
 const isManualInputMethod = computed(() => {
-  if (isOpenAI.value || isAntigravity.value) return true
+  if (isOpenAI.value || isAntigravity.value || isGrok.value) return true
   if (isAnthropic.value) return oauthFlowRef.value?.inputMethod === 'manual'
   return false
 })
@@ -256,6 +287,9 @@ const canExchangeCode = computed(() => {
       ) !== null
     )
   }
+  if (isGrok.value) {
+    return isGrokEligible.value
+  }
   const authCode = oauthFlowRef.value?.authCode || ''
   return Boolean(authCode.trim()) && (isOpenAI.value || isAnthropic.value)
 })
@@ -267,6 +301,7 @@ const resetState = () => {
   claudeOAuth.resetState()
   openaiOAuth.resetState()
   antigravityOAuth.resetState()
+  grokOAuth.resetState()
   oauthFlowRef.value?.reset()
 }
 
@@ -293,6 +328,13 @@ watch(antigravityPlatformEnabled, (enabled) => {
   }
 })
 
+watch(grokPlatformEnabled, (enabled) => {
+  if (!enabled && props.show && isGrok.value) {
+    resetState()
+    emit('close')
+  }
+})
+
 onUnmounted(() => {
   resetState()
 })
@@ -309,6 +351,8 @@ const handleGenerateUrl = async () => {
     await claudeOAuth.generateAuthUrl(addMethod.value, props.account.proxy_id)
   } else if (isAntigravityEligible.value) {
     await antigravityOAuth.generateAuthUrl(props.account.proxy_id)
+  } else if (isGrokEligible.value) {
+    await grokOAuth.startDeviceCode(props.account.proxy_id)
   }
 }
 
@@ -355,6 +399,46 @@ const handleExchangeCode = async () => {
 
     if (!result.definiteRejection) {
       invalidateAccountUsage(accountId)
+      emit('reauthorized-reload', accountId)
+    }
+    if (isStillActive()) {
+      appStore.showError(result.message)
+    }
+    return
+  }
+
+  if (isGrok.value) {
+    if (!isGrokEligible.value) return
+    const sessionId = grokOAuth.sessionId.value
+    if (!sessionId) return
+
+    const capturedGen = modalGen
+    const accountId = props.account.id
+    const proxyId = props.account.proxy_id
+    const result = await grokOAuth.reauthAccount(accountId, {
+      session_id: sessionId,
+      proxy_id: proxyId
+    })
+    if (!result) return
+
+    const isStillActive = () =>
+      capturedGen === modalGen && props.show && props.account?.id === accountId
+
+    if (result.status === 'ok') {
+      appStore.showSuccess(t('admin.accounts.reAuthorizedSuccess'))
+      emit('reauthorized-reload', accountId)
+      if (isStillActive()) {
+        handleClose()
+      }
+      return
+    }
+    if (result.status === 'pending') {
+      if (isStillActive()) {
+        appStore.showInfo(result.message)
+      }
+      return
+    }
+    if (!result.definiteRejection) {
       emit('reauthorized-reload', accountId)
     }
     if (isStillActive()) {

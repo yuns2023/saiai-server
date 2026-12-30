@@ -188,6 +188,7 @@ export interface PublicSettings {
   maintenance_mode_enabled: boolean
   maintenance_message: string
   antigravity_user_visible_enabled?: boolean
+  grok_user_visible_enabled?: boolean
   version: string
 }
 
@@ -454,8 +455,8 @@ export type SupportedPlatform = 'anthropic' | 'openai'
  * (gemini / antigravity / sora): readers must render any string, never assume a known one.
  */
 export type PlatformValue = SupportedPlatform | (string & {})
-/** Platform re-introduced behind server switches (groups only, admin pages). */
-export type GatedPlatform = 'antigravity'
+/** Platforms re-introduced/introduced behind server switches (admin pages). */
+export type GatedPlatform = 'antigravity' | 'grok'
 /** Write type for group platforms (antigravity only while its platform switch is on). */
 export type GroupPlatform = SupportedPlatform | GatedPlatform
 

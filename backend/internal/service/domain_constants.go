@@ -8,6 +8,7 @@ import (
 var ErrPlatformRetired = domain.ErrPlatformRetired
 var ErrPlatformUnsupported = domain.ErrPlatformUnsupported
 var ErrAntigravityGroupPlatformChange = domain.ErrAntigravityGroupPlatformChange
+var ErrGrokGroupPlatformChange = domain.ErrGrokGroupPlatformChange
 
 // ErrGroupPlatformNotUserVisible refuses binding keys/users to a group whose
 // platform is hidden from users (antigravity while its user-visible switch is
@@ -38,6 +39,10 @@ func (g *Group) validateAntigravitySelfUse() error {
 // AntigravityAccountMarkerKey is the credentials key of accounts created by the
 // new Antigravity OAuth flow (see domain.AntigravityAccountMarkerKey).
 const AntigravityAccountMarkerKey = domain.AntigravityAccountMarkerKey
+
+// GrokAccountMarkerKey is the credentials key of accounts created by the Grok
+// OAuth Device Code flow (see domain.GrokAccountMarkerKey).
+const GrokAccountMarkerKey = domain.GrokAccountMarkerKey
 
 // Status constants
 const (
@@ -106,6 +111,30 @@ func AntigravityGatewayEnabled() bool {
 	return domain.AntigravityGatewayEnabled()
 }
 
+// HasGrokAccountMarker reports whether credentials carry the grok_v1 marker as
+// a JSON boolean true.
+func HasGrokAccountMarker(credentials map[string]any) bool {
+	return domain.HasGrokAccountMarker(credentials)
+}
+
+// IsGrokAccountUsable reports whether an account may enter grok scheduling or
+// background token refresh (scheduling switch on and grok_v1 marker present).
+func IsGrokAccountUsable(platform string, credentials map[string]any) bool {
+	return domain.IsGrokAccountUsable(platform, credentials)
+}
+
+// IsGrokAccountManageable reports whether a grok account may be managed by
+// admin OAuth flows (PlatformEnabled on, type oauth, grok_v1 true).
+func IsGrokAccountManageable(platform, accountType string, credentials map[string]any) bool {
+	return domain.IsGrokAccountManageable(platform, accountType, credentials)
+}
+
+// GrokGatewayEnabled reports whether the dedicated Grok gateway endpoints may
+// serve requests (requires SchedulingEnabled -> PlatformEnabled).
+func GrokGatewayEnabled() bool {
+	return domain.GrokGatewayEnabled()
+}
+
 // Role constants
 const (
 	RoleAdmin = domain.RoleAdmin
@@ -119,6 +148,7 @@ const (
 	PlatformGemini      = domain.PlatformGemini
 	PlatformAntigravity = domain.PlatformAntigravity
 	PlatformSora        = domain.PlatformSora
+	PlatformGrok        = domain.PlatformGrok
 )
 
 // Account type constants

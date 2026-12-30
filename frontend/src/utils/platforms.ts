@@ -26,6 +26,18 @@ export const antigravityPlatformEnabled = ref(false)
  */
 export const antigravityUserVisibleEnabled = ref(false)
 
+/**
+ * Grok is gated behind server runtime switches (all off by default).
+ * Mirrors the server's effective `platform_enabled` switch for admin pages.
+ */
+export const grokPlatformEnabled = ref(false)
+
+/**
+ * Mirrors the server's authoritative public `grok_user_visible_enabled` runtime gate.
+ * Owned solely by `stores/app.ts`; starts false and fails closed.
+ */
+export const grokUserVisibleEnabled = ref(false)
+
 export type PlatformDisplayScope = 'admin' | 'user'
 
 /**
@@ -39,14 +51,32 @@ export function isAntigravityDisplayVisible(scope: PlatformDisplayScope = 'admin
     : antigravityPlatformEnabled.value === true
 }
 
+/**
+ * Context-scoped display visibility for Grok:
+ * - 'admin' (default): reads ONLY `grokPlatformEnabled`.
+ * - 'user': reads ONLY `grokUserVisibleEnabled`.
+ */
+export function isGrokDisplayVisible(scope: PlatformDisplayScope = 'admin'): boolean {
+  return scope === 'user'
+    ? grokUserVisibleEnabled.value === true
+    : grokPlatformEnabled.value === true
+}
+
 /** Platforms a group may be created on (or kept on) right now. */
 export function groupWritablePlatforms(): GroupPlatform[] {
-  return antigravityPlatformEnabled.value ? [...SUPPORTED_PLATFORMS, 'antigravity'] : [...SUPPORTED_PLATFORMS]
+  const out: GroupPlatform[] = [...SUPPORTED_PLATFORMS]
+  if (antigravityPlatformEnabled.value) out.push('antigravity')
+  if (grokPlatformEnabled.value) out.push('grok')
+  return out
 }
 
 /** Whether a group of this platform may be created / edited right now. */
 export function isGroupWritablePlatform(platform: string | null | undefined): platform is GroupPlatform {
-  return isSupportedPlatform(platform) || (platform === 'antigravity' && antigravityPlatformEnabled.value)
+  return (
+    isSupportedPlatform(platform) ||
+    (platform === 'antigravity' && antigravityPlatformEnabled.value) ||
+    (platform === 'grok' && grokPlatformEnabled.value)
+  )
 }
 
 /** Minimal account shape required for Antigravity manageability checks. */
@@ -70,10 +100,43 @@ export function isAntigravityAccountManageable(account: ManageableAccountLike | 
   )
 }
 
+/**
+ * Strictly true only when the server Grok platform switch is effectively ON,
+ * the row is a Grok OAuth account, and its credentials carry `grok_v1: true`.
+ */
+export function isGrokAccountManageable(account: ManageableAccountLike | null | undefined): boolean {
+  if (!account) return false
+  return (
+    grokPlatformEnabled.value === true &&
+    account.platform === 'grok' &&
+    account.type === 'oauth' &&
+    account.credentials?.grok_v1 === true
+  )
+}
+
 /** Whether an account row may be mutated/selected by admin actions right now. */
 export function isManageableAccount(account: ManageableAccountLike | null | undefined): boolean {
   if (!account) return false
-  return isSupportedPlatform(account.platform) || isAntigravityAccountManageable(account)
+  return (
+    isSupportedPlatform(account.platform) ||
+    isAntigravityAccountManageable(account) ||
+    isGrokAccountManageable(account)
+  )
+}
+
+/**
+ * Strictly true only for self-use Grok groups: platform === 'grok' with
+ * explicit boolean `market_tier === false` and `hosted_usage_enabled === false`.
+ */
+export function isGrokSelfUseGroup(
+  group: Pick<Group | AdminGroup, 'platform' | 'market_tier' | 'hosted_usage_enabled'> | null | undefined
+): boolean {
+  if (!group) return false
+  return (
+    group.platform === 'grok' &&
+    group.market_tier === false &&
+    group.hosted_usage_enabled === false
+  )
 }
 
 /**
@@ -174,5 +237,6 @@ export function platformLabel(platform: string | null | undefined, scope: Platfo
   if (platform === 'anthropic') return 'Anthropic'
   if (platform === 'openai') return 'OpenAI'
   if (platform === 'antigravity' && isAntigravityDisplayVisible(scope)) return 'Antigravity'
+  if (platform === 'grok' && isGrokDisplayVisible(scope)) return 'Grok'
   return platform || ''
 }

@@ -14,7 +14,7 @@
               <Icon name="chart" size="sm" class="text-indigo-500" />
               {{ t('admin.accounts.viewStats') }}
             </button>
-            <button v-if="!isReadOnly && account.platform !== 'antigravity'" data-testid="menu-set-owner" @click="$emit('set-owner', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+            <button v-if="!isReadOnly && account.platform !== 'antigravity' && account.platform !== 'grok'" data-testid="menu-set-owner" @click="$emit('set-owner', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="userCircle" size="sm" class="text-sky-600" />
               {{ t('admin.accounts.owner.menu') }}
             </button>

@@ -39,6 +39,7 @@ const (
 	PlatformGemini      = "gemini"
 	PlatformAntigravity = "antigravity"
 	PlatformSora        = "sora"
+	PlatformGrok        = "grok"
 )
 
 // IsRetiredPlatform reports whether platform is retained only for historical

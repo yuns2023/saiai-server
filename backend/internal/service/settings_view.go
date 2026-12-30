@@ -213,6 +213,7 @@ type PublicSettings struct {
 	AnalyticsCFBeaconToken        string
 	KeyResaleEnabled              bool
 	AntigravityUserVisibleEnabled bool
+	GrokUserVisibleEnabled        bool
 	Version                       string
 }
 

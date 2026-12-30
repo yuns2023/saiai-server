@@ -40,17 +40,54 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 	if groupIn.Platform == "" {
 		groupIn.Platform = service.PlatformAnthropic
 	}
+	normalizeGroupCreateDefaults(groupIn)
+
+	if groupIn.Platform == service.PlatformGrok {
+		tx, err := r.client.Tx(ctx)
+		if err != nil {
+			return translatePersistenceError(err, nil, service.ErrGroupExists)
+		}
+		defer func() { _ = tx.Rollback() }()
+		txClient := tx.Client()
+		// Hold the PostgreSQL FOR SHARE lock on settings.grok_platform_enabled
+		// across the group insert in the same transaction.
+		if err := guardGroupPlatformCreate(ctx, txClient, groupIn.Platform); err != nil {
+			return err
+		}
+		created, err := buildGroupCreate(txClient, groupIn).Save(ctx)
+		err = translateMarketTierGuardError(err)
+		if err != nil {
+			return translatePersistenceError(err, nil, service.ErrGroupExists)
+		}
+		if err := tx.Commit(); err != nil {
+			return translatePersistenceError(err, nil, service.ErrGroupExists)
+		}
+		groupIn.ID = created.ID
+		groupIn.CreatedAt = created.CreatedAt
+		groupIn.UpdatedAt = created.UpdatedAt
+		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
+			logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group create failed: group=%d err=%v", groupIn.ID, err)
+		}
+		return nil
+	}
+
 	if err := guardGroupPlatformCreate(ctx, r.client, groupIn.Platform); err != nil {
 		return err
 	}
-	blockedModelPatterns := groupIn.BlockedModelPatterns
-	if blockedModelPatterns == nil {
-		blockedModelPatterns = []string{}
+	created, err := buildGroupCreate(r.client, groupIn).Save(ctx)
+	err = translateMarketTierGuardError(err)
+	if err == nil {
+		groupIn.ID = created.ID
+		groupIn.CreatedAt = created.CreatedAt
+		groupIn.UpdatedAt = created.UpdatedAt
+		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
+			logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group create failed: group=%d err=%v", groupIn.ID, err)
+		}
 	}
-	modelRates := groupIn.ModelRateMultipliers
-	if modelRates == nil {
-		modelRates = map[string]float64{}
-	}
+	return translatePersistenceError(err, nil, service.ErrGroupExists)
+}
+
+func normalizeGroupCreateDefaults(groupIn *service.Group) {
 	if groupIn.InputModerationCategories == nil {
 		groupIn.InputModerationCategories = []string{"Jailbreak", "PII", "Non-violent Illegal Acts", "Unethical Acts"}
 	}
@@ -87,7 +124,18 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 	if groupIn.ClaudeEntrypointAllowlist == nil {
 		groupIn.ClaudeEntrypointAllowlist = service.DefaultClaudeEntrypointAllowlist()
 	}
-	builder := r.client.Group.Create().
+}
+
+func buildGroupCreate(client *dbent.Client, groupIn *service.Group) *dbent.GroupCreate {
+	blockedModelPatterns := groupIn.BlockedModelPatterns
+	if blockedModelPatterns == nil {
+		blockedModelPatterns = []string{}
+	}
+	modelRates := groupIn.ModelRateMultipliers
+	if modelRates == nil {
+		modelRates = map[string]float64{}
+	}
+	builder := client.Group.Create().
 		SetName(groupIn.Name).
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
@@ -143,18 +191,7 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 	builder = builder.SetBlockedModelPatterns(blockedModelPatterns)
 	builder = builder.SetModelRateMultipliers(modelRates)
 	builder = builder.SetInputModerationCategories(groupIn.InputModerationCategories)
-
-	created, err := builder.Save(ctx)
-	err = translateMarketTierGuardError(err)
-	if err == nil {
-		groupIn.ID = created.ID
-		groupIn.CreatedAt = created.CreatedAt
-		groupIn.UpdatedAt = created.UpdatedAt
-		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
-			logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group create failed: group=%d err=%v", groupIn.ID, err)
-		}
-	}
-	return translatePersistenceError(err, nil, service.ErrGroupExists)
+	return builder
 }
 
 func (r *groupRepository) GetByID(ctx context.Context, id int64) (*service.Group, error) {

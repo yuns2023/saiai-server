@@ -474,7 +474,10 @@ export const settingsAPI = {
   clearStatusNotice,
   getAntigravitySwitches,
   getAntigravitySwitchesRaw,
-  updateAntigravitySwitches
+  updateAntigravitySwitches,
+  getGrokSwitches,
+  getGrokSwitchesRaw,
+  updateGrokSwitches
 }
 
 export default settingsAPI
@@ -598,6 +601,40 @@ export async function updateAntigravitySwitches(
 export async function getAntigravitySwitches(): Promise<AntigravitySwitches> {
   const data = await getAntigravitySwitchesRaw()
   const parsed = parseAntigravitySwitchesStrict(data)
+  if (!parsed.value) {
+    return {
+      stored: { ...ALL_OFF_SWITCH_STATE },
+      effective: { ...ALL_OFF_SWITCH_STATE }
+    }
+  }
+  return parsed.value
+}
+
+export const GROK_SWITCH_KEYS = ANTIGRAVITY_SWITCH_KEYS
+export type GrokSwitchKey = AntigravitySwitchKey
+export type GrokSwitchState = AntigravitySwitchState
+export type GrokSwitches = AntigravitySwitches
+
+export const parseGrokSwitchesStrict = parseAntigravitySwitchesStrict
+
+/** Reads the raw Grok switches payload for strict validation by callers. */
+export async function getGrokSwitchesRaw(): Promise<unknown> {
+  const { data } = await apiClient.get<unknown>('/admin/settings/grok-switches')
+  return data
+}
+
+/** Updates only the supplied Grok switch keys (returns raw payload). */
+export async function updateGrokSwitches(
+  payload: Partial<GrokSwitchState>
+): Promise<unknown> {
+  const { data } = await apiClient.put<unknown>('/admin/settings/grok-switches', payload)
+  return data
+}
+
+/** Reads the Grok switches strictly; any missing or non-boolean field returns all-off (fail-closed). */
+export async function getGrokSwitches(): Promise<GrokSwitches> {
+  const data = await getGrokSwitchesRaw()
+  const parsed = parseGrokSwitchesStrict(data)
   if (!parsed.value) {
     return {
       stored: { ...ALL_OFF_SWITCH_STATE },

@@ -50,13 +50,16 @@
         <input
           v-model="form.name"
           type="text"
-          :required="!isAntigravity"
+          :required="!isAntigravity && !isGrok"
           class="input"
-          :placeholder="isAntigravity ? t('admin.accounts.antigravity.namePlaceholder') : t('admin.accounts.enterAccountName')"
+          :placeholder="isAntigravity ? t('admin.accounts.antigravity.namePlaceholder') : isGrok ? t('admin.accounts.grok.namePlaceholder') : t('admin.accounts.enterAccountName')"
           data-tour="account-form-name"
         />
         <p v-if="isAntigravity" class="input-hint" data-testid="antigravity-name-hint">
           {{ t('admin.accounts.antigravity.nameHint') }}
+        </p>
+        <p v-if="isGrok" class="input-hint" data-testid="grok-name-hint">
+          {{ t('admin.accounts.grok.nameHint') }}
         </p>
       </div>
       <div>
@@ -127,6 +130,21 @@
             <Icon name="sparkles" size="sm" />
             Antigravity
           </button>
+          <button
+            v-if="grokPlatformEnabled"
+            type="button"
+            data-testid="platform-grok"
+            @click="form.platform = 'grok'"
+            :class="[
+              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
+              form.platform === 'grok'
+                ? 'bg-white text-violet-600 shadow-xs dark:bg-dark-600 dark:text-violet-400'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
+            ]"
+          >
+            <Icon name="sparkles" size="sm" />
+            Grok
+          </button>
         </div>
       </div>
 
@@ -137,6 +155,15 @@
         class="rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-800 dark:border-indigo-700/50 dark:bg-indigo-900/20 dark:text-indigo-200"
       >
         {{ t('admin.accounts.antigravity.oauthOnlyNotice') }}
+      </div>
+
+      <!-- Grok OAuth Device Code notice -->
+      <div
+        v-if="isGrok"
+        data-testid="grok-oauth-only-notice"
+        class="rounded-lg border border-violet-200 bg-violet-50 p-3 text-sm text-violet-800 dark:border-violet-700/50 dark:bg-violet-900/20 dark:text-violet-200"
+      >
+        {{ t('admin.accounts.grok.oauthOnlyNotice') }}
       </div>
 
       <!-- Account Type Selection (Anthropic) -->
@@ -987,7 +1014,7 @@
       <!-- 透传哲学：OpenAI 账号不再支持账号级模型白名单/映射；上游不识别就直接拒绝。-->
 
       <!-- Temp Unschedulable Rules -->
-      <div v-if="!isAntigravity" class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
+      <div v-if="!isAntigravity && !isGrok" class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
         <div class="mb-3 flex items-center justify-between">
           <div>
             <label class="input-label mb-0">{{ t('admin.accounts.tempUnschedulable.title') }}</label>
@@ -1806,14 +1833,14 @@
         <ProxySelector v-model="form.proxy_id" :proxies="proxies" />
       </div>
 
-      <div :class="isAntigravity ? 'grid grid-cols-2 gap-4' : 'grid grid-cols-2 gap-4 lg:grid-cols-4'">
+      <div :class="isAntigravity ? 'grid grid-cols-2 gap-4' : isGrok ? 'grid grid-cols-3 gap-4' : 'grid grid-cols-2 gap-4 lg:grid-cols-4'">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
           <input v-model.number="form.concurrency" type="number" min="1" class="input"
             @input="form.concurrency = Math.max(1, form.concurrency || 1)" />
           <p v-if="isAntigravity" class="input-hint">{{ t('admin.accounts.antigravity.concurrencyHint') }}</p>
         </div>
-        <div v-if="!isAntigravity">
+        <div v-if="!isAntigravity && !isGrok">
           <label class="input-label">{{ t('admin.accounts.loadFactor') }}</label>
           <input v-model.number="form.load_factor" type="number" min="1"
             class="input" :placeholder="String(form.concurrency || 1)"
@@ -1837,7 +1864,7 @@
           <p class="input-hint">{{ t('admin.accounts.billingRateMultiplierHint') }}</p>
         </div>
       </div>
-      <div v-if="!isAntigravity" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+      <div v-if="!isAntigravity && !isGrok" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <label class="input-label">{{ t('admin.accounts.expiresAt') }}</label>
         <input v-model="expiresAtInput" type="datetime-local" class="input" />
         <p class="input-hint">{{ t('admin.accounts.expiresAtHint') }}</p>
@@ -2122,7 +2149,7 @@
         v-model:api-keys="carpoolAPIKeys"
       />
 
-      <div v-if="!isAntigravity">
+      <div v-if="!isAntigravity && !isGrok">
         <div class="flex items-center justify-between">
           <div>
             <label class="input-label mb-0">{{
@@ -2153,13 +2180,13 @@
       <div v-if="!authStore.isSimpleMode" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <!-- Group Selection - 仅标准模式显示 -->
         <p
-          v-if="isAntigravity && effectiveGroupsLoadState !== 'loaded'"
+          v-if="(isAntigravity || isGrok) && effectiveGroupsLoadState !== 'loaded'"
           data-testid="antigravity-groups-unavailable"
           class="mb-2 text-xs text-amber-700 dark:text-amber-400"
         >
-          {{ t('admin.accounts.antigravity.groupsLoadRequired') }}
+          {{ isGrok ? t('admin.accounts.grok.groupsLoadRequired') : t('admin.accounts.antigravity.groupsLoadRequired') }}
         </p>
-        <div :class="isAntigravity && effectiveGroupsLoadState !== 'loaded' && 'pointer-events-none opacity-50'">
+        <div :class="(isAntigravity || isGrok) && effectiveGroupsLoadState !== 'loaded' && 'pointer-events-none opacity-50'">
           <GroupSelector
             v-model="form.group_ids"
             :groups="createGroupOptions"
@@ -2170,13 +2197,29 @@
         <p v-if="isAntigravity" class="input-hint mt-1">
           {{ t('admin.accounts.antigravity.selfUseGroupHint') }}
         </p>
+        <p v-if="isGrok" class="input-hint mt-1">
+          {{ t('admin.accounts.grok.groupHint') }}
+        </p>
       </div>
 
     </form>
 
     <!-- Step 2: OAuth Authorization -->
     <div v-else class="space-y-5">
+      <GrokDeviceCodeFlow
+        v-if="isGrok"
+        :session-id="grokOAuth.sessionId.value"
+        :user-code="grokOAuth.userCode.value"
+        :verification-uri="grokOAuth.verificationUri.value"
+        :verification-uri-complete="grokOAuth.verificationUriComplete.value"
+        :expires-at="grokOAuth.expiresAt.value"
+        :loading="grokOAuth.loading.value"
+        :pending-hint="grokOAuth.pendingHint.value"
+        :error="grokOAuth.error.value"
+        @generate="handleGenerateUrl"
+      />
       <OAuthAuthorizationFlow
+        v-else
         ref="oauthFlowRef"
         :add-method="form.platform === 'anthropic' ? addMethod : 'oauth'"
         :auth-url="currentAuthUrl"
@@ -2245,7 +2288,7 @@
         <button
           type="button"
           class="btn btn-secondary disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="isAntigravity && currentOAuthLoading"
+          :disabled="(isAntigravity || isGrok) && currentOAuthLoading"
           @click="goBackToBasicInfo"
         >
           {{ t('common.back') }}
@@ -2254,6 +2297,7 @@
           v-if="isManualInputMethod"
           type="button"
           :disabled="!canExchangeCode"
+          :data-testid="isGrok ? 'grok-complete-auth' : undefined"
           class="btn btn-primary"
           @click="handleExchangeCode"
         >
@@ -2280,7 +2324,9 @@
           {{
             currentOAuthLoading
               ? t('admin.accounts.oauth.verifying')
-              : t('admin.accounts.oauth.completeAuth')
+              : isGrok
+                ? t('admin.accounts.grok.completeAndCreate')
+                : t('admin.accounts.oauth.completeAuth')
           }}
         </button>
       </div>
@@ -2314,10 +2360,13 @@ import {
   useAntigravityOAuth,
   type AntigravityCallbackParseResult
 } from '@/composables/useAntigravityOAuth'
+import { useGrokOAuth } from '@/composables/useGrokOAuth'
 import { localizeAntigravityWarnings } from '@/api/admin/antigravity'
 import {
   antigravityPlatformEnabled,
-  isAntigravitySelfUseGroup
+  grokPlatformEnabled,
+  isAntigravitySelfUseGroup,
+  isGrokSelfUseGroup
 } from '@/utils/platforms'
 import type {
   CarpoolAPIKeyRef,
@@ -2356,6 +2405,7 @@ import {
   type OpenAIUpstreamProtocol
 } from '@/utils/openaiUpstreamProtocol'
 import OAuthAuthorizationFlow from './OAuthAuthorizationFlow.vue'
+import GrokDeviceCodeFlow from './GrokDeviceCodeFlow.vue'
 import ClientOSRoutingField, {
   type ClientOSRoutingMode,
   type ClientOSFamily
@@ -2385,6 +2435,7 @@ const authStore = useAuthStore()
 const oauthStepTitle = computed(() => {
   if (form.platform === 'openai') return t('admin.accounts.oauth.openai.title')
   if (form.platform === 'antigravity') return t('admin.accounts.oauth.antigravity.title')
+  if (form.platform === 'grok') return t('admin.accounts.grok.deviceFlowTitle')
   return t('admin.accounts.oauth.title')
 })
 
@@ -2458,7 +2509,23 @@ interface AntigravityCreateBinding {
   priority: number
   groupIds: number[]
 }
-type CreateBinding = StandardCreateBinding | AntigravityCreateBinding
+interface GrokCreateBinding {
+  kind: 'grok'
+  seq: number
+  platform: 'grok'
+  type: 'oauth'
+  name: string
+  notes: string
+  proxyId: number | null
+  concurrency: number
+  priority: number
+  rateMultiplier: number
+  groupIds: number[]
+  carpoolUsersOnly: boolean
+  carpoolUserIds: number[]
+  carpoolApiKeyIds: number[]
+}
+type CreateBinding = StandardCreateBinding | AntigravityCreateBinding | GrokCreateBinding
 /** The binding confirmed in step 1, read only when a step-2 action starts. */
 let step2Binding: CreateBinding | null = null
 let bindingSeq = 0
@@ -2560,6 +2627,7 @@ const notifyCreated = (owner: HostedOwnerSession | null) => {
 const oauth = useAccountOAuth() // For Anthropic OAuth
 const openaiOAuth = useOpenAIOAuth() // For OpenAI OAuth
 const antigravityOAuth = useAntigravityOAuth() // For Antigravity OAuth
+const grokOAuth = useGrokOAuth() // For Grok Device Code OAuth
 
 // Computed: current OAuth state for template binding
 const currentAuthUrl = computed(() => {
@@ -2572,6 +2640,7 @@ const currentAuthUrl = computed(() => {
 const currentSessionId = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.sessionId.value
   if (form.platform === 'antigravity') return antigravityOAuth.sessionId.value
+  if (form.platform === 'grok') return grokOAuth.sessionId.value
   if (form.platform === 'anthropic') return oauth.sessionId.value
   return ''
 })
@@ -2579,6 +2648,7 @@ const currentSessionId = computed(() => {
 const currentOAuthLoading = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.loading.value
   if (form.platform === 'antigravity') return antigravityOAuth.loading.value
+  if (form.platform === 'grok') return grokOAuth.loading.value
   if (form.platform === 'anthropic') return oauth.loading.value
   return false
 })
@@ -2586,6 +2656,7 @@ const currentOAuthLoading = computed(() => {
 const currentOAuthError = computed(() => {
   if (form.platform === 'openai') return openaiOAuth.error.value
   if (form.platform === 'antigravity') return antigravityOAuth.error.value
+  if (form.platform === 'grok') return grokOAuth.error.value
   if (form.platform === 'anthropic') return oauth.error.value
   return ''
 })
@@ -2825,13 +2896,16 @@ const form = reactive({
 })
 
 const isAntigravity = computed(() => form.platform === 'antigravity')
-const createGroupOptions = computed(() =>
-  isAntigravity.value ? props.groups.filter(isAntigravitySelfUseGroup) : props.groups
-)
+const isGrok = computed(() => form.platform === 'grok')
+const createGroupOptions = computed(() => {
+  if (isAntigravity.value) return props.groups.filter(isAntigravitySelfUseGroup)
+  if (isGrok.value) return props.groups.filter(isGrokSelfUseGroup)
+  return props.groups
+})
 
 // Helper to check if current type needs OAuth flow
 const isOAuthFlow = computed(() => {
-  if (form.platform === 'antigravity') return true
+  if (form.platform === 'antigravity' || form.platform === 'grok') return true
   // Bedrock 类型不需要 OAuth 流程
   if (form.platform === 'anthropic' && accountCategory.value === 'bedrock') {
     return false
@@ -2840,7 +2914,7 @@ const isOAuthFlow = computed(() => {
 })
 
 const isManualInputMethod = computed(() => {
-  if (form.platform === 'antigravity') return true
+  if (form.platform === 'antigravity' || form.platform === 'grok') return true
   return oauthFlowRef.value?.inputMethod === 'manual'
 })
 
@@ -2861,6 +2935,13 @@ const canExchangeCode = computed(() => {
         oauthFlowRef.value?.antigravityCallback,
         antigravityOAuth.oauthState.value
       ) !== null
+    )
+  }
+  if (form.platform === 'grok') {
+    return (
+      grokPlatformEnabled.value &&
+      Boolean(grokOAuth.sessionId.value) &&
+      !grokOAuth.loading.value
     )
   }
   const authCode = oauthFlowRef.value?.authCode || ''
@@ -2901,6 +2982,19 @@ watch(antigravityPlatformEnabled, (enabled) => {
   }
 })
 
+watch(grokPlatformEnabled, (enabled) => {
+  if (!enabled && form.platform === 'grok') {
+    grokOAuth.resetState()
+    step2Binding = null
+    bindingSeq += 1
+    modalGen += 1
+    if (props.show) {
+      step.value = 1
+      form.platform = 'anthropic'
+    }
+  }
+})
+
 onUnmounted(() => {
   modalGen += 1
   step2Binding = null
@@ -2908,6 +3002,7 @@ onUnmounted(() => {
   oauth.resetState()
   openaiOAuth.resetState()
   antigravityOAuth.resetState()
+  grokOAuth.resetState()
   oauthFlowRef.value?.reset()
 })
 
@@ -2915,7 +3010,7 @@ onUnmounted(() => {
 watch(
   [accountCategory, addMethod, () => form.platform],
   ([category, method, platform]) => {
-    if (platform === 'antigravity') {
+    if (platform === 'antigravity' || platform === 'grok') {
       form.type = 'oauth'
       return
     }
@@ -3295,6 +3390,7 @@ const resetForm = () => {
   oauth.resetState()
   openaiOAuth.resetState()
   antigravityOAuth.resetState()
+  grokOAuth.resetState()
   oauthFlowRef.value?.reset()
 }
 
@@ -3435,6 +3531,37 @@ const handleSubmit = async () => {
       concurrency: Number.isFinite(form.concurrency) && form.concurrency > 0 ? Math.trunc(form.concurrency) : 5,
       priority: Number.isFinite(form.priority) ? Math.trunc(form.priority) : 1,
       groupIds: [...sanitizedGroupIds]
+    }
+    step.value = 2
+    return
+  }
+
+  // Grok is strictly Device Code OAuth and skips hosted-owner prompt / <platform>-default.
+  if (form.platform === 'grok') {
+    if (!grokPlatformEnabled.value) return
+    if (form.group_ids.length > 0 && effectiveGroupsLoadState.value !== 'loaded') {
+      appStore.showError(t('admin.accounts.grok.groupsLoadRequired'))
+      return
+    }
+    const allowedIds = new Set(createGroupOptions.value.map(g => g.id))
+    const sanitizedGroupIds = form.group_ids.filter(id => allowedIds.has(id))
+    form.group_ids = sanitizedGroupIds
+    const seq = ++bindingSeq
+    step2Binding = {
+      kind: 'grok',
+      seq,
+      platform: 'grok',
+      type: 'oauth',
+      name: form.name.trim(),
+      notes: form.notes,
+      proxyId: form.proxy_id,
+      concurrency: Number.isFinite(form.concurrency) && form.concurrency > 0 ? Math.trunc(form.concurrency) : 5,
+      priority: Number.isFinite(form.priority) ? Math.trunc(form.priority) : 1,
+      rateMultiplier: Number.isFinite(form.rate_multiplier) && form.rate_multiplier >= 0 ? form.rate_multiplier : 1,
+      groupIds: [...sanitizedGroupIds],
+      carpoolUsersOnly: Boolean(carpoolUsersOnly.value),
+      carpoolUserIds: [...carpoolUserIDs.value],
+      carpoolApiKeyIds: carpoolAPIKeys.value.map(k => k.id)
     }
     step.value = 2
     return
@@ -3597,7 +3724,7 @@ const handleSubmit = async () => {
 }
 
 const goBackToBasicInfo = () => {
-  if (isAntigravity.value && currentOAuthLoading.value) return
+  if ((isAntigravity.value || isGrok.value) && currentOAuthLoading.value) return
   modalGen += 1
   step.value = 1
   // The groups may change: judged again on the next submit (running batches keep theirs).
@@ -3606,6 +3733,7 @@ const goBackToBasicInfo = () => {
   oauth.resetState()
   openaiOAuth.resetState()
   antigravityOAuth.resetState()
+  grokOAuth.resetState()
   oauthFlowRef.value?.reset()
 }
 
@@ -3616,6 +3744,9 @@ const handleGenerateUrl = async () => {
     await oauth.generateAuthUrl(addMethod.value, form.proxy_id)
   } else if (form.platform === 'antigravity' && antigravityPlatformEnabled.value) {
     await antigravityOAuth.generateAuthUrl(form.proxy_id)
+  } else if (form.platform === 'grok' && grokPlatformEnabled.value) {
+    const proxyId = step2Binding?.kind === 'grok' ? step2Binding.proxyId : form.proxy_id
+    await grokOAuth.startDeviceCode(proxyId)
   }
 }
 
@@ -4159,6 +4290,63 @@ const handleAntigravityExchange = async () => {
   }
 }
 
+// Grok Device Code OAuth 兑换创建
+const handleGrokExchange = async () => {
+  if (!grokPlatformEnabled.value) return
+  const binding = step2Binding
+  if (!binding || binding.kind !== 'grok') {
+    appStore.showInfo(t('admin.accounts.hostedOwner.groupsChanged'))
+    return
+  }
+  const sessionId = grokOAuth.sessionId.value
+  if (!sessionId) return
+
+  const capturedGen = modalGen
+  const capturedBindingSeq = binding.seq
+  const payload = {
+    session_id: sessionId,
+    proxy_id: binding.proxyId,
+    name: binding.name || undefined,
+    notes: binding.notes || undefined,
+    concurrency: binding.concurrency,
+    priority: binding.priority,
+    rate_multiplier: binding.rateMultiplier,
+    group_ids: binding.groupIds.length > 0 ? binding.groupIds : undefined,
+    ...(binding.carpoolUsersOnly || binding.carpoolUserIds.length > 0 || binding.carpoolApiKeyIds.length > 0
+      ? {
+          carpool_users_only: binding.carpoolUsersOnly,
+          carpool_user_ids: binding.carpoolUserIds,
+          carpool_api_key_ids: binding.carpoolApiKeyIds
+        }
+      : {})
+  }
+  const result = await grokOAuth.createAccount(payload)
+  if (!result) return
+
+  const isStillOpen = () =>
+    capturedGen === modalGen && capturedBindingSeq === bindingSeq && props.show
+  if (result.status === 'ok') {
+    appStore.showSuccess(t('admin.accounts.accountCreated'))
+    emit('created')
+    if (isStillOpen()) {
+      handleClose()
+    }
+    return
+  }
+  if (result.status === 'pending') {
+    if (isStillOpen()) {
+      appStore.showInfo(result.message)
+    }
+    return
+  }
+  if (!result.definiteRejection) {
+    emit('created')
+  }
+  if (isStillOpen()) {
+    appStore.showError(result.message)
+  }
+}
+
 // 主入口：根据平台路由到对应处理函数
 const handleExchangeCode = async () => {
   const authCode = oauthFlowRef.value?.authCode || ''
@@ -4170,6 +4358,8 @@ const handleExchangeCode = async () => {
       return handleAnthropicExchange(authCode)
     case 'antigravity':
       return handleAntigravityExchange()
+    case 'grok':
+      return handleGrokExchange()
   }
 }
 

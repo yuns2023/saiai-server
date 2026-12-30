@@ -333,7 +333,8 @@ const platformOptions = ref<SelectOption[]>([
   { value: 'openai', label: 'OpenAI' },
   { value: 'gemini', label: 'Gemini' },
   { value: 'antigravity', label: 'Antigravity' },
-  { value: 'sora', label: 'Sora' }
+  { value: 'sora', label: 'Sora' },
+  { value: 'grok', label: 'Grok' }
 ])
 
 const billingTypeOptions = ref<SelectOption[]>([
