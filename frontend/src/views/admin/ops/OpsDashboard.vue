@@ -94,6 +94,18 @@
         />
       </div>
 
+      <!-- Row: Claude Long-Session Guard Stats -->
+      <div
+        v-if="opsEnabled && (!platform || platform === 'anthropic') && !(loading && !hasLoadedOnce)"
+        class="grid grid-cols-1 gap-6"
+      >
+        <OpsLongSessionGuardCard
+          :group-id-filter="groupId"
+          :refresh-token="dashboardRefreshToken"
+          @open-errors="openLongSessionGuardErrors"
+        />
+      </div>
+
       <!-- Alert Events -->
       <OpsAlertEventsCard v-if="opsEnabled && showAlertEvents && !(loading && !hasLoadedOnce)" />
 
@@ -115,11 +127,14 @@
         <OpsErrorDetailsModal
           :show="showErrorDetails"
           :time-range="timeRange"
+          :time-range-override="errorDetailsTimeRangeOverride"
           :custom-start-time="customStartTime"
           :custom-end-time="customEndTime"
           :platform="platform"
           :group-id="groupId"
           :error-type="errorDetailsType"
+          :initial-query="errorDetailsInitialQuery"
+          :initial-phase="errorDetailsInitialPhase"
           @update:show="showErrorDetails = $event"
           @openErrorDetail="openError"
         />
@@ -178,6 +193,7 @@ import OpsThroughputTrendChart from './components/OpsThroughputTrendChart.vue'
 import OpsSwitchRateTrendChart from './components/OpsSwitchRateTrendChart.vue'
 import OpsAlertEventsCard from './components/OpsAlertEventsCard.vue'
 import OpsOpenAITokenStatsCard from './components/OpsOpenAITokenStatsCard.vue'
+import OpsLongSessionGuardCard from './components/OpsLongSessionGuardCard.vue'
 import OpsSystemLogTable from './components/OpsSystemLogTable.vue'
 import OpsRequestDetailsModal, { type OpsRequestDetailsPreset } from './components/OpsRequestDetailsModal.vue'
 import OpsSettingsDialog from './components/OpsSettingsDialog.vue'
@@ -391,6 +407,9 @@ const showErrorModal = ref(false)
 
 const showErrorDetails = ref(false)
 const errorDetailsType = ref<'request' | 'upstream'>('request')
+const errorDetailsInitialQuery = ref('')
+const errorDetailsInitialPhase = ref('')
+const errorDetailsTimeRangeOverride = ref('')
 
 const showRequestDetails = ref(false)
 const requestDetailsPreset = ref<OpsRequestDetailsPreset>({
@@ -487,12 +506,26 @@ function handleOpenRequestDetails(preset?: OpsRequestDetailsPreset) {
   showRequestDetails.value = true
 }
 
-function openErrorDetails(kind: 'request' | 'upstream') {
+function openErrorDetails(
+  kind: 'request' | 'upstream',
+  preset?: { query?: string; phase?: string; timeRangeOverride?: string }
+) {
   errorDetailsType.value = kind
+  errorDetailsInitialQuery.value = preset?.query ?? ''
+  errorDetailsInitialPhase.value = preset?.phase ?? ''
+  errorDetailsTimeRangeOverride.value = preset?.timeRangeOverride ?? ''
   // Ensure only one modal visible at a time.
   showRequestDetails.value = false
   showErrorModal.value = false
   showErrorDetails.value = true
+}
+
+function openLongSessionGuardErrors(errorTypeQuery: string, windowRange: '24h' | '7d') {
+  openErrorDetails('request', {
+    query: errorTypeQuery,
+    phase: 'routing',
+    timeRangeOverride: windowRange
+  })
 }
 
 function onTimeRangeChange(v: string | number | boolean | null) {

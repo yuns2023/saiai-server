@@ -1196,6 +1196,34 @@ export async function getOpenAITokenStats(
   return data
 }
 
+export interface OpsLongSessionGuardWindowStats {
+  hot_blocked: number
+  taint_blocked: number
+  dead_origin_blocked: number
+  soft_origin_hit: number
+}
+
+export interface OpsLongSessionGuardStatsResponse {
+  group_id?: number | null
+  window_24h: OpsLongSessionGuardWindowStats
+  window_7d: OpsLongSessionGuardWindowStats
+}
+
+export async function getLongSessionGuardStats(
+  params: { group_id?: number | null } = {},
+  options: OpsRequestOptions = {}
+): Promise<OpsLongSessionGuardStatsResponse> {
+  const query: Record<string, any> = {}
+  if (typeof params.group_id === 'number' && params.group_id > 0) {
+    query.group_id = params.group_id
+  }
+  const { data } = await apiClient.get<OpsLongSessionGuardStatsResponse>('/admin/ops/dashboard/long-session-guard-stats', {
+    params: query,
+    signal: options.signal
+  })
+  return data
+}
+
 export type OpsErrorListView = 'errors' | 'excluded' | 'all'
 
 export type OpsErrorListQueryParams = {
@@ -1458,6 +1486,7 @@ export const opsAPI = {
   getErrorTrend,
   getErrorDistribution,
   getOpenAITokenStats,
+  getLongSessionGuardStats,
   getConcurrencyStats,
   getUserConcurrencyStats,
   getAccountAvailabilityStats,

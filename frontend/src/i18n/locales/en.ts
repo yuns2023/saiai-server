@@ -4838,6 +4838,22 @@ export default {
         '7d': 'Last 7 days',
         '30d': 'Last 30 days'
       },
+      longSessionGuard: {
+        title: 'Claude Long-Session Anti-Cascade Guard',
+        subtitle: 'Blocks hot cross-account failover, tainted sessions (A), and dead-origin migrations (B)',
+        window24h: '24h',
+        window7d: '7d',
+        hotBlocked: 'Hot Failover Blocked',
+        hotBlockedDesc: 'Bound account unavailable/failed in sticky window',
+        taintBlocked: 'Tainted Blocked (A)',
+        taintBlockedDesc: 'Blocked sessions tied to ban or cyber/burst refusal',
+        deadOriginBlocked: 'Dead Origin Blocked (B)',
+        deadOriginBlockedDesc: '7d origin account in error state; refused migration',
+        softOriginHit: 'Soft Origin Reused (B)',
+        softOriginHitDesc: 'Healthy origin account reused after sticky expiry',
+        viewLogs: 'Logs',
+        loadFailed: 'Failed to load long-session guard stats'
+      },
       openaiTokenStats: {
         title: 'OpenAI Token Request Stats',
         viewModeTopN: 'TopN',
@@ -4950,7 +4966,10 @@ export default {
         typeRequest: 'Request',
         typeAuth: 'Auth',
         typeRouting: 'Routing',
-        typeInternal: 'Internal'
+        typeInternal: 'Internal',
+        typeLongSessionFailover: 'Long-Session Lock',
+        typeLongSessionTainted: 'Tainted Session',
+        typeLongSessionDeadOrigin: 'Dead Origin'
       },
       // Error Details Modal
       errorDetails: {

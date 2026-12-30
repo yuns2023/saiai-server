@@ -109,13 +109,21 @@ func (s *RefusalGuardService) Evaluate(ctx context.Context, apiKeyID int64) Refu
 	}
 }
 
+// RefusalGuardRecordResult summarizes thresholds crossed by one refusal event.
+type RefusalGuardRecordResult struct {
+	Count            int64
+	HitAlert         bool
+	HitBlockFailover bool
+	HitCooldown      bool
+}
+
 // RecordRefusal increments the API key's sliding-window refusal counter and
 // triggers deduplicated alerts and/or cooldowns when thresholds are met.
 // Errors are logged as WARN and never returned to avoid affecting billing.
-func (s *RefusalGuardService) RecordRefusal(ctx context.Context, apiKeyID, userID, accountID int64, model, requestID string) {
+func (s *RefusalGuardService) RecordRefusal(ctx context.Context, apiKeyID, userID, accountID int64, model, requestID string) RefusalGuardRecordResult {
 	gc, ok := s.guardConfig()
 	if !ok || apiKeyID <= 0 {
-		return
+		return RefusalGuardRecordResult{}
 	}
 	now := s.now()
 	nowMs := now.UnixMilli()
@@ -130,10 +138,17 @@ func (s *RefusalGuardService) RecordRefusal(ctx context.Context, apiKeyID, userI
 			zap.Int64("account_id", accountID),
 			zap.Error(err),
 		)
-		return
+		return RefusalGuardRecordResult{}
 	}
 
-	if gc.AlertThreshold > 0 && count >= int64(gc.AlertThreshold) {
+	res := RefusalGuardRecordResult{
+		Count:            count,
+		HitAlert:         gc.AlertThreshold > 0 && count >= int64(gc.AlertThreshold),
+		HitBlockFailover: gc.BlockFailoverThreshold > 0 && count >= int64(gc.BlockFailoverThreshold),
+		HitCooldown:      gc.CooldownThreshold > 0 && count >= int64(gc.CooldownThreshold),
+	}
+
+	if res.HitAlert {
 		dedupeTTL := time.Duration(gc.AlertDedupeMinutes) * time.Minute
 		acquired, dedupeErr := s.cache.AcquireAlertDedupe(ctx, apiKeyID, dedupeTTL)
 		if dedupeErr != nil {
@@ -155,14 +170,14 @@ func (s *RefusalGuardService) RecordRefusal(ctx context.Context, apiKeyID, userI
 		}
 	}
 
-	if gc.CooldownThreshold > 0 && count >= int64(gc.CooldownThreshold) {
+	if res.HitCooldown {
 		cooldownTTL := time.Duration(gc.CooldownMinutes) * time.Minute
 		if cdErr := s.cache.SetCooldown(ctx, apiKeyID, cooldownTTL); cdErr != nil {
 			logger.L().Warn("gateway.refusal_guard_set_cooldown_failed",
 				zap.Int64("api_key_id", apiKeyID),
 				zap.Error(cdErr),
 			)
-			return
+			return res
 		}
 		logger.L().Warn("gateway.refusal_guard_cooldown_activated",
 			zap.Int64("api_key_id", apiKeyID),
@@ -175,6 +190,7 @@ func (s *RefusalGuardService) RecordRefusal(ctx context.Context, apiKeyID, userI
 			zap.String("request_id", requestID),
 		)
 	}
+	return res
 }
 
 func (s *RefusalGuardService) emitAlertEvent(

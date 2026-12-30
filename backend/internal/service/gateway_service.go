@@ -812,6 +812,10 @@ type ForwardResult struct {
 	// final successful attempt (nil = not observed / not applicable). Evidence
 	// only; never used for retry, recovery or billing decisions.
 	StopReason *string
+	// RefusalCategory carries the bounded upstream stop_details.category (such
+	// as "cyber") when StopReason == "refusal", captured even when refusal_audit
+	// body retention is disabled.
+	RefusalCategory string
 	// RefusalResponse holds bounded upstream refusal output observed during
 	// forwarding. It is non-nil only when StopReason == "refusal".
 	RefusalResponse *RefusalAuditResponseSnapshot
@@ -1011,6 +1015,10 @@ type GatewayService struct {
 	// refusalGuard tracks per-API-key refusal bursts for alerting, failover
 	// blocking, and short cooldowns; nil = off.
 	refusalGuard *RefusalGuardService
+
+	// longSessionGuard tracks cross-day taint markers, 7-day origin accounts,
+	// and Ops stats for Anthropic groups with disable_long_session_failover.
+	longSessionGuard *LongSessionGuardService
 }
 
 // SetUsageRefusalAuditService attaches the optional refusal audit service.
@@ -1027,6 +1035,14 @@ func (s *GatewayService) SetRefusalGuardService(svc *RefusalGuardService) {
 		return
 	}
 	s.refusalGuard = svc
+}
+
+// SetLongSessionGuardService attaches the optional long-session guard service.
+func (s *GatewayService) SetLongSessionGuardService(svc *LongSessionGuardService) {
+	if s == nil {
+		return
+	}
+	s.longSessionGuard = svc
 }
 
 func (s *GatewayService) refusalAuditMaxResponseBytes() int {
@@ -2498,13 +2514,21 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 		// The tier is the classification's group (also when it came from the
 		// billed key because the request carried no group context).
 		ctx = s.withGroupContext(ctx, askGroup)
+		askStickyID := stickyAccountID
+		askStickyFromPointer := stickyFromPointer
+		if askStickyID == 0 {
+			if softOriginID := softOriginAccountFromContext(ctx); softOriginID > 0 {
+				askStickyID = softOriginID
+				askStickyFromPointer = true
+			}
+		}
 		// Free pricing tier: the ask selection only. Everything below (model
 		// routing, the sticky layer, the load-aware layer, the fallback
 		// queue, LoadBatchEnabled=false, a failed load read, the legacy
 		// order) is unreachable for an ask tier.
 		return s.selectMarketAskAccount(ctx, marketAskSelectInput{
 			group: askGroup, groupID: groupID, sessionHash: sessionHash, requestedModel: requestedModel,
-			excluded: excludedIDs, stickyAccountID: stickyAccountID, stickyFromPointer: stickyFromPointer,
+			excluded: excludedIDs, stickyAccountID: askStickyID, stickyFromPointer: askStickyFromPointer,
 			platform: platform, hasForcePlatform: hasForcePlatform, sessionKey: sessionKeyForAccount, cfg: cfg,
 		})
 	}
@@ -2514,6 +2538,14 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 	if noRebindPolicy.enabled && lockedAccountID == 0 && stickyAccountID > 0 {
 		lockedAccountID = stickyAccountID
 		ctx = WithNoStickyRebind(ctx, lockedAccountID)
+	}
+	stickyFromSoftOrigin := false
+	if lockedAccountID == 0 && stickyAccountID == 0 {
+		if softOriginID := softOriginAccountFromContext(ctx); softOriginID > 0 {
+			stickyAccountID = softOriginID
+			stickyFromPointer = true
+			stickyFromSoftOrigin = true
+		}
 	}
 	defer func() {
 		if lockedAccountID > 0 && selection == nil && selectionErr != nil {
@@ -2925,7 +2957,8 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 				if clearSticky {
 					s.clearRejectedSticky(ctx, groupID, sessionHash, stickyFromPointer)
 				}
-				if !clearSticky && s.isAccountInGroupForSelection(ctx, account, groupID) &&
+				if !clearSticky && (!stickyFromSoftOrigin || s.isAccountSchedulableForSelection(ctx, account)) &&
+					s.isAccountInGroupForSelection(ctx, account, groupID) &&
 					s.isAccountAllowedForPlatform(account, platform, useMixed) &&
 					(requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) &&
 					s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) &&
@@ -4311,6 +4344,20 @@ func (s *GatewayService) trySelectPinnedByLegacyOrder(
 }
 
 // selectAccountForModelWithPlatform 选择单平台账户（完全隔离）
+func (s *GatewayService) stickyOrSoftOriginAccountForLegacySelection(ctx context.Context, groupID *int64, sessionHash string) (accountID int64, fromPointer bool, fromSoftOrigin bool) {
+	if sessionHash != "" && s.cache != nil {
+		if id, fp, err := s.getStickySessionAccountIDForSelection(ctx, groupID, sessionHash); err == nil && id > 0 {
+			return id, fp, false
+		}
+	}
+	if noStickyRebindAccountID(ctx) == 0 {
+		if softOriginID := softOriginAccountFromContext(ctx); softOriginID > 0 {
+			return softOriginID, true, true
+		}
+	}
+	return 0, false, false
+}
+
 func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, platform string) (*Account, error) {
 	routingAccountIDs := s.routingAccountIDsForRequest(ctx, groupID, requestedModel, platform)
 
@@ -4325,25 +4372,22 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 			logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy routed begin: group_id=%v model=%s platform=%s session=%s routed_ids=%v",
 				derefGroupID(groupID), requestedModel, platform, shortSessionHash(sessionHash), routingAccountIDs)
 		}
-		// 1) Sticky session only applies if the bound account is within the routing set.
-		if sessionHash != "" && s.cache != nil {
-			accountID, fromPointer, err := s.getStickySessionAccountIDForSelection(ctx, groupID, sessionHash)
-			if err == nil && accountID > 0 && containsInt64(routingAccountIDs, accountID) {
-				if _, excluded := excludedIDs[accountID]; !excluded {
-					account, err := s.getSchedulableAccount(ctx, accountID)
-					// 检查账号分组归属和平台匹配（确保粘性会话不会跨分组或跨平台）
-					if err == nil {
-						clearSticky := shouldClearStickySession(account, requestedModel)
-						if clearSticky {
-							s.clearRejectedSticky(ctx, groupID, sessionHash, fromPointer)
+		// 1) Sticky session (or 7-day soft origin) only applies if the bound account is within the routing set.
+		if accountID, fromPointer, fromSoftOrigin := s.stickyOrSoftOriginAccountForLegacySelection(ctx, groupID, sessionHash); accountID > 0 && containsInt64(routingAccountIDs, accountID) {
+			if _, excluded := excludedIDs[accountID]; !excluded {
+				account, err := s.getSchedulableAccount(ctx, accountID)
+				// 检查账号分组归属和平台匹配（确保粘性会话不会跨分组或跨平台）
+				if err == nil {
+					clearSticky := shouldClearStickySession(account, requestedModel)
+					if clearSticky {
+						s.clearRejectedSticky(ctx, groupID, sessionHash, fromPointer)
+					}
+					if !clearSticky && (!fromSoftOrigin || s.isAccountSchedulableForSelection(ctx, account)) && s.isAccountInGroupForSelection(ctx, account, groupID) && account.Platform == platform && (requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
+						if s.debugModelRoutingEnabled() {
+							logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
 						}
-						if !clearSticky && s.isAccountInGroupForSelection(ctx, account, groupID) && account.Platform == platform && (requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
-							if s.debugModelRoutingEnabled() {
-								logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
-							}
-							s.touchStickyHit(ctx, groupID, sessionHash, account, fromPointer)
-							return account, nil
-						}
+						s.touchStickyHit(ctx, groupID, sessionHash, account, fromPointer)
+						return account, nil
 					}
 				}
 			}
@@ -4415,22 +4459,19 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 		logger.LegacyPrintf("service.gateway", "[ModelRouting] No routed accounts available for model=%s, falling back to normal selection", requestedModel)
 	}
 
-	// 1. 查询粘性会话
-	if sessionHash != "" && s.cache != nil {
-		accountID, fromPointer, err := s.getStickySessionAccountIDForSelection(ctx, groupID, sessionHash)
-		if err == nil && accountID > 0 {
-			if _, excluded := excludedIDs[accountID]; !excluded {
-				account, err := s.getSchedulableAccount(ctx, accountID)
-				// 检查账号分组归属和平台匹配（确保粘性会话不会跨分组或跨平台）
-				if err == nil {
-					clearSticky := shouldClearStickySession(account, requestedModel)
-					if clearSticky {
-						s.clearRejectedSticky(ctx, groupID, sessionHash, fromPointer)
-					}
-					if !clearSticky && s.isAccountInGroupForSelection(ctx, account, groupID) && account.Platform == platform && (requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
-						s.touchStickyHit(ctx, groupID, sessionHash, account, fromPointer)
-						return account, nil
-					}
+	// 1. 查询粘性会话（粘性过期时回退到 7 天软归属原号）
+	if accountID, fromPointer, fromSoftOrigin := s.stickyOrSoftOriginAccountForLegacySelection(ctx, groupID, sessionHash); accountID > 0 {
+		if _, excluded := excludedIDs[accountID]; !excluded {
+			account, err := s.getSchedulableAccount(ctx, accountID)
+			// 检查账号分组归属和平台匹配（确保粘性会话不会跨分组或跨平台）
+			if err == nil {
+				clearSticky := shouldClearStickySession(account, requestedModel)
+				if clearSticky {
+					s.clearRejectedSticky(ctx, groupID, sessionHash, fromPointer)
+				}
+				if !clearSticky && (!fromSoftOrigin || s.isAccountSchedulableForSelection(ctx, account)) && s.isAccountInGroupForSelection(ctx, account, groupID) && account.Platform == platform && (requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
+					s.touchStickyHit(ctx, groupID, sessionHash, account, fromPointer)
+					return account, nil
 				}
 			}
 		}
@@ -4512,26 +4553,23 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 			logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy mixed routed begin: group_id=%v model=%s platform=%s session=%s routed_ids=%v",
 				derefGroupID(groupID), requestedModel, nativePlatform, shortSessionHash(sessionHash), routingAccountIDs)
 		}
-		// 1) Sticky session only applies if the bound account is within the routing set.
-		if sessionHash != "" && s.cache != nil {
-			accountID, fromPointer, err := s.getStickySessionAccountIDForSelection(ctx, groupID, sessionHash)
-			if err == nil && accountID > 0 && containsInt64(routingAccountIDs, accountID) {
-				if _, excluded := excludedIDs[accountID]; !excluded {
-					account, err := s.getSchedulableAccount(ctx, accountID)
-					// 检查账号分组归属和有效性：只匹配原生平台
-					if err == nil {
-						clearSticky := shouldClearStickySession(account, requestedModel)
-						if clearSticky {
-							s.clearRejectedSticky(ctx, groupID, sessionHash, fromPointer)
-						}
-						if !clearSticky && s.isAccountInGroupForSelection(ctx, account, groupID) && (requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
-							if account.Platform == nativePlatform {
-								if s.debugModelRoutingEnabled() {
-									logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy mixed routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
-								}
-								s.touchStickyHit(ctx, groupID, sessionHash, account, fromPointer)
-								return account, nil
+		// 1) Sticky session (or 7-day soft origin) only applies if the bound account is within the routing set.
+		if accountID, fromPointer, fromSoftOrigin := s.stickyOrSoftOriginAccountForLegacySelection(ctx, groupID, sessionHash); accountID > 0 && containsInt64(routingAccountIDs, accountID) {
+			if _, excluded := excludedIDs[accountID]; !excluded {
+				account, err := s.getSchedulableAccount(ctx, accountID)
+				// 检查账号分组归属和有效性：只匹配原生平台
+				if err == nil {
+					clearSticky := shouldClearStickySession(account, requestedModel)
+					if clearSticky {
+						s.clearRejectedSticky(ctx, groupID, sessionHash, fromPointer)
+					}
+					if !clearSticky && (!fromSoftOrigin || s.isAccountSchedulableForSelection(ctx, account)) && s.isAccountInGroupForSelection(ctx, account, groupID) && (requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
+						if account.Platform == nativePlatform {
+							if s.debugModelRoutingEnabled() {
+								logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy mixed routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
 							}
+							s.touchStickyHit(ctx, groupID, sessionHash, account, fromPointer)
+							return account, nil
 						}
 					}
 				}
@@ -4600,23 +4638,20 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 		logger.LegacyPrintf("service.gateway", "[ModelRouting] No routed accounts available for model=%s, falling back to normal selection", requestedModel)
 	}
 
-	// 1. 查询粘性会话
-	if sessionHash != "" && s.cache != nil {
-		accountID, fromPointer, err := s.getStickySessionAccountIDForSelection(ctx, groupID, sessionHash)
-		if err == nil && accountID > 0 {
-			if _, excluded := excludedIDs[accountID]; !excluded {
-				account, err := s.getSchedulableAccount(ctx, accountID)
-				// 检查账号分组归属和有效性：只匹配原生平台
-				if err == nil {
-					clearSticky := shouldClearStickySession(account, requestedModel)
-					if clearSticky {
-						s.clearRejectedSticky(ctx, groupID, sessionHash, fromPointer)
-					}
-					if !clearSticky && s.isAccountInGroupForSelection(ctx, account, groupID) && (requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
-						if account.Platform == nativePlatform {
-							s.touchStickyHit(ctx, groupID, sessionHash, account, fromPointer)
-							return account, nil
-						}
+	// 1. 查询粘性会话（粘性过期时回退到 7 天软归属原号）
+	if accountID, fromPointer, fromSoftOrigin := s.stickyOrSoftOriginAccountForLegacySelection(ctx, groupID, sessionHash); accountID > 0 {
+		if _, excluded := excludedIDs[accountID]; !excluded {
+			account, err := s.getSchedulableAccount(ctx, accountID)
+			// 检查账号分组归属和有效性：只匹配原生平台
+			if err == nil {
+				clearSticky := shouldClearStickySession(account, requestedModel)
+				if clearSticky {
+					s.clearRejectedSticky(ctx, groupID, sessionHash, fromPointer)
+				}
+				if !clearSticky && (!fromSoftOrigin || s.isAccountSchedulableForSelection(ctx, account)) && s.isAccountInGroupForSelection(ctx, account, groupID) && (requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
+					if account.Platform == nativePlatform {
+						s.touchStickyHit(ctx, groupID, sessionHash, account, fromPointer)
+						return account, nil
 					}
 				}
 			}
@@ -9636,6 +9671,9 @@ func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID,
 type RecordUsageInput struct {
 	ModerationRef      *InputModerationUsageRef
 	RefusalAudit       *RefusalAuditCapture
+	RefusalCategory    string
+	EffectiveGroupID   *int64
+	StickySessionHash  string
 	Result             *ForwardResult
 	APIKey             *APIKey
 	User               *User
@@ -10103,10 +10141,18 @@ func (s *GatewayService) billingDeps() *billingDeps {
 	}
 }
 
-func (s *GatewayService) persistUsageLog(ctx context.Context, usageLog *UsageLog, refusalAudit *RefusalAuditCapture) {
+type refusalGuardPersistMeta struct {
+	EffectiveGroupID  *int64
+	StickySessionHash string
+	RefusalCategory   string
+}
+
+func (s *GatewayService) persistUsageLogWithMeta(ctx context.Context, usageLog *UsageLog, refusalAudit *RefusalAuditCapture, meta refusalGuardPersistMeta) {
 	saveAudit := refusalAudit != nil && s.refusalAudit != nil && s.refusalAudit.Enabled()
-	recordGuard := usageLog != nil && usageLog.StopReason != nil && *usageLog.StopReason == refusalStopReasonValue && usageLog.APIKeyID > 0 && s.refusalGuard != nil && s.refusalGuard.Enabled()
-	if !saveAudit && !recordGuard {
+	isRefusal := usageLog != nil && usageLog.StopReason != nil && *usageLog.StopReason == refusalStopReasonValue
+	recordGuard := isRefusal && usageLog.APIKeyID > 0 && s.refusalGuard != nil && s.refusalGuard.Enabled()
+	taintSession := isRefusal && s.longSessionGuard != nil && strings.TrimSpace(meta.StickySessionHash) != ""
+	if !saveAudit && !recordGuard && !taintSession {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		return
 	}
@@ -10123,8 +10169,35 @@ func (s *GatewayService) persistUsageLog(ctx context.Context, usageLog *UsageLog
 	if !inserted {
 		return
 	}
+	var guardResult RefusalGuardRecordResult
 	if recordGuard {
-		s.refusalGuard.RecordRefusal(usageCtx, usageLog.APIKeyID, usageLog.UserID, usageLog.AccountID, usageLog.Model, usageLog.RequestID)
+		guardResult = s.refusalGuard.RecordRefusal(usageCtx, usageLog.APIKeyID, usageLog.UserID, usageLog.AccountID, usageLog.Model, usageLog.RequestID)
+	}
+	if taintSession {
+		category := strings.TrimSpace(meta.RefusalCategory)
+		if category == "" && refusalAudit != nil {
+			category = strings.TrimSpace(refusalAudit.RefusalCategory)
+		}
+		taintGroupID := meta.EffectiveGroupID
+		if taintGroupID == nil {
+			taintGroupID = usageLog.GroupID
+		}
+		switch {
+		case strings.EqualFold(category, "cyber"):
+			s.longSessionGuard.MarkTainted(usageCtx, taintGroupID, meta.StickySessionHash, LongSessionTaintRecord{
+				Reason:    LongSessionTaintReasonCyberRefusal,
+				AccountID: usageLog.AccountID,
+				APIKeyID:  usageLog.APIKeyID,
+				UserID:    usageLog.UserID,
+			})
+		case guardResult.HitBlockFailover || guardResult.HitAlert:
+			s.longSessionGuard.MarkTainted(usageCtx, taintGroupID, meta.StickySessionHash, LongSessionTaintRecord{
+				Reason:    LongSessionTaintReasonRefusalBurst,
+				AccountID: usageLog.AccountID,
+				APIKeyID:  usageLog.APIKeyID,
+				UserID:    usageLog.UserID,
+			})
+		}
 	}
 	if saveAudit && usageLog.ID > 0 {
 		s.refusalAudit.Save(usageCtx, usageLog, refusalAudit)
@@ -10348,11 +10421,24 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		usageLog.SubscriptionID = &subscription.ID
 	}
 
+	refusalMeta := refusalGuardPersistMeta{
+		EffectiveGroupID:  input.EffectiveGroupID,
+		StickySessionHash: input.StickySessionHash,
+		RefusalCategory:   input.RefusalCategory,
+	}
+	if refusalMeta.RefusalCategory == "" && result != nil {
+		if result.RefusalCategory != "" {
+			refusalMeta.RefusalCategory = result.RefusalCategory
+		} else if result.RefusalResponse != nil {
+			refusalMeta.RefusalCategory = result.RefusalResponse.Category
+		}
+	}
+
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		// Simple mode skips settlement, so freeze the resale columns directly so
 		// a resale key's rows stay buyer-visible.
 		freezeResaleLog(usageLog, apiKey, cost, billingModel, priceMissing)
-		s.persistUsageLog(ctx, usageLog, input.RefusalAudit)
+		s.persistUsageLogWithMeta(ctx, usageLog, input.RefusalAudit, refusalMeta)
 		logger.LegacyPrintf("service.gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
 		s.deferredService.ScheduleLastUsedUpdate(account.ID)
 		return nil
@@ -10385,7 +10471,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		// the record).
 		s.writeMarketAskBaseline(ctx, input.MarketBaseline, input.Market, marketQuote)
 	}
-	s.persistUsageLog(ctx, usageLog, input.RefusalAudit)
+	s.persistUsageLogWithMeta(ctx, usageLog, input.RefusalAudit, refusalMeta)
 
 	return nil
 }

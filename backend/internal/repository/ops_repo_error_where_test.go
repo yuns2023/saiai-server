@@ -25,6 +25,9 @@ func TestBuildOpsErrorLogsWhere_QueryUsesQualifiedColumns(t *testing.T) {
 	if !strings.Contains(where, "e.client_request_id ILIKE $") {
 		t.Fatalf("where should include qualified client_request_id condition: %s", where)
 	}
+	if !strings.Contains(where, "e.error_type ILIKE $") {
+		t.Fatalf("where should include qualified error_type condition: %s", where)
+	}
 	if !strings.Contains(where, "e.error_message ILIKE $") {
 		t.Fatalf("where should include qualified error_message condition: %s", where)
 	}

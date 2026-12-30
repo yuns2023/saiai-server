@@ -9,11 +9,14 @@ import { opsAPI, type OpsErrorLog } from '@/api/admin/ops'
 interface Props {
   show: boolean
   timeRange: string
+  timeRangeOverride?: string
   customStartTime?: string | null
   customEndTime?: string | null
   platform?: string
   groupId?: number | null
   errorType: 'request' | 'upstream'
+  initialQuery?: string
+  initialPhase?: string
 }
 
 const props = defineProps<Props>()
@@ -97,7 +100,10 @@ async function fetchErrorLogs() {
       view: viewMode.value
     }
 
-    if (props.timeRange === 'custom' && props.customStartTime && props.customEndTime) {
+    const overrideRange = String(props.timeRangeOverride || '').trim()
+    if (overrideRange) {
+      params.time_range = overrideRange
+    } else if (props.timeRange === 'custom' && props.customStartTime && props.customEndTime) {
       const start = new Date(props.customStartTime).getTime()
       const end = new Date(props.customEndTime).getTime()
       if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
@@ -139,6 +145,16 @@ async function fetchErrorLogs() {
   }
 }
 
+  function applyInitialFilters() {
+    q.value = String(props.initialQuery || '').trim()
+    statusCode.value = null
+    phase.value = String(props.initialPhase || '').trim() || (props.errorType === 'upstream' ? 'upstream' : '')
+    errorOwner.value = ''
+    viewMode.value = 'errors'
+    page.value = 1
+    fetchErrorLogs()
+  }
+
   function resetFilters() {
     q.value = ''
     statusCode.value = null
@@ -156,7 +172,7 @@ watch(
     if (!open) return
     page.value = 1
     pageSize.value = 10
-    resetFilters()
+    applyInitialFilters()
   }
 )
 

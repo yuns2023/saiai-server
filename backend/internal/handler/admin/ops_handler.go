@@ -16,7 +16,17 @@ import (
 )
 
 type OpsHandler struct {
-	opsService *service.OpsService
+	opsService       *service.OpsService
+	longSessionGuard *service.LongSessionGuardService
+}
+
+// SetLongSessionGuardService attaches the optional long-session guard service
+// used to serve dashboard stats without changing NewOpsHandler's signature.
+func (h *OpsHandler) SetLongSessionGuardService(svc *service.LongSessionGuardService) {
+	if h == nil {
+		return
+	}
+	h.longSessionGuard = svc
 }
 
 // GetErrorLogByID returns ops error log detail.

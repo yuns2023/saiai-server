@@ -363,12 +363,12 @@ func TestUsageRefusalAuditCryptoAndService(t *testing.T) {
 		reason := "refusal"
 		capture := &RefusalAuditCapture{RequestExcerpt: "dup", ResponseText: "refused"}
 
-		gw.persistUsageLog(context.Background(), &UsageLog{UserID: 2, APIKeyID: 3, AccountID: 4, StopReason: &reason}, capture)
+		gw.persistUsageLogWithMeta(context.Background(), &UsageLog{UserID: 2, APIKeyID: 3, AccountID: 4, StopReason: &reason}, capture, refusalGuardPersistMeta{})
 		require.Empty(t, auditRepo.inserted)
 
 		createInserted = true
 		createID = 51
-		gw.persistUsageLog(context.Background(), &UsageLog{UserID: 2, APIKeyID: 3, AccountID: 4, StopReason: &reason}, capture)
+		gw.persistUsageLogWithMeta(context.Background(), &UsageLog{UserID: 2, APIKeyID: 3, AccountID: 4, StopReason: &reason}, capture, refusalGuardPersistMeta{})
 		require.Len(t, auditRepo.inserted, 1)
 		require.Equal(t, int64(51), auditRepo.inserted[0].UsageLogID)
 	})

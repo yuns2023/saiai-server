@@ -195,6 +195,17 @@ function isUpstreamRow(log: OpsErrorLog): boolean {
 }
 
 function getTypeBadge(log: OpsErrorLog): { label: string; className: string } {
+  const errType = String(log.type || '').toLowerCase()
+  if (errType === 'long_session_tainted_blocked') {
+    return { label: t('admin.ops.errorLog.typeLongSessionTainted'), className: 'bg-rose-50 text-rose-700 ring-rose-600/20 dark:bg-rose-900/30 dark:text-rose-400 dark:ring-rose-500/30' }
+  }
+  if (errType === 'long_session_dead_origin_blocked') {
+    return { label: t('admin.ops.errorLog.typeLongSessionDeadOrigin'), className: 'bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-900/30 dark:text-amber-400 dark:ring-amber-500/30' }
+  }
+  if (errType === 'long_session_failover_blocked') {
+    return { label: t('admin.ops.errorLog.typeLongSessionFailover'), className: 'bg-purple-50 text-purple-700 ring-purple-600/20 dark:bg-purple-900/30 dark:text-purple-400 dark:ring-purple-500/30' }
+  }
+
   const phase = String(log.phase || '').toLowerCase()
   const owner = String(log.error_owner || '').toLowerCase()
 

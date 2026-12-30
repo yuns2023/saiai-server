@@ -83,6 +83,7 @@ var ProviderSet = wire.NewSet(
 	NewInputModerationEvidenceRepository,
 	NewUsageRefusalAuditRepository,
 	NewRefusalGuardCache,
+	NewLongSessionGuardCache,
 	NewInputModerationStateCache,
 	NewInputModerationTaskQueue,
 	NewClaudeDeviceRepository,

@@ -1048,6 +1048,23 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 
 		errorOwner := classifyOpsErrorOwner(phase, parsed.Message)
 		errorSource := classifyOpsErrorSource(phase, parsed.Message)
+		errorMessage := parsed.Message
+		isRetryable := classifyOpsIsRetryable(normalizedType, status)
+		if blockMeta, hasBlockMeta := service.GetOpsRoutingBlockMeta(c); hasBlockMeta {
+			phase = "routing"
+			normalizedType = blockMeta.ErrorType
+			isBusinessLimited = false
+			errorOwner = "platform"
+			errorSource = "gateway"
+			isRetryable = false
+			if blockMeta.InternalMessage != "" {
+				errorMessage = blockMeta.InternalMessage
+			}
+			if blockMeta.AccountID > 0 && accountID == nil {
+				id := blockMeta.AccountID
+				accountID = &id
+			}
+		}
 
 		entry := &service.OpsInsertErrorLogInput{
 			RequestID:       requestID,
@@ -1073,14 +1090,14 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			IsBusinessLimited: isBusinessLimited,
 			IsCountTokens:     isCountTokensRequest(c),
 
-			ErrorMessage: parsed.Message,
+			ErrorMessage: errorMessage,
 			// Keep the full captured error body (capture is already capped at 64KB) so the
 			// service layer can sanitize JSON before truncating for storage.
 			ErrorBody:   string(body),
 			ErrorSource: errorSource,
 			ErrorOwner:  errorOwner,
 
-			IsRetryable: classifyOpsIsRetryable(normalizedType, status),
+			IsRetryable: isRetryable,
 			RetryCount:  0,
 			CreatedAt:   time.Now(),
 		}
