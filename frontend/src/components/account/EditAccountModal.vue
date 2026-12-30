@@ -3570,13 +3570,19 @@ const handleSubmit = async () => {
     if (groupIdsChanged) {
       agPayload.group_ids = [...form.group_ids]
     }
-    const agCurrentExtra = (props.account.extra as Record<string, unknown>) || {}
-    agPayload.extra = {
-      ...agCurrentExtra,
-      claude_oauth_carpool_users_only: Boolean(carpoolUsersOnly.value)
+    const agHadAllowlist = ((props.account.extra as Record<string, unknown>) || {}).claude_oauth_carpool_users_only === true
+    const agAllowlistChanged =
+      Boolean(carpoolUsersOnly.value) !== agHadAllowlist ||
+      carpoolUsersOnly.value ||
+      (props.account.carpool_user_ids?.length ?? 0) > 0 ||
+      (props.account.carpool_api_keys?.length ?? 0) > 0 ||
+      carpoolUserIDs.value.length > 0 ||
+      carpoolAPIKeys.value.length > 0
+    if (agAllowlistChanged) {
+      agPayload.carpool_users_only = Boolean(carpoolUsersOnly.value)
+      agPayload.carpool_user_ids = carpoolUserIDs.value
+      agPayload.carpool_api_key_ids = carpoolAPIKeys.value.map(k => k.id)
     }
-    agPayload.carpool_user_ids = carpoolUserIDs.value
-    agPayload.carpool_api_key_ids = carpoolAPIKeys.value.map(k => k.id)
     Object.assign(agPayload, denyLists.payload())
     await submitUpdateAccount(accountID, agPayload, null)
     return

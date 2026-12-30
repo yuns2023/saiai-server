@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/gin-gonic/gin"
@@ -535,4 +537,44 @@ func TestOpenAIAccountAllowlistEnforcement(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	require.Nil(t, sel)
 	require.True(t, released)
+}
+
+func TestApplyUpdateAccountInput_CarpoolUsersOnlyPreservesUnrelatedExtra(t *testing.T) {
+	defer domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
+
+	acc := &Account{
+		ID:       77,
+		Platform: PlatformAntigravity,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{
+			AntigravityAccountMarkerKey: true,
+			"access_token":              "tok",
+		},
+		Extra: map[string]any{
+			"google_id":       "gid-1",
+			"unrelated_field": "keep-me",
+		},
+	}
+
+	enable := true
+	err := applyUpdateAccountInput(acc, &UpdateAccountInput{
+		CarpoolUsersOnly: &enable,
+		CarpoolUserIDs:   &[]int64{7},
+		CarpoolAPIKeyIDs: &[]int64{30},
+	}, []CarpoolAPIKeyRef{{ID: 30, UserID: 8, Name: "team-a"}}, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, true, acc.Extra["claude_oauth_carpool_users_only"])
+	require.Equal(t, "gid-1", acc.Extra["google_id"])
+	require.Equal(t, "keep-me", acc.Extra["unrelated_field"])
+	require.Equal(t, []int64{7}, acc.CarpoolUserIDs)
+	require.Equal(t, []CarpoolAPIKeyRef{{ID: 30, UserID: 8, Name: "team-a"}}, acc.CarpoolAPIKeys)
+
+	disable := false
+	err = applyUpdateAccountInput(acc, &UpdateAccountInput{
+		CarpoolUsersOnly: &disable,
+	}, nil, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, false, acc.Extra["claude_oauth_carpool_users_only"])
+	require.Equal(t, "keep-me", acc.Extra["unrelated_field"])
 }

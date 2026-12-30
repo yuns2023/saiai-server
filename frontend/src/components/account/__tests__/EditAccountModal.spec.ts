@@ -822,7 +822,12 @@ describe('account-level specified users and API keys allowlist across platforms'
       const payload = updateAccountMock.mock.calls[0]?.[1]
       expect(payload.carpool_user_ids).toEqual([7])
       expect(payload.carpool_api_key_ids).toEqual([30])
-      expect(payload.extra).toMatchObject({ claude_oauth_carpool_users_only: true })
+      if (overrides.platform === 'antigravity') {
+        expect(payload).not.toHaveProperty('extra')
+        expect(payload.carpool_users_only).toBe(true)
+      } else {
+        expect(payload.extra).toMatchObject({ claude_oauth_carpool_users_only: true })
+      }
     } finally {
       wrapper.unmount()
       antigravityPlatformEnabled.value = prevAntigravityEnabled
