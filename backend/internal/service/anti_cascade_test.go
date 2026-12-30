@@ -217,12 +217,12 @@ func TestPersistUsageLogRecordsRefusalGuardOnlyWhenInserted(t *testing.T) {
 	gw := &GatewayService{usageLogRepo: repo, refusalGuard: guard}
 
 	// Duplicate insert (inserted=false) must not increment refusal counter.
-	gw.persistUsageLog(context.Background(), &UsageLog{APIKeyID: 12, UserID: 3, AccountID: 4, StopReason: &refusal}, nil)
+	gw.persistUsageLogWithMeta(context.Background(), &UsageLog{APIKeyID: 12, UserID: 3, AccountID: 4, StopReason: &refusal}, nil, refusalGuardPersistMeta{})
 	require.Equal(t, int64(0), cache.count)
 
 	// Newly inserted row increments counter even when refusalAudit is nil.
 	repo.inserted = true
-	gw.persistUsageLog(context.Background(), &UsageLog{APIKeyID: 12, UserID: 3, AccountID: 4, StopReason: &refusal}, nil)
+	gw.persistUsageLogWithMeta(context.Background(), &UsageLog{APIKeyID: 12, UserID: 3, AccountID: 4, StopReason: &refusal}, nil, refusalGuardPersistMeta{})
 	require.Equal(t, int64(1), cache.count)
 }
 

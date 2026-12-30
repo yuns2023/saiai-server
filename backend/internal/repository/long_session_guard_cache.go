@@ -13,17 +13,17 @@ import (
 )
 
 const (
-	longSessionGuardTaintPrefix       = "saiai:long_session_guard:taint:"
-	longSessionGuardTaintAlertPrefix  = "saiai:long_session_guard:taint_alerted:"
-	longSessionGuardOriginPrefix      = "saiai:long_session_guard:origin:"
-	longSessionGuardStatsHourPrefix   = "saiai:long_session_guard:stats:h:"
-	longSessionGuardStatsDayPrefix    = "saiai:long_session_guard:stats:d:"
-	longSessionGuardStatsHourTTL      = 48 * time.Hour
-	longSessionGuardStatsDayTTL       = 35 * 24 * time.Hour
-	longSessionGuardStatsHourBuckets  = 24
-	longSessionGuardStatsDayBuckets   = 7
-	longSessionGuardHourBucketLayout  = "2006010215"
-	longSessionGuardDayBucketLayout   = "20060102"
+	longSessionGuardTaintPrefix      = "saiai:long_session_guard:taint:"
+	longSessionGuardTaintAlertPrefix = "saiai:long_session_guard:taint_alerted:"
+	longSessionGuardOriginPrefix     = "saiai:long_session_guard:origin:"
+	longSessionGuardStatsHourPrefix  = "saiai:long_session_guard:stats:h:"
+	longSessionGuardStatsDayPrefix   = "saiai:long_session_guard:stats:d:"
+	longSessionGuardStatsHourTTL     = 48 * time.Hour
+	longSessionGuardStatsDayTTL      = 35 * 24 * time.Hour
+	longSessionGuardStatsHourBuckets = 24
+	longSessionGuardStatsDayBuckets  = 7
+	longSessionGuardHourBucketLayout = "2006010215"
+	longSessionGuardDayBucketLayout  = "20060102"
 )
 
 type longSessionGuardCache struct {

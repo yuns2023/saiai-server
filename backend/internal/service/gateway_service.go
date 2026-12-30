@@ -10147,10 +10147,6 @@ type refusalGuardPersistMeta struct {
 	RefusalCategory   string
 }
 
-func (s *GatewayService) persistUsageLog(ctx context.Context, usageLog *UsageLog, refusalAudit *RefusalAuditCapture) {
-	s.persistUsageLogWithMeta(ctx, usageLog, refusalAudit, refusalGuardPersistMeta{})
-}
-
 func (s *GatewayService) persistUsageLogWithMeta(ctx context.Context, usageLog *UsageLog, refusalAudit *RefusalAuditCapture, meta refusalGuardPersistMeta) {
 	saveAudit := refusalAudit != nil && s.refusalAudit != nil && s.refusalAudit.Enabled()
 	isRefusal := usageLog != nil && usageLog.StopReason != nil && *usageLog.StopReason == refusalStopReasonValue
