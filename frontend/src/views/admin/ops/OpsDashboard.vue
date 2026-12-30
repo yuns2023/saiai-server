@@ -127,6 +127,7 @@
         <OpsErrorDetailsModal
           :show="showErrorDetails"
           :time-range="timeRange"
+          :time-range-override="errorDetailsTimeRangeOverride"
           :custom-start-time="customStartTime"
           :custom-end-time="customEndTime"
           :platform="platform"
@@ -408,6 +409,7 @@ const showErrorDetails = ref(false)
 const errorDetailsType = ref<'request' | 'upstream'>('request')
 const errorDetailsInitialQuery = ref('')
 const errorDetailsInitialPhase = ref('')
+const errorDetailsTimeRangeOverride = ref('')
 
 const showRequestDetails = ref(false)
 const requestDetailsPreset = ref<OpsRequestDetailsPreset>({
@@ -504,18 +506,26 @@ function handleOpenRequestDetails(preset?: OpsRequestDetailsPreset) {
   showRequestDetails.value = true
 }
 
-function openErrorDetails(kind: 'request' | 'upstream', preset?: { query?: string; phase?: string }) {
+function openErrorDetails(
+  kind: 'request' | 'upstream',
+  preset?: { query?: string; phase?: string; timeRangeOverride?: string }
+) {
   errorDetailsType.value = kind
   errorDetailsInitialQuery.value = preset?.query ?? ''
   errorDetailsInitialPhase.value = preset?.phase ?? ''
+  errorDetailsTimeRangeOverride.value = preset?.timeRangeOverride ?? ''
   // Ensure only one modal visible at a time.
   showRequestDetails.value = false
   showErrorModal.value = false
   showErrorDetails.value = true
 }
 
-function openLongSessionGuardErrors(errorTypeQuery: string) {
-  openErrorDetails('request', { query: errorTypeQuery, phase: 'routing' })
+function openLongSessionGuardErrors(errorTypeQuery: string, windowRange: '24h' | '7d') {
+  openErrorDetails('request', {
+    query: errorTypeQuery,
+    phase: 'routing',
+    timeRangeOverride: windowRange
+  })
 }
 
 function onTimeRangeChange(v: string | number | boolean | null) {

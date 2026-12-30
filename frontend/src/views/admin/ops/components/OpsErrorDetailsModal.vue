@@ -9,6 +9,7 @@ import { opsAPI, type OpsErrorLog } from '@/api/admin/ops'
 interface Props {
   show: boolean
   timeRange: string
+  timeRangeOverride?: string
   customStartTime?: string | null
   customEndTime?: string | null
   platform?: string
@@ -99,7 +100,10 @@ async function fetchErrorLogs() {
       view: viewMode.value
     }
 
-    if (props.timeRange === 'custom' && props.customStartTime && props.customEndTime) {
+    const overrideRange = String(props.timeRangeOverride || '').trim()
+    if (overrideRange) {
+      params.time_range = overrideRange
+    } else if (props.timeRange === 'custom' && props.customStartTime && props.customEndTime) {
       const start = new Date(props.customStartTime).getTime()
       const end = new Date(props.customEndTime).getTime()
       if (Number.isFinite(start) && Number.isFinite(end) && end > start) {

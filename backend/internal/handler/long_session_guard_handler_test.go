@@ -181,3 +181,51 @@ func TestOpsErrorLoggerRecordsLongSessionRoutingBlockMeta(t *testing.T) {
 	}
 }
 
+func TestOpsErrorLoggerRecordsLongSessionRoutingBlockAfterSSECommitted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	queue := opsFailureTestQueue(t)
+	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	gid := int64(4)
+	group := &service.Group{ID: gid, Platform: service.PlatformAnthropic, DisableLongSessionFailover: true}
+	multiTurn := &service.ParsedRequest{
+		Messages: []any{
+			map[string]any{"role": "user", "content": "hi"},
+			map[string]any{"role": "assistant", "content": "hello"},
+		},
+	}
+	cache := &handlerLongSessionGuardCacheStub{origin: 88}
+	repo := &handlerLongSessionAccountRepoStub{
+		acc: &service.Account{ID: 88, Platform: service.PlatformAnthropic, Status: service.StatusError},
+	}
+	h := &GatewayHandler{}
+	h.SetLongSessionGuardService(service.NewLongSessionGuardService(cache, repo, nil))
+
+	r := gin.New()
+	r.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
+		// Simulate SSE keepalive ping already committed HTTP 200 before routing block.
+		c.Status(http.StatusOK)
+		c.Writer.WriteHeaderNow()
+		blocked, _ := h.evaluateLongSessionCrossDayGuard(c, group, &gid, multiTurn, "guardkey123456", 0, true, nil)
+		require.True(t, blocked)
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/messages", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	select {
+	case job := <-queue:
+		require.Equal(t, http.StatusServiceUnavailable, job.entry.StatusCode)
+		require.Equal(t, "routing", job.entry.ErrorPhase)
+		require.Equal(t, service.OpsErrorTypeLongSessionDeadOriginBlocked, job.entry.ErrorType)
+		require.Equal(t, "platform", job.entry.ErrorOwner)
+		require.Equal(t, "gateway", job.entry.ErrorSource)
+		require.False(t, job.entry.IsBusinessLimited)
+		require.False(t, job.entry.IsRetryable)
+		require.NotNil(t, job.entry.AccountID)
+		require.Equal(t, int64(88), *job.entry.AccountID)
+	default:
+		t.Fatal("expected OpsErrorLoggerMiddleware to enqueue post-SSE long-session block entry")
+	}
+}
+
+

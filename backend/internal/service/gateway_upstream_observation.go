@@ -88,11 +88,17 @@ func (o *anthropicUpstreamObservation) appendRefusalText(text string) {
 }
 
 func (o *anthropicUpstreamObservation) observeStopDetails(details gjson.Result) {
-	if o == nil || !details.Exists() || details.Type == gjson.Null || o.responseLimit() <= 0 {
+	if o == nil || !details.Exists() || details.Type == gjson.Null {
 		return
 	}
+	// Always capture the bounded refusal category (e.g. "cyber") independently
+	// of refusal_audit body retention so cyber-refusal taint protection remains
+	// active even when audit body storage is disabled.
 	if cat := strings.TrimSpace(details.Get("category").String()); cat != "" {
 		o.refusalCategory, _ = truncateRefusalUTF8(cat, refusalCategoryMaxLen)
+	}
+	if o.responseLimit() <= 0 {
+		return
 	}
 	raw := strings.TrimSpace(details.Raw)
 	if raw == "" {
@@ -187,10 +193,13 @@ func observeAnthropicNonStreamBodyWithLimit(body []byte, maxResponseBytes int) a
 }
 
 func (o *anthropicUpstreamObservation) captureNonStreamRefusal(parsed gjson.Result) {
-	if o == nil || o.stopReason == nil || *o.stopReason != refusalStopReasonValue || o.responseLimit() <= 0 {
+	if o == nil || o.stopReason == nil || *o.stopReason != refusalStopReasonValue {
 		return
 	}
 	o.observeStopDetails(parsed.Get("stop_details"))
+	if o.responseLimit() <= 0 {
+		return
+	}
 	content := parsed.Get("content")
 	if !content.IsArray() {
 		return
@@ -333,8 +342,10 @@ func (o *anthropicUpstreamObservation) applyTo(result *ForwardResult) {
 	result.StopReason = o.stopReason
 	result.UpstreamLastOutputTokens = o.lastOutputTokens
 	if o.stopReason != nil && *o.stopReason == refusalStopReasonValue {
+		result.RefusalCategory = o.refusalCategory
 		result.RefusalResponse = o.refusalResponseSnapshot()
 	} else {
+		result.RefusalCategory = ""
 		result.RefusalResponse = nil
 	}
 }

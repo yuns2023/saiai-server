@@ -160,6 +160,13 @@ func (h *GatewayHandler) writeLongSessionBlocked(
 		h.longSessionGuardService.RecordStat(c.Request.Context(), groupID, statMetric)
 	}
 	service.SetOpsRoutingBlockMeta(c, errorType, internalMsg, accountID)
+	if streamStarted {
+		setOpsLocalFailure(c, opsLocalFailure{
+			status:  http.StatusServiceUnavailable,
+			errType: "api_error",
+			message: longSessionBoundAccountUnavailableMessage,
+		})
+	}
 	setNoRetryHeaderIfUncommitted(c, streamStarted)
 	h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", longSessionBoundAccountUnavailableMessage, streamStarted)
 }
@@ -169,15 +176,15 @@ func (h *GatewayHandler) evaluateLongSessionCrossDayGuard(
 	effectiveGroup *service.Group,
 	effectiveGroupID *int64,
 	parsedReq *service.ParsedRequest,
-	sessionKey string,
+	guardSessionKey string,
 	sessionBoundAccountID int64,
 	streamStarted bool,
 	reqLog *zap.Logger,
 ) (blocked bool, softOriginAccountID int64) {
-	if h.longSessionGuardService == nil || !isLongSessionFailoverDisabled(effectiveGroup, parsedReq) || strings.TrimSpace(sessionKey) == "" {
+	if h.longSessionGuardService == nil || !isLongSessionFailoverDisabled(effectiveGroup, parsedReq) || strings.TrimSpace(guardSessionKey) == "" {
 		return false, 0
 	}
-	if taint := h.longSessionGuardService.CheckTaint(c.Request.Context(), effectiveGroupID, sessionKey); taint != nil {
+	if taint := h.longSessionGuardService.CheckTaint(c.Request.Context(), effectiveGroupID, guardSessionKey); taint != nil {
 		if reqLog != nil {
 			reqLog.Info("gateway.long_session_tainted_blocked",
 				zap.Int64("origin_account_id", taint.AccountID),
@@ -185,12 +192,12 @@ func (h *GatewayHandler) evaluateLongSessionCrossDayGuard(
 			)
 		}
 		internalMsg := fmt.Sprintf("Long session blocked by taint marker (reason=%s, account_id=%d, session=%s)",
-			taint.Reason, taint.AccountID, shortGuardSessionHash(sessionKey))
+			taint.Reason, taint.AccountID, shortGuardSessionHash(guardSessionKey))
 		h.writeLongSessionBlocked(c, service.OpsErrorTypeLongSessionTaintedBlocked, service.LongSessionStatTaintBlocked, effectiveGroupID, taint.AccountID, internalMsg, streamStarted)
 		return true, 0
 	}
 	if sessionBoundAccountID == 0 {
-		originAccountID, deadOrigin := h.longSessionGuardService.ResolveOrigin(c.Request.Context(), effectiveGroupID, sessionKey)
+		originAccountID, deadOrigin := h.longSessionGuardService.ResolveOrigin(c.Request.Context(), effectiveGroupID, guardSessionKey)
 		if deadOrigin {
 			if reqLog != nil {
 				reqLog.Info("gateway.long_session_dead_origin_blocked",
@@ -198,7 +205,7 @@ func (h *GatewayHandler) evaluateLongSessionCrossDayGuard(
 				)
 			}
 			internalMsg := fmt.Sprintf("Long session blocked because 7d origin account %d is in error status (session=%s)",
-				originAccountID, shortGuardSessionHash(sessionKey))
+				originAccountID, shortGuardSessionHash(guardSessionKey))
 			h.writeLongSessionBlocked(c, service.OpsErrorTypeLongSessionDeadOriginBlocked, service.LongSessionStatDeadOriginBlocked, effectiveGroupID, originAccountID, internalMsg, streamStarted)
 			return true, 0
 		}
@@ -995,8 +1002,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		if longSessionLocked && sessionKey != "" && sessionBoundAccountID > 0 {
 			lockedAccountID = sessionBoundAccountID
 		}
+		guardSessionKey := service.LongSessionGuardKey(currentAPIKey.UserID, parsedReq.MetadataUserID)
 		crossDayBlocked, softOriginAccountID := h.evaluateLongSessionCrossDayGuard(
-			c, effectiveGroup, effectiveGroupID, parsedReq, sessionKey, sessionBoundAccountID, streamStarted, reqLog,
+			c, effectiveGroup, effectiveGroupID, parsedReq, guardSessionKey, sessionBoundAccountID, streamStarted, reqLog,
 		)
 		if crossDayBlocked {
 			return
@@ -1060,8 +1068,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					if longSessionLocked && sessionKey != "" && sessionBoundAccountID > 0 {
 						lockedAccountID = sessionBoundAccountID
 					}
+					guardSessionKey = service.LongSessionGuardKey(currentAPIKey.UserID, parsedReq.MetadataUserID)
 					crossDayBlocked, softOriginAccountID = h.evaluateLongSessionCrossDayGuard(
-						c, effectiveGroup, effectiveGroupID, parsedReq, sessionKey, sessionBoundAccountID, streamStarted, reqLog,
+						c, effectiveGroup, effectiveGroupID, parsedReq, guardSessionKey, sessionBoundAccountID, streamStarted, reqLog,
 					)
 					if crossDayBlocked {
 						return
@@ -1444,9 +1453,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
-					if h.longSessionGuardService != nil && sessionKey != "" && account != nil && account.Platform == service.PlatformAnthropic {
+					if h.longSessionGuardService != nil && guardSessionKey != "" && account != nil && account.Platform == service.PlatformAnthropic {
 						if taintReason, tainted := h.longSessionGuardService.ClassifyAnthropicSessionTaint(c.Request.Context(), account, failoverErr.StatusCode, failoverErr.ResponseBody); tainted {
-							h.longSessionGuardService.MarkTainted(c.Request.Context(), effectiveGroupID, sessionKey, service.LongSessionTaintRecord{
+							h.longSessionGuardService.MarkTainted(c.Request.Context(), effectiveGroupID, guardSessionKey, service.LongSessionTaintRecord{
 								Reason:    taintReason,
 								AccountID: account.ID,
 								APIKeyID:  currentAPIKey.ID,
@@ -1491,8 +1500,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// A superseded owner must not point the conversation back at itself.
 			if h.bindSuccessOnlyStickyOnSuccess(c.Request.Context(), currentAPIKey.GroupID, sessionKey, account, isClaudeCodeClient, reqLog) {
 				h.gatewayService.RecordUserSessionPointer(c.Request.Context(), account)
-				if h.longSessionGuardService != nil && sessionKey != "" && account != nil && account.ID > 0 && account.Platform == service.PlatformAnthropic {
-					h.longSessionGuardService.RecordOrigin(c.Request.Context(), effectiveGroupID, sessionKey, account.ID)
+				if h.longSessionGuardService != nil && guardSessionKey != "" && account != nil && account.ID > 0 && account.Platform == service.PlatformAnthropic {
+					h.longSessionGuardService.RecordOrigin(c.Request.Context(), effectiveGroupID, guardSessionKey, account.ID)
 				}
 			}
 
@@ -1522,11 +1531,15 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			service.LogZeroOutputUsage(c.Request.Context(), account, result)
 			refusalAudit := service.BuildRefusalAuditCapture(h.cfg, body, result)
 			refusalCategory := ""
-			if result != nil && result.RefusalResponse != nil {
-				refusalCategory = result.RefusalResponse.Category
+			if result != nil {
+				if result.RefusalCategory != "" {
+					refusalCategory = result.RefusalCategory
+				} else if result.RefusalResponse != nil {
+					refusalCategory = result.RefusalResponse.Category
+				}
 			}
 			usageEffectiveGroupID := effectiveGroupID
-			usageStickySessionHash := sessionKey
+			usageStickySessionHash := guardSessionKey
 
 			clientAttestation := middleware2.GetClientAttestation(c)
 			clientEntrypoint := entrypointPolicy.clientEntrypointFlag()

@@ -404,3 +404,116 @@ func TestSelectAccountWithLoadAwareness_SoftOriginPrefersHealthyAndFallsBackWhen
 		res2.ReleaseFunc()
 	}
 }
+
+func TestLongSessionGuardKeyIsolatesUsersAndSkipsMissingSessionID(t *testing.T) {
+	meta := `{"device_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","account_uuid":"acc-1","session_id":"11111111-2222-3333-4444-555555555555"}`
+	kUser1 := LongSessionGuardKey(1, meta)
+	kUser2 := LongSessionGuardKey(2, meta)
+	require.NotEmpty(t, kUser1)
+	require.NotEmpty(t, kUser2)
+	require.NotEqual(t, kUser1, kUser2, "different authenticated users must never share persistent guard keys")
+
+	// Legacy underscore format with 64-hex device_id also works.
+	legacyMeta := `user_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_account_acc1_session_11111111-2222-3333-4444-555555555555`
+	require.NotEmpty(t, LongSessionGuardKey(1, legacyMeta))
+
+	// Missing metadata or missing session_id must return empty key (never fall back to shared prompt hash).
+	require.Empty(t, LongSessionGuardKey(1, ""))
+	require.Empty(t, LongSessionGuardKey(0, meta))
+	require.Empty(t, LongSessionGuardKey(1, `{"device_id":"only-device"}`))
+}
+
+func TestUpstreamObservationCapturesCyberRefusalCategoryWhenAuditDisabled(t *testing.T) {
+	// Non-streaming with refusal_audit disabled (maxResponseBytes = -1)
+	nonStreamBody := []byte(`{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber"},"content":[{"type":"text","text":"nope"}]}`)
+	obs := observeAnthropicNonStreamBodyWithLimit(nonStreamBody, -1)
+	res := &ForwardResult{}
+	obs.applyTo(res)
+	require.NotNil(t, res.StopReason)
+	require.Equal(t, "refusal", *res.StopReason)
+	require.Equal(t, "cyber", res.RefusalCategory)
+	require.Nil(t, res.RefusalResponse, "response body snapshot must stay nil when refusal_audit is disabled")
+
+	// Streaming with refusal_audit disabled (maxResponseBytes = -1)
+	streamObs := anthropicUpstreamObservation{maxResponseBytes: -1}
+	streamObs.observeStreamData(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"secret text"}}`)
+	streamObs.observeStreamData(`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber"}}}`)
+	streamRes := &ForwardResult{}
+	streamObs.applyTo(streamRes)
+	require.NotNil(t, streamRes.StopReason)
+	require.Equal(t, "refusal", *streamRes.StopReason)
+	require.Equal(t, "cyber", streamRes.RefusalCategory)
+	require.Nil(t, streamRes.RefusalResponse)
+}
+
+func TestSelectAccountWithLoadAwareness_SoftOriginLegacyPathWithoutLoadBatch(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(7)
+	group := &Group{ID: groupID, Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true, DisableLongSessionFailover: true}
+
+	accOrigin := Account{
+		ID:            601,
+		Name:          "origin",
+		Platform:      PlatformAnthropic,
+		Type:          AccountTypeOAuth,
+		Status:        StatusActive,
+		Schedulable:   true,
+		Concurrency:   5,
+		Priority:      50,
+		AccountGroups: []AccountGroup{{GroupID: groupID}},
+	}
+	accOther := Account{
+		ID:            602,
+		Name:          "other",
+		Platform:      PlatformAnthropic,
+		Type:          AccountTypeOAuth,
+		Status:        StatusActive,
+		Schedulable:   true,
+		Concurrency:   5,
+		Priority:      1,
+		AccountGroups: []AccountGroup{{GroupID: groupID}},
+	}
+
+	repo := &longSessionLegacyAccountRepoStub{
+		lockedSelectionAccountRepoStub: lockedSelectionAccountRepoStub{accounts: []Account{accOrigin, accOther}},
+		byID:                           map[int64]*Account{accOrigin.ID: &accOrigin, accOther.ID: &accOther},
+	}
+	svc := &GatewayService{
+		accountRepo: repo,
+		cfg:         &config.Config{}, // LoadBatchEnabled=false, concurrencyService=nil
+	}
+
+	selCtx := svc.withGroupContext(ctx, group)
+	selCtx = WithNoStickyRebindPolicy(selCtx, 0)
+	selCtx = WithSoftOriginAccount(selCtx, accOrigin.ID)
+
+	res, err := svc.selectAccountWithLoadAwareness(selCtx, &groupID, "legacy-next-day-sess", "claude-sonnet-4", nil, "")
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Equal(t, accOrigin.ID, res.Account.ID)
+
+	// When origin is rate-limited, legacy path falls back to accOther instead of failing closed.
+	future := time.Now().Add(2 * time.Hour)
+	accOriginRL := accOrigin
+	accOriginRL.RateLimitResetAt = &future
+	repo.accounts = []Account{accOriginRL, accOther}
+	repo.byID[accOrigin.ID] = &accOriginRL
+
+	res2, err := svc.selectAccountWithLoadAwareness(selCtx, &groupID, "legacy-next-day-sess", "claude-sonnet-4", nil, "")
+	require.NoError(t, err)
+	require.NotNil(t, res2)
+	require.Equal(t, accOther.ID, res2.Account.ID)
+}
+
+type longSessionLegacyAccountRepoStub struct {
+	lockedSelectionAccountRepoStub
+	byID map[int64]*Account
+}
+
+func (r *longSessionLegacyAccountRepoStub) GetByID(_ context.Context, id int64) (*Account, error) {
+	if acc, ok := r.byID[id]; ok {
+		return acc, nil
+	}
+	return nil, ErrAccountNotFound
+}
+

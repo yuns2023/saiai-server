@@ -66,6 +66,6 @@ describe('OpsLongSessionGuardCard', () => {
     const taintBtn = buttons.find((b) => b.text().includes('taintBlocked'))
     expect(taintBtn).toBeTruthy()
     await taintBtn!.trigger('click')
-    expect(wrapper.emitted('openErrors')).toEqual([['long_session_tainted_blocked']])
+    expect(wrapper.emitted('openErrors')).toEqual([['long_session_tainted_blocked', '7d']])
   })
 })

@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -83,6 +85,31 @@ type LongSessionGuardCache interface {
 }
 
 type softOriginAccountContextKey struct{}
+
+// LongSessionGuardKey derives an authenticated-user- and conversation-scoped
+// key for persistent Scheme A (14d taint) and Scheme B (7d origin) records.
+// It returns "" when metadata does not carry an explicit conversation
+// session_id so unrelated users sharing an ephemeral prompt hash can never
+// collide or taint each other.
+func LongSessionGuardKey(userID int64, metadataUserID string) string {
+	if userID <= 0 {
+		return ""
+	}
+	parsed := ParseMetadataUserID(strings.TrimSpace(metadataUserID))
+	if parsed == nil {
+		return ""
+	}
+	sessionID := strings.TrimSpace(parsed.SessionID)
+	if sessionID == "" || len(sessionID) > maxUserSessionPointerSessionIDLen {
+		return ""
+	}
+	deviceID := strings.TrimSpace(parsed.DeviceID)
+	if len(deviceID) > maxUserSessionPointerSessionIDLen {
+		deviceID = deviceID[:maxUserSessionPointerSessionIDLen]
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("u:%d|d:%d:%s|s:%d:%s", userID, len(deviceID), deviceID, len(sessionID), sessionID)))
+	return hex.EncodeToString(sum[:])
+}
 
 // WithSoftOriginAccount attaches a 7-day origin account hint to ctx. Unlike a
 // hot sticky binding, a soft origin never fails closed under no-rebind policy:

@@ -14,7 +14,7 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
-  (e: 'openErrors', errorTypeQuery: string): void
+  (e: 'openErrors', errorTypeQuery: string, windowRange: '24h' | '7d'): void
 }>()
 
 const { t } = useI18n()
@@ -120,7 +120,7 @@ function formatCount(v: number): string {
       <button
         type="button"
         class="group rounded-2xl border border-purple-200/70 bg-purple-50/50 p-3.5 text-left transition hover:border-purple-300 hover:bg-purple-50 dark:border-purple-900/40 dark:bg-purple-900/15 dark:hover:bg-purple-900/25"
-        @click="emit('openErrors', 'long_session_failover_blocked')"
+        @click="emit('openErrors', 'long_session_failover_blocked', activeWindow)"
       >
         <div class="flex items-center justify-between text-xs font-medium text-purple-700 dark:text-purple-300">
           <span>{{ t('admin.ops.longSessionGuard.hotBlocked') }}</span>
@@ -137,7 +137,7 @@ function formatCount(v: number): string {
       <button
         type="button"
         class="group rounded-2xl border border-rose-200/70 bg-rose-50/50 p-3.5 text-left transition hover:border-rose-300 hover:bg-rose-50 dark:border-rose-900/40 dark:bg-rose-900/15 dark:hover:bg-rose-900/25"
-        @click="emit('openErrors', 'long_session_tainted_blocked')"
+        @click="emit('openErrors', 'long_session_tainted_blocked', activeWindow)"
       >
         <div class="flex items-center justify-between text-xs font-medium text-rose-700 dark:text-rose-300">
           <span>{{ t('admin.ops.longSessionGuard.taintBlocked') }}</span>
@@ -154,7 +154,7 @@ function formatCount(v: number): string {
       <button
         type="button"
         class="group rounded-2xl border border-amber-200/70 bg-amber-50/50 p-3.5 text-left transition hover:border-amber-300 hover:bg-amber-50 dark:border-amber-900/40 dark:bg-amber-900/15 dark:hover:bg-amber-900/25"
-        @click="emit('openErrors', 'long_session_dead_origin_blocked')"
+        @click="emit('openErrors', 'long_session_dead_origin_blocked', activeWindow)"
       >
         <div class="flex items-center justify-between text-xs font-medium text-amber-700 dark:text-amber-300">
           <span>{{ t('admin.ops.longSessionGuard.deadOriginBlocked') }}</span>
