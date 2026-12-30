@@ -390,3 +390,149 @@ func TestHostedDisclosureCountsCarpoolKeyOwners(t *testing.T) {
 	a.CarpoolAPIKeys = append(a.CarpoolAPIKeys, CarpoolAPIKeyRef{ID: 31, UserID: 2})
 	require.False(t, hostedAccountUsedOnlyBy(a, 10, 1))
 }
+
+func TestAccountAllowlistAcrossAllPlatformsAndModes(t *testing.T) {
+	cases := []struct {
+		name     string
+		platform string
+		typ      string
+		mode     string
+	}{
+		{"anthropic/carpool", PlatformAnthropic, AccountTypeOAuth, ClaudeOAuthModeCarpool},
+		{"anthropic/single_device", PlatformAnthropic, AccountTypeOAuth, ClaudeOAuthModeSingleDevice},
+		{"anthropic/shared", PlatformAnthropic, AccountTypeOAuth, ClaudeOAuthModeShared},
+		{"anthropic/pinned", PlatformAnthropic, AccountTypeOAuth, ClaudeOAuthModePinned},
+		{"anthropic/setup_single_device", PlatformAnthropic, AccountTypeSetupToken, ClaudeOAuthModeSingleDevice},
+		{"anthropic/apikey", PlatformAnthropic, AccountTypeAPIKey, ""},
+		{"anthropic/bedrock", PlatformAnthropic, AccountTypeBedrock, ""},
+		{"openai/oauth", PlatformOpenAI, AccountTypeOAuth, ""},
+		{"openai/apikey", PlatformOpenAI, AccountTypeAPIKey, ""},
+		{"antigravity/oauth", PlatformAntigravity, AccountTypeOAuth, ""},
+		{"gemini/oauth", PlatformGemini, AccountTypeOAuth, ""},
+		{"gemini/apikey", PlatformGemini, AccountTypeAPIKey, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := map[string]any{"claude_oauth_carpool_users_only": true}
+			if tc.mode != "" {
+				extra["claude_oauth_mode"] = tc.mode
+			}
+			acc := &Account{
+				ID:             42,
+				Platform:       tc.platform,
+				Type:           tc.typ,
+				CarpoolUserIDs: []int64{7},
+				CarpoolAPIKeys: []CarpoolAPIKeyRef{{ID: 30, UserID: 8}},
+				Extra:          extra,
+			}
+
+			// Listed user's key is allowed; listed single key is allowed; same user's unlisted key is denied.
+			require.True(t, accountAllowsUser(WithAccountAPIKeyID(WithAccountUserID(context.Background(), 7), 99), acc))
+			require.True(t, accountAllowsUser(WithAccountAPIKeyID(WithAccountUserID(context.Background(), 8), 30), acc))
+			require.False(t, accountAllowsUser(WithAccountAPIKeyID(WithAccountUserID(context.Background(), 8), 31), acc))
+			require.False(t, accountAllowsUser(WithAccountAPIKeyID(WithAccountUserID(context.Background(), 9), 99), acc))
+			require.False(t, accountAllowsUser(context.Background(), acc))
+
+			// Admin deny list always overrides allowlist.
+			deniedCtx := WithAccountDenySets(
+				WithAccountAPIKeyID(WithAccountUserID(context.Background(), 8), 30),
+				nil,
+				[]int64{42},
+			)
+			require.False(t, accountAllowsUser(deniedCtx, acc))
+
+			// Empty allowlists deny everyone when switch is on.
+			emptyAcc := *acc
+			emptyAcc.CarpoolUserIDs = nil
+			emptyAcc.CarpoolAPIKeys = nil
+			require.False(t, accountAllowsUser(WithAccountAPIKeyID(WithAccountUserID(context.Background(), 8), 30), &emptyAcc))
+
+			// Switch off makes allowlist inert.
+			offAcc := *acc
+			offAcc.Extra = map[string]any{"claude_oauth_carpool_users_only": false}
+			if tc.mode != "" {
+				offAcc.Extra["claude_oauth_mode"] = tc.mode
+			}
+			require.True(t, accountAllowsUser(WithAccountAPIKeyID(WithAccountUserID(context.Background(), 9), 99), &offAcc))
+		})
+	}
+}
+
+func TestOpenAIAccountAllowlistEnforcement(t *testing.T) {
+	groupID := int64(11)
+	restricted := Account{
+		ID:             1,
+		Platform:       PlatformOpenAI,
+		Type:           AccountTypeOAuth,
+		Status:         StatusActive,
+		Schedulable:    true,
+		Concurrency:    5,
+		Priority:       1,
+		AccountGroups:  []AccountGroup{{GroupID: groupID}},
+		CarpoolAPIKeys: []CarpoolAPIKeyRef{{ID: 30, UserID: 8}},
+		Extra:          map[string]any{"claude_oauth_carpool_users_only": true},
+	}
+	shared := Account{
+		ID:            2,
+		Platform:      PlatformOpenAI,
+		Type:          AccountTypeOAuth,
+		Status:        StatusActive,
+		Schedulable:   true,
+		Concurrency:   5,
+		Priority:      2,
+		AccountGroups: []AccountGroup{{GroupID: groupID}},
+	}
+	repo := &mockAccountRepoForPlatform{
+		accounts:     []Account{restricted, shared},
+		accountsByID: map[int64]*Account{1: &restricted, 2: &shared},
+	}
+	svc := &OpenAIGatewayService{
+		accountRepo: repo,
+		cfg:         testConfig(),
+	}
+
+	allowedCtx := WithAuthenticatedAPIKey(context.Background(), &APIKey{ID: 30, UserID: 8})
+	otherKeySameUserCtx := WithAuthenticatedAPIKey(context.Background(), &APIKey{ID: 31, UserID: 8})
+
+	// listSchedulableAccounts includes restricted account only for allowed key.
+	allowedList, err := svc.listSchedulableAccounts(allowedCtx, &groupID)
+	require.NoError(t, err)
+	require.Len(t, allowedList, 2)
+
+	otherList, err := svc.listSchedulableAccounts(otherKeySameUserCtx, &groupID)
+	require.NoError(t, err)
+	require.Len(t, otherList, 1)
+	require.Equal(t, int64(2), otherList[0].ID)
+
+	// getSchedulableAccount rejects unlisted key with ErrAccountDeniedForRequest.
+	acc, err := svc.getSchedulableAccount(allowedCtx, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), acc.ID)
+
+	acc, err = svc.getSchedulableAccount(otherKeySameUserCtx, 1)
+	require.ErrorIs(t, err, ErrAccountDeniedForRequest)
+	require.Nil(t, acc)
+
+	// IsAccountAllowedForRequest reflects allowlist changes for WS later-turn rechecks.
+	require.True(t, svc.IsAccountAllowedForRequest(allowedCtx, 1))
+	require.False(t, svc.IsAccountAllowedForRequest(otherKeySameUserCtx, 1))
+
+	// GetChatGPTBoundAccount returns permanent denied error for unlisted key.
+	bound, err := svc.GetChatGPTBoundAccount(otherKeySameUserCtx, &groupID, 1)
+	require.Nil(t, bound)
+	var unavail *ChatGPTBoundAccountUnavailableError
+	require.ErrorAs(t, err, &unavail)
+	require.Equal(t, ChatGPTBoundAccountPermanent, unavail.Kind)
+	require.Equal(t, ChatGPTBoundReasonDenied, unavail.Reason)
+
+	// rejectOpenAISelectionDeniedForRequest catches allowlist violations as last defense.
+	released := false
+	sel, err := rejectOpenAISelectionDeniedForRequest(otherKeySameUserCtx, &AccountSelectionResult{
+		Account:     &restricted,
+		ReleaseFunc: func() { released = true },
+	}, nil)
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	require.Nil(t, sel)
+	require.True(t, released)
+}

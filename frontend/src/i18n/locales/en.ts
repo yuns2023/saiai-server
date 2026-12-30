@@ -2996,8 +2996,12 @@ export default {
         badge: 'Denied {users} users / {keys} keys',
         badgeTitle: 'This account denies {users} users and {keys} API keys'
       },
+      allowLists: {
+        badge: 'Only {users} users / {keys} keys',
+        badgeTitle: 'This account is restricted to {users} users and {keys} API keys'
+      },
       carpoolUsersOnly: 'Specified users or keys only',
-      carpoolUsersOnlyHint: 'Only listed users or API keys may use this account; matching either list is enough, and two empty lists deny everyone. A listed user may use all of their keys; to allow a single key, list only that key, not its user. When trusted-only is also enabled, both conditions must hold.',
+      carpoolUsersOnlyHint: 'Applies to this account across all platforms: only listed users or API keys may use it; matching either list is enough, and two empty lists deny everyone. A listed user may use all of their keys; to allow a single key, list only that key, not its user. Deny lists take precedence over allowlists, and when trusted-only is also enabled both conditions must hold.',
       carpoolSelectedUserPrefix: 'User',
       carpoolUserSearchFailed: 'User search failed. Please retry.',
       carpoolSelectedAPIKey: '{name} (key #{id}) · user',

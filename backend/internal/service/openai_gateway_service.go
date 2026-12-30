@@ -2060,13 +2060,13 @@ func (s *OpenAIGatewayService) SelectAccountWithLoadAwareness(ctx context.Contex
 }
 
 // listSchedulableAccounts lists the group's schedulable OpenAI accounts that
-// this request may use (admin account deny lists applied).
+// this request may use (admin account deny lists and account allowlists applied).
 func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64) ([]Account, error) {
 	accounts, err := s.listGroupSchedulableAccounts(ctx, groupID)
 	if err != nil {
 		return nil, err
 	}
-	return filterAccountsDeniedForRequest(ctx, accounts), nil
+	return filterAccountsAllowedForRequest(ctx, accounts), nil
 }
 
 // listGroupSchedulableAccounts lists the whole group regardless of the
@@ -2113,10 +2113,25 @@ func (s *OpenAIGatewayService) resolveFreshSchedulableOpenAIAccount(ctx context.
 		fresh = current
 	}
 
-	if !fresh.IsSchedulable() || !fresh.IsOpenAI() || !fresh.AllowsClientOS(GetClientOSFamily(ctx)) {
+	if !fresh.IsSchedulable() || !fresh.IsOpenAI() || !accountAllowsUser(ctx, fresh) || !fresh.AllowsClientOS(GetClientOSFamily(ctx)) {
 		return nil
 	}
 	return fresh
+}
+
+// IsAccountAllowedForRequest re-checks admin deny lists and account-level
+// user/API key allowlists against ctx's authenticated key identity (used by
+// long-lived WebSocket later-turn admission). Transient lookup errors fail
+// open so an already-admitted session is not dropped by cache/DB glitches.
+func (s *OpenAIGatewayService) IsAccountAllowedForRequest(ctx context.Context, accountID int64) bool {
+	if s == nil || accountID <= 0 {
+		return true
+	}
+	_, err := s.getSchedulableAccount(ctx, accountID)
+	if errors.Is(err, ErrAccountDeniedForRequest) {
+		return false
+	}
+	return true
 }
 
 // IsAccountAllowedForClientOS re-checks the current account's strict client OS
@@ -2149,6 +2164,9 @@ func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accoun
 	}
 	if err != nil || account == nil {
 		return account, err
+	}
+	if !accountAllowsUser(ctx, account) {
+		return nil, ErrAccountDeniedForRequest
 	}
 	syncOpenAICodexRateLimitFromExtra(s.rateLimitService, s.accountRepo, account, time.Now())
 	return account, nil

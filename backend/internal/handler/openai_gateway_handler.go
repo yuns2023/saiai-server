@@ -2808,6 +2808,11 @@ func (h *OpenAIGatewayHandler) admitOpenAIWSLaterTurn(
 			Info("openai.websocket_account_denied_for_key", zap.Int64("account_id", accountID))
 		return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, openAIWSAccountDeniedReason, nil)
 	}
+	if accountID > 0 && h.gatewayService != nil && !h.gatewayService.IsAccountAllowedForRequest(openAIWSFailoverSelectionContext(c.Request.Context(), fresh), accountID) {
+		requestLogger(c, "handler.openai_gateway.responses_ws", zap.Int("turn", turn)).
+			Info("openai.websocket_account_allowlist_denied_for_key", zap.Int64("account_id", accountID))
+		return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, openAIWSAccountDeniedReason, nil)
+	}
 	if accountID > 0 && h.gatewayService != nil && !h.gatewayService.IsAccountAllowedForClientOS(c.Request.Context(), accountID) {
 		requestLogger(c, "handler.openai_gateway.responses_ws", zap.Int("turn", turn)).
 			Info("openai.websocket_account_client_os_changed", zap.Int64("account_id", accountID), zap.String("client_os", service.GetClientOSFamily(c.Request.Context())))

@@ -1237,17 +1237,6 @@
               </button>
             </div>
             <div v-if="claudeOAuthMode === 'shared' || claudeOAuthMode === 'carpool'" class="space-y-3">
-              <div v-if="claudeOAuthMode === 'carpool'" class="rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600">
-                <label class="flex items-start gap-3">
-                  <input v-model="carpoolUsersOnly" data-testid="carpool-users-only" type="checkbox" class="mt-0.5 h-4 w-4 rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500" />
-                  <span>
-                    <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.carpoolUsersOnly') }}</span>
-                    <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.carpoolUsersOnlyHint') }}</span>
-                  </span>
-                </label>
-                <CarpoolUserSelector v-if="carpoolUsersOnly" v-model="carpoolUserIDs" class="mt-3 pl-7" />
-                <CarpoolAPIKeySelector v-if="carpoolUsersOnly" v-model="carpoolAPIKeys" class="mt-3 pl-7" />
-              </div>
               <label v-if="claudeOAuthMode === 'carpool'" class="flex items-start gap-3 rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600">
                 <input v-model="claudeOAuthCarpoolTrustedOnly" data-testid="carpool-trusted-only" type="checkbox" class="mt-0.5 h-4 w-4 rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500" />
                 <span>
@@ -2125,6 +2114,14 @@
         <p class="input-hint">{{ t('admin.accounts.accountBlockedModelsHint') }}</p>
       </div>
 
+      <!-- Account-level allowlists (specified users or API keys) -->
+      <AccountAllowListSection
+        v-if="!isAntigravity"
+        v-model:enabled="carpoolUsersOnly"
+        v-model:user-ids="carpoolUserIDs"
+        v-model:api-keys="carpoolAPIKeys"
+      />
+
       <div v-if="!isAntigravity">
         <div class="flex items-center justify-between">
           <div>
@@ -2331,8 +2328,7 @@ import type {
   AccountType,
   CreateAccountRequest
 } from '@/types'
-import CarpoolUserSelector from './CarpoolUserSelector.vue'
-import CarpoolAPIKeySelector from './CarpoolAPIKeySelector.vue'
+import AccountAllowListSection from './AccountAllowListSection.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -2531,7 +2527,15 @@ const confirmCreateBinding = async (): Promise<StandardCreateBinding | null> => 
 }
 
 const createAccountRecorded = async (payload: CreateAccountRequest, owner: HostedOwnerSession | null) => {
-  const created = await adminAPI.accounts.create(payload)
+  const extra: Record<string, unknown> = { ...((payload.extra as Record<string, unknown>) || {}) }
+  if (carpoolUsersOnly.value) {
+    extra.claude_oauth_carpool_users_only = true
+  }
+  const enrichedPayload: CreateAccountRequest = {
+    ...payload,
+    extra: Object.keys(extra).length > 0 ? extra : payload.extra
+  }
+  const created = await adminAPI.accounts.create(enrichedPayload)
   // A successful create has bound its groups (the server fails the request otherwise).
   const bound = payload.group_ids && payload.group_ids.length > 0
     ? payload.group_ids
@@ -3985,7 +3989,7 @@ const buildAnthropicOAuthExtra = (baseExtra: Record<string, unknown>) => {
     delete extra.client_os_routing_mode
     delete extra.client_os_routing_targets
   }
-  extra.claude_oauth_carpool_users_only = claudeOAuthMode.value === 'carpool' && carpoolUsersOnly.value
+  extra.claude_oauth_carpool_users_only = Boolean(carpoolUsersOnly.value)
   delete extra.claude_oauth_carpool_trusted_only
   if (claudeOAuthMode.value === 'carpool' && claudeOAuthCarpoolTrustedOnly.value) {
     extra.claude_oauth_carpool_trusted_only = true

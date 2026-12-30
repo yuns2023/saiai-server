@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { antigravityPlatformEnabled } from '@/utils/platforms'
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 
@@ -734,5 +735,97 @@ describe('carpool upstream device grouping', () => {
     expect(derived[0]).toContain('admin.accounts.carpoolDeviceDerivedGrouped')
     expect(derived[1]).toContain('admin.accounts.carpoolDeviceDerivedPerDevice')
     wrapper.unmount()
+  })
+})
+
+describe('account-level specified users and API keys allowlist across platforms', () => {
+  it.each([
+    {
+      label: 'claude single_device',
+      overrides: {
+        platform: 'anthropic',
+        type: 'oauth',
+        claude_oauth_mode: 'single_device',
+        credentials: { access_token: 'test-token' },
+        extra: {
+          account_uuid: '11111111-1111-4111-8111-111111111111',
+          claude_oauth_mode: 'single_device',
+          claude_oauth_carpool_users_only: true,
+          claude_oauth_fixed_device_id: 'fixed-dev-1'
+        }
+      }
+    },
+    {
+      label: 'openai oauth (codex)',
+      overrides: {
+        platform: 'openai',
+        type: 'oauth',
+        credentials: { access_token: 'test-token' },
+        extra: {
+          claude_oauth_carpool_users_only: true,
+          openai_oauth_responses_websockets_v2_mode: 'ctx_pool'
+        }
+      }
+    },
+    {
+      label: 'antigravity oauth (agy)',
+      overrides: {
+        platform: 'antigravity',
+        type: 'oauth',
+        credentials: { agy_v2: true, access_token: 'test-token' },
+        extra: {
+          claude_oauth_carpool_users_only: true,
+          google_id: 'gid-1'
+        }
+      }
+    }
+  ])('loads and persists allowlist for $label', async ({ overrides }) => {
+    const prevAntigravityEnabled = antigravityPlatformEnabled.value
+    if (overrides.platform === 'antigravity') {
+      antigravityPlatformEnabled.value = true
+    }
+    const account = {
+      ...buildAccount(),
+      ...overrides,
+      carpool_user_ids: [7],
+      carpool_api_keys: [
+        { id: 30, user_id: 8, name: 'team-a' },
+        { id: 31, user_id: 8, name: 'team-b' }
+      ]
+    } as any
+
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    listClaudeCarpoolDevicesMock.mockReset().mockResolvedValue({
+      unlimited_devices: false,
+      recorded_limit: 5,
+      recorded_count: 0,
+      overflow_count: 0,
+      recorded_items: [],
+      overflow_items: []
+    })
+
+    const wrapper = mountModal(account)
+    try {
+      await flushPromises()
+
+      const checkbox = wrapper.get('[data-testid="carpool-users-only"]')
+      expect((checkbox.element as HTMLInputElement).checked).toBe(true)
+
+      const chips = wrapper.findAll('[data-testid="carpool-key-chip"]')
+      expect(chips).toHaveLength(2)
+      await chips[1].get('button').trigger('click')
+
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(updateAccountMock).toHaveBeenCalledTimes(1)
+      const payload = updateAccountMock.mock.calls[0]?.[1]
+      expect(payload.carpool_user_ids).toEqual([7])
+      expect(payload.carpool_api_key_ids).toEqual([30])
+      expect(payload.extra).toMatchObject({ claude_oauth_carpool_users_only: true })
+    } finally {
+      wrapper.unmount()
+      antigravityPlatformEnabled.value = prevAntigravityEnabled
+    }
   })
 })
