@@ -1051,3 +1051,73 @@ func TestGrokGateway_WireAndDecodedBodyBytesRecordedSeparately(t *testing.T) {
 	require.Equal(t, int64(len(decoded)), *ul.RequestDecodedBodyBytes)
 	require.NotEqual(t, *ul.RequestBodyBytes, *ul.RequestDecodedBodyBytes)
 }
+
+func TestGrokGateway_StreamDisarmsWriteDeadlineBetweenChunks(t *testing.T) {
+	chunk2Release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\"}\n\n")
+		if fl != nil {
+			fl.Flush()
+		}
+		<-chunk2Release
+		_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"grok-4.7-build\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n")
+		if fl != nil {
+			fl.Flush()
+		}
+	}))
+	defer upstream.Close()
+
+	acc := makeMarkedGrokAccount(851, []int64{10}, 1, "tok-deadline")
+	svc, _, _, _, _, _ := newTestGrokGatewayEnv(t, upstream.URL, acc)
+
+	var mu sync.Mutex
+	var deadlines []time.Time
+	firstChunkDisarmed := make(chan struct{}, 1)
+
+	rec := httptest.NewRecorder()
+	go func() {
+		<-firstChunkDisarmed
+		close(chunk2Release)
+	}()
+
+	err := svc.HandleInference(context.Background(), &GrokInferenceRequest{
+		EndpointKind:    grok.EndpointResponses,
+		InboundEndpoint: grok.EndpointPathResponses,
+		UpstreamPath:    grok.PathResponses,
+		APIKey:          &APIKey{ID: 1, UserID: 7, GroupID: ptrInt64(10), Group: &Group{ID: 10, Platform: PlatformGrok, Status: StatusActive, RateMultiplier: 1}},
+		User:            &User{ID: 7},
+		GroupID:         10,
+		RawBody:         []byte(`{"model":"grok-4.7","stream":true}`),
+		RequestedModel:  "grok-4.7",
+		RequestID:       "req-disarm-dl",
+		Writer:          rec,
+		SetWriteDeadline: func(dl time.Time) {
+			mu.Lock()
+			deadlines = append(deadlines, dl)
+			// Expect: [0]=header armed, [1]=header disarmed, [2]=chunk1 armed, [3]=chunk1 disarmed
+			if len(deadlines) == 4 && dl.IsZero() {
+				select {
+				case firstChunkDisarmed <- struct{}{}:
+				default:
+				}
+			}
+			mu.Unlock()
+		},
+		Flush: func() {},
+	})
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	// Header arm/disarm + at least 2 chunk arm/disarm cycles; every armed deadline
+	// is paired with an immediate zero-time disarm before waiting for the next read.
+	require.GreaterOrEqual(t, len(deadlines), 6)
+	require.False(t, deadlines[0].IsZero(), "header write should arm deadline")
+	require.True(t, deadlines[1].IsZero(), "header flush must immediately disarm deadline")
+	require.False(t, deadlines[2].IsZero(), "chunk 1 write should arm deadline")
+	require.True(t, deadlines[3].IsZero(), "chunk 1 flush must immediately disarm deadline before waiting on upstream")
+	require.True(t, deadlines[len(deadlines)-1].IsZero(), "final deadline must be cleared")
+}

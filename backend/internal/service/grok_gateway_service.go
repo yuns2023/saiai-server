@@ -1082,6 +1082,11 @@ func (s *GrokGatewayService) streamOKResponse(
 		if req.Flush != nil {
 			req.Flush()
 		}
+		// Disarm write deadline while waiting for upstream SSE chunks so
+		// permitted upstream pauses (>30s, <=180s) never reset HTTP/2 streams.
+		if req.SetWriteDeadline != nil {
+			req.SetWriteDeadline(time.Time{})
+		}
 	}
 	if onCommit != nil {
 		onCommit(account.ID)
@@ -1151,8 +1156,13 @@ func (s *GrokGatewayService) streamOKResponse(
 					if _, wErr := req.Writer.Write(chunk); wErr != nil {
 						enterDrain(s.now())
 						drainingNow = true
-					} else if req.Flush != nil {
-						req.Flush()
+					} else {
+						if req.Flush != nil {
+							req.Flush()
+						}
+						if req.SetWriteDeadline != nil {
+							req.SetWriteDeadline(time.Time{})
+						}
 					}
 				}
 			}
