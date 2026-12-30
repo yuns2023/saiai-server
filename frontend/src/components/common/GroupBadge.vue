@@ -29,7 +29,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SubscriptionType, PlatformValue } from '@/types'
-import { isAntigravityDisplayVisible, isSupportedPlatform, type PlatformDisplayScope } from '@/utils/platforms'
+import { isAntigravityDisplayVisible, isGrokDisplayVisible, isSupportedPlatform, type PlatformDisplayScope } from '@/utils/platforms'
 import PlatformIcon from './PlatformIcon.vue'
 
 interface Props {
@@ -60,9 +60,11 @@ const isSubscription = computed(() => props.subscriptionType === 'subscription')
 const isKnownPlatform = computed(() =>
   !props.platform ||
   isSupportedPlatform(props.platform) ||
-  (props.platform === 'antigravity' && isAntigravityDisplayVisible(props.scope))
+  (props.platform === 'antigravity' && isAntigravityDisplayVisible(props.scope)) ||
+  (props.platform === 'grok' && isGrokDisplayVisible(props.scope))
 )
 const isAntigravity = computed(() => props.platform === 'antigravity' && isKnownPlatform.value)
+const isGrok = computed(() => props.platform === 'grok' && isKnownPlatform.value)
 
 // 是否有专属倍率（且与默认倍率不同）
 const hasCustomRate = computed(() => {
@@ -130,6 +132,9 @@ const labelClass = computed(() => {
   if (isAntigravity.value) {
     return `${base} bg-sky-200/60 text-sky-800 dark:bg-sky-800/40 dark:text-sky-300`
   }
+  if (isGrok.value) {
+    return `${base} bg-violet-200/60 text-violet-800 dark:bg-violet-800/40 dark:text-violet-300`
+  }
   if (!isKnownPlatform.value) {
     return `${base} bg-gray-200/60 text-gray-800 dark:bg-dark-600 dark:text-gray-300`
   }
@@ -153,6 +158,11 @@ const badgeClass = computed(() => {
     return isSubscription.value
       ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'
       : 'bg-sky-50 text-sky-700 dark:bg-sky-900/20 dark:text-sky-400'
+  }
+  if (isGrok.value) {
+    return isSubscription.value
+      ? 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400'
+      : 'bg-violet-50 text-violet-700 dark:bg-violet-900/20 dark:text-violet-400'
   }
   if (!isKnownPlatform.value) {
     // A retired / unknown platform from historic data: neutral colors.

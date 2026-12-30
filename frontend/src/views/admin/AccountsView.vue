@@ -396,7 +396,13 @@ import {
   loadAntigravityPlatformSwitch,
   refreshAntigravityPlatformSwitch
 } from '@/composables/useAntigravitySwitch'
+import {
+  forceGrokPlatformDisabled,
+  loadGrokPlatformSwitch,
+  refreshGrokPlatformSwitch
+} from '@/composables/useGrokSwitch'
 import { extractErrorReason, localizeAntigravityError } from '@/api/admin/antigravity'
+import { extractGrokErrorReason, localizeGrokError } from '@/api/admin/grok'
 import { isDefiniteRejection } from '@/utils/writeOutcome'
 
 const { t } = useI18n()
@@ -1205,6 +1211,7 @@ const refreshAccountsIncrementally = async () => {
 const handleManualRefresh = async () => {
   await Promise.all([
     refreshAntigravityPlatformSwitch(switchAbortController.signal),
+    refreshGrokPlatformSwitch(switchAbortController.signal),
     load()
   ])
   // Force usage cells to refetch /usage on explicit user refresh.
@@ -1967,6 +1974,41 @@ const handleRefresh = async (a: Account) => {
     }
     return
   }
+  if (a.platform === 'grok') {
+    const accountId = a.id
+    try {
+      const res = await adminAPI.grok.refreshAccount(accountId)
+      invalidateAutoRefreshPoll()
+      const patchGen = bumpAccountPatchGen(accountId)
+      const listGen = listGeneration
+      appStore.showSuccess(
+        res?.outcome === 'already_refreshed'
+          ? t('admin.accounts.grok.alreadyRefreshed')
+          : t('admin.accounts.grok.refreshed')
+      )
+      try {
+        const full = await adminAPI.accounts.getById(accountId)
+        if (listGen !== listGeneration || patchGen !== currentAccountPatchGen(accountId)) return
+        patchAccountInList(full)
+      } catch {
+        if (listGen === listGeneration && patchGen === currentAccountPatchGen(accountId)) {
+          void reload()
+        }
+      }
+      enterAutoRefreshSilentWindow()
+    } catch (error) {
+      if (extractGrokErrorReason(error) === 'PLATFORM_UNSUPPORTED') {
+        forceGrokPlatformDisabled()
+        resetAutoRefreshCache()
+        void reload()
+      } else if (!isDefiniteRejection(error)) {
+        resetAutoRefreshCache()
+        void reload()
+      }
+      appStore.showError(localizeGrokError(error, 'admin.accounts.grok.failedToRefresh'))
+    }
+    return
+  }
   try {
     const updated = await adminAPI.accounts.refreshCredentials(a.id)
     bumpAccountPatchGen(updated.id)
@@ -2012,7 +2054,7 @@ const confirmClearQuotaSnapshot = async () => {
   }
 }
 const handleSetOwner = (account: Account) => {
-  if (isAccountReadOnly(account) || account.platform === 'antigravity') return
+  if (isAccountReadOnly(account) || account.platform === 'antigravity' || account.platform === 'grok') return
   ownerAcc.value = account
   showOwner.value = true
 }
@@ -2177,6 +2219,7 @@ const handleClickOutside = (event: MouseEvent) => {
 
 onMounted(async () => {
   void loadAntigravityPlatformSwitch(switchAbortController.signal)
+  void loadGrokPlatformSwitch(switchAbortController.signal)
   // DataTable (mounted first) has resolved and persisted its initial sort;
   // send the same one on the first request.
   await nextTick()

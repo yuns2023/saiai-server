@@ -633,7 +633,7 @@
       </div>
 
       <!-- Temp Unschedulable Rules -->
-      <div v-if="!isAntigravity" class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
+      <div v-if="!isAntigravity && !isGrok" class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
         <div class="mb-3 flex items-center justify-between">
           <div>
             <label class="input-label mb-0">{{ t('admin.accounts.tempUnschedulable.title') }}</label>
@@ -2111,7 +2111,7 @@
       </div>
 
       <div
-        v-if="account.platform !== 'openai' && !isAntigravity"
+        v-if="account.platform !== 'openai' && !isAntigravity && !isGrok"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
         <label class="input-label" for="edit-account-blocked-model-patterns">
@@ -2153,18 +2153,18 @@
       <!-- Group Selection - 仅标准模式显示 -->
       <div v-if="!authStore.isSimpleMode" class="space-y-2">
         <p
-          v-if="isAntigravity && groupsLoadState !== 'loaded'"
+          v-if="(isAntigravity || isGrok) && groupsLoadState !== 'loaded'"
           data-testid="edit-antigravity-groups-unavailable"
           class="text-xs text-amber-700 dark:text-amber-400"
         >
-          {{ t('admin.accounts.antigravity.groupsLoadRequired') }}
+          {{ isGrok ? t('admin.accounts.grok.groupsLoadRequired') : t('admin.accounts.antigravity.groupsLoadRequired') }}
         </p>
         <div
-          v-if="isAntigravity && groupsLoadState === 'loaded' && unavailableBoundGroupIds.length > 0"
+          v-if="(isAntigravity || isGrok) && groupsLoadState === 'loaded' && unavailableBoundGroupIds.length > 0"
           data-testid="edit-antigravity-unavailable-groups"
           class="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-700/50 dark:bg-amber-900/20 dark:text-amber-200"
         >
-          <p class="mb-1.5">{{ t('admin.accounts.antigravity.unavailableGroupsHint') }}</p>
+          <p class="mb-1.5">{{ isGrok ? t('admin.accounts.grok.unavailableGroupsHint') : t('admin.accounts.antigravity.unavailableGroupsHint') }}</p>
           <div class="flex flex-wrap gap-1.5">
             <span
               v-for="gid in unavailableBoundGroupIds"
@@ -2185,7 +2185,7 @@
             </span>
           </div>
         </div>
-        <div :class="isAntigravity && groupsLoadState !== 'loaded' && 'pointer-events-none opacity-50'">
+        <div :class="(isAntigravity || isGrok) && groupsLoadState !== 'loaded' && 'pointer-events-none opacity-50'">
           <GroupSelector
             v-model="form.group_ids"
             :groups="editGroupOptions"
@@ -2274,9 +2274,12 @@ import {
 } from '@/utils/accountBlockedModels'
 import {
   isAntigravityAccountManageable,
-  isAntigravitySelfUseGroup
+  isAntigravitySelfUseGroup,
+  isGrokAccountManageable,
+  isGrokSelfUseGroup
 } from '@/utils/platforms'
 import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
+import { forceGrokPlatformDisabled } from '@/composables/useGrokSwitch'
 import { extractErrorReason } from '@/api/admin/antigravity'
 import {
   // OPENAI_WS_MODE_CTX_POOL,
@@ -2309,12 +2312,15 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), { groupsLoadState: 'loaded' })
 const isAntigravity = computed(() => props.account?.platform === 'antigravity')
-const editGroupOptions = computed(() =>
-  isAntigravity.value ? props.groups.filter(isAntigravitySelfUseGroup) : props.groups
-)
+const isGrok = computed(() => props.account?.platform === 'grok')
+const editGroupOptions = computed(() => {
+  if (isAntigravity.value) return props.groups.filter(isAntigravitySelfUseGroup)
+  if (isGrok.value) return props.groups.filter(isGrokSelfUseGroup)
+  return props.groups
+})
 const originalGroupIds = ref<number[]>([])
 const unavailableBoundGroupIds = computed(() => {
-  if (!isAntigravity.value || props.groupsLoadState !== 'loaded') return []
+  if ((!isAntigravity.value && !isGrok.value) || props.groupsLoadState !== 'loaded') return []
   const available = new Set(editGroupOptions.value.map(g => g.id))
   return form.group_ids.filter(id => !available.has(id))
 })
@@ -3525,10 +3531,12 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
   } catch (error: any) {
     if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
       forceAntigravityPlatformDisabled()
+    } else if (isGrok.value && extractErrorReason(error) === 'PLATFORM_UNSUPPORTED') {
+      forceGrokPlatformDisabled()
     }
     appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
     emit('save-failed', accountID)
-    if (extractErrorReason(error) === 'PLATFORM_RETIRED') {
+    if (extractErrorReason(error) === 'PLATFORM_RETIRED' || (isGrok.value && extractErrorReason(error) === 'PLATFORM_UNSUPPORTED')) {
       handleClose()
     }
   } finally {
@@ -3545,17 +3553,22 @@ const handleSubmit = async () => {
     return
   }
 
-  // Antigravity accounts: never send credentials, type, or extra; omit unchanged group_ids;
+  // Antigravity & Grok accounts: never send credentials, type, or extra; omit unchanged group_ids;
   // skip hosted-owner prompt and guard manageability.
-  if (isAntigravity.value) {
-    if (!isAntigravityAccountManageable(props.account)) return
+  if (isAntigravity.value || isGrok.value) {
+    if (isAntigravity.value && !isAntigravityAccountManageable(props.account)) return
+    if (isGrok.value && !isGrokAccountManageable(props.account)) return
     const groupIdsChanged = !sameGroupIdSet(form.group_ids, originalGroupIds.value)
     if (groupIdsChanged && props.groupsLoadState !== 'loaded') {
-      appStore.showError(t('admin.accounts.antigravity.groupsLoadRequired'))
+      appStore.showError(
+        isGrok.value
+          ? t('admin.accounts.grok.groupsLoadRequired')
+          : t('admin.accounts.antigravity.groupsLoadRequired')
+      )
       return
     }
     const lf = form.load_factor
-    const agPayload: Record<string, unknown> = {
+    const managedPayload: Record<string, unknown> = {
       name: form.name,
       notes: form.notes,
       proxy_id: form.proxy_id === null ? 0 : form.proxy_id,
@@ -3568,23 +3581,23 @@ const handleSubmit = async () => {
       auto_pause_on_expired: autoPauseOnExpired.value
     }
     if (groupIdsChanged) {
-      agPayload.group_ids = [...form.group_ids]
+      managedPayload.group_ids = [...form.group_ids]
     }
-    const agHadAllowlist = ((props.account.extra as Record<string, unknown>) || {}).claude_oauth_carpool_users_only === true
-    const agAllowlistChanged =
-      Boolean(carpoolUsersOnly.value) !== agHadAllowlist ||
+    const hadAllowlist = ((props.account.extra as Record<string, unknown>) || {}).claude_oauth_carpool_users_only === true
+    const allowlistChanged =
+      Boolean(carpoolUsersOnly.value) !== hadAllowlist ||
       carpoolUsersOnly.value ||
       (props.account.carpool_user_ids?.length ?? 0) > 0 ||
       (props.account.carpool_api_keys?.length ?? 0) > 0 ||
       carpoolUserIDs.value.length > 0 ||
       carpoolAPIKeys.value.length > 0
-    if (agAllowlistChanged) {
-      agPayload.carpool_users_only = Boolean(carpoolUsersOnly.value)
-      agPayload.carpool_user_ids = carpoolUserIDs.value
-      agPayload.carpool_api_key_ids = carpoolAPIKeys.value.map(k => k.id)
+    if (allowlistChanged) {
+      managedPayload.carpool_users_only = Boolean(carpoolUsersOnly.value)
+      managedPayload.carpool_user_ids = carpoolUserIDs.value
+      managedPayload.carpool_api_key_ids = carpoolAPIKeys.value.map(k => k.id)
     }
-    Object.assign(agPayload, denyLists.payload())
-    await submitUpdateAccount(accountID, agPayload, null)
+    Object.assign(managedPayload, denyLists.payload())
+    await submitUpdateAccount(accountID, managedPayload, null)
     return
   }
 

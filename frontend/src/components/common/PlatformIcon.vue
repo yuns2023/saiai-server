@@ -15,6 +15,10 @@
   <svg v-else-if="platform === 'antigravity' && isAntigravityVisible" :class="sizeClass" viewBox="0 0 24 24" fill="currentColor" data-platform-icon="antigravity">
     <path d="M12 2.5 3 21.5h4.2L12 11.3l4.8 10.2H21L12 2.5zm0 13.6-2.1 4.4h4.2L12 16.1z" />
   </svg>
+  <!-- Grok (only while its display scope gate is on) -->
+  <svg v-else-if="platform === 'grok' && isGrokVisible" :class="sizeClass" viewBox="0 0 24 24" fill="currentColor" data-platform-icon="grok">
+    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+  </svg>
   <!-- Fallback: generic platform icon -->
   <svg v-else :class="sizeClass" fill="currentColor" viewBox="0 0 24 24">
     <path
@@ -26,7 +30,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { PlatformValue } from '@/types'
-import { isAntigravityDisplayVisible, type PlatformDisplayScope } from '@/utils/platforms'
+import { isAntigravityDisplayVisible, isGrokDisplayVisible, type PlatformDisplayScope } from '@/utils/platforms'
 
 interface Props {
   /** Any platform string read from the server; unknown ones get the generic icon. */
@@ -41,6 +45,7 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const isAntigravityVisible = computed(() => isAntigravityDisplayVisible(props.scope))
+const isGrokVisible = computed(() => isGrokDisplayVisible(props.scope))
 
 const sizeClass = computed(() => {
   const sizes = {

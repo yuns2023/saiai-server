@@ -707,6 +707,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { loadAntigravityPlatformSwitch } from '@/composables/useAntigravitySwitch'
+import { loadGrokPlatformSwitch } from '@/composables/useGrokSwitch'
 import { formatDateTime } from '@/utils/format'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -1526,6 +1527,7 @@ const handleScroll = () => {
 onMounted(async () => {
   antigravitySwitchController = new AbortController()
   void loadAntigravityPlatformSwitch(antigravitySwitchController.signal)
+  void loadGrokPlatformSwitch(antigravitySwitchController.signal)
   await loadAttributeDefinitions()
   loadSavedFilters()
   loadSavedColumns()

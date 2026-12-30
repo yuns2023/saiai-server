@@ -52,7 +52,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AccountType, PlatformValue } from '@/types'
-import { isAntigravityDisplayVisible, platformLabel as labelForPlatform, type PlatformDisplayScope } from '@/utils/platforms'
+import { isAntigravityDisplayVisible, isGrokDisplayVisible, platformLabel as labelForPlatform, type PlatformDisplayScope } from '@/utils/platforms'
 import PlatformIcon from './PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -116,6 +116,9 @@ const platformClass = computed(() => {
   if (props.platform === 'antigravity' && isAntigravityDisplayVisible(props.scope)) {
     return 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'
   }
+  if (props.platform === 'grok' && isGrokDisplayVisible(props.scope)) {
+    return 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400'
+  }
   return 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
 })
 
@@ -128,6 +131,9 @@ const typeClass = computed(() => {
   }
   if (props.platform === 'antigravity' && isAntigravityDisplayVisible(props.scope)) {
     return 'bg-sky-100 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400'
+  }
+  if (props.platform === 'grok' && isGrokDisplayVisible(props.scope)) {
+    return 'bg-violet-100 text-violet-600 dark:bg-violet-900/30 dark:text-violet-400'
   }
   return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'
 })

@@ -139,7 +139,7 @@ describe('UsageFilters', () => {
     expect(platformField.text()).toContain('admin.usage.platform')
     const select = platformField.findComponent({ name: 'Select' })
     expect((select.props('options') as Array<{ value: unknown }>).map(option => option.value)).toEqual([
-      null, 'anthropic', 'openai', 'gemini', 'antigravity', 'sora',
+      null, 'anthropic', 'openai', 'gemini', 'antigravity', 'sora', 'grok',
     ])
     expect(select.props('options')[0].label).toBe('admin.usage.allPlatforms')
 

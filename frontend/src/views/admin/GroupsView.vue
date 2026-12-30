@@ -2202,6 +2202,7 @@ import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { isHostedUsageEligible, supportsHostedUsage } from '@/utils/hostedUsage'
 import { groupWritablePlatforms, isGroupWritablePlatform, platformLabel } from '@/utils/platforms'
 import { loadAntigravityPlatformSwitch } from '@/composables/useAntigravitySwitch'
+import { loadGrokPlatformSwitch } from '@/composables/useGrokSwitch'
 import {
   checkAskRange,
   groupAskRange,
@@ -3371,6 +3372,7 @@ onMounted(() => {
   antigravitySwitchController?.abort()
   antigravitySwitchController = new AbortController()
   void loadAntigravityPlatformSwitch(antigravitySwitchController.signal)
+  void loadGrokPlatformSwitch(antigravitySwitchController.signal)
   adminAPI.accessLevels.list().then((items) => { accessLevels.value = items }).catch(() => { accessLevels.value = [] })
   document.addEventListener('click', handleClickOutside)
 })

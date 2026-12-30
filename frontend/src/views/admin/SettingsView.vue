@@ -223,6 +223,7 @@
         <!-- Tab: Gateway -->
         <div v-show="activeTab === 'gateway'" class="space-y-6">
         <AntigravitySwitchesSettings />
+        <GrokSwitchesSettings />
         <ChatGPTBillingSettings />
         <JevSettings />
 
@@ -2071,6 +2072,7 @@ import Toggle from '@/components/common/Toggle.vue'
 import SocialOAuthSettingsCard from '@/components/admin/SocialOAuthSettingsCard.vue'
 import ImageUpload from '@/components/common/ImageUpload.vue'
 import AntigravitySwitchesSettings from '@/components/admin/AntigravitySwitchesSettings.vue'
+import GrokSwitchesSettings from '@/components/admin/GrokSwitchesSettings.vue'
 import ChatGPTBillingSettings from '@/components/admin/ChatGPTBillingSettings.vue'
 import JevSettings from '@/components/admin/JevSettings.vue'
 import StatusNoticeSettings from '@/components/admin/StatusNoticeSettings.vue'
