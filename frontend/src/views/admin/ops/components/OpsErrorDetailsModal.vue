@@ -14,6 +14,8 @@ interface Props {
   platform?: string
   groupId?: number | null
   errorType: 'request' | 'upstream'
+  initialQuery?: string
+  initialPhase?: string
 }
 
 const props = defineProps<Props>()
@@ -139,6 +141,16 @@ async function fetchErrorLogs() {
   }
 }
 
+  function applyInitialFilters() {
+    q.value = String(props.initialQuery || '').trim()
+    statusCode.value = null
+    phase.value = String(props.initialPhase || '').trim() || (props.errorType === 'upstream' ? 'upstream' : '')
+    errorOwner.value = ''
+    viewMode.value = 'errors'
+    page.value = 1
+    fetchErrorLogs()
+  }
+
   function resetFilters() {
     q.value = ''
     statusCode.value = null
@@ -156,7 +168,7 @@ watch(
     if (!open) return
     page.value = 1
     pageSize.value = 10
-    resetFilters()
+    applyInitialFilters()
   }
 )
 

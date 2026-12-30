@@ -61,6 +61,11 @@ const (
 	// instead of reading the 429 rate_limit_error as an upstream limit.
 	OpsRoutingRateLimitedKey = "ops_routing_rate_limited"
 
+	// OpsRoutingBlockMetaKey attaches structured routing-policy block details
+	// (such as long-session failover/taint/dead-origin blocks) for ops_error_logs
+	// while keeping the client-facing HTTP response sanitized.
+	OpsRoutingBlockMetaKey = "ops_routing_block_meta"
+
 	// OpsClientCanceledKey marks a gateway rejection written only because the
 	// client had already hung up (for example while its concurrency slot was
 	// being acquired): the 429 "Concurrency limit exceeded" answer reaches
@@ -692,4 +697,37 @@ func IsOpsUserLimit(c *gin.Context) bool {
 	v, ok := c.Get(OpsUserLimitKey)
 	marked, _ := v.(bool)
 	return ok && marked
+}
+
+// OpsRoutingBlockMeta describes a gateway routing-policy rejection logged into
+// ops_error_logs without exposing internal account IDs or ban reasons to clients.
+type OpsRoutingBlockMeta struct {
+	ErrorType       string
+	InternalMessage string
+	AccountID       int64
+}
+
+// SetOpsRoutingBlockMeta attaches structured routing-block metadata to c.
+func SetOpsRoutingBlockMeta(c *gin.Context, errorType, internalMessage string, accountID int64) {
+	if c == nil || strings.TrimSpace(errorType) == "" {
+		return
+	}
+	c.Set(OpsRoutingBlockMetaKey, OpsRoutingBlockMeta{
+		ErrorType:       strings.TrimSpace(errorType),
+		InternalMessage: strings.TrimSpace(internalMessage),
+		AccountID:       accountID,
+	})
+}
+
+// GetOpsRoutingBlockMeta returns routing-block metadata attached to c, if any.
+func GetOpsRoutingBlockMeta(c *gin.Context) (OpsRoutingBlockMeta, bool) {
+	if c == nil {
+		return OpsRoutingBlockMeta{}, false
+	}
+	v, ok := c.Get(OpsRoutingBlockMetaKey)
+	if !ok {
+		return OpsRoutingBlockMeta{}, false
+	}
+	meta, ok := v.(OpsRoutingBlockMeta)
+	return meta, ok && meta.ErrorType != ""
 }

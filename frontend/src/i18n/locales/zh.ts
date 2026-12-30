@@ -5000,6 +5000,22 @@ export default {
         '30d': '近30天',
         custom: '自定义'
       },
+      longSessionGuard: {
+        title: 'Claude 长会话防跨号保护',
+        subtitle: '拦截热会话跨号 Failover、毒会话迁移（方案 A）与死号隔天迁移（方案 B）',
+        window24h: '近24小时',
+        window7d: '近7天',
+        hotBlocked: '热会话禁跨号',
+        hotBlockedDesc: '粘性窗口内原号不可用/失败拦截',
+        taintBlocked: '毒会话拦截（A）',
+        taintBlockedDesc: '曾触发封号/高危拒答的会话拦截',
+        deadOriginBlocked: '死号隔天拒迁（B）',
+        deadOriginBlockedDesc: '7天归属原号已异常，拒绝迁移新号',
+        softOriginHit: '隔天软回原号（B）',
+        softOriginHitDesc: '粘性过期后成功优先复用健康原号',
+        viewLogs: '看日志',
+        loadFailed: '加载长会话保护统计失败'
+      },
       openaiTokenStats: {
         title: 'OpenAI Token 请求统计',
         viewModeTopN: 'TopN',
@@ -5116,7 +5132,10 @@ export default {
         typeRequest: '请求',
         typeAuth: '认证',
         typeRouting: '路由',
-        typeInternal: '内部'
+        typeInternal: '内部',
+        typeLongSessionFailover: '长会话禁跨号',
+        typeLongSessionTainted: '毒会话拦截',
+        typeLongSessionDeadOrigin: '死号拒迁'
       },
       // Error Details Modal
       errorDetails: {

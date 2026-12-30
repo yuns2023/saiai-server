@@ -1011,6 +1011,10 @@ type GatewayService struct {
 	// refusalGuard tracks per-API-key refusal bursts for alerting, failover
 	// blocking, and short cooldowns; nil = off.
 	refusalGuard *RefusalGuardService
+
+	// longSessionGuard tracks cross-day taint markers, 7-day origin accounts,
+	// and Ops stats for Anthropic groups with disable_long_session_failover.
+	longSessionGuard *LongSessionGuardService
 }
 
 // SetUsageRefusalAuditService attaches the optional refusal audit service.
@@ -1027,6 +1031,14 @@ func (s *GatewayService) SetRefusalGuardService(svc *RefusalGuardService) {
 		return
 	}
 	s.refusalGuard = svc
+}
+
+// SetLongSessionGuardService attaches the optional long-session guard service.
+func (s *GatewayService) SetLongSessionGuardService(svc *LongSessionGuardService) {
+	if s == nil {
+		return
+	}
+	s.longSessionGuard = svc
 }
 
 func (s *GatewayService) refusalAuditMaxResponseBytes() int {
@@ -2498,13 +2510,21 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 		// The tier is the classification's group (also when it came from the
 		// billed key because the request carried no group context).
 		ctx = s.withGroupContext(ctx, askGroup)
+		askStickyID := stickyAccountID
+		askStickyFromPointer := stickyFromPointer
+		if askStickyID == 0 {
+			if softOriginID := softOriginAccountFromContext(ctx); softOriginID > 0 {
+				askStickyID = softOriginID
+				askStickyFromPointer = true
+			}
+		}
 		// Free pricing tier: the ask selection only. Everything below (model
 		// routing, the sticky layer, the load-aware layer, the fallback
 		// queue, LoadBatchEnabled=false, a failed load read, the legacy
 		// order) is unreachable for an ask tier.
 		return s.selectMarketAskAccount(ctx, marketAskSelectInput{
 			group: askGroup, groupID: groupID, sessionHash: sessionHash, requestedModel: requestedModel,
-			excluded: excludedIDs, stickyAccountID: stickyAccountID, stickyFromPointer: stickyFromPointer,
+			excluded: excludedIDs, stickyAccountID: askStickyID, stickyFromPointer: askStickyFromPointer,
 			platform: platform, hasForcePlatform: hasForcePlatform, sessionKey: sessionKeyForAccount, cfg: cfg,
 		})
 	}
@@ -2514,6 +2534,14 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 	if noRebindPolicy.enabled && lockedAccountID == 0 && stickyAccountID > 0 {
 		lockedAccountID = stickyAccountID
 		ctx = WithNoStickyRebind(ctx, lockedAccountID)
+	}
+	stickyFromSoftOrigin := false
+	if lockedAccountID == 0 && stickyAccountID == 0 {
+		if softOriginID := softOriginAccountFromContext(ctx); softOriginID > 0 {
+			stickyAccountID = softOriginID
+			stickyFromPointer = true
+			stickyFromSoftOrigin = true
+		}
 	}
 	defer func() {
 		if lockedAccountID > 0 && selection == nil && selectionErr != nil {
@@ -2925,7 +2953,8 @@ func (s *GatewayService) selectAccountWithLoadAwareness(ctx context.Context, gro
 				if clearSticky {
 					s.clearRejectedSticky(ctx, groupID, sessionHash, stickyFromPointer)
 				}
-				if !clearSticky && s.isAccountInGroupForSelection(ctx, account, groupID) &&
+				if !clearSticky && (!stickyFromSoftOrigin || s.isAccountSchedulableForSelection(ctx, account)) &&
+					s.isAccountInGroupForSelection(ctx, account, groupID) &&
 					s.isAccountAllowedForPlatform(account, platform, useMixed) &&
 					(requestedModel == "" || s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)) &&
 					s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) &&
@@ -9636,6 +9665,9 @@ func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID,
 type RecordUsageInput struct {
 	ModerationRef      *InputModerationUsageRef
 	RefusalAudit       *RefusalAuditCapture
+	RefusalCategory    string
+	EffectiveGroupID   *int64
+	StickySessionHash  string
 	Result             *ForwardResult
 	APIKey             *APIKey
 	User               *User
@@ -10103,10 +10135,22 @@ func (s *GatewayService) billingDeps() *billingDeps {
 	}
 }
 
+type refusalGuardPersistMeta struct {
+	EffectiveGroupID  *int64
+	StickySessionHash string
+	RefusalCategory   string
+}
+
 func (s *GatewayService) persistUsageLog(ctx context.Context, usageLog *UsageLog, refusalAudit *RefusalAuditCapture) {
+	s.persistUsageLogWithMeta(ctx, usageLog, refusalAudit, refusalGuardPersistMeta{})
+}
+
+func (s *GatewayService) persistUsageLogWithMeta(ctx context.Context, usageLog *UsageLog, refusalAudit *RefusalAuditCapture, meta refusalGuardPersistMeta) {
 	saveAudit := refusalAudit != nil && s.refusalAudit != nil && s.refusalAudit.Enabled()
-	recordGuard := usageLog != nil && usageLog.StopReason != nil && *usageLog.StopReason == refusalStopReasonValue && usageLog.APIKeyID > 0 && s.refusalGuard != nil && s.refusalGuard.Enabled()
-	if !saveAudit && !recordGuard {
+	isRefusal := usageLog != nil && usageLog.StopReason != nil && *usageLog.StopReason == refusalStopReasonValue
+	recordGuard := isRefusal && usageLog.APIKeyID > 0 && s.refusalGuard != nil && s.refusalGuard.Enabled()
+	taintSession := isRefusal && s.longSessionGuard != nil && strings.TrimSpace(meta.StickySessionHash) != ""
+	if !saveAudit && !recordGuard && !taintSession {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		return
 	}
@@ -10123,8 +10167,35 @@ func (s *GatewayService) persistUsageLog(ctx context.Context, usageLog *UsageLog
 	if !inserted {
 		return
 	}
+	var guardResult RefusalGuardRecordResult
 	if recordGuard {
-		s.refusalGuard.RecordRefusal(usageCtx, usageLog.APIKeyID, usageLog.UserID, usageLog.AccountID, usageLog.Model, usageLog.RequestID)
+		guardResult = s.refusalGuard.RecordRefusal(usageCtx, usageLog.APIKeyID, usageLog.UserID, usageLog.AccountID, usageLog.Model, usageLog.RequestID)
+	}
+	if taintSession {
+		category := strings.TrimSpace(meta.RefusalCategory)
+		if category == "" && refusalAudit != nil {
+			category = strings.TrimSpace(refusalAudit.RefusalCategory)
+		}
+		taintGroupID := meta.EffectiveGroupID
+		if taintGroupID == nil {
+			taintGroupID = usageLog.GroupID
+		}
+		switch {
+		case strings.EqualFold(category, "cyber"):
+			s.longSessionGuard.MarkTainted(usageCtx, taintGroupID, meta.StickySessionHash, LongSessionTaintRecord{
+				Reason:    LongSessionTaintReasonCyberRefusal,
+				AccountID: usageLog.AccountID,
+				APIKeyID:  usageLog.APIKeyID,
+				UserID:    usageLog.UserID,
+			})
+		case guardResult.HitBlockFailover || guardResult.HitAlert:
+			s.longSessionGuard.MarkTainted(usageCtx, taintGroupID, meta.StickySessionHash, LongSessionTaintRecord{
+				Reason:    LongSessionTaintReasonRefusalBurst,
+				AccountID: usageLog.AccountID,
+				APIKeyID:  usageLog.APIKeyID,
+				UserID:    usageLog.UserID,
+			})
+		}
 	}
 	if saveAudit && usageLog.ID > 0 {
 		s.refusalAudit.Save(usageCtx, usageLog, refusalAudit)
@@ -10348,11 +10419,20 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		usageLog.SubscriptionID = &subscription.ID
 	}
 
+	refusalMeta := refusalGuardPersistMeta{
+		EffectiveGroupID:  input.EffectiveGroupID,
+		StickySessionHash: input.StickySessionHash,
+		RefusalCategory:   input.RefusalCategory,
+	}
+	if refusalMeta.RefusalCategory == "" && result != nil && result.RefusalResponse != nil {
+		refusalMeta.RefusalCategory = result.RefusalResponse.Category
+	}
+
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		// Simple mode skips settlement, so freeze the resale columns directly so
 		// a resale key's rows stay buyer-visible.
 		freezeResaleLog(usageLog, apiKey, cost, billingModel, priceMissing)
-		s.persistUsageLog(ctx, usageLog, input.RefusalAudit)
+		s.persistUsageLogWithMeta(ctx, usageLog, input.RefusalAudit, refusalMeta)
 		logger.LegacyPrintf("service.gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
 		s.deferredService.ScheduleLastUsedUpdate(account.ID)
 		return nil
@@ -10385,7 +10465,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		// the record).
 		s.writeMarketAskBaseline(ctx, input.MarketBaseline, input.Market, marketQuote)
 	}
-	s.persistUsageLog(ctx, usageLog, input.RefusalAudit)
+	s.persistUsageLogWithMeta(ctx, usageLog, input.RefusalAudit, refusalMeta)
 
 	return nil
 }

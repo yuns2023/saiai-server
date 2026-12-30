@@ -43,12 +43,14 @@ func ProvideAdminHandlers(
 	claudeDevicePlatformHandler *admin.ClaudeDevicePlatformHandler,
 	hostedOwnerService *service.HostedOwnerService,
 	antigravityOAuthService *service.AntigravityOAuthService,
+	longSessionGuardService *service.LongSessionGuardService,
 ) *AdminHandlers {
 	accountHandler.SetHostedOwnerService(hostedOwnerService)
 	accountHandler.SetAntigravityOAuthService(antigravityOAuthService)
 	groupHandler.SetHostedOwnerService(hostedOwnerService)
 	openaiOAuthHandler.SetHostedOwnerService(hostedOwnerService)
 	usageHandler.SetUsageRefusalAuditService(refusalAuditService)
+	opsHandler.SetLongSessionGuardService(longSessionGuardService)
 	return &AdminHandlers{
 		Dashboard:        dashboardHandler,
 		User:             userHandler,
@@ -150,10 +152,12 @@ func ProvideHandlers(
 	aitpInstallCodeHandler *AITPInstallCodeHandler,
 	statusHandler *StatusHandler,
 	refusalGuard *service.RefusalGuardService,
+	longSessionGuard *service.LongSessionGuardService,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 ) *Handlers {
 	gatewayHandler.SetRefusalGuardService(refusalGuard)
+	gatewayHandler.SetLongSessionGuardService(longSessionGuard)
 	return &Handlers{
 		Auth:               authHandler,
 		Client:             clientHandler,
