@@ -127,7 +127,7 @@ func (h *GrokGatewayHandler) handleInference(c *gin.Context, kind grok.EndpointK
 	if setErr := rc.SetReadDeadline(deadline); setErr != nil && !errors.Is(setErr, http.ErrNotSupported) {
 		_ = setErr
 	}
-	rawBody, err := readGrokRequestBody(c.Request, rawLimit)
+	rawBody, wireBodyBytes, err := readGrokRequestBody(c.Request, rawLimit)
 	_ = rc.SetReadDeadline(time.Time{})
 	if err != nil {
 		switch {
@@ -167,6 +167,8 @@ func (h *GrokGatewayHandler) handleInference(c *gin.Context, kind grok.EndpointK
 		Subscription:      subscription,
 		GroupID:           apiKey.Group.ID,
 		RawBody:           rawBody,
+		WireBodyBytes:     wireBodyBytes,
+		DecodedBodyBytes:  int64(len(rawBody)),
 		Headers:           c.Request.Header.Clone(),
 		UserAgent:         c.GetHeader("User-Agent"),
 		IPAddress:         ip.GetTrustedClientIP(c),
@@ -316,15 +318,20 @@ var (
 	errGrokUnsupportedEncoding = errors.New("grok unsupported content encoding")
 )
 
-func readGrokRequestBody(req *http.Request, limit int64) ([]byte, error) {
+func isGrokMaxBytesErr(err error) bool {
+	var maxBytesErr *http.MaxBytesError
+	return errors.As(err, &maxBytesErr)
+}
+
+func readGrokRequestBody(req *http.Request, limit int64) ([]byte, int64, error) {
 	if req == nil || req.Body == nil {
-		return []byte{}, nil
+		return []byte{}, 0, nil
 	}
 	defer func() { _ = req.Body.Close() }()
 
 	encValues := req.Header.Values("Content-Encoding")
 	if len(encValues) > 1 {
-		return nil, errGrokUnsupportedEncoding
+		return nil, 0, errGrokUnsupportedEncoding
 	}
 	enc := ""
 	if len(encValues) == 1 {
@@ -334,36 +341,36 @@ func readGrokRequestBody(req *http.Request, limit int64) ([]byte, error) {
 	switch enc {
 	case "", "identity":
 		data, err := io.ReadAll(io.LimitReader(req.Body, limit+1))
-		if int64(len(data)) > limit {
-			return nil, errGrokBodyTooLarge
+		if isGrokMaxBytesErr(err) || int64(len(data)) > limit {
+			return nil, 0, errGrokBodyTooLarge
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		return data, nil
+		return data, int64(len(data)), nil
 	case "gzip":
 		compressed, err := io.ReadAll(io.LimitReader(req.Body, limit+1))
-		if int64(len(compressed)) > limit {
-			return nil, errGrokBodyTooLarge
+		if isGrokMaxBytesErr(err) || int64(len(compressed)) > limit {
+			return nil, 0, errGrokBodyTooLarge
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		gr, err := gzip.NewReader(bytes.NewReader(compressed))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		defer func() { _ = gr.Close() }()
 		data, err := io.ReadAll(io.LimitReader(gr, limit+1))
-		if int64(len(data)) > limit {
-			return nil, errGrokBodyTooLarge
+		if isGrokMaxBytesErr(err) || int64(len(data)) > limit {
+			return nil, 0, errGrokBodyTooLarge
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		return data, nil
+		return data, int64(len(compressed)), nil
 	default:
-		return nil, errGrokUnsupportedEncoding
+		return nil, 0, errGrokUnsupportedEncoding
 	}
 }
 

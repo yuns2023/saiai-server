@@ -3,11 +3,14 @@
 package service
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -849,4 +852,202 @@ func TestGrokGateway_ClientDisconnectReleasesSlotsAndDrainsUsage(t *testing.T) {
 	require.Equal(t, 80, ul.InputTokens)
 	require.Equal(t, 20, ul.CacheReadTokens)
 	require.Equal(t, 15, ul.OutputTokens)
+}
+
+func gzipBytesForTest(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	_, err := gw.Write(raw)
+	require.NoError(t, err)
+	require.NoError(t, gw.Close())
+	return buf.Bytes()
+}
+
+func TestGrokGateway_GzippedUpstreamErrorBodies(t *testing.T) {
+	t.Run("gzipped_426_decompressed_passthrough_without_penalty", func(t *testing.T) {
+		var hits atomic.Int64
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusUpgradeRequired)
+			_, _ = w.Write(gzipBytesForTest(t, []byte(`{"error":"Your Grok CLI version (0.2.5) is outdated"}`)))
+		}))
+		defer upstream.Close()
+
+		acc1 := makeMarkedGrokAccount(801, []int64{10}, 1, "tok-1")
+		acc2 := makeMarkedGrokAccount(802, []int64{10}, 1, "tok-2")
+		svc, repo, _, _, _, _ := newTestGrokGatewayEnv(t, upstream.URL, acc1, acc2)
+
+		err := svc.HandleInference(context.Background(), &GrokInferenceRequest{
+			EndpointKind:    grok.EndpointResponses,
+			InboundEndpoint: grok.EndpointPathResponses,
+			UpstreamPath:    grok.PathResponses,
+			APIKey:          &APIKey{ID: 1, UserID: 7, GroupID: ptrInt64(10), Group: &Group{ID: 10, Platform: PlatformGrok, Status: StatusActive, RateMultiplier: 1}},
+			User:            &User{ID: 7},
+			GroupID:         10,
+			RawBody:         []byte(`{"model":"grok-4.7"}`),
+			RequestedModel:  "grok-4.7",
+			RequestID:       "req-gz-426",
+			Writer:          httptest.NewRecorder(),
+		})
+		require.Error(t, err)
+		var gwErr *GrokGatewayError
+		require.ErrorAs(t, err, &gwErr)
+		require.Equal(t, http.StatusUpgradeRequired, gwErr.Status)
+		require.Contains(t, string(gwErr.RawBody), "outdated", "gzipped 426 body must be decompressed before forwarding")
+		require.Empty(t, gwErr.Headers.Get("Content-Encoding"))
+		require.Equal(t, int64(1), hits.Load(), "426 must not failover")
+		_, rl := repo.getRateLimit(801)
+		require.False(t, rl)
+	})
+
+	t.Run("gzipped_403_account_blocked_triggers_failover", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") == "Bearer tok-blocked" {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Encoding", "gzip")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write(gzipBytesForTest(t, []byte(`{"userBlockedReason":"policy_violation"}`)))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"model":"grok-4.7-build","usage":{"input_tokens":10,"output_tokens":5}}`)
+		}))
+		defer upstream.Close()
+
+		acc1 := makeMarkedGrokAccount(811, []int64{10}, 1, "tok-blocked")
+		acc2 := makeMarkedGrokAccount(812, []int64{10}, 1, "tok-ok")
+		svc, _, sticky, usageRepo, _, _ := newTestGrokGatewayEnv(t, upstream.URL, acc1, acc2)
+
+		_, _ = sticky.ClaimPendingNX(context.Background(), 10, "conv-gz403", 811, "old", time.Minute)
+		_, _ = sticky.ConfirmIfOwner(context.Background(), 10, "conv-gz403", 811, "old", time.Hour)
+
+		rec := httptest.NewRecorder()
+		err := svc.HandleInference(context.Background(), &GrokInferenceRequest{
+			EndpointKind:    grok.EndpointResponses,
+			InboundEndpoint: grok.EndpointPathResponses,
+			UpstreamPath:    grok.PathResponses,
+			APIKey:          &APIKey{ID: 1, UserID: 7, GroupID: ptrInt64(10), Group: &Group{ID: 10, Platform: PlatformGrok, Status: StatusActive, RateMultiplier: 1}},
+			User:            &User{ID: 7},
+			GroupID:         10,
+			RawBody:         []byte(`{"model":"grok-4.7"}`),
+			RequestedModel:  "grok-4.7",
+			StickyKey:       "conv-gz403",
+			RequestID:       "req-gz-403",
+			Writer:          rec,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, int64(812), usageRepo.last().AccountID)
+	})
+}
+
+func TestGrokGateway_SettingsMalformedJSONFailsClosedAndNeverCaches(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `["not","an","object"]`)
+	}))
+	defer upstream.Close()
+
+	acc := makeMarkedGrokAccount(821, []int64{10}, 1, "tok-bad-settings")
+	svc, _, _, _, _, _ := newTestGrokGatewayEnv(t, upstream.URL, acc)
+
+	resp, err := svc.HandleControl(context.Background(), &GrokControlRequest{
+		InboundEndpoint: grok.EndpointPathSettings,
+		UpstreamPath:    grok.PathSettings,
+		APIKey:          &APIKey{ID: 1, UserID: 7, GroupID: ptrInt64(10)},
+		User:            &User{ID: 7},
+		GroupID:         10,
+		RequestID:       "req-bad-settings",
+	})
+	require.Error(t, err)
+	require.Nil(t, resp)
+	var gwErr *GrokGatewayError
+	require.ErrorAs(t, err, &gwErr)
+	require.Equal(t, http.StatusBadGateway, gwErr.Status)
+
+	_, cached := svc.controlCache.Get(10, grok.PathSettings)
+	require.False(t, cached, "invalid /settings payload must never be cached")
+}
+
+func TestGrokGateway_OversizedStickyKeyBoundedInUsageLog(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"model":"grok-4.7-build","usage":{"input_tokens":10,"output_tokens":5}}`)
+	}))
+	defer upstream.Close()
+
+	acc := makeMarkedGrokAccount(831, []int64{10}, 1, "tok-long-sticky")
+	svc, _, sticky, usageRepo, _, _ := newTestGrokGatewayEnv(t, upstream.URL, acc)
+
+	longConvID := strings.Repeat("a", 300)
+	err := svc.HandleInference(context.Background(), &GrokInferenceRequest{
+		EndpointKind:    grok.EndpointResponses,
+		InboundEndpoint: grok.EndpointPathResponses,
+		UpstreamPath:    grok.PathResponses,
+		APIKey:          &APIKey{ID: 1, UserID: 7, GroupID: ptrInt64(10), Group: &Group{ID: 10, Platform: PlatformGrok, Status: StatusActive, RateMultiplier: 1}},
+		User:            &User{ID: 7},
+		GroupID:         10,
+		RawBody:         []byte(`{"model":"grok-4.7"}`),
+		RequestedModel:  "grok-4.7",
+		StickyKey:       longConvID,
+		RequestID:       "req-long-sticky",
+		Writer:          httptest.NewRecorder(),
+	})
+	require.NoError(t, err)
+
+	confirmedID, ok := sticky.confirmedAccount(10, longConvID)
+	require.True(t, ok, "full sticky key must still work for Redis sticky routing")
+	require.Equal(t, int64(831), confirmedID)
+
+	ul := usageRepo.last()
+	require.NotNil(t, ul)
+	require.NotNil(t, ul.SessionID)
+	require.LessOrEqual(t, len(*ul.SessionID), 255, "usage_logs.session_id must fit VARCHAR(255)")
+	require.True(t, strings.HasPrefix(*ul.SessionID, "sha256:"))
+}
+
+func TestGrokGateway_WireAndDecodedBodyBytesRecordedSeparately(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"model":"grok-4.7-build","usage":{"input_tokens":10,"output_tokens":5}}`)
+	}))
+	defer upstream.Close()
+
+	acc := makeMarkedGrokAccount(841, []int64{10}, 1, "tok-bytes")
+	svc, _, _, usageRepo, _, _ := newTestGrokGatewayEnv(t, upstream.URL, acc)
+
+	decoded := []byte(`{"model":"grok-4.7","input":"` + strings.Repeat("hello world ", 40) + `"}`)
+	compressed := gzipBytesForTest(t, decoded)
+	require.NotEqual(t, len(compressed), len(decoded))
+
+	err := svc.HandleInference(context.Background(), &GrokInferenceRequest{
+		EndpointKind:     grok.EndpointResponses,
+		InboundEndpoint:  grok.EndpointPathResponses,
+		UpstreamPath:     grok.PathResponses,
+		APIKey:           &APIKey{ID: 1, UserID: 7, GroupID: ptrInt64(10), Group: &Group{ID: 10, Platform: PlatformGrok, Status: StatusActive, RateMultiplier: 1}},
+		User:             &User{ID: 7},
+		GroupID:          10,
+		RawBody:          decoded,
+		WireBodyBytes:    int64(len(compressed)),
+		DecodedBodyBytes: int64(len(decoded)),
+		RequestedModel:   "grok-4.7",
+		RequestID:        "req-wire-bytes",
+		Writer:           httptest.NewRecorder(),
+	})
+	require.NoError(t, err)
+
+	ul := usageRepo.last()
+	require.NotNil(t, ul)
+	require.NotNil(t, ul.RequestBodyBytes)
+	require.NotNil(t, ul.RequestDecodedBodyBytes)
+	require.Equal(t, int64(len(compressed)), *ul.RequestBodyBytes)
+	require.Equal(t, int64(len(decoded)), *ul.RequestDecodedBodyBytes)
+	require.NotEqual(t, *ul.RequestBodyBytes, *ul.RequestDecodedBodyBytes)
 }

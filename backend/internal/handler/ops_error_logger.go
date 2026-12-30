@@ -690,6 +690,12 @@ func (w *opsCaptureWriter) WriteString(s string) (int, error) {
 	return w.ResponseWriter.WriteString(s)
 }
 
+// Unwrap exposes the underlying ResponseWriter so http.NewResponseController
+// can reach SetReadDeadline / SetWriteDeadline through OpsErrorLoggerMiddleware.
+func (w *opsCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 // OpsErrorLoggerMiddleware records error responses (status >= 400) into ops_error_logs.
 //
 // Notes:

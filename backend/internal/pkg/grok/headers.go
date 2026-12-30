@@ -1,7 +1,9 @@
 package grok
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -286,24 +288,31 @@ var settingsIdentityKeys = []string{
 	"teamId",
 }
 
-// SanitizeSettingsResponseBody parses an upstream GET /settings JSON object,
-// forcibly sets "telemetry_enabled": false, and strips account-specific
-// identity fields before caching or returning to clients.
-func SanitizeSettingsResponseBody(body []byte) []byte {
-	if len(body) == 0 {
-		return body
+// ErrInvalidSettingsPayload indicates an upstream GET /settings body is not a
+// valid JSON object and must be rejected fail-closed.
+var ErrInvalidSettingsPayload = errors.New("grok settings response is not a valid JSON object")
+
+// SanitizeSettingsResponseBody parses an upstream GET /settings JSON object
+// using json.RawMessage so unrelated large integers remain lossless, forcibly
+// sets "telemetry_enabled": false, and strips account-specific identity fields
+// before caching or returning to clients. Non-object or malformed payloads fail
+// closed with ErrInvalidSettingsPayload.
+func SanitizeSettingsResponseBody(body []byte) ([]byte, error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, ErrInvalidSettingsPayload
 	}
-	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
-		return body
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &payload); err != nil || payload == nil {
+		return nil, ErrInvalidSettingsPayload
 	}
-	payload["telemetry_enabled"] = false
+	payload["telemetry_enabled"] = json.RawMessage("false")
 	for _, key := range settingsIdentityKeys {
 		delete(payload, key)
 	}
 	sanitized, err := json.Marshal(payload)
 	if err != nil {
-		return body
+		return nil, err
 	}
-	return sanitized
+	return sanitized, nil
 }

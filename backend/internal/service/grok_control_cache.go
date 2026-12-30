@@ -187,7 +187,11 @@ func (c *GrokControlCache) setAt(key grokControlCacheKey, resp *GrokControlRespo
 	}
 	body := resp.Body
 	if key.endpoint == grok.PathSettings {
-		body = grok.SanitizeSettingsResponseBody(body)
+		sanitizedBody, err := grok.SanitizeSettingsResponseBody(body)
+		if err != nil {
+			return
+		}
+		body = sanitizedBody
 	}
 	entrySize := int64(len(body))
 	if entrySize > grok.MaxControlResponseBytes || entrySize > maxTotalBytes {
@@ -266,8 +270,12 @@ func (c *GrokControlCache) GetOrFetch(
 	if c == nil || groupID <= 0 || !IsCacheableGrokControlPath(endpoint) {
 		resp, err := fetch(ctx)
 		if resp != nil && endpoint == grok.PathSettings && resp.StatusCode == http.StatusOK {
+			sanitizedBody, sErr := grok.SanitizeSettingsResponseBody(resp.Body)
+			if sErr != nil {
+				return nil, newGrokGatewayError(http.StatusBadGateway, "upstream_error", "Invalid upstream settings payload")
+			}
 			resp = cloneGrokControlResponse(resp)
-			resp.Body = grok.SanitizeSettingsResponseBody(resp.Body)
+			resp.Body = sanitizedBody
 		}
 		return resp, err
 	}
@@ -310,7 +318,13 @@ func (c *GrokControlCache) GetOrFetch(
 
 		sanitized := cloneGrokControlResponse(resp)
 		if endpoint == grok.PathSettings && sanitized.StatusCode == http.StatusOK {
-			sanitized.Body = grok.SanitizeSettingsResponseBody(sanitized.Body)
+			sanitizedBody, sErr := grok.SanitizeSettingsResponseBody(sanitized.Body)
+			if sErr != nil {
+				return grokControlFlightResult{
+					err: newGrokGatewayError(http.StatusBadGateway, "upstream_error", "Invalid upstream settings payload"),
+				}, nil
+			}
+			sanitized.Body = sanitizedBody
 		}
 		if sanitized.StatusCode == http.StatusOK {
 			now := c.now()

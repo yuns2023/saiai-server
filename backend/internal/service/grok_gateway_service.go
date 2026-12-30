@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,6 +103,8 @@ type GrokInferenceRequest struct {
 	Subscription      *UserSubscription
 	GroupID           int64
 	RawBody           []byte
+	WireBodyBytes     int64
+	DecodedBodyBytes  int64
 	Headers           http.Header
 	UserAgent         string
 	IPAddress         string
@@ -914,7 +918,9 @@ func (s *GrokGatewayService) attemptInference(
 		}
 
 		// Non-2xx response handling (response not yet written to downstream).
-		errBody, _ := readLimited(resp.Body, grok.MaxErrorBodyBytes)
+		// Decompress gzipped upstream error bodies before inspecting or forwarding
+		// because CopySafeResponseHeaders strips Content-Encoding.
+		errBody := readGrokErrorBody(resp, grok.MaxErrorBodyBytes)
 		respHeaders := resp.Header.Clone()
 		statusCode := resp.StatusCode
 		_ = resp.Body.Close()
@@ -1393,13 +1399,16 @@ func (s *GrokGatewayService) settleInferenceUsage(
 	accountRateMultiplier := account.BillingRateMultiplier()
 
 	durationMs := int(s.now().Sub(startTime).Milliseconds())
-	rawBytes := int64(len(req.RawBody))
-
-	var sessionIDPtr *string
-	if req.StickyKey != "" {
-		sk := req.StickyKey
-		sessionIDPtr = &sk
+	decodedBytes := req.DecodedBodyBytes
+	if decodedBytes <= 0 {
+		decodedBytes = int64(len(req.RawBody))
 	}
+	wireBytes := req.WireBodyBytes
+	if wireBytes <= 0 {
+		wireBytes = decodedBytes
+	}
+
+	sessionIDPtr := usageLogSessionID(req.StickyKey)
 	var groupIDPtr *int64
 	if req.GroupID > 0 {
 		gid := req.GroupID
@@ -1450,8 +1459,8 @@ func (s *GrokGatewayService) settleInferenceUsage(
 		Stream:                     isStream,
 		DurationMs:                 &durationMs,
 		FirstTokenMs:               firstTokenMs,
-		RequestBodyBytes:           &rawBytes,
-		RequestDecodedBodyBytes:    &rawBytes,
+		RequestBodyBytes:           &wireBytes,
+		RequestDecodedBodyBytes:    &decodedBytes,
 		ClientAttestation:          ClientAttestationForUsage(req.ClientAttestation, req.APIKey),
 		CreatedAt:                  s.now(),
 	}
@@ -1657,7 +1666,11 @@ func (s *GrokGatewayService) attemptControlAccount(
 				return nil, false, newGrokGatewayError(http.StatusBadGateway, "upstream_error", "Upstream response invalid or exceeded size limit")
 			}
 			if req.UpstreamPath == grok.PathSettings {
-				body = grok.SanitizeSettingsResponseBody(body)
+				sanitized, sErr := grok.SanitizeSettingsResponseBody(body)
+				if sErr != nil {
+					return nil, false, newGrokGatewayError(http.StatusBadGateway, "upstream_error", "Invalid upstream settings payload")
+				}
+				body = sanitized
 			}
 			ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
 			if ct == "" {
@@ -1671,7 +1684,7 @@ func (s *GrokGatewayService) attemptControlAccount(
 			}, false, nil
 		}
 
-		errBody, _ := readLimited(resp.Body, grok.MaxErrorBodyBytes)
+		errBody := readGrokErrorBody(resp, grok.MaxErrorBodyBytes)
 		respHeaders := resp.Header.Clone()
 		statusCode := resp.StatusCode
 		_ = resp.Body.Close()
@@ -1839,4 +1852,37 @@ func sanitizeGrokUpstreamError(status int, body []byte) *GrokGatewayError {
 		}
 	}
 	return newGrokGatewayError(status, errType, defaultMsg)
+}
+
+const maxGrokUsageLogSessionIDLen = 255
+
+// usageLogSessionID ensures usage_logs.session_id (VARCHAR(255)) never fails
+// persistence when a client supplies a >255-byte sticky header (up to 512 bytes).
+func usageLogSessionID(stickyKey string) *string {
+	if stickyKey == "" {
+		return nil
+	}
+	if len(stickyKey) <= maxGrokUsageLogSessionIDLen {
+		sk := stickyKey
+		return &sk
+	}
+	sum := sha256.Sum256([]byte(stickyKey))
+	hashed := "sha256:" + hex.EncodeToString(sum[:])
+	return &hashed
+}
+
+// readGrokErrorBody decodes optional gzip Content-Encoding on upstream error
+// responses before bounded reading so classifiers and passthrough callers
+// inspect and forward plaintext rather than compressed bytes.
+func readGrokErrorBody(resp *http.Response, limit int64) []byte {
+	if resp == nil || resp.Body == nil {
+		return nil
+	}
+	reader, closeReader, err := openPlaintextResponseReader(resp.Body, resp.Header.Values("Content-Encoding"))
+	if err != nil {
+		return nil
+	}
+	defer closeReader()
+	body, _ := readLimited(reader, limit)
+	return body
 }

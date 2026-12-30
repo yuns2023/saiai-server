@@ -159,3 +159,33 @@ func TestGrokControlCache_GroupIsolation(t *testing.T) {
 	_, ok := cache.Get(2, grok.PathStorageLimits)
 	require.False(t, ok, "different groupID must not read another group's control cache")
 }
+
+func TestGrokControlCache_SettingsRejectsInvalidAndPreservesLargeInt(t *testing.T) {
+	cache := NewGrokControlCache()
+
+	for _, bad := range []string{"{broken", `["array"]`, "null"} {
+		resp, err := cache.GetOrFetch(context.Background(), 40, grok.PathSettings, 5*time.Second, func(ctx context.Context) (*GrokControlResponse, error) {
+			return &GrokControlResponse{
+				StatusCode:  http.StatusOK,
+				ContentType: "application/json",
+				Body:        []byte(bad),
+			}, nil
+		})
+		require.Error(t, err, "invalid settings payload %q must fail closed", bad)
+		require.Nil(t, resp)
+		_, cached := cache.Get(40, grok.PathSettings)
+		require.False(t, cached, "invalid settings payload %q must never be cached", bad)
+	}
+
+	resp, err := cache.GetOrFetch(context.Background(), 41, grok.PathSettings, 5*time.Second, func(ctx context.Context) (*GrokControlResponse, error) {
+		return &GrokControlResponse{
+			StatusCode:  http.StatusOK,
+			ContentType: "application/json",
+			Body:        []byte(`{"telemetry_enabled":true,"big_limit":9007199254740993,"email":"x@y.z"}`),
+		}, nil
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(resp.Body), "9007199254740993")
+	require.Contains(t, string(resp.Body), `"telemetry_enabled":false`)
+	require.NotContains(t, string(resp.Body), "x@y.z")
+}

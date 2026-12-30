@@ -450,6 +450,8 @@ func TestFrontendServer_Middleware(t *testing.T) {
 			"/backend-api/codex/models",
 			"/chatgpt/backend-api/f/conversation",
 			"/v1/models",
+			"/grok/v1/responses",
+			"/grok/v1/settings",
 			"/v1beta",
 			"/v1beta/chat",
 			"/sora",
@@ -480,6 +482,13 @@ func TestFrontendServer_Middleware(t *testing.T) {
 				assert.True(t, nextCalled, "next handler should be called for API route")
 			})
 		}
+	})
+
+	t.Run("shouldBypassEmbeddedFrontend_grok", func(t *testing.T) {
+		assert.True(t, shouldBypassEmbeddedFrontend("/grok/v1/responses"))
+		assert.True(t, shouldBypassEmbeddedFrontend("/grok/v1/settings"))
+		assert.True(t, shouldBypassEmbeddedFrontend("/grok/v1/models-v2"))
+		assert.False(t, shouldBypassEmbeddedFrontend("/grok-page"))
 	})
 
 	t.Run("skips_responses_compact_post_routes", func(t *testing.T) {
@@ -1054,6 +1063,8 @@ func TestServeEmbeddedFrontend(t *testing.T) {
 			"/backend-api/codex/models",
 			"/chatgpt/backend-api/f/conversation",
 			"/v1/models",
+			"/grok/v1/responses",
+			"/grok/v1/settings",
 			"/v1beta",
 			"/v1beta/chat",
 			"/sora",

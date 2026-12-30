@@ -829,6 +829,7 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		strings.HasPrefix(trimmed, "/backend-api/") ||
 		strings.HasPrefix(trimmed, "/chatgpt/backend-api/") ||
 		strings.HasPrefix(trimmed, "/v1/") ||
+		strings.HasPrefix(trimmed, "/grok/v1/") ||
 		// Retired Gemini/Sora/Antigravity entry points: no routes remain, so these
 		// must reach the router's 404 instead of the SPA index.html.
 		trimmed == "/v1beta" || strings.HasPrefix(trimmed, "/v1beta/") ||

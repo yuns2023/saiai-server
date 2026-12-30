@@ -137,12 +137,15 @@ func TestSanitizeSettingsResponseBody(t *testing.T) {
 		"default_model": "grok-4.7",
 		"min_client_version": "1.0.13",
 		"telemetry_enabled": true,
+		"large_id": 9007199254740993,
 		"user_id": "u-secret",
 		"userId": "u-secret-2",
 		"email": "owner@example.com",
 		"team_id": "t-secret"
 	}`)
-	sanitized := SanitizeSettingsResponseBody(raw)
+	sanitized, err := SanitizeSettingsResponseBody(raw)
+	require.NoError(t, err)
+	require.Contains(t, string(sanitized), "9007199254740993", "exact 64-bit integer must be preserved losslessly")
 
 	var out map[string]any
 	require.NoError(t, json.Unmarshal(sanitized, &out))
@@ -154,6 +157,13 @@ func TestSanitizeSettingsResponseBody(t *testing.T) {
 	require.NotContains(t, out, "userId")
 	require.NotContains(t, out, "email")
 	require.NotContains(t, out, "team_id")
+
+	// Non-object and malformed payloads must fail closed with error.
+	for _, invalid := range []string{"", "not-json", "[]", `[1,2,3]`, "null", `"hello"`, "123", "true"} {
+		outBytes, err := SanitizeSettingsResponseBody([]byte(invalid))
+		require.ErrorIs(t, err, ErrInvalidSettingsPayload, "payload %q must be rejected", invalid)
+		require.Nil(t, outBytes)
+	}
 }
 
 func TestStickyKeyFromHeaders(t *testing.T) {
