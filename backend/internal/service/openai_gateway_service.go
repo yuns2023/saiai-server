@@ -2128,10 +2128,7 @@ func (s *OpenAIGatewayService) IsAccountAllowedForRequest(ctx context.Context, a
 		return true
 	}
 	_, err := s.getSchedulableAccount(ctx, accountID)
-	if errors.Is(err, ErrAccountDeniedForRequest) {
-		return false
-	}
-	return true
+	return !errors.Is(err, ErrAccountDeniedForRequest)
 }
 
 // IsAccountAllowedForClientOS re-checks the current account's strict client OS

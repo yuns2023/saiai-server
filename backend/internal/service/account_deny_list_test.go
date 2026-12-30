@@ -59,11 +59,11 @@ func TestAccountAllowsUserDenyLists(t *testing.T) {
 func TestAccountDenyFilterNeverMutatesSharedSlice(t *testing.T) {
 	accounts := []Account{{ID: 1}, {ID: 2}, {ID: 3}}
 	ctx := denyCtx(8, 30, nil, []int64{2})
-	filtered := filterAccountsDeniedForRequest(ctx, accounts)
+	filtered := filterAccountsAllowedForRequest(ctx, accounts)
 	require.Equal(t, []int64{1, 3}, []int64{filtered[0].ID, filtered[1].ID})
 	require.Len(t, filtered, 2)
 	require.Equal(t, int64(2), accounts[1].ID, "shared snapshot slice untouched")
-	same := filterAccountsDeniedForRequest(denyCtx(8, 30, nil, []int64{9}), accounts)
+	same := filterAccountsAllowedForRequest(denyCtx(8, 30, nil, []int64{9}), accounts)
 	require.Equal(t, &accounts[0], &same[0], "nothing denied: the same slice is returned")
 }
 

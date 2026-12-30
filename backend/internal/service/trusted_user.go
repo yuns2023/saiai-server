@@ -77,37 +77,6 @@ func AccountDenyReason(ctx context.Context, accountID int64) string {
 // dropping the binding, which may be valid for other keys.
 var ErrAccountDeniedForRequest = errors.New("account denied for this request")
 
-// filterAccountsDeniedForRequest drops accounts denied for this request. The
-// input slice may be shared (scheduler snapshot cache) and is never mutated;
-// a new slice is returned only when something was dropped.
-func filterAccountsDeniedForRequest(ctx context.Context, accounts []Account) []Account {
-	if ctx == nil || len(accounts) == 0 {
-		return accounts
-	}
-	sets, ok := ctx.Value(accountDenySetsContextKey{}).(accountDenySets)
-	if !ok || (len(sets.user) == 0 && len(sets.key) == 0) {
-		return accounts
-	}
-	firstDenied := -1
-	for i := range accounts {
-		if AccountDeniedForRequest(ctx, accounts[i].ID) {
-			firstDenied = i
-			break
-		}
-	}
-	if firstDenied < 0 {
-		return accounts
-	}
-	out := make([]Account, 0, len(accounts)-1)
-	out = append(out, accounts[:firstDenied]...)
-	for i := firstDenied + 1; i < len(accounts); i++ {
-		if !AccountDeniedForRequest(ctx, accounts[i].ID) {
-			out = append(out, accounts[i])
-		}
-	}
-	return out
-}
-
 // filterAccountsAllowedForRequest drops accounts that this request may not use
 // (admin deny lists, trusted-user restrictions, and account-level specified
 // users/API keys allowlists). The input slice may be shared (scheduler snapshot
