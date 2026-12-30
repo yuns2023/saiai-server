@@ -744,6 +744,8 @@ var ProviderSet = wire.NewSet(
 	NewClientDeviceService,
 	ProvideOpenAIGatewayService,
 	NewAntigravityGatewayService,
+	NewGrokControlCache,
+	NewGrokGatewayService,
 	NewOAuthService,
 	NewOpenAIOAuthService,
 	NewAntigravityOAuthService,

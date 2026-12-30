@@ -51,7 +51,7 @@ func WithRawInboundEndpoint(ctx context.Context, path string) context.Context {
 //	"/openai/v1/responses/foo"   → "/v1/responses"
 func NormalizeInboundEndpoint(path string) string {
 	path = strings.TrimSpace(path)
-	if strings.HasPrefix(path, "/antigravity/v1internal:") {
+	if strings.HasPrefix(path, "/antigravity/v1internal:") || strings.HasPrefix(path, "/grok/v1/") {
 		return path
 	}
 	switch {

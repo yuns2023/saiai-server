@@ -36,6 +36,11 @@ func TestNormalizeInboundEndpoint(t *testing.T) {
 		// Retired Gemini path has no canonical form any more.
 		{"/v1beta/models", "/v1beta/models"},
 
+		// Dedicated Grok gateway paths are preserved verbatim.
+		{"/grok/v1/responses", "/grok/v1/responses"},
+		{"/grok/v1/chat/completions", "/grok/v1/chat/completions"},
+		{"/grok/v1/messages", "/grok/v1/messages"},
+
 		// Unknown path is returned as-is.
 		{"/v1/embeddings", "/v1/embeddings"},
 		{"", ""},
