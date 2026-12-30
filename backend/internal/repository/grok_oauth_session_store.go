@@ -52,6 +52,31 @@ func (s *grokOAuthSessionStore) Save(ctx context.Context, sessionID string, sess
 	return nil
 }
 
+func (s *grokOAuthSessionStore) Update(ctx context.Context, sessionID string, session *service.GrokOAuthSession, ttl time.Duration) error {
+	if s == nil || s.rdb == nil {
+		return service.ErrGrokOAuthSessionStoreUnavailable
+	}
+	if session == nil || sessionID == "" {
+		return errors.New("invalid grok oauth session")
+	}
+	if ttl <= 0 {
+		return nil
+	}
+	if ttl > service.GrokOAuthMaxSessionTTL {
+		ttl = service.GrokOAuthMaxSessionTTL
+	}
+	data, err := json.Marshal(session)
+	if err != nil {
+		return fmt.Errorf("marshal grok oauth session: %w", err)
+	}
+	// SetXX updates the session only if it still exists so a concurrent delete
+	// after completion/expiry can never be resurrected.
+	if _, err := s.rdb.SetXX(ctx, grokOAuthSessionKey(sessionID), data, ttl).Result(); err != nil {
+		return service.ErrGrokOAuthSessionStoreUnavailable.WithCause(err)
+	}
+	return nil
+}
+
 func (s *grokOAuthSessionStore) Get(ctx context.Context, sessionID string) (*service.GrokOAuthSession, error) {
 	if s == nil || s.rdb == nil {
 		return nil, service.ErrGrokOAuthSessionStoreUnavailable

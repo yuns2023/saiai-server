@@ -32,6 +32,15 @@ func (s *stubGrokSessionStore) Save(_ context.Context, id string, sess *service.
 	return nil
 }
 
+func (s *stubGrokSessionStore) Update(_ context.Context, id string, sess *service.GrokOAuthSession, _ time.Duration) error {
+	if _, ok := s.sessions[id]; !ok {
+		return nil
+	}
+	cp := *sess
+	s.sessions[id] = &cp
+	return nil
+}
+
 func (s *stubGrokSessionStore) Get(_ context.Context, id string) (*service.GrokOAuthSession, error) {
 	v, ok := s.sessions[id]
 	if !ok {
@@ -129,8 +138,15 @@ func TestGrokOAuthHandler_DeviceCodeAndCreate(t *testing.T) {
 	require.Equal(t, http.StatusConflict, w.Code)
 	require.Contains(t, w.Body.String(), "GROK_AUTHORIZATION_PENDING")
 
-	// 3. Poll after approval -> 200 OK, zero token leakage in JSON response.
+	// 2b. Immediate re-poll before NextPollAfter -> 409 GROK_SLOW_DOWN without hitting xAI.
 	client.pollErr = nil
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/admin/grok/create-from-device", bytes.NewReader(createBody)))
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.Contains(t, w.Body.String(), "GROK_SLOW_DOWN")
+
+	// 3. Poll after interval elapses -> 200 OK, zero token leakage in JSON response.
+	store.sessions[dcResp.Data.SessionID].NextPollAfter = time.Time{}
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/admin/grok/create-from-device", bytes.NewReader(createBody)))
 	require.Equal(t, http.StatusOK, w.Code)

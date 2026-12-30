@@ -156,6 +156,7 @@ type GrokOAuthSession struct {
 	ProxyID                 *int64    `json:"proxy_id,omitempty"`
 	ProxyURL                string    `json:"proxy_url,omitempty"`
 	Interval                int64     `json:"interval"`
+	NextPollAfter           time.Time `json:"next_poll_after,omitempty"`
 	ExpiresAt               time.Time `json:"expires_at"`
 	CreatedAt               time.Time `json:"created_at"`
 }
@@ -163,6 +164,7 @@ type GrokOAuthSession struct {
 // GrokOAuthSessionStore persists short-TTL Device Code sessions in shared Redis.
 type GrokOAuthSessionStore interface {
 	Save(ctx context.Context, sessionID string, session *GrokOAuthSession, ttl time.Duration) error
+	Update(ctx context.Context, sessionID string, session *GrokOAuthSession, ttl time.Duration) error
 	Get(ctx context.Context, sessionID string) (*GrokOAuthSession, error)
 	Delete(ctx context.Context, sessionID string) error
 }
@@ -560,7 +562,7 @@ func (s *GrokOAuthService) CreateAccountFromDevice(ctx context.Context, input Gr
 	flowCtx, cancel := context.WithTimeout(ctx, GrokOAuthFlowTimeout)
 	defer cancel()
 
-	tokResp, err := s.pollDeviceTokenHandlingSession(flowCtx, sessionID, session.DeviceCode, proxyURL)
+	tokResp, err := s.pollDeviceTokenHandlingSession(flowCtx, sessionID, session, proxyURL)
 	if err != nil {
 		return nil, err
 	}
@@ -648,7 +650,8 @@ func (s *GrokOAuthService) ReauthAccountFromDevice(ctx context.Context, accountI
 	}
 	defer lockRelease()
 
-	lockCtx, lockCancel := context.WithTimeout(ctx, GrokRefreshLockBudget)
+	lockDeadline := time.Now().Add(GrokRefreshLockBudget)
+	lockCtx, lockCancel := context.WithDeadline(ctx, lockDeadline)
 	defer lockCancel()
 
 	existing, err := s.accountRepo.GetByID(lockCtx, accountID)
@@ -670,18 +673,16 @@ func (s *GrokOAuthService) ReauthAccountFromDevice(ctx context.Context, accountI
 		proxyURL = proxyURLOverride
 	} else if proxyURL == "" {
 		accProxy, pErr := s.resolveAccountProxyURL(lockCtx, existing)
-		if pErr != nil && (errors.Is(pErr, context.Canceled) || errors.Is(pErr, context.DeadlineExceeded)) {
+		if pErr != nil {
 			return nil, pErr
 		}
-		if pErr == nil {
-			proxyURL = accProxy
-		}
+		proxyURL = accProxy
 	}
 
 	flowCtx, cancel := context.WithTimeout(lockCtx, GrokOAuthFlowTimeout)
 	defer cancel()
 
-	tokResp, err := s.pollDeviceTokenHandlingSession(flowCtx, sessionID, session.DeviceCode, proxyURL)
+	tokResp, err := s.pollDeviceTokenHandlingSession(flowCtx, sessionID, session, proxyURL)
 	if err != nil {
 		return nil, err
 	}
@@ -692,7 +693,7 @@ func (s *GrokOAuthService) ReauthAccountFromDevice(ctx context.Context, accountI
 	}
 	if expectedUserID != "" {
 		gotUserID := strings.TrimSpace(sub.UserID)
-		if gotUserID != "" && gotUserID != expectedUserID {
+		if gotUserID == "" || gotUserID != expectedUserID {
 			return nil, ErrGrokReauthIdentityMismatch
 		}
 	}
@@ -700,9 +701,15 @@ func (s *GrokOAuthService) ReauthAccountFromDevice(ctx context.Context, accountI
 	now := s.now()
 	expiresAt := now.Add(time.Duration(tokResp.ExpiresIn) * time.Second).UTC()
 
+	// Once upstream token exchange succeeded, persist within the remaining lock
+	// budget even if the caller disconnects or the runtime switch flips off
+	// mid-flight so newly issued/rotated refresh tokens are never dropped.
+	persistCtx, persistCancel := context.WithDeadline(context.WithoutCancel(ctx), lockDeadline)
+	defer persistCancel()
+
 	clearedTempUnsched := false
-	committed, err := s.accountRepo.UpdateLocked(lockCtx, accountID, func(locked *Account) error {
-		if !IsGrokAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+	committed, err := s.accountRepo.UpdateLocked(persistCtx, accountID, func(locked *Account) error {
+		if !isGrokAccountRowStructurallyValid(locked) {
 			return ErrGrokAccountNotManageable
 		}
 		if locked.GetCredentialAsInt64("_token_version") != expectedVersion {
@@ -758,11 +765,11 @@ func (s *GrokOAuthService) ReauthAccountFromDevice(ctx context.Context, accountI
 	}
 
 	if clearedTempUnsched && s.tempUnschedCache != nil {
-		if clearErr := s.tempUnschedCache.DeleteTempUnsched(ctx, committed.ID); clearErr != nil {
+		if clearErr := s.tempUnschedCache.DeleteTempUnsched(persistCtx, committed.ID); clearErr != nil {
 			slog.Warn("grok_oauth.clear_temp_unsched_cache_failed", "account_id", committed.ID, "error", clearErr)
 		}
 	}
-	s.invalidateTokenCache(ctx, committed)
+	s.invalidateTokenCache(persistCtx, committed)
 
 	return buildGrokOAuthAccountResult(committed, &expiresAt), nil
 }
@@ -806,7 +813,8 @@ func (s *GrokOAuthService) refreshAccountLocked(ctx context.Context, accountID i
 	}
 	defer releaseRefreshLockDetached(ctx, s.tokenCache, cacheKey, lockToken)
 
-	lockCtx, lockCancel := context.WithTimeout(ctx, GrokRefreshLockBudget)
+	lockDeadline := time.Now().Add(GrokRefreshLockBudget)
+	lockCtx, lockCancel := context.WithDeadline(ctx, lockDeadline)
 	defer lockCancel()
 
 	freshAccount, err := s.accountRepo.GetByID(lockCtx, accountID)
@@ -846,7 +854,9 @@ func (s *GrokOAuthService) refreshAccountLocked(ctx context.Context, accountID i
 			SafeMessage: "missing refresh_token",
 		}
 		if source == GrokRefreshBackground {
-			s.markRevokedIfVersion(lockCtx, accountID, expectedVersion, revErr.SafeMessage)
+			persistCtx, persistCancel := context.WithDeadline(context.WithoutCancel(ctx), lockDeadline)
+			s.markRevokedIfVersion(persistCtx, accountID, expectedVersion, revErr.SafeMessage)
+			persistCancel()
 		}
 		return nil, &GrokRefreshError{Err: revErr, ObservedVersion: expectedVersion}
 	}
@@ -869,7 +879,9 @@ func (s *GrokOAuthService) refreshAccountLocked(ctx context.Context, accountID i
 	if err != nil {
 		if source == GrokRefreshBackground {
 			if oauthErr, ok := grok.AsOAuthError(err); ok && oauthErr.Kind == grok.ErrKindAccountAuthRevoked {
-				s.markRevokedIfVersion(lockCtx, accountID, expectedVersion, oauthErr.SafeMessage)
+				persistCtx, persistCancel := context.WithDeadline(context.WithoutCancel(ctx), lockDeadline)
+				s.markRevokedIfVersion(persistCtx, accountID, expectedVersion, oauthErr.SafeMessage)
+				persistCancel()
 			}
 		}
 		return nil, &GrokRefreshError{Err: err, ObservedVersion: expectedVersion}
@@ -882,16 +894,16 @@ func (s *GrokOAuthService) refreshAccountLocked(ctx context.Context, accountID i
 	}
 	expiresAt := now.Add(time.Duration(rfResp.ExpiresIn) * time.Second).UTC()
 
+	// Once upstream RefreshToken succeeded, persist within the remaining lock
+	// budget even if the caller disconnects or the runtime gate flips off
+	// mid-flight, otherwise a rotated refresh_token would be permanently lost.
+	persistCtx, persistCancel := context.WithDeadline(context.WithoutCancel(ctx), lockDeadline)
+	defer persistCancel()
+
 	clearedTempUnsched := false
-	committed, err := s.accountRepo.UpdateLocked(lockCtx, accountID, func(locked *Account) error {
-		if source == GrokRefreshBackground {
-			if locked.Type != AccountTypeOAuth || !IsGrokAccountUsable(locked.Platform, locked.Credentials) {
-				return ErrGrokAccountNotManageable
-			}
-		} else {
-			if !IsGrokAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
-				return ErrGrokAccountNotManageable
-			}
+	committed, err := s.accountRepo.UpdateLocked(persistCtx, accountID, func(locked *Account) error {
+		if !isGrokAccountRowStructurallyValid(locked) {
+			return ErrGrokAccountNotManageable
 		}
 		if locked.GetCredentialAsInt64("_token_version") != expectedVersion {
 			return ErrGrokVersionConflict
@@ -933,11 +945,11 @@ func (s *GrokOAuthService) refreshAccountLocked(ctx context.Context, accountID i
 	}
 
 	if clearedTempUnsched && s.tempUnschedCache != nil {
-		if clearErr := s.tempUnschedCache.DeleteTempUnsched(lockCtx, committed.ID); clearErr != nil {
+		if clearErr := s.tempUnschedCache.DeleteTempUnsched(persistCtx, committed.ID); clearErr != nil {
 			slog.Warn("grok_oauth.clear_temp_unsched_cache_failed", "account_id", committed.ID, "error", clearErr)
 		}
 	}
-	s.invalidateTokenCache(lockCtx, committed)
+	s.invalidateTokenCache(persistCtx, committed)
 
 	return &GrokRefreshResult{
 		Outcome:         GrokRefreshOutcomeRefreshed,
@@ -969,9 +981,18 @@ func (s *GrokOAuthService) TestAccountConnection(ctx context.Context, account *A
 	return s.client.FetchUserSubscription(ctx, accessToken, proxyURL)
 }
 
+// isGrokAccountRowStructurallyValid checks the immutable row invariants for a
+// Grok OAuth account independent of runtime feature switches.
+func isGrokAccountRowStructurallyValid(locked *Account) bool {
+	return locked != nil &&
+		locked.Platform == PlatformGrok &&
+		locked.Type == AccountTypeOAuth &&
+		HasGrokAccountMarker(locked.Credentials)
+}
+
 func (s *GrokOAuthService) markRevokedIfVersion(ctx context.Context, accountID, expectedVersion int64, safeMsg string) {
 	_, err := s.accountRepo.UpdateLocked(ctx, accountID, func(locked *Account) error {
-		if !IsGrokAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+		if !isGrokAccountRowStructurallyValid(locked) {
 			return ErrGrokVersionConflict
 		}
 		if locked.GetCredentialAsInt64("_token_version") != expectedVersion {
@@ -1039,14 +1060,37 @@ func (s *GrokOAuthService) loadValidSession(ctx context.Context, sessionID strin
 	return session, nil
 }
 
-func (s *GrokOAuthService) pollDeviceTokenHandlingSession(ctx context.Context, sessionID, deviceCode, proxyURL string) (*grok.TokenResponse, error) {
-	tokResp, err := s.client.PollDeviceToken(ctx, deviceCode, proxyURL)
+func (s *GrokOAuthService) pollDeviceTokenHandlingSession(ctx context.Context, sessionID string, session *GrokOAuthSession, proxyURL string) (*grok.TokenResponse, error) {
+	if !session.NextPollAfter.IsZero() && s.now().Before(session.NextPollAfter) {
+		return nil, ErrGrokSlowDown
+	}
+	tokResp, err := s.client.PollDeviceToken(ctx, session.DeviceCode, proxyURL)
 	if err != nil {
 		if oauthErr, ok := grok.AsOAuthError(err); ok {
 			switch oauthErr.Kind {
 			case grok.ErrKindAuthorizationPending:
+				now := s.now()
+				intervalSec := session.Interval
+				if intervalSec < 5 {
+					intervalSec = 5
+				}
+				updated := *session
+				updated.Interval = intervalSec
+				updated.NextPollAfter = now.Add(time.Duration(intervalSec) * time.Second)
+				s.persistSessionPollState(ctx, sessionID, &updated, now)
 				return nil, ErrGrokAuthorizationPending
 			case grok.ErrKindSlowDown:
+				now := s.now()
+				intervalSec := session.Interval
+				if intervalSec < 5 {
+					intervalSec = 5
+				}
+				// Per RFC 8628 Section 3.5, increase polling interval by 5 seconds.
+				intervalSec += 5
+				updated := *session
+				updated.Interval = intervalSec
+				updated.NextPollAfter = now.Add(time.Duration(intervalSec) * time.Second)
+				s.persistSessionPollState(ctx, sessionID, &updated, now)
 				return nil, ErrGrokSlowDown
 			case grok.ErrKindExpiredToken:
 				_ = s.sessionStore.Delete(context.WithoutCancel(ctx), sessionID)
@@ -1066,6 +1110,22 @@ func (s *GrokOAuthService) pollDeviceTokenHandlingSession(ctx context.Context, s
 	// Success: delete session immediately so it cannot be replayed.
 	_ = s.sessionStore.Delete(context.WithoutCancel(ctx), sessionID)
 	return tokResp, nil
+}
+
+func (s *GrokOAuthService) persistSessionPollState(ctx context.Context, sessionID string, updated *GrokOAuthSession, now time.Time) {
+	if s.sessionStore == nil || updated == nil {
+		return
+	}
+	remaining := updated.ExpiresAt.Sub(now)
+	if remaining <= 0 {
+		return
+	}
+	if remaining > GrokOAuthMaxSessionTTL {
+		remaining = GrokOAuthMaxSessionTTL
+	}
+	if err := s.sessionStore.Update(context.WithoutCancel(ctx), sessionID, updated, remaining); err != nil {
+		slog.Warn("grok_oauth.update_session_poll_state_failed", "error", err)
+	}
 }
 
 func (s *GrokOAuthService) verifySubscription(ctx context.Context, accessToken, proxyURL string) (*grok.UserSubscriptionResponse, error) {

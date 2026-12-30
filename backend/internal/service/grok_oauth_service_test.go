@@ -20,17 +20,34 @@ import (
 type fakeGrokSessionStore struct {
 	mu       sync.Mutex
 	sessions map[string]*GrokOAuthSession
+	lastTTL  map[string]time.Duration
 }
 
 func newFakeGrokSessionStore() *fakeGrokSessionStore {
-	return &fakeGrokSessionStore{sessions: make(map[string]*GrokOAuthSession)}
+	return &fakeGrokSessionStore{
+		sessions: make(map[string]*GrokOAuthSession),
+		lastTTL:  make(map[string]time.Duration),
+	}
 }
 
-func (s *fakeGrokSessionStore) Save(_ context.Context, sessionID string, session *GrokOAuthSession, _ time.Duration) error {
+func (s *fakeGrokSessionStore) Save(_ context.Context, sessionID string, session *GrokOAuthSession, ttl time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp := *session
 	s.sessions[sessionID] = &cp
+	s.lastTTL[sessionID] = ttl
+	return nil
+}
+
+func (s *fakeGrokSessionStore) Update(_ context.Context, sessionID string, session *GrokOAuthSession, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.sessions[sessionID]; !exists {
+		return nil
+	}
+	cp := *session
+	s.sessions[sessionID] = &cp
+	s.lastTTL[sessionID] = ttl
 	return nil
 }
 
@@ -112,7 +129,10 @@ func (r *fakeGrokAccountRepo) GetByID(_ context.Context, id int64) (*Account, er
 	return &cp, nil
 }
 
-func (r *fakeGrokAccountRepo) UpdateLocked(_ context.Context, id int64, fn func(*Account) error) (*Account, error) {
+func (r *fakeGrokAccountRepo) UpdateLocked(ctx context.Context, id int64, fn func(*Account) error) (*Account, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	acc, ok := r.accounts[id]
@@ -130,6 +150,23 @@ func (r *fakeGrokAccountRepo) UpdateLocked(_ context.Context, id int64, fn func(
 	out.Credentials = maps.Clone(cp.Credentials)
 	out.Extra = maps.Clone(cp.Extra)
 	return &out, nil
+}
+
+type fakeGrokProxyRepo struct {
+	ProxyRepository
+	proxies map[int64]*Proxy
+	err     error
+}
+
+func (r *fakeGrokProxyRepo) GetByID(_ context.Context, id int64) (*Proxy, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	p, ok := r.proxies[id]
+	if !ok {
+		return nil, ErrProxyNotFound
+	}
+	return p, nil
 }
 
 type fakeGrokGroupRepo struct {
@@ -313,6 +350,8 @@ func TestGrokOAuthService_DeviceFlowAndAllowlist(t *testing.T) {
 
 	svc := NewGrokOAuthService(accRepo, grpRepo, nil, keyRepo, store, newFakeGrokTokenCache(), nil, nil, &config.Config{})
 	svc.SetClientForTest(client)
+	clock := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	svc.nowFunc = func() time.Time { return clock }
 
 	dcRes, err := svc.StartDeviceAuthorization(context.Background(), nil)
 	require.NoError(t, err)
@@ -335,6 +374,9 @@ func TestGrokOAuthService_DeviceFlowAndAllowlist(t *testing.T) {
 	sess, _ := store.Get(context.Background(), dcRes.SessionID)
 	require.NotNil(t, sess)
 
+	// Advance past initial 5s interval before next upstream poll.
+	clock = clock.Add(5 * time.Second)
+
 	// Attempt 2: slow_down must NOT delete session.
 	_, err = svc.CreateAccountFromDevice(context.Background(), GrokCreateFromDeviceInput{
 		SessionID: dcRes.SessionID,
@@ -343,6 +385,9 @@ func TestGrokOAuthService_DeviceFlowAndAllowlist(t *testing.T) {
 	require.ErrorIs(t, err, ErrGrokSlowDown)
 	sess, _ = store.Get(context.Background(), dcRes.SessionID)
 	require.NotNil(t, sess)
+
+	// Advance past extended 10s interval before final poll.
+	clock = clock.Add(10 * time.Second)
 
 	// Attempt 3: succeeds, deletes session, persists grok_v1 + allowlist + rate_multiplier.
 	rate := 1.5
@@ -467,4 +512,398 @@ func TestGrokOAuthService_RefreshRotationAndReauth(t *testing.T) {
 	}
 	_, err = svc.ReauthAccountFromDevice(context.Background(), 1, GrokReauthInput{SessionID: "sess-mismatch"})
 	require.ErrorIs(t, err, ErrGrokReauthIdentityMismatch)
+}
+
+func TestGrokOAuthService_RefreshAndReauthPersistWhenGateClosesMidFlight(t *testing.T) {
+	defer domain.SetGrokSwitches(domain.GrokSwitches{})
+
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	t.Run("refresh persists rotated token after switches turn off mid-flight", func(t *testing.T) {
+		domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, SchedulingEnabled: true})
+		accRepo := newFakeGrokAccountRepo()
+		accRepo.accounts[1] = &Account{
+			ID:       1,
+			Name:     "grok-1",
+			Platform: PlatformGrok,
+			Type:     AccountTypeOAuth,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				GrokAccountMarkerKey: true,
+				"access_token":       "old-at",
+				"refresh_token":      "old-rt",
+				"expires_at":         now.Add(10 * time.Minute).Format(time.RFC3339),
+				"expires_in":         int64(21600),
+				"_token_version":     int64(10),
+				"_auth_version":      int64(5),
+			},
+		}
+		client := &fakeGrokOAuthClient{
+			refreshFn: func(_ context.Context, _ string, _ string) (*grok.TokenResponse, error) {
+				// Simulate admin disabling both switches while upstream refresh is in flight.
+				domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: false, SchedulingEnabled: false})
+				return &grok.TokenResponse{
+					AccessToken:  "new-at-midflight",
+					RefreshToken: "rotated-rt-midflight",
+					ExpiresIn:    21600,
+				}, nil
+			},
+		}
+		svc := NewGrokOAuthService(accRepo, nil, nil, nil, newFakeGrokSessionStore(), newFakeGrokTokenCache(), nil, nil, &config.Config{})
+		svc.SetClientForTest(client)
+		svc.nowFunc = func() time.Time { return now }
+
+		res, err := svc.RefreshAccount(context.Background(), 1, GrokRefreshBackground)
+		require.NoError(t, err)
+		require.Equal(t, GrokRefreshOutcomeRefreshed, res.Outcome)
+		saved, err := accRepo.GetByID(context.Background(), 1)
+		require.NoError(t, err)
+		require.Equal(t, "new-at-midflight", saved.GetCredential("access_token"))
+		require.Equal(t, "rotated-rt-midflight", saved.GetCredential("refresh_token"))
+	})
+
+	t.Run("reauth persists rotated token after platform switch turns off mid-flight", func(t *testing.T) {
+		domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true})
+		store := newFakeGrokSessionStore()
+		require.NoError(t, store.Save(context.Background(), "sess-gate", &GrokOAuthSession{
+			DeviceCode: "dc-gate",
+			ExpiresAt:  now.Add(10 * time.Minute),
+			Interval:   5,
+		}, 10*time.Minute))
+		accRepo := newFakeGrokAccountRepo()
+		accRepo.accounts[2] = &Account{
+			ID:       2,
+			Name:     "grok-2",
+			Platform: PlatformGrok,
+			Type:     AccountTypeOAuth,
+			Status:   StatusError,
+			Credentials: map[string]any{
+				GrokAccountMarkerKey: true,
+				"access_token":       "old-at",
+				"refresh_token":      "old-rt",
+				"_token_version":     int64(10),
+				"_auth_version":      int64(5),
+			},
+			Extra: map[string]any{grok.ExtraKeyXAIUserID: "xai_u_2"},
+		}
+		client := &fakeGrokOAuthClient{
+			pollFn: func(context.Context, string, string) (*grok.TokenResponse, error) {
+				domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: false})
+				return &grok.TokenResponse{
+					AccessToken:  "reauth-at",
+					RefreshToken: "reauth-rt",
+					ExpiresIn:    21600,
+				}, nil
+			},
+			subFn: func(context.Context, string, string) (*grok.UserSubscriptionResponse, error) {
+				return &grok.UserSubscriptionResponse{
+					UserID:            "xai_u_2",
+					SubscriptionTier:  "GrokPro",
+					HasGrokCodeAccess: true,
+				}, nil
+			},
+		}
+		svc := NewGrokOAuthService(accRepo, nil, nil, nil, store, newFakeGrokTokenCache(), nil, nil, &config.Config{})
+		svc.SetClientForTest(client)
+		svc.nowFunc = func() time.Time { return now }
+
+		res, err := svc.ReauthAccountFromDevice(context.Background(), 2, GrokReauthInput{SessionID: "sess-gate"})
+		require.NoError(t, err)
+		require.Equal(t, StatusActive, res.Account.Status)
+		saved, err := accRepo.GetByID(context.Background(), 2)
+		require.NoError(t, err)
+		require.Equal(t, "reauth-rt", saved.GetCredential("refresh_token"))
+	})
+}
+
+func TestGrokOAuthService_RefreshAndReauthPersistOnCallerCancel(t *testing.T) {
+	defer domain.SetGrokSwitches(domain.GrokSwitches{})
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, SchedulingEnabled: true})
+
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	t.Run("refresh commits rotated token even when caller cancels right after upstream returns", func(t *testing.T) {
+		accRepo := newFakeGrokAccountRepo()
+		accRepo.accounts[1] = &Account{
+			ID:       1,
+			Name:     "grok-1",
+			Platform: PlatformGrok,
+			Type:     AccountTypeOAuth,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				GrokAccountMarkerKey: true,
+				"access_token":       "old-at",
+				"refresh_token":      "old-rt",
+				"expires_at":         now.Add(10 * time.Minute).Format(time.RFC3339),
+				"expires_in":         int64(21600),
+				"_token_version":     int64(10),
+				"_auth_version":      int64(5),
+			},
+		}
+		reqCtx, cancel := context.WithCancel(context.Background())
+		client := &fakeGrokOAuthClient{
+			refreshFn: func(_ context.Context, _ string, _ string) (*grok.TokenResponse, error) {
+				// Simulate caller disconnect right as upstream finishes rotating the token.
+				cancel()
+				return &grok.TokenResponse{
+					AccessToken:  "new-at-canceled",
+					RefreshToken: "rotated-rt-canceled",
+					ExpiresIn:    21600,
+				}, nil
+			},
+		}
+		svc := NewGrokOAuthService(accRepo, nil, nil, nil, newFakeGrokSessionStore(), newFakeGrokTokenCache(), nil, nil, &config.Config{})
+		svc.SetClientForTest(client)
+		svc.nowFunc = func() time.Time { return now }
+
+		res, err := svc.RefreshAccount(reqCtx, 1, GrokRefreshManual)
+		require.NoError(t, err)
+		require.Equal(t, GrokRefreshOutcomeRefreshed, res.Outcome)
+		saved, err := accRepo.GetByID(context.Background(), 1)
+		require.NoError(t, err)
+		require.Equal(t, "rotated-rt-canceled", saved.GetCredential("refresh_token"))
+	})
+
+	t.Run("reauth commits rotated token even when caller cancels right after upstream verification", func(t *testing.T) {
+		store := newFakeGrokSessionStore()
+		require.NoError(t, store.Save(context.Background(), "sess-cancel", &GrokOAuthSession{
+			DeviceCode: "dc-cancel",
+			ExpiresAt:  now.Add(10 * time.Minute),
+			Interval:   5,
+		}, 10*time.Minute))
+		accRepo := newFakeGrokAccountRepo()
+		accRepo.accounts[2] = &Account{
+			ID:       2,
+			Name:     "grok-2",
+			Platform: PlatformGrok,
+			Type:     AccountTypeOAuth,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				GrokAccountMarkerKey: true,
+				"access_token":       "old-at",
+				"refresh_token":      "old-rt",
+				"_token_version":     int64(10),
+				"_auth_version":      int64(5),
+			},
+			Extra: map[string]any{grok.ExtraKeyXAIUserID: "xai_u_2"},
+		}
+		reqCtx, cancel := context.WithCancel(context.Background())
+		client := &fakeGrokOAuthClient{
+			pollFn: func(context.Context, string, string) (*grok.TokenResponse, error) {
+				return &grok.TokenResponse{
+					AccessToken:  "reauth-at-cancel",
+					RefreshToken: "reauth-rt-cancel",
+					ExpiresIn:    21600,
+				}, nil
+			},
+			subFn: func(context.Context, string, string) (*grok.UserSubscriptionResponse, error) {
+				cancel()
+				return &grok.UserSubscriptionResponse{
+					UserID:            "xai_u_2",
+					SubscriptionTier:  "GrokPro",
+					HasGrokCodeAccess: true,
+				}, nil
+			},
+		}
+		svc := NewGrokOAuthService(accRepo, nil, nil, nil, store, newFakeGrokTokenCache(), nil, nil, &config.Config{})
+		svc.SetClientForTest(client)
+		svc.nowFunc = func() time.Time { return now }
+
+		res, err := svc.ReauthAccountFromDevice(reqCtx, 2, GrokReauthInput{SessionID: "sess-cancel"})
+		require.NoError(t, err)
+		require.NotNil(t, res.Account)
+		saved, err := accRepo.GetByID(context.Background(), 2)
+		require.NoError(t, err)
+		require.Equal(t, "reauth-rt-cancel", saved.GetCredential("refresh_token"))
+	})
+}
+
+func TestGrokOAuthService_ReauthRejectsEmptyUpstreamUserID(t *testing.T) {
+	defer domain.SetGrokSwitches(domain.GrokSwitches{})
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true})
+
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	store := newFakeGrokSessionStore()
+	require.NoError(t, store.Save(context.Background(), "sess-empty-uid", &GrokOAuthSession{
+		DeviceCode: "dc-empty",
+		ExpiresAt:  now.Add(10 * time.Minute),
+		Interval:   5,
+	}, 10*time.Minute))
+
+	accRepo := newFakeGrokAccountRepo()
+	accRepo.accounts[1] = &Account{
+		ID:       1,
+		Name:     "grok-1",
+		Platform: PlatformGrok,
+		Type:     AccountTypeOAuth,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			GrokAccountMarkerKey: true,
+			"access_token":       "old-at",
+			"refresh_token":      "old-rt",
+			"_token_version":     int64(10),
+			"_auth_version":      int64(5),
+		},
+		Extra: map[string]any{grok.ExtraKeyXAIUserID: "xai_u_existing"},
+	}
+
+	client := &fakeGrokOAuthClient{
+		pollFn: func(context.Context, string, string) (*grok.TokenResponse, error) {
+			return &grok.TokenResponse{AccessToken: "at-new", RefreshToken: "rt-new", ExpiresIn: 21600}, nil
+		},
+		subFn: func(context.Context, string, string) (*grok.UserSubscriptionResponse, error) {
+			return &grok.UserSubscriptionResponse{
+				UserID:            "   ", // missing upstream identity
+				HasGrokCodeAccess: true,
+			}, nil
+		},
+	}
+
+	svc := NewGrokOAuthService(accRepo, nil, nil, nil, store, newFakeGrokTokenCache(), nil, nil, &config.Config{})
+	svc.SetClientForTest(client)
+	svc.nowFunc = func() time.Time { return now }
+
+	_, err := svc.ReauthAccountFromDevice(context.Background(), 1, GrokReauthInput{SessionID: "sess-empty-uid"})
+	require.ErrorIs(t, err, ErrGrokReauthIdentityMismatch)
+
+	// Existing credentials must remain untouched.
+	saved, err := accRepo.GetByID(context.Background(), 1)
+	require.NoError(t, err)
+	require.Equal(t, "old-rt", saved.GetCredential("refresh_token"))
+}
+
+func TestGrokOAuthService_ReauthFailsWhenConfiguredProxyUnavailable(t *testing.T) {
+	defer domain.SetGrokSwitches(domain.GrokSwitches{})
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true})
+
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	store := newFakeGrokSessionStore()
+	require.NoError(t, store.Save(context.Background(), "sess-proxy", &GrokOAuthSession{
+		DeviceCode: "dc-proxy",
+		ExpiresAt:  now.Add(10 * time.Minute),
+		Interval:   5,
+	}, 10*time.Minute))
+
+	missingProxyID := int64(999)
+	accRepo := newFakeGrokAccountRepo()
+	accRepo.accounts[1] = &Account{
+		ID:       1,
+		Name:     "grok-proxy",
+		Platform: PlatformGrok,
+		Type:     AccountTypeOAuth,
+		Status:   StatusActive,
+		ProxyID:  &missingProxyID,
+		Credentials: map[string]any{
+			GrokAccountMarkerKey: true,
+			"access_token":       "old-at",
+			"refresh_token":      "old-rt",
+			"_token_version":     int64(10),
+		},
+	}
+
+	pollCalls := 0
+	client := &fakeGrokOAuthClient{
+		pollFn: func(context.Context, string, string) (*grok.TokenResponse, error) {
+			pollCalls++
+			return &grok.TokenResponse{AccessToken: "at", RefreshToken: "rt", ExpiresIn: 21600}, nil
+		},
+	}
+	proxyRepo := &fakeGrokProxyRepo{proxies: map[int64]*Proxy{}}
+
+	svc := NewGrokOAuthService(accRepo, nil, proxyRepo, nil, store, newFakeGrokTokenCache(), nil, nil, &config.Config{})
+	svc.SetClientForTest(client)
+	svc.nowFunc = func() time.Time { return now }
+
+	_, err := svc.ReauthAccountFromDevice(context.Background(), 1, GrokReauthInput{SessionID: "sess-proxy"})
+	require.Error(t, err)
+	require.Equal(t, 0, pollCalls, "must not fall back to direct egress when configured account proxy cannot be resolved")
+}
+
+func TestGrokOAuthService_DevicePollIntervalAndSlowDownBackoff(t *testing.T) {
+	defer domain.SetGrokSwitches(domain.GrokSwitches{})
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true})
+
+	clock := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	store := newFakeGrokSessionStore()
+	accRepo := newFakeGrokAccountRepo()
+
+	pollCalls := 0
+	client := &fakeGrokOAuthClient{
+		startFn: func(context.Context, string) (*grok.DeviceCodeResponse, error) {
+			return &grok.DeviceCodeResponse{
+				DeviceCode:              "dc-interval",
+				UserCode:                "INTV-1234",
+				VerificationURI:         "https://accounts.x.ai/oauth2/device",
+				VerificationURIComplete: "https://accounts.x.ai/oauth2/device?user_code=INTV-1234",
+				ExpiresIn:               600,
+				Interval:                5,
+			}, nil
+		},
+		pollFn: func(context.Context, string, string) (*grok.TokenResponse, error) {
+			pollCalls++
+			switch pollCalls {
+			case 1:
+				return nil, &grok.OAuthError{Kind: grok.ErrKindAuthorizationPending, OAuthCode: "authorization_pending"}
+			case 2:
+				return nil, &grok.OAuthError{Kind: grok.ErrKindSlowDown, OAuthCode: "slow_down"}
+			default:
+				return &grok.TokenResponse{AccessToken: "at-ok", RefreshToken: "rt-ok", ExpiresIn: 21600}, nil
+			}
+		},
+		subFn: func(context.Context, string, string) (*grok.UserSubscriptionResponse, error) {
+			return &grok.UserSubscriptionResponse{
+				UserID:            "xai_u_intv",
+				SubscriptionTier:  "GrokPro",
+				HasGrokCodeAccess: true,
+			}, nil
+		},
+	}
+
+	svc := NewGrokOAuthService(accRepo, nil, nil, nil, store, newFakeGrokTokenCache(), nil, nil, &config.Config{})
+	svc.SetClientForTest(client)
+	svc.nowFunc = func() time.Time { return clock }
+
+	dc, err := svc.StartDeviceAuthorization(context.Background(), nil)
+	require.NoError(t, err)
+
+	// Poll 1 at t=0s -> upstream returns authorization_pending, sets NextPollAfter = t+5s.
+	_, err = svc.CreateAccountFromDevice(context.Background(), GrokCreateFromDeviceInput{SessionID: dc.SessionID})
+	require.ErrorIs(t, err, ErrGrokAuthorizationPending)
+	require.Equal(t, 1, pollCalls)
+
+	sess, _ := store.Get(context.Background(), dc.SessionID)
+	require.NotNil(t, sess)
+	require.Equal(t, int64(5), sess.Interval)
+	require.Equal(t, clock.Add(5*time.Second), sess.NextPollAfter)
+
+	// Immediate re-poll at t=2s -> rejected locally with ErrGrokSlowDown WITHOUT calling xAI.
+	clock = clock.Add(2 * time.Second)
+	_, err = svc.CreateAccountFromDevice(context.Background(), GrokCreateFromDeviceInput{SessionID: dc.SessionID})
+	require.ErrorIs(t, err, ErrGrokSlowDown)
+	require.Equal(t, 1, pollCalls, "poll before NextPollAfter must not hit xAI")
+
+	// Poll 2 at t=5s -> hits xAI, upstream returns slow_down -> Interval increases 5s -> 10s, NextPollAfter = t+15s.
+	clock = clock.Add(3 * time.Second)
+	_, err = svc.CreateAccountFromDevice(context.Background(), GrokCreateFromDeviceInput{SessionID: dc.SessionID})
+	require.ErrorIs(t, err, ErrGrokSlowDown)
+	require.Equal(t, 2, pollCalls)
+
+	sess, _ = store.Get(context.Background(), dc.SessionID)
+	require.NotNil(t, sess)
+	require.Equal(t, int64(10), sess.Interval)
+	require.Equal(t, clock.Add(10*time.Second), sess.NextPollAfter)
+	require.Equal(t, 595*time.Second, store.lastTTL[dc.SessionID])
+
+	// Re-poll at t=11s (+6s after slow_down, still < +10s) -> blocked locally without calling xAI.
+	clock = clock.Add(6 * time.Second)
+	_, err = svc.CreateAccountFromDevice(context.Background(), GrokCreateFromDeviceInput{SessionID: dc.SessionID})
+	require.ErrorIs(t, err, ErrGrokSlowDown)
+	require.Equal(t, 2, pollCalls, "poll during extended slow_down backoff must not hit xAI")
+
+	// Poll 3 at t=15s (+10s after slow_down) -> hits xAI and completes account creation.
+	clock = clock.Add(4 * time.Second)
+	res, err := svc.CreateAccountFromDevice(context.Background(), GrokCreateFromDeviceInput{SessionID: dc.SessionID})
+	require.NoError(t, err)
+	require.Equal(t, 3, pollCalls)
+	require.Equal(t, "xai_u_intv", res.XAIUserID)
 }
