@@ -96,12 +96,16 @@ func AntigravityGatewayEnabled() bool { return CurrentAntigravitySwitches().Gate
 
 // IsGroupWritablePlatform reports whether a group may be created on platform
 // (or keep platform on update): anthropic and openai always, antigravity
-// only while PlatformEnabled is on.
+// only while AntigravityPlatformEnabled is on, grok only while
+// GrokPlatformEnabled is on.
 func IsGroupWritablePlatform(platform string) bool {
 	if IsSupportedPlatform(platform) {
 		return true
 	}
-	return platform == PlatformAntigravity && AntigravityPlatformEnabled()
+	if platform == PlatformAntigravity {
+		return AntigravityPlatformEnabled()
+	}
+	return platform == PlatformGrok && GrokPlatformEnabled()
 }
 
 // ValidateGroupWritablePlatform is ValidateSupportedPlatform for group writes.
@@ -113,13 +117,17 @@ func ValidateGroupWritablePlatform(platform string) error {
 }
 
 // IsGroupPlatformUserVisible reports whether a group of platform may be listed
-// to or bound by users. Only antigravity is gated (UserVisibleEnabled); other
-// platforms keep their previous behavior.
+// to or bound by users. Antigravity and Grok are gated by their respective
+// UserVisibleEnabled switches; other platforms keep their previous behavior.
 func IsGroupPlatformUserVisible(platform string) bool {
-	if platform != PlatformAntigravity {
+	switch platform {
+	case PlatformAntigravity:
+		return AntigravityUserVisible()
+	case PlatformGrok:
+		return GrokUserVisible()
+	default:
 		return true
 	}
-	return AntigravityUserVisible()
 }
 
 // HasAntigravityAccountMarker reports whether credentials carry the agy_v2

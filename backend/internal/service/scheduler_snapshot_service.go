@@ -221,6 +221,44 @@ func refuseInvalidAntigravitySnapshotAccount(account *Account) (*Account, error)
 	return account, nil
 }
 
+// GetGrokAccount fetches an account by ID for the dedicated Grok gateway
+// (cache-first with DB fallback). It enforces Type == oauth and
+// snapshotAccountAllowed(PlatformGrok, account) and never widens GetAccount().
+func (s *SchedulerSnapshotService) GetGrokAccount(ctx context.Context, accountID int64) (*Account, error) {
+	if accountID <= 0 {
+		return nil, nil
+	}
+	if !domain.GrokSchedulingEnabled() {
+		return nil, ErrPlatformUnsupported
+	}
+	if s.cache != nil {
+		account, err := s.cache.GetAccount(ctx, accountID)
+		if err != nil {
+			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] grok account cache read failed: id=%d err=%v", accountID, err)
+		} else if account != nil {
+			return refuseInvalidGrokSnapshotAccount(account)
+		}
+	}
+
+	if err := s.guardFallback(ctx); err != nil {
+		return nil, err
+	}
+	fallbackCtx, cancel := s.withFallbackTimeout(ctx)
+	defer cancel()
+	account, err := s.accountRepo.GetByID(fallbackCtx, accountID)
+	if err != nil || account == nil {
+		return account, err
+	}
+	return refuseInvalidGrokSnapshotAccount(account)
+}
+
+func refuseInvalidGrokSnapshotAccount(account *Account) (*Account, error) {
+	if account == nil || account.Type != AccountTypeOAuth || !snapshotAccountAllowed(PlatformGrok, account) {
+		return nil, ErrGrokAccountNotManageable
+	}
+	return account, nil
+}
+
 // refuseUnsupportedPlatformAccount refuses an account (cached or read from
 // the database, e.g. a sticky session binding) whose platform is retired or
 // unknown, so it is never scheduled. Antigravity accounts are refused here
@@ -260,6 +298,7 @@ func (s *SchedulerSnapshotService) runInitialRebuild() {
 		}
 	}
 	buckets = s.mergeAntigravityBuckets(ctx, buckets)
+	buckets = s.mergeGrokBuckets(ctx, buckets)
 	if err := s.rebuildBuckets(ctx, buckets, "startup"); err != nil {
 		logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] rebuild startup failed: %v", err)
 	}
@@ -611,6 +650,9 @@ func (s *SchedulerSnapshotService) rebuildByGroupIDs(ctx context.Context, groupI
 	if isSnapshotPlatform(PlatformAntigravity) {
 		platforms = append(platforms, PlatformAntigravity)
 	}
+	if isSnapshotPlatform(PlatformGrok) {
+		platforms = append(platforms, PlatformGrok)
+	}
 	var firstErr error
 	for _, platform := range platforms {
 		if err := s.rebuildBucketsForPlatform(ctx, platform, groupIDs, reason); err != nil && firstErr == nil {
@@ -719,6 +761,7 @@ func (s *SchedulerSnapshotService) triggerFullRebuild(reason string) error {
 		}
 	}
 	buckets = s.mergeAntigravityBuckets(ctx, buckets)
+	buckets = s.mergeGrokBuckets(ctx, buckets)
 	return s.rebuildBuckets(ctx, buckets, reason)
 }
 
@@ -811,6 +854,91 @@ func (s *SchedulerSnapshotService) RebuildAntigravityBuckets(ctx context.Context
 	return firstErr
 }
 
+// mergeGrokBuckets preserves existing buckets untouched and appends missing
+// Grok buckets only when GrokSchedulingEnabled is on.
+func (s *SchedulerSnapshotService) mergeGrokBuckets(ctx context.Context, existing []SchedulerBucket) []SchedulerBucket {
+	if !domain.GrokSchedulingEnabled() {
+		return existing
+	}
+	out := make([]SchedulerBucket, 0, len(existing)+2)
+	simple := s.isRunModeSimple()
+	for _, b := range existing {
+		if simple && b.Platform == PlatformGrok && b.GroupID != 0 {
+			continue
+		}
+		out = append(out, b)
+	}
+	out = append(out,
+		SchedulerBucket{GroupID: 0, Platform: PlatformGrok, Mode: SchedulerModeSingle},
+		SchedulerBucket{GroupID: 0, Platform: PlatformGrok, Mode: SchedulerModeForced},
+	)
+	if !simple && s.groupRepo != nil {
+		groups, err := s.groupRepo.ListActive(ctx)
+		if err != nil {
+			slog.Warn("scheduler_snapshot.grok_rebuild_failed", "reason", "list_active_groups", "error", err)
+		} else {
+			for _, g := range groups {
+				if g.Platform != PlatformGrok || g.ID <= 0 {
+					continue
+				}
+				out = append(out,
+					SchedulerBucket{GroupID: g.ID, Platform: PlatformGrok, Mode: SchedulerModeSingle},
+					SchedulerBucket{GroupID: g.ID, Platform: PlatformGrok, Mode: SchedulerModeForced},
+				)
+			}
+		}
+	}
+	return dedupeBuckets(out)
+}
+
+// RebuildGrokBuckets rebuilds Grok scheduler buckets without touching
+// Claude/OpenAI/Antigravity buckets.
+func (s *SchedulerSnapshotService) RebuildGrokBuckets(ctx context.Context, reason string) error {
+	if s == nil || s.cache == nil {
+		return ErrSchedulerCacheNotReady
+	}
+	if !domain.GrokSchedulingEnabled() {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	groupIDs := []int64{0}
+	var firstErr error
+	if !s.isRunModeSimple() && s.groupRepo != nil {
+		groups, err := s.groupRepo.ListActive(ctx)
+		if err != nil {
+			slog.Warn("scheduler_snapshot.grok_rebuild_failed", "reason", reason, "error", err)
+			firstErr = err
+		} else {
+			for _, g := range groups {
+				if g.Platform == PlatformGrok && g.ID > 0 {
+					groupIDs = append(groupIDs, g.ID)
+				}
+			}
+		}
+	}
+	groupIDs = s.normalizeGroupIDs(groupIDs)
+	for _, gid := range groupIDs {
+		for _, mode := range []string{SchedulerModeSingle, SchedulerModeForced} {
+			if err := ctx.Err(); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				return firstErr
+			}
+			bucket := SchedulerBucket{GroupID: gid, Platform: PlatformGrok, Mode: mode}
+			if err := s.rebuildBucket(ctx, bucket, reason); err != nil {
+				slog.Warn("scheduler_snapshot.grok_rebuild_failed", "bucket", bucket.String(), "reason", reason, "error", err)
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+	return firstErr
+}
+
 func (s *SchedulerSnapshotService) checkOutboxLag(ctx context.Context, oldest SchedulerOutboxEvent, watermark int64) {
 	if oldest.CreatedAt.IsZero() || s.cfg == nil {
 		return
@@ -860,11 +988,11 @@ func (s *SchedulerSnapshotService) checkOutboxLag(ctx context.Context, oldest Sc
 
 func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
 	accounts, err := s.loadAccountsFromDBUnfiltered(ctx, bucket, useMixed)
-	if err != nil || bucket.Platform != PlatformAntigravity {
+	if err != nil || (bucket.Platform != PlatformAntigravity && bucket.Platform != PlatformGrok) {
 		return accounts, err
 	}
-	// The repository already drops unmarked antigravity rows; the switch and
-	// marker are checked again here (same predicate as the cached path).
+	// The repository already drops unmarked rows; the switch and marker are
+	// checked again here (same predicate as the cached path).
 	filtered := make([]Account, 0, len(accounts))
 	for i := range accounts {
 		if snapshotAccountAllowed(bucket.Platform, &accounts[i]) {
@@ -1032,6 +1160,9 @@ func (s *SchedulerSnapshotService) defaultBuckets(ctx context.Context) ([]Schedu
 	if domain.AntigravitySchedulingEnabled() {
 		platforms = append(platforms, PlatformAntigravity)
 	}
+	if domain.GrokSchedulingEnabled() {
+		platforms = append(platforms, PlatformGrok)
+	}
 	for _, platform := range platforms {
 		buckets = append(buckets, SchedulerBucket{GroupID: 0, Platform: platform, Mode: SchedulerModeSingle})
 		buckets = append(buckets, SchedulerBucket{GroupID: 0, Platform: platform, Mode: SchedulerModeForced})
@@ -1165,9 +1296,13 @@ func (l *fallbackLimiter) Allow() bool {
 }
 
 // validateSnapshotPlatform: anthropic/openai always have buckets; antigravity
-// only while its scheduling switch is on; anything else is refused as before.
+// and grok only while their respective scheduling switches are on; anything
+// else is refused as before.
 func validateSnapshotPlatform(platform string) error {
 	if platform == PlatformAntigravity && domain.AntigravitySchedulingEnabled() {
+		return nil
+	}
+	if platform == PlatformGrok && domain.GrokSchedulingEnabled() {
 		return nil
 	}
 	return ValidateSupportedPlatform(platform)
@@ -1178,16 +1313,18 @@ func isSnapshotPlatform(platform string) bool {
 }
 
 // snapshotAccountAllowed is the one account predicate of the snapshot: a
-// bucket of anthropic/openai holds only anthropic/openai accounts (never an
-// antigravity one, marked or not); an antigravity bucket holds only
-// antigravity accounts that are usable (scheduling switch on and agy_v2
-// marker, see domain.IsAntigravityAccountUsable).
+// bucket of anthropic/openai holds only anthropic/openai accounts; an
+// antigravity bucket holds only usable agy_v2 accounts; a grok bucket holds
+// only usable grok_v1 accounts.
 func snapshotAccountAllowed(bucketPlatform string, account *Account) bool {
 	if account == nil {
 		return false
 	}
 	if bucketPlatform == PlatformAntigravity {
 		return IsAntigravityAccountUsable(account.Platform, account.Credentials)
+	}
+	if bucketPlatform == PlatformGrok {
+		return IsGrokAccountUsable(account.Platform, account.Credentials)
 	}
 	return IsSupportedPlatform(account.Platform)
 }

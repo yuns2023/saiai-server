@@ -17,6 +17,7 @@ type AdminHandlers struct {
 	OAuth            *admin.OAuthHandler
 	OpenAIOAuth      *admin.OpenAIOAuthHandler
 	AntigravityOAuth *admin.AntigravityOAuthHandler
+	GrokOAuth        *admin.GrokOAuthHandler
 	Proxy            *admin.ProxyHandler
 	Redeem           *admin.RedeemHandler
 	Promo            *admin.PromoHandler

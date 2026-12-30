@@ -56,6 +56,7 @@ type AccountHandler struct {
 	tokenCacheInvalidator   service.TokenCacheInvalidator
 	hostedOwnerService      *service.HostedOwnerService
 	antigravityOAuthService *service.AntigravityOAuthService
+	grokOAuthService        *service.GrokOAuthService
 }
 
 // SetHostedOwnerService wires the hosted owner service (owner column, owner
@@ -68,6 +69,12 @@ func (h *AccountHandler) SetHostedOwnerService(s *service.HostedOwnerService) {
 // by single and batch refresh endpoints.
 func (h *AccountHandler) SetAntigravityOAuthService(s *service.AntigravityOAuthService) {
 	h.antigravityOAuthService = s
+}
+
+// SetGrokOAuthService wires the dedicated Grok OAuth service used by single
+// and batch refresh endpoints.
+func (h *AccountHandler) SetGrokOAuthService(s *service.GrokOAuthService) {
+	h.grokOAuthService = s
 }
 
 // NewAccountHandler creates a new admin account handler
@@ -1081,6 +1088,19 @@ func (h *AccountHandler) refreshSingleAccount(ctx context.Context, account *serv
 		}
 		return res.Account, nil
 	}
+	if account.Platform == service.PlatformGrok {
+		if h.grokOAuthService == nil {
+			return nil, service.ErrGrokRefreshLockUnavailable
+		}
+		res, err := h.grokOAuthService.RefreshAccount(ctx, account.ID, service.GrokRefreshManual)
+		if err != nil {
+			return nil, service.MapGrokRefreshResultError(err)
+		}
+		if res.Outcome == service.GrokRefreshOutcomeLockHeld {
+			return nil, service.ErrGrokRefreshInProgress
+		}
+		return res.Account, nil
+	}
 	if platformErr := service.ValidateSupportedPlatform(account.Platform); platformErr != nil {
 		return nil, platformErr
 	}
@@ -1180,6 +1200,28 @@ func (h *AccountHandler) Refresh(c *gin.Context) {
 		}
 		response.Success(c, AntigravityRefreshResponse{
 			Account:        service.BuildAntigravityAccountSummary(res.Account),
+			Outcome:        res.Outcome,
+			TokenExpiresAt: res.TokenExpiresAt,
+		})
+		return
+	}
+
+	if account.Platform == service.PlatformGrok {
+		if h.grokOAuthService == nil {
+			response.ErrorFrom(c, service.ErrGrokRefreshLockUnavailable)
+			return
+		}
+		res, err := h.grokOAuthService.RefreshAccount(c.Request.Context(), account.ID, service.GrokRefreshManual)
+		if err != nil {
+			response.ErrorFrom(c, service.MapGrokRefreshResultError(err))
+			return
+		}
+		if res.Outcome == service.GrokRefreshOutcomeLockHeld {
+			response.ErrorFrom(c, service.ErrGrokRefreshInProgress)
+			return
+		}
+		response.Success(c, GrokRefreshResponse{
+			Account:        service.BuildGrokAccountSummary(res.Account),
 			Outcome:        res.Outcome,
 			TokenExpiresAt: res.TokenExpiresAt,
 		})

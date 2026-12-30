@@ -71,6 +71,7 @@ func provideCleanup(
 	carpoolMaintenance *service.CarpoolMaintenanceService,
 	accountExpiry *service.AccountExpiryService,
 	antigravitySwitches *service.AntigravitySwitchService,
+	grokSwitches *service.GrokSwitchService,
 	subscriptionExpiry *service.SubscriptionExpiryService,
 	paymentExpiry *service.PaymentExpiryService,
 	inviteReward *service.InviteRewardService,
@@ -182,6 +183,10 @@ func provideCleanup(
 			}},
 			{"AntigravitySwitchService", func() error {
 				antigravitySwitches.Stop()
+				return nil
+			}},
+			{"GrokSwitchService", func() error {
+				grokSwitches.Stop()
 				return nil
 			}},
 			{"SubscriptionExpiryService", func() error {

@@ -25,6 +25,7 @@ func TestNormalizeUsagePlatformFilter(t *testing.T) {
 		{"gemini", service.PlatformGemini},
 		{"antigravity", service.PlatformAntigravity},
 		{"sora", service.PlatformSora},
+		{"grok", service.PlatformGrok},
 		{" OpenAI ", service.PlatformOpenAI},
 	} {
 		got, err := normalizeUsagePlatformFilter(tc.raw)

@@ -1159,6 +1159,11 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 			if err != nil {
 				return nil, err
 			}
+		} else if platform == PlatformGrok && len(accountIDsToCopy) > 0 {
+			accountIDsToCopy, err = s.filterManageableGrokAccountIDs(ctx, accountIDsToCopy)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -1439,6 +1444,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 		if input.Platform != group.Platform && (input.Platform == PlatformAntigravity || group.Platform == PlatformAntigravity) {
 			return nil, ErrAntigravityGroupPlatformChange
+		}
+		if input.Platform != group.Platform && (input.Platform == PlatformGrok || group.Platform == PlatformGrok) {
+			return nil, ErrGrokGroupPlatformChange
 		}
 	}
 	// Free pricing: immutable mode, no demotion / plan removal of an ask
@@ -1735,6 +1743,11 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 		if group.Platform == PlatformAntigravity && len(accountIDsToCopy) > 0 {
 			accountIDsToCopy, err = s.filterManageableAntigravityAccountIDs(ctx, accountIDsToCopy)
+			if err != nil {
+				return nil, err
+			}
+		} else if group.Platform == PlatformGrok && len(accountIDsToCopy) > 0 {
+			accountIDsToCopy, err = s.filterManageableGrokAccountIDs(ctx, accountIDsToCopy)
 			if err != nil {
 				return nil, err
 			}
@@ -2233,6 +2246,14 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, ErrAntigravityTypeImmutable
 		}
 	}
+	if account.Platform == PlatformGrok {
+		if input.Credentials != nil {
+			return nil, ErrGrokCredentialsManagedByOAuth
+		}
+		if input.Type != "" && input.Type != AccountTypeOAuth {
+			return nil, ErrGrokTypeImmutable
+		}
+	}
 	if err := NormalizeAccountBlockedModelPatternsExtra(input.Extra); err != nil {
 		return nil, err
 	}
@@ -2264,11 +2285,16 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 
 	// 先验证分组是否存在（在任何写操作之前）
 	if input.GroupIDs != nil {
-		if account.Platform == PlatformAntigravity {
+		switch account.Platform {
+		case PlatformAntigravity:
 			if err := validateAntigravityGroupIDs(ctx, s.groupRepo, *input.GroupIDs); err != nil {
 				return nil, err
 			}
-		} else {
+		case PlatformGrok:
+			if err := validateGrokGroupIDs(ctx, s.groupRepo, *input.GroupIDs); err != nil {
+				return nil, err
+			}
+		default:
 			if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
 				return nil, err
 			}
@@ -2418,12 +2444,21 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 		return err
 	}
 	isAntigravity := account.Platform == PlatformAntigravity
+	isGrok := account.Platform == PlatformGrok
 	if isAntigravity {
 		if input.Credentials != nil {
 			return ErrAntigravityCredentialsManagedByOAuth
 		}
 		if input.Type != "" && input.Type != AccountTypeOAuth {
 			return ErrAntigravityTypeImmutable
+		}
+	}
+	if isGrok {
+		if input.Credentials != nil {
+			return ErrGrokCredentialsManagedByOAuth
+		}
+		if input.Type != "" && input.Type != AccountTypeOAuth {
+			return ErrGrokTypeImmutable
 		}
 	}
 	previousCarpool := *account
@@ -2446,7 +2481,7 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 	if input.Notes != nil {
 		account.Notes = normalizeAccountNotes(input.Notes)
 	}
-	if !isAntigravity && len(input.Credentials) > 0 {
+	if !isAntigravity && !isGrok && len(input.Credentials) > 0 {
 		credentials := input.Credentials
 		if input.EditorSave && !input.Reauthorize && (storedType == AccountTypeOAuth || storedType == AccountTypeSetupToken) {
 			// The page never edits tokens; a rotated refresh_token must not be
@@ -2503,6 +2538,8 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 		}
 		if isAntigravity {
 			account.Extra = preserveAntigravityOAuthOwnedExtra(account.Extra, currentExtra)
+		} else if isGrok {
+			account.Extra = preserveGrokOAuthOwnedExtra(account.Extra, currentExtra)
 		}
 	}
 	if input.CarpoolUsersOnly != nil {
@@ -2635,6 +2672,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	}
 	accountByID := make(map[int64]*Account, len(accountsForPinnedDefaults))
 	hasAntigravity := false
+	hasGrok := false
 	for _, account := range accountsForPinnedDefaults {
 		if account != nil {
 			if err := validateAccountManageablePlatform(account); err != nil {
@@ -2643,11 +2681,17 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			if account.Platform == PlatformAntigravity {
 				hasAntigravity = true
 			}
+			if account.Platform == PlatformGrok {
+				hasGrok = true
+			}
 			accountByID[account.ID] = account
 		}
 	}
 	if hasAntigravity && input.Credentials != nil {
 		return nil, ErrAntigravityCredentialsManagedByOAuth
+	}
+	if hasGrok && input.Credentials != nil {
+		return nil, ErrGrokCredentialsManagedByOAuth
 	}
 	// Checked before any write: a mixed batch changes nothing.
 	if input.Extra != nil {
@@ -2709,8 +2753,15 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		}
 	}
 	if input.GroupIDs != nil {
+		if hasAntigravity && hasGrok {
+			return nil, ErrGrokGroupInvalid
+		}
 		if hasAntigravity {
 			if err := validateAntigravityGroupIDs(ctx, s.groupRepo, *input.GroupIDs); err != nil {
+				return nil, err
+			}
+		} else if hasGrok {
+			if err := validateGrokGroupIDs(ctx, s.groupRepo, *input.GroupIDs); err != nil {
 				return nil, err
 			}
 		} else if err := s.validateGroupIDsExist(ctx, *input.GroupIDs); err != nil {
@@ -2724,10 +2775,22 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 				continue
 			}
 			if account.Platform == PlatformAntigravity {
+				if hasGrok {
+					return nil, ErrGrokGroupInvalid
+				}
+				continue
+			}
+			if account.Platform == PlatformGrok {
+				if hasAntigravity {
+					return nil, ErrAntigravityGroupInvalid
+				}
 				continue
 			}
 			if hasAntigravity {
 				return nil, ErrAntigravityGroupInvalid
+			}
+			if hasGrok {
+				return nil, ErrGrokGroupInvalid
 			}
 			targetExtra := account.Extra
 			if input.Extra != nil {
@@ -2760,6 +2823,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	bulkExtra := input.Extra
 	if hasAntigravity && bulkExtra != nil {
 		bulkExtra = stripAntigravityOAuthOwnedExtra(bulkExtra)
+	}
+	if hasGrok && bulkExtra != nil {
+		bulkExtra = stripGrokOAuthOwnedExtra(bulkExtra)
 	}
 	var extraDeleteKeys []string
 	if clearOpenAICodexInstallationIDMode {
@@ -2846,8 +2912,11 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 				continue
 			}
 			extraForAccount := input.Extra
-			if previous.Platform == PlatformAntigravity {
+			switch previous.Platform {
+			case PlatformAntigravity:
 				extraForAccount = stripAntigravityOAuthOwnedExtra(input.Extra)
+			case PlatformGrok:
+				extraForAccount = stripGrokOAuthOwnedExtra(input.Extra)
 			}
 			updated := *previous
 			updated.Extra = maps.Clone(previous.Extra)
@@ -3002,7 +3071,36 @@ func validateAccountManageablePlatform(account *Account) error {
 		}
 		return nil
 	}
+	if account.Platform == PlatformGrok {
+		if !domain.GrokPlatformEnabled() {
+			return ErrPlatformUnsupported
+		}
+		if !IsGrokAccountManageable(account.Platform, account.Type, account.Credentials) {
+			return ErrGrokAccountNotManageable
+		}
+		return nil
+	}
 	return ValidateSupportedPlatform(account.Platform)
+}
+
+func (s *adminServiceImpl) filterManageableGrokAccountIDs(ctx context.Context, ids []int64) ([]int64, error) {
+	accounts, err := s.accountRepo.GetByIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("failed to filter grok accounts: %w", err)
+	}
+	eligible := make(map[int64]struct{}, len(accounts))
+	for _, acc := range accounts {
+		if acc != nil && acc.Platform == PlatformGrok && acc.Type == AccountTypeOAuth && HasGrokAccountMarker(acc.Credentials) {
+			eligible[acc.ID] = struct{}{}
+		}
+	}
+	filtered := make([]int64, 0, len(eligible))
+	for _, id := range ids {
+		if _, ok := eligible[id]; ok {
+			filtered = append(filtered, id)
+		}
+	}
+	return filtered, nil
 }
 
 func (s *adminServiceImpl) filterManageableAntigravityAccountIDs(ctx context.Context, ids []int64) ([]int64, error) {

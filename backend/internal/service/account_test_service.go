@@ -22,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/grok"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
@@ -59,6 +60,7 @@ type AccountTestService struct {
 	cfg                     *config.Config
 	rateLimits              *RateLimitService
 	antigravityOAuthService *AntigravityOAuthService
+	grokOAuthService        *GrokOAuthService
 }
 
 // SetAntigravityOAuthService wires the Antigravity OAuth service for read-only
@@ -66,6 +68,14 @@ type AccountTestService struct {
 func (s *AccountTestService) SetAntigravityOAuthService(svc *AntigravityOAuthService) {
 	if s != nil {
 		s.antigravityOAuthService = svc
+	}
+}
+
+// SetGrokOAuthService wires the Grok OAuth service for non-billable connection
+// testing (GET /v1/user?include=subscription; never sends a model request).
+func (s *AccountTestService) SetGrokOAuthService(svc *GrokOAuthService) {
+	if s != nil {
+		s.grokOAuthService = svc
 	}
 }
 
@@ -194,6 +204,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if account.Platform == PlatformAntigravity {
 		return s.testAntigravityAccountConnection(c, account)
 	}
+	if account.Platform == PlatformGrok {
+		return s.testGrokAccountConnection(c, account)
+	}
 	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
 		return s.sendErrorAndEnd(c, platformErr.Error())
 	}
@@ -265,6 +278,68 @@ func (s *AccountTestService) testAntigravityAccountConnection(c *gin.Context, ac
 	s.sendEvent(c, TestEvent{
 		Type: "content",
 		Text: fmt.Sprintf("Antigravity connected (tier=%s, project=%s)", tierLabel, projectLabel),
+	})
+	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+	return nil
+}
+
+// testGrokAccountConnection verifies a Grok OAuth account using the non-billable
+// GET /v1/user?include=subscription endpoint (never sends a model request).
+func (s *AccountTestService) testGrokAccountConnection(c *gin.Context, account *Account) error {
+	ctx := c.Request.Context()
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	c.Writer.Header().Set("X-Accel-Buffering", "no")
+	c.Writer.Flush()
+
+	s.sendEvent(c, TestEvent{Type: "test_start"})
+
+	if !domain.GrokPlatformEnabled() {
+		return s.sendErrorAndEnd(c, ErrPlatformUnsupported.Error())
+	}
+	if !IsGrokAccountManageable(account.Platform, account.Type, account.Credentials) {
+		return s.sendErrorAndEnd(c, "Grok account is not manageable")
+	}
+	if s.grokOAuthService == nil {
+		return s.sendErrorAndEnd(c, "Grok OAuth service is not configured")
+	}
+	if strings.TrimSpace(account.GetCredential("access_token")) == "" {
+		return s.sendErrorAndEnd(c, "No access token available; please refresh account credentials first")
+	}
+	if expiresAt := account.GetCredentialAsTime("expires_at"); expiresAt != nil && !time.Now().Before(*expiresAt) {
+		return s.sendErrorAndEnd(c, "Access token expired; please refresh account credentials first")
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, grok.DefaultRequestTimeout)
+	defer cancel()
+
+	sub, err := s.grokOAuthService.TestAccountConnection(probeCtx, account)
+	if err != nil {
+		safeMsg := "Grok connection test failed"
+		if oauthErr, ok := grok.AsOAuthError(err); ok {
+			safeMsg = fmt.Sprintf("Grok connection test failed (%s)", oauthErr.Kind)
+		}
+		return s.sendErrorAndEnd(c, safeMsg)
+	}
+	if sub == nil {
+		return s.sendErrorAndEnd(c, "Grok connection test failed (empty response)")
+	}
+	if strings.TrimSpace(sub.UserBlockedReason) != "" {
+		return s.sendErrorAndEnd(c, "Grok account is blocked")
+	}
+	if !sub.HasGrokCodeAccess {
+		return s.sendErrorAndEnd(c, "Grok account does not have SuperGrok / Grok Code access")
+	}
+
+	tierLabel := strings.TrimSpace(sub.SubscriptionTier)
+	if tierLabel == "" {
+		tierLabel = "unknown"
+	}
+	s.sendEvent(c, TestEvent{
+		Type: "content",
+		Text: fmt.Sprintf("Grok connected (tier=%s, grok_code_access=true)", tierLabel),
 	})
 	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 	return nil

@@ -209,7 +209,7 @@ func NewGroupHandler(adminService service.AdminService, dashboardService *servic
 type CreateGroupRequest struct {
 	Name               string  `json:"name" binding:"required"`
 	Description        string  `json:"description"`
-	Platform           string  `json:"platform" binding:"omitempty,oneof=anthropic openai antigravity"`
+	Platform           string  `json:"platform" binding:"omitempty,oneof=anthropic openai antigravity grok"`
 	RateMultiplier     float64 `json:"rate_multiplier"`
 	IsExclusive        bool    `json:"is_exclusive"`
 	ShowAccountQuota   bool    `json:"show_account_quota"`
@@ -271,7 +271,7 @@ type CreateGroupRequest struct {
 type UpdateGroupRequest struct {
 	Name               string   `json:"name"`
 	Description        string   `json:"description"`
-	Platform           string   `json:"platform" binding:"omitempty,oneof=anthropic openai antigravity"`
+	Platform           string   `json:"platform" binding:"omitempty,oneof=anthropic openai antigravity grok"`
 	RateMultiplier     *float64 `json:"rate_multiplier"`
 	IsExclusive        *bool    `json:"is_exclusive"`
 	ShowAccountQuota   *bool    `json:"show_account_quota"`

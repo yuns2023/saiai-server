@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	errInvalidUsagePlatformFilter  = errors.New("invalid platform, use anthropic/openai/gemini/antigravity/sora")
+	errInvalidUsagePlatformFilter  = errors.New("invalid platform, use anthropic/openai/gemini/antigravity/sora/grok")
 	errRepeatedUsagePlatformFilter = errors.New("platform must be given at most once")
 )
 
@@ -39,7 +39,7 @@ func normalizeUsagePlatformFilter(raw string) (string, error) {
 	case "":
 		return "", nil
 	case service.PlatformAnthropic, service.PlatformOpenAI, service.PlatformGemini,
-		service.PlatformAntigravity, service.PlatformSora:
+		service.PlatformAntigravity, service.PlatformSora, service.PlatformGrok:
 		return platform, nil
 	default:
 		return "", errInvalidUsagePlatformFilter

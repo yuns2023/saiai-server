@@ -19,56 +19,97 @@ import (
 //   - a new antigravity group while settings.antigravity_platform_enabled is "true";
 //   - a marked (agy_v2) oauth antigravity account created inside
 //     AntigravityOAuthService while settings.antigravity_platform_enabled is
-//     locked with FOR SHARE and equals "true".
+//     locked with FOR SHARE and equals "true";
+//   - a new grok group while settings.grok_platform_enabled is "true" (FOR SHARE);
+//   - a marked (grok_v1) oauth grok account created inside GrokOAuthService
+//     while settings.grok_platform_enabled is locked with FOR SHARE and equals "true".
 //
-// Update forbids moving any account row to or from antigravity, forbids adding
-// agy_v2:true to a historical unmarked antigravity row, and forbids changing a
-// marked antigravity row away from oauth or stripping its agy_v2 marker.
-// Unrelated fields of a legacy unmarked row can still be saved.
+// Update forbids moving any account row to or from antigravity or grok,
+// forbids adding markers to unmarked rows, and forbids changing marked rows
+// away from oauth or stripping their markers. Unrelated fields of a legacy
+// unmarked row can still be saved.
 
 func guardAccountPlatformCreate(ctx context.Context, client *dbent.Client, account *service.Account) error {
 	if account == nil {
 		return service.ErrAccountNilInput
 	}
-	if account.Platform != service.PlatformAntigravity {
-		return service.ValidateSupportedPlatform(account.Platform)
-	}
-	var val string
-	err := scanSingleRow(ctx, client,
-		"SELECT value FROM settings WHERE key = $1 FOR SHARE",
-		[]any{service.SettingKeyAntigravityPlatformEnabled}, &val)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	if account.Platform == service.PlatformAntigravity {
+		var val string
+		err := scanSingleRow(ctx, client,
+			"SELECT value FROM settings WHERE key = $1 FOR SHARE",
+			[]any{service.SettingKeyAntigravityPlatformEnabled}, &val)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return service.ErrPlatformRetired
+			}
+			return err
+		}
+		if val != "true" {
 			return service.ErrPlatformRetired
 		}
-		return err
+		if !service.IsAntigravityOAuthCreateContext(ctx) {
+			return service.ErrPlatformUnsupported
+		}
+		if account.Type != service.AccountTypeOAuth || !service.HasAntigravityAccountMarker(account.Credentials) {
+			return service.ErrAntigravityAccountNotManageable
+		}
+		return nil
 	}
-	if val != "true" {
-		return service.ErrPlatformRetired
+	if account.Platform == service.PlatformGrok {
+		var val string
+		err := scanSingleRow(ctx, client,
+			"SELECT value FROM settings WHERE key = $1 FOR SHARE",
+			[]any{service.SettingKeyGrokPlatformEnabled}, &val)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return service.ErrPlatformUnsupported
+			}
+			return err
+		}
+		if val != "true" {
+			return service.ErrPlatformUnsupported
+		}
+		if !service.IsGrokOAuthCreateContext(ctx) {
+			return service.ErrPlatformUnsupported
+		}
+		if account.Type != service.AccountTypeOAuth || !service.HasGrokAccountMarker(account.Credentials) {
+			return service.ErrGrokAccountNotManageable
+		}
+		return nil
 	}
-	if !service.IsAntigravityOAuthCreateContext(ctx) {
-		return service.ErrPlatformUnsupported
-	}
-	if account.Type != service.AccountTypeOAuth || !service.HasAntigravityAccountMarker(account.Credentials) {
-		return service.ErrAntigravityAccountNotManageable
-	}
-	return nil
+	return service.ValidateSupportedPlatform(account.Platform)
 }
 
 func guardGroupPlatformCreate(ctx context.Context, client *dbent.Client, platform string) error {
-	if platform != service.PlatformAntigravity {
-		return service.ValidateSupportedPlatform(platform)
+	if platform == service.PlatformAntigravity {
+		enabled, err := client.Setting.Query().
+			Where(dbsetting.KeyEQ(service.SettingKeyAntigravityPlatformEnabled), dbsetting.ValueEQ("true")).
+			Exist(ctx)
+		if err != nil {
+			return err
+		}
+		if enabled {
+			return nil
+		}
+		return service.ErrPlatformRetired
 	}
-	enabled, err := client.Setting.Query().
-		Where(dbsetting.KeyEQ(service.SettingKeyAntigravityPlatformEnabled), dbsetting.ValueEQ("true")).
-		Exist(ctx)
-	if err != nil {
-		return err
+	if platform == service.PlatformGrok {
+		var val string
+		err := scanSingleRow(ctx, client,
+			"SELECT value FROM settings WHERE key = $1 FOR SHARE",
+			[]any{service.SettingKeyGrokPlatformEnabled}, &val)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return service.ErrPlatformUnsupported
+			}
+			return err
+		}
+		if val == "true" {
+			return nil
+		}
+		return service.ErrPlatformUnsupported
 	}
-	if enabled {
-		return nil
-	}
-	return service.ErrPlatformRetired
+	return service.ValidateSupportedPlatform(platform)
 }
 
 func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id int64, platform, accountType string, credentials map[string]any) error {
@@ -84,12 +125,13 @@ func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id in
 		return err
 	}
 	if storedPlatform != platform {
-		if storedPlatform == service.PlatformAntigravity || platform == service.PlatformAntigravity {
+		if storedPlatform == service.PlatformAntigravity || platform == service.PlatformAntigravity ||
+			storedPlatform == service.PlatformGrok || platform == service.PlatformGrok {
 			return service.ErrPlatformUnsupported
 		}
 		return service.ValidateSupportedPlatform(platform)
 	}
-	if platform != service.PlatformAntigravity {
+	if platform != service.PlatformAntigravity && platform != service.PlatformGrok {
 		// Unchanged platform keeps legacy rows editable for unrelated fields.
 		return nil
 	}
@@ -103,13 +145,24 @@ func guardAccountPlatformUpdate(ctx context.Context, client *dbent.Client, id in
 		}
 		return err
 	}
-	wasMarked := service.HasAntigravityAccountMarker(stored.Credentials)
-	nowMarked := service.HasAntigravityAccountMarker(credentials)
+	if platform == service.PlatformAntigravity {
+		wasMarked := service.HasAntigravityAccountMarker(stored.Credentials)
+		nowMarked := service.HasAntigravityAccountMarker(credentials)
+		if !wasMarked && nowMarked {
+			return service.ErrAntigravityAccountNotManageable
+		}
+		if wasMarked && (accountType != service.AccountTypeOAuth || !nowMarked) {
+			return service.ErrAntigravityAccountNotManageable
+		}
+		return nil
+	}
+	wasMarked := service.HasGrokAccountMarker(stored.Credentials)
+	nowMarked := service.HasGrokAccountMarker(credentials)
 	if !wasMarked && nowMarked {
-		return service.ErrAntigravityAccountNotManageable
+		return service.ErrGrokAccountNotManageable
 	}
 	if wasMarked && (accountType != service.AccountTypeOAuth || !nowMarked) {
-		return service.ErrAntigravityAccountNotManageable
+		return service.ErrGrokAccountNotManageable
 	}
 	return nil
 }
@@ -128,6 +181,9 @@ func guardGroupPlatformUpdate(ctx context.Context, client *dbent.Client, id int6
 		}
 		if stored[0] == service.PlatformAntigravity || platform == service.PlatformAntigravity {
 			return service.ErrAntigravityGroupPlatformChange
+		}
+		if stored[0] == service.PlatformGrok || platform == service.PlatformGrok {
+			return service.ErrGrokGroupPlatformChange
 		}
 	}
 	if service.IsSupportedPlatform(platform) {

@@ -215,6 +215,38 @@ func (a *Account) isAntigravitySchedulableAt(now time.Time) bool {
 	return true
 }
 
+// IsGrokSchedulable reports whether a marked (grok_v1) Grok OAuth account may
+// be scheduled by the dedicated Grok gateway. It never widens
+// Account.IsSchedulable(), which stays Claude/OpenAI only.
+func (a *Account) IsGrokSchedulable() bool {
+	return a.isGrokSchedulableAt(time.Now())
+}
+
+func (a *Account) isGrokSchedulableAt(now time.Time) bool {
+	if a == nil || a.Type != AccountTypeOAuth || !domain.IsGrokAccountUsable(a.Platform, a.Credentials) {
+		return false
+	}
+	if !a.IsActive() || !a.Schedulable {
+		return false
+	}
+	if a.IsOwnerOrProxyBlocked() {
+		return false
+	}
+	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
+		return false
+	}
+	if a.OverloadUntil != nil && now.Before(*a.OverloadUntil) {
+		return false
+	}
+	if a.RateLimitResetAt != nil && now.Before(*a.RateLimitResetAt) {
+		return false
+	}
+	if a.TempUnschedulableUntil != nil && now.Before(*a.TempUnschedulableUntil) {
+		return false
+	}
+	return true
+}
+
 // IsOwnerOrProxyBlocked reports conditions that stop new scheduling on top of
 // the admin switches: the hosted owner paused the account or asked for its
 // removal, or a self-onboarded account has no usable proxy.

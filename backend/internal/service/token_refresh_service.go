@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/grok"
 )
 
 // tokenRefreshTempUnschedDuration token 刷新重试耗尽后临时不可调度的持续时间
@@ -35,6 +36,8 @@ type TokenRefreshService struct {
 
 	// Antigravity OAuth: dedicated lock-coordinated refresh path
 	antigravityOAuthService *AntigravityOAuthService
+	// Grok OAuth: dedicated lock-coordinated refresh path
+	grokOAuthService *GrokOAuthService
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -112,6 +115,23 @@ func (s *TokenRefreshService) SetAntigravityOAuthService(svc *AntigravityOAuthSe
 	s.executors = append(s.executors, agyRefresher)
 }
 
+// SetGrokOAuthService wires the dedicated Grok OAuth service and registers its
+// refresher and executor in lockstep before Start().
+func (s *TokenRefreshService) SetGrokOAuthService(svc *GrokOAuthService) {
+	s.grokOAuthService = svc
+	if svc == nil {
+		return
+	}
+	for _, r := range s.refreshers {
+		if _, ok := r.(*GrokTokenRefresher); ok {
+			return
+		}
+	}
+	grokRefresher := NewGrokTokenRefresher(svc)
+	s.refreshers = append(s.refreshers, grokRefresher)
+	s.executors = append(s.executors, grokRefresher)
+}
+
 // Start 启动后台刷新服务
 func (s *TokenRefreshService) Start() {
 	if !s.cfg.Enabled {
@@ -182,9 +202,11 @@ func (s *TokenRefreshService) processRefresh() {
 
 	for i := range accounts {
 		account := &accounts[i]
-		// anthropic/openai, or a marked (agy_v2) antigravity account while
-		// its scheduling switch is on; historical antigravity rows never.
-		if !IsSupportedPlatform(account.Platform) && !IsAntigravityAccountUsable(account.Platform, account.Credentials) {
+		// anthropic/openai, or a marked (agy_v2) antigravity / (grok_v1) grok
+		// account while its scheduling switch is on; unmarked rows never.
+		if !IsSupportedPlatform(account.Platform) &&
+			!IsAntigravityAccountUsable(account.Platform, account.Credentials) &&
+			!IsGrokAccountUsable(account.Platform, account.Credentials) {
 			skipped++
 			continue
 		}
@@ -262,6 +284,9 @@ func (s *TokenRefreshService) listActiveAccounts(ctx context.Context) ([]Account
 func (s *TokenRefreshService) refreshWithRetry(ctx context.Context, account *Account, refresher TokenRefresher, executor OAuthRefreshExecutor, refreshWindow time.Duration) error {
 	if account != nil && account.Platform == PlatformAntigravity && s.antigravityOAuthService != nil {
 		return s.refreshAntigravityWithRetry(ctx, account)
+	}
+	if account != nil && account.Platform == PlatformGrok && s.grokOAuthService != nil {
+		return s.refreshGrokWithRetry(ctx, account)
 	}
 	var lastErr error
 	// Recovery decisions (clear a 401 cooldown) are made from the account as
@@ -532,6 +557,109 @@ func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, a
 			}
 		}
 		if setErr := s.antigravityOAuthService.MarkTempUnschedulableIfVersion(ctx, account.ID, observedVersion, until, reason); setErr != nil {
+			slog.Warn("token_refresh.set_temp_unschedulable_failed", "account_id", account.ID, "error", setErr)
+		}
+	}
+	return lastErr
+}
+
+// refreshGrokWithRetry runs background refresh exclusively through
+// GrokOAuthService.RefreshAccount, preserving rotation safety and error
+// classification.
+func (s *TokenRefreshService) refreshGrokWithRetry(ctx context.Context, account *Account) error {
+	if s.grokOAuthService == nil {
+		return errRefreshSkipped
+	}
+	maxRetries := s.cfg.MaxRetries
+	if maxRetries < 1 {
+		maxRetries = 1
+	}
+	var lastErr error
+	var observedVersion int64
+	hasObservedVersion := false
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		res, err := s.grokOAuthService.RefreshAccount(ctx, account.ID, GrokRefreshBackground)
+		if err == nil {
+			if res.Outcome == GrokRefreshOutcomeLockHeld {
+				return s.refreshPolicy.handleLockHeld()
+			}
+			if res.Outcome != GrokRefreshOutcomeRefreshed {
+				return s.refreshPolicy.handleAlreadyRefreshed()
+			}
+			return nil
+		}
+
+		var refreshErr *GrokRefreshError
+		if errors.As(err, &refreshErr) {
+			observedVersion = refreshErr.ObservedVersion
+			hasObservedVersion = true
+		}
+
+		if errors.Is(err, ErrPlatformUnsupported) || errors.Is(err, ErrGrokAccountNotManageable) {
+			return errRefreshSkipped
+		}
+		if errors.Is(err, ErrGrokRefreshLockUnavailable) ||
+			errors.Is(err, ErrGrokDBReadFailed) ||
+			errors.Is(err, ErrGrokPersistFailed) ||
+			errors.Is(err, ErrGrokRefreshInProgress) ||
+			grok.IsOAuthErrorKind(err, grok.ErrKindCanceled) ||
+			errors.Is(err, context.Canceled) ||
+			errors.Is(err, context.DeadlineExceeded) {
+			slog.Warn("token_refresh.grok_skipped_non_account_error",
+				"account_id", account.ID,
+				"error", err,
+			)
+			return err
+		}
+
+		oauthErr, ok := grok.AsOAuthError(err)
+		if !ok {
+			slog.Warn("token_refresh.grok_skipped_unclassified_error",
+				"account_id", account.ID,
+				"error", err,
+			)
+			return err
+		}
+
+		switch oauthErr.Kind {
+		case grok.ErrKindAccountAuthRevoked:
+			// Permanent revocation was already persisted atomically inside RefreshAccount.
+			return err
+		case grok.ErrKindClientConfig:
+			slog.Warn("token_refresh.grok_client_config_error",
+				"account_id", account.ID,
+				"oauth_code", oauthErr.OAuthCode,
+			)
+			return err
+		case grok.ErrKindRateLimited, grok.ErrKindTransient:
+			// Retryable upstream failures continue below.
+		default:
+			return err
+		}
+
+		lastErr = err
+		slog.Warn("token_refresh.retry_attempt_failed",
+			"account_id", account.ID,
+			"platform", account.Platform,
+			"attempt", attempt,
+			"max_retries", maxRetries,
+			"error", err,
+		)
+		if attempt < maxRetries {
+			backoff := time.Duration(s.cfg.RetryBackoffSeconds) * time.Second * time.Duration(1<<(attempt-1))
+			time.Sleep(backoff)
+		}
+	}
+
+	if hasObservedVersion {
+		until := time.Now().Add(tokenRefreshTempUnschedDuration)
+		reason := GrokTempUnschedReasonPrefix + "retry_exhausted"
+		if lastErr != nil {
+			if oauthErr, ok := grok.AsOAuthError(lastErr); ok {
+				reason = GrokTempUnschedReasonPrefix + string(oauthErr.Kind)
+			}
+		}
+		if setErr := s.grokOAuthService.MarkTempUnschedulableIfVersion(ctx, account.ID, observedVersion, until, reason); setErr != nil {
 			slog.Warn("token_refresh.set_temp_unschedulable_failed", "account_id", account.ID, "error", setErr)
 		}
 	}

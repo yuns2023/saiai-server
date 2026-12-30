@@ -90,6 +90,7 @@ func ProvideTokenRefreshService(
 	oauthService *OAuthService,
 	openaiOAuthService *OpenAIOAuthService,
 	antigravityOAuthService *AntigravityOAuthService,
+	grokOAuthService *GrokOAuthService,
 	cacheInvalidator TokenCacheInvalidator,
 	schedulerCache SchedulerCache,
 	cfg *config.Config,
@@ -99,8 +100,9 @@ func ProvideTokenRefreshService(
 	refreshAPI *OAuthRefreshAPI,
 ) *TokenRefreshService {
 	svc := NewTokenRefreshService(accountRepo, oauthService, openaiOAuthService, cacheInvalidator, schedulerCache, cfg, tempUnschedCache)
-	// Wire Antigravity OAuth refresher/executor BEFORE Start().
+	// Wire Antigravity and Grok OAuth refreshers/executors BEFORE Start().
 	svc.SetAntigravityOAuthService(antigravityOAuthService)
+	svc.SetGrokOAuthService(grokOAuthService)
 	// 注入 OpenAI privacy opt-out 依赖
 	svc.SetPrivacyDeps(privacyClientFactory, proxyRepo)
 	// 注入统一 OAuth 刷新 API（消除 TokenRefreshService 与 TokenProvider 之间的竞争条件）
@@ -164,6 +166,14 @@ func ProvideAccountExpiryService(accountRepo AccountRepository) *AccountExpirySe
 // refresher (all switches off until loaded; see antigravity_switch_service.go).
 func ProvideAntigravitySwitchService(settingRepo SettingRepository) *AntigravitySwitchService {
 	svc := NewAntigravitySwitchService(settingRepo, DefaultAntigravitySwitchRefreshInterval)
+	svc.Start()
+	return svc
+}
+
+// ProvideGrokSwitchService creates and starts the grok switch refresher
+// (all switches off until loaded; see grok_switch_service.go).
+func ProvideGrokSwitchService(settingRepo SettingRepository) *GrokSwitchService {
+	svc := NewGrokSwitchService(settingRepo, DefaultGrokSwitchRefreshInterval)
 	svc.Start()
 	return svc
 }
@@ -279,12 +289,20 @@ func ProvideSchedulerSnapshotService(
 	groupRepo GroupRepository,
 	cfg *config.Config,
 	antigravitySwitches *AntigravitySwitchService,
+	grokSwitches *GrokSwitchService,
 ) *SchedulerSnapshotService {
 	svc := NewSchedulerSnapshotService(cache, outboxRepo, accountRepo, groupRepo, cfg)
 	if antigravitySwitches != nil {
 		antigravitySwitches.SetOnSchedulingEnabled(func(ctx context.Context) {
 			if err := svc.RebuildAntigravityBuckets(ctx, "switch_enabled"); err != nil {
 				slog.Warn("scheduler_snapshot.antigravity_rebuild_failed", "reason", "switch_enabled", "error", err)
+			}
+		})
+	}
+	if grokSwitches != nil {
+		grokSwitches.SetOnSchedulingEnabled(func(ctx context.Context) {
+			if err := svc.RebuildGrokBuckets(ctx, "switch_enabled"); err != nil {
+				slog.Warn("scheduler_snapshot.grok_rebuild_failed", "reason", "switch_enabled", "error", err)
 			}
 		})
 	}
@@ -479,10 +497,12 @@ func ProvideAccountTestService(
 	cfg *config.Config,
 	rateLimits *RateLimitService,
 	antigravityOAuthService *AntigravityOAuthService,
+	grokOAuthService *GrokOAuthService,
 ) *AccountTestService {
 	svc := NewAccountTestService(accountRepo, httpUpstream, cfg)
 	svc.SetRateLimitService(rateLimits)
 	svc.SetAntigravityOAuthService(antigravityOAuthService)
+	svc.SetGrokOAuthService(grokOAuthService)
 	return svc
 }
 
@@ -690,6 +710,7 @@ func ProvideSettingService(settingRepo SettingRepository, groupRepo GroupReposit
 var ProviderSet = wire.NewSet(
 	NewJevSettingsService,
 	ProvideAntigravitySwitchService,
+	ProvideGrokSwitchService,
 	// Core services
 	NewAuthService,
 	ProvideUserService,
@@ -726,6 +747,7 @@ var ProviderSet = wire.NewSet(
 	NewOAuthService,
 	NewOpenAIOAuthService,
 	NewAntigravityOAuthService,
+	NewGrokOAuthService,
 	NewCompositeTokenCacheInvalidator,
 	wire.Bind(new(TokenCacheInvalidator), new(*CompositeTokenCacheInvalidator)),
 	NewOAuthRefreshAPI,

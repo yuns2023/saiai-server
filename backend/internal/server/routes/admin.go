@@ -40,6 +40,9 @@ func RegisterAdminRoutes(
 		// Antigravity OAuth (PR-G2)
 		registerAntigravityOAuthRoutes(admin, h)
 
+		// Grok OAuth (Device Code)
+		registerGrokOAuthRoutes(admin, h)
+
 		// 代理管理
 		registerProxyRoutes(admin, h)
 
@@ -375,6 +378,19 @@ func registerAntigravityOAuthRoutes(admin *gin.RouterGroup, h *handler.Handlers)
 	}
 }
 
+func registerGrokOAuthRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.GrokOAuth == nil {
+		return
+	}
+	grok := admin.Group("/grok")
+	{
+		grok.POST("/device-code", h.Admin.GrokOAuth.StartDeviceCode)
+		grok.POST("/create-from-device", h.Admin.GrokOAuth.CreateAccountFromDevice)
+		grok.POST("/accounts/:id/reauth", h.Admin.GrokOAuth.ReauthAccount)
+		grok.POST("/accounts/:id/refresh", h.Admin.GrokOAuth.RefreshAccount)
+	}
+}
+
 func registerProxyRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	proxies := admin.Group("/proxies")
 	{
@@ -439,6 +455,9 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		// Antigravity re-introduction switches (PR-G1, all default off).
 		adminSettings.GET("/antigravity", h.Admin.Setting.GetAntigravitySwitches)
 		adminSettings.PUT("/antigravity", h.Admin.Setting.UpdateAntigravitySwitches)
+		// Grok platform runtime switches (all default off).
+		adminSettings.GET("/grok-switches", h.Admin.Setting.GetGrokSwitches)
+		adminSettings.PUT("/grok-switches", h.Admin.Setting.UpdateGrokSwitches)
 		adminSettings.GET("/chatgpt-billing", h.Admin.Setting.GetChatGPTBillingSettings)
 		adminSettings.PUT("/chatgpt-billing", h.Admin.Setting.UpdateChatGPTBillingSettings)
 		adminSettings.POST("/test-smtp", h.Admin.Setting.TestSMTPConnection)

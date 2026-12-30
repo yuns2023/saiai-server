@@ -66,9 +66,11 @@ type PricingRemoteClient interface {
 // LiteLLMRawEntry 用于解析原始JSON数据
 type LiteLLMRawEntry struct {
 	InputCostPerToken                      *float64 `json:"input_cost_per_token"`
+	InputCostPerTokenAbove200k             *float64 `json:"input_cost_per_token_above_200k_tokens"`
 	InputCostPerTokenAbove272k             *float64 `json:"input_cost_per_token_above_272k_tokens"`
 	InputCostPerTokenPriority              *float64 `json:"input_cost_per_token_priority"`
 	OutputCostPerToken                     *float64 `json:"output_cost_per_token"`
+	OutputCostPerTokenAbove200k            *float64 `json:"output_cost_per_token_above_200k_tokens"`
 	OutputCostPerTokenAbove272k            *float64 `json:"output_cost_per_token_above_272k_tokens"`
 	OutputCostPerTokenPriority             *float64 `json:"output_cost_per_token_priority"`
 	CacheCreationInputTokenCost            *float64 `json:"cache_creation_input_token_cost"`
@@ -76,6 +78,7 @@ type LiteLLMRawEntry struct {
 	CacheCreationInputTokenCostPriority    *float64 `json:"cache_creation_input_token_cost_priority"`
 	CacheCreationInputTokenCostAbove1hr    *float64 `json:"cache_creation_input_token_cost_above_1hr"`
 	CacheReadInputTokenCost                *float64 `json:"cache_read_input_token_cost"`
+	CacheReadInputTokenCostAbove200k       *float64 `json:"cache_read_input_token_cost_above_200k_tokens"`
 	CacheReadInputTokenCostAbove272k       *float64 `json:"cache_read_input_token_cost_above_272k_tokens"`
 	CacheReadInputTokenCostPriority        *float64 `json:"cache_read_input_token_cost_priority"`
 	LongContextInputTokenThreshold         *int     `json:"long_context_input_token_threshold"`
@@ -495,8 +498,31 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 
 		applyReferencePricingCorrections(modelName, pricing)
 		pricing.deriveAbove272kPolicy()
+		if strings.HasPrefix(strings.ToLower(modelName), "xai/grok-") {
+			pricing.deriveGrokAbove200kPolicy(entry.InputCostPerTokenAbove200k, entry.OutputCostPerTokenAbove200k, entry.CacheReadInputTokenCostAbove200k)
+		}
 
 		result[modelName] = pricing
+	}
+
+	// Ensure xai/grok-4.7-build-fast (2x xai/grok-4.7) remains available even
+	// after remote LiteLLM pricing feed refreshes that omit the build-fast tier.
+	if _, exists := result["xai/grok-4.7-build-fast"]; !exists {
+		if base, ok := result["xai/grok-4.7"]; ok && base != nil {
+			fast := *base
+			fast.ResolvedModel = "xai/grok-4.7-build-fast"
+			fast.InputCostPerToken = base.InputCostPerToken * 2
+			fast.OutputCostPerToken = base.OutputCostPerToken * 2
+			fast.CacheReadInputTokenCost = base.CacheReadInputTokenCost * 2
+			fast.InputCostPerImageToken = base.InputCostPerImageToken * 2
+			if fast.LongContextInputTokenThreshold <= 0 {
+				fast.LongContextInputTokenThreshold = 200000
+				fast.LongContextInputCostMultiplier = 2
+				fast.LongContextOutputCostMultiplier = 2
+				fast.LongContextCacheReadCostMultiplier = 2
+			}
+			result["xai/grok-4.7-build-fast"] = &fast
+		}
 	}
 
 	if skipped > 0 {
@@ -532,6 +558,37 @@ func (p *LiteLLMModelPricing) deriveAbove272kPolicy() {
 	}
 	if p.LongContextCacheReadCostMultiplier <= 0 {
 		p.LongContextCacheReadCostMultiplier = pricingMultiplier(p.CacheReadInputTokenCostAbove272k, p.CacheReadInputTokenCost)
+	}
+}
+
+func (p *LiteLLMModelPricing) deriveGrokAbove200kPolicy(inputAbove200k, outputAbove200k, cacheReadAbove200k *float64) {
+	if p == nil {
+		return
+	}
+	var inA, outA, crA float64
+	if inputAbove200k != nil {
+		inA = *inputAbove200k
+	}
+	if outputAbove200k != nil {
+		outA = *outputAbove200k
+	}
+	if cacheReadAbove200k != nil {
+		crA = *cacheReadAbove200k
+	}
+	if inA <= 0 && outA <= 0 && crA <= 0 {
+		return
+	}
+	if p.LongContextInputTokenThreshold <= 0 {
+		p.LongContextInputTokenThreshold = 200000
+	}
+	if p.LongContextInputCostMultiplier <= 0 {
+		p.LongContextInputCostMultiplier = pricingMultiplier(inA, p.InputCostPerToken)
+	}
+	if p.LongContextOutputCostMultiplier <= 0 {
+		p.LongContextOutputCostMultiplier = pricingMultiplier(outA, p.OutputCostPerToken)
+	}
+	if p.LongContextCacheReadCostMultiplier <= 0 {
+		p.LongContextCacheReadCostMultiplier = pricingMultiplier(crA, p.CacheReadInputTokenCost)
 	}
 }
 
@@ -715,9 +772,16 @@ func (s *PricingService) lookupModelPricingLocked(modelName string) *LiteLLMMode
 
 func (s *PricingService) buildModelLookupCandidates(modelLower string) []string {
 	// Prefer canonical model name first (this also improves billing compatibility with "models/xxx").
+	norm := normalizeModelNameForPricing(modelLower)
 	candidates := []string{
-		normalizeModelNameForPricing(modelLower),
+		norm,
 		modelLower,
+	}
+	if strings.HasPrefix(norm, "grok-") && !strings.Contains(norm, "/") {
+		candidates = append(candidates, "xai/"+norm)
+		if norm == "grok-4.7-build" {
+			candidates = append(candidates, "grok-4.7", "xai/grok-4.7")
+		}
 	}
 	candidates = append(candidates,
 		strings.TrimPrefix(modelLower, "models/"),

@@ -261,6 +261,9 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 	if account.Platform == PlatformAntigravity {
 		return s.updateAntigravityAccount(ctx, id, account, req)
 	}
+	if account.Platform == PlatformGrok {
+		return s.updateGrokAccount(ctx, id, account, req)
+	}
 
 	// 更新字段
 	if req.Name != nil {
@@ -389,6 +392,73 @@ func (s *AccountService) updateAntigravityAccount(ctx context.Context, id int64,
 	return updated, nil
 }
 
+// updateGrokAccount updates a Grok account under a DB row lock while preserving
+// credentials and OAuth-owned identity/subscription metadata keys.
+func (s *AccountService) updateGrokAccount(ctx context.Context, id int64, existing *Account, req UpdateAccountRequest) (*Account, error) {
+	if !domain.GrokPlatformEnabled() {
+		return nil, ErrPlatformUnsupported
+	}
+	if !IsGrokAccountManageable(existing.Platform, existing.Type, existing.Credentials) {
+		return nil, ErrGrokAccountNotManageable
+	}
+	if req.Credentials != nil {
+		return nil, ErrGrokCredentialsManagedByOAuth
+	}
+	if req.GroupIDs != nil {
+		if err := validateGrokGroupIDs(ctx, s.groupRepo, *req.GroupIDs); err != nil {
+			return nil, err
+		}
+	}
+
+	updated, err := s.accountRepo.UpdateLocked(ctx, id, func(locked *Account) error {
+		if !IsGrokAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+			return ErrGrokAccountNotManageable
+		}
+		if req.Name != nil {
+			locked.Name = *req.Name
+		}
+		if req.Notes != nil {
+			locked.Notes = normalizeAccountNotes(req.Notes)
+		}
+		if req.Extra != nil {
+			nextExtra := maps.Clone(*req.Extra)
+			locked.Extra = preserveGrokOAuthOwnedExtra(nextExtra, locked.Extra)
+		}
+		if req.ProxyID != nil {
+			locked.ProxyID = req.ProxyID
+			locked.Proxy = nil
+		}
+		if req.Concurrency != nil {
+			locked.Concurrency = *req.Concurrency
+		}
+		if req.Priority != nil {
+			locked.Priority = *req.Priority
+		}
+		if req.Status != nil {
+			locked.Status = *req.Status
+		}
+		if req.ExpiresAt != nil {
+			locked.ExpiresAt = req.ExpiresAt
+		}
+		if req.AutoPauseOnExpired != nil {
+			locked.AutoPauseOnExpired = *req.AutoPauseOnExpired
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("update account: %w", err)
+	}
+
+	if req.GroupIDs != nil {
+		if err := s.accountRepo.BindGroups(ctx, id, *req.GroupIDs); err != nil {
+			return nil, fmt.Errorf("bind groups: %w", err)
+		}
+		updated.GroupIDs = *req.GroupIDs
+	}
+
+	return updated, nil
+}
+
 // Delete 删除账号
 // 优化：使用 ExistsByID 替代 GetByID 进行存在性检查，
 // 避免加载完整账号对象及其关联数据，提升删除操作的性能
@@ -460,6 +530,22 @@ func (s *AccountService) UpdateStatus(ctx context.Context, id int64, status stri
 		if _, err := s.accountRepo.UpdateLocked(ctx, id, func(locked *Account) error {
 			if !IsAntigravityAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
 				return ErrAntigravityAccountNotManageable
+			}
+			locked.Status = status
+			locked.ErrorMessage = errorMessage
+			return nil
+		}); err != nil {
+			return fmt.Errorf("update account: %w", err)
+		}
+		return nil
+	}
+	if account.Platform == PlatformGrok {
+		if !domain.GrokPlatformEnabled() {
+			return ErrPlatformUnsupported
+		}
+		if _, err := s.accountRepo.UpdateLocked(ctx, id, func(locked *Account) error {
+			if !IsGrokAccountManageable(locked.Platform, locked.Type, locked.Credentials) {
+				return ErrGrokAccountNotManageable
 			}
 			locked.Status = status
 			locked.ErrorMessage = errorMessage

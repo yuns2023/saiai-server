@@ -226,8 +226,18 @@ func accountAllowsUser(ctx context.Context, account *Account) bool {
 // resolveCarpoolAPIKeys deduplicates the requested key IDs and rejects missing
 // or deleted keys, so a bad entry fails the whole save instead of being dropped.
 func (s *adminServiceImpl) resolveCarpoolAPIKeys(ctx context.Context, ids []int64) ([]CarpoolAPIKeyRef, error) {
+	return resolveCarpoolAPIKeysWithRepo(ctx, s.apiKeyRepo, ids)
+}
+
+func resolveCarpoolAPIKeysWithRepo(ctx context.Context, apiKeyRepo APIKeyRepository, ids []int64) ([]CarpoolAPIKeyRef, error) {
 	if len(ids) > maxCarpoolAPIKeys {
 		return nil, infraerrors.BadRequest("INVALID_CARPOOL_API_KEYS", "carpool_api_key_ids must contain at most 200 positive key IDs")
+	}
+	if len(ids) == 0 {
+		return []CarpoolAPIKeyRef{}, nil
+	}
+	if apiKeyRepo == nil {
+		return nil, infraerrors.InternalServer("API_KEY_REPO_UNAVAILABLE", "api key repository not configured")
 	}
 	refs := make([]CarpoolAPIKeyRef, 0, len(ids))
 	seen := make(map[int64]struct{}, len(ids))
@@ -239,7 +249,7 @@ func (s *adminServiceImpl) resolveCarpoolAPIKeys(ctx context.Context, ids []int6
 		if id <= 0 {
 			return nil, infraerrors.BadRequest("INVALID_CARPOOL_API_KEYS", "carpool_api_key_ids must contain at most 200 positive key IDs")
 		}
-		key, err := s.apiKeyRepo.GetByID(ctx, id)
+		key, err := apiKeyRepo.GetByID(ctx, id)
 		if errors.Is(err, ErrAPIKeyNotFound) {
 			return nil, infraerrors.BadRequest("INVALID_CARPOOL_API_KEYS", "api key not found")
 		}

@@ -178,6 +178,7 @@ type PublicSettings struct {
 	AnalyticsGAMeasurementID         string           `json:"analytics_ga_measurement_id"`
 	AnalyticsCFBeaconToken           string           `json:"analytics_cf_beacon_token"`
 	AntigravityUserVisibleEnabled    bool             `json:"antigravity_user_visible_enabled"`
+	GrokUserVisibleEnabled           bool             `json:"grok_user_visible_enabled"`
 	Version                          string           `json:"version"`
 }
 
