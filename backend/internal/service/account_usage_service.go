@@ -581,7 +581,10 @@ func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int
 }
 
 // getAntigravityUsagePassive reads the last sanitized Antigravity quota snapshot
-// from Account.Extra without issuing any upstream Google request.
+// from Account.Extra without issuing any upstream Google request. Routine OAuth
+// access-token refreshes bump _token_version without changing the bound Google
+// account, so the persisted snapshot is retained across token refreshes and is
+// cleared explicitly on reauthorization or ClearQuotaSnapshot.
 func (s *AccountUsageService) getAntigravityUsagePassive(account *Account) (*UsageInfo, error) {
 	if !domain.AntigravityPlatformEnabled() {
 		return nil, ErrPlatformRetired
@@ -589,8 +592,7 @@ func (s *AccountUsageService) getAntigravityUsagePassive(account *Account) (*Usa
 	if !IsAntigravityAccountManageable(account.Platform, account.Type, account.Credentials) {
 		return nil, ErrAntigravityAccountNotManageable
 	}
-	tokenVersion := account.GetCredentialAsInt64("_token_version")
-	info, sampledAt := parsePassiveAntigravityQuota(account.Extra, tokenVersion, time.Now())
+	info, sampledAt := parsePassiveAntigravityQuota(account.Extra, time.Now())
 	if info == nil {
 		return &UsageInfo{Source: "passive"}, nil
 	}
@@ -883,47 +885,8 @@ func (s *AccountUsageService) persistPassiveAntigravityQuota(ctx context.Context
 	}
 }
 
-func parseExtraInt64Strict(raw any) (int64, bool) {
-	switch v := raw.(type) {
-	case int64:
-		return v, true
-	case int:
-		return int64(v), true
-	case int32:
-		return int64(v), true
-	case uint:
-		return int64(v), true
-	case uint64:
-		if v > uint64(^uint64(0)>>1) {
-			return 0, false
-		}
-		return int64(v), true
-	case float64:
-		if v != float64(int64(v)) {
-			return 0, false
-		}
-		return int64(v), true
-	case json.Number:
-		n, err := v.Int64()
-		if err != nil {
-			return 0, false
-		}
-		return n, true
-	default:
-		return 0, false
-	}
-}
-
-func parsePassiveAntigravityQuota(extra map[string]any, currentTokenVersion int64, now time.Time) (*AntigravityQuotaInfo, *time.Time) {
+func parsePassiveAntigravityQuota(extra map[string]any, now time.Time) (*AntigravityQuotaInfo, *time.Time) {
 	if len(extra) == 0 {
-		return nil, nil
-	}
-	rawVersion, hasVersion := extra[passiveUsageAntigravityTokenVersionKey]
-	if !hasVersion {
-		return nil, nil
-	}
-	storedVersion, ok := parseExtraInt64Strict(rawVersion)
-	if !ok || storedVersion != currentTokenVersion {
 		return nil, nil
 	}
 	rawQuota, hasQuota := extra[passiveUsageAntigravityQuotaKey]

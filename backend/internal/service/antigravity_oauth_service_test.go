@@ -852,18 +852,32 @@ func TestAntigravityConnectionTestAndUsageService(t *testing.T) {
 	require.Equal(t, info1.UpdatedAt, info2.UpdatedAt)
 	require.Equal(t, int32(2), quotaCalls.Load(), "canceled + 1 cached live call")
 
-	// Bumping _token_version invalidates passive snapshot reuse AND isolates active cache (S6).
+	// Routine OAuth token refresh bumps _token_version: passive DB snapshot is
+	// retained (no fallback to empty "Query"), while the active memory cache
+	// remains isolated by _token_version so an explicit active query fetches fresh.
 	repo.accounts[1].Credentials["_token_version"] = int64(2)
-	passiveStale, err := usageSvc.GetPassiveUsage(context.Background(), 1)
+	passiveAfterRefresh, err := usageSvc.GetPassiveUsage(context.Background(), 1)
 	require.NoError(t, err)
-	require.Equal(t, "passive", passiveStale.Source)
-	require.Nil(t, passiveStale.Antigravity, "stale token_version snapshot must not be reused")
+	require.Equal(t, "passive", passiveAfterRefresh.Source)
+	require.NotNil(t, passiveAfterRefresh.UpdatedAt)
+	require.NotNil(t, passiveAfterRefresh.Antigravity, "passive snapshot must survive routine _token_version refresh")
+	require.Equal(t, 100.0, *passiveAfterRefresh.Antigravity.Groups[0].Buckets[0].Utilization)
 	require.Equal(t, int32(2), quotaCalls.Load())
 
 	_, err = usageSvc.GetUsage(context.Background(), 1)
 	require.NoError(t, err)
 	require.Equal(t, int32(3), quotaCalls.Load())
 	require.Equal(t, int64(2), repo.accounts[1].Extra[passiveUsageAntigravityTokenVersionKey])
+
+	// Explicit snapshot removal (reauthorization or ClearQuotaSnapshot) clears passive readout.
+	delete(repo.accounts[1].Extra, passiveUsageAntigravityQuotaKey)
+	delete(repo.accounts[1].Extra, passiveUsageAntigravitySampledAtKey)
+	delete(repo.accounts[1].Extra, passiveUsageAntigravityTokenVersionKey)
+	passiveCleared, err := usageSvc.GetPassiveUsage(context.Background(), 1)
+	require.NoError(t, err)
+	require.Equal(t, "passive", passiveCleared.Source)
+	require.Nil(t, passiveCleared.Antigravity)
+	require.Equal(t, int32(3), quotaCalls.Load())
 }
 
 func TestAntigravityAdminAndAccountServiceR1Protections(t *testing.T) {
