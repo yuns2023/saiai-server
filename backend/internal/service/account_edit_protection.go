@@ -27,6 +27,7 @@ var editorProtectedAuthCredentialKeys = map[string]struct{}{
 	"expires_at":            {},
 	"scope":                 {},
 	"_token_version":        {},
+	"_auth_version":         {},
 	"email":                 {},
 	"chatgpt_account_id":    {},
 	"chatgpt_user_id":       {},

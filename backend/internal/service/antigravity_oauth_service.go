@@ -581,6 +581,7 @@ func (s *AntigravityOAuthService) CreateAccountFromOAuth(ctx context.Context, in
 	}
 	expiresAt := now.Add(time.Duration(rfResp.ExpiresIn) * time.Second).UTC()
 	creds := buildAntigravityCredentials(nil, rfResp.AccessToken, refreshToken, rfResp.Scope, rfResp.TokenType, s.client.ClientID(), rfResp.ExpiresIn, expiresAt, now)
+	creds[antigravityAuthVersionCredentialKey] = creds["_token_version"]
 
 	extra := make(map[string]any)
 	var warnings []string
@@ -771,6 +772,7 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 		if locked.GetCredentialAsInt64("_token_version") != expectedVersion {
 			return ErrAntigravityVersionConflict
 		}
+		prevAuthVersion := locked.GetCredentialAsInt64(antigravityAuthVersionCredentialKey)
 		locked.Credentials = buildAntigravityCredentials(
 			locked.Credentials,
 			rfResp.AccessToken,
@@ -782,6 +784,11 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 			expiresAt,
 			now,
 		)
+		nextAuthVersion := locked.GetCredentialAsInt64("_token_version")
+		if nextAuthVersion <= prevAuthVersion {
+			nextAuthVersion = prevAuthVersion + 1
+		}
+		locked.Credentials[antigravityAuthVersionCredentialKey] = nextAuthVersion
 		extra := maps.Clone(locked.Extra)
 		if extra == nil {
 			extra = make(map[string]any)
@@ -801,6 +808,7 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 		delete(extra, passiveUsageAntigravityQuotaKey)
 		delete(extra, passiveUsageAntigravitySampledAtKey)
 		delete(extra, passiveUsageAntigravityTokenVersionKey)
+		delete(extra, passiveUsageAntigravityAuthVersionKey)
 		locked.Extra = extra
 		// R2: restore error status only when set by permanent OAuth revocation.
 		if locked.Status == StatusError && strings.HasPrefix(locked.ErrorMessage, AntigravityRevokedErrorPrefix) {

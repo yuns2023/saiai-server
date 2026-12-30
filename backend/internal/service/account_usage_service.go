@@ -125,6 +125,8 @@ const (
 	passiveUsageAntigravityQuotaKey        = "passive_usage_antigravity_quota"
 	passiveUsageAntigravitySampledAtKey    = "passive_usage_antigravity_sampled_at"
 	passiveUsageAntigravityTokenVersionKey = "passive_usage_antigravity_token_version"
+	passiveUsageAntigravityAuthVersionKey  = "passive_usage_antigravity_auth_version"
+	antigravityAuthVersionCredentialKey    = "_auth_version"
 )
 
 // antigravityUsageCache caches Antigravity active quota responses (or safe error codes).
@@ -582,9 +584,9 @@ func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int
 
 // getAntigravityUsagePassive reads the last sanitized Antigravity quota snapshot
 // from Account.Extra without issuing any upstream Google request. Routine OAuth
-// access-token refreshes bump _token_version without changing the bound Google
-// account, so the persisted snapshot is retained across token refreshes and is
-// cleared explicitly on reauthorization or ClearQuotaSnapshot.
+// access-token refreshes bump _token_version without changing _auth_version, so
+// the persisted snapshot survives routine refreshes while reauthorization bumps
+// _auth_version (and clears the keys) to block any stale cross-instance write.
 func (s *AccountUsageService) getAntigravityUsagePassive(account *Account) (*UsageInfo, error) {
 	if !domain.AntigravityPlatformEnabled() {
 		return nil, ErrPlatformRetired
@@ -592,7 +594,8 @@ func (s *AccountUsageService) getAntigravityUsagePassive(account *Account) (*Usa
 	if !IsAntigravityAccountManageable(account.Platform, account.Type, account.Credentials) {
 		return nil, ErrAntigravityAccountNotManageable
 	}
-	info, sampledAt := parsePassiveAntigravityQuota(account.Extra, time.Now())
+	authVersion := account.GetCredentialAsInt64(antigravityAuthVersionCredentialKey)
+	info, sampledAt := parsePassiveAntigravityQuota(account.Extra, authVersion, time.Now())
 	if info == nil {
 		return &UsageInfo{Source: "passive"}, nil
 	}
@@ -623,6 +626,7 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 		return nil, ErrAntigravityOAuthNotConfigured
 	}
 	tokenVersion := account.GetCredentialAsInt64("_token_version")
+	authVersion := account.GetCredentialAsInt64(antigravityAuthVersionCredentialKey)
 	cacheKey := fmt.Sprintf("%d:%d", account.ID, tokenVersion)
 	flightKey := fmt.Sprintf("antigravity_usage:%d:%d", account.ID, tokenVersion)
 
@@ -698,7 +702,7 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 					timestamp: observedAt,
 				}, observedAt)
 			}
-			s.persistPassiveAntigravityQuota(ctx, account.ID, info, observedAt, tokenVersion)
+			s.persistPassiveAntigravityQuota(ctx, account.ID, info, observedAt, tokenVersion, authVersion)
 		}
 		return antigravityUsageFlightResult{info: info, observedAt: observedAt}, nil
 	}
@@ -866,7 +870,7 @@ func sanitizeAntigravityQuotaForExtra(info *AntigravityQuotaInfo) (map[string]an
 	return out, nil
 }
 
-func (s *AccountUsageService) persistPassiveAntigravityQuota(ctx context.Context, accountID int64, info *AntigravityQuotaInfo, sampledAt time.Time, tokenVersion int64) {
+func (s *AccountUsageService) persistPassiveAntigravityQuota(ctx context.Context, accountID int64, info *AntigravityQuotaInfo, sampledAt time.Time, tokenVersion, authVersion int64) {
 	if s == nil || s.accountRepo == nil || info == nil || accountID <= 0 {
 		return
 	}
@@ -879,15 +883,57 @@ func (s *AccountUsageService) persistPassiveAntigravityQuota(ctx context.Context
 		passiveUsageAntigravityQuotaKey:        quotaMap,
 		passiveUsageAntigravitySampledAtKey:    sampledAt.UTC().Format(time.RFC3339),
 		passiveUsageAntigravityTokenVersionKey: tokenVersion,
+		passiveUsageAntigravityAuthVersionKey:  authVersion,
 	}
 	if err := s.accountRepo.UpdateExtra(ctx, accountID, updates); err != nil {
 		slog.Warn("antigravity_quota.persist_passive_failed", "account_id", accountID, "error", err)
 	}
 }
 
-func parsePassiveAntigravityQuota(extra map[string]any, now time.Time) (*AntigravityQuotaInfo, *time.Time) {
+func parseExtraInt64Strict(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case uint:
+		return int64(v), true
+	case uint64:
+		if v > uint64(^uint64(0)>>1) {
+			return 0, false
+		}
+		return int64(v), true
+	case float64:
+		if v != float64(int64(v)) {
+			return 0, false
+		}
+		return int64(v), true
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
+	}
+}
+
+func parsePassiveAntigravityQuota(extra map[string]any, currentAuthVersion int64, now time.Time) (*AntigravityQuotaInfo, *time.Time) {
 	if len(extra) == 0 {
 		return nil, nil
+	}
+	if currentAuthVersion > 0 {
+		rawAuthVersion, hasAuthVersion := extra[passiveUsageAntigravityAuthVersionKey]
+		if !hasAuthVersion {
+			return nil, nil
+		}
+		storedAuthVersion, ok := parseExtraInt64Strict(rawAuthVersion)
+		if !ok || storedAuthVersion != currentAuthVersion {
+			return nil, nil
+		}
 	}
 	rawQuota, hasQuota := extra[passiveUsageAntigravityQuotaKey]
 	if !hasQuota || rawQuota == nil {
