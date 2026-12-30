@@ -3072,8 +3072,12 @@ export default {
         badge: '禁用 {users} 用户 / {keys} Key',
         badgeTitle: '此账号禁用 {users} 个用户、{keys} 个 API Key'
       },
+      allowLists: {
+        badge: '仅限 {users} 用户 / {keys} Key',
+        badgeTitle: '此账号仅允许 {users} 个用户、{keys} 个 API Key 使用'
+      },
       carpoolUsersOnly: '仅限指定用户或 Key',
-      carpoolUsersOnlyHint: '开启后只有名单内的用户或 API Key 可用，命中任意一项即可，两个名单都为空时全部拒绝。名单内用户的所有 Key 都可用；只想放行某个 Key 时，只选该 Key、不要选它的用户。同时开启“仅限可信用户”时须同时满足。',
+      carpoolUsersOnlyHint: '开启后所有平台均生效，只有名单内的用户或 API Key 可使用此账号；命中任意一项即可，两个名单都为空时全部拒绝。名单内用户的所有 Key 都可用；只想放行某个 Key 时，只选该 Key、不要选它的用户。禁用名单优先于白名单；同时开启“仅限可信用户”时须同时满足。',
       carpoolSelectedUserPrefix: '用户',
       carpoolUserSearchFailed: '用户搜索失败，请重试',
       carpoolSelectedAPIKey: '{name}（Key #{id}）用户',

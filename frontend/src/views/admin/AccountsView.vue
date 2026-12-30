@@ -180,6 +180,14 @@
               <div class="flex flex-wrap items-center gap-1">
                 <PlatformTypeBadge :platform="row.platform" :type="row.type" :plan-type="row.credentials?.plan_type" :privacy-mode="row.extra?.privacy_mode" />
                 <span
+                  v-if="row.extra?.claude_oauth_carpool_users_only === true"
+                  class="inline-block rounded-sm bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+                  :title="t('admin.accounts.allowLists.badgeTitle', { users: row.carpool_user_ids?.length ?? 0, keys: row.carpool_api_keys?.length ?? 0 })"
+                  data-testid="account-allow-badge"
+                >
+                  {{ t('admin.accounts.allowLists.badge', { users: row.carpool_user_ids?.length ?? 0, keys: row.carpool_api_keys?.length ?? 0 }) }}
+                </span>
+                <span
                   v-if="(row.denied_user_count ?? 0) > 0 || (row.denied_api_key_count ?? 0) > 0"
                   class="inline-block rounded-sm bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-700 dark:bg-red-900/30 dark:text-red-300"
                   :title="t('admin.accounts.denyLists.badgeTitle', { users: row.denied_user_count ?? 0, keys: row.denied_api_key_count ?? 0 })"

@@ -859,15 +859,19 @@ func rejectOpenAISelectionDeniedForRequest(ctx context.Context, selection *Accou
 	if selection == nil || selection.Account == nil {
 		return selection, nil
 	}
-	if !AccountDeniedForRequest(ctx, selection.Account.ID) {
+	if accountAllowsUser(ctx, selection.Account) {
 		return selection, nil
 	}
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
 	}
+	denyReason := AccountDenyReason(ctx, selection.Account.ID)
+	if denyReason == "" {
+		denyReason = "allowlist_required"
+	}
 	logger.FromContext(ctx).Warn("openai.scheduler_selected_denied_account",
 		zap.Int64("account_id", selection.Account.ID),
-		zap.String("deny_reason", AccountDenyReason(ctx, selection.Account.ID)))
+		zap.String("deny_reason", denyReason))
 	return nil, ErrNoAvailableAccounts
 }
 

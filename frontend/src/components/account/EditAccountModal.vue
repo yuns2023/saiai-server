@@ -1239,17 +1239,6 @@
               </button>
             </div>
             <div v-if="claudeOAuthMode === 'shared' || claudeOAuthMode === 'carpool'" class="space-y-3">
-              <div v-if="claudeOAuthMode === 'carpool'" class="rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600">
-                <label class="flex items-start gap-3">
-                  <input v-model="carpoolUsersOnly" data-testid="carpool-users-only" type="checkbox" class="mt-0.5 h-4 w-4 rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500" />
-                  <span>
-                    <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.carpoolUsersOnly') }}</span>
-                    <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.carpoolUsersOnlyHint') }}</span>
-                  </span>
-                </label>
-                <CarpoolUserSelector v-if="carpoolUsersOnly" v-model="carpoolUserIDs" class="mt-3 pl-7" />
-                <CarpoolAPIKeySelector v-if="carpoolUsersOnly" v-model="carpoolAPIKeys" class="mt-3 pl-7" />
-              </div>
               <label v-if="claudeOAuthMode === 'carpool'" class="flex items-start gap-3 rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600">
                 <input v-model="claudeOAuthCarpoolTrustedOnly" data-testid="carpool-trusted-only" type="checkbox" class="mt-0.5 h-4 w-4 rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500" />
                 <span>
@@ -2139,6 +2128,13 @@
         <p class="input-hint">{{ t('admin.accounts.accountBlockedModelsHint') }}</p>
       </div>
 
+      <!-- Account-level allowlists (specified users or API keys, every platform / account type) -->
+      <AccountAllowListSection
+        v-model:enabled="carpoolUsersOnly"
+        v-model:user-ids="carpoolUserIDs"
+        v-model:api-keys="carpoolAPIKeys"
+      />
+
       <!-- Admin account deny lists (every platform / account type) -->
       <AccountDenyListSection
         v-model:user-ids="denyLists.userIDs.value"
@@ -2251,11 +2247,10 @@ import { adminAPI } from '@/api/admin'
 import ClaudeDeviceOwnerInfo from './ClaudeDeviceOwnerInfo.vue'
 import type { ClaudeCarpoolDeviceOverview, ClaudePinnedBinding, ClaudeSharedBucket, ClaudeSingleDeviceSlot } from '@/api/admin/accounts'
 import type { Account, CarpoolAPIKeyRef, Proxy, AdminGroup } from '@/types'
-import CarpoolUserSelector from './CarpoolUserSelector.vue'
 import HostedOwnerPromptDialog from '@/components/admin/account/HostedOwnerPromptDialog.vue'
 import { useHostedOwnerPrompt, type HostedOwnerOffer } from '@/composables/useHostedOwnerPrompt'
 import type { HostedOwnerAssignRequest } from '@/utils/hostedOwnerPrompt'
-import CarpoolAPIKeySelector from './CarpoolAPIKeySelector.vue'
+import AccountAllowListSection from './AccountAllowListSection.vue'
 import AccountDenyListSection from './AccountDenyListSection.vue'
 import { useAccountDenyLists } from '@/composables/useAccountDenyLists'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -3126,6 +3121,13 @@ function loadQuotaControlSettings(account: Account) {
   singleDeviceAdmissions.value = null
   pinnedBinding.value = null
 
+  // Load account-level allowlists across every platform and account type before
+  // platform-specific early returns.
+  const commonAccountExtra = (account.extra as Record<string, unknown>) || {}
+  carpoolUsersOnly.value = commonAccountExtra.claude_oauth_carpool_users_only === true
+  carpoolUserIDs.value = [...(account.carpool_user_ids || [])]
+  carpoolAPIKeys.value = [...(account.carpool_api_keys || [])]
+
   // Load session limit settings for OpenAI OAuth accounts as well
   if (account.platform === 'openai' && account.type === 'oauth') {
     if (account.max_sessions != null && account.max_sessions > 0) {
@@ -3191,9 +3193,6 @@ function loadQuotaControlSettings(account: Account) {
   const accountExtra = (account.extra as Record<string, unknown>) || {}
   claudeOAuthCarpoolDeviceLimit.value = Math.min(32, Math.max(1, account.claude_oauth_carpool_device_limit || 5))
   claudeOAuthCarpoolTrustedOnly.value = accountExtra.claude_oauth_carpool_trusted_only === true
-  carpoolUsersOnly.value = accountExtra.claude_oauth_carpool_users_only === true
-  carpoolUserIDs.value = [...(account.carpool_user_ids || [])]
-  carpoolAPIKeys.value = [...(account.carpool_api_keys || [])]
   claudeOAuthCarpoolUnlimitedDevices.value =
     account.claude_oauth_carpool_unlimited_devices === true || accountExtra.claude_oauth_carpool_unlimited_devices === true
   claudeOAuthCarpoolAutoExpand.value =
@@ -3571,6 +3570,19 @@ const handleSubmit = async () => {
     if (groupIdsChanged) {
       agPayload.group_ids = [...form.group_ids]
     }
+    const agHadAllowlist = ((props.account.extra as Record<string, unknown>) || {}).claude_oauth_carpool_users_only === true
+    const agAllowlistChanged =
+      Boolean(carpoolUsersOnly.value) !== agHadAllowlist ||
+      carpoolUsersOnly.value ||
+      (props.account.carpool_user_ids?.length ?? 0) > 0 ||
+      (props.account.carpool_api_keys?.length ?? 0) > 0 ||
+      carpoolUserIDs.value.length > 0 ||
+      carpoolAPIKeys.value.length > 0
+    if (agAllowlistChanged) {
+      agPayload.carpool_users_only = Boolean(carpoolUsersOnly.value)
+      agPayload.carpool_user_ids = carpoolUserIDs.value
+      agPayload.carpool_api_key_ids = carpoolAPIKeys.value.map(k => k.id)
+    }
     Object.assign(agPayload, denyLists.payload())
     await submitUpdateAccount(accountID, agPayload, null)
     return
@@ -3843,13 +3855,10 @@ const handleSubmit = async () => {
       } else {
         delete newExtra.claude_oauth_5h_new_session_guard_threshold_percent
       }
-      newExtra.claude_oauth_carpool_users_only = claudeOAuthMode.value === 'carpool' && carpoolUsersOnly.value
       delete newExtra.claude_oauth_carpool_group_device_ids
       if (claudeOAuthMode.value === 'carpool' && !claudeOAuthCarpoolUnlimitedDevices.value && claudeOAuthCarpoolGroupDeviceIDs.value) {
         newExtra.claude_oauth_carpool_group_device_ids = true
       }
-      updatePayload.carpool_user_ids = carpoolUserIDs.value
-      updatePayload.carpool_api_key_ids = carpoolAPIKeys.value.map(k => k.id)
       delete newExtra.claude_oauth_carpool_trusted_only
       if (claudeOAuthMode.value === 'carpool' && claudeOAuthCarpoolTrustedOnly.value) {
         newExtra.claude_oauth_carpool_trusted_only = true
@@ -4096,6 +4105,15 @@ const handleSubmit = async () => {
       currentOwnerEmail: props.account.owner_email
     })
     if (!proceed) return
+
+    const allowListBaseExtra = (updatePayload.extra as Record<string, unknown>) ||
+      (props.account.extra as Record<string, unknown>) || {}
+    updatePayload.extra = {
+      ...allowListBaseExtra,
+      claude_oauth_carpool_users_only: Boolean(carpoolUsersOnly.value)
+    }
+    updatePayload.carpool_user_ids = carpoolUserIDs.value
+    updatePayload.carpool_api_key_ids = carpoolAPIKeys.value.map(k => k.id)
 
     Object.assign(updatePayload, denyLists.payload())
 

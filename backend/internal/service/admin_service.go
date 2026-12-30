@@ -270,6 +270,7 @@ type UpdateGroupInput struct {
 }
 
 type CreateAccountInput struct {
+	CarpoolUsersOnly       *bool
 	CarpoolUserIDs         *[]int64
 	CarpoolAPIKeyIDs       *[]int64
 	Name                   string
@@ -292,6 +293,7 @@ type CreateAccountInput struct {
 }
 
 type UpdateAccountInput struct {
+	CarpoolUsersOnly       *bool
 	CarpoolUserIDs         *[]int64
 	CarpoolAPIKeyIDs       *[]int64
 	Name                   string
@@ -2151,6 +2153,12 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		return nil, err
 	}
 	// 预计算固定时间重置的下次重置时间
+	if input.CarpoolUsersOnly != nil {
+		if account.Extra == nil {
+			account.Extra = make(map[string]any)
+		}
+		account.Extra["claude_oauth_carpool_users_only"] = *input.CarpoolUsersOnly
+	}
 	if input.CarpoolUserIDs != nil {
 		account.CarpoolUserIDs = *input.CarpoolUserIDs
 	}
@@ -2496,6 +2504,14 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 		if isAntigravity {
 			account.Extra = preserveAntigravityOAuthOwnedExtra(account.Extra, currentExtra)
 		}
+	}
+	if input.CarpoolUsersOnly != nil {
+		if account.Extra == nil {
+			account.Extra = make(map[string]any)
+		} else {
+			account.Extra = maps.Clone(account.Extra)
+		}
+		account.Extra["claude_oauth_carpool_users_only"] = *input.CarpoolUsersOnly
 	}
 	applyClaudeOAuthSingleDeviceDefaults(account.Platform, account.Type, account.Extra)
 	if input.ProxyID != nil {

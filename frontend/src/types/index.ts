@@ -1138,6 +1138,7 @@ export interface CodexUsageSnapshot {
 }
 
 export interface CreateAccountRequest {
+  carpool_users_only?: boolean
   carpool_user_ids?: number[]
   carpool_api_key_ids?: number[]
   name: string
@@ -1157,6 +1158,7 @@ export interface CreateAccountRequest {
 }
 
 export interface UpdateAccountRequest {
+  carpool_users_only?: boolean
   carpool_user_ids?: number[]
   carpool_api_key_ids?: number[]
   // Absent = unchanged, [] = clear. Send only when the lists were loaded.

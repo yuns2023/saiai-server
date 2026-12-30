@@ -258,6 +258,9 @@ func (s *OpenAIGatewayService) GetChatGPTBoundAccount(ctx context.Context, group
 	if account == nil || account.ID != ownerID {
 		return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountPermanent, Reason: ChatGPTBoundReasonNotFound}
 	}
+	if !accountAllowsUser(ctx, account) {
+		return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountPermanent, Reason: ChatGPTBoundReasonDenied}
+	}
 	now := time.Now()
 	if unavailable := ClassifyChatGPTBoundAccount(account, *groupID, now); unavailable != nil {
 		unavailable.AccountID = ownerID

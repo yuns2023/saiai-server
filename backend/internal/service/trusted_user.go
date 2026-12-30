@@ -77,31 +77,29 @@ func AccountDenyReason(ctx context.Context, accountID int64) string {
 // dropping the binding, which may be valid for other keys.
 var ErrAccountDeniedForRequest = errors.New("account denied for this request")
 
-// filterAccountsDeniedForRequest drops accounts denied for this request. The
-// input slice may be shared (scheduler snapshot cache) and is never mutated;
-// a new slice is returned only when something was dropped.
-func filterAccountsDeniedForRequest(ctx context.Context, accounts []Account) []Account {
-	if ctx == nil || len(accounts) == 0 {
+// filterAccountsAllowedForRequest drops accounts that this request may not use
+// (admin deny lists, trusted-user restrictions, and account-level specified
+// users/API keys allowlists). The input slice may be shared (scheduler snapshot
+// cache) and is never mutated; a new slice is returned only when something was
+// dropped.
+func filterAccountsAllowedForRequest(ctx context.Context, accounts []Account) []Account {
+	if len(accounts) == 0 {
 		return accounts
 	}
-	sets, ok := ctx.Value(accountDenySetsContextKey{}).(accountDenySets)
-	if !ok || (len(sets.user) == 0 && len(sets.key) == 0) {
-		return accounts
-	}
-	firstDenied := -1
+	firstDisallowed := -1
 	for i := range accounts {
-		if AccountDeniedForRequest(ctx, accounts[i].ID) {
-			firstDenied = i
+		if !accountAllowsUser(ctx, &accounts[i]) {
+			firstDisallowed = i
 			break
 		}
 	}
-	if firstDenied < 0 {
+	if firstDisallowed < 0 {
 		return accounts
 	}
 	out := make([]Account, 0, len(accounts)-1)
-	out = append(out, accounts[:firstDenied]...)
-	for i := firstDenied + 1; i < len(accounts); i++ {
-		if !AccountDeniedForRequest(ctx, accounts[i].ID) {
+	out = append(out, accounts[:firstDisallowed]...)
+	for i := firstDisallowed + 1; i < len(accounts); i++ {
+		if accountAllowsUser(ctx, &accounts[i]) {
 			out = append(out, accounts[i])
 		}
 	}
@@ -190,16 +188,16 @@ func accountAllowsUser(ctx context.Context, account *Account) bool {
 		return false
 	}
 	// The admin deny list applies to every platform and account type and wins
-	// over trust and carpool allowlists.
+	// over trust and specified users/keys allowlists.
 	if AccountDeniedForRequest(ctx, account.ID) {
 		return false
 	}
 	if account.IsTrustedUserOnly() && !IsTrustedUser(ctx) {
 		return false
 	}
-	if !account.IsAnthropicOAuthOrSetupToken() || account.GetClaudeOAuthMode() != ClaudeOAuthModeCarpool {
-		return true
-	}
+	// Account-level specified users/API keys allowlist applies to every platform
+	// and account type (Anthropic all modes/API keys, OpenAI/Codex, Antigravity,
+	// Gemini, etc.).
 	enabled, _ := account.Extra["claude_oauth_carpool_users_only"].(bool)
 	if !enabled {
 		return true
