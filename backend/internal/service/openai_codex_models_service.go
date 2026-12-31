@@ -237,13 +237,19 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifest(ctx context.Context, acc
 	if nativeIngress && (nativeRelay || account.IsOpenAIOAuth()) {
 		requestURL.RawQuery = rawQuery
 	}
+	var fixedUAVersion string
+	if !nativeRelay && account.IsOpenAIOAuth() && account.GetOpenAICodexUAMode() == OpenAICodexUAModeFixed {
+		// Resolve the global fixed UA version once per request so query
+		// client_version and outbound headers stay consistent across concurrent saves.
+		fixedUAVersion = s.codexFixedUAVersion(ctx)
+		applyOpenAICodexModelsURLVersion(account, requestURL, fixedUAVersion)
+	}
 	headers := make(http.Header)
 	preserveHeaders := nativeRelay || (account.IsOpenAIOAuth() && incomingHeaders != nil)
 	if preserveHeaders {
 		copyOpenAINativeRequestHeaders(headers, incomingHeaders, false)
 	}
 	if !nativeRelay && account.IsOpenAIOAuth() && incomingHeaders != nil {
-		applyOpenAICodexNormalizedUserAgent(account, headers)
 		targetInstallationID, err := s.prepareOpenAICodexInstallationIDHeadersOnly(account, incomingHeaders)
 		if err != nil {
 			return nil, err
@@ -270,6 +276,9 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifest(ctx context.Context, acc
 	if account.IsOpenAIOAuth() {
 		if accountID := strings.TrimSpace(account.GetChatGPTAccountID()); accountID != "" {
 			headers.Set("ChatGPT-Account-ID", accountID)
+		}
+		if !nativeRelay {
+			applyOpenAICodexUAPolicy(account, headers, fixedUAVersion)
 		}
 	} else if !preserveHeaders {
 		if customUA := strings.TrimSpace(account.GetOpenAIUserAgent()); customUA != "" {

@@ -117,6 +117,8 @@ export interface SystemSettings {
   codex_version_gate_enabled: boolean
   codex_min_version: string
   codex_max_version: string
+  // Global Codex version stamped into fixed single-UA presets
+  codex_fixed_ua_version: string
 
   // 分组隔离
   allow_ungrouped_key_scheduling: boolean
@@ -240,6 +242,7 @@ export interface UpdateSettingsRequest {
   codex_version_gate_enabled?: boolean
   codex_min_version?: string
   codex_max_version?: string
+  codex_fixed_ua_version?: string
   allow_ungrouped_key_scheduling?: boolean
   maintenance_mode_enabled?: boolean
   maintenance_message?: string

@@ -209,6 +209,7 @@ func (h *SettingHandler) systemSettingsDTO(ctx context.Context, settings *servic
 		CodexVersionGateEnabled:              settings.CodexVersionGateEnabled,
 		CodexMinVersion:                      settings.CodexMinVersion,
 		CodexMaxVersion:                      settings.CodexMaxVersion,
+		CodexFixedUAVersion:                  settings.CodexFixedUAVersion,
 		AllowUngroupedKeyScheduling:          settings.AllowUngroupedKeyScheduling,
 		BackendModeEnabled:                   settings.BackendModeEnabled,
 		MaintenanceModeEnabled:               settings.MaintenanceModeEnabled,
@@ -345,10 +346,11 @@ type UpdateSettingsRequest struct {
 	MinClaudeCodeVersion string `json:"min_claude_code_version"`
 	MaxClaudeCodeVersion string `json:"max_claude_code_version"`
 
-	// Codex version gate; omitted fields keep their current values.
+	// Codex version gate & fixed UA version; omitted fields keep their current values.
 	CodexVersionGateEnabled *bool   `json:"codex_version_gate_enabled"`
 	CodexMinVersion         *string `json:"codex_min_version"`
 	CodexMaxVersion         *string `json:"codex_max_version"`
+	CodexFixedUAVersion     *string `json:"codex_fixed_ua_version"`
 
 	// 分组隔离
 	AllowUngroupedKeyScheduling bool `json:"allow_ungrouped_key_scheduling"`
@@ -687,6 +689,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		response.Error(c, http.StatusBadRequest, msg)
 		return
 	}
+	codexFixedUAVersion := previousSettings.CodexFixedUAVersion
+	if req.CodexFixedUAVersion != nil {
+		codexFixedUAVersion = strings.TrimSpace(*req.CodexFixedUAVersion)
+		if msg := validateCodexFixedUAVersion(codexFixedUAVersion); msg != "" {
+			response.Error(c, http.StatusBadRequest, msg)
+			return
+		}
+		codexFixedUAVersion = service.NormalizeCodexFixedUAVersion(codexFixedUAVersion)
+	}
 	if req.MaintenanceMessage != nil && utf8.RuneCountInString(strings.TrimSpace(*req.MaintenanceMessage)) > 1000 {
 		response.Error(c, http.StatusBadRequest, "maintenance_message must be at most 1000 characters")
 		return
@@ -885,6 +896,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CodexVersionGateEnabled:        codexGateEnabled,
 		CodexMinVersion:                codexMinVersion,
 		CodexMaxVersion:                codexMaxVersion,
+		CodexFixedUAVersion:            codexFixedUAVersion,
 		AllowUngroupedKeyScheduling:    req.AllowUngroupedKeyScheduling,
 		BackendModeEnabled:             req.BackendModeEnabled,
 		MaintenanceModeEnabled:         maintenanceEnabled,
@@ -1195,6 +1207,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.CodexMaxVersion != after.CodexMaxVersion {
 		changed = append(changed, "codex_max_version")
+	}
+	if before.CodexFixedUAVersion != after.CodexFixedUAVersion {
+		changed = append(changed, "codex_fixed_ua_version")
 	}
 	if before.AllowUngroupedKeyScheduling != after.AllowUngroupedKeyScheduling {
 		changed = append(changed, "allow_ungrouped_key_scheduling")
@@ -1573,6 +1588,16 @@ func validateCodexVersionGateSettings(minVersion, maxVersion string) string {
 	}
 	if minVersion != "" && maxVersion != "" && maxParsed.Compare(minParsed) < 0 {
 		return "codex_max_version must be greater than or equal to codex_min_version"
+	}
+	return ""
+}
+
+func validateCodexFixedUAVersion(version string) string {
+	if version == "" {
+		return ""
+	}
+	if !service.IsValidCodexFixedUAVersion(version) {
+		return "codex_fixed_ua_version must be empty or a valid semver (e.g. 0.180.0)"
 	}
 	return ""
 }

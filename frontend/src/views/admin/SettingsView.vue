@@ -1241,6 +1241,21 @@
                 {{ t('admin.settings.codexVersion.maxVersionHint') }}
               </p>
             </div>
+            <div class="border-t border-gray-100 pt-4 dark:border-dark-700">
+              <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                {{ t('admin.settings.codexVersion.fixedUAVersion') }}
+              </label>
+              <input
+                v-model="form.codex_fixed_ua_version"
+                data-testid="codex-fixed-ua-version-input"
+                type="text"
+                class="input max-w-xs font-mono text-sm"
+                :placeholder="t('admin.settings.codexVersion.fixedUAVersionPlaceholder')"
+              />
+              <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.settings.codexVersion.fixedUAVersionHint') }}
+              </p>
+            </div>
           </div>
         </div>
 
@@ -2268,10 +2283,11 @@ const form = reactive<SettingsForm>({
   // Claude Code version check
   min_claude_code_version: '',
   max_claude_code_version: '',
-  // Codex version gate
+  // Codex version gate & fixed UA version
   codex_version_gate_enabled: false,
   codex_min_version: '',
   codex_max_version: '',
+  codex_fixed_ua_version: '0.180.0',
   // 分组隔离
   allow_ungrouped_key_scheduling: false,
   maintenance_mode_enabled: false,
@@ -2974,6 +2990,7 @@ async function saveSettings() {
       codex_version_gate_enabled: form.codex_version_gate_enabled,
       codex_min_version: form.codex_min_version,
       codex_max_version: form.codex_max_version,
+      codex_fixed_ua_version: form.codex_fixed_ua_version,
       allow_ungrouped_key_scheduling: form.allow_ungrouped_key_scheduling,
       maintenance_mode_enabled: form.maintenance_mode_enabled,
       maintenance_message: form.maintenance_message,

@@ -1060,37 +1060,44 @@
         </p>
       </div>
 
-      <!-- OpenAI OAuth Codex UA 同系统归一化（默认关闭） -->
+      <!-- OpenAI OAuth Codex UA 策略（关闭 / 同系统归一化 / 固定单一 UA） -->
       <div
         v-if="account?.platform === 'openai' && account?.type === 'oauth'"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between">
-          <div>
-            <label class="input-label mb-0">{{ t('admin.accounts.openai.codexUANormalize') }}</label>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.accounts.openai.codexUANormalizeDesc') }}
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            :aria-checked="codexUANormalizeEnabled"
-            :aria-label="t('admin.accounts.openai.codexUANormalize')"
-            data-testid="codex-ua-normalize-toggle"
-            @click="codexUANormalizeEnabled = !codexUANormalizeEnabled"
-            :class="[
-              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
-              codexUANormalizeEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
-            ]"
+        <label for="edit-codex-ua-mode" class="input-label mb-1">
+          {{ t('admin.accounts.openai.codexUAPolicy') }}
+        </label>
+        <p class="mb-2 text-xs text-gray-500 dark:text-gray-400">
+          {{ t('admin.accounts.openai.codexUAPolicyDesc') }}
+        </p>
+        <select
+          id="edit-codex-ua-mode"
+          v-model="codexUAMode"
+          data-testid="codex-ua-mode-select"
+          class="input"
+        >
+          <option value="off">{{ t('admin.accounts.openai.codexUAModeOff') }}</option>
+          <option value="normalize">{{ t('admin.accounts.openai.codexUAModeNormalize') }}</option>
+          <option value="fixed">{{ t('admin.accounts.openai.codexUAModeFixed') }}</option>
+        </select>
+        <div v-if="codexUAMode === 'fixed'" class="mt-3">
+          <label for="edit-codex-ua-fixed-preset" class="input-label mb-1">
+            {{ t('admin.accounts.openai.codexUAFixedPreset') }}
+          </label>
+          <select
+            id="edit-codex-ua-fixed-preset"
+            v-model="codexUAFixedPreset"
+            data-testid="codex-ua-fixed-preset-select"
+            class="input"
           >
-            <span
-              :class="[
-                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out',
-                codexUANormalizeEnabled ? 'translate-x-5' : 'translate-x-0'
-              ]"
-            />
-          </button>
+            <option value="linux">{{ t('admin.accounts.openai.codexUAFixedPresetLinux') }}</option>
+            <option value="windows">{{ t('admin.accounts.openai.codexUAFixedPresetWindows') }}</option>
+            <option value="macos">{{ t('admin.accounts.openai.codexUAFixedPresetMacOS') }}</option>
+          </select>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.openai.codexUAFixedPresetHint') }}
+          </p>
         </div>
       </div>
 
@@ -2562,7 +2569,8 @@ const codexCLIOnlyEnabled = ref(false)
 // OpenAI OAuth Codex TLS fingerprint: on only when explicitly enabled.
 const codexTLSFingerprintEnabled = ref(false)
 const codexInstallationIDMode = ref<'passthrough' | 'platform' | 'device'>('passthrough')
-const codexUANormalizeEnabled = ref(false)
+const codexUAMode = ref<'off' | 'normalize' | 'fixed'>('off')
+const codexUAFixedPreset = ref<'linux' | 'windows' | 'macos'>('linux')
 const clientOSRoutingMode = ref<ClientOSRoutingMode>('off')
 const clientOSRoutingTargets = ref<ClientOSFamily[]>([])
 const anthropicPassthroughEnabled = ref(false)
@@ -2726,7 +2734,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexCLIOnlyEnabled.value = false
   codexTLSFingerprintEnabled.value = false
   codexInstallationIDMode.value = 'passthrough'
-  codexUANormalizeEnabled.value = false
+  codexUAMode.value = 'off'
+  codexUAFixedPreset.value = 'linux'
   clientOSRoutingMode.value = 'off'
   clientOSRoutingTargets.value = []
   anthropicPassthroughEnabled.value = false
@@ -2773,7 +2782,18 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       codexTLSFingerprintEnabled.value = newAccount.enable_tls_fingerprint === true
       const rawMode = String(newAccount.openai_codex_installation_id_mode || extra?.openai_codex_installation_id_mode || 'passthrough').trim().toLowerCase()
       codexInstallationIDMode.value = rawMode === 'platform' || rawMode === 'device' ? rawMode : 'passthrough'
-      codexUANormalizeEnabled.value = newAccount.openai_codex_ua_normalize_enabled === true || extra?.openai_codex_ua_normalize_enabled === true
+      const rawUAMode = String(newAccount.openai_codex_ua_mode || extra?.openai_codex_ua_mode || '').trim().toLowerCase()
+      const rawUAPreset = String(newAccount.openai_codex_ua_fixed_preset || extra?.openai_codex_ua_fixed_preset || '').trim().toLowerCase()
+      if (rawUAMode === 'fixed' && (rawUAPreset === 'linux' || rawUAPreset === 'windows' || rawUAPreset === 'macos')) {
+        codexUAMode.value = 'fixed'
+        codexUAFixedPreset.value = rawUAPreset
+      } else if (rawUAMode === 'normalize' || (!rawUAMode && extra?.openai_codex_ua_normalize_enabled === true)) {
+        codexUAMode.value = 'normalize'
+        codexUAFixedPreset.value = 'linux'
+      } else {
+        codexUAMode.value = 'off'
+        codexUAFixedPreset.value = 'linux'
+      }
     }
   }
   if (newAccount.platform === 'anthropic' && newAccount.type === 'apikey') {
@@ -4065,10 +4085,16 @@ const handleSubmit = async () => {
         } else {
           delete newExtra.openai_codex_installation_id_mode
         }
-        if (codexUANormalizeEnabled.value) {
-          newExtra.openai_codex_ua_normalize_enabled = true
+        delete newExtra.openai_codex_ua_normalize_enabled
+        if (codexUAMode.value === 'normalize') {
+          newExtra.openai_codex_ua_mode = 'normalize'
+          delete newExtra.openai_codex_ua_fixed_preset
+        } else if (codexUAMode.value === 'fixed') {
+          newExtra.openai_codex_ua_mode = 'fixed'
+          newExtra.openai_codex_ua_fixed_preset = codexUAFixedPreset.value
         } else {
-          delete newExtra.openai_codex_ua_normalize_enabled
+          delete newExtra.openai_codex_ua_mode
+          delete newExtra.openai_codex_ua_fixed_preset
         }
         if (clientOSRoutingMode.value !== 'off' && clientOSRoutingTargets.value.length === 0) {
           appStore.showError(t('admin.accounts.clientOSRouting.targetsRequired'))

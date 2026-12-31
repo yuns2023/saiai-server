@@ -620,6 +620,7 @@ func TestAPIContracts(t *testing.T) {
 					"codex_version_gate_enabled": false,
 					"codex_min_version": "",
 					"codex_max_version": "",
+					"codex_fixed_ua_version": "0.180.0",
 					"allow_ungrouped_key_scheduling": false,
 					"backend_mode_enabled": false,
 					"maintenance_mode_enabled": false,

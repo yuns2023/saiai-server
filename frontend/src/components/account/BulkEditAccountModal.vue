@@ -841,42 +841,60 @@
         </select>
       </div>
 
-      <!-- Codex UA 同系统归一化 (仅全部为 OpenAI OAuth 时显示) -->
+      <!-- Codex UA 策略 (仅全部为 OpenAI OAuth 时显示) -->
       <div v-if="allOpenAIOAuth" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
           <div>
             <label
-              id="bulk-edit-codex-ua-normalize-label"
+              id="bulk-edit-codex-ua-policy-label"
               class="input-label mb-0"
-              for="bulk-edit-codex-ua-normalize-enabled"
+              for="bulk-edit-codex-ua-policy-enabled"
             >
-              {{ t('admin.accounts.openai.codexUANormalize') }}
+              {{ t('admin.accounts.openai.codexUAPolicy') }}
             </label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.accounts.openai.codexUANormalizeDesc') }}
+              {{ t('admin.accounts.openai.codexUAPolicyDesc') }}
             </p>
           </div>
           <input
-            id="bulk-edit-codex-ua-normalize-enabled"
-            v-model="enableCodexUANormalize"
-            data-testid="bulk-edit-codex-ua-normalize-checkbox"
+            id="bulk-edit-codex-ua-policy-enabled"
+            v-model="enableCodexUAPolicy"
+            data-testid="bulk-edit-codex-ua-policy-checkbox"
             type="checkbox"
-            aria-controls="bulk-edit-codex-ua-normalize-select"
+            aria-controls="bulk-edit-codex-ua-mode-select"
             class="rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500"
           />
         </div>
         <select
-          id="bulk-edit-codex-ua-normalize-select"
-          v-model="bulkCodexUANormalizeEnabled"
-          data-testid="bulk-edit-codex-ua-normalize-select"
-          :disabled="!enableCodexUANormalize"
+          id="bulk-edit-codex-ua-mode-select"
+          v-model="bulkCodexUAMode"
+          data-testid="bulk-edit-codex-ua-mode-select"
+          :disabled="!enableCodexUAPolicy"
           class="input"
-          :class="!enableCodexUANormalize && 'cursor-not-allowed opacity-50'"
-          aria-labelledby="bulk-edit-codex-ua-normalize-label"
+          :class="!enableCodexUAPolicy && 'cursor-not-allowed opacity-50'"
+          aria-labelledby="bulk-edit-codex-ua-policy-label"
         >
-          <option :value="false">{{ t('admin.accounts.openai.codexUANormalizeOptionOff') }}</option>
-          <option :value="true">{{ t('admin.accounts.openai.codexUANormalizeOptionOn') }}</option>
+          <option value="off">{{ t('admin.accounts.openai.codexUAModeOff') }}</option>
+          <option value="normalize">{{ t('admin.accounts.openai.codexUAModeNormalize') }}</option>
+          <option value="fixed">{{ t('admin.accounts.openai.codexUAModeFixed') }}</option>
         </select>
+        <div v-if="bulkCodexUAMode === 'fixed'" class="mt-3">
+          <label for="bulk-edit-codex-ua-fixed-preset-select" class="input-label mb-1">
+            {{ t('admin.accounts.openai.codexUAFixedPreset') }}
+          </label>
+          <select
+            id="bulk-edit-codex-ua-fixed-preset-select"
+            v-model="bulkCodexUAFixedPreset"
+            data-testid="bulk-edit-codex-ua-fixed-preset-select"
+            :disabled="!enableCodexUAPolicy"
+            class="input"
+            :class="!enableCodexUAPolicy && 'cursor-not-allowed opacity-50'"
+          >
+            <option value="linux">{{ t('admin.accounts.openai.codexUAFixedPresetLinux') }}</option>
+            <option value="windows">{{ t('admin.accounts.openai.codexUAFixedPresetWindows') }}</option>
+            <option value="macos">{{ t('admin.accounts.openai.codexUAFixedPresetMacOS') }}</option>
+          </select>
+        </div>
       </div>
 
       <!-- 客户端系统路由策略（全部为 Anthropic OAuth/SetupToken 或全部为 OpenAI OAuth 时显示） -->
@@ -1181,7 +1199,7 @@ const enableGroups = ref(false)
 const enableRpmLimit = ref(false)
 const enableFiveHourNewSessionGuard = ref(false)
 const enableCodexInstallationIDMode = ref(false)
-const enableCodexUANormalize = ref(false)
+const enableCodexUAPolicy = ref(false)
 const enableClientOSRouting = ref(false)
 const enableBlockedModels = ref(false)
 
@@ -1208,7 +1226,8 @@ const bulkRpmStickyBuffer = ref<number | null>(null)
 const bulkFiveHourNewSessionGuardEnabled = ref(true)
 const bulkFiveHourNewSessionGuardThresholdPercent = ref<number>(80)
 const bulkCodexInstallationIDMode = ref<'passthrough' | 'platform' | 'device'>('passthrough')
-const bulkCodexUANormalizeEnabled = ref(false)
+const bulkCodexUAMode = ref<'off' | 'normalize' | 'fixed'>('off')
+const bulkCodexUAFixedPreset = ref<'linux' | 'windows' | 'macos'>('linux')
 const bulkClientOSRoutingMode = ref<ClientOSRoutingMode>('off')
 const bulkClientOSRoutingTargets = ref<ClientOSFamily[]>([])
 const isValidFiveHourNewSessionGuardThreshold = (value: unknown): value is number =>
@@ -1227,7 +1246,7 @@ watch(hasAntigravity, (present) => {
     enableRpmLimit.value = false
     enableFiveHourNewSessionGuard.value = false
     enableCodexInstallationIDMode.value = false
-    enableCodexUANormalize.value = false
+    enableCodexUAPolicy.value = false
     enableClientOSRouting.value = false
     userMsgQueueMode.value = null
   }
@@ -1463,11 +1482,14 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     codexExtra.openai_codex_installation_id_mode = bulkCodexInstallationIDMode.value
   }
 
-  if (allOpenAIOAuth.value && enableCodexUANormalize.value) {
+  if (allOpenAIOAuth.value && enableCodexUAPolicy.value) {
     if (!updates.extra) updates.extra = {}
     const codexExtra = updates.extra as Record<string, unknown>
-    // 始终发送布尔值（含 false），由后端在批量更新时清理 extra 键
-    codexExtra.openai_codex_ua_normalize_enabled = bulkCodexUANormalizeEnabled.value
+    // 始终发送所选模式（含 off），由后端在批量更新时清理不需要的 extra 键
+    codexExtra.openai_codex_ua_mode = bulkCodexUAMode.value
+    if (bulkCodexUAMode.value === 'fixed') {
+      codexExtra.openai_codex_ua_fixed_preset = bulkCodexUAFixedPreset.value
+    }
   }
 
   if (allClientOSRoutingSupported.value && enableClientOSRouting.value) {
@@ -1529,7 +1551,7 @@ const handleSubmit = async () => {
     (!hasAntigravity.value && enableRpmLimit.value) ||
     (allAnthropicOAuthOrSetupToken.value && enableFiveHourNewSessionGuard.value) ||
     (allOpenAIOAuth.value && enableCodexInstallationIDMode.value) ||
-    (allOpenAIOAuth.value && enableCodexUANormalize.value) ||
+    (allOpenAIOAuth.value && enableCodexUAPolicy.value) ||
     (allClientOSRoutingSupported.value && enableClientOSRouting.value) ||
     (supportsAccountBlockedModels.value && enableBlockedModels.value) ||
     (!hasAntigravity.value && userMsgQueueMode.value !== null)
@@ -1628,7 +1650,7 @@ watch(
       enableRpmLimit.value = false
       enableFiveHourNewSessionGuard.value = false
       enableCodexInstallationIDMode.value = false
-      enableCodexUANormalize.value = false
+      enableCodexUAPolicy.value = false
       enableClientOSRouting.value = false
       enableBlockedModels.value = false
 
@@ -1654,7 +1676,8 @@ watch(
       bulkFiveHourNewSessionGuardEnabled.value = true
       bulkFiveHourNewSessionGuardThresholdPercent.value = 80
       bulkCodexInstallationIDMode.value = 'passthrough'
-      bulkCodexUANormalizeEnabled.value = false
+      bulkCodexUAMode.value = 'off'
+      bulkCodexUAFixedPreset.value = 'linux'
       bulkClientOSRoutingMode.value = 'off'
       bulkClientOSRoutingTargets.value = []
       userMsgQueueMode.value = null

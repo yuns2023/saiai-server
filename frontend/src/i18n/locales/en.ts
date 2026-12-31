@@ -3528,11 +3528,18 @@ export default {
         codexInstallationIDModeDevice: 'Isolate device per account only',
         codexInstallationIDModeDeviceHint:
           'Map each device to a different deterministic UUID v4 per account to prevent cross-account linkage without merging devices within an account.',
-        codexUANormalize: 'Codex same-OS User-Agent normalization',
-        codexUANormalizeDesc:
-          'OpenAI OAuth only (non-relay accounts), off by default. Preserves OS family, CPU architecture, and client entrypoint/version while normalizing OS versions (including major/minor versions and Linux distros, e.g. Win10→Win11, macOS majors, Debian→Ubuntu) and terminal tokens. Merges platform installation-ID buckets within each OS family and aligns TLS fingerprint selection without changing raw usage_logs.user_agent.',
-        codexUANormalizeOptionOff: 'Off (default, passthrough)',
-        codexUANormalizeOptionOn: 'On (normalize within same OS)',
+        codexUAPolicy: 'Codex User-Agent policy',
+        codexUAPolicyDesc:
+          'OpenAI OAuth only (non-relay accounts), off by default. "Normalize within same OS" preserves OS family, CPU architecture, and client entrypoint/version while normalizing OS versions and terminal tokens. "Fixed single UA" rewrites outbound User-Agent to a canonical codex_cli_rs OS preset using the global fixed UA version from Settings, and aligns originator, version, /models client_version, platform installation-ID bucketing, and TLS fingerprint selection. Raw usage_logs.user_agent stays unchanged.',
+        codexUAModeOff: 'Off (default, passthrough)',
+        codexUAModeNormalize: 'Normalize within same OS (keep OS family/entrypoint/version)',
+        codexUAModeFixed: 'Fixed single UA (uses global version)',
+        codexUAFixedPreset: 'Fixed UA OS preset',
+        codexUAFixedPresetLinux: 'Linux (codex_cli_rs / Ubuntu 24.4.0 x86_64)',
+        codexUAFixedPresetWindows: 'Windows (codex_cli_rs / Windows 10.0.26100 x86_64)',
+        codexUAFixedPresetMacOS: 'macOS (codex_cli_rs / Mac OS 15.7.2 arm64)',
+        codexUAFixedPresetHint:
+          'All outbound requests (HTTP / WebSocket / /models / native images) use this preset with the global version and align originator, version, platform installation ID, and TLS fingerprint.',
       },
       clientOSRouting: {
         label: 'Client OS routing',
@@ -6027,7 +6034,11 @@ export default {
         minVersionHint: 'Reject older engines (SemVer; a prerelease is older than its release). Leave empty for no minimum.',
         maxVersion: 'Maximum Codex version',
         maxVersionPlaceholder: 'e.g. 0.170.0',
-        maxVersionHint: 'Reject newer engines (SemVer). Leave empty for no maximum.'
+        maxVersionHint: 'Reject newer engines (SemVer). Leave empty for no maximum.',
+        fixedUAVersion: 'Global Codex fixed UA version',
+        fixedUAVersionPlaceholder: 'e.g. 0.180.0',
+        fixedUAVersionHint:
+          'SemVer stamped into outbound User-Agent, version header, and /models client_version for OpenAI OAuth accounts using the "Fixed single UA" policy (empty falls back to 0.180.0). Applies immediately to new requests and connections.'
       },
       scheduling: {
         title: 'Gateway Scheduling Settings',

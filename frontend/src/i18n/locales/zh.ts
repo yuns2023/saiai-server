@@ -3669,11 +3669,18 @@ export default {
         codexInstallationIDModeDevice: '仅按账号隔离设备',
         codexInstallationIDModeDeviceHint:
           '同一台设备在不同账号上映射为不同 UUID，防跨号关联，不合并单号内设备数。',
-        codexUANormalize: 'Codex UA 同系统归一化',
-        codexUANormalizeDesc:
-          '仅对 OpenAI OAuth 生效（非中继账号），默认关闭。保留操作系统大类、架构与客户端入口/版本，将 OS 版本（含主/次版本与 Linux 发行版，如 Win10→Win11、macOS 主版本及 Debian→Ubuntu）与终端名收拢为标准值，从而同步合并安装 ID 平台分桶并与 TLS 指纹对齐。不会改动 usage_logs 中的原始 UA 记录。',
-        codexUANormalizeOptionOff: '关闭（默认，原样透传）',
-        codexUANormalizeOptionOn: '开启（同系统内归一化）',
+        codexUAPolicy: 'Codex UA 策略',
+        codexUAPolicyDesc:
+          '仅对 OpenAI OAuth 生效（非中继账号），默认关闭。选择“同系统归一化”可保留 OS 大类、架构与客户端入口/版本并收拢系统版本与终端；选择“固定单一 UA”则将出站 UA 统一改写为所选系统的标准 codex_cli_rs 模板（版本号取系统设置中的全局 Codex 固定 UA 版本号），并同步对齐 originator、version、/models client_version、安装 ID 平台分桶与 TLS 指纹。不会改动 usage_logs 中的原始 UA 记录。',
+        codexUAModeOff: '关闭（默认，原样透传）',
+        codexUAModeNormalize: '同系统归一化（保留 OS 大类/入口/版本）',
+        codexUAModeFixed: '固定单一 UA（使用全局版本号）',
+        codexUAFixedPreset: '固定 UA 系统预设',
+        codexUAFixedPresetLinux: 'Linux（codex_cli_rs / Ubuntu 24.4.0 x86_64）',
+        codexUAFixedPresetWindows: 'Windows（codex_cli_rs / Windows 10.0.26100 x86_64）',
+        codexUAFixedPresetMacOS: 'macOS（codex_cli_rs / Mac OS 15.7.2 arm64）',
+        codexUAFixedPresetHint:
+          '所有出站请求（HTTP / WebSocket / /models / 原生图片）将统一使用该系统预设与全局版本号，并同步对齐 originator、version、平台安装 ID 与 TLS 指纹。',
       },
       clientOSRouting: {
         label: '客户端系统路由',
@@ -6190,7 +6197,11 @@ export default {
         minVersionHint: '拒绝低于此版本的引擎（SemVer；预发布版低于对应正式版）。留空则不限制最低版本。',
         maxVersion: 'Codex 最高版本',
         maxVersionPlaceholder: '例如 0.170.0',
-        maxVersionHint: '拒绝高于此版本的引擎（SemVer）。留空则不限制最高版本。'
+        maxVersionHint: '拒绝高于此版本的引擎（SemVer）。留空则不限制最高版本。',
+        fixedUAVersion: '固定单一 UA 全局版本号',
+        fixedUAVersionPlaceholder: '例如 0.180.0',
+        fixedUAVersionHint:
+          '当 OpenAI OAuth 账号的「Codex UA 策略」设为“固定单一 UA”时，出站 User-Agent、version 请求头与 /models client_version 参数统一使用此版本号（SemVer，留空回退默认 0.180.0）。保存后对新请求与新连接即时生效。'
       },
       scheduling: {
         title: '网关调度设置',

@@ -924,14 +924,41 @@ func (a *Account) GetOpenAICodexInstallationIDMode() string {
 	}
 }
 
-// IsOpenAICodexUANormalizeEnabled reports whether same-OS Codex User-Agent
-// normalization is enabled for this non-relay OpenAI OAuth account (default off).
-func (a *Account) IsOpenAICodexUANormalizeEnabled() bool {
+// GetOpenAICodexUAMode returns the Codex User-Agent policy mode for a
+// non-relay OpenAI OAuth account ("off", "normalize", or "fixed").
+// Supports backward-compatible reads of legacy openai_codex_ua_normalize_enabled.
+// If mode is "fixed" without a valid preset, it fails open to "off".
+func (a *Account) GetOpenAICodexUAMode() string {
 	if a == nil || !a.IsOpenAIOAuth() || a.IsOpenAICodexNativeRelay() || a.Extra == nil {
-		return false
+		return OpenAICodexUAModeOff
 	}
-	enabled, ok := a.Extra[OpenAICodexUANormalizeEnabledKey].(bool)
-	return ok && enabled
+	mode, preset, err := resolveOpenAICodexUAPolicyFromExtra(a.Extra)
+	if err != nil {
+		return OpenAICodexUAModeOff
+	}
+	if mode == OpenAICodexUAModeFixed && preset == "" {
+		return OpenAICodexUAModeOff
+	}
+	return mode
+}
+
+// GetOpenAICodexUAFixedPreset returns the fixed single-UA preset ("linux",
+// "windows", or "macos") when openai_codex_ua_mode is "fixed", else "".
+func (a *Account) GetOpenAICodexUAFixedPreset() string {
+	if a == nil || !a.IsOpenAIOAuth() || a.IsOpenAICodexNativeRelay() || a.Extra == nil {
+		return ""
+	}
+	mode, preset, err := resolveOpenAICodexUAPolicyFromExtra(a.Extra)
+	if err != nil || mode != OpenAICodexUAModeFixed {
+		return ""
+	}
+	return preset
+}
+
+// IsOpenAICodexUANormalizeEnabled reports whether same-OS Codex User-Agent
+// normalization is active for this non-relay OpenAI OAuth account.
+func (a *Account) IsOpenAICodexUANormalizeEnabled() bool {
+	return a.GetOpenAICodexUAMode() == OpenAICodexUAModeNormalize
 }
 
 // SupportsClientOSRouting reports whether the account supports client OS routing
