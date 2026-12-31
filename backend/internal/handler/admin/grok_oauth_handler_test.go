@@ -91,6 +91,9 @@ func (s *stubGrokClient) FetchUserSubscription(context.Context, string, string) 
 		HasGrokCodeAccess: true,
 	}, nil
 }
+func (s *stubGrokClient) FetchBilling(context.Context, string, string) (*grok.BillingResponse, error) {
+	return &grok.BillingResponse{Config: &grok.BillingConfig{}}, nil
+}
 
 type stubGrokAccountRepo struct {
 	service.AccountRepository

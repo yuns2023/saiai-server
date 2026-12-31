@@ -256,6 +256,9 @@ func (c *grokStubOAuthClient) RefreshToken(ctx context.Context, rt, proxyURL str
 func (c *grokStubOAuthClient) FetchUserSubscription(context.Context, string, string) (*grok.UserSubscriptionResponse, error) {
 	return nil, nil
 }
+func (c *grokStubOAuthClient) FetchBilling(context.Context, string, string) (*grok.BillingResponse, error) {
+	return nil, nil
+}
 
 type grokStubTokenCache struct {
 	OAuthTokenCache

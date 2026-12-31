@@ -1,4 +1,5 @@
 import { getGrokSwitches } from '@/api/admin/settings'
+import { invalidateAllGrokUsage } from '@/utils/accountUsageCache'
 import { grokPlatformEnabled } from '@/utils/platforms'
 
 let switchOpSeq = 0
@@ -21,7 +22,11 @@ export function beginGrokSwitchOp(): number {
 }
 
 function setPlatformEnabled(next: boolean): void {
+  const prev = grokPlatformEnabled.value
   grokPlatformEnabled.value = next
+  if (prev && !next) {
+    invalidateAllGrokUsage()
+  }
 }
 
 export function commitGrokSwitchOp(opSeq: number, enabled: boolean): boolean {

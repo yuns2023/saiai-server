@@ -128,6 +128,34 @@ type UserSubscriptionResponse struct {
 	CodingDataRetentionOptOut bool   `json:"codingDataRetentionOptOut"`
 }
 
+// BillingPeriod represents the current billing window in GET /v1/billing?format=credits.
+type BillingPeriod struct {
+	Type  string `json:"type"`
+	Start string `json:"start"`
+	End   string `json:"end"`
+}
+
+// BillingProductUsage represents per-product percentage breakdown inside billing config.
+type BillingProductUsage struct {
+	Product      string  `json:"product"`
+	UsagePercent float64 `json:"usagePercent"`
+}
+
+// BillingConfig represents the sanitized usage fields in GET /v1/billing?format=credits.
+type BillingConfig struct {
+	CurrentPeriod        *BillingPeriod        `json:"currentPeriod,omitempty"`
+	CreditUsagePercent   *float64              `json:"creditUsagePercent,omitempty"`
+	ProductUsage         []BillingProductUsage `json:"productUsage,omitempty"`
+	IsUnifiedBillingUser bool                  `json:"isUnifiedBillingUser"`
+	BillingPeriodStart   string                `json:"billingPeriodStart,omitempty"`
+	BillingPeriodEnd     string                `json:"billingPeriodEnd,omitempty"`
+}
+
+// BillingResponse represents GET /v1/billing?format=credits.
+type BillingResponse struct {
+	Config *BillingConfig `json:"config,omitempty"`
+}
+
 // GenerateSessionID produces a 32-byte (64 hex chars) cryptographically random session ID.
 func GenerateSessionID() (string, error) {
 	b := make([]byte, 32)
@@ -336,6 +364,46 @@ func (c *Client) FetchUserSubscription(ctx context.Context, accessToken, proxyUR
 			Kind:        ErrKindTransient,
 			HTTPStatus:  status,
 			SafeMessage: "invalid user subscription response json",
+		}
+	}
+	return &out, nil
+}
+
+// FetchBilling calls GET /v1/billing?format=credits on the Grok subscription
+// proxy (non-billable control-plane quota query).
+func (c *Client) FetchBilling(ctx context.Context, accessToken, proxyURL string) (*BillingResponse, error) {
+	req, err := http.NewRequest(http.MethodGet, c.chatProxyBaseURL+BillingCreditsPath, nil)
+	if err != nil {
+		return nil, &OAuthError{Kind: ErrKindTransient, SafeMessage: "failed to build billing request"}
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
+	req.Header.Set(TokenAuthHeaderName, TokenAuthHeaderValue)
+	req.Header.Set("x-grok-client-identifier", c.clientIdentifier)
+	req.Header.Set("x-grok-client-version", c.clientVersion)
+	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("Accept", "application/json")
+
+	status, body, err := c.doRequest(ctx, req, proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, classifyHTTPError(status, body)
+	}
+
+	var out BillingResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, &OAuthError{
+			Kind:        ErrKindTransient,
+			HTTPStatus:  status,
+			SafeMessage: "invalid billing response json",
+		}
+	}
+	if out.Config == nil {
+		return nil, &OAuthError{
+			Kind:        ErrKindTransient,
+			HTTPStatus:  status,
+			SafeMessage: "billing response missing config",
 		}
 	}
 	return &out, nil

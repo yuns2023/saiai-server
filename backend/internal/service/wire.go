@@ -466,6 +466,7 @@ func ProvideAccountUsageService(
 	cfg *config.Config,
 	httpUpstream HTTPUpstream,
 	antigravityOAuthService *AntigravityOAuthService,
+	grokOAuthService *GrokOAuthService,
 ) *AccountUsageService {
 	svc := NewAccountUsageService(accountRepo, usageLogRepo, usageFetcher, cache, identityCache)
 	svc.SetRateLimitService(rateLimits)
@@ -473,6 +474,10 @@ func ProvideAccountUsageService(
 	svc.SetAntigravityOAuthService(antigravityOAuthService)
 	if antigravityOAuthService != nil {
 		antigravityOAuthService.SetUsageCacheInvalidator(svc)
+	}
+	svc.SetGrokOAuthService(grokOAuthService)
+	if grokOAuthService != nil {
+		grokOAuthService.SetUsageCacheInvalidator(svc)
 	}
 	return svc
 }

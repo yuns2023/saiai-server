@@ -416,6 +416,112 @@
       </div>
     </template>
 
+    <!-- Grok OAuth accounts: passive snapshot auto-loads from DB; active query hits xAI on click only -->
+    <template v-else-if="isGrokOAuth">
+      <div v-if="!isManageableGrok" class="text-xs text-gray-400" data-testid="grok-usage-readonly">-</div>
+      <div v-else class="space-y-1" data-testid="grok-usage-cell">
+        <div
+          v-if="grokLoading && !hasGrokQuota"
+          class="flex items-center gap-1"
+          role="status"
+        >
+          <div class="h-3 w-[32px] animate-pulse rounded-sm bg-gray-200 dark:bg-gray-700"></div>
+          <div class="h-1.5 w-8 animate-pulse rounded-full bg-gray-200 dark:bg-gray-700"></div>
+          <div class="h-3 w-[32px] animate-pulse rounded-sm bg-gray-200 dark:bg-gray-700"></div>
+        </div>
+
+        <template v-else>
+          <div
+            v-if="grokError"
+            class="max-w-[220px] truncate text-xs text-red-500"
+            data-testid="grok-usage-error"
+            :title="grokError"
+          >
+            {{ grokError }}
+          </div>
+          <div
+            v-if="grokUsageInfo?.error"
+            class="max-w-[220px] truncate text-xs text-amber-600 dark:text-amber-400"
+            data-testid="grok-usage-degraded"
+            :title="localizeGrokQuotaError(grokUsageInfo.error)"
+          >
+            {{ localizeGrokQuotaError(grokUsageInfo.error) }}
+          </div>
+
+          <div v-if="hasGrokQuota && grokUsageInfo?.grok" class="space-y-1" data-testid="grok-usage-data">
+            <UsageProgressBar
+              :label="formatGrokPeriodLabel(grokUsageInfo.grok)"
+              :utilization="clampPercent(grokUsageInfo.grok.utilization)"
+              :resets-at="grokUsageInfo.grok.resets_at"
+              :window-stats="grokUsageInfo.grok.window_stats"
+              :color="getGrokPeriodColor(grokUsageInfo.grok.period_type)"
+              :tooltip="formatGrokQuotaTooltip(grokUsageInfo.grok)"
+            />
+          </div>
+
+          <div v-if="hasGrokQuota" class="mt-0.5 flex items-center gap-1.5">
+            <span
+              v-if="grokUsageInfo?.source === 'passive'"
+              class="text-[9px] italic text-gray-400 dark:text-gray-500"
+              data-testid="grok-passive-hint"
+            >
+              {{ t('admin.accounts.usageWindow.passiveSampled') }}
+            </span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
+              data-testid="grok-query-quota"
+              :disabled="grokLoading"
+              @click="queryGrokQuota"
+            >
+              <svg
+                class="h-2.5 w-2.5"
+                :class="{ 'animate-spin': grokLoading }"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                />
+              </svg>
+              {{ t('admin.accounts.grok.quota.refresh') }}
+            </button>
+          </div>
+
+          <div v-else class="flex items-center gap-1.5 text-xs text-gray-400 dark:text-dark-500" data-testid="grok-usage-missing">
+            <span>-</span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-[9px] font-medium text-blue-600 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
+              data-testid="grok-query-quota"
+              :disabled="grokLoading"
+              @click="queryGrokQuota"
+            >
+              <svg
+                class="h-2.5 w-2.5"
+                :class="{ 'animate-spin': grokLoading }"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                />
+              </svg>
+              {{ t('admin.accounts.usageWindow.activeQuery') }}
+            </button>
+          </div>
+        </template>
+      </div>
+    </template>
+
     <!-- Other accounts: no usage window -->
     <template v-else>
       <div class="text-xs text-gray-400">-</div>
@@ -494,11 +600,13 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import { extractErrorReason, localizeAntigravityError } from '@/api/admin/antigravity'
 import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
+import { forceGrokPlatformDisabled } from '@/composables/useGrokSwitch'
 import type {
   Account,
   AccountUsageInfo,
   AntigravityQuotaBucket,
   AntigravityQuotaGroup,
+  GrokQuotaInfo,
   WindowStats
 } from '@/types'
 import { buildOpenAIUsageRefreshKey } from '@/utils/accountUsageRefresh'
@@ -509,11 +617,12 @@ import {
   fetchAccountUsageShared,
   getAccountUsageEpochReactive,
   getCachedAccountUsage,
+  grokCacheGenRef,
   invalidateAccountUsage,
   markAccountUsageQueried,
   wasAccountUsageQueried
 } from '@/utils/accountUsageCache'
-import { isAntigravityAccountManageable } from '@/utils/platforms'
+import { isAntigravityAccountManageable, isGrokAccountManageable } from '@/utils/platforms'
 import { formatCompactNumber } from '@/utils/format'
 import UsageProgressBar from './UsageProgressBar.vue'
 import RevenueAmount from '@/components/common/RevenueAmount.vue'
@@ -559,6 +668,196 @@ const antigravityVersionKey = computed(() => {
 const hasAntigravityGroups = computed(
   () => Boolean(agUsageInfo.value?.antigravity && agUsageInfo.value.antigravity.groups.length > 0)
 )
+
+// Grok OAuth state: passive snapshot auto-loads from DB; active query hits xAI on click only.
+const grokLoading = ref(false)
+const grokUsageInfo = ref<AccountUsageInfo | null>(null)
+const grokError = ref<string | null>(null)
+let grokRequestSeq = 0
+let grokSelfInvalidatingEpoch: string | null = null
+
+const isGrokOAuth = computed(
+  () => props.account.platform === 'grok' && props.account.type === 'oauth'
+)
+const isManageableGrok = computed(() => isGrokAccountManageable(props.account))
+const grokVersionKey = computed(() => {
+  const tokenVersion = (props.account.credentials as Record<string, unknown> | undefined)?._token_version
+  return `grok:${props.account.id}:${String(tokenVersion ?? '')}:${isManageableGrok.value ? 1 : 0}`
+})
+const hasGrokQuota = computed(() => Boolean(grokUsageInfo.value?.grok))
+
+const formatGrokPeriodLabel = (quota: GrokQuotaInfo): string => {
+  const p = (quota.period_type || '').trim().toLowerCase()
+  if (p === 'weekly') return '7d'
+  if (p === 'monthly') return '30d'
+  if (p === 'daily') return '1d'
+  return 'Grok'
+}
+
+const getGrokPeriodColor = (periodType: string | undefined): 'indigo' | 'emerald' | 'purple' | 'amber' => {
+  const p = (periodType || '').trim().toLowerCase()
+  if (p === 'weekly') return 'emerald'
+  if (p === 'monthly') return 'purple'
+  if (p === 'daily') return 'indigo'
+  return 'emerald'
+}
+
+const formatGrokQuotaTooltip = (quota: GrokQuotaInfo): string => {
+  const parts: string[] = []
+  if (quota.product_usage && quota.product_usage.length > 0) {
+    for (const item of quota.product_usage) {
+      if (item.product) {
+        parts.push(`${item.product} ${Math.round(clampPercent(item.usage_percent))}%`)
+      }
+    }
+  }
+  if (quota.period_type) {
+    parts.push(`(${quota.period_type})`)
+  }
+  return parts.join(' · ')
+}
+
+const localizeGrokQuotaError = (code: string): string => {
+  const known = new Set([
+    'grok_quota_auth_revoked',
+    'grok_quota_rate_limited',
+    'grok_quota_transient',
+    'grok_quota_unavailable'
+  ])
+  if (known.has(code)) {
+    return t(`admin.accounts.grok.quota.degradedErrors.${code}`)
+  }
+  return t('admin.accounts.grok.quota.degradedErrors.default')
+}
+
+const loadGrokPassiveUsage = async (options: { force?: boolean } = {}) => {
+  if (!isManageableGrok.value) {
+    grokUsageInfo.value = null
+    grokError.value = null
+    return
+  }
+  const accountId = props.account.id
+  const versionKey = grokVersionKey.value
+  const refreshToken = props.manualRefreshToken
+
+  if (!options.force) {
+    const cached = getCachedAccountUsage(accountId, refreshToken, versionKey, 'passive')
+    if (cached) {
+      grokUsageInfo.value = cached
+      grokError.value = null
+      return
+    }
+  }
+
+  const seq = ++grokRequestSeq
+  const epoch = accountUsageEpoch(accountId)
+  const gkCacheGen = grokCacheGenRef.value
+  const hadData = Boolean(grokUsageInfo.value?.grok)
+  if (!hadData) {
+    grokLoading.value = true
+  }
+
+  const isStale = () =>
+    seq !== grokRequestSeq ||
+    props.account.id !== accountId ||
+    grokVersionKey.value !== versionKey ||
+    accountUsageEpoch(accountId) !== epoch ||
+    grokCacheGenRef.value !== gkCacheGen ||
+    !isManageableGrok.value
+
+  try {
+    const data = await fetchAccountUsageShared(accountId, 'passive', refreshToken, versionKey, () =>
+      adminAPI.accounts.getUsage(accountId, 'passive')
+    )
+    if (isStale()) return
+    const prevHas = Boolean(grokUsageInfo.value?.grok)
+    const nextHas = Boolean(data.grok)
+    if (prevHas && !nextHas) {
+      return
+    }
+    grokUsageInfo.value = data
+    grokError.value = null
+  } catch (err) {
+    if (isStale()) return
+    if (extractErrorReason(err) === 'PLATFORM_RETIRED') {
+      invalidateAccountUsage(accountId)
+      grokSelfInvalidatingEpoch = accountUsageEpoch(accountId)
+      forceGrokPlatformDisabled()
+    }
+    if (!grokUsageInfo.value) {
+      grokUsageInfo.value = {
+        source: 'passive',
+        updated_at: null,
+        five_hour: null,
+        seven_day: null,
+        seven_day_sonnet: null
+      }
+    }
+  } finally {
+    if (
+      seq === grokRequestSeq &&
+      props.account.id === accountId &&
+      grokVersionKey.value === versionKey
+    ) {
+      grokLoading.value = false
+    }
+  }
+}
+
+const queryGrokQuota = async () => {
+  if (!isManageableGrok.value || grokLoading.value) return
+  const seq = ++grokRequestSeq
+  const accountId = props.account.id
+  const versionKey = grokVersionKey.value
+  const refreshToken = props.manualRefreshToken
+  const epoch = accountUsageEpoch(accountId)
+  const gkCacheGen = grokCacheGenRef.value
+
+  grokLoading.value = true
+  grokError.value = null
+
+  const isStale = () =>
+    seq !== grokRequestSeq ||
+    props.account.id !== accountId ||
+    grokVersionKey.value !== versionKey ||
+    accountUsageEpoch(accountId) !== epoch ||
+    grokCacheGenRef.value !== gkCacheGen ||
+    !isManageableGrok.value
+
+  try {
+    const data = await fetchAccountUsageShared(accountId, 'active', refreshToken, versionKey, () =>
+      adminAPI.accounts.getUsage(accountId, 'active')
+    )
+    if (isStale()) return
+    const prevHas = Boolean(grokUsageInfo.value?.grok)
+    const nextHas = Boolean(data.grok)
+    if (prevHas && !nextHas && grokUsageInfo.value) {
+      grokUsageInfo.value = {
+        ...grokUsageInfo.value,
+        error: data.error,
+        updated_at: data.updated_at ?? grokUsageInfo.value.updated_at
+      }
+    } else {
+      grokUsageInfo.value = data
+    }
+  } catch (err) {
+    if (isStale()) return
+    invalidateAccountUsage(accountId)
+    grokSelfInvalidatingEpoch = accountUsageEpoch(accountId)
+    if (extractErrorReason(err) === 'PLATFORM_RETIRED') {
+      forceGrokPlatformDisabled()
+    }
+    grokError.value = t('admin.accounts.grok.quota.failed')
+  } finally {
+    if (
+      seq === grokRequestSeq &&
+      props.account.id === accountId &&
+      grokVersionKey.value === versionKey
+    ) {
+      grokLoading.value = false
+    }
+  }
+}
 
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
@@ -1072,12 +1371,59 @@ onMounted(() => {
     })
     return
   }
+  if (isGrokOAuth.value) {
+    loadGrokPassiveUsage().catch((e) => {
+      console.error('Failed to load Grok passive usage:', e)
+    })
+    return
+  }
   if (!shouldFetchUsage.value) return
   if (wasAccountUsageQueried(props.account.id)) {
     manuallyQueried.value = true
   }
   loadUsage(autoSource.value)
 })
+
+watch(isManageableGrok, (manageable, wasManageable) => {
+  if (wasManageable && !manageable) {
+    grokRequestSeq += 1
+    invalidateAccountUsage(props.account.id)
+    grokUsageInfo.value = null
+    grokError.value = null
+    grokLoading.value = false
+  }
+})
+
+watch(
+  [
+    () => props.account.id,
+    grokVersionKey,
+    () => getAccountUsageEpochReactive(props.account.id),
+    () => grokCacheGenRef.value
+  ],
+  ([nextId, nextVersion, nextEpoch, nextGkGen], [prevId, prevVersion, , prevGkGen]) => {
+    if (
+      nextId === prevId &&
+      nextVersion === prevVersion &&
+      nextGkGen === prevGkGen &&
+      grokSelfInvalidatingEpoch !== null &&
+      nextEpoch === grokSelfInvalidatingEpoch
+    ) {
+      grokSelfInvalidatingEpoch = null
+      return
+    }
+    grokSelfInvalidatingEpoch = null
+    grokRequestSeq += 1
+    grokUsageInfo.value = null
+    grokError.value = null
+    grokLoading.value = false
+    if (isGrokOAuth.value && isManageableGrok.value) {
+      loadGrokPassiveUsage().catch((e) => {
+        console.error('Failed to reload Grok passive usage:', e)
+      })
+    }
+  }
+)
 
 watch(isManageableAntigravity, (manageable, wasManageable) => {
   if (wasManageable && !manageable) {
@@ -1138,6 +1484,14 @@ watch(
       if (isManageableAntigravity.value) {
         loadAntigravityPassiveUsage({ force: true }).catch((e) => {
           console.error('Failed to refresh Antigravity passive usage:', e)
+        })
+      }
+      return
+    }
+    if (isGrokOAuth.value) {
+      if (isManageableGrok.value) {
+        loadGrokPassiveUsage({ force: true }).catch((e) => {
+          console.error('Failed to refresh Grok passive usage:', e)
         })
       }
       return
