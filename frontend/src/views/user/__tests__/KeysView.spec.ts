@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, ref, type PropType } from 'vue'
 import type { ApiKey, Group } from '@/types'
-import { antigravityPlatformEnabled } from '@/utils/platforms'
+import { antigravityPlatformEnabled, grokPlatformEnabled } from '@/utils/platforms'
 import KeysView from '../KeysView.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
   isCurrentStep: vi.fn(), nextStep: vi.fn()
 }))
 const appState = vi.hoisted(() => ({
-  antigravityUserVisibleEnabled: null as ReturnType<typeof ref<boolean>> | null
+  antigravityUserVisibleEnabled: null as ReturnType<typeof ref<boolean>> | null,
+  grokUserVisibleEnabled: null as ReturnType<typeof ref<boolean>> | null
 }))
 
 vi.mock('@/api', () => ({
@@ -28,6 +29,9 @@ vi.mock('@/stores/app', () => ({
     fetchPublicSettings: mocks.getPublicSettings,
     get antigravityUserVisibleEnabled() {
       return appState.antigravityUserVisibleEnabled?.value ?? false
+    },
+    get grokUserVisibleEnabled() {
+      return appState.grokUserVisibleEnabled?.value ?? false
     }
   })
 }))
@@ -414,5 +418,82 @@ describe('user KeysView setup guidance', () => {
     await buttonWithText(wrapper, 'keys.useKey').trigger('click')
     expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
     antigravityPlatformEnabled.value = false
+  })
+
+  it('passes grokEnabled only for eligible active self-use keys when public visibility is true', async () => {
+    appState.grokUserVisibleEnabled = ref(true)
+    grokPlatformEnabled.value = false
+    const grokSelfUse = {
+      id: 40, name: 'Grok Self Use', platform: 'grok', status: 'active',
+      subscription_type: 'standard', rate_multiplier: 1, market_tier: false, hosted_usage_enabled: false
+    } as Group
+    const grokSub = {
+      id: 41, name: 'Grok Sub', platform: 'grok', status: 'active',
+      subscription_type: 'subscription', rate_multiplier: 1, market_tier: false, hosted_usage_enabled: false
+    } as Group
+    const grokSubMissing = {
+      id: 42, name: 'Grok Sub Missing', platform: 'grok', status: 'active',
+      subscription_type: 'subscription', rate_multiplier: 1, market_tier: false, hosted_usage_enabled: false
+    } as Group
+    const grokMarket = {
+      id: 43, name: 'Grok Market', platform: 'grok', status: 'active',
+      subscription_type: 'standard', rate_multiplier: 1, market_tier: true, hosted_usage_enabled: false
+    } as Group
+
+    mocks.getAvailable.mockResolvedValue([grokSelfUse, grokSub, grokMarket])
+    mocks.getPublicSettings.mockResolvedValue({
+      api_base_url: 'https://gw.example.com',
+      api_endpoints: [],
+      grok_user_visible_enabled: true
+    })
+    mocks.list.mockResolvedValue({
+      items: [
+        makeKey({ id: 301, name: 'Grok OK', group_id: 40, group: grokSelfUse }),
+        makeKey({ id: 302, name: 'Grok Sub OK', group_id: 41, group: grokSub }),
+        makeKey({ id: 303, name: 'Grok Sub Missing', group_id: 42, group: grokSubMissing }),
+        makeKey({ id: 304, name: 'Grok Market', group_id: 43, group: grokMarket })
+      ],
+      total: 4, page: 1, page_size: 10, pages: 1
+    })
+
+    const wrapper = await mountView()
+    const useButtons = wrapper.findAll('button').filter((b) => b.text() === 'keys.useKey')
+    expect(useButtons).toHaveLength(4)
+
+    await useButtons[0].trigger('click')
+    expect(wrapper.find('pre code').text()).toContain("init-grok 'https://gw.example.com'")
+    await buttonWithText(wrapper, 'common.close').trigger('click')
+
+    await useButtons[1].trigger('click')
+    expect(wrapper.find('pre code').text()).toContain("init-grok 'https://gw.example.com'")
+    await buttonWithText(wrapper, 'common.close').trigger('click')
+
+    await useButtons[2].trigger('click')
+    expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
+    await buttonWithText(wrapper, 'common.close').trigger('click')
+
+    await useButtons[3].trigger('click')
+    expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
+
+    appState.grokUserVisibleEnabled.value = false
+  })
+
+  it('fails closed when only admin grokPlatformEnabled is true on user KeysView', async () => {
+    appState.grokUserVisibleEnabled = ref(false)
+    grokPlatformEnabled.value = true
+    const grokSelfUse = {
+      id: 40, name: 'Grok Self Use', platform: 'grok', status: 'active',
+      subscription_type: 'standard', rate_multiplier: 1, market_tier: false, hosted_usage_enabled: false
+    } as Group
+    mocks.getAvailable.mockResolvedValue([grokSelfUse])
+    mocks.getPublicSettings.mockResolvedValue(null)
+    mocks.list.mockResolvedValue({
+      items: [makeKey({ id: 401, name: 'Grok AdminLeak', group_id: 40, group: grokSelfUse })],
+      total: 1, page: 1, page_size: 10, pages: 1
+    })
+    const wrapper = await mountView()
+    await buttonWithText(wrapper, 'keys.useKey').trigger('click')
+    expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
+    grokPlatformEnabled.value = false
   })
 })

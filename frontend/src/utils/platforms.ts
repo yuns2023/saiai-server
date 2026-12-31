@@ -232,6 +232,32 @@ export function isAntigravityKeySetupEligible(
   return true
 }
 
+/**
+ * Strictly true only when public Grok user visibility is enabled, the resolved
+ * group matches a positive `group_id`, is `status === 'active'`, satisfies
+ * `isGrokSelfUseGroup()`, and (for subscription groups) is confirmed present
+ * in the loaded available groups list.
+ */
+export function isGrokKeySetupEligible(
+  key: Pick<ApiKey, 'group_id' | 'group'> | null | undefined,
+  availableGroups: readonly KeyGroupLike[],
+  userVisibleEnabled: boolean
+): boolean {
+  if (userVisibleEnabled !== true) return false
+  const groupId = key?.group_id
+  if (typeof groupId !== 'number' || groupId <= 0) return false
+  const resolved = resolveAntigravityKeyGroup(key, availableGroups)
+  if (!isCompleteKeyGroup(resolved, groupId) || resolved.status !== 'active') return false
+  if (!isGrokSelfUseGroup(resolved)) return false
+  if (resolved.subscription_type === 'subscription') {
+    const avail = availableGroups.find((g) => g.id === groupId) ?? null
+    if (!isCompleteKeyGroup(avail, groupId) || avail.status !== 'active' || !isGrokSelfUseGroup(avail)) {
+      return false
+    }
+  }
+  return true
+}
+
 /** Display label for a platform value read from the server (unknown values shown as-is). */
 export function platformLabel(platform: string | null | undefined, scope: PlatformDisplayScope = 'admin'): string {
   if (platform === 'anthropic') return 'Anthropic'

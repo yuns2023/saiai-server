@@ -6,6 +6,7 @@ import {
   groupWritablePlatforms,
   isAntigravityDisplayVisible,
   isAntigravityKeySetupEligible,
+  isGrokKeySetupEligible,
   isGroupWritablePlatform,
   isSupportedPlatform,
   platformLabel,
@@ -124,5 +125,34 @@ describe('antigravity user display scope and key setup eligibility', () => {
     // Subscription group requires presence in loaded availableGroups
     expect(isAntigravityKeySetupEligible({ group_id: 11, group: subGroup as any }, [], true)).toBe(false)
     expect(isAntigravityKeySetupEligible({ group_id: 11, group: subGroup as any }, [subGroup], true)).toBe(true)
+  })
+
+  it('enforces Grok key setup eligibility strictly with fail-closed gates', () => {
+    const grokSelfUse = {
+      id: 20, platform: 'grok', status: 'active' as const,
+      market_tier: false, hosted_usage_enabled: false, subscription_type: 'standard' as const
+    }
+    const grokSub = {
+      id: 21, platform: 'grok', status: 'active' as const,
+      market_tier: false, hosted_usage_enabled: false, subscription_type: 'subscription' as const
+    }
+    const grokMarket = { ...grokSelfUse, id: 22, market_tier: true }
+    const grokHosted = { ...grokSelfUse, id: 23, hosted_usage_enabled: true }
+    const grokInactive = { ...grokSelfUse, id: 24, status: 'inactive' as const }
+    const agySelfUse = { ...grokSelfUse, id: 25, platform: 'antigravity' }
+
+    expect(isGrokKeySetupEligible({ group_id: 20, group: grokSelfUse as any }, [grokSelfUse], false)).toBe(false)
+    expect(isGrokKeySetupEligible({ group_id: 20, group: grokSelfUse as any }, [grokSelfUse], true)).toBe(true)
+    expect(isGrokKeySetupEligible({ group_id: 20, group: undefined }, [grokSelfUse], true)).toBe(true)
+    expect(isGrokKeySetupEligible({ group_id: 20, group: { id: 20, platform: 'grok' } as any }, [grokSelfUse], true)).toBe(true)
+    expect(isGrokKeySetupEligible({ group_id: 20, group: { id: 20, platform: 'grok', status: 'active' } as any }, [], true)).toBe(false)
+    expect(isGrokKeySetupEligible({ group_id: 20, group: { ...grokSelfUse, market_tier: true } as any }, [grokSelfUse], true)).toBe(false)
+    expect(isGrokKeySetupEligible({ group_id: 22, group: grokMarket as any }, [grokMarket], true)).toBe(false)
+    expect(isGrokKeySetupEligible({ group_id: 23, group: grokHosted as any }, [grokHosted], true)).toBe(false)
+    expect(isGrokKeySetupEligible({ group_id: 24, group: grokInactive as any }, [grokInactive], true)).toBe(false)
+    expect(isGrokKeySetupEligible({ group_id: 25, group: agySelfUse as any }, [agySelfUse], true)).toBe(false)
+    expect(isGrokKeySetupEligible({ group_id: 0, group: { ...grokSelfUse, id: 0 } as any }, [], true)).toBe(false)
+    expect(isGrokKeySetupEligible({ group_id: 21, group: grokSub as any }, [], true)).toBe(false)
+    expect(isGrokKeySetupEligible({ group_id: 21, group: grokSub as any }, [grokSub], true)).toBe(true)
   })
 })

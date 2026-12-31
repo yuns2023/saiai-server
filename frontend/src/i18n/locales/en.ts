@@ -1203,7 +1203,8 @@ export default {
         claudeRecoveryHint: 'For conflicts with old environment settings, use',
         claudeRecoveryDetails: 'saiai claude adjusts the address, authentication and proxy environment for this Claude launch only. It does not change system environment variables or configuration files. User/project settings still apply; it does not repair the VSCode extension environment.',
         desktopHint: 'The Desktop entry supports Codex features only. Before first use, normally quit any open Codex Desktop instance.',
-        antigravityHint: 'After setup: run agy (or saiai agy) for CLI; reload/reopen VS Code for the Antigravity extension; or run saiai desktop antigravity to launch the isolated Desktop App.'
+        antigravityHint: 'After setup: run agy (or saiai agy) for CLI; reload/reopen VS Code for the Antigravity extension; or run saiai desktop antigravity to launch the isolated Desktop App.',
+        grokHint: 'After setup: run grok (or saiai grok) in your terminal to use the official Grok CLI through SAIAI local transparent proxy.'
       },
       noGroupTitle: 'Please assign a group first',
       retiredPlatform: 'This platform has been retired. No setup instructions are available.',
@@ -1221,10 +1222,18 @@ export default {
         note: 'The setup command contains your key and may remain in the clipboard and terminal history. Do not share it.',
         invalidEndpoint: 'The selected API route cannot be used for Antigravity setup. Antigravity requires an HTTPS origin (or loopback HTTP) without sub-paths, query parameters, fragments, or credentials.',
       },
+      grok: {
+        description: 'Install the official Grok CLI (grok) first. The command below installs or reuses SAIAI and configures the Grok transparent proxy route.',
+        saiaiCliHint: 'Re-run to update the selected route and key.',
+        saiaiCliDetails: 'Setup preserves your existing native Grok login unless you pass --replace, and does not override default endpoint URLs in ~/.grok/config.toml. Run saiai doctor grok to verify, saiai grok logout to disable the SAIAI Grok route, or saiai uninstall to remove all managed settings.',
+        note: 'The setup command contains your key and may remain in the clipboard and terminal history. Do not share it.',
+        invalidEndpoint: 'The selected API route cannot be used for Grok setup. Grok requires an HTTPS origin (or loopback HTTP) without sub-paths, query parameters, fragments, or credentials.',
+      },
       cliTabs: {
         claudeCode: 'Claude Code',
         codexCli: 'Codex',
         antigravityCli: 'Antigravity',
+        grokCli: 'Grok',
         opencode: 'OpenCode',
       },
       opencode: {
