@@ -74,6 +74,7 @@ type fakeGrokOAuthClient struct {
 	pollFn    func(ctx context.Context, deviceCode, proxyURL string) (*grok.TokenResponse, error)
 	refreshFn func(ctx context.Context, refreshToken, proxyURL string) (*grok.TokenResponse, error)
 	subFn     func(ctx context.Context, accessToken, proxyURL string) (*grok.UserSubscriptionResponse, error)
+	billingFn func(ctx context.Context, accessToken, proxyURL string) (*grok.BillingResponse, error)
 }
 
 func (f *fakeGrokOAuthClient) ClientID() string { return grok.DefaultClientID }
@@ -88,6 +89,12 @@ func (f *fakeGrokOAuthClient) RefreshToken(ctx context.Context, refreshToken, pr
 }
 func (f *fakeGrokOAuthClient) FetchUserSubscription(ctx context.Context, accessToken, proxyURL string) (*grok.UserSubscriptionResponse, error) {
 	return f.subFn(ctx, accessToken, proxyURL)
+}
+func (f *fakeGrokOAuthClient) FetchBilling(ctx context.Context, accessToken, proxyURL string) (*grok.BillingResponse, error) {
+	if f.billingFn == nil {
+		return &grok.BillingResponse{Config: &grok.BillingConfig{}}, nil
+	}
+	return f.billingFn(ctx, accessToken, proxyURL)
 }
 
 type fakeGrokAccountRepo struct {

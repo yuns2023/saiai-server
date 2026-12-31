@@ -22,6 +22,9 @@ const (
 	// UserSubscriptionPath is the non-billable user + subscription status path.
 	UserSubscriptionPath = "/user?include=subscription"
 
+	// BillingCreditsPath is the non-billable subscription billing/usage path.
+	BillingCreditsPath = "/billing?format=credits"
+
 	// DefaultScopes is the fixed space-joined OAuth scope set requested by Grok CLI.
 	DefaultScopes = "openid profile email offline_access grok-cli:access api:access conversations:read conversations:write workspaces:read workspaces:write"
 

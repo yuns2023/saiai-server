@@ -145,6 +145,9 @@ type UsageCache struct {
 	antigravityCache  sync.Map           // "accountID:tokenVersion" -> *antigravityUsageCache
 	antigravityEpoch  sync.Map           // accountID -> uint64 (bumped on reauth)
 	antigravityFlight singleflight.Group // namespace: "antigravity_usage:<accountID>:<tokenVersion>"
+	grokCache         sync.Map           // "accountID:tokenVersion" -> *grokUsageCache
+	grokEpoch         sync.Map           // accountID -> uint64 (bumped on reauth)
+	grokFlight        singleflight.Group // namespace: "grok_usage:<accountID>:<tokenVersion>"
 }
 
 // InvalidateAntigravityUsageCache bumps the account's epoch and removes all
@@ -302,6 +305,7 @@ type UsageInfo struct {
 	SevenDaySonnet *UsageProgress        `json:"seven_day_sonnet,omitempty"` // 7天Sonnet窗口
 	SevenDayFable  *UsageProgress        `json:"seven_day_fable,omitempty"`  // 7天Fable窗口
 	Antigravity    *AntigravityQuotaInfo `json:"antigravity,omitempty"`
+	Grok           *GrokQuotaInfo        `json:"grok,omitempty"`
 
 	// 获取 usage 时的错误信息（降级返回，而非 500）
 	Error string `json:"error,omitempty"`
@@ -365,6 +369,7 @@ type AccountUsageService struct {
 	rateLimits              *RateLimitService
 	codexTransport          codexControlTransport
 	antigravityOAuthService *AntigravityOAuthService
+	grokOAuthService        *GrokOAuthService
 	// whamUsageURL overrides codexWhamUsageURL in tests.
 	whamUsageURL string
 }
@@ -428,6 +433,9 @@ func (s *AccountUsageService) GetUsage(ctx context.Context, accountID int64) (*U
 	}
 	if account.Platform == PlatformAntigravity {
 		return s.getAntigravityUsage(ctx, account)
+	}
+	if account.Platform == PlatformGrok {
+		return s.getGrokUsage(ctx, account)
 	}
 	if platformErr := ValidateSupportedPlatform(account.Platform); platformErr != nil {
 		return nil, platformErr
@@ -551,6 +559,9 @@ func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int
 	}
 	if account.Platform == PlatformAntigravity {
 		return s.getAntigravityUsagePassive(account)
+	}
+	if account.Platform == PlatformGrok {
+		return s.getGrokUsagePassive(ctx, account)
 	}
 	if account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
 		return s.getOpenAIUsagePassive(ctx, account)

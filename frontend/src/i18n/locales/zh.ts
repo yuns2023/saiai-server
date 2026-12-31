@@ -3986,6 +3986,17 @@ export default {
         refreshed: 'Grok 令牌已刷新。',
         alreadyRefreshed: 'Grok 令牌最近已刷新。',
         failedToRefresh: '刷新 Grok 令牌失败。',
+        quota: {
+          refresh: '刷新',
+          failed: '查询 Grok 用量失败。',
+          degradedErrors: {
+            grok_quota_account_auth_revoked: 'xAI OAuth 授权已被撤销，请重新授权该账号。',
+            grok_quota_rate_limited: '上游用量查询被限流，请稍后再试。',
+            grok_quota_transient: '查询用量时发生临时上游错误，请稍后再试。',
+            grok_quota_unavailable: '上游用量服务暂不可用。',
+            default: '用量查询返回降级结果。'
+          }
+        },
         errors: {
           PLATFORM_UNSUPPORTED: 'Grok 平台开关当前已关闭。',
           GROK_OAUTH_SESSION_STORE_UNAVAILABLE: '设备码会话存储（Redis）暂不可用。',

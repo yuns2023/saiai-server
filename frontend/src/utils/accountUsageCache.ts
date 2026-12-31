@@ -39,6 +39,9 @@ const generationRef = ref(0)
 let antigravityCacheGen = 0
 export const antigravityCacheGenRef = ref(0)
 const isAntigravityVersionKey = (versionKey: string) => versionKey.startsWith('antigravity:')
+let grokCacheGen = 0
+export const grokCacheGenRef = ref(0)
+const isGrokVersionKey = (versionKey: string) => versionKey.startsWith('grok:')
 // Per-account epoch bumped by invalidateAccountUsage(); requests started in an
 // older epoch (before an edit) must not be cached or shared.
 const accountEpochs = new Map<number, number>()
@@ -137,9 +140,11 @@ export function fetchAccountUsageShared(
 ): Promise<AccountUsageInfo> {
   const normalizedSource: AccountUsageCacheSource = source ?? 'default'
   const isAntigravity = isAntigravityVersionKey(versionKey)
+  const isGrok = isGrokVersionKey(versionKey)
   const epoch = epochOf(accountId)
   const agGen = isAntigravity ? antigravityCacheGen : 0
-  const key = `${accountId}:${normalizedSource}:${refreshToken}:${versionKey}:${epoch}:${agGen}`
+  const gkGen = isGrok ? grokCacheGen : 0
+  const key = `${accountId}:${normalizedSource}:${refreshToken}:${versionKey}:${epoch}:${agGen}:${gkGen}`
   const pending = inflight.get(key)
   if (pending) return pending
 
@@ -149,7 +154,8 @@ export function fetchAccountUsageShared(
       if (
         startedIn === generation &&
         epoch === epochOf(accountId) &&
-        (!isAntigravity || agGen === antigravityCacheGen)
+        (!isAntigravity || agGen === antigravityCacheGen) &&
+        (!isGrok || gkGen === grokCacheGen)
       ) {
         let bySource = cache.get(accountId)
         if (!bySource) {
@@ -194,6 +200,27 @@ export function invalidateAllAntigravityUsage(): void {
   }
 }
 
+/** Drop all Grok cached/in-flight usage results regardless of mounted cells. */
+export function invalidateAllGrokUsage(): void {
+  grokCacheGen += 1
+  grokCacheGenRef.value = grokCacheGen
+  for (const [accountId, bySource] of [...cache.entries()]) {
+    const hasGrok = [...bySource.values()].some((entry) => isGrokVersionKey(entry.versionKey))
+    if (hasGrok) {
+      cache.delete(accountId)
+      manuallyQueriedAccounts.delete(accountId)
+      const nextEpoch = epochOf(accountId) + 1
+      accountEpochs.set(accountId, nextEpoch)
+      accountEpochsRef[accountId] = nextEpoch
+    }
+  }
+  for (const key of [...inflight.keys()]) {
+    if (key.includes(':grok:')) {
+      inflight.delete(key)
+    }
+  }
+}
+
 /** Drop one account's cached result (after it was edited or re-authorized). */
 export function invalidateAccountUsage(accountId: number): void {
   const nextEpoch = epochOf(accountId) + 1
@@ -209,6 +236,8 @@ export function clearAccountUsageCache(): void {
   generationRef.value = generation
   antigravityCacheGen += 1
   antigravityCacheGenRef.value = antigravityCacheGen
+  grokCacheGen += 1
+  grokCacheGenRef.value = grokCacheGen
   cache.clear()
   inflight.clear()
   // Requests from before the clear are already ignored via generation.

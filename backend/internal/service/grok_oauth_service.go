@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -311,6 +312,11 @@ type GrokOAuthClient interface {
 	PollDeviceToken(ctx context.Context, deviceCode, proxyURL string) (*grok.TokenResponse, error)
 	RefreshToken(ctx context.Context, refreshToken, proxyURL string) (*grok.TokenResponse, error)
 	FetchUserSubscription(ctx context.Context, accessToken, proxyURL string) (*grok.UserSubscriptionResponse, error)
+	FetchBilling(ctx context.Context, accessToken, proxyURL string) (*grok.BillingResponse, error)
+}
+
+type grokUsageCacheInvalidator interface {
+	InvalidateGrokUsageCache(accountID int64)
 }
 
 // GrokOAuthService owns the entire Grok OAuth Device Code & refresh lifecycle.
@@ -323,11 +329,20 @@ type GrokOAuthService struct {
 	tokenCache        OAuthTokenCache
 	cacheInvalidator  TokenCacheInvalidator
 	tempUnschedCache  TempUnschedCache
+	usageInvalidator  grokUsageCacheInvalidator
 	client            GrokOAuthClient
 	refreshWindowFunc func() time.Duration
 
 	refreshFlight singleflight.Group
 	nowFunc       func() time.Time
+}
+
+// SetUsageCacheInvalidator wires AccountUsageService so re-authorization
+// clears cached Grok billing/quota snapshots.
+func (s *GrokOAuthService) SetUsageCacheInvalidator(inv grokUsageCacheInvalidator) {
+	if s != nil {
+		s.usageInvalidator = inv
+	}
 }
 
 // NewGrokOAuthService constructs GrokOAuthService.
@@ -738,6 +753,10 @@ func (s *GrokOAuthService) ReauthAccountFromDevice(ctx context.Context, accountI
 			extra = make(map[string]any)
 		}
 		applyGrokSubscriptionExtra(extra, sub)
+		delete(extra, passiveUsageGrokQuotaKey)
+		delete(extra, passiveUsageGrokSampledAtKey)
+		delete(extra, passiveUsageGrokTokenVersionKey)
+		delete(extra, passiveUsageGrokAuthVersionKey)
 		locked.Extra = extra
 
 		if locked.Status == StatusError {
@@ -770,6 +789,9 @@ func (s *GrokOAuthService) ReauthAccountFromDevice(ctx context.Context, accountI
 		}
 	}
 	s.invalidateTokenCache(persistCtx, committed)
+	if s.usageInvalidator != nil {
+		s.usageInvalidator.InvalidateGrokUsageCache(accountID)
+	}
 
 	return buildGrokOAuthAccountResult(committed, &expiresAt), nil
 }
@@ -979,6 +1001,63 @@ func (s *GrokOAuthService) TestAccountConnection(ctx context.Context, account *A
 		return nil, &grok.OAuthError{Kind: grok.ErrKindTransient, SafeMessage: "account proxy unavailable"}
 	}
 	return s.client.FetchUserSubscription(ctx, accessToken, proxyURL)
+}
+
+// RetrieveBillingForAccount performs a non-billable quota query calling
+// GET /v1/billing?format=credits on cli-chat-proxy.grok.com.
+// If the access token is expired/near-expiry or rejected with HTTP 401, it
+// refreshes once through RefreshAccount before retrying.
+func (s *GrokOAuthService) RetrieveBillingForAccount(ctx context.Context, account *Account) (*grok.BillingResponse, error) {
+	if account == nil || !IsGrokAccountManageable(account.Platform, account.Type, account.Credentials) {
+		return nil, ErrGrokAccountNotManageable
+	}
+	active := account
+	refreshed := false
+
+	accessToken := strings.TrimSpace(active.GetCredential("access_token"))
+	needsRefresh := accessToken == ""
+	if !needsRefresh {
+		if expStr := strings.TrimSpace(active.GetCredential("expires_at")); expStr != "" {
+			if exp, err := time.Parse(time.RFC3339, expStr); err == nil {
+				if !exp.After(s.now().Add(2 * time.Minute)) {
+					needsRefresh = true
+				}
+			}
+		}
+	}
+	if needsRefresh && strings.TrimSpace(active.GetCredential("refresh_token")) != "" {
+		if res, rErr := s.RefreshAccount(ctx, active.ID, GrokRefreshManual); rErr == nil && res != nil && res.Account != nil {
+			active = res.Account
+			accessToken = strings.TrimSpace(active.GetCredential("access_token"))
+			refreshed = true
+		} else if accessToken == "" && rErr != nil {
+			return nil, rErr
+		}
+	}
+	if accessToken == "" {
+		return nil, &grok.OAuthError{Kind: grok.ErrKindTransient, SafeMessage: "missing access_token"}
+	}
+	proxyURL, err := s.resolveAccountProxyURL(ctx, active)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, &grok.OAuthError{Kind: grok.ErrKindTransient, SafeMessage: "account proxy unavailable"}
+	}
+	resp, err := s.client.FetchBilling(ctx, accessToken, proxyURL)
+	if err == nil {
+		return resp, nil
+	}
+	var oauthErr *grok.OAuthError
+	if !refreshed && errors.As(err, &oauthErr) && oauthErr.HTTPStatus == http.StatusUnauthorized && strings.TrimSpace(active.GetCredential("refresh_token")) != "" {
+		if res, rErr := s.RefreshAccount(ctx, active.ID, GrokRefreshManual); rErr == nil && res != nil && res.Account != nil {
+			freshToken := strings.TrimSpace(res.Account.GetCredential("access_token"))
+			if freshToken != "" && freshToken != accessToken {
+				return s.client.FetchBilling(ctx, freshToken, proxyURL)
+			}
+		}
+	}
+	return nil, err
 }
 
 // isGrokAccountRowStructurallyValid checks the immutable row invariants for a

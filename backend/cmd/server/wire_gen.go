@@ -172,7 +172,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	antigravityOAuthService := service.NewAntigravityOAuthService(accountRepository, groupRepository, proxyRepository, antigravityOAuthSessionStore, oAuthTokenCache, compositeTokenCacheInvalidator, tempUnschedCache, configConfig)
 	grokOAuthSessionStore := repository.NewGrokOAuthSessionStore(redisClient)
 	grokOAuthService := service.NewGrokOAuthService(accountRepository, groupRepository, proxyRepository, apiKeyRepository, grokOAuthSessionStore, oAuthTokenCache, compositeTokenCacheInvalidator, tempUnschedCache, configConfig)
-	accountUsageService := service.ProvideAccountUsageService(accountRepository, usageLogRepository, claudeUsageFetcher, usageCache, identityCache, rateLimitService, configConfig, httpUpstream, antigravityOAuthService)
+	accountUsageService := service.ProvideAccountUsageService(accountRepository, usageLogRepository, claudeUsageFetcher, usageCache, identityCache, rateLimitService, configConfig, httpUpstream, antigravityOAuthService, grokOAuthService)
 	identityService := service.ProvideIdentityService(identityCache, configConfig)
 	crsSyncService := service.NewCRSSyncService(accountRepository, proxyRepository, oAuthService, openAIOAuthService, configConfig)
 	oAuthRefreshAPI := service.NewOAuthRefreshAPI(accountRepository, oAuthTokenCache)

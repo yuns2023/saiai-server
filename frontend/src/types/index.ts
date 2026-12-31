@@ -1099,6 +1099,22 @@ export interface AntigravityQuotaInfo {
   groups: AntigravityQuotaGroup[]
 }
 
+export interface GrokProductUsage {
+  product: string
+  usage_percent: number
+}
+
+export interface GrokQuotaInfo {
+  period_type: string
+  utilization: number
+  period_start?: string | null
+  resets_at?: string | null
+  remaining_seconds?: number | null
+  product_usage?: GrokProductUsage[]
+  unified_billing?: boolean
+  window_stats?: WindowStats | null
+}
+
 export interface AccountUsageInfo {
   source?: 'passive' | 'active'
   updated_at: string | null
@@ -1107,6 +1123,7 @@ export interface AccountUsageInfo {
   seven_day_sonnet: UsageProgress | null
   seven_day_fable?: UsageProgress | null
   antigravity?: AntigravityQuotaInfo | null
+  grok?: GrokQuotaInfo | null
   // 状态标记（后端自动推导）
   needs_reauth?: boolean    // token 失效需重新授权（401）
 

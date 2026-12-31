@@ -203,3 +203,63 @@ func TestClient_FetchUserSubscription(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, strings.Contains(err.Error(), "tok-secret-999"))
 }
+
+func TestClient_FetchBilling(t *testing.T) {
+	var gotHeaders http.Header
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.RequestURI()
+		gotHeaders = r.Header.Clone()
+		_, _ = w.Write([]byte(`{
+			"config": {
+				"currentPeriod": {
+					"type": "USAGE_PERIOD_TYPE_WEEKLY",
+					"start": "2026-12-30T05:59:33.188+00:00",
+					"end": "2027-01-06T05:59:33.188+00:00"
+				},
+				"creditUsagePercent": 9.0,
+				"productUsage": [
+					{"product": "Cursor", "usagePercent": 7.0},
+					{"product": "GrokChat", "usagePercent": 2.0}
+				],
+				"isUnifiedBillingUser": true
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(ClientConfig{ChatProxyBaseURL: srv.URL})
+	resp, err := c.FetchBilling(context.Background(), "tok-bill-1", "")
+	require.NoError(t, err)
+	require.Equal(t, BillingCreditsPath, gotPath)
+	require.Equal(t, "Bearer tok-bill-1", gotHeaders.Get("Authorization"))
+	require.Equal(t, TokenAuthHeaderValue, gotHeaders.Get(TokenAuthHeaderName))
+	require.NotNil(t, resp.Config)
+	require.NotNil(t, resp.Config.CreditUsagePercent)
+	require.InDelta(t, 9.0, *resp.Config.CreditUsagePercent, 1e-6)
+	require.Equal(t, "USAGE_PERIOD_TYPE_WEEKLY", resp.Config.CurrentPeriod.Type)
+	require.Len(t, resp.Config.ProductUsage, 2)
+
+	// Missing config or missing creditUsagePercent returns transient error.
+	for _, payload := range []string{`{}`, `{"config":{}}`} {
+		emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(payload))
+		}))
+		cEmpty := NewClient(ClientConfig{ChatProxyBaseURL: emptySrv.URL})
+		_, err = cEmpty.FetchBilling(context.Background(), "tok-bill-1", "")
+		emptySrv.Close()
+		require.Error(t, err, "payload=%s", payload)
+		require.True(t, IsOAuthErrorKind(err, ErrKindTransient), "payload=%s", payload)
+	}
+
+	// 401 never leaks token.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"message":"Bearer tok-bill-secret rejected"}`))
+	}))
+	defer errSrv.Close()
+	cErr := NewClient(ClientConfig{ChatProxyBaseURL: errSrv.URL})
+	_, err = cErr.FetchBilling(context.Background(), "tok-bill-secret", "")
+	require.Error(t, err)
+	require.False(t, strings.Contains(err.Error(), "tok-bill-secret"))
+}
