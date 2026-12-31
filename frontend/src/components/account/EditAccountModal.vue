@@ -1060,6 +1060,40 @@
         </p>
       </div>
 
+      <!-- OpenAI OAuth Codex UA 同系统归一化（默认关闭） -->
+      <div
+        v-if="account?.platform === 'openai' && account?.type === 'oauth'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.codexUANormalize') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.codexUANormalizeDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="codexUANormalizeEnabled"
+            :aria-label="t('admin.accounts.openai.codexUANormalize')"
+            data-testid="codex-ua-normalize-toggle"
+            @click="codexUANormalizeEnabled = !codexUANormalizeEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              codexUANormalizeEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out',
+                codexUANormalizeEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+      </div>
+
       <!-- 客户端系统路由策略（Anthropic OAuth/SetupToken 与 OpenAI OAuth） -->
       <div
         v-if="
@@ -2528,6 +2562,7 @@ const codexCLIOnlyEnabled = ref(false)
 // OpenAI OAuth Codex TLS fingerprint: on only when explicitly enabled.
 const codexTLSFingerprintEnabled = ref(false)
 const codexInstallationIDMode = ref<'passthrough' | 'platform' | 'device'>('passthrough')
+const codexUANormalizeEnabled = ref(false)
 const clientOSRoutingMode = ref<ClientOSRoutingMode>('off')
 const clientOSRoutingTargets = ref<ClientOSFamily[]>([])
 const anthropicPassthroughEnabled = ref(false)
@@ -2691,6 +2726,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexCLIOnlyEnabled.value = false
   codexTLSFingerprintEnabled.value = false
   codexInstallationIDMode.value = 'passthrough'
+  codexUANormalizeEnabled.value = false
   clientOSRoutingMode.value = 'off'
   clientOSRoutingTargets.value = []
   anthropicPassthroughEnabled.value = false
@@ -2737,6 +2773,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       codexTLSFingerprintEnabled.value = newAccount.enable_tls_fingerprint === true
       const rawMode = String(newAccount.openai_codex_installation_id_mode || extra?.openai_codex_installation_id_mode || 'passthrough').trim().toLowerCase()
       codexInstallationIDMode.value = rawMode === 'platform' || rawMode === 'device' ? rawMode : 'passthrough'
+      codexUANormalizeEnabled.value = newAccount.openai_codex_ua_normalize_enabled === true || extra?.openai_codex_ua_normalize_enabled === true
     }
   }
   if (newAccount.platform === 'anthropic' && newAccount.type === 'apikey') {
@@ -4027,6 +4064,11 @@ const handleSubmit = async () => {
           newExtra.openai_codex_installation_id_mode = codexInstallationIDMode.value
         } else {
           delete newExtra.openai_codex_installation_id_mode
+        }
+        if (codexUANormalizeEnabled.value) {
+          newExtra.openai_codex_ua_normalize_enabled = true
+        } else {
+          delete newExtra.openai_codex_ua_normalize_enabled
         }
         if (clientOSRoutingMode.value !== 'off' && clientOSRoutingTargets.value.length === 0) {
           appStore.showError(t('admin.accounts.clientOSRouting.targetsRequired'))

@@ -2105,6 +2105,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := NormalizeOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := NormalizeOpenAICodexUANormalizeExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	if err := NormalizeClientOSRoutingExtra(input.Extra); err != nil {
 		return nil, err
 	}
@@ -2160,6 +2163,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		return nil, err
 	}
 	if err := validateOpenAICodexInstallationIDForAccount(account); err != nil {
+		return nil, err
+	}
+	if err := validateOpenAICodexUANormalizeForAccount(account); err != nil {
 		return nil, err
 	}
 	if err := validateClientOSRoutingForAccount(account); err != nil {
@@ -2264,6 +2270,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		return nil, err
 	}
 	if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := ValidateOpenAICodexUANormalizeExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	if err := ValidateClientOSRoutingExtra(input.Extra); err != nil {
@@ -2509,6 +2518,9 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 		if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 			return err
 		}
+		if err := ValidateOpenAICodexUANormalizeExtra(input.Extra); err != nil {
+			return err
+		}
 		if err := ValidateClientOSRoutingExtra(input.Extra); err != nil {
 			return err
 		}
@@ -2616,6 +2628,12 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 	if err := NormalizeOpenAICodexInstallationIDExtra(account.Extra); err != nil {
 		return err
 	}
+	if err := validateOpenAICodexUANormalizeForAccount(account); err != nil {
+		return err
+	}
+	if err := NormalizeOpenAICodexUANormalizeExtra(account.Extra); err != nil {
+		return err
+	}
 	if err := validateClientOSRoutingForAccount(account); err != nil {
 		return err
 	}
@@ -2661,10 +2679,14 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 		return nil, err
 	}
+	if err := ValidateOpenAICodexUANormalizeExtra(input.Extra); err != nil {
+		return nil, err
+	}
 	if err := ValidateClientOSRoutingExtraPatch(input.Extra); err != nil {
 		return nil, err
 	}
 	clearOpenAICodexInstallationIDMode := isClearOpenAICodexInstallationIDModePatch(input.Extra)
+	clearOpenAICodexUANormalize := isClearOpenAICodexUANormalizePatch(input.Extra)
 	clearClientOSRouting := isClearClientOSRoutingPatch(input.Extra)
 	accountsForPinnedDefaults, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 	if err != nil {
@@ -2696,6 +2718,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// Checked before any write: a mixed batch changes nothing.
 	if input.Extra != nil {
 		_, hasCodexInstallationIDKey := input.Extra[OpenAICodexInstallationIDModeKey]
+		_, hasCodexUANormalizeKey := input.Extra[OpenAICodexUANormalizeEnabledKey]
 		hasClientOSRoutingKey := hasClientOSRoutingPatchKeys(input.Extra)
 		for _, account := range accountsForPinnedDefaults {
 			if account == nil {
@@ -2707,6 +2730,11 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			}
 			if hasCodexInstallationIDKey {
 				if err := validateOpenAICodexInstallationIDForAccount(target); err != nil {
+					return nil, err
+				}
+			}
+			if hasCodexUANormalizeKey {
+				if err := validateOpenAICodexUANormalizeForAccount(target); err != nil {
 					return nil, err
 				}
 			}
@@ -2836,6 +2864,18 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		if _, ok := bulkExtra[OpenAICodexInstallationIDModeKey]; ok {
 			bulkExtra = maps.Clone(bulkExtra)
 			if err := NormalizeOpenAICodexInstallationIDExtra(bulkExtra); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if clearOpenAICodexUANormalize {
+		bulkExtra = maps.Clone(bulkExtra)
+		delete(bulkExtra, OpenAICodexUANormalizeEnabledKey)
+		extraDeleteKeys = append(extraDeleteKeys, OpenAICodexUANormalizeEnabledKey)
+	} else if bulkExtra != nil {
+		if _, ok := bulkExtra[OpenAICodexUANormalizeEnabledKey]; ok {
+			bulkExtra = maps.Clone(bulkExtra)
+			if err := NormalizeOpenAICodexUANormalizeExtra(bulkExtra); err != nil {
 				return nil, err
 			}
 		}

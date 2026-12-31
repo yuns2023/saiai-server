@@ -316,6 +316,8 @@ type Account struct {
 
 	// OpenAI OAuth Codex installation-id rewrite mode (passthrough/platform/device)
 	OpenAICodexInstallationIDMode string `json:"openai_codex_installation_id_mode,omitempty"`
+	// OpenAI OAuth Codex same-OS User-Agent normalization (default off)
+	OpenAICodexUANormalizeEnabled *bool `json:"openai_codex_ua_normalize_enabled,omitempty"`
 
 	// Client OS routing policy (Anthropic OAuth/setup-token and non-relay OpenAI OAuth)
 	ClientOSRoutingMode    string   `json:"client_os_routing_mode,omitempty"`

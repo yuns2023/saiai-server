@@ -1207,6 +1207,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		// The native relay validates turn-state ownership before calling this
 		// builder. Preserve client session/conversation values on the wire;
 		// user/account scoping stays in the internal ownership store.
+		applyOpenAICodexNormalizedUserAgent(account, headers)
 		return headers, resolveOpenAIWSSessionHeaders(c, "")
 	}
 	// The copied client value may have come from a different pooled account.
@@ -1288,6 +1289,10 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		if account != nil && account.Type == AccountTypeOAuth && !openai.IsCodexCLIRequest(headers.Get("user-agent")) {
 			headers.Set("user-agent", codexCLIUserAgent)
 		}
+	}
+	if account != nil && account.IsOpenAIOAuth() && !account.IsOpenAICodexNativeRelay() &&
+		(strictNativeOAuth || strings.TrimSpace(account.GetOpenAIUserAgent()) == "") {
+		applyOpenAICodexNormalizedUserAgent(account, headers)
 	}
 
 	return headers, sessionResolution

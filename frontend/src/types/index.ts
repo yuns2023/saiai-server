@@ -968,6 +968,8 @@ export interface Account {
 
   // OpenAI OAuth Codex installation-id 改写策略
   openai_codex_installation_id_mode?: 'passthrough' | 'platform' | 'device' | '' | null
+  // OpenAI OAuth Codex User-Agent 同系统归一化（默认关闭）
+  openai_codex_ua_normalize_enabled?: boolean | null
 
   // 客户端操作系统路由策略（Anthropic OAuth/SetupToken 与非中继 OpenAI OAuth）
   client_os_routing_mode?: 'off' | 'prefer' | 'strict' | '' | null

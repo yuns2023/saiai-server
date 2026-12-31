@@ -425,7 +425,8 @@ func resolveTargetCodexInstallationID(secret string, account *Account, userAgent
 		return "", false
 	}
 	if mode == OpenAICodexInstallationIDModePlatform {
-		if bucket, ok := ParseOpenAICodexPlatformBucket(userAgent); ok {
+		effectiveUA := NormalizeOpenAICodexUserAgentForAccount(account, userAgent)
+		if bucket, ok := ParseOpenAICodexPlatformBucket(effectiveUA); ok {
 			return deriveOpenAICodexInstallationUUID(secret, openAICodexInstallationIDPlatformCtx, account.ID, bucket), true
 		}
 		codexInstallationIDFallback.note(account.ID)
@@ -826,7 +827,8 @@ func (s *OpenAIGatewayService) newOpenAICodexInstallationIDWSRewriter(
 		accountID: account.ID,
 	}
 	if mode == OpenAICodexInstallationIDModePlatform {
-		if bucket, ok := ParseOpenAICodexPlatformBucket(userAgent); ok {
+		effectiveUA := NormalizeOpenAICodexUserAgentForAccount(account, userAgent)
+		if bucket, ok := ParseOpenAICodexPlatformBucket(effectiveUA); ok {
 			target := deriveOpenAICodexInstallationUUID(secret, openAICodexInstallationIDPlatformCtx, account.ID, bucket)
 			rw.fixedTargetID = target
 			rw.handshakeTargetID = target
