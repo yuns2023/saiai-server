@@ -181,6 +181,10 @@ func TestNormalizeOpenAICodexUserAgentFailOpen(t *testing.T) {
 		"codex-tui/0.180.0 (Ubuntu 24.4.0; riscv64) xterm",
 		"no-slash (Ubuntu 24.4.0; x86_64) xterm",
 		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)",
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+		"Mozilla/5.0 (Windows NT 10.0; x64) AppleWebKit/537.36",
+		"codex-tui/0.180.0 (Windows 10.0.26300; extra; x86_64) xterm (codex-tui; 0.180.0)",
+		"codex-tui/0.180.0 (Windows 10.0.26300; Win64) xterm",
 	}
 	for _, raw := range cases {
 		got, changed := NormalizeOpenAICodexUserAgent(raw)

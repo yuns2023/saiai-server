@@ -3671,7 +3671,7 @@ export default {
           '同一台设备在不同账号上映射为不同 UUID，防跨号关联，不合并单号内设备数。',
         codexUANormalize: 'Codex UA 同系统归一化',
         codexUANormalizeDesc:
-          '仅对 OpenAI OAuth 生效（非中继账号），默认关闭。保留操作系统大类、架构与客户端入口/版本，将 OS 小版本、Linux 发行版与终端名收拢为标准值，并与安装 ID 平台分桶及 TLS 指纹联动。不会改动 usage_logs 中的原始 UA 记录。',
+          '仅对 OpenAI OAuth 生效（非中继账号），默认关闭。保留操作系统大类、架构与客户端入口/版本，将 OS 版本（含主/次版本与 Linux 发行版，如 Win10→Win11、macOS 主版本及 Debian→Ubuntu）与终端名收拢为标准值，从而同步合并安装 ID 平台分桶并与 TLS 指纹对齐。不会改动 usage_logs 中的原始 UA 记录。',
         codexUANormalizeOptionOff: '关闭（默认，原样透传）',
         codexUANormalizeOptionOn: '开启（同系统内归一化）',
       },

@@ -2,6 +2,7 @@ package service
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -34,6 +35,11 @@ var (
 		"UNSUPPORTED_CODEX_UA_NORMALIZE",
 		"openai_codex_ua_normalize_enabled is only supported for non-relay OpenAI OAuth accounts",
 	)
+
+	// codexUAPrefixRegex matches the "<entrypoint>/<major>.<minor>.<patch>[-pre] "
+	// prefix emitted by codex-rs and embedded Codex clients, rejecting non-Codex
+	// browser UAs like "Mozilla/5.0 (...)".
+	codexUAPrefixRegex = regexp.MustCompile(`^([^/]+)/(\d+\.\d+\.\d+(?:-\S+)?)\s+$`)
 )
 
 // ValidateOpenAICodexUANormalizeExtra validates the optional
@@ -134,11 +140,14 @@ func NormalizeOpenAICodexUserAgent(raw string) (string, bool) {
 		return raw, false
 	}
 	prefix := trimmed[:openIdx]
-	slashIdx := strings.IndexByte(prefix, '/')
-	if slashIdx <= 0 {
+	prefixMatch := codexUAPrefixRegex.FindStringSubmatch(prefix)
+	if len(prefixMatch) < 2 {
 		return raw, false
 	}
-	entrypoint := strings.ToLower(strings.TrimSpace(prefix[:slashIdx]))
+	entrypoint := strings.ToLower(strings.TrimSpace(prefixMatch[1]))
+	if entrypoint == "" {
+		return raw, false
+	}
 	closeRel := strings.IndexByte(trimmed[openIdx+1:], ')')
 	if closeRel <= 0 {
 		return raw, false
@@ -146,22 +155,19 @@ func NormalizeOpenAICodexUserAgent(raw string) (string, bool) {
 	closeIdx := openIdx + 1 + closeRel
 	segment := trimmed[openIdx+1 : closeIdx]
 	parts := strings.Split(segment, ";")
-	if len(parts) < 2 {
+	// Official and embedded codex-rs UAs emit exactly two semicolon-separated
+	// fields inside the platform parenthesis: "<os>; <arch>". Reject extra fields
+	// so browser UAs (e.g. "Windows NT 10.0; Win64; x64") or extended custom
+	// platform segments fail open instead of silently dropping metadata.
+	if len(parts) != 2 {
 		return raw, false
 	}
 	osPart := strings.TrimSpace(parts[0])
-	if osPart == "" {
+	rawArch := strings.TrimSpace(parts[1])
+	if osPart == "" || rawArch == "" || strings.EqualFold(rawArch, "win64") {
 		return raw, false
 	}
-	rawArch := ""
-	for i := len(parts) - 1; i >= 1; i-- {
-		candidate := strings.TrimSpace(parts[i])
-		if _, ok := normalizeOpenAICodexArch(candidate); ok {
-			rawArch = candidate
-			break
-		}
-	}
-	if rawArch == "" {
+	if _, ok := normalizeOpenAICodexArch(rawArch); !ok {
 		return raw, false
 	}
 
