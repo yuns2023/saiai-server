@@ -183,8 +183,6 @@ export function fetchAccountUsageShared(
 export function invalidateAllAntigravityUsage(): void {
   antigravityCacheGen += 1
   antigravityCacheGenRef.value = antigravityCacheGen
-  grokCacheGen += 1
-  grokCacheGenRef.value = grokCacheGen
   for (const [accountId, bySource] of [...cache.entries()]) {
     const hasAntigravity = [...bySource.values()].some((entry) => isAntigravityVersionKey(entry.versionKey))
     if (hasAntigravity) {

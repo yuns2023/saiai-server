@@ -3853,7 +3853,7 @@ export default {
           refresh: 'Refresh',
           failed: 'Failed to query Grok usage.',
           degradedErrors: {
-            grok_quota_auth_revoked: 'xAI OAuth authorization was revoked. Please re-authorize this account.',
+            grok_quota_account_auth_revoked: 'xAI OAuth authorization was revoked. Please re-authorize this account.',
             grok_quota_rate_limited: 'Upstream usage query is rate limited. Try again later.',
             grok_quota_transient: 'Temporary upstream error while querying usage. Try again later.',
             grok_quota_unavailable: 'Upstream usage service is temporarily unavailable.',

@@ -240,15 +240,17 @@ func TestClient_FetchBilling(t *testing.T) {
 	require.Equal(t, "USAGE_PERIOD_TYPE_WEEKLY", resp.Config.CurrentPeriod.Type)
 	require.Len(t, resp.Config.ProductUsage, 2)
 
-	// Missing config returns transient error.
-	emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer emptySrv.Close()
-	cEmpty := NewClient(ClientConfig{ChatProxyBaseURL: emptySrv.URL})
-	_, err = cEmpty.FetchBilling(context.Background(), "tok-bill-1", "")
-	require.Error(t, err)
-	require.True(t, IsOAuthErrorKind(err, ErrKindTransient))
+	// Missing config or missing creditUsagePercent returns transient error.
+	for _, payload := range []string{`{}`, `{"config":{}}`} {
+		emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(payload))
+		}))
+		cEmpty := NewClient(ClientConfig{ChatProxyBaseURL: emptySrv.URL})
+		_, err = cEmpty.FetchBilling(context.Background(), "tok-bill-1", "")
+		emptySrv.Close()
+		require.Error(t, err, "payload=%s", payload)
+		require.True(t, IsOAuthErrorKind(err, ErrKindTransient), "payload=%s", payload)
+	}
 
 	// 401 never leaks token.
 	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

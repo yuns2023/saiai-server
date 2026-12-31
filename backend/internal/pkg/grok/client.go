@@ -399,11 +399,11 @@ func (c *Client) FetchBilling(ctx context.Context, accessToken, proxyURL string)
 			SafeMessage: "invalid billing response json",
 		}
 	}
-	if out.Config == nil {
+	if out.Config == nil || out.Config.CreditUsagePercent == nil {
 		return nil, &OAuthError{
 			Kind:        ErrKindTransient,
 			HTTPStatus:  status,
-			SafeMessage: "billing response missing config",
+			SafeMessage: "billing response missing config or creditUsagePercent",
 		}
 	}
 	return &out, nil

@@ -221,3 +221,80 @@ func TestAccountUsageService_GrokErrorsAndSwitchGate(t *testing.T) {
 	_, err = usageSvc.GetPassiveUsage(context.Background(), 11)
 	require.ErrorIs(t, err, ErrPlatformRetired)
 }
+
+func TestAccountUsageService_Grok401ForcesRefreshAndExpiredOmitsWindowStats(t *testing.T) {
+	// SchedulingEnabled is intentionally false; PlatformEnabled is true.
+	setGrokPlatformEnabledForUsageTest(t, true)
+
+	repo := &grokUsageAccountRepo{fakeGrokAccountRepo: newFakeGrokAccountRepo()}
+	repo.accounts[12] = &Account{
+		ID:       12,
+		Name:     "grok-401-refresh",
+		Platform: PlatformGrok,
+		Type:     AccountTypeOAuth,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			"grok_v1":        true,
+			"access_token":   "at-stale-not-expired",
+			"refresh_token":  "rt-good-1",
+			"expires_at":     time.Now().Add(4 * time.Hour).UTC().Format(time.RFC3339),
+			"_token_version": int64(1),
+			"_auth_version":  int64(1),
+		},
+		Extra: map[string]any{},
+	}
+
+	pct := 25.0
+	refreshCalls := 0
+	billingTokens := []string{}
+	client := &fakeGrokOAuthClient{
+		refreshFn: func(_ context.Context, rt, _ string) (*grok.TokenResponse, error) {
+			refreshCalls++
+			require.Equal(t, "rt-good-1", rt)
+			return &grok.TokenResponse{
+				AccessToken:  "at-fresh-2",
+				RefreshToken: "rt-good-2",
+				ExpiresIn:    21600,
+			}, nil
+		},
+		billingFn: func(_ context.Context, accessToken, _ string) (*grok.BillingResponse, error) {
+			billingTokens = append(billingTokens, accessToken)
+			if accessToken == "at-stale-not-expired" {
+				return nil, &grok.OAuthError{
+					Kind:        grok.ErrKindTransient,
+					HTTPStatus:  http.StatusUnauthorized,
+					SafeMessage: "unauthorized",
+				}
+			}
+			// Return an already-expired billing period to verify WindowStats are omitted.
+			return &grok.BillingResponse{
+				Config: &grok.BillingConfig{
+					CurrentPeriod: &grok.BillingPeriod{
+						Type:  "USAGE_PERIOD_TYPE_WEEKLY",
+						Start: "2020-01-01T00:00:00Z",
+						End:   "2020-01-08T00:00:00Z",
+					},
+					CreditUsagePercent: &pct,
+				},
+			}, nil
+		},
+	}
+
+	oauthSvc := NewGrokOAuthService(repo, nil, nil, nil, nil, &grokStubTokenCache{}, nil, nil, nil)
+	oauthSvc.SetClientForTest(client)
+
+	usageLogRepo := &fakeGrokUsageLogRepo{
+		stats: &usagestats.AccountStats{Requests: 99, Cost: 12.34},
+	}
+	usageSvc := NewAccountUsageService(repo, usageLogRepo, nil, NewUsageCache(), nil)
+	usageSvc.SetGrokOAuthService(oauthSvc)
+
+	info, err := usageSvc.GetUsage(context.Background(), 12)
+	require.NoError(t, err)
+	require.Empty(t, info.Error)
+	require.NotNil(t, info.Grok)
+	require.InDelta(t, 25.0, info.Grok.Utilization, 1e-6)
+	require.Equal(t, 1, refreshCalls)
+	require.Equal(t, []string{"at-stale-not-expired", "at-fresh-2"}, billingTokens)
+	require.Nil(t, info.Grok.WindowStats, "expired billing period must omit open-ended window stats")
+}

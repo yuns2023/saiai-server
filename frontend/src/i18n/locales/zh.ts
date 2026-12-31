@@ -3990,7 +3990,7 @@ export default {
           refresh: '刷新',
           failed: '查询 Grok 用量失败。',
           degradedErrors: {
-            grok_quota_auth_revoked: 'xAI OAuth 授权已被撤销，请重新授权该账号。',
+            grok_quota_account_auth_revoked: 'xAI OAuth 授权已被撤销，请重新授权该账号。',
             grok_quota_rate_limited: '上游用量查询被限流，请稍后再试。',
             grok_quota_transient: '查询用量时发生临时上游错误，请稍后再试。',
             grok_quota_unavailable: '上游用量服务暂不可用。',

@@ -487,6 +487,11 @@ func (s *AccountUsageService) attachGrokWindowStats(ctx context.Context, account
 	if s == nil || s.usageLogRepo == nil || info == nil || info.PeriodStart == nil || accountID <= 0 {
 		return
 	}
+	// Do not attach open-ended stats (`created_at >= PeriodStart`) to an expired
+	// billing period snapshot, which would mix subsequent-period spend into old utilization.
+	if info.ResetsAt != nil && !info.ResetsAt.After(time.Now()) {
+		return
+	}
 	stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, accountID, *info.PeriodStart)
 	if err != nil || stats == nil {
 		return

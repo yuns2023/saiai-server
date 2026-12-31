@@ -1026,7 +1026,7 @@ func (s *GrokOAuthService) RetrieveBillingForAccount(ctx context.Context, accoun
 		}
 	}
 	if needsRefresh && strings.TrimSpace(active.GetCredential("refresh_token")) != "" {
-		if res, rErr := s.RefreshAccount(ctx, active.ID, GrokRefreshBackground); rErr == nil && res != nil && res.Account != nil {
+		if res, rErr := s.RefreshAccount(ctx, active.ID, GrokRefreshManual); rErr == nil && res != nil && res.Account != nil {
 			active = res.Account
 			accessToken = strings.TrimSpace(active.GetCredential("access_token"))
 			refreshed = true
@@ -1050,7 +1050,7 @@ func (s *GrokOAuthService) RetrieveBillingForAccount(ctx context.Context, accoun
 	}
 	var oauthErr *grok.OAuthError
 	if !refreshed && errors.As(err, &oauthErr) && oauthErr.HTTPStatus == http.StatusUnauthorized && strings.TrimSpace(active.GetCredential("refresh_token")) != "" {
-		if res, rErr := s.RefreshAccount(ctx, active.ID, GrokRefreshBackground); rErr == nil && res != nil && res.Account != nil {
+		if res, rErr := s.RefreshAccount(ctx, active.ID, GrokRefreshManual); rErr == nil && res != nil && res.Account != nil {
 			freshToken := strings.TrimSpace(res.Account.GetCredential("access_token"))
 			if freshToken != "" && freshToken != accessToken {
 				return s.client.FetchBilling(ctx, freshToken, proxyURL)

@@ -719,7 +719,7 @@ const formatGrokQuotaTooltip = (quota: GrokQuotaInfo): string => {
 
 const localizeGrokQuotaError = (code: string): string => {
   const known = new Set([
-    'grok_quota_auth_revoked',
+    'grok_quota_account_auth_revoked',
     'grok_quota_rate_limited',
     'grok_quota_transient',
     'grok_quota_unavailable'
