@@ -237,8 +237,12 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifest(ctx context.Context, acc
 	if nativeIngress && (nativeRelay || account.IsOpenAIOAuth()) {
 		requestURL.RawQuery = rawQuery
 	}
-	if !nativeRelay && account.IsOpenAIOAuth() {
-		s.applyOpenAICodexModelsURLVersion(ctx, account, requestURL)
+	var fixedUAVersion string
+	if !nativeRelay && account.IsOpenAIOAuth() && account.GetOpenAICodexUAMode() == OpenAICodexUAModeFixed {
+		// Resolve the global fixed UA version once per request so query
+		// client_version and outbound headers stay consistent across concurrent saves.
+		fixedUAVersion = s.codexFixedUAVersion(ctx)
+		applyOpenAICodexModelsURLVersion(account, requestURL, fixedUAVersion)
 	}
 	headers := make(http.Header)
 	preserveHeaders := nativeRelay || (account.IsOpenAIOAuth() && incomingHeaders != nil)
@@ -274,7 +278,7 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifest(ctx context.Context, acc
 			headers.Set("ChatGPT-Account-ID", accountID)
 		}
 		if !nativeRelay {
-			s.applyOpenAICodexUAPolicy(ctx, account, headers)
+			applyOpenAICodexUAPolicy(account, headers, fixedUAVersion)
 		}
 	} else if !preserveHeaders {
 		if customUA := strings.TrimSpace(account.GetOpenAIUserAgent()); customUA != "" {

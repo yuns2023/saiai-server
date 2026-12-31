@@ -404,9 +404,11 @@ func TestOpenAICodexUANormalizeValidationAndExtraCleanup(t *testing.T) {
 	require.ErrorIs(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUAModeKey: 123}), ErrInvalidOpenAICodexUAMode)
 	require.ErrorIs(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUAFixedPresetKey: "freebsd"}), ErrInvalidOpenAICodexUAFixedPreset)
 
-	// Bulk patch requires preset when fixed, and forbids bare preset without mode.
+	// Bulk patch requires preset when fixed, and forbids bare preset without mode (even empty/nil).
 	require.ErrorIs(t, ValidateOpenAICodexUAPolicyBulkPatch(map[string]any{OpenAICodexUAModeKey: OpenAICodexUAModeFixed}), ErrInvalidOpenAICodexUAFixedPreset)
 	require.ErrorIs(t, ValidateOpenAICodexUAPolicyBulkPatch(map[string]any{OpenAICodexUAFixedPresetKey: OpenAICodexUAFixedPresetLinux}), ErrInvalidOpenAICodexUAMode)
+	require.ErrorIs(t, ValidateOpenAICodexUAPolicyBulkPatch(map[string]any{OpenAICodexUAFixedPresetKey: ""}), ErrInvalidOpenAICodexUAMode)
+	require.ErrorIs(t, ValidateOpenAICodexUAPolicyBulkPatch(map[string]any{OpenAICodexUAFixedPresetKey: nil}), ErrInvalidOpenAICodexUAMode)
 	require.NoError(t, ValidateOpenAICodexUAPolicyBulkPatch(map[string]any{
 		OpenAICodexUAModeKey:        OpenAICodexUAModeFixed,
 		OpenAICodexUAFixedPresetKey: "WINDOWS",
@@ -550,6 +552,77 @@ func TestBuildFixedOpenAICodexUserAgentAndVersionValidation(t *testing.T) {
 
 	_, _, ok = BuildFixedOpenAICodexUserAgent("solaris", "0.185.0")
 	require.False(t, ok)
+}
+
+type sequenceCodexFixedUAVersionProvider struct {
+	versions []string
+	idx      int
+}
+
+func (s *sequenceCodexFixedUAVersionProvider) GetCodexFixedUAVersion(context.Context) string {
+	if len(s.versions) == 0 {
+		return DefaultCodexFixedUAVersion
+	}
+	if s.idx >= len(s.versions) {
+		return s.versions[len(s.versions)-1]
+	}
+	v := s.versions[s.idx]
+	s.idx++
+	return v
+}
+
+func TestOpenAICodexModelsURLVersionPreservesOrderAndResolvesOnce(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.TLSFingerprint.Enabled = true
+	acctFixed := &Account{
+		ID:          309,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 5,
+		Credentials: map[string]any{
+			"chatgpt_account_id": "acct-309",
+			"access_token":       "tok-309",
+		},
+		Extra: map[string]any{
+			OpenAICodexUAModeKey:        OpenAICodexUAModeFixed,
+			OpenAICodexUAFixedPresetKey: OpenAICodexUAFixedPresetLinux,
+			"enable_tls_fingerprint":    true,
+		},
+	}
+
+	// Keep the test strictly offline even if transport policy falls back.
+	origModelsURL := chatgptCodexModelsURL
+	chatgptCodexModelsURL = "http://127.0.0.1:1/backend-api/codex/models"
+	t.Cleanup(func() { chatgptCodexModelsURL = origModelsURL })
+
+	upstream := &policyRecordingUpstream{
+		httpUpstreamRecorder: httpUpstreamRecorder{
+			resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewBufferString(`{"models":[]}`)),
+			},
+		},
+	}
+	provider := &sequenceCodexFixedUAVersionProvider{versions: []string{"0.185.0", "0.186.0"}}
+	svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream}
+	svc.SetCodexFixedUAVersionProvider(provider)
+
+	inHdr := http.Header{}
+	inHdr.Set("User-Agent", "Codex Desktop/0.174.0 (Windows 10.0.26200; x86_64) unknown")
+	inHdr.Set("originator", "Codex Desktop")
+	inHdr.Set("version", "0.174.0")
+
+	// Preserve non-sorted order, duplicate keys, and rewrite every duplicate client_version.
+	rawQuery := "z=1&client_version=0.185.0&a=2&client_version=0.170.0&z=3"
+	_, err := svc.FetchNativeCodexModelsManifest(context.Background(), acctFixed, rawQuery, "", inHdr)
+	require.NoError(t, err)
+	require.NotNil(t, upstream.lastReq)
+	require.Equal(t, "z=1&client_version=0.185.0&a=2&client_version=0.185.0&z=3", upstream.lastReq.URL.RawQuery)
+	// Provider was read exactly once: query and headers both observe 0.185.0, never mixed with 0.186.0.
+	require.Equal(t, 1, provider.idx)
+	require.Equal(t, "codex_cli_rs/0.185.0 (Ubuntu 24.4.0; x86_64) xterm-256color", upstream.lastReq.Header.Get("User-Agent"))
+	require.Equal(t, "0.185.0", upstream.lastReq.Header.Get("version"))
 }
 
 func TestOpenAICodexFixedSingleUAPolicyAllPathsAndCrossOSUnification(t *testing.T) {

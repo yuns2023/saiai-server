@@ -243,10 +243,13 @@ func ValidateOpenAICodexUAPolicyBulkPatch(extra map[string]any) error {
 	if mode == OpenAICodexUAModeFixed && preset == "" {
 		return ErrInvalidOpenAICodexUAFixedPreset
 	}
-	// Reject setting preset alone without mode in bulk updates to avoid
-	// mutating accounts that are not in fixed mode.
-	if _, hasMode := extra[OpenAICodexUAModeKey]; !hasMode {
-		if _, hasPreset := extra[OpenAICodexUAFixedPresetKey]; hasPreset && preset != "" {
+	// Reject setting preset alone without mode/legacy key in bulk updates
+	// (including empty/nil preset), otherwise mode would resolve to "off"
+	// and destructively wipe existing normalize/fixed policies.
+	_, hasMode := extra[OpenAICodexUAModeKey]
+	_, hasLegacy := extra[OpenAICodexUANormalizeEnabledKey]
+	if !hasMode && !hasLegacy {
+		if _, hasPreset := extra[OpenAICodexUAFixedPresetKey]; hasPreset {
 			return ErrInvalidOpenAICodexUAMode
 		}
 	}
@@ -522,22 +525,37 @@ func applyOpenAICodexUAPolicy(account *Account, headers http.Header, fixedVersio
 	}
 }
 
-// applyOpenAICodexModelsURLVersion aligns the client_version query parameter on
-// outbound /codex/models URLs when the account uses fixed single-UA mode.
+// applyOpenAICodexModelsURLVersion aligns all client_version query parameters
+// on outbound /codex/models URLs when the account uses fixed single-UA mode,
+// while preserving the verbatim order, encoding, and duplicates of unrelated
+// query parameters.
 func applyOpenAICodexModelsURLVersion(account *Account, requestURL *url.URL, fixedVersion string) bool {
-	if account == nil || account.GetOpenAICodexUAMode() != OpenAICodexUAModeFixed || requestURL == nil {
-		return false
-	}
-	query, err := url.ParseQuery(requestURL.RawQuery)
-	if err != nil || !query.Has("client_version") {
+	if account == nil || account.GetOpenAICodexUAMode() != OpenAICodexUAModeFixed || requestURL == nil || requestURL.RawQuery == "" {
 		return false
 	}
 	resolvedVer := NormalizeCodexFixedUAVersion(fixedVersion)
-	if query.Get("client_version") == resolvedVer {
+	encodedVer := url.QueryEscape(resolvedVer)
+	segments := strings.Split(requestURL.RawQuery, "&")
+	changed := false
+	for i, seg := range segments {
+		if seg == "" {
+			continue
+		}
+		rawKey, rawVal, hasEq := strings.Cut(seg, "=")
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil || key != "client_version" {
+			continue
+		}
+		if hasEq && rawVal == encodedVer {
+			continue
+		}
+		segments[i] = rawKey + "=" + encodedVer
+		changed = true
+	}
+	if !changed {
 		return false
 	}
-	query.Set("client_version", resolvedVer)
-	requestURL.RawQuery = query.Encode()
+	requestURL.RawQuery = strings.Join(segments, "&")
 	return true
 }
 
@@ -569,11 +587,4 @@ func (s *OpenAIGatewayService) applyOpenAICodexUAPolicy(ctx context.Context, acc
 		fixedVersion = s.codexFixedUAVersion(ctx)
 	}
 	return applyOpenAICodexUAPolicy(account, headers, fixedVersion)
-}
-
-func (s *OpenAIGatewayService) applyOpenAICodexModelsURLVersion(ctx context.Context, account *Account, requestURL *url.URL) bool {
-	if account == nil || account.GetOpenAICodexUAMode() != OpenAICodexUAModeFixed || requestURL == nil {
-		return false
-	}
-	return applyOpenAICodexModelsURLVersion(account, requestURL, s.codexFixedUAVersion(ctx))
 }
