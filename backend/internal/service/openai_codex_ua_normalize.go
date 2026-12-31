@@ -202,16 +202,7 @@ func NormalizeOpenAICodexUserAgent(raw string) (string, bool) {
 	afterParen := trimmed[closeIdx+1:]
 	normAfter := normalizeOpenAICodexUATerminalSuffix(afterParen, normTerminal)
 
-	var b strings.Builder
-	b.Grow(len(trimmed))
-	b.WriteString(prefix)
-	b.WriteByte('(')
-	b.WriteString(normOS)
-	b.WriteString("; ")
-	b.WriteString(rawArch)
-	b.WriteByte(')')
-	b.WriteString(normAfter)
-	normalized := b.String()
+	normalized := prefix + "(" + normOS + "; " + rawArch + ")" + normAfter
 	if normalized == raw {
 		return raw, false
 	}
