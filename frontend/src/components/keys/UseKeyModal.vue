@@ -118,6 +118,15 @@
           <p>{{ t('keys.useKeyModal.antigravity.invalidEndpoint') }}</p>
         </div>
 
+        <div
+          v-else-if="isGrokInvalidEndpoint"
+          data-testid="grok-invalid-endpoint"
+          class="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-300"
+        >
+          <Icon name="exclamationCircle" size="md" class="mt-0.5 flex-shrink-0 text-amber-500" />
+          <p>{{ t('keys.useKeyModal.grok.invalidEndpoint') }}</p>
+        </div>
+
         <p v-if="showShellTabs" class="text-sm text-gray-600 dark:text-gray-400">
           {{ t('keys.useKeyModal.steps.runHint', { terminal: terminalName }) }}
         </p>
@@ -178,7 +187,7 @@
                 {{ t(copiedCommand === entry.command ? 'keys.useKeyModal.copied' : 'keys.useKeyModal.copy') }}
               </button>
             </li>
-            <li v-if="!isAntigravityActive" class="flex items-start gap-2">
+            <li v-if="!isAntigravityActive && !isGrokActive" class="flex items-start gap-2">
               <span class="w-14 shrink-0 text-gray-600 dark:text-gray-400">VSCode</span>
               <p>{{ t(platform === 'anthropic' ? 'keys.useKeyModal.launch.claudeVscode' : 'keys.useKeyModal.launch.codexVscode') }}</p>
             </li>
@@ -198,6 +207,7 @@
             </button>
           </div>
           <p v-else-if="isAntigravityActive" class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.useKeyModal.launch.antigravityHint') }}</p>
+          <p v-else-if="isGrokActive" class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.useKeyModal.launch.grokHint') }}</p>
           <p v-else class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.useKeyModal.launch.desktopHint') }}</p>
         </section>
 
@@ -218,6 +228,7 @@
               <p>{{ t('keys.useKeyModal.launch.claudeRecoveryDetails') }}</p>
             </template>
             <p v-else-if="isAntigravityActive">{{ t('keys.useKeyModal.antigravity.saiaiCliDetails') }}</p>
+            <p v-else-if="isGrokActive">{{ t('keys.useKeyModal.grok.saiaiCliDetails') }}</p>
             <p v-else>{{ t('keys.useKeyModal.openai.saiaiCliDetails') }}</p>
           </div>
         </details>
@@ -255,6 +266,8 @@ interface Props {
   platform: PlatformValue | null
   /** Explicit fail-closed gate for Antigravity one-click setup. */
   antigravityEnabled?: boolean
+  /** Explicit fail-closed gate for Grok one-click setup. */
+  grokEnabled?: boolean
   newlyCreated?: boolean
 }
 
@@ -275,7 +288,8 @@ interface FileConfig {
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  antigravityEnabled: false
+  antigravityEnabled: false,
+  grokEnabled: false
 })
 const emit = defineEmits<Emits>()
 
@@ -318,7 +332,7 @@ watch(() => props.show, (show) => {
   }
 }, { immediate: true })
 
-watch([() => props.show, () => props.apiKey, () => props.platform, () => props.antigravityEnabled], () => {
+watch([() => props.show, () => props.apiKey, () => props.platform, () => props.antigravityEnabled, () => props.grokEnabled], () => {
   resetCopyFeedback()
   if (configurationDetails.value) configurationDetails.value.open = false
 })
@@ -335,7 +349,8 @@ watch(availableEndpoints, (endpoints) => {
 })
 
 const isAntigravityActive = computed(() => props.platform === 'antigravity' && props.antigravityEnabled === true)
-const antigravityRawBaseUrl = computed(() =>
+const isGrokActive = computed(() => props.platform === 'grok' && props.grokEnabled === true)
+const strictRawBaseUrl = computed(() =>
   (selectedEndpoint.value?.url || props.baseUrl || '').trim()
 )
 
@@ -395,10 +410,16 @@ function getAntigravityGatewayOrigin(rawUrl: string): string | null {
 }
 
 const antigravityGatewayOrigin = computed(() =>
-  isAntigravityActive.value ? getAntigravityGatewayOrigin(antigravityRawBaseUrl.value) : null
+  isAntigravityActive.value ? getAntigravityGatewayOrigin(strictRawBaseUrl.value) : null
 )
 const isAntigravityInvalidEndpoint = computed(
   () => isAntigravityActive.value && antigravityGatewayOrigin.value === null
+)
+const grokGatewayOrigin = computed(() =>
+  isGrokActive.value ? getAntigravityGatewayOrigin(strictRawBaseUrl.value) : null
+)
+const isGrokInvalidEndpoint = computed(
+  () => isGrokActive.value && grokGatewayOrigin.value === null
 )
 
 // Reset tabs when platform changes
@@ -410,6 +431,8 @@ const defaultClientTab = computed(() => {
       return 'claude'
     case 'antigravity':
       return isAntigravityActive.value ? 'antigravity' : 'unsupported'
+    case 'grok':
+      return isGrokActive.value ? 'grok' : 'unsupported'
     default:
       return 'unsupported'
   }
@@ -417,8 +440,9 @@ const defaultClientTab = computed(() => {
 
 const hasManagedLaunch = computed(
   () =>
-    (props.platform === 'anthropic' || props.platform === 'openai' || isAntigravityActive.value) &&
-    !isAntigravityInvalidEndpoint.value
+    (props.platform === 'anthropic' || props.platform === 'openai' || isAntigravityActive.value || isGrokActive.value) &&
+    !isAntigravityInvalidEndpoint.value &&
+    !isGrokInvalidEndpoint.value
 )
 const launchCommands = computed(() => {
   if (props.platform === 'anthropic') {
@@ -436,10 +460,16 @@ const launchCommands = computed(() => {
       { label: t('keys.useKeyModal.launch.direct'), command: 'saiai agy' }
     ]
   }
+  if (isGrokActive.value) {
+    return [
+      { label: t('keys.useKeyModal.launch.terminal'), command: 'grok' },
+      { label: t('keys.useKeyModal.launch.direct'), command: 'saiai grok' }
+    ]
+  }
   return []
 })
 
-watch([() => props.platform, () => props.antigravityEnabled], () => {
+watch([() => props.platform, () => props.antigravityEnabled, () => props.grokEnabled], () => {
   activeTab.value = getDefaultShellTab()
   activeClientTab.value = defaultClientTab.value
 }, { immediate: true })
@@ -504,6 +534,10 @@ const clientTabs = computed((): TabConfig[] => {
       return isAntigravityActive.value
         ? [{ id: 'antigravity', label: t('keys.useKeyModal.cliTabs.antigravityCli'), icon: TerminalIcon }]
         : []
+    case 'grok':
+      return isGrokActive.value
+        ? [{ id: 'grok', label: t('keys.useKeyModal.cliTabs.grokCli'), icon: TerminalIcon }]
+        : []
     default:
       return []
   }
@@ -516,7 +550,9 @@ const shellTabs: TabConfig[] = [
   { id: 'powershell', label: 'PowerShell', icon: WindowsIcon }
 ]
 
-const showShellTabs = computed(() => clientTabs.value.length > 0 && !isAntigravityInvalidEndpoint.value)
+const showShellTabs = computed(
+  () => clientTabs.value.length > 0 && !isAntigravityInvalidEndpoint.value && !isGrokInvalidEndpoint.value
+)
 
 const currentTabs = computed(() => {
   if (!showShellTabs.value) return []
@@ -531,6 +567,8 @@ const platformDescription = computed(() => {
       return t('keys.useKeyModal.description')
     case 'antigravity':
       return isAntigravityActive.value ? t('keys.useKeyModal.antigravity.description') : ''
+    case 'grok':
+      return isGrokActive.value ? t('keys.useKeyModal.grok.description') : ''
     default:
       return ''
   }
@@ -544,12 +582,16 @@ const platformNote = computed(() => {
       return t('keys.useKeyModal.note')
     case 'antigravity':
       return isAntigravityActive.value ? t('keys.useKeyModal.antigravity.note') : ''
+    case 'grok':
+      return isGrokActive.value ? t('keys.useKeyModal.grok.note') : ''
     default:
       return ''
   }
 })
 
-const platformSupported = computed(() => isSupportedPlatform(props.platform) || isAntigravityActive.value)
+const platformSupported = computed(
+  () => isSupportedPlatform(props.platform) || isAntigravityActive.value || isGrokActive.value
+)
 const showPlatformNote = computed(() => true)
 
 const getCliBase = (baseUrl: string) => {
@@ -615,16 +657,34 @@ const currentFiles = computed((): FileConfig[] => {
         return []
       }
       return generateAntigravityFiles(antigravityGatewayOrigin.value, apiKey)
+    case 'grok':
+      if (!isGrokActive.value || !grokGatewayOrigin.value) {
+        return []
+      }
+      return generateGrokFiles(grokGatewayOrigin.value, apiKey)
     default:
       return []
   }
 })
 
 function generateAntigravityFiles(origin: string, apiKey: string): FileConfig[] {
+  return generateShimmedProxyFiles(origin, apiKey, 'init-antigravity', t('keys.useKeyModal.antigravity.saiaiCliHint'))
+}
+
+function generateGrokFiles(origin: string, apiKey: string): FileConfig[] {
+  return generateShimmedProxyFiles(origin, apiKey, 'init-grok', t('keys.useKeyModal.grok.saiaiCliHint'))
+}
+
+function generateShimmedProxyFiles(
+  origin: string,
+  apiKey: string,
+  initCommand: 'init-antigravity' | 'init-grok',
+  hint: string
+): FileConfig[] {
   const unixSetupUrl = shellSingleQuote(`${origin}/saiai-cli/setup.sh`)
   const psSetupUrl = powershellSingleQuote(`${origin}/saiai-cli/setup.ps1`)
-  const unixArgs = `init-antigravity ${shellSingleQuote(origin)} ${shellSingleQuote(apiKey)}`
-  const psArgs = `init-antigravity ${powershellSingleQuote(origin)} ${powershellSingleQuote(apiKey)}`
+  const unixArgs = `${initCommand} ${shellSingleQuote(origin)} ${shellSingleQuote(apiKey)}`
+  const psArgs = `${initCommand} ${powershellSingleQuote(origin)} ${powershellSingleQuote(apiKey)}`
   const psCommand = `irm ${psSetupUrl} | iex; Invoke-Saiai ${psArgs}`
   let path: string
   let content: string
@@ -647,7 +707,7 @@ function generateAntigravityFiles(origin: string, apiKey: string): FileConfig[] 
       content = ''
   }
 
-  return [{ path, content, hint: t('keys.useKeyModal.antigravity.saiaiCliHint') }]
+  return [{ path, content, hint }]
 }
 
 function generateClaudeCodeFiles(baseUrl: string, apiKey: string): FileConfig[] {

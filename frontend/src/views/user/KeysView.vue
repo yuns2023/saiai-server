@@ -957,6 +957,7 @@
       :api-endpoints="publicSettings?.api_endpoints || []"
       :platform="selectedKeyPlatform"
       :antigravity-enabled="selectedKeyAntigravityEligible"
+      :grok-enabled="selectedKeyGrokEligible"
       :newly-created="useKeyNewlyCreated"
       @close="closeUseKeyModal"
     />
@@ -1068,7 +1069,7 @@ import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime } from '@/utils/format'
 import { hostedFeeBadge } from '@/utils/hostedUsage'
 import { capBelowMin, checkCap, groupAskRange, isAskGroup, keyMarketErrorText, policyBlocksAsk, priceText, samePrice } from '@/utils/market'
-import { isAntigravityKeySetupEligible } from '@/utils/platforms'
+import { isAntigravityKeySetupEligible, isGrokKeySetupEligible } from '@/utils/platforms'
 
 // Helper to format date for datetime-local input
 const formatDateTimeLocal = (isoDate: string): string => {
@@ -1157,6 +1158,13 @@ const selectedKeyAntigravityEligible = computed(() =>
     selectedKey.value,
     availableGroupsLoaded.value ? groups.value : [],
     appStore.antigravityUserVisibleEnabled === true
+  )
+)
+const selectedKeyGrokEligible = computed(() =>
+  isGrokKeySetupEligible(
+    selectedKey.value,
+    availableGroupsLoaded.value ? groups.value : [],
+    appStore.grokUserVisibleEnabled === true
   )
 )
 const copiedApiKeyId = ref<number | null>(null)

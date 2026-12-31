@@ -23,7 +23,8 @@ vi.mock('@/stores/app', () => ({
     showError: mocks.showError,
     showInfo: mocks.showInfo,
     fetchPublicSettings: mocks.getPublicSettings,
-    antigravityUserVisibleEnabled: false
+    antigravityUserVisibleEnabled: false,
+    grokUserVisibleEnabled: false
   })
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { concurrency: 3 } }) }))

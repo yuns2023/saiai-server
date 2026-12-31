@@ -440,4 +440,83 @@ describe('UseKeyModal', () => {
     expect(wrapper.find('pre code').exists()).toBe(false)
     expect(wrapper.find('[data-testid="client-launch"]').exists()).toBe(false)
   })
+
+  it('keeps grok retired by default when grokEnabled is omitted or false', async () => {
+    const wOmitted = mountModal({ platform: 'grok' })
+    await nextTick()
+    expect(wOmitted.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
+    expect(wOmitted.find('pre code').exists()).toBe(false)
+
+    const wFalse = mountModal({ platform: 'grok', grokEnabled: false })
+    await nextTick()
+    expect(wFalse.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
+    expect(wFalse.find('pre code').exists()).toBe(false)
+  })
+
+  it('generates exact unix, powershell, and cmd init-grok commands with validated origin', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X)')
+    const wrapper = mountModal({
+      platform: 'grok',
+      grokEnabled: true,
+      baseUrl: 'https://gw.example.com/v1'
+    })
+    await nextTick()
+
+    expect(wrapper.text()).toContain('keys.useKeyModal.grok.description')
+    expect(wrapper.text()).toContain('keys.useKeyModal.grok.saiaiCliHint')
+    expect(wrapper.text()).toContain('keys.useKeyModal.grok.note')
+    expect(wrapper.text()).toContain('keys.useKeyModal.grok.saiaiCliDetails')
+    expect(wrapper.text()).toContain('keys.useKeyModal.launch.grokHint')
+    expect(wrapper.text()).not.toContain('VSCode')
+    expect(wrapper.find('[data-launch-command="grok"]').exists()).toBe(true)
+    expect(wrapper.find('[data-launch-command="saiai grok"]').exists()).toBe(true)
+    const unixCommand = command(wrapper)
+    expect(unixCommand).toBe(
+      "curl -fsSL 'https://gw.example.com/saiai-cli/setup.sh' | bash -s -- init-grok 'https://gw.example.com' 'TEST_ONLY_API_KEY' && { export PATH=\"${SAIAI_HOME:-$HOME/.saiai}/shims:$PATH\"; hash -r 2>/dev/null || true; }"
+    )
+
+    await wrapper.findAll('button').find((button) => button.text() === 'PowerShell')!.trigger('click')
+    expect(command(wrapper)).toBe(
+      "irm 'https://gw.example.com/saiai-cli/setup.ps1' | iex; Invoke-Saiai init-grok 'https://gw.example.com' 'TEST_ONLY_API_KEY'"
+    )
+
+    await wrapper.findAll('button').find((button) => button.text() === 'Windows CMD')!.trigger('click')
+    expect(command(wrapper)).toBe(
+      'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm \'https://gw.example.com/saiai-cli/setup.ps1\' | iex; Invoke-Saiai init-grok \'https://gw.example.com\' \'TEST_ONLY_API_KEY\'" && set "PATH=%USERPROFILE%\\.saiai\\shims;%PATH%"'
+    )
+  })
+
+  it.each([
+    'http://localhost:8080',
+    'http://127.0.0.1:8080/v1',
+    'http://[::1]:8080/v1/'
+  ])('accepts loopback http origin %s for grok setup', async (baseUrl) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X)')
+    const expectedOrigin = new URL(baseUrl).origin
+    const wrapper = mountModal({ platform: 'grok', grokEnabled: true, baseUrl })
+    await nextTick()
+    expect(wrapper.find('[data-testid="grok-invalid-endpoint"]').exists()).toBe(false)
+    expect(command(wrapper)).toContain(`init-grok '${expectedOrigin}' 'TEST_ONLY_API_KEY'`)
+  })
+
+  it.each([
+    '',
+    '   ',
+    'https://example.com/proxy/v1',
+    'https://example.com/v1?x=1',
+    'https://example.com/v1#frag',
+    'https://user:pass@example.com',
+    'http://example.com',
+    'not-a-valid-url'
+  ])('rejects empty or invalid grok endpoint %j without silently falling back to window.location.origin', async (baseUrl) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X)')
+    const wrapper = mountModal({ platform: 'grok', grokEnabled: true, baseUrl })
+    await nextTick()
+    expect(wrapper.find('[data-testid="grok-invalid-endpoint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="grok-invalid-endpoint"]').text()).toContain(
+      'keys.useKeyModal.grok.invalidEndpoint'
+    )
+    expect(wrapper.find('pre code').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="client-launch"]').exists()).toBe(false)
+  })
 })
