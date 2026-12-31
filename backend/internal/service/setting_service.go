@@ -170,7 +170,17 @@ var (
 	// codexVersionGateFirstLoadTimeout bounds the only blocking read: the
 	// first one in a process. Later refreshes run in the background.
 	codexVersionGateFirstLoadTimeout = time.Second
+
+	codexFixedUAVersionCache      atomic.Pointer[cachedCodexFixedUAVersion]
+	codexFixedUAVersionSF         singleflight.Group
+	codexFixedUAVersionRefreshing atomic.Bool
 )
+
+type cachedCodexFixedUAVersion struct {
+	version   string
+	expiresAt int64 // unix nano
+	loaded    bool
+}
 
 // cachedBackendMode Backend Mode cache (in-process, 60s TTL)
 type cachedBackendMode struct {
@@ -734,10 +744,12 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 	updates[SettingKeyMinClaudeCodeVersion] = settings.MinClaudeCodeVersion
 	updates[SettingKeyMaxClaudeCodeVersion] = settings.MaxClaudeCodeVersion
 
-	// Codex version gate
+	// Codex version gate & fixed UA version
 	updates[SettingKeyCodexVersionGateEnabled] = strconv.FormatBool(settings.CodexVersionGateEnabled)
 	updates[SettingKeyCodexMinVersion] = strings.TrimSpace(settings.CodexMinVersion)
 	updates[SettingKeyCodexMaxVersion] = strings.TrimSpace(settings.CodexMaxVersion)
+	codexFixedUAVersion := NormalizeCodexFixedUAVersion(settings.CodexFixedUAVersion)
+	updates[SettingKeyCodexFixedUAVersion] = codexFixedUAVersion
 
 	// 分组隔离
 	updates[SettingKeyAllowUngroupedKeyScheduling] = strconv.FormatBool(settings.AllowUngroupedKeyScheduling)
@@ -809,6 +821,12 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 				Min:     strings.TrimSpace(settings.CodexMinVersion),
 				Max:     strings.TrimSpace(settings.CodexMaxVersion),
 			},
+			expiresAt: time.Now().Add(versionBoundsCacheTTL).UnixNano(),
+			loaded:    true,
+		})
+		codexFixedUAVersionSF.Forget("codex_fixed_ua_version")
+		codexFixedUAVersionCache.Store(&cachedCodexFixedUAVersion{
+			version:   codexFixedUAVersion,
 			expiresAt: time.Now().Add(versionBoundsCacheTTL).UnixNano(),
 			loaded:    true,
 		})
@@ -1078,6 +1096,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyCodexVersionGateEnabled: "false",
 		SettingKeyCodexMinVersion:         "",
 		SettingKeyCodexMaxVersion:         "",
+		SettingKeyCodexFixedUAVersion:     DefaultCodexFixedUAVersion,
 
 		// 分组隔离（默认不允许未分组 Key 调度）
 		SettingKeyAllowUngroupedKeyScheduling: "false",
@@ -1241,10 +1260,11 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.MinClaudeCodeVersion = settings[SettingKeyMinClaudeCodeVersion]
 	result.MaxClaudeCodeVersion = settings[SettingKeyMaxClaudeCodeVersion]
 
-	// Codex version gate
+	// Codex version gate & fixed UA version
 	result.CodexVersionGateEnabled = settings[SettingKeyCodexVersionGateEnabled] == "true"
 	result.CodexMinVersion = settings[SettingKeyCodexMinVersion]
 	result.CodexMaxVersion = settings[SettingKeyCodexMaxVersion]
+	result.CodexFixedUAVersion = NormalizeCodexFixedUAVersion(settings[SettingKeyCodexFixedUAVersion])
 
 	// 分组隔离
 	result.AllowUngroupedKeyScheduling = settings[SettingKeyAllowUngroupedKeyScheduling] == "true"
@@ -1780,6 +1800,67 @@ func (s *SettingService) loadCodexVersionGate(ctx context.Context, timeout time.
 	})
 	gate, _ := result.(CodexVersionGate)
 	return gate
+}
+
+// GetCodexFixedUAVersion returns the global Codex version stamped into fixed
+// single-UA presets from a 60s stale-while-revalidate process cache. Falls back
+// to DefaultCodexFixedUAVersion when unset or invalid so outbound UAs never
+// become malformed.
+func (s *SettingService) GetCodexFixedUAVersion(ctx context.Context) string {
+	if s == nil || s.settingRepo == nil {
+		return DefaultCodexFixedUAVersion
+	}
+	if cached := codexFixedUAVersionCache.Load(); cached != nil {
+		if time.Now().UnixNano() >= cached.expiresAt && codexFixedUAVersionRefreshing.CompareAndSwap(false, true) {
+			go func() {
+				defer codexFixedUAVersionRefreshing.Store(false)
+				s.loadCodexFixedUAVersion(context.WithoutCancel(ctx), versionBoundsDBTimeout)
+			}()
+		}
+		return NormalizeCodexFixedUAVersion(cached.version)
+	}
+	return s.loadCodexFixedUAVersion(ctx, codexVersionGateFirstLoadTimeout)
+}
+
+func (s *SettingService) loadCodexFixedUAVersion(ctx context.Context, timeout time.Duration) string {
+	result, _, _ := codexFixedUAVersionSF.Do("codex_fixed_ua_version", func() (any, error) {
+		previous := codexFixedUAVersionCache.Load()
+		if previous != nil && time.Now().UnixNano() < previous.expiresAt {
+			return NormalizeCodexFixedUAVersion(previous.version), nil
+		}
+		publish := func(next *cachedCodexFixedUAVersion) string {
+			if codexFixedUAVersionCache.CompareAndSwap(previous, next) {
+				return NormalizeCodexFixedUAVersion(next.version)
+			}
+			if latest := codexFixedUAVersionCache.Load(); latest != nil {
+				return NormalizeCodexFixedUAVersion(latest.version)
+			}
+			return NormalizeCodexFixedUAVersion(next.version)
+		}
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+		values, err := s.settingRepo.GetMultiple(dbCtx, []string{SettingKeyCodexFixedUAVersion})
+		if err != nil {
+			next := &cachedCodexFixedUAVersion{
+				version:   DefaultCodexFixedUAVersion,
+				expiresAt: time.Now().Add(versionBoundsErrorTTL).UnixNano(),
+			}
+			if previous != nil && previous.loaded {
+				next.version, next.loaded = NormalizeCodexFixedUAVersion(previous.version), true
+				slog.Warn("failed to refresh codex fixed ua version setting, keeping last known value", "error", err)
+			} else {
+				slog.Error("failed to load codex fixed ua version setting, using default", "error", err, "default", DefaultCodexFixedUAVersion)
+			}
+			return publish(next), nil
+		}
+		return publish(&cachedCodexFixedUAVersion{
+			version:   NormalizeCodexFixedUAVersion(values[SettingKeyCodexFixedUAVersion]),
+			expiresAt: time.Now().Add(versionBoundsCacheTTL).UnixNano(),
+			loaded:    true,
+		}), nil
+	})
+	version, _ := result.(string)
+	return NormalizeCodexFixedUAVersion(version)
 }
 
 // GetRectifierSettings 获取请求整流器配置

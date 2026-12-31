@@ -385,6 +385,12 @@ const (
 	// SettingKeyCodexMaxVersion 最高 Codex 引擎版本 (SemVer，空值=不限)
 	SettingKeyCodexMaxVersion = "codex_max_version"
 
+	// SettingKeyCodexFixedUAVersion 固定单一 Codex UA 预设使用的全局版本号 (SemVer，默认 DefaultCodexFixedUAVersion)
+	SettingKeyCodexFixedUAVersion = "codex_fixed_ua_version"
+
+	// DefaultCodexFixedUAVersion 固定单一 Codex UA 预设的默认版本号
+	DefaultCodexFixedUAVersion = "0.180.0"
+
 	// SettingKeyAllowUngroupedKeyScheduling 允许未分组 API Key 调度（默认 false：未分组 Key 返回 403）
 	SettingKeyAllowUngroupedKeyScheduling = "allow_ungrouped_key_scheduling"
 

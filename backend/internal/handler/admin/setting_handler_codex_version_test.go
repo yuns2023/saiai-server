@@ -15,3 +15,12 @@ func TestValidateCodexVersionGateSettings(t *testing.T) {
 	require.Contains(t, validateCodexVersionGateSettings("0.164.0", "0.164.0-rc.1"), "greater than or equal")
 	require.Contains(t, validateCodexVersionGateSettings("0.170.0", "0.164.0"), "greater than or equal")
 }
+
+func TestValidateCodexFixedUAVersion(t *testing.T) {
+	for _, ok := range []string{"", "0.180.0", "0.185.0-alpha.1", "1.0.0"} {
+		require.Empty(t, validateCodexFixedUAVersion(ok), ok)
+	}
+	for _, bad := range []string{"v0.180.0", "0.180", "0.180.0+build", "0.180.0 extra", "abc"} {
+		require.Contains(t, validateCodexFixedUAVersion(bad), "codex_fixed_ua_version", bad)
+	}
+}

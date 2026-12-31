@@ -2105,7 +2105,7 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := NormalizeOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 		return nil, err
 	}
-	if err := NormalizeOpenAICodexUANormalizeExtra(input.Extra); err != nil {
+	if err := NormalizeOpenAICodexUAPolicyExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	if err := NormalizeClientOSRoutingExtra(input.Extra); err != nil {
@@ -2165,7 +2165,7 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := validateOpenAICodexInstallationIDForAccount(account); err != nil {
 		return nil, err
 	}
-	if err := validateOpenAICodexUANormalizeForAccount(account); err != nil {
+	if err := validateOpenAICodexUAPolicyForAccount(account); err != nil {
 		return nil, err
 	}
 	if err := validateClientOSRoutingForAccount(account); err != nil {
@@ -2272,7 +2272,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 		return nil, err
 	}
-	if err := ValidateOpenAICodexUANormalizeExtra(input.Extra); err != nil {
+	if err := ValidateOpenAICodexUAPolicyExtraPatch(input.Extra); err != nil {
 		return nil, err
 	}
 	if err := ValidateClientOSRoutingExtra(input.Extra); err != nil {
@@ -2518,7 +2518,7 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 		if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 			return err
 		}
-		if err := ValidateOpenAICodexUANormalizeExtra(input.Extra); err != nil {
+		if err := ValidateOpenAICodexUAPolicyExtraPatch(input.Extra); err != nil {
 			return err
 		}
 		if err := ValidateClientOSRoutingExtra(input.Extra); err != nil {
@@ -2628,10 +2628,10 @@ func applyUpdateAccountInput(account *Account, input *UpdateAccountInput, carpoo
 	if err := NormalizeOpenAICodexInstallationIDExtra(account.Extra); err != nil {
 		return err
 	}
-	if err := validateOpenAICodexUANormalizeForAccount(account); err != nil {
+	if err := validateOpenAICodexUAPolicyForAccount(account); err != nil {
 		return err
 	}
-	if err := NormalizeOpenAICodexUANormalizeExtra(account.Extra); err != nil {
+	if err := NormalizeOpenAICodexUAPolicyExtra(account.Extra); err != nil {
 		return err
 	}
 	if err := validateClientOSRoutingForAccount(account); err != nil {
@@ -2679,14 +2679,14 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if err := ValidateOpenAICodexInstallationIDExtra(input.Extra); err != nil {
 		return nil, err
 	}
-	if err := ValidateOpenAICodexUANormalizeExtra(input.Extra); err != nil {
+	if err := ValidateOpenAICodexUAPolicyBulkPatch(input.Extra); err != nil {
 		return nil, err
 	}
 	if err := ValidateClientOSRoutingExtraPatch(input.Extra); err != nil {
 		return nil, err
 	}
 	clearOpenAICodexInstallationIDMode := isClearOpenAICodexInstallationIDModePatch(input.Extra)
-	clearOpenAICodexUANormalize := isClearOpenAICodexUANormalizePatch(input.Extra)
+	codexUAPolicyDeleteKeys := openAICodexUAPolicyDeleteKeysForPatch(input.Extra)
 	clearClientOSRouting := isClearClientOSRoutingPatch(input.Extra)
 	accountsForPinnedDefaults, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 	if err != nil {
@@ -2718,7 +2718,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// Checked before any write: a mixed batch changes nothing.
 	if input.Extra != nil {
 		_, hasCodexInstallationIDKey := input.Extra[OpenAICodexInstallationIDModeKey]
-		_, hasCodexUANormalizeKey := input.Extra[OpenAICodexUANormalizeEnabledKey]
+		hasCodexUAPolicyKey := hasOpenAICodexUAPolicyPatchKeys(input.Extra)
 		hasClientOSRoutingKey := hasClientOSRoutingPatchKeys(input.Extra)
 		for _, account := range accountsForPinnedDefaults {
 			if account == nil {
@@ -2733,8 +2733,8 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 					return nil, err
 				}
 			}
-			if hasCodexUANormalizeKey {
-				if err := validateOpenAICodexUANormalizeForAccount(target); err != nil {
+			if hasCodexUAPolicyKey {
+				if err := validateOpenAICodexUAPolicyForAccount(target); err != nil {
 					return nil, err
 				}
 			}
@@ -2868,17 +2868,14 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			}
 		}
 	}
-	if clearOpenAICodexUANormalize {
+	if bulkExtra != nil && hasOpenAICodexUAPolicyPatchKeys(bulkExtra) {
 		bulkExtra = maps.Clone(bulkExtra)
-		delete(bulkExtra, OpenAICodexUANormalizeEnabledKey)
-		extraDeleteKeys = append(extraDeleteKeys, OpenAICodexUANormalizeEnabledKey)
-	} else if bulkExtra != nil {
-		if _, ok := bulkExtra[OpenAICodexUANormalizeEnabledKey]; ok {
-			bulkExtra = maps.Clone(bulkExtra)
-			if err := NormalizeOpenAICodexUANormalizeExtra(bulkExtra); err != nil {
-				return nil, err
-			}
+		if err := NormalizeOpenAICodexUAPolicyExtra(bulkExtra); err != nil {
+			return nil, err
 		}
+	}
+	if len(codexUAPolicyDeleteKeys) > 0 {
+		extraDeleteKeys = append(extraDeleteKeys, codexUAPolicyDeleteKeys...)
 	}
 	if clearClientOSRouting {
 		bulkExtra = maps.Clone(bulkExtra)

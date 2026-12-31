@@ -106,6 +106,7 @@ type SystemSettings struct {
 	CodexVersionGateEnabled bool   `json:"codex_version_gate_enabled"`
 	CodexMinVersion         string `json:"codex_min_version"`
 	CodexMaxVersion         string `json:"codex_max_version"`
+	CodexFixedUAVersion     string `json:"codex_fixed_ua_version"`
 
 	// 分组隔离
 	AllowUngroupedKeyScheduling bool `json:"allow_ungrouped_key_scheduling"`

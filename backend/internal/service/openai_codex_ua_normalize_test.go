@@ -389,45 +389,349 @@ func TestOpenAICodexUANormalizeHTTPWSImagesModelsAndFailoverIsolation(t *testing
 }
 
 func TestOpenAICodexUANormalizeValidationAndExtraCleanup(t *testing.T) {
-	require.NoError(t, ValidateOpenAICodexUANormalizeExtra(nil))
-	require.NoError(t, ValidateOpenAICodexUANormalizeExtra(map[string]any{OpenAICodexUANormalizeEnabledKey: true}))
-	require.NoError(t, ValidateOpenAICodexUANormalizeExtra(map[string]any{OpenAICodexUANormalizeEnabledKey: false}))
-	require.NoError(t, ValidateOpenAICodexUANormalizeExtra(map[string]any{OpenAICodexUANormalizeEnabledKey: nil}))
-	require.ErrorIs(t, ValidateOpenAICodexUANormalizeExtra(map[string]any{OpenAICodexUANormalizeEnabledKey: "true"}), ErrInvalidOpenAICodexUANormalize)
+	require.NoError(t, ValidateOpenAICodexUAPolicyExtraPatch(nil))
+	require.NoError(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUAModeKey: OpenAICodexUAModeOff}))
+	require.NoError(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUAModeKey: OpenAICodexUAModeNormalize}))
+	require.NoError(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{
+		OpenAICodexUAModeKey:        OpenAICodexUAModeFixed,
+		OpenAICodexUAFixedPresetKey: OpenAICodexUAFixedPresetLinux,
+	}))
+	require.NoError(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUANormalizeEnabledKey: true}))
+	require.NoError(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUANormalizeEnabledKey: false}))
+	require.NoError(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUANormalizeEnabledKey: nil}))
+	require.ErrorIs(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUANormalizeEnabledKey: "true"}), ErrInvalidOpenAICodexUANormalize)
+	require.ErrorIs(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUAModeKey: "bogus"}), ErrInvalidOpenAICodexUAMode)
+	require.ErrorIs(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUAModeKey: 123}), ErrInvalidOpenAICodexUAMode)
+	require.ErrorIs(t, ValidateOpenAICodexUAPolicyExtraPatch(map[string]any{OpenAICodexUAFixedPresetKey: "freebsd"}), ErrInvalidOpenAICodexUAFixedPreset)
 
+	// Bulk patch requires preset when fixed, and forbids bare preset without mode.
+	require.ErrorIs(t, ValidateOpenAICodexUAPolicyBulkPatch(map[string]any{OpenAICodexUAModeKey: OpenAICodexUAModeFixed}), ErrInvalidOpenAICodexUAFixedPreset)
+	require.ErrorIs(t, ValidateOpenAICodexUAPolicyBulkPatch(map[string]any{OpenAICodexUAFixedPresetKey: OpenAICodexUAFixedPresetLinux}), ErrInvalidOpenAICodexUAMode)
+	require.NoError(t, ValidateOpenAICodexUAPolicyBulkPatch(map[string]any{
+		OpenAICodexUAModeKey:        OpenAICodexUAModeFixed,
+		OpenAICodexUAFixedPresetKey: "WINDOWS",
+	}))
+
+	// Legacy boolean cleanup & migration.
 	extraFalse := map[string]any{OpenAICodexUANormalizeEnabledKey: false, "keep": 1}
-	require.NoError(t, NormalizeOpenAICodexUANormalizeExtra(extraFalse))
-	_, exists := extraFalse[OpenAICodexUANormalizeEnabledKey]
-	require.False(t, exists)
+	require.NoError(t, NormalizeOpenAICodexUAPolicyExtra(extraFalse))
+	require.NotContains(t, extraFalse, OpenAICodexUANormalizeEnabledKey)
+	require.NotContains(t, extraFalse, OpenAICodexUAModeKey)
 	require.Equal(t, 1, extraFalse["keep"])
 
-	extraTrue := map[string]any{OpenAICodexUANormalizeEnabledKey: true}
-	require.NoError(t, NormalizeOpenAICodexUANormalizeExtra(extraTrue))
-	require.Equal(t, true, extraTrue[OpenAICodexUANormalizeEnabledKey])
+	extraLegacyTrue := map[string]any{OpenAICodexUANormalizeEnabledKey: true}
+	require.NoError(t, NormalizeOpenAICodexUAPolicyExtra(extraLegacyTrue))
+	require.NotContains(t, extraLegacyTrue, OpenAICodexUANormalizeEnabledKey)
+	require.Equal(t, OpenAICodexUAModeNormalize, extraLegacyTrue[OpenAICodexUAModeKey])
 
-	require.True(t, isClearOpenAICodexUANormalizePatch(map[string]any{OpenAICodexUANormalizeEnabledKey: false}))
-	require.True(t, isClearOpenAICodexUANormalizePatch(map[string]any{OpenAICodexUANormalizeEnabledKey: nil}))
-	require.False(t, isClearOpenAICodexUANormalizePatch(map[string]any{OpenAICodexUANormalizeEnabledKey: true}))
-	require.False(t, isClearOpenAICodexUANormalizePatch(map[string]any{"other": false}))
+	// Switching from fixed -> normalize cleans fixed preset and legacy key.
+	extraFixedToNorm := map[string]any{
+		OpenAICodexUAModeKey:             OpenAICodexUAModeNormalize,
+		OpenAICodexUAFixedPresetKey:      OpenAICodexUAFixedPresetLinux,
+		OpenAICodexUANormalizeEnabledKey: true,
+	}
+	require.NoError(t, NormalizeOpenAICodexUAPolicyExtra(extraFixedToNorm))
+	require.Equal(t, OpenAICodexUAModeNormalize, extraFixedToNorm[OpenAICodexUAModeKey])
+	require.NotContains(t, extraFixedToNorm, OpenAICodexUAFixedPresetKey)
+	require.NotContains(t, extraFixedToNorm, OpenAICodexUANormalizeEnabledKey)
+
+	// Explicit mode=off overrides legacy boolean true and deletes all keys.
+	extraOverrideOff := map[string]any{
+		OpenAICodexUAModeKey:             OpenAICodexUAModeOff,
+		OpenAICodexUAFixedPresetKey:      OpenAICodexUAFixedPresetMacOS,
+		OpenAICodexUANormalizeEnabledKey: true,
+	}
+	require.NoError(t, NormalizeOpenAICodexUAPolicyExtra(extraOverrideOff))
+	require.Empty(t, extraOverrideOff)
+
+	// Fixed mode normalizes casing and deletes legacy key.
+	extraFixed := map[string]any{
+		OpenAICodexUAModeKey:             " FIXED ",
+		OpenAICodexUAFixedPresetKey:      " MacOS ",
+		OpenAICodexUANormalizeEnabledKey: true,
+	}
+	require.NoError(t, NormalizeOpenAICodexUAPolicyExtra(extraFixed))
+	require.Equal(t, map[string]any{
+		OpenAICodexUAModeKey:        OpenAICodexUAModeFixed,
+		OpenAICodexUAFixedPresetKey: OpenAICodexUAFixedPresetMacOS,
+	}, extraFixed)
+
+	// Bulk delete keys match each mode transition.
+	require.ElementsMatch(t,
+		[]string{OpenAICodexUAModeKey, OpenAICodexUAFixedPresetKey, OpenAICodexUANormalizeEnabledKey},
+		openAICodexUAPolicyDeleteKeysForPatch(map[string]any{OpenAICodexUAModeKey: OpenAICodexUAModeOff}),
+	)
+	require.ElementsMatch(t,
+		[]string{OpenAICodexUAFixedPresetKey, OpenAICodexUANormalizeEnabledKey},
+		openAICodexUAPolicyDeleteKeysForPatch(map[string]any{OpenAICodexUAModeKey: OpenAICodexUAModeNormalize}),
+	)
+	require.ElementsMatch(t,
+		[]string{OpenAICodexUANormalizeEnabledKey},
+		openAICodexUAPolicyDeleteKeysForPatch(map[string]any{
+			OpenAICodexUAModeKey:        OpenAICodexUAModeFixed,
+			OpenAICodexUAFixedPresetKey: OpenAICodexUAFixedPresetLinux,
+		}),
+	)
+	require.Nil(t, openAICodexUAPolicyDeleteKeysForPatch(map[string]any{"other": true}))
 
 	// Account-type restrictions.
-	require.NoError(t, validateOpenAICodexUANormalizeForAccount(&Account{
+	require.NoError(t, validateOpenAICodexUAPolicyForAccount(&Account{
 		Platform: PlatformOpenAI, Type: AccountTypeOAuth,
-		Extra: map[string]any{OpenAICodexUANormalizeEnabledKey: true},
+		Extra: map[string]any{
+			OpenAICodexUAModeKey:        OpenAICodexUAModeFixed,
+			OpenAICodexUAFixedPresetKey: OpenAICodexUAFixedPresetLinux,
+		},
 	}))
-	require.ErrorIs(t, validateOpenAICodexUANormalizeForAccount(&Account{
-		Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
-		Extra: map[string]any{OpenAICodexUANormalizeEnabledKey: true},
-	}), ErrUnsupportedOpenAICodexUANormalize)
-	require.ErrorIs(t, validateOpenAICodexUANormalizeForAccount(&Account{
-		Platform: PlatformAnthropic, Type: AccountTypeOAuth,
-		Extra: map[string]any{OpenAICodexUANormalizeEnabledKey: true},
-	}), ErrUnsupportedOpenAICodexUANormalize)
-	require.ErrorIs(t, validateOpenAICodexUANormalizeForAccount(&Account{
+	require.ErrorIs(t, validateOpenAICodexUAPolicyForAccount(&Account{
+		Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+		Extra: map[string]any{OpenAICodexUAModeKey: OpenAICodexUAModeFixed},
+	}), ErrInvalidOpenAICodexUAFixedPreset)
+	require.ErrorIs(t, validateOpenAICodexUAPolicyForAccount(&Account{
 		Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
 		Extra: map[string]any{
-			OpenAICodexUANormalizeEnabledKey: true,
-			"openai_upstream_protocol":       OpenAIUpstreamProtocolCodexNativeRelayV1,
+			OpenAICodexUAModeKey:        OpenAICodexUAModeFixed,
+			OpenAICodexUAFixedPresetKey: OpenAICodexUAFixedPresetLinux,
 		},
-	}), ErrUnsupportedOpenAICodexUANormalize)
+	}), ErrUnsupportedOpenAICodexUAPolicy)
+	require.ErrorIs(t, validateOpenAICodexUAPolicyForAccount(&Account{
+		Platform: PlatformAnthropic, Type: AccountTypeOAuth,
+		Extra: map[string]any{OpenAICodexUAModeKey: OpenAICodexUAModeNormalize},
+	}), ErrUnsupportedOpenAICodexUAPolicy)
+	require.ErrorIs(t, validateOpenAICodexUAPolicyForAccount(&Account{
+		Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Extra: map[string]any{
+			OpenAICodexUAModeKey:       OpenAICodexUAModeNormalize,
+			"openai_upstream_protocol": OpenAIUpstreamProtocolCodexNativeRelayV1,
+		},
+	}), ErrUnsupportedOpenAICodexUAPolicy)
+}
+
+type stubCodexFixedUAVersionProvider struct {
+	version string
+}
+
+func (s stubCodexFixedUAVersionProvider) GetCodexFixedUAVersion(context.Context) string {
+	return s.version
+}
+
+func TestBuildFixedOpenAICodexUserAgentAndVersionValidation(t *testing.T) {
+	require.True(t, IsValidCodexFixedUAVersion("0.180.0"))
+	require.True(t, IsValidCodexFixedUAVersion("0.185.0-alpha.2"))
+	require.False(t, IsValidCodexFixedUAVersion(""))
+	require.False(t, IsValidCodexFixedUAVersion("v0.180.0"))
+	require.False(t, IsValidCodexFixedUAVersion("0.180.0+build"))
+	require.Equal(t, DefaultCodexFixedUAVersion, NormalizeCodexFixedUAVersion(""))
+	require.Equal(t, DefaultCodexFixedUAVersion, NormalizeCodexFixedUAVersion("bad"))
+	require.Equal(t, "0.184.0", NormalizeCodexFixedUAVersion(" 0.184.0 "))
+
+	ua, ver, ok := BuildFixedOpenAICodexUserAgent("linux", "0.184.0")
+	require.True(t, ok)
+	require.Equal(t, "0.184.0", ver)
+	require.Equal(t, "codex_cli_rs/0.184.0 (Ubuntu 24.4.0; x86_64) xterm-256color", ua)
+	bucket, ok := ParseOpenAICodexPlatformBucket(ua)
+	require.True(t, ok)
+	require.Equal(t, "linux|ubuntu|x64", bucket)
+
+	ua, ver, ok = BuildFixedOpenAICodexUserAgent("windows", "")
+	require.True(t, ok)
+	require.Equal(t, DefaultCodexFixedUAVersion, ver)
+	require.Equal(t, "codex_cli_rs/"+DefaultCodexFixedUAVersion+" (Windows 10.0.26100; x86_64) unknown", ua)
+	bucket, ok = ParseOpenAICodexPlatformBucket(ua)
+	require.True(t, ok)
+	require.Equal(t, "windows|11|x64", bucket)
+
+	ua, ver, ok = BuildFixedOpenAICodexUserAgent("macos", "0.185.0")
+	require.True(t, ok)
+	require.Equal(t, "0.185.0", ver)
+	require.Equal(t, "codex_cli_rs/0.185.0 (Mac OS 15.7.2; arm64) Apple_Terminal/455.1", ua)
+	bucket, ok = ParseOpenAICodexPlatformBucket(ua)
+	require.True(t, ok)
+	require.Equal(t, "macos|15|arm64", bucket)
+
+	_, _, ok = BuildFixedOpenAICodexUserAgent("solaris", "0.185.0")
+	require.False(t, ok)
+}
+
+func TestOpenAICodexFixedSingleUAPolicyAllPathsAndCrossOSUnification(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rawWinUA := "Codex Desktop/0.174.0-alpha.17 (Windows 10.0.26200; x86_64) unknown (Codex Desktop; 26.1201.41126)"
+	rawMacUA := "codex_vscode/0.179.0 (Mac OS 26.3.1; arm64) unknown (VS Code; 26.1210.0)"
+	wantFixedUA := "codex_cli_rs/0.185.0 (Ubuntu 24.4.0; x86_64) xterm-256color"
+
+	cfg := &config.Config{}
+	cfg.JWT.Secret = "unit-secret"
+	cfg.Gateway.TLSFingerprint.Enabled = true
+
+	acctFixed := &Account{
+		ID:          301,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 5,
+		Credentials: map[string]any{
+			"chatgpt_account_id": "acct-301",
+			"access_token":       "tok-301",
+		},
+		Extra: map[string]any{
+			OpenAICodexUAModeKey:             OpenAICodexUAModeFixed,
+			OpenAICodexUAFixedPresetKey:      OpenAICodexUAFixedPresetLinux,
+			OpenAICodexInstallationIDModeKey: OpenAICodexInstallationIDModePlatform,
+			"enable_tls_fingerprint":         true,
+		},
+	}
+	acctOff := &Account{
+		ID:          302,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 5,
+		Credentials: map[string]any{"chatgpt_account_id": "acct-302"},
+	}
+
+	// Cross-OS requests collapse into ONE installation_id UUID on a fixed-preset account.
+	idFromWin, ok := resolveTargetCodexInstallationID(cfg.JWT.Secret, acctFixed, rawWinUA, "dev-win")
+	require.True(t, ok)
+	idFromMac, ok := resolveTargetCodexInstallationID(cfg.JWT.Secret, acctFixed, rawMacUA, "dev-mac")
+	require.True(t, ok)
+	idFromEmpty, ok := resolveTargetCodexInstallationID(cfg.JWT.Secret, acctFixed, "", "dev-empty")
+	require.True(t, ok)
+	require.Equal(t, idFromWin, idFromMac)
+	require.Equal(t, idFromWin, idFromEmpty)
+
+	svc := &OpenAIGatewayService{cfg: cfg}
+	svc.SetCodexFixedUAVersionProvider(stubCodexFixedUAVersionProvider{version: "0.185.0"})
+
+	t.Run("http_rewrites_ua_originator_version_and_preserves_inbound_for_failover", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader([]byte(`{"model":"gpt-6.3-astra"}`)))
+		req.Header.Set("User-Agent", rawWinUA)
+		req.Header.Set("originator", "Codex Desktop")
+		req.Header.Set("version", "0.174.0-alpha.17")
+		c.Request = req
+
+		upFixed, err := svc.buildUpstreamRequest(context.Background(), c, acctFixed, []byte(`{"model":"gpt-6.3-astra"}`), "tok", true, "", true)
+		require.NoError(t, err)
+		require.Equal(t, wantFixedUA, upFixed.Header.Get("User-Agent"))
+		require.Equal(t, "codex_cli_rs", upFixed.Header.Get("originator"))
+		require.Equal(t, "0.185.0", upFixed.Header.Get("version"))
+		// TLS policy selects Linux OpenSSL matching the fixed outbound UA.
+		require.Equal(t,
+			tlsfingerprint.CodexTransportPolicyFor(tlsfingerprint.RoleHTTP, wantFixedUA),
+			codexTransportPolicyFor(cfg, acctFixed, tlsfingerprint.RoleHTTP, upFixed.Header.Get("User-Agent")),
+		)
+		// Inbound headers remain untouched for logging and failover.
+		require.Equal(t, rawWinUA, c.Request.Header.Get("User-Agent"))
+		require.Equal(t, "Codex Desktop", c.Request.Header.Get("originator"))
+		require.Equal(t, "0.174.0-alpha.17", c.Request.Header.Get("version"))
+
+		// Absent version header is not fabricated.
+		req.Header.Del("version")
+		upNoVer, err := svc.buildUpstreamRequest(context.Background(), c, acctFixed, []byte(`{"model":"gpt-6.3-astra"}`), "tok", true, "", true)
+		require.NoError(t, err)
+		require.Equal(t, wantFixedUA, upNoVer.Header.Get("User-Agent"))
+		require.Equal(t, "codex_cli_rs", upNoVer.Header.Get("originator"))
+		require.Empty(t, upNoVer.Header.Get("version"))
+
+		// Failover to off account keeps original Windows UA and originator.
+		upOff, err := svc.buildUpstreamRequest(context.Background(), c, acctOff, []byte(`{"model":"gpt-6.3-astra"}`), "tok", true, "", true)
+		require.NoError(t, err)
+		require.Equal(t, rawWinUA, upOff.Header.Get("User-Agent"))
+		require.Equal(t, "Codex Desktop", upOff.Header.Get("originator"))
+	})
+
+	t.Run("ws_rewrites_ua_originator_version_and_preserves_ws_headers", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		req := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		req.Header.Set("User-Agent", rawWinUA)
+		req.Header.Set("originator", "Codex Desktop")
+		req.Header.Set("version", "0.174.0-alpha.17")
+		req.Header.Set("OpenAI-Beta", "responses_websockets=2026-02-06")
+		req.Header.Set("x-codex-installation-id", "dev-win")
+		c.Request = req
+
+		wsDecision := OpenAIWSProtocolDecision{Transport: OpenAIUpstreamTransportResponsesWebsocketV2}
+		hdr, _ := svc.buildOpenAIWSHeaders(c, acctFixed, "tok", wsDecision, true, "", "", "")
+		require.Equal(t, wantFixedUA, hdr.Get("User-Agent"))
+		require.Equal(t, "codex_cli_rs", hdr.Get("originator"))
+		require.Equal(t, "0.185.0", hdr.Get("version"))
+		require.Equal(t, "responses_websockets=2026-02-06", hdr.Get("OpenAI-Beta"))
+		require.Equal(t, rawWinUA, c.Request.Header.Get("User-Agent"))
+		require.Equal(t, "Codex Desktop", c.Request.Header.Get("originator"))
+	})
+
+	t.Run("models_and_native_images_align_ua_originator_version_query_and_tls", func(t *testing.T) {
+		upstream := &policyRecordingUpstream{
+			httpUpstreamRecorder: httpUpstreamRecorder{
+				resp: &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewBufferString(`{"models":[]}`)),
+				},
+			},
+		}
+		svcWithUp := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream}
+		svcWithUp.SetCodexFixedUAVersionProvider(stubCodexFixedUAVersionProvider{version: "0.185.0"})
+
+		inHdr := http.Header{}
+		inHdr.Set("User-Agent", rawWinUA)
+		inHdr.Set("originator", "Codex Desktop")
+		inHdr.Set("version", "0.174.0-alpha.17")
+		inHdr.Set("x-codex-installation-id", "dev-win")
+
+		_, err := svcWithUp.FetchNativeCodexModelsManifest(context.Background(), acctFixed, "client_version=0.174.0-alpha.17&foo=bar", "", inHdr)
+		require.NoError(t, err)
+		require.NotNil(t, upstream.lastReq)
+		require.Equal(t, wantFixedUA, upstream.lastReq.Header.Get("User-Agent"))
+		require.Equal(t, "codex_cli_rs", upstream.lastReq.Header.Get("originator"))
+		require.Equal(t, "0.185.0", upstream.lastReq.Header.Get("version"))
+		require.Equal(t, "0.185.0", upstream.lastReq.URL.Query().Get("client_version"))
+		require.Equal(t, "bar", upstream.lastReq.URL.Query().Get("foo"))
+		require.Equal(t, tlsfingerprint.CodexTransportPolicyFor(tlsfingerprint.RoleHTTP, wantFixedUA), upstream.policies[0])
+		require.Equal(t, idFromWin, upstream.lastReq.Header.Get("x-codex-installation-id"))
+		require.Equal(t, rawWinUA, inHdr.Get("User-Agent"))
+
+		// Synthetic models fetch (no incoming headers) also applies fixed UA, Version, and client_version.
+		upstream.lastReq = nil
+		upstream.policies = nil
+		upstream.resp = &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewBufferString(`{"models":[]}`)),
+		}
+		_, err = svcWithUp.FetchCodexModelsManifest(context.Background(), acctFixed, "0.174.0", "")
+		require.NoError(t, err)
+		require.NotNil(t, upstream.lastReq)
+		require.Equal(t, wantFixedUA, upstream.lastReq.Header.Get("User-Agent"))
+		require.Equal(t, "codex_cli_rs", upstream.lastReq.Header.Get("originator"))
+		require.Equal(t, "0.185.0", upstream.lastReq.Header.Get("version"))
+		require.Equal(t, "0.185.0", upstream.lastReq.URL.Query().Get("client_version"))
+
+		// Native Codex image path aligns UA, originator, version, installation_id, and TLS policy.
+		upstream.lastReq = nil
+		upstream.policies = nil
+		upstream.resp = &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewBufferString(`{"data":[]}`)),
+		}
+		imgRec := httptest.NewRecorder()
+		imgCtx, _ := gin.CreateTestContext(imgRec)
+		imgReq := httptest.NewRequest(http.MethodPost, "/backend-api/codex/images/generations", bytes.NewReader([]byte(`{"model":"gpt-image-2"}`)))
+		imgReq.Header.Set("Content-Type", "application/json")
+		imgReq.Header.Set("User-Agent", rawWinUA)
+		imgReq.Header.Set("originator", "Codex Desktop")
+		imgReq.Header.Set("version", "0.174.0-alpha.17")
+		imgReq.Header.Set("x-codex-installation-id", "dev-win")
+		imgCtx.Request = imgReq
+
+		_, err = svcWithUp.ForwardNativeCodexImage(context.Background(), imgCtx, acctFixed, OpenAIImageEndpointGenerations, []byte(`{"model":"gpt-image-2"}`), "gpt-image-2", "1024x1024")
+		require.NoError(t, err)
+		require.NotNil(t, upstream.lastReq)
+		require.Equal(t, wantFixedUA, upstream.lastReq.Header.Get("User-Agent"))
+		require.Equal(t, "codex_cli_rs", upstream.lastReq.Header.Get("originator"))
+		require.Equal(t, "0.185.0", upstream.lastReq.Header.Get("version"))
+		require.Equal(t, idFromWin, upstream.lastReq.Header.Get("x-codex-installation-id"))
+		require.Equal(t, tlsfingerprint.CodexTransportPolicyFor(tlsfingerprint.RoleHTTP, wantFixedUA), upstream.policies[0])
+		require.Equal(t, rawWinUA, imgCtx.Request.Header.Get("User-Agent"))
+	})
 }

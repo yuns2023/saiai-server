@@ -562,8 +562,9 @@ type OpenAIGatewayService struct {
 	userGroupRateResolver *userGroupRateResolver
 	httpUpstream          HTTPUpstream
 	deferredService       *DeferredService
-	openAITokenProvider   *OpenAITokenProvider
-	sessionLimitCache     SessionLimitCache
+	openAITokenProvider         *OpenAITokenProvider
+	sessionLimitCache           SessionLimitCache
+	codexFixedUAVersionProvider OpenAICodexFixedUAVersionProvider
 	sessionTouchThrottle  *openAISessionTouchThrottle
 	toolCorrector         *CodexToolCorrector
 	openaiWSResolver      OpenAIWSProtocolResolver
@@ -3460,7 +3461,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 
 	}
 	if !nativeRelay && account.IsOpenAIOAuth() && (strictNativeRequest || strings.TrimSpace(account.GetOpenAIUserAgent()) == "") {
-		applyOpenAICodexNormalizedUserAgent(account, req.Header)
+		s.applyOpenAICodexUAPolicy(ctx, account, req.Header)
 	}
 
 	// Ensure required headers exist

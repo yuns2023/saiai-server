@@ -75,6 +75,7 @@ export const FULL_SAVE_REQUIRED_KEYS = [
   'codex_version_gate_enabled',
   'codex_min_version',
   'codex_max_version',
+  'codex_fixed_ua_version',
   'allow_ungrouped_key_scheduling',
   'maintenance_mode_enabled',
   'maintenance_message',

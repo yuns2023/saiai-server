@@ -185,3 +185,33 @@ func TestGetCodexVersionGateRefreshDoesNotOverwriteSave(t *testing.T) {
 	require.Equal(t, saved, <-done)
 	require.Equal(t, saved, svc.GetCodexVersionGate(context.Background()))
 }
+
+func resetCodexFixedUAVersionCache(t *testing.T) {
+	t.Helper()
+	codexFixedUAVersionCache.Store(nil)
+	codexFixedUAVersionSF.Forget("codex_fixed_ua_version")
+	t.Cleanup(func() {
+		codexFixedUAVersionCache.Store(nil)
+		codexFixedUAVersionSF.Forget("codex_fixed_ua_version")
+	})
+}
+
+func TestSettingService_CodexFixedUAVersion_ReadUpdateAndFallback(t *testing.T) {
+	resetCodexFixedUAVersionCache(t)
+	require.Equal(t, DefaultCodexFixedUAVersion, (*SettingService)(nil).GetCodexFixedUAVersion(context.Background()))
+
+	repo := &settingUpdateRepoStub{}
+	svc := NewSettingService(repo, &config.Config{})
+	require.NoError(t, svc.UpdateSettings(context.Background(), &SystemSettings{
+		CodexFixedUAVersion: " 0.184.0 ",
+	}))
+	require.Equal(t, "0.184.0", repo.updates[SettingKeyCodexFixedUAVersion])
+	require.Equal(t, "0.184.0", svc.GetCodexFixedUAVersion(context.Background()))
+
+	// Empty or invalid value falls back to DefaultCodexFixedUAVersion.
+	require.NoError(t, svc.UpdateSettings(context.Background(), &SystemSettings{
+		CodexFixedUAVersion: "",
+	}))
+	require.Equal(t, DefaultCodexFixedUAVersion, repo.updates[SettingKeyCodexFixedUAVersion])
+	require.Equal(t, DefaultCodexFixedUAVersion, svc.GetCodexFixedUAVersion(context.Background()))
+}

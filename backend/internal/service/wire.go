@@ -410,11 +410,13 @@ func ProvideOpenAIGatewayService(
 	deferredService *DeferredService,
 	openAITokenProvider *OpenAITokenProvider,
 	sessionLimitCache SessionLimitCache,
+	settingService *SettingService,
 ) *OpenAIGatewayService {
 	svc := NewOpenAIGatewayService(accountRepo, usageLogRepo, usageBillingRepo, userRepo, userSubRepo, userGroupRateRepo,
 		cache, cfg, schedulerSnapshot, concurrencyService, billingService, rateLimitService, billingCacheService,
 		httpUpstream, deferredService, openAITokenProvider)
 	svc.SetSessionLimitCache(sessionLimitCache)
+	svc.SetCodexFixedUAVersionProvider(settingService)
 	return svc
 }
 

@@ -48,13 +48,13 @@ function makeOpenAIOAuthAccount(extra: Record<string, unknown> = {}) {
   } as any
 }
 
-describe('Codex same-OS UA normalization UI', () => {
+describe('Codex UA policy UI (off / normalize / fixed)', () => {
   beforeEach(() => {
     updateAccountMock.mockReset().mockResolvedValue({ id: 42 })
     bulkUpdateMock.mockReset().mockResolvedValue({ success: 2, failed: 0 })
   })
 
-  it('shows toggle for OpenAI OAuth, persists true, and deletes key when turned off', async () => {
+  it('loads legacy normalize flag, switches to fixed preset, and clears keys on off', async () => {
     const wrapper = shallowMount(EditAccountModal, {
       props: { show: false, account: null, proxies: [], groups: [] },
       global: { stubs: { BaseDialog: BaseDialogStub } }
@@ -65,30 +65,44 @@ describe('Codex same-OS UA normalization UI', () => {
     })
     await flushPromises()
 
-    const toggle = wrapper.get('[data-testid="codex-ua-normalize-toggle"]')
-    expect(toggle.attributes('aria-checked')).toBe('true')
+    const modeSelect = wrapper.get('[data-testid="codex-ua-mode-select"]')
+    expect((modeSelect.element as HTMLSelectElement).value).toBe('normalize')
+    expect(wrapper.find('[data-testid="codex-ua-fixed-preset-select"]').exists()).toBe(false)
 
-    // Submit while enabled.
+    // Submit in normalize mode: migrates to openai_codex_ua_mode and cleans legacy key.
     await wrapper.get('#edit-account-form').trigger('submit.prevent')
     await flushPromises()
-    expect(updateAccountMock).toHaveBeenLastCalledWith(
-      42,
-      expect.objectContaining({
-        extra: expect.objectContaining({ openai_codex_ua_normalize_enabled: true })
-      })
-    )
+    let payload = updateAccountMock.mock.calls[updateAccountMock.mock.calls.length - 1][1]
+    expect(payload.extra).toMatchObject({ openai_codex_ua_mode: 'normalize' })
+    expect(payload.extra).not.toHaveProperty('openai_codex_ua_normalize_enabled')
+    expect(payload.extra).not.toHaveProperty('openai_codex_ua_fixed_preset')
 
-    // Turn off and submit: key should be omitted.
-    await toggle.trigger('click')
-    expect(toggle.attributes('aria-checked')).toBe('false')
+    // Switch to fixed mode and pick macos preset.
+    await modeSelect.setValue('fixed')
+    const presetSelect = wrapper.get('[data-testid="codex-ua-fixed-preset-select"]')
+    expect((presetSelect.element as HTMLSelectElement).value).toBe('linux')
+    await presetSelect.setValue('macos')
     await wrapper.get('#edit-account-form').trigger('submit.prevent')
     await flushPromises()
-    const payload = updateAccountMock.mock.calls[updateAccountMock.mock.calls.length - 1][1]
+    payload = updateAccountMock.mock.calls[updateAccountMock.mock.calls.length - 1][1]
+    expect(payload.extra).toMatchObject({
+      openai_codex_ua_mode: 'fixed',
+      openai_codex_ua_fixed_preset: 'macos'
+    })
+
+    // Turn off and submit: all UA policy keys are omitted.
+    await modeSelect.setValue('off')
+    expect(wrapper.find('[data-testid="codex-ua-fixed-preset-select"]').exists()).toBe(false)
+    await wrapper.get('#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    payload = updateAccountMock.mock.calls[updateAccountMock.mock.calls.length - 1][1]
+    expect(payload.extra).not.toHaveProperty('openai_codex_ua_mode')
+    expect(payload.extra).not.toHaveProperty('openai_codex_ua_fixed_preset')
     expect(payload.extra).not.toHaveProperty('openai_codex_ua_normalize_enabled')
     wrapper.unmount()
   })
 
-  it('hides toggle for non-OpenAI-OAuth accounts', async () => {
+  it('hides policy selector for non-OpenAI-OAuth accounts', async () => {
     const wrapper = shallowMount(EditAccountModal, {
       props: {
         show: true,
@@ -99,11 +113,11 @@ describe('Codex same-OS UA normalization UI', () => {
       global: { stubs: { BaseDialog: BaseDialogStub } }
     })
     await flushPromises()
-    expect(wrapper.find('[data-testid="codex-ua-normalize-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="codex-ua-mode-select"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('supports bulk editing OpenAI OAuth accounts including explicit false reset', async () => {
+  it('supports bulk editing fixed preset, normalize, and explicit off reset', async () => {
     const wrapper = shallowMount(BulkEditAccountModal, {
       props: {
         show: true,
@@ -115,25 +129,39 @@ describe('Codex same-OS UA normalization UI', () => {
       },
       global: { stubs: { BaseDialog: BaseDialogStub } }
     })
-    await wrapper.get('[data-testid="bulk-edit-codex-ua-normalize-checkbox"]').setValue(true)
-    await wrapper.get('[data-testid="bulk-edit-codex-ua-normalize-select"]').setValue(true)
+
+    await wrapper.get('[data-testid="bulk-edit-codex-ua-policy-checkbox"]').setValue(true)
+    await wrapper.get('[data-testid="bulk-edit-codex-ua-mode-select"]').setValue('fixed')
+    await wrapper.get('[data-testid="bulk-edit-codex-ua-fixed-preset-select"]').setValue('windows')
     await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(bulkUpdateMock).toHaveBeenLastCalledWith(
       [1, 2],
       expect.objectContaining({
-        extra: { openai_codex_ua_normalize_enabled: true }
+        extra: {
+          openai_codex_ua_mode: 'fixed',
+          openai_codex_ua_fixed_preset: 'windows'
+        }
       })
     )
 
-    await wrapper.get('[data-testid="bulk-edit-codex-ua-normalize-checkbox"]').setValue(true)
-    await wrapper.get('[data-testid="bulk-edit-codex-ua-normalize-select"]').setValue(false)
+    await wrapper.get('[data-testid="bulk-edit-codex-ua-mode-select"]').setValue('normalize')
     await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(bulkUpdateMock).toHaveBeenLastCalledWith(
       [1, 2],
       expect.objectContaining({
-        extra: { openai_codex_ua_normalize_enabled: false }
+        extra: { openai_codex_ua_mode: 'normalize' }
+      })
+    )
+
+    await wrapper.get('[data-testid="bulk-edit-codex-ua-mode-select"]').setValue('off')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(bulkUpdateMock).toHaveBeenLastCalledWith(
+      [1, 2],
+      expect.objectContaining({
+        extra: { openai_codex_ua_mode: 'off' }
       })
     )
     wrapper.unmount()

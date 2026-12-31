@@ -70,7 +70,7 @@ func (s *OpenAIGatewayService) ForwardNativeCodexImage(
 	// Content-Type are copied with them; the transport sets the length.
 	copyOpenAINativeRequestHeaders(req.Header, c.Request.Header, false)
 	if !nativeRelay {
-		applyOpenAICodexNormalizedUserAgent(account, req.Header)
+		s.applyOpenAICodexUAPolicy(ctx, account, req.Header)
 	}
 	if targetInstallationID != "" {
 		rewriteOpenAICodexInstallationIDHeaders(req.Header, targetInstallationID)

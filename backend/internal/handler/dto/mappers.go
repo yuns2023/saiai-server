@@ -391,9 +391,11 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		if mode := a.GetOpenAICodexInstallationIDMode(); mode != service.OpenAICodexInstallationIDModePassthrough {
 			out.OpenAICodexInstallationIDMode = mode
 		}
-		if a.IsOpenAICodexUANormalizeEnabled() {
-			enabled := true
-			out.OpenAICodexUANormalizeEnabled = &enabled
+		if mode := a.GetOpenAICodexUAMode(); mode != service.OpenAICodexUAModeOff {
+			out.OpenAICodexUAMode = mode
+			if mode == service.OpenAICodexUAModeFixed {
+				out.OpenAICodexUAFixedPreset = a.GetOpenAICodexUAFixedPreset()
+			}
 		}
 	}
 	if a.SupportsClientOSRouting() {

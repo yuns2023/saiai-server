@@ -112,6 +112,8 @@ type SystemSettings struct {
 	CodexVersionGateEnabled bool
 	CodexMinVersion         string
 	CodexMaxVersion         string
+	// Global Codex version stamped into fixed single-UA presets
+	CodexFixedUAVersion string
 
 	// 分组隔离：允许未分组 Key 调度（默认 false → 403）
 	AllowUngroupedKeyScheduling bool

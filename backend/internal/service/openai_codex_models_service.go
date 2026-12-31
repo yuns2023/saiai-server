@@ -237,13 +237,15 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifest(ctx context.Context, acc
 	if nativeIngress && (nativeRelay || account.IsOpenAIOAuth()) {
 		requestURL.RawQuery = rawQuery
 	}
+	if !nativeRelay && account.IsOpenAIOAuth() {
+		s.applyOpenAICodexModelsURLVersion(ctx, account, requestURL)
+	}
 	headers := make(http.Header)
 	preserveHeaders := nativeRelay || (account.IsOpenAIOAuth() && incomingHeaders != nil)
 	if preserveHeaders {
 		copyOpenAINativeRequestHeaders(headers, incomingHeaders, false)
 	}
 	if !nativeRelay && account.IsOpenAIOAuth() && incomingHeaders != nil {
-		applyOpenAICodexNormalizedUserAgent(account, headers)
 		targetInstallationID, err := s.prepareOpenAICodexInstallationIDHeadersOnly(account, incomingHeaders)
 		if err != nil {
 			return nil, err
@@ -270,6 +272,9 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifest(ctx context.Context, acc
 	if account.IsOpenAIOAuth() {
 		if accountID := strings.TrimSpace(account.GetChatGPTAccountID()); accountID != "" {
 			headers.Set("ChatGPT-Account-ID", accountID)
+		}
+		if !nativeRelay {
+			s.applyOpenAICodexUAPolicy(ctx, account, headers)
 		}
 	} else if !preserveHeaders {
 		if customUA := strings.TrimSpace(account.GetOpenAIUserAgent()); customUA != "" {

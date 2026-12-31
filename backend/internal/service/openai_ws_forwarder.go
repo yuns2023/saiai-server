@@ -1198,6 +1198,10 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 ) (http.Header, openAIWSSessionHeaderResolution) {
 	headers := make(http.Header)
 	strictNativeOAuth := account != nil && account.Type == AccountTypeOAuth && c != nil && openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator"))
+	var reqCtx context.Context
+	if c != nil && c.Request != nil {
+		reqCtx = c.Request.Context()
+	}
 	if strictNativeOAuth && c.Request != nil {
 		copyOpenAINativeRequestHeaders(headers, c.Request.Header, true)
 		headers.Set("authorization", "Bearer "+token)
@@ -1207,7 +1211,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		// The native relay validates turn-state ownership before calling this
 		// builder. Preserve client session/conversation values on the wire;
 		// user/account scoping stays in the internal ownership store.
-		applyOpenAICodexNormalizedUserAgent(account, headers)
+		s.applyOpenAICodexUAPolicy(reqCtx, account, headers)
 		return headers, resolveOpenAIWSSessionHeaders(c, "")
 	}
 	// The copied client value may have come from a different pooled account.
@@ -1292,7 +1296,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	}
 	if account != nil && account.IsOpenAIOAuth() && !account.IsOpenAICodexNativeRelay() &&
 		(strictNativeOAuth || strings.TrimSpace(account.GetOpenAIUserAgent()) == "") {
-		applyOpenAICodexNormalizedUserAgent(account, headers)
+		s.applyOpenAICodexUAPolicy(reqCtx, account, headers)
 	}
 
 	return headers, sessionResolution
