@@ -3528,6 +3528,11 @@ export default {
         codexInstallationIDModeDevice: 'Isolate device per account only',
         codexInstallationIDModeDeviceHint:
           'Map each device to a different deterministic UUID v4 per account to prevent cross-account linkage without merging devices within an account.',
+        codexUANormalize: 'Codex same-OS User-Agent normalization',
+        codexUANormalizeDesc:
+          'OpenAI OAuth only (non-relay accounts), off by default. Preserves OS family, CPU architecture, and client entrypoint/version while normalizing OS minor version, Linux distro, and terminal token. Aligns with platform installation-ID bucketing and TLS fingerprint selection without changing raw usage_logs.user_agent.',
+        codexUANormalizeOptionOff: 'Off (default, passthrough)',
+        codexUANormalizeOptionOn: 'On (normalize within same OS)',
       },
       clientOSRouting: {
         label: 'Client OS routing',

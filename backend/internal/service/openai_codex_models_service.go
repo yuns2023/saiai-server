@@ -243,6 +243,7 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifest(ctx context.Context, acc
 		copyOpenAINativeRequestHeaders(headers, incomingHeaders, false)
 	}
 	if !nativeRelay && account.IsOpenAIOAuth() && incomingHeaders != nil {
+		applyOpenAICodexNormalizedUserAgent(account, headers)
 		targetInstallationID, err := s.prepareOpenAICodexInstallationIDHeadersOnly(account, incomingHeaders)
 		if err != nil {
 			return nil, err

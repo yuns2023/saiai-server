@@ -924,6 +924,16 @@ func (a *Account) GetOpenAICodexInstallationIDMode() string {
 	}
 }
 
+// IsOpenAICodexUANormalizeEnabled reports whether same-OS Codex User-Agent
+// normalization is enabled for this non-relay OpenAI OAuth account (default off).
+func (a *Account) IsOpenAICodexUANormalizeEnabled() bool {
+	if a == nil || !a.IsOpenAIOAuth() || a.IsOpenAICodexNativeRelay() || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[OpenAICodexUANormalizeEnabledKey].(bool)
+	return ok && enabled
+}
+
 // SupportsClientOSRouting reports whether the account supports client OS routing
 // (Anthropic OAuth/setup-token and non-relay OpenAI OAuth accounts).
 func (a *Account) SupportsClientOSRouting() bool {

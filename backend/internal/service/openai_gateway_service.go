@@ -3459,6 +3459,9 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		}
 
 	}
+	if !nativeRelay && account.IsOpenAIOAuth() && (strictNativeRequest || strings.TrimSpace(account.GetOpenAIUserAgent()) == "") {
+		applyOpenAICodexNormalizedUserAgent(account, req.Header)
+	}
 
 	// Ensure required headers exist
 	if !strictNativeRequest && req.Header.Get("content-type") == "" {
