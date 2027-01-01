@@ -430,12 +430,16 @@ func (s *TokenRefreshService) refreshWithRetry(ctx context.Context, account *Acc
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		// Keep an in-flight token exchange and its credential write detached
+		// from shutdown cancellation so a rotated refresh_token is never lost
+		// between upstream exchange and DB persistence.
+		attemptCtx := context.WithoutCancel(ctx)
 		var newCredentials map[string]any
 		var err error
 
 		// 优先使用统一 API（带分布式锁 + DB 重读保护）
 		if s.refreshAPI != nil && executor != nil {
-			result, refreshErr := s.refreshAPI.RefreshIfNeeded(ctx, account, executor, refreshWindow)
+			result, refreshErr := s.refreshAPI.RefreshIfNeeded(attemptCtx, account, executor, refreshWindow)
 			if refreshErr != nil {
 				err = refreshErr
 			} else if result.LockHeld {
@@ -453,19 +457,19 @@ func (s *TokenRefreshService) refreshWithRetry(ctx context.Context, account *Acc
 			}
 		} else {
 			// 降级：直接调用 refresher（兼容旧路径）
-			newCredentials, err = refresher.Refresh(ctx, account)
+			newCredentials, err = refresher.Refresh(attemptCtx, account)
 			if newCredentials != nil {
 				newCredentials["_token_version"] = time.Now().UnixMilli()
 				account.Credentials = newCredentials // callers read the new token from their object
-				if saveErr := s.accountRepo.UpdateCredentials(ctx, account.ID, newCredentials); saveErr != nil {
+				if saveErr := s.accountRepo.UpdateCredentials(attemptCtx, account.ID, newCredentials); saveErr != nil {
 					return fmt.Errorf("failed to save credentials: %w", saveErr)
 				}
-				account = rereadAfterCredentialsWrite(ctx, s.accountRepo, account, newCredentials)
+				account = rereadAfterCredentialsWrite(attemptCtx, s.accountRepo, account, newCredentials)
 			}
 		}
 
 		if err == nil {
-			s.postRefreshActions(ctx, &startedWith, account)
+			s.postRefreshActions(attemptCtx, &startedWith, account)
 			return nil
 		}
 
@@ -608,7 +612,8 @@ func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, a
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		res, err := s.antigravityOAuthService.RefreshAccount(ctx, account.ID, AntigravityRefreshBackground)
+		attemptCtx := context.WithoutCancel(ctx)
+		res, err := s.antigravityOAuthService.RefreshAccount(attemptCtx, account.ID, AntigravityRefreshBackground)
 		if err == nil {
 			if res.Outcome == AntigravityRefreshOutcomeLockHeld {
 				return s.refreshPolicy.handleLockHeld()
@@ -617,6 +622,9 @@ func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, a
 				return s.refreshPolicy.handleAlreadyRefreshed()
 			}
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 
 		var refreshErr *AntigravityRefreshError
@@ -726,7 +734,8 @@ func (s *TokenRefreshService) refreshGrokWithRetry(ctx context.Context, account 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		res, err := s.grokOAuthService.RefreshAccount(ctx, account.ID, GrokRefreshBackground)
+		attemptCtx := context.WithoutCancel(ctx)
+		res, err := s.grokOAuthService.RefreshAccount(attemptCtx, account.ID, GrokRefreshBackground)
 		if err == nil {
 			if res.Outcome == GrokRefreshOutcomeLockHeld {
 				return s.refreshPolicy.handleLockHeld()
@@ -735,6 +744,9 @@ func (s *TokenRefreshService) refreshGrokWithRetry(ctx context.Context, account 
 				return s.refreshPolicy.handleAlreadyRefreshed()
 			}
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 
 		var refreshErr *GrokRefreshError

@@ -659,6 +659,7 @@ type concurrentRefreshRepo struct {
 	mu              sync.Mutex
 	activeAccounts  []Account
 	updatedIDs      []int64
+	updatedCreds    map[int64]map[string]any
 	clearedTempIDs  []int64
 	setTempIDs      []int64
 	setErrorIDs     []int64
@@ -673,10 +674,32 @@ func (r *concurrentRefreshRepo) ListActive(_ context.Context) ([]Account, error)
 	return out, nil
 }
 
-func (r *concurrentRefreshRepo) UpdateCredentials(_ context.Context, id int64, _ map[string]any) error {
+func (r *concurrentRefreshRepo) GetByID(ctx context.Context, id int64) (*Account, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.activeAccounts {
+		if r.activeAccounts[i].ID == id {
+			cp := r.activeAccounts[i]
+			return &cp, nil
+		}
+	}
+	return nil, ErrAccountNotFound
+}
+
+func (r *concurrentRefreshRepo) UpdateCredentials(ctx context.Context, id int64, credentials map[string]any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.updatedIDs = append(r.updatedIDs, id)
+	if r.updatedCreds == nil {
+		r.updatedCreds = make(map[int64]map[string]any)
+	}
+	r.updatedCreds[id] = credentials
 	return nil
 }
 
@@ -1021,4 +1044,74 @@ func TestTokenRefreshService_StopCancelsBackoffWithoutTempUnsched(t *testing.T) 
 	defer repo.mu.Unlock()
 	require.Empty(t, repo.setTempIDs, "shutdown cancellation must not mark account temp_unschedulable")
 	require.Empty(t, repo.setErrorIDs, "shutdown cancellation must not mark account error")
+}
+
+func TestTokenRefreshService_StopPreservesInFlightRotatedTokenPersistence(t *testing.T) {
+	repo := &concurrentRefreshRepo{
+		activeAccounts: []Account{
+			{ID: 88, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive},
+		},
+	}
+	cfg := &config.Config{
+		TokenRefresh: config.TokenRefreshConfig{
+			Enabled:                  true,
+			CheckIntervalMinutes:     60,
+			RefreshBeforeExpiryHours: 1,
+			MaxRetries:               1,
+			RetryBackoffSeconds:      0,
+		},
+	}
+	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, cfg, nil)
+	svc.SetRefreshAPI(NewOAuthRefreshAPI(repo, &mockTokenCacheForRefreshAPI{lockResult: true}))
+
+	inRefresh := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	refresher := &funcTokenRefresher{
+		refresh: func(_ context.Context, _ *Account) (map[string]any, error) {
+			close(inRefresh)
+			<-releaseRefresh
+			return map[string]any{
+				"access_token":  "rotated-access",
+				"refresh_token": "rotated-refresh",
+			}, nil
+		},
+	}
+	svc.refreshers = []TokenRefresher{refresher}
+	svc.executors = []OAuthRefreshExecutor{refresher}
+
+	svc.Start()
+	select {
+	case <-inRefresh:
+	case <-time.After(2 * time.Second):
+		svc.Stop()
+		t.Fatal("in-flight refresh did not start")
+	}
+
+	// 在上游令牌交换返回前触发 Stop()，确保已旋转的新 refresh_token 仍能完整落库，不因停机取消而丢失。
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		svc.Stop()
+	}()
+	// 等 stopCh 已关闭后再放行上游响应，稳定复现“停机发生在交换与写库之间”的竞态。
+	select {
+	case <-svc.stopCh:
+	case <-time.After(2 * time.Second):
+		close(releaseRefresh)
+		t.Fatal("stopCh was not closed by Stop()")
+	}
+	close(releaseRefresh)
+
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop() did not finish after in-flight refresh persisted")
+	}
+
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	require.Equal(t, []int64{88}, repo.updatedIDs)
+	require.Equal(t, "rotated-refresh", repo.updatedCreds[88]["refresh_token"])
+	require.Empty(t, repo.setTempIDs)
+	require.Empty(t, repo.setErrorIDs)
 }
