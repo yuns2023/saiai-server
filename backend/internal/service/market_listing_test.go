@@ -36,9 +36,14 @@ func TestGroupValidateMarketTier(t *testing.T) {
 		return &Group{MarketTier: true, Platform: PlatformAnthropic, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1.2}
 	}
 	require.NoError(t, ok().ValidateMarketTier())
-	require.NoError(t, (&Group{Platform: PlatformOpenAI}).ValidateMarketTier(), "not a tier")
+	for _, platform := range []string{PlatformOpenAI, PlatformAntigravity, PlatformGrok} {
+		g := ok()
+		g.Platform = platform
+		require.NoError(t, g.ValidateMarketTier(), platform)
+	}
+	require.NoError(t, (&Group{Platform: PlatformGemini}).ValidateMarketTier(), "not a tier")
 	for name, mutate := range map[string]func(*Group){
-		"openai":       func(g *Group) { g.Platform = PlatformOpenAI },
+		"gemini":       func(g *Group) { g.Platform = PlatformGemini },
 		"subscription": func(g *Group) { g.SubscriptionType = SubscriptionTypeSubscription },
 		"hosted":       func(g *Group) { g.HostedUsageEnabled = true },
 		"zero rate":    func(g *Group) { g.RateMultiplier = 0 },
@@ -214,7 +219,10 @@ func TestMarketAccountIneligibleReason(t *testing.T) {
 	require.Equal(t, MarketReasonNotSetupToken, MarketAccountIneligibleReason(oauth))
 	openai := carpool()
 	openai.Platform = PlatformOpenAI
-	require.Equal(t, MarketReasonNotAnthropic, MarketAccountIneligibleReason(openai))
+	require.Equal(t, MarketReasonNotOAuth, MarketAccountIneligibleReason(openai))
+	gemini := carpool()
+	gemini.Platform = PlatformGemini
+	require.Equal(t, MarketReasonNotAnthropic, MarketAccountIneligibleReason(gemini))
 	pinned := carpool()
 	pinned.Extra["claude_oauth_mode"] = ClaudeOAuthModePinned
 	require.Equal(t, MarketReasonNotCarpool, MarketAccountIneligibleReason(pinned))

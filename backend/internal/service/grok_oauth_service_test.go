@@ -915,16 +915,18 @@ func TestGrokOAuthService_DevicePollIntervalAndSlowDownBackoff(t *testing.T) {
 	require.Equal(t, "xai_u_intv", res.XAIUserID)
 }
 
-func TestValidateGrokGroupIDsAllowsHostedAndRejectsMarketOrCrossPlatform(t *testing.T) {
+func TestValidateGrokGroupIDsAllowsHostedAndFixedMarketAndRejectsAskOrCrossPlatform(t *testing.T) {
 	grpRepo := &agyFakeGroupRepo{groups: map[int64]*Group{
 		10: {ID: 10, Platform: PlatformGrok, SubscriptionType: SubscriptionTypeStandard},
 		20: {ID: 20, Platform: PlatformAnthropic, SubscriptionType: SubscriptionTypeStandard},
 		30: {ID: 30, Platform: PlatformGrok, SubscriptionType: SubscriptionTypeStandard, MarketTier: true},
+		35: {ID: 35, Platform: PlatformGrok, SubscriptionType: SubscriptionTypeStandard, MarketTier: true, MarketPricing: MarketPricingAsk},
 		40: {ID: 40, Platform: PlatformGrok, IsExclusive: true, SubscriptionType: SubscriptionTypeStandard, HostedUsageEnabled: true},
 	}}
 
 	require.NoError(t, validateGrokGroupIDs(context.Background(), grpRepo, []int64{10}))
+	require.NoError(t, validateGrokGroupIDs(context.Background(), grpRepo, []int64{30}))
 	require.NoError(t, validateGrokGroupIDs(context.Background(), grpRepo, []int64{40}))
 	require.ErrorIs(t, validateGrokGroupIDs(context.Background(), grpRepo, []int64{20}), ErrGrokGroupInvalid)
-	require.ErrorIs(t, validateGrokGroupIDs(context.Background(), grpRepo, []int64{30}), ErrGrokGroupInvalid)
+	require.ErrorIs(t, validateGrokGroupIDs(context.Background(), grpRepo, []int64{35}), ErrMarketAskAdminMemberForbidden)
 }

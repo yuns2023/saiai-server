@@ -132,14 +132,13 @@ func TestGrokRoutesEligibleGroupAndInboundEndpointPreserved(t *testing.T) {
 	gid := int64(10)
 	user := &service.User{ID: 7}
 
-	// Inactive / market / missing subscription grok groups -> 403.
+	// Inactive / missing subscription grok groups -> 403.
 	forbidden := []struct {
 		name string
 		key  *service.APIKey
 		sub  *service.UserSubscription
 	}{
 		{"inactive group", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusDisabled, Hydrated: true}}, nil},
-		{"market tier", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusActive, MarketTier: true, Hydrated: true}}, nil},
 		{"subscription missing", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription, Hydrated: true}}, nil},
 	}
 	for _, tc := range forbidden {
@@ -168,6 +167,13 @@ func TestGrokRoutesEligibleGroupAndInboundEndpointPreserved(t *testing.T) {
 			&service.APIKey{
 				ID: 1, User: user, GroupID: &gid,
 				Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusActive, IsExclusive: true, SubscriptionType: service.SubscriptionTypeStandard, HostedUsageEnabled: true, Hydrated: true},
+			},
+		},
+		{
+			"market tier group",
+			&service.APIKey{
+				ID: 1, User: user, GroupID: &gid,
+				Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, MarketTier: true, RateMultiplier: 1, Hydrated: true},
 			},
 		},
 	} {

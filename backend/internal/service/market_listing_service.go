@@ -151,7 +151,7 @@ func (s *MarketListingService) adminView(ctx context.Context, account *Account, 
 		MarketEnabled:    cfg.Enabled,
 	}
 	if listing != nil {
-		tiers, err := s.planTierOptions(ctx, account, listing)
+		tiers, err := s.planTierOptions(ctx, account, listing, false)
 		if err != nil {
 			return nil, err
 		}
@@ -163,8 +163,11 @@ func (s *MarketListingService) adminView(ctx context.Context, account *Account, 
 // planTierOptions: the tiers derived from the listing's plan (plus its
 // selected tier when that no longer matches), with the admin-member marks.
 // Also fills listing.AllowedGroupIDs with the available ones.
-func (s *MarketListingService) planTierOptions(ctx context.Context, account *Account, listing *MarketListing) ([]MarketTierOption, error) {
+func (s *MarketListingService) planTierOptions(ctx context.Context, account *Account, listing *MarketListing, ownerFacing bool) ([]MarketTierOption, error) {
 	listing.AllowedGroupIDs = []int64{}
+	if ownerFacing && !IsGroupPlatformUserVisible(account.Platform) {
+		return []MarketTierOption{}, nil
+	}
 	plan := ""
 	if listing.Plan != nil {
 		plan = *listing.Plan
@@ -303,6 +306,12 @@ func (s *MarketListingService) OwnerSetWithAsk(ctx context.Context, ownerUserID,
 		AskSent:           listed && ask.sentValue(),
 		AskMalformed:      listed && !askOK,
 		Validate: func(account *Account) error {
+			if !listed {
+				return nil
+			}
+			if !IsGroupPlatformUserVisible(account.Platform) {
+				return ErrGroupPlatformNotUserVisible
+			}
 			if reason := marketListBlockedReason(account); reason != "" {
 				return NewMarketAccountNotEligibleError(reason)
 			}
@@ -366,7 +375,7 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 			}
 		}
 		if listing.Status != MarketListingStatusRevoked {
-			tiers, err := s.planTierOptions(ctx, account, listing)
+			tiers, err := s.planTierOptions(ctx, account, listing, true)
 			if err != nil {
 				return nil, err
 			}
@@ -376,9 +385,10 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 		if err != nil {
 			return nil, err
 		}
-		// With the market off a shared account can be taken back now: one
-		// decision, no cooldown shown.
-		if next != nil && (listing.Status != MarketListingStatusListed || cfg.Enabled) {
+		// With the market off or platform hidden, a shared account can be
+		// taken back now: one decision, no cooldown shown.
+		platformVisible := IsGroupPlatformUserVisible(account.Platform)
+		if next != nil && (listing.Status != MarketListingStatusListed || (cfg.Enabled && platformVisible)) {
 			at := ceilToSecond(*next)
 			view.NextSwitchAt = &at
 		}
@@ -441,10 +451,10 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 	}
 	view.UnavailableReasons = reasons
 	view.CanList = len(reasons) == 0
-	// A take-back is free while the market is off, or from a free pricing
-	// tier while free pricing is off.
+	// A take-back is free while the market is off, the platform is hidden, or
+	// from a free pricing tier while free pricing is off.
 	view.CanUnlist = view.Mode == MarketModeShared &&
-		(view.NextSwitchAt == nil || !cfg.Enabled || (listedInAsk && !cfg.FreePricingEnabled))
+		(view.NextSwitchAt == nil || !cfg.Enabled || !IsGroupPlatformUserVisible(account.Platform) || (listedInAsk && !cfg.FreePricingEnabled))
 	return view, nil
 }
 

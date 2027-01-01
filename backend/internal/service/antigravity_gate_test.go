@@ -134,31 +134,36 @@ func TestAntigravityGroupWritesFollowPlatformSwitch(t *testing.T) {
 	require.ErrorIs(t, err, ErrPlatformRetired)
 }
 
-// Antigravity groups refuse market tiers, while exclusive standard groups may
-// enable hosted usage (PR-A: multi-platform hosted self-use). Anthropic/OpenAI
-// groups keep the existing rules.
-func TestAntigravityGroupRefusesMarketTierAndAllowsHostedUsage(t *testing.T) {
+// Antigravity, OpenAI, Grok, and Anthropic groups all allow both market tiers
+// and exclusive standard hosted usage (PR-B: multi-platform sharing market).
+// Unsupported platforms (e.g. Gemini) still refuse market tiers.
+func TestAntigravityGroupAllowsMarketTierAndHostedUsage(t *testing.T) {
 	setAntigravitySwitchesForTest(t, allAntigravitySwitchesOn)
 	ctx := context.Background()
 	repo := &groupRepoStubForAdmin{}
 	svc := &adminServiceImpl{groupRepo: repo}
 	yes := true
 
-	// Market tier is still refused on create and update.
+	// Market tier is allowed on Antigravity create and update.
 	repo.created = nil
 	_, err := svc.CreateGroup(ctx, &CreateGroupInput{
 		Name: "agy-market", Platform: PlatformAntigravity, SubscriptionType: SubscriptionTypeStandard,
 		RateMultiplier: 1, MarketTier: true,
 	})
-	require.ErrorIs(t, err, ErrAntigravityGroupSelfUseOnly)
-	require.Nil(t, repo.created)
+	require.NoError(t, err)
+	require.NotNil(t, repo.created)
+	require.True(t, repo.created.MarketTier)
 
-	repo.getByID = &Group{ID: 7, Name: "agy", Platform: PlatformAntigravity, Status: StatusActive,
+	// Promoting an existing Antigravity group to a market tier runs the standard
+	// market-tier promotion guards and succeeds when guards pass.
+	tierGroups, tierRates := newMarketTierRepos()
+	tierGroups.groups[7] = &Group{ID: 7, Name: "agy", Platform: PlatformAntigravity, Status: StatusActive,
 		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1}
-	repo.updated = nil
-	_, err = svc.UpdateGroup(ctx, 7, &UpdateGroupInput{MarketTier: &yes})
-	require.ErrorIs(t, err, ErrAntigravityGroupSelfUseOnly)
-	require.Nil(t, repo.updated)
+	promoteSvc := &adminServiceImpl{groupRepo: tierGroups, userGroupRateRepo: tierRates}
+	_, err = promoteSvc.UpdateGroup(ctx, 7, &UpdateGroupInput{MarketTier: &yes})
+	require.NoError(t, err)
+	require.NotNil(t, tierGroups.updated)
+	require.True(t, tierGroups.updated.MarketTier)
 
 	// Exclusive standard hosted usage is allowed on Antigravity (create & update).
 	repo.created = nil
@@ -202,7 +207,7 @@ func TestAntigravityGroupRefusesMarketTierAndAllowsHostedUsage(t *testing.T) {
 	_, err = NewGroupService(repo, nil).Update(ctx, 7, UpdateGroupRequest{Description: ptrString("self use")})
 	require.NoError(t, err)
 
-	// Anthropic/OpenAI/Grok hosted groups are allowed, with every switch on.
+	// Anthropic/OpenAI/Grok hosted groups and market tiers are all allowed, with every switch on.
 	setGrokSwitchesForGatewayTest(t, domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true, SchedulingEnabled: true, GatewayEnabled: true})
 	for _, platform := range []string{PlatformAnthropic, PlatformOpenAI, PlatformGrok} {
 		repo.created = nil
@@ -211,18 +216,22 @@ func TestAntigravityGroupRefusesMarketTierAndAllowsHostedUsage(t *testing.T) {
 		require.NoError(t, err, platform)
 		require.NotNil(t, repo.created, platform)
 		require.True(t, repo.created.UsesHostedUsage(), platform)
+
+		repo.created = nil
+		_, err = svc.CreateGroup(ctx, &CreateGroupInput{Name: "tier-" + platform, Platform: platform,
+			SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1, MarketTier: true})
+		require.NoError(t, err, platform)
+		require.NotNil(t, repo.created, platform)
+		require.True(t, repo.created.MarketTier, platform)
 	}
-	repo.created = nil
-	_, err = svc.CreateGroup(ctx, &CreateGroupInput{Name: "tier", Platform: PlatformAnthropic,
-		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1, MarketTier: true})
-	require.NoError(t, err)
-	require.NotNil(t, repo.created)
-	// Both validators carry the market-tier check on their own (defence in depth).
+	// Supported platforms pass ValidateMarketTier; hosted+market combined is still rejected;
+	// unsupported platforms (Gemini) are still rejected with ErrMarketTierInvalid.
 	agyTier := &Group{Platform: PlatformAntigravity, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1, MarketTier: true}
-	require.ErrorIs(t, agyTier.ValidateMarketTier(), ErrAntigravityGroupSelfUseOnly)
-	require.ErrorIs(t, agyTier.ValidateHostedUsage(), ErrAntigravityGroupSelfUseOnly)
-	// ...and still get their own errors, not the antigravity one.
-	err = (&Group{Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1, MarketTier: true}).ValidateMarketTier()
+	require.NoError(t, agyTier.ValidateMarketTier())
+	require.NoError(t, agyTier.ValidateHostedUsage())
+	agyBoth := &Group{Platform: PlatformAntigravity, SubscriptionType: SubscriptionTypeStandard, IsExclusive: true, RateMultiplier: 1, MarketTier: true, HostedUsageEnabled: true}
+	require.ErrorIs(t, agyBoth.ValidateMarketTier(), ErrMarketTierInvalid)
+	err = (&Group{Platform: PlatformGemini, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1, MarketTier: true}).ValidateMarketTier()
 	require.ErrorIs(t, err, ErrMarketTierInvalid)
 }
 

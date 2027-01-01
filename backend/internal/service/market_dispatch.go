@@ -629,15 +629,22 @@ func (r *MarketRuntime) askTierHasSellerAtOrBelow(groupID int64, capRate decimal
 	return false
 }
 
+// MarketEnabledFor is market_enabled as the selection of group sees it:
+// fixed tiers "off" after a failed read (as before), ask tiers the last
+// successfully read value.
+func (r *MarketRuntime) MarketEnabledFor(group *Group) bool {
+	if group.IsMarketAsk() {
+		on, known := r.enabledState()
+		return on && known
+	}
+	return r.Enabled()
+}
+
 // marketEnabledFor is market_enabled as the selection of group sees it:
 // fixed tiers "off" after a failed read (as before), ask tiers the last
 // successfully read value.
 func (s *GatewayService) marketEnabledFor(group *Group) bool {
-	if group.IsMarketAsk() {
-		on, known := s.market.enabledState()
-		return on && known
-	}
-	return s.market.Enabled()
+	return s.market.MarketEnabledFor(group)
 }
 
 // IsListed reports a listed account per the registry.
@@ -1984,8 +1991,9 @@ func EvaluateMarketAdmission(sel *MarketSelection, req *MarketAdmissionRequest, 
 	}
 	acc := f.Account
 	// Same predicate as scheduling (status, switch, expiry, rate limit,
-	// overload, temp-unschedulable, token, owner pause/withdraw, proxy).
-	if !acc.IsSchedulable() || f.OwnerPaused || f.OwnerWithdrawRequested {
+	// overload, temp-unschedulable, token, owner pause/withdraw, proxy),
+	// dispatched by platform so Antigravity/Grok use their dedicated checks.
+	if !IsMarketAccountSchedulable(acc) || f.OwnerPaused || f.OwnerWithdrawRequested {
 		return "account_inactive"
 	}
 	if !f.GroupFound || !f.GroupActive || f.GroupPlatform != acc.Platform {
@@ -2079,9 +2087,11 @@ func EvaluateMarketAdmission(sel *MarketSelection, req *MarketAdmissionRequest, 
 		if acc.Concurrency != sel.Concurrency || acc.Concurrency != sel.BuyerMaxConcurrency {
 			return "capacity_changed"
 		}
-		limit, budget, admissions, generation := marketDevicePolicy(acc)
-		if limit != sel.DeviceLimit || budget != sel.CycleBudget || admissions != sel.CycleAdmissions || generation != sel.CycleGeneration {
-			return "device_policy_changed"
+		if acc.Platform == PlatformAnthropic {
+			limit, budget, admissions, generation := marketDevicePolicy(acc)
+			if limit != sel.DeviceLimit || budget != sel.CycleBudget || admissions != sel.CycleAdmissions || generation != sel.CycleGeneration {
+				return "device_policy_changed"
+			}
 		}
 		if askTier {
 			return evaluateMarketAskQuote(sel, f)
@@ -2159,19 +2169,19 @@ func marketAdmissionFailoverError(cause error) error {
 // the listing, the local registry may lag). Any doubt (no market, not such a
 // group, read error) is false: the caller keeps its existing path. Logs one
 // WARN per account per hour.
-func (s *GatewayService) HostedAccountSharedBlocked(ctx context.Context, apiKey *APIKey, evidence bool) bool {
-	if s == nil || s.market == nil || s.market.store == nil || apiKey == nil || apiKey.GroupID == nil || apiKey.UserID <= 0 {
+func (r *MarketRuntime) HostedAccountSharedBlocked(ctx context.Context, apiKey *APIKey, evidence bool) bool {
+	if r == nil || r.store == nil || apiKey == nil || apiKey.GroupID == nil || apiKey.UserID <= 0 {
 		return false
 	}
 	group := apiKey.Group
 	if group == nil || group.ID != *apiKey.GroupID || group.MarketTier || !group.UsesHostedUsage() || !group.IsExclusive {
 		return false
 	}
-	if !evidence && !s.market.groupFullySharedBy(group.ID, apiKey.UserID) {
+	if !evidence && !r.groupFullySharedBy(group.ID, apiKey.UserID) {
 		return false
 	}
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), marketAdmissionTimeout)
-	total, shared, err := s.market.store.HostedGroupSharedAccounts(readCtx, group.ID, apiKey.UserID)
+	total, shared, err := r.store.HostedGroupSharedAccounts(readCtx, group.ID, apiKey.UserID)
 	cancel()
 	if err != nil {
 		logger.FromContext(ctx).Warn("gateway.hosted_account_shared_check_failed", zap.Int64("group_id", group.ID), zap.Error(err))
@@ -2181,12 +2191,20 @@ func (s *GatewayService) HostedAccountSharedBlocked(ctx context.Context, apiKey 
 		return false
 	}
 	for _, accountID := range shared {
-		if s.market.hostedSharedLogDue(accountID) {
+		if r.hostedSharedLogDue(accountID) {
 			logger.FromContext(ctx).Warn("gateway.hosted_account_shared",
 				zap.Int64("account_id", accountID), zap.Int64("group_id", group.ID), zap.Int64("user_id", apiKey.UserID))
 		}
 	}
 	return true
+}
+
+// HostedAccountSharedBlocked delegates to the gateway's MarketRuntime.
+func (s *GatewayService) HostedAccountSharedBlocked(ctx context.Context, apiKey *APIKey, evidence bool) bool {
+	if s == nil {
+		return false
+	}
+	return s.market.HostedAccountSharedBlocked(ctx, apiKey, evidence)
 }
 
 // hostedSharedLogDue: at most one HOSTED_ACCOUNT_SHARED log line per

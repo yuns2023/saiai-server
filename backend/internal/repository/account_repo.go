@@ -210,12 +210,7 @@ func lockAndValidateGroupsForAccountTx(ctx context.Context, txClient *dbent.Clie
 			}
 			return service.ErrAntigravityGroupInvalid
 		}
-		if accountPlatform == service.PlatformAntigravity && marketTier {
-			return service.ErrAntigravityGroupSelfUseOnly
-		}
-		if accountPlatform == service.PlatformGrok && marketTier {
-			return service.ErrGrokGroupInvalid
-		}
+		_ = marketTier
 	}
 	if err := rows.Err(); err != nil {
 		return err

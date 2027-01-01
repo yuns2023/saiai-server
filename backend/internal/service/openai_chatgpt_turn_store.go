@@ -210,7 +210,7 @@ func (s *OpenAIGatewayService) SelectChatGPTBoundAccount(ctx context.Context, gr
 	if max < 1 {
 		max = 1
 	}
-	selection := &AccountSelectionResult{Account: account, WaitPlan: &AccountWaitPlan{MaxConcurrency: max, Timeout: 30 * time.Second, MaxWaiting: 3}}
+	selection := &AccountSelectionResult{Account: account, WaitPlan: &AccountWaitPlan{AccountID: account.ID, MaxConcurrency: max, Timeout: 30 * time.Second, MaxWaiting: 3}}
 	if s.concurrencyService != nil {
 		acquired, err := s.concurrencyService.AcquireAccountSlot(ctx, account.ID, max)
 		if err != nil {
@@ -269,12 +269,62 @@ func (s *OpenAIGatewayService) GetChatGPTBoundAccount(ctx context.Context, group
 	if !account.AllowsClientOS(GetClientOSFamily(ctx)) {
 		return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountPermanent, Reason: ChatGPTBoundReasonDenied}
 	}
+	if err := s.verifyChatGPTBoundAccountMarketAccess(ctx, groupID, account); err != nil {
+		if errors.Is(err, errMarketAdmissionStore) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountStore, Reason: ChatGPTBoundReasonStoreError, Err: err}
+		}
+		return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountPermanent, Reason: ChatGPTBoundReasonDenied, Err: err}
+	}
 	if !listed || !account.IsSchedulable() {
 		// The row looks eligible but the group query excluded it: a cooldown
 		// ended between the reads or the clocks disagree. Retry shortly.
 		return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountTemporary, Reason: ChatGPTBoundReasonScheduleRace, RetryAt: now.Add(chatGPTBoundScheduleRaceRetry)}
 	}
 	return account, nil
+}
+
+// verifyChatGPTBoundAccountMarketAccess ensures a bound native ChatGPT
+// conversation never uses a market-listed account (hosted self-use exclusivity)
+// and never bypasses market admission on a market tier.
+func (s *OpenAIGatewayService) verifyChatGPTBoundAccountMarketAccess(ctx context.Context, groupID *int64, account *Account) error {
+	if s == nil || account == nil {
+		return nil
+	}
+	group := s.openAIMarketGroupFor(ctx, groupID)
+	if group != nil && group.MarketTier {
+		// Native ChatGPT Chat uses fixed-turn accounting rather than market
+		// buyer admission/settlement; refuse listed or market-tier bypasses.
+		return ErrMarketAdmissionRejected
+	}
+	if s.market == nil {
+		return nil
+	}
+	if s.market.marketAccountListed(account) {
+		if multiPlatformOwnerCandidate(ctx, account, group) != nil {
+			markMarketSharedEvidence(ctx)
+		}
+		return ErrMarketListingInvalidated
+	}
+	if group != nil && group.UsesHostedUsage() && group.IsExclusive && !group.MarketTier && account.OwnerUserID != nil {
+		if err := s.market.VerifyHostedOwnerNotListed(ctx, account, group, s.isRunModeSimple()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// VerifyChatGPTBoundMarketSafety runs the authoritative pre-send hosted-owner
+// and market-listing check right before ForwardChatGPTConversation sends
+// upstream (defense in depth alongside GetChatGPTBoundAccount).
+func (s *OpenAIGatewayService) VerifyChatGPTBoundMarketSafety(ctx context.Context, apiKey *APIKey, account *Account) error {
+	if s == nil || account == nil {
+		return nil
+	}
+	var groupID *int64
+	if apiKey != nil {
+		groupID = apiKey.GroupID
+	}
+	return s.verifyChatGPTBoundAccountMarketAccess(ctx, groupID, account)
 }
 
 type chatGPTMemoryEntry struct {

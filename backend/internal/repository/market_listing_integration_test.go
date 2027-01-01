@@ -330,7 +330,7 @@ func TestMigration134UpgradeKeepsMembershipsAndShadowEvents(t *testing.T) {
 	for _, bad := range []string{
 		"UPDATE groups SET market_tier = TRUE, rate_multiplier = 0 WHERE id = $1",
 		"UPDATE groups SET market_tier = TRUE, subscription_type = 'subscription' WHERE id = $1",
-		"UPDATE groups SET market_tier = TRUE, platform = 'openai' WHERE id = $1",
+		"UPDATE groups SET market_tier = TRUE, platform = 'gemini' WHERE id = $1",
 		"UPDATE groups SET market_tier = TRUE, hosted_usage_enabled = TRUE WHERE id = $1",
 	} {
 		_, err := db.ExecContext(ctx, bad, groupID)

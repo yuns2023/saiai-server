@@ -80,6 +80,8 @@ type GrokGatewayError struct {
 	ContentType string
 	RawBody     []byte
 	Headers     http.Header
+	NoRetry     bool
+	UserLimit   bool
 }
 
 func (e *GrokGatewayError) Error() string {
@@ -158,6 +160,7 @@ type GrokGatewayService struct {
 	apiKeyService         *APIKeyService
 	cfg                   *config.Config
 	userGroupRateResolver *userGroupRateResolver
+	market                *MarketRuntime
 
 	chatProxyBaseURL  string
 	nowFunc           func() time.Time
@@ -216,6 +219,87 @@ func NewGrokGatewayService(
 		userGroupRateResolver: rateResolver,
 		chatProxyBaseURL:      grok.ChatProxyBaseURL,
 		nowFunc:               func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// SetMarketRuntime wires the process-wide sharing market runtime.
+func (s *GrokGatewayService) SetMarketRuntime(rt *MarketRuntime) {
+	if s != nil {
+		s.market = rt
+	}
+}
+
+// HostedAccountSharedBlocked reports whether every live account of the owner's
+// exclusive hosted group is authoritatively confirmed as currently shared.
+func (s *GrokGatewayService) HostedAccountSharedBlocked(ctx context.Context, apiKey *APIKey, evidence bool) bool {
+	if s == nil {
+		return false
+	}
+	return s.market.HostedAccountSharedBlocked(ctx, apiKey, evidence)
+}
+
+func (s *GrokGatewayService) isRunModeSimple() bool {
+	return s != nil && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
+}
+
+func (s *GrokGatewayService) marketUserGroupRate(ctx context.Context, userID, groupID int64, groupDefault float64) float64 {
+	if s != nil && s.userGroupRateResolver != nil {
+		return s.userGroupRateResolver.Resolve(ctx, userID, groupID, groupDefault)
+	}
+	return groupDefault
+}
+
+func grokMarketAskGatewayError(err error) *GrokGatewayError {
+	var unavailable *MarketAskUnavailableError
+	var terminal *MarketAskTerminalError
+	switch {
+	case errors.Is(err, ErrMarketAskCapMissing):
+		return &GrokGatewayError{
+			Status:    http.StatusForbidden,
+			Type:      MarketCapRequiredType,
+			Message:   MarketCapRequiredGatewayMessage,
+			NoRetry:   true,
+			UserLimit: true,
+		}
+	case errors.Is(err, ErrMarketNoSellerUnderCap):
+		return &GrokGatewayError{
+			Status:    http.StatusServiceUnavailable,
+			Type:      MarketNoSellerUnderCapType,
+			Message:   MarketNoSellerUnderCapMessage,
+			NoRetry:   true,
+			UserLimit: true,
+		}
+	case errors.Is(err, ErrMarketAskQueueFull):
+		return newGrokGatewayError(http.StatusTooManyRequests, "rate_limit_error", "Too many pending requests, please retry later")
+	case errors.As(err, &terminal):
+		if terminal.CapRequired() {
+			return &GrokGatewayError{
+				Status:    http.StatusForbidden,
+				Type:      MarketCapRequiredType,
+				Message:   MarketCapRequiredGatewayMessage,
+				NoRetry:   true,
+				UserLimit: true,
+			}
+		}
+		errType, msg, noRetry := MarketAskReasonAnswer(terminal.Reason)
+		return &GrokGatewayError{
+			Status:    http.StatusServiceUnavailable,
+			Type:      errType,
+			Message:   msg,
+			NoRetry:   noRetry,
+			UserLimit: MarketAskReasonIsProductRefusal(terminal.Reason),
+		}
+	case errors.As(err, &unavailable):
+		errType, msg, noRetry := MarketAskReasonAnswer(unavailable.Reason)
+		return &GrokGatewayError{
+			Status:    http.StatusServiceUnavailable,
+			Type:      errType,
+			Message:   msg,
+			NoRetry:   noRetry,
+			UserLimit: MarketAskReasonIsProductRefusal(unavailable.Reason),
+		}
+	default:
+		return newGrokGatewayError(http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
 	}
 }
 
@@ -348,17 +432,20 @@ func (s *GrokGatewayService) resolveStrictAccountProxyURL(ctx context.Context, a
 	return proxyURL, nil
 }
 
-func (s *GrokGatewayService) listEligibleCandidates(ctx context.Context, groupID int64, excluded map[int64]struct{}) ([]Account, error) {
-	var raw []Account
-	var err error
+func (s *GrokGatewayService) listRawSchedulableAccounts(ctx context.Context, groupID int64) ([]Account, error) {
 	if s.schedulerSnapshot != nil {
 		gid := groupID
-		raw, _, err = s.schedulerSnapshot.ListSchedulableAccounts(ctx, &gid, PlatformGrok, true)
-	} else if s.accountRepo != nil {
-		raw, err = s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, groupID, PlatformGrok)
-	} else {
-		return nil, newGrokGatewayError(http.StatusServiceUnavailable, "api_error", "Scheduler unavailable")
+		raw, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, &gid, PlatformGrok, true)
+		return raw, err
 	}
+	if s.accountRepo != nil {
+		return s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, groupID, PlatformGrok)
+	}
+	return nil, newGrokGatewayError(http.StatusServiceUnavailable, "api_error", "Scheduler unavailable")
+}
+
+func (s *GrokGatewayService) listEligibleCandidates(ctx context.Context, groupID int64, excluded map[int64]struct{}) ([]Account, error) {
+	raw, err := s.listRawSchedulableAccounts(ctx, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -388,6 +475,216 @@ func (s *GrokGatewayService) listEligibleCandidates(ctx context.Context, groupID
 	return candidates, nil
 }
 
+func (s *GrokGatewayService) listMarketInferenceCandidates(
+	ctx context.Context,
+	req *GrokInferenceRequest,
+	excluded map[int64]struct{},
+) ([]Account, map[int64]*MarketSelection, error) {
+	group := req.APIKey.Group
+	if group == nil || (!group.MarketTier && s.market == nil) {
+		cands, err := s.listEligibleCandidates(ctx, req.GroupID, excluded)
+		return cands, nil, err
+	}
+
+	dispatch := marketDispatchFromContext(ctx)
+	pricingFn := StandardMarketModelPricingFunc(s.billingService)
+	priceCheck := func() bool {
+		_, ok := CachedMultiPlatformMarketPrice(ctx, dispatch, group, req.RequestedModel, pricingFn, s.marketUserGroupRate)
+		return ok
+	}
+	modelRateZero := func() bool {
+		return MultiPlatformAskModelRateZero(dispatch, group, req.RequestedModel)
+	}
+
+	if group.IsMarketAsk() {
+		if s.isRunModeSimple() {
+			return nil, nil, newGrokGatewayError(http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
+		}
+		capRate, err := s.market.CheckMultiPlatformAskGates(ctx, group, req.RequestedModel, priceCheck, modelRateZero)
+		if err != nil {
+			return nil, nil, grokMarketAskGatewayError(err)
+		}
+		raw, err := s.listRawSchedulableAccounts(ctx, req.GroupID)
+		if err != nil {
+			return nil, nil, newGrokGatewayError(http.StatusServiceUnavailable, "api_error", "Failed to list available accounts")
+		}
+		now := s.now()
+		underCap := false
+		askCands := make([]*MultiPlatformAskCandidate, 0, len(raw))
+		plainPtrs := make([]*Account, 0, len(raw))
+		for i := range raw {
+			acc := &raw[i]
+			snapshotAsk, listedHere := marketAskSellerQuote(acc, group.ID)
+			var listingOwner int64
+			if acc.MarketListing != nil {
+				listingOwner = acc.MarketListing.OwnerUserID
+			}
+			sellerActive := MarketAskSellerActive(acc, listingOwner, now) &&
+				!marketAskSeenInactive(ctx, acc.ID) &&
+				!s.market.isInactiveListed(acc.ID)
+			if !sellerActive {
+				continue
+			}
+			if listedHere || s.market.marketAccountListed(acc) {
+				seen, seenOK := marketAskSeenAsk(ctx, acc.ID)
+				switch {
+				case seenOK:
+					if !seen.GreaterThan(*capRate) {
+						underCap = true
+					}
+				case !listedHere || snapshotAsk == nil:
+					underCap = true
+				case !snapshotAsk.GreaterThan(*capRate):
+					underCap = true
+				}
+			}
+			if _, skip := excluded[acc.ID]; skip {
+				continue
+			}
+			if !acc.isGrokSchedulableAt(now) || !accountAllowsUser(ctx, acc) {
+				continue
+			}
+			class, sel := s.market.ClassifyMultiPlatformCandidate(ctx, s.isRunModeSimple(), acc, group, true, priceCheck)
+			if class != MarketClassBuyer || sel == nil || sel.Ask == nil || sel.Ask.GreaterThan(*capRate) {
+				continue
+			}
+			if seen, ok := marketAskSeenAsk(ctx, acc.ID); ok && seen.GreaterThan(*capRate) {
+				continue
+			}
+			askCands = append(askCands, &MultiPlatformAskCandidate{
+				Account:   acc,
+				Selection: sel,
+				Ask:       *sel.Ask,
+			})
+			plainPtrs = append(plainPtrs, acc)
+		}
+		if len(askCands) == 0 {
+			if s.market.ConfirmMultiPlatformNoSellerUnderCap(ctx, group, *capRate, underCap) {
+				return nil, nil, grokMarketAskGatewayError(ErrMarketNoSellerUnderCap)
+			}
+			return nil, nil, newGrokGatewayError(http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
+		}
+		if s.concurrencyService != nil {
+			loadReq := make([]AccountWithConcurrency, len(askCands))
+			for i, c := range askCands {
+				loadReq[i] = AccountWithConcurrency{ID: c.Account.ID, MaxConcurrency: c.Account.EffectiveLoadFactor()}
+			}
+			if loadMap, lErr := s.concurrencyService.GetAccountsLoadBatch(ctx, loadReq); lErr == nil && loadMap != nil {
+				s.market.AdjustMultiPlatformBuyerLoads(ctx, s.concurrencyService, group, plainPtrs, loadMap)
+				for _, c := range askCands {
+					if info := loadMap[c.Account.ID]; info != nil {
+						c.LoadRate, c.Waiting, c.LoadKnown = info.LoadRate, info.WaitingCount, true
+					}
+				}
+			}
+		}
+		RankMultiPlatformAskCandidates(askCands)
+		ordered := make([]Account, len(askCands))
+		selections := make(map[int64]*MarketSelection, len(askCands))
+		for i, c := range askCands {
+			ordered[i] = *c.Account
+			selections[c.Account.ID] = c.Selection
+		}
+		return ordered, selections, nil
+	}
+
+	raw, err := s.listRawSchedulableAccounts(ctx, req.GroupID)
+	if err != nil {
+		return nil, nil, newGrokGatewayError(http.StatusServiceUnavailable, "api_error", "Failed to list available accounts")
+	}
+	now := s.now()
+	candidates := make([]Account, 0, len(raw))
+	selections := make(map[int64]*MarketSelection, len(raw))
+	for i := range raw {
+		acc := raw[i]
+		if _, skip := excluded[acc.ID]; skip {
+			continue
+		}
+		if !acc.isGrokSchedulableAt(now) {
+			continue
+		}
+		if !accountAllowsUser(ctx, &acc) {
+			continue
+		}
+		class, sel := s.market.ClassifyMultiPlatformCandidate(ctx, s.isRunModeSimple(), &acc, group, true, priceCheck)
+		if class == MarketClassExcluded {
+			continue
+		}
+		if class == MarketClassNone && !accountBelongsToAdminGroup(&acc, req.GroupID) {
+			continue
+		}
+		candidates = append(candidates, acc)
+		if sel != nil {
+			selections[acc.ID] = sel
+		}
+	}
+	if len(candidates) > 1 {
+		s.sortCandidatesByLoadForGroup(ctx, group, candidates)
+	}
+	return candidates, selections, nil
+}
+
+func (s *GrokGatewayService) listControlCandidates(ctx context.Context, group *Group, groupID int64, excluded map[int64]struct{}) ([]Account, error) {
+	if group == nil || (!group.MarketTier && s.market == nil) {
+		return s.listEligibleCandidates(ctx, groupID, excluded)
+	}
+	raw, err := s.listRawSchedulableAccounts(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	candidates := make([]Account, 0, len(raw))
+	for i := range raw {
+		acc := raw[i]
+		if _, skip := excluded[acc.ID]; skip {
+			continue
+		}
+		if !acc.isGrokSchedulableAt(now) {
+			continue
+		}
+		if !accountAllowsUser(ctx, &acc) {
+			continue
+		}
+		if !s.market.IsMultiPlatformControlCandidate(&acc, group) {
+			continue
+		}
+		candidates = append(candidates, acc)
+	}
+	if len(candidates) > 1 {
+		s.sortCandidatesByLoadForGroup(ctx, group, candidates)
+	}
+	return candidates, nil
+}
+
+func (s *GrokGatewayService) sortCandidatesByLoadForGroup(ctx context.Context, group *Group, candidates []Account) {
+	loadByID := make(map[int64]int, len(candidates))
+	if s.concurrencyService != nil {
+		req := make([]AccountWithConcurrency, len(candidates))
+		ptrs := make([]*Account, len(candidates))
+		for i := range candidates {
+			req[i] = AccountWithConcurrency{ID: candidates[i].ID, MaxConcurrency: candidates[i].EffectiveLoadFactor()}
+			ptrs[i] = &candidates[i]
+		}
+		if batch, err := s.concurrencyService.GetAccountsLoadBatch(ctx, req); err == nil {
+			if group != nil && group.MarketTier && s.market != nil {
+				s.market.AdjustMultiPlatformBuyerLoads(ctx, s.concurrencyService, group, ptrs, batch)
+			}
+			for id, info := range batch {
+				if info != nil {
+					loadByID[id] = info.LoadRate
+				}
+			}
+		}
+	}
+	for i := len(candidates) - 1; i > 0; i-- {
+		j := cryptoRandIntn(i + 1)
+		candidates[i], candidates[j] = candidates[j], candidates[i]
+	}
+	slices.SortStableFunc(candidates, func(a, b Account) int {
+		return cmp.Compare(loadByID[a.ID], loadByID[b.ID])
+	})
+}
+
 func (s *GrokGatewayService) sortCandidatesByLoad(ctx context.Context, candidates []Account) {
 	loadByID := make(map[int64]int, len(candidates))
 	if s.concurrencyService != nil {
@@ -412,7 +709,7 @@ func (s *GrokGatewayService) sortCandidatesByLoad(ctx context.Context, candidate
 	})
 }
 
-func (s *GrokGatewayService) verifyAuthoritativeAccount(ctx context.Context, accountID, groupID int64) (*Account, string, error) {
+func (s *GrokGatewayService) verifyAuthoritativeAccountForMode(ctx context.Context, accountID, groupID int64, allowMarket, controlPath bool) (*Account, string, error) {
 	if s.accountRepo == nil {
 		return nil, "", ErrAccountNotFound
 	}
@@ -426,7 +723,14 @@ func (s *GrokGatewayService) verifyAuthoritativeAccount(ctx context.Context, acc
 	if !fresh.isGrokSchedulableAt(s.now()) {
 		return nil, "", ErrGrokAccountNotManageable
 	}
-	if !accountBelongsToAdminGroup(fresh, groupID) {
+	inGroup := accountBelongsToAdminGroup(fresh, groupID)
+	if allowMarket {
+		inGroup = inGroup || accountBelongsToMarketGroup(fresh, groupID)
+	}
+	if !inGroup {
+		return nil, "", ErrGrokAccountNotManageable
+	}
+	if controlPath && !allowMarket && s.market != nil && s.market.marketAccountListed(fresh) {
 		return nil, "", ErrGrokAccountNotManageable
 	}
 	if !accountAllowsUser(ctx, fresh) {
@@ -439,14 +743,18 @@ func (s *GrokGatewayService) verifyAuthoritativeAccount(ctx context.Context, acc
 	return fresh, proxyURL, nil
 }
 
-func (s *GrokGatewayService) revalidateRefreshedAccount(ctx context.Context, acc *Account, groupID int64) (string, bool) {
+func (s *GrokGatewayService) revalidateRefreshedAccountForMode(ctx context.Context, acc *Account, groupID int64, allowMarket bool) (string, bool) {
 	if acc == nil || acc.Type != AccountTypeOAuth || !IsGrokAccountUsable(acc.Platform, acc.Credentials) {
 		return "", false
 	}
 	if !acc.isGrokSchedulableAt(s.now()) {
 		return "", false
 	}
-	if !accountBelongsToAdminGroup(acc, groupID) {
+	inGroup := accountBelongsToAdminGroup(acc, groupID)
+	if allowMarket {
+		inGroup = inGroup || accountBelongsToMarketGroup(acc, groupID)
+	}
+	if !inGroup {
 		return "", false
 	}
 	if !accountAllowsUser(ctx, acc) {
@@ -476,7 +784,7 @@ func isPermanentGrokRefreshError(err error) bool {
 	return grok.IsOAuthErrorKind(err, grok.ErrKindAccountAuthRevoked)
 }
 
-func (s *GrokGatewayService) maybePreRefresh(ctx context.Context, fresh *Account, proxyURL string, groupID int64, deadline time.Time) (*Account, string, preRefreshOutcome) {
+func (s *GrokGatewayService) maybePreRefreshForMode(ctx context.Context, fresh *Account, proxyURL string, groupID int64, deadline time.Time, allowMarket bool) (*Account, string, preRefreshOutcome) {
 	accessToken := strings.TrimSpace(fresh.GetCredential("access_token"))
 	expired := isTokenExpired(fresh, s.now())
 	needRefresh := accessToken == "" || expired
@@ -520,7 +828,7 @@ func (s *GrokGatewayService) maybePreRefresh(ctx context.Context, fresh *Account
 	switch res.Outcome {
 	case GrokRefreshOutcomeRefreshed, GrokRefreshOutcomeAlreadyRefreshed:
 		if res.Account != nil {
-			if newProxy, ok := s.revalidateRefreshedAccount(ctx, res.Account, groupID); ok {
+			if newProxy, ok := s.revalidateRefreshedAccountForMode(ctx, res.Account, groupID, allowMarket); ok {
 				return res.Account, newProxy, preRefreshOK
 			}
 			return nil, "", preRefreshSkipCandidate
@@ -545,11 +853,11 @@ func (s *GrokGatewayService) maybePreRefresh(ctx context.Context, fresh *Account
 		}
 		if s.accountRepo != nil {
 			if reread, rErr := s.accountRepo.GetByID(ctx, fresh.ID); rErr == nil && reread != nil {
-				if newProxy, ok := s.revalidateRefreshedAccount(ctx, reread, groupID); ok &&
+				if newProxy, ok := s.revalidateRefreshedAccountForMode(ctx, reread, groupID, allowMarket); ok &&
 					strings.TrimSpace(reread.GetCredential("access_token")) != "" && !isTokenExpired(reread, s.now()) {
 					return reread, newProxy, preRefreshOK
 				}
-				if _, ok := s.revalidateRefreshedAccount(ctx, reread, groupID); !ok {
+				if _, ok := s.revalidateRefreshedAccountForMode(ctx, reread, groupID, allowMarket); !ok {
 					return nil, "", preRefreshSkipCandidate
 				}
 			}
@@ -563,9 +871,9 @@ func (s *GrokGatewayService) maybePreRefresh(ctx context.Context, fresh *Account
 	}
 }
 
-// refreshAfter401 triggers ONE GrokRefreshManual refresh for accountID (or
+// refreshAfter401ForMode triggers ONE GrokRefreshManual refresh for accountID (or
 // re-reads DB if another process holds the lock and already rotated the token).
-func (s *GrokGatewayService) refreshAfter401(ctx context.Context, fresh *Account, usedVersion int64, groupID int64, deadline time.Time) (*Account, string, bool) {
+func (s *GrokGatewayService) refreshAfter401ForMode(ctx context.Context, fresh *Account, usedVersion int64, groupID int64, deadline time.Time, allowMarket bool) (*Account, string, bool) {
 	if s.oauthService == nil || fresh == nil {
 		return nil, "", false
 	}
@@ -584,7 +892,7 @@ func (s *GrokGatewayService) refreshAfter401(ctx context.Context, fresh *Account
 	switch res.Outcome {
 	case GrokRefreshOutcomeRefreshed, GrokRefreshOutcomeAlreadyRefreshed:
 		if res.Account != nil {
-			if newProxy, ok := s.revalidateRefreshedAccount(ctx, res.Account, groupID); ok &&
+			if newProxy, ok := s.revalidateRefreshedAccountForMode(ctx, res.Account, groupID, allowMarket); ok &&
 				strings.TrimSpace(res.Account.GetCredential("access_token")) != "" {
 				return res.Account, newProxy, true
 			}
@@ -607,7 +915,7 @@ func (s *GrokGatewayService) refreshAfter401(ctx context.Context, fresh *Account
 		if s.accountRepo != nil {
 			if reread, rErr := s.accountRepo.GetByID(ctx, fresh.ID); rErr == nil && reread != nil {
 				if reread.GetCredentialAsInt64("_token_version") > usedVersion {
-					if newProxy, ok := s.revalidateRefreshedAccount(ctx, reread, groupID); ok &&
+					if newProxy, ok := s.revalidateRefreshedAccountForMode(ctx, reread, groupID, allowMarket); ok &&
 						strings.TrimSpace(reread.GetCredential("access_token")) != "" {
 						return reread, newProxy, true
 					}
@@ -664,6 +972,20 @@ func (s *GrokGatewayService) HandleInference(ctx context.Context, req *GrokInfer
 	}
 	budgetCtx, cancelBudget := context.WithDeadline(ctx, deadline)
 	defer cancelBudget()
+	budgetCtx = WithMarketDispatch(budgetCtx, req.APIKey)
+
+	if s.HostedAccountSharedBlocked(budgetCtx, req.APIKey, false) {
+		return &GrokGatewayError{
+			Status:    http.StatusForbidden,
+			Type:      HostedAccountSharedErrorType,
+			Message:   HostedAccountSharedMessage,
+			NoRetry:   true,
+			UserLimit: true,
+		}
+	}
+	if MarketAskKeyMissingCap(req.APIKey) {
+		return grokMarketAskGatewayError(ErrMarketAskCapMissing)
+	}
 
 	startTime := req.StartTime
 	if startTime.IsZero() {
@@ -671,11 +993,24 @@ func (s *GrokGatewayService) HandleInference(ctx context.Context, req *GrokInfer
 	}
 
 	excluded := make(map[int64]struct{})
-	candidates, err := s.listEligibleCandidates(budgetCtx, req.GroupID, excluded)
+	candidates, marketSelections, err := s.listMarketInferenceCandidates(budgetCtx, req, excluded)
 	if err != nil {
+		var gwErr *GrokGatewayError
+		if errors.As(err, &gwErr) {
+			return gwErr
+		}
 		return newGrokGatewayError(http.StatusServiceUnavailable, "api_error", "Failed to list available accounts")
 	}
 	if len(candidates) == 0 {
+		if MarketSharedEvidence(budgetCtx) && s.HostedAccountSharedBlocked(budgetCtx, req.APIKey, true) {
+			return &GrokGatewayError{
+				Status:    http.StatusForbidden,
+				Type:      HostedAccountSharedErrorType,
+				Message:   HostedAccountSharedMessage,
+				NoRetry:   true,
+				UserLimit: true,
+			}
+		}
 		return newGrokGatewayError(http.StatusServiceUnavailable, "api_error", "No available Grok accounts")
 	}
 
@@ -718,7 +1053,17 @@ func (s *GrokGatewayService) HandleInference(ctx context.Context, req *GrokInfer
 				stickyClaimedOwner = claim.OwnerToken
 			}
 			if stickyAccountID > 0 {
-				moveCandidateToFront(candidates, stickyAccountID)
+				promoteSticky := true
+				if req.APIKey.Group != nil && req.APIKey.Group.IsMarketAsk() && len(candidates) > 0 {
+					firstSel := marketSelections[candidates[0].ID]
+					stickySel := marketSelections[stickyAccountID]
+					if firstSel == nil || stickySel == nil || firstSel.Ask == nil || stickySel.Ask == nil || stickySel.Ask.GreaterThan(*firstSel.Ask) {
+						promoteSticky = false
+					}
+				}
+				if promoteSticky {
+					moveCandidateToFront(candidates, stickyAccountID)
+				}
 			}
 		}
 	}
@@ -727,6 +1072,7 @@ func (s *GrokGatewayService) HandleInference(ctx context.Context, req *GrokInfer
 	distinctTried := 0
 	totalAttempts := 0
 	committed := false
+	hadRealFailure := false
 
 	defer func() {
 		if !committed && stickyActive && stickyClaimedOwner == ownerToken && stickyAccountID > 0 && s.stickyStore != nil {
@@ -753,7 +1099,7 @@ func (s *GrokGatewayService) HandleInference(ctx context.Context, req *GrokInfer
 		excluded[cand.ID] = struct{}{}
 		distinctTried++
 
-		outcome := s.attemptInference(budgetCtx, req, cand, deadline, startTime, &totalAttempts, func(accountID int64) {
+		outcome := s.attemptInference(budgetCtx, req, cand, marketSelections[cand.ID], deadline, startTime, &totalAttempts, func(accountID int64) {
 			committed = true
 			if req.StickyKey != "" && s.stickyStore != nil {
 				confCtx, confCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -783,6 +1129,9 @@ func (s *GrokGatewayService) HandleInference(ctx context.Context, req *GrokInfer
 		if outcome.stopRetry {
 			return outcome.err
 		}
+		if !outcome.marketInvalidated && outcome.err != nil {
+			hadRealFailure = true
+		}
 		if outcome.staleAccount && stickyActive && stickyIsConfirmed && cand.ID == stickyAccountID && req.StickyKey != "" && s.stickyStore != nil {
 			if nextIdx := idx + 1; nextIdx < len(candidates) {
 				nextID := candidates[nextIdx].ID
@@ -799,6 +1148,20 @@ func (s *GrokGatewayService) HandleInference(ctx context.Context, req *GrokInfer
 		}
 	}
 
+	if !hadRealFailure && MarketSharedEvidence(budgetCtx) && s.HostedAccountSharedBlocked(budgetCtx, req.APIKey, true) {
+		return &GrokGatewayError{
+			Status:    http.StatusForbidden,
+			Type:      HostedAccountSharedErrorType,
+			Message:   HostedAccountSharedMessage,
+			NoRetry:   true,
+			UserLimit: true,
+		}
+	}
+	if !hadRealFailure && req.APIKey.Group != nil && req.APIKey.Group.IsMarketAsk() {
+		if capRate := marketAskCap(budgetCtx); capRate != nil && s.market.ConfirmMultiPlatformNoSellerUnderCap(budgetCtx, req.APIKey.Group, *capRate, false) {
+			return grokMarketAskGatewayError(ErrMarketNoSellerUnderCap)
+		}
+	}
 	if lastErr != nil {
 		return lastErr
 	}
@@ -806,24 +1169,37 @@ func (s *GrokGatewayService) HandleInference(ctx context.Context, req *GrokInfer
 }
 
 type grokAttemptOutcome struct {
-	committed    bool
-	stopRetry    bool
-	staleAccount bool
-	err          error
+	committed         bool
+	stopRetry         bool
+	staleAccount      bool
+	marketInvalidated bool
+	err               error
 }
 
 func (s *GrokGatewayService) attemptInference(
 	reqCtx context.Context,
 	req *GrokInferenceRequest,
 	candidate Account,
+	marketSel *MarketSelection,
 	deadline time.Time,
 	startTime time.Time,
 	totalAttempts *int,
 	onCommit func(accountID int64),
 	releaseUserSlot func(),
 ) grokAttemptOutcome {
-	// Step 1: Acquire account concurrency slot.
-	slotRes, err := s.acquireAccountSlot(reqCtx, &candidate)
+	// Step 1: Acquire account concurrency slot (dual buyer slot for buyer market candidates).
+	var (
+		slotRes *AcquireResult
+		err     error
+	)
+	if marketSel.IsBuyer() && s.concurrencyService != nil {
+		slotRes, err = s.concurrencyService.AcquireAccountBuyerSlot(reqCtx, candidate.ID, marketSel.Concurrency, marketSel.BuyerMaxConcurrency)
+		if err == nil && slotRes != nil && slotRes.Acquired {
+			marketSel.LeaseID = slotRes.LeaseID
+		}
+	} else {
+		slotRes, err = s.acquireAccountSlot(reqCtx, &candidate)
+	}
 	if err != nil {
 		return grokAttemptOutcome{
 			stopRetry: true,
@@ -841,8 +1217,9 @@ func (s *GrokGatewayService) attemptInference(
 	}
 	defer releaseAccountSlot()
 
+	allowMarket := marketSel.IsBuyer()
 	// Step 2: Authoritative DB re-read + allowlist/denylist + proxy check.
-	fresh, proxyURL, err := s.verifyAuthoritativeAccount(reqCtx, candidate.ID, req.GroupID)
+	fresh, proxyURL, err := s.verifyAuthoritativeAccountForMode(reqCtx, candidate.ID, req.GroupID, allowMarket, false)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return grokAttemptOutcome{stopRetry: true, err: newGrokGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")}
@@ -851,9 +1228,59 @@ func (s *GrokGatewayService) attemptInference(
 	}
 
 	// Step 3: On-demand pre-refresh if expired or within refresh window.
-	fresh, proxyURL, pr := s.maybePreRefresh(reqCtx, fresh, proxyURL, req.GroupID, deadline)
+	fresh, proxyURL, pr := s.maybePreRefreshForMode(reqCtx, fresh, proxyURL, req.GroupID, deadline, allowMarket)
 	if pr == preRefreshSkipCandidate || fresh == nil {
 		return grokAttemptOutcome{staleAccount: true}
+	}
+
+	// Step 3.5: Authoritative pre-send market admission / hosted owner exclusivity check.
+	var marketAttempt *MarketAttempt
+	group := req.APIKey.Group
+	if marketSel != nil {
+		marketAttempt = &MarketAttempt{Selection: marketSel}
+		dispatch := marketDispatchFromContext(reqCtx)
+		pricingFn := StandardMarketModelPricingFunc(s.billingService)
+		priceEval := func() (*MarketPriceSnapshot, bool) {
+			return ComputeMultiPlatformMarketPrice(reqCtx, dispatch, group, req.RequestedModel, pricingFn, s.marketUserGroupRate)
+		}
+		modelRateZero := func() bool {
+			return MultiPlatformAskModelRateZero(dispatch, group, req.RequestedModel)
+		}
+		admitErr := s.market.AdmitMultiPlatformAttempt(
+			reqCtx,
+			fresh,
+			marketAttempt,
+			group,
+			req.RequestedModel,
+			MarketBillingRequestRefFromID(req.RequestID),
+			s.isRunModeSimple(),
+			s.concurrencyService,
+			priceEval,
+			modelRateZero,
+		)
+		if admitErr != nil {
+			var terminal *MarketAskTerminalError
+			if errors.As(admitErr, &terminal) {
+				return grokAttemptOutcome{stopRetry: true, err: grokMarketAskGatewayError(terminal)}
+			}
+			if errors.Is(admitErr, context.Canceled) || errors.Is(admitErr, context.DeadlineExceeded) {
+				return grokAttemptOutcome{stopRetry: true, err: newGrokGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")}
+			}
+			return grokAttemptOutcome{
+				staleAccount:      true,
+				marketInvalidated: errors.Is(admitErr, ErrMarketListingInvalidated),
+			}
+		}
+	} else if s.market != nil && group != nil && group.UsesHostedUsage() && group.IsExclusive && fresh.OwnerUserID != nil {
+		if ownerErr := s.market.VerifyHostedOwnerNotListed(reqCtx, fresh, group, s.isRunModeSimple()); ownerErr != nil {
+			if errors.Is(ownerErr, context.Canceled) || errors.Is(ownerErr, context.DeadlineExceeded) {
+				return grokAttemptOutcome{stopRetry: true, err: newGrokGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")}
+			}
+			return grokAttemptOutcome{
+				staleAccount:      true,
+				marketInvalidated: errors.Is(ownerErr, ErrMarketListingInvalidated),
+			}
+		}
 	}
 
 	// Step 4: Send upstream request (with at most 1 refresh retry on 401).
@@ -912,9 +1339,9 @@ func (s *GrokGatewayService) attemptInference(
 			ct := resp.Header.Get("Content-Type")
 			mediaType, _, ctErr := mime.ParseMediaType(ct)
 			if ctErr == nil && strings.EqualFold(mediaType, "text/event-stream") {
-				return s.streamOKResponse(reqCtx, req, fresh, resp, stopHeaderCancel, cancelUpstream, deadline, startTime, onCommit, releaseAccountSlot, releaseUserSlot)
+				return s.streamOKResponse(reqCtx, req, fresh, marketAttempt, resp, stopHeaderCancel, cancelUpstream, deadline, startTime, onCommit, releaseAccountSlot, releaseUserSlot)
 			}
-			return s.writeNonStreamOKResponse(reqCtx, req, fresh, resp, stopHeaderCancel, cancelUpstream, startTime, onCommit, releaseAccountSlot, releaseUserSlot)
+			return s.writeNonStreamOKResponse(reqCtx, req, fresh, marketAttempt, resp, stopHeaderCancel, cancelUpstream, startTime, onCommit, releaseAccountSlot, releaseUserSlot)
 		}
 
 		// Non-2xx response handling (response not yet written to downstream).
@@ -940,7 +1367,7 @@ func (s *GrokGatewayService) attemptInference(
 					return grokAttemptOutcome{stopRetry: true, err: err}
 				}
 				forceRefreshed = true
-				if refreshedAcc, newProxy, ok := s.refreshAfter401(reqCtx, fresh, usedVersion, req.GroupID, deadline); ok {
+				if refreshedAcc, newProxy, ok := s.refreshAfter401ForMode(reqCtx, fresh, usedVersion, req.GroupID, deadline, allowMarket); ok {
 					fresh = refreshedAcc
 					proxyURL = newProxy
 					continue
@@ -985,6 +1412,7 @@ func (s *GrokGatewayService) streamOKResponse(
 	reqCtx context.Context,
 	req *GrokInferenceRequest,
 	account *Account,
+	marketAttempt *MarketAttempt,
 	resp *http.Response,
 	stopHeaderCancel func() bool,
 	cancelUpstream context.CancelFunc,
@@ -1226,7 +1654,7 @@ func (s *GrokGatewayService) streamOKResponse(
 		)
 	}
 
-	s.settleInferenceUsage(reqCtx, req, account, parser.Usage(), true, startTime, firstTokenMs)
+	s.settleInferenceUsage(reqCtx, req, account, marketAttempt, parser.Usage(), true, startTime, firstTokenMs)
 	return grokAttemptOutcome{committed: true}
 }
 
@@ -1234,6 +1662,7 @@ func (s *GrokGatewayService) writeNonStreamOKResponse(
 	reqCtx context.Context,
 	req *GrokInferenceRequest,
 	account *Account,
+	marketAttempt *MarketAttempt,
 	resp *http.Response,
 	stopHeaderCancel func() bool,
 	cancelUpstream context.CancelFunc,
@@ -1284,7 +1713,7 @@ func (s *GrokGatewayService) writeNonStreamOKResponse(
 	}
 
 	usage := grok.ParseNonStreamUsage(req.EndpointKind, body)
-	s.settleInferenceUsage(reqCtx, req, account, usage, false, startTime, nil)
+	s.settleInferenceUsage(reqCtx, req, account, marketAttempt, usage, false, startTime, nil)
 	return grokAttemptOutcome{committed: true}
 }
 
@@ -1353,6 +1782,7 @@ func (s *GrokGatewayService) settleInferenceUsage(
 	reqCtx context.Context,
 	req *GrokInferenceRequest,
 	account *Account,
+	marketAttempt *MarketAttempt,
 	usage grok.Usage,
 	isStream bool,
 	startTime time.Time,
@@ -1370,19 +1800,46 @@ func (s *GrokGatewayService) settleInferenceUsage(
 	billingCtx, cancel := detachedBillingContext(reqCtx)
 	defer cancel()
 
+	marketPath, marketProof := marketAttempt.SettlementFields()
+	marketPrice := marketAttempt.PriceSnapshot()
+	marketQuote := marketAttempt.FrozenQuote()
+	billingAPIKey := req.APIKey
+	if marketPath {
+		if marketProof != nil && (billingAPIKey.Group == nil || billingAPIKey.Group.ID != marketProof.GroupID) {
+			group, err := ReloadMarketPricedGroup(billingCtx, s.groupRepo, marketProof)
+			if err != nil {
+				slog.Error("grok_gateway.market_group_reload_failed", "request_id", req.RequestID, "account_id", account.ID, "error", err)
+				return
+			}
+			copied := *billingAPIKey
+			gid := marketProof.GroupID
+			copied.GroupID, copied.Group = &gid, group
+			billingAPIKey = &copied
+		}
+		quote, err := s.market.ResolveUsageQuote(billingCtx, marketProof, marketQuote, billingAPIKey.Group)
+		if err != nil {
+			slog.Error("grok_gateway.market_quote_recovery_failed", "request_id", req.RequestID, "account_id", account.ID, "error", err)
+			return
+		}
+		marketQuote = quote
+	}
+
 	multiplier := 1.0
 	if s.cfg != nil && s.cfg.Default.RateMultiplier > 0 {
 		multiplier = s.cfg.Default.RateMultiplier
 	}
-	if req.APIKey.Group != nil {
-		if req.APIKey.Group.UsesHostedUsage() {
-			multiplier = req.APIKey.Group.HostedFeeRate()
+	if billingAPIKey.Group != nil {
+		if billingAPIKey.Group.UsesHostedUsage() {
+			multiplier = billingAPIKey.Group.HostedFeeRate()
 		} else {
-			multiplier = req.APIKey.Group.RateMultiplier
+			multiplier = billingAPIKey.Group.RateMultiplier
 			if s.userGroupRateResolver != nil {
-				multiplier = s.userGroupRateResolver.Resolve(billingCtx, req.User.ID, req.APIKey.Group.ID, req.APIKey.Group.RateMultiplier)
+				multiplier = s.userGroupRateResolver.Resolve(billingCtx, req.User.ID, billingAPIKey.Group.ID, billingAPIKey.Group.RateMultiplier)
 			}
 		}
+	}
+	if factor, ok := marketQuote.GroupRateFactor(); ok {
+		multiplier = factor
 	}
 
 	cost, billedModel, priceMissing := s.calculateGrokCost(usage.CompletedModel, req.RequestedModel, usage, multiplier)
@@ -1395,7 +1852,7 @@ func (s *GrokGatewayService) settleInferenceUsage(
 		)
 	}
 
-	isSubscriptionBilling := req.Subscription != nil && req.APIKey.Group != nil && req.APIKey.Group.IsSubscriptionType()
+	isSubscriptionBilling := req.Subscription != nil && billingAPIKey.Group != nil && billingAPIKey.Group.IsSubscriptionType()
 	billingType := BillingTypeBalance
 	if isSubscriptionBilling {
 		billingType = BillingTypeSubscription
@@ -1409,9 +1866,14 @@ func (s *GrokGatewayService) settleInferenceUsage(
 		billedModel = logModel
 	}
 
-	modelRate, userDiscount := applyUserBillingFactors(cost, req.APIKey.Group, req.User, billedModel)
+	modelRate, userDiscount := applyUserBillingFactors(cost, billingAPIKey.Group, req.User, billedModel)
 	accountRateMultiplier := account.BillingRateMultiplier()
-	meteredCost := applyHostedUsage(req.APIKey.Group, cost, &accountRateMultiplier)
+	meteredCost := applyHostedUsage(billingAPIKey.Group, cost, &accountRateMultiplier)
+
+	billingRequestID := req.RequestID
+	if marketPath && marketProof != nil {
+		billingRequestID = MarketBillingRequestID(marketProof.RequestRef)
+	}
 
 	durationMs := int(s.now().Sub(startTime).Milliseconds())
 	decodedBytes := req.DecodedBodyBytes
@@ -1442,12 +1904,12 @@ func (s *GrokGatewayService) settleInferenceUsage(
 	upstreamEndpoint := "/v1" + req.UpstreamPath
 	usageLog := &UsageLog{
 		UserID:                     req.User.ID,
-		APIKeyID:                   req.APIKey.ID,
+		APIKeyID:                   billingAPIKey.ID,
 		AccountID:                  account.ID,
 		GroupID:                    groupIDPtr,
 		SubscriptionID:             subIDPtr,
 		BillingType:                billingType,
-		RequestID:                  req.RequestID,
+		RequestID:                  billingRequestID,
 		SessionID:                  sessionIDPtr,
 		Model:                      logModel,
 		UpstreamModel:              optionalNonEqualStringPtr(usage.CompletedModel, logModel),
@@ -1472,12 +1934,13 @@ func (s *GrokGatewayService) settleInferenceUsage(
 		ModelRateMultiplier:        &modelRate,
 		UserPaygDiscountMultiplier: &userDiscount,
 		AccountRateMultiplier:      &accountRateMultiplier,
+		MarketPricingMode:          marketPricingModeForUsage(marketPath, marketQuote),
 		Stream:                     isStream,
 		DurationMs:                 &durationMs,
 		FirstTokenMs:               firstTokenMs,
 		RequestBodyBytes:           &wireBytes,
 		RequestDecodedBodyBytes:    &decodedBytes,
-		ClientAttestation:          ClientAttestationForUsage(req.ClientAttestation, req.APIKey),
+		ClientAttestation:          ClientAttestationForUsage(req.ClientAttestation, billingAPIKey),
 		CreatedAt:                  s.now(),
 	}
 	if ua := strings.TrimSpace(req.UserAgent); ua != "" {
@@ -1488,7 +1951,11 @@ func (s *GrokGatewayService) settleInferenceUsage(
 	}
 
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
-		freezeResaleLog(usageLog, req.APIKey, cost, billedModel, priceMissing)
+		if marketPath {
+			slog.Error("grok_gateway.market_usage_simple_mode_refused", "request_id", billingRequestID, "account_id", account.ID, "error", ErrMarketSettlementRequiresLedger)
+			return
+		}
+		freezeResaleLog(usageLog, billingAPIKey, cost, billedModel, priceMissing)
 		writeUsageLogBestEffort(billingCtx, s.usageLogRepo, usageLog, "service.grok_gateway")
 		if s.deferredService != nil {
 			s.deferredService.ScheduleLastUsedUpdate(account.ID)
@@ -1507,10 +1974,10 @@ func (s *GrokGatewayService) settleInferenceUsage(
 	if s.apiKeyService != nil {
 		apiKeyUpdater = s.apiKeyService
 	}
-	_, billingErr := applyUsageBilling(billingCtx, req.RequestID, usageLog, &postUsageBillingParams{
+	_, billingErr := applyUsageBilling(billingCtx, billingRequestID, usageLog, &postUsageBillingParams{
 		Cost:                  cost,
 		User:                  req.User,
-		APIKey:                req.APIKey,
+		APIKey:                billingAPIKey,
 		Account:               account,
 		Subscription:          req.Subscription,
 		BillingModel:          billedModel,
@@ -1520,9 +1987,13 @@ func (s *GrokGatewayService) settleInferenceUsage(
 		MeteredCost:           meteredCost,
 		APIKeyService:         apiKeyUpdater,
 		PriceMissing:          priceMissing,
+		MarketPath:            marketPath,
+		Market:                marketProof,
+		MarketPrice:           marketPrice,
+		MarketQuote:           marketQuote,
 	}, deps, s.usageBillingRepo)
 	if billingErr != nil {
-		slog.Error("grok_gateway.usage_billing_failed", "request_id", req.RequestID, "account_id", account.ID, "error", billingErr)
+		slog.Error("grok_gateway.usage_billing_failed", "request_id", billingRequestID, "account_id", account.ID, "error", billingErr)
 		return
 	}
 	writeUsageLogBestEffort(billingCtx, s.usageLogRepo, usageLog, "service.grok_gateway")
@@ -1562,7 +2033,7 @@ func (s *GrokGatewayService) fetchControlUpstream(ctx context.Context, req *Grok
 	}
 
 	excluded := make(map[int64]struct{})
-	candidates, err := s.listEligibleCandidates(ctx, req.GroupID, excluded)
+	candidates, err := s.listControlCandidates(ctx, req.APIKey.Group, req.GroupID, excluded)
 	if err != nil {
 		return nil, newGrokGatewayError(http.StatusServiceUnavailable, "api_error", "Failed to list available accounts")
 	}
@@ -1619,7 +2090,8 @@ func (s *GrokGatewayService) attemptControlAccount(
 	}
 	defer slotRes.ReleaseFunc()
 
-	fresh, proxyURL, err := s.verifyAuthoritativeAccount(ctx, candidate.ID, req.GroupID)
+	allowMarket := req.APIKey != nil && req.APIKey.Group != nil && req.APIKey.Group.MarketTier
+	fresh, proxyURL, err := s.verifyAuthoritativeAccountForMode(ctx, candidate.ID, req.GroupID, allowMarket, true)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, true, newGrokGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")
@@ -1627,7 +2099,7 @@ func (s *GrokGatewayService) attemptControlAccount(
 		return nil, false, nil
 	}
 
-	fresh, proxyURL, pr := s.maybePreRefresh(ctx, fresh, proxyURL, req.GroupID, deadline)
+	fresh, proxyURL, pr := s.maybePreRefreshForMode(ctx, fresh, proxyURL, req.GroupID, deadline, allowMarket)
 	if pr == preRefreshSkipCandidate || fresh == nil {
 		return nil, false, nil
 	}
@@ -1716,7 +2188,7 @@ func (s *GrokGatewayService) attemptControlAccount(
 					return nil, true, err
 				}
 				forceRefreshed = true
-				if refreshedAcc, newProxy, ok := s.refreshAfter401(ctx, fresh, usedVersion, req.GroupID, deadline); ok {
+				if refreshedAcc, newProxy, ok := s.refreshAfter401ForMode(ctx, fresh, usedVersion, req.GroupID, deadline, allowMarket); ok {
 					fresh = refreshedAcc
 					proxyURL = newProxy
 					continue

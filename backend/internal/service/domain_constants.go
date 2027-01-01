@@ -24,14 +24,9 @@ var ErrAntigravityGroupSelfUseOnly = infraerrors.BadRequest(
 	"antigravity groups do not support market tiers",
 )
 
-// validateAntigravitySelfUse runs first in ValidateHostedUsage and
-// ValidateMarketTier, so every group write path (admin create/update and
-// GroupService create/update) gets the dedicated error code instead of the
-// generic hosted/market one.
+// validateAntigravitySelfUse is retained as a no-op hook now that Antigravity
+// supports both hosted self-use and sharing market tiers.
 func (g *Group) validateAntigravitySelfUse() error {
-	if g != nil && g.Platform == PlatformAntigravity && g.MarketTier {
-		return ErrAntigravityGroupSelfUseOnly
-	}
 	return nil
 }
 

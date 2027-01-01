@@ -81,17 +81,19 @@ const (
 
 // Reasons an account cannot be listed now (owner/admin views and errors).
 const (
-	MarketReasonMarketDisabled    = "market_disabled"
-	MarketReasonNotConfigured     = "not_configured"
-	MarketReasonNoAllowedTier     = "no_allowed_tier"
-	MarketReasonNoOwner           = "no_owner"
-	MarketReasonNotAnthropic      = "platform_not_anthropic"
-	MarketReasonNotSetupToken     = "not_setup_token"
-	MarketReasonNotCarpool        = "not_carpool"
-	MarketReasonUnlimitedDevices  = "unlimited_devices"
-	MarketReasonOwnerPaused       = "owner_paused"
-	MarketReasonWithdrawRequested = "withdraw_requested"
-	MarketReasonAccountInactive   = "account_inactive"
+	MarketReasonMarketDisabled      = "market_disabled"
+	MarketReasonNotConfigured       = "not_configured"
+	MarketReasonNoAllowedTier       = "no_allowed_tier"
+	MarketReasonNoOwner             = "no_owner"
+	MarketReasonNotAnthropic        = "platform_not_anthropic"
+	MarketReasonNotSetupToken       = "not_setup_token"
+	MarketReasonNotOAuth            = "not_oauth"
+	MarketReasonMissingPlatformMark = "missing_platform_marker"
+	MarketReasonNotCarpool          = "not_carpool"
+	MarketReasonUnlimitedDevices    = "unlimited_devices"
+	MarketReasonOwnerPaused         = "owner_paused"
+	MarketReasonWithdrawRequested   = "withdraw_requested"
+	MarketReasonAccountInactive     = "account_inactive"
 	// MarketReasonProxyUnavailable: a self-onboarded account without a live
 	// active proxy (it is not schedulable either).
 	MarketReasonProxyUnavailable = "proxy_unavailable"
@@ -137,7 +139,7 @@ var (
 	ErrMarketMembershipConflict = infraerrors.Conflict("MARKET_MEMBERSHIP_CONFLICT", "the account is listed in this group by its owner; revoke the market listing first")
 	ErrMarketListingRevoked     = infraerrors.Conflict("MARKET_LISTING_REVOKED", "sharing was revoked by an administrator")
 
-	ErrMarketTierInvalid      = infraerrors.BadRequest("INVALID_MARKET_TIER", "Market tiers must be standard (balance) anthropic groups without hosted usage and with a rate multiplier > 0")
+	ErrMarketTierInvalid      = infraerrors.BadRequest("INVALID_MARKET_TIER", "Market tiers must be standard (balance) anthropic, openai, antigravity, or grok groups without hosted usage and with a rate multiplier > 0")
 	ErrMarketTierFallback     = infraerrors.BadRequest("MARKET_TIER_FALLBACK", "Fallback chains may not enter or leave a market tier")
 	ErrMarketTierRateOverride = infraerrors.BadRequest("MARKET_TIER_RATE_OVERRIDE", "User rate overrides on a market tier may not be negative")
 	ErrMarketTierGuardMissing = infraerrors.ServiceUnavailable("MARKET_TIER_GUARD_UNAVAILABLE", "market tier checks are unavailable")
@@ -336,43 +338,100 @@ func ValidateMarketPlatformRelayExtra(platform, accountType string, extra map[st
 	return nil
 }
 
+// IsMarketSupportedPlatform reports whether platform supports the sharing market.
+func IsMarketSupportedPlatform(platform string) bool {
+	return platform == PlatformAnthropic ||
+		platform == PlatformOpenAI ||
+		platform == PlatformAntigravity ||
+		platform == PlatformGrok
+}
+
+// IsMarketAccountSchedulable reports whether a market candidate account is
+// currently schedulable on its own platform. Account.IsSchedulable() accepts
+// only Anthropic/OpenAI, so market paths must always use this dispatcher.
+func IsMarketAccountSchedulable(a *Account) bool {
+	return isMarketAccountSchedulableAt(a, time.Now())
+}
+
+func isMarketAccountSchedulableAt(a *Account, now time.Time) bool {
+	if a == nil {
+		return false
+	}
+	switch a.Platform {
+	case PlatformAnthropic, PlatformOpenAI:
+		return a.IsSchedulable()
+	case PlatformAntigravity:
+		return a.isAntigravitySchedulableAt(now)
+	case PlatformGrok:
+		return a.isGrokSchedulableAt(now)
+	default:
+		return false
+	}
+}
+
 // MarketAccountIneligibleReason returns "" when the account can be listed by
-// configuration (type and carpool settings), else a MarketReason* code.
-// Scope: Anthropic setup-token carpool accounts with a finite device limit,
-// and platform relays (IsMarketPlatformRelay: no carpool, no device
-// registry; ask tiers only, see MarketTierAllowsAccount).
+// configuration (platform, type, markers, and Anthropic carpool settings),
+// else a MarketReason* code.
 func MarketAccountIneligibleReason(a *Account) string {
-	if a == nil || a.Platform != PlatformAnthropic {
+	if a == nil || !IsMarketSupportedPlatform(a.Platform) {
 		return MarketReasonNotAnthropic
 	}
-	if a.IsMarketPlatformRelay() {
-		// A relay sells the model the buyer asked for: an account-level
-		// mapping would make the price judged at selection (shared by all
-		// sellers of the tier) differ from the model sent and billed.
-		if len(a.GetModelMapping()) > 0 {
-			return MarketReasonRelayModelMapping
+	switch a.Platform {
+	case PlatformAnthropic:
+		if a.IsMarketPlatformRelay() {
+			// A relay sells the model the buyer asked for: an account-level
+			// mapping would make the price judged at selection (shared by all
+			// sellers of the tier) differ from the model sent and billed.
+			if len(a.GetModelMapping()) > 0 {
+				return MarketReasonRelayModelMapping
+			}
+			// The owner reservation covers concurrency slots, not sessions.
+			if a.GetMaxSessions() > 0 {
+				return MarketReasonMaxSessions
+			}
+			return ""
 		}
-		// The owner reservation covers concurrency slots, not sessions.
+		if a.Type != AccountTypeSetupToken {
+			return MarketReasonNotSetupToken
+		}
+		if a.GetClaudeOAuthMode() != ClaudeOAuthModeCarpool {
+			return MarketReasonNotCarpool
+		}
+		if a.IsClaudeOAuthCarpoolUnlimitedDevices() {
+			return MarketReasonUnlimitedDevices
+		}
+		// The owner reservation covers concurrency slots, not sessions: a listed
+		// account must not use the account-level session limit.
 		if a.GetMaxSessions() > 0 {
 			return MarketReasonMaxSessions
 		}
 		return ""
+	case PlatformOpenAI:
+		// OpenAI/Codex OAuth accounts may carry max_sessions (owner
+		// reservations were removed in migration 138).
+		if a.Type != AccountTypeOAuth {
+			return MarketReasonNotOAuth
+		}
+		return ""
+	case PlatformAntigravity:
+		if a.Type != AccountTypeOAuth {
+			return MarketReasonNotOAuth
+		}
+		if !HasAntigravityAccountMarker(a.Credentials) {
+			return MarketReasonMissingPlatformMark
+		}
+		return ""
+	case PlatformGrok:
+		if a.Type != AccountTypeOAuth {
+			return MarketReasonNotOAuth
+		}
+		if !HasGrokAccountMarker(a.Credentials) {
+			return MarketReasonMissingPlatformMark
+		}
+		return ""
+	default:
+		return MarketReasonNotAnthropic
 	}
-	if a.Type != AccountTypeSetupToken {
-		return MarketReasonNotSetupToken
-	}
-	if a.GetClaudeOAuthMode() != ClaudeOAuthModeCarpool {
-		return MarketReasonNotCarpool
-	}
-	if a.IsClaudeOAuthCarpoolUnlimitedDevices() {
-		return MarketReasonUnlimitedDevices
-	}
-	// The owner reservation covers concurrency slots, not sessions: a listed
-	// account must not use the account-level session limit.
-	if a.GetMaxSessions() > 0 {
-		return MarketReasonMaxSessions
-	}
-	return ""
 }
 
 // MarketTierAllowsAccount: a platform relay sells in free pricing (ask)
@@ -439,7 +498,7 @@ func (g *Group) ValidateMarketTier() error {
 	if !g.MarketTier {
 		return nil
 	}
-	if g.Platform != PlatformAnthropic || g.SubscriptionType != SubscriptionTypeStandard ||
+	if !IsMarketSupportedPlatform(g.Platform) || g.SubscriptionType != SubscriptionTypeStandard ||
 		g.HostedUsageEnabled || !MarketTierRateStoredPositive(g.RateMultiplier) {
 		return ErrMarketTierInvalid
 	}

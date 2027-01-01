@@ -1500,12 +1500,12 @@ func TestAntigravityGatewayFailover401_429_TOS_AndProxyFailClosed(t *testing.T) 
 	svc.SetCloudCodeBaseURLForTest(upstream.URL)
 
 	// Verify proxy fail-closed directly.
-	_, _, err := svc.verifyAuthoritativeAccount(context.Background(), 4, 10)
+	_, _, err := svc.verifyAuthoritativeAccountForMode(context.Background(), 4, 10, false, false)
 	require.Error(t, err)
 	acctRepo.mu.Lock()
 	acctRepo.accounts[4] = acc4
 	acctRepo.mu.Unlock()
-	_, _, err = svc.verifyAuthoritativeAccount(context.Background(), 4, 10)
+	_, _, err = svc.verifyAuthoritativeAccountForMode(context.Background(), 4, 10, false, false)
 	require.ErrorIs(t, err, ErrAccountProxyRequired)
 
 	// Run control RPC across accounts 1, 2, 3 (deterministic single-account checks).
@@ -1789,7 +1789,7 @@ func TestAntigravityB3DeadlineAndS1S2Hardening(t *testing.T) {
 	svc2 := NewAntigravityGatewayService(s2Repo, nil, nil, nil, nil, nil, nil, nil,
 		NewSchedulerSnapshotService(newG3SchedulerCache(), nil, s2Repo, &g3GroupRepo{}, &config.Config{}),
 		nil, nil, nil, nil, s2OAuth, nil, nil, &config.Config{})
-	_, _, pr := svc2.maybePreRefresh(context.Background(), expSoon, "", 10, time.Now().UTC().Add(time.Minute))
+	_, _, pr := svc2.maybePreRefreshForMode(context.Background(), expSoon, "", 10, time.Now().UTC().Add(time.Minute), false)
 	require.Equal(t, preRefreshSkipCandidate, pr, "revoked refresh must never fall back to old token")
 
 	// S1: Confirmed sticky account rejected by authoritative DB validation migrates to B.
@@ -2085,10 +2085,10 @@ func TestAntigravityGatewayHostedUsageMetering(t *testing.T) {
 	const wantTotal = 0.000320
 
 	for _, tc := range []struct {
-		name      string
-		feeRate   float64
-		runMode   string
-		wantFee   float64
+		name    string
+		feeRate float64
+		runMode string
+		wantFee float64
 	}{
 		{name: "free_hosted_standard_mode", feeRate: 0, runMode: config.RunModeStandard, wantFee: 0},
 		{name: "fee_hosted_standard_mode", feeRate: 0.1, runMode: config.RunModeStandard, wantFee: wantTotal * 0.1},

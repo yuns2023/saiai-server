@@ -374,6 +374,7 @@ func TestAntigravityOAuthCreateLifecycleAndPreChecks(t *testing.T) {
 		2: {ID: 2, Platform: PlatformAnthropic},
 		3: {ID: 3, Platform: PlatformAntigravity, MarketTier: true},
 		4: {ID: 4, Platform: PlatformAntigravity, HostedUsageEnabled: true},
+		5: {ID: 5, Platform: PlatformAntigravity, MarketTier: true, MarketPricing: MarketPricingAsk},
 	}}
 	sessStore := newAgyFakeSessionStore()
 	tokenCache := newAgyFakeTokenCache()
@@ -408,8 +409,8 @@ func TestAntigravityOAuthCreateLifecycleAndPreChecks(t *testing.T) {
 	state := sessStore.sessions[authRes.SessionID].State
 	sessStore.mu.Unlock()
 
-	// Pre-checks for invalid groups MUST NOT consume the session (hosted group 4 is now allowed).
-	for _, gid := range []int64{2, 3, 999} {
+	// Pre-checks for invalid groups MUST NOT consume the session (fixed market tier 3 and hosted group 4 are allowed; ask tier 5 is forbidden for admin members).
+	for _, gid := range []int64{2, 5, 999} {
 		_, err := svc.CreateAccountFromOAuth(context.Background(), AntigravityCreateFromOAuthInput{
 			SessionID: authRes.SessionID,
 			Code:      "code-1",
@@ -419,6 +420,7 @@ func TestAntigravityOAuthCreateLifecycleAndPreChecks(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, 0, sessStore.consumed, "group %d must not consume session", gid)
 	}
+	require.NoError(t, validateAntigravityGroupIDs(context.Background(), groups, []int64{3}))
 	require.NoError(t, validateAntigravityGroupIDs(context.Background(), groups, []int64{4}))
 
 	// Wrong state must not consume session.
@@ -938,6 +940,7 @@ func TestAntigravityAdminAndAccountServiceR1Protections(t *testing.T) {
 		10: {ID: 10, Platform: PlatformAntigravity},
 		20: {ID: 20, Platform: PlatformAnthropic},
 		30: {ID: 30, Platform: PlatformAntigravity, MarketTier: true},
+		35: {ID: 35, Platform: PlatformAntigravity, MarketTier: true, MarketPricing: MarketPricingAsk},
 		40: {ID: 40, Platform: PlatformAntigravity, IsExclusive: true, SubscriptionType: SubscriptionTypeStandard, HostedUsageEnabled: true},
 	}}
 
@@ -963,9 +966,14 @@ func TestAntigravityAdminAndAccountServiceR1Protections(t *testing.T) {
 	badGroups := []int64{20}
 	_, err = adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{GroupIDs: &badGroups})
 	require.ErrorIs(t, err, ErrAntigravityGroupInvalid)
+	// Fixed market tier binding is allowed; ask tier admin membership is still rejected.
 	marketGroups := []int64{30}
 	_, err = adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{GroupIDs: &marketGroups})
-	require.ErrorIs(t, err, ErrAntigravityGroupSelfUseOnly)
+	require.NoError(t, err)
+	require.Equal(t, []int64{30}, repo.accounts[1].GroupIDs)
+	askMarketGroups := []int64{35}
+	_, err = adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{GroupIDs: &askMarketGroups})
+	require.ErrorIs(t, err, ErrMarketAskAdminMemberForbidden)
 
 	// Hosted Antigravity group binding is allowed.
 	hostedGroups := []int64{40}

@@ -136,6 +136,11 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		s.metrics.recordSelect(decision)
 	}()
 
+	group := s.service.openAIMarketGroupFor(ctx, req.GroupID)
+	if group != nil && group.IsMarketAsk() {
+		return s.service.selectOpenAIMarketAskAccount(ctx, s, req, group)
+	}
+
 	previousResponseID := strings.TrimSpace(req.PreviousResponseID)
 	if previousResponseID != "" {
 		var selection *AccountSelectionResult
@@ -297,7 +302,14 @@ func (s *defaultOpenAIAccountScheduler) trySessionStickyAccount(
 		return nil
 	}
 
-	result, acquireErr := s.service.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
+	group := s.service.openAIMarketGroupFor(ctx, req.GroupID)
+	class, marketSel := s.service.classifyOpenAIMarketCandidate(ctx, account, group, req.RequestedModel, true)
+	if class == MarketClassExcluded {
+		drop()
+		return nil
+	}
+
+	result, acquireErr := s.service.tryAcquireOpenAIAccountSlot(ctx, account, marketSel)
 	if acquireErr == nil && result.Acquired {
 		if userScoped {
 			_ = s.bindStickySession(ctx, req, accountID)
@@ -313,20 +325,27 @@ func (s *defaultOpenAIAccountScheduler) trySessionStickyAccount(
 			Account:     account,
 			Acquired:    true,
 			ReleaseFunc: result.ReleaseFunc,
+			Market:      marketSel,
 		}
 	}
 
 	cfg := s.service.schedulingConfig()
 	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
 	if s.service.concurrencyService != nil {
+		maxConc := account.Concurrency
+		if marketSel != nil {
+			maxConc = marketSel.Concurrency
+		}
 		return &AccountSelectionResult{
 			Account:                 account,
 			SessionLimitSessionHash: strings.TrimSpace(sessionHash),
+			Market:                  marketSel,
 			WaitPlan: &AccountWaitPlan{
 				AccountID:      accountID,
-				MaxConcurrency: account.Concurrency,
+				MaxConcurrency: maxConc,
 				Timeout:        cfg.StickySessionWaitTimeout,
 				MaxWaiting:     cfg.StickySessionMaxWaiting,
+				Market:         marketSel,
 			},
 		}
 	}
@@ -354,6 +373,7 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		return nil, 0, 0, 0, errNoAvailableOpenAIAccounts
 	}
 
+	group := s.service.openAIMarketGroupFor(ctx, req.GroupID)
 	filtered := make([]*Account, 0, len(accounts))
 	loadReq := make([]AccountWithConcurrency, 0, len(accounts))
 	for i := range accounts {
@@ -369,6 +389,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		if !s.isAccountRequestCompatible(account, req) {
 			continue
 		}
+		if class, _ := s.service.classifyOpenAIMarketCandidate(ctx, account, group, req.RequestedModel, true); class == MarketClassExcluded {
+			continue
+		}
 		filtered = append(filtered, account)
 		loadReq = append(loadReq, AccountWithConcurrency{
 			ID:             account.ID,
@@ -380,6 +403,9 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 	}
 
 	loadMap := s.loadOpenAIAccountLoadMap(ctx, loadReq)
+	if group != nil && group.MarketTier && s.service.market != nil {
+		s.service.market.AdjustMultiPlatformBuyerLoads(ctx, s.service.concurrencyService, group, filtered, loadMap)
+	}
 	sort.SliceStable(filtered, func(i, j int) bool {
 		ti := filtered[i].ClientOSAffinityTier(req.ClientOSFamily)
 		tj := filtered[j].ClientOSAffinityTier(req.ClientOSFamily)
@@ -547,6 +573,7 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 	// hadFresh latches once a candidate passed both quota guard and session
 	// limit checks: a busy tier waits instead of falling through to a lower
 	// priority, while a session-full tier lets lower-priority tiers serve.
+	group := s.service.openAIMarketGroupFor(ctx, req.GroupID)
 	hadFresh := false
 	raceRejectedIDs := make(map[int64]struct{})
 	for _, candidate := range candidates {
@@ -556,7 +583,11 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 			!s.isAccountRequestCompatible(fresh, req) {
 			continue
 		}
-		result, acquireErr := s.service.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
+		class, marketSel := s.service.classifyOpenAIMarketCandidate(ctx, fresh, group, req.RequestedModel, true)
+		if class == MarketClassExcluded {
+			continue
+		}
+		result, acquireErr := s.service.tryAcquireOpenAIAccountSlot(ctx, fresh, marketSel)
 		if acquireErr != nil {
 			hadFresh = true
 			return nil, len(candidates), loadSkew, hadFresh, acquireErr
@@ -584,6 +615,7 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 				ReleaseFunc:                 result.ReleaseFunc,
 				SessionLimitSessionHash:     strings.TrimSpace(req.SessionHash),
 				SessionLimitNewlyRegistered: newlyRegistered,
+				Market:                      marketSel,
 			}, len(candidates), loadSkew, hadFresh, nil
 		}
 		hadFresh = true
@@ -611,16 +643,26 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalancePriorityLayer(
 			}
 			continue
 		}
+		class, marketSel := s.service.classifyOpenAIMarketCandidate(ctx, fresh, group, req.RequestedModel, true)
+		if class == MarketClassExcluded {
+			continue
+		}
 		hadFresh = true
+		maxConc := fresh.Concurrency
+		if marketSel != nil {
+			maxConc = marketSel.Concurrency
+		}
 		return &AccountSelectionResult{
 			Account:                   fresh,
 			SessionLimitCheckRequired: isOpenAISessionLimitActive(fresh, req.SessionHash),
 			SessionLimitSessionHash:   strings.TrimSpace(req.SessionHash),
+			Market:                    marketSel,
 			WaitPlan: &AccountWaitPlan{
 				AccountID:      fresh.ID,
-				MaxConcurrency: fresh.Concurrency,
+				MaxConcurrency: maxConc,
 				Timeout:        cfg.FallbackWaitTimeout,
 				MaxWaiting:     cfg.FallbackMaxWaiting,
+				Market:         marketSel,
 			},
 		}, len(candidates), loadSkew, hadFresh, nil
 	}

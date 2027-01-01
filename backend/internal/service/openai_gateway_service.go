@@ -597,6 +597,8 @@ type OpenAIGatewayService struct {
 	nativeRelayInstanceID            string
 	chatGPTTurnCacheOnce             sync.Once
 	chatGPTTurnMemoryCache           ChatGPTTurnCache
+	market                           *MarketRuntime
+	groupRepo                        GroupRepository
 }
 
 // NewOpenAIGatewayService creates a new OpenAIGatewayService
@@ -1506,6 +1508,9 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.C
 	accounts, err := s.listSchedulableAccounts(ctx, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("query accounts failed: %w", err)
+	}
+	if marketDispatchFromContext(ctx) == nil && s.market != nil {
+		accounts = s.filterOpenAIControlAccounts(ctx, accounts, groupID)
 	}
 
 	// 3. 按账号优先级选择，并在同优先级内随机分散新会话。
@@ -2637,6 +2642,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	setOpsUpstreamRequestBody(c, body)
 
 	// 命中 WS 时仅走 WebSocket Mode；不再自动回退 HTTP。
+	// Authoritative pre-send market admission / hosted owner exclusivity check.
+	if err := s.admitOpenAIForwardMarket(ctx, c, account, mappedModel); err != nil {
+		return nil, err
+	}
+
 	if wsDecision.Transport == OpenAIUpstreamTransportResponsesWebsocketV2 {
 		wsReqBody := reqBody
 		if len(reqBody) > 0 {
@@ -4620,6 +4630,14 @@ type OpenAIRecordUsageInput struct {
 	// DeviceHash is the lowercase hex SHA-256 of the trimmed inbound
 	// x-codex-installation-id (OpenAICodexDeviceHash), nil when absent.
 	DeviceHash *string
+	// MarketPath / Market / MarketPrice / MarketQuote / MarketBaseline /
+	// BillingRequestID carry the frozen admission of a served market sale.
+	MarketPath       bool
+	Market           *MarketSettlementProof
+	MarketPrice      *MarketPriceSnapshot
+	MarketQuote      *MarketQuote
+	MarketBaseline   *MarketAskBaselineInput
+	BillingRequestID string
 }
 
 const OpenAIChatGPTTurnBillingModel = "chatgpt-native-turn"
@@ -4859,6 +4877,28 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	account := input.Account
 	subscription := input.Subscription
 
+	var marketQuote *MarketQuote
+	if input.MarketPath {
+		if s.isRunModeSimple() {
+			return refuseMarketWithoutLedger(&UsageBillingCommand{MarketPath: true, RequestID: input.BillingRequestID, APIKeyID: apiKey.ID, Settlement: &UsageSettlementInput{Market: input.Market}}, nil)
+		}
+		if input.Market != nil && (apiKey.Group == nil || apiKey.Group.ID != input.Market.GroupID) {
+			group, err := ReloadMarketPricedGroup(ctx, s.groupRepo, input.Market)
+			if err != nil {
+				return err
+			}
+			copied := *apiKey
+			gid := input.Market.GroupID
+			copied.GroupID, copied.Group = &gid, group
+			apiKey = &copied
+		}
+		quote, err := s.market.ResolveUsageQuote(ctx, input.Market, input.MarketQuote, apiKey.Group)
+		if err != nil {
+			return err
+		}
+		marketQuote = quote
+	}
+
 	// 计算实际的普通输入 token。OpenAI input_tokens 包含缓存读取和缓存写入明细，
 	// 两者应分别按 cached input / cache write 单价计费，不能再次按普通输入计费。
 	actualInputTokens := result.Usage.InputTokens - result.Usage.CacheReadInputTokens - result.Usage.CacheCreationInputTokens
@@ -4875,7 +4915,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	// Get rate multiplier
-	multiplier := s.cfg.Default.RateMultiplier
+	multiplier := 1.0
+	if s.cfg != nil {
+		multiplier = s.cfg.Default.RateMultiplier
+	}
 	if apiKey.GroupID != nil && apiKey.Group != nil {
 		resolver := s.userGroupRateResolver
 		if resolver == nil {
@@ -4886,6 +4929,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 
 	if apiKey.Group.UsesHostedUsage() {
 		multiplier = apiKey.Group.HostedFeeRate()
+	}
+	if factor, ok := marketQuote.GroupRateFactor(); ok {
+		multiplier = factor
 	}
 	billingModel := result.Model
 	if resolvedModel := resolveOpenAIBillingModel(result); resolvedModel != "" {
@@ -4936,6 +4982,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	accountRateMultiplier := account.BillingRateMultiplier()
 	meteredCost := applyHostedUsage(apiKey.Group, cost, &accountRateMultiplier)
 	requestID := resolveUsageBillingRequestID(ctx, result.RequestID)
+	if id := strings.TrimSpace(input.BillingRequestID); id != "" && input.MarketPath {
+		requestID = id
+	}
 	usageLog := &UsageLog{
 		RequestBodyBytes:           cloneInt64Ptr(input.RequestBodyBytes),
 		ModerationRef:              input.ModerationRef,
@@ -4970,6 +5019,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		ModelRateMultiplier:        &modelRate,
 		UserPaygDiscountMultiplier: &userDiscount,
 		AccountRateMultiplier:      &accountRateMultiplier,
+		MarketPricingMode:          marketPricingModeForUsage(input.MarketPath, marketQuote),
 		BillingType:                billingType,
 		Stream:                     result.Stream,
 		OpenAIWSMode:               result.OpenAIWSMode,
@@ -5002,6 +5052,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		if input.MarketPath {
+			return refuseMarketWithoutLedger(&UsageBillingCommand{MarketPath: true, RequestID: requestID, APIKeyID: apiKey.ID, Settlement: &UsageSettlementInput{Market: input.Market}}, nil)
+		}
 		// Simple mode skips settlement; freeze resale columns directly.
 		freezeResaleLog(usageLog, apiKey, cost, billingModel, pricingMissing)
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
@@ -5026,10 +5079,23 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		MeteredCost:           meteredCost,
 		APIKeyService:         input.APIKeyService,
 		PriceMissing:          pricingMissing,
+		MarketPath:            input.MarketPath,
+		Market:                input.Market,
+		MarketPrice:           input.MarketPrice,
+		MarketQuote:           marketQuote,
 	}, s.billingDeps(), s.usageBillingRepo)
 
 	if billingErr != nil {
 		return billingErr
+	}
+	if billingApplied && marketQuote.IsAsk() {
+		baseline := input.MarketBaseline
+		if baseline != nil && strings.TrimSpace(baseline.SessionHash) != "" && !strings.HasPrefix(strings.TrimSpace(baseline.SessionHash), "openai:") {
+			copied := *baseline
+			copied.SessionHash = s.openAISessionCacheKey(baseline.SessionHash)
+			baseline = &copied
+		}
+		WriteMultiPlatformAskBaseline(ctx, s.cache, baseline, input.Market, marketQuote)
 	}
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 	if pricingMissing && billingApplied {

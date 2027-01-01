@@ -97,6 +97,22 @@ func (h *GrokGatewayHandler) handleInference(c *gin.Context, kind grok.EndpointK
 	}
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 
+	// Market early checks before user slot acquisition or body read.
+	if h.gatewayService.HostedAccountSharedBlocked(c.Request.Context(), apiKey, false) {
+		c.Writer.Header().Del("Retry-After")
+		c.Header("x-should-retry", "false")
+		service.MarkOpsUserLimit(c)
+		writeGrokError(c, http.StatusForbidden, service.HostedAccountSharedErrorType, service.ClientBrandFromGin(c).HostedAccountSharedMessage())
+		return
+	}
+	if service.MarketAskKeyMissingCap(apiKey) {
+		c.Writer.Header().Del("Retry-After")
+		c.Header("x-should-retry", "false")
+		service.MarkOpsUserLimit(c)
+		writeGrokError(c, http.StatusForbidden, service.MarketCapRequiredType, service.MarketCapRequiredGatewayMessage)
+		return
+	}
+
 	// Step 1: Acquire user/API-key concurrency slot BEFORE reading large request bodies.
 	slotAcquiredAt := time.Now().UTC()
 	deadline, budgetOK := service.ComputeGrokRequestDeadline(slotAcquiredAt, h.cfg)
@@ -295,6 +311,13 @@ func (h *GrokGatewayHandler) acquireUserAPIKeySlot(ctx context.Context, apiKey *
 func (h *GrokGatewayHandler) writeGatewayErr(c *gin.Context, err error) {
 	var gwErr *service.GrokGatewayError
 	if errors.As(err, &gwErr) {
+		if gwErr.NoRetry {
+			c.Writer.Header().Del("Retry-After")
+			c.Header("x-should-retry", "false")
+		}
+		if gwErr.UserLimit {
+			service.MarkOpsUserLimit(c)
+		}
 		if gwErr.Headers != nil {
 			grok.CopySafeResponseHeaders(c.Writer.Header(), gwErr.Headers, gwErr.Status)
 		}
@@ -307,7 +330,11 @@ func (h *GrokGatewayHandler) writeGatewayErr(c *gin.Context, err error) {
 			c.Abort()
 			return
 		}
-		writeGrokError(c, gwErr.Status, gwErr.Type, gwErr.Message)
+		msg := gwErr.Message
+		if gwErr.Type == service.HostedAccountSharedErrorType {
+			msg = service.ClientBrandFromGin(c).HostedAccountSharedMessage()
+		}
+		writeGrokError(c, gwErr.Status, gwErr.Type, msg)
 		return
 	}
 	writeGrokError(c, http.StatusInternalServerError, "api_error", "Internal error")
