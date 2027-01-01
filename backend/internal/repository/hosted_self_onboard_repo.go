@@ -238,9 +238,10 @@ func (r *hostedApplicationRepository) CreatePending(ctx context.Context, in *ser
 	}
 	// Share lock switches in canonical key order (deadlock-free with settings saves).
 	switchKeys := []string{service.SettingKeyHostedSelfOnboardEnabled}
-	if platform == service.PlatformAntigravity {
+	switch platform {
+	case service.PlatformAntigravity:
 		switchKeys = append(switchKeys, service.SettingKeyAntigravityPlatformEnabled, service.SettingKeyAntigravityUserVisibleEnabled)
-	} else if platform == service.PlatformGrok {
+	case service.PlatformGrok:
 		switchKeys = append(switchKeys, service.SettingKeyGrokPlatformEnabled, service.SettingKeyGrokUserVisibleEnabled)
 	}
 	switches, err := lockSettingValuesTx(ctx, tx, switchKeys)
@@ -601,12 +602,13 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 	if auto {
 		keys = append(keys, service.SettingKeyHostedSelfOnboardAutoApproveEnabled)
 	}
-	if app.Platform == service.PlatformAntigravity {
+	switch app.Platform {
+	case service.PlatformAntigravity:
 		keys = append(keys, service.SettingKeyAntigravityPlatformEnabled)
 		if auto {
 			keys = append(keys, service.SettingKeyAntigravityUserVisibleEnabled)
 		}
-	} else if app.Platform == service.PlatformGrok {
+	case service.PlatformGrok:
 		keys = append(keys, service.SettingKeyGrokPlatformEnabled)
 		if auto {
 			keys = append(keys, service.SettingKeyGrokUserVisibleEnabled)

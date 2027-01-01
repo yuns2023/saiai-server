@@ -1031,12 +1031,6 @@ func CreateApprovedMarketListingForPlatformTx(ctx context.Context, q sqlQueryer,
 	return insertMarketListingEventTx(ctx, exec, accountID, service.MarketListingActionAdminConfigure, service.MarketListingActorAdmin, adminUserID)
 }
 
-// createAutoApprovedMarketListingTx is the listing creation of an automatic
-// Anthropic self-onboard approval (see createAutoApprovedMarketListingForPlatformTx).
-func createAutoApprovedMarketListingTx(ctx context.Context, q sqlQueryer, exec sqlExecutor, accountID, ownerUserID int64, plan string) error {
-	return createAutoApprovedMarketListingForPlatformTx(ctx, q, exec, accountID, ownerUserID, service.PlatformAnthropic, plan)
-}
-
 // createAutoApprovedMarketListingForPlatformTx is the listing creation of an
 // automatic self-onboard approval: like CreateApprovedMarketListingForPlatformTx
 // (same locks, same 自用 row), but a plan without a live, active tier of
