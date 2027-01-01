@@ -1434,11 +1434,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		marketQuote := marketAttempt.FrozenQuote()
 		var marketBaseline *service.MarketAskBaselineInput
 		if marketQuote.IsAsk() && marketProof != nil && selection.Market != nil && strings.TrimSpace(sessionHash) != "" {
-			ownership := selection.StickyOwnership
-			if ownership == "" {
-				ownership = h.gatewayService.EnsureOpenAIMarketStickyOwnership(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, "")
-			}
-			if ownership != "" {
+			if ownership := selection.StickyOwnership; ownership != "" {
 				marketBaseline = &service.MarketAskBaselineInput{
 					GroupID:        selection.Market.GroupID,
 					SessionHash:    h.gatewayService.OpenAIMarketStickySessionKey(sessionHash),
@@ -2778,14 +2774,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			marketQuote := turnAttempt.FrozenQuote()
 			var marketBaseline *service.MarketAskBaselineInput
 			if marketQuote.IsAsk() && marketProof != nil && strings.TrimSpace(sessionHash) != "" {
-				ownership := getCurrentStickyOwnership()
-				if ownership == "" {
-					ownership = h.gatewayService.EnsureOpenAIMarketStickyOwnership(ctx, apiKey.GroupID, sessionHash, turnAccount.ID, "")
-					if ownership != "" {
-						setCurrentStickyOwnership(ownership)
-					}
-				}
-				if ownership != "" {
+				if ownership := getCurrentStickyOwnership(); ownership != "" {
 					marketBaseline = &service.MarketAskBaselineInput{
 						GroupID:        marketProof.GroupID,
 						SessionHash:    h.gatewayService.OpenAIMarketStickySessionKey(sessionHash),
