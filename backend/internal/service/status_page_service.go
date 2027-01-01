@@ -717,11 +717,12 @@ func statusDeviceRoomQuery(acc *Account) StatusDeviceRoomQuery {
 		}
 		return q
 	case PlatformOpenAI:
+		// OpenAI accounts do not use Claude's carpool device registry, and
+		// GatewayService bypasses RPM and window-cost checks for non-Anthropic
+		// accounts; concurrency leases and max_sessions decide immediate room.
 		return StatusDeviceRoomQuery{
 			AccountID:                 acc.ID,
 			NoDeviceRegistry:          true,
-			RPMNeeded:                 acc.GetBaseRPM() > 0,
-			WindowCostNeeded:          acc.GetWindowCostLimit() > 0,
 			SessionLimitMax:           acc.GetMaxSessions(),
 			SessionIdleTimeoutSeconds: acc.GetSessionIdleTimeoutMinutes() * 60,
 			TotalMax:                  acc.Concurrency,

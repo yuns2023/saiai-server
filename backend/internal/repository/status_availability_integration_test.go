@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -293,4 +294,77 @@ func TestStatusAvailabilityMigrationWroteSince(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, time.UTC, ts.Location())
 	require.WithinDuration(t, time.Now(), ts, 24*time.Hour)
+}
+
+func TestStatusAvailabilityMultiPlatformEndpointsAndDisclosure(t *testing.T) {
+	ctx := context.Background()
+	f := newMarketFixture(t)
+	af := newAvailabilityFixture(t, f)
+
+	prevAgy := domain.CurrentAntigravitySwitches()
+	prevGrok := domain.CurrentGrokSwitches()
+	t.Cleanup(func() {
+		domain.SetAntigravitySwitches(prevAgy)
+		domain.SetGrokSwitches(prevGrok)
+	})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+
+	openaiTier := f.askTier(t, "0.03", "0.30", "0.01", false)
+	_, err := integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'openai', market_plan = 'codex_plus' WHERE id = $1", openaiTier)
+	require.NoError(t, err)
+	agyTier := f.askTier(t, "0.03", "0.30", "0.01", false)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'antigravity', market_plan = 'agy_pro' WHERE id = $1", agyTier)
+	require.NoError(t, err)
+	grokTier := f.askTier(t, "0.03", "0.30", "0.01", false)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'grok', market_plan = 'grok_pro' WHERE id = $1", grokTier)
+	require.NoError(t, err)
+
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	at := hour.Add(10 * time.Minute)
+	to := hour.Add(time.Hour)
+	devA := availabilityHash("TEST_ONLY_CODEX_A")
+	ms := 400
+
+	// OpenAI: /v1/responses and /responses alias are counted; /v1/responses/compact is excluded.
+	for _, tc := range []struct{ inbound, upstream string }{
+		{"/v1/responses", "/v1/responses"},
+		{"/responses", "/v1/responses"},
+		{"/v1/responses", "/v1/responses/compact"},
+	} {
+		row := af.usageLog(openaiTier, tc.inbound, availabilityStrPtr(devA), at, &ms)
+		up := tc.upstream
+		row.UpstreamEndpoint = &up
+		_, err = af.usage.createSingle(ctx, integrationDB, row)
+		require.NoError(t, err)
+	}
+	// Antigravity & Grok: primary generation counted with user_id fallback ('u:<id>'); control plane excluded.
+	_, err = af.usage.createSingle(ctx, integrationDB, af.usageLog(agyTier, "/antigravity/v1internal:streamGenerateContent", nil, at, &ms))
+	require.NoError(t, err)
+	_, err = af.usage.createSingle(ctx, integrationDB, af.usageLog(agyTier, "/antigravity/v1internal:loadCodeAssist", nil, at, &ms))
+	require.NoError(t, err)
+	_, err = af.usage.createSingle(ctx, integrationDB, af.usageLog(grokTier, "/grok/v1/responses", nil, at, &ms))
+	require.NoError(t, err)
+	_, err = af.usage.createSingle(ctx, integrationDB, af.usageLog(grokTier, "/grok/v1/models", nil, at, &ms))
+	require.NoError(t, err)
+
+	reader := NewStatusAvailabilityReader(integrationDB)
+	data, err := reader.LoadStatusAvailability(ctx, service.StatusAvailabilityQuery{From: hour, HourFrom: hour, To: to})
+	require.NoError(t, err)
+
+	byGroup := map[int64]service.StatusDeviceMinute{}
+	for _, m := range data.Minutes {
+		byGroup[m.GroupID] = m
+	}
+	require.EqualValues(t, 2, byGroup[openaiTier].Success, "/v1/responses + /responses counted, compact excluded")
+	require.True(t, byGroup[openaiTier].Hashed)
+
+	userKey := "u:" + itoa(int(af.userID))
+	require.EqualValues(t, 1, byGroup[agyTier].Success)
+	require.Equal(t, userKey, byGroup[agyTier].Device)
+	require.True(t, byGroup[agyTier].Hashed)
+
+	require.EqualValues(t, 1, byGroup[grokTier].Success)
+	require.Equal(t, userKey, byGroup[grokTier].Device)
+	require.True(t, byGroup[grokTier].Hashed)
 }

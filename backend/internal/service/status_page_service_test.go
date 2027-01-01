@@ -1037,7 +1037,13 @@ func TestStatusMultiPlatformTiersAndSwitches(t *testing.T) {
 	codexAcc := &Account{
 		ID: 20, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
 		Schedulable: true, Concurrency: 3, OwnerUserID: &owner,
-		Extra: map[string]any{"max_sessions": 2, "session_idle_timeout_minutes": 15},
+		Extra: map[string]any{
+			"max_sessions":                 2,
+			"session_idle_timeout_minutes": 15,
+			// Anthropic-only gates must be ignored for OpenAI status checks.
+			"base_rpm":          1,
+			"window_cost_limit": 1.0,
+		},
 	}
 	agyAcc := &Account{
 		ID: 21, Platform: PlatformAntigravity, Type: AccountTypeOAuth, Status: StatusActive,

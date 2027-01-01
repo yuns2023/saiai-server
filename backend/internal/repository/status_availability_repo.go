@@ -51,9 +51,12 @@ const (
 		OR (e.status_code IN (403, 429) AND ` + statusAvailabilityMarkerSQL + `))`
 	// Per-platform primary model generation endpoints (excludes count_tokens,
 	// control-plane endpoints such as loadCodeAssist/models, and /compact).
+	// OpenAI /responses alias is left un-prefixed by NormalizeInboundEndpoint,
+	// while /v1/responses/compact normalizes inbound_endpoint to /v1/responses
+	// and preserves the suffix in upstream_endpoint.
 	statusAvailabilityUsageEndpointSQL = `(
 		(g.platform = 'anthropic' AND u.inbound_endpoint = '/v1/messages')
-		OR (g.platform = 'openai' AND u.inbound_endpoint = '/v1/responses')
+		OR (g.platform = 'openai' AND u.inbound_endpoint IN ('/v1/responses', '/responses') AND u.upstream_endpoint IS DISTINCT FROM '/v1/responses/compact')
 		OR (g.platform = 'antigravity' AND u.inbound_endpoint = '/antigravity/v1internal:streamGenerateContent')
 		OR (g.platform = 'grok' AND u.inbound_endpoint IN ('/grok/v1/responses', '/grok/v1/chat/completions', '/grok/v1/messages'))
 	)`
@@ -63,6 +66,24 @@ const (
 		OR (g.platform = 'antigravity' AND e.request_path = '/antigravity/v1internal:streamGenerateContent')
 		OR (g.platform = 'grok' AND e.request_path IN ('/grok/v1/responses', '/grok/v1/chat/completions', '/grok/v1/messages'))
 	)`
+	// Participant key and disclosure-counting predicate:
+	// - anthropic & openai collect real client device hashes (device_hash);
+	//   API-key fallbacks do not count toward the >=3 disclosure threshold.
+	// - antigravity & grok protocols carry no persistent device UUID, so their
+	//   disclosure key falls back to authenticated user_id ('u:<id>'), which
+	//   still requires >=3 distinct buyer accounts and cannot be gamed by
+	//   multiple conversations or API keys of one user.
+	statusAvailabilityUsageDeviceSQL = `COALESCE(u.device_hash,
+		CASE WHEN g.platform IN ('antigravity', 'grok') AND u.user_id IS NOT NULL THEN 'u:' || u.user_id::text
+		ELSE 'k:' || u.api_key_id::text END)`
+	statusAvailabilityUsageHashedSQL = `(u.device_hash IS NOT NULL OR (g.platform IN ('antigravity', 'grok') AND u.user_id IS NOT NULL))`
+	statusAvailabilityOpsDeviceSQL   = `COALESCE(e.device_hash,
+		CASE WHEN g.platform IN ('antigravity', 'grok') AND e.user_id IS NOT NULL THEN 'u:' || e.user_id::text
+		ELSE 'k:' || e.api_key_id::text END)`
+	statusAvailabilityOpsHashedSQL     = `(e.device_hash IS NOT NULL OR (g.platform IN ('antigravity', 'grok') AND e.user_id IS NOT NULL))`
+	statusAvailabilityLatencyEntitySQL = `CASE WHEN g.platform IN ('antigravity', 'grok')
+		THEN COALESCE(u.device_hash, CASE WHEN u.user_id IS NOT NULL THEN 'u:' || u.user_id::text END)
+		ELSE u.device_hash END`
 )
 
 func (r *statusAvailabilityRepository) LoadStatusAvailability(ctx context.Context, q service.StatusAvailabilityQuery) (*service.StatusAvailabilityData, error) {
@@ -105,7 +126,7 @@ func (r *statusAvailabilityRepository) LoadStatusAvailability(ctx context.Contex
 
 	// Successes: one usage row per served model request.
 	if err := scanStatusDeviceMinutes(ctx, tx, &out.Minutes, `
-		SELECT u.group_id, COALESCE(u.device_hash, 'k:' || u.api_key_id::text), u.device_hash IS NOT NULL,
+		SELECT u.group_id, `+statusAvailabilityUsageDeviceSQL+`, `+statusAvailabilityUsageHashedSQL+`,
 			floor(extract(epoch FROM u.created_at) / 60)::bigint,
 			count(*), 0, 0
 		FROM usage_logs u
@@ -119,7 +140,7 @@ func (r *statusAvailabilityRepository) LoadStatusAvailability(ctx context.Contex
 	}
 	// Capacity rejections and failures.
 	if err := scanStatusDeviceMinutes(ctx, tx, &out.Minutes, `
-		SELECT e.group_id, COALESCE(e.device_hash, 'k:' || e.api_key_id::text), e.device_hash IS NOT NULL,
+		SELECT e.group_id, `+statusAvailabilityOpsDeviceSQL+`, `+statusAvailabilityOpsHashedSQL+`,
 			floor(extract(epoch FROM e.created_at) / 60)::bigint,
 			0,
 			count(*) FILTER (WHERE `+statusAvailabilityCapacitySQL+`),
@@ -131,7 +152,7 @@ func (r *statusAvailabilityRepository) LoadStatusAvailability(ctx context.Contex
 			AND NOT e.is_business_limited
 			AND e.group_id = ANY($3)
 			AND `+statusAvailabilityOpsEndpointSQL+`
-			AND (e.device_hash IS NOT NULL OR e.api_key_id IS NOT NULL)
+			AND (e.device_hash IS NOT NULL OR e.api_key_id IS NOT NULL OR (g.platform IN ('antigravity', 'grok') AND e.user_id IS NOT NULL))
 			AND (`+statusAvailabilityCapacitySQL+` OR `+statusAvailabilityFailureSQL+`)
 		GROUP BY 1, 2, 3, 4`,
 		q.From, q.To, pq.Array(groupIDs)); err != nil {
@@ -139,10 +160,10 @@ func (r *statusAvailabilityRepository) LoadStatusAvailability(ctx context.Contex
 	}
 	// First-event latency of the successes (raw samples; per hour in the
 	// hourly window, per day in the daily window). Devices = distinct
-	// non-null hashes among the samples.
+	// disclosure entities among the samples.
 	latRows, err := tx.QueryContext(ctx, `
 		SELECT u.group_id, true, (floor(extract(epoch FROM u.created_at) / 3600) * 3600)::bigint,
-			count(*), count(DISTINCT u.device_hash),
+			count(*), count(DISTINCT `+statusAvailabilityLatencyEntitySQL+`),
 			percentile_cont(0.5) WITHIN GROUP (ORDER BY u.first_token_ms),
 			percentile_cont(0.95) WITHIN GROUP (ORDER BY u.first_token_ms)
 		FROM usage_logs u
@@ -153,7 +174,7 @@ func (r *statusAvailabilityRepository) LoadStatusAvailability(ctx context.Contex
 		GROUP BY 1, 3
 		UNION ALL
 		SELECT u.group_id, false, (floor(extract(epoch FROM u.created_at) / 86400) * 86400)::bigint,
-			count(*), count(DISTINCT u.device_hash),
+			count(*), count(DISTINCT `+statusAvailabilityLatencyEntitySQL+`),
 			percentile_cont(0.5) WITHIN GROUP (ORDER BY u.first_token_ms),
 			percentile_cont(0.95) WITHIN GROUP (ORDER BY u.first_token_ms)
 		FROM usage_logs u
