@@ -1,7 +1,7 @@
-import type { HostedUsageSummary, HostedWindow, OwnedAccount, PlanKind } from '@/api/hosted'
+import type { ClaudePlanKind, HostedUsageSummary, HostedWindow, OwnedAccount, PlanKind } from '@/api/hosted'
 import { isZeroDecimal, parseDecimal, rate, sumDecimals } from './format'
 import { fromUnits, groupAskRange, isAskGroup, listPercent, rateUnits } from './market'
-import { platformMeta } from './platforms'
+import { platformMeta, type SupportedPlatform } from './platforms'
 
 /**
  * Date range for the hosted-account usage API: local calendar days in the UI,
@@ -154,14 +154,44 @@ export function planName(slug: string | null | undefined): string {
   return PLAN_NAMES[s.toLowerCase()] ?? s.charAt(0).toUpperCase() + s.slice(1)
 }
 
-/** The five real plans, in the order the owner picks from: the individual plans first, then the Team seats. */
-export const PLAN_KINDS: readonly PlanKind[] = ['pro', 'max', 'ultra', 'team_standard', 'team_premium']
+/** The five real Claude plans, in the order the owner picks from: the individual plans first, then the Team seats. */
+export const PLAN_KINDS: readonly ClaudePlanKind[] = ['pro', 'max', 'ultra', 'team_standard', 'team_premium']
 
-const PLAN_KIND_NAMES: Record<string, string> = { pro: 'Pro', team_standard: 'Team Standard', max: 'Max', team_premium: 'Team Premium', ultra: 'Ultra' }
+/** Per-platform selectable plan kinds for self-onboarding. */
+export const PLAN_KINDS_BY_PLATFORM: Record<SupportedPlatform, readonly PlanKind[]> = {
+  anthropic: PLAN_KINDS,
+  openai: ['codex_plus', 'codex_pro', 'codex_team'],
+  antigravity: ['agy_standard', 'agy_pro', 'agy_ultra'],
+  grok: ['grok_pro', 'grok_heavy']
+}
 
-/** A declared kind for people ("Team Standard"); '' when absent or unknown (the caller shows 未标注). */
+/** Plan kinds available for one platform (defaults to Claude kinds for unknown platforms). */
+export function planKindsForPlatform(platform: string | null | undefined): readonly PlanKind[] {
+  if (platform === 'anthropic' || platform === 'openai' || platform === 'antigravity' || platform === 'grok') {
+    return PLAN_KINDS_BY_PLATFORM[platform]
+  }
+  return PLAN_KINDS
+}
+
+const PLAN_KIND_NAMES = new Map<string, string>([
+  ['pro', 'Pro'],
+  ['team_standard', 'Team Standard'],
+  ['max', 'Max'],
+  ['team_premium', 'Team Premium'],
+  ['ultra', 'Ultra'],
+  ['codex_plus', 'Codex Plus'],
+  ['codex_pro', 'Codex Pro'],
+  ['codex_team', 'Codex Team'],
+  ['agy_standard', 'Antigravity Standard'],
+  ['agy_pro', 'Antigravity Pro'],
+  ['agy_ultra', 'Antigravity Ultra'],
+  ['grok_pro', 'Grok Pro'],
+  ['grok_heavy', 'Grok Heavy']
+])
+
+/** A declared kind for people ("Team Standard", "Codex Plus"); '' when absent or unknown (the caller shows 未标注). */
 export function planKindName(kind: string | null | undefined): string {
-  return (kind && PLAN_KIND_NAMES[kind]) || ''
+  return (typeof kind === 'string' && PLAN_KIND_NAMES.get(kind)) || ''
 }
 
 const SELL_PLAN_NAMES = new Map<string, string>([

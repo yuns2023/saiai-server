@@ -1,17 +1,51 @@
 /**
- * Owner-declared real Claude plan of a hosted account (a label: a setup-token
- * cannot prove it, buyers never see it). Selling uses the market plan slug:
- * Pro and Team Standard sell as `pro`, Max and Team Premium as `max`, Ultra as
- * `ultra` (backend service.MarketPlanForKind).
+ * Owner-declared real subscription plan of a hosted account (a label: upstream
+ * credentials cannot prove it, buyers never see it). Selling uses the market
+ * plan slug (backend service.MarketPlanForKind):
+ * - Claude: Pro / Team Standard → `pro`, Max / Team Premium → `max`, Ultra → `ultra`
+ * - OpenAI / Codex: `codex_plus`, `codex_pro`, `codex_team` (1:1)
+ * - Antigravity: `agy_standard`, `agy_pro`, `agy_ultra` (1:1)
+ * - Grok: `grok_pro`, `grok_heavy` (1:1)
  */
 export const PLAN_KINDS = ['pro', 'team_standard', 'max', 'team_premium', 'ultra'] as const
 export type PlanKind = (typeof PLAN_KINDS)[number]
 
-const NAMES: Record<string, string> = { pro: 'Pro', team_standard: 'Team Standard', max: 'Max', team_premium: 'Team Premium', ultra: 'Ultra' }
+export const ALL_PLAN_KINDS = [
+  'pro',
+  'team_standard',
+  'max',
+  'team_premium',
+  'ultra',
+  'codex_plus',
+  'codex_pro',
+  'codex_team',
+  'agy_standard',
+  'agy_pro',
+  'agy_ultra',
+  'grok_pro',
+  'grok_heavy'
+] as const
+export type AnyPlanKind = (typeof ALL_PLAN_KINDS)[number]
 
-/** "Team Standard"; '' when absent or unknown (callers show 未标注). */
+const NAMES = new Map<string, string>([
+  ['pro', 'Pro'],
+  ['team_standard', 'Team Standard'],
+  ['max', 'Max'],
+  ['team_premium', 'Team Premium'],
+  ['ultra', 'Ultra'],
+  ['codex_plus', 'Codex Plus'],
+  ['codex_pro', 'Codex Pro'],
+  ['codex_team', 'Codex Team'],
+  ['agy_standard', 'Antigravity Standard'],
+  ['agy_pro', 'Antigravity Pro'],
+  ['agy_ultra', 'Antigravity Ultra'],
+  ['grok_pro', 'Grok Pro'],
+  ['grok_heavy', 'Grok Heavy']
+])
+
+/** "Team Standard" / "Codex Plus"; '' when absent or unknown (callers show 未标注). */
 export function planKindName(kind: string | null | undefined): string {
-  return (kind && NAMES[kind]) || ''
+  return (typeof kind === 'string' && NAMES.get(kind)) || ''
 }
 
 export function isPlanKind(v: unknown): v is PlanKind {
@@ -29,6 +63,15 @@ export function marketPlanForKind(kind: string | null | undefined): string {
       return 'max'
     case 'ultra':
       return 'ultra'
+    case 'codex_plus':
+    case 'codex_pro':
+    case 'codex_team':
+    case 'agy_standard':
+    case 'agy_pro':
+    case 'agy_ultra':
+    case 'grok_pro':
+    case 'grok_heavy':
+      return kind
     default:
       return ''
   }

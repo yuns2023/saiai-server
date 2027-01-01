@@ -490,7 +490,7 @@ describe('HostedOnboard', () => {
     await w.get('[data-testid=onboard-code]').setValue('abc#xyz')
     await w.get('form').trigger('submit')
     await flushPromises()
-    expect(w.get('[data-testid=onboard-error]').text()).toContain('这个 Claude 号已在托管中或审核中。请联系站点管理员。')
+    expect(w.get('[data-testid=onboard-error]').text()).toContain('这个账号已在托管中或审核中。请联系站点管理员。')
   })
 
   it('never shows the server message text for an unknown failure', async () => {

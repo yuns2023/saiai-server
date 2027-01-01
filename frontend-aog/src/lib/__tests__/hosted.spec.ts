@@ -1,5 +1,19 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup, localMidnight, rangeProblem, rfc3339, sellPlanName, utcWindow } from '../hosted'
+import {
+  PLAN_KINDS_BY_PLATFORM,
+  feeRate,
+  groupLabel,
+  groupRate,
+  groupRateText,
+  isHostedGroup,
+  localMidnight,
+  planKindName,
+  planKindsForPlatform,
+  rangeProblem,
+  rfc3339,
+  sellPlanName,
+  utcWindow
+} from '../hosted'
 
 /** Runs the block with the process time zone switched (Node re-reads TZ on assignment). */
 function inZone(zone: string, fn: () => void): () => void {
@@ -123,5 +137,38 @@ describe('hosted group rate', () => {
     expect(sellPlanName('')).toBe('')
     expect(sellPlanName(null)).toBe('')
     expect(sellPlanName(undefined)).toBe('')
+  })
+
+  it('formats all 13 plan kinds across all 4 platforms safely (prototype-safe)', () => {
+    expect(PLAN_KINDS_BY_PLATFORM).toEqual({
+      anthropic: ['pro', 'max', 'ultra', 'team_standard', 'team_premium'],
+      openai: ['codex_plus', 'codex_pro', 'codex_team'],
+      antigravity: ['agy_standard', 'agy_pro', 'agy_ultra'],
+      grok: ['grok_pro', 'grok_heavy']
+    })
+    expect(planKindsForPlatform('openai')).toEqual(['codex_plus', 'codex_pro', 'codex_team'])
+    expect(planKindsForPlatform('antigravity')).toEqual(['agy_standard', 'agy_pro', 'agy_ultra'])
+    expect(planKindsForPlatform('grok')).toEqual(['grok_pro', 'grok_heavy'])
+    expect(planKindsForPlatform('unknown')).toEqual(['pro', 'max', 'ultra', 'team_standard', 'team_premium'])
+
+    const cases: Array<[string, string]> = [
+      ['pro', 'Pro'],
+      ['team_standard', 'Team Standard'],
+      ['max', 'Max'],
+      ['team_premium', 'Team Premium'],
+      ['ultra', 'Ultra'],
+      ['codex_plus', 'Codex Plus'],
+      ['codex_pro', 'Codex Pro'],
+      ['codex_team', 'Codex Team'],
+      ['agy_standard', 'Antigravity Standard'],
+      ['agy_pro', 'Antigravity Pro'],
+      ['agy_ultra', 'Antigravity Ultra'],
+      ['grok_pro', 'Grok Pro'],
+      ['grok_heavy', 'Grok Heavy']
+    ]
+    for (const [k, label] of cases) expect(planKindName(k), k).toBe(label)
+    for (const bad of ['', 'unknown', 'constructor', 'toString', '__proto__']) expect(planKindName(bad), bad).toBe('')
+    expect(planKindName(null)).toBe('')
+    expect(planKindName(undefined)).toBe('')
   })
 })

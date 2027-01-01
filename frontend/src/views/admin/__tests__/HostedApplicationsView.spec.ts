@@ -51,6 +51,7 @@ vi.mock('vue-i18n', () => ({
       key.startsWith('admin.hostedApplications.statuses.') ||
       key.startsWith('admin.hostedApplications.errors.SELF_ONBOARD_') ||
       key.startsWith('admin.hostedApplications.errors.UPSTREAM_') ||
+      key.startsWith('admin.hostedApplications.errors.GROUP_PLATFORM_') ||
       key.startsWith('admin.hostedApplications.errors.MARKET_PLAN_')
   })
 }))
@@ -508,6 +509,97 @@ describe('Hosting applications (admin)', () => {
       await flushPromises()
       expect((planSelect(w).element as HTMLSelectElement).value).toBe('')
       expect(w.get('[data-testid=approve-kind]').text()).toContain('admin.hostedApplications.kindUnknown')
+    })
+  })
+
+  describe('multi-platform applications', () => {
+    const planSelect = (w: Awaited<ReturnType<typeof mountView>>) => w.get('[data-testid=market-plan-select]')
+    const multiGroups = [
+      ...planGroups,
+      { id: 10, name: 'Codex Plus Tier', platform: 'openai', status: 'active', rate_multiplier: 1.2, market_tier: true, market_plan: 'codex_plus' },
+      { id: 11, name: 'Codex Pro Tier', platform: 'openai', status: 'active', rate_multiplier: 1.5, market_tier: true, market_plan: 'codex_pro' },
+      { id: 12, name: 'AGY Ultra Tier', platform: 'antigravity', status: 'active', rate_multiplier: 1.4, market_tier: true, market_plan: 'agy_ultra' },
+      { id: 13, name: 'Grok Heavy Tier', platform: 'grok', status: 'active', rate_multiplier: 1.3, market_tier: true, market_plan: 'grok_heavy' }
+    ]
+    const claudeApp = { ...withProxy, id: 20, platform: 'anthropic', plan_kind: 'pro', display_name: 'Claude Pro 号' }
+    const codexApp = { ...withProxy, id: 21, platform: 'openai', plan_kind: 'codex_pro', display_name: 'Codex Pro 号' }
+    const agyApp = { ...withProxy, id: 22, platform: 'antigravity', plan_kind: 'agy_ultra', display_name: 'AGY Ultra 号' }
+    const grokApp = { ...withProxy, id: 23, platform: 'grok', plan_kind: 'grok_heavy', display_name: 'Grok Heavy 号' }
+
+    it('renders platform badges and localized plan kinds across all 4 platforms', async () => {
+      list.mockResolvedValue({ items: [claudeApp, codexApp, agyApp, grokApp], total: 4, page: 1, page_size: 20, pages: 1 })
+      groupsGetAll.mockResolvedValue(structuredClone(multiGroups))
+      const w = await mountView()
+
+      expect(row(w, 20).get('[data-testid=platform-badge]').text()).toBe('Claude')
+      expect(row(w, 20).get('[data-testid=app-kind]').text()).toContain('"kind":"Pro"')
+      expect(row(w, 21).get('[data-testid=platform-badge]').text()).toBe('Codex')
+      expect(row(w, 21).get('[data-testid=app-kind]').text()).toContain('"kind":"Codex Pro"')
+      expect(row(w, 22).get('[data-testid=platform-badge]').text()).toBe('Antigravity')
+      expect(row(w, 22).get('[data-testid=app-kind]').text()).toContain('"kind":"Antigravity Ultra"')
+      expect(row(w, 23).get('[data-testid=platform-badge]').text()).toBe('Grok')
+      expect(row(w, 23).get('[data-testid=app-kind]').text()).toContain('"kind":"Grok Heavy"')
+    })
+
+    it('scopes market plan options, presets, and default preselection to the application platform', async () => {
+      list.mockResolvedValue({ items: [codexApp, agyApp, grokApp], total: 3, page: 1, page_size: 20, pages: 1 })
+      groupsGetAll.mockResolvedValue(structuredClone(multiGroups))
+      const w = await mountView()
+
+      // Open Codex approval dialog: options scoped to openai, codex_pro auto-preselected, Codex presets rendered.
+      await row(w, 21).get('[data-testid=approve]').trigger('click')
+      await flushPromises()
+      expect(w.get('[data-testid=approve-platform-badge]').text()).toBe('Codex')
+      expect((planSelect(w).element as HTMLSelectElement).value).toBe('codex_pro')
+      expect(w.find('[data-testid=market-plan-preset-codex_plus]').exists()).toBe(true)
+      expect(w.find('[data-testid=market-plan-preset-codex_pro]').exists()).toBe(true)
+      expect(w.find('[data-testid=market-plan-preset-codex_team]').attributes('disabled')).toBeDefined()
+      expect(w.find('[data-testid=market-plan-preset-pro]').exists()).toBe(false)
+
+      // Clicking Codex Plus preset switches plan and shows mismatch warning against declared codex_pro.
+      await w.get('[data-testid=market-plan-preset-codex_plus]').trigger('click')
+      expect((planSelect(w).element as HTMLSelectElement).value).toBe('codex_plus')
+      expect(w.get('[data-testid=approve-kind-mismatch]').text()).toContain('"plan":"codex_pro"')
+
+      approve.mockResolvedValueOnce({ application: { ...codexApp, status: 'approved', account_id: 201 }, account_id: 201, group_id: 51 })
+      await w.get('[data-testid=approve-dialog]').trigger('submit')
+      await flushPromises()
+      expect(approve).toHaveBeenCalledWith(21, expect.objectContaining({ market_plan: 'codex_plus', proxy_mode: 'submitted' }))
+      await w.get('.dialog button.btn-primary').trigger('click')
+
+      // Open Antigravity approval dialog: agy_ultra auto-preselected, AGY presets shown.
+      await row(w, 22).get('[data-testid=approve]').trigger('click')
+      await flushPromises()
+      expect(w.get('[data-testid=approve-platform-badge]').text()).toBe('Antigravity')
+      expect((planSelect(w).element as HTMLSelectElement).value).toBe('agy_ultra')
+      expect(w.find('[data-testid=market-plan-preset-agy_ultra]').attributes('disabled')).toBeUndefined()
+      expect(w.find('[data-testid=market-plan-preset-agy_pro]').attributes('disabled')).toBeDefined()
+      await w.get('.dialog button.btn-secondary').trigger('click')
+
+      // Open Grok approval dialog: grok_heavy auto-preselected, Grok presets shown.
+      await row(w, 23).get('[data-testid=approve]').trigger('click')
+      await flushPromises()
+      expect(w.get('[data-testid=approve-platform-badge]').text()).toBe('Grok')
+      expect((planSelect(w).element as HTMLSelectElement).value).toBe('grok_heavy')
+      expect(w.find('[data-testid=market-plan-preset-grok_heavy]').attributes('disabled')).toBeUndefined()
+      expect(w.find('[data-testid=market-plan-preset-grok_pro]').attributes('disabled')).toBeDefined()
+
+      // GROUP_PLATFORM_NOT_AVAILABLE refusal maps cleanly.
+      approve.mockRejectedValueOnce({ status: 400, reason: 'GROUP_PLATFORM_NOT_AVAILABLE', message: 'hidden' })
+      await w.get('[data-testid=approve-dialog]').trigger('submit')
+      await flushPromises()
+      expect(showError).toHaveBeenCalledWith('admin.hostedApplications.errors.GROUP_PLATFORM_NOT_AVAILABLE')
+    })
+
+    it('reject flow works cleanly for non-Anthropic applications', async () => {
+      list.mockResolvedValue({ items: [grokApp], total: 1, page: 1, page_size: 20, pages: 1 })
+      reject.mockResolvedValueOnce({ ...grokApp, status: 'rejected', reject_reason: '无有效订阅' })
+      const w = await mountView()
+      await row(w, 23).get('[data-testid=reject]').trigger('click')
+      await w.get('[data-testid=reject-reason]').setValue('无有效订阅')
+      await w.get('[data-testid=reject-dialog]').trigger('submit')
+      await flushPromises()
+      expect(reject).toHaveBeenCalledWith(23, '无有效订阅')
     })
   })
 })

@@ -75,4 +75,44 @@ describe('hostedApi', () => {
     expect(await hostedApi.listApplications()).toEqual([])
     expect(http.get).toHaveBeenLastCalledWith('/hosted/applications')
   })
+
+  it('parses multi-platform config fields safely and posts platform/proxy to /hosted/self-onboard/auth-url', async () => {
+    http.get.mockResolvedValue({
+      data: {
+        enabled: true,
+        exchange_proxy_configured: false,
+        max_pending: 3,
+        auto_approve_enabled: true,
+        fee_rate: 0.01,
+        platforms: ['anthropic', 'openai', 'antigravity', 'grok', '', 42],
+        fee_rates_by_platform: {
+          anthropic: 0.01,
+          openai: 0.02,
+          grok: 0,
+          bad_neg: -1,
+          bad_str: '0.05',
+          constructor: 0.99
+        }
+      }
+    })
+    const cfg = await hostedApi.selfOnboardConfig()
+    expect(cfg).toEqual({
+      enabled: true,
+      exchange_proxy_configured: false,
+      max_pending: 3,
+      auto_approve_enabled: true,
+      fee_rate: 0.01,
+      platforms: ['anthropic', 'openai', 'antigravity', 'grok'],
+      fee_rates_by_platform: { anthropic: 0.01, openai: 0.02, grok: 0 }
+    })
+
+    http.post.mockResolvedValue({ data: { session_id: 'g-1', platform: 'grok', auth_flow: 'device_code', user_code: 'ABCD-1234', expires_at: '2026-11-18T02:00:00Z' } })
+    const proxy = { protocol: 'socks5h' as const, host: 'proxy.example.com', port: 1080 }
+    await hostedApi.createAuthUrl({ platform: 'grok', proxy })
+    expect(http.post).toHaveBeenLastCalledWith('/hosted/self-onboard/auth-url', { platform: 'grok', proxy })
+
+    const grokSubmit = { platform: 'grok', session_id: 'g-1', display_name: 'My Grok', proxy, plan_kind: 'grok_pro' as const }
+    await hostedApi.submitApplication(grokSubmit)
+    expect(http.post).toHaveBeenLastCalledWith('/hosted/applications', grokSubmit, { timeout: 60_000 })
+  })
 })

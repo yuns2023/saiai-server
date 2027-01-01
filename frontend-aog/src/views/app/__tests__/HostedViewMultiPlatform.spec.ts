@@ -459,4 +459,99 @@ describe('HostedView multi-platform accounts', () => {
     expect(w.get('[data-testid=hosted-account-42] [data-testid=hosted-row-limits]').text()).toBe('Grok 额度 80%')
     expect(w.get('[data-testid=hosted-account-43] [data-testid=hosted-row-limits]').text()).toBe('Grok 额度 —')
   })
+
+  it('shows hosted_plan_kind on non-Anthropic cards and platform badges + all-platform plan kinds on applications', async () => {
+    const codexWithKind = makeAccount({
+      account_id: 70,
+      application_name: 'Codex Plus 号',
+      platform: 'openai',
+      type: 'oauth',
+      hosted_plan_kind: 'codex_plus',
+      market_plan: 'codex_plus',
+      market_status: 'unlisted'
+    })
+    const grokWithKind = makeAccount({
+      account_id: 71,
+      application_name: 'Grok Heavy 号',
+      platform: 'grok',
+      type: 'oauth',
+      hosted_plan_kind: 'grok_heavy',
+      market_plan: null,
+      market_status: null
+    })
+
+    hosted.listOwnedAccounts.mockResolvedValue([codexWithKind, grokWithKind])
+    hosted.listOwnedAccountUsage.mockResolvedValue({ items: [], next_cursor: null })
+    hosted.selfOnboardConfig.mockResolvedValue({
+      enabled: true,
+      exchange_proxy_configured: true,
+      max_pending: 3,
+      auto_approve_enabled: false,
+      fee_rate: 0.01,
+      platforms: ['anthropic', 'openai', 'antigravity', 'grok']
+    })
+    hosted.listApplications.mockResolvedValue([
+      {
+        id: 101,
+        status: 'pending',
+        display_name: '我的 Codex',
+        platform: 'openai',
+        plan_kind: 'codex_team',
+        upstream_email: 'codex@example.com',
+        proxy_display: 'socks5h://p.example.com:1080',
+        reject_reason: '',
+        account_id: null,
+        created_at: '2026-11-19T02:00:00Z',
+        reviewed_at: null
+      },
+      {
+        id: 102,
+        status: 'pending',
+        display_name: '我的 AGY',
+        platform: 'antigravity',
+        plan_kind: 'agy_pro',
+        upstream_email: 'agy@example.com',
+        proxy_display: '',
+        reject_reason: '',
+        account_id: null,
+        created_at: '2026-11-19T01:00:00Z',
+        reviewed_at: null
+      },
+      {
+        id: 103,
+        status: 'pending',
+        display_name: '我的 Grok',
+        platform: 'grok',
+        plan_kind: 'grok_heavy',
+        upstream_email: 'grok@example.com',
+        proxy_display: 'http://p.example.com:8080',
+        reject_reason: '',
+        account_id: null,
+        created_at: '2026-11-19T00:00:00Z',
+        reviewed_at: null
+      }
+    ])
+    market.getListing.mockImplementation(async (id: number) => makeNonAnthropicMarketView(id))
+    market.earnings.mockResolvedValue(ZERO_EARNINGS)
+    market.entries.mockResolvedValue({ items: [], next_cursor: null })
+
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const router = await hostedRouter({})
+    const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
+    await flushPromises()
+
+    expect(w.get('[data-testid=hosted-account-70] [data-testid=hosted-kind]').text()).toBe('Codex Plus 订阅 · 在 Codex Plus 套餐出售')
+    expect(w.get('[data-testid=hosted-account-71] [data-testid=hosted-kind]').text()).toBe('Grok Heavy 订阅')
+
+    await w.get('[data-testid=hosted-tab-add]').trigger('click')
+    await flushPromises()
+
+    expect(w.get('[data-testid=app-101] [data-testid=app-platform]').text()).toBe('Codex')
+    expect(w.get('[data-testid=app-101] [data-testid=app-kind]').text()).toBe('订阅类型：Codex Team')
+    expect(w.get('[data-testid=app-102] [data-testid=app-platform]').text()).toBe('AGY')
+    expect(w.get('[data-testid=app-102] [data-testid=app-kind]').text()).toBe('订阅类型：Antigravity Pro')
+    expect(w.get('[data-testid=app-103] [data-testid=app-platform]').text()).toBe('Grok')
+    expect(w.get('[data-testid=app-103] [data-testid=app-kind]').text()).toBe('订阅类型：Grok Heavy')
+  })
 })

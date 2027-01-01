@@ -77,15 +77,22 @@ export interface OwnedAccount {
   market_status?: OwnedMarketStatus | string | null
   /** The real Claude plan I declared (a label: never shown to buyers); null = not labelled. Absent from older servers (unknown). */
   claude_plan_kind?: PlanKind | string | null
+  /** The real plan I declared across all hosted platforms (coalesces hosted_plan_kind and claude_plan_kind); null = not labelled. Absent from older servers (unknown). */
+  hosted_plan_kind?: PlanKind | string | null
   /** The 套餐 the listing sells under (e.g. "pro"); null = no listing. Absent from older servers (unknown). */
   market_plan?: string | null
 }
 
 /** The real plan of a Claude account, declared by its owner (Team seats: team_standard / team_premium). */
-export type PlanKind = 'pro' | 'team_standard' | 'max' | 'team_premium' | 'ultra'
+export type ClaudePlanKind = 'pro' | 'team_standard' | 'max' | 'team_premium' | 'ultra'
+export type OpenAIPlanKind = 'codex_plus' | 'codex_pro' | 'codex_team'
+export type AntigravityPlanKind = 'agy_standard' | 'agy_pro' | 'agy_ultra'
+export type GrokPlanKind = 'grok_pro' | 'grok_heavy'
+/** The real plan of a hosted account across all supported self-onboarding platforms. */
+export type PlanKind = ClaudePlanKind | OpenAIPlanKind | AntigravityPlanKind | GrokPlanKind
 
 
-/** Self-onboarding: submit my own Claude account (setup-token) for hosting; an administrator approves. */
+/** Self-onboarding: submit my own subscription account for hosting; an administrator approves (or auto-approves). */
 export interface SelfOnboardConfig {
   enabled: boolean
   /** false: the site has no exchange proxy, so my own proxy is required. */
@@ -95,13 +102,31 @@ export interface SelfOnboardConfig {
   auto_approve_enabled: boolean
   /** Hosting fee (× standard price) my own use of a new account is billed at; null when unknown (older servers, read failure). */
   fee_rate: number | null
+  /** Platforms open for self-onboarding (absent from older servers: anthropic only). */
+  platforms?: string[]
+  /** Effective hosting fee per visible platform (absent from older servers or read failure). */
+  fee_rates_by_platform?: Record<string, number>
+}
+
+export type SelfOnboardAuthFlow = 'pkce' | 'device_code'
+
+export interface SelfOnboardAuthUrlRequest {
+  platform?: string
+  proxy?: SelfOnboardProxy
 }
 
 export interface SelfOnboardAuthUrl {
   session_id: string
-  auth_url: string
+  /** Present for PKCE flows (anthropic, openai, antigravity); omitted for device_code (grok). */
+  auth_url?: string
   /** RFC3339. */
   expires_at: string
+  platform?: string
+  auth_flow?: SelfOnboardAuthFlow | string
+  verification_uri?: string
+  verification_uri_complete?: string
+  user_code?: string
+  interval_seconds?: number
 }
 
 export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h'
@@ -115,9 +140,10 @@ export interface SelfOnboardProxy {
 }
 
 export interface SelfOnboardSubmit {
+  platform?: string
   session_id: string
-  /** The `code#state` string claude.ai shows after authorising. */
-  code: string
+  /** The `code#state` or callback URL / code for PKCE flows; omitted for device_code (Grok). */
+  code?: string
   display_name: string
   proxy?: SelfOnboardProxy
   /** The real plan of the account (required). */
@@ -130,6 +156,8 @@ export interface HostedApplication {
   id: number
   status: ApplicationStatus | string
   display_name: string
+  /** Upstream platform (e.g. "anthropic", "openai", "antigravity", "grok"). Absent from older servers. */
+  platform?: string
   upstream_email: string
   /** "socks5h://host:port", or "" when I did not submit a proxy. Never carries credentials. */
   proxy_display: string
@@ -198,15 +226,31 @@ export const hostedApi = {
   /* ---------- Self-onboarding ---------- */
   async selfOnboardConfig(): Promise<SelfOnboardConfig> {
     const { data } = await api.get<SelfOnboardConfig>('/hosted/self-onboard/config')
-    return {
+    const out: SelfOnboardConfig = {
       enabled: data?.enabled === true,
       exchange_proxy_configured: data?.exchange_proxy_configured === true,
       max_pending: typeof data?.max_pending === 'number' ? data.max_pending : 3,
       auto_approve_enabled: data?.auto_approve_enabled === true,
       fee_rate: typeof data?.fee_rate === 'number' && Number.isFinite(data.fee_rate) && data.fee_rate >= 0 ? data.fee_rate : null
     }
+    if (Array.isArray(data?.platforms)) {
+      out.platforms = data.platforms.filter((p): p is string => typeof p === 'string' && p.trim() !== '')
+    }
+    if (data?.fee_rates_by_platform && typeof data.fee_rates_by_platform === 'object' && !Array.isArray(data.fee_rates_by_platform)) {
+      const rates: Record<string, number> = {}
+      for (const [k, v] of Object.entries(data.fee_rates_by_platform)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) rates[k] = v
+      }
+      if (Object.keys(rates).length > 0) out.fee_rates_by_platform = rates
+    }
+    return out
   },
-  async createAuthUrl(): Promise<SelfOnboardAuthUrl> {
+  async createAuthUrl(params?: SelfOnboardAuthUrlRequest): Promise<SelfOnboardAuthUrl> {
+    if (params && (params.platform || params.proxy)) {
+      const { data } = await api.post<SelfOnboardAuthUrl>('/hosted/self-onboard/auth-url', params)
+      return data
+    }
     const { data } = await api.post<SelfOnboardAuthUrl>('/hosted/applications/auth-url')
     return data
   },

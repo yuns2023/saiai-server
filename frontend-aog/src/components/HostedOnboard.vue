@@ -32,8 +32,17 @@
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { serverNow } from '@/api/client'
-import { hostedApi, type HostedApplication, type PlanKind, type SelfOnboardAuthUrl, type SelfOnboardConfig } from '@/api'
-import { PLAN_KINDS, feePercent, feeRate, planKindName } from '@/lib/hosted'
+import {
+  hostedApi,
+  type HostedApplication,
+  type PlanKind,
+  type SelfOnboardAuthUrl,
+  type SelfOnboardConfig,
+  type SelfOnboardProxy,
+  type SelfOnboardSubmit
+} from '@/api'
+import { feePercent, feeRate, planKindName, planKindsForPlatform } from '@/lib/hosted'
+import { PLATFORM_ORDER, platformMeta, type SupportedPlatform } from '@/lib/platforms'
 import { shortTime } from '@/lib/format'
 import { intlLocale } from '@/i18n'
 import { useHostedStore } from '@/stores/hosted'
@@ -45,12 +54,13 @@ import {
   checkProxy,
   emptyProxy,
   MAX_DISPLAY_NAME,
-  normalizeAuthCode,
+  normalizeAuthCodeForPlatform,
   onboardCorrelationId,
   onboardErrorCode,
   onboardErrorKey,
   PROXY_PROTOCOLS,
   proxyPayload,
+  retryAfterSeconds,
   submitNeedsNewLink,
   type ProxyField
 } from '@/lib/selfOnboard'
@@ -81,20 +91,80 @@ async function acknowledge(): Promise<void> {
 
 const proxyRequired = computed(() => !props.config.exchange_proxy_configured)
 const autoApprove = computed(() => props.config.auto_approve_enabled === true)
+
+/* ---------- Platform selection ---------- */
+const availablePlatforms = computed<SupportedPlatform[]>(() => {
+  const raw = props.config.platforms
+  if (!Array.isArray(raw) || raw.length === 0) return ['anthropic']
+  const set = new Set(raw)
+  const filtered = PLATFORM_ORDER.filter((p) => set.has(p))
+  return filtered.length > 0 ? filtered : ['anthropic']
+})
+const hasMultiplePlatforms = computed(() => availablePlatforms.value.length > 1)
+const selectedPlatform = ref<SupportedPlatform>(availablePlatforms.value[0])
+const currentPlanKinds = computed(() => planKindsForPlatform(selectedPlatform.value))
+
+/** Effective fee rate for the currently selected platform; null when unknown. */
+const activeFeeRate = computed<number | null>(() => {
+  const byPlatform = props.config.fee_rates_by_platform
+  if (byPlatform && Object.prototype.hasOwnProperty.call(byPlatform, selectedPlatform.value)) {
+    const r = byPlatform[selectedPlatform.value]
+    if (typeof r === 'number' && Number.isFinite(r) && r >= 0) return r
+  }
+  if (selectedPlatform.value === 'anthropic') {
+    const r = props.config.fee_rate
+    if (typeof r === 'number' && Number.isFinite(r) && r >= 0) return r
+  }
+  return null
+})
+
 /** The actual fee when the server sent it; the generic sentence otherwise. */
 const feeText = computed(() => {
-  const r = props.config.fee_rate
+  const r = activeFeeRate.value
   if (typeof r !== 'number' || !Number.isFinite(r) || r < 0) return t('onboard.fee')
   return r === 0 ? t('onboard.feeFree') : t('onboard.feeRate', { rate: feeRate(r), pct: feePercent(r) })
 })
 const pendingFull = computed(() => props.pendingCount !== null && props.config.max_pending > 0 && props.pendingCount >= props.config.max_pending)
 
-/* ---------- Step 1: authorisation link ---------- */
+/* ---------- Step 1: authorisation link / Grok device code ---------- */
 const link = ref<SelfOnboardAuthUrl | null>(null)
 const linking = ref(false)
 const now = ref(Date.now())
 let ticker: number | undefined
 let alive = true
+/** Generation counter: bumped on platform switch, Grok proxy edit, new link, or unmount so stale async replies are ignored. */
+let flowSeq = 0
+
+/** Grok device-code polling state. */
+let pollTimer: number | undefined
+let pollTicker: number | undefined
+const pollWaiting = ref(false)
+const pollTargetAt = ref(0)
+const pollSecondsLeft = ref(0)
+/** Proxy signature bound to the active Grok device-code session; editing proxy invalidates it. */
+const grokSessionProxySig = ref<string | null>(null)
+const grokProxyDirtyNotice = ref(false)
+/** Whether proxy validation errors should already show (e.g. user clicked "获取设备码" with invalid/missing proxy). */
+const proxyTried = ref(false)
+
+const isDeviceCodeFlow = computed(() => selectedPlatform.value === 'grok' || link.value?.auth_flow === 'device_code')
+const deviceAuthHref = computed(() => {
+  const raw = (link.value?.verification_uri_complete || link.value?.verification_uri || '').trim()
+  return /^https?:\/\//i.test(raw) ? raw : ''
+})
+
+const step1LeadKey = computed(() => {
+  if (selectedPlatform.value === 'openai') return 'onboard.step1Lead_openai'
+  if (selectedPlatform.value === 'antigravity') return 'onboard.step1Lead_antigravity'
+  if (selectedPlatform.value === 'grok') return 'onboard.step1Lead_grok'
+  return 'onboard.step1Lead'
+})
+
+const step2LeadKey = computed(() => {
+  if (selectedPlatform.value === 'openai') return 'onboard.step2Lead_openai'
+  if (selectedPlatform.value === 'antigravity') return 'onboard.step2Lead_antigravity'
+  return 'onboard.step2Lead'
+})
 
 const expiresMs = computed(() => (link.value ? Date.parse(link.value.expires_at) : NaN))
 const remainingMs = computed(() => (Number.isFinite(expiresMs.value) ? Math.max(0, expiresMs.value - now.value) : 0))
@@ -105,6 +175,10 @@ const countdown = computed(() => {
   const s = Math.ceil(remainingMs.value / 1000)
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 })
+
+function proxySignature(): string {
+  return JSON.stringify([proxy.protocol, proxy.host.trim(), proxy.port.trim(), proxy.username, proxy.password])
+}
 
 function startTicker(): void {
   stopTicker()
@@ -120,17 +194,63 @@ function stopTicker(): void {
   ticker = undefined
 }
 
+function cancelGrokPoll(): void {
+  if (pollTimer !== undefined) window.clearTimeout(pollTimer)
+  if (pollTicker !== undefined) window.clearInterval(pollTicker)
+  pollTimer = undefined
+  pollTicker = undefined
+  pollWaiting.value = false
+  pollTargetAt.value = 0
+  pollSecondsLeft.value = 0
+}
+
 function dropLink(): void {
   link.value = null
   stopTicker()
 }
 
+function selectPlatform(next: SupportedPlatform): void {
+  if (selectedPlatform.value === next) return
+  flowSeq++
+  cancelGrokPoll()
+  dropLink()
+  selectedPlatform.value = next
+  planKind.value = ''
+  code.value = ''
+  tried.value = false
+  proxyTried.value = false
+  error.value = ''
+  correlationId.value = ''
+  newLinkNeeded.value = false
+  grokSessionProxySig.value = null
+  grokProxyDirtyNotice.value = false
+  linking.value = false
+  submitting.value = false
+}
+
+// If available platforms shrink (e.g. a platform switch turned off), move back to the first available platform.
+watch(availablePlatforms, (list) => {
+  if (!list.includes(selectedPlatform.value)) selectPlatform(list[0])
+})
+
 async function generate(): Promise<void> {
   if (!acknowledged.value || linking.value || submitting.value || pendingFull.value || props.pendingLoading) return
+  const platform = selectedPlatform.value
+  const multi = hasMultiplePlatforms.value
+  if (platform === 'grok') {
+    proxyTried.value = true
+    if (Object.keys(checkProxy(proxy, proxyRequired.value)).length > 0) return
+  }
+  const snapProxy = platform === 'grok' ? proxyPayload(proxy) : undefined
+  const snapProxySig = platform === 'grok' ? proxySignature() : null
+  const mySeq = ++flowSeq
+  cancelGrokPoll()
   linking.value = true
   error.value = ''
   correlationId.value = ''
   newLinkNeeded.value = false
+  grokProxyDirtyNotice.value = false
+  grokSessionProxySig.value = null
   receipt.value = null
   uncertain.value = false
   check.value = null
@@ -138,14 +258,25 @@ async function generate(): Promise<void> {
   dropLink()
   code.value = ''
   try {
-    const fresh = await hostedApi.createAuthUrl()
-    if (!alive) return
+    const req =
+      platform === 'grok'
+        ? { platform, ...(snapProxy ? { proxy: snapProxy } : {}) }
+        : platform !== 'anthropic' || multi
+          ? { platform }
+          : undefined
+    const fresh = req ? await hostedApi.createAuthUrl(req) : await hostedApi.createAuthUrl()
+    if (!alive || mySeq !== flowSeq) return
+    if (platform === 'grok' && snapProxySig !== null && proxySignature() !== snapProxySig) {
+      grokProxyDirtyNotice.value = true
+      return
+    }
     link.value = fresh
+    grokSessionProxySig.value = snapProxySig
     startTicker()
   } catch (e) {
-    if (alive) error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
+    if (alive && mySeq === flowSeq) error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
   } finally {
-    linking.value = false
+    if (mySeq === flowSeq) linking.value = false
   }
 }
 
@@ -157,12 +288,45 @@ const proxy = reactive(emptyProxy())
 /** Field problems are shown once the user tried to submit. */
 const tried = ref(false)
 
-// An expired link takes its pasted code with it.
+// An expired link takes its pasted code and any active Grok poll with it.
 watch(linkLive, (live) => {
-  if (!live) code.value = ''
+  if (!live) {
+    code.value = ''
+    cancelGrokPoll()
+    grokSessionProxySig.value = null
+  }
 })
 
-const codeProblem = computed(() => (normalizeAuthCode(code.value) ? '' : 'codeInvalid'))
+// Editing proxy settings invalidates any active or in-flight Grok device-code session (backend binds proxy hash).
+watch(
+  () => [proxy.protocol, proxy.host, proxy.port, proxy.username, proxy.password] as const,
+  () => {
+    if (selectedPlatform.value !== 'grok') return
+    if (link.value && grokSessionProxySig.value !== null && proxySignature() !== grokSessionProxySig.value) {
+      flowSeq++
+      cancelGrokPoll()
+      dropLink()
+      grokSessionProxySig.value = null
+      submitting.value = false
+      grokProxyDirtyNotice.value = true
+    } else if (linking.value) {
+      flowSeq++
+      linking.value = false
+      grokProxyDirtyNotice.value = true
+    }
+  }
+)
+
+// Editing name or plan while waiting to re-check Grok cancels the scheduled poll (session stays alive for manual submit).
+watch([displayName, planKind], () => {
+  if (pollWaiting.value) cancelGrokPoll()
+})
+
+const codeProblem = computed(() => {
+  if (isDeviceCodeFlow.value) return ''
+  if (normalizeAuthCodeForPlatform(selectedPlatform.value, code.value)) return ''
+  return selectedPlatform.value === 'anthropic' ? 'codeInvalid' : 'codeInvalidCallback'
+})
 const nameProblem = computed(() => checkDisplayName(displayName.value))
 const kindProblem = computed(() => (planKind.value ? '' : 'kindRequired'))
 const proxyProblems = computed(() => checkProxy(proxy, proxyRequired.value))
@@ -170,7 +334,7 @@ const hasProblems = computed(() => !!codeProblem.value || !!nameProblem.value ||
 
 function proxyMsg(field: ProxyField): string {
   const key = proxyProblems.value[field]
-  return tried.value && key ? t(`onboard.check.${key}`) : ''
+  return (tried.value || proxyTried.value) && key ? t(`onboard.check.${key}`) : ''
 }
 
 /* ---------- Step 4: submit ---------- */
@@ -193,13 +357,14 @@ const uncertain = ref(false)
  * or one without a plan to compare (cannot tell); failed (the read did not answer).
  */
 type CheckState = 'checking' | 'none' | 'one' | 'several' | 'failed'
-const check = ref<{ seq: number; name: string; kind: string; sentAt: number; known: Set<number>; state: CheckState; candidate: HostedApplication | null } | null>(null)
+const check = ref<{ seq: number; platform: SupportedPlatform; name: string; kind: string; sentAt: number; known: Set<number>; state: CheckState; candidate: HostedApplication | null } | null>(null)
 /** Two minutes either side of the submission, for the clocks. */
 const CANDIDATE_WINDOW_MS = 120_000
 function candidates(c: NonNullable<typeof check.value>): { state: 'none' | 'one' | 'several'; candidate: HostedApplication | null } {
   const near = hosted.applications.filter((a) => {
     const at = Date.parse(a.created_at)
-    return !c.known.has(a.id) && a.display_name === c.name && Number.isFinite(at) && Math.abs(at - c.sentAt) <= CANDIDATE_WINDOW_MS
+    const platformMatch = !a.platform || a.platform === c.platform
+    return !c.known.has(a.id) && platformMatch && a.display_name === c.name && Number.isFinite(at) && Math.abs(at - c.sentAt) <= CANDIDATE_WINDOW_MS
   })
   const unknownKind = near.some((a) => !a.plan_kind)
   const same = near.filter((a) => a.plan_kind === c.kind)
@@ -304,11 +469,15 @@ function noAnswer(e: unknown): boolean {
 
 /** A stored application (the answer, or found by the check after an unknown outcome): the receipt, the form starts over. */
 function accept(app: HostedApplication): void {
+  cancelGrokPoll()
   dropLink()
+  grokSessionProxySig.value = null
+  grokProxyDirtyNotice.value = false
   displayName.value = ''
   planKind.value = ''
   Object.assign(proxy, emptyProxy())
   tried.value = false
+  proxyTried.value = false
   receipt.value = app
   // The next account starts over, risk acknowledgement included (a failed attempt keeps it).
   riskAccepted.value = false
@@ -319,17 +488,138 @@ function accept(app: HostedApplication): void {
   receiptSeq = hosted.applicationsSeq()
 }
 
+interface GrokSubmitSnapshot {
+  seq: number
+  platform: 'grok'
+  sessionId: string
+  displayName: string
+  planKind: PlanKind
+  proxy: SelfOnboardProxy | undefined
+}
+
+async function runGrokSubmit(snap: GrokSubmitSnapshot): Promise<void> {
+  if (!alive || snap.seq !== flowSeq || submitting.value || pendingFull.value) return
+  if (!linkStillValid()) {
+    cancelGrokPoll()
+    dropLink()
+    grokSessionProxySig.value = null
+    error.value = t('onboard.linkExpired')
+    return
+  }
+  cancelGrokPoll()
+  submitting.value = true
+  error.value = ''
+  correlationId.value = ''
+  newLinkNeeded.value = false
+  const known = new Set(hosted.applications.map((a) => a.id))
+  const sentAt = serverNow()
+  const body: SelfOnboardSubmit = {
+    platform: 'grok',
+    session_id: snap.sessionId,
+    display_name: snap.displayName,
+    proxy: snap.proxy,
+    plan_kind: snap.planKind
+  }
+  try {
+    const app = await hostedApi.submitApplication(body)
+    hosted.noteApplicationsChanged()
+    if (!alive || snap.seq !== flowSeq) {
+      outcomeMayHaveChanged()
+      return
+    }
+    accept(app)
+  } catch (e) {
+    const errCode = onboardErrorCode(e)
+    if (errCode === 'SELF_ONBOARD_AUTH_PENDING') {
+      if (!alive || snap.seq !== flowSeq) return
+      if (snap.displayName !== displayName.value.trim() || snap.planKind !== planKind.value) {
+        cancelGrokPoll()
+        return
+      }
+      const serverWait = retryAfterSeconds(e) ?? 0
+      const sessionInterval = typeof link.value?.interval_seconds === 'number' && link.value.interval_seconds > 0 ? link.value.interval_seconds : 5
+      const waitSec = Math.max(serverWait, sessionInterval, 1)
+      const remMs = expiresMs.value - Date.now()
+      if (!Number.isFinite(remMs) || remMs <= 1000) {
+        cancelGrokPoll()
+        dropLink()
+        grokSessionProxySig.value = null
+        error.value = t('onboard.linkExpired')
+        return
+      }
+      if (link.value && waitSec > sessionInterval) {
+        link.value = { ...link.value, interval_seconds: waitSec }
+      }
+      const delayMs = Math.min(waitSec * 1000, Math.max(1000, remMs - 500))
+      pollWaiting.value = true
+      pollTargetAt.value = Date.now() + delayMs
+      pollSecondsLeft.value = Math.max(1, Math.ceil(delayMs / 1000))
+      pollTicker = window.setInterval(() => {
+        if (!pollWaiting.value) {
+          cancelGrokPoll()
+          return
+        }
+        pollSecondsLeft.value = Math.max(1, Math.ceil((pollTargetAt.value - Date.now()) / 1000))
+      }, 1000)
+      pollTimer = window.setTimeout(() => {
+        const activeSeq = flowSeq
+        cancelGrokPoll()
+        if (!alive || snap.seq !== activeSeq || !linkStillValid()) return
+        if (snap.displayName !== displayName.value.trim() || snap.planKind !== planKind.value) return
+        void runGrokSubmit(snap)
+      }, delayMs)
+      return
+    }
+    if (uncertainFailure(e)) hosted.noteApplicationsChanged()
+    if (alive && snap.seq === flowSeq && noAnswer(e)) {
+      uncertain.value = true
+      check.value = { seq: hosted.applicationsSeq(), platform: snap.platform, name: body.display_name, kind: body.plan_kind, sentAt, known, state: 'checking', candidate: null }
+    }
+    if (uncertainFailure(e)) outcomeMayHaveChanged()
+    if (!alive || snap.seq !== flowSeq) return
+    cancelGrokPoll()
+    if (!noAnswer(e)) error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
+    correlationId.value = onboardCorrelationId(e)
+    if (errCode === 'SELF_ONBOARD_PENDING_LIMIT') emit('pendingLimit')
+    if (submitNeedsNewLink(e)) {
+      dropLink()
+      grokSessionProxySig.value = null
+      proxy.password = ''
+      newLinkNeeded.value = true
+    }
+  } finally {
+    if (snap.seq === flowSeq) submitting.value = false
+  }
+}
+
 async function submit(): Promise<void> {
-  if (!acknowledged.value || submitting.value || linking.value || pendingFull.value) return
+  if (!acknowledged.value || submitting.value || linking.value || pollWaiting.value || pendingFull.value) return
   tried.value = true
   receipt.value = null
   uncertain.value = false
   check.value = null
   if (!linkLive.value || hasProblems.value || !link.value || !planKind.value) return
+
+  const platform = selectedPlatform.value
+  const mySeq = flowSeq
+  if (isDeviceCodeFlow.value && platform === 'grok') {
+    const snap: GrokSubmitSnapshot = {
+      seq: mySeq,
+      platform: 'grok',
+      sessionId: link.value.session_id,
+      displayName: displayName.value.trim(),
+      planKind: planKind.value,
+      proxy: proxyPayload(proxy)
+    }
+    await runGrokSubmit(snap)
+    return
+  }
+
   // A snapshot of this submission: nothing typed while it is out changes what is sent.
-  const body = {
+  const body: SelfOnboardSubmit = {
+    ...(platform !== 'anthropic' || hasMultiplePlatforms.value ? { platform } : {}),
     session_id: link.value.session_id,
-    code: normalizeAuthCode(code.value),
+    code: normalizeAuthCodeForPlatform(platform, code.value),
     display_name: displayName.value.trim(),
     proxy: proxyPayload(proxy),
     plan_kind: planKind.value
@@ -347,7 +637,7 @@ async function submit(): Promise<void> {
     const app = await hostedApi.submitApplication(body)
     // Every answer moves the read generation: a list read sent before it cannot replace the receipt.
     hosted.noteApplicationsChanged()
-    if (!alive) {
+    if (!alive || mySeq !== flowSeq) {
       outcomeMayHaveChanged()
       return
     }
@@ -355,12 +645,12 @@ async function submit(): Promise<void> {
   } catch (e) {
     if (uncertainFailure(e)) hosted.noteApplicationsChanged()
     // Maybe stored (and even approved): say so instead of only an error; a list read issued from here decides.
-    if (alive && noAnswer(e)) {
+    if (alive && mySeq === flowSeq && noAnswer(e)) {
       uncertain.value = true
-      check.value = { seq: hosted.applicationsSeq(), name: body.display_name, kind: body.plan_kind, sentAt, known, state: 'checking', candidate: null }
+      check.value = { seq: hosted.applicationsSeq(), platform, name: body.display_name, kind: body.plan_kind, sentAt, known, state: 'checking', candidate: null }
     }
     if (uncertainFailure(e)) outcomeMayHaveChanged()
-    if (!alive) return
+    if (!alive || mySeq !== flowSeq) return
     // No answer: the receipt line says what the check finds.
     if (!noAnswer(e)) error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
     correlationId.value = onboardCorrelationId(e)
@@ -372,29 +662,43 @@ async function submit(): Promise<void> {
       newLinkNeeded.value = true
     }
   } finally {
-    submitting.value = false
-    // Anything pasted while the request was out belongs to a link that is now used or gone.
-    code.value = ''
+    if (mySeq === flowSeq) {
+      submitting.value = false
+      // Anything pasted while the request was out belongs to a link that is now used or gone.
+      code.value = ''
+    }
   }
 }
 
 onUnmounted(() => {
   alive = false
+  flowSeq++
   stopTicker()
+  cancelGrokPoll()
 })
 </script>
 
 <template>
   <section class="mt-8" aria-labelledby="onboard-title" data-testid="onboard">
-    <h2 id="onboard-title" class="text-md font-semibold">{{ t('onboard.title') }}</h2>
-    <p class="mt-1 max-w-[70ch] text-sm text-ink-2">{{ t('onboard.lead') }}</p>
+    <h2 id="onboard-title" class="text-md font-semibold">{{ hasMultiplePlatforms ? t('onboard.titleMulti') : t('onboard.title') }}</h2>
+    <p class="mt-1 max-w-[70ch] text-sm text-ink-2">{{ hasMultiplePlatforms ? t('onboard.leadMulti') : t('onboard.lead') }}</p>
     <p class="mt-1 max-w-[70ch] text-sm text-ink-2" data-testid="onboard-fee">{{ feeText }}</p>
 
     <!-- 0. What is needed and the risk: acknowledged before anything is created -->
     <div v-if="!acknowledged" class="mt-4 max-w-[70ch] border-t border-rule-strong pt-5" role="group" aria-labelledby="onboard-risk-title" data-testid="onboard-risk">
-      <p class="text-sm text-ink" data-testid="onboard-need">{{ proxyRequired ? t('onboard.need') : t('onboard.needNoProxy') }}</p>
+      <p class="text-sm text-ink" data-testid="onboard-need">
+        {{
+          hasMultiplePlatforms
+            ? proxyRequired
+              ? t('onboard.needMulti')
+              : t('onboard.needMultiNoProxy')
+            : proxyRequired
+              ? t('onboard.need')
+              : t('onboard.needNoProxy')
+        }}
+      </p>
       <h3 id="onboard-risk-title" class="mt-4 text-sm font-semibold">{{ t('onboard.riskTitle') }}</h3>
-      <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ t('onboard.riskBody') }}</p>
+      <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ hasMultiplePlatforms ? t('onboard.riskBodyMulti') : t('onboard.riskBody') }}</p>
       <p v-if="done" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
         {{ receiptText }} {{ t('onboard.riskAgain') }}
         <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="refreshStatus">{{ t('onboard.refreshStatus') }}</button>
@@ -428,6 +732,29 @@ onUnmounted(() => {
       <p v-if="pendingFull" class="mt-4 text-sm text-warn" role="status" data-testid="onboard-pending-full">
         {{ t('onboard.pendingFull', { n: config.max_pending }) }}
       </p>
+
+      <!-- Platform selector (shown when > 1 platform is open) -->
+      <fieldset v-if="hasMultiplePlatforms" class="grid gap-x-6 gap-y-2 border-b border-rule-soft py-4 md:grid-cols-[12rem_minmax(0,1fr)]" data-testid="onboard-platform-picker">
+        <legend class="contents">
+          <span class="text-sm font-semibold">{{ t('onboard.platformTitle') }}</span>
+        </legend>
+        <div class="flex flex-wrap gap-2" role="radiogroup" :aria-label="t('onboard.platformTitle')">
+          <button
+            v-for="p in availablePlatforms"
+            :key="p"
+            type="button"
+            role="radio"
+            :aria-checked="selectedPlatform === p"
+            class="btn btn-sm max-sm:min-h-11"
+            :class="selectedPlatform === p ? 'btn-primary' : 'btn-line'"
+            :data-testid="`onboard-platform-${p}`"
+            @click="selectPlatform(p)"
+          >
+            {{ platformMeta(p)?.displayName ?? p }}
+          </button>
+        </div>
+      </fieldset>
+
       <ol>
         <!-- 1. Name and subscription type -->
         <li class="grid gap-x-6 gap-y-2 border-b border-rule-soft py-5 md:grid-cols-[12rem_minmax(0,1fr)]" data-testid="onboard-step-name">
@@ -451,9 +778,11 @@ onUnmounted(() => {
 
             <fieldset class="mt-6" data-testid="onboard-kind">
               <legend class="text-sm font-semibold">{{ t('onboard.kindTitle') }}</legend>
-              <p class="mt-1 text-sm text-ink-2" data-testid="onboard-kind-hint">{{ t('onboard.kindHint') }}</p>
+              <p class="mt-1 text-sm text-ink-2" data-testid="onboard-kind-hint">
+                {{ selectedPlatform === 'anthropic' ? t('onboard.kindHint') : t('onboard.kindHintGeneric') }}
+              </p>
               <div class="mt-3 flex flex-wrap gap-x-5 gap-y-2" role="radiogroup" :aria-invalid="tried && kindProblem ? 'true' : undefined">
-                <label v-for="k in PLAN_KINDS" :key="k" class="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:min-h-0">
+                <label v-for="k in currentPlanKinds" :key="k" class="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:min-h-0">
                   <input v-model="planKind" type="radio" name="onboard-plan-kind" :value="k" class="accent-[var(--blue)]" :data-testid="`onboard-kind-${k}`" />
                   <span>{{ planKindName(k) }}</span>
                 </label>
@@ -474,7 +803,9 @@ onUnmounted(() => {
                 <p class="mt-1 text-sm text-ink-2" data-testid="onboard-proxy-manual">{{ t('onboard.proxyEmptyManual') }}</p>
               </template>
             </template>
-            <p v-else class="text-sm text-ink-2" data-testid="onboard-proxy-why">{{ proxyRequired ? t('onboard.proxyWhyRequired') : t('onboard.proxyWhy') }}</p>
+            <p v-else class="text-sm text-ink-2" data-testid="onboard-proxy-why">
+              {{ proxyRequired ? t('onboard.proxyWhyRequired') : hasMultiplePlatforms ? t('onboard.proxyWhyMulti') : t('onboard.proxyWhy') }}
+            </p>
             <div class="mt-3 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-3 sm:grid-cols-[8rem_minmax(0,1fr)_6.5rem]">
               <label class="block">
                 <span class="label">{{ t('onboard.protocol') }}</span>
@@ -544,52 +875,103 @@ onUnmounted(() => {
           </fieldset>
         </li>
 
-        <!-- 3. Authorise: the link (its countdown starts when generated) and the code -->
+        <!-- 3. Authorise: PKCE link + code, or Grok Device Code -->
         <li class="grid gap-x-6 gap-y-2 border-b border-rule-soft py-5 md:grid-cols-[12rem_minmax(0,1fr)]" data-testid="onboard-step-auth">
           <h3 class="text-sm font-semibold"><span class="num text-ink-3">3</span> · {{ t('onboard.stepAuth') }}</h3>
           <div class="min-w-0">
-            <p class="max-w-[70ch] text-sm text-ink-2">{{ t('onboard.step1Lead') }}</p>
+            <p class="max-w-[70ch] text-sm text-ink-2">{{ t(step1LeadKey) }}</p>
             <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
               <button type="button" class="btn" :class="link ? 'btn-line' : 'btn-primary'" :disabled="linking || submitting || pendingFull || pendingLoading" data-testid="onboard-generate" @click="generate">
-                {{ linking ? t('onboard.generating') : link ? t('onboard.regenerate') : t('onboard.generate') }}
+                <template v-if="isDeviceCodeFlow">
+                  {{ linking ? t('onboard.generatingDeviceCode') : link ? t('onboard.regenerateDeviceCode') : t('onboard.generateDeviceCode') }}
+                </template>
+                <template v-else>
+                  {{ linking ? t('onboard.generating') : link ? t('onboard.regenerate') : t('onboard.generate') }}
+                </template>
               </button>
               <template v-if="link && linkLive">
-                <!-- Copy only (no link to open here): the owner opens it in the browser they use for Claude. -->
-                <CopyButton :value="link.auth_url" :label="t('onboard.copyLink')" :guard="linkStillValid" data-testid="onboard-link" />
+                <template v-if="!isDeviceCodeFlow">
+                  <!-- Copy only (no link to open here): the owner opens it in the browser they use for this account. -->
+                  <CopyButton :value="link.auth_url ?? ''" :label="t('onboard.copyLink')" :guard="linkStillValid" data-testid="onboard-link" />
+                </template>
                 <span class="num text-sm text-ink-2" data-testid="onboard-countdown">{{ t('onboard.expiresIn', { time: countdown }) }}</span>
               </template>
               <span v-else-if="link" class="text-sm text-seal" role="alert" data-testid="onboard-expired">{{ t('onboard.linkExpired') }}</span>
             </div>
-            <p class="mt-4 max-w-[70ch] text-sm text-ink-2">{{ t('onboard.step2Lead') }}</p>
-            <label class="mt-3 block max-w-[36rem]">
-              <span class="label">{{ t('onboard.code') }}</span>
-              <input
-                v-model="code"
-                type="text"
-                class="field mt-1 font-mono text-xs"
-                autocomplete="off"
-                autocapitalize="off"
-                spellcheck="false"
-                :disabled="!linkLive || submitting"
-                :placeholder="linkLive ? t('onboard.codePlaceholder') : t('onboard.codeNeedsLink')"
-                :aria-invalid="tried && linkLive && codeProblem ? 'true' : undefined"
-                data-testid="onboard-code"
-              />
-            </label>
-            <p v-if="tried && linkLive && codeProblem" class="mt-1 text-xs text-seal">{{ t(`onboard.check.${codeProblem}`) }}</p>
+
+            <p v-if="grokProxyDirtyNotice" class="mt-2 text-xs text-warn" role="status" data-testid="onboard-grok-proxy-changed">
+              {{ t('onboard.grokProxyChanged') }}
+            </p>
+
+            <!-- Grok Device Code panel -->
+            <div v-if="isDeviceCodeFlow && link && linkLive" class="mt-4 max-w-[36rem] space-y-3 rounded border border-rule-soft bg-paper-2 p-4" data-testid="onboard-device-panel">
+              <div v-if="deviceAuthHref" class="flex flex-wrap items-center gap-2">
+                <a
+                  :href="deviceAuthHref"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-primary btn-sm"
+                  data-testid="onboard-device-open"
+                >
+                  {{ t('onboard.openAuthPage') }}
+                </a>
+                <CopyButton :value="deviceAuthHref" :label="t('onboard.copyLink')" :guard="linkStillValid" small data-testid="onboard-device-copy-link" />
+              </div>
+              <div v-if="link.user_code" class="flex flex-wrap items-center gap-3">
+                <div>
+                  <div class="label">{{ t('onboard.deviceCodeLabel') }}</div>
+                  <div class="mt-0.5 font-mono text-lg font-semibold tracking-wider text-ink select-all" data-testid="onboard-device-code">
+                    {{ link.user_code }}
+                  </div>
+                </div>
+                <CopyButton :value="link.user_code" :label="t('onboard.copyDeviceCode')" :guard="linkStillValid" small data-testid="onboard-device-copy-code" />
+              </div>
+            </div>
+
+            <!-- PKCE code paste -->
+            <template v-if="!isDeviceCodeFlow">
+              <p class="mt-4 max-w-[70ch] text-sm text-ink-2">{{ t(step2LeadKey) }}</p>
+              <label class="mt-3 block max-w-[36rem]">
+                <span class="label">{{ t('onboard.code') }}</span>
+                <input
+                  v-model="code"
+                  type="text"
+                  class="field mt-1 font-mono text-xs"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  :disabled="!linkLive || submitting"
+                  :placeholder="linkLive ? (selectedPlatform === 'anthropic' ? t('onboard.codePlaceholder') : t('onboard.codePlaceholderCallback')) : t('onboard.codeNeedsLink')"
+                  :aria-invalid="tried && linkLive && codeProblem ? 'true' : undefined"
+                  data-testid="onboard-code"
+                />
+              </label>
+              <p v-if="tried && linkLive && codeProblem" class="mt-1 text-xs text-seal">{{ t(`onboard.check.${codeProblem}`) }}</p>
+            </template>
           </div>
         </li>
       </ol>
 
       <!-- Submit (no step of its own) -->
       <div class="py-5 md:pl-[13.5rem]" data-testid="onboard-step-submit">
-        <p class="max-w-[70ch] text-sm text-ink-2">{{ t('onboard.submitLead') }}</p>
+        <p class="max-w-[70ch] text-sm text-ink-2">{{ isDeviceCodeFlow ? t('onboard.submitLeadGrok') : t('onboard.submitLead') }}</p>
         <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-          <button type="submit" class="btn btn-primary" :disabled="submitting || !linkLive || pendingFull" data-testid="onboard-submit">
-            {{ submitting ? t('onboard.submitting') : t('onboard.submit') }}
+          <button type="submit" class="btn btn-primary" :disabled="submitting || pollWaiting || !linkLive || pendingFull" data-testid="onboard-submit">
+            <template v-if="isDeviceCodeFlow">
+              {{ submitting ? t('onboard.submitting') : pollWaiting ? t('onboard.grokPolling') : t('onboard.submitGrok') }}
+            </template>
+            <template v-else>
+              {{ submitting ? t('onboard.submitting') : t('onboard.submit') }}
+            </template>
           </button>
-          <span v-if="!linkLive && !error" class="text-xs text-ink-3">{{ t('onboard.codeNeedsLink') }}</span>
+          <button v-if="pollWaiting" type="button" class="btn btn-line btn-sm" data-testid="onboard-grok-stop" @click="cancelGrokPoll">
+            {{ t('onboard.grokStopPolling') }}
+          </button>
+          <span v-if="!linkLive && !error" class="text-xs text-ink-3">{{ isDeviceCodeFlow ? t('onboard.grokNeedsCode') : t('onboard.codeNeedsLink') }}</span>
         </div>
+        <p v-if="pollWaiting" class="mt-3 text-sm text-ink-2" role="status" data-testid="onboard-grok-pending">
+          {{ t('onboard.grokPendingWait', { seconds: pollSecondsLeft }) }}
+        </p>
         <p v-if="error" class="mt-3 text-sm text-seal" role="alert" data-testid="onboard-error">
           {{ error }}<CommunityLink v-if="needsAdmin(error) && !correlationId" kind="admin" /><template v-if="newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
           <span v-if="correlationId" class="mt-1 block text-xs text-ink-3" data-testid="onboard-correlation">

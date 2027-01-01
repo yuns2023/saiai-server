@@ -507,7 +507,9 @@ export const useHostedStore = defineStore('hosted', () => {
           configFailureAt = Date.now()
           configFailed.value = true
           // The switch keeps its last value, but a price is not shown from a stale read (the fee may have changed).
-          if (onboard.value && onboard.value.fee_rate !== null) onboard.value = { ...onboard.value, fee_rate: null }
+          if (onboard.value && (onboard.value.fee_rate !== null || onboard.value.fee_rates_by_platform !== undefined)) {
+            onboard.value = { ...onboard.value, fee_rate: null, fee_rates_by_platform: undefined }
+          }
         }
         throw e
       })

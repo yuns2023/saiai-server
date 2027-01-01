@@ -13,6 +13,8 @@ export interface HostedApplication {
   id: number
   status: HostedApplicationStatus | string
   display_name: string
+  /** Upstream platform ("anthropic", "openai", "antigravity", "grok"). Absent from older servers. */
+  platform?: string
   upstream_email: string
   /** "socks5h://host:port" or "" when the applicant gave no proxy. Never carries credentials. */
   proxy_display: string
