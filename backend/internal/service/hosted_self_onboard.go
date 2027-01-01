@@ -81,6 +81,9 @@ const (
 	hostedSelfOnboardPurposeGrok        = "grok_device_code"
 	HostedAuthFlowPKCE                  = "pkce"
 	HostedAuthFlowDeviceCode            = "device_code"
+	hostedSelfOnboardMinPollIntervalSec = 5
+	hostedSelfOnboardMaxPollIntervalSec = 60
+	hostedSelfOnboardSlowDownStepSec    = 5
 	hostedSelfOnboardAuthURLLimit       = 10
 	hostedSelfOnboardAuthURLWindow      = time.Hour
 	hostedSelfOnboardSubmitLimit        = 10
@@ -121,8 +124,26 @@ type HostedOnboardSession struct {
 	RedirectURI       string
 	DeviceCode        string
 	IntervalSeconds   int64
+	NextPollAt        time.Time
 	ProxySnapshotHash string
 	ExpiresAt         time.Time
+}
+
+// HostedDevicePollStatus classifies an atomic ClaimDevicePoll attempt.
+type HostedDevicePollStatus string
+
+const (
+	HostedDevicePollOK            HostedDevicePollStatus = "ok"
+	HostedDevicePollInvalid       HostedDevicePollStatus = "invalid"
+	HostedDevicePollWait          HostedDevicePollStatus = "wait"
+	HostedDevicePollProxyMismatch HostedDevicePollStatus = "proxy_mismatch"
+)
+
+// HostedDevicePollClaim is the atomic outcome of ClaimDevicePoll.
+type HostedDevicePollClaim struct {
+	Status            HostedDevicePollStatus
+	Session           *HostedOnboardSession
+	RetryAfterSeconds int64
 }
 
 // HostedOnboardStore keeps per-user sessions and rate-limit counters.
@@ -132,9 +153,16 @@ type HostedOnboardStore interface {
 	// and expiry and deletes the session. It returns nil (and keeps the
 	// session) when anything does not match.
 	ConsumeSession(ctx context.Context, sessionID string, userID int64, purpose, state string, now time.Time) (*HostedOnboardSession, error)
-	// GetSession checks owner, purpose and expiry without deleting the session
-	// (used by non-destructive Device Code polling). Expired sessions are deleted.
-	GetSession(ctx context.Context, sessionID string, userID int64, purpose string, now time.Time) (*HostedOnboardSession, error)
+	// ClaimDevicePoll atomically verifies owner, purpose, expiry, optional
+	// proxy hash binding, and polling interval (next_poll_at). When allowed,
+	// it advances next_poll_at = now + interval_seconds without deleting the
+	// session so concurrent or rapid polls are throttled before calling upstream.
+	ClaimDevicePoll(ctx context.Context, sessionID string, userID int64, purpose, expectedProxyHash string, now time.Time) (*HostedDevicePollClaim, error)
+	// RecordDevicePollBackoff atomically adjusts interval_seconds (+deltaSeconds,
+	// capped at maxIntervalSeconds) and sets next_poll_at = now + newInterval
+	// on an existing session owned by (userID, purpose), returning the persisted
+	// interval in seconds.
+	RecordDevicePollBackoff(ctx context.Context, sessionID string, userID int64, purpose string, deltaSeconds, maxIntervalSeconds int64, now time.Time) (int64, error)
 	// DeleteSession deletes a session only when owner and purpose match.
 	DeleteSession(ctx context.Context, sessionID string, userID int64, purpose string) error
 	CountAuthURL(ctx context.Context, userID int64, window time.Duration) (int64, error)

@@ -312,8 +312,10 @@ func (s *HostedSelfOnboardService) CreateAuthURLForPlatform(ctx context.Context,
 			ttl = GrokOAuthMaxSessionTTL
 		}
 		interval := dc.Interval
-		if interval <= 0 {
-			interval = 5
+		if interval < hostedSelfOnboardMinPollIntervalSec {
+			interval = hostedSelfOnboardMinPollIntervalSec
+		} else if interval > hostedSelfOnboardMaxPollIntervalSec {
+			interval = hostedSelfOnboardMaxPollIntervalSec
 		}
 		expiresAt := s.now().UTC().Add(ttl).Truncate(time.Second)
 		proxyHash := sha256Hex(proxyURL)
@@ -739,11 +741,26 @@ func (s *HostedSelfOnboardService) submitGrok(
 		return nil, err
 	}
 
-	// Non-destructive read: session is deleted ONLY on terminal outcome.
-	session, err := s.store.GetSession(ctx, in.SessionID, userID, hostedSelfOnboardPurposeGrok, s.now())
+	// Atomically verify session owner/purpose/expiry, proxy hash binding, and
+	// polling interval (next_poll_at) without deleting the session.
+	proxyHash := sha256Hex(proxyURL)
+	claim, err := s.store.ClaimDevicePoll(ctx, in.SessionID, userID, hostedSelfOnboardPurposeGrok, proxyHash, s.now())
 	if err != nil {
 		return nil, ErrSelfOnboardUnavailable.WithCause(err)
 	}
+	if claim == nil {
+		return nil, ErrSelfOnboardSessionInvalid
+	}
+	switch claim.Status {
+	case HostedDevicePollWait:
+		return nil, newSelfOnboardAuthPendingError(claim.RetryAfterSeconds)
+	case HostedDevicePollProxyMismatch:
+		return nil, ErrSelfOnboardProxyInvalid
+	case HostedDevicePollOK:
+	default:
+		return nil, ErrSelfOnboardSessionInvalid
+	}
+	session := claim.Session
 	if session == nil || strings.TrimSpace(session.DeviceCode) == "" {
 		return nil, ErrSelfOnboardSessionInvalid
 	}
@@ -755,12 +772,25 @@ func (s *HostedSelfOnboardService) submitGrok(
 	tokResp, err := s.grokOAuthClient.PollDeviceToken(pollCtx, session.DeviceCode, proxyURL)
 	if err != nil {
 		if grok.IsOAuthErrorKind(err, grok.ErrKindAuthorizationPending) {
-			return nil, newSelfOnboardAuthPendingError(session.IntervalSeconds)
+			retryAfter := session.IntervalSeconds
+			if updatedInterval, bErr := s.store.RecordDevicePollBackoff(
+				context.WithoutCancel(ctx), in.SessionID, userID, hostedSelfOnboardPurposeGrok,
+				0, hostedSelfOnboardMaxPollIntervalSec, s.now(),
+			); bErr == nil && updatedInterval > 0 {
+				retryAfter = updatedInterval
+			}
+			return nil, newSelfOnboardAuthPendingError(retryAfter)
 		}
 		if grok.IsOAuthErrorKind(err, grok.ErrKindSlowDown) {
-			retryAfter := session.IntervalSeconds + 5
-			if retryAfter < 10 {
-				retryAfter = 10
+			retryAfter := session.IntervalSeconds + hostedSelfOnboardSlowDownStepSec
+			if retryAfter > hostedSelfOnboardMaxPollIntervalSec {
+				retryAfter = hostedSelfOnboardMaxPollIntervalSec
+			}
+			if updatedInterval, bErr := s.store.RecordDevicePollBackoff(
+				context.WithoutCancel(ctx), in.SessionID, userID, hostedSelfOnboardPurposeGrok,
+				hostedSelfOnboardSlowDownStepSec, hostedSelfOnboardMaxPollIntervalSec, s.now(),
+			); bErr == nil && updatedInterval > 0 {
+				retryAfter = updatedInterval
 			}
 			return nil, newSelfOnboardAuthPendingError(retryAfter)
 		}
@@ -782,10 +812,16 @@ func (s *HostedSelfOnboardService) submitGrok(
 		return nil, ErrSelfOnboardExchangeFailed.WithMetadata(map[string]string{"correlation_id": correlationID})
 	}
 
-	// Token issued by upstream: session is now terminal — delete it and count
-	// the submission attempt.
+	// Token issued by upstream: session is now terminal — delete it and
+	// atomically enforce the 24h submission rate limit (fail closed).
 	_ = s.store.DeleteSession(context.WithoutCancel(ctx), in.SessionID, userID, hostedSelfOnboardPurposeGrok)
-	_, _ = s.store.CountSubmit(context.WithoutCancel(ctx), userID, hostedSelfOnboardSubmitWindow)
+	submitCount, countErr := s.store.CountSubmit(ctx, userID, hostedSelfOnboardSubmitWindow)
+	if countErr != nil {
+		return nil, ErrSelfOnboardUnavailable.WithCause(countErr)
+	}
+	if submitCount > hostedSelfOnboardSubmitLimit {
+		return nil, ErrSelfOnboardRateLimited
+	}
 
 	if tokResp == nil || strings.TrimSpace(tokResp.AccessToken) == "" || strings.TrimSpace(tokResp.RefreshToken) == "" || tokResp.ExpiresIn <= 0 {
 		s.log(ctx).Warn("hosted self-onboard grok token invalid",
@@ -811,7 +847,15 @@ func (s *HostedSelfOnboardService) submitGrok(
 			zap.String("platform", PlatformGrok),
 			zap.Int64("user_id", userID),
 			zap.String("correlation_id", correlationID))
-		return nil, ErrSelfOnboardExchangeFailed.WithMetadata(map[string]string{"correlation_id": correlationID})
+		return nil, ErrGrokAccountBlocked.WithMetadata(map[string]string{"correlation_id": correlationID})
+	}
+	if !sub.HasGrokCodeAccess {
+		s.log(ctx).Warn("hosted self-onboard grok subscription missing",
+			zap.String("stage", "validate_account"),
+			zap.String("platform", PlatformGrok),
+			zap.Int64("user_id", userID),
+			zap.String("correlation_id", correlationID))
+		return nil, ErrGrokSubscriptionRequired.WithMetadata(map[string]string{"correlation_id": correlationID})
 	}
 
 	now := s.now().UTC()

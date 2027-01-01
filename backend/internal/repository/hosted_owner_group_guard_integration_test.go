@@ -347,8 +347,8 @@ func TestSetAccountOwnerForHostedGroupSeesConcurrentBindingChanges(t *testing.T)
 		// reads X's mapping row FOR SHARE, so in flight it is waited for.
 		fresh := mustCreateGroup(t, testEntClient(t), &service.Group{Name: "guard-fresh-" + uuid.NewString(), Platform: service.PlatformAnthropic, RateMultiplier: 1})
 		f.groupIDs = append(f.groupIDs, fresh.ID)
-		h.exec(t, `INSERT INTO hosted_owner_groups (user_id, group_id) VALUES ($1, $2)
-			ON CONFLICT (user_id) DO UPDATE SET group_id = EXCLUDED.group_id, updated_at = NOW()`, f.x, fresh.ID)
+		h.exec(t, `INSERT INTO hosted_owner_groups (user_id, platform, group_id) VALUES ($1, $2, $3)
+			ON CONFLICT (user_id, platform) DO UPDATE SET group_id = EXCLUDED.group_id, updated_at = NOW()`, f.x, service.PlatformAnthropic, fresh.ID)
 		done := make(chan error, 1)
 		go func() { _, err := f.owners.SetAccountOwnerForHostedGroup(ctx, acc, f.x, f.gx, 1); done <- err }()
 		waitBlockedBy(t, h, done)
@@ -368,7 +368,7 @@ func TestSetAccountOwnerForHostedGroupNoDeadlockWithApprovalAndGroupDelete(t *te
 	acc := f.account(t, f.gx)
 
 	approval := beginHolder(t)
-	approval.exec(t, "SELECT group_id FROM hosted_owner_groups WHERE user_id = $1 FOR UPDATE", f.x)
+	approval.exec(t, "SELECT group_id FROM hosted_owner_groups WHERE user_id = $1 AND platform = $2 FOR UPDATE", f.x, service.PlatformAnthropic)
 	groupDelete := beginHolder(t)
 	groupDelete.exec(t, "SELECT id FROM groups WHERE id = $1 FOR UPDATE", f.gx)
 

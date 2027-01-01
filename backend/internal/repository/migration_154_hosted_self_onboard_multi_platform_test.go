@@ -3,9 +3,12 @@
 package repository
 
 import (
+	"context"
+	"database/sql"
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -68,4 +71,76 @@ func TestIsUpstreamIdentityConflictMatchesBothIndexes(t *testing.T) {
 	require.True(t, isUpstreamIdentityConflict(&pq.Error{Code: "23505", Constraint: "accounts_platform_upstream_account_identity_live_key"}))
 	require.False(t, isUpstreamIdentityConflict(&pq.Error{Code: "23505", Constraint: "other_index"}))
 	require.False(t, isUpstreamIdentityConflict(&pq.Error{Code: "23503", Constraint: "accounts_platform_upstream_account_identity_live_key"}))
+}
+
+type fakeSyncIdentityExec struct {
+	queries []string
+	args    [][]any
+	err     error
+}
+
+func (f *fakeSyncIdentityExec) ExecContext(_ context.Context, query string, args ...any) (sql.Result, error) {
+	f.queries = append(f.queries, query)
+	f.args = append(f.args, args)
+	return nil, f.err
+}
+
+func (f *fakeSyncIdentityExec) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	return nil, nil
+}
+
+// Re-authorizing an Anthropic account from identity A to B must update BOTH
+// upstream_account_uuid and upstream_account_identity in the same statement so
+// identity A is released and can be onboarded again; clearing UUID clears both.
+func TestSyncAnthropicUpstreamIdentityTx(t *testing.T) {
+	ctx := context.Background()
+	uuidA := "11111111-1111-4111-8111-111111111111"
+	uuidB := "22222222-2222-4222-8222-222222222222"
+
+	// 1. Reauth A -> B updates both columns.
+	exec := &fakeSyncIdentityExec{}
+	prev := uuidA
+	acc := &service.Account{
+		Platform:            service.PlatformAnthropic,
+		UpstreamAccountUUID: &prev,
+		Extra:               map[string]any{"account_uuid": strings.ToUpper(uuidB)},
+	}
+	require.NoError(t, syncAnthropicUpstreamIdentityTx(ctx, exec, 42, &prev, acc))
+	require.Len(t, exec.queries, 1)
+	require.Contains(t, exec.queries[0], "upstream_account_uuid = $2, upstream_account_identity = $2")
+	require.Equal(t, []any{int64(42), uuidB}, exec.args[0])
+	require.NotNil(t, acc.UpstreamAccountUUID)
+	require.Equal(t, uuidB, *acc.UpstreamAccountUUID)
+
+	// 2. Explicit clear (prev non-nil, locked.UpstreamAccountUUID set nil, no extra UUID) clears both.
+	exec = &fakeSyncIdentityExec{}
+	accClear := &service.Account{
+		Platform:            service.PlatformAnthropic,
+		UpstreamAccountUUID: nil,
+		Extra:               map[string]any{},
+	}
+	require.NoError(t, syncAnthropicUpstreamIdentityTx(ctx, exec, 42, &uuidB, accClear))
+	require.Len(t, exec.queries, 1)
+	require.Contains(t, exec.queries[0], "upstream_account_uuid = NULL, upstream_account_identity = NULL")
+	require.Equal(t, []any{int64(42)}, exec.args[0])
+
+	// 3. Absent extra.account_uuid with existing UpstreamAccountUUID keeps both unchanged.
+	exec = &fakeSyncIdentityExec{}
+	keep := uuidB
+	accKeep := &service.Account{
+		Platform:            service.PlatformAnthropic,
+		UpstreamAccountUUID: &keep,
+		Extra:               map[string]any{"account_uuid": ""},
+	}
+	require.NoError(t, syncAnthropicUpstreamIdentityTx(ctx, exec, 42, &keep, accKeep))
+	require.Empty(t, exec.queries)
+
+	// 4. Unique conflict on upstream_account_identity translates to ErrUpstreamAccountAlreadyExists.
+	exec = &fakeSyncIdentityExec{err: &pq.Error{Code: "23505", Constraint: "accounts_platform_upstream_account_identity_live_key"}}
+	accDup := &service.Account{
+		Platform:            service.PlatformAnthropic,
+		UpstreamAccountUUID: &uuidA,
+		Extra:               map[string]any{"account_uuid": uuidB},
+	}
+	require.ErrorIs(t, syncAnthropicUpstreamIdentityTx(ctx, exec, 42, &uuidA, accDup), service.ErrUpstreamAccountAlreadyExists)
 }

@@ -498,14 +498,15 @@ func TestHostedGrokDeviceCodeFlowPendingDoesNotBurnSessionOrQuota(t *testing.T) 
 	require.Zero(t, h.grok.pollCalls)
 	require.Zero(t, h.store.submit)
 
-	// Queue authorization_pending then slow_down then success.
+	// Queue authorization_pending -> slow_down -> authorization_pending -> success.
 	h.grok.pollErrQueue = []error{
 		&grok.OAuthError{Kind: grok.ErrKindAuthorizationPending},
 		&grok.OAuthError{Kind: grok.ErrKindSlowDown},
+		&grok.OAuthError{Kind: grok.ErrKindAuthorizationPending},
 		nil,
 	}
 
-	// Poll 1: authorization_pending -> 409 SELF_ONBOARD_AUTH_PENDING, session kept, submit quota NOT incremented!
+	// Poll 1 (t=0): authorization_pending -> 409 SELF_ONBOARD_AUTH_PENDING, session kept, submit quota NOT incremented!
 	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
 		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "my grok", PlanKind: HostedPlanKindGrokHeavy,
 	})
@@ -513,10 +514,24 @@ func TestHostedGrokDeviceCodeFlowPendingDoesNotBurnSessionOrQuota(t *testing.T) 
 	require.Equal(t, int32(409), appErr.Code)
 	require.Equal(t, "SELF_ONBOARD_AUTH_PENDING", appErr.Reason)
 	require.Equal(t, "5", appErr.Metadata["retry_after_seconds"])
+	require.Equal(t, 1, h.grok.pollCalls)
 	require.NotNil(t, h.store.sessions[authOut.SessionID], "session must stay intact on authorization_pending")
 	require.Zero(t, h.store.submit, "24h submit limit must NOT increment on authorization_pending")
 
-	// Poll 2: slow_down -> 409 SELF_ONBOARD_AUTH_PENDING with bumped interval, session kept, submit quota NOT incremented!
+	// Rapid poll at t+2s -> blocked locally before calling upstream PollDeviceToken!
+	h.now = h.now.Add(2 * time.Second)
+	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "my grok", PlanKind: HostedPlanKindGrokHeavy,
+	})
+	appErr = infraerrors.FromError(err)
+	require.Equal(t, int32(409), appErr.Code)
+	require.Equal(t, "SELF_ONBOARD_AUTH_PENDING", appErr.Reason)
+	require.Equal(t, "3", appErr.Metadata["retry_after_seconds"])
+	require.Equal(t, 1, h.grok.pollCalls, "rapid poll must NOT hit upstream")
+	require.Zero(t, h.store.submit)
+
+	// Poll 2 (t+5s): slow_down -> persists increased interval (10s) and next_poll_at!
+	h.now = h.now.Add(3 * time.Second)
 	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
 		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "my grok", PlanKind: HostedPlanKindGrokHeavy,
 	})
@@ -524,10 +539,35 @@ func TestHostedGrokDeviceCodeFlowPendingDoesNotBurnSessionOrQuota(t *testing.T) 
 	require.Equal(t, int32(409), appErr.Code)
 	require.Equal(t, "SELF_ONBOARD_AUTH_PENDING", appErr.Reason)
 	require.Equal(t, "10", appErr.Metadata["retry_after_seconds"])
-	require.NotNil(t, h.store.sessions[authOut.SessionID], "session must stay intact on slow_down")
+	require.Equal(t, 2, h.grok.pollCalls)
+	require.Equal(t, int64(10), h.store.sessions[authOut.SessionID].IntervalSeconds, "slow_down interval persisted")
 	require.Zero(t, h.store.submit, "24h submit limit must NOT increment on slow_down")
 
-	// Poll 3: success -> session deleted, submit quota incremented ONCE, grok_v1 marker + extra saved!
+	// Rapid poll at t+11s (only 6s after slow_down) -> blocked locally with 4s remaining!
+	h.now = h.now.Add(6 * time.Second)
+	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "my grok", PlanKind: HostedPlanKindGrokHeavy,
+	})
+	appErr = infraerrors.FromError(err)
+	require.Equal(t, int32(409), appErr.Code)
+	require.Equal(t, "SELF_ONBOARD_AUTH_PENDING", appErr.Reason)
+	require.Equal(t, "4", appErr.Metadata["retry_after_seconds"])
+	require.Equal(t, 2, h.grok.pollCalls, "rapid poll after slow_down must NOT hit upstream")
+
+	// Poll 3 (t+15s): allowed after 10s backoff; subsequent authorization_pending reports persisted 10s interval!
+	h.now = h.now.Add(4 * time.Second)
+	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "my grok", PlanKind: HostedPlanKindGrokHeavy,
+	})
+	appErr = infraerrors.FromError(err)
+	require.Equal(t, int32(409), appErr.Code)
+	require.Equal(t, "SELF_ONBOARD_AUTH_PENDING", appErr.Reason)
+	require.Equal(t, "10", appErr.Metadata["retry_after_seconds"], "persisted backed-off interval reported")
+	require.Equal(t, 3, h.grok.pollCalls)
+	require.Zero(t, h.store.submit)
+
+	// Poll 4 (t+25s): success -> session deleted, submit quota incremented ONCE, grok_v1 marker + extra saved!
+	h.now = h.now.Add(10 * time.Second)
 	app, err := h.svc.Submit(ctx, 5, HostedSubmitInput{
 		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "my grok", PlanKind: HostedPlanKindGrokHeavy,
 	})
@@ -595,6 +635,104 @@ func TestHostedGrokDeviceCodeExpiredDeletesSessionAndProxySSRFBlocked(t *testing
 	})
 	require.Equal(t, "SELF_ONBOARD_SESSION_INVALID", hostedReason(err))
 	require.Nil(t, h.store.sessions[authOut.SessionID], "expired device code session deleted")
+}
+
+func TestHostedGrokRejectsWithoutCodeAccessAndBlocked(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("without HasGrokCodeAccess rejected", func(t *testing.T) {
+		h := newMultiPlatformHostedHarness(t)
+		domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+		h.grok.subResp.HasGrokCodeAccess = false
+
+		authOut, err := h.svc.CreateAuthURLForPlatform(ctx, 5, HostedAuthURLInput{Platform: PlatformGrok})
+		require.NoError(t, err)
+		_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+			Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "free-grok", PlanKind: HostedPlanKindGrokPro,
+		})
+		require.Equal(t, "GROK_SUBSCRIPTION_REQUIRED", hostedReason(err))
+		require.Empty(t, h.repo.created, "must not create application without Grok Code access")
+	})
+
+	t.Run("blocked account rejected", func(t *testing.T) {
+		h := newMultiPlatformHostedHarness(t)
+		domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+		h.grok.subResp.UserBlockedReason = "tos_violation"
+
+		authOut, err := h.svc.CreateAuthURLForPlatform(ctx, 5, HostedAuthURLInput{Platform: PlatformGrok})
+		require.NoError(t, err)
+		_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+			Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "blocked-grok", PlanKind: HostedPlanKindGrokPro,
+		})
+		require.Equal(t, "GROK_ACCOUNT_BLOCKED", hostedReason(err))
+		require.Empty(t, h.repo.created)
+	})
+}
+
+func TestHostedGrokProxyHashMismatchRejectedWithoutConsumingSession(t *testing.T) {
+	h := newMultiPlatformHostedHarness(t)
+	ctx := context.Background()
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+
+	proxyA := &HostedProxyInput{Protocol: "socks5h", Host: "proxy.example.com", Port: 1080}
+	proxyB := &HostedProxyInput{Protocol: "socks5h", Host: "93.184.216.34", Port: 1081}
+
+	authOut, err := h.svc.CreateAuthURLForPlatform(ctx, 5, HostedAuthURLInput{
+		Platform: PlatformGrok,
+		Proxy:    proxyA,
+	})
+	require.NoError(t, err)
+
+	// Submit with a different proxy -> rejected BEFORE polling, session intact, quota untouched.
+	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "g", PlanKind: HostedPlanKindGrokPro, Proxy: proxyB,
+	})
+	require.Equal(t, "SELF_ONBOARD_PROXY_INVALID", hostedReason(err))
+	require.Zero(t, h.grok.pollCalls, "must not poll upstream on proxy mismatch")
+	require.Zero(t, h.store.submit)
+	require.NotNil(t, h.store.sessions[authOut.SessionID], "session must be preserved on proxy mismatch")
+
+	// Retry with the original matching proxy -> succeeds.
+	app, err := h.svc.Submit(ctx, 5, HostedSubmitInput{
+		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "g", PlanKind: HostedPlanKindGrokPro, Proxy: proxyA,
+	})
+	require.NoError(t, err)
+	require.Equal(t, PlatformGrok, app.Platform)
+	require.Equal(t, 1, h.grok.pollCalls)
+}
+
+func TestHostedGrokTerminalCountSubmitEnforcedFailClosed(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("concurrent at-limit terminal poll rejected with SELF_ONBOARD_RATE_LIMITED", func(t *testing.T) {
+		h := newMultiPlatformHostedHarness(t)
+		domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+		authOut, err := h.svc.CreateAuthURLForPlatform(ctx, 5, HostedAuthURLInput{Platform: PlatformGrok})
+		require.NoError(t, err)
+
+		// Peek sees 9 (< 10), but a concurrent request bumps CountSubmit to 11 (> 10).
+		h.store.submit = hostedSelfOnboardSubmitLimit - 1
+		h.store.countSubmitBump = 1
+		_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+			Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "g", PlanKind: HostedPlanKindGrokPro,
+		})
+		require.Equal(t, "SELF_ONBOARD_RATE_LIMITED", hostedReason(err))
+		require.Empty(t, h.repo.created, "must not create application when atomic CountSubmit exceeds limit")
+	})
+
+	t.Run("counter error fails closed with SELF_ONBOARD_UNAVAILABLE", func(t *testing.T) {
+		h := newMultiPlatformHostedHarness(t)
+		domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+		authOut, err := h.svc.CreateAuthURLForPlatform(ctx, 5, HostedAuthURLInput{Platform: PlatformGrok})
+		require.NoError(t, err)
+
+		h.store.countSubmitErr = errors.New("redis down")
+		_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+			Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "g", PlanKind: HostedPlanKindGrokPro,
+		})
+		require.Equal(t, "SELF_ONBOARD_UNAVAILABLE", hostedReason(err))
+		require.Empty(t, h.repo.created, "must fail closed on CountSubmit error")
+	})
 }
 
 func TestHostedMultiPlatformSessionPlatformMismatchRejected(t *testing.T) {

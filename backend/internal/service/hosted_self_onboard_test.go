@@ -53,11 +53,13 @@ func (f *hostedFakeProxies) GetByID(_ context.Context, id int64) (*Proxy, error)
 // hostedFakeStore mirrors the Redis store semantics (one-time, owner +
 // purpose + state + expiry checked; mismatches keep the session).
 type hostedFakeStore struct {
-	mu       sync.Mutex
-	sessions map[string]*HostedOnboardSession
-	authURL  int64
-	submit   int64
-	consumed int
+	mu              sync.Mutex
+	sessions        map[string]*HostedOnboardSession
+	authURL         int64
+	submit          int64
+	consumed        int
+	countSubmitErr  error
+	countSubmitBump int64 // extra increment to simulate concurrent terminal submission
 }
 
 func newHostedFakeStore() *hostedFakeStore {
@@ -91,19 +93,58 @@ func (s *hostedFakeStore) ConsumeSession(_ context.Context, id string, userID in
 	return &cp, nil
 }
 
-func (s *hostedFakeStore) GetSession(_ context.Context, id string, userID int64, purpose string, now time.Time) (*HostedOnboardSession, error) {
+func (s *hostedFakeStore) ClaimDevicePoll(_ context.Context, id string, userID int64, purpose, expectedProxyHash string, now time.Time) (*HostedDevicePollClaim, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok || sess.UserID != userID || sess.Purpose != purpose || sess.DeviceCode == "" {
+		return &HostedDevicePollClaim{Status: HostedDevicePollInvalid}, nil
+	}
+	if !now.Before(sess.ExpiresAt) {
+		delete(s.sessions, id)
+		return &HostedDevicePollClaim{Status: HostedDevicePollInvalid}, nil
+	}
+	if sess.ProxySnapshotHash != "" && expectedProxyHash != sess.ProxySnapshotHash {
+		return &HostedDevicePollClaim{Status: HostedDevicePollProxyMismatch}, nil
+	}
+	if !sess.NextPollAt.IsZero() && now.Before(sess.NextPollAt) {
+		rem := sess.NextPollAt.Sub(now)
+		waitSec := int64((rem + time.Second - 1) / time.Second)
+		if waitSec < 1 {
+			waitSec = 1
+		}
+		return &HostedDevicePollClaim{Status: HostedDevicePollWait, RetryAfterSeconds: waitSec}, nil
+	}
+	interval := sess.IntervalSeconds
+	if interval < hostedSelfOnboardMinPollIntervalSec {
+		interval = hostedSelfOnboardMinPollIntervalSec
+	}
+	sess.IntervalSeconds = interval
+	sess.NextPollAt = now.Add(time.Duration(interval) * time.Second)
+	cp := *sess
+	return &HostedDevicePollClaim{Status: HostedDevicePollOK, Session: &cp}, nil
+}
+
+func (s *hostedFakeStore) RecordDevicePollBackoff(_ context.Context, id string, userID int64, purpose string, deltaSeconds, maxIntervalSeconds int64, now time.Time) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[id]
 	if !ok || sess.UserID != userID || sess.Purpose != purpose {
-		return nil, nil
+		return 0, nil
 	}
-	if !now.Before(sess.ExpiresAt) {
-		delete(s.sessions, id)
-		return nil, nil
+	interval := sess.IntervalSeconds
+	if interval < hostedSelfOnboardMinPollIntervalSec {
+		interval = hostedSelfOnboardMinPollIntervalSec
 	}
-	cp := *sess
-	return &cp, nil
+	if deltaSeconds > 0 {
+		interval += deltaSeconds
+	}
+	if maxIntervalSeconds > 0 && interval > maxIntervalSeconds {
+		interval = maxIntervalSeconds
+	}
+	sess.IntervalSeconds = interval
+	sess.NextPollAt = now.Add(time.Duration(interval) * time.Second)
+	return interval, nil
 }
 
 func (s *hostedFakeStore) DeleteSession(_ context.Context, id string, userID int64, purpose string) error {
@@ -125,7 +166,10 @@ func (s *hostedFakeStore) CountAuthURL(context.Context, int64, time.Duration) (i
 func (s *hostedFakeStore) CountSubmit(context.Context, int64, time.Duration) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.submit++
+	if s.countSubmitErr != nil {
+		return 0, s.countSubmitErr
+	}
+	s.submit += 1 + s.countSubmitBump
 	return s.submit, nil
 }
 

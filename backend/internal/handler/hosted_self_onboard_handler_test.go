@@ -75,13 +75,49 @@ func (s *handlerHostedStore) ConsumeSession(_ context.Context, id string, userID
 	return &cp, nil
 }
 
-func (s *handlerHostedStore) GetSession(_ context.Context, id string, userID int64, purpose string, now time.Time) (*service.HostedOnboardSession, error) {
+func (s *handlerHostedStore) ClaimDevicePoll(_ context.Context, id string, userID int64, purpose, expectedProxyHash string, now time.Time) (*service.HostedDevicePollClaim, error) {
 	sess, ok := s.sessions[id]
 	if !ok || sess.UserID != userID || sess.Purpose != purpose || !now.Before(sess.ExpiresAt) {
-		return nil, nil
+		return &service.HostedDevicePollClaim{Status: service.HostedDevicePollInvalid}, nil
 	}
+	if sess.ProxySnapshotHash != "" && expectedProxyHash != sess.ProxySnapshotHash {
+		return &service.HostedDevicePollClaim{Status: service.HostedDevicePollProxyMismatch}, nil
+	}
+	if !sess.NextPollAt.IsZero() && now.Before(sess.NextPollAt) {
+		waitSec := int64((sess.NextPollAt.Sub(now) + time.Second - 1) / time.Second)
+		if waitSec < 1 {
+			waitSec = 1
+		}
+		return &service.HostedDevicePollClaim{Status: service.HostedDevicePollWait, RetryAfterSeconds: waitSec}, nil
+	}
+	interval := sess.IntervalSeconds
+	if interval < 5 {
+		interval = 5
+	}
+	sess.IntervalSeconds = interval
+	sess.NextPollAt = now.Add(time.Duration(interval) * time.Second)
 	cp := *sess
-	return &cp, nil
+	return &service.HostedDevicePollClaim{Status: service.HostedDevicePollOK, Session: &cp}, nil
+}
+
+func (s *handlerHostedStore) RecordDevicePollBackoff(_ context.Context, id string, userID int64, purpose string, deltaSeconds, maxIntervalSeconds int64, now time.Time) (int64, error) {
+	sess, ok := s.sessions[id]
+	if !ok || sess.UserID != userID || sess.Purpose != purpose {
+		return 0, nil
+	}
+	interval := sess.IntervalSeconds
+	if interval < 5 {
+		interval = 5
+	}
+	if deltaSeconds > 0 {
+		interval += deltaSeconds
+	}
+	if maxIntervalSeconds > 0 && interval > maxIntervalSeconds {
+		interval = maxIntervalSeconds
+	}
+	sess.IntervalSeconds = interval
+	sess.NextPollAt = now.Add(time.Duration(interval) * time.Second)
+	return interval, nil
 }
 
 func (s *handlerHostedStore) DeleteSession(_ context.Context, id string, userID int64, purpose string) error {
@@ -160,7 +196,7 @@ func (f *handlerFakeGrok) RefreshToken(context.Context, string, string) (*grok.T
 	return nil, nil
 }
 func (f *handlerFakeGrok) FetchUserSubscription(context.Context, string, string) (*grok.UserSubscriptionResponse, error) {
-	return &grok.UserSubscriptionResponse{UserID: "xai-u-1", Email: "g@example.com", SubscriptionTier: "supergrok"}, nil
+	return &grok.UserSubscriptionResponse{UserID: "xai-u-1", Email: "g@example.com", SubscriptionTier: "supergrok", HasGrokCodeAccess: true}, nil
 }
 func (f *handlerFakeGrok) FetchBilling(context.Context, string, string) (*grok.BillingResponse, error) {
 	return nil, nil
@@ -251,7 +287,8 @@ func TestHostedSelfOnboardHandlerMultiPlatformRoutes(t *testing.T) {
 	require.Equal(t, "SELF_ONBOARD_AUTH_PENDING", errResp.Reason)
 	require.Equal(t, "5", errResp.Metadata["retry_after_seconds"])
 
-	// 6. Grok approved submit succeeds and exposes platform & plan_kind in DTO.
+	// 6. Grok approved submit succeeds once interval elapses and exposes platform & plan_kind in DTO.
+	store.sessions[authResp.Data.SessionID].NextPollAt = time.Time{}
 	grokClient.pollErr = nil
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/hosted/applications", strings.NewReader(submitBody)))

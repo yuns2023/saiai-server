@@ -1,99 +1,157 @@
-# Hosted self-onboarding (users submit their own Claude account)
+# Hosted self-onboarding (multi-platform)
 
-A signed-in user can hand their own Claude subscription account to the site
-for hosting. The user authorizes a **setup-token** (inference-only) in their
-browser, pastes the authorization code back, and an admin approves the
-application. On approval the site creates the account, puts it in the
-owner's own exclusive hosted group and grants the owner that group. The
-owner then uses it through their API keys and pays the hosted service fee
-(P2a: the hosted group's `rate_multiplier` × standard price).
+A signed-in user can submit their own subscription account to the site for
+hosting across four supported platforms: **Anthropic (Claude setup-token)**,
+**OpenAI (Codex OAuth PKCE)**, **Antigravity (Google OAuth PKCE)**, and
+**Grok (xAI RFC 8628 Device Code)**. On approval (manual by an admin, or
+automatic when `hosted_self_onboard_auto_approve_enabled` is enabled and the
+applicant supplies their own proxy), the site creates the account, binds it to
+the owner's per-platform exclusive hosted group, and grants the owner that
+group. The owner then uses it through their API keys and pays the hosted
+service fee (P2a: the hosted group's `rate_multiplier` × standard price) and
+may optionally list it into the sharing market (P3).
 
-The feature is generic for every site and **off by default**. ccyou.dev
-(frontend-aog `/hosted`) is the only user UI; the classic console has the
-admin review page (托管申请), the settings and the account-list badges.
-Sharing an owner's account into public tier groups is **not** part of this
-feature (planned with earnings in P3).
+The feature is generic for every site and **off by default**. Antigravity and
+Grok are additionally gated by their respective `*_user_visible_enabled`
+(which require `*_platform_enabled`) runtime switches.
 
-Code: Server #224 (backend, migration 133) and #225 (UI), 2026-11-18.
+Code: Server #224/#225 (Anthropic P2c, migration 133), #345 (plan kinds &
+auto-approve, migration 144), Stage 3 multi-platform backend (migration 154).
 Design: `merry-rolling-ladybug-p2c-design.md` (sections R2/R3 override the
 body).
 
 ## Rules that never change
 
-- **Never direct egress.** The token exchange and every later upstream call
-  of a self-onboarded account go through a proxy. Exchange proxy = the
-  user's submitted proxy, else the site's `hosted_self_onboard_exchange_proxy_id`,
-  else the submission is refused. Approval requires a proxy (existing proxy,
-  or a new proxy created from the applicant's submission). At runtime a
-  self-onboarded account whose proxy is missing, deleted or disabled is not
-  schedulable and every upstream path refuses to send. Admins cannot clear
-  its proxy (single or bulk edit), cannot delete a proxy that a live account
-  uses, and cannot change its platform or type.
-- **Tokens never leave the server.** Users get only explicit DTOs
-  (status, display name, upstream email, `socks5h://host:port`). The
-  authorization code is consumed once; credentials and the proxy password
-  live in the application only while it is pending (database CHECK).
-  The exchange path logs neither request body nor raw network error.
-- **One upstream identity, one live account.** `accounts.upstream_account_uuid`
-  (Anthropic `account.uuid`) is unique among live accounts of a platform.
-  This also applies to admin create/import: a second live anthropic account
-  with the same `extra.account_uuid` returns 409
-  `UPSTREAM_ACCOUNT_ALREADY_EXISTS`. Accounts imported without a UUID are
-  shown as 身份未知 and are outside this guarantee.
+- **Never direct egress.** Authorization exchanges, Grok device-code calls,
+  background OAuth refreshes, and every upstream request of a self-onboarded
+  account go through a proxy. Exchange proxy = the user's submitted proxy
+  (public IP addresses only; private/loopback/reserved ranges blocked), else
+  the site's `hosted_self_onboard_exchange_proxy_id`, else refused with
+  `SELF_ONBOARD_PROXY_REQUIRED`. Approval requires a proxy (existing active
+  proxy, or a new proxy created from the applicant's submission). At runtime
+  a self-onboarded account whose proxy is missing, deleted, or disabled is
+  not schedulable and every upstream/refresh path refuses to send. Admins
+  cannot clear its proxy (single or bulk edit), cannot delete a proxy that a
+  live account uses, and cannot change its platform or type.
+- **Tokens and device codes never leave the server.** Users get only explicit
+  DTOs (status, platform, display name, plan kind, upstream email,
+  `socks5h://host:port`). Grok `device_code` is stored only in Redis and is
+  never returned to the client. Credentials, `credentials_extra`, and
+  `proxy_password` exist on `hosted_account_applications` only while
+  `status = 'pending'`; every terminal transition (`approved`, `rejected`,
+  `cancelled`, `expired`) wipes all three (enforced by database CHECK
+  `hosted_account_applications_terminal_wiped`).
+- **One upstream identity per platform, one live account.**
+  - `accounts.upstream_account_uuid` (Anthropic canonical UUID) and
+    `accounts.upstream_account_identity` (generic text identity across all 4
+    platforms: Anthropic UUID, OpenAI `chatgpt_account_id`, Antigravity
+    numeric Google ID, Grok `xai_user_id`) each have partial unique indexes
+    for live rows (`deleted_at IS NULL`).
+  - `hosted_account_applications` enforces pending uniqueness on both
+    `(platform, upstream_account_uuid)` and `(platform, upstream_account_identity)`.
+  - Re-authorizing an Anthropic account from identity A to B updates both
+    `upstream_account_uuid` and `upstream_account_identity` atomically so
+    identity A is immediately freed.
+- **Per-platform owner groups.** `hosted_owner_groups` has primary key
+  `(user_id, platform)` and `UNIQUE (group_id)`. One owner can host accounts
+  on Anthropic, OpenAI, Antigravity, and Grok simultaneously, each in its own
+  platform-scoped exclusive hosted group.
 
-## User flow (ccyou.dev `/hosted` → 托管我的 Claude 号)
+## Config endpoint (`GET /api/v1/hosted/self-onboard/config`)
 
-1. 生成授权链接 — `POST /api/v1/hosted/applications/auth-url`. Session bound
-   to the user, single use, 10 minutes; 10 links per user per hour.
-2. Log in on claude.ai, authorize, paste the `code#state` string.
-3. Display name (≤ 64 characters) and optional proxy (http, https, socks5,
-   socks5h; host may be a domain but must resolve to public addresses only;
-   username and password both or neither, each ≤ 100 characters / 255 bytes).
-4. 提交审核 — `POST /api/v1/hosted/applications`. At most 3 pending
-   applications per user and 10 submissions per 24 h (failed ones count).
-   The exchange has a 20 s deadline. The token must be inference-only
-   (scope `user:inference`, optionally with `user:profile`) and carry an
-   upstream account UUID.
+Returns:
+- `enabled`: whether `hosted_self_onboard_enabled` is on.
+- `exchange_proxy_configured`: whether the site exchange proxy is active.
+- `max_pending`: maximum concurrent pending applications per user (3).
+- `auto_approve_enabled`: whether user-proxy submissions auto-approve.
+- `platforms`: visible platforms — always `["anthropic", "openai"]`, plus
+  `"antigravity"` when `IsGroupPlatformUserVisible("antigravity")` is true,
+  plus `"grok"` when `IsGroupPlatformUserVisible("grok")` is true.
+- `fee_rate`: effective Anthropic hosting service fee (existing live owner
+  group rate, else site `hosted_self_fee_rate`; omitted on read error).
+- `fee_rates_by_platform`: effective hosting service fee map per visible
+  platform (existing live owner group rate for that platform, else site
+  default; omitted on read error).
 
-The user sees their applications (`GET /api/v1/hosted/applications`) and
-can cancel a pending one. Pending applications expire after 30 days.
+## Authorization & submission flows
+
+### Start session: `POST /api/v1/hosted/self-onboard/auth-url` (and legacy `POST /api/v1/hosted/applications/auth-url`)
+
+Optional JSON body `{ "platform": "anthropic" | "openai" | "antigravity" | "grok", "proxy": { ... } }`.
+Empty body or omitted `platform` defaults to `"anthropic"`. Rate limit:
+10 links per user per hour. Antigravity and Grok fail closed with
+`SELF_ONBOARD_DISABLED` when hidden.
+
+| Platform | Auth Flow | Session Details & Requirements |
+|---|---|---|
+| `anthropic` | `pkce` | Claude setup-token (`user:inference`), 10 min TTL; user pastes `code#state`. |
+| `openai` | `pkce` | OpenAI Codex PKCE S256 (`pkg/openai`), 10 min TTL; user pastes callback URL (`http://localhost:1455/auth/callback?code=...&state=...`, state verified when present) or raw `code`. Extracts `chatgpt_account_id` + `email` from ID token; enables Codex WS v2 passthrough, fixed UA, and platform installation ID. |
+| `antigravity` | `pkce` | Google PKCE S256 (`pkg/antigravity`), fails closed (`ANTIGRAVITY_OAUTH_NOT_CONFIGURED`) if `client_secret` is absent; user pastes callback URL (state verified when present) or raw `code`. Exchanges + refreshes for full Cloud Code scopes, fetches Google `userinfo` (non-UUID `google_id` stored in `upstream_account_identity`, `upstream_account_uuid` is `NULL`), best-effort `loadCodeAssist`, marks `agy_v2: true` + `_auth_version`. |
+| `grok` | `device_code` | Calls xAI `StartDeviceCode` via validated proxy (never direct; user proxy SSRF-checked). Stores `device_code`, `interval_seconds`, `next_poll_at_ms`, and `proxy_hash` in Redis; returns `verification_uri`, `verification_uri_complete`, `user_code`, `interval_seconds` (never `device_code`). |
+
+### Submit: `POST /api/v1/hosted/applications`
+
+Body: `{ "platform"?: ..., "session_id", "code"?: ..., "display_name", "plan_kind", "proxy"?: ... }`.
+Omitted `platform` defaults to `"anthropic"`. At most 3 pending applications
+per user and 10 submissions per 24 h.
+
+- **Plan kinds (`plan_kind`, required and validated per platform):**
+  - `anthropic`: `pro`, `team_standard` (market `pro`); `max`, `team_premium` (market `max`); `ultra` (market `ultra`)
+  - `openai`: `codex_plus`, `codex_pro`, `codex_team` (1:1 market slug)
+  - `antigravity`: `agy_standard`, `agy_pro`, `agy_ultra` (1:1 market slug)
+  - `grok`: `grok_pro`, `grok_heavy` (1:1 market slug)
+  - Cross-platform mismatches (e.g. `platform="grok"` with `plan_kind="max"`) are rejected with `SELF_ONBOARD_INVALID_INPUT` before consuming sessions or quota.
+- **Grok Device Code polling (`SELF_ONBOARD_AUTH_PENDING`):**
+  - `Submit` verifies the resolved exchange proxy's hash matches the session's `ProxySnapshotHash` (`SELF_ONBOARD_PROXY_INVALID` on mismatch, session kept).
+  - Redis Lua atomically enforces `next_poll_at` and cumulative `interval_seconds`: polls before `next_poll_at` return HTTP 409 `SELF_ONBOARD_AUTH_PENDING` with `metadata.retry_after_seconds` without calling upstream.
+  - Upstream `authorization_pending` keeps the session and returns `SELF_ONBOARD_AUTH_PENDING` without incrementing the 24 h submission counter.
+  - Upstream `slow_down` atomically increases `interval_seconds` by +5 s (capped at 60 s) and updates `next_poll_at` in Redis, returning `SELF_ONBOARD_AUTH_PENDING` without consuming the session or 24 h quota.
+  - Upstream `expired_token` / `access_denied` deletes the session and returns `SELF_ONBOARD_SESSION_INVALID`.
+  - On token issuance, the session is deleted, the 24 h `CountSubmit` limit is atomically incremented and enforced (fail closed), and `/v1/user?include=subscription` is verified: blocked accounts (`GROK_ACCOUNT_BLOCKED`) and accounts without Grok Code access (`GROK_SUBSCRIPTION_REQUIRED`) are rejected without creating an application; valid accounts store `grok_v1: true` + `_auth_version` and `xai_user_id` / `email` / `subscription_tier`.
+
+The user sees their applications (`GET /api/v1/hosted/applications`, including
+`platform` and `plan_kind`) and can cancel a pending one. Pending applications
+expire after 30 days.
 
 Owners can **pause / resume / request withdrawal** of an approved account
-(`POST /api/v1/hosted/owned-accounts/:id/pause|resume|withdraw`). Pause has
-the same effect as an admin turning 可调度 off: no new requests are routed
-to it; queued and in-flight requests finish. Withdrawal stops scheduling for
-good and asks an admin to delete the account; the owner cannot undo it.
+(`POST /api/v1/hosted/owned-accounts/:id/pause|resume|withdraw`), and
+`GET /api/v1/hosted/owned-accounts` exposes `hosted_plan_kind` (coalescing
+`accounts.hosted_plan_kind` and `accounts.claude_plan_kind`) alongside
+`claude_plan_kind`.
 
 ## Admin flow (classic console → 托管申请)
 
 `GET /api/v1/admin/hosted-applications?status=`, then approve or reject.
 
 Approve (`POST …/:id/approve`) runs in one transaction: lock the application
-and the applicant (must still be active), get or create the owner group
-(`托管-<user_id>`: anthropic, exclusive, hosted usage on, quota visible,
-`rate_multiplier` = `hosted_self_fee_rate`), create the proxy if requested,
-create the setup-token account with the carpool template, bind the group,
-grant it to the owner, record the owner event, wipe the application's
-secrets. Re-approving returns the stored result. A reused owner group must
-still be an anthropic hosted group with no other owner's account and no
-other user granted.
+and platform switches (`FOR SHARE`), lock the applicant (must still be active),
+re-check duplicate live identity on `(platform, upstream_account_identity)` /
+`(platform, upstream_account_uuid)`, get or create the `(user_id, platform)`
+owner group (`托管 · <email>` for Anthropic; `托管 · Codex/Antigravity/Grok · <email>`
+for other platforms), create/bind the proxy, create the account (`setup-token`
+with carpool template for Anthropic; `oauth` with platform extras for OpenAI /
+Antigravity / Grok), record `upstream_account_identity` and `hosted_plan_kind`,
+bind the owner group, grant it to the owner, record the owner event, optionally
+create the platform-scoped sharing market listing, and wipe `credentials`,
+`credentials_extra`, and `proxy_password`. Re-approving returns the stored
+result.
 
-Reject (`POST …/:id/reject {reason}`) — the reason is shown to the user.
-
-After approval, check the account with the normal 测试账号 button.
+Reject (`POST …/:id/reject {reason}`) wipes all three secret columns and shows
+the reason to the user.
 
 ## Settings (系统设置 → 托管自助上号)
 
 | Setting | Default | Allowed |
 |---|---|---|
 | `hosted_self_onboard_enabled` | `false` | boolean |
+| `hosted_self_onboard_auto_approve_enabled` | `false` | boolean |
 | `hosted_self_onboard_exchange_proxy_id` | 0 (none) | existing proxy id |
 | `hosted_self_fee_rate` | 0.01 | 0–10, ≤ 4 decimals; only for newly created owner groups |
 | `hosted_self_onboard_default_concurrency` | 3 | 1–100 |
 | `hosted_self_onboard_default_priority` | 1 | 0–10000 |
-| `hosted_self_onboard_default_device_limit` | 5 | 1–32 |
-| `hosted_self_onboard_default_admissions_per_cycle` | 1 | 0–device limit |
-| `hosted_self_onboard_default_interval_hours` | 24 | 1–720 |
+| `hosted_self_onboard_default_device_limit` | 5 | 1–32 (Anthropic carpool) |
+| `hosted_self_onboard_default_admissions_per_cycle` | 1 | 0–device limit (Anthropic carpool) |
+| `hosted_self_onboard_default_interval_hours` | 24 | 1–720 (Anthropic carpool) |
 
 Switch **off**: no new links, submissions or approvals. Users still see and
 cancel their applications, owners still pause/resume/withdraw, admins still
@@ -103,32 +161,35 @@ reject, and the 30-day expiry keeps running.
 
 `SELF_ONBOARD_DISABLED`, `_PROXY_REQUIRED`, `_PROXY_INVALID`,
 `_PROXY_UNAVAILABLE` (link still usable), `_SESSION_INVALID`,
+`_AUTH_PENDING` (HTTP 409, carries `metadata.retry_after_seconds`),
 `_EXCHANGE_FAILED` (carries `metadata.correlation_id` for the server log),
 `_IDENTITY_MISSING`, `_ALREADY_HOSTED`, `_PENDING_LIMIT`, `_RATE_LIMITED`,
-`_NOT_FOUND`, `_INVALID_STATE`, `_INVALID_INPUT`, `_UNAVAILABLE` (503);
-admin account writes: `SELF_ONBOARDED_ACCOUNT_REQUIRES_PROXY`,
-`SELF_ONBOARDED_ACCOUNT_TYPE_LOCKED`, `UPSTREAM_ACCOUNT_ALREADY_EXISTS`.
+`_NOT_FOUND`, `_INVALID_STATE`, `_INVALID_INPUT`, `_UNAVAILABLE` (503),
+`ANTIGRAVITY_OAUTH_NOT_CONFIGURED`, `GROK_SUBSCRIPTION_REQUIRED`,
+`GROK_ACCOUNT_BLOCKED`; admin account writes:
+`SELF_ONBOARDED_ACCOUNT_REQUIRES_PROXY`, `SELF_ONBOARDED_ACCOUNT_TYPE_LOCKED`,
+`UPSTREAM_ACCOUNT_ALREADY_EXISTS`.
 
-## Deploying migration 133
+## Deploying migrations 133, 144, and 154
 
-- Adds `accounts.upstream_account_uuid`, `self_onboarded`,
-  `owner_paused_at`, `owner_withdraw_requested_at`, tables
-  `hosted_account_applications` and `hosted_owner_groups`, and backfills the
-  UUID from anthropic `extra.account_uuid`.
-- **It aborts on purpose** if two live anthropic accounts share the same
-  normalized `extra.account_uuid`. Before upgrading a site, run read-only:
-
-  ```sql
-  SELECT lower(btrim(extra->>'account_uuid')) AS uuid, array_agg(id ORDER BY id)
-    FROM accounts
-   WHERE platform = 'anthropic' AND deleted_at IS NULL
-     AND COALESCE(btrim(extra->>'account_uuid'), '') <> ''
-   GROUP BY 1 HAVING count(*) > 1;
-  ```
-
-  Any row must be resolved by an admin first.
-- The migration holds an exclusive lock on `accounts` for its duration
-  (small table; `lock_timeout` 5 s).
+- **Migration 133**: adds `accounts.upstream_account_uuid`, `self_onboarded`,
+  `owner_paused_at`, `owner_withdraw_requested_at`, `hosted_account_applications`,
+  and `hosted_owner_groups`; backfills Anthropic `extra.account_uuid` and
+  aborts on duplicate live Anthropic UUIDs.
+- **Migration 144**: adds `hosted_account_applications.plan_kind`,
+  `auto_approved`, `accounts.claude_plan_kind`, and seeds
+  `hosted_self_onboard_auto_approve_enabled = 'false'`.
+- **Migration 154**: transactional (`lock_timeout = '5s'`,
+  `statement_timeout = '60s'`), safe on all live sites:
+  - widens `hosted_owner_groups` PK to `(user_id, platform)` after backfilling
+    `platform` from `groups.platform`;
+  - adds `accounts.upstream_account_identity` (backfilled **only** for
+    Anthropic rows that already have `upstream_account_uuid`, never
+    pre-existing non-Anthropic rows) and `accounts.hosted_plan_kind`;
+  - makes `hosted_account_applications.upstream_account_uuid` nullable, adds
+    `upstream_account_identity` and `credentials_extra`, widens plan-kind and
+    terminal-wipe CHECKs, and creates
+    `hosted_account_applications_pending_identity_key`.
 
 ## Known limitations (accepted)
 

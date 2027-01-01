@@ -253,7 +253,8 @@ func (r *accountRepository) saveNewAccount(ctx context.Context, account *service
 	}
 	// Known upstream identity: the explicit value, else (Anthropic) the
 	// canonical extra.account_uuid. A live duplicate violates the unique index.
-	if upstreamUUID := service.AccountUpstreamUUIDForCreate(account); upstreamUUID != nil {
+	upstreamUUID := service.AccountUpstreamUUIDForCreate(account)
+	if upstreamUUID != nil {
 		builder.SetUpstreamAccountUUID(*upstreamUUID)
 		account.UpstreamAccountUUID = upstreamUUID
 	}
@@ -288,6 +289,16 @@ func (r *accountRepository) saveNewAccount(ctx context.Context, account *service
 			return service.ErrUpstreamAccountAlreadyExists
 		}
 		return translatePersistenceError(err, service.ErrAccountNotFound, nil)
+	}
+	if upstreamUUID != nil && account.Platform == service.PlatformAnthropic && r.sql != nil {
+		if _, err := r.sql.ExecContext(ctx,
+			"UPDATE accounts SET upstream_account_identity = $2 WHERE id = $1",
+			created.ID, *upstreamUUID); err != nil {
+			if isUpstreamIdentityConflict(err) {
+				return service.ErrUpstreamAccountAlreadyExists
+			}
+			return err
+		}
 	}
 
 	account.ID = created.ID
@@ -637,6 +648,11 @@ func (r *accountRepository) updateLocked(ctx context.Context, id int64, apply fu
 		prevTempUntil = &t
 	}
 	prevTempReason := locked.TempUnschedulableReason
+	var prevUpstreamUUID *string
+	if locked.UpstreamAccountUUID != nil {
+		u := *locked.UpstreamAccountUUID
+		prevUpstreamUUID = &u
+	}
 	if err := apply(locked); err != nil {
 		return nil, nil, err
 	}
@@ -669,18 +685,13 @@ func (r *accountRepository) updateLocked(ctx context.Context, id int64, apply fu
 		}
 	}
 	// A re-authorization that switched the upstream account carries the new
-	// extra.account_uuid: keep the identity column in step (same lock, same
-	// transaction). An absent or invalid value leaves the column unchanged.
-	if newUUID, ok := service.AccountUpstreamUUIDFromExtra(locked); ok &&
-		(locked.UpstreamAccountUUID == nil || *locked.UpstreamAccountUUID != newUUID) {
-		if _, err := txClient.ExecContext(ctx,
-			"UPDATE accounts SET upstream_account_uuid = $2 WHERE id = $1", id, newUUID); err != nil {
-			if isUpstreamIdentityConflict(err) {
-				return nil, nil, service.ErrUpstreamAccountAlreadyExists
-			}
-			return nil, nil, err
-		}
-		locked.UpstreamAccountUUID = &newUUID
+	// extra.account_uuid: keep both upstream_account_uuid and
+	// upstream_account_identity in step (same lock, same transaction) so the
+	// old identity is no longer reserved. An absent or invalid extra value
+	// leaves the columns unchanged unless apply explicitly cleared
+	// locked.UpstreamAccountUUID.
+	if err := syncAnthropicUpstreamIdentityTx(ctx, txClient, id, prevUpstreamUUID, locked); err != nil {
+		return nil, nil, err
 	}
 	var change *service.AccountDenyListChange
 	if deny != nil && !deny.IsEmpty() {
@@ -693,6 +704,37 @@ func (r *accountRepository) updateLocked(ctx context.Context, id int64, apply fu
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
 	return locked, change, nil
+}
+
+// syncAnthropicUpstreamIdentityTx keeps accounts.upstream_account_uuid and
+// accounts.upstream_account_identity synchronized inside an UpdateLocked
+// transaction whenever an Anthropic account's upstream UUID changes or is
+// explicitly cleared, so a replaced upstream identity is immediately released.
+func syncAnthropicUpstreamIdentityTx(ctx context.Context, exec sqlExecutor, id int64, prevUUID *string, locked *service.Account) error {
+	if locked == nil {
+		return nil
+	}
+	if newUUID, ok := service.AccountUpstreamUUIDFromExtra(locked); ok &&
+		(locked.UpstreamAccountUUID == nil || *locked.UpstreamAccountUUID != newUUID) {
+		if _, err := exec.ExecContext(ctx,
+			"UPDATE accounts SET upstream_account_uuid = $2, upstream_account_identity = $2 WHERE id = $1",
+			id, newUUID); err != nil {
+			if isUpstreamIdentityConflict(err) {
+				return service.ErrUpstreamAccountAlreadyExists
+			}
+			return err
+		}
+		locked.UpstreamAccountUUID = &newUUID
+		return nil
+	}
+	if locked.Platform == service.PlatformAnthropic && prevUUID != nil && locked.UpstreamAccountUUID == nil {
+		if _, err := exec.ExecContext(ctx,
+			"UPDATE accounts SET upstream_account_uuid = NULL, upstream_account_identity = NULL WHERE id = $1",
+			id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // isUpstreamIdentityConflict reports a violation of the live upstream
