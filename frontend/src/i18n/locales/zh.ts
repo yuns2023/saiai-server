@@ -3139,7 +3139,8 @@ export default {
         current: '当前：{kind}',
         unknown: '未标注',
         badgeHint: '号主自报的真实账号类型（仅展示，无法核实；买家看不到，不影响售卖和路由）',
-        hint: '只改这个标注：不改共享套餐、档位、成员关系和切换冷却。要改售卖套餐请用「共享设置」。Team 席位选 Team Standard / Team Premium。',
+        hint: '只改这个标注：不改共享套餐、档位、成员关系和切换冷却。要改售卖套餐请用「共享设置」。',
+        hintClaudeTeam: 'Team 席位选 Team Standard / Team Premium。',
         mismatch: '{kind} 对应套餐 {plan}，但这个号现在按 {listing} 售卖；如需一致，请到「共享设置」修改套餐。',
         listingUnknown: '共享设置读取失败，无法比对售卖套餐。',
         loadFailed: '读取账号失败',
@@ -3148,7 +3149,7 @@ export default {
         conflictReloadFailed: '账号类型已被其他人修改，但读取最新值失败；请重新读取后再保存。',
         errors: {
           ACCOUNT_PLAN_KIND_CONFLICT: '账号类型已被其他人修改，已显示最新值，请重新选择后保存。',
-          ACCOUNT_NOT_FOUND: '账号不存在或不是 Claude 账号。'
+          ACCOUNT_NOT_FOUND: '账号不存在或不支持标注账号类型。'
         }
       },
       errors: {

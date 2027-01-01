@@ -43,6 +43,30 @@ const NAMES = new Map<string, string>([
   ['grok_heavy', 'Grok Heavy']
 ])
 
+export const PLAN_KINDS_BY_PLATFORM: Readonly<Record<string, readonly AnyPlanKind[]>> = {
+  anthropic: PLAN_KINDS,
+  openai: ['codex_plus', 'codex_pro', 'codex_team'],
+  antigravity: ['agy_standard', 'agy_pro', 'agy_ultra'],
+  grok: ['grok_pro', 'grok_heavy']
+}
+
+/** Allowed owner-declared plan kinds for a platform; empty for unsupported platforms. */
+export function planKindsForPlatform(platform: string | null | undefined): readonly AnyPlanKind[] {
+  if (!platform || !Object.prototype.hasOwnProperty.call(PLAN_KINDS_BY_PLATFORM, platform)) return []
+  return PLAN_KINDS_BY_PLATFORM[platform]
+}
+
+export function supportsPlanKindPlatform(platform: string | null | undefined): boolean {
+  return planKindsForPlatform(platform).length > 0
+}
+
+/** Effective stored plan kind on an account row (prefers hosted_plan_kind, falls back to claude_plan_kind). */
+export function accountPlanKind(
+  account: { hosted_plan_kind?: string | null; claude_plan_kind?: string | null } | null | undefined
+): string | null {
+  return account?.hosted_plan_kind ?? account?.claude_plan_kind ?? null
+}
+
 /** "Team Standard" / "Codex Plus"; '' when absent or unknown (callers show 未标注). */
 export function planKindName(kind: string | null | undefined): string {
   return (typeof kind === 'string' && NAMES.get(kind)) || ''

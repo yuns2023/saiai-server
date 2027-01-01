@@ -22,7 +22,7 @@
               <Icon name="users" size="sm" class="text-emerald-600" />
               {{ t('market.account.menu') }}
             </button>
-            <button v-if="account.platform === 'anthropic'" data-testid="menu-plan-kind" @click="$emit('plan-kind', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+            <button v-if="canEditPlanKind" data-testid="menu-plan-kind" @click="$emit('plan-kind', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="badge" size="sm" class="text-gray-500" />
               {{ t('admin.accounts.planKind.menu') }}
             </button>
@@ -71,6 +71,7 @@ import { Icon } from '@/components/icons'
 import type { Account } from '@/types'
 import { isGroupWritablePlatform, isManageableAccount } from '@/utils/platforms'
 import { supportsMarketTier } from '@/utils/market'
+import { supportsPlanKindPlatform } from '@/utils/planKind'
 
 const props = defineProps<{ show: boolean; account: Account | null; position: { top: number; left: number } | null }>()
 const emit = defineEmits(['close', 'stats', 'reauth', 'refresh-token', 'recover-state', 'clear-quota-snapshot', 'quota-window-restart', 'reset-quota', 'codex-reset', 'set-owner', 'market', 'plan-kind'])
@@ -84,6 +85,10 @@ const canOpenMarket = computed(() => {
   const account = props.account
   if (!account || !account.owner_user_id) return false
   return supportsMarketTier(account.platform) && isGroupWritablePlatform(account.platform)
+})
+const canEditPlanKind = computed(() => {
+  const account = props.account
+  return !isReadOnly.value && supportsPlanKindPlatform(account?.platform)
 })
 const isRateLimited = computed(() => {
   if (props.account?.rate_limit_reset_at && new Date(props.account.rate_limit_reset_at) > new Date()) {

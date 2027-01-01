@@ -394,6 +394,7 @@ import {
   isSupportedPlatform
 } from '@/utils/platforms'
 import { supportsMarketTier } from '@/utils/market'
+import { supportsPlanKindPlatform } from '@/utils/planKind'
 import {
   forceAntigravityPlatformDisabled,
   loadAntigravityPlatformSwitch,
@@ -2096,14 +2097,24 @@ const handleMarket = (account: Account) => {
   showMarket.value = true
 }
 const closeMarketModal = () => { showMarket.value = false; marketAcc.value = null }
-const handlePlanKind = (account: Account) => { planKindAcc.value = account; showPlanKind.value = true }
+const handlePlanKind = (account: Account) => {
+  if (!isManageableAccount(account) || !supportsPlanKindPlatform(account.platform)) return
+  planKindAcc.value = account
+  showPlanKind.value = true
+}
 const closePlanKindModal = () => { showPlanKind.value = false; planKindAcc.value = null }
 // Only the kind changed (a label): patch it onto the row; a list poll already in flight may have read the old value.
 const handlePlanKindUpdated = (accountId: number, kind: string | null) => {
   invalidateAutoRefreshPoll()
   bumpAccountPatchGen(accountId)
   const current = accounts.value.find(account => account.id === accountId)
-  if (current) patchAccountInList({ ...current, claude_plan_kind: kind })
+  if (current) {
+    patchAccountInList({
+      ...current,
+      hosted_plan_kind: kind,
+      ...(current.platform === 'anthropic' ? { claude_plan_kind: kind } : {})
+    })
+  }
 }
 // Saving a plan or revoking can end a listing: re-read so the groups tag follows.
 const handleMarketUpdated = async (view: AdminMarketListingView) => {

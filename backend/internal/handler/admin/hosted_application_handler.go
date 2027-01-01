@@ -129,15 +129,18 @@ func parseAccountPlanKindBody(c *gin.Context) (kind, expected *string, ok bool) 
 	return kind, expected, okKind && okExpected
 }
 
-// AccountPlanKindResult is PUT /admin/accounts/:id/claude-plan-kind.
+// AccountPlanKindResult is PUT /admin/accounts/:id/plan-kind (and the legacy
+// /admin/accounts/:id/claude-plan-kind alias).
 type AccountPlanKindResult struct {
 	AccountID      int64   `json:"account_id"`
+	HostedPlanKind *string `json:"hosted_plan_kind"`
 	ClaudePlanKind *string `json:"claude_plan_kind"`
 }
 
-// SetAccountPlanKind handles PUT /api/v1/admin/accounts/:id/claude-plan-kind:
-// the account's owner-declared kind (label only), conditioned on the value
-// the administrator saw (409 ACCOUNT_PLAN_KIND_CONFLICT when it changed).
+// SetAccountPlanKind handles PUT /api/v1/admin/accounts/:id/plan-kind (and
+// /claude-plan-kind): the account's owner-declared kind (label only),
+// conditioned on the value the administrator saw (409 ACCOUNT_PLAN_KIND_CONFLICT
+// when it changed).
 func (h *HostedApplicationHandler) SetAccountPlanKind(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
@@ -150,12 +153,19 @@ func (h *HostedApplicationHandler) SetAccountPlanKind(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrSelfOnboardInvalidInput)
 		return
 	}
-	stored, err := h.service.SetAccountPlanKind(c.Request.Context(), adminSubjectID(c), accountID, expected, kind)
+	res, err := h.service.SetAccountPlanKind(c.Request.Context(), adminSubjectID(c), accountID, expected, kind)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, AccountPlanKindResult{AccountID: accountID, ClaudePlanKind: stored})
+	out := AccountPlanKindResult{AccountID: accountID}
+	if res != nil {
+		out.HostedPlanKind = res.PlanKind
+		if res.Platform == service.PlatformAnthropic {
+			out.ClaudePlanKind = res.PlanKind
+		}
+	}
+	response.Success(c, out)
 }
 
 type hostedRejectRequest struct {

@@ -322,6 +322,26 @@ func (_u *AccountUpdate) ClearClaudePlanKind() *AccountUpdate {
 	return _u
 }
 
+// SetHostedPlanKind sets the "hosted_plan_kind" field.
+func (_u *AccountUpdate) SetHostedPlanKind(v string) *AccountUpdate {
+	_u.mutation.SetHostedPlanKind(v)
+	return _u
+}
+
+// SetNillableHostedPlanKind sets the "hosted_plan_kind" field if the given value is not nil.
+func (_u *AccountUpdate) SetNillableHostedPlanKind(v *string) *AccountUpdate {
+	if v != nil {
+		_u.SetHostedPlanKind(*v)
+	}
+	return _u
+}
+
+// ClearHostedPlanKind clears the value of the "hosted_plan_kind" field.
+func (_u *AccountUpdate) ClearHostedPlanKind() *AccountUpdate {
+	_u.mutation.ClearHostedPlanKind()
+	return _u
+}
+
 // SetPriority sets the "priority" field.
 func (_u *AccountUpdate) SetPriority(v int) *AccountUpdate {
 	_u.mutation.ResetPriority()
@@ -963,6 +983,11 @@ func (_u *AccountUpdate) check() error {
 			return &ValidationError{Name: "claude_plan_kind", err: fmt.Errorf(`ent: validator failed for field "Account.claude_plan_kind": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.HostedPlanKind(); ok {
+		if err := account.HostedPlanKindValidator(v); err != nil {
+			return &ValidationError{Name: "hosted_plan_kind", err: fmt.Errorf(`ent: validator failed for field "Account.hosted_plan_kind": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Status(); ok {
 		if err := account.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "Account.status": %w`, err)}
@@ -1068,6 +1093,12 @@ func (_u *AccountUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.ClaudePlanKindCleared() {
 		_spec.ClearField(account.FieldClaudePlanKind, field.TypeString)
+	}
+	if value, ok := _u.mutation.HostedPlanKind(); ok {
+		_spec.SetField(account.FieldHostedPlanKind, field.TypeString, value)
+	}
+	if _u.mutation.HostedPlanKindCleared() {
+		_spec.ClearField(account.FieldHostedPlanKind, field.TypeString)
 	}
 	if value, ok := _u.mutation.Priority(); ok {
 		_spec.SetField(account.FieldPriority, field.TypeInt, value)
@@ -1788,6 +1819,26 @@ func (_u *AccountUpdateOne) ClearClaudePlanKind() *AccountUpdateOne {
 	return _u
 }
 
+// SetHostedPlanKind sets the "hosted_plan_kind" field.
+func (_u *AccountUpdateOne) SetHostedPlanKind(v string) *AccountUpdateOne {
+	_u.mutation.SetHostedPlanKind(v)
+	return _u
+}
+
+// SetNillableHostedPlanKind sets the "hosted_plan_kind" field if the given value is not nil.
+func (_u *AccountUpdateOne) SetNillableHostedPlanKind(v *string) *AccountUpdateOne {
+	if v != nil {
+		_u.SetHostedPlanKind(*v)
+	}
+	return _u
+}
+
+// ClearHostedPlanKind clears the value of the "hosted_plan_kind" field.
+func (_u *AccountUpdateOne) ClearHostedPlanKind() *AccountUpdateOne {
+	_u.mutation.ClearHostedPlanKind()
+	return _u
+}
+
 // SetPriority sets the "priority" field.
 func (_u *AccountUpdateOne) SetPriority(v int) *AccountUpdateOne {
 	_u.mutation.ResetPriority()
@@ -2442,6 +2493,11 @@ func (_u *AccountUpdateOne) check() error {
 			return &ValidationError{Name: "claude_plan_kind", err: fmt.Errorf(`ent: validator failed for field "Account.claude_plan_kind": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.HostedPlanKind(); ok {
+		if err := account.HostedPlanKindValidator(v); err != nil {
+			return &ValidationError{Name: "hosted_plan_kind", err: fmt.Errorf(`ent: validator failed for field "Account.hosted_plan_kind": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Status(); ok {
 		if err := account.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "Account.status": %w`, err)}
@@ -2564,6 +2620,12 @@ func (_u *AccountUpdateOne) sqlSave(ctx context.Context) (_node *Account, err er
 	}
 	if _u.mutation.ClaudePlanKindCleared() {
 		_spec.ClearField(account.FieldClaudePlanKind, field.TypeString)
+	}
+	if value, ok := _u.mutation.HostedPlanKind(); ok {
+		_spec.SetField(account.FieldHostedPlanKind, field.TypeString, value)
+	}
+	if _u.mutation.HostedPlanKindCleared() {
+		_spec.ClearField(account.FieldHostedPlanKind, field.TypeString)
 	}
 	if value, ok := _u.mutation.Priority(); ok {
 		_spec.SetField(account.FieldPriority, field.TypeInt, value)

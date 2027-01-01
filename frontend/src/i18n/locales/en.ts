@@ -3063,7 +3063,8 @@ export default {
         current: 'Current: {kind}',
         unknown: 'not set',
         badgeHint: 'The real plan declared by the owner (a label: cannot be verified, never shown to buyers, no effect on selling or routing)',
-        hint: 'Changes this label only: the sharing plan, tiers, membership and switch cooldown stay as they are. Change the selling plan in Sharing settings. For a Team seat choose Team Standard or Team Premium.',
+        hint: 'Changes this label only: the sharing plan, tiers, membership and switch cooldown stay as they are. Change the selling plan in Sharing settings.',
+        hintClaudeTeam: 'For a Team seat choose Team Standard or Team Premium.',
         mismatch: '{kind} sells as {plan}, but this account is sold as {listing}; change the plan in Sharing settings to match.',
         listingUnknown: 'Could not read the sharing settings to compare the selling plan.',
         loadFailed: 'Failed to load the account',
@@ -3072,7 +3073,7 @@ export default {
         conflictReloadFailed: 'Someone else changed the account plan, but the current value could not be read; reload it before saving.',
         errors: {
           ACCOUNT_PLAN_KIND_CONFLICT: 'Someone else changed the account plan; the current value is shown, choose again and save.',
-          ACCOUNT_NOT_FOUND: 'The account does not exist or is not a Claude account.'
+          ACCOUNT_NOT_FOUND: 'The account does not exist or does not support account plan labels.'
         }
       },
       errors: {

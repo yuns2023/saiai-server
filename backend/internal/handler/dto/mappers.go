@@ -295,6 +295,10 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 	out.SelfOnboarded = a.SelfOnboarded
 	out.IdentityUnknown = service.AccountIdentityUnknown(a)
 	out.ClaudePlanKind = a.ClaudePlanKind
+	out.HostedPlanKind = a.HostedPlanKind
+	if out.HostedPlanKind == nil && a.ClaudePlanKind != nil {
+		out.HostedPlanKind = a.ClaudePlanKind
+	}
 	out.MarketListing = accountMarketListingFromService(a.MarketListing)
 
 	// 会话数量控制配置（支持 Anthropic OAuth/SetupToken 与 OpenAI OAuth 账号）

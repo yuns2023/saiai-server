@@ -512,23 +512,69 @@ func lockSettingValuesTx(ctx context.Context, q sqlQueryer, keys []string) (map[
 	return out, rows.Err()
 }
 
-// SetAccountPlanKind is a field-level conditional update of
-// accounts.claude_plan_kind (see the interface). Nothing else of the account
-// changes (no listing, membership, owner or scheduler state): the kind is a
-// label no scheduling path reads.
-func (r *hostedApplicationRepository) SetAccountPlanKind(ctx context.Context, accountID int64, expected, kind *string) (*string, error) {
+// SetAccountPlanKind is a field-level conditional update of the account's
+// owner-declared plan kind label (see the interface). Nothing else of the
+// account changes (no listing, membership, owner or scheduler state): the kind
+// is a label no scheduling path reads.
+func (r *hostedApplicationRepository) SetAccountPlanKind(ctx context.Context, accountID int64, expected, kind *string) (*service.AccountPlanKindUpdate, error) {
 	if accountID <= 0 {
 		return nil, service.ErrAccountNotFound
 	}
+	var (
+		platform    string
+		accountType string
+		credsRaw    []byte
+	)
+	if err := scanSingleRow(ctx, r.db,
+		"SELECT platform, type, credentials FROM accounts WHERE id = $1 AND deleted_at IS NULL",
+		[]any{accountID}, &platform, &accountType, &credsRaw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrAccountNotFound
+		}
+		return nil, err
+	}
+	if !service.SupportsHostedPlanKindPlatform(platform) {
+		return nil, service.ErrAccountNotFound
+	}
+	if platform == service.PlatformAntigravity || platform == service.PlatformGrok {
+		var creds map[string]any
+		if len(credsRaw) > 0 {
+			_ = json.Unmarshal(credsRaw, &creds)
+		}
+		manageable := (platform == service.PlatformAntigravity && service.IsAntigravityAccountManageable(platform, accountType, creds)) ||
+			(platform == service.PlatformGrok && service.IsGrokAccountManageable(platform, accountType, creds))
+		if !manageable {
+			return nil, service.ValidateSupportedPlatform(platform)
+		}
+	}
+	for _, v := range []*string{expected, kind} {
+		if v != nil && !service.ValidHostedPlanKindForPlatform(platform, *v) {
+			return nil, service.ErrSelfOnboardInvalidInput
+		}
+	}
+
 	var stored sql.NullString
-	err := scanSingleRow(ctx, r.db, `
-		UPDATE accounts SET claude_plan_kind = $3, hosted_plan_kind = $3, updated_at = NOW()
-		WHERE id = $1 AND platform = $4 AND deleted_at IS NULL
-		  AND claude_plan_kind IS NOT DISTINCT FROM $2
-		RETURNING claude_plan_kind`,
-		[]any{accountID, nullableString(expected), nullableString(kind), service.PlatformAnthropic}, &stored)
+	var err error
+	if platform == service.PlatformAnthropic {
+		err = scanSingleRow(ctx, r.db, `
+			UPDATE accounts SET claude_plan_kind = $3, hosted_plan_kind = $3, updated_at = NOW()
+			WHERE id = $1 AND platform = $4 AND deleted_at IS NULL
+			  AND COALESCE(hosted_plan_kind, claude_plan_kind) IS NOT DISTINCT FROM $2
+			RETURNING COALESCE(hosted_plan_kind, claude_plan_kind)`,
+			[]any{accountID, nullableString(expected), nullableString(kind), platform}, &stored)
+	} else {
+		err = scanSingleRow(ctx, r.db, `
+			UPDATE accounts SET hosted_plan_kind = $3, updated_at = NOW()
+			WHERE id = $1 AND platform = $4 AND deleted_at IS NULL
+			  AND hosted_plan_kind IS NOT DISTINCT FROM $2
+			RETURNING hosted_plan_kind`,
+			[]any{accountID, nullableString(expected), nullableString(kind), platform}, &stored)
+	}
 	if err == nil {
-		return nullStringPtr(stored), nil
+		return &service.AccountPlanKindUpdate{
+			Platform: platform,
+			PlanKind: nullStringPtr(stored),
+		}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -536,7 +582,7 @@ func (r *hostedApplicationRepository) SetAccountPlanKind(ctx context.Context, ac
 	var live bool
 	if err := scanSingleRow(ctx, r.db,
 		"SELECT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND platform = $2 AND deleted_at IS NULL)",
-		[]any{accountID, service.PlatformAnthropic}, &live); err != nil {
+		[]any{accountID, platform}, &live); err != nil {
 		return nil, err
 	}
 	if !live {

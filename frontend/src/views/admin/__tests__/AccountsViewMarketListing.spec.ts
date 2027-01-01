@@ -46,6 +46,7 @@ import AccountsView from '../AccountsView.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 import AccountOwnerModal from '@/components/admin/account/AccountOwnerModal.vue'
 import AccountMarketModal from '@/components/admin/account/AccountMarketModal.vue'
+import AccountPlanKindModal from '@/components/admin/account/AccountPlanKindModal.vue'
 
 const DataTableStub = defineComponent({
   name: 'DataTable',
@@ -204,11 +205,13 @@ describe('AccountsView market listing tag freshness', () => {
       menu: { show: boolean; acc: unknown; pos: { top: number; left: number } | null }
       showOwner: boolean
       showMarket: boolean
+      showPlanKind: boolean
     }
 
     for (const acc of [oai, agy, grok]) {
       vm.showOwner = false
       vm.showMarket = false
+      vm.showPlanKind = false
       Object.assign(vm.menu, { show: true, acc, pos: { top: 0, left: 0 } })
       await flushPromises()
       await wrapper.get('[data-testid="menu-set-owner"]').trigger('click')
@@ -222,14 +225,23 @@ describe('AccountsView market listing tag freshness', () => {
       await flushPromises()
       expect(wrapper.findComponent(AccountMarketModal).props('show')).toBe(true)
       expect((wrapper.findComponent(AccountMarketModal).props('account') as { id: number })?.id).toBe(acc.id)
+
+      Object.assign(vm.menu, { show: true, acc, pos: { top: 0, left: 0 } })
+      await flushPromises()
+      await wrapper.get('[data-testid="menu-plan-kind"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.findComponent(AccountPlanKindModal).props('show')).toBe(true)
+      expect((wrapper.findComponent(AccountPlanKindModal).props('account') as { id: number })?.id).toBe(acc.id)
     }
 
-    // Unmarked Antigravity account: menu-set-owner is hidden (read-only), while menu-market opens so admin sees eligibility
+    // Unmarked Antigravity account: menu-set-owner and menu-plan-kind are hidden (read-only), while menu-market opens so admin sees eligibility
     vm.showOwner = false
     vm.showMarket = false
+    vm.showPlanKind = false
     Object.assign(vm.menu, { show: true, acc: agyUnmarked, pos: { top: 0, left: 0 } })
     await flushPromises()
     expect(wrapper.find('[data-testid="menu-set-owner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="menu-plan-kind"]').exists()).toBe(false)
     await wrapper.get('[data-testid="menu-market"]').trigger('click')
     await flushPromises()
     expect(wrapper.findComponent(AccountMarketModal).props('show')).toBe(true)

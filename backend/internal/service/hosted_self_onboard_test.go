@@ -289,9 +289,9 @@ func (r *hostedFakeRepo) SetOwnerAccountState(_ context.Context, _, id int64, ac
 	return &HostedOwnedAccountState{AccountID: id, OwnerPaused: action == HostedOwnerActionPause}, nil
 }
 
-func (r *hostedFakeRepo) SetAccountPlanKind(_ context.Context, _ int64, expected, kind *string) (*string, error) {
+func (r *hostedFakeRepo) SetAccountPlanKind(_ context.Context, _ int64, expected, kind *string) (*AccountPlanKindUpdate, error) {
 	r.kindSets = append(r.kindSets, [3]*string{expected, kind, nil})
-	return kind, nil
+	return &AccountPlanKindUpdate{Platform: PlatformAnthropic, PlanKind: kind}, nil
 }
 
 type hostedFakeOAuth struct {

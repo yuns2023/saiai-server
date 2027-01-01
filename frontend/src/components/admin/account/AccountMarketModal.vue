@@ -46,9 +46,9 @@
           <option v-for="opt in planOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>
         <p v-if="view.listing?.status === 'revoked'" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="market-regrant-hint">{{ t('market.account.regrantHint') }}</p>
-        <p v-if="platform === 'anthropic'" class="mt-1 text-xs text-gray-500" data-testid="market-kind">{{ t('market.account.kind', { kind: planKindName(account?.claude_plan_kind) || t('admin.accounts.planKind.unknown') }) }}</p>
-        <p v-if="platform === 'anthropic' && kindMismatch" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="market-kind-mismatch">
-          {{ t('market.account.kindMismatch', { kind: planKindName(account?.claude_plan_kind), plan: marketPlanForKind(account?.claude_plan_kind) }) }}
+        <p v-if="supportsPlanKind" class="mt-1 text-xs text-gray-500" data-testid="market-kind">{{ t('market.account.kind', { kind: planKindName(declaredKind) || t('admin.accounts.planKind.unknown') }) }}</p>
+        <p v-if="supportsPlanKind && kindMismatch" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="market-kind-mismatch">
+          {{ t('market.account.kindMismatch', { kind: planKindName(declaredKind), plan: marketPlanForKind(declaredKind) }) }}
         </p>
       </div>
 
@@ -115,7 +115,7 @@ import type { AdminMarketListingView, MarketTierOption } from '@/api/admin/marke
 import { useAppStore } from '@/stores/app'
 import type { Account, AdminGroup } from '@/types'
 import { groupAskRange, isAskGroup, marketErrorText, marketPlanLabel, marketPlanOptions, marketReasonText, planTiers, priceText, validMarketPlan } from '@/utils/market'
-import { kindPlanMismatch, marketPlanForKind, planKindName } from '@/utils/planKind'
+import { accountPlanKind, kindPlanMismatch, marketPlanForKind, planKindName, supportsPlanKindPlatform } from '@/utils/planKind'
 
 const props = defineProps<{ show: boolean; account: Account | null }>()
 const emit = defineEmits<{ close: []; updated: [view: AdminMarketListingView] }>()
@@ -173,11 +173,13 @@ function optionLabel(x: MarketTierOption): string {
 }
 
 /** The chosen 套餐 is not the one the owner-declared kind sells as (a hint only; the kind is a label). */
-const kindMismatch = computed(() => kindPlanMismatch(props.account?.claude_plan_kind, plan.value))
+const declaredKind = computed(() => accountPlanKind(props.account))
+const kindMismatch = computed(() => kindPlanMismatch(declaredKind.value, plan.value))
 
 /** The plan stored on the listing ('' when none). */
 const savedPlan = computed(() => view.value?.listing?.plan ?? '')
 const platform = computed(() => props.account?.platform)
+const supportsPlanKind = computed(() => supportsPlanKindPlatform(platform.value))
 
 function planOptionLabel(slug: string): string {
   const name = marketPlanLabel(slug)
