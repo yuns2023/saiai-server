@@ -76,7 +76,7 @@ func (h *AITPInstallCodeHandler) Create(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	audit.Info("aitp install code issued", zap.String("result", "ok"))
+	audit.Info("aitp install code issued", zap.String("result", "ok"), zap.String("platform", issued.Platform))
 	response.Success(c, issued)
 }
 
@@ -90,6 +90,7 @@ func (h *AITPInstallCodeHandler) Redeem(c *gin.Context) {
 		zap.String("result", string(result.Outcome)),
 		zap.String("detail", result.Detail),
 		zap.String("shell", string(result.Shell)),
+		zap.String("platform", result.Platform),
 		zap.Int64("user_id", result.UserID),
 		zap.Int64("api_key_id", result.APIKeyID),
 		zap.String("client_ip", clientIP),

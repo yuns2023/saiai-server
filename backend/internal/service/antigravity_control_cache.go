@@ -171,7 +171,7 @@ type antigravityControlFlightResult struct {
 // HandleRetrieveUserQuotaSummary serves POST /antigravity/v1internal:retrieveUserQuotaSummary
 // locally from the authenticated user's SAIAI quota without selecting an upstream account
 // or forwarding to Google.
-func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Context, req *AntigravityControlRequest) (*AntigravityControlResponse, error) {
+func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(ctx context.Context, req *AntigravityControlRequest) (*AntigravityControlResponse, error) {
 	if err := s.checkGatewayStillEnabled(); err != nil {
 		return nil, err
 	}
@@ -179,6 +179,7 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 		return nil, newAntigravityGatewayError(http.StatusInternalServerError, "api_error", "Invalid control request state")
 	}
 
+	branding := ClientBrandFromContext(ctx).AntigravityQuotaBranding()
 	now := s.now()
 	buckets := make([]antigravity.QuotaBucket, 0, 5)
 	isSubscription := req.Subscription != nil && req.APIKey.Group != nil && req.APIKey.Group.IsSubscriptionType()
@@ -195,10 +196,10 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 			windowStart *time.Time
 			usageUSD    float64
 		}{
-			{"saiai-5h", "5h", "5h", 5 * time.Hour, grp.FiveHourLimitUSD, sub.FiveHourWindowStart, sub.FiveHourUsageUSD},
-			{"saiai-daily", "Daily", "24h", 24 * time.Hour, grp.DailyLimitUSD, sub.DailyWindowStart, sub.DailyUsageUSD},
-			{"saiai-weekly", "Weekly", "7d", 7 * 24 * time.Hour, grp.WeeklyLimitUSD, sub.WeeklyWindowStart, sub.WeeklyUsageUSD},
-			{"saiai-monthly", "Monthly", "30d", 30 * 24 * time.Hour, grp.MonthlyLimitUSD, sub.MonthlyWindowStart, sub.MonthlyUsageUSD},
+			{branding.BucketPrefix + "5h", "5h", "5h", 5 * time.Hour, grp.FiveHourLimitUSD, sub.FiveHourWindowStart, sub.FiveHourUsageUSD},
+			{branding.BucketPrefix + "daily", "Daily", "24h", 24 * time.Hour, grp.DailyLimitUSD, sub.DailyWindowStart, sub.DailyUsageUSD},
+			{branding.BucketPrefix + "weekly", "Weekly", "7d", 7 * 24 * time.Hour, grp.WeeklyLimitUSD, sub.WeeklyWindowStart, sub.WeeklyUsageUSD},
+			{branding.BucketPrefix + "monthly", "Monthly", "30d", 30 * 24 * time.Hour, grp.MonthlyLimitUSD, sub.MonthlyWindowStart, sub.MonthlyUsageUSD},
 		}
 		for _, w := range windows {
 			if w.limitUSD == nil || !isPositiveFinite(*w.limitUSD) {
@@ -225,7 +226,7 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 	if isPositiveFinite(req.APIKey.Quota) {
 		frac := clampQuotaFraction((req.APIKey.Quota - req.APIKey.QuotaUsed) / req.APIKey.Quota)
 		buckets = append(buckets, antigravity.QuotaBucket{
-			BucketID:          "saiai-key-quota",
+			BucketID:          branding.BucketPrefix + "key-quota",
 			DisplayName:       "API Key Quota",
 			Window:            "Quota",
 			ResetTime:         "",
@@ -241,7 +242,7 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 				resetTime = req.Subscription.ExpiresAt.UTC().Format(time.RFC3339)
 			}
 			buckets = append(buckets, antigravity.QuotaBucket{
-				BucketID:          "saiai-subscription",
+				BucketID:          branding.BucketPrefix + "subscription",
 				DisplayName:       "Subscription",
 				Window:            "Subscription",
 				ResetTime:         resetTime,
@@ -257,8 +258,8 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 				frac = 1.0
 			}
 			buckets = append(buckets, antigravity.QuotaBucket{
-				BucketID:          "saiai-balance",
-				DisplayName:       "SAIAI Balance",
+				BucketID:          branding.BucketPrefix + "balance",
+				DisplayName:       branding.BalanceDisplayName,
 				Window:            "PAYG",
 				ResetTime:         "",
 				RemainingFraction: &frac,
@@ -267,11 +268,11 @@ func (s *AntigravityGatewayService) HandleRetrieveUserQuotaSummary(_ context.Con
 	}
 
 	summary := antigravity.QuotaSummaryResponse{
-		Description: "SAIAI Gateway Quota",
+		Description: branding.SummaryDescription,
 		Groups: []antigravity.QuotaGroup{
 			{
-				DisplayName: "SAIAI Plan",
-				Description: "Managed by SAIAI Gateway",
+				DisplayName: branding.GroupDisplayName,
+				Description: branding.GroupDescription,
 				Buckets:     buckets,
 			},
 		},

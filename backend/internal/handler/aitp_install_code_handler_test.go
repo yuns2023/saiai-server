@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -24,8 +25,12 @@ import (
 )
 
 const (
-	installHandlerUser  = int64(7)
-	installHandlerKeyID = int64(41)
+	installHandlerUser            = int64(7)
+	installHandlerKeyID           = int64(41)
+	installHandlerOpenAIKeyID     = int64(43)
+	installHandlerAGYKeyID        = int64(44)
+	installHandlerGrokKeyID       = int64(45)
+	installHandlerUngroupedKeyID  = int64(46)
 )
 
 // Built at run time so secret scanners do not flag a fake key.
@@ -163,8 +168,47 @@ func newInstallHandlerFixture(t *testing.T) *installHandlerFixture {
 		store: &installHandlerStore{codes: map[string][]byte{}, counters: map[string]int64{}},
 	}
 	keys := &installHandlerKeyRepo{keys: map[int64]service.APIKey{
-		installHandlerKeyID: {ID: installHandlerKeyID, UserID: installHandlerUser, Key: installHandlerKey, Status: service.StatusActive},
-		42:                  {ID: 42, UserID: 8, Key: "sk-someone-else", Status: service.StatusActive},
+		installHandlerKeyID: {
+			ID:     installHandlerKeyID,
+			UserID: installHandlerUser,
+			Key:    installHandlerKey,
+			Status: service.StatusActive,
+			Group:  &service.Group{ID: 1, Platform: service.PlatformAnthropic, Status: service.StatusActive},
+		},
+		42: {
+			ID:     42,
+			UserID: 8,
+			Key:    "sk-someone-else",
+			Status: service.StatusActive,
+			Group:  &service.Group{ID: 1, Platform: service.PlatformAnthropic, Status: service.StatusActive},
+		},
+		installHandlerOpenAIKeyID: {
+			ID:     installHandlerOpenAIKeyID,
+			UserID: installHandlerUser,
+			Key:    installHandlerKey,
+			Status: service.StatusActive,
+			Group:  &service.Group{ID: 2, Platform: service.PlatformOpenAI, Status: service.StatusActive},
+		},
+		installHandlerAGYKeyID: {
+			ID:     installHandlerAGYKeyID,
+			UserID: installHandlerUser,
+			Key:    installHandlerKey,
+			Status: service.StatusActive,
+			Group:  &service.Group{ID: 3, Platform: service.PlatformAntigravity, Status: service.StatusActive},
+		},
+		installHandlerGrokKeyID: {
+			ID:     installHandlerGrokKeyID,
+			UserID: installHandlerUser,
+			Key:    installHandlerKey,
+			Status: service.StatusActive,
+			Group:  &service.Group{ID: 4, Platform: service.PlatformGrok, Status: service.StatusActive},
+		},
+		installHandlerUngroupedKeyID: {
+			ID:     installHandlerUngroupedKeyID,
+			UserID: installHandlerUser,
+			Key:    installHandlerKey,
+			Status: service.StatusActive,
+		},
 	}}
 	svc := service.NewAITPInstallCodeService(
 		service.NewSettingService(f.settings, &config.Config{}), keys, installHandlerUserRepo{}, f.store)
@@ -259,6 +303,69 @@ func TestAITPInstallCodeHandler_CreateAndRedeem(t *testing.T) {
 	code := f.issue(t, "cmd")
 	body = requireScriptResponse(t, f.do(http.MethodPost, "/i/"+strings.ToLower(code), "", map[string]string{"User-Agent": "curl/8"}))
 	require.Equal(t, "& ([scriptblock]::Create((irm https://aitp.lol/setup.ps1))) -BaseUrl 'https://ccyou.dev' -ApiKey '"+installHandlerKey+"'\n", body)
+}
+
+func TestAITPInstallCodeHandler_MultiPlatformScriptsAndAuditLogs(t *testing.T) {
+	prevAGY := domain.CurrentAntigravitySwitches()
+	prevGrok := domain.CurrentGrokSwitches()
+	t.Cleanup(func() {
+		domain.SetAntigravitySwitches(prevAGY)
+		domain.SetGrokSwitches(prevGrok)
+	})
+
+	sink, restore := captureHandlerStructuredLog(t)
+	defer restore()
+
+	f := newInstallHandlerFixture(t)
+
+	// Ungrouped key and hidden AGY/Grok keys all fail closed with the same reason.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetGrokSwitches(domain.GrokSwitches{})
+	for _, keyID := range []int64{installHandlerUngroupedKeyID, installHandlerAGYKeyID, installHandlerGrokKeyID} {
+		w, resp := f.create(t, keyID, "unix")
+		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+		require.Equal(t, "AITP_INSTALL_CODE_PLATFORM_UNSUPPORTED", resp.Reason)
+	}
+
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+
+	for _, tc := range []struct {
+		keyID    int64
+		platform string
+		shFlag   string
+		psFlag   string
+	}{
+		{installHandlerOpenAIKeyID, service.PlatformOpenAI, "--codex-only", "-CodexOnly"},
+		{installHandlerAGYKeyID, service.PlatformAntigravity, "--antigravity-only", "-AntigravityOnly"},
+		{installHandlerGrokKeyID, service.PlatformGrok, "--grok-only", "-GrokOnly"},
+	} {
+		w, resp := f.create(t, tc.keyID, "unix")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		body := requireScriptResponse(t, f.do(http.MethodPost, "/i/"+resp.Data.Code, "", nil))
+		require.Contains(t, body, "bash \"$tmp\" "+tc.shFlag+" --base-url 'https://ccyou.dev' --api-key '"+installHandlerKey+"'")
+
+		w, resp = f.create(t, tc.keyID, "powershell")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		body = requireScriptResponse(t, f.do(http.MethodPost, "/i/"+resp.Data.Code, "", nil))
+		require.Equal(t, "& ([scriptblock]::Create((irm https://aitp.lol/setup.ps1))) "+tc.psFlag+" -BaseUrl 'https://ccyou.dev' -ApiKey '"+installHandlerKey+"'\n", body)
+	}
+
+	sink.mu.Lock()
+	events := viewEvents(sink)
+	sink.mu.Unlock()
+	seenPlatforms := map[string]bool{}
+	for _, ev := range events {
+		require.NotContains(t, ev.String(), installHandlerKey)
+		if ev.fields["component"] == "audit.aitp_install_code" && ev.message == "aitp install code redeem" && ev.fields["result"] == "ok" {
+			if p, ok := ev.fields["platform"].(string); ok {
+				seenPlatforms[p] = true
+			}
+		}
+	}
+	require.True(t, seenPlatforms[service.PlatformOpenAI])
+	require.True(t, seenPlatforms[service.PlatformAntigravity])
+	require.True(t, seenPlatforms[service.PlatformGrok])
 }
 
 func TestAITPInstallCodeHandler_GetAndHeadNeverConsume(t *testing.T) {

@@ -199,3 +199,35 @@ func TestForwardCountTokensBareNoAccountFollowsBrand(t *testing.T) {
 		require.Empty(t, w.Header().Get("x-should-retry"))
 	}
 }
+
+func TestAntigravityQuotaBrandingFollowsBrand(t *testing.T) {
+	unbranded, branded := terminalTestBrands(t)
+	wantDefault := AntigravityQuotaBranding{
+		BucketPrefix:       "saiai-",
+		BalanceDisplayName: "SAIAI Balance",
+		SummaryDescription: "SAIAI Gateway Quota",
+		GroupDisplayName:   "SAIAI Plan",
+		GroupDescription:   "Managed by SAIAI Gateway",
+	}
+	for _, b := range unbranded {
+		require.Equal(t, wantDefault, b.AntigravityQuotaBranding())
+	}
+	for _, b := range branded {
+		got := b.AntigravityQuotaBranding()
+		require.Equal(t, "gateway-", got.BucketPrefix)
+		if b.Name() != "" {
+			require.Equal(t, b.Name()+" Balance", got.BalanceDisplayName)
+			require.Equal(t, b.Name()+" Gateway Quota", got.SummaryDescription)
+			require.Equal(t, b.Name()+" Plan", got.GroupDisplayName)
+			require.Equal(t, "Managed by "+b.Name()+" Gateway", got.GroupDescription)
+		} else {
+			require.Equal(t, "Account Balance", got.BalanceDisplayName)
+			require.Equal(t, "Gateway Quota", got.SummaryDescription)
+			require.Equal(t, "Plan", got.GroupDisplayName)
+			require.Equal(t, "Managed by Gateway", got.GroupDescription)
+		}
+		for _, field := range []string{got.BucketPrefix, got.BalanceDisplayName, got.SummaryDescription, got.GroupDisplayName, got.GroupDescription} {
+			require.NotContains(t, strings.ToLower(field), "saiai")
+		}
+	}
+}
