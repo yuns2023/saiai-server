@@ -1073,7 +1073,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
-import { isAntigravitySelfUseGroup, isSupportedPlatform } from '@/utils/platforms'
+import { isAntigravityAccountBindableGroup, isSupportedPlatform } from '@/utils/platforms'
 import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
 import { extractErrorReason } from '@/api/admin/antigravity'
 import { isDefiniteRejection } from '@/utils/writeOutcome'
@@ -1127,7 +1127,7 @@ const bulkGroupsDisabled = computed(
 // 分组选项：纯 Antigravity 只列自用 Antigravity 分组；其它只列受支持平台
 const bulkGroupOptions = computed(() =>
   isAntigravityOnly.value
-    ? props.groups.filter(isAntigravitySelfUseGroup)
+    ? props.groups.filter(isAntigravityAccountBindableGroup)
     : props.groups.filter((g) => isSupportedPlatform(g.platform))
 )
 const bulkGroupPlatform = computed(() =>

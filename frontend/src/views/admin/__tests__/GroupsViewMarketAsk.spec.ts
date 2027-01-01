@@ -43,7 +43,12 @@ const stubs = {
   ConfirmDialog: true,
   Pagination: true,
   EmptyState: true,
-  Select: true,
+  Select: {
+    props: ['modelValue', 'options', 'disabled'],
+    emits: ['update:modelValue'],
+    template:
+      '<select class="select-stub" :value="modelValue ?? \'\'" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="o in (options || [])" :key="String(o.value)" :value="o.value">{{ o.label }}</option></select>'
+  },
   PlatformIcon: true,
   Icon: true,
   GroupRateMultipliersModal: true,
@@ -275,5 +280,33 @@ describe('GroupsView: free-price (ask) tiers', () => {
     await w.get('#create-group-form').trigger('submit')
     await flushPromises()
     expect(appStore.showError).toHaveBeenLastCalledWith('market.errors.MARKET_ASK_RANGE_INVALID')
+  })
+
+  it('create ask on OpenAI/Codex: selects codex_plus preset and submits ask range cleanly', async () => {
+    const w = await mountView()
+    const createButton = w.findAll('button').find((b) => b.text().includes('admin.groups.createGroup'))
+    await createButton!.trigger('click')
+    await w.get('#create-group-form [data-tour=group-form-name]').setValue('Codex Ask')
+    await w.get('#create-group-form [data-tour=group-form-platform]').setValue('openai')
+    await flushPromises()
+    await w.get('#create-group-form [data-testid=market-tier-checkbox]').setValue(true)
+    await w.get('#create-group-form [data-testid=market-pricing-ask]').setValue(true)
+    await w.get('#create-group-form [data-testid=market-plan-preset-codex_plus]').trigger('click')
+    await w.get('#create-group-form [data-testid=market-ask-min]').setValue('0.10')
+    await w.get('#create-group-form [data-testid=market-ask-max]').setValue('0.40')
+    await w.get('#create-group-form [data-testid=market-ask-step]').setValue('0.02')
+    await w.get('#create-group-form').trigger('submit')
+    await flushPromises()
+    expect(groupsApi.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform: 'openai',
+        market_tier: true,
+        market_plan: 'codex_plus',
+        market_pricing: 'ask',
+        market_ask_min: '0.1',
+        market_ask_max: '0.4',
+        market_ask_step: '0.02'
+      })
+    )
   })
 })

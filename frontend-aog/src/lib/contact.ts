@@ -19,6 +19,8 @@ export const ADMIN_CONTACT_KEYS = [
   'keys.noGroups',
   'market.notGranted',
   'market.reason_settings',
+  'market.reason_not_oauth',
+  'market.reason_missing_platform_marker',
   'market.errors.MARKET_INVALID_PARAMS',
   'payouts.errors.OWNER_PAYOUT_OWNER_DISABLED',
   'payouts.errors.OWNER_PAYOUT_PASSWORD_NOT_SET_NO_RESET',

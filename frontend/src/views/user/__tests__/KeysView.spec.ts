@@ -362,8 +362,12 @@ describe('user KeysView setup guidance', () => {
       id: 33, name: 'AGY Market', platform: 'antigravity', status: 'active',
       subscription_type: 'standard', rate_multiplier: 1, market_tier: true, hosted_usage_enabled: false
     } as Group
+    const agyImpossible = {
+      id: 34, name: 'AGY Impossible', platform: 'antigravity', status: 'active',
+      subscription_type: 'standard', rate_multiplier: 1, market_tier: true, hosted_usage_enabled: true
+    } as Group
 
-    mocks.getAvailable.mockResolvedValue([agySelfUse, agySub, agyMarket])
+    mocks.getAvailable.mockResolvedValue([agySelfUse, agySub, agyMarket, agyImpossible])
     mocks.getPublicSettings.mockResolvedValue({
       api_base_url: 'https://gw.example.com',
       api_endpoints: [],
@@ -374,14 +378,15 @@ describe('user KeysView setup guidance', () => {
         makeKey({ id: 101, name: 'AGY OK', group_id: 30, group: agySelfUse }),
         makeKey({ id: 102, name: 'AGY Sub OK', group_id: 31, group: agySub }),
         makeKey({ id: 103, name: 'AGY Sub Missing', group_id: 32, group: agySubMissing }),
-        makeKey({ id: 104, name: 'AGY Market', group_id: 33, group: agyMarket })
+        makeKey({ id: 104, name: 'AGY Market', group_id: 33, group: agyMarket }),
+        makeKey({ id: 105, name: 'AGY Impossible', group_id: 34, group: agyImpossible })
       ],
-      total: 4, page: 1, page_size: 10, pages: 1
+      total: 5, page: 1, page_size: 10, pages: 1
     })
 
     const wrapper = await mountView()
     const useButtons = wrapper.findAll('button').filter((b) => b.text() === 'keys.useKey')
-    expect(useButtons).toHaveLength(4)
+    expect(useButtons).toHaveLength(5)
 
     await useButtons[0].trigger('click')
     expect(wrapper.find('pre code').text()).toContain("init-antigravity 'https://gw.example.com'")
@@ -395,7 +400,13 @@ describe('user KeysView setup guidance', () => {
     expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
     await buttonWithText(wrapper, 'common.close').trigger('click')
 
+    // Active market tier group is now eligible for Antigravity setup
     await useButtons[3].trigger('click')
+    expect(wrapper.find('pre code').text()).toContain("init-antigravity 'https://gw.example.com'")
+    await buttonWithText(wrapper, 'common.close').trigger('click')
+
+    // Impossible (market_tier && hosted_usage_enabled) still fails closed
+    await useButtons[4].trigger('click')
     expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
 
     appState.antigravityUserVisibleEnabled.value = false
@@ -439,8 +450,12 @@ describe('user KeysView setup guidance', () => {
       id: 43, name: 'Grok Market', platform: 'grok', status: 'active',
       subscription_type: 'standard', rate_multiplier: 1, market_tier: true, hosted_usage_enabled: false
     } as Group
+    const grokImpossible = {
+      id: 44, name: 'Grok Impossible', platform: 'grok', status: 'active',
+      subscription_type: 'standard', rate_multiplier: 1, market_tier: true, hosted_usage_enabled: true
+    } as Group
 
-    mocks.getAvailable.mockResolvedValue([grokSelfUse, grokSub, grokMarket])
+    mocks.getAvailable.mockResolvedValue([grokSelfUse, grokSub, grokMarket, grokImpossible])
     mocks.getPublicSettings.mockResolvedValue({
       api_base_url: 'https://gw.example.com',
       api_endpoints: [],
@@ -451,14 +466,15 @@ describe('user KeysView setup guidance', () => {
         makeKey({ id: 301, name: 'Grok OK', group_id: 40, group: grokSelfUse }),
         makeKey({ id: 302, name: 'Grok Sub OK', group_id: 41, group: grokSub }),
         makeKey({ id: 303, name: 'Grok Sub Missing', group_id: 42, group: grokSubMissing }),
-        makeKey({ id: 304, name: 'Grok Market', group_id: 43, group: grokMarket })
+        makeKey({ id: 304, name: 'Grok Market', group_id: 43, group: grokMarket }),
+        makeKey({ id: 305, name: 'Grok Impossible', group_id: 44, group: grokImpossible })
       ],
-      total: 4, page: 1, page_size: 10, pages: 1
+      total: 5, page: 1, page_size: 10, pages: 1
     })
 
     const wrapper = await mountView()
     const useButtons = wrapper.findAll('button').filter((b) => b.text() === 'keys.useKey')
-    expect(useButtons).toHaveLength(4)
+    expect(useButtons).toHaveLength(5)
 
     await useButtons[0].trigger('click')
     expect(wrapper.find('pre code').text()).toContain("init-grok 'https://gw.example.com'")
@@ -472,7 +488,13 @@ describe('user KeysView setup guidance', () => {
     expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
     await buttonWithText(wrapper, 'common.close').trigger('click')
 
+    // Active market tier group is now eligible for Grok setup
     await useButtons[3].trigger('click')
+    expect(wrapper.find('pre code').text()).toContain("init-grok 'https://gw.example.com'")
+    await buttonWithText(wrapper, 'common.close').trigger('click')
+
+    // Impossible (market_tier && hosted_usage_enabled) still fails closed
+    await useButtons[4].trigger('click')
     expect(wrapper.find('[data-testid="retired-platform-notice"]').exists()).toBe(true)
 
     appState.grokUserVisibleEnabled.value = false

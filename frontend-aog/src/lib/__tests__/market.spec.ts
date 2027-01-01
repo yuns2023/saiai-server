@@ -55,6 +55,9 @@ describe('market reasons', () => {
     }
     expect(reasonKey('needs_warmup_sample')).toBe('market.reason_other')
     expect(reasonKey('')).toBe('market.reason_other')
+    expect(reasonKey('not_oauth')).toBe('market.reason_not_oauth')
+    expect(reasonKey('missing_platform_marker')).toBe('market.reason_missing_platform_marker')
+    expect(reasonKey('platform_not_available')).toBe('market.reason_platform_not_available')
     expect(zh.market.reason_proxy_unavailable).toBe('代理不可用')
   })
 
@@ -124,6 +127,7 @@ describe('market errors', () => {
     expect(errorReason({ metadata: { reason: '<b>x</b>' } })).toBe('')
     expect(marketErrorKey({ status: 429, reason: 'MARKET_SWITCH_COOLDOWN' })).toBe('market.errors.MARKET_SWITCH_COOLDOWN')
     expect(marketErrorKey({ status: 400, reason: 'MARKET_TIER_REQUIRED' })).toBe('market.errors.MARKET_TIER_REQUIRED')
+    expect(marketErrorKey({ status: 400, reason: 'GROUP_PLATFORM_NOT_AVAILABLE' })).toBe('market.errors.GROUP_PLATFORM_NOT_AVAILABLE')
   })
 
   it('recognises the cooldown (with its next time) and the tier-required refusal', () => {

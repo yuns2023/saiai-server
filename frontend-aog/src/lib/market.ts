@@ -27,7 +27,10 @@ export const KNOWN_REASONS = [
   'no_allowed_tier',
   'protection_invalid',
   'platform_not_anthropic',
+  'platform_not_available',
   'not_setup_token',
+  'not_oauth',
+  'missing_platform_marker',
   'not_carpool',
   'unlimited_devices',
   'max_sessions_enabled',
@@ -318,6 +321,7 @@ export function upstreamUsage(v: OwnerMarketView): { fiveHour: number | null; se
 
 export const MARKET_ERROR_CODES = [
   'MARKET_DISABLED',
+  'GROUP_PLATFORM_NOT_AVAILABLE',
   'MARKET_SWITCH_COOLDOWN',
   'MARKET_TIER_REQUIRED',
   'MARKET_GROUP_NOT_ALLOWED',

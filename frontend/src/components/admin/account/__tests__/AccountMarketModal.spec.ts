@@ -333,4 +333,42 @@ describe('AccountMarketModal', () => {
     expect(unlabelled.get('[data-testid=market-kind]').text()).toContain('admin.accounts.planKind.unknown')
     expect(unlabelled.find('[data-testid=market-kind-mismatch]').exists()).toBe(false)
   })
+
+  it('multi-platform accounts: shows platform-scoped plans with readable labels, hides Claude plan kind, and renders not_oauth / missing_platform_marker reasons', async () => {
+    groups.getAll.mockResolvedValue([
+      ...tierGroups,
+      { id: 16, name: 'Codex-Pro', platform: 'openai', rate_multiplier: 1, status: 'active', market_tier: true, market_plan: 'codex_pro', market_pricing: 'ask', market_ask_min: '0.10', market_ask_max: '0.40', market_ask_step: '0.05' },
+      { id: 17, name: 'AGY-Pro', platform: 'antigravity', rate_multiplier: 1.2, status: 'active', market_tier: true, market_plan: 'agy_pro' },
+      { id: 18, name: 'Grok-Heavy', platform: 'grok', rate_multiplier: 1.4, status: 'active', market_tier: true, market_plan: 'grok_heavy' }
+    ])
+
+    // OpenAI API-key account shows not_oauth reason and openai plans only (no Claude plan kind line).
+    market.getListing.mockResolvedValue(view({ ineligible_reason: 'not_oauth' }))
+    const oai = await mountModal({ platform: 'openai', type: 'apikey' })
+    expect(planValues(oai)).toEqual(['', 'codex_pro', 'oai'])
+    expect(oai.get('[data-testid=market-plan]').text()).toContain('Codex Pro (codex_pro)')
+    expect(oai.find('[data-testid=market-kind]').exists()).toBe(false)
+    expect(oai.get('[data-testid=market-ineligible]').text()).toContain('market.reasons.not_oauth')
+    oai.unmount()
+
+    // Antigravity account missing marker shows missing_platform_marker reason and AGY plans only.
+    market.getListing.mockResolvedValue(view({ ineligible_reason: 'missing_platform_marker' }))
+    const agy = await mountModal({ platform: 'antigravity', type: 'oauth' })
+    expect(planValues(agy)).toEqual(['', 'agy_pro'])
+    expect(agy.get('[data-testid=market-plan]').text()).toContain('Antigravity Pro (agy_pro)')
+    expect(agy.find('[data-testid=market-kind]').exists()).toBe(false)
+    expect(agy.get('[data-testid=market-ineligible]').text()).toContain('market.reasons.missing_platform_marker')
+    agy.unmount()
+
+    // Grok eligible account configures grok_heavy cleanly.
+    market.getListing.mockResolvedValue(view())
+    const grok = await mountModal({ platform: 'grok', type: 'oauth' })
+    expect(planValues(grok)).toEqual(['', 'grok_heavy'])
+    await grok.get('[data-testid=market-plan]').setValue('grok_heavy')
+    market.putListing.mockResolvedValue(view({ listing: listing({ plan: 'grok_heavy' }), allowed_tiers: [{ group_id: 18, name: 'Grok-Heavy', rate_multiplier: 1.4, available: true, admin_member: false }] }))
+    await grok.get('form').trigger('submit')
+    await flushPromises()
+    expect(market.putListing).toHaveBeenCalledWith(11, { plan: 'grok_heavy' })
+    grok.unmount()
+  })
 })

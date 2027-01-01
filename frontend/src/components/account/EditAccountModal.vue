@@ -2314,10 +2314,10 @@ import {
   parseAccountBlockedModelPatterns
 } from '@/utils/accountBlockedModels'
 import {
+  isAntigravityAccountBindableGroup,
   isAntigravityAccountManageable,
-  isAntigravitySelfUseGroup,
-  isGrokAccountManageable,
-  isGrokSelfUseGroup
+  isGrokAccountBindableGroup,
+  isGrokAccountManageable
 } from '@/utils/platforms'
 import { forceAntigravityPlatformDisabled } from '@/composables/useAntigravitySwitch'
 import { forceGrokPlatformDisabled } from '@/composables/useGrokSwitch'
@@ -2355,8 +2355,8 @@ const props = withDefaults(defineProps<Props>(), { groupsLoadState: 'loaded' })
 const isAntigravity = computed(() => props.account?.platform === 'antigravity')
 const isGrok = computed(() => props.account?.platform === 'grok')
 const editGroupOptions = computed(() => {
-  if (isAntigravity.value) return props.groups.filter(isAntigravitySelfUseGroup)
-  if (isGrok.value) return props.groups.filter(isGrokSelfUseGroup)
+  if (isAntigravity.value) return props.groups.filter(isAntigravityAccountBindableGroup)
+  if (isGrok.value) return props.groups.filter(isGrokAccountBindableGroup)
   return props.groups
 })
 const originalGroupIds = ref<number[]>([])

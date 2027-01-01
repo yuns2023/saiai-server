@@ -13,6 +13,14 @@ import type { AdminGroup } from '@/types'
 
 /* ---------- Group tier ---------- */
 
+/** Platforms that support sharing market tiers and listings (mirrors backend IsMarketSupportedPlatform). */
+export const MARKET_SUPPORTED_PLATFORMS = ['anthropic', 'openai', 'antigravity', 'grok'] as const
+export type MarketSupportedPlatform = (typeof MARKET_SUPPORTED_PLATFORMS)[number]
+
+export function supportsMarketTier(platform: string | null | undefined): platform is MarketSupportedPlatform {
+  return typeof platform === 'string' && (MARKET_SUPPORTED_PLATFORMS as readonly string[]).includes(platform)
+}
+
 export interface MarketTierForm {
   platform?: string
   subscription_type: string
@@ -22,15 +30,15 @@ export interface MarketTierForm {
 }
 
 /**
- * Mirrors backend Group.ValidateMarketTier: a standard (balance) anthropic
- * group without hosted metering, a rate > 0 at 4 decimals, and no
- * claude_code_only fallback of its own.
+ * Mirrors backend Group.ValidateMarketTier: a standard (balance) group on a
+ * market-supported platform (anthropic, openai, antigravity, grok) without
+ * hosted metering, a rate > 0 at 4 decimals, and no fallback of its own.
  */
 export function isMarketTierEligible(form: MarketTierForm): boolean {
   const rate = form.rate_multiplier
   const n = rate === '' || rate === null || rate === undefined ? NaN : Number(rate)
   return (
-    form.platform === 'anthropic' &&
+    supportsMarketTier(form.platform) &&
     form.subscription_type === 'standard' &&
     !form.hosted_usage_enabled &&
     Number.isFinite(n) &&
@@ -40,6 +48,53 @@ export function isMarketTierEligible(form: MarketTierForm): boolean {
 }
 
 /* ---------- 套餐 (plan) ---------- */
+
+export interface MarketPlanPreset {
+  slug: string
+  label: string
+}
+
+/** Standard per-platform market plan presets (custom valid slugs remain supported). */
+export const MARKET_PLAN_PRESETS: Record<MarketSupportedPlatform, readonly MarketPlanPreset[]> = {
+  anthropic: [
+    { slug: 'pro', label: 'Pro/Standard' },
+    { slug: 'max', label: 'Max/Premium' },
+    { slug: 'ultra', label: 'Ultra' }
+  ],
+  openai: [
+    { slug: 'codex_plus', label: 'Codex Plus' },
+    { slug: 'codex_pro', label: 'Codex Pro' },
+    { slug: 'codex_team', label: 'Codex Team' }
+  ],
+  antigravity: [
+    { slug: 'agy_standard', label: 'Antigravity Standard' },
+    { slug: 'agy_pro', label: 'Antigravity Pro' },
+    { slug: 'agy_ultra', label: 'Antigravity Ultra' }
+  ],
+  grok: [
+    { slug: 'grok_pro', label: 'Grok Pro' },
+    { slug: 'grok_heavy', label: 'Grok Heavy' }
+  ]
+}
+
+const MARKET_PLAN_LABELS = new Map<string, string>(
+  Object.values(MARKET_PLAN_PRESETS)
+    .flat()
+    .map((p) => [p.slug, p.label])
+)
+
+/** Preset 套餐 choices for one platform (empty when the platform has no market tiers). */
+export function marketPlanPresets(platform: string | null | undefined): readonly MarketPlanPreset[] {
+  return supportsMarketTier(platform) ? MARKET_PLAN_PRESETS[platform] : []
+}
+
+/** Human-readable display label for a known 套餐 slug, or the trimmed custom slug; '' when empty. */
+export function marketPlanLabel(slug: string | null | undefined): string {
+  if (typeof slug !== 'string') return ''
+  const trimmed = slug.trim()
+  if (!trimmed) return ''
+  return MARKET_PLAN_LABELS.get(trimmed.toLowerCase()) ?? trimmed
+}
 
 /** Server slug rule for a 套餐 (groups.market_plan, approval and listing plan). */
 export const MARKET_PLAN_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
@@ -223,6 +278,40 @@ export function keyMarketErrorText(err: unknown, t: (key: string, values?: Recor
     return rateUnits(min) !== null ? t('keys.market.errors.MARKET_CAP_BELOW_MIN', { min: priceText(min) }) : t('keys.market.errors.MARKET_CAP_BELOW_MIN_NO_MIN')
   }
   return t(`keys.market.errors.${code}`)
+}
+
+/* ---------- Ineligible reasons ---------- */
+
+/** Backend MarketAccountIneligibleReason / listing unavailable reason codes with localized messages under market.reasons. */
+export const MARKET_REASON_CODES = [
+  'market_disabled',
+  'not_configured',
+  'no_plan',
+  'switch_cooldown',
+  'no_allowed_tier',
+  'protection_invalid',
+  'platform_not_anthropic',
+  'not_setup_token',
+  'not_oauth',
+  'missing_platform_marker',
+  'relay_ask_tier_only',
+  'relay_model_mapping',
+  'not_carpool',
+  'unlimited_devices',
+  'max_sessions_enabled',
+  'no_owner',
+  'owner_paused',
+  'withdraw_requested',
+  'proxy_unavailable',
+  'account_inactive'
+] as const
+
+export function marketReasonText(
+  code: string,
+  t: (key: string, params?: Record<string, unknown>) => string,
+  te: (key: string) => boolean
+): string {
+  return te(`market.reasons.${code}`) ? t(`market.reasons.${code}`) : t('market.reasons.other', { code })
 }
 
 /* ---------- Errors ---------- */

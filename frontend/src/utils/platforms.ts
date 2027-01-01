@@ -125,9 +125,10 @@ export function isManageableAccount(account: ManageableAccountLike | null | unde
 }
 
 /**
- * Strictly true only for eligible Grok groups (self-use or hosted self-use):
- * platform === 'grok' with explicit boolean `market_tier === false` and
- * boolean `hosted_usage_enabled`. Fail-closed when flags are absent or non-boolean.
+ * Strictly true only for eligible Grok groups (self-use, hosted self-use, or
+ * sharing market tiers): platform === 'grok' with explicit boolean
+ * `market_tier` and boolean `hosted_usage_enabled`, and never both true.
+ * Fail-closed when flags are absent or non-boolean.
  */
 export function isGrokSelfUseGroup(
   group: Pick<Group | AdminGroup, 'platform' | 'market_tier' | 'hosted_usage_enabled'> | null | undefined
@@ -135,16 +136,17 @@ export function isGrokSelfUseGroup(
   if (!group) return false
   return (
     group.platform === 'grok' &&
-    group.market_tier === false &&
-    typeof group.hosted_usage_enabled === 'boolean'
+    typeof group.market_tier === 'boolean' &&
+    typeof group.hosted_usage_enabled === 'boolean' &&
+    !(group.market_tier && group.hosted_usage_enabled)
   )
 }
 
 /**
- * Strictly true only for eligible Antigravity groups (self-use or hosted
- * self-use): platform === 'antigravity' with explicit boolean
- * `market_tier === false` and boolean `hosted_usage_enabled`.
- * Fail-closed when flags are absent or non-boolean.
+ * Strictly true only for eligible Antigravity groups (self-use, hosted
+ * self-use, or sharing market tiers): platform === 'antigravity' with explicit
+ * boolean `market_tier` and boolean `hosted_usage_enabled`, and never both
+ * true. Fail-closed when flags are absent or non-boolean.
  */
 export function isAntigravitySelfUseGroup(
   group: Pick<Group | AdminGroup, 'platform' | 'market_tier' | 'hosted_usage_enabled'> | null | undefined
@@ -152,9 +154,33 @@ export function isAntigravitySelfUseGroup(
   if (!group) return false
   return (
     group.platform === 'antigravity' &&
-    group.market_tier === false &&
-    typeof group.hosted_usage_enabled === 'boolean'
+    typeof group.market_tier === 'boolean' &&
+    typeof group.hosted_usage_enabled === 'boolean' &&
+    !(group.market_tier && group.hosted_usage_enabled)
   )
+}
+
+/**
+ * Strictly true only for Antigravity groups that an administrator may bind
+ * directly to an account: self-use, hosted self-use, or fixed-price market
+ * tiers. Free-price (`ask`) market tiers are excluded (backend forbids direct
+ * admin account bindings on ask tiers; accounts enter only via owner listing).
+ */
+export function isAntigravityAccountBindableGroup(
+  group: Pick<Group | AdminGroup, 'platform' | 'market_tier' | 'hosted_usage_enabled' | 'market_pricing'> | null | undefined
+): boolean {
+  return isAntigravitySelfUseGroup(group) && group?.market_pricing !== 'ask'
+}
+
+/**
+ * Strictly true only for Grok groups that an administrator may bind directly
+ * to an account: self-use, hosted self-use, or fixed-price market tiers.
+ * Free-price (`ask`) market tiers are excluded.
+ */
+export function isGrokAccountBindableGroup(
+  group: Pick<Group | AdminGroup, 'platform' | 'market_tier' | 'hosted_usage_enabled' | 'market_pricing'> | null | undefined
+): boolean {
+  return isGrokSelfUseGroup(group) && group?.market_pricing !== 'ask'
 }
 
 type KeyGroupLike = Partial<Pick<Group | AdminGroup, 'id' | 'platform' | 'status' | 'market_tier' | 'hosted_usage_enabled' | 'subscription_type'>>

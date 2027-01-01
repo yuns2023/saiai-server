@@ -476,7 +476,7 @@
             {{ t('hostedUsage.adminBlockedReason') }}
           </p>
         </div>
-        <div v-if="createForm.platform === 'anthropic' || createForm.market_tier" class="rounded-lg border border-gray-200 p-4 dark:border-dark-600" data-testid="market-tier-section">
+        <div v-if="supportsMarketTier(createForm.platform) || createForm.market_tier" class="rounded-lg border border-gray-200 p-4 dark:border-dark-600" data-testid="market-tier-section">
           <label class="flex items-center gap-3 text-sm font-medium text-gray-700 dark:text-gray-300">
             <input
               v-model="createForm.market_tier"
@@ -503,10 +503,28 @@
               maxlength="32"
               autocomplete="off"
               spellcheck="false"
-              :placeholder="t('market.groupTier.planPlaceholder')"
+              :placeholder="marketPlanPlaceholder(createForm.platform)"
               :class="['input', createForm.market_plan && !validMarketPlan(createForm.market_plan) && 'input-error']"
               data-testid="market-plan-input"
             />
+            <div v-if="marketPlanPresets(createForm.platform).length" class="mt-2 flex flex-wrap items-center gap-1.5" data-testid="market-plan-presets">
+              <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('market.groupTier.planPresetsHint') }}</span>
+              <button
+                v-for="preset in marketPlanPresets(createForm.platform)"
+                :key="preset.slug"
+                type="button"
+                :data-testid="`market-plan-preset-${preset.slug}`"
+                :class="[
+                  'rounded-md border px-2 py-0.5 text-xs transition-colors',
+                  createForm.market_plan === preset.slug
+                    ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                    : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-300'
+                ]"
+                @click="createForm.market_plan = preset.slug"
+              >
+                {{ preset.label }} ({{ preset.slug }})
+              </button>
+            </div>
             <p class="input-hint">{{ t('market.groupTier.planHint') }}</p>
             <p
               v-if="createForm.market_plan && !validMarketPlan(createForm.market_plan)"
@@ -1367,7 +1385,7 @@
             {{ t('hostedUsage.adminBlockedReason') }}
           </p>
         </div>
-        <div v-if="editForm.platform === 'anthropic' || editForm.market_tier" class="rounded-lg border border-gray-200 p-4 dark:border-dark-600" data-testid="market-tier-section">
+        <div v-if="supportsMarketTier(editForm.platform) || editForm.market_tier" class="rounded-lg border border-gray-200 p-4 dark:border-dark-600" data-testid="market-tier-section">
           <label class="flex items-center gap-3 text-sm font-medium text-gray-700 dark:text-gray-300">
             <input
               v-model="editForm.market_tier"
@@ -1394,10 +1412,28 @@
               maxlength="32"
               autocomplete="off"
               spellcheck="false"
-              :placeholder="t('market.groupTier.planPlaceholder')"
+              :placeholder="marketPlanPlaceholder(editForm.platform)"
               :class="['input', editForm.market_plan && !validMarketPlan(editForm.market_plan) && 'input-error']"
               data-testid="market-plan-input"
             />
+            <div v-if="marketPlanPresets(editForm.platform).length" class="mt-2 flex flex-wrap items-center gap-1.5" data-testid="market-plan-presets">
+              <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('market.groupTier.planPresetsHint') }}</span>
+              <button
+                v-for="preset in marketPlanPresets(editForm.platform)"
+                :key="preset.slug"
+                type="button"
+                :data-testid="`market-plan-preset-${preset.slug}`"
+                :class="[
+                  'rounded-md border px-2 py-0.5 text-xs transition-colors',
+                  editForm.market_plan === preset.slug
+                    ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                    : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-300'
+                ]"
+                @click="editForm.market_plan = preset.slug"
+              >
+                {{ preset.label }} ({{ preset.slug }})
+              </button>
+            </div>
             <p class="input-hint">{{ t('market.groupTier.planHint') }}</p>
             <p
               v-if="editForm.market_plan && !validMarketPlan(editForm.market_plan)"
@@ -2210,9 +2246,11 @@ import {
   isMarketTierEligible,
   marketErrorCode,
   marketErrorText,
+  marketPlanPresets,
   priceText,
   rateUnits,
   samePrice,
+  supportsMarketTier,
   validMarketPlan,
   type AskRange,
   type RangeProblem
@@ -2926,6 +2964,13 @@ const normalizeOptionalLimit = (value: number | string | null | undefined): numb
   return Number.isFinite(value) && value > 0 ? value : null
 }
 
+/** Platform-appropriate placeholder for the 套餐 slug input. */
+function marketPlanPlaceholder(platform: string | null | undefined): string {
+  const presets = marketPlanPresets(platform)
+  if (!presets.length) return t('market.groupTier.planPlaceholder')
+  return t('market.groupTier.planPlaceholderFor', { examples: presets.map((p) => p.slug).join(' / ') })
+}
+
 /** The 套餐 a form would save: the typed slug on a tier, else none. */
 function formMarketPlan(form: { market_tier: boolean; market_plan: string }): string | null {
   return form.market_tier && form.market_plan.trim() ? form.market_plan.trim() : null
@@ -3270,24 +3315,28 @@ watch(
 
 watch(
   () => createForm.platform,
-  (newVal) => {
+  (newVal, oldVal) => {
     if (newVal !== 'anthropic') {
       createForm.allow_claude_context_1m_beta = false
       createForm.claude_oauth_request_gate_disabled = false
       createForm.disable_long_session_failover = false
       createForm.claude_environment_mode = 'off'
-    }
-    if (newVal !== 'anthropic') {
+      createForm.fallback_group_id = null
       createForm.fallback_group_id_on_invalid_request = null
       createForm.claude_entrypoint_policy = 'off'
+      createForm.claude_device_limit_mode = 'off'
     }
     if (newVal !== 'openai') {
       createForm.codex_client_policy = 'off'
       createForm.codex_cn_timezone_guard = false
     }
-    if (newVal !== 'anthropic') createForm.claude_device_limit_mode = 'off'
     if (!supportsHostedUsage(newVal)) createForm.hosted_usage_enabled = false
-    if (newVal !== 'anthropic') createForm.market_tier = false
+    if (!supportsMarketTier(newVal)) {
+      createForm.market_tier = false
+      createForm.market_plan = ''
+    } else if (oldVal && newVal !== oldVal) {
+      createForm.market_plan = ''
+    }
   }
 )
 
@@ -3299,18 +3348,19 @@ watch(
       editForm.claude_oauth_request_gate_disabled = false
       editForm.disable_long_session_failover = false
       editForm.claude_environment_mode = 'off'
-    }
-    if (newVal !== 'anthropic') {
       editForm.fallback_group_id_on_invalid_request = null
       editForm.claude_entrypoint_policy = 'off'
+      editForm.claude_device_limit_mode = 'off'
     }
     if (newVal !== 'openai') {
       editForm.codex_client_policy = 'off'
       editForm.codex_cn_timezone_guard = false
     }
-    if (newVal !== 'anthropic') editForm.claude_device_limit_mode = 'off'
     if (!supportsHostedUsage(newVal)) editForm.hosted_usage_enabled = false
-    if (newVal !== 'anthropic') editForm.market_tier = false
+    if (!supportsMarketTier(newVal)) {
+      editForm.market_tier = false
+      editForm.market_plan = ''
+    }
   }
 )
 

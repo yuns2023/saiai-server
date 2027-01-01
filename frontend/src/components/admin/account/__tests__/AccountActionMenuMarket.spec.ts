@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import AccountActionMenu from '../AccountActionMenu.vue'
 import type { Account } from '@/types'
+import { antigravityPlatformEnabled, grokPlatformEnabled } from '@/utils/platforms'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
@@ -11,15 +12,52 @@ const mountMenu = (account: Partial<Account>) =>
     global: { stubs: { Teleport: true, Icon: true } }
   })
 
+afterEach(() => {
+  antigravityPlatformEnabled.value = false
+  grokPlatformEnabled.value = false
+})
+
 describe('AccountActionMenu sharing entry', () => {
-  it('shows 共享设置 only for accounts with an owner', async () => {
+  it('shows 共享设置 for owned accounts on enabled market-supported platforms and hides otherwise', async () => {
     expect(mountMenu({ owner_user_id: null }).find('[data-testid=menu-market]').exists()).toBe(false)
     const w = mountMenu({ owner_user_id: 7 })
     await w.get('[data-testid=menu-market]').trigger('click')
     expect(w.emitted('market')?.[0]?.[0]).toMatchObject({ id: 1 })
     expect(w.emitted('close')).toBeTruthy()
-    // The market is Anthropic only: no entry for an owned OpenAI account.
-    expect(mountMenu({ owner_user_id: 7, platform: 'openai', type: 'oauth' }).find('[data-testid=menu-market]').exists()).toBe(false)
+
+    // OpenAI owned account shows 共享设置; unowned does not.
+    const oai = mountMenu({ owner_user_id: 7, platform: 'openai', type: 'oauth' })
+    expect(oai.find('[data-testid=menu-market]').exists()).toBe(true)
+    await oai.get('[data-testid=menu-market]').trigger('click')
+    expect(oai.emitted('market')?.[0]?.[0]).toMatchObject({ platform: 'openai' })
+    expect(mountMenu({ owner_user_id: null, platform: 'openai', type: 'oauth' }).find('[data-testid=menu-market]').exists()).toBe(false)
+
+    // Antigravity & Grok follow their platform switches; even accounts missing markers can open the modal to view eligibility.
+    expect(mountMenu({ owner_user_id: 7, platform: 'antigravity', type: 'oauth' }).find('[data-testid=menu-market]').exists()).toBe(false)
+    expect(mountMenu({ owner_user_id: 7, platform: 'grok', type: 'oauth' }).find('[data-testid=menu-market]').exists()).toBe(false)
+
+    antigravityPlatformEnabled.value = true
+    grokPlatformEnabled.value = true
+    expect(mountMenu({ owner_user_id: 7, platform: 'antigravity', type: 'oauth' }).find('[data-testid=menu-market]').exists()).toBe(true)
+    expect(mountMenu({ owner_user_id: 7, platform: 'grok', type: 'oauth' }).find('[data-testid=menu-market]').exists()).toBe(true)
+    expect(mountMenu({ owner_user_id: null, platform: 'grok', type: 'oauth' }).find('[data-testid=menu-market]').exists()).toBe(false)
+
+    // Retired platforms never show 共享设置.
+    expect(mountMenu({ owner_user_id: 7, platform: 'gemini', type: 'oauth' }).find('[data-testid=menu-market]').exists()).toBe(false)
+  })
+
+  it('offers set-owner on manageable Antigravity and Grok accounts when their platform switches are on', () => {
+    const agyMarked = { platform: 'antigravity', type: 'oauth', credentials: { agy_v2: true } } as Partial<Account>
+    const grokMarked = { platform: 'grok', type: 'oauth', credentials: { grok_v1: true } } as Partial<Account>
+    expect(mountMenu(agyMarked).find('[data-testid=menu-set-owner]').exists()).toBe(false)
+    expect(mountMenu(grokMarked).find('[data-testid=menu-set-owner]').exists()).toBe(false)
+
+    antigravityPlatformEnabled.value = true
+    grokPlatformEnabled.value = true
+    expect(mountMenu(agyMarked).find('[data-testid=menu-set-owner]').exists()).toBe(true)
+    expect(mountMenu(grokMarked).find('[data-testid=menu-set-owner]').exists()).toBe(true)
+    expect(mountMenu({ platform: 'antigravity', type: 'oauth', credentials: {} }).find('[data-testid=menu-set-owner]').exists()).toBe(false)
+    expect(mountMenu({ platform: 'grok', type: 'oauth', credentials: {} }).find('[data-testid=menu-set-owner]').exists()).toBe(false)
   })
 
   it('offers 账号类型 on every Claude account, with or without an owner', async () => {

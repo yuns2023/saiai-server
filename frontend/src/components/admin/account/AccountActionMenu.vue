@@ -14,11 +14,11 @@
               <Icon name="chart" size="sm" class="text-indigo-500" />
               {{ t('admin.accounts.viewStats') }}
             </button>
-            <button v-if="!isReadOnly && account.platform !== 'antigravity' && account.platform !== 'grok'" data-testid="menu-set-owner" @click="$emit('set-owner', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+            <button v-if="!isReadOnly" data-testid="menu-set-owner" @click="$emit('set-owner', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="userCircle" size="sm" class="text-sky-600" />
               {{ t('admin.accounts.owner.menu') }}
             </button>
-            <button v-if="account.platform === 'anthropic' && account.owner_user_id" data-testid="menu-market" @click="$emit('market', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+            <button v-if="canOpenMarket" data-testid="menu-market" @click="$emit('market', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="users" size="sm" class="text-emerald-600" />
               {{ t('market.account.menu') }}
             </button>
@@ -69,14 +69,22 @@ import { computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Icon } from '@/components/icons'
 import type { Account } from '@/types'
-import { isManageableAccount } from '@/utils/platforms'
+import { isGroupWritablePlatform, isManageableAccount } from '@/utils/platforms'
+import { supportsMarketTier } from '@/utils/market'
 
 const props = defineProps<{ show: boolean; account: Account | null; position: { top: number; left: number } | null }>()
 const emit = defineEmits(['close', 'stats', 'reauth', 'refresh-token', 'recover-state', 'clear-quota-snapshot', 'quota-window-restart', 'reset-quota', 'codex-reset', 'set-owner', 'market', 'plan-kind'])
 const { t } = useI18n()
-// Read-only rows (retired / unknown platforms or unmanageable / disabled-switch Antigravity):
+// Read-only rows (retired / unknown platforms or unmanageable / disabled-switch Antigravity/Grok):
 // no owner, reauth, refresh, or recovery actions.
 const isReadOnly = computed(() => !props.account || !isManageableAccount(props.account))
+// Sharing settings open for any owned account on an enabled market-supported platform
+// (including ineligible accounts so admins can see the exact eligibility reason or revoke).
+const canOpenMarket = computed(() => {
+  const account = props.account
+  if (!account || !account.owner_user_id) return false
+  return supportsMarketTier(account.platform) && isGroupWritablePlatform(account.platform)
+})
 const isRateLimited = computed(() => {
   if (props.account?.rate_limit_reset_at && new Date(props.account.rate_limit_reset_at) > new Date()) {
     return true
