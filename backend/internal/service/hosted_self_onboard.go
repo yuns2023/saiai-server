@@ -49,6 +49,7 @@ var (
 	ErrSelfOnboardInvalidState     = infraerrors.Conflict("SELF_ONBOARD_INVALID_STATE", "the application can no longer be changed")
 	ErrSelfOnboardInvalidInput     = infraerrors.BadRequest("SELF_ONBOARD_INVALID_INPUT", "invalid input")
 	ErrSelfOnboardUnavailable      = infraerrors.ServiceUnavailable("SELF_ONBOARD_UNAVAILABLE", "temporarily unavailable; try again later")
+	ErrSelfOnboardAuthPending      = infraerrors.Conflict("SELF_ONBOARD_AUTH_PENDING", "device authorization is still pending; please confirm in browser and try again")
 
 	// ErrSelfOnboardedAccountNeedsProxy: self-onboarded accounts are never
 	// sent directly from the server.
@@ -70,11 +71,23 @@ const (
 	HostedApplicationStatusCancelled = "cancelled"
 	HostedApplicationStatusExpired   = "expired"
 
-	HostedSelfOnboardMaxPending       = 3
-	HostedApplicationListMaxPageSize  = 100
-	HostedApplicationListMaxPage      = 100000
-	hostedSelfOnboardSessionTTL       = 10 * time.Minute
-	hostedSelfOnboardSessionPurpose   = "setup_token"
+	HostedSelfOnboardMaxPending         = 3
+	HostedApplicationListMaxPageSize    = 100
+	HostedApplicationListMaxPage        = 100000
+	hostedSelfOnboardSessionTTL         = 10 * time.Minute
+	hostedSelfOnboardSessionPurpose     = "setup_token"
+	hostedSelfOnboardPurposeOpenAI      = "openai_pkce"
+	hostedSelfOnboardPurposeAntigravity = "antigravity_pkce"
+	hostedSelfOnboardPurposeGrok        = "grok_device_code"
+	HostedAuthFlowPKCE                  = "pkce"
+	HostedAuthFlowDeviceCode            = "device_code"
+	hostedSelfOnboardMinPollIntervalSec = 5
+	hostedSelfOnboardMaxPollIntervalSec = 300
+	hostedSelfOnboardSlowDownStepSec    = 5
+	// hostedSelfOnboardPollLeaseSec bounds the in-flight poll lease held while
+	// PollDeviceToken runs, preventing overlapping upstream polls on slow
+	// responses until RecordDevicePollBackoff releases it to exact interval.
+	hostedSelfOnboardPollLeaseSec     = int64(GrokOAuthFlowTimeout/time.Second) + 5
 	hostedSelfOnboardAuthURLLimit     = 10
 	hostedSelfOnboardAuthURLWindow    = time.Hour
 	hostedSelfOnboardSubmitLimit      = 10
@@ -107,44 +120,83 @@ type HostedProxyInput struct {
 
 // HostedOnboardSession is the per-user authorization session kept in Redis.
 type HostedOnboardSession struct {
-	UserID       int64
-	Purpose      string
-	State        string
-	CodeVerifier string
-	ExpiresAt    time.Time
+	UserID            int64
+	Platform          string
+	Purpose           string
+	State             string
+	CodeVerifier      string
+	RedirectURI       string
+	DeviceCode        string
+	IntervalSeconds   int64
+	NextPollAt        time.Time
+	ProxySnapshotHash string
+	ExpiresAt         time.Time
+}
+
+// HostedDevicePollStatus classifies an atomic ClaimDevicePoll attempt.
+type HostedDevicePollStatus string
+
+const (
+	HostedDevicePollOK            HostedDevicePollStatus = "ok"
+	HostedDevicePollInvalid       HostedDevicePollStatus = "invalid"
+	HostedDevicePollWait          HostedDevicePollStatus = "wait"
+	HostedDevicePollProxyMismatch HostedDevicePollStatus = "proxy_mismatch"
+)
+
+// HostedDevicePollClaim is the atomic outcome of ClaimDevicePoll.
+type HostedDevicePollClaim struct {
+	Status            HostedDevicePollStatus
+	Session           *HostedOnboardSession
+	RetryAfterSeconds int64
 }
 
 // HostedOnboardStore keeps per-user sessions and rate-limit counters.
 type HostedOnboardStore interface {
 	SaveSession(ctx context.Context, sessionID string, session *HostedOnboardSession, ttl time.Duration) error
-	// ConsumeSession atomically checks owner, purpose, state and expiry and
-	// deletes the session. It returns nil (and keeps the session) when
-	// anything does not match.
+	// ConsumeSession atomically checks owner, purpose, state (when non-empty)
+	// and expiry and deletes the session. It returns nil (and keeps the
+	// session) when anything does not match.
 	ConsumeSession(ctx context.Context, sessionID string, userID int64, purpose, state string, now time.Time) (*HostedOnboardSession, error)
+	// ClaimDevicePoll atomically verifies owner, purpose, expiry, optional
+	// proxy hash binding, and polling interval (next_poll_at). When allowed,
+	// it reserves an in-flight lease of max(interval_seconds, leaseSeconds)
+	// without deleting the session so concurrent or overlapping polls are
+	// blocked while upstream is in flight.
+	ClaimDevicePoll(ctx context.Context, sessionID string, userID int64, purpose, expectedProxyHash string, leaseSeconds int64, now time.Time) (*HostedDevicePollClaim, error)
+	// RecordDevicePollBackoff atomically adjusts interval_seconds (+deltaSeconds,
+	// capped at maxIntervalSeconds) and sets next_poll_at = now + newInterval
+	// on an existing session owned by (userID, purpose), returning the persisted
+	// interval in seconds.
+	RecordDevicePollBackoff(ctx context.Context, sessionID string, userID int64, purpose string, deltaSeconds, maxIntervalSeconds int64, now time.Time) (int64, error)
+	// DeleteSession deletes a session only when owner and purpose match.
+	DeleteSession(ctx context.Context, sessionID string, userID int64, purpose string) error
 	CountAuthURL(ctx context.Context, userID int64, window time.Duration) (int64, error)
 	CountSubmit(ctx context.Context, userID int64, window time.Duration) (int64, error)
+	// PeekSubmitCount returns the current submit count without incrementing it.
+	PeekSubmitCount(ctx context.Context, userID int64, window time.Duration) (int64, error)
 }
 
 // HostedApplication is an application without secrets.
 type HostedApplication struct {
-	ID                  int64
-	UserID              int64
-	UserEmail           string
-	Status              string
-	DisplayName         string
-	Platform            string
-	UpstreamAccountUUID string
-	UpstreamOrgUUID     string
-	UpstreamEmail       string
-	ProxyProtocol       string
-	ProxyHost           string
-	ProxyPort           int
-	HasProxyAuth        bool
-	AccountID           *int64
-	GroupID             *int64
-	ReviewedBy          *int64
-	ReviewedAt          *time.Time
-	RejectReason        string
+	ID                      int64
+	UserID                  int64
+	UserEmail               string
+	Status                  string
+	DisplayName             string
+	Platform                string
+	UpstreamAccountUUID     string
+	UpstreamAccountIdentity string
+	UpstreamOrgUUID         string
+	UpstreamEmail           string
+	ProxyProtocol           string
+	ProxyHost               string
+	ProxyPort               int
+	HasProxyAuth            bool
+	AccountID               *int64
+	GroupID                 *int64
+	ReviewedBy              *int64
+	ReviewedAt              *time.Time
+	RejectReason            string
 	// PlanKind: the kind the applicant declared (HostedPlanKind*); "" on
 	// applications submitted before kinds existed.
 	PlanKind string
@@ -171,30 +223,35 @@ func (a *HostedApplication) ProxyDisplay() string {
 
 // HostedApplicationCreate is a validated new pending application.
 type HostedApplicationCreate struct {
-	UserID              int64
-	DisplayName         string
-	Platform            string
-	UpstreamAccountUUID string
-	UpstreamOrgUUID     string
-	UpstreamEmail       string
-	Credentials         map[string]any
-	Proxy               *HostedProxyInput
-	PlanKind            string
-	MaxPending          int
+	UserID                  int64
+	DisplayName             string
+	Platform                string
+	UpstreamAccountUUID     string
+	UpstreamAccountIdentity string
+	UpstreamOrgUUID         string
+	UpstreamEmail           string
+	Credentials             map[string]any
+	CredentialsExtra        map[string]any
+	Proxy                   *HostedProxyInput
+	PlanKind                string
+	MaxPending              int
 }
 
 // HostedApplicationSecrets is the pending application as seen inside the
 // approval transaction (credentials and proxy password present).
 type HostedApplicationSecrets struct {
 	HostedApplication
-	Credentials   map[string]any
-	ProxyUsername string
-	ProxyPassword string
+	Credentials      map[string]any
+	CredentialsExtra map[string]any
+	ProxyUsername    string
+	ProxyPassword    string
 }
 
 // HostedApprovedAccountSpec is what the approval transaction creates.
 type HostedApprovedAccountSpec struct {
 	Name        string
+	Platform    string
+	AccountType string
 	Credentials map[string]any
 	Extra       map[string]any
 	Concurrency int
@@ -291,9 +348,12 @@ type HostedApplicationRepository interface {
 	// listing, membership, owner and cooldown are untouched.
 	SetAccountPlanKind(ctx context.Context, accountID int64, expected, kind *string) (*string, error)
 	// OwnerGroupFeeRate is the rate (hosting service fee) of the user's live
-	// mapped owner group, the group the next approval reuses; ok=false when
-	// the user has none (a new group gets the hosted_self_fee_rate setting).
+	// mapped Anthropic owner group, the group the next approval reuses; ok=false
+	// when the user has none (a new group gets the hosted_self_fee_rate setting).
 	OwnerGroupFeeRate(ctx context.Context, userID int64) (rate float64, ok bool, err error)
+	// OwnerGroupFeeRatesByPlatform returns the hosting service fee per platform
+	// for the user's live mapped owner groups.
+	OwnerGroupFeeRatesByPlatform(ctx context.Context, userID int64) (map[string]float64, error)
 }
 
 // HostedProxyTester probes a proxy after it was created (latency cache).
@@ -308,16 +368,19 @@ type HostedNetResolver interface {
 
 // HostedSelfOnboardService implements the user and admin flows.
 type HostedSelfOnboardService struct {
-	repo         HostedApplicationRepository
-	store        HostedOnboardStore
-	settingRepo  SettingRepository
-	proxyRepo    ProxyRepository
-	oauthClient  ClaudeOAuthClient
-	proxyTester  HostedProxyTester
-	authCache    APIKeyAuthCacheInvalidator
-	resolver     HostedNetResolver
-	now          func() time.Time
-	newSessionID func() (string, error)
+	repo                   HostedApplicationRepository
+	store                  HostedOnboardStore
+	settingRepo            SettingRepository
+	proxyRepo              ProxyRepository
+	oauthClient            ClaudeOAuthClient
+	openaiOAuthClient      OpenAIOAuthClient
+	antigravityOAuthClient AntigravityOAuthClient
+	grokOAuthClient        GrokOAuthClient
+	proxyTester            HostedProxyTester
+	authCache              APIKeyAuthCacheInvalidator
+	resolver               HostedNetResolver
+	now                    func() time.Time
+	newSessionID           func() (string, error)
 }
 
 func NewHostedSelfOnboardService(
@@ -365,10 +428,17 @@ type HostedSelfOnboardConfig struct {
 	// approved right after submission when nothing stands in the way.
 	AutoApproveEnabled bool `json:"auto_approve_enabled"`
 	// FeeRate is the hosting service fee (× standard price) this user's own
-	// use of a newly added account is billed at: the rate of the owner group
-	// the approval reuses, else the site setting for a new owner group.
-	// Absent when it cannot be read (the page then shows no number).
+	// use of a newly added Anthropic account is billed at: the rate of the
+	// owner group the approval reuses, else the site setting for a new owner
+	// group. Absent when it cannot be read (the page then shows no number).
 	FeeRate *float64 `json:"fee_rate,omitempty"`
+	// Platforms lists the self-onboarding platforms currently open to users
+	// (Anthropic & OpenAI always; Antigravity & Grok gated by their user-visible
+	// switches).
+	Platforms []string `json:"platforms"`
+	// FeeRatesByPlatform reports the effective hosting service fee per visible
+	// platform (existing live owner group rate for that platform, else site default).
+	FeeRatesByPlatform map[string]float64 `json:"fee_rates_by_platform,omitempty"`
 }
 
 func (s *HostedSelfOnboardService) Config(ctx context.Context, userID int64) (*HostedSelfOnboardConfig, error) {
@@ -376,9 +446,18 @@ func (s *HostedSelfOnboardService) Config(ctx context.Context, userID int64) (*H
 	if err != nil {
 		return nil, ErrSelfOnboardUnavailable.WithCause(err)
 	}
-	out := &HostedSelfOnboardConfig{Enabled: cfg.Enabled, MaxPending: HostedSelfOnboardMaxPending, AutoApproveEnabled: cfg.Enabled && cfg.AutoApproveEnabled}
+	platforms := hostedSelfOnboardVisiblePlatforms()
+	out := &HostedSelfOnboardConfig{
+		Enabled:            cfg.Enabled,
+		MaxPending:         HostedSelfOnboardMaxPending,
+		AutoApproveEnabled: cfg.Enabled && cfg.AutoApproveEnabled,
+		Platforms:          platforms,
+	}
 	if rate, ok := s.ownerFeeRate(ctx, userID, cfg.FeeRate); ok {
 		out.FeeRate = &rate
+	}
+	if rates := s.ownerFeeRatesByPlatform(ctx, userID, cfg.FeeRate, platforms); len(rates) > 0 {
+		out.FeeRatesByPlatform = rates
 	}
 	if cfg.Enabled && cfg.ExchangeProxyID > 0 {
 		if _, err := s.platformExchangeProxyURL(ctx, cfg.ExchangeProxyID); err == nil {
@@ -408,75 +487,48 @@ func (s *HostedSelfOnboardService) ownerFeeRate(ctx context.Context, userID int6
 	return siteRate, ValidHostedSelfFeeRate(siteRate)
 }
 
-// HostedAuthURL is POST /hosted/applications/auth-url.
-type HostedAuthURL struct {
-	SessionID string    `json:"session_id"`
-	AuthURL   string    `json:"auth_url"`
-	ExpiresAt time.Time `json:"expires_at"`
+// HostedAuthURLInput is the optional JSON body of POST /hosted/applications/auth-url
+// and POST /hosted/self-onboard/auth-url. Empty platform defaults to "anthropic".
+type HostedAuthURLInput struct {
+	Platform string
+	Proxy    *HostedProxyInput
 }
 
-// CreateAuthURL starts a setup-token (inference scope) authorization bound
-// to the user. At most hostedSelfOnboardAuthURLLimit per hour.
+// HostedAuthURL is POST /hosted/applications/auth-url (and /hosted/self-onboard/auth-url).
+// Never carries the Grok device_code secret.
+type HostedAuthURL struct {
+	SessionID               string    `json:"session_id"`
+	AuthURL                 string    `json:"auth_url,omitempty"`
+	ExpiresAt               time.Time `json:"expires_at"`
+	Platform                string    `json:"platform"`
+	AuthFlow                string    `json:"auth_flow"`
+	VerificationURI         string    `json:"verification_uri,omitempty"`
+	VerificationURIComplete string    `json:"verification_uri_complete,omitempty"`
+	UserCode                string    `json:"user_code,omitempty"`
+	IntervalSeconds         int64     `json:"interval_seconds,omitempty"`
+}
+
+// CreateAuthURL starts an Anthropic setup-token (inference scope) authorization
+// bound to the user. Preserved for backward compatibility; see CreateAuthURLForPlatform.
 func (s *HostedSelfOnboardService) CreateAuthURL(ctx context.Context, userID int64) (*HostedAuthURL, error) {
-	if userID <= 0 {
-		return nil, ErrSelfOnboardNotFound
-	}
-	cfg, err := s.Settings(ctx)
-	if err != nil {
-		return nil, ErrSelfOnboardUnavailable.WithCause(err)
-	}
-	if !cfg.Enabled {
-		return nil, ErrSelfOnboardDisabled
-	}
-	n, err := s.store.CountAuthURL(ctx, userID, hostedSelfOnboardAuthURLWindow)
-	if err != nil {
-		return nil, ErrSelfOnboardUnavailable.WithCause(err)
-	}
-	if n > hostedSelfOnboardAuthURLLimit {
-		return nil, ErrSelfOnboardRateLimited
-	}
-	state, err := oauth.GenerateState()
-	if err != nil {
-		return nil, ErrSelfOnboardUnavailable.WithCause(err)
-	}
-	verifier, err := oauth.GenerateCodeVerifier()
-	if err != nil {
-		return nil, ErrSelfOnboardUnavailable.WithCause(err)
-	}
-	sessionID, err := s.newSessionID()
-	if err != nil {
-		return nil, ErrSelfOnboardUnavailable.WithCause(err)
-	}
-	expiresAt := s.now().UTC().Add(hostedSelfOnboardSessionTTL).Truncate(time.Second)
-	if err := s.store.SaveSession(ctx, sessionID, &HostedOnboardSession{
-		UserID:       userID,
-		Purpose:      hostedSelfOnboardSessionPurpose,
-		State:        state,
-		CodeVerifier: verifier,
-		ExpiresAt:    expiresAt,
-	}, hostedSelfOnboardSessionTTL); err != nil {
-		return nil, ErrSelfOnboardUnavailable.WithCause(err)
-	}
-	return &HostedAuthURL{
-		SessionID: sessionID,
-		AuthURL:   oauth.BuildAuthorizationURL(state, oauth.GenerateCodeChallenge(verifier), oauth.ScopeInference),
-		ExpiresAt: expiresAt,
-	}, nil
+	return s.CreateAuthURLForPlatform(ctx, userID, HostedAuthURLInput{Platform: PlatformAnthropic})
 }
 
 // HostedSubmitInput is POST /hosted/applications.
 type HostedSubmitInput struct {
+	Platform    string
 	SessionID   string
 	Code        string
 	DisplayName string
 	Proxy       *HostedProxyInput
-	// PlanKind: the real plan the applicant declares (required, HostedPlanKind*).
+	// PlanKind: the real plan the applicant declares (required, valid for Platform).
 	PlanKind string
 }
 
 // Submit validates everything that needs no upstream call, consumes the
-// session, exchanges the code through a proxy and stores a pending
-// application. The token is never returned.
+// session (except non-terminal Device Code polls), exchanges/polls the upstream
+// authorization through a proxy and stores a pending application. The token is
+// never returned.
 func (s *HostedSelfOnboardService) Submit(ctx context.Context, userID int64, in HostedSubmitInput) (*HostedApplication, error) {
 	if userID <= 0 {
 		return nil, ErrSelfOnboardNotFound
@@ -489,19 +541,23 @@ func (s *HostedSelfOnboardService) Submit(ctx context.Context, userID int64, in 
 		return nil, ErrSelfOnboardDisabled
 	}
 
+	platform, ok := normalizeSelfOnboardPlatform(in.Platform)
+	if !ok {
+		return nil, ErrSelfOnboardInvalidInput
+	}
+	if !isSelfOnboardPlatformVisible(platform) {
+		return nil, ErrSelfOnboardDisabled
+	}
+
 	// 1. Formats (nothing consumed, nothing counted).
 	if !validHostedSessionID(in.SessionID) {
-		return nil, ErrSelfOnboardSessionInvalid
-	}
-	authCode, state, ok := parseHostedAuthCode(in.Code)
-	if !ok {
 		return nil, ErrSelfOnboardSessionInvalid
 	}
 	displayName, ok := normalizeHostedDisplayName(in.DisplayName)
 	if !ok {
 		return nil, ErrSelfOnboardInvalidInput
 	}
-	if !ValidHostedPlanKind(in.PlanKind) {
+	if !ValidHostedPlanKindForPlatform(platform, in.PlanKind) {
 		return nil, ErrSelfOnboardInvalidInput
 	}
 	var proxyInput *HostedProxyInput
@@ -510,6 +566,15 @@ func (s *HostedSelfOnboardService) Submit(ctx context.Context, userID int64, in 
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	if platform != PlatformAnthropic {
+		return s.submitMultiPlatform(ctx, userID, platform, displayName, in, proxyInput, cfg)
+	}
+
+	authCode, state, ok := parseHostedAuthCode(in.Code)
+	if !ok {
+		return nil, ErrSelfOnboardSessionInvalid
 	}
 
 	// 2. Daily attempts (failed exchanges count too).
@@ -532,23 +597,9 @@ func (s *HostedSelfOnboardService) Submit(ctx context.Context, userID int64, in 
 
 	// 4. Exchange proxy: the user's (resolved now, public addresses only),
 	// else the platform exchange proxy, else refuse. Never direct.
-	var proxyURL string
-	if proxyInput != nil {
-		if err := s.checkProxyResolvesPublic(ctx, proxyInput.Host); err != nil {
-			return nil, err
-		}
-		proxyURL = hostedProxyURL(proxyInput)
-	} else {
-		if cfg.ExchangeProxyID <= 0 {
-			return nil, ErrSelfOnboardProxyRequired
-		}
-		proxyURL, err = s.platformExchangeProxyURL(ctx, cfg.ExchangeProxyID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if strings.TrimSpace(proxyURL) == "" {
-		return nil, ErrSelfOnboardProxyRequired
+	proxyURL, err := s.resolveExchangeProxyURL(ctx, proxyInput, cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	// 5. One-time session: owner, purpose, state and expiry checked and the
@@ -590,45 +641,19 @@ func (s *HostedSelfOnboardService) Submit(ctx context.Context, userID int64, in 
 	}
 
 	// 7. Insert under the user lock with all limits re-checked.
-	app, err := s.repo.CreatePending(ctx, &HostedApplicationCreate{
-		UserID:              userID,
-		DisplayName:         displayName,
-		Platform:            PlatformAnthropic,
-		UpstreamAccountUUID: token.AccountUUID,
-		UpstreamOrgUUID:     token.OrgUUID,
-		UpstreamEmail:       token.Email,
-		Credentials:         token.Credentials,
-		Proxy:               proxyInput,
-		PlanKind:            in.PlanKind,
-		MaxPending:          HostedSelfOnboardMaxPending,
-	})
-	if err != nil {
-		if infraerrors.FromError(err).Reason != infraerrors.UnknownReason {
-			return nil, err
-		}
-		s.log(ctx).Error("hosted self-onboard insert failed",
-			zap.String("stage", "insert"), zap.Int64("user_id", userID), zap.String("correlation_id", correlationID))
-		return nil, ErrSelfOnboardUnavailable
-	}
-	s.log(ctx).Info("hosted self-onboard application submitted",
-		zap.String("stage", "submitted"), zap.Int64("user_id", userID), zap.Int64("application_id", app.ID),
-		zap.String("correlation_id", correlationID))
-
-	// 8. Automatic approval: only with the user's own proxy and the switch on.
-	// The switch is read again now (it may have changed during the exchange)
-	// and once more inside the approval transaction. Nothing here can fail
-	// the submission: the application is stored.
-	if proxyInput != nil {
-		if s.autoApproveOn(ctx, cfg) {
-			return s.autoApprove(ctx, app, correlationID), nil
-		}
-		// The switch was on when the submission started: report the
-		// application as it is now (an administrator may already have acted).
-		if cfg.AutoApproveEnabled {
-			return s.readBackApplication(ctx, app, correlationID), nil
-		}
-	}
-	return app, nil
+	return s.finalizeSubmit(ctx, userID, &HostedApplicationCreate{
+		UserID:                  userID,
+		DisplayName:             displayName,
+		Platform:                PlatformAnthropic,
+		UpstreamAccountUUID:     token.AccountUUID,
+		UpstreamAccountIdentity: token.AccountUUID,
+		UpstreamOrgUUID:         token.OrgUUID,
+		UpstreamEmail:           token.Email,
+		Credentials:             token.Credentials,
+		Proxy:                   proxyInput,
+		PlanKind:                in.PlanKind,
+		MaxPending:              HostedSelfOnboardMaxPending,
+	}, proxyInput, cfg, correlationID)
 }
 
 // autoApproveOn re-reads the switches after the application was stored; a
@@ -1250,6 +1275,13 @@ func buildHostedApprovedAccount(app *HostedApplicationSecrets, in HostedApproveI
 	if token, ok := app.Credentials["access_token"].(string); !ok || strings.TrimSpace(token) == "" {
 		return nil, ErrSelfOnboardInvalidState
 	}
+	platform := strings.TrimSpace(app.Platform)
+	if platform == "" {
+		platform = PlatformAnthropic
+	}
+	if platform != PlatformAnthropic {
+		return buildMultiPlatformHostedApprovedAccount(app, platform, in, cfg)
+	}
 	expiresAt, ok := hostedCredentialUnix(app.Credentials["expires_at"])
 	if !ok || !now.Add(hostedApprovalMinTokenValidity).Before(time.Unix(expiresAt, 0)) {
 		return nil, ErrSelfOnboardInvalidState.WithMetadata(map[string]string{"detail": "token_expired"})
@@ -1299,6 +1331,8 @@ func buildHostedApprovedAccount(app *HostedApplicationSecrets, in HostedApproveI
 	groupName, groupNameAlt, groupDesc := hostedOwnerGroupNames(app.UserEmail, app.UserID)
 	return &HostedApprovedAccountSpec{
 		Name:             truncateUTF8Bytes(name, 100), // accounts.name: ent MaxLen counts bytes
+		Platform:         PlatformAnthropic,
+		AccountType:      AccountTypeSetupToken,
 		Credentials:      account.Credentials,
 		Extra:            account.Extra,
 		Concurrency:      in.Concurrency,

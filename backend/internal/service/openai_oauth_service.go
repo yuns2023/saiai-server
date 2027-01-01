@@ -255,10 +255,19 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 
 	var proxyURL string
 	if account.ProxyID != nil {
-		proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID)
-		if err == nil && proxy != nil {
-			proxyURL = proxy.URL()
+		if s.proxyRepo != nil {
+			proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID)
+			if err == nil && proxy != nil {
+				if account.SelfOnboarded && (!proxy.IsActive() || strings.TrimSpace(proxy.Host) == "") {
+					return nil, ErrAccountProxyRequired
+				}
+				proxyURL = proxy.URL()
+			}
 		}
+	}
+	// A self-onboarded account never refreshes from the server's own address.
+	if account.SelfOnboarded && proxyURL == "" {
+		return nil, ErrAccountProxyRequired
 	}
 
 	clientID := account.GetCredential("client_id")

@@ -11,6 +11,8 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/grok"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/wire"
 	"github.com/redis/go-redis/v9"
@@ -893,18 +895,29 @@ var ProviderSet = wire.NewSet(
 	NewLongSessionGuardService,
 )
 
-// ProvideHostedSelfOnboardService wires the hosted self-onboarding service;
-// the admin service probes proxies created by an approval.
+// ProvideHostedSelfOnboardService wires the hosted self-onboarding service
+// with Claude, OpenAI, Antigravity, and Grok OAuth clients; the admin service
+// probes proxies created by an approval.
 func ProvideHostedSelfOnboardService(
 	repo HostedApplicationRepository,
 	store HostedOnboardStore,
 	settingRepo SettingRepository,
 	proxyRepo ProxyRepository,
 	oauthClient ClaudeOAuthClient,
+	openaiOAuthClient OpenAIOAuthClient,
+	cfg *config.Config,
 	adminService AdminService,
 	authCache APIKeyAuthCacheInvalidator,
 ) *HostedSelfOnboardService {
-	return NewHostedSelfOnboardService(repo, store, settingRepo, proxyRepo, oauthClient, adminService, authCache)
+	svc := NewHostedSelfOnboardService(repo, store, settingRepo, proxyRepo, oauthClient, adminService, authCache)
+	var agyCfg antigravity.ClientConfig
+	if cfg != nil {
+		agyCfg.ClientID = cfg.AntigravityOAuth.ClientID
+		agyCfg.ClientSecret = cfg.AntigravityOAuth.ClientSecret
+		agyCfg.UserAgent = cfg.AntigravityOAuth.UserAgent
+	}
+	svc.SetMultiPlatformOAuthClients(openaiOAuthClient, antigravity.NewClient(agyCfg), grok.NewClient(grok.ClientConfig{}))
+	return svc
 }
 
 // ProvideStatusWindowStatsReader: the status page reads window usage through

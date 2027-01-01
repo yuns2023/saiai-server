@@ -98,7 +98,7 @@ func TestOwnedAccountsHandlerLabelsAndEarningsJSON(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(data, &list))
 	require.Len(t, list.Items, 3)
-	itemKeys := []string{"account_id", "application_name", "claude_plan_kind", "current", "display_name", "last_24h", "last_7d", "market_plan", "market_status",
+	itemKeys := []string{"account_id", "application_name", "claude_plan_kind", "current", "display_name", "hosted_plan_kind", "last_24h", "last_7d", "market_plan", "market_status",
 		"owner_paused", "platform", "stale", "status", "type", "updated_at", "upstream_email", "windows", "withdraw_requested"}
 	totalsKeys := []string{"others_requests", "others_standard_cost", "owner_earning", "self_requests", "self_service_fee", "self_standard_cost"}
 	for _, item := range list.Items {

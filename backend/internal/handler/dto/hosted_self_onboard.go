@@ -12,6 +12,7 @@ type HostedApplication struct {
 	ID            int64      `json:"id"`
 	Status        string     `json:"status"`
 	DisplayName   string     `json:"display_name"`
+	Platform      string     `json:"platform"`
 	UpstreamEmail string     `json:"upstream_email"`
 	ProxyDisplay  string     `json:"proxy_display"`
 	RejectReason  string     `json:"reject_reason"`
@@ -58,6 +59,7 @@ func HostedApplicationFromService(a *service.HostedApplication) HostedApplicatio
 		ID:            a.ID,
 		Status:        a.Status,
 		DisplayName:   a.DisplayName,
+		Platform:      a.Platform,
 		UpstreamEmail: a.UpstreamEmail,
 		ProxyDisplay:  a.ProxyDisplay(),
 		RejectReason:  a.RejectReason,

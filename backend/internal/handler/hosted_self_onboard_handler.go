@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"errors"
+	"io"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
@@ -45,13 +47,37 @@ func (h *HostedSelfOnboardHandler) Config(c *gin.Context) {
 	response.Success(c, cfg)
 }
 
-// CreateAuthURL handles POST /api/v1/hosted/applications/auth-url.
+type hostedAuthURLRequest struct {
+	Platform string              `json:"platform"`
+	Proxy    *hostedProxyRequest `json:"proxy"`
+}
+
+// CreateAuthURL handles POST /api/v1/hosted/applications/auth-url and
+// POST /api/v1/hosted/self-onboard/auth-url. Body is optional; empty body or
+// omitted platform defaults to "anthropic".
 func (h *HostedSelfOnboardHandler) CreateAuthURL(c *gin.Context) {
 	userID, ok := h.userID(c)
 	if !ok {
 		return
 	}
-	out, err := h.service.CreateAuthURL(c.Request.Context(), userID)
+	var req hostedAuthURLRequest
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.ErrorFrom(c, service.ErrSelfOnboardInvalidInput)
+			return
+		}
+	}
+	in := service.HostedAuthURLInput{Platform: req.Platform}
+	if req.Proxy != nil {
+		in.Proxy = &service.HostedProxyInput{
+			Protocol: req.Proxy.Protocol,
+			Host:     req.Proxy.Host,
+			Port:     req.Proxy.Port,
+			Username: req.Proxy.Username,
+			Password: req.Proxy.Password,
+		}
+	}
+	out, err := h.service.CreateAuthURLForPlatform(c.Request.Context(), userID, in)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -68,6 +94,7 @@ type hostedProxyRequest struct {
 }
 
 type hostedSubmitRequest struct {
+	Platform    string              `json:"platform"`
 	SessionID   string              `json:"session_id"`
 	Code        string              `json:"code"`
 	DisplayName string              `json:"display_name"`
@@ -86,7 +113,13 @@ func (h *HostedSelfOnboardHandler) Submit(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrSelfOnboardInvalidInput)
 		return
 	}
-	in := service.HostedSubmitInput{SessionID: req.SessionID, Code: req.Code, DisplayName: req.DisplayName, PlanKind: req.PlanKind}
+	in := service.HostedSubmitInput{
+		Platform:    req.Platform,
+		SessionID:   req.SessionID,
+		Code:        req.Code,
+		DisplayName: req.DisplayName,
+		PlanKind:    req.PlanKind,
+	}
 	if req.Proxy != nil {
 		in.Proxy = &service.HostedProxyInput{
 			Protocol: req.Proxy.Protocol,

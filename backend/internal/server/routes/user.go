@@ -86,6 +86,7 @@ func RegisterUserRoutes(
 			hosted.POST("/payouts/:id/cancel", h.MarketPayouts.Cancel)
 			// 自助上号（开关 hosted_self_onboard_enabled）
 			hosted.GET("/self-onboard/config", h.HostedSelfOnboard.Config)
+			hosted.POST("/self-onboard/auth-url", h.HostedSelfOnboard.CreateAuthURL)
 			hosted.POST("/applications/auth-url", h.HostedSelfOnboard.CreateAuthURL)
 			hosted.POST("/applications", h.HostedSelfOnboard.Submit)
 			hosted.GET("/applications", h.HostedSelfOnboard.List)

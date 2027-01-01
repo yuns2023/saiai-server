@@ -455,10 +455,16 @@ func (s *AntigravityOAuthService) resolveAccountProxyURL(ctx context.Context, ac
 		return "", nil
 	}
 	if account.Proxy != nil {
+		if account.SelfOnboarded && (!account.Proxy.IsActive() || strings.TrimSpace(account.Proxy.Host) == "") {
+			return "", ErrAccountProxyRequired
+		}
 		return account.Proxy.URL(), nil
 	}
 	if account.ProxyID != nil && *account.ProxyID > 0 {
 		if s.proxyRepo == nil {
+			if account.SelfOnboarded {
+				return "", ErrAccountProxyRequired
+			}
 			return "", infraerrors.BadRequest("INVALID_PROXY", "proxy repository not configured")
 		}
 		p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID)
@@ -466,12 +472,24 @@ func (s *AntigravityOAuthService) resolveAccountProxyURL(ctx context.Context, ac
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return "", err
 			}
+			if account.SelfOnboarded {
+				return "", ErrAccountProxyRequired
+			}
 			return "", infraerrors.BadRequest("INVALID_PROXY", "proxy not found")
 		}
 		if p == nil {
+			if account.SelfOnboarded {
+				return "", ErrAccountProxyRequired
+			}
 			return "", infraerrors.BadRequest("INVALID_PROXY", "proxy not found")
 		}
+		if account.SelfOnboarded && (!p.IsActive() || strings.TrimSpace(p.Host) == "") {
+			return "", ErrAccountProxyRequired
+		}
 		return p.URL(), nil
+	}
+	if account.SelfOnboarded {
+		return "", ErrAccountProxyRequired
 	}
 	return "", nil
 }

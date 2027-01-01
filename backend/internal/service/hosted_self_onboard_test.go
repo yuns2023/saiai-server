@@ -53,11 +53,14 @@ func (f *hostedFakeProxies) GetByID(_ context.Context, id int64) (*Proxy, error)
 // hostedFakeStore mirrors the Redis store semantics (one-time, owner +
 // purpose + state + expiry checked; mismatches keep the session).
 type hostedFakeStore struct {
-	mu       sync.Mutex
-	sessions map[string]*HostedOnboardSession
-	authURL  int64
-	submit   int64
-	consumed int
+	mu              sync.Mutex
+	sessions        map[string]*HostedOnboardSession
+	authURL         int64
+	submit          int64
+	consumed        int
+	countSubmitErr  error
+	countSubmitBump int64 // extra increment to simulate concurrent terminal submission
+	backoffErr      error
 }
 
 func newHostedFakeStore() *hostedFakeStore {
@@ -76,7 +79,10 @@ func (s *hostedFakeStore) ConsumeSession(_ context.Context, id string, userID in
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[id]
-	if !ok || sess.UserID != userID || sess.Purpose != purpose || sess.State != state {
+	if !ok || sess.UserID != userID || sess.Purpose != purpose {
+		return nil, nil
+	}
+	if state != "" && sess.State != state {
 		return nil, nil
 	}
 	delete(s.sessions, id)
@@ -84,7 +90,83 @@ func (s *hostedFakeStore) ConsumeSession(_ context.Context, id string, userID in
 		return nil, nil
 	}
 	s.consumed++
-	return sess, nil
+	cp := *sess
+	return &cp, nil
+}
+
+func (s *hostedFakeStore) ClaimDevicePoll(_ context.Context, id string, userID int64, purpose, expectedProxyHash string, leaseSeconds int64, now time.Time) (*HostedDevicePollClaim, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok || sess.UserID != userID || sess.Purpose != purpose || sess.DeviceCode == "" {
+		return &HostedDevicePollClaim{Status: HostedDevicePollInvalid}, nil
+	}
+	if !now.Before(sess.ExpiresAt) {
+		delete(s.sessions, id)
+		return &HostedDevicePollClaim{Status: HostedDevicePollInvalid}, nil
+	}
+	if sess.ProxySnapshotHash != "" && expectedProxyHash != sess.ProxySnapshotHash {
+		return &HostedDevicePollClaim{Status: HostedDevicePollProxyMismatch}, nil
+	}
+	if !sess.NextPollAt.IsZero() && now.Before(sess.NextPollAt) {
+		rem := sess.NextPollAt.Sub(now)
+		waitSec := int64((rem + time.Second - 1) / time.Second)
+		if waitSec < 1 {
+			waitSec = 1
+		}
+		return &HostedDevicePollClaim{Status: HostedDevicePollWait, RetryAfterSeconds: waitSec}, nil
+	}
+	interval := sess.IntervalSeconds
+	if interval < hostedSelfOnboardMinPollIntervalSec {
+		interval = hostedSelfOnboardMinPollIntervalSec
+	}
+	lease := leaseSeconds
+	if lease < interval {
+		lease = interval
+	}
+	sess.IntervalSeconds = interval
+	sess.NextPollAt = now.Add(time.Duration(lease) * time.Second)
+	cp := *sess
+	return &HostedDevicePollClaim{Status: HostedDevicePollOK, Session: &cp}, nil
+}
+
+func (s *hostedFakeStore) RecordDevicePollBackoff(_ context.Context, id string, userID int64, purpose string, deltaSeconds, maxIntervalSeconds int64, now time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.backoffErr != nil {
+		return 0, s.backoffErr
+	}
+	sess, ok := s.sessions[id]
+	if !ok || sess.UserID != userID || sess.Purpose != purpose {
+		return 0, nil
+	}
+	interval := sess.IntervalSeconds
+	if interval < hostedSelfOnboardMinPollIntervalSec {
+		interval = hostedSelfOnboardMinPollIntervalSec
+	}
+	if deltaSeconds > 0 {
+		capSec := interval
+		if maxIntervalSeconds > capSec {
+			capSec = maxIntervalSeconds
+		}
+		if interval+deltaSeconds > capSec {
+			interval = capSec
+		} else {
+			interval += deltaSeconds
+		}
+	}
+	sess.IntervalSeconds = interval
+	sess.NextPollAt = now.Add(time.Duration(interval) * time.Second)
+	return interval, nil
+}
+
+func (s *hostedFakeStore) DeleteSession(_ context.Context, id string, userID int64, purpose string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess, ok := s.sessions[id]; ok && sess.UserID == userID && sess.Purpose == purpose {
+		delete(s.sessions, id)
+	}
+	return nil
 }
 
 func (s *hostedFakeStore) CountAuthURL(context.Context, int64, time.Duration) (int64, error) {
@@ -97,7 +179,16 @@ func (s *hostedFakeStore) CountAuthURL(context.Context, int64, time.Duration) (i
 func (s *hostedFakeStore) CountSubmit(context.Context, int64, time.Duration) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.submit++
+	if s.countSubmitErr != nil {
+		return 0, s.countSubmitErr
+	}
+	s.submit += 1 + s.countSubmitBump
+	return s.submit, nil
+}
+
+func (s *hostedFakeStore) PeekSubmitCount(context.Context, int64, time.Duration) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.submit, nil
 }
 
@@ -116,13 +207,27 @@ type hostedFakeRepo struct {
 	approveFn func(ctx context.Context, p HostedApproveParams) (*HostedApproveResult, error)
 	kindSets  [][3]*string
 	// ownerFee/ownerFeeOK/ownerFeeErr answer OwnerGroupFeeRate.
-	ownerFee    float64
-	ownerFeeOK  bool
-	ownerFeeErr error
+	ownerFee            float64
+	ownerFeeOK          bool
+	ownerFeeErr         error
+	ownerFeesByPlatform map[string]float64
 }
 
 func (r *hostedFakeRepo) OwnerGroupFeeRate(context.Context, int64) (float64, bool, error) {
 	return r.ownerFee, r.ownerFeeOK, r.ownerFeeErr
+}
+
+func (r *hostedFakeRepo) OwnerGroupFeeRatesByPlatform(context.Context, int64) (map[string]float64, error) {
+	if r.ownerFeeErr != nil {
+		return nil, r.ownerFeeErr
+	}
+	if r.ownerFeesByPlatform != nil {
+		return r.ownerFeesByPlatform, nil
+	}
+	if r.ownerFeeOK {
+		return map[string]float64{PlatformAnthropic: r.ownerFee}, nil
+	}
+	return map[string]float64{}, nil
 }
 
 func (r *hostedFakeRepo) CountPending(context.Context, int64) (int, error) { return r.pending, nil }
@@ -131,8 +236,17 @@ func (r *hostedFakeRepo) CreatePending(_ context.Context, in *HostedApplicationC
 		return nil, r.createErr
 	}
 	r.created = append(r.created, in)
-	app := &HostedApplication{ID: int64(len(r.created)), UserID: in.UserID, Status: HostedApplicationStatusPending,
-		DisplayName: in.DisplayName, UpstreamAccountUUID: in.UpstreamAccountUUID, UpstreamEmail: in.UpstreamEmail}
+	app := &HostedApplication{
+		ID:                      int64(len(r.created)),
+		UserID:                  in.UserID,
+		Status:                  HostedApplicationStatusPending,
+		DisplayName:             in.DisplayName,
+		Platform:                in.Platform,
+		UpstreamAccountUUID:     in.UpstreamAccountUUID,
+		UpstreamAccountIdentity: in.UpstreamAccountIdentity,
+		UpstreamEmail:           in.UpstreamEmail,
+		PlanKind:                in.PlanKind,
+	}
 	if in.Proxy != nil {
 		app.ProxyProtocol, app.ProxyHost, app.ProxyPort = in.Proxy.Protocol, in.Proxy.Host, in.Proxy.Port
 		app.HasProxyAuth = in.Proxy.Username != ""

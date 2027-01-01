@@ -826,22 +826,34 @@ func TestUpdateLockedSyncsUpstreamIdentity(t *testing.T) {
 		})
 		return err
 	}
-	column := func() sql.NullString {
-		var v sql.NullString
-		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT upstream_account_uuid::text FROM accounts WHERE id=$1", acc.ID).Scan(&v))
-		return v
+	column := func() (sql.NullString, sql.NullString) {
+		var u, id sql.NullString
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT upstream_account_uuid::text, upstream_account_identity FROM accounts WHERE id=$1", acc.ID).Scan(&u, &id))
+		return u, id
 	}
 	require.NoError(t, setExtra(strings.ToUpper(second)))
-	require.Equal(t, second, column().String)
+	u, ident := column()
+	require.Equal(t, second, u.String)
+	require.Equal(t, second, ident.String, "upstream_account_identity updated alongside upstream_account_uuid")
+
+	// Old identity `first` is now released and may be onboarded again.
+	reOnboarded := f.submit(t, owner.ID, first, nil)
+	require.Equal(t, first, reOnboarded.UpstreamAccountUUID)
+	_, err := f.repo.Cancel(ctx, owner.ID, reOnboarded.ID)
+	require.NoError(t, err)
 
 	require.ErrorIs(t, setExtra(taken), service.ErrUpstreamAccountAlreadyExists)
-	require.Equal(t, second, column().String)
+	u, ident = column()
+	require.Equal(t, second, u.String)
+	require.Equal(t, second, ident.String)
 	loaded, err := repo.GetByID(ctx, acc.ID)
 	require.NoError(t, err)
 	require.Equal(t, strings.ToUpper(second), loaded.Extra["account_uuid"], "the conflicting update was rolled back")
 
 	require.NoError(t, setExtra(""))
-	require.Equal(t, second, column().String, "absent value keeps the known identity")
+	u, ident = column()
+	require.Equal(t, second, u.String, "absent value keeps the known identity")
+	require.Equal(t, second, ident.String)
 }
 
 // submitAs returns the id of one of the user's pending applications.
@@ -941,7 +953,7 @@ func TestProxyDeleteIfUnusedVersusApproval(t *testing.T) {
 			require.NoError(t, deleteErr)
 		}
 		// Clean the approved account's group binding for the next round.
-		_, err := integrationDB.ExecContext(ctx, "UPDATE hosted_account_applications SET status='cancelled', credentials=NULL, proxy_password=NULL WHERE id=$1 AND status='pending'", app.ID)
+		_, err := integrationDB.ExecContext(ctx, "UPDATE hosted_account_applications SET status='cancelled', credentials=NULL, credentials_extra=NULL, proxy_password=NULL WHERE id=$1 AND status='pending'", app.ID)
 		require.NoError(t, err)
 	}
 }
