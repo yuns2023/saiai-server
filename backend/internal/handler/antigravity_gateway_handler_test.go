@@ -300,4 +300,26 @@ func TestAntigravityGatewayHandlerRetrieveUserQuotaSummaryLocal(t *testing.T) {
 	require.NotContains(t, body, "sk-secret-do-not-leak")
 	require.NotContains(t, body, "user@example.com")
 	require.NotContains(t, body, "999")
+
+	// With a customized ClientBrand in request context, zero "saiai" appears anywhere.
+	brand, err := service.NewClientBrand("CCYou.dev", "aitp init")
+	require.NoError(t, err)
+	var bufBranded bytes.Buffer
+	gwBranded := gzip.NewWriter(&bufBranded)
+	_, _ = gwBranded.Write([]byte(`{}`))
+	_ = gwBranded.Close()
+
+	wBranded := httptest.NewRecorder()
+	reqBranded := httptest.NewRequest(http.MethodPost, "/antigravity/v1internal:retrieveUserQuotaSummary", bytes.NewReader(bufBranded.Bytes()))
+	reqBranded.Header.Set("Content-Encoding", "gzip")
+	reqBranded = reqBranded.WithContext(service.WithClientBrand(reqBranded.Context(), brand))
+	r.ServeHTTP(wBranded, reqBranded)
+
+	require.Equal(t, http.StatusOK, wBranded.Code)
+	brandedBody := wBranded.Body.String()
+	require.Contains(t, brandedBody, `"gateway-key-quota"`)
+	require.Contains(t, brandedBody, `"CCYou.dev Gateway Quota"`)
+	require.Contains(t, brandedBody, `"CCYou.dev Plan"`)
+	require.Contains(t, brandedBody, `"Managed by CCYou.dev Gateway"`)
+	require.NotContains(t, strings.ToLower(brandedBody), "saiai")
 }

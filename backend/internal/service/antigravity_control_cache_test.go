@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -368,6 +369,59 @@ func TestAntigravityRetrieveUserQuotaSummaryLocalResponses(t *testing.T) {
 		require.Len(t, out2.Groups[0].Buckets, 1)
 		require.Equal(t, "saiai-balance", out2.Groups[0].Buckets[0].BucketID)
 		require.InDelta(t, 0.0, *out2.Groups[0].Buckets[0].RemainingFraction, 1e-9)
+	})
+
+	t.Run("customized_client_brand_has_zero_saiai_strings", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, brandName, setupCmd string
+			wantDesc, wantPlan        string
+			wantGroupDesc, wantBal    string
+		}{
+			{"both", "CCYou.dev", "aitp init", "CCYou.dev Gateway Quota", "CCYou.dev Plan", "Managed by CCYou.dev Gateway", "CCYou.dev Balance"},
+			{"name_only", "CCYou.dev", "", "CCYou.dev Gateway Quota", "CCYou.dev Plan", "Managed by CCYou.dev Gateway", "CCYou.dev Balance"},
+			{"command_only", "", "aitp init", "Gateway Quota", "Plan", "Managed by Gateway", "Account Balance"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				brand, err := NewClientBrand(tc.brandName, tc.setupCmd)
+				require.NoError(t, err)
+				ctx := WithClientBrand(context.Background(), brand)
+
+				// PAYG balance response
+				resp, err := svc.HandleRetrieveUserQuotaSummary(ctx, &AntigravityControlRequest{
+					APIKey:  &APIKey{ID: 1},
+					User:    &User{ID: 2, Balance: 5},
+					GroupID: 10,
+				})
+				require.NoError(t, err)
+				require.NotContains(t, strings.ToLower(string(resp.Body)), "saiai")
+				var out antigravity.QuotaSummaryResponse
+				require.NoError(t, json.Unmarshal(resp.Body, &out))
+				require.Equal(t, tc.wantDesc, out.Description)
+				require.Len(t, out.Groups, 1)
+				require.Equal(t, tc.wantPlan, out.Groups[0].DisplayName)
+				require.Equal(t, tc.wantGroupDesc, out.Groups[0].Description)
+				require.Len(t, out.Groups[0].Buckets, 1)
+				require.Equal(t, "gateway-balance", out.Groups[0].Buckets[0].BucketID)
+				require.Equal(t, tc.wantBal, out.Groups[0].Buckets[0].DisplayName)
+
+				// Subscription + key-quota response
+				subResp, err := svc.HandleRetrieveUserQuotaSummary(ctx, &AntigravityControlRequest{
+					APIKey:       &APIKey{ID: 9, Quota: 40, QuotaUsed: 10, Group: subGroup},
+					User:         &User{ID: 100, Balance: 10},
+					Subscription: &UserSubscription{ID: 1, ExpiresAt: subExpiresSoon, FiveHourWindowStart: &start5hActive, FiveHourUsageUSD: 2.5},
+					GroupID:      10,
+				})
+				require.NoError(t, err)
+				require.NotContains(t, strings.ToLower(string(subResp.Body)), "saiai")
+				var subOut antigravity.QuotaSummaryResponse
+				require.NoError(t, json.Unmarshal(subResp.Body, &subOut))
+				ids := make([]string, 0, len(subOut.Groups[0].Buckets))
+				for _, b := range subOut.Groups[0].Buckets {
+					ids = append(ids, b.BucketID)
+				}
+				require.ElementsMatch(t, []string{"gateway-5h", "gateway-daily", "gateway-weekly", "gateway-monthly", "gateway-key-quota"}, ids)
+			})
+		}
 	})
 
 	require.Zero(t, upstreamCalls.Load(), "retrieveUserQuotaSummary must never call upstream Google")

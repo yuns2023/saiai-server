@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,6 +56,10 @@ func (f *installKeysFake) GetByID(_ context.Context, id int64) (*APIKey, error) 
 		return nil, ErrAPIKeyNotFound
 	}
 	cp := *k
+	if k.Group != nil {
+		grp := *k.Group
+		cp.Group = &grp
+	}
 	return &cp, nil
 }
 
@@ -204,8 +209,20 @@ func newInstallFixture(t *testing.T) *installFixture {
 	}
 	f.settings = &installSettingsFake{enabled: true, baseURL: "https://ccyou.dev/v1"}
 	f.keys = &installKeysFake{keys: map[int64]*APIKey{
-		installTestKeyID: {ID: installTestKeyID, UserID: installTestUser, Key: installTestKey, Status: StatusActive},
-		42:               {ID: 42, UserID: installTestOther, Key: "sk-other", Status: StatusActive},
+		installTestKeyID: {
+			ID:     installTestKeyID,
+			UserID: installTestUser,
+			Key:    installTestKey,
+			Status: StatusActive,
+			Group:  &Group{ID: 1, Platform: PlatformAnthropic, Status: StatusActive},
+		},
+		42: {
+			ID:     42,
+			UserID: installTestOther,
+			Key:    "sk-other",
+			Status: StatusActive,
+			Group:  &Group{ID: 1, Platform: PlatformAnthropic, Status: StatusActive},
+		},
 	}}
 	f.users = &installUsersFake{users: map[int64]*User{
 		installTestUser:  {ID: installTestUser, Status: StatusActive},
@@ -362,7 +379,7 @@ func TestAITPInstallQuoting(t *testing.T) {
 }
 
 func TestAITPInstallScripts_ExactText(t *testing.T) {
-	sh := renderAITPInstallScript(AITPInstallShellUnix, installTestRoot, installTestKey)
+	sh := renderAITPInstallScript(AITPInstallShellUnix, PlatformAnthropic, installTestRoot, installTestKey)
 	require.Equal(t, "aitp_install() {\n"+
 		"  set -eu\n"+
 		"  tmp=$(mktemp)\n"+
@@ -372,8 +389,29 @@ func TestAITPInstallScripts_ExactText(t *testing.T) {
 		"}\n"+
 		"aitp_install\n", sh)
 
-	ps := renderAITPInstallScript(AITPInstallShellPowerShell, installTestRoot, installTestKey)
+	ps := renderAITPInstallScript(AITPInstallShellPowerShell, PlatformAnthropic, installTestRoot, installTestKey)
 	require.Equal(t, "& ([scriptblock]::Create((irm https://aitp.lol/setup.ps1))) -BaseUrl 'https://ccyou.dev' -ApiKey '"+installTestKey+"'\n", ps)
+
+	for _, tc := range []struct {
+		platform string
+		shFlag   string
+		psFlag   string
+	}{
+		{PlatformOpenAI, " --codex-only", " -CodexOnly"},
+		{PlatformAntigravity, " --antigravity-only", " -AntigravityOnly"},
+		{PlatformGrok, " --grok-only", " -GrokOnly"},
+	} {
+		require.Equal(t, "aitp_install() {\n"+
+			"  set -eu\n"+
+			"  tmp=$(mktemp)\n"+
+			"  trap 'rm -f \"$tmp\"' EXIT\n"+
+			"  curl -fsSL https://aitp.lol/setup.sh -o \"$tmp\"\n"+
+			"  bash \"$tmp\""+tc.shFlag+" --base-url 'https://ccyou.dev' --api-key '"+installTestKey+"'\n"+
+			"}\n"+
+			"aitp_install\n", renderAITPInstallScript(AITPInstallShellUnix, tc.platform, installTestRoot, installTestKey), tc.platform)
+		require.Equal(t, "& ([scriptblock]::Create((irm https://aitp.lol/setup.ps1)))"+tc.psFlag+" -BaseUrl 'https://ccyou.dev' -ApiKey '"+installTestKey+"'\n",
+			renderAITPInstallScript(AITPInstallShellPowerShell, tc.platform, installTestRoot, installTestKey), tc.platform)
+	}
 
 	psErr := renderAITPInstallErrorScript(AITPInstallShellPowerShell, aitpInstallMessageInvalid)
 	require.True(t, strings.HasPrefix(psErr, "throw '"), psErr)
@@ -544,7 +582,8 @@ func TestAITPInstallCodeRedeem_ScriptsPerShell(t *testing.T) {
 
 	res := f.redeem(f.issue(t, "unix"))
 	require.Equal(t, AITPInstallRedeemOK, res.Outcome)
-	require.Equal(t, renderAITPInstallScript(AITPInstallShellUnix, installTestRoot, installTestKey), res.Script)
+	require.Equal(t, PlatformAnthropic, res.Platform)
+	require.Equal(t, renderAITPInstallScript(AITPInstallShellUnix, PlatformAnthropic, installTestRoot, installTestKey), res.Script)
 	require.Equal(t, installTestUser, res.UserID)
 	require.Equal(t, installTestKeyID, res.APIKeyID)
 
@@ -552,11 +591,163 @@ func TestAITPInstallCodeRedeem_ScriptsPerShell(t *testing.T) {
 	code := f.issue(t, "powershell")
 	res = f.svc.Redeem(context.Background(), strings.ToLower(code), "203.0.113.9", "curl/8.5.0")
 	require.Equal(t, AITPInstallRedeemOK, res.Outcome, "codes are case-insensitive")
-	require.Equal(t, renderAITPInstallScript(AITPInstallShellPowerShell, installTestRoot, installTestKey), res.Script)
+	require.Equal(t, PlatformAnthropic, res.Platform)
+	require.Equal(t, renderAITPInstallScript(AITPInstallShellPowerShell, PlatformAnthropic, installTestRoot, installTestKey), res.Script)
 
 	res = f.redeem(f.issue(t, "cmd"))
 	require.Equal(t, AITPInstallRedeemOK, res.Outcome)
 	require.Equal(t, AITPInstallShellPowerShell, res.Shell)
+	require.Equal(t, PlatformAnthropic, res.Platform)
+}
+
+func TestAITPInstallCode_MultiPlatformCreateAndRedeem(t *testing.T) {
+	prevAGY := domain.CurrentAntigravitySwitches()
+	prevGrok := domain.CurrentGrokSwitches()
+	t.Cleanup(func() {
+		domain.SetAntigravitySwitches(prevAGY)
+		domain.SetGrokSwitches(prevGrok)
+	})
+
+	ctx := context.Background()
+
+	t.Run("openai", func(t *testing.T) {
+		f := newInstallFixture(t)
+		f.keys.update(installTestKeyID, func(k *APIKey) {
+			k.Group = &Group{ID: 2, Platform: PlatformOpenAI, Status: StatusActive}
+		})
+		res := f.redeem(f.issue(t, "unix"))
+		require.Equal(t, AITPInstallRedeemOK, res.Outcome)
+		require.Equal(t, PlatformOpenAI, res.Platform)
+		require.Equal(t, renderAITPInstallScript(AITPInstallShellUnix, PlatformOpenAI, installTestRoot, installTestKey), res.Script)
+
+		res = f.redeem(f.issue(t, "powershell"))
+		require.Equal(t, AITPInstallRedeemOK, res.Outcome)
+		require.Equal(t, PlatformOpenAI, res.Platform)
+		require.Equal(t, renderAITPInstallScript(AITPInstallShellPowerShell, PlatformOpenAI, installTestRoot, installTestKey), res.Script)
+	})
+
+	t.Run("antigravity_visibility_gate", func(t *testing.T) {
+		f := newInstallFixture(t)
+		f.keys.update(installTestKeyID, func(k *APIKey) {
+			k.Group = &Group{ID: 3, Platform: PlatformAntigravity, Status: StatusActive}
+		})
+
+		domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+		_, err := f.svc.Create(ctx, installTestUser, installTestKeyID, "unix")
+		requireAppErr(t, err, ErrAITPInstallCodePlatformUnsupported)
+
+		domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: false})
+		_, err = f.svc.Create(ctx, installTestUser, installTestKeyID, "unix")
+		requireAppErr(t, err, ErrAITPInstallCodePlatformUnsupported)
+		require.Empty(t, f.store.codes)
+		require.Empty(t, f.store.counters)
+
+		domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+		res := f.redeem(f.issue(t, "unix"))
+		require.Equal(t, AITPInstallRedeemOK, res.Outcome)
+		require.Equal(t, PlatformAntigravity, res.Platform)
+		require.Equal(t, renderAITPInstallScript(AITPInstallShellUnix, PlatformAntigravity, installTestRoot, installTestKey), res.Script)
+
+		res = f.redeem(f.issue(t, "cmd"))
+		require.Equal(t, AITPInstallRedeemOK, res.Outcome)
+		require.Equal(t, PlatformAntigravity, res.Platform)
+		require.Equal(t, renderAITPInstallScript(AITPInstallShellPowerShell, PlatformAntigravity, installTestRoot, installTestKey), res.Script)
+
+		// Turning visibility off after Create fails closed on Redeem and consumes the code.
+		code := f.issue(t, "unix")
+		domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: false})
+		res = f.redeem(code)
+		require.Equal(t, AITPInstallRedeemUnusable, res.Outcome)
+		require.Equal(t, "platform_disabled", res.Detail)
+		require.Equal(t, PlatformAntigravity, res.Platform)
+		require.NotContains(t, res.Script, installTestKey)
+		require.False(t, f.store.has(code))
+	})
+
+	t.Run("grok_visibility_gate", func(t *testing.T) {
+		f := newInstallFixture(t)
+		f.keys.update(installTestKeyID, func(k *APIKey) {
+			k.Group = &Group{ID: 4, Platform: PlatformGrok, Status: StatusActive}
+		})
+
+		domain.SetGrokSwitches(domain.GrokSwitches{})
+		_, err := f.svc.Create(ctx, installTestUser, installTestKeyID, "unix")
+		requireAppErr(t, err, ErrAITPInstallCodePlatformUnsupported)
+
+		domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: false})
+		_, err = f.svc.Create(ctx, installTestUser, installTestKeyID, "unix")
+		requireAppErr(t, err, ErrAITPInstallCodePlatformUnsupported)
+		require.Empty(t, f.store.codes)
+		require.Empty(t, f.store.counters)
+
+		domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+		res := f.redeem(f.issue(t, "unix"))
+		require.Equal(t, AITPInstallRedeemOK, res.Outcome)
+		require.Equal(t, PlatformGrok, res.Platform)
+		require.Equal(t, renderAITPInstallScript(AITPInstallShellUnix, PlatformGrok, installTestRoot, installTestKey), res.Script)
+
+		res = f.redeem(f.issue(t, "powershell"))
+		require.Equal(t, AITPInstallRedeemOK, res.Outcome)
+		require.Equal(t, PlatformGrok, res.Platform)
+		require.Equal(t, renderAITPInstallScript(AITPInstallShellPowerShell, PlatformGrok, installTestRoot, installTestKey), res.Script)
+
+		// Turning visibility off after Create fails closed on Redeem and consumes the code.
+		code := f.issue(t, "powershell")
+		domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: false})
+		res = f.redeem(code)
+		require.Equal(t, AITPInstallRedeemUnusable, res.Outcome)
+		require.Equal(t, "platform_disabled", res.Detail)
+		require.Equal(t, PlatformGrok, res.Platform)
+		require.NotContains(t, res.Script, installTestKey)
+		require.False(t, f.store.has(code))
+	})
+
+	t.Run("unsupported_nil_and_retired_platforms_fail_closed", func(t *testing.T) {
+		for name, group := range map[string]*Group{
+			"nil group":        nil,
+			"retired gemini":   {ID: 5, Platform: PlatformGemini, Status: StatusActive},
+			"unknown platform": {ID: 6, Platform: "legacy_unknown", Status: StatusActive},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := newInstallFixture(t)
+				f.keys.update(installTestKeyID, func(k *APIKey) { k.Group = group })
+				_, err := f.svc.Create(ctx, installTestUser, installTestKeyID, "unix")
+				requireAppErr(t, err, ErrAITPInstallCodePlatformUnsupported)
+				require.Empty(t, f.store.codes)
+				require.Empty(t, f.store.counters)
+			})
+		}
+	})
+
+	t.Run("platform_changed_between_create_and_redeem", func(t *testing.T) {
+		f := newInstallFixture(t)
+		code := f.issue(t, "unix")
+		f.keys.update(installTestKeyID, func(k *APIKey) {
+			k.Group = &Group{ID: 2, Platform: PlatformOpenAI, Status: StatusActive}
+		})
+		res := f.redeem(code)
+		require.Equal(t, AITPInstallRedeemOK, res.Outcome)
+		require.Equal(t, PlatformOpenAI, res.Platform)
+		require.Equal(t, renderAITPInstallScript(AITPInstallShellUnix, PlatformOpenAI, installTestRoot, installTestKey), res.Script)
+
+		for name, nextGroup := range map[string]*Group{
+			"group removed":    nil,
+			"retired platform": {ID: 5, Platform: PlatformGemini, Status: StatusActive},
+			"unknown platform": {ID: 6, Platform: "bad_platform", Status: StatusActive},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := newInstallFixture(t)
+				code := f.issue(t, "unix")
+				f.keys.update(installTestKeyID, func(k *APIKey) { k.Group = nextGroup })
+				res := f.redeem(code)
+				require.Equal(t, AITPInstallRedeemUnusable, res.Outcome)
+				require.Equal(t, "platform_unsupported", res.Detail)
+				require.Empty(t, res.Platform)
+				require.NotContains(t, res.Script, installTestKey)
+				require.False(t, f.store.has(code))
+			})
+		}
+	})
 }
 
 func TestAITPInstallCodeRedeem_UsesTheCurrentKeyAndRoot(t *testing.T) {

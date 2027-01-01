@@ -260,6 +260,48 @@ func (b ClientBrand) TOTPIssuer() string {
 	}
 }
 
+// AntigravityQuotaBranding holds the client-facing labels for local Antigravity
+// retrieveUserQuotaSummary responses. Unbranded sites keep the original SAIAI
+// labels and bucket ID prefix byte for byte; customized sites never include
+// "SAIAI" in any field.
+type AntigravityQuotaBranding struct {
+	BucketPrefix       string
+	BalanceDisplayName string
+	SummaryDescription string
+	GroupDisplayName   string
+	GroupDescription   string
+}
+
+// AntigravityQuotaBranding returns the quota summary labels for b.
+func (b ClientBrand) AntigravityQuotaBranding() AntigravityQuotaBranding {
+	switch {
+	case !b.Customized():
+		return AntigravityQuotaBranding{
+			BucketPrefix:       "saiai-",
+			BalanceDisplayName: "SAIAI Balance",
+			SummaryDescription: "SAIAI Gateway Quota",
+			GroupDisplayName:   "SAIAI Plan",
+			GroupDescription:   "Managed by SAIAI Gateway",
+		}
+	case b.name != "":
+		return AntigravityQuotaBranding{
+			BucketPrefix:       "gateway-",
+			BalanceDisplayName: b.name + " Balance",
+			SummaryDescription: b.name + " Gateway Quota",
+			GroupDisplayName:   b.name + " Plan",
+			GroupDescription:   "Managed by " + b.name + " Gateway",
+		}
+	default:
+		return AntigravityQuotaBranding{
+			BucketPrefix:       "gateway-",
+			BalanceDisplayName: "Account Balance",
+			SummaryDescription: "Gateway Quota",
+			GroupDisplayName:   "Plan",
+			GroupDescription:   "Managed by Gateway",
+		}
+	}
+}
+
 type clientBrandContextKey struct{}
 
 // WithClientBrand attaches the request's brand snapshot.

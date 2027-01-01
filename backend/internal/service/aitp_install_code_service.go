@@ -74,13 +74,14 @@ func ParseAITPInstallShell(raw string) (AITPInstallShell, bool) {
 }
 
 var (
-	ErrAITPInstallCodeDisabled       = infraerrors.Forbidden("AITP_INSTALL_CODE_DISABLED", "install codes are not enabled on this site")
-	ErrAITPInstallCodeBaseURLInvalid = infraerrors.ServiceUnavailable("AITP_INSTALL_CODE_BASE_URL_INVALID", "the site's API base URL is missing or invalid, so install codes are unavailable")
-	ErrAITPInstallCodeShellInvalid   = infraerrors.BadRequest("AITP_INSTALL_CODE_SHELL_INVALID", "shell must be unix, powershell or cmd")
-	ErrAITPInstallCodeKeyUnusable    = infraerrors.Conflict("AITP_INSTALL_CODE_KEY_UNUSABLE", "this API key is disabled or expired")
-	ErrAITPInstallCodeKeyFormat      = infraerrors.BadRequest("AITP_INSTALL_CODE_KEY_FORMAT", "this API key cannot be used in an install command")
-	ErrAITPInstallCodeRateLimited    = infraerrors.TooManyRequests("AITP_INSTALL_CODE_RATE_LIMITED", "too many install commands generated, try again in a few minutes")
-	ErrAITPInstallCodeUnavailable    = infraerrors.ServiceUnavailable("AITP_INSTALL_CODE_UNAVAILABLE", "install codes are temporarily unavailable")
+	ErrAITPInstallCodeDisabled            = infraerrors.Forbidden("AITP_INSTALL_CODE_DISABLED", "install codes are not enabled on this site")
+	ErrAITPInstallCodeBaseURLInvalid      = infraerrors.ServiceUnavailable("AITP_INSTALL_CODE_BASE_URL_INVALID", "the site's API base URL is missing or invalid, so install codes are unavailable")
+	ErrAITPInstallCodeShellInvalid        = infraerrors.BadRequest("AITP_INSTALL_CODE_SHELL_INVALID", "shell must be unix, powershell or cmd")
+	ErrAITPInstallCodeKeyUnusable         = infraerrors.Conflict("AITP_INSTALL_CODE_KEY_UNUSABLE", "this API key is disabled or expired")
+	ErrAITPInstallCodeKeyFormat           = infraerrors.BadRequest("AITP_INSTALL_CODE_KEY_FORMAT", "this API key cannot be used in an install command")
+	ErrAITPInstallCodePlatformUnsupported = infraerrors.Conflict("AITP_INSTALL_CODE_PLATFORM_UNSUPPORTED", "this API key's group platform is not supported for install commands")
+	ErrAITPInstallCodeRateLimited         = infraerrors.TooManyRequests("AITP_INSTALL_CODE_RATE_LIMITED", "too many install commands generated, try again in a few minutes")
+	ErrAITPInstallCodeUnavailable         = infraerrors.ServiceUnavailable("AITP_INSTALL_CODE_UNAVAILABLE", "install codes are temporarily unavailable")
 )
 
 // AITPInstallCodeRecord is what a code points to. Nothing else from creation time is trusted.
@@ -159,6 +160,7 @@ func NewAITPInstallCodeService(settingService *SettingService, apiKeyRepo APIKey
 type AITPInstallCodeIssued struct {
 	Code      string    `json:"code"`
 	ExpiresAt time.Time `json:"expires_at"`
+	Platform  string    `json:"-"`
 }
 
 // Create issues a code for one of the caller's keys.
@@ -195,6 +197,10 @@ func (s *AITPInstallCodeService) Create(ctx context.Context, userID, apiKeyID in
 	if !ValidAITPInstallKey(key.Key) {
 		return nil, ErrAITPInstallCodeKeyFormat
 	}
+	platform, rejectDetail := resolveAITPInstallPlatform(key)
+	if rejectDetail != "" {
+		return nil, ErrAITPInstallCodePlatformUnsupported
+	}
 	user, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
@@ -226,7 +232,7 @@ func (s *AITPInstallCodeService) Create(ctx context.Context, userID, apiKeyID in
 			return nil, ErrAITPInstallCodeUnavailable.WithCause(err)
 		}
 		if saved {
-			return &AITPInstallCodeIssued{Code: code, ExpiresAt: now.Add(AITPInstallCodeTTL).UTC()}, nil
+			return &AITPInstallCodeIssued{Code: code, ExpiresAt: now.Add(AITPInstallCodeTTL).UTC(), Platform: platform}, nil
 		}
 	}
 	return nil, ErrAITPInstallCodeUnavailable.WithCause(errors.New("install code collisions exhausted"))
@@ -248,12 +254,13 @@ const (
 )
 
 // AITPInstallRedeemResult is always a script. Script may contain the plaintext key: never
-// log or trace it. Detail, UserID and APIKeyID are safe for the audit log.
+// log or trace it. Detail, Platform, UserID and APIKeyID are safe for the audit log.
 type AITPInstallRedeemResult struct {
 	Script   string
 	Outcome  AITPInstallRedeemOutcome
 	Detail   string
 	Shell    AITPInstallShell
+	Platform string
 	UserID   int64
 	APIKeyID int64
 }
@@ -343,24 +350,58 @@ func (s *AITPInstallCodeService) Redeem(ctx context.Context, rawCode, clientIP, 
 	if !ValidAITPInstallKey(key.Key) {
 		return failRec(AITPInstallRedeemUnusable, "key_format", aitpInstallMessageUnusable)
 	}
+	platform, rejectDetail := resolveAITPInstallPlatform(key)
+	if rejectDetail != "" {
+		res := failRec(AITPInstallRedeemUnusable, rejectDetail, aitpInstallMessageUnusable)
+		res.Platform = platform
+		return res
+	}
 
 	user, err := s.users.GetByID(ctx, rec.UserID)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
-			return failRec(AITPInstallRedeemUnusable, "user_not_found", aitpInstallMessageUnusable)
+			res := failRec(AITPInstallRedeemUnusable, "user_not_found", aitpInstallMessageUnusable)
+			res.Platform = platform
+			return res
 		}
-		return failRec(AITPInstallRedeemUnavailable, "user_lookup", aitpInstallMessageUnavailable)
+		res := failRec(AITPInstallRedeemUnavailable, "user_lookup", aitpInstallMessageUnavailable)
+		res.Platform = platform
+		return res
 	}
 	if !user.IsActive() {
-		return failRec(AITPInstallRedeemUnusable, "user_inactive", aitpInstallMessageUnusable)
+		res := failRec(AITPInstallRedeemUnusable, "user_inactive", aitpInstallMessageUnusable)
+		res.Platform = platform
+		return res
 	}
 
 	return AITPInstallRedeemResult{
-		Script:   renderAITPInstallScript(shell, root, key.Key),
+		Script:   renderAITPInstallScript(shell, platform, root, key.Key),
 		Outcome:  AITPInstallRedeemOK,
 		Shell:    shell,
+		Platform: platform,
 		UserID:   rec.UserID,
 		APIKeyID: rec.APIKeyID,
+	}
+}
+
+// resolveAITPInstallPlatform determines the install-script target strictly from the key's
+// live group platform and live visibility switches. It fails closed for nil groups,
+// unsupported/retired platforms, and hidden platforms. The returned platform is always a
+// safe known enum or empty string.
+func resolveAITPInstallPlatform(key *APIKey) (platform string, rejectDetail string) {
+	if key == nil || key.Group == nil {
+		return "", "platform_unsupported"
+	}
+	switch key.Group.Platform {
+	case PlatformAnthropic, PlatformOpenAI:
+		return key.Group.Platform, ""
+	case PlatformAntigravity, PlatformGrok:
+		if !IsGroupPlatformUserVisible(key.Group.Platform) {
+			return key.Group.Platform, "platform_disabled"
+		}
+		return key.Group.Platform, ""
+	default:
+		return "", "platform_unsupported"
 	}
 }
 
@@ -466,9 +507,35 @@ func aitpPowerShellQuote(v string) string {
 	return "'" + aitpPowerShellQuoteReplacer.Replace(v) + "'"
 }
 
-func renderAITPInstallScript(shell AITPInstallShell, root, key string) string {
+func aitpInstallPlatformFlag(shell AITPInstallShell, platform string) string {
 	if shell == AITPInstallShellPowerShell {
-		return "& ([scriptblock]::Create((irm " + AITPInstallerBase + "/setup.ps1))) -BaseUrl " +
+		switch platform {
+		case PlatformOpenAI:
+			return " -CodexOnly"
+		case PlatformAntigravity:
+			return " -AntigravityOnly"
+		case PlatformGrok:
+			return " -GrokOnly"
+		default:
+			return ""
+		}
+	}
+	switch platform {
+	case PlatformOpenAI:
+		return " --codex-only"
+	case PlatformAntigravity:
+		return " --antigravity-only"
+	case PlatformGrok:
+		return " --grok-only"
+	default:
+		return ""
+	}
+}
+
+func renderAITPInstallScript(shell AITPInstallShell, platform, root, key string) string {
+	flag := aitpInstallPlatformFlag(shell, platform)
+	if shell == AITPInstallShellPowerShell {
+		return "& ([scriptblock]::Create((irm " + AITPInstallerBase + "/setup.ps1)))" + flag + " -BaseUrl " +
 			aitpPowerShellQuote(root) + " -ApiKey " + aitpPowerShellQuote(key) + "\n"
 	}
 	// A function called on the last line: a truncated download runs nothing, and set -e
@@ -478,7 +545,7 @@ func renderAITPInstallScript(shell AITPInstallShell, root, key string) string {
 		"  tmp=$(mktemp)\n" +
 		"  trap 'rm -f \"$tmp\"' EXIT\n" +
 		"  curl -fsSL " + AITPInstallerBase + "/setup.sh -o \"$tmp\"\n" +
-		"  bash \"$tmp\" --base-url " + aitpShellQuote(root) + " --api-key " + aitpShellQuote(key) + "\n" +
+		"  bash \"$tmp\"" + flag + " --base-url " + aitpShellQuote(root) + " --api-key " + aitpShellQuote(key) + "\n" +
 		"}\n" +
 		"aitp_install\n"
 }
