@@ -611,11 +611,7 @@ func statusShouldRejectNewSessionForHighFiveHourUsage(acc *Account, now time.Tim
 // listing (EvaluateMarketAdmission buyer branch, the cached buyer selection
 // and the 5h new-session gate) without a buyer key: the buyer's max price is
 // judged by the price ladder, per step.
-func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now time.Time) statusListingVerdict {
-	return evaluateStatusListingWithConfig(tier, l, now, nil)
-}
-
-func evaluateStatusListingWithConfig(tier *StatusSupplyTier, l *StatusSupplyListing, now time.Time, cfg *config.Config) statusListingVerdict {
+func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now time.Time, cfg *config.Config) statusListingVerdict {
 	// Listing quote valid in the tier's range and grid (evaluateMarketAskQuote):
 	// judged first, from the listing row alone, so that an account whose facts
 	// were not read is still placed on the ladder by its (known) ask.
@@ -846,7 +842,7 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply, 
 		for j := range tier.Listings {
 			l := &tier.Listings[j]
 			listings++
-			switch evaluateStatusListingWithConfig(tier, l, now, s.cfg) {
+			switch evaluateStatusListing(tier, l, now, s.cfg) {
 			case statusListingUnable:
 				decided++
 				tallies[i].listed = true

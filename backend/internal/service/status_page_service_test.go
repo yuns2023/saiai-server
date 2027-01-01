@@ -378,7 +378,7 @@ func TestStatusFiveHourGuardPolicyMatchesGateway(t *testing.T) {
 		} {
 			require.Equal(t, tc.reject, gw.shouldRejectNewSessionForHighFiveHourUsage(tc.acc, now))
 			listing := statusTestListing(tc.acc)
-			verdict := evaluateStatusListing(&tier, &listing, now)
+			verdict := evaluateStatusListing(&tier, &listing, now, nil)
 			if tc.reject {
 				require.Equal(t, statusListingUnable, verdict)
 			} else {
