@@ -4357,8 +4357,13 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseID(
 	if shouldClearStickySession(account, requestedModel) || !account.IsOpenAI() || !account.IsSchedulable() {
 		return nil, nil
 	}
+	group := s.openAIMarketGroupFor(ctx, groupID)
+	class, marketSel := s.classifyOpenAIMarketCandidate(ctx, account, group, requestedModel, true)
+	if class == MarketClassExcluded {
+		return nil, nil
+	}
 
-	result, acquireErr := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
+	result, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, account, marketSel)
 	if acquireErr == nil && result.Acquired {
 		var bindErr error
 		if useUserScope {
@@ -4376,18 +4381,25 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseID(
 			Account:     account,
 			Acquired:    true,
 			ReleaseFunc: result.ReleaseFunc,
+			Market:      marketSel,
 		}, nil
 	}
 
 	cfg := s.schedulingConfig()
 	if s.concurrencyService != nil {
+		maxConc := account.Concurrency
+		if marketSel != nil {
+			maxConc = marketSel.Concurrency
+		}
 		return &AccountSelectionResult{
 			Account: account,
+			Market:  marketSel,
 			WaitPlan: &AccountWaitPlan{
 				AccountID:      accountID,
-				MaxConcurrency: account.Concurrency,
+				MaxConcurrency: maxConc,
 				Timeout:        cfg.StickySessionWaitTimeout,
 				MaxWaiting:     cfg.StickySessionMaxWaiting,
+				Market:         marketSel,
 			},
 		}, nil
 	}

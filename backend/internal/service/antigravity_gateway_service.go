@@ -103,9 +103,11 @@ type AntigravityStickyStore interface {
 // AntigravityGatewayError carries an HTTP status, error type, and safe message
 // suitable for returning directly to clients (never raw upstream errors or secrets).
 type AntigravityGatewayError struct {
-	Status  int
-	Type    string
-	Message string
+	Status    int
+	Type      string
+	Message   string
+	NoRetry   bool
+	UserLimit bool
 }
 
 func (e *AntigravityGatewayError) Error() string {
@@ -197,6 +199,7 @@ type AntigravityGatewayService struct {
 	apiKeyService         *APIKeyService
 	cfg                   *config.Config
 	userGroupRateResolver *userGroupRateResolver
+	market                *MarketRuntime
 
 	cloudCodeBaseURL          string
 	nowFunc                   func() time.Time
@@ -255,6 +258,87 @@ func NewAntigravityGatewayService(
 		userGroupRateResolver: rateResolver,
 		cloudCodeBaseURL:      antigravity.CloudCodeBaseURL,
 		nowFunc:               func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// SetMarketRuntime wires the process-wide sharing market runtime.
+func (s *AntigravityGatewayService) SetMarketRuntime(rt *MarketRuntime) {
+	if s != nil {
+		s.market = rt
+	}
+}
+
+// HostedAccountSharedBlocked reports whether every live account of the owner's
+// exclusive hosted group is authoritatively confirmed as currently shared.
+func (s *AntigravityGatewayService) HostedAccountSharedBlocked(ctx context.Context, apiKey *APIKey, evidence bool) bool {
+	if s == nil {
+		return false
+	}
+	return s.market.HostedAccountSharedBlocked(ctx, apiKey, evidence)
+}
+
+func (s *AntigravityGatewayService) isRunModeSimple() bool {
+	return s != nil && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
+}
+
+func (s *AntigravityGatewayService) marketUserGroupRate(ctx context.Context, userID, groupID int64, groupDefault float64) float64 {
+	if s != nil && s.userGroupRateResolver != nil {
+		return s.userGroupRateResolver.Resolve(ctx, userID, groupID, groupDefault)
+	}
+	return groupDefault
+}
+
+func antigravityMarketAskGatewayError(err error) *AntigravityGatewayError {
+	var unavailable *MarketAskUnavailableError
+	var terminal *MarketAskTerminalError
+	switch {
+	case errors.Is(err, ErrMarketAskCapMissing):
+		return &AntigravityGatewayError{
+			Status:    http.StatusForbidden,
+			Type:      MarketCapRequiredType,
+			Message:   MarketCapRequiredGatewayMessage,
+			NoRetry:   true,
+			UserLimit: true,
+		}
+	case errors.Is(err, ErrMarketNoSellerUnderCap):
+		return &AntigravityGatewayError{
+			Status:    http.StatusServiceUnavailable,
+			Type:      MarketNoSellerUnderCapType,
+			Message:   MarketNoSellerUnderCapMessage,
+			NoRetry:   true,
+			UserLimit: true,
+		}
+	case errors.Is(err, ErrMarketAskQueueFull):
+		return newAntigravityGatewayError(http.StatusTooManyRequests, "rate_limit_error", "Too many pending requests, please retry later")
+	case errors.As(err, &terminal):
+		if terminal.CapRequired() {
+			return &AntigravityGatewayError{
+				Status:    http.StatusForbidden,
+				Type:      MarketCapRequiredType,
+				Message:   MarketCapRequiredGatewayMessage,
+				NoRetry:   true,
+				UserLimit: true,
+			}
+		}
+		errType, msg, noRetry := MarketAskReasonAnswer(terminal.Reason)
+		return &AntigravityGatewayError{
+			Status:    http.StatusServiceUnavailable,
+			Type:      errType,
+			Message:   msg,
+			NoRetry:   noRetry,
+			UserLimit: MarketAskReasonIsProductRefusal(terminal.Reason),
+		}
+	case errors.As(err, &unavailable):
+		errType, msg, noRetry := MarketAskReasonAnswer(unavailable.Reason)
+		return &AntigravityGatewayError{
+			Status:    http.StatusServiceUnavailable,
+			Type:      errType,
+			Message:   msg,
+			NoRetry:   noRetry,
+			UserLimit: MarketAskReasonIsProductRefusal(unavailable.Reason),
+		}
+	default:
+		return newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "No available Antigravity accounts")
 	}
 }
 
@@ -455,12 +539,20 @@ func (s *AntigravityGatewayService) buildUpstreamRequest(
 	return req, nil
 }
 
-func (s *AntigravityGatewayService) listEligibleCandidates(ctx context.Context, groupID int64, excluded map[int64]struct{}) ([]Account, error) {
-	if s.schedulerSnapshot == nil {
-		return nil, newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "Scheduler unavailable")
+func (s *AntigravityGatewayService) listRawSchedulableAccounts(ctx context.Context, groupID int64) ([]Account, error) {
+	if s.schedulerSnapshot != nil {
+		gid := groupID
+		raw, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, &gid, PlatformAntigravity, true)
+		return raw, err
 	}
-	gid := groupID
-	raw, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, &gid, PlatformAntigravity, true)
+	if s.accountRepo != nil {
+		return s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, groupID, PlatformAntigravity)
+	}
+	return nil, newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "Scheduler unavailable")
+}
+
+func (s *AntigravityGatewayService) listEligibleCandidates(ctx context.Context, groupID int64, excluded map[int64]struct{}) ([]Account, error) {
+	raw, err := s.listRawSchedulableAccounts(ctx, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -488,6 +580,216 @@ func (s *AntigravityGatewayService) listEligibleCandidates(ctx context.Context, 
 	return candidates, nil
 }
 
+func (s *AntigravityGatewayService) listMarketStreamCandidates(
+	ctx context.Context,
+	req *AntigravityStreamRequest,
+	excluded map[int64]struct{},
+) ([]Account, map[int64]*MarketSelection, error) {
+	group := req.APIKey.Group
+	if group == nil || (!group.MarketTier && s.market == nil) {
+		cands, err := s.listEligibleCandidates(ctx, req.GroupID, excluded)
+		return cands, nil, err
+	}
+
+	dispatch := marketDispatchFromContext(ctx)
+	pricingFn := AntigravityMarketModelPricingFunc(s.billingService)
+	priceCheck := func() bool {
+		_, ok := CachedMultiPlatformMarketPrice(ctx, dispatch, group, req.RequestedModel, pricingFn, s.marketUserGroupRate)
+		return ok
+	}
+	modelRateZero := func() bool {
+		return MultiPlatformAskModelRateZero(dispatch, group, req.RequestedModel)
+	}
+
+	if group.IsMarketAsk() {
+		if s.isRunModeSimple() {
+			return nil, nil, newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "No available Antigravity accounts")
+		}
+		capRate, err := s.market.CheckMultiPlatformAskGates(ctx, group, req.RequestedModel, priceCheck, modelRateZero)
+		if err != nil {
+			return nil, nil, antigravityMarketAskGatewayError(err)
+		}
+		raw, err := s.listRawSchedulableAccounts(ctx, req.GroupID)
+		if err != nil {
+			return nil, nil, newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "Failed to list available accounts")
+		}
+		now := s.now()
+		underCap := false
+		askCands := make([]*MultiPlatformAskCandidate, 0, len(raw))
+		plainPtrs := make([]*Account, 0, len(raw))
+		for i := range raw {
+			acc := &raw[i]
+			snapshotAsk, listedHere := marketAskSellerQuote(acc, group.ID)
+			var listingOwner int64
+			if acc.MarketListing != nil {
+				listingOwner = acc.MarketListing.OwnerUserID
+			}
+			sellerActive := MarketAskSellerActive(acc, listingOwner, now) &&
+				!marketAskSeenInactive(ctx, acc.ID) &&
+				!s.market.isInactiveListed(acc.ID)
+			if !sellerActive {
+				continue
+			}
+			if listedHere || s.market.marketAccountListed(acc) {
+				seen, seenOK := marketAskSeenAsk(ctx, acc.ID)
+				switch {
+				case seenOK:
+					if !seen.GreaterThan(*capRate) {
+						underCap = true
+					}
+				case !listedHere || snapshotAsk == nil:
+					underCap = true
+				case !snapshotAsk.GreaterThan(*capRate):
+					underCap = true
+				}
+			}
+			if _, skip := excluded[acc.ID]; skip {
+				continue
+			}
+			if !acc.isAntigravitySchedulableAt(now) || !accountAllowsUser(ctx, acc) {
+				continue
+			}
+			class, sel := s.market.ClassifyMultiPlatformCandidate(ctx, s.isRunModeSimple(), acc, group, true, priceCheck)
+			if class != MarketClassBuyer || sel == nil || sel.Ask == nil || sel.Ask.GreaterThan(*capRate) {
+				continue
+			}
+			if seen, ok := marketAskSeenAsk(ctx, acc.ID); ok && seen.GreaterThan(*capRate) {
+				continue
+			}
+			askCands = append(askCands, &MultiPlatformAskCandidate{
+				Account:   acc,
+				Selection: sel,
+				Ask:       *sel.Ask,
+			})
+			plainPtrs = append(plainPtrs, acc)
+		}
+		if len(askCands) == 0 {
+			if s.market.ConfirmMultiPlatformNoSellerUnderCap(ctx, group, *capRate, underCap) {
+				return nil, nil, antigravityMarketAskGatewayError(ErrMarketNoSellerUnderCap)
+			}
+			return nil, nil, newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "No available Antigravity accounts")
+		}
+		if s.concurrencyService != nil {
+			loadReq := make([]AccountWithConcurrency, len(askCands))
+			for i, c := range askCands {
+				loadReq[i] = AccountWithConcurrency{ID: c.Account.ID, MaxConcurrency: c.Account.EffectiveLoadFactor()}
+			}
+			if loadMap, lErr := s.concurrencyService.GetAccountsLoadBatch(ctx, loadReq); lErr == nil && loadMap != nil {
+				s.market.AdjustMultiPlatformBuyerLoads(ctx, s.concurrencyService, group, plainPtrs, loadMap)
+				for _, c := range askCands {
+					if info := loadMap[c.Account.ID]; info != nil {
+						c.LoadRate, c.Waiting, c.LoadKnown = info.LoadRate, info.WaitingCount, true
+					}
+				}
+			}
+		}
+		RankMultiPlatformAskCandidates(askCands)
+		ordered := make([]Account, len(askCands))
+		selections := make(map[int64]*MarketSelection, len(askCands))
+		for i, c := range askCands {
+			ordered[i] = *c.Account
+			selections[c.Account.ID] = c.Selection
+		}
+		return ordered, selections, nil
+	}
+
+	raw, err := s.listRawSchedulableAccounts(ctx, req.GroupID)
+	if err != nil {
+		return nil, nil, newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "Failed to list available accounts")
+	}
+	now := s.now()
+	candidates := make([]Account, 0, len(raw))
+	selections := make(map[int64]*MarketSelection, len(raw))
+	for i := range raw {
+		acc := raw[i]
+		if _, skip := excluded[acc.ID]; skip {
+			continue
+		}
+		if !acc.isAntigravitySchedulableAt(now) {
+			continue
+		}
+		if !accountAllowsUser(ctx, &acc) {
+			continue
+		}
+		class, sel := s.market.ClassifyMultiPlatformCandidate(ctx, s.isRunModeSimple(), &acc, group, true, priceCheck)
+		if class == MarketClassExcluded {
+			continue
+		}
+		if class == MarketClassNone && !accountBelongsToAdminGroup(&acc, req.GroupID) {
+			continue
+		}
+		candidates = append(candidates, acc)
+		if sel != nil {
+			selections[acc.ID] = sel
+		}
+	}
+	if len(candidates) > 1 {
+		s.sortCandidatesByLoadForGroup(ctx, group, candidates)
+	}
+	return candidates, selections, nil
+}
+
+func (s *AntigravityGatewayService) listControlCandidates(ctx context.Context, group *Group, groupID int64, excluded map[int64]struct{}) ([]Account, error) {
+	if group == nil || (!group.MarketTier && s.market == nil) {
+		return s.listEligibleCandidates(ctx, groupID, excluded)
+	}
+	raw, err := s.listRawSchedulableAccounts(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	candidates := make([]Account, 0, len(raw))
+	for i := range raw {
+		acc := raw[i]
+		if _, skip := excluded[acc.ID]; skip {
+			continue
+		}
+		if !acc.isAntigravitySchedulableAt(now) {
+			continue
+		}
+		if !accountAllowsUser(ctx, &acc) {
+			continue
+		}
+		if !s.market.IsMultiPlatformControlCandidate(&acc, group) {
+			continue
+		}
+		candidates = append(candidates, acc)
+	}
+	if len(candidates) > 1 {
+		s.sortCandidatesByLoadForGroup(ctx, group, candidates)
+	}
+	return candidates, nil
+}
+
+func (s *AntigravityGatewayService) sortCandidatesByLoadForGroup(ctx context.Context, group *Group, candidates []Account) {
+	loadByID := make(map[int64]int, len(candidates))
+	if s.concurrencyService != nil {
+		req := make([]AccountWithConcurrency, len(candidates))
+		ptrs := make([]*Account, len(candidates))
+		for i := range candidates {
+			req[i] = AccountWithConcurrency{ID: candidates[i].ID, MaxConcurrency: candidates[i].EffectiveLoadFactor()}
+			ptrs[i] = &candidates[i]
+		}
+		if batch, err := s.concurrencyService.GetAccountsLoadBatch(ctx, req); err == nil {
+			if group != nil && group.MarketTier && s.market != nil {
+				s.market.AdjustMultiPlatformBuyerLoads(ctx, s.concurrencyService, group, ptrs, batch)
+			}
+			for id, info := range batch {
+				if info != nil {
+					loadByID[id] = info.LoadRate
+				}
+			}
+		}
+	}
+	for i := len(candidates) - 1; i > 0; i-- {
+		j := cryptoRandIntn(i + 1)
+		candidates[i], candidates[j] = candidates[j], candidates[i]
+	}
+	slices.SortStableFunc(candidates, func(a, b Account) int {
+		return cmp.Compare(loadByID[a.ID], loadByID[b.ID])
+	})
+}
+
 func (s *AntigravityGatewayService) sortCandidatesByLoad(ctx context.Context, candidates []Account) {
 	loadByID := make(map[int64]int, len(candidates))
 	if s.concurrencyService != nil {
@@ -513,7 +815,15 @@ func (s *AntigravityGatewayService) sortCandidatesByLoad(ctx context.Context, ca
 	})
 }
 
+func accountBelongsToMarketGroup(account *Account, groupID int64) bool {
+	return account != nil && groupID > 0 && slices.Contains(account.MarketGroupIDs, groupID)
+}
+
 func (s *AntigravityGatewayService) verifyAuthoritativeAccount(ctx context.Context, accountID, groupID int64) (*Account, string, error) {
+	return s.verifyAuthoritativeAccountForMode(ctx, accountID, groupID, false, false)
+}
+
+func (s *AntigravityGatewayService) verifyAuthoritativeAccountForMode(ctx context.Context, accountID, groupID int64, allowMarket, controlPath bool) (*Account, string, error) {
 	if s.accountRepo == nil {
 		return nil, "", ErrAccountNotFound
 	}
@@ -527,7 +837,14 @@ func (s *AntigravityGatewayService) verifyAuthoritativeAccount(ctx context.Conte
 	if !fresh.IsAntigravitySchedulable() {
 		return nil, "", ErrAntigravityAccountNotManageable
 	}
-	if !accountBelongsToAdminGroup(fresh, groupID) {
+	inGroup := accountBelongsToAdminGroup(fresh, groupID)
+	if allowMarket {
+		inGroup = inGroup || accountBelongsToMarketGroup(fresh, groupID)
+	}
+	if !inGroup {
+		return nil, "", ErrAntigravityAccountNotManageable
+	}
+	if controlPath && !allowMarket && s.market != nil && s.market.marketAccountListed(fresh) {
 		return nil, "", ErrAntigravityAccountNotManageable
 	}
 	if !accountAllowsUser(ctx, fresh) {
@@ -557,13 +874,21 @@ const (
 // revalidateRefreshedAccount verifies group membership, schedulability, deny
 // list, and strict proxy eligibility on a refreshed/re-read Account (S2).
 func (s *AntigravityGatewayService) revalidateRefreshedAccount(ctx context.Context, acc *Account, groupID int64) (string, bool) {
+	return s.revalidateRefreshedAccountForMode(ctx, acc, groupID, false)
+}
+
+func (s *AntigravityGatewayService) revalidateRefreshedAccountForMode(ctx context.Context, acc *Account, groupID int64, allowMarket bool) (string, bool) {
 	if acc == nil || acc.Type != AccountTypeOAuth || !IsAntigravityAccountUsable(acc.Platform, acc.Credentials) {
 		return "", false
 	}
 	if !acc.IsAntigravitySchedulable() {
 		return "", false
 	}
-	if !accountBelongsToAdminGroup(acc, groupID) {
+	inGroup := accountBelongsToAdminGroup(acc, groupID)
+	if allowMarket {
+		inGroup = inGroup || accountBelongsToMarketGroup(acc, groupID)
+	}
+	if !inGroup {
 		return "", false
 	}
 	if !accountAllowsUser(ctx, acc) {
@@ -590,6 +915,10 @@ func isPermanentRefreshError(err error) bool {
 }
 
 func (s *AntigravityGatewayService) maybePreRefresh(ctx context.Context, fresh *Account, proxyURL string, groupID int64, deadline time.Time) (*Account, string, preRefreshOutcome) {
+	return s.maybePreRefreshForMode(ctx, fresh, proxyURL, groupID, deadline, false)
+}
+
+func (s *AntigravityGatewayService) maybePreRefreshForMode(ctx context.Context, fresh *Account, proxyURL string, groupID int64, deadline time.Time, allowMarket bool) (*Account, string, preRefreshOutcome) {
 	accessToken := strings.TrimSpace(fresh.GetCredential("access_token"))
 	needRefresh := accessToken == ""
 	if !needRefresh && s.oauthService != nil {
@@ -624,7 +953,7 @@ func (s *AntigravityGatewayService) maybePreRefresh(ctx context.Context, fresh *
 	switch res.Outcome {
 	case AntigravityRefreshOutcomeRefreshed, AntigravityRefreshOutcomeAlreadyRefreshed:
 		if res.Account != nil {
-			if newProxy, ok := s.revalidateRefreshedAccount(ctx, res.Account, groupID); ok {
+			if newProxy, ok := s.revalidateRefreshedAccountForMode(ctx, res.Account, groupID, allowMarket); ok {
 				return res.Account, newProxy, preRefreshOK
 			}
 			// Refreshed account became unusable/moved/denied/proxy-broken: skip candidate.
@@ -650,12 +979,12 @@ func (s *AntigravityGatewayService) maybePreRefresh(ctx context.Context, fresh *
 		}
 		reread, rErr := s.accountRepo.GetByID(ctx, fresh.ID)
 		if rErr == nil && reread != nil {
-			if newProxy, ok := s.revalidateRefreshedAccount(ctx, reread, groupID); ok &&
+			if newProxy, ok := s.revalidateRefreshedAccountForMode(ctx, reread, groupID, allowMarket); ok &&
 				strings.TrimSpace(reread.GetCredential("access_token")) != "" && !isTokenExpired(reread, s.now()) {
 				return reread, newProxy, preRefreshOK
 			}
 			// If reread explicitly showed account became invalid, skip instead of falling back.
-			if _, ok := s.revalidateRefreshedAccount(ctx, reread, groupID); !ok {
+			if _, ok := s.revalidateRefreshedAccountForMode(ctx, reread, groupID, allowMarket); !ok {
 				return nil, "", preRefreshSkipCandidate
 			}
 		}
@@ -709,6 +1038,20 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 	// B3: enforce unified budgetCtx across selection, Redis, DB, proxy, refresh, and upstream.
 	budgetCtx, cancelBudget := context.WithDeadline(ctx, deadline)
 	defer cancelBudget()
+	budgetCtx = WithMarketDispatch(budgetCtx, req.APIKey)
+
+	if s.HostedAccountSharedBlocked(budgetCtx, req.APIKey, false) {
+		return &AntigravityGatewayError{
+			Status:    http.StatusForbidden,
+			Type:      HostedAccountSharedErrorType,
+			Message:   HostedAccountSharedMessage,
+			NoRetry:   true,
+			UserLimit: true,
+		}
+	}
+	if MarketAskKeyMissingCap(req.APIKey) {
+		return antigravityMarketAskGatewayError(ErrMarketAskCapMissing)
+	}
 
 	startTime := req.StartTime
 	if startTime.IsZero() {
@@ -723,11 +1066,24 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 	stickyIsConfirmed := false
 	stickyActive := false
 
-	candidates, err := s.listEligibleCandidates(budgetCtx, req.GroupID, excluded)
+	candidates, marketSelections, err := s.listMarketStreamCandidates(budgetCtx, req, excluded)
 	if err != nil {
+		var gwErr *AntigravityGatewayError
+		if errors.As(err, &gwErr) {
+			return gwErr
+		}
 		return newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "Failed to list available accounts")
 	}
 	if len(candidates) == 0 {
+		if MarketSharedEvidence(budgetCtx) && s.HostedAccountSharedBlocked(budgetCtx, req.APIKey, true) {
+			return &AntigravityGatewayError{
+				Status:    http.StatusForbidden,
+				Type:      HostedAccountSharedErrorType,
+				Message:   HostedAccountSharedMessage,
+				NoRetry:   true,
+				UserLimit: true,
+			}
+		}
 		return newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "No available Antigravity accounts")
 	}
 
@@ -765,9 +1121,21 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 				stickyAccountID = claim.AccountID
 				stickyClaimedOwner = claim.OwnerToken
 			}
-			// Move sticky candidate to front if present.
+			// Move sticky candidate to front if present. On ask tiers, only
+			// promote sticky if it matches the cheapest available ask so a
+			// raised ask never bypasses cheaper sellers.
 			if stickyAccountID > 0 {
-				moveCandidateToFront(candidates, stickyAccountID)
+				promoteSticky := true
+				if req.APIKey.Group != nil && req.APIKey.Group.IsMarketAsk() && len(candidates) > 0 {
+					firstSel := marketSelections[candidates[0].ID]
+					stickySel := marketSelections[stickyAccountID]
+					if firstSel == nil || stickySel == nil || firstSel.Ask == nil || stickySel.Ask == nil || stickySel.Ask.GreaterThan(*firstSel.Ask) {
+						promoteSticky = false
+					}
+				}
+				if promoteSticky {
+					moveCandidateToFront(candidates, stickyAccountID)
+				}
 			}
 		}
 	}
@@ -776,6 +1144,7 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 	distinctTried := 0
 	totalAttempts := 0
 	committed := false
+	hadRealFailure := false
 
 	defer func() {
 		if !committed && stickyActive && stickyClaimedOwner == ownerToken && stickyAccountID > 0 && s.stickyStore != nil {
@@ -804,7 +1173,7 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 
 		// Execute each attempt in its own function so defer closes resp.Body
 		// BEFORE releasing the account slot, with zero defer pile-up across retries.
-		outcome := s.attemptStream(budgetCtx, req, cand, deadline, startTime, &totalAttempts, func(accountID int64) {
+		outcome := s.attemptStream(budgetCtx, req, cand, marketSelections[cand.ID], deadline, startTime, &totalAttempts, func(accountID int64) {
 			committed = true
 			if req.SessionKey != "" && s.stickyStore != nil {
 				confCtx, confCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -828,6 +1197,9 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 		if outcome.stopRetry {
 			return outcome.err
 		}
+		if !outcome.marketInvalidated && outcome.err != nil {
+			hadRealFailure = true
+		}
 		// S1: if a confirmed sticky account failed authoritative DB validation
 		// (not transient slot capacity), migrate sticky atomically before trying next candidate.
 		if outcome.staleAccount && stickyActive && stickyIsConfirmed && cand.ID == stickyAccountID && req.SessionKey != "" && s.stickyStore != nil {
@@ -846,6 +1218,20 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 		}
 	}
 
+	if !hadRealFailure && MarketSharedEvidence(budgetCtx) && s.HostedAccountSharedBlocked(budgetCtx, req.APIKey, true) {
+		return &AntigravityGatewayError{
+			Status:    http.StatusForbidden,
+			Type:      HostedAccountSharedErrorType,
+			Message:   HostedAccountSharedMessage,
+			NoRetry:   true,
+			UserLimit: true,
+		}
+	}
+	if !hadRealFailure && req.APIKey.Group != nil && req.APIKey.Group.IsMarketAsk() {
+		if capRate := marketAskCap(budgetCtx); capRate != nil && s.market.ConfirmMultiPlatformNoSellerUnderCap(budgetCtx, req.APIKey.Group, *capRate, false) {
+			return antigravityMarketAskGatewayError(ErrMarketNoSellerUnderCap)
+		}
+	}
 	if lastErr != nil {
 		return lastErr
 	}
@@ -853,24 +1239,37 @@ func (s *AntigravityGatewayService) HandleStreamGenerateContent(ctx context.Cont
 }
 
 type streamAttemptOutcome struct {
-	committed    bool
-	stopRetry    bool
-	staleAccount bool
-	err          error
+	committed         bool
+	stopRetry         bool
+	staleAccount      bool
+	marketInvalidated bool
+	err               error
 }
 
 func (s *AntigravityGatewayService) attemptStream(
 	reqCtx context.Context,
 	req *AntigravityStreamRequest,
 	candidate Account,
+	marketSel *MarketSelection,
 	deadline time.Time,
 	startTime time.Time,
 	totalAttempts *int,
 	onCommit func(accountID int64),
 	releaseUserSlot func(),
 ) streamAttemptOutcome {
-	// Step 1: Acquire account concurrency slot (full -> skip; Redis error -> 503).
-	slotRes, err := s.acquireAccountSlot(reqCtx, &candidate)
+	// Step 1: Acquire account concurrency slot (dual buyer slot for buyer market candidates).
+	var (
+		slotRes *AcquireResult
+		err     error
+	)
+	if marketSel.IsBuyer() && s.concurrencyService != nil {
+		slotRes, err = s.concurrencyService.AcquireAccountBuyerSlot(reqCtx, candidate.ID, marketSel.Concurrency, marketSel.BuyerMaxConcurrency)
+		if err == nil && slotRes != nil && slotRes.Acquired {
+			marketSel.LeaseID = slotRes.LeaseID
+		}
+	} else {
+		slotRes, err = s.acquireAccountSlot(reqCtx, &candidate)
+	}
 	if err != nil {
 		return streamAttemptOutcome{
 			stopRetry: true,
@@ -888,8 +1287,9 @@ func (s *AntigravityGatewayService) attemptStream(
 	}
 	defer releaseAccountSlot()
 
+	allowMarket := marketSel.IsBuyer()
 	// Step 2: Authoritative DB re-read + proxy validation (I06, fail-closed).
-	fresh, proxyURL, err := s.verifyAuthoritativeAccount(reqCtx, candidate.ID, req.GroupID)
+	fresh, proxyURL, err := s.verifyAuthoritativeAccountForMode(reqCtx, candidate.ID, req.GroupID, allowMarket, false)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return streamAttemptOutcome{stopRetry: true, err: newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")}
@@ -898,9 +1298,59 @@ func (s *AntigravityGatewayService) attemptStream(
 	}
 
 	// Step 3: On-demand pre-refresh (S2: re-validates refreshed account and proxy URL).
-	fresh, proxyURL, pr := s.maybePreRefresh(reqCtx, fresh, proxyURL, req.GroupID, deadline)
+	fresh, proxyURL, pr := s.maybePreRefreshForMode(reqCtx, fresh, proxyURL, req.GroupID, deadline, allowMarket)
 	if pr == preRefreshSkipCandidate || fresh == nil {
 		return streamAttemptOutcome{staleAccount: true}
+	}
+
+	// Step 3.5: Authoritative pre-send market admission / hosted owner exclusivity check.
+	var marketAttempt *MarketAttempt
+	group := req.APIKey.Group
+	if marketSel != nil {
+		marketAttempt = &MarketAttempt{Selection: marketSel}
+		dispatch := marketDispatchFromContext(reqCtx)
+		pricingFn := AntigravityMarketModelPricingFunc(s.billingService)
+		priceEval := func() (*MarketPriceSnapshot, bool) {
+			return ComputeMultiPlatformMarketPrice(reqCtx, dispatch, group, req.RequestedModel, pricingFn, s.marketUserGroupRate)
+		}
+		modelRateZero := func() bool {
+			return MultiPlatformAskModelRateZero(dispatch, group, req.RequestedModel)
+		}
+		admitErr := s.market.AdmitMultiPlatformAttempt(
+			reqCtx,
+			fresh,
+			marketAttempt,
+			group,
+			req.RequestedModel,
+			MarketBillingRequestRefFromID(req.RequestID),
+			s.isRunModeSimple(),
+			s.concurrencyService,
+			priceEval,
+			modelRateZero,
+		)
+		if admitErr != nil {
+			var terminal *MarketAskTerminalError
+			if errors.As(admitErr, &terminal) {
+				return streamAttemptOutcome{stopRetry: true, err: antigravityMarketAskGatewayError(terminal)}
+			}
+			if errors.Is(admitErr, context.Canceled) || errors.Is(admitErr, context.DeadlineExceeded) {
+				return streamAttemptOutcome{stopRetry: true, err: newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")}
+			}
+			return streamAttemptOutcome{
+				staleAccount:      true,
+				marketInvalidated: errors.Is(admitErr, ErrMarketListingInvalidated),
+			}
+		}
+	} else if s.market != nil && group != nil && group.UsesHostedUsage() && group.IsExclusive && fresh.OwnerUserID != nil {
+		if ownerErr := s.market.VerifyHostedOwnerNotListed(reqCtx, fresh, group, s.isRunModeSimple()); ownerErr != nil {
+			if errors.Is(ownerErr, context.Canceled) || errors.Is(ownerErr, context.DeadlineExceeded) {
+				return streamAttemptOutcome{stopRetry: true, err: newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")}
+			}
+			return streamAttemptOutcome{
+				staleAccount:      true,
+				marketInvalidated: errors.Is(ownerErr, ErrMarketListingInvalidated),
+			}
+		}
 	}
 
 	// Step 4: Send upstream request (at most 1 force-refresh retry on 401 within this slot).
@@ -973,7 +1423,7 @@ func (s *AntigravityGatewayService) attemptStream(
 		}
 
 		if resp.StatusCode == http.StatusOK {
-			return s.streamOKResponse(reqCtx, req, fresh, resp, stopHeaderCancel, cancelUpstream, deadline, startTime, onCommit, releaseAccountSlot, releaseUserSlot)
+			return s.streamOKResponse(reqCtx, req, fresh, marketAttempt, resp, stopHeaderCancel, cancelUpstream, deadline, startTime, onCommit, releaseAccountSlot, releaseUserSlot)
 		}
 
 		// Non-200 error handling: read bounded error body (64 KiB + 1) while
@@ -994,7 +1444,7 @@ func (s *AntigravityGatewayService) attemptStream(
 				if refErr == nil && refRes != nil && refRes.Account != nil &&
 					(refRes.Outcome == AntigravityRefreshOutcomeRefreshed || refRes.Outcome == AntigravityRefreshOutcomeAlreadyRefreshed) {
 					// S2: re-validate group, schedulability, deny list, and fresh proxy URL after refresh.
-					if newProxy, ok := s.revalidateRefreshedAccount(reqCtx, refRes.Account, req.GroupID); ok {
+					if newProxy, ok := s.revalidateRefreshedAccountForMode(reqCtx, refRes.Account, req.GroupID, allowMarket); ok {
 						fresh = refRes.Account
 						proxyURL = newProxy
 						continue
@@ -1050,6 +1500,7 @@ func (s *AntigravityGatewayService) streamOKResponse(
 	reqCtx context.Context,
 	req *AntigravityStreamRequest,
 	account *Account,
+	marketAttempt *MarketAttempt,
 	resp *http.Response,
 	stopHeaderCancel func() bool,
 	cancelUpstream context.CancelFunc,
@@ -1325,7 +1776,7 @@ func (s *AntigravityGatewayService) streamOKResponse(
 		)
 	}
 
-	s.settleStreamUsage(reqCtx, req, account, parser, startTime, firstTokenMs)
+	s.settleStreamUsage(reqCtx, req, account, marketAttempt, parser, startTime, firstTokenMs)
 	return streamAttemptOutcome{committed: true}
 }
 
@@ -1333,6 +1784,7 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 	reqCtx context.Context,
 	req *AntigravityStreamRequest,
 	account *Account,
+	marketAttempt *MarketAttempt,
 	parser *antigravity.SSEParser,
 	startTime time.Time,
 	firstTokenMs *int,
@@ -1351,20 +1803,47 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 	billingCtx, cancel := detachedBillingContext(reqCtx)
 	defer cancel()
 
+	marketPath, marketProof := marketAttempt.SettlementFields()
+	marketPrice := marketAttempt.PriceSnapshot()
+	marketQuote := marketAttempt.FrozenQuote()
+	billingAPIKey := req.APIKey
+	if marketPath {
+		if marketProof != nil && (billingAPIKey.Group == nil || billingAPIKey.Group.ID != marketProof.GroupID) {
+			group, err := ReloadMarketPricedGroup(billingCtx, s.groupRepo, marketProof)
+			if err != nil {
+				slog.Error("antigravity_gateway.market_group_reload_failed", "request_id", req.RequestID, "account_id", account.ID, "error", err)
+				return
+			}
+			copied := *billingAPIKey
+			gid := marketProof.GroupID
+			copied.GroupID, copied.Group = &gid, group
+			billingAPIKey = &copied
+		}
+		quote, err := s.market.ResolveUsageQuote(billingCtx, marketProof, marketQuote, billingAPIKey.Group)
+		if err != nil {
+			slog.Error("antigravity_gateway.market_quote_recovery_failed", "request_id", req.RequestID, "account_id", account.ID, "error", err)
+			return
+		}
+		marketQuote = quote
+	}
+
 	// Step 1: Resolve group/user rate multiplier.
 	multiplier := 1.0
 	if s.cfg != nil && s.cfg.Default.RateMultiplier > 0 {
 		multiplier = s.cfg.Default.RateMultiplier
 	}
-	if req.APIKey.Group != nil {
-		if req.APIKey.Group.UsesHostedUsage() {
-			multiplier = req.APIKey.Group.HostedFeeRate()
+	if billingAPIKey.Group != nil {
+		if billingAPIKey.Group.UsesHostedUsage() {
+			multiplier = billingAPIKey.Group.HostedFeeRate()
 		} else {
-			multiplier = req.APIKey.Group.RateMultiplier
+			multiplier = billingAPIKey.Group.RateMultiplier
 			if s.userGroupRateResolver != nil {
-				multiplier = s.userGroupRateResolver.Resolve(billingCtx, req.User.ID, req.APIKey.Group.ID, req.APIKey.Group.RateMultiplier)
+				multiplier = s.userGroupRateResolver.Resolve(billingCtx, req.User.ID, billingAPIKey.Group.ID, billingAPIKey.Group.RateMultiplier)
 			}
 		}
+	}
+	if factor, ok := marketQuote.GroupRateFactor(); ok {
+		multiplier = factor
 	}
 
 	// Step 2: Strict exact pricing with at most one thinking suffix strip (I16, V2-B02).
@@ -1389,14 +1868,19 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 	}
 
 	// Step 3: Billing type and user billing factors (V2-B02).
-	isSubscriptionBilling := req.Subscription != nil && req.APIKey.Group != nil && req.APIKey.Group.IsSubscriptionType()
+	isSubscriptionBilling := req.Subscription != nil && billingAPIKey.Group != nil && billingAPIKey.Group.IsSubscriptionType()
 	billingType := BillingTypeBalance
 	if isSubscriptionBilling {
 		billingType = BillingTypeSubscription
 	}
-	modelRate, userDiscount := applyUserBillingFactors(cost, req.APIKey.Group, req.User, req.RequestedModel)
+	modelRate, userDiscount := applyUserBillingFactors(cost, billingAPIKey.Group, req.User, req.RequestedModel)
 	accountRateMultiplier := account.BillingRateMultiplier()
-	meteredCost := applyHostedUsage(req.APIKey.Group, cost, &accountRateMultiplier)
+	meteredCost := applyHostedUsage(billingAPIKey.Group, cost, &accountRateMultiplier)
+
+	billingRequestID := req.RequestID
+	if marketPath && marketProof != nil {
+		billingRequestID = MarketBillingRequestID(marketProof.RequestRef)
+	}
 
 	durationMs := int(s.now().Sub(startTime).Milliseconds())
 	rawBytes := int64(len(req.RawBody))
@@ -1422,12 +1906,12 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 
 	usageLog := &UsageLog{
 		UserID:                     req.User.ID,
-		APIKeyID:                   req.APIKey.ID,
+		APIKeyID:                   billingAPIKey.ID,
 		AccountID:                  account.ID,
 		GroupID:                    groupIDPtr,
 		SubscriptionID:             subIDPtr,
 		BillingType:                billingType,
-		RequestID:                  req.RequestID,
+		RequestID:                  billingRequestID,
 		SessionID:                  sessionIDPtr,
 		Model:                      req.RequestedModel,
 		UpstreamModel:              optionalNonEqualStringPtr(parser.LastModelVersion(), req.RequestedModel),
@@ -1451,12 +1935,13 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 		ModelRateMultiplier:        &modelRate,
 		UserPaygDiscountMultiplier: &userDiscount,
 		AccountRateMultiplier:      &accountRateMultiplier,
+		MarketPricingMode:          marketPricingModeForUsage(marketPath, marketQuote),
 		Stream:                     true,
 		DurationMs:                 &durationMs,
 		FirstTokenMs:               firstTokenMs,
 		RequestBodyBytes:           &rawBytes,
 		RequestDecodedBodyBytes:    &decodedBytes,
-		ClientAttestation:          ClientAttestationForUsage(req.ClientAttestation, req.APIKey),
+		ClientAttestation:          ClientAttestationForUsage(req.ClientAttestation, billingAPIKey),
 		CreatedAt:                  s.now(),
 	}
 	if ua := strings.TrimSpace(req.UserAgent); ua != "" {
@@ -1468,7 +1953,11 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 
 	// Step 4: Simple vs Standard settlement contract (I20, V2-B02).
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
-		freezeResaleLog(usageLog, req.APIKey, cost, req.RequestedModel, priceMissing)
+		if marketPath {
+			slog.Error("antigravity_gateway.market_usage_simple_mode_refused", "request_id", billingRequestID, "account_id", account.ID, "error", ErrMarketSettlementRequiresLedger)
+			return
+		}
+		freezeResaleLog(usageLog, billingAPIKey, cost, req.RequestedModel, priceMissing)
 		writeUsageLogBestEffort(billingCtx, s.usageLogRepo, usageLog, "service.antigravity_gateway")
 		if s.deferredService != nil {
 			s.deferredService.ScheduleLastUsedUpdate(account.ID)
@@ -1487,10 +1976,10 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 	if s.apiKeyService != nil {
 		apiKeyUpdater = s.apiKeyService
 	}
-	_, billingErr := applyUsageBilling(billingCtx, req.RequestID, usageLog, &postUsageBillingParams{
+	_, billingErr := applyUsageBilling(billingCtx, billingRequestID, usageLog, &postUsageBillingParams{
 		Cost:                  cost,
 		User:                  req.User,
-		APIKey:                req.APIKey,
+		APIKey:                billingAPIKey,
 		Account:               account,
 		Subscription:          req.Subscription,
 		BillingModel:          req.RequestedModel,
@@ -1500,10 +1989,14 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 		MeteredCost:           meteredCost,
 		APIKeyService:         apiKeyUpdater,
 		PriceMissing:          priceMissing,
+		MarketPath:            marketPath,
+		Market:                marketProof,
+		MarketPrice:           marketPrice,
+		MarketQuote:           marketQuote,
 	}, deps, s.usageBillingRepo)
 	if billingErr != nil {
 		// V2-B02: on billing failure log ERROR with request_id and DO NOT write ordinary usage_logs.
-		slog.Error("antigravity_gateway.usage_billing_failed", "request_id", req.RequestID, "account_id", account.ID, "error", billingErr)
+		slog.Error("antigravity_gateway.usage_billing_failed", "request_id", billingRequestID, "account_id", account.ID, "error", billingErr)
 		return
 	}
 	writeUsageLogBestEffort(billingCtx, s.usageLogRepo, usageLog, "service.antigravity_gateway")
@@ -1531,7 +2024,7 @@ func (s *AntigravityGatewayService) HandleControlRPC(ctx context.Context, req *A
 	defer cancelBudget()
 
 	excluded := make(map[int64]struct{})
-	candidates, err := s.listEligibleCandidates(budgetCtx, req.GroupID, excluded)
+	candidates, err := s.listControlCandidates(budgetCtx, req.APIKey.Group, req.GroupID, excluded)
 	if err != nil {
 		return nil, newAntigravityGatewayError(http.StatusServiceUnavailable, "api_error", "Failed to list available accounts")
 	}
@@ -1610,8 +2103,9 @@ func (s *AntigravityGatewayService) attemptCachedControl(
 	candidate Account,
 	totalAttempts *int,
 ) (*AntigravityControlResponse, bool, error) {
+	allowMarket := req.APIKey != nil && req.APIKey.Group != nil && req.APIKey.Group.MarketTier
 	// I06: Always re-verify authoritative account state BEFORE reading cache.
-	fresh, proxyURL, err := s.verifyAuthoritativeAccount(reqCtx, candidate.ID, req.GroupID)
+	fresh, proxyURL, err := s.verifyAuthoritativeAccountForMode(reqCtx, candidate.ID, req.GroupID, allowMarket, true)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, true, newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")
@@ -1672,7 +2166,7 @@ func (s *AntigravityGatewayService) attemptCachedControl(
 		}
 		defer slotRes.ReleaseFunc()
 
-		leaderFresh, leaderProxy, pr := s.maybePreRefresh(leaderCtx, fresh, proxyURL, req.GroupID, leaderDeadline)
+		leaderFresh, leaderProxy, pr := s.maybePreRefreshForMode(leaderCtx, fresh, proxyURL, req.GroupID, leaderDeadline, allowMarket)
 		if pr == preRefreshSkipCandidate || leaderFresh == nil {
 			return antigravityControlFlightResult{}, nil
 		}
@@ -1743,7 +2237,8 @@ func (s *AntigravityGatewayService) attemptUncachedControl(
 	}
 	defer slotRes.ReleaseFunc()
 
-	fresh, proxyURL, err := s.verifyAuthoritativeAccount(reqCtx, candidate.ID, req.GroupID)
+	allowMarket := req.APIKey != nil && req.APIKey.Group != nil && req.APIKey.Group.MarketTier
+	fresh, proxyURL, err := s.verifyAuthoritativeAccountForMode(reqCtx, candidate.ID, req.GroupID, allowMarket, true)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, true, newAntigravityGatewayError(http.StatusGatewayTimeout, "timeout_error", "Request canceled")
@@ -1751,7 +2246,7 @@ func (s *AntigravityGatewayService) attemptUncachedControl(
 		return nil, false, nil
 	}
 
-	fresh, proxyURL, pr := s.maybePreRefresh(reqCtx, fresh, proxyURL, req.GroupID, deadline)
+	fresh, proxyURL, pr := s.maybePreRefreshForMode(reqCtx, fresh, proxyURL, req.GroupID, deadline, allowMarket)
 	if pr == preRefreshSkipCandidate || fresh == nil {
 		return nil, false, nil
 	}
@@ -1861,8 +2356,9 @@ func (s *AntigravityGatewayService) executeControlUpstream(
 				refRes, refErr := s.oauthService.RefreshForGateway(reqCtx, fresh.ID, usedVersion, true)
 				if refErr == nil && refRes != nil && refRes.Account != nil &&
 					(refRes.Outcome == AntigravityRefreshOutcomeRefreshed || refRes.Outcome == AntigravityRefreshOutcomeAlreadyRefreshed) {
+					allowMarket := req.APIKey != nil && req.APIKey.Group != nil && req.APIKey.Group.MarketTier
 					// S2: re-validate group, schedulability, deny list, and fresh proxy URL after refresh.
-					if newProxy, ok := s.revalidateRefreshedAccount(reqCtx, refRes.Account, req.GroupID); ok {
+					if newProxy, ok := s.revalidateRefreshedAccountForMode(reqCtx, refRes.Account, req.GroupID, allowMarket); ok {
 						fresh = refRes.Account
 						proxyURL = newProxy
 						continue

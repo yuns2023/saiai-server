@@ -146,7 +146,12 @@ const marketAccountColumns = `id, platform, type, extra, concurrency, status, sc
 	(SELECT p.status FROM proxies p WHERE p.id = accounts.proxy_id AND p.deleted_at IS NULL),
 	(SELECT p.host FROM proxies p WHERE p.id = accounts.proxy_id AND p.deleted_at IS NULL),
 	temp_unschedulable_until, rate_limit_reset_at, overload_until, expires_at, auto_pause_on_expired,
-	jsonb_build_object('expires_at', credentials->'expires_at', 'model_mapping', credentials->'model_mapping'),
+	jsonb_build_object(
+		'expires_at', credentials->'expires_at',
+		'model_mapping', credentials->'model_mapping',
+		'agy_v2', credentials->'agy_v2',
+		'grok_v1', credentials->'grok_v1'
+	),
 	ARRAY(SELECT u.user_id FROM claude_oauth_account_users u WHERE u.account_id = accounts.id),
 	ARRAY(SELECT k.api_key_id FROM claude_oauth_account_api_keys k JOIN api_keys ak ON ak.id = k.api_key_id
 		WHERE k.account_id = accounts.id AND ak.deleted_at IS NULL),
@@ -1172,6 +1177,9 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 
 	// Share lock, like P2c: a concurrent "switch off" save waits for this
 	// listing instead of racing it.
+	if !service.IsGroupPlatformUserVisible(account.Platform) {
+		return nil, service.ErrGroupPlatformNotUserVisible
+	}
 	enabled, err := marketSettingTrueTx(ctx, tx, service.SettingKeyMarketEnabled, true)
 	if err != nil {
 		return nil, err

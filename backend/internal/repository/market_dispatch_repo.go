@@ -41,10 +41,12 @@ func (r *marketListingRepository) LoadMarketDispatchState(ctx context.Context) (
 		                  AND ag.group_id = l.selected_group_id
 		                  AND ag.source = 'market')
 		        AND EXISTS (SELECT 1 FROM groups g
+		                    JOIN accounts a ON a.id = l.account_id AND a.deleted_at IS NULL
 		                    WHERE g.id = l.selected_group_id
 		                      AND g.deleted_at IS NULL
 		                      AND g.status = 'active'
 		                      AND g.market_tier
+		                      AND g.platform = a.platform
 		                      AND l.plan IS NOT NULL
 		                      AND g.market_plan = l.plan)
 		        AND EXISTS (SELECT 1 FROM users u
@@ -357,7 +359,7 @@ const marketOwnerGroupQuery = `
 // for the user in $2 (shared by the owner admission, the all-shared read
 // and, with $2 replaced, the registry's fully-shared index).
 const marketOwnerGroupPredicate = `g.deleted_at IS NULL AND g.status = 'active'
-			AND g.platform = 'anthropic' AND g.subscription_type = 'standard'
+			AND g.platform IN ('anthropic', 'openai', 'antigravity', 'grok') AND g.subscription_type = 'standard'
 			AND g.hosted_usage_enabled AND g.is_exclusive AND NOT g.market_tier
 			AND g.rate_multiplier >= 0 AND g.rate_multiplier <> 'NaN'::numeric
 			AND EXISTS (SELECT 1 FROM user_allowed_groups u WHERE u.group_id = g.id AND u.user_id = $2)

@@ -394,6 +394,7 @@ func ProvideGatewayService(
 // SessionLimitCache wired for OpenAI OAuth active-session admission.
 func ProvideOpenAIGatewayService(
 	accountRepo AccountRepository,
+	groupRepo GroupRepository,
 	usageLogRepo UsageLogRepository,
 	usageBillingRepo UsageBillingRepository,
 	userRepo UserRepository,
@@ -411,12 +412,74 @@ func ProvideOpenAIGatewayService(
 	openAITokenProvider *OpenAITokenProvider,
 	sessionLimitCache SessionLimitCache,
 	settingService *SettingService,
+	market *MarketRuntime,
 ) *OpenAIGatewayService {
 	svc := NewOpenAIGatewayService(accountRepo, usageLogRepo, usageBillingRepo, userRepo, userSubRepo, userGroupRateRepo,
 		cache, cfg, schedulerSnapshot, concurrencyService, billingService, rateLimitService, billingCacheService,
 		httpUpstream, deferredService, openAITokenProvider)
+	svc.SetGroupRepo(groupRepo)
+	svc.SetMarketRuntime(market)
 	svc.SetSessionLimitCache(sessionLimitCache)
 	svc.SetCodexFixedUAVersionProvider(settingService)
+	return svc
+}
+
+// ProvideAntigravityGatewayService creates AntigravityGatewayService with
+// MarketRuntime wired for multi-platform sharing market support.
+func ProvideAntigravityGatewayService(
+	accountRepo AccountRepository,
+	groupRepo GroupRepository,
+	proxyRepo ProxyRepository,
+	usageLogRepo UsageLogRepository,
+	usageBillingRepo UsageBillingRepository,
+	userRepo UserRepository,
+	userSubRepo UserSubscriptionRepository,
+	userGroupRateRepo UserGroupRateRepository,
+	schedulerSnapshot *SchedulerSnapshotService,
+	concurrencyService *ConcurrencyService,
+	billingService *BillingService,
+	billingCacheService *BillingCacheService,
+	deferredService *DeferredService,
+	oauthService *AntigravityOAuthService,
+	stickyStore AntigravityStickyStore,
+	apiKeyService *APIKeyService,
+	cfg *config.Config,
+	market *MarketRuntime,
+) *AntigravityGatewayService {
+	svc := NewAntigravityGatewayService(accountRepo, groupRepo, proxyRepo, usageLogRepo, usageBillingRepo, userRepo,
+		userSubRepo, userGroupRateRepo, schedulerSnapshot, concurrencyService, billingService, billingCacheService,
+		deferredService, oauthService, stickyStore, apiKeyService, cfg)
+	svc.SetMarketRuntime(market)
+	return svc
+}
+
+// ProvideGrokGatewayService creates GrokGatewayService with MarketRuntime
+// wired for multi-platform sharing market support.
+func ProvideGrokGatewayService(
+	accountRepo AccountRepository,
+	groupRepo GroupRepository,
+	proxyRepo ProxyRepository,
+	usageLogRepo UsageLogRepository,
+	usageBillingRepo UsageBillingRepository,
+	userRepo UserRepository,
+	userSubRepo UserSubscriptionRepository,
+	userGroupRateRepo UserGroupRateRepository,
+	schedulerSnapshot *SchedulerSnapshotService,
+	concurrencyService *ConcurrencyService,
+	billingService *BillingService,
+	billingCacheService *BillingCacheService,
+	deferredService *DeferredService,
+	oauthService *GrokOAuthService,
+	stickyStore GrokStickyStore,
+	controlCache *GrokControlCache,
+	apiKeyService *APIKeyService,
+	cfg *config.Config,
+	market *MarketRuntime,
+) *GrokGatewayService {
+	svc := NewGrokGatewayService(accountRepo, groupRepo, proxyRepo, usageLogRepo, usageBillingRepo, userRepo,
+		userSubRepo, userGroupRateRepo, schedulerSnapshot, concurrencyService, billingService, billingCacheService,
+		deferredService, oauthService, stickyStore, controlCache, apiKeyService, cfg)
+	svc.SetMarketRuntime(market)
 	return svc
 }
 
@@ -750,9 +813,9 @@ var ProviderSet = wire.NewSet(
 	NewClaudeDeviceService,
 	NewClientDeviceService,
 	ProvideOpenAIGatewayService,
-	NewAntigravityGatewayService,
+	ProvideAntigravityGatewayService,
 	NewGrokControlCache,
-	NewGrokGatewayService,
+	ProvideGrokGatewayService,
 	NewOAuthService,
 	NewOpenAIOAuthService,
 	NewAntigravityOAuthService,

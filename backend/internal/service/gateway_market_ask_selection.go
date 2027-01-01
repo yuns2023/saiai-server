@@ -230,11 +230,22 @@ func MarketAskSellerActive(a *Account, listingOwnerUserID int64, now time.Time) 
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
 		return false
 	}
-	if a.IsClaudeOAuthTokenSchedulingDisabled(now) {
+	if a.Concurrency <= 0 || !IsMarketSupportedPlatform(a.Platform) {
 		return false
 	}
-	if a.Concurrency <= 0 || a.Platform != PlatformAnthropic {
-		return false
+	switch a.Platform {
+	case PlatformAnthropic:
+		if a.IsClaudeOAuthTokenSchedulingDisabled(now) {
+			return false
+		}
+	case PlatformAntigravity:
+		if !IsAntigravityAccountUsable(a.Platform, a.Credentials) {
+			return false
+		}
+	case PlatformGrok:
+		if !IsGrokAccountUsable(a.Platform, a.Credentials) {
+			return false
+		}
 	}
 	if a.OwnerUserID == nil || (listingOwnerUserID > 0 && *a.OwnerUserID != listingOwnerUserID) {
 		return false

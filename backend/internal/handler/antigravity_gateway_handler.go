@@ -60,6 +60,22 @@ func (h *AntigravityGatewayHandler) StreamGenerateContent(c *gin.Context) {
 	}
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 
+	// Market early checks before user slot acquisition or body read.
+	if h.gatewayService.HostedAccountSharedBlocked(c.Request.Context(), apiKey, false) {
+		c.Writer.Header().Del("Retry-After")
+		c.Header("x-should-retry", "false")
+		service.MarkOpsUserLimit(c)
+		writeAntigravityError(c, http.StatusForbidden, service.HostedAccountSharedErrorType, service.ClientBrandFromGin(c).HostedAccountSharedMessage())
+		return
+	}
+	if service.MarketAskKeyMissingCap(apiKey) {
+		c.Writer.Header().Del("Retry-After")
+		c.Header("x-should-retry", "false")
+		service.MarkOpsUserLimit(c)
+		writeAntigravityError(c, http.StatusForbidden, service.MarketCapRequiredType, service.MarketCapRequiredGatewayMessage)
+		return
+	}
+
 	// Step 1: Acquire user/API-key concurrency slot BEFORE reading/decoding large bodies (§3, I18).
 	slotAcquiredAt := time.Now().UTC()
 	deadline, budgetOK := service.ComputeAntigravityRequestDeadline(slotAcquiredAt, h.cfg)
@@ -335,7 +351,18 @@ func (h *AntigravityGatewayHandler) acquireUserAPIKeySlot(ctx context.Context, a
 func (h *AntigravityGatewayHandler) writeGatewayErr(c *gin.Context, err error) {
 	var gwErr *service.AntigravityGatewayError
 	if errors.As(err, &gwErr) {
-		writeAntigravityError(c, gwErr.Status, gwErr.Type, gwErr.Message)
+		if gwErr.NoRetry {
+			c.Writer.Header().Del("Retry-After")
+			c.Header("x-should-retry", "false")
+		}
+		if gwErr.UserLimit {
+			service.MarkOpsUserLimit(c)
+		}
+		msg := gwErr.Message
+		if gwErr.Type == service.HostedAccountSharedErrorType {
+			msg = service.ClientBrandFromGin(c).HostedAccountSharedMessage()
+		}
+		writeAntigravityError(c, gwErr.Status, gwErr.Type, msg)
 		return
 	}
 	writeAntigravityError(c, http.StatusInternalServerError, "api_error", "Internal error")

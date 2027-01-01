@@ -634,7 +634,10 @@ var errMarketQuoteRecovery = errors.New("market usage quote recovery failed")
 // (market_pricing never changes), which bills at the ordinary price exactly
 // as before (the settlement still requires its admission row to be fixed).
 // The result is always the normalized quote, never the caller's object.
-func (s *GatewayService) resolveMarketUsageQuote(ctx context.Context, proof *MarketSettlementProof, frozen *MarketQuote, group *Group) (*MarketQuote, error) {
+// ResolveUsageQuote returns the locked quote a market usage record is
+// billed with: the copy frozen before the send, else recovered from the
+// admission row by the proof, BEFORE any amount is computed.
+func (r *MarketRuntime) ResolveUsageQuote(ctx context.Context, proof *MarketSettlementProof, frozen *MarketQuote, group *Group) (*MarketQuote, error) {
 	if quote, known := normalizeFrozenMarketQuote(frozen); known {
 		return quote, nil
 	}
@@ -644,12 +647,12 @@ func (s *GatewayService) resolveMarketUsageQuote(ctx context.Context, proof *Mar
 	if proof == nil {
 		return nil, nil
 	}
-	if s == nil || s.market == nil || s.market.store == nil {
+	if r == nil || r.store == nil {
 		recordMarketQuoteRecoveryFailure(proof, "no_store", nil)
 		return nil, errMarketQuoteRecovery
 	}
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), marketAdmissionConfirmWindow)
-	adm, err := s.market.store.GetMarketAdmission(readCtx, proof.AdmissionID)
+	adm, err := r.store.GetMarketAdmission(readCtx, proof.AdmissionID)
 	cancel()
 	switch {
 	case errors.Is(err, ErrMarketAdmissionNotFound):
@@ -671,22 +674,37 @@ func (s *GatewayService) resolveMarketUsageQuote(ctx context.Context, proof *Mar
 	return quote, nil
 }
 
-// reloadMarketPricedGroup reads the group named by a market proof (the
-// priced tier) for a worker copy without it. Not found or a read error is a
-// failed quote recovery (ERROR + counter, nothing billed).
-func (s *GatewayService) reloadMarketPricedGroup(ctx context.Context, proof *MarketSettlementProof) (*Group, error) {
-	if s == nil || s.groupRepo == nil {
+// ReloadMarketPricedGroup reads the group named by a market proof (the priced
+// tier) for a worker copy without it.
+func ReloadMarketPricedGroup(ctx context.Context, groupRepo GroupRepository, proof *MarketSettlementProof) (*Group, error) {
+	if groupRepo == nil {
 		recordMarketQuoteRecoveryFailure(proof, "group_unavailable", nil)
 		return nil, errMarketQuoteRecovery
 	}
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), marketAdmissionConfirmWindow)
-	group, err := s.groupRepo.GetByIDLite(readCtx, proof.GroupID)
+	group, err := groupRepo.GetByIDLite(readCtx, proof.GroupID)
 	cancel()
 	if err != nil || group == nil || group.ID != proof.GroupID {
 		recordMarketQuoteRecoveryFailure(proof, "group_reload", err)
 		return nil, fmt.Errorf("%w: priced group %d: %v", errMarketQuoteRecovery, proof.GroupID, err)
 	}
 	return group, nil
+}
+
+func (s *GatewayService) resolveMarketUsageQuote(ctx context.Context, proof *MarketSettlementProof, frozen *MarketQuote, group *Group) (*MarketQuote, error) {
+	var rt *MarketRuntime
+	if s != nil {
+		rt = s.market
+	}
+	return rt.ResolveUsageQuote(ctx, proof, frozen, group)
+}
+
+func (s *GatewayService) reloadMarketPricedGroup(ctx context.Context, proof *MarketSettlementProof) (*Group, error) {
+	var repo GroupRepository
+	if s != nil {
+		repo = s.groupRepo
+	}
+	return ReloadMarketPricedGroup(ctx, repo, proof)
 }
 
 // normalizeFrozenMarketQuote classifies a frozen quote: an explicit fixed

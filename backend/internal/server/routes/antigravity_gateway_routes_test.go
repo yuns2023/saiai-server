@@ -170,7 +170,7 @@ func TestAntigravityRequireGroupEnforcesSelfUseAndSubscription(t *testing.T) {
 	origGID := int64(99)
 	user := &service.User{ID: 7}
 
-	// Non-antigravity, inactive, market, smart-switched, missing-sub all get 403.
+	// Non-antigravity, inactive, smart-switched, missing-sub all get 403.
 	rejected := []struct {
 		name string
 		key  *service.APIKey
@@ -179,7 +179,6 @@ func TestAntigravityRequireGroupEnforcesSelfUseAndSubscription(t *testing.T) {
 		{"anthropic group", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformAnthropic, Status: service.StatusActive, Hydrated: true}}, nil},
 		{"ungrouped key", &service.APIKey{ID: 1, User: user}, nil},
 		{"inactive group", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusDisabled, Hydrated: true}}, nil},
-		{"market tier", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, MarketTier: true, Hydrated: true}}, nil},
 		{"smart switched", &service.APIKey{ID: 1, User: user, GroupID: &gid, SmartSwitchOriginalGroupID: &origGID, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, Hydrated: true}}, nil},
 		{"subscription missing", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription, Hydrated: true}}, nil},
 		{"subscription mismatch", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription, Hydrated: true}}, &service.UserSubscription{ID: 1, UserID: 999, GroupID: gid}},
@@ -214,6 +213,14 @@ func TestAntigravityRequireGroupEnforcesSelfUseAndSubscription(t *testing.T) {
 			&service.APIKey{
 				ID: 1, User: user, GroupID: &gid,
 				Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, IsExclusive: true, SubscriptionType: service.SubscriptionTypeStandard, HostedUsageEnabled: true, Hydrated: true},
+			},
+			nil,
+		},
+		{
+			"market tier group",
+			&service.APIKey{
+				ID: 1, User: user, GroupID: &gid,
+				Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, MarketTier: true, RateMultiplier: 1, Hydrated: true},
 			},
 			nil,
 		},

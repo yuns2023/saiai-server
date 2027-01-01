@@ -151,7 +151,7 @@ func (s *MarketListingService) adminView(ctx context.Context, account *Account, 
 		MarketEnabled:    cfg.Enabled,
 	}
 	if listing != nil {
-		tiers, err := s.planTierOptions(ctx, account, listing)
+		tiers, err := s.planTierOptions(ctx, account, listing, false)
 		if err != nil {
 			return nil, err
 		}
@@ -163,8 +163,11 @@ func (s *MarketListingService) adminView(ctx context.Context, account *Account, 
 // planTierOptions: the tiers derived from the listing's plan (plus its
 // selected tier when that no longer matches), with the admin-member marks.
 // Also fills listing.AllowedGroupIDs with the available ones.
-func (s *MarketListingService) planTierOptions(ctx context.Context, account *Account, listing *MarketListing) ([]MarketTierOption, error) {
+func (s *MarketListingService) planTierOptions(ctx context.Context, account *Account, listing *MarketListing, ownerFacing bool) ([]MarketTierOption, error) {
 	listing.AllowedGroupIDs = []int64{}
+	if ownerFacing && !IsGroupPlatformUserVisible(account.Platform) {
+		return []MarketTierOption{}, nil
+	}
 	plan := ""
 	if listing.Plan != nil {
 		plan = *listing.Plan
@@ -303,6 +306,9 @@ func (s *MarketListingService) OwnerSetWithAsk(ctx context.Context, ownerUserID,
 		AskSent:           listed && ask.sentValue(),
 		AskMalformed:      listed && !askOK,
 		Validate: func(account *Account) error {
+			if !IsGroupPlatformUserVisible(account.Platform) {
+				return ErrGroupPlatformNotUserVisible
+			}
 			if reason := marketListBlockedReason(account); reason != "" {
 				return NewMarketAccountNotEligibleError(reason)
 			}
@@ -366,7 +372,7 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 			}
 		}
 		if listing.Status != MarketListingStatusRevoked {
-			tiers, err := s.planTierOptions(ctx, account, listing)
+			tiers, err := s.planTierOptions(ctx, account, listing, true)
 			if err != nil {
 				return nil, err
 			}

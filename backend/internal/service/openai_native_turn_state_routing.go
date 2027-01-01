@@ -56,24 +56,40 @@ func (s *OpenAIGatewayService) SelectAccountForNativeCodexRequest(
 	if !(&defaultOpenAIAccountScheduler{service: s}).isAccountTransportCompatible(account, requiredTransport) {
 		return nil, decision, rejectOpenAINativeTurnState(ctx, userID, owner, owner, state, "transport_incompatible", source)
 	}
+	group := s.openAIMarketGroupFor(ctx, groupID)
+	class, marketSel := s.classifyOpenAIMarketCandidate(ctx, account, group, requestedModel, true)
+	if class == MarketClassExcluded {
+		return nil, decision, rejectOpenAINativeTurnState(ctx, userID, owner, owner, state, "market_excluded", source)
+	}
+	if group != nil && group.IsMarketAsk() {
+		capRate := marketAskCap(ctx)
+		if capRate == nil || marketSel == nil || marketSel.Ask == nil || marketSel.Ask.GreaterThan(*capRate) {
+			return nil, decision, rejectOpenAINativeTurnState(ctx, userID, owner, owner, state, "market_ask_exceeds_cap", source)
+		}
+	}
 	decision.SelectedAccountType = account.Type
-	result, acquireErr := s.tryAcquireAccountSlot(ctx, owner, account.Concurrency)
+	result, acquireErr := s.tryAcquireOpenAIAccountSlot(ctx, account, marketSel)
 	if acquireErr == nil && result.Acquired {
 		if strings.TrimSpace(sessionHash) != "" {
 			_ = s.BindStickySessionForUser(ctx, groupID, userID, sessionHash, owner)
 			s.TouchOpenAISession(ctx, account, sessionHash)
 		}
-		return &AccountSelectionResult{Account: account, Acquired: true, ReleaseFunc: result.ReleaseFunc}, decision, nil
+		return &AccountSelectionResult{Account: account, Acquired: true, ReleaseFunc: result.ReleaseFunc, Market: marketSel}, decision, nil
 	}
 	if s.concurrencyService == nil {
 		return nil, decision, rejectOpenAINativeTurnState(ctx, userID, owner, owner, state, "concurrency_service_missing", source)
 	}
 	cfg := s.schedulingConfig()
+	maxConc := account.Concurrency
+	if marketSel != nil {
+		maxConc = marketSel.Concurrency
+	}
 	return &AccountSelectionResult{
 		Account:                 account,
 		SessionLimitSessionHash: strings.TrimSpace(sessionHash),
+		Market:                  marketSel,
 		WaitPlan: &AccountWaitPlan{
-			AccountID: owner, MaxConcurrency: account.Concurrency, Timeout: cfg.StickySessionWaitTimeout, MaxWaiting: cfg.StickySessionMaxWaiting,
+			AccountID: owner, MaxConcurrency: maxConc, Timeout: cfg.StickySessionWaitTimeout, MaxWaiting: cfg.StickySessionMaxWaiting, Market: marketSel,
 		},
 	}, decision, nil
 }

@@ -577,14 +577,12 @@ func (s *BillingService) resolveAntigravityExactPricingFrom(cand string, bare pr
 //     precedence: requestedModel > stripped base > matched provider-prefixed key.
 //  5. If still unpriced, returns (&CostBreakdown{}, true, nil) without any
 //     fuzzy/prefix match or hardcoded family fallback.
-func (s *BillingService) CalculateExactCostWithThinkingSuffixFallback(
-	requestedModel string,
-	tokens UsageTokens,
-	multiplier float64,
-) (*CostBreakdown, bool, error) {
+// GetAntigravityExactModelPricing resolves the exact model pricing used by
+// Antigravity (exact match, with at most one thinking-suffix strip).
+func (s *BillingService) GetAntigravityExactModelPricing(requestedModel string) (*ModelPricing, bool) {
 	reqModel := strings.ToLower(strings.TrimSpace(requestedModel))
 	if s == nil || s.pricingService == nil || reqModel == "" {
-		return &CostBreakdown{}, true, nil
+		return nil, false
 	}
 	reqRes := s.pricingService.ResolveExactPricing(reqModel)
 	pricing, ok, blocked := s.resolveAntigravityExactPricingFrom(reqModel, reqRes, ModelPriceOverride{})
@@ -596,6 +594,19 @@ func (s *BillingService) CalculateExactCostWithThinkingSuffixFallback(
 			}
 		}
 	}
+	if !ok || pricing == nil {
+		return nil, false
+	}
+	return pricing, true
+}
+
+func (s *BillingService) CalculateExactCostWithThinkingSuffixFallback(
+	requestedModel string,
+	tokens UsageTokens,
+	multiplier float64,
+) (*CostBreakdown, bool, error) {
+	reqModel := strings.ToLower(strings.TrimSpace(requestedModel))
+	pricing, ok := s.GetAntigravityExactModelPricing(reqModel)
 	if !ok || pricing == nil {
 		return &CostBreakdown{}, true, nil
 	}

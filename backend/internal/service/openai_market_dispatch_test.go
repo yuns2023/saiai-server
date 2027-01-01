@@ -1,0 +1,408 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
+)
+
+func newTestOpenAIMarketBilling(t *testing.T) *BillingService {
+	t.Helper()
+	ps := &PricingService{
+		pricingData: map[string]*LiteLLMModelPricing{
+			"gpt-5.1": {
+				InputCostPerToken:  2e-6,
+				OutputCostPerToken: 8e-6,
+			},
+		},
+	}
+	return NewBillingService(&config.Config{}, ps)
+}
+
+func makeOpenAIMarketOAuthAccount(id, ownerID, hostedGID, tierID int64, ask *decimal.Decimal) Account {
+	acc := Account{
+		ID:          id,
+		Name:        "codex-seller",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 4,
+		OwnerUserID: &ownerID,
+		GroupIDs:    []int64{hostedGID},
+		Extra:       map[string]any{"max_sessions": 10}, // live Codex accounts carry max_sessions
+	}
+	if tierID > 0 {
+		acc.MarketGroupIDs = []int64{tierID}
+		acc.MarketListing = &AccountMarketListing{
+			GroupID:     tierID,
+			OwnerUserID: ownerID,
+			Version:     2,
+			AskRate:     ask,
+		}
+	}
+	return acc
+}
+
+func TestOpenAIMarketAskSelectionAdmissionAndLockedAskBilling(t *testing.T) {
+	tierID := int64(90)
+	owner1, owner2 := int64(71), int64(72)
+	buyerID := int64(88)
+	askExpensive := decimal.RequireFromString("1.4")
+	askCheap := decimal.RequireFromString("0.6")
+	capRate := decimal.RequireFromString("1.0")
+
+	expensive := makeOpenAIMarketOAuthAccount(701, owner1, 10, tierID, &askExpensive)
+	cheap := makeOpenAIMarketOAuthAccount(702, owner2, 11, tierID, &askCheap)
+
+	accRepo := stubOpenAIAccountRepo{accounts: []Account{expensive, cheap}}
+	billingRepo := &openAIRecordUsageBillingRepoStub{}
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	cfg := &config.Config{}
+	slots := newDualSlotCache()
+
+	svc := &OpenAIGatewayService{
+		accountRepo:         accRepo,
+		usageLogRepo:        usageRepo,
+		usageBillingRepo:    billingRepo,
+		billingService:      newTestOpenAIMarketBilling(t),
+		billingCacheService: &BillingCacheService{},
+		deferredService:     &DeferredService{},
+		concurrencyService:  NewConcurrencyService(slots),
+		cfg:                 cfg,
+	}
+
+	plan := "pro"
+	askRange := &MarketAskRange{
+		Min:  decimal.RequireFromString("0.1"),
+		Max:  decimal.RequireFromString("2.0"),
+		Step: decimal.RequireFromString("0.05"),
+	}
+	store := &fakeMarketStore{
+		facts: func(req *MarketAdmissionRequest) *MarketAuthoritativeFacts {
+			var acc Account
+			if req.AccountID == 702 {
+				acc = cheap
+			} else {
+				acc = expensive
+			}
+			return &MarketAuthoritativeFacts{
+				MarketEnabled:         true,
+				FreePricingEnabled:    true,
+				AccountFound:          true,
+				Account:               &acc,
+				OwnerUserStatus:       StatusActive,
+				LatestOwnerEventID:    1,
+				LatestOwnerEventOwner: acc.OwnerUserID,
+				Listing: &MarketListing{
+					AccountID:       acc.ID,
+					OwnerUserID:     *acc.OwnerUserID,
+					Plan:            &plan,
+					Status:          MarketListingStatusListed,
+					SelectedGroupID: &tierID,
+					Version:         acc.MarketListing.Version,
+					AskRate:         acc.MarketListing.AskRate,
+				},
+				MembershipSource:   AccountGroupSourceMarket,
+				GroupFound:         true,
+				GroupActive:        true,
+				GroupPlatform:      PlatformOpenAI,
+				GroupMarketTier:    true,
+				GroupMarketPlan:    &plan,
+				GroupMarketPricing: MarketPricingAsk,
+				GroupAskRange:      askRange,
+				GroupRate:          1.0,
+				Key:                &MarketAdmissionKey{Found: true, Active: true, UserID: buyerID, GroupID: &tierID, Cap: &capRate},
+			}
+		},
+	}
+	rt := newTestMultiPlatformMarketRuntime(t, store, &MarketDispatchState{
+		Enabled:            true,
+		FreePricingEnabled: true,
+		ListedAccountIDs:   []int64{701, 702},
+		ListedQuotes: []MarketListedQuote{
+			{AccountID: 701, GroupID: tierID, AskRate: &askExpensive},
+			{AccountID: 702, GroupID: tierID, AskRate: &askCheap},
+		},
+	})
+	svc.SetMarketRuntime(rt)
+
+	tier := &Group{
+		ID:               tierID,
+		Platform:         PlatformOpenAI,
+		Status:           StatusActive,
+		SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier:   1.0,
+		MarketTier:       true,
+		MarketPricing:    MarketPricingAsk,
+		Hydrated:         true,
+	}
+	apiKey := &APIKey{
+		ID:            910,
+		UserID:        buyerID,
+		GroupID:       &tierID,
+		Group:         tier,
+		MarketMaxRate: &capRate,
+		User:          &User{ID: buyerID, Status: StatusActive, Balance: 100},
+	}
+
+	// 1. Missing cap -> ErrMarketAskCapMissing
+	noCapKey := *apiKey
+	noCapKey.MarketMaxRate = nil
+	noCapCtx := WithMarketDispatch(context.Background(), &noCapKey)
+	_, _, err := svc.SelectAccountWithScheduler(noCapCtx, &tierID, "", "", "gpt-5.1", nil, OpenAIUpstreamTransportHTTPSSE)
+	require.ErrorIs(t, err, ErrMarketAskCapMissing)
+
+	// 2. Cap below all sellers -> ErrMarketNoSellerUnderCap
+	lowCap := decimal.RequireFromString("0.5")
+	lowCapKey := *apiKey
+	lowCapKey.MarketMaxRate = &lowCap
+	lowCapCtx := WithMarketDispatch(context.Background(), &lowCapKey)
+	_, _, err = svc.SelectAccountWithScheduler(lowCapCtx, &tierID, "", "", "gpt-5.1", nil, OpenAIUpstreamTransportHTTPSSE)
+	require.ErrorIs(t, err, ErrMarketNoSellerUnderCap)
+
+	// 3. Valid cap -> selects cheapest seller (702, ask=0.6), admits, and settles at locked ask 0.6.
+	ctx := WithMarketDispatch(context.Background(), apiKey)
+	ctx = context.WithValue(ctx, ctxkey.ClientRequestID, "req-openai-mkt-1")
+	sel, _, err := svc.SelectAccountWithScheduler(ctx, &tierID, "", "sess-1", "gpt-5.1", nil, OpenAIUpstreamTransportHTTPSSE)
+	require.NoError(t, err)
+	require.NotNil(t, sel)
+	require.NotNil(t, sel.Account)
+	require.Equal(t, int64(702), sel.Account.ID, "must select cheapest listed Codex OAuth seller")
+	require.NotNil(t, sel.Market)
+	require.True(t, sel.Market.IsBuyer())
+	require.True(t, sel.Market.Ask.Equal(askCheap))
+	require.GreaterOrEqual(t, slots.buyerAcquires, 1, "buyer requests must acquire dual buyer slot")
+	if sel.ReleaseFunc != nil {
+		defer sel.ReleaseFunc()
+	}
+
+	ctx, attempt := WithMarketAttempt(ctx, sel.Market)
+	err = svc.admitOpenAIForwardMarket(ctx, nil, sel.Account, "gpt-5.1")
+	require.NoError(t, err)
+	require.Len(t, store.inserted, 1)
+	require.Equal(t, int64(702), store.inserted[0].AccountID)
+
+	marketPath, proof := attempt.SettlementFields()
+	require.True(t, marketPath)
+	require.NotNil(t, proof)
+
+	err = svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID: "resp_1",
+			Usage:     OpenAIUsage{InputTokens: 1000, OutputTokens: 500},
+			Model:     "gpt-5.1",
+		},
+		APIKey:           apiKey,
+		User:             apiKey.User,
+		Account:          sel.Account,
+		BillingRequestID: "client:req-openai-mkt-1",
+		MarketPath:       marketPath,
+		Market:           proof,
+		MarketPrice:      attempt.PriceSnapshot(),
+		MarketQuote:      attempt.FrozenQuote(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, billingRepo.calls)
+	require.True(t, billingRepo.lastCmd.MarketPath)
+	require.NotNil(t, billingRepo.lastCmd.Settlement)
+	require.NotNil(t, billingRepo.lastCmd.Settlement.Market)
+	require.Equal(t, proof.AdmissionID, billingRepo.lastCmd.Settlement.Market.AdmissionID)
+	require.Equal(t, MarketBillingRequestID(proof.RequestRef), billingRepo.lastCmd.RequestID)
+	require.NotNil(t, usageRepo.lastLog)
+	require.InDelta(t, 0.6, usageRepo.lastLog.RateMultiplier, 1e-9)
+	require.NotNil(t, usageRepo.lastLog.MarketPricingMode)
+	require.Equal(t, MarketPricingAsk, *usageRepo.lastLog.MarketPricingMode)
+	// Base cost = 1000*2e-6 + 500*8e-6 = 0.006; at locked ask 0.6 => 0.0036
+	require.InDelta(t, 0.0036, billingRepo.lastCmd.BalanceCost, 1e-9)
+}
+
+func TestOpenAIMarketWSPerTurnAdmissionAndMidSessionUnlist(t *testing.T) {
+	tierID := int64(91)
+	ownerID := int64(73)
+	buyerID := int64(89)
+	askRate := decimal.RequireFromString("0.85")
+	capRate := decimal.RequireFromString("1.0")
+
+	seller := makeOpenAIMarketOAuthAccount(801, ownerID, 12, tierID, &askRate)
+	listed := true
+
+	plan := "pro"
+	askRange := &MarketAskRange{
+		Min:  decimal.RequireFromString("0.1"),
+		Max:  decimal.RequireFromString("2.0"),
+		Step: decimal.RequireFromString("0.05"),
+	}
+	store := &fakeMarketStore{
+		facts: func(req *MarketAdmissionRequest) *MarketAuthoritativeFacts {
+			var listing *MarketListing
+			if listed {
+				listing = &MarketListing{
+					AccountID:       seller.ID,
+					OwnerUserID:     ownerID,
+					Plan:            &plan,
+					Status:          MarketListingStatusListed,
+					SelectedGroupID: &tierID,
+					Version:         2,
+					AskRate:         &askRate,
+				}
+			}
+			return &MarketAuthoritativeFacts{
+				MarketEnabled:         true,
+				FreePricingEnabled:    true,
+				AccountFound:          true,
+				Account:               &seller,
+				OwnerUserStatus:       StatusActive,
+				LatestOwnerEventID:    1,
+				LatestOwnerEventOwner: seller.OwnerUserID,
+				Listing:               listing,
+				MembershipSource:      AccountGroupSourceMarket,
+				GroupFound:            true,
+				GroupActive:           true,
+				GroupPlatform:         PlatformOpenAI,
+				GroupMarketTier:       true,
+				GroupMarketPlan:       &plan,
+				GroupMarketPricing:    MarketPricingAsk,
+				GroupAskRange:         askRange,
+				GroupRate:             1.0,
+				Key:                   &MarketAdmissionKey{Found: true, Active: true, UserID: buyerID, GroupID: &tierID, Cap: &capRate},
+			}
+		},
+	}
+	rt := newTestMultiPlatformMarketRuntime(t, store, &MarketDispatchState{
+		Enabled:            true,
+		FreePricingEnabled: true,
+		ListedAccountIDs:   []int64{801},
+	})
+
+	svc := &OpenAIGatewayService{
+		billingService: newTestOpenAIMarketBilling(t),
+		cfg:            &config.Config{},
+		market:         rt,
+	}
+
+	tier := &Group{
+		ID:               tierID,
+		Platform:         PlatformOpenAI,
+		Status:           StatusActive,
+		SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier:   1.0,
+		MarketTier:       true,
+		MarketPricing:    MarketPricingAsk,
+		Hydrated:         true,
+	}
+	apiKey := &APIKey{
+		ID:            911,
+		UserID:        buyerID,
+		GroupID:       &tierID,
+		Group:         tier,
+		MarketMaxRate: &capRate,
+		User:          &User{ID: buyerID, Status: StatusActive, Balance: 50},
+	}
+	sel := &MarketSelection{
+		Class:               MarketClassBuyer,
+		AccountID:           seller.ID,
+		GroupID:             tierID,
+		OwnerUserID:         ownerID,
+		ListingVersion:      2,
+		Concurrency:         seller.Concurrency,
+		BuyerMaxConcurrency: seller.Concurrency,
+		PricingMode:         MarketPricingAsk,
+		Ask:                 &askRate,
+	}
+
+	// Turn 1 admitted with distinct request_ref.
+	a1, err := svc.AdmitOpenAIWSTurnMarket(context.Background(), apiKey, &seller, sel, "gpt-5.1", "client:ws-turn-1")
+	require.NoError(t, err)
+	require.NotNil(t, a1)
+	ok1, proof1 := a1.SettlementFields()
+	require.True(t, ok1)
+	require.Equal(t, "ws-turn-1", proof1.RequestRef)
+
+	// Turn 2 admitted with distinct request_ref & admission row.
+	a2, err := svc.AdmitOpenAIWSTurnMarket(context.Background(), apiKey, &seller, sel, "gpt-5.1", "client:ws-turn-2")
+	require.NoError(t, err)
+	require.NotNil(t, a2)
+	ok2, proof2 := a2.SettlementFields()
+	require.True(t, ok2)
+	require.Equal(t, "ws-turn-2", proof2.RequestRef)
+	require.NotEqual(t, proof1.AdmissionID, proof2.AdmissionID)
+	require.Len(t, store.inserted, 2)
+
+	// Turn 3: owner unlists mid-session -> admission MUST fail without inserting row #3!
+	listed = false
+	a3, err := svc.AdmitOpenAIWSTurnMarket(context.Background(), apiKey, &seller, sel, "gpt-5.1", "client:ws-turn-3")
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrMarketListingInvalidated)
+	require.Nil(t, a3)
+	require.Len(t, store.inserted, 2, "unadmitted WS turn must never insert a market_admissions row")
+}
+
+func TestOpenAIMarketHostedExclusivityAndControlFilter(t *testing.T) {
+	tierID := int64(92)
+	hostedID := int64(62)
+	ownerID := int64(74)
+	askRate := decimal.RequireFromString("0.9")
+
+	listedAcc := makeOpenAIMarketOAuthAccount(851, ownerID, hostedID, tierID, &askRate)
+	unlistedAcc := makeOpenAIMarketOAuthAccount(852, ownerID, hostedID, 0, nil)
+
+	store := &fakeMarketStore{sharedTotal: 1, shared: []int64{851}}
+	rt := newTestMultiPlatformMarketRuntime(t, store, &MarketDispatchState{
+		Enabled:            true,
+		FreePricingEnabled: true,
+		ListedAccountIDs:   []int64{851},
+		FullySharedGroups:  map[int64]int64{hostedID: ownerID},
+	})
+	svc := &OpenAIGatewayService{market: rt, cfg: &config.Config{}}
+
+	tier := &Group{ID: tierID, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1.0, MarketTier: true, MarketPricing: MarketPricingAsk, Hydrated: true}
+	hosted := &Group{ID: hostedID, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, IsExclusive: true, HostedUsageEnabled: true, RateMultiplier: 0.1, Hydrated: true}
+
+	// HostedAccountSharedBlocked returns true when all owner hosted accounts are shared.
+	hostedKey := &APIKey{ID: 1, UserID: ownerID, GroupID: &hostedID, Group: hosted}
+	require.True(t, svc.HostedAccountSharedBlocked(context.Background(), hostedKey, true))
+
+	// Control account filter:
+	// - Hosted owner group excludes listedAcc (851) and keeps unlistedAcc (852).
+	hostedCtx := WithMarketDispatch(context.Background(), hostedKey)
+	filteredHosted := svc.filterOpenAIControlAccounts(hostedCtx, []Account{listedAcc, unlistedAcc}, &hostedID)
+	require.Len(t, filteredHosted, 1)
+	require.Equal(t, int64(852), filteredHosted[0].ID)
+
+	// - Market tier includes active listedAcc (851) and excludes unlistedAcc (852).
+	tierKey := &APIKey{ID: 2, UserID: 88, GroupID: &tierID, Group: tier}
+	tierCtx := WithMarketDispatch(context.Background(), tierKey)
+	filteredTier := svc.filterOpenAIControlAccounts(tierCtx, []Account{listedAcc, unlistedAcc}, &tierID)
+	require.Len(t, filteredTier, 1)
+	require.Equal(t, int64(851), filteredTier[0].ID)
+}
+
+func TestOpenAIMarketRecordUsageRefusesRunModeSimple(t *testing.T) {
+	tierID := int64(93)
+	billingRepo := &openAIRecordUsageBillingRepoStub{}
+	svc := &OpenAIGatewayService{
+		usageLogRepo:     &openAIRecordUsageLogRepoStub{inserted: true},
+		usageBillingRepo: billingRepo,
+		billingService:   newTestOpenAIMarketBilling(t),
+		cfg:              &config.Config{RunMode: config.RunModeSimple},
+	}
+	tier := &Group{ID: tierID, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1.0, MarketTier: true, Hydrated: true}
+	apiKey := &APIKey{ID: 1, UserID: 88, GroupID: &tierID, Group: tier, User: &User{ID: 88, Status: StatusActive, Balance: 50}}
+	err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result:     &OpenAIForwardResult{RequestID: "r1", Model: "gpt-5.1", Usage: OpenAIUsage{InputTokens: 100, OutputTokens: 50}},
+		APIKey:     apiKey,
+		User:       apiKey.User,
+		Account:    &Account{ID: 701, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+		MarketPath: true,
+		Market:     &MarketSettlementProof{AdmissionID: 1, RequestRef: "req-simple", AccountID: 701, GroupID: tierID, BuyerUserID: 88},
+	})
+	require.ErrorIs(t, err, ErrMarketSettlementRequiresLedger)
+	require.Zero(t, billingRepo.calls)
+}
