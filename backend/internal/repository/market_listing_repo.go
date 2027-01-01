@@ -1130,7 +1130,7 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 		if err != nil {
 			return nil, err
 		}
-		cooldown := enabled
+		cooldown := enabled && service.IsGroupPlatformUserVisible(account.Platform)
 		if cooldown && current.SelectedGroupID != nil {
 			// Taking an account back from a free pricing tier while free
 			// pricing is off is always allowed (it can neither sell nor
@@ -1171,7 +1171,10 @@ func (r *marketListingRepository) OwnerSet(ctx context.Context, p service.Market
 			}
 			return current, nil
 		}
-		// Same tier, another ask: an ask change.
+		// Same tier, another ask: an ask change requires platform visibility.
+		if !service.IsGroupPlatformUserVisible(account.Platform) {
+			return nil, service.ErrGroupPlatformNotUserVisible
+		}
 		return r.ownerSetAskTx(ctx, tx, p, *current.SelectedGroupID)
 	}
 

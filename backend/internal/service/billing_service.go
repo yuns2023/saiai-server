@@ -577,6 +577,7 @@ func (s *BillingService) resolveAntigravityExactPricingFrom(cand string, bare pr
 //     precedence: requestedModel > stripped base > matched provider-prefixed key.
 //  5. If still unpriced, returns (&CostBreakdown{}, true, nil) without any
 //     fuzzy/prefix match or hardcoded family fallback.
+//
 // GetAntigravityExactModelPricing resolves the exact model pricing used by
 // Antigravity (exact match, with at most one thinking-suffix strip).
 func (s *BillingService) GetAntigravityExactModelPricing(requestedModel string) (*ModelPricing, bool) {

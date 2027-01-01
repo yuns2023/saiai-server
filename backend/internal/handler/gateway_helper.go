@@ -511,6 +511,9 @@ func (h *ConcurrencyHelper) AcquireAccountSlotForWaitPlan(c *gin.Context, plan *
 	if plan == nil {
 		return nil, errors.New("missing wait plan")
 	}
+	if plan.AccountID <= 0 {
+		return nil, errors.New("missing wait plan account id")
+	}
 	if !plan.Market.IsBuyer() {
 		return h.AcquireAccountSlotWithWaitTimeout(c, plan.AccountID, plan.MaxConcurrency, plan.Timeout, isStream, streamStarted)
 	}

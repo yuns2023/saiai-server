@@ -239,7 +239,10 @@ func (h *OpenAIGatewayHandler) ChatGPTConversation(c *gin.Context) {
 		return
 	}
 	streamStarted := false
-	forwardCtx := c.Request.Context()
+	if h.writeHostedAccountShared(c, apiKey, streamStarted, false) {
+		return
+	}
+	forwardCtx := service.WithMarketDispatch(c.Request.Context(), apiKey)
 	cancelForward := func() {}
 	if isTurnStream {
 		if forwardCtx.Err() != nil {
@@ -252,6 +255,8 @@ func (h *OpenAIGatewayHandler) ChatGPTConversation(c *gin.Context) {
 		forwardCtx, cancelForward = context.WithTimeout(context.WithoutCancel(forwardCtx), turnTimeout)
 		// Native stream leases follow the bounded drain, including after the
 		// downstream disconnects. Provider-facing bytes and headers are unchanged.
+		c.Request = c.Request.WithContext(forwardCtx)
+	} else {
 		c.Request = c.Request.WithContext(forwardCtx)
 	}
 	defer cancelForward()
@@ -498,10 +503,16 @@ func (h *OpenAIGatewayHandler) ChatGPTConversation(c *gin.Context) {
 	}
 	if bound && (selectErr != nil || selection == nil || selection.Account == nil) {
 		releaseChatGPTControlSelection(selection)
+		if h.writeHostedAccountShared(c, apiKey, streamStarted, service.MarketSharedEvidence(forwardCtx)) {
+			return
+		}
 		h.writeChatGPTBoundAccountUnavailable(c, selectErr, boundContext, cookieScope, streamStarted, chatGPTNoOAuthAccountEnvelope)
 		return
 	}
 	if selectErr != nil || selection == nil || selection.Account == nil {
+		if h.writeHostedAccountShared(c, apiKey, streamStarted, service.MarketSharedEvidence(forwardCtx)) {
+			return
+		}
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
 			"type": "service_unavailable", "message": "No available OpenAI OAuth account",
 		}})
@@ -578,6 +589,13 @@ func (h *OpenAIGatewayHandler) ChatGPTConversation(c *gin.Context) {
 				return
 			}
 		}
+	}
+	if err := h.gatewayService.VerifyChatGPTBoundMarketSafety(forwardCtx, apiKey, account); err != nil {
+		if h.writeHostedAccountShared(c, apiKey, streamStarted, service.MarketSharedEvidence(forwardCtx)) {
+			return
+		}
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "service_unavailable", "ChatGPT account is currently unavailable", streamStarted)
+		return
 	}
 	resp, err := h.gatewayService.ForwardChatGPTConversation(forwardCtx, c, account, body, path)
 	if err != nil {
@@ -1414,6 +1432,20 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		marketPath, marketProof := marketAttempt.SettlementFields()
 		marketPrice := marketAttempt.PriceSnapshot()
 		marketQuote := marketAttempt.FrozenQuote()
+		var marketBaseline *service.MarketAskBaselineInput
+		if marketQuote.IsAsk() && marketProof != nil && selection.Market != nil && strings.TrimSpace(sessionHash) != "" {
+			ownership := selection.StickyOwnership
+			if ownership == "" {
+				ownership = h.gatewayService.EnsureOpenAIMarketStickyOwnership(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID, "")
+			}
+			if ownership != "" {
+				marketBaseline = &service.MarketAskBaselineInput{
+					GroupID:        selection.Market.GroupID,
+					SessionHash:    sessionHash,
+					OwnershipToken: ownership,
+				}
+			}
+		}
 		var marketBillingRequestID string
 		if marketPath && marketProof != nil {
 			marketBillingRequestID = service.MarketBillingRequestID(marketProof.RequestRef)
@@ -1425,6 +1457,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				Market:             marketProof,
 				MarketPrice:        marketPrice,
 				MarketQuote:        marketQuote,
+				MarketBaseline:     marketBaseline,
 				BillingRequestID:   marketBillingRequestID,
 				ClientAttestation:  clientAttestation,
 				DeviceHash:         deviceHash,
@@ -2069,6 +2102,9 @@ func (h *OpenAIGatewayHandler) acquireResponsesAccountSlotInternal(
 		if err := h.bindOpenAIStickySession(c, ctx, groupID, sessionHash, account.ID); err != nil {
 			reqLog.Warn("openai.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
+		if selection.Market != nil && selection.Market.PricingMode == service.MarketPricingAsk && strings.TrimSpace(sessionHash) != "" {
+			selection.StickyOwnership = h.gatewayService.EnsureOpenAIMarketStickyOwnership(ctx, groupID, sessionHash, account.ID, selection.StickyOwnership)
+		}
 		return wrapReleaseOnDone(ctx, fastReleaseFunc), true, false
 	}
 
@@ -2093,9 +2129,15 @@ func (h *OpenAIGatewayHandler) acquireResponsesAccountSlotInternal(
 	}
 	defer releaseWait()
 
+	waitPlan := selection.WaitPlan
+	if waitPlan.AccountID <= 0 {
+		copied := *waitPlan
+		copied.AccountID = account.ID
+		waitPlan = &copied
+	}
 	accountReleaseFunc, err := h.concurrencyHelper.AcquireAccountSlotForWaitPlan(
 		c,
-		selection.WaitPlan,
+		waitPlan,
 		reqStream,
 		streamStarted,
 	)
@@ -2133,6 +2175,9 @@ func (h *OpenAIGatewayHandler) acquireResponsesAccountSlotInternal(
 	}
 	if err := h.bindOpenAIStickySession(c, ctx, groupID, sessionHash, account.ID); err != nil {
 		reqLog.Warn("openai.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+	}
+	if selection.Market != nil && selection.Market.PricingMode == service.MarketPricingAsk && strings.TrimSpace(sessionHash) != "" {
+		selection.StickyOwnership = h.gatewayService.EnsureOpenAIMarketStickyOwnership(ctx, groupID, sessionHash, account.ID, selection.StickyOwnership)
 	}
 	return wrapReleaseOnDone(ctx, accountReleaseFunc), true, false
 }
@@ -2387,11 +2432,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 
 	var (
-		selection          *service.AccountSelectionResult
-		scheduleDecision   service.OpenAIAccountScheduleDecision
-		account            *service.Account
-		accountMaxConcurrency int
-		turn1Attempt       *service.MarketAttempt
+		selection                     *service.AccountSelectionResult
+		scheduleDecision              service.OpenAIAccountScheduleDecision
+		account                       *service.Account
+		accountMaxConcurrency         int
+		turn1Attempt                  *service.MarketAttempt
 		preflightContinuationMigrated bool
 	)
 	maxWSInitialTries := h.maxAccountSwitches + 1
@@ -2557,6 +2602,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	if err := h.bindOpenAIStickySession(c, ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
 		reqLog.Warn("openai.websocket_bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 	}
+	initialStickyOwnership := selection.StickyOwnership
+	if selection.Market != nil && selection.Market.PricingMode == service.MarketPricingAsk && strings.TrimSpace(sessionHash) != "" {
+		initialStickyOwnership = h.gatewayService.EnsureOpenAIMarketStickyOwnership(ctx, apiKey.GroupID, sessionHash, account.ID, initialStickyOwnership)
+	}
 
 	token, _, err := h.gatewayService.GetAccessToken(ctx, account)
 	if err != nil {
@@ -2573,9 +2622,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	)
 
 	var (
-		wsMarketMu       sync.Mutex
-		currentMarketSel = selection.Market
-		wsTurnAttempts   = map[int]*service.MarketAttempt{}
+		wsMarketMu             sync.Mutex
+		currentMarketSel       = selection.Market
+		currentStickyOwnership = initialStickyOwnership
+		wsTurnAttempts         = map[int]*service.MarketAttempt{}
 	)
 	if turn1Attempt != nil {
 		wsTurnAttempts[1] = turn1Attempt
@@ -2588,6 +2638,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	setCurrentMarketSel := func(sel *service.MarketSelection) {
 		wsMarketMu.Lock()
 		currentMarketSel = sel
+		wsMarketMu.Unlock()
+	}
+	getCurrentStickyOwnership := func() string {
+		wsMarketMu.Lock()
+		defer wsMarketMu.Unlock()
+		return currentStickyOwnership
+	}
+	setCurrentStickyOwnership := func(tok string) {
+		wsMarketMu.Lock()
+		currentStickyOwnership = tok
 		wsMarketMu.Unlock()
 	}
 	setTurnAttempt := func(turn int, att *service.MarketAttempt) {
@@ -2716,6 +2776,23 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			marketPath, marketProof := turnAttempt.SettlementFields()
 			marketPrice := turnAttempt.PriceSnapshot()
 			marketQuote := turnAttempt.FrozenQuote()
+			var marketBaseline *service.MarketAskBaselineInput
+			if marketQuote.IsAsk() && marketProof != nil && strings.TrimSpace(sessionHash) != "" {
+				ownership := getCurrentStickyOwnership()
+				if ownership == "" {
+					ownership = h.gatewayService.EnsureOpenAIMarketStickyOwnership(ctx, apiKey.GroupID, sessionHash, turnAccount.ID, "")
+					if ownership != "" {
+						setCurrentStickyOwnership(ownership)
+					}
+				}
+				if ownership != "" {
+					marketBaseline = &service.MarketAskBaselineInput{
+						GroupID:        marketProof.GroupID,
+						SessionHash:    sessionHash,
+						OwnershipToken: ownership,
+					}
+				}
+			}
 			var marketBillingRequestID string
 			if marketPath && marketProof != nil {
 				marketBillingRequestID = service.MarketBillingRequestID(marketProof.RequestRef)
@@ -2726,6 +2803,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					Market:             marketProof,
 					MarketPrice:        marketPrice,
 					MarketQuote:        marketQuote,
+					MarketBaseline:     marketBaseline,
 					BillingRequestID:   marketBillingRequestID,
 					ClientAttestation:  clientAttestation,
 					DeviceHash:         deviceHash,
@@ -2875,6 +2953,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			if bindErr := h.bindOpenAIStickySession(c, ctx, apiKey.GroupID, sessionHash, nextAccount.ID); bindErr != nil {
 				reqLog.Warn("openai.websocket_failover_bind_sticky_session_failed", zap.Int64("account_id", nextAccount.ID), zap.Error(bindErr))
 			}
+			if nextSelection.Market != nil && nextSelection.Market.PricingMode == service.MarketPricingAsk && strings.TrimSpace(sessionHash) != "" {
+				setCurrentStickyOwnership(h.gatewayService.EnsureOpenAIMarketStickyOwnership(ctx, apiKey.GroupID, sessionHash, nextAccount.ID, nextSelection.StickyOwnership))
+			} else {
+				setCurrentStickyOwnership(nextSelection.StickyOwnership)
+			}
 			h.gatewayService.RecordOpenAIAccountSwitch()
 			setOpsSelectedAccount(c, nextAccount.ID, nextAccount.Platform)
 			reqLog.Info("openai.websocket_account_failover_selected",
@@ -3005,7 +3088,7 @@ func openAIWSFailoverSelectionContext(ctx context.Context, freshKey *service.API
 // reveal the deny list; reconnecting selects another account.
 const openAIWSAccountDeniedReason = "the upstream account of this session is no longer available; reconnect to continue"
 
-// admitOpenAIWSLaterTurn is the admission of a new client turn (turn > 1) on
+// admitOpenAIWSLaterTurnKey is the admission of a new client turn (turn > 1) on
 // a long-lived Responses WebSocket session, called from OnClientTurn in both
 // the v1 ingress and v2 passthrough adapters: the session/key checks of
 // checkOpenAIWSSessionPayload, then the billing eligibility check that the
@@ -3013,22 +3096,6 @@ const openAIWSAccountDeniedReason = "the upstream account of this session is no 
 // It also re-checks the account deny lists: the freshly loaded key's deny
 // sets must not contain the connection's current upstream account
 // (accountID; 0 skips the check).
-func (h *OpenAIGatewayHandler) admitOpenAIWSLaterTurn(
-	ctx context.Context,
-	c *gin.Context,
-	conn *coderws.Conn,
-	connectKey *service.APIKey,
-	sessionGroup *atomic.Pointer[service.Group],
-	subscription *service.UserSubscription,
-	userID int64,
-	turn int,
-	payload []byte,
-	accountID int64,
-) error {
-	_, err := h.admitOpenAIWSLaterTurnKey(ctx, c, conn, connectKey, sessionGroup, subscription, userID, turn, payload, accountID)
-	return err
-}
-
 func (h *OpenAIGatewayHandler) admitOpenAIWSLaterTurnKey(
 	ctx context.Context,
 	c *gin.Context,

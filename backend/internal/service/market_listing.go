@@ -81,19 +81,19 @@ const (
 
 // Reasons an account cannot be listed now (owner/admin views and errors).
 const (
-	MarketReasonMarketDisabled    = "market_disabled"
-	MarketReasonNotConfigured     = "not_configured"
-	MarketReasonNoAllowedTier     = "no_allowed_tier"
+	MarketReasonMarketDisabled      = "market_disabled"
+	MarketReasonNotConfigured       = "not_configured"
+	MarketReasonNoAllowedTier       = "no_allowed_tier"
 	MarketReasonNoOwner             = "no_owner"
 	MarketReasonNotAnthropic        = "platform_not_anthropic"
 	MarketReasonNotSetupToken       = "not_setup_token"
 	MarketReasonNotOAuth            = "not_oauth"
 	MarketReasonMissingPlatformMark = "missing_platform_marker"
 	MarketReasonNotCarpool          = "not_carpool"
-	MarketReasonUnlimitedDevices  = "unlimited_devices"
-	MarketReasonOwnerPaused       = "owner_paused"
-	MarketReasonWithdrawRequested = "withdraw_requested"
-	MarketReasonAccountInactive   = "account_inactive"
+	MarketReasonUnlimitedDevices    = "unlimited_devices"
+	MarketReasonOwnerPaused         = "owner_paused"
+	MarketReasonWithdrawRequested   = "withdraw_requested"
+	MarketReasonAccountInactive     = "account_inactive"
 	// MarketReasonProxyUnavailable: a self-onboarded account without a live
 	// active proxy (it is not schedulable either).
 	MarketReasonProxyUnavailable = "proxy_unavailable"

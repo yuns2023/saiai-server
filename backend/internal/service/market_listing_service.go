@@ -306,6 +306,9 @@ func (s *MarketListingService) OwnerSetWithAsk(ctx context.Context, ownerUserID,
 		AskSent:           listed && ask.sentValue(),
 		AskMalformed:      listed && !askOK,
 		Validate: func(account *Account) error {
+			if !listed {
+				return nil
+			}
 			if !IsGroupPlatformUserVisible(account.Platform) {
 				return ErrGroupPlatformNotUserVisible
 			}
@@ -382,9 +385,10 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 		if err != nil {
 			return nil, err
 		}
-		// With the market off a shared account can be taken back now: one
-		// decision, no cooldown shown.
-		if next != nil && (listing.Status != MarketListingStatusListed || cfg.Enabled) {
+		// With the market off or platform hidden, a shared account can be
+		// taken back now: one decision, no cooldown shown.
+		platformVisible := IsGroupPlatformUserVisible(account.Platform)
+		if next != nil && (listing.Status != MarketListingStatusListed || (cfg.Enabled && platformVisible)) {
 			at := ceilToSecond(*next)
 			view.NextSwitchAt = &at
 		}
@@ -447,10 +451,10 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 	}
 	view.UnavailableReasons = reasons
 	view.CanList = len(reasons) == 0
-	// A take-back is free while the market is off, or from a free pricing
-	// tier while free pricing is off.
+	// A take-back is free while the market is off, the platform is hidden, or
+	// from a free pricing tier while free pricing is off.
 	view.CanUnlist = view.Mode == MarketModeShared &&
-		(view.NextSwitchAt == nil || !cfg.Enabled || (listedInAsk && !cfg.FreePricingEnabled))
+		(view.NextSwitchAt == nil || !cfg.Enabled || !IsGroupPlatformUserVisible(account.Platform) || (listedInAsk && !cfg.FreePricingEnabled))
 	return view, nil
 }
 

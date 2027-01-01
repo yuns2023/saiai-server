@@ -406,3 +406,363 @@ func TestOpenAIMarketRecordUsageRefusesRunModeSimple(t *testing.T) {
 	require.ErrorIs(t, err, ErrMarketSettlementRequiresLedger)
 	require.Zero(t, billingRepo.calls)
 }
+
+type openAIMarketBaselineCacheStub struct {
+	*stickyOwnershipStub
+	baselines map[string]MarketAskBaseline
+	writes    int
+}
+
+func newOpenAIMarketBaselineCacheStub() *openAIMarketBaselineCacheStub {
+	return &openAIMarketBaselineCacheStub{
+		stickyOwnershipStub: &stickyOwnershipStub{
+			mockGatewayCacheForPlatform: &mockGatewayCacheForPlatform{
+				sessionBindings: map[string]int64{},
+			},
+		},
+		baselines: map[string]MarketAskBaseline{},
+	}
+}
+
+func (c *openAIMarketBaselineCacheStub) baselineKey(groupID int64, sessionHash string, apiKeyID int64) string {
+	return sessionHash + ":" + decimal.NewFromInt(groupID).String() + ":" + decimal.NewFromInt(apiKeyID).String()
+}
+
+func (c *openAIMarketBaselineCacheStub) GetMarketAskBaseline(_ context.Context, groupID int64, sessionHash string, apiKeyID int64) (*MarketAskBaseline, error) {
+	b, ok := c.baselines[c.baselineKey(groupID, sessionHash, apiKeyID)]
+	if !ok {
+		return nil, nil
+	}
+	cp := b
+	return &cp, nil
+}
+
+func (c *openAIMarketBaselineCacheStub) WriteMarketAskBaseline(_ context.Context, groupID int64, sessionHash string, apiKeyID int64, b MarketAskBaseline) (bool, error) {
+	if b.OwnershipToken == "" || c.token != b.OwnershipToken || c.sessionBindings[sessionHash] != b.AccountID {
+		return false, nil
+	}
+	c.baselines[c.baselineKey(groupID, sessionHash, apiKeyID)] = b
+	c.writes++
+	return true, nil
+}
+
+func TestOpenAIMarketAskBaselinePersistedAndPreservesStickySeller(t *testing.T) {
+	tierID := int64(94)
+	owner1, owner2 := int64(71), int64(72)
+	buyerID := int64(88)
+	askA := decimal.RequireFromString("0.8")
+	askB := decimal.RequireFromString("0.5")
+	capRate := decimal.RequireFromString("1.0")
+	plan := "pro"
+	askRange := &MarketAskRange{
+		Min:  decimal.RequireFromString("0.1"),
+		Max:  decimal.RequireFromString("2.0"),
+		Step: decimal.RequireFromString("0.05"),
+	}
+
+	sellerA := makeOpenAIMarketOAuthAccount(901, owner1, 10, tierID, &askA)
+	sellerB := makeOpenAIMarketOAuthAccount(902, owner2, 11, tierID, &askB)
+
+	// Start with only seller A available so Turn 1 selects A at ask=0.8.
+	repoAccounts := []Account{sellerA}
+	accRepo := &dynamicOpenAIAccountRepo{accounts: &repoAccounts}
+	cache := newOpenAIMarketBaselineCacheStub()
+	billingRepo := &openAIRecordUsageBillingRepoStub{}
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	slots := newDualSlotCache()
+
+	svc := &OpenAIGatewayService{
+		accountRepo:         accRepo,
+		cache:               cache,
+		usageLogRepo:        usageRepo,
+		usageBillingRepo:    billingRepo,
+		billingService:      newTestOpenAIMarketBilling(t),
+		billingCacheService: &BillingCacheService{},
+		deferredService:     &DeferredService{},
+		concurrencyService:  NewConcurrencyService(slots),
+		cfg:                 &config.Config{},
+	}
+
+	store := &fakeMarketStore{
+		facts: func(req *MarketAdmissionRequest) *MarketAuthoritativeFacts {
+			var acc Account
+			for _, a := range repoAccounts {
+				if a.ID == req.AccountID {
+					acc = a
+					break
+				}
+			}
+			return &MarketAuthoritativeFacts{
+				MarketEnabled:         true,
+				FreePricingEnabled:    true,
+				AccountFound:          true,
+				Account:               &acc,
+				OwnerUserStatus:       StatusActive,
+				LatestOwnerEventID:    1,
+				LatestOwnerEventOwner: acc.OwnerUserID,
+				Listing: &MarketListing{
+					AccountID:       acc.ID,
+					OwnerUserID:     *acc.OwnerUserID,
+					Plan:            &plan,
+					Status:          MarketListingStatusListed,
+					SelectedGroupID: &tierID,
+					Version:         acc.MarketListing.Version,
+					AskRate:         acc.MarketListing.AskRate,
+				},
+				MembershipSource:   AccountGroupSourceMarket,
+				GroupFound:         true,
+				GroupActive:        true,
+				GroupPlatform:      PlatformOpenAI,
+				GroupMarketTier:    true,
+				GroupMarketPlan:    &plan,
+				GroupMarketPricing: MarketPricingAsk,
+				GroupAskRange:      askRange,
+				GroupRate:          1.0,
+				Key:                &MarketAdmissionKey{Found: true, Active: true, UserID: buyerID, GroupID: &tierID, Cap: &capRate},
+			}
+		},
+	}
+	rt := newTestMultiPlatformMarketRuntime(t, store, &MarketDispatchState{
+		Enabled:            true,
+		FreePricingEnabled: true,
+		ListedAccountIDs:   []int64{901, 902},
+		ListedQuotes: []MarketListedQuote{
+			{AccountID: 901, GroupID: tierID, AskRate: &askA},
+			{AccountID: 902, GroupID: tierID, AskRate: &askB},
+		},
+	})
+	svc.SetMarketRuntime(rt)
+
+	tier := &Group{
+		ID:               tierID,
+		Platform:         PlatformOpenAI,
+		Status:           StatusActive,
+		SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier:   1.0,
+		MarketTier:       true,
+		MarketPricing:    MarketPricingAsk,
+		Hydrated:         true,
+	}
+	apiKey := &APIKey{
+		ID:            920,
+		UserID:        buyerID,
+		GroupID:       &tierID,
+		Group:         tier,
+		MarketMaxRate: &capRate,
+		User:          &User{ID: buyerID, Status: StatusActive, Balance: 100},
+	}
+
+	// Turn 1: selects seller A, populates StickyOwnership, admits, and settles with MarketBaseline.
+	ctx1 := context.WithValue(WithMarketDispatch(context.Background(), apiKey), ctxkey.ClientRequestID, "req-baseline-1")
+	sel1, _, err := svc.SelectAccountWithScheduler(ctx1, &tierID, "", "sess-sticky-ask", "gpt-5.1", nil, OpenAIUpstreamTransportHTTPSSE)
+	require.NoError(t, err)
+	require.Equal(t, int64(901), sel1.Account.ID)
+	require.NotEmpty(t, sel1.StickyOwnership, "ask selection must populate StickyOwnership")
+
+	ctx1, attempt1 := WithMarketAttempt(ctx1, sel1.Market)
+	require.NoError(t, svc.admitOpenAIForwardMarket(ctx1, nil, sel1.Account, "gpt-5.1"))
+	if sel1.ReleaseFunc != nil {
+		sel1.ReleaseFunc()
+	}
+	mp1, proof1 := attempt1.SettlementFields()
+	require.True(t, mp1)
+	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		Result:           &OpenAIForwardResult{RequestID: "r1", Model: "gpt-5.1", Usage: OpenAIUsage{InputTokens: 100, OutputTokens: 50}},
+		APIKey:           apiKey,
+		User:             apiKey.User,
+		Account:          sel1.Account,
+		BillingRequestID: MarketBillingRequestID(proof1.RequestRef),
+		MarketPath:       mp1,
+		Market:           proof1,
+		MarketPrice:      attempt1.PriceSnapshot(),
+		MarketQuote:      attempt1.FrozenQuote(),
+		MarketBaseline: &MarketAskBaselineInput{
+			GroupID:        tierID,
+			SessionHash:    "sess-sticky-ask",
+			OwnershipToken: sel1.StickyOwnership,
+		},
+	}))
+	require.Equal(t, 1, cache.writes, "RecordUsage must write settled ask baseline")
+
+	// Turn 2: cheaper seller B (0.5) appears while sticky seller A remains at 0.8 (<= settled baseline 0.8).
+	// Sticky seller A MUST be preserved!
+	repoAccounts = []Account{sellerA, sellerB}
+	ctx2 := WithMarketDispatch(context.Background(), apiKey)
+	sel2, dec2, err := svc.SelectAccountWithScheduler(ctx2, &tierID, "", "sess-sticky-ask", "gpt-5.1", nil, OpenAIUpstreamTransportHTTPSSE)
+	require.NoError(t, err)
+	require.Equal(t, int64(901), sel2.Account.ID, "sticky seller must be preserved when its ask did not rise above settled baseline")
+	require.True(t, dec2.StickySessionHit)
+	require.Equal(t, sel1.StickyOwnership, sel2.StickyOwnership)
+	if sel2.ReleaseFunc != nil {
+		sel2.ReleaseFunc()
+	}
+
+	// Turn 3: sticky seller A raises its ask to 0.9 (> settled baseline 0.8).
+	// Must switch to cheaper seller B (0.5) under a new sticky ownership token!
+	askARaised := decimal.RequireFromString("0.9")
+	sellerARaised := makeOpenAIMarketOAuthAccount(901, owner1, 10, tierID, &askARaised)
+	repoAccounts = []Account{sellerARaised, sellerB}
+	ctx3 := WithMarketDispatch(context.Background(), apiKey)
+	sel3, _, err := svc.SelectAccountWithScheduler(ctx3, &tierID, "", "sess-sticky-ask", "gpt-5.1", nil, OpenAIUpstreamTransportHTTPSSE)
+	require.NoError(t, err)
+	require.Equal(t, int64(902), sel3.Account.ID, "must switch to cheaper seller when sticky seller raises ask above baseline")
+	require.NotEqual(t, sel1.StickyOwnership, sel3.StickyOwnership)
+	if sel3.ReleaseFunc != nil {
+		sel3.ReleaseFunc()
+	}
+}
+
+type dynamicOpenAIAccountRepo struct {
+	stubOpenAIAccountRepo
+	accounts *[]Account
+}
+
+func (r *dynamicOpenAIAccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, _ int64, _ string) ([]Account, error) {
+	return append([]Account(nil), (*r.accounts)...), nil
+}
+
+func (r *dynamicOpenAIAccountRepo) GetByID(_ context.Context, id int64) (*Account, error) {
+	for i := range *r.accounts {
+		if (*r.accounts)[i].ID == id {
+			cp := (*r.accounts)[i]
+			return &cp, nil
+		}
+	}
+	return nil, ErrAccountNotFound
+}
+
+func TestOpenAIMarketAskSelectionSetsSessionLimitNewlyRegistered(t *testing.T) {
+	tierID := int64(95)
+	ownerID := int64(75)
+	buyerID := int64(88)
+	askRate := decimal.RequireFromString("0.7")
+	capRate := decimal.RequireFromString("1.0")
+
+	seller := makeOpenAIMarketOAuthAccount(911, ownerID, 10, tierID, &askRate)
+	accRepo := stubOpenAIAccountRepo{accounts: []Account{seller}}
+	sessCache := &stubOpenAISessionLimitCache{
+		activeCounts: map[int64]int{911: 0},
+		hasSession:   map[int64]bool{911: false},
+		registerRes:  map[int64]bool{911: true},
+	}
+	slots := newDualSlotCache()
+	store := &fakeMarketStore{}
+	rt := newTestMultiPlatformMarketRuntime(t, store, &MarketDispatchState{
+		Enabled:            true,
+		FreePricingEnabled: true,
+		ListedAccountIDs:   []int64{911},
+		ListedQuotes:       []MarketListedQuote{{AccountID: 911, GroupID: tierID, AskRate: &askRate}},
+	})
+	svc := &OpenAIGatewayService{
+		accountRepo:        accRepo,
+		sessionLimitCache:  sessCache,
+		billingService:     newTestOpenAIMarketBilling(t),
+		concurrencyService: NewConcurrencyService(slots),
+		cfg:                &config.Config{},
+		market:             rt,
+	}
+
+	tier := &Group{ID: tierID, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1.0, MarketTier: true, MarketPricing: MarketPricingAsk, Hydrated: true}
+	apiKey := &APIKey{ID: 921, UserID: buyerID, GroupID: &tierID, Group: tier, MarketMaxRate: &capRate, User: &User{ID: buyerID, Status: StatusActive, Balance: 50}}
+
+	// First selection for new session: SessionLimitNewlyRegistered MUST be true.
+	ctx := WithMarketDispatch(context.Background(), apiKey)
+	sel, _, err := svc.SelectAccountWithScheduler(ctx, &tierID, "", "new-sess-1", "gpt-5.1", nil, OpenAIUpstreamTransportHTTPSSE)
+	require.NoError(t, err)
+	require.True(t, sel.SessionLimitNewlyRegistered, "ask selector must mark newly registered sessions so rejected selections clean up")
+	require.Equal(t, "new-sess-1", sel.SessionLimitSessionHash)
+	if sel.ReleaseFunc != nil {
+		sel.ReleaseFunc()
+	}
+
+	// Simulate rejection cleanup via ReleaseNewlyRegisteredOpenAISession -> removes session from cache.
+	svc.ReleaseNewlyRegisteredOpenAISession(ctx, sel.Account, sel.SessionLimitSessionHash)
+	require.Len(t, sessCache.removeCalls, 1)
+	require.Equal(t, "new-sess-1", sessCache.removeCalls[0].sessionHash)
+
+	// Existing session (hasSession=true): SessionLimitNewlyRegistered MUST be false.
+	sessCache.hasSession[911] = true
+	sel2, _, err := svc.SelectAccountWithScheduler(ctx, &tierID, "", "existing-sess-2", "gpt-5.1", nil, OpenAIUpstreamTransportHTTPSSE)
+	require.NoError(t, err)
+	require.False(t, sel2.SessionLimitNewlyRegistered)
+	if sel2.ReleaseFunc != nil {
+		sel2.ReleaseFunc()
+	}
+}
+
+func TestOpenAIChatGPTBoundAccountBlockedWhenListedAndPreservesWaitPlanAccountID(t *testing.T) {
+	hostedID := int64(64)
+	tierID := int64(96)
+	ownerID := int64(76)
+	askRate := decimal.RequireFromString("0.9")
+
+	// Start with an unlisted hosted account bound to a native ChatGPT conversation.
+	acc := makeOpenAIMarketOAuthAccount(951, ownerID, hostedID, 0, nil)
+	repoAccounts := []Account{acc}
+	accRepo := &dynamicOpenAIAccountRepo{accounts: &repoAccounts}
+
+	store := &fakeMarketStore{
+		sharedTotal: 1,
+		shared:      []int64{951},
+		facts: func(req *MarketAdmissionRequest) *MarketAuthoritativeFacts {
+			a := repoAccounts[0]
+			var listing *MarketListing
+			if len(a.MarketGroupIDs) > 0 {
+				listing = &MarketListing{AccountID: a.ID, OwnerUserID: ownerID, Status: MarketListingStatusListed, SelectedGroupID: &tierID}
+			}
+			return &MarketAuthoritativeFacts{
+				MarketEnabled:       true,
+				AccountFound:        true,
+				Account:             &a,
+				Listing:             listing,
+				MembershipSource:    AccountGroupSourceAdmin,
+				GroupFound:          true,
+				GroupActive:         true,
+				GroupPlatform:       PlatformOpenAI,
+				GroupHosted:         true,
+				GroupExclusive:      true,
+				OwnerGroupQualified: true,
+				OwnerUserStatus:     StatusActive,
+			}
+		},
+	}
+	rt := newTestMultiPlatformMarketRuntime(t, store, &MarketDispatchState{
+		Enabled:            true,
+		FreePricingEnabled: true,
+		ListedAccountIDs:   nil,
+	})
+
+	// 1. Unlisted hosted account succeeds AND SelectChatGPTBoundAccount sets WaitPlan.AccountID == account.ID!
+	busySlots := &mockConcurrencyCache{acquireResults: map[int64]bool{951: false}}
+	svc := &OpenAIGatewayService{
+		accountRepo:        accRepo,
+		concurrencyService: NewConcurrencyService(busySlots),
+		market:             rt,
+		cfg:                &config.Config{},
+	}
+	hosted := &Group{ID: hostedID, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, IsExclusive: true, HostedUsageEnabled: true, RateMultiplier: 0.1, Hydrated: true}
+	hostedKey := &APIKey{ID: 1, UserID: ownerID, GroupID: &hostedID, Group: hosted}
+
+	ctxUnlisted := WithMarketDispatch(context.Background(), hostedKey)
+	sel, err := svc.SelectChatGPTBoundAccount(ctxUnlisted, &hostedID, 951)
+	require.NoError(t, err)
+	require.NotNil(t, sel)
+	require.NotNil(t, sel.WaitPlan)
+	require.Equal(t, int64(951), sel.WaitPlan.AccountID, "SelectChatGPTBoundAccount must preserve account.ID on WaitPlan")
+
+	// 2. Owner lists the account on the market (even before local registry refreshes, authoritative DB catches it!).
+	listedAcc := makeOpenAIMarketOAuthAccount(951, ownerID, hostedID, tierID, &askRate)
+	repoAccounts = []Account{listedAcc}
+
+	ctxListed := WithMarketDispatch(context.Background(), hostedKey)
+	_, err = svc.SelectChatGPTBoundAccount(ctxListed, &hostedID, 951)
+	require.Error(t, err)
+	require.True(t, MarketSharedEvidence(ctxListed), "listed bound hosted account must record shared evidence for HOSTED_ACCOUNT_SHARED")
+	require.True(t, svc.HostedAccountSharedBlocked(ctxListed, hostedKey, true))
+
+	// 3. VerifyChatGPTBoundMarketSafety also blocks pre-send even if local registry was stale.
+	ctxSafety := WithMarketDispatch(context.Background(), hostedKey)
+	err = svc.VerifyChatGPTBoundMarketSafety(ctxSafety, hostedKey, &listedAcc)
+	require.Error(t, err)
+	require.True(t, MarketSharedEvidence(ctxSafety))
+}

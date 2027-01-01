@@ -29,16 +29,17 @@ func TestOpenAIWSLaterTurnClosesOnDeniedAccount(t *testing.T) {
 	var sessionGroup atomic.Pointer[service.Group]
 	sessionGroup.Store(group)
 
-	err := h.admitOpenAIWSLaterTurn(c.Request.Context(), c, nil, &connectKey, &sessionGroup, nil, key.UserID, 2, []byte(wsTurnBillingPayload), 55)
+	_, err := h.admitOpenAIWSLaterTurnKey(c.Request.Context(), c, nil, &connectKey, &sessionGroup, nil, key.UserID, 2, []byte(wsTurnBillingPayload), 55)
 	var closeErr *service.OpenAIWSClientCloseError
 	require.ErrorAs(t, err, &closeErr)
 	require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
 	require.NotContains(t, closeErr.Reason(), "deny")
 
-	require.NoError(t, h.admitOpenAIWSLaterTurn(c.Request.Context(), c, nil, &connectKey, &sessionGroup, nil, key.UserID, 2, []byte(wsTurnBillingPayload), 56))
+	_, err = h.admitOpenAIWSLaterTurnKey(c.Request.Context(), c, nil, &connectKey, &sessionGroup, nil, key.UserID, 2, []byte(wsTurnBillingPayload), 56)
+	require.NoError(t, err)
 	key.KeyDeniedAccountIDs = nil
 	key.UserDeniedAccountIDs = []int64{56}
-	err = h.admitOpenAIWSLaterTurn(c.Request.Context(), c, nil, &connectKey, &sessionGroup, nil, key.UserID, 3, []byte(wsTurnBillingPayload), 56)
+	_, err = h.admitOpenAIWSLaterTurnKey(c.Request.Context(), c, nil, &connectKey, &sessionGroup, nil, key.UserID, 3, []byte(wsTurnBillingPayload), 56)
 	require.ErrorAs(t, err, &closeErr, "user deny closes too")
 }
 

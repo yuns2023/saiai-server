@@ -819,10 +819,6 @@ func accountBelongsToMarketGroup(account *Account, groupID int64) bool {
 	return account != nil && groupID > 0 && slices.Contains(account.MarketGroupIDs, groupID)
 }
 
-func (s *AntigravityGatewayService) verifyAuthoritativeAccount(ctx context.Context, accountID, groupID int64) (*Account, string, error) {
-	return s.verifyAuthoritativeAccountForMode(ctx, accountID, groupID, false, false)
-}
-
 func (s *AntigravityGatewayService) verifyAuthoritativeAccountForMode(ctx context.Context, accountID, groupID int64, allowMarket, controlPath bool) (*Account, string, error) {
 	if s.accountRepo == nil {
 		return nil, "", ErrAccountNotFound
@@ -871,12 +867,8 @@ const (
 	preRefreshSkipCandidate
 )
 
-// revalidateRefreshedAccount verifies group membership, schedulability, deny
-// list, and strict proxy eligibility on a refreshed/re-read Account (S2).
-func (s *AntigravityGatewayService) revalidateRefreshedAccount(ctx context.Context, acc *Account, groupID int64) (string, bool) {
-	return s.revalidateRefreshedAccountForMode(ctx, acc, groupID, false)
-}
-
+// revalidateRefreshedAccountForMode verifies group membership, schedulability,
+// deny list, and strict proxy eligibility on a refreshed/re-read Account (S2).
 func (s *AntigravityGatewayService) revalidateRefreshedAccountForMode(ctx context.Context, acc *Account, groupID int64, allowMarket bool) (string, bool) {
 	if acc == nil || acc.Type != AccountTypeOAuth || !IsAntigravityAccountUsable(acc.Platform, acc.Credentials) {
 		return "", false
@@ -912,10 +904,6 @@ func isPermanentRefreshError(err error) bool {
 		return oauthErr.Kind == antigravity.ErrKindAccountAuthRevoked
 	}
 	return false
-}
-
-func (s *AntigravityGatewayService) maybePreRefresh(ctx context.Context, fresh *Account, proxyURL string, groupID int64, deadline time.Time) (*Account, string, preRefreshOutcome) {
-	return s.maybePreRefreshForMode(ctx, fresh, proxyURL, groupID, deadline, false)
 }
 
 func (s *AntigravityGatewayService) maybePreRefreshForMode(ctx context.Context, fresh *Account, proxyURL string, groupID int64, deadline time.Time, allowMarket bool) (*Account, string, preRefreshOutcome) {

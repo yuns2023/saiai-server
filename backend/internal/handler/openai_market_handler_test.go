@@ -67,4 +67,11 @@ func TestOpenAIMarketHandlerResponsesAndWSRejections(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, http.StatusServiceUnavailable, rej.status)
 	require.Equal(t, service.MarketNoSellerUnderCapType, rej.errType)
+
+	// 4. AcquireAccountSlotForWaitPlan refuses AccountID <= 0 (never waits on account 0).
+	ch := &ConcurrencyHelper{}
+	streamStarted := false
+	_, err := ch.AcquireAccountSlotForWaitPlan(c3, &service.AccountWaitPlan{AccountID: 0, MaxConcurrency: 1}, false, &streamStarted)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "account id")
 }

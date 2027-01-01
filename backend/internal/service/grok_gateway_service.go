@@ -709,10 +709,6 @@ func (s *GrokGatewayService) sortCandidatesByLoad(ctx context.Context, candidate
 	})
 }
 
-func (s *GrokGatewayService) verifyAuthoritativeAccount(ctx context.Context, accountID, groupID int64) (*Account, string, error) {
-	return s.verifyAuthoritativeAccountForMode(ctx, accountID, groupID, false, false)
-}
-
 func (s *GrokGatewayService) verifyAuthoritativeAccountForMode(ctx context.Context, accountID, groupID int64, allowMarket, controlPath bool) (*Account, string, error) {
 	if s.accountRepo == nil {
 		return nil, "", ErrAccountNotFound
@@ -745,10 +741,6 @@ func (s *GrokGatewayService) verifyAuthoritativeAccountForMode(ctx context.Conte
 		return nil, "", err
 	}
 	return fresh, proxyURL, nil
-}
-
-func (s *GrokGatewayService) revalidateRefreshedAccount(ctx context.Context, acc *Account, groupID int64) (string, bool) {
-	return s.revalidateRefreshedAccountForMode(ctx, acc, groupID, false)
 }
 
 func (s *GrokGatewayService) revalidateRefreshedAccountForMode(ctx context.Context, acc *Account, groupID int64, allowMarket bool) (string, bool) {
@@ -790,10 +782,6 @@ func isPermanentGrokRefreshError(err error) bool {
 		return true
 	}
 	return grok.IsOAuthErrorKind(err, grok.ErrKindAccountAuthRevoked)
-}
-
-func (s *GrokGatewayService) maybePreRefresh(ctx context.Context, fresh *Account, proxyURL string, groupID int64, deadline time.Time) (*Account, string, preRefreshOutcome) {
-	return s.maybePreRefreshForMode(ctx, fresh, proxyURL, groupID, deadline, false)
 }
 
 func (s *GrokGatewayService) maybePreRefreshForMode(ctx context.Context, fresh *Account, proxyURL string, groupID int64, deadline time.Time, allowMarket bool) (*Account, string, preRefreshOutcome) {
@@ -883,12 +871,8 @@ func (s *GrokGatewayService) maybePreRefreshForMode(ctx context.Context, fresh *
 	}
 }
 
-// refreshAfter401 triggers ONE GrokRefreshManual refresh for accountID (or
+// refreshAfter401ForMode triggers ONE GrokRefreshManual refresh for accountID (or
 // re-reads DB if another process holds the lock and already rotated the token).
-func (s *GrokGatewayService) refreshAfter401(ctx context.Context, fresh *Account, usedVersion int64, groupID int64, deadline time.Time) (*Account, string, bool) {
-	return s.refreshAfter401ForMode(ctx, fresh, usedVersion, groupID, deadline, false)
-}
-
 func (s *GrokGatewayService) refreshAfter401ForMode(ctx context.Context, fresh *Account, usedVersion int64, groupID int64, deadline time.Time, allowMarket bool) (*Account, string, bool) {
 	if s.oauthService == nil || fresh == nil {
 		return nil, "", false

@@ -179,9 +179,27 @@ func TestMarketListingServicePlatformScopedAndVisibilityGating(t *testing.T) {
 	_, err = svc.OwnerSetWithAsk(ctx, ownerID, grokAcc.ID, 55, true, MarketRateInput{})
 	require.ErrorIs(t, err, ErrGroupPlatformNotUserVisible)
 
-	// Unlist remains allowed even when platform is hidden.
+	// Unlist remains allowed even when platform is hidden, AND an already-listed
+	// account on a hidden platform must show CanUnlist=true (skipping cooldown)
+	// and allow switching back to self-use.
+	tierID := int64(55)
+	cooldownUntil := time.Now().Add(2 * time.Hour)
+	repo.listing.Status = MarketListingStatusListed
+	repo.listing.SelectedGroupID = &tierID
+	repo.nextSwitch = &cooldownUntil
+	listedHiddenView, err := svc.OwnerGet(ctx, ownerID, grokAcc.ID)
+	require.NoError(t, err)
+	require.Empty(t, listedHiddenView.AllowedTiers)
+	require.False(t, listedHiddenView.CanList)
+	require.True(t, listedHiddenView.CanUnlist, "already-listed account on hidden platform must be able to unlist immediately")
+	require.Nil(t, listedHiddenView.NextSwitchAt, "hidden platform take-back skips switch cooldown")
+
 	_, err = svc.OwnerSetWithAsk(ctx, ownerID, grokAcc.ID, 0, false, MarketRateInput{})
 	require.NoError(t, err)
+	// Restore unlisted state for subsequent checks.
+	repo.listing.Status = MarketListingStatusUnlisted
+	repo.listing.SelectedGroupID = nil
+	repo.nextSwitch = nil
 
 	// AdminGet queries with account.Platform == PlatformGrok (never PlatformAnthropic!).
 	repo.tierPlatformQueries = nil
