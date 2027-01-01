@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup, localMidnight, rangeProblem, rfc3339, utcWindow } from '../hosted'
+import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup, localMidnight, rangeProblem, rfc3339, sellPlanName, utcWindow } from '../hosted'
 
 /** Runs the block with the process time zone switched (Node re-reads TZ on assignment). */
 function inZone(zone: string, fn: () => void): () => void {
@@ -101,5 +101,24 @@ describe('hosted group rate', () => {
     expect(groupLabel({ ...normal, name: 'Pro/Standard' }, t)).toBe('Pro/Standard')
     expect(groupLabel({ name: 'Max', hosted_usage_enabled: false }, t)).toBe('Max')
     expect(groupLabel(null, t)).toBe('')
+  })
+
+  it('formats selling plan names across Claude, Codex, Antigravity, Grok, and custom slugs', () => {
+    expect(sellPlanName('pro')).toBe('Pro/Standard')
+    expect(sellPlanName('max')).toBe('Max/Premium')
+    expect(sellPlanName('ultra')).toBe('Ultra')
+    expect(sellPlanName('codex_plus')).toBe('Codex Plus')
+    expect(sellPlanName('codex_pro')).toBe('Codex Pro')
+    expect(sellPlanName('codex_team')).toBe('Codex Team')
+    expect(sellPlanName('agy_standard')).toBe('Antigravity Standard')
+    expect(sellPlanName('agy_pro')).toBe('Antigravity Pro')
+    expect(sellPlanName('agy_ultra')).toBe('Antigravity Ultra')
+    expect(sellPlanName('grok_pro')).toBe('Grok Pro')
+    expect(sellPlanName('grok_heavy')).toBe('Grok Heavy')
+    expect(sellPlanName('CODEX_PRO')).toBe('Codex Pro')
+    expect(sellPlanName('  custom_plan_v2  ')).toBe('custom_plan_v2')
+    expect(sellPlanName('')).toBe('')
+    expect(sellPlanName(null)).toBe('')
+    expect(sellPlanName(undefined)).toBe('')
   })
 })

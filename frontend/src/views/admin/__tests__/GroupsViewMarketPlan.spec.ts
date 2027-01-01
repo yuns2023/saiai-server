@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { antigravityPlatformEnabled, grokPlatformEnabled } from '@/utils/platforms'
 
 const groupsApi = vi.hoisted(() => ({
   list: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock('@/api/admin', () => ({
   }
 }))
 vi.mock('@/composables/useAntigravitySwitch', () => ({ loadAntigravityPlatformSwitch: async () => false }))
+vi.mock('@/composables/useGrokSwitch', () => ({ loadGrokPlatformSwitch: async () => false }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => appStore }))
 vi.mock('@/stores/onboarding', () => ({ useOnboardingStore: () => ({ isCurrentStep: () => false, nextStep: vi.fn() }) }))
 vi.mock('@/composables/usePersistedPageSize', () => ({ getPersistedPageSize: () => 20 }))
@@ -43,7 +45,12 @@ const stubs = {
   ConfirmDialog: true,
   Pagination: true,
   EmptyState: true,
-  Select: true,
+  Select: {
+    props: ['modelValue', 'options', 'disabled'],
+    emits: ['update:modelValue'],
+    template:
+      '<select class="select-stub" :value="modelValue ?? \'\'" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="o in (options || [])" :key="String(o.value)" :value="o.value">{{ o.label }}</option></select>'
+  },
   PlatformIcon: true,
   Icon: true,
   GroupRateMultipliersModal: true,
@@ -94,11 +101,18 @@ async function openEdit(w: Awaited<ReturnType<typeof mountView>>, id: number) {
 describe('GroupsView: 套餐 of a market tier', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    antigravityPlatformEnabled.value = false
+    grokPlatformEnabled.value = false
     groupsApi.getUsageSummary.mockResolvedValue([])
     groupsApi.getCapacitySummary.mockResolvedValue([])
     groupsApi.getAll.mockResolvedValue([])
     groupsApi.update.mockResolvedValue(group())
     groupsApi.create.mockResolvedValue(group())
+  })
+
+  afterEach(() => {
+    antigravityPlatformEnabled.value = false
+    grokPlatformEnabled.value = false
   })
 
   it('the list shows the plan next to the tier badge, and flags a tier without one', async () => {
@@ -198,5 +212,36 @@ describe('GroupsView: 套餐 of a market tier', () => {
     await w.get('#create-group-form').trigger('submit')
     await flushPromises()
     expect(groupsApi.create.mock.calls[2][0]).toMatchObject({ market_tier: true, market_plan: 'pro' })
+  })
+
+  it('create multi-platform: supports openai, antigravity, and grok presets and resets market_plan on platform switch', async () => {
+    antigravityPlatformEnabled.value = true
+    grokPlatformEnabled.value = true
+    const w = await mountView()
+    const createButton = w.findAll('button').find((b) => b.text().includes('admin.groups.createGroup'))
+    await createButton!.trigger('click')
+    await w.get('#create-group-form [data-tour=group-form-name]').setValue('Codex Pro Tier')
+    await w.get('#create-group-form [data-testid=market-tier-checkbox]').setValue(true)
+    await w.get('#create-group-form [data-testid=market-plan-preset-pro]').trigger('click')
+    expect((w.get('#create-group-form [data-testid=market-plan-input]').element as HTMLInputElement).value).toBe('pro')
+
+    // Switch platform to openai: market_tier stays checked, stale anthropic plan is cleared, codex presets appear.
+    const platformSelect = w.get('#create-group-form [data-tour=group-form-platform]')
+    await platformSelect.setValue('openai')
+    await flushPromises()
+    expect((w.get('#create-group-form [data-testid=market-tier-checkbox]').element as HTMLInputElement).checked).toBe(true)
+    expect((w.get('#create-group-form [data-testid=market-plan-input]').element as HTMLInputElement).value).toBe('')
+    expect(w.find('#create-group-form [data-testid=market-plan-preset-codex_pro]').exists()).toBe(true)
+    await w.get('#create-group-form [data-testid=market-plan-preset-codex_pro]').trigger('click')
+    expect((w.get('#create-group-form [data-testid=market-plan-input]').element as HTMLInputElement).value).toBe('codex_pro')
+
+    // Switch to grok: codex_pro is cleared and grok presets appear.
+    await platformSelect.setValue('grok')
+    await flushPromises()
+    expect((w.get('#create-group-form [data-testid=market-plan-input]').element as HTMLInputElement).value).toBe('')
+    await w.get('#create-group-form [data-testid=market-plan-preset-grok_heavy]').trigger('click')
+    await w.get('#create-group-form').trigger('submit')
+    await flushPromises()
+    expect(groupsApi.create.mock.calls[0][0]).toMatchObject({ platform: 'grok', market_tier: true, market_plan: 'grok_heavy' })
   })
 })

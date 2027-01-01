@@ -137,7 +137,7 @@ describe('GroupsView: antigravity follows the server platform switch', () => {
     antigravityPlatformEnabled.value = false
   })
 
-  it('switch on: hosted usage is available for exclusive standard antigravity groups while market tier stays hidden', async () => {
+  it('switch on: hosted usage and market tier are both shown for antigravity groups with mutually exclusive eligibility', async () => {
     switches.load.mockImplementation(async () => {
       antigravityPlatformEnabled.value = true
       return true
@@ -152,20 +152,46 @@ describe('GroupsView: antigravity follows the server platform switch', () => {
       hosted_usage_enabled: false,
       market_tier: false
     })
-    groupsApi.list.mockResolvedValue({ items: [agyExclusive], total: 1, page: 1, page_size: 20, pages: 1 })
-    groupsApi.getAll.mockResolvedValue([agyExclusive])
+    const agyMarketCandidate = group({
+      id: 5,
+      name: 'agy-market-candidate',
+      platform: 'antigravity',
+      is_exclusive: false,
+      subscription_type: 'standard',
+      rate_multiplier: 1.2,
+      hosted_usage_enabled: false,
+      market_tier: false,
+      market_plan: null
+    })
+    groupsApi.list.mockResolvedValue({ items: [agyExclusive, agyMarketCandidate], total: 2, page: 1, page_size: 20, pages: 1 })
+    groupsApi.getAll.mockResolvedValue([agyExclusive, agyMarketCandidate])
 
     const w = mount(GroupsView, { global: { stubs } })
     await flushPromises()
-    const editBtn = w.findAll('button').find((b) => b.text().includes('common.edit'))
-    expect(editBtn).toBeDefined()
-    await editBtn!.trigger('click')
-    await flushPromises()
+    const editButtons = w.findAll('button').filter((b) => b.text().includes('common.edit'))
+    expect(editButtons).toHaveLength(2)
 
+    // Rate 0 exclusive group: hosted usage enabled, market tier section visible but checkbox disabled
+    await editButtons[0]!.trigger('click')
+    await flushPromises()
     const hostedCheckbox = w.find('[data-testid="hosted-usage-checkbox"]')
     expect(hostedCheckbox.exists()).toBe(true)
     expect((hostedCheckbox.element as HTMLInputElement).disabled).toBe(false)
-    expect(w.find('[data-testid="market-tier-section"]').exists()).toBe(false)
+    expect(w.find('[data-testid="market-tier-section"]').exists()).toBe(true)
+    expect((w.get('[data-testid="market-tier-checkbox"]').element as HTMLInputElement).disabled).toBe(true)
+    await w.findAll('button').find((b) => b.text().includes('common.cancel'))!.trigger('click')
+    await flushPromises()
+
+    // Rate > 0 non-hosted standard group: market tier enabled with Antigravity plan presets
+    await editButtons[1]!.trigger('click')
+    await flushPromises()
+    const tierCheckbox = w.get('[data-testid="market-tier-checkbox"]')
+    expect((tierCheckbox.element as HTMLInputElement).disabled).toBe(false)
+    await tierCheckbox.setValue(true)
+    await flushPromises()
+    expect(w.find('[data-testid="market-plan-preset-agy_standard"]').exists()).toBe(true)
+    expect(w.find('[data-testid="market-plan-preset-agy_pro"]').exists()).toBe(true)
+    expect(w.find('[data-testid="market-plan-preset-agy_ultra"]').exists()).toBe(true)
     antigravityPlatformEnabled.value = false
   })
 })

@@ -250,6 +250,45 @@ describe('user KeysView: 最高价 on free-price tiers', () => {
     await pickAsk()
     expect(mocks.update).toHaveBeenLastCalledWith(12, { group_id: 7 })
   })
+
+  it('supports buyer market_max_rate input, validation, and display on openai, antigravity, and grok ask tiers', async () => {
+    const oaiAsk = {
+      id: 17, name: 'Codex Free', platform: 'openai', status: 'active', subscription_type: 'standard', rate_multiplier: 1,
+      market_tier: true, market_pricing: 'ask', market_ask_min: '0.1000', market_ask_max: '0.4000', market_ask_step: '0.0200'
+    } as Group
+    const agyAsk = {
+      id: 18, name: 'AGY Free', platform: 'antigravity', status: 'active', subscription_type: 'standard', rate_multiplier: 1,
+      market_tier: true, market_pricing: 'ask', market_ask_min: '0.1500', market_ask_max: '0.5000', market_ask_step: '0.0500'
+    } as Group
+    const grokAsk = {
+      id: 19, name: 'Grok Free', platform: 'grok', status: 'active', subscription_type: 'standard', rate_multiplier: 1,
+      market_tier: true, market_pricing: 'ask', market_ask_min: '0.2000', market_ask_max: '0.7000', market_ask_step: '0.0500'
+    } as Group
+    mocks.getAvailable.mockResolvedValue([plain, oaiAsk, agyAsk, grokAsk])
+    list([
+      makeKey({ id: 21, group_id: 17, group: oaiAsk, market_max_rate: '0.3000' }),
+      makeKey({ id: 22, group_id: 18, group: agyAsk, market_max_rate: '0.2500' }),
+      makeKey({ id: 23, group_id: 19, group: grokAsk, market_max_rate: '0.5500' })
+    ])
+    const wrapper = await mountView()
+    const badges = wrapper.findAll('[data-testid=key-ask-badge]').map((b) => b.text().replace(/\s+/g, ' '))
+    expect(badges).toEqual([
+      'keys.market.askGroupRate:{"min":"0.10","max":"0.40"} · keys.market.capShown:{"cap":"0.30"}',
+      'keys.market.askGroupRate:{"min":"0.15","max":"0.50"} · keys.market.capShown:{"cap":"0.25"}',
+      'keys.market.askGroupRate:{"min":"0.20","max":"0.70"} · keys.market.capShown:{"cap":"0.55"}'
+    ])
+
+    await wrapper.find('[data-tour="keys-create-btn"]').trigger('click')
+    await wrapper.find('[data-tour="key-form-name"]').setValue('Grok buyer key')
+    await wrapper.find('[data-tour="key-form-group"]').setValue('19')
+    expect(wrapper.get('[data-testid=key-cap-range]').text()).toBe('keys.market.capRange:{"min":"0.20","max":"0.70"}')
+    await wrapper.get('[data-testid=key-cap-input]').setValue('0.45')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+    expect(mocks.create.mock.calls[0][1]).toBe(19)
+    expect(mocks.create.mock.calls[0][9]).toBe('0.45')
+  })
 })
 
 describe('user KeysView: ask tier edge cases', () => {

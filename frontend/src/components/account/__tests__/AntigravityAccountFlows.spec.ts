@@ -138,10 +138,11 @@ afterEach(() => {
 })
 
 describe('AntigravityAccountFlows', () => {
-  it('CreateAccountModal shows Antigravity only when switch is ON and filters self-use groups', async () => {
+  it('CreateAccountModal shows Antigravity only when switch is ON and filters eligible groups (including market tiers, excluding impossible flags)', async () => {
+    const impossibleGroup = { ...marketGroup, id: 104, name: 'ag-invalid', hosted_usage_enabled: true }
     antigravityPlatformEnabled.value = false
     const wOff = shallowMount(CreateAccountModal, {
-      props: { show: true, proxies: [], groups: [selfUseGroup, marketGroup, hostedGroup] as any, groupsLoadState: 'loaded' },
+      props: { show: true, proxies: [], groups: [selfUseGroup, marketGroup, hostedGroup, impossibleGroup] as any, groupsLoadState: 'loaded' },
       global: { stubs: { BaseDialog: BaseDialogStub } }
     })
     expect(wOff.find('[data-testid="platform-antigravity"]').exists()).toBe(false)
@@ -149,14 +150,14 @@ describe('AntigravityAccountFlows', () => {
 
     antigravityPlatformEnabled.value = true
     const w = shallowMount(CreateAccountModal, {
-      props: { show: true, proxies: [], groups: [selfUseGroup, marketGroup, hostedGroup] as any, groupsLoadState: 'loaded' },
+      props: { show: true, proxies: [], groups: [selfUseGroup, marketGroup, hostedGroup, impossibleGroup] as any, groupsLoadState: 'loaded' },
       global: { stubs: { BaseDialog: BaseDialogStub } }
     })
     await w.get('[data-testid="platform-antigravity"]').trigger('click')
     await flushPromises()
     expect(w.find('[data-testid="antigravity-oauth-only-notice"]').exists()).toBe(true)
     const gs = w.findComponent({ name: 'GroupSelector' })
-    expect((gs.props('groups') as Array<{ id: number }>).map(g => g.id)).toEqual([101, 103])
+    expect((gs.props('groups') as Array<{ id: number }>).map(g => g.id)).toEqual([101, 102, 103])
     w.unmount()
   })
 

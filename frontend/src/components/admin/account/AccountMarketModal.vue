@@ -46,8 +46,8 @@
           <option v-for="opt in planOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>
         <p v-if="view.listing?.status === 'revoked'" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="market-regrant-hint">{{ t('market.account.regrantHint') }}</p>
-        <p class="mt-1 text-xs text-gray-500" data-testid="market-kind">{{ t('market.account.kind', { kind: planKindName(account?.claude_plan_kind) || t('admin.accounts.planKind.unknown') }) }}</p>
-        <p v-if="kindMismatch" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="market-kind-mismatch">
+        <p v-if="platform === 'anthropic'" class="mt-1 text-xs text-gray-500" data-testid="market-kind">{{ t('market.account.kind', { kind: planKindName(account?.claude_plan_kind) || t('admin.accounts.planKind.unknown') }) }}</p>
+        <p v-if="platform === 'anthropic' && kindMismatch" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="market-kind-mismatch">
           {{ t('market.account.kindMismatch', { kind: planKindName(account?.claude_plan_kind), plan: marketPlanForKind(account?.claude_plan_kind) }) }}
         </p>
       </div>
@@ -114,7 +114,7 @@ import { adminAPI } from '@/api/admin'
 import type { AdminMarketListingView, MarketTierOption } from '@/api/admin/market'
 import { useAppStore } from '@/stores/app'
 import type { Account, AdminGroup } from '@/types'
-import { groupAskRange, isAskGroup, marketErrorText, marketPlanOptions, planTiers, priceText, validMarketPlan } from '@/utils/market'
+import { groupAskRange, isAskGroup, marketErrorText, marketPlanLabel, marketPlanOptions, marketReasonText, planTiers, priceText, validMarketPlan } from '@/utils/market'
 import { kindPlanMismatch, marketPlanForKind, planKindName } from '@/utils/planKind'
 
 const props = defineProps<{ show: boolean; account: Account | null }>()
@@ -179,12 +179,18 @@ const kindMismatch = computed(() => kindPlanMismatch(props.account?.claude_plan_
 const savedPlan = computed(() => view.value?.listing?.plan ?? '')
 const platform = computed(() => props.account?.platform)
 
+function planOptionLabel(slug: string): string {
+  const name = marketPlanLabel(slug)
+  return name && name !== slug ? `${name} (${slug})` : slug
+}
+
 /** Plans of the platform's live tiers, plus the stored one if no live tier carries it any more. */
 const planOptions = computed(() => {
-  const opts = marketPlanOptions(groups.value, platform.value).map((p) => ({ value: p, label: p }))
+  const opts = marketPlanOptions(groups.value, platform.value).map((p) => ({ value: p, label: planOptionLabel(p) }))
   if (savedPlan.value && !opts.some((o) => o.value === savedPlan.value)) {
+    const base = planOptionLabel(savedPlan.value)
     // "no live tier" only when the group list was read; after a failed read it is just unknown.
-    opts.push({ value: savedPlan.value, label: tiersFailed.value ? savedPlan.value : `${savedPlan.value}（${t('market.account.planNoTier')}）` })
+    opts.push({ value: savedPlan.value, label: tiersFailed.value ? base : `${base}（${t('market.account.planNoTier')}）` })
   }
   return opts
 })
@@ -208,7 +214,7 @@ const derivedTiers = computed(() => {
 })
 
 function reasonText(code: string): string {
-  return te(`market.reasons.${code}`) ? t(`market.reasons.${code}`) : t('market.reasons.other', { code })
+  return marketReasonText(code, t, te)
 }
 
 /** Whether the owner or the listing (version, status, plan, created/removed) changed since the form was loaded. */

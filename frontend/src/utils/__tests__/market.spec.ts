@@ -10,19 +10,26 @@ import {
   isAskGroup,
   isMarketTierEligible,
   keyMarketErrorText,
+  MARKET_REASON_CODES,
   marketErrorCode,
   marketErrorText,
+  marketPlanLabel,
   marketPlanOptions,
+  marketPlanPresets,
+  marketReasonText,
   normalisePrice,
   planTiers,
   priceText,
   samePrice,
+  supportsMarketTier,
   usageRateText,
   validCutRate,
   validIntIn,
   validMarketPlan,
   validMinConvert
 } from '../market'
+import zh from '@/i18n/locales/zh'
+import en from '@/i18n/locales/en'
 
 const t = (key: string) => key
 
@@ -51,16 +58,59 @@ describe('market utils', () => {
     expect(validIntIn('', 0, 90)).toBe(false)
   })
 
-  it('tier eligibility mirrors the server rule', () => {
+  it('tier eligibility mirrors the server rule across anthropic, openai, antigravity, and grok', () => {
     const ok = { platform: 'anthropic', subscription_type: 'standard', hosted_usage_enabled: false, rate_multiplier: 1.2, fallback_group_id: null }
-    expect(isMarketTierEligible(ok)).toBe(true)
-    expect(isMarketTierEligible({ ...ok, platform: 'openai' })).toBe(false)
+    for (const platform of ['anthropic', 'openai', 'antigravity', 'grok']) {
+      expect(supportsMarketTier(platform), platform).toBe(true)
+      expect(isMarketTierEligible({ ...ok, platform }), platform).toBe(true)
+    }
+    for (const platform of ['gemini', 'sora', '', undefined]) {
+      expect(supportsMarketTier(platform), String(platform)).toBe(false)
+      expect(isMarketTierEligible({ ...ok, platform }), String(platform)).toBe(false)
+    }
     expect(isMarketTierEligible({ ...ok, subscription_type: 'subscription' })).toBe(false)
     expect(isMarketTierEligible({ ...ok, hosted_usage_enabled: true })).toBe(false)
     expect(isMarketTierEligible({ ...ok, rate_multiplier: 0 })).toBe(false)
     expect(isMarketTierEligible({ ...ok, rate_multiplier: 0.00004 })).toBe(false)
     expect(isMarketTierEligible({ ...ok, rate_multiplier: '' })).toBe(false)
     expect(isMarketTierEligible({ ...ok, fallback_group_id: 5 })).toBe(false)
+  })
+
+  it('provides per-platform market plan presets, display labels, and custom slug fallback', () => {
+    expect(marketPlanPresets('anthropic').map((p) => p.slug)).toEqual(['pro', 'max', 'ultra'])
+    expect(marketPlanPresets('openai').map((p) => p.slug)).toEqual(['codex_plus', 'codex_pro', 'codex_team'])
+    expect(marketPlanPresets('antigravity').map((p) => p.slug)).toEqual(['agy_standard', 'agy_pro', 'agy_ultra'])
+    expect(marketPlanPresets('grok').map((p) => p.slug)).toEqual(['grok_pro', 'grok_heavy'])
+    expect(marketPlanPresets('gemini')).toEqual([])
+
+    expect(marketPlanLabel('pro')).toBe('Pro/Standard')
+    expect(marketPlanLabel('max')).toBe('Max/Premium')
+    expect(marketPlanLabel('ultra')).toBe('Ultra')
+    expect(marketPlanLabel('codex_plus')).toBe('Codex Plus')
+    expect(marketPlanLabel('codex_pro')).toBe('Codex Pro')
+    expect(marketPlanLabel('codex_team')).toBe('Codex Team')
+    expect(marketPlanLabel('agy_standard')).toBe('Antigravity Standard')
+    expect(marketPlanLabel('agy_pro')).toBe('Antigravity Pro')
+    expect(marketPlanLabel('agy_ultra')).toBe('Antigravity Ultra')
+    expect(marketPlanLabel('grok_pro')).toBe('Grok Pro')
+    expect(marketPlanLabel('grok_heavy')).toBe('Grok Heavy')
+    expect(marketPlanLabel(' custom_tier_1 ')).toBe('custom_tier_1')
+    expect(marketPlanLabel('')).toBe('')
+    expect(marketPlanLabel(null)).toBe('')
+  })
+
+  it('covers all backend ineligible reasons in zh and en locales', () => {
+    expect(MARKET_REASON_CODES).toContain('not_oauth')
+    expect(MARKET_REASON_CODES).toContain('missing_platform_marker')
+    for (const code of MARKET_REASON_CODES) {
+      expect((zh.market.reasons as Record<string, unknown>)[code], `zh:${code}`).toBeTypeOf('string')
+      expect((en.market.reasons as Record<string, unknown>)[code], `en:${code}`).toBeTypeOf('string')
+    }
+    const te = (key: string) => key === 'market.reasons.not_oauth' || key === 'market.reasons.missing_platform_marker'
+    const tp = (key: string, p?: Record<string, unknown>) => (p ? `${key}:${JSON.stringify(p)}` : key)
+    expect(marketReasonText('not_oauth', tp, te)).toBe('market.reasons.not_oauth')
+    expect(marketReasonText('missing_platform_marker', tp, te)).toBe('market.reasons.missing_platform_marker')
+    expect(marketReasonText('unknown_code', tp, te)).toBe('market.reasons.other:{"code":"unknown_code"}')
   })
 
   it('maps tier errors to plain text and keeps the server bound for invalid params', () => {

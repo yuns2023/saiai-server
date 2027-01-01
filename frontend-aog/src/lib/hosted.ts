@@ -164,13 +164,25 @@ export function planKindName(kind: string | null | undefined): string {
   return (kind && PLAN_KIND_NAMES[kind]) || ''
 }
 
-const SELL_PLAN_NAMES: Record<string, string> = { pro: 'Pro/Standard', max: 'Max/Premium', ultra: 'Ultra' }
+const SELL_PLAN_NAMES: Record<string, string> = {
+  pro: 'Pro/Standard',
+  max: 'Max/Premium',
+  ultra: 'Ultra',
+  codex_plus: 'Codex Plus',
+  codex_pro: 'Codex Pro',
+  codex_team: 'Codex Team',
+  agy_standard: 'Antigravity Standard',
+  agy_pro: 'Antigravity Pro',
+  agy_ultra: 'Antigravity Ultra',
+  grok_pro: 'Grok Pro',
+  grok_heavy: 'Grok Heavy'
+}
 
-/** The 套餐 a listing sells under, named like its tiers: pro → Pro/Standard, max → Max/Premium; '' when none. */
+/** The 套餐 a listing sells under, named like its tiers: pro → Pro/Standard, codex_plus → Codex Plus, etc.; trimmed slug for custom plans; '' when none. */
 export function sellPlanName(slug: string | null | undefined): string {
   const s = clean(slug)
   if (!s) return ''
-  return SELL_PLAN_NAMES[s.toLowerCase()] ?? planName(s)
+  return SELL_PLAN_NAMES[s.toLowerCase()] ?? s
 }
 
 const ACCOUNT_TYPE_LABELS: Record<string, string> = {

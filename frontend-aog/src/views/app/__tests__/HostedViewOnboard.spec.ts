@@ -129,7 +129,7 @@ describe('HostedView self-onboarding', () => {
   it('switch off: no form, the old empty text', async () => {
     const w = await mountView({ config: OFF })
     expect(w.find('[data-testid=onboard]').exists()).toBe(false)
-    expect(w.get('[data-testid=hosted-empty]').text()).toContain('管理员把你的 Claude 号分配给你之后')
+    expect(w.get('[data-testid=hosted-empty]').text()).toContain('管理员把你的账号分配给你之后')
   })
 
   it('a server without self-onboarding counts as off', async () => {

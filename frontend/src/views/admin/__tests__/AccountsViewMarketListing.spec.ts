@@ -47,9 +47,10 @@ const SlotLayout = defineComponent({
 })
 
 const UPDATED_AT = '2026-12-01T00:00:00Z'
-const row = (marketListing: unknown) => ({
+const row = (marketListing: unknown, over: Record<string, unknown> = {}) => ({
   id: 1, name: 'acc', platform: 'anthropic', type: 'oauth', status: 'active', schedulable: true,
-  updated_at: UPDATED_AT, last_used_at: null, group_ids: [], groups: [], market_listing: marketListing
+  updated_at: UPDATED_AT, last_used_at: null, group_ids: [], groups: [], market_listing: marketListing,
+  ...over
 })
 const page = (items: unknown[]) => ({ items, total: items.length, page: 1, page_size: 20, pages: 1 })
 
@@ -146,5 +147,18 @@ describe('AccountsView market listing tag freshness', () => {
     expect(mocks.list.mock.calls[0]?.[2]).toMatchObject({ group: '21' })
     expect(mocks.getById).not.toHaveBeenCalled()
     expect(vm.accounts).toEqual([])
+  })
+
+  it('refreshes non-Anthropic (openai/antigravity/grok) account rows after sharing changes', async () => {
+    mocks.list.mockResolvedValueOnce(page([row(null, { id: 42, platform: 'openai', owner_user_id: 7 })]))
+    const w = await render()
+    const vm = w.vm as unknown as VM
+    mocks.getById.mockResolvedValueOnce(row({ group_id: 51, status: 'listed', ask_rate: '0.25' }, { id: 42, platform: 'openai', owner_user_id: 7 }))
+
+    w.findComponent(AccountMarketModal).vm.$emit('updated', { account_id: 42 })
+    await flushPromises()
+
+    expect(mocks.getById).toHaveBeenCalledWith(42)
+    expect(vm.accounts[0].market_listing).toEqual({ group_id: 51, status: 'listed', ask_rate: '0.25' })
   })
 })

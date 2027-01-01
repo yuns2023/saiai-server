@@ -93,6 +93,35 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
     await w.find('form').trigger('submit')
     expect(w.emitted('submit')).toBeUndefined()
   })
+
+  it('supports ask-tier 最高价 prefill, validation, and submission for openai, antigravity, and grok plans', async () => {
+    const codexAsk = { id: 17, name: 'Codex 自由价', platform: 'openai', rate_multiplier: 1, market_pricing: 'ask', market_ask_min: '0.1000', market_ask_max: '0.4000', market_ask_step: '0.0200' } as Group
+    const agyAsk = { id: 18, name: 'AGY 自由价', platform: 'antigravity', rate_multiplier: 1, market_pricing: 'ask', market_ask_min: '0.1500', market_ask_max: '0.5000', market_ask_step: '0.0500' } as Group
+    const grokAsk = { id: 19, name: 'Grok 自由价', platform: 'grok', rate_multiplier: 1, market_pricing: 'ask', market_ask_min: '0.2000', market_ask_max: '0.7000', market_ask_step: '0.0500' } as Group
+
+    const w = mount(KeyForm, {
+      props: {
+        groups: [normal, codexAsk, agyAsk, grokAsk],
+        rates: {},
+        platformVisibility: { antigravity: true, grok: true }
+      },
+      global: { plugins: [i18n] }
+    })
+
+    // Selecting Codex ask tier prefills max 0.4 and validates min 0.10
+    await w.get('input[type=radio][value="17"]').setValue(true)
+    expect((w.get('[data-testid=key-cap-input]').element as HTMLInputElement).value).toBe('0.4')
+    await w.get('[data-testid=key-cap-input]').setValue('0.05')
+    expect(w.get('[data-testid=key-cap-error]').text()).toBe('最高价不能低于这个套餐的最低价 0.10。')
+
+    // Switching to Grok ask tier updates validation bounds and submits cleanly
+    await w.get('input[type=radio][value="19"]').setValue(true)
+    await w.get('[data-testid=key-cap-input]').setValue('0.55')
+    await w.find('form').trigger('submit')
+    const [value] = w.emitted('submit')![0] as [KeyFormValue]
+    expect(value.group_id).toBe(19)
+    expect(value.market_max_rate).toBe('0.55')
+  })
 })
 
 /** Disable / Enable and Delete live in the key row's More menu: open it, then pick the item. */
@@ -196,6 +225,44 @@ describe('KeysView 最高价 presence on save', () => {
       await flushPromises()
       expect(notify).toHaveBeenLastCalledWith('error', text)
     }
+  })
+
+  it('renders and edits ask-tier max price on Codex, Antigravity, and Grok keys in KeysView', async () => {
+    const codexAsk = { id: 17, name: 'Codex 自由价', platform: 'openai', rate_multiplier: 1, market_pricing: 'ask', market_ask_min: '0.1000', market_ask_max: '0.4000', market_ask_step: '0.0200' } as Group
+    const agyAsk = { id: 18, name: 'AGY 自由价', platform: 'antigravity', rate_multiplier: 1, market_pricing: 'ask', market_ask_min: '0.1500', market_ask_max: '0.5000', market_ask_step: '0.0500' } as Group
+    const grokAsk = { id: 19, name: 'Grok 自由价', platform: 'grok', rate_multiplier: 1, market_pricing: 'ask', market_ask_min: '0.2000', market_ask_max: '0.7000', market_ask_step: '0.0500' } as Group
+    const items = [
+      key({ id: 31, group_id: 17, group: codexAsk, market_max_rate: '0.3000' }),
+      key({ id: 32, group_id: 18, group: agyAsk, market_max_rate: '0.2500' }),
+      key({ id: 33, group_id: 19, group: grokAsk, market_max_rate: '0.6000' })
+    ]
+    api.list.mockResolvedValue({ items, page: 1, pages: 1, total: items.length })
+    api.available.mockResolvedValue([codexAsk, agyAsk, grokAsk])
+    api.rates.mockResolvedValue({})
+    setActivePinia(createPinia())
+    const appStore = useAppStore()
+    appStore.settings = { antigravity_user_visible_enabled: true, grok_user_visible_enabled: true } as NonNullable<typeof appStore.settings>
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: true, ConnectPanel: true } } })
+    await flushPromises()
+
+    expect(w.findAll('[data-testid=key-group-rate]').map((x) => x.text())).toEqual([
+      '号主定价：官方价的 10%–40%',
+      '号主定价：官方价的 15%–50%',
+      '号主定价：官方价的 20%–70%'
+    ])
+    expect(w.findAll('[data-testid=key-cap-shown]').map((x) => x.text())).toEqual([
+      '最高价：官方价的 30%',
+      '最高价：官方价的 25%',
+      '最高价：官方价的 60%'
+    ])
+
+    api.update.mockResolvedValue(items[2])
+    await w.findAll('button').filter((b) => b.text() === '编辑')[2].trigger('click')
+    await w.get('[data-testid=key-cap-input]').setValue('0.50')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(api.update).toHaveBeenCalledWith(33, expect.objectContaining({ group_id: 19, market_max_rate: '0.5' }))
   })
 })
 
