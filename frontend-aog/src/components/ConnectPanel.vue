@@ -1,11 +1,12 @@
 <script setup lang="ts">
-/** How to point Claude Code at this key: one AITP command (no manual environment-variable setup). */
+/** How to point a supported coding tool at this key: one AITP command (no manual environment-variable setup). */
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { keysApi } from '@/api'
 import { errorMessage, isRejected, rateLimitText, unknownOutcomeMessage, type ApiError } from '@/api/client'
 import { intlLocale } from '@/i18n'
 import { money } from '@/lib/format'
+import { isSupportedPlatform, PLATFORM_META, type SupportedPlatform } from '@/lib/platforms'
 import { zeroBalanceHint } from '@/lib/wallet'
 import { useAdminContact } from '@/lib/contact'
 import { useAppStore } from '@/stores/app'
@@ -36,6 +37,7 @@ const props = withDefaults(
   defineProps<{
     apiKey: string
     apiKeyId: number
+    platform?: SupportedPlatform | null
     supported?: boolean
     keyExpired?: boolean
     keyDisabled?: boolean
@@ -43,6 +45,7 @@ const props = withDefaults(
     spendsWallet?: boolean
   }>(),
   {
+    platform: null,
     supported: true,
     keyExpired: false,
     keyDisabled: false,
@@ -90,7 +93,12 @@ const shells: Array<{ id: Shell; label: string }> = [
   { id: 'powershell', label: 'Windows' }
 ]
 
-const snippet = computed(() => connectSnippet(app.apiBaseUrl, props.apiKey, shell.value))
+const effectivePlatform = computed<SupportedPlatform>(() =>
+  props.platform && isSupportedPlatform(props.platform) ? props.platform : 'anthropic'
+)
+const toolMeta = computed(() => PLATFORM_META[effectivePlatform.value])
+
+const snippet = computed(() => connectSnippet(app.apiBaseUrl, props.apiKey, shell.value, { platform: effectivePlatform.value }))
 
 /** Shell tabs: one tab stop (the selected tab); arrows, Home and End move and select (WAI-ARIA tabs pattern). */
 const tabButtons = ref<HTMLButtonElement[]>([])
@@ -145,10 +153,10 @@ const current = computed<CodeSlot | undefined>(() => slots.value[slotKey(props.a
 /** The key cannot be used now (expired or switched off): nothing to install. */
 const unusable = computed(() => props.keyExpired || props.keyDisabled)
 
-// Another key, or this key became unusable: drop every result (an in-flight response then finds no slot and is
-// ignored, so no command appears after the key was switched off or expired).
+// Another key, a platform change (key moved to another group), or this key became unusable: drop every result
+// (an in-flight response then finds no slot and is ignored, so no stale command appears).
 watch(
-  () => props.apiKeyId,
+  () => [props.apiKeyId, props.platform] as const,
   () => {
     slots.value = {}
   }
@@ -219,15 +227,18 @@ const expiresText = computed(() =>
 /** The next step after creating a key: only points at a button or command the panel really shows. */
 const nextStep = computed(() => {
   if (!props.supported || unusable.value) return t('keys.createdNextNone')
+  const cmd = toolMeta.value.launchCommand
   if (codeMode.value) {
     // Only point at a command that is on screen; otherwise at the button (reopened panel, failed or expired code).
-    if (shortCommand.value) return t('keys.createdNextCode')
+    if (shortCommand.value) return t('keys.createdNextCode', { cmd })
     if (current.value?.loading) return t('keys.createdNextCodeLoading')
-    return t('keys.createdNextCodeGenerate')
+    return t('keys.createdNextCodeGenerate', { cmd })
   }
-  if (snippet.value.command) return t('keys.createdNext')
+  if (snippet.value.command) return t('keys.createdNext', { cmd })
   return t('keys.createdNextNone')
 })
+
+const afterInstallText = computed(() => t(`connect.afterInstall_${effectivePlatform.value}`))
 
 function codeErrorText(e: unknown): string {
   // No definite answer (a reason on a 5xx included): generic; generating again is harmless.
@@ -241,6 +252,8 @@ function codeErrorText(e: unknown): string {
       return t('connect.codeErrBaseUrl')
     case 'AITP_INSTALL_CODE_KEY_UNUSABLE':
       return t('connect.codeErrKey')
+    case 'AITP_INSTALL_CODE_PLATFORM_UNSUPPORTED':
+      return t('connect.codeErrPlatform')
     default:
       return errorMessage(e, t('connect.codeErrFailed'))
   }
@@ -362,7 +375,7 @@ watch(
 
     <div :id="`connect-panel-${apiKeyId}`" role="tabpanel" :aria-labelledby="`connect-tab-${apiKeyId}-${shell}`" :tabindex="codeMode || snippet.command ? undefined : 0" class="space-y-5" data-testid="connect-tabpanel">
       <div v-if="codeMode" data-testid="connect-code">
-        <h3 class="text-sm font-medium">{{ t('connect.oneLine', { client: CLIENT.displayName }) }}</h3>
+        <h3 class="text-sm font-medium">{{ t('connect.oneLine', { client: CLIENT.displayName, tool: toolMeta.displayName }) }}</h3>
         <p class="mt-1.5 text-xs text-ink-3" data-testid="connect-code-lead">{{ t('connect.codeLead', { minutes: CODE_TTL_MINUTES }) }}</p>
 
         <div v-if="shortCommand" class="mt-3" data-testid="connect-code-command">
@@ -389,28 +402,32 @@ watch(
         </div>
         <p v-if="current?.error" class="mt-2 text-sm text-seal" role="alert" data-testid="connect-code-error">{{ current.error }}<CommunityLink v-if="needsAdmin(current.error)" kind="admin" /></p>
 
-        <!-- The "Key 已创建" line above already says to run claude. -->
-        <p v-if="!justCreated" class="mt-3 text-sm text-ink" data-testid="connect-after-install">{{ t('connect.afterInstall') }}</p>
-        <p class="text-xs text-ink-3" :class="justCreated ? 'mt-3' : 'mt-1.5'" data-testid="connect-hint">
+        <!-- The "Key 已创建" line above already gives the launch command. -->
+        <p v-if="!justCreated" class="mt-3 text-sm text-ink" data-testid="connect-after-install">{{ afterInstallText }}</p>
+        <p v-else-if="effectivePlatform === 'grok'" class="mt-3 text-xs text-ink-2" data-testid="connect-platform-note">{{ t('connect.grokNote') }}</p>
+        <p class="text-xs text-ink-3" :class="justCreated && effectivePlatform !== 'grok' ? 'mt-3' : 'mt-1.5'" data-testid="connect-hint">
           {{ t('connect.oneLineHint', { client: CLIENT.displayName }) }}
           <a :href="CLIENT.repoUrl" target="_blank" rel="noopener noreferrer">{{ t('connect.about', { client: CLIENT.displayName }) }}</a>
           · {{ t('connect.uninstall') }} <code class="font-mono">{{ CLIENT.uninstallCommand }}</code>
         </p>
+        <p class="mt-1.5 text-xs text-ink-3" data-testid="connect-coexist">{{ t('connect.coexist') }}</p>
 
       </div>
 
       <div v-else-if="snippet.command" data-testid="connect-install">
         <div class="flex items-baseline justify-between gap-3">
-          <h3 class="text-sm font-medium">{{ t('connect.oneLine', { client: CLIENT.displayName }) }}</h3>
+          <h3 class="text-sm font-medium">{{ t('connect.oneLine', { client: CLIENT.displayName, tool: toolMeta.displayName }) }}</h3>
           <CopyButton :value="snippet.command" small />
         </div>
         <pre class="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded border border-rule bg-shell px-3 py-2.5 font-mono text-xs leading-5 text-ink">{{ snippet.command }}</pre>
-        <p v-if="!justCreated" class="mt-2 text-sm text-ink" data-testid="connect-after-install">{{ t('connect.afterInstall') }}</p>
-        <p class="text-xs text-ink-3" :class="justCreated ? 'mt-2' : 'mt-1.5'" data-testid="connect-hint">
+        <p v-if="!justCreated" class="mt-2 text-sm text-ink" data-testid="connect-after-install">{{ afterInstallText }}</p>
+        <p v-else-if="effectivePlatform === 'grok'" class="mt-2 text-xs text-ink-2" data-testid="connect-platform-note">{{ t('connect.grokNote') }}</p>
+        <p class="text-xs text-ink-3" :class="justCreated && effectivePlatform !== 'grok' ? 'mt-2' : 'mt-1.5'" data-testid="connect-hint">
           {{ t('connect.oneLineHint', { client: CLIENT.displayName }) }}
           <a :href="CLIENT.repoUrl" target="_blank" rel="noopener noreferrer">{{ t('connect.about', { client: CLIENT.displayName }) }}</a>
           · {{ t('connect.uninstall') }} <code class="font-mono">{{ CLIENT.uninstallCommand }}</code>
         </p>
+        <p class="mt-1.5 text-xs text-ink-3" data-testid="connect-coexist">{{ t('connect.coexist') }}</p>
       </div>
 
       <p v-if="!snippet.command && CLIENT.oneLineInstall" class="text-sm text-ink-2" data-testid="connect-no-oneline">

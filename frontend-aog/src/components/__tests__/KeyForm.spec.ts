@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import KeyForm, { type KeyFormValue } from '../KeyForm.vue'
-import type { ApiKey, Group } from '@/types'
+import { useAppStore } from '@/stores/app'
+import type { ApiKey, Group, PublicSettings } from '@/types'
 
 const group = { id: 2, name: 'Claude', platform: 'anthropic', rate_multiplier: 0.8 } as Group
 const existing = {
@@ -63,24 +65,46 @@ describe('KeyForm numeric fields', () => {
 })
 
 describe('KeyForm groups', () => {
-  it('shows no platform names in the group picker', () => {
+  it('keeps a flat layout when all offered plans share one platform', () => {
     const w = mountForm()
     const options = planOptions(w)
     expect(options).toHaveLength(1)
     expect(options[0]).toMatch(/^Claude · /)
     expect(options[0]).not.toMatch(/anthropic/i)
+    expect(w.findAll('[data-testid^=key-plan-section-header-]')).toHaveLength(0)
     expect(w.findAll('input[type=radio]')).toHaveLength(1)
   })
 
-  it('keeps a key bound to a group outside the picker on its group when saving', async () => {
-    const other = { ...existing, group_id: 5, group: { id: 5, name: 'OpenAI Codex', platform: 'openai' } } as unknown as ApiKey
-    const w = mountForm(other)
+  it('groups plans by platform in PLATFORM_ORDER when 2+ platforms are offered', () => {
+    const groups = [
+      { id: 10, name: 'Grok Std', platform: 'grok', rate_multiplier: 1 },
+      { id: 11, name: 'Codex Std', platform: 'openai', rate_multiplier: 1 },
+      { id: 12, name: 'Claude Std', platform: 'anthropic', rate_multiplier: 1 },
+      { id: 13, name: 'AGY Std', platform: 'antigravity', rate_multiplier: 1 }
+    ] as Group[]
+    const w = mount(KeyForm, { props: { groups, rates: {} }, global: { plugins: [i18n] } })
+    const headers = w.findAll('[data-testid^=key-plan-section-header-]').map((el) => el.text())
+    expect(headers).toEqual(['Claude Code', 'Codex', 'Antigravity', 'Grok'])
+    expect(w.findAll('[data-testid=key-plan-option]')).toHaveLength(4)
+  })
+
+  it('keeps a key bound to a disabled or retired platform on a neutral otherGroup option when saving', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAppStore().settings = { antigravity_user_visible_enabled: false } as PublicSettings
+    const other = { ...existing, group_id: 5, group: { id: 5, name: 'AGY Secret', platform: 'antigravity' } } as unknown as ApiKey
+    const w = mount(KeyForm, { props: { groups: [group], rates: {}, initial: other }, global: { plugins: [pinia, i18n] } })
     expect(planOptions(w)[0]).toBe(i18n.global.t('keys.otherGroup'))
     expect((w.find('input[type=radio][value="5"]').element as HTMLInputElement).checked).toBe(true)
-    expect(w.text()).not.toMatch(/openai/i)
+    expect(w.text()).not.toContain('AGY Secret')
     await w.find('form').trigger('submit')
     const [value] = w.emitted('submit')![0] as [KeyFormValue]
     expect(value.group_id).toBe(5)
+
+    // Turning the switch on lets an off-list Antigravity group keep its own name.
+    useAppStore().settings = { antigravity_user_visible_enabled: true } as PublicSettings
+    await w.vm.$nextTick()
+    expect(planOptions(w)[0]).toBe('AGY Secret')
   })
 })
 

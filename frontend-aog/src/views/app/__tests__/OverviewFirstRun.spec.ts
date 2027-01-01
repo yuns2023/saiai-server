@@ -72,7 +72,7 @@ describe('Overview first-run steps', () => {
     expect(steps.map((s) => s.text())).toEqual([
       '1充值。 去充值',
       '2新建 API Key。 新建 Key',
-      '3复制安装命令，在终端运行一次，然后运行 claude。 去接入'
+      '3复制安装命令，在终端运行一次，然后按提示启动对应工具。 去接入'
     ])
     expect(linkTo(w, '[data-testid=overview-step-1]')).toBe('/billing')
     expect(linkTo(w, '[data-testid=overview-step-2]')).toEqual({ path: '/keys', query: { new: '1' } })
@@ -83,7 +83,7 @@ describe('Overview first-run steps', () => {
     const w = await mountOverview({ locale: 'en', me: { balance: 0 } })
     expect(w.get('[data-testid=overview-step-1]').text()).toContain('Top up.')
     expect(w.get('[data-testid=overview-step-2]').text()).toContain('Create an API key.')
-    expect(w.get('[data-testid=overview-step-3]').text()).toContain('Copy the install command, run it once in a terminal, then run claude.')
+    expect(w.get('[data-testid=overview-step-3]').text()).toContain('Copy the install command, run it once in a terminal, then launch your tool.')
   })
 
   it('credit on hand (the sign-up $1 included): no top-up step, two steps, the balance said under them with a top-up link', async () => {
@@ -142,7 +142,7 @@ describe('Overview zero-balance hint (in place of the no-requests line)', () => 
 
   it('a negative balance is said as it is', async () => {
     const w = await mountOverview({ keys: [key(1, standard)], me: { balance: -0.25 }, locale: 'en' })
-    expect(w.get(hint).text()).toBe('Your balance is -$0.25. Top up before you run claude. Top up')
+    expect(w.get(hint).text()).toBe('Your balance is -$0.25. Top up before using your key. Top up')
   })
 
   it('a balance above 0: the plain no-requests line', async () => {

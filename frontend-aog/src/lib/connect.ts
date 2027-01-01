@@ -1,10 +1,11 @@
 /**
- * Connection instructions for a key (Claude Code only).
+ * Connection instructions for a key across supported coding tools.
  *
  * The site's local client is AITP (github.com/2742zdz/AITP, binary `aitp`).
  * Everything client-specific lives in CLIENT below so a rename or a change to
  * the installer contract is a one-place edit.
  */
+import { isSupportedPlatform, type SupportedPlatform } from '@/lib/platforms'
 
 const shellQuote = (v: string) => `'${v.replace(/'/g, "'\\''")}'`
 const psQuote = (v: string) => `'${v.replace(/'/g, "''")}'`
@@ -15,7 +16,7 @@ const psQuote = (v: string) => `'${v.replace(/'/g, "''")}'`
  */
 export type Shell = 'unix' | 'powershell'
 
-type InstallCommand = (root: string, key: string) => string
+type InstallCommand = (root: string, key: string, platform?: SupportedPlatform) => string
 
 /**
  * Where setup.sh / setup.ps1 are downloaded from: aitp.lol (AITP's GitHub Pages site), which serves the
@@ -30,17 +31,24 @@ const INSTALLER_BASE = 'https://aitp.lol'
  */
 const windowsLine = (ps: string) => `powershell -c "${ps}"`
 
+/** Platform-specific mode flag placed before --base-url / -BaseUrl (matches AITP v0.6.1 & server contract). */
+const PLATFORM_FLAGS: Record<SupportedPlatform, Record<Shell, string>> = {
+  anthropic: { unix: '', powershell: '' },
+  openai: { unix: '--codex-only ', powershell: '-CodexOnly ' },
+  antigravity: { unix: '--antigravity-only ', powershell: '-AntigravityOnly ' },
+  grok: { unix: '--grok-only ', powershell: '-GrokOnly ' }
+}
+
 /**
  * One-line install per shell. `root` is the gateway root without /v1. The installer installs aitp, then runs
- * `aitp init --base-url … --api-key …` and `aitp start`. Keys are
- * [A-Za-z0-9_-] but are quoted anyway.
+ * `aitp init` with the platform-appropriate flag and `aitp start`. Keys are [A-Za-z0-9_-] but are quoted anyway.
  */
 const INSTALL: Record<Shell, InstallCommand> = {
-  unix: (root, key) =>
-    `curl -fsSL ${INSTALLER_BASE}/setup.sh | bash -s -- --base-url ${shellQuote(root)} --api-key ${shellQuote(key)}`,
+  unix: (root, key, platform = 'anthropic') =>
+    `curl -fsSL ${INSTALLER_BASE}/setup.sh | bash -s -- ${PLATFORM_FLAGS[platform].unix}--base-url ${shellQuote(root)} --api-key ${shellQuote(key)}`,
   // setup.ps1 piped into iex only defines Install-Aitp (AITP 0.1.6+ on aitp.lol).
-  powershell: (root, key) =>
-    windowsLine(`irm ${INSTALLER_BASE}/setup.ps1 | iex; Install-Aitp -BaseUrl ${psQuote(root)} -ApiKey ${psQuote(key)}`)
+  powershell: (root, key, platform = 'anthropic') =>
+    windowsLine(`irm ${INSTALLER_BASE}/setup.ps1 | iex; Install-Aitp ${PLATFORM_FLAGS[platform].powershell}-BaseUrl ${psQuote(root)} -ApiKey ${psQuote(key)}`)
 }
 
 export const CLIENT = {
@@ -91,15 +99,18 @@ export interface ConnectSnippet {
 export interface ConnectOptions {
   /** Offer the one-line install command (defaults to CLIENT.oneLineInstall). */
   oneLine?: boolean
+  /** Target platform for platform-specific setup flags (defaults to 'anthropic'). */
+  platform?: SupportedPlatform | null
 }
 
 export function connectSnippet(rawBaseUrl: string, apiKey: string, shell: Shell, options: ConnectOptions = {}): ConnectSnippet {
   const oneLine = options.oneLine ?? CLIENT.oneLineInstall
+  const platform: SupportedPlatform = options.platform && isSupportedPlatform(options.platform) ? options.platform : 'anthropic'
   const safeRoot = parseRoot(rawBaseUrl)
   const keyOk = !/[\r\n]/.test(apiKey) && (shell !== 'powershell' || windowsSafe(apiKey))
   const rootOk = safeRoot !== null && (shell !== 'powershell' || windowsSafe(safeRoot))
   return {
-    command: oneLine && safeRoot !== null && rootOk && keyOk ? CLIENT.install[shell](safeRoot, apiKey) : null,
+    command: oneLine && safeRoot !== null && rootOk && keyOk ? CLIENT.install[shell](safeRoot, apiKey, platform) : null,
     badBaseUrl: safeRoot === null
   }
 }
@@ -126,7 +137,6 @@ export function installCodeCommand(shell: Shell, origin: string, code: string): 
   if (shell === 'unix') return `curl -fsSL -X POST ${plainOrigin(origin) ? url : shellQuote(url)} | bash`
   return windowsLine(`irm ${plainOrigin(origin) ? url : psQuote(url)} -Method Post | iex`)
 }
-
 
 /**
  * Install commands requested automatically for a just-created key, per `${keyId}:${kind}`. Kept for the page's

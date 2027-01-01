@@ -76,8 +76,26 @@ describe('StatusView', () => {
       ['unknown', "Couldn't verify"]
     ])
     expect(w.find('h2').text()).toBe('New-device availability')
+    expect(w.find('[data-test="scope-note"]').text()).toContain('Claude sharing market pool')
+    expect(w.find('[data-test="scope-note"]').text()).toContain('Codex')
+    expect(w.find('[data-test="scope-note"]').text()).not.toContain('Antigravity')
+    expect(w.find('[data-test="scope-note"]').text()).not.toContain('Grok')
     expect(w.find('[data-test="checked"]').text()).toMatch(/^Checked at .*3 min ago/)
     expect(w.find('[data-test="footnote"]').text()).toContain("Your key's plan, max price and model also decide")
+  })
+
+  it('includes enabled Antigravity and Grok tools in the scope note', async () => {
+    queue(ok(snapshot()))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAppStore().settings = {
+      site_name: 'CCYou.dev',
+      antigravity_user_visible_enabled: true,
+      grok_user_visible_enabled: true
+    } as PublicSettings
+    const w = mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub, StatusAvailability: true } } })
+    await flushPromises()
+    expect(w.find('[data-test="scope-note"]').text()).toContain('Codex · Antigravity · Grok')
   })
 
   it('renders the zh labels', async () => {

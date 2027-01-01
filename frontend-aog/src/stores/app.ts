@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { authApi } from '@/api'
 import type { PublicSettings } from '@/types'
+import type { PlatformVisibility } from '@/lib/platforms'
 import { readStored, removeStored, writeStored } from '@/lib/storage'
 
 export type ToastKind = 'ok' | 'error' | 'info'
@@ -39,6 +40,14 @@ export const useAppStore = defineStore('app', () => {
   const statusPageEnabled = computed(() => settings.value?.status_page_enabled === true)
   /** The status page also shows its availability section (the server still answers 404 when off). */
   const statusAvailabilityEnabled = computed(() => statusPageEnabled.value && settings.value?.status_availability_enabled === true)
+  /** Antigravity user visibility gate; fail-closed (anything other than true is off). */
+  const antigravityVisible = computed(() => settings.value?.antigravity_user_visible_enabled === true)
+  /** Grok user visibility gate; fail-closed (anything other than true is off). */
+  const grokVisible = computed(() => settings.value?.grok_user_visible_enabled === true)
+  const platformVisibility = computed<PlatformVisibility>(() => ({
+    antigravity: antigravityVisible.value,
+    grok: grokVisible.value
+  }))
   /** Community link (Telegram group): only a plain https URL is linked; anything else (absent, '', other schemes) shows nothing. */
   const communityUrl = computed(() => safeCommunityUrl(settings.value?.community_url))
   /**
@@ -124,6 +133,9 @@ export const useAppStore = defineStore('app', () => {
     aitpInstallCodeEnabled,
     statusPageEnabled,
     statusAvailabilityEnabled,
+    antigravityVisible,
+    grokVisible,
+    platformVisibility,
     communityUrl,
     keyResaleEnabled,
     resaleHold,

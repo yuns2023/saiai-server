@@ -22,11 +22,18 @@ describe('FaqView', () => {
     i18n.global.locale.value = 'en'
   })
 
-  it('renders without a signed-in user and shows six questions (three per role)', () => {
+  it('renders without a signed-in user and shows seven questions (four for users, three for owners)', () => {
     const w = mountFaq()
-    expect(w.findAll('dt')).toHaveLength(6)
+    expect(w.findAll('dt')).toHaveLength(7)
     expect(w.find('main').text()).toContain('For users')
     expect(w.find('main').text()).toContain('For account owners')
+    expect(w.find('main').text()).toContain('Claude Code, Codex')
+    expect(w.find('main').text()).toContain('aitp ui')
+    expect(w.find('main').text()).not.toContain('Antigravity')
+    expect(w.find('main').text()).not.toContain('Grok')
+
+    const allTools = mountFaq({ antigravity_user_visible_enabled: true, grok_user_visible_enabled: true })
+    expect(allTools.find('main').text()).toContain('Claude Code, Codex, Antigravity, Grok')
   })
 
   it('answers that failed requests are not billed, on the right question', () => {
@@ -77,7 +84,7 @@ describe('FaqView', () => {
   it('with a community link: a "Where can I get help?" answer and a line under the error-message answer', () => {
     const url = 'https://t.me/ccyou'
     const w = mountFaq({ community_url: url })
-    expect(w.findAll('dt')).toHaveLength(7)
+    expect(w.findAll('dt')).toHaveLength(8)
     const help = w.get('[data-testid=faq-help]')
     expect(help.get('dt').text()).toBe('Where can I get help?')
     expect(help.get('dd').text()).toBe('Ask in our Telegram group.')

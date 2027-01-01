@@ -67,4 +67,14 @@ describe('TermsView', () => {
   it('does not claim requests are sent unchanged', () => {
     expect(mountTerms().find('main').text()).not.toMatch(/unchanged/i)
   })
+
+  it('covers official upstream providers rather than Anthropic alone in user terms', () => {
+    const en = mountTerms().find('main').text()
+    expect(en).toContain('official upstream APIs')
+    expect(en).toContain('official upstream providers')
+    i18n.global.locale.value = 'zh'
+    const zh = mountTerms().find('main').text()
+    expect(zh).toContain('对应的官方上游接口')
+    expect(zh).toContain('对应的官方上游服务商')
+  })
 })

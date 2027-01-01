@@ -121,7 +121,7 @@ describe('KeysView row: Connect first, the full key behind More', () => {
     expect(w.get('[data-testid=key-full]').text()).toBe(FULL(1))
     expect(w.find('[data-testid=key-masked]').exists()).toBe(false)
     const note = w.get('[data-testid=key-full-note]').text()
-    expect(note).toBe('Only needed to check usage on the lookup page or to give this key to someone. For Claude Code, use “Set up” instead.')
+    expect(note).toBe('Only needed to check usage on the lookup page or to give this key to someone. To connect your tool, use "Set up" instead.')
 
     m = await openMenu(w, 1)
     const copy = m.get('[data-testid=key-copy]')
@@ -288,7 +288,7 @@ describe('KeysView row: Connect first, the full key behind More', () => {
     expect(m.findAll('[role=menuitem]').map((b) => b.text())).toEqual(['显示完整 Key', '复制完整 Key', '停用', '删除'])
     await m.get('[data-testid=key-reveal]').trigger('click')
     await flushPromises()
-    expect(w.get('[data-testid=key-full-note]').text()).toBe('只在查询用量或把 Key 转给别人时需要。接入 Claude Code 请用「接入」。')
+    expect(w.get('[data-testid=key-full-note]').text()).toBe('只在查询用量或把 Key 转给别人时需要。接入工具请用「接入」。')
   })
 })
 
