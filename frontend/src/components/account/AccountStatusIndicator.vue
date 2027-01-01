@@ -1,7 +1,12 @@
 <template>
   <div class="flex items-center gap-2">
+    <!-- Inactive Status Display - takes precedence over paused/temp-unsched/rate-limit/overload -->
+    <span v-if="isInactive" :class="['badge text-xs', statusClass]">
+      {{ statusText }}
+    </span>
+
     <!-- Rate Limit Display (429) - Two-line layout -->
-    <div v-if="isRateLimited" class="flex flex-col items-center gap-1">
+    <div v-else-if="isRateLimited" class="flex flex-col items-center gap-1">
       <span class="badge text-xs badge-warning">{{ t('admin.accounts.status.rateLimited') }}</span>
       <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ rateLimitResumeText }}</span>
     </div>
@@ -12,10 +17,10 @@
       <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ overloadCountdown }}</span>
     </div>
 
-    <!-- Main Status Badge (shown when not rate limited/overloaded) -->
+    <!-- Main Status Badge (shown when not inactive/rate limited/overloaded) -->
     <template v-else>
       <button
-        v-if="isTempUnschedulable && tempUnschedDetails"
+        v-if="showTempUnschedButton"
         type="button"
         :class="['badge text-xs', statusClass, 'cursor-pointer']"
         :title="t('admin.accounts.status.viewTempUnschedDetails')"
@@ -61,7 +66,7 @@
     </div>
 
     <!-- Rate Limit Indicator (429) -->
-    <div v-if="isRateLimited" class="group relative">
+    <div v-if="!isInactive && isRateLimited" class="group relative">
       <span
         class="inline-flex items-center gap-1 rounded-sm bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
       >
@@ -112,7 +117,7 @@
     </div>
 
     <!-- Overload Indicator (529) -->
-    <div v-if="isOverloaded" class="group relative">
+    <div v-if="!isInactive && isOverloaded" class="group relative">
       <span
         class="inline-flex items-center gap-1 rounded-sm bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-900/30 dark:text-red-400"
       >
@@ -240,6 +245,15 @@ const hasError = computed(() => {
   return props.account.status === 'error'
 })
 
+// Computed: is inactive (administratively disabled)
+const isInactive = computed(() => {
+  return props.account.status === 'inactive'
+})
+
+const showTempUnschedButton = computed(() => {
+  return !hasError.value && !isInactive.value && isTempUnschedulable.value && props.tempUnschedDetails
+})
+
 // Computed: when the account entered error status (null for accounts that errored before error_at existed)
 const errorAtText = computed(() => {
   if (!props.account.error_at) return t('admin.accounts.status.errorSinceUnknown')
@@ -266,6 +280,9 @@ const statusClass = computed(() => {
   if (hasError.value) {
     return 'badge-danger'
   }
+  if (isInactive.value) {
+    return 'badge-gray'
+  }
   if (isTempUnschedulable.value) {
     return 'badge-warning'
   }
@@ -289,6 +306,9 @@ const statusText = computed(() => {
   if (hasError.value) {
     return t('admin.accounts.status.error')
   }
+  if (isInactive.value) {
+    return t('admin.accounts.status.inactive')
+  }
   if (isTempUnschedulable.value) {
     return t('admin.accounts.status.tempUnschedulable')
   }
@@ -299,7 +319,7 @@ const statusText = computed(() => {
 })
 
 const handleTempUnschedClick = () => {
-  if (!isTempUnschedulable.value || !props.tempUnschedDetails) return
+  if (!showTempUnschedButton.value) return
   emit('show-temp-unsched', props.account as Account)
 }
 </script>

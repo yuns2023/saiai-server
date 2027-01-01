@@ -140,4 +140,93 @@ describe('AccountStatusIndicator', () => {
     expect(wrapper.text()).not.toContain('admin.accounts.status.errorSinceUnknown')
     expect(wrapper.text()).toMatch(/admin\.accounts\.status\.errorSince \{"time":"[^"]*2026[^"]*"\}/)
   })
+
+  it('停用账号（inactive）即使关闭调度也优先显示停用而非暂停', () => {
+    const wrapper = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          status: 'inactive',
+          schedulable: false
+        })
+      },
+      global: { stubs: { Icon: true } }
+    })
+
+    expect(wrapper.text()).toContain('admin.accounts.status.inactive')
+    expect(wrapper.text()).not.toContain('admin.accounts.status.paused')
+    expect(wrapper.find('button').exists()).toBe(false)
+  })
+
+  it('停用账号（inactive）即使残留临时不可调度/限流/过载时间也优先显示停用', () => {
+    const wrapper = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          status: 'inactive',
+          schedulable: false,
+          temp_unschedulable_until: '2099-03-15T00:00:00Z',
+          rate_limit_reset_at: '2099-03-15T00:00:00Z',
+          overload_until: '2099-03-15T00:00:00Z'
+        })
+      },
+      global: { stubs: { Icon: true } }
+    })
+
+    expect(wrapper.text()).toContain('admin.accounts.status.inactive')
+    expect(wrapper.text()).not.toContain('admin.accounts.status.tempUnschedulable')
+    expect(wrapper.text()).not.toContain('admin.accounts.status.rateLimited')
+    expect(wrapper.text()).not.toContain('admin.accounts.status.overloaded')
+    expect(wrapper.text()).not.toContain('429')
+    expect(wrapper.text()).not.toContain('529')
+    expect(wrapper.find('button').exists()).toBe(false)
+  })
+
+  it('正常账号（active）关闭调度时仍显示暂停，区分于停用', () => {
+    const wrapper = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          status: 'active',
+          schedulable: false
+        })
+      },
+      global: { stubs: { Icon: true } }
+    })
+
+    expect(wrapper.text()).toContain('admin.accounts.status.paused')
+    expect(wrapper.text()).not.toContain('admin.accounts.status.inactive')
+  })
+
+  it('正常账号（active）处于临时不可调度时仍渲染可点击按钮并触发详情事件', async () => {
+    const account = makeAccount({
+      status: 'active',
+      schedulable: true,
+      temp_unschedulable_until: '2099-03-15T00:00:00Z'
+    })
+    const wrapper = mount(AccountStatusIndicator, {
+      props: { account },
+      global: { stubs: { Icon: true } }
+    })
+
+    const btn = wrapper.find('button')
+    expect(btn.exists()).toBe(true)
+    expect(btn.text()).toContain('admin.accounts.status.tempUnschedulable')
+    await btn.trigger('click')
+    expect(wrapper.emitted('show-temp-unsched')).toEqual([[account]])
+  })
+
+  it('错误账号（error）即使残留临时不可调度也不渲染临时不可调度按钮', () => {
+    const wrapper = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          status: 'error',
+          error_message: 'revoked',
+          error_at: '2026-11-03T06:21:00Z',
+          temp_unschedulable_until: '2099-03-15T00:00:00Z'
+        })
+      },
+      global: { stubs: { Icon: true } }
+    })
+
+    expect(wrapper.text()).toContain('admin.accounts.status.error')
+    expect(wrapper.find('button').exists()).toBe(false)
+  })
 })
