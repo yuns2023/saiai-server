@@ -30,6 +30,7 @@ import CarpoolUserSelector from '@/components/account/CarpoolUserSelector.vue'
 import { accountsAPI, ACCOUNT_OWNER_TRANSFER_FORBIDDEN, type AccountOwnerResult } from '@/api/admin/accounts'
 import { useAppStore } from '@/stores/app'
 import type { Account } from '@/types'
+import { isManageableAccount } from '@/utils/platforms'
 
 const props = defineProps<{ show: boolean; account: Account | null }>()
 const emit = defineEmits<{ close: []; updated: [result: AccountOwnerResult] }>()
@@ -57,7 +58,7 @@ const errorText = (value: unknown) => {
 
 async function submit(ownerUserId: number | null) {
   const account = props.account
-  if (!account || busy.value) return
+  if (!account || busy.value || !isManageableAccount(account)) return
   busy.value = true
   error.value = ''
   try {

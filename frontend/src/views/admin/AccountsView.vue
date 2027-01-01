@@ -386,6 +386,7 @@ import { proxyAddress } from '@/utils/proxyAddress'
 import type { Account, AccountWritablePlatform, AccountType, PlatformValue, Proxy as AccountProxy, AdminGroup, WindowStats } from '@/types'
 import {
   antigravityPlatformEnabled,
+  grokPlatformEnabled,
   isAntigravityAccountBindableGroup,
   isAntigravityAccountManageable,
   isGroupWritablePlatform,
@@ -916,6 +917,14 @@ const reconcileSelectionAndDialogsWithRows = (rows: Account[]) => {
     const live = rows.find(r => r.id === reAuthAcc.value!.id)
     if (live && isAccountReadOnly(live)) closeReAuthModal()
   }
+  if (ownerAcc.value) {
+    const live = rows.find(r => r.id === ownerAcc.value!.id)
+    if (live && isAccountReadOnly(live)) closeOwnerModal()
+  }
+  if (marketAcc.value) {
+    const live = rows.find(r => r.id === marketAcc.value!.id)
+    if (live && !isGroupWritablePlatform(live.platform)) closeMarketModal()
+  }
   if (deletingAcc.value) {
     const live = rows.find(r => r.id === deletingAcc.value!.id)
     if (live && !isAccountDeletable(live)) {
@@ -949,6 +958,8 @@ watch(antigravityPlatformEnabled, (enabled) => {
   }
   if (edAcc.value?.platform === 'antigravity') closeEditModal()
   if (reAuthAcc.value?.platform === 'antigravity') closeReAuthModal()
+  if (ownerAcc.value?.platform === 'antigravity') closeOwnerModal()
+  if (marketAcc.value?.platform === 'antigravity') closeMarketModal()
   if (deletingAcc.value?.platform === 'antigravity') {
     showDeleteDialog.value = false
     deletingAcc.value = null
@@ -975,6 +986,12 @@ watch(antigravityPlatformEnabled, (enabled) => {
   if (filterCleared) {
     void reload()
   }
+})
+
+watch(grokPlatformEnabled, (enabled) => {
+  if (enabled) return
+  if (ownerAcc.value?.platform === 'grok') closeOwnerModal()
+  if (marketAcc.value?.platform === 'grok') closeMarketModal()
 })
 
 const isFirstLoad = ref(true)
