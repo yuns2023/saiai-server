@@ -367,7 +367,8 @@ const marketOwnerGroupPredicate = `g.deleted_at IS NULL AND g.status = 'active'
 			AND NOT EXISTS (SELECT 1 FROM hosted_owner_groups h WHERE h.group_id = g.id AND h.user_id <> $2)
 			AND NOT EXISTS (
 				SELECT 1 FROM account_groups ag JOIN accounts a ON a.id = ag.account_id
-				WHERE ag.group_id = g.id AND a.deleted_at IS NULL AND a.owner_user_id IS DISTINCT FROM $2
+				WHERE ag.group_id = g.id AND a.deleted_at IS NULL
+				  AND (a.owner_user_id IS DISTINCT FROM $2 OR a.platform IS DISTINCT FROM g.platform)
 			)`
 
 // checkMarketCandidate is the read-only authoritative check (owner and

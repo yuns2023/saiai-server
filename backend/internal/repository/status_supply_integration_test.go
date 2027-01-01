@@ -57,11 +57,14 @@ func TestStatusSupplyReadsPublicAskTiersAndListings(t *testing.T) {
 	exec("UPDATE groups SET status = 'inactive' WHERE id = $1", inactive)
 	fixedTier := f.group(t, true)
 	plain := f.group(t, false)
-	// Another platform cannot be a market tier (CHECK); a plain group of
-	// another platform is not read either.
+	// An unsupported platform cannot be a market tier (CHECK); a valid
+	// non-Anthropic market ask tier and plain group are excluded from Claude
+	// status supply.
 	otherPlatform := f.askTier(t, "0.3", "0.6", "0.05", false)
-	_, err := integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'openai' WHERE id = $1", otherPlatform)
+	_, err := integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'gemini' WHERE id = $1", otherPlatform)
 	requireConstraint(t, err, "groups_market_tier_check")
+	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'openai' WHERE id = $1", otherPlatform)
+	require.NoError(t, err)
 	openaiGroup := mustCreateGroup(t, integrationEntClient, &service.Group{Name: "status-openai", Platform: service.PlatformOpenAI, RateMultiplier: 1})
 	f.groupIDs = append(f.groupIDs, openaiGroup.ID)
 	// Ordering follows the Key form: sort_order, then id.
@@ -74,7 +77,7 @@ func TestStatusSupplyReadsPublicAskTiersAndListings(t *testing.T) {
 	require.True(t, supply.MarketEnabled)
 	require.True(t, supply.FreePricingEnabled)
 
-	for _, excluded := range []int64{exclusive, softDeleted, fixedTier, plain, openaiGroup.ID} {
+	for _, excluded := range []int64{exclusive, softDeleted, fixedTier, plain, otherPlatform, openaiGroup.ID} {
 		require.Nil(t, statusTierByID(supply, excluded), "group %d must not be a status tier", excluded)
 	}
 	in := statusTierByID(supply, inactive)
