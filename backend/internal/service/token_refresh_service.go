@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -14,8 +15,20 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/grok"
 )
 
-// tokenRefreshTempUnschedDuration token 刷新重试耗尽后临时不可调度的持续时间
-const tokenRefreshTempUnschedDuration = 10 * time.Minute
+const (
+	// tokenRefreshTempUnschedDuration token 刷新重试耗尽后临时不可调度的持续时间
+	tokenRefreshTempUnschedDuration = 10 * time.Minute
+	// tokenRefreshRetryExhaustedReasonPrefix 标记由后台刷新重试耗尽写入的临时不可调度原因
+	tokenRefreshRetryExhaustedReasonPrefix = "token refresh retry exhausted:"
+	// defaultTokenRefreshConcurrency 后台单轮刷新的默认最大并发 worker 数，避免单个超时代理阻塞全站刷新
+	defaultTokenRefreshConcurrency = 4
+)
+
+type tokenRefreshTask struct {
+	account   *Account
+	refresher TokenRefresher
+	executor  OAuthRefreshExecutor
+}
 
 // TokenRefreshService OAuth token自动刷新服务
 // 定期检查并刷新即将过期的token
@@ -38,6 +51,9 @@ type TokenRefreshService struct {
 	antigravityOAuthService *AntigravityOAuthService
 	// Grok OAuth: dedicated lock-coordinated refresh path
 	grokOAuthService *GrokOAuthService
+
+	// maxConcurrency 后台刷新并发上限；<=0 时使用 defaultTokenRefreshConcurrency
+	maxConcurrency int
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -181,9 +197,58 @@ func (s *TokenRefreshService) refreshLoop() {
 	}
 }
 
+// effectiveConcurrency 返回本次刷新循环使用的最大并发数。
+func (s *TokenRefreshService) effectiveConcurrency() int {
+	if s.maxConcurrency > 0 {
+		return s.maxConcurrency
+	}
+	return defaultTokenRefreshConcurrency
+}
+
+// cycleContext 返回与服务 stopCh 绑定的上下文，确保 Stop() 能中断正在进行的刷新与退避。
+func (s *TokenRefreshService) cycleContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if s.stopCh == nil {
+		return ctx, cancel
+	}
+	select {
+	case <-s.stopCh:
+		cancel()
+		return ctx, cancel
+	default:
+	}
+	go func() {
+		select {
+		case <-s.stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+// isTokenRefreshRetryCooldownReason 判断临时不可调度原因是否由后台刷新重试耗尽产生。
+// OAuth 401 冷却（如 "OAuth 401: ..."）不匹配，以便后台刷新能够提前恢复账号。
+func isTokenRefreshRetryCooldownReason(reason string) bool {
+	return strings.HasPrefix(reason, tokenRefreshRetryExhaustedReasonPrefix) ||
+		strings.HasPrefix(reason, AntigravityTempUnschedReasonPrefix) ||
+		strings.HasPrefix(reason, GrokTempUnschedReasonPrefix)
+}
+
+func shouldSkipRefreshDuringRetryCooldown(account *Account, now time.Time) bool {
+	if account == nil || account.TempUnschedulableUntil == nil {
+		return false
+	}
+	if !now.Before(*account.TempUnschedulableUntil) {
+		return false
+	}
+	return isTokenRefreshRetryCooldownReason(account.TempUnschedulableReason)
+}
+
 // processRefresh 执行一次刷新检查
 func (s *TokenRefreshService) processRefresh() {
-	ctx := context.Background()
+	ctx, cancel := s.cycleContext()
+	defer cancel()
 
 	// 计算刷新窗口
 	refreshWindow := time.Duration(s.cfg.RefreshBeforeExpiryHours * float64(time.Hour))
@@ -195,10 +260,12 @@ func (s *TokenRefreshService) processRefresh() {
 		return
 	}
 
+	now := time.Now()
 	totalAccounts := len(accounts)
 	oauthAccounts := 0 // 可刷新的OAuth账号数
 	needsRefresh := 0  // 需要刷新的账号数
-	refreshed, failed, skipped := 0, 0, 0
+	preSkipped := 0
+	tasks := make([]tokenRefreshTask, 0)
 
 	for i := range accounts {
 		account := &accounts[i]
@@ -207,7 +274,7 @@ func (s *TokenRefreshService) processRefresh() {
 		if !IsSupportedPlatform(account.Platform) &&
 			!IsAntigravityAccountUsable(account.Platform, account.Credentials) &&
 			!IsGrokAccountUsable(account.Platform, account.Credentials) {
-			skipped++
+			preSkipped++
 			continue
 		}
 
@@ -224,6 +291,17 @@ func (s *TokenRefreshService) processRefresh() {
 				break // 不需要刷新，跳过
 			}
 
+			// 刚因后台刷新重试耗尽进入冷却的账号，在冷却期内跳过重复刷新，避免死代理持续阻塞刷新周期
+			if shouldSkipRefreshDuringRetryCooldown(account, now) {
+				slog.Debug("token_refresh.skipped_retry_cooldown",
+					"account_id", account.ID,
+					"platform", account.Platform,
+					"until", account.TempUnschedulableUntil.Format(time.RFC3339),
+				)
+				preSkipped++
+				break
+			}
+
 			needsRefresh++
 
 			// 获取对应的 executor
@@ -232,30 +310,78 @@ func (s *TokenRefreshService) processRefresh() {
 				executor = s.executors[idx]
 			}
 
-			// 执行刷新
-			if err := s.refreshWithRetry(ctx, account, refresher, executor, refreshWindow); err != nil {
-				if errors.Is(err, errRefreshSkipped) {
-					skipped++
-				} else {
-					slog.Warn("token_refresh.account_refresh_failed",
-						"account_id", account.ID,
-						"account_name", account.Name,
-						"error", err,
-					)
-					failed++
-				}
-			} else {
-				slog.Info("token_refresh.account_refreshed",
-					"account_id", account.ID,
-					"account_name", account.Name,
-				)
-				refreshed++
-			}
+			tasks = append(tasks, tokenRefreshTask{
+				account:   account,
+				refresher: refresher,
+				executor:  executor,
+			})
 
 			// 每个账号只由一个refresher处理
 			break
 		}
 	}
+
+	var refreshedCount, failedCount, skippedCount atomic.Int64
+	skippedCount.Store(int64(preSkipped))
+
+	runTask := func(task tokenRefreshTask) {
+		if ctx.Err() != nil {
+			skippedCount.Add(1)
+			return
+		}
+		if err := s.refreshWithRetry(ctx, task.account, task.refresher, task.executor, refreshWindow); err != nil {
+			if errors.Is(err, errRefreshSkipped) || ctx.Err() != nil {
+				skippedCount.Add(1)
+			} else {
+				slog.Warn("token_refresh.account_refresh_failed",
+					"account_id", task.account.ID,
+					"account_name", task.account.Name,
+					"error", err,
+				)
+				failedCount.Add(1)
+			}
+			return
+		}
+		slog.Info("token_refresh.account_refreshed",
+			"account_id", task.account.ID,
+			"account_name", task.account.Name,
+		)
+		refreshedCount.Add(1)
+	}
+
+	if len(tasks) > 0 {
+		workers := s.effectiveConcurrency()
+		if workers > len(tasks) {
+			workers = len(tasks)
+		}
+		if workers <= 1 {
+			for _, task := range tasks {
+				runTask(task)
+			}
+		} else {
+			taskCh := make(chan tokenRefreshTask, len(tasks))
+			for _, task := range tasks {
+				taskCh <- task
+			}
+			close(taskCh)
+
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for i := 0; i < workers; i++ {
+				go func() {
+					defer wg.Done()
+					for task := range taskCh {
+						runTask(task)
+					}
+				}()
+			}
+			wg.Wait()
+		}
+	}
+
+	refreshed := int(refreshedCount.Load())
+	failed := int(failedCount.Load())
+	skipped := int(skippedCount.Load())
 
 	// 无刷新活动时降级为 Debug，有实际刷新活动时保持 Info
 	if needsRefresh == 0 && failed == 0 {
@@ -295,8 +421,15 @@ func (s *TokenRefreshService) refreshWithRetry(ctx context.Context, account *Acc
 	// meanwhile, which this refresh must not clear. The unified API supplies its lock-time read; the fallback path
 	// uses a copy of the caller's object.
 	startedWith := *account
+	maxRetries := s.cfg.MaxRetries
+	if maxRetries < 1 {
+		maxRetries = 1
+	}
 
-	for attempt := 1; attempt <= s.cfg.MaxRetries; attempt++ {
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		var newCredentials map[string]any
 		var err error
 
@@ -336,6 +469,11 @@ func (s *TokenRefreshService) refreshWithRetry(ctx context.Context, account *Acc
 			return nil
 		}
 
+		// 服务停止取消 context 时不重试也不标记临时不可调度
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
 		// 不可重试错误（invalid_grant/invalid_client 等）直接标记 error 状态并返回
 		if isNonRetryableRefreshError(err) {
 			errorMsg := fmt.Sprintf("Token refresh failed (non-retryable): %v", err)
@@ -352,15 +490,17 @@ func (s *TokenRefreshService) refreshWithRetry(ctx context.Context, account *Acc
 		slog.Warn("token_refresh.retry_attempt_failed",
 			"account_id", account.ID,
 			"attempt", attempt,
-			"max_retries", s.cfg.MaxRetries,
+			"max_retries", maxRetries,
 			"error", err,
 		)
 
 		// 如果还有重试机会，等待后重试
-		if attempt < s.cfg.MaxRetries {
+		if attempt < maxRetries {
 			// 指数退避：2^(attempt-1) * baseSeconds
 			backoff := time.Duration(s.cfg.RetryBackoffSeconds) * time.Second * time.Duration(1<<(attempt-1))
-			time.Sleep(backoff)
+			if err := sleepWithContext(ctx, backoff); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -368,13 +508,13 @@ func (s *TokenRefreshService) refreshWithRetry(ctx context.Context, account *Acc
 	slog.Warn("token_refresh.retry_exhausted",
 		"account_id", account.ID,
 		"platform", account.Platform,
-		"max_retries", s.cfg.MaxRetries,
+		"max_retries", maxRetries,
 		"error", lastErr,
 	)
 
-	// 设置临时不可调度 10 分钟（不标记 error，保持 status=active 让下个刷新周期能继续尝试）
+	// 设置临时不可调度 10 分钟（不标记 error，保持 status=active 让冷却结束后的刷新周期能继续尝试）
 	until := time.Now().Add(tokenRefreshTempUnschedDuration)
-	reason := fmt.Sprintf("token refresh retry exhausted: %v", lastErr)
+	reason := fmt.Sprintf("%s %v", tokenRefreshRetryExhaustedReasonPrefix, lastErr)
 	if setErr := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, reason); setErr != nil {
 		slog.Warn("token_refresh.set_temp_unschedulable_failed",
 			"account_id", account.ID,
@@ -465,6 +605,9 @@ func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, a
 	var observedVersion int64
 	hasObservedVersion := false
 	for attempt := 1; attempt <= maxRetries; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		res, err := s.antigravityOAuthService.RefreshAccount(ctx, account.ID, AntigravityRefreshBackground)
 		if err == nil {
 			if res.Outcome == AntigravityRefreshOutcomeLockHeld {
@@ -544,7 +687,9 @@ func (s *TokenRefreshService) refreshAntigravityWithRetry(ctx context.Context, a
 		)
 		if attempt < maxRetries {
 			backoff := time.Duration(s.cfg.RetryBackoffSeconds) * time.Second * time.Duration(1<<(attempt-1))
-			time.Sleep(backoff)
+			if err := sleepWithContext(ctx, backoff); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -578,6 +723,9 @@ func (s *TokenRefreshService) refreshGrokWithRetry(ctx context.Context, account 
 	var observedVersion int64
 	hasObservedVersion := false
 	for attempt := 1; attempt <= maxRetries; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		res, err := s.grokOAuthService.RefreshAccount(ctx, account.ID, GrokRefreshBackground)
 		if err == nil {
 			if res.Outcome == GrokRefreshOutcomeLockHeld {
@@ -647,7 +795,9 @@ func (s *TokenRefreshService) refreshGrokWithRetry(ctx context.Context, account 
 		)
 		if attempt < maxRetries {
 			backoff := time.Duration(s.cfg.RetryBackoffSeconds) * time.Second * time.Duration(1<<(attempt-1))
-			time.Sleep(backoff)
+			if err := sleepWithContext(ctx, backoff); err != nil {
+				return err
+			}
 		}
 	}
 

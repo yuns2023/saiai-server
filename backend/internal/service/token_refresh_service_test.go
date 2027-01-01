@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -648,4 +650,375 @@ func TestPathA_DBUpdateFailed(t *testing.T) {
 	require.Contains(t, err.Error(), "DB update failed")
 	require.Equal(t, 1, repo.updateCalls)  // DB 更新被尝试
 	require.Equal(t, 0, invalidator.calls) // DB 失败时不应触发缓存失效
+}
+
+// ========== 并发刷新与冷却跳过测试用例 ==========
+
+type concurrentRefreshRepo struct {
+	mockAccountRepoBasic
+	mu              sync.Mutex
+	activeAccounts  []Account
+	updatedIDs      []int64
+	clearedTempIDs  []int64
+	setTempIDs      []int64
+	setErrorIDs     []int64
+	tempCacheDelete []int64
+}
+
+func (r *concurrentRefreshRepo) ListActive(_ context.Context) ([]Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]Account, len(r.activeAccounts))
+	copy(out, r.activeAccounts)
+	return out, nil
+}
+
+func (r *concurrentRefreshRepo) UpdateCredentials(_ context.Context, id int64, _ map[string]any) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.updatedIDs = append(r.updatedIDs, id)
+	return nil
+}
+
+func (r *concurrentRefreshRepo) SetError(_ context.Context, id int64, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.setErrorIDs = append(r.setErrorIDs, id)
+	return nil
+}
+
+func (r *concurrentRefreshRepo) SetTempUnschedulable(_ context.Context, id int64, _ time.Time, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.setTempIDs = append(r.setTempIDs, id)
+	return nil
+}
+
+func (r *concurrentRefreshRepo) ClearTempUnschedulable(_ context.Context, id int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.clearedTempIDs = append(r.clearedTempIDs, id)
+	return nil
+}
+
+func (r *concurrentRefreshRepo) SetTempUnsched(_ context.Context, _ int64, _ *TempUnschedState) error {
+	return nil
+}
+
+func (r *concurrentRefreshRepo) GetTempUnsched(_ context.Context, _ int64) (*TempUnschedState, error) {
+	return nil, nil
+}
+
+func (r *concurrentRefreshRepo) DeleteTempUnsched(_ context.Context, accountID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tempCacheDelete = append(r.tempCacheDelete, accountID)
+	return nil
+}
+
+type funcTokenRefresher struct {
+	canRefresh   func(*Account) bool
+	needsRefresh func(*Account, time.Duration) bool
+	refresh      func(context.Context, *Account) (map[string]any, error)
+}
+
+func (f *funcTokenRefresher) CanRefresh(account *Account) bool {
+	if f.canRefresh != nil {
+		return f.canRefresh(account)
+	}
+	return true
+}
+
+func (f *funcTokenRefresher) NeedsRefresh(account *Account, d time.Duration) bool {
+	if f.needsRefresh != nil {
+		return f.needsRefresh(account, d)
+	}
+	return true
+}
+
+func (f *funcTokenRefresher) Refresh(ctx context.Context, account *Account) (map[string]any, error) {
+	return f.refresh(ctx, account)
+}
+
+func (f *funcTokenRefresher) CacheKey(account *Account) string {
+	return "test:func:" + account.Platform
+}
+
+func TestIsTokenRefreshRetryCooldownReason(t *testing.T) {
+	tests := []struct {
+		name     string
+		reason   string
+		expected bool
+	}{
+		{name: "generic_retry_exhausted", reason: "token refresh retry exhausted: context deadline exceeded", expected: true},
+		{name: "antigravity_retry_exhausted", reason: AntigravityTempUnschedReasonPrefix + "transient", expected: true},
+		{name: "grok_retry_exhausted", reason: GrokTempUnschedReasonPrefix + "rate_limited", expected: true},
+		{name: "oauth_401_revoked", reason: "OAuth 401: OAuth access token has been revoked.", expected: false},
+		{name: "auth_failed_401", reason: "Authentication failed (401): invalid or expired credentials", expected: false},
+		{name: "admin_manual", reason: "admin_manual_hold", expected: false},
+		{name: "empty", reason: "", expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.expected, isTokenRefreshRetryCooldownReason(tt.reason))
+		})
+	}
+}
+
+func TestTokenRefreshService_ProcessRefresh_ConcurrentAvoidsHeadOfLineBlocking(t *testing.T) {
+	repo := &concurrentRefreshRepo{
+		activeAccounts: []Account{
+			{ID: 233, Name: "blocked-proxy", Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive},
+			{ID: 319, Name: "healthy-account", Platform: PlatformAnthropic, Type: AccountTypeOAuth, Status: StatusActive},
+		},
+	}
+	cfg := &config.Config{
+		TokenRefresh: config.TokenRefreshConfig{
+			Enabled:                  true,
+			RefreshBeforeExpiryHours: 1,
+			MaxRetries:               1,
+			RetryBackoffSeconds:      0,
+		},
+	}
+	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, cfg, nil)
+
+	slowStarted := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	fastDone := make(chan struct{})
+
+	refresher := &funcTokenRefresher{
+		refresh: func(_ context.Context, account *Account) (map[string]any, error) {
+			if account.ID == 233 {
+				close(slowStarted)
+				<-releaseSlow
+				return map[string]any{"access_token": "slow-ok"}, nil
+			}
+			defer close(fastDone)
+			return map[string]any{"access_token": "fast-ok"}, nil
+		},
+	}
+	svc.refreshers = []TokenRefresher{refresher}
+	svc.executors = []OAuthRefreshExecutor{refresher}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.processRefresh()
+	}()
+
+	select {
+	case <-slowStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow account did not start refreshing")
+	}
+
+	// 即使排在前面的 #233 卡住，排在后面的 #319 也必须能并行完成，不被队头阻塞。
+	select {
+	case <-fastDone:
+	case <-time.After(2 * time.Second):
+		close(releaseSlow)
+		t.Fatal("fast account was head-of-line blocked by slow account")
+	}
+
+	close(releaseSlow)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("processRefresh did not finish after releasing slow account")
+	}
+
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	require.ElementsMatch(t, []int64{233, 319}, repo.updatedIDs)
+}
+
+func TestTokenRefreshService_ProcessRefresh_RespectsMaxConcurrencyBound(t *testing.T) {
+	accounts := make([]Account, 0, 6)
+	for i := int64(1); i <= 6; i++ {
+		accounts = append(accounts, Account{
+			ID:       i,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Status:   StatusActive,
+		})
+	}
+	repo := &concurrentRefreshRepo{activeAccounts: accounts}
+	cfg := &config.Config{
+		TokenRefresh: config.TokenRefreshConfig{
+			Enabled:                  true,
+			RefreshBeforeExpiryHours: 1,
+			MaxRetries:               1,
+			RetryBackoffSeconds:      0,
+		},
+	}
+	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, cfg, nil)
+	svc.maxConcurrency = 2
+
+	var inFlight atomic.Int64
+	var peak atomic.Int64
+	refresher := &funcTokenRefresher{
+		refresh: func(_ context.Context, _ *Account) (map[string]any, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := peak.Load()
+				if cur <= prev || peak.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+			inFlight.Add(-1)
+			return map[string]any{"access_token": "ok"}, nil
+		},
+	}
+	svc.refreshers = []TokenRefresher{refresher}
+	svc.executors = []OAuthRefreshExecutor{refresher}
+
+	svc.processRefresh()
+
+	require.LessOrEqual(t, peak.Load(), int64(2), "worker pool must not exceed maxConcurrency")
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	require.Len(t, repo.updatedIDs, 6)
+}
+
+func TestTokenRefreshService_ProcessRefresh_SkipsRetryCooldownButRecoversOAuth401(t *testing.T) {
+	future := time.Now().Add(8 * time.Minute)
+	past := time.Now().Add(-1 * time.Minute)
+
+	repo := &concurrentRefreshRepo{
+		activeAccounts: []Account{
+			{
+				ID:                      1,
+				Platform:                PlatformOpenAI,
+				Type:                    AccountTypeOAuth,
+				Status:                  StatusActive,
+				TempUnschedulableUntil:  &future,
+				TempUnschedulableReason: tokenRefreshRetryExhaustedReasonPrefix + " context deadline exceeded",
+			},
+			{
+				ID:                      2,
+				Platform:                PlatformOpenAI,
+				Type:                    AccountTypeOAuth,
+				Status:                  StatusActive,
+				TempUnschedulableUntil:  &future,
+				TempUnschedulableReason: AntigravityTempUnschedReasonPrefix + "transient",
+			},
+			{
+				ID:                      3,
+				Platform:                PlatformOpenAI,
+				Type:                    AccountTypeOAuth,
+				Status:                  StatusActive,
+				TempUnschedulableUntil:  &future,
+				TempUnschedulableReason: GrokTempUnschedReasonPrefix + "rate_limited",
+			},
+			{
+				ID:                      4,
+				Platform:                PlatformOpenAI,
+				Type:                    AccountTypeOAuth,
+				Status:                  StatusActive,
+				TempUnschedulableUntil:  &past,
+				TempUnschedulableReason: tokenRefreshRetryExhaustedReasonPrefix + " expired cooldown",
+			},
+			{
+				ID:                      5,
+				Platform:                PlatformAnthropic,
+				Type:                    AccountTypeOAuth,
+				Status:                  StatusActive,
+				TempUnschedulableUntil:  &future,
+				TempUnschedulableReason: "OAuth 401: OAuth access token has been revoked.",
+			},
+		},
+	}
+
+	cfg := &config.Config{
+		TokenRefresh: config.TokenRefreshConfig{
+			Enabled:                  true,
+			RefreshBeforeExpiryHours: 1,
+			MaxRetries:               1,
+			RetryBackoffSeconds:      0,
+		},
+	}
+	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, cfg, repo)
+
+	var calledMu sync.Mutex
+	calledIDs := make([]int64, 0)
+	refresher := &funcTokenRefresher{
+		refresh: func(_ context.Context, account *Account) (map[string]any, error) {
+			calledMu.Lock()
+			calledIDs = append(calledIDs, account.ID)
+			calledMu.Unlock()
+			return map[string]any{"access_token": "refreshed"}, nil
+		},
+	}
+	svc.refreshers = []TokenRefresher{refresher}
+	svc.executors = []OAuthRefreshExecutor{refresher}
+
+	svc.processRefresh()
+
+	// 1/2/3 处于后台刷新失败冷却期内应被跳过；4 冷却已过期应重试；5 是 OAuth 401 冷却必须刷新并解除冷却。
+	require.ElementsMatch(t, []int64{4, 5}, calledIDs)
+
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	require.ElementsMatch(t, []int64{4, 5}, repo.updatedIDs)
+	require.Equal(t, []int64{5}, repo.clearedTempIDs)
+	require.Equal(t, []int64{5}, repo.tempCacheDelete)
+}
+
+func TestTokenRefreshService_StopCancelsBackoffWithoutTempUnsched(t *testing.T) {
+	repo := &concurrentRefreshRepo{
+		activeAccounts: []Account{
+			{ID: 77, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive},
+		},
+	}
+	cfg := &config.Config{
+		TokenRefresh: config.TokenRefreshConfig{
+			Enabled:                  true,
+			CheckIntervalMinutes:     60,
+			RefreshBeforeExpiryHours: 1,
+			MaxRetries:               3,
+			RetryBackoffSeconds:      60, // 若不响应 ctx.Done() 会卡住 60s
+		},
+	}
+	svc := NewTokenRefreshService(repo, nil, nil, nil, nil, cfg, nil)
+
+	attempt1Done := make(chan struct{})
+	refresher := &funcTokenRefresher{
+		refresh: func(_ context.Context, _ *Account) (map[string]any, error) {
+			select {
+			case <-attempt1Done:
+			default:
+				close(attempt1Done)
+			}
+			return nil, errors.New("temporary network timeout")
+		},
+	}
+	svc.refreshers = []TokenRefresher{refresher}
+	svc.executors = []OAuthRefreshExecutor{refresher}
+
+	svc.Start()
+	select {
+	case <-attempt1Done:
+	case <-time.After(2 * time.Second):
+		svc.Stop()
+		t.Fatal("first refresh attempt did not run")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		svc.Stop()
+	}()
+
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop() blocked waiting for retry backoff")
+	}
+
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	require.Empty(t, repo.setTempIDs, "shutdown cancellation must not mark account temp_unschedulable")
+	require.Empty(t, repo.setErrorIDs, "shutdown cancellation must not mark account error")
 }
