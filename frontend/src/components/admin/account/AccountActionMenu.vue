@@ -4,8 +4,9 @@
       <!-- Backdrop: click anywhere outside to close -->
       <div class="fixed inset-0 z-9998" @click="emit('close')"></div>
       <div
-        class="action-menu-content fixed z-9999 w-52 overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 dark:bg-dark-800"
-        :style="{ top: position.top + 'px', left: position.left + 'px' }"
+        ref="menuEl"
+        class="action-menu-content fixed z-9999 max-h-[calc(100vh-16px)] w-52 overflow-x-hidden overflow-y-auto rounded-xl bg-white shadow-lg ring-1 ring-black/5 dark:bg-dark-800"
+        :style="menuStyle"
         @click.stop
       >
         <div class="py-1">
@@ -65,7 +66,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, onUnmounted } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Icon } from '@/components/icons'
 import type { Account } from '@/types'
@@ -125,6 +126,31 @@ const hasQuotaLimit = computed(() => {
   )
 })
 
+const menuEl = ref<HTMLElement | null>(null)
+const adjustedTop = ref<number | null>(null)
+const menuStyle = computed(() => {
+  if (!props.position) return undefined
+  return {
+    top: `${adjustedTop.value ?? props.position.top}px`,
+    left: `${props.position.left}px`
+  }
+})
+
+const clampToViewport = () => {
+  if (!props.show || !props.position || !menuEl.value) {
+    adjustedTop.value = null
+    return
+  }
+  const padding = 8
+  const height = menuEl.value.getBoundingClientRect().height
+  if (height <= 0) {
+    adjustedTop.value = props.position.top
+    return
+  }
+  const maxTop = Math.max(padding, window.innerHeight - height - padding)
+  adjustedTop.value = Math.max(padding, Math.min(props.position.top, maxTop))
+}
+
 const handleKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') emit('close')
 }
@@ -134,14 +160,28 @@ watch(
   (visible) => {
     if (visible) {
       window.addEventListener('keydown', handleKeydown)
+      window.addEventListener('resize', clampToViewport)
     } else {
       window.removeEventListener('keydown', handleKeydown)
+      window.removeEventListener('resize', clampToViewport)
+      adjustedTop.value = null
     }
+  },
+  { immediate: true }
+)
+
+watch(
+  () => [props.show, props.position?.top, props.position?.left, props.account?.id] as const,
+  async ([visible]) => {
+    if (!visible) return
+    await nextTick()
+    clampToViewport()
   },
   { immediate: true }
 )
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('resize', clampToViewport)
 })
 </script>

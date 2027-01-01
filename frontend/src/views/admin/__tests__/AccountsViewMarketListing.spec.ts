@@ -248,4 +248,37 @@ describe('AccountsView market listing tag freshness', () => {
     expect((wrapper.findComponent(AccountMarketModal).props('account') as { id: number })?.id).toBe(45)
     expect(wrapper.findComponent(AccountActionMenu).exists()).toBe(true)
   })
+
+  it('clamps AccountActionMenu within the viewport and enables vertical scrolling when taller than the assumed height', async () => {
+    const prevHeight = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 600 })
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      bottom: 340,
+      right: 208,
+      width: 208,
+      height: 340,
+      toJSON: () => ({})
+    } as DOMRect)
+    try {
+      const oai = row(null, { id: 42, platform: 'openai', type: 'oauth', owner_user_id: 7 })
+      const menuWrapper = shallowMount(AccountActionMenu, {
+        props: { show: true, account: oai as never, position: { top: 400, left: 100 } },
+        global: { stubs: { Teleport: true, Icon: true } }
+      })
+      await flushPromises()
+      const el = menuWrapper.get('.action-menu-content')
+      expect(el.classes()).toContain('overflow-y-auto')
+      expect(el.classes()).toContain('max-h-[calc(100vh-16px)]')
+      // 600 - 340 - 8 = 252 (clamped upward from 400 so bottom actions stay reachable)
+      expect((el.element as HTMLElement).style.top).toBe('252px')
+      menuWrapper.unmount()
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
+    }
+  })
 })
