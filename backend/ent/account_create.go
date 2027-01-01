@@ -239,6 +239,20 @@ func (_c *AccountCreate) SetNillableClaudePlanKind(v *string) *AccountCreate {
 	return _c
 }
 
+// SetHostedPlanKind sets the "hosted_plan_kind" field.
+func (_c *AccountCreate) SetHostedPlanKind(v string) *AccountCreate {
+	_c.mutation.SetHostedPlanKind(v)
+	return _c
+}
+
+// SetNillableHostedPlanKind sets the "hosted_plan_kind" field if the given value is not nil.
+func (_c *AccountCreate) SetNillableHostedPlanKind(v *string) *AccountCreate {
+	if v != nil {
+		_c.SetHostedPlanKind(*v)
+	}
+	return _c
+}
+
 // SetPriority sets the "priority" field.
 func (_c *AccountCreate) SetPriority(v int) *AccountCreate {
 	_c.mutation.SetPriority(v)
@@ -735,6 +749,11 @@ func (_c *AccountCreate) check() error {
 			return &ValidationError{Name: "claude_plan_kind", err: fmt.Errorf(`ent: validator failed for field "Account.claude_plan_kind": %w`, err)}
 		}
 	}
+	if v, ok := _c.mutation.HostedPlanKind(); ok {
+		if err := account.HostedPlanKindValidator(v); err != nil {
+			return &ValidationError{Name: "hosted_plan_kind", err: fmt.Errorf(`ent: validator failed for field "Account.hosted_plan_kind": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.Priority(); !ok {
 		return &ValidationError{Name: "priority", err: errors.New(`ent: missing required field "Account.priority"`)}
 	}
@@ -857,6 +876,10 @@ func (_c *AccountCreate) createSpec() (*Account, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ClaudePlanKind(); ok {
 		_spec.SetField(account.FieldClaudePlanKind, field.TypeString, value)
 		_node.ClaudePlanKind = &value
+	}
+	if value, ok := _c.mutation.HostedPlanKind(); ok {
+		_spec.SetField(account.FieldHostedPlanKind, field.TypeString, value)
+		_node.HostedPlanKind = &value
 	}
 	if value, ok := _c.mutation.Priority(); ok {
 		_spec.SetField(account.FieldPriority, field.TypeInt, value)
@@ -1372,6 +1395,24 @@ func (u *AccountUpsert) UpdateClaudePlanKind() *AccountUpsert {
 // ClearClaudePlanKind clears the value of the "claude_plan_kind" field.
 func (u *AccountUpsert) ClearClaudePlanKind() *AccountUpsert {
 	u.SetNull(account.FieldClaudePlanKind)
+	return u
+}
+
+// SetHostedPlanKind sets the "hosted_plan_kind" field.
+func (u *AccountUpsert) SetHostedPlanKind(v string) *AccountUpsert {
+	u.Set(account.FieldHostedPlanKind, v)
+	return u
+}
+
+// UpdateHostedPlanKind sets the "hosted_plan_kind" field to the value that was provided on create.
+func (u *AccountUpsert) UpdateHostedPlanKind() *AccountUpsert {
+	u.SetExcluded(account.FieldHostedPlanKind)
+	return u
+}
+
+// ClearHostedPlanKind clears the value of the "hosted_plan_kind" field.
+func (u *AccountUpsert) ClearHostedPlanKind() *AccountUpsert {
+	u.SetNull(account.FieldHostedPlanKind)
 	return u
 }
 
@@ -2045,6 +2086,27 @@ func (u *AccountUpsertOne) UpdateClaudePlanKind() *AccountUpsertOne {
 func (u *AccountUpsertOne) ClearClaudePlanKind() *AccountUpsertOne {
 	return u.Update(func(s *AccountUpsert) {
 		s.ClearClaudePlanKind()
+	})
+}
+
+// SetHostedPlanKind sets the "hosted_plan_kind" field.
+func (u *AccountUpsertOne) SetHostedPlanKind(v string) *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.SetHostedPlanKind(v)
+	})
+}
+
+// UpdateHostedPlanKind sets the "hosted_plan_kind" field to the value that was provided on create.
+func (u *AccountUpsertOne) UpdateHostedPlanKind() *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.UpdateHostedPlanKind()
+	})
+}
+
+// ClearHostedPlanKind clears the value of the "hosted_plan_kind" field.
+func (u *AccountUpsertOne) ClearHostedPlanKind() *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.ClearHostedPlanKind()
 	})
 }
 
@@ -2935,6 +2997,27 @@ func (u *AccountUpsertBulk) UpdateClaudePlanKind() *AccountUpsertBulk {
 func (u *AccountUpsertBulk) ClearClaudePlanKind() *AccountUpsertBulk {
 	return u.Update(func(s *AccountUpsert) {
 		s.ClearClaudePlanKind()
+	})
+}
+
+// SetHostedPlanKind sets the "hosted_plan_kind" field.
+func (u *AccountUpsertBulk) SetHostedPlanKind(v string) *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.SetHostedPlanKind(v)
+	})
+}
+
+// UpdateHostedPlanKind sets the "hosted_plan_kind" field to the value that was provided on create.
+func (u *AccountUpsertBulk) UpdateHostedPlanKind() *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.UpdateHostedPlanKind()
+	})
+}
+
+// ClearHostedPlanKind clears the value of the "hosted_plan_kind" field.
+func (u *AccountUpsertBulk) ClearHostedPlanKind() *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.ClearHostedPlanKind()
 	})
 }
 

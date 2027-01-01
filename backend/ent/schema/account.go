@@ -141,6 +141,14 @@ func (Account) Fields() []ent.Field {
 			MaxLen(32).
 			Optional().
 			Nillable(),
+		// hosted_plan_kind: the owner-declared real plan across all hosted
+		// platforms (Claude / Codex / Antigravity / Grok, CHECK in migration
+		// 154). Label only; written by hosted approval and the admin "set
+		// account type" conditional update, never by generic whole-row Update.
+		field.String("hosted_plan_kind").
+			MaxLen(32).
+			Optional().
+			Nillable(),
 
 		// priority: 账户优先级，数值越小优先级越高
 		// 调度器会优先使用高优先级的账户

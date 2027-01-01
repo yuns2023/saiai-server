@@ -1,11 +1,33 @@
 import { describe, expect, it } from 'vitest'
-import { ALL_PLAN_KINDS, PLAN_KINDS, isPlanKind, kindPlanMismatch, marketPlanForKind, planKindName } from '../planKind'
+import {
+  ALL_PLAN_KINDS,
+  PLAN_KINDS,
+  accountPlanKind,
+  isPlanKind,
+  kindPlanMismatch,
+  marketPlanForKind,
+  planKindName,
+  planKindsForPlatform,
+  supportsPlanKindPlatform
+} from '../planKind'
 
 describe('planKind helpers', () => {
-  it('keeps PLAN_KINDS scoped to the 5 Claude kinds for claude-plan-kind modal', () => {
+  it('keeps PLAN_KINDS scoped to the 5 Claude kinds and exposes platform-scoped lists', () => {
     expect(PLAN_KINDS).toEqual(['pro', 'team_standard', 'max', 'team_premium', 'ultra'])
     expect(isPlanKind('team_standard')).toBe(true)
     expect(isPlanKind('codex_plus')).toBe(false)
+    expect(planKindsForPlatform('anthropic')).toEqual(PLAN_KINDS)
+    expect(planKindsForPlatform('openai')).toEqual(['codex_plus', 'codex_pro', 'codex_team'])
+    expect(planKindsForPlatform('antigravity')).toEqual(['agy_standard', 'agy_pro', 'agy_ultra'])
+    expect(planKindsForPlatform('grok')).toEqual(['grok_pro', 'grok_heavy'])
+    expect(planKindsForPlatform('gemini')).toEqual([])
+    expect(planKindsForPlatform('constructor')).toEqual([])
+    expect(supportsPlanKindPlatform('antigravity')).toBe(true)
+    expect(supportsPlanKindPlatform('grok')).toBe(true)
+    expect(supportsPlanKindPlatform('gemini')).toBe(false)
+    expect(accountPlanKind({ hosted_plan_kind: 'agy_ultra', claude_plan_kind: null })).toBe('agy_ultra')
+    expect(accountPlanKind({ hosted_plan_kind: null, claude_plan_kind: 'max' })).toBe('max')
+    expect(accountPlanKind({ hosted_plan_kind: null, claude_plan_kind: null })).toBeNull()
   })
 
   it('maps all 13 plan kinds to readable names and market plan slugs safely', () => {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -345,7 +346,8 @@ func TestAccountGenericUpdateKeepsClaudePlanKind(t *testing.T) {
 	hosted := &hostedApplicationRepository{client: client, db: integrationDB, accounts: repo}
 	stored, err := hosted.SetAccountPlanKind(ctx, acc.ID, nil, strPtr(service.HostedPlanKindTeamStandard))
 	require.NoError(t, err)
-	require.Equal(t, service.HostedPlanKindTeamStandard, *stored)
+	require.Equal(t, service.PlatformAnthropic, stored.Platform)
+	require.Equal(t, service.HostedPlanKindTeamStandard, *stored.PlanKind)
 
 	stale.Name = "renamed"
 	require.NoError(t, repo.Update(ctx, stale))
@@ -354,17 +356,22 @@ func TestAccountGenericUpdateKeepsClaudePlanKind(t *testing.T) {
 	require.Equal(t, "renamed", after.Name)
 	require.NotNil(t, after.ClaudePlanKind, "stale snapshot must not clear the kind")
 	require.Equal(t, service.HostedPlanKindTeamStandard, *after.ClaudePlanKind)
+	require.NotNil(t, after.HostedPlanKind)
+	require.Equal(t, service.HostedPlanKindTeamStandard, *after.HostedPlanKind)
 
 	// A snapshot carrying another kind does not write it either.
 	after.ClaudePlanKind = strPtr(service.HostedPlanKindUltra)
+	after.HostedPlanKind = strPtr(service.HostedPlanKindUltra)
 	require.NoError(t, repo.Update(ctx, after))
 	again, err := repo.GetByID(ctx, acc.ID)
 	require.NoError(t, err)
 	require.Equal(t, service.HostedPlanKindTeamStandard, *again.ClaudePlanKind)
+	require.Equal(t, service.HostedPlanKindTeamStandard, *again.HostedPlanKind)
 
 	// UpdateLocked (the other generic writer) keeps it too.
 	_, err = repo.UpdateLocked(ctx, acc.ID, func(a *service.Account) error {
 		a.ClaudePlanKind = nil
+		a.HostedPlanKind = nil
 		a.Name = "locked"
 		return nil
 	})
@@ -373,6 +380,7 @@ func TestAccountGenericUpdateKeepsClaudePlanKind(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "locked", again.Name)
 	require.Equal(t, service.HostedPlanKindTeamStandard, *again.ClaudePlanKind)
+	require.Equal(t, service.HostedPlanKindTeamStandard, *again.HostedPlanKind)
 }
 
 func TestSetAccountPlanKindConditional(t *testing.T) {
@@ -381,9 +389,13 @@ func TestSetAccountPlanKindConditional(t *testing.T) {
 	repo := newAccountRepositoryWithSQL(client, integrationDB, nil)
 	hosted := &hostedApplicationRepository{client: client, db: integrationDB, accounts: repo}
 	acc := mustCreateAccount(t, client, &service.Account{Name: "kind-" + uuid.NewString()[:8], Platform: service.PlatformAnthropic, Type: service.AccountTypeOAuth})
-	other := mustCreateAccount(t, client, &service.Account{Name: "kind-" + uuid.NewString()[:8], Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth})
+	codex := mustCreateAccount(t, client, &service.Account{Name: "kind-" + uuid.NewString()[:8], Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth})
+	agy := mustCreateAccount(t, client, &service.Account{Name: "kind-" + uuid.NewString()[:8], Platform: service.PlatformAntigravity, Type: service.AccountTypeOAuth, Credentials: map[string]any{"agy_v2": true}})
+	agyLegacy := mustCreateAccount(t, client, &service.Account{Name: "kind-" + uuid.NewString()[:8], Platform: service.PlatformAntigravity, Type: service.AccountTypeOAuth})
+	grok := mustCreateAccount(t, client, &service.Account{Name: "kind-" + uuid.NewString()[:8], Platform: service.PlatformGrok, Type: service.AccountTypeOAuth, Credentials: map[string]any{"grok_v1": true}})
+	gemini := mustCreateAccount(t, client, &service.Account{Name: "kind-" + uuid.NewString()[:8], Platform: service.PlatformGemini, Type: service.AccountTypeOAuth})
 	t.Cleanup(func() {
-		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM accounts WHERE id = ANY($1)", pq.Array([]int64{acc.ID, other.ID}))
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM accounts WHERE id = ANY($1)", pq.Array([]int64{acc.ID, codex.ID, agy.ID, agyLegacy.ID, grok.ID, gemini.ID}))
 	})
 
 	// Unowned live anthropic account: labelling works without an owner.
@@ -397,15 +409,84 @@ func TestSetAccountPlanKindConditional(t *testing.T) {
 	got, err := repo.GetByID(ctx, acc.ID)
 	require.NoError(t, err)
 	require.Equal(t, service.HostedPlanKindMax, *got.ClaudePlanKind)
+	require.Equal(t, service.HostedPlanKindMax, *got.HostedPlanKind)
 	// Right expected value: change, then clear.
 	stored, err := hosted.SetAccountPlanKind(ctx, acc.ID, strPtr(service.HostedPlanKindMax), strPtr(service.HostedPlanKindTeamPremium))
 	require.NoError(t, err)
-	require.Equal(t, service.HostedPlanKindTeamPremium, *stored)
+	require.Equal(t, service.HostedPlanKindTeamPremium, *stored.PlanKind)
 	stored, err = hosted.SetAccountPlanKind(ctx, acc.ID, strPtr(service.HostedPlanKindTeamPremium), nil)
 	require.NoError(t, err)
-	require.Nil(t, stored)
-	// Other platform or deleted: not found.
-	_, err = hosted.SetAccountPlanKind(ctx, other.ID, nil, strPtr(service.HostedPlanKindPro))
+	require.Nil(t, stored.PlanKind)
+
+	// OpenAI / Codex account: sets hosted_plan_kind only, rejects cross-platform kind.
+	_, err = hosted.SetAccountPlanKind(ctx, codex.ID, nil, strPtr(service.HostedPlanKindPro))
+	requireReason(t, err, "SELF_ONBOARD_INVALID_INPUT")
+	stored, err = hosted.SetAccountPlanKind(ctx, codex.ID, nil, strPtr(service.HostedPlanKindCodexPlus))
+	require.NoError(t, err)
+	require.Equal(t, service.PlatformOpenAI, stored.Platform)
+	require.Equal(t, service.HostedPlanKindCodexPlus, *stored.PlanKind)
+	gotCodex, err := repo.GetByID(ctx, codex.ID)
+	require.NoError(t, err)
+	require.Nil(t, gotCodex.ClaudePlanKind)
+	require.NotNil(t, gotCodex.HostedPlanKind)
+	require.Equal(t, service.HostedPlanKindCodexPlus, *gotCodex.HostedPlanKind)
+	// Generic Update on non-Anthropic preserves hosted_plan_kind.
+	gotCodex.Name = "codex-renamed"
+	gotCodex.HostedPlanKind = nil
+	require.NoError(t, repo.Update(ctx, gotCodex))
+	gotCodexAfter, err := repo.GetByID(ctx, codex.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotCodexAfter.HostedPlanKind)
+	require.Equal(t, service.HostedPlanKindCodexPlus, *gotCodexAfter.HostedPlanKind)
+
+	// Legacy Anthropic row (only claude_plan_kind populated, hosted_plan_kind NULL):
+	// GetByID coalesces HostedPlanKind and conditional update syncs both columns.
+	_, err = integrationDB.ExecContext(ctx, "UPDATE accounts SET claude_plan_kind = 'pro', hosted_plan_kind = NULL WHERE id = $1", acc.ID)
+	require.NoError(t, err)
+	legacyGot, err := repo.GetByID(ctx, acc.ID)
+	require.NoError(t, err)
+	require.NotNil(t, legacyGot.HostedPlanKind)
+	require.Equal(t, service.HostedPlanKindPro, *legacyGot.HostedPlanKind)
+	stored, err = hosted.SetAccountPlanKind(ctx, acc.ID, strPtr(service.HostedPlanKindPro), strPtr(service.HostedPlanKindUltra))
+	require.NoError(t, err)
+	require.Equal(t, service.HostedPlanKindUltra, *stored.PlanKind)
+
+	// Antigravity & Grok require their platform switches and v2/v1 markers.
+	prevAgy := domain.CurrentAntigravitySwitches()
+	prevGrok := domain.CurrentGrokSwitches()
+	t.Cleanup(func() {
+		domain.SetAntigravitySwitches(prevAgy)
+		domain.SetGrokSwitches(prevGrok)
+	})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: false})
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: false})
+	_, err = hosted.SetAccountPlanKind(ctx, agy.ID, nil, strPtr(service.HostedPlanKindAgyUltra))
+	require.Error(t, err)
+	_, err = hosted.SetAccountPlanKind(ctx, grok.ID, nil, strPtr(service.HostedPlanKindGrokHeavy))
+	require.Error(t, err)
+
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true})
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true})
+	// Legacy unmarked Antigravity account stays read-only.
+	_, err = hosted.SetAccountPlanKind(ctx, agyLegacy.ID, nil, strPtr(service.HostedPlanKindAgyUltra))
+	require.Error(t, err)
+	// Marked Antigravity & Grok accounts succeed and enforce platform kind matching + CAS.
+	stored, err = hosted.SetAccountPlanKind(ctx, agy.ID, nil, strPtr(service.HostedPlanKindAgyPro))
+	require.NoError(t, err)
+	require.Equal(t, service.PlatformAntigravity, stored.Platform)
+	require.Equal(t, service.HostedPlanKindAgyPro, *stored.PlanKind)
+	stored, err = hosted.SetAccountPlanKind(ctx, agy.ID, strPtr(service.HostedPlanKindAgyPro), strPtr(service.HostedPlanKindAgyUltra))
+	require.NoError(t, err)
+	require.Equal(t, service.HostedPlanKindAgyUltra, *stored.PlanKind)
+	_, err = hosted.SetAccountPlanKind(ctx, agy.ID, strPtr(service.HostedPlanKindAgyPro), strPtr(service.HostedPlanKindAgyStandard))
+	requireReason(t, err, "ACCOUNT_PLAN_KIND_CONFLICT")
+	stored, err = hosted.SetAccountPlanKind(ctx, grok.ID, nil, strPtr(service.HostedPlanKindGrokHeavy))
+	require.NoError(t, err)
+	require.Equal(t, service.PlatformGrok, stored.Platform)
+	require.Equal(t, service.HostedPlanKindGrokHeavy, *stored.PlanKind)
+
+	// Unsupported platform or deleted: not found.
+	_, err = hosted.SetAccountPlanKind(ctx, gemini.ID, nil, strPtr(service.HostedPlanKindPro))
 	requireReason(t, err, "ACCOUNT_NOT_FOUND")
 	_, err = integrationDB.ExecContext(ctx, "UPDATE accounts SET deleted_at = NOW() WHERE id=$1", acc.ID)
 	require.NoError(t, err)

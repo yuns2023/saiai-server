@@ -15,7 +15,10 @@
           {{ t('admin.accounts.planKind.current', { kind: planKindName(stored) || t('admin.accounts.planKind.unknown') }) }}
         </p>
       </div>
-      <p class="input-hint">{{ t('admin.accounts.planKind.hint') }}</p>
+      <p class="input-hint">
+        {{ t('admin.accounts.planKind.hint') }}
+        <template v-if="account?.platform === 'anthropic'"> {{ t('admin.accounts.planKind.hintClaudeTeam') }}</template>
+      </p>
       <fieldset class="space-y-1" role="radiogroup">
         <label v-for="opt in options" :key="opt.value" class="flex items-center gap-2 py-0.5">
           <input v-model="choice" type="radio" name="plan-kind" :value="opt.value" :disabled="busy" :data-testid="`plan-kind-${opt.value || 'none'}`" />
@@ -45,12 +48,13 @@
 
 <script setup lang="ts">
 /**
- * 账号类型: the owner-declared real Claude plan of an account (a label: selling,
+ * 账号类型: the owner-declared real subscription plan of an account across
+ * hosted platforms (Claude / Codex / Antigravity / Grok). Label only: selling,
  * routing, the listing and its cooldown are untouched — the 套餐 is changed in
- * 共享设置 only). Any live Claude account can be labelled, with or without an
- * owner. The stored value is read when the dialog opens and the save is
- * conditional on it: if someone changed it meanwhile, the dialog shows the new
- * value and asks to choose again.
+ * 共享设置 only. Any manageable account on a supported platform can be labelled,
+ * with or without an owner. The stored value is read when the dialog opens and
+ * the save is conditional on it: if someone changed it meanwhile, the dialog
+ * shows the new value and asks to choose again.
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -58,7 +62,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import { adminAPI } from '@/api/admin'
 import { useAppStore } from '@/stores/app'
 import type { Account } from '@/types'
-import { PLAN_KINDS, kindPlanMismatch, marketPlanForKind, planKindName } from '@/utils/planKind'
+import { accountPlanKind, kindPlanMismatch, marketPlanForKind, planKindName, planKindsForPlatform } from '@/utils/planKind'
 
 const props = defineProps<{ show: boolean; account: Account | null }>()
 const emit = defineEmits<{ close: []; updated: [accountId: number, kind: string | null] }>()
@@ -82,7 +86,7 @@ const needsReload = ref(false)
 let seq = 0
 
 const options = computed(() => [
-  ...PLAN_KINDS.map((k) => ({ value: k as string, label: planKindName(k) })),
+  ...planKindsForPlatform(props.account?.platform).map((k) => ({ value: k as string, label: planKindName(k) })),
   { value: '', label: t('admin.accounts.planKind.unknown') }
 ])
 const unchanged = computed(() => (choice.value || null) === stored.value)
@@ -120,7 +124,7 @@ async function load(): Promise<void> {
   try {
     const [fresh] = await Promise.all([adminAPI.accounts.getById(a.id), readListingPlan(a, mine)])
     if (mine !== seq) return
-    stored.value = fresh.claude_plan_kind ?? null
+    stored.value = accountPlanKind(fresh)
     choice.value = stored.value ?? ''
     loaded.value = true
   } catch (err) {
@@ -143,9 +147,10 @@ async function save(): Promise<void> {
   try {
     const res = await adminAPI.hostedApplications.setAccountPlanKind(a.id, kind, expected)
     if (mine !== seq) return
-    stored.value = res.claude_plan_kind
+    const nextKind = res.hosted_plan_kind ?? res.claude_plan_kind ?? null
+    stored.value = nextKind
     appStore.showSuccess(t('admin.accounts.planKind.saved'))
-    emit('updated', a.id, res.claude_plan_kind)
+    emit('updated', a.id, nextKind)
     emit('close')
   } catch (err) {
     if (mine !== seq) return
@@ -156,7 +161,7 @@ async function save(): Promise<void> {
       try {
         const fresh = await adminAPI.accounts.getById(a.id)
         if (mine !== seq) return
-        stored.value = fresh.claude_plan_kind ?? null
+        stored.value = accountPlanKind(fresh)
         emit('updated', a.id, stored.value)
       } catch {
         if (mine !== seq) return

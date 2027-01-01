@@ -38,16 +38,21 @@ func TestResolveHostedAutoApproveKeepsAbsentField(t *testing.T) {
 
 type planKindRepo struct {
 	service.HostedApplicationRepository
+	platform       string
 	expected, kind *string
 	err            error
 }
 
-func (r *planKindRepo) SetAccountPlanKind(_ context.Context, _ int64, expected, kind *string) (*string, error) {
+func (r *planKindRepo) SetAccountPlanKind(_ context.Context, _ int64, expected, kind *string) (*service.AccountPlanKindUpdate, error) {
 	r.expected, r.kind = expected, kind
 	if r.err != nil {
 		return nil, r.err
 	}
-	return kind, nil
+	p := r.platform
+	if p == "" {
+		p = service.PlatformAnthropic
+	}
+	return &service.AccountPlanKindUpdate{Platform: p, PlanKind: kind}, nil
 }
 
 func TestSetAccountPlanKindHandler(t *testing.T) {
@@ -55,28 +60,52 @@ func TestSetAccountPlanKindHandler(t *testing.T) {
 	repo := &planKindRepo{}
 	h := NewHostedApplicationHandler(service.NewHostedSelfOnboardService(repo, nil, nil, nil, nil, nil, nil))
 	r := gin.New()
+	r.PUT("/admin/accounts/:id/plan-kind", h.SetAccountPlanKind)
 	r.PUT("/admin/accounts/:id/claude-plan-kind", h.SetAccountPlanKind)
-	do := func(body string) (*httptest.ResponseRecorder, map[string]any) {
+	doPath := func(path, body string) (*httptest.ResponseRecorder, map[string]any) {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/admin/accounts/9/claude-plan-kind", strings.NewReader(body)))
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, path, strings.NewReader(body)))
 		var out map[string]any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		return w, out
+	}
+	do := func(body string) (*httptest.ResponseRecorder, map[string]any) {
+		return doPath("/admin/accounts/9/claude-plan-kind", body)
 	}
 
 	w, out := do(`{"kind":"team_standard","expected":null}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	data, ok := out["data"].(map[string]any)
 	require.True(t, ok)
-	require.Equal(t, map[string]any{"account_id": float64(9), "claude_plan_kind": "team_standard"}, data)
+	require.Equal(t, map[string]any{
+		"account_id":       float64(9),
+		"hosted_plan_kind": "team_standard",
+		"claude_plan_kind": "team_standard",
+	}, data)
 	require.Nil(t, repo.expected)
 	require.Equal(t, "team_standard", *repo.kind)
+
+	// Non-Anthropic platform via /plan-kind: hosted_plan_kind set, claude_plan_kind stays null.
+	repo.platform = service.PlatformAntigravity
+	w, out = doPath("/admin/accounts/21/plan-kind", `{"kind":"agy_ultra","expected":"agy_pro"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	data, ok = out["data"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, map[string]any{
+		"account_id":       float64(21),
+		"hosted_plan_kind": "agy_ultra",
+		"claude_plan_kind": nil,
+	}, data)
+	require.Equal(t, "agy_pro", *repo.expected)
+	require.Equal(t, "agy_ultra", *repo.kind)
+	repo.platform = service.PlatformAnthropic
 
 	// Clearing (null) is allowed and passed through with the expected value.
 	w, out = do(`{"kind":null,"expected":"max"}`)
 	require.Equal(t, http.StatusOK, w.Code)
 	data, ok = out["data"].(map[string]any)
 	require.True(t, ok)
+	require.Nil(t, data["hosted_plan_kind"])
 	require.Nil(t, data["claude_plan_kind"])
 	require.Equal(t, "max", *repo.expected)
 

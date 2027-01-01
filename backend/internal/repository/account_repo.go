@@ -2632,6 +2632,7 @@ func accountEntityToService(m *dbent.Account) *service.Account {
 		OwnerPausedAt:            m.OwnerPausedAt,
 		OwnerWithdrawRequestedAt: m.OwnerWithdrawRequestedAt,
 		ClaudePlanKind:           copyStringPtr(m.ClaudePlanKind),
+		HostedPlanKind:           coalesceStringPtr(m.HostedPlanKind, m.ClaudePlanKind),
 		Status:                   m.Status,
 		ErrorMessage:             derefString(m.ErrorMessage),
 		ErrorAt:                  m.ErrorAt,
@@ -3023,4 +3024,11 @@ func copyStringPtr(v *string) *string {
 	}
 	out := *v
 	return &out
+}
+
+func coalesceStringPtr(primary, fallback *string) *string {
+	if primary != nil {
+		return copyStringPtr(primary)
+	}
+	return copyStringPtr(fallback)
 }

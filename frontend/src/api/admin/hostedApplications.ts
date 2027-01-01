@@ -83,8 +83,16 @@ export const hostedApplicationsAPI = {
    * The account's owner-declared kind (label only: listing, membership and cooldown untouched), written only while
    * it still equals `expected` (the value the admin saw; 409 ACCOUNT_PLAN_KIND_CONFLICT otherwise). null clears it.
    */
-  async setAccountPlanKind(accountId: number, kind: string | null, expected: string | null): Promise<{ account_id: number; claude_plan_kind: string | null }> {
-    const { data } = await apiClient.put<{ account_id: number; claude_plan_kind: string | null }>(`/admin/accounts/${accountId}/claude-plan-kind`, { kind, expected })
+  async setAccountPlanKind(
+    accountId: number,
+    kind: string | null,
+    expected: string | null
+  ): Promise<{ account_id: number; hosted_plan_kind: string | null; claude_plan_kind: string | null }> {
+    const { data } = await apiClient.put<{
+      account_id: number
+      hosted_plan_kind: string | null
+      claude_plan_kind: string | null
+    }>(`/admin/accounts/${accountId}/plan-kind`, { kind, expected })
     return data
   }
 }

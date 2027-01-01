@@ -29,9 +29,26 @@ const (
 	HostedPlanKindGrokHeavy = "grok_heavy"
 )
 
+// AccountPlanKindUpdate is the committed result of SetAccountPlanKind.
+type AccountPlanKindUpdate struct {
+	Platform string
+	PlanKind *string
+}
+
 // ErrAccountPlanKindConflict: the account's kind changed since the caller
 // read it (conditional update lost); reload and try again.
 var ErrAccountPlanKindConflict = infraerrors.Conflict("ACCOUNT_PLAN_KIND_CONFLICT", "the account type changed meanwhile; reload and try again")
+
+// SupportsHostedPlanKindPlatform reports whether platform supports an
+// owner-declared hosted plan kind label.
+func SupportsHostedPlanKindPlatform(platform string) bool {
+	switch platform {
+	case PlatformAnthropic, PlatformOpenAI, PlatformAntigravity, PlatformGrok:
+		return true
+	default:
+		return false
+	}
+}
 
 // ValidHostedPlanKind reports whether kind is one of the five Claude kinds.
 func ValidHostedPlanKind(kind string) bool {
@@ -41,6 +58,15 @@ func ValidHostedPlanKind(kind string) bool {
 	default:
 		return false
 	}
+}
+
+// ValidAnyHostedPlanKind reports whether kind is a valid declared plan kind
+// for any supported hosted platform.
+func ValidAnyHostedPlanKind(kind string) bool {
+	return ValidHostedPlanKind(kind) ||
+		ValidHostedPlanKindForPlatform(PlatformOpenAI, kind) ||
+		ValidHostedPlanKindForPlatform(PlatformAntigravity, kind) ||
+		ValidHostedPlanKindForPlatform(PlatformGrok, kind)
 }
 
 // ValidHostedPlanKindForPlatform reports whether kind is a valid declared plan

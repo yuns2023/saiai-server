@@ -4,8 +4,9 @@
       <!-- Backdrop: click anywhere outside to close -->
       <div class="fixed inset-0 z-9998" @click="emit('close')"></div>
       <div
-        class="action-menu-content fixed z-9999 w-52 overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 dark:bg-dark-800"
-        :style="{ top: position.top + 'px', left: position.left + 'px' }"
+        ref="menuEl"
+        class="action-menu-content fixed z-9999 max-h-[calc(100vh-16px)] w-52 overflow-x-hidden overflow-y-auto rounded-xl bg-white shadow-lg ring-1 ring-black/5 dark:bg-dark-800"
+        :style="menuStyle"
         @click.stop
       >
         <div class="py-1">
@@ -22,7 +23,7 @@
               <Icon name="users" size="sm" class="text-emerald-600" />
               {{ t('market.account.menu') }}
             </button>
-            <button v-if="account.platform === 'anthropic'" data-testid="menu-plan-kind" @click="$emit('plan-kind', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
+            <button v-if="canEditPlanKind" data-testid="menu-plan-kind" @click="$emit('plan-kind', account); $emit('close')" class="flex w-full items-center gap-2 px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-dark-700">
               <Icon name="badge" size="sm" class="text-gray-500" />
               {{ t('admin.accounts.planKind.menu') }}
             </button>
@@ -65,12 +66,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, onUnmounted } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Icon } from '@/components/icons'
 import type { Account } from '@/types'
 import { isGroupWritablePlatform, isManageableAccount } from '@/utils/platforms'
 import { supportsMarketTier } from '@/utils/market'
+import { supportsPlanKindPlatform } from '@/utils/planKind'
 
 const props = defineProps<{ show: boolean; account: Account | null; position: { top: number; left: number } | null }>()
 const emit = defineEmits(['close', 'stats', 'reauth', 'refresh-token', 'recover-state', 'clear-quota-snapshot', 'quota-window-restart', 'reset-quota', 'codex-reset', 'set-owner', 'market', 'plan-kind'])
@@ -84,6 +86,10 @@ const canOpenMarket = computed(() => {
   const account = props.account
   if (!account || !account.owner_user_id) return false
   return supportsMarketTier(account.platform) && isGroupWritablePlatform(account.platform)
+})
+const canEditPlanKind = computed(() => {
+  const account = props.account
+  return !isReadOnly.value && supportsPlanKindPlatform(account?.platform)
 })
 const isRateLimited = computed(() => {
   if (props.account?.rate_limit_reset_at && new Date(props.account.rate_limit_reset_at) > new Date()) {
@@ -120,6 +126,31 @@ const hasQuotaLimit = computed(() => {
   )
 })
 
+const menuEl = ref<HTMLElement | null>(null)
+const adjustedTop = ref<number | null>(null)
+const menuStyle = computed(() => {
+  if (!props.position) return undefined
+  return {
+    top: `${adjustedTop.value ?? props.position.top}px`,
+    left: `${props.position.left}px`
+  }
+})
+
+const clampToViewport = () => {
+  if (!props.show || !props.position || !menuEl.value) {
+    adjustedTop.value = null
+    return
+  }
+  const padding = 8
+  const height = menuEl.value.getBoundingClientRect().height
+  if (height <= 0) {
+    adjustedTop.value = props.position.top
+    return
+  }
+  const maxTop = Math.max(padding, window.innerHeight - height - padding)
+  adjustedTop.value = Math.max(padding, Math.min(props.position.top, maxTop))
+}
+
 const handleKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') emit('close')
 }
@@ -129,14 +160,28 @@ watch(
   (visible) => {
     if (visible) {
       window.addEventListener('keydown', handleKeydown)
+      window.addEventListener('resize', clampToViewport)
     } else {
       window.removeEventListener('keydown', handleKeydown)
+      window.removeEventListener('resize', clampToViewport)
+      adjustedTop.value = null
     }
+  },
+  { immediate: true }
+)
+
+watch(
+  () => [props.show, props.position?.top, props.position?.left, props.account?.id] as const,
+  async ([visible]) => {
+    if (!visible) return
+    await nextTick()
+    clampToViewport()
   },
   { immediate: true }
 )
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('resize', clampToViewport)
 })
 </script>

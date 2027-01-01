@@ -139,6 +139,37 @@ result.
 Reject (`POST …/:id/reject {reason}`) wipes all three secret columns and shows
 the reason to the user.
 
+### Updating an account's declared plan kind label
+
+- `PUT /api/v1/admin/accounts/:id/plan-kind` (with legacy alias
+  `PUT /api/v1/admin/accounts/:id/claude-plan-kind`): field-level conditional
+  update of the owner-declared plan kind label (never changes the sharing
+  listing, group memberships, owner, or switch cooldown).
+- Request body requires both keys explicitly (an omitted key is rejected with
+  HTTP 400 `SELF_ONBOARD_INVALID_INPUT`, never treated as `null`):
+  `{ "kind": "<plan_kind>" | null, "expected": "<plan_kind>" | null }`.
+- Platform scope & manageability:
+  - `anthropic`: `pro`, `team_standard`, `max`, `team_premium`, `ultra` (keeps
+    `accounts.claude_plan_kind` and `accounts.hosted_plan_kind` in sync,
+    coalescing legacy `claude_plan_kind`-only rows on read and CAS match).
+  - `openai`: `codex_plus`, `codex_pro`, `codex_team` (writes only
+    `accounts.hosted_plan_kind`).
+  - `antigravity`: `agy_standard`, `agy_pro`, `agy_ultra` (requires
+    `antigravity_platform_enabled`, `type = 'oauth'`, and `agy_v2: true`;
+    writes only `accounts.hosted_plan_kind`).
+  - `grok`: `grok_pro`, `grok_heavy` (requires `grok_platform_enabled`,
+    `type = 'oauth'`, and `grok_v1: true`; writes only
+    `accounts.hosted_plan_kind`).
+  - Cross-platform values are rejected with HTTP 400 `SELF_ONBOARD_INVALID_INPUT`;
+    concurrent changes (when stored value differs from `expected`) fail with
+    HTTP 409 `ACCOUNT_PLAN_KIND_CONFLICT`; deleted or unsupported-platform
+    accounts return HTTP 404 `ACCOUNT_NOT_FOUND`.
+- Response: `{ "account_id": <id>, "hosted_plan_kind": <kind|null>, "claude_plan_kind": <kind|null> }`
+  (`claude_plan_kind` is populated only for `anthropic` accounts and is `null`
+  for non-Anthropic platforms). Admin account read DTOs likewise expose
+  `hosted_plan_kind` (coalesced with `claude_plan_kind` for legacy rows)
+  alongside `claude_plan_kind`.
+
 ## Settings (系统设置 → 托管自助上号)
 
 | Setting | Default | Allowed |

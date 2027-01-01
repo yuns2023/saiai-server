@@ -67,6 +67,11 @@ type Account struct {
 	// HostedPlanKind*); nil = not labelled. Never written by the generic
 	// whole-row Update.
 	ClaudePlanKind *string
+	// HostedPlanKind is the owner-declared real plan across all supported
+	// hosted platforms (Claude / Codex / Antigravity / Grok; coalesces
+	// hosted_plan_kind and claude_plan_kind on read). Label only; never
+	// written by the generic whole-row Update.
+	HostedPlanKind *string
 
 	Schedulable bool
 

@@ -334,29 +334,31 @@ describe('AccountMarketModal', () => {
     expect(unlabelled.find('[data-testid=market-kind-mismatch]').exists()).toBe(false)
   })
 
-  it('multi-platform accounts: shows platform-scoped plans with readable labels, hides Claude plan kind, and renders not_oauth / missing_platform_marker reasons', async () => {
+  it('multi-platform accounts: shows platform-scoped plans, hosted_plan_kind mismatch, and not_oauth / missing_platform_marker reasons', async () => {
     groups.getAll.mockResolvedValue([
       ...tierGroups,
       { id: 16, name: 'Codex-Pro', platform: 'openai', rate_multiplier: 1, status: 'active', market_tier: true, market_plan: 'codex_pro', market_pricing: 'ask', market_ask_min: '0.10', market_ask_max: '0.40', market_ask_step: '0.05' },
       { id: 17, name: 'AGY-Pro', platform: 'antigravity', rate_multiplier: 1.2, status: 'active', market_tier: true, market_plan: 'agy_pro' },
+      { id: 19, name: 'AGY-Ultra', platform: 'antigravity', rate_multiplier: 1.5, status: 'active', market_tier: true, market_plan: 'agy_ultra' },
       { id: 18, name: 'Grok-Heavy', platform: 'grok', rate_multiplier: 1.4, status: 'active', market_tier: true, market_plan: 'grok_heavy' }
     ])
 
-    // OpenAI API-key account shows not_oauth reason and openai plans only (no Claude plan kind line).
+    // OpenAI API-key account shows not_oauth reason and openai plans only (unknown kind when unlabelled).
     market.getListing.mockResolvedValue(view({ ineligible_reason: 'not_oauth' }))
-    const oai = await mountModal({ platform: 'openai', type: 'apikey' })
+    const oai = await mountModal({ platform: 'openai', type: 'apikey', hosted_plan_kind: null })
     expect(planValues(oai)).toEqual(['', 'codex_pro', 'oai'])
     expect(oai.get('[data-testid=market-plan]').text()).toContain('Codex Pro (codex_pro)')
-    expect(oai.find('[data-testid=market-kind]').exists()).toBe(false)
+    expect(oai.get('[data-testid=market-kind]').text()).toContain('admin.accounts.planKind.unknown')
     expect(oai.get('[data-testid=market-ineligible]').text()).toContain('market.reasons.not_oauth')
     oai.unmount()
 
-    // Antigravity account missing marker shows missing_platform_marker reason and AGY plans only.
-    market.getListing.mockResolvedValue(view({ ineligible_reason: 'missing_platform_marker' }))
-    const agy = await mountModal({ platform: 'antigravity', type: 'oauth' })
-    expect(planValues(agy)).toEqual(['', 'agy_pro'])
+    // Antigravity account missing marker shows missing_platform_marker reason, AGY plans, and mismatch hint.
+    market.getListing.mockResolvedValue(view({ ineligible_reason: 'missing_platform_marker', listing: listing({ plan: 'agy_ultra' }) }))
+    const agy = await mountModal({ platform: 'antigravity', type: 'oauth', hosted_plan_kind: 'agy_pro' })
+    expect(planValues(agy)).toEqual(['', 'agy_pro', 'agy_ultra'])
     expect(agy.get('[data-testid=market-plan]').text()).toContain('Antigravity Pro (agy_pro)')
-    expect(agy.find('[data-testid=market-kind]').exists()).toBe(false)
+    expect(agy.get('[data-testid=market-kind]').text()).toContain('Antigravity Pro')
+    expect(agy.get('[data-testid=market-kind-mismatch]').text()).toContain('"plan":"agy_pro"')
     expect(agy.get('[data-testid=market-ineligible]').text()).toContain('market.reasons.missing_platform_marker')
     agy.unmount()
 

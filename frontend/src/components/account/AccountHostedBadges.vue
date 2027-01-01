@@ -6,19 +6,20 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account } from '@/types'
-import { planKindName } from '@/utils/planKind'
+import { accountPlanKind, planKindName, supportsPlanKindPlatform } from '@/utils/planKind'
 
 const props = defineProps<{
-  account: Partial<Pick<Account, 'platform' | 'owner_user_id' | 'claude_plan_kind'>> &
+  account: Partial<Pick<Account, 'platform' | 'owner_user_id' | 'claude_plan_kind' | 'hosted_plan_kind'>> &
     Pick<Account, 'self_onboarded' | 'identity_unknown' | 'owner_paused_at' | 'owner_withdraw_requested_at'>
 }>()
 const { t } = useI18n()
 
-/** The kind's name; '' = not labelled (also when the field is absent); null = no kind badge (not a hosted Claude account). */
+/** The kind's name; '' = not labelled (also when the field is absent); null = no kind badge (not a hosted account on a supported platform). */
 const kind = computed<string | null>(() => {
   const a = props.account
-  if (a.claude_plan_kind) return planKindName(a.claude_plan_kind) || a.claude_plan_kind
-  if (a.platform === 'anthropic' && (a.self_onboarded || a.owner_user_id)) return ''
+  const raw = accountPlanKind(a)
+  if (raw) return planKindName(raw) || raw
+  if (supportsPlanKindPlatform(a.platform) && (a.self_onboarded || a.owner_user_id)) return ''
   return null
 })
 </script>

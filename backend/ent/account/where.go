@@ -135,6 +135,11 @@ func ClaudePlanKind(v string) predicate.Account {
 	return predicate.Account(sql.FieldEQ(FieldClaudePlanKind, v))
 }
 
+// HostedPlanKind applies equality check predicate on the "hosted_plan_kind" field. It's identical to HostedPlanKindEQ.
+func HostedPlanKind(v string) predicate.Account {
+	return predicate.Account(sql.FieldEQ(FieldHostedPlanKind, v))
+}
+
 // Priority applies equality check predicate on the "priority" field. It's identical to PriorityEQ.
 func Priority(v int) predicate.Account {
 	return predicate.Account(sql.FieldEQ(FieldPriority, v))
@@ -1053,6 +1058,81 @@ func ClaudePlanKindEqualFold(v string) predicate.Account {
 // ClaudePlanKindContainsFold applies the ContainsFold predicate on the "claude_plan_kind" field.
 func ClaudePlanKindContainsFold(v string) predicate.Account {
 	return predicate.Account(sql.FieldContainsFold(FieldClaudePlanKind, v))
+}
+
+// HostedPlanKindEQ applies the EQ predicate on the "hosted_plan_kind" field.
+func HostedPlanKindEQ(v string) predicate.Account {
+	return predicate.Account(sql.FieldEQ(FieldHostedPlanKind, v))
+}
+
+// HostedPlanKindNEQ applies the NEQ predicate on the "hosted_plan_kind" field.
+func HostedPlanKindNEQ(v string) predicate.Account {
+	return predicate.Account(sql.FieldNEQ(FieldHostedPlanKind, v))
+}
+
+// HostedPlanKindIn applies the In predicate on the "hosted_plan_kind" field.
+func HostedPlanKindIn(vs ...string) predicate.Account {
+	return predicate.Account(sql.FieldIn(FieldHostedPlanKind, vs...))
+}
+
+// HostedPlanKindNotIn applies the NotIn predicate on the "hosted_plan_kind" field.
+func HostedPlanKindNotIn(vs ...string) predicate.Account {
+	return predicate.Account(sql.FieldNotIn(FieldHostedPlanKind, vs...))
+}
+
+// HostedPlanKindGT applies the GT predicate on the "hosted_plan_kind" field.
+func HostedPlanKindGT(v string) predicate.Account {
+	return predicate.Account(sql.FieldGT(FieldHostedPlanKind, v))
+}
+
+// HostedPlanKindGTE applies the GTE predicate on the "hosted_plan_kind" field.
+func HostedPlanKindGTE(v string) predicate.Account {
+	return predicate.Account(sql.FieldGTE(FieldHostedPlanKind, v))
+}
+
+// HostedPlanKindLT applies the LT predicate on the "hosted_plan_kind" field.
+func HostedPlanKindLT(v string) predicate.Account {
+	return predicate.Account(sql.FieldLT(FieldHostedPlanKind, v))
+}
+
+// HostedPlanKindLTE applies the LTE predicate on the "hosted_plan_kind" field.
+func HostedPlanKindLTE(v string) predicate.Account {
+	return predicate.Account(sql.FieldLTE(FieldHostedPlanKind, v))
+}
+
+// HostedPlanKindContains applies the Contains predicate on the "hosted_plan_kind" field.
+func HostedPlanKindContains(v string) predicate.Account {
+	return predicate.Account(sql.FieldContains(FieldHostedPlanKind, v))
+}
+
+// HostedPlanKindHasPrefix applies the HasPrefix predicate on the "hosted_plan_kind" field.
+func HostedPlanKindHasPrefix(v string) predicate.Account {
+	return predicate.Account(sql.FieldHasPrefix(FieldHostedPlanKind, v))
+}
+
+// HostedPlanKindHasSuffix applies the HasSuffix predicate on the "hosted_plan_kind" field.
+func HostedPlanKindHasSuffix(v string) predicate.Account {
+	return predicate.Account(sql.FieldHasSuffix(FieldHostedPlanKind, v))
+}
+
+// HostedPlanKindIsNil applies the IsNil predicate on the "hosted_plan_kind" field.
+func HostedPlanKindIsNil() predicate.Account {
+	return predicate.Account(sql.FieldIsNull(FieldHostedPlanKind))
+}
+
+// HostedPlanKindNotNil applies the NotNil predicate on the "hosted_plan_kind" field.
+func HostedPlanKindNotNil() predicate.Account {
+	return predicate.Account(sql.FieldNotNull(FieldHostedPlanKind))
+}
+
+// HostedPlanKindEqualFold applies the EqualFold predicate on the "hosted_plan_kind" field.
+func HostedPlanKindEqualFold(v string) predicate.Account {
+	return predicate.Account(sql.FieldEqualFold(FieldHostedPlanKind, v))
+}
+
+// HostedPlanKindContainsFold applies the ContainsFold predicate on the "hosted_plan_kind" field.
+func HostedPlanKindContainsFold(v string) predicate.Account {
+	return predicate.Account(sql.FieldContainsFold(FieldHostedPlanKind, v))
 }
 
 // PriorityEQ applies the EQ predicate on the "priority" field.

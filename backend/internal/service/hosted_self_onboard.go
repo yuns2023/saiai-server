@@ -342,11 +342,14 @@ type HostedApplicationRepository interface {
 	// SetOwnerAccountState applies an owner action to an account the user
 	// currently owns (owner_user_id = user AND not deleted).
 	SetOwnerAccountState(ctx context.Context, ownerUserID, accountID int64, action string) (*HostedOwnedAccountState, error)
-	// SetAccountPlanKind sets accounts.claude_plan_kind of a live anthropic
-	// account to kind (nil clears it) only while it still equals expected
-	// (nil = unlabelled); ErrAccountPlanKindConflict otherwise. Field-level:
-	// listing, membership, owner and cooldown are untouched.
-	SetAccountPlanKind(ctx context.Context, accountID int64, expected, kind *string) (*string, error)
+	// SetAccountPlanKind sets the owner-declared plan kind of a live account on
+	// a supported hosted platform (anthropic / openai / antigravity / grok) to
+	// kind (nil clears it) only while it still equals expected (nil =
+	// unlabelled); ErrAccountPlanKindConflict otherwise. Anthropic accounts keep
+	// claude_plan_kind and hosted_plan_kind in sync; other platforms write only
+	// hosted_plan_kind. Field-level: listing, membership, owner and cooldown are
+	// untouched.
+	SetAccountPlanKind(ctx context.Context, accountID int64, expected, kind *string) (*AccountPlanKindUpdate, error)
 	// OwnerGroupFeeRate is the rate (hosting service fee) of the user's live
 	// mapped Anthropic owner group, the group the next approval reuses; ok=false
 	// when the user has none (a new group gets the hosted_self_fee_rate setting).
@@ -776,24 +779,31 @@ func (s *HostedSelfOnboardService) SetOwnedAccountState(ctx context.Context, use
 
 // SetAccountPlanKind is the administrator's "set account type" (label only:
 // selling, routing and the listing are unchanged). kind and expected are a
-// HostedPlanKind* value or nil (unlabelled).
-func (s *HostedSelfOnboardService) SetAccountPlanKind(ctx context.Context, adminUserID, accountID int64, expected, kind *string) (*string, error) {
+// platform-appropriate HostedPlanKind* value or nil (unlabelled).
+func (s *HostedSelfOnboardService) SetAccountPlanKind(ctx context.Context, adminUserID, accountID int64, expected, kind *string) (*AccountPlanKindUpdate, error) {
 	if accountID <= 0 {
 		return nil, ErrAccountNotFound
 	}
 	for _, v := range []*string{expected, kind} {
-		if v != nil && !ValidHostedPlanKind(*v) {
+		if v != nil && !ValidAnyHostedPlanKind(*v) {
 			return nil, ErrSelfOnboardInvalidInput
 		}
 	}
-	stored, err := s.repo.SetAccountPlanKind(ctx, accountID, expected, kind)
+	res, err := s.repo.SetAccountPlanKind(ctx, accountID, expected, kind)
 	if err != nil {
 		return nil, err
 	}
+	var stored *string
+	var platform string
+	if res != nil {
+		stored = res.PlanKind
+		platform = res.Platform
+	}
 	s.log(ctx).Info("hosted account plan kind set",
 		zap.Int64("account_id", accountID), zap.Int64("admin_user_id", adminUserID),
-		zap.String("kind", derefStr(kind)), zap.String("previous", derefStr(expected)))
-	return stored, nil
+		zap.String("platform", platform),
+		zap.String("kind", derefStr(stored)), zap.String("previous", derefStr(expected)))
+	return res, nil
 }
 
 func derefStr(v *string) string {

@@ -935,6 +935,8 @@ export interface Account {
   self_onboarded?: boolean
   /** Owner-declared real Claude plan (label only, never shown to buyers); null = not labelled. Absent from older servers. */
   claude_plan_kind?: string | null
+  /** Owner-declared real plan across all hosted platforms (Claude / Codex / Antigravity / Grok; label only). */
+  hosted_plan_kind?: string | null
 
   // Rate limit & scheduling fields
   schedulable: boolean

@@ -60,12 +60,27 @@ describe('AccountActionMenu sharing entry', () => {
     expect(mountMenu({ platform: 'grok', type: 'oauth', credentials: {} }).find('[data-testid=menu-set-owner]').exists()).toBe(false)
   })
 
-  it('offers 账号类型 on every Claude account, with or without an owner', async () => {
+  it('offers 账号类型 on manageable hosted-platform accounts (with or without owner) and hides on unsupported or read-only rows', async () => {
     const w = mountMenu({ owner_user_id: null })
     await w.get('[data-testid=menu-plan-kind]').trigger('click')
     expect(w.emitted('plan-kind')?.[0]?.[0]).toMatchObject({ id: 1 })
     expect(w.emitted('close')).toBeTruthy()
     expect(mountMenu({ owner_user_id: 7 }).find('[data-testid=menu-plan-kind]').exists()).toBe(true)
-    expect(mountMenu({ platform: 'openai', type: 'oauth' }).find('[data-testid=menu-plan-kind]').exists()).toBe(false)
+    expect(mountMenu({ platform: 'openai', type: 'oauth' }).find('[data-testid=menu-plan-kind]').exists()).toBe(true)
+
+    const agyMarked = { platform: 'antigravity', type: 'oauth', credentials: { agy_v2: true } } as Partial<Account>
+    const grokMarked = { platform: 'grok', type: 'oauth', credentials: { grok_v1: true } } as Partial<Account>
+    // Switches off: Antigravity and Grok stay read-only.
+    expect(mountMenu(agyMarked).find('[data-testid=menu-plan-kind]').exists()).toBe(false)
+    expect(mountMenu(grokMarked).find('[data-testid=menu-plan-kind]').exists()).toBe(false)
+
+    antigravityPlatformEnabled.value = true
+    grokPlatformEnabled.value = true
+    expect(mountMenu(agyMarked).find('[data-testid=menu-plan-kind]').exists()).toBe(true)
+    expect(mountMenu(grokMarked).find('[data-testid=menu-plan-kind]').exists()).toBe(true)
+    // Unmarked legacy Antigravity/Grok and retired platforms stay hidden.
+    expect(mountMenu({ platform: 'antigravity', type: 'oauth', credentials: {} }).find('[data-testid=menu-plan-kind]').exists()).toBe(false)
+    expect(mountMenu({ platform: 'grok', type: 'oauth', credentials: {} }).find('[data-testid=menu-plan-kind]').exists()).toBe(false)
+    expect(mountMenu({ platform: 'gemini', type: 'oauth' }).find('[data-testid=menu-plan-kind]').exists()).toBe(false)
   })
 })

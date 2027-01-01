@@ -206,14 +206,23 @@ func TestHostedSetAccountPlanKindValidates(t *testing.T) {
 	h := newHostedHarness(t)
 	bad := "enterprise"
 	good := HostedPlanKindUltra
+	agyUltra := HostedPlanKindAgyUltra
+	codexPro := HostedPlanKindCodexPro
+	grokHeavy := HostedPlanKindGrokHeavy
 	_, err := h.svc.SetAccountPlanKind(context.Background(), 1, 7, nil, &bad)
 	require.Equal(t, "SELF_ONBOARD_INVALID_INPUT", hostedReason(err))
 	_, err = h.svc.SetAccountPlanKind(context.Background(), 1, 7, &bad, &good)
 	require.Equal(t, "SELF_ONBOARD_INVALID_INPUT", hostedReason(err))
 	require.Empty(t, h.repo.kindSets)
-	stored, err := h.svc.SetAccountPlanKind(context.Background(), 1, 7, nil, &good)
+	res, err := h.svc.SetAccountPlanKind(context.Background(), 1, 7, nil, &good)
 	require.NoError(t, err)
-	require.Equal(t, good, *stored)
+	require.Equal(t, good, *res.PlanKind)
+	for _, kind := range []string{codexPro, agyUltra, grokHeavy} {
+		k := kind
+		res, err = h.svc.SetAccountPlanKind(context.Background(), 1, 7, nil, &k)
+		require.NoError(t, err, kind)
+		require.Equal(t, kind, *res.PlanKind)
+	}
 	_, err = h.svc.SetAccountPlanKind(context.Background(), 1, 0, nil, &good)
 	require.Error(t, err)
 }
