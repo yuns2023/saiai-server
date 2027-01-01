@@ -1124,3 +1124,118 @@ func TestGrokGateway_StreamDisarmsWriteDeadlineBetweenChunks(t *testing.T) {
 	require.True(t, deadlines[3].IsZero(), "chunk 1 flush must immediately disarm deadline before waiting on upstream")
 	require.True(t, deadlines[len(deadlines)-1].IsZero(), "final deadline must be cleared")
 }
+
+func TestGrokGateway_HostedUsageMetering(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{
+			"model": "grok-4.7-build",
+			"usage": {
+				"input_tokens": 1257,
+				"input_tokens_details": {"cached_tokens": 1152},
+				"output_tokens": 44,
+				"output_tokens_details": {"reasoning_tokens": 43},
+				"cost_in_usd_ticks": 10500000
+			}
+		}`)
+	}))
+	defer upstream.Close()
+
+	// 105 input * 2e-6 + 1152 cache_read * 5e-7 + 44 output * 6e-6 = 0.001050
+	const wantTotal = 0.001050
+
+	for _, tc := range []struct {
+		name    string
+		feeRate float64
+		runMode string
+		wantFee float64
+	}{
+		{name: "free_hosted_standard_mode", feeRate: 0, runMode: config.RunModeStandard, wantFee: 0},
+		{name: "fee_hosted_standard_mode", feeRate: 0.15, runMode: config.RunModeStandard, wantFee: wantTotal * 0.15},
+		{name: "free_hosted_simple_mode", feeRate: 0, runMode: config.RunModeSimple, wantFee: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setGrokSwitchesForGatewayTest(t, domain.GrokSwitches{
+				PlatformEnabled:   true,
+				SchedulingEnabled: true,
+				GatewayEnabled:    true,
+			})
+			accRate := 1.0
+			acc := makeMarkedGrokAccount(101, []int64{10}, 1, "upstream-grok-tok")
+			acc.RateMultiplier = &accRate
+			repo := newGrokTestAccountRepo(acc)
+			usageRepo := &grokCaptureUsageRepo{}
+			billingRepo := &grokCaptureBillingRepo{}
+			cc := &countingConcurrencyCache{}
+			cfg := &config.Config{
+				RunMode: tc.runMode,
+				Gateway: config.GatewayConfig{
+					Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true},
+				},
+			}
+			snap := NewSchedulerSnapshotService(newG3SchedulerCache(), nil, repo, &g3GroupRepo{}, cfg)
+			overrideRate := 2.5
+			svc := NewGrokGatewayService(
+				repo, nil, nil, usageRepo, billingRepo, nil, nil,
+				&openAIUserGroupRateRepoStub{rate: &overrideRate},
+				snap, NewConcurrencyService(cc), newTestGrokPricingBilling(t),
+				&BillingCacheService{}, &DeferredService{}, nil, newGrokMemStickyStore(), NewGrokControlCache(), &APIKeyService{}, cfg,
+			)
+			svc.SetChatProxyBaseURLForTest(upstream.URL)
+
+			discount := 0.5
+			g := &Group{
+				ID:                   10,
+				Platform:             PlatformGrok,
+				Status:               StatusActive,
+				IsExclusive:          true,
+				SubscriptionType:     SubscriptionTypeStandard,
+				HostedUsageEnabled:   true,
+				RateMultiplier:       tc.feeRate,
+				ModelRateMultipliers: map[string]float64{"grok-4.7": 3.0},
+				Hydrated:             true,
+			}
+			rec := httptest.NewRecorder()
+			err := svc.HandleInference(context.Background(), &GrokInferenceRequest{
+				EndpointKind:    grok.EndpointResponses,
+				InboundEndpoint: grok.EndpointPathResponses,
+				UpstreamPath:    grok.PathResponses,
+				APIKey:          &APIKey{ID: 55, UserID: 7, Quota: 100, RateLimit5h: 100, GroupID: ptrInt64(10), Group: g},
+				User:            &User{ID: 7, PaygDiscountMultiplier: &discount},
+				GroupID:         10,
+				RawBody:         []byte(`{"model":"grok-4.7","stream":false}`),
+				RequestedModel:  "grok-4.7",
+				RequestID:       "req-grok-hosted-" + tc.name,
+				PayloadHash:     ComputePayloadHash([]byte(`{"model":"grok-4.7"}`)),
+				Writer:          rec,
+			})
+			require.NoError(t, err)
+			ul := usageRepo.last()
+			require.NotNil(t, ul)
+			require.InDelta(t, wantTotal, ul.TotalCost, 1e-12)
+			require.InDelta(t, tc.wantFee, ul.ActualCost, 1e-12)
+			require.InDelta(t, tc.feeRate, ul.RateMultiplier, 1e-12)
+			require.NotNil(t, ul.MeteredCost)
+			require.InDelta(t, wantTotal, *ul.MeteredCost, 1e-12)
+			require.NotNil(t, ul.AccountRateMultiplier)
+			require.Zero(t, *ul.AccountRateMultiplier)
+			require.NotNil(t, ul.ModelRateMultiplier)
+			require.Equal(t, 1.0, *ul.ModelRateMultiplier)
+			require.NotNil(t, ul.UserPaygDiscountMultiplier)
+			require.Equal(t, 1.0, *ul.UserPaygDiscountMultiplier)
+			require.Equal(t, 1.0, *acc.RateMultiplier)
+
+			if tc.runMode == config.RunModeStandard {
+				require.Len(t, billingRepo.cmds, 1)
+				cmd := billingRepo.cmds[0]
+				require.InDelta(t, tc.wantFee, cmd.BalanceCost, 1e-12)
+				require.InDelta(t, wantTotal, cmd.APIKeyQuotaCost, 1e-12)
+				require.InDelta(t, wantTotal, cmd.APIKeyRateLimitCost, 1e-12)
+				require.NotNil(t, cmd.Settlement)
+				require.True(t, cmd.Settlement.Hosted)
+				require.False(t, cmd.Settlement.HostedNotMetered)
+			}
+		})
+	}
+}

@@ -1357,9 +1357,13 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 		multiplier = s.cfg.Default.RateMultiplier
 	}
 	if req.APIKey.Group != nil {
-		multiplier = req.APIKey.Group.RateMultiplier
-		if s.userGroupRateResolver != nil {
-			multiplier = s.userGroupRateResolver.Resolve(billingCtx, req.User.ID, req.APIKey.Group.ID, req.APIKey.Group.RateMultiplier)
+		if req.APIKey.Group.UsesHostedUsage() {
+			multiplier = req.APIKey.Group.HostedFeeRate()
+		} else {
+			multiplier = req.APIKey.Group.RateMultiplier
+			if s.userGroupRateResolver != nil {
+				multiplier = s.userGroupRateResolver.Resolve(billingCtx, req.User.ID, req.APIKey.Group.ID, req.APIKey.Group.RateMultiplier)
+			}
 		}
 	}
 
@@ -1392,6 +1396,7 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 	}
 	modelRate, userDiscount := applyUserBillingFactors(cost, req.APIKey.Group, req.User, req.RequestedModel)
 	accountRateMultiplier := account.BillingRateMultiplier()
+	meteredCost := applyHostedUsage(req.APIKey.Group, cost, &accountRateMultiplier)
 
 	durationMs := int(s.now().Sub(startTime).Milliseconds())
 	rawBytes := int64(len(req.RawBody))
@@ -1441,6 +1446,7 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 		PricingSnapshot:            cost.PricingSnapshot,
 		TotalCost:                  cost.TotalCost,
 		ActualCost:                 cost.ActualCost,
+		MeteredCost:                meteredCost,
 		RateMultiplier:             multiplier,
 		ModelRateMultiplier:        &modelRate,
 		UserPaygDiscountMultiplier: &userDiscount,
@@ -1491,6 +1497,7 @@ func (s *AntigravityGatewayService) settleStreamUsage(
 		RequestPayloadHash:    req.PayloadHash,
 		IsSubscriptionBill:    isSubscriptionBilling,
 		AccountRateMultiplier: accountRateMultiplier,
+		MeteredCost:           meteredCost,
 		APIKeyService:         apiKeyUpdater,
 		PriceMissing:          priceMissing,
 	}, deps, s.usageBillingRepo)

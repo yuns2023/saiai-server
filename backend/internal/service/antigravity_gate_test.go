@@ -134,67 +134,90 @@ func TestAntigravityGroupWritesFollowPlatformSwitch(t *testing.T) {
 	require.ErrorIs(t, err, ErrPlatformRetired)
 }
 
-// Antigravity groups are owner self-use only: no market tier, no hosted
-// metering, on create and on update of an existing group, on both group
-// services. Anthropic/OpenAI groups keep the existing rules.
-func TestAntigravityGroupRefusesMarketTierAndHostedUsage(t *testing.T) {
+// Antigravity groups refuse market tiers, while exclusive standard groups may
+// enable hosted usage (PR-A: multi-platform hosted self-use). Anthropic/OpenAI
+// groups keep the existing rules.
+func TestAntigravityGroupRefusesMarketTierAndAllowsHostedUsage(t *testing.T) {
 	setAntigravitySwitchesForTest(t, allAntigravitySwitchesOn)
 	ctx := context.Background()
 	repo := &groupRepoStubForAdmin{}
 	svc := &adminServiceImpl{groupRepo: repo}
 	yes := true
 
-	for name, in := range map[string]*CreateGroupInput{
-		"hosted": {Name: "agy", Platform: PlatformAntigravity, SubscriptionType: SubscriptionTypeStandard, IsExclusive: true, RateMultiplier: 0.1, HostedUsageEnabled: true},
-		"market": {Name: "agy", Platform: PlatformAntigravity, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1, MarketTier: true},
-	} {
-		repo.created = nil
-		_, err := svc.CreateGroup(ctx, in)
-		require.ErrorIs(t, err, ErrAntigravityGroupSelfUseOnly, name)
-		require.Nil(t, repo.created, name)
-	}
+	// Market tier is still refused on create and update.
+	repo.created = nil
+	_, err := svc.CreateGroup(ctx, &CreateGroupInput{
+		Name: "agy-market", Platform: PlatformAntigravity, SubscriptionType: SubscriptionTypeStandard,
+		RateMultiplier: 1, MarketTier: true,
+	})
+	require.ErrorIs(t, err, ErrAntigravityGroupSelfUseOnly)
+	require.Nil(t, repo.created)
 
-	for name, in := range map[string]*UpdateGroupInput{
-		"hosted": {HostedUsageEnabled: &yes, IsExclusive: &yes},
-		"market": {MarketTier: &yes},
-	} {
-		repo.getByID = &Group{ID: 7, Name: "agy", Platform: PlatformAntigravity, Status: StatusActive,
-			SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1}
-		repo.updated = nil
-		_, err := svc.UpdateGroup(ctx, 7, in)
-		require.ErrorIs(t, err, ErrAntigravityGroupSelfUseOnly, name)
-		require.Nil(t, repo.updated, name)
-	}
-
-	// The other group service (hosted self-service edits) refuses it too.
 	repo.getByID = &Group{ID: 7, Name: "agy", Platform: PlatformAntigravity, Status: StatusActive,
-		SubscriptionType: SubscriptionTypeStandard, IsExclusive: true, RateMultiplier: 1}
+		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1}
 	repo.updated = nil
-	_, err := NewGroupService(repo, nil).Update(ctx, 7, UpdateGroupRequest{HostedUsageEnabled: &yes})
+	_, err = svc.UpdateGroup(ctx, 7, &UpdateGroupInput{MarketTier: &yes})
 	require.ErrorIs(t, err, ErrAntigravityGroupSelfUseOnly)
 	require.Nil(t, repo.updated)
 
-	// A plain antigravity group still saves (fresh row: the stub returns a
-	// shared pointer that the refused update already mutated).
+	// Exclusive standard hosted usage is allowed on Antigravity (create & update).
+	repo.created = nil
+	_, err = svc.CreateGroup(ctx, &CreateGroupInput{
+		Name: "agy-hosted", Platform: PlatformAntigravity, SubscriptionType: SubscriptionTypeStandard,
+		IsExclusive: true, RateMultiplier: 0.1, HostedUsageEnabled: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, repo.created)
+	require.True(t, repo.created.UsesHostedUsage())
+
+	repo.getByID = &Group{ID: 7, Name: "agy", Platform: PlatformAntigravity, Status: StatusActive,
+		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 0}
+	repo.updated = nil
+	_, err = svc.UpdateGroup(ctx, 7, &UpdateGroupInput{HostedUsageEnabled: &yes, IsExclusive: &yes})
+	require.NoError(t, err)
+	require.NotNil(t, repo.updated)
+	require.True(t, repo.updated.UsesHostedUsage())
+
+	// The other group service (GroupService.Update) allows exclusive standard hosted usage too.
+	repo.getByID = &Group{ID: 7, Name: "agy", Platform: PlatformAntigravity, Status: StatusActive,
+		SubscriptionType: SubscriptionTypeStandard, IsExclusive: true, RateMultiplier: 1}
+	repo.updated = nil
+	_, err = NewGroupService(repo, nil).Update(ctx, 7, UpdateGroupRequest{HostedUsageEnabled: &yes})
+	require.NoError(t, err)
+	require.NotNil(t, repo.updated)
+	require.True(t, repo.updated.UsesHostedUsage())
+
+	// Non-exclusive hosted usage on Antigravity is still refused by ValidateHostedUsage.
+	repo.created = nil
+	_, err = svc.CreateGroup(ctx, &CreateGroupInput{
+		Name: "agy-hosted-pub", Platform: PlatformAntigravity, SubscriptionType: SubscriptionTypeStandard,
+		IsExclusive: false, RateMultiplier: 0.1, HostedUsageEnabled: true,
+	})
+	require.Error(t, err)
+	require.Nil(t, repo.created)
+
+	// A plain antigravity group still saves.
 	repo.getByID = &Group{ID: 7, Name: "agy", Platform: PlatformAntigravity, Status: StatusActive,
 		SubscriptionType: SubscriptionTypeStandard, IsExclusive: true, RateMultiplier: 1}
 	_, err = NewGroupService(repo, nil).Update(ctx, 7, UpdateGroupRequest{Description: ptrString("self use")})
 	require.NoError(t, err)
 
-	// Anthropic/OpenAI groups are unaffected, with every switch on.
-	for _, platform := range []string{PlatformAnthropic, PlatformOpenAI} {
+	// Anthropic/OpenAI/Grok hosted groups are allowed, with every switch on.
+	setGrokSwitchesForGatewayTest(t, domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true, SchedulingEnabled: true, GatewayEnabled: true})
+	for _, platform := range []string{PlatformAnthropic, PlatformOpenAI, PlatformGrok} {
 		repo.created = nil
 		_, err := svc.CreateGroup(ctx, &CreateGroupInput{Name: "hosted-" + platform, Platform: platform,
 			SubscriptionType: SubscriptionTypeStandard, IsExclusive: true, RateMultiplier: 0.1, HostedUsageEnabled: true})
 		require.NoError(t, err, platform)
 		require.NotNil(t, repo.created, platform)
+		require.True(t, repo.created.UsesHostedUsage(), platform)
 	}
 	repo.created = nil
 	_, err = svc.CreateGroup(ctx, &CreateGroupInput{Name: "tier", Platform: PlatformAnthropic,
 		SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1, MarketTier: true})
 	require.NoError(t, err)
 	require.NotNil(t, repo.created)
-	// Both validators carry the check on their own (defence in depth).
+	// Both validators carry the market-tier check on their own (defence in depth).
 	agyTier := &Group{Platform: PlatformAntigravity, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1, MarketTier: true}
 	require.ErrorIs(t, agyTier.ValidateMarketTier(), ErrAntigravityGroupSelfUseOnly)
 	require.ErrorIs(t, agyTier.ValidateHostedUsage(), ErrAntigravityGroupSelfUseOnly)

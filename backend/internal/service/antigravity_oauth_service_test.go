@@ -408,8 +408,8 @@ func TestAntigravityOAuthCreateLifecycleAndPreChecks(t *testing.T) {
 	state := sessStore.sessions[authRes.SessionID].State
 	sessStore.mu.Unlock()
 
-	// Pre-checks for invalid groups MUST NOT consume the session.
-	for _, gid := range []int64{2, 3, 4, 999} {
+	// Pre-checks for invalid groups MUST NOT consume the session (hosted group 4 is now allowed).
+	for _, gid := range []int64{2, 3, 999} {
 		_, err := svc.CreateAccountFromOAuth(context.Background(), AntigravityCreateFromOAuthInput{
 			SessionID: authRes.SessionID,
 			Code:      "code-1",
@@ -419,6 +419,7 @@ func TestAntigravityOAuthCreateLifecycleAndPreChecks(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, 0, sessStore.consumed, "group %d must not consume session", gid)
 	}
+	require.NoError(t, validateAntigravityGroupIDs(context.Background(), groups, []int64{4}))
 
 	// Wrong state must not consume session.
 	_, err = svc.CreateAccountFromOAuth(context.Background(), AntigravityCreateFromOAuthInput{
@@ -937,6 +938,7 @@ func TestAntigravityAdminAndAccountServiceR1Protections(t *testing.T) {
 		10: {ID: 10, Platform: PlatformAntigravity},
 		20: {ID: 20, Platform: PlatformAnthropic},
 		30: {ID: 30, Platform: PlatformAntigravity, MarketTier: true},
+		40: {ID: 40, Platform: PlatformAntigravity, IsExclusive: true, SubscriptionType: SubscriptionTypeStandard, HostedUsageEnabled: true},
 	}}
 
 	adminSvc := &adminServiceImpl{accountRepo: repo, groupRepo: groups}
@@ -964,6 +966,12 @@ func TestAntigravityAdminAndAccountServiceR1Protections(t *testing.T) {
 	marketGroups := []int64{30}
 	_, err = adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{GroupIDs: &marketGroups})
 	require.ErrorIs(t, err, ErrAntigravityGroupSelfUseOnly)
+
+	// Hosted Antigravity group binding is allowed.
+	hostedGroups := []int64{40}
+	_, err = adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{GroupIDs: &hostedGroups})
+	require.NoError(t, err)
+	require.Equal(t, []int64{40}, repo.accounts[1].GroupIDs)
 
 	// Ordinary edit preserves locked credentials and OAuth-owned extra keys (R1).
 	_, err = adminSvc.UpdateAccount(context.Background(), 1, &UpdateAccountInput{

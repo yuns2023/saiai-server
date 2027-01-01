@@ -1,7 +1,7 @@
 export default {
   hostedUsage: {
     adminLabel: '托管账号独立计量',
-    adminHint: '仅限 OpenAI / Anthropic 专属普通分组。费率倍数即托管服务费率：按标准价（本站模型价格） × 费率从钱包扣费，0 = 不扣费（无需余额）。Key 额度与周期限额仍按标准价（本站模型价格）计量；托管请求不计平台账号成本。不会清空或追补已有计数。',
+    adminHint: '仅限 OpenAI / Anthropic / Antigravity / Grok 专属普通分组。费率倍数即托管服务费率：按标准价（本站模型价格） × 费率从钱包扣费，0 = 不扣费（无需余额）。Key 额度与周期限额仍按标准价（本站模型价格）计量；托管请求不计平台账号成本。不会清空或追补已有计数。',
     adminBlockedReason: '需为专属普通分组，且费率倍数为不小于 0 的有效数字。',
     feeRateLabel: '托管服务费率（× 标准价，0 = 不扣费）',
     feeRateHint: '托管分组按标准价 × 此费率扣费；用户专属倍率、模型倍率和用户折扣均不适用。',
@@ -389,7 +389,12 @@ export default {
     "five_hour": "5 小时额度",
     "seven_day": "周额度",
     "seven_day_sonnet": "Sonnet 周额度",
-    "seven_day_fable": "模型专项周额度"
+    "seven_day_fable": "模型专项周额度",
+    "agy_gemini_5h": "Gemini 5 小时额度",
+    "agy_gemini_weekly": "Gemini 周额度",
+    "agy_3p_5h": "Claude/GPT 5 小时额度",
+    "agy_3p_weekly": "Claude/GPT 周额度",
+    "grok_weekly": "Grok 周额度"
   },
   "statuses": {
     "available": "可用",
@@ -397,6 +402,7 @@ export default {
     "expired": "已到期",
     "rate_limited": "额度或速率受限",
     "temporarily_unavailable": "暂不可用",
+    "quota_exhausted": "额度已用完",
     "needs_attention": "需要管理员处理"
   }
 },
@@ -2626,7 +2632,7 @@ export default {
       enterGroupName: '请输入分组名称',
       optionalDescription: '可选描述',
       platformHint: '选择此分组关联的平台',
-      antigravityHint: 'Antigravity 受运行时开关控制。仅自用分组（非市场定价分组、非托管分组）可绑定 Antigravity OAuth 账号。',
+      antigravityHint: 'Antigravity 受运行时开关控制。仅自用或托管专属分组（非市场定价分组）可绑定 Antigravity OAuth 账号。',
       platformNotEditable: '创建后不可更改平台',
       noGroupsYet: '暂无分组',
       createFirstGroup: '创建您的第一个分组来组织 API 密钥。',
@@ -3950,7 +3956,7 @@ export default {
           ANTIGRAVITY_ACCOUNT_NOT_MANAGEABLE: '该 Antigravity 账号为只读或不是可管理的 v2 账号。',
           ANTIGRAVITY_CREDENTIALS_MANAGED_BY_OAUTH: 'Antigravity 凭证仅可通过 OAuth 重新授权更新。',
           ANTIGRAVITY_ACCOUNT_TYPE_IMMUTABLE: 'Antigravity 账号类型不可从 oauth 修改。',
-          ANTIGRAVITY_GROUP_SELF_USE_ONLY: 'Antigravity 账号仅可绑定自用分组（非市场、非托管）。',
+          ANTIGRAVITY_GROUP_SELF_USE_ONLY: 'Antigravity 账号不支持绑定市场定价分组。',
           ANTIGRAVITY_GROUP_INVALID: 'Antigravity 分组选择无效。',
           GROUP_NOT_FOUND: '引用的分组不存在。',
           INVALID_PROXY: '所选代理不存在或无效。',

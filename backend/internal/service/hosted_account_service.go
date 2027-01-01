@@ -72,14 +72,13 @@ type HostedAccount struct {
 	Windows   []HostedQuotaWindow `json:"windows"`
 }
 
-// HostedGroupAccountLister lists the members of one group for its owners,
-// without antigravity accounts (see the repository implementation).
+// HostedGroupAccountLister lists the members of one group for its owners.
 type HostedGroupAccountLister interface {
 	ListHostedGroupAccounts(ctx context.Context, params pagination.PaginationParams, groupID int64) ([]Account, *pagination.PaginationResult, error)
 }
 
 // errHostedAccountListerMissing: the account repository cannot list hosted
-// accounts without antigravity rows; refuse rather than show them.
+// accounts scoped to one group; fail closed rather than fall back to the admin list.
 var errHostedAccountListerMissing = errors.New("hosted accounts: repository has no hosted account list")
 
 func canViewHostedAccounts(user *User, group *Group) bool {
@@ -270,6 +269,16 @@ func hostedAccountSnapshot(account *Account, now time.Time) HostedAccount {
 			}
 			result.Windows = append(result.Windows, newHostedQuotaWindow(window.key, used, reset, now))
 		}
+	} else if account.Platform == PlatformAntigravity && account.IsOAuth() {
+		if hostedAuthVersionMatches(account, extra, antigravityAuthVersionCredentialKey, passiveUsageAntigravityAuthVersionKey) {
+			result.UpdatedAt = hostedSnapshotTime(extra[passiveUsageAntigravitySampledAtKey], now)
+			result.Windows = append(result.Windows, extractHostedAntigravityWindows(extra[passiveUsageAntigravityQuotaKey], now)...)
+		}
+	} else if account.Platform == PlatformGrok && account.IsOAuth() {
+		if hostedAuthVersionMatches(account, extra, grokAuthVersionCredentialKey, passiveUsageGrokAuthVersionKey) {
+			result.UpdatedAt = hostedSnapshotTime(extra[passiveUsageGrokSampledAtKey], now)
+			result.Windows = append(result.Windows, extractHostedGrokWindows(extra[passiveUsageGrokQuotaKey], now)...)
+		}
 	}
 	if result.UpdatedAt != nil && len(result.Windows) > 0 {
 		result.Stale = now.Sub(*result.UpdatedAt) >= hostedQuotaFreshness
@@ -279,15 +288,137 @@ func hostedAccountSnapshot(account *Account, now time.Time) HostedAccount {
 			result.Stale = true
 		}
 	}
-	if result.Status == "available" && !result.Stale {
-		for _, w := range result.Windows {
-			if (w.Key == "five_hour" || w.Key == "seven_day") && w.Utilization >= 100 {
-				result.Status = "quota_exhausted"
-				break
+	if result.Status == "available" && !result.Stale && hostedQuotaExhausted(account.Platform, result.Windows) {
+		result.Status = "quota_exhausted"
+	}
+	return result
+}
+
+func hostedAuthVersionMatches(account *Account, extra map[string]any, credKey, extraKey string) bool {
+	authVersion := account.GetCredentialAsInt64(credKey)
+	if authVersion <= 0 {
+		return true
+	}
+	raw, ok := extra[extraKey]
+	if !ok {
+		return false
+	}
+	stored, ok := parseExtraInt64Strict(raw)
+	return ok && stored == authVersion
+}
+
+func extractHostedAntigravityWindows(raw any, now time.Time) []HostedQuotaWindow {
+	quotaMap, ok := raw.(map[string]any)
+	if !ok || len(quotaMap) == 0 {
+		return nil
+	}
+	byBucket := make(map[string]HostedQuotaWindow, 4)
+	visitBucket := func(bucket map[string]any) {
+		bucketID, _ := bucket["bucket_id"].(string)
+		if bucketID == "" {
+			return
+		}
+		used, ok := hostedQuotaNumber(bucket["utilization"])
+		if !ok || used < 0 || used > 100 {
+			return
+		}
+		byBucket[bucketID] = newHostedQuotaWindow(bucketID, used, hostedResetTime(bucket["resets_at"]), now)
+	}
+	visitGroup := func(group map[string]any) {
+		switch buckets := group["buckets"].(type) {
+		case []any:
+			for _, item := range buckets {
+				if bm, ok := item.(map[string]any); ok {
+					visitBucket(bm)
+				}
+			}
+		case []map[string]any:
+			for _, bm := range buckets {
+				visitBucket(bm)
 			}
 		}
 	}
-	return result
+	switch groups := quotaMap["groups"].(type) {
+	case []any:
+		for _, item := range groups {
+			if gm, ok := item.(map[string]any); ok {
+				visitGroup(gm)
+			}
+		}
+	case []map[string]any:
+		for _, gm := range groups {
+			visitGroup(gm)
+		}
+	}
+	out := make([]HostedQuotaWindow, 0, len(byBucket))
+	for _, spec := range []struct{ bucketID, key string }{
+		{"gemini-5h", "agy_gemini_5h"},
+		{"gemini-weekly", "agy_gemini_weekly"},
+		{"3p-5h", "agy_3p_5h"},
+		{"3p-weekly", "agy_3p_weekly"},
+	} {
+		w, ok := byBucket[spec.bucketID]
+		if !ok {
+			continue
+		}
+		w.Key = spec.key
+		out = append(out, w)
+	}
+	return out
+}
+
+func extractHostedGrokWindows(raw any, now time.Time) []HostedQuotaWindow {
+	quotaMap, ok := raw.(map[string]any)
+	if !ok || len(quotaMap) == 0 {
+		return nil
+	}
+	used, ok := hostedQuotaNumber(quotaMap["utilization"])
+	if !ok || used < 0 || used > 100 {
+		return nil
+	}
+	return []HostedQuotaWindow{
+		newHostedQuotaWindow("grok_weekly", used, hostedResetTime(quotaMap["resets_at"]), now),
+	}
+}
+
+// hostedQuotaExhausted reports whether all serving capacity represented by the
+// account's main windows is exhausted. Model-scoped sub-windows (such as
+// Anthropic seven_day_sonnet) or a single exhausted Antigravity family while
+// the other family still has quota do not mark the whole account exhausted.
+func hostedQuotaExhausted(platform string, windows []HostedQuotaWindow) bool {
+	switch platform {
+	case PlatformAntigravity:
+		var hasGemini, geminiExhausted, has3P, thirdPartyExhausted bool
+		for _, w := range windows {
+			switch w.Key {
+			case "agy_gemini_5h", "agy_gemini_weekly":
+				hasGemini = true
+				if w.Utilization >= 100 {
+					geminiExhausted = true
+				}
+			case "agy_3p_5h", "agy_3p_weekly":
+				has3P = true
+				if w.Utilization >= 100 {
+					thirdPartyExhausted = true
+				}
+			}
+		}
+		return (hasGemini || has3P) && (!hasGemini || geminiExhausted) && (!has3P || thirdPartyExhausted)
+	case PlatformGrok:
+		for _, w := range windows {
+			if w.Key == "grok_weekly" && w.Utilization >= 100 {
+				return true
+			}
+		}
+		return false
+	default:
+		for _, w := range windows {
+			if (w.Key == "five_hour" || w.Key == "seven_day") && w.Utilization >= 100 {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 func newHostedQuotaWindow(key string, used float64, reset *time.Time, now time.Time) HostedQuotaWindow {

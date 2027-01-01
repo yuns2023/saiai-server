@@ -125,8 +125,9 @@ export function isManageableAccount(account: ManageableAccountLike | null | unde
 }
 
 /**
- * Strictly true only for self-use Grok groups: platform === 'grok' with
- * explicit boolean `market_tier === false` and `hosted_usage_enabled === false`.
+ * Strictly true only for eligible Grok groups (self-use or hosted self-use):
+ * platform === 'grok' with explicit boolean `market_tier === false` and
+ * boolean `hosted_usage_enabled`. Fail-closed when flags are absent or non-boolean.
  */
 export function isGrokSelfUseGroup(
   group: Pick<Group | AdminGroup, 'platform' | 'market_tier' | 'hosted_usage_enabled'> | null | undefined
@@ -135,13 +136,14 @@ export function isGrokSelfUseGroup(
   return (
     group.platform === 'grok' &&
     group.market_tier === false &&
-    group.hosted_usage_enabled === false
+    typeof group.hosted_usage_enabled === 'boolean'
   )
 }
 
 /**
- * Strictly true only for self-use Antigravity groups: platform === 'antigravity'
- * with explicit boolean `market_tier === false` and `hosted_usage_enabled === false`.
+ * Strictly true only for eligible Antigravity groups (self-use or hosted
+ * self-use): platform === 'antigravity' with explicit boolean
+ * `market_tier === false` and boolean `hosted_usage_enabled`.
  * Fail-closed when flags are absent or non-boolean.
  */
 export function isAntigravitySelfUseGroup(
@@ -151,7 +153,7 @@ export function isAntigravitySelfUseGroup(
   return (
     group.platform === 'antigravity' &&
     group.market_tier === false &&
-    group.hosted_usage_enabled === false
+    typeof group.hosted_usage_enabled === 'boolean'
   )
 }
 

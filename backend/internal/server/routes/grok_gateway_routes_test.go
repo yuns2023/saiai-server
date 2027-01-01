@@ -132,7 +132,7 @@ func TestGrokRoutesEligibleGroupAndInboundEndpointPreserved(t *testing.T) {
 	gid := int64(10)
 	user := &service.User{ID: 7}
 
-	// Inactive / market / hosted / missing subscription grok groups -> 403.
+	// Inactive / market / missing subscription grok groups -> 403.
 	forbidden := []struct {
 		name string
 		key  *service.APIKey
@@ -140,7 +140,6 @@ func TestGrokRoutesEligibleGroupAndInboundEndpointPreserved(t *testing.T) {
 	}{
 		{"inactive group", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusDisabled, Hydrated: true}}, nil},
 		{"market tier", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusActive, MarketTier: true, Hydrated: true}}, nil},
-		{"hosted usage", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusActive, HostedUsageEnabled: true, Hydrated: true}}, nil},
 		{"subscription missing", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription, Hydrated: true}}, nil},
 	}
 	for _, tc := range forbidden {
@@ -152,18 +151,36 @@ func TestGrokRoutesEligibleGroupAndInboundEndpointPreserved(t *testing.T) {
 		})
 	}
 
-	// Valid grok group passes requireGrokGroup and preserves /grok/v1/responses inbound endpoint.
-	validKey := &service.APIKey{
-		ID: 1, User: user, GroupID: &gid,
-		Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusActive, Hydrated: true},
+	// Valid standard and hosted grok groups pass requireGrokGroup and preserve /grok/v1/responses inbound endpoint.
+	for _, tc := range []struct {
+		name string
+		key  *service.APIKey
+	}{
+		{
+			"standard group",
+			&service.APIKey{
+				ID: 1, User: user, GroupID: &gid,
+				Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusActive, Hydrated: true},
+			},
+		},
+		{
+			"hosted usage group",
+			&service.APIKey{
+				ID: 1, User: user, GroupID: &gid,
+				Group: &service.Group{ID: gid, Platform: service.PlatformGrok, Status: service.StatusActive, IsExclusive: true, SubscriptionType: service.SubscriptionTypeStandard, HostedUsageEnabled: true, Hydrated: true},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seenInbound string
+			r := newGrokTestRouter(t, tc.key, nil, nil, &seenInbound)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, grok.EndpointPathResponses, strings.NewReader(`{}`)))
+			require.Equal(t, grok.EndpointPathResponses, seenInbound)
+			// Handler has nil gatewayService in route test -> returns 404 after full middleware chain passed.
+			require.Equal(t, http.StatusNotFound, w.Code)
+		})
 	}
-	var seenInbound string
-	r := newGrokTestRouter(t, validKey, nil, nil, &seenInbound)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, grok.EndpointPathResponses, strings.NewReader(`{}`)))
-	require.Equal(t, grok.EndpointPathResponses, seenInbound)
-	// Handler has nil gatewayService in route test -> returns 404 after full middleware chain passed.
-	require.Equal(t, http.StatusNotFound, w.Code)
 }
 
 func TestGrokGroupHittingV1RoutesStillReturns400PlatformUnsupported(t *testing.T) {

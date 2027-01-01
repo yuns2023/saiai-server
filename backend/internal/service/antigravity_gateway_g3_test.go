@@ -2058,3 +2058,112 @@ func TestAntigravityStreamPersistsReasoningEffort(t *testing.T) {
 		require.Equal(t, "high", billingRepo.commands[0].ReasoningEffort)
 	})
 }
+
+func TestAntigravityGatewayHostedUsageMetering(t *testing.T) {
+	setAGYSwitchesForG3Test(t, domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: {\"response\":{\"modelVersion\":\"gemini-2.5-pro-002\",\"usageMetadata\":{\"promptTokenCount\":100,\"cachedContentTokenCount\":20,\"candidatesTokenCount\":10,\"thoughtsTokenCount\":5}}}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	ps := &PricingService{
+		pricingData: map[string]*LiteLLMModelPricing{
+			"gemini-2.5-pro": {InputCostPerToken: 2e-6, OutputCostPerToken: 10e-6, CacheReadInputTokenCost: 0.5e-6},
+		},
+	}
+	bs := NewBillingService(&config.Config{}, ps)
+
+	// 80 input * 2e-6 + 15 output * 10e-6 + 20 cache_read * 0.5e-6 = 0.000320
+	const wantTotal = 0.000320
+
+	for _, tc := range []struct {
+		name      string
+		feeRate   float64
+		runMode   string
+		wantFee   float64
+	}{
+		{name: "free_hosted_standard_mode", feeRate: 0, runMode: config.RunModeStandard, wantFee: 0},
+		{name: "fee_hosted_standard_mode", feeRate: 0.1, runMode: config.RunModeStandard, wantFee: wantTotal * 0.1},
+		{name: "free_hosted_simple_mode", feeRate: 0, runMode: config.RunModeSimple, wantFee: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accRate := 1.0
+			acc := makeMarkedAGYAccount(1, []int64{10}, 1, "tok")
+			acc.RateMultiplier = &accRate
+			acctRepo := newG3AccountRepo(acc)
+			snapCfg := &config.Config{Gateway: config.GatewayConfig{Scheduling: config.GatewaySchedulingConfig{DbFallbackEnabled: true}}}
+			snap := NewSchedulerSnapshotService(newG3SchedulerCache(), nil, acctRepo, &g3GroupRepo{}, snapCfg)
+			usageLogs := &g3UsageLogRepo{}
+			billingRepo := &g3UsageBillingRepo{}
+			overrideRate := 2.5
+			cfg := &config.Config{RunMode: tc.runMode}
+
+			svc := NewAntigravityGatewayService(
+				acctRepo, nil, nil, usageLogs, billingRepo, nil, nil,
+				&openAIUserGroupRateRepoStub{rate: &overrideRate},
+				snap, nil, bs, &BillingCacheService{}, &DeferredService{}, nil, newG3StickyStore(), &APIKeyService{}, cfg,
+			)
+			svc.SetCloudCodeBaseURLForTest(upstream.URL)
+
+			gid := int64(10)
+			discount := 0.5
+			g := &Group{
+				ID:                   gid,
+				Platform:             PlatformAntigravity,
+				Status:               StatusActive,
+				IsExclusive:          true,
+				SubscriptionType:     SubscriptionTypeStandard,
+				HostedUsageEnabled:   true,
+				RateMultiplier:       tc.feeRate,
+				ModelRateMultipliers: map[string]float64{"gemini-2.5-pro": 3.0},
+				Hydrated:             true,
+			}
+			err := svc.HandleStreamGenerateContent(context.Background(), &AntigravityStreamRequest{
+				APIKey:          &APIKey{ID: 7, Quota: 100, RateLimit5h: 100, GroupID: &gid, Group: g},
+				User:            &User{ID: 9, PaygDiscountMultiplier: &discount},
+				GroupID:         gid,
+				RawBody:         []byte(`{"model":"gemini-2.5-pro"}`),
+				RequestedModel:  "gemini-2.5-pro",
+				RequestID:       "req-hosted-" + tc.name,
+				PayloadHash:     ComputePayloadHash([]byte(`{"model":"gemini-2.5-pro"}`)),
+				RequestDeadline: time.Now().UTC().Add(time.Minute),
+				Writer:          newG3ResponseWriter(),
+			})
+			require.NoError(t, err)
+			require.Len(t, usageLogs.logs, 1)
+			ul := usageLogs.logs[0]
+			require.InDelta(t, wantTotal, ul.TotalCost, 1e-10)
+			require.InDelta(t, tc.wantFee, ul.ActualCost, 1e-10)
+			require.InDelta(t, tc.feeRate, ul.RateMultiplier, 1e-10)
+			require.NotNil(t, ul.MeteredCost)
+			require.InDelta(t, wantTotal, *ul.MeteredCost, 1e-10)
+			require.NotNil(t, ul.AccountRateMultiplier)
+			require.Zero(t, *ul.AccountRateMultiplier)
+			require.NotNil(t, ul.ModelRateMultiplier)
+			require.Equal(t, 1.0, *ul.ModelRateMultiplier)
+			require.NotNil(t, ul.UserPaygDiscountMultiplier)
+			require.Equal(t, 1.0, *ul.UserPaygDiscountMultiplier)
+			// Original account rate multiplier must never be mutated.
+			require.Equal(t, 1.0, *acc.RateMultiplier)
+
+			if tc.runMode == config.RunModeStandard {
+				require.Len(t, billingRepo.commands, 1)
+				cmd := billingRepo.commands[0]
+				require.InDelta(t, tc.wantFee, cmd.BalanceCost, 1e-10)
+				require.InDelta(t, wantTotal, cmd.APIKeyQuotaCost, 1e-10)
+				require.InDelta(t, wantTotal, cmd.APIKeyRateLimitCost, 1e-10)
+				require.NotNil(t, cmd.Settlement)
+				require.True(t, cmd.Settlement.Hosted)
+				require.False(t, cmd.Settlement.HostedNotMetered)
+			}
+		})
+	}
+}

@@ -170,7 +170,7 @@ func TestAntigravityRequireGroupEnforcesSelfUseAndSubscription(t *testing.T) {
 	origGID := int64(99)
 	user := &service.User{ID: 7}
 
-	// Non-antigravity, inactive, market, hosted, smart-switched, missing-sub all get 403.
+	// Non-antigravity, inactive, market, smart-switched, missing-sub all get 403.
 	rejected := []struct {
 		name string
 		key  *service.APIKey
@@ -180,7 +180,6 @@ func TestAntigravityRequireGroupEnforcesSelfUseAndSubscription(t *testing.T) {
 		{"ungrouped key", &service.APIKey{ID: 1, User: user}, nil},
 		{"inactive group", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusDisabled, Hydrated: true}}, nil},
 		{"market tier", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, MarketTier: true, Hydrated: true}}, nil},
-		{"hosted usage", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, HostedUsageEnabled: true, Hydrated: true}}, nil},
 		{"smart switched", &service.APIKey{ID: 1, User: user, GroupID: &gid, SmartSwitchOriginalGroupID: &origGID, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, Hydrated: true}}, nil},
 		{"subscription missing", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription, Hydrated: true}}, nil},
 		{"subscription mismatch", &service.APIKey{ID: 1, User: user, GroupID: &gid, Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription, Hydrated: true}}, &service.UserSubscription{ID: 1, UserID: 999, GroupID: gid}},
@@ -194,18 +193,39 @@ func TestAntigravityRequireGroupEnforcesSelfUseAndSubscription(t *testing.T) {
 		})
 	}
 
-	// Valid self-use Antigravity group passes requireAntigravityGroup and reaches handler
+	// Valid self-use and hosted Antigravity groups pass requireAntigravityGroup and reach handler
 	// (which reports 404 "Antigravity gateway is disabled" only because nil gatewayService is passed here).
-	validKey := &service.APIKey{
-		ID: 1, User: user, GroupID: &gid,
-		Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription, Hydrated: true},
-	}
 	validSub := &service.UserSubscription{ID: 3, UserID: user.ID, GroupID: gid}
-	r := newAntigravityTestRouter(t, validKey, validSub, nil)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, service.AntigravityEndpointLoadCodeAssist, strings.NewReader(`{}`)))
-	require.NotEqual(t, http.StatusForbidden, w.Code)
-	require.NotEqual(t, http.StatusUnauthorized, w.Code)
+	for _, tc := range []struct {
+		name string
+		key  *service.APIKey
+		sub  *service.UserSubscription
+	}{
+		{
+			"subscription group",
+			&service.APIKey{
+				ID: 1, User: user, GroupID: &gid,
+				Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeSubscription, Hydrated: true},
+			},
+			validSub,
+		},
+		{
+			"hosted usage group",
+			&service.APIKey{
+				ID: 1, User: user, GroupID: &gid,
+				Group: &service.Group{ID: gid, Platform: service.PlatformAntigravity, Status: service.StatusActive, IsExclusive: true, SubscriptionType: service.SubscriptionTypeStandard, HostedUsageEnabled: true, Hydrated: true},
+			},
+			nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newAntigravityTestRouter(t, tc.key, tc.sub, nil)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, service.AntigravityEndpointLoadCodeAssist, strings.NewReader(`{}`)))
+			require.NotEqual(t, http.StatusForbidden, w.Code)
+			require.NotEqual(t, http.StatusUnauthorized, w.Code)
+		})
+	}
 }
 
 func TestInboundEndpointMiddlewarePreservesExternalAntigravityPath(t *testing.T) {

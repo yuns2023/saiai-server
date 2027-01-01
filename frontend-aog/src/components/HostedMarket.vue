@@ -118,6 +118,8 @@ const needsAdmin = useAdminContact()
 const state = computed(() => shareState(props.view))
 /** Not granted because an administrator revoked the listing (said as such, not as "not enabled yet"). */
 const revoked = computed(() => state.value === 'notGranted' && props.view.status === 'revoked')
+/** Sharing market is not supported for this account's platform yet. */
+const platformUnsupported = computed(() => state.value === 'notGranted' && !revoked.value && props.view.unavailable_reasons.includes('platform_not_anthropic'))
 const closed = computed(() => marketClosed(props.view))
 /** The owner paused the account: a shared one takes no orders now (said in the mode line). */
 const paused = computed(() => props.view.unavailable_reasons.includes('owner_paused'))
@@ -798,7 +800,8 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     </div>
 
     <template v-if="state === 'notGranted'">
-      <p class="mt-1 text-xs text-ink-2" data-testid="market-not-granted">{{ t(revoked ? 'market.revoked' : 'market.notGranted') }}<CommunityLink kind="admin" /></p>
+      <p v-if="platformUnsupported" class="mt-1 text-xs text-ink-2" data-testid="market-not-granted">{{ t('market.reason_platform_not_anthropic') }}</p>
+      <p v-else class="mt-1 text-xs text-ink-2" data-testid="market-not-granted">{{ t(revoked ? 'market.revoked' : 'market.notGranted') }}<CommunityLink kind="admin" /></p>
       <p v-if="closed" class="mt-1 text-xs text-ink-3" data-testid="market-closed">{{ t('market.marketClosed') }}</p>
     </template>
 

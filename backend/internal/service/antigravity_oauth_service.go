@@ -1674,7 +1674,7 @@ func validateAntigravityGroupIDs(ctx context.Context, groupRepo GroupRepository,
 		if g.Platform != PlatformAntigravity {
 			return ErrAntigravityGroupInvalid
 		}
-		if g.MarketTier || g.HostedUsageEnabled {
+		if g.MarketTier {
 			return ErrAntigravityGroupSelfUseOnly
 		}
 	}

@@ -196,3 +196,146 @@ func TestHostedAccountExhaustedQuotaRequiresFreshGlobalWindow(t *testing.T) {
 	a.Extra["passive_usage_7d_sonnet_utilization"] = 1.0
 	require.Equal(t, "available", hostedAccountSnapshot(a, now).Status, "a model-scoped window does not exhaust all models")
 }
+
+func TestHostedAccountAntigravitySnapshot(t *testing.T) {
+	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	sampled := now.Add(-2 * time.Minute)
+	reset5h := now.Add(3 * time.Hour)
+	resetWk := now.Add(5 * 24 * time.Hour)
+
+	a := &Account{
+		ID:          11,
+		Platform:    PlatformAntigravity,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"_auth_version": int64(2)},
+		Extra: map[string]any{
+			passiveUsageAntigravityAuthVersionKey: int64(2),
+			passiveUsageAntigravitySampledAtKey:   sampled.Format(time.RFC3339),
+			passiveUsageAntigravityQuotaKey: map[string]any{
+				"groups": []any{
+					map[string]any{
+						"display_name": "Claude / GPT",
+						"buckets": []any{
+							map[string]any{"bucket_id": "3p-weekly", "window": "weekly", "utilization": 45.5, "resets_at": resetWk.Format(time.RFC3339)},
+							map[string]any{"bucket_id": "3p-5h", "window": "5h", "utilization": 0.0, "resets_at": reset5h.Format(time.RFC3339)},
+						},
+					},
+					map[string]any{
+						"display_name": "Gemini",
+						"buckets": []any{
+							map[string]any{"bucket_id": "gemini-weekly", "window": "weekly", "utilization": 20, "resets_at": resetWk.Format(time.RFC3339)},
+							map[string]any{"bucket_id": "gemini-5h", "window": "5h", "utilization": "12.5", "resets_at": reset5h.Format(time.RFC3339)},
+							map[string]any{"bucket_id": "unknown-bucket", "window": "5h", "utilization": 50},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	row := hostedAccountSnapshot(a, now)
+	require.False(t, row.Stale)
+	require.Equal(t, "available", row.Status)
+	require.NotNil(t, row.UpdatedAt)
+	require.Equal(t, sampled, *row.UpdatedAt)
+	require.Len(t, row.Windows, 4)
+	// Deterministic order: gemini 5h, gemini weekly, 3p 5h, 3p weekly.
+	require.Equal(t, []string{"agy_gemini_5h", "agy_gemini_weekly", "agy_3p_5h", "agy_3p_weekly"}, []string{
+		row.Windows[0].Key, row.Windows[1].Key, row.Windows[2].Key, row.Windows[3].Key,
+	})
+	require.Equal(t, 12.5, row.Windows[0].Utilization)
+	require.Equal(t, 20.0, row.Windows[1].Utilization)
+	require.Equal(t, 0.0, row.Windows[2].Utilization)
+	require.Equal(t, 45.5, row.Windows[3].Utilization)
+	require.Equal(t, reset5h, *row.Windows[0].ResetsAt)
+	require.Equal(t, resetWk, *row.Windows[3].ResetsAt)
+
+	// Single family exhausted (Gemini 100%, 3P 45.5%) stays available.
+	a.Extra[passiveUsageAntigravityQuotaKey].(map[string]any)["groups"].([]any)[1].(map[string]any)["buckets"].([]any)[1].(map[string]any)["utilization"] = 100.0
+	require.Equal(t, "available", hostedAccountSnapshot(a, now).Status)
+
+	// Both families exhausted -> quota_exhausted when fresh, available when stale.
+	a.Extra[passiveUsageAntigravityQuotaKey].(map[string]any)["groups"].([]any)[0].(map[string]any)["buckets"].([]any)[0].(map[string]any)["utilization"] = 100.0
+	require.Equal(t, "quota_exhausted", hostedAccountSnapshot(a, now).Status)
+	require.Equal(t, "available", hostedAccountSnapshot(a, now.Add(hostedQuotaFreshness)).Status)
+
+	// Auth version mismatch drops passive quota cleanly.
+	a.Credentials["_auth_version"] = int64(3)
+	mismatch := hostedAccountSnapshot(a, now)
+	require.Empty(t, mismatch.Windows)
+	require.Nil(t, mismatch.UpdatedAt)
+	require.True(t, mismatch.Stale)
+
+	// Out-of-range / invalid utilization values are ignored.
+	a.Credentials["_auth_version"] = int64(2)
+	for _, bad := range []any{nil, "bad", math.NaN(), math.Inf(1), -1.0, 100.5, true} {
+		a.Extra[passiveUsageAntigravityQuotaKey] = map[string]any{
+			"groups": []any{map[string]any{"buckets": []any{map[string]any{"bucket_id": "gemini-5h", "utilization": bad}}}},
+		}
+		badRow := hostedAccountSnapshot(a, now)
+		require.Empty(t, badRow.Windows)
+		require.True(t, badRow.Stale)
+	}
+}
+
+func TestHostedAccountGrokSnapshot(t *testing.T) {
+	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	sampled := now.Add(-time.Minute)
+	reset := now.Add(4 * 24 * time.Hour)
+
+	a := &Account{
+		ID:          22,
+		Platform:    PlatformGrok,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"_auth_version": int64(5)},
+		Extra: map[string]any{
+			passiveUsageGrokAuthVersionKey: int64(5),
+			passiveUsageGrokSampledAtKey:   sampled.Format(time.RFC3339),
+			passiveUsageGrokQuotaKey: map[string]any{
+				"period_type": "weekly",
+				"utilization": 37.5,
+				"resets_at":   reset.Format(time.RFC3339),
+			},
+		},
+	}
+
+	row := hostedAccountSnapshot(a, now)
+	require.False(t, row.Stale)
+	require.Equal(t, "available", row.Status)
+	require.NotNil(t, row.UpdatedAt)
+	require.Equal(t, sampled, *row.UpdatedAt)
+	require.Len(t, row.Windows, 1)
+	require.Equal(t, "grok_weekly", row.Windows[0].Key)
+	require.Equal(t, 37.5, row.Windows[0].Utilization)
+	require.Equal(t, reset, *row.Windows[0].ResetsAt)
+	require.False(t, row.Windows[0].Expired)
+
+	// 100% utilization marks quota_exhausted while fresh, available when stale/expired.
+	a.Extra[passiveUsageGrokQuotaKey].(map[string]any)["utilization"] = 100.0
+	require.Equal(t, "quota_exhausted", hostedAccountSnapshot(a, now).Status)
+	require.Equal(t, "available", hostedAccountSnapshot(a, now.Add(hostedQuotaFreshness)).Status)
+	expiredRow := hostedAccountSnapshot(a, reset.Add(time.Minute))
+	require.True(t, expiredRow.Windows[0].Expired)
+	require.True(t, expiredRow.Stale)
+	require.Equal(t, "available", expiredRow.Status)
+
+	// Auth version mismatch drops passive quota cleanly.
+	a.Credentials["_auth_version"] = int64(6)
+	mismatch := hostedAccountSnapshot(a, now)
+	require.Empty(t, mismatch.Windows)
+	require.Nil(t, mismatch.UpdatedAt)
+	require.True(t, mismatch.Stale)
+
+	// Invalid utilization values are rejected.
+	a.Credentials["_auth_version"] = int64(5)
+	for _, bad := range []any{nil, "bad", math.NaN(), math.Inf(1), -0.1, 101.0, false} {
+		a.Extra[passiveUsageGrokQuotaKey] = map[string]any{"utilization": bad}
+		badRow := hostedAccountSnapshot(a, now)
+		require.Empty(t, badRow.Windows)
+		require.True(t, badRow.Stale)
+	}
+}

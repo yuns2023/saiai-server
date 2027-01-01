@@ -381,7 +381,7 @@ func requireAntigravityGroup(c *gin.Context) {
 		apiKey.Group == nil || apiKey.Group.ID != *apiKey.GroupID ||
 		!apiKey.Group.IsActive() ||
 		apiKey.Group.Platform != service.PlatformAntigravity ||
-		apiKey.Group.MarketTier || apiKey.Group.HostedUsageEnabled ||
+		apiKey.Group.MarketTier ||
 		apiKey.SmartSwitchOriginalGroupID != nil {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 			"error": gin.H{
@@ -444,7 +444,7 @@ func requireGrokGroup(c *gin.Context) {
 	if apiKey.GroupID == nil || *apiKey.GroupID <= 0 ||
 		apiKey.Group.ID != *apiKey.GroupID ||
 		!apiKey.Group.IsActive() ||
-		apiKey.Group.MarketTier || apiKey.Group.HostedUsageEnabled ||
+		apiKey.Group.MarketTier ||
 		apiKey.SmartSwitchOriginalGroupID != nil {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 			"error": gin.H{

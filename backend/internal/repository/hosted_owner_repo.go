@@ -283,8 +283,9 @@ func (r *hostedOwnerRepository) ListCurrentOwnedAccountIDs(ctx context.Context, 
 //     admin account name instead (an admin sees those names in the admin
 //     pages anyway; accounts an admin created and owns have no application,
 //     so they would read only 托管号 #id). Never for a non-admin owner;
-//   - upstream_email: extra.email_address when it is a non-blank string (no
-//     fallback to the application);
+//   - upstream_email: first non-blank string among extra.email_address
+//     (Anthropic/OpenAI), extra.antigravity_email (Antigravity), and
+//     extra.email (Grok/OpenAI), with no fallback to the application;
 //   - market_status: the account's listing row when it is the owner's.
 func (r *hostedOwnerRepository) ListCurrentOwnedAccounts(ctx context.Context, ownerUserID int64, limit int) ([]service.HostedOwnerCurrentAccount, error) {
 	if ownerUserID <= 0 || limit <= 0 {
@@ -294,8 +295,14 @@ func (r *hostedOwnerRepository) ListCurrentOwnedAccounts(ctx context.Context, ow
 		SELECT a.id,
 		       COALESCE(NULLIF(btrim(app.display_name), ''),
 		                CASE WHEN me.is_admin AND app.found IS NULL THEN NULLIF(btrim(a.name), '') END),
-		       CASE WHEN jsonb_typeof(a.extra->'email_address') = 'string'
-		            THEN NULLIF(btrim(a.extra->>'email_address'), '') END,
+		       COALESCE(
+		           CASE WHEN jsonb_typeof(a.extra->'email_address') = 'string'
+		                THEN NULLIF(btrim(a.extra->>'email_address'), '') END,
+		           CASE WHEN jsonb_typeof(a.extra->'antigravity_email') = 'string'
+		                THEN NULLIF(btrim(a.extra->>'antigravity_email'), '') END,
+		           CASE WHEN jsonb_typeof(a.extra->'email') = 'string'
+		                THEN NULLIF(btrim(a.extra->>'email'), '') END
+		       ),
 		       l.status, a.claude_plan_kind, l.plan
 		FROM accounts a
 		CROSS JOIN (

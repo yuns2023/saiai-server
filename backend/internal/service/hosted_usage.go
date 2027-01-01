@@ -6,12 +6,13 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-// Hosted metering is an explicit policy for an exclusive OpenAI or Anthropic
-// group whose upstream accounts belong to the users it serves. The group's
-// rate multiplier is the hosting service fee: the charge is the standard price
-// times that rate, with no user override, model multiplier or user discount
-// (P0 rule hosted_self). A zero rate keeps the original zero-charge policy.
-// A zero user/group multiplier alone never enables this policy.
+// Hosted metering is an explicit policy for an exclusive OpenAI, Anthropic,
+// Antigravity, or Grok group whose upstream accounts belong to the users it
+// serves. The group's rate multiplier is the hosting service fee: the charge is
+// the standard price times that rate, with no user override, model multiplier
+// or user discount (P0 rule hosted_self). A zero rate keeps the original
+// zero-charge policy. A zero user/group multiplier alone never enables this
+// policy.
 func (g *Group) UsesHostedUsage() bool {
 	return g != nil && g.HostedUsageEnabled && hostedUsagePlatform(g.Platform) &&
 		g.IsExclusive && g.SubscriptionType == SubscriptionTypeStandard && validHostedFeeRate(g.RateMultiplier)
@@ -40,7 +41,10 @@ func (g *Group) HostedChargeFree() bool {
 // hostedUsagePlatform lists the platforms whose usage recording applies
 // applyHostedUsage. Adding one requires wiring its RecordUsage path first.
 func hostedUsagePlatform(platform string) bool {
-	return platform == PlatformOpenAI || platform == PlatformAnthropic
+	return platform == PlatformOpenAI ||
+		platform == PlatformAnthropic ||
+		platform == PlatformAntigravity ||
+		platform == PlatformGrok
 }
 
 func (g *Group) ValidateHostedUsage() error {
@@ -48,7 +52,7 @@ func (g *Group) ValidateHostedUsage() error {
 		return err
 	}
 	if g != nil && g.HostedUsageEnabled && !g.UsesHostedUsage() {
-		return infraerrors.BadRequest("INVALID_HOSTED_USAGE", "Hosted usage requires an exclusive standard OpenAI or Anthropic group with a finite non-negative billing multiplier (the hosting fee rate)")
+		return infraerrors.BadRequest("INVALID_HOSTED_USAGE", "Hosted usage requires an exclusive standard OpenAI, Anthropic, Antigravity, or Grok group with a finite non-negative billing multiplier (the hosting fee rate)")
 	}
 	if g.UsesHostedUsage() && (g.FallbackGroupID != nil || g.FallbackGroupIDOnInvalidRequest != nil) {
 		return infraerrors.BadRequest("INVALID_HOSTED_USAGE", "Hosted groups cannot use fallback groups")

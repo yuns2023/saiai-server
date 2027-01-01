@@ -116,9 +116,9 @@ describe('antigravity user display scope and key setup eligibility', () => {
     expect(resolveAntigravityKeyGroup({ group_id: 10, group: { ...selfUse, market_tier: true } as any }, [selfUse])).toBeNull()
     expect(isAntigravityKeySetupEligible({ group_id: 10, group: { ...selfUse, status: 'inactive' } as any }, [selfUse], true)).toBe(false)
 
-    // Market, hosted, inactive, invalid group_id fail closed
+    // Market, inactive, invalid group_id fail closed; hosted self-use group is eligible
     expect(isAntigravityKeySetupEligible({ group_id: 12, group: marketGroup as any }, [marketGroup], true)).toBe(false)
-    expect(isAntigravityKeySetupEligible({ group_id: 13, group: hostedGroup as any }, [hostedGroup], true)).toBe(false)
+    expect(isAntigravityKeySetupEligible({ group_id: 13, group: hostedGroup as any }, [hostedGroup], true)).toBe(true)
     expect(isAntigravityKeySetupEligible({ group_id: 14, group: inactiveGroup as any }, [inactiveGroup], true)).toBe(false)
     expect(isAntigravityKeySetupEligible({ group_id: 0, group: { ...selfUse, id: 0 } as any }, [], true)).toBe(false)
 
@@ -148,7 +148,7 @@ describe('antigravity user display scope and key setup eligibility', () => {
     expect(isGrokKeySetupEligible({ group_id: 20, group: { id: 20, platform: 'grok', status: 'active' } as any }, [], true)).toBe(false)
     expect(isGrokKeySetupEligible({ group_id: 20, group: { ...grokSelfUse, market_tier: true } as any }, [grokSelfUse], true)).toBe(false)
     expect(isGrokKeySetupEligible({ group_id: 22, group: grokMarket as any }, [grokMarket], true)).toBe(false)
-    expect(isGrokKeySetupEligible({ group_id: 23, group: grokHosted as any }, [grokHosted], true)).toBe(false)
+    expect(isGrokKeySetupEligible({ group_id: 23, group: grokHosted as any }, [grokHosted], true)).toBe(true)
     expect(isGrokKeySetupEligible({ group_id: 24, group: grokInactive as any }, [grokInactive], true)).toBe(false)
     expect(isGrokKeySetupEligible({ group_id: 25, group: agySelfUse as any }, [agySelfUse], true)).toBe(false)
     expect(isGrokKeySetupEligible({ group_id: 0, group: { ...grokSelfUse, id: 0 } as any }, [], true)).toBe(false)

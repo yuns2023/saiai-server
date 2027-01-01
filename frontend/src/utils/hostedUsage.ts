@@ -7,12 +7,13 @@ export interface HostedUsageEligibilityForm {
 
 // Mirrors backend hostedUsagePlatform.
 export function supportsHostedUsage(platform?: string): boolean {
-  return platform === 'openai' || platform === 'anthropic'
+  return platform === 'openai' || platform === 'anthropic' || platform === 'antigravity' || platform === 'grok'
 }
 
 // Mirrors backend Group.UsesHostedUsage: hosted metering needs an exclusive
-// standard OpenAI or Anthropic group with a finite, non-negative group rate.
-// That rate is the hosting service fee (× standard price); 0 means free hosting.
+// standard OpenAI, Anthropic, Antigravity, or Grok group with a finite,
+// non-negative group rate. That rate is the hosting service fee (× standard
+// price); 0 means free hosting.
 export function isHostedUsageEligible(form: HostedUsageEligibilityForm): boolean {
   const rate = form.rate_multiplier
   return (form.platform === undefined || supportsHostedUsage(form.platform)) &&
