@@ -394,4 +394,170 @@ describe('HostedOnboard multi-platform', () => {
       vi.useRealTimers()
     }
   })
+
+  it('restricts legacy scalar fee_rate fallback to anthropic only when fee_rates_by_platform is absent', async () => {
+    const w = await mountMulti(makeConfig({ fee_rate: 0, fee_rates_by_platform: undefined }))
+    expect(w.get('[data-testid=onboard-fee]').text()).toBe('自己用时不收托管服务费。')
+
+    await w.get('[data-testid=onboard-platform-openai]').trigger('click')
+    expect(w.get('[data-testid=onboard-fee]').text()).toContain('倍率由本站设定')
+    expect(w.get('[data-testid=onboard-fee]').text()).not.toContain('不收托管服务费')
+
+    await w.get('[data-testid=onboard-platform-grok]').trigger('click')
+    expect(w.get('[data-testid=onboard-fee]').text()).toContain('倍率由本站设定')
+    expect(w.get('[data-testid=onboard-fee]').text()).not.toContain('不收托管服务费')
+  })
+
+  it('does not schedule Grok auto-retry with stale name or plan edited while submit is in flight', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = await mountMulti()
+      await w.get('[data-testid=onboard-platform-grok]').trigger('click')
+      hosted.createAuthUrl.mockResolvedValueOnce({
+        session_id: 'grok-edit-inflight',
+        platform: 'grok',
+        auth_flow: 'device_code',
+        verification_uri: 'https://accounts.x.ai/device',
+        user_code: 'INFL-1111',
+        interval_seconds: 5,
+        expires_at: new Date(Date.now() + 600_000).toISOString()
+      })
+      await w.get('[data-testid=onboard-generate]').trigger('click')
+      await flushPromises()
+
+      await w.get('[data-testid=onboard-name]').setValue('Old Name')
+      await w.get('[data-testid=onboard-kind-grok_pro]').setValue(true)
+
+      let rejectFirst!: (err: unknown) => void
+      hosted.submitApplication.mockReturnValueOnce(new Promise((_, rej) => (rejectFirst = rej)))
+      await w.get('form').trigger('submit')
+      await flushPromises()
+
+      // User edits display name and plan while the first Grok poll is still in flight.
+      await w.get('[data-testid=onboard-name]').setValue('New Name')
+      await w.get('[data-testid=onboard-kind-grok_heavy]').setValue(true)
+
+      rejectFirst({ status: 409, reason: 'SELF_ONBOARD_AUTH_PENDING', metadata: { retry_after_seconds: '5' } })
+      await flushPromises()
+
+      // Must NOT schedule an auto-retry with the stale snapshot!
+      expect(w.find('[data-testid=onboard-grok-pending]').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(10_000)
+      await flushPromises()
+      expect(hosted.submitApplication).toHaveBeenCalledTimes(1)
+
+      // User manually submits again: now sends the updated name and plan.
+      hosted.submitApplication.mockResolvedValueOnce(makeApp({ id: 77, platform: 'grok', display_name: 'New Name', plan_kind: 'grok_heavy' }))
+      await w.get('form').trigger('submit')
+      await flushPromises()
+      expect(hosted.submitApplication).toHaveBeenCalledTimes(2)
+      expect(hosted.submitApplication).toHaveBeenLastCalledWith(
+        expect.objectContaining({ platform: 'grok', session_id: 'grok-edit-inflight', display_name: 'New Name', plan_kind: 'grok_heavy' })
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not let a late error from a superseded Grok request cancel a newly active Grok session poll', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = await mountMulti()
+      await w.get('[data-testid=onboard-platform-grok]').trigger('click')
+      await w.get('[data-testid=onboard-proxy-host]').setValue('proxy1.example.com')
+      await w.get('[data-testid=onboard-proxy-port]').setValue('1080')
+
+      hosted.createAuthUrl.mockResolvedValueOnce({
+        session_id: 'grok-old',
+        platform: 'grok',
+        auth_flow: 'device_code',
+        verification_uri: 'https://accounts.x.ai/device',
+        user_code: 'OLD1-1111',
+        interval_seconds: 5,
+        expires_at: new Date(Date.now() + 600_000).toISOString()
+      })
+      await w.get('[data-testid=onboard-generate]').trigger('click')
+      await flushPromises()
+      await w.get('[data-testid=onboard-name]').setValue('Grok Account')
+      await w.get('[data-testid=onboard-kind-grok_pro]').setValue(true)
+
+      // Start first Grok submit (stays in flight).
+      let rejectOld!: (err: unknown) => void
+      hosted.submitApplication.mockReturnValueOnce(new Promise((_, rej) => (rejectOld = rej)))
+      await w.get('form').trigger('submit')
+      await flushPromises()
+
+      // User edits proxy -> supersedes old session, then generates a brand-new Grok device code session.
+      await w.get('[data-testid=onboard-proxy-host]').setValue('proxy2.example.com')
+      await flushPromises()
+
+      hosted.createAuthUrl.mockResolvedValueOnce({
+        session_id: 'grok-new',
+        platform: 'grok',
+        auth_flow: 'device_code',
+        verification_uri: 'https://accounts.x.ai/device',
+        user_code: 'NEW2-2222',
+        interval_seconds: 5,
+        expires_at: new Date(Date.now() + 600_000).toISOString()
+      })
+      await w.get('[data-testid=onboard-generate]').trigger('click')
+      await flushPromises()
+
+      // New session enters SELF_ONBOARD_AUTH_PENDING auto-poll wait (5s).
+      hosted.submitApplication.mockRejectedValueOnce({ status: 409, reason: 'SELF_ONBOARD_AUTH_PENDING', metadata: { retry_after_seconds: '5' } })
+      await w.get('form').trigger('submit')
+      await flushPromises()
+      expect(w.find('[data-testid=onboard-grok-pending]').exists()).toBe(true)
+
+      // Now the superseded old request finally rejects with an error: must NOT cancel the new session's poll!
+      rejectOld({ status: 400, reason: 'SELF_ONBOARD_EXCHANGE_FAILED' })
+      await flushPromises()
+      expect(w.find('[data-testid=onboard-grok-pending]').exists()).toBe(true)
+      expect(w.find('[data-testid=onboard-error]').exists()).toBe(false)
+
+      // Advancing 5s fires the new session's scheduled auto-poll and succeeds.
+      const approved = makeApp({ id: 88, platform: 'grok', display_name: 'Grok Account', plan_kind: 'grok_pro', status: 'approved', account_id: 109 })
+      hosted.submitApplication.mockResolvedValueOnce(approved)
+      await vi.advanceTimersByTimeAsync(5100)
+      await flushPromises()
+      expect(hosted.submitApplication).toHaveBeenCalledTimes(3)
+      expect(hosted.submitApplication).toHaveBeenLastCalledWith(expect.objectContaining({ session_id: 'grok-new' }))
+      expect(w.emitted('submitted')?.[0]).toEqual([approved])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses provider-neutral wording for ALREADY_HOSTED and IDENTITY_MISSING in zh and en', async () => {
+    const w = await mountMulti()
+    await w.get('[data-testid=onboard-platform-openai]').trigger('click')
+    hosted.createAuthUrl.mockResolvedValue({
+      session_id: 'oai-dup',
+      platform: 'openai',
+      auth_flow: 'pkce',
+      auth_url: 'https://auth.openai.com/oauth',
+      expires_at: new Date(Date.now() + 600_000).toISOString()
+    })
+    await w.get('[data-testid=onboard-generate]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=onboard-name]').setValue('Codex')
+    await w.get('[data-testid=onboard-kind-codex_pro]').setValue(true)
+    await w.get('[data-testid=onboard-code]').setValue('raw_code_1')
+    hosted.submitApplication.mockRejectedValueOnce({ status: 409, reason: 'SELF_ONBOARD_ALREADY_HOSTED' })
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-error]').text()).toContain('这个账号已在托管中或审核中。')
+    expect(w.get('[data-testid=onboard-error]').text()).not.toContain('Claude')
+
+    i18n.global.locale.value = 'en'
+    await w.get('[data-testid=onboard-generate]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=onboard-code]').setValue('raw_code_2')
+    hosted.submitApplication.mockRejectedValueOnce({ status: 400, reason: 'SELF_ONBOARD_IDENTITY_MISSING' })
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.get('[data-testid=onboard-error]').text()).toContain('The identity of this account could not be confirmed.')
+    expect(w.get('[data-testid=onboard-error]').text()).not.toContain('Claude')
+    i18n.global.locale.value = 'zh'
+  })
 })

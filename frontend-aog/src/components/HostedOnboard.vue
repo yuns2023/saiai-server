@@ -111,7 +111,7 @@ const activeFeeRate = computed<number | null>(() => {
     const r = byPlatform[selectedPlatform.value]
     if (typeof r === 'number' && Number.isFinite(r) && r >= 0) return r
   }
-  if (selectedPlatform.value === 'anthropic' || !byPlatform) {
+  if (selectedPlatform.value === 'anthropic') {
     const r = props.config.fee_rate
     if (typeof r === 'number' && Number.isFinite(r) && r >= 0) return r
   }
@@ -532,6 +532,10 @@ async function runGrokSubmit(snap: GrokSubmitSnapshot): Promise<void> {
     const errCode = onboardErrorCode(e)
     if (errCode === 'SELF_ONBOARD_AUTH_PENDING') {
       if (!alive || snap.seq !== flowSeq) return
+      if (snap.displayName !== displayName.value.trim() || snap.planKind !== planKind.value) {
+        cancelGrokPoll()
+        return
+      }
       const serverWait = retryAfterSeconds(e) ?? 0
       const sessionInterval = typeof link.value?.interval_seconds === 'number' && link.value.interval_seconds > 0 ? link.value.interval_seconds : 5
       const waitSec = Math.max(serverWait, sessionInterval, 1)
@@ -561,11 +565,11 @@ async function runGrokSubmit(snap: GrokSubmitSnapshot): Promise<void> {
         const activeSeq = flowSeq
         cancelGrokPoll()
         if (!alive || snap.seq !== activeSeq || !linkStillValid()) return
+        if (snap.displayName !== displayName.value.trim() || snap.planKind !== planKind.value) return
         void runGrokSubmit(snap)
       }, delayMs)
       return
     }
-    cancelGrokPoll()
     if (uncertainFailure(e)) hosted.noteApplicationsChanged()
     if (alive && snap.seq === flowSeq && noAnswer(e)) {
       uncertain.value = true
@@ -573,6 +577,7 @@ async function runGrokSubmit(snap: GrokSubmitSnapshot): Promise<void> {
     }
     if (uncertainFailure(e)) outcomeMayHaveChanged()
     if (!alive || snap.seq !== flowSeq) return
+    cancelGrokPoll()
     if (!noAnswer(e)) error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
     correlationId.value = onboardCorrelationId(e)
     if (errCode === 'SELF_ONBOARD_PENDING_LIMIT') emit('pendingLimit')
