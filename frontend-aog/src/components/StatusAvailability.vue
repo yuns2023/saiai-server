@@ -9,6 +9,7 @@ import {
   type AvailabilityTier
 } from '@/api/status'
 import { intlLocale } from '@/i18n'
+import { PLATFORM_META, PLATFORM_ORDER, type SupportedPlatform } from '@/lib/platforms'
 
 /** The server recomputes every 5 minutes; reading more often shows nothing new. */
 const REFRESH_MS = 5 * 60_000
@@ -316,6 +317,22 @@ const methodLines = computed(() => {
 })
 
 const LEGEND: AvailabilityState[] = ['ok', 'degraded', 'major', 'no_data']
+
+const tierGroups = computed(() => {
+  const tiers = data.value?.tiers ?? []
+  const byPlatform = new Map<SupportedPlatform, AvailabilityTier[]>()
+  for (const tier of tiers) {
+    const list = byPlatform.get(tier.platform) ?? []
+    list.push(tier)
+    byPlatform.set(tier.platform, list)
+  }
+  return PLATFORM_ORDER.filter((p) => byPlatform.has(p)).map((p) => ({
+    platform: p,
+    label: PLATFORM_META[p].displayName,
+    tiers: byPlatform.get(p)!
+  }))
+})
+const showPlatformHeaders = computed(() => tierGroups.value.length > 1)
 </script>
 
 <template>
@@ -347,14 +364,20 @@ const LEGEND: AvailabilityState[] = ['ok', 'degraded', 'major', 'no_data']
 
       <p v-if="!data.tiers.length" class="py-4 text-sm text-ink-2" data-test="availability-empty">{{ t('status.empty') }}</p>
 
-      <div
-        v-for="tier in data.tiers"
-        :key="tier.id"
-        class="border-b border-rule-soft py-5"
-        :class="{ 'is-stale': failed || outdated }"
-        data-test="availability-tier"
-        @mouseleave="leave"
-      >
+      <template v-for="group in tierGroups" :key="group.platform">
+        <h3
+          v-if="showPlatformHeaders"
+          class="mt-6 text-xs font-semibold uppercase tracking-wider text-ink-3"
+          data-test="availability-platform-heading"
+        >{{ group.label }}</h3>
+        <div
+          v-for="tier in group.tiers"
+          :key="tier.id"
+          class="border-b border-rule-soft py-5"
+          :class="{ 'is-stale': failed || outdated }"
+          data-test="availability-tier"
+          @mouseleave="leave"
+        >
         <p class="text-sm font-medium text-ink [overflow-wrap:anywhere]">{{ tier.name }}</p>
         <p class="num mt-1 text-xs text-ink-3" data-test="availability-summary">{{ summary(tier) }}</p>
 
@@ -402,7 +425,8 @@ const LEGEND: AvailabilityState[] = ['ok', 'degraded', 'major', 'no_data']
           </template>
           <p v-else class="text-ink-3">{{ t('status.availability.hint') }}</p>
         </div>
-      </div>
+        </div>
+      </template>
 
       <div class="mt-5 space-y-2 text-xs leading-relaxed text-ink-3">
         <p class="flex flex-wrap items-center gap-x-3 gap-y-1">

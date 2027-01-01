@@ -8,6 +8,7 @@
  */
 import { API_BASE_URL } from './client'
 import { rateUnits } from '@/lib/market'
+import { isSupportedPlatform, type SupportedPlatform } from '@/lib/platforms'
 
 export type TierState = 'available' | 'busy' | 'closed' | 'unknown'
 
@@ -24,6 +25,7 @@ export interface PriceStep {
 
 export interface StatusTier {
   id: number
+  platform: SupportedPlatform
   name: string
   /** Unrecognised server values are already mapped to "unknown". */
   state: TierState
@@ -92,6 +94,11 @@ function parseSteps(raw: unknown): PriceStep[] | undefined {
   return out
 }
 
+function parseTierPlatform(raw: unknown): SupportedPlatform | null {
+  if (raw === undefined) return 'anthropic'
+  return isSupportedPlatform(raw as string) ? (raw as SupportedPlatform) : null
+}
+
 /** Validates the `data` payload; null when anything required is missing or mistyped. */
 export function parseSnapshot(raw: unknown): StatusSnapshot | null {
   if (!isObj(raw) || !isTime(raw.generated_at) || !Array.isArray(raw.tiers)) return null
@@ -110,9 +117,11 @@ export function parseSnapshot(raw: unknown): StatusSnapshot | null {
   const tiers: StatusTier[] = []
   for (const t of raw.tiers) {
     if (!isObj(t) || typeof t.id !== 'number' || typeof t.name !== 'string' || typeof t.state !== 'string') return null
+    const platform = parseTierPlatform(t.platform)
+    if (!platform) return null
     // Contract: during maintenance every tier is closed; anything else is a response we cannot trust.
     if (m.active && t.state !== 'closed') return null
-    const tier: StatusTier = { id: t.id, name: t.name, state: (STATES.includes(t.state) ? t.state : 'unknown') as TierState }
+    const tier: StatusTier = { id: t.id, platform, name: t.name, state: (STATES.includes(t.state) ? t.state : 'unknown') as TierState }
     // No supply check runs in maintenance: a ladder sent with it is ignored.
     const steps = m.active ? undefined : parseSteps(t.price_steps)
     if (steps) tier.price_steps = steps
@@ -174,6 +183,7 @@ export interface AvailabilityBucket {
 
 export interface AvailabilityTier {
   id: number
+  platform: SupportedPlatform
   name: string
   hours: AvailabilityBucket[]
   days: AvailabilityBucket[]
@@ -249,10 +259,12 @@ export function parseAvailability(raw: unknown): AvailabilitySnapshot | null {
   const tiers: AvailabilityTier[] = []
   for (const t of raw.tiers) {
     if (!isObj(t) || typeof t.id !== 'number' || typeof t.name !== 'string') return null
+    const platform = parseTierPlatform(t.platform)
+    if (!platform) return null
     const hours = parseBuckets(t.hours, raw.generated_at, AVAILABILITY_HOURS, HOUR_MS)
     const days = parseBuckets(t.days, raw.generated_at, AVAILABILITY_DAYS, DAY_MS)
     if (!hours || !days) return null
-    tiers.push({ id: t.id, name: t.name, hours, days })
+    tiers.push({ id: t.id, platform, name: t.name, hours, days })
   }
   return { generated_at: raw.generated_at, coverage_start: raw.coverage_start, tiers }
 }

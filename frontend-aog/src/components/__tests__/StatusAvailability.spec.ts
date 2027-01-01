@@ -393,4 +393,23 @@ describe('StatusAvailability selection and freshness', () => {
     expect(stops('days')).toHaveLength(1)
     w.unmount()
   })
+
+  it('groups multi-platform tiers in canonical order and rejects unsupported platforms', async () => {
+    expect(parseAvailability(snapshot({ tiers: [{ ...tier(), platform: 'gemini' }] }))).toBeNull()
+    queue(
+      ok(
+        snapshot({
+          tiers: [
+            { ...tier(), id: 22, platform: 'grok', name: 'Grok Pro' },
+            { ...tier(), id: 12, platform: 'anthropic', name: 'Max' },
+            { ...tier(), id: 16, platform: 'openai', name: 'Codex Plus' }
+          ]
+        })
+      )
+    )
+    const w = mountIt()
+    await flushPromises()
+    expect(w.findAll('[data-test="availability-platform-heading"]').map((h) => h.text())).toEqual(['Claude Code', 'Codex', 'Grok'])
+    expect(w.findAll('[data-test="availability-tier"]').map((el) => el.find('p').text())).toEqual(['Max', 'Codex Plus', 'Grok Pro'])
+  })
 })

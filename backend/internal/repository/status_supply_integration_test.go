@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
@@ -57,14 +58,20 @@ func TestStatusSupplyReadsPublicAskTiersAndListings(t *testing.T) {
 	exec("UPDATE groups SET status = 'inactive' WHERE id = $1", inactive)
 	fixedTier := f.group(t, true)
 	plain := f.group(t, false)
-	// An unsupported platform cannot be a market tier (CHECK); a valid
-	// non-Anthropic market ask tier and plain group are excluded from Claude
-	// status supply.
-	otherPlatform := f.askTier(t, "0.3", "0.6", "0.05", false)
-	_, err := integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'gemini' WHERE id = $1", otherPlatform)
+	// An unsupported platform cannot be a market tier (CHECK); an OpenAI
+	// public ask tier is included, a hidden Antigravity ask tier is excluded
+	// while its visibility switch is off, and a plain group is excluded.
+	openaiTier := f.askTier(t, "0.3", "0.6", "0.05", false)
+	_, err := integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'gemini' WHERE id = $1", openaiTier)
 	requireConstraint(t, err, "groups_market_tier_check")
-	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'openai' WHERE id = $1", otherPlatform)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'openai', market_plan = 'codex_plus' WHERE id = $1", openaiTier)
 	require.NoError(t, err)
+	agyTier := f.askTier(t, "0.3", "0.6", "0.05", false)
+	_, err = integrationDB.ExecContext(ctx, "UPDATE groups SET platform = 'antigravity', market_plan = 'agy_pro' WHERE id = $1", agyTier)
+	require.NoError(t, err)
+	prevAgy := domain.CurrentAntigravitySwitches()
+	t.Cleanup(func() { domain.SetAntigravitySwitches(prevAgy) })
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
 	openaiGroup := mustCreateGroup(t, integrationEntClient, &service.Group{Name: "status-openai", Platform: service.PlatformOpenAI, RateMultiplier: 1})
 	f.groupIDs = append(f.groupIDs, openaiGroup.ID)
 	// Ordering follows the Key form: sort_order, then id.
@@ -77,9 +84,20 @@ func TestStatusSupplyReadsPublicAskTiersAndListings(t *testing.T) {
 	require.True(t, supply.MarketEnabled)
 	require.True(t, supply.FreePricingEnabled)
 
-	for _, excluded := range []int64{exclusive, softDeleted, fixedTier, plain, otherPlatform, openaiGroup.ID} {
+	for _, excluded := range []int64{exclusive, softDeleted, fixedTier, plain, agyTier, openaiGroup.ID} {
 		require.Nil(t, statusTierByID(supply, excluded), "group %d must not be a status tier", excluded)
 	}
+	gotOpenAI := statusTierByID(supply, openaiTier)
+	require.NotNil(t, gotOpenAI, "an active OpenAI ask tier is included")
+	require.Equal(t, service.PlatformOpenAI, gotOpenAI.Platform)
+
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+	supplyWithAgy, err := repo.LoadStatusSupply(ctx, false)
+	require.NoError(t, err)
+	gotAgy := statusTierByID(supplyWithAgy, agyTier)
+	require.NotNil(t, gotAgy, "visible Antigravity ask tier is included")
+	require.Equal(t, service.PlatformAntigravity, gotAgy.Platform)
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
 	in := statusTierByID(supply, inactive)
 	require.NotNil(t, in, "an inactive tier is kept (shown closed)")
 	require.False(t, in.Active)

@@ -38,16 +38,16 @@ describe('LandingView', () => {
 
   it('states the price range with a worked example and the Fable multiplier', () => {
     const w = mountLanding({ registration_enabled: true })
-    expect(w.find('[data-testid=landing-sub]').text()).toBe('当前支持 Claude Code · Codex，共享同一账户余额。Claude 共享市场按官方价 3%–30% 计费，官方价 $100 的用量在这里花 $3–$30。')
+    expect(w.find('[data-testid=landing-sub]').text()).toBe('当前支持 Claude Code · Codex，共享同一账户余额。共享市场按官方价 3%–30% 计费，官方价 $100 的用量在这里花 $3–$30。')
     expect(w.find('[data-testid=landing-sub] span.whitespace-nowrap').text()).toBe('$3–$30')
-    expect(w.find('[data-testid=landing-price-note]').text()).toContain(`Fable 系列模型按 ${FABLE_RATE_MULTIPLIER} 倍计`)
+    expect(w.find('[data-testid=landing-price-note]').text()).toContain(`Claude Fable 系列模型按 ${FABLE_RATE_MULTIPLIER} 倍计`)
     i18n.global.locale.value = 'en'
     const en = mountLanding({ registration_enabled: true })
     expect(en.find('[data-testid=landing-sub]').text()).toBe(
-      'Supports Claude Code · Codex on one account balance. The Claude sharing market is priced at 3–30% of the official price: usage worth $100 at the official price costs $3–$30 here.'
+      'Supports Claude Code · Codex on one account balance. The sharing market is priced at 3–30% of the official price: usage worth $100 at the official price costs $3–$30 here.'
     )
     expect(en.find('[data-testid=landing-price-note]').text()).toBe(
-      "In the Claude sharing market, owners set the price in that range and your key's max price is the highest owner price you accept; Fable models count ×2.5. Other tools bill at their plan rates."
+      "In the sharing market, owners set the price in that range and your key's max price is the highest owner price you accept; Claude Fable models count ×2.5. Fixed-rate plans bill at their plan rates."
     )
     expect(en.find('[data-testid=landing-use]').text()).toContain('prompts passed through as-is, nothing injected')
     expect(en.find('[data-testid=landing-share]').text()).toContain('withdraw them to your wallet (USDT on Solana, from $10)')
@@ -89,7 +89,7 @@ describe('LandingView', () => {
       expect(w.find('[data-testid=landing-share]').text()).toContain('80%')
       expect(w.find('[data-testid=landing-share]').text()).toMatch(/USDT.*Solana|Solana.*USDT/)
       expect(w.find('[data-testid=landing-share]').text()).toContain('$10')
-      expect(w.find('[data-testid=landing-share]').text()).toMatch(/目前仅支持 Claude|Claude accounts only/)
+      expect(w.find('[data-testid=landing-share]').text()).toContain('Claude Code · Codex')
       expect(w.text()).not.toMatch(/Gemini/)
     }
   })

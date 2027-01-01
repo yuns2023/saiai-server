@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -595,4 +596,51 @@ func TestStatusAvailabilitySlowFailureTrustWindow(t *testing.T) {
 func TestFormatStatusAvailabilitySinceRoundsUp(t *testing.T) {
 	require.Equal(t, "2026-12-07T10:00:01Z", FormatStatusAvailabilitySince(time.Date(2026, 12, 7, 10, 0, 0, 400, time.UTC)))
 	require.Equal(t, "2026-12-07T10:00:00Z", FormatStatusAvailabilitySince(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)))
+}
+
+func TestStatusAvailabilityPlatformVisibilitySwitch(t *testing.T) {
+	prevAgy := domain.CurrentAntigravitySwitches()
+	prevGrok := domain.CurrentGrokSwitches()
+	t.Cleanup(func() {
+		domain.SetAntigravitySwitches(prevAgy)
+		domain.SetGrokSwitches(prevGrok)
+	})
+
+	data := &StatusAvailabilityData{
+		Tiers: []StatusAvailabilityTierRef{
+			{GroupID: 9, Platform: PlatformAnthropic, Name: "Pro"},
+			{GroupID: 16, Platform: PlatformOpenAI, Name: "Codex Plus"},
+			{GroupID: 20, Platform: PlatformAntigravity, Name: "Antigravity Pro"},
+			{GroupID: 22, Platform: PlatformGrok, Name: "Grok Pro"},
+		},
+	}
+	reader := &availabilityReader{data: data}
+	svc, _, now := newAvailabilityService(t, availabilityOnSettings(), reader)
+
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetGrokSwitches(domain.GrokSwitches{})
+	out, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out.Tiers, 2)
+	require.Equal(t, PlatformAnthropic, out.Tiers[0].Platform)
+	require.Equal(t, PlatformOpenAI, out.Tiers[1].Platform)
+
+	// Enabling AGY visibility invalidates the snapshot after settings TTL (2s).
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+	*now = availabilityAsOf.Add(3 * time.Second)
+	out, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out.Tiers, 3)
+	require.Equal(t, PlatformAntigravity, out.Tiers[2].Platform)
+
+	// Disabling AGY visibility during a reader failure hides AGY in the fallback snapshot too.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	reader.err = errors.New("db down")
+	*now = availabilityAsOf.Add(6 * time.Second)
+	out, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out.Tiers, 2)
+	for _, tier := range out.Tiers {
+		require.NotEqual(t, PlatformAntigravity, tier.Platform)
+	}
 }

@@ -118,4 +118,12 @@ func TestStatusDeviceRoomNoDeviceRegistry(t *testing.T) {
 	// A registry account with the same replies stays unknown / full.
 	require.False(t, statusDeviceRoomFromReplies(service.StatusDeviceRoomQuery{AccountID: 1, Limit: 3}, nil, nil).Known)
 	require.Equal(t, service.StatusDeviceRoom{Known: true, Room: false}, statusDeviceRoomFromReplies(service.StatusDeviceRoomQuery{AccountID: 1}, nil, nil))
+
+	n, known := statusCountReply(redis.NewIntResult(4, nil))
+	require.True(t, known)
+	require.Equal(t, 4, n)
+	_, known = statusCountReply(redis.NewIntResult(0, errors.New("WRONGTYPE")))
+	require.False(t, known)
+	_, known = statusCountReply(nil)
+	require.False(t, known)
 }

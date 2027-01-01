@@ -46,6 +46,7 @@ type StatusNoticeView struct {
 
 type StatusTierView struct {
 	ID         int64                 `json:"id"`
+	Platform   string                `json:"platform"`
 	Name       string                `json:"name"`
 	State      string                `json:"state"`
 	PriceSteps []StatusPriceStepView `json:"price_steps,omitempty"`
@@ -105,7 +106,11 @@ func (h *StatusHandler) Get(c *gin.Context) {
 		}
 	}
 	for _, t := range page.Tiers {
-		out.Tiers = append(out.Tiers, StatusTierView{ID: t.ID, Name: t.Name, State: t.State, PriceSteps: statusPriceSteps(t.PriceSteps)})
+		platform := t.Platform
+		if platform == "" {
+			platform = service.PlatformAnthropic
+		}
+		out.Tiers = append(out.Tiers, StatusTierView{ID: t.ID, Platform: platform, Name: t.Name, State: t.State, PriceSteps: statusPriceSteps(t.PriceSteps)})
 	}
 	response.Success(c, out)
 }
@@ -121,10 +126,11 @@ type StatusAvailabilityResponse struct {
 }
 
 type StatusAvailabilityTierView struct {
-	ID    int64                          `json:"id"`
-	Name  string                         `json:"name"`
-	Hours []StatusAvailabilityBucketView `json:"hours"`
-	Days  []StatusAvailabilityBucketView `json:"days"`
+	ID       int64                          `json:"id"`
+	Platform string                         `json:"platform"`
+	Name     string                         `json:"name"`
+	Hours    []StatusAvailabilityBucketView `json:"hours"`
+	Days     []StatusAvailabilityBucketView `json:"days"`
 }
 
 type StatusAvailabilityBucketView struct {
@@ -169,8 +175,12 @@ func (h *StatusHandler) Availability(c *gin.Context) {
 		Tiers:         make([]StatusAvailabilityTierView, 0, len(a.Tiers)),
 	}
 	for _, t := range a.Tiers {
+		platform := t.Platform
+		if platform == "" {
+			platform = service.PlatformAnthropic
+		}
 		out.Tiers = append(out.Tiers, StatusAvailabilityTierView{
-			ID: t.ID, Name: t.Name,
+			ID: t.ID, Platform: platform, Name: t.Name,
 			Hours: statusAvailabilityBuckets(t.Hours),
 			Days:  statusAvailabilityBuckets(t.Days),
 		})
