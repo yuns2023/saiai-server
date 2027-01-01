@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
@@ -73,10 +74,11 @@ type StatusAvailability struct {
 
 // StatusAvailabilityTier: one public tier, oldest bucket first.
 type StatusAvailabilityTier struct {
-	ID    int64
-	Name  string
-	Hours []StatusAvailabilityBucket
-	Days  []StatusAvailabilityBucket
+	ID       int64
+	Platform string
+	Name     string
+	Hours    []StatusAvailabilityBucket
+	Days     []StatusAvailabilityBucket
 }
 
 // StatusAvailabilityBucket: numbers are nil unless the bucket is closed and
@@ -110,8 +112,9 @@ type StatusAvailabilityData struct {
 
 // StatusAvailabilityTierRef: a public tier in the Key form's order.
 type StatusAvailabilityTierRef struct {
-	GroupID int64
-	Name    string
+	GroupID  int64
+	Platform string
+	Name     string
 }
 
 // StatusDeviceMinute: the final outcome counts of one device in one UTC
@@ -151,12 +154,28 @@ type StatusAvailabilityReader interface {
 // statusAvailabilityInputs: the settings an answer was computed with; an
 // answer is reused only for the same inputs.
 type statusAvailabilityInputs struct {
-	collecting bool
-	since      time.Time // zero = no collection start
+	collecting         bool
+	since              time.Time // zero = no collection start
+	antigravityVisible bool
+	grokVisible        bool
 }
 
 func (a statusAvailabilityInputs) equal(b statusAvailabilityInputs) bool {
-	return a.collecting == b.collecting && a.since.Equal(b.since)
+	return a.collecting == b.collecting &&
+		a.since.Equal(b.since) &&
+		a.antigravityVisible == b.antigravityVisible &&
+		a.grokVisible == b.grokVisible
+}
+
+func (a statusAvailabilityInputs) platformVisible(platform string) bool {
+	switch platform {
+	case PlatformAntigravity:
+		return a.antigravityVisible
+	case PlatformGrok:
+		return a.grokVisible
+	default:
+		return true
+	}
 }
 
 type statusAvailabilitySettings struct {
@@ -287,6 +306,8 @@ func (s *StatusAvailabilityService) parseSettings(values map[string]string, load
 	// Collection: the config hard switch and the Ops monitoring switch (a
 	// missing key is the site default, on). Anything else is no_data.
 	st.inputs.collecting = (s.cfg == nil || s.cfg.Ops.Enabled) && !isFalseSettingValue(values[SettingKeyOpsMonitoringEnabled])
+	st.inputs.antigravityVisible = domain.AntigravityUserVisible()
+	st.inputs.grokVisible = domain.GrokUserVisible()
 	if raw := strings.TrimSpace(values[SettingKeyStatusAvailabilitySince]); raw != "" {
 		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
 			st.inputs.since = t.UTC()
@@ -414,7 +435,12 @@ func (s *StatusAvailabilityService) noDataSnapshot(from *statusAvailabilitySnaps
 	if from == nil || from.unavailable || from.answer == nil {
 		return &statusAvailabilitySnapshot{inputs: inputs, unavailable: true}
 	}
-	answer := buildStatusAvailability(from.answer.GeneratedAt, statusAvailabilityInputs{since: inputs.since}, &StatusAvailabilityData{Tiers: from.catalog})
+	noDataInputs := statusAvailabilityInputs{
+		since:              inputs.since,
+		antigravityVisible: inputs.antigravityVisible,
+		grokVisible:        inputs.grokVisible,
+	}
+	answer := buildStatusAvailability(from.answer.GeneratedAt, noDataInputs, &StatusAvailabilityData{Tiers: from.catalog})
 	return &statusAvailabilitySnapshot{
 		answer: answer, catalog: from.catalog, inputs: inputs,
 		readAt: from.readAt, expiresAt: from.expiresAt,
@@ -486,12 +512,18 @@ func buildStatusAvailability(asOf time.Time, inputs statusAvailabilityInputs, da
 		v := inputs.since
 		out.CoverageStart = &v
 	}
-	tierIndex := make(map[int64]int, len(data.Tiers))
-	for i, t := range data.Tiers {
+	visibleTiers := make([]StatusAvailabilityTierRef, 0, len(data.Tiers))
+	for _, t := range data.Tiers {
+		if inputs.platformVisible(statusTierPlatform(t.Platform)) {
+			visibleTiers = append(visibleTiers, t)
+		}
+	}
+	tierIndex := make(map[int64]int, len(visibleTiers))
+	for i, t := range visibleTiers {
 		tierIndex[t.GroupID] = i
 	}
-	hours := make([][StatusAvailabilityHours]statusBucketAcc, len(data.Tiers))
-	days := make([][StatusAvailabilityDays]statusBucketAcc, len(data.Tiers))
+	hours := make([][StatusAvailabilityHours]statusBucketAcc, len(visibleTiers))
+	days := make([][StatusAvailabilityDays]statusBucketAcc, len(visibleTiers))
 
 	merged := make(map[statusDeviceMinuteKey]*statusDeviceMinuteCounts, len(data.Minutes))
 	for _, m := range data.Minutes {
@@ -532,9 +564,9 @@ func buildStatusAvailability(asOf time.Time, inputs statusAvailabilityInputs, da
 		latency[statusLatencyKey{group: l.GroupID, hourly: l.Hourly, start: l.Start.Unix()}] = l
 	}
 
-	for i, t := range data.Tiers {
+	for i, t := range visibleTiers {
 		tier := StatusAvailabilityTier{
-			ID: t.GroupID, Name: t.Name,
+			ID: t.GroupID, Platform: statusTierPlatform(t.Platform), Name: t.Name,
 			Hours: make([]StatusAvailabilityBucket, StatusAvailabilityHours),
 			Days:  make([]StatusAvailabilityBucket, StatusAvailabilityDays),
 		}

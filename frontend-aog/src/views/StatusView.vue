@@ -3,11 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PublicLayout from '@/components/PublicLayout.vue'
 import StatusAvailability from '@/components/StatusAvailability.vue'
-import { fetchStatus, type StatusSnapshot, type StepState, type TierState } from '@/api/status'
+import { fetchStatus, type StatusSnapshot, type StatusTier, type StepState, type TierState } from '@/api/status'
 import { intlLocale } from '@/i18n'
 import { listPercent } from '@/lib/market'
 import { NO_DATA, stepStateKey } from '@/lib/statusLadder'
-import { PLATFORM_META, visiblePlatforms } from '@/lib/platforms'
+import { PLATFORM_META, PLATFORM_ORDER, visiblePlatforms, type SupportedPlatform } from '@/lib/platforms'
 import { FABLE_RATE_MULTIPLIER } from '@/lib/siteFacts'
 import { useAppStore } from '@/stores/app'
 
@@ -19,12 +19,27 @@ const CLOCK_MS = 30_000
 
 const { t } = useI18n()
 const app = useAppStore()
-const otherTools = computed(() =>
+const tools = computed(() =>
   visiblePlatforms(app.platformVisibility)
-    .filter((p) => p !== 'anthropic')
     .map((p) => PLATFORM_META[p].displayName)
     .join(' · ')
 )
+
+const tierGroups = computed(() => {
+  const tiers = data.value?.tiers ?? []
+  const byPlatform = new Map<SupportedPlatform, StatusTier[]>()
+  for (const tier of tiers) {
+    const list = byPlatform.get(tier.platform) ?? []
+    list.push(tier)
+    byPlatform.set(tier.platform, list)
+  }
+  return PLATFORM_ORDER.filter((p) => byPlatform.has(p)).map((p) => ({
+    platform: p,
+    label: PLATFORM_META[p].displayName,
+    tiers: byPlatform.get(p)!
+  }))
+})
+const showPlatformHeaders = computed(() => tierGroups.value.length > 1)
 
 /** loading: first read pending; ok: `data` holds a verified snapshot; disabled: 404; error: first read failed. */
 const phase = ref<'loading' | 'ok' | 'disabled' | 'error'>('loading')
@@ -213,7 +228,7 @@ const noticeWindow = computed(() => {
       </div>
 
       <template v-else-if="data">
-        <p class="mt-2 text-sm text-ink-2" data-test="scope-note">{{ t('status.scopeNote', { tools: otherTools }) }}</p>
+        <p class="mt-2 text-sm text-ink-2" data-test="scope-note">{{ t('status.scopeNote', { tools }) }}</p>
         <div
           v-if="data.maintenance.active"
           class="mt-8 rounded-sm border border-warn/40 bg-warn-wash px-4 py-3 text-sm text-ink"
@@ -234,33 +249,38 @@ const noticeWindow = computed(() => {
         <section class="mt-10">
           <h2 class="rule-double pb-2.5 text-lg font-semibold">{{ t('status.section') }}</h2>
           <p v-if="!data.tiers.length" class="py-4 text-sm text-ink-2" data-test="empty">{{ t('status.empty') }}</p>
-          <ul v-else class="mt-1">
-            <li v-for="tier in data.tiers" :key="tier.id" class="border-b border-rule-soft py-3.5" data-test="tier">
-              <div class="flex items-center justify-between gap-4">
-                <span class="min-w-0 text-sm font-medium text-ink [overflow-wrap:anywhere]">{{ tier.name }}</span>
-                <!-- A failed refresh or an old sample never looks current (green): the old value is greyed and labelled as the last check. -->
-                <span class="tag shrink-0" :class="stale ? 'tag-unknown' : STATE_CLASS[tier.state]" :data-state="tier.state" :data-stale="stale || undefined" data-test="chip">
-                  <span class="dot" aria-hidden="true" />{{ stale ? t('status.lastState', { state: t(`status.state.${tier.state}`) }) : t(`status.state.${tier.state}`) }}
-                </span>
-              </div>
-              <!-- Price ladder: each 最高价 step and what it finds now (from the same check as the chip). No ladder sent = nothing drawn.
-                   A failed refresh or an old sample shows every step as "—": an old 没有空号 / 充足 is never read as current. -->
-              <ul v-if="tier.price_steps?.length" class="mt-2 space-y-1 text-xs" :aria-label="t('status.ladder.label', { name: tier.name })" data-test="ladder">
-                <li
-                  v-for="step in tier.price_steps"
-                  :key="step.max_rate"
-                  class="flex items-baseline gap-2"
-                  :data-state="step.state"
-                  :data-stale="stale || undefined"
-                  data-test="step"
-                >
-                  <span class="num min-w-0 text-ink-2 [overflow-wrap:anywhere]" data-test="step-cap">{{ t('status.ladder.step', { pct: listPercent(step.max_rate) ?? NO_DATA }) }}</span>
-                  <span class="leader min-w-3 flex-1" aria-hidden="true" />
-                  <span class="shrink-0 font-medium" :class="stale ? 'text-ink-3' : STEP_CLASS[step.state]" data-test="step-state">{{ stale ? NO_DATA : stepLabel(step.state) }}</span>
+          <div v-else class="mt-1">
+            <div v-for="group in tierGroups" :key="group.platform" :class="showPlatformHeaders ? 'mt-6 first:mt-3' : ''">
+              <h3 v-if="showPlatformHeaders" class="pb-1 text-xs font-semibold uppercase tracking-wider text-ink-3" data-test="platform-heading">{{ group.label }}</h3>
+              <ul>
+                <li v-for="tier in group.tiers" :key="tier.id" class="border-b border-rule-soft py-3.5" data-test="tier">
+                  <div class="flex items-center justify-between gap-4">
+                    <span class="min-w-0 text-sm font-medium text-ink [overflow-wrap:anywhere]">{{ tier.name }}</span>
+                    <!-- A failed refresh or an old sample never looks current (green): the old value is greyed and labelled as the last check. -->
+                    <span class="tag shrink-0" :class="stale ? 'tag-unknown' : STATE_CLASS[tier.state]" :data-state="tier.state" :data-stale="stale || undefined" data-test="chip">
+                      <span class="dot" aria-hidden="true" />{{ stale ? t('status.lastState', { state: t(`status.state.${tier.state}`) }) : t(`status.state.${tier.state}`) }}
+                    </span>
+                  </div>
+                  <!-- Price ladder: each 最高价 step and what it finds now (from the same check as the chip). No ladder sent = nothing drawn.
+                       A failed refresh or an old sample shows every step as "—": an old 没有空号 / 充足 is never read as current. -->
+                  <ul v-if="tier.price_steps?.length" class="mt-2 space-y-1 text-xs" :aria-label="t('status.ladder.label', { name: tier.name })" data-test="ladder">
+                    <li
+                      v-for="step in tier.price_steps"
+                      :key="step.max_rate"
+                      class="flex items-baseline gap-2"
+                      :data-state="step.state"
+                      :data-stale="stale || undefined"
+                      data-test="step"
+                    >
+                      <span class="num min-w-0 text-ink-2 [overflow-wrap:anywhere]" data-test="step-cap">{{ t('status.ladder.step', { pct: listPercent(step.max_rate) ?? NO_DATA }) }}</span>
+                      <span class="leader min-w-3 flex-1" aria-hidden="true" />
+                      <span class="shrink-0 font-medium" :class="stale ? 'text-ink-3' : STEP_CLASS[step.state]" data-test="step-state">{{ stale ? NO_DATA : stepLabel(step.state) }}</span>
+                    </li>
+                  </ul>
                 </li>
               </ul>
-            </li>
-          </ul>
+            </div>
+          </div>
         </section>
 
         <div class="mt-5 space-y-2 text-xs leading-relaxed text-ink-3">

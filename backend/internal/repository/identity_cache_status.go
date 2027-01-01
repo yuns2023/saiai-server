@@ -65,12 +65,13 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 		ttl = concurrencySlotTTLSeconds(0)
 	}
 	type pending struct {
-		count  *redis.IntCmd
-		budget *redis.StringCmd
-		rpm    *redis.StringCmd
-		cost   *redis.StringCmd
-		total  *redis.IntCmd
-		buyer  *redis.IntCmd
+		count    *redis.IntCmd
+		budget   *redis.StringCmd
+		rpm      *redis.StringCmd
+		cost     *redis.StringCmd
+		sessions *redis.IntCmd
+		total    *redis.IntCmd
+		buyer    *redis.IntCmd
 	}
 	// TIME may have used up the caller's budget: start nothing after it.
 	if ctx.Err() != nil {
@@ -94,6 +95,14 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 				floor := statusLeaseFloor(nowUnix, ttl)
 				cmds[i].total = pipe.ZCount(ctx, accountSlotKey(q.AccountID), floor, "+inf")
 				cmds[i].buyer = pipe.ZCount(ctx, accountBuyerSlotKey(q.AccountID), floor, "+inf")
+				if q.SessionLimitMax > 0 {
+					idleSec := q.SessionIdleTimeoutSeconds
+					if idleSec <= 0 {
+						idleSec = 5 * 60
+					}
+					sessionFloor := statusLeaseFloor(nowUnix, idleSec)
+					cmds[i].sessions = pipe.ZCount(ctx, fmt.Sprintf("%s%d", sessionLimitKeyPrefix, q.AccountID), sessionFloor, "+inf")
+				}
 			}
 			if q.WindowCostNeeded {
 				cmds[i].cost = pipe.Get(ctx, windowCostKey(q.AccountID))
@@ -117,9 +126,25 @@ func (c *identityCache) ReadStatusDeviceRoom(ctx context.Context, queries []serv
 		if q.WindowCostNeeded && cmds[i].cost != nil {
 			out[i].WindowCost, out[i].WindowCostHit, out[i].WindowCostKnown = statusFloatReply(cmds[i].cost)
 		}
+		if q.SessionLimitMax > 0 {
+			out[i].Sessions, out[i].SessionsKnown = statusCountReply(cmds[i].sessions)
+		}
 		out[i].Leases, out[i].BuyerLeases, out[i].LeasesKnown = statusLeaseReplies(cmds[i].total, cmds[i].buyer)
 	}
 	return out
+}
+
+// statusCountReply: one live ZSET count; a missing key is 0 (known), a failed
+// or unsent command is unknown.
+func statusCountReply(cmd *redis.IntCmd) (int, bool) {
+	if cmd == nil {
+		return 0, false
+	}
+	n, err := cmd.Result()
+	if err != nil {
+		return 0, false
+	}
+	return int(n), true
 }
 
 // statusLeaseReplies: the live total and buyer lease counts; a missing set is

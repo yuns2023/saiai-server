@@ -137,7 +137,7 @@ func TestStatusHandlerContractShape(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data["tiers"], &tiers))
 	require.Len(t, tiers, 2)
 	for _, tier := range tiers {
-		require.Equal(t, []string{"id", "name", "price_steps", "state"}, statusKeys(t, tier), "no counts, reasons, owner prices or account ids")
+		require.Equal(t, []string{"id", "name", "platform", "price_steps", "state"}, statusKeys(t, tier), "no counts, reasons, owner prices or account ids")
 		var steps []map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(tier["price_steps"], &steps))
 		for _, st := range steps {
@@ -147,10 +147,10 @@ func TestStatusHandlerContractShape(t *testing.T) {
 	// The steps are the tier's configured grid (0.30–0.60 by 0.05: lowest,
 	// highest, about 1/3 and 2/3), never the owner's 0.35.
 	require.JSONEq(t, `[
-		{"id":12,"name":"Max","state":"available","price_steps":[
+		{"id":12,"platform":"anthropic","name":"Max","state":"available","price_steps":[
 			{"max_rate":"0.3000","state":"none"},{"max_rate":"0.4000","state":"tight"},
 			{"max_rate":"0.5000","state":"tight"},{"max_rate":"0.6000","state":"tight"}]},
-		{"id":13,"name":"Pro","state":"closed","price_steps":[
+		{"id":13,"platform":"anthropic","name":"Pro","state":"closed","price_steps":[
 			{"max_rate":"0.3000","state":"none"},{"max_rate":"0.4000","state":"none"},
 			{"max_rate":"0.5000","state":"none"},{"max_rate":"0.6000","state":"none"}]}]`, string(data["tiers"]))
 	require.NotContains(t, w.Body.String(), "0.35", "no owner prices")
@@ -184,7 +184,7 @@ func TestStatusHandlerNoticeAndMaintenance(t *testing.T) {
 	require.JSONEq(t, `{"active":true,"message":"Upgrading"}`, string(env.Data.Maintenance))
 	require.JSONEq(t, `{"text":"<b>Planned</b> work","starts_at":"`+start.Format(time.RFC3339)+`","ends_at":null}`, string(env.Data.Notice))
 	// Maintenance: no supply check, so no price ladder at all (absent = no data).
-	require.JSONEq(t, `[{"id":12,"name":"Max","state":"closed"},{"id":13,"name":"Pro","state":"closed"}]`, string(env.Data.Tiers))
+	require.JSONEq(t, `[{"id":12,"platform":"anthropic","name":"Max","state":"closed"},{"id":13,"platform":"anthropic","name":"Pro","state":"closed"}]`, string(env.Data.Tiers))
 	require.NotContains(t, w.Body.String(), "<b>", "text is JSON-escaped, rendered escaped by the page")
 }
 

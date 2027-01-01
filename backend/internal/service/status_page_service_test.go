@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -377,7 +378,7 @@ func TestStatusFiveHourGuardPolicyMatchesGateway(t *testing.T) {
 		} {
 			require.Equal(t, tc.reject, gw.shouldRejectNewSessionForHighFiveHourUsage(tc.acc, now))
 			listing := statusTestListing(tc.acc)
-			verdict := evaluateStatusListing(&tier, &listing, now)
+			verdict := evaluateStatusListing(&tier, &listing, now, nil)
 			if tc.reject {
 				require.Equal(t, statusListingUnable, verdict)
 			} else {
@@ -1018,4 +1019,107 @@ func TestStatusCatalogFailureKeepsPinnedColdStartTime(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StatusTierUnknown, page.Tiers[0].State)
 	require.Equal(t, t0, page.GeneratedAt)
+}
+
+func TestStatusMultiPlatformTiersAndSwitches(t *testing.T) {
+	prevAgy := domain.CurrentAntigravitySwitches()
+	prevGrok := domain.CurrentGrokSwitches()
+	t.Cleanup(func() {
+		domain.SetAntigravitySwitches(prevAgy)
+		domain.SetGrokSwitches(prevGrok)
+	})
+
+	owner := int64(5)
+	ask := decimal.RequireFromString("0.10")
+	rng := &MarketAskRange{Min: decimal.RequireFromString("0.03"), Max: decimal.RequireFromString("0.30"), Step: decimal.RequireFromString("0.01")}
+	codexPlan, agyPlan, grokPlan := "codex_plus", "agy_pro", "grok_pro"
+
+	codexAcc := &Account{
+		ID: 20, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
+		Schedulable: true, Concurrency: 3, OwnerUserID: &owner,
+		Extra: map[string]any{
+			"max_sessions":                 2,
+			"session_idle_timeout_minutes": 15,
+			// Anthropic-only gates must be ignored for OpenAI status checks.
+			"base_rpm":          1,
+			"window_cost_limit": 1.0,
+		},
+	}
+	agyAcc := &Account{
+		ID: 21, Platform: PlatformAntigravity, Type: AccountTypeOAuth, Status: StatusActive,
+		Schedulable: true, Concurrency: 2, OwnerUserID: &owner,
+		Credentials: map[string]any{AntigravityAccountMarkerKey: true},
+	}
+	grokAcc := &Account{
+		ID: 22, Platform: PlatformGrok, Type: AccountTypeOAuth, Status: StatusActive,
+		Schedulable: true, Concurrency: 2, OwnerUserID: &owner,
+		Credentials: map[string]any{GrokAccountMarkerKey: true},
+	}
+
+	makeListing := func(acc *Account, plan string) StatusSupplyListing {
+		p := plan
+		return StatusSupplyListing{
+			AccountID: acc.ID, ListingOwnerUserID: owner, ListingPlan: &p, AskRate: &ask,
+			Account: acc, MarketMember: true, OwnerUserStatus: StatusActive, LatestOwnerEventOwner: &owner,
+		}
+	}
+
+	supply := &statusSupplyFake{supply: &StatusSupply{
+		MarketEnabled: true, FreePricingEnabled: true,
+		Tiers: []StatusSupplyTier{
+			{GroupID: 16, Platform: PlatformOpenAI, Name: "Codex Plus", Active: true, Plan: &codexPlan, AskRange: rng, Listings: []StatusSupplyListing{makeListing(codexAcc, codexPlan)}},
+			{GroupID: 20, Platform: PlatformAntigravity, Name: "Antigravity Pro", Active: true, Plan: &agyPlan, AskRange: rng, Listings: []StatusSupplyListing{makeListing(agyAcc, agyPlan)}},
+			{GroupID: 22, Platform: PlatformGrok, Name: "Grok Pro", Active: true, Plan: &grokPlan, AskRange: rng, Listings: []StatusSupplyListing{makeListing(grokAcc, grokPlan)}},
+		},
+	}}
+	rooms := &statusRoomsFake{answers: map[int64]StatusDeviceRoom{
+		20: {Known: true, Room: true, LeasesKnown: true, Sessions: 1, SessionsKnown: true},
+		21: {Known: true, Room: true, LeasesKnown: true},
+		22: {Known: true, Room: true, LeasesKnown: true},
+	}}
+	svc, _ := newStatusTestService(t, supply, rooms)
+
+	// AGY/Grok visibility off: only Codex is exposed and available.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetGrokSwitches(domain.GrokSwitches{})
+	page, err := svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Len(t, page.Tiers, 1)
+	require.Equal(t, PlatformOpenAI, page.Tiers[0].Platform)
+	require.Equal(t, StatusTierAvailable, page.Tiers[0].State)
+
+	// AGY visible but gateway off, Grok fully on: cache invalidates immediately.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true, SchedulingEnabled: true, GatewayEnabled: true})
+	page, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Len(t, page.Tiers, 3)
+	require.Equal(t, StatusTierAvailable, page.Tiers[0].State)
+	require.Equal(t, PlatformAntigravity, page.Tiers[1].Platform)
+	require.Equal(t, StatusTierClosed, page.Tiers[1].State, "gateway off keeps visible tier closed")
+	require.Equal(t, PlatformGrok, page.Tiers[2].Platform)
+	require.Equal(t, StatusTierAvailable, page.Tiers[2].State)
+
+	// AGY fully on, Codex hits max_sessions=2: AGY becomes available, Codex becomes busy.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true, SchedulingEnabled: true, GatewayEnabled: true})
+	rooms.mu.Lock()
+	rooms.answers[20] = StatusDeviceRoom{Known: true, Room: true, LeasesKnown: true, Sessions: 2, SessionsKnown: true}
+	rooms.mu.Unlock()
+	page, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, StatusTierBusy, page.Tiers[0].State, "Codex at max_sessions is busy")
+	require.Equal(t, StatusTierAvailable, page.Tiers[1].State, "AGY with all switches on is available")
+	require.Equal(t, StatusTierAvailable, page.Tiers[2].State)
+
+	// If DB fails right after AGY visibility is turned off, failedSnapshot never leaks AGY from lastGood.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	supply.mu.Lock()
+	supply.err = errors.New("db down")
+	supply.mu.Unlock()
+	page, err = svc.Get(context.Background())
+	require.NoError(t, err)
+	require.Len(t, page.Tiers, 2)
+	for _, tier := range page.Tiers {
+		require.NotEqual(t, PlatformAntigravity, tier.Platform)
+	}
 }

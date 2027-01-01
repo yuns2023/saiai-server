@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
@@ -74,11 +76,12 @@ type StatusPage struct {
 	Tiers       []StatusTier
 }
 
-// StatusTier is one public tier (group id and name only). PriceSteps is its
-// price ladder (status_price_ladder.go), from the same check as State; nil =
-// no ladder (maintenance, or a tier without a valid ask range).
+// StatusTier is one public tier (group id, platform and name only). PriceSteps
+// is its price ladder (status_price_ladder.go), from the same check as State;
+// nil = no ladder (maintenance, or a tier without a valid ask range).
 type StatusTier struct {
 	ID         int64
+	Platform   string
 	Name       string
 	State      string
 	PriceSteps []StatusPriceStep
@@ -88,8 +91,8 @@ type StatusTier struct {
 type StatusSupply struct {
 	MarketEnabled      bool
 	FreePricingEnabled bool
-	// Tiers: the public Anthropic ask tiers in the Key form's order
-	// (sort_order, id), inactive ones included.
+	// Tiers: the public free-pricing (ask) tiers across visible platforms in
+	// the Key form's order (sort_order, id), inactive ones included.
 	Tiers []StatusSupplyTier
 	// ListingsReadError: the tiers were read but their listings or account
 	// facts were not (open tiers are unknown, not a 503).
@@ -102,11 +105,57 @@ type StatusSupply struct {
 // StatusSupplyTier is one tier and its listed accounts.
 type StatusSupplyTier struct {
 	GroupID  int64
+	Platform string
 	Name     string
 	Active   bool
 	Plan     *string
 	AskRange *MarketAskRange
 	Listings []StatusSupplyListing
+}
+
+func statusTierPlatform(p string) string {
+	if p == "" {
+		return PlatformAnthropic
+	}
+	return p
+}
+
+type statusPlatformSwitches struct {
+	antigravityVisible bool
+	antigravityGateway bool
+	grokVisible        bool
+	grokGateway        bool
+}
+
+func currentStatusPlatformSwitches() statusPlatformSwitches {
+	return statusPlatformSwitches{
+		antigravityVisible: domain.AntigravityUserVisible(),
+		antigravityGateway: domain.AntigravityGatewayEnabled(),
+		grokVisible:        domain.GrokUserVisible(),
+		grokGateway:        domain.GrokGatewayEnabled(),
+	}
+}
+
+func (sw statusPlatformSwitches) platformVisible(platform string) bool {
+	switch platform {
+	case PlatformAntigravity:
+		return sw.antigravityVisible
+	case PlatformGrok:
+		return sw.grokVisible
+	default:
+		return true
+	}
+}
+
+func (sw statusPlatformSwitches) platformGatewayOpen(platform string) bool {
+	switch platform {
+	case PlatformAntigravity:
+		return sw.antigravityGateway
+	case PlatformGrok:
+		return sw.grokGateway
+	default:
+		return true
+	}
 }
 
 // StatusSupplyListing is one 'listed' row whose selected group is the tier.
@@ -151,6 +200,10 @@ type StatusDeviceRoomQuery struct {
 	// the cached 5h window cost.
 	RPMNeeded        bool
 	WindowCostNeeded bool
+	// SessionLimitMax: OpenAI max_sessions (> 0 checks active sessions in
+	// session_limit:account:{id} within SessionIdleTimeoutSeconds).
+	SessionLimitMax           int
+	SessionIdleTimeoutSeconds int
 	// TotalMax / BuyerMax: the two concurrency limits the buyer dispatch
 	// passes to the buyer lease (MarketSelection.Concurrency and
 	// BuyerMaxConcurrency, see statusBuyerSlotFree).
@@ -173,6 +226,10 @@ type StatusDeviceRoom struct {
 	WindowCost      float64
 	WindowCostHit   bool
 	WindowCostKnown bool
+	// Sessions: active session count in session_limit:account:{id} when
+	// SessionLimitMax > 0; SessionsKnown=false on a failed read.
+	Sessions      int
+	SessionsKnown bool
 	// Leases / BuyerLeases: the account's live (unexpired at Redis TIME)
 	// total and buyer concurrency leases, counted without trimming;
 	// LeasesKnown=false on a failed read.
@@ -206,6 +263,7 @@ type statusSnapshot struct {
 	catalogAt   time.Time
 	expiresAt   time.Time
 	maintenance bool
+	switches    statusPlatformSwitches
 	unavailable bool
 }
 
@@ -370,24 +428,25 @@ func (s *StatusPageService) loadSettings(ctx context.Context) (*statusSettings, 
 }
 
 // currentSnapshot returns the cached check when it is still valid for the
-// current maintenance state, else refreshes it once per process
-// (singleflight; the refresh has its own timeout, not the request's).
+// current maintenance state and platform switches, else refreshes it once per
+// process (singleflight; the refresh has its own timeout, not the request's).
 func (s *StatusPageService) currentSnapshot(ctx context.Context, maintenance bool) (*statusSnapshot, error) {
-	if snap := s.snapshot.Load(); snap != nil && snap.maintenance == maintenance && s.now().Before(snap.expiresAt) {
+	sw := currentStatusPlatformSwitches()
+	if snap := s.snapshot.Load(); snap != nil && snap.maintenance == maintenance && snap.switches == sw && s.now().Before(snap.expiresAt) {
 		return snap, nil
 	}
-	key := statusSingleflightKey
-	if maintenance {
-		key += ":maintenance"
-	}
+	key := fmt.Sprintf("%s:%t:%t:%t:%t:%t",
+		statusSingleflightKey, maintenance,
+		sw.antigravityVisible, sw.antigravityGateway,
+		sw.grokVisible, sw.grokGateway)
 	ch := s.sf.DoChan(key, func() (any, error) {
 		// Re-check: another flight may have finished meanwhile.
-		if snap := s.snapshot.Load(); snap != nil && snap.maintenance == maintenance && s.now().Before(snap.expiresAt) {
+		if snap := s.snapshot.Load(); snap != nil && snap.maintenance == maintenance && snap.switches == sw && s.now().Before(snap.expiresAt) {
 			return snap, nil
 		}
 		refreshCtx, cancel := context.WithTimeout(context.Background(), statusRefreshTimeout)
 		defer cancel()
-		snap := s.refresh(refreshCtx, maintenance)
+		snap := s.refresh(refreshCtx, maintenance, sw)
 		s.snapshot.Store(snap)
 		return snap, nil
 	})
@@ -406,14 +465,14 @@ func (s *StatusPageService) currentSnapshot(ctx context.Context, maintenance boo
 // refresh runs one check. A failed database read keeps the last good tier
 // list (all unknown, or closed in maintenance) with its own sample time; with
 // no trusted copy the result is unavailable (503).
-func (s *StatusPageService) refresh(ctx context.Context, maintenance bool) *statusSnapshot {
+func (s *StatusPageService) refresh(ctx context.Context, maintenance bool, sw statusPlatformSwitches) *statusSnapshot {
 	supply, err := s.supply.LoadStatusSupply(ctx, !maintenance)
 	// Kept with its monotonic reading (TTL and trust checks); the handler
 	// formats it in UTC.
 	sampledAt := s.now()
 	if err != nil {
 		s.warn("status_page.refresh_failed", err)
-		return s.failedSnapshot(sampledAt, maintenance)
+		return s.failedSnapshot(sampledAt, maintenance, sw)
 	}
 	var (
 		tiers      []StatusTier
@@ -422,9 +481,9 @@ func (s *StatusPageService) refresh(ctx context.Context, maintenance bool) *stat
 	)
 	generatedAt := sampledAt
 	if maintenance {
-		tiers = closedStatusTiers(supply)
+		tiers = closedStatusTiers(supply, sw)
 	} else {
-		tiers, readErrors, verified = s.evaluate(ctx, supply)
+		tiers, readErrors, verified = s.evaluate(ctx, supply, sw)
 		if verified {
 			at := sampledAt
 			s.verifiedAt.Store(&at)
@@ -452,14 +511,15 @@ func (s *StatusPageService) refresh(ctx context.Context, maintenance bool) *stat
 		catalogAt:   sampledAt,
 		expiresAt:   expiresAt,
 		maintenance: maintenance,
+		switches:    sw,
 	}
 	s.lastGood.Store(snap)
 	return snap
 }
 
-func (s *StatusPageService) failedSnapshot(now time.Time, maintenance bool) *statusSnapshot {
+func (s *StatusPageService) failedSnapshot(now time.Time, maintenance bool, sw statusPlatformSwitches) *statusSnapshot {
 	jitter := time.Duration(rand.Int64N(int64(statusFailureJitter)))
-	snap := &statusSnapshot{expiresAt: now.Add(statusFailureTTL + jitter), maintenance: maintenance}
+	snap := &statusSnapshot{expiresAt: now.Add(statusFailureTTL + jitter), maintenance: maintenance, switches: sw}
 	good := s.lastGood.Load()
 	if good == nil || now.Sub(good.catalogAt) > statusCatalogTrustTTL {
 		snap.unavailable = true
@@ -469,13 +529,26 @@ func (s *StatusPageService) failedSnapshot(now time.Time, maintenance bool) *sta
 	if maintenance {
 		state = StatusTierClosed
 	}
-	snap.tiers = make([]StatusTier, len(good.tiers))
-	for i, t := range good.tiers {
-		snap.tiers[i] = StatusTier{ID: t.ID, Name: t.Name, State: state}
+	snap.tiers = make([]StatusTier, 0, len(good.tiers))
+	for _, t := range good.tiers {
+		platform := statusTierPlatform(t.Platform)
+		if !sw.platformVisible(platform) {
+			continue
+		}
+		tierState := state
+		if !maintenance && !sw.platformGatewayOpen(platform) {
+			tierState = StatusTierClosed
+		}
+		item := StatusTier{ID: t.ID, Platform: platform, Name: t.Name, State: tierState}
 		if !maintenance {
 			// The steps are configuration; their grades are not re-served.
-			snap.tiers[i].PriceSteps = statusStepsWithState(t.PriceSteps, StatusStepUnknown)
+			stepState := StatusStepUnknown
+			if tierState == StatusTierClosed {
+				stepState = StatusStepNone
+			}
+			item.PriceSteps = statusStepsWithState(t.PriceSteps, stepState)
 		}
+		snap.tiers = append(snap.tiers, item)
 	}
 	// Never re-stamped: the last verified check (else the sample time of the
 	// data the tier list came from).
@@ -493,10 +566,14 @@ func (s *StatusPageService) failedSnapshot(now time.Time, maintenance bool) *sta
 	return snap
 }
 
-func closedStatusTiers(supply *StatusSupply) []StatusTier {
+func closedStatusTiers(supply *StatusSupply, sw statusPlatformSwitches) []StatusTier {
 	out := make([]StatusTier, 0, len(supply.Tiers))
 	for _, t := range supply.Tiers {
-		out = append(out, StatusTier{ID: t.GroupID, Name: t.Name, State: StatusTierClosed})
+		platform := statusTierPlatform(t.Platform)
+		if !sw.platformVisible(platform) {
+			continue
+		}
+		out = append(out, StatusTier{ID: t.GroupID, Platform: platform, Name: t.Name, State: StatusTierClosed})
 	}
 	return out
 }
@@ -516,11 +593,25 @@ const (
 	statusListingUnknown
 )
 
+func statusShouldRejectNewSessionForHighFiveHourUsage(acc *Account, now time.Time, cfg *config.Config) bool {
+	if acc != nil && acc.IsOpenAIOAuth() {
+		policy := defaultNewSessionQuotaGuardPolicy()
+		if cfg != nil &&
+			cfg.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent >= 1 &&
+			cfg.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent <= 100 {
+			policy.Enabled = cfg.Gateway.Scheduling.OpenAINewSessionQuotaGuardEnabled
+			policy.ThresholdPercent = cfg.Gateway.Scheduling.OpenAINewSessionQuotaGuardThresholdPercent
+		}
+		return shouldRejectNewSessionForHighFiveHourUsageWithPolicy(acc, now, policy)
+	}
+	return shouldRejectNewSessionForHighFiveHourUsage(acc, now)
+}
+
 // evaluateStatusListing applies the buyer admission's account checks to one
 // listing (EvaluateMarketAdmission buyer branch, the cached buyer selection
 // and the 5h new-session gate) without a buyer key: the buyer's max price is
 // judged by the price ladder, per step.
-func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now time.Time) statusListingVerdict {
+func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now time.Time, cfg *config.Config) statusListingVerdict {
 	// Listing quote valid in the tier's range and grid (evaluateMarketAskQuote):
 	// judged first, from the listing row alone, so that an account whose facts
 	// were not read is still placed on the ladder by its (known) ask.
@@ -555,9 +646,10 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 	if !accountAllowsUser(context.Background(), acc) {
 		return statusListingUnable
 	}
+	tierPlatform := statusTierPlatform(tier.Platform)
 	// Pinned-mode accounts are not carpool: MarketAccountIneligibleReason
 	// below refuses them, as classifyMarketCandidateInGroup does.
-	if acc.Platform != PlatformAnthropic {
+	if acc.Platform != tierPlatform {
 		return statusListingUnable
 	}
 	if acc.OwnerUserID == nil || *acc.OwnerUserID != l.ListingOwnerUserID {
@@ -566,15 +658,16 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 	if MarketAccountIneligibleReason(acc) != "" {
 		return statusListingUnable
 	}
-	// Schedulability includes the owner pause/withdraw and the proxy of a
-	// self-onboarded account (IsOwnerOrProxyBlocked).
-	if !acc.IsSchedulable() || acc.IsOwnerOrProxyBlocked() {
+	// Schedulability includes platform-specific checks (AGY/Grok markers &
+	// switches, cooldowns), owner pause/withdraw and self-onboarded proxy
+	// status (IsOwnerOrProxyBlocked).
+	if !isMarketAccountSchedulableAt(acc, now) || acc.IsOwnerOrProxyBlocked() {
 		return statusListingUnable
 	}
 	if acc.Concurrency <= 0 {
 		return statusListingUnable
 	}
-	if shouldRejectNewSessionForHighFiveHourUsage(acc, now) {
+	if statusShouldRejectNewSessionForHighFiveHourUsage(acc, now, cfg) {
 		return statusListingUnable
 	}
 	// The local API-key quota (total / daily / weekly) the selection applies
@@ -582,7 +675,7 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 	if acc.IsAPIKeyOrBedrock() && acc.IsQuotaExceeded() {
 		return statusListingUnable
 	}
-	if !acc.IsMarketPlatformRelay() && acc.GetClaudeOAuthCarpoolDeviceLimit() <= 0 {
+	if acc.Platform == PlatformAnthropic && !acc.IsMarketPlatformRelay() && acc.GetClaudeOAuthCarpoolDeviceLimit() <= 0 {
 		return statusListingUnable
 	}
 	return statusListingCandidate
@@ -591,32 +684,56 @@ func evaluateStatusListing(tier *StatusSupplyTier, l *StatusSupplyListing, now t
 // statusDeviceRoomQuery is the device registry question of a candidate, with
 // the same limit and cycle policy as the market device admission.
 func statusDeviceRoomQuery(acc *Account) StatusDeviceRoomQuery {
-	if acc.IsMarketPlatformRelay() {
-		// A platform relay has no device registry, and the gateway's RPM and
-		// window-cost gates apply to OAuth / setup-token accounts only: the
-		// buyer leases decide.
-		return StatusDeviceRoomQuery{
-			AccountID: acc.ID, NoDeviceRegistry: true,
+	switch acc.Platform {
+	case PlatformAnthropic:
+		if acc.IsMarketPlatformRelay() {
+			// A platform relay has no device registry, and the gateway's RPM and
+			// window-cost gates apply to OAuth / setup-token accounts only: the
+			// buyer leases decide.
+			return StatusDeviceRoomQuery{
+				AccountID: acc.ID, NoDeviceRegistry: true,
+				TotalMax: acc.Concurrency,
+				BuyerMax: acc.Concurrency,
+			}
+		}
+		q := StatusDeviceRoomQuery{
+			AccountID: acc.ID, Limit: acc.GetClaudeOAuthCarpoolDeviceLimit(),
+			// The gateway's new-session RPM and window-cost gates apply only
+			// when configured on the account.
+			RPMNeeded:        acc.GetBaseRPM() > 0,
+			WindowCostNeeded: acc.GetWindowCostLimit() > 0,
+			// marketBuyerSelection: no owner reservation, the buyer cap is the
+			// whole account (Concurrency == BuyerMaxConcurrency).
 			TotalMax: acc.Concurrency,
 			BuyerMax: acc.Concurrency,
 		}
+		if acc.IsClaudeOAuthCarpoolAutoExpandEnabled() {
+			p := acc.CarpoolAdmissionPolicy()
+			q.Policy = &p
+		}
+		return q
+	case PlatformOpenAI:
+		// OpenAI accounts do not use Claude's carpool device registry, and
+		// GatewayService bypasses RPM and window-cost checks for non-Anthropic
+		// accounts; concurrency leases and max_sessions decide immediate room.
+		return StatusDeviceRoomQuery{
+			AccountID:                 acc.ID,
+			NoDeviceRegistry:          true,
+			SessionLimitMax:           acc.GetMaxSessions(),
+			SessionIdleTimeoutSeconds: acc.GetSessionIdleTimeoutMinutes() * 60,
+			TotalMax:                  acc.Concurrency,
+			BuyerMax:                  acc.Concurrency,
+		}
+	default:
+		// Antigravity and Grok market accounts have no Claude device registry;
+		// buyer concurrency leases decide immediate room.
+		return StatusDeviceRoomQuery{
+			AccountID:        acc.ID,
+			NoDeviceRegistry: true,
+			TotalMax:         acc.Concurrency,
+			BuyerMax:         acc.Concurrency,
+		}
 	}
-	q := StatusDeviceRoomQuery{
-		AccountID: acc.ID, Limit: acc.GetClaudeOAuthCarpoolDeviceLimit(),
-		// The gateway's new-session RPM and window-cost gates apply only
-		// when configured on the account.
-		RPMNeeded:        acc.GetBaseRPM() > 0,
-		WindowCostNeeded: acc.GetWindowCostLimit() > 0,
-		// marketBuyerSelection: no owner reservation, the buyer cap is the
-		// whole account (Concurrency == BuyerMaxConcurrency).
-		TotalMax: acc.Concurrency,
-		BuyerMax: acc.Concurrency,
-	}
-	if acc.IsClaudeOAuthCarpoolAutoExpandEnabled() {
-		p := acc.CarpoolAdmissionPolicy()
-		q.Policy = &p
-	}
-	return q
 }
 
 // statusBuyerSlotFree is the buyer lease condition of acquireBuyerScript
@@ -673,23 +790,32 @@ const (
 // steps. readErrors reports unknowns (tier or step) caused by failed reads
 // (or the scan budget); verified reports that the check decided at least
 // one seller from successful reads (or had nothing to read).
-func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) ([]StatusTier, bool, bool) {
+func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply, sw statusPlatformSwitches) ([]StatusTier, bool, bool) {
 	now := s.now()
-	tallies := make([]statusTierTally, len(supply.Tiers))
-	open := make([]bool, len(supply.Tiers))
-	ladders := make([]*statusLadder, len(supply.Tiers))
-	perTier := make([][]statusCandidate, len(supply.Tiers))
+	visibleTiers := make([]StatusSupplyTier, 0, len(supply.Tiers))
+	for _, t := range supply.Tiers {
+		if sw.platformVisible(statusTierPlatform(t.Platform)) {
+			visibleTiers = append(visibleTiers, t)
+		}
+	}
+	tallies := make([]statusTierTally, len(visibleTiers))
+	open := make([]bool, len(visibleTiers))
+	ladders := make([]*statusLadder, len(visibleTiers))
+	perTier := make([][]statusCandidate, len(visibleTiers))
 	readErrors := false
 	listings, decided := 0, 0
 	// Simple run mode never dispatches to listed accounts.
 	simple := s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
 	marketOpen := supply.MarketEnabled && supply.FreePricingEnabled && !simple
-	for i := range supply.Tiers {
-		tier := &supply.Tiers[i]
+	for i := range visibleTiers {
+		tier := &visibleTiers[i]
+		platform := statusTierPlatform(tier.Platform)
+		platformOpen := sw.platformGatewayOpen(platform)
 		ladder := newStatusLadder(tier.AskRange)
 		ladders[i] = ladder
-		// Closed: market or free pricing off, or the tier inactive.
-		if supply.SwitchesUnread && tier.Active && !simple {
+		// Closed: market or free pricing off, the tier inactive, or the
+		// platform's gateway disabled.
+		if supply.SwitchesUnread && tier.Active && platformOpen && !simple {
 			open[i] = true
 			tallies[i].unknown = true
 			if ladder != nil {
@@ -698,7 +824,7 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 			readErrors = true
 			continue
 		}
-		if !marketOpen || !tier.Active {
+		if !marketOpen || !tier.Active || !platformOpen {
 			// Nothing can be sold: every step is none.
 			continue
 		}
@@ -716,7 +842,7 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 		for j := range tier.Listings {
 			l := &tier.Listings[j]
 			listings++
-			switch evaluateStatusListing(tier, l, now) {
+			switch evaluateStatusListing(tier, l, now, s.cfg) {
 			case statusListingUnable:
 				decided++
 				tallies[i].listed = true
@@ -816,14 +942,14 @@ func (s *StatusPageService) evaluate(ctx context.Context, supply *StatusSupply) 
 		}
 	}
 
-	out := make([]StatusTier, len(supply.Tiers))
+	out := make([]StatusTier, len(visibleTiers))
 	anyUnknown := false
-	for i, t := range supply.Tiers {
+	for i, t := range visibleTiers {
 		state := StatusTierClosed
 		if open[i] {
 			state = statusTierState(tallies[i])
 		}
-		out[i] = StatusTier{ID: t.GroupID, Name: t.Name, State: state, PriceSteps: ladders[i].states()}
+		out[i] = StatusTier{ID: t.GroupID, Platform: statusTierPlatform(t.Platform), Name: t.Name, State: state, PriceSteps: ladders[i].states()}
 		if state == StatusTierUnknown {
 			anyUnknown = true
 		}
@@ -910,6 +1036,13 @@ func (s *StatusPageService) candidateOutcome(ctx context.Context, c statusCandid
 		unknown = true
 	} else if !statusBuyerSlotFree(r.Leases, r.BuyerLeases, c.query.TotalMax, c.query.BuyerMax) {
 		return statusOutcomeBlocked
+	}
+	if c.query.SessionLimitMax > 0 {
+		if !r.SessionsKnown || r.Sessions < 0 {
+			unknown = true
+		} else if r.Sessions >= c.query.SessionLimitMax {
+			return statusOutcomeBlocked
+		}
 	}
 	acc := c.account
 	if c.query.RPMNeeded {

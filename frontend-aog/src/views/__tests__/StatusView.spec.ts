@@ -75,17 +75,28 @@ describe('StatusView', () => {
       ['closed', 'Not taking new devices'],
       ['unknown', "Couldn't verify"]
     ])
-    expect(w.find('h2').text()).toBe('New-device availability')
-    expect(w.find('[data-test="scope-note"]').text()).toContain('Claude sharing market pool')
-    expect(w.find('[data-test="scope-note"]').text()).toContain('Codex')
+    expect(w.find('h2').text()).toBe('Pool availability')
+    expect(w.find('[data-test="scope-note"]').text()).toContain('Claude Code · Codex')
     expect(w.find('[data-test="scope-note"]').text()).not.toContain('Antigravity')
     expect(w.find('[data-test="scope-note"]').text()).not.toContain('Grok')
+    expect(w.findAll('[data-test="platform-heading"]')).toHaveLength(0)
     expect(w.find('[data-test="checked"]').text()).toMatch(/^Checked at .*3 min ago/)
     expect(w.find('[data-test="footnote"]').text()).toContain("Your key's plan, max price and model also decide")
   })
 
-  it('includes enabled Antigravity and Grok tools in the scope note', async () => {
-    queue(ok(snapshot()))
+  it('includes enabled Antigravity and Grok tools in the scope note and groups multi-platform tiers', async () => {
+    queue(
+      ok(
+        snapshot({
+          tiers: [
+            { id: 22, platform: 'grok', name: 'Grok Pro', state: 'available' },
+            { id: 1, platform: 'anthropic', name: 'Pro/Standard', state: 'available' },
+            { id: 16, platform: 'openai', name: 'Codex Plus', state: 'busy' },
+            { id: 20, platform: 'antigravity', name: 'Antigravity Pro', state: 'closed' }
+          ]
+        })
+      )
+    )
     const pinia = createPinia()
     setActivePinia(pinia)
     useAppStore().settings = {
@@ -95,7 +106,14 @@ describe('StatusView', () => {
     } as PublicSettings
     const w = mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub, StatusAvailability: true } } })
     await flushPromises()
-    expect(w.find('[data-test="scope-note"]').text()).toContain('Codex · Antigravity · Grok')
+    expect(w.find('[data-test="scope-note"]').text()).toContain('Claude Code · Codex · Antigravity · Grok')
+    expect(w.findAll('[data-test="platform-heading"]').map((h) => h.text())).toEqual(['Claude Code', 'Codex', 'Antigravity', 'Grok'])
+    expect(w.findAll('[data-test="tier"]').map((t) => t.text())).toEqual([
+      expect.stringContaining('Pro/Standard'),
+      expect.stringContaining('Codex Plus'),
+      expect.stringContaining('Antigravity Pro'),
+      expect.stringContaining('Grok Pro')
+    ])
   })
 
   it('renders the zh labels', async () => {
@@ -104,7 +122,7 @@ describe('StatusView', () => {
     const w = mountStatus()
     await flushPromises()
     expect(chips(w).map((c) => c[1])).toEqual(['有空位接入新设备', '暂未找到可接入新设备的空位', '暂停接入新设备', '暂时无法确认'])
-    expect(w.find('h2').text()).toBe('新设备接入状态')
+    expect(w.find('h2').text()).toBe('号池接入状态')
   })
 
   it('shows an unrecognised state string as unknown, never as available', async () => {

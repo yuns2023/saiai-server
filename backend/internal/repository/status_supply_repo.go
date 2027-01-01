@@ -22,12 +22,13 @@ func NewStatusSupplyReader(sqlDB *sql.DB) service.StatusSupplyReader {
 	return &statusSupplyRepository{db: sqlDB}
 }
 
-// statusTierPredicate: live Anthropic free-pricing (ask) market tiers that a
-// new ordinary buyer can pick (public, standard, no level requirement);
-// inactive tiers are kept (shown closed). Shared with the availability
-// section (status_availability_repo.go), with statusTierOrder: both list the
-// same tiers in the same order.
-const statusTierPredicate = `g.deleted_at IS NULL AND g.platform = 'anthropic'
+// statusTierPredicate: live free-pricing (ask) market tiers across supported
+// market platforms that a new ordinary buyer can pick (public, standard, no
+// level requirement); inactive tiers are kept (shown closed). Callers filter
+// out platforms whose user-visibility switch is off. Shared with the
+// availability section (status_availability_repo.go), with statusTierOrder:
+// both list the same tiers in the same order.
+const statusTierPredicate = `g.deleted_at IS NULL AND g.platform IN ('anthropic', 'openai', 'antigravity', 'grok')
 	AND g.market_tier AND g.market_pricing = 'ask'
 	AND NOT g.is_exclusive AND g.subscription_type = 'standard' AND g.required_level_id IS NULL`
 
@@ -44,7 +45,7 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 	out := &service.StatusSupply{}
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT g.id, g.name, g.status = 'active', g.market_plan,
+		SELECT g.id, g.platform, g.name, g.status = 'active', g.market_plan,
 			g.market_ask_min::text, g.market_ask_max::text, g.market_ask_step::text
 		FROM groups g
 		WHERE `+statusTierPredicate+`
@@ -58,9 +59,12 @@ func (r *statusSupplyRepository) LoadStatusSupply(ctx context.Context, withListi
 			plan               sql.NullString
 			askMin, askMax, st sql.NullString
 		)
-		if err := rows.Scan(&t.GroupID, &t.Name, &t.Active, &plan, &askMin, &askMax, &st); err != nil {
+		if err := rows.Scan(&t.GroupID, &t.Platform, &t.Name, &t.Active, &plan, &askMin, &askMax, &st); err != nil {
 			_ = rows.Close()
 			return nil, err
+		}
+		if !service.IsGroupPlatformUserVisible(t.Platform) {
+			continue
 		}
 		if plan.Valid {
 			v := plan.String
