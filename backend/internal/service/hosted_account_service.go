@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -367,6 +368,20 @@ func extractHostedAntigravityWindows(raw any, now time.Time) []HostedQuotaWindow
 	return out
 }
 
+func grokHostedWindowKey(rawPeriod any) string {
+	period, _ := rawPeriod.(string)
+	switch strings.ToLower(strings.TrimSpace(period)) {
+	case "daily":
+		return "grok_daily"
+	case "weekly":
+		return "grok_weekly"
+	case "monthly":
+		return "grok_monthly"
+	default:
+		return "grok_quota"
+	}
+}
+
 func extractHostedGrokWindows(raw any, now time.Time) []HostedQuotaWindow {
 	quotaMap, ok := raw.(map[string]any)
 	if !ok || len(quotaMap) == 0 {
@@ -377,14 +392,14 @@ func extractHostedGrokWindows(raw any, now time.Time) []HostedQuotaWindow {
 		return nil
 	}
 	return []HostedQuotaWindow{
-		newHostedQuotaWindow("grok_weekly", used, hostedResetTime(quotaMap["resets_at"]), now),
+		newHostedQuotaWindow(grokHostedWindowKey(quotaMap["period_type"]), used, hostedResetTime(quotaMap["resets_at"]), now),
 	}
 }
 
 // hostedQuotaExhausted reports whether all serving capacity represented by the
 // account's main windows is exhausted. Model-scoped sub-windows (such as
-// Anthropic seven_day_sonnet) or a single exhausted Antigravity family while
-// the other family still has quota do not mark the whole account exhausted.
+// Anthropic seven_day_sonnet) or partial/single-family Antigravity snapshots
+// do not mark the whole account exhausted.
 func hostedQuotaExhausted(platform string, windows []HostedQuotaWindow) bool {
 	switch platform {
 	case PlatformAntigravity:
@@ -403,11 +418,14 @@ func hostedQuotaExhausted(platform string, windows []HostedQuotaWindow) bool {
 				}
 			}
 		}
-		return (hasGemini || has3P) && (!hasGemini || geminiExhausted) && (!has3P || thirdPartyExhausted)
+		return hasGemini && geminiExhausted && has3P && thirdPartyExhausted
 	case PlatformGrok:
 		for _, w := range windows {
-			if w.Key == "grok_weekly" && w.Utilization >= 100 {
-				return true
+			switch w.Key {
+			case "grok_daily", "grok_weekly", "grok_monthly", "grok_quota":
+				if w.Utilization >= 100 {
+					return true
+				}
 			}
 		}
 		return false

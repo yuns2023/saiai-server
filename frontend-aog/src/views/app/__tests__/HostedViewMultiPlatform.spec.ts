@@ -109,7 +109,11 @@ describe('hosted multi-platform helpers', () => {
   it('chooses collapsed statement window keys by platform', () => {
     expect(rowLimitWindowKeys('anthropic', [])).toEqual(['five_hour', 'seven_day'])
     expect(rowLimitWindowKeys('openai', [])).toEqual(['five_hour', 'seven_day'])
-    expect(rowLimitWindowKeys('grok', [])).toEqual(['grok_weekly'])
+    expect(rowLimitWindowKeys('grok', [])).toEqual(['grok_quota'])
+    expect(rowLimitWindowKeys('grok', [{ key: 'grok_daily' }])).toEqual(['grok_daily'])
+    expect(rowLimitWindowKeys('grok', [{ key: 'grok_weekly' }])).toEqual(['grok_weekly'])
+    expect(rowLimitWindowKeys('grok', [{ key: 'grok_monthly' }])).toEqual(['grok_monthly'])
+    expect(rowLimitWindowKeys('grok', [{ key: 'grok_quota' }])).toEqual(['grok_quota'])
     expect(rowLimitWindowKeys('antigravity', [])).toEqual(['agy_gemini_weekly', 'agy_3p_weekly'])
     expect(rowLimitWindowKeys('antigravity', [{ key: 'agy_gemini_5h' }, { key: 'agy_3p_weekly' }])).toEqual([
       'agy_gemini_5h',
@@ -208,5 +212,40 @@ describe('HostedView multi-platform accounts', () => {
     expect(w.get('[data-testid=hosted-account-31] [data-testid=hosted-row-limits]').text()).toBe('Gemini 7d 40% · Claude/GPT 7d 65%')
     expect(w.get('[data-testid=hosted-account-32] [data-testid=hosted-platform]').text()).toBe('Grok')
     expect(w.get('[data-testid=hosted-account-32] [data-testid=hosted-row-limits]').text()).toBe('Grok weekly 70%')
+  })
+
+  it('renders Grok daily, weekly, monthly, and generic quota windows accurately in folded and open cards', async () => {
+    const accounts: OwnedAccount[] = [
+      makeAccount({
+        account_id: 40,
+        platform: 'grok',
+        type: 'oauth',
+        windows: [{ key: 'grok_daily', utilization: 12, resets_at: null, expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null }]
+      }),
+      makeAccount({
+        account_id: 41,
+        platform: 'grok',
+        type: 'oauth',
+        windows: [{ key: 'grok_monthly', utilization: 55, resets_at: null, expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null }]
+      }),
+      makeAccount({
+        account_id: 42,
+        platform: 'grok',
+        type: 'oauth',
+        windows: [{ key: 'grok_quota', utilization: 80, resets_at: null, expired: false, used_cost_usd: null, estimated_capacity_usd: null, estimate_sampled_at: null }]
+      }),
+      makeAccount({
+        account_id: 43,
+        platform: 'grok',
+        type: 'oauth',
+        windows: []
+      })
+    ]
+
+    const w = await mountHosted(accounts, 'zh')
+    expect(w.get('[data-testid=hosted-account-40] [data-testid=hosted-row-limits]').text()).toBe('Grok 每日 12%')
+    expect(w.get('[data-testid=hosted-account-41] [data-testid=hosted-row-limits]').text()).toBe('Grok 每月 55%')
+    expect(w.get('[data-testid=hosted-account-42] [data-testid=hosted-row-limits]').text()).toBe('Grok 额度 80%')
+    expect(w.get('[data-testid=hosted-account-43] [data-testid=hosted-row-limits]').text()).toBe('Grok 额度 —')
   })
 })

@@ -394,7 +394,10 @@ export default {
     "agy_gemini_weekly": "Gemini weekly quota",
     "agy_3p_5h": "Claude/GPT 5-hour quota",
     "agy_3p_weekly": "Claude/GPT weekly quota",
-    "grok_weekly": "Grok weekly quota"
+    "grok_daily": "Grok daily quota",
+    "grok_weekly": "Grok weekly quota",
+    "grok_monthly": "Grok monthly quota",
+    "grok_quota": "Grok quota"
   },
   "statuses": {
     "available": "Available",

@@ -765,15 +765,30 @@ func (r *accountRepository) ListWithFilters(ctx context.Context, params paginati
 	return r.listWithFilters(ctx, params, platform, accountType, status, search, groupID, sort)
 }
 
+// hostedGroupAccountVisibilityPredicates builds the platform visibility
+// predicates for owner-facing hosted account lists so hidden platforms are
+// excluded before counting and paginating (even in mixed groups).
+func hostedGroupAccountVisibilityPredicates() []dbpredicate.Account {
+	var extra []dbpredicate.Account
+	if !service.IsGroupPlatformUserVisible(service.PlatformAntigravity) {
+		extra = append(extra, dbaccount.PlatformNEQ(service.PlatformAntigravity))
+	}
+	if !service.IsGroupPlatformUserVisible(service.PlatformGrok) {
+		extra = append(extra, dbaccount.PlatformNEQ(service.PlatformGrok))
+	}
+	return extra
+}
+
 // ListHostedGroupAccounts is the owner-facing (hosted) account list of one
-// group. Platform visibility is gated by HostedAccountService before calling
-// this method; groupID <= 0 is rejected so the list is always scoped to one
-// group. Admin listings use ListWithFilters unchanged.
+// group. Hidden platforms (Antigravity / Grok while their user-visible switch
+// is off) are excluded in the query before counting and paginating; groupID <= 0
+// is rejected so the list is always scoped to one group. Admin listings use
+// ListWithFilters unchanged.
 func (r *accountRepository) ListHostedGroupAccounts(ctx context.Context, params pagination.PaginationParams, groupID int64) ([]service.Account, *pagination.PaginationResult, error) {
 	if groupID <= 0 {
 		return nil, nil, service.ErrGroupNotFound
 	}
-	return r.listWithFilters(ctx, params, "", "", "", "", groupID, service.AccountListSort{})
+	return r.listWithFilters(ctx, params, "", "", "", "", groupID, service.AccountListSort{}, hostedGroupAccountVisibilityPredicates()...)
 }
 
 func (r *accountRepository) listWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, sort service.AccountListSort, extra ...dbpredicate.Account) ([]service.Account, *pagination.PaginationResult, error) {

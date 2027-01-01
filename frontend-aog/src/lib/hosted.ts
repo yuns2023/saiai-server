@@ -192,6 +192,7 @@ export function nonAnthropicKindLabel(platform: string | null | undefined, type:
 
 const AGY_WINDOW_KEYS = ['agy_gemini_5h', 'agy_gemini_weekly', 'agy_3p_5h', 'agy_3p_weekly'] as const
 const AGY_FALLBACK_KEYS = ['agy_gemini_weekly', 'agy_3p_weekly'] as const
+const GROK_WINDOW_KEYS = ['grok_daily', 'grok_weekly', 'grok_monthly', 'grok_quota'] as const
 
 /** Main window keys shown in a folded hosted-account statement line, chosen by platform. */
 export function rowLimitWindowKeys(platform: string | null | undefined, windows: readonly Pick<HostedWindow, 'key'>[]): readonly string[] {
@@ -199,7 +200,10 @@ export function rowLimitWindowKeys(platform: string | null | undefined, windows:
     const present = AGY_WINDOW_KEYS.filter((k) => windows.some((w) => w.key === k))
     return present.length ? present : AGY_FALLBACK_KEYS
   }
-  if (platform === 'grok') return ['grok_weekly']
+  if (platform === 'grok') {
+    const present = GROK_WINDOW_KEYS.filter((k) => windows.some((w) => w.key === k))
+    return present.length ? present : ['grok_quota']
+  }
   return ['five_hour', 'seven_day']
 }
 

@@ -261,6 +261,29 @@ func TestHostedAccountAntigravitySnapshot(t *testing.T) {
 	require.Equal(t, "quota_exhausted", hostedAccountSnapshot(a, now).Status)
 	require.Equal(t, "available", hostedAccountSnapshot(a, now.Add(hostedQuotaFreshness)).Status)
 
+	// Partial sample (Gemini 100% with 3P family missing/unmeasured) must NOT mark whole account exhausted.
+	partial := &Account{
+		ID:          12,
+		Platform:    PlatformAntigravity,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Extra: map[string]any{
+			passiveUsageAntigravitySampledAtKey: sampled.Format(time.RFC3339),
+			passiveUsageAntigravityQuotaKey: map[string]any{
+				"groups": []any{
+					map[string]any{
+						"buckets": []any{
+							map[string]any{"bucket_id": "gemini-5h", "utilization": 100.0, "resets_at": reset5h.Format(time.RFC3339)},
+							map[string]any{"bucket_id": "gemini-weekly", "utilization": 100.0, "resets_at": resetWk.Format(time.RFC3339)},
+						},
+					},
+				},
+			},
+		},
+	}
+	require.Equal(t, "available", hostedAccountSnapshot(partial, now).Status)
+
 	// Auth version mismatch drops passive quota cleanly.
 	a.Credentials["_auth_version"] = int64(3)
 	mismatch := hostedAccountSnapshot(a, now)
@@ -337,5 +360,44 @@ func TestHostedAccountGrokSnapshot(t *testing.T) {
 		badRow := hostedAccountSnapshot(a, now)
 		require.Empty(t, badRow.Windows)
 		require.True(t, badRow.Stale)
+	}
+
+	// Period type maps accurately to grok_daily / grok_weekly / grok_monthly / grok_quota,
+	// and each marks quota_exhausted at 100% when fresh.
+	for _, tc := range []struct {
+		name       string
+		periodType any
+		wantKey    string
+	}{
+		{name: "daily", periodType: "daily", wantKey: "grok_daily"},
+		{name: "weekly", periodType: " Weekly ", wantKey: "grok_weekly"},
+		{name: "monthly", periodType: "MONTHLY", wantKey: "grok_monthly"},
+		{name: "unknown", periodType: "quarterly", wantKey: "grok_quota"},
+		{name: "missing", periodType: nil, wantKey: "grok_quota"},
+	} {
+		t.Run("period_"+tc.name, func(t *testing.T) {
+			q := map[string]any{
+				"utilization": 100.0,
+				"resets_at":   reset.Format(time.RFC3339),
+			}
+			if tc.periodType != nil {
+				q["period_type"] = tc.periodType
+			}
+			ga := &Account{
+				ID:          23,
+				Platform:    PlatformGrok,
+				Type:        AccountTypeOAuth,
+				Status:      StatusActive,
+				Schedulable: true,
+				Extra: map[string]any{
+					passiveUsageGrokSampledAtKey: sampled.Format(time.RFC3339),
+					passiveUsageGrokQuotaKey:     q,
+				},
+			}
+			snap := hostedAccountSnapshot(ga, now)
+			require.Len(t, snap.Windows, 1)
+			require.Equal(t, tc.wantKey, snap.Windows[0].Key)
+			require.Equal(t, "quota_exhausted", snap.Status)
+		})
 	}
 }

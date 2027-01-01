@@ -182,19 +182,36 @@ func (s *GroupRepoSuite) TestAntigravityGroupCreateFollowsSwitchRow() {
 	s.Require().Equal(service.PlatformAntigravity, stillAgy.Platform)
 }
 
-// The owner-facing (hosted) list returns the group's members (including
-// antigravity/grok accounts when the group itself is visible through
-// HostedAccountService) and always requires a positive group ID.
-func (s *AccountRepoSuite) TestAntigravityHostedListScopesToGroup() {
+// The owner-facing (hosted) list excludes Antigravity and Grok accounts from
+// mixed/other-platform groups (before counting and paginating) whenever their
+// respective user-visible switch is off, includes them when on, and always
+// requires a positive group ID. Admin listings are unchanged.
+func (s *AccountRepoSuite) TestAntigravityHostedListFollowsPlatformVisibility() {
 	t := s.T()
-	g := mustCreateGroup(t, s.client, &service.Group{Name: "agy-hosted-group", Platform: service.PlatformAntigravity, IsExclusive: true, SubscriptionType: service.SubscriptionTypeStandard, HostedUsageEnabled: true, RateMultiplier: 0})
-	var agyIDs []int64
-	for i := 0; i < 3; i++ {
-		a := mustCreateAccount(t, s.client, &service.Account{Name: "agy-hosted-acc-" + string(rune('a'+i)), Platform: service.PlatformAntigravity, Type: service.AccountTypeOAuth, Credentials: map[string]any{"agy_v2": true}})
+	t.Cleanup(func() {
+		domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+		domain.SetGrokSwitches(domain.GrokSwitches{})
+	})
+
+	g := mustCreateGroup(t, s.client, &service.Group{Name: "agy-g1-hosted-mixed", Platform: service.PlatformAnthropic, RateMultiplier: 1})
+	var claudeIDs, agyIDs, grokIDs []int64
+	for i, creds := range []map[string]any{{"agy_v2": true}, {"access_token": "old"}} {
+		a := mustCreateAccount(t, s.client, &service.Account{Name: "agy-g1-hosted-agy-" + string(rune('a'+i)), Platform: service.PlatformAntigravity, Credentials: creds})
 		mustBindAccountToGroup(t, s.client, a.ID, g.ID, 1)
 		agyIDs = append(agyIDs, a.ID)
 	}
+	grokAcc := mustCreateAccount(t, s.client, &service.Account{Name: "agy-g1-hosted-grok-a", Platform: service.PlatformGrok, Credentials: map[string]any{"grok_v1": true}})
+	mustBindAccountToGroup(t, s.client, grokAcc.ID, g.ID, 1)
+	grokIDs = append(grokIDs, grokAcc.ID)
+	for i := 0; i < 3; i++ {
+		a := mustCreateAccount(t, s.client, &service.Account{Name: "agy-g1-hosted-claude-" + string(rune('a'+i)), Platform: service.PlatformAnthropic})
+		mustBindAccountToGroup(t, s.client, a.ID, g.ID, 1)
+		claudeIDs = append(claudeIDs, a.ID)
+	}
 
+	// Switches OFF: Antigravity and Grok rows are excluded before counting/paginating.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetGrokSwitches(domain.GrokSwitches{})
 	page1, p1, err := s.repo.ListHostedGroupAccounts(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 2}, g.ID)
 	s.Require().NoError(err)
 	s.Require().Equal(int64(3), p1.Total)
@@ -203,11 +220,44 @@ func (s *AccountRepoSuite) TestAntigravityHostedListScopesToGroup() {
 	s.Require().NoError(err)
 	var got []int64
 	for _, a := range append(page1, page2...) {
-		s.Require().Equal(service.PlatformAntigravity, a.Platform)
+		s.Require().Equal(service.PlatformAnthropic, a.Platform)
 		got = append(got, a.ID)
 	}
-	s.Require().ElementsMatch(agyIDs, got)
+	s.Require().ElementsMatch(claudeIDs, got)
 
+	// Antigravity user-visible ON, Grok OFF: Antigravity included, Grok still excluded.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+	allAgyVisible, pAgy, err := s.repo.ListHostedGroupAccounts(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 20}, g.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(int64(5), pAgy.Total)
+	var gotAgyVisible []int64
+	for _, a := range allAgyVisible {
+		s.Require().NotEqual(service.PlatformGrok, a.Platform)
+		gotAgyVisible = append(gotAgyVisible, a.ID)
+	}
+	s.Require().ElementsMatch(append(append([]int64{}, claudeIDs...), agyIDs...), gotAgyVisible)
+
+	// Both user-visible ON: Antigravity and Grok both included.
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+	allVisible, pAll, err := s.repo.ListHostedGroupAccounts(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 20}, g.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(int64(6), pAll.Total)
+	var gotAll []int64
+	for _, a := range allVisible {
+		gotAll = append(gotAll, a.ID)
+	}
+	expectedAll := append(append(append([]int64{}, claudeIDs...), agyIDs...), grokIDs...)
+	s.Require().ElementsMatch(expectedAll, gotAll)
+
+	// Unscoped groupID <= 0 is always refused.
 	_, _, err = s.repo.ListHostedGroupAccounts(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 20}, 0)
 	s.Require().ErrorIs(err, service.ErrGroupNotFound, "never an unscoped list")
+
+	// Admin list ignores user-visible switches.
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+	domain.SetGrokSwitches(domain.GrokSwitches{})
+	admin, ap, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{Page: 1, PageSize: 20}, "", "", "", "", g.ID, service.AccountListSort{})
+	s.Require().NoError(err)
+	s.Require().Equal(int64(6), ap.Total)
+	s.Require().Len(admin, 6)
 }

@@ -394,7 +394,10 @@ export default {
     "agy_gemini_weekly": "Gemini 周额度",
     "agy_3p_5h": "Claude/GPT 5 小时额度",
     "agy_3p_weekly": "Claude/GPT 周额度",
-    "grok_weekly": "Grok 周额度"
+    "grok_daily": "Grok 每日额度",
+    "grok_weekly": "Grok 周额度",
+    "grok_monthly": "Grok 每月额度",
+    "grok_quota": "Grok 周期额度"
   },
   "statuses": {
     "available": "可用",
