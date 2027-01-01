@@ -146,10 +146,17 @@ func (s *OpenAIGatewayService) tryAcquireOpenAIAccountSlot(ctx context.Context, 
 	return s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
 }
 
+// OpenAIMarketStickySessionKey returns the Redis session key namespace used by
+// OpenAI sticky bindings ("openai:" + sessionHash) so sticky ownership and
+// market ask baselines share the exact same key partition as BindStickySession.
+func (s *OpenAIGatewayService) OpenAIMarketStickySessionKey(sessionHash string) string {
+	return s.openAISessionCacheKey(sessionHash)
+}
+
 // EnsureOpenAIMarketStickyOwnership ensures the sticky ownership generation
-// token in Redis matches accountID for (groupID, sessionHash) and confirms the
-// sticky binding with TTL so WriteMultiPlatformAskBaseline can record the
-// settled ask baseline safely.
+// token in Redis matches accountID for (groupID, openAISessionCacheKey(sessionHash))
+// and confirms the sticky binding with TTL so WriteMultiPlatformAskBaseline
+// can record the settled ask baseline safely.
 func (s *OpenAIGatewayService) EnsureOpenAIMarketStickyOwnership(
 	ctx context.Context,
 	groupID *int64,
@@ -157,43 +164,43 @@ func (s *OpenAIGatewayService) EnsureOpenAIMarketStickyOwnership(
 	accountID int64,
 	preferredToken string,
 ) string {
-	sessionHash = strings.TrimSpace(sessionHash)
-	if s == nil || s.cache == nil || groupID == nil || *groupID <= 0 || sessionHash == "" || accountID <= 0 {
+	cacheKey := s.openAISessionCacheKey(sessionHash)
+	if s == nil || s.cache == nil || groupID == nil || *groupID <= 0 || cacheKey == "" || accountID <= 0 {
 		return ""
 	}
+	prefix := strconv.FormatInt(accountID, 10) + ":"
 	ttl := s.openAIWSSessionStickyTTL()
 	ownerCache, ok := s.cache.(stickyOwnershipCache)
 	if !ok {
-		if preferredToken != "" {
+		if preferredToken != "" && strings.HasPrefix(preferredToken, prefix) {
 			return preferredToken
 		}
 		return fmt.Sprintf("%d:%s", accountID, uuid.NewString())
 	}
 	gid := *groupID
-	cur, err := ownerCache.GetStickyOwnership(ctx, gid, sessionHash)
+	cur, err := ownerCache.GetStickyOwnership(ctx, gid, cacheKey)
 	if err != nil {
 		return ""
 	}
-	prefix := strconv.FormatInt(accountID, 10) + ":"
-	if preferredToken != "" && cur == preferredToken {
-		if confirmed, cErr := ownerCache.ConfirmStickyOwnership(ctx, gid, sessionHash, preferredToken, accountID, ttl); cErr == nil && confirmed {
+	if preferredToken != "" && strings.HasPrefix(preferredToken, prefix) && cur == preferredToken {
+		if confirmed, cErr := ownerCache.ConfirmStickyOwnership(ctx, gid, cacheKey, preferredToken, accountID, ttl); cErr == nil && confirmed {
 			return preferredToken
 		}
 	}
 	if cur != "" && strings.HasPrefix(cur, prefix) {
-		if confirmed, cErr := ownerCache.ConfirmStickyOwnership(ctx, gid, sessionHash, cur, accountID, ttl); cErr == nil && confirmed {
+		if confirmed, cErr := ownerCache.ConfirmStickyOwnership(ctx, gid, cacheKey, cur, accountID, ttl); cErr == nil && confirmed {
 			return cur
 		}
 	}
 	tok := fmt.Sprintf("%d:%s", accountID, uuid.NewString())
-	claimed, cErr := ownerCache.ClaimStickyOwnership(ctx, gid, sessionHash, cur, tok, accountID, ttl)
+	claimed, cErr := ownerCache.ClaimStickyOwnership(ctx, gid, cacheKey, cur, tok, accountID, ttl)
 	if cErr == nil && claimed {
-		if confirmed, confErr := ownerCache.ConfirmStickyOwnership(ctx, gid, sessionHash, tok, accountID, ttl); confErr == nil && confirmed {
+		if confirmed, confErr := ownerCache.ConfirmStickyOwnership(ctx, gid, cacheKey, tok, accountID, ttl); confErr == nil && confirmed {
 			return tok
 		}
 	}
-	if cur2, rErr := ownerCache.GetStickyOwnership(ctx, gid, sessionHash); rErr == nil && cur2 != "" && strings.HasPrefix(cur2, prefix) {
-		if confirmed, confErr := ownerCache.ConfirmStickyOwnership(ctx, gid, sessionHash, cur2, accountID, ttl); confErr == nil && confirmed {
+	if cur2, rErr := ownerCache.GetStickyOwnership(ctx, gid, cacheKey); rErr == nil && cur2 != "" && strings.HasPrefix(cur2, prefix) {
+		if confirmed, confErr := ownerCache.ConfirmStickyOwnership(ctx, gid, cacheKey, cur2, accountID, ttl); confErr == nil && confirmed {
 			return cur2
 		}
 	}
@@ -346,21 +353,28 @@ func (s *OpenAIGatewayService) selectOpenAIMarketAskAccount(
 		} else {
 			promote := !stickyCand.Ask.GreaterThan(askCands[0].Ask)
 			stickyOwnership := ""
-			if strings.TrimSpace(req.SessionHash) != "" {
-				if ownerCache, ok := s.cache.(stickyOwnershipCache); ok {
-					if tok, err := ownerCache.GetStickyOwnership(ctx, group.ID, strings.TrimSpace(req.SessionHash)); err == nil {
-						stickyOwnership = tok
-					}
+			cacheKey := s.openAISessionCacheKey(req.SessionHash)
+			stickyPrefix := strconv.FormatInt(stickyCand.Account.ID, 10) + ":"
+			ownerCache, hasOwnerCache := s.cache.(stickyOwnershipCache)
+			if cacheKey != "" && hasOwnerCache {
+				if tok, err := ownerCache.GetStickyOwnership(ctx, group.ID, cacheKey); err == nil && tok != "" && strings.HasPrefix(tok, stickyPrefix) {
+					stickyOwnership = tok
 				}
 			}
-			if !promote && dispatch != nil && strings.TrimSpace(req.SessionHash) != "" {
-				if bCache, ok := s.cache.(MarketAskBaselineCache); ok {
-					if b, err := bCache.GetMarketAskBaseline(ctx, group.ID, strings.TrimSpace(req.SessionHash), dispatch.APIKey.ID); err == nil && b != nil && b.AccountID == stickyCand.Account.ID {
-						if stickyOwnership == "" || b.OwnershipToken == stickyOwnership {
-							if !stickyCand.Ask.GreaterThan(b.Ask) {
-								promote = true
-								if stickyOwnership == "" {
-									stickyOwnership = b.OwnershipToken
+			if !promote && dispatch != nil && cacheKey != "" {
+				// When the cache tracks sticky ownership, require a verified
+				// nonempty ownership token belonging to stickyCand before
+				// promoting a pricier seller over a cheaper one.
+				if !hasOwnerCache || stickyOwnership != "" {
+					if bCache, ok := s.cache.(MarketAskBaselineCache); ok {
+						if b, err := bCache.GetMarketAskBaseline(ctx, group.ID, cacheKey, dispatch.APIKey.ID); err == nil && b != nil && b.AccountID == stickyCand.Account.ID {
+							if (!hasOwnerCache && b.OwnershipToken != "" && strings.HasPrefix(b.OwnershipToken, stickyPrefix)) ||
+								(hasOwnerCache && b.OwnershipToken == stickyOwnership) {
+								if !stickyCand.Ask.GreaterThan(b.Ask) {
+									promote = true
+									if stickyOwnership == "" {
+										stickyOwnership = b.OwnershipToken
+									}
 								}
 							}
 						}

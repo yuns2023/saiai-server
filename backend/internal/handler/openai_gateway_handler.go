@@ -1441,7 +1441,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if ownership != "" {
 				marketBaseline = &service.MarketAskBaselineInput{
 					GroupID:        selection.Market.GroupID,
-					SessionHash:    sessionHash,
+					SessionHash:    h.gatewayService.OpenAIMarketStickySessionKey(sessionHash),
 					OwnershipToken: ownership,
 				}
 			}
@@ -2788,7 +2788,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if ownership != "" {
 					marketBaseline = &service.MarketAskBaselineInput{
 						GroupID:        marketProof.GroupID,
-						SessionHash:    sessionHash,
+						SessionHash:    h.gatewayService.OpenAIMarketStickySessionKey(sessionHash),
 						OwnershipToken: ownership,
 					}
 				}

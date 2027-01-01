@@ -270,6 +270,9 @@ func (s *OpenAIGatewayService) GetChatGPTBoundAccount(ctx context.Context, group
 		return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountPermanent, Reason: ChatGPTBoundReasonDenied}
 	}
 	if err := s.verifyChatGPTBoundAccountMarketAccess(ctx, groupID, account); err != nil {
+		if errors.Is(err, errMarketAdmissionStore) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountStore, Reason: ChatGPTBoundReasonStoreError, Err: err}
+		}
 		return nil, &ChatGPTBoundAccountUnavailableError{AccountID: ownerID, Kind: ChatGPTBoundAccountPermanent, Reason: ChatGPTBoundReasonDenied, Err: err}
 	}
 	if !listed || !account.IsSchedulable() {

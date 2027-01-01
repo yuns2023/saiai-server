@@ -4,7 +4,10 @@ package service
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -409,8 +412,14 @@ func TestOpenAIMarketRecordUsageRefusesRunModeSimple(t *testing.T) {
 
 type openAIMarketBaselineCacheStub struct {
 	*stickyOwnershipStub
-	baselines map[string]MarketAskBaseline
-	writes    int
+	baselines             map[string]MarketAskBaseline
+	writes                int
+	getOwnerErr           error
+	ownerGetSessions      []string
+	ownerClaimSessions    []string
+	ownerConfirmSessions  []string
+	baselineGetSessions   []string
+	baselineWriteSessions []string
 }
 
 func newOpenAIMarketBaselineCacheStub() *openAIMarketBaselineCacheStub {
@@ -424,11 +433,30 @@ func newOpenAIMarketBaselineCacheStub() *openAIMarketBaselineCacheStub {
 	}
 }
 
+func (c *openAIMarketBaselineCacheStub) GetStickyOwnership(ctx context.Context, group int64, session string) (string, error) {
+	c.ownerGetSessions = append(c.ownerGetSessions, session)
+	if c.getOwnerErr != nil {
+		return "", c.getOwnerErr
+	}
+	return c.stickyOwnershipStub.GetStickyOwnership(ctx, group, session)
+}
+
+func (c *openAIMarketBaselineCacheStub) ClaimStickyOwnership(ctx context.Context, group int64, session, previous, token string, account int64, ttl time.Duration) (bool, error) {
+	c.ownerClaimSessions = append(c.ownerClaimSessions, session)
+	return c.stickyOwnershipStub.ClaimStickyOwnership(ctx, group, session, previous, token, account, ttl)
+}
+
+func (c *openAIMarketBaselineCacheStub) ConfirmStickyOwnership(ctx context.Context, group int64, session, token string, account int64, ttl time.Duration) (bool, error) {
+	c.ownerConfirmSessions = append(c.ownerConfirmSessions, session)
+	return c.stickyOwnershipStub.ConfirmStickyOwnership(ctx, group, session, token, account, ttl)
+}
+
 func (c *openAIMarketBaselineCacheStub) baselineKey(groupID int64, sessionHash string, apiKeyID int64) string {
 	return sessionHash + ":" + decimal.NewFromInt(groupID).String() + ":" + decimal.NewFromInt(apiKeyID).String()
 }
 
 func (c *openAIMarketBaselineCacheStub) GetMarketAskBaseline(_ context.Context, groupID int64, sessionHash string, apiKeyID int64) (*MarketAskBaseline, error) {
+	c.baselineGetSessions = append(c.baselineGetSessions, sessionHash)
 	b, ok := c.baselines[c.baselineKey(groupID, sessionHash, apiKeyID)]
 	if !ok {
 		return nil, nil
@@ -438,6 +466,7 @@ func (c *openAIMarketBaselineCacheStub) GetMarketAskBaseline(_ context.Context, 
 }
 
 func (c *openAIMarketBaselineCacheStub) WriteMarketAskBaseline(_ context.Context, groupID int64, sessionHash string, apiKeyID int64, b MarketAskBaseline) (bool, error) {
+	c.baselineWriteSessions = append(c.baselineWriteSessions, sessionHash)
 	if b.OwnershipToken == "" || c.token != b.OwnershipToken || c.sessionBindings[sessionHash] != b.AccountID {
 		return false, nil
 	}
@@ -583,6 +612,13 @@ func TestOpenAIMarketAskBaselinePersistedAndPreservesStickySeller(t *testing.T) 
 		},
 	}))
 	require.Equal(t, 1, cache.writes, "RecordUsage must write settled ask baseline")
+	// Verify every ownership and baseline call used the "openai:" session namespace matching BindStickySession.
+	require.NotEmpty(t, cache.ownerClaimSessions)
+	for _, s := range append(append(append(append([]string(nil), cache.ownerGetSessions...), cache.ownerClaimSessions...), cache.ownerConfirmSessions...), cache.baselineWriteSessions...) {
+		require.Equal(t, "openai:sess-sticky-ask", s, "ownership and baseline keys must use openai: session namespace")
+	}
+	require.Equal(t, int64(901), cache.sessionBindings["openai:sess-sticky-ask"])
+	require.NotContains(t, cache.sessionBindings, "sess-sticky-ask", "must never create a duplicate unprefixed sticky key")
 
 	// Turn 2: cheaper seller B (0.5) appears while sticky seller A remains at 0.8 (<= settled baseline 0.8).
 	// Sticky seller A MUST be preserved!
@@ -750,13 +786,26 @@ func TestOpenAIChatGPTBoundAccountBlockedWhenListedAndPreservesWaitPlanAccountID
 	require.NotNil(t, sel.WaitPlan)
 	require.Equal(t, int64(951), sel.WaitPlan.AccountID, "SelectChatGPTBoundAccount must preserve account.ID on WaitPlan")
 
+	// 1b. Transient store/DB error during VerifyHostedOwnerNotListed MUST return
+	// ChatGPTBoundAccountStore (preserving client device/conversation binding),
+	// NOT ChatGPTBoundAccountPermanent!
+	store.admitErr = errors.New("postgres read timeout")
+	ctxStoreErr := WithMarketDispatch(context.Background(), hostedKey)
+	_, err = svc.SelectChatGPTBoundAccount(ctxStoreErr, &hostedID, 951)
+	var unavail *ChatGPTBoundAccountUnavailableError
+	require.ErrorAs(t, err, &unavail)
+	require.Equal(t, ChatGPTBoundAccountStore, unavail.Kind, "transient market admission DB error must preserve ChatGPT binding")
+	require.Equal(t, ChatGPTBoundReasonStoreError, unavail.Reason)
+	store.admitErr = nil
+
 	// 2. Owner lists the account on the market (even before local registry refreshes, authoritative DB catches it!).
 	listedAcc := makeOpenAIMarketOAuthAccount(951, ownerID, hostedID, tierID, &askRate)
 	repoAccounts = []Account{listedAcc}
 
 	ctxListed := WithMarketDispatch(context.Background(), hostedKey)
 	_, err = svc.SelectChatGPTBoundAccount(ctxListed, &hostedID, 951)
-	require.Error(t, err)
+	require.ErrorAs(t, err, &unavail)
+	require.Equal(t, ChatGPTBoundAccountPermanent, unavail.Kind, "definitively listed account must return permanent denial")
 	require.True(t, MarketSharedEvidence(ctxListed), "listed bound hosted account must record shared evidence for HOSTED_ACCOUNT_SHARED")
 	require.True(t, svc.HostedAccountSharedBlocked(ctxListed, hostedKey, true))
 
@@ -765,4 +814,91 @@ func TestOpenAIChatGPTBoundAccountBlockedWhenListedAndPreservesWaitPlanAccountID
 	err = svc.VerifyChatGPTBoundMarketSafety(ctxSafety, hostedKey, &listedAcc)
 	require.Error(t, err)
 	require.True(t, MarketSharedEvidence(ctxSafety))
+}
+
+func TestOpenAIMarketStickyOwnershipRotatesOnSellerChange(t *testing.T) {
+	tierID := int64(97)
+	cache := newOpenAIMarketBaselineCacheStub()
+	// Seller A (901) currently holds ownership on "openai:sess-rotate".
+	cache.token = "901:gen-a"
+	cache.sessionBindings["openai:sess-rotate"] = 901
+
+	svc := &OpenAIGatewayService{cache: cache, cfg: &config.Config{}}
+
+	// Seller B (902) is selected (e.g. via previous_response_id) while passing seller A's token as preferredToken.
+	// EnsureOpenAIMarketStickyOwnership MUST rotate to a new token with prefix "902:" and never reuse "901:gen-a".
+	tokB := svc.EnsureOpenAIMarketStickyOwnership(context.Background(), &tierID, "sess-rotate", 902, "901:gen-a")
+	require.NotEmpty(t, tokB)
+	require.True(t, strings.HasPrefix(tokB, "902:"), "rotated token must belong to seller B, got %q", tokB)
+	require.NotEqual(t, "901:gen-a", tokB)
+	require.Equal(t, tokB, cache.token)
+	require.Equal(t, int64(902), cache.sessionBindings["openai:sess-rotate"])
+}
+
+func TestOpenAIMarketAskRequiresVerifiedNonemptyOwnershipToPromotePricierSeller(t *testing.T) {
+	tierID := int64(98)
+	owner1, owner2 := int64(71), int64(72)
+	buyerID := int64(88)
+	askA := decimal.RequireFromString("0.8")
+	askB := decimal.RequireFromString("0.5")
+	capRate := decimal.RequireFromString("1.0")
+
+	sellerA := makeOpenAIMarketOAuthAccount(931, owner1, 10, tierID, &askA)
+	sellerB := makeOpenAIMarketOAuthAccount(932, owner2, 11, tierID, &askB)
+	accRepo := stubOpenAIAccountRepo{accounts: []Account{sellerA, sellerB}}
+
+	for _, tc := range []struct {
+		name        string
+		ownerToken  string
+		getOwnerErr error
+	}{
+		{"ownership_evicted_empty", "", nil},
+		{"ownership_lookup_error", "931:stale", errors.New("redis unavailable")},
+		{"ownership_generation_mismatch", "931:other-gen", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := newOpenAIMarketBaselineCacheStub()
+			// Sticky binding points to pricier seller A, and a stale baseline exists for A.
+			cache.sessionBindings["openai:sess-evict"] = 931
+			cache.baselines[cache.baselineKey(tierID, "openai:sess-evict", 930)] = MarketAskBaseline{
+				AccountID:      931,
+				OwnershipToken: "931:stale",
+				AdmissionID:    10,
+				Ask:            askA,
+			}
+			cache.token = tc.ownerToken
+			cache.getOwnerErr = tc.getOwnerErr
+
+			store := &fakeMarketStore{}
+			rt := newTestMultiPlatformMarketRuntime(t, store, &MarketDispatchState{
+				Enabled:            true,
+				FreePricingEnabled: true,
+				ListedAccountIDs:   []int64{931, 932},
+				ListedQuotes: []MarketListedQuote{
+					{AccountID: 931, GroupID: tierID, AskRate: &askA},
+					{AccountID: 932, GroupID: tierID, AskRate: &askB},
+				},
+			})
+			svc := &OpenAIGatewayService{
+				accountRepo:        accRepo,
+				cache:              cache,
+				billingService:     newTestOpenAIMarketBilling(t),
+				concurrencyService: NewConcurrencyService(newDualSlotCache()),
+				cfg:                &config.Config{},
+				market:             rt,
+			}
+
+			tier := &Group{ID: tierID, Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1.0, MarketTier: true, MarketPricing: MarketPricingAsk, Hydrated: true}
+			apiKey := &APIKey{ID: 930, UserID: buyerID, GroupID: &tierID, Group: tier, MarketMaxRate: &capRate, User: &User{ID: buyerID, Status: StatusActive, Balance: 50}}
+
+			ctx := WithMarketDispatch(context.Background(), apiKey)
+			sel, _, err := svc.SelectAccountWithScheduler(ctx, &tierID, "", "sess-evict", "gpt-5.1", nil, OpenAIUpstreamTransportHTTPSSE)
+			require.NoError(t, err)
+			require.NotNil(t, sel)
+			require.Equal(t, int64(932), sel.Account.ID, "cheaper seller B must win when sticky ownership is not verified nonempty and matching")
+			if sel.ReleaseFunc != nil {
+				sel.ReleaseFunc()
+			}
+		})
+	}
 }

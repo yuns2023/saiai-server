@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	mathrand "math/rand"
 	"slices"
@@ -15,6 +17,12 @@ import (
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 )
+
+// errMarketAdmissionStore tags transient store/DB/timeout failures during
+// authoritative market admission so callers (e.g. bound ChatGPT conversations)
+// can preserve client bindings instead of treating store hiccups as permanent
+// account denials.
+var errMarketAdmissionStore = errors.New("market admission store error")
 
 // Cross-platform sharing market helpers for OpenAI/Codex, Antigravity, and
 // Grok. Anthropic keeps its existing Claude-specific carpool/device path in
@@ -514,7 +522,7 @@ func (r *MarketRuntime) AdmitMultiPlatformAttempt(
 		return ErrMarketAdmissionRejected
 	}
 	if r == nil || r.store == nil {
-		return ErrMarketAdmissionRejected
+		return fmt.Errorf("%w: %w", ErrMarketAdmissionRejected, errMarketAdmissionStore)
 	}
 	dispatch := marketDispatchFromContext(ctx)
 	authUser := authUserIDFromContext(ctx)
@@ -585,14 +593,14 @@ func (r *MarketRuntime) AdmitMultiPlatformAttempt(
 	if err != nil {
 		if sel.Class != MarketClassBuyer {
 			logMarketAdmission(ctx, sel, "db_error", err)
-			return ErrMarketAdmissionRejected
+			return fmt.Errorf("%w: %w", ErrMarketAdmissionRejected, errMarketAdmissionStore)
 		}
 		confirmCtx, confirmCancel := context.WithTimeout(context.WithoutCancel(ctx), marketAdmissionConfirmWindow)
 		row, confirmErr := r.store.GetMarketAdmissionByAttempt(confirmCtx, req.AttemptID)
 		confirmCancel()
 		if confirmErr != nil || !marketAdmissionMatchesRequest(row, req) {
 			logMarketAdmission(ctx, sel, "unknown_commit", err)
-			return ErrMarketAdmissionRejected
+			return fmt.Errorf("%w: %w", ErrMarketAdmissionRejected, errMarketAdmissionStore)
 		}
 		verdict = &MarketAdmissionVerdict{Admitted: true, Admission: row}
 	}

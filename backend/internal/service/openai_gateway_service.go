@@ -5089,7 +5089,13 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		return billingErr
 	}
 	if billingApplied && marketQuote.IsAsk() {
-		WriteMultiPlatformAskBaseline(ctx, s.cache, input.MarketBaseline, input.Market, marketQuote)
+		baseline := input.MarketBaseline
+		if baseline != nil && strings.TrimSpace(baseline.SessionHash) != "" && !strings.HasPrefix(strings.TrimSpace(baseline.SessionHash), "openai:") {
+			copied := *baseline
+			copied.SessionHash = s.openAISessionCacheKey(baseline.SessionHash)
+			baseline = &copied
+		}
+		WriteMultiPlatformAskBaseline(ctx, s.cache, baseline, input.Market, marketQuote)
 	}
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 	if pricingMissing && billingApplied {
